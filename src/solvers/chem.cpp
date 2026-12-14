@@ -191,7 +191,199 @@ ChemFoamSolver::ChemFoamSolver(const std::string& caseDir, std::ostream& log) : 
         io::writeField(dir + "/p", uniformField("p", dimP, p0_), t, wo);
         io::writeField(dir + "/T", uniformField("T", dimT, T0_), t, wo);
     }
+    readFunctions();
     io::notices().report(log_);
+}
+
+// reactionsSensitivityAnalysis (v1912, single-cell cases): at each execute,
+// for every specie k and reaction r, RR = omega_r W_k of the cell (the
+// reaction's net rate times the specie's molecular weight, whatever the
+// specie's part in it) goes to production (RR > 0) or consumption (RR < 0),
+// the other one keeping its old value, or both are zeroed (RR = 0); dt RR
+// adds to productionInt or consumptionInt, which each write prints and
+// resets. Four tables in postProcessing/<name>/<start time>/.
+struct ChemFoamSolver::Sensitivity {
+    std::string name;
+    bool writeOnWriteTime = false;
+    long long writeEvery = 1, writeCounter = 0;
+    double timeStart = -1e300, timeEnd = 1e300;
+    int precision = 6;
+    std::vector<std::vector<double>> prod, cons, prodInt, consInt;  // [specie][reaction]
+    double startTime = 0, endTime = 0;
+    std::ofstream prodFile, consFile, prodIntFile, consIntFile;
+    bool opened = false;
+
+    std::string fmt(double v) const {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%.*e", precision, v);
+        return buf;
+    }
+};
+
+ChemFoamSolver::~ChemFoamSolver() = default;
+
+namespace {
+void markAllUsedDict(const io::Dictionary& d) {
+    for (const io::Entry* e : d.entries()) {
+        e->markUsed();
+        if (e->isDict()) markAllUsedDict(e->dict());
+    }
+}
+}  // namespace
+
+void ChemFoamSolver::readFunctions() {
+    const io::ControlDict& control = case_.control();
+    const io::Dictionary* functions = control.dict.findDict("functions");
+    if (!functions) return;
+    const std::string file = control.dict.sourceName();
+    for (const io::Entry* e : functions->entries()) {
+        e->markUsed();
+        if (!e->isDict()) {
+            io::notices().ignored(file, "functions/" + e->keyword(), "not a function object dictionary");
+            continue;
+        }
+        const io::Dictionary& d = e->dict();
+        const std::string& name = e->keyword();
+        if (!d.getOrDefault<bool>("enabled", true)) {
+            markAllUsedDict(d);
+            continue;
+        }
+        const std::string type = d.get<std::string>("type");
+        d.findEntry("libs");
+        if (type == "rhoReactionsSensitivityAnalysis") {
+            // chemFoam's chemistry is psiReactionThermo's (v1912 refCast fails)
+            throw std::runtime_error("controlDict functions/" + name +
+                                     ": rhoReactionsSensitivityAnalysis needs a rhoReactionThermo chemistry model "
+                                     "(chemFoam's is psiReactionThermo)");
+        }
+        if (type != "psiReactionsSensitivityAnalysis") {
+            markAllUsedDict(d);
+            io::notices().ignored(file, "functions/" + name,
+                                  "function object type " + type +
+                                      " is not run by chemFoam (implemented: psiReactionsSensitivityAnalysis)");
+            continue;
+        }
+        auto s = std::make_unique<Sensitivity>();
+        s->name = name;
+        s->precision = std::max(1, control.writePrecision);
+        std::string ec = "timeStep";
+        d.readIfPresent("executeControl", ec);
+        double ei = 1;
+        d.readIfPresent("executeInterval", ei);
+        if (ec != "timeStep" || std::llround(ei) > 1)
+            io::refuse("functionObjects", "functions/" + name + ": " + type + " with executeControl " + ec +
+                                              " (only timeStep, every step, in chemFoam)");
+        std::string wc = "timeStep";
+        if (!d.readIfPresent("writeControl", wc)) d.readIfPresent("outputControl", wc);
+        double wi = 1;
+        if (!d.readIfPresent("writeInterval", wi)) d.readIfPresent("outputInterval", wi);
+        if (wc == "writeTime" || wc == "outputTime") {
+            s->writeOnWriteTime = true;
+        } else if (wc != "timeStep") {
+            io::refuse("functionObjects", "functions/" + name + ": " + type + " with writeControl " + wc +
+                                              " (timeStep or writeTime in chemFoam)");
+        }
+        s->writeEvery = std::max<long long>(1, std::llround(wi));
+        d.readIfPresent("timeStart", s->timeStart);
+        d.readIfPresent("timeEnd", s->timeEnd);
+        const std::size_t nSp = static_cast<std::size_t>(thermo_->nSpecies());
+        const std::size_t nR = static_cast<std::size_t>(chemistry_->nReactions());
+        for (auto* v : {&s->prod, &s->cons, &s->prodInt, &s->consInt})
+            v->assign(nSp, std::vector<double>(nR, 0.0));
+        sensitivity_.push_back(std::move(s));
+    }
+}
+
+void ChemFoamSolver::executeFunctions() {
+    if (sensitivity_.empty()) return;
+    const double t = time_->value();
+    const label nSp = thermo_->nSpecies();
+    const label nR = chemistry_->nReactions();
+    // omega_r of the cell, for every reaction.
+    std::vector<double> omega(static_cast<std::size_t>(nR));
+    {
+        Array<scalar> w(1);
+        for (label r = 0; r < nR; ++r) {
+            chemistry_->reactionRate(r, w.data());
+            omega[static_cast<std::size_t>(r)] = static_cast<double>(w.toHost()[0]);
+        }
+    }
+    const double dt = time_->deltaT();
+    for (auto& sp : sensitivity_) {
+        Sensitivity& s = *sp;
+        if (t < s.timeStart || t > s.timeEnd) continue;
+        if (!s.opened) {
+            const std::filesystem::path dir = std::filesystem::path(case_.dir()) / "postProcessing" / s.name /
+                                              io::timeName(case_.control().startTime, case_.control());
+            std::filesystem::create_directories(dir);
+            const int width = s.precision + 8;
+            const auto pad = [](const std::string& x, int w) {
+                return x.size() >= static_cast<std::size_t>(w) ? x
+                                                               : x + std::string(static_cast<std::size_t>(w) - x.size(), ' ');
+            };
+            const std::pair<std::ofstream*, const char*> files[] = {{&s.prodFile, "production"},
+                                                                    {&s.consFile, "consumption"},
+                                                                    {&s.prodIntFile, "productionInt"},
+                                                                    {&s.consIntFile, "consumptionInt"}};
+            for (const auto& [os, fname] : files) {
+                std::filesystem::path path = dir / (std::string(fname) + ".dat");
+                if (std::filesystem::exists(path)) path = dir / (std::string(fname) + "_" + time_->timeName() + ".dat");
+                os->open(path);
+                if (!*os) throw std::runtime_error("cannot open " + path.string() + " for writing");
+                *os << "# " << pad(fname, width - 2) << "\n";
+                *os << "# " << pad("Reaction", width - 2);
+                for (label k = 0; k < nSp; ++k) *os << '\t' << thermo_->Y(k).name() << '\t';
+                *os << "\n" << std::endl;
+            }
+            s.opened = true;
+        }
+        s.endTime += dt;
+        for (label k = 0; k < nSp; ++k) {
+            const double Wk = W_[static_cast<std::size_t>(k)];
+            for (label r = 0; r < nR; ++r) {
+                const auto ki = static_cast<std::size_t>(k), ri = static_cast<std::size_t>(r);
+                const double RR = omega[ri] * Wk;
+                if (RR > 0) {
+                    s.prod[ki][ri] = RR;
+                    s.prodInt[ki][ri] += dt * RR;
+                } else if (RR < 0) {
+                    s.cons[ki][ri] = RR;
+                    s.consInt[ki][ri] += dt * RR;
+                } else {
+                    s.prod[ki][ri] = 0;
+                    s.cons[ki][ri] = 0;
+                }
+            }
+        }
+        bool write;
+        if (s.writeOnWriteTime) {
+            write = time_->writeTime() && ++s.writeCounter % s.writeEvery == 0;
+        } else {
+            write = s.writeEvery <= 1 || time_->timeIndex() % s.writeEvery == 0;
+        }
+        if (!write) continue;
+        for (std::ofstream* os : {&s.consFile, &s.prodFile}) {
+            *os << "time : " << s.fmt(t) << "\t\n";
+            *os << "delta T : " << s.fmt(dt) << "\n\n";
+        }
+        for (std::ofstream* os : {&s.consIntFile, &s.prodIntFile})
+            *os << "start time : " << s.fmt(s.startTime) << "\tend time :" << s.fmt(s.endTime) << "\n";
+        for (label r = 0; r < nR; ++r) {
+            for (std::ofstream* os : {&s.consFile, &s.consIntFile, &s.prodFile, &s.prodIntFile}) *os << r << '\t';
+            for (label k = 0; k < nSp; ++k) {
+                const auto ki = static_cast<std::size_t>(k), ri = static_cast<std::size_t>(r);
+                s.prodFile << s.fmt(s.prod[ki][ri]) << '\t';
+                s.consFile << s.fmt(s.cons[ki][ri]) << '\t';
+                s.prodIntFile << s.fmt(s.prodInt[ki][ri]) << '\t';
+                s.consIntFile << s.fmt(s.consInt[ki][ri]) << '\t';
+                s.consInt[ki][ri] = 0;
+                s.prodInt[ki][ri] = 0;
+            }
+            for (std::ofstream* os : {&s.consFile, &s.consIntFile, &s.prodFile, &s.prodIntFile}) *os << '\n';
+        }
+        for (std::ofstream* os : {&s.consFile, &s.consIntFile, &s.prodFile, &s.prodIntFile}) *os << "\n\n" << std::flush;
+        s.startTime = s.endTime;
+    }
 }
 
 void ChemFoamSolver::postProcess(const std::vector<std::string>& /*times*/) {
@@ -292,6 +484,7 @@ int ChemFoamSolver::run() {
              << " = " << fmtG(cellValue(thermo_->Y(0))) << "\n";
         post << fmtG(time_->value()) << '\t' << fmtG(T) << '\t' << fmtG(p) << '\n';
         log_ << "ExecutionTime = 0 s\n\n";
+        executeFunctions();
     }
     log_ << "Number of steps = " << time_->timeIndex() << "\n";
     io::notices().scanUnread();

@@ -1,0 +1,1 @@
+- `vela plot3dToFoam` converts ASCII multi-block PLOT3D grids to the same polyMesh as OpenFOAM v1912 (`-scale`, `-2D`, `-singleBlock`, `-noBlank`).

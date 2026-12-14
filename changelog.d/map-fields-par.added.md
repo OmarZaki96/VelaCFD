@@ -1,0 +1,1 @@
+- `vela mapFieldsPar` maps fields conservatively between meshes (overlap volumes and patch overlap areas), matching OpenFOAM v1912's mapFieldsPar with `-consistent`.

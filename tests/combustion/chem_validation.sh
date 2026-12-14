@@ -23,7 +23,10 @@
 #     1e-7;
 #   - gri: GRI-Mech 3.0 methane/air (53 species, 325 reactions), the
 #     tutorial's 70 ms through ignition, at 1e-7 (the time history differs
-#     by up to 7e-9 at ignition, the fields by about 1e-13).
+#     by up to 7e-9 at ignition, the fields by about 1e-13), with the
+#     tutorial's psiReactionsSensitivityAnalysis at each write time and a
+#     second one every 50 steps, both up to 59 ms (before ignition); their
+#     four tables are compared by compare_sensitivity.py at 1e-6.
 # The runs agree to round-off; the species, T, p, rho and Rspecific of the
 # listed times are compared at 1e-9 relative to each field's largest value,
 # and so is the time history chemFoam.out. A specie whose mass fraction
@@ -61,6 +64,20 @@ done
 TUT="$TUT/combustion/chemFoam"
 echo "== OpenFOAM: $(command -v chemFoam), tutorials: $TUT, work dir: $WORK"
 
+# OpenFOAM v1912 as packaged for Ubuntu aborts when a case has function
+# objects (dictionary::digest() fails on its SHA1 stream; see
+# tests/functionObjects/openfoam_validation.sh): a small LD_PRELOAD library
+# returns a fixed digest.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
+
 fd() { foamDictionary "$@" >/dev/null; }
 newCase() {  # dst tutorial endTime writeInterval
     rm -rf "$1"
@@ -77,8 +94,7 @@ newCase() {  # dst tutorial endTime writeInterval
         fd -entry foamChemistryThermoFile -add '"<constant>/thermo"' "$T"
     fi
     local C="$1/system/controlDict"
-    # gri's psiReactionsSensitivityAnalysis: the Debian v1912 package aborts
-    # on any controlDict with functions (a dictionary digest defect).
+    # (gri adds its function objects back below)
     fd -entry functions -remove "$C"
     for e in "writeFormat ascii" "writePrecision 17" "endTime $3" "writeInterval $4" "runTimeModifiable false"; do
         fd -entry "${e% *}" -set "${e#* }" "$C"
@@ -137,6 +153,12 @@ cases+=("h2Chemkin 1e-9 0.0002 0.0006 0.001")
 
 c="$WORK/gri"
 newCase "$c" gri 0.07 0.01
+# (timeEnd: after ignition, near equilibrium, a net rate is a small
+# difference of large forward and reverse rates, which turns the 1e-12
+# differences of the state into 1e-3 in the rates)
+fd -entry functions -set "{ sensitivityAnalysis { libs (fieldFunctionObjects); type psiReactionsSensitivityAnalysis;
+    writeControl writeTime; timeEnd 0.059; } sensitivitySteps { type psiReactionsSensitivityAnalysis;
+    writeControl timeStep; writeInterval 50; timeEnd 0.059; } }" "$c/system/controlDict"
 cases+=("gri 1e-7 0.03 0.05 0.07")
 
 # --- run and compare -----------------------------------------------------------
@@ -176,11 +198,16 @@ for entry in "${cases[@]}"; do
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && chemFoam > log.chemFoam 2>&1) || { echo "$name: chemFoam failed"; tail "$c/log.chemFoam"; exit 1; }
+    (cd "$c" && LD_PRELOAD="$PRELOAD" chemFoam > log.chemFoam 2>&1) || { echo "$name: chemFoam failed"; tail "$c/log.chemFoam"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela (chemFoam)" "$v/log.vela" || { echo "$name: vela did not run chemFoam"; fail=1; }
     echo "== $name (t = $times)"
     python3 "$COMPARE" "$v/0" "$c/0" 1e-12 p T || fail=1
+    for d in "$c"/postProcessing/*/0; do
+        [ -d "$d" ] || continue
+        echo "  ${d#"$c"/}:"
+        python3 "$HERE/compare_sensitivity.py" "$v/${d#"$c"/}" "$d" 1e-6 || fail=1
+    done
     # shellcheck disable=SC2086
     compareTimes "$v" "$c" "$tol" $times || fail=1
     # The time history (chemFoam.out) has the same rows.

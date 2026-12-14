@@ -1,1 +1,0 @@
-- `mhdFoam`: incompressible laminar magnetohydrodynamics (PISO with the Lorentz force, induction equation with the `BPISO` flux-pressure loop), matching OpenFOAM v1912 on the hartmann tutorial (`tests/electromagnetics/em_validation.sh`).

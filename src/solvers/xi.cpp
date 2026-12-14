@@ -980,6 +980,12 @@ void XiSolver::solveB(bool finalIter) {
     profileMark("b equation");
 }
 
+const fv::volScalarField* XiSolver::findExtraScalarField(const std::string& name) const {
+    if (name == "Xi" && Xi_) return Xi_.get();
+    if (name == "Su" && Su_) return Su_.get();
+    return CompressibleSolver::findExtraScalarField(name);
+}
+
 void XiSolver::addWriteData(std::vector<io::FieldData>& data) const {
     data.push_back(toFieldData(*Xi_, XiData_));
     data.push_back(toFieldData(*Su_, SuData_));

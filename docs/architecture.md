@@ -121,7 +121,8 @@ GPU builds. A compile-time `#error` enforces this.
 
 - `PolyMesh` is the host-side topology in OpenFOAM's polyMesh layout: points,
   polygonal faces (CSR), owner, neighbour, patches. Internal faces come
-  first in upper-triangular order with normals from owner to neighbour;
+  first, sorted by owner (upper-triangular, or with a cell's neighbours in
+  any order as OpenFOAM allows), with normals from owner to neighbour;
   boundary faces follow, grouped by patch, with outward normals.
   `validate()` checks all of these invariants.
 - `computeGeometry` uses the same face-triangle and cell-pyramid

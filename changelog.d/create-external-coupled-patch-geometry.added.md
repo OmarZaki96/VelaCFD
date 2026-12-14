@@ -1,1 +1,0 @@
-- `vela createExternalCoupledPatchGeometry` writes the patch geometry files of an externalCoupled group, byte-identical to OpenFOAM v1912.

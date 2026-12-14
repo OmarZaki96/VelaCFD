@@ -1,0 +1,1 @@
+- `vela datToFoam` writes the wedge points of a 2-D structured `.dat` grid to `constant/points.tmp` byte for byte as OpenFOAM v1912 (biconic25-55Run35 tutorial).

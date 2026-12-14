@@ -15,7 +15,7 @@ data-parallel kernel. Existing OpenFOAM cases (`constant/polyMesh`, `0/`,
 `system/`, `constant/`) are read directly and results are written as
 OpenFOAM time folders, so ParaView and existing post-processing keep working.
 
-> **Status: 0.4 released, early development.** `vela` runs 57 OpenFOAM v1912 applications, each checked
+> **Status: 0.5 released, early development.** `vela` runs 69 OpenFOAM v1912 applications, each checked
 > against OpenFOAM on its tutorials (see each page's Validation section).
 > Settings VelaCFD does not apply exactly are reported, never skipped
 > silently. On a 1M-cell case an A100 runs about 18x faster than one

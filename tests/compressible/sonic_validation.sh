@@ -92,7 +92,7 @@ newCase() {  # src dst end-time
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A prep=()
+declare -A prep=() app=()
 
 newCase "$TUT/laminar/shockTube" "$WORK/shockTube" 0.007
 prep[shockTube]=setFields
@@ -113,6 +113,33 @@ for f in k epsilon; do
 done
 cases+=("prism 0.0001 U p T phi k epsilon nut alphat")
 
+# sonicDyMFoam movingCone (the tutorial: a cone moving at 160 m/s into
+# still air, velocityComponentLaplacian motion, movingWallVelocity, wedge,
+# correctPhi, 2 outer and 2 pressure correctors, the time step adjusted to
+# maxCo 0.2) to t = 2e-6 (about 170 steps), and without correctPhi. The air
+# starts at rest and uniform, so the TVD schemes of the tutorial (vanLeer)
+# would be picked by round-off: they are linearUpwind here. pcorr and the
+# mesh-motion solve are tightened too.
+dym() {  # name
+    local c="$WORK/$1"
+    newCase "$TUT/../sonicDyMFoam/movingCone" "$c" 2e-06
+    fd -entry writeControl -set adjustable "$c/system/controlDict"  # writes at exactly 2e-6
+    fd -entry 'solvers/"pcorr.*"' -add "{ solver PCG; preconditioner DIC; tolerance 1e-16; relTol 0; maxIter 5000; }" \
+        "$c/system/fvSolution"
+    fd -entry solvers/cellMotionUx -add "{ solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }" \
+        "$c/system/fvSolution"
+    for t in "phid,p p" "phi,K K" "phi,e e" "phi,U U"; do
+        read -r term f <<<"$t"
+        fd -entry "divSchemes/div($term)" -set "Gauss linearUpwind grad($f)" "$c/system/fvSchemes"
+    done
+    app[$1]=sonicDyMFoam
+}
+dym movingCone
+cases+=("movingCone 2e-06 U p T phi rhoUf meshPhi cellMotionUx")
+dym movingConeNoCorrectPhi
+fd -entry PIMPLE/correctPhi -set no "$WORK/movingConeNoCorrectPhi/system/fvSolution"
+cases+=("movingConeNoCorrectPhi 2e-06 U p T phi rhoUf meshPhi cellMotionUx")
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file
@@ -130,10 +157,11 @@ for entry in "${cases[@]}"; do
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && sonicFoam > log.sonicFoam 2>&1) || { echo "$name: sonicFoam failed"; tail "$c/log.sonicFoam"; exit 1; }
+    a_=${app[$name]:-sonicFoam}
+    (cd "$c" && $a_ > log.sonicFoam 2>&1) || { echo "$name: $a_ failed"; tail "$c/log.sonicFoam"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
-    grep -q "^VelaCFD .* vela (sonicFoam)" "$v/log.vela" || { echo "$name: vela did not run sonicFoam"; fail=1; }
-    echo "== $name (vela as sonicFoam, t = $t)"
+    grep -q "^VelaCFD .* vela ($a_)" "$v/log.vela" || { echo "$name: vela did not run $a_"; fail=1; }
+    echo "== $name (vela as $a_, t = $t)"
     python3 "$COMPARE" "$v/$t" "$c/$t" 1e-6 $fields || fail=1
     a=$(grep -cE "^Time =" "$v/log.vela" || true)
     b=$(grep -cE "^Time =" "$c/log.sonicFoam" || true)

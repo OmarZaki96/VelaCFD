@@ -1,0 +1,1 @@
+- `vela foamMeshToFluent` writes the mesh as an ASCII Fluent mesh (`fluentInterface/<case>.msh`) byte for byte as OpenFOAM v1912 (elbow tutorial, mixed and polyhedral meshes).

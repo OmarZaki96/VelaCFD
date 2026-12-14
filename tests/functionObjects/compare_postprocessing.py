@@ -12,6 +12,8 @@
 # solverInfo files only the *_initial columns are compared (final residuals
 # and iteration counts depend on the linear-solver path), by column name.
 #
+# specieReactionRates tables: see compare_dat.
+#
 # With --time T, the boundary values of the --patch-fields (yPlus,
 # wallShearStress) in time directory T are compared face by face.
 # wallShearStress: the Ubuntu OpenFOAM v1912 package returns wrong y
@@ -296,6 +298,16 @@ def compare_dat(vela, ref, rtol, name):
         print(f"  {name}: {len(rv)} rows, reference {len(rr)}")
         return False
     worst = 0.0
+    # specieReactionRates: the first column is the reaction index (compared
+    # exactly, not part of the scale), and a row's scale is at least 1e-12
+    # times the largest rate of the table: smaller rates come from radicals
+    # whose concentrations are below the chemistry solvers' tolerances.
+    rates = name.endswith("SpecieReactionRates.dat")
+    floor = 0.0
+    if rates:
+        floor = 1e-12 * max([abs(v) for _, items in rr for k, v in items[1:] if k == "num"] + [0.0])
+        rv = [(t, [("word", str(int(items[0][1])))] + items[1:]) for t, items in rv]
+        rr = [(t, [("word", str(int(items[0][1])))] + items[1:]) for t, items in rr]
     for (tv, iv), (tr, ir) in zip(rv, rr):
         if tv != tr or len(iv) != len(ir):
             print(f"  {name}: row {tr}: layout differs (vela time {tv})")
@@ -303,7 +315,7 @@ def compare_dat(vela, ref, rtol, name):
         nums_ref = [v for k, v in ir if k == "num"]
         # Probes outside the mesh are written as -1e+300: compared exactly,
         # and left out of the scale.
-        scale = max([abs(v) for v in nums_ref if abs(v) < 1e299] + [1e-300])
+        scale = max([abs(v) for v in nums_ref if abs(v) < 1e299] + [1e-300, floor])
         for (kv, a), (kr, b) in zip(iv, ir):
             if kv != kr:
                 print(f"  {name}: row {tr}: {a!r} vs {b!r}")

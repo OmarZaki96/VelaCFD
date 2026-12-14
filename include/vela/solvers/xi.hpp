@@ -52,6 +52,10 @@ public:
     Array<scalar> ddtRhoK();
     void addWriteData(std::vector<io::FieldData>& data) const override;
 
+protected:
+    // Xi and Su besides the compressible fields (XiReactionRate).
+    const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+
 private:
     int nGeometricD() const;
 

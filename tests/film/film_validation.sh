@@ -1,0 +1,350 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of the surface film region (vela/solvers/surface_film.hpp):
+# VelaCFD (the `vela` command) against a real OpenFOAM installation on the
+# rivuletPanel tutorial of reactingParcelFoam: water enters a vertical
+# panel at its top edge (deltaf 1 mm, 0.075 m/s) and runs down as a
+# kinematicSingleLayer film (constant properties, laminar wall and surface
+# shear, thermocapillary force and a contact angle force with normally
+# distributed random angles), with the primary region not solved
+# (solvePrimaryRegion no) and the cloud inactive. The mesh is made with
+# OpenFOAM's blockMesh, topoSet and extrudeToRegionMesh, as the tutorial's
+# Allrun.pre does; the fieldExtents function object is removed.
+#
+#   rivulet   0 -> 0.005 s (adjustable time step from the film Courant
+#             number), written at 0.0025 and 0.005: the film fields Uf,
+#             deltaf, phi, alpha, contactAngle:contactForce, rhof, muf,
+#             sigmaf to 1e-6 of their largest value, the primary fields
+#             unchanged, the same time steps, and the film summary (current
+#             mass, velocity and thickness ranges, coverage) of every step
+#             to 1e-6
+#   restart   0.0025 -> 0.005 s from OpenFOAM's own 0.0025 output, compared
+#             the same way
+#   thermo    the same panel with a thermoSingleLayer film (liquid water
+#             properties, constant heat transfer coefficients to the gas
+#             and the wall) entering at 330 K over 300 K gas: also Tf, Cp,
+#             kappa and the film temperature summary
+#   thermoRestart  0.0025 -> 0.005 s of thermo from OpenFOAM's output
+#
+# Agreement is ~1e-8: the codes differ in round-off only (the linear
+# solver's multicolour Gauss-Seidel sweep), which cells at the contact line
+# with nearly cancelling face fluxes amplify (a thickness of 1e-10 m can
+# differ by 1e-4 of itself), slowly growing with time (~2e-6 at 0.02 s).
+#
+# Must-fail controls: the comparison of `rivulet` is repeated with the
+# contact force coefficient Ccf changed by 0.1% (1 -> 1.001) and with the
+# film viscosity mu0 (the wall shear) by 0.1% (1e-3 -> 1.001e-3) in the
+# VelaCFD copy; both comparisons must FAIL. (The surface shear of the
+# laminar model, Cf rho_primary |Up - U|, is ~1e-5 of the wall shear here:
+# a 1% change of Cf moves the film by 1e-8 only.) A third control changes
+# the thermo film's gas-side heat transfer coefficient by 0.1% (100 ->
+# 100.1).
+#
+# Usage: source <OpenFOAM>/etc/bashrc; tests/film/film_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: film_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+command -v reactingParcelFoam >/dev/null || { echo "OpenFOAM is not sourced (reactingParcelFoam not found)"; exit 1; }
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+FIELDS="$HERE/../solvers/compare_fields.py"
+
+TUT=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/lagrangian/reactingParcelFoam/rivuletPanel" ]; then
+        TUT=$d
+        break
+    fi
+done
+[ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
+echo "== OpenFOAM: $(command -v reactingParcelFoam), tutorials: $TUT, work dir: $WORK"
+
+# edit <file> <python expression on s>: rewrites a file with a substitution.
+edit() {
+    python3 - "$1" "$2" <<'PY'
+import re, sys
+p, expr = sys.argv[1], sys.argv[2]
+s = open(p).read()
+s2 = eval(expr, {"re": re, "s": s})
+if s2 == s:
+    sys.exit("edit had no effect on " + p + ": " + expr)
+open(p, "w").write(s2)
+PY
+}
+setControl() {  # case startTime endTime writeInterval
+    edit "$1/system/controlDict" "re.sub(r'\nstartTime\s+[^;]*;', '\nstartTime $2;', s)"
+    edit "$1/system/controlDict" "re.sub(r'\nendTime\s+[^;]*;', '\nendTime $3;', s)"
+    edit "$1/system/controlDict" "re.sub(r'\nwriteInterval\s+[^;]*;', '\nwriteInterval $4;', s)"
+    edit "$1/system/controlDict" "re.sub(r'\nwritePrecision\s+[^;]*;', '\nwritePrecision 17;', s)"
+    edit "$1/system/controlDict" "re.sub(r'\nstartFrom\s+[^;]*;', '\nstartFrom startTime;', s)"
+}
+
+fail=0
+runOF() {
+    (cd "$1" && reactingParcelFoam > log.of 2>&1) || { echo "OpenFOAM failed in $1"; tail "$1/log.of"; exit 1; }
+}
+runVela() {
+    "$BUILD/vela" -case "$1" > "$1/log.vela" 2>&1 || { echo "vela failed in $1"; tail -20 "$1/log.vela"; exit 1; }
+}
+# Film summary numbers of every step (current mass, |U| and delta ranges,
+# coverage), to a relative tolerance of the largest value of each.
+compareSummary() {  # of-log vela-log tol
+    python3 - "$1" "$2" "$3" <<'PY'
+import re, sys
+keys = ("current mass", "min/max(mag(U))", "min/max(delta)", "coverage", "min/mean/max(T)")
+def read(p):
+    out = {k: [] for k in keys}
+    for line in open(p):
+        for k in keys:
+            if line.strip().startswith(k):
+                out[k].append([float(x) for x in re.split(r"[=,]", line)[1:]])
+    return out
+a, b, tol = read(sys.argv[1]), read(sys.argv[2]), float(sys.argv[3])
+ok = True
+for k in keys:
+    if k == "min/mean/max(T)" and not a[k] and not b[k]:
+        continue  # kinematic film
+    if len(a[k]) != len(b[k]) or not a[k]:
+        print(f"  summary {k}: {len(a[k])} vs {len(b[k])} steps  FAILED")
+        ok = False
+        continue
+    scale = max(max(abs(x) for x in r) for r in a[k]) or 1.0
+    d = max(abs(x - y) for r, q in zip(a[k], b[k]) for x, y in zip(r, q))
+    bad = d > tol * scale
+    print(f"  summary {k}: max |diff| = {d:.3e} (scale {scale:.3e}, rel {d / scale:.2e}){'  FAILED' if bad else ''}")
+    ok = ok and not bad
+sys.exit(0 if ok else 1)
+PY
+}
+# Time directories of both runs must be the same (the same time steps).
+compareTimes() {  # of-case vela-case
+    local ta tb d1 d2
+    ta=$(cd "$1" && ls -d [0-9]* | sort -g | tr '\n' ' ')
+    tb=$(cd "$2" && ls -d [0-9]* | sort -g | tr '\n' ' ')
+    if [ "$ta" != "$tb" ]; then
+        echo "  time directories differ: OpenFOAM [$ta] VelaCFD [$tb]  FAILED"
+        return 1
+    fi
+    d1=$(grep -c "^deltaT = " "$1/log.of")
+    d2=$(grep -c "^deltaT = " "$2/log.vela")
+    [ "$d1" = "$d2" ] || { echo "  number of time steps differs: $d1 vs $d2  FAILED"; return 1; }
+    paste <(grep "^deltaT = " "$1/log.of" | awk '{print $3}') <(grep "^deltaT = " "$2/log.vela" | awk '{print $3}') |
+        awk '{ d = $1 - $2; if (d < 0) d = -d; if (d > 1e-12 * $1) { bad = 1 } } END { exit bad }' ||
+        { echo "  time steps differ  FAILED"; return 1; }
+    echo "  time steps: $d1, identical times"
+}
+compareCase() {  # of-case vela-case times...
+    local a=$1 b=$2 ok=1 extra=""
+    shift 2
+    grep -q "^surfaceFilmModel *thermoSingleLayer" "$a/constant/surfaceFilmProperties" && extra="Tf Cp kappa"
+    for t in "$@"; do
+        # shellcheck disable=SC2086
+        python3 "$FIELDS" "$b/$t/wallFilmRegion" "$a/$t/wallFilmRegion" 1e-6 \
+            Uf deltaf phi alpha contactAngle:contactForce rhof muf sigmaf $extra || ok=0
+        python3 "$FIELDS" "$b/$t" "$a/$t" 1e-12 U p p_rgh T rho || ok=0
+    done
+    compareTimes "$a" "$b" || ok=0
+    compareSummary "$a/log.of" "$b/log.vela" 1e-6 || ok=0
+    [ $ok = 1 ]
+}
+
+# The tutorial's mesh (Allrun.pre) with OpenFOAM's utilities.
+base="$WORK/rivuletPanel"
+rm -rf "$base"
+cp -r "$TUT/lagrangian/reactingParcelFoam/rivuletPanel" "$base"
+chmod -R u+w "$base"
+rm -rf "$base"/log.* "$base/0" "$base"/0.[0-9]*
+cp -r "$base/0.orig" "$base/0"
+(cd "$base" && blockMesh > log.blockMesh 2>&1 && topoSet -dict system/wallFilmRegion.topoSet > log.topoSet 2>&1 &&
+    extrudeToRegionMesh -overwrite > log.extrude 2>&1) || { echo "mesh preparation failed"; exit 1; }
+# No function objects (fieldExtents of the film region).
+edit "$base/system/controlDict" "re.sub(r'\nfunctions\s*\{.*\}\s*\n', '\nfunctions\n{\n}\n', s, flags=re.S)"
+
+mk() {  # name: copies the base case
+    rm -rf "$WORK/$1"
+    cp -r "$base" "$WORK/$1"
+}
+mk rivulet
+setControl "$WORK/rivulet" 0 0.005 0.0025
+runOF "$WORK/rivulet"
+for c in rivulet ccf mu; do
+    rm -rf "$WORK/${c}_vela"
+    cp -r "$WORK/rivulet" "$WORK/${c}_vela"
+    rm -rf "$WORK/${c}_vela"/0.0* "$WORK/${c}_vela/log.of"
+done
+edit "$WORK/ccf_vela/constant/surfaceFilmProperties" "re.sub(r'(\n\s*Ccf\s+)1;', r'\g<1>1.001;', s)"
+edit "$WORK/mu_vela/constant/surfaceFilmProperties" "re.sub(r'(\n\s*mu0\s+)1e-3;', r'\g<1>1.001e-3;', s)"
+for c in rivulet ccf mu; do runVela "$WORK/${c}_vela"; done
+grep -q "^VelaCFD .* vela (reactingParcelFoam)" "$WORK/rivulet_vela/log.vela" ||
+    { echo "vela did not run reactingParcelFoam"; fail=1; }
+grep -q "^Evolving kinematicSingleLayer for region wallFilmRegion" "$WORK/rivulet_vela/log.vela" ||
+    { echo "vela did not evolve the film"; fail=1; }
+
+echo "== rivulet (0 -> 0.005 s)"
+if compareCase "$WORK/rivulet" "$WORK/rivulet_vela" 0.0025 0.005; then echo "rivulet: PASS"; else
+    echo "rivulet: FAIL"
+    fail=1
+fi
+
+# Restart from OpenFOAM's 0.0025 output.
+mk restart
+rm -rf "$WORK/restart/0"
+cp -r "$WORK/rivulet/0.0025" "$WORK/restart/"
+setControl "$WORK/restart" 0.0025 0.005 0.0025
+rm -rf "$WORK/restart_vela"
+cp -r "$WORK/restart" "$WORK/restart_vela"
+runOF "$WORK/restart"
+runVela "$WORK/restart_vela"
+echo "== restart (0.0025 -> 0.005 s)"
+if compareCase "$WORK/restart" "$WORK/restart_vela" 0.005; then echo "restart: PASS"; else
+    echo "restart: FAIL"
+    fail=1
+fi
+
+# The thermo film: the same panel with thermoSingleLayer (liquid water
+# properties, constant heat transfer coefficients 100 to the gas and 50 to
+# the wall) and water entering at 330 K over the 300 K gas.
+mk thermo
+python3 - "$WORK/thermo" <<'PY'
+import re, sys
+c = sys.argv[1]
+p = c + "/constant/surfaceFilmProperties"
+s = open(p).read()
+s = s[: s.index("surfaceFilmModel")] + """surfaceFilmModel thermoSingleLayer;
+
+region          wallFilmRegion;
+
+active          true;
+
+thermoSingleLayerCoeffs
+{
+    filmThermoModel liquid;
+    liquidCoeffs
+    {
+        useReferenceValues no;
+        liquid      H2O;
+    }
+
+    filmViscosityModel liquid;
+
+    deltaWet    1e-4;
+    hydrophilic no;
+
+    injectionModels ();
+
+    phaseChangeModel none;
+
+    radiationModel none;
+
+    upperSurfaceModels
+    {
+        heatTransferModel constant;
+        constantCoeffs
+        {
+            c0              100;
+        }
+    }
+
+    lowerSurfaceModels
+    {
+        heatTransferModel constant;
+        constantCoeffs
+        {
+            c0              50;
+        }
+    }
+
+    turbulence      laminar;
+    laminarCoeffs
+    {
+        Cf          0.001;
+    }
+
+    forces
+    (
+        thermocapillary
+        distributionContactAngle
+    );
+
+    distributionContactAngleCoeffs
+    {
+        Ccf             1;
+
+        distribution
+        {
+            type            normal;
+            normalDistribution
+            {
+                minValue        50;
+                maxValue        100;
+                expectation     75;
+                variance        100;
+            }
+        }
+
+        zeroForcePatches ();
+    }
+}
+"""
+open(p, "w").write(s)
+p = c + "/0/wallFilmRegion/Tf"
+s = open(p).read()
+s2 = re.sub(r"(inlet\s*\{\s*type\s+fixedValue;\s*value\s+uniform )300", r"\g<1>330", s)
+assert s2 != s
+open(p, "w").write(s2)
+PY
+setControl "$WORK/thermo" 0 0.005 0.0025
+runOF "$WORK/thermo"
+for c in thermo htc; do
+    rm -rf "$WORK/${c}_vela"
+    cp -r "$WORK/thermo" "$WORK/${c}_vela"
+    rm -rf "$WORK/${c}_vela"/0.0* "$WORK/${c}_vela/log.of"
+done
+edit "$WORK/htc_vela/constant/surfaceFilmProperties" "s.replace('c0              100;', 'c0              100.1;')"
+for c in thermo htc; do runVela "$WORK/${c}_vela"; done
+grep -q "^Evolving thermoSingleLayer for region wallFilmRegion" "$WORK/thermo_vela/log.vela" ||
+    { echo "vela did not evolve the thermo film"; fail=1; }
+echo "== thermo (0 -> 0.005 s)"
+if compareCase "$WORK/thermo" "$WORK/thermo_vela" 0.0025 0.005; then echo "thermo: PASS"; else
+    echo "thermo: FAIL"
+    fail=1
+fi
+
+# Restart of the thermo film from OpenFOAM's 0.0025 output (its written
+# inlet temperature has drifted from 330 K: hs keeps the fixed value it had
+# at the start, divided by the Cp of each step).
+rm -rf "$WORK/thermoRestart"
+cp -r "$WORK/thermo" "$WORK/thermoRestart"
+rm -rf "$WORK/thermoRestart/0" "$WORK/thermoRestart/0.005" "$WORK/thermoRestart/log.of"
+edit "$WORK/thermoRestart/system/controlDict" "re.sub(r'\nstartTime\s+[^;]*;', '\nstartTime 0.0025;', s)"
+rm -rf "$WORK/thermoRestart_vela"
+cp -r "$WORK/thermoRestart" "$WORK/thermoRestart_vela"
+runOF "$WORK/thermoRestart"
+runVela "$WORK/thermoRestart_vela"
+echo "== thermoRestart (0.0025 -> 0.005 s)"
+if compareCase "$WORK/thermoRestart" "$WORK/thermoRestart_vela" 0.005; then echo "thermoRestart: PASS"; else
+    echo "thermoRestart: FAIL"
+    fail=1
+fi
+
+for c in ccf mu htc; do
+    echo "== must-fail control: $c"
+    ref=rivulet
+    [ $c = htc ] && ref=thermo
+    if compareCase "$WORK/$ref" "$WORK/${c}_vela" 0.0025 0.005 > "$WORK/$c.compare" 2>&1; then
+        cat "$WORK/$c.compare"
+        echo "control $c: the comparison passed (it must fail)  FAIL"
+        fail=1
+    else
+        grep FAILED "$WORK/$c.compare" | head -5
+        echo "control $c: detected"
+    fi
+done
+
+[ $fail = 0 ] && echo "film validation: PASS" || { echo "film validation: FAIL"; exit 1; }

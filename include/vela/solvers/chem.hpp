@@ -25,11 +25,19 @@ namespace vela::solvers {
 class ChemFoamSolver {
 public:
     ChemFoamSolver(const std::string& caseDir, std::ostream& log);
+    ~ChemFoamSolver();
     int run();
     void postProcess(const std::vector<std::string>& times);
 
 private:
     void write();
+    // controlDict functions: psiReactionsSensitivityAnalysis (the only
+    // function object that runs in chemFoam; others are reported and
+    // skipped).
+    struct Sensitivity;
+    void readFunctions();
+    void executeFunctions();
+    std::vector<std::unique_ptr<Sensitivity>> sensitivity_;
     io::FieldData uniformField(const std::string& name, const io::DimensionSet& dims, double value) const;
 
     std::ostream& log_;

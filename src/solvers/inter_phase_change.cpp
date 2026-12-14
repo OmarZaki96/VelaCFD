@@ -15,6 +15,7 @@
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::solvers {
@@ -93,8 +94,24 @@ struct Rates {
 
 // ============================================================== set-up
 
+namespace {
+// The case runs interPhaseChangeDyMFoam (system/controlDict application).
+bool dyMApplication(const std::string& caseDir) {
+    const std::string f = caseDir + "/system/controlDict";
+    if (!io::fileExists(f)) return false;
+    const io::Dictionary cd = io::readDictionary(f);
+    return cd.getOrDefault<std::string>("application", "") == "interPhaseChangeDyMFoam";
+}
+}  // namespace
+
 InterPhaseChangeSolver::InterPhaseChangeSolver(const std::string& caseDir, std::ostream& log)
-    : InterSolver(caseDir, log, DeferSetup{}) {
+    : InterSolver(caseDir, log, [&] {
+          DeferSetup d;
+          // interPhaseChangeDyMFoam: interPhaseChangeFoam on a dynamicFvMesh
+          // (interPhaseChangeFoam itself reads no dynamicMeshDict).
+          d.movingMesh = dyMApplication(caseDir);
+          return d;
+      }()) {
     if (lts_)
         io::refuse("interPhaseChangeFoamLTS",
                    "local time stepping (localEuler) is not available in interPhaseChangeFoam cases");
@@ -122,6 +139,9 @@ InterPhaseChangeSolver::InterPhaseChangeSolver(const std::string& caseDir, std::
     momentumSp_ = &contErr_;
     startTimeIndex_ = time_->timeIndex();
     createTurbulence();
+    // interPhaseChangeDyMFoam: no initCorrectPhi.H; rAU (1 until the first
+    // pressure corrector) and Uf.
+    if (meshDynamic()) setupCorrectPhiAndMotion(false);
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -328,9 +348,30 @@ void InterPhaseChangeSolver::step() {
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d->getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    // readDyMControls.H: correctPhi defaults to on for a moving mesh.
+    const bool correctPhi = meshMoving() && d->getOrDefault<bool>("correctPhi", true);
+    const bool moveMeshOuter = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
+    if (meshMoving()) {
+        d->findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
+        // divU = div(absolute phi) on the mesh at the start of the step,
+        // for CorrectPhi after the motion.
+        if (correctPhi) {
+            fv::surfaceScalarField absPhi(*ctx_, "phiAbs");
+            absPhi.values() = phi_->values().clone();
+            makeRelative(absPhi, -1);
+            correctPhiDivU_ = fv::fvc::div(absPhi).internal().clone();
+        }
+    }
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
+        if (meshMoving() && (outer == 1 || moveMeshOuter)) {
+            // mesh.update(); gh and ghf on the moved mesh; with correctPhi
+            // the corrected flux of Uf made relative (no mixture update).
+            moveMesh(correctPhi, final);
+            makeGh(false);
+            profileMark("mesh motion");
+        }
         storePrevIter();
         // mixture->correct() is a no-op: the v1912 cavitation models
         // override it with an empty body, so the mixture viscosity keeps

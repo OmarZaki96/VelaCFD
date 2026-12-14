@@ -67,10 +67,12 @@ void IncompressibleSolver::createMeshMotion(double t0) {
         }
     }
     polyMesh_ = movedMesh_.get();
+    if (ctx_) ctx_->registry().setPolyMesh(polyMesh_);
 }
 
 void IncompressibleSolver::setupMeshMotion() {
     if (!meshDynamic()) return;
+    mesh_->allowCrankNicolsonMotion(crankNicolsonOnMovingMesh());
     if (motion_) {
         if (turbulence_ && !turbulence_->supportsMeshMotion()) {
             io::refuse("dynamicMesh", "the " + turbulence_->type() + " model on a moving mesh is not supported yet");
@@ -110,6 +112,17 @@ void IncompressibleSolver::setupMeshMotion() {
         meshPhiHost_ = m.values().toHost();
         meshPhi_.assign(meshPhiHost_);
     }
+    // fvc::meshPhi(U) follows ddt(U)'s scheme: Crank-Nicolson averages it.
+    {
+        const fv::DdtScheme ds = schemes_.ddt("ddt(" + U_->name() + ")");
+        meshPhiPsi_ = ds.kind == fv::DdtScheme::Kind::CrankNicolson && crankNicolsonOnMovingMesh() ? ds.psi : scalar(-1);
+        meshPhiOld_ = meshPhi_.clone();
+        meshPhiCNStart_ = -1;
+        if (crankNicolsonMeshPhi() && case_.hasField("meshPhiCN_0", startTimeName_))
+            io::refuse("dynamicMesh", startTimeName_ +
+                                          "/meshPhiCN_0: restarting a Crank-Nicolson run on a moving mesh is not "
+                                          "supported yet");
+    }
     // createUfIfPresent.H: Uf from the file, else interpolate(U). (The
     // compressible solvers create rhoUf themselves.)
     Uf_ = Array<Vec3>(ctx_->nFaces());
@@ -127,8 +140,67 @@ void IncompressibleSolver::setupMeshMotion() {
     UfOld_ = Uf_.clone();
 }
 
-void IncompressibleSolver::makeRelative(fv::surfaceScalarField& phi, scalar sign) {
+const Array<scalar>& IncompressibleSolver::ddtMeshPhi(long long timeIndex) {
+    if (!crankNicolsonMeshPhi()) return meshPhi_;
+    const label nf = ctx_->nFaces();
+    const long long ti = timeIndex >= 0 ? timeIndex : time_->timeIndex();
+    const scalar oc = meshPhiPsi_;
+    if (meshPhiCNStart_ < 0 || meshPhiCN0_.size() != nf) {
+        // Created now (zero, stamped with this time index): not evaluated
+        // in this time step.
+        meshPhiCNStart_ = ti;
+        meshPhiCN0_ = Array<scalar>(nf);
+        scalar* m0 = meshPhiCN0_.data();
+        parallel_for(nf, VELA_LAMBDA(label f) { m0[f] = 0; });
+    } else if (ti != meshPhiCNStart_) {
+        // meshPhiCN_0 = coef0 meshPhi.oldTime() - ocCoeff meshPhiCN_0
+        const scalar c0 = ti > meshPhiCNStart_ + 1 ? 1 + oc : scalar(1);
+        scalar* m0 = meshPhiCN0_.data();
+        const scalar* po = meshPhiOld_.data();
+        parallel_for(nf, VELA_LAMBDA(label f) { m0[f] = c0 * po[f] - oc * m0[f]; });
+    }
+    // coef meshPhi - ocCoeff meshPhiCN_0
+    const scalar c = ti > meshPhiCNStart_ ? 1 + oc : scalar(1);
+    if (meshPhiCN_.size() != nf) meshPhiCN_ = Array<scalar>(nf);
+    scalar* r = meshPhiCN_.data();
     const scalar* m = meshPhi_.data();
+    const scalar* m0 = meshPhiCN0_.data();
+    parallel_for(nf, VELA_LAMBDA(label f) { r[f] = c * m[f] - oc * m0[f]; });
+    return meshPhiCN_;
+}
+
+// movingWallVelocity: Up = (Cf - Cf0)/deltaT with its normal component
+// replaced by the mesh flux's, Un = meshPhi/|Sf| (fvc::meshPhi(U), one call
+// per patch).
+bool IncompressibleSolver::updateMovingWallVelocity() {
+    const double dt = time_->deltaT();
+    const MeshGeometry& g = mesh_->hostGeometry();
+    const std::vector<Vec3>& cf0 = mesh_->oldFaceCentres();
+    fv::volVectorField& U = *U_;
+    bool any = false;
+    for (label i = 0; i < U.nPatches(); ++i) {
+        auto* mp = dynamic_cast<fv::MixedPatchField<Vec3>*>(&U.patchField(i));
+        if (!mp || mp->type() != "movingWallVelocity") continue;
+        any = true;
+        const std::vector<scalar> mph = ddtMeshPhi().toHost();
+        if (mp->size() == 0) continue;
+        const label s0 = mp->start();
+        std::vector<Vec3> up(static_cast<std::size_t>(mp->size()));
+        for (label k = 0; k < mp->size(); ++k) {
+            const label f = s0 + k;
+            const Vec3 Uc = (g.faceCentres[f] - cf0[f]) / static_cast<scalar>(dt);
+            const scalar magSf = mag(g.faceAreas[f]);
+            const Vec3 n = g.faceAreas[f] / magSf;
+            const scalar Un = mph[f] / (magSf + kVSmallMotion);
+            up[k] = Uc + n * (Un - dot(n, Uc));
+        }
+        mp->refValue().assign(up);
+    }
+    return any;
+}
+
+void IncompressibleSolver::makeRelative(fv::surfaceScalarField& phi, scalar sign) {
+    const scalar* m = ddtMeshPhi().data();
     scalar* ph = phi.values().data();
     parallel_for(phi.values().size(), VELA_LAMBDA(label f) { ph[f] -= sign * m[f]; });
 }
@@ -188,6 +260,8 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
 
     // meshPhi = swept volume / deltaT (zero on empty faces).
     const fv::FvView v = ctx_->view();
+    // meshPhi.oldTime(): the mesh flux of the previous time step.
+    if (newStep && crankNicolsonMeshPhi()) meshPhiOld_ = meshPhi_.clone();
     {
         const scalar rDt = scalar(1) / static_cast<scalar>(dt);
         const scalar* sv = mesh_->sweptVolumes().data();
@@ -196,28 +270,9 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         meshPhiHost_ = meshPhi_.toHost();
     }
 
-    // movingWallVelocity: Up = (Cf - Cf0)/deltaT with its normal component
-    // replaced by the mesh flux's, Un = meshPhi/|Sf|.
-    const MeshGeometry& g = mesh_->hostGeometry();
-    const std::vector<Vec3>& cf0 = mesh_->oldFaceCentres();
+    // dynamicMotionSolverFvMesh::update: U.correctBoundaryConditions().
     fv::volVectorField& U = *U_;
-    bool walls = false;
-    for (label i = 0; i < U.nPatches(); ++i) {
-        auto* mp = dynamic_cast<fv::MixedPatchField<Vec3>*>(&U.patchField(i));
-        if (!mp || mp->type() != "movingWallVelocity" || mp->size() == 0) continue;
-        const label s0 = mp->start();
-        std::vector<Vec3> up(static_cast<std::size_t>(mp->size()));
-        for (label k = 0; k < mp->size(); ++k) {
-            const label f = s0 + k;
-            const Vec3 Uc = (g.faceCentres[f] - cf0[f]) / static_cast<scalar>(dt);
-            const scalar magSf = mag(g.faceAreas[f]);
-            const Vec3 n = g.faceAreas[f] / magSf;
-            const scalar Un = meshPhiHost_[f] / (magSf + kVSmallMotion);
-            up[k] = Uc + n * (Un - dot(n, Uc));
-        }
-        mp->refValue().assign(up);
-        walls = true;
-    }
+    const bool walls = crankNicolsonMeshPhi() ? refreshMovingWallsCN(true) : updateMovingWallVelocity();
     // correctUphiBCs: the patches that fix U are evaluated on the moved mesh
     // (the others when U is next corrected).
     if (walls && !correctPhi) U.correctFixedValueBoundaries();
@@ -229,7 +284,9 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         parallel_for(
             v.m.nFaces, VELA_LAMBDA(label f) { ph[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf[f]) : scalar(0); });
         // correctUphiBCs (inside CorrectPhi): the patches that fix U are
-        // evaluated with this absolute flux.
+        // evaluated with this absolute flux (their coefficients updated
+        // again).
+        refreshMovingWallsCN(true);
         U.correctFixedValueBoundaries();
         correctPhiAfterMotion();
         makeFluxRelative(*phi_);
@@ -319,7 +376,12 @@ void IncompressibleSolver::correctPhiAfterMotion() {
             ? case_.fvSolution().subDict(algorithm_).getOrDefault<label>("nNonOrthogonalCorrectors", 0)
             : 0;
     for (label nonOrth = 0; nonOrth <= nNonOrth; ++nonOrth) {
-        const fv::volScalarField divPhi = fv::fvc::div(*phi_);
+        fv::volScalarField divPhi = fv::fvc::div(*phi_);
+        if (correctPhiDivU_.size() > 0) {
+            scalar* dp = divPhi.internal().data();
+            const scalar* du = correctPhiDivU_.data();
+            parallel_for(v.m.nCells, VELA_LAMBDA(label c) { dp[c] -= du[c]; });
+        }
         fv::fvScalarMatrix pcorrEqn = fv::fvm::laplacian(rAUf, pcorr, lapS, gradS) == divPhi.internal();
         if (pcorr.needReference()) pcorrEqn.setReference(0, 0);
         logSolve(pcorrEqn.solve(linearSolver("pcorr")), false);
@@ -340,7 +402,9 @@ void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data
         mp.values() = meshPhi_.clone();
         data.push_back(toFieldData(mp, dimensions(0, 3, -1)));
     }
-    if (momentumUf_)
+    if (!writeFaceVelocity_) {
+        // rhoCentralDyMFoam keeps no face velocity
+    } else if (momentumUf_)
         data.push_back(toFieldData(*ctx_, "rhoUf", Uf_, dimensions(1, -2, -1)));
     else
         data.push_back(toFieldData(*ctx_, "Uf", Uf_, dimensions(0, 1, -1)));

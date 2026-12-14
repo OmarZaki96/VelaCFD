@@ -11,6 +11,8 @@
 #                     without reflected rays, 1 iteration
 #   carSolarPanelReflected  the same with the tutorial's reflected rays
 #                     (qreflective_0/1 compared too)
+#   carSolarPanelRoof the tutorial with its prghTotalPressure roof, tight
+#                     solvers, U/p_rgh/T compared too
 #   twistedBoxTracking  the tutorial's block mesh with three corners moved
 #                     (warped quads), buoyantPimpleFoam over 800 s with sun
 #                     tracking every 300 s; compared at 300, 600 and 800 s
@@ -25,8 +27,9 @@
 #   finUncoupled      the fin with wallCoupled false: the absorbed light heats
 #                     the wall cells (Ru); 5 tight iterations, T/U/p_rgh too
 #
-# The tutorial's p_rgh roof condition (prghTotalPressure, not supported yet)
-# is fixedValue in both codes; the solar fluxes do not depend on the flow.
+# Except in carSolarPanelRoof (the tutorial's prghTotalPressure roof, U,
+# p_rgh and T compared) the roof is fixedValue in both codes; the solar
+# fluxes do not depend on the flow.
 # Must-fail controls scale every absorptivity by 1.001 in the VelaCFD copy;
 # that comparison must FAIL.
 #
@@ -100,7 +103,7 @@ PYEOF
 }
 
 cases=()
-declare -A app=() times=() flow=() extra=()
+declare -A app=() times=() flow=() extra=() alias=()
 
 c="$WORK/carSolarPanel"
 baseCase "$c"
@@ -117,6 +120,22 @@ cases+=(carSolarPanelReflected)
 app[carSolarPanelReflected]=buoyantSimpleFoam
 times[carSolarPanelReflected]=1
 extra[carSolarPanelReflected]="qreflective_0 qreflective_1"
+# The tutorial as it is (prghTotalPressure roof), tight solvers, the flow
+# compared too.
+c="$WORK/carSolarPanelRoof"
+rm -rf "${c:?}" && cp -r "$WORK/carSolarPanel" "$c"
+cp "$TUT/0.orig/p_rgh" "$c/0/p_rgh"
+for k in $(foamDictionary -entry solvers -keywords "$c/system/fvSolution"); do
+    fd -entry "solvers/$k/tolerance" -set 1e-12 "$c/system/fvSolution"
+    fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
+done
+cases+=(carSolarPanelRoof)
+app[carSolarPanelRoof]=buoyantSimpleFoam
+times[carSolarPanelRoof]=1
+flow[carSolarPanelRoof]=1
+# The Debian v1912 build's reconstruct (tensor & vector aliasing) shifts U
+# in the snappy mesh's cells; Vela reproduces it for the comparison only.
+alias[carSolarPanelRoof]=tensor
 
 c="$WORK/twistedBoxTracking"
 twistedBox "$c"
@@ -200,7 +219,7 @@ for name in "${cases[@]}"; do
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
     (cd "$c" && $a > "log.$a" 2>&1) || { echo "$name: $a failed"; tail "$c/log.$a"; exit 1; }
-    "$BUILD/vela" -strict -case "$v" > "$v/log.vela" 2>&1 || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
+    VELA_EMULATE_V1912_ALIASING=${alias[$name]:-} "$BUILD/vela" -strict -case "$v" > "$v/log.vela" 2>&1 || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($a)" "$v/log.vela" || { echo "$name: vela did not run $a"; fail=1; }
     a1=$(grep -m1 "potential' direct hits" "$c/log.$a")
     a2=$(grep -m1 "potential' direct hits" "$v/log.vela")
@@ -224,7 +243,7 @@ t, n = re.subn(r"(absorptivity\s*\()([^)]*)\)",
 assert n > 0, "no absorptivity found"
 open(p, "w").write(t)
 PYEOF
-    "$BUILD/vela" -strict -case "${v}_control" > "${v}_control/log.vela" 2>&1 || {
+    VELA_EMULATE_V1912_ALIASING=${alias[$name]:-} "$BUILD/vela" -strict -case "${v}_control" > "${v}_control/log.vela" 2>&1 || {
         echo "$name: control run failed"
         fail=1
         continue

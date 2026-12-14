@@ -81,16 +81,23 @@ MultiphaseInterSolver::MultiphaseInterSolver(const std::string& caseDir, std::os
           // An incompressible mixture: a closed domain needs pRefCell.
           d.pressureReference = true;
           d.mrf = MRFUse::full;
+          // v1912 multiphaseInterFoam runs on a dynamicFvMesh (its
+          // tutorial mixerVesselAMI2D names the multiphaseInterDyMFoam of
+          // older versions); refinement is not ported.
+          d.movingMesh = true;
           return d;
       }()) {
     if (lts_)
         io::refuse("multiphaseInterFoamLTS",
                    "local time stepping (localEuler) in multiphaseInterFoam cases is not implemented yet");
-    for (const char* term : {"ddt(alpha)", "ddt(rho,U)", "ddt(U)"}) {
-        if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
-            io::refuse("multiphaseInterFoamDdt",
-                       case_.fvSchemes().sourceName() + ": ddtSchemes " + term +
-                           " must be Euler in multiphaseInterFoam cases (CrankNicolson is not implemented yet)");
+    // The phase fractions are always advanced explicitly (v1912's
+    // multiphaseMixture never reads ddt(alpha)); the momentum equation and
+    // ddtCorr take Euler or CrankNicolson.
+    for (const char* term : {"ddt(rho,U)", "ddt(U)"}) {
+        const fv::DdtScheme::Kind k = schemes_.ddt(term).kind;
+        if (k != fv::DdtScheme::Kind::Euler && k != fv::DdtScheme::Kind::CrankNicolson)
+            io::refuse("multiphaseInterFoamDdt", case_.fvSchemes().sourceName() + ": ddtSchemes " + term +
+                                                     " must be Euler or CrankNicolson in multiphaseInterFoam cases");
     }
     if (!fvOptions_->empty())
         io::refuse("multiphaseInterFoamFvOptions", "fvOptions in multiphaseInterFoam cases are not implemented yet");
@@ -98,7 +105,7 @@ MultiphaseInterSolver::MultiphaseInterSolver(const std::string& caseDir, std::os
     initMultiphaseFields();
     startTimeIndex_ = time_->timeIndex();
     createTurbulence();
-    correctPhiInitial();
+    setupCorrectPhiAndMotion();
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -808,6 +815,7 @@ void MultiphaseInterSolver::alphaCourantNumber(scalar& meanCo, scalar& maxCo) co
 void MultiphaseInterSolver::step() {
     clearSolverRecords();
     storeOldTimes();
+    rho00_ = std::move(rho0_);
     rho0_ = rho_->internal().clone();
     const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
     static const io::Dictionary empty;
@@ -823,9 +831,21 @@ void MultiphaseInterSolver::step() {
     // the step (their old-time values); the limiter sees the current ones.
     std::vector<Array<scalar>> stepOld;
     for (const Phase& ph : phases_) stepOld.push_back(ph.alpha->internal().clone());
+    // readDyMControls.H: correctPhi defaults to on for a moving mesh.
+    const bool correctPhi = meshMoving() && d->getOrDefault<bool>("correctPhi", true);
+    const bool moveMeshOuter = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
+    if (meshMoving()) d->findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
+        if (meshMoving() && (outer == 1 || moveMeshOuter)) {
+            // mesh.update(); gh and ghf on the moved mesh; with correctPhi
+            // the corrected flux of Uf made relative (multiphaseMixture's
+            // correct() then changes nothing for Newtonian phases).
+            moveMesh(correctPhi, final);
+            makeGh(false);
+            profileMark("mesh motion");
+        }
         storePrevIter();
         for (std::size_t k = 0; k < phases_.size(); ++k) phases_[k].old = stepOld[k].clone();
         solveMixture();

@@ -47,6 +47,12 @@ static void testLexer() {
     CHECK(c[3].isWord("List<word>"));  // non-numeric lists stay as tokens
     CHECK(toString(c) == "nonuniform List<vector> 2((1 2 3) (4 5 6)) List<scalar> 3(7 7 7) List<word> 1(wall)");
 
+    // '[' and ']' inside a word belong to it (OpenFOAM's thermoData names);
+    // at the start of a token they are dimension-set brackets.
+    const TokenList b = tokenize("H3PO3__[P(OH)3] { } [0 1 -1 0 0 0 0]");
+    CHECK(b.size() >= 4 && b[0].isWord("H3PO3__[P(OH)3]") && b[1].isPunct('{'));
+    CHECK(!b[3].isWord());
+
     CHECK(throwsParseError([] { tokenize("\"unterminated"); }, "unterminated string"));
     CHECK(throwsParseError([] { tokenize("/* never closed"); }, "unterminated"));
 }

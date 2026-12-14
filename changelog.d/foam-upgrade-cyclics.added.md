@@ -1,0 +1,1 @@
+- `vela foamUpgradeCyclics` splits old-style cyclic patches into `_half0`/`_half1` pairs in the mesh and every field, writing the same files as OpenFOAM v1912's foamUpgradeCyclics.

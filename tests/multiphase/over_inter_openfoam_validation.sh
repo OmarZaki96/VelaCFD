@@ -1,0 +1,278 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gates for overInterDyMFoam (interFoam on overset meshes):
+# VelaCFD (`vela`) against a real OpenFOAM v1912 overInterDyMFoam on the
+# twoSimpleRotors tutorial (blockMesh + topoSet + subsetMesh + setFields: two
+# counter-rotating rotor meshes, cellVolumeWeight interpolation, a
+# water/air interface crossing both rotors and the background):
+#   twoSimpleRotorsLaminar   laminar, the tutorial's PIMPLE loop (2 outer
+#                            correctors, 3 pressure correctors, MULESCorr with
+#                            3 alpha correctors and 2 subcycles), 3 steps
+#   twoSimpleRotorsExplicit  laminar, explicit MULES (MULESCorr no) with 3
+#                            alpha correctors and 1 outer corrector, 3 steps
+#   twoSimpleRotorsTutorial  the tutorial's kEpsilon and its time-step
+#                            control (maxCo 1.5, maxAlphaCo 2) for 0.03 s,
+#                            its probes function object; the time-step
+#                            sequence must be identical
+#   floatingBodyTutorial     a six-DoF floating box on its own overset mesh
+#                            (coarsened), the tutorial's settings to 0.1 s
+# All cases tighten the linear solvers (PBiCGStab/DILU to 1e-15, relTol 0)
+# and compare alpha.water, p_rgh, p, U, phi and the overset fields
+# (cellTypes, zoneID) to 1e-8 of their largest reference values (the
+# turbulence fields too in the tutorial case); the codes agree to ~1e-11.
+# VelaCFD runs with -strict.
+#
+# Must-fail controls: each comparison is repeated with the first rotor's
+# angular velocity (floatingBody: the body's density) raised by 0.1% in the
+# VelaCFD copy, and must FAIL.
+#
+# Usage: source <OpenFOAM>/etc/bashrc; tests/multiphase/over_inter_openfoam_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: over_inter_openfoam_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+command -v overInterDyMFoam >/dev/null || { echo "OpenFOAM is not sourced (overInterDyMFoam not found)"; exit 1; }
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+COMPARE="$HERE/../solvers/compare_fields.py"
+
+TUT=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/multiphase/overInterDyMFoam/twoSimpleRotors" ]; then TUT=$d; break; fi
+done
+[ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
+echo "== OpenFOAM: $(command -v overInterDyMFoam), tutorials: $TUT, work dir: $WORK"
+
+# Ubuntu's v1912 package aborts in dictionary::digest() (SHA1 stream); a
+# one-function shim library replaces it.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
+of() { LD_PRELOAD="$PRELOAD" "$@"; }
+fd() { foamDictionary "$@" >/dev/null; }
+
+# The mesh and the initial fields (the tutorial's Allrun.pre), made once.
+MESH="$WORK/mesh"
+rm -rf "$MESH"
+cp -r "$TUT/multiphase/overInterDyMFoam/twoSimpleRotors" "$MESH"
+chmod -R u+w "$MESH"
+(cd "$MESH" && of blockMesh > log.blockMesh 2>&1 && of topoSet > log.topoSet1 2>&1 &&
+    of subsetMesh box -patch hole -overwrite > log.subsetMesh 2>&1 && of topoSet > log.topoSet2 2>&1 &&
+    rm -rf 0 && cp -r 0.orig 0 && of setFields > log.setFields 2>&1) ||
+    { echo "mesh generation failed"; tail "$MESH"/log.*; exit 1; }
+
+# newCase dst: the prepared case with tight linear solvers and full-precision
+# output.
+newCase() {
+    local c=$1
+    rm -rf "$c"
+    mkdir -p "$c"
+    cp -r "$MESH/0" "$MESH/constant" "$MESH/system" "$c/"
+    tightenCase "$c"
+}
+
+# tightenCase dst: tight linear solvers and full-precision output.
+tightenCase() {
+    local c=$1
+    fd -entry startFrom -set startTime "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry timePrecision -set 10 "$c/system/controlDict"
+    local tight='{ solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }'
+    for k in p_rgh p_rghFinal pcorr pcorrFinal; do
+        fd -entry "solvers/$k" -set "$tight" "$c/system/fvSolution"
+    done
+    fd -entry 'solvers/"(U|k|epsilon).*"' -set "$tight" "$c/system/fvSolution"
+    for k in solver smoother preconditioner tolerance relTol; do
+        fd -entry "solvers/\"alpha.water.*\"/$k" -remove "$c/system/fvSolution" || true
+    done
+    for e in "solver PBiCGStab" "preconditioner DILU" "tolerance 1e-15" "relTol 0"; do
+        fd -entry "solvers/\"alpha.water.*\"/${e% *}" -add "${e#* }" "$c/system/fvSolution"
+    done
+}
+
+# strictCase dst endTime: laminar, fixed 1 ms steps, every step written.
+strictCase() {
+    local c=$1
+    newCase "$c"
+    fd -entry endTime -set "$2" "$c/system/controlDict"
+    fd -entry deltaT -set 0.001 "$c/system/controlDict"
+    fd -entry adjustTimeStep -set no "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set 1 "$c/system/controlDict"
+    fd -entry functions -remove "$c/system/controlDict"
+    fd -entry simulationType -set laminar "$c/constant/turbulenceProperties"
+    rm -f "$c/0/k" "$c/0/epsilon" "$c/0/nut"
+    fd -entry 'solvers/"(U|k|epsilon).*"' -remove "$c/system/fvSolution"
+    fd -entry 'divSchemes/div(phi,k)' -remove "$c/system/fvSchemes"
+    fd -entry 'divSchemes/div(phi,epsilon)' -remove "$c/system/fvSchemes"
+}
+
+cases=()
+declare -A extraFields=()
+
+c="$WORK/twoSimpleRotorsLaminar"
+strictCase "$c" 0.003
+cases+=("twoSimpleRotorsLaminar 0.003")
+
+c="$WORK/twoSimpleRotorsExplicit"
+strictCase "$c" 0.003
+fd -entry 'solvers/"alpha.water.*"/MULESCorr' -set no "$c/system/fvSolution"
+fd -entry PIMPLE/nOuterCorrectors -set 1 "$c/system/fvSolution"
+cases+=("twoSimpleRotorsExplicit 0.003")
+
+# The tutorial's settings: kEpsilon, maxCo/maxAlphaCo time-step control, the
+# probes function object (the coded alphaVol one is dropped: it needs a
+# compiler at run time).
+c="$WORK/twoSimpleRotorsTutorial"
+newCase "$c"
+fd -entry endTime -set 0.03 "$c/system/controlDict"
+fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+fd -entry functions/alphaVol -remove "$c/system/controlDict"
+# v1912's probes never reads its name keyword (the output directory is the
+# dictionary's name): -strict would report it.
+fd -entry functions/probes/name -remove "$c/system/controlDict"
+cases+=("twoSimpleRotorsTutorial 0.03")
+extraFields[twoSimpleRotorsTutorial]="k epsilon nut"
+
+# floatingBody: a six-DoF floating box on its own overset mesh (Newmark,
+# line constraint), coarsened (background 20x20x18, body 10x10x12 before
+# the subset), the tutorial's kEpsilon, PIMPLE loop and time-step control to
+# 0.1 s. The codeStream moment of inertia becomes its value (codeStream needs
+# a compiler at run time); the coded alphaVol function object is dropped.
+FB="$WORK/floatingBodyMesh"
+rm -rf "$FB"
+cp -r "$TUT/multiphase/overInterDyMFoam/floatingBody" "$FB"
+chmod -R u+w "$FB"
+sed -i 's/(40 40 45)/(10 10 12)/' "$FB/floatingBody/system/blockMeshDict"
+sed -i 's/(80 80 70)/(20 20 18)/' "$FB/background/system/blockMeshDict"
+python3 - "$FB/background/constant/dynamicMeshDict" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+i = s.index("momentOfInertia")
+j = s.index("{", i)
+depth, k = 0, j
+while True:
+    if s[k] == "{":
+        depth += 1
+    elif s[k] == "}":
+        depth -= 1
+        if depth == 0:
+            break
+    k += 1
+end = s.index(";", k) + 1
+# mass/12 diag(Ly^2 + Lz^2, Lx^2 + Lz^2, Lx^2 + Ly^2), mass = 700*0.24*0.24*0.4
+s = s[:i] + "momentOfInertia (0.29245440000000006 0.29245440000000006 0.1548288);" + s[end:]
+open(p, "w").write(s)
+PY
+(cd "$FB/floatingBody" && of blockMesh > log.blockMesh 2>&1 && of topoSet > log.topoSet 2>&1 &&
+    of subsetMesh -overwrite c0 -patch floatingObject > log.subsetMesh 2>&1) &&
+    (cd "$FB/background" && of blockMesh > log.blockMesh 2>&1 &&
+        of mergeMeshes . ../floatingBody -overwrite > log.mergeMeshes 2>&1 && of topoSet > log.topoSet 2>&1 &&
+        rm -rf 0 && cp -r 0.orig 0 && of setFields > log.setFields 2>&1) ||
+    { echo "floatingBody mesh generation failed"; tail "$FB"/*/log.*; exit 1; }
+c="$WORK/floatingBodyTutorial"
+rm -rf "$c"
+mkdir -p "$c"
+cp -r "$FB/background/0" "$FB/background/constant" "$FB/background/system" "$c/"
+tightenCase "$c"
+fd -entry endTime -set 0.1 "$c/system/controlDict"
+fd -entry writeInterval -set 0.05 "$c/system/controlDict"
+fd -entry functions/alphaVol -remove "$c/system/controlDict"
+fd -entry functions/probes/name -remove "$c/system/controlDict"
+cases+=("floatingBodyTutorial 0.1")
+extraFields[floatingBodyTutorial]="k epsilon nut"
+
+# --- run and compare -----------------------------------------------------------
+fields="alpha.water p_rgh p U phi cellTypes zoneID"
+tol=1e-8
+fail=0
+vela() {  # case-dir log-file
+    "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+}
+for entry in "${cases[@]}"; do
+    read -r name tEnd <<<"$entry"
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
+    c="$WORK/$name"
+    v="$WORK/${name}_vela"
+    rm -rf "$v" "${v}_control"
+    cp -r "$c" "$v"
+    # -strict: the libs entry is OpenFOAM's (overset, fvMotionSolvers).
+    fd -entry libs -remove "$v/system/controlDict"
+    cp -r "$v" "${v}_control"
+    (cd "$c" && of overInterDyMFoam > log.overInterDyMFoam 2>&1) ||
+        { echo "$name: overInterDyMFoam failed"; tail "$c/log.overInterDyMFoam"; exit 1; }
+    vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
+    grep -q "^VelaCFD .* vela (overInterDyMFoam)" "$v/log.vela" ||
+        { echo "$name: vela did not run overInterDyMFoam"; fail=1; }
+    echo "== $name (t = $tEnd, tolerance $tol)"
+    python3 "$COMPARE" "$v/$tEnd" "$c/$tEnd" "$tol" $fields ${extraFields[$name]:-} || fail=1
+    if [ -d "$c/postProcessing/probes" ]; then
+        python3 - "$v/postProcessing/probes/0" "$c/postProcessing/probes/0" "$tol" <<'PY' || fail=1
+import os, re, sys
+ok = True
+for f in ("p", "U"):
+    rows = []
+    for d in sys.argv[1:3]:
+        rows.append([[float(x) for x in re.findall(r"[-+0-9.eE]+", l)] for l in open(os.path.join(d, f))
+                     if l.strip() and not l.startswith("#")])
+    a, b = rows
+    ref = max(max(abs(x) for x in r[1:]) for r in b) or 1.0
+    d = max(max(abs(x - y) for x, y in zip(u, w)) for u, w in zip(a, b))
+    good = len(a) == len(b) and d <= float(sys.argv[3]) * ref
+    ok &= good
+    print(f"  probes/{f}: {len(b)} rows, max |diff| = {d:.3e} (rel {d / ref:.2e})" + ("" if good else "  FAILED"))
+sys.exit(0 if ok else 1)
+PY
+    fi
+    # The moved mesh points (the body's motion).
+    python3 - "$v/$tEnd/polyMesh/points" "$c/$tEnd/polyMesh/points" "$tol" <<'PY' || fail=1
+import re, sys
+def pts(p):
+    s = open(p).read()
+    s = s[s.index("}", s.index("FoamFile")) + 1:]
+    n = int(re.search(r"\n\s*(\d+)\s*\n\s*\(", s).group(1))
+    return [tuple(map(float, x.split())) for x in re.findall(r"\(([^()]*)\)", s)][:n]
+a, b = pts(sys.argv[1]), pts(sys.argv[2])
+ref = max(max(abs(x) for x in q) for q in b)
+d = max(max(abs(x - y) for x, y in zip(u, w)) for u, w in zip(a, b))
+good = len(a) == len(b) and d <= float(sys.argv[3]) * ref
+print(f"  points: {len(b)}, max |diff| = {d:.3e} (rel {d / ref:.2e})" + ("" if good else "  FAILED"))
+sys.exit(0 if good else 1)
+PY
+    a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
+    b=$(grep -E "^deltaT|^Time =" "$c/log.overInterDyMFoam" || true)
+    if [ "$a" = "$b" ]; then
+        echo "  time steps: identical"
+    else
+        echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head || true; fail=1
+    fi
+    # Must-fail control: the first rotor's omega x 1.001 (floatingBody: the
+    # body's density x 1.001).
+    sed -i -e '0,/omega  *20\.0;/s//omega 20.02;/' -e 's/rhoSolid  *700;/rhoSolid 700.7;/' \
+        "${v}_control/constant/dynamicMeshDict"
+    if cmp -s "${v}_control/constant/dynamicMeshDict" "$c/constant/dynamicMeshDict"; then
+        echo "  must-fail control: the perturbation did not apply"; fail=1; continue
+    fi
+    vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
+    if python3 "$COMPARE" "${v}_control/$tEnd" "$c/$tEnd" "$tol" $fields > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% rotation change"
+        cat "${v}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+done
+
+if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
+echo "== all overInterDyMFoam validation gates passed"

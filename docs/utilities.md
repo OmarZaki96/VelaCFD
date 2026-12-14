@@ -10,6 +10,8 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela setFields` | setFields | done |
 | `vela decomposePar`, `vela reconstructPar` | decomposePar, reconstructPar | done (methods simple, hierarchical, manual, scotch) |
 | `vela mapFields` | mapFields | done (`-consistent`) |
+| `vela mapFieldsPar` | mapFieldsPar | done (`-consistent`, cellVolumeWeight) |
+| `vela PDRsetFields` | PDRsetFields | done (dictionary obstacle files) |
 | `vela checkMesh` | checkMesh | done (default checks) |
 | `vela foamToVTK` | foamToVTK | done (VTK XML) |
 | `vela topoSet` | topoSet | done |
@@ -41,6 +43,37 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela createZeroDirectory` | createZeroDirectory | done |
 | `vela foamDictionary` | foamDictionary | done (no #includeFunc expansion, -diff-etc, -includes, -disableFunctionEntries) |
 | `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
+| `vela gmshToFoam` | gmshToFoam | done (ASCII formats 1, 2 and 4.1) |
+| `vela fluentMeshToFoam` | fluentMeshToFoam | done (ASCII meshes; no polyhedra) |
+| `vela datToFoam` | datToFoam | done |
+| `vela boxTurb` | boxTurb | done |
+| `vela applyBoundaryLayer` | applyBoundaryLayer | done (no -writeTurbulenceFields) |
+| `vela engineSwirl` | engineSwirl | done |
+| `vela wallFunctionTable` | wallFunctionTable | done |
+| `vela foamUpgradeCyclics` | foamUpgradeCyclics | done (ASCII writeFormat) |
+| `vela setExprFields` | setExprFields | done (volume expressions, dictionary form) |
+| `vela setExprBoundaryFields` | setExprBoundaryFields | done (patch expressions) |
+| `vela fluent3DMeshToFoam` | fluent3DMeshToFoam | done |
+| `vela ideasUnvToFoam` | ideasUnvToFoam | done (no DOF sets) |
+| `vela netgenNeutralToFoam` | netgenNeutralToFoam | done |
+| `vela tetgenToFoam` | tetgenToFoam | done |
+| `vela mshToFoam` | mshToFoam | done |
+| `vela plot3dToFoam` | plot3dToFoam | done (no collapsed cells) |
+| `vela gambitToFoam` | gambitToFoam | done (3-D linear elements) |
+| `vela cfx4ToFoam` | cfx4ToFoam | done |
+| `vela star4ToFoam` | star4ToFoam | done |
+| `vela vtkUnstructuredToFoam` | vtkUnstructuredToFoam | done |
+| `vela fireToFoam` | fireToFoam | done |
+| `vela foamToFireMesh` | foamToFireMesh | done |
+| `vela foamToStarMesh` | foamToStarMesh | done |
+| `vela writeMeshObj` | writeMeshObj | done |
+| `vela foamMeshToFluent` | foamMeshToFluent | done |
+| `vela adiabaticFlameT` | adiabaticFlameT | done |
+| `vela mixtureAdiabaticFlameT` | mixtureAdiabaticFlameT | done |
+| `vela equilibriumFlameT` | equilibriumFlameT | done |
+| `vela equilibriumCO` | equilibriumCO | done |
+| `vela ansysToFoam` | ansysToFoam | done (not over an existing mesh) |
+| `vela kivaToFoam` | kivaToFoam | done (no collocated points, no cyclic wedge) |
 
 ## setFields
 
@@ -208,6 +241,65 @@ cavity and pitzDaily split 6 ways, no processor holds more than 5% over
 the average, a second run gives the same files, OpenFOAM's reconstructPar
 gives back the original fields and OpenFOAM's icoFoam runs the decomposed
 cavity.
+
+## mapFieldsPar
+
+```
+vela mapFieldsPar <source case> -consistent [-case <dir>]
+                  [-sourceTime <time|latestTime>] [-subtract] [-fields <list>]
+                  [-mapMethod cellVolumeWeight] [-patchMapMethod faceAreaWeightAMI]
+                  [-noLagrangian]
+```
+
+Maps the volume fields of a source case conservatively onto the target
+case's start time, as OpenFOAM v1912's mapFieldsPar does (its meshToMesh
+`cellVolumeWeight` and `faceAreaWeightAMI` methods). The source path is
+relative to the working directory.
+
+- Source time: the source time nearest the target's start time, or
+  `-sourceTime` (nearest to the value, or `latestTime`).
+- Cells: each target cell takes the overlap-volume weighted mean of the
+  source cells it overlaps (weights normalised by their sum; overlaps of
+  at most 1e-6 of the source cell volume dropped). An existing target value
+  is scaled by 1 - sum(weights) first, as v1912 does, so it only survives in
+  cells the source does not reach. `-subtract` subtracts instead of adding.
+- Patches: every source patch is paired with the target patch of the same
+  name (a source patch the target lacks is an error). Each target face
+  takes the overlap-area weighted mean of the source faces it overlaps, for
+  the value and for every per-face entry (gradient, refValue, refGradient,
+  valueFraction, inletValue, outletValue). With `-subtract` the value is
+  minus the mapped source value.
+- A field the target time lacks is created with the source's patch types.
+  Fields are mapped by type (scalar, vector, symmTensor, tensor), each by
+  name, `.orig` files included; `-fields` takes a word or a list of words
+  and quoted regular expressions.
+- Surface and point fields of the target time are renamed
+  `<name>.unmapped` (`.unmapped01` and on if taken).
+- Mixed patches are re-evaluated on reading (refValue, refGradient and
+  valueFraction), so their written value is not the file's.
+
+Values equal only up to round-off are written as lists where OpenFOAM may
+write `uniform` (or the other way round); the numbers agree to round-off.
+
+Not supported yet (stop with `unsupported`): mapping without `-consistent`
+(system/mapFieldsDict `patchMap` and `cuttingPatches`), the `direct`,
+`mapNearest` and `correctedCellVolumeWeight` methods, other patch methods,
+regions, decomposed or coupled (cyclic, processor, mapped) patches, patch
+types other than calculated, fixedValue, zeroGradient, fixedGradient,
+mixed, inletOutlet, outletInlet, noSlip, slip, movingWallVelocity, the
+wall functions (kqR, epsilon, omega, nutk, nutU, nutLowRe, nutUSpalding,
+v2, f) and constraint types, a target patch type that differs from the
+source's, patches that do not cover each other (OpenFOAM aborts or maps
+garbage), sphericalTensor fields, compressed field files and clouds
+(pass `-noLagrangian`). `-subtract` on a case with empty patches fails as
+in v1912 (it maps the empty patch's missing values).
+
+The `mapFieldsPar` section of `tests/utilities/mesh_conversion_validation.sh`
+compares every target file with OpenFOAM's (to 1e-10): a graded box onto a
+uniform one and both ways with its polyhedral dual, existing fields,
+`-subtract`, `-fields`, the source-time choices, the icoFoam cavity onto a
+coarser mesh (phi moved to phi.unmapped) and pitzDaily after 15 simpleFoam
+iterations onto a coarser mesh.
 
 ## mapFields
 
@@ -1316,6 +1408,48 @@ variants with pattern/group selectors and extra caseProperties entries,
 `-parallel`, three cases both tools stop on, and a must-fail control: all
 identical.
 
+## PDRsetFields
+
+```bash
+vela PDRsetFields [-case <dir>] [-dict <file>] [-time <name>] [-dry-run]
+```
+
+Prepares a PDRFoam case from obstacle dictionaries, as OpenFOAM v1912's
+PDRsetFields does. `system/PDRsetFieldsDict` names the obstacle files
+(`obsFileDir`, `obsFileNames`; `<case>` is expanded) and the options
+(`overlaps`, `Cb_r`, `Cd_s`, `blockedFacePar`, `two_d`, `yCyclic`,
+`newFields`, `outerCombFac`, `deluge`, `UPatchBc` and the rest). Each
+obstacle file holds groups (`groupId`, `locations`, `enabled`, `scale`)
+of `box`, `cyl`/`cylinder`, `diag`/`diagbeam`, `wallbeam`,
+`grating`/`grate`, `louver`/`louvre` and `patch` obstacles. The tool
+places and trims the obstacles to the PDRblock of
+`system/PDRblockMeshDict`, writes them to `VTK/Obstacles.vtp`, adds the
+block/cylinder, block/block and triple intersection blocks, and
+accumulates porosity, area blockage, drag, obstacle counts and length
+scales on the i-j-k grid. It writes the PDRFoam fields of the time
+directory (`betav`, `Lobs`, `Aw`, `CR`, `CT`, `Nv`, `nsv`, `Bv`, `betai`,
+`Blong`, `Ep`, uniform `b`, `k`, `epsilon`, ...), the blocked face and cell
+sets, `system/PDRMeshDict` and `panelList`, all laid out as OpenFOAM
+writes them. The v1912 arithmetic is kept as it is, including its
+order-dependent scratch arrays and the cuboid trim that measures the
+overhang from the obstacle origin.
+
+The legacy obstacle and mesh tables (`-legacy`, `legacyObsSpec`,
+`legacyMeshSpec`), an `outer` region, a missing time directory (where
+OpenFOAM silently writes no fields) and a mesh in a time directory are
+refused.
+
+### Validation
+
+The `PDRsetFields` section of `tests/utilities/mesh_conversion_validation.sh`
+compares every written file, the log and the VTK obstacles byte for byte
+for the simplePipeCage tutorial and synthetic obstacle sets
+(`tests/utilities/make_pdr_case.py`). The sets cover overlapping, porous and
+partly outside boxes, gratings, x/y/z cylinders, diagonal beams, patches,
+louvres, groups and every option, plus `-time`, `-dry-run` and no
+obstacles: all identical. It also runs a must-fail control and three cases
+both tools reject.
+
 ## PDRblockMesh
 
 ```bash
@@ -1562,3 +1696,922 @@ every output format, the distributedTriSurfaceMesh tutorial's chain
 2 MB (every fourth also into ASCII and binary STL): 154 files, all
 identical. A must-fail control refines another level.
 
+## gmshToFoam
+
+```bash
+vela gmshToFoam [-case <dir>] [-region <name>] [-keepOrientation] <file.msh>
+```
+
+Converts a Gmsh mesh to `constant/polyMesh` as OpenFOAM v1912 does. Reads
+ASCII files of format 1 (`$NOD`/`$ELM`), 2.x and 4.1 (with `$Entities`;
+an entity without a physical tag takes the next number as its physical
+id, as v1912 reads it). Tetrahedra, pyramids, prisms and hexahedra become
+cells, triangles and quadrilaterals become faces; other element types are
+skipped in formats 1 and 2 and refused in format 4, where v1912 does not
+skip their lines and misreads the rest of the file. Hexahedra and prisms
+whose faces point inwards are turned round unless `-keepOrientation` is
+given (v1912 swaps only points 1 and 2 of a prism). Internal faces are
+numbered cell by cell as v1912's polyMesh-from-shapes constructor numbers
+them. Faces of a physical surface on the boundary go to a patch named
+after it (`type patch`), other boundary faces to `defaultFaces` (dropped
+when empty), and a physical surface made of internal faces becomes a
+faceZone and faceSet (its patch stays, empty). Each physical volume becomes
+a cellZone and cellSet. Binary files are refused.
+
+### Validation
+
+`tests/utilities/mesh_conversion_validation.sh` compares the whole
+`constant/` tree with OpenFOAM v1912 for synthetic meshes
+(`tests/utilities/make_gmsh_mesh.py`) in formats 1, 2.2 and 4.1: mixed
+hexahedra, prisms and pyramids, tetrahedra, inside-out cells with and
+without `-keepOrientation`, point and line elements, an internal faceZone,
+unassigned boundary faces and `-region`. A must-fail control converts the
+inside-out mesh with `-keepOrientation` in VelaCFD only; binary files and
+point elements in format 4 must be refused, and two runs must write the
+same bytes. The four Gmsh samples in OpenFOAM's source tree (formats 1,
+2.3, 2.4, 4.1) also convert identically.
+
+## fluentMeshToFoam
+
+```bash
+vela fluentMeshToFoam [-case <dir>] [-scale <factor>] [-2D <thickness>] [-writeSets] [-writeZones] <file.msh>
+```
+
+Converts an ASCII Fluent (or TGrid) mesh to `constant/polyMesh` as
+OpenFOAM v1912 does. Points, faces and cells are read from sections 10,
+13 and 12 (uniform or mixed groups; a TGrid cell group without an element
+type is all triangles in 2-D and tetrahedra in 3-D), zone types and names
+from sections 39/45, whose ids are decimal; other sections are skipped.
+Cells become tetrahedra, hexahedra, pyramids and prisms by v1912's face
+matching. A 2-D mesh is extruded into one layer of prisms and hexahedra
+(`-2D` thickness, else 2% of the bounding-box diagonal) with an empty
+`frontAndBackPlanes` patch. Each face zone becomes a patch: `patch` for
+inlet/outlet types, `wall`, `symmetry` (also axis); interior, interface,
+fan, radiator, porous-jump and similar zones stay internal, as does a zone
+whose first face is internal. Boundary faces left over go to
+`default_wall`. `-writeSets` writes a faceSet per face zone (none for a
+zone without a name) and, with more than one cell zone, a cellSet each;
+`-writeZones` (more than one cell zone) writes a cellZone and a faceZone
+of its internal faces per cell zone, and `boundaryAdjacentCellZones`.
+Binary sections and polyhedral cells are refused.
+
+### Validation
+
+The `fluentMeshToFoam` section of
+`tests/utilities/mesh_conversion_validation.sh` compares the whole
+`constant/` tree with OpenFOAM v1912 for the elbow tutorial (also with all
+options) and synthetic meshes (`tests/utilities/make_fluent_mesh.py`):
+mixed 3-D shapes, tetrahedra, 2-D quads and triangles, mixed groups, TGrid
+headers, sets and zones, a zone id above 9, unnamed zones and an outlet
+declared interior. A must-fail control scales VelaCFD's elbow by 1.001;
+binary sections and polyhedra must be refused, and two runs must write the
+same bytes.
+
+## datToFoam
+
+```bash
+vela datToFoam [-case <dir>] <file.dat>
+```
+
+Writes `constant/points.tmp` as OpenFOAM v1912's datToFoam does, for the
+biconic25-55Run35 recipe (its Allrun puts the file behind
+`constant/pointsHeader` as `polyMesh/points`). The second line of the file
+gives `i= <ni> j= <nj>`; then come all x values and all y values, i
+fastest. The first row and column are dropped, y below 1e-7 becomes 0, and
+the points are turned by 0.1 degree about x into one wedge side
+(z = -sin(0.1°) y), followed by the mirrored side. The list is written in
+controlDict's `writePrecision`, laid out as an OpenFOAM list (one line up
+to 10 points).
+
+### Validation
+
+The `datToFoam` section of `tests/utilities/mesh_conversion_validation.sh`
+requires `points.tmp` byte for byte as OpenFOAM v1912 writes it for the
+tutorial grid, with `writePrecision 6` and for a 3x3 grid. A must-fail
+control changes one coordinate in VelaCFD's copy.
+
+## fluent3DMeshToFoam
+
+```bash
+vela fluent3DMeshToFoam [-case <dir>] [-scale <f>] [-ignoreCellGroups '(names)']
+                        [-ignoreFaceGroups '(names)'] [-cubit] <file.msh>
+```
+
+Converts a 3-D ASCII Fluent mesh with cells of any shape (polyhedra and
+polygonal faces included), face by face, writing the same
+`constant/polyMesh` as OpenFOAM v1912's fluent3DMeshToFoam:
+
+- boundary faces and internal faces whose owner is the higher cell are
+  flipped (first point kept), and marked flipped in face zones; `-cubit`
+  swaps the cells without flipping (Cubit's orientation) and reads the
+  zone ids of the name sections as hexadecimal;
+- a face group becomes a patch when its first face is a boundary face or
+  its zone type is wall, otherwise a faceZone (interior zones too, unless
+  `-ignoreFaceGroups` names them); a boundary group without a name section
+  becomes `FaceGroup<id>`. Zone types map to wall (wall), symmetry
+  (symmetry, axis) or patch (all others); repeated names get `_1`, `_2`;
+- cell groups become cellZones unless `-ignoreCellGroups` names them;
+- an internal face group that is a patch (a baffle) gets each face once
+  for each side;
+- faces are numbered as OpenFOAM's polyTopoChange does: internal faces
+  cell by cell in increasing neighbour order, patch faces patch by patch.
+
+Refused: hanging nodes (face tree sections, which OpenFOAM zips up), fan
+zones (OpenFOAM's old cyclic patch) and binary sections.
+
+### Validation
+
+The `fluent3DMeshToFoam` section of
+`tests/utilities/mesh_conversion_validation.sh` compares the whole
+`constant/` tree with OpenFOAM's for the synthetic meshes of
+`make_fluent_mesh.py` (hexahedra, prisms and pyramids; tetrahedra with
+mixed face groups; mixed cell groups with faces in no zone; an outlet
+declared interior), with `-scale`, `-ignoreCellGroups` and
+`-ignoreFaceGroups`, `-cubit`, and a polyhedral mesh (the polyDualMesh of
+a block written by OpenFOAM's foamMeshToFluent). A must-fail control
+scales VelaCFD's copy; binary sections and face trees must be refused;
+two runs must write identical files.
+
+## ideasUnvToFoam
+
+```bash
+vela ideasUnvToFoam [-case <dir>] <file.unv>
+```
+
+Converts an I-DEAS universal file to the same `constant/polyMesh` as
+OpenFOAM v1912's ideasUnvToFoam:
+
+- datasets 164 (units; points are divided by the length scale), 2411
+  (points), 2412 (elements: linear and quadratic tetrahedra, prisms,
+  hexahedra; triangles and quadrilaterals as boundary faces; rods and
+  other types skipped) and 2452/2467 (groups) are read;
+- a group made only of boundary faces, each on exactly one cell and not
+  in an earlier patch, becomes a patch; any other group is a cellZone when
+  its first element is a cell, else a faceZone; faces in no group go to
+  `defaultFaces`;
+- cells are renumbered as OpenFOAM's shape matcher does, so faces and
+  points come out in the same order; zone files are written only for
+  non-empty zone lists, in OpenFOAM's hash-table order.
+
+Refused: DOF sets (dataset 757), cells with repeated points (OpenFOAM
+collapses them to other shapes), face zones with boundary faces and the
+`-dump` debug output.
+
+### Validation
+
+The `ideasUnvToFoam` section of
+`tests/utilities/mesh_conversion_validation.sh` compares the whole
+`constant/` tree with OpenFOAM's for synthetic files from
+`tests/utilities/make_unv_mesh.py` (hexahedra with prisms, linear and
+quadratic tetrahedra, millimetre units, a file without groups). A
+must-fail control changes the unit scale of VelaCFD's copy; DOF sets must
+be refused; two runs must write identical files.
+
+## netgenNeutralToFoam, tetgenToFoam and mshToFoam
+
+```bash
+vela netgenNeutralToFoam [-case <dir>] <file>
+vela tetgenToFoam [-case <dir>] [-noFaceFile] <prefix>
+vela mshToFoam [-case <dir>] [-hex] <file.msh>
+```
+
+Convert tetrahedral meshes to the same `constant/polyMesh` as OpenFOAM
+v1912:
+
+- netgenNeutralToFoam reads a Netgen 4.4 neutral file (points; tetrahedra
+  with their domain, where domains other than 1 only warn; boundary
+  triangles with their region). Region `r` becomes patch `patch<r>`, and
+  every patch from `patch0` to the highest region is written, empty ones
+  included.
+- tetgenToFoam reads `<prefix>.node`, `.ele` and, unless `-noFaceFile`,
+  `.face` (with exactly one boundary marker). Lines starting with `#` are
+  skipped; node ids can be in any order. Listed triangles that are
+  internal faces are ignored; the markers of the others become `patch0`,
+  `patch1`, ... in order of first appearance.
+- mshToFoam reads an Adventure `.msh` file: the cell count, the cells
+  (4 point labels, or 8 with `-hex`, counted from 0), the point count and
+  the points. The file has no boundary information, so every boundary face
+  goes to `defaultFaces`.
+
+Boundary faces not listed go to `defaultFaces`. Refused: a boundary
+triangle listed twice or one that no tetrahedron has.
+
+### Validation
+
+The `netgenNeutralToFoam`, `tetgenToFoam` and `mshToFoam` sections of
+`tests/utilities/mesh_conversion_validation.sh` compare the whole
+`constant/` tree with OpenFOAM's for boxes of tetrahedra written by
+`tests/utilities/make_tet_mesh.py` (half of them inside out; empty and
+unlisted regions; TetGen comments, shuffled node ids, attributes, internal
+triangles, `-noFaceFile`; the box's hexahedra with `-hex`). Must-fail
+controls move a point in VelaCFD's
+copy; duplicated triangles must be refused; two runs must write identical
+files.
+
+## plot3dToFoam
+
+```bash
+vela plot3dToFoam [-case <dir>] [-scale <f>] [-noBlank] [-singleBlock]
+                  [-2D <thickness>] <PLOT3D geom file>
+```
+
+Converts an ASCII (formatted) multi-block PLOT3D grid to the same
+`constant/polyMesh` as OpenFOAM v1912's plot3dToFoam:
+
+- the file holds the block count (left out with `-singleBlock`), the
+  sizes of every block, then per block all x, all y and all z coordinates
+  and one blanking value per point (left out with `-noBlank`); `//` and
+  `/* */` comments are skipped. With `-2D` the sizes and coordinates are
+  2-D and each block is extruded by the thickness in z;
+- a block is left-handed when its first non-degenerate cell is, and its
+  cells are then built with the k+1 layer as the bottom;
+- coincident points (within 1e-15) are merged across blocks, and the
+  points are numbered by their distance from the origin, as OpenFOAM's
+  mergePoints does; `-scale` applies after merging;
+- every boundary face goes to one `defaultFaces` patch of type wall.
+
+Refused: cells with coincident corners (OpenFOAM collapses them to
+prisms, pyramids, wedges, ...).
+
+### Validation
+
+The `plot3dToFoam` section of `tests/utilities/mesh_conversion_validation.sh`
+compares the whole `constant/` tree with OpenFOAM's for grids written by
+`tests/utilities/make_plot3d_grid.py` (two curved blocks sharing a face,
+one left-handed, with `-scale`; `-singleBlock -noBlank`; `-2D`). A
+must-fail control scales VelaCFD's copy, and a grid with collapsed cells
+must be refused.
+
+## cfx4ToFoam
+
+```bash
+vela cfx4ToFoam [-case <dir>] [-scale <f>] <file.geo>
+```
+
+Converts a CFX-4 multi-block geometry file to the same `constant/polyMesh`
+as OpenFOAM v1912's cfx4ToFoam:
+
+- block sizes are cell counts; each block's points follow as x y z
+  triples, and its handedness comes from its corner points;
+- glued patch pairs merge their points block to block (to the lowest
+  label, as v1912 does); the other points keep their block order;
+- patch types map WALL to `wall`, SYMMET to `symmetry` and INLET, OUTLET,
+  PRESS, CNDBDY and USER2D to `patch`; patches with the same name are
+  merged, BLKBDY and volume patches are dropped, and the remaining outside
+  faces go to `defaultFaces` (wall); `-scale` multiplies the points.
+
+Refused: glued points without a partner, patch ranges outside their
+block, cells with coincident corners and an existing
+`constant/polyMesh/boundary` (v1912 then keeps its patch types).
+
+The `cfx4ToFoam` section of `tests/utilities/mesh_conversion_validation.sh`
+compares the whole `constant/` tree with OpenFOAM's for three glued curved
+blocks written by `tests/utilities/make_cfx4_geo.py` (one left-handed,
+every 2-D patch type, a repeated name, a volume patch), also with
+`-scale`; a must-fail control scales VelaCFD's copy, and a patch range
+outside its block must be refused.
+
+## star4ToFoam
+
+```bash
+vela star4ToFoam [-case <dir>] [-ascii] [-solids] [-scale <f>] <prefix>
+```
+
+Converts a PROSTAR v4 mesh (`<prefix>.vrt`, `.cel`, `.bnd`) to the same
+`constant/` files as OpenFOAM v1912's star4ToFoam:
+
+- vertices with gaps in their ids; unused vertices are dropped and the
+  rest keep their file order;
+- hexahedra, prisms, pyramids, tetrahedra and polyhedra (shape 255);
+  solid cells only with `-solids`, shells ignored, baffles on internal
+  faces split into the baffle patch;
+- one patch per used boundary region, named `<type>_<region>` in lower
+  case (`symplane`, `baffle`, `monitoring`, ...) and `Default_Boundary_Region`
+  for unlisted faces; empty patches are removed without moving the
+  physical types, so later patches carry the next region's type, as in
+  v1912; monitoring regions become faceZones;
+- `constant/cellTable`, `constant/polyMesh/interfaces`, `origCellId`
+  (binary) and `cellTableId` (ascii) as v1912 writes them, and cellZones
+  when more than one cell table is used;
+- binary output unless `-ascii`; `-scale` is read and ignored, as v1912
+  ignores it.
+
+Refused: STAR-CD cyclic regions, more than one baffle region, monitoring
+faces that are not mesh faces, cells with repeated vertices and an
+existing `constant/cellTable`, `constant/boundaryRegion` or
+`constant/polyMesh/boundary` (v1912 then takes names and types from
+them).
+
+The `star4ToFoam` section of `tests/utilities/mesh_conversion_validation.sh`
+compares the whole `constant/` tree with OpenFOAM's for the nacaAirfoil
+example (`-ascii`) and for a synthetic mesh from
+`tests/utilities/make_star_mesh.py` (mixed shapes, a polyhedron, baffles,
+a monitoring zone, an empty region; also `-solids`); the binary nacaAirfoil
+meshes must give the same checkMesh report, a must-fail control moves one
+vertex in VelaCFD's copy, cyclic regions and an existing cellTable must be
+refused, and two runs must write the same bytes.
+
+## vtkUnstructuredToFoam
+
+```bash
+vela vtkUnstructuredToFoam [-case <dir>] <file.vtk>
+```
+
+Converts a legacy ASCII VTK unstructured grid to the same
+`constant/polyMesh` as OpenFOAM v1912's vtkUnstructuredToFoam:
+
+- tetrahedra, pyramids, wedges and hexahedra become cells, renumbered as
+  OpenFOAM's shape matcher does (a wedge's two triangles swap when its top
+  lies behind its bottom); vertices, lines, faces, polyhedra and other
+  types are skipped;
+- several CELLS/CELL_TYPES pairs append; point and cell data (SCALARS,
+  VECTORS, NORMALS, FIELD, TEXTURE_COORDINATES, METADATA) are read and
+  dropped, with v1912's size checks (CELL_DATA counts volume cells, faces
+  and lines);
+- all points are kept and every boundary face goes to `defaultFaces`
+  (type `patch`).
+
+Refused: string data arrays, cells with repeated points (v1912 collapses
+them to other shapes), point labels out of range and data arrays outside
+POINT_DATA/CELL_DATA. BINARY files fail, as in v1912.
+
+The `vtkUnstructuredToFoam` section of
+`tests/utilities/mesh_conversion_validation.sh` compares `constant/` with
+OpenFOAM's for grids written by `tests/utilities/make_vtk_mesh.py` (every
+volume type, an upside-down wedge, skipped elements, all data kinds,
+split CELLS blocks); a must-fail control moves one point in VelaCFD's
+copy, string arrays and repeated points must be refused, and two runs
+must write the same bytes.
+
+## fireToFoam
+
+```bash
+vela fireToFoam [-case <dir>] [-ascii] [-scale <f>] <file.fpma|file.fpmb>
+```
+
+Converts an AVL/FIRE polyhedral mesh (ASCII `.fpma` or binary `.fpmb`;
+compressed files must be gunzipped first) to the same `constant/` files as
+OpenFOAM v1912's fireToFoam:
+
+- faces are flipped (FIRE normals point into the cell); the first cell
+  listing a face owns it, the second is its neighbour (a third listing is
+  dropped with a warning) and internal faces keep their file order;
+- cell selections become cellTable entries and, when more than one is
+  used, cellZones; face selections become patches (type `patch`, a later
+  selection wins for a face listed twice, empty ones dropped) and
+  unselected boundary faces go to `__MISSED_FACES__`; names lose invalid
+  characters and get `_` before a leading digit;
+- binary output unless `-ascii`, points with 10 digits, plus
+  `constant/cellTable`, `interfaces`, `origCellId` and `cellTableId` as
+  star4ToFoam writes them; `-scale` multiplies the points.
+
+Refused: `-check`, two face selections with the same name, labels out of
+range, faces no cell lists and cells without faces.
+
+The `fireToFoam` section of `tests/utilities/mesh_conversion_validation.sh`
+compares `constant/` with OpenFOAM's for ASCII and binary files from
+`tests/utilities/make_fire_mesh.py` (prisms, a polyhedron, shuffled
+faces, every selection kind, a face listed by three cells), also with
+`-scale` and binary output; a must-fail control scales VelaCFD's copy,
+duplicate names and `-check` must be refused, and two runs must write the
+same bytes.
+
+## foamToFireMesh
+
+```bash
+vela foamToFireMesh [-case <dir>] [-ascii] [-scale <f>]
+```
+
+Writes the case's mesh as an AVL/FIRE polyhedral mesh, byte for byte as
+OpenFOAM v1912's foamToFireMesh: `meshExport.fpmb` (binary) or
+`meshExport.fpma` with `-ascii`, in the current directory
+(`meshExport-<case name>` with `-case`). Faces are reversed (FIRE normals
+point inwards), cells list their owner faces then their neighbour faces,
+non-empty cell zones and non-processor patches become selections
+(`BND_<patch>`; a zone whose name clashes becomes `CEL_zone<i>`), and
+`-scale` multiplies the points (a factor of 0 or less means 1).
+
+Refused: time selection options and meshes in time directories (v1912
+then writes one file per changed mesh).
+
+The `foamToFireMesh` section of
+`tests/utilities/mesh_conversion_validation.sh` byte-compares the files
+with OpenFOAM's for the fireToFoam test mesh and an edited copy (clashing
+zone name, empty zone, empty patch), ASCII and binary, with and without
+`-case` and with `-scale`; a must-fail control scales VelaCFD's copy, and
+`-latestTime` and a mesh in a time directory must be refused.
+
+## writeMeshObj
+
+```bash
+vela writeMeshObj [-case <dir>] [-patchFaces] [-patchEdges] [-cell <id>] [-face <id>] [-point <id>]
+                  [-cellSet <name>] [-faceSet <name>] [-time <ranges>] [-latestTime] [-noZero] [-constant]
+```
+
+Writes the mesh as Wavefront OBJ files in the case directory for
+debugging, numbered as OpenFOAM v1912 numbers points, edges, faces and
+cells, byte for byte as its writeMeshObj. Without options:
+`meshPoints_<time>.obj` (the points, then every edge as `l a b`),
+`meshFaceCentres_<time>.obj`, `meshCellCentres_<time>.obj` and
+`patch_<patch>_<time>.obj` (each patch's face centres). `-patchFaces` and
+`-patchEdges` write each patch's faces and open edges on its own points,
+`-cell`, `-face` and `-faceSet` write those faces, `-point` the edges of the
+cells around the point and `-cellSet` the edges of the set's cells. Edges
+follow OpenFOAM's numbering (sorted by points, grouped when the internal
+points come first) and sets are visited in the order of the hash set
+OpenFOAM reads them into. Numbers are written at `writePrecision`. Only the
+first selected time is written; with no time directory, `constant` is used.
+
+Refused: `-region` and meshes in time directories (moving meshes).
+
+### Validation
+
+The `writeMeshObj` section of `tests/utilities/mesh_conversion_validation.sh`
+runs OpenFOAM's writeMeshObj and `vela writeMeshObj` on a graded 3-D box, a
+2-D box with an empty patch, the 3-D box with its internal points numbered
+first and its polyDualMesh, with every option, cell and face sets of 5 to
+200 entries in random order, `-constant -noZero`, `-latestTime` and a case
+without time directories. Every `.obj` file must be identical and so must
+the log. A must-fail control moves one point by 1e-9 in VelaCFD's copy;
+two VelaCFD runs must write identical bytes, and the refusals are checked.
+
+## foamToStarMesh
+
+```bash
+vela foamToStarMesh [-case <dir>] [-noBnd] [-scale <f>]
+```
+
+Writes the case's mesh as PROSTAR v4 files, byte for byte as OpenFOAM
+v1912's foamToStarMesh: `meshExport.vrt`, `.cel` and `.bnd` (not with
+`-noBnd`) in the current directory (`meshExport-<case name>` with
+`-case`).
+
+- Points are multiplied by `-scale` (default 1000, metres to millimetres)
+  and written with 10 significant digits and a decimal point.
+- Hexahedra, tetrahedra, prisms and pyramids are numbered as v1912's shape
+  matchers number them, including the pyramid matcher's slip that can make
+  a base point the apex; every other cell is a polyhedron (face index
+  table, then its faces pointing outwards).
+- Cell table ids come from `constant/polyMesh/cellTableId` (with
+  `constant/cellTable` for solid materials) or else from the cellZones
+  (zone i is i+1, unzoned cells the next free id).
+- Boundary faces carry the STAR face number, a region number per patch
+  (`Default_Boundary_Region` skipped) and the `BoundaryType` from
+  `constant/boundaryRegion` (else `patch`).
+
+Refused: time selection options and meshes in time directories,
+overlapping cell zones, a cellZone named `cells`, `constant/cellTable`
+without a matching `cellTableId`, cells v1912's matcher aborts on, and
+duplicate labels in `constant/boundaryRegion`.
+
+The `foamToStarMesh` section of
+`tests/utilities/mesh_conversion_validation.sh` byte-compares the three
+files with OpenFOAM's for meshes from star4ToFoam (synthetic and
+nacaAirfoil), fireToFoam (with and without cell tables) and gmshToFoam
+(mixed shapes), and an edited STAR mesh (boundaryRegion types,
+`Default_Boundary_Region` in the middle, solid cells), also with `-noBnd`
+and `-scale` and without `-case`; a must-fail control changes the scale,
+and `-latestTime` and a cellTable without cellTableId must be refused.
+
+## gambitToFoam
+
+```bash
+vela gambitToFoam [-case <dir>] [-scale <f>] <file.neu>
+```
+
+Converts a GAMBIT neutral file to the same `constant/polyMesh` as OpenFOAM
+v1912's gambitToFoam:
+
+- the mesh counts come from CONTROL INFO, the points from NODAL
+  COORDINATES (kept in file order), the cells from ELEMENTS/CELLS: bricks
+  (type 4), wedges (5), tetrahedra (6) and pyramids (7), renumbered to
+  OpenFOAM's models as v1912 does;
+- each BOUNDARY CONDITIONS set becomes a patch of type `patch`; its faces
+  are given as cell and GAMBIT face number (mapped through v1912's face
+  table), and their values are ignored, as are element groups;
+- points are multiplied by `-scale`; faces in no set go to `defaultFaces`
+  of type `empty`.
+
+Refused: other element types or higher-order elements, 2-D coordinates,
+vertex-based boundary conditions, counts that do not match the header,
+lines OpenFOAM's scanner would misread, and an existing
+`constant/polyMesh/boundary` (v1912 then keeps its patch types).
+
+### Validation
+
+The `gambitToFoam` section of `tests/utilities/mesh_conversion_validation.sh`
+compares the whole `constant/` tree with OpenFOAM's for a neutral file
+written by `tests/utilities/make_gambit_mesh.py` (bricks, wedges, pyramids
+and tetrahedra, shuffled elements, boundary sets with values, unlisted
+faces), also with `-scale`. A must-fail control scales VelaCFD's copy; a
+triangle element and 2-D coordinates must be refused.
+
+## foamMeshToFluent
+
+```bash
+vela foamMeshToFluent [-case <dir>]
+```
+
+Writes the case's mesh as an ASCII Fluent mesh,
+`fluentInterface/<caseName>.msh` (`<caseName>` is the case directory's
+name), byte for byte as OpenFOAM v1912's foamMeshToFluent does. The
+interior faces form zone 2 and each patch zone patch index + 10, with the
+patch faces reversed (Fluent boundary faces point into the domain). Cells
+are typed tetrahedron, hexahedron, pyramid, prism or (anything else)
+polyhedron. Patch types become Fluent `wall` (wall, mappedWall),
+`symmetry` (symmetry, symmetryPlane) or `pressure-outlet` (all others,
+empty included). As in OpenFOAM, the numbers of the count, point, face and
+cell sections are hexadecimal, including the patch zone ids in the face
+headers, while the zone name sections are decimal. No time directory is
+needed.
+
+Refused: regionCoupled wall patches (OpenFOAM writes them as walls through
+their wall base class; not checked here).
+
+Note: OpenFOAM's cell shape matcher aborts on some polyhedral meshes (for
+example the polyDualMesh of a mesh with pyramids); VelaCFD writes those
+cells as polyhedra.
+
+### Validation
+
+The `foamMeshToFluent` section of
+`tests/utilities/mesh_conversion_validation.sh` requires the `.msh` file
+byte for byte as OpenFOAM writes it for the elbow tutorial (after
+fluentMeshToFoam), a Gmsh mesh with hexahedra, prisms and pyramids and
+wall, symmetry, patch and empty patches, a graded block with a
+symmetryPlane and that block's polyDualMesh (polyhedra). A must-fail
+control turns a wall into a patch in VelaCFD's copy; two runs must write
+identical bytes, and a regionCoupledWall patch must be refused.
+
+## Thermophysical utilities
+
+```bash
+vela adiabaticFlameT <controlFile> [-thermoData <file>]
+vela mixtureAdiabaticFlameT <controlFile> [-thermoData <file>]
+vela equilibriumFlameT <controlFile> [-thermoData <file>]
+vela equilibriumCO [-case <dir>]
+```
+
+OpenFOAM v1912's flame-temperature tools for janaf / perfectGas species,
+with the same output:
+
+- `adiabaticFlameT`: control file `P`, `T0`, `fuel`, `n`, `m` (the fuel is
+  CnHm). For 300 equivalence ratios 0.01 ... 3 it prints the reactant,
+  burnt and product mixtures and the adiabatic flame temperature.
+- `mixtureAdiabaticFlameT`: `P`, `T0`, `reactants ( name volFrac ... )
+  <mixture>;` and `products ( ... ) <mixture>;` (fractions summing to 1);
+  prints the adiabatic flame temperature. As in OpenFOAM, the fractions
+  weight the species as masses and the products count twice.
+- `equilibriumFlameT`: `P`, `fuel`, `n`, `m`; prints the adiabatic and
+  equilibrium (CO2 and H2O dissociation) flame temperatures for 16
+  equivalence ratios times 28 initial temperatures.
+- `equilibriumCO`: Kc at 1 bar and 3000 K of CO2 = CO + O2/2, O2 = 2 O,
+  H2O = H2 + O2/2 and H2O = H + OH, from the case's `constant/thermoData`.
+
+The first three read OpenFOAM's `etc/thermoData/thermoData`, found through
+`$FOAM_ETC` or `$WM_PROJECT_DIR/etc` (VelaCFD does not ship it);
+`-thermoData <file>` (VelaCFD only) names it directly. Species are mixed
+with OpenFOAM's specie and janafThermo arithmetic, including its quirks
+(the first species' Tcommon is kept when they differ, as OpenFOAM does
+outside debug mode).
+
+### Validation
+
+`tests/utilities/thermo_utilities_validation.sh` runs each tool and
+OpenFOAM's on the same input (CH4 and C3H8 for the flame temperatures, a
+methane and a hydrogen mixture, equilibriumCO on a case) and requires
+identical output line for line. A must-fail control gives VelaCFD a
+different T0; two runs must write identical bytes.
+
+## boxTurb
+
+```bash
+vela boxTurb [-case <dir>]
+```
+
+Fills `U` of the start time with a random divergence-free velocity field
+whose energy spectrum is E(k) = Ea (k/k0)^4 exp(-2 (k/k0)^2), as OpenFOAM
+v1912's boxTurb does (`Ea` and `k0` from `constant/boxTurbDict`), and
+writes the spectrum of the result to `graphs/<time>/Ek.xy`. The mesh must
+be a box of uniform hexahedra (the same requirement as `velaDns`). The
+random numbers are OpenFOAM's `Random(0)` sequence, so the field is the
+same as OpenFOAM's, not only statistically alike. The log prints
+k = 3/2 average(|U|^2) in controlDict's `writePrecision`.
+
+Refused: `U` patches other than cyclic, empty and fixedValue (whose written
+form would depend on the new values) and a `graphFormat` other than raw.
+
+### Validation
+
+The `boxTurb` section of `tests/utilities/mesh_conversion_validation.sh`
+runs OpenFOAM's boxTurb and `vela boxTurb` on the boxTurb16 tutorial and on
+a 12x8x10 half-size box with other `Ea`, `k0` and `writePrecision` and
+fixedValue walls: `0/U` agrees to 1e-12, `Ek.xy` to 1e-9 of its peak and
+the logged k exactly. A must-fail control changes `Ea` in VelaCFD's copy;
+two VelaCFD runs must write identical bytes, and `graphFormat gnuplot` must
+be refused.
+
+## applyBoundaryLayer
+
+```bash
+vela applyBoundaryLayer [-case <dir>] (-ybl <thickness> | -Cbl <factor>)
+```
+
+Turns the uniform velocity of the start time's `U` into a 1/7th-power
+boundary-layer profile next to the walls, as OpenFOAM v1912's
+applyBoundaryLayer does: with the wall distance y (fvSchemes `wallDist`,
+meshWave, corrected near walls) and the thickness ybl given by `-ybl` or as
+`-Cbl` times the mean of y over the cells, every cell with y <= ybl gets
+U (y/ybl)^(1/7). `U` is written back in OpenFOAM's form: the patch values
+are those of the field as read, not re-evaluated.
+
+Refused: `-writeTurbulenceFields` (it needs the case's turbulence model to
+blend nut, k, epsilon, omega and nuTilda), `-region`, wall-distance methods
+other than meshWave, coupled patches and controlDict `libs`.
+
+### Validation
+
+The `applyBoundaryLayer` section of
+`tests/utilities/mesh_conversion_validation.sh` runs OpenFOAM's
+applyBoundaryLayer and `vela applyBoundaryLayer` on the pitzDaily tutorial
+with a uniform `0/U` (`-ybl 0.005`, `-Cbl 0.8`) and on a copy with
+uniformFixedValue, inletOutlet and slip patches and `writePrecision 12`;
+the whole `0/` tree must agree. A must-fail control gives VelaCFD
+`-ybl 0.00501`; two VelaCFD runs must write identical bytes, and
+`-writeTurbulenceFields` and the Poisson wall distance must be refused.
+
+## engineSwirl
+
+```bash
+vela engineSwirl [-case <dir>]
+```
+
+Sets the start-time `U` to a swirl about `swirlAxis` through `swirlCenter`,
+as OpenFOAM v1912's engineSwirl does, from `constant/engineGeometry`
+(`swirlAxis`, `swirlCenter`, `swirlRPMRatio`, `swirlProfile`, `bore`,
+`rpm`). With a = swirlProfile and R = bore/2, every cell whose centre lies
+within R of the axis gets the tangential speed omega J1(a r/R), where
+omega = Vphi bore a / (8 (2 J1(a)/a - J0(a))) and
+Vphi = swirlRPMRatio rpm pi/30; other cells keep their value. The log
+prints the largest speed set (`Umax`) at `writePrecision`, and `U` is
+written back with its patches as read.
+
+Refused: `-region`, coupled patches, unit names inside dimensions (OpenFOAM
+scales the value by them) and controlDict `libs`.
+
+### Validation
+
+The `engineSwirl` section of `tests/utilities/mesh_conversion_validation.sh`
+runs OpenFOAM's engineSwirl and `vela engineSwirl` on the kivaTest tutorial
+mesh (swirl entries added), on a box swirled about an oblique off-centre
+axis with several patch types and `writePrecision 12`, and about the x axis;
+`U` and the logged `Umax` must agree. A must-fail control changes
+`swirlRPMRatio` in VelaCFD's copy; two VelaCFD runs must write identical
+bytes, and unit names and `-region` must be refused.
+
+## wallFunctionTable
+
+```bash
+vela wallFunctionTable [-case <dir>]
+```
+
+Writes `constant/<invertedTableName>`, the u+ against Re (or log10(Re))
+table that tabulated wall functions interpolate, from
+`constant/wallFunctionDict`, as OpenFOAM v1912's wallFunctionTable does:
+`x0`, `dx`, `xMax`, `log10` and `bound` set the table (int(xMax - x0)/dx + 1
+entries: v1912 truncates the span to an integer first) and
+`tabulatedWallFunction` the model, with its coefficients in
+`<model>Coeffs` or the dictionary itself:
+
+- `SpaldingsLaw` (`kappa`, `E`): Spalding's law inverted by Newton
+  iterations, each started from the previous entry;
+- `general` (`interpType linear`, `log10YPlus`, `log10UPlus`,
+  `inputTable`): a (y+, u+) table interpolated linearly.
+
+The file is ASCII whatever `writeFormat` says, with scalars at
+`writePrecision`, switches spelled as given and `writeCompression`
+honoured. A table entry at Re = 0 makes v1912 stop on a division by zero;
+VelaCFD stops with an error there too.
+
+Refused: `-region`.
+
+### Validation
+
+The `wallFunctionTable` section of
+`tests/utilities/mesh_conversion_validation.sh` runs OpenFOAM's
+wallFunctionTable and `vela wallFunctionTable` on SpaldingsLaw tables in
+log10(Re) and in Re (writePrecision 12, compressed, one-letter switches)
+and on general tables (log10 y+ in `generalCoeffs`; both columns as log10
+in the top-level dictionary): the files must agree byte for byte from the
+`data` entry on, and in the header note. A must-fail control changes
+`kappa` in VelaCFD's copy; two VelaCFD runs must write identical bytes, and
+`-region` must be refused.
+
+## foamUpgradeCyclics
+
+```bash
+vela foamUpgradeCyclics [-case <dir>] [-dry-run] [-time <ranges>] [-latestTime] [-noZero] [-constant]
+```
+
+Upgrades a case written before split cyclics, as OpenFOAM v1912's
+foamUpgradeCyclics does. Every cyclic patch without `neighbourPatch` in
+`constant/polyMesh/boundary` (and in `<time>/polyMesh/boundary`) becomes
+`<name>_half0` and `<name>_half1`, half the faces each, each naming the
+other as `neighbourPatch`. In every vol, surface and point field of the
+selected times (all times, 0 included, by default) the old patch's
+`boundaryField` entry is renamed to `_half0` with its `value` dropped and a
+copy is appended as `_half1`; patches split earlier (`<old>_half0` and
+`<old>_half1`) upgrade fields that still name `<old>`. The old patches are
+taken in OpenFOAM's hash-table order, which decides where the copies land.
+Each rewritten file is first moved to `<file>.old` (`.old01`, ... when that
+exists) and written back in OpenFOAM's dictionary layout, numbers at
+`writePrecision`. `-dry-run` (or `-test`) writes nothing.
+
+Refused: `-region`, `writeFormat binary`, compressed field or boundary
+files, fields named `*.old`, `#include`-style directives and `$` variables
+in the files to rewrite (OpenFOAM keeps them verbatim), boundaryField
+entries matched only by a regular expression, and split patches with only
+one half.
+
+### Validation
+
+The `foamUpgradeCyclics` section of
+`tests/utilities/mesh_conversion_validation.sh` builds a box with two
+old-style cyclics (in `constant/` and `1/polyMesh`) and fields of every
+kind, then runs OpenFOAM's foamUpgradeCyclics and `vela foamUpgradeCyclics`
+plain and with `-latestTime`, `-time`, `-noZero` and `-dry-run`, with an
+existing `boundary.old`, and on a mesh split earlier whose fields still name
+the old patches. Every file must agree after its header, backups included.
+A must-fail control gives VelaCFD `-noZero` only; two VelaCFD runs must
+write identical bytes, and binary output, a regex-only match and `-region`
+must be refused.
+
+## setExprFields
+
+```bash
+vela setExprFields [-case <dir>] [-dict <file>] [-dry-run] [-time <ranges>] [-latestTime] [-noZero]
+```
+
+Sets fields from expressions, as OpenFOAM v1912's setExprFields does in
+its dictionary form. For every selected time (all times, 0 included, by
+default) and every entry of the `expressions` list in
+`system/setExprFieldsDict`, `expression` is evaluated as a volume field and
+written to `field`. The expression language is v1912's volume expressions:
+numbers, `+ - * / %`, comparisons, `&& || !`, `? :`, the vector products
+`&` and `^`, `.x()`/`.y()`/`.z()`, `vector(a,b,c)`, `pos()` (cell centres),
+`vol()`, `time()`, `pi()`, `degToRad`/`radToDeg`, the scalar functions
+(`exp`, `log`, `log10`, `pow`, `sqr`, `sqrt`, `cbrt`, the trigonometric and
+hyperbolic ones, `atan2`, `hypot`, `floor`, `ceil`, `round`, `pos`, `neg`,
+`pos0`, `neg0`, `sign`), `mag`, `magSqr`, `bool`, elementwise `min`/`max`
+of two fields and the reductions `min`, `max`, `sum`, `average` of one.
+`variables` ("name = expression", `;`-separated) are evaluated first;
+`$[name]`, `$[(vector) name]`, `$name` and comments are expanded and
+stripped as in OpenFOAM.
+
+Without a `condition`, the cell values and the patch values of the patch
+types that accept assignment (`calculated`, `inletOutlet`,
+`fixedFluxPressure`) take the result, while `fixedValue`, `mixed` and the
+other types that ignore it keep theirs. With a logical `condition`, only
+the cells where it holds are set. `create yes` writes a new zero field with
+calculated patches; `dimension` sets the dimensions. OpenFOAM's own
+behaviour is kept where it is surprising: division is by
+`y ± 1e-300`, `==` compares within 1e-300, variables have zero patch
+values, a scalar reduction is assigned to the patches too, and the patch
+values of `pos()` are the mesh's face centres themselves, so an operation
+computed in `pos()`'s storage (`pos() - c`, `-pos()`, `2*pos()`, ...)
+shifts them for every later `pos()` in the run. `pow` of a dimensioned
+field and references to fields fail, as in OpenFOAM (setExprFields does not
+read fields from files).
+
+Refused: the command-line form (`-field`, `-expression`, ...), `-region`,
+`correctResultBoundaryFields`, stored or delayed variables, tensors,
+surface and point fields, cell sets and zones, `rand()`,
+`weightAverage`/`weightSum` (they are patch functions), coupled patches, moving meshes, patch types
+whose assignment is not decoded, and patch values `vol()` leaves
+uninitialised when they would be written.
+
+### Validation
+
+The `setExprFields` section of
+`tests/utilities/mesh_conversion_validation.sh` runs OpenFOAM's
+setExprFields and `vela setExprFields` on a graded box with fixedValue,
+inletOutlet, calculated, fixedFluxPressure, noSlip and symmetry patches and
+two times, with expressions using every operator and function, variables,
+`$[...]` expansion, conditions, created fields and `dimension`, plain and
+with `-time`, `-noZero` and `-dry-run`, and on the TJunctionAverage
+tutorial. Every time directory must agree (compare_trees.py) and so must
+the "Set ... cells" log lines. A must-fail control changes a variable in
+VelaCFD's dictionary; field references, a logical value and `pow` of a
+dimensioned field must fail in both; two VelaCFD runs must write identical
+bytes, and the refusals above are checked.
+
+## setExprBoundaryFields
+
+```bash
+vela setExprBoundaryFields [-case <dir>] [-dict <file>] [-dry-run] [-backup] [-time <ranges>] [-latestTime] [-noZero]
+```
+
+Sets entries of patch fields from expressions, as OpenFOAM v1912's
+setExprBoundaryFields does. For every selected time (all times, 0 included,
+by default) and every dictionary entry of
+`system/setExprBoundaryFieldsDict`, the file named by `field` is read as a
+dictionary (`$variables` and `#include` expanded) and, for each dictionary
+of its `expressions` list, `expression` is evaluated on the faces of `patch`
+and written as the entry `target` of `boundaryField/<patch>`: `uniform X`
+when all faces have exactly the same value, else a nonuniform list, at
+`writePrecision`. An existing entry is replaced where it stands, a new one
+is appended; `-backup` first renames the entry to `<target>.backup`. The
+file is written back in OpenFOAM's dictionary layout; `-dry-run` prints the
+evaluated entries instead.
+
+The patch expressions are those of setExprFields with per-face values:
+`pos()` is the face centres, `area()` the face area magnitudes, `face()`
+the face area vectors, and `weightAverage`/`weightSum` are area-weighted.
+Logical results are written as `List<bool>`. As in OpenFOAM, `$name` puts
+scalars in fixed notation with `writePrecision` decimals, field names in
+expressions are not found, a missing field file only prints a warning and
+non-dictionary entries are skipped.
+
+Refused: `-region`, `rand()`, point fields (`pts()`, `faceToPoint`, ...),
+`pos()`/`area()`/`face()` on empty patches (OpenFOAM's sizes disagree
+there), operators that OpenFOAM's typed grammar groups differently from
+their precedence (`s + v & p` is `s + (v & p)` there), stored or delayed
+variables, `-backup` over an existing `<target>.backup` entry, patch
+entries matched only by a regular expression, compressed field files,
+`writeFormat binary` and moving meshes.
+
+### Validation
+
+The `setExprBoundaryFields` section of
+`tests/utilities/mesh_conversion_validation.sh` runs OpenFOAM's
+setExprBoundaryFields and `vela setExprBoundaryFields` on a 2-D box
+(patches of 2 to 6 faces and an empty patch) with fixedValue, inletOutlet,
+mixed and noSlip patches and two times, with every patch function,
+reductions, variables, logical results, `$name` and `$[...]` expansion,
+comments, replaced and new entries, a missing field and an empty list,
+plain and with `-time`, `-noZero`, `-dry-run` and `-backup -latestTime`, on
+the TJunctionAverage tutorial, and on the tutorial with 25-face vector and
+logical lists (also `-dry-run`). Every file must agree after its header
+and so must the whole log. A must-fail control changes a factor in
+VelaCFD's dictionary; field references and unknown patches must fail in
+both; two VelaCFD runs must write identical bytes, and the refusals above
+are checked.
+
+## ansysToFoam
+
+```bash
+vela ansysToFoam [-case <dir>] [-scale <factor>] <file.ans>
+```
+
+Converts an ANSYS input file (I-DEAS export) to `constant/polyMesh` as
+OpenFOAM v1912 does. Only lines matching v1912's patterns are read: `N`
+nodes, 8-node `EN` elements (repeated nodes make tetrahedra, pyramids and
+prisms), `SFE` face loads, `ET` element type names and `TYPE`. Each SFE
+set number n makes a patch `patchn` (type patch) holding the set's
+outside faces, and a faceZone holding all of its faces; each named element
+type makes a cellZone of the elements under its `TYPE`. Faces in no set go
+to `defaultFaces` (empty). Faces are numbered by v1912's table for the
+cell's face count, so pyramids use the prism row. Unused nodes stay in the
+mesh. Refused: SFE labels that are not four characters long (v1912 misreads
+the line) and an existing `constant/polyMesh/boundary` (v1912 would keep
+its patch types).
+
+### Validation
+
+The `ansysToFoam` section of `tests/utilities/mesh_conversion_validation.sh`
+compares `constant/` with OpenFOAM v1912 for the flange tutorial and
+synthetic files (`tests/utilities/make_ansys_mesh.py`) with every element
+shape, numbering gaps, unused nodes, cell zones and an internal face set.
+A must-fail control scales VelaCFD's flange by 1.001 more.
+
+## kivaToFoam
+
+```bash
+vela kivaToFoam [-case <dir>] [-file <name>] [-version kiva3|kiva3v] [-zHeadMin <z>]
+```
+
+Converts a KIVA-3/KIVA-3V grid (`otape17` in the case directory by
+default) to `constant/polyMesh` as OpenFOAM v1912 does: points from cm to
+m, one hexahedron per point with `f > 0`, boundary faces from the
+left/front/bottom flags of each cell's points (bc 4: no face; bc 0 is an
+error). Patches, in this order and only when they have faces: piston,
+valve<n> (KIVA-3V idface), liner, cylinderHead (liner faces touching an
+`fv = 6` point, and liner faces above the lowest of those), axis (bc 3),
+wedge (bc 5 and 6), inflow, outflow, presin, presout and symmetryPlane
+(liner faces on y = 0). `-zHeadMin` moves cylinder-head faces below it
+back to the liner. A 2-D wedge (one face pair per cell) is opened to
+±2.5°. Unused points are dropped and leftover faces go to `defaultFaces`
+(empty). Like v1912, the cell zoning list is written to
+`constant/region0/cellZoning` only when that directory exists. Refused:
+collocated points (v1912 collapses those cells to other shapes), wedge
+faces that do not pair up (v1912 makes an oldCyclic patch) and an existing
+`constant/polyMesh/boundary`.
+
+### Validation
+
+The `kivaToFoam` section of `tests/utilities/mesh_conversion_validation.sh`
+compares `constant/` with OpenFOAM v1912 for the kivaTest tutorial and
+synthetic grids (`tests/utilities/make_kiva_grid.py`) with every bc kind,
+KIVA-3 files, `-zHeadMin`, a 2-D wedge and the cellZoning file. A must-fail
+control gives VelaCFD alone `-zHeadMin`; unpaired wedge faces must be
+refused.

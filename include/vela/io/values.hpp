@@ -84,6 +84,8 @@ DimensionSet readDimensions(TokenStream& ts);
 // nComponents per value. On return `uniform` tells which form was used and
 // `values` holds 1 value (uniform) or N values, interleaved by component.
 void readFieldValue(TokenStream& ts, int nComponents, bool& uniform, std::vector<double>& values);
+// One value: a number (nComponents 1) or "(x y z ...)".
+void readValueTuple(TokenStream& ts, int nComponents, std::vector<double>& out);
 
 }  // namespace vela::io
 

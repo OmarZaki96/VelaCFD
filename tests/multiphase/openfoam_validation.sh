@@ -37,12 +37,16 @@
 #                        (RAS floatingObject tutorial, Euler ddt)
 #   floatingObjectRigidBody  the same with rigidBodyMotion (the tutorial's
 #                        default dynamicMeshDict)
+#   floatingObjectCN     floatingObject with the tutorial's CrankNicolson 0.5
+#   damBreakStretchedCN  damBreakStretched with CrankNicolson 0.5
 #   capillaryRise        capillaryRise tutorial: constantAlphaContactAngle
 #                        walls (45 degrees, gradient limit), explicit MULES
 #                        with 2 sub-cycles, maxCo/maxAlphaCo 0.2
 #   capillaryRiseTimeVarying, capillaryRiseDynamic
 #                        timeVaryingAlphaContactAngle and
 #                        dynamicAlphaContactAngle walls
+#   fallingDrops         extractEulerianParticles on an internal faceZone
+#                        and an outlet patch zone (cloud files compared)
 # Each case is generated from its tutorial (blockMesh + setFields), the
 # linear-solver tolerances are tightened (1e-13, relTol 0) so that the
 # comparison checks the discretisation and the algorithm rather than solver
@@ -126,7 +130,7 @@ damBreak() { tutorialCase damBreak/damBreak "$@"; }
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A tolerance=() extraFields=() aliased=() refined=()
+declare -A tolerance=() extraFields=() aliased=() refined=() clouds=()
 
 c="$WORK/damBreak"
 damBreak "$c" 0.05 0.001 no 0.05
@@ -207,6 +211,15 @@ EOF2
 fd -entry 'solvers/"cellDisplacement.*"' -set '{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
 extraFields[damBreakStretched]="meshPhi Uf cellDisplacement"
 cases+=("damBreakStretched 0.05")
+
+# The same with CrankNicolson 0.5: the mesh flux, the movingWallVelocity
+# walls, ddtCorr's mesh-face velocity and the momentum and alpha transport
+# all off-centre on the moving mesh.
+c="$WORK/damBreakStretchedCN"
+rm -rf "$c" && cp -r "$WORK/damBreakStretched" "$c"
+fd -entry ddtSchemes/default -set "CrankNicolson 0.5" "$c/system/fvSchemes"
+extraFields[damBreakStretchedCN]="meshPhi Uf cellDisplacement"
+cases+=("damBreakStretchedCN 0.05")
 
 c="$WORK/damBreakAdjustable"
 damBreak "$c" 0.1 0.001 yes 0.05
@@ -376,9 +389,11 @@ aliased[testTubeMixer]=1
 # line and axis constraints); floatingObjectRigidBody: rigidBodyMotion (the
 # tutorial's default dynamicMeshDict: Newmark, Py and Ry joints). The
 # tutorial's #eval and #codeStream mass and inertia are written out as
-# numbers, and ddt is Euler (Vela's moving meshes refuse Crank-Nicolson).
+# numbers. floatingObject and floatingObjectRigidBody use Euler ddt;
+# floatingObjectCN keeps the tutorial's CrankNicolson 0.5 (the mesh flux,
+# the movingWallVelocity body patch and ddtCorr's Uf then off-centre too).
 # The body state file is compared too.
-floatingObjectCase() {  # name dynamicMeshDict
+floatingObjectCase() {  # name dynamicMeshDict [ddt scheme]
     local c="$WORK/$1"
     rm -rf "$c"
     cp -r "$TUT/multiphase/interFoam/RAS/floatingObject" "$c"
@@ -407,7 +422,7 @@ PY
     fd -entry writeInterval -set 0.05 "$c/system/controlDict"
     fd -entry writePrecision -set 16 "$c/system/controlDict"
     fd -entry writeCompression -set off "$c/system/controlDict"
-    fd -entry ddtSchemes/default -set Euler "$c/system/fvSchemes"
+    fd -entry ddtSchemes/default -set "${3:-Euler}" "$c/system/fvSchemes"
     fd -entry solvers -set '{
     "alpha.water.*" { nAlphaCorr 3; nAlphaSubCycles 1; cAlpha 1; MULESCorr yes; nLimiterIter 5;
         alphaApplyPrevCorr yes; solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; }
@@ -429,6 +444,7 @@ PY
 }
 floatingObjectCase floatingObject dynamicMeshDict.sixDoF
 floatingObjectCase floatingObjectRigidBody dynamicMeshDict
+floatingObjectCase floatingObjectCN dynamicMeshDict.sixDoF "CrankNicolson 0.5"
 
 c="$WORK/damBreakKOmegaSST"
 tutorialCase ../RAS/damBreak/damBreak "$c" 0.1 0.002 no 0.1
@@ -549,6 +565,144 @@ tolerance[damBreakWithObstacle_noCorrectPhi]=1e-8
 extraFields[damBreakWithObstacle_noCorrectPhi]="Uf cellLevel"
 extraFields[damBreakWithObstacle_kOmegaSST]="Uf rAU cellLevel k omega nut"
 
+# extractEulerianParticles: two water drops and a cube fall through an
+# internal faceZone (mid, nLocations 4) and leave through the bottom patch
+# (faceZone outlet, nLocations 2). The cloud files, cloudProperties and
+# functionObjectProperties are compared (compare_clouds.py); both objects
+# write into the same cloud directory, so where the second has no
+# particles its empty tag/soi/d/U lists replace the first's (as v1912).
+c="$WORK/fallingDrops"
+rm -rf "$c" && mkdir -p "$c/system" "$c/constant" "$c/0"
+hdr() { printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"; }
+{ hdr dictionary blockMeshDict; cat <<'D'
+scale 0.001;
+vertices ( (0 0 0) (20 0 0) (20 40 0) (0 40 0) (0 0 20) (20 0 20) (20 40 20) (0 40 20) );
+blocks ( hex (0 1 2 3 4 5 6 7) (20 40 20) simpleGrading (1 1 1) );
+boundary
+(
+    walls { type wall; faces ( (0 4 7 3) (2 6 5 1) (0 3 2 1) (4 5 6 7) ); }
+    bottom { type patch; faces ( (1 5 4 0) ); }
+    top { type patch; faces ( (3 7 6 2) ); }
+);
+D
+} > "$c/system/blockMeshDict"
+{ hdr dictionary topoSetDict; cat <<'D'
+actions
+(
+    { name midFaces; type faceSet; action new; source boxToFace; box (-1 0.0199 -1) (1 0.0201 1); }
+    { name mid; type faceZoneSet; action new; source setToFaceZone; faceSet midFaces; }
+    { name outFaces; type faceSet; action new; source patchToFace; patch bottom; }
+    { name outlet; type faceZoneSet; action new; source setToFaceZone; faceSet outFaces; }
+);
+D
+} > "$c/system/topoSetDict"
+{ hdr dictionary setFieldsDict; cat <<'D'
+defaultFieldValues ( volScalarFieldValue alpha.water 0 volVectorFieldValue U (0 0 0) );
+regions
+(
+    sphereToCell { centre (0.007 0.030 0.008); radius 0.0035; fieldValues ( volScalarFieldValue alpha.water 1 volVectorFieldValue U (0 -1.5 0) ); }
+    sphereToCell { centre (0.014 0.034 0.013); radius 0.003; fieldValues ( volScalarFieldValue alpha.water 1 volVectorFieldValue U (0.1 -1.2 0) ); }
+    boxToCell { box (0.004 0.024 0.012) (0.008 0.028 0.016); fieldValues ( volScalarFieldValue alpha.water 1 volVectorFieldValue U (0 -1 0.05) ); }
+);
+D
+} > "$c/system/setFieldsDict"
+{ hdr dictionary controlDict; cat <<'D'
+application interFoam;
+startFrom startTime; startTime 0; stopAt endTime; endTime 0.03; deltaT 1e-4;
+writeControl timeStep; writeInterval 100; purgeWrite 0;
+writeFormat ascii; writePrecision 17; writeCompression off; timeFormat general; timePrecision 6;
+runTimeModifiable false; adjustTimeStep no; maxCo 0.5; maxAlphaCo 1; maxDeltaT 1;
+functions
+{
+    midParticles { type extractEulerianParticles; libs (fieldFunctionObjects); writeControl writeTime;
+        faceZone mid; alpha alpha.water; nLocations 4; }
+    outParticles { type extractEulerianParticles; libs (fieldFunctionObjects); writeControl writeTime;
+        faceZone outlet; alpha alpha.water; alphaThreshold 0.2; nLocations 2; }
+}
+D
+} > "$c/system/controlDict"
+{ hdr dictionary fvSchemes; cat <<'D'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    div(rhoPhi,U) Gauss upwind;
+    div(phi,alpha) Gauss vanLeer;
+    div(phirb,alpha) Gauss linear;
+    div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear orthogonal; }
+interpolationSchemes { default linear; }
+snGradSchemes { default orthogonal; }
+D
+} > "$c/system/fvSchemes"
+{ hdr dictionary fvSolution; cat <<'D'
+solvers
+{
+    alpha.water { nAlphaCorr 1; nAlphaSubCycles 1; cAlpha 1; MULESCorr no; nLimiterIter 3; }
+    "pcorr.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }
+    p_rgh { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 2000; }
+    p_rghFinal { $p_rgh; }
+    "U.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }
+}
+PIMPLE { momentumPredictor no; nOuterCorrectors 1; nCorrectors 3; nNonOrthogonalCorrectors 0; }
+relaxationFactors { equations { ".*" 1; } }
+D
+} > "$c/system/fvSolution"
+{ hdr uniformDimensionedVectorField g; echo 'dimensions [0 1 -2 0 0 0 0]; value (0 -9.81 0);'; } > "$c/constant/g"
+{ hdr dictionary turbulenceProperties; echo 'simulationType laminar;'; } > "$c/constant/turbulenceProperties"
+{ hdr dictionary transportProperties; cat <<'D'
+phases (water air);
+water
+{
+    transportModel Newtonian;
+    nu 1e-06;
+    rho 1000;
+}
+air
+{
+    transportModel Newtonian;
+    nu 1.48e-05;
+    rho 1;
+}
+sigma 0.07;
+D
+} > "$c/constant/transportProperties"
+{ hdr volVectorField U; cat <<'D'
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    walls { type noSlip; }
+    "(bottom|top)" { type pressureInletOutletVelocity; value uniform (0 0 0); }
+}
+D
+} > "$c/0/U"
+{ hdr volScalarField alpha.water; cat <<'D'
+dimensions [0 0 0 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    walls { type zeroGradient; }
+    "(bottom|top)" { type inletOutlet; inletValue uniform 0; value uniform 0; }
+}
+D
+} > "$c/0/alpha.water"
+{ hdr volScalarField p_rgh; cat <<'D'
+dimensions [1 -1 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    walls { type fixedFluxPressure; value uniform 0; }
+    "(bottom|top)" { type totalPressure; p0 uniform 0; value uniform 0; }
+}
+D
+} > "$c/0/p_rgh"
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 && setFields > log.setFields 2>&1) ||
+    { echo "fallingDrops: case generation failed"; exit 1; }
+cases+=("fallingDrops 0.03")
+clouds[fallingDrops]="0.01 0.02 0.03"  # compared to 1e-9 (they agree to ~1e-12)
+
 # --- run and compare -----------------------------------------------------------
 fields="alpha.water U p_rgh p phi"
 fail=0
@@ -602,6 +756,10 @@ for entry in "${cases[@]}"; do
     if [ -f "$c/$t/uniform/sixDoFRigidBodyMotionState" ] || [ -f "$c/$t/uniform/rigidBodyMotionState" ]; then
         python3 "$HERE/../solvers/compare_body_state.py" "$v/$t" "$c/$t" "$tol" || fail=1
     fi
+    for tc in ${clouds[$name]:-}; do
+        echo "  clouds at $tc:"
+        python3 "$HERE/../functionObjects/compare_clouds.py" "$v/$tc" "$c/$tc" 1e-9 || fail=1
+    done
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
     b=$(grep -E "^deltaT|^Time =" "$c/log.interFoam" || true)
     if [ "$a" = "$b" ]; then
@@ -617,6 +775,15 @@ for entry in "${cases[@]}"; do
         cat "${v}_control/compare.txt"; fail=1
     else
         echo "  must-fail control: detected (as required)"
+    fi
+    if [ -n "${clouds[$name]:-}" ]; then
+        tc=${clouds[$name]##* }
+        if python3 "$HERE/../functionObjects/compare_clouds.py" "${v}_control/$tc" "$c/$tc" 1e-9 > "${v}_control/clouds.txt"; then
+            echo "  must-fail control (clouds): PASSED the comparison, so the gate cannot see nu.water x 1.001"
+            cat "${v}_control/clouds.txt"; fail=1
+        else
+            echo "  must-fail control (clouds): detected (as required)"
+        fi
     fi
     unset VELA_EMULATE_V1912_ALIASING
 done

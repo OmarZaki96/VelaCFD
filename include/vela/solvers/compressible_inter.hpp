@@ -73,6 +73,21 @@ public:
     // alphat = rho nut/Prt (alphatWallFunction faces with their own Prt).
     void updateAlphat();
     void correctTurbulence(bool finalIter);
+    // simulationType twoPhaseTransport (compressibleInterPhaseTransportModel
+    // with a model per phase, constant/turbulenceProperties.<phase>):
+    // laminar Stokes or Maxwell (viscoelastic) phases on the phase's
+    // alpha, density and alphaRhoPhi.
+    bool addPhaseStresses(fv::fvVectorMatrix& UEqn, const fv::volTensorField& gradU) override;
+    // alphaRhoPhi of each phase: interpolate(rho_1) alphaPhi10 and
+    // interpolate(rho_2) (phi - alphaPhi10), after the phase fraction on
+    // the internal faces (all faces at construction).
+    void correctPhasePhi();
+    // The phases' models: the Maxwell stress equations.
+    void correctPhaseTransport(bool finalIter);
+    // Old-time levels at the step start (sigma, the phase fraction).
+    void phaseTransportStepStart();
+    void phaseTransportWriteData(std::vector<io::FieldData>& data) const;
+    struct PhaseTransport;
 
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
@@ -87,6 +102,8 @@ private:
     void readThermo();
 
     void createAlphat();
+    void readPhaseTransport();
+    std::vector<std::shared_ptr<PhaseTransport>> phaseTransport_;  // shared: incomplete type here
 
     io::FieldData Tdata_, pData_, alphatData_;
     std::unique_ptr<fv::volScalarField> T_, KE_, alphat_;

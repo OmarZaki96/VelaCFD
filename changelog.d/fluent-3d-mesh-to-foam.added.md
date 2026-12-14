@@ -1,0 +1,1 @@
+- `vela fluent3DMeshToFoam` converts 3-D ASCII Fluent meshes of any cell shape (polyhedra included) to the same polyMesh as OpenFOAM v1912, with `-scale`, `-ignoreCellGroups`, `-ignoreFaceGroups` and `-cubit`.

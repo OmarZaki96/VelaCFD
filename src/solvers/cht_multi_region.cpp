@@ -36,6 +36,7 @@
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/external_coupled.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
+#include "vela/thermo/liquid_properties.hpp"
 
 namespace vela::solvers {
 
@@ -69,9 +70,30 @@ struct ChtMultiRegionSolver::Coupling {
     bool thermalInertia = false;
     Array<scalar> Told;
     long long toldIndex = -1;
+    // humidityTemperatureCoupledMixed: condensation/evaporation on the
+    // fluid side's wall (host values, one per face of this patch).
+    std::shared_ptr<cht_detail::HumidityWall> humidity;
 };
 
 namespace cht_detail {
+// humidityTemperatureCoupledMixed (v1912): on the fluid side (a `mode`
+// given) the wall holds condensed water (mass per face): it condenses while
+// the wall is below the dew point of the carrier specie's vapour, adds the
+// drop-wise condensation resistance 1/htc to the wall's conductance, and
+// evaporates again above Tvap. The latent heat dm hfg and the heat capacity
+// of the water enter both sides' mixed coefficients; the vapour's wall
+// gradient is set on the specie field (a fixedGradient condition).
+struct HumidityWall {
+    bool fluid = false;
+    enum Mode : int { condensation = 1, evaporation = 2, condensationAndEvaporation = 3 };
+    Mode mode = condensationAndEvaporation;
+    std::string specie, pName = "p", UName = "U", rhoName = "rho", muName = "thermo:mu";
+    double Mcomp = 0, L = 0, Tvap = 0;
+    thermo::LiquidProperties liquid;
+    std::vector<double> mass, myKDelta, dmHfg, mpCpTp, Told, thickness;
+    long long toldIndex = -1;
+};
+
 // externalWallHeatFluxTemperature: a wall losing heat to the surroundings
 // by a fixed power, a fixed flux or a heat transfer coefficient to Ta
 // (through layers and with radiation to the surroundings).
@@ -87,6 +109,13 @@ struct ExternalWall {
     bool wantQr = false;
     const fv::volScalarField* qr = nullptr;
     Array<scalar> qrPrevious;
+};
+// lumpedMassWallTemperature: a wall of lumped heat capacity mass*Cp whose
+// uniform temperature changes once per time step by the heat it exchanges.
+struct LumpedMassWall {
+    label patch = -1;
+    scalar mass = 0, Cp = 0;
+    long long lastIndex = -1;
 };
 }  // namespace cht_detail
 
@@ -115,7 +144,11 @@ struct ChtMultiRegionSolver::Region {
     std::map<std::string, std::unique_ptr<linalg::LinearSolver>> solvers;
     std::vector<Coupling> couplings;
     std::vector<cht_detail::ExternalWall> externalWalls;
+    std::vector<cht_detail::LumpedMassWall> lumpedWalls;
     std::unique_ptr<fv::volScalarField> rhoWall;  // density for thermalInertia (fluid regions)
+    // humidityTemperatureCoupledMixed: the water film thickness
+    // (<specie>Thickness, written; zero but on the condensing walls).
+    std::unique_ptr<fv::volScalarField> film;
     label nNonOrthCorr = 0;
     bool finalIter = false;  // final outer corrector of a transient step (the *Final solvers)
     bool steadyDdt = false;  // solid with ddt steadyState in a transient run: no ddt term
@@ -373,6 +406,30 @@ void copyPatchKernel(label n, label b0, const scalar* in, scalar* out) {
     parallel_for(n, VELA_LAMBDA(label k) { out[k] = in[b0 + k]; });
 }
 
+// The values of a patch's face cells: out[k] = cells[owner[start + k]].
+void faceCellsKernel(label n, label start, const FvMeshView m, const scalar* cells, scalar* out) {
+    parallel_for(n, VELA_LAMBDA(label k) { out[k] = cells[m.owner[start + k]]; });
+}
+void faceCellsVecKernel(label n, label start, const FvMeshView m, const Vec3* cells, Vec3* out) {
+    parallel_for(n, VELA_LAMBDA(label k) { out[k] = cells[m.owner[start + k]]; });
+}
+// deltaCoeffs of a patch's faces.
+void patchDeltaCoeffsKernel(label n, label start, const FvMeshView m, scalar* out) {
+    parallel_for(n, VELA_LAMBDA(label k) { out[k] = m.deltaCoeffs[start + k]; });
+}
+// For each face of a coupled patch, the neighbour's conductivity, deltaCoeffs
+// and face-cell temperature (the sampled neighbour face nbrFace[k]).
+void neighbourFacesKernel(label n, const FvMeshView nbr, const label* nbrFace, const scalar* kappaNbrB,
+                          const scalar* TNbrC, scalar* K, scalar* dc, scalar* Tc) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label g = nbrFace[k];
+            K[k] = kappaNbrB[g - nbr.nInternalFaces];
+            dc[k] = nbr.deltaCoeffs[g];
+            Tc[k] = TNbrC[nbr.owner[g]];
+        });
+}
+
 // externalWallHeatFluxTemperature (v1912): mixed coefficients from the
 // mode, then relaxed towards the current wall temperature.
 void externalWallKernel(label n, label start, const FvMeshView m, int mode, const scalar* kappaB, const scalar* TB,
@@ -426,6 +483,29 @@ void externalWallKernel(label n, label start, const FvMeshView m, int mode, cons
             valueFraction[k] = relaxation * vf + (1 - relaxation);
             refValue[k] = relaxation * rv + (1 - relaxation) * Tp;
             refGrad[k] = rg;
+        });
+}
+
+// lumpedMassWallTemperature: the heat flux kappa*snGrad(T) of each face
+// times its area (snGrad from the mixed coefficients, value fraction 1).
+scalar lumpedWallHeat(label n, label start, const FvMeshView m, const scalar* kappaB, const scalar* TC,
+                      const scalar* refValue) {
+    return parallel_sum<scalar>(
+        n, VELA_LAMBDA(label k) {
+            const label f = start + k;
+            return (kappaB[f - m.nInternalFaces] * ((refValue[k] - TC[m.owner[f]]) * m.deltaCoeffs[f])) * m.magSf[f];
+        });
+}
+
+// Tp += dT; refValue = Tp, refGrad 0, valueFraction 1.
+void lumpedWallKernel(label n, label b0, scalar dT, scalar* TB, scalar* refValue, scalar* refGrad,
+                      scalar* valueFraction) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            TB[b0 + k] += dT;
+            refValue[k] = TB[b0 + k];
+            refGrad[k] = 0;
+            valueFraction[k] = 1;
         });
 }
 
@@ -1210,6 +1290,10 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                 r.externalWalls.push_back(parseExternalWall(r, i));
                 continue;
             }
+            if (pf.type() == fv::lumpedMassWallTemperatureType()) {
+                r.lumpedWalls.push_back(parseLumpedMassWall(r, i));
+                continue;
+            }
             if (!fv::isCoupledTemperatureType(pf.type())) continue;
             const Patch& p = r.ctx->patches()[i];
             const PatchMapping& mp = p.mapping;
@@ -1329,8 +1413,42 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             } else {
                 c.nbrFace.assign(map);
             }
+            if (pf.type() == fv::humidityCoupledTemperatureType()) {
+                if (c.gathered)
+                    io::refuse("coupledTemperature", where + "humidityTemperatureCoupledMixed in decomposed runs");
+                c.humidity = parseHumidityWall(r, i, pd, where);
+            }
             r.couplings.push_back(std::move(c));
         }
+    }
+    for (auto& rp : regions_) {
+        Region* r = rp.get();
+        std::string specie;
+        for (const Coupling& c : r->couplings)
+            if (c.humidity && c.humidity->fluid) {
+                if (!specie.empty() && specie != c.humidity->specie)
+                    io::refuse("coupledTemperature",
+                               "region " + r->name + ": humidityTemperatureCoupledMixed walls with different species");
+                specie = c.humidity->specie;
+            }
+        if (specie.empty()) continue;
+        r->film = std::make_unique<fv::volScalarField>(*r->ctx, specie + "Thickness", scalar(0), "calculated");
+        r->fluid->setExtraWriteData([r](std::vector<io::FieldData>& data) {
+            std::vector<scalar> b(static_cast<std::size_t>(r->ctx->nBoundaryFaces()), scalar(0));
+            bool any = false;
+            for (const Coupling& c : r->couplings) {
+                if (!c.humidity || !c.humidity->fluid || c.humidity->toldIndex < 0) continue;
+                any = true;
+                const label b0 = r->ctx->patches()[static_cast<std::size_t>(c.patch)].start - r->ctx->nInternalFaces();
+                for (std::size_t k = 0; k < c.humidity->thickness.size(); ++k)
+                    b[static_cast<std::size_t>(b0) + k] = static_cast<scalar>(c.humidity->thickness[k]);
+            }
+            if (!any) return;  // made at the first update, as OpenFOAM
+            r->film->boundary().assign(b);
+            io::DimensionSet dims;
+            dims.exponents[1] = 1;
+            data.push_back(toFieldData(*r->film, dims, "calculated"));
+        });
     }
     // OpenFOAM evaluates the coupled conditions once the fields exist; in
     // fluid regions they are updated whenever the energy equation is
@@ -1383,11 +1501,45 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
 void ChtMultiRegionSolver::createFunctionObjects() {
     const io::Dictionary* fos = case_->control().dict.findDict("functions");
     if (!fos) return;
+    // scalarTransport in a fluid region: run by that region's solver, as a
+    // function object of its own (`functions` holding the region's entries).
+    std::map<std::string, io::Dictionary> regionFunctions;
+    for (const io::Entry* e : fos->entries()) {
+        if (!e->isDict()) continue;
+        const io::Dictionary& d = e->dict();
+        const std::string type = d.getOrDefault<std::string>("type", "");
+        if (type != "scalarTransport" || !d.found("region")) continue;
+        const std::string region = d.get<std::string>("region");
+        Region* rp = nullptr;
+        for (auto& r : regions_)
+            if (r->name == region) rp = r.get();
+        if (!rp || !rp->fluid)
+            io::refuse("functionObjectRegion",
+                       "functions/" + e->keyword() + ": region " + region + " is not a fluid region of this case");
+        auto copy = std::make_unique<io::Dictionary>(d);
+        copy->remove("region");
+        auto [it, inserted] = regionFunctions.try_emplace(region, "controlDict");
+        if (inserted)
+            it->second.add(
+                std::make_unique<io::Entry>("functions", false, std::make_unique<io::Dictionary>("functions")),
+                io::Dictionary::MergeMode::Overwrite);
+        it->second.findDict("functions")
+            ->add(std::make_unique<io::Entry>(e->keyword(), false, std::move(copy)),
+                  io::Dictionary::MergeMode::Overwrite);
+    }
+    for (auto& [region, dict] : regionFunctions) {
+        for (auto& r : regions_)
+            if (r->name == region) r->fluid->startFunctionObjects(dict);
+    }
     for (const io::Entry* e : fos->entries()) {
         if (!e->isDict()) continue;
         const io::Dictionary& d = e->dict();
         const std::string type = d.getOrDefault<std::string>("type", "");
         if (d.found("enabled") && !d.get<bool>("enabled")) continue;
+        if (type == "scalarTransport" && d.found("region")) {
+            for (const io::Entry* k : d.entries()) k->markUsed();
+            continue;
+        }
         if (type != "externalCoupled") {
             io::notices().ignored(*fos, e->keyword(),
                                   "function object " + e->keyword() + " (" + type +
@@ -1447,6 +1599,80 @@ const scalar* ChtMultiRegionSolver::wallDensity(Region& r) {
     if (!r.rhoWall) r.rhoWall = std::make_unique<fv::volScalarField>(*r.ctx, "rhoWall", scalar(0), "calculated");
     r.thermo->rho(*r.rhoWall);
     return r.rhoWall->boundary().data();
+}
+
+std::shared_ptr<cht_detail::HumidityWall> ChtMultiRegionSolver::parseHumidityWall(Region& r, label patchi,
+                                                                                  const io::Dictionary& pd,
+                                                                                  const std::string& where) {
+    using H = cht_detail::HumidityWall;
+    auto h = std::make_shared<H>();
+    const label n = r.ctx->patches()[static_cast<std::size_t>(patchi)].size;
+    for (const char* k : {"qr", "qrNbr"}) {
+        const std::string q = pd.getOrDefault<std::string>(k, "none");
+        if (q != "none") io::refuse("coupledTemperature", where + "humidityTemperatureCoupledMixed " + k + " " + q);
+    }
+    if (pd.getOrDefault<std::string>("Tnbr", "T") != "T") io::refuse("coupledTemperature", where + "Tnbr other than T");
+    // Written by OpenFOAM, not read back (the constructor starts dry).
+    for (const char* k : {"fluid", "mass", "refValue", "refGradient", "valueFraction", "alphaAni", "alpha"})
+        if (const io::Entry* e = pd.findEntry(k)) e->markUsed();
+    const std::size_t m = static_cast<std::size_t>(n);
+    h->mass.assign(m, 0.0);
+    h->myKDelta.assign(m, 0.0);
+    h->dmHfg.assign(m, 0.0);
+    h->mpCpTp.assign(m, 0.0);
+    h->Told.assign(m, 0.0);
+    h->thickness.assign(m, 0.0);
+    if (!pd.found("mode")) return h;  // the solid side
+    if (r.solid) io::refuse("coupledTemperature", where + "humidityTemperatureCoupledMixed mode in a solid region");
+    h->fluid = true;
+    const std::string mode = pd.get<std::string>("mode");
+    if (mode == "condensation") {
+        h->mode = H::condensation;
+    } else if (mode == "evaporation") {
+        h->mode = H::evaporation;
+    } else if (mode == "condensationAndEvaporation") {
+        h->mode = H::condensationAndEvaporation;
+    } else if (mode == "constantMass") {
+        io::refuse("coupledTemperature", where + "humidityTemperatureCoupledMixed mode constantMass");
+    } else {
+        throw std::runtime_error(where + "unknown mode " + mode +
+                                 " (constantMass, condensation, evaporation, condensationAndEvaporation)");
+    }
+    h->specie = pd.getOrDefault<std::string>("specie", "none");
+    h->pName = pd.getOrDefault<std::string>("p", "p");
+    h->UName = pd.getOrDefault<std::string>("U", "U");
+    h->rhoName = pd.getOrDefault<std::string>("rho", "rho");
+    h->muName = pd.getOrDefault<std::string>("mu", "thermo:mu");
+    if (h->pName != "p" || h->UName != "U" || h->rhoName != "rho" || h->muName != "thermo:mu")
+        io::refuse("coupledTemperature", where + "humidityTemperatureCoupledMixed with renamed p, U, rho or mu");
+    h->Mcomp = pd.get<double>("carrierMolWeight");
+    h->L = pd.get<double>("L");
+    h->Tvap = pd.get<double>("Tvap");
+    const io::Dictionary* liquids = pd.findDict("liquid");
+    if (!liquids) throw std::runtime_error(where + "missing liquid dictionary");
+    const io::Dictionary* ld = liquids->findDict(h->specie);
+    if (!ld) throw std::runtime_error(where + "liquid has no entry for specie " + h->specie);
+    if (!thermo::isLiquid(h->specie))
+        io::refuse("liquidProperties", where + "liquid " + h->specie + " is not implemented");
+    const io::Dictionary* coeffs = nullptr;
+    if (ld->found("defaultCoeffs")) {
+        if (!ld->get<bool>("defaultCoeffs")) coeffs = ld->findDict(h->specie + "Coeffs");
+    } else {
+        coeffs = ld;
+    }
+    h->liquid = thermo::makeLiquid(h->specie, coeffs);
+    if (pd.found("thickness")) {
+        // Initial water film: mass = thickness rho_l(1e5 Pa, T) |Sf|.
+        const std::vector<double> th = io::readPatchEntry(pd, "thickness", 1, m);
+        const std::vector<scalar> Tb = r.thermo->T().boundary().toHost();
+        const Patch& p = r.ctx->patches()[static_cast<std::size_t>(patchi)];
+        const label b0 = p.start - r.ctx->nInternalFaces();
+        const auto& Sf = r.ctx->mesh().hostGeometry().faceAreas;
+        for (std::size_t k = 0; k < m; ++k)
+            h->mass[k] = th[k] * h->liquid.rho(Tb[static_cast<std::size_t>(b0) + k]) *
+                         mag(Sf[static_cast<std::size_t>(p.start) + k]);
+    }
+    return h;
 }
 
 cht_detail::ExternalWall ChtMultiRegionSolver::parseExternalWall(Region& r, label patchi) {
@@ -1510,10 +1736,41 @@ cht_detail::ExternalWall ChtMultiRegionSolver::parseExternalWall(Region& r, labe
     return w;
 }
 
+cht_detail::LumpedMassWall ChtMultiRegionSolver::parseLumpedMassWall(Region& r, label patchi) {
+    const Patch& p = r.ctx->patches()[static_cast<std::size_t>(patchi)];
+    const io::Dictionary& pd = r.thermo->Tdata().patches[static_cast<std::size_t>(patchi)].dict;
+    const std::string where = "region " + r.name + ", patch " + p.name + ": ";
+    const std::string own = r.solid ? "solidThermo" : "fluidThermo";
+    const std::string kappaMethod = pd.getOrDefault<std::string>("kappaMethod", own);
+    if (kappaMethod != own)
+        io::refuse("lumpedMassWallTemperature", where + "kappaMethod " + kappaMethod + " in a " +
+                                                    (r.solid ? "solid" : "fluid") + " region (" + own +
+                                                    " is supported)");
+    if (pd.found("kappa")) pd.findEntry("kappa")->markUsed();  // only read by kappaMethod lookup
+    cht_detail::LumpedMassWall w;
+    w.patch = patchi;
+    w.Cp = static_cast<scalar>(pd.get<double>("Cp"));
+    w.mass = static_cast<scalar>(pd.get<double>("mass"));
+    return w;
+}
+
 void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWalls) {
     fv::volScalarField& T = r.thermo->T();
-    if (r.couplings.empty() && r.externalWalls.empty()) return;
+    if (r.couplings.empty() && r.externalWalls.empty() && r.lumpedWalls.empty()) return;
     updateBoundaryKappa(r);
+    for (cht_detail::LumpedMassWall& w : r.lumpedWalls) {
+        // v1912: once per time index, when the energy equation is first
+        // assembled (not at the setup); Tp -= Q/(mass Cp) dt with
+        // Q = gSum(kappa snGrad magSf).
+        if (!externalWalls || w.lastIndex == time_->timeIndex()) continue;
+        w.lastIndex = time_->timeIndex();
+        auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(w.patch));
+        const scalar Q = parallel::sum(lumpedWallHeat(mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(),
+                                                      T.internal().data(), mp.refValue().data()));
+        const scalar dT = -(Q / w.mass / w.Cp) * static_cast<scalar>(time_->deltaT());
+        lumpedWallKernel(mp.size(), mp.boundaryStart(), dT, T.boundary().data(), mp.refValue().data(),
+                         mp.refGrad().data(), mp.valueFraction().data());
+    }
     for (cht_detail::ExternalWall& w : r.externalWalls) {
         if (!externalWalls) break;
         auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(w.patch));
@@ -1526,6 +1783,12 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
                            mp.valueFraction().data());
     }
     for (Coupling& c : r.couplings) {
+        if (c.humidity) {
+            // Not updated at setup: OpenFOAM's first update is in the first
+            // energy equation (the constructor's coefficients until then).
+            if (externalWalls) updateHumidityWall(r, c);
+            continue;
+        }
         auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(c.patch));
         Region& s = *regions_[static_cast<std::size_t>(c.nbrRegion)];
         if (c.gathered) {
@@ -1584,6 +1847,156 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
                                  mp.valueFraction().data());
         }
     }
+}
+
+void ChtMultiRegionSolver::updateHumidityWall(Region& r, Coupling& c) {
+    cht_detail::HumidityWall& h = *c.humidity;
+    fv::volScalarField& T = r.thermo->T();
+    auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(c.patch));
+    const label n = mp.size();
+    if (n == 0) return;
+    Region& s = *regions_[static_cast<std::size_t>(c.nbrRegion)];
+    updateBoundaryKappa(s);
+    const FvMeshView me = r.ctx->mesh().view();
+    const label start = mp.start();
+    const label b0 = start - r.ctx->nInternalFaces();
+    const std::size_t m = static_cast<std::size_t>(n);
+    // This side's wall and face cells.
+    Array<scalar> a(n), dcA(n), KnA(n), dcnA(n), TnA(n);
+    copyPatchKernel(n, b0, T.boundary().data(), a.data());
+    const std::vector<scalar> Tp = a.toHost();
+    faceCellsKernel(n, start, me, T.internal().data(), a.data());
+    const std::vector<scalar> Tin = a.toHost();
+    copyPatchKernel(n, b0, r.kappaB.data(), a.data());
+    const std::vector<scalar> K = a.toHost();
+    patchDeltaCoeffsKernel(n, start, me, dcA.data());
+    const std::vector<scalar> dc = dcA.toHost();
+    neighbourFacesKernel(n, s.ctx->mesh().view(), c.nbrFace.data(), s.kappaB.data(), s.thermo->T().internal().data(),
+                         KnA.data(), dcnA.data(), TnA.data());
+    const std::vector<scalar> nbrK = KnA.toHost(), nbrDc = dcnA.toHost(), nbrIntFld = TnA.toHost();
+    // The wall temperature of the previous time step (T.oldTime()).
+    if (h.toldIndex != time_->timeIndex()) {
+        for (std::size_t k = 0; k < m; ++k) h.Told[k] = Tp[k];
+        h.toldIndex = time_->timeIndex();
+    }
+    const auto& Sf = r.ctx->mesh().hostGeometry().faceAreas;
+    std::vector<double> magSf(m), myKDelta(m), KDeltaNbr(m);
+    for (std::size_t k = 0; k < m; ++k) {
+        magSf[k] = mag(Sf[static_cast<std::size_t>(start) + k]);
+        myKDelta[k] = K[k] * dc[k];
+        KDeltaNbr[k] = nbrK[k] * nbrDc[k];
+    }
+    if (h.fluid) {
+        const double dt = time_->deltaT();
+        fv::volScalarField* Y = r.fluid->functionObjectScalar(h.specie);
+        if (!Y)
+            throw std::runtime_error("region " + r.name + ": humidityTemperatureCoupledMixed needs the field " +
+                                     h.specie + " (a scalarTransport function object in this region)");
+        auto* Yp = dynamic_cast<fv::MixedPatchField<scalar>*>(&Y->patchField(c.patch));
+        if (!Yp || Yp->kind() != fv::MixedPatchField<scalar>::Kind::fixedGradient)
+            throw std::runtime_error("region " + r.name + ": the " + h.specie + " condition on patch " +
+                                     r.ctx->patches()[static_cast<std::size_t>(c.patch)].name +
+                                     " must be fixedGradient (humidityTemperatureCoupledMixed)");
+        faceCellsKernel(n, start, me, Y->internal().data(), a.data());
+        const std::vector<scalar> Yi = a.toHost();
+        Array<Vec3> uA(n);
+        faceCellsVecKernel(n, start, me, r.fluid->U().internal().data(), uA.data());
+        const std::vector<Vec3> Ui = uA.toHost();
+        copyPatchKernel(n, b0, r.p->boundary().data(), a.data());
+        const std::vector<scalar> pp = a.toHost();
+        copyPatchKernel(n, b0, r.fluid->rho().boundary().data(), a.data());
+        const std::vector<scalar> rhop = a.toHost();
+        copyPatchKernel(n, b0, r.thermo->mu().boundary().data(), a.data());
+        const std::vector<scalar> mup = a.toHost();
+        const thermo::LiquidProperties& liq = h.liquid;
+        const double Mv = liq.W;
+        std::vector<double> Yvp(m, 0.0), cp(m, 0.0), hfg(m, 0.0), htc(m, 1e15), liquidRho(m, 0.0), dm(m, 0.0);
+        // Drop-wise condensation Nusselt correlation (Bergman et al.).
+        const auto htcCondensation = [](double Tsat) {
+            return (Tsat > 295 && Tsat < 373) ? 51104 + 2044 * Tsat : 255510.0;
+        };
+        const bool condense = h.mode != cht_detail::HumidityWall::evaporation;
+        const bool evaporate = h.mode != cht_detail::HumidityWall::condensation;
+        for (std::size_t k = 0; k < m; ++k) {
+            const double Tf = Tp[k], Tint = Tin[k], pf = pp[k], muf = mup[k], rhof = rhop[k];
+            const double nuf = muf / rhof;
+            const double pSat = liq.pv(Tint);
+            const double TSat = liq.pvInvert(pSat);
+            const double Re = mag(Ui[k]) * h.L / nuf;
+            cp[k] = liq.Cp(Tf);
+            hfg[k] = liq.hl(Tf);
+            const double invMwmean = Yi[k] / Mv + (1.0 - Yi[k]) / h.Mcomp;
+            const double Xv = Yi[k] / invMwmean / Mv;
+            const double RH = std::min(Xv * pf / pSat, 1.0);
+            constexpr double RHmin = 0.01;
+            double Tdew = -1e15;
+            if (RH > RHmin) {
+                // Magnus formula for water vapour.
+                const double b = 243.5, cc = 17.65, TintDeg = Tint - 273;
+                Tdew = b * (std::log(RH) + (cc * TintDeg) / (b + TintDeg)) /
+                           (cc - std::log(RH) - ((cc * TintDeg) / (b + TintDeg))) +
+                       273;
+            }
+            if (Tf < Tdew && RH > RHmin && condense) {
+                htc[k] = htcCondensation(TSat) * nbrK[k] / h.L;
+                const double htcTotal = 1.0 / ((1.0 / myKDelta[k]) + (1.0 / htc[k]));
+                const double q = (Tint - Tf) * htcTotal * magSf[k];
+                dm[k] = q / hfg[k] / magSf[k];
+                h.mass[k] += q / hfg[k] * dt;
+                const double Dab = liq.D(pf, Tf);
+                Yvp[k] = -std::min(dm[k] / Dab / rhof, static_cast<double>(Yi[k]) * dc[k]);
+            } else if (Tf > h.Tvap && h.mass[k] > 0.0 && evaporate) {
+                const double Dab = liq.D(pf, Tf);
+                const double Sc = nuf / Dab;
+                const double Sh =
+                    Re < 5.0e5 ? 0.664 * std::sqrt(Re) * std::cbrt(Sc) : 0.037 * std::pow(Re, 0.8) * std::cbrt(Sc);
+                const double Ys = Mv * pSat / (Mv * pSat + h.Mcomp * (pf - pSat));
+                const double hm = Dab * Sh / h.L;
+                const double Yinf = std::max(static_cast<double>(Yi[k]), 0.0);
+                dm[k] = -rhof * hm * std::max((Ys - Yinf), 0.0) / (1.0 - Ys);
+                Yvp[k] = -dm[k] / Dab / rhof;
+                h.mass[k] += dm[k] * magSf[k] * dt;
+                htc[k] = htcCondensation(TSat) * nbrK[k] / h.L;
+            } else if (Tf > Tdew && Tf < h.Tvap && h.mass[k] > 0.0) {
+                htc[k] = htcCondensation(TSat) * nbrK[k] / h.L;
+            }
+            liquidRho[k] = liq.rho(Tf);
+        }
+        for (std::size_t k = 0; k < m; ++k) {
+            h.mass[k] = std::max(h.mass[k], 0.0);
+            h.thickness[k] = h.mass[k] / liquidRho[k] / magSf[k];
+            myKDelta[k] = 1.0 / ((1.0 / myKDelta[k]) + (1.0 / htc[k]));
+            h.mpCpTp[k] = h.mass[k] * cp[k] / dt / magSf[k];
+            h.dmHfg[k] = dm[k] * hfg[k];
+        }
+        Yp->refGrad().assign(std::vector<scalar>(Yvp.begin(), Yvp.end()));
+    }
+    // The fluid side's water: its heat capacity and latent heat.
+    std::vector<double> mpCpTpNbr(m, 0.0), dmHfgNbr(m, 0.0);
+    if (!h.fluid) {
+        const Coupling* back = nullptr;
+        for (const Coupling& x : s.couplings)
+            if (x.nbrPatch == c.patch && regions_[static_cast<std::size_t>(x.nbrRegion)].get() == &r) back = &x;
+        if (back && back->humidity && back->humidity->fluid) {
+            const label q0 = s.ctx->patches()[static_cast<std::size_t>(c.nbrPatch)].start;
+            const std::vector<label> nf = c.nbrFace.toHost();
+            for (std::size_t k = 0; k < m; ++k) {
+                const std::size_t j = static_cast<std::size_t>(nf[k] - q0);
+                mpCpTpNbr[k] = back->humidity->mpCpTp[j];
+                dmHfgNbr[k] = back->humidity->dmHfg[j];
+            }
+        }
+    }
+    std::vector<scalar> vf(m), rv(m);
+    for (std::size_t k = 0; k < m; ++k) {
+        const double dmHfg = dmHfgNbr[k] + h.dmHfg[k];
+        const double mpCpdt = mpCpTpNbr[k] + h.mpCpTp[k];
+        const double alpha = KDeltaNbr[k] + mpCpdt;
+        vf[k] = static_cast<scalar>(alpha / (alpha + myKDelta[k]));
+        rv[k] = static_cast<scalar>((KDeltaNbr[k] * nbrIntFld[k] + mpCpdt * h.Told[k] + dmHfg) / alpha);
+    }
+    mp.valueFraction().assign(vf);
+    mp.refValue().assign(rv);
 }
 
 // constAnIso solids: kappa/Cp as a tensor, on cells and boundary faces.
@@ -1780,6 +2193,8 @@ int ChtMultiRegionSolver::run() {
         log_ << buf;
         // Function objects run after the step (OpenFOAM: at the start of the
         // next loop, and once more with end() after the last step).
+        for (auto& rp : regions_)
+            if (rp->fluid) rp->fluid->executeFunctionObjects();
         if (external_) {
             external_->execute();
             using S = ExternalCoupled::Stop;
@@ -1792,6 +2207,8 @@ int ChtMultiRegionSolver::run() {
             if (stop == S::nextWrite) stopAtNextWrite_ = true;
         }
     }
+    for (auto& rp : regions_)
+        if (rp->fluid) rp->fluid->endFunctionObjects();
     if (external_) external_->end();
     log_ << "End\n\n";
     io::notices().printSummary(log_);

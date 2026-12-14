@@ -1,0 +1,1 @@
+- `vela kivaToFoam` converts KIVA-3/KIVA-3V grids (kivaTest tutorial) to the same `constant/polyMesh` as OpenFOAM v1912, with valves, liner/cylinder-head splitting, `-zHeadMin` and 2-D wedges.

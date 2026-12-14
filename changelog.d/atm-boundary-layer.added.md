@@ -1,0 +1,1 @@
+- Atmospheric boundary layer conditions `atmBoundaryLayerInletVelocity`, `atmBoundaryLayerInletK`, `atmBoundaryLayerInletEpsilon` and the `nutkAtmRoughWallFunction` wall function (simpleFoam turbineSiting tutorial), validated against OpenFOAM v1912.

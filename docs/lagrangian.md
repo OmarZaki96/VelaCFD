@@ -13,7 +13,7 @@ summary and patch statistics are copied back to the host.
 | `velaIcoUncoupledKinematicParcel`, `vela` | `icoUncoupledKinematicParcelFoam` | done, with `pairCollision`; validated on the hopper tutorial |
 | `velaDPM`, `vela` | `DPMFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt tutorial |
 | `velaMPPIC`, `vela` | `MPPICFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt and column tutorials and the column with patch injectors and a kEqn LES carrier |
-| `vela` | `reactingParcelFoam` | in progress: one- or two-way coupled reacting multiphase cloud with heat transfer and evaporation (liquids H2O, C7H16); validated on the parcelInBox tutorial |
+| `vela` | `reactingParcelFoam` | in progress: one- or two-way coupled reacting multiphase cloud with heat transfer and evaporation (liquids H2O, C7H16), kinematic surface films; validated on the parcelInBox and rivuletPanel tutorials |
 | `vela` | `sprayFoam` | two-way coupled spray (cone nozzle injection, evaporation, Bird correction, ReitzDiwakar breakup) with chemistry and PaSR combustion; validated on the aachenBomb tutorial |
 
 ```bash
@@ -252,8 +252,59 @@ The cloud (`reactingCloud1`, or `-cloud <name>`) is a
   mixed in (OpenFOAM's ReactingParcel correction; the parcels then move one
   after the other).
 
-Not yet: cloud radiation, devolatilisation and surface reactions, surface
-films.
+Not yet: cloud radiation, devolatilisation and surface reactions, parcels
+hitting a surface film.
+
+An inactive cloud (`solution { active no; }`) is read no further, as in
+OpenFOAM. With `solvePrimaryRegion no` in `PIMPLE` only the cloud and the
+surface film are solved; the gas stays as read.
+
+### Surface films
+
+A liquid film on walls (`constant/surfaceFilmProperties`, OpenFOAM v1912's
+`regionModels::surfaceFilmModels`) evolves after the cloud in each time
+step, on its own region mesh: a single layer of cells made by
+`extrudeToRegionMesh` from the wall patches, each cell coupled through a
+`mappedWall` patch (`sampleMode nearestPatchFace`) to the primary face it
+was extruded from. Supported so far:
+
+- `surfaceFilmModel kinematicSingleLayer`: film continuity, momentum with
+  the film's own pressure (primary `p` minus the surface tension term
+  `laplacian(sigma, delta)`, the hydrostatic pressure of the wall-normal
+  gravity) and gravity along the wall, and the thickness equation, with
+  `PISO { momentumPredictor; nOuterCorr; nCorr; nNonOrthCorr; }` and
+  `deltaCoLimit` from `system/<region>/fvSolution`. The time step adapts to
+  the larger of the gas and the film Courant numbers (`adjustTimeStep`);
+- `filmThermoModel constant` (`rho0`, `mu0`, `sigma0`);
+- `surfaceFilmModel thermoSingleLayer`: also the film energy (sensible
+  enthalpy `hf`, temperature `Tf` with `Tmin`/`Tmax`), `filmThermoModel
+  liquid` and `filmViscosityModel liquid` (the primary
+  `thermophysicalProperties` liquid, `useReferenceValues`), `deltaWet` or
+  `hydrophilic` wetting, `constant` heat transfer coefficients to the gas
+  and the wall, no phase change and no radiation;
+- `turbulence laminar` (`Cf`: surface shear against the gas next to the
+  wall, wall shear `mu/(delta/3)` limited to 5000);
+- forces `thermocapillary`, `contactAngle` (`Ccf`, `theta`) and
+  `distributionContactAngle` (a `normal` distribution of angles drawn per
+  cell and boundary face with OpenFOAM's random sequence);
+- `snGrad` and laplacian schemes `orthogonal` or `uncorrected`, `Euler`
+  time derivatives, `linear` interpolation;
+- restart from a written time (`deltaf`, `Uf` and the flux `phi`).
+
+The film writes `deltaf`, `Uf`, `phi`, `alpha`, `rhof`, `muf`, `sigmaf`,
+`contactAngle:contactForce` (a thermo film also `Tf`, `Cp`, `kappa`) and
+`uniform/regionModels/<region>/<region>OutputProperties` (`addedMassTotal`,
+read back on restart). It samples the gas `U`, `p`, `rho` (and `T`) next to
+the wall and gives nothing back to the gas. Refused for now: other film
+models, injection and transfer models, phase change, film radiation, other
+film turbulence models and forces, `zeroForcePatches`, more than one
+coupled patch and decomposed runs.
+
+The gate `tests/film/film_validation.sh` runs the rivuletPanel tutorial
+(0.005 s, and a restart from OpenFOAM's 0.0025 s output), kinematic and
+with a thermo film entering warmer than the gas, against OpenFOAM: the film
+fields agree to ~1e-7 of their largest values, the time steps are the
+same.
 
 ## sprayFoam cases
 

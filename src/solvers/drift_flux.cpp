@@ -70,6 +70,7 @@ bool fixesUdm(const std::string& t) {
                                         "flowRateInletVelocity",
                                         "surfaceNormalFixedValue",
                                         "rotatingWallVelocity",
+                                        "translatingWallVelocity",
                                         "cylindricalInletVelocity",
                                         "swirlFlowRateInletVelocity",
                                         "variableHeightFlowRateInletVelocity",

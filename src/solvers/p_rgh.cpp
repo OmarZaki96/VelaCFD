@@ -150,6 +150,7 @@ void IncompressibleSolver::solveMomentumPRgh(fv::fvVectorMatrix& UEqn, bool fina
     const std::string name = finalIter ? U_->name() + "Final" : U_->name();
     profileMark("momentum assembly");
     logSolve(UEqn.solve(linearSolver(name), rhs.internal()));
+    refreshMovingWallsCN(true);  // fvMatrix::solve ends with U.correctBoundaryConditions()
     fvOptions_->correct(*U_);
     profileMark("momentum solve");
 }
@@ -290,6 +291,7 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
         const Vec3* d0 = nullptr;
         const Vec3* d0b = nullptr;
         const scalar* pd0 = nullptr;
+        Array<scalar> phiDUf0;
         if (ddtU.kind == fv::DdtScheme::Kind::CrankNicolson) {
             advanceDdtCorrCrankNicolson(ddtU.psi, static_cast<scalar>(time_->deltaT0()));
             if (cnCorrSteps_ > 1) {
@@ -298,6 +300,11 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                 d0 = cnCorrU_.data();
                 d0b = cnCorrUB_.data();
                 pd0 = cnCorrPhi_.data();
+                // Moving mesh (fvcDdtUfCorr): Sf & ddtCorrDdt0(Uf).
+                if (meshDynamic()) {
+                    phiDUf0 = cnCorrPhiUf();
+                    pd0 = phiDUf0.data();
+                }
             }
         }
         const Vec3* uo = U.oldTime().data();
@@ -496,6 +503,7 @@ void IncompressibleSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureC
                 const Vec3* rc = rec.internal().data();
                 parallel_for(nc, VELA_LAMBDA(label c) { ui[c] = hb[c] + r[c] * rc[c]; });
             }
+            refreshMovingWallsCN(true);
             U.correctBoundaryConditions();
             fvOptions_->correct(U);
         }
