@@ -66,6 +66,11 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     const io::Entry* pe = d.findEntry("preconditioner");
     const io::Dictionary* pd = pe && pe->isDict() ? &pe->dict() : nullptr;
     if (pd) readGAMG(*pd);
+    // A GAMG preconditioner's own tolerance, relTol, maxIter and minIter:
+    // OpenFOAM reads them (lduMatrix::solver controls) but always runs
+    // nVcycles V-cycles, so they change nothing, here either.
+    if (pd && c.preconditioner == "GAMG")
+        for (const char* k : {"tolerance", "relTol", "maxIter", "minIter"}) pd->findEntry(k);
     if (c.faceAreaWeights != "directional" && c.faceAreaWeights != "magnitude") {
         throw std::runtime_error(d.path() + ": faceAreaWeights " + c.faceAreaWeights + " (directional or magnitude)");
     }

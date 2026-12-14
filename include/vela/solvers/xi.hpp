@@ -21,8 +21,12 @@ namespace vela::solvers {
 
 class XiSolver : public CompressibleSolver {
 public:
-    // movingMesh: XiDyMFoam (the mesh of a dynamicMeshDict moves).
-    XiSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false);
+    // movingMesh: XiDyMFoam (the mesh of a dynamicMeshDict moves);
+    // engineMesh: XiEngineFoam (the engine mesh of constant/engineGeometry);
+    // pdr: PDRFoam (its flame models come from constant/PDRProperties, so
+    // combustionProperties only gives the flame speed and the ignition).
+    XiSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false, bool engineMesh = false,
+             bool pdr = false);
     int run() override;
     void step();
 
@@ -50,13 +54,17 @@ public:
     fv::volScalarField laminarFlameSpeed() const;
     // fvc::ddt(rho, K) per cell (Euler / backward).
     Array<scalar> ddtRhoK();
+    // StCorr.H: the flame kernel area correction while igniting (1 else).
+    scalar stCorrection(const fv::volScalarField& b, const fv::surfaceScalarField& nf, scalar dMgb,
+                        const fv::DivScheme& stScheme, const fv::GradScheme& gradB);
+    // ignite.H: the ignition sources of the b equation.
+    void addIgnition(fv::fvScalarMatrix& eqn, const fv::volScalarField& b, const fv::volScalarField& rhou);
     void addWriteData(std::vector<io::FieldData>& data) const override;
 
 protected:
     // Xi and Su besides the compressible fields (XiReactionRate).
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
 
-private:
     int nGeometricD() const;
 
     label bIndex_ = 0, ftIndex_ = -1;
@@ -75,12 +83,24 @@ private:
     scalar SuMin_ = 0, SuMax_ = 0;
     // Multivariate convection weights of div(phi,ft_b_ha_hau).
     Array<scalar> mvWeights_;
+    bool engine_ = false;  // XiEngineFoam
+    bool mvXi_ = false;    // PDRFoam: Xi is in the multivariate table
 };
 
 // XiDyMFoam: XiFoam on a moving mesh.
 class XiDyMSolver : public XiSolver {
 public:
     XiDyMSolver(const std::string& caseDir, std::ostream& log) : XiSolver(caseDir, log, true) {}
+};
+
+// XiEngineFoam: XiFoam in an internal combustion engine: the engine mesh
+// moves at the start of each step (crank-angle time with crankConRod), the
+// momentum equation is not relaxed and has no fvOptions, the pressure
+// equation is coldEngineFoam's, and logSummary.<start>.dat gets the mean p,
+// T, u' and 1 - mean b every step.
+class XiEngineSolver : public XiSolver {
+public:
+    XiEngineSolver(const std::string& caseDir, std::ostream& log) : XiSolver(caseDir, log, false, true) {}
 };
 
 }  // namespace vela::solvers

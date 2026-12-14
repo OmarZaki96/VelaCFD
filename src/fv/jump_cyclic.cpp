@@ -239,6 +239,177 @@ void JumpCyclicPatchField::addJumpSource(const linalg::LduMatrix& A, scalar* b, 
         });
 }
 
+// ======================================================= vector jump cyclics
+namespace {
+const char* vectorKindName(JumpCyclicVectorPatchField::Kind k) {
+    switch (k) {
+        case JumpCyclicVectorPatchField::Kind::fixedJump:
+            return "fixedJump";
+        case JumpCyclicVectorPatchField::Kind::uniformJump:
+            return "uniformJump";
+        case JumpCyclicVectorPatchField::Kind::swirlFan:
+            return "swirlFanVelocity";
+    }
+    return "";
+}
+}  // namespace
+
+JumpCyclicVectorPatchField::JumpCyclicVectorPatchField(const FvContext& ctx, label patchi,
+                                                       const PatchFieldSpec<Vec3>& spec, Kind kind)
+    : CoupledPatchField<Vec3>(ctx, patchi, vectorKindName(kind)), kind_(kind) {
+    const Patch& p = ctx.patches()[patchi];
+    const std::string where = "patch " + p.name + " (" + vectorKindName(kind) + ")";
+    if (p.type != "cyclic")
+        io::refuse("jumpCyclic", where + ": jump conditions are implemented on cyclic patches only, not " + p.type);
+    if (parallel::active())
+        io::refuse("parallel", where + ": jump cyclics are not supported in decomposed runs yet; run the case serially");
+    const auto& patches = ctx.patches();
+    for (label i = 0; i < static_cast<label>(patches.size()); ++i)
+        if (patches[i].name == p.coupling.neighbourPatch) nbrPatch_ = i;
+    if (nbrPatch_ < 0)
+        throw std::runtime_error(where + ": neighbour patch " + p.coupling.neighbourPatch + " not found");
+    if (patches[nbrPatch_].size != p.size) throw std::runtime_error(where + ": the cyclic halves differ in size");
+    if (p.coupling.transform == "rotational")
+        io::refuse("cyclicRotational", where + ": jump conditions on rotational cyclics are not implemented");
+    owner_ = patchi < nbrPatch_;
+    nbrCstart_ = ctx.mesh().coupledFace(nbrPatch_, 0);
+    fillArray(jump_, size_, Vec3{});
+    if (!spec.dict) throw std::runtime_error(where + " needs its dictionary entries");
+    const io::Dictionary& d = *spec.dict;
+    if (d.found("patchType")) d.lookupStream("patchType");
+    if (d.found("value")) d.lookupStream("value");
+    if (kind == Kind::uniformJump) {
+        if (d.found("jump")) d.lookupStream("jump");  // written by OpenFOAM, not read
+        if (owner_) table_ = Function1<Vec3>::New("jumpTable", d);
+        return;
+    }
+    // fixedJump (and swirlFanVelocity, a fixedJump): only the owner reads
+    // its jump, which it must have.
+    if (owner_) {
+        std::vector<Vec3> j = readPatchValues<Vec3>(d, "jump", size_);
+        if (j.size() == 1) j.assign(static_cast<std::size_t>(size_), j[0]);
+        jump_.assign(j);
+    } else if (d.found("jump")) {
+        d.lookupStream("jump");
+    }
+    if (kind == Kind::swirlFan) {
+        phiName_ = d.getOrDefault<std::string>("phi", "phi");
+        pName_ = d.getOrDefault<std::string>("p", "p");
+        rhoName_ = d.getOrDefault<std::string>("rho", "rho");
+        if (d.found("origin")) {
+            origin_ = d.get<Vec3>("origin");
+        } else if (size_ > 0) {
+            // The area-weighted patch centre.
+            const label cs = coupledStart();
+            const FvMeshView m = ctx.mesh().view();
+            const std::vector<Vec3> cf = deviceRange(m.Cf + cs, size_);
+            const std::vector<scalar> a = deviceRange(m.magSf + cs, size_);
+            Vec3 s{};
+            double area = 0;
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                s = s + cf[i] * a[i];
+                area += a[i];
+            }
+            origin_ = s / static_cast<scalar>(area);
+        }
+        if (owner_) rpm_ = Function1<scalar>::New("rpm", d);
+        rEff_ = d.getOrDefault<double>("rEff", 0);
+        fanEff_ = d.getOrDefault<double>("fanEff", 1);
+        rInner_ = d.getOrDefault<double>("rInner", 0);
+        rOuter_ = d.getOrDefault<double>("rOuter", 0);
+        useRealRadius_ = d.getOrDefault<bool>("useRealRadius", false);
+    }
+}
+
+void JumpCyclicVectorPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    if (size_ == 0 || !owner_) return;
+    if (kind_ == Kind::uniformJump) {
+        fillArray(jump_, size_, table_->value(ctx_.registry().time()));
+    } else if (kind_ == Kind::swirlFan) {
+        calcSwirlFanJump();
+    }
+}
+
+void JumpCyclicVectorPatchField::calcSwirlFanJump() {
+    const std::string where = "patch " + ctx_.patches()[patchi_].name + " (swirlFanVelocity)";
+    const FieldRegistry& reg = ctx_.registry();
+    const SurfaceField<scalar>* phi = reg.surfaceScalar(phiName_);
+    const VolField<scalar>* p = reg.scalarField(pName_);
+    // Before the solver has registered them (construction): keep the jump.
+    if (!phi || !p) return;
+    const double pi = 3.14159265358979323846;
+    const double rpm = rpm_->value(reg.time());
+    const double omega = rpm * pi / 30.0;
+    const label nb0 = ctx_.patches()[nbrPatch_].start - ctx_.nInternalFaces();
+    const std::vector<scalar> pOwn = deviceRange(p->boundary().data() + bstart_, size_);
+    const std::vector<scalar> pNbr = deviceRange(p->boundary().data() + nb0, size_);
+    std::vector<double> dp(static_cast<std::size_t>(size_));
+    for (std::size_t i = 0; i < dp.size(); ++i) dp[i] = std::abs(static_cast<double>(pOwn[i] - pNbr[i]));
+    if (reg.massFlux(phiName_)) {
+        const VolField<scalar>* rho = reg.scalarField(rhoName_);
+        if (!rho) throw std::runtime_error(where + ": no density field " + rhoName_);
+        const std::vector<scalar> r = deviceRange(rho->boundary().data() + bstart_, size_);
+        for (std::size_t i = 0; i < dp.size(); ++i) dp[i] /= r[i];
+    }
+    const label cs = coupledStart();
+    const FvMeshView m = ctx_.mesh().view();
+    const std::vector<Vec3> cf = deviceRange(m.Cf + cs, size_);
+    const std::vector<Vec3> sf = deviceRange(m.Sf + cs, size_);
+    const std::vector<scalar> a = deviceRange(m.magSf + cs, size_);
+    // The axis: the area-weighted mean of the face normals.
+    Vec3 ns{};
+    double area = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        ns = ns + (sf[i] / a[i]) * a[i];
+        area += a[i];
+    }
+    const Vec3 axisHat = ns / static_cast<scalar>(area);
+    const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+    if (!useRealRadius_ && rEff_ <= 0)
+        throw std::runtime_error(where + ": the effective radius rEff should be specified");
+    std::vector<Vec3> j(static_cast<std::size_t>(size_));
+    for (std::size_t i = 0; i < j.size(); ++i) {
+        Vec3 t = cross(axisHat, cf[i] - origin_);
+        t = t / (mag(t) + small);
+        double u = 0;
+        if (useRealRadius_) {
+            const double r = mag(cf[i] - origin_);
+            if (r > rInner_ && r < rOuter_) u = dp[i] / r / fanEff_ / omega;
+        } else {
+            u = dp[i] / rEff_ / fanEff_ / omega;
+        }
+        j[i] = t * static_cast<scalar>(u);
+    }
+    jump_.assign(j);
+}
+
+void JumpCyclicVectorPatchField::applyToGhosts(Vec3* internal) const {
+    if (!owner_ || size_ == 0) return;
+    const FvMeshView m = ctx_.mesh().view();
+    const label cs = coupledStart(), ncs = nbrCstart_;
+    const Vec3* j = jump_.data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            internal[m.neighbour[cs + i]] = internal[m.neighbour[cs + i]] - j[i];
+            internal[m.neighbour[ncs + i]] = internal[m.neighbour[ncs + i]] + j[i];
+        });
+}
+
+void JumpCyclicVectorPatchField::addJumpSource(const linalg::LduMatrix& A, int cmpt, scalar* b) const {
+    if (!owner_ || size_ == 0) return;
+    const FvMeshView m = ctx_.mesh().view();
+    const label cs = coupledStart(), ncs = nbrCstart_;
+    const Vec3* j = jump_.data();
+    const scalar* up = A.upper().data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f0 = cs + i, f1 = ncs + i;
+            const scalar ji = FieldTraits<Vec3>::cmpt(j[i], cmpt);
+            b[m.owner[f0]] += up[f0] * ji;
+            b[m.owner[f1]] -= up[f1] * ji;
+        });
+}
+
 template <class T>
 std::vector<label> jumpCyclicOwners(const std::vector<std::unique_ptr<PatchField<T>>>& patches, bool validate) {
     std::vector<label> out;
@@ -255,8 +426,21 @@ std::vector<label> jumpCyclicOwners(const std::vector<std::unique_ptr<PatchField
             }
             if (j->owner()) out.push_back(i);
         }
+    } else if constexpr (std::is_same_v<T, Vec3>) {
+        for (label i = 0; i < static_cast<label>(patches.size()); ++i) {
+            const auto* j = dynamic_cast<const JumpCyclicVectorPatchField*>(patches[i].get());
+            if (!j) continue;
+            const label n = j->neighbourPatch();
+            const auto* o = dynamic_cast<const JumpCyclicVectorPatchField*>(patches.at(n).get());
+            if (validate && (!o || o->kind() != j->kind())) {
+                throw std::runtime_error("patch " + j->context().patches()[i].name + ": " + j->type() +
+                                         " needs the same condition on its neighbour patch " +
+                                         j->context().patches()[n].name + " (found " + patches.at(n)->type() + ")");
+            }
+            if (j->owner()) out.push_back(i);
+        }
     } else {
-        // Vector jumps are not implemented: the factory refuses them.
+        // Jumps on other ranks are not implemented: the factory refuses them.
         (void)patches;
         (void)validate;
     }

@@ -117,6 +117,9 @@ public:
     // override these.
     virtual void addSup(const volScalarField& /*rho*/, fvVectorMatrix& eqn, label fieldi) { addSup(eqn, fieldi); }
     virtual void addSup(const volScalarField& /*rho*/, fvScalarMatrix& eqn, label fieldi) { addSup(eqn, fieldi); }
+    // Symmetric-tensor equations (Reynolds stresses R, viscoelastic sigma).
+    virtual void addSup(FvMatrix<SymmTensor>& /*eqn*/, label /*fieldi*/) {}
+    virtual void addSup(const volScalarField& /*rho*/, FvMatrix<SymmTensor>& eqn, label fieldi) { addSup(eqn, fieldi); }
     // Pressure-implicit porosity (rhoPorousSimpleFoam nUCorrectors > 0):
     // adds the zone's resistance tensor to AU, the tensorial momentum
     // diagonal (per cell, without the volume), as OpenFOAM's
@@ -136,6 +139,8 @@ public:
     virtual void constrain(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void correct(volVectorField& /*psi*/) {}
     virtual void correct(volScalarField& /*psi*/) {}
+    virtual void constrain(FvMatrix<SymmTensor>& /*eqn*/, label /*fieldi*/) {}
+    virtual void correct(VolField<SymmTensor>& /*psi*/) {}
     // Writes option state (uniform/<name>Properties) into a time directory.
     virtual void write(const std::string& /*timeDir*/) const {}
     // A field the option writes with the solution fields (rotorDisk force).
@@ -185,6 +190,9 @@ class FvOptions {
 public:
     // Reads the case's fvOptions file; empty when there is none.
     explicit FvOptions(const OptionsHost& host);
+    // The options of a dictionary (a function object's fvOptions entry);
+    // `where` names it in messages.
+    FvOptions(const OptionsHost& host, const io::Dictionary& options, const std::string& where);
     ~FvOptions();
     bool empty() const { return options_.empty(); }
 
@@ -220,6 +228,10 @@ public:
     // name (the Euler-Euler phases' energy, e.<phase>).
     void constrain(fvScalarMatrix& eqn, const std::string& field);
     void correct(volScalarField& psi, const std::string& field);
+    void addSup(FvMatrix<SymmTensor>& eqn);
+    void addSupKinematic(FvMatrix<SymmTensor>& eqn);
+    void constrain(FvMatrix<SymmTensor>& eqn);
+    void correct(VolField<SymmTensor>& psi);
     // State files at a write time.
     void write(const std::string& timeDir) const;
     std::vector<const volVectorField*> outputFields() const;
@@ -230,6 +242,8 @@ public:
     const std::vector<std::unique_ptr<FvOption>>& options() const { return options_; }
 
 private:
+    void build(const io::Dictionary& options, const std::string& where);
+
     OptionsHost host_;
     const volScalarField* rho_ = nullptr;
     io::Dictionary dict_;

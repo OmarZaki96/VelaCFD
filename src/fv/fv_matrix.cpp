@@ -740,6 +740,14 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
                             su ? su->data() : nullptr, d, ds.back().data(), bs.back().data());
             extractComponent(psi_->internal().data(), xs.back().data(), n, d);
         }
+        if constexpr (std::is_same_v<T, Vec3>) {
+            // Vector jump cyclics: the jump enters the source only.
+            for (label i = 0; i < psi_->nPatches(); ++i) {
+                const auto* j = dynamic_cast<const JumpCyclicVectorPatchField*>(&psi_->patchField(i));
+                if (!j || !j->owner()) continue;
+                for (std::size_t k = 0; k < dirs.size(); ++k) j->addJumpSource(A_, dirs[k], bs[k].data());
+            }
+        }
         if constexpr (nc == 3) {
             if (ctx.ghostsPinned(psi_->internal().data())) {
                 // After a topology change of a decomposed run, OpenFOAM's
