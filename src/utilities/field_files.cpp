@@ -737,7 +737,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         n.name = pd.name;
         n.dict = nv->dict();
         n.type = n.dict.getOrDefault<std::string>("type", "");
-        if (const io::Entry* v = n.dict.findEntry("value", false, false)) {
+        if (n.dict.findEntry("value", false, false)) {
             n.hasValue = true;
             n.value = io::readPatchEntry(n.dict, "value", nc, static_cast<std::size_t>(size));
             n.valueUniform = false;
