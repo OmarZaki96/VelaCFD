@@ -168,6 +168,8 @@ variants of it, and the capillaryRise tutorial:
 | floatingObject | RAS tutorial (kEpsilon): a box floating under `sixDoFRigidBodyMotion` (Newmark, line and axis constraints, 3 outer correctors with `moveMeshOuterCorrectors`), Euler ddt, closed at the top (with the open atmosphere the moving mesh's round-off flux switches `totalPressure` between inflow and outflow differently in the two codes); v1912 reconstruct defect emulated (`=3d`) | 0.1 | ~5e-9 (body state ~1e-11) |
 | floatingObjectRigidBody | the same with the tutorial's default `rigidBodyMotion` (a cuboid on Py and Ry joints, Newmark, 3 outer correctors with `moveMeshOuterCorrectors`) | 0.1 | ~5e-9 (joint state ~1e-11) |
 | testTubeMixer | tutorial (3-D): multiMotion of rotatingMotion and oscillatingRotatingMotion; the stirred flow amplifies round-off, so 43 steps | 0.02 | ~3e-10 |
+| sloshingTank3D6DoF | tutorial (3-D): solidBody tabulated6DoFMotion from the tutorial's 6DoF.dat; reconstruct defect emulated (`=3d`); 5 steps | 0.05 | ~1e-11 |
+| damBreakScalarTransport | RAS damBreak with the angledDuct tutorial's two-phase `scalarTransport` function object (`phase alpha.water`, unit source from its own `fvOptions`; angledDuct itself blows up in the Debian v1912 build); `s` compared too | 0.1 | ~2e-8 (s ~1e-10) |
 | capillaryRise | contact angle 45 degrees with gradient limit, explicit MULES, 2 sub-cycles, adjustable time step (275 steps) | 0.003 | ~2e-12 |
 | capillaryRiseTimeVarying | timeVaryingAlphaContactAngle, 45 to 60 degrees from t = 0.0005 to 0.0025 | 0.003 | ~2e-12 |
 | capillaryRiseDynamic | dynamicAlphaContactAngle (theta0 45, thetaA 70, thetaR 20, uTheta 0.1), ~140 steps | 0.0009 | ~4e-12 |

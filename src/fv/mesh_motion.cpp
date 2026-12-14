@@ -3,8 +3,11 @@
 #include "vela/fv/mesh_motion.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <stdexcept>
 #include <vector>
 
@@ -256,6 +259,116 @@ private:
     std::vector<std::unique_ptr<SolidBodyMotionFunction>> parts_;
 };
 
+// tabulated6DoFMotion: translation and rotation (Euler angles in degrees,
+// x then y then z) about CofG from a table of times, interpolated with
+// OpenFOAM's Catmull-Rom spline (interpolateSplineXY). Times outside the
+// table are an error, as in OpenFOAM. TR = septernion(-CofG - T) *
+// quaternion(XYZ, angles) * septernion(CofG), with OpenFOAM's operation
+// order.
+class Tabulated6DoFMotion : public SolidBodyMotionFunction {
+public:
+    explicit Tabulated6DoFMotion(const io::Dictionary& d) : cofg_(d.get<Vec3>("CofG")) {
+        std::string file = d.get<std::string>("timeDataFileName");
+        const std::string caseDir = io::notices().caseDir().empty() ? "." : io::notices().caseDir();
+        for (const char* var : {"${FOAM_CASE}", "$FOAM_CASE", "<case>"}) {
+            const std::size_t at = file.find(var);
+            if (at != std::string::npos) file.replace(at, std::string(var).size(), caseDir);
+        }
+        for (const char* var : {"<constant>", "<system>"}) {
+            const std::string v(var);
+            const std::size_t at = file.find(v);
+            if (at != std::string::npos) file.replace(at, v.size(), caseDir + "/" + v.substr(1, v.size() - 2));
+        }
+        if (!file.empty() && file[0] != '/' && file.rfind(caseDir, 0) != 0) file = caseDir + "/" + file;
+        readTable(file, d.path() + "/timeDataFileName");
+    }
+    RigidTransform transformation(double time) const override {
+        const scalar t = static_cast<scalar>(time);
+        if (t < times_.front() || t > times_.back()) {
+            throw std::runtime_error("tabulated6DoFMotion: current time (" + std::to_string(time) +
+                                     ") is outside the data table (" + std::to_string(times_.front()) + " to " +
+                                     std::to_string(times_.back()) + ")");
+        }
+        std::array<scalar, 6> v = spline(t);
+        const scalar d2r = scalar(1) * scalar(M_PI) / scalar(180.0);
+        for (int k = 3; k < 6; ++k) v[k] *= d2r;
+        const auto axisQ = [](const Vec3& a, scalar angle) {
+            const scalar s = std::sin(scalar(0.5) * angle) / mag(a);
+            return Quat{std::cos(scalar(0.5) * angle), Vec3{s * a.x, s * a.y, s * a.z}};
+        };
+        Quat R = axisQ(Vec3{1, 0, 0}, v[3]);
+        R = qmul(R, axisQ(Vec3{0, 1, 0}, v[4]));
+        R = qmul(R, axisQ(Vec3{0, 0, 1}, v[5]));
+        const Vec3 T{v[0], v[1], v[2]};
+        const Quat I;
+        // septernion(-CofG + -T)*R = (R.invTransform(-CofG + -T), I*R); then
+        // *septernion(CofG) = (I.invTransform(t1) + CofG, normalise((I*R)*I)).
+        const Vec3 t1 = invTransform(R, -cofg_ + -T);
+        const Quat r1 = qmul(I, R);
+        RigidTransform tr;
+        tr.t = invTransform(I, t1) + cofg_;
+        tr.R = rotationTensor(normalised(qmul(r1, I)));
+        const Tensor dR = tr.R - Tensor(1, 0, 0, 0, 1, 0, 0, 0, 1);
+        scalar m2 = 0;
+        for (int i = 0; i < 9; ++i) m2 += dR[i] * dR[i];
+        tr.rotate = std::sqrt(m2) > 1e-15;
+        return tr;
+    }
+
+private:
+    void readTable(const std::string& file, const std::string& where) {
+        std::ifstream in(file);
+        if (!in) throw std::runtime_error(where + ": cannot open time data file " + file);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        const io::TokenList ts = io::tokenize(ss.str(), file);
+        using TT = io::Token::Type;
+        std::vector<double> nums;
+        for (const io::Token& tk : ts) {
+            if (tk.type == TT::Scalar) nums.push_back(tk.scalarValue);
+            else if (tk.type == TT::Label) nums.push_back(static_cast<double>(tk.labelValue));
+        }
+        // An optional leading list size, then (t ((x y z) (rx ry rz))) entries.
+        std::size_t i0 = nums.size() % 7 == 1 ? 1 : 0;
+        if ((nums.size() - i0) % 7 != 0 || nums.size() == i0)
+            throw std::runtime_error(file + ": expected a list of (time ((x y z) (rx ry rz))) entries");
+        for (std::size_t i = i0; i < nums.size(); i += 7) {
+            times_.push_back(static_cast<scalar>(nums[i]));
+            std::array<scalar, 6> v{};
+            for (int k = 0; k < 6; ++k) v[k] = static_cast<scalar>(nums[i + 1 + k]);
+            values_.push_back(v);
+        }
+    }
+    // interpolateSplineXY, component by component.
+    std::array<scalar, 6> spline(scalar x) const {
+        const std::size_t n = times_.size();
+        if (n == 1 || x < times_[0]) return values_[0];
+        if (x > times_[n - 1]) return values_[n - 1];
+        std::array<scalar, 6> r{};
+        if (n == 2) {
+            for (int k = 0; k < 6; ++k)
+                r[k] = (x - times_[0]) / (times_[1] - times_[0]) * (values_[1][k] - values_[0][k]) + values_[0][k];
+            return r;
+        }
+        std::size_t hi = 0;
+        while (hi < n && times_[hi] < x) ++hi;
+        const std::size_t lo = hi - 1;
+        const scalar mu = (x - times_[lo]) / (times_[hi] - times_[lo]);
+        for (int k = 0; k < 6; ++k) {
+            const scalar y1 = values_[lo][k], y2 = values_[hi][k];
+            const scalar y0 = lo == 0 ? 2 * y1 - y2 : values_[lo - 1][k];
+            const scalar y3 = hi + 1 == n ? 2 * y2 - y1 : values_[hi + 1][k];
+            r[k] = scalar(0.5) *
+                   (2 * y1 + mu * (-y0 + y2 + mu * ((2 * y0 - 5 * y1 + 4 * y2 - y3) + mu * (-y0 + 3 * y1 - 3 * y2 + y3))));
+        }
+        return r;
+    }
+
+    Vec3 cofg_{};
+    std::vector<scalar> times_;
+    std::vector<std::array<scalar, 6>> values_;
+};
+
 }  // namespace
 
 std::unique_ptr<SolidBodyMotionFunction> SolidBodyMotionFunction::New(const std::string& type,
@@ -267,9 +380,10 @@ std::unique_ptr<SolidBodyMotionFunction> SolidBodyMotionFunction::New(const std:
     if (type == "oscillatingRotatingMotion") return std::make_unique<OscillatingRotatingMotion>(c);
     if (type == "SDA") return std::make_unique<SdaMotion>(c);
     if (type == "multiMotion") return std::make_unique<MultiMotion>(c);
+    if (type == "tabulated6DoFMotion") return std::make_unique<Tabulated6DoFMotion>(c);
     io::refuse("dynamicMesh", dict.path() + "/solidBodyMotionFunction: " + type +
                                   " is not supported yet (rotatingMotion, linearMotion, oscillatingLinearMotion, "
-                                  "oscillatingRotatingMotion, SDA and multiMotion are)");
+                                  "oscillatingRotatingMotion, SDA, multiMotion and tabulated6DoFMotion are)");
     return nullptr;
 }
 

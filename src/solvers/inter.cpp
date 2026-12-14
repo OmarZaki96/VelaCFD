@@ -201,6 +201,7 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSet
     : IncompressibleSolver(caseDir, log, "PIMPLE", [&] {
           Setup s{d.pressureName, true, d.compressible};
           s.pressureReference = d.pressureReference;
+          s.movingMesh = d.movingMesh;
           return s;
       }()) {
     checkSupport();
@@ -243,6 +244,9 @@ void InterSolver::checkSupport() {
             if (!e->isDict()) continue;
             std::string type;
             if (!e->dict().readIfPresent("type", type)) continue;
+            // scalarTransport: interFoam itself (its mixture viscosity and
+            // the alphaPhiUn flux of the phase form).
+            if (type == "scalarTransport" && typeid(*this) == typeid(InterSolver)) continue;
             for (const char* bad : {"forces", "forceCoeffs", "wallShearStress", "yPlus", "scalarTransport", "pressure"})
                 if (type == bad)
                     io::refuse("functionObjects", "function object " + e->keyword() + " (" + type +
