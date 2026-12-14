@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <typeinfo>
+#include <utility>
 #include <vector>
 
 #include "vela/core/memory.hpp"
@@ -115,6 +116,9 @@ public:
     // then evaluates this patch right after the update, so explicit terms
     // assembled next already see the new values.
     virtual bool valueSetOnUpdate() const { return false; }
+    // Extra entries a condition writes back with the field (its state, as
+    // keyword and value text), e.g. syringePressure's ams.
+    virtual std::vector<std::pair<std::string, std::string>> stateEntries() const { return {}; }
     // True for conditions whose updateCoeffs() ends by evaluating the patch
     // (OpenFOAM's pressureInletOutletVelocity): the evaluation clears the
     // updated flag, so the next correctBoundaryConditions() updates again

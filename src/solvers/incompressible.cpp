@@ -5,6 +5,7 @@
 // momentum assembly, and the Rhie-Chow pressure corrector (simpleFoam and
 // pimpleFoam pEqn.H). Every field operation is a device kernel.
 #include "vela/solvers/incompressible.hpp"
+#include "vela/solvers/engine_motion.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -65,15 +66,28 @@ double cpuSeconds() { return static_cast<double>(std::clock()) / CLOCKS_PER_SEC;
 
 // ============================================================== RunTime
 
-RunTime::RunTime(const io::ControlDict& control, double startTime, long long startIndex)
+RunTime::RunTime(const io::ControlDict& control, double startTime, long long startIndex, double userScale)
     : control_(control),
+      userScale_(userScale),
       start_(startTime),
       t_(startTime),
       dt_(control.deltaT),
       dt0_(control.deltaT),
       index_(startIndex),
       startIndex_(startIndex) {
-    name_ = io::timeName(t_, control_);
+    if (userScale_ != 1) {
+        // As OpenFOAM's crankConRod: every time of controlDict divided by
+        // the scale (degToTime).
+        control_.deltaT /= userScale_;
+        control_.endTime /= userScale_;
+        control_.startTime /= userScale_;
+        if (control_.writeControl == "runTime" || control_.writeControl == "adjustableRunTime")
+            control_.writeInterval /= userScale_;
+        control_.maxDeltaT /= userScale_;
+        start_ = t_ = startTime / userScale_;
+        dt_ = dt0_ = control_.deltaT;
+    }
+    name_ = io::timeName(t_ * userScale_, control_);
 }
 
 bool RunTime::running() const { return t_ < control_.endTime - 0.5 * dt_; }
@@ -106,7 +120,7 @@ void RunTime::increment() {
     t_ += dt_;
     ++index_;
     // Snap to round-off of the time name, as OpenFOAM does for clean names.
-    name_ = io::timeName(t_, control_);
+    name_ = io::timeName(t_ * userScale_, control_);
     writeTime_ = false;
     const std::string& wc = control_.writeControl;
     if (wc == "timeStep") {
@@ -149,6 +163,14 @@ public:
     }
     void constrain(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->constrain(eqn); }
     void correctField(fv::volScalarField& psi) override { s_.fvOptions_->correct(psi); }
+    void addSources(fv::FvMatrix<SymmTensor>& eqn) override {
+        if (s_.densityField())
+            s_.fvOptions_->addSup(eqn);
+        else
+            s_.fvOptions_->addSupKinematic(eqn);
+    }
+    void constrain(fv::FvMatrix<SymmTensor>& eqn) override { s_.fvOptions_->constrain(eqn); }
+    void correctField(fv::VolField<SymmTensor>& psi) override { s_.fvOptions_->correct(psi); }
     const fv::volScalarField* rho() const override { return s_.densityField(); }
     const fv::volScalarField* mu() const override { return s_.dynamicViscosityField(); }
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s_.addRhoDdt(eqn, psi); }
@@ -238,6 +260,9 @@ public:
     const fv::volScalarField* rho() const override { return s().densityField(); }
     const fv::volScalarField* mu() const override { return s().dynamicViscosityField(); }
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s().addRhoDdt(eqn, psi); }
+    const fv::OptionsHost* optionsHost() const override { return s().optionsHost_.get(); }
+    const fv::volScalarField* mixtureNu() const override { return s().laminarViscosityField(); }
+    bool zeroFluxField(const std::string& name) const override { return s().zeroFluxField(name); }
     std::string hydrostaticPressure(const functionObjects::HydrostaticPressureRequest& r) override {
         return s().hydrostaticPressure(r);
     }
@@ -292,7 +317,21 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         }
     }
     restartDeltaT0_ = restartDt0;
-    time_ = std::make_unique<RunTime>(control, t0.value, startIndex);
+    // Engine solvers: crankConRod runs in crank-angle degrees.
+    double userScale = 1;
+    if (setup.engineMesh) {
+        const std::string eg = case_.constantDir() + "/engineGeometry";
+        io::ParseOptions po;
+        po.caseDir = caseDir;
+        userScale = engineUserTimeScale(io::readDictionary(eg, po));
+        case_.setUserTimeScale(userScale);
+        // Function objects keep their times in user time in OpenFOAM
+        // (timeStart, intervals, table time columns); not converted yet.
+        const io::Dictionary* fos = control.dict.findDict("functions");
+        if (userScale != 1 && fos && !fos->empty())
+            io::refuse("functions", "function objects with a crank-angle engine time (engineType crankConRod)");
+    }
+    time_ = std::make_unique<RunTime>(control, t0.value, startIndex, userScale);
     // With adjustTimeStep, OpenFOAM continues from the written time step
     // (a fixed time step comes from controlDict, as edited).
     if (control.adjustTimeStep && restartDt > 0) {
@@ -305,7 +344,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     polyMesh_ = &case_.readMesh();
     // A moving mesh: the solver and its models see the moved points
     // (movedMesh_), at the start time's positions on a restart.
-    if (setup_.movingMesh) createMeshMotion(t0.value);
+    if (setup_.movingMesh) createMeshMotion(time_->value());
     if (setup_.refiningMesh && !motion_) createRefinement();
     const PolyMesh& pm = *polyMesh_;
     // Decomposed runs: processor patches become coupled faces to ghost
@@ -358,6 +397,15 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     if (setup_.readU) {
         log_ << "Reading field " << UName << "\n\n";
         Udata_ = case_.readField(UName, t0.name);
+        // activePressureForceBaffleVelocity rescales the mesh face areas;
+        // only the PDRFoam solver does that so far.
+        for (const io::PatchFieldData& pf : Udata_.patches) {
+            std::string app;
+            control.dict.readIfPresent("application", app);
+            if (pf.type == "activePressureForceBaffleVelocity" && app != "PDRFoam")
+                io::refuse("activePressureForceBaffleVelocity",
+                           "patch " + pf.name + ": activePressureForceBaffleVelocity is only supported by PDRFoam");
+        }
         U_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(*ctx_, Udata_));
     } else {
         U_ = std::make_unique<fv::volVectorField>(*ctx_, "U", Vec3{}, "calculated");
@@ -1749,10 +1797,10 @@ void IncompressibleSolver::writeFields() {
     case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT());
     writeMovedPoints();
     writeRefinedMesh();
-    fvOptions_->write(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
-    writeExtraFiles(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
+    fvOptions_->write(case_.dir() + "/" + time_->timeName());
+    writeExtraFiles(case_.dir() + "/" + time_->timeName());
     {
-        const std::string tn = io::timeName(time_->value(), case_.control());
+        const std::string tn = time_->timeName();
         ctx_->registry().writeObjects(case_.dir() + "/" + tn, tn, case_.control().writePrecision);
     }
     case_.purgeOldTimes();
