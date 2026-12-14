@@ -111,6 +111,14 @@ ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s
 Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<std::string>& species,
                         const std::vector<ThermoProperties>& thermo);
 
+// One term of a gathered sum (the warp-per-cell chemistry): + or - s times
+// entry idx of a buffer.
+struct ChemGatherItem {
+    int idx = 0;
+    int neg = 0;
+    scalar s = 0;
+};
+
 class Chemistry {
 public:
     Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const ChemistrySettings& settings);
@@ -177,6 +185,12 @@ private:
     std::vector<label> hostChemistryCells(label nc) const;
     Array<scalar> RR_;
     Array<scalar> Hc_;
+    // Warp-per-cell integration (VELA_CHEM_WARP=1): the species rates and
+    // the jacobian entries as gathers (see TeamMech in chemistry.cpp).
+    Array<int> spStart_, termStart_, entryPos_, entryStart_;
+    Array<ChemGatherItem> spItems_, entryItems_;
+    int nTerms_ = 0;
+    void buildGathers(const Mechanism& mech);
 };
 
 }  // namespace vela::thermo

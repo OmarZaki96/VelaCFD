@@ -12,6 +12,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 
 #include "vela/core/exec.hpp"
 #include "vela/core/host_parallel.hpp"
@@ -368,6 +369,60 @@ struct IV {
     VELA_HD int& operator[](int i) const { return p[static_cast<label>(i) * s]; }
 };
 
+// The threads that integrate one cell. SerialLanes: one thread (the
+// default path, and the host). WarpLanes: the 32 lanes of a warp on the GPU
+// (VELA_CHEM_WARP), one lane elsewhere. Every lane runs the integrator's
+// control flow and its sums redundantly (the same values in the same
+// order); element-wise loops are spread over the lanes (each), with a
+// barrier before and after so that no lane reads an element another is
+// writing.
+struct SerialLanes {
+    VELA_HD int lane() const { return 0; }
+    VELA_HD void sync() const {}
+    template <class G>
+    VELA_HD void each(int n, G&& g) const {
+        for (int i = 0; i < n; ++i) g(i);
+    }
+    // g() on one lane.
+    template <class G>
+    VELA_HD void one(G&& g) const {
+        g();
+    }
+};
+struct WarpLanes {
+    VELA_HD int lane() const {
+#if defined(__CUDA_ARCH__)
+        return static_cast<int>(threadIdx.x & 31);
+#else
+        return 0;
+#endif
+    }
+    VELA_HD int width() const {
+#if defined(__CUDA_ARCH__)
+        return 32;
+#else
+        return 1;
+#endif
+    }
+    VELA_HD void sync() const {
+#if defined(__CUDA_ARCH__)
+        __syncwarp();
+#endif
+    }
+    template <class G>
+    VELA_HD void each(int n, G&& g) const {
+        sync();
+        for (int i = lane(); i < n; i += width()) g(i);
+        sync();
+    }
+    template <class G>
+    VELA_HD void one(G&& g) const {
+        sync();
+        if (lane() == 0) g();
+        sync();
+    }
+};
+
 // The mechanism as the kernels see it.
 struct MechView {
     const ReactionData* R;
@@ -671,6 +726,13 @@ struct ChemOde {
     int* evals = nullptr;  // work counter: +1 per derivatives, +3 per jacobian
 
     VELA_HD int nEqns() const { return m.n + 2; }
+    // The integrators' element-wise loops and linear algebra (one thread).
+    template <class G>
+    VELA_HD void each(int n, G&& g) const {
+        SerialLanes{}.each(n, g);
+    }
+    VELA_HD void lu(SV a, int m, IV piv, SV vv) const { luDecompose(a, m, piv, vv); }
+    VELA_HD void backsub(SV a, int m, IV piv, SV b) const { luBacksubstitute(a, m, piv, b); }
 
     VELA_HD void derivatives(SV y, SV dcdt) const {
         const int n = m.n;
@@ -761,6 +823,255 @@ struct ChemOde {
 
 VELA_HD inline label chemOdeWork(int n) { return static_cast<label>(n) + (n + 2); }
 
+// ------------------------------------------------------------ warp per cell
+
+// The mechanism's scatter loops as gathers (built on the host by replaying
+// them, so every sum keeps the order of the one-thread code): the species
+// rates (omegaAll) and the jacobian's species entries.
+// idx: reaction (rates) or derivative term (jacobian); neg: subtract; s:
+// stoichiometric coefficient.
+using GatherItem = ChemGatherItem;
+struct TeamMech {
+    const int* spStart;  // n + 1
+    const GatherItem* spItems;
+    const int* termStart;  // nR + 1: reaction r's lhs then rhs terms
+    int nEntries;
+    const int* entryPos;    // row * N + col
+    const int* entryStart;  // nEntries + 1
+    const GatherItem* entryItems;
+    int nTerms;
+};
+
+// Work beyond ChemOde's: reaction rates (nR), derivative terms (nTerms) and
+// a species buffer (n).
+VELA_HD inline label teamOdeWork(int n, int nR, int nTerms) { return static_cast<label>(nR) + nTerms + n; }
+
+// luDecompose by rows of lanes: the right-looking elimination does the same
+// operations in the same order as Crout's (every element gets its updates
+// in increasing k, the pivot from the same column values, the same row
+// swaps), so the factors are identical.
+template <class L>
+VELA_HD void luDecomposeLanes(const L& lanes, SV a, int m, IV piv, SV vv) {
+    lanes.each(m, [&](int i) {
+        scalar big = 0;
+        for (int j = 0; j < m; ++j) {
+            const scalar t = absS(a[i * m + j]);
+            if (t > big) big = t;
+        }
+        vv[i] = big == 0 ? scalar(0) : scalar(1) / big;
+    });
+    for (int j = 0; j < m; ++j) {
+        int iMax = 0;
+        scalar big = 0;
+        for (int i = j; i < m; ++i) {
+            const scalar t = vv[i] * absS(a[i * m + j]);
+            if (t >= big) {
+                big = t;
+                iMax = i;
+            }
+        }
+        if (j != iMax) {
+            lanes.each(m, [&](int k) {
+                const scalar t = a[j * m + k];
+                a[j * m + k] = a[iMax * m + k];
+                a[iMax * m + k] = t;
+            });
+        }
+        lanes.one([&] {
+            piv[j] = iMax;
+            if (j != iMax) vv[iMax] = vv[j];
+            if (a[j * m + j] == 0) a[j * m + j] = kSmall;
+        });
+        if (j != m - 1) {
+            const scalar r = scalar(1) / a[j * m + j];
+            const int rest = m - j - 1;
+            lanes.each(rest, [&](int t) { a[(j + 1 + t) * m + j] *= r; });
+            lanes.each(rest * rest, [&](int t) {
+                const int i = j + 1 + t / rest, c = j + 1 + t % rest;
+                a[i * m + c] -= a[i * m + j] * a[j * m + c];
+            });
+        }
+    }
+}
+
+// luBacksubstitute by lanes: the permutation, then the forward substitution
+// by columns (each row gets its terms in the same order as the one-thread
+// code, from the first nonzero row on); the back substitution by columns
+// adds each row's terms in the opposite order (round-off).
+template <class L>
+VELA_HD void luBacksubstituteLanes(const L& lanes, SV a, int m, IV piv, SV b) {
+    lanes.one([&] {
+        for (int i = 0; i < m; ++i) {
+            const int ip = piv[i];
+            const scalar t = b[ip];
+            b[ip] = b[i];
+            b[i] = t;
+        }
+    });
+    bool started = false;
+    for (int j = 0; j < m - 1; ++j) {
+        if (!started && b[j] != 0) started = true;
+        if (!started) continue;
+        const scalar bj = b[j];
+        lanes.each(m - j - 1, [&](int t) {
+            const int r = j + 1 + t;
+            b[r] -= a[r * m + j] * bj;
+        });
+    }
+    for (int i = m - 1; i >= 0; --i) {
+        lanes.one([&] { b[i] = b[i] / a[i * m + i]; });
+        const scalar bi = b[i];
+        lanes.each(i, [&](int r) { b[r] -= a[r * m + i] * bi; });
+    }
+}
+
+// ChemOde with the work of one cell spread over lanes.
+template <class L>
+struct TeamOde {
+    MechView m;
+    TeamMech t;
+    SV cc, dcdt2, w, terms, tmp;
+    int* evals;
+    L lanes;
+    // The back substitution on one lane in the one-thread order (identical
+    // results, VELA_CHEM_WARP=2) instead of by columns over the lanes.
+    bool exactBack;
+
+    VELA_HD int nEqns() const { return m.n + 2; }
+    template <class G>
+    VELA_HD void each(int n, G&& g) const {
+        lanes.each(n, g);
+    }
+    VELA_HD void lu(SV a, int mm, IV piv, SV vv) const { luDecomposeLanes(lanes, a, mm, piv, vv); }
+    VELA_HD void backsub(SV a, int mm, IV piv, SV b) const {
+        if (exactBack)
+            lanes.one([&] { luBacksubstitute(a, mm, piv, b); });
+        else
+            luBacksubstituteLanes(lanes, a, mm, piv, b);
+    }
+
+    // omegaAll: the reactions' rates over the lanes, then each specie's sum.
+    VELA_HD void omega(SV c, scalar T, SV dcdt, int nz) const {
+        lanes.each(m.nR, [&](int r) {
+            scalar pf, pr;
+            int lRef, rRef;
+            w[r] = reactionOmega(m, m.R[r], c, T, pf, lRef, pr, rRef);
+        });
+        lanes.each(nz, [&](int i) {
+            scalar d = 0;
+            if (i < m.n) {
+                for (int k = t.spStart[i]; k < t.spStart[i + 1]; ++k) {
+                    const GatherItem& g = t.spItems[k];
+                    if (g.neg)
+                        d -= g.s * w[g.idx];
+                    else
+                        d += g.s * w[g.idx];
+                }
+            }
+            dcdt[i] = d;
+        });
+    }
+
+    VELA_HD void derivatives(SV y, SV dcdt) const {
+        const int n = m.n;
+        if (evals) *evals += 1;
+        lanes.sync();
+        const scalar T = y[n];
+        lanes.each(n, [&](int i) { cc[i] = maxS(y[i], scalar(0)); });
+        omega(cc, T, dcdt, n + 2);
+        lanes.each(n, [&](int i) { tmp[i] = cc[i] * (m.sp[i].janafCp(T) * m.sp[i].W); });
+        scalar rho = 0;
+        for (int i = 0; i < n; ++i) rho += m.sp[i].W * cc[i];
+        scalar cp = 0;
+        for (int i = 0; i < n; ++i) cp += tmp[i];
+        cp /= rho;
+        lanes.each(n, [&](int i) { tmp[i] = (m.sp[i].janafHa(T) * m.sp[i].W) * dcdt[i]; });
+        scalar dT = 0;
+        for (int i = 0; i < n; ++i) dT += tmp[i];
+        dT /= rho * cp;
+        lanes.one([&] {
+            dcdt[n] = -dT;
+            dcdt[n + 1] = 0;
+        });
+    }
+
+    VELA_HD void jacobian(SV y, SV dcdt, SV dfdc) const {
+        const int n = m.n, N = n + 2;
+        if (evals) *evals += 3;
+        lanes.sync();
+        const scalar T = y[n];
+        lanes.each(n, [&](int i) { cc[i] = maxS(y[i], scalar(0)); });
+        lanes.each(N * N, [&](int i) { dfdc[i] = 0; });
+        omega(cc, T, dcdt, N);
+        lanes.each(m.nR, [&](int r) {
+            const ReactionData& R = m.R[r];
+            const scalar kf0 = rateKf(m, R, T, cc);
+            const scalar kr0 = rateKr(m, R, kf0, T);
+            const int o = t.termStart[r];
+            for (int j = 0; j < R.nl; ++j) {
+                scalar kf = kf0;
+                for (int i = 0; i < R.nl; ++i) {
+                    const int si = R.lhs[i].index;
+                    const scalar el = R.lhs[i].exponent;
+                    if (i == j) {
+                        if (el < 1) {
+                            if (cc[si] > kSmall)
+                                kf *= el * std::pow(cc[si], el - 1);
+                            else
+                                kf = 0;
+                        } else {
+                            kf *= el * std::pow(cc[si], el - 1);
+                        }
+                    } else {
+                        kf *= std::pow(cc[si], el);
+                    }
+                }
+                terms[o + j] = kf;
+            }
+            for (int j = 0; j < R.nr; ++j) {
+                scalar kr = kr0;
+                for (int i = 0; i < R.nr; ++i) {
+                    const int si = R.rhs[i].index;
+                    const scalar er = R.rhs[i].exponent;
+                    if (i == j) {
+                        if (er < 1) {
+                            if (cc[si] > kSmall)
+                                kr *= er * std::pow(cc[si], er - 1);
+                            else
+                                kr = 0;
+                        } else {
+                            kr *= er * std::pow(cc[si], er - 1);
+                        }
+                    } else {
+                        kr *= std::pow(cc[si], er);
+                    }
+                }
+                terms[o + R.nl + j] = kr;
+            }
+        });
+        lanes.each(t.nEntries, [&](int e) {
+            scalar d = 0;
+            for (int k = t.entryStart[e]; k < t.entryStart[e + 1]; ++k) {
+                const GatherItem& g = t.entryItems[k];
+                if (g.neg)
+                    d -= g.s * terms[g.idx];
+                else
+                    d += g.s * terms[g.idx];
+            }
+            dfdc[t.entryPos[e]] = d;
+        });
+        const scalar delta = scalar(1e-3);
+        omega(cc, T + delta, dcdt2, n);
+        lanes.each(n, [&](int i) { dfdc[i * N + n] = dcdt2[i]; });
+        omega(cc, T - delta, dcdt2, n);
+        lanes.each(n, [&](int i) { dfdc[i * N + n] = scalar(0.5) * (dfdc[i * N + n] - dcdt2[i]) / delta; });
+        lanes.one([&] {
+            dfdc[n * N + n] = 0;
+            dfdc[(n + 1) * N + n] = 0;
+        });
+    }
+};
+
 struct OdeParams {
     int solver;  // 0 seulex, 1 Rosenbrock34
     scalar absTol, relTol;
@@ -789,8 +1100,9 @@ VELA_HD inline scalar normalizeError(const OdeParams& P, SV y0, SV y, SV err, in
 // dfdy, a (2 N*N); ints: piv (N).
 VELA_HD inline label rosenbrock34Work(int N) { return 10 * static_cast<label>(N) + 2 * static_cast<label>(N) * N; }
 
+template <class Ode>
 struct Rosenbrock34 {
-    const ChemOde& ode;
+    const Ode& ode;
     const OdeParams& P;
     SV k1, k2, k3, k4, err, dydx, dfdx, dydx0, yTemp, vv, dfdy, a;
     IV piv;
@@ -806,28 +1118,28 @@ struct Rosenbrock34 {
                          d3 = scalar(605.0 / 250.0), d4 = scalar(29.0 / 250.0);
         const int N = ode.nEqns();
         ode.jacobian(y0, dfdx, dfdy);
-        for (int i = 0; i < N; ++i) {
+        ode.each(N, [&](int i) {
             for (int j = 0; j < N; ++j) a[i * N + j] = -dfdy[i * N + j];
             a[i * N + i] += 1 / (gamma * dx);
-        }
-        luDecompose(a, N, piv, vv);
-        for (int i = 0; i < N; ++i) k1[i] = dydx0v[i] + dx * d1 * dfdx[i];
-        luBacksubstitute(a, N, piv, k1);
-        for (int i = 0; i < N; ++i) y[i] = y0[i] + a21 * k1[i];
+        });
+        ode.lu(a, N, piv, vv);
+        ode.each(N, [&](int i) { k1[i] = dydx0v[i] + dx * d1 * dfdx[i]; });
+        ode.backsub(a, N, piv, k1);
+        ode.each(N, [&](int i) { y[i] = y0[i] + a21 * k1[i]; });
         ode.derivatives(y, dydx);
-        for (int i = 0; i < N; ++i) k2[i] = dydx[i] + dx * d2 * dfdx[i] + c21 * k1[i] / dx;
-        luBacksubstitute(a, N, piv, k2);
-        for (int i = 0; i < N; ++i) y[i] = y0[i] + a31 * k1[i] + a32 * k2[i];
+        ode.each(N, [&](int i) { k2[i] = dydx[i] + dx * d2 * dfdx[i] + c21 * k1[i] / dx; });
+        ode.backsub(a, N, piv, k2);
+        ode.each(N, [&](int i) { y[i] = y0[i] + a31 * k1[i] + a32 * k2[i]; });
         ode.derivatives(y, dydx);
-        for (int i = 0; i < N; ++i) k3[i] = dydx[i] + dx * d3 * dfdx[i] + (c31 * k1[i] + c32 * k2[i]) / dx;
-        luBacksubstitute(a, N, piv, k3);
-        for (int i = 0; i < N; ++i)
-            k4[i] = dydx[i] + dx * d4 * dfdx[i] + (c41 * k1[i] + c42 * k2[i] + c43 * k3[i]) / dx;
-        luBacksubstitute(a, N, piv, k4);
-        for (int i = 0; i < N; ++i) {
+        ode.each(N, [&](int i) { k3[i] = dydx[i] + dx * d3 * dfdx[i] + (c31 * k1[i] + c32 * k2[i]) / dx; });
+        ode.backsub(a, N, piv, k3);
+        ode.each(N,
+                 [&](int i) { k4[i] = dydx[i] + dx * d4 * dfdx[i] + (c41 * k1[i] + c42 * k2[i] + c43 * k3[i]) / dx; });
+        ode.backsub(a, N, piv, k4);
+        ode.each(N, [&](int i) {
             y[i] = y0[i] + b1 * k1[i] + b2 * k2[i] + b3 * k3[i] + b4 * k4[i];
             err[i] = e1 * k1[i] + e2 * k2[i] + e4 * k4[i];
-        }
+        });
         return normalizeError(P, y0, y, err, N);
     }
 
@@ -847,7 +1159,7 @@ struct Rosenbrock34 {
             }
         } while (e > 1);
         x += dx;
-        for (int i = 0; i < N; ++i) y[i] = yTemp[i];
+        ode.each(N, [&](int i) { y[i] = yTemp[i]; });
         if (e > std::pow(P.maxScale / P.safeScale, -1 / P.alphaInc)) {
             st.dxTry = minS(maxS(P.safeScale * std::pow(e, -P.alphaInc), P.minScale), P.maxScale) * dx;
         } else {
@@ -869,8 +1181,9 @@ VELA_HD inline label seulexWork(int N) {
     return (8 + kSeulexKMax) * static_cast<label>(N) + 2 * static_cast<label>(N) * N;
 }
 
+template <class Ode>
 struct Seulex {
-    const ChemOde& ode;
+    const Ode& ode;
     const OdeParams& P;
     SV dfdx, y0, ySeq, scale, dy, yTemp, dydx, vv, table, dfdy, a;
     IV piv;
@@ -902,23 +1215,23 @@ struct Seulex {
         const int N = ode.nEqns();
         const int nSteps = nSeq[k];
         const scalar dx = dxTot / nSteps;
-        for (int i = 0; i < N; ++i) {
+        ode.each(N, [&](int i) {
             for (int j = 0; j < N; ++j) a[i * N + j] = -dfdy[i * N + j];
             a[i * N + i] += 1 / dx;
-        }
-        luDecompose(a, N, piv, vv);
+        });
+        ode.lu(a, N, piv, vv);
         ode.derivatives(yStart, dy);
-        luBacksubstitute(a, N, piv, dy);
-        for (int i = 0; i < N; ++i) yTemp[i] = yStart[i];
+        ode.backsub(a, N, piv, dy);
+        ode.each(N, [&](int i) { yTemp[i] = yStart[i]; });
         for (int nn = 1; nn < nSteps; ++nn) {
-            for (int i = 0; i < N; ++i) yTemp[i] += dy[i];
+            ode.each(N, [&](int i) { yTemp[i] += dy[i]; });
             if (nn == 1 && k <= 1) {
                 scalar dy1 = 0;
                 for (int i = 0; i < N; ++i) dy1 += sqrS(dy[i] / scale[i]);
                 dy1 = std::sqrt(dy1);
                 ode.derivatives(yTemp, dydx);
-                for (int i = 0; i < N; ++i) dy[i] = dydx[i] - dy[i] / dx;
-                luBacksubstitute(a, N, piv, dy);
+                ode.each(N, [&](int i) { dy[i] = dydx[i] - dy[i] / dx; });
+                ode.backsub(a, N, piv, dy);
                 const scalar denom = minS(1, dy1 + kSmall);
                 scalar dy2 = 0;
                 for (int i = 0; i < N; ++i) {
@@ -933,17 +1246,17 @@ struct Seulex {
                 if (theta > 1) return false;
             }
             ode.derivatives(yTemp, dy);
-            luBacksubstitute(a, N, piv, dy);
+            ode.backsub(a, N, piv, dy);
         }
-        for (int i = 0; i < N; ++i) y[i] = yTemp[i] + dy[i];
+        ode.each(N, [&](int i) { y[i] = yTemp[i] + dy[i]; });
         return true;
     }
 
     VELA_HD void extrapolate(int k, SV y) const {
         const int N = ode.nEqns();
         for (int j = k - 1; j > 0; --j)
-            for (int i = 0; i < N; ++i) tab(j - 1, i) = tab(j, i) + coeff(k, j) * (tab(j, i) - tab(j - 1, i));
-        for (int i = 0; i < N; ++i) y[i] = tab(0, i) + coeff(k, 0) * (tab(0, i) - y[i]);
+            ode.each(N, [&](int i) { tab(j - 1, i) = tab(j, i) + coeff(k, j) * (tab(j, i) - tab(j - 1, i)); });
+        ode.each(N, [&](int i) { y[i] = tab(0, i) + coeff(k, 0) * (tab(0, i) - y[i]); });
     }
 
     VELA_HD bool solve(scalar& x, SV y, StepState& st) {
@@ -952,7 +1265,7 @@ struct Seulex {
         const int N = ode.nEqns();
         temp[0] = kGreat;
         scalar dx = st.dxTry;
-        for (int i = 0; i < N; ++i) y0[i] = y[i];
+        ode.each(N, [&](int i) { y0[i] = y[i]; });
         dxOpt[0] = absS(scalar(0.1) * dx);
         if (st.first || st.prevReject) theta = 2 * jacRedo;
         if (st.first) {
@@ -961,7 +1274,7 @@ struct Seulex {
             kTarg = lt < kSeulexKMax - 1 ? lt : kSeulexKMax - 1;
             if (kTarg < 1) kTarg = 1;
         }
-        for (int i = 0; i < N; ++i) scale[i] = P.absTol + P.relTol * absS(y[i]);
+        ode.each(N, [&](int i) { scale[i] = P.absTol + P.relTol * absS(y[i]); });
         bool jacUpdated = false;
         if (theta > jacRedo) {
             ode.jacobian(y, dfdx, dfdy);
@@ -982,17 +1295,15 @@ struct Seulex {
                     break;
                 }
                 if (k == 0) {
-                    for (int i = 0; i < N; ++i) y[i] = ySeq[i];
+                    ode.each(N, [&](int i) { y[i] = ySeq[i]; });
                 } else {
-                    for (int i = 0; i < N; ++i) tab(k - 1, i) = ySeq[i];
+                    ode.each(N, [&](int i) { tab(k - 1, i) = ySeq[i]; });
                 }
                 if (k != 0) {
                     extrapolate(k, y);
+                    ode.each(N, [&](int i) { scale[i] = P.absTol + P.relTol * absS(y0[i]); });
                     scalar err = 0;
-                    for (int i = 0; i < N; ++i) {
-                        scale[i] = P.absTol + P.relTol * absS(y0[i]);
-                        err += sqrS((y[i] - tab(0, i)) / scale[i]);
-                    }
+                    for (int i = 0; i < N; ++i) err += sqrS((y[i] - tab(0, i)) / scale[i]);
                     err = std::sqrt(err / N);
                     if (err > 1 / kSmall || (k > 1 && err >= errOld)) {
                         st.reject = true;
@@ -1131,12 +1442,16 @@ struct CellChem {
     bool limiter, euler;
     OdeParams P;
     int* failed;
-    int* cost;  // per cell: the ODE work of this solve (derivative evaluations, jacobians 3)
+    int* cost;               // per cell: the ODE work of this solve (derivative evaluations, jacobians 3)
+    bool exactBack = false;  // warp per cell: the back substitution on one lane (TeamOde)
 };
 
 // StandardChemistryModel::solve in one cell; w0/i0: its work arrays with
-// element stride `stride`.
-VELA_HD inline void solveCellChem(const CellChem& A, label cell, scalar* w0, int* i0, label stride) {
+// element stride `stride`. tm: the integration spread over the lanes of L
+// (TeamOde; not EulerImplicit), else one thread (ChemOde).
+template <class L>
+VELA_HD inline void solveCellChemT(const CellChem& A, const TeamMech* tm, const L& lanes, label cell, scalar* w0,
+                                   int* i0, label stride) {
     const MechView& m = A.m;
     const int n = m.n;
     const scalar* const* Y = A.Y;
@@ -1158,9 +1473,11 @@ VELA_HD inline void solveCellChem(const CellChem& A, label cell, scalar* w0, int
     };
     scalar Ti = Tc[cell];
     if (!(Ti > Treact)) {
-        for (int i = 0; i < n; ++i) RR[static_cast<std::size_t>(i) * nc + cell] = 0;
-        dtMinC[cell] = scalar(1e300);  // GREAT: no step limit from this cell
-        if (cost) cost[cell] = 0;
+        lanes.each(n, [&](int i) { RR[static_cast<std::size_t>(i) * nc + cell] = 0; });
+        lanes.one([&] {
+            dtMinC[cell] = scalar(1e300);  // GREAT: no step limit from this cell
+            if (cost) cost[cell] = 0;
+        });
         return;
     }
     const scalar rhoi = rhoT ? rhoT[cell] : psi[cell] * pc[cell];
@@ -1169,11 +1486,48 @@ VELA_HD inline void solveCellChem(const CellChem& A, label cell, scalar* w0, int
     SV c = vec(off, euler ? n : N);
     SV c0 = vec(off, euler ? n : N);
     IV piv{i0, stride};
-    for (int i = 0; i < n; ++i) {
+    lanes.each(n, [&](int i) {
         c[i] = rhoi * Y[i][cell] / m.sp[i].W;
         c0[i] = c[i];
-    }
+    });
     scalar sub = dtChem[cell];
+    auto integrate = [&](const auto& ode) {
+        using Ode = std::decay_t<decltype(ode)>;
+        if (P.solver == 0) {
+            Seulex<Ode> so{ode,
+                           P,
+                           vec(off, N),
+                           vec(off, N),
+                           vec(off, N),
+                           vec(off, N),
+                           vec(off, N),
+                           vec(off, N),
+                           vec(off, N),
+                           vec(off, N),
+                           vec(off, static_cast<label>(kSeulexKMax) * N),
+                           vec(off, static_cast<label>(N) * N),
+                           vec(off, static_cast<label>(N) * N),
+                           piv};
+            so.init();
+            return odeIntegrate(so, P.maxSteps, 0, deltaT, c, sub);
+        }
+        Rosenbrock34<Ode> ro{ode,
+                             P,
+                             vec(off, N),
+                             vec(off, N),
+                             vec(off, N),
+                             vec(off, N),
+                             vec(off, N),
+                             vec(off, N),
+                             vec(off, N),
+                             vec(off, N),
+                             vec(off, N),
+                             vec(off, N),
+                             vec(off, static_cast<label>(N) * N),
+                             vec(off, static_cast<label>(N) * N),
+                             piv};
+        return odeIntegrate(ro, P.maxSteps, 0, deltaT, c, sub);
+    };
     if (euler) {
         SV ew = vec(off, eulerImplicitWork(n));
         scalar timeLeft = deltaT;
@@ -1183,52 +1537,31 @@ VELA_HD inline void solveCellChem(const CellChem& A, label cell, scalar* w0, int
             timeLeft -= dt;
         }
     } else {
-        ChemOde ode{m, vec(off, n), vec(off, N), &evals};
-        c[n] = Ti;
-        c[n + 1] = pc[cell];
+        lanes.one([&] {
+            c[n] = Ti;
+            c[n + 1] = pc[cell];
+        });
         bool ok;
-        if (P.solver == 0) {
-            Seulex so{ode,
-                      P,
-                      vec(off, N),
-                      vec(off, N),
-                      vec(off, N),
-                      vec(off, N),
-                      vec(off, N),
-                      vec(off, N),
-                      vec(off, N),
-                      vec(off, N),
-                      vec(off, static_cast<label>(kSeulexKMax) * N),
-                      vec(off, static_cast<label>(N) * N),
-                      vec(off, static_cast<label>(N) * N),
-                      piv};
-            so.init();
-            ok = odeIntegrate(so, P.maxSteps, 0, deltaT, c, sub);
+        if (tm) {
+            const SV cc = vec(off, n), dc2 = vec(off, N);
+            const SV w = vec(off, m.nR), terms = vec(off, tm->nTerms), tmp = vec(off, n);
+            ok = integrate(TeamOde<L>{m, *tm, cc, dc2, w, terms, tmp, &evals, lanes, A.exactBack});
         } else {
-            Rosenbrock34 ro{ode,
-                            P,
-                            vec(off, N),
-                            vec(off, N),
-                            vec(off, N),
-                            vec(off, N),
-                            vec(off, N),
-                            vec(off, N),
-                            vec(off, N),
-                            vec(off, N),
-                            vec(off, N),
-                            vec(off, N),
-                            vec(off, static_cast<label>(N) * N),
-                            vec(off, static_cast<label>(N) * N),
-                            piv};
-            ok = odeIntegrate(ro, P.maxSteps, 0, deltaT, c, sub);
+            ok = integrate(ChemOde{m, vec(off, n), vec(off, N), &evals});
         }
-        if (!ok) failed[0] = 1;
-        for (int i = 0; i < n; ++i) c[i] = maxS(scalar(0), c[i]);
+        if (!ok) lanes.one([&] { failed[0] = 1; });
+        lanes.each(n, [&](int i) { c[i] = maxS(scalar(0), c[i]); });
     }
-    dtMinC[cell] = sub;  // before the deltaTChemMax clamp (v1912 deltaTMin)
-    dtChem[cell] = minS(sub, dtMax);
-    for (int i = 0; i < n; ++i) RR[static_cast<std::size_t>(i) * nc + cell] = (c[i] - c0[i]) * m.sp[i].W / deltaT;
-    if (cost) cost[cell] = evals;
+    lanes.one([&] {
+        dtMinC[cell] = sub;  // before the deltaTChemMax clamp (v1912 deltaTMin)
+        dtChem[cell] = minS(sub, dtMax);
+        if (cost) cost[cell] = evals;
+    });
+    lanes.each(n, [&](int i) { RR[static_cast<std::size_t>(i) * nc + cell] = (c[i] - c0[i]) * m.sp[i].W / deltaT; });
+}
+
+VELA_HD inline void solveCellChem(const CellChem& A, label cell, scalar* w0, int* i0, label stride) {
+    solveCellChemT(A, nullptr, SerialLanes{}, cell, w0, i0, stride);
 }
 
 // ============================================================== Chemistry
@@ -1282,6 +1615,67 @@ Chemistry::Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const 
     for (const ThermoProperties& p : ts.speciesProps) hc.push_back(p.janafHc());
     Hc_.assign(hc);
     failed_ = Array<int>(1);
+    buildGathers(mech);
+}
+
+void Chemistry::buildGathers(const Mechanism& mech) {
+    // Replays omegaAll's and ChemOde::jacobian's scatter loops, keeping each
+    // target's terms in the order the one-thread code adds them.
+    const int n = nSpecie_, N = n + 2;
+    const std::vector<ReactionData>& R = mech.reactions;
+    std::vector<std::vector<ChemGatherItem>> sp(static_cast<std::size_t>(n));
+    std::vector<int> termStart(1, 0);
+    std::vector<int> pos;  // entries in order of first use
+    std::vector<std::vector<ChemGatherItem>> items;
+    std::vector<int> slot(static_cast<std::size_t>(N) * N, -1);
+    auto add = [&](int row, int col, int term, int neg, scalar st) {
+        int& e = slot[static_cast<std::size_t>(row) * N + col];
+        if (e < 0) {
+            e = static_cast<int>(pos.size());
+            pos.push_back(row * N + col);
+            items.emplace_back();
+        }
+        items[static_cast<std::size_t>(e)].push_back(ChemGatherItem{term, neg, st});
+    };
+    for (std::size_t r = 0; r < R.size(); ++r) {
+        const ReactionData& d = R[r];
+        for (int k = 0; k < d.nl; ++k)
+            sp[static_cast<std::size_t>(d.lhs[k].index)].push_back(ChemGatherItem{int(r), 1, d.lhs[k].stoich});
+        for (int k = 0; k < d.nr; ++k)
+            sp[static_cast<std::size_t>(d.rhs[k].index)].push_back(ChemGatherItem{int(r), 0, d.rhs[k].stoich});
+        const int o = termStart.back();
+        for (int j = 0; j < d.nl; ++j) {
+            const int sj = d.lhs[j].index;
+            for (int i = 0; i < d.nl; ++i) add(d.lhs[i].index, sj, o + j, 1, d.lhs[i].stoich);
+            for (int i = 0; i < d.nr; ++i) add(d.rhs[i].index, sj, o + j, 0, d.rhs[i].stoich);
+        }
+        for (int j = 0; j < d.nr; ++j) {
+            const int sj = d.rhs[j].index;
+            for (int i = 0; i < d.nl; ++i) add(d.lhs[i].index, sj, o + d.nl + j, 0, d.lhs[i].stoich);
+            for (int i = 0; i < d.nr; ++i) add(d.rhs[i].index, sj, o + d.nl + j, 1, d.rhs[i].stoich);
+        }
+        termStart.push_back(o + d.nl + d.nr);
+    }
+    nTerms_ = termStart.back();
+    std::vector<int> spStart(1, 0), entryStart(1, 0);
+    std::vector<ChemGatherItem> spItems, entryItems;
+    for (const auto& v : sp) {
+        spItems.insert(spItems.end(), v.begin(), v.end());
+        spStart.push_back(static_cast<int>(spItems.size()));
+    }
+    for (const auto& v : items) {
+        entryItems.insert(entryItems.end(), v.begin(), v.end());
+        entryStart.push_back(static_cast<int>(entryItems.size()));
+    }
+    auto put = [](auto& a, const auto& v) {
+        if (!v.empty()) a.assign(v);
+    };
+    put(spStart_, spStart);
+    put(spItems_, spItems);
+    put(termStart_, termStart);
+    put(entryPos_, pos);
+    put(entryStart_, entryStart);
+    put(entryItems_, entryItems);
 }
 
 void Chemistry::solve(scalar deltaT) { solveImpl(deltaT, nullptr); }
@@ -1344,6 +1738,17 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
     // large GPU idle.
     label nScalar = 0, nInt = 0;
     workSizes(s, n, nScalar, nInt);
+    // Warp per cell (opt-in): a cell's ODE work spread over the 32 lanes of a
+    // warp, for mechanisms whose cells all cost alike (no few stiff cells).
+    // 1: everything over the lanes (round-off differences from the one-thread
+    // integrator, which an adaptive ODE solver amplifies up to its
+    // tolerance); 2: the back substitutions on one lane in the one-thread
+    // order, so the results are those of the one-thread integrator.
+    static const int warpOpt = static_cast<int>(envDouble("VELA_CHEM_WARP", 0));
+    const bool warp = warpOpt > 0 && !euler;
+    if (warp) nScalar += teamOdeWork(n, static_cast<int>(reactions_.size()), nTerms_);
+    const TeamMech tm{spStart_.data(),  spItems_.data(),    termStart_.data(),  static_cast<int>(entryPos_.size()),
+                      entryPos_.data(), entryStart_.data(), entryItems_.data(), nTerms_};
     const std::size_t budgetBytes =
         std::max(std::size_t(256) << 20, std::min(mem::deviceMemoryBytes() / 8, std::size_t(4) << 30));
     const label budget = static_cast<label>(budgetBytes / (sizeof(scalar) * std::size_t(nScalar)));
@@ -1359,8 +1764,9 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
         int* cd = cost_.data();
         parallel_for(nc, VELA_LAMBDA(label c) { cd[c] = 0; });
     }
-    const CellChem A{m,           Y,      Tc,    pc,   psi,     rhoT,  dtChem, dtMinC, RR,          nc, deltaTUniform,
-                     deltaTCells, Treact, dtMax, cTau, limiter, euler, P,      failed, cost_.data()};
+    const CellChem A{
+        m,           Y,      Tc,    pc,   psi,     rhoT,  dtChem, dtMinC, RR,           nc,          deltaTUniform,
+        deltaTCells, Treact, dtMax, cTau, limiter, euler, P,      failed, cost_.data(), warpOpt == 2};
 
     // The few stiff cells (near a flame or a spray) take thousands of times
     // the ODE work of the rest, and one GPU thread runs them tens of times
@@ -1392,6 +1798,20 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
 
     for (label base = 0; base < nc; base += chunk) {
         const label count = std::min<label>(chunk, nc - base);
+        if (warp) {
+#if defined(VELA_ENABLE_CUDA)
+            constexpr label lanesPerCell = 32;
+#else
+            constexpr label lanesPerCell = 1;
+#endif
+            parallel_for(
+                count * lanesPerCell, VELA_LAMBDA(label t) {
+                    const label local = t / lanesPerCell, cell = base + local;
+                    if (skip && skip[cell]) return;
+                    solveCellChemT(A, &tm, WarpLanes{}, cell, work + local * nScalar, iwork + local * nInt, 1);
+                });
+            continue;
+        }
         parallel_for(
             count, VELA_LAMBDA(label t) {
                 const label cell = base + t;
