@@ -206,6 +206,11 @@ OpenFOAM v1912 unless noted:
   total-temperature value `T0/(1 + 0.5 psi (gamma-1)/gamma |U|^2)`.
 - `uniformDensityHydrostaticPressure`: `pRefValue + rho g.(Cf - pRefPoint)`
   (solvers with gravity).
+- `syringePressure`: the pressure `(psI VsI + ams/psi)/Vs(t)` of a syringe
+  whose volume `Vs` grows with the piston (`Ap`, `Sp`, accelerating over
+  `tas`..`tae`, decelerating over `tds`..`tde`) and whose gas mass `ams`
+  changes with the patch flux each time step; `ams` is written back for
+  restarts. As in v1912 the flux is summed over each processor's own faces.
 - `mapped` on `mappedPatch`/`mappedWall` patches (recycling inlets): the
   field in the cells containing the face centres moved by the patch offset
   (`sampleMode nearestCell`, `interpolationScheme cell`; offsetMode uniform,

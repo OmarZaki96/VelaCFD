@@ -226,6 +226,13 @@ script = "tests/utilities/thermo_utilities_validation.sh"
 estimate = 2
 
 [[gate]]
+name = "postprocessingUtilities"
+title = "Post-processing and miscellaneous utilities (profilingSummary, foamHelp, smapToFoam, engineCompRatio, noise, foamToTetDualMesh) validation against OpenFOAM"
+shard = "utilities"
+script = "tests/utilities/postprocessing_utilities_validation.sh"
+estimate = 30
+
+[[gate]]
 name = "fvOptions"
 title = "fvOptions and MRF validation against OpenFOAM"
 shard = "multiphase-b"
@@ -408,6 +415,20 @@ script = "tests/combustion/engine_validation.sh"
 estimate = 120
 
 [[gate]]
+name = "xiEngine"
+title = "Engine combustion (XiEngineFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/combustion/xi_engine_validation.sh"
+estimate = 400
+
+[[gate]]
+name = "pdr"
+title = "Premixed combustion with obstacles (PDRFoam) validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/combustion/pdr_validation.sh"
+estimate = 60
+
+[[gate]]
 name = "potentialFreeSurfaceDyM"
 title = "Free surface on moving meshes (potentialFreeSurfaceDyMFoam) validation against OpenFOAM"
 shard = "multiphase-b"
@@ -469,6 +490,13 @@ title = "Cavitation (cavitatingFoam)"
 shard = "multiphase-b"
 script = "tests/multiphase/cavitating_openfoam_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "pointMotionBC"
+title = "Mesh-motion point conditions against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/point_motion_bc_validation.sh"
+estimate = 30
 
 [[gate]]
 name = "exprBC"

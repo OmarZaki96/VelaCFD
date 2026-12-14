@@ -50,6 +50,7 @@
 #include "vela/solvers/two_liquid_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
+#include "vela/solvers/pdr.hpp"
 #include "vela/solvers/engine.hpp"
 #include "vela/utilities/ansys_to_foam.hpp"
 #include "vela/utilities/block_mesh.hpp"
@@ -105,6 +106,12 @@
 #include "vela/utilities/adjoint_preprocessing.hpp"
 #include "vela/utilities/engine_swirl.hpp"
 #include "vela/utilities/wall_function_table.hpp"
+#include "vela/utilities/profiling_summary.hpp"
+#include "vela/utilities/foam_help.hpp"
+#include "vela/utilities/smap_to_foam.hpp"
+#include "vela/utilities/engine_comp_ratio.hpp"
+#include "vela/utilities/noise.hpp"
+#include "vela/utilities/foam_to_tet_dual_mesh.hpp"
 #include "vela/utilities/foam_upgrade_cyclics.hpp"
 #include "vela/utilities/set_expr_fields.hpp"
 #include "vela/utilities/write_mesh_obj.hpp"
@@ -163,6 +170,8 @@ enum class Kind {
     rhoReacting,
     rhoReactingBuoyant,
     coldEngine,
+    xiEngine,
+    pdr,
     xi,
     xiDyM,
     inter,
@@ -274,6 +283,8 @@ const std::vector<Application> applications = {
     {"rhoReactingFoam", Kind::rhoReacting, "reactingFoam with heRhoThermo and rhoPimpleFoam's pressure corrector"},
     {"rhoReactingBuoyantFoam", Kind::rhoReactingBuoyant, "rhoReactingFoam with buoyancy (p_rgh pressure equation)"},
     {"coldEngineFoam", Kind::coldEngine, "cold-flow engine: compressible PIMPLE on a layered piston mesh"},
+    {"XiEngineFoam", Kind::xiEngine, "XiFoam (premixed combustion) in an engine on a layered piston mesh"},
+    {"PDRFoam", Kind::pdr, "premixed combustion with the porosity/distributed resistance obstacle model"},
     {"XiFoam", Kind::xi, "premixed turbulent combustion, b-Xi flame wrinkling model (heheuPsiThermo)"},
     {"XiDyMFoam", Kind::xiDyM, "XiFoam on a moving mesh (dynamicMeshDict)"},
     {"chemFoam", Kind::chem, "single-cell chemistry at constant pressure or volume (initialConditions)"},
@@ -394,6 +405,12 @@ void printHelp() {
               << "  applyBoundaryLayer  1/7th power-law boundary layer in U near walls\n"
               << "  engineSwirl       Bessel-function swirl in U (constant/engineGeometry)\n"
               << "  wallFunctionTable u+ against Re table for tabulated wall functions\n"
+              << "  profilingSummary    summarize processors' profiling as (max avg min) values\n"
+              << "  foamHelp            list supported boundary conditions, function objects, solvers\n"
+              << "  smapToFoam          read a STAR-CD SMAP data file into the start time's fields\n"
+              << "  engineCompRatio     geometric compression ratio of an engine case (Vmax/Vmin)\n"
+              << "  noise               spectra (Prms, PSD, SPL, 1/3 octaves) of pressure histories\n"
+              << "  foamToTetDualMesh   copy vol fields onto a tetDualMesh's points (pointDualAddressing)\n"
               << "  foamUpgradeCyclics  split old-style cyclic patches (mesh and fields)\n"
               << "  setExprFields       set fields from expressions (setExprFieldsDict)\n"
               << "  setExprBoundaryFields  set patch entries from expressions (setExprBoundaryFieldsDict)\n"
@@ -533,6 +550,21 @@ int main(int argc, char** argv) {
         return utilities::runEngineSwirl(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "wallFunctionTable")
         return utilities::runWallFunctionTable(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "profilingSummary")
+        return utilities::runProfilingSummary(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "smapToFoam")
+        return utilities::runSmapToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "engineCompRatio")
+        return utilities::runEngineCompRatio(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "noise")
+        return utilities::runNoise(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamToTetDualMesh")
+        return utilities::runFoamToTetDualMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamHelp") {
+        std::vector<std::string> names;
+        for (const auto& a : applications) names.push_back(a.name);
+        return utilities::runFoamHelp(std::vector<std::string>(argv + 2, argv + argc), names);
+    }
     if (argc > 1 && std::string(argv[1]) == "setExprFields")
         return utilities::runSetExprFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mapFieldsPar")
@@ -706,6 +738,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::RhoReactingBuoyantSolver>(o, label.c_str());
             case Kind::coldEngine:
                 return apps::runSolver<solvers::ColdEngineSolver>(o, label.c_str());
+            case Kind::xiEngine:
+                return apps::runSolver<solvers::XiEngineSolver>(o, label.c_str());
+            case Kind::pdr:
+                return apps::runSolver<solvers::PDRSolver>(o, label.c_str());
             case Kind::xi:
                 return apps::runSolver<solvers::XiSolver>(o, label.c_str());
             case Kind::xiDyM:
