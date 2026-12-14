@@ -492,7 +492,7 @@ script = "tests/lagrangian/spray_dym_validation.sh"
 estimate = 160
 
 [[gate]]
-name = "engine"
+name = "sprayEngine"
 title = "engineFoam (sprayFoam on a layered engine mesh, crank-angle time) validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/lagrangian/engine_validation.sh"
