@@ -1,1 +1,0 @@
-- `vela star4ToFoam` converts PROSTAR v4 meshes (mixed shapes, polyhedra, baffles, cell tables, monitoring zones) to the same `constant/` files as OpenFOAM v1912.
