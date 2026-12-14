@@ -5976,7 +5976,16 @@ EOF
     cp -r "$S/slArc" "$S/slArcFields" && slfields "$S/slArcFields" 0
     stc slidePartialFields slPartFields slPartFields pass -partial left right
     stc slideArcFields slArcFields slArcFields pass -overwrite -partial outer inner
-    stc slidePartialMixed slPartMixed slPartMixed refuse -partial left right
+    stc slidePartialMixed slPartMixed slPartMixed pass -partial left right
+    # Emptied patches with mixed/inletOutlet entries (written as empty lists).
+    cp -r "$S/slInt" "$S/slIntMixed" && rm -rf "$S/slIntMixed/0" && slfields "$S/slIntMixed" 1
+    stc slideIntegralMixed slIntMixed slIntMixed pass -integral left right
+    cp -r "$S/slIntMixed" "$S/slIntMixedBinary"
+    sed -i 's/^writeFormat .*/writeFormat binary;/' "$S/slIntMixedBinary/system/controlDict"
+    stc slideIntegralMixedBinary slIntMixedBinary slIntMixedBinary pass -integral left right
+    cp -r "$S/slPartMixed" "$S/slPartMixedBinary"
+    sed -i 's/^writeFormat .*/writeFormat binary;/' "$S/slPartMixedBinary/system/controlDict"
+    stc slidePartialMixedBinary slPartMixedBinary slPartMixedBinary pass -partial left right
     stc slideControl slPart slPartChanged pass -partial left right
     rm -rf "${S:?}"
 fi

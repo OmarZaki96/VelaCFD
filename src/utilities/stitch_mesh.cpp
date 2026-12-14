@@ -650,22 +650,33 @@ int runStitchMesh(const std::vector<std::string>& argv) {
                     if (np.size == 0) continue;
                     const Patch& op = lastOldPatches[static_cast<std::size_t>(p)];
                     io::PatchFieldData& pd = f.patches[static_cast<std::size_t>(p)];
-                    for (const io::Entry* e : pd.dict.entries()) {
-                        if (e->isDict() || (e->keyword() == "value" && !pd.valueInPlace)) continue;
-                        const io::TokenList& t = e->stream();
-                        if (!t.empty() && t[0].isWord("nonuniform"))
-                            io::refuse(kTool, name + ": patch " + pd.name + ": nonuniform entry " + e->keyword());
+                    if (pd.valueInPlace) {
+                        const io::Entry* e = pd.dict.findEntry("value", false, false);
+                        if (e && !e->isDict() && !e->stream().empty() && e->stream()[0].isWord("nonuniform"))
+                            io::refuse(kTool, name + ": patch " + pd.name + ": nonuniform entry value");
+                    }
+                    // Per-face entries other than value (mixed refValue,
+                    // valueFraction, ...) map like the value (autoMap).
+                    const std::string& fieldName = name;
+                    auto mapList = [&](const std::vector<double>& src, std::size_t nc) {
+                        std::vector<double> v;
+                        for (label i = 0; i < np.size; ++i) {
+                            const label of = lastFaceMap[static_cast<std::size_t>(np.start + i)] - op.start;
+                            if (of < 0 || of >= op.size)
+                                io::refuse(kTool, fieldName + ": patch " + pd.name + ": unmapped face");
+                            for (std::size_t k = 0; k < nc; ++k)
+                                v.push_back(src[static_cast<std::size_t>(of) * nc + k]);
+                        }
+                        return v;
+                    };
+                    for (const ListEntry& le : listEntries(pd.dict, kTool)) {
+                        const std::vector<double> src =
+                            io::readPatchEntry(pd.dict, le.key, le.nc, static_cast<std::size_t>(op.size));
+                        pd.dict.setText(
+                            le.key, dictFieldText(mapList(src, static_cast<std::size_t>(le.nc)), le.nc, le.type, wo));
                     }
                     if (!pd.hasValue || pd.valueUniform) continue;
-                    const auto nc = static_cast<std::size_t>(f.nComponents);
-                    std::vector<double> v;
-                    for (label i = 0; i < np.size; ++i) {
-                        const label of = lastFaceMap[static_cast<std::size_t>(np.start + i)] - op.start;
-                        if (of < 0 || of >= op.size) io::refuse(kTool, name + ": patch " + pd.name + ": unmapped face");
-                        for (std::size_t k = 0; k < nc; ++k)
-                            v.push_back(pd.value[static_cast<std::size_t>(of) * nc + k]);
-                    }
-                    pd.value = std::move(v);
+                    pd.value = mapList(pd.value, static_cast<std::size_t>(f.nComponents));
                 }
             // The emptied patches: their per-face field entries go.
             for (auto& [name, f] : fields)
@@ -677,8 +688,15 @@ int runStitchMesh(const std::vector<std::string>& argv) {
                         if (e->isDict()) continue;
                         const io::TokenList& t = e->stream();
                         if (t.empty() || !(t[0].isWord("nonuniform") || t[0].isWord("uniform"))) continue;
-                        if (e->keyword() != "value")
-                            io::refuse(kTool, name + ": patch " + pd.name + ": entry " + e->keyword());
+                        if (e->keyword() != "value") {
+                            // Real (finiteVolume) types write every field
+                            // entry as an empty list; generic ones keep
+                            // uniform entries (not ported).
+                            if (!finiteVolumeTypes().count(pd.type))
+                                io::refuse(kTool, name + ": patch " + pd.name + ": entry " + e->keyword());
+                            pd.dict.setText(e->keyword(), wo.binary ? "nonuniform 0" : "nonuniform 0()");
+                            continue;
+                        }
                         pd.dict.setText("value", wo.binary ? "nonuniform 0" : "nonuniform 0()");
                         pd.value.clear();
                         pd.valueUniform = false;
