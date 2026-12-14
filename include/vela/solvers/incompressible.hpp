@@ -651,7 +651,11 @@ protected:
     long long meshPhiCNStart_ = 0, meshPhiCNIndex_ = 0;
     bool meshPhiCNCreated_ = false, uUpdated_ = false;
     bool crankNicolsonMeshPhi() const;
+
+public:  // nvcc does not allow device lambdas in non-public members
     const Array<scalar>& meshPhiForU();
+
+protected:
     // movingWallVelocity values from the given mesh flux (host, all faces).
     // (atRest: the face centres have not moved, as at the start of a run.)
     bool setMovingWalls(const std::vector<scalar>& meshPhi, bool crankNicolson = false, bool atRest = false);

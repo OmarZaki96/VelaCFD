@@ -306,7 +306,11 @@ protected:
     // Adaptive refinement: the fields the rebuilt solver takes over.
     void oldTimeLevelNames(std::vector<std::string>& names) const override;
     void restoreOldTimeLevels(const std::vector<std::string>& names) override;
+
+public:  // nvcc does not allow device lambdas in non-public members
     void readExtraRestartOldTimes() override;
+
+protected:
     void appendOldTimeData(std::vector<io::FieldData>& data) const override;
     void snapshotExtraData(std::vector<io::FieldData>& data) const override;
     const io::Dictionary& algorithmDict() const;
