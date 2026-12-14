@@ -16,11 +16,8 @@
 #     piston move rigidly with it, to 2 ms.
 # The cases solve to 1e-14 (relTol 0). Fields, the moved points
 # (<time>/polyMesh/points) and every row of logSummary.<start>.dat are
-# compared. The tutorial and restart agree to about 1e-10 and are compared
-# at 1e-8. The layered case parts at about 1e-12 from its second step and
-# about 1e-7 at 2 ms (OpenFOAM given random round-off noise stays at 1e-10,
-# so this is a small difference not yet found, not ill-conditioning); its
-# points are still compared at 1e-12 and its fields at 1e-5. VelaCFD runs
+# compared. All three agree to about 1e-10 and are compared at 1e-8 (the
+# points at 1e-12 in the layered case). VelaCFD runs
 # with -strict, so every setting of these cases must be honoured.
 #
 # Must-fail controls: each comparison is repeated with the molecular weight
@@ -136,7 +133,7 @@ c="$WORK/freePistonLayers"
 newCase "$TUT" "$c"
 echo "pistonLayers 0.002;" >> "$c/constant/engineGeometry"
 cases+=("freePistonLayers 0.002 $FIELDS")
-tolerance[freePistonLayers]=1e-5
+tolerance[freePistonLayers]=1e-8
 ptol[freePistonLayers]=1e-12
 
 # The restart case is filled from freePiston's OpenFOAM output below.

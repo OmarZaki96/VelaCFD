@@ -58,7 +58,7 @@ public:
     virtual RigidTransform transformation(double t) const = 0;
     // Reads the function named `type` from `dict` (its <type>Coeffs
     // sub-dictionary when present).
-    // caseDir locates timeDataFileName (tabulated6DoFMotion).
+    // caseDir: unused (tabulated6DoFMotion finds its file from the notices case).
     static std::unique_ptr<SolidBodyMotionFunction> New(const std::string& type, const io::Dictionary& dict,
                                                         const std::string& caseDir = {});
 };

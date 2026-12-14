@@ -108,6 +108,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
+  src/fv/expr_patch_fields.cpp
   src/fv/free_surface_patch_fields.cpp
   src/fv/wave_models.cpp
   src/fv/wave_patch_fields.cpp
@@ -131,6 +132,7 @@ set(VELA_CUDA_SOURCES
   src/fv/mrf.cpp
   src/models/momentum_transport.cpp
   src/models/k_epsilon.cpp
+  src/models/pdr_k_epsilon.cpp
   src/models/realizable_ke.cpp
   src/models/launder_sharma_ke.cpp
   src/models/low_re_k_epsilon.cpp
@@ -186,6 +188,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/mesh_refinement.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
+  src/solvers/cavitating.cpp
   src/solvers/compressible_inter_phase_transport.cpp
   src/solvers/compressible_multiphase_inter.cpp
   src/solvers/inter_phase_change.cpp
@@ -234,7 +237,9 @@ set(VELA_CUDA_SOURCES
   src/solvers/species.cpp
   src/solvers/chem.cpp
   src/solvers/fire.cpp
+  src/solvers/pyrolysis.cpp
   src/solvers/xi.cpp
+  src/solvers/pdr.cpp
   src/thermo/chemistry.cpp
   src/solvers/sonic_liquid.cpp
   src/solvers/thermo_foam.cpp
@@ -268,6 +273,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/primitive_patch.cpp
   src/utilities/view_factors_gen.cpp
   src/utilities/mirror_mesh.cpp
+  src/utilities/poly_dual_mesh.cpp
   src/utilities/shape_mesh.cpp
   src/utilities/gmsh_to_foam.cpp
   src/utilities/kiva_to_foam.cpp
@@ -290,6 +296,12 @@ set(VELA_CUDA_SOURCES
   src/utilities/apply_boundary_layer.cpp
   src/utilities/engine_swirl.cpp
   src/utilities/wall_function_table.cpp
+  src/utilities/profiling_summary.cpp
+  src/utilities/foam_help.cpp
+  src/utilities/smap_to_foam.cpp
+  src/utilities/engine_comp_ratio.cpp
+  src/utilities/noise.cpp
+  src/utilities/foam_to_tet_dual_mesh.cpp
   src/utilities/foam_upgrade_cyclics.cpp
   src/utilities/set_expr_boundary_fields.cpp
   src/utilities/set_expr_fields.cpp

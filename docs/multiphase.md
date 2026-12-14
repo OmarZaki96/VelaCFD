@@ -169,6 +169,8 @@ variants of it, and the capillaryRise tutorial:
 | floatingObject | RAS tutorial (kEpsilon): a box floating under `sixDoFRigidBodyMotion` (Newmark, line and axis constraints, 3 outer correctors with `moveMeshOuterCorrectors`), Euler ddt, closed at the top (with the open atmosphere the moving mesh's round-off flux switches `totalPressure` between inflow and outflow differently in the two codes); v1912 reconstruct defect emulated (`=3d`) | 0.1 | ~5e-9 (body state ~1e-11) |
 | floatingObjectRigidBody | the same with the tutorial's default `rigidBodyMotion` (a cuboid on Py and Ry joints, Newmark, 3 outer correctors with `moveMeshOuterCorrectors`) | 0.1 | ~5e-9 (joint state ~1e-11) |
 | testTubeMixer | tutorial (3-D): multiMotion of rotatingMotion and oscillatingRotatingMotion; the stirred flow amplifies round-off, so 43 steps | 0.02 | ~3e-10 |
+| sloshingTank3D6DoF | tutorial (3-D): solidBody tabulated6DoFMotion from the tutorial's 6DoF.dat; reconstruct defect emulated (`=3d`); 5 steps | 0.05 | ~1e-11 |
+| damBreakScalarTransport | RAS damBreak with the angledDuct tutorial's two-phase `scalarTransport` function object (`phase alpha.water`, unit source from its own `fvOptions`; angledDuct itself blows up in the Debian v1912 build); `s` compared too | 0.1 | ~2e-8 (s ~1e-10) |
 | capillaryRise | contact angle 45 degrees with gradient limit, explicit MULES, 2 sub-cycles, adjustable time step (275 steps) | 0.003 | ~2e-12 |
 | capillaryRiseTimeVarying | timeVaryingAlphaContactAngle, 45 to 60 degrees from t = 0.0005 to 0.0025 | 0.003 | ~2e-12 |
 | capillaryRiseDynamic | dynamicAlphaContactAngle (theta0 45, thetaA 70, thetaR 20, uTheta 0.1), ~140 steps | 0.0009 | ~4e-12 |
@@ -1514,6 +1516,61 @@ faces carry round-off fluxes (about 1e-26) whose sign decides inflow under
 comparison is repeated with the box amplitude raised by 0.1% in the VelaCFD
 copy and must fail, and a determinism gate requires identical bytes from two
 runs (and different bytes after a one-ULP amplitude change).
+
+
+## cavitatingFoam cases
+
+A case whose `system/controlDict` names `application cavitatingFoam;` runs
+OpenFOAM's (v1912) homogeneous equilibrium cavitation model
+(`src/solvers/cavitating.cpp`): one mixture of liquid and vapour whose
+density follows the pressure through a barotropic compressibility, with
+the vapour fraction taken from the density.
+
+- **Files.** `constant/thermodynamicProperties` (`psil`, `rholSat`, `psiv`,
+  `pSat`, `rhoMin` and `barotropicCompressibilityModel` `linear`, `Chung`
+  or `Wallis`), `constant/transportProperties` (two Newtonian phases, the
+  vapour first in `phases`), `0/rho`, `0/alpha.<vapour>`, `p`, `U` and the
+  turbulence fields. `rho` and `alpha.<vapour>` are written with the
+  solution.
+- **Equations**, each PIMPLE iteration: rho from `ddt(rho) + div(phi, rho)
+  = 0` (clipped at `rhoMin`), the vapour fraction `alphav = (rho -
+  rholSat)/(rhovSat - rholSat)` limited to [0, 1] and the compressibility
+  `psi` from it, the momentum equation `ddt(rho, U) + div(rhoPhi, U)`, then
+  the pressure equation `ddt(psi, p) - (rhol0 + (psil - psiv) pSat)
+  ddt(alphav) - pSat ddt(psi) + div(phi, rho) + div(phiGradp) -
+  laplacian(rho rAU, p)`. After each pressure solution rho, alphav and psi
+  follow the new pressure, and the pressure is corrected back from rho.
+  With a single outer corrector the pressure is first set from rho.
+- **Viscosity.** The mixture viscosity is computed once from the start
+  vapour fraction and never updated (OpenFOAM's solver never corrects the
+  mixture), and the turbulence model is the incompressible one on the
+  volumetric flux (laminar, RAS or LES).
+- **Time step.** `adjustTimeStep` limits both the flow Courant number
+  (`maxCo`) and the acoustic Courant number (`maxAcousticCo`, required in
+  `controlDict`, from `1/sqrt(psi)`), as OpenFOAM's.
+- LTS, moving meshes, fvOptions and ddt schemes other than Euler are
+  refused.
+
+Two v1912 details matter for exact agreement: the pressure's old level is
+created by the first pressure equation of a run, so in the first step it is
+the pressure after the first corrector's assignment from rho; and the Chung
+and Wallis models (unlike linear) do not create psi's old level in their
+constructors, so in the first step it is psi after the first vapour-fraction
+update.
+
+`tests/multiphase/cavitating_openfoam_validation.sh <build-dir>` runs
+OpenFOAM v1912 `cavitatingFoam` and `vela -strict` on the throttle tutorial
+mesh (blockMesh and three refinement passes, 28k cells) with a vapour
+cavity seeded behind the throat and the linear solvers converged to
+round-off, comparing U, p, rho, phi, alpha.vapour and the turbulence fields
+to 1e-9: kOmegaSST with each compressibility model, 2 outer correctors, the
+tutorial's maxCo/maxAcousticCo time-step control, a restart from
+OpenFOAM's own output and the LES tutorial (kEqn). They agree to ~3e-13.
+The tutorials' limited convection schemes are replaced by linear for rho
+and U: on the uniform start fields they flip on round-off in OpenFOAM
+itself. Each comparison is repeated with pSat raised by 0.1% in the VelaCFD
+copy and must fail, and a determinism gate requires identical bytes from two
+runs (and different bytes after a one-ULP pSat change).
 
 ## overInterDyMFoam cases
 
