@@ -1,0 +1,1 @@
+- `vela profilingSummary`, `vela foamHelp`, `vela smapToFoam`, `vela engineCompRatio`, `vela noise` (pointNoise) and `vela foamToTetDualMesh`, matching OpenFOAM v1912's utilities (gate `postprocessingUtilities`: logs and written files compared with v1912).

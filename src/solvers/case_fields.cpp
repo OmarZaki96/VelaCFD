@@ -91,7 +91,7 @@ fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data
         if (s.inletValue.empty()) s.inletValue = patchEntry<T>(pd.dict, "outletValue", n);
         // Other conditions use these keywords with their own meaning (e.g.
         // surfaceNormalFixedValue's scalar refValue) and read them themselves.
-        if (s.type == "mixed") {
+        if (s.type == "mixed" || s.type == "exprMixed") {
             s.refValue = patchEntry<T>(pd.dict, "refValue", n);
             s.refGradient = patchEntry<T>(pd.dict, "refGradient", n);
             if (pd.dict.found("valueFraction")) s.valueFraction = patchEntry<scalar>(pd.dict, "valueFraction", n);
@@ -151,6 +151,8 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
         if (pd.hasValue) {
             for (label f = 0; f < patches[i].size; ++f) appendDoubles(pd.value, b[patches[i].start - nInt + f]);
         }
+        // State written back by the condition (syringePressure's ams).
+        for (const auto& [key, text] : pf.stateEntries()) pd.dict.setText(key, text);
         // Gradient set by the solver (fixedFluxPressure) is written back.
         if (pd.type == "fixedFluxPressure" || pd.type == "constantAlphaContactAngle" ||
             pd.type == "timeVaryingAlphaContactAngle" || pd.type == "dynamicAlphaContactAngle") {

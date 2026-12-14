@@ -39,6 +39,7 @@
 #include "vela/solvers/md.hpp"
 #include "vela/solvers/multiphase_euler.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
+#include "vela/solvers/pdr.hpp"
 #include "vela/solvers/potential_free_surface.hpp"
 #include "vela/solvers/reacting.hpp"
 #include "vela/solvers/reacting_parcel.hpp"
@@ -68,6 +69,7 @@
 #include "vela/utilities/dat_to_foam.hpp"
 #include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/deformed_geom.hpp"
+#include "vela/utilities/engine_comp_ratio.hpp"
 #include "vela/utilities/engine_swirl.hpp"
 #include "vela/utilities/extrude_2d_mesh.hpp"
 #include "vela/utilities/extrude_mesh.hpp"
@@ -78,6 +80,7 @@
 #include "vela/utilities/foam_data_to_fluent.hpp"
 #include "vela/utilities/foam_dictionary.hpp"
 #include "vela/utilities/foam_format_convert.hpp"
+#include "vela/utilities/foam_help.hpp"
 #include "vela/utilities/foam_list.hpp"
 #include "vela/utilities/foam_mesh_to_fluent.hpp"
 #include "vela/utilities/foam_restore_fields.hpp"
@@ -85,6 +88,7 @@
 #include "vela/utilities/foam_to_fire_mesh.hpp"
 #include "vela/utilities/foam_to_gmv.hpp"
 #include "vela/utilities/foam_to_star_mesh.hpp"
+#include "vela/utilities/foam_to_tet_dual_mesh.hpp"
 #include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/foam_upgrade_cyclics.hpp"
 #include "vela/utilities/gambit_to_foam.hpp"
@@ -98,6 +102,7 @@
 #include "vela/utilities/merge_or_split_baffles.hpp"
 #include "vela/utilities/mirror_mesh.hpp"
 #include "vela/utilities/modify_mesh.hpp"
+#include "vela/utilities/noise.hpp"
 #include "vela/utilities/orient_face_zone.hpp"
 #include "vela/utilities/particle_tracks.hpp"
 #include "vela/utilities/pdf_plot.hpp"
@@ -108,6 +113,7 @@
 #include "vela/utilities/poly_dual_mesh.hpp"
 #include "vela/utilities/post_channel.hpp"
 #include "vela/utilities/post_process.hpp"
+#include "vela/utilities/profiling_summary.hpp"
 #include "vela/utilities/reconstruct_par_mesh.hpp"
 #include "vela/utilities/redistribute_par.hpp"
 #include "vela/utilities/refine_hex_mesh.hpp"
@@ -123,6 +129,7 @@
 #include "vela/utilities/set_set.hpp"
 #include "vela/utilities/sets_to_zones.hpp"
 #include "vela/utilities/single_cell_mesh.hpp"
+#include "vela/utilities/smap_to_foam.hpp"
 #include "vela/utilities/snappy_hex_mesh.hpp"
 #include "vela/utilities/split_mesh.hpp"
 #include "vela/utilities/split_mesh_regions.hpp"
@@ -162,6 +169,7 @@ using namespace vela;
 enum class Kind {
     chem,
     compressibleInter,
+    compressibleInterDyM,
     compressibleMultiphaseInter,
     fire,
     interPhaseChange,
@@ -199,6 +207,8 @@ enum class Kind {
     rhoReacting,
     rhoReactingBuoyant,
     coldEngine,
+    xiEngine,
+    pdr,
     xi,
     xiDyM,
     inter,
@@ -310,6 +320,8 @@ const std::vector<Application> applications = {
     {"rhoReactingFoam", Kind::rhoReacting, "reactingFoam with heRhoThermo and rhoPimpleFoam's pressure corrector"},
     {"rhoReactingBuoyantFoam", Kind::rhoReactingBuoyant, "rhoReactingFoam with buoyancy (p_rgh pressure equation)"},
     {"coldEngineFoam", Kind::coldEngine, "cold-flow engine: compressible PIMPLE on a layered piston mesh"},
+    {"XiEngineFoam", Kind::xiEngine, "XiFoam (premixed combustion) in an engine on a layered piston mesh"},
+    {"PDRFoam", Kind::pdr, "premixed combustion with the porosity/distributed resistance obstacle model"},
     {"XiFoam", Kind::xi, "premixed turbulent combustion, b-Xi flame wrinkling model (heheuPsiThermo)"},
     {"XiDyMFoam", Kind::xiDyM, "XiFoam on a moving mesh (dynamicMeshDict)"},
     {"chemFoam", Kind::chem, "single-cell chemistry at constant pressure or volume (initialConditions)"},
@@ -339,6 +351,8 @@ const std::vector<Application> applications = {
      "N incompressible phases, Euler-Euler with interfacial drag, virtual mass and surface tension (laminar)"},
     {"compressibleInterFoam", Kind::compressibleInter,
      "two compressible non-isothermal immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
+    {"compressibleInterDyMFoam", Kind::compressibleInterDyM,
+     "compressibleInterFoam on a moving mesh (dynamicMeshDict), with its own pressure equation"},
     {"compressibleMultiphaseInterFoam", Kind::compressibleMultiphaseInter,
      "N compressible non-isothermal immiscible fluids, VOF with MULES and pairwise surface tension (laminar, RAS)"},
     {"rhoPorousSimpleFoam", Kind::rhoPorousSimple,
@@ -486,6 +500,12 @@ void printHelp() {
               << "  applyBoundaryLayer  1/7th power-law boundary layer in U near walls\n"
               << "  engineSwirl       Bessel-function swirl in U (constant/engineGeometry)\n"
               << "  wallFunctionTable u+ against Re table for tabulated wall functions\n"
+              << "  profilingSummary    summarize processors' profiling as (max avg min) values\n"
+              << "  foamHelp            list supported boundary conditions, function objects, solvers\n"
+              << "  smapToFoam          read a STAR-CD SMAP data file into the start time's fields\n"
+              << "  engineCompRatio     geometric compression ratio of an engine case (Vmax/Vmin)\n"
+              << "  noise               spectra (Prms, PSD, SPL, 1/3 octaves) of pressure histories\n"
+              << "  foamToTetDualMesh   copy vol fields onto a tetDualMesh's points (pointDualAddressing)\n"
               << "  foamUpgradeCyclics  split old-style cyclic patches (mesh and fields)\n"
               << "  setExprFields       set fields from expressions (setExprFieldsDict)\n"
               << "  setExprBoundaryFields  set patch entries from expressions (setExprBoundaryFieldsDict)\n"
@@ -739,6 +759,21 @@ int main(int argc, char** argv) {
         return utilities::runEngineSwirl(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "wallFunctionTable")
         return utilities::runWallFunctionTable(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "profilingSummary")
+        return utilities::runProfilingSummary(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "smapToFoam")
+        return utilities::runSmapToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "engineCompRatio")
+        return utilities::runEngineCompRatio(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "noise")
+        return utilities::runNoise(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamToTetDualMesh")
+        return utilities::runFoamToTetDualMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamHelp") {
+        std::vector<std::string> names;
+        for (const auto& a : applications) names.push_back(a.name);
+        return utilities::runFoamHelp(std::vector<std::string>(argv + 2, argv + argc), names);
+    }
     if (argc > 1 && std::string(argv[1]) == "setExprFields")
         return utilities::runSetExprFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mapFieldsPar")
@@ -901,6 +936,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::RhoReactingBuoyantSolver>(o, label.c_str());
             case Kind::coldEngine:
                 return apps::runSolver<solvers::ColdEngineSolver>(o, label.c_str());
+            case Kind::xiEngine:
+                return apps::runSolver<solvers::XiEngineSolver>(o, label.c_str());
+            case Kind::pdr:
+                return apps::runSolver<solvers::PDRSolver>(o, label.c_str());
             case Kind::xi:
                 return apps::runSolver<solvers::XiSolver>(o, label.c_str());
             case Kind::xiDyM:
@@ -927,6 +966,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::MultiphaseEulerSolver>(o, label.c_str());
             case Kind::compressibleInter:
                 return apps::runSolver<solvers::CompressibleInterSolver>(o, label.c_str());
+            case Kind::compressibleInterDyM:
+                return apps::runSolver<solvers::CompressibleInterDyMSolver>(o, label.c_str());
             case Kind::compressibleMultiphaseInter:
                 return apps::runSolver<solvers::CompressibleMultiphaseInterSolver>(o, label.c_str());
             case Kind::boussinesqSimple:
