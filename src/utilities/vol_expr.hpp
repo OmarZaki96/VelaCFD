@@ -7,6 +7,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -52,6 +53,17 @@ struct VolContext {
     // are per face, pos() is the face centres, area() magSf, face() Sf,
     // weightAverage/weightSum are area-weighted; no dimensions are tracked.
     int patch = -1;
+    // Fields known by name (expression boundary conditions: the run's
+    // fields): fills `out` with the values of field `name` for patch `patch`
+    // (its patch values) or, with patch < 0, its cell and patch values;
+    // false when there is no such field. Without it, field names are
+    // unknown (the utilities do not read fields).
+    std::function<bool(const std::string& name, int patch, VolValue& out)> field = {};
+    // Remote variables "name{patch} = expression" (OpenFOAM's
+    // fvExprDriver::evaluateVariableRemote: the expression on that patch, or
+    // on the cells for {internalField}/{volume}, reduced to its plain
+    // average); refused when false.
+    bool remoteVariables = false;
 };
 
 class VolDriver {
@@ -63,6 +75,7 @@ public:
     VolValue parse(const std::string& text);
 
 private:
+    VolValue remoteValue(std::string remote, const std::string& expr);
     VolContext ctx_;
     std::map<std::string, VolValue> variables_;
     friend class Parser;

@@ -1,0 +1,1 @@
+- `cavitatingFoam`: transient cavitation with the homogeneous equilibrium model (barotropic `linear`, `Chung` and `Wallis` compressibility, PIMPLE, laminar/RAS/LES, `maxAcousticCo` time-step control). Validated against OpenFOAM v1912 on its throttle tutorials (RAS and LES, a restart, ~3e-13).

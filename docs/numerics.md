@@ -89,8 +89,16 @@ interpolation, gradients, H and the fluxes see it, and adds it to the
 source of the field's own solve, with the residual normalisation computed
 on OpenFOAM's affine form (`LduMatrix::setNormShift`). The jump updates when
 the field's coefficients update (matrix assembly, or the next boundary
-correction). Vector jumps, `fixedJumpAMI`, `uniformJumpAMI`,
-`swirlFanVelocity` and the active baffles are refused. `fanPressure` is
+correction). Vector fields take `fixedJump`, `uniformJump` (a vector
+`jumpTable`) and `swirlFanVelocity` (OpenFOAM's tangential fan swirl: the
+owner's jump is (axis x (Cf - origin)) / |...| times
+|p_owner - p_neighbour| / (rEff fanEff rpm pi/30), or with the face's own
+radius when `useRealRadius` is on and rInner < r < rOuter; `origin` defaults
+to the patch centre and the pressure difference is divided by rho for a mass
+flux). For vectors the jump enters the source of the segregated component
+solves only, without the scalar norm shift, as in v1912. `fan` and
+`porousBafflePressure` stay scalar-only, as in OpenFOAM. `fixedJumpAMI`,
+`uniformJumpAMI` and the active baffles are refused. `fanPressure` is
 `totalPressure` with p0 raised (`direction in`) or lowered (`out`) by the
 fan curve (`file` read with the openFoam reader, clamp) at the patch's
 volume flow rate.
@@ -147,6 +155,20 @@ OpenFOAM v1912 unless noted:
 - `scaledFixedValue`: the fixed-value condition of the `refValue`
   sub-dictionary times `scale`, a Function1 of time (a uniform
   PatchFunction1 only).
+- `exprFixedValue`, `exprMixed` (scalars and vectors): patch expressions in
+  the language of `setExprBoundaryFields`, evaluated at every update:
+  `valueExpr` (the fixed value, or the mixed `refValue`), `gradientExpr`
+  and `fractionExpr` (mixed; without one, or with `"0"` or `"1"`, the value
+  fraction is 1 as in OpenFOAM v1912). Field names give the field's values
+  on the patch (the run's vol fields, the condition's own field, and
+  surface scalar fields such as `phi`). The `variables` are evaluated
+  again before each update; `name{patch} = expr` evaluates `expr` on
+  another patch (`{internalField}`: on the cells) and takes the plain
+  average, as v1912. `storedVariables`, `delayedVariables`, `globalScopes`,
+  `timelines`, lookup tables and `evalOnConstruct` are refused, and so is a
+  condition without a `value` entry. VelaCFD writes the mixed
+  coefficients it read, while OpenFOAM writes the current ones, so right
+  after a restart the boundary values can differ until the first update.
 - `phaseHydrostaticPressure`: mixed with value fraction = the face's
   `phaseFraction` (default alpha) bounded to [0, 1] and reference value
   `pRefValue + rho g.(Cf - pRefPoint)`; the file's `value` at the start.
