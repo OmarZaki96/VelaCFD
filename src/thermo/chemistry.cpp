@@ -1582,7 +1582,8 @@ struct Chemistry::HostChem {
 // last solve (c1 >= c2 >= ...), the first K minimise max(R c_{K+1}, S_K/H):
 // the kernel lasts about as long as its costliest cell, R times slower per
 // unit of work than a host thread, and H host threads share the K cells'
-// work S_K. R (VELA_CHEM_HOST_RATIO, default 30) and H (VELA_CHEM_HOST_THREADS,
+// work S_K. R (VELA_CHEM_HOST_RATIO, default 300; A100 aachenBomb: 30 -> 103, 100 -> 86,
+// 200-1000 -> 81-84, off 117 ms/step) and H (VELA_CHEM_HOST_THREADS,
 // default 4, not the machine's thread count, so that every machine picks the
 // same cells) are fixed: the choice depends on the work counts alone.
 std::vector<label> Chemistry::hostChemistryCells(label nc) const {
@@ -1590,7 +1591,7 @@ std::vector<label> Chemistry::hostChemistryCells(label nc) const {
     // Not while a CUDA graph is being captured: the host copies would not wait for it.
     if (!chemHostEnabled() || detail::capturing() || static_cast<label>(costHost_.size()) != nc || nc == 0)
         return cells;
-    const double R = envDouble("VELA_CHEM_HOST_RATIO", 30);
+    const double R = envDouble("VELA_CHEM_HOST_RATIO", 300);
     const double H = std::max(1.0, envDouble("VELA_CHEM_HOST_THREADS", 4));
     const label kMax = std::min<label>(nc, 65536);
     std::vector<label> idx(static_cast<std::size_t>(nc));
