@@ -1,1 +1,0 @@
-- `vela setExprBoundaryFields` sets boundaryField entries from OpenFOAM v1912 patch expressions (setExprBoundaryFieldsDict, `-backup`, `-dry-run`), writing the same field files as OpenFOAM's setExprBoundaryFields.
