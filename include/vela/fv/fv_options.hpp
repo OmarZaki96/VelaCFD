@@ -186,6 +186,9 @@ class FvOptions {
 public:
     // Reads the case's fvOptions file; empty when there is none.
     explicit FvOptions(const OptionsHost& host);
+    // The options of a dictionary (a function object's fvOptions entry);
+    // `where` names it in messages.
+    FvOptions(const OptionsHost& host, const io::Dictionary& options, const std::string& where);
     ~FvOptions();
     bool empty() const { return options_.empty(); }
 
@@ -228,6 +231,8 @@ public:
     const std::vector<std::unique_ptr<FvOption>>& options() const { return options_; }
 
 private:
+    void build(const io::Dictionary& options, const std::string& where);
+
     OptionsHost host_;
     const volScalarField* rho_ = nullptr;
     io::Dictionary dict_;

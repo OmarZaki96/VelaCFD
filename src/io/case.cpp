@@ -434,6 +434,10 @@ void Case::writeTime(double t, const std::vector<const FieldData*>& fields, long
 
 void Case::writeTime(double t, const std::vector<const FieldData*>& fields, const WriteOptions& opts,
                      long long timeIndex, double deltaT) const {
+    if (userScale_ != 1) {
+        t *= userScale_;
+        deltaT = (deltaT > 0 ? deltaT : control_.deltaT / userScale_) * userScale_;
+    }
     const std::string tn = timeName(t, control_);
     fs::path dir = fs::path(dataDir_) / tn;
     if (!region_.empty()) dir /= region_;

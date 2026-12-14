@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <utility>
 #include <vector>
 
 #include "vela/core/memory.hpp"
@@ -132,6 +133,11 @@ public:
     const Array<scalar>& sweptVolumes() const { return sweptVolumes_; }
     // Face centres before the last movePoints (host, this face numbering).
     const std::vector<Vec3>& oldFaceCentres() const { return oldFaceCentres_; }
+    // Replaces the area vectors of the given faces (this numbering) and
+    // their magnitudes, on the device and in the host geometry; the other
+    // geometry (weights, delta coefficients) is kept, as OpenFOAM's
+    // activePressureForceBaffleVelocity does when it rescales fvMesh::Sf.
+    void setFaceAreas(const std::vector<std::pair<label, Vec3>>& faces);
     // PolyMesh face of each face of this numbering.
     const std::vector<label>& polyFaces() const { return polyFace_; }
 
