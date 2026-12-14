@@ -296,8 +296,8 @@ int runStitchMesh(const std::vector<std::string>& argv) {
             if (fs::is_directory(tdir, ec)) all = fieldsIn(tdir);
             std::vector<label> sizes;
             for (const Patch& p : mesh.patches) sizes.push_back(p.size);
-            for (const std::string& cls : {"volScalarField", "volVectorField", "volSphericalTensorField",
-                                           "volSymmTensorField", "volTensorField"})
+            for (const char* cls : {"volScalarField", "volVectorField", "volSphericalTensorField", "volSymmTensorField",
+                                    "volTensorField"})
                 for (const auto& [name, c] : all)
                     if (c == cls) {
                         if (c == "volSphericalTensorField") io::refuse(kTool, (tdir / name).string() + ": " + c);
