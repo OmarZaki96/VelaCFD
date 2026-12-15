@@ -234,6 +234,20 @@ public:
     scalar gamma_ = 1;
 };
 
+// fixedPressureCompressibleDensity (cavitatingFoam's rho): fixed value
+// rholSat + psil (p - pSat) from the pressure's patch values and
+// constant/thermodynamicProperties, at every update (as v1912).
+class FixedPressureCompressibleDensityPatchField : public MixedPatchField<scalar> {
+public:
+    FixedPressureCompressibleDensityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string pName_ = "p";
+    bool haveConstants_ = false;
+    scalar rholSat_ = 0, pSat_ = 0, psil_ = 0;
+};
+
 // uniformDensityHydrostaticPressure: fixed value pRefValue + rho g.(Cf -
 // pRefPoint). Starts from the file's value when there is one.
 class UniformDensityHydrostaticPressurePatchField : public MixedPatchField<scalar> {

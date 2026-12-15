@@ -1129,6 +1129,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "totalTemperature") return std::make_unique<TotalTemperaturePatchField>(ctx, patchi, spec);
         if (t == "inletOutletTotalTemperature")
             return std::make_unique<InletOutletTotalTemperaturePatchField>(ctx, patchi, spec);
+        if (t == "fixedPressureCompressibleDensity")
+            return std::make_unique<FixedPressureCompressibleDensityPatchField>(ctx, patchi, spec);
         if (t == "uniformDensityHydrostaticPressure")
             return std::make_unique<UniformDensityHydrostaticPressurePatchField>(ctx, patchi, spec);
         if (t == "syringePressure") return std::make_unique<SyringePressurePatchField>(ctx, patchi, spec);
