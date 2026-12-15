@@ -4,6 +4,7 @@
 
 #include <cstdlib>
 
+#include "vela/fv/function1.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/token.hpp"
@@ -66,6 +67,11 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     const io::Entry* pe = d.findEntry("preconditioner");
     const io::Dictionary* pd = pe && pe->isDict() ? &pe->dict() : nullptr;
     if (pd) readGAMG(*pd);
+    // A GAMG preconditioner's own tolerance, relTol, maxIter and minIter:
+    // OpenFOAM reads them (lduMatrix::solver controls) but always runs
+    // nVcycles V-cycles, so they change nothing, here either.
+    if (pd && c.preconditioner == "GAMG")
+        for (const char* k : {"tolerance", "relTol", "maxIter", "minIter"}) pd->findEntry(k);
     if (c.faceAreaWeights != "directional" && c.faceAreaWeights != "magnitude") {
         throw std::runtime_error(d.path() + ": faceAreaWeights " + c.faceAreaWeights + " (directional or magnitude)");
     }
@@ -77,6 +83,10 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     // With krylovAcceleration, one V-cycle per PCG iteration unless nVcycles
     // is given: the extra cycle costs more than the iterations it saves.
     if (c.krylovAcceleration && c.solver == "GAMG" && !d.found("nVcycles")) c.nVcycles = 1;
+    // ... and one sweep per side on every level unless sweeps are set: on
+    // pitzDaily r3 (A100) 1.34x the PCG iterations at 0.47x the time each.
+    c.krylovSingleSweeps = c.krylovAcceleration && c.solver == "GAMG" && !d.found("nFinestSweeps") &&
+                           !d.found("nPostSweeps") && !d.found("maxPostSweeps");
     // VelaCFD extension (opt-in, VELA_PCG_GAMG=1): PCG entries run with a
     // GAMG preconditioner (one V-cycle unless nVcycles is set) instead of
     // their own, which converges in far fewer iterations on large pressure
@@ -141,11 +151,37 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     return c;
 }
 
+namespace {
+double& relaxationTime() {
+    static double t = 0;
+    return t;
+}
+}  // namespace
+
+void setRelaxationTime(double t) { relaxationTime() = t; }
+
 double relaxFactor(const io::Dictionary& fvSolution, const std::string& kind, const std::string& name, bool final) {
     // On the final outer iteration only "<name>Final" applies (patterns and
     // "default" included), so the final iteration is unrelaxed unless a
     // Final factor is given, as in OpenFOAM v1912 and OpenFOAM-dev.
-    return io::relaxationFactor(fvSolution, kind, final ? name + "Final" : name, -1);
+    const std::string key = final ? name + "Final" : name;
+    // OpenFOAM v2412: a factor may be a Function1 of time ("U table ((0
+    // 0.4) (0.5 0.7));"), evaluated at the current time.
+    if (const io::Dictionary* rf = fvSolution.findDict("relaxationFactors")) {
+        const io::Dictionary* sec = rf->findDict(kind);
+        const io::Dictionary& d = sec ? *sec : *rf;
+        const io::Entry* e = d.findEntry(key);
+        std::string k = key;
+        if ((!e || !e->isStream()) && sec && sec->found("default", false)) {
+            e = sec->findEntry("default");
+            k = "default";
+        }
+        if (e && (e->isDict() || (e->isStream() && !e->stream().empty() && !e->stream().front().isNumber()))) {
+            e->markUsed();
+            return static_cast<double>(Function1<scalar>::New(k, d)->value(static_cast<scalar>(relaxationTime())));
+        }
+    }
+    return io::relaxationFactor(fvSolution, kind, key, -1);
 }
 
 }  // namespace vela::fv

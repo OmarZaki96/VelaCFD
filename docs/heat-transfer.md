@@ -106,7 +106,7 @@ sootModel       none;
 
 - **P1**: the incident radiation `G` (field file `0/G`) solves
   `laplacian(gammaRad, G) - a G = -4 e sigma T^4 - E` with
-  `gammaRad = 1/(3 a)`, after the energy equation and the thermo update,
+  `gammaRad = 1/(3 a + sigmaEff)`, after the energy equation and the thermo update,
   on the first iteration and then every `solverFreq` time steps
   (iterations); the transient solver uses the `GFinal` solver on the final
   outer corrector. `G` is not relaxed.
@@ -116,6 +116,26 @@ sootModel       none;
 - **Walls**: `MarshakRadiation` (wall temperature) and
   `MarshakRadiationFixedTemperature` (`Trad`), with the emissivity from
   `constant/boundaryRadiationProperties` (`type lookup; emissivity ...;`).
+- **P1 absorption**: `constantAbsorptionEmission`, or
+  `multiBandAbsorptionEmission` (`absorptivity` and `emissivity` lists;
+  P1 uses the first band's values and no emission source `E`). With
+  several bands the walls need as many: `opaqueDiffusive` with
+  `wallAbsorptionEmissionModel { type multiBandAbsorption; }`, whose first
+  emissivity the Marshak condition uses (v1912 refuses `lookup` walls
+  then, and so does VelaCFD, also for fvDOM).
+- **Scattering**: `scatterModel constantScatter` (`sigma` and `C` from
+  `constantScatterCoeffs` or the dictionary itself) gives `sigmaEff =
+  sigma (3 - C)` in P1's `gammaRad`. fvDOM reads it but, as v1912, never
+  uses it.
+- **Soot**: `sootModel mixtureFractionSoot<gasHThermoPhysics>` (or
+  `<gasEThermoPhysics>`; `mixtureFractionSootCoeffs { nuSoot; Wsoot;
+  mappingField; }`) with the single-step reaction of fireFoam: after every
+  radiation correction `soot = sootMax Y_map/Yprod0_map`, where `sootMax`
+  is, as v1912, `nuSoot Wsoot/(sum_p nu_p W_p + nuSoot Wsoot)` over the
+  products `p`, where `nu_p` are the reaction's coefficients normalised to
+  mass per kg of fuel (`nuSoot` is used as given), and the mapping field is
+  the first product by default. `0/soot` is read and `soot` is written; as v1912 it
+  does not enter the radiation. Other solvers refuse it.
 - **Written fields**: `G`, `a` and the radiative wall heat flux
   `qr = -gammaRad snGrad(G)`; the `wallHeatFlux` function object
   subtracts `qr`.
@@ -140,7 +160,8 @@ sootModel       none;
   the absorptivity for emission too and ignores `emissivity`. Before the
   first radiation solve (also after a restart) only `-E` remains.
 - **fvDOM written fields**: `G`, `qr`, `qin` and every `ILambda_<i>_<band>`.
-- **fvDOM bands** (`multiBandZoneAbsorptionEmission`: per-band
+- **fvDOM bands** (`multiBandAbsorptionEmission`: per-band uniform
+  `absorptivity`; `multiBandZoneAbsorptionEmission`: per-band
   `absorptivity`, replaced in the cellZones of its `zones`): every ray
   solves one intensity per band, with `wideBandDiffusiveRadiation` walls
   (per-band emissivities from `multiBandAbsorption` in
@@ -148,6 +169,17 @@ sootModel       none;
   v1912 only the first band's absorption coefficient is ever set: the
   other bands' gas neither absorbs nor emits, and each band's walls emit
   the full `sigma Tw^4`. `G` and the wall fluxes add over the bands.
+- **fvDOM wide bands** (`wideBandAbsorptionEmission`; every sub-dictionary
+  of `wideBandAbsorptionEmissionCoeffs` is a band with `bandLimits (l0
+  l1)` [m], `EhrrCoeff` and the `species` coefficients of
+  `greyMeanAbsorptionEmission`): each band's absorption comes from its own
+  coefficients, and the gas and the `wideBandDiffusiveRadiation` walls emit
+  the band's share of the black body, `sigma T^4 (f(l1 T) - f(l0 T))`, `f`
+  the tabulated black-body fraction (linear, clamped). The emission source
+  of a band is `EhrrCoeff Qdot (l1 - l0)/sum(l1 - l0)`; the energy source
+  sums the bands' `a G - E` and `Rp = 4 sigma a (f(l1 T) - f(l0 T))` at the
+  current temperature. As v1912 the n-th species entry of every band
+  belongs to the n-th species of the first band.
 - **fvDOM sun beam** (`useExternalBeam true`, `spectralDistribution` and
   `solarCalculatorCoeffs` with a fixed or tracked sun and the
   constant, fair-weather or theoretical-maximum load; 3-D meshes): the rays
@@ -233,7 +265,7 @@ OpenFOAM either).
 ## Thermal baffles
 
 A one-dimensional thermal baffle (`compressible::thermalBaffle1D<hConstSolidThermoPhysics>`
-on `T`) models a thin solid sheet between the two patches that
+or `<hPowerSolidThermoPhysics>` on `T`) models a thin solid sheet between the two patches that
 `createBaffles` makes from internal faces, as in the circuitBoardCooling
 tutorial. One side gives the sheet's `thickness`, the heat flux `qs`
 released in it and the solid's properties (only `transport/kappa` matters
@@ -245,7 +277,12 @@ is a mixed condition updated before the energy equation is assembled:
 - `valueFraction = KDs/(KDs + KDelta)`,
 
 with `KDs = kappa/thickness` and `KDelta = (kappa + Cp alphat) deltaCoeffs`
-of the fluid next to the face. The patches are updated in patch order, so
+of the fluid next to the face. With `thermalBaffle1D<hPowerSolidThermoPhysics>`
+the solid's conductivity is `kappa0 (T/Tref)^n0` (`transport/kappa0`, `n0`,
+`Tref`) at the mean of the two face temperatures, re-evaluated at each
+update. v1912's `hPowerThermo` writes no `thermodynamics` sub-dictionary,
+so the field file `createBaffles` writes for it has to get that entry back
+before OpenFOAM can read it. The patches are updated in patch order, so
 the second side sees the first side's new face temperature, as in v1912.
 `libs (thermalBaffleModels)` in controlDict is accepted. Baffles work in
 `buoyantSimpleFoam`, `buoyantPimpleFoam`, `rhoSimpleFoam`, `rhoPimpleFoam`
@@ -319,17 +356,41 @@ The pressure equation follows buoyantPimpleFoam with an interpolated
 old face mask, no pressure reference cell, `U = cellMask (HbyA + ...)`
 and `phi *= faceMask` at the end; dpdt includes `-div(meshPhi, p)`. On a
 dynamic mesh dpdt is written, and read at a restart, as OpenFOAM does.
-The energy keeps the overset patch type of T. Laminar flow and kEpsilon
-(the turbulence models validated on overset meshes) are supported; other
-turbulence models, `correctPhi`, `moveMeshOuterCorrectors`, radiation, MRF
-and internal energy are refused by name.
+The energy keeps the overset patch type of T. Laminar flow, kEpsilon,
+realizableKE and kOmegaSST (the turbulence models validated on overset
+meshes) are supported; kOmegaSST's wall distance is recomputed after each
+motion and then interpolated in the interpolated cells like every other
+registered field, as OpenFOAM does. Other turbulence models, `correctPhi`,
+`moveMeshOuterCorrectors`, radiation, MRF and internal energy are refused
+by name.
+
+## Inlet heat addition
+
+`outletMappedUniformInletHeatAddition` (temperature, compressible
+solvers) recirculates an outlet's temperature to an inlet with a heat
+input: a uniform fixed value `Tout + Q/(sum(phi) Cp)` clipped to
+`[TMin, TMax]` (defaults 0 and 5000 K), where `Tout` is the flux-weighted
+mean temperature of `outletPatch`, `sum(phi)` its mass flow and `Cp` the
+plain mean of the thermo's Cp over its faces. While the outlet flux is
+not positive the inlet takes the area-weighted outlet mean. As in
+OpenFOAM v1912 it is updated when the energy equation is assembled.
+
+## Wall heat transfer coefficient
+
+`wallHeatTransfer` (temperature, compressible solvers) couples a wall to
+an ambient temperature `Tinf` through a heat transfer coefficient
+`alphaWall` (W/m^2/K): a mixed condition with refValue `Tinf`, zero
+refGradient and valueFraction `1/(1 + kappaEff deltaCoeffs/alphaWall)`,
+where `kappaEff = Cp (alpha + alphat)` on the wall face. Give a `value`
+entry: OpenFOAM v1912 aborts without one (it evaluates the condition before
+the turbulence model exists); Vela starts from the cell values then.
 
 ## Not supported yet
 
 - Radiation models other than P1, fvDOM, viewFactor and solarLoad (see
-  [above](#radiation)); the simpleCarSolarPanel tutorial needs a
-  supported roof pressure condition instead of `prghTotalPressure`.
-- `lumpedMassWallTemperature` and `nutUWallFunction` boundary conditions.
+  [above](#radiation)).
+- `lumpedMassWallTemperature` outside multi-region cases (see
+  [multi-region.md](multi-region.md)).
 - Non-Newtonian `transportModel`s in the Boussinesq solvers (refused).
 
 ## Validation
@@ -364,8 +425,19 @@ steps of 2 ms with every solver to 1e-12: identical cell types, U, phi,
 rhoUf and dpdt to ~5e-8, T and p to ~1e-10; its control scales the
 Sutherland coefficient by 0.1%. movingBoxKEpsilon runs the same with the
 tutorial's kEpsilon model switched on (k, epsilon, nut, alphat to ~3e-8,
-U ~1e-7). Run with the tutorial's adjustable time
+U ~1e-7); movingBoxKOmegaSST (omega from the tutorial's epsilon, meshWave
+wall distance) and movingBoxRealizableKE do the same for those models
+(~1e-8). Run with the tutorial's adjustable time
 step for 20 steps the time steps agree to ~1e-9 and U to 3e-7.
+TJunctionHeat runs the rhoPimpleFoam/RAS/TJunction tutorial (kEpsilon,
+totalPressure inlet ramp, viscous dissipation) with its
+`outletMappedUniformInletHeatAddition` inlet for 40 steps of 0.25 ms: all
+fields agree to ~1e-11 and the inlet temperature (304.07 K at the end) to
+1e-14; its control scales Q by 0.1%. h, k and epsilon use upwind there:
+limitedLinear on their nearly uniform fields amplifies round-off.
+hotRoomWallHeatTransfer is hotRoomCompressible with a `wallHeatTransfer`
+ceiling (Tinf 280 K, alphaWall 5): all fields agree to ~2e-8 of their
+largest value; its control scales alphaWall by 0.1%.
 
 `tests/heatTransfer/thermo_validation.sh <build-dir>` runs thermoFoam in
 both codes on the flow of buoyantSimpleFoam's hotRadiationRoom (coarsened,
@@ -379,7 +451,10 @@ factor instead).
 `tests/heatTransfer/solar_validation.sh <build-dir>` compares the solar
 fluxes `qr` and `qprimaryRad_<band>` on every patch (gate 1e-9; they agree
 to ~1e-14): the simpleCarSolarPanel tutorial with and without reflected
-rays (`qreflective_<band>` compared too), the
+rays (`qreflective_<band>` compared too) and as shipped (its
+`prghTotalPressure` roof, U, p_rgh and T agree to ~6e-10 once the Debian
+v1912 build's reconstruct aliasing is reproduced with
+`VELA_EMULATE_V1912_ALIASING=tensor`), the
 tutorial's block mesh with three corners moved (warped faces) under sun
 tracking over 800 s and under the theoretical-maximum load, a fin whose
 shadow edge sits within the rays' start distance, and a block topped by
@@ -400,6 +475,7 @@ fluxes are pure round-off.
 | hotRoomPimpleOuter | the same with the momentum predictor, 2 outer correctors, relaxation | ~1e-10 |
 | hotRoomPimpleRefined | hotRoomPimple with the cells around the heater refined 2:1 (non-orthogonal faces up to 25 degrees, corrected schemes) | ~2e-10 |
 | BenardCells | buoyantBoussinesqPimpleFoam BenardCells, laminar, 40 steps | ~2e-10 |
+| iglooWithFridges | buoyantBoussinesqSimpleFoam iglooWithFridges (snappyHexMesh, kEpsilon), 3 iterations with the Debian v1912 reconstruct aliasing reproduced (`VELA_EMULATE_V1912_ALIASING=tensor`; that build diverges on this case, Vela without the emulation does not) | ~3e-11 |
 | buoyantCavity | buoyantSimpleFoam buoyantCavity (10x40x4 cells), kOmegaSST, closed volume, iterations 21-25 | ~4e-7 |
 | hotRoomCompressible | buoyantPimpleFoam hotRoom (10x5x10 cells), kEpsilon, p level from the mass, 10 steps | ~2e-8 |
 | hotRoomCompressibleOuter | the same with 2 outer correctors and relaxation | ~4e-7 |

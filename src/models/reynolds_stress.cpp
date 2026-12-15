@@ -284,13 +284,17 @@ fv::FvMatrix<SymmTensor> ReynoldsStress::transportMatrixR(const fv::VolField<Sym
 }
 
 void ReynoldsStress::relaxR(fv::FvMatrix<SymmTensor>& eqn, bool finalIter) const {
+    // fvOptions(R) before the relaxation, constraints after it.
+    svc_.addSources(eqn);
     const double alpha = fv::relaxFactor(svc_.fvSolution(), "equations", eqn.psi().name(), finalIter);
     if (alpha > 0) eqn.relax(static_cast<scalar>(alpha));
+    svc_.constrain(eqn);
 }
 
 void ReynoldsStress::solveR(fv::FvMatrix<SymmTensor>& eqn, bool finalIter) {
     const std::string& n = eqn.psi().name();
     svc_.logSolve(eqn.solve(svc_.linearSolver(finalIter ? n + "Final" : n)));
+    svc_.correctField(eqn.psi());
 }
 
 // ================================================================= LRR
@@ -337,7 +341,7 @@ void LRR::setup(const ModelContext& mc, const io::Dictionary& /*coeffs*/) {
     std::vector<bool> epsWall;
     epsWallPatches_ = epsilonWallFunctionPatches(epsData_, mc.U.context(), model, epsWall);
     const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
-    wall_ = makeWallData(polyMesh_, geom.cellCentres, epsWall);
+    wall_ = makeWallData(polyMesh_, geom.cellCentres, epsWall, fixedInternalValuePatches(epsData_));
 
     // Wall faces per cell (the production limiter runs once per wall face).
     // (PolyMesh numbering: same cells and patch sizes as the FvMesh.)
@@ -584,7 +588,7 @@ void LRR::correct(bool finalIter) {
         eqn += fv::fvm::Sp(sp, epsilon_);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
-        if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
+        if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
         bound(epsilon_, epsilonMin_);
     }

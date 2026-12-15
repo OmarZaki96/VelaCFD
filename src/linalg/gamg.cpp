@@ -1291,7 +1291,7 @@ struct GAMGHierarchy::AgglomerationCache {
 };
 
 GAMGHierarchy::AgglomerationCache& GAMGHierarchy::agglomerationCache() {
-    static AgglomerationCache c;
+    static thread_local AgglomerationCache c;
     return c;
 }
 
@@ -2570,6 +2570,7 @@ LinearSolver& GAMGKrylovSolver::pick(const LduMatrix& A) {
             SolverControls c = controls_;
             c.solver = "PCG";
             c.preconditioner = "GAMG";
+            if (c.krylovSingleSweeps) c.nFinestSweeps = c.nPostSweeps = c.maxPostSweeps = 1;
             pcg_ = std::make_unique<PCG>(c);
         }
         return *pcg_;

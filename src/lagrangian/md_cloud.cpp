@@ -446,7 +446,7 @@ MdPotential::MdPotential(const io::Case& c, std::ostream& log) {
     log << "Site Ids requiring a pair potential: " << listOfWords(pairSiteIds) << "\n";
     if (idDict.found("tetherSiteIdList")) tetherSiteIdList = readWords(idDict, "tetherSiteIdList");
 
-    static io::Dictionary potentialDict;
+    static thread_local io::Dictionary potentialDict;
     potentialDict = readCaseDict(c, "system/potentialDict");
     io::notices().watch(potentialDict, "system/potentialDict", {});
     potentialEnergyLimit = potentialDict.get<double>("potentialEnergyLimit");
@@ -645,7 +645,7 @@ MdCloud::MdCloud(const io::Case& c, const TrackMesh& mesh, const MdPotential& po
 
 void MdCloud::buildConstProps() {
     log_ << "\nReading moleculeProperties dictionary.\n";
-    static io::Dictionary props;
+    static thread_local io::Dictionary props;
     props = readCaseDict(case_, "constant/moleculeProperties");
     io::notices().watch(props, "constant/moleculeProperties", {});
     constProps_.clear();

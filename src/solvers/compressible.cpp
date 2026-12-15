@@ -11,12 +11,12 @@
 #include "vela/solvers/compressible.hpp"
 
 #include <algorithm>
-#include <set>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <limits>
 #include <ostream>
+#include <set>
 #include <stdexcept>
 #include <type_traits>
 
@@ -177,6 +177,9 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
           s.movingMesh = movingMesh || engineMesh;
           s.overset = overset;
           s.engineMesh = engineMesh;
+          // reactingParcelFoam (pressureControl with pRefRequired false):
+          // the transient p_rgh equation gets no reference cell.
+          s.noPressureReference = buoyant && !rhoIO && !overset;
           // rhoPimpleFoam refines meshes too (dynamicRefineFvMesh).
           s.refiningMesh = movingMesh && !engineMesh && !buoyant && !premixed && algorithm == "PIMPLE";
           return s;
@@ -226,6 +229,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     ctx_->registry().add(thermo_->psi());  // totalPressure with psi
     ctx_->registry().add(thermo_->mu());   // maxwellSlipU, smoluchowskiJumpT
     ctx_->registry().setThermoDict(&thermo_->settings().dict);
+    ctx_->registry().setBoundaryCp([this] { return thermo_->CpBoundary(); });
+    ctx_->registry().setBoundaryKappaEff([this] { return thermo_->kappaEffBoundary(alphat_.get()); });
 
     // Density: read if present (OpenFOAM READ_IF_PRESENT), else thermo.rho().
     // The buoyant solvers, XiFoam and coldEngineFoam never read it (NO_READ).
@@ -340,10 +345,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
                                              term + ")");
         }
         if (lts_) {
-            if (parallel::nRanks() > 1 || ctx.nGhosts() > 0)
-                io::refuse("localEulerCoupled",
-                           "local time stepping (localEuler) in compressible cases is not "
-                           "implemented yet for decomposed runs or coupled patches");
+            if (parallel::nRanks() > 1) ltsProcs_ = parallel::processorPatches(*polyMesh_, case_.meshExtras());
             log_ << "Using LTS\n";
             fillArray(rDeltaT_, ctx.nCells(), scalar(1));
             rDeltaTField_ = std::make_unique<fv::volScalarField>(ctx, "rDeltaT", scalar(1), "calculated");
@@ -480,14 +482,23 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
                 jp.kappa = static_cast<scalar>(pd.dict.getOrDefault<double>("kappa", 0.41));
                 jp.E = static_cast<scalar>(pd.dict.getOrDefault<double>("E", 9.8));
                 jayatilleke_.push_back(jp);
+            } else if (pd.type == "alphatFilmWallFunction") {
+                const io::Dictionary& d = pd.dict;
+                AlphatFilmPatch fp{i, 5.5, 11.05, 0.09, 0.41, 0.85};
+                fp.B = static_cast<scalar>(d.getOrDefault<double>("B", 5.5));
+                fp.yPlusCrit = static_cast<scalar>(d.getOrDefault<double>("yPlusCrit", 11.05));
+                fp.Cmu = static_cast<scalar>(d.getOrDefault<double>("Cmu", 0.09));
+                fp.kappa = static_cast<scalar>(d.getOrDefault<double>("kappa", 0.41));
+                fp.Prt = static_cast<scalar>(d.getOrDefault<double>("Prt", 0.85));
+                alphatFilm_.push_back(fp);
             } else if (pd.type.find("alphat") != std::string::npos) {
                 io::refuse("bc", "alphat patch " + ctx.patches()[i].name + ": " + pd.type +
-                                     " is not implemented (compressible::alphatWallFunction and "
-                                     "compressible::alphatJayatillekeWallFunction are)");
+                                     " is not implemented (compressible::alphatWallFunction, "
+                                     "compressible::alphatJayatillekeWallFunction and alphatFilmWallFunction are)");
             }
         }
         alphatWallPrt_.assign(wallPrt);
-        if (!jayatilleke_.empty()) {
+        if (!jayatilleke_.empty() || !alphatFilm_.empty()) {
             wallY_.assign(models::nearWallDistance(*polyMesh_, ctx.mesh().hostGeometry().cellCentres));
             yPlusB_.resize(ctx.nBoundaryFaces());
         }
@@ -623,7 +634,7 @@ void CompressibleSolver::snapshotExtraData(std::vector<io::FieldData>& data) con
     if (dpdt_) data.push_back(toFieldData(*dpdt_, dimensions(1, -1, -3)));
     if (alphat_) data.push_back(toFieldData(*alphat_, alphatData_));
     for (label i = 0; i < thermo_->nSpecies(); ++i) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
-    if (meshDynamic() && algorithmDict().getOrDefault<bool>("correctPhi", true)) {
+    if (meshDynamic() && writeDivRhoU_ && algorithmDict().getOrDefault<bool>("correctPhi", true)) {
         auto& self = const_cast<CompressibleSolver&>(*this);
         self.storeDivRhoU();
         fv::volScalarField div(*ctx_, "divrhoU", scalar(0), "calculated");
@@ -841,8 +852,9 @@ std::unique_ptr<fv::fvVectorMatrix> CompressibleSolver::assembleMomentumRho(bool
     }
     if (!mrf_->empty()) mrf_->addCoriolis(*rho_, *M);  // + MRF.DDt(rho, U)
     addMomentumSource(*M);
-    fvOptions_->addSup(*M);                            // == fvOptions(rho, U)
-    const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), transient_ && finalIter);
+    fvOptions_->addSup(*M);  // == fvOptions(rho, U)
+    const double alpha =
+        momentumRelax_ ? fv::relaxFactor(case_.fvSolution(), "equations", U.name(), transient_ && finalIter) : 0;
     if (alpha > 0) M->relax(static_cast<scalar>(alpha));
     addMomentumResistance(*M);
     fvOptions_->constrain(*M);
@@ -859,8 +871,10 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     if (baffleRegion_)
         baffleRegion_->evolve(alphat_.get(), time_->deltaT(), time_->timeIndex(),
                               std::max(1, case_.control().writePrecision));
-    if (beforeEnergy_) beforeEnergy_();
+    // (Radiation corrected before the energy equation: the coupled wall
+    // conditions updated with the equation see its new qr.)
     if (radiation_ && radiationBeforeEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
+    if (beforeEnergy_) beforeEnergy_();
     thermo_->updateEnergyBoundaries();
     fv::volScalarField& he = thermo_->he();
     const std::string hn = he.name();
@@ -1047,6 +1061,12 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
 // ============================================================== continuity
 
 void CompressibleSolver::solveContinuity() {
+    // OpenFOAM's rhoEqn.solve() looks up solvers/rho(Final) and its diagonal
+    // solver ignores the controls: they count as read.
+    if (const io::Dictionary* sv = case_.fvSolution().findDict("solvers"))
+        for (const char* n : {"rho", "rhoFinal"})
+            if (const io::Entry* e = sv->findEntry(n); e && e->isDict())
+                for (const io::Entry* x : e->dict().entries()) x->markUsed();
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells();
     const FvMeshView m = ctx.mesh().view();
@@ -1263,7 +1283,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         Vec3* hbb = HbyA.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
-            if (pf.assignable() || pf.isEmpty()) continue;
+            if (pf.assignable() || pf.isEmpty() || fv::extrapolatesHbyA(*p_, i)) continue;
             const label b0 = pf.boundaryStart();
             parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
         }
@@ -1806,7 +1826,7 @@ void CompressibleSolver::constrainPressureRho(fv::volScalarField& p, const fv::s
     bool any = false;
     for (label i = 0; i < p.nPatches(); ++i) {
         auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
-        if (!mp || mp->type() != "fixedFluxPressure") continue;
+        if (!mp || !fv::isFixedFluxPressure(*mp)) continue;
         any = true;  // the same on every processor (the patch list is)
         if (mp->size() == 0) continue;
         const label s0 = mp->start(), b0 = mp->boundaryStart();
@@ -2064,10 +2084,61 @@ void CompressibleSolver::updateAlphat() {
     parallel_for(nc, VELA_LAMBDA(label c) { ac[c] = rc[c] * tc[c] / Prt; });
     parallel_for(nb, VELA_LAMBDA(label b) { ab[b] = rb[b] * tb[b] / (wp[b] > 0 ? wp[b] : Prt); });
     for (const JayatillekePatch& jp : jayatilleke_) alphatJayatillekeWallFunction(jp, alphaEffPrevB);
+    for (const AlphatFilmPatch& fp : alphatFilm_) alphatFilmWallFunction(fp);
     // Calculated and wall-function patches keep these values; the others
     // are evaluated (alphat_.correctBoundaryConditions()).
     for (label i = 0; i < alphat_->nPatches(); ++i) models::EddyViscosity::fixPatchValues(*alphat_, i);
     alphat_->correctBoundaryConditions();
+}
+
+void CompressibleSolver::setWallMassTransfer(const Array<scalar>& m) {
+    wallMass_ = m.clone();
+    if (turbulence_) turbulence_->setWallMassTransfer(wallMass_.data());
+}
+
+void CompressibleSolver::alphatFilmWallFunction(const AlphatFilmPatch& fp) {
+    const FvMeshView m = ctx_->mesh().view();
+    const Patch& p = ctx_->patches()[fp.patchi];
+    if (p.size == 0) return;
+    const label start = p.start, bstart = p.start - m.nInternalFaces;
+    const fv::volScalarField* kf = turbulence_->findField("k");
+    if (!kf) throw std::runtime_error("alphatFilmWallFunction needs a turbulence model with k");
+    const scalar* ki = kf->internal().data();
+    const scalar* rb = rho_->boundary().data();
+    const scalar* mub = thermo_->mu().boundary().data();
+    const scalar* alb = thermo_->alpha().boundary().data();
+    const scalar* y = wallY_.data();
+    Array<scalar> zero;
+    const scalar* mw = wallMass_.data();
+    if (wallMass_.size() == 0) {
+        zero = Array<scalar>(ctx_->nBoundaryFaces());
+        fillArray(zero, zero.size(), scalar(0));
+        mw = zero.data();
+    }
+    const scalar Cmu25 = std::pow(fp.Cmu, scalar(0.25));
+    const scalar crit = fp.yPlusCrit, Prt = fp.Prt, kappa = fp.kappa;
+    const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
+    scalar* ab = alphat_->boundary().data();
+    parallel_for(
+        p.size, VELA_LAMBDA(label i) {
+            const label f = start + i, b = bstart + i, c = m.owner[f];
+            const scalar uTau = Cmu25 * std::sqrt(ki[c]);
+            const scalar yPlus = y[b] * uTau / (mub[b] / rb[b]);
+            const scalar Pr = mub[b] / alb[b];
+            const scalar mStar = mw[b] / (y[b] * uTau);
+            scalar factor;
+            if (yPlus > crit) {
+                const scalar e = std::exp(std::min(scalar(50), crit * mStar * Pr));
+                const scalar ratio = yPlus / crit;
+                const scalar pw = mStar * Prt / kappa;
+                factor = mStar / (e * std::pow(ratio, pw) - scalar(1) + rootVSmall);
+            } else {
+                const scalar e = std::exp(std::min(scalar(50), yPlus * mStar * Pr));
+                factor = mStar / (e - scalar(1) + rootVSmall);
+            }
+            const scalar alphaEff = m.deltaCoeffs[f] * rb[b] * uTau * factor;
+            ab[b] = std::max(alphaEff - alb[b], scalar(0));
+        });
 }
 
 void CompressibleSolver::alphatJayatillekeWallFunction(const JayatillekePatch& jp, const Array<scalar>& alphaEffB) {
@@ -2142,6 +2213,7 @@ void CompressibleSolver::setRDeltaT() {
     const scalar dampingCoeff = static_cast<scalar>(d.getOrDefault<double>("rDeltaTDampingCoeff", 1.0));
     const double maxDeltaT = d.getOrDefault<double>("maxDeltaT", 1e15);
     const Array<scalar> rDeltaT0 = rDeltaT_.clone();
+    const Array<scalar> rDeltaTB0 = rDeltaTField_->boundary().clone();
     // max(1/maxDeltaT, surfaceSum(|phi|)/((2 maxCo) V rho)); transonic also
     // surfaceSum(|phid|)/((2 maxCo) V psi) with phid = interpolate(psi) flux(U).
     std::unique_ptr<fv::surfaceScalarField> phid;
@@ -2184,30 +2256,42 @@ void CompressibleSolver::setRDeltaT() {
     logScale("Flow time scale min/max");
     if (smoothingCoeff < 1) {
         std::vector<scalar> h = rDeltaT_.toHost();
-        fv::fvc::smooth(*polyMesh_, h, smoothingCoeff);
+        if (parallel::nRanks() > 1 || ctx.nGhosts() > 0)
+            fv::fvc::smooth(*polyMesh_, h, smoothingCoeff, ltsProcs_, &ctx.mesh().couplings());
+        else
+            fv::fvc::smooth(*polyMesh_, h, smoothingCoeff);
         rDeltaT_.assign(h);
     }
     logScale("Smoothed flow time scale min/max");
+    // The registered field: boundary = owner value (extrapolatedCalculated),
+    // coupled faces interpolated (correctBoundaryConditions).
+    const auto toField = [&](bool boundary) {
+        rDeltaTField_->setInternal(rDeltaT_);
+        rDeltaTField_->updateGhosts();
+        if (!boundary) return;
+        scalar* ob = rDeltaTField_->boundary().data();
+        const scalar* r = rDeltaT_.data();
+        const label nInt = v.m.nInternalFaces;
+        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = r[v.m.owner[nInt + b]]; });
+        rDeltaTField_->evaluateCoupled();
+    };
+    toField(true);
     // Limit the rate of change: the time scale grows by at most a fraction
-    // of the old one (from the third step on).
+    // of the old one (from the third step on); the boundary values take the
+    // same arithmetic.
     if (dampingCoeff < 1 && time_->timeIndex() > startTimeIndex_ + 1) {
         scalar* rd = rDeltaT_.data();
         const scalar* r0 = rDeltaT0.data();
         const scalar k = 1 - dampingCoeff;
         parallel_for(nc, VELA_LAMBDA(label c) { rd[c] = r0[c] * maxS(rd[c] / r0[c], k); });
+        scalar* rb = rDeltaTField_->boundary().data();
+        const scalar* b0 = rDeltaTB0.data();
+        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { rb[b] = b0[b] * maxS(rb[b] / b0[b], k); });
+        toField(false);
         logScale("Damped flow time scale min/max");
     }
-    // The registered field (boundary = owner value, extrapolatedCalculated)
-    // and its face interpolate for ddtCorr.
-    {
-        scalar* o = rDeltaTField_->internal().data();
-        scalar* ob = rDeltaTField_->boundary().data();
-        const scalar* r = rDeltaT_.data();
-        const label nInt = v.m.nInternalFaces;
-        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = r[c]; });
-        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = r[v.m.owner[nInt + b]]; });
-        rDeltaTf_ = fv::fvc::interpolate(*rDeltaTField_).values().clone();
-    }
+    // Its face interpolate for ddtCorr.
+    rDeltaTf_ = fv::fvc::interpolate(*rDeltaTField_).values().clone();
 }
 
 namespace {
@@ -2296,6 +2380,7 @@ void CompressibleSolver::writeFieldsRho() {
     // Mass fractions of a multi-component mixture.
     for (label i = 0; i < thermo_->nSpecies(); ++i) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
     addWriteData(data);
+    if (extraWrite_) extraWrite_(data);
     // Option fields (rotorDisk force per unit volume: [kg/m^2/s^2] here).
     for (const fv::volVectorField* f : fvOptions_->outputFields())
         data.push_back(toFieldData(*f, dimensions(1, -2, -2)));
@@ -2313,7 +2398,7 @@ void CompressibleSolver::writeFieldsRho() {
     writeMovedPoints();
     writeRefinedMesh();
     if (baffleRegion_) baffleRegion_->write(time_->value(), time_->timeIndex(), time_->deltaT());
-    fvOptions_->write(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
+    fvOptions_->write(case_.dir() + "/" + time_->timeName());
     case_.purgeOldTimes();
     const auto t1 = std::chrono::steady_clock::now();
     writeSeconds_ += std::chrono::duration<double>(t1 - t0).count();
@@ -2323,8 +2408,13 @@ void CompressibleSolver::writeFieldsRho() {
 // ============================================================== moving mesh
 
 void CompressibleSolver::setupMeshMotionRho() {
+    if (!transient_) {
+        // overRhoSimpleFoam: the mesh moves once, before the fields exist;
+        // there is no face momentum.
+        setupMeshMotion();
+        return;
+    }
     if (lts_) io::refuse("dynamicMesh", "local time stepping on a moving mesh is not supported yet");
-    if (transonic_) io::refuse("dynamicMesh", "the transonic pressure equation on a moving mesh is not supported yet");
     if (!jayatilleke_.empty())
         io::refuse("dynamicMesh", "compressible::alphatJayatillekeWallFunction on a moving mesh is not supported yet");
     for (const std::string& term : {std::string("ddt(rho)"), std::string("ddt(rho,U)"), std::string("ddt(p)"),
@@ -2407,6 +2497,9 @@ void CompressibleSolver::correctPhiAfterMotion() {
         if (p.patchField(i).fixesValue()) {
             specs[i].type = "fixedValue";
             specs[i].value.assign(1, scalar(0));
+        } else if (ctx.patches()[i].type == "overset") {
+            // overRhoPimpleDyMFoam: pcorr keeps p's overset patches.
+            specs[i].type = "overset";
         } else {
             specs[i].type = "zeroGradient";
         }
@@ -2479,6 +2572,9 @@ void CompressibleSolver::correctRhoUf() {
 RhoSimpleSolver::RhoSimpleSolver(const std::string& caseDir, std::ostream& log)
     : CompressibleSolver(caseDir, log, "SIMPLE") {}
 
+RhoSimpleSolver::RhoSimpleSolver(const std::string& caseDir, std::ostream& log, bool overset)
+    : CompressibleSolver(caseDir, log, "SIMPLE", false, "", true, overset, false, overset) {}
+
 void RhoSimpleSolver::iterate() {
     clearSolverRecords();
     const io::Dictionary& d = algorithmDict();
@@ -2547,7 +2643,19 @@ int RhoSimpleSolver::run() {
 // ============================================================== rhoPimpleFoam
 
 RhoPimpleSolver::RhoPimpleSolver(const std::string& caseDir, std::ostream& log)
-    : CompressibleSolver(caseDir, log, "PIMPLE", false, "", true, true) {}
+    : CompressibleSolver(caseDir, log, "PIMPLE", false, "", true, true) {
+    refuseTransonicMotion();
+}
+
+RhoPimpleSolver::RhoPimpleSolver(const std::string& caseDir, std::ostream& log, bool overset)
+    : CompressibleSolver(caseDir, log, "PIMPLE", false, "", true, true, false, overset) {
+    refuseTransonicMotion();
+}
+
+void RhoPimpleSolver::refuseTransonicMotion() const {
+    if (meshDynamic() && transonic_)
+        io::refuse("dynamicMesh", "the transonic pressure equation on a moving mesh is not supported yet");
+}
 
 void RhoPimpleSolver::setDeltaT(bool initial, scalar co) { adjustDeltaT(initial, co); }
 
@@ -2556,7 +2664,9 @@ void CompressibleSolver::adjustDeltaT(bool initial, scalar co) {
     const bool adjust = c.dict.getOrDefault<bool>("adjustTimeStep", false);
     if (!adjust) return;
     const double maxCo = c.dict.getOrDefault<double>("maxCo", 1.0);
-    const double maxDeltaT = c.dict.getOrDefault<double>("maxDeltaT", 1e300);
+    // In seconds (a crank-angle engine time converts it, as
+    // readEngineTimeControls.H).
+    const double maxDeltaT = c.dict.found("maxDeltaT") ? time_->control().maxDeltaT : 1e300;
     const double dt = time_->deltaT();
     if (initial) {
         if (time_->timeIndex() == 0 && co > 1e-15) time_->setDeltaT(std::min(maxCo * dt / co, std::min(dt, maxDeltaT)));
@@ -2831,7 +2941,7 @@ void RhoPorousSimpleSolver::correctPressurePorous(fv::fvVectorMatrix& UEqn, labe
         Vec3* hbb = HbyA.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
-            if (pf.assignable() || pf.isEmpty()) continue;
+            if (pf.assignable() || pf.isEmpty() || fv::extrapolatesHbyA(*p_, i)) continue;
             const label b0 = pf.boundaryStart();
             parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
         }
@@ -2956,7 +3066,11 @@ void RhoPorousSimpleSolver::correctPressurePorous(fv::fvVectorMatrix& UEqn, labe
 
 // ============================================================== sonicFoam
 
-SonicSolver::SonicSolver(const std::string& caseDir, std::ostream& log) : CompressibleSolver(caseDir, log, "PIMPLE") {
+SonicSolver::SonicSolver(const std::string& caseDir, std::ostream& log, bool movingMesh)
+    : CompressibleSolver(caseDir, log, "PIMPLE", false, "", true, movingMesh), dynamicMesh_(movingMesh) {
+    // sonicDyMFoam: divrhoU is a temporary; no dp/dt (internal energy).
+    writeDivRhoU_ = false;
+    dpdt_.reset();
     const thermo::ThermoProperties& tp = thermo_->properties();
     if (!thermo_->psiThermo())
         io::refuse("thermophysicalProperties", "sonicFoam needs type hePsiThermo (the density is psi*p)");
@@ -2985,9 +3099,16 @@ SonicSolver::SonicSolver(const std::string& caseDir, std::ostream& log) : Compre
                                      "sonicFoam starts from thermo.rho() and never reads rho", true});
     }
     const io::ControlDict& c = case_.control();
-    if (c.dict.getOrDefault<bool>("adjustTimeStep", false))
+    if (dynamicMesh_) {
+        // readDyMControls.H (moveMeshOuterCorrectors is read, never used).
+        const io::Dictionary& d = algorithmDict();
+        d.getOrDefault<bool>("correctPhi", true);
+        d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
+        d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
+    } else if (c.dict.getOrDefault<bool>("adjustTimeStep", false)) {
         io::notices().ignored(case_.control().dict, "adjustTimeStep",
                               "sonicFoam runs with the fixed deltaT (as OpenFOAM's sonicFoam)");
+    }
 }
 
 void SonicSolver::correctPressureSonic(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
@@ -3030,7 +3151,7 @@ void SonicSolver::correctPressureSonic(fv::fvVectorMatrix& UEqn, const PressureC
         Vec3* hbb = HbyA.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
-            if (pf.assignable() || pf.isEmpty()) continue;
+            if (pf.assignable() || pf.isEmpty() || fv::extrapolatesHbyA(*p_, i)) continue;
             const label b0 = pf.boundaryStart();
             parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
         }
@@ -3050,6 +3171,11 @@ void SonicSolver::correctPressureSonic(fv::fvVectorMatrix& UEqn, const PressureC
         scalar* pd = phid.values().data();
         parallel_for(
             nf, VELA_LAMBDA(label f) { pd[f] = v.active(f) > 0 ? sf[f] * (fh[f] + cr[f] / rf[f]) : scalar(0); });
+        // sonicDyMFoam: fvc::makeRelative(phid, psi, U).
+        if (meshMoving()) {
+            const scalar* m = meshPhi_.data();
+            parallel_for(nf, VELA_LAMBDA(label f) { pd[f] -= sf[f] * m[f]; });
+        }
     }
 
     // fvm::ddt(psi, p) (Euler): psi's old level is created by this first use.
@@ -3072,11 +3198,13 @@ void SonicSolver::correctPressureSonic(fv::fvVectorMatrix& UEqn, const PressureC
             const scalar* ps0 = psi0_.c0.data();
             const scalar* pp0 = p0_.c0.data();
             const scalar rDt = k.rDt;
+            // On a moving mesh the old level takes the old volumes.
+            const scalar* V0 = meshMoving() ? mv.V0 : mv.V;
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     const scalar V = mv.V[c];
                     D[c] = rDt * ps[c] * V + D[c];
-                    S[c] = rDt * ps0[c] * pp0[c] * V + S[c];
+                    S[c] = rDt * ps0[c] * pp0[c] * V0[c] + S[c];
                 });
         }
         pEqn -= fv::fvm::laplacian(rhorAUf, p, lapS, gradP);
@@ -3107,6 +3235,7 @@ void SonicSolver::correctPressureSonic(fv::fvVectorMatrix& UEqn, const PressureC
         fvOptions_->correct(U);
     }
     updateK();
+    if (meshDynamic()) correctRhoUf();
 }
 
 void SonicSolver::step() {
@@ -3121,6 +3250,16 @@ void SonicSolver::step() {
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    // sonicDyMFoam: the mesh moves once per time step, before the
+    // continuity equation (the motion solver's non-final settings).
+    if (meshMoving()) {
+        const bool correctPhi = d.getOrDefault<bool>("correctPhi", true);
+        // correctPhi's fvm::ddt(psi, pcorr) creates psi's old level (in the
+        // first step: before the energy equation changes psi).
+        if (correctPhi) psi0_.ensure0(thermo_->psi().internal(), thermo_->psi().boundary());
+        moveMesh(correctPhi, false);
+        profileMark("mesh motion");
+    }
     solveContinuity();
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
@@ -3141,20 +3280,37 @@ void SonicSolver::step() {
         if (!turbFinalOnly || final) correctTurbulence(final);
         profileMark("turbulence");
     }
-    rhoFromThermo();
+    // sonicDyMFoam keeps the rho of the last continuity solve.
+    if (!dynamicMesh_) rhoFromThermo();
 }
 
 int SonicSolver::run() {
     scalar mean = 0, co = 0;
+    if (dynamicMesh_) {
+        // compressibleCourantNo.H + setInitialDeltaT.H
+        courantNumberRho(mean, co);
+        log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+        adjustDeltaT(true, co);
+    }
     log_ << "\nStarting time loop\n\n" << std::flush;
     startFunctionObjects();
     while (time_->running()) {
+        if (dynamicMesh_) {
+            // sonicDyMFoam: divrhoU on the mesh before the move, the
+            // Courant number and the time step, then the time increment.
+            if (meshDynamic() && algorithmDict().getOrDefault<bool>("correctPhi", true)) storeDivRhoU();
+            courantNumberRho(mean, co);
+            log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+            adjustDeltaT(false, co);
+        }
         time_->increment();
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
         log_ << "Time = " << time_->timeName() << "\n\n";
-        courantNumberRho(mean, co);
-        log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+        if (!dynamicMesh_) {
+            courantNumberRho(mean, co);
+            log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+        }
         profileMark("other (logging, time control)");
         mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
         step();

@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <typeinfo>
+#include <utility>
 #include <vector>
 
 #include "vela/core/memory.hpp"
@@ -115,6 +116,9 @@ public:
     // then evaluates this patch right after the update, so explicit terms
     // assembled next already see the new values.
     virtual bool valueSetOnUpdate() const { return false; }
+    // Extra entries a condition writes back with the field (its state, as
+    // keyword and value text), e.g. syringePressure's ams.
+    virtual std::vector<std::pair<std::string, std::string>> stateEntries() const { return {}; }
     // True for conditions whose updateCoeffs() ends by evaluating the patch
     // (OpenFOAM's pressureInletOutletVelocity): the evaluation clears the
     // updated flag, so the next correctBoundaryConditions() updates again
@@ -134,6 +138,9 @@ public:
     // deltaCoeffs, which fvc operators use directly; conditions for which
     // that is not the snGrad (wedge) return false and provide snGrad().
     virtual bool snGradFromValue() const { return true; }
+    // True if the snGrad is zero whatever the face values (zeroGradient):
+    // the boundary gradient is then the cell gradient minus its normal part.
+    virtual bool snGradZero() const { return false; }
     // Writes the snGrad of this patch's faces into out[boundary face].
     virtual void snGrad(const T* /*internal*/, T* /*out*/) const {}
 
@@ -249,12 +256,18 @@ public:
     // at the first step is not its gradient).
     bool snGradFromValue() const override {
         if (fluxSeen_ && (fromFile_ || coeffsSinceEval_)) return false;
+        // Read from a file and not updated yet: OpenFOAM's dictionary
+        // constructors set valueFraction 0 and refGradient 0, so the snGrad
+        // is zero (seen by a gradient taken before the first update).
+        if (fromFile_ && !fluxSeen_ && plainFlux()) return false;
         if (mapped_) return false;
-        // overset (zeroGradient): snGrad is zero even while the face value
-        // is stale (interpolated cells updated after the last evaluation).
-        if (kind_ == Kind::zeroGradient && type() == "overset") return false;
+        // zeroGradient (and overset): snGrad is zero even while the face
+        // value is stale, e.g. on a zeroGradient patch of an overset zone
+        // after the mesh update interpolated its cells again.
+        if (kind_ == Kind::zeroGradient) return false;
         return kind_ != Kind::fixedGradient || typeid(*this) != typeid(MixedPatchField<T>);
     }
+    bool snGradZero() const override { return kind_ == Kind::zeroGradient; }
     void snGrad(const T* internal, T* out) const override;
     // Only the plain class (derived conditions override evaluate or read
     // other data in updateCoeffs).
@@ -279,6 +292,11 @@ protected:
     // and start from the file's value (initialValueFromFile): from now on,
     // until the first evaluation, snGrad comes from the coefficients.
     void markCoeffsSet() { fluxSeen_ = true; }
+    // inletOutlet/outletInlet kinds (derived ones too: they call this
+    // class's updateCoeffs, which marks the first flux update). Other kinds
+    // keep a value-based snGrad: their derived conditions may never pass
+    // through that update or this class's evaluate.
+    bool plainFlux() const { return kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet; }
 
 private:
     Kind kind_;
@@ -390,10 +408,20 @@ void setRegionCouplingActive(bool active);
 inline const char* coupledTemperatureType() { return "compressible::turbulentTemperatureCoupledBaffleMixed"; }
 // The same with radiative fluxes (qr, qrNbr) in the energy balance.
 inline const char* radCoupledTemperatureType() { return "compressible::turbulentTemperatureRadCoupledMixed"; }
+// The same with condensation and evaporation on the fluid side's wall.
+inline const char* humidityCoupledTemperatureType() { return "humidityTemperatureCoupledMixed"; }
 // externalWallHeatFluxTemperature (multi-region cases set its coefficients).
 inline const char* externalWallTemperatureType() { return "externalWallHeatFluxTemperature"; }
+// lumpedMassWallTemperature (multi-region cases update its wall temperature).
+inline const char* lumpedMassWallTemperatureType() { return "lumpedMassWallTemperature"; }
+// The two-phase form of chtMultiRegionTwoPhaseEulerFoam (a solid against
+// the liquid and vapour of a reacting two-phase Euler region).
+inline const char* twoPhaseCoupledTemperatureType() {
+    return "compressible::turbulentTemperatureTwoPhaseRadCoupledMixed";
+}
 inline bool isCoupledTemperatureType(const std::string& t) {
-    return t == coupledTemperatureType() || t == radCoupledTemperatureType();
+    return t == coupledTemperatureType() || t == radCoupledTemperatureType() || t == humidityCoupledTemperatureType() ||
+           t == twoPhaseCoupledTemperatureType();
 }
 
 }  // namespace vela::fv

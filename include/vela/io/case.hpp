@@ -68,6 +68,27 @@ std::vector<TimeDir> listTimes(const std::string& caseDir);
 TimeDir startTimeDir(const std::string& caseDir, const ControlDict& control);
 // Makes startTimeDir return the time directory `name` (empty: no override).
 void setStartTimeOverride(const std::string& name);
+
+// The case is an OpenFOAM Foundation (v11+) case run through its solver
+// module (controlDict `solver`): where Foundation and ESI behave
+// differently, Foundation's rules apply.
+void setFoundationDialect(bool on);
+bool foundationDialect();
+// A Foundation case's fvModels and fvConstraints (constant/ or system/ of
+// `region`) in the OpenFOAM.com fvOptions form, for the types with an
+// equivalent: semiImplicitSource (one option per field), meanVelocityForce
+// and limitTemperature (their cellZone/cellSet/points selection mapped to
+// selectionMode). limitPressure becomes the pMin/pMax(Factor) controls of
+// the SIMPLE/PIMPLE dictionary (`pressureControls`), and radiation is
+// handled by the applications when constant/radiationProperties exists.
+// `untranslated` names the entries with no equivalent.
+struct FoundationOptions {
+    std::string text;                                                   // fvOptions dictionary text (empty: none)
+    std::string source;                                                 // the files read, for messages
+    std::vector<std::pair<std::string, std::string>> pressureControls;  // keyword, value
+    std::vector<std::string> untranslated;
+};
+FoundationOptions foundationFvOptions(const std::string& caseDir, const std::string& region = "");
 // An in-memory start time that replaces the case's files for the solvers
 // built while it is set: adaptive mesh refinement rebuilds the solver on
 // the changed mesh from the mapped fields. startTimeDir returns its time,
@@ -85,6 +106,9 @@ const CaseOverlay* caseOverlay();
 // Makes readControlDict replace the controlDict functions with these
 // entries (case-file text, as -postProcess -func builds; empty: none).
 void setFunctionsOverride(const std::string& entries);
+// postProcess -dict <file>: the function objects are the file's `functions`
+// (path relative to the case); "" for controlDict's.
+void setFunctionsDictFile(const std::string& path);
 
 // ---- system/fvSchemes, system/fvSolution --------------------------------------
 
@@ -150,6 +174,11 @@ public:
     const ParseOptions& parseOptions() const { return parse_; }
 
     const ControlDict& control() const { return control_; }
+    // User time units per second (crank-angle engine time: 6 rpm): time
+    // directory names, and the value and time steps of uniform/time, are in
+    // user time; the times passed to writeTime are in seconds.
+    void setUserTimeScale(double s) { userScale_ = s; }
+    double userTimeScale() const { return userScale_; }
     const Dictionary& fvSchemes() const { return fvSchemes_; }
     const Dictionary& fvSolution() const { return fvSolution_; }
     // Re-read system/ files (runTimeModifiable).
@@ -157,6 +186,9 @@ public:
 
     // Reads constant/polyMesh. Patch metadata is kept for field reading.
     const PolyMesh& readMesh(bool validate = true);
+    // The polyMesh directory readMesh read (constant/polyMesh unless the
+    // mesh is in a time directory, see io::meshInstanceDir).
+    const std::string& meshDir() const { return meshDir_; }
     const MeshExtras& meshExtras() const { return extras_; }
 
     // Read <time>/<name>; the mesh must have been read first.
@@ -182,12 +214,14 @@ private:
     std::string region_;
     ParseOptions parse_;
     ControlDict control_;
+    double userScale_ = 1;
     Dictionary fvSchemes_;
     Dictionary fvSolution_;
     PolyMesh mesh_;
     MeshExtras extras_;
     std::vector<label> patchSizes_;
     bool meshRead_ = false;
+    std::string meshDir_;
 };
 
 }  // namespace vela::io

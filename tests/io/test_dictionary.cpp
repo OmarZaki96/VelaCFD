@@ -7,6 +7,7 @@
 #include <cmath>
 
 #include "io_test_util.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
 
@@ -46,6 +47,12 @@ static void testLexer() {
     CHECK(c[2].isCompound() && c[2].compound->size() == 3 && c[2].compound->data[2] == 7);
     CHECK(c[3].isWord("List<word>"));  // non-numeric lists stay as tokens
     CHECK(toString(c) == "nonuniform List<vector> 2((1 2 3) (4 5 6)) List<scalar> 3(7 7 7) List<word> 1(wall)");
+
+    // '[' and ']' inside a word belong to it (OpenFOAM's thermoData names);
+    // at the start of a token they are dimension-set brackets.
+    const TokenList b = tokenize("H3PO3__[P(OH)3] { } [0 1 -1 0 0 0 0]");
+    CHECK(b.size() >= 4 && b[0].isWord("H3PO3__[P(OH)3]") && b[1].isPunct('{'));
+    CHECK(!b[3].isWord());
 
     CHECK(throwsParseError([] { tokenize("\"unterminated"); }, "unterminated string"));
     CHECK(throwsParseError([] { tokenize("/* never closed"); }, "unterminated"));
@@ -320,6 +327,29 @@ static void testOpenFoamNumberReading() {
     CHECK(t[3].isScalar() && t[3].scalarValue == 0.25);
 }
 
+// OpenFOAM Foundation "value [unit]" conversions (Foundation dialect only).
+static void testFoundationUnits() {
+    const char* text =
+        "nu 1e-05 [m^2/s]; d 2 [mm]; w 60 [rpm]; p 1.5 [bar]; c (1 2 3) [cm]; h 5 [W/m^2/K];"
+        " r 10 [%]; dims [0 2 -1 0 0 0 0]; k 3 [kJ/kg/K]; n 4;";
+    const Dictionary ese = parseDictionary(text, "units");
+    CHECK(ese.lookupStream("d").size() == 4);  // ESI: the bracket stays as written
+    setFoundationDialect(true);
+    const Dictionary d = parseDictionary(text, "units");
+    setFoundationDialect(false);
+    CHECK(d.get<double>("nu") == 1e-05);
+    CHECK(std::abs(d.get<double>("d") - 2e-3) < 1e-18);
+    CHECK(std::abs(d.get<double>("w") - 2 * 3.14159265358979323846) < 1e-12);
+    CHECK(d.get<double>("p") == 1.5e5);
+    const std::vector<double> c = d.get<std::vector<double>>("c");
+    CHECK(c.size() == 3 && std::abs(c[2] - 0.03) < 1e-15);
+    CHECK(d.get<double>("h") == 5);
+    CHECK(std::abs(d.get<double>("r") - 0.1) < 1e-15);
+    CHECK(d.lookupStream("dims").size() == 9);
+    CHECK(d.get<double>("k") == 3000);
+    CHECK(d.get<int>("n") == 4);
+}
+
 static void run() {
     testLexer();
     testBasicDictionary();
@@ -330,6 +360,7 @@ static void run() {
     testKeepVariables();
     testEmptyNonuniformLists();
     testOpenFoamNumberReading();
+    testFoundationUnits();
 }
 
 VELA_TEST_MAIN(run)

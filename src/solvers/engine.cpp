@@ -43,15 +43,22 @@ ColdEngineSolver::ColdEngineSolver(const std::string& caseDir, std::ostream& log
     // limits or rho = thermo.rho() after the continuity equation.
     legacyPressure_ = true;
     xiPressure_ = true;
+    momentumRelax_ = false;
+    openEngineSummary(false);
+}
+
+void CompressibleSolver::openEngineSummary(bool withB) {
     // startSummary.H.
     log_ << "Total cylinder mass: " << num(parallel::sum(volumeSum(*ctx_, rho_->internal().data()))) << "\n";
     if (parallel::master()) {
-        summary_.open(case_.dir() + "/logSummary." + startTimeName_ + ".dat");
-        summary_ << "# CA" << "      p" << "        T" << "       u'" << "\n";
+        engineSummary_ = std::make_unique<std::ofstream>(case_.dir() + "/logSummary." + startTimeName_ + ".dat");
+        *engineSummary_ << "# CA" << "      p" << "        T" << "       u'";
+        if (withB) *engineSummary_ << "        c";
+        *engineSummary_ << "\n";
     }
 }
 
-void ColdEngineSolver::writeSummary() {
+void CompressibleSolver::writeEngineSummary(const fv::volScalarField* b) {
     const fv::FvContext& ctx = *ctx_;
     const scalar V = totalVolume(ctx);
     const scalar meanp = volumeSum(ctx, pt_->internal().data()) / V;
@@ -62,11 +69,26 @@ void ColdEngineSolver::writeSummary() {
     }
     log_ << "Mean pressure:" << num(meanp) << "\nMean temperature:" << num(meanT) << "\nMean u':" << num(meanup)
          << "\n";
-    if (parallel::master()) {
-        summary_ << num(static_cast<double>(time_->value())) << "\t" << num(meanp) << "\t" << num(meanT) << "\t"
-                 << num(meanup) << "\n"
-                 << std::flush;
+    const scalar meanB = b ? volumeSum(ctx, b->internal().data()) / V : 0;
+    if (parallel::master() && engineSummary_) {
+        *engineSummary_ << num(engineTheta()) << "\t" << num(meanp) << "\t" << num(meanT) << "\t" << num(meanup);
+        if (b) *engineSummary_ << "\t" << num(1 - meanB);
+        *engineSummary_ << "\n" << std::flush;
     }
+}
+
+void CompressibleSolver::moveEngineMesh() {
+    // layeredEngineMesh::move() looks phi up in the engine time's registry,
+    // where it is never registered, so v1912 moves the points without making
+    // the flux absolute and relative: the flux stays as the last step left it.
+    moveMesh(false, false);
+    if (const auto* em = dynamic_cast<const EngineMotion*>(laplacianMotion_.get())) {
+        log_ << "deltaZ = " << num(em->deltaZ()) << "\n";
+        if (em->layered())
+            log_ << "clearance: " << num(em->clearance()) << "\nPiston speed = " << num(em->pistonSpeed())
+                 << " m/s\n";
+    }
+    profileMark("mesh motion");
 }
 
 void ColdEngineSolver::step() {
@@ -81,19 +103,7 @@ void ColdEngineSolver::step() {
     o.transient = true;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
 
-    // layeredEngineMesh::move(): once the mesh has moved, phi is made
-    // absolute with the old mesh flux, then relative to the new one.
-    if (movedOnce_) makeFluxRelative(*phi_, -1);
-    moveMesh(false, false);
-    if (movedOnce_) makeFluxRelative(*phi_, 1);
-    movedOnce_ = true;
-    if (const auto* em = dynamic_cast<const EngineMotion*>(laplacianMotion_.get())) {
-        log_ << "deltaZ = " << num(em->deltaZ()) << "\n";
-        if (em->layered())
-            log_ << "clearance: " << num(em->clearance()) << "\nPiston speed = " << num(em->pistonSpeed())
-                 << " m/s\n";
-    }
-    profileMark("mesh motion");
+    moveEngineMesh();
 
     solveContinuity();
     for (label outer = 1; outer <= nOuter; ++outer) {
@@ -131,13 +141,13 @@ int ColdEngineSolver::run() {
         time_->increment();
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
-        log_ << "Engine time = " << num(static_cast<double>(time_->value())) << " s\n";
+        log_ << "Engine time = " << num(engineTheta()) << (time_->userTimeScale() != 1 ? " CAD" : " s") << "\n";
         profileMark("other (logging, time control)");
         mem::orderFreeBlocks();
         step();
         ++nIterations_;
         if (time_->writeTime()) writeFieldsRho();
-        writeSummary();
+        writeEngineSummary(nullptr);
         logExecutionTime();
         executeFunctionObjects();
         if (stopAfterFunctionObjects(false, [this] { writeFieldsRho(); })) break;

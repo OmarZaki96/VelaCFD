@@ -16,7 +16,7 @@
 namespace vela::solvers {
 
 std::string& IcoUncoupledKinematicParcelSolver::cloudName() {
-    static std::string name = "kinematicCloud";
+    static thread_local std::string name = "kinematicCloud";
     return name;
 }
 
@@ -38,7 +38,7 @@ IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
     io::ParseOptions po;
     po.caseDir = caseDir;
-    static io::Dictionary tp;
+    static thread_local io::Dictionary tp;
     tp = io::readDictionary(file, po);
     io::notices().watch(tp, file, {});
     const std::string model = tp.getOrDefault<std::string>("transportModel", "Newtonian");
@@ -52,7 +52,7 @@ IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::
     // the cloud (mu is the laminar viscosity).
     const std::string turb = case_.constantDir() + "/turbulenceProperties";
     if (io::fileExists(turb)) {
-        static io::Dictionary td;
+        static thread_local io::Dictionary td;
         td = io::readDictionary(turb, po);
         io::notices().watch(td, turb, {});
         (void)td.getOrDefault<std::string>("simulationType", "laminar");

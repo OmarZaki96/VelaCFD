@@ -5,8 +5,10 @@
 #include <cstdio>
 #include <memory>
 #include <stdexcept>
+#include <type_traits>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
 
 namespace vela::solvers {
 
@@ -52,9 +54,9 @@ std::vector<T> patchEntry(const io::Dictionary& d, const char* key, std::size_t 
 
 // Whether OpenFOAM writes a "value" entry for this patch type.
 bool writesValue(const std::string& type) {
-    return !(type == "zeroGradient" || type == "noSlip" || type == "empty" || type == "symmetryPlane" ||
-             type == "symmetry" || type == "slip" || type == "extrapolatedCalculated" || type == "wedge" ||
-             type == "cyclic");
+    return !(type == "zeroGradient" || type == "fixedInternalValue" || type == "noSlip" || type == "empty" ||
+             type == "symmetryPlane" || type == "symmetry" || type == "slip" || type == "extrapolatedCalculated" ||
+             type == "wedge" || type == "cyclic");
 }
 
 bool isConstraint(const std::string& patchType) { return fv::isConstraintPatchType(patchType); }
@@ -92,7 +94,7 @@ fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data
         if (s.inletValue.empty()) s.inletValue = patchEntry<T>(pd.dict, "outletValue", n);
         // Other conditions use these keywords with their own meaning (e.g.
         // surfaceNormalFixedValue's scalar refValue) and read them themselves.
-        if (s.type == "mixed") {
+        if (s.type == "mixed" || s.type == "exprMixed") {
             s.refValue = patchEntry<T>(pd.dict, "refValue", n);
             s.refGradient = patchEntry<T>(pd.dict, "refGradient", n);
             if (pd.dict.found("valueFraction")) s.valueFraction = patchEntry<scalar>(pd.dict, "valueFraction", n);
@@ -152,9 +154,22 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
         if (pd.hasValue) {
             for (label f = 0; f < patches[i].size; ++f) appendDoubles(pd.value, b[patches[i].start - nInt + f]);
         }
+        // The plenum state of plenumPressure (v1912 writes it back).
+        if constexpr (std::is_same_v<T, scalar>) {
+            if (const auto* pp = dynamic_cast<const fv::PlenumPressurePatchField*>(&pf)) {
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "%.17g", static_cast<double>(pp->plenumDensity()));
+                pd.dict.setText("plenumDensity", buf);
+                std::snprintf(buf, sizeof(buf), "%.17g", static_cast<double>(pp->plenumTemperature()));
+                pd.dict.setText("plenumTemperature", buf);
+            }
+        }
+        // State written back by the condition (syringePressure's ams).
+        for (const auto& [key, text] : pf.stateEntries()) pd.dict.setText(key, text);
         // Gradient set by the solver (fixedFluxPressure) is written back.
-        if (pd.type == "fixedFluxPressure" || pd.type == "constantAlphaContactAngle" ||
-            pd.type == "timeVaryingAlphaContactAngle" || pd.type == "dynamicAlphaContactAngle") {
+        if (pd.type == "fixedFluxPressure" || pd.type == "fixedFluxExtrapolatedPressure" ||
+            pd.type == "constantAlphaContactAngle" || pd.type == "timeVaryingAlphaContactAngle" ||
+            pd.type == "dynamicAlphaContactAngle") {
             if (const auto* m = dynamic_cast<const fv::MixedPatchField<T>*>(&pf)) {
                 const auto g = m->refGrad().toHost();
                 std::vector<double> gd;
@@ -310,7 +325,7 @@ void correctBoundaryKeepingFixedFluxValues(fv::volScalarField& p) {
     p.correctBoundaryConditions();
     for (label i = 0; i < p.nPatches(); ++i) {
         auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
-        if (!mp || mp->type() != "fixedFluxPressure" || mp->size() == 0) continue;
+        if (!mp || !fv::isFixedFluxPressure(*mp) || mp->size() == 0) continue;
         const label b0 = mp->boundaryStart();
         const scalar* sv = saved.data();
         scalar* pb = p.boundary().data();

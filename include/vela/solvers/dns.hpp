@@ -79,4 +79,11 @@ private:
 // one shifts it back to the centre afterwards (OpenFOAM's fft::transform).
 void dnsTransform(std::vector<std::complex<double>>& f, const std::array<int, 3>& nn, int sign);
 
+// Kmesh of a box mesh from its points and cell centres (refuses meshes that
+// are not a box of uniform hexahedra).
+WaveNumberMesh makeWaveNumbers(const std::vector<Vec3>& points, const std::vector<Vec3>& centres);
+
+// calcEk(U, K) written as <dir>/Ek.xy (graphFormat raw).
+void writeEnergySpectrum(const std::vector<Vec3>& U, const WaveNumberMesh& K, const std::string& dir, int precision);
+
 }  // namespace vela::solvers

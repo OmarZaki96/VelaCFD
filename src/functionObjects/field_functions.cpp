@@ -531,7 +531,10 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
             io::notices().ignored(file, scope + "/interpolationScheme", "patchProbes sample face values");
             cellPoint_.reset();
         }
-        const std::vector<label> sel = selectPatches(dict.get<std::vector<std::string>>("patches"));
+        // v2412 also takes a single `patch`.
+        const std::vector<label> sel = selectPatches(dict.found("patches") || !dict.found("patch")
+                                                         ? dict.get<std::vector<std::string>>("patches")
+                                                         : std::vector<std::string>{dict.get<std::string>("patch")});
         const PolyMesh& mesh = host.polyMesh();
         const auto& pl = host.context().patches();
         const label nIntFv = host.context().nInternalFaces();
@@ -941,7 +944,8 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         sampled_ = true;
         const io::Dictionary& sd = dict.subDict("sampledSurfaceDict");
         const std::string st = sd.get<std::string>("type");
-        const std::string planeType = st == "cuttingPlane" ? sd.get<std::string>("planeType") : "";
+        const std::string planeType =
+            st == "cuttingPlane" ? sd.getOrDefault<std::string>("planeType", "pointAndNormal") : "";
         if (st != "cuttingPlane" || planeType != "pointAndNormal") {
             io::notices().ignored(file, scope + "/sampledSurfaceDict",
                                   "surfaceFieldValue: sampled surface " + st +
@@ -966,7 +970,8 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         for (const char* k : {"mergeTol", "bounds", "zone", "zones", "triangulate"}) {
             io::notices().ignored(sd, k, "surfaceFieldValue: cuttingPlane uses the whole mesh, untrimmed");
         }
-        const io::Dictionary& pn = sd.subDict("pointAndNormalDict");
+        const io::Dictionary& pn =
+            sd.found("planeType") || sd.findDict("pointAndNormalDict") ? sd.subDict("pointAndNormalDict") : sd;
         Vec3 n = pn.get<Vec3>("normal");
         n = n / mag(n);
         const PolyMesh& pm = host.polyMesh();
@@ -1321,8 +1326,11 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     }
     const io::Dictionary fields = io::parseDictionary(text.substr(a + 1, b - a - 1), dict.path() + "/fields");
     io::notices().ignored(dict, "restartOnRestart", "averaging always starts with the run");
-    io::notices().ignored(dict, "restartOnOutput", "averages are not reset at write times");
-    io::notices().ignored(dict, "periodicRestart", "averages are not reset periodically");
+    // Off is what VelaCFD does.
+    if (dict.getOrDefault<bool>("restartOnOutput", false))
+        io::notices().ignored(dict, "restartOnOutput", "averages are not reset at write times");
+    if (dict.getOrDefault<bool>("periodicRestart", false))
+        io::notices().ignored(dict, "periodicRestart", "averages are not reset periodically");
     for (const io::Entry* e : fields.entries()) {
         if (!e->isDict()) continue;
         const io::Dictionary& d = e->dict();

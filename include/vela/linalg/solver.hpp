@@ -58,6 +58,11 @@ struct SolverControls {
     // the same tolerances but differs from OpenFOAM's iteration path.
     // nVcycles defaults to 1 in this mode.
     bool krylovAcceleration = false;
+    // In that mode the GAMG preconditioner sweeps once before and once after
+    // the coarse correction on every level, unless the entry sets
+    // nFinestSweeps, nPostSweeps or maxPostSweeps (cheaper cycles more than
+    // pay for the extra PCG iterations).
+    bool krylovSingleSweeps = false;
     // VELA_PCG_GAMG: PCG systems with fewer than gamgMinCells cells (over all
     // processes) use smallMeshPreconditioner instead of "preconditioner".
     std::string smallMeshPreconditioner;

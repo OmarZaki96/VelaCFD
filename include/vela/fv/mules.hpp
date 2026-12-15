@@ -32,6 +32,30 @@
 
 namespace vela::fv::mules {
 
+// OpenFOAM's fvMesh::Vsc()/Vsc0() inside a sub-cycle on a moving mesh:
+// while an object of this class lives (on this thread), the MULES limiter
+// and the old-time term of the explicit update use the cell volumes
+// interpolated linearly between V0 and V to the sub-cycle's end (tFrac)
+// and start (t0Frac), as fractions of the main time step. A fraction
+// within SMALL of 1 (end) or 0 (start) takes V or V0 itself. Nothing
+// changes on a static mesh.
+class SubCycleVolumes {
+public:
+    SubCycleVolumes(const FvContext& ctx, double tFrac, double t0Frac);
+    ~SubCycleVolumes();
+    SubCycleVolumes(const SubCycleVolumes&) = delete;
+    SubCycleVolumes& operator=(const SubCycleVolumes&) = delete;
+
+private:
+    Array<scalar> V_, V0_;
+    const scalar* prevV_;
+    const scalar* prevV0_;
+};
+
+// The cell volumes OpenFOAM's fvMesh::Vsc() gives now: the sub-cycle's
+// (SubCycleVolumes) or the mesh's own.
+const scalar* Vsc(const FvContext& ctx);
+
 // fvSolution/solvers/<field> settings of the limiter.
 struct Controls {
     label nLimiterIter = 3;
@@ -66,8 +90,11 @@ void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDelta
 // replaces the high-order flux phiPsi by its limited correction
 // lambda (phiPsi - phiBD), phiBD the upwind flux of psi on internal faces
 // and phiPsi itself on boundary faces (where the correction is zero).
+// psiMaxCells: a per-cell maximum instead of psiMax (null: psiMax);
+// rDeltaTc: a per-cell 1/deltaT (local time stepping; null: rDeltaT).
 void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
-               surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c);
+               surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c,
+               const scalar* psiMaxCells = nullptr, const scalar* rDeltaTc = nullptr);
 
 // OpenFOAM's MULES::limitSum for N corrections: on each face, the
 // corrections of the sign that dominates are scaled so that they sum to
@@ -79,6 +106,6 @@ void limitSum(const std::vector<surfaceScalarField*>& phiCorrs);
 // With Sp and Su (per cell; null is zero):
 // psi = (psi0 rDeltaT + Su - div(phiPsi))/(rDeltaT - Sp).
 void explicitUpdate(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phiPsi,
-                    const scalar* Sp = nullptr, const scalar* Su = nullptr);
+                    const scalar* Sp = nullptr, const scalar* Su = nullptr, const scalar* rDeltaTc = nullptr);
 
 }  // namespace vela::fv::mules

@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "vela/functionObjects/population_balance_view.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_matrix.hpp"
 #include "vela/fv/fv_options.hpp"
@@ -31,10 +32,16 @@ namespace vela::functionObjects {
 class FunctionObjectList;
 class PatchForces;
 class Host;
+struct HydrostaticPressureRequest;
 }  // namespace vela::functionObjects
+
+namespace vela::lagrangian {
+class KinematicCloud;
+}  // namespace vela::lagrangian
 
 namespace vela::thermo {
 class FluidThermo;
+class Chemistry;
 }  // namespace vela::thermo
 
 namespace vela::solvers {
@@ -46,7 +53,11 @@ struct MeshRefinement;
 // OpenFOAM's Time: current time, step and write control.
 class RunTime {
 public:
-    RunTime(const io::ControlDict& control, double startTime, long long startIndex = 0);
+    // userScale: user time units per second (crank-angle engine time). The
+    // controlDict times (startTime as the directory value, endTime, deltaT,
+    // writeInterval of runTime writes, maxDeltaT) are then in user time and
+    // converted; value() is in seconds, timeName() in user time.
+    RunTime(const io::ControlDict& control, double startTime, long long startIndex = 0, double userScale = 1);
     // A restart with adjustTimeStep: the time step and the previous one, as
     // written in <time>/uniform/time.
     void setRestartDeltaT(double dt, double dt0) {
@@ -59,6 +70,7 @@ public:
     double deltaT0() const { return dt0_; }
     long long timeIndex() const { return index_; }
     const std::string& timeName() const { return name_; }
+    double userTimeScale() const { return userScale_; }
     // True while time + 0.5*deltaT < endTime (stopAt endTime).
     bool running() const;
     // Advance by deltaT, updating the write flag.
@@ -66,7 +78,17 @@ public:
     bool writeTime() const { return writeTime_; }
     void setDeltaT(double dt, bool adjustToWrite = true);
     // Replaces every deltaT the solver sets by f(time) (setTimeStep).
-    void setDeltaTFunction(std::function<double(double)> f) { dtFunction_ = std::move(f); }
+    // OpenFOAM builds the function objects when the time step is first
+    // adjusted (functionObjectList::adjustTimeStep reads them): if the
+    // solver already adjusted the step at this index (setInitialDeltaT),
+    // the function acts on it now, as it did there.
+    void setDeltaTFunction(std::function<double(double)> f) {
+        dtFunction_ = std::move(f);
+        if (adjustIndex_ == index_ && dtFunctionIndex_ != index_) {
+            dtFunctionIndex_ = index_;
+            dt_ = dtFunction_(t_);
+        }
+    }
     // Force a write at the current time (writeNow / converged).
     void forceWrite() { writeTime_ = true; }
     // Jump to an existing time (post-processing).
@@ -86,12 +108,15 @@ private:
     void adjustDeltaTForWrite();
 
     io::ControlDict control_;
+    double userScale_ = 1;
     double start_, t_, dt_, dt0_, lastDt_ = 0;
     long long index_, startIndex_;
     long long writeTimeIndex_ = 0;
     bool writeTime_ = false;
     std::string name_;
     std::function<double(double)> dtFunction_;
+    long long dtFunctionIndex_ = -1;  // the time index setTimeStep last acted at
+    long long adjustIndex_ = -1;      // the time index of the last adjusting setDeltaT
 };
 
 // What a solver rebuilt on a refined mesh takes over from the solver it
@@ -216,6 +241,9 @@ public:
     }
     // controlDict function objects (null before run() starts them).
     const functionObjects::FunctionObjectList* functionObjects() const { return functionObjects_.get(); }
+    // A scalar field a function object made (scalarTransport's field), or
+    // null.
+    fv::volScalarField* functionObjectScalar(const std::string& name);
 
     // Algorithm building blocks. Public because nvcc does not allow device
     // lambdas inside private or protected member functions.
@@ -290,6 +318,9 @@ public:
     // every completed time step (after the field write), ended after the
     // last one, as OpenFOAM's Time::run().
     void startFunctionObjects();
+    // The same from another dictionary's `functions` (the entries of one
+    // region of a multi-region case).
+    void startFunctionObjects(const io::Dictionary& controlDict);
     void executeFunctionObjects();
     // Adaptive refinement: hands the function objects (released from this
     // mesh, their fields mapped by `map`) to the rebuilt solver, which
@@ -343,8 +374,8 @@ public:
     void appendMeshMotionData(std::vector<io::FieldData>& data) const;
     void writeMovedPoints() const;
     // fvc::correctUf: Uf = interpolate(U) with its normal part from the
-    // (absolute) flux phi.
-    void correctUf();
+    // (absolute) flux phi, or from phiAbsolute when given.
+    void correctUf(const fv::surfaceScalarField* phiAbsolute = nullptr);
     // phi -= meshPhi (fvc::makeRelative) and its inverse.
     void makeRelative(fv::surfaceScalarField& phi, scalar sign = 1);
     bool meshMoving() const { return motion_ != nullptr; }
@@ -450,12 +481,23 @@ protected:
     // Further scalar fields for function objects and boundary conditions
     // (T, rho, alpha, ...).
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
+    // The phaseForces function object's fields of one phase (reacting
+    // Euler solvers); false if the solver has none.
+    virtual bool phaseForceFields(const std::string& /*phase*/, std::vector<io::FieldData>& /*out*/) { return false; }
+    // A population balance for the sizeDistribution function object.
+    virtual bool populationBalanceView(const std::string& /*name*/,
+                                       functionObjects::PopulationBalanceView& /*out*/) const {
+        return false;
+    }
     // Further fields written at write times.
     virtual void extraWriteData(std::vector<io::FieldData>& /*data*/) const {}
     // Further files written into the time directory at write times
     // (lagrangian clouds).
     virtual void writeExtraFiles(const std::string& /*timeDir*/) const {}
     virtual const thermo::FluidThermo* fluidThermo() const { return nullptr; }
+    virtual const thermo::Chemistry* chemistryModel() const { return nullptr; }
+    // Lagrangian clouds for function objects (particle solvers).
+    virtual std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const { return {}; }
     // -postProcess: reads the solver's other fields of time `t` (after p, U,
     // phi and the turbulence fields).
     virtual void reloadExtraFields(const std::string& /*t*/) {}
@@ -472,9 +514,17 @@ protected:
     // none (interFoam).
     virtual const fv::volScalarField* forceDensityField() const { return densityField(); }
     virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
+    // The hydrostaticPressure function object (buoyant p_rgh solvers):
+    // empty once done, else why not.
+    virtual std::string hydrostaticPressure(const functionObjects::HydrostaticPressureRequest& /*r*/) {
+        return "the solver has no p_rgh, gh and thermo (buoyant solvers only)";
+    }
     virtual void addRhoDdt(fv::FvMatrix<SymmTensor>& /*eqn*/, const fv::VolField<SymmTensor>& /*psi*/) {}
     // Two-phase solvers: the mixture's laminar kinematic viscosity.
     virtual const fv::volScalarField* laminarViscosityField() const { return nullptr; }
+    // A face-flux field the solver registers but never sets (v1912
+    // interFoam's alphaPhiUn, zero for scalarTransport).
+    virtual bool zeroFluxField(const std::string& /*name*/) const { return false; }
     // p_rgh solvers: the density of p = p_rgh + rho gh and of the buoyancy
     // force (rho, or the Boussinesq rhok), the density weighting the
     // pressure equation's flux correction (null: none), and the per-cell
@@ -518,10 +568,16 @@ protected:
     // The compressible solvers keep the face momentum rhoUf in Uf_ (created
     // by the solver once rho exists, written as rhoUf).
     bool momentumUf_ = false;
+    bool writeFaceVelocity_ = true;  // Uf/rhoUf written (not by rhoCentralDyMFoam)
     Array<scalar> meshPhi_;  // swept volume / deltaT per face
     // interFoam with correctPhi: 1/A of the last pressure corrector (1 at
     // the start), whose interpolate is CorrectPhi's rAUf; null: rAUf = 1.
     std::unique_ptr<fv::volScalarField> motionRAU_;
+    // CorrectPhi with a divergence (compressibleInterDyMFoam): pcorr is
+    // fixed where this pressure fixes its value (default: the solved
+    // pressure), and laplacian(rAUf, pcorr) == div(phi) - divU per cell.
+    const fv::volScalarField* correctPhiPressure_ = nullptr;
+    const Array<scalar>* correctPhiDivU_ = nullptr;
     std::vector<scalar> meshPhiHost_;
     // Adaptive refinement: the refinement engine (kept across rebuilds), the
     // mesh changed at the start of this time step, the solver was rebuilt

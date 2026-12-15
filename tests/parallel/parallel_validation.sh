@@ -57,12 +57,14 @@ if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "191
     cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
     OFENV="$WORK/shim/libdigest.so"
 fi
-ofRun() {  # solver args...: OpenFOAM solvers, interFoam with the shim
-    if [ "$1" = interFoam ] && [ -n "$OFENV" ]; then LD_PRELOAD="$OFENV" "$@"; else "$@"; fi
+needsShim() { [ -n "$OFENV" ] && [[ $1 == interFoam || $1 == *EulerFoam ]]; }
+ofRun() {  # solver args...: OpenFOAM solvers, interFoam and the Euler solvers with the shim
+    if needsShim "$1"; then LD_PRELOAD="$OFENV" "$@"; else "$@"; fi
 }
+# OFEXTRA: a per-case library preloaded into OpenFOAM's run as well.
 ofMpi() {  # n solver
-    if [ "$2" = interFoam ] && [ -n "$OFENV" ]; then
-        $MPIRUN -np "$1" -x LD_PRELOAD="$OFENV" "$2" -parallel
+    if needsShim "$2"; then
+        $MPIRUN -np "$1" -x LD_PRELOAD="$OFENV${OFEXTRA:+:$OFEXTRA}" "$2" -parallel
     else
         $MPIRUN -np "$1" "$2" -parallel
     fi
@@ -251,6 +253,84 @@ fd -entry writePrecision -set 12 "$c6/system/controlDict"
 fd -entry endTime -set 0.05 "$c6/system/controlDict"
 fd -entry writeInterval -set 0.05 "$c6/system/controlDict"
 cases+=("forwardStepViscous rhoCentralFoam 0.05 2_2_1 4 U p T rho")
+# Local time stepping (as forwardStepLTS in
+# tests/compressible/rho_central_validation.sh): rDeltaT smoothed across
+# processor faces.
+c="$WORK/forwardStepLTS"
+newCase "$c6" "$c"
+fd -entry ddtSchemes/default -set localEuler "$c/system/fvSchemes"
+fd -entry deltaT -set 1 "$c/system/controlDict"
+fd -entry endTime -set 60 "$c/system/controlDict"
+fd -entry writeInterval -set 60 "$c/system/controlDict"
+fd -entry maxCo -set 0.5 "$c/system/controlDict"
+fd -entry rDeltaTSmoothingCoeff -set 0.1 "$c/system/controlDict"
+fd -entry thermoType/thermo -set janaf "$c/constant/thermophysicalProperties"
+fd -entry thermoType/transport -set sutherland "$c/constant/thermophysicalProperties"
+fd -entry mixture/transport -set "{ As 0.01; Ts 1; }" "$c/constant/thermophysicalProperties"
+fd -entry mixture/thermodynamics -set "{ Tlow 0.5; Thigh 5; Tcommon 1.5; \
+highCpCoeffs (3.625 -0.3 0.1 0 0 -1.0125 3); lowCpCoeffs (3.4 0 0 0 0 -0.9 3); }" \
+    "$c/constant/thermophysicalProperties"
+cases+=("forwardStepLTS rhoCentralFoam 60 2_2_1 4 U p T rho rDeltaT")
+# rhoPimpleFoam's local time stepping (the angledDuctLTS tutorial as
+# tests/compressible/openfoam_validation.sh's ductLTS, with damping 0.5):
+# smoothing across processor faces, damped boundary values.
+c="$WORK/ductLTS"
+newCase "$TUT/compressible/rhoPimpleFoam/RAS/angledDuctLTS" "$c"
+m4 "$c/system/blockMeshDict.m4" > "$c/system/blockMeshDict"
+fd -entry boundaryField/outlet -set '{ type inletOutlet; inletValue uniform (0 0 0); value uniform (47.8 0 0); }' "$c/0/U"
+fd -entry endTime -set 20 "$c/system/controlDict"
+fd -entry writeInterval -set 20 "$c/system/controlDict"
+tight "$c" p pFinal '"(rho|U|h|k|epsilon|omega)"' '"(rho|U|h|k|epsilon|omega)Final"'
+for k in '"(rho|U|h|k|epsilon|omega)"' '"(rho|U|h|k|epsilon|omega)Final"'; do
+    fd -entry "solvers/$k/solver" -set PBiCGStab "$c/system/fvSolution"
+    fd -entry "solvers/$k/preconditioner" -set DILU "$c/system/fvSolution"
+    fd -entry "solvers/$k/smoother" -remove "$c/system/fvSolution" || true
+done
+fd -entry PIMPLE/rDeltaTDampingCoeff -set 0.5 "$c/system/fvSolution"
+cases+=("ductLTS rhoPimpleFoam 20 2_2_1 4 U p T rho phi k epsilon nut alphat rDeltaT")
+cases+=("ductLTS rhoPimpleFoam 20 2_1_1 2 U p T rho phi k epsilon nut alphat rDeltaT")
+# The same local time stepping across a cyclicAMI (the two-block laminar
+# cavity of tests/compressible/openfoam_validation.sh's cavityAMILTS): cut
+# at the AMI (each half on its own processor) and along it (each half split
+# between two), so the AMI transfer of the rDeltaT smoothing gathers the
+# neighbour half's faces from other processors.
+c="$WORK/cavityAMILTS"
+newCase "$TUT/compressible/rhoPimpleFoam/RAS/cavity" "$c"
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+    > "$c/constant/turbulenceProperties"
+fd -entry functions -remove "$c/system/controlDict" || true
+rm -f "$c"/0/k "$c"/0/epsilon "$c"/0/omega "$c"/0/nut "$c"/0/alphat
+tight "$c" p pFinal '"rho.*"' '"(U|h|R|k|epsilon|omega)"' '"(U|h|R|k|epsilon|omega)Final"'
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+cat > "$c/system/blockMeshDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.1;
+vertices ( (0 0 0) (0.5 0 0) (0.5 1 0) (0 1 0) (0 0 0.1) (0.5 0 0.1) (0.5 1 0.1) (0 1 0.1)
+           (0.5 0 0) (1 0 0) (1 1 0) (0.5 1 0) (0.5 0 0.1) (1 0 0.1) (1 1 0.1) (0.5 1 0.1) );
+blocks ( hex (0 1 2 3 4 5 6 7) (12 20 1) simpleGrading (1 1 1)
+         hex (8 9 10 11 12 13 14 15) (9 17 1) simpleGrading (1 1 1) );
+edges ();
+boundary
+(
+    movingWall { type wall; faces ((3 7 6 2) (11 15 14 10)); }
+    fixedWalls { type wall; faces ((0 4 7 3) (9 10 14 13) (0 1 5 4) (8 12 13 9)); }
+    amiA { type cyclicAMI; neighbourPatch amiB; transform noOrdering; faces ((1 2 6 5)); }
+    amiB { type cyclicAMI; neighbourPatch amiA; transform noOrdering; faces ((8 11 15 12)); }
+    frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7) (8 11 10 9) (12 13 14 15)); }
+);
+DICT
+for f in U p T; do
+    for a in amiA amiB; do fd -entry "boundaryField/$a" -add "{ type cyclicAMI; }" "$c/0/$f"; done
+done
+fd -entry ddtSchemes/default -set localEuler "$c/system/fvSchemes"
+fd -entry PIMPLE/maxCo -add 0.5 "$c/system/fvSolution"
+fd -entry PIMPLE/maxDeltaT -add 0.1 "$c/system/fvSolution"
+fd -entry PIMPLE/rDeltaTSmoothingCoeff -add 0.05 "$c/system/fvSolution"
+fd -entry deltaT -set 1 "$c/system/controlDict"
+fd -entry endTime -set 20 "$c/system/controlDict"
+fd -entry writeInterval -set 20 "$c/system/controlDict"
+cases+=("cavityAMILTS rhoPimpleFoam 20 2_1_1 2 U p T rho phi rDeltaT")
+cases+=("cavityAMILTS rhoPimpleFoam 20 1_2_1 2 U p T rho phi rDeltaT")
 # Two-phase (interFoam) cases: the laminar damBreak cut through the water
 # column and the interface, its RAS variant (kEpsilon, wall functions), and
 # capillaryRise, whose contact-angle walls and interface are split between
@@ -288,7 +368,229 @@ if [ -d "$MULTI/laminar/damBreak/damBreak" ]; then
     cases+=("damBreakRAS interFoam 0.05 2_2_1 4 alpha.water U p_rgh p phi k epsilon nut")
     interCase laminar/capillaryRise "$WORK/capillaryRise" 0.001 1e-5 yes
     cases+=("capillaryRise interFoam 0.001 1_4_1 4 alpha.water U p_rgh p phi")
+    # Local time stepping (as tests/multiphase/openfoam_validation.sh's
+    # damBreakLTS): smooth, spread and sweep cross processor faces, and in
+    # damBreakCyclicLTS (left and right walls made one translational cyclic)
+    # cyclic and processorCyclic faces.
+    for n in damBreakLTS damBreakCyclicLTS; do
+        c="$WORK/$n"
+        interCase laminar/damBreak/damBreak "$c" 30 1 no
+        fd -entry writeControl -set timeStep "$c/system/controlDict"
+        for k in adjustTimeStep maxCo maxAlphaCo; do fd -entry $k -remove "$c/system/controlDict"; done
+        fd -entry ddtSchemes/default -set localEuler "$c/system/fvSchemes"
+        fd -entry PIMPLE/maxCo -add 0.5 "$c/system/fvSolution"
+        fd -entry PIMPLE/maxAlphaCo -add 0.2 "$c/system/fvSolution"
+        fd -entry PIMPLE/maxDeltaT -add 0.01 "$c/system/fvSolution"
+        fd -entry PIMPLE/rDeltaTDampingCoeff -add 0.5 "$c/system/fvSolution"
+    done
+    c="$WORK/damBreakCyclicLTS"
+    for w in leftWall:rightWall:0.584 rightWall:leftWall:-0.584; do
+        IFS=: read -r a b d <<<"$w"
+        fd -entry "entry0/$a/type" -set cyclic "$c/constant/polyMesh/boundary"
+        fd -entry "entry0/$a/inGroups" -remove "$c/constant/polyMesh/boundary" || true
+        fd -entry "entry0/$a/neighbourPatch" -add "$b" "$c/constant/polyMesh/boundary"
+        fd -entry "entry0/$a/transform" -add translational "$c/constant/polyMesh/boundary"
+        fd -entry "entry0/$a/separationVector" -add "($d 0 0)" "$c/constant/polyMesh/boundary"
+        for f in U p_rgh alpha.water alpha.water.orig; do fd -entry "boundaryField/$a" -set "{ type cyclic; }" "$c/0/$f"; done
+    done
+    cases+=("damBreakLTS interFoam 30 2_2_1 4 alpha.water U p_rgh p rDeltaT")
+    cases+=("damBreakLTS interFoam 30 1_2_1 2 alpha.water U p_rgh p rDeltaT")
+    cases+=("damBreakCyclicLTS interFoam 30 2_1_1 2 alpha.water U p_rgh p rDeltaT")
 fi
+
+# Euler-Euler cases: the laminar bubbleColumn tutorials of
+# twoPhaseEulerFoam, reactingTwoPhaseEulerFoam (also with faceMomentum and
+# with cyclic side walls), reactingMultiphaseEulerFoam and
+# multiphaseEulerFoam, with linear convection (limitedLinear switches on
+# round-off), linear solvers converged to 1e-13 (multiphaseEulerFoam's
+# p_rgh to 1e-17: its light air drifts otherwise) and 0.02 s (0.05 s).
+eulerCase() {  # app tutorial dst endTime
+    local c=$3
+    newCase "$TUT/multiphase/$1/$2" "$c"
+    for f in "$c"/0/alpha.*.orig; do [ -e "$f" ] && cp "$f" "${f%.orig}"; done
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && LD_PRELOAD="$OFENV" setFields > log.setFields 2>&1) ||
+        { echo "$c: case generation failed"; exit 1; }
+    fd -entry endTime -set "$4" "$c/system/controlDict"
+    fd -entry writeControl -set runTime "$c/system/controlDict"
+    fd -entry writeInterval -set "$4" "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry timePrecision -set 8 "$c/system/controlDict"
+    fd -entry functions -remove "$c/system/controlDict" || true
+    local pt=1e-13; [ "$1" = multiphaseEulerFoam ] && pt=1e-17
+    for k in p_rgh p_rghFinal '"pcorr.*"'; do
+        fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance $pt; relTol 0; maxIter 5000; }" "$c/system/fvSolution"
+    done
+    for k in '"U.*"' '"e.*"' '"(e|h).*"'; do
+        foamDictionary -entry solvers -keywords "$c/system/fvSolution" 2> /dev/null | grep -qxF -- "$k" || continue
+        fd -entry "solvers/$k" -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; minIter 1; }' "$c/system/fvSolution"
+    done
+    sed -i 's/Gauss limitedLinearV\? 1;/Gauss linear;/' "$c/system/fvSchemes"
+    ! grep -q "limitedLinear" "$c/system/fvSchemes" || { echo "$c: scheme edit failed"; exit 1; }
+}
+eulerFields="alpha.air U.air U.water p_rgh p phi.air phi.water"
+eulerCase twoPhaseEulerFoam laminar/bubbleColumn "$WORK/bubbleColumnEuler" 0.02
+cases+=("bubbleColumnEuler twoPhaseEulerFoam 0.02 2_2_1 4 $eulerFields T.air T.water")
+eulerCase reactingTwoPhaseEulerFoam laminar/bubbleColumn "$WORK/bubbleColumnReacting" 0.02
+cases+=("bubbleColumnReacting reactingTwoPhaseEulerFoam 0.02 2_2_1 4 $eulerFields T.air T.water")
+eulerCase reactingTwoPhaseEulerFoam laminar/bubbleColumn "$WORK/bubbleColumnReactingFace" 0.01
+fd -entry PIMPLE/faceMomentum -set yes "$WORK/bubbleColumnReactingFace/system/fvSolution"
+fd -entry deltaT -set 0.001 "$WORK/bubbleColumnReactingFace/system/controlDict"
+cases+=("bubbleColumnReactingFace reactingTwoPhaseEulerFoam 0.01 1_3_1 3 $eulerFields T.air T.water")
+eulerCase reactingTwoPhaseEulerFoam laminar/bubbleColumn "$WORK/bubbleColumnReactingCyclic" 0.02
+python3 "$HERE/../multiphase/euler_cyclic_variant.py" "$WORK/bubbleColumnReactingCyclic" ||
+    { echo "bubbleColumnReactingCyclic: cyclic variant failed"; exit 1; }
+rm -rf "$WORK/bubbleColumnReactingCyclic/constant/polyMesh"
+cases+=("bubbleColumnReactingCyclic reactingTwoPhaseEulerFoam 0.02 2_1_1 2 $eulerFields T.air T.water")
+# transonic (the processor coefficients of div(phid, p_rgh)).
+c="$WORK/bubbleColumnReactingTransonic"
+eulerCase reactingTwoPhaseEulerFoam laminar/bubbleColumn "$c" 0.02
+fd -entry PIMPLE/transonic -add yes "$c/system/fvSolution"
+for k in p_rgh p_rghFinal; do
+    fd -entry "solvers/$k" -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
+done
+for ph in air water; do fd -entry "divSchemes/div(phid.$ph,p_rgh)" -add "Gauss upwind" "$c/system/fvSchemes"; done
+cases+=("bubbleColumnReactingTransonic reactingTwoPhaseEulerFoam 0.02 2_2_1 4 $eulerFields T.air T.water")
+# Local time stepping (maxCo 0.04, five pseudo-steps; PBiCGStab e as in the
+# serial gate): fvc::smooth's face-cell wave crosses processor and
+# processorCyclic patches as OpenFOAM's does.
+for n in bubbleColumnReactingLTS bubbleColumnReactingCyclicLTS; do
+    c="$WORK/$n"
+    eulerCase reactingTwoPhaseEulerFoam laminar/bubbleColumn "$c" 5
+    sed -i 's/^\( *default  *\)Euler;/\1localEuler;/' "$c/system/fvSchemes"
+    grep -q localEuler "$c/system/fvSchemes" || { echo "$c: localEuler edit failed"; exit 1; }
+    fd -entry deltaT -set 1 "$c/system/controlDict"
+    fd -entry PIMPLE/maxCo -add 0.04 "$c/system/fvSolution"
+    fd -entry 'solvers/"e.*"' -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-30; relTol 0; maxIter 60; }' \
+        "$c/system/fvSolution"
+done
+cases+=("bubbleColumnReactingLTS reactingTwoPhaseEulerFoam 5 2_2_1 4 $eulerFields T.air T.water")
+python3 "$HERE/../multiphase/euler_cyclic_variant.py" "$WORK/bubbleColumnReactingCyclicLTS" ||
+    { echo "bubbleColumnReactingCyclicLTS: cyclic variant failed"; exit 1; }
+rm -rf "$WORK/bubbleColumnReactingCyclicLTS/constant/polyMesh"
+cases+=("bubbleColumnReactingCyclicLTS reactingTwoPhaseEulerFoam 5 2_1_1 2 $eulerFields T.air T.water")
+eulerCase reactingMultiphaseEulerFoam laminar/bubbleColumn "$WORK/bubbleColumnMultiphase" 0.02
+cases+=("bubbleColumnMultiphase reactingMultiphaseEulerFoam 0.02 1_3_1 3 $eulerFields T.air T.water")
+eulerCase multiphaseEulerFoam bubbleColumn "$WORK/bubbleColumnMultiphaseEuler" 0.05
+cases+=("bubbleColumnMultiphaseEuler multiphaseEulerFoam 0.05 2_2_1 4 $eulerFields")
+
+# An MRF box (omega 2 rad/s) in the reacting bubble column, cut by all
+# three processor patches, 3 steps of 1e-3 s (rotation amplifies round-off).
+c="$WORK/bubbleColumnReactingMRF"
+eulerCase reactingTwoPhaseEulerFoam laminar/bubbleColumn "$c" 0.003
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+cat > "$c/system/topoSetDict" <<'EOD'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name rotor; type cellSet; action new; source boxToCell; sourceInfo { box (0.03 0.3 -1) (0.12 0.6 1); } }
+);
+EOD
+cat > "$c/constant/MRFProperties" <<'EOD'
+FoamFile { version 2.0; format ascii; class dictionary; object MRFProperties; }
+MRF1 { cellZone rotor; active yes; nonRotatingPatches (); origin (0.075 0.45 0); axis (0 0 1); omega constant 2; }
+EOD
+(cd "$c" && LD_PRELOAD="$OFENV" topoSet > log.topoSet 2>&1 && LD_PRELOAD="$OFENV" setsToZones -noFlipMap > log.setsToZones 2>&1) ||
+    { echo "$c: zone generation failed"; exit 1; }
+cases+=("bubbleColumnReactingMRF reactingTwoPhaseEulerFoam 0.003 2_2_1 4 $eulerFields T.air T.water")
+
+# MRF zone cut by processor patches: the simpleFoam mixerVessel2D tutorial
+# (rotor zone in the middle, decomposed 2 x 2 through it) as a laminar
+# pimpleFoam case with a ramped omega and a non-rotating stator, 5 steps,
+# and as the simpleFoam k-epsilon case, 10 iterations. The coupled faces of
+# the zone take the relative flux (OpenFOAM's excluded faces).
+c="$WORK/mixerMRFPimple"
+newCase "$TUT/incompressible/simpleFoam/mixerVessel2D" "$c"
+m4 "$c/system/blockMeshDict.m4" > "$c/system/blockMeshDict"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$c: blockMesh failed"; exit 1; }
+c2="$WORK/mixerMRFSimple"
+rm -rf "$c2" && cp -r "$c" "$c2"
+tight "$c2" p U k epsilon
+fd -entry runTimeModifiable -set false "$c2/system/controlDict"
+fd -entry endTime -set 10 "$c2/system/controlDict"
+fd -entry writeInterval -set 10 "$c2/system/controlDict"
+fd -entry "divSchemes/div(phi,k)" -set "bounded Gauss upwind" "$c2/system/fvSchemes"
+fd -entry "divSchemes/div(phi,epsilon)" -set "bounded Gauss upwind" "$c2/system/fvSchemes"
+cases+=("mixerMRFSimple simpleFoam 10 2_2_1 4 U p phi k epsilon nut")
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+    > "$c/constant/turbulenceProperties"
+rm -f "$c/0/k" "$c/0/epsilon" "$c/0/nut"
+fd -entry application -set pimpleFoam "$c/system/controlDict"
+fd -entry deltaT -set 0.0005 "$c/system/controlDict"
+fd -entry endTime -set 0.0025 "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 5 "$c/system/controlDict"
+fd -entry writePrecision -set 12 "$c/system/controlDict"
+fd -entry runTimeModifiable -set false "$c/system/controlDict"
+cat > "$c/system/fvSchemes" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }
+ddtSchemes { default backward; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) Gauss limitedLinearV 1; div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF2
+cat > "$c/system/fvSolution" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers
+{
+    "(p|pFinal)" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }
+    "(U|UFinal)" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; }
+}
+PIMPLE { nOuterCorrectors 2; nCorrectors 2; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }
+EOF2
+sed -i 's/omega *104.72;/omega table ((0 50) (0.01 150));/; s/nonRotatingPatches ();/nonRotatingPatches (stator);/' \
+    "$c/constant/MRFProperties"
+grep -q "nonRotatingPatches (stator);" "$c/constant/MRFProperties" || { echo "$c: MRF edit failed"; exit 1; }
+cases+=("mixerMRFPimple pimpleFoam 0.0025 2_2_1 4 U p phi")
+
+# Kinetic theory with Schaeffer friction across processor patches: the RAS
+# LBend tutorial with a seeded solids fraction 0.2-0.51 (as the
+# LBendFriction case of the reacting two-phase gate), 3 steps of 1e-6 s.
+# v1912's JohnsonJacksonParticleSlip reads partialSlip's uninitialised
+# refValue, so OpenFOAM's run preloads a zero-filling operator new.
+# OpenFOAM's decomposed run differs from its serial one by 2e-7 here (VelaCFD's
+# serial run matches OpenFOAM's serial one to 3e-9).
+declare -A ofExtra
+if [ -n "$OFENV" ]; then
+    printf '%s\n' '#include <cstdlib>' '#include <new>' \
+        'void* operator new(std::size_t n) { void* p = std::calloc(n ? n : 1, 1); if (!p) throw std::bad_alloc(); return p; }' \
+        'void* operator new[](std::size_t n) { return ::operator new(n); }' \
+        'void operator delete(void* p) noexcept { std::free(p); }' \
+        'void operator delete[](void* p) noexcept { std::free(p); }' \
+        'void operator delete(void* p, std::size_t) noexcept { std::free(p); }' \
+        'void operator delete[](void* p, std::size_t) noexcept { std::free(p); }' > "$WORK/shim/zeronew.cpp"
+    c++ -shared -fPIC -O2 -o "$WORK/shim/libzeronew.so" "$WORK/shim/zeronew.cpp"
+    ofExtra[LBendFriction]="$WORK/shim/libzeronew.so"
+fi
+c="$WORK/LBendFriction"
+newCase "$TUT/multiphase/reactingTwoPhaseEulerFoam/RAS/LBend" "$c"
+fd -entry writeCompression -set off "$c/system/controlDict"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$c: blockMesh failed"; exit 1; }
+fd -entry functions -remove "$c/system/controlDict" || true
+fd -entry deltaT -set 1e-06 "$c/system/controlDict"
+fd -entry endTime -set 3e-06 "$c/system/controlDict"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 3 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry timePrecision -set 8 "$c/system/controlDict"
+for k in p_rgh p_rghFinal; do
+    fd -entry "solvers/$k" -set '{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
+done
+for k in $(foamDictionary -keywords -entry solvers "$c/system/fvSolution" | grep -v 'p_rgh\|alpha\|(h|e)'); do
+    fd -entry "solvers/$k" -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; minIter 1; }' "$c/system/fvSolution"
+done
+fd -entry 'solvers/"(h|e).*"' -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-30; relTol 0; maxIter 10; minIter 1; }' "$c/system/fvSolution"
+for k in muF sigma; do
+    fd -entry "boundaryField/wall.*/$k" -remove "$c/0/U.solids"
+    fd -entry "boundaryField/wall.*/$k" -remove "$c/0/Theta.solids"
+done
+fd -entry 'boundaryField/wall.*/restitutionCoefficient' -remove "$c/0/U.solids"
+fd -entry blending/default/residualAlpha -remove "$c/constant/phaseProperties"
+fd -entry mixture/equationOfState -remove "$c/constant/thermophysicalProperties.gas"
+python3 "$HERE/../multiphase/lbend_seed.py" "$c" 0.2 0.155 > /dev/null || { echo "$c: seeding failed"; exit 1; }
+cases+=("LBendFriction reactingTwoPhaseEulerFoam 3e-06 2_2_1 4 alpha.solids p_rgh p U.gas U.solids T.gas T.solids Theta.solids nut.solids phi.gas phi.solids")
 
 # Moving meshes: mixerVesselAMI2D (solidBody rotation of the rotor zone,
 # cyclicAMI between rotor and stator), with the AMI pair on one processor
@@ -501,8 +803,13 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # processor 0 than in the serial mesh, and with the moving mesh's flux
 # round-off the reference cell is not a mere constant (OpenFOAM's
 # decomposed run differs from its serial one by 1e-3 in U, and by 2e-6 when
-# its serial run uses processor 0's first cell as pRefCell).
-decompRef=" mixerVesselAMI2D sixDoFBody rigidBodyBody "
+# its serial run uses processor 0's first cell as pRefCell). interFoam's
+# local time stepping sweeps rDeltaT from the nearest interface face, and
+# equidistant faces tie: which one wins depends on the order the face-cell
+# wave visits them, which a processor boundary changes (OpenFOAM's damBreakLTS
+# on 4 processors differs from its serial run by 8e-3 in alpha after 30
+# steps).
+decompRef=" mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
@@ -535,7 +842,7 @@ for entry in "${cases[@]}"; do
     decomposed "$base" "$of" "$dec" "$n"
     decomposed "$base" "$v" "$dec" "$n"
     decomposed "$base" "$vc" "$dec" "$n"
-    (cd "$of" && ofMpi "$n" $ofSolver > log.$ofSolver 2>&1) ||
+    (cd "$of" && OFEXTRA=${ofExtra[$name]:-} ofMpi "$n" $ofSolver > log.$ofSolver 2>&1) ||
         { echo "  OpenFOAM $ofSolver -parallel failed"; tail "$of/log.$ofSolver"; exit 1; }
     reconstruct "$of" || { echo "  reconstructPar (OpenFOAM) failed"; exit 1; }
     ref="$of"
@@ -611,6 +918,14 @@ for entry in "${cases[@]}"; do
     # Must-fail control.
     if [ "$ofSolver" = interFoam ]; then
         python3 "$HERE/../multiphase/perturb_phase.py" "$vc" water nu 1.001 > /dev/null
+    elif [ -f "$vc/constant/thermophysicalProperties.water" ]; then
+        sed -i 's/^\( *rho0  *\)1027;/\11028;/' "$vc/constant/thermophysicalProperties.water"
+        grep -q "rho0  *1028;" "$vc/constant/thermophysicalProperties.water" || { echo "  control edit failed"; fail=1; }
+    elif [ -f "$vc/constant/thermophysicalProperties.solids" ]; then
+        sed -i 's/^\( *rho  *\)2480;/\12482.48;/' "$vc/constant/thermophysicalProperties.solids"
+        grep -q "rho  *2482.48;" "$vc/constant/thermophysicalProperties.solids" || { echo "  control edit failed"; fail=1; }
+    elif [[ $ofSolver == *EulerFoam ]]; then
+        python3 "$HERE/../multiphase/perturb_phase.py" "$vc" water rho 1.001 > /dev/null
     elif [ -f "$vc/constant/thermophysicalProperties" ]; then
         python3 "$HERE/../compressible/perturb_mu.py" "$vc" 1.001
     else

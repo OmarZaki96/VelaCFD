@@ -99,6 +99,26 @@ mk() {  # name: copies the base case
 }
 mk early
 setControl "$WORK/early" 0.003 timeStep 1
+# Cloud function objects on the early case: the reacting multiphase parcel's
+# fields (T, Cp, component fractions times the phase fraction; not U, which
+# is carrier noise) in vtkCloud, dataCloud and cloudInfo.
+python3 - "$WORK/early/system/controlDict" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+fo = """functions
+{
+    info1 { type cloudInfo; libs (lagrangianFunctionObjects); clouds (reactingCloud1); writeControl writeTime; }
+    vtk1 { type vtkCloud; libs (lagrangianFunctionObjects); format ascii; precision 15; cloud reactingCloud1;
+        fields (T Cp d "Y.*" "[an].*" rho origId); writeControl writeTime; }
+    data1 { type dataCloud; libs (lagrangianFunctionObjects); cloud reactingCloud1; field "YH2O(l)";
+        writeControl writeTime; }
+}
+
+"""
+i = s.rindex("// ****")
+open(p, "w").write(s[:i] + fo + s[i:])
+PY
 mk full
 setControl "$WORK/full" 0.5 adjustable 0.1
 # Every linear solver to 1e-14 (absolute, normalised), no relative tolerance.
@@ -120,8 +140,19 @@ edit "$WORK/coupledSemi/constant/${CLOUD}Properties" \
     "re.sub(r'(\n\s*(?:rho|U|Yi|h)\s+)explicit', r'\g<1>semiImplicit', s)"
 
 fail=0
+# Ubuntu's v1912 package aborts in dictionary::digest() with function
+# objects: a preloaded stub returns a fixed digest.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
 runOF() {
-    (cd "$1" && reactingParcelFoam > log.of 2>&1) || { echo "OpenFOAM failed in $1"; tail "$1/log.of"; exit 1; }
+    (cd "$1" && LD_PRELOAD="$PRELOAD" reactingParcelFoam > log.of 2>&1) || { echo "OpenFOAM failed in $1"; tail "$1/log.of"; exit 1; }
 }
 runVela() {
     "$BUILD/vela" -case "$1" > "$1/log.vela" 2>&1 || { echo "vela failed in $1"; tail -20 "$1/log.vela"; exit 1; }
@@ -245,6 +276,10 @@ for t in 0.001 0.002 0.003; do
     python3 "$COMPARE" "$WORK/early/$t/lagrangian/$CLOUD" "$WORK/early_vela/$t/lagrangian/$CLOUD" 1e-8 "$FIELDS" || ok=0
 done
 compareSummary "$WORK/early/log.of" "$WORK/early_vela/log.vela" 1e-7 || ok=0
+echo "-- early: cloudInfo, vtkCloud, dataCloud"
+python3 "$HERE/../functionObjects/compare_clouds.py" --tree "$WORK/early_vela/postProcessing" "$WORK/early/postProcessing" 1e-8 || ok=0
+python3 "$HERE/../functionObjects/compare_vtk.py" "$WORK/early_vela/postProcessing/vtk1" "$WORK/early/postProcessing/vtk1" 1e-8 \
+    early_vela early clouds || ok=0
 [ "$ok" = 1 ] && echo "== early: PASS" || { echo "== early: FAIL"; fail=1; }
 
 compareFull full 0.5

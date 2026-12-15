@@ -7,6 +7,492 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-14
+
+### Highlights
+
+`vela` now runs 78 of OpenFOAM v1912's 103 solver applications (69 in 0.5.0)
+and 79 of its 158 utilities. Every item is checked against OpenFOAM v1912.
+
+- **New solvers:** cavitatingFoam, compressibleInterDyMFoam, XiEngineFoam
+  and PDRFoam, overRhoPimpleDyMFoam and overRhoSimpleFoam, rhoCentralDyMFoam
+  and sonicDyMFoam; overBuoyantPimpleDyMFoam gains kOmegaSST and realizableKE.
+- **Surface films and fire:** kinematic and thermo surface films with
+  evaporation and film wall functions in reactingParcelFoam, and
+  reactingOneDim pyrolysis regions for fireFoam.
+- **Mesh converters:** gmsh, Fluent (2-D and 3-D), ANSYS, KIVA, I-DEAS UNV,
+  Netgen, TetGen, Adventure, PLOT3D, GAMBIT, CFX-4, STAR-CD, VTK and
+  AVL/FIRE importers; Fluent, STAR-CD and FIRE exporters; polyDualMesh.
+- **Other utilities:** setExprFields and setExprBoundaryFields, mapFieldsPar,
+  PDRsetFields, boxTurb, applyBoundaryLayer, engineSwirl, the thermophysical
+  tools (adiabaticFlameT, equilibriumCO, ...), profilingSummary, noise and
+  more.
+- **Coded input:** `#codeStream` in dictionaries and the `coded` function
+  object, compiled against an OpenFOAM-style interface.
+- **Boundary conditions and fvOptions:** atmospheric boundary layer
+  conditions, `exprFixedValue`/`exprMixed`, vector jump cyclics and
+  swirlFanVelocity, wave generation, humidity-coupled CHT walls,
+  effectivenessHeatExchangerSource and directionalPressureGradient.
+- **Docs:** a Migrating from OpenFOAM guide and a generated features matrix.
+- **Performance:** Lagrangian injection and collision lists stay on the GPU.
+
+### Added
+
+- `vela ansysToFoam` converts ANSYS input meshes (flange tutorial) to the same `constant/polyMesh`, face zones and cell zones as OpenFOAM v1912.
+- `vela applyBoundaryLayer` gives the start-time `U` a 1/7th-power boundary-layer profile near walls (`-ybl` or `-Cbl`), identical to OpenFOAM v1912's applyBoundaryLayer (pitzDaily). `-writeTurbulenceFields` is refused.
+- Atmospheric boundary layer conditions `atmBoundaryLayerInletVelocity`, `atmBoundaryLayerInletK`, `atmBoundaryLayerInletEpsilon` and the `nutkAtmRoughWallFunction` wall function (simpleFoam turbineSiting tutorial), validated against OpenFOAM v1912.
+- `vela boxTurb` fills `U` with divergence-free random turbulence of the `boxTurbDict` spectrum and writes `graphs/<time>/Ek.xy`, identical to OpenFOAM v1912's boxTurb (same random sequence; boxTurb16 tutorial).
+- The simpleCarSolarPanel tutorial now runs as shipped (prghTotalPressure roof); its flow is validated against OpenFOAM v1912.
+- `cavitatingFoam`: transient cavitation with the homogeneous equilibrium model (barotropic `linear`, `Chung` and `Wallis` compressibility, PIMPLE, laminar/RAS/LES, `maxAcousticCo` time-step control). Validated against OpenFOAM v1912 on its throttle tutorials (RAS and LES, a restart, ~3e-13).
+- `vela cfx4ToFoam` converts CFX-4 multi-block geometry files (glued blocks, wall/symmetry/patch types) to the same polyMesh as OpenFOAM v1912.
+- Multi-region CHT: the `humidityTemperatureCoupledMixed` wall condition
+  (condensation and evaporation of a water film between a fluid and a solid
+  region, as the windshieldCondensation tutorial), and `scalarTransport`
+  function objects in fluid regions (`region <fluid>`).
+- Function objects `cloudInfo`, `dataCloud`, `vtkCloud` and `particleDistribution` for the particle solvers' clouds, with OpenFOAM v1912's parcel `selection` (stride and field filters), matching its output files.
+- Function object `icoUncoupledKinematicCloud`: tracks a kinematic particle cloud through the flow of an incompressible solver such as pimpleFoam, matching OpenFOAM v1912.
+- Function object `dsmcFields` (UMean, temperatures and pressure from dsmcFoam's averaged fields), and `forces` with `directForceDensity`; dsmcFoam's cloud fields can now be averaged by `fieldAverage`. The dsmcFoam tutorials run with their function objects and match OpenFOAM v1912.
+- `#codeStream` in dictionaries: the code is compiled against VelaCFD's OpenFOAM-style coded interface and its output replaces the directive (blockMeshDict vertices and spline edges of the potentialFoam cylinder and bump2D tutorials mesh identically to OpenFOAM's blockMesh).
+- `coded` function object: `codeData`, `codeRead`, `codeExecute`, `codeWrite` and `codeEnd` compiled against VelaCFD's OpenFOAM-style interface, with access to the mesh, the fields of the run (`lookupObject`), field writing and `setDeltaT`; validated against OpenFOAM v1912 equivalents.
+- Coded function objects: whole-field algebra on volume fields, writable fields of the run (`primitiveFieldRef`, `correctBoundaryConditions`, `write`), `FatalErrorInFunction`, and common OpenFOAM headers in `codeInclude`; the coded function objects of the potentialFoam cylinder and rutlandVortex2D tutorials run unchanged.
+- `vela -postProcess -dict <file>` runs the `functions` of another file (e.g. `system/preProcess`).
+- `compressibleInterDyMFoam`: compressibleInterFoam on a moving mesh, with
+  its own dilatation, alpha sources and pressure equation, CorrectPhi with
+  the start-of-step divergence, and the mesh-face velocity Uf, as in
+  OpenFOAM v1912. Validated on the `sloshingTank2D` tutorial
+  (`tests/multiphase/compressible_dym_openfoam_validation.sh`).
+- compressibleInterFoam cases with `simulationType twoPhaseTransport` (a laminar Stokes or Maxwell model per phase, as in the climbingRod tutorial), with `symmTensorPhaseLimitStabilization` (and its scalar and vector forms) and symmTensor fields on wedge patches. Validated against OpenFOAM v1912 on climbingRod.
+- `vela datToFoam` writes the wedge points of a 2-D structured `.dat` grid to `constant/points.tmp` byte for byte as OpenFOAM v1912 (biconic25-55Run35 tutorial).
+- `directionalPressureGradientExplicitSource` fvOption (the windshield tutorials' air deflector): DarcyForchheimer, constant and volumetricFlowRateTable pressure drops, incompressible and compressible solvers, restart from `uniform/<name>Properties`; matches OpenFOAM v1912 to 1e-11.
+- `effectivenessHeatExchangerSource` fvOption for rhoSimpleFoam, rhoPimpleFoam and the other compressible solvers: heat exchanged with a secondary flow from an effectiveness table of the primary mass flux through a face zone, with the optional `targetQdot` control of the secondary inlet temperature. Validated against OpenFOAM v1912 (`rhoHeatExchanger`, `rhoPimpleHeatExchanger` in the fvOptions gate, ~1e-10).
+- `vela engineSwirl` sets the start-time `U` to the Bessel-function swirl of `constant/engineGeometry`, identical to OpenFOAM v1912's engineSwirl (kivaTest mesh).
+- `exprFixedValue` and `exprMixed` boundary conditions (scalars and vectors): patch expressions of the run's fields, with variables, remote variables (`name{patch}`) and the `setExprBoundaryFields` expression language. Validated against OpenFOAM v1912 on the `TJunctionAverage` tutorial and a laminar channel (new gate `tests/solvers/expr_bc_validation.sh`, ~1e-11).
+- Function object `extractEulerianParticles`: parts of a phase crossing a faceZone become particles in the `eulerianParticleCloud` cloud (positions, diameters, velocities, injection times, coarse-face tags) with collected and discarded counters, matching OpenFOAM v1912.
+- `vela fireToFoam` converts AVL/FIRE polyhedral meshes (ASCII and binary, cell and face selections) to the same `constant/` files as OpenFOAM v1912.
+- `vela fluent3DMeshToFoam` converts 3-D ASCII Fluent meshes of any cell shape (polyhedra included) to the same polyMesh as OpenFOAM v1912, with `-scale`, `-ignoreCellGroups`, `-ignoreFaceGroups` and `-cubit`.
+- `vela fluentMeshToFoam` converts ASCII Fluent/TGrid meshes (2-D meshes extruded, `-scale`, `-2D`, `-writeSets`, `-writeZones`) to the same `constant/polyMesh`, sets and zones as OpenFOAM v1912; the elbow tutorial converts identically.
+- `vela foamMeshToFluent` writes the mesh as an ASCII Fluent mesh (`fluentInterface/<case>.msh`) byte for byte as OpenFOAM v1912 (elbow tutorial, mixed and polyhedral meshes).
+- `vela foamToFireMesh` writes the mesh as an AVL/FIRE polyhedral mesh (ASCII or binary), byte-identical to OpenFOAM v1912.
+- `vela foamToStarMesh` writes the mesh as PROSTAR v4 .vrt/.cel/.bnd files, byte-identical to OpenFOAM v1912 (cell tables, boundary regions, polyhedra).
+- `vela foamUpgradeCyclics` splits old-style cyclic patches into `_half0`/`_half1` pairs in the mesh and every field, writing the same files as OpenFOAM v1912's foamUpgradeCyclics.
+- `vela gambitToFoam` converts GAMBIT neutral files (bricks, wedges, pyramids, tetrahedra, boundary sets) to the same polyMesh as OpenFOAM v1912.
+- Boundary conditions `uniformNormalFixedValue`, `fixedProfile`,
+  `uniformFixedGradient`, `fixedMeanOutletInlet`, `outletMappedUniformInlet`,
+  `matchedFlowRateOutletVelocity`, `inletOutletTotalTemperature` and
+  `uniformDensityHydrostaticPressure`, matching OpenFOAM v1912 (gate
+  `tests/solvers/general_bc_validation.sh`).
+- `vela gmshToFoam` converts Gmsh `.msh` meshes (ASCII formats 1, 2 and 4.1) to `constant/polyMesh` with the same points, faces, patches, zones and sets as OpenFOAM v1912's gmshToFoam, including its inside-out cell correction and `-keepOrientation`; gate `tests/utilities/mesh_conversion_validation.sh`.
+- `hydrostaticPressure` function object (v1912 `libinitialisationFunctionObjects`): hydrostatic initialisation of p_rgh, p and rho from `ph_rgh` in the buoyant solvers, compressible and incompressible thermo, `pRef none`/`pInf`, `reInitialise`; validated against v1912 on hotRoom (`tests/functionObjects/hydrostatic_validation.sh`).
+- `vela ideasUnvToFoam` converts I-DEAS universal files (tetrahedra, prisms, hexahedra, groups as patches, cellZones and faceZones) to the same polyMesh as OpenFOAM v1912.
+- The iglooWithFridges tutorial (snappyHexMesh mesh) is validated against OpenFOAM v1912 in the heat-transfer gate.
+- The `scalarTransport` function object in interFoam cases, including its
+  two-phase form (`phase`: diffusivity only where the phase fraction is
+  above 0.99, the `alphaPhiUn` flux, sources times the phase fraction) and
+  its own `fvOptions` sources (in incompressible solvers). Validated with the
+  `angledDuct` tutorial's object on damBreak
+  (`tests/multiphase/openfoam_validation.sh`).
+- `vela kivaToFoam` converts KIVA-3/KIVA-3V grids (kivaTest tutorial) to the same `constant/polyMesh` as OpenFOAM v1912, with valves, liner/cylinder-head splitting, `-zHeadMin` and 2-D wedges.
+- `lumpedMassWallTemperature` boundary condition in the fluid and solid regions of multi-region cases (gates lumpedSolids and fluidRoomLumped).
+- `vela mapFieldsPar` maps fields conservatively between meshes (overlap volumes and patch overlap areas), matching OpenFOAM v1912's mapFieldsPar with `-consistent`.
+- Docs: a [Migrating from OpenFOAM](docs/migrating-from-openfoam.md) guide and a [supported-features matrix](docs/features.md) of applications, utilities, boundary conditions, turbulence models, fvOptions, function objects, schemes and linear solvers, with links to the validation gates. The matrix is generated by `ci/docs/features.py` from `vela -help` and the code; CI warns when it is out of date and the release PR regenerates it.
+- `outletMappedUniformInletHeatAddition` temperature boundary condition (outlet temperature recirculated to an inlet with a heat input), validated on the rhoPimpleFoam/RAS/TJunction tutorial.
+- `overBuoyantPimpleDyMFoam` with the kOmegaSST and realizableKE turbulence models (kOmegaSST interpolates its wall distance in the interpolated cells, as OpenFOAM v1912).
+- `overRhoPimpleDyMFoam`: rhoPimpleFoam on moving overset meshes (laminar, kEpsilon and realizableKE;
+  correctPhi with overset pcorr rows, cellMask/faceMask masking, rhoUf
+  blending, interpolated rAU, dpdt with the mesh flux), validated against
+  OpenFOAM v1912 on the twoSimpleRotors tutorial
+  (`tests/compressible/overset_validation.sh`, ~5e-10).
+- `overRhoSimpleFoam`: rhoSimpleFoam on overset meshes (laminar,
+  kEpsilon and realizableKE; masked momentum predictor, interpolated A and H, faceMask on
+  rhorAUf, oversetAdjustPhi), validated against OpenFOAM v1912 on the
+  hotCylinder tutorial (`tests/compressible/overset_validation.sh`, ~5e-11).
+- `PDRFoam`: premixed and partially premixed combustion in congested regions, with the porosity/distributed resistance obstacle model (`betav`-weighted equations, explicit momentum with the drag tensor, `PDRkEpsilon`, the `basic` drag, the transport Xi model with the PDR XiEq/XiG models, SCOPE flame speed) and the `activePressureForceBaffleVelocity` pressure-relief baffle. Validated against OpenFOAM v1912 on the flamePropagationWithObstacles tutorial, a variant whose baffle opens, and a restart (fields to about 1e-12; `tests/combustion/pdr_validation.sh`).
+- `uniformInletOutlet` on tensor fields (a constant `uniformInletValue`).
+- `vela PDRsetFields` prepares PDRFoam blockage, drag and flame-wrinkling fields, blocked face/cell sets and `PDRMeshDict` from obstacle dictionaries, matching OpenFOAM v1912's PDRsetFields byte for byte.
+- `vela plot3dToFoam` converts ASCII multi-block PLOT3D grids to the same polyMesh as OpenFOAM v1912 (`-scale`, `-2D`, `-singleBlock`, `-noBlank`).
+- Mesh-motion point conditions `angularOscillatingDisplacement`, `angularOscillatingVelocity`, `oscillatingVelocity`, `waveDisplacement`, `timeVaryingUniformFixedValue` and `zeroFixedValue` for the Laplacian motion solvers, matching OpenFOAM v1912 (gate `pointMotionBC`).
+- The `tableFile` Function1 type (an openFoam-format table file).
+- `vela polyDualMesh`: converts a tetrahedral, hexahedral or mixed mesh to its polyhedral dual, with zones and start-time volume fields mapped. The mesh, zones, fields and log are identical to OpenFOAM v1912's.
+- `vela profilingSummary`, `vela foamHelp`, `vela smapToFoam`, `vela engineCompRatio`, `vela noise` (pointNoise) and `vela foamToTetDualMesh`, matching OpenFOAM v1912's utilities (gate `postprocessingUtilities`: logs and written files compared with v1912).
+- fireFoam `reactingOneDim` pyrolysis regions: solid reactions (explicit
+  or integrated with the `ode` chemistry solver's `seulex`),
+  column mesh motion (`moveMesh`), in-depth radiation and the
+  `fixedIncidentRadiation` temperature condition, with the gas frozen or
+  coupled to the solved gas through `compressible::turbulentTemperatureRadCoupledMixed`,
+  the panel's emissivity (`solidAbsorption` walls of grey fvDOM),
+  `mappedFlowRate` and `totalFlowRateAdvectiveDiffusive`. Validated
+  against v1912 on simplePMMApanel, its restart, a wood/char panel and a
+  coarse oppositeBurningPanels (about 1e-12).
+- Function objects `psiReactionThermoMoleFractions` / `rhoReactionThermoMoleFractions` (`X_<specie>` fields) and `psiSpecieReactionRates` / `rhoSpecieReactionRates` (volume-averaged reaction rates per reaction and specie, all cells or a cellZone), matching OpenFOAM v1912 on the reacting gates (including its one-step lag of the written mole fractions).
+- Function objects `psiReactionsSensitivityAnalysis` (chemFoam: production/consumption tables and their time integrals per reaction and specie) and `XiReactionRate` (XiFoam: `St` and `wdot` fields), matching OpenFOAM v1912.
+- `rhoCentralDyMFoam`: rhoCentralFoam on moving meshes (fluxes relative to
+  the mesh motion, absolute pressure work, old cell volumes; time step from
+  the previous step's Courant number), validated against OpenFOAM v1912 on
+  the movingCone tutorial (`tests/compressible/rho_central_validation.sh`).
+- `vela setExprBoundaryFields` sets boundaryField entries from OpenFOAM v1912 patch expressions (setExprBoundaryFieldsDict, `-backup`, `-dry-run`), writing the same field files as OpenFOAM's setExprBoundaryFields.
+- `vela setExprFields` sets fields from OpenFOAM v1912 volume expressions (setExprFieldsDict: variables, conditions, created fields), writing the same fields as OpenFOAM's setExprFields.
+- `sonicDyMFoam`: sonicFoam on moving meshes (correctPhi, rhoUf, relative
+  `phid`, adjusted time step), validated against OpenFOAM v1912 on the
+  movingCone tutorial with and without correctPhi
+  (`tests/compressible/sonic_validation.sh`, ~4e-9).
+- `vela star4ToFoam` converts PROSTAR v4 meshes (mixed shapes, polyhedra, baffles, cell tables, monitoring zones) to the same `constant/` files as OpenFOAM v1912.
+- Surface film evaporation in `reactingParcelFoam` (`phaseChangeModel standardPhaseChange` of a `thermoSingleLayer` film): the film evaporates or boils into the gas next to the wall, and the vapour feeds the gas continuity, pressure, vapour specie and energy equations; validated on the rivuletPanel tutorial with a 350 K film and the gas solved.
+- `thermoSingleLayer` surface films in `reactingParcelFoam`: the film energy equation with liquid properties from the gas thermo's `liquids` (`filmThermoModel liquid`, `filmViscosityModel liquid`), wetting by `deltaWet` or `hydrophilic`, and constant heat transfer coefficients to the gas and the wall; validated on the rivuletPanel tutorial with a warm film. The film also takes the mass, momentum, pressure and energy of parcels it absorbs (used by the cloud's film model).
+- `nutkFilmWallFunction` and `alphatFilmWallFunction` on the gas side of a surface film: the wall's turbulent viscosity and thermal diffusivity from log laws blown by the film's evaporation; validated against OpenFOAM with an evaporating film under a kEpsilon gas.
+- Surface films on walls in `reactingParcelFoam` (`constant/surfaceFilmProperties`): the `kinematicSingleLayer` film region (constant film properties, laminar film shear, thermocapillary and contact-angle forces, film Courant number in the adaptive time step, restart), validated on the rivuletPanel tutorial. `reactingParcelFoam` also runs with `solvePrimaryRegion no` and inactive clouds, and sets no pressure reference in closed domains, as OpenFOAM.
+- `symmTensorSemiImplicitSource` and `symmTensorFixedValueConstraint` fvOptions. The Reynolds-stress equation (LRR, SSG, DeardorffDiffStress) and the Maxwell viscoelastic stress equation now apply fvOptions sources, constraints and corrections, as OpenFOAM v1912 does. Validated against v1912 in the fvOptions gate (`reynoldsStress`, `maxwellSigma`, ~1e-11).
+- Boundary condition `syringePressure`, matching OpenFOAM v1912, including
+  restarts from the written syringe mass.
+- `tabulated6DoFMotion` solid-body motion function: translations and Euler
+  angles about `CofG` read from a `timeDataFileName` table and spline
+  interpolated as in OpenFOAM v1912. Validated on the `sloshingTank3D6DoF`
+  tutorial in `tests/multiphase/openfoam_validation.sh`.
+- `vela netgenNeutralToFoam`, `vela tetgenToFoam` and `vela mshToFoam` convert Netgen neutral, TetGen and Adventure meshes to the same polyMesh as OpenFOAM v1912.
+- `vela adiabaticFlameT`, `mixtureAdiabaticFlameT`, `equilibriumFlameT` and `equilibriumCO` give the same output as OpenFOAM v1912's thermophysical utilities (janaf species from OpenFOAM's `etc/thermoData`).
+- Vector jump cyclics: `fixedJump` and `uniformJump` on vector fields, and the `swirlFanVelocity` fan swirl condition, validated against OpenFOAM v1912 on TJunction with a swirling fan (gate `TJunctionSwirlFan`).
+- `vela vtkUnstructuredToFoam` converts legacy ASCII VTK unstructured grids to the same polyMesh as OpenFOAM v1912.
+- `vela wallFunctionTable` writes the u+ against Re table of tabulated wall functions (SpaldingsLaw, general), byte-identical to OpenFOAM v1912's wallFunctionTable.
+- `wallHeatTransfer` temperature boundary condition (ambient temperature through a wall heat transfer coefficient) in the compressible solvers, validated against OpenFOAM v1912 on a buoyantPimpleFoam hotRoom.
+- interFoam wave generation, matching OpenFOAM v1912: the `waveVelocity` and
+  `waveAlpha` boundary conditions with all the
+  `waveModels` (StokesI, StokesII, StokesV, cnoidal, streamFunction,
+  solitary, Grimshaw, McCowan, irregularMultiDirectional) and
+  `shallowWaterAbsorption`; the `waveMaker` point patch for flap, piston and
+  multi-paddle wave makers and solitary paddles; and the
+  `multiphaseMangrovesSource` / `multiphaseMangrovesTurbulenceModel` fvOptions.
+  The interFoam `laminar/waves` tutorials are validated against v1912
+  (`tests/multiphase/waves_openfoam_validation.sh`).
+- `vela writeMeshObj` writes a mesh's points, edges, centres, patches, cells and sets as OBJ files, byte for byte as OpenFOAM v1912's writeMeshObj.
+- `XiEngineFoam`: premixed and partially premixed combustion (XiFoam's b-Xi model) in an internal combustion engine, on a layered engine mesh with crank-angle time (`engineType crankConRod`, also accepted by `coldEngineFoam` now). Validated against OpenFOAM v1912 on the kivaTest tutorial, an ignition variant and a restart (fields to about 1e-10; `tests/combustion/xi_engine_validation.sh`).
+
+### Changed
+
+- The four-way benchmark runs SPUMA with its GPU-ported smoothers and
+  preconditioners (twoStageGaussSeidel, aDIC, ...) instead of the CPU-only
+  classic ones; `SPUMA_STOCK=1` keeps the cases unchanged.
+- CI on `main` keeps only the newest waiting run: a run that has started
+  still finishes, but merges in quick succession no longer queue a full run
+  each, which held pull request checks for hours. The OpenFOAM gate jobs may
+  run up to 120 minutes.
+
+### Fixed
+
+- Dictionary words may contain `[` and `]` after their first character, as in OpenFOAM (OpenFOAM's `etc/thermoData` specie `H3PO3__[P(OH)3]` stopped the reader).
+- `coldEngineFoam`: the layered engine mesh no longer makes the flux absolute and relative around each move. OpenFOAM v1912 never does (it looks the flux up in the wrong registry), so cases with `pistonLayers` drifted from it at about 1e-7; they now agree to about 1e-10.
+- `fieldAverage` no longer reports `restartOnOutput off` or `periodicRestart off` as ignored settings (off is what VelaCFD does), so such cases run with `-strict`.
+- `-strict` no longer flags `tolerance`, `relTol`, `maxIter` and `minIter`
+  of a GAMG preconditioner as unread: OpenFOAM v1912 reads them too (and
+  always runs `nVcycles` V-cycles), as in the `nozzleFlow2D`,
+  `cavitatingBullet` and `damBreak4phaseFine` tutorials.
+- kOmegaSST and the inletOutlet-type conditions at the first time step: the omega boundary conditions now update their coefficients before `CDkOmega` (as OpenFOAM's `omega_.boundaryFieldRef().updateCoeffs()`), and an inletOutlet-type condition read from a file has a zero snGrad until its first update (OpenFOAM's dictionary constructors). A gradient of k or omega next to a `turbulentMixingLengthFrequencyInlet` or `turbulentIntensityKineticEnergyInlet` in the first step was off by up to 1e-6.
+- VOF on moving meshes with `nAlphaSubCycles > 1`: MULES (limiter, explicit
+  update and surface integrals) now uses the sub-cycle cell volumes
+  interpolated between the old and new mesh, as OpenFOAM does. Full cells
+  no longer drift by 1e-9 to 1e-5.
+- MULES no longer zeroes the limiter on wedge faces: OpenFOAM v1912 leaves them unlimited (its zeroing assignment does nothing), which changes results when fluid crosses the wedge faces (swirl).
+- CI's OpenFOAM result cache keys runs on the case's directories too
+  (empty ones included) and replays the directories a run created or
+  removed, so cases that differ only by an empty directory no longer share
+  a result.
+- rhoCentralFoam no longer writes a `dpdt` field (it has no dp/dt term).
+- Decomposed runs no longer stop with "needs a value" when a processor holds no faces of a patch whose condition requires a `value` entry (fixedNormalInletOutletVelocity, waveSurfacePressure, pressureInletOutletParSlipVelocity, outletMachNumberPressure, wave conditions, lumpedMassWallTemperature, ...): decomposePar writes `value nonuniform 0()` there. potentialFreeSurfaceFoam on 2 and 4 processors now matches OpenFOAM v1912's parallel runs to round-off.
+
+### Performance
+
+- CI: the CPU backend jobs use ccache like the CUDA and gate builds, so pull requests rebuild only what changed.
+- Lagrangian clouds: injected parcels are appended to the cloud on the GPU instead of copying the whole cloud to the host and back every step (Goldschmidt DPMFoam: ~110 MB of transfers per step removed). Results are unchanged.
+- Lagrangian clouds: the per-cell parcel lists of pair collisions and the per-cell momentum-source lists of coupled clouds are built on the GPU every sub-step instead of on the host (DPMFoam Goldschmidt copied ~98 MB per step to the host for them). The lists, and so the results, are unchanged.
+
+## [0.5.0] - 2026-12-10
+
+### Highlights
+
+`vela` now runs 69 OpenFOAM v1912 applications (57 in 0.4.0). Every item is
+checked against OpenFOAM v1912.
+
+- **New solvers:** adjointOptimisationFoam (sensitivity maps and the
+  shape optimisation loop), reactingParcelFoam and sprayFoam,
+  potentialFreeSurfaceFoam and potentialFreeSurfaceDyMFoam,
+  compressibleMultiphaseInterFoam, overInterDyMFoam and
+  overBuoyantPimpleDyMFoam, rhoReactingBuoyantFoam and coldEngineFoam,
+  mdFoam and mdEquilibrationFoam, magneticFoam and mhdFoam.
+- **Utilities:** reconstructParMesh, mergeOrSplitBaffles, createZeroDirectory,
+  chemkinToFoam, PDRblockMesh, foamDictionary, patchSummary,
+  extrudeToRegionMesh, view-factor tools and more surface tools; blockMesh
+  projects vertices and edges onto geometry.
+- **Multiphase:** wall boiling, IATE, Henry dissolution, Lahey turbulence,
+  granular phases, MRF, face momentum and fvOptions in the reacting Euler
+  solvers.
+- **Meshes:** adaptive refinement in decomposed runs, in rhoPimpleFoam,
+  interFoam without correctPhi, and on wedge, zoned and cyclic meshes.
+- **Boundary conditions and models:** outletMachNumberPressure,
+  swirlInletVelocity, mappedVelocityFlux, pressurePIDControlInletVelocity,
+  the jump cyclics, kLowReWallFunction, fixedShearStress, the Maxwell
+  viscoelastic model and the remaining nut wall functions.
+- **Performance:** fewer kernels per GAMG V-cycle.
+- **CI:** the OpenFOAM validation gates run in parallel shards (about 3 h
+  to about 20 min per runner), and pull requests reuse OpenFOAM's results
+  when a case is unchanged.
+
+### Added
+
+- `adjointOptimisationFoam` (first stage): a single-run continuous adjoint
+  of steady flow driven by `system/optimisationDict`, with the `PtLosses`,
+  `force` and `moment` objectives, the adjoint inlet, outlet, wall and
+  far-field conditions, adjoint transpose convection and `surfacePoints`
+  sensitivity maps (`pointSensNormal<solver>ESI`, all surface files with
+  `writeAllSurfaceFiles`) through the adjoint mesh movement. Laminar and
+  `adjointSpalartAllmaras` (with the adjoint eikonal distance
+  sensitivities and the `nutUSpaldingWallFunction` adjoint terms).
+  Control-point sensitivities of volumetric B-spline morphing boxes
+  (`volumetricBSplines`, `volumetricBSplinesFI`, `multiple`), and the
+  `steadyOptimisation` shape optimisation loop (steepest descent,
+  conjugate gradient, BFGS, DBFGS, LBFGS and SR1 updates, Armijo line search, volumetric B-spline mesh movement). Several adjoint
+  solvers per primal (`useSolverNameForFields`), the `partialVolume`
+  objective and constrained optimisation (`isConstraint` solvers with the
+  `SQP` and `constraintProjection` updates).
+  Validated against v1912 on the laminar sbend and naca0012 (drag, lift,
+  moment) and turbulent sbend and naca0012 lift tutorials (about 3e-10).
+- `wallDist` `method advectionDiffusion` (v1912's Eikonal-like correction
+  of the meshWave distance) for the turbulence models that use the wall
+  distance.
+- `dynamicRefineFvMesh` on meshes with `cyclicAMI` patches: each side is
+  refined on its own and the AMI weights are rebuilt on every new mesh, as
+  in OpenFOAM v1912.
+- `dynamicRefineFvMesh` on meshes with `cyclic` or `cyclicSlip` patches,
+  translational or rotational: partner faces are split with their neighbours and 2:1
+  consistency holds across the coupling, as in OpenFOAM v1912; restarts
+  from a refined cyclic mesh work both ways between OpenFOAM and VelaCFD.
+- Adaptive mesh refinement (`dynamicRefineFvMesh`) in decomposed (`-parallel`) runs, matching OpenFOAM v1912 per processor: per-processor refinement candidates, global consistency and buffer layers, and v1912's stale processor-patch values after a topology change; decomposed runs also restart from the processor meshes OpenFOAM or Vela wrote, and carry cell, face and point zones (gates cavityRefineParallel, cavityRefineParallelRestart, cavityRefineParallelFromVela, cellZoneRefineParallel, prismRefineZonesParallel, prismRefineZonesParallelRestart).
+- More function objects run with adaptive refinement: the field
+  operations (mag, components, grad, add, ...), PecletNo, zeroGradient,
+  surfaceInterpolate, flux, fieldExtents, histogram, writeDictionary,
+  systemCall, abort and sets (cell interpolation, sampled again on each
+  refined mesh).
+- `interFoam` adaptive refinement with `correctPhi no`: the mapped interface
+  normal flux `nHatf` is used in the first alpha solve after a change, as in
+  OpenFOAM v1912 (matches to 1e-10 through refinement and unrefinement).
+- `dynamicRefineFvMesh` with turbulence models in `interFoam` (as in the RAS
+  motorBike tutorial). Refined meshes are now numbered as OpenFOAM v1912
+  numbers them (points, cells and boundary faces), which the `meshWave`
+  wall distance depends on.
+- Adaptive refinement starting from a `constant/polyMesh` that is itself
+  refined (by `refineHexMesh`, with `cellLevel`, `pointLevel` and
+  `refinementHistory`): its cells can be unrefined, as in OpenFOAM v1912
+  (matches to 1e-10, also on restart).
+- `rhoPimpleFoam` adaptive refinement with the RAS models `kEpsilon`,
+  `RNGkEpsilon`, `realizableKE`, `kOmega` and `kOmegaSST` (wall functions and
+  `alphat` mapped), matching OpenFOAM v1912 to 1e-10.
+- `dynamicRefineFvMesh` adaptive refinement and unrefinement in laminar
+  `rhoPimpleFoam`, matching OpenFOAM v1912 to 1e-10 over 20 steps (mapped
+  `divrhoU` and `rhoUf`, compressible `correctPhi`, mapped thermo fields and
+  old-time levels), also when restarting from a refined mesh.
+- `dynamicRefineFvMesh` on meshes with non-hex cells (wedge pipes with
+  prisms at the axis): non-hex cells are protected from refinement and
+  written to the `protectedCells` cellSet, as in OpenFOAM v1912.
+- `dynamicRefineFvMesh` on meshes with faceZones and pointZones, which
+  follow the refinement as in OpenFOAM v1912.
+- `vela blockMesh` projects vertices and edges onto cylinder and sphere `geometry` as OpenFOAM v1912 does (sloshingCylinder now identical); projected faces are still refused.
+- `vela chemkinToFoam`: converts CHEMKIN III mechanism and thermodynamics files to OpenFOAM's `reactions`/`thermo` files, byte-identical to v1912 on every tutorial mechanism.
+- Solvers read CHEMKIN files directly (`chemistryReader chemkinReader`, the v1912 default) instead of refusing them; the chemFoam h2 tutorial runs unchanged and matches OpenFOAM to 1e-12.
+- `coldEngineFoam`: cold-flow engine cylinder on a layered piston mesh
+  (`constant/engineGeometry`, freePiston engine time), validated against
+  v1912 on the freePiston tutorial (fields about 1e-10 at 2 ms, restart
+  too).
+- `compressibleMultiphaseInterFoam`: any number of compressible, non-isothermal immiscible phases with their own `heRhoThermo`, VOF with dilatation sources, a mixture continuity equation, one temperature equation and the compressible `p_rgh` equation (laminar, RAS, LES), validated against OpenFOAM v1912 on damBreak4phase and five variants (~1e-9) with must-fail and determinism gates.
+- `vela createExternalCoupledPatchGeometry` writes the patch geometry files of an externalCoupled group, byte-identical to OpenFOAM v1912.
+- `vela createZeroDirectory`: writes the 0/ fields (and rewrites the boundary file) from system/caseProperties and OpenFOAM's case set-up templates, matching v1912 for single- and multi-region cases and `-parallel`.
+- reactingTwoPhaseEulerFoam cases: multi-component liquid phases
+  (`multiComponentMixture` with const transport, hConst or eConst thermo
+  and perfectFluid, rhoConst, incompressiblePerfectGas or perfectGas
+  species) and the `Henry` interface composition for gas dissolving in a
+  liquid. Validated against OpenFOAM v1912 on the
+  bubbleColumnEvaporatingDissolving tutorial (~4e-9 over 20 steps).
+- twoPhaseEulerFoam and reactingTwoPhaseEulerFoam cases: the RAS phase
+  turbulence models `LaheyKEpsilon` (liquid, bubble-induced turbulence and
+  viscosity) and `continuousGasKEpsilon` (gas, with `nutEff`), validated
+  against OpenFOAM v1912 on a bubble column.
+- Euler-Euler phase turbulence: reactingMultiphaseEulerFoam cases accept
+  RAS `kEpsilon` and `kOmegaSST` and LES `Smagorinsky` and `kEqn` in each
+  phase (v1912's N-phase library), and twoPhaseEulerFoam and
+  reactingTwoPhaseEulerFoam cases gain `kOmegaSST` and `kEqn` phases.
+  Validated against OpenFOAM v1912 to ~1e-8.
+- reactingMultiphaseEulerFoam cases accept turbulent dispersion models
+  (`constantCoefficient`, `LopezDeBertodano`, `Burns`, `Gosman`).
+- reactingTwoPhaseEulerFoam cases: wall boiling as in the wallBoiling
+  tutorials. The `compressible::alphatPhaseChangeJayatillekeWallFunction` and
+  `compressible::alphatWallBoilingWallFunction` alphat walls (RPI
+  partitioning with Lavieville, phaseFraction, linear or cosine partitioning,
+  LemmertChawla, TolubinskiKostanchuk and Cole), the wall mass and latent
+  heat transfer `wDmdt`/`wMDotL`, the `fixedMultiPhaseHeatFlux` and
+  `copiedFixedValue` temperature conditions, and the `function1` saturation
+  model with `csvFile` tables. Validated against OpenFOAM v1912 on the
+  wallBoiling and wallBoiling1D tutorials.
+- `vela extrudeToRegionMesh` extrudes face zones into a new region mesh (wall films, pyrolysis panels, baffle layers) with mappedWall coupling patches, matching OpenFOAM v1912 on every tutorial that uses it.
+- `vela faceAgglomerate` agglomerates boundary faces for view-factor radiation (finalAgglom, facesAgglomeration), identical to OpenFOAM v1912.
+- `vela foamDictionary` prints, queries and changes dictionary entries (`-entry`, `-value`, `-keywords`, `-set`, `-add`, `-remove`, `-diff`, `-expand`), identical to OpenFOAM v1912 on every tutorial dictionary it reads.
+- `vela foamListTimes` and `vela foamListRegions` list (or remove) time directories and list regions exactly as OpenFOAM v1912 does, for scripts that call them.
+- Jump cyclics on scalar fields: `fixedJump`, `uniformJump`, `fan` and
+  `porousBafflePressure` (previously a cyclic with these types silently ran
+  as a plain cyclic), and the `fanPressure` inlet. Validated against
+  OpenFOAM v1912 on TJunctionFan (pimpleFoam) and damBreakPorousBaffle
+  (interFoam).
+- `kLowReWallFunction` for k and the `fixedShearStress` velocity condition, validated against OpenFOAM v1912 on pitzDaily.
+- Boundary conditions `outletMachNumberPressure` (compressible solvers: choked Mach number or the A1/c1 nozzle relation for a back pressure), `swirlInletVelocity` (axial, radial and tangential components as functions of the radius), `scaledFixedValue` (another fixed-value condition times a function of time) and `phaseHydrostaticPressure` (hydrostatic value where the phase fraction is one), matching OpenFOAM v1912.
+- `magneticFoam`: the magnetic field of permanent magnets given as faceZones (`psi`, `H`, `B`), matching OpenFOAM v1912 on a two-magnet test case (`tests/electromagnetics/magnets`).
+- `mappedVelocityFlux` boundary condition (OpenFOAM's mappedVelocityFluxFixedValue): the sampled boundary velocity, with the patch flux overwritten by the sampled faces' flux, validated against OpenFOAM v1912 (gates `pitzDailyMappedFluxPatchFace`, `pitzDailyMappedFluxFace`).
+- Maxwell viscoelastic laminar model (`laminarModel Maxwell`, transported polymer stress `sigma`) for the incompressible solvers, validated against OpenFOAM v1912 on the planarContraction and planarPoiseuille tutorials.
+- Wall functions `nutkRoughWallFunction`, `nutUWallFunction`, `nutURoughWallFunction` and `nutTabulatedWallFunction` (tables from `wallFunctionTable`), with their y+ in the `yPlus` function object.
+- `mdFoam`, `mdEquilibrationFoam` and `mdInitialise` (molecular dynamics of rigid multi-site molecules): run by `vela`. `mdInitialise` places the same molecules as OpenFOAM v1912, and runs match v1912 to round-off (about 3e-13 after 400 steps) on the nanoNozzle tutorial and a tethered argon/water test case. Gate `tests/lagrangian/md_validation.sh`; see `docs/md.md`.
+- `vela mergeOrSplitBaffles` merges baffles (pairs of boundary faces with the same points) back into internal faces as OpenFOAM v1912 does, with `-overwrite` and `-detectOnly`; `-split` is refused for now.
+- `mhdFoam`: incompressible laminar magnetohydrodynamics (PISO with the Lorentz force, induction equation with the `BPISO` flux-pressure loop), matching OpenFOAM v1912 on the hartmann tutorial (`tests/electromagnetics/em_validation.sh`).
+- `vela mirrorMesh` mirrors a mesh about a plane, identical to OpenFOAM v1912.
+- `overBuoyantPimpleDyMFoam` with the kEpsilon turbulence model (validated on the movingBox tutorial with its kEpsilon fields).
+- `overBuoyantPimpleDyMFoam` (laminar): buoyantPimpleFoam on overset meshes in motion, validated against OpenFOAM v1912 on the movingBox tutorial (gate in `tests/heatTransfer/openfoam_validation.sh`).
+- overInterDyMFoam: interFoam on moving overset meshes (cellVolumeWeight or inverseDistance stencils; solidBody or sixDoFRigidBodyMotion zones), laminar or kEpsilon, with v1912's interpolation rules for the alpha, momentum and pressure equations and its Courant-number time-step control. Validated against OpenFOAM v1912 on the twoSimpleRotors and floatingBody tutorials (tests/multiphase/over_inter_openfoam_validation.sh).
+- `vela patchSummary`: OpenFOAM's per-patch boundary condition summary (patch groups, `-expand`, time selection, regions, `-parallel`), matching v1912's log including which condition types it reads as `generic`.
+- `vela PDRblockMesh`: rectilinear meshes from system/PDRblockMeshDict, identical to v1912 on its three tutorials.
+- `potentialFreeSurfaceDyMFoam`: potentialFreeSurfaceFoam on moving meshes (rAU field, CorrectPhi with interpolate(rAU), face velocity Uf), with the `fixedNormalSlip` and `oscillatingDisplacement` point conditions and OpenFOAM's sized patch list for `inverseDistance`. Validated against OpenFOAM v1912 on its oscillatingBox tutorial (~1e-11, including a restart).
+- `potentialFreeSurfaceFoam` cases (single-phase free surface on `p_gh`):
+  the `waveSurfacePressure`, `pressureInletOutletParSlipVelocity` and
+  `fixedNormalInletOutletVelocity` conditions, the `scale` Function1, and
+  `surfaceFieldValue` of volume fields on faceZones of boundary faces.
+  Validated against OpenFOAM v1912 on the oscillatingBox tutorial (agreement
+  ~1e-14 over laminar, PIMPLE, backward, fixTangentialInflow and kEpsilon
+  variants, and the tutorial's own settings with its function objects).
+- `pressurePIDControlInletVelocity` boundary condition: the inlet flow rate is driven by a PID controller that holds the pressure drop between two faceZones. Validated against OpenFOAM v1912 on transient and steady pitzDaily (gates `pitzDailyPIDControl`, `pitzDailyPIDControlSteady`).
+- `reactingTwoPhaseEulerFoam` cases run with `PIMPLE { faceMomentum yes; }` (face momentum equations, face drag and virtual mass, face lift, wall lubrication and turbulent dispersion, drag-coupled phase fluxes), as the steamInjection tutorial ships; validated against OpenFOAM v1912 to ~3e-9. Phase pressure, MRF and fvOptions are refused with it for now.
+- reactingTwoPhaseEulerFoam and reactingMultiphaseEulerFoam cases accept
+  `scalarSemiImplicitSource` and `vectorSemiImplicitSource` fvOptions (the
+  steamInjection tutorial's injection), with and without `faceMomentum`:
+  mass sources enter the continuity error and the pressure equation as in
+  OpenFOAM v1912. Validated against v1912 to ~3e-9.
+- reactingTwoPhaseEulerFoam cases accept granular particle phases (the
+  fluidisedBed tutorials): RAS `phasePressure` and `kineticTheory`,
+  `implicitPhasePressure`, and the `Ergun`, `WenYu` and
+  `GidaspowErgunWenYu` drags, with `faceMomentum` no and yes. Validated
+  against OpenFOAM v1912 to ~1e-7 or better.
+- reactingTwoPhaseEulerFoam cases: the `IATE` diameter model with the
+  `wakeEntrainmentCoalescence`, `randomCoalescence`, `turbulentBreakUp`,
+  `phaseChange` and `wallBoiling` sources, solved again after each energy
+  corrector as v1912 does. Validated against OpenFOAM v1912 on the
+  bubbleColumnIATE and wallBoilingIATE tutorials.
+- `reactingTwoPhaseEulerFoam` cases accept MRF zones with `faceMomentum yes`, matching OpenFOAM v1912 (bubbleColumnMRFFace gate, L2 ~1e-10).
+- reactingTwoPhaseEulerFoam cases accept MRF zones (with `faceMomentum
+  no`), matching OpenFOAM v1912's frame terms in the phase momentum, the
+  virtual mass and the pressure corrector.
+- `reactingMultiphaseEulerFoam` cases accept `thermalPhaseChangeMultiphaseSystem`: saturation-driven interfacial phase change and wall boiling for every phase pair named in the `heatTransfer.<phase>` tables, matching OpenFOAM v1912 to ~5e-9 on the wallBoiling1D_2phase and wallBoiling1D_3phase tutorials (both walls heated).
+- The `mapped` condition samples another field of the same type when its `field` entry names one (it was refused).
+- `reactingMultiphaseEulerFoam` cases accept `faceMomentum yes`: per-pair face drag and virtual mass, face lift (wall-damped too), wall lubrication and turbulent dispersion fluxes, MRF zones, matching OpenFOAM v1912 to ~2e-10 on two- and three-phase bubble columns.
+- reactingParcelFoam: two-way coupled reacting clouds (`coupled yes`). The
+  droplets' evaporated mass, momentum and sensible enthalpy enter the
+  carrier's continuity, pressure, momentum, species and energy equations,
+  with OpenFOAM's explicit or semi-implicit source schemes, and are written
+  as `<cloud>:rhoTrans_<specie>`, `:UTrans`, `:UCoeff`, `:hsTrans` and
+  `:hsCoeff`. Validated against OpenFOAM v1912 on the parcelInBox tutorial
+  made two-way (droplet to 1e-8, carrier to 4e-11 at 0.5 s).
+- reactingParcelFoam cases (`vela` with `application reactingParcelFoam`):
+  a compressible reacting carrier on p_rgh with one reacting multiphase
+  parcel cloud, one-way coupled. Parcels carry temperature, heat capacity
+  and composition, heat up with the RanzMarshall correlation and evaporate
+  (liquidEvaporation, liquidEvaporationBoil) with OpenFOAM's NSRDS liquid
+  properties (H2O, C7H16). Validated on the parcelInBox tutorial
+  (`tests/lagrangian/reacting_validation.sh`).
+- Multi-component mixtures of hPolynomial/polynomial/icoPolynomial species,
+  and the `uniform` size distribution of particle injectors.
+- `vela reconstructParMesh` joins processor meshes by geometric matching of their processor faces and writes the processor addressing, numbering the merged mesh exactly as OpenFOAM v1912 (zones, regions, `-fullMatch`, `-cellDist`, time selection); split cyclics (processorCyclic patches) are refused.
+- `vela refineHexMesh` refines the hexahedra of a cellSet 2x2x2, identical to OpenFOAM v1912 (mesh, cellLevel, pointLevel, level0Edge, refinementHistory).
+- `rhoReactingBuoyantFoam`: rhoReactingFoam with buoyancy (the p_rgh
+  momentum and pressure equations of buoyantPimpleFoam), validated against
+  v1912 on a buoyant counterFlowFlame2D with chemistry (about 1e-9 at 0.1 s).
+- `sixDoFRigidBodyState` function object: reports the sixDoF body's centres, Euler angles, velocity and angular velocity. Matches OpenFOAM v1912 on the sixDoF gates.
+- sprayFoam (`vela` with `application sprayFoam`): a compressible reacting
+  carrier (psiThermo, reactingFoam's pressure equation) with a two-way
+  coupled spray cloud: `coneNozzleInjection` with a `table` flow rate and
+  `RosinRammler` sizes, spray parcels whose liquid properties follow their
+  temperature and pressure, `ReitzDiwakar` breakup, every spray field
+  written and read on restart, and the D10/D32/Dmax and penetration
+  summary. Validated against OpenFOAM v1912 on the aachenBomb tutorial:
+  without chemistry parcels to 1e-12 and carrier to 1e-13 over 1 ms; with
+  the tutorial's chemistry (PaSR) 1e-9 before ignition and the global
+  temperature and CO2 mass to ~1e-4 through ignition.
+- Reacting clouds: `RanzMarshall` heat transfer with `BirdCorrection true`,
+  and `cellValueSourceCorrection on` for coupled reacting clouds.
+- `vela surfaceRefineRedGreen` splits every triangle of a surface into four, writing OBJ, ASCII/binary STL or VTK files byte-identical to OpenFOAM v1912.
+- `vela surfaceTransformPoints` translates, rotates and scales the points of an OBJ or STL surface into an OBJ, identical to OpenFOAM v1912.
+- `vela viewFactorsGen` computes view factors between agglomerated faces for the viewFactor radiation model (F, visibleFaceFaces, globalFaceFaces, mapDist, viewFactorField), identical to OpenFOAM v1912 on its tutorials.
+
+### Changed
+
+- Roadmap: a Meshing section with polyhedral conversion, a poly-hexcore
+  mesher, tetrahedral meshing with prism inflation and surface wrapping,
+  planned after snappyHexMesh.
+
+### Fixed
+
+- Spalart-Allmaras on moving meshes with the `advectionDiffusion` wall distance: after a move the distance iterates on from the previous one instead of restarting from the meshWave predictor, as OpenFOAM v1912 does.
+- In the step after an unrefinement, the gradient's boundary values (in
+  the viscous stress term) took the snGrad of `zeroGradient` and `mixed`
+  faces from their mapped values instead of the condition, so merged cells
+  of unequal size differed from OpenFOAM by about 1e-5.
+- Compressible solvers no longer write `dpdt` (nor read it on restart) on a
+  static mesh; OpenFOAM v1912 does so only on dynamic meshes, and a restart
+  from a written `dpdt` started the energy equation with a different dp/dt.
+- `$variables` inside entry values now match literal keywords only, as in OpenFOAM: a `value $internalField;` next to a `".*"` patch entry no longer picks up that dictionary (`$name;` entries still match regular expressions).
+- Adaptive mesh refinement numbers new edge points in OpenFOAM's order on meshes whose points are all on the boundary (2-D meshes), as v1912 does.
+- Meshes with more than a few million faces no longer crash during setup on hosts with more than about 100 CPU threads (a 32-bit overflow when splitting host-side geometry loops over threads; seen on pitzDaily refined 20 x 20, 4.9M cells, on a 128-thread GPU server).
+- k-epsilon models: a `mapped` epsilon condition on a patch before the
+  first `epsilonWallFunction` patch now samples the near-wall cells before
+  the wall function sets them, as OpenFOAM's patch-by-patch update does
+  (the wallBoiling tutorial's mapped inlet).
+- k-omega SST models: a `mapped` omega condition on a patch before the
+  first `omegaWallFunction` patch now samples the near-wall cells before
+  the wall function sets them, as OpenFOAM's patch-by-patch update does
+  (wallBoiling with kOmegaSST phases: 5e-4 to 6e-7 against v1912).
+- multiphaseInterFoam (and compressibleMultiphaseInterFoam) restarts read `alphaContactAngle` `thetaProperties` in the sized-list form OpenFOAM writes (`6 ( ... )`).
+- The energy field of a thermo keeps the `overset` patch type of T (it became a gradient condition, so the energy equation skipped the overset interpolation rows).
+- `reactingTwoPhaseEulerFoam` cases: the first old level of the first phase fraction now has the evaluated boundary values (OpenFOAM stores it after the first boundary evaluation), not the file's.
+- reactingTwoPhaseEulerFoam cases: the first time step's virtual-mass
+  derivative `DUDt` and kinetic energy `K` now see the updated velocity
+  conditions (such as `interstitialInletVelocity`), as in OpenFOAM v1912,
+  instead of the values read from the start time.
+- `reactingMultiphaseEulerFoam` cases: a `calculated` phase-fraction patch keeps the value the fraction-sum correction gives it, as in OpenFOAM v1912 (Vela restored the file value at the next boundary update, which changed the outlet density of the wall-boiling tutorials).
+- Reacting clouds: the evaporation models read the carrier gas composition
+  of the parcel's own cell (they read cell 0's, which only gave the right
+  answer when the composition was uniform).
+- The pressure reference (`pRefCell`) now uses the reference cell's
+  diagonal without the coupled patches' coefficients, as OpenFOAM does. With
+  non-matching `cyclicAMI` faces in a closed domain the level of `p` differed
+  from OpenFOAM by up to about 1e-4 of its range; it now agrees to round-off.
+- sixDoFRigidBodyMotion: points of mesh regions not connected to the body's patches (other overset zones) no longer move, as in OpenFOAM.
+- Moving meshes: face swept volumes (the mesh flux meshPhi) now use
+  OpenFOAM v1912's arithmetic, so meshPhi agrees to the last place.
+- XiFoam and XiDyMFoam restarts no longer read `rho` from the start time;
+  like v1912 they start from `thermo.rho()`.
+- `epsilonWallFunction` and `omegaWallFunction` start from the wall cells'
+  values, as OpenFOAM does, so a `value uniform 0` written by createBaffles
+  no longer triggers bounding at the start; `coupleGroup` entries that
+  createBaffles copies into patch fields are accepted.
+- `waveSurfacePressure`: the wave height in the first time step now follows OpenFOAM v1912 (its old time level is stored again at the second update), and setting `fixedFluxPressure` gradients no longer re-evaluates the other `p_gh` conditions.
+- zeroGradient patches: the boundary gradient uses a zero normal gradient even when the stored face values are stale (e.g. on the zeroGradient side patches of an overset zone after the mesh update interpolates its cells again), as OpenFOAM does. overInterDyMFoam on the floatingBodyWithSpring tutorial now matches OpenFOAM v1912.
+
+### Performance
+
+- CI reuses OpenFOAM's results on pull requests when the case and the
+  OpenFOAM package are unchanged (`ci/openfoam-gates/of_cache.py`: the key
+  is every file of the case, the solver's arguments and the OpenFOAM
+  version). Runs on `main` always run OpenFOAM and save fresh results;
+  parallel runs, coupled cases and cases that include files from outside
+  the case are never cached.
+- CI runs the OpenFOAM validation gates in parallel: vela is built once
+  (with ccache on pull requests), and the gates, listed in
+  `ci/openfoam-gates/gates.toml`, run on eight runners. The utilities and
+  solver gates are split by case group (`VELA_CASES` /
+  `VELA_SKIP_CASES`). Every gate still runs on every PR; runs on `main`
+  build without the cache. The CUDA compile jobs use ccache too.
+- GAMG V-cycles launch about 20 fewer kernels per cycle when levels are pre-smoothed (the PCG+GAMG `krylovAcceleration` preconditioner): the residual is computed inside the restriction, prolongation and correction are one kernel, the restriction zeroes the coarser level's start vector, and odd block-local sweep counts no longer end in a copy. Results are bit-identical.
+- `krylovAcceleration`: the GAMG preconditioner now sweeps once before and once after the coarse correction on every level unless the solver entry sets `nFinestSweeps`, `nPostSweeps` or `maxPostSweeps`. pitzDaily r3 transient on an A100: 44.3 to 27.5 ms/step (brae: 34). The default (OpenFOAM-matching) path is unchanged.
+
 ## [0.4.0] - 2026-12-08
 
 ### Highlights
@@ -1772,7 +2258,9 @@ OpenFOAM core (`docs/solvers.md`). The license is PolyForm Noncommercial
 - Builds without zlib skip the compressed-file I/O test cases instead of
   failing them, and CMake says that `*.gz` case files are unsupported (#9).
 
-[Unreleased]: https://github.com/OmarZaki96/VelaCFD/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/OmarZaki96/VelaCFD/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/OmarZaki96/VelaCFD/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/OmarZaki96/VelaCFD/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/OmarZaki96/VelaCFD/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/OmarZaki96/VelaCFD/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/OmarZaki96/VelaCFD/compare/v0.1.0...v0.2.0

@@ -13,6 +13,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/solvers/body_motion.hpp"
 
 namespace vela::functionObjects {
 
@@ -60,6 +61,35 @@ void integrateForces(const fv::FvView v, const Array<label>& faces, const scalar
             const Vec3 mP = cross(r, fP);
             const Vec3 mV = cross(r, fV);
             const Vec3 c[4] = {fP, fV, mP, mV};
+            for (int k = 0; k < 4; ++k) {
+                work[(3 * k) * n + i] = c[k].x;
+                work[(3 * k + 1) * n + i] = c[k].y;
+                work[(3 * k + 2) * n + i] = c[k].z;
+            }
+        });
+    for (int k = 0; k < 12; ++k) {
+        const scalar* w = work + k * n;
+        parallel_sum_to<scalar>(n, VELA_LAMBDA(label i) { return w[i]; }, out + k);
+    }
+}
+
+// directForceDensity: normal force Sf/|Sf| (Sf & fD), tangential |Sf| fD -
+// normal (stored as the pressure and viscous parts).
+void integrateForceDensity(const fv::FvView v, const Array<label>& faces, const Vec3* fDb, Vec3 CofR, scalar* work,
+                           scalar* out) {
+    const label* fl = faces.data();
+    const label nInt = v.m.nInternalFaces;
+    const label n = faces.size();
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = fl[i];
+            const Vec3 Sf = v.m.Sf[f];
+            const Vec3 fd = fDb[f - nInt];
+            const scalar sA = mag(Sf);
+            const Vec3 fN = Vec3{Sf.x / sA, Sf.y / sA, Sf.z / sA} * dot(Sf, fd);
+            const Vec3 fT = sA * fd - fN;
+            const Vec3 r = v.m.Cf[f] - CofR;
+            const Vec3 c[4] = {fN, fT, cross(r, fN), cross(r, fT)};
             for (int k = 0; k < 4; ++k) {
                 work[(3 * k) * n + i] = c[k].x;
                 work[(3 * k + 1) * n + i] = c[k].y;
@@ -156,10 +186,29 @@ void PatchForces::compute(const Vec3& CofR, Vec3& force, Vec3& moment) {
 Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs)
     : FunctionObject(host, std::move(name), dict), coeffs_(coeffs) {
     patches_ = selectPatches(dict.get<std::vector<std::string>>("patches"));
-    pName_ = dict.getOrDefault<std::string>("p", "p");
-    UName_ = dict.getOrDefault<std::string>("U", "U");
-    rhoName_ = dict.getOrDefault<std::string>("rho", "rho");
-    if (host.compressible()) {
+    direct_ = dict.getOrDefault<bool>("directForceDensity", false);
+    if (direct_ && coeffs_) {
+        io::refuse("forcesDirectForceDensity",
+                   "functions/" + name_ + ": directForceDensity in forceCoeffs is not supported yet");
+    }
+    if (direct_) {
+        // v1912 reads only fD then (default fD): p, U, rho, rhoInf and pRef
+        // are not read, and neither is the fDName of the dsmcFoam tutorial.
+        // They are marked read; a missing fD is reported as defaulted.
+        if (dict.found("fD")) {
+            fDName_ = dict.get<std::string>("fD");
+        } else {
+            io::notices().defaulted(dict.sourceName(), "functions/" + name_ + "/fD", "fD");
+        }
+        for (const char* key : {"p", "U", "rho", "rhoInf", "pRef", "fDName"}) {
+            if (const io::Entry* e = dict.findEntry(key)) e->markUsed();
+        }
+    }
+    pName_ = direct_ ? "p" : dict.getOrDefault<std::string>("p", "p");
+    UName_ = direct_ ? "U" : dict.getOrDefault<std::string>("U", "U");
+    rhoName_ = direct_ ? "rho" : dict.getOrDefault<std::string>("rho", "rho");
+    if (direct_) {
+    } else if (host.compressible()) {
         // OpenFOAM v1912 forces: the pressure is in Pa (no density
         // scaling), the viscous stress is the compressible turbulence
         // model's devRhoReff; rho/rhoInf only enter forceCoeffs'
@@ -176,7 +225,7 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
         }
         rhoInf_ = dict.get<scalar>("rhoInf");
     }
-    pRef_ = dict.getOrDefault<scalar>("pRef", 0);
+    if (!direct_) pRef_ = dict.getOrDefault<scalar>("pRef", 0);
     if (dict.found("CofR")) {
         CofR_ = dict.get<Vec3>("CofR");
     } else if (dict.found("origin")) {
@@ -190,9 +239,6 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
     // different numbers.
     if (dict.getOrDefault<bool>("porosity", false)) {
         io::refuse("forcesPorosity", "functions/" + name_ + ": porosity forces are not supported yet");
-    }
-    if (dict.getOrDefault<bool>("directForceDensity", false)) {
-        io::refuse("forcesDirectForceDensity", "functions/" + name_ + ": directForceDensity is not supported yet");
     }
     if (const io::Dictionary* bd = dict.findDict("binData")) {
         if (bd->getOrDefault<label>("nBin", 1) > 1) {
@@ -221,11 +267,15 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
 
     setFaces();
 
-    host.log() << type() << " " << name_ << ":\n"
-               << "    rho: " << rhoName_ << "\n";
-    if (!rhoField_ || rhoName_ == "rhoInf")
-        host.log() << "    Freestream density (rhoInf) set to " << host.num(rhoInf_) << "\n";
-    if (pRef_ != 0) host.log() << "    Reference pressure (pRef) set to " << host.num(pRef_) << "\n";
+    host.log() << type() << " " << name_ << ":\n";
+    if (direct_) {
+        if (dict.found("fD")) host.log() << "    fD: " << fDName_ << "\n";
+    } else {
+        host.log() << "    rho: " << rhoName_ << "\n";
+        if (!rhoField_ || rhoName_ == "rhoInf")
+            host.log() << "    Freestream density (rhoInf) set to " << host.num(rhoInf_) << "\n";
+        if (pRef_ != 0) host.log() << "    Reference pressure (pRef) set to " << host.num(pRef_) << "\n";
+    }
     host.log() << "    Not including porosity effects\n\n";
 }
 
@@ -251,6 +301,22 @@ void Forces::releaseMesh() {
 void Forces::attachMesh() { setFaces(); }
 
 void Forces::calculate() {
+    if (direct_) {
+        const fv::volVectorField* fD = vectorField(fDName_);
+        if (!fD) throw std::runtime_error("function object " + name_ + ": no force density field " + fDName_);
+        std::vector<scalar> s(12, scalar(0));
+        if (faces_.size() > 0) {
+            integrateForceDensity(host_.context().view(), faces_, fD->boundary().data(), CofR_, work_.data(),
+                                  sums_.data());
+            s = sums_.toHost();
+        }
+        parallel::sum(s.data(), 12);
+        forceP_ = {s[0], s[1], s[2]};
+        forceV_ = {s[3], s[4], s[5]};
+        momentP_ = {s[6], s[7], s[8]};
+        momentV_ = {s[9], s[10], s[11]};
+        return;
+    }
     const fv::volVectorField& U = host_.U();
     if (UName_ != U.name()) throw std::runtime_error("function object " + name_ + ": no velocity field " + UName_);
     const fv::volScalarField* p = host_.findScalarField(pName_);
@@ -381,6 +447,80 @@ void Forces::writeCoefficients() {
     f.time(host_.timeName());
     for (const auto& r : c) f << r[0];
     for (scalar x : frontRear) f << x;
+    f.endRow();
+}
+
+// ------------------------------------------------------ sixDoFRigidBodyState
+SixDoFRigidBodyState::SixDoFRigidBodyState(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const std::string f = dict.getOrDefault<std::string>("angleFormat", "radians");
+    if (f != "radians" && f != "degrees") {
+        throw std::runtime_error(dict.path() + "/angleFormat: " + f + " (radians or degrees)");
+    }
+    degrees_ = f == "degrees";
+    file_ = &file("sixDoFRigidBodyState");  // OpenFOAM names the file by the type
+    header();
+}
+
+void SixDoFRigidBodyState::header() {
+    file_->header("Motion State");
+    file_->headerValue("Angle Units", degrees_ ? "degrees" : "radians");
+    file_->columnsUnpadded({"centreOfRotation", "centreOfMass", "rotation", "velocity", "omega"});
+}
+
+void SixDoFRigidBodyState::write() {
+    const solvers::BodyMotion* b = host_.bodyMotion();
+    solvers::BodyMotion::SixDoFState st;
+    if (!b || !b->sixDoFState(st)) {
+        throw std::runtime_error("function object " + name_ +
+                                 " (sixDoFRigidBodyState): the mesh motion is not sixDoFRigidBodyMotion");
+    }
+    // quaternion(Q) then eulerAngles(XYZ), as OpenFOAM's quaternion class.
+    const auto& R = st.orientation;  // row-major: R[3*i + j]
+    const double xx = R[0], xy = R[1], xz = R[2], yx = R[3], yy = R[4], yz = R[5], zx = R[6], zy = R[7], zz = R[8];
+    double w, x, y, z;
+    const double trace = xx + yy + zz;
+    if (trace > 0) {
+        const double s = 0.5 / std::sqrt(trace + 1.0);
+        w = 0.25 / s;
+        x = (zy - yz) * s;
+        y = (xz - zx) * s;
+        z = (yx - xy) * s;
+    } else if (xx > yy && xx > zz) {
+        const double s = 2.0 * std::sqrt(1.0 + xx - yy - zz);
+        w = (zy - yz) / s;
+        x = 0.25 * s;
+        y = (xy + yx) / s;
+        z = (xz + zx) / s;
+    } else if (yy > zz) {
+        const double s = 2.0 * std::sqrt(1.0 + yy - xx - zz);
+        w = (xz - zx) / s;
+        x = (xy + yx) / s;
+        y = 0.25 * s;
+        z = (yz + zy) / s;
+    } else {
+        const double s = 2.0 * std::sqrt(1.0 + zz - xx - yy);
+        w = (yx - xy) / s;
+        x = (xz + zx) / s;
+        y = (yz + zy) / s;
+        z = 0.25 * s;
+    }
+    const double w2 = w * w, x2 = x * x, y2 = y * y, z2 = z * z;
+    double ang[3] = {std::atan2(2 * (w * x - y * z), w2 - x2 - y2 + z2), std::asin(2 * (x * z + w * y)),
+                     std::atan2(2 * (w * z - x * y), w2 + x2 - y2 - z2)};
+    double om[3] = {st.omega[0], st.omega[1], st.omega[2]};
+    if (degrees_) {
+        const double pi = 3.14159265358979323846;
+        for (int i = 0; i < 3; ++i) {
+            ang[i] = ang[i] * 180.0 / pi;
+            om[i] = om[i] * 180.0 / pi;
+        }
+    }
+    const auto v3 = [](const std::array<double, 3>& a) { return Vec3{scalar(a[0]), scalar(a[1]), scalar(a[2])}; };
+    DatFile& f = *file_;
+    f.time(host_.timeName());
+    f << v3(st.centreOfRotation) << v3(st.centreOfMass) << Vec3{scalar(ang[0]), scalar(ang[1]), scalar(ang[2])}
+      << v3(st.velocity) << Vec3{scalar(om[0]), scalar(om[1]), scalar(om[2])};
     f.endRow();
 }
 

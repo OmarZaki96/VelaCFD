@@ -1,0 +1,1 @@
+- twoPhaseEulerFoam cases accept `faceMomentum yes` (OpenFOAM v1912's face-momentum pressure corrector), with drag, virtual mass, lift, wall lubrication, turbulent dispersion, phase pressure, kinetic theory and MRF; six new validation gates.

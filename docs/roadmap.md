@@ -102,35 +102,57 @@ mesh motion, and the case-setup utilities (`vela blockMesh`, `checkMesh`,
 `decomposePar`, `reconstructPar`, `topoSet`, `mapFields` and more). The full
 list is in [CHANGELOG.md](../CHANGELOG.md#040---2026-12-08).
 
+## 0.5: optimisation, sprays, overset multiphase and parallel refinement (released 2026-12-10)
+
+adjointOptimisationFoam, reactingParcelFoam, sprayFoam, potentialFreeSurfaceFoam
+(also on moving meshes), compressibleMultiphaseInterFoam, overInterDyMFoam,
+overBuoyantPimpleDyMFoam, rhoReactingBuoyantFoam, coldEngineFoam, mdFoam,
+magneticFoam and mhdFoam; wall boiling and population balance in the reacting
+Euler solvers; adaptive refinement in decomposed runs; more utilities
+(reconstructParMesh, createZeroDirectory, chemkinToFoam, ...). The full list
+is in [CHANGELOG.md](../CHANGELOG.md#050---2026-12-10).
+
+## 0.6: films, engines, converters and coded input (released 2026-12-14)
+
+cavitatingFoam, compressibleInterDyMFoam, XiEngineFoam, PDRFoam,
+overRhoPimpleDyMFoam, overRhoSimpleFoam, rhoCentralDyMFoam and sonicDyMFoam;
+surface films with evaporation in reactingParcelFoam and pyrolysis regions in
+fireFoam; mesh importers and exporters for gmsh, Fluent, STAR-CD, ANSYS, KIVA
+and more; `#codeStream` and the `coded` function object; expression
+boundary conditions and setExprFields. The full list is in
+[CHANGELOG.md](../CHANGELOG.md#060---2026-12-14), and every supported
+application is listed in [features.md](features.md).
+
 ## Toward full OpenFOAM v1912 coverage
 
-The 57 v1912 applications that `vela` runs (as of 0.4.0): simpleFoam, pimpleFoam,
+The 78 v1912 applications that `vela` runs (as of 0.6.0): simpleFoam, pimpleFoam,
 pisoFoam, boundaryFoam, shallowWaterFoam, dnsFoam, icoFoam, nonNewtonianIcoFoam, porousSimpleFoam, SRFSimpleFoam,
-SRFPimpleFoam, adjointShapeOptimizationFoam, overSimpleFoam,
+SRFPimpleFoam, adjointShapeOptimizationFoam, adjointOptimisationFoam, overSimpleFoam,
 overPimpleDyMFoam, scalarTransportFoam, potentialFoam, laplacianFoam,
 financialFoam, solidDisplacementFoam, solidEquilibriumDisplacementFoam,
 rhoSimpleFoam, rhoPimpleFoam, rhoPorousSimpleFoam, rhoCentralFoam,
 sonicFoam, rhoPimpleAdiabaticFoam, sonicLiquidFoam, thermoFoam, buoyantSimpleFoam, buoyantPimpleFoam,
-overBuoyantPimpleDyMFoam,
+overBuoyantPimpleDyMFoam, overInterDyMFoam,
 buoyantBoussinesqSimpleFoam, buoyantBoussinesqPimpleFoam,
 chtMultiRegionSimpleFoam, chtMultiRegionFoam, interFoam,
 compressibleInterFoam, interPhaseChangeFoam,
-interCondensatingEvaporatingFoam, multiphaseInterFoam, compressibleMultiphaseInterFoam, potentialFreeSurfaceFoam, potentialFreeSurfaceDyMFoam, driftFluxFoam,
+interCondensatingEvaporatingFoam, multiphaseInterFoam, compressibleMultiphaseInterFoam, potentialFreeSurfaceFoam, potentialFreeSurfaceDyMFoam, cavitatingFoam, driftFluxFoam,
 twoLiquidMixingFoam, twoPhaseEulerFoam, multiphaseEulerFoam,
 reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam, reactingFoam,
 rhoReactingFoam, rhoReactingBuoyantFoam, fireFoam, chemFoam, XiFoam, XiDyMFoam,
-coldEngineFoam,
-icoUncoupledKinematicParcelFoam, DPMFoam, MPPICFoam, dsmcFoam, mdFoam,
-mdEquilibrationFoam, electrostaticFoam, mhdFoam and magneticFoam.
+coldEngineFoam, XiEngineFoam, PDRFoam,
+icoUncoupledKinematicParcelFoam, DPMFoam, MPPICFoam, reactingParcelFoam,
+sprayFoam, dsmcFoam, mdFoam,
+mdEquilibrationFoam, electrostaticFoam, mhdFoam, magneticFoam,
+compressibleInterDyMFoam, overRhoPimpleDyMFoam, overRhoSimpleFoam,
+rhoCentralDyMFoam and sonicDyMFoam.
 
 Still to do, roughly in the order they are planned:
 
 | Family | Remaining v1912 applications | Status |
 |---|---|---|
-| Lagrangian particles | uncoupledKinematicParcelFoam, reactingParcelFoam, simpleReactingParcelFoam, sprayFoam, coalChemistryFoam, simpleCoalParcelFoam | in progress |
-| Multiphase | cavitatingFoam, interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam, MPPICInterFoam, overInterDyMFoam | in progress |
-| Compressible | overRhoPimpleDyMFoam, moving-mesh rhoCentralFoam and sonicFoam | planned |
-| Combustion | PDRFoam, XiEngineFoam (rhoReactingBuoyantFoam, coldEngineFoam done) | in progress |
+| Lagrangian particles | uncoupledKinematicParcelFoam, simpleReactingParcelFoam, coalChemistryFoam, simpleCoalParcelFoam (reactingParcelFoam, sprayFoam done) | in progress |
+| Multiphase | interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam, MPPICInterFoam (cavitatingFoam, compressibleInterDyMFoam done) | in progress |
 | Optimisation | adjointOptimisationFoam (single-run sensitivity maps done: laminar and adjoint Spalart-Allmaras, PtLosses/force/moment, volumetric B-spline control-point sensitivities, the shape optimisation loop with steepest descent, conjugate gradient and the BFGS, DBFGS, LBFGS and SR1 quasi-Newton updates, with an optional Armijo line search, several adjoint solvers per run, partialVolume and the constrained SQP and constraintProjection updates; multi-point runs and Bezier parameterisations to come) | in progress |
 
 Beyond the solvers themselves, full coverage also means the remaining
@@ -194,10 +216,14 @@ scratch:
 
 1. **Polyhedral conversion:** turn a tetrahedral (or mixed) mesh into its
    polyhedral dual, as OpenFOAM's `polyDualMesh` does. This gives fewer cells
-   and better convergence.
+   and better convergence. `vela polyDualMesh` (identical to OpenFOAM v1912) is
+   done.
 2. **Poly-hexcore mesher:** hexahedra from an octree in the volume,
    polyhedra in the transition to the walls, and prism layers on them. This is
-   our own design, in the spirit of Fluent's Mosaic meshing.
+   our own design, in the spirit of Fluent's Mosaic meshing. Design and
+   status: [meshing.md](meshing.md#poly-hexcore-mesher). `vela
+   polyHexcoreMesh` (experimental) builds the octree core and cut-cell walls;
+   prism layers are next.
 3. **Tetrahedral meshing with prism inflation**, for complex CAD. It will be
    our own code or a permissively licensed library, never a GPL or AGPL one,
    so the dual licence is kept.
@@ -218,8 +244,6 @@ the detailed entries come from the `changelog.d/` fragments (see
 
 ## Later
 
-- Many small cases on one GPU at once, for parameter sweeps and
-  optimisation.
 - The OpenFOAM Foundation case dialect (`foamRun -solver
   incompressibleFluid`, `momentumTransport`, `physicalProperties`,
   `fvConstraints`) beside the ESI one.

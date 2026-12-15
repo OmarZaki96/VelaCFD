@@ -23,13 +23,24 @@
 #                        limitVelocity
 #   damBreakLTS          local time stepping (localEuler): rDeltaT from
 #                        maxCo/maxAlphaCo, smoothed, spread, swept and damped
+#   damBreakAMI          a tank in two blocks joined by a non-conformal
+#                        cyclicAMI pair, fixed time step
+#   damBreakAMILTS, damBreakCyclicAMILTS
+#                        local time stepping across that cyclicAMI pair and
+#                        across translational cyclicAMI side walls
 #   damBreakRAS          RAS damBreak tutorial (kEpsilon with wall
 #                        functions), fixed time step
 #   damBreakKOmegaSST    the same with kOmegaSST
 #   damBreakRASLTS       RAS damBreak with local time stepping
+#   damBreakScalarTransport  RAS damBreak with the angledDuct tutorial's
+#                        two-phase scalarTransport function object (own
+#                        fvOptions source)
 #   damBreakPorousBaffle RAS damBreak with a porousBafflePressure baffle
 #   damBreakShaken       moving mesh: the closed tank shaken as a solid body
 #                        (oscillatingLinearMotion)
+#   sloshingTank2D, testTubeMixer, sloshingTank3D6DoF
+#                        v1912 moving-mesh tutorials (solidBody SDA,
+#                        multiMotion, tabulated6DoFMotion)
 #   damBreakStretched    moving mesh: displacementLaplacian, the open tank's
 #                        right wall moves out; damBreakStretchedRAS with
 #                        kEpsilon
@@ -43,6 +54,8 @@
 #   capillaryRiseTimeVarying, capillaryRiseDynamic
 #                        timeVaryingAlphaContactAngle and
 #                        dynamicAlphaContactAngle walls
+#   fallingDrops         extractEulerianParticles on an internal faceZone
+#                        and an outlet patch zone (cloud files compared)
 # Each case is generated from its tutorial (blockMesh + setFields), the
 # linear-solver tolerances are tightened (1e-13, relTol 0) so that the
 # comparison checks the discretisation and the algorithm rather than solver
@@ -126,7 +139,7 @@ damBreak() { tutorialCase damBreak/damBreak "$@"; }
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A tolerance=() extraFields=() aliased=() refined=()
+declare -A tolerance=() extraFields=() aliased=() aliasModes=() refined=() clouds=()
 
 c="$WORK/damBreak"
 damBreak "$c" 0.05 0.001 no 0.05
@@ -312,6 +325,65 @@ fd -entry PIMPLE/maxAlphaCo -add 0.2 "$c/system/fvSolution"
 fd -entry PIMPLE/maxDeltaT -add 0.01 "$c/system/fvSolution"
 fd -entry PIMPLE/rDeltaTDampingCoeff -add 0.5 "$c/system/fvSolution"
 cases+=("damBreakLTS 30")
+# cyclicAMI patches. amiTank: a tank without the obstacle in two blocks
+# with different cell sizes (20x40 and 17x33 cells) joined by a
+# non-conformal cyclicAMI pair; the water column crosses it. damBreakAMI:
+# the fixed-step tutorial settings on it (v1912 limits MULES on each AMI
+# half with its own cell only and leaves out ddtCorr on AMI faces);
+# damBreakAMILTS: damBreakLTS on it (rDeltaT smoothing, spreading and
+# sweeping cross the AMI as FaceCellWave's AMI transfer does).
+# damBreakCyclicAMILTS: damBreakLTS with the left and right walls made one
+# translational cyclicAMI (v1912 moves the sweep origins of the sending
+# half in place).
+amiTank() {  # case made from a damBreak case
+    local c=$1
+    rm -rf "${c:?}/constant/polyMesh" "${c:?}"/[1-9]* "${c:?}"/0.[0-9]*
+    cat > "$c/system/blockMeshDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.146;
+vertices ( (0 0 0) (2 0 0) (2 4 0) (0 4 0) (0 0 0.1) (2 0 0.1) (2 4 0.1) (0 4 0.1)
+           (2 0 0) (4 0 0) (4 4 0) (2 4 0) (2 0 0.1) (4 0 0.1) (4 4 0.1) (2 4 0.1) );
+blocks ( hex (0 1 2 3 4 5 6 7) (20 40 1) simpleGrading (1 1 1)
+         hex (8 9 10 11 12 13 14 15) (17 33 1) simpleGrading (1 1 1) );
+edges ();
+boundary
+(
+    leftWall { type wall; faces ((0 4 7 3)); }
+    rightWall { type wall; faces ((9 10 14 13)); }
+    lowerWall { type wall; faces ((0 1 5 4) (8 12 13 9)); }
+    atmosphere { type patch; faces ((3 7 6 2) (11 15 14 10)); }
+    amiA { type cyclicAMI; neighbourPatch amiB; transform noOrdering; faces ((1 2 6 5)); }
+    amiB { type cyclicAMI; neighbourPatch amiA; transform noOrdering; faces ((8 11 15 12)); }
+);
+defaultPatch { name defaultFaces; type empty; }
+DICT
+    for f in U p_rgh alpha.water alpha.water.orig; do
+        for a in amiA amiB; do fd -entry "boundaryField/$a" -set "{ type cyclicAMI; }" "$c/0/$f"; done
+    done
+    fd -entry regions -set '( boxToCell { box (0 0 -1) (0.35 0.2 1); fieldValues ( volScalarFieldValue alpha.water 1 ); } )' "$c/system/setFieldsDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && cp 0/alpha.water.orig 0/alpha.water &&
+        setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
+}
+c="$WORK/damBreakAMI"
+rm -rf "$c" && cp -r "$WORK/damBreak" "$c"
+amiTank "$c"
+cases+=("damBreakAMI 0.05")
+c="$WORK/damBreakAMILTS"
+rm -rf "$c" && cp -r "$WORK/damBreakLTS" "$c"
+amiTank "$c"
+cases+=("damBreakAMILTS 30")
+c="$WORK/damBreakCyclicAMILTS"
+rm -rf "$c" && cp -r "$WORK/damBreakLTS" "$c"
+for w in leftWall:rightWall:0.584 rightWall:leftWall:-0.584; do
+    IFS=: read -r a b d <<<"$w"
+    fd -entry "entry0/$a/type" -set cyclicAMI "$c/constant/polyMesh/boundary"
+    fd -entry "entry0/$a/inGroups" -remove "$c/constant/polyMesh/boundary" || true
+    fd -entry "entry0/$a/neighbourPatch" -add "$b" "$c/constant/polyMesh/boundary"
+    fd -entry "entry0/$a/transform" -add translational "$c/constant/polyMesh/boundary"
+    fd -entry "entry0/$a/separationVector" -add "($d 0 0)" "$c/constant/polyMesh/boundary"
+    for f in U p_rgh alpha.water; do fd -entry "boundaryField/$a" -set "{ type cyclicAMI; }" "$c/0/$f"; done
+done
+cases+=("damBreakCyclicAMILTS 30")
 
 # Turbulence (the incompressible model on the mixture's nu and phi). With
 # maxCo 1 the large steps amplify round-off; a fixed step keeps the
@@ -368,6 +440,16 @@ c="$WORK/testTubeMixer"
 dymTutorial testTubeMixer "$c" 0.02 0.0001
 cases+=("testTubeMixer 0.02")
 aliased[testTubeMixer]=1
+# sloshingTank3D6DoF: the 3-D tank moved by tabulated6DoFMotion (the
+# tutorial's 6DoF.dat table of translations and Euler angles, spline
+# interpolated, about CofG).
+c="$WORK/sloshingTank3D6DoF"
+dymTutorial sloshingTank3D6DoF "$c" 0.05 0.01
+cases+=("sloshingTank3D6DoF 0.05")
+aliased[sloshingTank3D6DoF]=1
+aliasModes[sloshingTank3D6DoF]=3d  # skips the odd and even tries (48 s each)
+# The codes agree to ~1e-11 here; water nu x 1.001 moves phi by 5e-9.
+tolerance[sloshingTank3D6DoF]=1e-9
 
 # floatingObject (RAS tutorial): a floating box moved by the flow under the
 # fluid force on its patch, its weight and moveMeshOuterCorrectors (3 outer
@@ -457,6 +539,33 @@ fd -entry PIMPLE/maxDeltaT -add 0.005 "$c/system/fvSolution"
 fd -entry PIMPLE/rDeltaTDampingCoeff -add 0.5 "$c/system/fvSolution"
 cases+=("damBreakRASLTS 15")
 extraFields[damBreakRASLTS]="k epsilon nut"
+
+# damBreakScalarTransport: the RAS damBreak with the angledDuct tutorial's
+# scalarTransport function object in its two-phase form (phase
+# alpha.water: diffusivity (nu + nut) where alpha > 0.99, v1912 interFoam's
+# alphaPhiUn flux, which stays zero, and a unit scalarSemiImplicitSource
+# from the object's own fvOptions, times alpha). angledDuct itself blows up
+# in the Debian v1912 build (from its first pressure solve, also without
+# its porosity zone), so the object runs on damBreak here. The angledDuct
+# entries write and enabled are unread in OpenFOAM too and left out.
+c="$WORK/damBreakScalarTransport"
+tutorialCase ../RAS/damBreak/damBreak "$c" 0.1 0.002 no 0.1
+{ foamHeader volScalarField s
+  printf '%s\n' 'dimensions [0 0 0 0 0 0 0];' 'internalField uniform 0;' 'boundaryField {' \
+    '  "(leftWall|rightWall|lowerWall)" { type zeroGradient; }' \
+    '  atmosphere { type inletOutlet; inletValue uniform 0; value uniform 0; }' \
+    '  defaultFaces { type empty; } }'
+} > "$c/0/s"
+fd -entry functions -add '{ sTransport { type scalarTransport; libs (solverFunctionObjects);
+    writeControl outputTime; writeInterval 1; field s; bounded01 false; phase alpha.water;
+    fvOptions { unitySource { type scalarSemiImplicitSource;
+        scalarSemiImplicitSourceCoeffs { selectionMode all; volumeMode specific; injectionRateSuSp { s (1 0); } } } }
+    resetOnStartUp false; } }' "$c/system/controlDict"
+fd -entry 'divSchemes/div(phi,s)' -add 'Gauss upwind' "$c/system/fvSchemes"
+fd -entry solvers/s -add '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 5000; }' \
+    "$c/system/fvSolution"
+cases+=("damBreakScalarTransport 0.1")
+extraFields[damBreakScalarTransport]="k epsilon nut s"
 
 # Contact angle: the tutorial as it is, for about 300 adjustable steps.
 c="$WORK/capillaryRise"
@@ -548,6 +657,177 @@ refined[damBreakWithObstacle_noCorrectPhi]=1
 tolerance[damBreakWithObstacle_noCorrectPhi]=1e-8
 extraFields[damBreakWithObstacle_noCorrectPhi]="Uf cellLevel"
 extraFields[damBreakWithObstacle_kOmegaSST]="Uf rAU cellLevel k omega nut"
+# Refinement starting from a snappyHexMesh mesh: the v1912 RAS motorBike
+# tutorial (kOmegaSST, up to 4 levels on alpha.water). Its Allrun.pre
+# deletes refinementHistory, so the mesh has only cellLevel and pointLevel
+# and every cell is a root that cannot be unrefined. The snapped cells are
+# distorted (anchor order by signed volume) and the hanging points are not
+# on the straight edges. 4 steps of 1e-4 s refine 8655 cells to ~29000;
+# the snapped mesh is non-orthogonal, so the Debian build's tensor aliasing
+# is on (VELA_EMULATE_V1912_ALIASING=tensor).
+cm="$WORK/motorBikeRefine"
+rm -rf "$cm" && cp -r "$TUT/multiphase/interFoam/RAS/motorBike" "$cm" && chmod -R u+w "$cm"
+mkdir -p "$cm/constant/triSurface" && cp "$TUT/resources/geometry/motorBike.obj.gz" "$cm/constant/triSurface/"
+for kv in "endTime 0.0004" "deltaT 1e-4" "adjustTimeStep no" "stopAt endTime" "writeControl timeStep" \
+    "writeInterval 4" "writeFormat ascii" "writePrecision 15"; do
+    set -- $kv; fd -entry "$1" -set "$2" "$cm/system/controlDict"
+done
+(cd "$cm" && surfaceFeatureExtract > log.surfaceFeatureExtract 2>&1 && blockMesh > log.blockMesh 2>&1 &&
+    snappyHexMesh -overwrite > log.snappyHexMesh 2>&1 && rm -f constant/polyMesh/refinementHistory &&
+    rm -rf 0 && cp -r 0.orig 0 && setFields > log.setFields 2>&1) ||
+    { echo "$cm: case generation failed"; exit 1; }
+# nutkWallFunction reads neither Ks nor Cs (in v1912 too).
+sed -i '/^ *[KC]s  *uniform/d' "$cm/0/nut"
+for k in p_rgh p_rghFinal '"pcorr.*"'; do
+    fd -entry "solvers/$k" -set '{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; }' "$cm/system/fvSolution"
+done
+for k in '"U.*"' '"(k|omega|nuTilda).*"'; do
+    fd -entry "solvers/$k" -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; }' "$cm/system/fvSolution"
+done
+cases+=("motorBikeRefine 0.0004")
+refined[motorBikeRefine]=1
+aliased[motorBikeRefine]=1
+aliasModes[motorBikeRefine]=tensor
+tolerance[motorBikeRefine]=1e-7
+extraFields[motorBikeRefine]="cellLevel k omega nut"
+
+# extractEulerianParticles: two water drops and a cube fall through an
+# internal faceZone (mid, nLocations 4) and leave through the bottom patch
+# (faceZone outlet, nLocations 2). The cloud files, cloudProperties and
+# functionObjectProperties are compared (compare_clouds.py); both objects
+# write into the same cloud directory, so where the second has no
+# particles its empty tag/soi/d/U lists replace the first's (as v1912).
+c="$WORK/fallingDrops"
+rm -rf "$c" && mkdir -p "$c/system" "$c/constant" "$c/0"
+hdr() { printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"; }
+{ hdr dictionary blockMeshDict; cat <<'D'
+scale 0.001;
+vertices ( (0 0 0) (20 0 0) (20 40 0) (0 40 0) (0 0 20) (20 0 20) (20 40 20) (0 40 20) );
+blocks ( hex (0 1 2 3 4 5 6 7) (20 40 20) simpleGrading (1 1 1) );
+boundary
+(
+    walls { type wall; faces ( (0 4 7 3) (2 6 5 1) (0 3 2 1) (4 5 6 7) ); }
+    bottom { type patch; faces ( (1 5 4 0) ); }
+    top { type patch; faces ( (3 7 6 2) ); }
+);
+D
+} > "$c/system/blockMeshDict"
+{ hdr dictionary topoSetDict; cat <<'D'
+actions
+(
+    { name midFaces; type faceSet; action new; source boxToFace; box (-1 0.0199 -1) (1 0.0201 1); }
+    { name mid; type faceZoneSet; action new; source setToFaceZone; faceSet midFaces; }
+    { name outFaces; type faceSet; action new; source patchToFace; patch bottom; }
+    { name outlet; type faceZoneSet; action new; source setToFaceZone; faceSet outFaces; }
+);
+D
+} > "$c/system/topoSetDict"
+{ hdr dictionary setFieldsDict; cat <<'D'
+defaultFieldValues ( volScalarFieldValue alpha.water 0 volVectorFieldValue U (0 0 0) );
+regions
+(
+    sphereToCell { centre (0.007 0.030 0.008); radius 0.0035; fieldValues ( volScalarFieldValue alpha.water 1 volVectorFieldValue U (0 -1.5 0) ); }
+    sphereToCell { centre (0.014 0.034 0.013); radius 0.003; fieldValues ( volScalarFieldValue alpha.water 1 volVectorFieldValue U (0.1 -1.2 0) ); }
+    boxToCell { box (0.004 0.024 0.012) (0.008 0.028 0.016); fieldValues ( volScalarFieldValue alpha.water 1 volVectorFieldValue U (0 -1 0.05) ); }
+);
+D
+} > "$c/system/setFieldsDict"
+{ hdr dictionary controlDict; cat <<'D'
+application interFoam;
+startFrom startTime; startTime 0; stopAt endTime; endTime 0.03; deltaT 1e-4;
+writeControl timeStep; writeInterval 100; purgeWrite 0;
+writeFormat ascii; writePrecision 17; writeCompression off; timeFormat general; timePrecision 6;
+runTimeModifiable false; adjustTimeStep no; maxCo 0.5; maxAlphaCo 1; maxDeltaT 1;
+functions
+{
+    midParticles { type extractEulerianParticles; libs (fieldFunctionObjects); writeControl writeTime;
+        faceZone mid; alpha alpha.water; nLocations 4; }
+    outParticles { type extractEulerianParticles; libs (fieldFunctionObjects); writeControl writeTime;
+        faceZone outlet; alpha alpha.water; alphaThreshold 0.2; nLocations 2; }
+}
+D
+} > "$c/system/controlDict"
+{ hdr dictionary fvSchemes; cat <<'D'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    div(rhoPhi,U) Gauss upwind;
+    div(phi,alpha) Gauss vanLeer;
+    div(phirb,alpha) Gauss linear;
+    div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear orthogonal; }
+interpolationSchemes { default linear; }
+snGradSchemes { default orthogonal; }
+D
+} > "$c/system/fvSchemes"
+{ hdr dictionary fvSolution; cat <<'D'
+solvers
+{
+    alpha.water { nAlphaCorr 1; nAlphaSubCycles 1; cAlpha 1; MULESCorr no; nLimiterIter 3; }
+    "pcorr.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }
+    p_rgh { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 2000; }
+    p_rghFinal { $p_rgh; }
+    "U.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }
+}
+PIMPLE { momentumPredictor no; nOuterCorrectors 1; nCorrectors 3; nNonOrthogonalCorrectors 0; }
+relaxationFactors { equations { ".*" 1; } }
+D
+} > "$c/system/fvSolution"
+{ hdr uniformDimensionedVectorField g; echo 'dimensions [0 1 -2 0 0 0 0]; value (0 -9.81 0);'; } > "$c/constant/g"
+{ hdr dictionary turbulenceProperties; echo 'simulationType laminar;'; } > "$c/constant/turbulenceProperties"
+{ hdr dictionary transportProperties; cat <<'D'
+phases (water air);
+water
+{
+    transportModel Newtonian;
+    nu 1e-06;
+    rho 1000;
+}
+air
+{
+    transportModel Newtonian;
+    nu 1.48e-05;
+    rho 1;
+}
+sigma 0.07;
+D
+} > "$c/constant/transportProperties"
+{ hdr volVectorField U; cat <<'D'
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    walls { type noSlip; }
+    "(bottom|top)" { type pressureInletOutletVelocity; value uniform (0 0 0); }
+}
+D
+} > "$c/0/U"
+{ hdr volScalarField alpha.water; cat <<'D'
+dimensions [0 0 0 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    walls { type zeroGradient; }
+    "(bottom|top)" { type inletOutlet; inletValue uniform 0; value uniform 0; }
+}
+D
+} > "$c/0/alpha.water"
+{ hdr volScalarField p_rgh; cat <<'D'
+dimensions [1 -1 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    walls { type fixedFluxPressure; value uniform 0; }
+    "(bottom|top)" { type totalPressure; p0 uniform 0; value uniform 0; }
+}
+D
+} > "$c/0/p_rgh"
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 && setFields > log.setFields 2>&1) ||
+    { echo "fallingDrops: case generation failed"; exit 1; }
+cases+=("fallingDrops 0.03")
+clouds[fallingDrops]="0.01 0.02 0.03"  # compared to 1e-9 (they agree to ~1e-12)
 
 # --- run and compare -----------------------------------------------------------
 fields="alpha.water U p_rgh p phi"
@@ -586,7 +866,7 @@ for entry in "${cases[@]}"; do
     tol=${tolerance[$name]:-2e-7}
     unset VELA_EMULATE_V1912_ALIASING
     if [ -n "${aliased[$name]:-}" ]; then
-        for aliasMode in odd even 3d; do
+        for aliasMode in ${aliasModes[$name]:-odd even 3d}; do
             rm -rf "$v" && cp -r "${v}_pristine" "$v"
             VELA_EMULATE_V1912_ALIASING=$aliasMode vela "$v" "$v/log.vela" || break
             cmpFields "$v/$t" "$c/$t" "$tol" $fields ${extraFields[$name]:-} > /dev/null && break
@@ -602,6 +882,10 @@ for entry in "${cases[@]}"; do
     if [ -f "$c/$t/uniform/sixDoFRigidBodyMotionState" ] || [ -f "$c/$t/uniform/rigidBodyMotionState" ]; then
         python3 "$HERE/../solvers/compare_body_state.py" "$v/$t" "$c/$t" "$tol" || fail=1
     fi
+    for tc in ${clouds[$name]:-}; do
+        echo "  clouds at $tc:"
+        python3 "$HERE/../functionObjects/compare_clouds.py" "$v/$tc" "$c/$tc" 1e-9 || fail=1
+    done
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
     b=$(grep -E "^deltaT|^Time =" "$c/log.interFoam" || true)
     if [ "$a" = "$b" ]; then
@@ -617,6 +901,15 @@ for entry in "${cases[@]}"; do
         cat "${v}_control/compare.txt"; fail=1
     else
         echo "  must-fail control: detected (as required)"
+    fi
+    if [ -n "${clouds[$name]:-}" ]; then
+        tc=${clouds[$name]##* }
+        if python3 "$HERE/../functionObjects/compare_clouds.py" "${v}_control/$tc" "$c/$tc" 1e-9 > "${v}_control/clouds.txt"; then
+            echo "  must-fail control (clouds): PASSED the comparison, so the gate cannot see nu.water x 1.001"
+            cat "${v}_control/clouds.txt"; fail=1
+        else
+            echo "  must-fail control (clouds): detected (as required)"
+        fi
     fi
     unset VELA_EMULATE_V1912_ALIASING
 done

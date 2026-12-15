@@ -86,9 +86,9 @@ pressure of 1e5 Pa and the pressure solver stalls.
 |---|---|
 | `type` | `hePsiThermo`, `heRhoThermo` |
 | `mixture` | `pureMixture` (multi-species mixtures: `reactingFoam`, see [combustion.md](combustion.md)) |
-| `transport` | `const` (`mu`, `Pr`), `sutherland` (`As`, `Ts`), `polynomial` (`muCoeffs<8>`, `kappaCoeffs<8>`) |
+| `transport` | `const` (`mu`, `Pr`), `sutherland` (`As`, `Ts`), `polynomial` (`muCoeffs<8>`, `kappaCoeffs<8>`), `WLF` (`mu0`, `Tr`, `C1`, `C2`, `Pr`: `mu = mu0 exp(-C1 (T - Tr)/(C2 + T - Tr))`; v1912 builds it only with `eConst`, `rhoConst` and `e` in `heRhoThermo`) |
 | `thermo` | `hConst` (`Cp`, `Hf`), `eConst` (`Cv`, `Hf`), `janaf` (`Tlow`, `Thigh`, `Tcommon`, `lowCpCoeffs`, `highCpCoeffs`; molar coefficients, temperatures clamped to [Tlow, Thigh] in the temperature iteration), `hPolynomial` (`CpCoeffs<8>`, `Hf`; the sensible enthalpy is the integral of Cp from 298.15 K) |
-| `equationOfState` | `perfectGas`; with `heRhoThermo` also `rhoConst` (`rho`), `incompressiblePerfectGas` (`pRef`), `perfectFluid` (`R`, `rho0`), `rPolynomial` (`C`, five coefficients) and `icoPolynomial` (`rhoCoeffs<8>`, rho a polynomial in T) |
+| `equationOfState` | `perfectGas`; with `heRhoThermo` also `rhoConst` (`rho`), `incompressiblePerfectGas` (`pRef`), `perfectFluid` (`R`, `rho0`), `rPolynomial` (`C`, five coefficients), `icoPolynomial` (`rhoCoeffs<8>`, rho a polynomial in T), `Boussinesq` (`rho0`, `T0`, `beta`: `rho0 (1 - beta (T - T0))`) and `adiabaticPerfectFluid` (`p0`, `rho0`, `gamma`, `B`: `rho0 ((p + B)/(p0 + B))^(1/gamma)`); `PengRobinsonGas` (`Tc`, `Vc`, `Pc`, `omega`) in both: the compressibility Z from the cubic and its departure functions added to H, Cp and Cp - Cv, in the combinations v1912 builds |
 | `specie` | `specie` (`molWeight`) |
 | `energy` | `sensibleEnthalpy` (`h`), `sensibleInternalEnergy` (`e`) |
 
@@ -146,8 +146,16 @@ Local time stepping (`default localEuler`; every ddt entry must then be
 of each cell from `maxCo` (and, transonic, the psi flux), limited by
 `maxDeltaT`, smoothed with `rDeltaTSmoothingCoeff` and damped with
 `rDeltaTDampingCoeff`. The field `rDeltaT` is written with the results and
-read on a restart. Not yet with decomposed runs or coupled (cyclic, AMI)
-patches.
+read on a restart. Cyclic patches and decomposed runs (processor,
+processorCyclic) are supported: the smoothing wave crosses them in
+OpenFOAM's order, and the damping also applies to the boundary values (as
+v1912's whole-field `max`). cyclicAMI, cyclicACMI and cyclicPeriodicAMI
+patches too, as v1912's FaceCellWave (an AMI face starts unchanged; an
+uncovered ACMI face receives nothing), also with an AMI pair split between
+processors. Gated decomposed
+(`tests/parallel/parallel_validation.sh`: ductLTS on 2 and 4 ranks,
+forwardStepLTS for rhoCentralFoam on 4, cavityAMILTS cut at and along its
+AMI, ~1e-9..1e-11 against OpenFOAM's decomposed runs).
 
 ### Moving meshes
 
@@ -173,8 +181,7 @@ see [solvers.md](solvers.md)) follow OpenFOAM v1912's rhoPimpleFoam:
 
 ## Not yet supported
 
-Refused by name until implemented: local time stepping in decomposed runs
-or with coupled patches (`localEulerCoupled`). On moving meshes: other
+Refused by name until implemented, on moving meshes: other
 than Euler time schemes, local time stepping, the transonic pressure
 equation and `compressible::alphatJayatillekeWallFunction`;
 rhoSimpleFoam and the buoyant solvers refuse moving meshes.
@@ -206,6 +213,9 @@ the turbulent cases also compare the model's fields, nut and alphat):
 | cavityECrankNicolson | rhoPimpleFoam | `CrankNicolson 0.7`, e, 3 outer correctors, SIMPLEC |
 | ductLTS | rhoPimpleFoam | angledDuctLTS: `localEuler`, k-epsilon, explicit porosity, 20 iterations; also compares rDeltaT |
 | ductLTSTransonic | rhoPimpleFoam | the same with the transonic formulation, rDeltaT damping and maxDeltaT |
+| cavityAMILTS | rhoPimpleFoam | the laminar cavity in two blocks joined by a non-conformal cyclicAMI pair, `localEuler` with rDeltaT smoothing across it; also compares rDeltaT |
+| channelACMILTS | rhoPimpleFoam | a laminar air channel on the oscillatingInletACMI2D mesh (static), `localEuler` with rDeltaT smoothing across its cyclicACMI pair (uncovered faces receive nothing); also compares rDeltaT |
+| channelPeriodicAMILTS | rhoPimpleFoam | the same on the oscillatingInletPeriodicAMI2D mesh moved to t = 0.1 (rotational cyclicPeriodicAMI, static) |
 | cavityJayatilleke | rhoPimpleFoam | `compressible::alphatJayatillekeWallFunction` on heated and cooled walls (30 m/s lid, y+ 4..15), nutUSpaldingWallFunction lid |
 | squareBendRNGkEpsilon, -realizableKE, -LaunderSharmaKE | rhoSimpleFoam | the other k-epsilon models; mixing-length inlet with the model's Cmu |
 | squareBendV2f, squareBendKEpsilonPhitF | rhoSimpleFoam | elliptic-relaxation models, from a k-epsilon start |
@@ -228,6 +238,84 @@ Each comparison has a must-fail control (viscosity x 1.001 must fail the
 comparison), and a determinism gate runs sineWave twice with binary output
 (identical bytes) and once with As changed by one ULP (different bytes).
 
+## overRhoPimpleDyMFoam: overset meshes
+
+`application overRhoPimpleDyMFoam;` runs rhoPimpleFoam on overset meshes
+in motion (`src/solvers/over_rho_pimple.cpp`, a `dynamicOversetFvMesh` in
+`constant/dynamicMeshDict`), with the stencils (inverseDistance,
+cellVolumeWeight) and overset matrix rows of
+[overPimpleDyMFoam](solvers.md#overpimpledymfoam-overset-meshes). As
+OpenFOAM v1912's solver:
+
+- before the time step, with `correctPhi`, `divrhoU = div(absolute phi)`
+  is stored on the old mesh; on the first outer corrector the mesh moves,
+  the stencil is rebuilt and every field is interpolated in its
+  interpolated cells (divrhoU and dpdt included). Old levels are
+  interpolated only where OpenFOAM's hash-ordered field loop visits the
+  field before its old level (on twoSimpleRotors `U_0`, `p_0`, `K_0` and
+  `h_0` are, `rho_0` is not);
+- `rhoUf` keeps its value on faces of the old face mask and takes
+  `interpolate(rho U)` elsewhere and on the boundary, `phi = Sf . rhoUf`;
+  `correctPhi` solves pcorr with p's overset patches (so with the overset
+  rows), then phi is masked by the face mask, U by the cell mask, and phi
+  is made relative to the mesh motion;
+- `rhoEqn` is a matrix solve with the overset rows (solver `rho`);
+- the pressure equation uses an interpolated `1/A`, `HbyA` constrained,
+  `ddtCorr` from `rhoUf` weighted by the old face mask,
+  `U = cellMask (HbyA - rAU grad p)`, `rhoUf` corrected, dpdt with
+  `-div(meshPhi, p)` and `phi *= faceMask` at the end. The Courant number
+  sums `|phi|` over the faces of each cell, interpolated in the
+  interpolated cells. On a dynamic mesh dpdt is written, and read at a
+  restart.
+
+Laminar, kEpsilon and realizableKE flow are validated; other turbulence
+models (kOmegaSST: from the tutorial's uniform start OpenFOAM's own result
+moves by 1e-2 under a 1e-12 change of the rotation speed), MRF, local time
+stepping, the transonic and consistent pressure equations and
+`moveMeshOuterCorrectors` are refused by name.
+
+`tests/compressible/overset_validation.sh` runs the twoSimpleRotors
+tutorial (cellVolumeWeight, two rotors) for 10 fixed steps, also with
+`ddtCorr`, with two outer correctors and with kEpsilon and realizableKE,
+and compares U, p,
+T, rho, phi, rhoUf, dpdt and cellTypes (and k, epsilon, nut, alphat) (~5e-10 of the largest value; tolerance 1e-8).
+div(phi,h) is linear there: h starts uniform, and limitedLinear then
+depends on round-off (both codes 5e-8 apart after one step otherwise).
+Each comparison has a must-fail control (Cp x 1.001), and a determinism
+gate requires identical bytes from two runs and different bytes after a
+one-ULP change of Cp.
+
+## overRhoSimpleFoam: steady flow on overset meshes
+
+`application overRhoSimpleFoam;` runs rhoSimpleFoam on overset meshes
+(`src/solvers/over_rho_simple.cpp`, a `dynamicOversetFvMesh` in
+`constant/dynamicMeshDict`). As OpenFOAM v1912's solver, the mesh is
+updated once at the start (the motion solver at the start time, then the
+stencil), before any field is read. Each SIMPLE iteration:
+
+- the relaxed momentum equation is solved with `-cellMask grad(p)`;
+- rhoSimpleFoam's energy equation, with the overset rows of h;
+- the pressure equation uses `1/A` and `H` interpolated in the
+  interpolated cells, `rhorAUf = faceMask interpolate(rho rAU)`,
+  `HbyA = cellMask rAU H` (constrained), `phiHbyA = interpolate(rho)
+  flux(HbyA)`, adjustPhi and, with `oversetAdjustPhi yes` in SIMPLE, the
+  fringe flux balance; then p relaxed, `U = HbyA - rAU cellMask grad(p)`,
+  the pressure limits, the closed-volume correction and `rho =
+  thermo.rho()` relaxed.
+
+Laminar, kEpsilon and realizableKE flow are validated; other turbulence
+models, MRF, the transonic and consistent (SIMPLEC) pressure equations are refused by name.
+
+`tests/compressible/overset_validation.sh` also runs the hotCylinder
+tutorial (inverseDistance, kEpsilon, heRhoThermo) for 5 iterations, plus a
+laminar, an oversetAdjustPhi and a realizableKE variant, and compares U, p, T, rho, phi,
+k, epsilon, nut, alphat and cellTypes (~5e-11; laminar ~2e-8 with
+tolerance 1e-7, because the large laminar `rAU` turns the round-off of the
+converged absolute pressure into U differences that OpenFOAM's own
+tolerance cannot reduce). Two typos of the tutorial are fixed in the copy
+(a missing `;` after epsilon's `inletValue`, and `diffusivity uniform 1`).
+Must-fail control and determinism as above.
+
 ## sonicFoam: trans-sonic and supersonic gas flow
 
 `velaSonic` (or `vela` with `application sonicFoam`) follows OpenFOAM
@@ -246,6 +334,19 @@ correction. As in OpenFOAM, sonicFoam has no pressure limits,
 (a `rho` file is not read) and does not write rho. psi's old-time level is
 created by its first use in the first pressure equation, after the first
 energy equation, as in OpenFOAM.
+
+`application sonicDyMFoam;` runs it on a moving mesh, as OpenFOAM v1912's
+sonicDyMFoam: divrhoU is taken on the old mesh, the time step is adjusted
+from the Courant number (`adjustTimeStep` is honoured here, with
+setInitialDeltaT at the start), the mesh moves once per step before the
+continuity equation (the motion solver's non-final settings), with
+`correctPhi` (default on) phi comes from `rhoUf` and is corrected by pcorr
+(whose `fvm::ddt(psi, pcorr)` creates psi's old level, so in the first step
+psi's old level is the initial psi); `phid` is made relative to the motion
+(`phid -= interpolate(psi) meshPhi`), `fvm::ddt(psi, p)` takes the old
+volumes, `rhoUf` is corrected after every pressure corrector, and rho is
+NOT reset to thermo.rho() at the end of the step. rhoUf and meshPhi are
+written.
 
 Refused by name until implemented: time schemes other than Euler, MRF
 zones, fvOptions on the pressure equation. Laminar, RAS and LES models
@@ -270,6 +371,7 @@ alphat for prism) to 1e-6 of the largest value (in practice 1e-12):
 | shockTube (to t = 0.007, 700 steps) | setFields initial state, the tutorial's limitedLinear schemes |
 | forwardStep (to t = 0.05) | Mach 3 over a step, nOuterCorrectors 2; e, K and div(phiv,p) with linearUpwind |
 | prism (to t = 1e-4, 200 steps) | k-epsilon with wall functions, compressible::alphatWallFunction, `supersonicFreestream` far field, `waveTransmissive` outlet, limitedLinearV |
+| movingCone, -NoCorrectPhi (to t = 2e-6, 71 steps) | sonicDyMFoam: the tutorial's cone moving at 160 m/s (velocityComponentLaplacian, movingWallVelocity, wedge), correctPhi on and off, adjusted time step; also rhoUf, meshPhi and cellMotionUx (~4e-9). The air starts uniform, so the tutorial's vanLeer schemes are linearUpwind (with vanLeer both codes are 2e-2 apart after one step) |
 
 Two tutorial settings are changed where a round-off difference from the
 linear solvers would switch a discrete decision: forwardStep starts from a
@@ -441,8 +543,8 @@ central schemes of Kurganov and Tadmor in the form of Greenshields et al.
   entry `localEuler`): rhoCentralFoam's `setRDeltaT.H`, rDeltaT =
   max(1/maxDeltaT, sum of the face wave speeds/(2 maxCo V)) per cell
   (`maxCo`, `maxDeltaT` and `rDeltaTSmoothingCoeff`, default 0.02, from
-  `controlDict`), smoothed; the boundary takes the unsmoothed cell values,
-  and rDeltaT is written.
+  `controlDict`), smoothed (also across cyclic and processor faces); the
+  boundary takes the cell values, and rDeltaT is written.
 
 It needs `hePsiThermo` with `sensibleInternalEnergy` (`const` or `sutherland`
 transport, `hConst`, `eConst` or `janaf`) and the Euler or localEuler time
@@ -455,6 +557,18 @@ tolerance rather than to round-off.
 As in OpenFOAM v1912's rhoCentralFoam, fvOptions act only on the
 turbulence model equations (their sources for rho, U and e are not
 applied) and `constant/MRFProperties` is not read; the log says so.
+
+`application rhoCentralDyMFoam;` runs the same on a moving mesh (a
+`dynamicMotionSolverFvMesh` in `constant/dynamicMeshDict`), as OpenFOAM
+v1912's rhoCentralDyMFoam: the time step is set first, from the previous
+step's Courant number (none at the first step, so it grows by 1.2), then
+the mesh moves (the motion solver's non-final settings: there is no PIMPLE
+loop) and the fluxes are built on the moved mesh with the volume fluxes
+relative to the motion (`phiv -= meshPhi`) and the pressure work absolute
+(`phiEp += meshPhi (a_pos p_pos + a_neg p_neg)`); the explicit updates and
+the viscous corrections take the old cell volumes on their old levels.
+There is no correctPhi, face momentum or dpdt. Local time stepping on a
+moving mesh is refused.
 
 Refused by name until implemented: other time schemes, `heRhoThermo` and
 the enthalpy.
@@ -486,6 +600,7 @@ every time step of the adjustable time stepping:
 | forwardStepRarefied | viscous forwardStep with the step a `maxwellSlipU` (thermal creep and curvature) and `smoluchowskiJumpT` wall |
 | forwardStepLTS (60 steps) | viscous forwardStep with local time stepping, JANAF thermodynamics (both coefficient ranges) and Sutherland viscosity; also compares rDeltaT |
 | forwardStepFvOptions | k-omega SST with fvOptions sources for U, e and k (only k's applied) and an MRFProperties file (not read) |
+| movingCone (to t = 2e-6, about 900 steps) | rhoCentralDyMFoam: the tutorial's cone moving at 160 m/s (velocityComponentLaplacian motion, movingWallVelocity, viscous, wedge); also meshPhi and cellMotionUx (~8e-10; the whole tutorial, 8650 steps to 2e-5, agrees to 7e-9 with identical time steps) |
 
 forwardStep is chaotic over long times (OpenFOAM's own round-off grows to
 5e-4 by t = 0.5), so the gate stops at t = 0.05. Each comparison has a

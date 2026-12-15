@@ -15,7 +15,7 @@ data-parallel kernel. Existing OpenFOAM cases (`constant/polyMesh`, `0/`,
 `system/`, `constant/`) are read directly and results are written as
 OpenFOAM time folders, so ParaView and existing post-processing keep working.
 
-> **Status: 0.4 released, early development.** `vela` runs 57 OpenFOAM v1912 applications, each checked
+> **Status: 0.5 released, early development.** `vela` runs 69 OpenFOAM v1912 applications, each checked
 > against OpenFOAM on its tutorials (see each page's Validation section).
 > Settings VelaCFD does not apply exactly are reported, never skipped
 > silently. On a 1M-cell case an A100 runs about 18x faster than one
@@ -37,9 +37,12 @@ OpenFOAM time folders, so ParaView and existing post-processing keep working.
 | Sources | fvOptions, MRF, coded boundary conditions and sources | [fvOptions](docs/fv-options.md), [coded](docs/coded.md) |
 | Post-processing | dozens of function objects (forces, probes, sets, surfaces, fieldAverage, streamLine, vtkWrite, ...) and `-postProcess` | [function objects](docs/function-objects.md) |
 | Scale | decomposed multi-GPU runs with `mpirun -np N vela -parallel` | [parallel](docs/parallel.md) |
+| Sweeps | many small cases at once on one GPU with `vela ensemble`, each bit-identical to its single run | [ensemble](docs/ensemble.md) |
 
 `vela -help` lists every supported application, model, boundary condition
 and scheme for the build you have.
+Coming from OpenFOAM? See [Migrating from OpenFOAM](docs/migrating-from-openfoam.md)
+and the [supported-features matrix](docs/features.md).
 
 ## Running
 

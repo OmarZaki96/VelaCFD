@@ -3,9 +3,12 @@
 `vela` runs a case whose `application` is `fireFoam` with the solver of
 OpenFOAM v1912's fireFoam: transient buoyant reacting flow solved for
 `p_rgh`, with a single-step global reaction, a turbulent combustion model,
-radiation and the optional hydrostatic initialisation of `p_rgh`. The
-Lagrangian cloud, the surface film and the pyrolysis regions of fireFoam
-must be inactive (see [Not yet supported](#not-yet-supported)).
+radiation and the optional hydrostatic initialisation of `p_rgh`. A
+`reactingOneDim` pyrolysis region runs with the gas frozen
+(`solvePrimaryRegion false`) or coupled to it (see
+[Pyrolysis region](#pyrolysis-region)).
+The Lagrangian cloud and the surface film of fireFoam must be inactive
+(see [Not yet supported](#not-yet-supported)).
 
 ## Thermophysical model
 
@@ -41,9 +44,17 @@ recomputed, as in v1912.
 | --- | --- |
 | `EDM` (eddyDissipationDiffusionModel) | `rho min(Y_fuel, Y_O2/s) max(CEDC epsilon/k, Cd nuEff/delta^2)`, delta the cube root of the cell volume |
 | `infinitelyFastChemistry` | `rho min(Y_fuel, Y_O2/s) / (C dt)` |
+| `diffusion` | `C muEff |grad(Y_fuel) & grad(Y_oxidant)|` where both are >= 0 (`oxidant` defaults to O2; 0 if it is not a specie) |
+| `FSD` | flame surface density (LES kEqn only): `|grad ft| pc omegaFuelBar`, below |
+| `zoneCombustion` | another of these models (named in `constant/zoneCombustionProperties`) acting only in the cell zones `zones` of `zoneCombustionCoeffs` |
 
 `EDMCoeffs` reads `semiImplicit`, `CEDC` and `Cd` (all required);
-`infinitelyFastChemistryCoeffs` reads `semiImplicit` and `C`. `active false`
+`infinitelyFastChemistryCoeffs` reads `semiImplicit` and `C`;
+`diffusionCoeffs` reads `semiImplicit`, `C` and `oxidant`. With
+`zoneCombustion`, v1912 takes only the model type from
+`zoneCombustionProperties`: `active` and the `<model>Coeffs` still come
+from `combustionProperties`, and the species sources and Qdot are zeroed
+outside the zones. `active false`
 turns the combustion off. With `semiImplicit no` the specie sources are the
 explicit `wFuel * stoich`; with `yes` they are split as in v1912 into an
 implicit part on the specie and an explicit part on its residual
@@ -51,11 +62,27 @@ implicit part on the specie and an explicit part on its residual
 energy equation and is written as `Qdot`. EDM needs k and epsilon: the
 kEpsilon family, or the LES model kEqn (epsilon = Ce k^1.5/delta).
 
+`FSDCoeffs` reads `semiImplicit`, `Cv`, `ftVarMin`, `fuel` and
+`reactionRateFlameArea relaxation` with `relaxationCoeffs` (`C`, `alpha`
+and a sub-dictionary named by `fuel` with `omega0`, `eta`, `sigmaExt`,
+`omegaMin`). Each outer iteration it computes the mixture fraction `ft =
+(s Y_fuel - (Y_O2 - 0.23))/(s + 0.23)`, the strain rate along its gradient
+plus `alpha epsilon/k`, and solves the flame-area rate `FSDomega` (read
+from `0/FSDomega`, solvers `FSDomega` and `FSDomegaFinal`, scheme
+`div(phi,FSDomega)`, then clipped to [0, omega0]) with v1912's relaxation
+source. The fuel rate integrates `FSDomega` over a beta pdf of ft (300
+bins, variance `Cv delta^2 |grad ft|^2`) and a progress variable from the
+first two product species (an inert specie on both sides of the reaction,
+such as N2, counts, as in v1912). It needs `div(U)` (Gauss linear) in
+fvSchemes. `ft` and `FSDomega` are written.
+
 ## Radiation
 
 `constant/radiationProperties` may select `none`, `P1` or `fvDOM` (see
-[radiation](heat-transfer.md)). With fvDOM, `absorptionEmissionModel` may be
-`constantAbsorptionEmission` or `greyMeanAbsorptionEmission`: the
+[radiation](heat-transfer.md), which also covers the banded models,
+`constantScatter` and the `mixtureFractionSoot` soot field). With fvDOM,
+`absorptionEmissionModel` may be `constantAbsorptionEmission` or
+`greyMeanAbsorptionEmission` (among others): the
 absorption coefficient is the sum over the listed species of their mole
 fraction times `p / 1 atm` times a polynomial in T (or 1/T with
 `invTemp true`), with the coefficients of the range that contains T
@@ -89,12 +116,54 @@ result is written to `0/ph_rgh` and copied into `p_rgh`. The
 on inflow faces) needs that field. With `adjustTimeStep yes` the time step
 follows fireFoam's setMultiRegionDeltaT (at most 1.2 times the previous one).
 
+## Pyrolysis region
+
+`constant/pyrolysisZones` with one active `reactingOneDim` zone adds the
+solid region it names (`constant/<region>/polyMesh`, as
+extrudeToRegionMesh writes it, coupled to the gas through `mappedWall` or
+`mappedPatch` patches). Each step, before the gas, the region evolves as
+OpenFOAM v1912's: the solid reactions (`irreversibleArrheniusSolidReaction`
+with `Tcrit`; `useChemistrySolvers false` takes the rates of the current
+state, `useChemistrySolvers true`, the default, integrates each cell's
+solid and gas masses and a temperature that follows the heat of reaction
+over the step with the `ode` chemistry solver's `seulex` as v1912 does,
+from `initialChemicalTimeStep`, `absTol` and `relTol` in
+`chemistryProperties`), the mass loss
+(`moveMesh true` shrinks each one-dimensional column along the coupled
+face normal and writes `meshPhi` and the moved points; `moveMesh false`
+solves the solid density), the in-depth radiation (`qrHSource`, with
+`opaqueSolid` and `greyMeanSolidAbsorptionEmission`), the solid species and
+the enthalpy equation with `nNonOrthCorr` correctors. The solid thermo is
+`heSolidThermo` with `reactingMixture`, `constIso` transport, `hConst`
+thermo, `rhoConst` and `sensibleEnthalpy`. Temperature conditions:
+`fixedValue`, `zeroGradient` and `fixedIncidentRadiation`
+(`kappaMethod solidThermo`). The time step honours `maxDi` through
+fireFoam's multi-region time step, and the region writes `T`, `p`, `qr`,
+the species and their initial masses (`<Y>0`), `rho`, `chemistryQdot` and
+`phiGas` at each write time; the log has OpenFOAM's pyrolysis lines and
+totals.
+
+With the gas solved (`solvePrimaryRegion true`) the region evolves at the
+start of each step, before the gas, and the two couple through the mapped
+walls: `compressible::turbulentTemperatureRadCoupledMixed` on both sides
+(the panel with `kappaMethod solidThermo` and `qrNbr qr`, the gas with
+`kappaMethod fluidThermo` and its own radiative flux `qr`), the gas walls'
+emissivity from the panel's solid (`opaqueDiffusive` with
+`solidAbsorption` in `boundaryRadiationProperties`, grey fvDOM walls),
+`mappedFlowRate` on the gas velocity (from the region's `phiGas`, which
+v1912's reactingOneDim never updates: it stays zero) and
+`totalFlowRateAdvectiveDiffusive` on the fuel. A `mappedField` qr in the
+panel keeps its file value (v1912 only evaluates it with `qrHSource`).
+
 ## Not yet supported
 
 Refused with an `unsupported [...]` error: active Lagrangian clouds
-(`reactingCloud1Properties`), a surface film model, active pyrolysis
-regions, `solvePrimaryRegion false`, `sensibleInternalEnergy`, other
-combustion models, `consistent`, local time stepping and MRF zones.
+(`reactingCloud1Properties`), a surface film model, an active pyrolysis
+region coupled to a surface film (`filmPyrolysisRadiativeCoupledMixed`),
+other ODE solvers than `seulex` (with `useChemistrySolvers true`), solid
+reactions with several left-hand-side species (with `useChemistrySolvers
+true`), more than one pyrolysis zone, `sensibleInternalEnergy`, other combustion models,
+`consistent`, local time stepping and MRF zones.
 
 ## Validation
 
@@ -106,3 +175,18 @@ convected upwind and every equation is solved to 1e-13, and all fields
 (including ph_rgh, G, qr and the ray intensities) agree to about 1e-11; the
 gate compares at 1e-9, with must-fail controls (CH4 molecular weight +0.1%)
 and a determinism gate.
+
+`tests/combustion/pyrolysis_validation.sh` runs the tutorial
+simplePMMApanel (3000 s, the columns shrinking), a restart of it from
+OpenFOAM's 1000 s, and the panel with oppositeBurningPanels' wood/char
+solid (`moveMesh false`, 100 s), the same panel with the ODE chemistry
+starting at 600 K (10 s), and the oppositeBurningPanels tutorial on a
+coarser mesh with the panels coupled to the gas (20 steps, the tutorial's
+ODE chemistry). The panel's and the gas's fields, the moved points and
+the log's pyrolysis lines agree to about 1e-12; the gate compares at
+1e-9, with must-fail controls (Arrhenius A +0.1%, the wood's conductivity
++0.1%). With the ODE chemistry the first step agrees exactly; after it
+the rates, the change of the integrated masses over the step, turn the
+1e-15 differences of T the conduction solve leaves into about 3e-7 (as
+OpenFOAM does against itself with A changed by 1e-14), so that case
+compares its later times at 1e-6.

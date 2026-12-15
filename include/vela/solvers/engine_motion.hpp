@@ -12,8 +12,16 @@
 namespace vela::fv {
 class MeshMotion;
 }
+namespace vela::io {
+class Dictionary;
+}
 
 namespace vela::solvers {
+
+// User time units per second of an engine time (constant/engineGeometry):
+// crankConRod (the default) runs in crank-angle degrees, 6 rpm per second;
+// freePiston in seconds (1).
+double engineUserTimeScale(const io::Dictionary& engineGeometry);
 
 class EngineMotion : public LaplacianMotion {
 public:

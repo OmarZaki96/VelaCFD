@@ -22,13 +22,16 @@
 #include <vector>
 
 #include "vela/solvers/inter.hpp"
+#include "vela/solvers/surface_film.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::solvers {
 
 class CompressibleInterSolver : public InterSolver {
 public:
-    CompressibleInterSolver(const std::string& caseDir, std::ostream& log);
+    // movingMesh: compressibleInterDyMFoam (the mesh of a dynamicMeshDict
+    // moves; its own alpha sources and pressure equation).
+    CompressibleInterSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false);
     ~CompressibleInterSolver() override;
 
     void step() override;
@@ -64,6 +67,16 @@ public:
     // One phase's part of the p_rgh equation (p_rghEqnComp): the diagonal
     // and source per cell, with pos(alpha) applied.
     void phaseCompressibility(int phase, Array<scalar>& diag, Array<scalar>& source);
+    // compressibleInterDyMFoam's form: ddt(rho) + psi correction(fvm::ddt(
+    // p_rgh)) + div(phi, rho) - Sp(div(phi), rho), unscaled.
+    void phaseCompressibilityDyM(int phase, Array<scalar>& diag, Array<scalar>& source);
+    // Start of a compressibleInterDyMFoam step, before the mesh moves:
+    // divU = div(absolute(phi)) (CorrectPhi's) and divUp =
+    // div(absolute(phi), p) (TEqn's), on the old mesh.
+    void storeDyMDivergences();
+    // fvc::div(phi) inside the alpha sub-cycles: divided by the sub-cycle
+    // volumes on a moving mesh.
+    void divSubCycle(const fv::surfaceScalarField& phi, Array<scalar>& out) const;
     // M & p_rgh for a diagonal matrix: (source - diag p_rgh)/(-V).
     void diagonalAction(const Array<scalar>& diag, const Array<scalar>& source, Array<scalar>& out) const;
     // Turbulence (compressibleInterPhaseTransportModel, mixture form): a
@@ -73,6 +86,21 @@ public:
     // alphat = rho nut/Prt (alphatWallFunction faces with their own Prt).
     void updateAlphat();
     void correctTurbulence(bool finalIter);
+    // simulationType twoPhaseTransport (compressibleInterPhaseTransportModel
+    // with a model per phase, constant/turbulenceProperties.<phase>):
+    // laminar Stokes or Maxwell (viscoelastic) phases on the phase's
+    // alpha, density and alphaRhoPhi.
+    bool addPhaseStresses(fv::fvVectorMatrix& UEqn, const fv::volTensorField& gradU) override;
+    // alphaRhoPhi of each phase: interpolate(rho_1) alphaPhi10 and
+    // interpolate(rho_2) (phi - alphaPhi10), after the phase fraction on
+    // the internal faces (all faces at construction).
+    void correctPhasePhi();
+    // The phases' models: the Maxwell stress equations.
+    void correctPhaseTransport(bool finalIter);
+    // Old-time levels at the step start (sigma, the phase fraction).
+    void phaseTransportStepStart();
+    void phaseTransportWriteData(std::vector<io::FieldData>& data) const;
+    struct PhaseTransport;
 
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
@@ -87,6 +115,8 @@ private:
     void readThermo();
 
     void createAlphat();
+    void readPhaseTransport();
+    std::vector<std::shared_ptr<PhaseTransport>> phaseTransport_;  // shared: incomplete type here
 
     io::FieldData Tdata_, pData_, alphatData_;
     std::unique_ptr<fv::volScalarField> T_, KE_, alphat_;
@@ -102,6 +132,22 @@ private:
     // Face flux of phase 2: phi - alphaPhi1 (time-averaged over sub-cycles).
     Array<scalar> alphaPhi2_;
     long long stepCount_ = 0;
+    // compressibleInterFilmFoam: the surface film and its sources of the
+    // current step (thermoSingleLayer::Srho and Sh, per cell).
+    std::unique_ptr<SurfaceFilm> film_;
+    bool vofMelting_ = false;  // a VoFSolidificationMeltingSource option
+    Array<scalar> filmSrho_, filmSh_;
+    // compressibleInterDyMFoam: its formulation, and the divergences of
+    // the start of the step.
+    bool dym_ = false;
+    Array<scalar> divU0_, divUp0_;
+};
+
+// compressibleInterDyMFoam.
+class CompressibleInterDyMSolver : public CompressibleInterSolver {
+public:
+    CompressibleInterDyMSolver(const std::string& caseDir, std::ostream& log)
+        : CompressibleInterSolver(caseDir, log, true) {}
 };
 
 }  // namespace vela::solvers

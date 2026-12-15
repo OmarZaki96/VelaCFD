@@ -272,13 +272,13 @@ void testDamBreak(bool reacting) {
 
 void testRefusesUnknownDrag() {
     TempDir d("euler4");
-    writeBox(d.str(), "1027", "SyamlalOBrien");
+    writeBox(d.str(), "1027", "unknownDrag");
     std::ostringstream log;
     bool refused = false;
     try {
         solvers::TwoPhaseEulerSolver s(d.str(), log);
     } catch (const io::UnsupportedError& e) {
-        refused = std::string(e.what()).find("SyamlalOBrien") != std::string::npos;
+        refused = std::string(e.what()).find("unknownDrag") != std::string::npos;
     }
     CHECK(refused);
 }
@@ -304,8 +304,8 @@ void testRefusesUnknownLift() {
     CHECK(refused);
 }
 
-// reactingTwoPhaseEulerFoam: turbulent dispersion is not implemented in
-// this mode yet and is refused.
+// reactingTwoPhaseEulerFoam: phase transfer models other than deposition
+// are refused by name.
 void testReactingRefusesPhaseTransfer() {
     TempDir d("euler6");
     writeBox(d.str(), "1027", "SchillerNaumann");
@@ -319,7 +319,7 @@ void testReactingRefusesPhaseTransfer() {
     try {
         solvers::TwoPhaseEulerSolver s2(d.str(), log);
     } catch (const io::UnsupportedError& e) {
-        refused = std::string(e.what()).find("reactingTwoPhaseEulerFoam") != std::string::npos;
+        refused = std::string(e.what()).find("model spherical") != std::string::npos;
     }
     CHECK(refused);
 }
@@ -332,21 +332,21 @@ void testThermalPhaseChangeRefusesSaturationModel() {
     std::string s = readText(f);
     replaceOnce(s, "type basicTwoPhaseSystem;",
                 "type thermalPhaseChangeTwoPhaseSystem;\nphaseChange on;\n"
-                "saturationModel { type polynomial; C<8> (0 0 0 0 0 0 0 0); }");
+                "saturationModel { type ArdenBuck; }");
     writeText(f, s);
     std::ostringstream log;
     bool refused = false;
     try {
         solvers::TwoPhaseEulerSolver s2(d.str(), log);
     } catch (const io::UnsupportedError& e) {
-        refused = std::string(e.what()).find("saturation model polynomial") != std::string::npos;
+        refused = std::string(e.what()).find("saturation model ArdenBuck") != std::string::npos;
     }
     CHECK(refused);
 }
 
-void testInterfaceCompositionRefusesHenry() {
-    // Henry needs a multi-component liquid (const/eConst species), which is
-    // not implemented: the case is refused by name.
+void testInterfaceCompositionRefusesUnknownModel() {
+    // A composition model type v1912 does not have is refused by name
+    // (all four v1912 types are implemented).
     TempDir d("euler8");
     writeBox(d.str(), "1027", "SchillerNaumann");
     makeReacting(d.str());
@@ -357,22 +357,21 @@ void testInterfaceCompositionRefusesHenry() {
                 "heatTransfer.air ((air in water) { type spherical; residualAlpha 1e-4; });\n"
                 "heatTransfer.water ((air in water) { type RanzMarshall; residualAlpha 1e-4; });\n"
                 "massTransfer.water ((air in water) { type Frossling; Le 1; });\n"
-                "interfaceComposition ((water in air) { type Henry; species (air); k (1.5e-2); Le 1; });");
+                "interfaceComposition ((water in air) { type unknownComposition; species (air); Le 1; });");
     writeText(f, s);
     std::ostringstream log;
     bool refused = false;
     try {
         solvers::TwoPhaseEulerSolver s2(d.str(), log);
     } catch (const io::UnsupportedError& e) {
-        refused = std::string(e.what()).find("model Henry") != std::string::npos;
+        refused = std::string(e.what()).find("model unknownComposition") != std::string::npos;
     }
     CHECK(refused);
 }
 
-void testFaceMomentumRefusals() {
-    // faceMomentum yes is implemented for reactingTwoPhaseEulerFoam cases
-    // only: a twoPhaseEulerFoam case with it is refused by name, a reacting
-    // one constructs.
+void testFaceMomentumConstructs() {
+    // faceMomentum yes is implemented for twoPhaseEulerFoam and the
+    // reacting solvers: both cases construct.
     for (const bool reacting : {false, true}) {
         TempDir d(reacting ? "euler9r" : "euler9");
         writeBox(d.str(), "1027", "SchillerNaumann");
@@ -388,7 +387,7 @@ void testFaceMomentumRefusals() {
         } catch (const io::UnsupportedError& e) {
             refused = std::string(e.what()).find("faceMomentum") != std::string::npos;
         }
-        CHECK(refused == !reacting);
+        CHECK(!refused);
     }
 }
 
@@ -399,8 +398,8 @@ static void run() {
     testDamBreak(true);
     testReactingRefusesPhaseTransfer();
     testThermalPhaseChangeRefusesSaturationModel();
-    testInterfaceCompositionRefusesHenry();
-    testFaceMomentumRefusals();
+    testInterfaceCompositionRefusesUnknownModel();
+    testFaceMomentumConstructs();
     testRefusesUnknownDrag();
     testRefusesUnknownLift();
 }

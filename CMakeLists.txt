@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.4.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.6.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
@@ -52,6 +52,8 @@ set(VELA_HOST_SOURCES
   src/mesh/mapped.cpp
   src/mesh/mesh_to_mesh.cpp
   src/mesh/hex_refinement.cpp
+  src/mesh/hexcore_octree.cpp
+  src/mesh/layer_addition.cpp
   src/mesh/refined_base_mesh.cpp
   src/mesh/dynamic_refinement.cpp
   src/mesh/cell_volume_weights.cpp
@@ -107,7 +109,11 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
+  src/fv/turbulent_inlet_patch_fields.cpp
+  src/fv/expr_patch_fields.cpp
   src/fv/free_surface_patch_fields.cpp
+  src/fv/wave_models.cpp
+  src/fv/wave_patch_fields.cpp
   src/fv/jump_cyclic.cpp
   src/fv/srf.cpp
   src/fv/coded_patch_fields.cpp
@@ -120,12 +126,14 @@ set(VELA_CUDA_SOURCES
   src/fv/mules.cpp
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
+  src/fv/fv_option_mangroves.cpp
   src/fv/fv_option_energy.cpp
   src/fv/mesh_motion.cpp
   src/fv/overset.cpp
   src/fv/mrf.cpp
   src/models/momentum_transport.cpp
   src/models/k_epsilon.cpp
+  src/models/pdr_k_epsilon.cpp
   src/models/realizable_ke.cpp
   src/models/launder_sharma_ke.cpp
   src/models/low_re_k_epsilon.cpp
@@ -163,6 +171,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/potential_free_surface.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
+  src/solvers/lumped_point_movement.cpp
+  src/solvers/wave_maker.cpp
   src/solvers/engine_motion.cpp
   src/solvers/engine.cpp
   src/solvers/sixdof_motion.cpp
@@ -171,9 +181,14 @@ set(VELA_CUDA_SOURCES
   src/solvers/moving_mesh.cpp
   src/solvers/overset_pimple.cpp
   src/solvers/over_buoyant.cpp
+  src/solvers/over_inter.cpp
+  src/solvers/over_rho_pimple.cpp
+  src/solvers/over_rho_simple.cpp
   src/solvers/mesh_refinement.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
+  src/solvers/cavitating.cpp
+  src/solvers/compressible_inter_phase_transport.cpp
   src/solvers/compressible_multiphase_inter.cpp
   src/solvers/inter_phase_change.cpp
   src/solvers/inter_condensating_evaporating.cpp
@@ -181,18 +196,28 @@ set(VELA_CUDA_SOURCES
   src/solvers/drift_flux.cpp
   src/solvers/two_liquid_mixing.cpp
   src/solvers/two_phase_euler.cpp
+  src/solvers/two_phase_euler_models.cpp
   src/solvers/reacting_multiphase_euler.cpp
   src/solvers/reacting_multiphase_alpha.cpp
   src/solvers/reacting_multiphase_pressure.cpp
+  src/solvers/reacting_multiphase_face.cpp
   src/solvers/reacting_phase_change.cpp
+  src/solvers/reacting_wall_boiling.cpp
+  src/solvers/euler_cht.cpp
+  src/solvers/reacting_iate.cpp
+  src/solvers/reacting_phase_forces.cpp
+  src/solvers/reacting_population_balance.cpp
+  src/solvers/reacting_phase_transfer.cpp
   src/solvers/reacting_species.cpp
   src/solvers/reacting_interface_composition.cpp
   src/solvers/reacting_face_momentum.cpp
+  src/solvers/two_phase_euler_face.cpp
   src/solvers/multiphase_euler.cpp
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
   src/solvers/buoyant.cpp
   src/solvers/radiation.cpp
+  src/solvers/surface_film.cpp
   src/solvers/thermal_baffle.cpp
   src/solvers/external_coupled.cpp
   src/solvers/solid_displacement.cpp
@@ -217,7 +242,9 @@ set(VELA_CUDA_SOURCES
   src/solvers/species.cpp
   src/solvers/chem.cpp
   src/solvers/fire.cpp
+  src/solvers/pyrolysis.cpp
   src/solvers/xi.cpp
+  src/solvers/pdr.cpp
   src/thermo/chemistry.cpp
   src/solvers/sonic_liquid.cpp
   src/solvers/thermo_foam.cpp
@@ -229,8 +256,13 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_functions.cpp
   src/functionObjects/field_operations.cpp
   src/functionObjects/field_utilities.cpp
+  src/functionObjects/euler_function_objects.cpp
   src/functionObjects/map_fields.cpp
   src/functionObjects/energy_spectrum.cpp
+  src/functionObjects/reaction_function_objects.cpp
+  src/functionObjects/extract_eulerian_particles.cpp
+  src/functionObjects/cloud_function_objects.cpp
+  src/functionObjects/coded_function_object.cpp
   src/utilities/topo_sources.cpp
   src/utilities/set_fields.cpp
   src/utilities/decomposition.cpp
@@ -247,6 +279,42 @@ set(VELA_CUDA_SOURCES
   src/utilities/primitive_patch.cpp
   src/utilities/view_factors_gen.cpp
   src/utilities/mirror_mesh.cpp
+  src/utilities/poly_dual_mesh.cpp
+  src/utilities/shape_mesh.cpp
+  src/utilities/gmsh_to_foam.cpp
+  src/utilities/kiva_to_foam.cpp
+  src/utilities/ansys_to_foam.cpp
+  src/utilities/dat_to_foam.cpp
+  src/utilities/box_turb.cpp
+  src/utilities/foam_mesh_to_fluent.cpp
+  src/utilities/thermo_tools.cpp
+  src/utilities/fluent_mesh_to_foam.cpp
+  src/utilities/fluent_reader.cpp
+  src/utilities/fluent_3d_mesh_to_foam.cpp
+  src/utilities/ideas_unv_to_foam.cpp
+  src/utilities/tet_mesh_converters.cpp
+  src/utilities/plot3d_to_foam.cpp
+  src/utilities/gambit_to_foam.cpp
+  src/utilities/star4_to_foam.cpp
+  src/utilities/vtk_unstructured_to_foam.cpp
+  src/utilities/foam_to_fire_mesh.cpp
+  src/utilities/foam_to_star_mesh.cpp
+  src/utilities/apply_boundary_layer.cpp
+  src/utilities/engine_swirl.cpp
+  src/utilities/wall_function_table.cpp
+  src/utilities/profiling_summary.cpp
+  src/utilities/foam_help.cpp
+  src/utilities/smap_to_foam.cpp
+  src/utilities/engine_comp_ratio.cpp
+  src/utilities/noise.cpp
+  src/utilities/foam_to_tet_dual_mesh.cpp
+  src/utilities/foam_upgrade_cyclics.cpp
+  src/utilities/set_expr_boundary_fields.cpp
+  src/utilities/set_expr_fields.cpp
+  src/utilities/write_mesh_obj.cpp
+  src/utilities/map_fields_par.cpp
+  src/utilities/vol_expr.cpp
+  src/utilities/poly_hexcore_mesh.cpp
   src/utilities/refine_hex_mesh.cpp
   src/utilities/extrude_mesh.cpp
   src/utilities/extrude_to_region_mesh.cpp
@@ -263,6 +331,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/create_zero_directory.cpp
   src/utilities/chemkin_to_foam.cpp
   src/utilities/pdr_block_mesh.cpp
+    src/utilities/pdr_set_fields.cpp
   src/utilities/renumber_mesh.cpp
   src/utilities/change_dictionary.cpp
   src/utilities/map_fields.cpp
@@ -271,6 +340,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/block_mesh.cpp
   src/utilities/check_mesh.cpp
   src/utilities/foam_to_vtk.cpp
+  src/utilities/lumped_point_tools.cpp
   src/utilities/topo_set.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp
@@ -350,7 +420,10 @@ if(VELA_ENABLE_MPI)
 endif()
 
 if(VELA_ENABLE_CUDA)
-  target_compile_definitions(vela PUBLIC VELA_ENABLE_CUDA)
+  # Per-thread default streams: the cases of an ensemble run (one host
+  # thread each) launch on their own streams and overlap on the GPU. A
+  # single case behaves as before (one thread, one stream, same order).
+  target_compile_definitions(vela PUBLIC VELA_ENABLE_CUDA CUDA_API_PER_THREAD_DEFAULT_STREAM=1)
   target_link_libraries(vela PUBLIC CUDA::cudart_static)
   target_compile_options(vela PUBLIC
     $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda --expt-relaxed-constexpr>)

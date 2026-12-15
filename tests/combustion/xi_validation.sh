@@ -12,7 +12,8 @@
 #     scheme div(phi,ft_b_ha_hau), with the tutorial's DILU solvers, to
 #     1 ms (200 steps; the flame grows to a few cells);
 #   - moriyoshiHomogeneousModels: that case with SuModel transport and
-#     XiModel algebraic, to 0.5 ms;
+#     XiModel algebraic, to 0.5 ms, with the XiReactionRate function
+#     object (St and wdot);
 #   - moriyoshiHomogeneousEquilibrium: SuModel equilibrium with a constant
 #     laminar flame speed, to 0.5 ms;
 #   - moriyoshiHomogeneousStretched (XiDyMFoam): the upwind case with its
@@ -55,6 +56,19 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 command -v XiFoam >/dev/null || { echo "OpenFOAM is not sourced (XiFoam not found)"; exit 1; }
+# OpenFOAM v1912 as packaged for Ubuntu aborts when a case has function
+# objects (dictionary::digest() fails on its SHA1 stream; see
+# tests/functionObjects/openfoam_validation.sh): a small LD_PRELOAD library
+# returns a fixed digest.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 COMPARE="$HERE/../solvers/compare_fields.py"
 
@@ -138,7 +152,10 @@ newCase "$WORK/moriyoshiHomogeneousUpwind" "$c"
 endTime "$c" 0.0005
 fd -entry SuModel -set transport "$c/constant/combustionProperties"
 fd -entry XiModel -set algebraic "$c/constant/combustionProperties"
-cases+=("moriyoshiHomogeneousModels 0.0005 $FIELDS")
+# the XiReactionRate function object: St = Xi Su and wdot = St |grad b|
+fd -entry functions -set "{ XiRate { type XiReactionRate; libs (fieldFunctionObjects); writeControl writeTime; } }" \
+    "$c/system/controlDict"
+cases+=("moriyoshiHomogeneousModels 0.0005 $FIELDS wdot")
 tolerance[moriyoshiHomogeneousModels]=1e-9
 
 c="$WORK/moriyoshiHomogeneousEquilibrium"
@@ -281,7 +298,7 @@ for entry in "${cases[@]}"; do
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
     app=$(foamDictionary -entry application -value "$c/system/controlDict")
-    (cd "$c" && $app > log.$app 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
+    (cd "$c" && LD_PRELOAD="$PRELOAD" $app > log.$app 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($app)" "$v/log.vela" || { echo "$name: vela did not run $app"; fail=1; }
     echo "== $name (t = $t)"

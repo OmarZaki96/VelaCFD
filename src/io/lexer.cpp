@@ -369,10 +369,19 @@ bool Lexer::next(Token& tok) {
 void Lexer::lexWord(Token& tok, std::size_t start) {
     const std::size_t n = buf_.size();
     std::size_t p = start;
-    int depth = 0;
+    int depth = 0, sqDepth = 0;
     while (p < n) {
         const char c = buf_[p];
-        if (isWordTerminator(c)) break;
+        // '[' inside a word belongs to it, as in OpenFOAM (the thermoData
+        // specie H3PO3__[P(OH)3]), and so does the ']' closing it; any other
+        // ']' ends the word (dimension sets such as [m^2/s]).
+        if (c == '[' && p > start) {
+            ++sqDepth;
+        } else if (c == ']' && sqDepth > 0) {
+            --sqDepth;
+        } else if (isWordTerminator(c)) {
+            break;
+        }
         if (c == '/' && p + 1 < n && (buf_[p + 1] == '/' || buf_[p + 1] == '*')) break;
         if (c == '(') {
             ++depth;
@@ -511,6 +520,22 @@ bool Lexer::tryReadCompound(Token& tok) {
     c->typeName = tok.text;
     c->elementType = elem;
     c->nComponents = nComp;
+    // An empty list may be written as a bare size, without parentheses
+    // ("List<bool> 0;", as OpenFOAM v2412 binary faceZones have).
+    if (buf_[pos_] == '0') {
+        std::size_t q = pos_ + 1;
+        while (q < buf_.size() && (buf_[q] == ' ' || buf_[q] == '\t' || buf_[q] == '\n' || buf_[q] == '\r')) ++q;
+        if (q < buf_.size() && !isDigit(buf_[q]) && buf_[q] != '(' && buf_[q] != '{' && buf_[q] != '.' &&
+            buf_[q] != 'e' && buf_[q] != 'E') {
+            for (std::size_t k = pos_ + 1; k < q; ++k)
+                if (buf_[k] == '\n') ++line_;
+            pos_ = q;
+            c->isLabel = elem == "label" || elem == "bool";
+            tok.type = Token::Type::Compound;
+            tok.compound = std::move(c);
+            return true;
+        }
+    }
     if (elem == "label") {
         c->isLabel = true;
         c->labels = readLabelList();

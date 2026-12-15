@@ -4,10 +4,12 @@
 // Linear eddy-viscosity base and the standard k-epsilon model, following
 // OpenFOAM v1912 kEpsilon, nutkWallFunction and epsilonWallFunction. All
 // field work runs in device kernels.
+#include <initializer_list>
 #include <algorithm>
 #include <cmath>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 
 #include "ras_util.hpp"
 #include "vela/core/exec.hpp"
@@ -224,7 +226,8 @@ void EddyViscosity::kLowReWallFunction(fv::volScalarField& k) const {
                 std::find(nutUSpaldingPatches_.begin(), nutUSpaldingPatches_.end(), pi) == nutUSpaldingPatches_.end() &&
                 std::find(nutUBlendedPatches_.begin(), nutUBlendedPatches_.end(), pi) == nutUBlendedPatches_.end() &&
                 std::find(nutUPatches_.begin(), nutUPatches_.end(), pi) == nutUPatches_.end() &&
-                std::find(nutkRoughPatches_.begin(), nutkRoughPatches_.end(), pi) == nutkRoughPatches_.end())
+                std::find(nutkRoughPatches_.begin(), nutkRoughPatches_.end(), pi) == nutkRoughPatches_.end() &&
+                std::find(nutkAtmRoughPatches_.begin(), nutkAtmRoughPatches_.end(), pi) == nutkAtmRoughPatches_.end())
                 throw std::runtime_error("kLowReWallFunction on patch " + k.context().patches()[i].name +
                                          " needs a nut wall function on the same patch");
             kLowRePatches_.push_back({pi, coeff(d, "Ceps2", scalar(1.9)), coeff(d, "Ck", scalar(-0.416)),
@@ -290,8 +293,7 @@ void EddyViscosity::patchInternalStart(fv::volScalarField& psi, const std::vecto
     for (label i : patches) {
         const label bs = psi.patchField(i).boundaryStart(), n = psi.patchField(i).size();
         const label nIn = v.m.nInternalFaces;
-        parallel_for(
-            n, VELA_LAMBDA(label j) { pb[bs + j] = pi[v.m.owner[nIn + bs + j]]; });
+        parallel_for(n, VELA_LAMBDA(label j) { pb[bs + j] = pi[v.m.owner[nIn + bs + j]]; });
     }
 }
 
@@ -455,15 +457,27 @@ EddyViscosity::UPlusTable readUPlusTable(const io::Dictionary& patchDict, const 
 
 }  // namespace
 
+// OpenFOAM v2412 wall functions take `blending` (viscous/log sublayer
+// blending); its default, stepwise, is the v1912 behaviour and the only
+// one implemented.
+static void checkWallFunctionBlending(const io::Dictionary& d, const std::string& type, const std::string& patch) {
+    std::string b = "stepwise";
+    d.readIfPresent("blending", b);
+    if (b != "stepwise")
+        io::refuse(type, "blending " + b + " on patch " + patch + " is not implemented (only stepwise)");
+}
+
 void EddyViscosity::readNutWallFunctions(const std::string& model) {
     const auto& patches = nut_.context().patches();
     const label nIn = nut_.context().nInternalFaces();  // fv numbering, like patches
     std::vector<scalar> blendN(static_cast<std::size_t>(polyMesh_.nBoundaryFaces()), 0);
     std::vector<label> maxIter(blendN.size(), 0);
-    std::vector<scalar> ksH(blendN.size(), 0), csH(blendN.size(), 0);
+    std::vector<scalar> ksH(blendN.size(), 0), csH(blendN.size(), 0), z0H(blendN.size(), 0);
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& nt = nutData_.patches[i].type;
         const label pi = static_cast<label>(i);
+        if (nt.size() > 12 && nt.compare(nt.size() - 12, 12, "WallFunction") == 0)
+            checkWallFunctionBlending(nutData_.patches[i].dict, nt, patches[i].name);
         if (nt == "nutkWallFunction") {
             nutkPatches_.push_back(pi);
         } else if (nt == "nutUBlendedWallFunction") {
@@ -507,11 +521,21 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
                 ksH[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(ks[j]);
                 csH[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(cs[j]);
             }
+        } else if (nt == "nutkAtmRoughWallFunction") {
+            nutkAtmRoughPatches_.push_back(pi);
+            const auto n = static_cast<std::size_t>(patches[i].size);
+            const std::vector<double> z0 = io::readPatchEntry(nutData_.patches[i].dict, "z0", 1, n);
+            for (std::size_t j = 0; j < n; ++j)
+                z0H[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(z0[j]);
+        } else if (nt == "nutkFilmWallFunction") {
+            const io::Dictionary& d = nutData_.patches[i].dict;
+            nutkFilmPatches_.push_back({pi, coeff(d, "B", scalar(5.5)), coeff(d, "yPlusCrit", scalar(11.05))});
         } else if (nt.find("WallFunction") != std::string::npos || nt.find("LowRe") != std::string::npos) {
             throw std::runtime_error(model + ": nut boundary condition " + nt + " on patch " + patches[i].name +
                                      " is not implemented (use nutkWallFunction, nutkRoughWallFunction,"
+                                     " nutkAtmRoughWallFunction,"
                                      " nutUWallFunction, nutURoughWallFunction, nutUBlendedWallFunction,"
-                                     " nutUSpaldingWallFunction or nutLowReWallFunction)");
+                                     " nutUSpaldingWallFunction, nutkFilmWallFunction or nutLowReWallFunction)");
         } else {
             continue;
         }
@@ -535,6 +559,7 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
         nutKs_.assign(ksH);
         nutCs_.assign(csH);
     }
+    if (!nutkAtmRoughPatches_.empty()) nutZ0_.assign(z0H);
 }
 
 void EddyViscosity::nutWallFunctions(const fv::volScalarField& k) {
@@ -545,6 +570,8 @@ void EddyViscosity::nutWallFunctions(const fv::volScalarField& k) {
     for (const UPlusTable& t : nutUTabulatedPatches_) nutUTabulatedWallFunction(t.patch);
     for (const URough& r : nutURoughPatches_) nutUWallFunction(r.patch, true);
     if (!nutkRoughPatches_.empty()) nutkRoughWallFunction(k);
+    if (!nutkAtmRoughPatches_.empty()) nutkAtmRoughWallFunction(k);
+    if (!nutkFilmPatches_.empty()) nutkFilmWallFunction(k);
     scalar* nb = nut_.boundary().data();
     for (label pi : nutLowRePatches_) {
         const Patch& p = nut_.context().patches()[pi];
@@ -670,6 +697,52 @@ void EddyViscosity::nutUWallFunction(label patchi, bool rough) {
         });
 }
 
+void EddyViscosity::nutkFilmWallFunction(const fv::volScalarField& k) {
+    const FvMeshView m = nut_.context().mesh().view();
+    const scalar* ki = k.internal().data();
+    const scalar nu0 = nu_;
+    const scalar* vf = nuFaces();
+    const scalar* y = wall_.y.data();
+    const Vec3* Ui = U_.internal().data();
+    const Vec3* Ub = U_.boundary().data();
+    scalar* nb = nut_.boundary().data();
+    const scalar kappa = wf_.kappa;
+    const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
+    const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
+    // Without a film (or before its first step) the mass is zero.
+    Array<scalar> zero;
+    const scalar* mw = wallMass_;
+    if (!mw) {
+        zero = Array<scalar>(m.nFaces - m.nInternalFaces);
+        fillArray(zero, zero.size(), scalar(0));
+        mw = zero.data();
+    }
+    for (const KFilm& kf : nutkFilmPatches_) {
+        const Patch& p = nut_.context().patches()[kf.patch];
+        const label start = p.start, bstart = p.start - m.nInternalFaces;
+        const scalar B = kf.B, crit = kf.yPlusCrit;
+        parallel_for(
+            p.size, VELA_LAMBDA(label i) {
+                const label f = start + i, b = bstart + i, c = m.owner[f];
+                const scalar nu = vf ? vf[b] : nu0;
+                const scalar magGradU = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
+                const scalar ut = Cmu25 * std::sqrt(ki[c]);
+                const scalar yPlus = y[b] * ut / nu;
+                const scalar mStar = mw[b] / (y[b] * ut);
+                scalar factor;
+                if (yPlus > crit) {
+                    const scalar e = std::exp(minS(scalar(50), B * mStar));
+                    factor = mStar / (e * std::pow(yPlus, mStar / kappa) - scalar(1) + rootVSmall);
+                } else {
+                    const scalar e = std::exp(minS(scalar(50), mStar));
+                    factor = mStar / (e * yPlus - scalar(1) + rootVSmall);
+                }
+                const scalar uTau = std::sqrt(maxS(scalar(0), magGradU * ut * factor));
+                nb[b] = maxS(scalar(0), uTau * uTau / (magGradU + rootVSmall) - nu);
+            });
+    }
+}
+
 void EddyViscosity::nutUTabulatedWallFunction(label patchi) {
     const UPlusTable* tp = nullptr;
     for (const UPlusTable& t : nutUTabulatedPatches_)
@@ -769,6 +842,30 @@ void EddyViscosity::nutkRoughWallFunction(const fv::volScalarField& k) {
     }
 }
 
+void EddyViscosity::nutkAtmRoughWallFunction(const fv::volScalarField& k) {
+    const FvMeshView m = k.context().mesh().view();
+    const scalar* ki = k.internal().data();
+    scalar* nb = nut_.boundary().data();
+    const scalar nu0 = nu_, kappa = wf_.kappa;
+    const scalar* vf = nuFaces();
+    const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
+    const scalar* y = wall_.y.data();
+    const scalar* z0 = nutZ0_.data();
+    for (label pi : nutkAtmRoughPatches_) {
+        const Patch& p = k.context().patches()[pi];
+        const label start = p.start, bstart = p.start - m.nInternalFaces;
+        parallel_for(
+            p.size, VELA_LAMBDA(label i) {
+                const label b = bstart + i;
+                const scalar nu = vf ? vf[b] : nu0;
+                const scalar uStar = Cmu25 * std::sqrt(ki[m.owner[start + i]]);
+                const scalar yPlus = uStar * y[b] / nu;
+                const scalar Edash = (y[b] + z0[b]) / z0[b];
+                nb[b] = nu * (yPlus * kappa / std::log(maxS(Edash, scalar(1) + scalar(1e-4))) - 1);
+            });
+    }
+}
+
 bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
     constexpr int kNutk = 0, kLowRe = 1, kBlended = 2, kSpalding = 3, kU = 4;
     int mode;
@@ -785,7 +882,7 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
         mode = kBlended;
     } else if (has(nutUSpaldingPatches_)) {
         mode = kSpalding;
-    } else if (has(nutkRoughPatches_)) {
+    } else if (has(nutkRoughPatches_) || has(nutkAtmRoughPatches_)) {
         mode = kNutk;  // nutkWallFunction::yPlus
     } else if (has(nutUPatches_)) {
         mode = kU;
@@ -1102,6 +1199,7 @@ std::vector<label> epsilonWallFunctionPatches(io::FieldData& epsData, const fv::
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& et = epsData.patches[i].type;
         if (et == "epsilonWallFunction") {
+            checkWallFunctionBlending(epsData.patches[i].dict, et, patches[i].name);
             // OpenFOAM writes lowReCorrection into the field files; only the
             // default (off) is implemented.
             if (epsData.patches[i].dict.getOrDefault<bool>("lowReCorrection", false))
@@ -1219,7 +1317,9 @@ KineticTheory::KineticTheory(const ModelContext& mc, const io::Dictionary& coeff
     : EddyViscosity(mc),
       Theta_(readModelField(mc, "Theta", thetaData_)),
       lambda_(mc.U.context(), mc.fieldName("lambda"), scalar(0), "calculated"),
-      nuFric_(mc.U.context(), mc.fieldName("nuFric"), scalar(0), "calculated") {
+      nuFric_(mc.U.context(), mc.fieldName("nuFric"), scalar(0), "calculated"),
+      gs0_(mc.U.context(), mc.fieldName("gs0"), scalar(0), "calculated"),
+      kappa_(mc.U.context(), mc.fieldName("kappa"), scalar(0), "calculated") {
     if (!mc.services.volumetricFlux())
         io::refuse("kineticTheory", "kineticTheory is a two-phase model (twoPhaseEulerFoam phases only)");
     const auto num = [](const io::Dictionary& d, const char* k) {
@@ -1228,35 +1328,53 @@ KineticTheory::KineticTheory(const ModelContext& mc, const io::Dictionary& coeff
             throw std::runtime_error(d.sourceName() + ": kineticTheory: " + std::string(k) + " not found");
         return static_cast<scalar>(x);
     };
-    const auto model = [&](const char* key, const char* only) {
+    const auto model = [&](const char* key, std::initializer_list<const char*> names) {
         const std::string m = coeffs.get<std::string>(key);
-        if (m != only)
-            io::refuse("kineticTheory " + std::string(key) + " " + m,
-                       std::string("only the ") + only + " " + key + " is implemented");
+        int k = 0;
+        std::string list;
+        for (const char* n : names) {
+            if (m == n) return k;
+            list += (k ? ", " : "") + std::string(n);
+            ++k;
+        }
+        io::refuse("kineticTheory " + std::string(key) + " " + m, std::string(key) + " " + m +
+                                                                       " is not implemented yet (" + list + " are)");
+        return 0;
     };
     equilibrium = coeffs.get<bool>("equilibrium");
-    if (equilibrium)
-        io::refuse("kineticTheory equilibrium",
-                   coeffs.sourceName() + ": kineticTheory with equilibrium on is not implemented yet");
     e = num(coeffs, "e");
     alphaMax = num(coeffs, "alphaMax");
     alphaMinFriction = num(coeffs, "alphaMinFriction");
     residualAlpha = num(coeffs, "residualAlpha");
     maxNut = coeff(coeffs, "maxNut", 1000);
-    model("viscosityModel", "Gidaspow");
-    model("conductivityModel", "Gidaspow");
-    model("granularPressureModel", "Lun");
-    model("radialModel", "SinclairJackson");
-    model("frictionalStressModel", "JohnsonJackson");
-    const io::Dictionary* jd = coeffs.findDict("JohnsonJacksonCoeffs");
+    viscosityModel = model("viscosityModel", {"Gidaspow", "Syamlal", "HrenyaSinclair", "none"});
+    conductivityModel = model("conductivityModel", {"Gidaspow", "Syamlal", "HrenyaSinclair"});
+    granularPressureModel = model("granularPressureModel", {"Lun", "SyamlalRogersOBrien"});
+    radialModel = model("radialModel", {"SinclairJackson", "CarnahanStarling", "LunSavage"});
+    frictionalStressModel = model("frictionalStressModel", {"JohnsonJackson", "Schaeffer", "JohnsonJacksonSchaeffer"});
+    if (viscosityModel == 2 || conductivityModel == 2) {
+        // HrenyaSinclair: L from HrenyaSinclairCoeffs (or the coefficients).
+        const io::Dictionary* hd = coeffs.findDict("HrenyaSinclairCoeffs");
+        L = num(hd ? *hd : coeffs, "L");
+    }
+    static const char* const fricNames[] = {"JohnsonJacksonCoeffs", "SchaefferCoeffs", "JohnsonJacksonSchaefferCoeffs"};
+    const char* fricName = fricNames[frictionalStressModel];
+    const io::Dictionary* jd = coeffs.findDict(fricName);
     const io::Dictionary& j = jd ? *jd : coeffs;
-    Fr = num(j, "Fr");
-    eta = num(j, "eta");
-    pExp = num(j, "p");
+    if (frictionalStressModel != 1) {
+        Fr = num(j, "Fr");
+        eta = num(j, "eta");
+        pExp = num(j, "p");
+        alphaDeltaMin = num(j, "alphaDeltaMin");
+    }
     // OpenFOAM: phi *= degToRad() (pi/180).
     phiFric = num(j, "phi");
     phiFric *= static_cast<scalar>(3.14159265358979323846 / 180.0);
-    alphaDeltaMin = num(j, "alphaDeltaMin");
+    mc.U.context().registry().add(Theta_);
+    mc.U.context().registry().add(nut_);
+    mc.U.context().registry().add(nuFric_);
+    mc.U.context().registry().add(gs0_);
+    mc.U.context().registry().add(kappa_);
 }
 
 std::vector<io::FieldData> KineticTheory::writeData() const {
@@ -1354,7 +1472,8 @@ KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
             throw std::runtime_error(model + ": k boundary condition " + kt + " is not implemented");
         }
     }
-    wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres, epsWall);
+    wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres, epsWall,
+                         fixedInternalValuePatches(epsData_));
 
     patchInternalStart(epsilon_, epsWallPatches_);
     bound(k_, kMin_);
@@ -1368,7 +1487,7 @@ void KEpsilon::storeOldTimes() {
     epsilon_.storeOldTime();
 }
 
-void KEpsilon::correctNut() {
+void KEpsilon::correctNutPlus(const fv::volScalarField* extra) {
     const fv::FvView v = k_.context().view();
     const scalar Cmu = Cmu_;
     const scalar* ki = k_.internal().data();
@@ -1378,10 +1497,20 @@ void KEpsilon::correctNut() {
     scalar* ni = nut_.internal().data();
     scalar* nb = nut_.boundary().data();
     // Cmu*sqr(k)/epsilon.
-    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = Cmu * (ki[c] * ki[c]) / ei[c]; });
-    parallel_for(
-        v.nActiveBoundaryFaces,
-        VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? Cmu * (kb[b] * kb[b]) / eb[b] : scalar(0); });
+    if (!extra) {
+        parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = Cmu * (ki[c] * ki[c]) / ei[c]; });
+        parallel_for(
+            v.nActiveBoundaryFaces,
+            VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? Cmu * (kb[b] * kb[b]) / eb[b] : scalar(0); });
+    } else {
+        const scalar* xi = extra->internal().data();
+        const scalar* xb = extra->boundary().data();
+        parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = Cmu * (ki[c] * ki[c]) / ei[c] + xi[c]; });
+        parallel_for(
+            v.nActiveBoundaryFaces, VELA_LAMBDA(label b) {
+                nb[b] = v.boundaryActive[b] != 0 ? Cmu * (kb[b] * kb[b]) / eb[b] + xb[b] : scalar(0);
+            });
+    }
     nutWallFunctions(k_);
     // Calculated and wall-function patches keep these values; other
     // patch types (zeroGradient, ...) are evaluated, as OpenFOAM's
@@ -1421,6 +1550,18 @@ void KEpsilon::correct(bool finalIter) {
                 g[c] = ni[c] * gbn;
             });
     }
+    // epsilon.boundaryFieldRef().updateCoeffs(): patch by patch, the first
+    // epsilonWallFunction patch setting the wall cells' epsilon for all of
+    // them, so a mapped patch before it samples the cells as they were.
+    // (The other conditions' updates do not read the cells.)
+    if (!epsWallPatches_.empty()) {
+        const label first = *std::min_element(epsWallPatches_.begin(), epsWallPatches_.end());
+        fv::PatchUpdateArgs args;
+        args.internal = epsilon_.internal().data();
+        args.boundary = epsilon_.boundary().data();
+        for (label p = 0; p < first; ++p)
+            if (epsilon_.patchField(p).type() == "mapped") epsilon_.patchField(p).update(args);
+    }
     epsilonWallFunction(G);
 
     const scalar* dU = divU.internal().data();
@@ -1459,12 +1600,13 @@ void KEpsilon::correct(bool finalIter) {
         eqn.addSuSp(susp);
         eqn.addSp(sp);
         eqn.addSource(su, 1);
+        addEpsilonSource(eqn);
         if (buoyant_) {
             const Array<scalar> b = buoyancyCoeff(true);
             if (b.size() > 0) eqn.addSuSp(b);
         }
         relax(eqn, finalIter);
-        if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
+        if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
         bound(epsilon_, epsilonMin_);
     }
@@ -1485,6 +1627,7 @@ void KEpsilon::correct(bool finalIter) {
         eqn.addSuSp(susp);
         eqn.addSp(sp);
         eqn.addSource(G, 1);
+        addKSource(eqn);
         if (buoyant_) {
             const Array<scalar> b = buoyancyCoeff(false);
             if (b.size() > 0) eqn.addSuSp(b);
@@ -1495,6 +1638,67 @@ void KEpsilon::correct(bool finalIter) {
     }
 
     correctNut();
+}
+
+PhaseKEpsilon::PhaseKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs, std::string type)
+    : KEpsilon(mc, coeffs), type_(std::move(type)) {
+    if (!mc.services.volumetricFlux()) io::refuse(type_, type_ + " is a two-phase model (Euler-Euler phases only)");
+    // v1912: LaheyKEpsilon's C3 defaults to C2, but kEpsilon has already
+    // added its own C3 (0) to the coefficients, so both read the same C3.
+    alphaInversion_ = coeff(coeffs, "alphaInversion", lahey() ? scalar(0.3) : scalar(0.7));
+    if (lahey()) {
+        Cp_ = coeff(coeffs, "Cp", Cp_);
+        Cmub_ = coeff(coeffs, "Cmub", Cmub_);
+        return;
+    }
+    // nutEff: READ_IF_PRESENT, otherwise a copy of nut (patch types and
+    // values included).
+    const std::string n = mc.fieldName("nutEff");
+    if (mc.caseRef.hasField(n, mc.startTime)) {
+        nutEffData_ = mc.caseRef.readField(n, mc.startTime);
+    } else {
+        nutEffData_ = nutData_;
+    }
+    nutEffData_.name = n;
+    nutEff_ = std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(mc.U.context(), nutEffData_));
+}
+
+void PhaseKEpsilon::addKSource(fv::fvScalarMatrix& eqn) {
+    if (!kSource) throw std::logic_error(type_ + ": the solver did not set the coupling");
+    const label nc = k_.context().nCells();
+    Array<scalar> su(nc), sp(nc);
+    kSource(su, sp);
+    eqn.addSource(su, 1);
+    eqn.addSp(sp);
+}
+
+void PhaseKEpsilon::addEpsilonSource(fv::fvScalarMatrix& eqn) {
+    if (!epsilonSource) throw std::logic_error(type_ + ": the solver did not set the coupling");
+    const label nc = k_.context().nCells();
+    Array<scalar> su(nc), sp(nc);
+    epsilonSource(su, sp);
+    eqn.addSource(su, 1);
+    eqn.addSp(sp);
+}
+
+void PhaseKEpsilon::correctNut() {
+    if (lahey()) {
+        // nut = Cmu k^2/epsilon + Cmub d_gas alpha_gas |U - U_gas|.
+        if (!nutExtra) throw std::logic_error(type_ + ": the solver did not set the coupling");
+        fv::volScalarField extra(k_.context(), "nutExtra", scalar(0), "calculated");
+        nutExtra(extra);
+        correctNutPlus(&extra);
+        return;
+    }
+    correctNutPlus(nullptr);
+    if (!nutEffUpdate) throw std::logic_error(type_ + ": the solver did not set the coupling");
+    nutEffUpdate();
+}
+
+std::vector<io::FieldData> PhaseKEpsilon::writeData() const {
+    std::vector<io::FieldData> out = KEpsilon::writeData();
+    if (nutEff_) out.push_back(solvers::toFieldData(*nutEff_, nutEffData_));
+    return out;
 }
 
 std::vector<io::FieldData> KEpsilon::writeData() const {

@@ -5,6 +5,8 @@
 // RAS eddy-viscosity models (OpenFOAM incompressible RASModels) and the
 // standard wall functions they use.
 
+#include <functional>
+#include <memory>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -28,8 +30,11 @@ struct WallData {
     // 1/(number of such faces of its cell).
     Array<label> wallCells, wallOffsets, wallFaces;
     label nWallCells = 0;
-    // 1 for cells in wallCells, else 0 (fvMatrix::setValues mask). [nCells]
+    // 1 for cells in wallCells and for the face cells of fixedInternalValue
+    // patches, else 0 (fvMatrix::setValues mask). [nCells]
     Array<scalar> wallCellMask;
+    // Number of cells with mask 1 (the matrix is manipulated only if > 0).
+    label nMaskedCells = 0;
     // Weight of each boundary face's wall function, empty when all are 1:
     // the nonOverlapPatch of a cyclicACMI only acts where it is not
     // overlapped (1 - mask; OpenFOAM's updateWeightedCoeffs and weighted
@@ -71,8 +76,14 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
 
 // Builds the wall-function data. wallFunctionPatch[i] marks the patches
 // whose cells get epsilon/omega wall-function values.
+// fixedInternalPatch: patches whose face cells are only held at their
+// current values (OpenFOAM fixedInternalValue: matrix.setValues in
+// boundaryManipulate), without a wall function.
 WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres,
-                      const std::vector<bool>& wallFunctionPatch);
+                      const std::vector<bool>& wallFunctionPatch, const std::vector<bool>& fixedInternalPatch = {});
+
+// Patches of a field file whose condition is fixedInternalValue.
+std::vector<bool> fixedInternalValuePatches(const io::FieldData& data);
 
 // Distance from each cell centre and boundary face centre to the nearest
 // wall (patches of type wall), as OpenFOAM wallDist with the meshWave method
@@ -183,10 +194,23 @@ public:
     // reduced by the roughness function of Ks+ (per-face Ks, Cs), limited
     // to [0.5, 2] times max(previous wall nut, nu).
     void nutkRoughWallFunction(const fv::volScalarField& k);
+    // nutkAtmRoughWallFunction: the k-based law with the roughness height z0,
+    // nut = nu (y+ kappa/ln(max((y + z0)/z0, 1 + 1e-4)) - 1).
+    void nutkAtmRoughWallFunction(const fv::volScalarField& k);
     // nutUTabulatedWallFunction on one patch: u+ interpolated from the
     // constant/<uPlusTable> table of Re_y = |U_p| y/nu (uniform in x, or
     // in log10(x)), nut_w = max(0, (|U_p|/u+)^2/|snGrad(U)| - nu).
     void nutUTabulatedWallFunction(label patchi);
+    // nutkFilmWallFunction (OpenFOAM v1912 surface films): u_tau from the
+    // log law blown by the film's mass transfer m* = m/(y Cmu^0.25 sqrt(k))
+    // (m: the film's phase-change mass of the face in the last film step),
+    // nut_w = max(0, u_tau^2/|snGrad(U)| - nu); 0 without mass transfer.
+    void nutkFilmWallFunction(const fv::volScalarField& k);
+    void setWallMassTransfer(const scalar* m) override { wallMass_ = m; }
+    struct KFilm {
+        label patch;
+        scalar B, yPlusCrit;
+    };
     // nutURoughWallFunction settings of one patch (public: device lambdas
     // capture it).
     // kLowReWallFunction coefficients of one patch (public: device lambdas
@@ -234,10 +258,13 @@ protected:
     ModelContext mc_;
     const PolyMesh& polyMesh_;
     std::vector<label> nutkPatches_, nutUBlendedPatches_, nutUSpaldingPatches_, nutLowRePatches_;
-    std::vector<label> nutUPatches_, nutkRoughPatches_;
+    std::vector<label> nutUPatches_, nutkRoughPatches_, nutkAtmRoughPatches_;
     std::vector<URough> nutURoughPatches_;
     Array<scalar> nutKs_, nutCs_;  // nutkRoughWallFunction Ks, Cs per boundary face
+    Array<scalar> nutZ0_;          // nutkAtmRoughWallFunction z0 per boundary face
     std::vector<UPlusTable> nutUTabulatedPatches_;
+    std::vector<KFilm> nutkFilmPatches_;
+    const scalar* wallMass_ = nullptr;
     mutable bool kLowReRead_ = false;
     mutable std::vector<KLowRe> kLowRePatches_;
     Array<scalar> nutBlendN_;  // nutUBlendedWallFunction exponent per boundary face
@@ -288,7 +315,10 @@ public:
 
     // Public for nvcc (device lambdas).
     // nut = Cmu k^2/epsilon, then the nut wall functions; updates nuEff.
-    void correctNut();
+    virtual void correctNut() { correctNutPlus(nullptr); }
+    // nut = Cmu k^2/epsilon + extra (cells and boundary faces, before the
+    // wall functions), then as correctNut().
+    void correctNutPlus(const fv::volScalarField* extra);
     // epsilonWallFunction: epsilon and G in the wall cells, epsilon on the
     // wall faces (OpenFOAM calculateTurbulenceFields).
     void epsilonWallFunction(Array<scalar>& G);
@@ -300,6 +330,10 @@ protected:
     // Fields and wall-function setup only (for derived k-epsilon models).
     struct FieldsOnly {};
     KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model);
+    // Further k and epsilon sources of derived models (OpenFOAM's
+    // kSource() and epsilonSource()), added after the standard ones.
+    virtual void addKSource(fv::fvScalarMatrix& /*eqn*/) {}
+    virtual void addEpsilonSource(fv::fvScalarMatrix& /*eqn*/) {}
 
     scalar Cmu_ = 0.09, C1_ = 1.44, C2_ = 1.92, C3_ = 0, sigmak_ = 1.0, sigmaEps_ = 1.3;
     scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
@@ -323,12 +357,83 @@ public:
     std::string type() const override { return "RNGkEpsilon"; }
 };
 
+// The two-phase k-epsilon variants of OpenFOAM's phase turbulence library
+// (Euler-Euler phases only): LaheyKEpsilon (the liquid; bubble-induced
+// turbulence and viscosity from the gas) and continuousGasKEpsilon (the
+// gas; the effective viscosity nutEff from the liquid's turbulence). The
+// coupling to the other phase is the solver's: it sets the hooks.
+class PhaseKEpsilon : public KEpsilon {
+public:
+    PhaseKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs, std::string type);
+    std::string type() const override { return type_; }
+    bool lahey() const { return type_ == "LaheyKEpsilon"; }
+    scalar alphaInversion() const { return alphaInversion_; }
+    scalar Cp() const { return Cp_; }
+    scalar C3() const { return C3_; }
+    scalar Cmub() const { return Cmub_; }
+    void correctNut() override;
+    std::vector<io::FieldData> writeData() const override;
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "nutEff" && nutEff_) return nutEff_.get();
+        return KEpsilon::findField(name);
+    }
+    // continuousGasKEpsilon's nutEff (null for LaheyKEpsilon).
+    fv::volScalarField* nutEff() { return nutEff_.get(); }
+    const fv::volScalarField* nutEff() const { return nutEff_.get(); }
+
+    // The explicit sources su and implicit coefficients sp (- Sp(sp) psi)
+    // of the k and epsilon equations, per cell.
+    std::function<void(Array<scalar>& su, Array<scalar>& sp)> kSource, epsilonSource;
+    // LaheyKEpsilon: the added viscosity on cells and boundary faces.
+    std::function<void(fv::volScalarField& extra)> nutExtra;
+    // continuousGasKEpsilon: updates nutEff after nut.
+    std::function<void()> nutEffUpdate;
+
+protected:
+    void addKSource(fv::fvScalarMatrix& eqn) override;
+    void addEpsilonSource(fv::fvScalarMatrix& eqn) override;
+
+private:
+    std::string type_;
+    scalar alphaInversion_ = 0, Cp_ = 0.25, Cmub_ = 0.6;
+    io::FieldData nutEffData_;
+    std::unique_ptr<fv::volScalarField> nutEff_;
+};
+
 // k-epsilon with buoyancy production from the density gradient, OpenFOAM
 // buoyantKEpsilon (compressible models only).
 class BuoyantKEpsilon : public KEpsilon {
 public:
     BuoyantKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "buoyantKEpsilon"; }
+};
+
+// PDRFoam's k-epsilon (OpenFOAM v1912 PDRkEpsilon): the standard model with
+// the volume porosity betav on the time derivatives and the production and
+// sink terms, the obstacle turbulence generation GR of the drag model in
+// the k equation and 1.5 Cmu^(3/4) GR sqrt(k)/(C4 Lobs) in the epsilon
+// equation, whose production is the explicit C1 betav G epsilon/k (G =
+// rho nut gradU && dev(twoSymm(gradU)), the wall-function G in the wall
+// cells). The solver gives betav, Lobs and GR (setPDRInputs); betav on the
+// time derivatives comes from the solver's addRhoDdt.
+class PDRkEpsilon : public KEpsilon {
+public:
+    PDRkEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "PDRkEpsilon"; }
+    bool supportsMeshMotion() const override { return false; }
+    void correct(bool finalIter) override;
+
+    struct PDRInputs {
+        const fv::volScalarField* betav = nullptr;
+        const fv::volScalarField* Lobs = nullptr;
+        // The drag model's turbulence generation Gk per cell.
+        std::function<Array<scalar>()> Gk;
+    };
+    void setPDRInputs(PDRInputs in) { pdr_ = std::move(in); }
+
+private:
+    scalar C4_ = 0.1;
+    PDRInputs pdr_;
 };
 
 // One phase of the two-phase mixture k-epsilon model (Behzadi et al. 2004),
@@ -356,8 +461,10 @@ private:
 // frictional) and bulk viscosity lambda. The equations need the other
 // phase and the drag, so the two-phase solver corrects them (correct()
 // does nothing here); this holds the fields and coefficients. Submodels:
-// viscosity and conductivity Gidaspow, granular pressure Lun, radial
-// distribution SinclairJackson, frictional stress JohnsonJackson.
+// viscosity and conductivity Gidaspow or Syamlal, granular pressure Lun or
+// SyamlalRogersOBrien, radial distribution SinclairJackson or
+// CarnahanStarling, frictional stress JohnsonJackson or Schaeffer. gs0 and
+// kappa are kept (and registered) for the Johnson-Jackson wall conditions.
 class KineticTheory : public EddyViscosity {
 public:
     KineticTheory(const ModelContext& mc, const io::Dictionary& coeffs);
@@ -374,16 +481,24 @@ public:
     fv::volScalarField& nutField() { return nut_; }
     fv::volScalarField& lambda() { return lambda_; }
     fv::volScalarField& nuFric() { return nuFric_; }
+    fv::volScalarField& gs0() { return gs0_; }
+    fv::volScalarField& kappa() { return kappa_; }
     const fv::volScalarField& lambda() const { return lambda_; }
 
+    // Submodel choices (0 = the first named above).
+    int viscosityModel = 0, conductivityModel = 0, granularPressureModel = 0, radialModel = 0,
+        frictionalStressModel = 0;
     bool equilibrium = false;
     scalar e = 0, alphaMax = 0, alphaMinFriction = 0, residualAlpha = 0, maxNut = 1000;
-    // JohnsonJackson: Fr, eta, p, phi (radians), alphaDeltaMin.
+    // JohnsonJackson: Fr, eta, p, phi (radians), alphaDeltaMin; Schaeffer:
+    // phi (radians).
     scalar Fr = 0, eta = 0, pExp = 0, phiFric = 0, alphaDeltaMin = 0;
+    // HrenyaSinclair viscosity and conductivity: the length L.
+    scalar L = 0;
 
 private:
     io::FieldData thetaData_, nuFricData_;
-    fv::volScalarField Theta_, lambda_, nuFric_;
+    fv::volScalarField Theta_, lambda_, nuFric_, gs0_, kappa_;
 };
 
 // OpenFOAM mixtureKEpsilon (Euler-Euler phases only). The model holds the
@@ -452,6 +567,8 @@ public:
                                           scalar a2) const;
     // nut = a1 k/max(a1 omega, b1 F23 sqrt(S2)), then the nut wall functions.
     void correctNut(const fv::volScalarField& S2);
+    // Added to nut before the wall functions (kOmegaSSTSato).
+    virtual void addNutExtra() {}
     // omegaWallFunction: omega and G in the wall cells, omega on the wall faces.
     void omegaWallFunction(Array<scalar>& G);
     // Hooks of the derived models (OpenFOAM kOmegaSSTBase::Pk, epsilonByk),
@@ -484,6 +601,25 @@ protected:
     std::vector<label> omegaWallPatches_;  // patches with omegaWallFunction
     // omegaWallFunction settings per boundary face: beta1 and blended (1/0).
     Array<scalar> wallBeta1_, wallBlended_;
+};
+
+// OpenFOAM kOmegaSSTSato (two-phase Euler liquids): kOmegaSST with the
+// bubble-induced viscosity of Sato added to nut,
+//   nut += (1 - exp(-yPlus/16))^2 Cmub d_gas alpha_gas |U - U_gas|,
+//   yPlus = betaStar^(1/4) y sqrt(k)/nu.
+// The solver supplies d_gas alpha_gas |U - U_gas| (nutExtra).
+class KOmegaSSTSato : public KOmegaSST {
+public:
+    KOmegaSSTSato(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "kOmegaSSTSato"; }
+    scalar Cmub() const { return Cmub_; }
+    // d_gas alpha_gas |U - U_gas| on cells and boundary faces.
+    std::function<void(fv::volScalarField& extra)> nutExtra;
+    // Public for nvcc: adds the damped Sato term to nut (cells and faces).
+    void addNutExtra() override;
+
+private:
+    scalar Cmub_ = 0.6;
 };
 
 // k-omega SST scale-adaptive simulation (Menter & Egorov 2010), OpenFOAM
@@ -569,6 +705,7 @@ public:
     // Public for nvcc (device lambdas).
     // nut = rCmu k^2/epsilon on cells and boundary faces, then the nut wall
     // functions; S2 = 2|dev(symm(grad U))|^2.
+    using KEpsilon::correctNut;
     void correctNut(const fv::volTensorField& gradU);
 
 private:

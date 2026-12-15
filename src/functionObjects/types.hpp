@@ -11,9 +11,14 @@
 #include <memory>
 #include <set>
 
+#include "../fv/coded/coded_library.hpp"
 #include "point_interpolation.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/function1.hpp"
+#include "vela/fv/fv_options.hpp"
+#include "vela/lagrangian/kinematic_cloud.hpp"
+#include "vela/lagrangian/point_interpolation.hpp"
+#include "vela/lagrangian/track_mesh.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/mesh_to_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"
@@ -51,6 +56,9 @@ private:
     bool coeffs_;
     std::vector<label> patches_;
     std::string pName_, UName_;
+    // directForceDensity: the force per area is the field fDName_.
+    bool direct_ = false;
+    std::string fDName_ = "fD";
     scalar rhoInf_ = 1, pRef_ = 0;
     std::string rhoName_ = "rho";
     // Compressible: p in Pa, viscous stress from mu + rho nut.
@@ -73,6 +81,7 @@ private:
 class ScalarTransport : public FunctionObject {
 public:
     ScalarTransport(Host& host, std::string name, const io::Dictionary& dict);
+    ~ScalarTransport() override;
     std::string type() const override { return "scalarTransport"; }
     void execute() override;
     std::vector<io::FieldData> writeData() const override;
@@ -85,6 +94,12 @@ private:
     bool constantD_ = false;
     scalar D_ = 0, alphaD_ = 1, alphaDt_ = 1;
     label nCorr_ = 0;
+    bool registered_ = false;  // s_ is in the field registry
+    // Two-phase form (phase keyword): the phase fraction field and the
+    // compressed phase flux (v1912 interFoam's alphaPhiUn, always zero).
+    std::string phaseName_ = "none", phasePhiName_ = "alphaPhiUn";
+    // The object's own fvOptions (null when it has none).
+    std::unique_ptr<fv::FvOptions> fvOptions_;
 };
 
 // energyTransport (single phase, incompressible): rhoCp (ddt(T) +
@@ -93,9 +108,13 @@ private:
 class EnergyTransport : public FunctionObject {
 public:
     EnergyTransport(Host& host, std::string name, const io::Dictionary& dict);
+    ~EnergyTransport() override;
     std::string type() const override { return "energyTransport"; }
     void execute() override;
     std::vector<io::FieldData> writeData() const override;
+    // Public because nvcc does not allow device lambdas in private member
+    // functions.
+    void addViscousDissipation(fv::fvScalarMatrix& M, const std::string& UName, scalar rho) const;
 
 private:
     std::string fieldName_, phiName_, schemesField_;
@@ -103,6 +122,10 @@ private:
     std::unique_ptr<fv::volScalarField> s_;
     scalar Cp_ = 0, kappa_ = 0, rhoInf_ = 0, Prt_ = 1;
     label nCorr_ = 0;
+    // fvOptions viscousDissipation sources: their velocity name and rhoInf.
+    std::vector<std::pair<std::string, scalar>> dissipation_;
+    double relax_ = 0;         // the field's equation relaxation factor
+    bool registered_ = false;  // s_ is in the field registry
 };
 
 // solverInfo (OpenFOAM v1912 solverInfo.dat: solver name, initial and final
@@ -161,6 +184,7 @@ private:
     std::unique_ptr<fv::volVectorField> tau_;
     std::unique_ptr<fv::volScalarField> q_;  // wallHeatFlux
     std::string qrName_ = "qr";
+    bool writeFields_ = true;  // wallShearStress writeFields (OpenFOAM v2412)
     bool headerWritten_ = false;
 };
 
@@ -646,6 +670,11 @@ private:
 // streamLine: tracks of particles moving along the velocity from seed
 // points (uniform or cloud seed sets), sampled with cellPoint, written in
 // raw or vtk format to postProcessing/sets/<name>/<time>/.
+// Track direction of streamLine/wallBoundedStreamLine: the v1912
+// trackForward switch, or v2412's direction (forward | backward |
+// bidirectional); 0, 1, 2.
+int streamLineDirection(const io::Dictionary& dict);
+
 class StreamLine : public FunctionObject {
 public:
     StreamLine(Host& host, std::string name, const io::Dictionary& dict);
@@ -656,7 +685,7 @@ public:
 private:
     std::vector<std::string> fields_;
     std::string U_, format_, axis_;
-    bool forward_ = true;
+    int direction_ = 0;  // 0 forward, 1 backward, 2 bidirectional (v2412 'direction')
     label lifeTime_ = 0, nSubCycle_ = 1;
     double trackLength_ = 0;   // > 0: fixed step length
     std::vector<Vec3> seeds_;  // the seeds this processor holds
@@ -680,7 +709,7 @@ public:
 private:
     std::vector<std::string> fields_;
     std::string U_, format_, axis_;
-    bool forward_ = true;
+    int direction_ = 0;  // 0 forward, 1 backward, 2 bidirectional (v2412 'direction')
     label lifeTime_ = 0;
     std::vector<label> seedFaces_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
@@ -796,6 +825,44 @@ public:
 private:
     double cpu0_ = 0, wall0_ = 0;
     bool headerWritten_ = false;
+};
+
+// phaseForces (reactingEulerFoam function objects): the interfacial force
+// densities a phase receives (drag, virtual mass, lift, wall lubrication,
+// turbulent dispersion), computed by the solver and written as
+// <model>Force.<phase> fields at write times.
+class PhaseForces : public FunctionObject {
+public:
+    PhaseForces(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "phaseForces"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::string phase_;
+};
+
+// sizeDistribution (reactingEulerFoam function objects): the size-group
+// number concentrations N_i = <f_i alpha / x_i> volume-averaged over a
+// cellZone or all cells, written as a number density (N_i/delta_i),
+// volume density (N_i x_i/delta_i), number concentration or moments,
+// over diameter or volume, optionally normalised. As v1912 the two header
+// lines are written again before every row.
+class SizeDistribution : public FunctionObject {
+public:
+    SizeDistribution(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "sizeDistribution"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    enum class Function { numberDensity, volumeDensity, numberConcentration, moments };
+    Function function_ = Function::numberDensity;
+    bool diameter_ = true;
+    bool normalize_ = false;
+    int momentOrder_ = 0;
+    std::string popBal_;
+    std::vector<label> cells_;
 };
 
 // runTimeControl: stops the run (writing the fields) when its conditions
@@ -972,6 +1039,23 @@ private:
     DatFile* file_ = nullptr;
 };
 
+// sixDoFRigidBodyState (OpenFOAM's sixDoFRigidBodyState library): at each
+// write, the sixDoFRigidBodyMotion body's centre of rotation, centre of
+// mass, orientation as XYZ Euler angles, velocity and angular velocity
+// (angleFormat radians or degrees).
+class SixDoFRigidBodyState : public FunctionObject {
+public:
+    SixDoFRigidBodyState(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "sixDoFRigidBodyState"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    void header();
+    bool degrees_ = false;
+    DatFile* file_ = nullptr;
+};
+
 // mapFields: fields mapped onto the mesh of another region of the case
 // (constant/<mapRegion>/polyMesh) by cell overlap volumes (optionally with
 // each source value extrapolated by its gradient to the overlap centroid),
@@ -1065,6 +1149,22 @@ private:
     std::unique_ptr<fv::volScalarField> scalarResult_;
     std::unique_ptr<fv::volVectorField> vectorResult_;
     io::DimensionSet dims_;
+};
+
+// hydrostaticPressure (initialisationFunctionObjects): reads ph_rgh and, at
+// the first time step (or with reInitialise), lets the buoyant solver set
+// p_rgh, p and rho from it (see Host::hydrostaticPressure); ph_rgh is
+// written at write times.
+class HydrostaticPressure : public FunctionObject {
+public:
+    HydrostaticPressure(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "hydrostaticPressure"; }
+    void execute() override {}
+    std::vector<io::FieldData> writeData() const override;
+
+private:
+    io::FieldData phData_;
+    std::unique_ptr<fv::volScalarField> ph_;
 };
 
 // momentum: linear momentum sum(rho U V) of the whole mesh and its volume.
@@ -1496,6 +1596,250 @@ private:
     };
     double scaleFactor_ = 1;
     std::vector<Zone> zones_;
+};
+
+// psi/rhoReactionThermoMoleFractions: X_<specie> = W Y_k / W_k with W the
+// local mixture's molecular weight, written with the solver's fields (the
+// fractions of the previous time step, as OpenFOAM v1912).
+class MoleFractions : public FunctionObject {
+public:
+    MoleFractions(Host& host, std::string name, const io::Dictionary& dict, bool rho);
+    std::string type() const override {
+        return rho_ ? "rhoReactionThermoMoleFractions" : "psiReactionThermoMoleFractions";
+    }
+    void execute() override;
+    std::vector<io::FieldData> writeData() const override;
+
+private:
+    void calculate();
+    bool rho_;
+    std::vector<std::unique_ptr<fv::volScalarField>> X_;
+    io::DimensionSet dims_;
+};
+
+// psi/rhoSpecieReactionRates: for every reaction r and specie k the
+// volume average over the region (all cells or a cellZone) of omega_r W_k
+// (v1912 calculateRR: the net molar rate of the reaction times the
+// specie's molecular weight, whether or not the specie takes part), into
+// <name>/<start>/<type>.dat at each write.
+class SpecieReactionRates : public FunctionObject {
+public:
+    SpecieReactionRates(Host& host, std::string name, const io::Dictionary& dict, bool rho);
+    std::string type() const override { return rho_ ? "rhoSpecieReactionRates" : "psiSpecieReactionRates"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    bool rho_;
+    bool all_ = true;
+    std::string region_;
+    std::vector<label> cells_;
+    long long nCells_ = 0;
+    double volume_ = 0;
+};
+
+// XiReactionRate (XiFoam): at each write, St = Xi Su and wdot = St |grad b|
+// (scheme grad(b)) into the time directory.
+class XiReactionRate : public FunctionObject {
+public:
+    XiReactionRate(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "XiReactionRate"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::unique_ptr<fv::volScalarField> St_, wdot_;
+    io::DimensionSet dimsSt_{{0, 1, -1, 0, 0, 0, 0}}, dimsW_{{0, 0, -1, 0, 0, 0, 0}};
+};
+
+// extractEulerianParticles: particles of a phase crossing a faceZone,
+// collected into lagrangian/eulerianParticleCloud (injectedParticle
+// format). See extract_eulerian_particles.cpp.
+class ExtractEulerianParticles : public FunctionObject {
+public:
+    ExtractEulerianParticles(Host& host, std::string name, const io::Dictionary& dict);
+    ~ExtractEulerianParticles() override;
+    std::string type() const override { return "extractEulerianParticles"; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Particle {
+        label faceIHit = -1;
+        Vec3 VC{}, VU{};
+        double V = 0;
+    };
+    struct Injected {
+        Vec3 position, U;
+        label tag;
+        double soi, d;
+        label origId;
+    };
+    void collect(double time, label region);
+    std::string stateEntry() const override;
+
+    std::string zoneName_, alphaName_, UName_ = "U", rhoName_ = "rho", phiName_ = "phi";
+    double alphaThreshold_ = 0.1, minDiameter_ = 1e-150, maxDiameter_ = 1e15;
+    label nLocations_ = 0;
+    std::vector<label> zoneFv_, patchId_, fineToCoarse_, regions0_;
+    Array<label> zoneIdx_;
+    std::vector<Vec3> Cf_;
+    std::vector<std::vector<label>> edgeFaces_, faceEdges_;
+    std::vector<Particle> particles_;
+    std::map<label, label> regionToParticle_;
+    std::vector<Injected> cloud_;
+    label nCollected_ = 0, nDiscarded_ = 0;
+    double collectedVolume_ = 0, discardedVolume_ = 0;
+};
+
+// Parcel selection of dataCloud and vtkCloud (v1912
+// Detail::parcelSelection).
+class ParcelSelection {
+public:
+    // Reads (and checks) the entries now, so that -strict sees them used.
+    void setDict(const io::Dictionary* d);
+    // True if a filter applies; selected() then flags the parcels.
+    bool calculate(const lagrangian::KinematicCloud::Objects& o, std::ostream& log, bool doLog);
+    const std::vector<char>& selected() const { return selected_; }
+
+private:
+    const io::Dictionary* dict_ = nullptr;
+    std::vector<char> selected_;
+};
+
+// cloudInfo: per cloud, parcel count, mass, Dmax, D10 and D32 at each write.
+class CloudInfo : public FunctionObject {
+public:
+    CloudInfo(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "cloudInfo"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::vector<std::string> clouds_;
+};
+
+// dataCloud: "x y z value" of one parcel field per cloud and write.
+class DataCloud : public FunctionObject {
+public:
+    DataCloud(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "dataCloud"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    int precision_;
+    std::vector<std::string> clouds_;
+    std::string field_, dir_;
+    ParcelSelection selection_;
+};
+
+// vtkCloud: the parcels and their fields as VTK poly data.
+class VtkCloud : public FunctionObject {
+public:
+    VtkCloud(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "vtkCloud"; }
+    void execute() override {}
+    void write() override;
+    std::string stateEntry() const override;
+
+private:
+    bool ascii_ = false, useVerts_ = false, prune_ = false;
+    int precision_;
+    std::vector<std::string> clouds_, fields_;
+    std::string dir_;
+    ParcelSelection selection_;
+    struct Written {
+        std::string file;
+        std::vector<std::string> fields;
+    };
+    std::map<std::string, Written> props_;
+    std::map<std::string, std::vector<std::pair<std::string, double>>> series_;
+};
+
+// particleDistribution: normalised histograms of parcel fields.
+class ParticleDistribution : public FunctionObject {
+public:
+    ParticleDistribution(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "particleDistribution"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::string cloud_, tagField_ = "none", format_;
+    std::vector<std::pair<std::string, double>> bins_;
+};
+
+// icoUncoupledKinematicCloud: a kinematic cloud (constant/<name>Properties)
+// evolved through the flow of an incompressible solver at every execute,
+// with rho from transportProperties, mu = rho nu and g from constant/g.
+class IcoUncoupledKinematicCloud : public FunctionObject {
+public:
+    IcoUncoupledKinematicCloud(Host& host, std::string name, const io::Dictionary& dict);
+    ~IcoUncoupledKinematicCloud() override;
+    std::string type() const override { return "icoUncoupledKinematicCloud"; }
+    void execute() override;
+    std::vector<io::FieldData> writeData() const override;
+
+private:
+    MeshGeometry geometry_;
+    std::unique_ptr<lagrangian::TrackMesh> trackMesh_;
+    std::unique_ptr<lagrangian::PointInterpolation> pointInterp_;
+    std::unique_ptr<lagrangian::KinematicCloud> cloud_;
+    std::unique_ptr<fv::volScalarField> rho_, mu_;
+    Array<scalar> rhoP_, muP_;
+    Array<Vec3> UP_;
+};
+
+// dsmcFields: at write times, UMean, translationalT, internalT, overallT
+// and p from the fieldAverage means of a dsmcFoam run (rhoNMean, rhoMMean,
+// momentumMean, linearKEMean, internalEMean, iDofMean, fDMean); p on walls
+// is the normal component of fDMean. Nothing is written while rhoNMean has
+// a value <= VSMALL anywhere (cells or boundary faces).
+class DsmcFields : public FunctionObject {
+public:
+    DsmcFields(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "dsmcFields"; }
+    void execute() override {}
+    void write() override;
+};
+
+// coded: codeData, codeRead, codeExecute, codeWrite and codeEnd compiled
+// against VelaCFD's subset of the OpenFOAM interface (docs/coded.md).
+class CodedFunctionObject : public FunctionObject {
+public:
+    CodedFunctionObject(Host& host, std::string name, const io::Dictionary& dict);
+    ~CodedFunctionObject() override;
+    std::string type() const override { return "coded"; }
+    void execute() override;
+    void write() override;
+    void end() override;
+
+private:
+    struct Buffers;
+    void call(int kind);
+    void updateGeometry();
+    int lookup(const char* name, int* nc, const double** cells, const double** boundary, const double** dims);
+    int write(const char* name, int nc, const double* cells, const double* boundary, const double* dims, bool runField);
+    static int lookupField(void* host, const char* name, int* nc, const double** cells, const double** boundary,
+                           const double** dims);
+    static int writeFieldCb(void* host, const char* name, int nc, const double* cells, const double* boundary,
+                            const double* dims, int runField);
+    static int storeFieldCb(void* host, const char* name, int nc, const double* cells, double* boundary);
+    int store(const char* name, int nc, const double* cells, double* boundary);
+    static void setDeltaTCb(void* host, double dt);
+    static double userTimeCb(void* host, double t, int toUser);
+    static const char* dictEntryCb(void* host, const char* key);
+
+    fv::coded::EntryFunction entry_ = nullptr;
+    void* instance_ = nullptr;
+    std::string libName_;
+    Buffers* buffers_ = nullptr;
+    bool geometryValid_ = false;
+    std::vector<Vec3> points_;
+    std::vector<double> C_, V_, Cf_, Sf_;
+    std::vector<std::string> patchNames_, patchTypes_;
+    std::vector<long> patchStart_, patchSize_;
 };
 
 }  // namespace vela::functionObjects

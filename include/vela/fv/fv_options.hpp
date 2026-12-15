@@ -66,6 +66,12 @@ struct OptionsHost {
     // Compressible solvers: the density's old-time level on the cells (null
     // before it exists), for fvc::ddt(rho, f) in options.
     std::function<const scalar*()> rhoOld = {};
+    // Euler-Euler solvers: the thermophysical model of a phase (options
+    // with a "phase" entry: limitTemperature, fixedTemperatureConstraint);
+    // null for an unknown phase.
+    std::function<const thermo::FluidThermo*(const std::string&)> phaseThermo = {};
+    // The solver's flux phi (volumetric, or mass flux when rho is set).
+    std::function<const surfaceScalarField*()> phi = {};
     // Multi-region cases: the region whose files the options read
     // (constant/<region>, system/<region>, <time>/<region>); empty otherwise.
     std::string region = {};
@@ -111,6 +117,9 @@ public:
     // override these.
     virtual void addSup(const volScalarField& /*rho*/, fvVectorMatrix& eqn, label fieldi) { addSup(eqn, fieldi); }
     virtual void addSup(const volScalarField& /*rho*/, fvScalarMatrix& eqn, label fieldi) { addSup(eqn, fieldi); }
+    // Symmetric-tensor equations (Reynolds stresses R, viscoelastic sigma).
+    virtual void addSup(FvMatrix<SymmTensor>& /*eqn*/, label /*fieldi*/) {}
+    virtual void addSup(const volScalarField& /*rho*/, FvMatrix<SymmTensor>& eqn, label fieldi) { addSup(eqn, fieldi); }
     // Pressure-implicit porosity (rhoPorousSimpleFoam nUCorrectors > 0):
     // adds the zone's resistance tensor to AU, the tensorial momentum
     // diagonal (per cell, without the volume), as OpenFOAM's
@@ -130,6 +139,8 @@ public:
     virtual void constrain(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void correct(volVectorField& /*psi*/) {}
     virtual void correct(volScalarField& /*psi*/) {}
+    virtual void constrain(FvMatrix<SymmTensor>& /*eqn*/, label /*fieldi*/) {}
+    virtual void correct(VolField<SymmTensor>& /*psi*/) {}
     // Writes option state (uniform/<name>Properties) into a time directory.
     virtual void write(const std::string& /*timeDir*/) const {}
     // A field the option writes with the solution fields (rotorDisk force).
@@ -157,10 +168,31 @@ protected:
     std::vector<bool> applied_;
 };
 
+// scalar/vector/symmTensorPhaseLimitStabilization (OpenFOAM v1912): in a
+// phase's transport equation of `field` (the phase forms of the laminar
+// stress models, e.g. a viscoelastic phase's sigma), the implicit
+// - Sp(max(residualAlpha - alpha, 0) rho rate, field) on the right-hand
+// side, with `rate` the model's uniform rate (rLambda.<phase>). Only the
+// solver whose phase model solves `field` applies it.
+class PhaseLimitStabilization : public FvOption {
+public:
+    PhaseLimitStabilization(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host);
+    const std::string& field() const { return field_; }
+    const std::string& rate() const { return rate_; }
+    scalar residualAlpha() const { return residualAlpha_; }
+
+private:
+    std::string field_, rate_;
+    scalar residualAlpha_ = 0;
+};
+
 class FvOptions {
 public:
     // Reads the case's fvOptions file; empty when there is none.
     explicit FvOptions(const OptionsHost& host);
+    // The options of a dictionary (a function object's fvOptions entry);
+    // `where` names it in messages.
+    FvOptions(const OptionsHost& host, const io::Dictionary& options, const std::string& where);
     ~FvOptions();
     bool empty() const { return options_.empty(); }
 
@@ -176,15 +208,30 @@ public:
         host_.nut = std::move(nut);
     }
     const volScalarField* density() const { return rho_; }
+    void setPhaseThermo(std::function<const thermo::FluidThermo*(const std::string&)> f) {
+        host_.phaseThermo = std::move(f);
+    }
     void setOldDensity(std::function<const scalar*()> rhoOld) { host_.rhoOld = std::move(rhoOld); }
 
     // Sources of the equation of eqn.psi() (fvOptions(psi) on the right).
     void addSup(fvVectorMatrix& eqn);
     void addSup(fvScalarMatrix& eqn);
+    // The same without the density (fvOptions(psi) of an incompressible
+    // equation in a solver whose momentum is density-weighted: the
+    // turbulence equations of interFoam's mixture model).
+    void addSupKinematic(fvScalarMatrix& eqn);
     void constrain(fvVectorMatrix& eqn);
     void constrain(fvScalarMatrix& eqn);
     void correct(volVectorField& psi);
     void correct(volScalarField& psi);
+    // The same for a field whose options name it differently from its own
+    // name (the Euler-Euler phases' energy, e.<phase>).
+    void constrain(fvScalarMatrix& eqn, const std::string& field);
+    void correct(volScalarField& psi, const std::string& field);
+    void addSup(FvMatrix<SymmTensor>& eqn);
+    void addSupKinematic(FvMatrix<SymmTensor>& eqn);
+    void constrain(FvMatrix<SymmTensor>& eqn);
+    void correct(VolField<SymmTensor>& psi);
     // State files at a write time.
     void write(const std::string& timeDir) const;
     std::vector<const volVectorField*> outputFields() const;
@@ -195,6 +242,8 @@ public:
     const std::vector<std::unique_ptr<FvOption>>& options() const { return options_; }
 
 private:
+    void build(const io::Dictionary& options, const std::string& where);
+
     OptionsHost host_;
     const volScalarField* rho_ = nullptr;
     io::Dictionary dict_;
@@ -216,6 +265,18 @@ public:
 // Option type names VelaCFD implements (for `vela -help`).
 std::vector<std::string> supportedFvOptionTypes();
 
+// What VoFSolidificationMeltingSource (an option of compressibleInterFilmFoam
+// only) reads from the solver, bound once the solver's fields exist.
+struct VoFMeltingBinding {
+    const volScalarField* alpha1 = nullptr;        // the first phase's fraction
+    const thermo::FluidThermo* thermo1 = nullptr;  // the first phase's thermo (Cp)
+    const volScalarField* T = nullptr;             // the temperature
+    std::function<const scalar*()> rhoOld = {};    // the mixture density's old level
+    const FvSchemes* schemes = nullptr;            // the solver's schemes
+};
+// Binds `o` if it is a VoFSolidificationMeltingSource; false otherwise.
+bool bindVoFSolidificationMelting(FvOption& o, const VoFMeltingBinding& b);
+
 // Kernels and helpers shared by the option implementations.
 namespace options_detail {
 // Cell containing `pt` (cells sorted by centre distance, first whose face
@@ -231,6 +292,11 @@ void readCoordinateSystem(const io::Dictionary& dict, Vec3& origin, Vec3& e1, Ve
 // scalarCodedSource / vectorCodedSource (src/fv/coded_source.cpp).
 std::unique_ptr<FvOption> makeCodedSourceOption(const std::string& name, const std::string& type,
                                                 const io::Dictionary& dict, const OptionsHost& host);
+
+// multiphaseMangrovesSource / multiphaseMangrovesTurbulenceModel
+// (src/fv/fv_option_mangroves.cpp); null for other types.
+std::unique_ptr<FvOption> makeMangroveOption(const std::string& name, const std::string& type,
+                                             const io::Dictionary& dict, const OptionsHost& host);
 
 // Energy options of the compressible solvers (src/fv/fv_option_energy.cpp):
 // limitTemperature, fixedTemperatureConstraint, buoyancyEnergy,

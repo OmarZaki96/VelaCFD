@@ -6,6 +6,7 @@
 // are evaluated on cells and boundary faces, as OpenFOAM's volScalarField
 // expressions are, because the boundary values enter the face diffusivities
 // of the k and omega equations. All field work runs in device kernels.
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -125,7 +126,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
     wallBeta1_.assign(beta1);
     wallBlended_.assign(blended);
     const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
-    wall_ = makeWallData(polyMesh_, geom.cellCentres, omegaWall);
+    wall_ = makeWallData(polyMesh_, geom.cellCentres, omegaWall, fixedInternalValuePatches(omegaData_));
     if (wallDistance) {
         const WallDistance wd = caseWallDistance(mc, model);
         yCells_.assign(wd.cells);
@@ -262,6 +263,7 @@ void KOmegaSST::correctNut(const fv::volScalarField& S2) {
         v.nBoundaryFaces, VELA_LAMBDA(label b) {
             nb[b] = v.boundaryActive[b] != 0 ? a1 * kb[b] / maxS(a1 * wb[b], b1 * fb[b] * std::sqrt(sb[b])) : scalar(0);
         });
+    addNutExtra();
     nutWallFunctions(k_);
     fixNutPatchValues();
     nut_.correctBoundaryConditions();
@@ -270,6 +272,17 @@ void KOmegaSST::correctNut(const fv::volScalarField& S2) {
 
 void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
     if (wall_.nWallCells == 0) return;
+    // omega.boundaryFieldRef().updateCoeffs(): patch by patch, the first
+    // omegaWallFunction patch setting the wall cells' omega for all of
+    // them, so a mapped patch before it samples the cells as they were.
+    if (!omegaWallPatches_.empty()) {
+        const label first = *std::min_element(omegaWallPatches_.begin(), omegaWallPatches_.end());
+        fv::PatchUpdateArgs args;
+        args.internal = omega_.internal().data();
+        args.boundary = omega_.boundary().data();
+        for (label p = 0; p < first; ++p)
+            if (omega_.patchField(p).type() == "mapped") omega_.patchField(p).update(args);
+    }
     const FvMeshView m = k_.context().mesh().view();
     const scalar nu0 = nu_, kappa = wf_.kappa, ypl = wf_.yPlusLam();
     const scalar* vf = nuFaces();
@@ -350,6 +363,16 @@ void KOmegaSST::correct(bool finalIter) {
             });
     }
     omegaWallFunction(G);
+    // omega_.boundaryFieldRef().updateCoeffs(): the other patches take their
+    // new coefficients (not values) now, so a mixed inlet's snGrad in
+    // grad(omega) below comes from them (turbulentMixingLengthFrequencyInlet
+    // at the first step, whose stored value is still the file's).
+    {
+        fv::PatchUpdateArgs args;
+        args.phiBoundary = phi_.boundaryData();
+        args.phiName = phi_.name().c_str();
+        omega_.updateCoeffs(args);
+    }
 
     // CDkOmega = 2 alphaOmega2 (grad k & grad omega)/omega, then F1 and F23.
     fv::volScalarField CDkOmega(ctx, "CDkOmega", scalar(0), "calculated");
@@ -424,7 +447,7 @@ void KOmegaSST::correct(bool finalIter) {
             }
         }
         relax(eqn, finalIter);
-        if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
+        if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
         solve(eqn, finalIter);
         bound(omega_, omegaMin_);
     }
@@ -549,7 +572,7 @@ void KOmega::correct(bool finalIter) {
         eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
-        if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
+        if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
         solve(eqn, finalIter);
         bound(omega_, omegaMin_);
     }
@@ -582,6 +605,42 @@ void KOmega::correct(bool finalIter) {
 std::vector<io::FieldData> KOmegaSST::writeData() const {
     return {solvers::toFieldData(nut_, nutData_), solvers::toFieldData(k_, kData_),
             solvers::toFieldData(omega_, omegaData_)};
+}
+
+KOmegaSSTSato::KOmegaSSTSato(const ModelContext& mc, const io::Dictionary& coeffs)
+    : KOmegaSST(mc, coeffs, "kOmegaSSTSato", true) {
+    Cmub_ = coeff(coeffs, "Cmub", Cmub_);
+}
+
+void KOmegaSSTSato::addNutExtra() {
+    if (!nutExtra) throw std::logic_error("kOmegaSSTSato: the solver did not set the coupling");
+    fv::volScalarField extra(k_.context(), "nutExtra", scalar(0), "calculated");
+    nutExtra(extra);
+    const fv::FvView v = k_.context().view();
+    const scalar c = Cmub_, bs = std::pow(betaStar_, scalar(0.25)), nu = nu_;
+    const scalar* vc = nuCells();
+    const scalar* vf = nuFaces();
+    const scalar* ki = k_.internal().data();
+    const scalar* kb = k_.boundary().data();
+    const scalar* yi = yCells_.data();
+    const scalar* yb = yBoundary_.data();
+    const scalar* ei = extra.internal().data();
+    const scalar* eb = extra.boundary().data();
+    scalar* ni = nut_.internal().data();
+    scalar* nb = nut_.boundary().data();
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label i) {
+            const scalar yPlus = bs * yi[i] * std::sqrt(ki[i]) / (vc ? vc[i] : nu);
+            const scalar f = 1 - std::exp(-yPlus / 16);
+            ni[i] += f * f * c * ei[i];
+        });
+    parallel_for(
+        v.nBoundaryFaces, VELA_LAMBDA(label b) {
+            if (v.boundaryActive[b] == 0) return;
+            const scalar yPlus = bs * yb[b] * std::sqrt(kb[b]) / (vf ? vf[b] : nu);
+            const scalar f = 1 - std::exp(-yPlus / 16);
+            nb[b] += f * f * c * eb[b];
+        });
 }
 
 }  // namespace vela::models

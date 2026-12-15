@@ -21,8 +21,14 @@
 #   stick     standardWallInteraction stick, to 0.2 s
 #   restart   escape, restarted at 0.05 s from OpenFOAM's own output
 #             (lagrangian and uniform/lagrangian state), to 0.1 s
+#   icoTracks the icoUncoupledKinematicCloud function object in pimpleFoam
+#             (lid-driven cavity, cellPoint U), to 0.3 s, with its own
+#             must-fail control (rho0 x1.001)
 # The cloud summary of the log (parcel count, mass, momentum, escape and
-# stick statistics) must match too.
+# stick statistics) must match too. The rebound case also runs the cloud
+# function objects (cloudInfo, dataCloud, vtkCloud with parcel selections,
+# particleDistribution):
+# their files and functionObjectProperties entries must match.
 #
 # Must-fail control: the rebound comparison is repeated with the particle
 # density changed by 0.1% in the VelaCFD copy, and that comparison must FAIL.
@@ -89,6 +95,39 @@ mk() {  # name: copies the base case
 }
 mk rebound
 setControl "$WORK/rebound" 0.25 0.05
+# The cloud function objects on the rebound case: cloudInfo, dataCloud
+# (label/scalar/vector fields, stride and field selections), vtkCloud
+# (ascii with field and stride selections and a field list; binary
+# cellData with every field) and particleDistribution (raw and csv).
+python3 - "$WORK/rebound/system/controlDict" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+fo = """functions
+{
+    info1 { type cloudInfo; libs (lagrangianFunctionObjects); clouds (kinematicCloud); writeControl writeTime; }
+    data1 { type dataCloud; libs (lagrangianFunctionObjects); cloud kinematicCloud; field d; precision 10;
+        writeControl writeTime; selection { s { action add; source stride; stride 3; } } }
+    data2 { type dataCloud; libs (lagrangianFunctionObjects); cloud kinematicCloud; field U; writeControl writeTime; }
+    data3 { type dataCloud; libs (lagrangianFunctionObjects); cloud kinematicCloud; field origId; writeControl writeTime;
+        selection { a { action all; } b { action subtract; source field; field U; accept (greater 0.5); } } }
+    vtk1 { type vtkCloud; libs (lagrangianFunctionObjects); format ascii; precision 12; cloud kinematicCloud;
+        fields (U d "orig.*"); writeControl writeTime;
+        selection { all { action all; } low { action subtract; source field; field origId; accept (less 100) or (ge 3000); }
+            slow { action subset; source field; field U; accept (greater 0.05); }
+            big { action subset; source field; field d; accept (greater 0) and (less 1); }
+            s4 { action subset; source stride; stride 4; } } }
+    vtk2 { type vtkCloud; libs (lagrangianFunctionObjects); clouds (".*"); cellData true; writeControl writeTime; }
+    pd1 { type particleDistribution; libs (fieldFunctionObjects); cloud kinematicCloud; writeControl writeTime;
+        nameVsBinWidth ((d 0.0007) (U 0.05) (age 0.003) (origId 100)); tagField typeId; setFormat raw; }
+    pd2 { type particleDistribution; libs (fieldFunctionObjects); cloud kinematicCloud; writeControl writeTime;
+        nameVsBinWidth ((U 0.02)); setFormat csv; }
+}
+
+"""
+i = s.rindex("// ****")
+open(p, "w").write(s[:i] + fo + s[i:])
+PY
 mk escape
 setControl "$WORK/escape" 0.1 0.05
 edit "$WORK/escape/0/U" "re.sub(r'internalField\s+uniform\s*\([^)]*\);', 'internalField uniform (0.3 -0.5 0);', s)"
@@ -102,8 +141,19 @@ edit "$WORK/stick/constant/kinematicCloudProperties" \
     "re.sub(r'type rebound; e 0.97; mu 0.09;', 'type stick;', s)"
 
 fail=0
+# Ubuntu's v1912 package aborts in dictionary::digest() with function
+# objects: a preloaded stub returns a fixed digest.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
 runOF() {
-    (cd "$1" && icoUncoupledKinematicParcelFoam > log.of 2>&1) || { echo "OpenFOAM failed in $1"; tail "$1/log.of"; exit 1; }
+    (cd "$1" && LD_PRELOAD="$PRELOAD" icoUncoupledKinematicParcelFoam > log.of 2>&1) || { echo "OpenFOAM failed in $1"; tail "$1/log.of"; exit 1; }
 }
 runVela() {  # case [binary]
     local bin=${2:-vela}
@@ -172,6 +222,23 @@ runVela "$WORK/stick_vela"
 runVela "$WORK/rebound_control"
 
 compareCase rebound 0.05 0.1 0.15 0.2 0.25
+# Cloud function objects of the rebound case.
+FO="$HERE/../functionObjects"
+echo "-- rebound: cloudInfo, dataCloud, vtkCloud and particleDistribution"
+python3 "$FO/compare_clouds.py" --tree "$WORK/rebound_vela/postProcessing" "$WORK/rebound/postProcessing" "$TOL" || fail=1
+for v in vtk1 vtk2; do
+    python3 "$FO/compare_vtk.py" "$WORK/rebound_vela/postProcessing/$v" "$WORK/rebound/postProcessing/$v" "$TOL" \
+        rebound_vela rebound clouds || fail=1
+done
+for t in 0.05 0.1 0.15 0.2 0.25; do
+    p=uniform/functionObjects/functionObjectProperties
+    if ! diff -q <(sed '1,/^}/d' "$WORK/rebound/$t/$p") <(sed '1,/^}/d' "$WORK/rebound_vela/$t/$p") > /dev/null; then
+        echo "  $t/$p differs  FAILED"
+        fail=1
+    fi
+done
+grep -q "After filtering using [1-9][0-9]*/3300 parcels" "$WORK/rebound/log.of" ||
+    { echo "rebound: the vtkCloud selection kept no parcel (the case does not test it)"; fail=1; }
 compareCase escape 0.05 0.1
 compareCase stick 0.1 0.2
 grep -q "escape                      = [1-9]" "$WORK/escape/log.of" ||
@@ -199,6 +266,86 @@ for f in cloudProperties kinematicCloudOutputProperties; do
     fi
 done
 
+# icoUncoupledKinematicCloud: the same kind of cloud tracked by a function
+# object inside pimpleFoam (the lid-driven cavity, one cell thick with wall
+# front and back faces, U slip there), cellPoint U updated every step, with
+# cloudInfo after it; to 0.3 s.
+CAV="$(dirname "$(dirname "$TUT")")/../../incompressible/icoFoam/cavity/cavity"
+ico="$WORK/icoTracks"
+rm -rf "$ico" && cp -r "$CAV" "$ico" && chmod -R u+w "$ico"
+rm -rf "$ico"/log.* "$ico"/0.[0-9]* "$ico/constant/polyMesh"
+python3 - "$ico" "$base/constant/kinematicCloudProperties" <<'PY'
+import re, sys
+c, props = sys.argv[1], sys.argv[2]
+def sub(path, pat, rep, count=1):
+    s = open(path).read()
+    s2 = re.sub(pat, rep, s, count=count, flags=re.S)
+    if s2 == s:
+        sys.exit("no effect on " + path + ": " + pat)
+    open(path, "w").write(s2)
+sub(c + "/system/blockMeshDict", r"(frontAndBack\s*\{\s*type\s+)empty;", r"\1wall;")
+sub(c + "/0/U", r"(frontAndBack\s*\{\s*type\s+)empty;", r"\1slip;")
+sub(c + "/0/p", r"(frontAndBack\s*\{\s*type\s+)empty;", r"\1zeroGradient;")
+sub(c + "/system/fvSchemes", r"div\(phi,U\)[^;]*;", "div(phi,U) Gauss linear;\n    div((nuEff*dev2(T(grad(U))))) Gauss linear;")
+hdr = "FoamFile { version 2.0; format ascii; class %s; object %s; }\n"
+open(c + "/system/fvSolution", "w").write(hdr % ("dictionary", "fvSolution") + """solvers
+{
+    "p|pFinal" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }
+    "U|UFinal" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }
+}
+PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; momentumPredictor yes; }
+""")
+open(c + "/constant/transportProperties", "w").write(hdr % ("dictionary", "transportProperties") +
+                                                     "transportModel Newtonian;\nnu 0.01;\nrho 1.2;\n")
+open(c + "/constant/turbulenceProperties", "w").write(hdr % ("dictionary", "turbulenceProperties") +
+                                                      "simulationType laminar;\n")
+open(c + "/constant/g", "w").write(hdr % ("uniformDimensionedVectorField", "g") +
+                                   "dimensions [0 1 -2 0 0 0 0];\nvalue (0 -9.81 0);\n")
+s = open(props).read()
+s = re.sub(r"rho0\s+964;", "rho0 2000;", s)
+s = re.sub(r"value\s+0\.006;", "value 0.0005;", s)
+s = re.sub(r"maxInteractionDistance\s+0\.006;", "maxInteractionDistance 0.0005;", s)
+open(c + "/constant/kinematicCloudProperties", "w").write(s)
+pos = ["(%g %g 0.005)" % (0.015 + 0.017 * i, 0.02 + 0.017 * j) for i in range(5) for j in range(5)]
+open(c + "/constant/kinematicCloudPositions", "w").write(hdr % ("vectorField", "kinematicCloudPositions") +
+                                                         "(\n" + "\n".join(pos) + "\n)\n")
+s = open(c + "/system/controlDict").read()
+for k, v in (("application", "pimpleFoam"), ("endTime", "0.3"), ("writeControl", "timeStep"),
+             ("writeInterval", "20"), ("writePrecision", "15")):
+    s = re.sub(r"\n%s\s+[^;]*;" % k, "\n%s %s;" % (k, v), s)
+i = s.rindex("// ****")
+s = s[:i] + """functions
+{
+    tracks { type icoUncoupledKinematicCloud; libs (lagrangianFunctionObjects); }
+    info { type cloudInfo; libs (lagrangianFunctionObjects); clouds (kinematicCloud); }
+}
+
+""" + s[i:]
+open(c + "/system/controlDict", "w").write(s)
+PY
+(cd "$ico" && blockMesh > log.blockMesh 2>&1) || { echo "icoTracks: blockMesh failed"; exit 1; }
+for c in icoTracks_vela icoTracks_control; do rm -rf "$WORK/$c" && cp -r "$ico" "$WORK/$c"; done
+edit "$WORK/icoTracks_control/constant/kinematicCloudProperties" "re.sub(r'rho0 2000;', 'rho0 2002;', s)"
+(cd "$ico" && LD_PRELOAD="$PRELOAD" pimpleFoam > log.of 2>&1) || { echo "OpenFOAM failed in $ico"; tail "$ico/log.of"; exit 1; }
+for c in icoTracks_vela icoTracks_control; do
+    "$BUILD/vela" -strict -case "$WORK/$c" > "$WORK/$c/log.vela" 2>&1 ||
+        { echo "vela failed in $c"; tail -20 "$WORK/$c/log.vela"; exit 1; }
+done
+ok=1
+for t in 0.1 0.2 0.3; do
+    echo "-- icoTracks, t = $t"
+    python3 "$COMPARE" "$ico/$t/lagrangian/kinematicCloud" "$WORK/icoTracks_vela/$t/lagrangian/kinematicCloud" "$TOL" || ok=0
+done
+python3 "$HERE/../functionObjects/compare_clouds.py" --tree "$WORK/icoTracks_vela/postProcessing" "$ico/postProcessing" "$TOL" || ok=0
+[ "$ok" = 1 ] && echo "== icoTracks: PASS" || { echo "== icoTracks: FAIL"; fail=1; }
+if python3 "$COMPARE" "$ico/0.3/lagrangian/kinematicCloud" "$WORK/icoTracks_control/0.3/lagrangian/kinematicCloud" \
+    "$TOL" >/dev/null; then
+    echo "== icoTracks control (rho0 x1.001): PASSED the comparison: FAIL"
+    fail=1
+else
+    echo "== icoTracks control (rho0 x1.001): detected (as it must be)"
+fi
+
 echo "-- must-fail control (rho0 changed by 0.1%)"
 if python3 "$COMPARE" "$WORK/rebound/0.25/lagrangian/kinematicCloud" \
     "$WORK/rebound_control/0.25/lagrangian/kinematicCloud" "$TOL" >/dev/null; then
@@ -206,6 +353,13 @@ if python3 "$COMPARE" "$WORK/rebound/0.25/lagrangian/kinematicCloud" \
     fail=1
 else
     echo "== control: detected (as it must be)"
+fi
+if python3 "$HERE/../functionObjects/compare_clouds.py" --tree "$WORK/rebound_control/postProcessing" \
+    "$WORK/rebound/postProcessing" "$TOL" >/dev/null; then
+    echo "== control (function objects): the perturbed run PASSED the comparison: FAIL"
+    fail=1
+else
+    echo "== control (function objects): detected (as it must be)"
 fi
 
 [ "$fail" = 0 ] && echo "== kinematic cloud validation: PASS" || { echo "== kinematic cloud validation: FAIL"; exit 1; }

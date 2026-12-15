@@ -232,6 +232,41 @@ void Reference::write() {
     if (log_) host_.log() << "\n";
 }
 
+// =================================================== hydrostaticPressure
+
+HydrostaticPressure::HydrostaticPressure(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    HydrostaticPressureRequest r;
+    r.pRgh = dict.getOrDefault<std::string>("p_rgh", r.pRgh);
+    const std::string phName = dict.getOrDefault<std::string>("ph_rgh", "ph_rgh");
+    r.rho = dict.getOrDefault<std::string>("rho", r.rho);
+    r.U = dict.getOrDefault<std::string>("U", r.U);
+    r.gh = dict.getOrDefault<std::string>("gh", r.gh);
+    r.ghf = dict.getOrDefault<std::string>("ghf", r.ghf);
+    r.nCorrectors = dict.getOrDefault<label>("nCorrectors", r.nCorrectors);
+    r.log = log_;
+    const std::string pRef = dict.getOrDefault<std::string>("pRef", "pRef");
+    if (pRef == "pInf") {
+        r.pRef = static_cast<scalar>(dict.get<double>("pRefValue"));
+    } else if (pRef != "none") {
+        // A uniformDimensionedScalarField of the solver: v1912's buoyant
+        // solvers register none (OpenFOAM stops with a lookup error).
+        throw std::runtime_error(dict.path() + ": pRef " + pRef +
+                                 ": the solver has no such field (use pRef none or pInf with pRefValue)");
+    }
+    // ph_rgh: MUST_READ from the start time, written at write times.
+    phData_ = host_.caseRef().readField(phName, host_.timeName());
+    ph_ = std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(host_.context(), phData_));
+    r.phRgh = ph_.get();
+    r.phRghData = &phData_;
+    if (host_.timeIndex() == 0 || dict.getOrDefault<bool>("reInitialise", false)) {
+        const std::string why = host_.hydrostaticPressure(r);
+        if (!why.empty()) throw std::runtime_error(dict.path() + ": hydrostaticPressure: " + why);
+    }
+}
+
+std::vector<io::FieldData> HydrostaticPressure::writeData() const { return {solvers::toFieldData(*ph_, phData_)}; }
+
 // ============================================================== momentum
 
 Momentum::Momentum(Host& host, std::string name, const io::Dictionary& dict)
@@ -475,6 +510,12 @@ std::string casePath(std::string p, const std::string& caseDir) {
     for (const char* var : {"${FOAM_CASE}", "$FOAM_CASE", "<case>"}) {
         const std::size_t i = p.find(var);
         if (i != std::string::npos) p.replace(i, std::strlen(var), caseDir);
+    }
+    // <constant> and <system> (OpenFOAM v2412 tutorials use them here).
+    for (const char* var : {"<constant>", "<system>"}) {
+        const std::size_t i = p.find(var);
+        if (i != std::string::npos)
+            p.replace(i, std::strlen(var), caseDir + "/" + std::string(var + 1, std::strlen(var) - 2));
     }
     return std::filesystem::absolute(p).lexically_normal().string();
 }

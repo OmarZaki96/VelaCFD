@@ -31,6 +31,7 @@
 #include <map>
 #include <stdexcept>
 
+#include "pair_patch_agglomeration.hpp"
 #include "primitive_patch.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
@@ -57,6 +58,8 @@ double edgeLength(const std::array<label, 2>& e, const std::vector<label>& meshP
     const double dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
     return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
+
+}  // namespace
 
 // pairPatchAgglomeration on one patch: faces in labels of `pts`.
 std::vector<label> agglomeratePatch(const std::vector<std::vector<label>>& faces0, const std::vector<PPoint>& pts,
@@ -214,8 +217,6 @@ std::vector<label> agglomeratePatch(const std::vector<std::vector<label>>& faces
     }
     return top;
 }
-
-}  // namespace
 
 int runFaceAgglomerate(const std::vector<std::string>& argv) {
     std::string caseDir = ".", region, dictPath;

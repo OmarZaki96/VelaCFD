@@ -12,11 +12,13 @@
 // mass flux. They share the case set-up, time control, logging and
 // function objects of the incompressible solvers.
 
+#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
 #include <string>
 
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/radiation.hpp"
 #include "vela/solvers/thermal_baffle.hpp"
@@ -24,6 +26,12 @@
 #include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::solvers {
+
+// Per-field interpolation schemes of a multivariate convection term:
+// "Gauss multivariateSelection { field scheme; ... }" or one scheme for all
+// of `names` (src/solvers/xi.cpp).
+std::vector<fv::InterpScheme> multivariateSchemes(const io::Dictionary& fvSchemes, const std::string& term,
+                                                  const std::vector<std::string>& names);
 
 // Old-time levels of a field as OpenFOAM keeps them: the old level is
 // created by its first use (a copy of the field then), shifted at each new
@@ -109,6 +117,9 @@ public:
     // Called before the energy equation is assembled (multi-region
     // coupled temperature conditions).
     void setBeforeEnergy(std::function<void()> f) { beforeEnergy_ = std::move(f); }
+    // Extra fields written with the region's fields (multi-region: the
+    // water film thickness of humidityTemperatureCoupledMixed walls).
+    void setExtraWriteData(std::function<void(std::vector<io::FieldData>&)> f) { extraWrite_ = std::move(f); }
     // The thermodynamic pressure p (the solved pressure, except for the
     // buoyant solvers, which solve for p_rgh).
     const fv::volScalarField& thermoPressure() const { return *pt_; }
@@ -151,6 +162,11 @@ public:
     void pRghFromP();
     // p += shift on cells and boundary faces.
     void shiftThermoPressure(scalar shift);
+    // The hydrostaticPressure function object (buoyant solvers). Defined
+    // in buoyant.cpp.
+    std::string hydrostaticPressure(const functionObjects::HydrostaticPressureRequest& r) override;
+    // p = p_rgh' + rho gh + pRef on the cells and the assignable patches.
+    void thermoPressureFrom(const fv::volScalarField& pRgh, scalar pRef);
     // rho (U.g) on the right-hand side of the energy equation.
     void addBuoyancyEnergySource(fv::fvScalarMatrix& E);
     // Continuity (rhoEqn.H): solves ddt(rho) + div(phi) = 0 for rho.
@@ -209,6 +225,18 @@ public:
     // from the thermal law of the wall, with the heat flux lagged on the
     // previous wall alphat (alphaEffB = CpByCpv (alpha + alphat_old) on the faces).
     void alphatJayatillekeWallFunction(const JayatillekePatch& jp, const Array<scalar>& alphaEffB);
+    // An alphatFilmWallFunction patch (surface films) and its coefficients.
+    struct AlphatFilmPatch {
+        label patchi;
+        scalar B, yPlusCrit, Cmu, kappa, Prt;
+    };
+    // alphatFilmWallFunction: alphat_w = max(0, rho_w u_tau f/y_n - alpha_w)
+    // with f from the thermal log law blown by the film's mass transfer
+    // (zero without it).
+    void alphatFilmWallFunction(const AlphatFilmPatch& fp);
+    // The mass leaving a surface film per boundary face in its last step
+    // (nutkFilmWallFunction, alphatFilmWallFunction); boundary-face numbering.
+    void setWallMassTransfer(const Array<scalar>& m);
     // Local time stepping (ddtSchemes default localEuler, rhoPimpleFoam's
     // setRDeltaT.H): rDeltaT per cell from the local Courant number
     // (maxCo, maxDeltaT; transonic: also the psi flux), smoothed and damped.
@@ -257,6 +285,9 @@ public:
     void addRate(fv::fvScalarMatrix& eqn, const scalar* rate, const scalar* kappa = nullptr) const;
     // reaction->correct() and Qdot = reaction->Qdot() (laminar, PaSR, EDC).
     void correctReaction();
+    // diffusionMulticomponent::correct (the chemistry's species rates).
+    void correctDiffusionMulticomponent();
+    std::vector<label> dmcFuel_, dmcOx_;  // diffusionMulticomponent: per reaction
     // combustion->correct() and Qdot before the species equations (the
     // chemistry, when on).
     virtual void correctCombustion() {
@@ -289,6 +320,7 @@ public:
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     const thermo::FluidThermo* fluidThermo() const override { return thermo_.get(); }
+    const thermo::Chemistry* chemistryModel() const override { return chemistry_.get(); }
     void reloadExtraFields(const std::string& t) override;
     bool keepsOldTime(const std::string& name) const override;
     // Adaptive refinement: the fields the rebuilt solver takes over.
@@ -321,6 +353,8 @@ protected:
     bool lts_ = false;
     Array<scalar> rDeltaT_, rDeltaTf_;
     std::unique_ptr<fv::volScalarField> rDeltaTField_;
+    // Decomposed local time stepping: the processor patches for fvc::smooth.
+    std::vector<parallel::ProcessorPatch> ltsProcs_;
     long long startTimeIndex_ = 0;
     // Crank-Nicolson ddt0 fields by name.
     std::map<std::string, CnDdt0<scalar>> cnScalar_;
@@ -344,6 +378,20 @@ protected:
     // XiFoam's variant of it: no p.relax, pressure limits or rho =
     // thermo.rho() at its end.
     bool xiPressure_ = false;
+    // The engine solvers' UEqn has no relax().
+    bool momentumRelax_ = true;
+
+    // ---- engine solvers (coldEngineFoam, XiEngineFoam; src/solvers/engine.cpp)
+    // layeredEngineMesh::move(): moves the points (the flux is left as it
+    // is); logs deltaZ, clearance and piston speed.
+    void moveEngineMesh();
+    // engineTime::theta(): the time in user units (crank-angle degrees).
+    double engineTheta() const { return time_->value() * time_->userTimeScale(); }
+    // startSummary.H / logSummary.H: logSummary.<start>.dat with the mean p,
+    // T, u' (and 1 - mean b with `b`).
+    void openEngineSummary(bool withB);
+    void writeEngineSummary(const fv::volScalarField* b);
+    std::unique_ptr<std::ofstream> engineSummary_;
     // Face weights of the energy convection (a multivariate scheme); null:
     // the div(phi,he) scheme.
     const Array<scalar>* heConvectionWeights_ = nullptr;
@@ -364,7 +412,8 @@ protected:
     TimeLevels<Vec3> U0_;
     Array<scalar> phi0_, phi00_;
     bool hasPhi0_ = false, hasPhi00_ = false;
-    Array<scalar> divRhoU_;  // moving mesh with correctPhi
+    Array<scalar> divRhoU_;       // moving mesh with correctPhi
+    bool writeDivRhoU_ = true;    // false: divrhoU is not a written field (rhoCentralDyMFoam, sonicDyMFoam)
     bool divRhoUMapped_ = false;  // rebuilt after a refinement: divRhoU_ of the old mesh, mapped
     // Previous iterates (field relaxation).
     Array<scalar> rhoPrevC_, rhoPrevB_, pPrevB_;
@@ -381,6 +430,7 @@ protected:
     io::FieldData alphatData_;
     std::unique_ptr<fv::volScalarField> alphat_;
     std::function<void()> beforeEnergy_;
+    std::function<void(std::vector<io::FieldData>&)> extraWrite_;
     // thermalBaffle1D patches of T (null when there are none).
     std::unique_ptr<ThermalBaffles1D> baffles_;
     // The thermalBaffle region model on T (null when there is none).
@@ -391,6 +441,8 @@ protected:
     // coefficients; near-wall distance of the boundary faces.
     std::vector<JayatillekePatch> jayatilleke_;
     Array<scalar> wallY_, yPlusB_;
+    std::vector<AlphatFilmPatch> alphatFilm_;
+    Array<scalar> wallMass_;
 };
 
 class RhoSimpleSolver : public CompressibleSolver {
@@ -399,6 +451,27 @@ public:
     int run() override;
     virtual void iterate();
     bool converged() const;
+
+protected:
+    // overset: the overset variant (overRhoSimpleFoam; the mesh of a
+    // dynamicOversetFvMesh moves once at the start).
+    RhoSimpleSolver(const std::string& caseDir, std::ostream& log, bool overset);
+};
+
+// overRhoSimpleFoam: rhoSimpleFoam on overset meshes (inverseDistance or
+// cellVolumeWeight stencils; the mesh is updated once, at the start).
+class OverRhoSimpleSolver : public RhoSimpleSolver {
+public:
+    OverRhoSimpleSolver(const std::string& caseDir, std::ostream& log);
+    ~OverRhoSimpleSolver() override;
+    void iterate() override;
+    // Public for nvcc device lambdas.
+    void correctPressureOverset(fv::fvVectorMatrix& UEqn, label nNonOrthCorr);
+    void addWriteData(std::vector<io::FieldData>& data) const override;
+
+private:
+    std::shared_ptr<fv::Overset> overset_;
+    Array<scalar> cellMask_, interpolatedCells_, faceMask_;
 };
 
 // rhoPorousSimpleFoam: rhoSimpleFoam with the porosity zones of
@@ -431,12 +504,39 @@ private:
 class RhoPimpleSolver : public CompressibleSolver {
 public:
     RhoPimpleSolver(const std::string& caseDir, std::ostream& log);
+    // overset: the overset variant (overRhoPimpleDyMFoam).
+    RhoPimpleSolver(const std::string& caseDir, std::ostream& log, bool overset);
     int run() override;
     void step();
 
-private:
+protected:
     // co: the Courant number just computed for this time step.
     void setDeltaT(bool initial, scalar co);
+    // The transonic pressure equation is not available on moving meshes.
+    void refuseTransonicMotion() const;
+};
+
+// overRhoPimpleDyMFoam: rhoPimpleFoam on moving overset meshes
+// (inverseDistance or cellVolumeWeight stencils; laminar, kEpsilon and realizableKE).
+class OverRhoPimpleSolver : public RhoPimpleSolver {
+public:
+    OverRhoPimpleSolver(const std::string& caseDir, std::ostream& log);
+    ~OverRhoPimpleSolver() override;
+    int run() override;
+    void stepOverset();
+    // Public for nvcc device lambdas.
+    void updateOverset(bool correctPhi);
+    void solveContinuityOverset(bool finalIter);
+    void correctPressureOverset(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o, bool ddtCorr);
+    void courantNumberOverset(scalar& meanCo, scalar& maxCo) const;
+    Array<scalar> faceMask(const Array<scalar>& cellMask) const;
+    void addWriteData(std::vector<io::FieldData>& data) const override;
+
+private:
+    std::shared_ptr<fv::Overset> overset_;
+    Array<scalar> cellMask_, cellMaskOld_, interpolatedCells_;
+    bool masksSet_ = false;
+    io::FieldData dpdtData_;
 };
 
 // sonicFoam: transient PIMPLE for trans-sonic and supersonic gas flow, in
@@ -448,7 +548,8 @@ private:
 // is fixed (sonicFoam never adjusts it) and rho is not written.
 class SonicSolver : public CompressibleSolver {
 public:
-    SonicSolver(const std::string& caseDir, std::ostream& log);
+    // movingMesh: sonicDyMFoam (the mesh of a dynamicMeshDict moves).
+    SonicSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false);
     int run() override;
     void step();
     // pEqn.H of sonicFoam (public for nvcc device lambdas).
@@ -459,6 +560,14 @@ private:
     // (OpenFOAM's psi.oldTime(): in the first step that is psi after the
     // first energy equation).
     TimeLevels<scalar> psi0_;
+    bool dynamicMesh_ = false;  // sonicDyMFoam
+};
+
+// sonicDyMFoam: sonicFoam on a moving mesh (correctPhi, rhoUf, the time
+// step adjusted from the Courant number).
+class SonicDyMSolver : public SonicSolver {
+public:
+    SonicDyMSolver(const std::string& caseDir, std::ostream& log) : SonicSolver(caseDir, log, true) {}
 };
 
 // rhoPimpleAdiabaticFoam: transient PIMPLE for weakly compressible, low Mach

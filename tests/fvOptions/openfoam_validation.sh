@@ -11,6 +11,9 @@
 #   kEpsilon      scalarSemiImplicitSource on k and epsilon (absolute volume),
 #                 scalarFixedValueConstraint on k, a vector source limited by
 #                 timeStart/duration and selected by points
+#   reynoldsStress  symmTensorSemiImplicitSource and symmTensorFixedValueConstraint
+#                 on R (LRR, simpleFoam)
+#   maxwellSigma  the same on sigma (Maxwell, planarContraction, pimpleFoam)
 #   porosityDisk  explicitPorositySource (DarcyForchheimer, rotated axes,
 #                 negative-resistance rule) and actuationDiskSource
 #   meanVelocity  meanVelocityForce in pimpleFoam (outer and PISO correctors),
@@ -33,10 +36,15 @@
 #   rhoEnergy     limitTemperature and fixedTemperatureConstraint
 #   rhoBuoyancyEnergy  buoyancyEnergy in rhoPimpleFoam
 #   rhoViscousDissipation  viscousDissipation (control: the option off)
+#   rhoHeatExchanger  effectivenessHeatExchangerSource (internal face zone)
+#   rhoPimpleHeatExchanger  the same on the inlet patch with targetQdot
 #   rhoMrfSimple  rhoSimpleFoam with an MRF zone and rotating walls
 #   rhoMrfPimple  rhoPimpleFoam with an MRF zone, non-rotating walls and
 #                 fixedFluxPressure
 #   rhoMixer      rhoPimpleFoam/RAS/mixerVessel2D (MRF, porosity, k-epsilon)
+#   directionalGradient  directionalPressureGradientExplicitSource in pimpleFoam
+#                 (DarcyForchheimer, nu)
+#   rhoDirectionalGradient  the same in rhoPimpleFoam (volumetricFlowRateTable)
 #
 # Must-fail control: each case runs again with one parameter of its option
 # changed by 0.1%, and that comparison must FAIL.
@@ -187,6 +195,80 @@ late { type vectorSemiImplicitSource; timeStart 2; duration 1; selectionMode poi
        points ((0.1 0.1 0.1) (0.9 0.2 0.2)); volumeMode specific; injectionRateSuSp { U ((0.5 0.1 0) 0); } }
 EOF
 cases+=("kEpsilon|4|constant/fvOptions|s/k (1e-4 1e-5)/k (1.001e-4 1e-5)/|U p phi k epsilon nut")
+
+# --- symmTensor sources and constraints ------------------------------------------------
+# LRR (simpleFoam): a symmTensorSemiImplicitSource on R in the zone and a
+# symmTensorFixedValueConstraint on R in a cell set.
+c="$WORK/reynoldsStress"
+channel "$c" 24 8 8 1 0.25 0.25
+topo "$c" "$boxZone" "$zoneFromSet" "$diskSet"
+fd -entry endTime -set 4 "$c/system/controlDict"
+fd -entry writeInterval -set 4 "$c/system/controlDict"
+printf '%s\nsimulationType RAS; RAS { RASModel LRR; turbulence on; printCoeffs on; }\n' "$H" \
+    > "$c/constant/turbulenceProperties"
+fd -entry nu -set 1e-5 "$c/constant/transportProperties"
+for f in k:0.01:"[0 2 -2 0 0 0 0]":kqRWallFunction epsilon:0.02:"[0 2 -3 0 0 0 0]":epsilonWallFunction; do
+    IFS=: read -r n v dims wf <<<"$f"
+    cat > "$c/0/$n" <<EOF
+FoamFile { version 2.0; format ascii; class volScalarField; object $n; }
+dimensions $dims; internalField uniform $v;
+boundaryField { inlet { type fixedValue; value uniform $v; } outlet { type zeroGradient; } walls { type $wf; value uniform $v; } }
+EOF
+done
+cat > "$c/0/R" <<'EOF'
+FoamFile { version 2.0; format ascii; class volSymmTensorField; object R; }
+dimensions [0 2 -2 0 0 0 0]; internalField uniform (0.00666667 0 0 0.00666667 0 0.00666667);
+boundaryField { inlet { type fixedValue; value uniform (0.00666667 0 0 0.00666667 0 0.00666667); } outlet { type zeroGradient; }
+    walls { type kqRWallFunction; value uniform (0 0 0 0 0 0); } }
+EOF
+cat > "$c/0/nut" <<'EOF'
+FoamFile { version 2.0; format ascii; class volScalarField; object nut; }
+dimensions [0 2 -1 0 0 0 0]; internalField uniform 0;
+boundaryField { inlet { type calculated; value uniform 0; } outlet { type calculated; value uniform 0; } walls { type nutkWallFunction; value uniform 0; } }
+EOF
+cat > "$c/system/fvSchemes" <<EOF
+$H
+ddtSchemes { default steadyState; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) bounded Gauss linearUpwind grad(U); div((nu*dev2(T(grad(U))))) Gauss linear;
+             div(phi,R) bounded Gauss upwind; div(R) Gauss linear; div(phi,epsilon) bounded Gauss upwind; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+wallDist { method meshWave; }
+EOF
+sed -i 's/"(U|k|epsilon)"/"(U|R|epsilon)"/' "$c/system/fvSolution"
+cat > "$c/constant/fvOptions" <<EOF
+$H
+RSrc { type symmTensorSemiImplicitSource; selectionMode cellZone; cellZone zone; volumeMode specific;
+       injectionRateSuSp { R ((0.002 0.0005 0 0.001 0 0.0015) -0.5); } }
+RFix { type symmTensorFixedValueConstraint; selectionMode cellSet; cellSet diskSet;
+       fieldValues { R (0.01 0.001 0 0.008 0 0.009); } }
+EOF
+cases+=("reynoldsStress|4|constant/fvOptions|s/(0.002 0.0005 0 0.001 0 0.0015)/(0.002002 0.0005 0 0.001 0 0.0015)/|U p phi R epsilon nut k")
+
+# Maxwell (pimpleFoam, planarContraction tutorial): a symmTensorSemiImplicitSource
+# on sigma everywhere and a symmTensorFixedValueConstraint at two points.
+c="$WORK/maxwellSigma"
+rm -rf "$c" && cp -r "$TUT/incompressible/pimpleFoam/laminar/planarContraction" "$c" && chmod -R u+w "$c"
+[ -f "$c/system/controlDict.template" ] && sed "s|END_TIME|0.01|" "$c/system/controlDict.template" > "$c/system/controlDict"
+[ -f "$c/constant/turbulenceProperties.template" ] &&
+    sed "s|LAMINAR_MODEL|Maxwell|" "$c/constant/turbulenceProperties.template" > "$c/constant/turbulenceProperties"
+sed -i '/^functions/,/^}/d' "$c/system/controlDict"
+fd -entry solvers -set '{ p { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; } pFinal { $p; } "(U|sigma)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; } "(U|sigma)Final" { $U; } }' "$c/system/fvSolution"
+fd -entry PIMPLE/pRefCell -remove "$c/system/fvSolution"
+fd -entry PIMPLE/pRefValue -remove "$c/system/fvSolution"
+for e in "endTime 0.01" "writeInterval 0.01" "writePrecision 12" "runTimeModifiable false"; do
+    fd -entry "${e%% *}" -set "${e#* }" "$c/system/controlDict"
+done
+cat > "$c/constant/fvOptions" <<EOF
+$H
+sigmaSrc { type symmTensorSemiImplicitSource; selectionMode all; volumeMode specific;
+       injectionRateSuSp { sigma ((0.5 0.2 0 -0.1 0 0.3) -2); } }
+sigmaFix { type symmTensorFixedValueConstraint; selectionMode points; points ((0.01 0.002 0) (0.02 0.004 0));
+       fieldValues { sigma (0.1 0.01 0 0.05 0 0.02); } }
+EOF
+cases+=("maxwellSigma|0.01|constant/fvOptions|s/(0.5 0.2 0 -0.1 0 0.3)/(0.5005 0.2 0 -0.1 0 0.3)/|U p phi sigma")
 
 # --- porosity and actuation disk ---------------------------------------------------
 c="$WORK/porosityDisk"
@@ -533,6 +615,54 @@ sed -i 's/(1 0 0)/(30 0 0)/g' "$c/0/U"
 printf '%s\nvd { type viscousDissipation; }\n' "$H" > "$c/constant/fvOptions"
 cases+=("rhoViscousDissipation|5|constant/fvOptions|s/type viscousDissipation;/type viscousDissipation; active false;/|U p T rho phi")
 
+# effectivenessHeatExchangerSource. Steady: the face zone is the zone's
+# upstream cross-section (internal faces, unflipped), a 400 K secondary flow
+# heats the cells (weights from the zone's maximum T), the primary inlet T
+# flux-weighted. Transient: the face zone is the inlet patch (flipped by the
+# normal), a user primary inlet T and a cooling target that relaxes the
+# secondary inlet T every second step (at each of the 2 outer correctors),
+# the table clamped.
+hxTable() {  # file
+    cat > "$1" <<'EOF'
+(
+    (0.02 ((0.01 0.55) (0.1 0.75)))
+    (0.05 ((0.01 0.6) (0.05 0.7) (0.1 0.8)))
+    (0.1 ((0.01 0.65) (0.1 0.9)))
+)
+EOF
+}
+hxZone=('{ name hxSet; type cellSet; action new; source boxToCell; sourceInfo { box (0.29 0 0) (0.5 0.25 0.25); } }'
+    '{ name hxZone; type cellZoneSet; action new; source setToCellZone; sourceInfo { set hxSet; } }')
+c="$WORK/rhoHeatExchanger"
+rhoChannel "$c"
+topo "$c" "${hxZone[@]}" \
+    '{ name hxFaces; type faceSet; action new; source boxToFace; sourceInfo { box (0.28 -1 -1) (0.3 1 1); } }' \
+    '{ name hxFaceZone; type faceZoneSet; action new; source setAndNormalToFaceZone; sourceInfo { faceSet hxFaces; normal (1 0 0); } }'
+hxTable "$c/constant/effectivenessTable"
+cat > "$c/constant/fvOptions" <<EOF
+$H
+hx { type effectivenessHeatExchangerSource; active yes;
+    effectivenessHeatExchangerSourceCoeffs { selectionMode cellZone; cellZone hxZone;
+        secondaryMassFlowRate 0.03; secondaryInletT 400; faceZone hxFaceZone;
+        file "\$FOAM_CASE/constant/effectivenessTable"; outOfBounds clamp; } }
+EOF
+cases+=("rhoHeatExchanger|5|constant/effectivenessTable|s/(0.05 0.7)/(0.05 0.7007)/|U p T rho phi")
+
+c="$WORK/rhoPimpleHeatExchanger"
+rhoChannel "$c" rhoPimpleFoam
+topo "$c" "${hxZone[@]}" \
+    '{ name hxFaces; type faceSet; action new; source patchToFace; sourceInfo { name inlet; } }' \
+    '{ name hxFaceZone; type faceZoneSet; action new; source setAndNormalToFaceZone; sourceInfo { faceSet hxFaces; normal (1 0 0); } }'
+hxTable "$c/constant/effectivenessTable"
+cat > "$c/constant/fvOptions" <<EOF
+$H
+hx { type effectivenessHeatExchangerSource; selectionMode cellZone; cellZone hxZone;
+    secondaryMassFlowRate 0.2; secondaryInletT 280; primaryInletT 300; faceZone hxFaceZone;
+    targetQdot -1500; targetQdotCalcInterval 2; targetQdotRelax 0.7;
+    file "constant/effectivenessTable"; outOfBounds clamp; }
+EOF
+cases+=("rhoPimpleHeatExchanger|0.05|constant/fvOptions|s/targetQdot -1500;/targetQdot -1501.5;/|U p T rho phi")
+
 # MRF in rhoSimpleFoam: rotating walls inside the zone (rho-weighted
 # Coriolis term and relative mass flux).
 mrfChannel() {  # dir nonRotatingPatches
@@ -577,6 +707,40 @@ for e in "adjustTimeStep no" "endTime 2e-4" "deltaT 2e-5" "writeControl timeStep
 done
 for k in h k epsilon; do fd -entry "divSchemes/div(phi,$k)" -set "Gauss upwind" "$c/system/fvSchemes"; done
 cases+=("rhoMixer|0.0002|constant/MRFProperties|s/1047.2/1048.2/|U p T rho phi k epsilon nut alphat")
+
+# --- directionalPressureGradientExplicitSource -------------------------------------
+# Face zone: the cross-section at x = 0.5 (normal +x, so the zone cells are
+# the neighbours); the source turns the flow towards flowDir and adds a
+# pressure drop (pimpleFoam: Darcy-Forchheimer with nu; rhoPimpleFoam: a
+# table of the volumetric flow rate through the face zone).
+dirZone=('{ name f1; type faceSet; action new; source boxToFace; sourceInfo { box (0.49 -1 -1) (0.51 1 1); } }'
+    '{ name f1Zone; type faceZoneSet; action new; source setAndNormalToFaceZone; sourceInfo { faceSet f1; normal (1 0 0); } }'
+    '{ name c1; type cellSet; action new; source faceToCell; sourceInfo { set f1; option neighbour; } }'
+    '{ name c1Zone; type cellZoneSet; action new; source setToCellZone; sourceInfo { set c1; } }')
+c="$WORK/directionalGradient"
+rm -rf "$c" && cp -r "$WORK/meanVelocity" "$c"
+topo "$c" "${dirZone[@]}"
+cat > "$c/constant/fvOptions" <<EOF
+$H
+deflect { type directionalPressureGradientExplicitSource; active true;
+    directionalPressureGradientExplicitSourceCoeffs { selectionMode cellZone; cellZone c1Zone; fields (U);
+        flowDir (1 0.6 0.2); relaxationFactor 0.3; faceZone f1Zone; model DarcyForchheimer;
+        D 5e4; I 2; length 0.05; } }
+EOF
+cases+=("directionalGradient|0.05|constant/fvOptions|s/D 5e4;/D 5.005e4;/|U p phi")
+
+c="$WORK/rhoDirectionalGradient"
+rhoChannel "$c" rhoPimpleFoam
+topo "$c" "${dirZone[@]}"
+echo '( (0 0) (0.03 20) (0.1 80) )' > "$c/constant/flowRateTable"
+cat > "$c/constant/fvOptions" <<EOF
+$H
+deflect { type directionalPressureGradientExplicitSource; active true;
+    directionalPressureGradientExplicitSourceCoeffs { selectionMode cellZone; cellZone c1Zone; fields (U);
+        flowDir (1 -0.5 0); relaxationFactor 0.5; faceZone f1Zone; model volumetricFlowRateTable;
+        outOfBounds clamp; file "\$FOAM_CASE/constant/flowRateTable"; } }
+EOF
+cases+=("rhoDirectionalGradient|0.05|constant/flowRateTable|s/(0.1 80)/(0.1 80.08)/|U p T rho phi")
 
 # --- run and compare -----------------------------------------------------------------
 fail=0
@@ -629,6 +793,37 @@ if [ -z "${VELA_CASES:-}" ] || [[ meanVelocity =~ $VELA_CASES ]]; then
     (cd "$r" && pimpleFoam > log.pimpleFoam 2>&1) || { echo "restart: pimpleFoam failed"; exit 1; }
     vela "${r}_vela" "${r}_vela/log.vela" || { echo "restart: vela failed"; tail "${r}_vela/log.vela"; fail=1; }
     grep -q "Initial pressure gradient" "${r}_vela/log.vela" || { echo "  restart did not read the gradient"; fail=1; }
+    python3 "$COMPARE" "${r}_vela/0.07" "$r/0.07" 1e-6 U p phi || fail=1
+fi
+
+# directionalPressureGradientExplicitSource state: the written per-cell
+# gradient agrees, and a run restarted from OpenFOAM's file continues alike.
+if [ -z "${VELA_CASES:-}" ] || [[ directionalGradient =~ $VELA_CASES ]]; then
+    c="$WORK/directionalGradient"
+    v="$WORK/directionalGradient_vela"
+    echo "== directionalGradient: uniform/deflectProperties and restart"
+    python3 - "$v/0.05/uniform/deflectProperties" "$c/0.05/uniform/deflectProperties" <<'PY' || fail=1
+import re, sys
+def read(p):
+    t = open(p).read()
+    t = t[t.index("gradient"):]
+    num = r"([-+\d.eE]+)"
+    return [tuple(map(float, m)) for m in re.findall(r"\(\s*" + r"\s+".join([num] * 3) + r"\s*\)", t)]
+a, b = read(sys.argv[1]), read(sys.argv[2])
+ref = max(abs(x) for v in b for x in v)
+d = max(abs(x - y) for u, v in zip(a, b) for x, y in zip(u, v)) if len(a) == len(b) and a else float("inf")
+print(f"  gradient: {len(a)} cells, max |diff| = {d:.3e} (max |ref| = {ref:.3e})")
+sys.exit(0 if d <= 1e-9 * ref else 1)
+PY
+    r="$WORK/directionalGradientRestart"
+    rm -rf "$r" "${r}_vela"
+    mkdir -p "$r" && cp -r "$c/constant" "$c/system" "$r/" && cp -r "$c/0.05" "$r/"
+    fd -entry endTime -set 0.07 "$r/system/controlDict"
+    fd -entry writeInterval -set 1 "$r/system/controlDict"
+    cp -r "$r" "${r}_vela"
+    (cd "$r" && pimpleFoam > log.pimpleFoam 2>&1) || { echo "restart: pimpleFoam failed"; exit 1; }
+    vela "${r}_vela" "${r}_vela/log.vela" || { echo "restart: vela failed"; tail "${r}_vela/log.vela"; fail=1; }
+    grep -q "Reading pressure gradient from file" "${r}_vela/log.vela" || { echo "  restart did not read the gradient"; fail=1; }
     python3 "$COMPARE" "${r}_vela/0.07" "$r/0.07" 1e-6 U p phi || fail=1
 fi
 

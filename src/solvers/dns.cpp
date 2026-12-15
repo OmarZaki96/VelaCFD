@@ -98,8 +98,6 @@ double DnsRandom::gaussNormal() {
     return v2 * fac;
 }
 
-namespace {
-
 WaveNumberMesh makeWaveNumbers(const std::vector<Vec3>& points, const std::vector<Vec3>& centres) {
     WaveNumberMesh m;
     const scalar big = std::numeric_limits<scalar>::max();
@@ -144,8 +142,6 @@ WaveNumberMesh makeWaveNumbers(const std::vector<Vec3>& points, const std::vecto
                       std::max(std::abs(a.z), std::abs(b.z))});
     return m;
 }
-
-}  // namespace
 
 DnsSolver::DnsSolver(const std::string& caseDir, std::ostream& log)
     : IcoSolver(caseDir, log, [] {
@@ -264,25 +260,27 @@ void DnsSolver::logGlobalProperties(const std::vector<Vec3>& force) {
 }
 
 void DnsSolver::extraWriteData(std::vector<io::FieldData>& /*data*/) const {
-    // calcEk: the spectrum of U (forward transform / sqrt(N)) averaged over
-    // shells of wave number, times the shell area and box volume.
-    const std::vector<Vec3> U = U_->internalToHost();
+    const std::string dir = case_.dataDir() + "/graphs/" + time_->timeName();
+    writeEnergySpectrum(U_->internalToHost(), K_, dir, case_.control().writePrecision);
+}
+
+void writeEnergySpectrum(const std::vector<Vec3>& U, const WaveNumberMesh& K, const std::string& dir, int precision) {
     const std::size_t N = U.size();
     const scalar recRootN = 1.0 / std::sqrt(scalar(N));
     std::array<std::vector<std::complex<double>>, 3> f;
     for (int c = 0; c < 3; ++c) {
         f[c].resize(N);
         for (std::size_t i = 0; i < N; ++i) f[c][i] = c == 0 ? U[i].x : c == 1 ? U[i].y : U[i].z;
-        dnsTransform(f[c], K_.nn, -1);
+        dnsTransform(f[c], K.nn, -1);
         for (auto& v : f[c]) v *= recRootN;
     }
     const long nSub = static_cast<long>(std::pow(scalar(N), 1.0 / 3) * std::pow(1.0 / 3, 0.5) - 0.5);
-    const scalar kmax = K_.kmax * std::pow(1.0 / 3, 0.5);
+    const scalar kmax = K.kmax * std::pow(1.0 / 3, 0.5);
     const scalar dk = kmax / nSub;
     std::vector<scalar> x(nSub), y(nSub, 0.0), weight(nSub, 0.0);
     for (long a = 0; a < nSub; ++a) x[a] = (a + 1) * dk;
     for (std::size_t l = 0; l < N; ++l) {
-        const scalar kmag = mag(K_.K[l]);
+        const scalar kmag = mag(K.K[l]);
         for (long a = 0; a < nSub; ++a) {
             if (kmag <= ((a + 1) * dk + dk / 2.0) && kmag > ((a + 1) * dk - dk / 2.0)) {
                 const scalar dist = dk / 2.0 - std::abs((a + 1) * dk - kmag);
@@ -292,7 +290,7 @@ void DnsSolver::extraWriteData(std::vector<io::FieldData>& /*data*/) const {
             }
         }
     }
-    const scalar l0 = K_.l.x * (scalar(K_.nn[0]) / (scalar(K_.nn[0]) - 1.0));
+    const scalar l0 = K.l.x * (scalar(K.nn[0]) / (scalar(K.nn[0]) - 1.0));
     const scalar factor = std::pow(l0 / (2.0 * kPi), 3.0);
     for (long a = 0; a < nSub; ++a) {
         if (weight[a] > 0) y[a] /= weight[a];
@@ -300,10 +298,9 @@ void DnsSolver::extraWriteData(std::vector<io::FieldData>& /*data*/) const {
         y[a] *= factor;
         y[a] /= scalar(N);
     }
-    const std::string dir = case_.dataDir() + "/graphs/" + time_->timeName();
     std::filesystem::create_directories(dir);
     std::ofstream os(dir + "/Ek.xy");
-    os << std::setprecision(case_.control().writePrecision);
+    os << std::setprecision(precision);
     for (long a = 0; a < nSub; ++a) os << std::setw(10) << x[a] << ' ' << std::setw(10) << y[a] << '\n';
     if (!os) throw std::runtime_error("cannot write " + dir + "/Ek.xy");
 }

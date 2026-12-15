@@ -430,14 +430,21 @@ Sets::Sets(Host& host, std::string name, const io::Dictionary& dict) : FunctionO
                                        interp);
     }
     const io::Entry* se = dict.findEntry("sets");
-    if (!se || !se->isStream()) throw std::runtime_error(dict.path() + ": sets ( <name> { ... } ... ) expected");
-    const std::string text = io::toString(se->stream());
-    const auto a = text.find('('), b = text.rfind(')');
-    if (a == std::string::npos || b == std::string::npos || b < a) {
-        throw std::runtime_error(dict.path() + ": sets ( <name> { ... } ... ) expected");
+    if (se && se->isDict()) {
+        // OpenFOAM v2412: sets { <name> { ... } ... } as a dictionary.
+        se->markUsed();
+        for (const io::Entry* x : se->dict().entries()) x->markUsed();  // each set; its keys are still checked
+        setsDict_ = std::make_shared<io::Dictionary>(se->dict());
+    } else {
+        if (!se) throw std::runtime_error(dict.path() + ": sets ( <name> { ... } ... ) expected");
+        const std::string text = io::toString(se->stream());
+        const auto a = text.find('('), b = text.rfind(')');
+        if (a == std::string::npos || b == std::string::npos || b < a) {
+            throw std::runtime_error(dict.path() + ": sets ( <name> { ... } ... ) expected");
+        }
+        setsDict_ =
+            std::make_shared<io::Dictionary>(io::parseDictionary(text.substr(a + 1, b - a - 1), dict.path() + "/sets"));
     }
-    setsDict_ =
-        std::make_shared<io::Dictionary>(io::parseDictionary(text.substr(a + 1, b - a - 1), dict.path() + "/sets"));
     file_ = file;
     scope_ = scope;
     buildSets();
@@ -863,7 +870,11 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
         const std::string type = d.get<std::string>("type");
         if (type == "plane" || type == "cuttingPlane") {
             const std::string key = scope + "/surfaces/" + e->keyword();
-            const std::string planeType = d.get<std::string>("planeType");
+            // OpenFOAM v2412: without planeType, point and normal are read
+            // from pointAndNormalDict if present, else from the surface's
+            // dictionary.
+            const bool typed = d.found("planeType");
+            const std::string planeType = typed ? d.get<std::string>("planeType") : "pointAndNormal";
             if (planeType != "pointAndNormal") {
                 io::notices().ignored(file, key + "/planeType",
                                       "surfaces: planeType " + planeType +
@@ -871,7 +882,7 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
                 for (const io::Entry* x : d.entries()) x->markUsed();
                 continue;
             }
-            const io::Dictionary& pn = d.subDict("pointAndNormalDict");
+            const io::Dictionary& pn = typed || d.findDict("pointAndNormalDict") ? d.subDict("pointAndNormalDict") : d;
             Vec3 normal = pn.get<Vec3>("normal");
             normal = normal / mag(normal);
             d.findEntry("source");  // later OpenFOAM versions' cut source; v1912 does not read it

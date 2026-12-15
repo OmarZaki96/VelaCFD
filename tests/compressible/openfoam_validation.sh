@@ -274,6 +274,24 @@ thermo "$c" thermoType/equationOfState incompressiblePerfectGas
 thermo "$c" mixture/equationOfState "{ pRef 1.1e5; }"
 thermo "$c" mixture/thermodynamics "{ Cp 1005; Hf 0; }"
 cases+=("squareBendIncompressiblePerfectGas rhoSimpleFoam 20 U p T rho phi")
+# WLF viscosity (mu = mu0 exp(-C1 (T - Tr)/(C2 + T - Tr)); v1912 builds it
+# only as WLF/eConst/rhoConst with internal energy) on the water case, and
+# a water-like adiabaticPerfectFluid (rho = rho0 ((p + B)/(p0 + B))^(1/gamma)).
+c="$WORK/squareBendWLF"
+newCase "$WORK/squareBendRhoConst" "$c"
+thermo "$c" thermoType/transport WLF
+thermo "$c" thermoType/thermo eConst
+thermo "$c" mixture/thermodynamics "{ Cv 4195; Hf 0; }"
+thermo "$c" mixture/transport "{ mu0 1e-3; Tr 290; C1 2; C2 50; Pr 7; }"
+sed -i 's/zeroGradient;/fixedValue; value uniform 330;/' "$c/0/T"  # heated walls
+cases+=("squareBendWLF rhoSimpleFoam 20 U p T rho phi")
+c="$WORK/squareBendAdiabaticFluid"
+newCase "$WORK/squareBendRhoConst" "$c"
+thermo "$c" thermoType/equationOfState adiabaticPerfectFluid
+thermo "$c" thermoType/thermo eConst
+thermo "$c" mixture/equationOfState "{ rho0 1000; p0 1e5; gamma 7.15; B 3e8; }"
+thermo "$c" mixture/thermodynamics "{ Cv 4195; Hf 0; }"
+cases+=("squareBendAdiabaticFluid rhoSimpleFoam 20 U p T rho phi")
 
 # squareBend driven by a total-pressure inlet: the density form
 # (p0 - 0.5 rho |U|^2) and the compressible psi form with gamma 1.4.
@@ -318,6 +336,32 @@ fd -entry relaxationFactors/equations/U -set 0.7 "$c/system/fvSolution"
 fd -entry relaxationFactors/fields -set "{ p 0.3; rho 0.05; }" "$c/system/fvSolution"
 fd -entry SIMPLE -set "{ nNonOrthogonalCorrectors 0; pMinFactor 0.1; pMaxFactor 2; }" "$c/system/fvSolution"
 cases+=("squareBendH rhoSimpleFoam 20 U p T rho phi")
+
+# PengRobinsonGas (cubic Z, departure functions in H, Cp and Cp - Cv): CO2
+# in squareBend with hePsiThermo, sutherland/janaf and internal energy, and
+# squareBendH (enthalpy) with sutherland/hConst. Tcommon is moved off the
+# inlet temperature of 1000 K: with the coefficients switching there, cells
+# a round-off away on either side take different polynomials.
+c="$WORK/squareBendPengRobinson"
+newCase "$WORK/squareBend" "$c"
+thermo "$c" thermoType/type hePsiThermo
+thermo "$c" thermoType/thermo janaf
+thermo "$c" thermoType/equationOfState PengRobinsonGas
+thermo "$c" mixture/specie/molWeight 44.01
+thermo "$c" mixture/equationOfState "{ Tc 304.13; Vc 0.0941; Pc 7.3773e6; omega 0.2239; }"
+thermo "$c" mixture/thermodynamics "{ Tlow 200; Thigh 5000; Tcommon 1600;
+    highCpCoeffs (4.45362 0.00314017 -1.27841e-06 2.394e-10 -1.66903e-14 -48967 -0.955396);
+    lowCpCoeffs (2.27572 0.00992207 -1.04091e-05 6.86669e-09 -2.11728e-12 -48373.1 10.1885); }"
+cases+=("squareBendPengRobinson rhoSimpleFoam 20 U p T rho phi")
+c="$WORK/squareBendHPengRobinson"
+newCase "$WORK/squareBendH" "$c"
+thermo "$c" thermoType/transport sutherland
+thermo "$c" thermoType/equationOfState PengRobinsonGas
+thermo "$c" mixture/specie/molWeight 44.01
+thermo "$c" mixture/equationOfState "{ Tc 304.13; Vc 0.0941; Pc 7.3773e6; omega 0.2239; }"
+thermo "$c" mixture/thermodynamics "{ Cp 846; Hf 0; }"
+thermo "$c" mixture/transport "{ As 1.5039e-06; Ts 222; }"
+cases+=("squareBendHPengRobinson rhoSimpleFoam 20 U p T rho phi")
 
 # squareBend with its RAS model (k-epsilon, nutkWallFunction,
 # epsilonWallFunction, compressible::alphatWallFunction), coarsened.
@@ -486,6 +530,90 @@ fd -entry PIMPLE/rDeltaTDampingCoeff -set 0.5 "$c/system/fvSolution"
 fd -entry PIMPLE/maxDeltaT -set 5e-05 "$c/system/fvSolution"
 fd -entry PIMPLE/transonic -add yes "$c/system/fvSolution"
 cases+=("ductLTSTransonic rhoPimpleFoam 20 U p T rho phi k epsilon nut alphat rDeltaT")
+# Local time stepping across a cyclicAMI: the laminar cavity in two blocks
+# with different cell sizes (12x20 and 9x17 cells) joined by a
+# non-conformal cyclicAMI pair; rDeltaT smoothing crosses it (v1912's
+# FaceCellWave AMI transfer).
+c="$WORK/cavityAMILTS"
+newCase "$WORK/cavity" "$c"
+cat > "$c/system/blockMeshDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.1;
+vertices ( (0 0 0) (0.5 0 0) (0.5 1 0) (0 1 0) (0 0 0.1) (0.5 0 0.1) (0.5 1 0.1) (0 1 0.1)
+           (0.5 0 0) (1 0 0) (1 1 0) (0.5 1 0) (0.5 0 0.1) (1 0 0.1) (1 1 0.1) (0.5 1 0.1) );
+blocks ( hex (0 1 2 3 4 5 6 7) (12 20 1) simpleGrading (1 1 1)
+         hex (8 9 10 11 12 13 14 15) (9 17 1) simpleGrading (1 1 1) );
+edges ();
+boundary
+(
+    movingWall { type wall; faces ((3 7 6 2) (11 15 14 10)); }
+    fixedWalls { type wall; faces ((0 4 7 3) (9 10 14 13) (0 1 5 4) (8 12 13 9)); }
+    amiA { type cyclicAMI; neighbourPatch amiB; transform noOrdering; faces ((1 2 6 5)); }
+    amiB { type cyclicAMI; neighbourPatch amiA; transform noOrdering; faces ((8 11 15 12)); }
+    frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7) (8 11 10 9) (12 13 14 15)); }
+);
+DICT
+for f in U p T; do
+    for a in amiA amiB; do fd -entry "boundaryField/$a" -add "{ type cyclicAMI; }" "$c/0/$f"; done
+done
+fd -entry ddtSchemes/default -set localEuler "$c/system/fvSchemes"
+fd -entry PIMPLE/maxCo -add 0.5 "$c/system/fvSolution"
+fd -entry PIMPLE/maxDeltaT -add 0.1 "$c/system/fvSolution"
+fd -entry PIMPLE/rDeltaTSmoothingCoeff -add 0.05 "$c/system/fvSolution"
+fd -entry deltaT -set 1 "$c/system/controlDict"
+fd -entry endTime -set 20 "$c/system/controlDict"
+fd -entry writeInterval -set 20 "$c/system/controlDict"
+cases+=("cavityAMILTS rhoPimpleFoam 20 U p T rho phi rDeltaT")
+
+# The same local time stepping through cyclicACMI (oscillatingInletACMI2D
+# mesh, made static) and rotational cyclicPeriodicAMI patches
+# (oscillatingInletPeriodicAMI2D mesh moved to t = 0.1, then static), as a
+# laminar air channel. The smoothing waves do not cross AMI faces at the
+# start (v1912 cyclicAMI coupled() is false), uncovered ACMI faces never
+# receive a value. U and h are linear: limitedLinear on the nearly uniform
+# h of this flow flips on round-off gradients.
+rhoAmiMesh() {  # tutorial; run in the case (meshing step)
+    local c=$PWD
+    blockMesh || return 1
+    if [ -f system/createBafflesDict ]; then
+        rm -rf "${c:?}/0"
+        topoSet -constant && createBaffles -overwrite && cp -r 0.orig 0 || return 1
+    fi
+    if [ "$1" = oscillatingInletPeriodicAMI2D ]; then
+        fd -entry endTime -set 0.1 system/controlDict
+        fd -entry writeInterval -set 0.1 system/controlDict
+        LD_PRELOAD="$PRELOAD" moveDynamicMesh || return 1
+        cp 0.1/polyMesh/points constant/polyMesh/points
+        rm -rf "${c:?}"/0.[0-9]*
+    fi
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }\ndynamicFvMesh staticFvMesh;\n' \
+        > constant/dynamicMeshDict
+    python3 "$HERE/rho_channel_variant.py" . "$WORK/cavityAMILTS" || return 1
+    fd -entry 'divSchemes/div(phi,U)' -set "Gauss linear" system/fvSchemes
+    fd -entry 'divSchemes/div(phi,h)' -set "Gauss linear" system/fvSchemes
+    for k in '"(U|h|R|k|epsilon|omega)"' '"(U|h|R|k|epsilon|omega)Final"'; do
+        fd -entry "solvers/$k/solver" -set PBiCGStab system/fvSolution
+        fd -entry "solvers/$k/preconditioner" -set DILU system/fvSolution
+        fd -entry "solvers/$k/smoother" -remove system/fvSolution || true
+    done
+    fd -entry application -set rhoPimpleFoam system/controlDict
+    fd -entry startFrom -set startTime system/controlDict
+    fd -entry startTime -set 0 system/controlDict
+    fd -entry deltaT -set 1 system/controlDict
+    fd -entry endTime -set 20 system/controlDict
+    fd -entry writeControl -set timeStep system/controlDict
+    fd -entry writeInterval -set 20 system/controlDict
+    fd -entry adjustTimeStep -set no system/controlDict
+    fd -entry writePrecision -set 12 system/controlDict
+    fd -entry functions -remove system/controlDict || true
+}
+rhoAmiChannel() {  # name tutorial
+    newCase "$TUT/incompressible/pimpleFoam/RAS/$2" "$WORK/$1"
+    meshCmd[$1]="rhoAmiMesh $2"
+    cases+=("$1 rhoPimpleFoam 20 U p T rho phi rDeltaT")
+}
+rhoAmiChannel channelACMILTS oscillatingInletACMI2D
+rhoAmiChannel channelPeriodicAMILTS oscillatingInletPeriodicAMI2D
 
 # outletMachNumberPressure on the compressible T-junction (k-epsilon,
 # uniformTotalPressure inlet, adjustable time step): outlet2 choked at
@@ -907,6 +1035,9 @@ vela() {  # case-dir log-file
 for entry in "${cases[@]}"; do
     read -r name ofSolver t fields <<<"$entry"
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
+    # VELA_SKIP_CASES=<regex>: skip the matching cases (CI runs them on
+    # another runner with VELA_CASES set to the same regex).
+    if [ -n "${VELA_SKIP_CASES:-}" ] && [[ $name =~ $VELA_SKIP_CASES ]]; then continue; fi
     c="$WORK/$name"
     (cd "$c" && eval "${meshCmd[$name]:-blockMesh}" > log.blockMesh 2>&1) || { echo "$name: meshing failed"; exit 1; }
     if [ -n "${restartFrom[$name]:-}" ]; then

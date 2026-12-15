@@ -97,6 +97,27 @@ void clampField(fv::volScalarField& f, scalar lo, scalar hi) {
     f.updateGhosts();
 }
 
+// Device lambdas cannot live in a constructor (nvcc), hence these helpers.
+scalar cellSum(const fv::FvContext& ctx, const fv::volScalarField& f) {
+    const scalar* s = f.internal().data();
+    return parallel_sum<scalar>(ctx.nCells(), VELA_LAMBDA(label c) { return s[c]; });
+}
+
+// out = a * b on cells and boundary faces.
+void multiplyInto(const fv::FvContext& ctx, const fv::volScalarField& a, const fv::volScalarField& b,
+                  fv::volScalarField& out) {
+    const scalar* ac = a.internal().data();
+    const scalar* ab = a.boundary().data();
+    const scalar* bc = b.internal().data();
+    const scalar* bb = b.boundary().data();
+    scalar* oc = out.internal().data();
+    scalar* ob = out.boundary().data();
+    parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { oc[c] = ac[c] * bc[c]; });
+    parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label f) { ob[f] = ab[f] * bb[f]; });
+}
+
+}  // namespace
+
 // Interpolation scheme of each field of the multivariate scheme
 // div(phi,ft_b_ha_hau): "Gauss multivariateSelection { b limitedLinear01 1;
 // ... }" or one scheme for all fields.
@@ -130,35 +151,22 @@ std::vector<fv::InterpScheme> multivariateSchemes(const io::Dictionary& fvScheme
     return out;
 }
 
-// Device lambdas cannot live in a constructor (nvcc), hence these helpers.
-scalar cellSum(const fv::FvContext& ctx, const fv::volScalarField& f) {
-    const scalar* s = f.internal().data();
-    return parallel_sum<scalar>(ctx.nCells(), VELA_LAMBDA(label c) { return s[c]; });
-}
-
-// out = a * b on cells and boundary faces.
-void multiplyInto(const fv::FvContext& ctx, const fv::volScalarField& a, const fv::volScalarField& b,
-                  fv::volScalarField& out) {
-    const scalar* ac = a.internal().data();
-    const scalar* ab = a.boundary().data();
-    const scalar* bc = b.internal().data();
-    const scalar* bb = b.boundary().data();
-    scalar* oc = out.internal().data();
-    scalar* ob = out.boundary().data();
-    parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { oc[c] = ac[c] * bc[c]; });
-    parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label f) { ob[f] = ab[f] * bb[f]; });
-}
-
-}  // namespace
-
-XiSolver::XiSolver(const std::string& caseDir, std::ostream& log, bool movingMesh)
-    : CompressibleSolver(caseDir, log, "PIMPLE", false, "", true, movingMesh, true) {
+XiSolver::XiSolver(const std::string& caseDir, std::ostream& log, bool movingMesh, bool engineMesh, bool pdr)
+    : CompressibleSolver(caseDir, log, "PIMPLE", false, "", true, movingMesh, true, false, engineMesh),
+      engine_(engineMesh) {
     const io::Dictionary& d = algorithmDict();
     if (transonic_) io::refuse("PIMPLE", "XiFoam: transonic is not supported yet");
     if (lts_) io::refuse("ddtSchemes", "XiFoam: local time stepping (localEuler) is not supported");
     (void)d;
     legacyPressure_ = true;
     xiPressure_ = true;
+    if (engine_) {
+        // XiEngineFoam's UEqn.H: no relax, MRF or fvOptions.
+        momentumRelax_ = false;
+        if (!mrf_->empty()) io::refuse("MRFProperties", "XiEngineFoam: MRF is not supported on the engine mesh");
+        if (!fvOptions_->options().empty())
+            io::refuse("fvOptions", "XiEngineFoam: fvOptions are not supported on the engine mesh");
+    }
     // heheuPsiThermo keeps psi's old level from its construction on (the
     // first step's fvm::ddt(psi, p) sees the change of psi in that step).
     psi0_.ensure0(thermo_->psi().internal(), thermo_->psi().boundary());
@@ -181,19 +189,22 @@ XiSolver::XiSolver(const std::string& caseDir, std::ostream& log, bool movingMes
     const std::string file = case_.constantDir() + "/combustionProperties";
     combustionDict_ = io::readDictionary(file, case_.parseOptions());
     const io::Dictionary& cp = combustionDict_;
-    SuModel_ = cp.get<std::string>("SuModel");
-    XiModel_ = cp.get<std::string>("XiModel");
-    if (SuModel_ != "unstrained" && SuModel_ != "equilibrium" && SuModel_ != "transport")
-        io::refuse("combustionProperties", "SuModel " + SuModel_ + " (unstrained, equilibrium, transport)");
-    if (XiModel_ != "fixed" && XiModel_ != "algebraic" && XiModel_ != "transport")
-        io::refuse("combustionProperties", "XiModel " + XiModel_ + " (fixed, algebraic, transport)");
-    sigmaExt_ = dimensioned(cp, "sigmaExt");
-    XiCoef_ = dimensioned(cp, "XiCoef");
-    XiShapeCoef_ = dimensioned(cp, "XiShapeCoef");
-    uPrimeCoef_ = dimensioned(cp, "uPrimeCoef");
-    // laminarFlameSpeed::New: constant or Gulders.
     flameSpeedModel_ = cp.get<std::string>("laminarFlameSpeedCorrelation");
     if (ftIndex_ < 0) equivalenceRatio_ = dimensioned(cp, "equivalenceRatio");
+    if (!pdr) {
+        SuModel_ = cp.get<std::string>("SuModel");
+        XiModel_ = cp.get<std::string>("XiModel");
+        if (SuModel_ != "unstrained" && SuModel_ != "equilibrium" && SuModel_ != "transport")
+            io::refuse("combustionProperties", "SuModel " + SuModel_ + " (unstrained, equilibrium, transport)");
+        if (XiModel_ != "fixed" && XiModel_ != "algebraic" && XiModel_ != "transport")
+            io::refuse("combustionProperties", "XiModel " + XiModel_ + " (fixed, algebraic, transport)");
+        sigmaExt_ = dimensioned(cp, "sigmaExt");
+        XiCoef_ = dimensioned(cp, "XiCoef");
+        XiShapeCoef_ = dimensioned(cp, "XiShapeCoef");
+        uPrimeCoef_ = dimensioned(cp, "uPrimeCoef");
+    }
+    // laminarFlameSpeed::New: constant or Gulders (PDRFoam: also SCOPE, read
+    // by the PDR solver).
     if (flameSpeedModel_ == "constant") {
         SuConst_ = dimensioned(cp, "Su");
     } else if (flameSpeedModel_ == "Gulders") {
@@ -206,10 +217,10 @@ XiSolver::XiSolver(const std::string& caseDir, std::ostream& log, bool movingMes
         gF_ = static_cast<scalar>(f.get<double>("f"));
         gAlpha_ = static_cast<scalar>(f.get<double>("alpha"));
         gBeta_ = static_cast<scalar>(f.get<double>("beta"));
-    } else {
-        io::refuse("combustionProperties",
-                   "laminarFlameSpeedCorrelation " + flameSpeedModel_ + " (constant, Gulders; GuldersEGR and "
-                   "RaviPetersen not yet)");
+    } else if (!(pdr && flameSpeedModel_ == "SCOPE")) {
+        io::refuse("combustionProperties", "laminarFlameSpeedCorrelation " + flameSpeedModel_ +
+                                               " (constant, Gulders; GuldersEGR and "
+                                               "RaviPetersen not yet)");
     }
     // ignition.
     ignite_ = cp.get<bool>("ignite");
@@ -240,6 +251,13 @@ XiSolver::XiSolver(const std::string& caseDir, std::ostream& log, bool movingMes
             s.diameter = static_cast<scalar>(sd.get<double>("diameter"));
             s.start = static_cast<scalar>(sd.get<double>("start"));
             s.duration = static_cast<scalar>(sd.get<double>("duration"));
+            if (engine_) {
+                // ignitionSite(Istream&, const engineTime&, ...): start and
+                // duration are in user time (crank-angle degrees).
+                const double k = time_->userTimeScale();
+                s.start = static_cast<scalar>(static_cast<double>(s.start) / k);
+                s.duration = static_cast<scalar>(static_cast<double>(s.duration) / k);
+            }
             s.strength = static_cast<scalar>(sd.get<double>("strength"));
             findIgnitionCells(s);
             sites_.push_back(std::move(s));
@@ -264,6 +282,7 @@ XiSolver::XiSolver(const std::string& caseDir, std::ostream& log, bool movingMes
     }
     St_ = std::make_unique<fv::volScalarField>(calcField(ctx, "St"));
     multiplyInto(ctx, *Xi_, *Su_, *St_);
+    if (engine_) openEngineSummary(true);
 }
 
 void XiSolver::findIgnitionCells(IgnitionSite& s) const {
@@ -330,6 +349,7 @@ void XiSolver::computeMultivariateWeights() {
     fields.push_back(&thermo_->Y(bIndex_));
     fields.push_back(&thermo_->he());
     fields.push_back(&thermo_->heu());
+    if (mvXi_) fields.push_back(Xi_.get());  // PDRFoam's addXi
     for (const fv::volScalarField* f : fields) names.push_back(f->name());
     const std::string term = "div(phi,ft_b_ha_hau)";
     const std::vector<fv::InterpScheme> per = multivariateSchemes(schemes_.dict(), term, names);
@@ -457,6 +477,88 @@ void XiSolver::solveUnburntEnergy(bool finalIter) {
     fvOptions_->correct(heu);
 }
 
+scalar XiSolver::stCorrection(const fv::volScalarField& b, const fv::surfaceScalarField& nf, scalar dMgb,
+                              const fv::DivScheme& stScheme, const fv::GradScheme& gradB) {
+    // StCorr.H: kernel area correction while igniting.
+    const fv::FvContext& ctx = *ctx_;
+    const FvMeshView m = ctx.view().m;
+    const label nc = ctx.nCells();
+    scalar StCorr = 1;
+    if (igniting()) {
+        const scalar* bc = b.internal().data();
+        const scalar Vk =
+            parallel::sum(parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return (1 - bc[c]) * m.V[c]; }));
+        if (Vk > kSmall) {
+            double Ak = 0;
+            const io::Dictionary& cp = combustionDict_;
+            switch (nGeometricD()) {
+                case 3: {
+                    const double sf = cp.get<double>("ignitionSphereFraction");
+                    Ak = sf * 4.0 * kPi * std::pow(3.0 * Vk / (sf * 4.0 * kPi), 2.0 / 3.0);
+                    break;
+                }
+                case 2: {
+                    const double th = dimensioned(cp, "ignitionThickness");
+                    const double cf = cp.get<double>("ignitionCircleFraction");
+                    Ak = cf * kPi * th * std::sqrt(4.0 * Vk / (cf * th * kPi));
+                    break;
+                }
+                default:
+                    Ak = dimensioned(cp, "ignitionKernelArea");
+                    break;
+            }
+            // mgb = div(nf, b, "div(phiSt,b)") - b div(nf) + dMgb
+            const fv::volScalarField dnb = fv::fvc::div(nf, b, stScheme, gradB);
+            const fv::volScalarField dn = fv::fvc::div(nf);
+            const scalar* p1 = dnb.internal().data();
+            const scalar* p2 = dn.internal().data();
+            const scalar d = dMgb;
+            const scalar AkEst = parallel::sum(
+                parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return (p1[c] - bc[c] * p2[c] + d) * m.V[c]; }));
+            const double r = Ak / AkEst;
+            StCorr = static_cast<scalar>(std::max(std::min(r, 10.0), 1.0));
+            log_ << "StCorr = " << num(StCorr) << "\n";
+        }
+    }
+
+    return StCorr;
+}
+
+void XiSolver::addIgnition(fv::fvScalarMatrix& eqn, const fv::volScalarField& b, const fv::volScalarField& rhou) {
+    // ignite.H: diag += strength V rhou/duration/(b + 0.001).
+    if (ignite_) {
+        for (IgnitionSite& s : sites_) {
+            const double t = time_->value(), dt = time_->deltaT();
+            const double dur = s.duration > dt ? double(s.duration) : dt;
+            if (!(t - dt >= s.start && t - dt < s.start + dur + double(kSmall))) continue;
+            // ignitionSite::cells(): on a moving mesh the cells are
+            // found again at their first use in each time step.
+            if (meshMoving() && s.timeIndex != time_->timeIndex()) findIgnitionCells(s);
+            s.timeIndex = time_->timeIndex();
+            const std::vector<scalar> bh = b.internal().toHost();
+            const std::vector<scalar> rh = rhou.internal().toHost();
+            std::vector<scalar> inc(s.cells.size());
+            for (std::size_t i = 0; i < s.cells.size(); ++i) {
+                const label c = s.cells[i];
+                inc[i] = (s.strength * s.volumes[i] * rh[c] / s.duration) / (bh[c] + scalar(0.001));
+            }
+            if (s.cells.empty()) continue;
+            Array<label> cl;
+            cl.assign(s.cells);
+            Array<scalar> ad;
+            ad.assign(inc);
+            const label* pc = cl.data();
+            const scalar* pa = ad.data();
+            scalar* D = eqn.ldu().diag().data();
+            const label ncl = static_cast<label>(s.cells.size());
+            parallel_for(
+                1, VELA_LAMBDA(label) {
+                    for (label i = 0; i < ncl; ++i) D[pc[i]] += pa[i];
+                });
+        }
+    }
+}
+
 void XiSolver::solveB(bool finalIter) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
@@ -483,8 +585,7 @@ void XiSolver::solveB(bool finalIter) {
         const scalar* bc = b.internal().data();
         const scalar* mc = mgb.internal().data();
         scalar sums[3];
-        sums[0] = parallel_sum<scalar>(
-            nc, VELA_LAMBDA(label c) { return m.V[c] * (bc[c] * (1 - bc[c]) * mc[c]); });
+        sums[0] = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return m.V[c] * (bc[c] * (1 - bc[c]) * mc[c]); });
         sums[1] = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return m.V[c] * (bc[c] * (1 - bc[c])); });
         sums[2] = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return m.V[c]; });
         parallel::sum(sums, 3);
@@ -532,43 +633,7 @@ void XiSolver::solveB(bool finalIter) {
     }
 
     const fv::DivScheme stScheme = schemes_.div("div(phiSt,b)");
-    // StCorr.H: kernel area correction while igniting.
-    scalar StCorr = 1;
-    if (igniting()) {
-        const scalar* bc = b.internal().data();
-        const scalar Vk = parallel::sum(parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return (1 - bc[c]) * m.V[c]; }));
-        if (Vk > kSmall) {
-            double Ak = 0;
-            const io::Dictionary& cp = combustionDict_;
-            switch (nGeometricD()) {
-                case 3: {
-                    const double sf = cp.get<double>("ignitionSphereFraction");
-                    Ak = sf * 4.0 * kPi * std::pow(3.0 * Vk / (sf * 4.0 * kPi), 2.0 / 3.0);
-                    break;
-                }
-                case 2: {
-                    const double th = dimensioned(cp, "ignitionThickness");
-                    const double cf = cp.get<double>("ignitionCircleFraction");
-                    Ak = cf * kPi * th * std::sqrt(4.0 * Vk / (cf * th * kPi));
-                    break;
-                }
-                default:
-                    Ak = dimensioned(cp, "ignitionKernelArea");
-                    break;
-            }
-            // mgb = div(nf, b, "div(phiSt,b)") - b div(nf) + dMgb
-            const fv::volScalarField dnb = fv::fvc::div(nf, b, stScheme, gradB);
-            const fv::volScalarField dn = fv::fvc::div(nf);
-            const scalar* p1 = dnb.internal().data();
-            const scalar* p2 = dn.internal().data();
-            const scalar d = dMgb;
-            const scalar AkEst = parallel::sum(parallel_sum<scalar>(
-                nc, VELA_LAMBDA(label c) { return (p1[c] - bc[c] * p2[c] + d) * m.V[c]; }));
-            const double r = Ak / AkEst;
-            StCorr = static_cast<scalar>(std::max(std::min(r, 10.0), 1.0));
-            log_ << "StCorr = " << num(StCorr) << "\n";
-        }
-    }
+    const scalar StCorr = stCorrection(b, nf, dMgb, stScheme, gradB);
 
     // phiSt = interpolate(rhou StCorr Su Xi) nf
     fv::surfaceScalarField phiSt(ctx, "phiSt", scalar(0));
@@ -590,8 +655,7 @@ void XiSolver::solveB(bool finalIter) {
         const scalar* pf = Fi.values().data();
         const scalar* pn = nf.values().data();
         scalar* o = phiSt.values().data();
-        parallel_for(
-            nFaces, VELA_LAMBDA(label f) { o[f] = v.active(f) ? pf[f] * pn[f] : scalar(0); });
+        parallel_for(nFaces, VELA_LAMBDA(label f) { o[f] = v.active(f) ? pf[f] * pn[f] : scalar(0); });
     }
     {
         const fv::surfaceScalarField rf = fv::fvc::interpolate(*rho_);
@@ -618,37 +682,7 @@ void XiSolver::solveB(bool finalIter) {
         eqn -= fv::fvm::Sp(dSt.internal(), b);
         eqn -= fv::fvm::laplacian(alphaEff, b, lapB, gradB);
         fvOptions_->addSup(eqn);
-        // ignite.H: diag += strength V rhou/duration/(b + 0.001).
-        if (ignite_) {
-            for (IgnitionSite& s : sites_) {
-                const double t = time_->value(), dt = time_->deltaT();
-                const double dur = s.duration > dt ? double(s.duration) : dt;
-                if (!(t - dt >= s.start && t - dt < s.start + dur + double(kSmall))) continue;
-                // ignitionSite::cells(): on a moving mesh the cells are
-                // found again at their first use in each time step.
-                if (meshMoving() && s.timeIndex != time_->timeIndex()) findIgnitionCells(s);
-                s.timeIndex = time_->timeIndex();
-                const std::vector<scalar> bh = b.internal().toHost();
-                const std::vector<scalar> rh = rhou.internal().toHost();
-                std::vector<scalar> inc(s.cells.size());
-                for (std::size_t i = 0; i < s.cells.size(); ++i) {
-                    const label c = s.cells[i];
-                    inc[i] = (s.strength * s.volumes[i] * rh[c] / s.duration) / (bh[c] + scalar(0.001));
-                }
-                if (s.cells.empty()) continue;
-                Array<label> cl;
-                cl.assign(s.cells);
-                Array<scalar> ad;
-                ad.assign(inc);
-                const label* pc = cl.data();
-                const scalar* pa = ad.data();
-                scalar* D = eqn.ldu().diag().data();
-                const label ncl = static_cast<label>(s.cells.size());
-                parallel_for(1, VELA_LAMBDA(label) {
-                    for (label i = 0; i < ncl; ++i) D[pc[i]] += pa[i];
-                });
-            }
-        }
+        addIgnition(eqn, b, rhou);
         const double a = fv::relaxFactor(case_.fvSolution(), "equations", "b", finalIter);
         if (a > 0) eqn.relax(static_cast<scalar>(a));
         fvOptions_->constrain(eqn);
@@ -735,9 +769,8 @@ void XiSolver::solveB(bool finalIter) {
         const scalar* pn = nf.values().data();
         scalar* o = phiXi.values().data();
         parallel_for(
-            nFaces, VELA_LAMBDA(label f) {
-                o[f] = v.active(f) ? (ps[f] - pq[f] * pn[f]) + pr[f] * pw[f] * pn[f] : scalar(0);
-            });
+            nFaces,
+            VELA_LAMBDA(label f) { o[f] = v.active(f) ? (ps[f] - pq[f] * pn[f]) + pr[f] * pw[f] * pn[f] : scalar(0); });
     }
 
     // Strain rates: sigmat of Ut = U + Su Xi n, sigmas of U and Su n.
@@ -856,8 +889,7 @@ void XiSolver::solveB(bool finalIter) {
             const scalar* p1 = phi_->values().data();
             const scalar* p2 = phiXi.values().data();
             scalar* o = flux.values().data();
-            parallel_for(
-            nFaces, VELA_LAMBDA(label f) { o[f] = p1[f] + p2[f]; });
+            parallel_for(nFaces, VELA_LAMBDA(label f) { o[f] = p1[f] + p2[f]; });
         }
         fv::fvScalarMatrix eqn = fv::fvm::div(flux, Su, schemes_.div("div(phiXi,Su)"), schemes_.grad("grad(Su)"));
         addRhoDdt(eqn, Su);
@@ -931,8 +963,7 @@ void XiSolver::solveB(bool finalIter) {
             const scalar* p1 = phi_->values().data();
             const scalar* p2 = phiXi.values().data();
             scalar* o = flux.values().data();
-            parallel_for(
-            nFaces, VELA_LAMBDA(label f) { o[f] = p1[f] + p2[f]; });
+            parallel_for(nFaces, VELA_LAMBDA(label f) { o[f] = p1[f] + p2[f]; });
         }
         // ddt(rho, Xi) + div(phi + phiXi, Xi) - Sp(div(phiXi), Xi)
         //   == rho R - Sp(rho (R - G), Xi) - Sp(rho max(sigmat - sigmas, 0), Xi)
@@ -980,6 +1011,12 @@ void XiSolver::solveB(bool finalIter) {
     profileMark("b equation");
 }
 
+const fv::volScalarField* XiSolver::findExtraScalarField(const std::string& name) const {
+    if (name == "Xi" && Xi_) return Xi_.get();
+    if (name == "Su" && Su_) return Su_.get();
+    return CompressibleSolver::findExtraScalarField(name);
+}
+
 void XiSolver::addWriteData(std::vector<io::FieldData>& data) const {
     data.push_back(toFieldData(*Xi_, XiData_));
     data.push_back(toFieldData(*Su_, SuData_));
@@ -989,7 +1026,7 @@ void XiSolver::addWriteData(std::vector<io::FieldData>& data) const {
 
 void XiSolver::step() {
     clearSolverRecords();
-    if (meshMoving() && algorithmDict().getOrDefault<bool>("correctPhi", true)) storeDivRhoU();
+    if (meshMoving() && !engine_ && algorithmDict().getOrDefault<bool>("correctPhi", true)) storeDivRhoU();
     storeOldTimesRho();
     for (label i = 0; i < thermo_->nSpecies(); ++i) thermo_->Y(i).storeOldTime();
     Xi_->storeOldTime();
@@ -1003,7 +1040,9 @@ void XiSolver::step() {
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
-    if (meshMoving()) {
+    if (engine_) {
+        moveEngineMesh();
+    } else if (meshMoving()) {
         // XiDyMFoam: the mesh moves once per step, before the continuity
         // equation and outside the PIMPLE loop (so never as its final
         // iteration); correctPhi (default on) maps the flux with divrhoU
@@ -1041,6 +1080,7 @@ void XiSolver::step() {
         if (!turbFinalOnly || final) correctTurbulence(final);
         profileMark("turbulence");
     }
+    if (engine_) writeEngineSummary(&thermo_->Y(bIndex_));
     rhoFromThermo();
 }
 
@@ -1058,7 +1098,10 @@ int XiSolver::run() {
         time_->increment();
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
-        log_ << "Time = " << time_->timeName() << "\n\n";
+        if (engine_)
+            log_ << "Crank angle = " << num(engineTheta()) << " CA-deg\n";
+        else
+            log_ << "Time = " << time_->timeName() << "\n\n";
         profileMark("other (logging, time control)");
         mem::orderFreeBlocks();
         step();

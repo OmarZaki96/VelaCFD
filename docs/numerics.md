@@ -112,7 +112,8 @@ Derived conditions (`derived_patch_fields.cpp`), each checked against
 OpenFOAM v1912 unless noted:
 
 - `uniformFixedValue` with a Function1 `uniformValue` (constant, table,
-  polynomial, sine, square, ramps, and `scale`: a scalar Function1 `scale`
+  tableFile (`file` with a list of `(x y)` pairs), csvFile, polynomial,
+  sine, square, ramps, and `scale`: a scalar Function1 `scale`
   times a Function1 `value`; `fv/function1.hpp`).
 - `flowRateInletVelocity`: `volumetricFlowRate` or `massFlowRate`, as a
   Function1 of time, optional `extrapolateProfile`. A mass flow rate uses
@@ -128,6 +129,28 @@ OpenFOAM v1912 unless noted:
 - `pressureInletOutletVelocity`: zero gradient for outflow, normal-direction
   value from the flux for inflow (directionMixed). As in v1912 the first
   boundary value is the file's `value`, not an evaluation of the condition.
+- `pressureInletVelocity`, `pressureInletUniformVelocity`,
+  `pressureDirectedInletVelocity`: fixed values from the patch flux,
+  `n phi/|Sf|` (divided by the face density for a mass flux), the patch
+  average of its normal component (uniform), or along `inletDirection`
+  `d phi/((n.d)|Sf|)`. `pressureDirectedInletOutletVelocity` and
+  `pressureNormalInletOutletVelocity` are the mixed inlet-outlet forms
+  (value fraction 1 where the flux enters, zero gradient elsewhere) and
+  start from the file's `value`. As in v1912 all five are assignable: the
+  momentum corrector writes the projection of `HbyA - rAU grad(p)` onto the
+  inflow direction. `rotatingPressureInletOutletVelocity` is
+  `pressureInletOutletVelocity` whose tangential inflow velocity is that of
+  a frame rotating at `omega` (Function1 of time) about `origin`/`axis`,
+  set at start-up as v1912 does.
+- `rotatingTotalPressure`: `totalPressure` with the inflow velocity
+  measured in the frame rotating at `omega` about `origin`/`axis`.
+- `plenumPressure` (compressible solvers): a lumped plenum of volume
+  `plenumVolume` fed by `supplyMassFlowRate` at `supplyTotalTemperature`;
+  its density and temperature advance each time step from the patch mass
+  flow, the inflow face pressure is the isentropic exit pressure through
+  `inletAreaRatio` and `inletDischargeCoefficient`, outflow faces never fall
+  below the plenum pressure, relaxed over `timeScale`. `plenumDensity` and
+  `plenumTemperature` are written back for restarts.
 - `pressureInletOutletParSlipVelocity`: zero gradient for outflow; for
   inflow the cell's tangential velocity plus the normal velocity of the
   flux, `Ut + n phi/|Sf|` (mixed). Starts from the file's `value`.
@@ -148,9 +171,32 @@ OpenFOAM v1912 unless noted:
   `tangentialVelocity`, Function1s of the face's distance `r` from the
   axis through `origin` (not of time): `U = axial a + radial d/r +
   tangential a x d/r`.
+- `atmBoundaryLayerInletVelocity`, `atmBoundaryLayerInletK`,
+  `atmBoundaryLayerInletEpsilon`: inletOutlet conditions whose inlet value
+  is the neutral atmospheric boundary layer (Hargreaves and Wright), with
+  `U* = kappa Uref/ln((Zref + z0)/z0)` and `z = zDir . Cf`:
+  `U = flowDir U*/kappa ln((z - zGround + z0)/z0)`, `k = U*^2/sqrt(Cmu)`,
+  `epsilon = U*^3/(kappa (z - zGround + z0))`. `flowDir`, `zDir`, `Uref`
+  and `Zref` are Function1s of time; `z0` and `zGround` per-face values
+  (`uniform`, `nonuniform` or `constant`); `kappa` 0.41 and `Cmu` 0.09 by
+  default. Without a `value` entry the patch starts at the profile.
 - `scaledFixedValue`: the fixed-value condition of the `refValue`
   sub-dictionary times `scale`, a Function1 of time (a uniform
   PatchFunction1 only).
+- `exprFixedValue`, `exprMixed` (scalars and vectors): patch expressions in
+  the language of `setExprBoundaryFields`, evaluated at every update:
+  `valueExpr` (the fixed value, or the mixed `refValue`), `gradientExpr`
+  and `fractionExpr` (mixed; without one, or with `"0"` or `"1"`, the value
+  fraction is 1 as in OpenFOAM v1912). Field names give the field's values
+  on the patch (the run's vol fields, the condition's own field, and
+  surface scalar fields such as `phi`). The `variables` are evaluated
+  again before each update; `name{patch} = expr` evaluates `expr` on
+  another patch (`{internalField}`: on the cells) and takes the plain
+  average, as v1912. `storedVariables`, `delayedVariables`, `globalScopes`,
+  `timelines`, lookup tables and `evalOnConstruct` are refused, and so is a
+  condition without a `value` entry. VelaCFD writes the mixed
+  coefficients it read, while OpenFOAM writes the current ones, so right
+  after a restart the boundary values can differ until the first update.
 - `phaseHydrostaticPressure`: mixed with value fraction = the face's
   `phaseFraction` (default alpha) bounded to [0, 1] and reference value
   `pRefValue + rho g.(Cf - pRefPoint)`; the file's `value` at the start.
@@ -166,6 +212,59 @@ OpenFOAM v1912 unless noted:
   (kinematic form; compressible forms in docs/compressible.md).
   `uniformTotalPressure` is the same with `p0` a Function1 of time.
 - `fixedMean`: zero-gradient profile shifted (or scaled) to `meanValue`.
+- `fixedMeanOutletInlet`: the `fixedMean` values where the flux leaves,
+  zero gradient where it enters (outletInlet).
+- `uniformFixedGradient`: the gradient `uniformGradient`, a Function1 of
+  time.
+- `fixedProfile`: `profile(direction . Cf - origin)`, a Function1 of the
+  distance along the unit `direction`, set at start-up.
+- `uniformNormalFixedValue`: `uniformValue` times the face normal, times
+  the optional `ramp` (Function1 of time); `uniformValue` is uniform,
+  nonuniform or constant per face, or a Function1 of time. Without a
+  `value` entry it is evaluated at start-up, as in v1912.
+- `outletMappedUniformInlet`: the flux-weighted mean of the field on
+  `outletPatch` (area-weighted while the outlet flux is not positive).
+- `matchedFlowRateOutletVelocity`: the cells' velocity with its outflow
+  normal component scaled (or shifted) so that the flow rate equals the
+  inflow through `inletPatch` (volumetric, or mass with `rho` when
+  `volumetric no`). As in v1912 it updates the inlet condition itself, so
+  after the last corrector the inlet keeps that time's value through the
+  next step's momentum equation.
+- `inletOutletTotalTemperature`: inletOutlet whose inflow value is the
+  total-temperature value `T0/(1 + 0.5 psi (gamma-1)/gamma |U|^2)`.
+- `uniformDensityHydrostaticPressure`: `pRefValue + rho g.(Cf - pRefPoint)`
+  (solvers with gravity).
+- `fixedFluxExtrapolatedPressure`: a `fixedFluxPressure` (gradient set
+  from the flux by the pressure equation) whose patches are left out of
+  `constrainHbyA`: `HbyA` keeps its extrapolated cell values there instead
+  of taking the wall velocity, so the wall-normal part of the momentum
+  predictor's flux sets the pressure gradient (v1912's behaviour, in every
+  solver that constrains `HbyA`).
+- `syringePressure`: the pressure `(psI VsI + ams/psi)/Vs(t)` of a syringe
+  whose volume `Vs` grows with the piston (`Ap`, `Sp`, accelerating over
+  `tas`..`tae`, decelerating over `tds`..`tde`) and whose gas mass `ams`
+  changes with the patch flux each time step; `ams` is written back for
+  restarts. As in v1912 the flux is summed over each processor's own faces.
+- `turbulentDFSEMInlet` (synthetic eddies, Poletto et al.): the mean
+  profile `U` plus the fluctuations of eddies seeded in a box of half-width
+  `max sigma_x` around the patch, rescaled to the flow rate of the area-mean
+  velocity. `R`, `L` and `U` are patch entries or are read from
+  `constant/boundaryData/<patch>/` (`mapMethod nearestCell`). The eddies
+  are drawn from v1912's random stream (seed 123456), so a case gets
+  v1912's inlet to round-off; as in v1912 they are seeded afresh at a
+  restart. Serial runs only; `planarInterpolation` and `writeEddies` are
+  refused.
+- `turbulentDigitalFilterInlet` (`digitalFilter`/`DFM` and
+  `reducedDigitalFilter`/`forwardStepwise`/`FSM`): Gaussian random numbers
+  on a `planeDivisions` grid, filtered over `L` (time steps and grid cells),
+  correlated with the Lund-Wu-Squires factor of `R` and added to `UMean`,
+  rescaled to `UMean`'s flow rate. v1912's random stream (seed 1234) and
+  quirks are kept: face i takes the grid cell of patch point i; the
+  forward-stepwise blend has no effect (v1912 assigns it to a temporary);
+  `isContinuous` writes the random boxes for restarts. Where v1912 would
+  read past its grid (a patch point on the far edge), the face takes the
+  last grid row and a notice says so. Serial runs only; `nearestCell`
+  mapping of `constant/boundaryData` only.
 - `mapped` on `mappedPatch`/`mappedWall` patches (recycling inlets): the
   field in the cells containing the face centres moved by the patch offset
   (`sampleMode nearestCell`, `interpolationScheme cell`; offsetMode uniform,
@@ -186,14 +285,58 @@ OpenFOAM v1912 unless noted:
   U's assignable patches (`inletOutlet` keeps its inlet value where the flux
   enters, `pressureInletOutletVelocity` its tangential value) before they
   are re-evaluated in patch order, which a patch sampling a later patch can
-  see. Other sample modes, regions, fields and
+  see. A `field` entry naming another field of the same type samples that
+  field's current values (wallBoiling1D_3phase's `U.gas2` inlet samples
+  `U.gas`). Other sample modes, regions and
   interpolation schemes are refused (`[mappedSampleMode]`,
-  `[mappedSampleRegion]`, `[mappedFieldName]`,
-  `[mappedInterpolationScheme]`). In decomposed runs a face may sample a
+  `[mappedSampleRegion]`, `[mappedInterpolationScheme]`). In decomposed runs a face may sample a
   cell of another processor: the sample points are shared once at
   start-up, and the sampled values are sent each time the condition is
   updated (checked on pitzDailyMapped cut between the inlet and the sampled
   cells).
+- `mappedVelocityFlux` (OpenFOAM's mappedVelocityFluxFixedValue, velocity
+  only, serial runs): the boundary velocity of the faces sampled by the
+  mapped patch (`sampleMode nearestPatchFace` or `nearestFace`; nearestCell
+  is an error, as in OpenFOAM), and each time it updates the patch's own
+  flux (`phi`) is overwritten with the sampled faces' flux, keeping the sign
+  it has there (an outlet's outflow flux stays positive on the inlet; faces
+  sampling internal faces get zero). Checked on the two pitzDailyMapped
+  variants above (pitzDailyMappedFluxPatchFace, pitzDailyMappedFluxFace).
+- `mappedFixedInternalValue` and `mappedFixedPushedInternalValue`: the
+  mapped condition, and each time its coefficients update the
+  cells next to the patch are overwritten in the field itself: with the
+  cells next to the sampled faces (`nearestPatchFace` or `nearestFace`;
+  nearestCell is an error, as in OpenFOAM), or with the patch's own new
+  values (pushed, any sample mode). As in OpenFOAM the matrix assembly
+  updates them, so the solver starts from the overwritten values, and every
+  later boundary update outside a solve (after the pressure correction)
+  overwrites the cells again. In decomposed runs the cells of sampled faces
+  on other processors are sent; a decomposition that puts the written cells
+  on a processor boundary is refused (`[mappedInternalValueParallel]`:
+  OpenFOAM's processor patches keep their previous values there). Checked on
+  a 2-D channel whose inlet samples its outlet, serial and over 2
+  processors.
+- `fixedInternalValue`: zero gradient; in the epsilon and omega equations
+  of the RAS models the cells next to the patch are held at their current
+  values (as the wall-function cells are), OpenFOAM's
+  `boundaryManipulate`. Elsewhere it acts as zero gradient, as in
+  OpenFOAM. Checked with kEpsilon (TJunction) and kOmegaSST (pitzDaily).
+- `pressurePIDControlInletVelocity` (serial runs): a uniform inlet
+  velocity -n Q/A. Q is the flow rate that a lossless analysis of the duct
+  between the faceZones `upstream` and `downstream` gives for the target drop
+  `deltaP` (transient: the quadratic with the L/A inertia term,
+  `shapeFactor` blending a linear and a step area change; steady when the
+  default ddt scheme is steadyState: sqrt(deltaP/a)), corrected by a PID
+  controller (gains `P`, `I`, `D`) on the difference from the flow rate
+  the measured drop gives. The measured drop is the area-weighted mean of
+  the linearly interpolated pressure over each zone. As in OpenFOAM only
+  internal faces are averaged (a zone with no internal faces is an error here;
+  OpenFOAM divides by a zero area). The old flow rate and errors advance
+  once per time step. `error` and `errorIntegral` are read from the file
+  but not written back, so a restart begins from the file's values.
+  Checked on pitzDaily with the zones at x = 0.206 and inside the
+  contraction (pitzDailyPIDControl on pimpleFoam, pitzDailyPIDControlSteady
+  on simpleFoam).
 - `codedFixedValue` and `codedMixed`: values (or mixed parameters) from C++
   in the case, compiled at run time ([coded.md](coded.md)).
 - `freestream` (inletOutlet with `freestreamValue`). `freestreamVelocity`
@@ -325,7 +468,11 @@ These change iteration counts slightly but not the converged solution:
    `DICGaussSeidel`: 3151 V-cycles become 783 PCG iterations with one
    V-cycle each). The answer meets the same tolerances but does not follow
    OpenFOAM's iteration path, so it is off by default and reported as a
-   notice. It uses `nVcycles 1` unless `nVcycles` is set. With an explicit
+   notice. It uses `nVcycles 1` unless `nVcycles` is set, and one
+   smoothing sweep before and after the coarse correction on every level
+   unless `nFinestSweeps`, `nPostSweeps` or `maxPostSweeps` is set
+   (pitzDaily r3 transient on an A100: 1.34x the PCG iterations, 1.61x
+   faster per step, 44.3 to 27.5 ms). With an explicit
    `preconditioner GAMG` the GAMG settings may sit in the
    `preconditioner` sub-dictionary, and `nVcycles` defaults to 2 as in
    OpenFOAM.
