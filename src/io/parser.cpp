@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/io/parser.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -965,10 +966,37 @@ Dictionary parseDictionary(std::string text, const std::string& sourceName, cons
     return d;
 }
 
+namespace {
+
+// OpenFOAM Foundation radiationProperties name the absorption/emission and
+// scatter models without their v1912 suffix ("constant" for
+// constantAbsorptionEmission, coefficients in constantCoeffs); the v1912
+// names and coefficient dictionaries are added.
+void foundationRadiationNames(Dictionary& d) {
+    const auto rename = [&](const char* key, const std::string& suffix, std::initializer_list<const char*> shortNames) {
+        const Entry* e = d.findEntry(key);
+        if (!e || !e->isStream() || e->stream().size() != 1) return;
+        const std::string name = e->stream()[0].text;
+        if (std::find(shortNames.begin(), shortNames.end(), name) == shortNames.end()) return;
+        const std::string full = name + suffix;
+        if (const Dictionary* c = d.findDict(name + "Coeffs"); c && !d.findDict(full + "Coeffs"))
+            d.set(full + "Coeffs", Dictionary(*c));
+        d.setText(key, full);
+    };
+    rename("absorptionEmissionModel", "AbsorptionEmission",
+           {"constant", "greyMean", "greyMeanSolid", "wideBand", "multiBand", "binary", "cloud"});
+    rename("scatterModel", "Scatter", {"constant", "cloud"});
+}
+
+}  // namespace
+
 Dictionary readDictionary(const std::string& path, const ParseOptions& opts, FileHeader* header) {
     std::string resolved;
     std::string text = readFileContents(path, &resolved);
-    return parseDictionary(std::move(text), resolved, opts, header);
+    Dictionary d = parseDictionary(std::move(text), resolved, opts, header);
+    if (foundationDialect() && std::filesystem::path(path).filename() == "radiationProperties")
+        foundationRadiationNames(d);
+    return d;
 }
 
 TokenList tokenize(std::string_view text, const std::string& sourceName) {

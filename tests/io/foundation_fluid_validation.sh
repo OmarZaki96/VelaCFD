@@ -20,6 +20,12 @@
 # VelaCFD on the Foundation layout must give the same bits as VelaCFD on
 # the v1912 layout, and agree with OpenFOAM v1912 to 1e-9. Must-fail
 # control: the sludge rho0 1000 -> 1001 in the Foundation copy.
+# radiationRoom: v1912's hotRadiationRoom (buoyantSimpleFoam, P1, 3
+# iterations) and the same case as a Foundation `solver fluid` case (steady
+# controls in PIMPLE, absorptionEmissionModel constant with constantCoeffs,
+# the wall emissivity in G's MarshakRadiation conditions instead of
+# boundaryRadiationProperties, thermophysicalTransport Prt 1): VelaCFD must
+# give the same bits on both.
 #
 set -eo pipefail
 
@@ -238,8 +244,62 @@ else
     echo "  must-fail control: detected (as required)"
 fi
 
+# --- radiationRoom ----------------------------------------------------------------------
+RR=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/heatTransfer/buoyantSimpleFoam/hotRadiationRoom" ]; then
+        RR=$d/heatTransfer/buoyantSimpleFoam/hotRadiationRoom
+        break
+    fi
+done
+[ -n "$RR" ] || { echo "hotRadiationRoom tutorial not found"; exit 1; }
+r="$WORK/radiationRoom"
+rm -rf "$r" "${r}_foundation"
+cp -r "$RR" "$r"
+chmod -R u+w "$r"
+rm -rf "$r"/log.*
+sed -i 's/^endTime .*/endTime 3;/; s/^writeInterval .*/writeInterval 3;/' "$r/system/controlDict"
+(cd "$r" && blockMesh > log.blockMesh 2>&1) || { echo "radiationRoom: blockMesh failed"; exit 1; }
+rf="${r}_foundation"
+cp -r "$r" "$rf"
+sed -i 's/^application .*/solver          fluid;/' "$rf/system/controlDict"
+sed -i 's/^SIMPLE$/PIMPLE/' "$rf/system/fvSolution"
+mv "$rf/constant/thermophysicalProperties" "$rf/constant/physicalProperties"
+sed -i 's/\bHf\b/hf/' "$rf/constant/physicalProperties"
+mv "$rf/constant/turbulenceProperties" "$rf/constant/momentumTransport"
+{ header dictionary thermophysicalTransport; printf 'RAS\n{\n    model eddyDiffusivity;\n    Prt 1;\n}\n'; } \
+    > "$rf/constant/thermophysicalTransport"
+rm "$rf/constant/boundaryRadiationProperties"
+{ header dictionary radiationProperties; cat << 'EOF'
+radiation on;
+radiationModel  P1;
+solverFreq 1;
+absorptionEmissionModel constant;
+constantCoeffs
+{
+    absorptivity    0.5;
+    emissivity      0.5;
+    E               0;
+}
+scatterModel    none;
+sootModel       none;
+EOF
+} > "$rf/constant/radiationProperties"
+sed -i 's/type            MarshakRadiation;/type MarshakRadiation; emissivityMode lookup; emissivity uniform 1.0;/' "$rf/0/G"
+grep -q "emissivityMode lookup" "$rf/0/G" || { echo "radiationRoom: G edit failed"; exit 1; }
+echo "== radiationRoom"
+for d in "$r" "$rf"; do
+    "$BUILD/vela" -strict -case "$d" > "$d/log.vela" 2>&1 || { echo "  vela failed ($d)"; tail "$d/log.vela"; fail=1; }
+done
+if [ "$fail" -eq 0 ]; then
+    grep -q "solver module fluid: running as buoyantSimpleFoam" "$rf/log.vela" ||
+        { echo "  fluid was not mapped to buoyantSimpleFoam"; fail=1; }
+    echo "  VelaCFD, Foundation layout vs v1912 layout:"
+    python3 "$COMPARE" "$rf/3" "$r/3" 1e-15 U p_rgh p T G k epsilon phi || fail=1
+fi
+
 if [ "$fail" -ne 0 ]; then
-    echo "Foundation multicomponentFluid gate FAILED"
+    echo "Foundation fluid gates FAILED"
     exit 1
 fi
-echo "Foundation multicomponentFluid gate passed"
+echo "Foundation fluid gates passed"

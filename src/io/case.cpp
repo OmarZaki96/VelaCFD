@@ -680,6 +680,9 @@ void Case::reloadSystem() {
             // state, not the converged answer.
             for (const char* d : {"PIMPLE", "SIMPLE"})
                 if (const Entry* n = fvSolution_.subDict(d).findEntry("nCorrectors")) n->markUsed();
+            // The SIMPLE copy's residualControl is the one read (and reported).
+            if (const Dictionary* rc = fvSolution_.subDict("PIMPLE").findDict("residualControl"))
+                for (const Entry* e : rc->entries()) e->markUsed();
             if (const Entry* n = fvSolution_.subDict("SIMPLE").findEntry("nCorrectors");
                 n && n->isStream() && toString(n->stream()) != "1")
                 notices().approximated(solution, "PIMPLE/nCorrectors",

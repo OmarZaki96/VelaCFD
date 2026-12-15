@@ -79,6 +79,37 @@ void Radiation::setSootSource(const fv::volScalarField& mapField, double sootMax
 }
 
 namespace {
+
+// OpenFOAM Foundation radiation walls carry their emissivity in the field's
+// condition (`emissivityMode lookup; emissivity uniform e;`), where v1912
+// reads constant/boundaryRadiationProperties: the entries become a
+// boundaryRadiationProperties "lookup" entry for the patch.
+bool addFoundationWallEmissivity(io::Dictionary& bdict, const io::FieldData& fd) {
+    if (!io::foundationDialect()) return false;
+    bool added = false;
+    for (const io::PatchFieldData& p : fd.patches) {
+        const io::Entry* mode = p.dict.findEntry("emissivityMode");
+        if (!mode) continue;
+        mode->markUsed();
+        const std::string m = p.dict.get<std::string>("emissivityMode");
+        if (m != "lookup")
+            io::refuse("radiation", fd.name + ", patch " + p.name + ": emissivityMode " + m +
+                                        " (lookup, or constant/boundaryRadiationProperties, is supported)");
+        const io::TokenList& t = p.dict.findEntry("emissivity")->stream();
+        p.dict.findEntry("emissivity")->markUsed();
+        if (t.size() != 2 || !t[0].isWord("uniform"))
+            io::refuse("radiation", fd.name + ", patch " + p.name + ": a non-uniform emissivity");
+        if (bdict.findDict(p.name)) continue;
+        io::Dictionary e;
+        e.setText("type", "lookup");
+        e.setText("emissivity", t[1].toString());
+        e.setText("absorptivity", t[1].toString());
+        bdict.set(p.name, std::move(e));
+        added = true;
+    }
+    return added;
+}
+
 // soot = sootMax (mapField/mapFieldMax).
 void sootKernel(label n, const scalar* map, scalar sootMax, scalar mapMax, scalar* soot) {
     parallel_for(n, VELA_LAMBDA(label i) { soot[i] = sootMax * (map[i] / mapMax); });
@@ -286,6 +317,7 @@ P1::P1(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes
     io::Dictionary bdict;
     bool haveBrp = io::fileExists(brp);
     if (haveBrp) bdict = io::readDictionary(brp, c.parseOptions());
+    if (addFoundationWallEmissivity(bdict, Gdata_)) haveBrp = true;
     const auto& patches = ctx.patches();
     for (label i = 0; i < G_->nPatches(); ++i) {
         const fv::PatchField<scalar>& pf = G_->patchField(i);
@@ -1145,8 +1177,11 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
     // Walls: emissivity (and transmissivity) from boundaryRadiationProperties.
     const std::string brp = c.constantDir() + "/boundaryRadiationProperties";
     io::Dictionary bdict;
-    const bool haveBrp = io::fileExists(brp);
+    bool haveBrp = io::fileExists(brp);
     if (haveBrp) bdict = io::readDictionary(brp, c.parseOptions());
+    for (const Ray& r : rays_)
+        for (const io::FieldData& d : r.data)
+            if (addFoundationWallEmissivity(bdict, d)) haveBrp = true;
     const auto& patches = ctx.patches();
     const fv::volScalarField& I0 = *rays_.front().I.front();
     for (label i = 0; i < I0.nPatches(); ++i) {

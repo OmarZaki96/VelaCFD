@@ -108,6 +108,13 @@ Foundation files that are read:
   when the two schemes differ), and `PIMPLE/nCorrectors` above 1 is a
   notice (v1912's SIMPLE corrects once per iteration; the converged
   solution is the same).
+- `radiationProperties` with the short model names (`absorptionEmissionModel
+  constant` and `constantCoeffs`, also greyMean, wideBand, multiBand, binary,
+  cloud; `scatterModel constant`/`cloud`), and the wall emissivity in the
+  radiation field's condition (`MarshakRadiation` or
+  `greyDiffusiveRadiation` with `emissivityMode lookup; emissivity uniform
+  e;`) in place of `boundaryRadiationProperties`.
+- A `libs` list inside `system/functions`.
 - `constant/momentumTransport` in place of `turbulenceProperties`
   (`model`, and `viscosityModel Newtonian`; generalised-Newtonian laminar
   models are refused).
@@ -182,7 +189,8 @@ at relTol 0.1) from 38% to 1e-11. `tests/io/foundation_fluid_validation.sh` runs
 a Foundation multicomponentFluid case (multicomponentMixture,
 multivariateIndependent, Foundation setFieldsDict) and as a v1912
 rhoReactingBuoyantFoam case: the same bits on both layouts and 1e-12 from
-OpenFOAM v1912.
+OpenFOAM v1912; and v1912's hotRadiationRoom rewritten as a Foundation
+`fluid` case (radiation names, wall emissivity in G): the same bits.
 
 ## Checks
 

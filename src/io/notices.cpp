@@ -318,6 +318,51 @@ std::string join(const std::vector<std::string>& v) {
 
 }  // namespace
 
+bool knownLibraries(const Entry& e) {
+    bool allKnown = true;
+    for (const Token& t : e.stream()) {
+        if (t.type == Token::Type::Punctuation) continue;
+        std::string lib = t.text;
+        if (lib.rfind("lib", 0) == 0) lib = lib.substr(3);
+        if (lib.size() > 3 && lib.compare(lib.size() - 3, 3, ".so") == 0) lib.resize(lib.size() - 3);
+        // Libraries whose models VelaCFD selects by type (and refuses by
+        // name where it lacks one): function objects, overset, mesh
+        // motion and rigid bodies, snappyHexMesh (zeroFixedValue point
+        // conditions), thermal baffles, liquid properties, and the
+        // core, turbulence, atmospheric and fvOptions libraries.
+        static const std::set<std::string> known = {"fieldFunctionObjects",
+                                                    "solverFunctionObjects",
+                                                    "initialisationFunctionObjects",
+                                                    "sampling",
+                                                    "forces",
+                                                    "utilityFunctionObjects",
+                                                    "lagrangianFunctionObjects",
+                                                    "reactingEulerFoamFunctionObjects",
+                                                    "randomProcessesFunctionObjects",
+                                                    "sixDoFRigidBodyState",
+                                                    "overset",
+                                                    "fvMotionSolvers",
+                                                    "lumpedPointMotion",
+                                                    "meshTools",
+                                                    "rigidBodyDynamics",
+                                                    "rigidBodyMeshMotion",
+                                                    "sixDoFRigidBodyMotion",
+                                                    "snappyHexMesh",
+                                                    "thermalBaffleModels",
+                                                    "liquidPropertiesFvPatchFields",
+                                                    "atmosphericModels",
+                                                    "incompressibleTurbulenceModels",
+                                                    "compressibleTurbulenceModels",
+                                                    "turbulenceModels",
+                                                    "turbulenceModelSchemes",
+                                                    "OpenFOAM",
+                                                    "finiteVolume",
+                                                    "fvOptions"};
+        if (known.count(lib) == 0) allKnown = false;
+    }
+    return allKnown;
+}
+
 void checkCaseSupport(const std::string& caseDir, const Dictionary& control, bool movingMesh, bool refiningMesh,
                       bool interfaceTracking) {
     ParseOptions po;
@@ -404,48 +449,7 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
     // itself (and refuses by name where it does not) are accepted quietly
     // (function objects are checked by type).
     if (const Entry* e = control.findEntry("libs", false, false)) {
-        bool allKnown = true;
-        for (const Token& t : e->stream()) {
-            if (t.type == Token::Type::Punctuation) continue;
-            std::string lib = t.text;
-            if (lib.rfind("lib", 0) == 0) lib = lib.substr(3);
-            if (lib.size() > 3 && lib.compare(lib.size() - 3, 3, ".so") == 0) lib.resize(lib.size() - 3);
-            // Libraries whose models VelaCFD selects by type (and refuses by
-            // name where it lacks one): function objects, overset, mesh
-            // motion and rigid bodies, snappyHexMesh (zeroFixedValue point
-            // conditions), thermal baffles, liquid properties, and the
-            // core, turbulence, atmospheric and fvOptions libraries.
-            static const std::set<std::string> known = {"fieldFunctionObjects",
-                                                        "solverFunctionObjects",
-                                                        "initialisationFunctionObjects",
-                                                        "sampling",
-                                                        "forces",
-                                                        "utilityFunctionObjects",
-                                                        "lagrangianFunctionObjects",
-                                                        "reactingEulerFoamFunctionObjects",
-                                                        "randomProcessesFunctionObjects",
-                                                        "sixDoFRigidBodyState",
-                                                        "overset",
-                                                        "fvMotionSolvers",
-                                                        "lumpedPointMotion",
-                                                        "meshTools",
-                                                        "rigidBodyDynamics",
-                                                        "rigidBodyMeshMotion",
-                                                        "sixDoFRigidBodyMotion",
-                                                        "snappyHexMesh",
-                                                        "thermalBaffleModels",
-                                                        "liquidPropertiesFvPatchFields",
-                                                        "atmosphericModels",
-                                                        "incompressibleTurbulenceModels",
-                                                        "compressibleTurbulenceModels",
-                                                        "turbulenceModels",
-                                                        "turbulenceModelSchemes",
-                                                        "OpenFOAM",
-                                                        "finiteVolume",
-                                                        "fvOptions"};
-            if (known.count(lib) == 0) allKnown = false;
-        }
-        if (allKnown)
+        if (knownLibraries(*e))
             e->markUsed();
         else
             notices().ignored(control, "libs",
