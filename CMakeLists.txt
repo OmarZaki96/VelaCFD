@@ -52,6 +52,7 @@ set(VELA_HOST_SOURCES
   src/mesh/mapped.cpp
   src/mesh/mesh_to_mesh.cpp
   src/mesh/hex_refinement.cpp
+  src/mesh/layer_addition_removal.cpp
   src/mesh/hexcore_octree.cpp
   src/mesh/layer_addition.cpp
   src/mesh/surface_offset.cpp
@@ -259,6 +260,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/pyrolysis.cpp
   src/solvers/xi.cpp
   src/solvers/pdr.cpp
+  src/solvers/active_baffles.cpp
   src/thermo/chemistry.cpp
   src/solvers/sonic_liquid.cpp
   src/solvers/thermo_foam.cpp
@@ -287,6 +289,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/mesh_subset.cpp
   src/utilities/split_mesh_regions.cpp
   src/utilities/create_baffles.cpp
+  src/utilities/create_zones.cpp
   src/utilities/merge_or_split_baffles.cpp
   src/utilities/transform_points.cpp
   src/utilities/create_external_coupled_patch_geometry.cpp

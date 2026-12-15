@@ -239,50 +239,6 @@ PDRSolver::PDRSolver(const std::string& caseDir, std::ostream& log) : XiSolver(c
     };
     if (hasSubGrid(*XiEqModel_)) B_ = readObstacleField<SymmTensor>("B");
 
-    // activePressureForceBaffleVelocity walls (a zero fixedValue for U; the
-    // face areas are handled here). The initial areas are the mesh's.
-    {
-        const FvMesh& fm = *mesh_;
-        const std::vector<Vec3>& Sf = fm.hostGeometry().faceAreas;
-        const auto patchIndex = [&](const std::string& name) {
-            for (std::size_t i = 0; i < fm.patches().size(); ++i)
-                if (fm.patches()[i].name == name) return static_cast<label>(i);
-            throw std::runtime_error("activePressureForceBaffleVelocity: no patch " + name);
-        };
-        const auto slice = [&](label patchi) {
-            const Patch& pt = fm.patches()[patchi];
-            return std::vector<Vec3>(Sf.begin() + pt.start, Sf.begin() + pt.start + pt.size);
-        };
-        for (std::size_t i = 0; i < Udata_.patches.size(); ++i) {
-            const io::PatchFieldData& pf = Udata_.patches[i];
-            if (pf.type != "activePressureForceBaffleVelocity") continue;
-            const io::Dictionary& d = pf.dict;
-            ActiveBaffle b;
-            b.wall = static_cast<label>(i);
-            b.pName = d.getOrDefault<std::string>("p", "p");
-            b.cyc = patchIndex(d.get<std::string>("cyclicPatch"));
-            if (fm.patches()[b.cyc].type != "cyclic")
-                io::refuse("activePressureForceBaffleVelocity",
-                           "patch " + pf.name + ": cyclicPatch " + fm.patches()[b.cyc].name + " is not a cyclic patch");
-            b.nbr = patchIndex(fm.patches()[b.cyc].coupling.neighbourPatch);
-            if (b.pName != p_->name())
-                io::refuse("activePressureForceBaffleVelocity",
-                           "patch " + pf.name + ": p " + b.pName + " (only the solved pressure is supported)");
-            b.openFraction = static_cast<scalar>(d.get<double>("openFraction"));
-            b.openingTime = static_cast<scalar>(d.get<double>("openingTime"));
-            b.maxOpenFractionDelta = static_cast<scalar>(d.get<double>("maxOpenFractionDelta"));
-            b.minThresholdValue = static_cast<scalar>(d.get<double>("minThresholdValue"));
-            b.forceBased = d.get<bool>("forceBased");
-            b.opening = d.get<bool>("opening");
-            if (fm.patches()[b.wall].size > 0) {
-                b.initWallSf = slice(b.wall);
-                b.initCyclicSf = slice(b.cyc);
-                b.nbrCyclicSf = slice(b.nbr);
-            }
-            baffles_.push_back(std::move(b));
-        }
-    }
-
     // SCOPE: the fuel file (relative to the case) holds SCOPECoeffs.
     {
         std::string fuelFile = combustionDict_.get<std::string>("fuelFile");
@@ -646,67 +602,6 @@ void PDRSolver::solveContinuityPDR() {
 }
 
 // ------------------------------------------------------------------ momentum
-
-void PDRSolver::updateActiveBaffles() {
-    const long long ti = time_->timeIndex();
-    FvMesh& fm = *mesh_;
-    std::vector<scalar> pc;
-    for (ActiveBaffle& b : baffles_) {
-        if (b.curTimeIndex == ti) continue;
-        if (pc.empty()) pc = p_->internal().toHost();
-        const std::vector<Patch>& pp = polyMesh_->patches;
-        const std::vector<label>& own = polyMesh_->owner;
-        const Patch& cp = pp[b.cyc];
-        const Patch& np = pp[b.nbr];
-        scalar valueDiff = 0;
-        // This side (p*area), then the other side, both with this side's
-        // initial areas.
-        for (label f = 0; f < static_cast<label>(b.initCyclicSf.size()); ++f)
-            valueDiff += pc[own[cp.start + f]] * mag(b.initCyclicSf[f]);
-        for (label f = 0; f < np.size; ++f) valueDiff -= pc[own[np.start + f]] * mag(b.initCyclicSf[f]);
-        const Patch& wp = fm.patches()[b.wall];
-        const std::vector<Vec3>& Sf = fm.hostGeometry().faceAreas;
-        if (!b.forceBased) {
-            scalar sumMagSf = 0;
-            for (label f = 0; f < wp.size; ++f) sumMagSf += mag(Sf[wp.start + f]);
-            valueDiff = valueDiff / sumMagSf;
-        }
-        log_ << (b.forceBased ? "Force difference = " : "Area-averaged pressure difference = ") << num(valueDiff)
-             << "\n";
-        if (std::abs(valueDiff) > std::abs(b.minThresholdValue) || b.activated) {
-            b.openFraction =
-                std::max(std::min(b.openFraction + std::min(static_cast<scalar>(time_->deltaT()) / b.openingTime,
-                                                            b.maxOpenFractionDelta),
-                                  scalar(1) - scalar(1e-6)),
-                         scalar(1e-6));
-            b.activated = true;
-        } else {
-            b.openFraction = std::max(std::min(scalar(1) - scalar(1e-6), b.openFraction), scalar(1e-6));
-        }
-        log_ << "Open fraction = " << num(b.openFraction) << "\n";
-        const scalar af = b.opening ? b.openFraction : 1 - b.openFraction;
-        std::vector<std::pair<label, Vec3>> faces;
-        for (label f = 0; f < wp.size; ++f) faces.emplace_back(wp.start + f, (1 - af) * b.initWallSf[f]);
-        // Both cyclic halves: the coupled (internal) faces and their
-        // boundary copies.
-        const auto scaleHalf = [&](label patchi, const std::vector<Vec3>& init) {
-            const Patch& h = fm.patches()[patchi];
-            for (label f = 0; f < h.size; ++f) {
-                const Vec3 s = af * init[f];
-                faces.emplace_back(fm.coupledFace(patchi, f), s);
-                faces.emplace_back(h.start + f, s);
-            }
-        };
-        scaleHalf(b.cyc, b.initCyclicSf);
-        scaleHalf(b.nbr, b.nbrCyclicSf);
-        fm.setFaceAreas(faces);
-        b.curTimeIndex = ti;
-        // Written with U (restarts read it back).
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "%.17g", static_cast<double>(b.openFraction));
-        Udata_.patches[static_cast<std::size_t>(b.wall)].dict.setText("openFraction", buf);
-    }
-}
 
 std::unique_ptr<fv::fvVectorMatrix> PDRSolver::assembleMomentumPDR(bool /*finalIter*/) {
     updateActiveBaffles();

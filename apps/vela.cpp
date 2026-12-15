@@ -64,6 +64,7 @@
 #include "vela/utilities/check_mesh.hpp"
 #include "vela/utilities/chemkin_to_foam.hpp"
 #include "vela/utilities/create_baffles.hpp"
+#include "vela/utilities/create_zones.hpp"
 #include "vela/utilities/create_external_coupled_patch_geometry.hpp"
 #include "vela/utilities/create_patch.hpp"
 #include "vela/utilities/create_zero_directory.hpp"
@@ -421,6 +422,7 @@ void printHelp() {
               << "  changeDictionary change entries of case files (system/changeDictionaryDict)\n"
               << "  splitMeshRegions split the mesh into one region per cell zone\n"
               << "  createBaffles    turn internal faces into baffles (system/createBafflesDict)\n"
+              << "  createZones      generate cell, face and point zones (OpenFOAM 13 system/createZonesDict)\n"
               << "  mergeOrSplitBaffles merge baffles (pairs of boundary faces) into internal faces\n"
               << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
@@ -525,7 +527,19 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     if (module == "incompressibleMultiphaseVoF") return "multiphaseInterFoam";
     if (module == "compressibleMultiphaseVoF") return "compressibleMultiphaseInterFoam";
     if (module == "incompressibleDriftFlux") return "driftFluxFoam";
-    if (module == "multicomponentFluid") return "reactingFoam";
+    if (module == "multicomponentFluid") {
+        // v1912 splits the module by thermo and gravity: reactingFoam
+        // (hePsiThermo), rhoReactingFoam (heRhoThermo) and
+        // rhoReactingBuoyantFoam (heRhoThermo with constant/g, p_rgh).
+        std::string type;
+        try {
+            const io::Dictionary pp = io::readDictionary(caseDir + "/constant/physicalProperties");
+            if (const io::Dictionary* tt = pp.findDict("thermoType")) tt->readIfPresent("type", type);
+        } catch (const std::exception&) {
+        }
+        if (type != "heRhoThermo" || steady) return "reactingFoam";
+        return hasG ? "rhoReactingBuoyantFoam" : "rhoReactingFoam";
+    }
     if (module == "XiFluid") return "XiFoam";
     if (module == "shockFluid") return "rhoCentralFoam";
     if (module == "multiphaseEuler") return "multiphaseEulerFoam";
@@ -538,6 +552,33 @@ std::string applicationOf(const std::string& caseDir) {
     const io::ControlDict c = io::readControlDict(caseDir);
     std::string module;
     c.dict.readIfPresent("solver", module);
+    // OpenFOAM Foundation foamMultiRun: regionSolvers { <region> <module>; }.
+    if (const io::Dictionary* rs = c.dict.findDict("regionSolvers");
+        rs && (c.application.empty() || c.application == "foamMultiRun") && module.empty()) {
+        for (const io::Entry* e : rs->entries()) {
+            const std::string m = e->isStream() ? rs->get<std::string>(e->keyword()) : "";
+            if (m != "fluid" && m != "solid")
+                io::refuse("foundationDialect", caseDir + "/system/controlDict: regionSolvers: region " + e->keyword() +
+                                                    " uses module " + m +
+                                                    " (fluid and solid regions run as chtMultiRegionFoam)");
+        }
+        bool steady = false;
+        for (const io::Entry* e : rs->entries()) {
+            if (rs->get<std::string>(e->keyword()) != "fluid") continue;
+            try {
+                const io::Dictionary s = io::readDictionary(caseDir + "/system/" + e->keyword() + "/fvSchemes");
+                if (const io::Dictionary* d = s.findDict("ddtSchemes"); d && d->findEntry("default")) {
+                    const io::TokenList& t = d->lookupStream("default");
+                    steady = !t.empty() && t[0].isWord("steadyState");
+                }
+            } catch (const std::exception&) {
+            }
+        }
+        const std::string app = steady ? "chtMultiRegionSimpleFoam" : "chtMultiRegionFoam";
+        io::setFoundationDialect(true);
+        std::cout << "OpenFOAM Foundation foamMultiRun (regionSolvers): running as " << app << "\n";
+        return app;
+    }
     if (c.application.empty() && module.empty())
         throw std::runtime_error(caseDir + "/system/controlDict: no `application` entry; pass -solver <name>");
     if (c.application.empty() || c.application == "foamRun") {
@@ -814,6 +855,8 @@ int main(int argc, char** argv) {
         return utilities::runSubsetMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "changeDictionary")
         return utilities::runChangeDictionary(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "createZones")
+        return utilities::runCreateZones(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createBaffles")
         return utilities::runCreateBaffles(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mergeOrSplitBaffles")

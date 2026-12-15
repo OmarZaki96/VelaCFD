@@ -51,6 +51,20 @@ script = "tests/io/newer_openfoam_validation.sh"
 estimate = 40
 
 [[gate]]
+name = "foundationMultiRun"
+title = "OpenFOAM Foundation multi-region runs (foamMultiRun) against chtMultiRegionFoam"
+shard = "heat-a"
+script = "tests/cht/foundation_multi_run_validation.sh"
+estimate = 10
+
+[[gate]]
+name = "foundationFluid"
+title = "OpenFOAM Foundation multicomponentFluid cases against rhoReactingBuoyantFoam"
+shard = "heat-a"
+script = "tests/io/foundation_fluid_validation.sh"
+estimate = 5
+
+[[gate]]
 name = "foundationFvModels"
 title = "Foundation fvModels/fvConstraints and v2412 geometric selections"
 shard = "compressible-2"
@@ -258,6 +272,13 @@ name = "thermoUtilities"
 title = "Thermophysical utilities validation against OpenFOAM (adiabaticFlameT, equilibriumFlameT, ...)"
 shard = "utilities"
 script = "tests/utilities/thermo_utilities_validation.sh"
+estimate = 2
+
+[[gate]]
+name = "createZones"
+title = "createZones (OpenFOAM 13 zone generators) against stored OpenFOAM 13 zone files"
+shard = "utilities"
+script = "tests/utilities/create_zones_validation.sh"
 estimate = 2
 
 [[gate]]
@@ -609,6 +630,13 @@ title = "Expression boundary conditions (exprFixedValue, exprMixed) against Open
 shard = "solvers-2"
 script = "tests/solvers/expr_bc_validation.sh"
 estimate = 3
+
+[[gate]]
+name = "activeBaffle"
+title = "Active baffles (activeBaffleVelocity, activePressureForceBaffleVelocity) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/active_baffle_validation.sh"
+estimate = 1
 
 [[gate]]
 name = "externalCoupledSingleRegion"

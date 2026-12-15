@@ -909,7 +909,9 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     fv::volScalarField& he = thermo_->he();
     const std::string hn = he.name();
     const bool isE = hn == "e";
-    const fv::DivScheme ds = heConvectionWeights_ ? fv::DivScheme{} : schemes_.div("div(phi," + hn + ")");
+    const fv::DivScheme ds = heConvectionWeights_  ? fv::DivScheme{}
+                             : heConvectionScheme_ ? *heConvectionScheme_
+                                                   : schemes_.div("div(phi," + hn + ")");
     const fv::GradScheme dg = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + hn + ")" : ds.interp.gradName);
     fv::fvScalarMatrix E = heConvectionWeights_ ? fv::fvm::div(*phi_, he, *heConvectionWeights_, ds.bounded)
                                                 : fv::fvm::div(*phi_, he, ds, dg);
@@ -2475,6 +2477,7 @@ void CompressibleSolver::writeFieldsRho() {
     case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT());
     writeMovedPoints();
     writeRefinedMesh();
+    writeLayerMesh();
     if (baffleRegion_) baffleRegion_->write(time_->value(), time_->timeIndex(), time_->deltaT());
     fvOptions_->write(case_.dir() + "/" + time_->timeName());
     case_.purgeOldTimes();

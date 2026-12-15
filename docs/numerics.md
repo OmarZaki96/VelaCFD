@@ -116,10 +116,27 @@ included) take the owner's jump on the owner's faces and the owner's jump
 interpolated with the AMI weights on the neighbour's faces (zero on faces
 below lowWeightCorrection), coupled in the solve as the cyclic jumps are.
 v1912 implements their matrix coupling for scalars only, so vector ones are
-refused. The active baffles are refused. `fanPressure` is
+refused. On a compressible solver's temperature the energy takes
+`energyJumpAMI`: the owner's jump is he(p, T jump) with the face cells'
+composition, as `energyJump`, and the neighbour's is interpolated from it. `fanPressure` is
 `totalPressure` with p0 raised (`direction in`) or lowered (`out`) by the
 fan curve (`file` read with the openFoam reader, clamp) at the patch's
 volume flow rate.
+
+Active baffles (pimpleFoam, simpleFoam and PDRFoam, serial runs): a `U`
+wall patch with `activeBaffleVelocity` or
+`activePressureForceBaffleVelocity` shares its faces with a `cyclicPatch`
+pair (as OpenFOAM's PDRMesh makes them). Once per time step, at the
+first momentum matrix, the open fraction moves and the face areas of
+both cyclic halves become the open fraction times their initial areas,
+and the wall's one minus it; the weights and delta coefficients are kept,
+as v1912 rescales only `Sf` and `magSf`. `activeBaffleVelocity` moves
+the fraction by `min(deltaT/openingTime, maxOpenFractionDelta)` in the
+direction of `orientation` times the sign of the force difference across
+the cyclic (each side's cell pressure times its initial face areas; a
+zero difference counts as positive); `activePressureForceBaffleVelocity`
+is described in [PDRFoam](pdr.md). The open fraction is written with `U`
+and read back on a restart. `p` must be the solved pressure.
 
 Derived conditions (`derived_patch_fields.cpp`), each checked against
 OpenFOAM v1912 unless noted:

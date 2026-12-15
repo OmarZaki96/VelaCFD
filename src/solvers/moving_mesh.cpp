@@ -51,6 +51,16 @@ void IncompressibleSolver::createMeshMotion(double t0) {
     }
     movedMesh_ = std::make_unique<PolyMesh>(*polyMesh_);
     meshPoints0_ = polyMesh_->points;
+    if (motion_->topoChanger()) {
+        createLayerTopology();
+        if (io::caseOverlay()) {
+            // Rebuilt after a topology change: the overlay mesh is at the
+            // current points.
+            polyMesh_ = movedMesh_.get();
+            if (ctx_) ctx_->registry().setPolyMesh(polyMesh_);
+            return;
+        }
+    }
     if (t0 != 0) {
         // A restart: the points written at the start time (as OpenFOAM
         // reads them), else, for a solid-body motion, its points at t0.

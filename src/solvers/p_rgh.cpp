@@ -42,7 +42,12 @@ void IncompressibleSolver::readGravity() {
     io::ParseOptions po;
     po.caseDir = case_.dir();
     log_ << "\nReading g\n";
-    const std::string gFile = case_.dir() + "/constant/g";
+    std::string gFile = case_.dir() + "/constant/g";
+    // OpenFOAM Foundation multi-region cases keep g (and hRef) in each fluid
+    // region's constant directory.
+    const bool regionLocal =
+        io::foundationDialect() && !io::fileExists(gFile) && io::fileExists(case_.constantDir() + "/g");
+    if (regionLocal) gFile = case_.constantDir() + "/g";
     if (!io::fileExists(gFile)) throw std::runtime_error(gFile + " not found");
     static thread_local io::Dictionary gd;
     gd = io::readDictionary(gFile, po);
@@ -50,7 +55,7 @@ void IncompressibleSolver::readGravity() {
     g_ = gd.get<Vec3>("value");
     gravityRead_ = true;
     log_ << "\nReading hRef\n";
-    const std::string hFile = case_.dir() + "/constant/hRef";
+    const std::string hFile = (regionLocal ? case_.constantDir() : case_.dir() + "/constant") + "/hRef";
     if (io::fileExists(hFile)) {
         static thread_local io::Dictionary hd;
         hd = io::readDictionary(hFile, po);
@@ -182,8 +187,14 @@ void IncompressibleSolver::updateStaticPressure(bool setReferenceLevel) {
     const scalar* rb = rho.boundary().data();
     const scalar* gi = gh_->internal().data();
     const scalar* gb = gh_->boundary().data();
-    parallel_for(nc, VELA_LAMBDA(label i) { pi[i] = qi[i] + ri[i] * gi[i]; });
-    parallel_for(nb, VELA_LAMBDA(label i) { pb[i] = qb[i] + rb[i] * gb[i]; });
+    const scalar pRef = foundationPRef_;
+    if (pRef == 0) {
+        parallel_for(nc, VELA_LAMBDA(label i) { pi[i] = qi[i] + ri[i] * gi[i]; });
+        parallel_for(nb, VELA_LAMBDA(label i) { pb[i] = qb[i] + rb[i] * gb[i]; });
+    } else {
+        parallel_for(nc, VELA_LAMBDA(label i) { pi[i] = qi[i] + ri[i] * gi[i] + pRef; });
+        parallel_for(nb, VELA_LAMBDA(label i) { pb[i] = qb[i] + rb[i] * gb[i] + pRef; });
+    }
     if (setReferenceLevel && p_->needReference()) {
         const scalar shift = pRefValue_ - cellValue(*pStatic_, pRefCell_);
         parallel_for(nc, VELA_LAMBDA(label i) { pi[i] += shift; });
@@ -191,8 +202,8 @@ void IncompressibleSolver::updateStaticPressure(bool setReferenceLevel) {
         // p_rgh = p - rho gh (cells and faces, as OpenFOAM's assignment).
         scalar* wi = p_->internal().data();
         scalar* wb = p_->boundary().data();
-        parallel_for(nc, VELA_LAMBDA(label i) { wi[i] = pi[i] - ri[i] * gi[i]; });
-        parallel_for(nb, VELA_LAMBDA(label i) { wb[i] = pb[i] - rb[i] * gb[i]; });
+        parallel_for(nc, VELA_LAMBDA(label i) { wi[i] = pi[i] - ri[i] * gi[i] - pRef; });
+        parallel_for(nb, VELA_LAMBDA(label i) { wb[i] = pb[i] - rb[i] * gb[i] - pRef; });
         if (ctx_->nGhosts() > 0) p_->updateGhosts();
     }
     if (ctx_->nGhosts() > 0) pStatic_->updateGhosts();

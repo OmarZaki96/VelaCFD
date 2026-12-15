@@ -79,6 +79,7 @@ void ReactingSolver::step() {
         solveSpecies();
         solveEnergy(final);
         heConvectionWeights_ = nullptr;
+        heConvectionScheme_ = nullptr;
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {
             o.finalCorrector = corr == nCorr;

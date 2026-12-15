@@ -389,7 +389,8 @@ EnergyTransport::EnergyTransport(Host& host, std::string name, const io::Diction
                                                            type + " (energyTransport takes viscousDissipation only)");
                 continue;
             }
-            if (!od.getOrDefault<bool>("enabled", true)) continue;
+            // v1912 fv::option reads `active` (an `enabled` entry is unread there).
+            if (!od.getOrDefault<bool>("active", true)) continue;
             const io::Dictionary* cd = od.findDict(type + "Coeffs");
             const io::Dictionary& coeffs = cd ? *cd : od;
             std::vector<std::string> fields;
