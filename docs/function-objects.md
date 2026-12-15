@@ -532,7 +532,7 @@ dimensions and patch types:
 | `components` | `<field>x`, `<field>y`, `<field>z` | `field` a vector field |
 | `add`, `subtract` | `add(<a>,<b>,...)`, `subtract(...)` | `fields` of one type; `result` renames |
 | `grad` | `grad(<field>)` | vector (of a scalar) or tensor (of a vector), `extrapolatedCalculated` patches |
-| `div` | `div(phi)` | of the flux; patch values from the owner cells |
+| `div` | `div(phi)`, `div(<vector field>)` | of the flux, or of a vector field (also one written by an earlier function object, e.g. `lambVector`) with its `div(<field>)` scheme (`Gauss linear`); patch values from the owner cells |
 | `Lambda2` | `Lambda2` | minus the middle eigenvalue of S&S + W&W, S and W the symmetric and skew parts of grad U |
 | `flowType` | `flowType` | (\|D\| - \|W\|)/(\|D\| + \|W\|) of D = symm(grad U), W = skew(grad U): 1 shear/strain, 0 simple shear, -1 rotation |
 | `lambVector` | `lambVector` | (curl U) ^ U |

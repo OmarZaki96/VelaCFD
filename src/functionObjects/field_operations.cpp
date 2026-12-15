@@ -271,8 +271,16 @@ FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionar
             break;
     }
     if (kind == Kind::div && fields_[0] != host.phi().name()) {
-        throw std::runtime_error(dict.path() + ": div of " + fields_[0] + " (the flux " + host.phi().name() +
-                                 " only here)");
+        // v1912 div: the flux, or a volVectorField with the divSchemes entry
+        // div(<field>) (Gauss linear: Sf & the linear face values). The
+        // field may come from an earlier function object, so it is looked
+        // up when the function object runs.
+        const std::string key = "div(" + fields_[0] + ")";
+        const fv::DivScheme ds = host.schemes().div(key);
+        if (ds.bounded || ds.interp.kind != fv::Interp::linear) {
+            io::refuse("divSchemes", key + " " + host.schemes().entry("divSchemes", key) + " in function object " +
+                                         name_ + " (Gauss linear is supported)");
+        }
     }
 }
 
@@ -451,7 +459,12 @@ void FieldOperation::execute() {
             break;
         }
         case Kind::div: {
-            const auto d = fv::fvc::div(host_.phi());
+            const fv::volVectorField* vf = fields_[0] == host_.phi().name() ? nullptr : vectorField(fields_[0]);
+            if (fields_[0] != host_.phi().name() && !vf) {
+                throw std::runtime_error("function object " + name_ + ": div of " + fields_[0] + " (the flux " +
+                                         host_.phi().name() + " and vector fields only here)");
+            }
+            const auto d = vf ? fv::fvc::div(fv::fvc::flux(*vf)) : fv::fvc::div(host_.phi());
             fv::volScalarField& r = *results_[0].s;
             r.internal() = d.internal().clone();
             ownerValues(m, nInt, r.boundary().size(), r.internal().data(), r.boundary().data());
