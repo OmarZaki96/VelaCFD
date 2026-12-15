@@ -123,6 +123,12 @@ compressibleInterFoam, and matches OpenFOAM 13 to 1e-9 or better:
 - `properties liquid` thermophysics (`mixture { H2O; }`, NSRDS density,
   heat capacity, viscosity and conductivity, enthalpy relative to 298.15 K)
   and surface tension `sigma { type liquidProperties; phase water; }`.
+- fvModels `compressible::VoFCavitation` with the `Kunz`, `Merkle` and
+  `SchnerrSauer` models (constant `pSat`), with each cell's phase
+  densities: its terms in the phase-fraction, pressure and continuity
+  equations. eConst/hConst energies then use OpenFOAM 13's reference
+  `Tref` = 298.15 K (v1912: Cv T), which sets the energy carried by the
+  transferred mass.
 - OpenFOAM 13's adjustable time step (the first step is `deltaT` capped by
   `maxDeltaT`, growth at most 1.2 per step) and its Avogadro number
   (6.02214e23; v1912 uses 6.0221417930e23, so gas constants differ by
@@ -165,6 +171,6 @@ streamline tracks and sampled lines agree to 1e-12.
 
 `tests/multiphase/foundation_compressible_vof_validation.sh` compares
 compressibleVoF cases (perfect fluid, `bound`, liquid water, adjustable
-time step) with results written by OpenFOAM 13 and stored in
+time step, cavitating channels with total-pressure inlet and outlet) with results written by OpenFOAM 13 and stored in
 `tests/multiphase/data/foundationCompressibleVoF` (`MAKE_REFERENCE=1`
 with OpenFOAM 13 sourced writes them again).

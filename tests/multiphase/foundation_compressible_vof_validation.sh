@@ -224,7 +224,7 @@ solver compressibleVoF;
 startFrom startTime; startTime 0; stopAt endTime; endTime $endTime; deltaT 1e-08;
 writeControl timeStep; writeInterval 5;
 writeFormat ascii; writePrecision 17; writeCompression off; timeFormat general; timePrecision 10;
-adjustTimeStep no;
+adjustTimeStep no; maxCo 0.5; maxAlphaCo 0.5;
 EOF
     } > "$c/system/controlDict"
     { header dictionary fvSchemes
@@ -396,7 +396,8 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for name in perfectFluid bound liquid adaptive cavSchnerrSauer cavKunz cavMerkle; do
         setUp "$name"
         c=$WORK/$name
-        (cd "$c" && blockMesh > log.blockMesh 2>&1 && setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1) ||
+        (cd "$c" && blockMesh > log.blockMesh 2>&1 && { [ ! -f system/setFieldsDict ] || setFields > log.setFields 2>&1; } &&
+            foamRun > log.foamRun 2>&1) ||
             { echo "OpenFOAM failed for $name"; exit 1; }
         et=$(endTimeOf "$name")
         mkdir -p "$REF/$name"
@@ -412,7 +413,8 @@ fi
 
 runVela() {  # name
     local c=$WORK/$1
-    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" setFields > log.setFields 2>&1 &&
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+        { [ ! -f system/setFieldsDict ] || "$BUILD/vela" setFields > log.setFields 2>&1; } &&
         "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for $1"; tail -20 "$c/log.vela"; exit 1; }
 }
 
