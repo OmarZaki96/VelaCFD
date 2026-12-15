@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <map>
+#include <queue>
 #include <stdexcept>
 #include <utility>
 
@@ -234,6 +236,30 @@ std::vector<V3> offsetSurface(const std::vector<V3>& points, const std::vector<s
         t.swap(t2);
     }
 
+    // The thickness changes by at most maxSlope per unit length along the
+    // surface (min-plus propagation from every vertex), so layers taper
+    // over a distance that scales with their thickness, however small the
+    // triangles are.
+    auto limitSlope = [&]() {
+        if (s.maxSlope <= 0) return;
+        using Item = std::pair<double, std::size_t>;
+        std::priority_queue<Item, std::vector<Item>, std::greater<Item>> heap;
+        for (std::size_t v = 0; v < nP; ++v) heap.push({t[v], v});
+        while (!heap.empty()) {
+            const auto [tv, v] = heap.top();
+            heap.pop();
+            if (tv > t[v]) continue;
+            for (std::size_t q : nbr[v]) {
+                const double lim = tv + s.maxSlope * norm(sub(points[q], points[v]));
+                if (lim < t[q]) {
+                    t[q] = lim;
+                    heap.push({lim, q});
+                }
+            }
+        }
+    };
+    limitSlope();
+
     // Offset triangles must keep their orientation.
     auto offset = [&]() {
         std::vector<V3> q(nP);
@@ -261,6 +287,7 @@ std::vector<V3> offsetSurface(const std::vector<V3>& points, const std::vector<s
         ++stats.flipPasses;
         for (std::size_t v = 0; v < nP; ++v)
             if (shrink[v]) t[v] = pass < 10 ? 0.5 * t[v] : 0.0;
+        limitSlope();
         q = offset();
     }
 

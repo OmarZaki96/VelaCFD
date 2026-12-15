@@ -98,6 +98,7 @@ void run() {
         std::vector<double> th(pts.size(), 0.2);
         OffsetSettings set;
         set.nSmoothThickness = 0;
+        set.maxSlope = 0;
         OffsetStats st;
         const auto q = offsetSurface(pts, tris, std::vector<char>(tris.size(), 1), th, set, st);
         CHECK(st.gapLimited > 0);
@@ -132,6 +133,28 @@ void run() {
         }
         CHECK_NEAR(th[static_cast<std::size_t>(5 * 11 + 8)], 0.05, 0.02);  // (0.8, 0.5): inside, tapered
         CHECK(th[static_cast<std::size_t>(5 * 11 + 6)] < th[static_cast<std::size_t>(5 * 11 + 8)]);
+    }
+    // The slope limit alone: thickness at most maxSlope times the distance
+    // along the surface to a vertex without layers.
+    {
+        std::vector<P3> pts;
+        std::vector<T3> tris;
+        plate(10, 0.0, true, pts, tris);
+        std::vector<char> lay(tris.size(), 0);
+        for (std::size_t t = 0; t < tris.size(); ++t) {
+            double x = 0;
+            for (int j = 0; j < 3; ++j) x += pts[static_cast<std::size_t>(tris[t][j])][0];
+            lay[t] = x / 3 > 0.5;
+        }
+        std::vector<double> th(pts.size(), 0.05);
+        OffsetSettings set;
+        set.nSmoothThickness = 0;
+        set.maxSlope = 0.25;
+        OffsetStats st;
+        offsetSurface(pts, tris, lay, th, set, st);
+        CHECK_NEAR(th[static_cast<std::size_t>(5 * 11 + 6)], 0.025, 1e-12);  // (0.6, 0.5): 0.1 from the stop
+        CHECK_NEAR(th[static_cast<std::size_t>(5 * 11 + 8)], 0.05, 1e-12);   // (0.8, 0.5): 0.2 from the edge
+        CHECK_NEAR(th[static_cast<std::size_t>(5 * 11 + 9)], 0.025, 1e-12);  // (0.9, 0.5)
     }
 }
 

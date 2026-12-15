@@ -28,6 +28,9 @@ struct OffsetSettings {
     int nSmoothNormals = 3;
     // Passes that taper the thickness towards vertices that stay.
     int nSmoothThickness = 5;
+    // Largest change of thickness per unit length along the surface (0:
+    // no limit): the layers end in ramps at most this steep.
+    double maxSlope = 0.25;
 };
 
 struct OffsetStats {
