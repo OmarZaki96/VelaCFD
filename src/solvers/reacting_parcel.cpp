@@ -73,9 +73,6 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
         pt0_.ensure0(pt_->internal(), pt_->boundary());
     }
     // createRadiationModel.H.
-    if (!fvOptions_->radiationOption().empty())
-        io::refuse("fvOptions", "the radiation option with a solver that has its own radiation model "
-                                "(radiationProperties already applies)");
     radiation_ = Radiation::New(ctx, case_, schemes_, startTimeName_, *thermo_, log_);
     if (radiation_)
         radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });

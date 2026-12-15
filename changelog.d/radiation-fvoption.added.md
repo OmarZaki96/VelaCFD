@@ -1,1 +1,0 @@
-- The `radiation` fvOption in reactingFoam and rhoReactingFoam (SandiaD_LTS), P1 with `greyMeanAbsorptionEmission` from the species, and EDC with the chemistry off (kappa only, as OpenFOAM v1912). Gate case SandiaD in the reacting gate.

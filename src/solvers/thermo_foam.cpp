@@ -54,9 +54,6 @@ ThermoSolver::ThermoSolver(const std::string& caseDir, std::ostream& log)
     // nothing (OpenFOAM ignores it too).
     for (const char* k : {"pRefCell", "pRefValue", "pRefPoint"})
         if (const io::Entry* e = algorithmDict().findEntry(k)) e->markUsed();
-    if (!fvOptions_->radiationOption().empty())
-        io::refuse("fvOptions", "the radiation option with a solver that has its own radiation model "
-                                "(radiationProperties already applies)");
     radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
     reportNotices(false);
 }

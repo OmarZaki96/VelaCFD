@@ -902,18 +902,6 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
         } resetSlot;
         if (host_.extraOptions) o = host_.extraOptions(n, type, d, host_);
         if (o) {
-        } else if (type == "radiation") {
-            // OpenFOAM's fv::radiation: the solver corrects the model of
-            // radiationProperties and adds its Sh to the energy equation.
-            if (!host_.radiationOption)
-                io::refuse("fvOptions", where + ": " + n +
-                                            ": the radiation option is supported in the compressible solvers "
-                                            "(rhoSimpleFoam, rhoPimpleFoam, reactingFoam, ...)");
-            if (!radiationOption_.empty())
-                io::refuse("fvOptions", where + ": " + n + ": a second radiation option (" + radiationOption_ + ")");
-            radiationOption_ = n;
-            if (const io::Entry* libs = d.findEntry("libs")) libs->markUsed();
-            continue;
         } else if (type == "constantHeatTransfer" || type == "variableHeatTransfer" ||
                    type == "tabulatedHeatTransfer") {
             io::refuse("fvOptions", where + ": " + n + ": " + type + " couples the regions of chtMultiRegion cases");

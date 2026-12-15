@@ -66,13 +66,8 @@ void CompressibleSolver::setupSpecies(bool rhoThermo, bool fire) {
             io::refuse("combustionModel",
                        "combustionModel " + chem.combustionModel +
                            " needs a turbulence model with k and epsilon fields yet (kEpsilon family)");
-        // With the chemistry off v1912 still computes EDC's kappa (written
-        // with the fields); the reaction rates and Qdot are 0. PaSR and EDC
-        // v2016 also need the chemical time scale.
-        if (!chemistry_ && (chem.combustionModel == "PaSR" || chem.edcVersion == 3))
-            io::refuse("combustionModel", "combustionModel " + chem.combustionModel +
-                                              (chem.combustionModel == "EDC" ? " v2016" : "") +
-                                              " with the chemistry off");
+        if (!chemistry_)
+            io::refuse("combustionModel", "combustionModel " + chem.combustionModel + " with the chemistry off");
         // OpenFOAM names it by the model's template type name.
         const std::string tn = chem.combustionModel + (rhoThermo ? "<rhoReactionThermo>" : "<psiReactionThermo>");
         kappa_ = std::make_unique<fv::volScalarField>(*ctx_, tn + ":kappa", scalar(0), "calculated");
@@ -312,7 +307,7 @@ void CompressibleSolver::correctReaction() {
                     kap[i] = v > 0 ? v : scalar(0);
                 }
             });
-        if (chemistry_) chemistry_->solve(tauStar.data());
+        chemistry_->solve(tauStar.data());
     } else {
         chemistry_->solve(static_cast<scalar>(time_->deltaT()));
         if (model == "PaSR") {
@@ -335,11 +330,6 @@ void CompressibleSolver::correctReaction() {
     }
     // Qdot = reaction->Qdot() (kappa Qdot for PaSR and EDC).
     scalar* q = Qdot_->internal().data();
-    if (!chemistry_) {
-        parallel_for(nc, VELA_LAMBDA(label i) { q[i] = 0; });
-        profileMark("chemistry");
-        return;
-    }
     chemistry_->Qdot(q);
     if (kap) parallel_for(nc, VELA_LAMBDA(label i) { q[i] = kap[i] * q[i]; });
     profileMark("chemistry");

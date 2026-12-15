@@ -349,16 +349,6 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         return turbulence_ ? turbulence_->findField("nut") : nullptr;
     });
     fvOptions_->setOldDensity([this]() -> const scalar* { return rho0_.has0 ? rho0_.c0.data() : nullptr; });
-    // fvOptions radiation (OpenFOAM's fv::radiation): the model of
-    // radiationProperties, corrected when the energy equation is assembled
-    // (before it) and its Sh added to it.
-    if (!fvOptions_->radiationOption().empty()) {
-        radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
-        if (radiation_) {
-            radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
-            radiationBeforeEnergy_ = true;
-        }
-    }
     flowMassSources_ = fvOptions_->hasMassSources();
     if (transient_) {
         // Local time stepping: ddtSchemes default localEuler (OpenFOAM

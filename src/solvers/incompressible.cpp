@@ -608,7 +608,6 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // OpenFOAM 13 volumeSource fvModels: their rates in the pressure equation.
     optionsHost_->volumeSources = !compressible_;
     optionsHost_->writePrecision = case_.control().writePrecision;
-    optionsHost_->radiationOption = compressible_;
     if (!compressible_) optionsHost_->deltaT = [this] { return double(time_->deltaT()); };
     // rhoCentralFoam creates no MRF zones (OpenFOAM v1912 never reads
     // MRFProperties there).
