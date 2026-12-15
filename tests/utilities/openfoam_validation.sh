@@ -60,7 +60,8 @@
 #                 tutorials
 #   blockMesh     `vela blockMesh` against blockMesh: the whole polyMesh
 #                 (points to 1e-9, faces, owner, neighbour, boundary,
-#                 zones) for 7 synthetic block layouts and every tutorial
+#                 zones) for 10 synthetic block layouts (mergePatchPairs
+#                 included) and every tutorial
 #                 blockMeshDict OpenFOAM can run here
 #   reconstructParMesh  `vela reconstructParMesh` against reconstructParMesh:
 #                 the whole case (merged mesh, zones, every processor's
@@ -1793,7 +1794,23 @@ blocks (hex (0 1 2 3 4 5 6 7) (7 5 3) simpleGrading (1 2 1));
 edges ( project 4 5 (ball) project 6 5 (ball) project 7 6 (ball) project 4 7 (ball) );
 boundary ();
 DICT
-    for c in twoBlocks faces edgeGrading curvedEdges multiGrading arcSides defaultFaces projectCylinder projectSphere; do
+    # mergePatchPairs: blocks with non-matching faces, the slave patch
+    # larger than the master (uncovered slave faces stay, the master patch
+    # and the empty patch go).
+    newcase mergePairs <<'DICT'
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.3) (1 0 0.3) (1 1 0.3) (0 1 0.3)
+          (1 -0.1 0) (2 -0.1 0) (2 1.05 0) (1 1.05 0) (1 -0.1 0.3) (2 -0.1 0.3) (2 1.05 0.3) (1 1.05 0.3));
+blocks (hex (0 1 2 3 4 5 6 7) (3 4 2) simpleGrading (1 2 1) hex (8 9 10 11 12 13 14 15) (2 7 3) simpleGrading (1 1 1));
+boundary
+(
+    mA { type patch; faces ((1 2 6 5)); }
+    sB { type patch; faces ((8 12 15 11)); }
+    unused { type wall; faces (); }
+);
+mergePatchPairs ((mA sB));
+DICT
+    for c in twoBlocks faces edgeGrading curvedEdges multiGrading arcSides defaultFaces projectCylinder projectSphere \
+        mergePairs; do
         block_pair "blockMesh_$c" "$S/$c" pass
     done
     block_pair blockMesh_control "$TUT/incompressible/icoFoam/cavity/cavity" fail
@@ -1802,8 +1819,8 @@ DICT
     # collapsed (wedge and prism) blocks, cyclic halves ordered, default
     # patches, mapped, overset (generic and loaded) and AMI patches, binary
     # meshes. Skipped: cases OpenFOAM's blockMesh cannot run here (#codeStream
-    # needs a compiler) and cases VelaCFD refuses (projection onto geometry,
-    # mergePatchPairs).
+    # needs a compiler) and cases VelaCFD refuses (projection of faces onto
+    # geometry). mergePatchPairs: LBend and iobasin.
     n_ok=0 n_skip=0 n_refused=0
     while read -r dict; do
         tut=${dict%/system/blockMeshDict}

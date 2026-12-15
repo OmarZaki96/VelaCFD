@@ -51,6 +51,8 @@
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/utilities/patch_entries.hpp"
+#include "sliding_interface.hpp"
+#include "topo_change.hpp"
 
 namespace vela::utilities {
 
@@ -453,6 +455,173 @@ struct PatchSpec {
 
 }  // namespace
 
+// v1912 blockMesh mergePatchPairs: zones <m><s><i>CutPointZone (point),
+// <m><s><i>MasterZone/SlaveZone (the patch faces, unflipped)/CutFaceZone
+// are added for all pairs first, then an attachPolyTopoChanger with one
+// integral slidingInterface (VISIBLE intersection, default tolerances) per
+// pair changes the mesh in one go. The pairs are coupled here one after
+// the other, which gives the same numbering as long as their patches share
+// no point (simultaneous projection otherwise: refused). attach(true) then
+// removes every zero-sized patch.
+void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
+                     const std::vector<std::pair<std::string, std::string>>& pairs, bool binary) {
+    constexpr const char* kTool = "blockMesh";
+    auto findPatch = [&](const std::string& n) -> label {
+        for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+            if (mesh.patches[p].name == n) return static_cast<label>(p);
+        throw std::runtime_error("mergePatchPairs: cannot find patch " + n);
+    };
+    if (pairs.size() > 1) {
+        std::vector<label> owner(mesh.points.size(), -1);
+        for (std::size_t i = 0; i < pairs.size(); ++i)
+            for (const std::string& n : {pairs[i].first, pairs[i].second}) {
+                const Patch& P = mesh.patches[static_cast<std::size_t>(findPatch(n))];
+                for (label f = P.start; f < P.start + P.size; ++f)
+                    for (label k = 0; k < mesh.faceSize(f); ++k) {
+                        label& o = owner[static_cast<std::size_t>(mesh.face(f)[k])];
+                        if (o >= 0 && o != static_cast<label>(i))
+                            io::refuse(kTool, "mergePatchPairs whose patches share points");
+                        o = static_cast<label>(i);
+                    }
+            }
+    }
+    std::set<std::string> used;
+    for (const auto& [m, s] : pairs) {
+        if (m == s || !used.insert(m).second || !used.insert(s).second)
+            io::refuse(kTool, "a patch in more than one mergePatchPairs entry");
+        if (isCoupledPatchType(mesh.patches[static_cast<std::size_t>(findPatch(m))].type) ||
+            isCoupledPatchType(mesh.patches[static_cast<std::size_t>(findPatch(s))].type))
+            io::refuse(kTool, "mergePatchPairs on coupled patches");
+    }
+    // Zones of all pairs first: point zones, then three face zones per pair.
+    std::vector<label> cutPointZone(pairs.size()), masterZone(pairs.size());
+    for (std::size_t i = 0; i < pairs.size(); ++i) {
+        const std::string mergeName = pairs[i].first + pairs[i].second + std::to_string(i);
+        cutPointZone[i] = static_cast<label>(extras.pointZones.size());
+        extras.pointZones.push_back({mergeName + "CutPointZone", "pointZone", {}, {}});
+    }
+    for (std::size_t i = 0; i < pairs.size(); ++i) {
+        const std::string mergeName = pairs[i].first + pairs[i].second + std::to_string(i);
+        masterZone[i] = static_cast<label>(extras.faceZones.size());
+        for (const auto& [suffix, patchName] :
+             {std::pair<std::string, std::string>{"MasterZone", pairs[i].first},
+              {"SlaveZone", pairs[i].second},
+              {"CutFaceZone", std::string()}}) {
+            io::Zone z{mergeName + suffix, "faceZone", {}, {}};
+            if (!patchName.empty()) {
+                const Patch& P = mesh.patches[static_cast<std::size_t>(findPatch(patchName))];
+                for (label f = P.start; f < P.start + P.size; ++f) {
+                    z.labels.push_back(f);
+                    z.flipMap.push_back(false);
+                }
+            }
+            extras.faceZones.push_back(std::move(z));
+        }
+    }
+    std::cout << "Adding point and face zones\nCreating attachPolyTopoChanger\n";
+
+    std::vector<PPoint> pts(mesh.points.size());
+    for (std::size_t p = 0; p < pts.size(); ++p)
+        pts[p] = {static_cast<double>(mesh.points[p].x), static_cast<double>(mesh.points[p].y),
+                  static_cast<double>(mesh.points[p].z)};
+    for (std::size_t i = 0; i < pairs.size(); ++i) {
+        const std::string mergeName = pairs[i].first + pairs[i].second + std::to_string(i);
+        const label mp = findPatch(pairs[i].first), sp = findPatch(pairs[i].second);
+        std::vector<label> zoneOf(static_cast<std::size_t>(mesh.nFaces()), -1);
+        std::vector<bool> zflip(static_cast<std::size_t>(mesh.nFaces()), false);
+        for (std::size_t z = 0; z < extras.faceZones.size(); ++z) {
+            const io::Zone& zn = extras.faceZones[z];
+            for (std::size_t k = 0; k < zn.labels.size(); ++k) {
+                zoneOf[static_cast<std::size_t>(zn.labels[k])] = static_cast<label>(z);
+                zflip[static_cast<std::size_t>(zn.labels[k])] = k < zn.flipMap.size() && zn.flipMap[k];
+            }
+        }
+        SlidingCouple c;
+        c.mesh = &mesh;
+        c.points = &pts;
+        const Patch P = mesh.patches[static_cast<std::size_t>(mp)];
+        const Patch S = mesh.patches[static_cast<std::size_t>(sp)];
+        for (label f = P.start; f < P.start + P.size; ++f) c.masterFaces.push_back(f);
+        for (label f = S.start; f < S.start + S.size; ++f) c.slaveFaces.push_back(f);
+        c.masterPatch = mp;
+        c.slavePatch = sp;
+        c.masterZone = masterZone[i];
+        c.slaveZone = masterZone[i] + 1;
+        c.cutFaceZone = masterZone[i] + 2;
+        c.integral = true;
+        c.binary = binary;
+        c.name = "couple" + std::to_string(i);
+        c.masterZoneName = mergeName + "MasterZone";
+        c.slaveZoneName = mergeName + "SlaveZone";
+        c.cutPointZoneName = mergeName + "CutPointZone";
+        c.cutFaceZoneName = mergeName + "CutFaceZone";
+        c.masterPatchName = pairs[i].first;
+        c.slavePatchName = pairs[i].second;
+        c.faceZone = zoneOf;
+        c.faceZoneFlip = zflip;
+        coupleSlidingInterface(c, kTool);
+
+        PolyMesh base;
+        base.nCells = mesh.nCells;
+        base.points = mesh.points;
+        for (const PPoint& p : c.addedPoints)
+            base.points.push_back(Vec3{static_cast<scalar>(p[0]), static_cast<scalar>(p[1]), static_cast<scalar>(p[2])});
+        base.patches = mesh.patches;
+        const std::size_t nOld = pts.size();
+        TopoResult r =
+            changeMesh(base, c.faces, std::vector<char>(static_cast<std::size_t>(mesh.nCells), 0), c.pointRemoved);
+        for (std::size_t z = 0; z < extras.faceZones.size(); ++z) {
+            std::vector<std::pair<label, bool>> m;
+            for (std::size_t f = 0; f < c.faces.size(); ++f)
+                if (c.faceZone[f] == static_cast<label>(z) && r.reverseFaceMap[f] >= 0)
+                    m.emplace_back(r.reverseFaceMap[f], c.faceZoneFlip[f]);
+            std::sort(m.begin(), m.end());
+            io::Zone& zn = extras.faceZones[z];
+            zn.labels.clear();
+            zn.flipMap.clear();
+            for (const auto& [f, fl] : m) {
+                zn.labels.push_back(f);
+                zn.flipMap.push_back(fl);
+            }
+        }
+        for (std::size_t k = 0; k < c.addedPoints.size(); ++k)
+            extras.pointZones[static_cast<std::size_t>(cutPointZone[i])].labels.push_back(
+                static_cast<label>(nOld + k));
+        // Point zones follow the compaction: surviving points, new labels, sorted.
+        std::vector<label> oldToNew(base.points.size(), -1);
+        for (std::size_t n = 0; n < r.pointMap.size(); ++n)
+            oldToNew[static_cast<std::size_t>(r.pointMap[n])] = static_cast<label>(n);
+        for (io::Zone& z : extras.pointZones) {
+            std::vector<label> nl;
+            for (label p : z.labels)
+                if (oldToNew[static_cast<std::size_t>(p)] >= 0) nl.push_back(oldToNew[static_cast<std::size_t>(p)]);
+            std::stable_sort(nl.begin(), nl.end());
+            z.labels = std::move(nl);
+        }
+        std::vector<PPoint> npts;
+        npts.reserve(r.pointMap.size());
+        for (label op : r.pointMap) {
+            const auto o = static_cast<std::size_t>(op);
+            npts.push_back(o < nOld ? pts[o] : c.addedPoints[o - nOld]);
+        }
+        pts = std::move(npts);
+        mesh = std::move(r.mesh);
+    }
+    for (std::size_t p = 0; p < pts.size(); ++p)
+        mesh.points[p] = Vec3{static_cast<scalar>(pts[p][0]), static_cast<scalar>(pts[p][1]),
+                              static_cast<scalar>(pts[p][2])};
+    // attach(true): remove the zero-sized patches.
+    std::vector<Patch> keep;
+    std::vector<io::PatchInfo> keepEntries;
+    for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+        if (mesh.patches[p].size > 0) {
+            keep.push_back(mesh.patches[p]);
+            keepEntries.push_back(extras.patches[p]);
+        }
+    mesh.patches = std::move(keep);
+    extras.patches = std::move(keepEntries);
+}
+
 int runBlockMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".", dictPath, region;
     try {
@@ -546,12 +715,29 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                                             "' (projection onto geometry) is not supported yet; build the mesh "
                                             "with OpenFOAM's blockMesh");
         }
+        // mergePatchPairs: List<Pair<word>>, "( (master slave) ... )".
+        std::vector<std::pair<std::string, std::string>> mergePairs;
         if (dict.found("mergePatchPairs")) {
             const io::TokenList& t = dict.lookupStream("mergePatchPairs");
-            if (!(t.empty() || (t.size() == 2 && t[0].isPunct('(') && t[1].isPunct(')'))))
-                io::refuse("blockMesh",
-                           "mergePatchPairs is not supported yet; build the mesh with OpenFOAM's "
-                           "blockMesh");
+            std::size_t i = 0;
+            auto bad = [&]() {
+                throw std::runtime_error("blockMeshDict: mergePatchPairs must be a list of (master slave) pairs");
+            };
+            if (!t.empty()) {
+                if (i < t.size() && t[i].isNumber()) ++i;  // optional list size
+                if (i >= t.size() || !t[i].isPunct('(')) bad();
+                ++i;
+                while (i < t.size() && !t[i].isPunct(')')) {
+                    if (!t[i].isPunct('(') || i + 3 >= t.size() || !t[i + 3].isPunct(')')) bad();
+                    mergePairs.emplace_back(t[i + 1].toString(), t[i + 2].toString());
+                    i += 4;
+                }
+                if (i + 1 != t.size()) bad();
+            }
+#ifdef VELA_SINGLE_PRECISION
+            if (!mergePairs.empty())
+                io::refuse("blockMesh", "mergePatchPairs in single-precision builds (VELA_SINGLE_PRECISION)");
+#endif
         }
         double scale = 1;
         if (dict.found("scale"))
@@ -1132,6 +1318,17 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             mesh = std::move(re);
         }
 
+        // mergePatchPairs (before the cell zones, as v1912 does): one
+        // integral slidingInterface per pair in an attachPolyTopoChanger,
+        // then attach(true) drops every patch left without faces.
+        if (!mergePairs.empty()) {
+            std::cout << "Creating merge patch pairs\n\n";
+            mergePatchPairs(mesh, extras, mergePairs, wo.binary);
+            ordered = true;  // the topology change writes every zone file
+        } else {
+            std::cout << "\nThere are no merge patch pairs\n";
+        }
+
         // Cell zones from block names.
         std::vector<std::string> zoneNames;
         for (const Block& b : blocks)
@@ -1162,8 +1359,10 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             // The topology change writes every zone file.
             if (extras.cellZones.empty())
                 io::writeZones({}, (outDir / "cellZones").string(), "regIOobject", "cellLabels", wo, location);
-            io::writeZones({}, (outDir / "faceZones").string(), "regIOobject", "faceLabels", wo, location);
-            io::writeZones({}, (outDir / "pointZones").string(), "regIOobject", "pointLabels", wo, location);
+            if (extras.faceZones.empty())
+                io::writeZones({}, (outDir / "faceZones").string(), "regIOobject", "faceLabels", wo, location);
+            if (extras.pointZones.empty())
+                io::writeZones({}, (outDir / "pointZones").string(), "regIOobject", "pointLabels", wo, location);
         }
         std::cout << "----------------\nMesh Information\n----------------\n"
                   << "  nPoints: " << mesh.nPoints() << "\n  nCells: " << mesh.nCells << "\n  nFaces: " << mesh.nFaces()
