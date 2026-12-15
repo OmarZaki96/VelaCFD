@@ -8896,6 +8896,44 @@ def wr(fn, hdr, items, tail):
 wr('points', h, ['(%.17g %.17g %.17g)\n' % tuple(p) for p in P], tail)
 wr('faces', hf, ['%d(%s)\n' % (len(f), ' '.join(map(str, f))) for f in F], tf)
 EOF
+    # Face collapsing (collapseFacesCoeffs as the foamyHexMesh tutorials),
+    # with and without mesh-quality control.
+    ce_faces() {  # dir controlMeshQuality(on|off)
+        cp "$TUT/mesh/foamyHexMesh/blob/system/meshQualityDict" "$S/$1/system/"
+        local edges
+        edges=$(grep '^collapseEdgesCoeffs' "$S/$1/system/collapseDict")
+        cat >"$S/$1/system/collapseDict" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object collapseDict; }
+controlMeshQuality $2;
+$edges
+collapseFacesCoeffs { initialFaceLengthFactor 0.5; maxCollapseFaceToPointSideLengthCoeff 0.3;
+    allowEarlyCollapseToPoint on; allowEarlyCollapseCoeff 0.2; guardFraction 0.1; }
+controlMeshQualityCoeffs { #include "meshQualityDict"
+    edgeReductionFactor 0.5; faceReductionFactor 0.5; maximumSmoothingIterations 2;
+    maximumIterations 10; maxPointErrorCount 3; }
+EOF
+    }
+    # A 0.01 thick middle block: its side faces are slivers (collapsed to
+    # edges; the axis-aligned squares print OpenFOAM's complex-eigenvalue
+    # warnings).
+    ce_box thinFaces 'vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1)
+ (1.01 0 0) (1.01 1 0) (1.01 0 1) (1.01 1 1) (2 0 0) (2 1 0) (2 0 1) (2 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (3 2 2) simpleGrading (1 1 1) hex (1 8 9 2 5 10 11 6) (1 2 2) simpleGrading (1 1 1)
+ hex (8 12 13 9 10 14 15 11) (2 2 2) simpleGrading (1 1 1));
+boundary ( walls { type wall; faces ((0 4 7 3) (12 13 15 14)); }
+ sides { type patch; faces ((0 1 5 4) (1 8 10 5) (8 12 14 10) (3 7 6 2) (2 6 11 9) (9 11 15 13) (0 3 2 1)
+ (1 2 9 8) (8 9 13 12) (4 5 6 7) (5 10 11 6) (10 14 15 11)); } );' 1e-6 30
+    ce_faces thinFaces off
+    cp -r "$S/thinFaces" "$S/thinFacesQuality" && ce_faces thinFacesQuality on
+    cp -r "$S/degSets" "$S/degFaces" && ce_faces degFaces on
+    # Vela's own foamyHexMesh blob mesh, collapsed as the tutorial does
+    # (-latestTime -collapseFaces, then -collapseFaceSet indirectPatchFaces
+    # on the result).
+    cp -r "$TUT/mesh/foamyHexMesh/blob" "$S/blob" && chmod -R u+w "$S/blob"
+    cp "$TUT/resources/geometry/blob.stl.gz" "$S/blob/constant/triSurface/"
+    (cd "$S/blob" && "$BUILD/vela" foamyHexMesh >log.foamyHexMesh 2>&1 && rm -f log.foamyHexMesh) ||
+        { echo "FAIL collapseEdges_blob: vela foamyHexMesh failed"; fail=1; }
+    cp -r "$S/blob" "$S/blob1" && (cd "$S/blob1" && collapseEdges -latestTime -collapseFaces >/dev/null 2>&1)
     # pitzDaily: every short edge would collapse a cell.
     cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pd"
     printf 'FoamFile { version 2.0; format ascii; class dictionary; object collapseDict; }\n%s\n' \
@@ -8940,7 +8978,14 @@ EOF
     ce degPriority degPriority degPriority pass -overwrite
     ce merge merge merge pass -overwrite
     ce pitzDaily pd pd pass -overwrite
-    ce collapseFaces deg deg refuse -collapseFaces -overwrite
+    ce thinFaces thinFaces thinFaces pass -collapseFaces -overwrite
+    ce thinFacesQuality thinFacesQuality thinFacesQuality pass -collapseFaces -overwrite
+    ce degFaces degFaces degFaces pass -collapseFaces
+    ce degFaceSet degFaces degFaces pass -collapseFaceSet indirectPatchFaces -overwrite
+    ce blobCollapseFaces blob blob pass -latestTime -collapseFaces
+    ce blobCollapseFacesOverwrite blob blob pass -latestTime -collapseFaces -overwrite
+    ce blobCollapseFaceSet blob1 blob1 pass -latestTime -collapseFaceSet indirectPatchFaces
+    ce noTimeRefused deg deg refuse -time 5 -collapseFaces
     ce control deg degChanged pass -overwrite
     rm -rf "${S:?}"
 fi

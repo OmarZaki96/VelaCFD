@@ -32,13 +32,15 @@ std::vector<std::vector<label>> cellFaces(const PolyMesh& mesh);
 
 // The checks with their log lines ("Checking faces in error :" and one line
 // per active check); faces in error are flagged in `wrong` (size nFaces).
-// Returns the number of faces flagged. `insertOrder`, when given, receives the
+// Returns the number of faces flagged. The thresholds are printed left
+// aligned in their fields (snappyHexMesh's Info stream has std::left set by
+// then) or right aligned (`leftAligned` false, collapseEdges). `insertOrder`, when given, receives the
 // flagged faces in the order the checks first flag them (OpenFOAM's hash-set
 // insertion order).
 label checkMesh(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector<std::vector<label>>& cells,
                 const Controls& c, const std::vector<label>& checkFaces,
                 const std::vector<std::pair<label, label>>& baffles, std::vector<char>& wrong, std::string& log,
-                std::vector<label>* insertOrder = nullptr);
+                std::vector<label>* insertOrder = nullptr, bool leftAligned = true);
 
 // polyMeshTetDecomposition::findFaceBasePts with tolerance sqr(SMALL) on a
 // mesh without coupled patches (-1 where no base point gives valid tets).

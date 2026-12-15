@@ -190,7 +190,8 @@ Controls readControls(const io::Dictionary& dict) {
 
 std::vector<std::vector<label>> cellFaces(const PolyMesh& mesh) {
     std::vector<std::vector<label>> cells(static_cast<std::size_t>(mesh.nCells));
-    for (label f = 0; f < mesh.nFaces(); ++f) cells[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])].push_back(f);
+    for (label f = 0; f < mesh.nFaces(); ++f)
+        cells[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])].push_back(f);
     for (label f = 0; f < mesh.nInternalFaces(); ++f)
         cells[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])].push_back(f);
     return cells;
@@ -199,7 +200,7 @@ std::vector<std::vector<label>> cellFaces(const PolyMesh& mesh) {
 label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std::vector<label>>& cells,
                 const Controls& c, const std::vector<label>& checkFaces,
                 const std::vector<std::pair<label, label>>& baffles, std::vector<char>& wrong, std::string& log,
-                std::vector<label>* insertOrder) {
+                std::vector<label>* insertOrder, bool leftAligned) {
     if (insertOrder) insertOrder->clear();
     wrong.assign(static_cast<std::size_t>(m.nFaces()), 0);
     const label nInt = m.nInternalFaces();
@@ -220,9 +221,10 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
     std::ostringstream os;
     os << std::left;
     // Numbers as OpenFOAM's Info prints them (6 significant digits).
-    auto num = [](double v, int w) {
+    auto num = [leftAligned](double v, int w) {
         std::ostringstream s;
-        s << std::left << std::setw(w) << v;
+        if (leftAligned) s << std::left;
+        s << std::setw(w) << v;
         return s.str();
     };
     os << "Checking faces in error :\n";
@@ -447,7 +449,9 @@ std::vector<label> faceBasePoints(const PolyMesh& m, const MeshGeometry& g) {
     for (label f = 0; f < m.nFaces(); ++f)
         base[static_cast<std::size_t>(f)] =
             f < m.nInternalFaces()
-                ? findSharedBasePoint(m, g, f, v3(g.cellCentres[static_cast<std::size_t>(m.neighbour[static_cast<std::size_t>(f)])]), tol)
+                ? findSharedBasePoint(
+                      m, g, f, v3(g.cellCentres[static_cast<std::size_t>(m.neighbour[static_cast<std::size_t>(f)])]),
+                      tol)
                 : findBasePoint(m, g, f, tol);
     return base;
 }

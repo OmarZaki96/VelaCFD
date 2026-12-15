@@ -1903,24 +1903,44 @@ samples match OpenFOAM's. Validated in the `pdfPlot` section of
 ## collapseEdges
 
 ```bash
-vela collapseEdges [-case <dir>] [-overwrite] [-dict <file>]
+vela collapseEdges [-case <dir>] [-overwrite] [-dict <file>] [-collapseFaces | -collapseFaceSet <faceSet>]
+                   [-latestTime] [-time <ranges>] [-noZero]
 ```
 
 Collapses the edges shorter than `collapseEdgesCoeffs/minimumEdgeLength`
 of `system/collapseDict` to a point and merges away points used by
 exactly two edges that are in line to within `maximumMergeAngle`, as
-OpenFOAM's collapseEdges does without face collapsing: collapses that
-would collapse a cell or pinch a face are undone, the points of each
-string of collapsed edges merge into its lowest-numbered point at the
-location of the string's highest-priority master (priorities from
-`<time>/pointPriority`), and the pass repeats while it collapses fewer
-edges than the time before. The mesh goes to start + deltaT (to
-`constant/polyMesh` with `-overwrite`) with `pointPriority`; the faceSet
-`indirectPatchFaces` and the sets of `constant/polyMesh/sets` follow the
-renumbering. `-collapseFaces`, `-collapseFaceSet`, `controlMeshQuality`,
-time options, zones, coupled patches and collapses OpenFOAM would warn
-about are refused. The log and every written file match OpenFOAM's.
-Validated in the `collapseEdges` section of
+OpenFOAM's collapseEdges does: collapses that would collapse a cell or
+pinch a face are undone, the points of each string of collapsed edges
+merge into its lowest-numbered point at the location of the string's
+highest-priority master (priorities from `<time>/pointPriority`), and the
+pass repeats while it collapses fewer edges than the time before. With
+`-collapseFaces` (all faces) or `-collapseFaceSet` (the faces of a set),
+small faces then collapse to a point and sliver faces to an edge along the
+minor axis of their inertia tensor (`collapseFacesCoeffs`:
+`initialFaceLengthFactor`, `maxCollapseFaceToPointSideLengthCoeff`,
+`allowEarlyCollapseToPoint`, `allowEarlyCollapseCoeff`, `guardFraction`).
+With `controlMeshQuality on`, each attempt is checked with the
+`controlMeshQualityCoeffs` mesh-quality checks (the snappyHexMesh ones),
+and the edge lengths and face factors around bad faces are reduced
+(`edgeReductionFactor`, `faceReductionFactor`, smoothed
+`maximumSmoothingIterations` times, frozen after `maxPointErrorCount`
+errors) for another attempt from the original mesh, up to
+`maximumIterations`. OpenFOAM's quirks are kept (the edge factors are
+mapped to a new mesh through point labels, and the face loop's edge passes
+start from the original mesh's edge factors).
+
+The mesh is read at the selected time (`-latestTime`, `-time`; the start
+time otherwise, from the time directory or `constant`) and goes to that
+time + deltaT (to its own directory with `-overwrite`) with
+`pointPriority`; the faceSet `indirectPatchFaces` (or the
+`-collapseFaceSet` set) goes with the mesh, the other sets of its
+`polyMesh/sets` are renumbered in place, and zones follow. Several
+selected times, coupled patches and collapses OpenFOAM would warn about
+(pinched faces, collapsed cells) are refused. The log and every written
+file match OpenFOAM's, including the foamyHexMesh tutorials' collapse
+steps on Vela's own foamy meshes (blob, flange, simpleShapes,
+straightDuctImplicit). Validated in the `collapseEdges` section of
 `tests/utilities/openfoam_validation.sh`.
 
 ## combinePatchFaces
@@ -2209,7 +2229,8 @@ rebuilt, so the written mesh passes `checkMesh -allGeometry
 -allTopology`. Patches are named like OpenFOAM's (`patchInfo` type and
 groups, `wall` by default); the mesh goes to `<endTime>/polyMesh` with an
 empty `indirectPatchFaces` face set for the tutorials' `collapseEdges`
-steps (not needed: the mesh already passes checkMesh).
+steps (not needed: the mesh already passes checkMesh; `vela collapseEdges`
+runs them as OpenFOAM does).
 
 A closed surface with `meshableSide both` and a `faceZone` is a zone
 surface inside the domain: it gets protecting balls too, both generators

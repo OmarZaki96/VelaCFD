@@ -870,9 +870,7 @@ int run(const Options& opt) {
                 std::string text = std::to_string(groups.size()) + "(";
                 for (std::size_t k = 0; k < groups.size(); ++k) text += (k ? " " : "") + groups[k];
                 info.dict.setText("inGroups", text + ")");
-            } else {
-                info.dict.setText("inGroups", "0()");
-            }
+            }  // (no inGroups entry when empty, as polyPatch writes it)
             patchInfos.push_back(info);
         }
         conforms.push_back(std::move(c));
