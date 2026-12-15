@@ -136,7 +136,7 @@ name = "chem"
 title = "Single-cell chemistry (chemFoam) validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/combustion/chem_validation.sh"
-estimate = 10
+estimate = 12
 
 [[gate]]
 name = "adiabatic"
