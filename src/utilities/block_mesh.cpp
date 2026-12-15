@@ -190,39 +190,316 @@ std::vector<double> divisions(int n, const Grading& g) {
 
 // ------------------------------------------------------------ curved edges
 
-// Searchable geometry for projected vertices and edges: the nearest point
-// on the surface (cylinder side or sphere).
+// Searchable geometry for projection (v1912 searchableSphere and
+// searchableCylinder, end caps included): findNearest within a squared
+// search distance, the surface normal at a hit and the bounding box, with
+// OpenFOAM's arithmetic.
+constexpr double kSmallD = 1e-15, kRootVSmallD = 1e-150, kGreatD = 1e15;
+
+struct NearHit {
+    bool hit = false;
+    Vec3 pt{};
+};
+
 struct Geometry {
     enum class Kind { cylinder, sphere } kind = Kind::sphere;
     std::string name;
-    Vec3 p1{}, p2{};  // cylinder axis ends; sphere centre in p1
+    Vec3 p1{}, p2{};  // cylinder axis ends; sphere origin in p1
     double radius = 0;
+    double magDir = 0;
+    Vec3 unitDir{};
 
-    Vec3 nearest(const Vec3& p) const {
-        if (kind == Kind::sphere) {
-            const Vec3 d = p - p1;
-            const double m = mag(d);
-            if (!(m > 0)) throw std::runtime_error("projection of the centre of sphere " + name);
-            return p1 + (radius / m) * d;
+    void init() {
+        if (kind == Kind::cylinder) {
+            magDir = mag(p2 - p1);
+            unitDir = (p2 - p1) / magDir;
         }
-        const Vec3 axis = p2 - p1;
-        const double len = mag(axis);
-        const Vec3 u = axis / len;
-        const Vec3 v = p - p1;
-        const double par = dot(v, u);
-        const Vec3 radial = v - par * u;
-        const double r = mag(radial);
-        // Only the side of the cylinder (OpenFOAM also projects onto the
-        // end caps, which is not matched).
-        if (!(r > 0) || par <= 0 || par >= len || std::min(par, len - par) <= std::abs(radius - r))
-            io::refuse("blockMesh", "projection onto the end caps or axis of cylinder " + name + " is not supported yet");
-        return p1 + par * u + (radius / r) * radial;
+    }
+
+    NearHit findNearest(const Vec3& sample, double nearestDistSqr) const {
+        NearHit h;
+        h.pt = sample;
+        if (kind == Kind::sphere) {
+            const Vec3 n = sample - p1;
+            const double magN = mag(n);
+            const double d = magN - radius;
+            if (nearestDistSqr >= d * d) {
+                h.pt = magN < kRootVSmallD ? p1 + Vec3{1, 0, 0} * radius : p1 + n / magN * radius;
+                h.hit = true;
+            }
+            return h;
+        }
+        Vec3 v = sample - p1;
+        const double parallel = dot(v, unitDir);
+        v -= parallel * unitDir;
+        const double magV = mag(v);
+        if (magV < kRootVSmallD)
+            v = Vec3{0, 0, 0};
+        else
+            v /= magV;
+        Vec3 pt;
+        if (parallel <= 0) {
+            pt = p1 + std::min(magV, radius) * v;
+        } else if (parallel >= magDir) {
+            pt = p2 + std::min(magV, radius) * v;
+        } else {
+            Vec3 cylPt;
+            if (magV < kRootVSmallD) {
+                Vec3 e1 = cross(Vec3{1, 0, 0}, unitDir);
+                double magE1 = mag(e1);
+                if (magE1 < kSmallD) {
+                    e1 = cross(Vec3{0, 1, 0}, unitDir);
+                    magE1 = mag(e1);
+                }
+                e1 /= magE1;
+                cylPt = sample + radius * e1;
+            } else {
+                cylPt = sample + (radius - magV) * v;
+            }
+            const Vec3 endPt = (parallel < 0.5 * magDir ? p1 : p2) + std::min(magV, radius) * v;
+            pt = magSqr(sample - cylPt) < magSqr(sample - endPt) ? cylPt : endPt;
+        }
+        h.pt = pt;
+        h.hit = magSqr(sample - pt) < nearestDistSqr;
+        return h;
+    }
+
+    Vec3 normal(const Vec3& hitPt) const {
+        if (kind == Kind::sphere) {
+            const Vec3 d = hitPt - p1;
+            const double m = mag(d);
+            return m > kRootVSmallD ? d / m : Vec3{0, 0, 0};
+        }
+        Vec3 v = hitPt - p1;
+        const double parallel = dot(v, unitDir);
+        v -= parallel * unitDir;
+        const double magV = mag(v);
+        if (parallel <= 0) return (magV - radius) < std::abs(parallel) ? -1.0 * unitDir : v / magV;
+        if (parallel <= 0.5 * magDir)
+            return (magV >= radius || (radius - magV) < parallel) ? v / magV : -1.0 * unitDir;
+        if (parallel <= magDir)
+            return (magV >= radius || (radius - magV) < (magDir - parallel)) ? v / magV : unitDir;
+        return (magV - radius) < (parallel - magDir) ? unitDir : v / magV;
+    }
+
+    void bounds(Vec3& lo, Vec3& hi) const {
+        if (kind == Kind::sphere) {
+            lo = p1 - radius * Vec3{1, 1, 1};
+            hi = p1 + radius * Vec3{1, 1, 1};
+            return;
+        }
+        Vec3 kr{std::sqrt(unitDir.y * unitDir.y + unitDir.z * unitDir.z),
+                std::sqrt(unitDir.x * unitDir.x + unitDir.z * unitDir.z),
+                std::sqrt(unitDir.x * unitDir.x + unitDir.y * unitDir.y)};
+        kr *= radius;
+        lo = p1 - kr;
+        hi = p1 + kr;
+        const Vec3 lo2 = p2 - kr, hi2 = p2 + kr;
+        lo = Vec3{std::min(lo.x, lo2.x), std::min(lo.y, lo2.y), std::min(lo.z, lo2.z)};
+        hi = Vec3{std::max(hi.x, hi2.x), std::max(hi.y, hi2.y), std::max(hi.z, hi2.z)};
     }
 };
 
+using Surfaces = std::vector<const Geometry*>;
+
+// A projected block face: "project (a b c d) surface".
+struct ProjFace {
+    std::array<label, 4> v{};
+    const Geometry* surf = nullptr;
+};
+
+// v1912 searchableSurfacesQueries::findNearest (multi-surface, with point
+// constraints): nearest on the first surface, then up to 20 sweeps onto the
+// intersection line of the previous surface's tangent plane and the next one's.
+Vec3 multiNearest(const Surfaces& s, const Vec3& start, double distSqr) {
+    NearHit info = s[0]->findNearest(start, distSqr);
+    Vec3 normal = info.hit ? s[0]->normal(info.pt) : Vec3{0, 0, 0};
+    Vec3 near = info.hit ? info.pt : start;
+    if (s.size() < 2) return near;
+    std::size_t surfi = 1;
+    for (int iter = 0; iter < 20; ++iter) {
+        const Geometry& g = *s[surfi];
+        info = g.findNearest(near, distSqr);
+        if (info.hit) {
+            const Vec3 normal1 = g.normal(info.pt);
+            if (!(normal.x == 0 && normal.y == 0 && normal.z == 0)) {
+                if (std::abs(dot(normal, normal1)) < 1.0 - 1e-6) {
+                    // plane::planeIntersect of (near, normal) and (hit, normal1).
+                    (void)normal1;
+                    io::refuse("blockMesh", "projection onto the intersection of two surfaces is not supported yet");
+                }
+            } else {
+                near = info.pt;
+                normal = normal1;
+            }
+        }
+        surfi = (surfi + 1) % s.size();
+    }
+    return near;
+}
+
+// linearInterpolationWeights::valueWeights with its cached interval.
+struct LinearWeights {
+    const std::vector<double>& samples;
+    long index = -1;
+    explicit LinearWeights(const std::vector<double>& s) : samples(s) {}
+    // Returns (i0, w0, i1, w1); i1 = -1 for a single sample.
+    void weights(double t, long& i0, double& w0, long& i1, double& w1) {
+        const long n = static_cast<long>(samples.size());
+        if (!(index >= 0 && index < n &&
+              (samples[static_cast<std::size_t>(index)] <= t &&
+               (index == n - 1 || t <= samples[static_cast<std::size_t>(index + 1)])))) {
+            // findLower: the last sample strictly below t.
+            long low = 0, high = n - 1;
+            if (n <= 0) {
+                index = -1;
+            } else {
+                while (high - low > 1) {
+                    const long mid = (low + high) / 2;
+                    if (samples[static_cast<std::size_t>(mid)] < t)
+                        low = mid;
+                    else
+                        high = mid;
+                }
+                if (samples[static_cast<std::size_t>(high)] < t)
+                    index = high;
+                else if (samples[static_cast<std::size_t>(low)] < t)
+                    index = low;
+                else
+                    index = -1;
+            }
+        }
+        if (index == -1) {
+            i0 = 0, w0 = 1, i1 = -1, w1 = 0;
+        } else if (index == n - 1) {
+            i0 = n - 1, w0 = 1, i1 = -1, w1 = 0;
+        } else {
+            i0 = index;
+            i1 = index + 1;
+            const double t0 = samples[static_cast<std::size_t>(i0)], t1 = samples[static_cast<std::size_t>(i1)];
+            w0 = (t1 - t) / (t1 - t0);
+            w1 = 1.0 - w0;
+        }
+    }
+};
+
+// v1912 projectEdge::position(lambdas): straight points projected, then
+// moved along the projected polyline to their parameters, up to 10 times.
+std::vector<Vec3> projectEdgePoints(const Vec3& startPt, const Vec3& endPt, const std::vector<double>& lambdas,
+                                    const Surfaces& surf) {
+    const std::size_t n = lambdas.size();
+    std::vector<Vec3> points(n);
+    const Vec3 d = endPt - startPt;
+    for (std::size_t i = 0; i < n; ++i) points[i] = startPt + lambdas[i] * d;
+    const double distSqr = magSqr(d);
+    double initialResidual = 0;
+    for (int iter = 0; iter < 10; ++iter) {
+        for (std::size_t i = 0; i < n; ++i) points[i] = multiNearest(surf, points[i], distSqr);
+        if (lambdas[0] < kSmallD) points[0] = startPt;
+        if (lambdas[n - 1] > 1.0 - kSmallD) points[n - 1] = endPt;
+        std::vector<double> proj(n, 0.0);
+        for (std::size_t i = 1; i < n; ++i) proj[i] = proj[i - 1] + mag(points[i] - points[i - 1]);
+        const double last = proj[n - 1];
+        for (double& x : proj) x /= last;
+        LinearWeights interp(proj);
+        std::vector<Vec3> residual(n, Vec3{0, 0, 0});
+        for (std::size_t i = 1; i + 1 < n; ++i) {
+            long i0, i1;
+            double w0, w1;
+            interp.weights(lambdas[i], i0, w0, i1, w1);
+            Vec3 predicted = Vec3{0, 0, 0} + w0 * points[static_cast<std::size_t>(i0)];
+            if (i1 >= 0) predicted += w1 * points[static_cast<std::size_t>(i1)];
+            residual[i] = predicted - points[i];
+        }
+        double scalarResidual = 0;
+        for (const Vec3& r : residual) scalarResidual += mag(r);
+        if (scalarResidual < 1e-4 * 0.5 * static_cast<double>(n)) break;
+        if (iter == 0)
+            initialResidual = scalarResidual;
+        else if (scalarResidual / initialResidual < 0.1)
+            break;
+        for (std::size_t i = 0; i < n; ++i) points[i] += residual[i];
+    }
+    return points;
+}
+
+// v1912 projectFace::project: the face points (n.first fastest) projected
+// onto the surface, then predicted along i lines and j lines from their
+// initial normalised lengths, up to 10 times.
+void projectFacePoints(int ni, int nj, std::vector<Vec3>& points, const Geometry& surf) {
+    auto at = [&](int i, int j) { return static_cast<std::size_t>(i + j * ni); };
+    const std::size_t np = points.size();
+    std::vector<double> lambdaI(np, 0.0), lambdaJ(np, 0.0);
+    for (int i = 1; i < ni; ++i)
+        for (int j = 1; j < nj; ++j) {
+            lambdaI[at(i, j)] = lambdaI[at(i - 1, j)] + mag(points[at(i, j)] - points[at(i - 1, j)]);
+            lambdaJ[at(i, j)] = lambdaJ[at(i, j - 1)] + mag(points[at(i, j)] - points[at(i, j - 1)]);
+        }
+    for (int i = 1; i < ni; ++i) {
+        const double l = lambdaJ[at(i, nj - 1)];
+        for (int j = 1; j < nj; ++j) lambdaJ[at(i, j)] /= l;
+    }
+    for (int j = 1; j < nj; ++j) {
+        const double l = lambdaI[at(ni - 1, j)];
+        for (int i = 1; i < ni; ++i) lambdaI[at(i, j)] /= l;
+    }
+    double initialResidual = 0, iResidual = 0, jResidual = 0;
+    for (int iter = 0; iter < 10; ++iter) {
+        const double distSqr = magSqr(points[0] - points[np - 1]);
+        for (Vec3& p : points) {
+            const NearHit h = surf.findNearest(p, distSqr);
+            if (h.hit) p = h.pt;
+        }
+        if (iter > 0 && (iResidual + jResidual) / initialResidual < 0.1) break;
+        std::vector<Vec3> residual(np, Vec3{0, 0, 0});
+        for (int j = 1; j < nj - 1; ++j) {
+            std::vector<double> proj(static_cast<std::size_t>(ni), 0.0);
+            for (int i = 1; i < ni; ++i)
+                proj[static_cast<std::size_t>(i)] =
+                    proj[static_cast<std::size_t>(i - 1)] + mag(points[at(i, j)] - points[at(i - 1, j)]);
+            const double last = proj.back();
+            for (double& x : proj) x /= last;
+            LinearWeights interp(proj);
+            for (int i = 1; i < ni - 1; ++i) {
+                long i0, i1;
+                double w0, w1;
+                interp.weights(lambdaI[at(i, j)], i0, w0, i1, w1);
+                Vec3 predicted = Vec3{0, 0, 0} + w0 * points[at(static_cast<int>(i0), j)];
+                if (i1 >= 0) predicted += w1 * points[at(static_cast<int>(i1), j)];
+                residual[at(i, j)] = predicted - points[at(i, j)];
+            }
+        }
+        iResidual = 0;
+        for (const Vec3& r : residual) iResidual += mag(r);
+        for (std::size_t k = 0; k < np; ++k) points[k] += residual[k];
+        std::fill(residual.begin(), residual.end(), Vec3{0, 0, 0});
+        for (int i = 1; i < ni - 1; ++i) {
+            std::vector<double> proj(static_cast<std::size_t>(nj), 0.0);
+            for (int j = 1; j < nj; ++j)
+                proj[static_cast<std::size_t>(j)] =
+                    proj[static_cast<std::size_t>(j - 1)] + mag(points[at(i, j)] - points[at(i, j - 1)]);
+            const double last = proj.back();
+            for (double& x : proj) x /= last;
+            LinearWeights interp(proj);
+            for (int j = 1; j < nj - 1; ++j) {
+                long i0, i1;
+                double w0, w1;
+                interp.weights(lambdaJ[at(i, j)], i0, w0, i1, w1);
+                Vec3 predicted = Vec3{0, 0, 0} + w0 * points[at(i, static_cast<int>(i0))];
+                if (i1 >= 0) predicted += w1 * points[at(i, static_cast<int>(i1))];
+                residual[at(i, j)] = predicted - points[at(i, j)];
+            }
+        }
+        jResidual = 0;
+        for (const Vec3& r : residual) jResidual += mag(r);
+        if (iter == 0) initialResidual = iResidual + jResidual;
+        for (std::size_t k = 0; k < np; ++k) points[k] += residual[k];
+    }
+}
+
 struct Curve {
     enum class Kind { arc, polyLine, spline, projected } kind = Kind::polyLine;
-    const Geometry* geom = nullptr;  // projected edges
+    Surfaces surfaces;  // projected edges
     std::vector<Vec3> pts;  // polyLine/spline: start, interior, end
     std::vector<double> knots;
     Vec3 centre{}, e1{}, e2{};
@@ -321,7 +598,8 @@ std::array<int, 3> cornerOffset(int c) {
 }
 
 void createBlockPoints(Block& b, const std::vector<Vec3>& verts,
-                       const std::map<std::pair<label, label>, std::pair<const Curve*, bool>>& curves) {
+                       const std::map<std::pair<label, label>, std::pair<const Curve*, bool>>& curves,
+                       const std::vector<ProjFace>& projFaces) {
     std::array<std::vector<double>, 12> w;
     std::array<std::vector<Vec3>, 12> straight, curved;
     for (int e = 0; e < 12; ++e) {
@@ -336,31 +614,31 @@ void createBlockPoints(Block& b, const std::vector<Vec3>& verts,
             cv = it->second.first;
             reversed = it->second.second;
         }
-        for (double t : w[e]) {
-            straight[e].push_back(pa + t * (pc - pa));
-            if (!cv || cv->kind != Curve::Kind::projected)
-                curved[e].push_back(cv ? cv->pos(reversed ? 1 - t : t) : pa + t * (pc - pa));
+        // A curve the block runs backwards: v1912 divides it in its own
+        // direction with the inverse grading, reverses the points and takes
+        // 1 - its divisions as the weights.
+        std::vector<double> own = w[e];
+        if (cv && reversed) {
+            Grading inv(b.grading[e].rbegin(), b.grading[e].rend());
+            for (Segment& sg : inv) sg.ratio = 1 / sg.ratio;
+            own = divisions(nd, inv);
+            const std::size_t pn = own.size() - 1;
+            for (std::size_t pi = 0; pi <= pn; ++pi) w[e][pi] = 1 - own[pn - pi];
         }
-        if (cv && cv->kind == Curve::Kind::projected) {
-            // The straight points projected; then, per parameter, the point
-            // at that fraction of the length of the projected polyline,
-            // projected again.
-            const std::vector<double>& ts = w[e];
-            std::vector<Vec3> P;
-            for (const Vec3& q : straight[e]) P.push_back(cv->geom->nearest(q));
-            std::vector<double> sl(P.size(), 0.0);
-            for (std::size_t i = 1; i < P.size(); ++i) sl[i] = sl[i - 1] + mag(P[i] - P[i - 1]);
-            for (double& x : sl) x /= sl.back();
-            for (double t : ts) {
-                Vec3 q = P.back();
-                for (std::size_t k = 0; k + 1 < P.size(); ++k)
-                    if (sl[k] <= t && t <= sl[k + 1]) {
-                        const double u = (t - sl[k]) / (sl[k + 1] - sl[k]);
-                        q = P[k] + u * (P[k + 1] - P[k]);
-                        break;
-                    }
-                curved[e].push_back(cv->geom->nearest(q));
+        for (double t : w[e]) straight[e].push_back(pa + t * (pc - pa));
+        if (!cv) {
+            curved[e] = straight[e];
+        } else {
+            std::vector<Vec3> pts;
+            if (cv->kind == Curve::Kind::projected) {
+                pts = projectEdgePoints(cv->pts.front(), cv->pts.back(), own, cv->surfaces);
+            } else {
+                for (double t : own) pts.push_back(cv->pos(t));
             }
+            if (reversed)
+                curved[e].assign(pts.rbegin(), pts.rend());
+            else
+                curved[e] = std::move(pts);
         }
     }
     b.points.resize(static_cast<std::size_t>(b.nPoints()));
@@ -423,6 +701,124 @@ void createBlockPoints(Block& b, const std::vector<Vec3>& verts,
                 }
                 b.points[static_cast<std::size_t>(b.pointIndex(i, j, k))] = p;
             }
+
+    // Curved (projected) faces: v1912 block::createPoints corrects the
+    // points from the projected face points, the i, j then k faces, the
+    // points on the block faces last; block edges are left alone.
+    std::array<const Geometry*, 6> curvedFace{};
+    int nCurvedFaces = 0;
+    for (int f = 0; f < 6; ++f) {
+        std::array<label, 4> fv;
+        for (int k = 0; k < 4; ++k) fv[static_cast<std::size_t>(k)] = b.v[static_cast<std::size_t>(kFace[f][k])];
+        for (const ProjFace& pf : projFaces) {
+            bool same = true;
+            for (label x : pf.v)
+                if (std::count(pf.v.begin(), pf.v.end(), x) != std::count(fv.begin(), fv.end(), x)) same = false;
+            if (same) {
+                curvedFace[static_cast<std::size_t>(f)] = pf.surf;
+                ++nCurvedFaces;
+                break;
+            }
+        }
+    }
+    if (!nCurvedFaces) return;
+    const int ni = b.n[0], nj = b.n[1], nk = b.n[2];
+    auto P = [&](int i, int j, int k) -> Vec3& { return b.points[static_cast<std::size_t>(b.pointIndex(i, j, k))]; };
+    // facePoints: faces 0/1 (j fastest, then k), 2/3 (i, k), 4/5 (i, j).
+    std::array<std::vector<Vec3>, 6> fp;
+    std::array<int, 6> fn1{nj + 1, nj + 1, ni + 1, ni + 1, ni + 1, ni + 1};
+    fp[0].assign(static_cast<std::size_t>((nj + 1) * (nk + 1)), Vec3{});
+    fp[1] = fp[0];
+    fp[2].assign(static_cast<std::size_t>((ni + 1) * (nk + 1)), Vec3{});
+    fp[3] = fp[2];
+    fp[4].assign(static_cast<std::size_t>((ni + 1) * (nj + 1)), Vec3{});
+    fp[5] = fp[4];
+    for (int j = 0; j <= nj; ++j)
+        for (int k = 0; k <= nk; ++k) {
+            fp[0][static_cast<std::size_t>(j + k * (nj + 1))] = P(0, j, k);
+            fp[1][static_cast<std::size_t>(j + k * (nj + 1))] = P(ni, j, k);
+        }
+    for (int i = 0; i <= ni; ++i)
+        for (int k = 0; k <= nk; ++k) {
+            fp[2][static_cast<std::size_t>(i + k * (ni + 1))] = P(i, 0, k);
+            fp[3][static_cast<std::size_t>(i + k * (ni + 1))] = P(i, nj, k);
+        }
+    for (int i = 0; i <= ni; ++i)
+        for (int j = 0; j <= nj; ++j) {
+            fp[4][static_cast<std::size_t>(i + j * (ni + 1))] = P(i, j, 0);
+            fp[5][static_cast<std::size_t>(i + j * (ni + 1))] = P(i, j, nk);
+        }
+    for (int f = 0; f < 6; ++f)
+        if (curvedFace[static_cast<std::size_t>(f)]) {
+            const int n1 = fn1[static_cast<std::size_t>(f)];
+            const int n2 = static_cast<int>(fp[static_cast<std::size_t>(f)].size()) / n1;
+            projectFacePoints(n1, n2, fp[static_cast<std::size_t>(f)], *curvedFace[static_cast<std::size_t>(f)]);
+        }
+    auto flatFaceOrEdge = [&](int i, int j, int k) {
+        if (i == 0 && !curvedFace[0]) return true;
+        if (i == ni && !curvedFace[1]) return true;
+        if (j == 0 && !curvedFace[2]) return true;
+        if (j == nj && !curvedFace[3]) return true;
+        if (k == 0 && !curvedFace[4]) return true;
+        if (k == nk && !curvedFace[5]) return true;
+        const bool iEnd = i == 0 || i == ni, jEnd = j == 0 || j == nj, kEnd = k == 0 || k == nk;
+        return (iEnd && jEnd) || (iEnd && kEnd) || (jEnd && kEnd);
+    };
+    auto W = [&](int e, int x) { return w[static_cast<std::size_t>(e)][static_cast<std::size_t>(x)]; };
+    for (int ii = 0; ii <= ni; ++ii) {
+        const int i = (ii + 1) % (ni + 1);
+        for (int j = 0; j <= nj; ++j)
+            for (int k = 0; k <= nk; ++k) {
+                if (flatFaceOrEdge(i, j, k)) continue;
+                const double w0 = W(0, i), w1 = W(1, i), w2 = W(2, i), w3 = W(3, i);
+                const double w4 = W(4, j), w5 = W(5, j), w6 = W(6, j), w7 = W(7, j);
+                const double w8 = W(8, k), w9 = W(9, k), w10 = W(10, k), w11 = W(11, k);
+                double wf0 = ((1 - w0) * (1 - w4) * (1 - w8) + (1 - w1) * w4 * (1 - w11) + (1 - w2) * w7 * w11 +
+                              (1 - w3) * (1 - w7) * w8);
+                double wf1 = (w0 * (1 - w5) * (1 - w9) + w1 * w5 * (1 - w10) + w2 * w5 * w10 + w3 * (1 - w6) * w9);
+                const double sumWf = wf0 + wf1;
+                wf0 /= sumWf;
+                wf1 /= sumWf;
+                const std::size_t fi = static_cast<std::size_t>(j + k * (nj + 1));
+                P(i, j, k) += (wf0 * (fp[0][fi] - P(0, j, k)) + wf1 * (fp[1][fi] - P(ni, j, k)));
+            }
+    }
+    for (int jj = 0; jj <= nj; ++jj) {
+        const int j = (jj + 1) % (nj + 1);
+        for (int i = 0; i <= ni; ++i)
+            for (int k = 0; k <= nk; ++k) {
+                if (flatFaceOrEdge(i, j, k)) continue;
+                const double w0 = W(0, i), w1 = W(1, i), w2 = W(2, i), w3 = W(3, i);
+                const double w4 = W(4, j), w5 = W(5, j), w6 = W(6, j), w7 = W(7, j);
+                const double w8 = W(8, k), w9 = W(9, k), w10 = W(10, k), w11 = W(11, k);
+                double wf2 = ((1 - w4) * (1 - w1) * (1 - w8) + (1 - w5) * w0 * (1 - w9) + (1 - w6) * w3 * w9 +
+                              (1 - w7) * (1 - w3) * w8);
+                double wf3 = (w4 * (1 - w1) * (1 - w11) + w5 * w1 * (1 - w10) + w6 * w2 * w10 + w7 * (1 - w2) * w11);
+                const double sumWf = wf2 + wf3;
+                wf2 /= sumWf;
+                wf3 /= sumWf;
+                const std::size_t fi = static_cast<std::size_t>(i + k * (ni + 1));
+                P(i, j, k) += (wf2 * (fp[2][fi] - P(i, 0, k)) + wf3 * (fp[3][fi] - P(i, nj, k)));
+            }
+    }
+    for (int kk = 0; kk <= nk; ++kk) {
+        const int k = (kk + 1) % (nk + 1);
+        for (int i = 0; i <= ni; ++i)
+            for (int j = 0; j <= nj; ++j) {
+                if (flatFaceOrEdge(i, j, k)) continue;
+                const double w0 = W(0, i), w1 = W(1, i), w2 = W(2, i), w3 = W(3, i);
+                const double w4 = W(4, j), w5 = W(5, j), w6 = W(6, j), w7 = W(7, j);
+                const double w8 = W(8, k), w9 = W(9, k), w10 = W(10, k), w11 = W(11, k);
+                double wf4 = ((1 - w8) * (1 - w0) * (1 - w4) + (1 - w9) * w0 * (1 - w5) + (1 - w10) * w1 * w5 +
+                              (1 - w11) * (1 - w1) * w4);
+                double wf5 = (w8 * (1 - w3) * (1 - w7) + w9 * w3 * (1 - w6) + w10 * w2 * w6 + w11 * (1 - w2) * w7);
+                const double sumWf = wf4 + wf5;
+                wf4 /= sumWf;
+                wf5 /= sumWf;
+                const std::size_t fi = static_cast<std::size_t>(i + j * (ni + 1));
+                P(i, j, k) += (wf4 * (fp[4][fi] - P(i, j, 0)) + wf5 * (fp[5][fi] - P(i, j, nk)));
+            }
+    }
 }
 
 // Disjoint-set union.
@@ -677,6 +1073,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     G.p1 = vec("point1");
                     G.p2 = vec("point2");
                     G.radius = g.get<double>("radius");
+                    G.init();
                 } else if (type == "sphere" || type == "searchableSphere") {
                     G.kind = Geometry::Kind::sphere;
                     G.p1 = vec(g.found("centre") ? "centre" : "origin");
@@ -688,32 +1085,44 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                 geometry[G.name] = G;
             }
         }
-        // One geometry name in parentheses, e.g. "(cylinder)".
-        auto geomOf = [&](Cursor& c) -> const Geometry* {
+        // Geometry names in parentheses, e.g. "(cylinder)" or "(a b)".
+        auto geomsOf = [&](Cursor& c) -> Surfaces {
+            Surfaces out;
             c.open();
-            const std::string g = c.word();
-            if (!c.closeIf())
-                io::refuse("blockMesh", c.where + ": projection onto more than one geometry is not supported yet");
-            auto it = geometry.find(g);
-            if (it == geometry.end()) throw std::runtime_error(c.where + ": unknown geometry " + g);
-            return &it->second;
-        };
-        for (const char* k : {"faces"}) {
-            if (!dict.found(k)) continue;
-            if (dict.findEntry(k)->isDict()) {
-                if (!dict.subDict(k).empty())
-                    io::refuse("blockMesh", std::string("'") + k +
-                                                "' (projection onto geometry) is not supported yet; build the mesh "
-                                                "with OpenFOAM's blockMesh");
-                continue;
+            while (!c.closeIf()) {
+                const std::string g = c.word();
+                auto it = geometry.find(g);
+                if (it == geometry.end()) throw std::runtime_error(c.where + ": unknown geometry " + g);
+                out.push_back(&it->second);
             }
-            const io::TokenList& t = dict.lookupStream(k);
-            const bool empty = t.empty() || (t.size() == 2 && t[0].isPunct('(') && t[1].isPunct(')')) ||
-                               (t.size() == 3 && t[0].isLabel() && t[0].labelValue == 0);
-            if (!empty)
-                io::refuse("blockMesh", std::string("'") + k +
-                                            "' (projection onto geometry) is not supported yet; build the mesh "
-                                            "with OpenFOAM's blockMesh");
+            if (out.empty()) throw std::runtime_error(c.where + ": projection onto no geometry");
+            return out;
+        };
+        // Projected block faces: "project (a b c d) surface".
+        std::vector<ProjFace> projFaces;
+        if (dict.found("faces")) {
+            if (dict.findEntry("faces")->isDict()) {
+                if (!dict.subDict("faces").empty())
+                    io::refuse("blockMesh", "'faces' as a dictionary is not supported yet");
+            } else {
+                Cursor c{dict.lookupStream("faces"), 0, dictPath + "/faces"};
+                if (c.peek().isLabel()) c.next();  // optional list size
+                c.open();
+                while (!c.closeIf()) {
+                    const std::string kind = c.word();
+                    if (kind != "project")
+                        io::refuse("blockMesh", "face type '" + kind + "' is not supported (project)");
+                    ProjFace f;
+                    c.open();
+                    for (int k = 0; k < 4; ++k) f.v[static_cast<std::size_t>(k)] = static_cast<label>(c.label());
+                    c.expect(')');
+                    const std::string g = c.word();
+                    auto it = geometry.find(g);
+                    if (it == geometry.end()) throw std::runtime_error(c.where + ": cannot find surface " + g);
+                    f.surf = &it->second;
+                    projFaces.push_back(f);
+                }
+            }
         }
         // mergePatchPairs: List<Pair<word>>, "( (master slave) ... )".
         std::vector<std::pair<std::string, std::string>> mergePairs;
@@ -757,7 +1166,20 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     // The nearest point on the geometry.
                     c.next();
                     const Vec3 p = c.vec();
-                    verts.push_back(geomOf(c)->nearest(p));
+                    const Surfaces surf = geomsOf(c);
+                    // Search radius: the span of the surfaces' bounding box.
+                    Vec3 lo{kGreatD, kGreatD, kGreatD}, hi{-kGreatD, -kGreatD, -kGreatD};
+                    for (const Geometry* g : surf) {
+                        Vec3 a, b;
+                        g->bounds(a, b);
+                        lo = Vec3{std::min(lo.x, a.x), std::min(lo.y, a.y), std::min(lo.z, a.z)};
+                        hi = Vec3{std::max(hi.x, b.x), std::max(hi.y, b.y), std::max(hi.z, b.z)};
+                    }
+                    lo = Vec3{std::max<double>(lo.x, -kGreatD), std::max<double>(lo.y, -kGreatD),
+                              std::max<double>(lo.z, -kGreatD)};
+                    hi = Vec3{std::min<double>(hi.x, kGreatD), std::min<double>(hi.y, kGreatD),
+                              std::min<double>(hi.z, kGreatD)};
+                    verts.push_back(multiNearest(surf, p, magSqr(hi - lo)));
                     continue;
                 }
                 if (!c.peek().isPunct('('))
@@ -801,7 +1223,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                 } else if (kind == "project") {
                     cv = std::make_unique<Curve>();
                     cv->kind = Curve::Kind::projected;
-                    cv->geom = geomOf(c);
+                    cv->surfaces = geomsOf(c);
                     cv->pts = {verts[static_cast<std::size_t>(a)], verts[static_cast<std::size_t>(b)]};
                 } else if (kind == "line") {
                     continue;
@@ -930,7 +1352,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         // Points of every block.
         label nBlockPoints = 0, nCells = 0;
         for (Block& b : blocks) {
-            createBlockPoints(b, verts, curves);
+            createBlockPoints(b, verts, curves, projFaces);
             b.pointOffset = nBlockPoints;
             b.cellOffset = nCells;
             nBlockPoints += b.nPoints();

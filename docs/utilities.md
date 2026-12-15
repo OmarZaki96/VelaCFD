@@ -17,7 +17,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela lumpedPointZones`, `vela lumpedPointForces`, `vela lumpedPointMovement` | lumpedPointZones, lumpedPointForces, lumpedPointMovement | done (serial) |
 | `vela topoSet` | topoSet | done |
 | `vela createPatch` | createPatch | done |
-| `vela blockMesh` | blockMesh | done (no face projection) |
+| `vela blockMesh` | blockMesh | done |
 | `vela subsetMesh` | subsetMesh | done (volume fields) |
 | `vela changeDictionary` | changeDictionary | done |
 | `vela splitMeshRegions` | splitMeshRegions | done (`-cellZones`, `-cellZonesOnly` with `-overwrite`) |
@@ -613,19 +613,21 @@ does, point for point:
 - `#eval` expressions (see io.md), with `$variables` written at
   `writePrecision` as OpenFOAM does.
 
-- `project` vertices and edges onto `geometry` cylinders (side) and spheres:
-  a vertex moves to the nearest surface point; an edge's straight points are
-  projected, then spaced along the projected polyline by the edge's
-  parameters and projected again, as OpenFOAM v1912 does.
+- `project` vertices, edges and faces onto `geometry` cylinders (end caps
+  included) and spheres, with v1912's algorithms: a vertex moves to the
+  nearest surface point; an edge's straight points are projected, then
+  moved along the projected polyline to their parameters and projected
+  again until the residual drops; a face's points are projected, then
+  respaced along its i and j lines by their initial lengths, and the
+  block's points follow the projected faces.
 - `mergePatchPairs`: each pair is coupled with an integral sliding
   interface, as v1912's attachPolyTopoChanger does (zones
   `<master><slave><i>CutPointZone`, `MasterZone`, `SlaveZone`,
   `CutFaceZone`; patches left without faces are removed). Pairs whose
   patches share points are refused.
 
-Not supported yet (stop with `unsupported`): projected `faces`, other
-geometry types and projection onto cylinder end caps or with `scale` other
-than 1, and the `-blockTopology`, `-noClean` and `-sets` options.
+Not supported yet (stop with `unsupported`): other geometry types,
+projection onto two surfaces at once or with `scale` other than 1, and the `-blockTopology`, `-noClean` and `-sets` options.
 
 ### Validation
 

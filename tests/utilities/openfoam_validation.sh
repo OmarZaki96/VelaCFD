@@ -60,8 +60,8 @@
 #                 tutorials
 #   blockMesh     `vela blockMesh` against blockMesh: the whole polyMesh
 #                 (points to 1e-9, faces, owner, neighbour, boundary,
-#                 zones) for 10 synthetic block layouts (mergePatchPairs
-#                 included) and every tutorial
+#                 zones) for 13 synthetic block layouts (mergePatchPairs
+#                 and projected faces included) and every tutorial
 #                 blockMeshDict OpenFOAM can run here
 #   reconstructParMesh  `vela reconstructParMesh` against reconstructParMesh:
 #                 the whole case (merged mesh, zones, every processor's
@@ -1809,8 +1809,37 @@ boundary
 );
 mergePatchPairs ((mA sB));
 DICT
+    # Projected faces: alone, with projected (reversed, graded) edges, and on
+    # a cylinder side with a graded block.
+    newcase projectFace <<'DICT'
+geometry { ball { type sphere; origin (0.1 0 -0.1); radius 2; } }
+vertices ( (1 0 0) (0 1 0) (0 1 1) (1 0 1) project (2 0 0) (ball) project (0 2 0) (ball) project (0 2 1.5) (ball) project (2 0 1.5) (ball) );
+blocks (hex (0 1 2 3 4 5 6 7) (7 5 3) simpleGrading (1 2 1));
+faces ( project (4 5 6 7) ball );
+boundary ();
+DICT
+    newcase projectFaceEdges <<'DICT'
+geometry { ball { type sphere; origin (0.1 0 -0.1); radius 2; } }
+vertices ( (1 0 0) (0 1 0) (0 1 1) (1 0 1) project (2 0 0) (ball) project (0 2 0) (ball) project (0 2 1.5) (ball) project (2 0 1.5) (ball) );
+blocks (hex (0 1 2 3 4 5 6 7) (7 5 3) simpleGrading (1 2 1));
+edges ( project 4 5 (ball) project 6 5 (ball) project 7 6 (ball) project 4 7 (ball) );
+faces ( project (7 6 5 4) ball );
+boundary ();
+DICT
+    newcase projectCylinderFace <<'DICT'
+geometry { cyl { type cylinder; point1 (0.1 -0.2 -2); point2 (-0.1 0.3 2); radius 1.3; } }
+vertices
+(
+    project (1.4 0.1 0) (cyl) project (0.2 1.5 0.1) (cyl) (0.1 0.5 0.1) (0.6 0.1 0)
+    project (1.3 0.2 0.6) (cyl) project (0.1 1.4 0.7) (cyl) (0.1 0.5 0.7) (0.6 0.1 0.6)
+);
+blocks (hex (0 1 2 3 4 5 6 7) (9 3 4) simpleGrading (3 1 0.5));
+edges ( project 0 1 (cyl) project 5 4 (cyl) );
+faces ( project (0 1 5 4) cyl );
+boundary ();
+DICT
     for c in twoBlocks faces edgeGrading curvedEdges multiGrading arcSides defaultFaces projectCylinder projectSphere \
-        mergePairs; do
+        mergePairs projectFace projectFaceEdges projectCylinderFace; do
         block_pair "blockMesh_$c" "$S/$c" pass
     done
     block_pair blockMesh_control "$TUT/incompressible/icoFoam/cavity/cavity" fail
@@ -1819,8 +1848,9 @@ DICT
     # collapsed (wedge and prism) blocks, cyclic halves ordered, default
     # patches, mapped, overset (generic and loaded) and AMI patches, binary
     # meshes. Skipped: cases OpenFOAM's blockMesh cannot run here (#codeStream
-    # needs a compiler) and cases VelaCFD refuses (projection of faces onto
-    # geometry). mergePatchPairs: LBend and iobasin.
+    # needs a compiler) and cases VelaCFD refuses (projection onto triSurface,
+    # plate and extrudedCircle geometry). mergePatchPairs: LBend, iobasin;
+    # projected faces: sphere, sphere7, sphere7ProjectedEdges.
     n_ok=0 n_skip=0 n_refused=0
     while read -r dict; do
         tut=${dict%/system/blockMeshDict}
