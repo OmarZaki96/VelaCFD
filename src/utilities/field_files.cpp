@@ -1718,4 +1718,121 @@ void warnFilesWithoutHeader(const char* tool, const std::filesystem::path& dir, 
     }
 }
 
+// True when the Function1 entry `key` is constant in time.
+static bool isConstantFunction1(const io::Dictionary& d, const std::string& key, int nc, const char* kTool) {
+    if (nc == 1) return fv::Function1<scalar>::New(key, d)->isConstant();
+    if (nc == 3) return fv::Function1<Vec3>::New(key, d)->isConstant();
+    io::refuse(kTool, d.sourceName() + ": uniformValue of a " + std::to_string(nc) + "-component point field");
+}
+
+void pointPatchWrittenForms(io::FieldData& f, const std::string& cls, const PolyMesh& mesh,
+                            const std::vector<std::string>& libNames, double t, const io::WriteOptions& wo,
+                            const std::string& path, const char* kTool) {
+    const int nc = f.nComponents;
+    const char* lt = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
+    static const std::set<std::string> constraint = {"empty",     "symmetryPlane",  "symmetry",
+                                                     "wedge",     "cyclic",         "cyclicSlip",
+                                                     "cyclicAMI", "cyclicACMI",     "nonuniformTransformCyclic",
+                                                     "processor", "processorCyclic"};
+    static const std::set<std::string> plain = {"zeroGradient", "empty", "symmetryPlane", "symmetry",
+                                                "wedge",        "slip",  "cyclic"};
+    setFunction1Time(t);
+    std::vector<double> internal = f.internalValues(static_cast<std::size_t>(mesh.nPoints()));
+    bool internalChanged = false;
+    for (std::size_t q = 0; q < f.patches.size(); ++q) {
+        io::PatchFieldData& pd = f.patches[q];
+        const Patch& mp = mesh.patches[q];
+        const std::string where = path + ": patch " + mp.name;
+        // The patch's points (first use over its faces).
+        std::vector<label> pts;
+        {
+            std::set<label> seen;
+            for (label fi = mp.start; fi < mp.start + mp.size; ++fi)
+                for (label k = 0; k < mesh.faceSize(fi); ++k)
+                    if (seen.insert(mesh.face(fi)[k]).second) pts.push_back(mesh.face(fi)[k]);
+        }
+        const label nP = mp.type == "empty" ? 0 : static_cast<label>(pts.size());
+        const io::Entry* pte = pd.dict.findEntry("patchType", false, false);
+        const bool samePatchType =
+            pte && pte->isStream() && pte->stream().size() == 1 && pte->stream()[0].text == mp.type;
+        io::Dictionary od;
+        if (constraint.count(mp.type) && pd.type != mp.type && !samePatchType) {
+            // pointPatchField::New: a constraint patch takes its own type.
+            pd.type = mp.type;
+            od.setText("type", mp.type);
+        } else if (plain.count(pd.type) || pd.type == "fixedValue" || pd.type == "calculated") {
+            od.setText("type", pd.type);
+            if (pte) od.set("patchType", pte->stream());
+            if (pd.type == "fixedValue" || pd.type == "calculated") {
+                if (!pd.dict.findEntry("value", false, false))
+                    io::refuse(kTool, where + ": point patch " + pd.type + " without a value");
+                od.setText("value", dictFieldText(io::readPatchEntry(pd.dict, "value", nc, nP), nc, lt, wo));
+            }
+        } else {
+            const LibraryPatchType how = libraryPatchType(cls, pd.type, libNames);
+            if (how == LibraryPatchType::unknown)
+                io::refuse(kTool, where + ": point patch type " + pd.type +
+                                      " with controlDict libs whose patch field types are not known");
+            if (how == LibraryPatchType::generic) {
+                // genericPointPatchField: type first, the rest as read
+                // (nonuniform lists written as Field entries).
+                od.setText("type", pd.type);
+                for (const io::Entry* e : pd.dict.entries()) {
+                    if (e->keyword() == "type") continue;
+                    if (e->isStream() && !e->stream().empty() && e->stream()[0].isWord("nonuniform")) {
+                        const io::TokenList& tl = e->stream();
+                        int enc = 0;
+                        if (tl.size() > 1 && tl[1].isCompound()) enc = listComponents(tl[1]);
+                        if (enc == 0) io::refuse(kTool, where + ": generic entry " + e->keyword());
+                        od.setText(e->keyword(), dictFieldText(io::readPatchEntry(pd.dict, e->keyword(), enc, nP), enc,
+                                                               enc == 1   ? "scalar"
+                                                               : enc == 3 ? "vector"
+                                                               : enc == 6 ? "symmTensor"
+                                                                          : "tensor",
+                                                               wo));
+                    } else {
+                        if (e->isDict())
+                            od.set(e->keyword(), e->dict());
+                        else
+                            od.set(e->keyword(), e->stream());
+                    }
+                }
+            } else if (pd.type == "uniformFixedValue") {
+                // Constructed from `value` if given, else evaluated (its points
+                // of the internal field take f(t)); the mapping on the mesh
+                // change evaluates again when uniformValue is constant.
+                const std::vector<double> v = evaluateFunction1(pd.dict, "uniformValue", nc, kTool, where);
+                std::vector<double> val;
+                const bool hasValue = pd.dict.findEntry("value", false, false) != nullptr;
+                if (hasValue) val = io::readPatchEntry(pd.dict, "value", nc, nP);
+                const bool constant = isConstantFunction1(pd.dict, "uniformValue", nc, kTool);
+                if (!hasValue || constant) {
+                    val.clear();
+                    for (label i = 0; i < nP; ++i) val.insert(val.end(), v.begin(), v.end());
+                    for (label i = 0; i < nP; ++i)
+                        for (int k = 0; k < nc; ++k)
+                            internal[static_cast<std::size_t>(pts[static_cast<std::size_t>(i)]) * nc + k] = v[k];
+                    if (nP > 0) internalChanged = true;
+                }
+                od.setText("type", pd.type);
+                if (pte) od.set("patchType", pte->stream());
+                od.setText("value", dictFieldText(val, nc, lt, wo));
+                writeFunction1(pd.dict, "uniformValue", nc, od, kTool, where);
+            } else {
+                io::refuse(kTool, where + ": point patch field type " + pd.type +
+                                      " (a controlDict library defines it; its written form is not decoded)");
+            }
+        }
+        pd.dict = std::move(od);
+        pd.hasValue = pd.dict.findEntry("value", false, false) != nullptr;
+        pd.value.clear();
+        pd.valueInPlace = pd.hasValue;
+        pd.typeInPlace = true;
+    }
+    if (internalChanged) {
+        f.internal = std::move(internal);
+        f.internalUniform = false;
+    }
+}
+
 }  // namespace vela::utilities

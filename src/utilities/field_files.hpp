@@ -207,4 +207,13 @@ void warnFilesWithoutHeader(const char* tool, const std::filesystem::path& dir, 
 // The absolute path OpenFOAM names a file by (from $PWD, like its cwd()).
 std::string absolutePath(const std::filesystem::path& p);
 
+// Point patch fields as pointPatchField::New builds them on `mesh` (the
+// mesh the field was read on): constraint patches take their own type,
+// each type in its written form (value lists per patch point, in order of
+// first use over the patch faces), uniformFixedValue (fvMotionSolvers)
+// evaluated where OpenFOAM does (also on the internal points).
+void pointPatchWrittenForms(io::FieldData& f, const std::string& cls, const PolyMesh& mesh,
+                            const std::vector<std::string>& libNames, double t, const io::WriteOptions& wo,
+                            const std::string& path, const char* tool);
+
 }  // namespace vela::utilities

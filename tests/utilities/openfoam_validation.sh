@@ -1947,6 +1947,21 @@ PY
     )
     subset_pair subsetMesh_cyclic "$S/cyc" pass "c0 -overwrite"
     subset_pair subsetMesh_cyclicPatch "$S/cyc" pass "c0 -patch bottomWall"
+    # Point fields (movingCone's pointMotionUx: fixedValue/uniformFixedValue
+    # point patches, slip, empty), keeping 2 of every 3 cells.
+    cp -r "$TUT/incompressible/pimpleFoam/laminar/movingCone" "$S/cone"
+    (
+        cd "$S/cone" && blockMesh >log.blockMesh 2>&1 &&
+            python3 - <<'PY' && topoSet >log.topoSet 2>&1
+import re
+n = int(re.search(r"nCells:\s*(\d+)", open("constant/polyMesh/owner", errors="replace").read(3000)).group(1))
+with open("system/topoSetDict", "w") as f:
+    f.write("FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }\n"
+            "actions ( { name c0; type cellSet; action new; source labelToCell; value (%s); } );\n"
+            % " ".join(str(i) for i in range(n) if i % 3))
+PY
+    )
+    subset_pair subsetMesh_pointFields "$S/cone" pass "c0 -overwrite"
 
     # Every tutorial that runs subsetMesh: its Allrun up to subsetMesh with
     # OpenFOAM, then both subsetMesh with the tutorial's arguments.

@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <set>
 #include <stdexcept>
 
 #include "field_files.hpp"
@@ -37,6 +38,110 @@
 namespace vela::utilities {
 
 namespace fs = std::filesystem;
+
+namespace {
+
+// Patch points in order of first use over the patch's faces.
+std::vector<label> patchPoints(const PolyMesh& m, const Patch& p) {
+    std::vector<label> pts;
+    std::set<label> seen;
+    if (p.type == "empty") return pts;
+    for (label fi = p.start; fi < p.start + p.size; ++fi)
+        for (label k = 0; k < m.faceSize(fi); ++k)
+            if (seen.insert(m.face(fi)[k]).second) pts.push_back(m.face(fi)[k]);
+    return pts;
+}
+
+// A point field on the subset (fvMeshSubset::interpolate): internal values
+// at the kept points; each kept patch's field mapped point by point from the
+// original patch (a point new to the patch would be left uninitialised by
+// OpenFOAM: refused); the new exposed-face patch is empty.
+io::FieldData subsetPointField(io::FieldData f, const std::string& cls, const PolyMesh& mesh, const MeshSubset& sub,
+                               const std::vector<std::string>& libNames, double t, const io::WriteOptions& wo,
+                               const std::string& path) {
+    const char* tool = "subsetMesh";
+    pointPatchWrittenForms(f, cls, mesh, libNames, t, wo, path, tool);
+    const int nc = f.nComponents;
+    const auto internal = f.internalValues(static_cast<std::size_t>(mesh.nPoints()));
+    io::FieldData o = f;
+    o.extra = io::Dictionary{};
+    o.internal.clear();
+    o.internalUniform = false;
+    for (label q : sub.pointMap)
+        for (int k = 0; k < nc; ++k) o.internal.push_back(internal[static_cast<std::size_t>(q * nc + k)]);
+    if (!o.internal.empty() && allSame(o.internal, nc)) {
+        o.internalUniform = true;
+        o.internal.resize(static_cast<std::size_t>(nc));
+    }
+    o.patches.clear();
+    for (std::size_t sp = 0; sp < sub.patches.size(); ++sp) {
+        const SubsetPatch& p = sub.patches[sp];
+        io::PatchFieldData pd;
+        pd.name = p.patch.name;
+        if (p.orig < 0) {
+            pd.type = "empty";
+            pd.dict.setText("type", "empty");
+            o.patches.push_back(std::move(pd));
+            continue;
+        }
+        const io::PatchFieldData& src = f.patches[static_cast<std::size_t>(p.orig)];
+        pd = src;
+        pd.name = p.patch.name;
+        const std::vector<label> oldPts = patchPoints(mesh, mesh.patches[static_cast<std::size_t>(p.orig)]);
+        const std::vector<label> newPts = patchPoints(sub.mesh, sub.mesh.patches[sp]);
+        std::map<label, std::size_t> oldIndex;
+        for (std::size_t i = 0; i < oldPts.size(); ++i) oldIndex[oldPts[i]] = i;
+        std::vector<std::size_t> addr;
+        bool unmapped = false;
+        for (label np : newPts) {
+            auto it = oldIndex.find(sub.pointMap[static_cast<std::size_t>(np)]);
+            if (it == oldIndex.end())
+                unmapped = true;
+            else
+                addr.push_back(it->second);
+        }
+        std::vector<std::string> keys;
+        for (const io::Entry* e : pd.dict.entries())
+            if (e->isStream() && !e->stream().empty() &&
+                (e->stream()[0].isWord("nonuniform") || (e->stream()[0].isWord("uniform") && newPts.empty())))
+                keys.push_back(e->keyword());
+        if (newPts.empty()) {
+            // No points left: field entries are empty lists (a generic
+            // field keeps its uniform entries as read: not decoded here).
+            for (const std::string& k : keys) {
+                if (pd.dict.lookupStream(k)[0].isWord("uniform") &&
+                    libraryPatchType(cls, pd.type, libNames) == LibraryPatchType::generic)
+                    io::refuse(tool, path + ": patch " + pd.name + ": generic point patch without points");
+                pd.dict.setText(k, wo.binary ? "nonuniform 0" : "nonuniform 0()");
+            }
+            o.patches.push_back(std::move(pd));
+            continue;
+        }
+        for (const std::string& k : keys) {
+            if (unmapped)
+                io::refuse(tool, path + ": patch " + pd.name + ": point patch entry " + k +
+                                     " on points new to the patch (OpenFOAM leaves them uninitialised)");
+            const io::TokenList& tl = pd.dict.lookupStream(k);
+            int enc = nc;
+            if (tl.size() > 1 && tl[1].isCompound()) enc = listComponents(tl[1]);
+            if (enc == 0) io::refuse(tool, path + ": patch " + pd.name + ": point patch entry " + k);
+            const std::vector<double> full = io::readPatchEntry(pd.dict, k, enc, oldPts.size());
+            std::vector<double> v;
+            for (std::size_t a : addr)
+                for (int c = 0; c < enc; ++c) v.push_back(full[a * enc + c]);
+            pd.dict.setText(k, dictFieldText(v, enc,
+                                             enc == 1   ? "scalar"
+                                             : enc == 3 ? "vector"
+                                             : enc == 6 ? "symmTensor"
+                                                        : "tensor",
+                                             wo));
+        }
+        o.patches.push_back(std::move(pd));
+    }
+    return o;
+}
+
+}  // namespace
 
 int runSubsetMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".", setName, exposedPatch, resultTime;
@@ -217,15 +322,17 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
             std::map<std::string, std::vector<std::string>> byClass;
             for (const auto& [name, cls] : fieldsIn(tdir, true)) {
                 const FieldKind kind = kindOf(cls);
-                if (kind != FieldKind::vol)
+                if (kind != FieldKind::vol && kind != FieldKind::point)
                     io::refuse("subsetMesh",
-                               (tdir / name).string() + ": " + cls + " (only volume fields are subset yet)");
+                               (tdir / name).string() + ": " + cls + " (only volume and point fields are subset yet)");
                 byClass[cls].push_back(name);
             }
             // Each field is read and subset as its name is printed, so
             // OpenFOAM's mapping warnings come in between.
             for (const char* cls : {"volScalarField", "volVectorField", "volSphericalTensorField", "volSymmTensorField",
-                                    "volTensorField"}) {
+                                    "volTensorField", "pointScalarField", "pointVectorField",
+                                    "pointSphericalTensorField", "pointSymmTensorField", "pointTensorField"}) {
+                const bool point = std::string(cls).rfind("point", 0) == 0;
                 auto it = byClass.find(cls);
                 if (it == byClass.end()) continue;
                 std::sort(it->second.begin(), it->second.end());
@@ -238,6 +345,13 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
                     const std::string path = (tdir / name).string();
                     io::ParseOptions po;
                     po.caseDir = caseDir;
+                    if (point) {
+                        io::FieldData f = io::readField(path, &extras.patches, nullptr, mesh.nPoints(), po);
+                        io::FieldData o = subsetPointField(f, cls, mesh, sub, libNames, start.value, wo, path);
+                        o.name = name;
+                        fields.emplace_back(name, std::move(o));
+                        continue;
+                    }
                     io::FieldData f = io::readField(path, &extras.patches, &sizes, nCells, po);
                     f.name = name;  // the file name, also for *.orig files
                     io::FieldData o = subsetField(f, mesh, sub, path, wo, "subsetMesh", false, libNames, true);
@@ -247,7 +361,7 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
                 std::cout << ")\n";
             }
             if (fields.size() != fieldsIn(tdir, true).size())
-                io::refuse("subsetMesh", tdir.string() + ": field classes other than vol fields");
+                io::refuse("subsetMesh", tdir.string() + ": field classes other than vol and point fields");
         }
 
         io::writePolyMesh(out, outMeshDir.string(), wo, &outExtras, location);
