@@ -236,6 +236,14 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     ctx_->registry().setThermoDict(&thermo_->settings().dict);
     ctx_->registry().setBoundaryCp([this] { return thermo_->CpBoundary(); });
     ctx_->registry().setBoundaryKappaEff([this] { return thermo_->kappaEffBoundary(alphat_.get()); });
+    ctx_->registry().setBoundaryMuEff([this] { return muEffBoundary(); });
+    if (thermo_->nSpecies() > 0) {
+        ctx_->registry().setSpeciesFields([this] {
+            std::vector<const fv::volScalarField*> y;
+            for (label i = 0; i < thermo_->nSpecies(); ++i) y.push_back(&thermo_->Y(i));
+            return y;
+        });
+    }
 
     // Density: read if present (OpenFOAM READ_IF_PRESENT), else thermo.rho().
     // The buoyant solvers, XiFoam and coldEngineFoam never read it (NO_READ).
@@ -2155,7 +2163,7 @@ void CompressibleSolver::updateAlphat() {
     for (const AlphatFilmPatch& fp : alphatFilm_) alphatFilmWallFunction(fp);
     // Calculated and wall-function patches keep these values; the others
     // are evaluated (alphat_.correctBoundaryConditions()).
-    for (label i = 0; i < alphat_->nPatches(); ++i) models::EddyViscosity::fixPatchValues(*alphat_, i);
+    for (label i = 0; i < alphat_->nPatches(); ++i) models::EddyViscosity::fixAlphatPatchValues(*alphat_, i);
     alphat_->correctBoundaryConditions();
 }
 

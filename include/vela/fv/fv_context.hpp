@@ -215,6 +215,17 @@ public:
     // turbulence on all boundary faces (wallHeatTransfer). Unset without.
     void setBoundaryKappaEff(std::function<Array<scalar>()> f) { boundaryKappaEff_ = std::move(f); }
     const std::function<Array<scalar>()>& boundaryKappaEff() const { return boundaryKappaEff_; }
+    // Effective dynamic viscosity mu + rho*nut of the solver's thermo and
+    // turbulence on all boundary faces (OpenFOAM's turbulence->muEff(patchi),
+    // read by semiPermeableBaffleMassFraction). Unset without a thermo.
+    void setBoundaryMuEff(std::function<Array<scalar>()> f) { boundaryMuEff_ = std::move(f); }
+    const std::function<Array<scalar>()>& boundaryMuEff() const { return boundaryMuEff_; }
+    // The mass fractions of the solver's multi-component mixture, in specie
+    // order (OpenFOAM's composition().Y(), read by
+    // semiPermeableBaffleVelocity). Unset without one.
+    using SpeciesFieldsFn = std::function<std::vector<const VolField<scalar>*>()>;
+    void setSpeciesFields(SpeciesFieldsFn f) { speciesFields_ = std::move(f); }
+    const SpeciesFieldsFn& speciesFields() const { return speciesFields_; }
 
     // Shared objects by name (null if absent).
     std::shared_ptr<RegistryObject> object(const std::string& name) const {
@@ -244,7 +255,8 @@ private:
     const PolyMesh* polyMesh_ = nullptr;
     std::string dataDir_, startTimeName_;
     const io::Dictionary* thermoDict_ = nullptr;
-    std::function<Array<scalar>()> boundaryCp_, boundaryKappaEff_;
+    std::function<Array<scalar>()> boundaryCp_, boundaryKappaEff_, boundaryMuEff_;
+    SpeciesFieldsFn speciesFields_;
     double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
     double turbulenceCmu_ = 0.09;
     const VolField<scalar>* turbulenceNuField_ = nullptr;

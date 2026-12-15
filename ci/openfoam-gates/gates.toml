@@ -111,6 +111,13 @@ script = "tests/combustion/reacting_validation.sh"
 estimate = 226
 
 [[gate]]
+name = "semiPermeableBaffle"
+title = "semiPermeableBaffleMassFraction/Velocity (reactingFoam membrane) against OpenFOAM"
+shard = "heat-b"
+script = "tests/combustion/semi_permeable_baffle_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "xi"
 title = "Premixed combustion (XiFoam) validation against OpenFOAM"
 shard = "heat-a"
@@ -601,4 +608,11 @@ name = "ensemble"
 title = "Ensemble runs (vela ensemble) bit-identical to single runs"
 shard = "solvers-2"
 script = "tests/ensemble/ensemble_validation.sh"
+estimate = 60
+
+[[gate]]
+name = "solverSelection"
+title = "solverSelection auto (size-based GAMG acceleration) validation against OpenFOAM"
+shard = "solvers-1"
+script = "tests/solvers/solver_selection_validation.sh"
 estimate = 60

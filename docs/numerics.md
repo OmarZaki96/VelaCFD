@@ -508,6 +508,26 @@ These change iteration counts slightly but not the converged solution:
    `preconditioner GAMG` the GAMG settings may sit in the
    `preconditioner` sub-dictionary, and `nVcycles` defaults to 2 as in
    OpenFOAM.
+   `solverSelection auto;` in a GAMG solver entry (or
+   `VELA_SOLVER_SELECTION=auto` for every entry) lets VelaCFD choose those
+   extensions by the system: `krylovAcceleration` on symmetric systems of
+   at least 10000 cells over all processes solved to `relTol` 0.02 or
+   tighter (PIMPLE's p and pFinal), and `faceAreaWeights magnitude` from
+   2 million cells (`VELA_AUTO_KRYLOV_MIN_CELLS`,
+   `VELA_AUTO_WEIGHTS_MIN_CELLS`). The rules come from an A100 sweep of
+   pitzDaily at 12k, 110k, 1M and 4.9M cells: Krylov acceleration made the
+   pimpleFoam steps 1.7x, 2.2x and 1.5x faster at 12k, 110k and 1M cells
+   but slowed simpleFoam's loose (relTol 0.1) solves by up to 1.4x below
+   4.9M cells; magnitude weights made simpleFoam at 4.9M cells 1.44x
+   (laminar) and 1.15x (k-epsilon) faster and changed the smaller cases by
+   less than 5%. Smaller or looser systems, asymmetric ones, and any setting
+   the entry gives itself keep OpenFOAM's iteration path, so such cases
+   give the same bits as `solverSelection exact`. A switch is reported as
+   a notice. The default is `auto`; `solverSelection exact;` (or
+   `VELA_SOLVER_SELECTION=exact`) keeps OpenFOAM's iteration path on every
+   system. The OpenFOAM validation gates pin `exact` and the
+   `solverSelection` gate checks that `auto` converges to OpenFOAM's
+   answer.
    `VELA_PCG_GAMG=1` likewise swaps the preconditioner of every PCG entry
    (DIC, FDIC, diagonal or none) for GAMG with one V-cycle, on systems
    of at least 20000 cells over all processes (`VELA_PCG_GAMG_MIN_CELLS`;
