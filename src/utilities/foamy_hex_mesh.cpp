@@ -221,7 +221,7 @@ struct Surface {
     // getVolumeType): parity of a +x ray, with a consistent tie rule on
     // shared edges.
     bool insideVolume(const Vec3& p) const {
-        if (p.x < lo.x || p.x > hi.x || p.y < lo.y || p.y > hi.y || p.z < lo.z || p.z > hi.z) return false;
+        if (p.x < lo.x || p.x > hi.x || p.y < lo.y || p.y > hi.y || p.z < lo.z || p.z > hi.z) return inward;
         const long a = std::clamp<long>(static_cast<long>(std::floor((p.y - gy0) / gdy)), 0, gny - 1);
         const long b = std::clamp<long>(static_cast<long>(std::floor((p.z - gz0) / gdz)), 0, gnz - 1);
         bool in = false;
@@ -257,7 +257,7 @@ struct Surface {
             const double x = A.x - (n.y * (p.y - A.y) + n.z * (p.z - A.z)) / n.x;
             if (x > p.x) in = !in;
         }
-        return in;
+        return in != inward;
     }
 
     // Nearest point within sqrt(distSqr): the triangle, or -1.
