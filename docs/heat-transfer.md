@@ -388,12 +388,17 @@ where `kappaEff = Cp (alpha + alphat)` on the wall face. Give a `value`
 entry: OpenFOAM v1912 aborts without one (it evaluates the condition before
 the turbulence model exists); Vela starts from the cell values then.
 
+`lumpedMassWallTemperature` (the buoyantPimpleFoam hotRoom tutorial's
+ceiling) works outside multi-region cases too: a wall of lumped heat
+capacity `mass` `Cp` whose uniform temperature changes once per time step,
+at the first energy equation, by -Q/(mass Cp) deltaT with Q the sum of
+kappaEff snGrad(T) magSf over the patch (all processors); kappaMethod
+fluidThermo only.
+
 ## Not supported yet
 
 - Radiation models other than P1, fvDOM, viewFactor and solarLoad (see
   [above](#radiation)).
-- `lumpedMassWallTemperature` outside multi-region cases (see
-  [multi-region.md](multi-region.md)).
 - Non-Newtonian `transportModel`s in the Boussinesq solvers (refused).
 
 ## Validation

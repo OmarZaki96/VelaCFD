@@ -229,7 +229,7 @@ DsmcCloud::DsmcCloud(const std::string& name, const io::Case& c, const TrackMesh
 
     // The parcels' positions come first (Cloud), then the remainder draws,
     // then the parcels' fields.
-    readParcels(case_.dir() + "/" + startTime);
+    readParcels(case_.dataDir() + "/" + startTime);
     for (std::size_t c2 = 0; c2 < nc; ++c2) remainder_[c2] = rnd_.sample01();
 }
 

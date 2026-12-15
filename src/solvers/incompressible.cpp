@@ -1935,11 +1935,11 @@ void IncompressibleSolver::writeFields() {
     writeMovedPoints();
     writeRefinedMesh();
     writeLayerMesh();
-    fvOptions_->write(case_.dir() + "/" + time_->timeName());
-    writeExtraFiles(case_.dir() + "/" + time_->timeName());
+    fvOptions_->write(case_.dataDir() + "/" + time_->timeName());
+    writeExtraFiles(case_.dataDir() + "/" + time_->timeName());
     {
         const std::string tn = time_->timeName();
-        ctx_->registry().writeObjects(case_.dir() + "/" + tn, tn, case_.control().writePrecision);
+        ctx_->registry().writeObjects(case_.dataDir() + "/" + tn, tn, case_.control().writePrecision);
     }
     case_.purgeOldTimes();
     const auto t1 = std::chrono::steady_clock::now();

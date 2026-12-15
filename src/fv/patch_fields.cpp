@@ -10,6 +10,7 @@
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/expr_patch_fields.hpp"
 #include "vela/fv/jump_cyclic.hpp"
+#include "vela/fv/time_varying_mapped_patch_field.hpp"
 #include "vela/fv/turbulent_inlet_patch_fields.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/case.hpp"
@@ -712,6 +713,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "variableHeightFlowRate",
             "surfaceNormalFixedValue",
             "fixedMean",
+            "timeVaryingMappedFixedValue (scalars and vectors)",
             "fixedMeanOutletInlet",
             "uniformFixedGradient",
             "fixedProfile",
@@ -719,6 +721,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "uniformNormalFixedValue (vectors)",
             "turbulentDFSEMInlet",
             "turbulentDigitalFilterInlet",
+            "turbulentInlet (scalars, vectors)",
             "matchedFlowRateOutletVelocity",
             "inletOutletTotalTemperature",
             "uniformDensityHydrostaticPressure",
@@ -938,6 +941,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<ScaledFixedValuePatchField<T>>(ctx, patchi, spec);
         }
     }
+    if (t == "timeVaryingMappedFixedValue") {
+        if constexpr (FieldTraits<T>::nComponents > 3) {
+            wrongRank<T>(t, p, "scalar or vector");
+        } else {
+            return std::make_unique<TimeVaryingMappedPatchField<T>>(ctx, patchi, spec);
+        }
+    }
     if (t == "fixedMean") {
         if constexpr (FieldTraits<T>::nComponents > 3) {
             wrongRank<T>(t, p, "scalar or vector");
@@ -966,6 +976,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                 return std::make_unique<UniformFixedGradientPatchField<T>>(ctx, patchi, spec);
             if (t == "fixedProfile") return std::make_unique<FixedProfilePatchField<T>>(ctx, patchi, spec);
             return std::make_unique<OutletMappedUniformInletPatchField<T>>(ctx, patchi, spec);
+        }
+    }
+    if (t == "turbulentInlet") {
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            return std::make_unique<RandomTurbulentInletPatchField<T>>(ctx, patchi, spec);
+        } else {
+            wrongRank<T>(t, p, "scalar or vector");
         }
     }
     if (t == "noSlip") {
@@ -1149,10 +1166,6 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
     }
     if (t == lumpedMassWallTemperatureType()) {
-        if (!regionCoupling)
-            io::refuse("lumpedMassWallTemperature",
-                       "patch " + p.name +
-                           ": supported in multi-region cases (chtMultiRegionSimpleFoam, chtMultiRegionFoam) only");
         // As v1912: refValue and value from "value", refGrad 0, value
         // fraction 1 (a restart's written coefficients are not read).
         if (spec.value.empty() && p.size > 0) throw std::runtime_error("patch " + p.name + ": missing entry 'value'");
@@ -1162,7 +1175,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (spec.dict)
             for (const char* k : {"Cp", "mass", "kappaMethod", "kappa", "refValue", "refGradient", "valueFraction"})
                 if (const io::Entry* e = spec.dict->findEntry(k)) e->markUsed();
-        return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
+        // Multi-region solvers update the condition themselves.
+        if (regionCoupling) return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
+        if constexpr (std::is_same_v<T, scalar>) {
+            return std::make_unique<LumpedMassWallTemperaturePatchField>(ctx, patchi, spec);
+        } else {
+            wrongRank<T>(t, p, "scalar");
+        }
     }
     if (t == "greyDiffusiveRadiationViewFactor") {
         // qr of the viewFactor radiation model, which sets the values.
