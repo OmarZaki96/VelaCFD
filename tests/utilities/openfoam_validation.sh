@@ -10912,6 +10912,38 @@ if selected snappyHexMesh; then
         (cd "$S/flange" && blockMesh >log.blockMesh 2>&1 && surfaceFeatureExtract >log.sfe 2>&1)
         SHM_FIELDS="0/cellLevel 0/pointLevel" shm_pair snappyHexMesh_flange "$S/flange" -overwrite
     fi
+    # flange with distance-mode refinement regions: three bands around the
+    # flange surface itself (also a refinement surface: its triangle levels
+    # take the bands), two around a searchableBox and two around the hole
+    # sphere; snapped.
+    if [ -d "$FL" ] && [ -f "$TUT/resources/geometry/flange.stl.gz" ]; then
+        cp -r "$FL" "$S/flangeDist" && chmod -R u+w "$S/flangeDist"
+        mkdir -p "$S/flangeDist/constant/triSurface" && cp "$TUT/resources/geometry/flange.stl.gz" "$S/flangeDist/constant/triSurface/"
+        python3 - "$S/flangeDist/system/snappyHexMeshDict" <<'PYEOF'
+import sys
+f = sys.argv[1]
+s = open(f).read()
+s = s.replace("    refineHole\n    {\n        type    sphere;",
+              "    refineBox\n    {\n        type    searchableBox;\n        min     (-0.01 -0.01 -0.015);\n"
+              "        max     (0.005 0.01 -0.005);\n    }\n    refineHole\n    {\n        type    sphere;", 1)
+i = s.index('    refinementRegions')
+j = s.index('{', i)
+depth = 0
+for m in range(j, len(s)):
+    depth += {'{': 1, '}': -1}.get(s[m], 0)
+    if depth == 0:
+        break
+s = s[:j + 1] + """
+        flange { mode distance; levels ((0.0008 3) (0.002 2) (0.004 1)); }
+        refineBox { mode distance; levels ((0.001 2) (0.003 1)); }
+        refineHole { mode distance; levels ((0.002 3) (0.004 2)); }
+    """ + s[m:]
+s = s.replace('\naddLayers       true;', '\naddLayers       false;')
+open(f, 'w').write(s)
+PYEOF
+        (cd "$S/flangeDist" && blockMesh >log.blockMesh 2>&1 && surfaceFeatureExtract >log.sfe 2>&1)
+        shm_pair snappyHexMesh_flangeDistanceShells "$S/flangeDist" -overwrite
+    fi
     # injectorPipe: patchInfo with patch types, OptimisationSwitches in
     # controlDict, binary output; layers on, but the layer specification
     # matches no patch (warnings, no layers).

@@ -20,7 +20,7 @@
 //  - writes cellLevel, pointLevel, level0Edge and surfaceIndex.
 // The log follows OpenFOAM's (cpu times aside).
 // Refused for now: refinementSurfaces, features, snapping and layer
-// addition, distance-mode and directional shells, limitRegions,
+// addition, directional shells, limitRegions,
 // triSurface geometry, meshes already refined, coupled patches, meshes
 // with disconnected parts, faceZones other than internal ones.
 #include "vela/utilities/snappy_hex_mesh.hpp"
@@ -667,8 +667,11 @@ using GapInfo = std::array<label, 3>;  // (nGapCells minLevel maxLevel)
 struct Shell {
     label geom = -1;
     bool inside = true;
-    label level = 0;
-    GapInfo gap{0, 0, 0};  // gapLevel (region 0)
+    bool distance = false;      // mode distance: levels by distance to the surface
+    label level = 0;            // the highest level
+    std::vector<double> dists;  // distance mode: increasing distances,
+    std::vector<label> levels;  // with non-increasing levels
+    GapInfo gap{0, 0, 0};       // gapLevel (region 0)
     int gapMode = GAP_MIXED;
     // levelIncrement (minLevel maxLevel (nx ny nz)): directional refinement
     // of cells of level minLevel..maxLevel (none: labelMax, labelMin).
@@ -4144,12 +4147,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const io::Entry* e = regions.findEntry(shapes[g].name);
             if (!e) continue;
             unmatched.erase(e->keyword());
-            if (shapes[g].type == "triSurface" && !shapes[g].closed && !buildSideAddressing(shapes[g]))
-                fatal("Shell " + shapes[g].name + " does not support testing for inside/outside");
             const io::Dictionary& d = e->dict();
             const std::string mode = d.get<std::string>("mode");
-            if (mode == "distance") io::refuse(kTool, "refinement regions of mode distance");
-            if (mode != "inside" && mode != "outside") fatal("Unknown refinement mode " + mode);
+            if (mode != "inside" && mode != "outside" && mode != "distance") fatal("Unknown refinement mode " + mode);
             for (const char* k : {"smoothDirection", "regions"})
                 if (d.found(k)) io::refuse(kTool, std::string("refinement regions with ") + k);
             // levels ((distance level) ...): one pair for inside/outside.
@@ -4157,16 +4157,38 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::vector<double> nums;
             for (const auto& t : toks)
                 if (t.isNumber()) nums.push_back(t.number());
-            if (nums.size() != 2)
+            if (nums.size() % 2 != 0 || nums.empty())
+                fatal("levels of shell " + shapes[g].name + ": (distance level) pairs");
+            if (mode != "distance" && nums.size() != 2)
                 fatal("For refinement mode " + mode +
                       " specify only one distance+level. (its distance gets discarded)");
             Shell sh;
             sh.geom = static_cast<label>(g);
             sh.inside = mode == "inside";
-            sh.level = static_cast<label>(nums[1]);
-            if (sh.level < -1)
-                fatal("Shell " + shapes[g].name + " has illegal refinement level " + std::to_string(sh.level));
-            if (sh.level == -1) io::refuse(kTool, "refinement level -1 (cell removal)");
+            sh.distance = mode == "distance";
+            // shellSurfaces::setAndCheckLevels
+            for (std::size_t j = 0; j < nums.size(); j += 2) {
+                sh.dists.push_back(nums[j]);
+                sh.levels.push_back(static_cast<label>(nums[j + 1]));
+                const label lv = sh.levels.back();
+                if (lv < -1) fatal("Shell " + shapes[g].name + " has illegal refinement level " + std::to_string(lv));
+                if (lv == -1) io::refuse(kTool, "refinement level -1 (cell removal)");
+                if (j > 0 && (sh.dists.back() <= sh.dists[sh.dists.size() - 2] || lv > sh.levels[sh.levels.size() - 2]))
+                    fatal("For refinement mode " + mode +
+                          " : Refinement should be specified in order of increasing distance (and decreasing "
+                          "refinement level).\nDistance:" +
+                          out.num(sh.dists.back()) + " refinementLevel:" + std::to_string(lv));
+            }
+            sh.level = sh.levels[0];
+            if (sh.distance) {
+                std::cout << "Refinement level according to distance to " << shapes[g].ioName << "\n";
+                for (std::size_t j = 0; j < sh.levels.size(); ++j)
+                    std::cout << "    level " << sh.levels[j] << " for all cells within " << out.num(sh.dists[j])
+                              << " metre.\n";
+            } else if (shapes[g].type == "triSurface" && !shapes[g].closed && !buildSideAddressing(shapes[g])) {
+                fatal("Shell " + shapes[g].name + " does not support testing for " + mode +
+                      "\nProbably it is not closed.");
+            }
             if (d.found("gapLevel")) {
                 const std::vector<double> gl = d.get<std::vector<double> >("gapLevel");
                 if (gl.size() != 3) fatal("gapLevel of shell " + shapes[g].name + " should be (n min max)");
@@ -4174,6 +4196,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             sh.gapMode = readGapMode(d);
             if (d.found("levelIncrement")) {
+                if (sh.distance) fatal("Unsupported mode distance");
                 std::vector<double> li;
                 for (const auto& t : d.lookupStream("levelIncrement"))
                     if (t.isNumber()) li.push_back(t.number());
@@ -4183,9 +4206,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 sh.dirMax = static_cast<label>(li[1]);
                 sh.dirIncrement = {static_cast<label>(li[2]), static_cast<label>(li[3]), static_cast<label>(li[4])};
             }
+            if (sh.distance && sh.gap[2] > 0)
+                fatal("'gapLevel' specification cannot be used with mode distance for shell " + shapes[g].ioName);
             shells.push_back(sh);
-            std::cout << "Refinement level " << sh.level << " for all cells " << mode << " " << shapes[g].ioName
-                      << "\n";
+            if (!sh.distance)
+                std::cout << "Refinement level " << sh.level << " for all cells " << mode << " " << shapes[g].ioName
+                          << "\n";
             if (d.found("levelIncrement"))
                 std::cout << "Additional directional refinement level for all cells " << mode << " " << shapes[g].ioName
                           << "\n";
@@ -4202,7 +4228,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             bool hasSurface = false;
             for (const Shell& sh : shells) {
                 const Shape& g = shapes[static_cast<std::size_t>(sh.geom)];
-                if (g.type != "triSurface" || g.tf.empty()) continue;
+                if (sh.distance || g.type != "triSurface" || g.tf.empty()) continue;
                 hasSurface = true;
                 for (const Vec3& q : g.tp) {
                     lo = Vec3{std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z)};
@@ -4213,7 +4239,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const Vec3 outsidePt = hi + (hi - lo);
                 for (const Shell& sh : shells) {
                     Shape& g = shapes[static_cast<std::size_t>(sh.geom)];
-                    if (g.type != "triSurface") continue;
+                    if (sh.distance || g.type != "triSurface") continue;
                     if (orientShell(g, outsidePt))
                         std::cout << "shellSurfaces : Flipped orientation of surface " << g.ioName << " so point "
                                   << out.vec(outsidePt) << " is outside.\n";
@@ -4222,11 +4248,27 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         }
         std::cout << "Read refinement shells in = " << timer.increment() << " s\n\n";
         std::cout << "Setting refinement level of surface to be consistent with shells.\n";
+        // shellSurfaces::findHigherLevel of one shell: `level` raised to the
+        // shell's level at p. Distance mode: the farthest band of a higher
+        // level is searched, then the band the nearest point lies in.
+        auto raiseByShell = [&](const Shell& shl, const Vec3& p, label level) {
+            const Shape& shp = shapes[static_cast<std::size_t>(shl.geom)];
+            if (!shl.distance) return shl.level > level && shp.inside(p) == shl.inside ? shl.level : level;
+            for (std::size_t j = shl.levels.size(); j-- > 0;) {
+                if (shl.levels[j] <= level) continue;
+                const LineHit h = nearestOnShape(shp, p, shl.dists[j] * shl.dists[j]);
+                if (!h.hit) return level;
+                const Vec3 dv = h.p - p;
+                const double dist = std::sqrt(dv.x * dv.x + dv.y * dv.y + dv.z * dv.z);
+                std::size_t k = 0;  // findLower + 1: the first band not below dist
+                while (k < shl.dists.size() && shl.dists[k] < dist) ++k;
+                return shl.levels[k];
+            }
+            return level;
+        };
         // shellSurfaces::findHigherLevel: the highest shell level above `level`.
         auto shellLevelAt = [&](const Vec3& p, label level) {
-            for (const Shell& shl : shells)
-                if (shl.level > level && shapes[static_cast<std::size_t>(shl.geom)].inside(p) == shl.inside)
-                    level = shl.level;
+            for (const Shell& shl : shells) level = raiseByShell(shl, p, level);
             return level;
         };
         // refinementSurfaces::setMinLevelFields: per triangle the level of its
@@ -4799,10 +4841,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     if (cached != -1)
                         level = std::max(level, cached);
                     else
-                        for (const Shell& shl : shells)
-                            if (shl.level > level &&
-                                shapes[static_cast<std::size_t>(shl.geom)].inside(h.p) == shl.inside)
-                                level = shl.level;
+                        level = shellLevelAt(h.p, level);
                     if (level > currentLevel[i]) {
                         surf[i] = static_cast<label>(si);
                         surfLevel[i] = level;
@@ -7007,10 +7046,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::vector<label> maxLevel(lv.begin(), lv.end());
                     for (const Shell& s : shells)
                         for (label c = 0; c < mesh.nCells; ++c)
-                            if (s.level > maxLevel[static_cast<std::size_t>(c)] &&
-                                shapes[static_cast<std::size_t>(s.geom)].inside(
-                                    g.cellCentres[static_cast<std::size_t>(c)]) == s.inside)
-                                maxLevel[static_cast<std::size_t>(c)] = s.level;
+                            maxLevel[static_cast<std::size_t>(c)] = raiseByShell(
+                                s, g.cellCentres[static_cast<std::size_t>(c)], maxLevel[static_cast<std::size_t>(c)]);
                     label nShell = 0;
                     for (label c = 0; c < mesh.nCells; ++c)
                         if (!marked[static_cast<std::size_t>(c)] &&

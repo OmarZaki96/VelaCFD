@@ -3252,12 +3252,17 @@ split cells, as in the DTCHull tutorials) as long as refinement stays away
 from them. `distributedTriSurfaceMesh` geometry is read as
 `triSurfaceMesh` (all its queries are the same in a serial run); the
 distributedTriSurfaceMesh and DTCHull tutorials are identical.
+Refinement regions of `mode distance` take `levels ((distance level)
+...)` in increasing distance and non-increasing level; a cell (or surface
+triangle, or intersection point) gets the level of the nearest band it
+lies in. A surface region whose name is an existing patch reuses that
+patch (type, groups and faces kept), as in annularCombustorTurbine.
 
 Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
 `surfaceIndex` (compressed with `writeCompression on`) and the log are OpenFOAM's; the mesh goes to constant
 (`-overwrite`) or the next time.
 
-Refused (not approximated): open triangulated shells, `mergeAcrossPatches`, binary or compressed extendedFeatureEdgeMesh files, `distance` shells, `gapLevelIncrement`, directional smoothing (`smoothDirection`),
+Refused (not approximated): open triangulated shells (in inside/outside mode), `mergeAcrossPatches`, binary or compressed extendedFeatureEdgeMesh files, `gapLevelIncrement`, directional smoothing (`smoothDirection`),
 `perpendicularAngle`, `minVolCollapseRatio`, `releasePoints`, `avoidDiagonal`,
 `baffleFeaturePoints`, `detectBaffles false`,
 face splitting (`nFaceSplitInterval`), `nSmoothInternal`, `strictRegionSnap`, snapping
