@@ -1946,7 +1946,8 @@ of a linear-elastic solid.
   `div(sigmaD - (2 mu + lambda) grad(D))` with `compactNormalStress yes`,
   otherwise the divergence of the D equation's face flux plus
   `div(sigmaD)`, with `sigmaD = mu twoSymm(grad D) + lambda I tr(grad D)`.
-  `d2dt2Schemes` `steadyState` or `Euler`.
+  `d2dt2Schemes` `steadyState` or `Euler`; `div(sigmaD)` `Gauss linear` or
+  `Gauss cubic`.
 - **tractionDisplacement** patches set their gradient from `traction` and
   `pressure`: `((t - p n)/rho + (2 mu + lambda) snGrad(D) - n.sigmaD)/(2 mu
   + lambda)` (+ `n 3K alpha T/(2 mu + lambda)`).
@@ -1973,10 +1974,16 @@ present, otherwise a copy of `D`): each iteration solves
 and `sigmaD`. `sigmaExp = (lambda - mu) grad(Dcorr) + mu grad(Dcorr)^T +
 lambda I tr(grad(Dcorr))`. `tractionDisplacement` patches on `Dcorr` use
 `((t - p n)/rho - n.(sigmaD + sigmaExp))/(2 mu + lambda)`. There is no
-thermal stress. `div(sigmaD)` must be `Gauss linear` (the beamEndLoad
-tutorial's `Gauss cubic` is refused by name; the gate switches it to linear).
+thermal stress. The divergence (`div((sigmaExp+sigmaD))`) is `Gauss linear`
+or `Gauss cubic`, as for solidDisplacementFoam's `div(sigmaD)`: the cubic
+form adds OpenFOAM's cubic correction of each tensor row to the linear
+face values (zero on boundary faces; meshes with coupled patches are
+refused).
 
-Validation: beamEndLoad (500 iterations) and a variant with nu 0.3 and
-accelerationFactor 0.1 match v1912 to about 1e-13. With plane strain that
+Validation: the beamEndLoad tutorial as it is (Gauss cubic gradients and
+divergence, 500 iterations) and a Gauss linear variant with nu 0.3 and
+accelerationFactor 0.1 match v1912 to about 1e-13; plateHole with Gauss
+cubic (compact and non-compact normal stress) to about 1e-13. Each cubic
+case also fails when switched to Gauss linear. With plane strain that
 variant diverges in v1912 as well, so the gate keeps plane stress.
 

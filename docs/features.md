@@ -514,7 +514,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | Dictionary | Supported |
 |---|---|
 | ddtSchemes | steadyState, Euler, backward [ddtPhiCoeff], CrankNicolson <psi>, localEuler (interFoam, rhoPimpleFoam) |
-| gradSchemes | Gauss linear, Gauss pointLinear (as linear), leastSquares, cellLimited/cellMDLimited <grad> <k> |
+| gradSchemes | Gauss linear, Gauss pointLinear (as linear), Gauss cubic (scalars and vectors, uncoupled meshes), leastSquares, cellLimited/cellMDLimited <grad> <k> |
 | divSchemes | [bounded] Gauss <interpolation>, interpolation = linear, upwind, linearUpwind <grad>, linearUpwindV <grad>, LUST <grad>, cubic, interfaceCompression, limitedLinear <k>, vanLeer, vanAlbada, MUSCL, Minmod (and their V forms; the bounded 01 forms of limitedLinear, vanLeer, MUSCL and Minmod) |
 | laplacianSchemes | Gauss linear <snGrad> |
 | snGradSchemes | corrected, uncorrected, orthogonal, limited [corrected] <k> |

@@ -66,7 +66,7 @@ void interpLinear(const FvView v, const T* vi, const T* vb, T* out) {
 
 // ----------------------------------------------------------- gradient
 template <class T>
-void gaussGradKernel(const FvView v, const T* vi, const T* vb, GradType<T>* g) {
+void gaussGradKernel(const FvView v, const T* vi, const T* vb, GradType<T>* g, const T* corr = nullptr) {
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
             GradType<T> G{};
@@ -74,7 +74,8 @@ void gaussGradKernel(const FvView v, const T* vi, const T* vb, GradType<T>* g) {
                 const label f = v.m.cellFaces[k];
                 if (f < v.m.nInternalFaces) {
                     const scalar w = v.m.weights[f];
-                    const T vf = w * (vi[v.m.owner[f]] - vi[v.m.neighbour[f]]) + vi[v.m.neighbour[f]];
+                    T vf = w * (vi[v.m.owner[f]] - vi[v.m.neighbour[f]]) + vi[v.m.neighbour[f]];
+                    if (corr) vf += corr[f];
                     const scalar s = v.m.owner[f] == c ? scalar(1) : scalar(-1);
                     G += s * outerProduct(v.m.Sf[f], vf);
                 } else {
@@ -773,6 +774,28 @@ void tangentialFluxKernel(const FvView v, const Vec3* corrV, const GradType<T>* 
         });
 }
 
+// The cubic correction is zero on boundary faces here, as OpenFOAM has it
+// on uncoupled patches; on coupled ones (cyclic*, processor) it is not, so
+// Gauss cubic gradients and divergences refuse those meshes.
+void refuseCubicOnCoupled(const FvContext& ctx, const std::string& what) {
+    for (const auto& p : ctx.patches()) {
+        if (p.type.rfind("cyclic", 0) == 0 || p.type.rfind("processor", 0) == 0) {
+            io::refuse("gradSchemes", what + " on a mesh with the coupled patch " + p.name + " (" + p.type +
+                                          "; Gauss cubic is supported on uncoupled meshes)");
+        }
+    }
+}
+
+// Row r of each tensor as a vector.
+void tensorRowKernel(label n, const Tensor* t, int r, Vec3* out) {
+    if (n <= 0) return;
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const Tensor& a = t[i];
+            out[i] = r == 0 ? Vec3{a.xx, a.xy, a.xz} : r == 1 ? Vec3{a.yx, a.yy, a.yz} : Vec3{a.zx, a.zy, a.zz};
+        });
+}
+
 }  // namespace
 
 // ==================================================================== fvc
@@ -836,6 +859,18 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
     const T* vb = vf.boundary().data();
     if (s.kind == GradScheme::Kind::leastSquares) {
         lsGradKernel(v, vi, vb, g.internal().data());
+    } else if (s.kind == GradScheme::Kind::gaussCubic) {
+        // Face values linear + the cubic correction, which takes the Gauss
+        // linear gradient of the field (OpenFOAM's cubic::correction).
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            refuseCubicOnCoupled(ctx, "Gauss cubic gradient of " + vf.name());
+            const auto g0 = grad(vf, GradScheme{});
+            Array<T> corr(ctx.nFaces());
+            cubicCorr<T>(v, vi, g0.internal().data(), corr.data());
+            gaussGradKernel(v, vi, vb, g.internal().data(), corr.data());
+        } else {
+            io::refuse("gradSchemes", "Gauss cubic gradient of " + vf.name() + " (scalars and vectors are supported)");
+        }
     } else {
         gaussGradKernel(v, vi, vb, g.internal().data());
     }
@@ -980,6 +1015,45 @@ volVectorField div(const volTensorField& vf) {
             if (f < v.m.nInternalFaces) {
                 const scalar w = v.m.weights[f];
                 tf = w * (vi[v.m.owner[f]] - vi[v.m.neighbour[f]]) + vi[v.m.neighbour[f]];
+            } else {
+                tf = vb[f - v.m.nInternalFaces];
+            }
+            pf[f] = v.active(f) * dot(v.m.Sf[f], tf);
+        });
+    auto out = derivedField<Vec3>(ctx, "div(" + vf.name() + ")");
+    surfaceSumKernel(v, fl.data(), 1, true, false, out.internal().data());
+    out.correctBoundaryConditions();
+    return out;
+}
+
+volVectorField div(const volTensorField& vf, bool cubic) {
+    if (!cubic) return div(vf);
+    vf.updateGhosts();
+    const FvContext& ctx = vf.context();
+    refuseCubicOnCoupled(ctx, "Gauss cubic divergence of " + vf.name());
+    const FvView v = ctx.view();
+    // The cubic correction of each tensor row (a vector field: its Gauss
+    // linear gradient per component, as OpenFOAM's cubic::correction).
+    Array<Vec3> corr[3] = {Array<Vec3>(ctx.nFaces()), Array<Vec3>(ctx.nFaces()), Array<Vec3>(ctx.nFaces())};
+    for (int r = 0; r < 3; ++r) {
+        volVectorField row(ctx, vf.name() + "_row", Vec3{}, "calculated");
+        tensorRowKernel(vf.internal().size(), vf.internal().data(), r, row.internal().data());
+        tensorRowKernel(vf.boundary().size(), vf.boundary().data(), r, row.boundary().data());
+        const auto g = grad(row, GradScheme{});
+        cubicCorr<Vec3>(v, row.internal().data(), g.internal().data(), corr[r].data());
+    }
+    Array<Vec3> fl(ctx.nFaces());
+    Vec3* pf = fl.data();
+    const Tensor* vi = vf.internal().data();
+    const Tensor* vb = vf.boundary().data();
+    const Vec3 *c0 = corr[0].data(), *c1 = corr[1].data(), *c2 = corr[2].data();
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            Tensor tf;
+            if (f < v.m.nInternalFaces) {
+                const scalar w = v.m.weights[f];
+                tf = w * (vi[v.m.owner[f]] - vi[v.m.neighbour[f]]) + vi[v.m.neighbour[f]];
+                tf = tf + Tensor(c0[f].x, c0[f].y, c0[f].z, c1[f].x, c1[f].y, c1[f].z, c2[f].x, c2[f].y, c2[f].z);
             } else {
                 tf = vb[f - v.m.nInternalFaces];
             }
