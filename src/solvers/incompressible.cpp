@@ -116,7 +116,12 @@ void RunTime::adjustDeltaTForWrite() {
     if (wi <= 0) return;
     const double toNext = std::max(0.0, double(writeTimeIndex_ + 1) * wi - (t_ - start_));
     const double nSteps = toNext / dt_;
-    if (nSteps < 2147483647.0) {
+    if (nSteps < 2147483647.0 && io::foundationDialect()) {
+        // OpenFOAM 13: allow up to 1% longer steps before splitting, and
+        // no limit on the change.
+        const long long n = static_cast<long long>(nSteps + 0.99);
+        if (n > 0) dt_ = toNext / static_cast<double>(n);
+    } else if (nSteps < 2147483647.0) {
         const double nStepsToNext = std::max(1.0, std::round(nSteps));
         const double newDt = toNext / nStepsToNext;
         dt_ = newDt >= dt_ ? std::min(newDt, 2.0 * dt_) : std::max(newDt, 0.2 * dt_);

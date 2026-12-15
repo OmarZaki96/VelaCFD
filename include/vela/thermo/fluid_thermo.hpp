@@ -32,11 +32,13 @@
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
+#include "vela/thermo/liquid_properties.hpp"
 
 namespace vela::thermo {
 
 // Physical constants as OpenFOAM's etc/controlDict (SI): RR = 1000 NA k.
 inline constexpr double kAvogadro = 6.0221417930e+23;
+inline constexpr double kAvogadroFoundation = 6.02214e+23;
 inline constexpr double kBoltzmann = 1.38065e-23;
 double universalGasConstant();  // J/(kmol K)
 
@@ -52,8 +54,8 @@ VELA_HD inline scalar thermoSqrt(scalar x) {
 // selected transport / thermo / equation of state / energy combination.
 struct ThermoProperties {
     enum Energy : int { sensibleEnthalpy = 0, sensibleInternalEnergy = 1, absoluteEnthalpy = 2 };
-    enum Capacity : int { hConst = 0, eConst = 1, janaf = 2, hPolynomial = 3 };
-    enum Transport : int { constTransport = 0, sutherland = 1, constIso = 2, polynomial = 3, WLF = 4 };
+    enum Capacity : int { hConst = 0, eConst = 1, janaf = 2, hPolynomial = 3, liquidCapacity = 4 };
+    enum Transport : int { constTransport = 0, sutherland = 1, constIso = 2, polynomial = 3, WLF = 4, liquidTransport = 5 };
     enum EquationOfState : int {
         perfectGas = 0,
         rhoConst = 1,
@@ -63,7 +65,8 @@ struct ThermoProperties {
         icoPolynomial = 5,
         Boussinesq = 6,
         adiabaticPerfectFluid = 7,
-        PengRobinsonGas = 8
+        PengRobinsonGas = 8,
+        liquid = 9
     };
     static constexpr int kPoly = 8;  // coefficients of the <8> polynomials
 
@@ -140,6 +143,18 @@ struct ThermoProperties {
     scalar hC[kPoly + 1] = {};
     scalar muC[kPoly] = {};
     scalar kappaC[kPoly] = {};
+
+    // liquidProperties (OpenFOAM Foundation `properties liquid`): NSRDS
+    // functions of T, each packed as {form, c0..c5} into a coefficient
+    // array the liquid does not otherwise use: rho in rhoC, Cp in CpC, h in
+    // hC, mu in muC, kappa in kappaC, sigma in lo. Hf holds h(Tstd).
+    VELA_HD static scalar nsrds(const scalar* a, scalar T) {
+        NsrdsFunc f;
+        f.form = static_cast<int>(a[0]);
+        for (int i = 0; i < 6; ++i) f.c[i] = static_cast<double>(a[i + 1]);
+        return static_cast<scalar>(f(static_cast<double>(T)));
+    }
+    VELA_HD scalar liquidSigma(scalar T) const { return nsrds(lo, T); }
 
     // c0 + c1 x + c2 x^2 + ... summed in order, the powers by repeated
     // multiplication (OpenFOAM's Polynomial::value).
@@ -253,6 +268,7 @@ struct ThermoProperties {
 
     VELA_HD scalar rho(scalar p, scalar T) const {
         if (eos == rPolynomial) return scalar(1) / (C[0] + (C[1] + C[2] * T - C[4] * p) * T - C[3] * p);
+        if (eos == liquid) return nsrds(rhoC, T);
         if (eos == icoPolynomial) return poly(rhoC, T);
         if (eos == Boussinesq) return rho0 * (scalar(1) - beta * (T - T0));
         if (eos == PengRobinsonGas) return p / (prZ(p, T) * R * T);
@@ -288,25 +304,31 @@ struct ThermoProperties {
     // janaf and hPolynomial (Cp polynomials) behave as hConst: E = H - p/rho.
     VELA_HD scalar Cv(scalar p, scalar T) const { return capacity == eConst ? c : Cp(p, T) - CpMCv(p, T); }
     VELA_HD scalar Cp(scalar p, scalar T) const {
-        return capacity == hConst        ? c + eosCp(p, T)
-               : capacity == janaf       ? janafCp(T) + eosCp(p, T)
+        return capacity == hConst           ? c + eosCp(p, T)
+               : capacity == liquidCapacity ? nsrds(CpC, T)
+               : capacity == janaf          ? janafCp(T) + eosCp(p, T)
                : capacity == hPolynomial ? poly(CpC, T) + eosCp(p, T)
                                          : c + CpMCv(p, T);
     }
     VELA_HD scalar Hs(scalar p, scalar T) const {
-        return capacity == hConst        ? (c * (T - Tref) + heRef) + eosH(p, T)
-               : capacity == janaf       ? (janafHa(T) + eosH(p, T)) - janafHc()
+        return capacity == hConst           ? (c * (T - Tref) + heRef) + eosH(p, T)
+               : capacity == liquidCapacity ? nsrds(hC, T) - Hf
+               : capacity == janaf          ? (janafHa(T) + eosH(p, T)) - janafHc()
                : capacity == hPolynomial ? (poly(hC, T) + eosH(p, T)) - Hf
                                          : (c * (T - Tref) + heRef) + p / rho(p, T);
     }
     VELA_HD scalar Es(scalar p, scalar T) const {
-        return capacity == eConst ? c * (T - Tref) + heRef : Hs(p, T) - p / rho(p, T);
+        // OpenFOAM's liquidProperties: es = hs.
+        return capacity == eConst           ? c * (T - Tref) + heRef
+               : capacity == liquidCapacity ? Hs(p, T)
+                                            : Hs(p, T) - p / rho(p, T);
     }
     // Absolute enthalpy: the sensible enthalpy plus the heat of formation
     // (eConst: (Es + Hf) + p/rho; janaf and hPolynomial: their polynomials).
     VELA_HD scalar Ha(scalar p, scalar T) const {
-        return capacity == janaf         ? janafHa(T) + eosH(p, T)
-               : capacity == hPolynomial ? poly(hC, T) + eosH(p, T)
+        return capacity == janaf            ? janafHa(T) + eosH(p, T)
+               : capacity == liquidCapacity ? nsrds(hC, T)
+               : capacity == hPolynomial    ? poly(hC, T) + eosH(p, T)
                : capacity == eConst      ? ((c * (T - Tref) + heRef) + Hf) + p / rho(p, T)
                                          : Hs(p, T) + Hf;
     }
@@ -330,12 +352,14 @@ struct ThermoProperties {
     VELA_HD scalar mu(scalar /*p*/, scalar T) const {
         if (transport == constIso) return scalar(0);
         if (transport == polynomial) return poly(muC, T);
+        if (transport == liquidTransport) return nsrds(muC, T);
         if (transport == WLF) return mu0 * std::exp(-C1 * (T - Tr) / (C2 + T - Tr));
         return transport == constTransport ? mu0 : As * thermoSqrt(T) / (scalar(1) + Ts / T);
     }
     VELA_HD scalar kappa(scalar p, scalar T) const {
         if (transport == constIso) return kappa0;
         if (transport == polynomial) return poly(kappaC, T);
+        if (transport == liquidTransport) return nsrds(kappaC, T);
         if (transport == constTransport || transport == WLF) return Cp(p, T) * mu(p, T) * rPr;
         const scalar cv = Cv(p, T);
         return mu(p, T) * cv * (scalar(1.32) + scalar(1.77) * R / cv);
