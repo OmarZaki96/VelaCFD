@@ -107,6 +107,11 @@ public:
     label primaryPatch() const;
     void addSources(label primaryFace, double mass, const Vec3& momentum, double pressure, double energy);
     std::vector<scalar> primaryPatchDelta() const;
+    // The film's wet fraction alpha and surface velocity Us (sqrt(2) U of
+    // the face cells, laminar film) on the primary patch faces (patch
+    // order): filmPyrolysisVelocityCoupled.
+    std::vector<double> primaryPatchAlpha() const;
+    std::vector<double> primaryPatchUs() const;
 
     // The film's sources to the primary region (thermoSingleLayer::Srho,
     // Srho(vapour) and Sh with standardPhaseChange): the mass and energy

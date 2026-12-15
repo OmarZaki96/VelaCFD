@@ -678,6 +678,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "totalFlowRateAdvectiveDiffusive (fireFoam)",
             "semiPermeableBaffleMassFraction, semiPermeableBaffleVelocity (reactingFoam)",
             "mappedFlowRate (fireFoam with a pyrolysis region)",
+            "filmPyrolysisVelocityCoupled (fireFoam with a surface film over a pyrolysis region)",
             "totalPressure",
             "uniformTotalPressure",
             "rotatingTotalPressure",
@@ -1301,6 +1302,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "semiPermeableBaffleVelocity")
             return std::make_unique<SemiPermeableBaffleVelocityPatchField>(ctx, patchi, spec);
         if (t == "mappedFlowRate") return std::make_unique<MappedFlowRatePatchField>(ctx, patchi, spec);
+        if (t == "filmPyrolysisVelocityCoupled") {
+            if (!filmPyrolysisCoupling)
+                io::refuse(
+                    "filmPyrolysisVelocityCoupled",
+                    "patch " + p.name + ": " + t + " couples fireFoam's gas to its surface film and pyrolysis regions");
+            return std::make_unique<FilmPyrolysisVelocityPatchField>(ctx, patchi, spec);
+        }
         if (t == "interstitialInletVelocity")
             return std::make_unique<InterstitialInletVelocityPatchField>(ctx, patchi, spec);
         if (t == "variableHeightFlowRateInletVelocity")
@@ -1344,18 +1352,18 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                 ctx, patchi, spec, AtmBoundaryLayerInletPatchField<Vec3>::Quantity::velocity);
     } else {
         if (t == "pressureInletOutletVelocity" || t == "flowRateInletVelocity" || t == "surfaceNormalFixedValue" ||
-            t == "mappedFlowRate" || t == "freestreamVelocity" || t == "fluxCorrectedVelocity" ||
-            t == "interstitialInletVelocity" || t == "freestreamVelocity" || t == "partialSlip" ||
-            t == "maxwellSlipU" || t == "supersonicFreestream" || t == "SRFVelocity" || t == "SRFWallVelocity" ||
-            t == "SRFFreestreamVelocity" || t == "adjointOutletVelocity" || t == "rotatingWallVelocity" ||
-            t == "cylindricalInletVelocity" || t == "swirlInletVelocity" || t == "fixedShearStress" ||
-            t == "pressureInletOutletParSlipVelocity" || t == "fixedNormalInletOutletVelocity" || t == "waveVelocity" ||
-            t == "atmBoundaryLayerInletVelocity" || t == "rotatingPressureInletOutletVelocity" ||
-            t == "pressureInletVelocity" || t == "pressureInletUniformVelocity" ||
-            t == "pressureDirectedInletVelocity" || t == "pressureDirectedInletOutletVelocity" ||
-            t == "pressureNormalInletOutletVelocity" || t == "uniformNormalFixedValue" ||
-            t == "matchedFlowRateOutletVelocity" || t == "turbulentDFSEMInlet" || t == "turbulentDigitalFilterInlet" ||
-            t == "JohnsonJacksonParticleSlip" || t == "flowRateOutletVelocity" ||
+            t == "mappedFlowRate" || t == "filmPyrolysisVelocityCoupled" || t == "freestreamVelocity" ||
+            t == "fluxCorrectedVelocity" || t == "interstitialInletVelocity" || t == "freestreamVelocity" ||
+            t == "partialSlip" || t == "maxwellSlipU" || t == "supersonicFreestream" || t == "SRFVelocity" ||
+            t == "SRFWallVelocity" || t == "SRFFreestreamVelocity" || t == "adjointOutletVelocity" ||
+            t == "rotatingWallVelocity" || t == "cylindricalInletVelocity" || t == "swirlInletVelocity" ||
+            t == "fixedShearStress" || t == "pressureInletOutletParSlipVelocity" ||
+            t == "fixedNormalInletOutletVelocity" || t == "waveVelocity" || t == "atmBoundaryLayerInletVelocity" ||
+            t == "rotatingPressureInletOutletVelocity" || t == "pressureInletVelocity" ||
+            t == "pressureInletUniformVelocity" || t == "pressureDirectedInletVelocity" ||
+            t == "pressureDirectedInletOutletVelocity" || t == "pressureNormalInletOutletVelocity" ||
+            t == "uniformNormalFixedValue" || t == "matchedFlowRateOutletVelocity" || t == "turbulentDFSEMInlet" ||
+            t == "turbulentDigitalFilterInlet" || t == "JohnsonJacksonParticleSlip" || t == "flowRateOutletVelocity" ||
             t == "translatingWallVelocity" || t == "variableHeightFlowRateInletVelocity" ||
             t == "outletPhaseMeanVelocity")
             wrongRank<T>(t, p, "vector");
