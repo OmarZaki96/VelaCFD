@@ -8,11 +8,22 @@
 #include <vector>
 
 #include "vela/core/exec.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
+#include "vela/parallel/shared_points.hpp"
 
 namespace vela::lagrangian {
 
-PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry& geometry) {
+PointInterpolation::~PointInterpolation() = default;
+
+PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry& geometry,
+                                       const io::MeshExtras* extras) {
     using sz = std::size_t;
+    if (parallel::active()) {
+        if (!extras) throw std::logic_error("PointInterpolation: a decomposed run needs the boundary-file entries");
+        shared_ = std::make_unique<parallel::SharedPoints>(mesh, parallel::processorPatches(mesh, *extras));
+    }
     nPoints_ = mesh.nPoints();
     nCells_ = mesh.nCells;
     const label ni = mesh.nInternalFaces(), nf = mesh.nFaces();
@@ -30,6 +41,8 @@ PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry&
                 patchPoint[static_cast<sz>(mesh.faceVertices[static_cast<sz>(k)])] = 1;
         }
     }
+    // A point on a proper patch of any processor is a patch point on all.
+    if (shared_) shared_->orFlags(patchPoint);
     // Sources per point: cells (non-patch points) or proper boundary faces.
     std::vector<std::vector<label>> src(static_cast<sz>(nPoints_));
     for (label f = 0; f < nf; ++f) {
@@ -48,13 +61,17 @@ PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry&
     }
     std::vector<label> off(static_cast<sz>(nPoints_) + 1, 0), ids;
     std::vector<scalar> w;
+    // Inverse distances and their sum per point (summed over the copies of
+    // a shared point).
+    std::vector<std::vector<double>> wps(static_cast<sz>(nPoints_));
+    std::vector<double> sums(static_cast<sz>(nPoints_), 0.0);
     for (label p = 0; p < nPoints_; ++p) {
         auto& s = src[static_cast<sz>(p)];
         std::sort(s.begin(), s.end());
         s.erase(std::unique(s.begin(), s.end()), s.end());
         const Vec3& x = mesh.points[static_cast<sz>(p)];
         double sum = 0;
-        std::vector<double> wp;
+        std::vector<double>& wp = wps[static_cast<sz>(p)];
         for (label id : s) {
             const Vec3& c = id < nCells_ ? geometry.cellCentres[static_cast<sz>(id)]
                                          : geometry.faceCentres[static_cast<sz>(ni + id - nCells_)];
@@ -62,9 +79,15 @@ PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry&
             wp.push_back(1.0 / std::sqrt(dx * dx + dy * dy + dz * dz));
             sum += wp.back();
         }
+        sums[static_cast<sz>(p)] = sum;
+    }
+    if (shared_) shared_->sum(sums, 1);
+    for (label p = 0; p < nPoints_; ++p) {
+        const auto& s = src[static_cast<sz>(p)];
+        const std::vector<double>& wp = wps[static_cast<sz>(p)];
         for (std::size_t i = 0; i < s.size(); ++i) {
             ids.push_back(s[i]);
-            w.push_back(static_cast<scalar>(wp[i] / sum));
+            w.push_back(static_cast<scalar>(wp[i] / sums[static_cast<sz>(p)]));
         }
         off[static_cast<sz>(p) + 1] = static_cast<label>(ids.size());
     }
@@ -180,6 +203,30 @@ PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry&
         cornerP.push_back(pt);
         cornerT.push_back(T);
     }
+    if (shared_) {
+        // pointConstraints combines the constraints of a shared point's
+        // copies. Where every copy has the same kind of constraint (a
+        // symmetry plane crossing a processor boundary) the combination is
+        // each copy's own; other mixtures are refused.
+        std::vector<double> k(static_cast<sz>(nPoints_) * 3, 0.0);
+        for (label pt : shared_->points()) {
+            const double f = cFirst[static_cast<sz>(pt)];
+            k[static_cast<sz>(pt) * 3] = 1;
+            k[static_cast<sz>(pt) * 3 + 1] = f;
+            k[static_cast<sz>(pt) * 3 + 2] = f * f;
+        }
+        shared_->sum(k, 3);
+        bool mixed = false;
+        for (label pt : shared_->points()) {
+            const double n = k[static_cast<sz>(pt) * 3], s1 = k[static_cast<sz>(pt) * 3 + 1],
+                         s2 = k[static_cast<sz>(pt) * 3 + 2];
+            if (n * s2 != s1 * s1) mixed = true;
+        }
+        if (parallel::any(mixed))
+            io::refuse("parallel",
+                       "cellPoint interpolation where processor boundaries meet symmetry patches "
+                       "differently on each side is not supported yet in decomposed runs");
+    }
     symPoints_.assign(symP);
     symNormals_.assign(symN);
     cornerPoints_.assign(cornerP);
@@ -202,14 +249,35 @@ void interp(label n, label nCells, const label* off, const label* ids, const sca
 }
 }  // namespace
 
+template <class T>
+void PointInterpolation::syncShared(Array<T>& out) const {
+    // syncPointList(plusEqOp): each shared point's value is the sum of its
+    // copies' partial sums.
+    if (!shared_) return;
+    constexpr int nc = sizeof(T) / sizeof(scalar);
+    std::vector<T> h = out.toHost();
+    std::vector<double> v(h.size() * nc);
+    for (std::size_t p = 0; p < h.size(); ++p)
+        for (int c = 0; c < nc; ++c)
+            v[p * nc + static_cast<std::size_t>(c)] = reinterpret_cast<const scalar*>(&h[p])[c];
+    shared_->sum(v, nc);
+    for (label p : shared_->points())
+        for (int c = 0; c < nc; ++c)
+            reinterpret_cast<scalar*>(&h[static_cast<std::size_t>(p)])[c] =
+                static_cast<scalar>(v[static_cast<std::size_t>(p) * nc + static_cast<std::size_t>(c)]);
+    out.assign(h);
+}
+
 void PointInterpolation::interpolate(const Array<scalar>& in, const Array<scalar>& b, Array<scalar>& out) const {
     if (out.size() != nPoints_) out.resize(nPoints_);
     interp(nPoints_, nCells_, offsets_.data(), sources_.data(), weights_.data(), in.data(), b.data(), out.data());
+    syncShared(out);
 }
 
 void PointInterpolation::interpolate(const Array<Vec3>& in, const Array<Vec3>& b, Array<Vec3>& out) const {
     if (out.size() != nPoints_) out.resize(nPoints_);
     interp(nPoints_, nCells_, offsets_.data(), sources_.data(), weights_.data(), in.data(), b.data(), out.data());
+    syncShared(out);
     // pointConstraints::constrain: the symmetry patch fields' evaluate (in
     // patch order), then constrainCorners.
     Vec3* o = out.data();

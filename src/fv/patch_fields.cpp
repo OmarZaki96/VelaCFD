@@ -1166,10 +1166,6 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
     }
     if (t == lumpedMassWallTemperatureType()) {
-        if (!regionCoupling)
-            io::refuse("lumpedMassWallTemperature",
-                       "patch " + p.name +
-                           ": supported in multi-region cases (chtMultiRegionSimpleFoam, chtMultiRegionFoam) only");
         // As v1912: refValue and value from "value", refGrad 0, value
         // fraction 1 (a restart's written coefficients are not read).
         if (spec.value.empty() && p.size > 0) throw std::runtime_error("patch " + p.name + ": missing entry 'value'");
@@ -1179,7 +1175,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (spec.dict)
             for (const char* k : {"Cp", "mass", "kappaMethod", "kappa", "refValue", "refGradient", "valueFraction"})
                 if (const io::Entry* e = spec.dict->findEntry(k)) e->markUsed();
-        return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
+        // Multi-region solvers update the condition themselves.
+        if (regionCoupling) return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
+        if constexpr (std::is_same_v<T, scalar>) {
+            return std::make_unique<LumpedMassWallTemperaturePatchField>(ctx, patchi, spec);
+        } else {
+            wrongRank<T>(t, p, "scalar");
+        }
     }
     if (t == "greyDiffusiveRadiationViewFactor") {
         // qr of the viewFactor radiation model, which sets the values.

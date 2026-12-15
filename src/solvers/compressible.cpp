@@ -2740,7 +2740,7 @@ void CompressibleSolver::writeFieldsRho() {
     writeRefinedMesh();
     writeLayerMesh();
     if (baffleRegion_) baffleRegion_->write(time_->value(), time_->timeIndex(), time_->deltaT());
-    fvOptions_->write(case_.dir() + "/" + time_->timeName());
+    fvOptions_->write(case_.dataDir() + "/" + time_->timeName());
     case_.purgeOldTimes();
     const auto t1 = std::chrono::steady_clock::now();
     writeSeconds_ += std::chrono::duration<double>(t1 - t0).count();

@@ -181,7 +181,7 @@ std::string CompressibleSolver::hydrostaticPressure(const functionObjects::Hydro
     const fv::FvContext& ctx = *ctx_;
     fv::volScalarField& ph = *r.phRgh;
     const std::string tn = time_->timeName();
-    const std::string dir = case_.dir() + "/" + tn + "/";
+    const std::string dir = case_.dataDir() + "/" + tn + "/";
     const io::WriteOptions wo = case_.control().writeOptions();
     const int eos = thermo_->properties().eos;
     const bool incompressible = eos == thermo::ThermoProperties::rhoConst ||

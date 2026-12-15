@@ -87,8 +87,22 @@ Refused by name (`unsupported [...]`): steady clouds,
 other forces, injection models, size distributions and interaction models,
 `cloudFunctions`, other collision models, clouds that reach
 wedge or cyclic patches, cellPoint interpolation of `U` on meshes
-with wedge patches, the pre-v1706 `positions`-only cloud format and
-`-parallel`.
+with wedge patches and the pre-v1706 `positions`-only cloud format.
+
+Decomposed runs (`-parallel`) follow v1912's parallel clouds: a parcel that
+reaches a processor boundary finishes its step on the neighbouring
+processor (parcels pass on in ascending neighbour order until none is left
+moving), each processor draws from its own random numbers (seeded with
+its processor number), and the draws OpenFOAM makes on the master (cone
+directions, patch injection areas, the injection-count draw) are shared.
+A parcel injected at a point belongs to the highest-numbered processor
+that finds its cell. `cellPoint` interpolation adds the contributions of
+every processor to the points they share. The cloud summary and the
+spray penetration are those of the whole cloud. Pair collisions and MPPIC
+clouds are refused in decomposed runs for now, and so are
+`processorCyclic` patches. The gate case `aachenBombSpray` in
+`tests/parallel/parallel_validation.sh` compares a decomposed sprayFoam run
+parcel by parcel with OpenFOAM's on every processor.
 
 ## Particle collisions (pairCollision)
 
