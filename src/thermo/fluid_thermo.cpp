@@ -6,6 +6,7 @@
 // constant/thermophysicalProperties.
 #include "vela/thermo/fluid_thermo.hpp"
 
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
@@ -16,6 +17,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/patch_fields.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
@@ -244,10 +246,46 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     // OpenFOAM Foundation's multicomponentMixture mixes the thermodynamic and
     // transport coefficients by mass fraction, as v1912's
     // multiComponentMixture; its defaultSpecie is v1912's inertSpecie.
+    // With chemistry on, its reactions are chemistryProperties' `reactions`
+    // (v1912: reactingMixture with a foamChemistryFile).
+    io::Dictionary foundationChem;
+    bool foundationReacting = false;
     if (io::foundationDialect() && mixture == "multicomponentMixture") {
         mixture = "multiComponentMixture";
         if (s.dict.found("defaultSpecie") && !s.dict.found("inertSpecie"))
             s.dict.setText("inertSpecie", s.dict.get<std::string>("defaultSpecie"));
+        const std::filesystem::path cpf = std::filesystem::path(source).parent_path() / "chemistryProperties";
+        std::error_code ec;
+        if (cp && std::filesystem::is_regular_file(cpf, ec)) {
+            foundationChem = io::readDictionary(cpf.string(), cp->parseOptions());
+            if (foundationChem.getOrDefault<bool>("chemistry", true) && foundationChem.findDict("reactions")) {
+                mixture = "reactingMixture";
+                foundationReacting = true;
+                // OpenFOAM 13 reaction types drop v1912's "Reaction" suffix.
+                io::Dictionary& rs = *foundationChem.findDict("reactions");
+                for (const std::string& k : rs.keys()) {
+                    io::Dictionary* r = rs.findDict(k);
+                    if (!r || !r->found("type")) continue;
+                    std::string t = r->get<std::string>("type");
+                    // ... and capitalise the rate type: reversibleThirdBodyArrhenius
+                    // is v1912's reversiblethirdBodyArrheniusReaction.
+                    for (const char* pre : {"nonEquilibriumReversible", "irreversible", "reversible"}) {
+                        const std::string p = pre;
+                        if (t.compare(0, p.size(), p) != 0) continue;
+                        for (const char* lower : {"thirdBody", "powerSeries", "infinite"}) {
+                            const std::string l = lower;
+                            if (t.size() >= p.size() + l.size() &&
+                                t.compare(p.size() + 1, l.size() - 1, l, 1, std::string::npos) == 0 &&
+                                t[p.size()] == static_cast<char>(std::toupper(static_cast<unsigned char>(l[0]))))
+                                t[p.size()] = l[0];
+                        }
+                        break;
+                    }
+                    if (t.size() < 8 || t.compare(t.size() - 8, 8, "Reaction") != 0) t += "Reaction";
+                    r->setText("type", t);
+                }
+            }
+        }
     }
     const auto refuseModel = [&](const std::string& what, const std::string& name, const std::string& supported) {
         io::refuse("thermophysicalProperties",
@@ -570,7 +608,16 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         // from foamChemistryFile and their thermo from foamChemistryThermoFile.
         const io::Dictionary* thermoDict = &s.dict;
         io::Dictionary chem, thermoFile;
-        if (mixture == "reactingMixture" || singleStep) {
+        if (foundationReacting) {
+            s.species = s.dict.get<std::vector<std::string>>("species");
+            foundationChem.setText(
+                "species", "(" + [&] {
+                    std::string l;
+                    for (const std::string& n : s.species) l += (l.empty() ? "" : " ") + n;
+                    return l;
+                }() + ")");
+            s.reactions = foundationChem;
+        } else if (mixture == "reactingMixture" || singleStep) {
             if (!cp) throw std::runtime_error(source + ": " + mixture + " needs a case directory");
             const io::Case& c = *cp;
             // v1912 defaults to chemkinReader (CHEMKINFile, ...).

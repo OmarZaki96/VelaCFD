@@ -131,6 +131,11 @@ set(VELA_CUDA_SOURCES
   src/fv/iso_advection.cpp
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
+  src/fv/fv_option_mass_source.cpp
+  src/fv/fv_option_volume_blockage.cpp
+  src/fv/fv_option_ou_force.cpp
+  src/fv/fv_option_solid_thermal_equilibrium.cpp
+  src/fv/fv_option_vof_turbulence_damping.cpp
   src/fv/fv_option_mangroves.cpp
   src/fv/fv_option_energy.cpp
   src/fv/mesh_motion.cpp

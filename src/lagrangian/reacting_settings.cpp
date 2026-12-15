@@ -193,7 +193,8 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
                    rel + ": the liquid phase components must be the thermophysicalProperties liquids, in order");
     }
 
-    // Phase change.
+    // Phase change (and the gas constant of the parcel models).
+    s.phaseChange.RR = thermo::universalGasConstant();
     const std::string pcm = sm.getOrDefault<std::string>("phaseChangeModel", "none");
     if (pcm == "liquidEvaporation" || pcm == "liquidEvaporationBoil") {
         PhaseChangeSettings& p = s.phaseChange;
@@ -225,7 +226,9 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
         if (kind != CloudKind::reacting)
             refuse("sprayCloud", rel + ": a spray cloud is a reacting (single phase) cloud");
         if (s.idLiquid < 0) refuse("compositionModel", rel + ": a spray cloud needs a liquid phase");
-        if (const std::string a = sm.getOrDefault<std::string>("atomizationModel", "none"); a != "none")
+        // OpenFOAM 13 spells it atomisationModel.
+        const char* ak = sm.found("atomisationModel") ? "atomisationModel" : "atomizationModel";
+        if (const std::string a = sm.getOrDefault<std::string>(ak, "none"); a != "none")
             refuse("atomizationModel", rel + ": atomization model " + a + " is not supported yet (none)");
         const std::string b = sm.getOrDefault<std::string>("breakupModel", "none");
         if (b == "ReitzDiwakar") {

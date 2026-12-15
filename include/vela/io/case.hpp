@@ -74,6 +74,11 @@ void setStartTimeOverride(const std::string& name);
 // differently, Foundation's rules apply.
 void setFoundationDialect(bool on);
 bool foundationDialect();
+// OpenFOAM 13's own discretisation of a Foundation compressible case (its
+// viscous stress form, its pressure work div(phi, p/rho)): on unless the
+// environment sets VELA_V1912_FORMS (validation gates that check a
+// Foundation layout against the same case in v1912 layout).
+bool foundationCompressibleForms();
 // A Foundation case's fvModels and fvConstraints (constant/ or system/ of
 // `region`) in the OpenFOAM.com fvOptions form, for the types with an
 // equivalent: semiImplicitSource (one option per field), meanVelocityForce
@@ -214,11 +219,12 @@ public:
     bool hasField(const std::string& name, const std::string& time) const;
 
     // Write fields into <case>/<timeName>/ plus uniform/time, using the
-    // controlDict write options unless `opts` is given.
-    void writeTime(double t, const std::vector<const FieldData*>& fields, long long timeIndex = 0,
-                   double deltaT = 0) const;
+    // controlDict write options unless `opts` is given. deltaT0: the
+    // previous time step (<= 0: deltaT), written as OpenFOAM's Time does.
+    void writeTime(double t, const std::vector<const FieldData*>& fields, long long timeIndex = 0, double deltaT = 0,
+                   double deltaT0 = 0) const;
     void writeTime(double t, const std::vector<const FieldData*>& fields, const WriteOptions& opts,
-                   long long timeIndex = 0, double deltaT = 0) const;
+                   long long timeIndex = 0, double deltaT = 0, double deltaT0 = 0) const;
 
     // Delete old time directories beyond controlDict purgeWrite.
     void purgeOldTimes() const;

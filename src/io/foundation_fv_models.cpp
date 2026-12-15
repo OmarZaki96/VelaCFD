@@ -140,6 +140,12 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
                               const std::string& caseDir, const std::string& region, FoundationOptions& r,
                               const std::function<std::string(const Dictionary&)>& selection) {
     collectMacroNames(caseDir, region);
+    if (type == "clouds") {
+        // The Lagrangian clouds of constant/cloudProperties: the solver
+        // (reactingParcelFoam's Foundation mode) owns them.
+        for (const Entry* e : o.entries()) e->markUsed();
+        return true;
+    }
     if (type == "buoyancyForce") {
         // eqn += g (kinematic) or rho g, as v1912's buoyancyForce.
         const Dictionary& c = coeffsOf(o, type);
@@ -188,6 +194,52 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
                   copyExcept(
                       c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "fixedTemperatureCoeffs"}) +
                   "}\n";
+        return true;
+    }
+    if (type == "massSource") {
+        // OpenFOAM 13 massSource: a mass flow rate over a cell zone, with
+        // the fields' values from their `sources` conditions.
+        const Dictionary& c = coeffsOf(o, type);
+        if (c.found("phase") || c.found("rho")) return false;
+        r.text +=
+            n + "\n{\ntype foundationMassSource;\n" + selection(o) +
+            copyExcept(c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "massSourceCoeffs"}) +
+            "}\n";
+        return true;
+    }
+    if (type == "volumeSource") {
+        // OpenFOAM 13 volumeSource: the incompressible massSource.
+        const Dictionary& c = coeffsOf(o, type);
+        if (c.found("phase")) return false;
+        r.text +=
+            n + "\n{\ntype foundationVolumeSource;\n" + selection(o) +
+            copyExcept(c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "volumeSourceCoeffs"}) +
+            "}\n";
+        return true;
+    }
+    if (type == "volumeBlockage" || type == "volumeFractionSource") {
+        // OpenFOAM 13 volumeBlockage: alpha.<volumePhase> blocks part of
+        // each cell (superficial flux and velocity).
+        const Dictionary& c = coeffsOf(o, type);
+        r.text += n + "\n{\ntype foundationVolumeBlockage;\n" + copyExcept(c, {"type", "libs"}) + "}\n";
+        return true;
+    }
+    if (type == "OUForce") {
+        // OpenFOAM 13 OUForce: random forcing of a periodic box.
+        const Dictionary& c = coeffsOf(o, type);
+        r.text += n + "\n{\ntype foundationOUForce;\n" + copyExcept(c, {"type", "libs"}) + "}\n";
+        return true;
+    }
+    if (type == "solidThermalEquilibrium") {
+        // OpenFOAM 13: a solid in thermal equilibrium with the fluid.
+        const Dictionary& c = coeffsOf(o, type);
+        r.text += n + "\n{\ntype foundationSolidThermalEquilibrium;\n" + copyExcept(c, {"type", "libs"}) + "}\n";
+        return true;
+    }
+    if (type == "VoFTurbulenceDamping") {
+        // OpenFOAM 13 interface turbulence damping (incompressibleVoF).
+        const Dictionary& c = coeffsOf(o, type);
+        r.text += n + "\n{\ntype foundationVoFTurbulenceDamping;\n" + copyExcept(c, {"type", "libs"}) + "}\n";
         return true;
     }
     if (type == "phaseLimitStabilisation") {

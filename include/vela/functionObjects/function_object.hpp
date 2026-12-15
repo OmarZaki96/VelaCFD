@@ -39,6 +39,7 @@ class Chemistry;
 }  // namespace vela::thermo
 namespace vela::fv {
 struct OptionsHost;
+class FvOptions;
 }  // namespace vela::fv
 
 namespace vela::lagrangian {
@@ -163,6 +164,9 @@ public:
     virtual const fv::OptionsHost* optionsHost() const { return nullptr; }
     // True when the mesh moves (its points change during the run).
     virtual bool meshMoving() const { return false; }
+    // The solver's own fvOptions (OpenFOAM 13 function objects apply the
+    // case's fvModels: scalarTransport's fvModels.source(s)); null when none.
+    virtual fv::FvOptions* caseOptions() const { return nullptr; }
     // Two-phase solvers: the mixture's laminar kinematic viscosity field
     // (the incompressible mixture turbulence model's nu()); null otherwise.
     virtual const fv::volScalarField* mixtureNu() const { return nullptr; }

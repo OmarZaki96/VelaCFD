@@ -390,6 +390,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `tractionDisplacement` | solidDisplacementFoam |
 | `turbulentDFSEMInlet` |  |
 | `turbulentDigitalFilterInlet` |  |
+| `turbulentInlet` |  |
 | `turbulentIntensityKineticEnergyInlet` |  |
 | `turbulentMixingLengthDissipationRateInlet` |  |
 | `turbulentMixingLengthFrequencyInlet` |  |

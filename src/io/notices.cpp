@@ -411,8 +411,15 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         const Dictionary d = readDictionary(p.string(), po);
         std::string type = "staticFvMesh";
         d.readIfPresent("dynamicFvMesh", type);
-        // OpenFOAM.org 10+: "mover", "topoChanger", "distributor".
-        const bool orgMotion = d.found("mover") || d.found("topoChanger") || d.found("distributor");
+        // OpenFOAM.org 10+: "mover", "topoChanger", "distributor". A
+        // distributor alone only rebalances a decomposed run's processors
+        // (the mesh and the solution are the same).
+        const bool orgMotion = d.found("mover") || d.found("topoChanger");
+        if (!orgMotion && d.found("distributor")) {
+            if (const Entry* e = d.findEntry("distributor")) e->markUsed();
+            notices().ignored("constant/dynamicMeshDict", "distributor",
+                              "load balancing between processors is not done (the mesh does not change)");
+        }
         const bool motionType = type == "dynamicMotionSolverFvMesh" || type == "dynamicMultiMotionSolverFvMesh" ||
                                 type == "dynamicOversetFvMesh" || type == "dynamicMotionSolverTopoFvMesh";
         const bool supported = (movingMesh && motionType) || (refiningMesh && type == "dynamicRefineFvMesh") ||

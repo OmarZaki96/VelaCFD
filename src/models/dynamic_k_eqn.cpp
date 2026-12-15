@@ -59,6 +59,11 @@ DynamicKEqn::Resolved DynamicKEqn::resolve(const fv::volTensorField& gradU, bool
         parallel_for(nc, VELA_LAMBDA(label c) { di[c] = devD ? dev(symm(gi[c])) : symm(gi[c]); });
         parallel_for(nb, VELA_LAMBDA(label b) { db[b] = devD ? dev(symm(gb[b])) : symm(gb[b]); });
     }
+    // v1912's LESfilter evaluates the boundary conditions of the field it
+    // filters (LESfilter::correctBoundaryConditions), so filter(U) updates
+    // U's conditions here: at the start time too (validate), before the
+    // first time step. Time-dependent conditions (turbulentInlet) see it.
+    U_.correctBoundaryConditions();
     const Vec3* ui = U_.internal().data();
     const Vec3* ub = U_.boundary().data();
     r.DName = devD ? "dev(symm(grad(" + U_.name() + ")))" : "symm(grad(" + U_.name() + "))";
@@ -227,6 +232,9 @@ void DynamicKEqn::correctNut(const Resolved& r) {
 }
 
 void DynamicKEqn::correctNut() {
+    // v1912 evaluates KK (whose filter(U) updates U's conditions) before
+    // symm(grad(U)) here.
+    U_.correctBoundaryConditions();
     const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     correctNut(resolve(gradU, false, false));
 }

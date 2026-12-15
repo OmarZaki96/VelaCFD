@@ -319,6 +319,14 @@ OpenFOAM v1912 unless noted:
   read past its grid (a patch point on the far edge), the face takes the
   last grid row and a notice says so. Serial runs only; `nearestCell`
   mapping of `constant/boundaryData` only.
+- `turbulentInlet` (scalars and vectors): once per time step each face
+  value relaxes towards `referenceField` plus a random fluctuation,
+  `v = (1 - alpha) v + alpha (ref + rmsCorr cmptMultiply(r - 0.5, fluctuationScale) |ref|)`
+  with `rmsCorr = sqrt(12 (2 alpha - alpha^2))/alpha`. `r` comes from
+  v1912's random stream (seed 0, faces in order), so a case gets v1912's
+  inlet to round-off. As in v1912 the stream restarts at a restart, and
+  dynamicKEqn's test filter updates U's conditions while the model is set
+  up, which adds one relaxation at the start time. Serial runs only.
 - `mapped` on `mappedPatch`/`mappedWall` patches (recycling inlets): the
   field in the cells containing the face centres moved by the patch offset
   (`sampleMode nearestCell`, `interpolationScheme cell`; offsetMode uniform,

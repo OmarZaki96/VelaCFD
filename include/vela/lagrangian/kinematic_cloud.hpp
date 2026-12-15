@@ -28,6 +28,7 @@
 #include "vela/io/case.hpp"
 #include "vela/lagrangian/mppic.hpp"
 #include "vela/lagrangian/pair_collision.hpp"
+#include "vela/lagrangian/random13.hpp"
 #include "vela/lagrangian/reacting_settings.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 
@@ -156,6 +157,9 @@ struct TimeFunction {
     std::vector<double> x, y;
     double value(double t) const;
     double integrate(double t1, double t2) const;
+    // OpenFOAM 13's Table::integral (linearInterpolationWeights with clamp
+    // bounds: the weights gathered per sample, then summed in order).
+    double integrate13(double t1, double t2) const;
 };
 
 // Momentum-source slots per parcel and move (sub-steps of a coupled
@@ -330,6 +334,15 @@ private:
 
     // solution
     bool active_ = true, transient_ = true;
+    // An OpenFOAM Foundation (v11+) cloud (a `type` entry): its injection
+    // (InjectionModel::inject of OpenFOAM 13: parcels start at their step
+    // fraction without an injection move, deferred parcels and mass,
+    // uniformParcelSize numbers of particles).
+    bool foundation_ = false;
+    // Foundation: the cloud's generator (seed 0) and the standard normal
+    // generator taken from it at construction.
+    Random13 rnd13_, stdNormal13_;
+
     bool coupled_ = false, semiImplicitU_ = true;
     double sourceCoeffU_ = 1;
     Array<Vec3> UTrans_;
@@ -371,7 +384,7 @@ private:
     // Injection models (InjectionModelList), in dictionary order.
     struct Injector {
         std::string name;
-        int type = 0;  // 0 manualInjection, 1 patchInjection, 2 coneNozzleInjection
+        int type = 0;  // 0 manualInjection, 1 patchInjection, 2 coneNozzleInjection, 3 coneInjection (OF13)
         double SOI = 0, time0 = 0, timeStep0 = 0, massTotal = 0, volumeTotal = 0, delayedVolume = 0;
         double nParticleFixed = 1, minParticlesPerParcel = 1;
         int parcelBasis = 2;  // 0 mass, 1 number, 2 fixed
@@ -379,6 +392,17 @@ private:
         Vec3 U0;
         label parcelsAddedTotal = 0, nInjections = 0;
         double massInjected = 0;
+        // OpenFOAM Foundation: the parcels and mass carried to the next
+        // injection (nParcelsDeferred_, massDeferred_).
+        double nParcelsDeferred = 0, massDeferred = 0, foundationMass = 0;
+        // Foundation: the size distribution (its own generator), and
+        // patchInjection's constant mass flow rate and cumulative face and
+        // face-triangle areas (patchInjectionBase::topoChange).
+        std::shared_ptr<Distribution13> dist13;
+        double massFlowRate13 = 0;
+        label patchStart13 = 0;
+        std::vector<double> sumFaceArea13;
+        std::vector<std::vector<double>> sumFaceTriArea13;
         // sizeDistribution: 0 fixedValue, 2 uniform (min, max), 1 normal (expectation, variance
         // (the standard deviation, as OpenFOAM uses it), min, max), 3 RosinRammler (min, max, d, n)
         int sizeDist = 0;
@@ -392,6 +416,11 @@ private:
         D3v position, direction, tanVec1, tanVec2;
         label injectorCell = -1;
         TimeFunction flowRateProfile, Cd, thetaInner, thetaOuter;
+        // OpenFOAM 13 coneInjection: Umag, parcelsPerSecond and the mass
+        // flow rate (mScale13 * massFlowRate13(t)) as Function1s of the time
+        // since SOI.
+        TimeFunction Umag13, pps13, massFlowRate13f;
+        double mScale13 = 1;
         // manualInjection: positions, their cells and diameters
         std::vector<Vec3> positions;
         std::vector<label> cells;
@@ -404,6 +433,11 @@ private:
         std::vector<Vec3> patchNormal;
     };
     void readInjector(const std::string& rel, const std::string& key, const io::Dictionary& d);
+    void readFoundationCone(Injector& in, const std::string& rel, const io::Dictionary& d);
+    // patchInjectionBase::setPositionAndCell of OpenFOAM 13.
+    TrackState foundationPatchPosition(const Injector& in);
+    void readFoundationPatchInjection(Injector& in, const std::string& rel, const std::string& key,
+                                      const io::Dictionary& d);
     void readConeNozzle(Injector& in, const std::string& rel, const io::Dictionary& d);
     // InjectionModel::findCellAtPosition (-1: not found).
     label findCellAtPosition(Vec3& p) const;
