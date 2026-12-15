@@ -247,6 +247,8 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 
 | Type | Notes |
 |---|---|
+| `activeBaffleVelocity` | pimpleFoam, simpleFoam, PDRFoam |
+| `activePressureForceBaffleVelocity` | pimpleFoam, simpleFoam, PDRFoam |
 | `adjointOutletPressure` | adjointShapeOptimizationFoam |
 | `adjointOutletVelocity` | adjointShapeOptimizationFoam |
 | `advective` |  |
