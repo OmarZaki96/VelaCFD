@@ -178,6 +178,45 @@ Patches are the surface regions plus the domain's six faces (or a single
 Each stage is its own PR with its own tests; stages 1 and 2 give a usable
 mesher (a hex core with exact cut-cell walls).
 
+### Prism layers from the surface (planned)
+
+Layers grown out of the cut-cell mesh (stage 5) work for one layer on
+motorBike but not for two or three: the cut-cell wall faces are warped,
+irregular polygons, and thin layer cells on them either invert face tets
+(tapered ends) or leave thin cells beside large ones (stepped ends) that
+OpenFOAM and Vela both diverge on. Fluent's poly-hexcore avoids this by
+growing the prisms first, from the surface triangulation, and meshing the
+volume against the offset surface. The plan:
+
+1. **Offset surface.** On the layered regions of the input triangulation:
+   angle-weighted vertex normals, smoothed over a few rings; per-vertex
+   total thickness from `finalLayerThickness` times the cube edge the
+   octree will use there; at most a fraction of the distance to the
+   nearest other surface along the normal (ray cast, so gaps and thin
+   parts don't overlap); tapered to zero at open edges, at regions without
+   layers and at feature edges sharper than `featureAngle`. Moving each
+   vertex gives the offset triangulation with the same connectivity;
+   triangles that would flip shrink their vertices until none do.
+2. **Prism cells.** Each layered triangle gives `nSurfaceLayers` prisms
+   between the surface and the offset surface (planar triangles top and
+   bottom, so no warped faces; side quads shared between neighbouring
+   triangles). Where the thickness tapers to zero the prisms degenerate
+   over whole triangles, which are planar, so their face tets stay
+   positive.
+3. **Core against the offset surface.** Stages 1-4 run unchanged with the
+   offset surface (plus the input surface where there are no layers) as
+   the wall.
+4. **Stitch.** The cut-cell wall faces on the offset surface are imprinted
+   on the prisms' top triangles: each wall face piece is clipped against
+   the offset triangles it covers (2-D polygon clipping in the triangle's
+   plane), so the top prism of triangle T shares one face with every cut
+   cell over it and the mesh stays conformal. The extra points on the top
+   triangle edges also go into the side faces of the top prisms.
+
+Validation: the sphere with three layers (all faces layered, Mesh OK), and
+motorBike with three layers running 300 iterations in OpenFOAM simpleFoam
+and velaSimple k-omega SST, Cd against the snappyHexMesh tutorial mesh.
+
 ### GPU
 
 The octree refinement tests (cell against surface), the per-cell cut, the
