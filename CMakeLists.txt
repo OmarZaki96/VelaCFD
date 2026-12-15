@@ -245,6 +245,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/pyrolysis.cpp
   src/solvers/xi.cpp
   src/solvers/pdr.cpp
+  src/solvers/active_baffles.cpp
   src/thermo/chemistry.cpp
   src/solvers/sonic_liquid.cpp
   src/solvers/thermo_foam.cpp

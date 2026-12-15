@@ -548,6 +548,13 @@ script = "tests/solvers/expr_bc_validation.sh"
 estimate = 3
 
 [[gate]]
+name = "activeBaffle"
+title = "Active baffles (activeBaffleVelocity, activePressureForceBaffleVelocity) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/active_baffle_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "internalValueBC"
 title = "fixedInternalValue and mapped(Pushed)InternalValue conditions against OpenFOAM"
 shard = "solvers-2"

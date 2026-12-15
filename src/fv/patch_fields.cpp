@@ -656,6 +656,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "swirlFanVelocity",
             "fan",
             "porousBafflePressure",
+            "activeBaffleVelocity, activePressureForceBaffleVelocity (pimpleFoam, simpleFoam, PDRFoam)",
             "fanPressure",
             "outletMachNumberPressure",
             "phaseHydrostaticPressure",
@@ -907,9 +908,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<FixedMeanPatchField<T>>(ctx, patchi, spec);
         }
     }
-    if (t == "activePressureForceBaffleVelocity") {
+    if (t == "activeBaffleVelocity" || t == "activePressureForceBaffleVelocity") {
         // A zero fixedValue (OpenFOAM sets it to zero whatever its value
-        // entry); the solver rescales the baffle face areas (PDRFoam).
+        // entry); the solver rescales the baffle face areas
+        // (IncompressibleSolver::updateActiveBaffles).
         if constexpr (FieldTraits<T>::nComponents != 3) {
             wrongRank<T>(t, p, "vector");
         } else {
