@@ -79,6 +79,14 @@ struct OptionsHost {
     std::function<double()> deltaT = {};
     // controlDict writePrecision (files options write themselves).
     int writePrecision = 6;
+    // Two-phase VoF solvers (interFoam): the phase fractions and the phases'
+    // constant kinematic viscosities (OpenFOAM 13 VoFTurbulenceDamping).
+    struct VoFMixture {
+        const volScalarField* alpha1 = nullptr;
+        const volScalarField* alpha2 = nullptr;
+        scalar nu1 = 0, nu2 = 0;
+    };
+    std::function<VoFMixture()> vofMixture = {};
     // Multi-region cases: the region whose files the options read
     // (constant/<region>, system/<region>, <time>/<region>); empty otherwise.
     std::string region = {};
@@ -253,6 +261,7 @@ public:
         host_.phaseThermo = std::move(f);
     }
     void setOldDensity(std::function<const scalar*()> rhoOld) { host_.rhoOld = std::move(rhoOld); }
+    void setVoFMixture(std::function<OptionsHost::VoFMixture()> f) { host_.vofMixture = std::move(f); }
 
     // Sources of the equation of eqn.psi() (fvOptions(psi) on the right).
     void addSup(fvVectorMatrix& eqn);
@@ -359,6 +368,10 @@ std::unique_ptr<FvOption> makePorosityZone(const std::string& name, const io::Di
 std::unique_ptr<FvOption> makeVolumeBlockageOption(const std::string& name, const std::string& type,
                                                    const io::Dictionary& dict, const OptionsHost& host);
 // OpenFOAM 13 OUForce (type foundationOUForce; null for other types).
+// OpenFOAM 13 VoFTurbulenceDamping (type foundationVoFTurbulenceDamping; null
+// for other types).
+std::unique_ptr<FvOption> makeVoFTurbulenceDampingOption(const std::string& name, const std::string& type,
+                                                         const io::Dictionary& dict, const OptionsHost& host);
 std::unique_ptr<FvOption> makeOUForceOption(const std::string& name, const std::string& type,
                                             const io::Dictionary& dict, const OptionsHost& host);
 // OpenFOAM 13 massSource and volumeSource (types foundationMassSource,

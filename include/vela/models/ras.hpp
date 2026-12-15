@@ -20,6 +20,8 @@ namespace vela::models {
 // Wall-function data for the wall patches of a mesh, built once at
 // start-up on the host and kept on the device.
 struct WallData {
+    // The distances are OpenFOAM 13's (foundationNearWallDistance).
+    bool of13 = false;
     // Near-wall distance of every boundary face of a wall patch (OpenFOAM
     // nearWallDist: smallest distance from the face cell's centre to the
     // point-connected faces of the patch); 0 elsewhere. [nBoundaryFaces]
@@ -80,14 +82,21 @@ VELA_HD inline void applyWallFaceWeights(const scalar* faceWeight, const label* 
 // Near-wall distance of every boundary face (host), as OpenFOAM
 // nearWallDist; 0 on faces of non-wall patches. [nBoundaryFaces]
 std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres);
+// OpenFOAM 13's nearWallDist: the cell's distance to the nearest wall-face
+// polygon of any wall patch, from a two-layer wall-face wave (the same on
+// each of the cell's wall faces; v1912 measures each face within its own
+// patch).
+std::vector<scalar> foundationNearWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres);
 
 // Builds the wall-function data. wallFunctionPatch[i] marks the patches
 // whose cells get epsilon/omega wall-function values.
 // fixedInternalPatch: patches whose face cells are only held at their
 // current values (OpenFOAM fixedInternalValue: matrix.setValues in
 // boundaryManipulate), without a wall function.
+// of13: the wall distance as OpenFOAM 13 (foundationNearWallDistance).
 WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres,
-                      const std::vector<bool>& wallFunctionPatch, const std::vector<bool>& fixedInternalPatch = {});
+                      const std::vector<bool>& wallFunctionPatch, const std::vector<bool>& fixedInternalPatch = {},
+                      bool of13 = false);
 
 // Patches of a field file whose condition is fixedInternalValue.
 std::vector<bool> fixedInternalValuePatches(const io::FieldData& data);

@@ -134,6 +134,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_option_mass_source.cpp
   src/fv/fv_option_volume_blockage.cpp
   src/fv/fv_option_ou_force.cpp
+  src/fv/fv_option_vof_turbulence_damping.cpp
   src/fv/fv_option_mangroves.cpp
   src/fv/fv_option_energy.cpp
   src/fv/mesh_motion.cpp

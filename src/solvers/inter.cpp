@@ -180,6 +180,10 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSet
 }
 
 void InterSolver::setupCorrectPhiAndMotion(bool initialCorrectPhi) {
+    // The two-phase mixture for options (VoFTurbulenceDamping).
+    if (fvOptions_)
+        fvOptions_->setVoFMixture(
+            [this] { return fv::OptionsHost::VoFMixture{alpha1_.get(), alpha2_.get(), nu1_, nu2_}; });
     // initCorrectPhi.H, at the start of the run only (not in a solver
     // rebuilt on a refined mesh).
     if (initialCorrectPhi && !io::caseOverlay()) {

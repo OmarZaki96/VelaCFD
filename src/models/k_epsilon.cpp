@@ -1545,7 +1545,7 @@ KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
         }
     }
     wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres, epsWall,
-                         fixedInternalValuePatches(epsData_));
+                         fixedInternalValuePatches(epsData_), foundation_);
 
     patchInternalStart(epsilon_, epsWallPatches_);
     bound(k_, kMin_);

@@ -128,7 +128,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
     wallBeta1_.assign(beta1);
     wallBlended_.assign(blended);
     const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
-    wall_ = makeWallData(polyMesh_, geom.cellCentres, omegaWall, fixedInternalValuePatches(omegaData_));
+    wall_ = makeWallData(polyMesh_, geom.cellCentres, omegaWall, fixedInternalValuePatches(omegaData_), foundation_);
     if (wallDistance) {
         const WallDistance wd = caseWallDistance(mc, model);
         yCells_.assign(wd.cells);

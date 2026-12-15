@@ -1,0 +1,1 @@
+- OpenFOAM 13 `VoFTurbulenceDamping` fvModel for incompressibleVoF cases with kEpsilon or kOmegaSST, and OpenFOAM 13's wall-function wall distance (nearest wall face of any wall patch) in incompressible Foundation cases, matching OpenFOAM 13 to round-off (gate `foundationVoFDamping`).

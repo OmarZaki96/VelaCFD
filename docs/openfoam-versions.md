@@ -155,7 +155,9 @@ Foundation files that are read:
   constant/), and `OUForce` (the random forcing of a periodic box whose
   cells per direction are powers of 2, with its `graphs/<time>/Ek.xy`
   spectrum; host-side, so meant for small boxes such as boxTurb16), all
-  matching OpenFOAM 13 to round-off. Other types are refused.
+  matching OpenFOAM 13 to round-off. In incompressibleVoF:
+  `VoFTurbulenceDamping` (kEpsilon/kOmegaSST, `delta`, near-interface
+  damping as OpenFOAM 13). Other types are refused.
 - OpenFOAM v2012+ fvOptions `selectionMode geometric` (topoSet sources in
   `selection`, short names such as `box` and `cylinder`, actions `use`,
   `add`, `subtract`, `subset`, `invert`, `ignore`): box, rotated box, sphere

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "vela/core/memory.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
@@ -560,7 +561,8 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
 
 void EddyViscosity::meshMoved() {
     if (wall_.y.size() == 0) return;
-    wall_.y.assign(nearWallDistance(polyMesh_, U_.context().mesh().hostGeometry().cellCentres));
+    const auto& cc = U_.context().mesh().hostGeometry().cellCentres;
+    wall_.y.assign(wall_.of13 ? foundationNearWallDistance(polyMesh_, cc) : nearWallDistance(polyMesh_, cc));
     // cyclicACMI: the overlap of the moved patches, so the weights of the
     // nonOverlapPatch wall functions and the cells they constrain.
     if (wall_.faceWeight.size() > 0) updateAcmiWallWeights(wall_, polyMesh_);
@@ -586,9 +588,11 @@ std::vector<bool> fixedInternalValuePatches(const io::FieldData& data) {
 }
 
 WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres,
-                      const std::vector<bool>& wallFunctionPatch, const std::vector<bool>& fixedInternalPatch) {
+                      const std::vector<bool>& wallFunctionPatch, const std::vector<bool>& fixedInternalPatch,
+                      bool of13) {
     WallData w;
-    w.y.assign(nearWallDistance(mesh, cellCentres));
+    w.of13 = of13;
+    w.y.assign(of13 ? foundationNearWallDistance(mesh, cellCentres) : nearWallDistance(mesh, cellCentres));
     const label nIn = mesh.nInternalFaces();
     // Wall-function faces of each cell, in patch then face order (the
     // order in which OpenFOAM accumulates the contributions).
@@ -740,6 +744,25 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
             continue;
         for (label f = p.start; f < p.start + p.size; ++f) d.boundary[f - nIn] = d.cells[mesh.owner[f]];
     }
+}
+
+std::vector<scalar> foundationNearWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres) {
+    const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
+    MeshGeometry g;
+    g.cellCentres = cellCentres;
+    g.faceCentres.resize(static_cast<std::size_t>(nF));
+    g.faceAreas.resize(static_cast<std::size_t>(nF));
+    for (label f = 0; f < nF; ++f) faceCentreAndArea(mesh, f, g.faceCentres[f], g.faceAreas[f]);
+    WallDistance d;
+    d.cells.assign(static_cast<std::size_t>(nC), kGreat);
+    d.boundary.assign(static_cast<std::size_t>(nF - nIn), kGreat);
+    foundationCorrectWallDistance(mesh, g, 2, d);
+    std::vector<scalar> y(static_cast<std::size_t>(nF - nIn), 0);
+    for (const Patch& p : mesh.patches) {
+        if (!isWallPatchType(p.type)) continue;
+        for (label f = p.start; f < p.start + p.size; ++f) y[f - nIn] = d.cells[mesh.owner[f]];
+    }
+    return y;
 }
 
 }  // namespace vela::models
