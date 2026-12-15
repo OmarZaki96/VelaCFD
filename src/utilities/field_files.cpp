@@ -220,10 +220,38 @@ std::vector<double> constantOf(const io::TokenList& t, int nc) {
     return c;
 }
 
+// Tokens of a field entry ("uniform X", "nonuniform List<T> N (...)"),
+// without what follows the value: OpenFOAM reads the value and drops the
+// rest (hotCylinder's "inletValue $internalField" missing its ';' swallows
+// the next "value ..." entry), so it writes only the value.
+static std::size_t fieldEntryLength(const io::TokenList& t) {
+    if (t.size() < 2 || !(t[0].isWord("uniform") || t[0].isWord("nonuniform"))) return t.size();
+    std::size_t i = 1;
+    if (t[0].isWord("nonuniform")) {
+        if (t[i].isCompound()) return 2;
+        while (i < t.size() && !t[i].isPunct('(')) ++i;
+    }
+    if (i >= t.size()) return t.size();
+    if (!t[i].isPunct('(')) return i + 1;
+    int depth = 0;
+    for (; i < t.size(); ++i) {
+        if (t[i].isPunct('(')) ++depth;
+        if (t[i].isPunct(')') && --depth == 0) return i + 1;
+    }
+    return t.size();
+}
+
 void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, label size, bool cyclicOwner,
                  const io::WriteOptions& wo, const std::string& where, const char* tool, const std::string& fieldName,
                  const std::vector<double>* deltaCoeffs) {
     io::Dictionary& d = pd.dict;
+    for (const char* k : {"value", "inletValue", "outletValue", "refValue", "refGradient", "valueFraction", "gradient"}) {
+        if (const io::Entry* e = d.findEntry(k, false, false); e && e->isStream()) {
+            const io::TokenList& ts = e->stream();
+            const std::size_t n = fieldEntryLength(ts);
+            if (n < ts.size()) d.set(k, io::TokenList(ts.begin(), ts.begin() + static_cast<std::ptrdiff_t>(n)));
+        }
+    }
     const char* ltype = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
     auto has = [&](const char* k) { return d.findEntry(k, false, false) != nullptr; };
     auto setValue = [&](std::vector<double> v) {

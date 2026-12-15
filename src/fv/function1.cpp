@@ -3,6 +3,7 @@
 #include "vela/fv/function1.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -492,11 +493,13 @@ template <class T>
 std::vector<std::pair<double, T>> readTableFile(const io::Dictionary& coeffs, const std::string& ctx) {
     std::string file = coeffs.get<std::string>("file");
     const std::string caseDir = io::notices().caseDir().empty() ? std::string(".") : io::notices().caseDir();
-    for (const auto& [var, dir] : {std::pair<std::string, std::string>{"${FOAM_CASE}", caseDir},
-                                   {"$FOAM_CASE", caseDir},
-                                   {"<case>", caseDir},
-                                   {"<constant>", caseDir + "/constant"},
-                                   {"<system>", caseDir + "/system"}}) {
+    // An explicit array (nvcc cannot deduce a braced list in range-for).
+    const std::array<std::pair<std::string, std::string>, 5> vars{{{"${FOAM_CASE}", caseDir},
+                                                                   {"$FOAM_CASE", caseDir},
+                                                                   {"<case>", caseDir},
+                                                                   {"<constant>", caseDir + "/constant"},
+                                                                   {"<system>", caseDir + "/system"}}};
+    for (const auto& [var, dir] : vars) {
         const std::size_t at = file.find(var);
         if (at != std::string::npos) file.replace(at, var.size(), dir);
     }
