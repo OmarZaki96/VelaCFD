@@ -156,8 +156,22 @@ public:
         e1 = {1, 0, 0};
         e2 = {0, 1, 0};
         e3 = {0, 0, 1};
-        if (const io::Dictionary* cs = mc->findDict("coordinateSystem"))
+        if (const io::Dictionary* cs = mc->findDict("coordinateSystem")) {
             options_detail::readCoordinateSystem(*cs, origin, e1, e2, e3);
+        } else if (const io::Entry* ce = mc->findEntry("coordinateSystem")) {
+            // A name: the entry of constant/coordinateSystems.
+            const std::string csName = io::toString(ce->stream());
+            const fs::path cf = fs::path(host.dir("constant")) / "coordinateSystems";
+            if (!fs::exists(cf))
+                throw std::runtime_error(mc->path() + "/coordinateSystem " + csName + ": " + cf.string() +
+                                         " not found");
+            io::ParseOptions po;
+            po.caseDir = host.caseDir;
+            const io::Dictionary all = io::readDictionary(cf.string(), po);
+            const io::Dictionary* cs = all.findDict(csName);
+            if (!cs) throw std::runtime_error(cf.string() + ": no coordinate system " + csName);
+            options_detail::readCoordinateSystem(*cs, origin, e1, e2, e3);
+        }
         k_.mu = host.nu;
         // A generalised-Newtonian fluid has no constant nu (OpenFOAM uses the
         // nu field); compressible runs use the dynamic viscosity field.
@@ -244,7 +258,7 @@ private:
 // ============================================================== actuation disk
 
 void actuationDiskKernel(fvVectorMatrix& eqn, const CellSelection& sel, Vec3 Edir, scalar T, scalar Vtot, label upCell,
-                         const scalar* rho = nullptr) {
+                         const scalar* rho = nullptr, bool cellRho = false) {
     const FvView v = eqn.context().view();
     const label* cells = sel.dev.data();
     Vec3* src = eqn.source().data();
@@ -255,7 +269,7 @@ void actuationDiskKernel(fvVectorMatrix& eqn, const CellSelection& sel, Vec3 Edi
             // Thrust 2 A (n.U_up)^2 a (1 - a) along the disk normal n,
             // shared among the disk cells by volume.
             const scalar un = dot(Edir, U[upCell]);
-            const scalar r = rho ? rho[upCell] : scalar(1);
+            const scalar r = rho ? rho[cellRho ? c : upCell] : scalar(1);
             src[c] -= ((v.m.V[c] / Vtot) * r * T * un * un) * Edir;
         });
 }
@@ -281,14 +295,18 @@ public:
         E_ = u;
         const scalar a = 1 - Cp / Ct;
         T_ = 2 * area * a * (1 - a);  // times (n.U_up)^2 in the kernel (rho = 1)
+        // An OpenFOAM Foundation actuationDisk (translated fvModel): the
+        // density of each disk cell instead of the upstream cell's.
+        coeffs().readIfPresent("cellDensity", cellRho_);
     }
     void addSup(fvVectorMatrix& eqn, label) override { actuationDiskKernel(eqn, sel_, E_, T_, sel_.V, upCell_); }
     void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override {
         // The density of the upstream cell (as OpenFOAM v1912).
-        actuationDiskKernel(eqn, sel_, E_, T_, sel_.V, upCell_, rho.internal().data());
+        actuationDiskKernel(eqn, sel_, E_, T_, sel_.V, upCell_, rho.internal().data(), cellRho_);
     }
 
 private:
+    bool cellRho_ = false;
     CellSelection sel_;
     Vec3 E_;
     scalar T_ = 0;
@@ -758,7 +776,9 @@ public:
         sel_.read(coeffs(), host_);
         const io::Dictionary& c = coeffs();
         setFieldNames(c.get<std::vector<std::string>>("fields"));
-        omega_ = static_cast<scalar>(c.get<double>("rpm") * 2 * kPi / 60.0);
+        // rpm (OpenFOAM.com) or omega [rad/s] (OpenFOAM Foundation)
+        omega_ = c.found("omega") ? static_cast<scalar>(c.get<double>("omega"))
+                                  : static_cast<scalar>(c.get<double>("rpm") * 2 * kPi / 60.0);
         nBlades_ = static_cast<scalar>(c.get<label>("nBlades"));
         const std::string inlet = c.get<std::string>("inletFlowType");
         tipEffect_ = c.get<scalar>("tipEffect");
