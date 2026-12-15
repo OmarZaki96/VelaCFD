@@ -111,6 +111,13 @@ script = "tests/combustion/reacting_validation.sh"
 estimate = 226
 
 [[gate]]
+name = "semiPermeableBaffle"
+title = "semiPermeableBaffleMassFraction/Velocity (reactingFoam membrane) against OpenFOAM"
+shard = "heat-b"
+script = "tests/combustion/semi_permeable_baffle_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "xi"
 title = "Premixed combustion (XiFoam) validation against OpenFOAM"
 shard = "heat-a"
