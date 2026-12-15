@@ -15,6 +15,7 @@
 #include <functional>
 #include <ostream>
 #include <regex>
+#include <set>
 #include <stdexcept>
 
 #include "types.hpp"
@@ -246,6 +247,63 @@ DatFile& FunctionObject::file(const std::string& fileName, const std::string& ex
     auto& ref = *f;
     files_.emplace(fileName + extension, std::move(f));
     return ref;
+}
+
+bool FunctionObject::isPattern(const std::string& name) {
+    return name.find_first_of(".*+?|()[]{}^$\\") != std::string::npos;
+}
+
+std::vector<std::string> FunctionObject::registeredNames() const {
+    std::set<std::string> names;
+    const fv::FieldRegistry& reg = host_.context().registry();
+    for (const auto& kv : reg.scalarFields()) names.insert(kv.first);
+    for (const auto& kv : reg.vectorFields()) names.insert(kv.first);
+    for (const auto& kv : host_.functionObjectScalars) names.insert(kv.first);
+    for (const auto& kv : host_.functionObjectVectors) names.insert(kv.first);
+    names.insert(host_.U().name());
+    // Solver and transport-model fields that need not be in the registry.
+    for (const char* n : {"p", "p_rgh", "k",        "epsilon",  "omega",  "nut", "nuTilda", "kl",    "kt", "v2",
+                          "f", "phit",  "ReThetat", "gammaInt", "alphat", "T",   "rho",     "nuSgs", "s",  "delta"}) {
+        if (host_.findScalarField(n)) names.insert(n);
+    }
+    return {names.begin(), names.end()};
+}
+
+void FunctionObject::selectVolFields(const std::vector<std::string>& selection, std::vector<std::string>& scalars,
+                                     std::vector<std::string>& vectors, const std::string& who) const {
+    scalars.clear();
+    vectors.clear();
+    for (const std::string& f : selection) {
+        if (isPattern(f)) {
+            const std::regex re(f);
+            // OpenFOAM's singlePhaseTransportModel registers a constant
+            // laminar viscosity as the field nu; VelaCFD keeps it a number.
+            if (!host_.compressible() && !host_.nuIsField() && std::regex_match(std::string("nu"), re)) {
+                io::notices().approximated(dict_.sourceName(), "functions/" + name_ + "/fields/" + f,
+                                           who +
+                                               ": the constant viscosity nu, which OpenFOAM's "
+                                               "incompressible transport models write as a field, is not written");
+            }
+            for (const std::string& n : registeredNames()) {
+                if (!std::regex_match(n, re)) continue;
+                if (scalarField(n))
+                    scalars.push_back(n);
+                else if (vectorField(n))
+                    vectors.push_back(n);
+            }
+        } else if (scalarField(f)) {
+            scalars.push_back(f);
+        } else if (vectorField(f)) {
+            vectors.push_back(f);
+        } else {
+            io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + f,
+                                  who + ": field " + f + " not found");
+        }
+    }
+    for (auto* v : {&scalars, &vectors}) {
+        std::sort(v->begin(), v->end());
+        v->erase(std::unique(v->begin(), v->end()), v->end());
+    }
 }
 
 const fv::volScalarField* FunctionObject::scalarField(const std::string& name) const {
