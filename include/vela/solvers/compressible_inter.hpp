@@ -175,6 +175,10 @@ private:
     std::unique_ptr<fv::surfaceScalarField> alphaRhoPhi1_, alphaRhoPhi2_;
     Array<scalar> contErr1_, contErr2_, e1Old_, e2Old_;
     Array<scalar> cv1_, cv1B_, cv2_, cv2B_, kappa1_, kappa1B_, kappa2_, kappa2B_;
+
+public:
+    // Public only because these hold extended __device__ lambdas (nvcc
+    // refuses them in private member functions and on private types).
     // OpenFOAM 13 compressible::VoFCavitation fvModel: the cavitation
     // model's constants (by value, for device kernels).
     struct Cavitation {
