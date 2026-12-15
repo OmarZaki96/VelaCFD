@@ -22,6 +22,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
@@ -287,21 +288,27 @@ int runTransformPoints(const std::vector<std::string>& argv) {
             org = {v[0], v[1], v[2]};
         }
         std::optional<T33> rot;
+        std::vector<double> rotArgs;  // -rotate-angle / -rollPitchYaw / -yawPitchRoll values, for the log
         if (rotate) {
             const auto v = numbers("-rotate", *rotate, {6});
             rot = rotationTensor({v[0], v[1], v[2]}, {v[3], v[4], v[5]});
         } else if (rotateAngle) {
             const auto v = numbers("-rotate-angle", *rotateAngle, {4});
+            rotArgs = v;
             rot = axisAngle({v[0], v[1], v[2]}, v[3]);
         } else if (rpy) {
             const auto v = numbers("-rollPitchYaw", *rpy, {3});
+            rotArgs = v;
             rot = mul(mul(rotX(v[0]), rotY(v[1])), rotZ(v[2]));
         } else if (ypr) {
             const auto v = numbers("-yawPitchRoll", *ypr, {3});
+            rotArgs = v;
             rot = mul(mul(rotZ(v[0]), rotY(v[1])), rotX(v[2]));
         }
+        std::size_t nScale = 0;
         if (scale) {
             const auto v = numbers("-scale", *scale, {1, 3});
+            nScale = v.size();
             sc = v.size() == 1 ? V3{v[0], v[0], v[0]} : V3{v[0], v[1], v[2]};
         }
 
@@ -315,6 +322,13 @@ int runTransformPoints(const std::vector<std::string>& argv) {
             io::refuse(kTool, std::string("cannot read the controlDict as OpenFOAM does: ") + e.what());
         }
         const io::WriteOptions wo = control.writeOptions();
+        // Info numbers at the controlDict writePrecision.
+        auto g = [&](double x) {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%.*g", control.writePrecision, x);
+            return std::string(buf);
+        };
+        auto vec = [&](const V3& v) { return "(" + g(v[0]) + " " + g(v[1]) + " " + g(v[2]) + ")"; };
         const double t0 = control.startFrom == "startTime" ? control.startTime : 0.0;
         io::TimeDir now{t0, io::timeName(t0, control)};
         // As OpenFOAM's Time: startTime even when that directory does not
@@ -354,16 +368,29 @@ int runTransformPoints(const std::vector<std::string>& argv) {
             for (std::size_t i = 0; i + 2 < xyz.size(); i += 3) f(&xyz[i]);
         };
         if (translate) {
-            std::cout << "Translating points by (" << tr[0] << " " << tr[1] << " " << tr[2] << ")\n";
+            std::cout << "Translating points by " << vec(tr) << "\n";
             apply([&](double* p) {
                 for (int k = 0; k < 3; ++k) p[k] += tr[k];
             });
         }
+        if (origin) std::cout << "Set origin for rotations to " << vec(org) << "\n";
         if (origin && (rot || scale))
             apply([&](double* p) {
                 for (int k = 0; k < 3; ++k) p[k] -= org[k];
             });
         if (rot) {
+            if (rotateAngle)
+                std::cout << "Rotating points \n    about " << vec({rotArgs[0], rotArgs[1], rotArgs[2]})
+                          << "\n    angle " << g(rotArgs[3]) << "\n";
+            else if (rpy)
+                std::cout << "Rotating points by\n    roll  " << g(rotArgs[0]) << "\n    pitch " << g(rotArgs[1])
+                          << "\n    yaw   " << g(rotArgs[2]) << "\n";
+            else if (ypr)
+                std::cout << "Rotating points by\n    yaw   " << g(rotArgs[0]) << "\n    pitch " << g(rotArgs[1])
+                          << "\n    roll  " << g(rotArgs[2]) << "\n";
+            std::cout << "Rotating points by (";
+            for (int k = 0; k < 9; ++k) std::cout << (k ? " " : "") << g((*rot)[static_cast<std::size_t>(k)]);
+            std::cout << ")\n";
             const T33& r = *rot;
             apply([&](double* p) {
                 const double x = p[0], y = p[1], z = p[2];
@@ -383,8 +410,11 @@ int runTransformPoints(const std::vector<std::string>& argv) {
         std::vector<std::pair<fs::path, io::FieldData>> fields;
         const fs::path tdir = root / now.name / regionPath;
         std::error_code ec;
-        if (rot && rotateFields && fs::is_directory(tdir, ec)) {
+        if (rot && rotateFields) {
+            // OpenFOAM creates the mesh (and lists the time directory, warning
+            // about files without a header) even when the directory is missing.
             std::cout << "Create mesh for time = " << now.name << "\n\n";
+            if (fs::is_directory(tdir, ec)) warnFilesWithoutHeader(kTool, tdir, now.name);
             io::MeshExtras extras;
             const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(caseDir, region), &extras, false);
             std::vector<label> sizes;
@@ -393,7 +423,21 @@ int runTransformPoints(const std::vector<std::string>& argv) {
             po.caseDir = caseDir;
             const std::vector<std::string> libNames =
                 controlDictLibs(root, caseDir) ? controlDictLibNames(root, caseDir) : std::vector<std::string>{};
-            for (const auto& [name, cls] : fieldsIn(tdir, true)) {
+            // ReadFields per class in OpenFOAM's order ("Reading <class>: a b"
+            // with sorted names), then "Transforming <name>" for each.
+            std::vector<std::pair<std::string, std::string>> ordered;
+            {
+                const auto all =
+                    fs::is_directory(tdir, ec) ? fieldsIn(tdir, true) : std::map<std::string, std::string>{};
+                for (const char* gk : {"vol", "surface"})
+                    for (const char* t : {"Scalar", "Vector", "SphericalTensor", "SymmTensor", "Tensor"}) {
+                        const std::string c = std::string(gk) + t + "Field";
+                        for (const auto& [n, k] : all)
+                            if (k == c) ordered.emplace_back(n, k);
+                    }
+            }
+            std::string lastClass;
+            for (const auto& [name, cls] : ordered) {
                 // OpenFOAM skips backup files when it lists a directory.
                 bool backup = !name.empty() && name.back() == '~';
                 for (const char* ext : {".bak", ".BAK", ".old", ".save"})
@@ -406,17 +450,45 @@ int runTransformPoints(const std::vector<std::string>& argv) {
                 const std::string path = (tdir / name).string();
                 if (cls.find("SphericalTensor") != std::string::npos)
                     io::refuse(kTool, path + ": " + cls + " fields are not supported yet");
-                std::cout << "Reading " << cls << ": " << name << "\nTransforming " << name << "\n";
+                if (cls != lastClass) {
+                    std::cout << "Reading " << cls << ":";
+                    for (const auto& [n2, c2] : ordered) {
+                        bool bk = !n2.empty() && n2.back() == '~';
+                        for (const char* ext : {".bak", ".BAK", ".old", ".save"})
+                            if (n2.size() > std::strlen(ext) &&
+                                n2.compare(n2.size() - std::strlen(ext), std::string::npos, ext) == 0)
+                                bk = true;
+                        if (c2 == cls && !bk) std::cout << " " << n2;
+                    }
+                    std::cout << "\n";
+                    for (const auto& [n2, c2] : ordered) {
+                        bool bk = !n2.empty() && n2.back() == '~';
+                        for (const char* ext : {".bak", ".BAK", ".old", ".save"})
+                            if (n2.size() > std::strlen(ext) &&
+                                n2.compare(n2.size() - std::strlen(ext), std::string::npos, ext) == 0)
+                                bk = true;
+                        if (c2 == cls && !bk) std::cout << "Transforming " << n2 << "\n";
+                    }
+                    lastClass = cls;
+                }
                 io::FieldData f = rotatedField(path, name, kind, mesh, extras, sizes, *rot, libNames, wo, po, kTool);
                 fields.emplace_back(tdir / name, std::move(f));
             }
         }
         const std::string location = region.empty() ? now.name : (fs::path(now.name) / regionPath).string();
         for (const auto& [path, f] : fields) io::writeField(path.string(), f, location, wo);
+        if (scale) {
+            if (nScale == 1)
+                std::cout << "Scaling points uniformly by " << g(sc[0]) << "\n";
+            else
+                std::cout << "Scaling points by " << vec(sc) << "\n";
+        }
+        if (origin) std::cout << "Unset origin for rotations from " << vec(org) << "\n";
 
         const fs::path outInstance = instance == "constant" ? fs::path("constant") : fs::path(now.name);
         const fs::path outDir = root / outInstance / regionPath / "polyMesh";
-        std::cout << "Writing points into directory \"" << outDir.string() << "\"\n\nEnd\n";
+        std::cout << "Writing points into directory \"" << fs::absolute(outDir).lexically_normal().string()
+                  << "\"\n\n\nEnd\n\n";
         io::WriteOptions po = wo;
         if (po.precision > 0 && po.precision < po.pointsMinPrecision) po.precision = po.pointsMinPrecision;
         const std::string pointsLocation =
