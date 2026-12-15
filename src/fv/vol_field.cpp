@@ -344,4 +344,13 @@ template class SurfaceField<Tensor>;
 template class SurfaceField<SymmTensor>;
 template class VolField<SymmTensorGrad>;
 
+bool isFixedFluxPressure(const PatchField<scalar>& pf) {
+    const std::string t = pf.type();
+    return t == "fixedFluxPressure" || t == "fixedFluxExtrapolatedPressure";
+}
+
+bool extrapolatesHbyA(const volScalarField& p, label patchi) {
+    return p.patchField(patchi).type() == "fixedFluxExtrapolatedPressure";
+}
+
 }  // namespace vela::fv

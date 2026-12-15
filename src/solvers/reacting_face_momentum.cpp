@@ -664,7 +664,7 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
         // fixedFluxPressure: snGrad = (phiHbyA - (alphaf1 phi1 + alphaf2 phi2))/(|Sf| rAUf)
         for (label i = 0; i < p.nPatches(); ++i) {
             auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
-            if (!mp || mp->type() != "fixedFluxPressure" || mp->size() == 0) continue;
+            if (!mp || !fv::isFixedFluxPressure(*mp) || mp->size() == 0) continue;
             const label s0 = mp->start();
             const scalar* ph = phiHbyAm.values().data();
             const scalar* a1 = af1.values().data();

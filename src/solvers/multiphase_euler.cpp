@@ -1583,7 +1583,7 @@ void MultiphaseEulerSolver::correctPressure(const std::vector<std::unique_ptr<fv
         if (mrf) mrf_->makeRelativeBoundary(phib);
         for (label q = 0; q < p.nPatches(); ++q) {
             auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(q));
-            if (!mp || mp->type() != "fixedFluxPressure" || mp->size() == 0) continue;
+            if (!mp || !fv::isFixedFluxPressure(*mp) || mp->size() == 0) continue;
             const label s0 = mp->start(), b0 = mp->boundaryStart();
             const scalar* ph = phiHbyA.values().data();
             const scalar* ra = rAUf.values().data();

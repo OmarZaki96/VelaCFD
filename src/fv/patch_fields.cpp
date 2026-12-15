@@ -664,6 +664,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "processorCyclic",
             "overset (overPimpleDyMFoam)",
             "fixedFluxPressure",
+            "fixedFluxExtrapolatedPressure",
             "tractionDisplacement (solidDisplacementFoam)",
             "fixedIncidentRadiation (pyrolysis regions of fireFoam)",
             "totalFlowRateAdvectiveDiffusive (fireFoam)",
@@ -949,6 +950,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if (t == "fixedFluxPressure") {
         if (spec.gradient.empty()) spec.gradient = {FieldTraits<T>::uniform(0)};
         return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec);
+    }
+    if (t == "fixedFluxExtrapolatedPressure") {
+        if (spec.gradient.empty()) spec.gradient = {FieldTraits<T>::uniform(0)};
+        return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec, t);
     }
     if (t == "extrapolatedCalculated") return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
     if (t == "calculated" || t == "nutkWallFunction" || t == "nutUWallFunction" || t == "nutUBlendedWallFunction" ||

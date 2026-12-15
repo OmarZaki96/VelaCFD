@@ -492,6 +492,13 @@ script = "tests/solvers/pressure_inlet_validation.sh"
 estimate = 120
 
 [[gate]]
+name = "fixedFluxExtrapolated"
+title = "fixedFluxExtrapolatedPressure (pimpleFoam, rhoPimpleFoam, buoyantPimpleFoam, interFoam) against OpenFOAM"
+shard = "solvers-1"
+script = "tests/solvers/fixed_flux_extrapolated_validation.sh"
+estimate = 60
+
+[[gate]]
 name = "generalBC"
 title = "General boundary conditions (uniformNormalFixedValue, fixedProfile, matchedFlowRateOutletVelocity, ...) against OpenFOAM"
 shard = "solvers-1"
