@@ -988,6 +988,50 @@ else
     echo "  vela -postProcess failed"; tail "${pm}_vela/log.vela"; fail=1
 fi
 
+# --- cavity polyhedra with symmetry sides (-postProcess): the cavity mesh
+# with frontAndBack as a symmetry patch, turned into polyhedra by
+# polyDualMesh and rotated (transformPoints), U uniform (1 0.5 0.3).
+# vtkWrite writes the polyhedra as VTK face streams (faces, faceoffsets);
+# the point values (vtkWrite interpolate, ensightWrite nodeValues) carry
+# v1912's point constraints: symmetry points take the mean of the value and
+# its reflection in the point normal, points on patch edges the combined
+# constraint. Control: frontAndBack as a plain patch (no constraints).
+cp="$WORK/cavityPolySym"
+newCase "$TUT/incompressible/icoFoam/cavity/cavity" "$cp"
+sed -i 's/type *empty;/type symmetry;/' "$cp/system/blockMeshDict" "$cp/0/U" "$cp/0/p"
+fd -entry internalField -set 'uniform (1 0.5 0.3)' "$cp/0/U"
+(cd "$cp" && blockMesh > log.blockMesh 2>&1 && polyDualMesh 70 -overwrite > log.polyDualMesh 2>&1 &&
+    transformPoints -rollPitchYaw '(10 20 30)' > log.transformPoints 2>&1) ||
+    { echo "cavityPolySym: meshing failed"; exit 1; }
+grep -q 'symmetry' "$cp/constant/polyMesh/boundary" || { echo "cavityPolySym: no symmetry patch"; exit 1; }
+setFunctions "$cp" '    vtkA { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (U p); format ascii; writeIds yes; }
+    vtkB { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (U p); format binary; interpolate yes; }
+    ensA { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (U p); nodeValues true; format ascii; }'
+rm -rf "${cp}_vela" "${cp}_control" && cp -r "$cp" "${cp}_vela" && cp -r "$cp" "${cp}_control"
+sed -i 's/symmetry/patch/g' "${cp}_control/constant/polyMesh/boundary"
+sed -i 's/type *symmetry;/type zeroGradient;/' "${cp}_control/0/U" "${cp}_control/0/p"
+(cd "$cp" && of icoFoam -postProcess -time 0 > log.postProcess 2>&1) || { echo "cavityPolySym: failed"; exit 1; }
+echo "== cavity polyhedra, symmetry sides: vtkWrite, ensightWrite nodeValues (-postProcess)"
+for x in vela control; do
+    "$BUILD/vela" -strict -postProcess -time 0 -case "${cp}_$x" > "${cp}_$x/log.vela" 2>&1 ||
+        { echo "  vela -postProcess failed ($x)"; tail "${cp}_$x/log.vela"; fail=1; }
+done
+for d in vtkA vtkB; do
+    echo "  vtkWrite $d:"
+    python3 "$HERE/compare_vtk.py" "${cp}_vela/postProcessing/$d" "$cp/postProcessing/$d" 1e-6 cavityPolySym_vela cavityPolySym ||
+        fail=1
+done
+echo "  ensightWrite ensA:"
+python3 "$HERE/compare_ensight.py" "${cp}_vela/postProcessing/ensA" "$cp/postProcessing/ensA" 1e-6 || fail=1
+grep -q "faceoffsets" "$cp/postProcessing/vtkA/cavityPolySym_00000000/internal.vtu" ||
+    { echo "  OpenFOAM wrote no polyhedra"; fail=1; }
+if python3 "$HERE/compare_ensight.py" "${cp}_control/postProcessing/ensA" "$cp/postProcessing/ensA" 1e-6 \
+    > "${cp}_control/compare2.txt" 2>&1; then
+    echo "  must-fail control: PASSED the comparison"; fail=1
+else
+    echo "  must-fail control: detected (as required)"
+fi
+
 # Decomposed (4 processors, 2 x 2): nearWallFields tracks and columnAverage
 # columns that cross processor patches, and the processor-patch values of
 # the results (the cells across, as v1912 writes every field there).

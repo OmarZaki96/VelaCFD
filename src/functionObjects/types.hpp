@@ -1390,6 +1390,7 @@ private:
     // Cell shapes: VTK type and point list of each cell.
     std::vector<std::uint8_t> types_;
     std::vector<std::int32_t> conn_, offsets_;
+    std::vector<std::int32_t> faces_, faceOffsets_;  // polyhedra: face streams, end offsets (-1 other cells)
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     std::vector<std::pair<std::string, std::string>> series_;  // time, file
 };

@@ -25,7 +25,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr std::uint8_t vtkTetra = 10, vtkHexahedron = 12, vtkWedge = 13, vtkPyramid = 14;
+constexpr std::uint8_t vtkTetra = 10, vtkHexahedron = 12, vtkWedge = 13, vtkPyramid = 14, vtkPolyhedron = 42;
 
 }  // namespace
 
@@ -46,7 +46,7 @@ VtkWrite::VtkWrite(Host& host, std::string name, const io::Dictionary& dict)
     interpolate_ = dict.getOrDefault<bool>("interpolate", false);
     writeIds_ = dict.getOrDefault<bool>("writeIds", false);
     precision_ = dict.getOrDefault<int>("precision", host.caseRef().control().writePrecision);
-    dict.getOrDefault<bool>("decompose", false);  // no polyhedra are written (refused below)
+    const bool decompose = dict.getOrDefault<bool>("decompose", false);
 
     const PolyMesh& mesh = host.polyMesh();
     if (dict.found("patches")) {
@@ -69,7 +69,39 @@ VtkWrite::VtkWrite(Host& host, std::string name, const io::Dictionary& dict)
     for (label c = 0; c < nCells; ++c) {
         const std::vector<label>& cf = cellFaces[static_cast<std::size_t>(c)];
         std::uint8_t type = 0;
-        switch (shapes::shape(mesh, c, cf, pts)) {
+        const shapes::Kind kind = shapes::shape(mesh, c, cf, pts);
+        if (kind == shapes::Kind::poly || std::find(pts.begin(), pts.end(), label(-1)) != pts.end()) {
+            // Polyhedra (and degenerate hexahedra, v1912's wedges and
+            // tetWedges) as VTK face streams: the sorted unique points,
+            // then nFaces and each face's size and points (as stored for
+            // the owner, reversed for the neighbour).
+            if (decompose) {
+                io::refuse("functionObjects",
+                           dict.path() + ": vtkWrite decompose of polyhedral cells (cell " + std::to_string(c) + ")");
+            }
+            if (parallel::nRanks() > 1) {
+                io::refuse("functionObjects", dict.path() + ": vtkWrite of polyhedral cells in a decomposed run");
+            }
+            if (faceOffsets_.empty()) faceOffsets_.assign(static_cast<std::size_t>(nCells), -1);
+            std::vector<label> uniq;
+            faces_.push_back(static_cast<std::int32_t>(cf.size()));
+            for (label f : cf) {
+                const label* fp = mesh.face(f);
+                const label n = mesh.faceSize(f);
+                faces_.push_back(static_cast<std::int32_t>(n));
+                const bool own = mesh.owner[static_cast<std::size_t>(f)] == c;
+                for (label i = 0; i < n; ++i) faces_.push_back(static_cast<std::int32_t>(own ? fp[i] : fp[n - 1 - i]));
+                uniq.insert(uniq.end(), fp, fp + n);
+            }
+            std::sort(uniq.begin(), uniq.end());
+            uniq.erase(std::unique(uniq.begin(), uniq.end()), uniq.end());
+            for (label p : uniq) conn_.push_back(static_cast<std::int32_t>(p));
+            offsets_.push_back(static_cast<std::int32_t>(conn_.size()));
+            types_.push_back(vtkPolyhedron);
+            faceOffsets_[static_cast<std::size_t>(c)] = static_cast<std::int32_t>(faces_.size());
+            continue;
+        }
+        switch (kind) {
             case shapes::Kind::hex:
                 type = vtkHexahedron;
                 break;
@@ -83,11 +115,7 @@ VtkWrite::VtkWrite(Host& host, std::string name, const io::Dictionary& dict)
                 type = vtkTetra;
                 break;
             case shapes::Kind::poly:
-                io::refuse("functionObjects", dict.path() + ": vtkWrite of polyhedral cells (cell " +
-                                                  std::to_string(c) + " has " + std::to_string(cf.size()) + " faces)");
-        }
-        if (std::find(pts.begin(), pts.end(), label(-1)) != pts.end()) {
-            io::refuse("functionObjects", dict.path() + ": vtkWrite of a degenerate cell " + std::to_string(c));
+                break;  // handled above
         }
         for (label p : pts) conn_.push_back(static_cast<std::int32_t>(p));
         offsets_.push_back(static_cast<std::int32_t>(conn_.size()));
@@ -237,7 +265,16 @@ void VtkWrite::write() {
             os << "        </DataArray>\n";
             openArray(os, "UInt8", "types", 1, A);
             vtkxml::writeData(os, piece.types, A, P);
-            os << "        </DataArray>\n      </Cells>\n";
+            os << "        </DataArray>\n";
+            if (!faces_.empty()) {
+                openArray(os, "Int32", "faces", 1, A);
+                vtkxml::writeData(os, faces_, A, P);
+                os << "        </DataArray>\n";
+                openArray(os, "Int32", "faceoffsets", 1, A);
+                vtkxml::writeData(os, faceOffsets_, A, P);
+                os << "        </DataArray>\n";
+            }
+            os << "      </Cells>\n";
             if (!procs.empty()) {
                 // procID follows cellID (writeIds in decomposed runs).
                 os << "      <CellData>\n";
