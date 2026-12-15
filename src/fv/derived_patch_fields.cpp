@@ -3760,6 +3760,8 @@ std::vector<std::pair<std::string, std::string>> ExternalCoupledMixedPatchField:
         }
     }
     return out;
+}
+
 // --------------------------------------- fixedPressureCompressibleDensity
 FixedPressureCompressibleDensityPatchField::FixedPressureCompressibleDensityPatchField(
     const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec)
