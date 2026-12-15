@@ -3026,6 +3026,8 @@ renumber_pair() {  # name dir sub expect args...
         echo "FAIL $name: vela renumberMesh failed:"; tail -3 "$WORK/$name.vela/$sub/log.renumberMesh"; fail=1; return; fi
     local res ok=1
     res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.renumberMesh) || ok=0
+    [ $ok = 0 ] || res=$(python3 "$HERE/compare_logs.py" "$WORK/$name.of/$sub/log.renumberMesh" \
+        "$WORK/$name.vela/$sub/log.renumberMesh") || ok=0
     if [ "$expect" != fail ]; then
         if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
         else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
@@ -3113,6 +3115,9 @@ PY
     printf 'FoamFile { version 2.0; format ascii; class dictionary; object renumberMeshDict; }\nmethod CuthillMcKee;\n' \
         >"$S/dict/system/renumberMeshDict"
     renumber_pair renumberMesh_dict "$S/dict" . pass -overwrite
+    # With -dict (the method and writeMaps read) and -frontWidth.
+    printf 'writeMaps false;\n' >>"$S/dict/system/renumberMeshDict"
+    renumber_pair renumberMesh_dictOption "$S/dict" . pass -overwrite -dict system/renumberMeshDict -frontWidth
     shuffle "$S/two" 7
     renumber_pair renumberMesh_twoPieces "$S/two" . pass -overwrite
     shuffle "$S/fine" 8
