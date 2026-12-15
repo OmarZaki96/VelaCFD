@@ -19,7 +19,6 @@ namespace {
 thread_local const scalar* tlVsc = nullptr;
 thread_local const scalar* tlVsc0 = nullptr;
 
-
 #ifdef VELA_SINGLE_PRECISION
 constexpr scalar kRootVSmall = 1e-18f;  // OpenFOAM ROOTVSMALL (float)
 constexpr scalar kSmallSqr = 1e-12f;    // SMALL*SMALL (float)
@@ -74,6 +73,7 @@ struct LimiterArgs {
     const scalar* rDeltaTc;  // per-cell 1/deltaT (local time stepping), or null
     const scalar* Sp;        // implicit source coefficient per cell, or null (zero)
     const scalar* Su;        // explicit source per cell, or null (zero)
+    const scalar* psiMaxc = nullptr;  // per-cell psiMax, or null (psiMax)
 };
 
 // lambda (nFaces) limiting phiCorr; OpenFOAM's MULES::limiter (explicit
@@ -100,7 +100,8 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
         const LimiterArgs A = a;
         parallel_for(
             nc, VELA_LAMBDA(label cell) {
-                scalar mx = A.psiMin, mn = A.psiMax, sumBD = 0, p = 0, m = 0;
+                const scalar pMx = A.psiMaxc ? A.psiMaxc[cell] : A.psiMax;
+                scalar mx = A.psiMin, mn = pMx, sumBD = 0, p = 0, m = 0;
                 for (label k = v.m.cellFaceOffsets[cell]; k < v.m.cellFaceOffsets[cell + 1]; ++k) {
                     const label f = v.m.cellFaces[k];
                     const scalar pc = A.phiCorr[f];
@@ -129,7 +130,7 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
                             mx = maxS(mx, A.psiB[b]);
                             mn = minS(mn, A.psiB[b]);
                         } else if (boundaryDeltaExtrema > 0) {
-                            const scalar extrema = boundaryDeltaExtrema * (A.psiMax - A.psiMin);
+                            const scalar extrema = boundaryDeltaExtrema * (pMx - A.psiMin);
                             mx += extrema;
                             mn -= extrema;
                         }
@@ -140,11 +141,11 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
                             m -= pc;
                     }
                 }
-                mx = minS(mx + extremaCoeff * (A.psiMax - A.psiMin), A.psiMax);
-                mn = maxS(mn - extremaCoeff * (A.psiMax - A.psiMin), A.psiMin);
+                mx = minS(mx + extremaCoeff * (pMx - A.psiMin), pMx);
+                mn = maxS(mn - extremaCoeff * (pMx - A.psiMin), A.psiMin);
                 const scalar psiC = A.psi[cell];
                 if (smoothLimiter > kSmall) {
-                    mx = minS(smoothLimiter * psiC + (1 - smoothLimiter) * mx, A.psiMax);
+                    mx = minS(smoothLimiter * psiC + (1 - smoothLimiter) * mx, pMx);
                     mn = maxS(smoothLimiter * psiC + (1 - smoothLimiter) * mn, A.psiMin);
                 }
                 const scalar V = Vsc[cell];
@@ -173,6 +174,27 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
                 sm[cell] = m;
             });
     }
+
+    // cyclicAMI faces (per coupled face): v1912 limits each half with its own
+    // cell's factor only (it is not a coupledPolyPatch, so syncFaceList does
+    // not take the minimum over the two halves).
+    const FvMesh& fm = ctx.mesh();
+    const label nPolyInt = fm.nPolyInternalFaces();
+    Array<int> amiFace;
+    {
+        const Couplings& cpl = fm.couplings();
+        std::vector<int> h(static_cast<std::size_t>(cpl.nGhosts), 0);
+        bool any = false;
+        for (std::size_t i = 0; i < fm.patches().size(); ++i) {
+            const Patch& p = fm.patches()[i];
+            if (cpl.patchGhostStart.size() <= i || cpl.patchGhostStart[i] < 0) continue;
+            if (p.type != "cyclicAMI" && p.type != "cyclicACMI" && p.type != "cyclicPeriodicAMI") continue;
+            for (label j = 0; j < p.size; ++j) h[static_cast<std::size_t>(cpl.patchGhostStart[i] + j)] = 1;
+            any = any || p.size > 0;
+        }
+        if (any) amiFace.assign(h);
+    }
+    const int* ami = amiFace.size() > 0 ? amiFace.data() : nullptr;
 
     lambda = Array<scalar>(nf);
     scalar* lam = lambda.data();
@@ -233,6 +255,10 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
                 nf, VELA_LAMBDA(label f) {
                     if (f < v.m.nInternalFaces) {
                         const label o = v.m.owner[f], n = v.m.neighbour[f];
+                        if (ami && f >= nPolyInt && ami[f - nPolyInt]) {
+                            lam[f] = minS(lam[f], pcorr[f] > 0 ? lp[o] : lm[o]);
+                            return;
+                        }
                         lam[f] = minS(lam[f], pcorr[f] > 0 ? minS(lp[o], lm[n]) : minS(lm[o], lp[n]));
                         return;
                     }
@@ -414,7 +440,8 @@ void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDelta
 }
 
 void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
-               surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c) {
+               surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c, const scalar* psiMaxCells,
+               const scalar* rDeltaTc) {
     const FvContext& ctx = psi.context();
     const FvView v = ctx.view();
     psi.updateGhosts();
@@ -446,9 +473,10 @@ void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, c
                   rDeltaT,
                   psiMax,
                   psiMin,
-                  nullptr,
+                  rDeltaTc,
                   nullptr,
                   nullptr};
+    a.psiMaxc = psiMaxCells;
     Array<scalar> lambda;
     limiter(ctx, a, c, lambda);
     scalar* pp = phiPsi.values().data();
@@ -503,7 +531,7 @@ void limitSum(const std::vector<surfaceScalarField*>& phiCorrs) {
 }
 
 void explicitUpdate(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phiPsi,
-                    const scalar* Sp, const scalar* Su) {
+                    const scalar* Sp, const scalar* Su, const scalar* rDeltaTc) {
     const FvContext& ctx = psi.context();
     const FvView v = ctx.view();
     const Array<int> kinds = boundaryKinds(psi);
@@ -524,12 +552,13 @@ void explicitUpdate(volScalarField& psi, const Array<scalar>& psi0, scalar rDelt
                 }
             }
             s /= Vi[cell];
+            const scalar rdt = rDeltaTc ? rDeltaTc[cell] : rDeltaT;
             if (Sp || Su) {
                 const scalar su = Su ? Su[cell] : scalar(0);
                 const scalar sp = Sp ? Sp[cell] : scalar(0);
-                p[cell] = (p0[cell] * rDeltaT + su - s) / (rDeltaT - sp);
+                p[cell] = (p0[cell] * rdt + su - s) / (rdt - sp);
             } else {
-                p[cell] = (p0[cell] * rDeltaT - s) / rDeltaT;
+                p[cell] = (p0[cell] * rdt - s) / rdt;
             }
         });
     psi.correctBoundaryConditions();
@@ -545,8 +574,7 @@ void interpolateVolumes(label nc, const scalar* V0, const scalar* V, scalar f, s
 
 }  // namespace
 
-SubCycleVolumes::SubCycleVolumes(const FvContext& ctx, double tFrac, double t0Frac)
-    : prevV_(tlVsc), prevV0_(tlVsc0) {
+SubCycleVolumes::SubCycleVolumes(const FvContext& ctx, double tFrac, double t0Frac) : prevV_(tlVsc), prevV0_(tlVsc0) {
     const FvView v = ctx.view();
     if (v.m.V0 == v.m.V) return;
     constexpr double small = 1e-15;

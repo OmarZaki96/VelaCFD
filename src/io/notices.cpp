@@ -6,7 +6,9 @@
 #include <filesystem>
 #include <iostream>
 #include <ostream>
+#include <set>
 
+#include "vela/io/case.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
 
@@ -316,14 +318,25 @@ std::string join(const std::vector<std::string>& v) {
 
 }  // namespace
 
-void checkCaseSupport(const std::string& caseDir, const Dictionary& control, bool movingMesh, bool refiningMesh) {
+void checkCaseSupport(const std::string& caseDir, const Dictionary& control, bool movingMesh, bool refiningMesh,
+                      bool interfaceTracking) {
     ParseOptions po;
     po.caseDir = caseDir;
     const fs::path c(caseDir);
 
     // fvOptions and MRFProperties are read by the solvers. The OpenFOAM.org
     // (v9+) fvModels/fvConstraints files use other type names and keywords.
+    // A Foundation case's are translated where an fvOptions equivalent exists
+    // (foundationFvOptions); the others are refused.
+    if (foundationDialect()) {
+        const FoundationOptions fo = foundationFvOptions(caseDir);
+        if (!fo.untranslated.empty())
+            refuse("fvModels", fo.source + " define(s) " + join(fo.untranslated) +
+                                   ", which VelaCFD cannot translate to fvOptions; running without them would give "
+                                   "a different answer");
+    }
     for (const char* f : {"constant/fvModels", "system/fvModels", "constant/fvConstraints", "system/fvConstraints"}) {
+        if (foundationDialect()) break;
         const fs::path p = c / f;
         if (!fs::exists(p)) continue;
         const auto names = activeEntries(p.string(), po);
@@ -347,16 +360,18 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         const bool orgMotion = d.found("mover") || d.found("topoChanger") || d.found("distributor");
         const bool motionType = type == "dynamicMotionSolverFvMesh" || type == "dynamicMultiMotionSolverFvMesh" ||
                                 type == "dynamicOversetFvMesh";
-        const bool supported = (movingMesh && motionType) || (refiningMesh && type == "dynamicRefineFvMesh");
+        const bool supported = (movingMesh && motionType) || (refiningMesh && type == "dynamicRefineFvMesh") ||
+                               (interfaceTracking && type == "interfaceTrackingFvMesh");
         if (orgMotion || (type != "staticFvMesh" && !supported))
-            refuse("dynamicMesh",
-                   "constant/dynamicMeshDict selects a moving or changing mesh (" +
-                       (orgMotion ? std::string("mover/topoChanger") : type) + "); " +
-                       (type == "dynamicRefineFvMesh"
-                            ? std::string("only pimpleFoam and interFoam refine meshes so far")
-                        : movingMesh || !motionType
-                            ? std::string("this kind of dynamic mesh is not supported yet")
-                            : std::string("only pimpleFoam, interFoam, rhoPimpleFoam and XiDyMFoam move meshes so far")));
+            refuse(
+                "dynamicMesh",
+                "constant/dynamicMeshDict selects a moving or changing mesh (" +
+                    (orgMotion ? std::string("mover/topoChanger") : type) + "); " +
+                    (type == "dynamicRefineFvMesh" ? std::string("only pimpleFoam and interFoam refine meshes so far")
+                     : movingMesh || !motionType   ? std::string("this kind of dynamic mesh is not supported yet")
+                                                 : std::string("only pimpleFoam, interFoam, rhoPimpleFoam, XiDyMFoam, "
+                                                               "sonicDyMFoam and rhoCentralDyMFoam move meshes so "
+                                                               "far")));
     }
 
     const bool hasProcessors = fs::exists(c / "processor0");
@@ -395,11 +410,31 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
             std::string lib = t.text;
             if (lib.rfind("lib", 0) == 0) lib = lib.substr(3);
             if (lib.size() > 3 && lib.compare(lib.size() - 3, 3, ".so") == 0) lib.resize(lib.size() - 3);
-            if (lib != "thermalBaffleModels" && lib != "fvMotionSolvers" && lib != "fieldFunctionObjects" &&
-                lib != "lumpedPointMotion" && lib != "meshTools" && lib != "solverFunctionObjects" &&
-                lib != "liquidPropertiesFvPatchFields" && lib != "initialisationFunctionObjects" &&
-                lib != "snappyHexMesh")  // zeroFixedValue point conditions
-                allKnown = false;
+            // Libraries whose models VelaCFD selects by type (and refuses by
+            // name where it lacks one): function objects, overset, mesh
+            // motion and rigid bodies, snappyHexMesh (zeroFixedValue point
+            // conditions), thermal baffles, liquid properties.
+            static const std::set<std::string> known = {"fieldFunctionObjects",
+                                                        "solverFunctionObjects",
+                                                        "initialisationFunctionObjects",
+                                                        "sampling",
+                                                        "forces",
+                                                        "utilityFunctionObjects",
+                                                        "lagrangianFunctionObjects",
+                                                        "reactingEulerFoamFunctionObjects",
+                                                        "randomProcessesFunctionObjects",
+                                                        "sixDoFRigidBodyState",
+                                                        "overset",
+                                                        "fvMotionSolvers",
+                                                        "lumpedPointMotion",
+                                                        "meshTools",
+                                                        "rigidBodyDynamics",
+                                                        "rigidBodyMeshMotion",
+                                                        "sixDoFRigidBodyMotion",
+                                                        "snappyHexMesh",
+                                                        "thermalBaffleModels",
+                                                        "liquidPropertiesFvPatchFields"};
+            if (known.count(lib) == 0) allKnown = false;
         }
         if (allKnown)
             e->markUsed();

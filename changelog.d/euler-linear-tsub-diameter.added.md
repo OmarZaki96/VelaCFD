@@ -1,0 +1,1 @@
+- reactingTwoPhaseEulerFoam and reactingMultiphaseEulerFoam cases: the `linearTsub` diameter model (bubble diameter from the liquid subcooling), validated against OpenFOAM v1912.

@@ -526,6 +526,22 @@ bool Lexer::tryReadCompound(Token& tok) {
     c->typeName = tok.text;
     c->elementType = elem;
     c->nComponents = nComp;
+    // An empty list may be written as a bare size, without parentheses
+    // ("List<bool> 0;", as OpenFOAM v2412 binary faceZones have).
+    if (buf_[pos_] == '0') {
+        std::size_t q = pos_ + 1;
+        while (q < buf_.size() && (buf_[q] == ' ' || buf_[q] == '\t' || buf_[q] == '\n' || buf_[q] == '\r')) ++q;
+        if (q < buf_.size() && !isDigit(buf_[q]) && buf_[q] != '(' && buf_[q] != '{' && buf_[q] != '.' &&
+            buf_[q] != 'e' && buf_[q] != 'E') {
+            for (std::size_t k = pos_ + 1; k < q; ++k)
+                if (buf_[k] == '\n') ++line_;
+            pos_ = q;
+            c->isLabel = elem == "label" || elem == "bool";
+            tok.type = Token::Type::Compound;
+            tok.compound = std::move(c);
+            return true;
+        }
+    }
     if (elem == "label") {
         c->isLabel = true;
         c->labels = readLabelList();

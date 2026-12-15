@@ -254,7 +254,7 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
         Vec3* hbb = HbyA.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
-            if (pf.assignable() || pf.isEmpty()) continue;
+            if (pf.assignable() || pf.isEmpty() || fv::extrapolatesHbyA(*p_, i)) continue;
             const label b0 = pf.boundaryStart();
             parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
         }
@@ -329,6 +329,9 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
         const scalar* po = meshDynamic() ? phiUf0.data() : phiOld_.data();
         const scalar* rf = rhoRAUf.values().data();
         const scalar* fm = fixMask.data();
+        // cyclicAMI faces get no correction either (ddtCouplingCoeff).
+        const scalar* gmask = ddtCorrGhostMask();
+        const label nPolyIn = mesh_->nPolyInternalFaces();
         // With MRF zones the correction is zeroed on the zone faces
         // (MRF.zeroFilter) before it is added.
         std::unique_ptr<fv::surfaceScalarField> ddtCorr;
@@ -350,7 +353,10 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                 }
                 const scalar corrOld = po[f] - dot(Sf, u0f);
                 scalar coeff = scalar(1) - minS(absS(corrOld) / (absS(po[f]) + kSmall), scalar(1));
-                if (f >= v.m.nInternalFaces) coeff *= fm[f - v.m.nInternalFaces];
+                if (f >= v.m.nInternalFaces)
+                    coeff *= fm[f - v.m.nInternalFaces];
+                else if (gmask && f >= nPolyIn)
+                    coeff *= gmask[f - nPolyIn];
                 scalar rdf = rDt;
                 if (rdc) {
                     if (f < v.m.nInternalFaces) {
@@ -415,7 +421,7 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
     }
     for (label i = 0; i < p.nPatches(); ++i) {
         auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
-        if (!mp || mp->type() != "fixedFluxPressure" || mp->size() == 0) continue;
+        if (!mp || !fv::isFixedFluxPressure(*mp) || mp->size() == 0) continue;
         const label s0 = mp->start(), b0 = mp->boundaryStart();
         const scalar* ph = phiHbyA.values().data();
         const Vec3* ub = U.boundary().data();
@@ -461,7 +467,8 @@ void IncompressibleSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureC
             const scalar ref = cellValue(p, pRefCell_);
             if (pRefCell_ >= 0) pEqn.setReference(pRefCell_, ref);
         }
-        const bool finalInner = o.transient && o.finalOuter && o.finalCorrector && finalNonOrth;
+        // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
+        const bool finalInner = o.transient && o.finalCorrector && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
         profileMark("pressure solve");

@@ -1,0 +1,1 @@
+- Euler-Euler solvers: velocity patches derived from `partialSlip` now fix the phase flux and keep their values when the velocity is assigned, as in OpenFOAM (the reconstructed velocity no longer leaks into slip walls).

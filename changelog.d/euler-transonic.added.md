@@ -1,0 +1,1 @@
+- twoPhaseEulerFoam, reactingTwoPhaseEulerFoam and reactingMultiphaseEulerFoam cases accept PIMPLE `transonic yes` (the phase compressibility parts with `div(phid, p_rgh)`), with and without `faceMomentum`; six new validation gates.

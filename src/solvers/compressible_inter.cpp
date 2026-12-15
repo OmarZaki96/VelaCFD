@@ -97,9 +97,25 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
                            " must be Euler in compressibleInterFoam cases (CrankNicolson is not implemented yet)");
     }
     const bool twoPhaseTransport = turbulenceProps_->simulationType == "twoPhaseTransport";
-    if (!fvOptions_->empty() && !twoPhaseTransport)
-        io::refuse("compressibleInterFoamFvOptions",
-                   "fvOptions in compressibleInterFoam cases are not implemented yet");
+    const bool filmApp = case_.control().application == "compressibleInterFilmFoam";
+    // Options: VoFSolidificationMeltingSource (compressibleInterFilmFoam
+    // only, as in v1912), and with twoPhaseTransport the phase-limit
+    // stabilisation of a Maxwell phase (checked there).
+    for (const auto& o : fvOptions_->options()) {
+        if (o->type() == "VoFSolidificationMeltingSource") {
+            if (!filmApp)
+                io::refuse("compressibleInterFoamFvOptions",
+                           o->name() +
+                               ": VoFSolidificationMeltingSource is an option of compressibleInterFilmFoam "
+                               "only (OpenFOAM v1912 does not know it elsewhere)");
+            vofMelting_ = true;
+        } else if (!twoPhaseTransport) {
+            io::refuse("compressibleInterFoamFvOptions",
+                       "fvOptions in compressibleInterFoam cases are not implemented yet (except "
+                       "VoFSolidificationMeltingSource in compressibleInterFilmFoam): " +
+                           o->name() + " (" + o->type() + ")");
+        }
+    }
     if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_)) {
         if (d->getOrDefault<bool>("transonic", false))
             io::refuse("compressibleInterFoamTransonic",
@@ -144,6 +160,17 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
                     for (const io::Entry* x : e->dict().entries()) x->markUsed();
         if (film_ && !film_->transfersMass() && film_->phaseChange())
             io::refuse("compressibleInterFilmFoam", "surface film phase change is not supported");
+    }
+    if (vofMelting_) {
+        // fvOptions(rho, U) and fvOptions(rho, T): the mixture density.
+        fvOptions_->setDensity(rho_.get(), mu_.get());
+        fv::VoFMeltingBinding b;
+        b.alpha1 = alpha1_.get();
+        b.thermo1 = thermo1_.get();
+        b.T = T_.get();
+        b.rhoOld = [this]() -> const scalar* { return rho0_.data(); };
+        b.schemes = &schemes_;
+        for (const auto& o : fvOptions_->options()) fv::bindVoFSolidificationMelting(*o, b);
     }
     if (dym_) {
         if (!meshMoving())
@@ -298,6 +325,8 @@ void CompressibleInterSolver::extraWriteData(std::vector<io::FieldData>& data) c
     data.push_back(thermo2_->TwriteData());
     data.push_back(toFieldData(*rho_, dimensions(1, -3, 0), "calculated"));
     phaseTransportWriteData(data);
+    if (vofMelting_)
+        for (auto& f : fvOptions_->writeData()) data.push_back(std::move(f));
     if (film_) film_->write(time_->value(), time_->timeIndex(), time_->deltaT());
 }
 
@@ -585,10 +614,13 @@ void CompressibleInterSolver::solveTemperature(bool finalIter) {
             (void)p;
         }
     }
+    if (vofMelting_) fvOptions_->addSup(M);  // == fvOptions(rho, T)
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", T.name(), finalIter);
     if (alpha > 0) M.relax(static_cast<scalar>(alpha));
+    if (vofMelting_) fvOptions_->constrain(M);
     logSolve(M.solve(linearSolver(finalIter ? "TFinal" : "T")));
     T.correctBoundaryConditions();
+    if (vofMelting_) fvOptions_->correct(T);
 
     // mixture.correctThermo(): each phase's energy from the new T, then its
     // thermo (T.<phase>, psi, rho, mu, alpha).
@@ -805,7 +837,8 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
                     });
             }
         }
-        const bool finalInner = o.finalOuter && o.finalCorrector && finalNonOrth;
+        // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
+        const bool finalInner = o.finalCorrector && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(M.solve(linearSolver(finalInner ? pName + "Final" : pName)));
         profileMark("pressure solve");

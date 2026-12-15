@@ -13,6 +13,10 @@
 # diffusivity DT is (the field 0/DT when the case has one). financialFoam
 # cases: the volatility sigma in constant/financialProperties. Maxwell
 # (viscoelastic) cases: the polymer viscosity nuM, which dominates nu.
+# moveDynamicMesh and moveMesh cases (no flow): the second coefficient of a
+# `directional (a b c)` motion diffusivity in constant/dynamicMeshDict, else
+# its first `omega` (a rotating motion), else the z component of a
+# surfaceDisplacement `velocity` in 0/pointDisplacement.
 import math
 import os
 import re
@@ -47,6 +51,26 @@ def scale_field(path, how):
 
 def main():
     case, how = sys.argv[1], sys.argv[2]
+    with open(os.path.join(case, "system", "controlDict")) as f:
+        moving_only = re.search(r"^\s*application\s+(moveDynamicMesh|moveMesh)\s*;", f.read(), re.M)
+    if moving_only:
+        dm = os.path.join(case, "constant", "dynamicMeshDict")
+        with open(dm) as f:
+            text = f.read()
+        m = re.search(r"^(\s*diffusivity\s+directional\s*\(\s*[-+0-9.eE]+\s+)([-+0-9.eE]+)", text, re.M)
+        if m:
+            return scale(text, m, how, "directional diffusivity", dm)
+        m = re.search(r"^(\s*omega\s+)([-+0-9.eE]+)(\s*;)", text, re.M)
+        if m:
+            return scale(text, m, how, "omega", dm)
+        # surfaceDisplacement: the z clip velocity in 0/pointDisplacement.
+        pd = os.path.join(case, "0", "pointDisplacement")
+        with open(pd) as f:
+            text = f.read()
+        m = re.search(r"^(\s*velocity\s*\(\s*[-+0-9.eE]+\s+[-+0-9.eE]+\s+)([-+0-9.eE]+)", text, re.M)
+        if not m:
+            sys.exit(f"{dm}: no directional diffusivity, omega or surfaceDisplacement velocity to perturb")
+        return scale(text, m, how, "surfaceDisplacement velocity", pd)
     if os.path.exists(os.path.join(case, "0", "DT")):
         return scale_field(os.path.join(case, "0", "DT"), how)
     fin = os.path.join(case, "constant", "financialProperties")

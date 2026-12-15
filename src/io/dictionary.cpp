@@ -327,6 +327,9 @@ Entry& Dictionary::add(std::unique_ptr<Entry> entry, MergeMode mode) {
                 }
                 [[fallthrough]];
             case MergeMode::Overwrite:
+                // An entry copied in by a $variable (sharing its source's
+                // used flag) and then overridden: the source was read.
+                if (old.used_.use_count() > 1) old.markUsed();
                 adopt(*entry);
                 entries_[existing] = std::move(entry);
                 return *entries_[existing];

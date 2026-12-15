@@ -46,21 +46,37 @@ using thermo::ThermoProperties;
 
 // Name of the energy variable from constant/thermophysicalProperties
 // ("h" or "e"); refuses cases without one (incompressible solvers).
-std::string energyFieldName(const OptionsHost& host, const std::string& who) {
-    const fs::path f = fs::path(host.dir("constant")) / "thermophysicalProperties";
-    if (!fs::exists(f)) io::refuse("fvOptions", who + " acts on the energy equation of the compressible solvers");
+// With `phase` (Euler-Euler solvers): constant/thermophysicalProperties.<phase>
+// and the phase's energy field ("h.<phase>" or "e.<phase>").
+std::string energyFieldName(const OptionsHost& host, const std::string& who, const std::string& phase = {}) {
+    const fs::path f = fs::path(host.dir("constant")) /
+                       (phase.empty() ? "thermophysicalProperties" : "thermophysicalProperties." + phase);
+    if (!fs::exists(f))
+        io::refuse("fvOptions", phase.empty() ? who + " acts on the energy equation of the compressible solvers"
+                                              : who + ": phase " + phase + ": no " + f.filename().string());
     io::ParseOptions po;
     po.caseDir = host.caseDir;
     const io::Dictionary d = io::readDictionary(f.string(), po);
     const io::Dictionary* tt = d.findDict("thermoType");
     std::string energy;
     if (tt) tt->readIfPresent("energy", energy);
-    return energy == "sensibleInternalEnergy" ? "e" : "h";
+    const std::string he = energy == "sensibleInternalEnergy" ? "e" : "h";
+    return phase.empty() ? he : he + "." + phase;
 }
 
+// Two overloads (no defaulted phase argument): a defaulted std::string
+// temporary bound to a reference parameter trips gcc's -Wdangling-reference
+// at every call site that binds the returned reference.
 const thermo::FluidThermo& requireThermo(const OptionsHost& host, const std::string& who) {
     if (!host.thermo) io::refuse("fvOptions", who + " acts on the energy equation of the compressible solvers");
     return *host.thermo;
+}
+
+const thermo::FluidThermo& requireThermo(const OptionsHost& host, const std::string& who, const std::string& phase) {
+    if (phase.empty()) return requireThermo(host, who);
+    const thermo::FluidThermo* th = host.phaseThermo ? host.phaseThermo(phase) : nullptr;
+    if (!th) io::refuse("fvOptions", who + ": phase " + phase + ": no such phase thermophysical model");
+    return *th;
 }
 
 // he = clamp(he, HE(p, Tmin), HE(p, Tmax)) on the selected cells.
@@ -92,11 +108,11 @@ public:
         sel_.read(coeffs(), host_);
         Tmin_ = static_cast<scalar>(coeffs().get<double>("min"));
         Tmax_ = static_cast<scalar>(coeffs().get<double>("max"));
-        if (coeffs().found("phase")) io::refuse("fvOptions", coeffs().path() + "/phase: multiphase thermo");
-        setFieldNames({energyFieldName(host, type_)});
+        coeffs().readIfPresent("phase", phase_);
+        setFieldNames({energyFieldName(host, type_, phase_)});
     }
     void correct(volScalarField& he) override {
-        const thermo::FluidThermo& th = requireThermo(host_, type_);
+        const thermo::FluidThermo& th = requireThermo(host_, type_, phase_);
         const ThermoProperties tp = th.properties();
         const volScalarField& p = th.p();
         limitCellsKernel(he.internal().data(), p.internal().data(), sel_.dev.data(), sel_.size(), tp, Tmin_, Tmax_);
@@ -112,6 +128,7 @@ public:
 private:
     CellSelection sel_;
     scalar Tmin_ = 0, Tmax_ = 0;
+    std::string phase_;
 };
 
 void fixedEnergyMaskKernel(Array<scalar>& mask, Array<scalar>& value, const CellSelection& sel, const scalar* p,
@@ -446,6 +463,160 @@ private:
     SolidMeltData d_{};
     std::string TName_ = "T", UName_ = "U";
     Array<scalar> alpha1_, alpha0_, dT_;
+    long long curTimeIndex_ = -1;
+};
+
+// VoFSolidificationMeltingSource (v1912, compressibleInterFilmFoam only):
+// once per time step, at the first source it adds, the solid fraction of the
+// first phase alphaSolid = min(relax alpha1 alphaSolidT(T) + (1 - relax)
+// alphaSolid, alpha1) on the selected cells, after its old level is taken
+// (in a run's first step the old level ends up equal to the updated field,
+// as solidificationMeltingSource). Energy (T): eqn += L/Cp1 fvc::ddt(rho,
+// alphaSolid) on every cell (Cp1: the first phase's). Momentum (also in the
+// density-weighted form): the implicit sink Cu alphaSolid^2/((1 -
+// alphaSolid)^3 + q). alphaSolid is alpha.<phase1>.solid, read if present
+// and written with zero-gradient patches.
+struct VoFMeltData {
+    scalar Cu, q;
+};
+
+void vofMeltMomentumKernel(fvVectorMatrix& eqn, const scalar* aS, const label* cells, label n, VoFMeltData d) {
+    const FvView v = eqn.context().view();
+    scalar* diag = eqn.ldu().diag().data();
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            const scalar af = scalar(1) - aS[c];
+            const scalar S = d.Cu * ((scalar(1) - af) * (scalar(1) - af)) / (af * af * af + d.q);
+            // OpenFOAM subtracts V S from the option matrix's diagonal: the
+            // momentum equation's right-hand side gets -S U.
+            diag[c] += v.m.V[c] * S;
+        });
+}
+
+// eqn += L/Cp1 fvc::ddt(rho, alphaSolid) (Euler) on every cell.
+void vofMeltEnergyKernel(fvScalarMatrix& eqn, const scalar* aS, const scalar* aS0, const scalar* rho,
+                         const scalar* rho0, const scalar* cp, scalar L, scalar rDt) {
+    const FvView v = eqn.context().view();
+    scalar* src = eqn.source().data();
+    parallel_for(
+        eqn.context().nCells(), VELA_LAMBDA(label c) {
+            const scalar r = rho ? rho[c] : scalar(1);
+            const scalar r0 = rho0 ? rho0[c] : r;
+            const scalar ddt = rDt * (r * aS[c] - r0 * aS0[c]);
+            src[c] += v.m.V[c] * (L / cp[c] * ddt);
+        });
+}
+
+class VoFSolidificationMeltingSource final : public FvOption {
+public:
+    VoFSolidificationMeltingSource(std::string name, std::string type, const io::Dictionary& dict,
+                                   const OptionsHost& host)
+        : FvOption(std::move(name), std::move(type), dict, host) {
+        const io::Dictionary& c = coeffs();
+        sel_.read(c, host_);
+        alphaSolidT_ = Function1<scalar>::New("alphaSolidT", c);
+        L_ = static_cast<scalar>(options_detail::readDimensionedScalar(c, "L"));
+        relax_ = static_cast<scalar>(c.getOrDefault<double>("relax", 0.9));
+        d_.Cu = static_cast<scalar>(c.getOrDefault<double>("Cu", 100000.0));
+        d_.q = static_cast<scalar>(c.getOrDefault<double>("q", 0.001));
+        setFieldNames({"U", "T"});
+    }
+    void bind(const VoFMeltingBinding& b) {
+        b_ = b;
+        if (!b_.alpha1 || !b_.thermo1 || !b_.T) throw std::runtime_error(name_ + ": incomplete VoF binding");
+        fieldName_ = b_.alpha1->name() + ".solid";
+        const label nc = host_.ctx.nCells();
+        std::vector<scalar> a(static_cast<std::size_t>(nc), scalar(0));
+        const fs::path af = fs::path(host_.dir(host_.startTime)) / fieldName_;
+        if (fs::exists(af)) {
+            io::ParseOptions fo;
+            fo.caseDir = host_.caseDir;
+            const io::FieldData fdata = io::readField(af.string(), nullptr, nullptr, -1, fo);
+            const std::vector<double> v = fdata.internalValues(static_cast<std::size_t>(nc));
+            for (label i = 0; i < nc; ++i) a[static_cast<std::size_t>(i)] = static_cast<scalar>(v[i]);
+        }
+        aS_.assign(a);
+        aS0_ = aS_.clone();
+    }
+    void addSup(fvScalarMatrix& eqn, label) override { energy(eqn, nullptr); }
+    void addSup(const volScalarField& rho, fvScalarMatrix& eqn, label) override { energy(eqn, &rho); }
+    void addSup(fvVectorMatrix& eqn, label) override {
+        update();
+        vofMeltMomentumKernel(eqn, aS_.data(), sel_.dev.data(), sel_.size(), d_);
+    }
+    // The momentum source is not density-weighted (Boussinesq).
+    void addSup(const volScalarField&, fvVectorMatrix& eqn, label fieldi) override { addSup(eqn, fieldi); }
+    std::vector<io::FieldData> writeData() const override {
+        if (fieldName_.empty()) return {};
+        io::FieldData out;
+        out.name = fieldName_;
+        out.className = "volScalarField";
+        out.nComponents = 1;
+        out.internalUniform = false;
+        for (scalar x : aS_.toHost()) out.internal.push_back(static_cast<double>(x));
+        const auto& patches = host_.ctx.patches();
+        for (std::size_t i = 0; i < patches.size(); ++i) {
+            io::PatchFieldData pd;
+            pd.name = patches[i].name;
+            pd.type = isConstraintPatchType(patches[i].type) ? patches[i].type : "zeroGradient";
+            out.patches.push_back(std::move(pd));
+        }
+        return {out};
+    }
+
+private:
+    void requireBound() const {
+        if (!b_.alpha1)
+            io::refuse("fvOptions", name_ +
+                                        ": VoFSolidificationMeltingSource is an option of "
+                                        "compressibleInterFilmFoam only");
+    }
+    void update() {
+        requireBound();
+        const long long ti = host_.ctx.registry().timeIndex();
+        if (ti == curTimeIndex_) return;
+        aS0_ = aS_.clone();
+        // alphaSolidT is a Function1 of T: evaluated on the host.
+        std::vector<scalar> a = aS_.toHost();
+        const std::vector<scalar> T = b_.T->internal().toHost();
+        const std::vector<scalar> a1 = b_.alpha1->internal().toHost();
+        for (label c : sel_.cells) {
+            const std::size_t k = static_cast<std::size_t>(c);
+            const scalar x = relax_ * a1[k] * alphaSolidT_->value(T[k]) + (scalar(1) - relax_) * a[k];
+            a[k] = x < a1[k] ? x : a1[k];
+        }
+        aS_.assign(a);
+        // v1912: the first oldTime() keeps the construction time index, so
+        // the ddt's oldTime() of the same step takes the updated field as
+        // the old level: no latent heat in the first step of a run.
+        if (curTimeIndex_ < 0) aS0_ = aS_.clone();
+        curTimeIndex_ = ti;
+    }
+    void energy(fvScalarMatrix& eqn, const volScalarField* rho) {
+        update();
+        const FvSchemes* sch = b_.schemes ? b_.schemes : host_.schemes;
+        if (!sch) throw std::runtime_error(name_ + ": no discretisation schemes");
+        const DdtScheme s = sch->ddt("ddt(" + (rho ? rho->name() : std::string("rho")) + "," + fieldName_ + ")");
+        if (s.kind == DdtScheme::Kind::steadyState) return;
+        if (s.kind != DdtScheme::Kind::Euler)
+            io::refuse("ddtSchemes",
+                       name_ + ": fvc::ddt(rho, " + fieldName_ + ") with a ddt scheme other than Euler or steadyState");
+        Array<scalar> cp, cpb;
+        b_.thermo1->Cp(cp, cpb);
+        const scalar rDt = static_cast<scalar>(1.0 / host_.ctx.registry().deltaT());
+        const scalar* r0 = rho && b_.rhoOld ? b_.rhoOld() : nullptr;
+        vofMeltEnergyKernel(eqn, aS_.data(), aS0_.data(), rho ? rho->internal().data() : nullptr, r0, cp.data(), L_,
+                            rDt);
+    }
+
+    CellSelection sel_;
+    std::unique_ptr<Function1<scalar>> alphaSolidT_;
+    scalar L_ = 0, relax_ = 0.9;
+    VoFMeltData d_{};
+    VoFMeltingBinding b_;
+    std::string fieldName_;
+    Array<scalar> aS_, aS0_;
     long long curTimeIndex_ = -1;
 };
 
@@ -838,9 +1009,18 @@ std::unique_ptr<FvOption> makeEnergyOption(const std::string& name, const std::s
     if (type == "viscousDissipation") return std::make_unique<ViscousDissipation>(name, type, dict, host);
     if (type == "solidificationMeltingSource")
         return std::make_unique<SolidificationMeltingSource>(name, type, dict, host);
+    if (type == "VoFSolidificationMeltingSource")
+        return std::make_unique<VoFSolidificationMeltingSource>(name, type, dict, host);
     if (type == "effectivenessHeatExchangerSource")
         return std::make_unique<EffectivenessHeatExchangerSource>(name, type, dict, host);
     return nullptr;
+}
+
+bool bindVoFSolidificationMelting(FvOption& o, const VoFMeltingBinding& b) {
+    auto* m = dynamic_cast<VoFSolidificationMeltingSource*>(&o);
+    if (!m) return false;
+    m->bind(b);
+    return true;
 }
 
 }  // namespace vela::fv

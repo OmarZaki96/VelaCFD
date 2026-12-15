@@ -18,6 +18,9 @@
 #
 #   interFilm         0 -> 0.002 s
 #   interFilmRestart  0.001 -> 0.002 s from OpenFOAM's own 0.001 output
+#   interFilmMelt     0 -> 0.002 s with a VoFSolidificationMeltingSource
+#                     (alpha.water.solid compared too; control relax 0.91)
+#   interFilmMeltRestart 0.001 -> 0.002 s from OpenFOAM's 0.001 output
 #
 # Compared at 0.002 s: alpha.water, p_rgh, p, U, T, rho, phi and the film's
 # deltaf, Uf, Tf, phi to 1e-8 of their largest value, and the film's
@@ -212,7 +215,7 @@ runVela() {
 # masses.
 compareCase() {  # of-case vela-case time
     local a=$1 b=$2 t=$3 ok=1
-    python3 "$FIELDS" "$b/$t" "$a/$t" 1e-8 alpha.water p_rgh p U T rho phi || ok=0
+    python3 "$FIELDS" "$b/$t" "$a/$t" 1e-8 alpha.water p_rgh p U T rho phi ${EXTRA_FIELDS:-} || ok=0
     python3 "$FIELDS" "$b/$t/wallFilmRegion" "$a/$t/wallFilmRegion" 1e-8 deltaf Uf Tf phi || ok=0
     python3 - "$a" "$b" "$t" <<'PY' || ok=0
 import re, sys
@@ -293,4 +296,60 @@ if compareCase "$WORK/interFilmRestart" "$WORK/interFilmRestart_vela" 0.002; the
     fail=1
 fi
 
+# interFilmMelt: the same with a VoFSolidificationMeltingSource on every
+# cell (water solid below 290 K, liquid above 330 K): the frozen water's
+# momentum sink and its latent heat in T. Then its restart from OpenFOAM's
+# 0.001 output (alpha.water.solid read back).
+melt=${WORK:?}/meltBase
+rm -rf "${melt:?}"
+cp -r "$base" "$melt"
+cat > "$melt/constant/fvOptions" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object fvOptions; }
+solidification
+{
+    type            VoFSolidificationMeltingSource;
+    selectionMode   all;
+    alphaSolidT     table ((290 1) (330 0));
+    L               334000;
+    relax           0.9;
+}
+EOF
+for c in interFilmMelt interFilmMelt_vela meltRelax_vela; do
+    rm -rf "${WORK:?}/${c:?}"
+    cp -r "$melt" "$WORK/$c"
+done
+sed -i 's/relax           0.9;/relax           0.91;/' "$WORK/meltRelax_vela/constant/fvOptions"
+grep -q "relax           0.91;" "$WORK/meltRelax_vela/constant/fvOptions" || { echo "control edit failed"; exit 1; }
+runOF "$WORK/interFilmMelt"
+for c in interFilmMelt meltRelax; do runVela "$WORK/${c}_vela"; done
+export EXTRA_FIELDS=alpha.water.solid
+echo "== interFilmMelt (0 -> 0.002 s)"
+if compareCase "$WORK/interFilmMelt" "$WORK/interFilmMelt_vela" 0.002; then echo "interFilmMelt: PASS"; else
+    echo "interFilmMelt: FAIL"
+    fail=1
+fi
+echo "== must-fail control: relax 0.9 -> 0.91"
+if compareCase "$WORK/interFilmMelt" "$WORK/meltRelax_vela" 0.002 > "$WORK/meltRelax_vela/compare.txt"; then
+    echo "  control PASSED the comparison, so the gate cannot see the change"
+    cat "$WORK/meltRelax_vela/compare.txt"
+    fail=1
+else
+    echo "  detected (as required)"
+fi
+for c in interFilmMeltRestart interFilmMeltRestart_vela; do
+    rm -rf "${WORK:?}/${c:?}"
+    cp -r "$melt" "$WORK/$c"
+    cp -r "$WORK/interFilmMelt/0.001" "$WORK/$c/"
+done
+runOF "$WORK/interFilmMeltRestart"
+runVela "$WORK/interFilmMeltRestart_vela"
+echo "== interFilmMeltRestart (0.001 -> 0.002 s)"
+if compareCase "$WORK/interFilmMeltRestart" "$WORK/interFilmMeltRestart_vela" 0.002; then
+    echo "interFilmMeltRestart: PASS"
+else
+    echo "interFilmMeltRestart: FAIL"
+    fail=1
+fi
+unset EXTRA_FIELDS
 if [ "$fail" = 0 ]; then echo "== all compressibleInterFilmFoam cases passed"; else echo "== FAILED"; exit 1; fi
+

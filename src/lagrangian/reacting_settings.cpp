@@ -97,7 +97,19 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
     s.TMax = cp.getOrDefault<double>("TMax", 5000.0);
     s.pMin = cp.getOrDefault<double>("pMin", 1000.0);
     s.minParcelMass = cp.getOrDefault<double>("minParcelMass", 1e-15);
-    s.constantVolume = cp.get<bool>("constantVolume");
+    if (cp.found("constantVolume")) {
+        s.constantVolume = cp.get<bool>("constantVolume");
+    } else {
+        // v2412 form: volumeUpdateMethod constantRho | constantVolume | updateRhoAndVolume.
+        const std::string m = cp.get<std::string>("volumeUpdateMethod");
+        if (m == "constantRho")
+            s.constantVolume = false;
+        else if (m == "constantVolume")
+            s.constantVolume = true;
+        else
+            throw std::runtime_error("constantProperties: volumeUpdateMethod " + m +
+                                     " is not supported (use constantRho or constantVolume)");
+    }
 
     const io::Dictionary& sol = dict.subDict("solution");
     if (const io::Dictionary* ig = sol.findDict("integrationSchemes")) {
@@ -141,8 +153,7 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
         if (cm != "singlePhaseMixture")
             refuse("compositionModel", rel + ": composition model " + cm + " (singlePhaseMixture)");
         s.phases = readPhases(sm.subDict("singlePhaseMixtureCoeffs"), rel);
-        if (s.phases.size() != 1)
-            refuse("compositionModel", rel + ": singlePhaseMixture needs exactly one phase");
+        if (s.phases.size() != 1) refuse("compositionModel", rel + ": singlePhaseMixture needs exactly one phase");
         s.YMixture0 = s.phases[0].Y0;
         if (s.phases[0].type == 1) s.idLiquid = 0;
         if (s.phases[0].type == 0) s.idGas = 0;
@@ -207,7 +218,8 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
         }
         if (s.idLiquid < 0) refuse("phaseChangeModel", rel + ": phase change needs a liquid phase");
     } else if (pcm != "none") {
-        refuse("phaseChangeModel", rel + ": phase change model " + pcm + " (none, liquidEvaporation, liquidEvaporationBoil)");
+        refuse("phaseChangeModel",
+               rel + ": phase change model " + pcm + " (none, liquidEvaporation, liquidEvaporationBoil)");
     }
     if (spray) {
         if (kind != CloudKind::reacting)

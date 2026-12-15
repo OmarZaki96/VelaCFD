@@ -1,0 +1,1 @@
+- `interfaceTrackingFvMesh`: `pointNormalsCorrectionPatches` and free surfaces without a `contactAngle` field (the sloshing2D tutorial), matched to OpenFOAM v1912.

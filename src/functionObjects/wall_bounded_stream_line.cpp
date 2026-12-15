@@ -46,7 +46,7 @@ WallBoundedStreamLine::WallBoundedStreamLine(Host& host, std::string name, const
     const std::string scope = "functions/" + name_;
     fields_ = dict.get<std::vector<std::string>>("fields");
     U_ = dict.getOrDefault<std::string>("U", "U");
-    forward_ = dict.get<bool>("trackForward");
+    direction_ = streamLineDirection(dict);
     lifeTime_ = dict.get<label>("lifeTime");
     format_ = dict.get<std::string>("setFormat");
     if (format_ != "raw" && format_ != "vtk") {
@@ -230,9 +230,10 @@ void WallBoundedStreamLine::write() {
     };
     // Unit direction of the velocity at x along the seat's triangle; false
     // if it is zero.
+    bool forward = direction_ != 1;  // the current particle's
     auto direction = [&](const Vec3& x, const Seat& s, Vec3& d) {
         Vec3 U = CellPointInterpolation::interpolate(weights(x, s), Uc, Up);
-        if (!forward_) U = -U;
+        if (!forward) U = -U;
         const Vec3 n = triNormal(s);
         const Vec3 Ut = U - dot(U, n) * n;
         const double m = static_cast<double>(mag(Ut));
@@ -255,7 +256,12 @@ void WallBoundedStreamLine::write() {
     constexpr double kParallel = 1e-12;
 
     std::vector<Track> tracks;
-    for (std::size_t k = 0; k < seedFaces_.size(); ++k) {
+    // Per seed: a backward particle first when bidirectional (OpenFOAM
+    // v2412), each half its own track.
+    const std::size_t nHalves = direction_ == 2 ? 2 : 1;
+    for (std::size_t q = 0; q < seedFaces_.size() * nHalves; ++q) {
+        const std::size_t k = q / nHalves;
+        forward = nHalves == 2 ? q % 2 == 1 : direction_ != 1;
         Track t;
         t.id = static_cast<label>(k);
         Seat s;
@@ -383,7 +389,7 @@ void WallBoundedStreamLine::write() {
     for (const Track& t : tracks) total += t.samples.size() / width;
     if (log_) {
         host_.log() << "wallBoundedStreamLine " << name_ << " write:\nwallBoundedStreamLine : seeded "
-                    << seedFaces_.size() << " particles.\n    Tracks:" << tracks.size()
+                    << seedFaces_.size() * (direction_ == 2 ? 2 : 1) << " particles.\n    Tracks:" << tracks.size()
                     << "\n    Total samples:" << total << "\n";
     }
     const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / "sets" / name_ / host_.timeName();

@@ -36,9 +36,9 @@
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
-#include "vela/parallel/comm.hpp"
 #include "vtk_xml.hpp"
 
 namespace vela::functionObjects {
@@ -121,7 +121,8 @@ void ParcelSelection::setDict(const io::Dictionary* d) {
         } else if (src == "field") {
             (void)s.get<std::string>("field");
             const std::size_t n = s.lookupStream("accept").size();
-            if (n != 4 && n != 9) throw std::runtime_error(s.path() + "/accept: expected (op value) [and|or (op value)]");
+            if (n != 4 && n != 9)
+                throw std::runtime_error(s.path() + "/accept: expected (op value) [and|or (op value)]");
         } else {
             throw std::runtime_error(s.path() + ": unknown source " + src);
         }
@@ -183,15 +184,24 @@ bool ParcelSelection::calculate(const lagrangian::KinematicCloud::Objects& o, st
         const io::Dictionary& d = e->dict();
         const std::string an = d.get<std::string>("action");
         Action a;
-        if (an == "all") a = Action::all;
-        else if (an == "clear") a = Action::clear;
-        else if (an == "invert") a = Action::invert;
-        else if (an == "add") a = Action::add;
-        else if (an == "subtract") a = Action::subtract;
-        else if (an == "subset") a = Action::subset;
-        else if (an == "use") a = Action::use;
-        else if (an == "ignore") a = Action::ignore;
-        else throw std::runtime_error(d.path() + ": unknown action " + an);
+        if (an == "all")
+            a = Action::all;
+        else if (an == "clear")
+            a = Action::clear;
+        else if (an == "invert")
+            a = Action::invert;
+        else if (an == "add")
+            a = Action::add;
+        else if (an == "subtract")
+            a = Action::subtract;
+        else if (an == "subset")
+            a = Action::subset;
+        else if (an == "use")
+            a = Action::use;
+        else if (an == "ignore")
+            a = Action::ignore;
+        else
+            throw std::runtime_error(d.path() + ": unknown action " + an);
         if (a == Action::all) {
             if (doLog) log << "- select all\n";
             std::fill(sel.begin(), sel.end(), 1);
@@ -264,15 +274,20 @@ bool ParcelSelection::calculate(const lagrangian::KinematicCloud::Objects& o, st
                 auto p1 = test(0, t1);
                 auto p2 = test(5, t2);
                 const std::string logic = t[4].text;
-                if (logic == "and") pred = [p1, p2](double x) { return p1(x) && p2(x); };
-                else if (logic == "or") pred = [p1, p2](double x) { return p1(x) || p2(x); };
-                else throw std::runtime_error(d.path() + "/accept: expected and/or, got " + logic);
+                if (logic == "and")
+                    pred = [p1, p2](double x) { return p1(x) && p2(x); };
+                else if (logic == "or")
+                    pred = [p1, p2](double x) { return p1(x) || p2(x); };
+                else
+                    throw std::runtime_error(d.path() + "/accept: expected and/or, got " + logic);
                 if (doLog) log << " : " << t1 << ' ' << logic << ' ' << t2;
             } else {
                 throw std::runtime_error(d.path() + "/accept: expected (op value) or (op value) and|or (op value)");
             }
-            if (lf) apply(a, [&](std::size_t k) { return pred(double((*lf)[k])); });
-            else if (sf) apply(a, [&](std::size_t k) { return pred((*sf)[k]); });
+            if (lf)
+                apply(a, [&](std::size_t k) { return pred(double((*lf)[k])); });
+            else if (sf)
+                apply(a, [&](std::size_t k) { return pred((*sf)[k]); });
             else
                 apply(a, [&](std::size_t k) {
                     const Vec3& u = (*vf)[k];
@@ -484,7 +499,8 @@ void VtkCloud::write() {
             std::vector<std::size_t> ix;
             for (std::size_t i = 0; i < list.size(); ++i)
                 if (keep(list[i].first)) ix.push_back(i);
-            std::sort(ix.begin(), ix.end(), [&](std::size_t a, std::size_t b) { return list[a].first < list[b].first; });
+            std::sort(ix.begin(), ix.end(),
+                      [&](std::size_t a, std::size_t b) { return list[a].first < list[b].first; });
             return ix;
         };
         for (std::size_t i : sortedKeys(o.labels)) {
@@ -605,8 +621,8 @@ ParticleDistribution::ParticleDistribution(Host& host, std::string name, const i
     dict.readIfPresent("tagField", tagField_);
     format_ = dict.get<std::string>("setFormat");
     if (format_ != "raw" && format_ != "csv")
-        io::refuse("functionObjects", dict.path() + ": particleDistribution setFormat " + format_ +
-                                          " (raw and csv are implemented)");
+        io::refuse("functionObjects",
+                   dict.path() + ": particleDistribution setFormat " + format_ + " (raw and csv are implemented)");
     host.log() << type() << " " << name_ << " output:\n    Processing cloud : " << cloud_ << "\n\n";
 }
 
@@ -838,8 +854,7 @@ void DsmcFields::write() {
             std::string dims;
             for (double e : dimensionsOf("rhoN").exponents) dims += (dims.empty() ? "" : " ") + host_.num(e);
             log << "Small value (min(mag(rhoNMean)) [" << dims << "] " << host_.num(minRhoN)
-                << ") found in rhoNMean field. "
-                << "Not calculating dsmcFields to avoid division by zero.\n";
+                << ") found in rhoNMean field. " << "Not calculating dsmcFields to avoid division by zero.\n";
         }
         return;
     }
@@ -900,8 +915,7 @@ void DsmcFields::write() {
     }
 
     const io::DimensionSet dN = dimensionsOf("rhoN"), dM = dimensionsOf("rhoM"), dMom = dimensionsOf("momentum"),
-                           dKE = dimensionsOf("linearKE"), dE = dimensionsOf("internalE"),
-                           dI = dimensionsOf("iDof");
+                           dKE = dimensionsOf("linearKE"), dE = dimensionsOf("internalE"), dI = dimensionsOf("iDof");
     auto ratio = [](const io::DimensionSet& a, const io::DimensionSet& b) {
         io::DimensionSet r = a;
         for (std::size_t j = 0; j < r.exponents.size(); ++j) r.exponents[j] -= b.exponents[j];

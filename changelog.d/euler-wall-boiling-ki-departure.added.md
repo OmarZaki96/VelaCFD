@@ -1,0 +1,1 @@
+- Wall boiling in the reacting Euler solvers: the KocamustafaogullariIshii departure diameter of `alphatWallBoilingWallFunction`, validated against OpenFOAM v1912.

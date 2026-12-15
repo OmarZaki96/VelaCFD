@@ -12,6 +12,9 @@
 #                           sub-cycles)
 #   bubbleColumnLinear      as bubbleColumn with linear convection of e, K
 #                           and the pressure work
+#   bubbleColumnEnthalpy    as bubbleColumnLinear with h phases (dpdt)
+#   bubbleColumnTransonic   as bubbleColumnLinear with PIMPLE transonic yes
+#   bubbleColumnLimitT      as bubbleColumnLinear with phase limitTemperature options
 #   bubbleColumnAdjustable  as bubbleColumnLinear with maxCo 0.1 (the
 #                           relative-velocity Courant number included): the
 #                           deltaT sequence must be identical
@@ -22,7 +25,7 @@
 #                           flow amplifies round-off, and OpenFOAM's own
 #                           result moves by 5e-5 at 0.1 s when the water
 #                           density changes by one unit in the last place
-# and further variants for MRF, fvOptions, phase turbulence, IATE, fluidised
+# and further variants for cyclic side walls, MRF, fvOptions, phase turbulence, IATE, fluidised
 # beds and the lift, wall-lubrication and turbulent-dispersion forces (see
 # each case below).
 # The linear solvers are converged to 1e-13 so that the comparison checks
@@ -129,6 +132,53 @@ columnCase "$c" 0.1
 linearEnergy "$c"
 cases+=("bubbleColumnLinear 0.1")
 
+# Enthalpy (energy sensibleEnthalpy, - alpha dpdt in place of the pressure
+# work): bubbleColumnEnthalpy, both phases h. v1912 keeps one dpdt field,
+# computed at the end of pEqn when either thermo has dpdt, and both phases'
+# h equations use it: the water's dpdt no does not remove its term.
+c="$WORK/bubbleColumnEnthalpy"
+columnCase "$c" 0.1
+linearEnergy "$c"
+for ph in air water; do
+    sed -i 's/sensibleInternalEnergy;/sensibleEnthalpy;/' "$c/constant/thermophysicalProperties.$ph"
+done
+# v1912 has no eConst enthalpy liquid: the water becomes hConst (Cp = Cv).
+sed -i -e 's/eConst;/hConst;/' -e 's/Cv  /Cp  /' "$(water "$c")"
+grep -q "Cp  *4195;" "$(water "$c")" || { echo "$c: water Cp not set"; exit 1; }
+fd -entry dpdt -add no "$(water "$c")"
+sed -i 's/"e\.\*"/"(h|e).*"/' "$c/system/fvSolution"
+grep -q '"(h|e).\*"' "$c/system/fvSolution" || { echo "$c: energy solver entry not renamed"; exit 1; }
+cases+=("bubbleColumnEnthalpy 0.1")
+
+# PIMPLE transonic yes: the compressibility parts gain
+# (alpha/rho)(div(phid, p_rgh) - Sp(div(phid), p_rgh)), phid =
+# interpolate(psi) phi_i, inside correction() and relaxed as p_rgh.
+c="$WORK/bubbleColumnTransonic"
+columnCase "$c" 0.1
+linearEnergy "$c"
+fd -entry PIMPLE/transonic -add yes "$c/system/fvSolution"
+# (The pressure matrix is asymmetric.)
+for f in p_rgh p_rghFinal; do
+    fd -entry "solvers/$f" -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }' \
+        "$c/system/fvSolution"
+done
+for ph in air water; do
+    fd -entry "divSchemes/div(phid.$ph,p_rgh)" -add "Gauss upwind" "$c/system/fvSchemes"
+done
+cases+=("bubbleColumnTransonic 0.1")
+
+# fvOptions limitTemperature with phase (the air heats from 300 K towards
+# the water's 350 K and is held at 320 K; the water is held above 345 K).
+c="$WORK/bubbleColumnLimitT"
+columnCase "$c" 0.1
+linearEnergy "$c"
+cat > "$c/constant/fvOptions" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvOptions; }
+limitAir { type limitTemperature; selectionMode all; min 290; max 320; phase air; }
+limitWater { type limitTemperature; selectionMode all; min 345; max 400; phase water; }
+EOF2
+cases+=("bubbleColumnLimitT 0.1")
+
 c="$WORK/bubbleColumnAdjustable"
 columnCase "$c" 0.1
 linearEnergy "$c"
@@ -221,6 +271,21 @@ setTable "$(pp "$c")" lift '    (air in water) { type Tomiyama; } (water in air)
 setTable "$(pp "$c")" wallLubrication '    (air in water) { type Frank; Cwd 10; Cwc 10; p 1.7; } (water in air) { type Tomiyama; Cwd 1; }'
 cases+=("bubbleColumnTomiyama 0.02")
 
+# The other v1912 drag models, the Tomiyama swarm correction and the aspect
+# ratio models of twoPhaseEulerFoam's library (interfacial_variant.py a-c),
+# with Tomiyama lift on the bubbles in A and B (EoH2 from the aspect ratio;
+# B's Tomiyama aspect ratio uses the meshWave wall distance).
+for v in A B C G; do
+    c="$WORK/bubbleColumnDrag$v"
+    columnCase "$c" 0.02
+    fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+    linearEnergy "$c"
+    wallDistMeshWave "$c"
+    python3 "$HERE/interfacial_variant.py" "$(echo "$v" | tr '[:upper:]' '[:lower:]')" "$c"
+    case $v in A | B) setTable "$(pp "$c")" lift '    (air in water) { type Tomiyama; }' ;; esac
+    cases+=("bubbleColumnDrag$v 0.02")
+done
+
 # Phase turbulence: the RAS tutorial with plain kEpsilon in both phases.
 # OpenFOAM's per-phase kEpsilon divides by zero where a phase is absent
 # (its equation vanishes with alpha), so the column starts with 1% air in
@@ -249,6 +314,47 @@ linearEnergy "$c"
 for ph in air water; do sed -i 's/RASModel mixtureKEpsilon;/RASModel kEpsilon;/' "$c/constant/turbulenceProperties.$ph"; done
 grep -q "RASModel kEpsilon;" "$c/constant/turbulenceProperties.water" || { echo "$c: model edit failed"; exit 1; }
 cases+=("bubbleColumnKEpsilon 0.015")
+
+# Cyclic side walls (euler_cyclic_variant.py: the walls patch becomes the
+# cyclic pair left/right): bubbleColumnCyclic (bubbleColumnLinear's
+# settings, 0.05 s) and bubbleColumnCyclicKEpsilon (bubbleColumnKEpsilon).
+cyclicColumn() {
+    python3 "$HERE/euler_cyclic_variant.py" "$1" && (cd "$1" && blockMesh > log.blockMesh 2>&1) ||
+        { echo "$1: cyclic variant failed"; exit 1; }
+}
+c="$WORK/bubbleColumnCyclic"
+columnCase "$c" 0.05
+linearEnergy "$c"
+cyclicColumn "$c"
+cases+=("bubbleColumnCyclic 0.05")
+
+# bubbleColumnAMI: as bubbleColumnCyclic with the walls kept and the column
+# cut in two by a conformal cyclicAMI pair at x = 0.072 (ami_cut.sh): no
+# ddt flux correction on the AMI faces, as v1912.
+c="$WORK/bubbleColumnAMI"
+columnCase "$c" 0.05
+linearEnergy "$c"
+bash "$HERE/ami_cut.sh" "$c" 0.072 0.0015 || exit 1
+cases+=("bubbleColumnAMI 0.05")
+# The left side wall as a symmetryPlane (euler_cyclic_variant.py --symmetry;
+# v1912 mirrors H and HbyA there, so no flux): bubbleColumnSymmetry, and
+# bubbleColumnSymmetryFace with faceMomentum (below).
+c="$WORK/bubbleColumnSymmetry"
+columnCase "$c" 0.05
+linearEnergy "$c"
+python3 "$HERE/euler_cyclic_variant.py" --symmetry "$c" && (cd "$c" && blockMesh > log.blockMesh 2>&1) ||
+    { echo "$c: symmetry variant failed"; exit 1; }
+cases+=("bubbleColumnSymmetry 0.05")
+# transonic with the cyclic pair (the coupled coefficients of div(phid, p_rgh)).
+c="$WORK/bubbleColumnCyclicTransonic"
+rm -rf "$c" && cp -r "$WORK/bubbleColumnTransonic" "$c"
+fd -entry endTime -set 0.05 "$c/system/controlDict"
+cyclicColumn "$c"
+cases+=("bubbleColumnCyclicTransonic 0.05")
+c="$WORK/bubbleColumnCyclicKEpsilon"
+rm -rf "$c" && cp -r "$WORK/bubbleColumnKEpsilon" "$c"
+cyclicColumn "$c"
+cases+=("bubbleColumnCyclicKEpsilon 0.015")
 
 # LaheyKEpsilon (water) and continuousGasKEpsilon (air) on
 # bubbleColumnKEpsilon. Lahey's bubble-induced k source is meant for
@@ -366,6 +472,14 @@ cp -r "$WORK/bubbleColumnKEpsilon" "$c"
 python3 "$HERE/euler_turbulence_variant.py" kOmegaSST "$c"
 cases+=("bubbleColumnKOmegaSST 0.015")
 extraFields[bubbleColumnKOmegaSST]="k.air omega.air nut.air k.water omega.water nut.water"
+# kOmegaSSTSato in the water, kOmegaSST in the air.
+c="$WORK/bubbleColumnKOmegaSSTSato"
+rm -rf "$c"
+cp -r "$WORK/bubbleColumnKOmegaSST" "$c"
+sed -i 's/^\(\s*RASModel\s\+\)kOmegaSST;/\1kOmegaSSTSato;/' "$c/constant/turbulenceProperties.water"
+grep -q kOmegaSSTSato "$c/constant/turbulenceProperties.water" || { echo "$c: RASModel edit failed"; exit 1; }
+cases+=("bubbleColumnKOmegaSSTSato 0.015")
+extraFields[bubbleColumnKOmegaSSTSato]="k.air omega.air nut.air k.water omega.water nut.water"
 c="$WORK/bubbleColumnKEqn"
 rm -rf "$c"
 cp -r "$WORK/bubbleColumnLES" "$c"
@@ -470,16 +584,77 @@ caseFields[fluidisedBedKineticTheory]=${caseFields[fluidisedBed]}
 extraFields[fluidisedBedKineticTheory]="Theta.particles nut.particles k.air epsilon.air nut.air"
 ctrlFile[fluidisedBedKineticTheory]=${ctrlFile[fluidisedBed]}
 ctrlSed[fluidisedBedKineticTheory]=${ctrlSed[fluidisedBed]}
+# The other kineticTheory submodels on the same bed:
+#   fluidisedBedKTHrenyaSinclair  HrenyaSinclair viscosity and conductivity
+#                                 (L 1 mm), LunSavage radial distribution,
+#                                 JohnsonJacksonSchaeffer friction
+#   fluidisedBedKTEquilibrium     equilibrium on (algebraic Theta)
+kt=RAS/kineticTheoryCoeffs
+c="$WORK/fluidisedBedKTHrenyaSinclair"
+rm -rf "$c"
+cp -r "$WORK/fluidisedBedKineticTheory" "$c"
+tp="$c/constant/turbulenceProperties.particles"
+fd -entry $kt/viscosityModel -set HrenyaSinclair "$tp"
+fd -entry $kt/conductivityModel -set HrenyaSinclair "$tp"
+fd -entry $kt/radialModel -set LunSavage "$tp"
+fd -entry $kt/frictionalStressModel -set JohnsonJacksonSchaeffer "$tp"
+fd -entry $kt/HrenyaSinclairCoeffs -set '{ L 0.001; }' "$tp"
+fd -entry $kt/JohnsonJacksonSchaefferCoeffs -set '{ Fr 0.05; eta 2; p 5; phi 28.5; alphaDeltaMin 0.05; }' "$tp"
+fd -entry $kt/JohnsonJacksonCoeffs -remove "$tp"
+c="$WORK/fluidisedBedKTEquilibrium"
+rm -rf "$c"
+cp -r "$WORK/fluidisedBedKineticTheory" "$c"
+tp="$c/constant/turbulenceProperties.particles"
+fd -entry $kt/equilibrium -set on "$tp"
+# The algebraic Theta is (t1 |trD|/(residualAlpha K4))^2 ~ alpha^2 in the
+# nearly empty cells above the bed, where it reaches ~10 and drives the
+# particle viscosity: the last-bit differences of those cells' fractions
+# grow ~30x per step from the third, so the case stops after three steps
+# (Theta and the formula agree cell by cell with each code's own fields).
+fd -entry endTime -set 0.0006 "$c/system/controlDict"
+cases+=("fluidisedBedKTHrenyaSinclair 0.001" "fluidisedBedKTEquilibrium 0.0006")
+for n in fluidisedBedKTHrenyaSinclair fluidisedBedKTEquilibrium; do
+    caseFields[$n]=${caseFields[fluidisedBedKineticTheory]}
+    extraFields[$n]=${extraFields[fluidisedBedKineticTheory]}
+    ctrlFile[$n]=${ctrlFile[fluidisedBed]}
+    ctrlSed[$n]=${ctrlSed[fluidisedBed]}
+done
 
 # --- run and compare -----------------------------------------------------------
 fields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water dgdt"
 # Turbulent cases also compare the phases' model fields.
 extraFields[bubbleColumnKEpsilon]="k.air epsilon.air nut.air k.water epsilon.water nut.water"
 extraFields[bubbleColumnLahey]="${extraFields[bubbleColumnKEpsilon]} nutEff.air"
+extraFields[bubbleColumnCyclicKEpsilon]="${extraFields[bubbleColumnKEpsilon]}"
 extraFields[bubbleColumnMixtureKEpsilon]="${extraFields[bubbleColumnKEpsilon]} km epsilonm Ct2 rhom"
 extraFields[bubbleColumnLES]="k.air nut.air k.water nut.water"
 extraFields[bubbleColumnSmagorinskyZhang]="nut.air nut.water"
 extraFields[bubbleColumnIATE]="kappai.air d.air"
+# faceMomentum yes (v1912's pUf corrector; no tutorial uses it): face
+# variants of the column (the laminar settings to 0.025 s: round-off grows
+# ~10x per step after that in OpenFOAM itself), lift and wall lubrication,
+# turbulent dispersion with kEpsilon (seeded fractions: the face fluxes at
+# the outlet take alpha's old boundary values), MRF and the fluidised beds
+# (phase pressure, kinetic theory, implicitPhasePressure).
+for entry in bubbleColumnLinear:0.025 bubbleColumnTransonic:0.025 bubbleColumnSymmetry:0.025 bubbleColumnTomiyama:0.02 bubbleColumnBurns:0.01 \
+    bubbleColumnMRF:0.01 \
+    fluidisedBed:0.002 fluidisedBedKineticTheory:0.001; do
+    base=${entry%%:*}
+    n=${base/Linear/}Face
+    c="$WORK/$n"
+    rm -rf "$c"
+    cp -r "$WORK/$base" "$c"
+    rm -rf "$c"/log.*
+    fd -entry PIMPLE/faceMomentum -add yes "$c/system/fvSolution"
+    fd -entry endTime -set "${entry#*:}" "$c/system/controlDict"
+    cases+=("$n ${entry#*:}")
+    [ -n "${gate[$base]:-}" ] && gate[$n]=${gate[$base]}
+    [ -n "${caseFields[$base]:-}" ] && caseFields[$n]=${caseFields[$base]}
+    [ -n "${extraFields[$base]:-}" ] && extraFields[$n]=${extraFields[$base]}
+    [ -n "${ctrlFile[$base]:-}" ] && ctrlFile[$n]=${ctrlFile[$base]}
+    [ -n "${ctrlSed[$base]:-}" ] && ctrlSed[$n]=${ctrlSed[$base]}
+done
+gate[bubbleColumnMRFFace]=1e-7
 waterUp='s/^\( *rho0  *\)1027;/\11028;/'
 fail=0
 vela() {  # case-dir log-file

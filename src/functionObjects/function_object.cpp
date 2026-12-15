@@ -403,10 +403,11 @@ void FunctionObjectList::writeState() const {
     opts.precision = std::max(1, host_.caseRef().control().writePrecision);
     const std::string dir = host_.caseRef().dataDir() + "/" + tn + "/uniform/functionObjects";
     std::filesystem::create_directories(dir);
-    io::writeFileContents(dir + "/functionObjectProperties",
-                          io::fileHeader("dictionary", tn + "/uniform/functionObjects", "functionObjectProperties", opts) +
-                              body + io::fileFooter(),
-                          false);
+    io::writeFileContents(
+        dir + "/functionObjectProperties",
+        io::fileHeader("dictionary", tn + "/uniform/functionObjects", "functionObjectProperties", opts) + body +
+            io::fileFooter(),
+        false);
 }
 
 void FunctionObjectList::end() {
@@ -510,6 +511,7 @@ std::vector<std::string> availableTypes() {
                                   "momentum",
                                   "nearWallFields",
                                   "particleDistribution",
+                                  "pointHistory",
                                   "pressure",
                                   "probes",
                                   "processorField",
@@ -555,6 +557,7 @@ std::vector<std::string> availableTypes() {
                                   "writeCellCentres",
                                   "writeCellVolumes",
                                   "writeDictionary",
+                                  "writeFreeSurface",
                                   "writeObjects",
                                   "yPlus",
                                   "zeroGradient"};
@@ -623,6 +626,10 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "flux") return std::make_unique<Flux>(host, name, dict);
     if (type == "continuityError") return std::make_unique<ContinuityError>(host, name, dict);
     if (type == "timeInfo") return std::make_unique<TimeInfo>(host, name, dict);
+    if (type == "pointHistory") return std::make_unique<PointHistory>(host, name, dict);
+    if (type == "writeFreeSurface") return std::make_unique<WriteFreeSurface>(host, name, dict);
+    if (type == "sizeDistribution") return std::make_unique<SizeDistribution>(host, name, dict);
+    if (type == "phaseForces") return std::make_unique<PhaseForces>(host, name, dict);
     if (type == "forces") return std::make_unique<Forces>(host, name, dict, false);
     if (type == "sixDoFRigidBodyState") return std::make_unique<SixDoFRigidBodyState>(host, name, dict);
     if (type == "forceCoeffs") return std::make_unique<Forces>(host, name, dict, true);

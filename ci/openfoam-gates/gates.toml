@@ -44,6 +44,13 @@ env = { PYTHON = "${RUNNER_TEMP}/venv/bin/python" }
 estimate = 5
 
 [[gate]]
+name = "newerFormats"
+title = "Newer OpenFOAM case formats (v2412, Foundation)"
+shard = "heat-a"
+script = "tests/io/newer_openfoam_validation.sh"
+estimate = 40
+
+[[gate]]
 name = "solvers-1"
 title = "Solver validation against OpenFOAM (part 1)"
 shard = "solvers-1"
@@ -57,7 +64,7 @@ title = "Solver validation against OpenFOAM (part 2)"
 shard = "solvers-2"
 script = "tests/solvers/openfoam_validation.sh"
 env = { VELA_SKIP_CASES = "^(pitzDaily.*|simpleRotor|twoSimpleRotors|overCylinder|overAeroFoil|T3A|rotor2DSRF)$" }
-estimate = 1010
+estimate = 1250
 
 [[gate]]
 name = "compressible-1"
@@ -129,7 +136,7 @@ name = "chem"
 title = "Single-cell chemistry (chemFoam) validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/combustion/chem_validation.sh"
-estimate = 10
+estimate = 12
 
 [[gate]]
 name = "adiabatic"
@@ -172,6 +179,13 @@ title = "Multi-region solver validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/cht/cht_validation.sh"
 estimate = 342
+
+[[gate]]
+name = "chtTwoPhaseEuler"
+title = "Two-phase Euler conjugate heat transfer validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/cht/two_phase_euler_validation.sh"
+estimate = 60
 
 [[gate]]
 name = "functionObjects"
@@ -233,6 +247,13 @@ script = "tests/utilities/postprocessing_utilities_validation.sh"
 estimate = 30
 
 [[gate]]
+name = "polyHexcoreMesh"
+title = "polyHexcoreMesh quality, volume and determinism checks (checkMesh)"
+shard = "utilities"
+script = "tests/meshing/poly_hexcore_validation.sh"
+estimate = 30
+
+[[gate]]
 name = "fvOptions"
 title = "fvOptions and MRF validation against OpenFOAM"
 shard = "multiphase-b"
@@ -251,7 +272,7 @@ name = "interFoam"
 title = "Two-phase (interFoam) validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/multiphase/openfoam_validation.sh"
-estimate = 760
+estimate = 800
 
 [[gate]]
 name = "compressibleMultiphase"
@@ -307,28 +328,28 @@ name = "twoPhaseEuler"
 title = "Euler-Euler two-phase (twoPhaseEulerFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/multiphase/two_phase_euler_openfoam_validation.sh"
-estimate = 132
+estimate = 200
 
 [[gate]]
 name = "reactingTwoPhaseEuler"
 title = "Euler-Euler two-phase (reactingTwoPhaseEulerFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh"
-estimate = 209
+estimate = 440
 
 [[gate]]
 name = "reactingMultiphaseEuler"
 title = "Euler-Euler multiphase (reactingMultiphaseEulerFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/multiphase/reacting_multiphase_euler_openfoam_validation.sh"
-estimate = 47
+estimate = 105
 
 [[gate]]
 name = "multiphaseEuler"
 title = "Euler-Euler N-phase (multiphaseEulerFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/multiphase/multiphase_euler_openfoam_validation.sh"
-estimate = 15
+estimate = 24
 
 [[gate]]
 name = "stressAnalysis"
@@ -391,7 +412,7 @@ name = "interFilm"
 title = "compressibleInterFilmFoam (film and VOF transfer) against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/film/inter_film_validation.sh"
-estimate = 30
+estimate = 45
 
 [[gate]]
 name = "spray"
@@ -485,11 +506,25 @@ script = "tests/solvers/pressure_inlet_validation.sh"
 estimate = 120
 
 [[gate]]
+name = "fixedFluxExtrapolated"
+title = "fixedFluxExtrapolatedPressure (pimpleFoam, rhoPimpleFoam, buoyantPimpleFoam, interFoam) against OpenFOAM"
+shard = "solvers-1"
+script = "tests/solvers/fixed_flux_extrapolated_validation.sh"
+estimate = 60
+
+[[gate]]
 name = "generalBC"
 title = "General boundary conditions (uniformNormalFixedValue, fixedProfile, matchedFlowRateOutletVelocity, ...) against OpenFOAM"
 shard = "solvers-1"
 script = "tests/solvers/general_bc_validation.sh"
 estimate = 90
+
+[[gate]]
+name = "turbulentInflow"
+title = "Synthetic-turbulence inlets (turbulentDFSEMInlet, turbulentDigitalFilterInlet) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/turbulent_inflow_validation.sh"
+estimate = 40
 
 [[gate]]
 name = "cavitating"
@@ -510,6 +545,20 @@ name = "exprBC"
 title = "Expression boundary conditions (exprFixedValue, exprMixed) against OpenFOAM"
 shard = "solvers-2"
 script = "tests/solvers/expr_bc_validation.sh"
+estimate = 3
+
+[[gate]]
+name = "energyJump"
+title = "energyJump (jump-cyclic temperatures in rhoPimpleFoam) against OpenFOAM"
+shard = "compressible-2"
+script = "tests/solvers/energy_jump_validation.sh"
+estimate = 2
+
+[[gate]]
+name = "internalValueBC"
+title = "fixedInternalValue and mapped(Pushed)InternalValue conditions against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/internal_value_bc_validation.sh"
 estimate = 3
 
 [[gate]]

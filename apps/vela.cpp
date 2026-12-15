@@ -4,6 +4,7 @@
 // `vela`: runs an OpenFOAM case with the VelaCFD solver that matches the
 // `application` entry of system/controlDict (or -solver <application>).
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -14,6 +15,7 @@
 #include "vela/fv/patch_fields.hpp"
 #include "vela/fv/schemes.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/models/momentum_transport.hpp"
 #include "vela/solvers/adjoint_optimisation.hpp"
 #include "vela/solvers/basic.hpp"
@@ -98,6 +100,7 @@
 #include "vela/utilities/ideas_unv_to_foam.hpp"
 #include "vela/utilities/inside_cells.hpp"
 #include "vela/utilities/kiva_to_foam.hpp"
+#include "vela/utilities/lumped_point_tools.hpp"
 #include "vela/utilities/map_fields.hpp"
 #include "vela/utilities/map_fields_par.hpp"
 #include "vela/utilities/merge_meshes.hpp"
@@ -113,6 +116,7 @@
 #include "vela/utilities/pdr_set_fields.hpp"
 #include "vela/utilities/plot3d_to_foam.hpp"
 #include "vela/utilities/poly_dual_mesh.hpp"
+#include "vela/utilities/poly_hexcore_mesh.hpp"
 #include "vela/utilities/post_channel.hpp"
 #include "vela/utilities/post_process.hpp"
 #include "vela/utilities/profiling_summary.hpp"
@@ -226,12 +230,18 @@ enum class Kind {
     buoyantPimple,
     chtSimple,
     cht,
+    chtTwoPhaseEuler,
     scalarTransport,
     solidDisplacement,
     solidEquilibriumDisplacement,
     potential,
     boundary,
     laplacian,
+    moveDynamicMesh,
+    moveMeshApp,
+    moveEngineMesh,
+    overLaplacian,
+    overPotential,
     financial,
     icoUncoupledKinematicParcel,
     dpm,
@@ -289,6 +299,14 @@ const std::vector<Application> applications = {
      "-pName)"},
     {"boundaryFoam", Kind::boundary, "steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar)"},
     {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
+    {"overPotentialFoam", Kind::overPotential,
+     "potential flow on an overset mesh (-writep, -writePhi, -initialiseUBCs, -pName)"},
+    {"overLaplacianDyMFoam", Kind::overLaplacian, "diffusion of a scalar T on a moving overset mesh (inverseDistance)"},
+    {"moveDynamicMesh", Kind::moveDynamicMesh,
+     "moves the mesh of constant/dynamicMeshDict over time, no flow (-checkAMI accepted)"},
+    {"moveMesh", Kind::moveMeshApp,
+     "moves the mesh by the motionSolver of constant/dynamicMeshDict over time, no flow"},
+    {"moveEngineMesh", Kind::moveEngineMesh, "moves the engine mesh of constant/engineGeometry over time, no flow"},
     {"electrostaticFoam", Kind::electrostatic, "electrostatics: electric potential and space-charge density"},
     {"magneticFoam", Kind::magnetic, "magnetic field of permanent magnets (one potential solve)"},
     {"mhdFoam", Kind::mhd, "incompressible laminar magnetohydrodynamics (PISO + magnetic induction)"},
@@ -383,6 +401,8 @@ const std::vector<Application> applications = {
     {"overRhoSimpleFoam", Kind::overRhoSimple, "steady compressible on overset meshes"},
     {"chtMultiRegionSimpleFoam", Kind::chtSimple, "steady multi-region conjugate heat transfer (solid regions)"},
     {"chtMultiRegionFoam", Kind::cht, "transient multi-region conjugate heat transfer (solid regions)"},
+    {"chtMultiRegionTwoPhaseEulerFoam", Kind::chtTwoPhaseEuler,
+     "transient multi-region conjugate heat transfer with reacting two-phase Euler fluid regions (wall boiling)"},
 };
 
 // Applications on the roadmap, so the refusal can say when.
@@ -413,6 +433,8 @@ void printHelp() {
               << "  mdInitialise     fill an mdFoam case with molecules (system/mdInitialiseDict)\n"
               << "  checkMesh        check the mesh and report its quality\n"
               << "  foamToVTK        write the mesh and fields as VTK files for ParaView\n"
+              << "  lumpedPointZones / lumpedPointForces / lumpedPointMovement\n"
+              << "                   lumped point motion: zones, forces, response files or slave\n"
               << "  topoSet          make cell, face and point sets and zones (system/topoSetDict)\n"
               << "  createPatch      create patches from patches or face sets (system/createPatchDict)\n"
               << "  blockMesh        create a block-structured mesh (system/blockMeshDict)\n"
@@ -526,6 +548,7 @@ void printHelp() {
               << "  viewFactorsGen      view factors between agglomerated faces (radiation)\n"
               << "  mirrorMesh          mirror the mesh about a plane\n"
               << "  polyDualMesh        convert the mesh to its polyhedral dual\n"
+              << "  polyHexcoreMesh     mesh surfaces with an octree hex core (VelaCFD mesher)\n"
               << "  refineHexMesh       refine the cells of a cellSet 2x2x2 (hexRef8)\n"
               << "  extrudeToRegionMesh extrude face zones into a new region mesh (film, baffle layers)\n"
               << "  mergeMeshes      append the mesh of one case to another's\n"
@@ -559,6 +582,42 @@ void printHelp() {
                "smoothers: GaussSeidel, symGaussSeidel, DIC, DILU, DICGaussSeidel (multicolour versions)"});
 }
 
+// OpenFOAM Foundation (v11+) cases have no `application` (or foamRun) and
+// select a solver module with `solver`; the Vela application that solves
+// the same equations. Steady modules (ddtSchemes default steadyState) map
+// to the SIMPLE applications.
+std::string foundationApplication(const std::string& caseDir, const std::string& module) {
+    bool steady = false;
+    try {
+        const io::Dictionary s = io::readDictionary(caseDir + "/system/fvSchemes");
+        if (const io::Dictionary* d = s.findDict("ddtSchemes")) {
+            std::string def;
+            d->readIfPresent("default", def);
+            steady = def == "steadyState";
+        }
+    } catch (const std::exception&) {
+    }
+    namespace fs = std::filesystem;
+    const bool hasG = fs::exists(caseDir + "/constant/g");
+    if (module == "incompressibleFluid") return steady ? "simpleFoam" : "pimpleFoam";
+    if (module == "fluid" || module == "isothermalFluid") {
+        if (hasG) return steady ? "buoyantSimpleFoam" : "buoyantPimpleFoam";
+        return steady ? "rhoSimpleFoam" : "rhoPimpleFoam";
+    }
+    if (module == "incompressibleVoF") return "interFoam";
+    if (module == "compressibleVoF") return "compressibleInterFoam";
+    if (module == "incompressibleMultiphaseVoF") return "multiphaseInterFoam";
+    if (module == "compressibleMultiphaseVoF") return "compressibleMultiphaseInterFoam";
+    if (module == "incompressibleDriftFlux") return "driftFluxFoam";
+    if (module == "multicomponentFluid") return "reactingFoam";
+    if (module == "XiFluid") return "XiFoam";
+    if (module == "shockFluid") return "rhoCentralFoam";
+    if (module == "multiphaseEuler") return "multiphaseEulerFoam";
+    if (module == "incompressibleDenseParticleFluid") return "DPMFoam";
+    io::refuse("foundationDialect", caseDir + "/system/controlDict: OpenFOAM Foundation solver module " + module +
+                                        " has no Vela equivalent yet; pass -solver <application>");
+}
+
 std::string applicationOf(const std::string& caseDir) {
     // OpenFOAM sets FOAM_EXECUTABLE (unless already set) to the running
     // application, which controlDicts use ("${_${FOAM_EXECUTABLE}};"). The
@@ -573,17 +632,21 @@ std::string applicationOf(const std::string& caseDir) {
         throw;
     }
     if (unset) unsetenv("FOAM_EXECUTABLE");
-    if (c.application.empty())
+    std::string module;
+    c.dict.readIfPresent("solver", module);
+    if (c.application.empty() && module.empty())
         throw std::runtime_error(caseDir + "/system/controlDict: no `application` entry; pass -solver <name>");
-    if (c.application == "foamRun" || c.application == "foamMultiRun") {
-        std::string solver;
-        c.dict.readIfPresent("solver", solver);
-        io::refuse("foundationDialect", "controlDict selects " + c.application +
-                                            (solver.empty() ? std::string() : " -solver " + solver) +
-                                            "; OpenFOAM Foundation modular solvers are not supported yet. "
-                                            "For an incompressibleFluid case pass -solver pimpleFoam if the case "
-                                            "also has ESI-style dictionaries");
+    if (c.application.empty() || c.application == "foamRun") {
+        if (module.empty()) throw std::runtime_error(caseDir + "/system/controlDict: foamRun needs a `solver` entry");
+        const std::string app = foundationApplication(caseDir, module);
+        io::setFoundationDialect(true);
+        std::cout << "OpenFOAM Foundation solver module " << module << ": running as " << app << "\n";
+        return app;
     }
+    if (c.application == "foamMultiRun")
+        io::refuse("foundationDialect",
+                   "controlDict selects foamMultiRun (Foundation multi-region); "
+                   "not supported yet, pass -solver chtMultiRegionFoam for an ESI-style case");
     return c.application;
 }
 
@@ -602,7 +665,7 @@ int runCase(const apps::Options& o, std::ostream& out) {
     }
     for (const auto& a : applications) {
         if (app != a.name) continue;
-        if ((!o.appFlags.empty() || !o.pName.empty()) && a.kind != Kind::potential) {
+        if ((!o.appFlags.empty() || !o.pName.empty()) && a.kind != Kind::potential && a.kind != Kind::overPotential) {
             std::cerr << "--> VelaCFD FATAL ERROR (vela):\n-" << (o.appFlags.empty() ? "pName" : o.appFlags.front())
                       << " is a potentialFoam option\n";
             return 1;
@@ -724,12 +787,22 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::ChtMultiRegionSimpleSolver>(o, label.c_str(), out);
             case Kind::cht:
                 return apps::runSolver<solvers::ChtMultiRegionPimpleSolver>(o, label.c_str(), out);
+            case Kind::chtTwoPhaseEuler:
+                return apps::runSolver<solvers::ChtMultiRegionTwoPhaseEulerSolver>(o, label.c_str(), out);
             case Kind::scalarTransport:
                 return apps::runSolver<solvers::ScalarTransportSolver>(o, label.c_str(), out);
             case Kind::boundary:
                 return apps::runSolver<solvers::BoundarySolver>(o, label.c_str(), out);
             case Kind::laplacian:
                 return apps::runSolver<solvers::LaplacianSolver>(o, label.c_str(), out);
+            case Kind::overLaplacian:
+                return apps::runSolver<solvers::OverLaplacianSolver>(o, label.c_str(), out);
+            case Kind::moveDynamicMesh:
+                return apps::runSolver<solvers::MoveDynamicMeshSolver>(o, label.c_str(), out);
+            case Kind::moveMeshApp:
+                return apps::runSolver<solvers::MoveMeshSolver>(o, label.c_str(), out);
+            case Kind::moveEngineMesh:
+                return apps::runSolver<solvers::MoveEngineMeshSolver>(o, label.c_str(), out);
             case Kind::electrostatic:
                 return apps::runSolver<solvers::ElectrostaticSolver>(o, label.c_str(), out);
             case Kind::magnetic:
@@ -767,7 +840,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::ReactingParcelSolver>(o, label.c_str(), out);
             case Kind::spray:
                 return apps::runSolver<solvers::SpraySolver>(o, label.c_str(), out);
-            case Kind::potential: {
+            case Kind::potential:
+            case Kind::overPotential: {
                 auto& po = solvers::PotentialSolver::options();
                 for (const auto& f : o.appFlags) {
                     po.writep = po.writep || f == "writep";
@@ -777,6 +851,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
                     po.withFunctionObjects = po.withFunctionObjects || f == "withFunctionObjects";
                 }
                 if (!o.pName.empty()) po.pName = o.pName;
+                if (a.kind == Kind::overPotential)
+                    return apps::runSolver<solvers::OverPotentialSolver>(o, label.c_str(), out);
                 return apps::runSolver<solvers::PotentialSolver>(o, label.c_str(), out);
             }
         }
@@ -809,6 +885,12 @@ int main(int argc, char** argv) {
         return utilities::runMapFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "checkMesh")
         return utilities::runCheckMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "lumpedPointZones")
+        return utilities::runLumpedPointZones(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "lumpedPointForces")
+        return utilities::runLumpedPointForces(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "lumpedPointMovement")
+        return utilities::runLumpedPointMovement(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamToVTK")
         return utilities::runFoamToVTK(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "topoSet")
@@ -1058,6 +1140,8 @@ int main(int argc, char** argv) {
         return utilities::runMirrorMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "polyDualMesh")
         return utilities::runPolyDualMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "polyHexcoreMesh")
+        return utilities::runPolyHexcoreMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "refineHexMesh")
         return utilities::runRefineHexMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "extrudeToRegionMesh")

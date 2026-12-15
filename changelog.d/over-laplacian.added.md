@@ -1,0 +1,1 @@
+- `overLaplacianDyMFoam`: laplacianFoam's `T` equation on a moving overset mesh, matching OpenFOAM v1912's heatTransfer tutorial to 1e-12.

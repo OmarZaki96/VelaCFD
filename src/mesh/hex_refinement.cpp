@@ -34,6 +34,53 @@ constexpr int kFaceCorners[6][4] = {
 
 Vec3 tripleCheck(const Vec3& a, const Vec3& b) { return cross(a, b); }
 
+// The 8 corners of a hexahedron given as each corner's 3 neighbours,
+// in binary corner order i + 2j + 4k (right-handed).
+std::array<label, 8> orderedAnchors(std::map<label, std::set<label>>& adj, const std::vector<Vec3>& points) {
+    const auto common = [&](label a, label b, label not1) {
+        for (label q : adj[a]) {
+            if (q != not1 && adj[b].count(q)) return q;
+        }
+        return label(-1);
+    };
+    std::array<label, 8> a{};
+    a[0] = adj.begin()->first;
+    std::vector<label> nb(adj[a[0]].begin(), adj[a[0]].end());
+    a[1] = nb[0];
+    a[2] = nb[1];
+    a[4] = nb[2];
+    const Vec3 t = tripleCheck(points[a[1]] - points[a[0]], points[a[2]] - points[a[0]]);
+    bool swapped = dot(t, points[a[4]] - points[a[0]]) < 0;
+    const auto complete = [&] {
+        if (swapped) std::swap(a[2], a[4]);
+        a[3] = common(a[1], a[2], a[0]);
+        a[5] = common(a[1], a[4], a[0]);
+        a[6] = common(a[2], a[4], a[0]);
+        for (label q : adj[a[3]]) {
+            if (q != a[1] && q != a[2]) a[7] = q;
+        }
+    };
+    complete();
+    // At a strongly distorted corner the corner's triple product can have
+    // the wrong sign: the hexahedron's volume (its faces outward by
+    // kFaceCorners) decides.
+    Vec3 mid{};
+    for (label p : a) mid = mid + points[p];
+    mid = mid / scalar(8);
+    scalar vol = 0;
+    for (const auto& fc : kFaceCorners) {
+        const Vec3 c = scalar(0.25) * (points[a[fc[0]]] + points[a[fc[1]]] + points[a[fc[2]]] + points[a[fc[3]]]);
+        for (int k = 0; k < 4; ++k) vol += dot(cross(points[a[fc[k]]] - c, points[a[fc[(k + 1) % 4]]] - c), c - mid);
+    }
+    if (vol < 0) {
+        a[2] = nb[1];
+        a[4] = nb[2];
+        swapped = !swapped;
+        complete();
+    }
+    return a;
+}
+
 }  // namespace
 
 std::size_t HexRefinement::KeyHash::operator()(const Key& k) const {
@@ -132,26 +179,7 @@ HexRefinement::HexRefinement(const PolyMesh& mesh, bool polyFaces) {
             frozenFaces_.push_back(std::move(faces));
             continue;
         }
-        const auto common = [&](label a, label b, label not1) {
-            for (label q : adj[a]) {
-                if (q != not1 && adj[b].count(q)) return q;
-            }
-            return label(-1);
-        };
-        std::array<label, 8> a{};
-        a[0] = adj.begin()->first;
-        std::vector<label> nb(adj[a[0]].begin(), adj[a[0]].end());
-        a[1] = nb[0];
-        a[2] = nb[1];
-        a[4] = nb[2];
-        const Vec3 t = tripleCheck(mesh.points[a[1]] - mesh.points[a[0]], mesh.points[a[2]] - mesh.points[a[0]]);
-        if (dot(t, mesh.points[a[4]] - mesh.points[a[0]]) < 0) std::swap(a[2], a[4]);
-        a[3] = common(a[1], a[2], a[0]);
-        a[5] = common(a[1], a[4], a[0]);
-        a[6] = common(a[2], a[4], a[0]);
-        for (label q : adj[a[3]]) {
-            if (q != a[1] && q != a[2]) a[7] = q;
-        }
+        const std::array<label, 8> a = orderedAnchors(adj, mesh.points);
         anchors_[c] = a;
         for (int i = 0; i < 8; ++i) {
             for (int bit = 1; bit < 8; bit <<= 1) {
@@ -232,6 +260,203 @@ HexRefinement::HexRefinement(const PolyMesh& mesh, bool polyFaces) {
                 }
             }
         }
+    }
+}
+
+HexRefinement::HexRefinement(const PolyMesh& mesh, const std::vector<label>& cellLevel,
+                             const std::vector<label>& pointLevel) {
+    const label nCells = mesh.nCells;
+    const label nFaces = mesh.nFaces();
+    const label nInt = mesh.nInternalFaces();
+    if (static_cast<label>(cellLevel.size()) != nCells)
+        throw std::runtime_error("cellLevel has " + std::to_string(cellLevel.size()) + " entries for " +
+                                 std::to_string(nCells) + " cells");
+    if (pointLevel.size() != mesh.points.size())
+        throw std::runtime_error("pointLevel has " + std::to_string(pointLevel.size()) + " entries for " +
+                                 std::to_string(mesh.points.size()) + " points");
+    for (const Patch& p : mesh.patches) {
+        if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processor")
+            throw std::runtime_error("patch " + p.name + ": coupled patches are not supported");
+    }
+    // A face's corners: its points of level <= the finer of its cells
+    // (the anchors of the finer cell on it), in the face's order.
+    std::vector<Key> fkey(static_cast<std::size_t>(nFaces));
+    std::vector<label> corners;
+    for (label f = 0; f < nFaces; ++f) {
+        const label lev =
+            f < nInt ? std::max(cellLevel[mesh.owner[f]], cellLevel[mesh.neighbour[f]]) : cellLevel[mesh.owner[f]];
+        corners.clear();
+        const label* v = mesh.face(f);
+        for (label k = 0; k < mesh.faceSize(f); ++k)
+            if (pointLevel[v[k]] <= lev) corners.push_back(v[k]);
+        if (corners.size() != 4)
+            throw std::runtime_error("face " + std::to_string(f) + " has " + std::to_string(corners.size()) +
+                                     " anchor points (cells next to it are protected from refinement)");
+        fkey[f] = polyKey(corners);
+        if (!meshFace_.emplace(fkey[f], f).second)
+            throw std::runtime_error("faces with the same anchor points (face " + std::to_string(f) + ")");
+    }
+    std::vector<std::vector<label>> cellFaces(static_cast<std::size_t>(nCells));
+    for (label f = 0; f < nFaces; ++f) {
+        cellFaces[mesh.owner[f]].push_back(f);
+        if (f < nInt) cellFaces[mesh.neighbour[f]].push_back(f);
+    }
+    // Hanging points of an edge path a .. b: the midpoint is the point of
+    // lowest level inside it, recursively.
+    const std::function<void(const std::vector<label>&, std::size_t, std::size_t)> edgePath =
+        [&](const std::vector<label>& path, std::size_t i0, std::size_t i1) {
+            if (i1 <= i0 + 1) return;
+            std::size_t m = i0 + 1;
+            for (std::size_t i = i0 + 2; i < i1; ++i)
+                if (pointLevel[path[i]] < pointLevel[path[m]]) m = i;
+            const auto [it, added] = edgeMid_.emplace(edgeKey(path[i0], path[i1]), path[m]);
+            if (!added && it->second != path[m]) throw std::runtime_error("an edge with two different midpoints");
+            edgePath(path, i0, m);
+            edgePath(path, m, i1);
+        };
+    anchors_.resize(static_cast<std::size_t>(nCells));
+    frozen_.assign(static_cast<std::size_t>(nCells), -1);
+    for (label c = 0; c < nCells; ++c) {
+        const label lev = cellLevel[c];
+        if (cellFaces[c].size() < 6)
+            throw std::runtime_error("cell " + std::to_string(c) + " has fewer than 6 faces (protected)");
+        // Links between the corners of the cell's faces (consecutive
+        // corners of a face, with the hanging points between them).
+        std::map<label, std::set<label>> link;
+        std::vector<label> path;
+        for (label f : cellFaces[c]) {
+            const label n = mesh.faceSize(f);
+            const label* v = mesh.face(f);
+            label k0 = 0;
+            while (!std::count(fkey[f].begin(), fkey[f].end(), v[k0])) ++k0;
+            for (label i = 0; i < n;) {
+                path.assign(1, v[(k0 + i) % n]);
+                do {
+                    ++i;
+                    path.push_back(v[(k0 + i) % n]);
+                } while (!std::count(fkey[f].begin(), fkey[f].end(), path.back()));
+                edgePath(path, 0, path.size() - 1);
+                link[path.front()].insert(path.back());
+                link[path.back()].insert(path.front());
+            }
+        }
+        // The anchors and their neighbours along the cell's edges: directly,
+        // or through the midpoint of a split edge (a corner of a finer
+        // face linked to exactly two anchors).
+        std::map<label, std::set<label>> adj;
+        for (const auto& [p, nb] : link)
+            if (pointLevel[p] <= lev) adj[p];
+        if (adj.size() != 8)
+            throw std::runtime_error("cell " + std::to_string(c) + " has " + std::to_string(adj.size()) +
+                                     " anchor points (protected)");
+        for (auto& [a, out] : adj) {
+            for (label x : link.at(a)) {
+                if (pointLevel[x] <= lev) {
+                    out.insert(x);
+                    continue;
+                }
+                label b = -1;
+                for (label y : link.at(x))
+                    if (y != a && pointLevel[y] <= lev) b = b < 0 ? y : -2;
+                if (b < 0)
+                    throw std::runtime_error("cell " + std::to_string(c) + ": a split edge without its two anchors");
+                out.insert(b);
+                const auto [it, added] = edgeMid_.emplace(edgeKey(a, b), x);
+                if (!added && it->second != x) throw std::runtime_error("an edge with two different midpoints");
+            }
+        }
+        for (const auto& [p, nb] : adj)
+            if (nb.size() != 3)
+                throw std::runtime_error("cell " + std::to_string(c) + " is not a hexahedron of its anchor points");
+        anchors_[c] = orderedAnchors(adj, mesh.points);
+    }
+    // Faces of the cells' anchor faces that are split: their centre (the
+    // fourth corner of the part at a corner) and their parts.
+    std::unordered_map<label, std::vector<Key>> pointFaces;  // corner -> face keys
+    for (const auto& [k, f] : meshFace_)
+        for (label p : k) pointFaces[p].push_back(k);
+    for (label c = 0; c < nCells; ++c) {
+        const auto& a = anchors_[c];
+        for (int lf = 0; lf < 6; ++lf) {
+            const Key k = faceKey(a, lf);
+            if (meshFace_.count(k) || faceChildren_.count(k)) continue;
+            const int axis = lf / 2, side = lf % 2;
+            const int b1 = axis == 0 ? 2 : 1, b2 = axis == 2 ? 2 : 4;
+            const auto mid = [&](label p, label q) {
+                const auto it = edgeMid_.find(edgeKey(p, q));
+                if (it == edgeMid_.end())
+                    throw std::runtime_error("cell " + std::to_string(c) + ": a split face with an unsplit edge");
+                return it->second;
+            };
+            // The centre: from the part at the face's first corner.
+            const int o0 = side << axis;
+            const label p0 = a[o0], m1 = mid(p0, a[o0 ^ b1]), m2 = mid(p0, a[o0 ^ b2]);
+            label centre = -1;
+            for (const Key& fk : pointFaces[p0]) {
+                if (std::find(fk.begin(), fk.end(), m1) == fk.end() || std::find(fk.begin(), fk.end(), m2) == fk.end())
+                    continue;
+                for (label q : fk)
+                    if (q != p0 && q != m1 && q != m2) centre = q;
+            }
+            if (centre < 0)
+                throw std::runtime_error("cell " + std::to_string(c) + ": a face is neither whole nor split");
+            std::array<Key, 4> subs{};
+            int n = 0;
+            for (int o = 0; o < 8; ++o) {
+                if (((o >> axis) & 1) != side) continue;
+                subs[n++] = sortedKey(a[o], mid(a[o], a[o ^ b1]), centre, mid(a[o], a[o ^ b2]));
+            }
+            for (const Key& s : subs) {
+                if (!meshFace_.count(s))
+                    throw std::runtime_error("cell " + std::to_string(c) +
+                                             ": a part of a split face is not a face (refinement levels differ by "
+                                             "more than one across a face)");
+            }
+            faceMid_[k] = centre;
+            faceChildren_[k] = subs;
+            for (const Key& s : subs) faceParent_[s] = k;
+        }
+    }
+    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+        const Patch& p = mesh.patches[pi];
+        for (label f = p.start; f < p.start + p.size; ++f) boundaryPatch_[fkey[f]] = static_cast<label>(pi);
+    }
+    // The shortest level-0 edge: an anchor edge of a level-l cell is 2^-l of it.
+    for (label c = 0; c < nCells; ++c) {
+        const auto& a = anchors_[c];
+        for (int i = 0; i < 8; ++i)
+            for (int bit = 1; bit < 8; bit <<= 1) {
+                if (i & bit) continue;
+                const scalar e = mag(mesh.points[a[i | bit]] - mesh.points[a[i]]) * std::ldexp(scalar(1), cellLevel[c]);
+                if (level0Edge_ == 0 || e < level0Edge_) level0Edge_ = e;
+            }
+    }
+    cellLevel_ = cellLevel;
+    pointLevel_ = pointLevel;
+    cellSplit_.assign(static_cast<std::size_t>(nCells), -1);
+    couplePartnerPatch_.assign(mesh.patches.size(), -1);
+    mesh_ = mesh;
+    // Check: the mesh rebuilt from this description has the same faces.
+    {
+        HexRefinement copy = *this;
+        copy.buildMesh();
+        if (copy.mesh_.nFaces() != nFaces || copy.mesh_.nInternalFaces() != nInt)
+            throw std::runtime_error("the mesh rebuilt from its anchors has " + std::to_string(copy.mesh_.nFaces()) +
+                                     " faces, not " + std::to_string(nFaces));
+        std::set<std::vector<label>> mine, theirs;
+        for (label f = 0; f < nFaces; ++f) {
+            std::vector<label> v(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
+            std::sort(v.begin(), v.end());
+            v.push_back(mesh.owner[f]);
+            v.push_back(f < nInt ? mesh.neighbour[f] : -1);
+            theirs.insert(std::move(v));
+            std::vector<label> w(copy.mesh_.face(f), copy.mesh_.face(f) + copy.mesh_.faceSize(f));
+            std::sort(w.begin(), w.end());
+            w.push_back(copy.mesh_.owner[f]);
+            w.push_back(f < nInt ? copy.mesh_.neighbour[f] : -1);
+            mine.insert(std::move(w));
+        }
+        if (mine != theirs) throw std::runtime_error("the mesh rebuilt from its anchors differs from the mesh");
     }
 }
 

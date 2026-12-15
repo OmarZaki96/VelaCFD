@@ -204,7 +204,7 @@ void OverRhoSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
         Vec3* hbb = HbyA.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
-            if (pf.assignable() || pf.isEmpty()) continue;
+            if (pf.assignable() || pf.isEmpty() || fv::extrapolatesHbyA(*p_, i)) continue;
             copyBoundaryKernelORS(pf.size(), pf.boundaryStart(), ub, hbb);
         }
     }
