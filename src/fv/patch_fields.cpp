@@ -824,14 +824,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                 return std::make_unique<J>(ctx, patchi, spec,
                                            t == "fixedJumpAMI" ? J::Kind::fixedJump : J::Kind::uniformJump, true);
             } else {
-                io::refuse("jumpCyclic", "patch " + p.name + ": " + t + " on " +
-                                             rankName(FieldTraits<T>::nComponents) +
+                io::refuse("jumpCyclic", "patch " + p.name + ": " + t + " on " + rankName(FieldTraits<T>::nComponents) +
                                              " fields: OpenFOAM v1912 implements its matrix coupling for scalar "
                                              "fields only (a vector solve stops there with 'not implemented')");
             }
         }
-        if (t == "activeBaffleVelocity" ||
-            t == "activePressureForceBaffleVelocity") {
+        if (t == "activeBaffleVelocity" || t == "activePressureForceBaffleVelocity") {
             io::refuse("jumpCyclic", "patch " + p.name + ": boundary condition " + t + " is not implemented");
         }
         return std::make_unique<CoupledPatchField<T>>(ctx, patchi, p.type);

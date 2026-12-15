@@ -46,9 +46,7 @@ std::vector<V> deviceRange(const V* p, label n) {
 
 JumpCyclicPatchField::JumpCyclicPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec,
                                            Kind kind, bool ami)
-    : CoupledPatchField<scalar>(ctx, patchi, std::string(kindName(kind)) + (ami ? "AMI" : "")),
-      kind_(kind),
-      ami_(ami) {
+    : CoupledPatchField<scalar>(ctx, patchi, std::string(kindName(kind)) + (ami ? "AMI" : "")), kind_(kind), ami_(ami) {
     const Patch& p = ctx.patches()[patchi];
     const std::string tname = std::string(kindName(kind)) + (ami ? "AMI" : "");
     const std::string where = "patch " + p.name + " (" + tname + ")";
