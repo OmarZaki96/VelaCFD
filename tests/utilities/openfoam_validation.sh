@@ -11461,18 +11461,19 @@ EOF2
         if python3 "$HERE/compare_block_mesh.py" "$S/ctl.of/constant/polyMesh" "$S/ctl.vela/constant/polyMesh" >/dev/null 2>&1; then
             echo "FAIL snappyHexMesh_control: must-fail control passed"; fail=1
         else echo "ok   snappyHexMesh_control (must-fail control failed as it should)"; fi
-        # Not ported yet: the displacementMotionSolver layer shrinker
-        # (iglooWithFridges as its tutorial runs it) is refused, not
-        # approximated.
+        # Not ported yet: mergeAcrossPatches (merging patch faces across
+        # patches) is refused, not approximated.
         IGR=$TUT/heatTransfer/buoyantBoussinesqSimpleFoam/iglooWithFridges
         if [ -d "$IGR" ]; then
-            rm -rf "$S/layers" && cp -r "$IGR" "$S/layers" && chmod -R u+w "$S/layers"
-            grep -q 'meshShrinker *displacementMotionSolver' "$S/layers/system/snappyHexMeshDict" ||
-                { echo "FAIL snappyHexMesh_layersRefused: no displacementMotionSolver shrinker"; fail=1; }
-            (cd "$S/layers" && blockMesh >log.blockMesh 2>&1)
-            if (cd "$S/layers" && "$BUILD/vela" snappyHexMesh -overwrite >log.shm 2>&1); then
-                echo "FAIL snappyHexMesh_layersRefused: vela ran"; fail=1
-            else echo "ok   snappyHexMesh_layersRefused"; fi
+            rm -rf "$S/refused" && cp -r "$IGR" "$S/refused" && chmod -R u+w "$S/refused"
+            sed -i 's/^castellatedMesh .*/&\nmergeAcrossPatches true;/' "$S/refused/system/snappyHexMeshDict"
+            grep -q '^mergeAcrossPatches true;' "$S/refused/system/snappyHexMeshDict" ||
+                { echo "FAIL snappyHexMesh_refused: mergeAcrossPatches not set"; fail=1; }
+            (cd "$S/refused" && blockMesh >log.blockMesh 2>&1)
+            if (cd "$S/refused" && "$BUILD/vela" snappyHexMesh -overwrite >log.shm 2>&1); then
+                echo "FAIL snappyHexMesh_refused: vela ran"; fail=1
+            elif grep -q "mergeAcrossPatches" "$S/refused/log.shm"; then echo "ok   snappyHexMesh_refused"
+            else echo "FAIL snappyHexMesh_refused: $(tail -1 "$S/refused/log.shm")"; fail=1; fi
         fi
     fi
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${S:?}"
