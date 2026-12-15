@@ -67,7 +67,41 @@ struct SolverControls {
     // processes) use smallMeshPreconditioner instead of "preconditioner".
     std::string smallMeshPreconditioner;
     label gamgMinCells = 0;
+    // VelaCFD extension, "solverSelection auto" (fvSolution entry) or
+    // VELA_SOLVER_SELECTION=auto: "solver GAMG" on symmetric systems of at
+    // least autoKrylovMinCells cells (over all processes) solved to a relTol
+    // of at most kAutoKrylovMaxRelTol runs with krylovAcceleration, and with
+    // faceAreaWeights magnitude from autoWeightsMinCells cells, unless the
+    // entry (or the environment) sets those itself. 0: never. Small systems
+    // keep OpenFOAM's iteration path.
+    label autoKrylovMinCells = 0;
+    label autoWeightsMinCells = 0;
+    // What krylovAcceleration changes when it is switched on automatically
+    // (nVcycles 1 and single sweeps, unless the entry sets them).
+    bool autoKrylovOneVcycle = false;
+    bool autoKrylovSingleSweeps = false;
+    // Where to report the switch (notices).
+    std::string autoNoticeFile, autoNoticeKey;
 };
+
+// solverSelection when neither the fvSolution entry nor VELA_SOLVER_SELECTION
+// sets it: "exact" (OpenFOAM's solvers everywhere) or "auto" (the default
+// since v0.7: below the thresholds it is exact bit for bit).
+inline constexpr const char* kDefaultSolverSelection = "auto";
+// Thresholds of solverSelection auto (global cells; overridable with
+// VELA_AUTO_KRYLOV_MIN_CELLS / VELA_AUTO_WEIGHTS_MIN_CELLS), from an A100
+// sweep of pitzDaily at 12k, 110k, 1M and 4.9M cells (docs/numerics.md):
+// krylovAcceleration made the tight PIMPLE solves (relTol 0.01 and 0)
+// 1.5x to 2.2x faster at every size but loose SIMPLE solves (relTol 0.1)
+// up to 1.4x slower; magnitude weights paid only at 4.9M cells (1.15x to
+// 1.4x faster steady, within 5% elsewhere).
+inline constexpr label kAutoKrylovMinCells = 10000;
+inline constexpr scalar kAutoKrylovMaxRelTol = 0.02;
+inline constexpr label kAutoWeightsMinCells = 2000000;
+
+// The controls solverSelection auto picks for a system of nGlobal cells
+// (c itself when nothing changes); `changed` names what was switched on.
+SolverControls autoSelectedControls(const SolverControls& c, label nGlobal, bool symmetric, std::string* changed);
 
 // Same quantities OpenFOAM prints in its solver log line.
 struct SolverPerformance {
