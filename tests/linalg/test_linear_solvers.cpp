@@ -429,6 +429,48 @@ void testKrylovAcceleration() {
     CHECK(perf.converged && perf.solverName == "GAMG");
 }
 
+// solverSelection auto: krylovAcceleration and magnitude face weights from
+// their cell thresholds on, symmetric GAMG systems only.
+void testAutoSelection() {
+    std::printf("solverSelection auto:\n");
+    SolverControls c;
+    c.solver = "GAMG";
+    c.autoKrylovMinCells = 100;
+    c.autoWeightsMinCells = 1000;
+    c.autoKrylovOneVcycle = true;
+    c.autoKrylovSingleSweeps = true;
+    std::string changed;
+    SolverControls f = autoSelectedControls(c, 99, true, &changed);
+    CHECK(!f.krylovAcceleration && f.faceAreaWeights == "directional" && changed.empty());
+    f = autoSelectedControls(c, 100, true, &changed);
+    CHECK(f.krylovAcceleration && f.nVcycles == 1 && f.krylovSingleSweeps && f.faceAreaWeights == "directional");
+    CHECK(changed == "krylovAcceleration");
+    f = autoSelectedControls(c, 1000, true, &changed);
+    CHECK(f.krylovAcceleration && f.faceAreaWeights == "magnitude");
+    CHECK(f.autoKrylovMinCells == 0 && f.autoWeightsMinCells == 0);
+    f = autoSelectedControls(c, 1000, false, &changed);
+    CHECK(!f.krylovAcceleration && f.faceAreaWeights == "directional");
+    // Loose solves (SIMPLE's relTol 0.1) keep GAMG alone.
+    c.relTol = 0.1;
+    f = autoSelectedControls(c, 1000, true, &changed);
+    CHECK(!f.krylovAcceleration && f.faceAreaWeights == "magnitude" && changed == "faceAreaWeights magnitude");
+    c.relTol = 0;
+    // Through makeSolver: the 400-cell problem switches at 100 cells, not at 1000.
+    auto p = makeProblem(20, true, 0, 10);
+    c.tolerance = test::tol(1e-10, 1e-5);
+    for (label minCells : {label(100), label(100000)}) {
+        c.autoKrylovMinCells = minCells;
+        SolverPerformance perf;
+        CHECK(solveAndCheck(*p, c, false, perf) < test::tol(1e-6, 2e-2));
+        CHECK(perf.converged && perf.solverName == (minCells == 100 ? "GAMGPCG" : "GAMG"));
+    }
+    auto q = makeProblem(16, true, 0.6);
+    c.autoKrylovMinCells = 1;
+    SolverPerformance perf;
+    CHECK(solveAndCheck(*q, c, false, perf) < test::tol(1e-6, 2e-2));
+    CHECK(perf.converged && perf.solverName == "GAMG");
+}
+
 // GAMG DIC smoothers (block DIC, see dicSweep): the block schedule orders
 // every cell after its in-block lower neighbours; DICGaussSeidel needs
 // fewer V-cycles than GaussSeidel, and DIC alone, the symmetric cycle of a
@@ -495,6 +537,7 @@ void run() {
     testGamgDic();
     testSymmetric();
     testKrylovAcceleration();
+    testAutoSelection();
     testRelTolAndMaxIter();
     testSingularNeumann();
     testGamgBadlyScaled();

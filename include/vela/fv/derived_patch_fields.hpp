@@ -117,6 +117,46 @@ private:
     scalar massFluxFraction_ = 1;
 };
 
+// semiPermeableBaffleMassFraction (OpenFOAM's
+// semiPermeableBaffleMassFractionFvPatchScalarField, a membrane between two
+// baffle patches): mixed with refValue 0,
+//   valueFraction = phi/(phi - deltaCoeffs*magSf*muEff),
+//   refGradient   = -phiY/(magSf*muEff),
+//   phiY = c*magSf*(Y_cell - Y_cell of the nearest face of samplePatch),
+// muEff = mu + mut of the turbulence model (the registry's boundaryMuEff).
+// c = 0 (the default) gives phiY 0. Serial runs only.
+class SemiPermeableBaffleMassFractionPatchField : public MixedPatchField<scalar> {
+public:
+    SemiPermeableBaffleMassFractionPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    // phiY of this patch from the cell values Y of its field, one value per
+    // face (device).
+    void phiY(const scalar* Y, scalar* out) const;
+
+private:
+    void buildSampling();
+
+    scalar c_ = 0;
+    std::string phiName_ = "phi", samplePatch_;
+    Array<label> nbrFaces_;  // mesh face of the sampled face, per face
+    Array<scalar> phiY_;
+};
+
+// semiPermeableBaffleVelocity: fixed value nf*sum_i(phiY_i)/(rho*magSf),
+// the summed membrane fluxes of all species (their conditions on this
+// patch must all be semiPermeableBaffleMassFraction).
+class SemiPermeableBaffleVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    SemiPermeableBaffleVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string rhoName_ = "rho";
+    Array<scalar> sum_, part_;
+};
+
 // mappedFlowRate: the velocity of the flux nbrPhi of a coupled region on
 // the sampled patch, U = -nf*nbrPhi/magSf (divided by the face density
 // when phi is a mass flux). The coupled region's solver provides the flux
@@ -466,6 +506,8 @@ class VariableHeightFlowRatePatchField : public MixedPatchField<scalar> {
 public:
     VariableHeightFlowRatePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
     bool initialValueFromFile() const override { return true; }
+    // OpenFOAM's mixed snGrad (refValue, valueFraction), not from the value.
+    bool snGradFromValue() const override { return false; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
 private:
@@ -607,6 +649,54 @@ private:
     scalar rho0() const;                 // constant density (1 when volumetric)
 };
 
+// flowRateOutletVelocity (volumetricFlowRate): the cell velocity with its
+// outward normal component (reverse flow removed) scaled to the flow rate
+// when the extrapolated rate is above half of it, else shifted by the
+// missing rate over the patch area, as OpenFOAM v1912. Evaluated at
+// construction when the file has no value.
+class FlowRateOutletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    FlowRateOutletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool updateOnConstruction() const override { return !fileValue_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    // Public for nvcc: the state used by the update kernels.
+    std::unique_ptr<Function1<scalar>> flowRate_;
+    bool fileValue_ = false;
+    scalar area_ = 0;
+};
+
+// variableHeightFlowRateInletVelocity: U = n avgU alpha with alpha the
+// phase fraction's patch values clipped to [0, 1] and avgU =
+// -flowRate(t)/sum(|Sf| alpha) (OpenFOAM v1912): the inlet flow rate is
+// carried by the wetted part of the patch.
+class VariableHeightFlowRateInletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    VariableHeightFlowRateInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    std::unique_ptr<Function1<scalar>> flowRate_;
+    std::string alphaName_;
+};
+
+// outletPhaseMeanVelocity: mixed condition that brings the alpha-weighted
+// mean normal velocity of the zero-gradient values to Umean (v1912): with
+// Uzg the phase mean of the cell velocities, refValue 0 and valueFraction
+// 1 - Umean/Uzg when Uzg >= Umean, else refValue (Umean + Uzg) n and
+// valueFraction 1 - Uzg/Umean.
+class OutletPhaseMeanVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    OutletPhaseMeanVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    // The file's value stays until the first evaluation; the snGrad is
+    // always that of the coefficients (OpenFOAM mixedFvPatchField).
+    bool initialValueFromFile() const override { return true; }
+    bool snGradFromValue() const override { return false; }
+
+    scalar Umean_ = 0;
+    std::string alphaName_;
+};
+
 // interstitialInletVelocity: the interstitial velocity of a phase with
 // volume fraction alpha (registered field `alpha`, the patch values):
 // U = inletVelocity/alpha. Until that field exists the file value is kept.
@@ -693,6 +783,19 @@ private:
 // rotatingWallVelocity: the velocity of a wall turning at omega(t) about
 // the axis through origin, without its normal component:
 // U = -omega (Cf - origin) x a, minus n (n . U).
+// translatingWallVelocity: U = U(t) - n (n & U(t)) (a Function1 of time;
+// the normal part removed for walls that are not flat). OpenFOAM evaluates
+// it at construction, so the file's value is not used.
+class TranslatingWallVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    TranslatingWallVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    void set();
+    std::unique_ptr<Function1<Vec3>> U_;
+};
+
 class RotatingWallVelocityPatchField : public MixedPatchField<Vec3> {
 public:
     RotatingWallVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
@@ -1051,15 +1154,25 @@ private:
 template <class T>
 class AdvectivePatchField : public MixedPatchField<T> {
 public:
-    AdvectivePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool waveTransmissive);
+    // acoustic: v2412's acousticWaveTransmissive, advected at the constant
+    // advectiveSpeed (no flux).
+    AdvectivePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool waveTransmissive,
+                        bool acoustic = false);
     bool initialValueFromFile() const override { return valueGiven_; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    // Until its first update in the time loop the snGrad is OpenFOAM's
+    // constructor coefficients' (valueFraction 0, refGradient 0): zero,
+    // whatever the face values (an explicit laplacian of the first step).
+    bool snGradFromValue() const override { return inLoop_ && MixedPatchField<T>::snGradFromValue(); }
+    void snGrad(const T* internal, T* out) const override;
 
 private:
+    bool inLoop_ = false;
     bool wave_;
     bool valueGiven_;
     std::string fieldName_, phiName_ = "phi", rhoName_ = "rho", psiName_ = "thermo:psi";
     scalar gamma_ = 0;
+    scalar speed_ = -1;  // acousticWaveTransmissive advectiveSpeed
     scalar lInf_ = -1;
     T fieldInf_{};
     // Boundary values of the field at the end of the last two time steps
@@ -1259,6 +1372,28 @@ public:
 
 private:
     std::string dictName_;
+};
+
+// externalCoupled and externalCoupledTemperature: mixed conditions whose
+// coefficients the externalCoupled function object sets from the external
+// program's files (vela/solvers/external_coupled.hpp). As v1912,
+// externalCoupledTemperature without refValue starts from the value with
+// refGradient 0 and valueFraction 1; outputTemperature (wall|fluid) and
+// htcRefTemperature (cell|user, Tref) choose the temperatures it reports.
+// The coefficients are written back.
+class ExternalCoupledMixedPatchField : public MixedPatchField<scalar> {
+public:
+    ExternalCoupledMixedPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec,
+                                   const std::string& type);
+    std::vector<std::pair<std::string, std::string>> stateEntries() const override;
+    bool temperature() const { return temperature_; }
+    bool fluidOutput() const { return fluidOutput_; }
+    bool userReference() const { return userRef_; }
+    scalar Tref() const { return Tref_; }
+
+private:
+    bool temperature_ = false, fluidOutput_ = false, userRef_ = false;
+    scalar Tref_ = 0;
 };
 
 void wedgeTransforms(const Vec3& wedgeNormal, Tensor& faceT, Tensor& cellT);

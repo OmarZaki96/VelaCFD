@@ -45,9 +45,9 @@ PointHistory::PointHistory(Host& host, std::string name, const io::Dictionary& d
     if (point_ < 0) throw std::runtime_error(dict.path() + ": the mesh has no points");
     const Vec3& p = mesh.points[point_];
     std::ostream& log = host.log();
-    log << "History point ID: " << point_ << "\nHistory point coordinates: (" << host.num(p.x) << " " << host.num(p.y)
-        << " " << host.num(p.z) << ")\nReference point coordinates: (" << host.num(ref.x) << " " << host.num(ref.y)
-        << " " << host.num(ref.z) << ")\n";
+    log << "History point ID: " << point_ << "\nHistory point coordinates: (" << host.num(p.x) << " "
+        << host.num(p.y) << " " << host.num(p.z) << ")\nReference point coordinates: (" << host.num(ref.x) << " "
+        << host.num(ref.y) << " " << host.num(ref.z) << ")\n";
     const std::string dir = host.caseRef().dir() + "/history/" + host.startTimeName();
     std::filesystem::create_directories(dir);
     path_ = dir + "/" + fileName_;

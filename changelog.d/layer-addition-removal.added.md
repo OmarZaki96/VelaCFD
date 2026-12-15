@@ -1,0 +1,1 @@
+- Layer addition and removal (`dynamicMotionSolverTopoFvMesh` with `layerAdditionRemoval` mesh modifiers) and the `displacementLayeredMotion` motion solver in `pimpleFoam`, numbering the changed meshes as OpenFOAM v1912 does and restarting from them; validated against v1912 on the sphereDrop mesh through a layer addition and a removal (gate sphereDropLayers).

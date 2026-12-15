@@ -484,7 +484,7 @@ class LaplacianMotionImpl : public LaplacianMotion {
 public:
     LaplacianMotionImpl(const fv::FvContext& ctx, const PolyMesh& mesh, const std::vector<Vec3>& points0,
                         const io::Case& c, const std::string& startTime, const io::Dictionary& coeffs, int component,
-                        bool displacement);
+                        bool displacement, bool layered = false);
     std::vector<Vec3> newPoints(const PolyMesh& mesh, double t, double deltaT, const fv::FvSchemes& schemes,
                                 bool finalIter, const MotionSolveServices& services) override;
     std::vector<io::FieldData> writeData() const override;
@@ -532,6 +532,7 @@ private:
     void interpolateToPoints(const PolyMesh& mesh, const MeshGeometry& pg);
     void buildCoupledPoints(const PolyMesh& mesh);
     void constrainPoints(const PolyMesh& mesh, const MeshGeometry& pg);
+    std::vector<Vec3> layeredPoints(const PolyMesh& mesh);
 
     const fv::FvContext& ctx_;
     const FvMesh* diffFv_ = nullptr;
@@ -597,7 +598,21 @@ private:
     bool sbrStress_ = false;
     std::vector<Tensor> sbrGradCells_, sbrGradBoundary_;
 
+    // displacementLayeredMotion: per cellZone region, the points take the
+    // displacement of the region's uniformFollow patch (oneSided).
+    struct LayeredRegion {
+        std::string zone;
+        std::vector<label> cells;
+        label followPatch = -1;
+    };
+    std::vector<LayeredRegion> layered_;
+    bool layeredMode_ = false;
+
 public:
+    // displacementLayeredMotion (v1912, oneSided interpolation): every
+    // point of a region's cells moves with the region's uniformFollow
+    // patch; the fixed point conditions then overwrite their points.
+    void setLayered(const io::Dictionary& coeffs, const io::MeshExtras& extras, const PolyMesh& mesh);
     void setSBRStress() {
         sbrStress_ = true;
         solverName_ = "displacementSBRStress";
@@ -627,8 +642,9 @@ template <class T>
 LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const PolyMesh& mesh,
                                             const std::vector<Vec3>& points0, const io::Case& c,
                                             const std::string& startTime, const io::Dictionary& coeffs, int component,
-                                            bool displacement)
+                                            bool displacement, bool layered)
     : displacement_(displacement), ctx_(ctx), cmpt_(component), twoD_(mesh) {
+    layeredMode_ = layered;
     const std::string cmptName = kVector ? std::string() : std::string(kCmptNames[cmpt_]);
     if (displacement_) {
         solverName_ = kVector ? "displacementLaplacian" : "displacementComponentLaplacian";
@@ -651,7 +667,8 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         schemeField_ = "cellMotionU";
     }
     const std::vector<Patch>& patches = mesh.patches;
-    if (ctx.mesh().nGhosts() > 0 || parallel::active()) buildCoupledPoints(mesh);
+    // (displacementLayeredMotion solves nothing: no point coupling.)
+    if (!layered && (ctx.mesh().nGhosts() > 0 || parallel::active())) buildCoupledPoints(mesh);
 
     if (const io::Entry* e = coeffs.findEntry("diffusivity")) {
         const io::TokenList& t = e->stream();
@@ -727,7 +744,11 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         pts.push_back(patchPoints(mesh, p));
         sizes.push_back(static_cast<label>(pts.back().size()));
     }
-    const std::string path = c.dataDir() + "/" + startTime + "/" + pointName_;
+    // A rebuilt solver (layer change) reads it from the case overlay.
+    const io::CaseOverlay* overlay = io::caseOverlay();
+    const std::string path = overlay && overlay->time.name == startTime
+                                 ? overlay->fieldDir + "/" + pointName_
+                                 : c.dataDir() + "/" + startTime + "/" + pointName_;
     pointData_ = io::readField(path, &c.meshExtras().patches, &sizes, mesh.nPoints(), c.parseOptions());
     if (pointData_.nComponents != (kVector ? 3 : 1)) {
         throw std::runtime_error(path + (kVector ? ": expected a pointVectorField" : ": expected a pointScalarField"));
@@ -945,6 +966,11 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
 
 template <class T>
 std::string LaplacianMotionImpl<T>::description() const {
+    if (layeredMode_) {
+        std::string d = solverName_ + " (oneSided:";
+        for (const LayeredRegion& r : layered_) d += " " + r.zone;
+        return d + ")" + twoD_.description();
+    }
     std::string d = solverName_ + " (";
     if constexpr (!kVector) d += std::string(kCmptNames[cmpt_]) + ", ";
     if (solidBody_) d += solidBody_->description() + ", ";
@@ -1723,6 +1749,9 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
                                                     const fv::FvSchemes& schemes, bool finalIter,
                                                     const MotionSolveServices& services) {
     updatePointBoundary(t, deltaT, mesh, true, services.host);
+    if constexpr (kVector) {
+        if (layeredMode_) return layeredPoints(mesh);
+    }
     // displacementSBRStress: the gradient of the cell displacement with the
     // boundary values of the previous solve (v1912 takes it before the
     // cellMotion conditions update).
@@ -1831,6 +1860,7 @@ template <class T>
 std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
     std::vector<io::FieldData> out;
     io::FieldData c = toFieldData(*cellMotion_, displacement_ ? dimensions(0, 1, 0) : dimensions(0, 1, -1));
+    if (layeredMode_) c.name.clear();  // displacementLayeredMotion has no cell field
     for (std::size_t i = 0; i < c.patches.size() && i < pointPatches_.size(); ++i) {
         const auto u = std::find_if(cellUniformDicts_.begin(), cellUniformDicts_.end(),
                                     [&](const auto& e) { return e.first == i; });
@@ -1853,7 +1883,7 @@ std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
             }
         }
     }
-    out.push_back(std::move(c));
+    if (!c.name.empty()) out.push_back(std::move(c));
     io::FieldData p = pointData_;
     p.internalUniform = false;
     p.internal.clear();
@@ -1893,16 +1923,114 @@ std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
 
 }  // namespace
 
+template <class T>
+void LaplacianMotionImpl<T>::setLayered(const io::Dictionary& coeffs, const io::MeshExtras& extras,
+                                        const PolyMesh& mesh) {
+    if constexpr (kVector) {
+        layeredMode_ = true;
+        solverName_ = "displacementLayeredMotion";
+        const io::Dictionary* regions = coeffs.findDict("regions");
+        if (!regions) throw std::runtime_error(coeffs.path() + ": no regions");
+        for (const std::string& name : regions->keys()) {
+            const io::Dictionary* rd = regions->findDict(name);
+            if (!rd) continue;
+            LayeredRegion r;
+            r.zone = name;
+            const io::Zone* z = nullptr;
+            for (const io::Zone& cz : extras.cellZones)
+                if (cz.name == name) z = &cz;
+            if (!z) throw std::runtime_error(rd->path() + ": no cellZone " + name);
+            r.cells = z->labels;
+            const std::string scheme = rd->get<std::string>("interpolationScheme");
+            if (scheme != "oneSided") {
+                io::refuse("dynamicMesh",
+                           rd->path() + "/interpolationScheme " + scheme + ": only oneSided is supported so far");
+            }
+            const io::Dictionary& bf = rd->subDict("boundaryField");
+            for (const std::string& bname : bf.keys()) {
+                const io::Dictionary* bd = bf.findDict(bname);
+                if (!bd) continue;
+                bool known = false;
+                for (const io::Zone& fz : extras.faceZones) known = known || fz.name == bname;
+                for (const Patch& p : mesh.patches) known = known || p.name == bname;
+                if (!known) throw std::runtime_error(bd->path() + ": no faceZone or patch " + bname);
+                const std::string type = bd->get<std::string>("type");
+                if (type == "slip") continue;  // free side of a oneSided region
+                if (type != "uniformFollow") {
+                    io::refuse("dynamicMesh",
+                               bd->path() + "/type " + type + ": only uniformFollow and slip are supported so far");
+                }
+                if (r.followPatch >= 0) {
+                    io::refuse("dynamicMesh", rd->path() +
+                                                  ": a oneSided region with two uniformFollow sides is "
+                                                  "not supported");
+                }
+                const std::string patch = bd->get<std::string>("patch");
+                for (std::size_t i = 0; i < mesh.patches.size(); ++i)
+                    if (mesh.patches[i].name == patch) r.followPatch = static_cast<label>(i);
+                if (r.followPatch < 0) throw std::runtime_error(bd->path() + "/patch: no patch " + patch);
+            }
+            if (r.followPatch < 0) io::refuse("dynamicMesh", rd->path() + ": a region needs a uniformFollow side");
+            layered_.push_back(std::move(r));
+        }
+        if (layered_.empty()) throw std::runtime_error(regions->path() + ": no regions");
+    } else {
+        (void)coeffs;
+        (void)extras;
+        (void)mesh;
+    }
+}
+
+template <class T>
+std::vector<Vec3> LaplacianMotionImpl<T>::layeredPoints(const PolyMesh& mesh) {
+    if constexpr (kVector) {
+        std::vector<std::vector<label>> cellFaces(static_cast<std::size_t>(mesh.nCells));
+        for (label f = 0; f < mesh.nFaces(); ++f) {
+            cellFaces[mesh.owner[f]].push_back(f);
+            if (f < mesh.nInternalFaces()) cellFaces[mesh.neighbour[f]].push_back(f);
+        }
+        for (const LayeredRegion& r : layered_) {
+            const PointPatch& fp = pointPatches_[static_cast<std::size_t>(r.followPatch)];
+            if (fp.points.empty()) continue;
+            const Vec3 d = pointValues_[static_cast<std::size_t>(fp.points.front())];
+            for (label c : r.cells) {
+                for (label f : cellFaces[static_cast<std::size_t>(c)]) {
+                    const label* v = mesh.face(f);
+                    for (label k = 0; k < mesh.faceSize(f); ++k) pointValues_[static_cast<std::size_t>(v[k])] = d;
+                }
+            }
+        }
+        constrainPoints(mesh, computeGeometry(mesh));
+        std::vector<Vec3> p = points0_;
+        for (std::size_t i = 0; i < p.size(); ++i) p[i] = p[i] + pointValues_[i];
+        if (twoD_.active()) {
+            // v1912 shifts the new points by the correction of the current
+            // ones (so points written off the planes are corrected every
+            // other step).
+            std::vector<Vec3> c = mesh.points;
+            twoD_.correct(c);
+            for (std::size_t i = 0; i < p.size(); ++i) p[i] = p[i] + (c[i] - mesh.points[i]);
+        }
+        return p;
+    } else {
+        (void)mesh;
+        return {};
+    }
+}
+
 namespace {
 
 // Coupled patches on which the motion's point field overrides the coupling
 // (`patchType cyclicAMI; type fixedValue;`, the relativeMotion tutorial):
 // OpenFOAM then builds that field's patch from the given type, so the motion
 // equation sees a plain boundary there. Empty if there are none.
-std::vector<std::size_t> overriddenCoupledPatches(const PolyMesh& mesh, const io::Case& c, const std::string& startTime,
-                                                  const std::string& pointName) {
+std::vector<std::size_t> overriddenCoupledPatches(const PolyMesh& mesh, const io::Case& c,
+                                                  const std::string& startTime, const std::string& pointName) {
     std::vector<std::size_t> out;
-    const std::string path = c.dataDir() + "/" + startTime + "/" + pointName;
+    const io::CaseOverlay* overlay = io::caseOverlay();
+    const std::string path = overlay && overlay->time.name == startTime
+                                 ? overlay->fieldDir + "/" + pointName
+                                 : c.dataDir() + "/" + startTime + "/" + pointName;
     std::vector<label> sizes;
     for (const Patch& p : mesh.patches) sizes.push_back(static_cast<label>(patchPoints(mesh, p).size()));
     const io::FieldData f = io::readField(path, &c.meshExtras().patches, &sizes, mesh.nPoints(), c.parseOptions());
@@ -1958,9 +2086,8 @@ public:
 
     std::vector<Vec3> newPoints(const PolyMesh& mesh, double t, double deltaT, const fv::FvSchemes& schemes,
                                 bool finalIter, const MotionSolveServices& services) override {
-        const bool moved =
-            !std::equal(mesh.points.begin(), mesh.points.end(), poly_.points.begin(),
-                        [](const Vec3& a, const Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; });
+        const bool moved = !std::equal(mesh.points.begin(), mesh.points.end(), poly_.points.begin(),
+                                       [](const Vec3& a, const Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; });
         if (moved) {
             const std::vector<Vec3> old = poly_.points;
             poly_.points = mesh.points;
@@ -1969,7 +2096,8 @@ public:
         }
         return inner_->newPoints(poly_, t, deltaT, schemes, finalIter, services);
     }
-    bool setFixedPointValues(label patchi, const std::vector<label>& points, const std::vector<Vec3>& values) override {
+    bool setFixedPointValues(label patchi, const std::vector<label>& points,
+                             const std::vector<Vec3>& values) override {
         return inner_->setFixedPointValues(patchi, points, values);
     }
     std::vector<io::FieldData> writeData() const override {
@@ -2021,8 +2149,7 @@ std::unique_ptr<LaplacianMotion> LaplacianMotion::New(const fv::FvContext& ctx, 
                                               ") is not supported in decomposed runs yet");
             }
             auto d = std::make_unique<DecoupledLaplacianMotion>(mesh, ctx.mesh(), dec);
-            std::unique_ptr<LaplacianMotion> inner =
-                newLaplacianMotion(d->ctx(), d->poly(), points0, c, startTime, motion);
+            std::unique_ptr<LaplacianMotion> inner = newLaplacianMotion(d->ctx(), d->poly(), points0, c, startTime, motion);
             if (auto* v = dynamic_cast<LaplacianMotionImpl<Vec3>*>(inner.get()))
                 v->setCoupledDiffusivityMesh(ctx.mesh(), mesh.patches);
             else if (auto* sc = dynamic_cast<LaplacianMotionImpl<scalar>*>(inner.get()))
@@ -2043,9 +2170,11 @@ std::unique_ptr<LaplacianMotion> newLaplacianMotion(const fv::FvContext& ctx, co
     const bool sbd = s == "solidBodyDisplacementLaplacian";
     const bool sbr = s == "displacementSBRStress";
     const bool displacement = sbd || sbr || s == "displacementLaplacian" || s == "displacementComponentLaplacian";
-    if (sbd || sbr || s == "displacementLaplacian" || s == "velocityLaplacian") {
+    const bool layered = s == "displacementLayeredMotion";
+    if (sbd || sbr || layered || s == "displacementLaplacian" || s == "velocityLaplacian") {
         auto m = std::make_unique<LaplacianMotionImpl<Vec3>>(ctx, mesh, points0, c, startTime, motion.coeffs(), -1,
-                                                             displacement);
+                                                             displacement || layered, layered);
+        if (layered) m->setLayered(motion.coeffs(), c.meshExtras(), mesh);
         if (sbd) m->setSolidBody(motion);
         if (sbr) m->setSBRStress();
         return m;

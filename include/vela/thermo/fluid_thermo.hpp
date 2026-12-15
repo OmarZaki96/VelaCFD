@@ -364,8 +364,10 @@ struct ThermoProperties {
 
 // OpenFOAM's += of two weighted species (the mixture m with mass fraction
 // Ym, and s with Ys): specie (molecular weight), janaf (coefficients and
-// range), hPolynomial (Hf, Cp and h polynomials), icoPolynomial (rho
-// polynomial) and the transport (sutherland As, Ts; const mu, 1/Pr;
+// range), hPolynomial (Hf, Cp and h polynomials), hConst / eConst (Cp or
+// Cv, Hf), the equation of state (icoPolynomial rho polynomial, rhoConst
+// rho, incompressiblePerfectGas pRef, Boussinesq rho0, T0, beta) and the
+// transport (sutherland As, Ts; const mu, 1/Pr;
 // polynomial mu, kappa), each weighted with the accumulated mass fraction.
 VELA_HD inline void mixAdd(ThermoProperties& m, scalar& Ym, const ThermoProperties& s, scalar Ys) {
     constexpr scalar small = scalar(1e-15);
@@ -377,7 +379,8 @@ VELA_HD inline void mixAdd(ThermoProperties& m, scalar& Ym, const ThermoProperti
     if ((Ym < 0 ? -Ym : Ym) > small) {
         const scalar a = Y1 / Ym, b = Ys / Ym;
         // The equations of state: perfectFluid (R, rho0), rhoConst (rho),
-        // incompressiblePerfectGas (pRef); perfectGas has nothing to mix.
+        // incompressiblePerfectGas (pRef); icoPolynomial and Boussinesq
+        // below; perfectGas has nothing to mix.
         if (m.eos == ThermoProperties::perfectFluid) {
             m.R = scalar(1) / (a / m.R + b / s.R);
             m.rho0 = a * m.rho0 + b * s.rho0;
@@ -413,6 +416,10 @@ VELA_HD inline void mixAdd(ThermoProperties& m, scalar& Ym, const ThermoProperti
         if (m.eos == ThermoProperties::icoPolynomial) {
             // icoPolynomial::operator+=
             for (int j = 0; j < ThermoProperties::kPoly; ++j) m.rhoC[j] = a * m.rhoC[j] + b * s.rhoC[j];
+        } else if (m.eos == ThermoProperties::Boussinesq) {
+            m.rho0 = a * m.rho0 + b * s.rho0;
+            m.T0 = a * m.T0 + b * s.T0;
+            m.beta = a * m.beta + b * s.beta;
         }
         if (m.transport == ThermoProperties::constTransport) {
             // constTransport::operator+=
@@ -527,10 +534,16 @@ struct ThermoSettings {
 // Reads and checks constant/thermophysicalProperties (or, with a phase
 // name, constant/thermophysicalProperties.<phase>); refuses (named refusal)
 // model combinations that are not implemented.
-ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string& phase = "");
+// constMultiComponent also admits multi-component mixtures of species with
+// const or polynomial transport, hConst or hPolynomial thermo and the
+// incompressible equations of state (icoReactingMultiphaseInterFoam's
+// phases).
+ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string& phase = "",
+                                            bool constMultiComponent = false);
 // The same from a dictionary holding thermoType and mixture (and the
 // optional dpdt/updateT); `source` names it in messages.
-ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& source, const io::Case* c = nullptr);
+ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& source, const io::Case* c = nullptr,
+                                   bool constMultiComponent = false);
 
 // Name of the energy variable: "h" or "e".
 inline std::string energyName(const ThermoProperties& p) {

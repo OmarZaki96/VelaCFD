@@ -357,8 +357,8 @@ SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const 
                 ax = vscale(1 / vmag(ax), ax);
                 d.rC = mm(d.rC, outer(ax, ax));
             } else {
-                io::refuse("dynamicMesh", k.path() + ": sixDoF constraint " + t +
-                                              " is not supported yet (line, plane, point, orientation and axis are)");
+                io::refuse("dynamicMesh",
+                           k.path() + ": sixDoF constraint " + t + " is not supported yet (line, plane, point, orientation and axis are)");
             }
         }
     }

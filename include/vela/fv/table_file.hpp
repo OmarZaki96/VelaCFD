@@ -38,9 +38,9 @@ inline std::size_t tableInterval(const std::vector<double>& t, double time, scal
 // the times, as OpenFOAM v1912 interpolates these tables.
 template <class T>
 T catmullRom(const T& y0, const T& y1, const T& y2, const T& y3, scalar s) {
-    return scalar(0.5) *
-           (scalar(2) * y1 + (y2 - y0) * s + (scalar(2) * y0 - scalar(5) * y1 + scalar(4) * y2 - y3) * (s * s) +
-            (scalar(3) * y1 - y0 - scalar(3) * y2 + y3) * (s * s * s));
+    return scalar(0.5) * (scalar(2) * y1 + (y2 - y0) * s +
+                          (scalar(2) * y0 - scalar(5) * y1 + scalar(4) * y2 - y3) * (s * s) +
+                          (scalar(3) * y1 - y0 - scalar(3) * y2 + y3) * (s * s * s));
 }
 
 // The spline value at interval i of rows v (each row a T).

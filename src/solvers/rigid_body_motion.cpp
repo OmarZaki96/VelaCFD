@@ -176,8 +176,12 @@ public:
     double rhoInf() const override { return rhoInf_; }
     Vec3 momentPoint() const override { return forceMomentPoint(0); }
     std::size_t nForceBodies() const override { return forceBodies_.size(); }
-    std::vector<std::string> forcePatches(std::size_t b) const override { return bodies_[forceBodies_.at(b)].patches; }
-    Vec3 forceMomentPoint(std::size_t b) const override { return toVec(kin(q_, qd_)[forceBodies_.at(b)].o); }
+    std::vector<std::string> forcePatches(std::size_t b) const override {
+        return bodies_[forceBodies_.at(b)].patches;
+    }
+    Vec3 forceMomentPoint(std::size_t b) const override {
+        return toVec(kin(q_, qd_)[forceBodies_.at(b)].o);
+    }
     std::vector<Vec3> newPoints(double deltaT, double deltaT0, const Vec3& fluidForce, const Vec3& fluidMoment,
                                 bool firstIter) override {
         return newPointsBodies(deltaT, deltaT0, {fluidForce}, {fluidMoment}, firstIter);
@@ -195,9 +199,9 @@ private:
         std::string name;
         int parent = -1;  // -1: root
         double mass = 0;
-        V com{};       // body frame
-        M inertia{};   // about the centre of mass, body frame
-        M Rt = eye();  // transform: rotation (E^T) and origin, in the parent frame
+        V com{};      // body frame
+        M inertia{};  // about the centre of mass, body frame
+        M Rt = eye(); // transform: rotation (E^T) and origin, in the parent frame
         V rt{};
         std::vector<Joint> joints;
         std::size_t q0 = 0;
@@ -234,13 +238,13 @@ private:
     std::vector<Body> bodies_;
     std::vector<std::size_t> forceBodies_;  // bodies with patches
     std::size_t nq_ = 0;
-    std::vector<Joint> joints_;   // all joints, by coordinate
+    std::vector<Joint> joints_;  // all joints, by coordinate
     std::vector<Frame> frames0_;  // the bodies at q = 0 (the mesh's placement)
     V g_{};
     std::vector<Restraint> restraints_;
     Vn q_, qd_, qdd_, q0_, qd0_, qdd0_;
-    BodyPoints pointsWriter_;      // the combined points (first moving body's patch conditions)
-    double time_ = 0, dt_ = 0;     // the time step being solved (prescribedRotation)
+    BodyPoints pointsWriter_;   // the combined points (first moving body's patch conditions)
+    double time_ = 0, dt_ = 0;  // the time step being solved (prescribedRotation)
     std::vector<V> forceOrigins_;  // where the fluid moments were taken
 };
 
@@ -288,7 +292,8 @@ RigidBodyMotion::Kin RigidBodyMotion::kin(const Vn& q, const Vn& qd) const {
     return k;
 }
 
-void RigidBodyMotion::jacobian(const Kin& k, std::size_t b, const V& x, std::vector<V>& Jv, std::vector<V>& Jw) const {
+void RigidBodyMotion::jacobian(const Kin& k, std::size_t b, const V& x, std::vector<V>& Jv,
+                               std::vector<V>& Jw) const {
     Jv.assign(nq_, V{0, 0, 0});
     Jw.assign(nq_, V{0, 0, 0});
     for (const std::size_t j : bodies_[b].chain) {

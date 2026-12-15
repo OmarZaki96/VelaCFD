@@ -94,7 +94,16 @@ void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDelta
 // rDeltaTc: a per-cell 1/deltaT (local time stepping; null: rDeltaT).
 void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
                surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c,
-               const scalar* psiMaxCells = nullptr, const scalar* rDeltaTc = nullptr);
+               const scalar* psiMaxCells = nullptr, const scalar* rDeltaTc = nullptr, const scalar* Sp = nullptr,
+               const scalar* Su = nullptr);
+
+// OpenFOAM's MULES::limiter (rho = 1, Sp = Su = 0) with a given bounded
+// flux phiBD (all faces, boundary ones included) and correction phiCorr,
+// psi.oldTime() = psi0: returns the face limiter lambda (1 on boundary
+// faces of non-coupled patches, 0 on wedges), as interMixingFoam uses it.
+Array<scalar> explicitLimiter(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT,
+                              const surfaceScalarField& phiBD, const surfaceScalarField& phiCorr, scalar psiMax,
+                              scalar psiMin, const Controls& c);
 
 // OpenFOAM's MULES::limitSum for N corrections: on each face, the
 // corrections of the sign that dominates are scaled so that they sum to

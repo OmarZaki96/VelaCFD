@@ -45,6 +45,7 @@ void readPoly(const io::Dictionary& d, const std::string& name, scalar (&c)[Ther
 const std::vector<io::UnreadRule> thermoRules = {
     // Comments and alternatives that tutorials keep in the file.
     {"mixture/specie/nMoles", L::quiet},
+    {"*/specie/nMoles", L::quiet},  // multi-component species
     {"mixture/specie/massFraction", L::quiet},
     // pRef of the buoyant tutorials (hotRoom), which OpenFOAM v1912 does
     // not read either.
@@ -140,7 +141,7 @@ double dimensionedValue(const io::Dictionary& d, const std::string& key) {
 
 }  // namespace
 
-ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string& phase) {
+ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string& phase, bool constMultiComponent) {
     ThermoSettings s;
     const std::string suffix = phase.empty() ? "" : "." + phase;
     s.file = c.constantDir() + "/thermophysicalProperties" + suffix;
@@ -155,7 +156,7 @@ ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string
     }
     io::Dictionary d = io::readDictionary(s.file, c.parseOptions());
     io::notices().watch(d, s.file, thermoRules);
-    return parseThermoSettings(std::move(d), s.file, &c);
+    return parseThermoSettings(std::move(d), s.file, &c, constMultiComponent);
 }
 
 // Formation enthalpy: Hf (ESI), hf (OpenFOAM Foundation).
@@ -163,7 +164,8 @@ static double formationEnthalpy(const io::Dictionary& td) {
     return td.found("Hf") || !td.found("hf") ? td.get<double>("Hf") : td.get<double>("hf");
 }
 
-ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& source, const io::Case* cp) {
+ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& source, const io::Case* cp,
+                                   bool constMultiComponent) {
     ThermoSettings s;
     s.file = source;
     s.dict = std::move(dict);
@@ -227,7 +229,15 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         transport == "const" && (thermo == "hConst" || thermo == "eConst") &&
         (eos == "perfectGas" || eos == "perfectFluid" || eos == "rhoConst" || eos == "incompressiblePerfectGas");
     const bool polyForm = thermo == "hPolynomial" && transport == "polynomial" && eos == "icoPolynomial";
-    if (multi && !gasForm && !(constForm && mixture == "multiComponentMixture") && !(polyForm && !singleStep))
+    // icoReactingMultiphaseInterFoam's phases: incompressible species with
+    // constant or polynomial properties.
+    const bool icoForm = constMultiComponent && mixture == "multiComponentMixture" &&
+                         (transport == "const" || transport == "polynomial") &&
+                         (thermo == "hConst" || thermo == "hPolynomial") &&
+                         (eos == "rhoConst" || eos == "incompressiblePerfectGas" || eos == "icoPolynomial" ||
+                          eos == "Boussinesq");
+    if (multi && !gasForm && !(constForm && mixture == "multiComponentMixture") && !(polyForm && !singleStep) &&
+        !icoForm)
         refuseModel("thermoType", transport + "/" + thermo + "/" + eos + " with " + mixture,
                     "sutherland/janaf/perfectGas, const/hConst|eConst/perfectGas|perfectFluid|rhoConst|"
                     "incompressiblePerfectGas with multiComponentMixture, or polynomial/hPolynomial/icoPolynomial "
@@ -263,7 +273,9 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                                (transport == "sutherland" && (thermo == "hConst" || thermo == "janaf")))
                             : (transport == "const" &&
                                (thermo == "hConst" || (thermo == "eConst" && energy == "sensibleInternalEnergy")));
-        if (!ok || multi || s.type != "heRhoThermo")
+        // icoReactingMultiphaseInterFoam's multi-component phases (icoForm)
+        // take Boussinesq species too.
+        if (!icoForm && (!ok || multi || s.type != "heRhoThermo"))
             refuseModel("thermoType", transport + "/" + thermo + "/" + eos + " with " + mixture + " (" + s.type + ")",
                         "heRhoThermo pureMixture with const/hConst, sutherland/hConst or sutherland/janaf for "
                         "Boussinesq; const/hConst or const/eConst (internal energy) for adiabaticPerfectFluid");
@@ -348,6 +360,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             // hs = integral of Cp, offset so that it equals Hf at Tstd.
             p.capacity = ThermoProperties::hPolynomial;
             p.Hf = static_cast<scalar>(formationEnthalpy(td));
+            if (td.found("Sf")) (void)td.get<double>("Sf");  // required by OpenFOAM v1912; entropy only
             readPoly(td, "CpCoeffs", p.CpC);
             p.hC[0] = 0;
             for (int i = 0; i < ThermoProperties::kPoly; ++i) p.hC[i + 1] = p.CpC[i] / static_cast<scalar>(i + 1);
@@ -357,6 +370,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             p.capacity = h ? ThermoProperties::hConst : ThermoProperties::eConst;
             p.c = static_cast<scalar>(td.get<double>(h ? "Cp" : "Cv"));
             p.Hf = static_cast<scalar>(formationEnthalpy(td));
+            if (td.found("Sf")) (void)td.get<double>("Sf");  // required by OpenFOAM v1912; entropy only
             // Newer releases let hConst/eConst set the sensible reference:
             // Hs = Cp (T - Tref) + Href (v2412 keys Tref, Href/Eref;
             // Foundation hsRef/esRef). Without Tref this stays v1912's

@@ -1,0 +1,1 @@
+- The buoyant solvers' pressure equation now takes `ddt(p_rgh)`'s own `ddtSchemes` entry (it used `ddt(p)`'s, which only differed when a case set them apart).

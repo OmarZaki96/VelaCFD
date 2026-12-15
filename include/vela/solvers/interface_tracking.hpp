@@ -39,8 +39,9 @@ public:
     // numbering of fields and fluxes, polyFaceOfFv the PolyMesh face of
     // each FvMesh face; nu: the kinematic viscosity (laminar).
     InterfaceTracking(const fv::MeshMotion& motion, const io::Case& c, const io::Dictionary& transport,
-                      const PolyMesh& mesh, const std::vector<Patch>& fvPatches, const std::vector<label>& polyFaceOfFv,
-                      const std::string& startTime, scalar nu, std::ostream& log);
+                      const PolyMesh& mesh, const std::vector<Patch>& fvPatches,
+                      const std::vector<label>& polyFaceOfFv, const std::string& startTime, scalar nu,
+                      std::ostream& log);
 
     // Before the motion solve of an outer corrector: moves the control
     // points by the relative flux through the surface (phiRel, FvMesh face
@@ -62,10 +63,10 @@ public:
 
 private:
     struct Geometry {
-        std::vector<Vec3> Cf, Sf, n;   // faces: centre, area vector, unit normal
-        std::vector<scalar> A;         // |Sf|
-        std::vector<Vec3> ne, Le, Ce;  // columns: edge normal, edge length vector (towards face j), centre
-        std::vector<scalar> kappa;     // faces: div_s(n)
+        std::vector<Vec3> Cf, Sf, n;     // faces: centre, area vector, unit normal
+        std::vector<scalar> A;           // |Sf|
+        std::vector<Vec3> ne, Le, Ce;    // columns: edge normal, edge length vector (towards face j), centre
+        std::vector<scalar> kappa;       // faces: div_s(n)
     };
     Geometry geometry(const PolyMesh& mesh) const;
     // The surface gradient of Us (freeSurfaceVelocity), with the given
@@ -75,11 +76,11 @@ private:
 
     std::ostream& log_;
     std::string caseDir_;
-    label patchi_ = -1;                 // free-surface patch (FvMesh/PolyMesh patch index)
-    label fvStart_ = 0;                 // first FvMesh face of the patch
-    std::vector<label> faces_;          // FvMesh faces, ordered along the surface
+    label patchi_ = -1;  // free-surface patch (FvMesh/PolyMesh patch index)
+    label fvStart_ = 0;             // first FvMesh face of the patch
+    std::vector<label> faces_;      // FvMesh faces, ordered along the surface
     std::vector<std::size_t> faOrder_;  // faMesh face k = faces_[faOrder_[k]]
-    std::vector<label> polyFaces_;      // the same in PolyMesh numbering
+    std::vector<label> polyFaces_;  // the same in PolyMesh numbering
     // Columns (spanwise edges) 0..n: the two points of each.
     std::vector<std::array<label, 2>> columns_;
     std::array<std::string, 2> endPatches_;  // faMesh patch at each end
@@ -88,8 +89,8 @@ private:
     // whose normal is taken out of the end point normal, -1 if not listed.
     std::array<label, 2> correctedEndWallFace_{-1, -1};
     bool hasContactAngle_ = true;
-    std::vector<io::PatchInfo> faPatches_;  // name, type (faBoundary)
-    io::Dictionary contactAngleDict_;       // 0/contactAngle as read
+    std::vector<io::PatchInfo> faPatches_;   // name, type (faBoundary)
+    io::Dictionary contactAngleDict_;        // 0/contactAngle as read
     std::string contactAngleText_;
     Vec3 motionDir_{0, 1, 0};
     Vec3 g_{0, 0, 0};

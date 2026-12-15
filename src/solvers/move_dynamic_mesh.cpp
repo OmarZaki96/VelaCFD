@@ -28,9 +28,8 @@ MoveDynamicMeshSolver::MoveDynamicMeshSolver(const std::string& caseDir, std::os
     // The engine mesh solves no equation (v1912's moveEngineMesh does not
     // read fvSolution).
     if (u == Utility::moveEngineMesh) (void)case_.fvSolution().findDict("solvers");
-    const std::string app = u == Utility::moveMesh         ? "moveMesh"
-                            : u == Utility::moveEngineMesh ? "moveEngineMesh"
-                                                           : "moveDynamicMesh";
+    const std::string app =
+        u == Utility::moveMesh ? "moveMesh" : u == Utility::moveEngineMesh ? "moveEngineMesh" : "moveDynamicMesh";
     if (!motion_ && !refinement_) throw std::runtime_error(app + ": constant/dynamicMeshDict moves no mesh");
     if (refinement_) io::refuse("dynamicMesh", "moveDynamicMesh with dynamicRefineFvMesh is not supported yet");
     if (motion_ && (motion_->interfaceTracking() || motion_->bodyMotion() || motion_->list()))

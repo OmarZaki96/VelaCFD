@@ -49,6 +49,7 @@
 #   floatingObjectRigidBody  the same with rigidBodyMotion (the tutorial's
 #                        default dynamicMeshDict)
 #   floatingObjectCN     floatingObject with the tutorial's CrankNicolson 0.5
+#   damBreakStretchedCN  damBreakStretched with CrankNicolson 0.5
 #   capillaryRise        capillaryRise tutorial: constantAlphaContactAngle
 #                        walls (45 degrees, gradient limit), explicit MULES
 #                        with 2 sub-cycles, maxCo/maxAlphaCo 0.2
@@ -221,6 +222,15 @@ EOF2
 fd -entry 'solvers/"cellDisplacement.*"' -set '{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
 extraFields[damBreakStretched]="meshPhi Uf cellDisplacement"
 cases+=("damBreakStretched 0.05")
+
+# The same with CrankNicolson 0.5: the mesh flux, the movingWallVelocity
+# walls, ddtCorr's mesh-face velocity and the momentum and alpha transport
+# all off-centre on the moving mesh.
+c="$WORK/damBreakStretchedCN"
+rm -rf "$c" && cp -r "$WORK/damBreakStretched" "$c"
+fd -entry ddtSchemes/default -set "CrankNicolson 0.5" "$c/system/fvSchemes"
+extraFields[damBreakStretchedCN]="meshPhi Uf cellDisplacement"
+cases+=("damBreakStretchedCN 0.05")
 
 c="$WORK/damBreakAdjustable"
 damBreak "$c" 0.1 0.001 yes 0.05
@@ -459,10 +469,10 @@ tolerance[sloshingTank3D6DoF]=1e-9
 # line and axis constraints); floatingObjectRigidBody: rigidBodyMotion (the
 # tutorial's default dynamicMeshDict: Newmark, Py and Ry joints). The
 # tutorial's #eval and #codeStream mass and inertia are written out as
-# numbers, and ddt is Euler (floatingObjectCN: the tutorial's
-# CrankNicolson 0.5 for every term: alpha, ddt(rho,U) and the turbulence
-# fields with the old volumes V0/V00, the flux correction with ddtCorrDdt0
-# of U and Uf). The body state file is compared too.
+# numbers. floatingObject and floatingObjectRigidBody use Euler ddt;
+# floatingObjectCN keeps the tutorial's CrankNicolson 0.5 (the mesh flux,
+# the movingWallVelocity body patch and ddtCorr's Uf then off-centre too).
+# The body state file is compared too.
 floatingObjectCase() {  # name dynamicMeshDict [ddt scheme]
     local c="$WORK/$1"
     rm -rf "$c"

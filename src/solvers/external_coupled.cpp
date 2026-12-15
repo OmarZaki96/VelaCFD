@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -14,6 +15,7 @@
 #include <unordered_map>
 
 #include "vela/core/memory.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/fv_context.hpp"
 #include "vela/fv/patch_fields.hpp"
 #include "vela/fv/vol_field.hpp"
@@ -48,17 +50,23 @@ std::string fmtNum(double x, int precision) {
 fv::MixedPatchField<scalar>& coupledPatch(fv::VolField<scalar>& f, label patchi, const std::string& where) {
     auto* m = dynamic_cast<fv::MixedPatchField<scalar>*>(&f.patchField(patchi));
     const std::string type = f.patchField(patchi).type();
-    if (!m || (type != "fixedValue" && type != "mixed"))
+    if (!m ||
+        (type != "fixedValue" && type != "mixed" && type != "externalCoupled" && type != "externalCoupledTemperature"))
         io::refuse("externalCoupled", where + ": a " + type +
-                                          " condition (externalCoupled exchanges fixedValue and mixed "
-                                          "conditions in VelaCFD)");
+                                          " condition (externalCoupled exchanges fixedValue, mixed, "
+                                          "externalCoupled and externalCoupledTemperature conditions in VelaCFD)");
     return *m;
+}
+
+const fv::ExternalCoupledMixedPatchField* externalPatch(const fv::PatchField<scalar>& pf) {
+    return dynamic_cast<const fv::ExternalCoupledMixedPatchField*>(&pf);
 }
 
 }  // namespace
 
 ExternalCoupled::ExternalCoupled(const io::Case& c, const std::string& name, const io::Dictionary& dict,
-                                 const std::vector<RegionAccess>& regions, std::ostream& log, int precision)
+                                 const std::vector<RegionAccess>& regions, std::ostream& log, int precision,
+                                 bool timeControlled)
     : log_(log), precision_(precision), regions_(regions) {
     if (parallel::nRanks() > 1)
         io::refuse("externalCoupled", "function object " + name + ": decomposed runs are not supported yet");
@@ -73,10 +81,14 @@ ExternalCoupled::ExternalCoupled(const io::Case& c, const std::string& name, con
     initByExternal_ = dict.get<bool>("initByExternal");
     calcFrequency_ = std::max<label>(1, dict.getOrDefault<label>("calcFrequency", 1));
     logOn_ = dict.getOrDefault<bool>("log", false);
+    // executeControl/executeInterval: the caller's time control when it has
+    // one (single-region solvers' function object list).
     for (const char* k : {"executeControl", "executeInterval"}) {
-        if (dict.found(k))
+        if (dict.found(k) && !timeControlled)
             io::refuse("externalCoupled", "function object " + name + ": " + k + " (calcFrequency is supported)");
     }
+    for (const char* k : {"libs", "type", "enabled", "log"})
+        if (const io::Entry* e = dict.findEntry(k)) e->markUsed();
 
     const io::Dictionary* rd = dict.findDict("regions");
     if (!rd) throw std::runtime_error("function object " + name + ": regions not found");
@@ -85,6 +97,7 @@ ExternalCoupled::ExternalCoupled(const io::Case& c, const std::string& name, con
     log_ << "externalCoupled: Communicating with regions:\n";
     for (const io::Entry* re : rd->entries()) {
         if (!re->isDict()) continue;
+        re->markUsed();
         // The regions the key selects, in alphabetical order (the directory
         // name joins them with '_').
         std::vector<int> sel;
@@ -97,10 +110,14 @@ ExternalCoupled::ExternalCoupled(const io::Case& c, const std::string& name, con
         std::string regDir;
         for (int i : sel) regDir += (regDir.empty() ? "" : "_") + regions_[static_cast<std::size_t>(i)].name;
         log_ << "Region: " << regDir << "\n";
+        // v1912: a single-region case's own region (region0) adds no
+        // directory level.
+        if (sel.size() == 1 && regDir == "region0") regDir.clear();
         for (const io::Entry* ge : re->dict().entries()) {
             if (!ge->isDict()) continue;
+            ge->markUsed();
             auto g = std::make_unique<Group>();
-            g->dir = commsDir_ + "/" + regDir + "/" + ge->keyword();
+            g->dir = commsDir_ + (regDir.empty() ? "" : "/" + regDir) + "/" + ge->keyword();
             ge->dict().readIfPresent("writeFields", g->writeFields);
             ge->dict().readIfPresent("readFields", g->readFields);
             for (int ri : sel) {
@@ -138,11 +155,18 @@ ExternalCoupled::ExternalCoupled(const io::Case& c, const std::string& name, con
             }
             for (const std::string& fn : g->writeFields) {
                 for (const auto& [ri, pi] : g->patches) {
-                    (void)pi;
                     const RegionAccess& r = regions_[static_cast<std::size_t>(ri)];
-                    if (!r.field(r.owner, fn))
+                    fv::VolField<scalar>* f = r.field(r.owner, fn);
+                    if (!f)
                         io::refuse("externalCoupled", "region " + r.name + ": field " + fn +
                                                           " (scalar fields of the region's solver are supported)");
+                    const auto* ep = externalPatch(f->patchField(pi));
+                    if (ep && ep->temperature() && !r.heatFlux)
+                        io::refuse("externalCoupledTemperature",
+                                   "region " + r.name + ", patch " +
+                                       r.ctx->patches()[static_cast<std::size_t>(pi)].name +
+                                       ": externalCoupledTemperature reports the wall heat flux of single-region "
+                                       "compressible solvers (rhoPimpleFoam, rhoSimpleFoam, ...) in VelaCFD");
                 }
             }
             groups_.push_back(std::move(g));
@@ -211,7 +235,9 @@ void ExternalCoupled::removeFiles(const char* ext, const char* who) {
 
 // <field>.out per face, the patches in group order: "value snGrad" for a
 // fixedValue patch, "value snGrad refValue refGradient valueFraction" for a
-// mixed one.
+// mixed or externalCoupled one, "area T qDot htc" for an
+// externalCoupledTemperature one. The first externalCoupled(Temperature)
+// patch of the file writes its header line before its values, as v1912.
 void ExternalCoupled::writeData() {
     for (const auto& g : groups_) {
         for (const std::string& fn : g->writeFields) {
@@ -220,24 +246,52 @@ void ExternalCoupled::writeData() {
             fsys::create_directories(g->dir);
             std::ofstream out(file);
             if (!out) throw std::runtime_error("externalCoupled: cannot write " + file);
+            bool headerDone = false;
             for (const auto& [ri, pi] : g->patches) {
                 const RegionAccess& r = regions_[static_cast<std::size_t>(ri)];
                 fv::VolField<scalar>& f = *r.field(r.owner, fn);
                 const fv::PatchField<scalar>& pf = f.patchField(pi);
+                const fv::ExternalCoupledMixedPatchField* ep = externalPatch(pf);
+                if (ep && !headerDone) {
+                    out << (ep->temperature() ? (ep->fluidOutput() ? "# Values: area Tfluid qDot htc"
+                                                                   : "# Values: area Twall qDot htc")
+                                              : "# Values: value snGrad refValue refGrad valueFraction")
+                        << '\n';
+                    headerDone = true;
+                }
                 const label n = pf.size();
                 if (n == 0) continue;
                 const std::vector<scalar> ci = f.internal().toHost();
-                std::vector<scalar> b(static_cast<std::size_t>(n)), dc(static_cast<std::size_t>(n));
+                std::vector<scalar> b(static_cast<std::size_t>(n)), dc(static_cast<std::size_t>(n)),
+                    magSf(static_cast<std::size_t>(n));
                 std::vector<label> own(static_cast<std::size_t>(n));
                 const FvMeshView m = r.ctx->mesh().view();
                 mem::copyBackendToHost(b.data(), f.boundary().data() + pf.boundaryStart(), sizeof(scalar) * n);
                 mem::copyBackendToHost(dc.data(), m.deltaCoeffs + pf.start(), sizeof(scalar) * n);
+                mem::copyBackendToHost(magSf.data(), m.magSf + pf.start(), sizeof(scalar) * n);
                 mem::copyBackendToHost(own.data(), m.owner + pf.start(), sizeof(label) * n);
+                if (ep && ep->temperature()) {
+                    // v1912 externalCoupledTemperature: qDot = alphaEff
+                    // snGrad(he); htc = |qDot|/|Twall - Tfluid| where that
+                    // difference exceeds 1e-3, else 0.
+                    std::vector<scalar> q;
+                    r.heatFlux(r.owner, pi, q);
+                    for (label i = 0; i < n; ++i) {
+                        const std::size_t k = static_cast<std::size_t>(i);
+                        const scalar Tw = b[k];
+                        const scalar Tf = ep->userReference() ? ep->Tref() : ci[static_cast<std::size_t>(own[k])];
+                        const scalar dT = std::abs(Tw - Tf);
+                        const scalar htc = dT > scalar(1e-3) ? (q[k] >= 0 ? q[k] : -q[k]) / dT : scalar(0);
+                        out << fmtNum(magSf[k], precision_) << ' ' << fmtNum(ep->fluidOutput() ? Tf : Tw, precision_)
+                            << ' ' << fmtNum(q[k], precision_) << ' ' << fmtNum(htc, precision_) << '\n';
+                    }
+                    continue;
+                }
                 // snGrad: OpenFOAM's for the condition (mixed from its
                 // coefficients, others from the value).
                 const auto* mx = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf);
                 std::vector<scalar> rv, rg, vf;
-                const bool mixed = mx && pf.type() == "mixed";
+                const bool mixed = mx && (pf.type() == "mixed" || ep);
                 if (mixed) {
                     rv = mx->refValue().toHost();
                     rg = mx->refGrad().toHost();
@@ -259,8 +313,9 @@ void ExternalCoupled::writeData() {
 }
 
 // <field>.in per face: "refValue refGradient valueFraction" for a fixedValue
-// patch (refValue is the value), "value snGrad refValue refGradient
-// valueFraction" for a mixed one (the last three are used).
+// patch (refValue is the value) and an externalCoupledTemperature one,
+// "value snGrad refValue refGradient valueFraction" for a mixed or
+// externalCoupled one (the last three are used).
 void ExternalCoupled::readData() {
     for (const auto& g : groups_) {
         for (const std::string& fn : g->readFields) {
@@ -288,8 +343,10 @@ void ExternalCoupled::readData() {
                 if (next + static_cast<std::size_t>(n) > rows.size())
                     throw std::runtime_error("externalCoupled: " + file + " has " + std::to_string(rows.size()) +
                                              " values, fewer than the patches' faces");
-                const bool mixed = pf.type() == "mixed";
-                const std::size_t cols = mixed ? 5 : 3, c0 = mixed ? 2 : 0;
+                const fv::ExternalCoupledMixedPatchField* ep = externalPatch(pf);
+                const bool temperature = ep && ep->temperature();
+                const bool mixed = pf.type() == "mixed" || ep;
+                const std::size_t cols = temperature ? 3 : mixed ? 5 : 3, c0 = temperature ? 0 : mixed ? 2 : 0;
                 std::vector<scalar> rv(static_cast<std::size_t>(n)), rg(rv.size()), vf(rv.size());
                 for (std::size_t k = 0; k < rv.size(); ++k) {
                     const std::vector<double>& row = rows[next + k];
@@ -327,7 +384,8 @@ void ExternalCoupled::readData() {
 void ExternalCoupled::writeGeometry() {
     for (const auto& g : groups_) {
         const std::string pFile = g->dir + "/patchPoints", fFile = g->dir + "/patchFaces";
-        if (fsys::exists(pFile) && fsys::exists(fFile)) continue;
+        // v1912 writes the geometry only when neither file exists.
+        if (fsys::exists(pFile) || fsys::exists(fFile)) continue;
         fsys::create_directories(g->dir);
         log_ << "externalCoupled: writing geometry to \"" << g->dir << "\"\n";
         std::ofstream po(pFile), fo(fFile);

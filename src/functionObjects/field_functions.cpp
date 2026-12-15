@@ -499,7 +499,8 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
             cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
             if (cellPoint_->coupledPoints()) {
                 io::notices().approximated(file, scope + "/interpolationScheme",
-                                           "probes: cellPoint point values next to cyclic patches use the cells of "
+                                           "probes: cellPoint point values next to coupled patches (other than "
+                                           "translational cyclics) use the cells of "
                                            "this side only");
             }
         } else if (s != "cell") {
@@ -1080,12 +1081,6 @@ void SurfaceFieldValue::attachMesh() {
     headerWritten_ = false;
 }
 
-// phi, or another face flux of the solver (rhoPhi).
-const fv::surfaceScalarField* SurfaceFieldValue::fluxField(const std::string& field) const {
-    if (field == host_.phi().name()) return &host_.phi();
-    return host_.findSurfaceField(field);
-}
-
 std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int& nComponents) const {
     std::vector<double> out;
     const label nInt = host_.context().nInternalFaces();
@@ -1106,10 +1101,12 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
         return out;
     }
     if (patch_ < 0) {
-        // faceZone: the flux, signed by flipMap; volume fields on boundary
-        // faces (checked at construction), unsigned.
-        const fv::surfaceScalarField* flux = fluxField(field);
-        nComponents = flux ? 1 : 0;
+        // faceZone: the flux (or another registered surface field, such as
+        // rhoPhi), signed by flipMap; volume fields on boundary faces
+        // (checked at construction), unsigned.
+        const fv::surfaceScalarField* sfield =
+            field == host_.phi().name() ? &host_.phi() : host_.context().registry().surfaceScalar(field);
+        nComponents = sfield ? 1 : 0;
         if (nComponents == 0) {
             std::vector<label> bf;
             for (label f : zoneFaces_) bf.push_back(f - nInt);
@@ -1127,16 +1124,18 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
             }
             return out;
         }
-        const std::vector<scalar> phi = flux->values().toHost();
+        const std::vector<scalar> phi = sfield->values().toHost();
         for (std::size_t k = 0; k < zoneFaces_.size(); ++k) {
             out.push_back(zoneSign_[k] * static_cast<double>(phi[static_cast<std::size_t>(zoneFaces_[k])]));
         }
         return out;
     }
-    if (const fv::surfaceScalarField* flux = fluxField(field)) {
+    if (const fv::surfaceScalarField* sf =
+            field == host_.phi().name() ? &host_.phi() : host_.context().registry().surfaceScalar(field)) {
         nComponents = 1;
-        // A flux holds every face; boundary faces follow the internal ones.
-        for (scalar x : gatherToHost<scalar>(deviceFaces_, flux->values().data() + nInt)) out.push_back(x);
+        // A surface field holds every face; boundary faces follow the
+        // internal ones.
+        for (scalar x : gatherToHost<scalar>(deviceFaces_, sf->values().data() + nInt)) out.push_back(x);
         return out;
     }
     if (const fv::volScalarField* s = scalarField(field)) {

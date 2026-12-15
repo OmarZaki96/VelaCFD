@@ -255,8 +255,8 @@ std::unique_ptr<fv::volScalarField> PotentialSolver::scalarField(const std::stri
             // A field created on an overset patch takes the overset
             // condition whatever type is asked for (OpenFOAM's patch-type
             // constructor table).
-            pd.type =
-                fv::isConstraintPatchType(patches[i].type) || patches[i].type == "overset" ? patches[i].type : types[i];
+            pd.type = fv::isConstraintPatchType(patches[i].type) || patches[i].type == "overset" ? patches[i].type
+                                                                                                : types[i];
             const bool fixed = pd.type == "fixedValue";
             pd.dict = io::parseDictionary("type " + pd.type + ";" + (fixed ? " value uniform 0;" : ""),
                                           name + " (" + pd.name + ")");
@@ -346,38 +346,38 @@ int PotentialSolver::run() {
             }
         }
 
-        // Continuity error = weighted average of |div(phi)|.
-        {
-            auto divPhi = fv::fvc::div(phi);
-            // Overset: the created field interpolates its interpolated cells.
-            if (overset_) overset_->interpolate(divPhi.internal().data());
-            const scalar* d = divPhi.internal().data();
-            const FvMeshView m = ctx.mesh().view();
-            scalar sums[2] = {parallel_sum<scalar>(
-                                  nc, VELA_LAMBDA(label c) { return std::abs(d[c]) * m.V[c]; }),
-                              parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return m.V[c]; })};
-            parallel::sum(sums, 2);
-            log_ << "Continuity error = " << num(sums[0] / sums[1]) << "\n";
-        }
+    // Continuity error = weighted average of |div(phi)|.
+    {
+        auto divPhi = fv::fvc::div(phi);
+        // Overset: the created field interpolates its interpolated cells.
+        if (overset_) overset_->interpolate(divPhi.internal().data());
+        const scalar* d = divPhi.internal().data();
+        const FvMeshView m = ctx.mesh().view();
+        scalar sums[2] = {parallel_sum<scalar>(
+                              nc, VELA_LAMBDA(label c) { return std::abs(d[c]) * m.V[c]; }),
+                          parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return m.V[c]; })};
+        parallel::sum(sums, 2);
+        log_ << "Continuity error = " << num(sums[0] / sums[1]) << "\n";
+    }
 
-        // U = reconstruct(phi), then its boundary conditions.
-        {
-            const auto Ur = fv::fvc::reconstruct(phi);
-            U.internal() = Ur.internal().clone();
-            U.correctBoundaryConditions();
-        }
-        {
-            const auto fU = fv::fvc::flux(U);
-            const scalar* a = fU.values().data();
-            const scalar* b = phi.values().data();
-            const FvMeshView m = ctx.mesh().view();
-            const label nInt = m.nInternalFaces;
-            scalar sums[2] = {parallel_sum<scalar>(
-                                  nInt, VELA_LAMBDA(label f) { return (a[f] - b[f]) * (a[f] - b[f]); }),
-                              parallel_sum<scalar>(nInt, VELA_LAMBDA(label f) { return m.magSf[f]; })};
-            parallel::sum(sums, 2);
-            log_ << "Interpolated velocity error = " << num(std::sqrt(sums[0]) / sums[1]) << "\n";
-        }
+    // U = reconstruct(phi), then its boundary conditions.
+    {
+        const auto Ur = fv::fvc::reconstruct(phi);
+        U.internal() = Ur.internal().clone();
+        U.correctBoundaryConditions();
+    }
+    {
+        const auto fU = fv::fvc::flux(U);
+        const scalar* a = fU.values().data();
+        const scalar* b = phi.values().data();
+        const FvMeshView m = ctx.mesh().view();
+        const label nInt = m.nInternalFaces;
+        scalar sums[2] = {parallel_sum<scalar>(
+                              nInt, VELA_LAMBDA(label f) { return (a[f] - b[f]) * (a[f] - b[f]); }),
+                          parallel_sum<scalar>(nInt, VELA_LAMBDA(label f) { return m.magSf[f]; })};
+        parallel::sum(sums, 2);
+        log_ << "Interpolated velocity error = " << num(std::sqrt(sums[0]) / sums[1]) << "\n";
+    }
     }
 
     std::vector<io::FieldData> data;
@@ -462,6 +462,7 @@ int PotentialSolver::run() {
     }
     std::vector<const io::FieldData*> ptrs;
     for (const auto& d : data) ptrs.push_back(&d);
+    case_.setTimePrecision(time_->control().timePrecision);
     case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT());
 
     if (opt.withFunctionObjects) endFunctionObjects();

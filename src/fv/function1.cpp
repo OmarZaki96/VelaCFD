@@ -135,8 +135,8 @@ public:
         const double x0 = pts_.front().first, x1 = pts_.back().first;
         if (a < x0 || a > x1 || b < x0 || b > x1)
             throw std::runtime_error(ctx_ + ": integrating outside the table " + std::to_string(x0) + ".." +
-                                     std::to_string(x1) + " (from " + std::to_string(a) + " to " + std::to_string(b) +
-                                     ") is not possible (OpenFOAM v1912 stops too)");
+                                     std::to_string(x1) + " (from " + std::to_string(a) + " to " +
+                                     std::to_string(b) + ") is not possible (OpenFOAM v1912 stops too)");
         if (b < a) return integrate(b, a) * scalar(-1);
         T s = zero<T>();
         for (std::size_t i = 0; i + 1 < pts_.size(); ++i) {
@@ -173,8 +173,9 @@ public:
             for (int d = 0; d < FieldTraits<T>::nComponents; ++d) {
                 using Tr = FieldTraits<T>;
                 const double ed = static_cast<double>(Tr::cmpt(e, d));
-                const double v = std::abs(ed + 1) < 1e-15 ? std::log(x2 / x1)
-                                                          : (std::pow(x2, ed + 1) - std::pow(x1, ed + 1)) / (ed + 1);
+                const double v = std::abs(ed + 1) < 1e-15
+                                     ? std::log(x2 / x1)
+                                     : (std::pow(x2, ed + 1) - std::pow(x1, ed + 1)) / (ed + 1);
                 Tr::setCmpt(t, d, Tr::cmpt(c, d) * static_cast<scalar>(v));
             }
             s = s + t;

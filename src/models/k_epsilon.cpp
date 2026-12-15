@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <memory>
 #include <stdexcept>
+#include <typeinfo>
 #include <utility>
 
 #include "ras_util.hpp"
@@ -384,6 +385,14 @@ void EddyViscosity::fixPatchValues(fv::volScalarField& f, label patchi) {
     const scalar* b = f.boundary().data() + mp->boundaryStart();
     scalar* rv = mp->refValue().data();
     parallel_for(mp->size(), VELA_LAMBDA(label i) { rv[i] = b[i]; });
+}
+
+void EddyViscosity::fixAlphatPatchValues(fv::volScalarField& f, label patchi) {
+    auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&f.patchField(patchi));
+    if (mp && mp->kind() == fv::MixedPatchField<scalar>::Kind::fixedValue &&
+        typeid(*mp) == typeid(fv::MixedPatchField<scalar>))
+        return;  // refValue unchanged: correctBoundaryConditions restores it
+    fixPatchValues(f, patchi);
 }
 
 void EddyViscosity::fixNutPatchValues() {
@@ -1337,8 +1346,8 @@ KineticTheory::KineticTheory(const ModelContext& mc, const io::Dictionary& coeff
             list += (k ? ", " : "") + std::string(n);
             ++k;
         }
-        io::refuse("kineticTheory " + std::string(key) + " " + m,
-                   std::string(key) + " " + m + " is not implemented yet (" + list + " are)");
+        io::refuse("kineticTheory " + std::string(key) + " " + m, std::string(key) + " " + m +
+                                                                       " is not implemented yet (" + list + " are)");
         return 0;
     };
     equilibrium = coeffs.get<bool>("equilibrium");

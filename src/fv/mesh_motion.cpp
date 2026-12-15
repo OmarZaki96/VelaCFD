@@ -87,8 +87,7 @@ public:
         if (mag(axis_) < 1e-300) throw std::runtime_error(d.path() + "/axis: zero vector");
         omega_ = Function1<scalar>::New("omega", d);
         if (!omega_->integrable()) {
-            io::refuse("dynamicMesh", d.path() +
-                                          "/omega: rotatingMotion needs the integral of omega, which OpenFOAM "
+            io::refuse("dynamicMesh", d.path() + "/omega: rotatingMotion needs the integral of omega, which OpenFOAM "
                                           "v1912 has only for constant, table (linear) and polynomial (not " +
                                           omega_->type() + ")");
         }
@@ -400,11 +399,10 @@ std::unique_ptr<SolidBodyMotionFunction> SolidBodyMotionFunction::New(const std:
     if (type == "multiMotion") return std::make_unique<MultiMotion>(c);
     if (type == "tabulated6DoFMotion") return std::make_unique<Tabulated6DoFMotion>(c);
     if (type == "drivenLinearMotion") return std::make_unique<DrivenLinearMotion>(dict);
-    io::refuse("dynamicMesh",
-               dict.path() + "/solidBodyMotionFunction: " + type +
-                   " is not supported yet (rotatingMotion, linearMotion, oscillatingLinearMotion, "
-                   "oscillatingRotatingMotion, SDA, tabulated6DoFMotion, multiMotion and, in a list of motion solvers, "
-                   "drivenLinearMotion are)");
+    io::refuse("dynamicMesh", dict.path() + "/solidBodyMotionFunction: " + type +
+                                  " is not supported yet (rotatingMotion, linearMotion, oscillatingLinearMotion, "
+                                  "oscillatingRotatingMotion, SDA, tabulated6DoFMotion, multiMotion and, in a list of motion solvers, "
+                                  "drivenLinearMotion are)");
     return nullptr;
 }
 
@@ -505,9 +503,8 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
                 } else if (part->bodyMotion()) {
                     for (const auto& q : m->parts_)
                         if (q->bodyMotion())
-                            io::refuse("dynamicMesh", sub.path() +
-                                                          ": more than one moving body in a list of "
-                                                          "motion solvers is not supported yet");
+                            io::refuse("dynamicMesh", sub.path() + ": more than one moving body in a list of "
+                                                                   "motion solvers is not supported yet");
                     if (part->solver_ != "sixDoFRigidBodyMotion")
                         io::refuse("dynamicMesh", sub.path() + ": " + part->solver_ + " in a list of motion solvers");
                     part->zonePoints_ = part->selectedPoints(*part->coeffs_, mesh, extras);
@@ -535,11 +532,16 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
         dict.findDict(type + "Coeffs");
     } else if (type == "interfaceTrackingFvMesh") {
         m->interfaceTracking_ = true;
+    } else if (type == "dynamicMotionSolverTopoFvMesh") {
+        // The motion as dynamicMotionSolverFvMesh's; the mesh modifiers are
+        // read by the solver.
+        m->topoChanger_ = true;
     } else if (type != "dynamicMotionSolverFvMesh") {
         io::refuse("dynamicMesh", "constant/dynamicMeshDict: dynamicFvMesh " + type +
                                       " is not supported yet (staticFvMesh, dynamicMotionSolverFvMesh, "
-                                      "dynamicMultiMotionSolverFvMesh, interfaceTrackingFvMesh and, with the "
-                                      "overset solvers, dynamicOversetFvMesh are)");
+                                      "dynamicMotionSolverTopoFvMesh, dynamicMultiMotionSolverFvMesh, "
+                                      "interfaceTrackingFvMesh and, with the overset solvers, dynamicOversetFvMesh "
+                                      "are)");
     }
     m->parse(dict, mesh, extras);
     return m;
@@ -564,7 +566,8 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         description_ = solver;
         return;
     }
-    if (solver == "displacementLaplacian" || solver == "velocityLaplacian" || solver == "displacementSBRStress") {
+    if (solver == "displacementLaplacian" || solver == "velocityLaplacian" || solver == "displacementSBRStress" ||
+        solver == "displacementLayeredMotion") {
         const io::Dictionary* sub = dict.findDict(solver + "Coeffs");
         const io::Dictionary& lc = sub ? *sub : dict;
         coeffs_ = &lc;
@@ -634,6 +637,7 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
                                       " is not supported yet (solidBody, solidBodyDisplacementLaplacian, "
                                       "multiSolidBodyMotionSolver, velocityComponentLaplacian, velocityLaplacian, "
                                       "displacementComponentLaplacian, displacementLaplacian, displacementSBRStress, "
+                                      "displacementLayeredMotion, "
                                       "sixDoFRigidBodyMotion and "
                                       "rigidBodyMotion are)");
     }

@@ -24,6 +24,7 @@
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/fv/mesh_motion.hpp"
 #include "vela/fv/patch_fields.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -161,6 +162,11 @@ struct ChtMultiRegionSolver::Region {
     label nNonOrthCorr = 0;
     bool finalIter = false;  // final outer corrector of a transient step (the *Final solvers)
     bool steadyDdt = false;  // solid with ddt steadyState in a transient run: no ddt term
+    // solidFoam: energy solutions per outer corrector (PIMPLE nCorrectors;
+    // 0: the nNonOrthogonalCorrectors loop). betavSolid: optional (1).
+    label nCorr = 0;
+    io::FieldData betavData;
+    std::unique_ptr<fv::volScalarField> betav;
     // Finite-volume options of the region (heat sources, constraints) and
     // the density their sources are weighted with.
     std::unique_ptr<fv::volScalarField> rho;
@@ -557,6 +563,20 @@ void solidDdtKernel(const FvMeshView m, scalar rDt, const scalar* rho, const sca
             diag[c] += rDt * rho[c] * m.V[c];
             src[c] += rDt * rho[c] * h0[c] * m.V[c];
         });
+}
+
+// betav*field on the cells and boundary faces (solidFoam's betavSolid).
+template <class T>
+void scaleByBetav(const fv::volScalarField& betav, fv::VolField<T>& f) {
+    const scalar* bc = betav.internal().data();
+    const scalar* bb = betav.boundary().data();
+    T* fc = f.internal().data();
+    T* fb = f.boundary().data();
+    parallel_for(
+        f.context().nCells(), VELA_LAMBDA(label c) { fc[c] = bc[c] * fc[c]; });
+    parallel_for(
+        f.context().nBoundaryFaces(), VELA_LAMBDA(label b) { fb[b] = bb[b] * fb[b]; });
+    f.updateGhosts();
 }
 
 // Largest dc^2*kappa/(rho Cp) over faces [f0, f0+n) (internal faces: linear
@@ -1153,8 +1173,8 @@ std::unique_ptr<fv::FvOption> makeRegionOption(ChtMultiRegionSolver::Region& r, 
 }  // namespace
 
 ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostream& log, bool transient,
-                                           bool twoPhaseEuler)
-    : caseDir_(caseDir), log_(log), transient_(transient), twoPhaseEuler_(twoPhaseEuler) {
+                                           bool twoPhaseEuler, bool solidFoam)
+    : caseDir_(caseDir), log_(log), transient_(transient), twoPhaseEuler_(twoPhaseEuler), solidFoam_(solidFoam) {
     cpu0_ = cpuSeconds();
     fv::setRegionCouplingActive(true);
     case_ = std::make_unique<io::Case>(caseDir);
@@ -1164,8 +1184,16 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     log_ << "Create time\n\n";
 
     // Fluid regions first, then solid regions (each in the listed order),
-    // as OpenFOAM creates and solves them.
-    const auto groups = readRegionProperties(*case_);
+    // as OpenFOAM creates and solves them. solidFoam: the case root is the
+    // one solid region, steady when fvSolution has a SIMPLE dictionary.
+    if (solidFoam_) {
+        transient_ = !case_->fvSolution().findDict("SIMPLE");
+        auto r = std::make_unique<Region>();
+        r->solid = true;
+        regions_.push_back(std::move(r));
+    }
+    const auto groups =
+        solidFoam_ ? std::vector<std::pair<std::string, std::vector<std::string>>>{} : readRegionProperties(*case_);
     for (const char* kind : {"fluid", "solid"}) {
         for (const auto& [type, names] : groups) {
             if (type != "fluid" && type != "solid")
@@ -1247,6 +1275,8 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         log_ << "Create solid mesh for region " << r.name << " for time = " << t0.name << "\n\n";
         r.cs = std::make_unique<io::Case>(caseDir, r.name);
         const PolyMesh& pm = r.cs->readMesh();
+        if (solidFoam_ && fv::MeshMotion::New(caseDir, pm, r.cs->meshExtras()))
+            io::refuse("dynamicMesh", "solidFoam on a moving mesh (constant/dynamicMeshDict) is not supported yet");
         for (const Patch& p : pm.patches) {
             if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processorCyclic")
                 io::refuse("multiRegionCoupled", "region " + r.name + ", patch " + p.name + ": " + p.type +
@@ -1308,11 +1338,27 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         r.options->setDensity(r.rho.get(), nullptr, r.thermo, r.schemes.get());
         const io::Dictionary* algo = r.cs->fvSolution().findDict(transient_ ? "PIMPLE" : "SIMPLE");
         if (algo) r.nNonOrthCorr = algo->getOrDefault<label>("nNonOrthogonalCorrectors", 0);
-        if (transient_) {
+        if (solidFoam_) {
+            // v2412 solidFoam: PIMPLE solves the energy nCorrectors times per
+            // outer corrector (no non-orthogonal loop).
+            if (transient_) r.nCorr = algo ? std::max<label>(algo->getOrDefault<label>("nCorrectors", 1), 1) : 1;
+            if (algo && algo->found("meshFluxCorrection") && algo->get<bool>("meshFluxCorrection"))
+                io::notices().ignored(*algo, "meshFluxCorrection",
+                                      "meshFluxCorrection has no effect on a static mesh (OpenFOAM v2412 stops "
+                                      "with 'mesh flux field does not exist')");
+        }
+        // betavSolid (optional): the solid volume fraction scaling the
+        // energy equation, ddt(betav*rho, h) - laplacian(betav*alpha, h).
+        if (r.cs->hasField("betavSolid", t0.name)) {
+            r.betavData = r.cs->readField("betavSolid", t0.name);
+            r.betav = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*r.ctx, r.betavData));
+        }
+        if (transient_ || solidFoam_) {
             for (const char* term : {"ddt(rho,h)", "ddt(betav*rho,h)"}) {
                 const auto kind = r.schemes->ddt(term).kind;
                 // A solid may be steady in a transient run (reverseBurner):
-                // its ddt term vanishes.
+                // its ddt term vanishes. (solidFoam with SIMPLE keeps an
+                // Euler ddt term.)
                 if (r.solid && kind == fv::DdtScheme::Kind::steadyState) {
                     r.steadyDdt = true;
                     continue;
@@ -2209,21 +2255,45 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
     r.finalIter = finalIter && transient_;
     const std::string solverName = r.finalIter ? h.name() + "Final" : h.name();
     th.rho(*r.rho);
-    for (label nonOrth = 0; nonOrth <= r.nNonOrthCorr; ++nonOrth) {
+    const label nLoops = r.nCorr > 0 ? r.nCorr : r.nNonOrthCorr + 1;
+    for (label nonOrth = 0; nonOrth < nLoops; ++nonOrth) {
+        // solidFoam corrects the thermo after every energy solution.
+        if (solidFoam_ && nonOrth > 0) th.rho(*r.rho);
         // The coupled condition and the energy coefficients are updated
         // when the equation is assembled (OpenFOAM updateCoeffs).
         updateCoupledTemperature(r);
         th.updateEnergyBoundaries();
-        fv::fvScalarMatrix E =
-            th.settings().anisotropic
-                ? fv::fvm::laplacian(anisotropicAlpha(r), h, r.schemes->laplacian("laplacian(alpha,h)"),
-                                     r.schemes->grad("grad(h)"))
-                : fv::fvm::laplacian(th.alpha(), h, r.schemes->laplacian("laplacian(alpha,h)"),
-                                     r.schemes->grad("grad(h)"));
+        fv::fvScalarMatrix E = [&] {
+            const auto& lap = r.schemes->laplacian("laplacian(alpha,h)");
+            const auto& grad = r.schemes->grad("grad(h)");
+            if (th.settings().anisotropic) {
+                fv::volSymmTensorField a = anisotropicAlpha(r);
+                if (r.betav) scaleByBetav(*r.betav, a);
+                return fv::fvm::laplacian(a, h, lap, grad);
+            }
+            if (!r.betav) return fv::fvm::laplacian(th.alpha(), h, lap, grad);
+            fv::volScalarField a(*r.ctx, "betavAlpha", fv::volScalarField::Unset{}, "calculated");
+            a.internal() = th.alpha().internal().clone();
+            a.boundary() = th.alpha().boundary().clone();
+            scaleByBetav(*r.betav, a);
+            return fv::fvm::laplacian(a, h, lap, grad);
+        }();
         E.negate();
-        if (transient_ && !r.steadyDdt) {
-            solidDdtKernel(m, scalar(1) / static_cast<scalar>(time_->deltaT()), r.rho->internal().data(),
-                           h.oldTime().data(), E.ldu().diag().data(), E.source().data());
+        if ((transient_ || solidFoam_) && !r.steadyDdt) {
+            // ddt(betav*rho, h): the old level of the product is its current
+            // value.
+            const scalar* rho = r.rho->internal().data();
+            Array<scalar> betavRho;
+            if (r.betav) {
+                betavRho = r.rho->internal().clone();
+                const scalar* b = r.betav->internal().data();
+                scalar* br = betavRho.data();
+                parallel_for(
+                    r.ctx->nCells(), VELA_LAMBDA(label c) { br[c] = b[c] * br[c]; });
+                rho = betavRho.data();
+            }
+            solidDdtKernel(m, scalar(1) / static_cast<scalar>(time_->deltaT()), rho, h.oldTime().data(),
+                           E.ldu().diag().data(), E.source().data());
         }
         r.options->addSup(E);  // == fvOptions(rho, h)
         const double a = fv::relaxFactor(r.cs->fvSolution(), "equations", h.name(), r.finalIter);
@@ -2232,17 +2302,36 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
         for (const auto& perf : E.solve(r.linearSolver(solverName)))
             log_ << perf.str(std::max(1, case_->control().writePrecision)) << "\n";
         r.options->correct(h);
+        if (solidFoam_) correctSolidThermo(r);
     }
-    th.correct();
+    if (!solidFoam_) correctSolidThermo(r);
     r.options->checkApplied();
+}
+
+void ChtMultiRegionSolver::correctSolidThermo(Region& r) {
+    thermo::FluidThermo& th = *r.thermo;
+    th.correct();
     // Min/max T (OpenFOAM prints with the default precision of 6).
     const Array<scalar>& Tc = th.T().internal();
     const scalar* t = Tc.data();
     const label nc = r.ctx->nCells();
-    const scalar mn =
+    scalar mn =
         -parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -t[c]; }, std::numeric_limits<scalar>::lowest());
-    const scalar mx =
+    scalar mx =
         parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return t[c]; }, std::numeric_limits<scalar>::lowest());
+    // OpenFOAM's min/max of a field include its (non-empty) patch values.
+    const scalar* tb = th.T().boundary().data();
+    for (label i = 0; i < th.T().nPatches(); ++i) {
+        const fv::PatchField<scalar>& pf = th.T().patchField(i);
+        if (pf.size() == 0 || pf.isEmpty()) continue;
+        const label b0 = pf.start() - r.ctx->nInternalFaces();
+        mn = std::min(mn, -parallel_max<scalar>(
+                              pf.size(), VELA_LAMBDA(label k) { return -tb[b0 + k]; },
+                              std::numeric_limits<scalar>::lowest()));
+        mx = std::max(mx, parallel_max<scalar>(
+                              pf.size(), VELA_LAMBDA(label k) { return tb[b0 + k]; },
+                              std::numeric_limits<scalar>::lowest()));
+    }
     char buf[96];
     std::snprintf(buf, sizeof(buf), "Min/max T:%g %g\n", static_cast<double>(parallel::min(mn)),
                   static_cast<double>(parallel::max(mx)));
@@ -2271,15 +2360,17 @@ scalar ChtMultiRegionSolver::solidDiffusionNumber() const {
             mx = std::max(mx, diffusionMax(m, pf.start(), pf.size(), th.properties(), pC, TC, pB, TB));
         }
         mx = parallel::max(mx) * dt;
-        log_ << "Region: " << r.name << " Diffusion Number max: " << num(mx) << "\n";
+        log_ << "Region: " << (r.name.empty() ? "region0" : r.name) << " Diffusion Number max: " << num(mx) << "\n";
         DiNum = std::max(DiNum, mx);
     }
     return DiNum;
 }
 
 void ChtMultiRegionSolver::write() {
+    case_->setTimePrecision(time_->control().timePrecision);
     for (auto& rp : regions_) {
         Region& r = *rp;
+        if (r.cs) r.cs->setTimePrecision(time_->control().timePrecision);
         if (r.fluid) {
             r.fluid->writeFieldsRho();
             continue;
@@ -2292,6 +2383,11 @@ void ChtMultiRegionSolver::write() {
         const io::FieldData pd = toFieldData(*r.p, r.pdata);
         const std::vector<io::FieldData> od = r.options->writeData();
         std::vector<const io::FieldData*> fields{&Td, &pd};
+        io::FieldData bd;
+        if (r.betav) {
+            bd = toFieldData(*r.betav, r.betavData);
+            fields.push_back(&bd);
+        }
         for (const auto& d : od) fields.push_back(&d);
         r.cs->writeTime(time_->value(), fields, time_->timeIndex(), time_->deltaT());
         r.options->write(r.cs->dir() + "/" + io::timeName(time_->value(), case_->control()) + "/" + r.name);
@@ -2338,7 +2434,8 @@ int ChtMultiRegionSolver::run() {
         }
         return static_cast<double>(co);
     };
-    if (transient_) {
+    // (solidFoam has no initial adjustment.)
+    if (transient_ && !solidFoam_) {
         double CoNum = anyFluid ? courant() : 0;
         double DiNum = solidDiffusionNumber();
         if (adjust && time_->timeIndex() == 0 && (CoNum > small || DiNum > small)) {
@@ -2391,10 +2488,8 @@ int ChtMultiRegionSolver::run() {
                 solveSolid(*rp, finalIter);
             }
         }
-        if (time_->writeTime()) {
-            write();
-            if (stopAtNextWrite_) break;
-        }
+        const bool lastStep = stopWriteNow_ || stopNoWriteNow_ || (stopAtNextWrite_ && time_->writeTime());
+        if (time_->writeTime() || stopWriteNow_) write();
         char buf[128];
         std::snprintf(buf, sizeof(buf), "ExecutionTime = %g s  ClockTime = %d s\n\n", cpuSeconds() - cpu0_, 0);
         log_ << buf;
@@ -2406,13 +2501,13 @@ int ChtMultiRegionSolver::run() {
             external_->execute();
             using S = ExternalCoupled::Stop;
             const S stop = external_->stopRequest();
-            if (stop == S::writeNow) {
-                write();
-                break;
+            if (!lastStep) {
+                stopWriteNow_ = stop == S::writeNow;
+                stopNoWriteNow_ = stop == S::noWriteNow;
+                stopAtNextWrite_ = stop == S::nextWrite;
             }
-            if (stop == S::noWriteNow) break;
-            if (stop == S::nextWrite) stopAtNextWrite_ = true;
         }
+        if (lastStep) break;
     }
     for (auto& rp : regions_)
         if (rp->fluid) rp->fluid->endFunctionObjects();
