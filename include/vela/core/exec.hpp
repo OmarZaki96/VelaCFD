@@ -76,7 +76,7 @@ inline constexpr int blockSize = 256;
 // Stream that parallel_for and the reductions launch on: the legacy default
 // stream, except while a CapturedGraph records.
 inline cudaStream_t& currentStream() {
-    static cudaStream_t s = nullptr;
+    static thread_local cudaStream_t s = nullptr;
     return s;
 }
 // Reductions use at most this many blocks; each writes one partial result,
@@ -87,7 +87,7 @@ inline constexpr int maxReduceBlocks = 1024;
 // copy, allocated once per process (enough for 48-byte values).
 inline constexpr int maxReduceBytes = 48;
 inline void* reduceDeviceBuffer() {
-    static void* p = [] {
+    static thread_local void* p = [] {
         void* q = nullptr;
         VELA_CUDA_CHECK(cudaMalloc(&q, maxReduceBlocks * maxReduceBytes));
         return q;
@@ -95,7 +95,7 @@ inline void* reduceDeviceBuffer() {
     return p;
 }
 inline void* reduceHostBuffer() {
-    static void* p = [] {
+    static thread_local void* p = [] {
         void* q = nullptr;
         VELA_CUDA_CHECK(cudaMallocHost(&q, maxReduceBlocks * maxReduceBytes));
         return q;
@@ -145,7 +145,7 @@ VELA_LAUNCH_INLINE T reduce(label n, F f, Op op, T init) {
 
 // Counter of finished blocks for reduceToKernel; the last block resets it.
 inline unsigned* reduceCounter() {
-    static unsigned* p = [] {
+    static thread_local unsigned* p = [] {
         void* q = nullptr;
         VELA_CUDA_CHECK(cudaMalloc(&q, sizeof(unsigned)));
         VELA_CUDA_CHECK(cudaMemset(q, 0, sizeof(unsigned)));
@@ -244,7 +244,7 @@ inline void* streamHandle() {
 // invalidateGraphs(): called when structures that their keys do not
 // describe change (the matrix addressing of a moving mesh).
 inline std::uint64_t& graphEpoch() {
-    static std::uint64_t e = 0;
+    static thread_local std::uint64_t e = 0;
     return e;
 }
 inline void invalidateGraphs() { ++graphEpoch(); }
@@ -754,7 +754,7 @@ void single_block_shared(std::size_t bytes, F f) {
     detail::countKernel();
     detail::profiled<F>([&] {
 #if defined(VELA_ENABLE_CUDA)
-        static std::size_t attr = 0;  // largest size the kernel was enabled for
+        static thread_local std::size_t attr = 0;  // largest size the kernel was enabled for
         if (bytes > attr) {
             // Allowed while a graph is being recorded (relaxed capture mode).
             cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
@@ -768,7 +768,7 @@ void single_block_shared(std::size_t bytes, F f) {
         detail::singleBlockDynKernel<<<1, BlockContext::maxThreads, bytes, detail::currentStream()>>>(f);
         VELA_CUDA_CHECK(cudaGetLastError());
 #else
-        static std::vector<std::uint64_t> buffer;
+        static thread_local std::vector<std::uint64_t> buffer;
         if (buffer.size() * 8 < bytes) buffer.resize((bytes + 7) / 8);
         f(BlockContext{}, reinterpret_cast<unsigned char*>(buffer.data()));
 #endif
@@ -860,7 +860,7 @@ void parallel_blocks_shared(label nBlocks, std::size_t bytes, F f, int threads =
     detail::countKernel();
     detail::profiled<F>([&] {
 #if defined(VELA_ENABLE_CUDA)
-        static std::size_t attr = 0;  // largest size the kernel was enabled for
+        static thread_local std::size_t attr = 0;  // largest size the kernel was enabled for
         if (bytes > attr) {
             cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
             cudaThreadExchangeStreamCaptureMode(&mode);
@@ -934,7 +934,7 @@ private:
 #if defined(VELA_ENABLE_CUDA)
     template <class F>
     void capture(F&& record) {
-        static cudaStream_t stream = [] {
+        static thread_local cudaStream_t stream = [] {
             cudaStream_t q = nullptr;
             VELA_CUDA_CHECK(cudaStreamCreateWithFlags(&q, cudaStreamNonBlocking));
             return q;
@@ -1075,7 +1075,7 @@ private:
     cudaGraphExec_t exec_ = nullptr;
 
     static bool& unsupported() {
-        static bool u = false;
+        static thread_local bool u = false;
         return u;
     }
     static bool supported() {
@@ -1107,7 +1107,7 @@ private:
     // (leaving no graph) if the driver refuses any step.
     template <class F>
     bool build(F& body) {
-        static cudaStream_t stream = [] {
+        static thread_local cudaStream_t stream = [] {
             cudaStream_t q = nullptr;
             VELA_CUDA_CHECK(cudaStreamCreateWithFlags(&q, cudaStreamNonBlocking));
             return q;
@@ -1164,7 +1164,7 @@ private:
         const cudaError_t e = cudaGetLastError();
         if (graph) cudaGraphDestroy(graph);
         // Said once under VELA_PROFILE: loops then replay one graph per iteration.
-        static bool told = false;
+        static thread_local bool told = false;
         if (!told && std::getenv("VELA_PROFILE")) {
             told = true;
             std::fprintf(stderr, "DeviceLoop: conditional graph refused at %s (%s)\n", step, cudaGetErrorString(e));

@@ -65,6 +65,14 @@ public:
         // The primary mixture (thermo:mu and the vapour mass fraction of
         // standardPhaseChange).
         const thermo::FluidThermo* thermo = nullptr;
+        // The thermophysicalProperties file whose liquids the film liquid
+        // is taken from (SLGThermo; default constant/thermophysicalProperties).
+        std::string thermoFile;
+        // compressibleInterFilmFoam (the VoFPatchTransfer transfer model):
+        // the liquid phase's volume fraction, density and energy.
+        const fv::volScalarField* alpha1 = nullptr;
+        const fv::volScalarField* rho1 = nullptr;
+        const fv::volScalarField* he1 = nullptr;
     };
 
     // The film of constant/surfaceFilmProperties, or null when the file is
@@ -100,6 +108,9 @@ public:
     // wall and unit volume and time, added to srho and sh (cells, host).
     // phaseChange() is false when the film has no phase change model.
     bool phaseChange() const;
+    // True when the film returns mass to the primary region (phase change
+    // or a transfer model).
+    bool transfersMass() const;
     label vapourSpecie() const;
     void addPrimarySources(double deltaT, std::vector<double>& srho, std::vector<double>& sh) const;
     // primaryMassTrans on the primary patch (patch order): the mass that

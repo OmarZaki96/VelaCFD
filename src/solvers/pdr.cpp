@@ -212,7 +212,7 @@ PDRSolver::PDRSolver(const std::string& caseDir, std::ostream& log) : XiSolver(c
     // constant/PDRProperties.
     io::ParseOptions po = case_.parseOptions();
     const std::string file = case_.constantDir() + "/PDRProperties";
-    static io::Dictionary pdrDict;
+    thread_local io::Dictionary pdrDict;
     pdrDict = io::readDictionary(file, po);
     const io::Dictionary& pd = pdrDict;
     const std::string dragModel = pd.get<std::string>("PDRDragModel");
@@ -287,7 +287,7 @@ PDRSolver::PDRSolver(const std::string& caseDir, std::ostream& log) : XiSolver(c
     {
         std::string fuelFile = combustionDict_.get<std::string>("fuelFile");
         if (!fuelFile.empty() && fuelFile[0] != '/') fuelFile = case_.dir() + "/" + fuelFile;
-        static io::Dictionary fuelDict;
+        thread_local io::Dictionary fuelDict;
         fuelDict = io::readDictionary(fuelFile, po);
         const io::Dictionary* sc = fuelDict.findDict("SCOPECoeffs");
         const io::Dictionary& c = sc ? *sc : fuelDict;

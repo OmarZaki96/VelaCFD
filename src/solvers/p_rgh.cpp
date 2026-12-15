@@ -44,7 +44,7 @@ void IncompressibleSolver::readGravity() {
     log_ << "\nReading g\n";
     const std::string gFile = case_.dir() + "/constant/g";
     if (!io::fileExists(gFile)) throw std::runtime_error(gFile + " not found");
-    static io::Dictionary gd;
+    static thread_local io::Dictionary gd;
     gd = io::readDictionary(gFile, po);
     io::notices().watch(gd, gFile, {{"dimensions", io::UnreadLevel::silent}});
     g_ = gd.get<Vec3>("value");
@@ -52,7 +52,7 @@ void IncompressibleSolver::readGravity() {
     log_ << "\nReading hRef\n";
     const std::string hFile = case_.dir() + "/constant/hRef";
     if (io::fileExists(hFile)) {
-        static io::Dictionary hd;
+        static thread_local io::Dictionary hd;
         hd = io::readDictionary(hFile, po);
         io::notices().watch(hd, hFile, {{"dimensions", io::UnreadLevel::silent}});
         hRef_ = hd.get<scalar>("value");
@@ -65,7 +65,7 @@ void IncompressibleSolver::refuseRadiation() {
     if (io::fileExists(radFile)) {
         io::ParseOptions po;
         po.caseDir = case_.dir();
-        static io::Dictionary rd;
+        static thread_local io::Dictionary rd;
         rd = io::readDictionary(radFile, po);
         bool on = rd.getOrDefault<bool>("radiation", true);
         std::string model = "none";
