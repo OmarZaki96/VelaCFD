@@ -138,6 +138,15 @@ struct TransportProperties {
 // constant/physicalProperties (OpenFOAM.org 10+) or constant/transportProperties.
 TransportProperties readTransportProperties(const std::string& caseDir);
 
+// A multiphase solver's constant/transportProperties. OpenFOAM Foundation
+// cases (foundationDialect) keep it as constant/phaseProperties (phases,
+// sigma, ...) with one constant/physicalProperties.<phase> per phase; those
+// are read into the v1912 layout: a sub-dictionary per phase (or, with
+// phasesAsDicts, multiphaseInterFoam's `phases ( <name> { ... } ... )`),
+// viscosityModel given as transportModel. `file` is set to the file read.
+Dictionary readPhaseTransportProperties(const std::string& caseDir, const ParseOptions& po, std::string& file,
+                                        bool phasesAsDicts = false);
+
 struct TurbulenceProperties {
     std::string simulationType = "laminar";  // laminar | RAS | LES
     std::string model;                       // "kEpsilon", "kOmegaSST", ... (empty if laminar)

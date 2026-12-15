@@ -25,9 +25,21 @@ namespace vela::io {
 namespace {
 using L = UnreadLevel;
 const std::vector<UnreadRule> controlDictRules = {
-    {"DebugSwitches", L::silent},   {"DebugSwitches/**", L::silent},      {"InfoSwitches", L::silent},
-    {"InfoSwitches/**", L::silent}, {"OptimisationSwitches", L::silent},  {"OptimisationSwitches/**", L::silent},
-    {"graphFormat", L::silent},     {"cacheTemporaryObjects", L::silent},
+    {"DebugSwitches", L::silent},
+    {"DebugSwitches/**", L::silent},
+    {"InfoSwitches", L::silent},
+    {"InfoSwitches/**", L::silent},
+    {"OptimisationSwitches", L::silent},
+    {"OptimisationSwitches/**", L::silent},
+    {"graphFormat", L::silent},
+    {"cacheTemporaryObjects", L::silent},
+    // Entries tutorials carry that OpenFOAM (v1912 and v2412) never reads:
+    // scalarTransport's old `write` switch and `enabled` in fvOptions
+    // (fv::option reads `active`).
+    {"functions/*/write", L::quiet},
+    // fixedLocations is read by probes only; sets tutorials carry it too.
+    {"functions/*/fixedLocations", L::quiet},
+    {"functions/*/fvOptions/*/enabled", L::quiet},
 };
 const std::vector<UnreadRule> fvSchemesRules = {
     {"*Schemes", L::quiet},      {"*Schemes/*", L::quiet},       {"wallDist", L::quiet},
@@ -43,8 +55,18 @@ const std::vector<UnreadRule> fvSolutionRules = {
     // potentialFoam's settings, kept in cases run by other solvers.
     {"potentialFlow", L::quiet},
     {"SIMPLE/residualControl/*", L::quiet},
+    // Read only when the pressure needs a reference level (no fixed-value
+    // pressure patch), in OpenFOAM too.
+    {"*/pRefCell", L::quiet},
+    {"*/pRefPoint", L::quiet},
+    {"*/pRefValue", L::quiet},
     {"cache", L::silent},
     {"cache/**", L::silent},
+    // Alpha controls left in PIMPLE (OpenFOAM 2.x layout, kept by v2412
+    // wave tutorials): OpenFOAM reads them from solvers/<alpha> only.
+    {"PIMPLE/nAlphaCorr", L::quiet},
+    {"PIMPLE/nAlphaSubCycles", L::quiet},
+    {"PIMPLE/cAlpha", L::quiet},
 };
 const std::vector<UnreadRule> transportRules = {
     {"*Coeffs", L::quiet},
@@ -382,6 +404,85 @@ std::string firstExisting(const std::string& caseDir, std::initializer_list<cons
 
 }  // namespace
 
+namespace {
+
+// OpenFOAM Foundation VoF settings in the v1912 layout:
+// - div(phi,alpha) "Gauss interfaceCompression <scheme> <cAlpha>" is the
+//   <scheme> flux plus v1912's compression flux with that cAlpha (the
+//   compression flux interpolated with div(phirb,alpha) Gauss linear);
+//   "noInterfaceCompression <scheme>" and a plain scheme are cAlpha 0.
+// - the alpha solver entries nCorrectors and nSubCycles are v1912's
+//   nAlphaCorr and nAlphaSubCycles (1 when absent, InterSolver), MULES { nIter extremaCoeff } its
+//   nLimiterIter and extremaCoeff.
+void translateFoundationVoF(Dictionary& schemes, Dictionary& solution) {
+    Dictionary* solvers = solution.findDict("solvers");
+    if (!solvers) return;
+    std::vector<Dictionary*> alpha;
+    for (const Entry* e : solvers->entries())
+        if (e->isDict() && e->keyword().rfind("alpha", 0) == 0) alpha.push_back(&const_cast<Entry*>(e)->dict());
+    if (alpha.empty()) return;
+    std::string cAlpha;
+    if (Dictionary* div = schemes.findDict("divSchemes")) {
+        for (const Entry* e : div->entries()) {
+            if (!e->isStream() || e->keyword().rfind("div(phi,alpha", 0) != 0) continue;
+            const TokenList& t = e->stream();
+            if (t.size() < 3 || !t[1].isWord()) continue;
+            const std::string kind = t[1].text;
+            if (kind != "interfaceCompression" && kind != "noInterfaceCompression") continue;
+            std::string scheme = "Gauss";
+            std::size_t end = t.size();
+            if (kind == "interfaceCompression") {
+                if (!t[end - 1].isNumber()) continue;
+                cAlpha = t[end - 1].toString();
+                --end;
+            } else {
+                cAlpha = "0";
+            }
+            for (std::size_t i = 2; i < end; ++i) scheme += " " + t[i].toString();
+            if (kind == "interfaceCompression")
+                notices().approximated(schemes.sourceName(), "divSchemes/" + e->keyword(),
+                                       "interfaceCompression (OpenFOAM Foundation) runs as OpenFOAM v1912's "
+                                       "compression flux: " +
+                                           scheme + " with cAlpha " + cAlpha);
+            div->setText(e->keyword(), scheme);
+        }
+        if (!cAlpha.empty() && !div->found("div(phirb,alpha)")) div->setText("div(phirb,alpha)", "Gauss linear");
+    }
+    for (Dictionary* d : alpha) {
+        for (const auto& [from, to] :
+             {std::pair<const char*, const char*>{"nCorrectors", "nAlphaCorr"}, {"nSubCycles", "nAlphaSubCycles"}}) {
+            if (const Entry* e = d->findEntry(from); e && e->isStream() && !d->found(to)) {
+                if (e->stream().size() != 1 || !e->stream()[0].isNumber())
+                    refuse("alphaControls", solution.sourceName() + ": solvers/" + std::string(from) + " " +
+                                                toString(e->stream()) +
+                                                ": a Courant-number function of sub-cycles (OpenFOAM Foundation) "
+                                                "is not supported; give a number");
+                d->set(to, e->stream());
+                d->remove(from);
+            }
+        }
+        if (!cAlpha.empty() && !d->found("cAlpha")) d->setText("cAlpha", cAlpha);
+        if (const Dictionary* m = d->findDict("MULES")) {
+            const Dictionary mules = *m;
+            d->remove("MULES");
+            for (const Entry* e : mules.entries()) {
+                if (!e->isStream()) continue;
+                const std::string k = e->keyword() == "nIter" ? "nLimiterIter" : e->keyword();
+                if (k == "tolerance" || k == "globalBounds") {
+                    notices().approximated(solution.sourceName(), "solvers/" + k,
+                                           "MULES " + k +
+                                               " (OpenFOAM Foundation) is not used: the limiter runs "
+                                               "nLimiterIter iterations as OpenFOAM v1912's");
+                    continue;
+                }
+                if (!d->found(k)) d->set(k, e->stream());
+            }
+        }
+    }
+}
+
+}  // namespace
+
 TransportProperties readTransportProperties(const std::string& caseDir) {
     TransportProperties tp;
     tp.file = firstExisting(caseDir, {"physicalProperties", "transportProperties"});
@@ -409,6 +510,38 @@ TransportProperties readTransportProperties(const std::string& caseDir) {
     } else if (tp.model == "Newtonian") {
         throw ParseError(tp.file + ": nu not found");
     }
+    return tp;
+}
+
+Dictionary readPhaseTransportProperties(const std::string& caseDir, const ParseOptions& po, std::string& file,
+                                        bool phasesAsDicts) {
+    const fs::path constant = fs::path(caseDir) / "constant";
+    file = (constant / "transportProperties").string();
+    const std::string phaseFile = (constant / "phaseProperties").string();
+    if (fileExists(file) || !foundationDialect() || !fileExists(phaseFile)) {
+        if (!fileExists(file)) throw ParseError(file + " not found");
+        return readDictionary(file, po);
+    }
+    file = phaseFile;
+    Dictionary tp = readDictionary(phaseFile, po);
+    const auto phases = tp.get<std::vector<std::string>>("phases");
+    std::string list;
+    for (const std::string& ph : phases) {
+        const std::string pf = (constant / ("physicalProperties." + ph)).string();
+        if (!fileExists(pf)) throw ParseError(pf + " not found (OpenFOAM Foundation layout of phase " + ph + ")");
+        Dictionary pd = readDictionary(pf, po);
+        if (const Entry* e = pd.findEntry("viscosityModel"); e && e->isStream() && !pd.found("transportModel")) {
+            std::string model = pd.get<std::string>("viscosityModel");
+            if (model == "constant") model = "Newtonian";
+            pd.remove("viscosityModel");
+            pd.setText("transportModel", model);
+        }
+        if (phasesAsDicts)
+            list += ph + "\n{\n" + pd.toString() + "}\n";
+        else
+            tp.set(ph, std::move(pd));
+    }
+    if (phasesAsDicts) tp.setText("phases", "(\n" + list + ")");
     return tp;
 }
 
@@ -483,9 +616,11 @@ void Case::reloadSystem() {
     if (foundationDialect() && !fvSolution_.findDict("SIMPLE")) {
         const Dictionary* pimple = fvSolution_.findDict("PIMPLE");
         const Dictionary* ddt = fvSchemes_.findDict("ddtSchemes");
-        if (pimple && ddt && ddt->getOrDefault<std::string>("default", "") == "steadyState")
+        const Entry* def = ddt ? ddt->findEntry("default") : nullptr;
+        if (pimple && def && def->isStream() && !def->stream().empty() && def->stream()[0].isWord("steadyState"))
             fvSolution_.set("SIMPLE", Dictionary(*pimple));
     }
+    if (foundationDialect()) translateFoundationVoF(fvSchemes_, fvSolution_);
     // ... and limit the pressure through an fvConstraint (limitPressure).
     if (foundationDialect()) {
         const FoundationOptions fo = foundationFvOptions(dir_, region_);

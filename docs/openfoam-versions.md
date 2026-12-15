@@ -31,6 +31,11 @@ there).
 | `patchProbes` with one `patch` instead of `patches` | read. |
 | `wallShearStress` `writeFields false` | the field is not written; the statistics file still is. |
 | `foamChemistryFile "<constant>/<region>/reactions"` in a region | `<constant>` is the case's `constant` directory, as in OpenFOAM. |
+| `libs` naming newer library names (`utilityFunctionObjects`, `overset`, `rigidBodyMeshMotion`, `atmosphericModels`, ...) | accepted quietly. |
+| Solar load `sunDirectionModel constant \| tracking`, `sunLoadModel constant \| fairWeather \| theoreticalMaximum` | read as v1912's `sunDirConstant`, `sunDirTracking`, `sunLoadConstant`, ... |
+| `multiphaseEuler::alphaContactAngle` | read as `alphaContactAngle`. |
+| Entries OpenFOAM itself never reads that v2412 tutorials carry: probes `name`, scalarTransport `write`, `enabled` in a function object's fvOptions (fv options read `active`), `fixedLocations` in `sets`, alpha controls left in `PIMPLE` | listed with `-notices all` only, so `-strict` accepts them. |
+| probes `fixedLocations false` | the probes keep their cells and sample the cell value whatever the `interpolationScheme` (as v1912, which ignores the scheme then). With the default `true`, OpenFOAM finds the cells again after each mesh motion; VelaCFD keeps the initial cells and says so in a notice. |
 
 ## OpenFOAM Foundation (v11+) cases
 
@@ -89,6 +94,25 @@ Foundation files that are read:
   refused.
 - `flowRateInletVelocity` `profile` (laminarBL/turbulentBL) is refused: the
   inlet velocity is uniform, as in v1912.
+- VoF cases (`incompressibleVoF`, `incompressibleMultiphaseVoF`,
+  `incompressibleDriftFlux`): `constant/phaseProperties` (`phases`,
+  `sigma`/`sigmas`, drift-flux models) with one
+  `constant/physicalProperties.<phase>` per phase, in place of
+  `transportProperties`. `div(phi,alpha) Gauss interfaceCompression
+  <scheme> <c>` runs as v1912's `<scheme>` flux plus its compression flux
+  with `cAlpha <c>` (`div(phirb,alpha) Gauss linear`), reported as an
+  approximation; a plain scheme or `noInterfaceCompression` is `cAlpha 0`.
+  The alpha controls `nCorrectors`, `nSubCycles` (default 1) and `MULES {
+  nIter; extremaCoeff; }` are v1912's `nAlphaCorr`, `nAlphaSubCycles`,
+  `nLimiterIter` and `extremaCoeff`; MULES `tolerance` is not used (a
+  notice), and a Courant-number function of sub-cycles (`nSubCycles
+  polynomial (...)`) is refused. `alphaContactAngle` with
+  `contactAngleProperties { <phase> { theta0 ...; } }` is read. The
+  drift-flux `Vc` settling velocity has no v1912 equivalent and is refused.
+- `surfaceFieldValue` with `patch <name>` (or `faceZone <name>`) and no
+  `regionType`.
+- `CrankNicolson ocCoeff { ... }` (a time-varying off-centring Function1,
+  also valid in v1912) is refused: give the coefficient as a number.
 
 The Foundation modules' numerics differ from v1912 in places (they are a
 rewrite), so a Foundation case run by VelaCFD gives v1912's answer for its
@@ -123,4 +147,6 @@ case with its mesh in `0/polyMesh` and a v2412-syntax case (table file,
 wall-function blending, `direction backward` streamlines, a `sets`
 dictionary, fvOptions `sources`, a Function1 relaxation factor) through
 VelaCFD, and the same cases in v1912 form through OpenFOAM v1912; fields,
-streamline tracks and sampled lines agree to 1e-12.
+streamline tracks and sampled lines agree to 1e-12. It also runs the laminar
+damBreak written as a Foundation incompressibleVoF case against v1912's
+interFoam on the tutorial layout.

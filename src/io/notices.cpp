@@ -413,7 +413,8 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
             // Libraries whose models VelaCFD selects by type (and refuses by
             // name where it lacks one): function objects, overset, mesh
             // motion and rigid bodies, snappyHexMesh (zeroFixedValue point
-            // conditions), thermal baffles, liquid properties.
+            // conditions), thermal baffles, liquid properties, and the
+            // core, turbulence, atmospheric and fvOptions libraries.
             static const std::set<std::string> known = {"fieldFunctionObjects",
                                                         "solverFunctionObjects",
                                                         "initialisationFunctionObjects",
@@ -433,7 +434,15 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
                                                         "sixDoFRigidBodyMotion",
                                                         "snappyHexMesh",
                                                         "thermalBaffleModels",
-                                                        "liquidPropertiesFvPatchFields"};
+                                                        "liquidPropertiesFvPatchFields",
+                                                        "atmosphericModels",
+                                                        "incompressibleTurbulenceModels",
+                                                        "compressibleTurbulenceModels",
+                                                        "turbulenceModels",
+                                                        "turbulenceModelSchemes",
+                                                        "OpenFOAM",
+                                                        "finiteVolume",
+                                                        "fvOptions"};
             if (known.count(lib) == 0) allKnown = false;
         }
         if (allKnown)

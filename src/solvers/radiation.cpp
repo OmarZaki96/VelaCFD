@@ -111,6 +111,17 @@ void Radiation::logSolve(const std::vector<linalg::SolverPerformance>& perfs, st
 
 namespace {
 
+// OpenFOAM v2412 renamed the solar models (sunDirectionModel constant and
+// tracking, sunLoadModel constant, fairWeather and theoreticalMaximum): the
+// v1912 name of each.
+std::string v1912SunModelName(const std::string& n, bool load = false) {
+    if (!load) return n == "constant" ? "sunDirConstant" : n == "tracking" ? "sunDirTracking" : n;
+    return n == "constant"             ? "sunLoadConstant"
+           : n == "fairWeather"        ? "sunLoadFairWeatherConditions"
+           : n == "theoreticalMaximum" ? "sunLoadTheoreticalMaximum"
+                                       : n;
+}
+
 // scatterModel: sigmaEff = sigma (3 - C) for constantScatter (sigma and C
 // from constantScatterCoeffs or the dictionary itself), 0 for none.
 double readScatter(const io::Dictionary& dict) {
@@ -1031,7 +1042,7 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
                                      " bands and the absorption model " + std::to_string(nLambda_));
         const io::Dictionary* sd = dict.findDict("solarCalculatorCoeffs");
         if (!sd) throw std::runtime_error("radiationProperties: solarCalculatorCoeffs not found");
-        const std::string dirModel = sd->get<std::string>("sunDirectionModel");
+        const std::string dirModel = v1912SunModelName(sd->get<std::string>("sunDirectionModel"));
         meridian_ = sd->get<double>("localStandardMeridian");
         day_ = sd->get<double>("startDay");
         hour_ = sd->get<double>("startTime");
@@ -1058,7 +1069,7 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
                                         " (sunDirConstant and sunDirTracking are supported)");
         }
         sunDir_ = sp.dir;
-        const std::string lm = sd->get<std::string>("sunLoadModel");
+        const std::string lm = v1912SunModelName(sd->get<std::string>("sunLoadModel"), true);
         if (lm == "sunLoadConstant") {
             Edn_ = sd->get<double>("directSolarRad");
             if (sd->get<double>("diffuseSolarRad") > 0)
@@ -2001,7 +2012,7 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
     for (double v : spectral_) sum += v;
     for (double& v : spectral_) v /= sum;
     // Sun position.
-    const std::string dirModel = d.get<std::string>("sunDirectionModel");
+    const std::string dirModel = v1912SunModelName(d.get<std::string>("sunDirectionModel"));
     meridian_ = d.get<double>("localStandardMeridian");
     day_ = d.get<double>("startDay");
     hour_ = d.get<double>("startTime");
@@ -2030,7 +2041,7 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
         sun_.dir = sd / mag(sd);
     }
     // Sun load.
-    const std::string lm = d.get<std::string>("sunLoadModel");
+    const std::string lm = v1912SunModelName(d.get<std::string>("sunLoadModel"), true);
     if (lm == "sunLoadConstant") {
         load_ = Load::constant;
         directRad_ = d.get<double>("directSolarRad");

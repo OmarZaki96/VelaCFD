@@ -257,6 +257,8 @@ protected:
     std::vector<std::string> fields_;
     std::vector<Vec3> points_;
     bool patch_ = false;
+    bool fixedLocations_ = true;
+    bool movedNoticed_ = false;
     std::vector<label> cells_;  // -1 where this processor does not hold the point
     std::vector<label> faces_;  // patchProbes: boundary face index (FvMesh), -1 if not here
     std::vector<bool> found_;   // on any processor
