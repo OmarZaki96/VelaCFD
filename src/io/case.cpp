@@ -840,15 +840,17 @@ FieldData Case::readField(const std::string& name, const std::string& time) cons
     return f;
 }
 
-void Case::writeTime(double t, const std::vector<const FieldData*>& fields, long long timeIndex, double deltaT) const {
-    writeTime(t, fields, control_.writeOptions(), timeIndex, deltaT);
+void Case::writeTime(double t, const std::vector<const FieldData*>& fields, long long timeIndex, double deltaT,
+                     double deltaT0) const {
+    writeTime(t, fields, control_.writeOptions(), timeIndex, deltaT, deltaT0);
 }
 
 void Case::writeTime(double t, const std::vector<const FieldData*>& fields, const WriteOptions& opts,
-                     long long timeIndex, double deltaT) const {
+                     long long timeIndex, double deltaT, double deltaT0) const {
     if (userScale_ != 1) {
         t *= userScale_;
         deltaT = (deltaT > 0 ? deltaT : control_.deltaT / userScale_) * userScale_;
+        if (deltaT0 > 0) deltaT0 *= userScale_;
     }
     const std::string tn = timeName(t, control_);
     fs::path dir = fs::path(dataDir_) / tn;
@@ -872,7 +874,12 @@ void Case::writeTime(double t, const std::vector<const FieldData*>& fields, cons
     std::string dt;
     appendScalar(dt, deltaT > 0 ? deltaT : control_.deltaT, 0);
     s += "deltaT          " + dt + ";\n";
-    s += "deltaT0         " + dt + ";\n";
+    std::string dt0 = dt;
+    if (deltaT0 > 0) {
+        dt0.clear();
+        appendScalar(dt0, deltaT0, 0);
+    }
+    s += "deltaT0         " + dt0 + ";\n";
     s += fileFooter();
     writeFileContents((fs::path(dataDir_) / tn / "uniform" / "time").string(), s, false);
 }
