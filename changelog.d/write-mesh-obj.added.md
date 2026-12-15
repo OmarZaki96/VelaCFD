@@ -1,1 +1,0 @@
-- `vela writeMeshObj` writes a mesh's points, edges, centres, patches, cells and sets as OBJ files, byte for byte as OpenFOAM v1912's writeMeshObj.

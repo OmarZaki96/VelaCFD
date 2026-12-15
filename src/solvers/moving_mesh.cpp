@@ -198,6 +198,7 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     MotionSolveServices services;
     services.solver = [this](const std::string& name) -> linalg::LinearSolver& { return linearSolver(name); };
     services.log = [this](const std::vector<linalg::SolverPerformance>& perf) { logSolve(perf, false); };
+    services.host = &functionObjectHost();
     if (motion_->list()) {
         // dynamicMotionSolverListFvMesh: the parts' displacements add up, each
         // part moving the points of its cells. A drivenLinearMotion follows

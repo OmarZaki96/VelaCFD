@@ -30,8 +30,14 @@ struct WallData {
     // 1/(number of such faces of its cell).
     Array<label> wallCells, wallOffsets, wallFaces;
     label nWallCells = 0;
-    // 1 for cells in wallCells, else 0 (fvMatrix::setValues mask). [nCells]
+    // 1 for cells in wallCells and for the face cells of fixedInternalValue
+    // patches, else 0 (fvMatrix::setValues mask). [nCells]
     Array<scalar> wallCellMask;
+    // Number of cells with mask 1 (the matrix is manipulated only if > 0).
+    label nMaskedCells = 0;
+    // Face cells of the fixedInternalValue patches (host; kept in the mask
+    // when the ACMI weights change).
+    std::vector<label> fixedInternalCells;
     // Weight of each boundary face's wall function, empty when all are 1:
     // the nonOverlapPatch of a cyclicACMI only acts where it is not
     // overlapped (1 - mask; OpenFOAM's updateWeightedCoeffs and weighted
@@ -77,8 +83,14 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
 
 // Builds the wall-function data. wallFunctionPatch[i] marks the patches
 // whose cells get epsilon/omega wall-function values.
+// fixedInternalPatch: patches whose face cells are only held at their
+// current values (OpenFOAM fixedInternalValue: matrix.setValues in
+// boundaryManipulate), without a wall function.
 WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres,
-                      const std::vector<bool>& wallFunctionPatch);
+                      const std::vector<bool>& wallFunctionPatch, const std::vector<bool>& fixedInternalPatch = {});
+
+// Patches of a field file whose condition is fixedInternalValue.
+std::vector<bool> fixedInternalValuePatches(const io::FieldData& data);
 
 // Distance from each cell centre and boundary face centre to the nearest
 // wall (patches of type wall), as OpenFOAM wallDist with the meshWave method
@@ -456,8 +468,10 @@ private:
 // frictional) and bulk viscosity lambda. The equations need the other
 // phase and the drag, so the two-phase solver corrects them (correct()
 // does nothing here); this holds the fields and coefficients. Submodels:
-// viscosity and conductivity Gidaspow, granular pressure Lun, radial
-// distribution SinclairJackson, frictional stress JohnsonJackson.
+// viscosity and conductivity Gidaspow or Syamlal, granular pressure Lun or
+// SyamlalRogersOBrien, radial distribution SinclairJackson or
+// CarnahanStarling, frictional stress JohnsonJackson or Schaeffer. gs0 and
+// kappa are kept (and registered) for the Johnson-Jackson wall conditions.
 class KineticTheory : public EddyViscosity {
 public:
     KineticTheory(const ModelContext& mc, const io::Dictionary& coeffs);
@@ -474,16 +488,24 @@ public:
     fv::volScalarField& nutField() { return nut_; }
     fv::volScalarField& lambda() { return lambda_; }
     fv::volScalarField& nuFric() { return nuFric_; }
+    fv::volScalarField& gs0() { return gs0_; }
+    fv::volScalarField& kappa() { return kappa_; }
     const fv::volScalarField& lambda() const { return lambda_; }
 
+    // Submodel choices (0 = the first named above).
+    int viscosityModel = 0, conductivityModel = 0, granularPressureModel = 0, radialModel = 0,
+        frictionalStressModel = 0;
     bool equilibrium = false;
     scalar e = 0, alphaMax = 0, alphaMinFriction = 0, residualAlpha = 0, maxNut = 1000;
-    // JohnsonJackson: Fr, eta, p, phi (radians), alphaDeltaMin.
+    // JohnsonJackson: Fr, eta, p, phi (radians), alphaDeltaMin; Schaeffer:
+    // phi (radians).
     scalar Fr = 0, eta = 0, pExp = 0, phiFric = 0, alphaDeltaMin = 0;
+    // HrenyaSinclair viscosity and conductivity: the length L.
+    scalar L = 0;
 
 private:
     io::FieldData thetaData_, nuFricData_;
-    fv::volScalarField Theta_, lambda_, nuFric_;
+    fv::volScalarField Theta_, lambda_, nuFric_, gs0_, kappa_;
 };
 
 // OpenFOAM mixtureKEpsilon (Euler-Euler phases only). The model holds the
@@ -552,6 +574,8 @@ public:
                                           scalar a2) const;
     // nut = a1 k/max(a1 omega, b1 F23 sqrt(S2)), then the nut wall functions.
     void correctNut(const fv::volScalarField& S2);
+    // Added to nut before the wall functions (kOmegaSSTSato).
+    virtual void addNutExtra() {}
     // omegaWallFunction: omega and G in the wall cells, omega on the wall faces.
     void omegaWallFunction(Array<scalar>& G);
     // Hooks of the derived models (OpenFOAM kOmegaSSTBase::Pk, epsilonByk),
@@ -584,6 +608,25 @@ protected:
     std::vector<label> omegaWallPatches_;  // patches with omegaWallFunction
     // omegaWallFunction settings per boundary face: beta1 and blended (1/0).
     Array<scalar> wallBeta1_, wallBlended_;
+};
+
+// OpenFOAM kOmegaSSTSato (two-phase Euler liquids): kOmegaSST with the
+// bubble-induced viscosity of Sato added to nut,
+//   nut += (1 - exp(-yPlus/16))^2 Cmub d_gas alpha_gas |U - U_gas|,
+//   yPlus = betaStar^(1/4) y sqrt(k)/nu.
+// The solver supplies d_gas alpha_gas |U - U_gas| (nutExtra).
+class KOmegaSSTSato : public KOmegaSST {
+public:
+    KOmegaSSTSato(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "kOmegaSSTSato"; }
+    scalar Cmub() const { return Cmub_; }
+    // d_gas alpha_gas |U - U_gas| on cells and boundary faces.
+    std::function<void(fv::volScalarField& extra)> nutExtra;
+    // Public for nvcc: adds the damped Sato term to nut (cells and faces).
+    void addNutExtra() override;
+
+private:
+    scalar Cmub_ = 0.6;
 };
 
 // k-omega SST scale-adaptive simulation (Menter & Egorov 2010), OpenFOAM

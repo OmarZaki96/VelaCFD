@@ -414,8 +414,14 @@ inline const char* humidityCoupledTemperatureType() { return "humidityTemperatur
 inline const char* externalWallTemperatureType() { return "externalWallHeatFluxTemperature"; }
 // lumpedMassWallTemperature (multi-region cases update its wall temperature).
 inline const char* lumpedMassWallTemperatureType() { return "lumpedMassWallTemperature"; }
+// The two-phase form of chtMultiRegionTwoPhaseEulerFoam (a solid against
+// the liquid and vapour of a reacting two-phase Euler region).
+inline const char* twoPhaseCoupledTemperatureType() {
+    return "compressible::turbulentTemperatureTwoPhaseRadCoupledMixed";
+}
 inline bool isCoupledTemperatureType(const std::string& t) {
-    return t == coupledTemperatureType() || t == radCoupledTemperatureType() || t == humidityCoupledTemperatureType();
+    return t == coupledTemperatureType() || t == radCoupledTemperatureType() || t == humidityCoupledTemperatureType() ||
+           t == twoPhaseCoupledTemperatureType();
 }
 
 }  // namespace vela::fv

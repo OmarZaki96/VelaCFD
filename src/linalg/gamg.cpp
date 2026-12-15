@@ -1359,7 +1359,7 @@ struct GAMGHierarchy::AgglomerationCache {
 };
 
 GAMGHierarchy::AgglomerationCache& GAMGHierarchy::agglomerationCache() {
-    static AgglomerationCache c;
+    static thread_local AgglomerationCache c;
     return c;
 }
 

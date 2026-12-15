@@ -17,6 +17,7 @@
 #include <type_traits>
 
 #include "vela/core/exec.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
@@ -173,7 +174,7 @@ void CellSelection::read(const io::Dictionary& dict, const OptionsHost& host) {
     } else if (mode == "cellSet") {
         const std::string sn = dict.get<std::string>("cellSet");
         host.log << "    - selecting cells using cellSet " << sn << "\n";
-        const fs::path p = fs::path(io::polyMeshDir(host.caseDir, host.region)) / "sets" / sn;
+        const fs::path p = fs::path(io::meshInstanceDir(host.caseDir, host.region, host.startTime)) / "sets" / sn;
         if (!fs::exists(p) && !fs::exists(p.string() + ".gz"))
             throw std::runtime_error(dict.path() + ": cellSet file " + p.string() + " not found");
         cells = io::readSetLabels(p.string());
@@ -398,11 +399,48 @@ public:
         } else if (vm != "specific") {
             throw std::runtime_error(coeffs().path() + "/volumeMode: " + vm + " (absolute or specific)");
         }
-        const io::Dictionary& inj = coeffs().subDict("injectionRateSuSp");
+        // injectionRateSuSp { field (Su Sp); } (v1912), or OpenFOAM v2412's
+        // sources { field (Su Sp); } / sources { field { explicit Su;
+        // implicit Sp; } } (constant values).
+        const bool v2412 = !cd.findDict("injectionRateSuSp") && cd.findDict("sources");
+        const io::Dictionary& inj = coeffs().subDict(v2412 ? "sources" : "injectionRateSuSp");
         std::vector<std::string> names;
         for (const io::Entry* e : inj.entries()) {
             e->markUsed();
             names.push_back(e->keyword());
+            if (e->isDict()) {
+                if (!v2412) throw std::runtime_error(inj.path() + "/" + e->keyword() + ": (Su Sp) expected");
+                const io::Dictionary& fd = e->dict();
+                for (const io::Entry* x : fd.entries()) {
+                    if (x->keyword() != "explicit" && x->keyword() != "implicit")
+                        throw std::runtime_error(fd.path() + "/" + x->keyword() + ": explicit or implicit expected");
+                }
+                T su{};
+                double sp = 0;
+                const auto constantValue = [&](const char* key, auto& v) {
+                    const io::Entry* x = fd.findEntry(key);
+                    if (!x) return;
+                    x->markUsed();
+                    if (x->isDict())
+                        io::refuse("fvOptions", fd.path() + "/" + key +
+                                                    ": only constant source values are supported (not a Function1 "
+                                                    "dictionary)");
+                    io::TokenStream vs(x->stream(), fd.path() + "/" + key);
+                    if (vs.peek().isWord("constant")) vs.next();
+                    if (!vs.peek().isNumber() && !vs.peek().isPunct('('))
+                        io::refuse("fvOptions", fd.path() + "/" + key + ": only constant source values are supported");
+                    if constexpr (std::is_same_v<std::decay_t<decltype(v)>, double>)
+                        io::readValue(vs, v);
+                    else
+                        readOne(vs, v);
+                    vs.expectEnd();
+                };
+                constantValue("explicit", su);
+                constantValue("implicit", sp);
+                Su_.push_back(su);
+                Sp_.push_back(static_cast<scalar>(sp));
+                continue;
+            }
             io::TokenStream ts(e->stream(), inj.path() + "/" + e->keyword());
             ts.expectPunct('(');
             T su{};
@@ -649,7 +687,8 @@ std::vector<std::string> supportedFvOptionTypes() {
             "constantHeatTransfer",
             "variableHeatTransfer",
             "tabulatedHeatTransfer",
-            "solidificationMeltingSource"};
+            "solidificationMeltingSource",
+            "VoFSolidificationMeltingSource"};
 }
 
 namespace {
@@ -671,10 +710,18 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
             break;
         }
     }
-    if (file.empty()) return;
     io::ParseOptions po;
     po.caseDir = host.caseDir;
-    dict_ = io::readDictionary(path, po);
+    if (file.empty() && io::foundationDialect()) {
+        // OpenFOAM Foundation fvModels/fvConstraints, translated.
+        const io::FoundationOptions fo = io::foundationFvOptions(host.caseDir, host.region);
+        if (fo.text.empty()) return;
+        file = fo.source;
+        dict_ = io::parseDictionary(fo.text, fo.source, po);
+    } else {
+        if (file.empty()) return;
+        dict_ = io::readDictionary(path, po);
+    }
     const std::string where =
         host.region.empty() ? file : file.substr(0, file.find('/')) + "/" + host.region + "/fvOptions";
     io::notices().watch(dict_, where);
@@ -690,8 +737,7 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
     build(*od, where);
 }
 
-FvOptions::FvOptions(const OptionsHost& host, const io::Dictionary& options, const std::string& where)
-    : host_(host) {
+FvOptions::FvOptions(const OptionsHost& host, const io::Dictionary& options, const std::string& where) : host_(host) {
     if (!host_.extraOptions) host_.extraOptions = scopedFactory;
     build(options, where);
 }
@@ -807,6 +853,12 @@ void FvOptions::correct(volVectorField& psi) {
 }
 void FvOptions::correct(volScalarField& psi) {
     forField(options_, psi.name(), [&](FvOption& o, label) { o.correct(psi); });
+}
+void FvOptions::constrain(fvScalarMatrix& eqn, const std::string& field) {
+    forField(options_, field, [&](FvOption& o, label fi) { o.constrain(eqn, fi); });
+}
+void FvOptions::correct(volScalarField& psi, const std::string& field) {
+    forField(options_, field, [&](FvOption& o, label) { o.correct(psi); });
 }
 void FvOptions::addSup(FvMatrix<SymmTensor>& eqn) {
     forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) {

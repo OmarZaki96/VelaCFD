@@ -1,0 +1,1 @@
+- `-strict` no longer reports entries copied in by a `$variable` and then overridden (such as `"(U|k|epsilon)Final" { $U; relTol 0; }`), nor the controls of `solvers/rho` that OpenFOAM's diagonal density solve looks up.

@@ -7,6 +7,7 @@
 #include <iostream>
 #include <ostream>
 
+#include "vela/io/case.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
 
@@ -31,7 +32,7 @@ const char* noticeKindName(NoticeKind k) {
 }
 
 Notices& notices() {
-    static Notices n;
+    static thread_local Notices n;
     return n;
 }
 
@@ -324,7 +325,17 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
 
     // fvOptions and MRFProperties are read by the solvers. The OpenFOAM.org
     // (v9+) fvModels/fvConstraints files use other type names and keywords.
+    // A Foundation case's are translated where an fvOptions equivalent exists
+    // (foundationFvOptions); the others are refused.
+    if (foundationDialect()) {
+        const FoundationOptions fo = foundationFvOptions(caseDir);
+        if (!fo.untranslated.empty())
+            refuse("fvModels", fo.source + " define(s) " + join(fo.untranslated) +
+                                   ", which VelaCFD cannot translate to fvOptions; running without them would give "
+                                   "a different answer");
+    }
     for (const char* f : {"constant/fvModels", "system/fvModels", "constant/fvConstraints", "system/fvConstraints"}) {
+        if (foundationDialect()) break;
         const fs::path p = c / f;
         if (!fs::exists(p)) continue;
         const auto names = activeEntries(p.string(), po);
@@ -399,8 +410,9 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
             if (lib.rfind("lib", 0) == 0) lib = lib.substr(3);
             if (lib.size() > 3 && lib.compare(lib.size() - 3, 3, ".so") == 0) lib.resize(lib.size() - 3);
             if (lib != "thermalBaffleModels" && lib != "fvMotionSolvers" && lib != "fieldFunctionObjects" &&
-                lib != "solverFunctionObjects" && lib != "liquidPropertiesFvPatchFields" &&
-                lib != "initialisationFunctionObjects" && lib != "snappyHexMesh")  // zeroFixedValue point conditions
+                lib != "lumpedPointMotion" && lib != "meshTools" && lib != "solverFunctionObjects" &&
+                lib != "liquidPropertiesFvPatchFields" && lib != "initialisationFunctionObjects" &&
+                lib != "snappyHexMesh")  // zeroFixedValue point conditions
                 allKnown = false;
         }
         if (allKnown)

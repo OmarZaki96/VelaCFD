@@ -579,8 +579,14 @@ void EddyViscosity::validateMapped() {
     nutMapped_ = true;
 }
 
+std::vector<bool> fixedInternalValuePatches(const io::FieldData& data) {
+    std::vector<bool> out(data.patches.size(), false);
+    for (std::size_t i = 0; i < data.patches.size(); ++i) out[i] = data.patches[i].type == "fixedInternalValue";
+    return out;
+}
+
 WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres,
-                      const std::vector<bool>& wallFunctionPatch) {
+                      const std::vector<bool>& wallFunctionPatch, const std::vector<bool>& fixedInternalPatch) {
     WallData w;
     w.y.assign(nearWallDistance(mesh, cellCentres));
     const label nIn = mesh.nInternalFaces();
@@ -601,6 +607,15 @@ WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres
         offsets.push_back(static_cast<label>(faces.size()));
         mask[c] = 1;
     }
+    for (std::size_t pi = 0; pi < mesh.patches.size() && pi < fixedInternalPatch.size(); ++pi) {
+        if (!fixedInternalPatch[pi]) continue;
+        const Patch& p = mesh.patches[pi];
+        for (label i = 0; i < p.size; ++i) {
+            mask[static_cast<std::size_t>(mesh.owner[p.start + i])] = 1;
+            w.fixedInternalCells.push_back(mesh.owner[p.start + i]);
+        }
+    }
+    for (scalar m : mask) w.nMaskedCells += m != 0 ? 1 : 0;
     w.nWallCells = static_cast<label>(cells.size());
     w.wallCells.assign(cells);
     w.wallOffsets.assign(offsets);
@@ -621,6 +636,9 @@ void updateAcmiWallWeights(WallData& w, const PolyMesh& mesh) {
         for (label k = offsets[i]; k < offsets[i + 1]; ++k)
             if (wallFunctionWeightTolerance < fw[static_cast<std::size_t>(faces[static_cast<std::size_t>(k)])])
                 mask[static_cast<std::size_t>(cells[i])] = 1;
+    for (label c : w.fixedInternalCells) mask[static_cast<std::size_t>(c)] = 1;
+    w.nMaskedCells = 0;
+    for (scalar m : mask) w.nMaskedCells += m != 0 ? 1 : 0;
     w.faceWeight.assign(fw);
     w.wallCellMask.assign(mask);
 }

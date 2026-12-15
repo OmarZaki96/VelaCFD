@@ -1,1 +1,0 @@
-- `vela wallFunctionTable` writes the u+ against Re table of tabulated wall functions (SpaldingsLaw, general), byte-identical to OpenFOAM v1912's wallFunctionTable.

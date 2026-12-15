@@ -1,1 +1,0 @@
-- `vela cfx4ToFoam` converts CFX-4 multi-block geometry files (glued blocks, wall/symmetry/patch types) to the same polyMesh as OpenFOAM v1912.

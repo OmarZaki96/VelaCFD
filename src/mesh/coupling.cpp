@@ -762,7 +762,7 @@ double polygonOverlapArea(const std::vector<Vec3>& a, const std::vector<Vec3>& b
 Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g) { return buildCouplings(mesh, g, {}); }
 
 namespace {
-bool oversetPatchesAllowed = false;
+thread_local bool oversetPatchesAllowed = false;
 }
 
 void allowOversetPatches(bool allow) { oversetPatchesAllowed = allow; }

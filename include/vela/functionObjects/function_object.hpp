@@ -26,6 +26,7 @@
 #include <string>
 #include <vector>
 
+#include "vela/functionObjects/population_balance_view.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/case.hpp"
@@ -145,6 +146,12 @@ public:
     virtual bool interfaceTrackingMesh() const { return false; }
     virtual std::vector<Vec3> freeSurfaceControlPoints() const { return {}; }
     virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
+    // The phaseForces fields of a phase (reacting Euler solvers): the
+    // interfacial force densities it receives; false if there are none.
+    virtual bool phaseForces(const std::string& /*phase*/, std::vector<io::FieldData>& /*out*/) { return false; }
+    // The population balance of that name (reacting Euler solvers), for
+    // sizeDistribution; false if there is none.
+    virtual bool populationBalance(const std::string& /*name*/, PopulationBalanceView& /*out*/) const { return false; }
     // What the solver's fvOptions read from it, for options a function
     // object reads itself (scalarTransport's fvOptions); null when none.
     virtual const fv::OptionsHost* optionsHost() const { return nullptr; }

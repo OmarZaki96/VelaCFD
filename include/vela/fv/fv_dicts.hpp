@@ -41,6 +41,9 @@ linalg::SolverControls solverControls(const io::Dictionary& dict);
 // negative value if none applies (OpenFOAM relaxField/relaxEquation false).
 // When `final` is set (last PIMPLE outer iteration) only "<name>Final" is
 // looked up, so that iteration is unrelaxed unless a Final factor matches.
+// The time at which Function1 relaxation factors (OpenFOAM v2412) are
+// evaluated; the solvers set it every time step.
+void setRelaxationTime(double t);
 double relaxFactor(const io::Dictionary& fvSolution, const std::string& kind, const std::string& name,
                    bool final = false);
 

@@ -5,8 +5,6 @@
 // momentum assembly, and the Rhie-Chow pressure corrector (simpleFoam and
 // pimpleFoam pEqn.H). Every field operation is a device kernel.
 #include "vela/solvers/incompressible.hpp"
-#include "vela/solvers/interface_tracking.hpp"
-#include "vela/solvers/engine_motion.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -30,6 +28,8 @@
 #include "vela/parallel/split_ami.hpp"
 #include "vela/solvers/body_motion.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/engine_motion.hpp"
+#include "vela/solvers/interface_tracking.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
 
 namespace vela::solvers {
@@ -88,6 +88,7 @@ RunTime::RunTime(const io::ControlDict& control, double startTime, long long sta
         dt_ = dt0_ = control_.deltaT;
     }
     name_ = io::timeName(t_ * userScale_, control_);
+    fv::setRelaxationTime(t_ * userScale_);
 }
 
 bool RunTime::running() const { return t_ < control_.endTime - 0.5 * dt_; }
@@ -97,8 +98,15 @@ void RunTime::setDeltaT(double dt, bool adjustToWrite) {
     if (adjustToWrite && (control_.writeControl == "adjustableRunTime" || control_.writeControl == "adjustable"))
         adjustDeltaTForWrite();
     // setTimeStep overrides the solver's choice and the write-time
-    // adjustment, as OpenFOAM v1912.
-    if (dtFunction_) dt_ = dtFunction_(t_);
+    // adjustment, as OpenFOAM v1912, whose function object acts once per
+    // time index (a static index): when the solver's setInitialDeltaT
+    // already set the step at index 0, the first step keeps the solver's
+    // (write-adjusted) step.
+    if (adjustToWrite) adjustIndex_ = index_;
+    if (dtFunction_ && adjustToWrite && index_ != dtFunctionIndex_) {
+        dtFunctionIndex_ = index_;
+        dt_ = dtFunction_(t_);
+    }
 }
 
 // OpenFOAM Time::adjustDeltaT: land exactly on the next write time.
@@ -119,6 +127,7 @@ void RunTime::increment() {
     lastDt_ = dt_;
     t_ += dt_;
     ++index_;
+    fv::setRelaxationTime(t_ * userScale_);
     // Snap to round-off of the time name, as OpenFOAM does for clean names.
     name_ = io::timeName(t_ * userScale_, control_);
     writeTime_ = false;
@@ -261,6 +270,12 @@ public:
     const fv::volScalarField* rho() const override { return s().densityField(); }
     const fv::volScalarField* mu() const override { return s().dynamicViscosityField(); }
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s().addRhoDdt(eqn, psi); }
+    bool phaseForces(const std::string& phase, std::vector<io::FieldData>& out) override {
+        return s().phaseForceFields(phase, out);
+    }
+    bool populationBalance(const std::string& name, functionObjects::PopulationBalanceView& out) const override {
+        return s().populationBalanceView(name, out);
+    }
     const fv::OptionsHost* optionsHost() const override { return s().optionsHost_.get(); }
     const fv::volScalarField* mixtureNu() const override { return s().laminarViscosityField(); }
     bool zeroFluxField(const std::string& name) const override { return s().zeroFluxField(name); }
@@ -436,7 +451,13 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
          !(compressible_ && algorithm_ != "SIMPLE" && (setup_.pressureName == "p" || setup_.twoPhase)))) {
         const io::Dictionary* ad = fvSol.findDict(algorithm_);
         if (!ad) throw std::runtime_error("fvSolution: missing " + algorithm_ + " dictionary");
-        if (ad->found("pRefCell")) {
+        // OpenFOAM Foundation's pressureReference asks for a level only
+        // when the fluid is incompressible: a transient compressible closed
+        // domain runs without one.
+        const bool foundationNoRef = io::foundationDialect() && compressible_ && algorithm_ != "SIMPLE" &&
+                                     !ad->found("pRefCell") && !ad->found("pRefPoint");
+        if (foundationNoRef) {
+        } else if (ad->found("pRefCell")) {
             // Decomposed runs: the cell index refers to processor 0's mesh,
             // as in OpenFOAM.
             pRefCell_ = ad->get<label>("pRefCell");
@@ -477,7 +498,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             throw std::runtime_error("fvSolution/" + algorithm_ +
                                      ": p needs a reference level; set pRefCell or pRefPoint, and pRefValue");
         }
-        pRefValue_ = ad->get<scalar>("pRefValue");
+        if (!foundationNoRef) pRefValue_ = ad->get<scalar>("pRefValue");
     }
 
     io::TransportProperties tp;
@@ -1308,7 +1329,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
                     pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = w[k] * rv[k] + (scalar(1) - w[k]) * hbb[b0 + k]; });
                 continue;
             }
-            if (pf.assignable()) continue;
+            if (pf.assignable() || fv::extrapolatesHbyA(*p_, i)) continue;
             parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
         }
     }
@@ -1390,7 +1411,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     bool anyFixedFlux = false;
     for (label i = 0; i < p.nPatches(); ++i) {
         auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
-        if (!mp || mp->type() != "fixedFluxPressure") continue;
+        if (!mp || !fv::isFixedFluxPressure(*mp)) continue;
         if (o.trTU)
             io::refuse("0/" + pName,
                        "fixedFluxPressure with pressure-implicit porosity: porousSimpleFoam does not "

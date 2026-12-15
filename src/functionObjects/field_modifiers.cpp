@@ -511,6 +511,12 @@ std::string casePath(std::string p, const std::string& caseDir) {
         const std::size_t i = p.find(var);
         if (i != std::string::npos) p.replace(i, std::strlen(var), caseDir);
     }
+    // <constant> and <system> (OpenFOAM v2412 tutorials use them here).
+    for (const char* var : {"<constant>", "<system>"}) {
+        const std::size_t i = p.find(var);
+        if (i != std::string::npos)
+            p.replace(i, std::strlen(var), caseDir + "/" + std::string(var + 1, std::strlen(var) - 2));
+    }
     return std::filesystem::absolute(p).lexically_normal().string();
 }
 

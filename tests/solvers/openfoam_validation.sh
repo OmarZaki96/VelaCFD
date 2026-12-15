@@ -61,11 +61,9 @@ newCase() {  # src dst
 cases=()
 # Per-case overrides (defaults: max difference 1e-6 of the reference, and a
 # must-fail control with nu x 1.001).
-declare -A tolerance=() controlNu=() velaEnv=() refined=() zoneCheck=() postCheck=() bodyTolerance=()
-# Cases whose OpenFOAM run needs the digest shim (function objects) without
-# postProcessing tables to compare.
-declare -A needsShim=()
-# Cases with function objects (postCheck): Ubuntu's OpenFOAM v1912 aborts
+declare -A tolerance=() controlNu=() velaEnv=() refined=() zoneCheck=() postCheck=() preload=() bodyTolerance=()
+# Cases with function objects (postCheck, or preload when there are no
+# tables to compare): Ubuntu's OpenFOAM v1912 aborts
 # in functionObjectList::read() (dictionary::digest() fails on its SHA1
 # stream), so those runs preload a library returning a fixed digest.
 PRELOAD=""
@@ -1236,6 +1234,42 @@ c="$WORK/cavityBirdCarreau"
 newCase "$WORK/cavity" "$c"
 nonNewtonian "$c" BirdCarreau "nu0 0.05; nuInf 0.01; k 0.5; n 0.5; a 2.5;"
 cases+=("cavityBirdCarreau pimpleFoam velaPimple 0.5 U p phi")
+# Arrhenius temperature-dependent viscosity (nu *= exp(-alpha (T - Talpha)))
+# on the cavity: T from the TJunctionArrheniusBirdCarreauTransport
+# tutorial's energyTransport function object (Cp, kappa and rhoInf as
+# named dimensioned scalars, viscous dissipation, relaxation factor 1), a
+# 350 K lid. ArrheniusBirdCarreau, and ArrheniusNewtonian: v1912's
+# Newtonian correct() does nothing, so ArrheniusNewtonian multiplies the
+# current nu by the factor again at every correction; Vela keeps that.
+# (The tutorial itself is not compared: with its total-pressure inlet and
+# adjustable time step OpenFOAM's own result moves by 5% when the pressure
+# tolerance changes from 1e-12 to 1e-14.)
+arrheniusCase() {  # name model "coefficients"
+    local c="$WORK/$1"
+    newCase "$WORK/cavity" "$c"
+    fd -entry nu -remove "$c/constant/transportProperties"
+    fd -entry transportModel -set "$2" "$c/constant/transportProperties"
+    for e in $3; do fd -entry "${e%=*}" -add "${e#*=}" "$c/constant/transportProperties"; done
+    sed -e 's/object *p;/object T;/' -e 's/\[0 2 -2 0 0 0 0\]/[0 0 0 1 0 0 0]/' -e 's/uniform 0;/uniform 300;/' \
+        "$c/0/p" > "$c/0/T"
+    fd -entry boundaryField/movingWall -set "{ type fixedValue; value uniform 350; }" "$c/0/T"
+    fd -entry boundaryField/fixedWalls -set "{ type fixedValue; value uniform 300; }" "$c/0/T"
+    fd -entry "divSchemes/div(phi,T)" -add "Gauss linear" "$c/system/fvSchemes"
+    fd -entry solvers/T -add '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0; maxIter 5000; }' \
+        "$c/system/fvSolution"
+    fd -entry relaxationFactors -add '{ equations { "T.*" 1; } }' "$c/system/fvSolution"
+    fd -entry functions -add '{ sTransport { type energyTransport; libs (solverFunctionObjects);
+        field T; phi phi; Cp Cp [J/kg/K] 1e3; kappa kappa [W/m/K] 0.0257; rhoInf rho [kg/m^3] 1.2;
+        fvOptions { viscousDissipation { type viscousDissipation; enabled true;
+            viscousDissipationCoeffs { fields (T); rhoInf $....rhoInf; } } } } }' "$c/system/controlDict"
+}
+arrheniusCase cavityArrheniusBirdCarreau ArrheniusBirdCarreau \
+    "alpha=0.02 Talpha=300 nu0=0.05 nuInf=0.01 k=0.5 n=0.5"
+cases+=("cavityArrheniusBirdCarreau pimpleFoam velaPimple 0.5 U p phi T")
+preload[cavityArrheniusBirdCarreau]=1  # energyTransport function object
+arrheniusCase cavityArrheniusNewtonian ArrheniusNewtonian "alpha=1e-4 Talpha=300 nu=0.01"
+cases+=("cavityArrheniusNewtonian pimpleFoam velaPimple 0.5 U p phi T")
+preload[cavityArrheniusNewtonian]=1
 # Maxwell viscoelastic laminar model (sigma transport, vanAlbada on a
 # symmTensor, explicit div(nuM grad(U)) against the implicit laplacian of
 # nu + nuM): the planarContraction tutorial (100 steps) and the
@@ -2288,7 +2322,7 @@ fd -entry writeInterval -set 25 "$c/system/controlDict"
     { echo "contactAngleCavity: mesh generation failed"; exit 1; }
 cases+=("contactAngleCavity pimpleFoam velaPimple 0.005 U p phi meshPhi cellMotionU pointMotionU Us")
 tolerance[contactAngleCavity]=1e-7
-needsShim[contactAngleCavity]=1
+preload[contactAngleCavity]=1
 # contactAngleCavitySlosh: a 90 degree contact angle (no end offset) and a
 # tilted gravity, so that the flat surface starts to slosh.
 c2=$WORK/contactAngleCavitySlosh
@@ -2300,7 +2334,7 @@ sed -i 's/uniform 70;/uniform 90;/' "$c2/0/contactAngle"
 # compared through meshPhi instead.
 cases+=("contactAngleCavitySlosh pimpleFoam velaPimple 0.005 U p phi meshPhi Us")
 tolerance[contactAngleCavitySlosh]=1e-9
-needsShim[contactAngleCavitySlosh]=1
+preload[contactAngleCavitySlosh]=1
 # sloshing2D: the free surface without a contact angle field (its end
 # points take the end control points' height) and with
 # pointNormalsCorrectionPatches (left right), which takes the wall normal
@@ -2334,7 +2368,7 @@ restartGate() {  # name base-case middle-time end-time fields...
     rm -rf "$c" && cp -r "$base" "$c"
     if [ ! -f "$c/constant/polyMesh/owner" ]; then (cd "$c" && blockMesh > log.blockMesh 2>&1); fi
     fd -entry endTime -set "$mid" "$c/system/controlDict"
-    (cd "$c" && LD_PRELOAD="${needsShim[$n]:+$PRELOAD}" pimpleFoam > log.start 2>&1) ||
+    (cd "$c" && LD_PRELOAD="${preload[$n]:+$PRELOAD}" pimpleFoam > log.start 2>&1) ||
         { echo "$n: the OpenFOAM start run failed"; tail "$c/log.start"; exit 1; }
     rm -rf "$c/0"
     fd -entry endTime -set "$end" "$c/system/controlDict"
@@ -2350,7 +2384,7 @@ restartGate mixerVesselAMI2DRestart mixerVesselAMI2D 0.05 0.1
 tolerance[mixerVesselAMI2DRestart]=1e-9
 # The free surface (backward): the restart brings U_0, Uf_0 and V0; Us and
 # the control points start afresh (OpenFOAM does not read them).
-needsShim[contactAngleCavityRestart]=1
+preload[contactAngleCavityRestart]=1
 restartGate contactAngleCavityRestart contactAngleCavity 0.0025 0.005 Us
 tolerance[contactAngleCavityRestart]=1e-7
 
@@ -3115,7 +3149,7 @@ for entry in "${cases[@]}"; do
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
     runEnv=${velaEnv[$name]:-}
-    pre=""; [ -n "${postCheck[$name]:-}${needsShim[$name]:-}" ] && pre=$PRELOAD
+    pre=""; [ -n "${postCheck[$name]:-}${preload[$name]:-}" ] && pre=$PRELOAD
     (cd "$c" && LD_PRELOAD="$pre" $ofSolver > log.$ofSolver 2>&1) || { echo "$name: $ofSolver failed"; tail "$c/log.$ofSolver"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela ($velaSolver) failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($ofSolver)" "$v/log.vela" || { echo "$name: vela did not run $ofSolver"; fail=1; }

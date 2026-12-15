@@ -105,7 +105,7 @@ void CompressibleMultiphaseInterSolver::readThermo() {
     log_ << "Constructing multiphaseMixtureThermo\n\n";
     const std::string file = case_.constantDir() + "/thermophysicalProperties";
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
-    static io::Dictionary tp;  // kept alive for the unread-keyword scan
+    static thread_local io::Dictionary tp;  // kept alive for the unread-keyword scan
     tp = io::readDictionary(file, case_.parseOptions());
     io::notices().watch(tp, file, {});
     const auto names = tp.get<std::vector<std::string>>("phases");
@@ -231,7 +231,7 @@ void CompressibleMultiphaseInterSolver::mixtureRho(Array<scalar>& cells, Array<s
 void CompressibleMultiphaseInterSolver::updateRho() {
     Array<scalar> c, b;
     mixtureRho(c, b);
-    rho_->internal() = std::move(c);
+    rho_->setInternal(c);  // keeps the ghost slots (coupled patches)
     rho_->boundary() = std::move(b);
     if (ctx_->nGhosts() > 0) rho_->updateGhosts();
 }
