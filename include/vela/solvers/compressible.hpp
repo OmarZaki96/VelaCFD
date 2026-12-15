@@ -145,6 +145,8 @@ public:
     // taken implicitly as SuSp(S/rho, rho), each null when absent.
     const scalar* continuitySource_ = nullptr;
     const scalar* continuitySuSp_ = nullptr;
+    // OpenFOAM 13 form of continuitySuSp_: Sp(neg(S) S/rho, rho) + pos0(S) S.
+    bool continuitySemi13_ = false;
     // Pressure corrector (pEqn.H / pcEqn.H).
     void correctPressureRho(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
     // The p_rgh pressure corrector of the buoyant solvers (buoyantSimpleFoam,

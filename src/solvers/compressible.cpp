@@ -1310,6 +1310,7 @@ void CompressibleSolver::solveContinuity() {
     scalar* r = rho_->internal().data();
     const scalar* cs = continuitySource_;
     const scalar* csp = continuitySuSp_;
+    const bool semi13 = continuitySemi13_;
     CnStep st;
     const scalar* d0 = nullptr;
     if (cn) {
@@ -1336,7 +1337,14 @@ void CompressibleSolver::solveContinuity() {
             S -= V * dp[c];
             // == SuSp(sp, rho) (moved over: diag -= V max(sp, 0), source
             // += V min(sp, 0) rho) or the explicit source.
-            if (csp) {
+            if (csp && semi13) {
+                const scalar sc = csp[c];
+                if (sc < 0) {
+                    D -= V * (sc / r[c]);
+                } else {
+                    S += V * sc;
+                }
+            } else if (csp) {
                 const scalar sp = csp[c] / r[c];
                 D -= V * (sp > 0 ? sp : scalar(0));
                 S -= -(V * (sp < 0 ? sp : scalar(0))) * r[c];
@@ -1696,7 +1704,26 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         } else {
             *pEqn -= fv::fvm::laplacian(rhorAUf, p, lapS, gradP);
         }
-        if (o.Srho && o.Smass) {
+        if (o.Srho && o.SrhoSemi13) {
+            // OpenFOAM 13 clouds, rho semiImplicit: Sp(neg(S) S/p, p) +
+            // pos0(S) S (plus massSource rates).
+            scalar* S = pEqn->source().data();
+            scalar* D = pEqn->ldu().diag().data();
+            const scalar* sr = o.Srho;
+            const scalar* sm = o.Smass;
+            const scalar* pc = p.internal().data();
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar V = mv.V[c];
+                    const scalar sc = sr[c];
+                    if (sc < 0) {
+                        D[c] -= V * (sc / pc[c]);
+                    } else {
+                        S[c] += V * sc;
+                    }
+                    if (sm) S[c] += sm[c];
+                });
+        } else if (o.Srho && o.Smass) {
             // Foundation: fvModels.source(psi, p, rho) of clouds and massSource.
             scalar* S = pEqn->source().data();
             const scalar* sr = o.Srho;

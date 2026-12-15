@@ -82,6 +82,10 @@ private:
     Array<scalar> Cpc_, kappac_, rhoP_, muP_;
     // Coupled clouds: sum of rhoTrans/dt (kg/s) and Srho() (kg/m3/s).
     Array<scalar> rhoSrc_, Srho_;
+    // OpenFOAM 13: thermo.Cp() as the last thermo.correct() left it (before
+    // the species solve), for the semi-implicit enthalpy source.
+    Array<scalar> Cp13_;
+    void storeCp13();
     // Film phase change: Srho and Sh per cell, V Srho, and the cloud's plus
     // the film's Srho (pEqn).
     Array<scalar> filmSrho_, filmSh_, filmSrcV_, SrhoAll_;

@@ -213,7 +213,7 @@ void ReactingParcelSolver::addEnergySource(fv::fvScalarMatrix& E) {
         scalar* o = cp.data();
         parallel_for(nc, VELA_LAMBDA(label c) { o[c] = mv.cell(c).Cp(pc[c], Tc[c]); });
     }
-    const scalar* cpc = semi ? cp.data() : nullptr;
+    const scalar* cpc = semi ? (foundation_ && Cp13_.size() == nc ? Cp13_.data() : cp.data()) : nullptr;
     scalar* D = E.ldu().diag().data();
     scalar* S = E.source().data();
     parallel_for(
@@ -524,6 +524,17 @@ void ReactingParcelSolver::sprayStep() {
     rhoFromThermo();
 }
 
+void ReactingParcelSolver::storeCp13() {
+    if (!cloud_->coupled() || !cloud_->semiImplicitH()) return;
+    const label nc = ctx_->nCells();
+    if (Cp13_.size() != nc) Cp13_ = Array<scalar>(nc);
+    const thermo::FluidThermo::MixtureView mv = thermo_->mixtureView();
+    const scalar* pc = pt_->internal().data();
+    const scalar* Tc = thermo_->T().internal().data();
+    scalar* o = Cp13_.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = mv.cell(c).Cp(pc[c], Tc[c]); });
+}
+
 void ReactingParcelSolver::foundationStep() {
     // multicomponentFluid with the clouds fvModel: fvModels.correct()
     // evolves the clouds before the PIMPLE loop; then isothermalFluid's
@@ -543,6 +554,9 @@ void ReactingParcelSolver::foundationStep() {
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     updateMassSources();
     o.Srho = cloud_->coupled() ? Srho_.data() : nullptr;
+    // OpenFOAM 13 ReactingCloud::Srho(psi) with rho semiImplicit.
+    o.SrhoSemi13 = cloud_->coupled() && cloud_->semiImplicitRho();
+    continuitySemi13_ = o.SrhoSemi13;
     if (fvOptions_->hasMassSources()) {
         // massSource fvModels: rhoEqn and pEqn take their mass rates too.
         const label nc = ctx_->nCells();
@@ -577,6 +591,7 @@ void ReactingParcelSolver::foundationStep() {
             solveMomentum(*UEqn, final);
             updateK();
         }
+        storeCp13();
         solveSpecies();
         solveEnergy(final);
         heConvectionWeights_ = nullptr;

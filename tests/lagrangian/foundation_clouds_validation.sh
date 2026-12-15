@@ -38,6 +38,10 @@
 # size (each topoChange and disc position locates with a particle, which
 # takes an id). The carrier's viscous coefficient is rho*(mu/rho of the
 # thermo), which differs from mu in the evaporating cells.
+# Case semi: the spray case with rho, U, Yi and h semiImplicit: OpenFOAM
+# 13's Sp(neg(S) S/psi, psi) + pos0(S) S mass source in the continuity and
+# pressure equations, and the enthalpy source with thermo.Cp() as the last
+# thermo.correct() left it (before the species solve).
 # Must-fail control: the drops case with the droplets' T0 350 -> 350.1.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
@@ -130,7 +134,9 @@ EOF
 }
 
 setUp() {  # dir T0 [kind: drops|patch]
-    local c=$1 t0=$2 kind=${3:-drops}
+    local c=$1 t0=$2 kind=${3:-drops} sch=explicit
+    # Case semi: the spray case with semi-implicit cloud sources.
+    if [ "$kind" = semi ]; then kind=spray; sch=semiImplicit; fi
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     if [ "$kind" = patch ] || [ "$kind" = mass ]; then
     { header dictionary blockMeshDict
@@ -253,7 +259,7 @@ type $([ "$kind" = spray ] && echo sprayCloud || echo reactingCloud);
 solution
 {
     coupled true; transient yes; cellValueSourceCorrection off; maxCo 0.3;
-    sourceTerms { schemes { rho explicit 1; U explicit 1; Yi explicit 1; h explicit 1; radiation explicit 1; } }
+    sourceTerms { schemes { rho $sch 1; U $sch 1; Yi $sch 1; h $sch 1; radiation explicit 1; } }
     interpolationSchemes { rho cell; U cellPoint; mu cell; T cell; Cp cell; kappa cell; p cell; }
     integrationSchemes { U Euler; T Euler; }
 }
@@ -320,7 +326,7 @@ sources() {  # file massIn-condition massOut-condition
 
 GAS="T U p H2O rho"
 # VELA_FCLOUD_CASES picks cases (MAKE_REFERENCE then rewrites only those).
-CASES=${VELA_FCLOUD_CASES:-drops patch mass spray}
+CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi}
 CLOUD_FIELDS="U,d,T,Cp,nParticle,age"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
