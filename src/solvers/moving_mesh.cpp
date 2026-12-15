@@ -288,9 +288,17 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         // fvc::meshPhi(U): the backward scheme combines this step's and the
         // previous step's swept volumes (the written meshPhi stays the
         // swept volume / deltaT).
-        const fv::DdtScheme ddtU = schemes_.ddt("ddt(U)");
-        meshPhiBackward_ = ddtU.kind == fv::DdtScheme::Kind::backward && U_->nOldTimes() >= 2 &&
-                           meshPhiPrev_.size() == meshPhi_.size();
+        // Solvers without a U equation (uncoupledKinematicParcelDyMFoam)
+        // may have no ddt(U) scheme: Euler then.
+        if (!ddtUKnown_) {
+            ddtUKnown_ = true;
+            try {
+                ddtUBackward_ = schemes_.ddt("ddt(U)").kind == fv::DdtScheme::Kind::backward;
+            } catch (const std::runtime_error&) {
+                ddtUBackward_ = false;
+            }
+        }
+        meshPhiBackward_ = ddtUBackward_ && U_->nOldTimes() >= 2 && meshPhiPrev_.size() == meshPhi_.size();
         if (meshPhiBackward_) {
             const double dt0 = time_->deltaT0();
             const scalar c = static_cast<scalar>(1.0 + dt / (dt + dt0));
