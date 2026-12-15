@@ -154,13 +154,8 @@ EnsightWrite::EnsightWrite(Host& host, std::string name, const io::Dictionary& d
         io::refuse("functionObjects", dict.path() + ": ensightWrite nodeValues (point data)");
     if (!dict.getOrDefault<bool>("collateTimes", true))
         io::refuse("functionObjects", dict.path() + ": ensightWrite collateTimes false");
-    for (const std::string& f : dict.get<std::vector<std::string>>("fields")) {
-        if (f.find_first_of(".*+?|()[]^$\\") != std::string::npos) {
-            io::refuse("functionObjects",
-                       dict.path() + ": ensightWrite field patterns (" + f + "); list the field names");
-        }
-        fields_.push_back(f);
-    }
+    // Names or regular expressions (OpenFOAM wordRes).
+    fields_ = dict.get<std::vector<std::string>>("fields");
     std::string format = host.caseRef().control().writeFormat;
     dict.readIfPresent("format", format);
     if (format != "ascii" && format != "binary") {
@@ -355,19 +350,7 @@ void EnsightWrite::write() {
 
     // Fields: scalars, then vectors, each sorted by name.
     std::vector<std::string> scalars, vectors;
-    for (const std::string& f : fields_) {
-        if (scalarField(f))
-            scalars.push_back(f);
-        else if (vectorField(f))
-            vectors.push_back(f);
-        else
-            io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + f,
-                                  "ensightWrite: field " + f + " not found");
-    }
-    std::sort(scalars.begin(), scalars.end());
-    std::sort(vectors.begin(), vectors.end());
-    scalars.erase(std::unique(scalars.begin(), scalars.end()), scalars.end());
-    vectors.erase(std::unique(vectors.begin(), vectors.end()), vectors.end());
+    selectVolFields(fields_, scalars, vectors, "ensightWrite");
     if (log_) {
         host_.log() << "ensightWrite " << name_ << " write: (";
         for (const std::string& f : scalars) host_.log() << " " << f;
