@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 // Jump cyclics (OpenFOAM v1912's jumpCyclic family) on scalar fields:
-// fixedJump, uniformJump, fan and porousBafflePressure. A cyclic patch pair
+// fixedJump, uniformJump, fan and porousBafflePressure, and energyJump (the
+// energy's condition on a fixedJump temperature cyclic, whose jump the
+// thermo sets: he(p, T jump) with the face cells' composition, as v1912's
+// energyJump). A cyclic patch pair
 // whose field jumps across the coupling: seen from the owner patch (the
 // lower patch index) the neighbour value is psi_nbr - jump, seen from the
 // other patch psi_nbr + jump, where jump is the owner patch's.
@@ -27,7 +30,7 @@ namespace vela::fv {
 
 class JumpCyclicPatchField : public CoupledPatchField<scalar> {
 public:
-    enum class Kind { fixedJump, uniformJump, fan, porousBafflePressure };
+    enum class Kind { fixedJump, uniformJump, fan, porousBafflePressure, energyJump };
     // ami: fixedJumpAMI / uniformJumpAMI on a cyclicAMI pair (fixedJump or
     // uniformJump kinds): the neighbour side's jump is the owner's jump
     // interpolated with the AMI weights.
@@ -52,6 +55,8 @@ public:
 
     // The owner's jump per face (device, size()).
     const Array<scalar>& jump() const { return jump_; }
+    // energyJump: the jump the thermo computes (owner only).
+    Array<scalar>& energyJump() { return jump_; }
 
 private:
     // Per-face host values of the flux, divided by the face area (and the

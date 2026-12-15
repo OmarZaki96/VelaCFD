@@ -31,6 +31,8 @@ const char* kindName(JumpCyclicPatchField::Kind k) {
             return "fan";
         case JumpCyclicPatchField::Kind::porousBafflePressure:
             return "porousBafflePressure";
+        case JumpCyclicPatchField::Kind::energyJump:
+            return "energyJump";
     }
     return "";
 }
@@ -94,6 +96,7 @@ JumpCyclicPatchField::JumpCyclicPatchField(const FvContext& ctx, label patchi, c
             nbrOffsets_.push_back(static_cast<label>(nbrFaces_.size()));
         }
     }
+    if (kind == Kind::energyJump) return;  // set by the thermo
     if (!spec.dict) throw std::runtime_error(where + " needs its dictionary entries");
     const io::Dictionary& d = *spec.dict;
     if (d.found("patchType")) d.lookupStream("patchType");
@@ -133,6 +136,8 @@ JumpCyclicPatchField::JumpCyclicPatchField(const FvContext& ctx, label patchi, c
             I_ = Function1<scalar>::New("I", d);
             length_ = d.get<double>("length");
             uniformJump_ = d.getOrDefault<bool>("uniformJump", false);
+            break;
+        case Kind::energyJump:
             break;
     }
 }
@@ -177,6 +182,7 @@ void JumpCyclicPatchField::updateCoeffs(const PatchUpdateArgs& args) {
     const double pi = 3.14159265358979323846;
     switch (kind_) {
         case Kind::fixedJump:
+        case Kind::energyJump:
             return;
         case Kind::uniformJump:
             fillArray(jump_, size_, table_->value(ctx_.registry().time()));
