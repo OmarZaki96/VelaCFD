@@ -30,6 +30,7 @@
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/mesh/fv_mesh.hpp"
@@ -49,8 +50,11 @@ using thermo::ThermoProperties;
 // With `phase` (Euler-Euler solvers): constant/thermophysicalProperties.<phase>
 // and the phase's energy field ("h.<phase>" or "e.<phase>").
 std::string energyFieldName(const OptionsHost& host, const std::string& who, const std::string& phase = {}) {
-    const fs::path f = fs::path(host.dir("constant")) /
-                       (phase.empty() ? "thermophysicalProperties" : "thermophysicalProperties." + phase);
+    fs::path f = fs::path(host.dir("constant")) /
+                 (phase.empty() ? "thermophysicalProperties" : "thermophysicalProperties." + phase);
+    // OpenFOAM Foundation: constant/physicalProperties(.<phase>).
+    if (!fs::exists(f) && io::foundationDialect())
+        f = fs::path(host.dir("constant")) / (phase.empty() ? "physicalProperties" : "physicalProperties." + phase);
     if (!fs::exists(f))
         io::refuse("fvOptions", phase.empty() ? who + " acts on the energy equation of the compressible solvers"
                                               : who + ": phase " + phase + ": no " + f.filename().string());

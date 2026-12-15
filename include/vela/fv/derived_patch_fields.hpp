@@ -117,6 +117,46 @@ private:
     scalar massFluxFraction_ = 1;
 };
 
+// semiPermeableBaffleMassFraction (OpenFOAM's
+// semiPermeableBaffleMassFractionFvPatchScalarField, a membrane between two
+// baffle patches): mixed with refValue 0,
+//   valueFraction = phi/(phi - deltaCoeffs*magSf*muEff),
+//   refGradient   = -phiY/(magSf*muEff),
+//   phiY = c*magSf*(Y_cell - Y_cell of the nearest face of samplePatch),
+// muEff = mu + mut of the turbulence model (the registry's boundaryMuEff).
+// c = 0 (the default) gives phiY 0. Serial runs only.
+class SemiPermeableBaffleMassFractionPatchField : public MixedPatchField<scalar> {
+public:
+    SemiPermeableBaffleMassFractionPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    // phiY of this patch from the cell values Y of its field, one value per
+    // face (device).
+    void phiY(const scalar* Y, scalar* out) const;
+
+private:
+    void buildSampling();
+
+    scalar c_ = 0;
+    std::string phiName_ = "phi", samplePatch_;
+    Array<label> nbrFaces_;  // mesh face of the sampled face, per face
+    Array<scalar> phiY_;
+};
+
+// semiPermeableBaffleVelocity: fixed value nf*sum_i(phiY_i)/(rho*magSf),
+// the summed membrane fluxes of all species (their conditions on this
+// patch must all be semiPermeableBaffleMassFraction).
+class SemiPermeableBaffleVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    SemiPermeableBaffleVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string rhoName_ = "rho";
+    Array<scalar> sum_, part_;
+};
+
 // mappedFlowRate: the velocity of the flux nbrPhi of a coupled region on
 // the sampled patch, U = -nf*nbrPhi/magSf (divided by the face density
 // when phi is a mass flux). The coupled region's solver provides the flux
