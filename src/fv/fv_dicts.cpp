@@ -105,6 +105,32 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
         if (const char* m = std::getenv("VELA_PCG_GAMG_MIN_CELLS"); m && *m) c.gamgMinCells = std::atol(m);
     }
 
+    // solverSelection auto: the fast GAMG variants on large systems
+    // (linalg::autoSelectedControls), for what the entry leaves unset.
+    std::string selection = linalg::kDefaultSolverSelection;
+    if (const char* env = std::getenv("VELA_SOLVER_SELECTION"); env && *env) selection = env;
+    d.readIfPresent("solverSelection", selection);
+    if (selection != "exact" && selection != "auto")
+        throw std::runtime_error(d.path() + ": solverSelection " + selection + " (exact or auto)");
+    if (selection == "auto" && c.solver == "GAMG") {
+        const auto envLabel = [](const char* name, label def) {
+            const char* e = std::getenv(name);
+            return e && *e ? static_cast<label>(std::atol(e)) : def;
+        };
+        const char* envKrylov = std::getenv("VELA_KRYLOV_ACCELERATION");
+        const char* envWeights = std::getenv("VELA_GAMG_FACE_WEIGHTS");
+        if (!d.found("krylovAcceleration") && !(envKrylov && *envKrylov)) {
+            c.autoKrylovMinCells = envLabel("VELA_AUTO_KRYLOV_MIN_CELLS", linalg::kAutoKrylovMinCells);
+            c.autoKrylovOneVcycle = !d.found("nVcycles");
+            c.autoKrylovSingleSweeps =
+                !d.found("nFinestSweeps") && !d.found("nPostSweeps") && !d.found("maxPostSweeps");
+        }
+        if (!d.found("faceAreaWeights") && !(envWeights && *envWeights) && c.agglomerator == "faceAreaPair")
+            c.autoWeightsMinCells = envLabel("VELA_AUTO_WEIGHTS_MIN_CELLS", linalg::kAutoWeightsMinCells);
+        c.autoNoticeFile = d.sourceName();
+        c.autoNoticeKey = d.path().empty() ? "solver" : d.path() + "/solver";
+    }
+
     // Settings VelaCFD reads but applies differently (vela/io/notices.hpp).
     auto& n = io::notices();
     if (c.solver == "PPCG" || c.solver == "PPCR")

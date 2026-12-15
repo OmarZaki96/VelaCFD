@@ -101,6 +101,9 @@ def run(gates, shard, build, work, jobs):
                 g = queue.pop(0)
                 print(f"   start {g['name']}", flush=True)
             env = dict(os.environ)
+            # Gates check OpenFOAM's iteration path; the solverSelection gate
+            # sets auto itself.
+            env.setdefault("VELA_SOLVER_SELECTION", "exact")
             for k, v in g.get("env", {}).items():
                 env[k] = os.path.expandvars(str(v))
             log = work / f"{g['name']}.log"

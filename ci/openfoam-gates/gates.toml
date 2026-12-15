@@ -567,3 +567,10 @@ title = "Ensemble runs (vela ensemble) bit-identical to single runs"
 shard = "solvers-2"
 script = "tests/ensemble/ensemble_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "solverSelection"
+title = "solverSelection auto (size-based GAMG acceleration) validation against OpenFOAM"
+shard = "solvers-1"
+script = "tests/solvers/solver_selection_validation.sh"
+estimate = 60
