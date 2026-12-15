@@ -506,6 +506,8 @@ class VariableHeightFlowRatePatchField : public MixedPatchField<scalar> {
 public:
     VariableHeightFlowRatePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
     bool initialValueFromFile() const override { return true; }
+    // OpenFOAM's mixed snGrad (refValue, valueFraction), not from the value.
+    bool snGradFromValue() const override { return false; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
 private:
@@ -647,6 +649,54 @@ private:
     scalar rho0() const;                 // constant density (1 when volumetric)
 };
 
+// flowRateOutletVelocity (volumetricFlowRate): the cell velocity with its
+// outward normal component (reverse flow removed) scaled to the flow rate
+// when the extrapolated rate is above half of it, else shifted by the
+// missing rate over the patch area, as OpenFOAM v1912. Evaluated at
+// construction when the file has no value.
+class FlowRateOutletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    FlowRateOutletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool updateOnConstruction() const override { return !fileValue_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    // Public for nvcc: the state used by the update kernels.
+    std::unique_ptr<Function1<scalar>> flowRate_;
+    bool fileValue_ = false;
+    scalar area_ = 0;
+};
+
+// variableHeightFlowRateInletVelocity: U = n avgU alpha with alpha the
+// phase fraction's patch values clipped to [0, 1] and avgU =
+// -flowRate(t)/sum(|Sf| alpha) (OpenFOAM v1912): the inlet flow rate is
+// carried by the wetted part of the patch.
+class VariableHeightFlowRateInletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    VariableHeightFlowRateInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    std::unique_ptr<Function1<scalar>> flowRate_;
+    std::string alphaName_;
+};
+
+// outletPhaseMeanVelocity: mixed condition that brings the alpha-weighted
+// mean normal velocity of the zero-gradient values to Umean (v1912): with
+// Uzg the phase mean of the cell velocities, refValue 0 and valueFraction
+// 1 - Umean/Uzg when Uzg >= Umean, else refValue (Umean + Uzg) n and
+// valueFraction 1 - Uzg/Umean.
+class OutletPhaseMeanVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    OutletPhaseMeanVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    // The file's value stays until the first evaluation; the snGrad is
+    // always that of the coefficients (OpenFOAM mixedFvPatchField).
+    bool initialValueFromFile() const override { return true; }
+    bool snGradFromValue() const override { return false; }
+
+    scalar Umean_ = 0;
+    std::string alphaName_;
+};
+
 // interstitialInletVelocity: the interstitial velocity of a phase with
 // volume fraction alpha (registered field `alpha`, the patch values):
 // U = inletVelocity/alpha. Until that field exists the file value is kept.
@@ -733,6 +783,19 @@ private:
 // rotatingWallVelocity: the velocity of a wall turning at omega(t) about
 // the axis through origin, without its normal component:
 // U = -omega (Cf - origin) x a, minus n (n . U).
+// translatingWallVelocity: U = U(t) - n (n & U(t)) (a Function1 of time;
+// the normal part removed for walls that are not flat). OpenFOAM evaluates
+// it at construction, so the file's value is not used.
+class TranslatingWallVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    TranslatingWallVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    void set();
+    std::unique_ptr<Function1<Vec3>> U_;
+};
+
 class RotatingWallVelocityPatchField : public MixedPatchField<Vec3> {
 public:
     RotatingWallVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);

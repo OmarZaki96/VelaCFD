@@ -127,6 +127,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fvc_reconstruct.cpp
   src/fv/fvc_smooth.cpp
   src/fv/mules.cpp
+  src/fv/iso_advection.cpp
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
   src/fv/fv_option_mangroves.cpp
@@ -197,11 +198,14 @@ set(VELA_CUDA_SOURCES
   src/solvers/cavitating.cpp
   src/solvers/compressible_inter_phase_transport.cpp
   src/solvers/compressible_multiphase_inter.cpp
+  src/solvers/ico_reacting_multiphase_inter.cpp
   src/solvers/inter_phase_change.cpp
   src/solvers/inter_condensating_evaporating.cpp
   src/solvers/multiphase_inter.cpp
   src/solvers/drift_flux.cpp
   src/solvers/two_liquid_mixing.cpp
+  src/solvers/inter_mixing.cpp
+  src/solvers/inter_iso.cpp
   src/solvers/two_phase_euler.cpp
   src/solvers/two_phase_euler_models.cpp
   src/solvers/reacting_multiphase_euler.cpp
