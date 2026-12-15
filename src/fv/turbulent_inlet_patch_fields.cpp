@@ -3,6 +3,7 @@
 #include "vela/fv/turbulent_inlet_patch_fields.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1059,5 +1060,108 @@ std::vector<std::pair<std::string, std::string>> TurbulentDigitalFilterInletPatc
     t += ")";
     return {{"randomBox", t}};
 }
+
+}  // namespace vela::fv
+
+// ------------------------------------------------------------ turbulentInlet
+namespace vela::fv {
+
+namespace {
+constexpr int nCmpt(scalar) { return 1; }
+constexpr int nCmpt(const Vec3&) { return 3; }
+double& cmpt(std::array<double, 3>& a, int i) { return a[static_cast<std::size_t>(i)]; }
+std::array<double, 3> toArr(scalar v) { return {double(v), 0, 0}; }
+std::array<double, 3> toArr(const Vec3& v) { return {double(v.x), double(v.y), double(v.z)}; }
+template <class T>
+T fromArr(const std::array<double, 3>& a);
+template <>
+scalar fromArr<scalar>(const std::array<double, 3>& a) {
+    return scalar(a[0]);
+}
+template <>
+Vec3 fromArr<Vec3>(const std::array<double, 3>& a) {
+    return Vec3{scalar(a[0]), scalar(a[1]), scalar(a[2])};
+}
+}  // namespace
+
+template <class T>
+struct RandomTurbulentInletPatchField<T>::State {
+    lagrangian::CloudRandom rnd{0};
+    std::array<double, 3> scale{};
+    double alpha = 0.1;
+    std::vector<std::array<double, 3>> ref, cur;
+};
+
+template <class T>
+RandomTurbulentInletPatchField<T>::RandomTurbulentInletPatchField(const FvContext& ctx, label patchi,
+                                                                  const PatchFieldSpec<T>& spec)
+    : MixedPatchField<T>(ctx, patchi, MixedPatchField<T>::Kind::fixedValue, spec, "turbulentInlet"),
+      s_(std::make_unique<State>()) {
+    State& s = *s_;
+    const Patch& p = ctx.patches()[patchi];
+    const std::string where = "patch " + p.name + ": turbulentInlet";
+    if (!spec.dict) throw std::runtime_error(where + " needs its dictionary entries");
+    const io::Dictionary& d = *spec.dict;
+    // v1912 draws from one generator per process: the fluctuations of a
+    // decomposed run differ from a serial one.
+    if (parallel::active()) io::refuse("turbulentInlet", where + " in a decomposed run");
+    s.scale = toArr(d.get<T>("fluctuationScale"));
+    s.alpha = d.getOrDefault<double>("alpha", 0.1);
+    const label n = p.size;
+    const std::vector<T> ref = readPatchValues<T>(d, "referenceField", n);
+    for (label i = 0; i < n; ++i) s.ref.push_back(toArr(ref[static_cast<std::size_t>(ref.size() == 1 ? 0 : i)]));
+    // Starting values: `value` if given, else referenceField.
+    const std::vector<T>& v0 = spec.value.empty() ? ref : spec.value;
+    if (ref.empty() || v0.empty()) throw std::runtime_error(where + ": referenceField and value need values");
+    for (label i = 0; i < n; ++i) s.cur.push_back(toArr(v0[static_cast<std::size_t>(v0.size() == 1 ? 0 : i)]));
+    if (spec.value.empty()) {
+        std::vector<T> out;
+        for (const auto& a : s.cur) out.push_back(fromArr<T>(a));
+        this->refValue().assign(out);
+    }
+}
+
+template <class T>
+RandomTurbulentInletPatchField<T>::~RandomTurbulentInletPatchField() = default;
+
+template <class T>
+void RandomTurbulentInletPatchField<T>::updateCoeffs(const PatchUpdateArgs&) {
+    const FieldRegistry& reg = this->ctx_.registry();
+    if (curTimeIndex_ == reg.timeIndex()) return;
+    relax();
+    curTimeIndex_ = reg.timeIndex();
+}
+
+template <class T>
+void RandomTurbulentInletPatchField<T>::relax() {
+    State& s = *s_;
+    const int nc = nCmpt(T{});
+    const double a = s.alpha;
+    const double rmsCorr = std::sqrt(12 * (2 * a - a * a)) / a;
+    std::vector<T> out;
+    out.reserve(s.cur.size());
+    std::vector<std::array<double, 3>> r(s.cur.size());
+    for (auto& ri : r)
+        for (int c = 0; c < nc; ++c) cmpt(ri, c) = s.rnd.sample01();
+    for (std::size_t i = 0; i < s.cur.size(); ++i) {
+        const auto& ref = s.ref[i];
+        double magRef = 0;
+        if (nc == 1) {
+            magRef = std::fabs(ref[0]);
+        } else {
+            magRef = std::sqrt(ref[0] * ref[0] + ref[1] * ref[1] + ref[2] * ref[2]);
+        }
+        for (int c = 0; c < nc; ++c) {
+            const double fl = ((rmsCorr * ((cmpt(r[i], c) - 0.5) * s.scale[static_cast<std::size_t>(c)])) * magRef);
+            double& v = cmpt(s.cur[i], c);
+            v = (1 - a) * v + a * (ref[static_cast<std::size_t>(c)] + fl);
+        }
+        out.push_back(fromArr<T>(s.cur[i]));
+    }
+    this->refValue().assign(out);
+}
+
+template class RandomTurbulentInletPatchField<scalar>;
+template class RandomTurbulentInletPatchField<Vec3>;
 
 }  // namespace vela::fv

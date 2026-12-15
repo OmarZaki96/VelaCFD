@@ -719,6 +719,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "uniformNormalFixedValue (vectors)",
             "turbulentDFSEMInlet",
             "turbulentDigitalFilterInlet",
+            "turbulentInlet (scalars, vectors)",
             "matchedFlowRateOutletVelocity",
             "inletOutletTotalTemperature",
             "uniformDensityHydrostaticPressure",
@@ -966,6 +967,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                 return std::make_unique<UniformFixedGradientPatchField<T>>(ctx, patchi, spec);
             if (t == "fixedProfile") return std::make_unique<FixedProfilePatchField<T>>(ctx, patchi, spec);
             return std::make_unique<OutletMappedUniformInletPatchField<T>>(ctx, patchi, spec);
+        }
+    }
+    if (t == "turbulentInlet") {
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            return std::make_unique<RandomTurbulentInletPatchField<T>>(ctx, patchi, spec);
+        } else {
+            wrongRank<T>(t, p, "scalar or vector");
         }
     }
     if (t == "noSlip") {
