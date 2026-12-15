@@ -117,6 +117,17 @@ settings, which may differ slightly from the Foundation release's own.
   static mesh (v2412 stops there). The movingCone mesh held still matches
   v2412's solidFoam to 1e-13 with PIMPLE, SIMPLE and a `betavSolid`.
 
+- **acousticFoam** (the acoustic pressure wave equation
+  `d2dt2(pa) - c0^2 laplacian(pa) = 0`, `c0` from
+  `constant/transportProperties`): Euler `d2dt2`, the Laplacian explicit (so
+  the matrix is diagonal and solved as OpenFOAM's `diagonal` solver; an
+  equation relaxation factor is ignored with a notice, v2412 stops there),
+  `PIMPLE` `nCorrectors` solutions per step, `solvePrimaryRegion`. The
+  `acousticWaveTransmissive` condition (an `advective` outlet at the
+  constant `advectiveSpeed`) is supported; the obliqueAirJet tutorial's
+  `vibrationShell` (a finite-area Kirchhoff shell) is not. A restart from a
+  time with `pa_0` is refused. Matches v2412 to 1e-15 on a pulse in a box.
+
 ## Where newer releases compute something else
 
 These differences between OpenFOAM v2412 and v1912 were found by running
@@ -145,6 +156,9 @@ at relTol 0.1) from 38% to 1e-11.
 steady, with a `betavSolid`) against a one-solid-region chtMultiRegionFoam
 / chtMultiRegionSimpleFoam case run by OpenFOAM v1912 (v1912 has no
 solidFoam but solves the same solid equation); T agrees to 1e-13.
+`tests/solvers/acoustic_foam_validation.sh` runs acousticFoam against an
+independent implementation of v2412's algorithm (v1912 has no acoustic
+solver); pa agrees to 1e-14.
 
 `tests/io/newer_openfoam_validation.sh` runs a Foundation-dialect case, a
 case with its mesh in `0/polyMesh` and a v2412-syntax case (table file,

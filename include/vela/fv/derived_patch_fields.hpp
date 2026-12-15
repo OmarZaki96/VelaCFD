@@ -1091,15 +1091,25 @@ private:
 template <class T>
 class AdvectivePatchField : public MixedPatchField<T> {
 public:
-    AdvectivePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool waveTransmissive);
+    // acoustic: v2412's acousticWaveTransmissive, advected at the constant
+    // advectiveSpeed (no flux).
+    AdvectivePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool waveTransmissive,
+                        bool acoustic = false);
     bool initialValueFromFile() const override { return valueGiven_; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    // Until its first update in the time loop the snGrad is OpenFOAM's
+    // constructor coefficients' (valueFraction 0, refGradient 0): zero,
+    // whatever the face values (an explicit laplacian of the first step).
+    bool snGradFromValue() const override { return inLoop_ && MixedPatchField<T>::snGradFromValue(); }
+    void snGrad(const T* internal, T* out) const override;
 
 private:
+    bool inLoop_ = false;
     bool wave_;
     bool valueGiven_;
     std::string fieldName_, phiName_ = "phi", rhoName_ = "rho", psiName_ = "thermo:psi";
     scalar gamma_ = 0;
+    scalar speed_ = -1;  // acousticWaveTransmissive advectiveSpeed
     scalar lInf_ = -1;
     T fieldInf_{};
     // Boundary values of the field at the end of the last two time steps

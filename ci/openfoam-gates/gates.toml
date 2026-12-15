@@ -595,3 +595,10 @@ title = "solidFoam (v2412) and betavSolid vs a one-solid-region chtMultiRegion c
 shard = "multiphase-a"
 script = "tests/solvers/solid_foam_validation.sh"
 estimate = 30
+
+[[gate]]
+name = "acousticFoam"
+title = "acousticFoam (v2412) and acousticWaveTransmissive vs an independent implementation"
+shard = "solvers-2"
+script = "tests/solvers/acoustic_foam_validation.sh"
+estimate = 90

@@ -2750,12 +2750,12 @@ void copyKernel(label n, const T* src, T* dst) {
 // boundary of rDeltaT).
 template <class T>
 void advectiveKernel(const FvMeshView m, label start, label n, const scalar* phi, const scalar* rho, const scalar* psi,
-                     scalar gamma, int scheme, scalar dt, const scalar* rDeltaT, scalar lInf, T fieldInf, const T* old,
+                     scalar gamma, scalar constSpeed, int scheme, scalar dt, const scalar* rDeltaT, scalar lInf, T fieldInf, const T* old,
                      const T* oldOld, T* rv, scalar* vf) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const label f = start + i;
-            scalar speed = rho ? phi[i] / (rho[i] * m.magSf[f]) : phi[i] / m.magSf[f];
+            scalar speed = !phi ? constSpeed : rho ? phi[i] / (rho[i] * m.magSf[f]) : phi[i] / m.magSf[f];
             if (psi) speed += std::sqrt(gamma / psi[i]);
             const scalar w = maxS(speed, scalar(0));
             // Time step of the face: deltaT, or 1/rDeltaT of its cell.
@@ -2786,17 +2786,23 @@ PatchFieldSpec<T> advectiveSpec(PatchFieldSpec<T> s, label n) {
 
 template <class T>
 AdvectivePatchField<T>::AdvectivePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec,
-                                            bool waveTransmissive)
+                                            bool waveTransmissive, bool acoustic)
     : MixedPatchField<T>(ctx, patchi, MixedPatchField<T>::Kind::mixed, advectiveSpec(spec, ctx.patches()[patchi].size),
-                         waveTransmissive ? "waveTransmissive" : "advective"),
+                         acoustic ? "acousticWaveTransmissive" : waveTransmissive ? "waveTransmissive" : "advective"),
       wave_(waveTransmissive),
       valueGiven_(!spec.value.empty()),
       fieldName_(spec.fieldName),
       startIndex_(ctx.registry().timeIndex()) {
-    const std::string type = waveTransmissive ? "waveTransmissive" : "advective";
+    const std::string type = this->type();
     const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, type);
-    phiName_ = word(d, "phi", "phi");
-    rhoName_ = word(d, "rho", "rho");
+    if (acoustic) {
+        if (!d.found("advectiveSpeed"))
+            throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs advectiveSpeed");
+        speed_ = static_cast<scalar>(d.get<double>("advectiveSpeed"));
+    } else {
+        phiName_ = word(d, "phi", "phi");
+        rhoName_ = word(d, "rho", "rho");
+    }
     if (wave_) {
         psiName_ = word(d, "psi", "thermo:psi");
         if (!d.found("gamma"))
@@ -2844,6 +2850,7 @@ void AdvectivePatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
         fillArray(this->valueFraction(), n, scalar(1));
         return;
     }
+    inLoop_ = true;
     // OpenFOAM's oldTime() boundary values: those at the end of the last
     // time step, i.e. the values before this step's first evaluation.
     if (snapshotIndex_ != reg.timeIndex()) {
@@ -2883,12 +2890,23 @@ void AdvectivePatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
                                      " does not support the ddt scheme of " + fieldName_ +
                                      " (Euler, CrankNicolson, backward or localEuler)");
     }
-    const scalar* phi = this->patchFlux(args, phiName_);
-    const scalar* rho = reg.massFlux(phiName_) ? this->patchValues(rhoName_) : nullptr;
+    const bool acoustic = speed_ >= 0;
+    const scalar* phi = acoustic ? nullptr : this->patchFlux(args, phiName_);
+    const scalar* rho = !acoustic && reg.massFlux(phiName_) ? this->patchValues(rhoName_) : nullptr;
     const scalar* psi = wave_ ? this->patchValues(psiName_) : nullptr;
-    advectiveKernel(this->ctx_.mesh().view(), this->start_, n, phi, rho, psi, gamma_, scheme,
+    advectiveKernel(this->ctx_.mesh().view(), this->start_, n, phi, rho, psi, gamma_, speed_, scheme,
                     static_cast<scalar>(reg.deltaT()), rDeltaT, lInf_, fieldInf_, old_.data(), oldOld_.data(),
                     this->refValue().data(), this->valueFraction().data());
+}
+
+template <class T>
+void AdvectivePatchField<T>::snGrad(const T* internal, T* out) const {
+    if (inLoop_) {
+        MixedPatchField<T>::snGrad(internal, out);
+        return;
+    }
+    T* o = out + this->bstart_;
+    parallel_for(this->size_, VELA_LAMBDA(label i) { o[i] = T{}; });
 }
 
 // ------------------------------------------------- turbulence inlet values

@@ -186,6 +186,7 @@ enum class Kind {
     cht,
     chtTwoPhaseEuler,
     solid,
+    acoustic,
     scalarTransport,
     solidDisplacement,
     solidEquilibriumDisplacement,
@@ -358,6 +359,7 @@ const std::vector<Application> applications = {
     {"chtMultiRegionFoam", Kind::cht, "transient multi-region conjugate heat transfer (solid regions)"},
     {"chtMultiRegionTwoPhaseEulerFoam", Kind::chtTwoPhaseEuler,
      "transient multi-region conjugate heat transfer with reacting two-phase Euler fluid regions (wall boiling)"},
+    {"acousticFoam", Kind::acoustic, "acoustic pressure wave equation, d2dt2(pa) = c0^2 laplacian(pa) (OpenFOAM v2412)"},
     {"solidFoam", Kind::solid, "energy transport in a solid (heSolidThermo), PIMPLE or SIMPLE (OpenFOAM v2412)"},
 };
 
@@ -667,6 +669,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::ChtMultiRegionPimpleSolver>(o, label.c_str(), out);
             case Kind::chtTwoPhaseEuler:
                 return apps::runSolver<solvers::ChtMultiRegionTwoPhaseEulerSolver>(o, label.c_str(), out);
+            case Kind::acoustic:
+                return apps::runSolver<solvers::AcousticSolver>(o, label.c_str(), out);
             case Kind::solid:
                 return apps::runSolver<solvers::SolidFoamSolver>(o, label.c_str(), out);
             case Kind::scalarTransport:
