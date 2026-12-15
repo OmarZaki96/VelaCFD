@@ -253,6 +253,30 @@ sootModel       none;
   theoretical-maximum load leaves the sun's altitude out of the
   ground-reflected part. The gas itself absorbs nothing. Serial runs only.
 
+- **laserDTRM** (a laser beam as discrete transfer rays, the model of
+  v1912's icoReactingMultiphaseInterFoam; other solvers load it with
+  `libs (laserDTRM)`, which VelaCFD accepts quietly). Its settings sit at
+  the top level of `radiationProperties`: `focalLaserPosition`,
+  `laserDirection` and `laserPower` (Function1s of time),
+  `focalLaserRadius`, `nr` rings of `nTheta` sectors and the power
+  distribution `mode` (`Gaussian` with `sigma`, `GaussianPeak` with `I0`
+  and `sigma`, or `uniform`). Each sector seeds one ray at its centre
+  radius, aimed down the beam; a ray is tracked cell by cell to the first
+  boundary, and over each segment `ds` its intensity becomes
+  `(I + ds (e sigma T^4/pi + E))/(1 + ds a)` with the cell's absorption
+  `a`, emission `e` and `E` (`constantAbsorptionEmission`; `none` lets
+  the beam through). The cell gains the lost intensity times the sector
+  area, and the gains per cell volume, `Q` (W/m^3, written), heat the
+  gas. As in v1912 the rays are seeded when the run starts and again
+  after every calculation, at the time of that moment, so a calculation
+  moves the rays seeded at the previous one, and a ray below 1% of its
+  initial intensity stops. The seeded rays are written as the
+  `DTRMCloud` cloud (positions, coordinates, origId). Rays seeded outside
+  the mesh are dropped and reported. 3-D meshes with wall and patch
+  boundaries, serial runs; `reflectionModel` and the `manual` mode are
+  refused, and `localDensityAbsorptionEmission` needs a solver with phase
+  fractions.
+
 solarLoad in multi-region cases other than inside viewFactor
 (`useSolarLoad`), non-zero `qro`, fvDOM's
 `useSolarLoad` and `cacheDiv`, the sun beam in decomposed runs, 2-D meshes
@@ -382,7 +406,7 @@ the turbulence model exists); Vela starts from the cell values then.
 
 ## Not supported yet
 
-- Radiation models other than P1, fvDOM, viewFactor and solarLoad (see
+- Radiation models other than P1, fvDOM, viewFactor, solarLoad and laserDTRM (see
   [above](#radiation)).
 - `lumpedMassWallTemperature` outside multi-region cases (see
   [multi-region.md](multi-region.md)).
@@ -413,6 +437,14 @@ fields ~1e-9); its control scales the baffle's conductivity by 0.1%.
 circuitBoardCooling runs the whole tutorial (1D baffle and 3D baffle
 region) for 10 iterations and also compares the region's T (~1e-9); its
 control scales the region's heat source by 0.1%.
+
+`tests/heatTransfer/laser_dtrm_validation.sh` runs buoyantPimpleFoam hotRoom
+(coarsened, laminar) with a laserDTRM beam in three setups (Gaussian; a
+uniform beam whose focus moves and whose power rises, with emission and
+`solverFreq 2`; GaussianPeak with rays absorbed below 1%): the fields and
+`Q` agree to ~1e-9 (Q ~1e-13) and the written `DTRMCloud` files and the
+logged ray counts are identical. The control scales the absorptivity by
+0.1%.
 
 movingBox runs the overBuoyantPimpleDyMFoam tutorial (a box oscillating
 through a background mesh, laminar air heated from the box) for 10 fixed

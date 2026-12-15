@@ -1,0 +1,1 @@
+- The `laserDTRM` radiation model (a laser beam as discrete transfer rays, OpenFOAM v1912's model of icoReactingMultiphaseInterFoam, also loadable with `libs (laserDTRM)`): Gaussian, GaussianPeak and uniform beams with moving focus and time-varying power, the absorbed power `Q` as the energy source and the `DTRMCloud` ray cloud written as v1912 does.
