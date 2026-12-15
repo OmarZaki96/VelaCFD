@@ -354,6 +354,13 @@
 #                 compressed, binary+compressed at writePrecision 12) and
 #                 their export to OBJ/STL (scaled, binary input, files found
 #                 in -1 and constant); controls
+#   splitCells    `vela splitCells` against splitCells: log (stdout) and trees
+#                 (every pass's mesh and cutSet) for the cavity and a 3-D box
+#                 next to cells refined by refineMesh (flat faces; plain,
+#                 -geometry, -tol, -overwrite, -set) and a sheared box (hex
+#                 cells split into prisms), cell/face/point zones; refusals
+#                 (cyclic patch, cells in two zones)
+#                 and a control
 #   refineWallLayer  `vela refineWallLayer` against refineWallLayer: log and
 #                 trees for the cavity (patch, regex, two patches, empty
 #                 patch, -overwrite, -useSet), pitzDaily (group wall, two
@@ -3053,7 +3060,41 @@ PY
     shuffle "$S/fine" 8
     renumber_pair renumberMesh_fine "$S/fine" . pass -overwrite
     RN_VELA_DIR=$S/shuffled2 renumber_pair renumberMesh_control "$S/shuffled1" . fail -overwrite
-    rm -rf "${S:?}"/shuffled* "${S:?}/dict" "${S:?}/two" "${S:?}/fine" "${S:?}/base"
+    # Cyclic neighbours in the Cuthill-McKee graph (boxTurb16, SRF mixer),
+    # .orig fields (smallPoolFire2D), controlDict libs and flowRate inlets
+    # without a value (circuitBoardCooling, squareBend), startFrom
+    # latestTime (multiRegionHeater, its fields in 0).
+    for t in DNS/dnsFoam/boxTurb16 incompressible/SRFSimpleFoam/mixer combustion/fireFoam/LES/smallPoolFire2D \
+        heatTransfer/buoyantSimpleFoam/circuitBoardCooling compressible/rhoSimpleFoam/squareBend \
+        heatTransfer/chtMultiRegionFoam/multiRegionHeater; do
+        n=$(basename "$t")
+        cp -r "$TUT/$t" "$S/$n"
+        prepare "$S/$n"
+        renumber_pair "renumberMesh_$n" "$S/$n" . pass -overwrite
+    done
+    # Point fields: uniformFixedValue (fvMotionSolvers) without a value
+    # (constant: its points of the internal field take it), a table with a
+    # value (kept) and a constant with a value (re-evaluated on the mapping);
+    # without the library the same types are generic.
+    for v in lib generic; do
+        cp -r "$S/shuffled3" "$S/point-$v"
+        rm -f "$S/point-$v"/0/pp
+        printf 'FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }\n%s\n' \
+            'dimensions [0 1 0 0 0 0 0]; internalField uniform (0.5 0 0);
+boundaryField { movingWall { type uniformFixedValue; uniformValue constant (1 2 3); }
+fixedWalls { type uniformFixedValue; uniformValue table ((0 (0 0 0)) (10 (1 1 1))); value uniform (4 4 4); junk 1; }
+frontAndBack { type empty; } }' >"$S/point-$v/0/pointDisplacement"
+        printf 'FoamFile { version 2.0; format ascii; class pointScalarField; object pointMotionUx; }\n%s\n' \
+            'dimensions [0 1 -1 0 0 0 0]; internalField uniform 0;
+boundaryField { movingWall { type uniformFixedValue; uniformValue constant 7; value uniform 2; }
+fixedWalls { type uniformFixedValue; uniformValue constant 0; } frontAndBack { type empty; } }' >"$S/point-$v/0/pointMotionUx"
+    done
+    printf 'libs (fvMotionSolvers);\n' >>"$S/point-lib/system/controlDict"
+    renumber_pair renumberMesh_pointLib "$S/point-lib" . pass -overwrite
+    renumber_pair renumberMesh_pointGeneric "$S/point-generic" . pass -overwrite
+    rm -rf "${S:?}"/shuffled* "${S:?}/dict" "${S:?}/two" "${S:?}/fine" "${S:?}/base" "${S:?}"/point-* \
+        "${S:?}"/boxTurb16 "${S:?}"/mixer "${S:?}"/smallPoolFire2D "${S:?}"/circuitBoardCooling "${S:?}"/squareBend \
+        "${S:?}"/multiRegionHeater
     replay_calls renumberMesh renumber_pair "$S"
 fi
 
@@ -8117,6 +8158,121 @@ EOF
     rw cyclic ch ch refuse '(topWall)' 0.3
     rw unknown cav cav refuse '(movingWall nothing)' 0.3
     rw control cav cavChanged pass '(movingWall)' 0.3
+    rm -rf "${S:?}"
+fi
+
+if selected splitCells; then
+    S=$WORK/split-cells-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # refined <dir> <blockMesh cells> <box max> <directions>: the cavity at
+    # the given resolution with the cells in a corner box cut by refineMesh,
+    # so that their neighbours have flat (180 degree) face pairs.
+    refined() {
+        cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$1"
+        sed -i "s/(20 20 1)/($2)/" "$1/system/blockMeshDict"
+        cat >"$1/system/topoSetDict" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions ( { name c0; type cellSet; action new; source boxToCell; box (0 0 -1) ($3); } );
+EOF
+        cat >"$1/system/refineMeshDict" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object refineMeshDict; }
+set c0; coordinateSystem global; globalCoeffs { tan1 (1 0 0); tan2 (0 1 0); }
+directions ($4); useHexTopology no; geometricCut yes; writeMesh no;
+EOF
+        (cd "$1" && blockMesh >/dev/null 2>&1 && topoSet >/dev/null 2>&1 &&
+            refineMesh -dict system/refineMeshDict -overwrite >/dev/null 2>&1)
+    }
+    refined "$S/cav" "4 4 1" "0.05 0.05 1" "tan1 tan2"
+    refined "$S/box" "4 4 4" "0.05 0.05 0.05" "tan1 tan2 normal"
+    sed -i 's/^convertToMeters.*/convertToMeters 0.1;/; s/type empty;/type wall;/' "$S/box/system/blockMeshDict"
+    rm -rf "$S/box/constant/polyMesh"
+    (cd "$S/box" && blockMesh >/dev/null 2>&1 && topoSet >/dev/null 2>&1 &&
+        refineMesh -dict system/refineMeshDict -overwrite >/dev/null 2>&1)
+    cp -r "$S/box" "$S/boxSet"
+    cat >"$S/boxSet/system/topoSetDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions ( { name pick; type cellSet; action new; source boxToCell; box (0 0 0) (0.08 0.06 0.1); } );
+EOF
+    (cd "$S/boxSet" && topoSet >/dev/null 2>&1)
+    # A sheared box: its hex cells have 121 degree edges.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/shear"
+    python3 - "$S/shear/system/blockMeshDict" <<'PY'
+import re, sys
+p = sys.argv[1]; s = open(p).read()
+s = s.replace('(20 20 1)', '(4 4 4)').replace('type empty;', 'type wall;')
+s = re.sub(r'convertToMeters\s+[^;]+;', 'convertToMeters 0.1;', s)
+i = s.index('vertices'); j = s.index(');', i)
+def f(m):
+    x, y, z = map(float, m.group(1).split())
+    return '(%g %g %g)' % (x - 0.6 * y + 0.1 * z, y, z)
+open(p, 'w').write(s[:i] + re.sub(r'\(([-\d.e ]+)\)', f, s[i:j]) + s[j:])
+PY
+    (cd "$S/shear" && blockMesh >/dev/null 2>&1)
+    # Control: VelaCFD's copy has one point moved.
+    cp -r "$S/cav" "$S/cavChanged"
+    sed -i '0,/^(0 0 0)$/{/^(0 0 0)$/s//(0 0 1e-6)/}' "$S/cavChanged/constant/polyMesh/points"
+    # The box with cell, face and point zones.
+    cp -r "$S/box" "$S/boxZones"
+    cat >"$S/boxZones/system/topoSetDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions (
+ { name cz; type cellSet; action new; source boxToCell; box (0 0 0) (0.06 0.05 0.1); }
+ { name fz; type faceSet; action new; source boxToFace; box (0 0 0) (0.07 0.1 0.1); }
+ { name fz; type faceSet; action subset; source cellToFace; set cz; option all; }
+ { name fzs; type faceZoneSet; action new; source setsToFaceZone; faceSet fz; cellSet cz; }
+ { name pz; type pointSet; action new; source boxToPoint; box (0 0 0) (0.03 0.1 0.1); }
+);
+EOF
+    (cd "$S/boxZones" && topoSet >/dev/null 2>&1 && rm -f constant/polyMesh/sets/c0 constant/polyMesh/sets/refinedCells \
+        constant/polyMesh/sets/fz && setsToZones -noFlipMap >/dev/null 2>&1)
+    # Refusals: a cyclic pair; cells in two zones.
+    cp -r "$TUT/incompressible/pimpleFoam/LES/channel395" "$S/ch"
+    (cd "$S/ch" && blockMesh >/dev/null 2>&1)
+    cp -r "$S/cav" "$S/zoned"
+    (cd "$S/zoned" && setsToZones >/dev/null 2>&1)
+    sc() {  # name case vela-case expect(pass|refuse) args...
+        local n=$1 c=$2 vc=$3 expect=$4
+        shift 4
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        local rc=0
+        (cd "$S/vela/$n" && "$BUILD/vela" splitCells "$@" >../$n.log 2>../$n.err) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   splitCells_$n (refused: $(tail -1 "$S/vela/$n.err"))"
+            else echo "FAIL splitCells_$n: expected a refusal, got exit $rc"; fail=1; fi
+            rm -rf "${S:?}/of" "${S:?}/vela"
+            return
+        fi
+        # OpenFOAM's warnings (stderr) are left out of the log comparison.
+        (cd "$S/of/$n" && splitCells "$@" >../$n.log 2>../$n.err) || { echo "FAIL splitCells_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc = 2 ]; then echo "refused splitCells_$n: $(tail -1 "$S/vela/$n.err")"; return; fi
+        if [ $rc != 0 ]; then echo "FAIL splitCells_$n: vela failed:"; tail -3 "$S/vela/$n.err"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Create time/,$p' "$S/of/$n.log") "$S/vela/$n.log" >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of/$n" "$S/vela/$n") || ok=0
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   splitCells_$n (must-fail control failed as it should)"
+            else echo "FAIL splitCells_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   splitCells_$n"
+        else echo "$res" | head -5; echo "FAIL splitCells_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    sc cavity cav cav pass 170
+    sc cavityOverwrite cav cav pass 170 -overwrite
+    sc cavityGeometry cav cav pass 170 -geometry
+    sc cavityTol cav cav pass 170 -tol 0.05 -overwrite
+    sc box box box pass 170
+    sc boxAngle box box pass 175 -overwrite
+    sc boxGeometry box box pass 170 -geometry -overwrite
+    sc boxSet boxSet boxSet pass 170 -set pick
+    sc boxSetOverwrite boxSet boxSet pass 150 -set pick -overwrite
+    sc shear shear shear pass 100 -overwrite
+    sc shearNewTime shear shear pass 100
+    sc shearGeometry shear shear pass 100 -geometry
+    sc boxZones boxZones boxZones pass 170
+    sc cyclic ch ch refuse 170
+    sc zones zoned zoned refuse 170
+    sc control cav cavChanged pass 170
     rm -rf "${S:?}"
 fi
 

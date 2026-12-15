@@ -125,6 +125,7 @@
 #include "vela/utilities/refine_hex_mesh.hpp"
 #include "vela/utilities/refine_mesh.hpp"
 #include "vela/utilities/refine_wall_layer.hpp"
+#include "vela/utilities/split_cells.hpp"
 #include "vela/utilities/refinement_level.hpp"
 #include "vela/utilities/remove_faces.hpp"
 #include "vela/utilities/renumber_mesh.hpp"
@@ -467,6 +468,7 @@ void printHelp() {
               << "  surfaceMeshExport surfMesh to an OBJ/STL file\n"
               << "  postChannel       channel-flow statistics averaged over the mesh layers\n"
               << "  refineWallLayer   split the cells next to patches at a fraction of their edges\n"
+              << "  splitCells        split cells whose faces meet at more than a feature angle\n"
               << "  collapseEdges     collapse small and in-line edges (system/collapseDict)\n"
               << "  combinePatchFaces merge coplanar boundary faces\n"
               << "  PDRMesh           PDRFoam mesh prep: remove blockedCells, add baffles (system/PDRMeshDict)\n"
@@ -933,6 +935,8 @@ int main(int argc, char** argv) {
         return utilities::runPDRMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "refineWallLayer")
         return utilities::runRefineWallLayer(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "splitCells")
+        return utilities::runSplitCells(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "postChannel")
         return utilities::runPostChannel(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceMeshImport")

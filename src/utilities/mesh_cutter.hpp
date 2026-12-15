@@ -60,4 +60,21 @@ CutResult cutCells(const PolyMesh& m, const std::vector<Vec3>& cellCentres, cons
 CutResult cutCellsByEdges(const PolyMesh& m, const std::vector<label>& cells, const std::vector<label>& cutEdges,
                           const std::vector<double>& weights);
 
+// One pass of OpenFOAM's splitCells: per candidate cell (in this order) the
+// first cell edge whose faces make an angle larger than the feature angle
+// (cos/sin given) cuts it, hexahedra topologically into two prisms unless
+// `geometry`, other cells by the plane through the edge (edge cuts snapped
+// to vertices within `snapTol`); cellCuts then drops loops that do not fit
+// the ones before them, and meshCutter splits the rest.
+struct SplitPass {
+    std::vector<label> cutCells;  // cells with a loop, in candidate order
+    std::vector<char> looped;     // per cell: its loop was kept
+    label nLoops = 0;
+    // The (verbose) cellCuts warnings, in order: "Found loop on cell ..."
+    std::vector<std::string> warnings;
+    CutResult cut;  // when nLoops > 0
+};
+SplitPass splitCellsPass(const PolyMesh& m, const std::vector<label>& candidates, double minCos, double minSin,
+                         bool geometry, double snapTol);
+
 }  // namespace vela::utilities::cutter

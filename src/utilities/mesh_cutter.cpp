@@ -153,6 +153,11 @@ struct Addressing {
 
     const Vec3& pt(label p) const { return m.points[static_cast<std::size_t>(p)]; }
     std::vector<label> faceVerts(label f) const { return {m.face(f), m.face(f) + m.faceSize(f)}; }
+    std::vector<Vec3> facePoints(label f) const {
+        std::vector<Vec3> p;
+        for (label i = 0; i < m.faceSize(f); ++i) p.push_back(pt(m.face(f)[i]));
+        return p;
+    }
     bool faceUses(label f, label p) const {
         for (label i = 0; i < m.faceSize(f); ++i)
             if (m.face(f)[i] == p) return true;
@@ -279,6 +284,8 @@ public:
     CutResult run(const std::vector<label>& cells, const Vec3& dir);
     CutResult runEdges(const std::vector<label>& cells, const std::vector<label>& cutEdges,
                        const std::vector<double>& weights);
+    SplitPass runSplit(const std::vector<label>& candidates, double minCos, double minSin, bool geometry);
+    void setSnapTol(double t) { snapTol_ = t; }
 
 private:
     using Loop = std::vector<label>;
@@ -299,11 +306,18 @@ private:
 
     bool cutHex(label c, const Vec3& dir, Loop& loop, std::vector<double>& w) const;
     bool cutGeom(label c, const Vec3& dir, Loop& loop, std::vector<double>& w) const;
+    bool cutPlane(label c, const Vec3& origin, const Vec3& normal, Loop& loop, std::vector<double>& w) const;
+    bool largerAngle(label c, label f0, label f1, const Vec3& n0, const Vec3& n1, double cosAngle,
+                     double sinAngle) const;
+    bool splitHexLoop(label c, label e, Loop& loop) const;
     bool validEdgeLoop(const Loop& loop, const std::vector<double>& w) const;
     bool validLoop(label c, const Loop& loop, const std::vector<double>& w, const LabelHash<Edge>& global,
                    LabelHash<Edge>& split, std::set<label>& anchors) const;
     label loopFace(label c, const Loop& loop) const;
     bool calcAnchors(label c, const Loop& loop, const std::vector<Vec3>& loopPts, std::set<label>& anchors) const;
+    bool calcAnchorsImpl(label c, const Loop& loop, const std::vector<Vec3>& loopPts, std::set<label>& anchors) const;
+    mutable bool anchorWarning_ = false;
+    mutable std::string loopFaceWarning_;
     CutResult setRefinement(const LabelHash<Edge>& faceSplitCut);
     // cellCuts from cut edges: face cuts and the cell walks.
     void calcFaceCuts();
@@ -315,7 +329,8 @@ private:
                   std::size_t& nVisited, Loop& visited) const;
     bool walkCell(label c, label startCut, label f, label cut, std::size_t& nVisited, Loop& visited) const;
     std::vector<Loop> faceCuts_;
-    mutable std::string warning_;  // the first message OpenFOAM's verbose cellCuts would print
+    mutable std::string warning_;
+    double snapTol_ = kSnapTol;  // the first message OpenFOAM's verbose cellCuts would print
 
     Addressing a_;
     const std::vector<Vec3>& cc_;
@@ -390,8 +405,12 @@ bool Cutter::cutHex(label c, const Vec3& refDir, Loop& loop, std::vector<double>
 }
 
 bool Cutter::cutGeom(label c, const Vec3& refDir, Loop& loop, std::vector<double>& w) const {
-    const Vec3 origin = cc_[static_cast<std::size_t>(c)];
-    const Vec3 n = normalised(refDir);
+    return cutPlane(c, cc_[static_cast<std::size_t>(c)], refDir, loop, w);
+}
+
+bool Cutter::cutPlane(label c, const Vec3& origin, const Vec3& normal, Loop& loop, std::vector<double>& w) const {
+    // geomCellLooper::cut(const plane&, ...)
+    const Vec3 n = normalised(normal);
     auto distance = [&](const Vec3& p) { return std::abs(dot(p - origin, n)); };
     auto minEdgeLen = [&](label v) {
         double minLen = kGreat;
@@ -427,9 +446,9 @@ bool Cutter::cutGeom(label c, const Vec3& refDir, Loop& loop, std::vector<double
             const double s = dot(origin - a_.pt(ed.first), n) / denom;
             if (s > -kPointEqualTol && s < 1 + kPointEqualTol) {
                 label snap = -1;
-                if (s < kSnapTol)
+                if (s < snapTol_)
                     snap = ed.first;
-                else if (s > 1 - kSnapTol)
+                else if (s > 1 - snapTol_)
                     snap = ed.second;
                 if (snap == -1) {
                     local.push_back(edgeToEVert(e));
@@ -512,7 +531,7 @@ bool Cutter::validEdgeLoop(const Loop& loop, const std::vector<double>& w) const
         const label e = getEdge(loop[i]);
         if (edgeIsCut_[static_cast<std::size_t>(e)]) {
             const double len = std::sqrt(magSqr(a_.edgeVec(e)));
-            if (std::abs(w[i] - edgeWeight_[static_cast<std::size_t>(e)]) > kSnapTol * len) return false;
+            if (std::abs(w[i] - edgeWeight_[static_cast<std::size_t>(e)]) > snapTol_ * len) return false;
         }
     }
     return true;
@@ -534,6 +553,16 @@ label Cutter::loopFace(label c, const Loop& loop) const {
 }
 
 bool Cutter::calcAnchors(label c, const Loop& loop, const std::vector<Vec3>& loopPts, std::set<label>& anchors) const {
+    // Every failure here is one OpenFOAM's cellCuts warns about (and dumps
+    // OBJ files for).
+    anchorWarning_ = true;
+    const bool ok = calcAnchorsImpl(c, loop, loopPts, anchors);
+    if (ok) anchorWarning_ = false;
+    return ok;
+}
+
+bool Cutter::calcAnchorsImpl(label c, const Loop& loop, const std::vector<Vec3>& loopPts,
+                             std::set<label>& anchors) const {
     const auto& cPoints = a_.cellPoints[static_cast<std::size_t>(c)];
     const auto& cEdges = a_.cellEdges[static_cast<std::size_t>(c)];
     const auto& cFaces = a_.cells[static_cast<std::size_t>(c)];
@@ -622,10 +651,12 @@ bool Cutter::validLoop(label c, const Loop& loop, const std::vector<double>& w, 
     for (std::size_t i = 0; i < loop.size(); ++i) {
         const label cut = loop[i], next = loop[(i + 1) % loop.size()];
         label face = -1;
+        // OpenFOAM's edgeEdgeToFace etc.: -1 (an invalid loop) when no face
+        // of the cell holds both cuts.
         auto faceWith = [&](auto pred) -> label {
             for (label f : cFaces)
                 if (pred(f)) return f;
-            throw std::runtime_error("cell " + std::to_string(c) + ": no face holds two consecutive cuts");
+            return -2;
         };
         auto hasEdge = [&](label f, label e) {
             const auto& fe = a_.faceEdges[static_cast<std::size_t>(f)];
@@ -655,6 +686,7 @@ bool Cutter::validLoop(label c, const Loop& loop, const std::vector<double>& w, 
                     face = faceWith([&](label f) { return a_.faceUses(f, v) && a_.faceUses(f, nv); });
             }
         }
+        if (face == -2) return false;
         if (face != -1) {
             const Edge ce{cut, next};
             if (!global.found(face))
@@ -663,7 +695,10 @@ bool Cutter::validLoop(label c, const Loop& loop, const std::vector<double>& w, 
                 return false;
         }
     }
-    if (loopFace(c, loop) != -1) return false;
+    if (const label lf = loopFace(c, loop); lf != -1) {
+        loopFaceWarning_ = "Found loop on cell " + std::to_string(c) + " with all points on face " + std::to_string(lf);
+        return false;
+    }
     std::vector<Vec3> lp(loop.size());
     for (std::size_t i = 0; i < loop.size(); ++i) lp[i] = coord(loop[i], w[i]);
     return calcAnchors(c, loop, lp, anchors);
@@ -1085,6 +1120,141 @@ CutResult Cutter::runEdges(const std::vector<label>& cells, const std::vector<la
     return setRefinement(faceSplitCut);
 }
 
+
+// splitCells' largerAngle: whether faces f0 and f1 of cell c (unit normals
+// n0, n1) make an angle larger than the feature angle (sin only picks the
+// quadrant).
+bool Cutter::largerAngle(label c, label f0, label f1, const Vec3& n0, const Vec3& n1, double cosAngle,
+                         double sinAngle) const {
+    const auto& own = a_.m.owner;
+    const bool sameFaceOrder = !((own[static_cast<std::size_t>(f0)] == c) ^ (own[static_cast<std::size_t>(f1)] == c));
+    double normalCosAngle = dot(n0, n1);
+    if (sameFaceOrder) normalCosAngle = -normalCosAngle;
+    const Vec3 c1c0 = normalised(polyCentre(a_.facePoints(f1)) - polyCentre(a_.facePoints(f0)));
+    double fcCosAngle = dot(n0, c1c0);
+    if (own[static_cast<std::size_t>(f0)] != c) fcCosAngle = -fcCosAngle;
+    if (sinAngle < 0.0) {
+        if (fcCosAngle <= 0) return false;
+        return !(normalCosAngle < cosAngle);
+    }
+    if (fcCosAngle > 0) return true;
+    return !(normalCosAngle > cosAngle);
+}
+
+// splitCells' splitHex: the hexahedron cut along edge e into two prisms
+// (the loop through e's points and the points two on round the side faces).
+bool Cutter::splitHexLoop(label c, label e, Loop& loop) const {
+    const auto& ed = a_.edges[static_cast<std::size_t>(e)];
+    label leftI = -1, rightI = -1, leftFp = -1, rightFp = -1;
+    for (label f : a_.cells[static_cast<std::size_t>(c)]) {
+        const std::vector<label> fv = a_.faceVerts(f);
+        auto find = [&](label v) -> label {
+            for (std::size_t i = 0; i < fv.size(); ++i)
+                if (fv[i] == v) return static_cast<label>(i);
+            return -1;
+        };
+        const label fp0 = find(ed.first), fp1 = find(ed.second);
+        if (fp0 == -1) {
+            if (fp1 != -1) {
+                rightI = f;
+                rightFp = fp1;
+                if (leftI != -1) break;
+            }
+        } else if (fp1 == -1) {
+            leftI = f;
+            leftFp = fp0;
+            if (rightI != -1) break;
+        }
+    }
+    if (leftI == -1 || rightI == -1) throw std::runtime_error("splitHex: no side faces for cell " + std::to_string(c));
+    const std::vector<label> lf = a_.faceVerts(leftI), rf = a_.faceVerts(rightI);
+    loop = {ed.first, lf[static_cast<std::size_t>((leftFp + 2) % static_cast<label>(lf.size()))],
+            rf[static_cast<std::size_t>((rightFp + 2) % static_cast<label>(rf.size()))], ed.second};
+    return true;
+}
+
+SplitPass Cutter::runSplit(const std::vector<label>& candidates, double minCos, double minSin, bool geometry) {
+    // splitCells' collectCuts: per candidate cell, its first edge (cell-edge
+    // order) whose two faces make a larger angle than the feature angle.
+    SplitPass out;
+    std::vector<Loop> loops;
+    std::vector<std::vector<double>> weights;
+    for (label c : candidates) {
+        for (label e : a_.cellEdges[static_cast<std::size_t>(c)]) {
+            const auto [f0, f1] = a_.edgeFacesOnCell(c, e);
+            const Vec3 n0 = normalised(polyAreaNormal(a_.facePoints(f0)));
+            const Vec3 n1 = normalised(polyAreaNormal(a_.facePoints(f1)));
+            if (!largerAngle(c, f0, f1, n0, n1, minCos, minSin)) continue;
+            Loop loop;
+            std::vector<double> w;
+            bool ok = false;
+            if (!geometry && a_.isHex(c)) {
+                ok = splitHexLoop(c, e, loop);
+                w.assign(loop.size(), -kGreat);
+            } else {
+                const auto& own = a_.m.owner;
+                const Vec3 halfNorm = ((own[static_cast<std::size_t>(f0)] == c) ^ (own[static_cast<std::size_t>(f1)] == c))
+                                          ? 0.5 * (n0 - n1)
+                                          : 0.5 * (n0 + n1);
+                const auto& ed = a_.edges[static_cast<std::size_t>(e)];
+                const Vec3 eVec = normalised(a_.edgeVec(e));
+                Vec3 planeN = cross(eVec, halfNorm);
+                planeN += 0.01 * halfNorm;
+                planeN = normalised(planeN);
+                if (std::sqrt(magSqr(planeN)) < kVSmall)
+                    throw std::runtime_error("cell " + std::to_string(c) + ": degenerate cut plane");
+                ok = cutPlane(c, a_.pt(ed.first), planeN, loop, w);
+            }
+            if (ok) {
+                out.cutCells.push_back(c);
+                loops.push_back(loop);
+                weights.push_back(w);
+                break;
+            }
+        }
+    }
+    // cellCuts from the cell loops: each checked in turn against the cuts
+    // kept so far (invalid ones dropped), then meshCutter.
+    LabelHash<Edge> faceSplitCut(out.cutCells.size());
+    for (std::size_t i = 0; i < out.cutCells.size(); ++i) {
+        const label c = out.cutCells[i];
+        const Loop& loop = loops[i];
+        const std::vector<double>& w = weights[i];
+        if (loop.empty()) continue;
+        std::set<label> anchors;
+        LabelHash<Edge> split(loop.size());
+        anchorWarning_ = false;
+        loopFaceWarning_.clear();
+        if (!(validEdgeLoop(loop, w) && validLoop(c, loop, w, faceSplitCut, split, anchors))) {
+            if (!loopFaceWarning_.empty()) out.warnings.push_back(loopFaceWarning_);
+            if (anchorWarning_)
+                throw std::runtime_error("cell " + std::to_string(c) +
+                                         ": a loop OpenFOAM warns about (and writes debug OBJ files for)");
+            cellLoops_[static_cast<std::size_t>(c)].clear();
+            continue;
+        }
+        cellLoops_[static_cast<std::size_t>(c)] = loop;
+        anchors_[static_cast<std::size_t>(c)] = anchors;
+        for (label f : split.order()) faceSplitCut.insert(f, split.at(f));
+        for (std::size_t k = 0; k < loop.size(); ++k) {
+            if (isEdge(loop[k])) {
+                edgeIsCut_[static_cast<std::size_t>(getEdge(loop[k]))] = 1;
+                edgeWeight_[static_cast<std::size_t>(getEdge(loop[k]))] = w[k];
+            } else {
+                pointIsCut_[static_cast<std::size_t>(getVertex(loop[k]))] = 1;
+            }
+        }
+    }
+    out.looped.assign(static_cast<std::size_t>(a_.nC), 0);
+    for (label c = 0; c < a_.nC; ++c)
+        if (!cellLoops_[static_cast<std::size_t>(c)].empty()) {
+            out.looped[static_cast<std::size_t>(c)] = 1;
+            ++out.nLoops;
+        }
+    if (out.nLoops > 0) out.cut = setRefinement(faceSplitCut);
+    return out;
+}
+
 }  // namespace
 
 std::uint64_t edgeKey(label a, label b) {
@@ -1158,6 +1328,14 @@ CutResult cutCellsByEdges(const PolyMesh& m, const std::vector<label>& cells, co
     static const std::vector<Vec3> noCentres;
     Cutter cutter(m, noCentres);
     return cutter.runEdges(cells, cutEdges, weights);
+}
+
+SplitPass splitCellsPass(const PolyMesh& m, const std::vector<label>& candidates, double minCos, double minSin,
+                         bool geometry, double snapTol) {
+    static const std::vector<Vec3> noCentres;
+    Cutter cutter(m, noCentres);
+    cutter.setSnapTol(snapTol);
+    return cutter.runSplit(candidates, minCos, minSin, geometry);
 }
 
 }  // namespace vela::utilities::cutter
