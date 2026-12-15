@@ -1228,10 +1228,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "fixedMultiPhaseHeatFlux" || t == "JohnsonJacksonParticleTheta" || t == "constantAlphaContactAngle" ||
             t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" ||
             t == "variableHeightFlowRate" || t == "multiphaseEuler::alphaContactAngle" ||
-            t == "turbulentIntensityKineticEnergyInlet" ||
-            t == "turbulentMixingLengthDissipationRateInlet" || t == "turbulentMixingLengthFrequencyInlet" ||
-            t == "adjointOutletPressure" || t == "atmBoundaryLayerInletK" || t == "atmBoundaryLayerInletEpsilon" ||
-            t == "rotatingTotalPressure" || t == "plenumPressure")
+            t == "turbulentIntensityKineticEnergyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||
+            t == "turbulentMixingLengthFrequencyInlet" || t == "adjointOutletPressure" ||
+            t == "atmBoundaryLayerInletK" || t == "atmBoundaryLayerInletEpsilon" || t == "rotatingTotalPressure" ||
+            t == "plenumPressure")
             wrongRank<T>(t, p, "scalar");
     }
     if constexpr (std::is_same_v<T, Vec3>) {
