@@ -524,6 +524,6 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 
 `fvSolution` solvers. See [numerics.md](numerics.md#linear-solvers-fvsolution).
 
-- PCG (PPCG, PPCR as PCG), PBiCGStab (PBiCG as PBiCGStab), smoothSolver, GAMG
+- PCG (PPCG, PPCR as PCG), PBiCGStab (PBiCG as PBiCGStab), smoothSolver, GAMG; coupled vector solves (`type coupled`, PBiCCCG)
 - preconditioners: none, diagonal, DIC, DILU (FDIC as DIC), GAMG
 - smoothers: GaussSeidel, symGaussSeidel, DIC, DILU, DICGaussSeidel (multicolour versions)

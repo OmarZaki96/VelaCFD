@@ -446,6 +446,17 @@ keys `nCellsInCoarsestLevel`, `nPreSweeps`, `nPostSweeps`, `nFinestSweeps`,
 | `GaussSeidel`, `symGaussSeidel`, `DILU` smoothers | multicolour Gauss-Seidel |
 | GAMG `DIC`, `DICGaussSeidel` smoothers | CPU: block DIC (then multicolour Gauss-Seidel); GPU: multicolour Gauss-Seidel |
 | smoothSolver `DIC` smoother | multicolour Gauss-Seidel |
+| `type coupled; solver PBiCCCG;` (vector tolerances) | coupled PBiCCCG, `DILU`/`diagonal`/`none` |
+
+`type coupled` (OpenFOAM's `fvMatrix::solveCoupled`) solves the components
+of a vector equation as one system: preconditioned bi-conjugate gradients
+whose step lengths sum over all components, every component normalised
+and tested against its own `tolerance`/`relTol` entry (the solve stops when
+all have converged). As in OpenFOAM, the matrix has one diagonal, with the
+x component of the boundary's diagonal coefficients for every component
+(different from a segregated solve on walls such as `slip`), and empty
+directions are solved too. Other coupled solvers (`PBiCICG`, smoothers),
+scalar fields, and meshes with cyclic or processor patches are refused.
 
 ## GPU-motivated differences from OpenFOAM
 
