@@ -1853,10 +1853,16 @@ subset_pair() {  # name dir expect args [vela-args]
     (cd "$WORK/$name.of" && subsetMesh $args >log.subsetMesh 2>&1) || {
         echo "FAIL $name: OpenFOAM subsetMesh failed"; fail=1; return; }
     # shellcheck disable=SC2086
-    (cd "$WORK/$name.vela" && "$BUILD/vela" subsetMesh $vargs >log.subsetMesh 2>&1) || {
+    local rc=0
+    (cd "$WORK/$name.vela" && "$BUILD/vela" subsetMesh $vargs >log.subsetMesh 2>&1) || rc=$?
+    if [ $rc = 2 ] && [ "${SUBSET_REFUSE_OK:-0}" = 1 ]; then
+        echo "refused $name: $(tail -1 "$WORK/$name.vela/log.subsetMesh")"
+        rm -rf "$WORK/$name.of" "$WORK/$name.vela"; return
+    fi
+    [ $rc = 0 ] || {
         echo "FAIL $name: vela subsetMesh failed:"; tail -3 "$WORK/$name.vela/log.subsetMesh"; fail=1; return; }
     local res ok=1
-    res=$(python3 "$HERE/compare_subset_mesh.py" "$WORK/$name.of" "$WORK/$name.vela" log.subsetMesh pre.log) || ok=0
+    res=$(python3 "$HERE/compare_subset_mesh.py" "$WORK/$name.of" "$WORK/$name.vela" log.subsetMesh pre.log log.topoSet log.blockMesh) || ok=0
     if [ "$expect" = pass ]; then
         if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "$WORK/$name.of" "$WORK/$name.vela"
         else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
@@ -1918,10 +1924,33 @@ PY
     subset_pair subsetMesh_oldInternalFaces "$S/wall" pass "c0 -overwrite"
     subset_pair subsetMesh_resultTime "$S/wall" pass "c0 -patch fixedWalls -resultTime 3"
     subset_pair subsetMesh_control "$S/wall" fail "c0 -patch fixedWalls" "c0 -patch movingWall"
+    # channel395 (two cyclic pairs, binary, #include'd field entries) at
+    # 6x5x4 per block, keeping 2 of every 3 cells: cyclic faces whose
+    # partner lost its cell become ordinary faces of the exposed patch
+    # ("Uncoupled N faces"); also a cellSet, faceSet and pointSet subset in
+    # hash order, and the per-class log.
+    cp -r "$TUT/incompressible/pimpleFoam/LES/channel395" "$S/cyc"
+    sed -i 's/(40 25 30)/(6 5 4)/' "$S/cyc/system/blockMeshDict"
+    (
+        cd "$S/cyc" && rm -rf 0 && cp -r 0.orig 0 && blockMesh >log.blockMesh 2>&1 &&
+            python3 - <<'PY' && topoSet >log.topoSet 2>&1
+cells = " ".join(str(i) for i in range(240) if i % 3)
+with open("system/topoSetDict", "w") as f:
+    f.write("FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }\n"
+            "actions (\n"
+            "{ name c0; type cellSet; action new; source labelToCell; value (%s); }\n"
+            "{ name big; type cellSet; action new; source labelToCell; value (%s); }\n"
+            "{ name fs; type faceSet; action new; source cellToFace; set big; option all; }\n"
+            "{ name ps; type pointSet; action new; source cellToPoint; set big; option all; }\n"
+            ");\n" % (cells, " ".join(str(i) for i in range(30, 240, 7))))
+PY
+    )
+    subset_pair subsetMesh_cyclic "$S/cyc" pass "c0 -overwrite"
+    subset_pair subsetMesh_cyclicPatch "$S/cyc" pass "c0 -patch bottomWall"
 
     # Every tutorial that runs subsetMesh: its Allrun up to subsetMesh with
     # OpenFOAM, then both subsetMesh with the tutorial's arguments.
-    n_ok=0
+    n_ok=0 n_refused=0
     while read -r allrun; do
         tut=$(dirname "$allrun")
         name=subsetMesh_$(echo "${tut#"$TUT"/}" | tr '/' '_')_$(basename "$allrun")
@@ -1944,12 +1973,16 @@ SH
         )
         args=$(grep -m1 subsetMesh "$allrun" | sed 's/.*subsetMesh//')
         before=$fail
-        subset_pair "$name" "$S/$name" pass "$args" >"$S/result.txt"
+        # A refusal (OpenFOAM's result undefined, e.g. generic patch
+        # entries left uninitialised on exposed faces) is reported, not
+        # failed.
+        SUBSET_REFUSE_OK=1 subset_pair "$name" "$S/$name" pass "$args" >"$S/result.txt"
         grep -v '^ok' "$S/result.txt" || true
-        [ $fail != "$before" ] || n_ok=$((n_ok + 1))
+        if grep -q '^refused' "$S/result.txt"; then n_refused=$((n_refused + 1))
+        elif [ $fail = "$before" ]; then n_ok=$((n_ok + 1)); fi
         rm -rf "$S/$name"
     done < <(grep -rl --include='All*' 'runApplication.*subsetMesh' "$TUT" | sort)
-    echo "ok   subsetMesh tutorials: $n_ok identical"
+    echo "ok   subsetMesh tutorials: $n_ok identical, $n_refused refused"
 fi
 
 # Runs both changeDictionary with the given dictionary and arguments on

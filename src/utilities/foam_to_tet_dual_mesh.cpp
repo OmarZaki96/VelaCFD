@@ -74,16 +74,6 @@ bool fileExists(const fs::path& p) {
     return fs::exists(p, ec) || fs::exists(fs::path(p.string() + ".gz"), ec);
 }
 
-// fileName::isBackup: "~" at the end, or extension bak/BAK/old/save.
-bool isBackup(const std::string& s) {
-    if (s.empty()) return false;
-    if (s.back() == '~') return true;
-    const auto dot = s.rfind('.');
-    if (dot == std::string::npos || dot == 0) return false;
-    const std::string ext = s.substr(dot + 1);
-    return ext == "bak" || ext == "BAK" || ext == "old" || ext == "save";
-}
-
 struct Kind {
     const char* vol;
     const char* point;

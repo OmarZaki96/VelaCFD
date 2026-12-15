@@ -188,4 +188,20 @@ GraphFormat graphFormat(const std::string& format, int precision, const char* to
 void writeGraph(const std::filesystem::path& dir, const std::string& name, const std::vector<double>& x,
                 const std::vector<double>& y, const GraphFormat& g);
 
+// "Overriding OptimisationSwitches according to controlDict" and its
+// entries, as OpenFOAM's Time prints them after "Create time".
+void printOptimisationSwitches(const io::ControlDict& control, const char* tool);
+
+// IOobject::readHeader on a file of a time directory: true if it starts
+// with a FoamFile header, else prints OpenFOAM's warning (location: the
+// time name) and returns false.
+bool checkHeader(const char* tool, const std::filesystem::path& file, const std::string& location,
+                 const std::string& name);
+
+// fileName::isBackup and a name OpenFOAM's readDir accepts.
+bool isBackup(const std::string& s);
+bool validFileName(const std::string& s);
+// The header warnings of OpenFOAM's IOobjectList for a time directory.
+void warnFilesWithoutHeader(const char* tool, const std::filesystem::path& dir, const std::string& location);
+
 }  // namespace vela::utilities

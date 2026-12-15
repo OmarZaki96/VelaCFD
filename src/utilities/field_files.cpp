@@ -7,6 +7,7 @@
 #include <cmath>
 #include <fstream>
 #include <iomanip>
+#include <iostream>
 #include <limits>
 #include <map>
 #include <memory>
@@ -1564,6 +1565,157 @@ std::vector<io::TimeDir> selectTimeRanges(const std::vector<io::TimeDir>& times,
     for (std::size_t i = 0; i < times.size(); ++i)
         if (sel[i]) out.push_back(times[i]);
     return out;
+}
+
+// Time::readDict: OptimisationSwitches in the controlDict are reported
+// entry by entry (simpleObjectRegistry::setValues), and an enabled
+// write-now signal says so. Prints nothing without them.
+void printOptimisationSwitches(const io::ControlDict& control, const char* tool) {
+    // DebugSwitches come first. Only switches known to be registered in
+    // the cases' libraries are printed (an unregistered one reads
+    // "<name> (unregistered)", which depends on what is loaded).
+    if (const io::Dictionary* ds = control.dict.findDict("DebugSwitches"); ds && !ds->empty()) {
+        static const std::set<std::string> registered = {"overset", "dynamicOversetFvMesh", "cellVolumeWeight"};
+        std::cout << "Overriding DebugSwitches according to controlDict\n";
+        for (const io::Entry* e : ds->entries()) {
+            if (e->isDict() || !registered.count(e->keyword()))
+                io::refuse(tool,
+                           "DebugSwitches entry " + e->keyword() + " (whether OpenFOAM registers it is not known)");
+            std::string v;
+            for (const io::Token& t : e->stream()) v += (v.empty() ? "" : " ") + t.toString();
+            std::string k = e->keyword();
+            if (k.size() < 15) k.resize(15, ' ');
+            std::cout << "    " << k << " " << v << ";\n\n";
+        }
+    }
+    if (const io::Dictionary* is = control.dict.findDict("InfoSwitches"); is && !is->empty())
+        io::refuse(tool, "InfoSwitches in the controlDict");
+    if (const io::Dictionary* os = control.dict.findDict("OptimisationSwitches"); os && !os->empty()) {
+        std::cout << "Overriding OptimisationSwitches according to controlDict\n";
+        for (const io::Entry* e : os->entries()) {
+            if (e->isDict()) io::refuse(tool, "OptimisationSwitches sub-dictionaries");
+            static const std::set<std::string> known = {"writeNowSignal",
+                                                        "stopAtWriteNowSignal",
+                                                        "fileModificationSkew",
+                                                        "fileModificationChecking",
+                                                        "commsType",
+                                                        "floatTransfer",
+                                                        "nProcsSimpleSum",
+                                                        "maxThreadFileBufferSize",
+                                                        "maxMasterFileBufferSize",
+                                                        "fileHandler"};
+            if (!known.count(e->keyword())) io::refuse(tool, "OptimisationSwitches entry " + e->keyword());
+            std::string v;
+            for (const io::Token& t : e->stream()) v += (v.empty() ? "" : " ") + t.toString();
+            std::string k = e->keyword();
+            if (k.size() < 15) k.resize(15, ' ');
+            std::cout << "    " << k << " " << v << ";\n\n";
+            if (e->keyword() == "writeNowSignal" && std::stol(v) >= 0)
+                std::cout << "sigWriteNow : Enabling writing upon signal " << v << "\n";
+            if (e->keyword() == "stopAtWriteNowSignal" && std::stol(v) >= 0)
+                std::cout << "sigStopAtWriteNow : Enabling writing and stopping upon signal " << v << "\n";
+            if (e->keyword() == "fileHandler" && v != "uncollated") io::refuse(tool, "fileHandler " + v);
+        }
+    }
+}
+
+// The absolute path OpenFOAM names a file by (from $PWD, like its cwd()).
+std::string absolutePath(const std::filesystem::path& p) {
+    if (p.is_absolute()) return p.lexically_normal().string();
+    std::filesystem::path cwd = std::filesystem::current_path();
+    if (const char* pwd = std::getenv("PWD")) {
+        std::error_code ec;
+        if (std::filesystem::equivalent(pwd, cwd, ec)) cwd = pwd;
+    }
+    return (cwd / p).lexically_normal().string();
+}
+
+// IOobject::readHeader on a file of a time directory: true if it starts
+// with a FoamFile header; else prints OpenFOAM's warning and returns false.
+bool checkHeader(const char* tool, const std::filesystem::path& file, const std::string& location,
+                 const std::string& name) {
+    const std::string text = io::readFileContents(file.string());
+    std::size_t i = 0, line = 1;
+    while (i < text.size()) {
+        const char c = text[i];
+        if (c == '\n') {
+            ++line, ++i;
+        } else if (std::isspace(static_cast<unsigned char>(c))) {
+            ++i;
+        } else if (text.compare(i, 2, "//") == 0) {
+            while (i < text.size() && text[i] != '\n') ++i;
+        } else if (text.compare(i, 2, "/*") == 0) {
+            const std::size_t e = text.find("*/", i + 2);
+            const std::size_t stop = e == std::string::npos ? text.size() : e + 2;
+            line += static_cast<std::size_t>(
+                std::count(text.begin() + static_cast<long>(i), text.begin() + static_cast<long>(stop), '\n'));
+            i = stop;
+        } else {
+            break;
+        }
+    }
+    const bool foamFile = text.compare(i, 8, "FoamFile") == 0 &&
+                          (i + 8 == text.size() || !(std::isalnum(static_cast<unsigned char>(text[i + 8])) ||
+                                                     text[i + 8] == '_' || text[i + 8] == '.'));
+    if (foamFile) {
+        static const std::regex format(R"(FoamFile\s*\{[^}]*\bformat\s+\w+\s*;)");
+        static const std::regex cls(R"(FoamFile\s*\{[^}]*\bclass\s+[A-Za-z0-9_:<>]+\s*;)");
+        const std::string head = text.substr(i, 4096);
+        if (!std::regex_search(head, format) || !std::regex_search(head, cls))
+            io::refuse(tool, file.string() + ": FoamFile header without format or class");
+        return true;
+    }
+    std::cout << "--> FOAM Warning : \n"
+                 "    From function bool Foam::IOobject::readHeader(Foam::Istream&)\n"
+                 "    in file db/IOobject/IOobjectReadHeader.C at line 118\n"
+                 "    Reading \""
+              << absolutePath(file) << "\" at line " << line
+              << "\n"
+                 "    First token could not be read or is not the keyword 'FoamFile'\n\n"
+                 "Check header is of the form:\n\n"
+                 "/*--------------------------------*- C++ -*----------------------------------*\\\n"
+                 "| =========                 |                                                 |\n"
+                 "| \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |\n"
+                 "|  \\\\    /   O peration     | Version:                                        |\n"
+                 "|   \\\\  /    A nd           | Website:  www.openfoam.com                      |\n"
+                 "|    \\\\/     M anipulation  |                                                 |\n"
+                 "\\*---------------------------------------------------------------------------*/\n"
+                 "FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       IOobject;\n"
+                 "    location    \""
+              << location << "\";\n    object      " << name
+              << ";\n}\n"
+                 "// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //\n\n";
+    return false;
+}
+
+// fileName::isBackup.
+bool isBackup(const std::string& s) {
+    if (s.empty()) return false;
+    if (s.back() == '~') return true;
+    const auto dot = s.rfind('.');
+    if (dot == std::string::npos || s.find('/', dot) != std::string::npos) return false;
+    const std::string ext = s.substr(dot + 1);
+    return ext == "bak" || ext == "BAK" || ext == "old" || ext == "save";
+}
+
+bool validFileName(const std::string& s) {
+    for (char c : s)
+        if (std::isspace(static_cast<unsigned char>(c)) || c == '"' || c == '\'' || c == '\\' || c == '/' || c == ';' ||
+            c == '{' || c == '}')
+            return false;
+    return !s.empty();
+}
+
+// IOobjectList of a time directory: the header warnings OpenFOAM prints, in
+// directory order.
+void warnFilesWithoutHeader(const char* tool, const std::filesystem::path& dir, const std::string& location) {
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+        std::string n = e.path().filename().string();
+        if (!validFileName(n) || isBackup(n) || !e.is_regular_file(ec)) continue;
+        if (n.size() > 3 && n.compare(n.size() - 3, 3, ".gz") == 0) n.resize(n.size() - 3);
+        checkHeader(tool, dir / n, location, n);
+    }
 }
 
 }  // namespace vela::utilities

@@ -257,8 +257,16 @@ int runCreatePatch(const std::vector<std::string>& argv) {
         std::vector<Patch> outPatches;
         std::vector<io::PatchInfo> outInfos;
         std::vector<std::vector<label>> outFaces;
+        // Kept: patches named in the dictionary, non-empty patches and
+        // coupled patches (the other half refers to them).
+        auto coupled = [](const std::string& t) {
+            return t == "cyclic" || t == "cyclicSlip" || t == "nonuniformTransformCyclic" || t == "cyclicAMI" ||
+                   t == "cyclicACMI" || t == "cyclicPeriodicAMI" || t == "processor" || t == "processorCyclic";
+        };
+        std::set<std::string> added;
+        for (const io::Dictionary& e : entries) added.insert(e.get<std::string>("name"));
         for (std::size_t p = 0; p < patches.size(); ++p) {
-            if (faces[p].empty()) {
+            if (faces[p].empty() && !added.count(patches[p].name) && !coupled(patches[p].type)) {
                 std::cout << "Removing zero-sized patch " << patches[p].name << " type " << patches[p].type
                           << " at position " << p << "\n";
                 continue;
@@ -267,7 +275,7 @@ int runCreatePatch(const std::vector<std::string>& argv) {
             outInfos.push_back(infos[p]);
             outFaces.push_back(faces[p]);
         }
-        std::cout << "Removing patches.\n";
+        std::cout << (outPatches.size() != patches.size() ? "Removing patches.\n" : "No patches removed.\n");
 
         // Renumber the boundary faces.
         PolyMesh out;

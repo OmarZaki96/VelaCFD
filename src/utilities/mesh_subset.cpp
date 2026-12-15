@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "mesh_subset.hpp"
 
+#include <iostream>
+#include <map>
 #include <stdexcept>
 
 #include "field_files.hpp"
+#include "par_hooks.hpp"
 #include "vela/io/notices.hpp"
 
 namespace vela::utilities {
@@ -54,47 +57,35 @@ std::vector<FaceEntry> faceEntries(const io::Dictionary& d, int fieldNc, const c
     return out;
 }
 
-// Patch dictionaries as OpenFOAM writes them back: totalPressure lists
-// U and phi when not the defaults, then rho, psi and gamma; fixedMean's
-// meanValue is a Function1 ("constant X").
-void writtenForm(io::PatchFieldData& pd, const std::string& path, const char* tool) {
-    io::Dictionary& d = pd.dict;
-    if (pd.type == "totalPressure") {
-        io::Dictionary out;
-        auto word = [&](const char* key, const char* def) {
-            const io::Entry* e = d.findEntry(key, false, false);
-            if (e && e->isStream()) return e->stream();
-            return io::TokenList{def[0] >= '0' && def[0] <= '9' ? io::Token::makeLabel(def[0] - '0')
-                                                                : io::Token::makeWord(def)};
-        };
-        out.set("type", d.lookupStream("type"));
-        for (const char* k : {"U", "phi"}) {
-            const io::Entry* e = d.findEntry(k, false, false);
-            if (e && e->isStream() && !(e->stream().size() == 1 && e->stream()[0].isWord(k))) out.set(k, e->stream());
-        }
-        out.set("rho", word("rho", "rho"));
-        out.set("psi", word("psi", "none"));
-        out.set("gamma", word("gamma", "1"));
-        for (const io::Entry* e : d.entries()) {
-            const std::string& k = e->keyword();
-            if (k == "type" || k == "U" || k == "phi" || k == "rho" || k == "psi" || k == "gamma" || k == "value")
-                continue;
-            if (e->isDict())
-                out.set(k, e->dict());
-            else
-                out.set(k, e->stream());
-        }
-        if (const io::Entry* e = d.findEntry("value", false, false)) out.set("value", e->stream());
-        d = std::move(out);
-    } else if (pd.type == "fixedMean") {
-        const io::Entry* e = d.findEntry("meanValue", false, false);
-        if (e && e->isStream() && e->stream().size() == 1 && e->stream()[0].isNumber()) {
-            io::TokenList t{io::Token::makeWord("constant"), e->stream()[0]};
-            d.set("meanValue", t);
-        } else if (!(e && e->isStream() && e->stream().size() == 2 && e->stream()[0].isWord("constant"))) {
-            io::refuse(tool, path + ": patch " + pd.name + ": fixedMean meanValue other than a constant");
-        }
-    }
+// The warning of OpenFOAM's basic conditions whose mapping constructor
+// gets faces it cannot map (exposed faces added to the patch). `real`:
+// the type is a real class (else a generic patch field, which is silent).
+void warnUnmapped(const std::string& type, bool real, const std::string& cls0, const std::string& field,
+                  const std::string& patch, const std::string& path, const char* tool) {
+    if (!real) return;
+    static const std::map<std::string, std::string> bases = {
+#include "patch_mapper_bases.inc"
+    };
+    const auto it = bases.find(type);
+    if (it == bases.end())
+        io::refuse(tool, path + ": patch " + patch + ": " + type +
+                             " gaining exposed faces (whether OpenFOAM warns is not decoded)");
+    const std::string& b = it->second;
+    if (b.empty()) return;
+    const int line = b == "fixedValue" ? 81 : b == "fixedGradient" ? 74 : b == "mixed" ? 80 : 63;
+    const char* t = cls0.find("SphericalTensor") != std::string::npos ? "Foam::SphericalTensor<double>"
+                    : cls0.find("SymmTensor") != std::string::npos    ? "Foam::SymmTensor<double>"
+                    : cls0.find("Tensor") != std::string::npos        ? "Foam::Tensor<double>"
+                    : cls0.find("Vector") != std::string::npos        ? "Foam::Vector<double>"
+                                                                      : "double";
+    const std::string cls = b + "FvPatchField";
+    std::cout << "--> FOAM Warning : \n    From function Foam::" << cls << "<Type>::" << cls << "(const Foam::" << cls
+              << "<Type>&, const Foam::fvPatch&, const Foam::DimensionedField<Type, Foam::volMesh>&, const "
+                 "Foam::fvPatchFieldMapper&) [with Type = "
+              << t << "]\n    in file fields/fvPatchFields/basic/" << b << "/" << cls << ".C at line " << line
+              << "\n    On field subset" << field << " patch " << patch << " patchField " << b
+              << " : mapper does not map all values.\n    To avoid this warning fully specify the mapping in derived "
+                 "patch fields.\n";
 }
 
 }  // namespace
@@ -192,11 +183,63 @@ void finishSubset(const PolyMesh& mesh, const io::MeshExtras& extras, MeshSubset
     }
 }
 
-io::FieldData subsetField(const io::FieldData& f, const PolyMesh& mesh, const MeshSubset& sub, const std::string& path,
-                          const io::WriteOptions& wo, const char* tool, bool newPatchesCalculated) {
-    const int nc = f.nComponents;
-    const auto internal = f.internalValues(static_cast<std::size_t>(mesh.nCells));
+io::FieldData subsetField(const io::FieldData& read, const PolyMesh& mesh, const MeshSubset& sub,
+                          const std::string& path, const io::WriteOptions& wo, const char* tool,
+                          bool newPatchesCalculated, const std::vector<std::string>& libNames, bool mapperWarnings) {
+    const int nc = read.nComponents;
+    const auto internal = read.internalValues(static_cast<std::size_t>(mesh.nCells));
     const auto& faces = sub.faces;
+    // The field as OpenFOAM holds it once read: constructor-time values,
+    // then every patch in the form its condition writes; the mapping below
+    // carries its per-face entries over. A new field: other top-level
+    // entries are not written.
+    io::FieldData f = read;
+    f.extra = io::Dictionary{};
+    evaluateUnsetPatchValues(f, internal, nc, mesh, wo, path, tool);
+    // With controlDict libs, their patch types are real classes, written
+    // in their own form.
+    std::vector<char> libForm(f.patches.size(), 0);
+    if (!libNames.empty()) {
+        for (std::size_t p = 0; p < f.patches.size(); ++p) {
+            const LibraryPatchType how = libraryPatchType(f.className, f.patches[p].type, libNames);
+            if (how == LibraryPatchType::unknown)
+                io::refuse(tool, path + ": patch " + mesh.patches[p].name + ": " + f.patches[p].type +
+                                     " with controlDict libs whose patch field types are not known");
+            libForm[p] = how == LibraryPatchType::library;
+        }
+        decomposeLibraryForms(f, path, mesh, wo, libNames, tool);
+        // A value the library form writes last is held outside the
+        // dictionary: put it there for the mapping.
+        const char* ltype = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
+        for (std::size_t p = 0; p < f.patches.size(); ++p) {
+            io::PatchFieldData& pd = f.patches[p];
+            if (!libForm[p] || !pd.hasValue || pd.dict.findEntry("value", false, false)) continue;
+            pd.dict.setText("value", dictFieldText(f.patchValues(p, static_cast<std::size_t>(mesh.patches[p].size)), nc,
+                                                   ltype, wo));
+        }
+    }
+    for (std::size_t p = 0; p < f.patches.size(); ++p) {
+        io::PatchFieldData& pd = f.patches[p];
+        const Patch& mp = mesh.patches[p];
+        if (pd.type == "empty" || libForm[p]) continue;
+        std::vector<double> pi;
+        for (label i = 0; i < mp.size; ++i) {
+            const label c = mesh.owner[static_cast<std::size_t>(mp.start + i)];
+            for (int k = 0; k < nc; ++k) pi.push_back(internal[static_cast<std::size_t>(c * nc + k)]);
+        }
+        bool owner = true;
+        for (std::size_t q = 0; q < mesh.patches.size(); ++q)
+            if (!mp.coupling.neighbourPatch.empty() && mesh.patches[q].name == mp.coupling.neighbourPatch)
+                owner = p < q;
+        try {
+            writtenForm(pd, pi, nc, mp.size, owner, wo, path + ": patch " + mp.name, tool, f.name);
+        } catch (const io::UnsupportedError&) {
+            throw;
+        } catch (const std::exception& e) {
+            io::refuse(tool, std::string("cannot read the field as OpenFOAM does: ") + e.what());
+        }
+        if (pd.type != "cyclicAMI" && noValuePatchTypes().count(pd.type)) pd.hasValue = false;
+    }
     io::FieldData o = f;
     o.internalUniform = false;
     o.internal.clear();
@@ -232,6 +275,7 @@ io::FieldData subsetField(const io::FieldData& f, const PolyMesh& mesh, const Me
         pd.type = src.type;
         pd.dict = src.dict;
         pd.typeInPlace = src.typeInPlace;
+        pd.valueInPlace = src.valueInPlace;
         if (src.type == "empty") {
             pd.hasValue = src.hasValue;
             o.patches.push_back(std::move(pd));
@@ -241,16 +285,31 @@ io::FieldData subsetField(const io::FieldData& f, const PolyMesh& mesh, const Me
         const label nOrig = mesh.patches[q].size;
         const label firstExposed = sp.firstExposed;
         const bool gotExposed = firstExposed >= 0;
+        if (mapperWarnings && gotExposed && pp.start + pp.size > firstExposed)
+            warnUnmapped(src.type, libForm[q] || finiteVolumeTypes().count(src.type), read.className, read.name,
+                         pp.name, path, tool);
+        const bool real = libForm[q] || finiteVolumeTypes().count(src.type);
+        const bool ffp = src.type == "fixedFluxPressure" && !libForm[q];
         std::map<std::string, std::vector<double>> mapped;
         for (const FaceEntry& e : faceEntries(src.dict, nc, tool)) {
             const std::vector<double> full = io::readPatchEntry(src.dict, e.key, e.nc, static_cast<std::size_t>(nOrig));
-            if (gotExposed && e.nc != nc)
+            const bool exposedHere = gotExposed && pp.start + pp.size > firstExposed;
+            if (exposedHere && e.nc != nc)
                 io::refuse(tool,
                            path + ": patch " + pp.name + " entry " + e.key + " has a different type than the field");
+            // A generic patch field maps its other entries into fresh,
+            // uninitialised lists: no defined values on the new faces.
+            if (exposedHere && !real && e.key != "value")
+                io::refuse(tool, path + ": patch " + pp.name + ": generic " + src.type + " entry " + e.key +
+                                     " on exposed faces (OpenFOAM leaves it uninitialised)");
+            // fixedFluxPressure zeroes the gradient of unmapped faces.
+            const bool zeroExposed = ffp && e.key == "gradient";
             std::vector<double> v;
             for (label i = 0; i < pp.size; ++i) {
                 const SubsetFace& nf = faces[static_cast<std::size_t>(pp.start + i)];
-                if (gotExposed && pp.start + i >= firstExposed) {
+                if (gotExposed && pp.start + i >= firstExposed && zeroExposed) {
+                    for (int k = 0; k < nc; ++k) v.push_back(0.0);
+                } else if (gotExposed && pp.start + i >= firstExposed) {
                     const label c = nf.flip ? mesh.neighbour[static_cast<std::size_t>(nf.orig)]
                                             : mesh.owner[static_cast<std::size_t>(nf.orig)];
                     for (int k = 0; k < nc; ++k) v.push_back(internal[static_cast<std::size_t>(c * nc + k)]);
@@ -269,40 +328,43 @@ io::FieldData subsetField(const io::FieldData& f, const PolyMesh& mesh, const Me
                 pd.dict.setText(e.key, dictFieldText(v, e.nc, e.type, wo));
             }
         }
-        // The value entry OpenFOAM writes for the type.
-        if (noValuePatchTypes().count(pd.type)) {
+        // fixedFluxPressure's mapping constructor re-evaluates the value:
+        // patch internal + gradient/deltaCoeffs (the gradient all zero here).
+        if (ffp && pd.hasValue) {
+            for (double g : mapped["gradient"])
+                if (g != 0)
+                    io::refuse(tool, path + ": patch " + pp.name + ": fixedFluxPressure with a nonzero gradient");
+            pd.value.clear();
+            for (label i = 0; i < pp.size; ++i) {
+                const SubsetFace& nf = faces[static_cast<std::size_t>(pp.start + i)];
+                const bool exp = gotExposed && pp.start + i >= firstExposed;
+                const label c = exp && nf.flip ? mesh.neighbour[static_cast<std::size_t>(nf.orig)]
+                                               : mesh.owner[static_cast<std::size_t>(nf.orig)];
+                pd.value.push_back(internal[static_cast<std::size_t>(c)]);
+            }
+            pd.valueUniform = false;
+            pd.dict.setText("value", dictFieldText(pd.value, 1, "scalar", wo));
+        }
+        // uniformFixedValue re-evaluates its Function1 (a constant here)
+        // on every face after mapping, exposed faces included.
+        if (!libForm[q] && pd.type == "uniformFixedValue" && pd.hasValue && src.value.size() >= std::size_t(nc)) {
+            pd.value.clear();
+            for (label i = 0; i < pp.size; ++i)
+                pd.value.insert(pd.value.end(), src.value.begin(), src.value.begin() + nc);
+            pd.valueUniform = false;
+            pd.dict.setText("value", dictFieldText(pd.value, nc,
+                                                   nc == 1   ? "scalar"
+                                                   : nc == 3 ? "vector"
+                                                   : nc == 6 ? "symmTensor"
+                                                             : "tensor",
+                                                   wo));
+        }
+        // The value entry OpenFOAM writes for the type (library forms
+        // keep theirs).
+        if (!libForm[q] && noValuePatchTypes().count(pd.type)) {
             pd.hasValue = false;
             pd.value.clear();
-        } else if (pd.type == "uniformFixedValue") {
-            // Re-evaluated from uniformValue (a constant).
-            const io::TokenList& t = src.dict.lookupStream("uniformValue");
-            std::size_t i = t.size() > 0 && t[0].isWord("constant") ? 1 : 0;
-            std::vector<double> c;
-            if (i < t.size() && t[i].isPunct('(')) {
-                for (++i; i < t.size() && !t[i].isPunct(')'); ++i) c.push_back(t[i].number());
-            } else if (i < t.size()) {
-                c.push_back(t[i].number());
-            }
-            if (static_cast<int>(c.size()) != nc)
-                io::refuse(tool, path + ": patch " + pp.name + ": uniformValue other than a constant");
-            pd.hasValue = true;
-            pd.valueUniform = false;
-            pd.value.clear();
-            for (label i2 = 0; i2 < pp.size; ++i2) pd.value.insert(pd.value.end(), c.begin(), c.end());
-        } else if (!pd.hasValue) {
-            const char* key = pd.type == "totalPressure" ? "p0"
-                              : pd.type == "inletOutlet" ? "inletValue"
-                              : pd.type == "outletInlet" ? "outletValue"
-                                                         : nullptr;
-            if (key && mapped.count(key)) {
-                pd.hasValue = true;
-                pd.valueUniform = false;
-                pd.value = mapped[key];
-            } else if (pd.type == "fixedFluxPressure") {
-                io::refuse(tool, path + ": patch " + pp.name + ": fixedFluxPressure without a value");
-            }
         }
-        writtenForm(pd, path, tool);
         o.patches.push_back(std::move(pd));
     }
     return o;
