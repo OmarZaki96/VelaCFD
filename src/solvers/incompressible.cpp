@@ -1579,6 +1579,7 @@ void IncompressibleSolver::writeFields() {
     case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT());
     writeMovedPoints();
     writeRefinedMesh();
+    writeLayerMesh();
     fvOptions_->write(case_.dir() + "/" + time_->timeName());
     writeExtraFiles(case_.dir() + "/" + time_->timeName());
     {

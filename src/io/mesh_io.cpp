@@ -224,6 +224,12 @@ std::string meshInstanceDir(const std::string& caseDir, const std::string& regio
     return polyMeshDir(caseDir, region);
 }
 
+std::vector<std::pair<std::string, Dictionary>> readNamedDictListFile(const std::string& path) {
+    FileHeader h;
+    Lexer lx = openListFile(path, h);
+    return readNamedDictList(lx);
+}
+
 std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* patches) {
     FileHeader h;
     Lexer lx = openListFile((fs::path(dir) / "boundary").string(), h);
@@ -367,7 +373,7 @@ std::string meshNote(const PolyMesh& m) {
 }  // namespace
 
 void writePoints(const std::vector<Vec3>& points, const std::string& dir, const std::string& location,
-                 const WriteOptions& opts) {
+                 const WriteOptions& opts, const std::string& object) {
     std::error_code ec;
     fs::create_directories(fs::path(dir), ec);
     std::vector<double> xyz(points.size() * 3);
@@ -380,10 +386,10 @@ void writePoints(const std::vector<Vec3>& points, const std::string& dir, const 
     // utilities; see WriteOptions::pointsMinPrecision).
     WriteOptions popts = opts;
     if (popts.precision > 0 && popts.precision < opts.pointsMinPrecision) popts.precision = opts.pointsMinPrecision;
-    std::string s = fileHeader("vectorField", location, "points", popts);
+    std::string s = fileHeader("vectorField", location, object, popts);
     appendScalarList(s, xyz.data(), points.size(), 3, popts);
     s += fileFooter();
-    writeFileContents((fs::path(dir) / "points").string(), s, opts.compress);
+    writeFileContents((fs::path(dir) / object).string(), s, opts.compress);
 }
 
 void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOptions& opts, const MeshExtras* extras,

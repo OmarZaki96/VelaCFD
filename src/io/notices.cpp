@@ -359,7 +359,7 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         // OpenFOAM.org 10+: "mover", "topoChanger", "distributor".
         const bool orgMotion = d.found("mover") || d.found("topoChanger") || d.found("distributor");
         const bool motionType = type == "dynamicMotionSolverFvMesh" || type == "dynamicMultiMotionSolverFvMesh" ||
-                                type == "dynamicOversetFvMesh";
+                                type == "dynamicOversetFvMesh" || type == "dynamicMotionSolverTopoFvMesh";
         const bool supported = (movingMesh && motionType) || (refiningMesh && type == "dynamicRefineFvMesh") ||
                                (interfaceTracking && type == "interfaceTrackingFvMesh");
         if (orgMotion || (type != "staticFvMesh" && !supported))

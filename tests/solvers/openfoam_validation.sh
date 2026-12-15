@@ -62,6 +62,8 @@ cases=()
 # Per-case overrides (defaults: max difference 1e-6 of the reference, and a
 # must-fail control with nu x 1.001).
 declare -A tolerance=() controlNu=() velaEnv=() refined=() zoneCheck=() postCheck=() preload=() bodyTolerance=()
+# Cases whose <t>/polyMesh must equal OpenFOAM's (layer addition/removal).
+declare -A layerMesh=()
 # Cases with function objects (postCheck, or preload when there are no
 # tables to compare): Ubuntu's OpenFOAM v1912 aborts
 # in functionObjectList::read() (dictionary::digest() fails on its SHA1
@@ -1545,6 +1547,37 @@ PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
 EOF
 cases+=("channelPeriodicAMI pimpleFoam velaPimple 0.1 U p phi k epsilon nut")
 tolerance[channelPeriodicAMI]=1e-9
+
+# sphereDropLayers: the compressibleInterDyMFoam sphereDrop mesh (wedge,
+# split cyclicAMI) with its dynamicMotionSolverTopoFvMesh: two
+# layerAdditionRemoval modifiers and displacementLayeredMotion (oneSided
+# regions following the sphere). v1912 cannot run the tutorial's
+# two-phase thermo, so the gate is single-phase pimpleFoam with the sphere
+# prescribed (sphere_drop_pimple.py). OpenFOAM runs to 0.0025 in the
+# preparation (no topology change yet); both codes then restart there and
+# run 34 steps: a layer is added at the top at 0.00265 and one removed at
+# the bottom at 0.0041. The mesh at 0.0042 (topology, points, points0,
+# meshModifiers' oldLayerThickness) must equal OpenFOAM's.
+sphereDropLayersCase() {  # dst
+    local c=$1
+    newCase "$TUT/multiphase/compressibleInterDyMFoam/laminar/sphereDrop" "$c"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+        createPatch -overwrite > log.createPatch 2>&1 && mergeOrSplitBaffles -overwrite > log.mergeOrSplitBaffles 2>&1 &&
+        rm -rf 0 && cp -r 0.orig 0 && ln -sf ../../include/meshModifiers constant/polyMesh/meshModifiers) ||
+        { echo "sphereDropLayersCase $c: mesh generation failed"; exit 1; }
+    python3 "$HERE/sphere_drop_pimple.py" "$c"
+    fd -entry endTime -set 0.0025 "$c/system/controlDict"
+    fd -entry writeInterval -set 50 "$c/system/controlDict"
+    (cd "$c" && pimpleFoam > log.start 2>&1) || { echo "sphereDropLayersCase $c: start run failed"; exit 1; }
+    fd -entry startFrom -set latestTime "$c/system/controlDict"
+    fd -entry endTime -set 0.0042 "$c/system/controlDict"
+    fd -entry writeInterval -set 84 "$c/system/controlDict"  # time index 84 = 0.0042
+}
+sphereDropLayersCase "$WORK/sphereDropLayers"
+cases+=("sphereDropLayers pimpleFoam velaPimple 0.0042 U p phi")
+tolerance[sphereDropLayers]=1e-8
+layerMesh[sphereDropLayers]=1e-10
 
 # mixerVesselAMI2D: a rotor zone turning inside a stator (solidBody
 # rotatingMotion, dynamicMotionSolverFvMesh) with a sliding cyclicAMI
@@ -3156,6 +3189,9 @@ for entry in "${cases[@]}"; do
     echo "== $name (vela as $ofSolver, t = $t)"
     tol=${tolerance[$name]:-1e-6}
     cmpFields "$v" "$c" "$t" "$tol" $fields || fail=1
+    if [ -n "${layerMesh[$name]:-}" ]; then
+        python3 "$HERE/compare_layer_mesh.py" "$v/$t/polyMesh" "$c/$t/polyMesh" "${layerMesh[$name]}" || fail=1
+    fi
     if [ -n "${zoneCheck[$name]:-}" ]; then
         # shellcheck disable=SC2086
         python3 "$HERE/compare_zones.py" "$v" "$c" ${zoneCheck[$name]} || fail=1

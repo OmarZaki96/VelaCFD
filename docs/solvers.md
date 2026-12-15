@@ -842,6 +842,43 @@ a refined `constant/polyMesh` and `cyclic` patches in decomposed runs,
 with `cyclic` patches, the function objects not listed above, and refinement in solvers other than
 `pimpleFoam`, `interFoam` and `rhoPimpleFoam`.
 
+## Layer addition and removal
+
+`pimpleFoam` runs `dynamicFvMesh dynamicMotionSolverTopoFvMesh` meshes
+whose `polyMesh/meshModifiers` lists `layerAdditionRemoval` modifiers
+(`faceZoneName`, `minLayerThickness`, `maxLayerThickness`,
+`thicknessFromVolume false`, `active`), moved by `motionSolver
+displacementLayeredMotion` (cellZone `regions` with `interpolationScheme
+oneSided`, the zone boundaries `uniformFollow` a patch or `slip`), as in
+the sphereDrop tutorial. As in OpenFOAM v1912:
+
+- Each modifier checks the average thickness of the cell layer next to its
+  faceZone (on the points at the start of the step) at every step but the
+  first after a start: above `maxLayerThickness` and growing, a layer is
+  split at 30% of its thickness (the new cells take the velocity and
+  pressure of the cell they split from, the faces their fluxes); below
+  `minLayerThickness` and shrinking, the layer is merged into the cells
+  beyond it (volume-weighted values).
+- Cells, faces and points are numbered as OpenFOAM numbers them, so the
+  written meshes are the same files.
+- Once the topology has changed, every write time gets the whole mesh,
+  `points0` and `meshModifiers` with each modifier's `oldLayerThickness`;
+  a restart reads them and may change the topology in its first step.
+- On wedge meshes v1912 corrects the layered points with the wedge
+  correction of the current points; Vela does the same.
+
+Gate sphereDropLayers (tests/solvers/openfoam_validation.sh): the
+sphereDrop mesh with a prescribed sphere motion in pimpleFoam (v1912
+cannot run the tutorial's two-phase thermo), restarted from OpenFOAM's
+0.0025 through a layer addition and a layer removal: identical meshes,
+velocity within 2e-10.
+
+Not yet (refused with `[dynamicMesh]`): other mesh modifiers,
+`thicknessFromVolume true`, other motion solvers with
+`dynamicMotionSolverTopoFvMesh`, decomposed runs, other
+`displacementLayeredMotion` interpolation schemes and boundary
+conditions, and solvers other than `pimpleFoam`.
+
 ## Turbulence models
 
 `constant/turbulenceProperties` (or `momentumTransport`) selects the model:
