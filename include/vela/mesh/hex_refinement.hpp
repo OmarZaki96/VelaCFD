@@ -60,12 +60,24 @@ public:
     // protected; throws std::runtime_error if one has a face of more than 4
     // corners.
     explicit HexRefinement(const PolyMesh& mesh);
+    // Starts from an already refined mesh without a refinement history
+    // (snappyHexMesh writes cellLevel and pointLevel, no
+    // refinementHistory): as OpenFOAM's hexRef8 then, every cell is a root
+    // of the split tree at its own level, so later refinement can be undone
+    // but the starting cells are never merged. A cell's anchors are its
+    // points of level <= its level; the hanging points on its edges and
+    // faces become the engine's edge midpoints and face centres. Throws
+    // std::runtime_error for cells dynamicRefineFvMesh would protect (not 8
+    // anchors, a face of more than 4 anchors) and for coupled patches.
+    HexRefinement(const PolyMesh& mesh, const std::vector<label>& cellLevel, const std::vector<label>& pointLevel);
 
     const PolyMesh& mesh() const { return mesh_; }
     const std::vector<label>& cellLevel() const { return cellLevel_; }
     const std::vector<label>& pointLevel() const { return pointLevel_; }
     // The shortest edge of the starting (level-0) cells.
     scalar level0Edge() const { return level0Edge_; }
+    // OpenFOAM reads it from polyMesh/level0Edge when present.
+    void setLevel0Edge(scalar e) { level0Edge_ = e; }
     // Per cell: protected from refinement (not a hexahedron).
     bool isProtected(label cell) const { return frozen_[static_cast<std::size_t>(cell)] >= 0; }
     label nProtected() const { return static_cast<label>(frozenFaces_.size()); }
