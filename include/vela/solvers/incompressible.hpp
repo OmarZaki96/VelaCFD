@@ -64,13 +64,17 @@ public:
     // A restart with adjustTimeStep: the time step and the previous one, as
     // written in <time>/uniform/time.
     void setRestartDeltaT(double dt, double dt0) {
-        dt_ = dt;
+        dt_ = initDt_ = dt;
         dt0_ = dt0;
     }
 
     double value() const { return t_; }
     double deltaT() const { return dt_; }
     double deltaT0() const { return dt0_; }
+    // OpenFOAM's Time::deltaT0() as written in uniform/time: the previous
+    // step, and in the first step the time step the run started with
+    // (controlDict's, or the restart's) before any adjustment.
+    double writtenDeltaT0() const { return writtenDt0_; }
     long long timeIndex() const { return index_; }
     // The time index of the start time (<start>/uniform/time, 0 without).
     long long startTimeIndex() const { return startIndex_; }
@@ -115,6 +119,7 @@ private:
     io::ControlDict control_;
     double userScale_ = 1;
     double start_, t_, dt_, dt0_, lastDt_ = 0;
+    double initDt_ = 0, writtenDt0_ = 0;
     long long index_, startIndex_;
     long long writeTimeIndex_ = 0;
     bool writeTime_ = false;
@@ -176,6 +181,12 @@ struct PressureCorrectorOptions {
     // limits applied after the continuity equation.
     bool parcelPRgh = false;
     const scalar* Srho = nullptr;
+    // OpenFOAM 13 massSource fvModels: each cell's mass rate (kg/s, not
+    // divided by the volume), added with Srho (null: none).
+    const scalar* Smass = nullptr;
+    // OpenFOAM 13 clouds with `rho semiImplicit`: Srho enters as
+    // Sp(neg(S) S/p, p) + pos0(S) S (implicit only where mass leaves).
+    bool SrhoSemi13 = false;
     // rhoReactingBuoyantFoam's p_rgh corrector: no reference level, and
     // correctRho, dpdt and the continuity equation after the solution.
     bool reactingBuoyant = false;

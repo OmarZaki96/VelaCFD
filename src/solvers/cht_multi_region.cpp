@@ -1198,7 +1198,26 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     case_ = std::make_unique<io::Case>(caseDir);
     const io::ControlDict& control = case_->control();
     const io::TimeDir t0 = io::startTimeDir(caseDir, control);
-    time_ = std::make_unique<RunTime>(control, t0.value);
+    // A restart: the time index and time steps of <start>/uniform/time, as
+    // OpenFOAM's Time (the initial time-step adjustment is only done at
+    // index 0; with adjustTimeStep the run continues from the written step).
+    long long startIndex = 0;
+    double restartDt = 0, restartDt0 = 0;
+    {
+        const std::string tf = case_->dataDir() + "/" + t0.name + "/uniform/time";
+        if (io::fileExists(tf)) {
+            io::ParseOptions po;
+            po.caseDir = caseDir;
+            const io::Dictionary d = io::readDictionary(tf, po);
+            std::int64_t idx = 0;
+            if (d.readIfPresent("index", idx)) startIndex = std::max<long long>(0, idx);
+            d.readIfPresent("deltaT", restartDt);
+            d.readIfPresent("deltaT0", restartDt0);
+        }
+    }
+    time_ = std::make_unique<RunTime>(control, t0.value, startIndex);
+    if (control.adjustTimeStep && restartDt > 0)
+        time_->setRestartDeltaT(restartDt, restartDt0 > 0 ? restartDt0 : restartDt);
     log_ << "Create time\n\n";
 
     // Fluid regions first, then solid regions (each in the listed order),
@@ -2415,7 +2434,7 @@ void ChtMultiRegionSolver::write() {
             fields.push_back(&bd);
         }
         for (const auto& d : od) fields.push_back(&d);
-        r.cs->writeTime(time_->value(), fields, time_->timeIndex(), time_->deltaT());
+        r.cs->writeTime(time_->value(), fields, time_->timeIndex(), time_->deltaT(), time_->writtenDeltaT0());
         r.options->write(r.cs->dir() + "/" + io::timeName(time_->value(), case_->control()) + "/" + r.name);
     }
 }

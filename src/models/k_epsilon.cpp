@@ -17,6 +17,7 @@
 #include "vela/core/fill.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -1124,6 +1125,10 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
 WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, bool withNormals,
                               const WallDistance* previous) {
     bool correctWalls = true;
+    // OpenFOAM 13 corrects the wave by a second, wall-face wave instead
+    // (incompressible Foundation cases, as the OpenFOAM 13 RAS forms).
+    const bool of13 = io::foundationDialect() && (mc.services.rho() == nullptr || io::foundationCompressibleForms());
+    label nCorrectors13 = of13 ? 2 : -1;
     const io::Dictionary* adCoeffs = nullptr;
     if (const io::Dictionary* wd = mc.schemes.dict().findDict("wallDist")) {
         const std::string method = wd->getOrDefault<std::string>("method", "meshWave");
@@ -1140,6 +1145,7 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
                                      " is not implemented (use meshWave or advectionDiffusion)");
         }
         correctWalls = predictor->getOrDefault<bool>("correctWalls", true);
+        if (of13) nCorrectors13 = predictor->getOrDefault<label>("nCorrectors", 2);
         // nRequired: the wall normals are computed whenever a model needs them.
         wd->getOrDefault<bool>("nRequired", false);
     }
@@ -1163,7 +1169,8 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
         pg.faceCentres[f] = geom.faceCentres[ff];
         pg.faceAreas[f] = geom.faceAreas[ff];
     }
-    WallDistance out = meshWaveWallDistance(pm, pg, correctWalls, &fvm.couplings(), withNormals);
+    WallDistance out = meshWaveWallDistance(pm, pg, correctWalls && nCorrectors13 < 0, &fvm.couplings(), withNormals);
+    if (nCorrectors13 >= 0) foundationCorrectWallDistance(pm, pg, nCorrectors13, out);
     if (adCoeffs) advectionDiffusionWallDistance(mc, *adCoeffs, out, withNormals);
     return out;
 }
@@ -1294,6 +1301,62 @@ void epsilonWallFunction(const WallData& wall, const WallFunctionCoeffs& wf, sca
             p.size, VELA_LAMBDA(label i) {
                 if (!fw || wallFunctionWeightTolerance < fw[bstart + i]) eb[bstart + i] = ei[m.owner[start + i]];
             });
+        EddyViscosity::fixPatchValues(epsilon, pi);
+    }
+}
+
+void foundationEpsilonWallFunction(const WallData& wall, const WallFunctionCoeffs& wf, scalar nu0, const scalar* vf,
+                                   const fv::volScalarField& k, const fv::volScalarField& nut,
+                                   const fv::volVectorField& U, fv::volScalarField& epsilon, Array<scalar>& G,
+                                   const std::vector<label>& patches) {
+    if (wall.nWallCells == 0) return;
+    if (!wall.faceWeight.empty())
+        io::refuse("epsilonWallFunction", "OpenFOAM 13 wall functions on cyclicACMI walls are not supported");
+    const FvMeshView m = k.context().mesh().view();
+    const scalar kappa = wf.kappa, yPlusLam = wf.yPlusLam();
+    const scalar Cmu25 = std::pow(wf.Cmu, scalar(0.25)), Cmu75 = std::pow(wf.Cmu, scalar(0.75));
+    const scalar* y = wall.y.data();
+    const scalar* ki = k.internal().data();
+    const scalar* nutb = nut.boundary().data();
+    const Vec3* Ui = U.internal().data();
+    const Vec3* Ub = U.boundary().data();
+    const label* cells = wall.wallCells.data();
+    const label* off = wall.wallOffsets.data();
+    const label* faces = wall.wallFaces.data();
+    scalar* ei = epsilon.internal().data();
+    scalar* g = G.data();
+    parallel_for(
+        wall.nWallCells, VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            const scalar kc = ki[c];
+            scalar sumSw = 0, sumEps = 0, sumG = 0;
+            for (label j = off[i]; j < off[i + 1]; ++j) {
+                const label b = faces[j];
+                const label f = m.nInternalFaces + b;
+                const scalar nu = vf ? vf[b] : nu0;
+                const scalar yPlus = Cmu25 * y[b] * std::sqrt(kc) / nu;
+                scalar gf = 0, ef = 0;
+                if (yPlus > yPlusLam) {
+                    const scalar magGradUw = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
+                    gf = (nutb[b] + nu) * magGradUw * Cmu25 * std::sqrt(kc) / (kappa * y[b]);
+                    ef = Cmu75 * kc * std::sqrt(kc) / (kappa * y[b]);
+                } else {
+                    ef = 2 * kc * nu / (y[b] * y[b]);
+                }
+                const scalar a = m.magSf[f];
+                sumSw += a;
+                sumEps += a * ef;
+                sumG += a * gf;
+            }
+            const scalar d = sumSw > scalar(1e-300) ? sumSw : scalar(1e-300);
+            ei[c] = sumEps / d;
+            g[c] = sumG / d;
+        });
+    scalar* eb = epsilon.boundary().data();
+    for (label pi : patches) {
+        const Patch& p = k.context().patches()[pi];
+        const label start = p.start, bstart = p.start - m.nInternalFaces;
+        parallel_for(p.size, VELA_LAMBDA(label i) { eb[bstart + i] = ei[m.owner[start + i]]; });
         EddyViscosity::fixPatchValues(epsilon, pi);
     }
 }
@@ -1501,7 +1564,7 @@ KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
         }
     }
     wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres, epsWall,
-                         fixedInternalValuePatches(epsData_));
+                         fixedInternalValuePatches(epsData_), foundation_);
     setLowReCorrection(wall_, epsData_, mc.U.context());
 
     patchInternalStart(epsilon_, epsWallPatches_);
@@ -1516,8 +1579,24 @@ void KEpsilon::storeOldTimes() {
     epsilon_.storeOldTime();
 }
 
+// OpenFOAM 13's boundEpsilon: epsilon >= Cmu k^2/(nutMaxCoeff nu) on the
+// cells (nutMaxCoeff 1e5), so that nut stays below nutMaxCoeff nu.
+void KEpsilon::boundEpsilon13() {
+    const label nc = k_.context().nCells();
+    const scalar Cmu = Cmu_, nutMax = nutMaxCoeff13_, nu0 = nu_;
+    const scalar* ki = k_.internal().data();
+    const scalar* nuc = nuCells();
+    scalar* ei = epsilon_.internal().data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar b = (Cmu * (ki[c] * ki[c])) / (nutMax * (nuc ? nuc[c] : nu0));
+            if (ei[c] < b) ei[c] = b;
+        });
+}
+
 void KEpsilon::correctNutPlus(const fv::volScalarField* extra) {
     const fv::FvView v = k_.context().view();
+    if (foundation_ && !extra) boundEpsilon13();
     const scalar Cmu = Cmu_;
     const scalar* ki = k_.internal().data();
     const scalar* kb = k_.boundary().data();
@@ -1550,6 +1629,10 @@ void KEpsilon::correctNutPlus(const fv::volScalarField* extra) {
 }
 
 void KEpsilon::epsilonWallFunction(Array<scalar>& G) {
+    if (foundation_) {
+        models::foundationEpsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
+        return;
+    }
     models::epsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
 }
 
@@ -1608,10 +1691,16 @@ void KEpsilon::correct(bool finalIter) {
         const scalar* ei = epsilon_.internal().data();
         const scalar* gn = GbyNu.data();
         const bool rng = rng_;
+        // OpenFOAM 13: C1 G epsilon/k with G after the wall functions (v1912:
+        // C1 GbyNu Cmu k).
+        const bool of13 = foundation_ && !rng_;
+        const scalar* gw = G.data();
         const scalar Cmu = Cmu_, eta0 = eta0_, beta = beta_;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
-                if (rng) {
+                if (of13) {
+                    sup[c] = ((C1 * gw[c]) * ei[c]) / ki[c];
+                } else if (rng) {
                     const scalar eta = std::sqrt(std::abs(gn[c])) * ki[c] / ei[c];
                     const scalar eta3 = eta * (eta * eta);
                     const scalar R = (eta * (-eta / eta0 + scalar(1))) / (beta * eta3 + scalar(1));
@@ -1637,7 +1726,10 @@ void KEpsilon::correct(bool finalIter) {
         relax(eqn, finalIter);
         if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
-        bound(epsilon_, epsilonMin_);
+        if (foundation_)
+            boundEpsilon13();
+        else
+            bound(epsilon_, epsilonMin_);
     }
 
     // Turbulent kinetic energy equation.

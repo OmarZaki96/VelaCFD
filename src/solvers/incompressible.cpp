@@ -88,6 +88,7 @@ RunTime::RunTime(const io::ControlDict& control, double startTime, long long sta
         start_ = t_ = startTime / userScale_;
         dt_ = dt0_ = control_.deltaT;
     }
+    initDt_ = writtenDt0_ = dt_;
     name_ = io::timeName(t_ * userScale_, control_);
     fv::setRelaxationTime(t_ * userScale_);
 }
@@ -129,7 +130,12 @@ void RunTime::adjustDeltaTForWrite() {
 }
 
 void RunTime::increment() {
-    dt0_ = index_ > startIndex_ ? lastDt_ : dt_;
+    // OpenFOAM's Time::operator++: deltaT0 = the step saved at the previous
+    // increment (in the first step, the start's time step). A run from
+    // index 0 has no use for it in its first step (backward is Euler
+    // there); a restart's backward ddt uses the written step.
+    writtenDt0_ = index_ > startIndex_ ? lastDt_ : initDt_;
+    dt0_ = index_ > startIndex_ ? lastDt_ : startIndex_ > 0 ? initDt_ : dt_;
     lastDt_ = dt_;
     const double oldT = t_;
     t_ += dt_;
@@ -308,6 +314,7 @@ public:
     }
     const fv::OptionsHost* optionsHost() const override { return s().optionsHost_.get(); }
     bool meshMoving() const override { return s().meshMoving(); }
+    fv::FvOptions* caseOptions() const override { return s().fvOptions_.get(); }
     const fv::volScalarField* mixtureNu() const override { return s().laminarViscosityField(); }
     bool zeroFluxField(const std::string& name) const override { return s().zeroFluxField(name); }
     std::string hydrostaticPressure(const functionObjects::HydrostaticPressureRequest& r) override {
@@ -582,6 +589,11 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
                         [this] { return time_->writeTime(); }, [this](double x) { return num(x); }, nu_});
     optionsHost_->region = setup.region;
     optionsHost_->phi = [this]() -> const fv::surfaceScalarField* { return phi_.get(); };
+    optionsHost_->schemes = &schemes_;
+    // OpenFOAM 13 volumeSource fvModels: their rates in the pressure equation.
+    optionsHost_->volumeSources = !compressible_;
+    optionsHost_->writePrecision = case_.control().writePrecision;
+    if (!compressible_) optionsHost_->deltaT = [this] { return double(time_->deltaT()); };
     // rhoCentralFoam creates no MRF zones (OpenFOAM v1912 never reads
     // MRFProperties there).
     mrf_ = std::make_unique<fv::MRFZoneList>(*optionsHost_, algorithm_ != "central");
@@ -1266,7 +1278,9 @@ static void zeroedArray(Array<T>& a, label n) {
 
 // fvcDdtPhiCoeff: the ddtCorr coupling coefficient is zero on the faces of
 // patches where U fixes its value (1 elsewhere: the coefficient is computed).
+// OpenFOAM Foundation (13) zeroes it on every non-coupled patch.
 Array<scalar> IncompressibleSolver::ddtCorrBoundaryMask() const {
+    const bool foundation = io::foundationDialect();
     const label nb = ctx_->nBoundaryFaces();
     Array<scalar> fixMask(nb);
     scalar* fm = fixMask.data();
@@ -1274,7 +1288,7 @@ Array<scalar> IncompressibleSolver::ddtCorrBoundaryMask() const {
     const fv::volVectorField& U = *U_;
     for (label i = 0; i < U.nPatches(); ++i) {
         const fv::PatchField<Vec3>& pf = U.patchField(i);
-        if (!pf.fixesValue()) continue;
+        if (foundation ? pf.coupled() : !pf.fixesValue()) continue;
         const label b0 = pf.boundaryStart();
         parallel_for(pf.size(), VELA_LAMBDA(label k) { fm[b0 + k] = 0; });
     }
@@ -1768,10 +1782,24 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     // Non-orthogonal pressure corrector loop.
     const fv::LaplacianScheme lapS = schemes_.laplacian(lapName);
     const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
+    // OpenFOAM 13 volumeSource rates (m3/s per cell; empty: none).
+    Array<scalar> volSrc;
+    if (!compressible_ && fvOptions_->hasMassSources()) {
+        volSrc = Array<scalar>(nc);
+        scalar* z = volSrc.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { z[c] = 0; });
+        if (!fvOptions_->addMassSource(volSrc.data())) volSrc = Array<scalar>();
+    }
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
         fv::fvScalarMatrix pEqn = (o.trTU ? fv::fvm::laplacian(*o.trTU, p, lapS, gradP)
                                           : fv::fvm::laplacian(*rAtU, p, lapS, gradP)) == divPhiHbyA.internal();
+        if (volSrc.size()) {
+            // OpenFOAM 13: == div(phiHbyA) - fvModels.sourceProxy(p).
+            scalar* S = pEqn.source().data();
+            const scalar* vs = volSrc.data();
+            parallel_for(nc, VELA_LAMBDA(label c) { S[c] -= vs[c]; });
+        }
         if (p.needReference() && pRefCell_ >= 0) pEqn.setReference(pRefCell_, pRefValue_);
         // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
         const bool finalInner = o.transient && o.finalCorrector && finalNonOrth;
@@ -1903,7 +1931,7 @@ void IncompressibleSolver::writeFields() {
     const std::vector<io::FieldData> data = collectFieldData(false);
     std::vector<const io::FieldData*> ptrs;
     for (const auto& d : data) ptrs.push_back(&d);
-    case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT());
+    case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT(), time_->writtenDeltaT0());
     writeMovedPoints();
     writeRefinedMesh();
     writeLayerMesh();

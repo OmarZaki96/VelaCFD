@@ -135,7 +135,8 @@ Foundation files that are read:
   know (`CAD`) leaves the entry as written, and reading it then fails.
 - Steady runs with their controls in `PIMPLE` (no `SIMPLE` dictionary).
 - `fvModels` and `fvConstraints` (constant/ or system/): `semiImplicitSource`
-  (`sources`), `meanVelocityForce` and `limitTemperature` become the
+  (`sources`; its implicit part as OpenFOAM 13, a sink implicit and a
+  growth explicit, the reverse of v1912), `meanVelocityForce` and `limitTemperature` become the
   equivalent fvOptions (`cellZone all | <zone>`, `cellSet`, `points`
   selections), `limitPressure` becomes the `pMin`/`pMax`(`Factor`) controls,
   and `radiation` is the radiation model of `constant/radiationProperties`.
@@ -144,15 +145,52 @@ Foundation files that are read:
   and the constraints `fixedTemperature` and `fixedValue` become their v1912
   fvOptions. A `cellZone { type ...; }` zone generator selects cells:
   `box`, `sphere` (cells on the surface included), `cylinder`,
-  `containsPoints`, `lookup`, with `select inside|outside`. Other types
-  (clouds, OUForce, volumeBlockage, massSource, ...) are refused.
+  `containsPoints`, `lookup`, with `select inside|outside`. `massSource`
+  (with the fields' `sources` conditions: uniformInletOutlet,
+  uniformFixedValue, internal, turbulentIntensityKineticEnergy,
+  turbulentMixingLength*, and the energy of the source temperature and
+  mass fractions) is supported in multicomponentFluid cases with clouds, as
+  OpenFOAM 13 applies it. In incompressibleFluid: `volumeSource`,
+  `volumeBlockage` (`volumeFractionSource`, alpha.<volumePhase> in
+  constant/), and `OUForce` (the random forcing of a periodic box whose
+  cells per direction are powers of 2, with its `graphs/<time>/Ek.xy`
+  spectrum; host-side, so meant for small boxes such as boxTurb16), all
+  matching OpenFOAM 13 to round-off. In incompressibleVoF:
+  `VoFTurbulenceDamping` (kEpsilon/kOmegaSST, `delta`, near-interface
+  damping as OpenFOAM 13). In the single-phase compressible solvers
+  (`fluid`): `volumeBlockage` (momentum, energy with kappaEff/Cpv, and the
+  continuity and pressure equations) and `solidThermalEquilibrium` (solid
+  heat capacity from `physicalProperties.<solidPhase>`, rhoConst; Euler).
+  Other types are refused.
+- Compressible Foundation cases use OpenFOAM 13's own discretisation of
+  the viscous stress (`div(rho nuEff dev2(T(grad U)))` with nuEff from the
+  thermo density) and of the internal-energy pressure work
+  (`div(phi, p/rho)`, scheme `div(phi,(p|rho))`), matching OpenFOAM 13 to
+  round-off on a laminar `fluid` channel (gate `foundationBlockedChannel`).
+  Their RAS models (kEpsilon, kOmegaSST) take OpenFOAM 13's forms as in
+  incompressible cases, alphat is set from nut at the start of each PIMPLE
+  iteration, and without `constant/thermophysicalTransport` the turbulent
+  Prandtl number is 1 (OpenFOAM 13's default unityLewisEddyDiffusivity);
+  gate `foundationFluidRAS`.
+  The environment variable `VELA_V1912_FORMS` selects v1912's forms
+  instead (used by gates that compare a Foundation layout with v1912).
 - OpenFOAM v2012+ fvOptions `selectionMode geometric` (topoSet sources in
   `selection`, short names such as `box` and `cylinder`, actions `use`,
   `add`, `subtract`, `subset`, `invert`, `ignore`): box, rotated box, sphere
   and cylinder sources can move with a `solidBodyMotionFunction`; the cells
   are selected again each time step, as v2412.
-- `flowRateInletVelocity` `profile` (laminarBL/turbulentBL) is refused: the
-  inlet velocity is uniform, as in v1912.
+- Incompressible cases with RAS turbulence follow OpenFOAM 13 rather than
+  v1912: the viscous-stress form, kEpsilon (epsilon source and bound),
+  kOmegaSST (omega bounds, nut from the F23 of before the solves), the
+  epsilon and omega wall functions (laminar or log-law by yPlus, not
+  blended by default, wall cells area-averaged), the meshWave wall distance
+  with its wall-face correction (`nCorrectors`, default 2) and zero
+  gradient on the other patches, `nutMaxCoeff` (RAS dictionary, default
+  1e5), and the face-centre formula. Other RAS models keep v1912's forms;
+  compressible Foundation cases keep v1912's turbulence forms throughout.
+- `flowRateInletVelocity` `profile` (`laminarBL`, `turbulentBL`, or a
+  Function1 of the normalised wall distance) with `meanVelocity`, as
+  OpenFOAM 13.
 - VoF cases (`incompressibleVoF`, `incompressibleMultiphaseVoF`,
   `incompressibleDriftFlux`): `constant/phaseProperties` (`phases`,
   `sigma`/`sigmas`, drift-flux models) with one

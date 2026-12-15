@@ -7,10 +7,10 @@
 
 #include "types.hpp"
 #include "vela/core/exec.hpp"
-#include "vela/fv/fvc.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -125,9 +125,28 @@ ScalarTransport::ScalarTransport(Host& host, std::string name, const io::Diction
     fieldName_ = dict.getOrDefault<std::string>("field", "s");
     phiName_ = dict.getOrDefault<std::string>("phi", "phi");
     schemesField_ = dict.getOrDefault<std::string>("schemesField", fieldName_);
-    constantD_ = dict.readIfPresent("D", D_);
-    dict.readIfPresent("alphaD", alphaD_);
-    dict.readIfPresent("alphaDt", alphaDt_);
+    if (const io::Entry* de = dict.findEntry("diffusivity")) {
+        // OpenFOAM 13: diffusivity none | constant (D) | viscosity
+        // (alphal nu + alphat nut).
+        const std::string t = io::toString(de->stream());
+        if (t == "none") {
+            constantD_ = true;
+            D_ = 0;
+        } else if (t == "constant") {
+            constantD_ = true;
+            D_ = dict.get<scalar>("D");
+        } else if (t == "viscosity") {
+            alphaD_ = dict.get<scalar>("alphal");
+            alphaDt_ = dict.get<scalar>("alphat");
+        } else {
+            io::refuse("functionObjects",
+                       dict.path() + ": scalarTransport diffusivity " + t + " (none, constant, viscosity)");
+        }
+    } else {
+        constantD_ = dict.readIfPresent("D", D_);
+        dict.readIfPresent("alphaD", alphaD_);
+        dict.readIfPresent("alphaDt", alphaDt_);
+    }
     nCorr_ = dict.getOrDefault<label>("nCorr", 0);
     if (phiName_ != host.phi().name()) {
         throw std::runtime_error("function object " + name_ + ": no flux field " + phiName_);
@@ -232,11 +251,24 @@ void ScalarTransport::execute() {
             if (phase) scaleByCells(S, *alpha);
             M += S;
         }
+        if (fv::FvOptions* co = foundationOptions()) {
+            // OpenFOAM 13: == fvModels.source(s) of the case.
+            fv::fvScalarMatrix S(s);
+            co->addSup(S);
+            M += S;
+        }
         if (relax > 0) M.relax(static_cast<scalar>(relax));
         if (fvOptions_) fvOptions_->constrain(M);
         host_.logSolve(M.solve(host_.linearSolver(schemesField_)));
     }
     if (log_) host_.log() << "\n";
+    // OpenFOAM 13's scalarTransport writes its field itself after executing
+    // (v1912: with the solver's fields, before).
+    if (io::foundationDialect() && host_.writeTime()) writeField(solvers::toFieldData(*s_, data_));
+}
+
+fv::FvOptions* ScalarTransport::foundationOptions() const {
+    return io::foundationDialect() ? host_.caseOptions() : nullptr;
 }
 
 std::vector<io::FieldData> ScalarTransport::writeData() const {

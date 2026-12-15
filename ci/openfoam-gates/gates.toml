@@ -206,7 +206,7 @@ name = "dsmc"
 title = "DSMC (dsmcFoam) validation against OpenFOAM"
 shard = "heat-b"
 script = "tests/lagrangian/dsmc_validation.sh"
-estimate = 102
+estimate = 120
 
 [[gate]]
 name = "md"
@@ -455,6 +455,62 @@ title = "Reacting parcel cloud validation against OpenFOAM"
 shard = "heat-b"
 script = "tests/lagrangian/reacting_validation.sh"
 estimate = 300
+
+[[gate]]
+name = "foundationClouds"
+title = "OpenFOAM 13 multicomponentFluid with the clouds fvModel against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/lagrangian/foundation_clouds_validation.sh"
+estimate = 5
+
+[[gate]]
+name = "foundationInletProfile"
+title = "OpenFOAM 13 flowRateInletVelocity profile (turbulentBL, laminarBL) and meanVelocity against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_inlet_profile_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationVolumeBlockage"
+title = "OpenFOAM 13 volumeBlockage and volumeSource fvModels (incompressibleFluid, scalarTransport) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_volume_blockage_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationOUForce"
+title = "OpenFOAM 13 OUForce fvModel (incompressibleFluid boxTurb16 forcing, Ek spectrum) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_ou_force_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationRAS"
+title = "OpenFOAM 13 RAS turbulence in Foundation cases (kEpsilon, wall functions, stress form) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_ras_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationVoFDamping"
+title = "OpenFOAM 13 VoFTurbulenceDamping fvModel (kEpsilon, kOmegaSST) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_vof_damping_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationBlockedChannel"
+title = "OpenFOAM 13 fluid discretisation, compressible volumeBlockage and solidThermalEquilibrium against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_blocked_channel_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationFluidRAS"
+title = "OpenFOAM 13 RAS (kEpsilon, kOmegaSST) in a compressible fluid case against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_fluid_ras_validation.sh"
+estimate = 1
 
 [[gate]]
 name = "surfaceFilm"
