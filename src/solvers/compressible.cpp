@@ -2399,7 +2399,7 @@ void CompressibleSolver::courantNumberRho(scalar& meanCo, scalar& maxCo) const {
 
 void CompressibleSolver::correctTurbulence(bool finalIter) {
     turbulence_->correctViscosity();
-    turbulence_->correct(finalIter);
+    if (!turbulence_->frozen()) turbulence_->correct(finalIter);
     if (alphat_ && !alphatAtPredict_) updateAlphat();
 }
 
@@ -3078,6 +3078,7 @@ void RhoPimpleSolver::step() {
     const bool momentumPredictor = d.getOrDefault<bool>("momentumPredictor", true);
     const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
     const bool simpleRho = d.getOrDefault<bool>("SIMPLErho", false);
+    const bool predictFirst = !alphatAtPredict_ || d.getOrDefault<bool>("transportPredictionFirst", true);
     PressureCorrectorOptions o;
     o.transient = true;
     o.consistent = d.getOrDefault<bool>("consistent", false);
@@ -3100,7 +3101,9 @@ void RhoPimpleSolver::step() {
         }
         storePrevIterRho();
         if (outer == 1 && !simpleRho) solveContinuity();
-        if (alphatAtPredict_ && alphat_) updateAlphat();
+        // OpenFOAM 13 pimple.predictTransport(): only on the first outer
+        // iteration unless transportPredictionFirst is off.
+        if (alphatAtPredict_ && alphat_ && (outer == 1 || !predictFirst)) updateAlphat();
         auto UEqn = assembleMomentumRho(final);
         if (momentumPredictor) {
             solveMomentum(*UEqn, final);

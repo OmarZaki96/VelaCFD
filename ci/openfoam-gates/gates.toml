@@ -513,6 +513,13 @@ script = "tests/io/foundation_fluid_ras_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationXiFluid"
+title = "OpenFOAM 13 XiFluid (b-Xi premixed combustion, ignition fvModels, transported fu, RaviPetersen) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_xifluid_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "surfaceFilm"
 title = "Surface film (reactingParcelFoam rivuletPanel) validation against OpenFOAM"
 shard = "multiphase-b"

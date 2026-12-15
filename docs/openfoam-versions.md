@@ -249,6 +249,38 @@ Other Foundation modules keep v1912's viscous stress form; with a variable
 turbulent viscosity OpenFOAM 13's form changes the velocity by up to a few
 per cent over a handful of steps.
 
+### XiFluid (OpenFOAM 13)
+
+A Foundation `XiFluid` case runs OpenFOAM 13's rewritten b-Xi model, not
+v1912's XiFoam, and matches OpenFOAM 13 to 1e-10 on its 1D, stratified and
+moriyoshiHomogeneous (propane and hydrogen) tutorials with upwind `ha` and
+`hau` (with the tutorials' limitedLinear the shared multivariate limiter
+switches on round-off and the runs agree to ~1e-6):
+
+- `combustionProperties` with `laminarFlameSpeed { model unstrained |
+  linearEquilibrium | transport | uniformConstant; }` (unstrained speed
+  `constant`, `Gulder` or `RaviPetersen`) and `flameWrinkling { model
+  uniformConstant | equilibrium | transport; }` with the `constant` or
+  `Gulder` equilibrium, `uniform`, `linear` or `cubic` profile and `KTS` or
+  `instability` generation rate. The uniformConstant Xi model (its b
+  diffusivity is rho nuEff) and the instability equilibrium are refused.
+- Ignition fvModels `bXiIgnited` and `constantbXiIgnition` (cell zone,
+  `start`, `duration`, `strength`) with the `cylindrical` or `spherical`
+  `XiCorr` kernel correction; the cell zones come from
+  `constant/zonesGenerator`. `planar` is refused: OpenFOAM 13 itself
+  cannot read its area. `multiCycleConstantbXiIgnition` (moving engine
+  meshes) is refused.
+- `inhomogeneousMixture` transports the fuel fraction `fu` (OpenFOAM 13's
+  thermo mixes from `ft` and `fu`; v1912 derives fu from `b`). EGR mixtures
+  are refused.
+- `hConst` or `janaf` thermo; hConst and eConst energies use `Tref` =
+  298.15 K by default in every Foundation case.
+- `turbulence off` in a RAS model keeps the model with its initial
+  viscosity (OpenFOAM's behaviour) instead of switching to laminar, in
+  every Foundation case.
+- alphat is predicted on the first PIMPLE outer iteration only
+  (`transportPredictionFirst`, default on).
+
 ## v2412-only applications
 
 - **solidFoam** (energy transport in one solid region, the case root, with
