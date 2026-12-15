@@ -37,6 +37,16 @@ struct LayerSettings {
     // non-orthogonal than this (degrees); cells already over it keep their
     // points.
     double maxNonOrtho = 70;
+    // ... or where a cell gets this many times smaller than a neighbour.
+    double maxVolumeRatio = 1000;
+    // Smallest interpolation weight across a face (snappyHexMesh's
+    // minFaceWeight).
+    double minFaceWeight = 0.0;
+    // 0 (default): a wall face gets layer cells only when all its points
+    // move; its neighbours keep their cells, which step over the layer end.
+    // 1: faces with only some points moved get tapered (wedge) layer cells;
+    // over warped cut-cell wall faces those invert face tets (motorBike).
+    int mixedFaceLayers = 0;
 };
 
 struct LayerStats {

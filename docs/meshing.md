@@ -31,21 +31,22 @@ fixes and the GPU paths are still to come. What is implemented:
   `maxEdgeFraction` of the shortest edge from the point into the fluid,
   smoothed so it tapers to points that cannot move (on a boundary without
   layers, on an open edge of the surface, or between faces facing opposite
-  ways). Where a cell would get an inverted face pyramid or a face over
-  `maxNonOrtho` (70 degrees), the thicknesses of its points halve, down to
-  `minThickness` (then 0), until every cell is valid. Faces between the
-  same two cells are joined. Sphere: 95% of the wall faces get layers
-  (laminar Cd 1.234 vs 1.230 without layers). motorBike: 88% of the wall
-  faces get layer cells, but most are tapered wedges (only 16% of the faces
-  have every point moved), and the mesh is not solver-ready yet: velaSimple
-  k-omega SST diverges within a few iterations and OpenFOAM simpleFoam
-  reaches |U| 536 m/s by iteration 30. checkMesh -allGeometry shows why:
-  face-tet errors rise from 702 to 21690 and small-determinant cells from
-  190 to 16917, from thin tapered cells over warped cut-cell wall faces.
-  Rejecting inverted tets, stepped (untapered) layer ends and snappy-style
-  face-weight and volume-ratio limits were tried; each either leaves the
-  sphere with too few layers or motorBike still unstable. Layers on
-  complex geometry are the open item.
+  ways). A wall face gets layer cells only when all its points move; its
+  unlayered neighbours keep their cells, which step over the layer end
+  (`mixedFaceLayers 1` tapers wedge cells over such faces instead: on
+  warped cut-cell wall faces those invert face tets, 2904 of the 2958
+  tet-bad layer cells on motorBike). Where a cell would get an inverted
+  face pyramid or a face over `maxNonOrtho` (70 degrees), the thicknesses
+  of its points halve, down to `minThickness` (then 0); a new inverted face
+  tet, or a joined face that leaves a cell under 4 faces, removes the
+  layers at once. Faces between the same two cells are joined.
+  Results: sphere 61% of the wall faces layered (3 layers). motorBike, 1
+  layer: 48% of the wall faces; OpenFOAM simpleFoam and velaSimple k-omega
+  SST both run 300 iterations stably (Vela Cd 0.429 over the last 50 iterations, 0.438 without layers,
+  0.414 on the tutorial's snappyHexMesh mesh). Known limit: 2 or 3 thin
+  layers on motorBike still diverge at the stepped ends; the next step is
+  to grow the prisms from the surface triangulation first and cut the
+  octree against the offset surface (Fluent-style), see the design below.
 
 The dictionary keys read so far: `geometry` (`triSurfaceMesh` OBJ/STL,
 `searchableBox`), `domain { min max cellSize }`, `locationInMesh`,
@@ -54,7 +55,8 @@ and `cutCells` (true), `snapFraction` (0.3), `minVolumeFraction` (0.2),
 `crossingClamp` (0.02) at the top level; `addLayers` (false),
 `layers { <surface or patch> { nSurfaceLayers n; } }` (one n for all) and
 `layerControls { expansionRatio 1.2; finalLayerThickness 0.3; minThickness
-0.05; nSmoothThickness 10; maxEdgeFraction 0.5; maxNonOrtho 70; }`. The
+0.05; nSmoothThickness 10; maxEdgeFraction 0.5; maxNonOrtho 70;
+maxVolumeRatio 1000; minFaceWeight 0; mixedFaceLayers 0; }`. The
 Inputs section below is the full design.
 
 Known limits: thin or open parts of a surface (motorBike's mud guards) still

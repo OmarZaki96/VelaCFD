@@ -609,6 +609,19 @@ refinement tree, then refines it again to the given mesh (gates
 cavityRefineFromRefined and cavityRefineFromRefinedRestart, a cavity box
 refined twice).
 
+A `constant/polyMesh` with `cellLevel` and `pointLevel` but no
+`refinementHistory` (a snappyHexMesh mesh whose history was deleted, as
+the interFoam RAS motorBike tutorial does) is refined as v1912 does: every
+cell is a root, so cells of the starting mesh are never merged, while
+cells refined during the run can be. Each cell's 8 anchors (corner points
+of level at most the cell's) and the hanging points of its split faces and
+edges are found from the face topology, so snapped cells, whose hanging
+points are off the straight edges, work too; cells, faces and edges that
+are not hex-like are protected as in v1912. `level0Edge` is read when
+present. Restarts and decomposed runs from such a mesh are refused for now
+(gate motorBikeRefine in the interFoam validation, 4 refining steps of the
+tutorial).
+
 cellZones are kept through the changes (a refined cell's children stay
 in its zone, a merged cell takes its children's), so MRF zones and zone
 fvOptions work; an MRF zone with rotating walls (boundary faces outside
