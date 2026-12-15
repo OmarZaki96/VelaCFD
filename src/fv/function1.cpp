@@ -492,9 +492,13 @@ template <class T>
 std::vector<std::pair<double, T>> readTableFile(const io::Dictionary& coeffs, const std::string& ctx) {
     std::string file = coeffs.get<std::string>("file");
     const std::string caseDir = io::notices().caseDir().empty() ? std::string(".") : io::notices().caseDir();
-    for (const char* var : {"${FOAM_CASE}", "$FOAM_CASE", "<case>"}) {
+    for (const auto& [var, dir] : {std::pair<std::string, std::string>{"${FOAM_CASE}", caseDir},
+                                   {"$FOAM_CASE", caseDir},
+                                   {"<case>", caseDir},
+                                   {"<constant>", caseDir + "/constant"},
+                                   {"<system>", caseDir + "/system"}}) {
         const std::size_t at = file.find(var);
-        if (at != std::string::npos) file.replace(at, std::char_traits<char>::length(var), caseDir);
+        if (at != std::string::npos) file.replace(at, var.size(), dir);
     }
     if (file.empty() || file[0] != '/') file = caseDir + "/" + file;
     std::ifstream in(file);

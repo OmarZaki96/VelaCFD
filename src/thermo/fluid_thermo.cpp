@@ -580,22 +580,33 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                 refuseModel("chemistryReader", reader, "foamChemistryReader chemkinReader");
             const auto path = [&](const std::string& key) {
                 std::string f = s.dict.get<std::string>(key);
+                bool expanded = false;
                 for (const auto& [tag, dir] : {std::pair<std::string, std::string>{"<constant>", c.dir() + "/constant"},
                                                std::pair<std::string, std::string>{"<case>", c.dir()}})
-                    if (f.compare(0, tag.size(), tag) == 0) f = dir + f.substr(tag.size());
+                    if (f.compare(0, tag.size(), tag) == 0) {
+                        f = dir + f.substr(tag.size());
+                        expanded = true;
+                    }
                 // $FOAM_CASE (the case, not the region: the multi-region
                 // tutorials write $FOAM_CASE/constant/<region>/reactions).
                 for (const std::string var : {"${FOAM_CASE}", "$FOAM_CASE"})
-                    if (f.compare(0, var.size(), var) == 0) f = c.dir() + f.substr(var.size());
-                return f;
+                    if (f.compare(0, var.size(), var) == 0) {
+                        f = c.dir() + f.substr(var.size());
+                        expanded = true;
+                    }
+                return std::pair<std::string, bool>{f, expanded};
             };
             if (reader == "chemkinReader") {
                 // OpenFOAM's chemkinReader: the CHEMKIN files converted as
                 // chemkinToFoam does, at full precision; relative names are
                 // relative to this file's directory.
                 const auto chemkinPath = [&](const std::string& key) {
-                    std::string f = path(key);
-                    if (!f.empty() && f[0] != '/') f = (std::filesystem::path(s.file).parent_path() / f).string();
+                    // A name expanded from <case>, <constant> or $FOAM_CASE is
+                    // already relative to the working directory (the case
+                    // directory may itself be relative, e.g. ".").
+                    auto [f, expanded] = path(key);
+                    if (!expanded && !f.empty() && f[0] != '/')
+                        f = (std::filesystem::path(s.file).parent_path() / f).string();
                     return f;
                 };
                 const bool newFormat = s.dict.getOrDefault<bool>("newFormat", false);
@@ -608,8 +619,8 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                 chem = io::parseDictionary(conv.reactions, mech, c.parseOptions());
                 thermoFile = io::parseDictionary(conv.thermo, therm.empty() ? mech : therm, c.parseOptions());
             } else {
-                chem = io::readDictionary(path("foamChemistryFile"), c.parseOptions());
-                thermoFile = io::readDictionary(path("foamChemistryThermoFile"), c.parseOptions());
+                chem = io::readDictionary(path("foamChemistryFile").first, c.parseOptions());
+                thermoFile = io::readDictionary(path("foamChemistryThermoFile").first, c.parseOptions());
             }
             s.species = chem.get<std::vector<std::string>>("species");
             s.reactions = chem;

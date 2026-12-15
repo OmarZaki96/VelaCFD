@@ -1,0 +1,4 @@
+- CHEMKIN files named with `<case>`, `<constant>` or `$FOAM_CASE` are no longer prefixed with the dictionary's directory, so chemFoam and sprayFoam tutorials find their mechanisms.
+- Function1 table files accept `<constant>` and `<system>` in their names.
+- `rhoMin` and `rhoMax` may be dimensioned (`rhoMin [1 -3 0 0 0] 0.5;`) as in OpenFOAM.
+- Tokens after a patch field's value (for example a missing `;`) are ignored with a notice, as OpenFOAM v1912 does, instead of stopping the run.

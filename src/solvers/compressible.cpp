@@ -389,8 +389,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     const io::Dictionary& d = algorithmDict();
     transonic_ = !buoyant_ && d.getOrDefault<bool>("transonic", false);
     if (transient_ || buoyant_) {
-        rhoMax_ = static_cast<scalar>(d.getOrDefault<double>("rhoMax", kGreat));
-        rhoMin_ = static_cast<scalar>(d.getOrDefault<double>("rhoMin", 0.0));
+        rhoMax_ = d.found("rhoMax") ? fv::options_detail::readDimensionedScalar(d, "rhoMax") : scalar(kGreat);
+        rhoMin_ = d.found("rhoMin") ? fv::options_detail::readDimensionedScalar(d, "rhoMin") : scalar(0);
     }
     if (transient_ || !buoyant_) {
         bool pLimits = false;
@@ -441,7 +441,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
                     throw std::runtime_error(where +
                                              ": 'rhoMax' given but the reference pressure or density cannot "
                                              "be evaluated from the boundary conditions; give pMax instead");
-                pMax_ = maxS(static_cast<scalar>(d.get<double>("rhoMax")) / rhoRefMax, scalar(1)) * pMax;
+                pMax_ = maxS(fv::options_detail::readDimensionedScalar(d, "rhoMax") / rhoRefMax, scalar(1)) * pMax;
                 limitMaxP_ = true;
             }
             if (d.readIfPresent("pMin", pMin_)) {
@@ -458,7 +458,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
                     throw std::runtime_error(where +
                                              ": 'rhoMin' given but the reference pressure or density cannot "
                                              "be evaluated from the boundary conditions; give pMin instead");
-                pMin_ = minS(static_cast<scalar>(d.get<double>("rhoMin")) / rhoRefMin, scalar(1)) * pMin;
+                pMin_ = minS(fv::options_detail::readDimensionedScalar(d, "rhoMin") / rhoRefMin, scalar(1)) * pMin;
                 limitMinP_ = true;
             }
         }

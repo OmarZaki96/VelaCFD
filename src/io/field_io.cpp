@@ -8,6 +8,7 @@
 #include <sstream>
 
 #include "vela/io/lexer.hpp"
+#include "vela/io/notices.hpp"
 
 namespace fs = std::filesystem;
 
@@ -129,7 +130,14 @@ std::vector<double> readPatchEntry(const Dictionary& d, const std::string& key, 
     bool uniform = true;
     std::vector<double> v;
     readFieldValue(ts, nComp, uniform, v);
-    ts.expectEnd();
+    // OpenFOAM reads the value and drops whatever follows it without a
+    // word (overRhoSimpleFoam hotCylinder: "inletValue $internalField"
+    // missing its ';' swallows the next "value ..." entry).
+    if (!ts.eof()) {
+        std::string rest;
+        while (!ts.eof()) rest += (rest.empty() ? "" : " ") + ts.next().toString();
+        notices().ignored(d, key, "the tokens after the value (" + rest + "), as OpenFOAM does");
+    }
     if (!uniform && v.size() != size * static_cast<std::size_t>(nComp))
         ts.error("has " + std::to_string(v.size() / static_cast<std::size_t>(nComp)) + " values, patch has " +
                  std::to_string(size) + " faces");
