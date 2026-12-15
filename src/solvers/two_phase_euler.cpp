@@ -3858,7 +3858,9 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
                         S[c] = (sa[c] + sb[c]) + S[c];
                     });
             }
-            const bool finalInner = finalIter && finalCorr && finalNonOrth;
+            // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
+            (void)finalIter;
+            const bool finalInner = finalCorr && finalNonOrth;
             profileMark("pressure assembly");
             logSolve((Mt ? *Mt : M).solve(linearSolver(finalInner ? pName + "Final" : pName)));
             profileMark("pressure solve");

@@ -54,10 +54,11 @@ struct Face {
 };
 
 // Cells with a face pyramid that is not positive, seen from the
-// volume-weighted cell centre (checkMesh's face pyramid test), or with a
-// face more non-orthogonal than the limit.
+// volume-weighted cell centre (checkMesh's face pyramid test), with a
+// face more non-orthogonal than the limit, or much smaller than a
+// neighbour.
 std::vector<char> badCells(const std::vector<D3>& pts, const std::vector<Face>& faces, label nCells,
-                           double cosMaxNonOrtho) {
+                           double cosMaxNonOrtho, double maxVolumeRatio, double minFaceWeight) {
     const auto n = static_cast<std::size_t>(nCells);
     std::vector<D3> fc(faces.size()), fa(faces.size());
     std::vector<D3> est(n, D3{0, 0, 0});
@@ -84,17 +85,49 @@ std::vector<char> badCells(const std::vector<D3>& pts, const std::vector<Face>& 
         }
     for (std::size_t c = 0; c < n; ++c) cc[c] = cv[c] > 0 ? mul(1.0 / cv[c], cc[c]) : est[c];
     std::vector<char> bad(n, 0);
-    for (std::size_t c = 0; c < n; ++c) bad[c] = cv[c] <= 0;
+    for (std::size_t c = 0; c < n; ++c) bad[c] = cv[c] <= 0 ? 1 : 0;
+    // Face-centre decomposition tets that are not positive (checkMesh's
+    // face tets): thinner layers do not help, so these cells (bit 2) lose
+    // their layers at once.
+    for (std::size_t i = 0; i < faces.size(); ++i) {
+        const std::vector<label>& v = faces[i].v;
+        for (int side = 0; side < 2; ++side) {
+            const label c = side ? faces[i].nei : faces[i].own;
+            if (c < 0) continue;
+            const auto k = static_cast<std::size_t>(c);
+            const D3 h = sub(fc[i], cc[k]);
+            for (std::size_t e = 0; e < v.size(); ++e) {
+                const D3 tn = cross(sub(pts[static_cast<std::size_t>(v[e])], fc[i]),
+                                    sub(pts[static_cast<std::size_t>(v[(e + 1) % v.size()])], fc[i]));
+                if ((side ? -1.0 : 1.0) * dot(tn, h) <= 0) {
+                    bad[k] |= 2;
+                    break;
+                }
+            }
+        }
+    }
+    auto mark = [&](std::size_t a, std::size_t b, char bit) {
+        bad[a] |= bit;
+        bad[b] |= bit;
+    };
     for (std::size_t i = 0; i < faces.size(); ++i) {
         const auto o = static_cast<std::size_t>(faces[i].own);
-        if (dot(fa[i], sub(fc[i], cc[o])) <= 0) bad[o] = 1;
+        if (dot(fa[i], sub(fc[i], cc[o])) <= 0) bad[o] |= 1;
         if (faces[i].nei >= 0) {
             const auto q = static_cast<std::size_t>(faces[i].nei);
-            if (dot(fa[i], sub(fc[i], cc[q])) >= 0) bad[q] = 1;
+            if (dot(fa[i], sub(fc[i], cc[q])) >= 0) bad[q] |= 1;
             // Severe non-orthogonality (checkMesh warns above 70 degrees).
             const D3 d = sub(cc[q], cc[o]);
             const double dd = std::sqrt(dot(d, d)), aa = std::sqrt(dot(fa[i], fa[i]));
-            if (dot(d, fa[i]) < cosMaxNonOrtho * dd * aa) bad[o] = bad[q] = 1;
+            if (dot(d, fa[i]) < cosMaxNonOrtho * dd * aa) mark(o, q, 4);
+            // Interpolation weight (snappyHexMesh's minFaceWeight).
+            const double dO = std::abs(dot(fa[i], sub(fc[i], cc[o]))), dN = std::abs(dot(fa[i], sub(cc[q], fc[i])));
+            if (dO + dN > 0 && std::min(dO, dN) < minFaceWeight * (dO + dN)) mark(o, q, 8);
+            // The smaller of two neighbours far apart in volume.
+            if (cv[o] > 0 && cv[q] > 0 && std::max(cv[o], cv[q]) > maxVolumeRatio * std::min(cv[o], cv[q])) {
+                const std::size_t m = cv[o] < cv[q] ? o : q;
+                bad[m] |= 16;
+            }
         }
     }
     return bad;
@@ -210,14 +243,14 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
         for (label q : F[f].v)
             if (a > 0 && dot(fa, normal[static_cast<std::size_t>(q)]) < 0.2 * a) fixed[static_cast<std::size_t>(q)] = 1;
     }
-    // Points of cells that are already invalid stay where they are.
-    {
-        const std::vector<char> bad0 = badCells(P, F, nCells0, cosLimit);
-        for (const Face& f : F)
-            for (label c : {f.own, f.nei})
-                if (c >= 0 && bad0[static_cast<std::size_t>(c)])
-                    for (label q : f.v) fixed[static_cast<std::size_t>(q)] = 1;
-    }
+    // Points of cells that are already invalid stay where they are. Cut
+    // cells with inverted face tets (bit 2) are common next to the wall:
+    // they keep their layers, and only new tet errors count.
+    const std::vector<char> bad0 = badCells(P, F, nCells0, cosLimit, s.maxVolumeRatio, s.minFaceWeight);
+    for (const Face& f : F)
+        for (label c : {f.own, f.nei})
+            if (c >= 0 && (bad0[static_cast<std::size_t>(c)] & ~2))
+                for (label q : f.v) fixed[static_cast<std::size_t>(q)] = 1;
 
     // Layer spacing: cumulative fraction of the total thickness at the top
     // of layer k (thinnest layer at the wall).
@@ -303,22 +336,35 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
                 }
             faces.push_back(std::move(g));
         }
-        std::vector<label> layer0(nFaces, -1);  // first layer cell of a wall face (layer k: +k-1)
+        // Cell of wall face f's layer k (1..N). With mixedFaceLayers 0 a
+        // face with some points that do not move gets no layer cells: its
+        // owner keeps the column above it and steps over the layer end.
+        std::vector<label> layer0(nFaces, -1);  // first layer cell (layer k: +k-1)
+        std::vector<char> grown(nFaces, 0);     // some point moved
         for (std::size_t f : wall) {
-            bool any = false;
-            for (label q : F[f].v) any = any || first[static_cast<std::size_t>(q)] >= 0;
+            bool any = false, all = true;
+            for (label q : F[f].v) {
+                const bool m = first[static_cast<std::size_t>(q)] >= 0;
+                any = any || m;
+                all = all && m;
+            }
             if (!any) {
                 faces.push_back(F[f]);
                 continue;
             }
+            grown[f] = 1;
             const label c0 = F[f].own;
-            layer0[f] = nCells;
-            nCells += N;
             std::vector<std::size_t> moved;
             for (label q : F[f].v)
                 if (first[static_cast<std::size_t>(q)] >= 0) moved.push_back(static_cast<std::size_t>(q));
-            for (int k = 0; k < N; ++k) cellPoints.push_back(moved);
             for (std::size_t q : moved) cellPoints[static_cast<std::size_t>(c0)].push_back(q);
+            if (!all && s.mixedFaceLayers == 0) {
+                faces.push_back(F[f]);
+                continue;
+            }
+            layer0[f] = nCells;
+            nCells += N;
+            for (int k = 0; k < N; ++k) cellPoints.push_back(moved);
             auto ring = [&](int k) {
                 std::vector<label> v;
                 for (label q : F[f].v) v.push_back(lvl(q, k));
@@ -329,9 +375,10 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
             for (int k = N - 1; k >= 1; --k) faces.push_back({ring(k), layer0[f] + k, layer0[f] + k - 1, -1});
             faces.push_back({ring(0), layer0[f], -1, F[f].patch});
         }
+        auto cellOf = [&](std::size_t f, int k) { return layer0[f] >= 0 ? layer0[f] + k - 1 : F[f].own; };
         // Side faces, once per wall edge and layer.
         for (const auto& [e, fs] : wallEdges) {
-            if (fs.size() != 2 || layer0[fs[0]] < 0 || layer0[fs[1]] < 0) continue;
+            if (fs.size() != 2 || !grown[fs[0]] || !grown[fs[1]]) continue;
             // Edge direction as in the first face.
             const std::vector<label>& v = F[fs[0]].v;
             label a = e.first, b = e.second;
@@ -344,7 +391,8 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
                     if (u.empty() || u.back() != q[i]) u.push_back(q[i]);
                 while (u.size() > 1 && u.front() == u.back()) u.pop_back();
                 if (u.size() < 3) continue;
-                faces.push_back({u, layer0[fs[0]] + k - 1, layer0[fs[1]] + k - 1, -1});
+                const label c1 = cellOf(fs[0], k), c2 = cellOf(fs[1], k);
+                if (c1 != c2) faces.push_back({u, c1, c2, -1});
             }
         }
     };
@@ -383,25 +431,65 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
                 if (!drop[i]) kept.push_back(std::move(faces[i]));
             faces.swap(kept);
         }
-        std::vector<char> bad = badCells(pts, faces, nCells, cosLimit);
+        // Joined faces can leave a cell with fewer than 4 faces (checkMesh's
+        // illegal cells): those lose their layers too.
+        {
+            std::vector<int> nf(static_cast<std::size_t>(nCells), 0);
+            for (const Face& f : faces)
+                for (label c : {f.own, f.nei})
+                    if (c >= 0) ++nf[static_cast<std::size_t>(c)];
+            for (std::size_t c = 0; c < nf.size(); ++c)
+                if (nf[c] < 4) unjoinable[c] = 1;
+        }
+        std::vector<char> bad = badCells(pts, faces, nCells, cosLimit, s.maxVolumeRatio, s.minFaceWeight);
+        for (std::size_t c = 0; c < static_cast<std::size_t>(nCells0); ++c)
+            if (bad0[c] & 2) bad[c] &= ~2;
+        bool cleared = false;
         for (std::size_t c = 0; c < bad.size(); ++c)
             if (unjoinable[c]) {
                 bad[c] = 1;
-                for (std::size_t q : cellPoints[c]) t[q] = 0;
+                for (std::size_t q : cellPoints[c])
+                    if (t[q] > 0) {
+                        t[q] = 0;
+                        cleared = true;
+                    }
             }
         std::vector<std::size_t> shrink;
+        for (std::size_t c = 0; c < bad.size(); ++c)
+            if (bad[c] & 2)
+                for (std::size_t q : cellPoints[c])
+                    if (t[q] > 0) {
+                        t[q] = -t[q];  // cleared below, after halving
+                        cleared = true;
+                    }
         for (std::size_t c = 0; c < bad.size(); ++c)
             if (bad[c])
                 for (std::size_t q : cellPoints[c])
                     if (t[q] > 0) shrink.push_back(q);
-        if (shrink.empty()) break;
+        if (shrink.empty() && !cleared) break;
         std::sort(shrink.begin(), shrink.end());
         shrink.erase(std::unique(shrink.begin(), shrink.end()), shrink.end());
         ++stats.shrinkPasses;
+        // Late passes clear the wall-edge neighbours too, so a front of
+        // newly tapered cells cannot keep the loop going.
+        if (pass >= 12) {
+            const int rings = pass >= 40 ? 3 : 1;
+            std::size_t from = 0;
+            for (int ring = 0; ring < rings; ++ring) {
+                const std::size_t n0 = shrink.size();
+                for (std::size_t i = from; i < n0; ++i)
+                    for (std::size_t q : nbr[shrink[i]]) shrink.push_back(q);
+                from = n0;
+            }
+        }
+        // Last resort: no layers at all (cells that were bad before
+        // layering have no moved points, so the loop then ends).
+        if (pass >= 60) std::fill(t.begin(), t.end(), 0.0);
         for (std::size_t q : shrink) t[q] = pass < 12 ? 0.5 * t[q] : 0.0;
         for (std::size_t q : shrink)
             if (t[q] < s.minThickness * h[q]) t[q] = 0;
-        if (pass > 30) throw std::runtime_error("addLayers: could not make every cell valid");
+        for (double& x : t)
+            if (x < 0) x = 0;
     }
 
     // Statistics.

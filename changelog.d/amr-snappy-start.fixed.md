@@ -1,0 +1,1 @@
+- Refining a strongly distorted (snapped) hex cell no longer reverses its new faces: the anchor order is checked by the cell's signed volume.

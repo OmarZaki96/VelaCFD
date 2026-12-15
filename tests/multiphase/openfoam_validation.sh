@@ -657,6 +657,39 @@ refined[damBreakWithObstacle_noCorrectPhi]=1
 tolerance[damBreakWithObstacle_noCorrectPhi]=1e-8
 extraFields[damBreakWithObstacle_noCorrectPhi]="Uf cellLevel"
 extraFields[damBreakWithObstacle_kOmegaSST]="Uf rAU cellLevel k omega nut"
+# Refinement starting from a snappyHexMesh mesh: the v1912 RAS motorBike
+# tutorial (kOmegaSST, up to 4 levels on alpha.water). Its Allrun.pre
+# deletes refinementHistory, so the mesh has only cellLevel and pointLevel
+# and every cell is a root that cannot be unrefined. The snapped cells are
+# distorted (anchor order by signed volume) and the hanging points are not
+# on the straight edges. 4 steps of 1e-4 s refine 8655 cells to ~29000;
+# the snapped mesh is non-orthogonal, so the Debian build's tensor aliasing
+# is on (VELA_EMULATE_V1912_ALIASING=tensor).
+cm="$WORK/motorBikeRefine"
+rm -rf "$cm" && cp -r "$TUT/multiphase/interFoam/RAS/motorBike" "$cm" && chmod -R u+w "$cm"
+mkdir -p "$cm/constant/triSurface" && cp "$TUT/resources/geometry/motorBike.obj.gz" "$cm/constant/triSurface/"
+for kv in "endTime 0.0004" "deltaT 1e-4" "adjustTimeStep no" "stopAt endTime" "writeControl timeStep" \
+    "writeInterval 4" "writeFormat ascii" "writePrecision 15"; do
+    set -- $kv; fd -entry "$1" -set "$2" "$cm/system/controlDict"
+done
+(cd "$cm" && surfaceFeatureExtract > log.surfaceFeatureExtract 2>&1 && blockMesh > log.blockMesh 2>&1 &&
+    snappyHexMesh -overwrite > log.snappyHexMesh 2>&1 && rm -f constant/polyMesh/refinementHistory &&
+    rm -rf 0 && cp -r 0.orig 0 && setFields > log.setFields 2>&1) ||
+    { echo "$cm: case generation failed"; exit 1; }
+# nutkWallFunction reads neither Ks nor Cs (in v1912 too).
+sed -i '/^ *[KC]s  *uniform/d' "$cm/0/nut"
+for k in p_rgh p_rghFinal '"pcorr.*"'; do
+    fd -entry "solvers/$k" -set '{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; }' "$cm/system/fvSolution"
+done
+for k in '"U.*"' '"(k|omega|nuTilda).*"'; do
+    fd -entry "solvers/$k" -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; }' "$cm/system/fvSolution"
+done
+cases+=("motorBikeRefine 0.0004")
+refined[motorBikeRefine]=1
+aliased[motorBikeRefine]=1
+aliasModes[motorBikeRefine]=tensor
+tolerance[motorBikeRefine]=1e-7
+extraFields[motorBikeRefine]="cellLevel k omega nut"
 
 # extractEulerianParticles: two water drops and a cube fall through an
 # internal faceZone (mid, nLocations 4) and leave through the bottom patch

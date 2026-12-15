@@ -148,6 +148,6 @@ Notices& notices();
 // movingMesh: the solver moves meshes (a dynamicMotionSolverFvMesh is then
 // checked by the motion itself, vela/fv/mesh_motion.hpp).
 void checkCaseSupport(const std::string& caseDir, const Dictionary& controlDict, bool movingMesh = false,
-                      bool refiningMesh = false);
+                      bool refiningMesh = false, bool interfaceTracking = false);
 
 }  // namespace vela::io

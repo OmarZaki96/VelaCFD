@@ -853,8 +853,23 @@ void IncompressibleSolver::createRefinement() {
     const std::string constMesh = case_.dir() + "/constant/polyMesh";
     std::optional<PolyMesh> baseMesh;
     std::vector<label> constPointLevel;
-    if (io::fileExists(constMesh + "/cellLevel")) {
-        if (!io::fileExists(constMesh + "/pointLevel") || !io::fileExists(constMesh + "/refinementHistory"))
+    // A refined constant/polyMesh without a refinementHistory (snappyHexMesh
+    // writes only the levels): every starting cell is a root at its level.
+    std::vector<label> rootCellLevel, rootPointLevel;
+    const bool levelsOnly =
+        io::fileExists(constMesh + "/cellLevel") && !io::fileExists(constMesh + "/refinementHistory");
+    if (levelsOnly) {
+        if (!io::fileExists(constMesh + "/pointLevel"))
+            io::refuse("dynamicMesh",
+                       "dynamicRefineFvMesh starting from a refined constant/polyMesh needs its pointLevel");
+        if (restart || globalMesh)
+            io::refuse("dynamicMesh", std::string("dynamicRefineFvMesh starting from a refined constant/polyMesh "
+                                                  "without a refinementHistory: ") +
+                                          (restart ? "restarts" : "decomposed runs") + " are not supported yet");
+        rootCellLevel = io::readSetLabels(constMesh + "/cellLevel");
+        rootPointLevel = io::readSetLabels(constMesh + "/pointLevel");
+    } else if (io::fileExists(constMesh + "/cellLevel")) {
+        if (!io::fileExists(constMesh + "/pointLevel"))
             io::refuse("dynamicMesh",
                        "dynamicRefineFvMesh starting from a refined constant/polyMesh needs its "
                        "pointLevel and refinementHistory");
@@ -875,11 +890,16 @@ void IncompressibleSolver::createRefinement() {
         }
     }
     try {
-        r->engine = std::make_unique<DynamicRefinement>(globalMesh ? *globalMesh
-                                                        : baseMesh ? *baseMesh
-                                                                   : *startMesh,
-                                                        c);
+        if (levelsOnly)
+            r->engine = std::make_unique<DynamicRefinement>(*startMesh, rootCellLevel, rootPointLevel, c);
+        else
+            r->engine = std::make_unique<DynamicRefinement>(globalMesh ? *globalMesh
+                                                            : baseMesh ? *baseMesh
+                                                                       : *startMesh,
+                                                            c);
         if (baseMesh && !restart) r->engine->hex().restore(*startMesh, constPointLevel);
+        if (levelsOnly && io::fileExists(constMesh + "/level0Edge"))
+            r->engine->hex().setLevel0Edge(io::readDictionary(constMesh + "/level0Edge").get<scalar>("value"));
     } catch (const std::runtime_error& e) {
         io::refuse("dynamicMesh", std::string("dynamicRefineFvMesh: ") + e.what());
     }

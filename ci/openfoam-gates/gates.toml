@@ -64,7 +64,7 @@ title = "Solver validation against OpenFOAM (part 2)"
 shard = "solvers-2"
 script = "tests/solvers/openfoam_validation.sh"
 env = { VELA_SKIP_CASES = "^(pitzDaily.*|simpleRotor|twoSimpleRotors|overCylinder|overAeroFoil|T3A|rotor2DSRF)$" }
-estimate = 1010
+estimate = 1250
 
 [[gate]]
 name = "compressible-1"
@@ -272,7 +272,7 @@ name = "interFoam"
 title = "Two-phase (interFoam) validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/multiphase/openfoam_validation.sh"
-estimate = 760
+estimate = 800
 
 [[gate]]
 name = "compressibleMultiphase"
@@ -625,6 +625,13 @@ script = "tests/solvers/expr_bc_validation.sh"
 estimate = 3
 
 [[gate]]
+name = "energyJump"
+title = "energyJump (jump-cyclic temperatures in rhoPimpleFoam) against OpenFOAM"
+shard = "compressible-2"
+script = "tests/solvers/energy_jump_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "internalValueBC"
 title = "fixedInternalValue and mapped(Pushed)InternalValue conditions against OpenFOAM"
 shard = "solvers-2"
@@ -636,4 +643,11 @@ name = "ensemble"
 title = "Ensemble runs (vela ensemble) bit-identical to single runs"
 shard = "solvers-2"
 script = "tests/ensemble/ensemble_validation.sh"
+estimate = 60
+
+[[gate]]
+name = "solverSelection"
+title = "solverSelection auto (size-based GAMG acceleration) validation against OpenFOAM"
+shard = "solvers-1"
+script = "tests/solvers/solver_selection_validation.sh"
 estimate = 60

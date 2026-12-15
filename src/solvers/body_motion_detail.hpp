@@ -18,6 +18,14 @@
 #include "vela/mesh/poly_mesh.hpp"
 #include "vela/solvers/body_motion.hpp"
 
+namespace vela::solvers {
+// Distance from every point (of `points`, default the mesh points) to the
+// nearest point of the listed patches by an OpenFOAM-style point-edge wave
+// (laplacian_motion.cpp); unreached points get 1e15.
+std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<std::string>& patches,
+                                          const std::vector<Vec3>* points = nullptr);
+}  // namespace vela::solvers
+
 namespace vela::solvers::bodymotion {
 
 using V = std::array<double, 3>;
@@ -43,6 +51,11 @@ inline M mm(const M& a, const M& b) {
     return r;
 }
 inline M eye() { return {1, 0, 0, 0, 1, 0, 0, 0, 1}; }
+inline M msub(const M& a, const M& b) {
+    M r;
+    for (int i = 0; i < 9; ++i) r[i] = a[i] - b[i];
+    return r;
+}
 inline M outer(const V& a, const V& b) {
     return {a[0] * b[0], a[0] * b[1], a[0] * b[2], a[1] * b[0], a[1] * b[1],
             a[1] * b[2], a[2] * b[0], a[2] * b[1], a[2] * b[2]};
@@ -129,7 +142,7 @@ inline M readTensor(const io::Dictionary& d, const std::string& key) {
 // The points of a mesh moved by a body: each point's weight is 1 within
 // innerDistance of the body's patch points and falls to 0 at outerDistance
 // (0.5 - 0.5 cos(pi (outer - d)/(outer - inner)), d the distance to the
-// nearest patch point); points on fixedValue patches of pointDisplacement
+// nearest patch point by a point-edge wave in serial runs); points on fixedValue patches of pointDisplacement
 // keep their values.
 struct BodyPoints {
     std::vector<Vec3> points0;

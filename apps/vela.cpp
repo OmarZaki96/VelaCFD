@@ -205,6 +205,11 @@ enum class Kind {
     potential,
     boundary,
     laplacian,
+    moveDynamicMesh,
+    moveMeshApp,
+    moveEngineMesh,
+    overLaplacian,
+    overPotential,
     financial,
     icoUncoupledKinematicParcel,
     dpm,
@@ -290,6 +295,14 @@ const std::vector<Application> applications = {
      "-pName)"},
     {"boundaryFoam", Kind::boundary, "steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar)"},
     {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
+    {"overPotentialFoam", Kind::overPotential,
+     "potential flow on an overset mesh (-writep, -writePhi, -initialiseUBCs, -pName)"},
+    {"overLaplacianDyMFoam", Kind::overLaplacian, "diffusion of a scalar T on a moving overset mesh (inverseDistance)"},
+    {"moveDynamicMesh", Kind::moveDynamicMesh,
+     "moves the mesh of constant/dynamicMeshDict over time, no flow (-checkAMI accepted)"},
+    {"moveMesh", Kind::moveMeshApp,
+     "moves the mesh by the motionSolver of constant/dynamicMeshDict over time, no flow"},
+    {"moveEngineMesh", Kind::moveEngineMesh, "moves the engine mesh of constant/engineGeometry over time, no flow"},
     {"electrostaticFoam", Kind::electrostatic, "electrostatics: electric potential and space-charge density"},
     {"magneticFoam", Kind::magnetic, "magnetic field of permanent magnets (one potential solve)"},
     {"mhdFoam", Kind::mhd, "incompressible laminar magnetohydrodynamics (PISO + magnetic induction)"},
@@ -570,7 +583,7 @@ int runCase(const apps::Options& o, std::ostream& out) {
     }
     for (const auto& a : applications) {
         if (app != a.name) continue;
-        if ((!o.appFlags.empty() || !o.pName.empty()) && a.kind != Kind::potential) {
+        if ((!o.appFlags.empty() || !o.pName.empty()) && a.kind != Kind::potential && a.kind != Kind::overPotential) {
             std::cerr << "--> VelaCFD FATAL ERROR (vela):\n-" << (o.appFlags.empty() ? "pName" : o.appFlags.front())
                       << " is a potentialFoam option\n";
             return 1;
@@ -700,6 +713,14 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::BoundarySolver>(o, label.c_str(), out);
             case Kind::laplacian:
                 return apps::runSolver<solvers::LaplacianSolver>(o, label.c_str(), out);
+            case Kind::overLaplacian:
+                return apps::runSolver<solvers::OverLaplacianSolver>(o, label.c_str(), out);
+            case Kind::moveDynamicMesh:
+                return apps::runSolver<solvers::MoveDynamicMeshSolver>(o, label.c_str(), out);
+            case Kind::moveMeshApp:
+                return apps::runSolver<solvers::MoveMeshSolver>(o, label.c_str(), out);
+            case Kind::moveEngineMesh:
+                return apps::runSolver<solvers::MoveEngineMeshSolver>(o, label.c_str(), out);
             case Kind::electrostatic:
                 return apps::runSolver<solvers::ElectrostaticSolver>(o, label.c_str(), out);
             case Kind::magnetic:
@@ -771,7 +792,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::SimpleCoalParcelSolver>(o, label.c_str(), out);
             case Kind::spray:
                 return apps::runSolver<solvers::SpraySolver>(o, label.c_str(), out);
-            case Kind::potential: {
+            case Kind::potential:
+            case Kind::overPotential: {
                 auto& po = solvers::PotentialSolver::options();
                 for (const auto& f : o.appFlags) {
                     po.writep = po.writep || f == "writep";
@@ -781,6 +803,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
                     po.withFunctionObjects = po.withFunctionObjects || f == "withFunctionObjects";
                 }
                 if (!o.pName.empty()) po.pName = o.pName;
+                if (a.kind == Kind::overPotential)
+                    return apps::runSolver<solvers::OverPotentialSolver>(o, label.c_str(), out);
                 return apps::runSolver<solvers::PotentialSolver>(o, label.c_str(), out);
             }
         }
