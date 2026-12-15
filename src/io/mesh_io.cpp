@@ -447,9 +447,10 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
         writeFileContents((base / "neighbour").string(), s, opts.compress);
     }
     {
-        WriteOptions ascii = opts;
-        ascii.binary = false;  // OpenFOAM writes boundary as ASCII
-        std::string s = fileHeader("polyBoundaryMesh", loc, "boundary", ascii);
+        // The header keeps the write format (OpenFOAM's binary boundary files
+        // say "format binary"; their dictionaries are text, but list entries
+        // such as mappedWall offsets are written binary).
+        std::string s = fileHeader("polyBoundaryMesh", loc, "boundary", opts);
         s += std::to_string(mesh.patches.size()) + "\n(\n";
         for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
             const Patch& p = mesh.patches[i];
