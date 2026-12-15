@@ -281,6 +281,12 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                                                    {"minFactor", "pMinFactor"},
                                                    {"maxFactor", "pMaxFactor"}})
                         if (o.found(from)) r.pressureControls.emplace_back(to, toString(o.lookupStream(from)));
+                } else if (type == "bound") {
+                    for (const char* k : {"type", "libs"})
+                        if (o.found(k)) o.lookupStream(k);
+                    r.bounds.emplace_back(o.get<std::string>("field"), o.get<double>("min"));
+                } else if (type == "compressible::VoFCavitation") {
+                    r.vofCavitation.emplace_back(n, p.string());
                 } else if (type == "radiation" &&
                            fs::exists(fs::path(caseDir) / "constant" / region / "radiationProperties")) {
                     // the applications run the radiation model of radiationProperties

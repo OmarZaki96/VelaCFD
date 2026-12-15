@@ -991,6 +991,38 @@ volVectorField div(const volTensorField& vf) {
     return out;
 }
 
+volVectorField div(const volScalarField& gamma, const volTensorField& vf) {
+    gamma.updateGhosts();
+    vf.updateGhosts();
+    const FvContext& ctx = vf.context();
+    const FvView v = ctx.view();
+    Array<Vec3> fl(ctx.nFaces());
+    Vec3* pf = fl.data();
+    const scalar* gi = gamma.internal().data();
+    const scalar* gb = gamma.boundary().data();
+    const Tensor* vi = vf.internal().data();
+    const Tensor* vb = vf.boundary().data();
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            Tensor tf;
+            scalar gf;
+            if (f < v.m.nInternalFaces) {
+                const scalar w = v.m.weights[f];
+                const label o = v.m.owner[f], n = v.m.neighbour[f];
+                tf = w * (vi[o] - vi[n]) + vi[n];
+                gf = w * (gi[o] - gi[n]) + gi[n];
+            } else {
+                tf = vb[f - v.m.nInternalFaces];
+                gf = gb[f - v.m.nInternalFaces];
+            }
+            pf[f] = v.active(f) * (gf * dot(v.m.Sf[f], tf));
+        });
+    auto out = derivedField<Vec3>(ctx, "div(" + gamma.name() + "*" + vf.name() + ")");
+    surfaceSumKernel(v, fl.data(), 1, true, false, out.internal().data());
+    out.correctBoundaryConditions();
+    return out;
+}
+
 template <class T>
 VolField<T> div(const surfaceScalarField& phi, const VolField<T>& vf, const DivScheme& s, const GradScheme& gs) {
     vf.updateGhosts();

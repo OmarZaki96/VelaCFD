@@ -11,6 +11,7 @@
 #include <cmath>
 #include <optional>
 #include <ostream>
+#include <sstream>
 #include <stdexcept>
 
 #include "overset_common.hpp"
@@ -310,10 +311,14 @@ void InterSolver::readProperties() {
     readAlphaControls();
 }
 
-void InterSolver::readSigma(const io::Dictionary& tp, const std::string& file) {
+void InterSolver::readSigma(const io::Dictionary& tp, const std::string& file, bool allowLiquid) {
     // Surface tension: a value, or the constant surfaceTensionModel.
     if (const io::Dictionary* sd = tp.findDict("sigma")) {
         const std::string type = sd->get<std::string>("type");
+        if (type == "liquidProperties" && allowLiquid) {
+            sigmaLiquidPhase_ = sd->get<std::string>("phase");
+            return;
+        }
         if (type != "constant")
             io::refuse("surfaceTension",
                        file + ": surface tension model " + type + " is not implemented (constant only)");
@@ -323,10 +328,18 @@ void InterSolver::readSigma(const io::Dictionary& tp, const std::string& file) {
     }
 }
 
+void InterSolver::sigmaValues(Array<scalar>&, Array<scalar>&) const {
+    throw std::logic_error("InterSolver: sigma from a liquid thermo needs a compressible solver");
+}
+
 void InterSolver::readAlphaControls() {
     // alphaControls.H and interfaceProperties.
     const std::string alphaName = "alpha." + phase1_;
     const io::Dictionary& ad = io::solverDict(case_.fvSolution(), alphaName);
+    if (foundationVoF_) {
+        readFoundationAlphaControls(ad);
+        return;
+    }
     nAlphaCorr_ = ad.get<label>("nAlphaCorr");
     nAlphaSubCycles_ = ad.get<label>("nAlphaSubCycles");
     if (nAlphaSubCycles_ > 1 && schemes_.ddt("ddt(alpha)").kind == fv::DdtScheme::Kind::CrankNicolson)
@@ -348,6 +361,65 @@ void InterSolver::readAlphaControls() {
                 if (e->keyword() == k) e->markUsed();
     }
     if (nAlphaSubCycles_ < 1) throw std::runtime_error(ad.sourceName() + ": nAlphaSubCycles must be at least 1");
+}
+
+void InterSolver::readFoundationAlphaControls(const io::Dictionary& ad) {
+    // OpenFOAM Foundation's twoPhaseSolver::read and twoPhaseVoFSolver.
+    const std::string src = case_.fvSolution().sourceName() + ": solvers/alpha." + phase1_;
+    if (ad.found("cAlpha"))
+        throw std::runtime_error(src + ": cAlpha is not used by OpenFOAM Foundation (13) solvers; give the "
+                                       "compression in divSchemes div(phi,alpha) Gauss interfaceCompression "
+                                       "<scheme> <cAlpha>");
+    nAlphaCorr_ = ad.found("nCorrectors") || !ad.found("nAlphaCorr") ? ad.getOrDefault<label>("nCorrectors", 1)
+                                                                      : ad.get<label>("nAlphaCorr");
+    const char* subKey = ad.found("nAlphaSubCycles") ? "nAlphaSubCycles" : "nSubCycles";
+    if (const io::Entry* e = ad.findEntry(subKey); e && (!e->isStream() || e->stream().size() != 1 ||
+                                                         !e->stream()[0].isNumber()))
+        io::refuse("alphaControls", src + "/" + subKey +
+                                        ": a Courant-number function of the sub-cycles is not supported; give a "
+                                        "number");
+    nAlphaSubCycles_ = static_cast<label>(std::ceil(ad.get<scalar>(subKey)));
+    if (nAlphaSubCycles_ > 1 && schemes_.ddt("ddt(alpha)").kind == fv::DdtScheme::Kind::CrankNicolson)
+        throw std::runtime_error(src + ": sub-cycling is not supported with the CrankNicolson ddt scheme");
+    MULESCorr_ = ad.getOrDefault<bool>("MULESCorr", false);
+    alphaApplyPrevCorr_ = ad.getOrDefault<bool>("alphaApplyPrevCorr", false);
+    mulesControls_ = fv::mules::readFoundationControls(ad);
+    if (!MULESCorr_) {
+        for (const io::Entry* e : ad.entries())
+            for (const char* k :
+                 {"solver", "smoother", "preconditioner", "tolerance", "relTol", "maxIter", "minIter", "nSweeps"})
+                if (e->keyword() == k) e->markUsed();
+    }
+    if (nAlphaSubCycles_ < 1) throw std::runtime_error(src + ": the number of sub-cycles must be at least 1");
+    // div(phi,alpha): [Gauss] interfaceCompression <scheme> <cAlpha> |
+    // noInterfaceCompression <scheme> | <scheme>.
+    const std::string text = schemes_.entry("divSchemes", "div(phi,alpha)");
+    std::vector<std::string> t;
+    {
+        std::istringstream is(text);
+        for (std::string w; is >> w;) t.push_back(w);
+    }
+    if (t.size() < 2 || t[0] != "Gauss")
+        throw std::runtime_error(case_.fvSchemes().sourceName() + ": divSchemes div(phi,alpha) must be Gauss <scheme> (" +
+                                 text + ")");
+    std::string scheme = "Gauss";
+    cAlpha_ = 0;
+    if (t[1] == "interfaceCompression") {
+        if (t.size() < 4)
+            throw std::runtime_error(case_.fvSchemes().sourceName() +
+                                     ": div(phi,alpha) Gauss interfaceCompression needs <scheme> <cAlpha> (" + text + ")");
+        cAlpha_ = std::stod(t.back());
+        for (std::size_t i = 2; i + 1 < t.size(); ++i) scheme += " " + t[i];
+    } else if (t[1] == "noInterfaceCompression") {
+        for (std::size_t i = 2; i < t.size(); ++i) scheme += " " + t[i];
+    } else if (t[1] == "PLIC" || t[1] == "PLICU" || t[1] == "MPLIC" || t[1] == "MPLICU") {
+        io::refuse("divSchemes", case_.fvSchemes().sourceName() + ": div(phi,alpha) " + t[1] +
+                                     " (OpenFOAM Foundation piecewise-linear interface schemes) is not implemented");
+    } else {
+        for (std::size_t i = 1; i < t.size(); ++i) scheme += " " + t[i];
+    }
+    foundationCompression_ = true;
+    foundationAlphaScheme_ = fv::parseDivScheme(scheme);
 }
 
 void InterSolver::initFields() {
@@ -694,7 +766,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
     // Interface compression coefficient phic = cAlpha |phi/|Sf|| (+ the
     // optional isotropic and shear parts), zero on boundary faces.
     fv::surfaceScalarField phic(ctx, "phic", scalar(0));
-    if (!driftPhir_ && !noRelativeFlux_) {
+    if (!driftPhir_ && !noRelativeFlux_ && !foundationCompression_) {
         scalar* pc = phic.values().data();
         const scalar* ph = phi.values().data();
         const scalar cA = cAlpha_;
@@ -767,8 +839,11 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
     // includes them: before the predictor and in each corrector.
     Array<scalar> Sp, Su, divU;
     const bool phaseChangeForm = alphaSourceForm_ == AlphaSourceForm::phaseChange;
+    // OpenFOAM 13 evaluates them once, before the predictor and correctors.
+    bool srcOnce = false;
+    if (foundationVoF_) srcOnce = alphaSources(phiCN, Sp, Su, divU);
     if (MULESCorr_) {
-        const bool src = alphaSources(phiCN, Sp, Su, divU);
+        const bool src = foundationVoF_ ? srcOnce : alphaSources(phiCN, Sp, Su, divU);
         // Implicit upwind predictor: ddt(alpha1) + div(phiCN, alpha1) =
         // Su + Sp(Sp + divU) alpha1.
         fv::DivScheme upwind;
@@ -819,8 +894,9 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         correctMixture();
     }
 
-    const fv::DivScheme alphaScheme = schemes_.div("div(phi,alpha)");
-    const fv::DivScheme alpharScheme = noRelativeFlux_ ? fv::DivScheme{} : schemes_.div("div(phirb,alpha)");
+    const fv::DivScheme alphaScheme = foundationCompression_ ? foundationAlphaScheme_ : schemes_.div("div(phi,alpha)");
+    const fv::DivScheme alpharScheme =
+        noRelativeFlux_ || foundationCompression_ ? fv::DivScheme{} : schemes_.div("div(phirb,alpha)");
     const fv::GradScheme gradA1 = schemes_.grad("grad(" + aName + ")");
     const fv::GradScheme gradA2 = schemes_.grad("grad(" + alpha2_->name() + ")");
     // interPhaseChangeFoam's alpha10 / alpha100 (alpha1 before this and
@@ -828,12 +904,13 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
     Array<scalar> alpha10Prev;
     if (phaseChangeForm && MULESCorr_) alpha10Prev = alpha1.internal().clone();
     for (label aCorr = 0; aCorr < nAlphaCorr_; ++aCorr) {
-        const bool src = alphaSources(phiCN, Sp, Su, divU);
+        const bool src = foundationVoF_ ? srcOnce : alphaSources(phiCN, Sp, Su, divU);
         // phir = phic nHatf; alphaPhiUn = flux(phi, alpha1) +
         // flux(-flux(-phir, alpha2), alpha1). driftFluxFoam:
         // flux(phi, alpha1) + flux(phir, alpha1) with phir = flux(Udm).
+        const bool relFlux = !noRelativeFlux_ && !foundationCompression_;
         fv::surfaceScalarField mphir(ctx, "-phir");
-        if (!driftPhir_ && !noRelativeFlux_) {
+        if (!driftPhir_ && relFlux) {
             scalar* m = mphir.values().data();
             const scalar* pc = phic.values().data();
             const scalar* nh = nHatf_->values().data();
@@ -842,7 +919,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         fv::surfaceScalarField mflux2(ctx, "-flux(-phir,alpha2)", scalar(0));
         if (driftPhir_) {
             mflux2.values() = driftPhir_->values().clone();
-        } else if (!noRelativeFlux_) {
+        } else if (relFlux) {
             const auto a2f = fv::fvc::interpolate(mphir, *alpha2_, alpharScheme.interp, gradA2);
             scalar* m = mflux2.values().data();
             const scalar* p = mphir.values().data();
@@ -850,7 +927,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             parallel_for(nf, VELA_LAMBDA(label f) { m[f] = v.active(f) != 0 ? -(p[f] * a[f]) : scalar(0); });
         }
         std::optional<fv::surfaceScalarField> a1r;
-        if (!noRelativeFlux_) a1r.emplace(fv::fvc::interpolate(mflux2, alpha1, alpharScheme.interp, gradA1));
+        if (relFlux) a1r.emplace(fv::fvc::interpolate(mflux2, alpha1, alpharScheme.interp, gradA1));
         std::unique_ptr<fv::volScalarField> alphaCN;
         if (oc > 0) {
             // cnCoeff alpha1 + (1 - cnCoeff) alpha1.oldTime()
@@ -866,9 +943,37 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = w * ab[b] + (scalar(1) - w) * a0b[b]; });
             if (ctx.nGhosts() > 0) alphaCN->updateGhosts();
         }
-        const auto a1f = fv::fvc::interpolate(phiCN, alphaCN ? *alphaCN : alpha1, alphaScheme.interp, gradA1);
+        const fv::volScalarField& alphaI = alphaCN ? *alphaCN : alpha1;
         fv::surfaceScalarField alphaPhiUn(ctx, "alphaPhiUn");
-        {
+        if (foundationCompression_) {
+            // interfaceCompressionNew::interpolate: the scheme's face value
+            // plus cAlpha sign(phi) a (1 - a) nHatf/|Sf| (a linear; zero on
+            // non-coupled boundary faces), bounded to [0, 1], times phi.
+            const auto sf = fv::fvc::interpolate(phiCN, alphaI, foundationAlphaScheme_.interp, gradA1);
+            const auto lf = fv::fvc::interpolate(alphaI);
+            scalar* o = alphaPhiUn.values().data();
+            const scalar* ph = phiCN.values().data();
+            const scalar* af = sf.values().data();
+            const scalar* al = lf.values().data();
+            const scalar* nh = nHatf_->values().data();
+            const scalar cA = cAlpha_;
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    if (v.active(f) == 0) {
+                        o[f] = 0;
+                        return;
+                    }
+                    scalar x = af[f];
+                    if (f < v.m.nInternalFaces) {
+                        const scalar a = al[f];
+                        const scalar sgn = ph[f] >= 0 ? scalar(1) : scalar(-1);
+                        x += cA * sgn * a * (scalar(1) - a) * nh[f] / v.m.magSf[f];
+                    }
+                    x = x < 0 ? scalar(0) : (x > 1 ? scalar(1) : x);
+                    o[f] = ph[f] * x;
+                });
+        } else {
+            const auto a1f = fv::fvc::interpolate(phiCN, alphaI, alphaScheme.interp, gradA1);
             scalar* o = alphaPhiUn.values().data();
             const scalar* ph = phiCN.values().data();
             const scalar* af = a1f.values().data();
@@ -891,7 +996,16 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             Array<scalar> alpha10 = alpha1.internal().clone();
             Array<scalar> alpha10B = alpha1.boundary().clone();
             log_ << "MULES: Correcting " << aName << "\n";
-            if (src) {
+            if (src && foundationCompression_) {
+                // OpenFOAM Foundation: MULES::correct with Sp + divU, no Su.
+                Array<scalar> SpC(nc);
+                scalar* o = SpC.data();
+                const scalar* sp = Sp.data();
+                const scalar* du = divU.data();
+                parallel_for(nc, VELA_LAMBDA(label c) { o[c] = sp[c] + du[c]; });
+                fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, alphaMax_, 0, mulesControls_, alphaRDeltaT(),
+                                   SpC.data(), nullptr);
+            } else if (src) {
                 // Su = -Sp alpha1 (alpha1 before the correction); with phase
                 // change divU (alpha10 - alpha100) - Sp alpha10.
                 Array<scalar> SuC(nc);
@@ -1023,8 +1137,17 @@ fv::surfaceScalarField InterSolver::pRghFaceForce() const {
         scalar* ob = sigmaK.boundary().data();
         const scalar* ki = K_->internal().data();
         const scalar* kb = K_->boundary().data();
-        parallel_for(nc, VELA_LAMBDA(label i) { oi[i] = s * ki[i]; });
-        parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = s * kb[i]; });
+        if (sigmaLiquidPhase_.empty()) {
+            parallel_for(nc, VELA_LAMBDA(label i) { oi[i] = s * ki[i]; });
+            parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = s * kb[i]; });
+        } else {
+            Array<scalar> sc, sb;
+            sigmaValues(sc, sb);
+            const scalar* si = sc.data();
+            const scalar* sbv = sb.data();
+            parallel_for(nc, VELA_LAMBDA(label i) { oi[i] = si[i] * ki[i]; });
+            parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = sbv[i] * kb[i]; });
+        }
     }
     const auto sigmaKf = fv::fvc::interpolate(sigmaK);
     const std::string aName = alpha1_->name();
@@ -1162,6 +1285,11 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
         const auto gradUp = fv::fvc::gradShared(U, gs);
         const fv::volTensorField& gradU = *gradUp;
         if (!addPhaseStresses(*M, gradU)) {
+            // OpenFOAM 13 (linearViscousStress) interpolates rho*nuEff and
+            // dev2(T(grad(U))) separately; v1912 interpolates their product.
+            // Only compressibleVoF has been checked against OpenFOAM 13, so
+            // the other Foundation modules keep the v1912 form.
+            const bool split = foundationVoF_;
             fv::volTensorField tau(ctx, "((rho*nuEff)*dev2(T(grad(U))))", Tensor{}, "calculated");
             {
                 const scalar* mi = rhoNu_->internal().data();
@@ -1170,11 +1298,11 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
                 const Tensor* gb = gradU.boundary().data();
                 Tensor* ti = tau.internal().data();
                 Tensor* tb = tau.boundary().data();
-                parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = muDev2T(mi[c], gi[c]); });
-                parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = muDev2T(mb[b], gb[b]); });
+                parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = muDev2T(split ? scalar(1) : mi[c], gi[c]); });
+                parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = muDev2T(split ? scalar(1) : mb[b], gb[b]); });
                 if (ctx.nGhosts() > 0) tau.updateGhosts();
             }
-            auto divTau = fv::fvc::div(tau);
+            auto divTau = split ? fv::fvc::div(*rhoNu_, tau) : fv::fvc::div(tau);
             fv::fvVectorMatrix L =
                 -fv::fvm::laplacian(*rhoNu_, U, schemes_.laplacian("laplacian((rho*nuEff)," + U.name() + ")"), gs);
             L.addSource(divTau.internal(), 1);
@@ -1269,6 +1397,21 @@ void InterSolver::setDeltaT(bool initial, scalar co, scalar aCo) {
     if (initial) {
         if (time_->timeIndex() == 0 && co > kSmall)
             time_->setDeltaT(std::min(maxCo * dt / co, std::min(dt, maxDeltaT)));
+        return;
+    }
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 foamRun: the initial step is only capped by maxDeltaT
+        // (the Courant numbers are not known yet), later steps grow by at
+        // most deltaTFactor (1.2) up to the Courant limits.
+        if (initial) {
+            if (time_->timeIndex() == 0) time_->setDeltaT(std::min(dt, maxDeltaT));
+            return;
+        }
+        double lim = maxDeltaT;
+        if (co > 1e-15) lim = std::min(lim, maxCo / co * dt);
+        if (alphaCourantControl_ && aCo > 1e-15) lim = std::min(lim, c.dict.get<double>("maxAlphaCo") / aCo * dt);
+        time_->setDeltaT(std::min(c.dict.getOrDefault<double>("deltaTFactor", 1.2) * dt, lim));
+        log_ << "deltaT = " << num(time_->deltaT()) << "\n";
         return;
     }
     double maxFact = maxCo / (co + 1e-15);
