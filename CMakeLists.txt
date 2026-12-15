@@ -391,6 +391,8 @@ set(VELA_CUDA_SOURCES
   src/utilities/extrude_2d_mesh.cpp
   src/utilities/delaunay_2d.cpp
   src/utilities/foamy_quad_mesh.cpp
+  src/utilities/foamy_hex_mesh.cpp
+  src/utilities/delaunay_3d.cpp
   src/utilities/particle_tracks.cpp
   src/utilities/split_mesh.cpp
   src/utilities/attach_mesh.cpp
