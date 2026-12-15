@@ -165,6 +165,7 @@ newCase "$s" "$c"
 rm -rf "$c/0" && cp -r "$s/3" "$c/0" && rm -rf "$c/0/uniform"
 cp "$TUT/incompressible/simpleFoam/pitzDaily/system/fvSchemes" "$c/system/fvSchemes"
 fd -entry "divSchemes/div(phi,s)" -add "bounded Gauss limitedLinear 1" "$c/system/fvSchemes"
+fd -entry "divSchemes/div(lambVector)" -add "Gauss linear" "$c/system/fvSchemes"
 fd -entry 'solvers/"(U|k|epsilon|omega|f|v2|s)"' -add '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
 fd -entry endTime -set 10 "$c/system/controlDict"
 fd -entry writeInterval -set 5 "$c/system/controlDict"
@@ -204,6 +205,9 @@ setFunctions "$c" '
     gradp { type grad; libs ("libfieldFunctionObjects.so"); field p; writeControl writeTime; }
     gradU { type grad; libs ("libfieldFunctionObjects.so"); field U; writeControl writeTime; }
     divphi { type div; libs ("libfieldFunctionObjects.so"); field phi; writeControl writeTime; }
+    lambv { type lambVector; libs ("libfieldFunctionObjects.so"); field U; writeControl writeTime; }
+    divLamb { type div; libs ("libfieldFunctionObjects.so"); field lambVector; writeControl writeTime; }
+    avgDivLamb { type fieldAverage; libs ("libfieldFunctionObjects.so"); writeControl writeTime; fields ( lambVector { mean on; prime2Mean off; base time; } div(lambVector) { mean on; prime2Mean off; base time; } ); }
     lambda2 { type Lambda2; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
     centres { type writeCellCentres; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
     volumes { type writeCellVolumes; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
@@ -363,7 +367,7 @@ python3 "$HERE/../solvers/compare_fields.py" "$WORK/pitzDaily_vela/10" "$WORK/pi
     pStatic pTot Cp "total(p)_coeff" "mag(U)" "magSqr(U)" Ux Uy "grad(p)" "grad(U)" C Cx Cy V "add(p,k)" pmk \
     turbulenceProperties:k turbulenceProperties:epsilon turbulenceProperties:omega turbulenceProperties:nuTilda \
     turbulenceProperties:nut turbulenceProperties:nuEff turbulenceProperties:R turbulenceProperties:devReff \
-    turbulenceProperties:L turbulenceProperties:I || fail=1
+    turbulenceProperties:L turbulenceProperties:I lambVector "div(lambVector)" lambVectorMean "div(lambVector)Mean" || fail=1
 # Lambda2 against OpenFOAM's grad(U) (the v1912 package's eigenvalue
 # solver is off in part of the cells); div(phi) is round-off on both sides.
 python3 "$HERE/check_field_ops.py" "$WORK/pitzDaily_vela/10" "$WORK/pitzDaily/10" || fail=1

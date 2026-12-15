@@ -36,6 +36,8 @@ class MulticolorDILUPreconditioner final : public Preconditioner {
 public:
     void update(const LduMatrix& A) override;
     void precondition(Span<scalar> w, Span<const scalar> r) const override;
+    // With the transposed matrix (the same reciprocal diagonal).
+    void preconditionT(Span<scalar> w, Span<const scalar> r) const override;
 
     std::vector<const void*> graphKey() const override;
     const scalar* reciprocalDiagonal() const { return rDinv_.data(); }

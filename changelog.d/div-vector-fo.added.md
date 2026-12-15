@@ -1,0 +1,1 @@
+- The `div` function object also takes a vector field (for example `lambVector`, as in the channel395DFSEM tutorial), with its `div(<field>)` Gauss linear scheme; validated against OpenFOAM v1912 in the function-object gate, with fieldAverage of the result.

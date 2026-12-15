@@ -81,10 +81,6 @@ SonicLiquidSolver::SonicLiquidSolver(const std::string& caseDir, std::ostream& l
             io::refuse("ddtSchemes",
                        std::string("sonicLiquidFoam cases support the Euler time derivative only (") + term + ")");
     }
-    if (parallel::nRanks() > 1 || ctx.nGhosts() > 0)
-        io::refuse("sonicLiquidCoupled",
-                   "sonicLiquidFoam cases are not implemented yet for decomposed runs or "
-                   "coupled patches");
     if (!mrf_->empty()) io::notices().ignored("constant/MRFProperties", "", "sonicLiquidFoam has no MRF zones");
     if (!fvOptions_->options().empty())
         io::notices().ignored("fvOptions", "", "sonicLiquidFoam applies no finite-volume options");
@@ -251,7 +247,7 @@ void SonicLiquidSolver::correctPressureLiquid(fv::fvVectorMatrix& UEqn, bool fin
         parallel_for(nc, VELA_LAMBDA(label c) { uc[c] = r[c] * ph[c]; });
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
-            if (pf.isEmpty() || pf.size() == 0) continue;
+            if (pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
             const std::string t = pf.type();
             int mode = 0;  // 0: rAU*H, 1: keep, 2: symmetry
             if (t == "slip" || t == "symmetry" || t == "symmetryPlane") {
@@ -301,6 +297,10 @@ void SonicLiquidSolver::correctPressureLiquid(fv::fvVectorMatrix& UEqn, bool fin
         const scalar* p0 = phiOld_.data();
         scalar* pd = phid.values().data();
         const scalar psi = psi_;
+        // Coupled faces (processor, cyclic) carry the correction; cyclicAMI
+        // faces do not (ddtCouplingCoeff).
+        const scalar* gmask = ddtCorrGhostMask();
+        const label nPolyIn = mesh_->nPolyInternalFaces();
         parallel_for(
             nf, VELA_LAMBDA(label f) {
                 if (v.active(f) <= 0) {
@@ -310,7 +310,8 @@ void SonicLiquidSolver::correctPressureLiquid(fv::fvVectorMatrix& UEqn, bool fin
                 scalar corr = 0;
                 if (f < nInt) {
                     const scalar phiCorr = p0[f] - dot(mv.Sf[f], xf[f]);
-                    const scalar coeff = scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + kSmall), scalar(1));
+                    scalar coeff = scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + kSmall), scalar(1));
+                    if (gmask && f >= nPolyIn) coeff *= gmask[f - nPolyIn];
                     corr = coeff * rDt * phiCorr;
                 }
                 pd[f] = psi * (fu[f] + rr[f] * corr / rf[f]);
