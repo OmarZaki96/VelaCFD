@@ -3255,7 +3255,10 @@ distributedTriSurfaceMesh and DTCHull tutorials are identical.
 Refinement regions of `mode distance` take `levels ((distance level)
 ...)` in increasing distance and non-increasing level; a cell (or surface
 triangle, or intersection point) gets the level of the nearest band it
-lies in. A surface region whose name is an existing patch reuses that
+lies in. `limitRegions` (inside, outside or distance shells) stop
+refinement of the cells already at their level, and remove the cells of
+level -1 shells (before and after shell refinement), as v1912 does.
+A surface region whose name is an existing patch reuses that
 patch (type, groups and faces kept), as in annularCombustorTurbine.
 
 Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,

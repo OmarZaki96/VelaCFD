@@ -20,7 +20,7 @@
 //  - writes cellLevel, pointLevel, level0Edge and surfaceIndex.
 // The log follows OpenFOAM's (cpu times aside).
 // Refused for now: refinementSurfaces, features, snapping and layer
-// addition, directional shells, limitRegions,
+// addition, directional shells,
 // triSurface geometry, meshes already refined, coupled patches, meshes
 // with disconnected parts, faceZones other than internal ones.
 #include "vela/utilities/snappy_hex_mesh.hpp"
@@ -4138,114 +4138,121 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         std::cout << "Read refinement surfaces in = " << timer.increment() << " s\n\n";
 
         // Shells.
-        std::cout << "Reading refinement shells.\n";
-        std::vector<Shell> shells;
-        const io::Dictionary& regions = sub(refineDict, "refinementRegions");
-        std::set<std::string> unmatched;
-        for (const io::Entry* e : regions.entries()) unmatched.insert(e->keyword());
-        for (std::size_t g = 0; g < shapes.size(); ++g) {
-            const io::Entry* e = regions.findEntry(shapes[g].name);
-            if (!e) continue;
-            unmatched.erase(e->keyword());
-            const io::Dictionary& d = e->dict();
-            const std::string mode = d.get<std::string>("mode");
-            if (mode != "inside" && mode != "outside" && mode != "distance") fatal("Unknown refinement mode " + mode);
-            for (const char* k : {"smoothDirection", "regions"})
-                if (d.found(k)) io::refuse(kTool, std::string("refinement regions with ") + k);
-            // levels ((distance level) ...): one pair for inside/outside.
-            const io::TokenList& toks = d.lookupStream("levels");
-            std::vector<double> nums;
-            for (const auto& t : toks)
-                if (t.isNumber()) nums.push_back(t.number());
-            if (nums.size() % 2 != 0 || nums.empty())
-                fatal("levels of shell " + shapes[g].name + ": (distance level) pairs");
-            if (mode != "distance" && nums.size() != 2)
-                fatal("For refinement mode " + mode +
-                      " specify only one distance+level. (its distance gets discarded)");
-            Shell sh;
-            sh.geom = static_cast<label>(g);
-            sh.inside = mode == "inside";
-            sh.distance = mode == "distance";
-            // shellSurfaces::setAndCheckLevels
-            for (std::size_t j = 0; j < nums.size(); j += 2) {
-                sh.dists.push_back(nums[j]);
-                sh.levels.push_back(static_cast<label>(nums[j + 1]));
-                const label lv = sh.levels.back();
-                if (lv < -1) fatal("Shell " + shapes[g].name + " has illegal refinement level " + std::to_string(lv));
-                if (lv == -1) io::refuse(kTool, "refinement level -1 (cell removal)");
-                if (j > 0 && (sh.dists.back() <= sh.dists[sh.dists.size() - 2] || lv > sh.levels[sh.levels.size() - 2]))
+        // shellSurfaces: refinementRegions or limitRegions.
+        auto readShells = [&](const io::Dictionary& regions, const char* what, bool limit) {
+            std::vector<Shell> shells;
+            std::set<std::string> unmatched;
+            for (const io::Entry* e : regions.entries()) unmatched.insert(e->keyword());
+            for (std::size_t g = 0; g < shapes.size(); ++g) {
+                const io::Entry* e = regions.findEntry(shapes[g].name);
+                if (!e) continue;
+                unmatched.erase(e->keyword());
+                const io::Dictionary& d = e->dict();
+                const std::string mode = d.get<std::string>("mode");
+                if (mode != "inside" && mode != "outside" && mode != "distance")
+                    fatal("Unknown refinement mode " + mode);
+                for (const char* k : {"smoothDirection", "regions"})
+                    if (d.found(k)) io::refuse(kTool, std::string("refinement regions with ") + k);
+                // levels ((distance level) ...): one pair for inside/outside.
+                const io::TokenList& toks = d.lookupStream("levels");
+                std::vector<double> nums;
+                for (const auto& t : toks)
+                    if (t.isNumber()) nums.push_back(t.number());
+                if (nums.size() % 2 != 0 || nums.empty())
+                    fatal("levels of shell " + shapes[g].name + ": (distance level) pairs");
+                if (mode != "distance" && nums.size() != 2)
                     fatal("For refinement mode " + mode +
-                          " : Refinement should be specified in order of increasing distance (and decreasing "
-                          "refinement level).\nDistance:" +
-                          out.num(sh.dists.back()) + " refinementLevel:" + std::to_string(lv));
-            }
-            sh.level = sh.levels[0];
-            if (sh.distance) {
-                std::cout << "Refinement level according to distance to " << shapes[g].ioName << "\n";
-                for (std::size_t j = 0; j < sh.levels.size(); ++j)
-                    std::cout << "    level " << sh.levels[j] << " for all cells within " << out.num(sh.dists[j])
-                              << " metre.\n";
-            } else if (shapes[g].type == "triSurface" && !shapes[g].closed && !buildSideAddressing(shapes[g])) {
-                fatal("Shell " + shapes[g].name + " does not support testing for " + mode +
-                      "\nProbably it is not closed.");
-            }
-            if (d.found("gapLevel")) {
-                const std::vector<double> gl = d.get<std::vector<double> >("gapLevel");
-                if (gl.size() != 3) fatal("gapLevel of shell " + shapes[g].name + " should be (n min max)");
-                sh.gap = {static_cast<label>(gl[0]), static_cast<label>(gl[1]), static_cast<label>(gl[2])};
-            }
-            sh.gapMode = readGapMode(d);
-            if (d.found("levelIncrement")) {
-                if (sh.distance) fatal("Unsupported mode distance");
-                std::vector<double> li;
-                for (const auto& t : d.lookupStream("levelIncrement"))
-                    if (t.isNumber()) li.push_back(t.number());
-                if (li.size() != 5)
-                    fatal("levelIncrement of shell " + shapes[g].name + " should be (min max (nx ny nz))");
-                sh.dirMin = static_cast<label>(li[0]);
-                sh.dirMax = static_cast<label>(li[1]);
-                sh.dirIncrement = {static_cast<label>(li[2]), static_cast<label>(li[3]), static_cast<label>(li[4])};
-            }
-            if (sh.distance && sh.gap[2] > 0)
-                fatal("'gapLevel' specification cannot be used with mode distance for shell " + shapes[g].ioName);
-            shells.push_back(sh);
-            if (!sh.distance)
-                std::cout << "Refinement level " << sh.level << " for all cells " << mode << " " << shapes[g].ioName
-                          << "\n";
-            if (d.found("levelIncrement"))
-                std::cout << "Additional directional refinement level for all cells " << mode << " " << shapes[g].ioName
-                          << "\n";
-            // shellSurfaces::checkGapLevels (region 0)
-            if (sh.gap[0] > 0)
-                std::cout << "Refinement level up to " << sh.gap[2] << " for all cells in gaps for shell "
-                          << shapes[g].ioName << "\n";
-        }
-        if (!unmatched.empty()) io::refuse(kTool, "refinementRegions entries that name no geometry");
-        // shellSurfaces::orient: triangulated shells flipped so a point
-        // beyond all of them is outside.
-        {
-            Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
-            bool hasSurface = false;
-            for (const Shell& sh : shells) {
-                const Shape& g = shapes[static_cast<std::size_t>(sh.geom)];
-                if (sh.distance || g.type != "triSurface" || g.tf.empty()) continue;
-                hasSurface = true;
-                for (const Vec3& q : g.tp) {
-                    lo = Vec3{std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z)};
-                    hi = Vec3{std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z)};
+                          " specify only one distance+level. (its distance gets discarded)");
+                Shell sh;
+                sh.geom = static_cast<label>(g);
+                sh.inside = mode == "inside";
+                sh.distance = mode == "distance";
+                // shellSurfaces::setAndCheckLevels
+                for (std::size_t j = 0; j < nums.size(); j += 2) {
+                    sh.dists.push_back(nums[j]);
+                    sh.levels.push_back(static_cast<label>(nums[j + 1]));
+                    const label lv = sh.levels.back();
+                    if (lv < -1)
+                        fatal("Shell " + shapes[g].name + " has illegal refinement level " + std::to_string(lv));
+                    if (lv == -1 && !limit) io::refuse(kTool, "refinement level -1 (cell removal)");
+                    if (j > 0 &&
+                        (sh.dists.back() <= sh.dists[sh.dists.size() - 2] || lv > sh.levels[sh.levels.size() - 2]))
+                        fatal("For refinement mode " + mode +
+                              " : Refinement should be specified in order of increasing distance (and decreasing "
+                              "refinement level).\nDistance:" +
+                              out.num(sh.dists.back()) + " refinementLevel:" + std::to_string(lv));
                 }
+                sh.level = sh.levels[0];
+                if (sh.distance) {
+                    std::cout << "Refinement level according to distance to " << shapes[g].ioName << "\n";
+                    for (std::size_t j = 0; j < sh.levels.size(); ++j)
+                        std::cout << "    level " << sh.levels[j] << " for all cells within " << out.num(sh.dists[j])
+                                  << " metre.\n";
+                } else if (shapes[g].type == "triSurface" && !shapes[g].closed && !buildSideAddressing(shapes[g])) {
+                    fatal("Shell " + shapes[g].name + " does not support testing for " + mode +
+                          "\nProbably it is not closed.");
+                }
+                if (d.found("gapLevel")) {
+                    const std::vector<double> gl = d.get<std::vector<double> >("gapLevel");
+                    if (gl.size() != 3) fatal("gapLevel of shell " + shapes[g].name + " should be (n min max)");
+                    sh.gap = {static_cast<label>(gl[0]), static_cast<label>(gl[1]), static_cast<label>(gl[2])};
+                }
+                sh.gapMode = readGapMode(d);
+                if (d.found("levelIncrement")) {
+                    if (sh.distance) fatal("Unsupported mode distance");
+                    std::vector<double> li;
+                    for (const auto& t : d.lookupStream("levelIncrement"))
+                        if (t.isNumber()) li.push_back(t.number());
+                    if (li.size() != 5)
+                        fatal("levelIncrement of shell " + shapes[g].name + " should be (min max (nx ny nz))");
+                    sh.dirMin = static_cast<label>(li[0]);
+                    sh.dirMax = static_cast<label>(li[1]);
+                    sh.dirIncrement = {static_cast<label>(li[2]), static_cast<label>(li[3]), static_cast<label>(li[4])};
+                }
+                if (sh.distance && sh.gap[2] > 0)
+                    fatal("'gapLevel' specification cannot be used with mode distance for shell " + shapes[g].ioName);
+                shells.push_back(sh);
+                if (!sh.distance)
+                    std::cout << "Refinement level " << sh.level << " for all cells " << mode << " " << shapes[g].ioName
+                              << "\n";
+                if (d.found("levelIncrement"))
+                    std::cout << "Additional directional refinement level for all cells " << mode << " "
+                              << shapes[g].ioName << "\n";
+                // shellSurfaces::checkGapLevels (region 0)
+                if (sh.gap[0] > 0)
+                    std::cout << "Refinement level up to " << sh.gap[2] << " for all cells in gaps for shell "
+                              << shapes[g].ioName << "\n";
             }
-            if (hasSurface) {
-                const Vec3 outsidePt = hi + (hi - lo);
+            if (!unmatched.empty()) io::refuse(kTool, std::string(what) + " entries that name no geometry");
+            // shellSurfaces::orient: triangulated shells flipped so a point
+            // beyond all of them is outside.
+            {
+                Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+                bool hasSurface = false;
                 for (const Shell& sh : shells) {
-                    Shape& g = shapes[static_cast<std::size_t>(sh.geom)];
-                    if (sh.distance || g.type != "triSurface") continue;
-                    if (orientShell(g, outsidePt))
-                        std::cout << "shellSurfaces : Flipped orientation of surface " << g.ioName << " so point "
-                                  << out.vec(outsidePt) << " is outside.\n";
+                    const Shape& g = shapes[static_cast<std::size_t>(sh.geom)];
+                    if (sh.distance || g.type != "triSurface" || g.tf.empty()) continue;
+                    hasSurface = true;
+                    for (const Vec3& q : g.tp) {
+                        lo = Vec3{std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z)};
+                        hi = Vec3{std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z)};
+                    }
+                }
+                if (hasSurface) {
+                    const Vec3 outsidePt = hi + (hi - lo);
+                    for (const Shell& sh : shells) {
+                        Shape& g = shapes[static_cast<std::size_t>(sh.geom)];
+                        if (sh.distance || g.type != "triSurface") continue;
+                        if (orientShell(g, outsidePt))
+                            std::cout << "shellSurfaces : Flipped orientation of surface " << g.ioName << " so point "
+                                      << out.vec(outsidePt) << " is outside.\n";
+                    }
                 }
             }
-        }
+            return shells;
+        };
+        std::cout << "Reading refinement shells.\n";
+        std::vector<Shell> shells = readShells(sub(refineDict, "refinementRegions"), "refinementRegions", false);
         std::cout << "Read refinement shells in = " << timer.increment() << " s\n\n";
         std::cout << "Setting refinement level of surface to be consistent with shells.\n";
         // shellSurfaces::findHigherLevel of one shell: `level` raised to the
@@ -4313,8 +4320,36 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::min(minLevelField[t], shellLevel[t]) < 0 ? -1 : std::max(minLevelField[t], shellLevel[t]);
         }
         std::cout << "Checked shell refinement in = " << timer.increment() << " s\n\n";
-        if (refineDict.isDict("limitRegions") && !refineDict.subDict("limitRegions").empty())
-            io::refuse(kTool, "limitRegions");
+        // Limit shells: refinement stops at their level (-1: cells removed).
+        std::vector<Shell> limitShells;
+        if (refineDict.isDict("limitRegions") && !refineDict.subDict("limitRegions").empty()) {
+            std::cout << "Reading limit shells.\n";
+            limitShells = readShells(refineDict.subDict("limitRegions"), "limitRegions", true);
+            for (const Shell& sh : limitShells)
+                if (sh.gap[0] > 0 || sh.dirMin <= sh.dirMax)
+                    io::refuse(kTool, "limitRegions with gapLevel or levelIncrement");
+            std::cout << "Read limit shells in = " << timer.increment() << " s\n\n";
+        }
+        // shellSurfaces::findLevel: the limit shell (-1: none) holding p at
+        // or below `level` (the first one in order).
+        auto limitShellAt = [&](const Vec3& p, label level) {
+            label shell = -1, minLevel = level;
+            for (std::size_t si = 0; si < limitShells.size() && shell == -1; ++si) {
+                const Shell& sh = limitShells[si];
+                const Shape& shp = shapes[static_cast<std::size_t>(sh.geom)];
+                if (!sh.distance) {
+                    if (sh.levels[0] <= minLevel && shp.inside(p) == sh.inside) shell = static_cast<label>(si);
+                    continue;
+                }
+                for (std::size_t j = sh.levels.size(); j-- > 0;) {
+                    if (sh.levels[j] > minLevel) continue;
+                    const LineHit h = nearestOnShape(shp, p, sh.dists[j] * sh.dists[j]);
+                    if (h.hit) shell = static_cast<label>(si);
+                    break;
+                }
+            }
+            return shell;
+        };
 
         // refinementFeatures: edgeMesh files from constant/triSurface (an
         // extendedFeatureEdgeMesh of the same name is refused), points with
@@ -4885,6 +4920,20 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             for (std::size_t l = 0; l < n.size(); ++l) std::cout << "    " << l << '\t' << n[l] << "\n";
         };
 
+        // meshRefinement::unmarkInternalRefinement.
+        auto unmarkLimitShells = [&](std::vector<char>& flags) {
+            if (limitShells.empty()) return;
+            const MeshGeometry g = computeGeometry(mesh);
+            const auto& cl = curCellLevel();
+            label n = 0;
+            for (label c = 0; c < mesh.nCells; ++c)
+                if (flags[static_cast<std::size_t>(c)] &&
+                    limitShellAt(g.cellCentres[static_cast<std::size_t>(c)], cl[static_cast<std::size_t>(c)]) != -1) {
+                    flags[static_cast<std::size_t>(c)] = 0;
+                    ++n;
+                }
+            if (n > 0) std::cout << "Unmarked for refinement due to limit shells                : " << n << " cells.\n";
+        };
         std::cout << "\nDetermining initial surface intersections\n-----------------------------------------\n\n";
         edgeTest(0);
         {
@@ -5871,6 +5920,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         std::cout << "Marked for refinement due to explicit features             : " << nFeat
                                   << " cells.\n";
                     }
+                    unmarkLimitShells(flags);
                     hex.consistentRefinement(flags);
                     std::vector<label> toRefine;
                     for (label c = 0; c < mesh.nCells; ++c)
@@ -6032,6 +6082,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                       << " cells.\n";
                         }
                     }
+                    unmarkLimitShells(flags);
                     hex.consistentRefinement(flags);
                     std::vector<label> toRefine;
                     for (label c = 0; c < mesh.nCells; ++c)
@@ -6055,6 +6106,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         std::cout << "Marked for refinement due to close opposite surfaces       : " << nGap
                                   << " cells.\n";
                     }
+                    unmarkLimitShells(flags);
                     hex.consistentRefinement(flags);
                     std::vector<label> toRefine;
                     for (label c = 0; c < mesh.nCells; ++c)
@@ -6235,9 +6287,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                   const std::string& zoneName) {
                 label nRegions = 0;
                 const std::vector<label> region = cellRegions(mesh, nRegions, blocked);
-                const label keep = region[static_cast<std::size_t>(findCellAt(pt))];
+                label keep = -1;
+                {
+                    const MeshGeometry g = computeGeometry(mesh);
+                    const auto cells = quality::cellFaces(mesh);
+                    const auto base = quality::faceBasePoints(mesh, g);
+                    label c = quality::findCell(mesh, g, cells, base, pt);
+                    if (c < 0) c = quality::findCell(mesh, g, cells, base, pt + Vec3{mergeDist, mergeDist, mergeDist});
+                    if (c >= 0) keep = region[static_cast<std::size_t>(c)];
+                }
                 std::cout << "For cellZone " << zoneName << " found point " << out.vec(pt) << " in global region "
                           << keep << " out of " << nRegions << " regions.\n";
+                if (keep < 0) findCellAt(pt);  // not inside: fatal
                 for (label c = 0; c < mesh.nCells; ++c) {
                     if (region[static_cast<std::size_t>(c)] != keep) continue;
                     label& cz = cellToZone[static_cast<std::size_t>(c)];
@@ -6923,28 +6984,40 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
         }
         if (wantRefine) {
-            std::cout << "\nRemoving mesh beyond surface intersections\n------------------------------------------\n\n";
-            {
-                // removeLimitShells (no limit shells: nothing goes; v1912 passes
-                // nErodeCellZones = 1 here) ...
-                std::vector<label> ownPatch, neiPatch;
-                getBafflePatches(ownPatch, neiPatch, 1);
-                std::vector<label> cellRegion(static_cast<std::size_t>(mesh.nCells), 0);
-                splitMesh(1, cellRegion, ownPatch, neiPatch);
-            }
-            {
-                // ... then the cells not reachable from locationInMesh.
-                std::vector<label> ownPatch, neiPatch;
-                getBafflePatches(ownPatch, neiPatch, nErodeCellZone);
-                std::vector<char> blocked(static_cast<std::size_t>(mesh.nFaces()), 0);
-                for (std::size_t f = 0; f < blocked.size(); ++f) blocked[f] = ownPatch[f] != -1 || neiPatch[f] != -1;
-                label nRegions = 0;
-                std::vector<label> cellRegion = cellRegions(mesh, nRegions, blocked);
-                const std::vector<char> keep = keepRegions(cellRegion, nRegions);
-                for (label& r : cellRegion)
-                    if (!keep[static_cast<std::size_t>(r)]) r = -1;
-                splitMesh(1, cellRegion, ownPatch, neiPatch);
-            }
+            // snappyRefineDriver::removeInsideCells.
+            auto removeInsideCells = [&](label nBuffer) {
+                std::cout
+                    << "\nRemoving mesh beyond surface intersections\n------------------------------------------\n\n";
+                {
+                    // removeLimitShells: the cells in limit shells of level -1 go
+                    // (v1912 passes nErodeCellZones = 1 here) ...
+                    std::vector<label> ownPatch, neiPatch;
+                    getBafflePatches(ownPatch, neiPatch, 1);
+                    std::vector<label> cellRegion(static_cast<std::size_t>(mesh.nCells), 0);
+                    if (!limitShells.empty()) {
+                        const MeshGeometry g = computeGeometry(mesh);
+                        for (label c = 0; c < mesh.nCells; ++c)
+                            if (limitShellAt(g.cellCentres[static_cast<std::size_t>(c)], -1) != -1)
+                                cellRegion[static_cast<std::size_t>(c)] = -1;
+                    }
+                    splitMesh(nBuffer, cellRegion, ownPatch, neiPatch);
+                }
+                {
+                    // ... then the cells not reachable from locationInMesh.
+                    std::vector<label> ownPatch, neiPatch;
+                    getBafflePatches(ownPatch, neiPatch, nErodeCellZone);
+                    std::vector<char> blocked(static_cast<std::size_t>(mesh.nFaces()), 0);
+                    for (std::size_t f = 0; f < blocked.size(); ++f)
+                        blocked[f] = ownPatch[f] != -1 || neiPatch[f] != -1;
+                    label nRegions = 0;
+                    std::vector<label> cellRegion = cellRegions(mesh, nRegions, blocked);
+                    const std::vector<char> keep = keepRegions(cellRegion, nRegions);
+                    for (label& r : cellRegion)
+                        if (!keep[static_cast<std::size_t>(r)]) r = -1;
+                    splitMesh(nBuffer, cellRegion, ownPatch, neiPatch);
+                }
+            };
+            removeInsideCells(1);
 
             // snappyRefineDriver::bigGapOnlyRefine (spreadGapSize): skipped when
             // the overall maximum gap level is 0 (the maximum of two empty
@@ -6962,6 +7035,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         std::cout << "Marked for refinement due to opposite surfaces             : " << nGap
                                   << " cells.\n";
                     }
+                    unmarkLimitShells(flags);
                     hex.consistentRefinement(flags);
                     std::vector<label> toRefine;
                     for (label c = 0; c < mesh.nCells; ++c)
@@ -7055,10 +7129,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             marked[static_cast<std::size_t>(c)] = 1;
                             ++nShell;
                         }
-                    for (label c = 0; c < mesh.nCells; ++c)
-                        if (marked[static_cast<std::size_t>(c)]) candidates.push_back(c);
                     std::cout << "Marked for refinement due to refinement shells             : " << nShell
                               << " cells.\n";
+                    unmarkLimitShells(marked);
+                    for (label c = 0; c < mesh.nCells; ++c)
+                        if (marked[static_cast<std::size_t>(c)]) candidates.push_back(c);
                 }
                 const auto cells = quality::cellFaces(mesh);
                 std::vector<label> bFaces, bPoints;
@@ -7089,6 +7164,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 refineCells(toRefine, "shell refinement iteration " + std::to_string(iter));
             }
             userFaceData.clear();
+
+            // Cells in limit shells of level -1 that refinement exposed, no
+            // buffer layer this time.
+            if (!limitShells.empty()) removeInsideCells(0);
 
             // Dangling coarse cells (21: 1 coarse + 5 refined faces, 24: 6
             // refined faces).
@@ -7228,6 +7307,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                             refine[static_cast<std::size_t>(c)] = 1;
                                     }
                                 }
+                                unmarkLimitShells(refine);
                             }
                             // hexRef8::consistentRefinement(currentLevel, cells, maxSet true)
                             for (;;) {

@@ -10944,6 +10944,29 @@ PYEOF
         (cd "$S/flangeDist" && blockMesh >log.blockMesh 2>&1 && surfaceFeatureExtract >log.sfe 2>&1)
         shm_pair snappyHexMesh_flangeDistanceShells "$S/flangeDist" -overwrite
     fi
+    # flange with limitRegions: a box of level -1 (its cells removed, with
+    # exposed faces that find no patch), a box capping refinement at level 1
+    # and distance bands around the hole sphere; snapped.
+    if [ -d "$FL" ] && [ -f "$TUT/resources/geometry/flange.stl.gz" ]; then
+        cp -r "$FL" "$S/flangeLimit" && chmod -R u+w "$S/flangeLimit"
+        mkdir -p "$S/flangeLimit/constant/triSurface" && cp "$TUT/resources/geometry/flange.stl.gz" "$S/flangeLimit/constant/triSurface/"
+        python3 - "$S/flangeLimit/system/snappyHexMeshDict" <<'PYEOF'
+import sys
+f = sys.argv[1]
+s = open(f).read()
+s = s.replace("    refineHole\n    {\n        type    sphere;",
+              "    limBox { type searchableBox; min (0.012 -0.03 -0.03); max (0.03 0.03 0.01); }\n"
+              "    capBox { type searchableBox; min (-0.03 -0.03 -0.03); max (-0.01 0.03 0.01); }\n"
+              "    refineHole\n    {\n        type    sphere;", 1)
+s = s.replace("    refinementRegions",
+              "    limitRegions\n    {\n        limBox { mode inside; levels ((1E15 -1)); }\n"
+              "        capBox { mode inside; levels ((1E15 1)); }\n"
+              "        refineHole { mode distance; levels ((0.001 2) (0.002 1)); }\n    }\n\n    refinementRegions", 1)
+open(f, 'w').write(s)
+PYEOF
+        (cd "$S/flangeLimit" && blockMesh >log.blockMesh 2>&1 && surfaceFeatureExtract >log.sfe 2>&1)
+        shm_pair snappyHexMesh_flangeLimitRegions "$S/flangeLimit" -overwrite
+    fi
     # injectorPipe: patchInfo with patch types, OptimisationSwitches in
     # controlDict, binary output; layers on, but the layer specification
     # matches no patch (warnings, no layers).
