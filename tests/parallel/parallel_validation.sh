@@ -253,6 +253,20 @@ fd -entry writePrecision -set 12 "$c6/system/controlDict"
 fd -entry endTime -set 0.05 "$c6/system/controlDict"
 fd -entry writeInterval -set 0.05 "$c6/system/controlDict"
 cases+=("forwardStepViscous rhoCentralFoam 0.05 2_2_1 4 U p T rho")
+# Liquid compressibility: the sonicLiquidFoam decompressionTank tutorial
+# (the pressure wave crosses the processor boundaries; ddtCorr on the
+# processor faces), to t = 2e-5.
+c="$WORK/decompressionTank"
+newCase "$TUT/compressible/sonicLiquidFoam/decompressionTank" "$c"
+for k in '"p.*"' '"U.*"'; do
+    fd -entry "solvers/$k" -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }" \
+        "$c/system/fvSolution"
+done
+fd -entry writePrecision -set 12 "$c/system/controlDict"
+fd -entry endTime -set 2e-5 "$c/system/controlDict"
+fd -entry writeInterval -set 40 "$c/system/controlDict"
+cases+=("decompressionTank sonicLiquidFoam 2e-05 2_2_1 4 U p rho phi")
+cases+=("decompressionTank sonicLiquidFoam 2e-05 1_3_1 3 U p rho phi")
 # Local time stepping (as forwardStepLTS in
 # tests/compressible/rho_central_validation.sh): rDeltaT smoothed across
 # processor faces.
@@ -958,6 +972,9 @@ for entry in "${cases[@]}"; do
     # Must-fail control.
     if [ "$ofSolver" = interFoam ]; then
         python3 "$HERE/../multiphase/perturb_phase.py" "$vc" water nu 1.001 > /dev/null
+    elif [ -f "$vc/constant/thermodynamicProperties" ]; then  # sonicLiquidFoam: psi + 0.1%
+        sed -i 's/^\( *psi  *\)4.54e-07;/\14.54454e-07;/' "$vc/constant/thermodynamicProperties"
+        grep -q "psi  *4.54454e-07;" "$vc/constant/thermodynamicProperties" || { echo "  control edit failed"; fail=1; }
     elif [ -f "$vc/constant/thermophysicalProperties.water" ]; then
         sed -i 's/^\( *rho0  *\)1027;/\11028;/' "$vc/constant/thermophysicalProperties.water"
         grep -q "rho0  *1028;" "$vc/constant/thermophysicalProperties.water" || { echo "  control edit failed"; fail=1; }
