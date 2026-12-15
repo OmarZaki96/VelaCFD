@@ -64,6 +64,7 @@
 #include "vela/utilities/check_mesh.hpp"
 #include "vela/utilities/chemkin_to_foam.hpp"
 #include "vela/utilities/create_baffles.hpp"
+#include "vela/utilities/create_zones.hpp"
 #include "vela/utilities/create_external_coupled_patch_geometry.hpp"
 #include "vela/utilities/create_patch.hpp"
 #include "vela/utilities/create_zero_directory.hpp"
@@ -421,6 +422,7 @@ void printHelp() {
               << "  changeDictionary change entries of case files (system/changeDictionaryDict)\n"
               << "  splitMeshRegions split the mesh into one region per cell zone\n"
               << "  createBaffles    turn internal faces into baffles (system/createBafflesDict)\n"
+              << "  createZones      generate cell, face and point zones (OpenFOAM 13 system/createZonesDict)\n"
               << "  mergeOrSplitBaffles merge baffles (pairs of boundary faces) into internal faces\n"
               << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
@@ -814,6 +816,8 @@ int main(int argc, char** argv) {
         return utilities::runSubsetMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "changeDictionary")
         return utilities::runChangeDictionary(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "createZones")
+        return utilities::runCreateZones(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createBaffles")
         return utilities::runCreateBaffles(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mergeOrSplitBaffles")
