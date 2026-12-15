@@ -1068,7 +1068,10 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
             for (const io::Entry* x : d.entries()) x->markUsed();
             continue;
         }
-        io::notices().ignored(d, "triangulate", "patch faces are written as they are");
+        // triangulate false is what is written; true (the default) is not done.
+        if (d.getOrDefault<bool>("triangulate", true)) {
+            io::notices().ignored(d, "triangulate", "patch faces are written as they are");
+        }
         Surface s;
         s.name = e->keyword();
         s.interpolate = d.getOrDefault<bool>("interpolate", false);

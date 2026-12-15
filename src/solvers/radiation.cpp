@@ -79,6 +79,37 @@ void Radiation::setSootSource(const fv::volScalarField& mapField, double sootMax
 }
 
 namespace {
+
+// OpenFOAM Foundation radiation walls carry their emissivity in the field's
+// condition (`emissivityMode lookup; emissivity uniform e;`), where v1912
+// reads constant/boundaryRadiationProperties: the entries become a
+// boundaryRadiationProperties "lookup" entry for the patch.
+bool addFoundationWallEmissivity(io::Dictionary& bdict, const io::FieldData& fd) {
+    if (!io::foundationDialect()) return false;
+    bool added = false;
+    for (const io::PatchFieldData& p : fd.patches) {
+        const io::Entry* mode = p.dict.findEntry("emissivityMode");
+        if (!mode) continue;
+        mode->markUsed();
+        const std::string m = p.dict.get<std::string>("emissivityMode");
+        if (m != "lookup")
+            io::refuse("radiation", fd.name + ", patch " + p.name + ": emissivityMode " + m +
+                                        " (lookup, or constant/boundaryRadiationProperties, is supported)");
+        const io::TokenList& t = p.dict.findEntry("emissivity")->stream();
+        p.dict.findEntry("emissivity")->markUsed();
+        if (t.size() != 2 || !t[0].isWord("uniform"))
+            io::refuse("radiation", fd.name + ", patch " + p.name + ": a non-uniform emissivity");
+        if (bdict.findDict(p.name)) continue;
+        io::Dictionary e;
+        e.setText("type", "lookup");
+        e.setText("emissivity", t[1].toString());
+        e.setText("absorptivity", t[1].toString());
+        bdict.set(p.name, std::move(e));
+        added = true;
+    }
+    return added;
+}
+
 // soot = sootMax (mapField/mapFieldMax).
 void sootKernel(label n, const scalar* map, scalar sootMax, scalar mapMax, scalar* soot) {
     parallel_for(n, VELA_LAMBDA(label i) { soot[i] = sootMax * (map[i] / mapMax); });
@@ -110,6 +141,17 @@ void Radiation::logSolve(const std::vector<linalg::SolverPerformance>& perfs, st
 }
 
 namespace {
+
+// OpenFOAM v2412 renamed the solar models (sunDirectionModel constant and
+// tracking, sunLoadModel constant, fairWeather and theoreticalMaximum): the
+// v1912 name of each.
+std::string v1912SunModelName(const std::string& n, bool load = false) {
+    if (!load) return n == "constant" ? "sunDirConstant" : n == "tracking" ? "sunDirTracking" : n;
+    return n == "constant"             ? "sunLoadConstant"
+           : n == "fairWeather"        ? "sunLoadFairWeatherConditions"
+           : n == "theoreticalMaximum" ? "sunLoadTheoreticalMaximum"
+                                       : n;
+}
 
 // scatterModel: sigmaEff = sigma (3 - C) for constantScatter (sigma and C
 // from constantScatterCoeffs or the dictionary itself), 0 for none.
@@ -275,6 +317,7 @@ P1::P1(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes
     io::Dictionary bdict;
     bool haveBrp = io::fileExists(brp);
     if (haveBrp) bdict = io::readDictionary(brp, c.parseOptions());
+    if (addFoundationWallEmissivity(bdict, Gdata_)) haveBrp = true;
     const auto& patches = ctx.patches();
     for (label i = 0; i < G_->nPatches(); ++i) {
         const fv::PatchField<scalar>& pf = G_->patchField(i);
@@ -1031,7 +1074,7 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
                                      " bands and the absorption model " + std::to_string(nLambda_));
         const io::Dictionary* sd = dict.findDict("solarCalculatorCoeffs");
         if (!sd) throw std::runtime_error("radiationProperties: solarCalculatorCoeffs not found");
-        const std::string dirModel = sd->get<std::string>("sunDirectionModel");
+        const std::string dirModel = v1912SunModelName(sd->get<std::string>("sunDirectionModel"));
         meridian_ = sd->get<double>("localStandardMeridian");
         day_ = sd->get<double>("startDay");
         hour_ = sd->get<double>("startTime");
@@ -1058,7 +1101,7 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
                                         " (sunDirConstant and sunDirTracking are supported)");
         }
         sunDir_ = sp.dir;
-        const std::string lm = sd->get<std::string>("sunLoadModel");
+        const std::string lm = v1912SunModelName(sd->get<std::string>("sunLoadModel"), true);
         if (lm == "sunLoadConstant") {
             Edn_ = sd->get<double>("directSolarRad");
             if (sd->get<double>("diffuseSolarRad") > 0)
@@ -1134,8 +1177,11 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
     // Walls: emissivity (and transmissivity) from boundaryRadiationProperties.
     const std::string brp = c.constantDir() + "/boundaryRadiationProperties";
     io::Dictionary bdict;
-    const bool haveBrp = io::fileExists(brp);
+    bool haveBrp = io::fileExists(brp);
     if (haveBrp) bdict = io::readDictionary(brp, c.parseOptions());
+    for (const Ray& r : rays_)
+        for (const io::FieldData& d : r.data)
+            if (addFoundationWallEmissivity(bdict, d)) haveBrp = true;
     const auto& patches = ctx.patches();
     const fv::volScalarField& I0 = *rays_.front().I.front();
     for (label i = 0; i < I0.nPatches(); ++i) {
@@ -2001,7 +2047,7 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
     for (double v : spectral_) sum += v;
     for (double& v : spectral_) v /= sum;
     // Sun position.
-    const std::string dirModel = d.get<std::string>("sunDirectionModel");
+    const std::string dirModel = v1912SunModelName(d.get<std::string>("sunDirectionModel"));
     meridian_ = d.get<double>("localStandardMeridian");
     day_ = d.get<double>("startDay");
     hour_ = d.get<double>("startTime");
@@ -2030,7 +2076,7 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
         sun_.dir = sd / mag(sd);
     }
     // Sun load.
-    const std::string lm = d.get<std::string>("sunLoadModel");
+    const std::string lm = v1912SunModelName(d.get<std::string>("sunLoadModel"), true);
     if (lm == "sunLoadConstant") {
         load_ = Load::constant;
         directRad_ = d.get<double>("directSolarRad");

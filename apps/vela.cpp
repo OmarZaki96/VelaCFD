@@ -527,7 +527,19 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     if (module == "incompressibleMultiphaseVoF") return "multiphaseInterFoam";
     if (module == "compressibleMultiphaseVoF") return "compressibleMultiphaseInterFoam";
     if (module == "incompressibleDriftFlux") return "driftFluxFoam";
-    if (module == "multicomponentFluid") return "reactingFoam";
+    if (module == "multicomponentFluid") {
+        // v1912 splits the module by thermo and gravity: reactingFoam
+        // (hePsiThermo), rhoReactingFoam (heRhoThermo) and
+        // rhoReactingBuoyantFoam (heRhoThermo with constant/g, p_rgh).
+        std::string type;
+        try {
+            const io::Dictionary pp = io::readDictionary(caseDir + "/constant/physicalProperties");
+            if (const io::Dictionary* tt = pp.findDict("thermoType")) tt->readIfPresent("type", type);
+        } catch (const std::exception&) {
+        }
+        if (type != "heRhoThermo" || steady) return "reactingFoam";
+        return hasG ? "rhoReactingBuoyantFoam" : "rhoReactingFoam";
+    }
     if (module == "XiFluid") return "XiFoam";
     if (module == "shockFluid") return "rhoCentralFoam";
     if (module == "multiphaseEuler") return "multiphaseEulerFoam";
@@ -540,6 +552,33 @@ std::string applicationOf(const std::string& caseDir) {
     const io::ControlDict c = io::readControlDict(caseDir);
     std::string module;
     c.dict.readIfPresent("solver", module);
+    // OpenFOAM Foundation foamMultiRun: regionSolvers { <region> <module>; }.
+    if (const io::Dictionary* rs = c.dict.findDict("regionSolvers");
+        rs && (c.application.empty() || c.application == "foamMultiRun") && module.empty()) {
+        for (const io::Entry* e : rs->entries()) {
+            const std::string m = e->isStream() ? rs->get<std::string>(e->keyword()) : "";
+            if (m != "fluid" && m != "solid")
+                io::refuse("foundationDialect", caseDir + "/system/controlDict: regionSolvers: region " + e->keyword() +
+                                                    " uses module " + m +
+                                                    " (fluid and solid regions run as chtMultiRegionFoam)");
+        }
+        bool steady = false;
+        for (const io::Entry* e : rs->entries()) {
+            if (rs->get<std::string>(e->keyword()) != "fluid") continue;
+            try {
+                const io::Dictionary s = io::readDictionary(caseDir + "/system/" + e->keyword() + "/fvSchemes");
+                if (const io::Dictionary* d = s.findDict("ddtSchemes"); d && d->findEntry("default")) {
+                    const io::TokenList& t = d->lookupStream("default");
+                    steady = !t.empty() && t[0].isWord("steadyState");
+                }
+            } catch (const std::exception&) {
+            }
+        }
+        const std::string app = steady ? "chtMultiRegionSimpleFoam" : "chtMultiRegionFoam";
+        io::setFoundationDialect(true);
+        std::cout << "OpenFOAM Foundation foamMultiRun (regionSolvers): running as " << app << "\n";
+        return app;
+    }
     if (c.application.empty() && module.empty())
         throw std::runtime_error(caseDir + "/system/controlDict: no `application` entry; pass -solver <name>");
     if (c.application.empty() || c.application == "foamRun") {

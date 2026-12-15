@@ -12,6 +12,7 @@
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/turbulent_inlet_patch_fields.hpp"
 #include "vela/fv/vol_field.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
@@ -793,6 +794,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         t = isConstraintPatchType(p.type) ? p.type : "zeroGradient";
         spec.type = t;
     }
+    // OpenFOAM Foundation's coupledTemperature: v1912's radiative coupled
+    // condition (kappa from the region's own model, qr/qrNbr none by default).
+    if (t == "coupledTemperature" && io::foundationDialect()) {
+        t = radCoupledTemperatureType();
+        spec.type = t;
+    }
     // Constraint patches always use the constraint condition.
     if (p.type == "empty") return std::make_unique<EmptyPatchField<T>>(ctx, patchi);
     if (p.type == "wedge") {
@@ -1239,7 +1246,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         // multiphaseInterFoam's alphaContactAngle: zero gradient for the
         // phase fraction; the angles (thetaProperties) turn the interface
         // normal in the solver.
-        if (t == "alphaContactAngle") {
+        // (OpenFOAM v2412 names multiphaseEulerFoam's "multiphaseEuler::alphaContactAngle".)
+        if (t == "alphaContactAngle" || t == "multiphaseEuler::alphaContactAngle") {
             if (spec.dict) (void)spec.dict->findEntry("thetaProperties");
             return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec, "alphaContactAngle");
         }
@@ -1264,10 +1272,11 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "outletMappedUniformInletHeatAddition" || t == "wallHeatTransfer" || t == "copiedFixedValue" ||
             t == "fixedMultiPhaseHeatFlux" || t == "JohnsonJacksonParticleTheta" || t == "constantAlphaContactAngle" ||
             t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" ||
-            t == "variableHeightFlowRate" || t == "turbulentIntensityKineticEnergyInlet" ||
-            t == "turbulentMixingLengthDissipationRateInlet" || t == "turbulentMixingLengthFrequencyInlet" ||
-            t == "adjointOutletPressure" || t == "atmBoundaryLayerInletK" || t == "atmBoundaryLayerInletEpsilon" ||
-            t == "rotatingTotalPressure" || t == "plenumPressure")
+            t == "variableHeightFlowRate" || t == "multiphaseEuler::alphaContactAngle" ||
+            t == "turbulentIntensityKineticEnergyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||
+            t == "turbulentMixingLengthFrequencyInlet" || t == "adjointOutletPressure" ||
+            t == "atmBoundaryLayerInletK" || t == "atmBoundaryLayerInletEpsilon" || t == "rotatingTotalPressure" ||
+            t == "plenumPressure")
             wrongRank<T>(t, p, "scalar");
     }
     if constexpr (std::is_same_v<T, Vec3>) {

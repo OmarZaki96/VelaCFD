@@ -760,6 +760,9 @@ protected:
 
     label pRefCell_ = -1;
     scalar pRefValue_ = 0;
+    // OpenFOAM Foundation buoyant solvers: p = p_rgh + rho gh + pRef with
+    // pRef from constant/pRef (v1912 has no such offset: 0).
+    scalar foundationPRef_ = 0;
     scalar cumulativeContErr_ = 0;
 
     std::map<std::string, std::unique_ptr<linalg::LinearSolver>> solvers_;

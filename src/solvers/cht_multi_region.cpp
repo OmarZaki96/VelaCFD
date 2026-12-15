@@ -148,6 +148,7 @@ struct ChtMultiRegionSolver::Region {
     std::unique_ptr<FvMesh> mesh;
     std::unique_ptr<fv::FvContext> ctxOwn;
     io::FieldData pdata;
+    bool noPressureFile = false;  // a Foundation solid without 0/<region>/p
     std::unique_ptr<fv::volScalarField> pOwn;
     std::unique_ptr<thermo::FluidThermo> thermoOwn;
     std::unique_ptr<fv::FvSchemes> schemes;
@@ -312,6 +313,23 @@ double cpuSeconds() { return static_cast<double>(std::clock()) / CLOCKS_PER_SEC;
 // constant/regionProperties: regions ( fluid (a b) solid (c d) ).
 std::vector<std::pair<std::string, std::vector<std::string>>> readRegionProperties(const io::Case& c) {
     const std::string file = c.dir() + "/constant/regionProperties";
+    // OpenFOAM Foundation (foamMultiRun): regionSolvers { <region> fluid|solid; }
+    // in the controlDict, in its order.
+    if (const io::Dictionary* rs = c.control().dict.findDict("regionSolvers");
+        rs && io::foundationDialect() && !io::fileExists(file)) {
+        std::vector<std::pair<std::string, std::vector<std::string>>> out;
+        for (const io::Entry* e : rs->entries()) {
+            e->markUsed();
+            const std::string type = rs->get<std::string>(e->keyword());
+            auto it = std::find_if(out.begin(), out.end(), [&](const auto& g) { return g.first == type; });
+            if (it == out.end()) {
+                out.push_back({type, {}});
+                it = out.end() - 1;
+            }
+            it->second.push_back(e->keyword());
+        }
+        return out;
+    }
     if (!io::fileExists(file))
         throw std::runtime_error("constant/regionProperties not found: a multi-region case lists its regions there");
     const io::Dictionary d = io::readDictionary(file, c.parseOptions());
@@ -1304,8 +1322,15 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         r.schemes = std::make_unique<fv::FvSchemes>(r.cs->fvSchemes());
 
         log_ << "*** Reading solid mesh thermophysical properties for region " << r.name << "\n\n";
-        r.pdata = r.cs->readField("p", t0.name);
-        r.pOwn = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*r.ctx, r.pdata));
+        if (io::foundationDialect() && !r.cs->hasField("p", t0.name)) {
+            // OpenFOAM Foundation solids have no pressure field; the solid
+            // thermo does not depend on it.
+            r.pOwn = std::make_unique<fv::volScalarField>(*r.ctx, "p", scalar(1e5), "calculated");
+            r.noPressureFile = true;
+        } else {
+            r.pdata = r.cs->readField("p", t0.name);
+            r.pOwn = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*r.ctx, r.pdata));
+        }
         r.p = r.pOwn.get();
         r.thermoOwn = std::make_unique<thermo::FluidThermo>(*r.ctx, *r.cs, t0.name, *r.pOwn);
         r.thermo = r.thermoOwn.get();
@@ -2380,9 +2405,10 @@ void ChtMultiRegionSolver::write() {
             continue;
         }
         const io::FieldData Td = r.thermo->TwriteData();
-        const io::FieldData pd = toFieldData(*r.p, r.pdata);
+        const io::FieldData pd = r.noPressureFile ? io::FieldData() : toFieldData(*r.p, r.pdata);
         const std::vector<io::FieldData> od = r.options->writeData();
-        std::vector<const io::FieldData*> fields{&Td, &pd};
+        std::vector<const io::FieldData*> fields{&Td};
+        if (!r.noPressureFile) fields.push_back(&pd);
         io::FieldData bd;
         if (r.betav) {
             bd = toFieldData(*r.betav, r.betavData);

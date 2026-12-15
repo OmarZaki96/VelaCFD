@@ -326,6 +326,8 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
     for (const io::Entry* e : functions->entries()) {
         e->markUsed();
         if (!e->isDict()) {
+            // OpenFOAM loads a `libs` list given beside the function objects.
+            if (e->keyword() == "libs" && e->isStream() && io::knownLibraries(*e)) continue;
             io::notices().ignored(file, "functions/" + e->keyword(), "not a function object dictionary");
             continue;
         }

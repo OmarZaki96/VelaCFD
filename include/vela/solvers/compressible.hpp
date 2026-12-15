@@ -406,6 +406,8 @@ protected:
     // Face weights of the energy convection (a multivariate scheme); null:
     // the div(phi,he) scheme.
     const Array<scalar>* heConvectionWeights_ = nullptr;
+    // ... or its own scheme of a multivariateIndependent scheme.
+    const fv::DivScheme* heConvectionScheme_ = nullptr;
     // Species (setupSpecies): the inert specie (-1: no species transport),
     // the chemistry and combustion model settings, PaSR / EDC's reacting
     // fraction kappa ("<model>:kappa", written), the species' multivariate
@@ -417,6 +419,8 @@ protected:
     thermo::ChemistrySettings chem_;
     std::unique_ptr<fv::volScalarField> kappa_;
     Array<scalar> mvWeights_;
+    // multivariateIndependent: one scheme per specie, then the energy.
+    std::vector<fv::DivScheme> mvIndependent_;
     std::unique_ptr<fv::volScalarField> Qdot_;
     io::FieldData QdotData_;
     bool QdotFromFile_ = false;

@@ -95,6 +95,7 @@ void writeLabels(const fs::path& path, const std::string& location, const std::v
 int runSplitMeshRegions(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
     bool cellZones = false, cellZonesOnly = false, overwrite = false;
+    std::string defaultRegionName;  // OpenFOAM Foundation's -defaultRegionName
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -106,10 +107,14 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
                 cellZonesOnly = true;
             } else if (s == "-overwrite") {
                 overwrite = true;
+            } else if (s == "-defaultRegionName" && i + 1 < argv.size()) {
+                defaultRegionName = argv[++i];
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela splitMeshRegions -cellZones|-cellZonesOnly -overwrite [-case <dir>]\n"
-                             "Split the mesh into regions (one per cell zone) with mappedWall patches between\n"
-                             "them, as OpenFOAM's splitMeshRegions does.\n";
+                std::cout
+                    << "Usage: vela splitMeshRegions -cellZones|-cellZonesOnly -overwrite [-defaultRegionName <name>]\n"
+                       "       [-case <dir>]\n"
+                       "Split the mesh into regions (one per cell zone) with mappedWall patches between\n"
+                       "them, as OpenFOAM's splitMeshRegions does.\n";
                 return 0;
             } else if (!s.empty() && s[0] == '-') {
                 io::refuse("splitMeshRegions", s + " is not supported yet");
@@ -196,6 +201,18 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
                     io::refuse("splitMeshRegions", "cell zone " + extras.cellZones[static_cast<std::size_t>(z)].name +
                                                        " in more than one connected region");
             names.push_back(z >= 0 ? extras.cellZones[static_cast<std::size_t>(z)].name : "domain" + std::to_string(r));
+        }
+        // OpenFOAM Foundation's -defaultRegionName: the regions outside every
+        // cell zone are <name>1, <name>2, ... in region order, or <name> when
+        // there is only one (v1912: domain<region index>).
+        if (!defaultRegionName.empty()) {
+            const auto nUnzoned = std::count(regionZone.begin(), regionZone.end(), label(-1));
+            label k = 1;
+            for (label r = 0; r < nRegions; ++r)
+                if (regionZone[static_cast<std::size_t>(r)] < 0)
+                    names[static_cast<std::size_t>(r)] = nUnzoned == 1 && defaultRegionName != "region"
+                                                             ? defaultRegionName
+                                                             : defaultRegionName + std::to_string(k++);
         }
         std::cout << "\nNumber of regions:" << nRegions << "\n\n";
 

@@ -844,6 +844,13 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
     if (file.empty() && io::foundationDialect()) {
         // OpenFOAM Foundation fvModels/fvConstraints, translated.
         const io::FoundationOptions fo = io::foundationFvOptions(host.caseDir, host.region);
+        if (!fo.untranslated.empty())
+            io::refuse(
+                "fvModels", fo.source + (host.region.empty() ? "" : " of region " + host.region) + " define(s) " + [&] {
+                    std::string l;
+                    for (const auto& u : fo.untranslated) l += (l.empty() ? "" : ", ") + u;
+                    return l;
+                }() + ", which VelaCFD cannot translate to fvOptions");
         if (fo.text.empty()) return;
         file = fo.source;
         dict_ = io::parseDictionary(fo.text, fo.source, po);

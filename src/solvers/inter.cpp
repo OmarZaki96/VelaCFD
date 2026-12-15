@@ -280,10 +280,9 @@ void InterSolver::readProperties() {
     log_ << "Reading transportProperties\n\n";
     io::ParseOptions po;
     po.caseDir = case_.dir();
-    const std::string tpFile = case_.dir() + "/constant/transportProperties";
-    if (!io::fileExists(tpFile)) throw std::runtime_error(tpFile + " not found");
+    std::string tpFile;
     static thread_local io::Dictionary tp;  // kept alive for the unread-keyword scan
-    tp = io::readDictionary(tpFile, po);
+    tp = io::readPhaseTransportProperties(case_.dir(), po, tpFile);
     io::notices().watch(tp, tpFile, {});
     transportDict_ = &tp;
     const auto phases = tp.get<std::vector<std::string>>("phases");
@@ -327,8 +326,11 @@ void InterSolver::readAlphaControls() {
     // alphaControls.H and interfaceProperties.
     const std::string alphaName = "alpha." + phase1_;
     const io::Dictionary& ad = io::solverDict(case_.fvSolution(), alphaName);
-    nAlphaCorr_ = ad.get<label>("nAlphaCorr");
-    nAlphaSubCycles_ = ad.get<label>("nAlphaSubCycles");
+    // OpenFOAM Foundation: both default to 1, and no compression without
+    // an interfaceCompression scheme (io::Case translates the settings).
+    const bool foundation = io::foundationDialect();
+    nAlphaCorr_ = foundation ? ad.getOrDefault<label>("nAlphaCorr", 1) : ad.get<label>("nAlphaCorr");
+    nAlphaSubCycles_ = foundation ? ad.getOrDefault<label>("nAlphaSubCycles", 1) : ad.get<label>("nAlphaSubCycles");
     if (nAlphaSubCycles_ > 1 && schemes_.ddt("ddt(alpha)").kind == fv::DdtScheme::Kind::CrankNicolson)
         throw std::runtime_error(case_.fvSolution().sourceName() + ": " + alphaName +
                                  ": sub-cycling (nAlphaSubCycles > 1) is not supported with the "
@@ -337,7 +339,7 @@ void InterSolver::readAlphaControls() {
     alphaApplyPrevCorr_ = ad.getOrDefault<bool>("alphaApplyPrevCorr", false);
     icAlpha_ = ad.getOrDefault<scalar>("icAlpha", 0);
     scAlpha_ = ad.getOrDefault<scalar>("scAlpha", 0);
-    cAlpha_ = ad.get<scalar>("cAlpha");
+    cAlpha_ = foundation ? ad.getOrDefault<scalar>("cAlpha", 0) : ad.get<scalar>("cAlpha");
     mulesControls_ = fv::mules::readControls(ad, MULESCorr_);
     if (!MULESCorr_) {
         // The explicit form solves no linear system; OpenFOAM accepts and

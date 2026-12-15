@@ -665,7 +665,7 @@ control drops the patch groups on one side.
 ## splitMeshRegions
 
 ```bash
-vela splitMeshRegions -cellZones|-cellZonesOnly -overwrite [-case <dir>]
+vela splitMeshRegions -cellZones|-cellZonesOnly -overwrite [-defaultRegionName <name>] [-case <dir>]
 ```
 
 Splits the mesh into regions for multi-region (conjugate heat transfer)
@@ -674,7 +674,9 @@ cases, as OpenFOAM's splitMeshRegions does:
 - With `-cellZones` a region is a set of cells connected without crossing
   a cell zone boundary (cells in no zone count as one more zone); regions
   are numbered from the lowest cell. With `-cellZonesOnly` each cell zone is
-  a region. A region takes its zone's name, else `domain<i>`.
+  a region. A region takes its zone's name, else `domain<i>`; with
+  OpenFOAM Foundation's `-defaultRegionName <name>` the regions outside
+  every zone are `<name>1`, `<name>2`, ... (or `<name>` when there is one).
 - Each pair of regions that share faces gets two `mappedWall` patches,
   `<a>_to_<b>` and `<b>_to_<a>` (`sampleMode nearestPatchFace`), after the
   original patches. Interfaces are numbered in the order OpenFOAM's
