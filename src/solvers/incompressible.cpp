@@ -315,6 +315,11 @@ public:
     const fv::OptionsHost* optionsHost() const override { return s().optionsHost_.get(); }
     bool meshMoving() const override { return s().meshMoving(); }
     fv::FvOptions* caseOptions() const override { return s().fvOptions_.get(); }
+    std::vector<const fv::FvOption*> porosityModels() const override {
+        std::vector<const fv::FvOption*> out = functionObjects::Host::porosityModels();
+        for (const fv::FvOption* z : s().porosityZones()) out.push_back(z);
+        return out;
+    }
     const fv::volScalarField* mixtureNu() const override { return s().laminarViscosityField(); }
     bool zeroFluxField(const std::string& name) const override { return s().zeroFluxField(name); }
     std::string hydrostaticPressure(const functionObjects::HydrostaticPressureRequest& r) override {
