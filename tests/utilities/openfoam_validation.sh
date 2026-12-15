@@ -11056,16 +11056,21 @@ PYEOF
     if [ -d "$LK" ]; then
         cp -r "$LK" "$S/leak" && chmod -R u+w "$S/leak"
         (cd "$S/leak" && surfaceFeatureExtract >log.sfe 2>&1 && blockMesh >log.blockMesh 2>&1)
-        for args in -overwrite ""; do
+        for args in -overwrite "" vtk; do
             inst=constant
             [ -n "$args" ] || inst=1
+            files="case mesh 000.leakPath"
             rm -rf "$S/leak.of" "$S/leak.vela" && cp -r "$S/leak" "$S/leak.of" && cp -r "$S/leak" "$S/leak.vela"
+            if [ "$args" = vtk ]; then  # the default setFormat
+                sed -i '/^setFormat /d' "$S/leak.of/system/snappyHexMeshDict" "$S/leak.vela/system/snappyHexMeshDict"
+                args=-overwrite files=vtk
+            fi
             orc=0 vrc=0
             (cd "$S/leak.of" && PWD=$S/leak.of snappyHexMesh $args >log.shm 2>&1) || orc=$?
             (cd "$S/leak.vela" && "$BUILD/vela" snappyHexMesh $args >log.shm 2>&1) || vrc=$?
             bad=""
             [ $orc -ne 0 ] && [ $vrc -ne 0 ] || bad="$bad exit($orc,$vrc)"
-            for f in case mesh 000.leakPath; do
+            for f in $files; do
                 cmp -s "$S/leak.of/postProcessing/$inst/leakPath_leakPath.$f" \
                     "$S/leak.vela/postProcessing/$inst/leakPath_leakPath.$f" || bad="$bad $f"
             done
@@ -11074,8 +11079,9 @@ PYEOF
             lk_msg() { grep -A2 'FATAL ERROR' "$1" | sed -n '2,3p' | sed "s#$2#CASE#"; }
             [ "$(lk_msg "$S/leak.of/log.shm" "$S/leak.of")" = "$(lk_msg "$S/leak.vela/log.shm" "$S/leak.vela")" ] ||
                 bad="$bad message"
-            if [ -n "$bad" ]; then echo "FAIL snappyHexMesh_leakPath$args: differs:$bad"; fail=1
-            else echo "ok   snappyHexMesh_leakPath$args ($(sed -n 9p "$S/leak.of/postProcessing/$inst/leakPath_leakPath.mesh" | tr -d ' ') points in track 1)"; fi
+            name=snappyHexMesh_leakPath_${files%% *}${args:+_overwrite}
+            if [ -n "$bad" ]; then echo "FAIL $name: differs:$bad"; fail=1
+            else echo "ok   $name (postProcessing/$inst)"; fi
         done
         [ -n "${VELA_KEEP:-}" ] || rm -rf "${S:?}/leak.of" "${S:?}/leak.vela"
     fi

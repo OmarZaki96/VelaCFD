@@ -3288,16 +3288,17 @@ the medial-axis one and `displacementMotionSolver` with `displacementLaplacian`
 (uniform, inverseDistance or quadratic diffusivity, PCG solver), meshes
 already refined, coupled patches other than rotational `cyclic`/`cyclicSlip` pairs, snapping or layers on meshes with
 cyclic patches, refinement that reaches a cell that is not a hexahedron (OpenFOAM aborts there), leak paths in a
-`setFormat` other than `ensight`, and the debug flags.
+`setFormat` other than `vtk` (the default) or `ensight`, and the debug flags.
 
 Rotational cyclic and cyclicSlip patch pairs are castellated as OpenFOAM
 does: neighbour data and intersections across the pair, coupled edge
 splits in hexRef8, coupled region walks, baffles and faceZones, and the
 log's coupled face and point counts. A `locationsOutsideMesh` point in a
 kept region stops the run as OpenFOAM does, after writing the
-shortestPathSet leak path (ensight tracks, cells found with the
+shortestPathSet leak path (tracks; cells found with the
 cell-tetrahedra search) to
-`postProcessing/<instance>/leakPath_leakPath.case`. `maxLocalCells` only switches the order of
+`postProcessing/<instance>/leakPath_leakPath.vtk` (or `.case` for
+`setFormat ensight`). `maxLocalCells` only switches the order of
 refinement and balancing, which is the same in serial. `writeFlags`
 (`noRefinement`, `layerSets`, ...) and surfaces given as `.gz` are read.
 
@@ -3359,9 +3360,9 @@ undo and transition refinement): mesh, zones, level files, `surfaceIndex`,
 sphere's radius; iglooWithFridges (displacementMotionSolver shrinker) must be refused.
 annularCombustorTurbine after its cyclic createPatch step castellates
 across the rotational cyclicSlip pair (snap off; snapping must be
-refused), and motorBike_leakDetection (serial, with and without
-`-overwrite`) must stop with the same message and byte-identical leak
-path files.
+refused), and motorBike_leakDetection (serial; ensight with and without
+`-overwrite`, and the default vtk) must stop with the same message and
+byte-identical leak path files.
 
 ## createBoxTurb
 

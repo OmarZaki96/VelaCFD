@@ -5406,12 +5406,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // meshRefinement::findRegions leak report: shortestPathSet "leakPath"
         // (no leak-path marking, 50 iterations, walls = the "wall" group)
         // from every locationInMesh to every locationsOutsideMesh point,
-        // written by the setFormat writer (ensight only) to
-        // postProcessing/<points instance>/leakPath_leakPath.case. Returns
-        // the file name.
+        // written by the setFormat writer (ensight or vtk) to
+        // postProcessing/<points instance>/leakPath_leakPath.<case|vtk>.
+        // Returns the file name.
         const std::string setFormat = dict.getOrDefault<std::string>("setFormat", "vtk");
         auto writeLeakPath = [&](const std::vector<char>& blocked) -> std::string {
-            if (setFormat != "ensight") io::refuse(kTool, "leak path output in setFormat " + setFormat);
+            if (setFormat != "ensight" && setFormat != "vtk")
+                io::refuse(kTool, "leak path output in setFormat " + setFormat);
             const MeshGeometry g = computeGeometry(mesh);
             const auto cells = quality::cellFaces(mesh);
             const auto base = quality::faceBasePoints(mesh, g);
@@ -5645,12 +5646,42 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     for (const auto& [d, pt] : seg[k]) tracks[k].push_back(pt);
                 }
             }
-            // ensightSetWriter (tracks): <name>.case, .mesh, .000.<value>.
+            // ensightSetWriter (tracks): <name>.case, .mesh, .000.<value>;
+            // vtkSetWriter: <name>.vtk.
             const std::string inst =
                 overwrite ? std::string("constant") : io::timeName(control.startTime + control.deltaT, control);
             const fs::path dir = (fs::absolute(root) / "postProcessing" / inst).lexically_normal();
             fs::create_directories(dir);
             const std::string baseName = "leakPath_leakPath";
+            if (setFormat == "vtk") {
+                // vtkSetWriter (tracks): float points and values at the
+                // stream's precision 6.
+                auto f6 = [](double v) {
+                    std::ostringstream os;
+                    os.precision(6);
+                    os << static_cast<float>(v);
+                    return os.str();
+                };
+                std::size_t nPts = 0;
+                for (const auto& t : tracks) nPts += t.size();
+                std::ofstream os(dir / (baseName + ".vtk"));
+                os << "# vtk DataFile Version 2.0\nleakPath\nASCII\nDATASET POLYDATA\nPOINTS " << nPts << " double\n";
+                for (const auto& t : tracks)
+                    for (const Vec3& pt : t) os << f6(pt.x) << ' ' << f6(pt.y) << ' ' << f6(pt.z) << '\n';
+                os << "LINES " << tracks.size() << ' ' << nPts + tracks.size() << '\n';
+                std::size_t id = 0;
+                for (const auto& t : tracks) {
+                    os << t.size();
+                    for (std::size_t i = 0; i < t.size(); ++i) os << ' ' << id++;
+                    os << '\n';
+                }
+                os << "POINT_DATA " << nPts << "\n FIELD attributes 1\nleakPath 1 " << nPts << " float\n";
+                for (std::size_t k = 0; k < tracks.size(); ++k) {
+                    for (std::size_t i = 0; i < tracks[k].size(); ++i) os << (i ? " " : "") << k;
+                    os << '\n';
+                }
+                return (dir / (baseName + ".vtk")).string();
+            }
             auto e5 = [](double v) {
                 char buf[64];
                 std::snprintf(buf, sizeof buf, "%12.5e", std::abs(v) >= 1.17549435e-38 ? v : 0.0);  // floatScalarVSMALL
