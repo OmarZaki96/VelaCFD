@@ -110,10 +110,18 @@ public:
         const io::FieldData fd =
             io::readField(fs::exists(file) ? file : file + ".gz", &host.extras.patches, &sizes, host.ctx.nCells(), po);
         alpha_ = std::make_unique<volScalarField>(solvers::makeVolField<scalar>(host.ctx, fd));
-        // A/B and 1/B on cells and boundary faces.
-        const label nc = host.ctx.nCells(), nb = host.ctx.nBoundaryFaces();
-        AByB_ = std::make_unique<volScalarField>(host.ctx, "AByB", scalar(0), "calculated");
-        rB_ = std::make_unique<volScalarField>(host.ctx, "rB", scalar(0), "calculated");
+        computeFactors();
+        AByBf_ = std::make_unique<surfaceScalarField>(fvc::interpolate(*AByB_));
+        // Applies to every equation (addsSupToField is true for all fields).
+        setFieldNames({UName_});
+    }
+
+    // A/B and 1/B on cells and boundary faces (a member function: a
+    // constructor cannot hold device lambdas).
+    void computeFactors() {
+        const label nc = host_.ctx.nCells(), nb = host_.ctx.nBoundaryFaces();
+        AByB_ = std::make_unique<volScalarField>(host_.ctx, "AByB", scalar(0), "calculated");
+        rB_ = std::make_unique<volScalarField>(host_.ctx, "rB", scalar(0), "calculated");
         {
             const scalar* ai = alpha_->internal().data();
             const scalar* ab = alpha_->boundary().data();
@@ -132,9 +140,6 @@ public:
                     rb[i] = scalar(1) / (scalar(1) - ab[i]);
                 });
         }
-        AByBf_ = std::make_unique<surfaceScalarField>(fvc::interpolate(*AByB_));
-        // Applies to every equation (addsSupToField is true for all fields).
-        setFieldNames({UName_});
     }
 
     label applyToField(const std::string& field) const override {
