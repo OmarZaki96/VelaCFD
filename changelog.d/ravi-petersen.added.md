@@ -1,0 +1,1 @@
+- XiFoam family: the `RaviPetersen` laminar flame speed correlation (hydrogen in air, the third case of the moriyoshiHomogeneous tutorial), matching OpenFOAM v1912 in and outside its tabulated equivalence-ratio range.

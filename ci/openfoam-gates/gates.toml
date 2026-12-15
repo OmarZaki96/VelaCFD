@@ -150,7 +150,7 @@ name = "xi"
 title = "Premixed combustion (XiFoam) validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/combustion/xi_validation.sh"
-estimate = 85
+estimate = 100
 
 [[gate]]
 name = "fire"

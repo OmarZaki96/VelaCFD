@@ -49,8 +49,8 @@ public:
     void solveFt(bool finalIter);
     void solveB(bool finalIter);
     void solveUnburntEnergy(bool finalIter);
-    // The unstrained laminar flame speed (constant or Gulders), cells and
-    // boundary faces.
+    // The unstrained laminar flame speed (constant, Gulders or RaviPetersen),
+    // cells and boundary faces.
     fv::volScalarField laminarFlameSpeed() const;
     // fvc::ddt(rho, K) per cell (Euler / backward).
     Array<scalar> ddtRhoK();
@@ -74,6 +74,13 @@ protected:
     scalar SuConst_ = 0, equivalenceRatio_ = 0;
     // Gulders coefficients of the fuel.
     scalar gW_ = 0, gEta_ = 0, gXi_ = 0, gF_ = 0, gAlpha_ = 0, gBeta_ = 0;
+    // RaviPetersen tables of the fuel: pressure and equivalence-ratio points,
+    // polynomial coefficients [EqR interval][p point][power] padded with
+    // zeros to rpNa_ (alpha) and rpNb_ (beta) powers.
+    Array<scalar> rpP_, rpEqR_, rpAlpha_, rpBeta_;
+    label rpNa_ = 0, rpNb_ = 0;
+    scalar rpTRef_ = 0;
+    void readRaviPetersen(const io::Dictionary& cp);
     bool ignite_ = false;
     std::vector<IgnitionSite> sites_;
     io::Dictionary combustionDict_;

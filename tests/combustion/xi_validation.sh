@@ -14,6 +14,8 @@
 #   - moriyoshiHomogeneousModels: that case with SuModel transport and
 #     XiModel algebraic, to 0.5 ms, with the XiReactionRate function
 #     object (St and wdot);
+#   - moriyoshiHomogeneousHydrogen(Lean): RaviPetersen flame speed of
+#     hydrogen, in and below its tabulated equivalence-ratio range;
 #   - moriyoshiHomogeneousEquilibrium: SuModel equilibrium with a constant
 #     laminar flame speed, to 0.5 ms;
 #   - moriyoshiHomogeneousStretched (XiDyMFoam): the upwind case with its
@@ -165,6 +167,32 @@ fd -entry SuModel -set equilibrium "$c/constant/combustionProperties"
 fd -entry laminarFlameSpeedCorrelation -set constant "$c/constant/combustionProperties"
 cases+=("moriyoshiHomogeneousEquilibrium 0.0005 $FIELDS")
 tolerance[moriyoshiHomogeneousEquilibrium]=1e-9
+
+# moriyoshiHomogeneousHydrogen (the tutorial Allrun's third case): the
+# RaviPetersen laminar flame speed of HydrogenInAir with the hydrogen
+# thermophysical properties, at its equivalence ratio 1 (in the tabulated
+# range, pressure interpolated between its first two points) and at 0.4
+# (below the range: extended linearly from its bound).
+hydrogen() {  # case equivalenceRatio
+    fd -entry laminarFlameSpeedCorrelation -set RaviPetersen "$1/constant/combustionProperties"
+    fd -entry fuel -set HydrogenInAir "$1/constant/combustionProperties"
+    fd -entry equivalenceRatio -set "equivalenceRatio [0 0 0 0 0 0 0] $2" "$1/constant/combustionProperties"
+    mv "$1/constant/thermophysicalProperties" "$1/constant/thermophysicalProperties.propane"
+    mv "$1/constant/thermophysicalProperties.hydrogen" "$1/constant/thermophysicalProperties"
+}
+c="$WORK/moriyoshiHomogeneousHydrogen"
+newCase "$WORK/moriyoshiHomogeneousUpwind" "$c"
+endTime "$c" 0.0005
+hydrogen "$c" 1
+cases+=("moriyoshiHomogeneousHydrogen 0.0005 $FIELDS")
+tolerance[moriyoshiHomogeneousHydrogen]=1e-9
+
+c="$WORK/moriyoshiHomogeneousHydrogenLean"
+newCase "$WORK/moriyoshiHomogeneousUpwind" "$c"
+endTime "$c" 0.0005
+hydrogen "$c" 0.4
+cases+=("moriyoshiHomogeneousHydrogenLean 0.0005 $FIELDS")
+tolerance[moriyoshiHomogeneousHydrogenLean]=1e-9
 
 xidym() {  # case
     fd -entry application -set XiDyMFoam "$1/system/controlDict"

@@ -59,6 +59,89 @@ VELA_HD inline scalar guldersSu(scalar W, scalar eta, scalar xi, scalar f, scala
     return ref * std::pow(Tu / scalar(300), alpha) * std::pow(p / scalar(1.013e5), beta) * (1 - f * scalar(0));
 }
 
+// RaviPetersen (OpenFOAM laminarFlameSpeedModels::RaviPetersen): in each
+// equivalence-ratio interval and at each tabulated pressure,
+// Su = A(EqR) (Tu/TRef)^B(EqR) with polynomials A and B; linear in p
+// between the pressure points (clamped outside), and outside the EqR range
+// extended linearly from the bound, max(TB (A + (A' + A ln(Tu/TRef) B')
+// (EqR - EqRlim)), 0).
+struct RaviPetersenTables {
+    const scalar* p;
+    const scalar* eqr;
+    const scalar* alpha;
+    const scalar* beta;
+    label nP, nEqR, na, nb;
+    scalar TRef;
+};
+
+VELA_HD inline scalar rpPolynomial(const scalar* c, label n, scalar x) {
+    scalar xPow = 1, y = 0;
+    for (label i = 0; i < n; ++i) {
+        y += c[i] * xPow;
+        xPow *= x;
+    }
+    return y;
+}
+
+VELA_HD inline scalar rpDPolynomial(const scalar* c, label n, scalar x) {
+    scalar xPow = 1, y = 0;
+    for (label i = 1; i < n; ++i) {
+        y += scalar(i) * c[i] * xPow;
+        xPow *= x;
+    }
+    return y;
+}
+
+// The interval of x in the points: index, fraction and the clamped value;
+// false outside the range.
+VELA_HD inline bool rpInterval(const scalar* pts, label n, scalar x, label& idx, scalar& frac, scalar& lim) {
+    if (x < pts[0]) {
+        idx = 0;
+        frac = 0;
+        lim = pts[0];
+        return false;
+    }
+    if (x > pts[n - 1]) {
+        idx = n - 2;
+        frac = 1;
+        lim = pts[n - 1];
+        return false;
+    }
+    idx = 0;
+    while (x > pts[idx + 1]) ++idx;
+    frac = (x - pts[idx]) / (pts[idx + 1] - pts[idx]);
+    lim = x;
+    return true;
+}
+
+VELA_HD inline scalar raviPetersenSu(const RaviPetersenTables& t, scalar EqR, scalar p, scalar Tu) {
+    label ei = 0, pi = 0;
+    scalar ef = 0, pf = 0, elim = 0, plim = 0;
+    const bool inRange = rpInterval(t.eqr, t.nEqR, EqR, ei, ef, elim);
+    rpInterval(t.p, t.nP, p, pi, pf, plim);
+    const scalar That = Tu / t.TRef;
+    scalar Su = 0;
+    for (label k = 0; k < 2; ++k) {
+        const label row = ei * t.nP + pi + k;
+        const scalar* a = t.alpha + row * t.na;
+        const scalar* b = t.beta + row * t.nb;
+        scalar s;
+        if (inRange) {
+            s = rpPolynomial(a, t.na, EqR) * std::pow(That, rpPolynomial(b, t.nb, EqR));
+        } else {
+            const scalar A = rpPolynomial(a, t.na, elim);
+            const scalar dA = rpDPolynomial(a, t.na, elim);
+            const scalar dB = rpDPolynomial(b, t.nb, elim);
+            const scalar TB = std::pow(That, rpPolynomial(b, t.nb, elim));
+            const scalar v = TB * (A + (dA + A * std::log(That) * dB) * (EqR - elim));
+            s = v > 0 ? v : scalar(0);
+        }
+        Su += (1 - pf) * s;
+        pf = 1 - pf;
+    }
+    return Su;
+}
+
 // Equivalence ratio from the mixture fraction: stoic ft/max(1 - ft, SMALL).
 VELA_HD inline scalar equivalenceRatioOf(scalar stoic, scalar ft) {
     const scalar d = 1 - ft;
@@ -217,10 +300,11 @@ XiSolver::XiSolver(const std::string& caseDir, std::ostream& log, bool movingMes
         gF_ = static_cast<scalar>(f.get<double>("f"));
         gAlpha_ = static_cast<scalar>(f.get<double>("alpha"));
         gBeta_ = static_cast<scalar>(f.get<double>("beta"));
+    } else if (flameSpeedModel_ == "RaviPetersen") {
+        readRaviPetersen(cp);
     } else if (!(pdr && flameSpeedModel_ == "SCOPE")) {
         io::refuse("combustionProperties", "laminarFlameSpeedCorrelation " + flameSpeedModel_ +
-                                               " (constant, Gulders; GuldersEGR and "
-                                               "RaviPetersen not yet)");
+                                               " (constant, Gulders, RaviPetersen; GuldersEGR not yet)");
     }
     // ignition.
     ignite_ = cp.get<bool>("ignite");
@@ -371,6 +455,101 @@ void XiSolver::solveFt(bool finalIter) {
     fvOptions_->correct(ft);
 }
 
+namespace {
+
+// A nested list of numbers, "( (1 2) (3 4) )" or with size prefixes
+// "2( 2(1 2) 2(3 4) )".
+struct NumList {
+    std::vector<NumList> items;
+    double value = 0;
+    bool leaf = false;
+};
+
+NumList parseNumList(const io::TokenList& t, std::size_t& i, const std::string& where) {
+    NumList out;
+    if (i < t.size() && t[i].isNumber() && i + 1 < t.size() && t[i + 1].isPunct('(')) ++i;  // size prefix
+    if (i >= t.size()) throw std::runtime_error(where + ": list ended early");
+    if (t[i].isNumber()) {
+        out.leaf = true;
+        out.value = t[i].number();
+        ++i;
+        return out;
+    }
+    if (!t[i].isPunct('(')) throw std::runtime_error(where + ": expected a list of numbers");
+    ++i;
+    while (i < t.size() && !t[i].isPunct(')')) out.items.push_back(parseNumList(t, i, where));
+    if (i >= t.size()) throw std::runtime_error(where + ": unterminated list");
+    ++i;
+    return out;
+}
+
+NumList numListEntry(const io::Dictionary& d, const std::string& key) {
+    const io::Entry* e = d.findEntry(key);
+    if (!e || !e->isStream()) throw std::runtime_error(d.path() + ": " + key + " not found");
+    std::size_t i = 0;
+    return parseNumList(e->stream(), i, d.path() + "/" + key);
+}
+
+std::vector<double> flatList(const NumList& l, const std::string& where) {
+    std::vector<double> out;
+    for (const NumList& x : l.items) {
+        if (!x.leaf) throw std::runtime_error(where + ": expected numbers");
+        out.push_back(x.value);
+    }
+    return out;
+}
+
+}  // namespace
+
+void XiSolver::readRaviPetersen(const io::Dictionary& cp) {
+    const std::string fuel = cp.get<std::string>("fuel");
+    const io::Dictionary* rc = cp.findDict("RaviPetersenCoeffs");
+    const io::Dictionary& f = (rc ? *rc : cp).subDict(fuel);
+    const std::vector<double> pPts = flatList(numListEntry(f, "pPoints"), f.path() + "/pPoints");
+    const std::vector<double> ePts = flatList(numListEntry(f, "EqRPoints"), f.path() + "/EqRPoints");
+    // OpenFOAM's fatal checks: increasing points, alpha/beta of shape
+    // [EqR intervals][p points][same length per interval].
+    for (const auto* pts : {&ePts, &pPts}) {
+        for (std::size_t i = 1; i < pts->size(); ++i) {
+            if ((*pts)[i] <= (*pts)[i - 1])
+                throw std::runtime_error(f.path() + ": data points for the " +
+                                         (pts == &ePts ? "equivalenceRatio" : "pressure") +
+                                         " do not increase monotonically");
+        }
+    }
+    if (pPts.size() < 2 || ePts.size() < 2)
+        throw std::runtime_error(f.path() + ": RaviPetersen needs at least two pressure and EqR points");
+    const auto table = [&](const std::string& key, label& width) {
+        const NumList l = numListEntry(f, key);
+        bool ok = l.items.size() == ePts.size() - 1;
+        width = 0;
+        for (const NumList& e : l.items) {
+            ok = ok && !e.leaf && e.items.size() == pPts.size();
+            if (!ok) break;
+            for (const NumList& r : e.items) {
+                ok = ok && !r.leaf && r.items.size() == e.items[0].items.size();
+                width = std::max(width, static_cast<label>(r.items.size()));
+            }
+        }
+        if (!ok) throw std::runtime_error(f.path() + ": inconsistent size of " + key + " coefficients array");
+        // Padded with zero coefficients: the same polynomial values.
+        std::vector<scalar> out;
+        for (const NumList& e : l.items)
+            for (const NumList& r : e.items) {
+                const std::vector<double> c = flatList(r, f.path() + "/" + key);
+                for (label k = 0; k < width; ++k)
+                    out.push_back(k < static_cast<label>(c.size()) ? static_cast<scalar>(c[static_cast<std::size_t>(k)])
+                                                                     : scalar(0));
+            }
+        return out;
+    };
+    rpAlpha_.assign(table("alpha", rpNa_));
+    rpBeta_.assign(table("beta", rpNb_));
+    rpP_.assign(std::vector<scalar>(pPts.begin(), pPts.end()));
+    rpEqR_.assign(std::vector<scalar>(ePts.begin(), ePts.end()));
+    rpTRef_ = static_cast<scalar>(f.get<double>("TRef"));
+}
+
 fv::volScalarField XiSolver::laminarFlameSpeed() const {
     const fv::FvContext& ctx = *ctx_;
     fv::volScalarField Su0 = calcField(ctx, "Su0");
@@ -380,6 +559,23 @@ fv::volScalarField XiSolver::laminarFlameSpeed() const {
         const scalar s = SuConst_;
         parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { oc[c] = s; });
         parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = s; });
+        return Su0;
+    }
+    if (flameSpeedModel_ == "RaviPetersen") {
+        // Cells only: OpenFOAM leaves the boundary values of Su0 at zero.
+        const RaviPetersenTables t{rpP_.data(), rpEqR_.data(), rpAlpha_.data(), rpBeta_.data(), rpP_.size(),
+                                   rpEqR_.size(), rpNa_, rpNb_, rpTRef_};
+        const scalar* pc = thermoPressure().internal().data();
+        const scalar* Tc = thermo_->Tu().internal().data();
+        const scalar* fc = ftIndex_ >= 0 ? thermo_->Y(ftIndex_).internal().data() : nullptr;
+        const scalar phi0 = equivalenceRatio_;
+        const scalar stoic = thermo_->settings().stoicRatio;
+        parallel_for(
+            ctx.nCells(), VELA_LAMBDA(label c) {
+                const scalar phi = fc ? equivalenceRatioOf(stoic, fc[c]) : phi0;
+                oc[c] = raviPetersenSu(t, phi, pc[c], Tc[c]);
+            });
+        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = 0; });
         return Su0;
     }
     // Gulders: SuRef(phi) (Tu/300)^alpha (p/1.013e5)^beta (1 - f Yres),
