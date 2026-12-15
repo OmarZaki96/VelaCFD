@@ -1848,8 +1848,30 @@ edges ( project 0 1 (cyl) project 5 4 (cyl) );
 faces ( project (0 1 5 4) cyl );
 boundary ();
 DICT
+    # Named vertices and blocks in blocks, edges, projected faces and patch
+    # faces, and (block face) patch faces.
+    newcase named <<'DICT'
+geometry { ball { type sphere; origin (0.1 0 -0.1); radius 2; } }
+vertices ( name a (1 0 0) name b (0 1 0) (0 1 1) name d (1 0 1) name e project (2 0 0) (ball) name f project (0 2 0) (ball)
+           project (0 2 1.5) (ball) name h project (2 0 1.5) (ball) );
+blocks ( name inner hex (a b 2 d e f 6 h) (7 5 3) simpleGrading (1 2 1) );
+edges ( project e f (ball) arc a b (0.75 0.75 0) );
+faces ( project (e f 6 h) ball );
+boundary ( outer { type wall; faces ((inner 5)); } bottom { type patch; faces ((inner 4)); }
+           side { type patch; faces ((inner 0) (b 2 6 f)); } );
+DICT
+    # Vertices and an edge projected onto the intersection of two surfaces.
+    newcase twoSurfaces <<'DICT'
+geometry { ball { type sphere; origin (0 0 0); radius 1.2; } cyl { type cylinder; point1 (0 0 -3); point2 (0 0 3); radius 1; } }
+vertices ( (0.3 0 0) (0 0.3 0) (0 0.3 0.5) (0.3 0 0.5)
+           project (1 0.05 0.1) (cyl) project (0 1 0) (cyl) project (0.1 1 0.8) (cyl ball) project (1.1 0.2 0.7) (cyl ball) );
+blocks ( hex (0 1 2 3 4 5 6 7) (6 5 4) simpleGrading (1 1 1) );
+edges ( project 4 5 (cyl) project 6 7 (cyl ball) project 7 4 (cyl) project 5 6 (cyl) );
+faces ( project (4 5 6 7) cyl );
+boundary ( );
+DICT
     for c in twoBlocks faces edgeGrading curvedEdges multiGrading arcSides defaultFaces projectCylinder projectSphere \
-        mergePairs projectFace projectFaceEdges projectCylinderFace; do
+        mergePairs projectFace projectFaceEdges projectCylinderFace named twoSurfaces; do
         block_pair "blockMesh_$c" "$S/$c" pass
     done
     block_pair blockMesh_control "$TUT/incompressible/icoFoam/cavity/cavity" fail
@@ -1858,10 +1880,11 @@ DICT
     # collapsed (wedge and prism) blocks, cyclic halves ordered, default
     # patches, mapped, overset (generic and loaded) and AMI patches, binary
     # meshes. Skipped: cases OpenFOAM's blockMesh cannot run here (#codeStream
-    # needs a compiler) and cases VelaCFD refuses (pipe: plate and
-    # extrudedCircle geometry, projectCurve). mergePatchPairs: LBend, iobasin;
-    # projected faces: sphere, sphere7, sphere7ProjectedEdges; triSurfaceMesh
-    # projection: both aerofoilNACA0012.
+    # needs a compiler); a refusal fails the gate. mergePatchPairs: LBend,
+    # iobasin; projected faces: sphere, sphere7, sphere7ProjectedEdges;
+    # triSurfaceMesh projection: both aerofoilNACA0012; pipe: named vertices
+    # and blocks, plate and extrudedCircle geometry, projection onto two
+    # surfaces, projectCurve edges.
     n_ok=0 n_skip=0 n_refused=0
     while read -r dict; do
         tut=${dict%/system/blockMeshDict}
@@ -1896,7 +1919,11 @@ DICT
             echo "$res" | head -5; echo "FAIL $name"; fail=1
         fi
     done < <(find "$TUT" -path '*/system/blockMeshDict' | sort)
-    echo "ok   blockMesh tutorials: $n_ok identical, $n_refused refused (unsupported features), $n_skip skipped"
+    if [ "$n_refused" = 0 ]; then
+        echo "ok   blockMesh tutorials: $n_ok identical, $n_skip skipped"
+    else
+        echo "FAIL blockMesh tutorials: $n_refused refused (unsupported features)"; fail=1
+    fi
 fi
 
 # Runs both subsetMesh with the given arguments on copies of <dir> and
@@ -11004,9 +11031,9 @@ PYEOF
     # patches of the same names (their faces re-intersected).
     ACT=$TUT/combustion/XiDyMFoam/annularCombustorTurbine
     if [ -d "$ACT" ]; then
-        cp -r "$ACT" "$S/annular" && chmod -R u+w "$S/annular"
-        (cd "$S/annular" && blockMesh >log.blockMesh 2>&1)
-        shm_pair snappyHexMesh_annularExistingPatches "$S/annular" -overwrite
+        cp -r "$ACT" "$S/annularct" && chmod -R u+w "$S/annularct"
+        (cd "$S/annularct" && blockMesh >log.blockMesh 2>&1)
+        shm_pair snappyHexMesh_annularExistingPatches "$S/annularct" -overwrite
     fi
     # MPPICFoam cyclone: two cell-cell segments run exactly along a surface
     # edge, where only the octree leaf walk decides hit or miss.

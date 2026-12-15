@@ -612,6 +612,10 @@ does, point for point:
   OpenFOAM's do.
 - `#eval` expressions (see io.md), with `$variables` written at
   `writePrecision` as OpenFOAM does.
+- Named vertices and blocks (`name v0 (0 0 0)`, `name b0 hex ...`): a
+  name stands for its label in blocks, edges, projected faces and patch
+  faces; a patch face may also be given as `(block face)`, the block's
+  face in hex-model order (a block name works as the block).
 
 - `project` vertices, edges and faces onto `geometry` cylinders (end caps
   included), spheres and `triSurfaceMesh` surfaces (constant/geometry), with v1912's algorithms: a vertex moves to the
@@ -626,20 +630,29 @@ does, point for point:
   `CutFaceZone`; patches left without faces are removed). Pairs whose
   patches share points are refused.
 
+- `plate` and `extrudedCircle` geometry (a tube of a radius around a
+  legacy VTK polyline in constant/geometry), projection onto several
+  surfaces at once (onto the intersection line of their tangent planes,
+  as v1912's multi-surface nearest), and `projectCurve` edges, started
+  from points along an extrudedCircle's centre curve.
+
 Not supported yet (stop with `unsupported`): other geometry types,
-projection onto two surfaces at once or with `scale` other than 1, and the `-blockTopology`, `-noClean` and `-sets` options.
+projection with `scale` other than 1, extrudedCircle files other than
+ASCII VTK, and the `-blockTopology`, `-noClean` and `-sets` options.
 
 ### Validation
 
 The `blockMesh` section of `tests/utilities/openfoam_validation.sh` runs
-both tools on 7 synthetic block layouts (numbering across blocks, the
+both tools on 15 synthetic block layouts (numbering across blocks, the
 boundary face order on every block face, 12 different edge gradings on a
 distorted block, arcs, polyLine and spline edges, multi-grading cell
-counts, default faces, arcs whose middle point is off the short arc) and on
-every tutorial blockMeshDict, and compares the whole polyMesh (points to
-1e-9 of the mesh size, everything else exactly; compare_block_mesh.py). It
-matches all 281 tutorials OpenFOAM can build here; 9 use the unsupported
-features above. A must-fail control changes one grading ratio.
+counts, default faces, arcs whose middle point is off the short arc,
+projections, mergePatchPairs, named vertices and blocks, projection onto
+two surfaces) and on every tutorial blockMeshDict, and compares the whole
+polyMesh (points to 1e-9 of the mesh size, everything else exactly;
+compare_block_mesh.py). It matches all 290 tutorials OpenFOAM can build
+here (pipe bit-identical), and a refused tutorial fails the gate. A
+must-fail control changes one grading ratio.
 
 ## subsetMesh
 

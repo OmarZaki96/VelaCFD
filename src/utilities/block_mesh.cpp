@@ -35,6 +35,7 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -44,6 +45,11 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include "foam_octree.hpp"
+#include "foam_tri_geometry.hpp"
+#include "sliding_interface.hpp"
+#include "topo_change.hpp"
+#include "tri_surface_io.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
@@ -51,11 +57,6 @@
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/utilities/patch_entries.hpp"
-#include "foam_octree.hpp"
-#include "foam_tri_geometry.hpp"
-#include "sliding_interface.hpp"
-#include "tri_surface_io.hpp"
-#include "topo_change.hpp"
 
 namespace vela::utilities {
 
@@ -197,7 +198,7 @@ std::vector<double> divisions(int n, const Grading& g) {
 // searchableCylinder, end caps included): findNearest within a squared
 // search distance, the surface normal at a hit and the bounding box, with
 // OpenFOAM's arithmetic.
-constexpr double kSmallD = 1e-15, kRootVSmallD = 1e-150, kGreatD = 1e15;
+constexpr double kSmallD = 1e-15, kRootVSmallD = 1e-150, kVSmallD = 1e-300, kGreatD = 1e15;
 
 struct NearHit {
     bool hit = false;
@@ -212,8 +213,113 @@ struct TriGeom {
     octree::Tree tree;
 };
 
+// An extrudedCircle's centre curve (edgeMesh) and the indexedOctree
+// over its edges (treeDataEdge).
+struct CurveGeom {
+    std::vector<Vec3> pts;
+    std::vector<std::array<label, 2>> edges;
+    std::vector<std::vector<label>> pointEdges;  // ascending edge order
+    octree::Tree tree;
+    Vec3 lo{}, hi{};  // bounds(): a cube about the points' box centre
+    Vec3 vec(label e) const {
+        const auto& ed = edges[static_cast<std::size_t>(e)];
+        return pts[static_cast<std::size_t>(ed[1])] - pts[static_cast<std::size_t>(ed[0])];
+    }
+    label other(label e, label p) const {
+        const auto& ed = edges[static_cast<std::size_t>(e)];
+        return ed[0] == p ? ed[1] : (ed[1] == p ? ed[0] : -1);
+    }
+};
+
+// line::nearestDist(p): nearest point of segment a-b to p.
+inline Vec3 segmentNearest(const Vec3& a, const Vec3& b, const Vec3& p) {
+    const Vec3 v = b - a;
+    const Vec3 w = p - a;
+    const double c1 = dot(v, w);
+    if (c1 <= 0) return a;
+    const double c2 = dot(v, v);
+    if (c2 <= c1) return b;
+    return a + (c1 / c2) * v;
+}
+
+// vector::normalise: zero below ROOTVSMALL.
+inline Vec3 normalisedV(const Vec3& v) {
+    const double m = mag(v);
+    return m < kRootVSmallD ? Vec3{0, 0, 0} : v / m;
+}
+
+// indexedOctree<treeDataEdge>::findNearest: the nearest edge (strictly
+// nearer edges win, leaves visited nearest-first); -1 when none is within
+// distSqr.
+inline label curveNearest(const CurveGeom& C, const Vec3& sample, double distSqr, Vec3& hitPt) {
+    return C.tree.findNearest(
+        sample, distSqr, [&](const std::vector<label>& ids, const Vec3& smp, double& bd, label& bi) {
+            for (label e : ids) {
+                const auto& ed = C.edges[static_cast<std::size_t>(e)];
+                const Vec3 np =
+                    segmentNearest(C.pts[static_cast<std::size_t>(ed[0])], C.pts[static_cast<std::size_t>(ed[1])], smp);
+                const double dist = mag(smp - np);
+                if (dist * dist < bd) {
+                    bd = dist * dist;
+                    bi = e;
+                    hitPt = np;
+                }
+            }
+        });
+}
+
+// edgeMesh from a legacy ASCII VTK POLYDATA file (VTKedgeFormat): the
+// points as listed, each LINES polyline split into its segments.
+inline CurveGeom readVtkCurve(const std::string& file) {
+    std::ifstream in(file);
+    if (!in) throw std::runtime_error("Cannot open edgeMesh file " + file);
+    std::string line;
+    for (int i = 0; i < 3 && std::getline(in, line); ++i) {
+        if (i == 2 && line.rfind("ASCII", 0) != 0) io::refuse("blockMesh", file + ": binary VTK edge files");
+    }
+    CurveGeom C;
+    std::string tok;
+    while (in >> tok) {
+        if (tok == "DATASET") {
+            in >> tok;
+            if (tok != "POLYDATA") io::refuse("blockMesh", file + ": VTK dataset " + tok + " (POLYDATA only)");
+        } else if (tok == "POINTS") {
+            std::size_t n;
+            in >> n >> tok;
+            C.pts.resize(n);
+            for (Vec3& q : C.pts) in >> q.x >> q.y >> q.z;
+        } else if (tok == "LINES") {
+            std::size_t nl, sz;
+            in >> nl >> sz;
+            for (std::size_t l = 0; l < nl; ++l) {
+                std::size_t k;
+                in >> k;
+                std::vector<label> v(k);
+                for (label& x : v) in >> x;
+                for (std::size_t i = 1; i < k; ++i) C.edges.push_back({v[i - 1], v[i]});
+            }
+        } else if (tok == "VERTICES" || tok == "POLYGONS" || tok == "TRIANGLE_STRIPS" || tok == "POINT_DATA" ||
+                   tok == "CELL_DATA" || tok == "FIELD") {
+            io::refuse("blockMesh", file + ": VTK section " + tok + " in an edge file");
+        } else {
+            throw std::runtime_error(file + ": unexpected VTK token " + tok);
+        }
+        if (!in) throw std::runtime_error(file + ": truncated VTK file");
+    }
+    C.pointEdges.assign(C.pts.size(), {});
+    for (std::size_t e = 0; e < C.edges.size(); ++e)
+        for (label q : C.edges[e]) {
+            if (q < 0 || q >= static_cast<label>(C.pts.size()))
+                throw std::runtime_error(file + ": point label out of range");
+            C.pointEdges[static_cast<std::size_t>(q)].push_back(static_cast<label>(e));
+        }
+    return C;
+}
+
 struct Geometry {
-    enum class Kind { cylinder, sphere, triSurface } kind = Kind::sphere;
+    enum class Kind { cylinder, sphere, triSurface, plate, extrudedCircle } kind = Kind::sphere;
+    int normalDir = 0;  // plate: the zero span component (origin p1, span p2)
+    std::shared_ptr<CurveGeom> curve;
     std::string name;
     Vec3 p1{}, p2{};  // cylinder axis ends; sphere origin in p1
     double radius = 0;
@@ -256,6 +362,31 @@ struct Geometry {
             if (lastTri != -1) {
                 h.hit = true;
                 h.pt = best;
+            }
+            return h;
+        }
+        if (kind == Kind::plate) {
+            // searchablePlate::findNearest: clamp into the rectangle.
+            double q[3] = {sample.x, sample.y, sample.z};
+            const double o[3] = {p1.x, p1.y, p1.z}, sp[3] = {p2.x, p2.y, p2.z};
+            q[normalDir] = o[normalDir];
+            for (int d = 0; d < 3; ++d) {
+                if (d == normalDir) continue;
+                if (q[d] < o[d])
+                    q[d] = o[d];
+                else if (q[d] > o[d] + sp[d])
+                    q[d] = o[d] + sp[d];
+            }
+            h.pt = Vec3{q[0], q[1], q[2]};
+            h.hit = !(magSqr(h.pt - sample) > nearestDistSqr);
+            if (!h.hit) h.pt = sample;
+            return h;
+        }
+        if (kind == Kind::extrudedCircle) {
+            Vec3 cp{};
+            if (curveNearest(*curve, sample, nearestDistSqr, cp) != -1) {
+                h.hit = true;
+                h.pt = cp + normalisedV(sample - cp) * radius;
             }
             return h;
         }
@@ -310,10 +441,26 @@ struct Geometry {
         if (kind == Kind::triSurface) {
             const auto& f = tri->tris[static_cast<std::size_t>(lastTri)];
             const Vec3& a = tri->pts[static_cast<std::size_t>(f[0])];
-            const Vec3 n = 0.5 * cross(tri->pts[static_cast<std::size_t>(f[1])] - a,
-                                       tri->pts[static_cast<std::size_t>(f[2])] - a);
+            const Vec3 n =
+                0.5 * cross(tri->pts[static_cast<std::size_t>(f[1])] - a, tri->pts[static_cast<std::size_t>(f[2])] - a);
             const double m = mag(n);
             return m < kRootVSmallD ? Vec3{0, 0, 0} : n / m;
+        }
+        if (kind == Kind::plate) {
+            Vec3 n{0, 0, 0};
+            (normalDir == 0 ? n.x : (normalDir == 1 ? n.y : n.z)) = 1.0;
+            return n;
+        }
+        if (kind == Kind::extrudedCircle) {
+            Vec3 cp{};
+            const label e = curveNearest(*curve, hitPt, magSqr(curve->hi - curve->lo), cp);
+            if (e == -1) return Vec3{0, 0, 0};
+            Vec3 n = hitPt - cp;
+            const Vec3 ev = curve->vec(e);
+            const double me = mag(ev);
+            const Vec3 axial = me < kRootVSmallD ? Vec3{0, 0, 0} : ev / me;  // edge::unitVec
+            n -= dot(n, axial) * axial;
+            return normalisedV(n);
         }
         if (kind == Kind::sphere) {
             const Vec3 d = hitPt - p1;
@@ -325,10 +472,8 @@ struct Geometry {
         v -= parallel * unitDir;
         const double magV = mag(v);
         if (parallel <= 0) return (magV - radius) < std::abs(parallel) ? -1.0 * unitDir : v / magV;
-        if (parallel <= 0.5 * magDir)
-            return (magV >= radius || (radius - magV) < parallel) ? v / magV : -1.0 * unitDir;
-        if (parallel <= magDir)
-            return (magV >= radius || (radius - magV) < (magDir - parallel)) ? v / magV : unitDir;
+        if (parallel <= 0.5 * magDir) return (magV >= radius || (radius - magV) < parallel) ? v / magV : -1.0 * unitDir;
+        if (parallel <= magDir) return (magV >= radius || (radius - magV) < (magDir - parallel)) ? v / magV : unitDir;
         return (magV - radius) < (parallel - magDir) ? unitDir : v / magV;
     }
 
@@ -340,6 +485,16 @@ struct Geometry {
                 lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
                 hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
             }
+            return;
+        }
+        if (kind == Kind::plate) {
+            lo = p1;
+            hi = p1 + p2;
+            return;
+        }
+        if (kind == Kind::extrudedCircle) {
+            lo = curve->lo;
+            hi = curve->hi;
             return;
         }
         if (kind == Kind::sphere) {
@@ -383,9 +538,45 @@ Vec3 multiNearest(const Surfaces& s, const Vec3& start, double distSqr) {
             const Vec3 normal1 = g.normal(info.pt);
             if (!(normal.x == 0 && normal.y == 0 && normal.z == 0)) {
                 if (std::abs(dot(normal, normal1)) < 1.0 - 1e-6) {
-                    // plane::planeIntersect of (near, normal) and (hit, normal1).
-                    (void)normal1;
-                    io::refuse("blockMesh", "projection onto the intersection of two surfaces is not supported yet");
+                    // Move onto the intersection line of the planes
+                    // (near, normal) and (hit, normal1), v1912's
+                    // plane::planeIntersect: zero the coordinate along
+                    // which the line direction is largest.
+                    const Vec3& n1 = normal;
+                    const Vec3& n2 = normal1;
+                    const double n1p1 = dot(n1, near), n2p2 = dot(n2, info.pt);
+                    const Vec3 dir = cross(n1, n2);
+                    const double mx = std::abs(dir.x), my = std::abs(dir.y), mz = std::abs(dir.z);
+                    int iZero, i1, i2;
+                    if (mx > my) {
+                        if (mx > mz)
+                            iZero = 0, i1 = 1, i2 = 2;
+                        else
+                            iZero = 2, i1 = 0, i2 = 1;
+                    } else {
+                        if (my > mz)
+                            iZero = 1, i1 = 2, i2 = 0;
+                        else
+                            iZero = 2, i1 = 0, i2 = 1;
+                    }
+                    auto C = [](const Vec3& v, int k) { return k == 0 ? v.x : (k == 1 ? v.y : v.z); };
+                    double pt[3];
+                    pt[iZero] = 0;
+                    pt[i1] = (C(n2, i2) * n1p1 - C(n1, i2) * n2p2) / (C(n1, i1) * C(n2, i2) - C(n2, i1) * C(n1, i2));
+                    pt[i2] = (C(n2, i1) * n1p1 - C(n1, i1) * n2p2) / (C(n1, i2) * C(n2, i1) - C(n1, i1) * C(n2, i2));
+                    const Vec3 n = dir / mag(dir);
+                    Vec3 d = Vec3{pt[0], pt[1], pt[2]} - near;
+                    d = d - dot(d, n) * n;
+                    const double magD = mag(d);
+                    if (magD > 1e-15) {
+                        const double maxDist = std::sqrt(distSqr);
+                        if (magD > maxDist) {
+                            d = d / magD;
+                            d = d * maxDist;
+                        }
+                        near = near + d;
+                        normal = normal1;
+                    }
                 }
             } else {
                 near = info.pt;
@@ -442,14 +633,109 @@ struct LinearWeights {
     }
 };
 
+// searchableExtrudedCircle::findParametricNearest: the parameters are
+// mapped onto the centre curve walked from the start's nearest edge
+// towards the end's, interpolated there, and offset radially by the
+// start's radial direction (v1912's slerp between two zero-angle
+// rotations is the identity).
+std::vector<Vec3> parametricNearest(const Geometry& g, const Vec3& start, const Vec3& end,
+                                    const std::vector<double>& rawLambdas) {
+    const CurveGeom& C = *g.curve;
+    const std::size_t n = rawLambdas.size();
+    const double maxDistSqr = magSqr(C.hi - C.lo);
+    std::vector<double> lambdas(n);
+    for (std::size_t i = 0; i < n; ++i)
+        lambdas[i] = (rawLambdas[i] - rawLambdas[0]) / (rawLambdas[n - 1] - rawLambdas[0]);
+    std::vector<Vec3> curvePoints(n), axialVecs(n);
+    Vec3 hs{}, he{};
+    const label startE = curveNearest(C, start, maxDistSqr, hs);
+    const label endE = curveNearest(C, end, maxDistSqr, he);
+    if (startE == -1 || endE == -1) throw std::runtime_error("extrudedCircle " + g.name + ": no nearest edge");
+    curvePoints[0] = hs;
+    axialVecs[0] = C.vec(startE);
+    curvePoints[n - 1] = he;
+    axialVecs[n - 1] = C.vec(endE);
+    std::vector<double> curveLambdas(C.pts.size(), -1.0);
+    {
+        double endDistance = -1.0;
+        const Vec3& s0 = curvePoints[0];
+        const Vec3& s1 = curvePoints[n - 1];
+        label edgei = startE;
+        const auto& se = C.edges[static_cast<std::size_t>(startE)];
+        label pointi = se[0];
+        if (dot(C.vec(startE), s1 - s0) > 0) pointi = se[1];
+        curveLambdas[static_cast<std::size_t>(pointi)] = mag(C.pts[static_cast<std::size_t>(pointi)] - s0);
+        const label otherPointi = C.other(startE, pointi);
+        curveLambdas[static_cast<std::size_t>(otherPointi)] = -mag(C.pts[static_cast<std::size_t>(otherPointi)] - s0);
+        while (true) {
+            const auto& pEdges = C.pointEdges[static_cast<std::size_t>(pointi)];
+            if (pEdges.size() == 1) break;
+            if (pEdges.size() != 2)
+                throw std::runtime_error("Curve " + g.name + " is not a single path. This is not supported");
+            const label oldEdgei = edgei;
+            edgei = pEdges[0] == oldEdgei ? pEdges[1] : pEdges[0];
+            if (edgei == endE)
+                endDistance =
+                    curveLambdas[static_cast<std::size_t>(pointi)] + mag(s1 - C.pts[static_cast<std::size_t>(pointi)]);
+            const label oldPointi = pointi;
+            pointi = C.other(edgei, oldPointi);
+            if (curveLambdas[static_cast<std::size_t>(pointi)] >= 0) break;
+            curveLambdas[static_cast<std::size_t>(pointi)] =
+                curveLambdas[static_cast<std::size_t>(oldPointi)] + mag(C.vec(edgei));
+        }
+        for (double& l : curveLambdas)
+            if (l >= 0) l /= endDistance;
+    }
+    LinearWeights interp(curveLambdas);
+    for (std::size_t i = 1; i + 1 < n; ++i) {
+        long i0, i1;
+        double w0, w1;
+        interp.weights(lambdas[i], i0, w0, i1, w1);
+        const Vec3& p0 = C.pts[static_cast<std::size_t>(i0)];
+        if (i1 < 0) {
+            axialVecs[i] = C.vec(C.pointEdges[static_cast<std::size_t>(i0)][0]);
+            curvePoints[i] = w0 * p0;
+        } else {
+            const Vec3& p1 = C.pts[static_cast<std::size_t>(i1)];
+            axialVecs[i] = p1 - p0;
+            curvePoints[i] = w0 * p0 + w1 * p1;
+        }
+    }
+    for (Vec3& a : axialVecs) a = a / mag(a);
+    std::vector<Vec3> out(n);
+    Vec3 radialStart = start - curvePoints[0];
+    radialStart -= dot(radialStart, axialVecs[0]) * axialVecs[0];
+    radialStart = normalisedV(radialStart);
+    out[0] = start;
+    out[n - 1] = end;
+    for (std::size_t i = 1; i + 1 < n; ++i) {
+        Vec3 radialDir = radialStart;
+        radialDir -= dot(radialDir, axialVecs[i]) * axialVecs[n - 1];
+        radialDir = normalisedV(radialDir);
+        out[i] = curvePoints[i] + g.radius * radialDir;
+    }
+    return out;
+}
+
 // v1912 projectEdge::position(lambdas): straight points projected, then
 // moved along the projected polyline to their parameters, up to 10 times.
+// projectCurveEdge (curve): the start points predicted from the first
+// extrudedCircle's centre curve (findParametricNearest).
+std::vector<Vec3> parametricNearest(const Geometry& g, const Vec3& start, const Vec3& end,
+                                    const std::vector<double>& rawLambdas);
+
 std::vector<Vec3> projectEdgePoints(const Vec3& startPt, const Vec3& endPt, const std::vector<double>& lambdas,
-                                    const Surfaces& surf) {
+                                    const Surfaces& surf, bool curve = false) {
     const std::size_t n = lambdas.size();
     std::vector<Vec3> points(n);
     const Vec3 d = endPt - startPt;
     for (std::size_t i = 0; i < n; ++i) points[i] = startPt + lambdas[i] * d;
+    if (curve)
+        for (const Geometry* g : surf)
+            if (g->kind == Geometry::Kind::extrudedCircle) {
+                points = parametricNearest(*g, points.front(), points.back(), lambdas);
+                break;
+            }
     const double distSqr = magSqr(d);
     double initialResidual = 0;
     for (int iter = 0; iter < 10; ++iter) {
@@ -558,7 +844,8 @@ void projectFacePoints(int ni, int nj, std::vector<Vec3>& points, const Geometry
 
 struct Curve {
     enum class Kind { arc, polyLine, spline, projected } kind = Kind::polyLine;
-    Surfaces surfaces;  // projected edges
+    Surfaces surfaces;      // projected edges
+    bool curve = false;     // projectCurve: start from the extrudedCircle's curve
     std::vector<Vec3> pts;  // polyLine/spline: start, interior, end
     std::vector<double> knots;
     Vec3 centre{}, e1{}, e2{};
@@ -690,7 +977,7 @@ void createBlockPoints(Block& b, const std::vector<Vec3>& verts,
         } else {
             std::vector<Vec3> pts;
             if (cv->kind == Curve::Kind::projected) {
-                pts = projectEdgePoints(cv->pts.front(), cv->pts.back(), own, cv->surfaces);
+                pts = projectEdgePoints(cv->pts.front(), cv->pts.back(), own, cv->surfaces, cv->curve);
             } else {
                 for (double t : own) pts.push_back(cv->pos(t));
             }
@@ -958,10 +1245,9 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
     for (std::size_t i = 0; i < pairs.size(); ++i) {
         const std::string mergeName = pairs[i].first + pairs[i].second + std::to_string(i);
         masterZone[i] = static_cast<label>(extras.faceZones.size());
-        for (const auto& [suffix, patchName] :
-             {std::pair<std::string, std::string>{"MasterZone", pairs[i].first},
-              {"SlaveZone", pairs[i].second},
-              {"CutFaceZone", std::string()}}) {
+        for (const auto& [suffix, patchName] : {std::pair<std::string, std::string>{"MasterZone", pairs[i].first},
+                                                {"SlaveZone", pairs[i].second},
+                                                {"CutFaceZone", std::string()}}) {
             io::Zone z{mergeName + suffix, "faceZone", {}, {}};
             if (!patchName.empty()) {
                 const Patch& P = mesh.patches[static_cast<std::size_t>(findPatch(patchName))];
@@ -1020,7 +1306,8 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
         base.nCells = mesh.nCells;
         base.points = mesh.points;
         for (const PPoint& p : c.addedPoints)
-            base.points.push_back(Vec3{static_cast<scalar>(p[0]), static_cast<scalar>(p[1]), static_cast<scalar>(p[2])});
+            base.points.push_back(
+                Vec3{static_cast<scalar>(p[0]), static_cast<scalar>(p[1]), static_cast<scalar>(p[2])});
         base.patches = mesh.patches;
         const std::size_t nOld = pts.size();
         TopoResult r =
@@ -1040,8 +1327,7 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
             }
         }
         for (std::size_t k = 0; k < c.addedPoints.size(); ++k)
-            extras.pointZones[static_cast<std::size_t>(cutPointZone[i])].labels.push_back(
-                static_cast<label>(nOld + k));
+            extras.pointZones[static_cast<std::size_t>(cutPointZone[i])].labels.push_back(static_cast<label>(nOld + k));
         // Point zones follow the compaction: surviving points, new labels, sorted.
         std::vector<label> oldToNew(base.points.size(), -1);
         for (std::size_t n = 0; n < r.pointMap.size(); ++n)
@@ -1063,8 +1349,8 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
         mesh = std::move(r.mesh);
     }
     for (std::size_t p = 0; p < pts.size(); ++p)
-        mesh.points[p] = Vec3{static_cast<scalar>(pts[p][0]), static_cast<scalar>(pts[p][1]),
-                              static_cast<scalar>(pts[p][2])};
+        mesh.points[p] =
+            Vec3{static_cast<scalar>(pts[p][0]), static_cast<scalar>(pts[p][1]), static_cast<scalar>(pts[p][2])};
     // attach(true): remove the zero-sized patches.
     std::vector<Patch> keep;
     std::vector<io::PatchInfo> keepEntries;
@@ -1141,7 +1427,8 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     G.kind = Geometry::Kind::triSurface;
                     for (const io::Entry* k : g.entries())
                         if (k->keyword() != "type" && k->keyword() != "file")
-                            io::refuse("blockMesh", "triSurfaceMesh entries with " + k->keyword() + " (" + G.name + ")");
+                            io::refuse("blockMesh",
+                                       "triSurfaceMesh entries with " + k->keyword() + " (" + G.name + ")");
                     const std::string file = g.found("file") ? g.get<std::string>("file") : G.name;
                     fs::path fp = fs::path(file);
                     if (fp.is_relative()) fp = fs::path(caseDir) / "constant" / "geometry" / fp;
@@ -1150,8 +1437,8 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     const TriSurfaceData d = readTriSurface(fp.string(), "blockMesh");
                     auto T = std::make_shared<TriGeom>();
                     for (const auto& q : d.points)
-                        T->pts.push_back(Vec3{static_cast<scalar>(q[0]), static_cast<scalar>(q[1]),
-                                              static_cast<scalar>(q[2])});
+                        T->pts.push_back(
+                            Vec3{static_cast<scalar>(q[0]), static_cast<scalar>(q[1]), static_cast<scalar>(q[2])});
                     T->tris = d.faces;
                     std::vector<char> used(T->pts.size(), 0);
                     for (const auto& f : T->tris)
@@ -1172,9 +1459,60 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                             10);
                     }
                     G.tri = std::move(T);
+                } else if (type == "plate" || type == "searchablePlate") {
+                    G.kind = Geometry::Kind::plate;
+                    G.p1 = vec("origin");
+                    G.p2 = vec("span");
+                    // searchablePlate::calcNormal: exactly one zero span component.
+                    int nd = 3;
+                    const double sp[3] = {G.p2.x, G.p2.y, G.p2.z};
+                    for (int d = 0; d < 3; ++d) {
+                        if (sp[d] < 0) {
+                            nd = 3;
+                            break;
+                        }
+                        if (sp[d] < kVSmallD) {
+                            if (nd == 3) {
+                                nd = d;
+                            } else {
+                                nd = 3;
+                                break;
+                            }
+                        }
+                    }
+                    if (nd == 3)
+                        throw std::runtime_error(dictPath + ": plate " + G.name +
+                                                 ": span should have two positive and one zero entry");
+                    G.normalDir = nd;
+                } else if (type == "extrudedCircle" || type == "searchableExtrudedCircle") {
+                    G.kind = Geometry::Kind::extrudedCircle;
+                    G.radius = g.get<double>("radius");
+                    const std::string file = g.get<std::string>("file");
+                    const fs::path fp = fs::path(caseDir) / "constant" / "geometry" / file;
+                    G.curve = std::make_shared<CurveGeom>(readVtkCurve(fp.string()));
+                    CurveGeom& C = *G.curve;
+                    if (C.edges.empty()) throw std::runtime_error(fp.string() + ": no edges");
+                    Vec3 lo = C.pts[0], hi = C.pts[0];
+                    for (const Vec3& q : C.pts) {
+                        lo = Vec3{std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z)};
+                        hi = Vec3{std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z)};
+                    }
+                    const Vec3 halfSpan = 0.5 * (hi - lo);
+                    const Vec3 ctr = 0.5 * (lo + hi);
+                    const double mh = mag(halfSpan);
+                    C.lo = ctr - mh * Vec3{1, 1, 1};
+                    C.hi = ctr + mh * Vec3{1, 1, 1};
+                    octree::Box bb{C.lo - kRootVSmallD * Vec3{1, 1, 1}, C.hi + kRootVSmallD * Vec3{1, 1, 1}};
+                    const CurveGeom* cp = &C;
+                    C.tree.build(bb, static_cast<label>(C.edges.size()), [cp](label e, const octree::Box& b) {
+                        const auto& ed = cp->edges[static_cast<std::size_t>(e)];
+                        return b.intersectsSegment(cp->pts[static_cast<std::size_t>(ed[0])],
+                                                   cp->pts[static_cast<std::size_t>(ed[1])]);
+                    });
                 } else {
                     io::refuse("blockMesh", "geometry '" + G.name + "' of type " + type +
-                                                " is not supported yet (cylinder, sphere, triSurfaceMesh)");
+                                                " is not supported yet (cylinder, sphere, triSurfaceMesh, plate, "
+                                                "extrudedCircle)");
                 }
                 geometry[G.name] = G;
             }
@@ -1192,32 +1530,6 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             if (out.empty()) throw std::runtime_error(c.where + ": projection onto no geometry");
             return out;
         };
-        // Projected block faces: "project (a b c d) surface".
-        std::vector<ProjFace> projFaces;
-        if (dict.found("faces")) {
-            if (dict.findEntry("faces")->isDict()) {
-                if (!dict.subDict("faces").empty())
-                    io::refuse("blockMesh", "'faces' as a dictionary is not supported yet");
-            } else {
-                Cursor c{dict.lookupStream("faces"), 0, dictPath + "/faces"};
-                if (c.peek().isLabel()) c.next();  // optional list size
-                c.open();
-                while (!c.closeIf()) {
-                    const std::string kind = c.word();
-                    if (kind != "project")
-                        io::refuse("blockMesh", "face type '" + kind + "' is not supported (project)");
-                    ProjFace f;
-                    c.open();
-                    for (int k = 0; k < 4; ++k) f.v[static_cast<std::size_t>(k)] = static_cast<label>(c.label());
-                    c.expect(')');
-                    const std::string g = c.word();
-                    auto it = geometry.find(g);
-                    if (it == geometry.end()) throw std::runtime_error(c.where + ": cannot find surface " + g);
-                    f.surf = &it->second;
-                    projFaces.push_back(f);
-                }
-            }
-        }
         // mergePatchPairs: List<Pair<word>>, "( (master slave) ... )".
         std::vector<std::pair<std::string, std::string>> mergePairs;
         if (dict.found("mergePatchPairs")) {
@@ -1252,10 +1564,32 @@ int runBlockMesh(const std::vector<std::string>& argv) {
 
         // Vertices.
         std::vector<Vec3> verts;
+        // Named vertices ("name v0 (0 0 0)") and blocks ("name b0 hex ..."):
+        // a word in place of a label is looked up among the names.
+        std::map<std::string, label> namedVerts, namedBlocks;
+        auto addName = [&](std::map<std::string, label>& names, const std::string& n, label idx,
+                           const std::string& where) {
+            if (!names.emplace(n, idx).second) io::refuse("blockMesh", where + ": name '" + n + "' is defined twice");
+        };
+        auto readVar = [&](Cursor& c, bool withBlocks) -> long long {
+            if (c.peek().isLabel()) return c.label();
+            const std::string n = c.word();
+            if (withBlocks) {
+                auto it = namedBlocks.find(n);
+                if (it != namedBlocks.end()) return it->second;
+            }
+            auto it = namedVerts.find(n);
+            if (it != namedVerts.end()) return it->second;
+            throw std::runtime_error(c.where + ": undefined variable " + n);
+        };
         {
             Cursor c{dict.lookupStream("vertices"), 0, dictPath + "/vertices"};
             c.open();
             while (!c.closeIf()) {
+                while (c.peek().isWord("name")) {
+                    c.next();
+                    addName(namedVerts, c.word(), static_cast<label>(verts.size()), c.where);
+                }
                 if (c.peek().isWord("project")) {
                     // The nearest point on the geometry.
                     c.next();
@@ -1277,8 +1611,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     continue;
                 }
                 if (!c.peek().isPunct('('))
-                    io::refuse("blockMesh", "vertex '" + c.peek().toString() +
-                                                "': named vertices are not supported yet");
+                    throw std::runtime_error(c.where + ": unknown vertex type " + c.peek().toString());
                 verts.push_back(c.vec());
             }
         }
@@ -1289,6 +1622,33 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                                          std::to_string(nVerts - 1) + ")");
             return static_cast<label>(v);
         };
+        // Projected block faces: "project (a b c d) surface".
+        std::vector<ProjFace> projFaces;
+        if (dict.found("faces")) {
+            if (dict.findEntry("faces")->isDict()) {
+                if (!dict.subDict("faces").empty())
+                    io::refuse("blockMesh", "'faces' as a dictionary is not supported yet");
+            } else {
+                Cursor c{dict.lookupStream("faces"), 0, dictPath + "/faces"};
+                if (c.peek().isLabel()) c.next();  // optional list size
+                c.open();
+                while (!c.closeIf()) {
+                    const std::string kind = c.word();
+                    if (kind != "project")
+                        io::refuse("blockMesh", "face type '" + kind + "' is not supported (project)");
+                    ProjFace f;
+                    c.open();
+                    for (int k = 0; k < 4; ++k)
+                        f.v[static_cast<std::size_t>(k)] = checkVertex(readVar(c, false), c.where);
+                    c.expect(')');
+                    const std::string g = c.word();
+                    auto it = geometry.find(g);
+                    if (it == geometry.end()) throw std::runtime_error(c.where + ": cannot find surface " + g);
+                    f.surf = &it->second;
+                    projFaces.push_back(f);
+                }
+            }
+        }
 
         // Curved edges.
         std::vector<std::unique_ptr<Curve>> curveStore;
@@ -1298,7 +1658,8 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             c.open();
             while (!c.closeIf()) {
                 const std::string kind = c.word();
-                const label a = checkVertex(c.label(), c.where), b = checkVertex(c.label(), c.where);
+                const label a = checkVertex(readVar(c, false), c.where);
+                const label b = checkVertex(readVar(c, false), c.where);
                 std::unique_ptr<Curve> cv;
                 if (kind == "arc") {
                     if (!c.peek().isPunct('('))
@@ -1314,16 +1675,23 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     pts.push_back(verts[static_cast<std::size_t>(b)]);
                     cv = std::make_unique<Curve>(
                         makeLine(kind == "spline" ? Curve::Kind::spline : Curve::Kind::polyLine, std::move(pts)));
-                } else if (kind == "project") {
+                } else if (kind == "project" || kind == "projectCurve") {
                     cv = std::make_unique<Curve>();
                     cv->kind = Curve::Kind::projected;
+                    cv->curve = kind == "projectCurve";
                     cv->surfaces = geomsOf(c);
+                    if (cv->curve)
+                        for (const Geometry* g : cv->surfaces)
+                            if (g->kind == Geometry::Kind::extrudedCircle)
+                                std::cout << "projectCurveEdge : Using curved surface " << g->name
+                                          << " to predict starting points.\n";
                     cv->pts = {verts[static_cast<std::size_t>(a)], verts[static_cast<std::size_t>(b)]};
                 } else if (kind == "line") {
                     continue;
                 } else {
                     io::refuse("blockMesh",
-                               "edge type '" + kind + "' is not supported yet (arc, polyLine, spline, line)");
+                               "edge type '" + kind +
+                                   "' is not supported yet (arc, polyLine, spline, line, project, projectCurve)");
                 }
                 curves[{a, b}] = {cv.get(), false};
                 curves[{b, a}] = {cv.get(), true};
@@ -1338,13 +1706,17 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             Cursor c{dict.lookupStream("blocks"), 0, dictPath + "/blocks"};
             c.open();
             while (!c.closeIf()) {
-                const std::string shape = c.word();
+                std::string shape = c.word();
+                while (shape == "name") {
+                    addName(namedBlocks, c.word(), static_cast<label>(blocks.size()), c.where);
+                    shape = c.word();
+                }
                 if (shape != "hex") io::refuse("blockMesh", "block shape '" + shape + "' is not supported (hex only)");
                 Block b;
                 c.open();
                 // The first 8 labels (OpenFOAM ignores any further ones).
                 for (int k = 0; !c.closeIf(); ++k) {
-                    const label v = checkVertex(c.label(), c.where);
+                    const label v = checkVertex(readVar(c, false), c.where);
                     if (k < 8) b.v[static_cast<std::size_t>(k)] = v;
                 }
                 if (c.peek().isStringOrWord()) b.zone = c.word();
@@ -1394,9 +1766,29 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             c.open();
             while (!c.closeIf()) {
                 c.open();
+                std::vector<long long> l;
+                while (!c.closeIf()) l.push_back(readVar(c, true));
                 std::array<label, 4> f{};
-                for (int k = 0; k < 4; ++k) f[static_cast<std::size_t>(k)] = checkVertex(c.label(), c.where);
-                c.expect(')');
+                if (l.size() == 2) {
+                    // (block face): the face of the block's hex model.
+                    static constexpr int kHexFace[6][4] = {{0, 4, 7, 3}, {1, 2, 6, 5}, {0, 1, 5, 4},
+                                                           {3, 7, 6, 2}, {0, 3, 2, 1}, {4, 5, 6, 7}};
+                    if (l[0] < 0 || l[0] >= static_cast<long long>(blocks.size()))
+                        throw std::runtime_error(c.where + ": block index " + std::to_string(l[0]) +
+                                                 " out of range in patch " + p.name);
+                    if (l[1] < 0 || l[1] >= 6)
+                        throw std::runtime_error(c.where + ": block face index " + std::to_string(l[1]) +
+                                                 " out of range in patch " + p.name);
+                    const Block& blk = blocks[static_cast<std::size_t>(l[0])];
+                    for (int k = 0; k < 4; ++k)
+                        f[static_cast<std::size_t>(k)] = blk.v[static_cast<std::size_t>(kHexFace[l[1]][k])];
+                } else if (l.size() == 4) {
+                    for (int k = 0; k < 4; ++k)
+                        f[static_cast<std::size_t>(k)] = checkVertex(l[static_cast<std::size_t>(k)], c.where);
+                } else {
+                    io::refuse("blockMesh", "patch " + p.name + ": faces with " + std::to_string(l.size()) +
+                                                " labels are not supported (4, or block and face)");
+                }
                 p.faces.push_back(f);
             }
         };
@@ -1755,7 +2147,11 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     if (neighbourOf[static_cast<std::size_t>(c)][static_cast<std::size_t>(f)] >= 0)
                         throw std::runtime_error(dictPath + ": patch " + p.name + " uses an internal face of block " +
                                                  std::to_string(bi));
-                    used[static_cast<std::size_t>(c) * 6 + static_cast<std::size_t>(f)] = 1;
+                    char& u = used[static_cast<std::size_t>(c) * 6 + static_cast<std::size_t>(f)];
+                    if (u)
+                        throw std::runtime_error(dictPath + ": patch " + p.name + " uses a face of block " +
+                                                 std::to_string(bi) + " that already belongs to a patch");
+                    u = 1;
                     if (faces[static_cast<std::size_t>(c)][static_cast<std::size_t>(f)].size() >= 3)
                         patchCellFaces[pi].push_back(c * 6 + f);
                 });
