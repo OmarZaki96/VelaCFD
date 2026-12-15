@@ -147,6 +147,12 @@ public:
     const scalar* continuitySuSp_ = nullptr;
     // OpenFOAM 13 form of continuitySuSp_: Sp(neg(S) S/rho, rho) + pos0(S) S.
     bool continuitySemi13_ = false;
+    // OpenFOAM 13 fvModels with continuity sources that follow the flux
+    // (volumeBlockage): their mass rates are taken again for each rhoEqn
+    // and pressure equation (flowMass_, kg/s per cell).
+    bool flowMassSources_ = false;
+    Array<scalar> flowMass_;
+    const scalar* flowMassSource();
     // Pressure corrector (pEqn.H / pcEqn.H).
     void correctPressureRho(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
     // The p_rgh pressure corrector of the buoyant solvers (buoyantSimpleFoam,

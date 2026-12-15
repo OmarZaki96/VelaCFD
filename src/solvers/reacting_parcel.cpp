@@ -66,6 +66,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     readGravity();
     if (foundation_ && cloudName() == "reactingCloud1") cloudName() = "cloud";
     foundationStress_ = foundation_;
+    flowMassSources_ = false;  // foundationStep sets the mass sources itself
     if (!spray && !foundation_) {
         makeGh();
         // Force p_rgh to be consistent with p.

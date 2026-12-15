@@ -10,9 +10,11 @@
 //   U:          - div(interpolate(A/B) phi, U)            (div(phi,U) scheme)
 //   any other:  - A/B div(phi, psi) + laplacian(D, psi)
 //               - 1/B laplacian(B D, psi)       (laplacian(nuEff,psi) scheme)
-// with D = nuEff = nu + nut (incompressible solvers: every field's
-// diffusivity is the momentum one in OpenFOAM 13). The pressure equation
-// takes nothing.
+// with D = nuEff = nu + nut in the incompressible solvers (every field's
+// diffusivity is the momentum one in OpenFOAM 13), whose pressure equation
+// takes nothing. Compressible solvers (mass flux phi): D = kappaEff/Cpv for
+// the energy he, rho nuEff for other fields, and the continuity equations
+// (rhoEqn and the pressure equation) take the mass source -A/B div(phi).
 
 #include <cmath>
 #include <filesystem>
@@ -29,6 +31,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::fv {
 
@@ -95,8 +98,9 @@ public:
         phiName_ = c.getOrDefault<std::string>("phi", "phi");
         c.getOrDefault<std::string>("rho", "rho");
         const std::string phase = c.get<std::string>("volumePhase");
-        if (host.rho || host.thermo)
-            io::refuse("fvModels", name_ + ": volumeBlockage is supported in the incompressible solvers only");
+        if ((host.rho != nullptr) != (host.thermo != nullptr))
+            io::refuse("fvModels", name_ + ": volumeBlockage is supported in the incompressible solvers and "
+                                           "the single-phase compressible solvers only");
         for (const auto& pt : host.ctx.patches())
             if (pt.type == "cyclic" || pt.type == "cyclicAMI" || pt.type == "processor" || pt.type == "cyclicACMI")
                 io::refuse("fvModels", name_ + ": volumeBlockage on meshes with coupled patches is not supported yet");
@@ -176,7 +180,7 @@ public:
         fvScalarMatrix C = fvm::div(flux(), psi, ds, gs);
         scaleMatrixRows(C, *AByB_);
         eqn += C;
-        const volScalarField D = nuEff();
+        const volScalarField D = host_.rho ? massDiffusivity(n) : nuEff();
         volScalarField BD(host_.ctx, "BD", scalar(0), "calculated");
         {
             const scalar* di = D.internal().data();
@@ -188,7 +192,9 @@ public:
             parallel_for(host_.ctx.nCells(), VELA_LAMBDA(label i) { oi[i] = di[i] / ri[i]; });
             parallel_for(host_.ctx.nBoundaryFaces(), VELA_LAMBDA(label i) { ob[i] = db[i] / rb[i]; });
         }
-        const LaplacianScheme ls = sc.laplacian("laplacian(nuEff," + n + ")");
+        // Compressible: OpenFOAM 13 names the scheme after its diffusivity
+        // field (kappaEff/Cpv, rho*nuEff); the default entry serves.
+        const LaplacianScheme ls = sc.laplacian(std::string(host_.rho ? "laplacian(D," : "laplacian(nuEff,") + n + ")");
         const GradScheme lg = sc.grad("grad(" + n + ")");
         eqn -= fvm::laplacian(D, psi, ls, lg);
         fvScalarMatrix L = fvm::laplacian(BD, psi, ls, lg);
@@ -196,8 +202,26 @@ public:
         eqn += L;
     }
 
-    void addSup(const volScalarField&, fvVectorMatrix&, label) override { density(); }
-    void addSup(const volScalarField&, fvScalarMatrix&, label) override { density(); }
+    void addSup(const volScalarField&, fvVectorMatrix& eqn, label i) override {
+        if (!host_.rho) density();
+        addSup(eqn, i);
+    }
+    void addSup(const volScalarField&, fvScalarMatrix& eqn, label i) override {
+        if (!host_.rho) density();
+        addSup(eqn, i);
+    }
+
+    // Compressible: rhoEqn and the pressure equation == -A/B div(phi), a
+    // mass rate (kg/s) per cell with the flux of the moment of the call.
+    bool addMassSource(scalar* S) override {
+        if (!host_.rho) return false;
+        const volScalarField divPhi = fvc::div(flux());
+        const scalar* dp = divPhi.internal().data();
+        const scalar* ab = AByB_->internal().data();
+        const FvMeshView m = host_.ctx.mesh().view();
+        parallel_for(host_.ctx.nCells(), VELA_LAMBDA(label c) { S[c] -= ab[c] * dp[c] * m.V[c]; });
+        return true;
+    }
     void addSup(FvMatrix<SymmTensor>& eqn, label) override {
         io::refuse("fvModels", name_ + ": volumeBlockage for the tensor field " + eqn.psi().name());
     }
@@ -221,6 +245,28 @@ public:
         parallel_for(
             host_.ctx.nBoundaryFaces(),
             VELA_LAMBDA(label i) { db[i] = (nbv ? nbv[i] : nu0) + (tb ? tb[i] : scalar(0)); });
+        return D;
+    }
+
+    // Compressible: kappaEff/Cpv for the energy (thermo alphahe, or
+    // alphaEff with the turbulent alphat), rho nut + mu for other fields.
+    volScalarField massDiffusivity(const std::string& field) const {
+        const thermo::FluidThermo& th = *host_.thermo;
+        const volScalarField* alphat = host_.ctx.registry().scalarField("alphat");
+        if (field == th.he().name()) return alphat ? th.alphaEff(*alphat) : th.alphahe();
+        volScalarField D(host_.ctx, "rhoNuEff", scalar(0), "calculated");
+        const volScalarField* nut = host_.nut ? host_.nut() : nullptr;
+        const scalar* rc = host_.rho->internal().data();
+        const scalar* rb = host_.rho->boundary().data();
+        const scalar* mc = host_.mu->internal().data();
+        const scalar* mb = host_.mu->boundary().data();
+        const scalar* tc = nut ? nut->internal().data() : nullptr;
+        const scalar* tb = nut ? nut->boundary().data() : nullptr;
+        scalar* oc = D.internal().data();
+        scalar* ob = D.boundary().data();
+        parallel_for(host_.ctx.nCells(), VELA_LAMBDA(label i) { oc[i] = mc[i] + (tc ? rc[i] * tc[i] : scalar(0)); });
+        parallel_for(host_.ctx.nBoundaryFaces(),
+                     VELA_LAMBDA(label i) { ob[i] = mb[i] + (tb ? rb[i] * tb[i] : scalar(0)); });
         return D;
     }
 

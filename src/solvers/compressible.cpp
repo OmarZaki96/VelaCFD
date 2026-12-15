@@ -192,7 +192,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     transient_ = algorithm_ != "SIMPLE";
     // OpenFOAM 13 (Foundation) cases: its viscous stress form and, for e,
     // its pressure work div(phi, p/rho).
-    foundationStress_ = foundationPressureWork_ = io::foundationDialect();
+    foundationStress_ = foundationPressureWork_ = io::foundationCompressibleForms();
     buoyant_ = buoyant;
     cnMotion_ = crankNicolsonMotion;
     rhoIO_ = rhoIO;
@@ -340,6 +340,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         return turbulence_ ? turbulence_->findField("nut") : nullptr;
     });
     fvOptions_->setOldDensity([this]() -> const scalar* { return rho0_.has0 ? rho0_.c0.data() : nullptr; });
+    flowMassSources_ = fvOptions_->hasMassSources();
     if (transient_) {
         // Local time stepping: ddtSchemes default localEuler (OpenFOAM
         // fv::localEulerDdt::enabled); then every term must be localEuler.
@@ -1308,7 +1309,16 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
 
 // ============================================================== continuity
 
+const scalar* CompressibleSolver::flowMassSource() {
+    const label nc = ctx_->nCells();
+    if (flowMass_.size() != nc) flowMass_ = Array<scalar>(nc);
+    scalar* z = flowMass_.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { z[c] = 0; });
+    return fvOptions_->addMassSource(z) ? z : nullptr;
+}
+
 void CompressibleSolver::solveContinuity() {
+    if (flowMassSources_) continuitySource_ = flowMassSource();
     // OpenFOAM's rhoEqn.solve() looks up solvers/rho(Final) and its diagonal
     // solver ignores the controls: they count as read.
     if (const io::Dictionary* sv = case_.fvSolution().findDict("solvers"))
@@ -1471,7 +1481,9 @@ bool CompressibleSolver::limitPressure() {
     return true;
 }
 
-void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
+void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& oIn) {
+    PressureCorrectorOptions o = oIn;
+    if (flowMassSources_ && !o.Smass) o.Smass = flowMassSource();
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const FvMeshView& mv = v.m;

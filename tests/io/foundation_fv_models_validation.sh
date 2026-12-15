@@ -35,6 +35,11 @@ mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 command -v simpleFoam >/dev/null || { echo "OpenFOAM is not sourced (simpleFoam not found)"; exit 1; }
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+# The Foundation copies are checked against the same case in v1912 layout:
+# VelaCFD runs them with v1912's compressible discretisation (OpenFOAM 13's
+# own stress form and pressure work are validated against OpenFOAM 13 in
+# the foundationBlockedChannel gate).
+export VELA_V1912_FORMS=1
 COMPARE="$HERE/../solvers/compare_fields.py"
 
 TUT=""

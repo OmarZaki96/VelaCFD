@@ -937,6 +937,7 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
             if (!o) o = makeVolumeBlockageOption(n, type, d, host_);
             if (!o) o = makeOUForceOption(n, type, d, host_);
             if (!o) o = makeVoFTurbulenceDampingOption(n, type, d, host_);
+            if (!o) o = makeSolidThermalEquilibriumOption(n, type, d, host_);
         }
         if (!o) {
             std::string list;
@@ -999,7 +1000,9 @@ bool FvOptions::addMassSource(scalar* S) {
 }
 bool FvOptions::hasMassSources() const {
     for (const auto& o : options_)
-        if (o->type() == "foundationMassSource" || o->type() == "foundationVolumeSource") return true;
+        if (o->type() == "foundationMassSource" || o->type() == "foundationVolumeSource" ||
+            o->type() == "foundationVolumeBlockage")
+            return true;
     return false;
 }
 

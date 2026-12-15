@@ -370,6 +370,9 @@ std::unique_ptr<FvOption> makeVolumeBlockageOption(const std::string& name, cons
 // OpenFOAM 13 OUForce (type foundationOUForce; null for other types).
 // OpenFOAM 13 VoFTurbulenceDamping (type foundationVoFTurbulenceDamping; null
 // for other types).
+// OpenFOAM 13 solidThermalEquilibrium (type foundationSolidThermalEquilibrium).
+std::unique_ptr<FvOption> makeSolidThermalEquilibriumOption(const std::string& name, const std::string& type,
+                                                            const io::Dictionary& dict, const OptionsHost& host);
 std::unique_ptr<FvOption> makeVoFTurbulenceDampingOption(const std::string& name, const std::string& type,
                                                          const io::Dictionary& dict, const OptionsHost& host);
 std::unique_ptr<FvOption> makeOUForceOption(const std::string& name, const std::string& type,

@@ -1,0 +1,1 @@
+- OpenFOAM 13 (Foundation) compressible cases now use OpenFOAM 13's viscous stress form and internal-energy pressure work `div(phi, p/rho)`, so a laminar `fluid` case matches OpenFOAM 13 to round-off (it differed by about 1e-3); `VELA_V1912_FORMS` keeps v1912's forms.

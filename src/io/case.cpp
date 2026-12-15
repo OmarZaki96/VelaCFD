@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/io/case.hpp"
 
+#include <cstdlib>
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -231,6 +232,10 @@ void setFoundationDialect(bool on) {
     setFoundationGeometry(on);
 }
 bool foundationDialect() { return foundationFlag(); }
+bool foundationCompressibleForms() {
+    static const bool v1912 = std::getenv("VELA_V1912_FORMS") != nullptr;
+    return foundationFlag() && !v1912;
+}
 
 namespace {
 // cellZone all | cellZone <name> | cellSet <name> | points (...) -> selectionMode.
@@ -758,10 +763,12 @@ void Case::reloadSystem() {
             }
         }
         if (div && !steady) {
-            // OpenFOAM 13 solvers convect p/rho itself (CompressibleSolver's
-            // foundationPressureWork_); the translation is for other readers.
-            if (const Entry* e = div->findEntry("div(phi,(p|rho))");
-                e && e->isStream() && !div->found("div(phiv,p)") && !foundationDialect()) {
+            // With OpenFOAM 13's forms (foundationCompressibleForms) the
+            // solvers convect p/rho itself with this entry; an enthalpy case
+            // (-dpdt) leaves it unread, as OpenFOAM 13.
+            const Entry* e = div->findEntry("div(phi,(p|rho))");
+            if (e && foundationCompressibleForms()) e->markUsed();
+            if (e && e->isStream() && !div->found("div(phiv,p)") && !foundationCompressibleForms()) {
                 e->markUsed();
                 div->set("div(phiv,p)", e->stream());
                 notices().approximated(schemes, "divSchemes/div(phi,(p|rho))",

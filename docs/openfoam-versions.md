@@ -157,7 +157,18 @@ Foundation files that are read:
   spectrum; host-side, so meant for small boxes such as boxTurb16), all
   matching OpenFOAM 13 to round-off. In incompressibleVoF:
   `VoFTurbulenceDamping` (kEpsilon/kOmegaSST, `delta`, near-interface
-  damping as OpenFOAM 13). Other types are refused.
+  damping as OpenFOAM 13). In the single-phase compressible solvers
+  (`fluid`): `volumeBlockage` (momentum, energy with kappaEff/Cpv, and the
+  continuity and pressure equations) and `solidThermalEquilibrium` (solid
+  heat capacity from `physicalProperties.<solidPhase>`, rhoConst; Euler).
+  Other types are refused.
+- Compressible Foundation cases use OpenFOAM 13's own discretisation of
+  the viscous stress (`div(rho nuEff dev2(T(grad U)))` with nuEff from the
+  thermo density) and of the internal-energy pressure work
+  (`div(phi, p/rho)`, scheme `div(phi,(p|rho))`), matching OpenFOAM 13 to
+  round-off on a laminar `fluid` channel (gate `foundationBlockedChannel`).
+  The environment variable `VELA_V1912_FORMS` selects v1912's forms
+  instead (used by gates that compare a Foundation layout with v1912).
 - OpenFOAM v2012+ fvOptions `selectionMode geometric` (topoSet sources in
   `selection`, short names such as `box` and `cylinder`, actions `use`,
   `add`, `subtract`, `subset`, `invert`, `ignore`): box, rotated box, sphere
