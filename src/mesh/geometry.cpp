@@ -17,6 +17,16 @@ constexpr scalar rootVSmall = sizeof(scalar) == 8 ? scalar(1e-150) : scalar(1e-1
 constexpr scalar pi = 3.14159265358979323846;
 }  // namespace
 
+namespace {
+bool& foundationGeometryFlag() {
+    static bool on = false;
+    return on;
+}
+}  // namespace
+
+void setFoundationGeometry(bool on) { foundationGeometryFlag() = on; }
+bool foundationGeometry() { return foundationGeometryFlag(); }
+
 void faceCentreAndArea(const PolyMesh& mesh, label f, Vec3& centre, Vec3& area) {
     const label n = mesh.faceSize(f);
     const label* v = mesh.face(f);
@@ -29,6 +39,34 @@ void faceCentreAndArea(const PolyMesh& mesh, label f, Vec3& centre, Vec3& area) 
     Vec3 est = mesh.points[v[0]];
     for (label k = 1; k < n; ++k) est += mesh.points[v[k]];
     est /= scalar(n);
+
+    if (foundationGeometryFlag()) {
+        // OpenFOAM 13 face::areaAndCentre: the triangles' centres weighted
+        // by their areas projected on the face normal (v1912: their
+        // magnitudes); the same centre up to round-off.
+        Vec3 sumA{};
+        for (label k = 0; k < n; ++k) {
+            const Vec3& p = mesh.points[v[k]];
+            const Vec3& q = mesh.points[v[(k + 1) % n]];
+            sumA += cross(q - p, est - p);
+        }
+        const scalar magA = mag(sumA);
+        const Vec3 hat = magA > vSmall ? sumA / magA : Vec3{};
+        scalar sumAn = 0;
+        Vec3 sumAnc{};
+        for (label k = 0; k < n; ++k) {
+            const Vec3& p = mesh.points[v[k]];
+            const Vec3& q = mesh.points[v[(k + 1) % n]];
+            const Vec3 a = cross(q - p, est - p);
+            const Vec3 c = p + q + est;
+            const scalar an = dot(a, hat);
+            sumAn += an;
+            sumAnc += an * c;
+        }
+        area = scalar(0.5) * sumA;
+        centre = sumAn > vSmall ? ((scalar(1) / scalar(3)) * sumAnc) / sumAn : est;
+        return;
+    }
 
     Vec3 sumN{}, sumAc{};
     scalar sumA = 0;

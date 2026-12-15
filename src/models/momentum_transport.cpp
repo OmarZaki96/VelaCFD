@@ -7,6 +7,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/models/des.hpp"
 #include "vela/models/les.hpp"
@@ -38,6 +39,7 @@ VELA_HD inline Tensor nuDev2T(scalar nu, const Tensor& g) {
 
 IncompressibleMomentumTransport::IncompressibleMomentumTransport(const ModelContext& mc)
     : U_(mc.U), phi_(mc.phi), nu_(mc.nu), schemes_(mc.schemes), svc_(mc.services) {
+    foundation_ = io::foundationDialect();
     if (mc.transport && ViscosityModel::isGeneralisedNewtonian(mc.transport->model)) {
         viscosity_ = std::make_unique<ViscosityModel>(*mc.transport);
         nuField_ = std::make_unique<fv::volScalarField>(mc.U.context(), "nu", mc.nu, "calculated");
@@ -105,13 +107,17 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
         const Tensor* gb = gradU.boundary().data();
         Tensor* ti = tau.internal().data();
         Tensor* tb = tau.boundary().data();
-        parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = nuDev2T(nui[c], gi[c]); });
-        parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = nuDev2T(nub[b], gb[b]); });
+        // OpenFOAM 13 (Foundation cases): div(interpolate(nuEff) (Sf &
+        // interpolate(dev2(T(grad(U)))))), nuEff interpolated on its own
+        // (v1912 interpolates the product).
+        const bool split = foundation_;
+        parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = nuDev2T(split ? scalar(1) : nui[c], gi[c]); });
+        parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = nuDev2T(split ? scalar(1) : nub[b], gb[b]); });
     }
     // div((nuEff*dev2(T(grad(U))))) is always Gauss linear (the only
     // scheme OpenFOAM cases use for it); a missing entry, as in icoFoam
     // cases, is accepted.
-    auto divTau = fv::fvc::div(tau);
+    auto divTau = foundation_ ? fv::fvc::div(nuEff, tau) : fv::fvc::div(tau);
 
     const fv::GradScheme lapGrad = schemes_.grad("grad(" + U.name() + ")");
     fv::fvVectorMatrix M =

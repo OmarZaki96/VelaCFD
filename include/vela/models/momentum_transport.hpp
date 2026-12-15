@@ -175,6 +175,8 @@ protected:
     const fv::surfaceScalarField& phi_;
     scalar nu_;
     const fv::FvSchemes& schemes_;
+    // OpenFOAM 13 case (Foundation dialect): its linearViscousStress form.
+    bool foundation_ = false;
     TransportServices& svc_;
     std::unique_ptr<ViscosityModel> viscosity_;
     std::unique_ptr<fv::volScalarField> nuField_;

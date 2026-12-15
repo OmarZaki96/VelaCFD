@@ -14,6 +14,7 @@
 #include "foundation_fv_models.hpp"
 #include "vela/io/lexer.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/mesh/mapped.hpp"
 #include "vela/parallel/comm.hpp"
 
@@ -224,7 +225,11 @@ bool& foundationFlag() {
 }
 }  // namespace
 
-void setFoundationDialect(bool on) { foundationFlag() = on; }
+void setFoundationDialect(bool on) {
+    foundationFlag() = on;
+    // OpenFOAM 13 computes face centres its own way (round-off).
+    setFoundationGeometry(on);
+}
 bool foundationDialect() { return foundationFlag(); }
 
 namespace {

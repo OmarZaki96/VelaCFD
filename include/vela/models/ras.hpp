@@ -298,6 +298,13 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
 void epsilonWallFunction(const WallData& wall, const WallFunctionCoeffs& wf, scalar nu, const scalar* nuFaces,
                          const fv::volScalarField& k, const fv::volScalarField& nut, const fv::volVectorField& U,
                          fv::volScalarField& epsilon, Array<scalar>& G, const std::vector<label>& patches);
+// OpenFOAM 13's epsilonWallFunction (Foundation cases): per wall face the
+// log-law G and epsilon above yPlusLam, else G = 0 and epsilon = 2 k nu /
+// y^2, averaged over a cell's wall faces weighted by their areas.
+void foundationEpsilonWallFunction(const WallData& wall, const WallFunctionCoeffs& wf, scalar nu, const scalar* nuFaces,
+                                   const fv::volScalarField& k, const fv::volScalarField& nut,
+                                   const fv::volVectorField& U, fv::volScalarField& epsilon, Array<scalar>& G,
+                                   const std::vector<label>& patches);
 
 // Checks the epsilon boundary conditions of a model: returns the patches
 // with epsilonWallFunction (flagged per patch in `isWall`); refuses other
@@ -331,6 +338,8 @@ public:
     // nut = Cmu k^2/epsilon + extra (cells and boundary faces, before the
     // wall functions), then as correctNut().
     void correctNutPlus(const fv::volScalarField* extra);
+    // OpenFOAM 13 boundEpsilon (public: holds device lambdas).
+    void boundEpsilon13();
     // epsilonWallFunction: epsilon and G in the wall cells, epsilon on the
     // wall faces (OpenFOAM calculateTurbulenceFields).
     void epsilonWallFunction(Array<scalar>& G);
@@ -351,6 +360,8 @@ protected:
     scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
     // RNG k-epsilon (Yakhot et al. 1992) epsilon source.
     bool rng_ = false;
+    // OpenFOAM 13 (Foundation cases): RAS nutMaxCoeff and its epsilon bound.
+    scalar nutMaxCoeff_ = 1e5;
     // buoyantKEpsilon: the buoyancy sources -SuSp(Gcoef, k) and
     // -SuSp(C1 tanh(|v|/u) Gcoef, epsilon), Gcoef = Cg Cmu k (g & grad(rho))
     // /(epsilon + epsilonMin), v the velocity along g and u across it.
