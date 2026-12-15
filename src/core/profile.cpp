@@ -46,15 +46,15 @@ struct Stat {
     double maxSeconds = 0;
 };
 std::map<std::string, Stat>& stats() {
-    static std::map<std::string, Stat> s;
+    static thread_local std::map<std::string, Stat> s;
     return s;
 }
 std::map<const char*, std::string>& nameCache() {
-    static std::map<const char*, std::string> s;
+    static thread_local std::map<const char*, std::string> s;
     return s;
 }
 std::string& currentTag() {
-    static std::string t;
+    static thread_local std::string t;
     return t;
 }
 }  // namespace

@@ -109,7 +109,7 @@ void MultiphaseInterSolver::readMultiphase() {
     log_ << "Reading transportProperties\n\n";
     const std::string file = case_.dir() + "/constant/transportProperties";
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
-    static io::Dictionary tp;  // kept alive for the unread-keyword scan
+    static thread_local io::Dictionary tp;  // kept alive for the unread-keyword scan
     tp = io::readDictionary(file, case_.parseOptions());
     io::notices().watch(tp, file, {});
     transportDict_ = &tp;
@@ -121,7 +121,7 @@ void MultiphaseInterSolver::readMultiphase() {
     const auto a = text.find('('), b = text.rfind(')');
     if (a == std::string::npos || b == std::string::npos || b < a)
         throw std::runtime_error(file + ": phases ( <name> { ... } ... ) expected");
-    static io::Dictionary pd;
+    static thread_local io::Dictionary pd;
     pd = io::parseDictionary(text.substr(a + 1, b - a - 1), file + "/phases");
     for (const io::Entry* e : pd.entries()) {
         if (!e->isDict()) throw std::runtime_error(file + ": phases: " + e->keyword() + " is not a dictionary");

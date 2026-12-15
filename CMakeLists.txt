@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.5.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.6.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
@@ -168,6 +168,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/potential_free_surface.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
+  src/solvers/lumped_point_movement.cpp
   src/solvers/wave_maker.cpp
   src/solvers/engine_motion.cpp
   src/solvers/engine.cpp
@@ -407,7 +408,10 @@ if(VELA_ENABLE_MPI)
 endif()
 
 if(VELA_ENABLE_CUDA)
-  target_compile_definitions(vela PUBLIC VELA_ENABLE_CUDA)
+  # Per-thread default streams: the cases of an ensemble run (one host
+  # thread each) launch on their own streams and overlap on the GPU. A
+  # single case behaves as before (one thread, one stream, same order).
+  target_compile_definitions(vela PUBLIC VELA_ENABLE_CUDA CUDA_API_PER_THREAD_DEFAULT_STREAM=1)
   target_link_libraries(vela PUBLIC CUDA::cudart_static)
   target_compile_options(vela PUBLIC
     $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda --expt-relaxed-constexpr>)

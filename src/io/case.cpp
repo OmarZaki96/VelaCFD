@@ -176,7 +176,7 @@ std::vector<TimeDir> listTimes(const std::string& caseDir) {
 
 namespace {
 std::string& startTimeOverride() {
-    static std::string name;
+    static thread_local std::string name;
     return name;
 }
 }  // namespace
@@ -185,7 +185,7 @@ void setStartTimeOverride(const std::string& name) { startTimeOverride() = name;
 
 namespace {
 std::string& functionsOverride() {
-    static std::string text;
+    static thread_local std::string text;
     return text;
 }
 }  // namespace
@@ -194,7 +194,7 @@ void setFunctionsOverride(const std::string& entries) { functionsOverride() = en
 
 namespace {
 std::string& functionsDictFile() {
-    static std::string path;
+    static thread_local std::string path;
     return path;
 }
 }  // namespace
@@ -203,7 +203,7 @@ void setFunctionsDictFile(const std::string& path) { functionsDictFile() = path;
 
 namespace {
 std::shared_ptr<const CaseOverlay>& overlaySlot() {
-    static std::shared_ptr<const CaseOverlay> o;
+    static thread_local std::shared_ptr<const CaseOverlay> o;
     return o;
 }
 }  // namespace

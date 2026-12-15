@@ -21,7 +21,7 @@ namespace {
 constexpr double kBoltzmann = 1.38065e-23;
 
 io::Dictionary& mdInitialiseDict(const io::Case& c) {
-    static io::Dictionary dict;
+    static thread_local io::Dictionary dict;
     const std::string file = c.dir() + "/system/mdInitialiseDict";
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
     io::ParseOptions po;
@@ -74,7 +74,7 @@ int MdSolver::run() {
         log_ << "\nReading MD Equilibration Dictionary\n\n";
         io::ParseOptions po;
         po.caseDir = case_.dir();
-        static io::Dictionary eq;
+        static thread_local io::Dictionary eq;
         eq = io::readDictionary(case_.dir() + "/system/mdEquilibrationDict", po);
         io::notices().watch(eq, "system/mdEquilibrationDict", {});
         targetTemperature = eq.get<double>("targetTemperature");

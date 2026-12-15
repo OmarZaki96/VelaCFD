@@ -867,7 +867,7 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
 }
 
 namespace {
-GradReuse* innermostReuse = nullptr;
+thread_local GradReuse* innermostReuse = nullptr;
 
 bool sameScheme(const GradScheme& a, const GradScheme& b) {
     return a.kind == b.kind && a.cellLimited == b.cellLimited && a.limitCoeff == b.limitCoeff;

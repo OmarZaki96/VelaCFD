@@ -42,6 +42,9 @@ namespace vela::fv {
 class FvContext;
 class MeshMotion;
 }  // namespace vela::fv
+namespace vela::functionObjects {
+class Host;
+}
 
 namespace vela::solvers {
 
@@ -49,6 +52,9 @@ namespace vela::solvers {
 struct MotionSolveServices {
     std::function<linalg::LinearSolver&(const std::string&)> solver;
     std::function<void(const std::vector<linalg::SolverPerformance>&)> log;
+    // The solver's fields and time (lumpedPointDisplacement: pressure
+    // forces, time stamps, stop requests); may be null.
+    functionObjects::Host* host = nullptr;
 };
 
 class LaplacianMotion {

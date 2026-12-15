@@ -23,7 +23,9 @@ and run.
    one job, so the job saves its partial build in the Actions cache and
    stops before renting a GPU: dispatch the workflow again until it passes
    (about 2 dispatches). The finished bundle is cached, so later runs skip
-   the build. `vars.SPUMA_REF` pins a SPUMA commit.
+   the build. `vars.SPUMA_REF` pins a SPUMA commit. nvc++ would compile
+   for the runner's own CPU, which the GPU pod's CPU may lack (SIGILL,
+   exit 132), so the build targets Haswell (`-tp=haswell`).
 2. Dispatch `gpu-compare.yml` with `codes: vela brae spuma openfoam openfoam1`, the
    provider (`runpod`) and the GPU (A100 80 GB). The summary
    (`summary.tsv`) has the median seconds per iteration of iterations
