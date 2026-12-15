@@ -9,6 +9,7 @@
 #include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -140,6 +141,66 @@ double dimensionedValue(const io::Dictionary& d, const std::string& key) {
 
 }  // namespace
 
+namespace {
+
+// OpenFOAM Foundation solids in the v1912 form (heSolidThermo, pureMixture,
+// constIso, hConst, rhoConst, sensibleEnthalpy):
+// - thermoType constSolidThermo with uniform rho, Cv and kappa;
+// - heSolidThermo with constIsoSolid transport, eConst thermo and
+//   sensibleInternalEnergy.
+// With a constant density e and h differ by the constant p/rho, so the
+// energy equation is the same with Cp = Cv. Nothing for other files.
+std::optional<io::Dictionary> foundationSolidThermo(const io::Dictionary& d, const std::string& file) {
+    const io::Entry* te = d.findEntry("thermoType");
+    if (!te) return std::nullopt;
+    std::string rho, cv, kappa, hf = "0";
+    if (te->isStream()) {
+        if (d.get<std::string>("thermoType") != "constSolidThermo") return std::nullopt;
+        const auto uniform = [&](const char* key) {
+            const io::Dictionary* pd = d.findDict(key);
+            if (!pd)
+                throw std::runtime_error(file + ": constSolidThermo needs " + key + " { type uniform; value ...; }");
+            const std::string type = pd->get<std::string>("type");
+            if (type != "uniform")
+                io::refuse("thermophysicalProperties",
+                           file + ": constSolidThermo " + key + " of type " + type + " (uniform is supported)");
+            return io::toString(pd->lookupStream("value"));
+        };
+        rho = uniform("rho");
+        cv = uniform("Cv");
+        kappa = uniform("kappa");
+    } else {
+        const io::Dictionary& tt = te->dict();
+        if (tt.getOrDefault<std::string>("type", "") != "heSolidThermo") return std::nullopt;
+        if (tt.getOrDefault<std::string>("transport", "") != "constIsoSolid" ||
+            tt.getOrDefault<std::string>("thermo", "") != "eConst" ||
+            tt.getOrDefault<std::string>("energy", "") != "sensibleInternalEnergy")
+            return std::nullopt;
+        for (const char* k : {"mixture", "equationOfState", "specie"})
+            if (const io::Entry* e = tt.findEntry(k)) e->markUsed();
+        if (tt.get<std::string>("mixture") != "pureMixture" || tt.get<std::string>("equationOfState") != "rhoConst")
+            return std::nullopt;
+        const io::Dictionary& m = d.subDict("mixture");
+        rho = io::toString(m.subDict("equationOfState").lookupStream("rho"));
+        const io::Dictionary& th = m.subDict("thermodynamics");
+        cv = io::toString(th.lookupStream("Cv"));
+        if (th.found("hf")) hf = io::toString(th.lookupStream("hf"));
+        if (th.found("Hf")) hf = io::toString(th.lookupStream("Hf"));
+        kappa = io::toString(m.subDict("transport").lookupStream("kappa"));
+        if (const io::Dictionary* sp = m.findDict("specie"))
+            for (const io::Entry* e : sp->entries()) e->markUsed();
+    }
+    return io::parseDictionary(
+        "thermoType { type heSolidThermo; mixture pureMixture; transport constIso; "
+        "thermo hConst; equationOfState rhoConst; specie specie; "
+        "energy sensibleEnthalpy; }\n"
+        "mixture { specie { molWeight 1; } equationOfState { rho " +
+            rho + "; } thermodynamics { Cp " + cv + "; Hf " + hf + "; } transport { kappa " + kappa + "; } }\n",
+        file);
+}
+
+}  // namespace
+
 ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string& phase) {
     ThermoSettings s;
     const std::string suffix = phase.empty() ? "" : "." + phase;
@@ -155,6 +216,10 @@ ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string
     }
     io::Dictionary d = io::readDictionary(s.file, c.parseOptions());
     io::notices().watch(d, s.file, thermoRules);
+    if (io::foundationDialect()) {
+        if (std::optional<io::Dictionary> solid = foundationSolidThermo(d, s.file))
+            return parseThermoSettings(std::move(*solid), s.file, &c);
+    }
     return parseThermoSettings(std::move(d), s.file, &c);
 }
 

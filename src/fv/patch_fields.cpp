@@ -12,6 +12,7 @@
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/turbulent_inlet_patch_fields.hpp"
 #include "vela/fv/vol_field.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
@@ -780,6 +781,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     std::string t = spec.type;
     if (t.empty()) {
         t = isConstraintPatchType(p.type) ? p.type : "zeroGradient";
+        spec.type = t;
+    }
+    // OpenFOAM Foundation's coupledTemperature: v1912's radiative coupled
+    // condition (kappa from the region's own model, qr/qrNbr none by default).
+    if (t == "coupledTemperature" && io::foundationDialect()) {
+        t = radCoupledTemperatureType();
         spec.type = t;
     }
     // Constraint patches always use the constraint condition.

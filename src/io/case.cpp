@@ -8,6 +8,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <sstream>
 
 #include "vela/io/lexer.hpp"
@@ -290,6 +291,22 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                         n + "\n{\ntype " + type + ";\n" + foundationSelection(o) + foundationCopy(o, sel) +
                         (type == "meanVelocityForce" && !o.found("U") && !o.found("fields") ? "fields (U);\n" : "") +
                         "}\n";
+                } else if (type == "heatSource" && (o.found("q") != o.found("Q"))) {
+                    // A heat source in the energy equation: q per volume or
+                    // Q in total, on the region's energy field (h or e).
+                    std::string energy = "h";
+                    const fs::path pp = fs::path(caseDir) / "constant" / region / "physicalProperties";
+                    if (fs::exists(pp)) {
+                        const Dictionary pd = readDictionary(pp.string(), po);
+                        if (const Dictionary* tt = pd.findDict("thermoType");
+                            tt && tt->getOrDefault<std::string>("energy", "") == "sensibleInternalEnergy" &&
+                            tt->getOrDefault<std::string>("type", "") != "heSolidThermo")
+                            energy = "e";
+                    }
+                    const bool perVolume = o.found("q");
+                    r.text += n + "\n{\ntype scalarSemiImplicitSource;\n" + foundationSelection(o) + "volumeMode " +
+                              (perVolume ? "specific" : "absolute") + ";\nsources\n{\n" + energy + "\n{\nexplicit " +
+                              toString(o.lookupStream(perVolume ? "q" : "Q")) + ";\nimplicit 0;\n}\n}\n}\n";
                 } else if (type == "limitPressure") {
                     for (const auto& [from, to] : {std::pair<const char*, const char*>{"min", "pMin"},
                                                    {"max", "pMax"},
@@ -550,6 +567,43 @@ TurbulenceProperties readTurbulenceProperties(const std::string& caseDir, const 
                                         caseDir);
 }
 
+namespace {
+
+// OpenFOAM Foundation: the turbulent heat flux model is in
+// thermophysicalTransport next to momentumTransport. eddyDiffusivity (and
+// unityLewisEddyDiffusivity, the same for one specie) is v1912's
+// alphat = rho nut/Prt, with Prt defaulting to 0.85 (v1912: 1, read from
+// the turbulence model's coefficients). Fourier/unityLewisFourier is the
+// laminar kappa/Cp. Other models are refused.
+void foundationThermophysicalTransport(TurbulenceProperties& t) {
+    const std::string file = (fs::path(t.file).parent_path() / "thermophysicalTransport").string();
+    const bool turbulent = t.simulationType == "RAS" || t.simulationType == "LES";
+    double prt = 0.85;
+    if (fileExists(file)) {
+        ParseOptions po;
+        Dictionary d = readDictionary(file, po);
+        notices().watch(d, file);
+        const std::string type = turbulent ? t.simulationType : std::string("laminar");
+        std::string model = turbulent ? "eddyDiffusivity" : "Fourier";
+        if (const Dictionary* sub = d.findDict(type)) {
+            sub->readIfPresent("model", model);
+            sub->readIfPresent("Prt", prt);
+        }
+        const bool ok = turbulent ? (model == "eddyDiffusivity" || model == "unityLewisEddyDiffusivity")
+                                  : (model == "Fourier" || model == "unityLewisFourier");
+        if (!ok)
+            refuse("thermophysicalTransport",
+                   file + ": " + type + " model " + model + " is not supported (eddyDiffusivity/Fourier only)");
+    }
+    if (turbulent && !t.coeffs.found("Prt")) {
+        std::ostringstream os;
+        os << std::setprecision(17) << prt;
+        t.coeffs.setText("Prt", os.str());
+    }
+}
+
+}  // namespace
+
 TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const std::string& caseDir) {
     TurbulenceProperties t;
     t.file = file;
@@ -568,6 +622,7 @@ TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const
             else
                 t.coeffs = *lam;
         }
+        if (foundationDialect()) foundationThermophysicalTransport(t);
         return t;
     }
     // compressibleInterFoam: a model per phase (turbulenceProperties.<phase>).
@@ -589,6 +644,7 @@ TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const
         refuse("momentumTransport", t.file + ": " + t.simulationType + "/viscosityModel " + viscosityModel +
                                         " (generalised Newtonian) is not supported; only Newtonian");
     if (const Dictionary* c = sub.findDict(t.model + "Coeffs")) t.coeffs = *c;
+    if (foundationDialect()) foundationThermophysicalTransport(t);
     return t;
 }
 
@@ -620,7 +676,31 @@ void Case::reloadSystem() {
         if (pimple && def && def->isStream() && !def->stream().empty() && def->stream()[0].isWord("steadyState"))
             fvSolution_.set("SIMPLE", Dictionary(*pimple));
     }
-    if (foundationDialect()) translateFoundationVoF(fvSchemes_, fvSolution_);
+    if (foundationDialect()) {
+        translateFoundationVoF(fvSchemes_, fvSolution_);
+        // Foundation solids solve the internal energy e, the v1912 solids
+        // (as VelaCFD's) the enthalpy h: the same equation with a constant
+        // density, so the e settings serve for h.
+        if (Dictionary* solvers = fvSolution_.findDict("solvers")) {
+            for (const char* suffix : {"", "Final"}) {
+                const std::string h = std::string("h") + suffix, e = std::string("e") + suffix;
+                if (solvers->findDict(h)) continue;
+                if (const Dictionary* ed = solvers->findDict(e)) solvers->set(h, Dictionary(*ed));
+            }
+        }
+        // The pressure work of an internal-energy equation: OpenFOAM
+        // Foundation's div(phi, p/rho) ("div(phi,(p|rho))") for v1912's
+        // div(phi/rho_f, p) ("div(phiv,p)").
+        if (Dictionary* div = fvSchemes_.findDict("divSchemes")) {
+            if (const Entry* e = div->findEntry("div(phi,(p|rho))"); e && e->isStream() && !div->found("div(phiv,p)")) {
+                e->markUsed();
+                div->set("div(phiv,p)", e->stream());
+                notices().approximated(schemes, "divSchemes/div(phi,(p|rho))",
+                                       "the pressure work is v1912's div(phi/rho_f, p) with this scheme "
+                                       "(OpenFOAM Foundation: div(phi, p/rho))");
+            }
+        }
+    }
     // ... and limit the pressure through an fvConstraint (limitPressure).
     if (foundationDialect()) {
         const FoundationOptions fo = foundationFvOptions(dir_, region_);

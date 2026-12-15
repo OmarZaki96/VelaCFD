@@ -513,6 +513,33 @@ std::string applicationOf(const std::string& caseDir) {
     const io::ControlDict c = io::readControlDict(caseDir);
     std::string module;
     c.dict.readIfPresent("solver", module);
+    // OpenFOAM Foundation foamMultiRun: regionSolvers { <region> <module>; }.
+    if (const io::Dictionary* rs = c.dict.findDict("regionSolvers");
+        rs && (c.application.empty() || c.application == "foamMultiRun") && module.empty()) {
+        for (const io::Entry* e : rs->entries()) {
+            const std::string m = e->isStream() ? rs->get<std::string>(e->keyword()) : "";
+            if (m != "fluid" && m != "solid")
+                io::refuse("foundationDialect", caseDir + "/system/controlDict: regionSolvers: region " + e->keyword() +
+                                                    " uses module " + m +
+                                                    " (fluid and solid regions run as chtMultiRegionFoam)");
+        }
+        bool steady = false;
+        for (const io::Entry* e : rs->entries()) {
+            if (rs->get<std::string>(e->keyword()) != "fluid") continue;
+            try {
+                const io::Dictionary s = io::readDictionary(caseDir + "/system/" + e->keyword() + "/fvSchemes");
+                if (const io::Dictionary* d = s.findDict("ddtSchemes"); d && d->findEntry("default")) {
+                    const io::TokenList& t = d->lookupStream("default");
+                    steady = !t.empty() && t[0].isWord("steadyState");
+                }
+            } catch (const std::exception&) {
+            }
+        }
+        const std::string app = steady ? "chtMultiRegionSimpleFoam" : "chtMultiRegionFoam";
+        io::setFoundationDialect(true);
+        std::cout << "OpenFOAM Foundation foamMultiRun (regionSolvers): running as " << app << "\n";
+        return app;
+    }
     if (c.application.empty() && module.empty())
         throw std::runtime_error(caseDir + "/system/controlDict: no `application` entry; pass -solver <name>");
     if (c.application.empty() || c.application == "foamRun") {

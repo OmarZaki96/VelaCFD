@@ -528,8 +528,25 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             }
             continue;
         }
+        if (t.isDirective() && t.text == "neg") {
+            // OpenFOAM Foundation: "#neg $var" / "#neg 1.5" is minus that
+            // number.
+            Token n;
+            if (!lx.next(n)) lx.error("#neg: a value expected");
+            TokenList v;
+            if (n.isVariable())
+                expandVariable(lx, n, ctx, v);
+            else
+                v.push_back(n);
+            if (v.size() != 1 || !v[0].isNumber()) lx.error("#neg: a number expected");
+            if (v[0].type == Token::Type::Label)
+                out.push_back(Token::makeLabel(-v[0].labelValue, t.line));
+            else
+                out.push_back(Token::makeScalar(-v[0].scalarValue, t.line));
+            continue;
+        }
         if (t.isDirective()) {
-            if (t.text == "calc" || t.text == "neg") {
+            if (t.text == "calc") {
                 lx.error("#" + t.text +
                          " is not supported (it requires run-time code compilation or expression "
                          "evaluation); replace it with a literal value");

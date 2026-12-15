@@ -51,6 +51,13 @@ script = "tests/io/newer_openfoam_validation.sh"
 estimate = 40
 
 [[gate]]
+name = "foundationMultiRun"
+title = "OpenFOAM Foundation multi-region runs (foamMultiRun) against chtMultiRegionFoam"
+shard = "heat-a"
+script = "tests/cht/foundation_multi_run_validation.sh"
+estimate = 10
+
+[[gate]]
 name = "solvers-1"
 title = "Solver validation against OpenFOAM (part 1)"
 shard = "solvers-1"

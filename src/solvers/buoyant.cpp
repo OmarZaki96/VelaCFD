@@ -89,6 +89,15 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
     }
     readGravity();
     makeGh();
+    // OpenFOAM Foundation: p = p_rgh + rho gh + pRef, pRef from constant/pRef.
+    if (io::foundationDialect()) {
+        const std::string f = case_.constantDir() + "/pRef";
+        if (io::fileExists(f)) {
+            const io::Dictionary d = io::readDictionary(f, case_.parseOptions());
+            io::notices().watch(d, f, {{"dimensions", io::UnreadLevel::silent}});
+            foundationPRef_ = static_cast<scalar>(d.get<double>("value"));
+        }
+    }
     // Force p_rgh to be consistent with p.
     pRghFromP();
     // buoyantPimpleFoam: p takes the reference level when p_rgh has no
@@ -114,13 +123,14 @@ void CompressibleSolver::pRghFromP() {
     const scalar* gb = gh_->boundary().data();
     scalar* wi = p_->internal().data();
     scalar* wb = p_->boundary().data();
-    parallel_for(nc, VELA_LAMBDA(label i) { wi[i] = pi[i] - ri[i] * gi[i]; });
+    const scalar pRef = foundationPRef_;
+    parallel_for(nc, VELA_LAMBDA(label i) { wi[i] = pi[i] - ri[i] * gi[i] - pRef; });
     // As OpenFOAM's assignment, fixed-value patches keep their values.
     for (label k = 0; k < p_->nPatches(); ++k) {
         const fv::PatchField<scalar>& pf = p_->patchField(k);
         if (pf.size() == 0 || pf.isEmpty() || (pf.fixesValue() && !pf.assignable())) continue;
         const label b0 = pf.boundaryStart();
-        parallel_for(pf.size(), VELA_LAMBDA(label j) { wb[b0 + j] = pb[b0 + j] - rb[b0 + j] * gb[b0 + j]; });
+        parallel_for(pf.size(), VELA_LAMBDA(label j) { wb[b0 + j] = pb[b0 + j] - rb[b0 + j] * gb[b0 + j] - pRef; });
     }
     (void)nb;
     p_->updateGhosts();

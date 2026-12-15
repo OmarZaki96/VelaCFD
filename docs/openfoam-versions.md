@@ -59,8 +59,35 @@ prints the mapping:
 | `multiphaseEuler` | `multiphaseEulerFoam` |
 | `incompressibleDenseParticleFluid` | `DPMFoam` |
 
-Other modules (and `foamMultiRun`) are refused; `-solver <application>`
-picks an application by hand.
+Other modules are refused; `-solver <application>` picks an application
+by hand.
+
+`foamMultiRun` cases (no `application`, `regionSolvers { <region> fluid |
+solid; }` in controlDict) run as `chtMultiRegionFoam`, or
+`chtMultiRegionSimpleFoam` when a fluid region's ddtSchemes default is
+`steadyState`; regionSolvers stands in for `constant/regionProperties`.
+Other region modules are refused. In such a case:
+
+- A solid's `constant/<region>/physicalProperties` with `thermoType
+  constSolidThermo` and uniform `rho`, `Cv`, `kappa` runs as v1912's
+  `heSolidThermo` (`constIso`, `hConst` with `Cp = Cv`, `rhoConst`). A
+  solid needs no `0/<region>/p` file (it gets 1e5, not written).
+- `coupledTemperature` is v1912's
+  `compressible::turbulentTemperatureRadCoupledMixed` (each side's kappa
+  from its own model, no radiative fluxes).
+- `constant/<region>/thermophysicalTransport`: `eddyDiffusivity` (and
+  `unityLewisEddyDiffusivity`) with `Prt` (default 0.85; v1912's default is
+  1) and the laminar `Fourier`/`unityLewisFourier`; other models are refused.
+- `constant/<region>/pRef`: p = p_rgh + rho gh + pRef (v1912 has no offset,
+  so p_rgh carries the level there); gravity in `constant/<region>/g` when
+  there is no `constant/g`.
+- The `heatSource` fvModel (`q` per volume, or `Q` in total) is a
+  scalarSemiImplicitSource on the region's energy; fvModels of a region
+  that VelaCFD does not translate are refused.
+- The pressure work `div(phi,(p|rho))` (Foundation's div(phi, p/rho)) is
+  run as v1912's `div(phiv,p)` with the same scheme, reported as an
+  approximation.
+- Solid energy solver settings `e`/`eFinal` are used for v1912's `h`.
 
 Foundation files that are read:
 
@@ -150,3 +177,7 @@ VelaCFD, and the same cases in v1912 form through OpenFOAM v1912; fields,
 streamline tracks and sampled lines agree to 1e-12. It also runs the laminar
 damBreak written as a Foundation incompressibleVoF case against v1912's
 interFoam on the tutorial layout.
+`tests/cht/foundation_multi_run_validation.sh` runs a heated plate under a
+water channel as a Foundation foamMultiRun case and as a v1912
+chtMultiRegionFoam case; VelaCFD on either layout and OpenFOAM v1912 agree
+to 1e-11.
