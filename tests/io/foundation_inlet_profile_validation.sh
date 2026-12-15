@@ -14,8 +14,8 @@
 # the fourth, two inlets side by side on x = 0:
 #   tbl  volumetricFlowRate 0.002 m3/s, profile turbulentBL (y^(1/7));
 #   lbl  meanVelocity 0.1 m/s, profile laminarBL (y (2 - y)).
-# Compared after one step (OpenFOAM 13 incompressibleFluid and VelaCFD part
-# at the second step by 1e-6, with a uniform inlet as well): the inlet face
+# Compared after three steps (OpenFOAM 13's ddtCorr coupling coefficient is
+# zero on every non-coupled patch, the outlet included): the inlet face
 # values and the cell velocities and pressures.
 # Must-fail control: turbulentBL with exponent 0.15.
 #
@@ -34,7 +34,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/foundationInletProfile"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_INLET_PROFILE_TOL:-1e-10}
-END=0.01
+END=0.03
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 header() {
