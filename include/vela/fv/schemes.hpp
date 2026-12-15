@@ -13,7 +13,9 @@ namespace vela::fv {
 
 // --------------------------------------------------------------- grad
 struct GradScheme {
-    enum class Kind { gaussLinear, leastSquares };
+    // gaussCubic: Gauss with cubic face values (linear plus OpenFOAM's cubic
+    // correction from the Gauss linear gradient); scalars and vectors.
+    enum class Kind { gaussLinear, leastSquares, gaussCubic };
     Kind kind = Kind::gaussLinear;
     // cellLimited <base> k  (Barth-Jespersen style minmod limiter, k in [0,1]).
     bool cellLimited = false;

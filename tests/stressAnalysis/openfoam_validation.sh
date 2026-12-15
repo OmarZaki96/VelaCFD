@@ -18,16 +18,20 @@
 #   plateHoleDynamic    d2dt2 Euler (elastic waves), 20 small time steps
 #   plateHoleNonCompact compactNormalStress no (div of the matrix flux)
 #   plateHoleRestart    continued from OpenFOAM's iteration 50
+#   plateHoleCubic      Gauss cubic gradients and stress divergence, 20 iterations
+#   plateHoleNonCompactCubic  the same with compactNormalStress no
 #
 # and solidEquilibriumDisplacementFoam on the beamEndLoad tutorial (a
 # cantilever with an end load; corrections Dcorr accelerated by
-# accelerationFactor), with linear in place of the tutorial's cubic
-# interpolation (not implemented):
-#   beamEndLoad         nu 0, accelerationFactor 2, 500 iterations
-#   beamEndLoadNu       nu 0.3, accelerationFactor 0.1 (plane strain diverges in v1912 too)
+# accelerationFactor):
+#   beamEndLoad         the tutorial's Gauss cubic schemes, nu 0,
+#                       accelerationFactor 2, 500 iterations
+#   beamEndLoadNu       Gauss linear, nu 0.3, accelerationFactor 0.1 (plane
+#                       strain diverges in v1912 too)
 #
 # Must-fail controls: each comparison is repeated with E changed by 0.1% in
-# the VelaCFD copy and must FAIL. A determinism gate runs plateHole twice
+# the VelaCFD copy and must FAIL. The Gauss cubic cases also repeat it with
+# Gauss linear in place of Gauss cubic, which must FAIL too. A determinism gate runs plateHole twice
 # with binary output and requires identical bytes; its control changes E
 # by one unit in the last place and requires different bytes.
 #
@@ -128,21 +132,33 @@ fd -entry endTime -set 60 "$c/system/controlDict"
 fd -entry writeInterval -set 10 "$c/system/controlDict"
 cases+=("plateHoleRestart 60 solidDisplacementFoam")
 
+for v in Cubic NonCompactCubic; do
+    c="$WORK/plateHole$v"
+    newCase "$base" "$c"
+    for e in gradSchemes/default 'gradSchemes/grad(D)' 'gradSchemes/grad(T)' divSchemes/default 'divSchemes/div(sigmaD)'; do
+        fd -entry "$e" -set "Gauss cubic" "$c/system/fvSchemes"
+    done
+    fd -entry endTime -set 20 "$c/system/controlDict"
+    fd -entry writeInterval -set 20 "$c/system/controlDict"
+    cases+=("plateHole$v 20 solidDisplacementFoam cubic")
+done
+fd -entry stressAnalysis/compactNormalStress -set no "$WORK/plateHoleNonCompactCubic/system/fvSolution"
+
 beam="$WORK/beamEndLoad"
 newCase "$TUT/solidEquilibriumDisplacementFoam/beamEndLoad" "$beam"
 chmod -R u+w "$beam"
 (cd "$beam" && blockMesh > log.blockMesh 2>&1) || { echo "beamEndLoad: blockMesh failed"; exit 1; }
-fd -entry gradSchemes/default -set "Gauss linear" "$beam/system/fvSchemes"
-fd -entry divSchemes/default -set "Gauss linear" "$beam/system/fvSchemes"
-fd -entry interpolationSchemes/default -set linear "$beam/system/fvSchemes"
 fd -entry 'solvers/"(D|Dcorr)"' -set '{ solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }' \
     "$beam/system/fvSolution"
 fd -entry writePrecision -add 17 "$beam/system/controlDict"
 fd -entry endTime -set 500 "$beam/system/controlDict"
 fd -entry writeInterval -set 250 "$beam/system/controlDict"
-cases+=("beamEndLoad 500 solidEquilibriumDisplacementFoam")
+cases+=("beamEndLoad 500 solidEquilibriumDisplacementFoam cubic")
 c="$WORK/beamEndLoadNu"
 newCase "$beam" "$c"
+fd -entry gradSchemes/default -set "Gauss linear" "$c/system/fvSchemes"
+fd -entry divSchemes/default -set "Gauss linear" "$c/system/fvSchemes"
+fd -entry interpolationSchemes/default -set linear "$c/system/fvSchemes"
 python3 - "$c/constant/mechanicalProperties" <<'EOF'
 import re, sys
 p = sys.argv[1]
@@ -158,7 +174,7 @@ cases+=("beamEndLoadNu 200 solidEquilibriumDisplacementFoam")
 fail=0
 vela() { "$BUILD/vela" -strict -case "$1" > "$2" 2>&1; }
 for entry in "${cases[@]}"; do
-    read -r name t app <<<"$entry"
+    read -r name t app scheme <<<"$entry"
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     c="$WORK/$name"
     v="$WORK/${name}_vela"
@@ -181,6 +197,20 @@ for entry in "${cases[@]}"; do
         cat "${v}_control/compare.txt"; fail=1
     else
         echo "  must-fail control: detected (as required)"
+    fi
+    if [ "$scheme" = cubic ]; then
+        # The same with Gauss linear: the gate must see the cubic correction.
+        rm -rf "${v}_linear" && cp -r "$c" "${v}_linear"
+        rm -rf "${v}_linear/$t" "${v}_linear"/log.*
+        sed -i 's/Gauss cubic/Gauss linear/' "${v}_linear/system/fvSchemes"
+        vela "${v}_linear" "${v}_linear/log.vela" || { echo "$name: linear control failed"; fail=1; continue; }
+        # shellcheck disable=SC2086
+        if python3 "$COMPARE" "${v}_linear/$t" "$c/$t" 1e-9 $fields > "${v}_linear/compare.txt"; then
+            echo "  Gauss linear control: PASSED the comparison, so the gate cannot see Gauss cubic"
+            cat "${v}_linear/compare.txt"; fail=1
+        else
+            echo "  Gauss linear control: detected (as required)"
+        fi
     fi
 done
 

@@ -37,6 +37,10 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   faces, and the inverse of the 2D tensor taken as OpenFOAM's
   `inv(symmTensorField)` does (the empty direction is decided by the first
   cell). It is therefore exact for linear fields only away from the boundary.
+  `Gauss cubic` (scalar and vector fields) takes face values linear plus
+  OpenFOAM's cubic correction, built from the Gauss linear gradient of each
+  component; the correction is zero on boundary faces, and meshes with
+  cyclic or processor patches are refused.
 - **divSchemes**: `Gauss` with `upwind`, `linear`, `linearUpwind grad(...)`,
   `LUST grad(...)`, `cubic` (scalar and vector fields), `limitedLinear <k>`, `vanLeer`, `vanAlbada`, `MUSCL`, `Minmod`, the `V`
   variants (`limitedLinearV`, `linearUpwindV`), the `01` variants (treated as
