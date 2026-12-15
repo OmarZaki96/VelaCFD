@@ -22,6 +22,7 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/mesh_to_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"
+#include "vela/solvers/external_coupled.hpp"
 
 namespace vela::functionObjects {
 
@@ -154,6 +155,23 @@ private:
 // average per patch).
 // wallShearStress: -(Sf/|Sf|) & devReff on wall patches (or `patches`),
 // written as a field plus min/max per patch in wallShearStress.dat.
+// externalCoupled in single-region solvers: vela/solvers/external_coupled.hpp
+// on the solver's own region (region0; no region level in the
+// communications directory), run by the function object list's execute
+// control. Stops the external program asks for end the run as v1912's
+// Time::stopAt (after the next time step).
+class ExternalCoupledFunctionObject : public FunctionObject {
+public:
+    ExternalCoupledFunctionObject(Host& host, std::string name, const io::Dictionary& dict);
+    ~ExternalCoupledFunctionObject() override;
+    std::string type() const override { return "externalCoupled"; }
+    void execute() override;
+    void end() override;
+
+private:
+    std::unique_ptr<solvers::ExternalCoupled> coupled_;
+};
+
 class WallFunctionObject : public FunctionObject {
 public:
     enum class Kind { yPlus, wallShearStress, wallHeatFlux };

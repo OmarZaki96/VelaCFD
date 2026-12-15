@@ -1003,6 +1003,15 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         return std::make_unique<M>(ctx, patchi, K::outletInlet, spec);
     }
     if (t == "mixed") return std::make_unique<M>(ctx, patchi, K::mixed, spec);
+    if (t == "externalCoupled" || t == "externalCoupledTemperature") {
+        if constexpr (std::is_same_v<T, scalar>) {
+            return std::make_unique<ExternalCoupledMixedPatchField>(ctx, patchi, spec, t);
+        } else {
+            io::refuse("externalCoupled", "patch " + p.name + ": " + t +
+                                              " of a non-scalar field (the externalCoupled function object "
+                                              "exchanges scalar fields in VelaCFD)");
+        }
+    }
     if (isCoupledTemperatureType(t)) {
         if (!regionCoupling)
             io::refuse("coupledTemperature", "patch " + p.name + ": " + t +

@@ -39,6 +39,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `yPlus` | `yPlus` field, `yPlus.dat` | min, max and mean y+ per wall patch |
 | `wallShearStress` | `wallShearStress` field, `wallShearStress.dat` | min and max per patch |
 | `wallHeatFlux` | `wallHeatFlux` field, `wallHeatFlux.dat` | min, max and integral per wall patch (compressible solvers) |
+| `externalCoupled` | `<commsDir>/<group>/<field>.out`, geometry | exchanges patch values with an external program through files and a lock file ([details](multi-region.md#coupling-with-an-external-program-externalcoupled)) |
 | `MachNo` | `Ma` field | compressible solvers |
 | `fieldMinMax` | `fieldMinMax.dat` | min and max of each field with their locations |
 | `probes` | one file per field | cell value at each point |

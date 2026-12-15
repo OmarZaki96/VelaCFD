@@ -74,7 +74,11 @@ private:
     std::string num(double x) const;
     void createFunctionObjects();
     std::unique_ptr<class ExternalCoupled> external_;
-    bool stopAtNextWrite_ = false;
+    // A stop the external program asked for (v1912 Time::stopAt): writeNow
+    // and noWriteNow end the run after the next time step (written or not),
+    // nextWrite at the next write time; the function objects still execute
+    // after that last step.
+    bool stopAtNextWrite_ = false, stopWriteNow_ = false, stopNoWriteNow_ = false;
 };
 
 class ChtMultiRegionSimpleSolver : public ChtMultiRegionSolver {

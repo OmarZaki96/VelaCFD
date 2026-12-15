@@ -263,6 +263,8 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `epsilonWallFunction` | wall functions as their base types |
 | `exprFixedValue` | scalars and vectors |
 | `exprMixed` | scalars and vectors |
+| `externalCoupled` | scalars, with the externalCoupled function object |
+| `externalCoupledTemperature` | single-region energy solvers, with the externalCoupled function object |
 | `externalWallHeatFluxTemperature` | multi-region cases |
 | `extrapolatedCalculated` |  |
 | `fan` |  |

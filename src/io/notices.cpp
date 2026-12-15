@@ -409,7 +409,8 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
             if (lib != "thermalBaffleModels" && lib != "fvMotionSolvers" && lib != "fieldFunctionObjects" &&
                 lib != "lumpedPointMotion" && lib != "meshTools" && lib != "solverFunctionObjects" &&
                 lib != "liquidPropertiesFvPatchFields" && lib != "initialisationFunctionObjects" &&
-                lib != "snappyHexMesh")  // zeroFixedValue point conditions
+                lib != "snappyHexMesh" &&                    // zeroFixedValue point conditions
+                lib != "OpenFOAM" && lib != "finiteVolume")  // the core libraries
                 allKnown = false;
         }
         if (allKnown)
