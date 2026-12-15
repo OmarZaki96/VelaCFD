@@ -454,7 +454,7 @@ name = "parallel"
 title = "Decomposed-run validation against OpenFOAM -parallel"
 shard = "heat-a"
 script = "tests/parallel/parallel_validation.sh"
-estimate = 700
+estimate = 760
 
 [[gate]]
 name = "reactingParcel"

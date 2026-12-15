@@ -22,17 +22,19 @@
 #include <ostream>
 #include <stdexcept>
 
+#include "overset_common.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/values.hpp"
 #include "vela/linalg/vector_ops.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/incompressible.hpp"
-#include "overset_common.hpp"
 
 namespace vela::solvers {
 
@@ -199,7 +201,52 @@ std::shared_ptr<fv::Overset> createCaseOverset(const io::Case& c, fv::FvContext&
     const std::vector<double> zv = z.internalValues(static_cast<std::size_t>(ctx.nCells()));
     std::vector<label> zoneID(zv.size());
     for (std::size_t i = 0; i < zv.size(); ++i) zoneID[i] = static_cast<label>(std::lround(zv[i]));
-    auto ov = std::make_shared<fv::Overset>(ctx, std::move(zoneID), settings);
+    // A decomposed run: every processor computes the stencil on the
+    // undecomposed mesh (constant/polyMesh next to the processor
+    // directories) and follows its part through decomposePar's addressing.
+    std::unique_ptr<fv::Overset::Decomposition> dec;
+    if (parallel::active()) {
+        const std::string gdir = c.dir() + "/constant/polyMesh";
+        const std::string ldir = c.dataDir() + "/constant/polyMesh";
+        for (const char* f : {"cellProcAddressing", "faceProcAddressing", "pointProcAddressing"}) {
+            if (!io::fileExists(ldir + "/" + f))
+                io::refuse("overset", std::string("overset in a decomposed run needs ") + ldir + "/" + f +
+                                          " (written by decomposePar)");
+        }
+        if (!io::fileExists(gdir + "/faces"))
+            io::refuse("overset", "overset in a decomposed run needs the undecomposed " + gdir);
+        dec = std::make_unique<fv::Overset::Decomposition>();
+        dec->global = io::readPolyMesh(gdir);
+        dec->cellAddr = io::readSetLabels(ldir + "/cellProcAddressing");
+        dec->pointAddr = io::readSetLabels(ldir + "/pointProcAddressing");
+        for (label v : io::readSetLabels(ldir + "/faceProcAddressing")) dec->faceAddr.push_back((v < 0 ? -v : v) - 1);
+        bool ok = static_cast<label>(dec->cellAddr.size()) == ctx.nCells();
+        for (label x : dec->cellAddr) ok = ok && x >= 0 && x < dec->global.nCells;
+        for (label x : dec->pointAddr) ok = ok && x >= 0 && x < static_cast<label>(dec->global.points.size());
+        for (label x : dec->faceAddr) ok = ok && x >= 0 && x < dec->global.nFaces();
+        if (parallel::any(!ok))
+            io::refuse("overset",
+                       "overset in a decomposed run: the processor addressing does not match the "
+                       "processor and undecomposed meshes");
+        std::vector<int> counts;
+        const std::vector<label> all = parallel::allGathervOf(dec->cellAddr, &counts);
+        const std::vector<label> allZone = parallel::allGathervOf(zoneID);
+        const auto ng = static_cast<std::size_t>(dec->global.nCells);
+        dec->cellProc.assign(ng, -1);
+        dec->cellLocal.assign(ng, -1);
+        dec->zoneID.assign(ng, -1);
+        std::size_t k = 0;
+        for (std::size_t rank = 0; rank < counts.size(); ++rank)
+            for (int i = 0; i < counts[rank]; ++i, ++k) {
+                const auto g = static_cast<std::size_t>(all[k]);
+                dec->cellProc[g] = static_cast<int>(rank);
+                dec->cellLocal[g] = static_cast<label>(i);
+                dec->zoneID[g] = allZone[k];
+            }
+        if (std::find(dec->cellProc.begin(), dec->cellProc.end(), -1) != dec->cellProc.end())
+            io::refuse("overset", "overset in a decomposed run: the processors do not cover the undecomposed mesh");
+    }
+    auto ov = std::make_shared<fv::Overset>(ctx, std::move(zoneID), settings, std::move(dec));
     // createFields.H / createOversetFields.H.
     for (const char* n : {"HbyA", "grad(p)", "surfaceIntegrate(phi)", "surfaceIntegrate(phiHbyA)", "cellMask",
                           "cellDisplacement", "interpolatedCells", "cellInterpolationWeight"}) {
@@ -292,8 +339,8 @@ OversetPimpleSolver::OversetPimpleSolver(const std::string& caseDir, std::ostrea
     ctx_->setOverset(overset_);
     // Before the first move every cell is calculated (no stencil yet).
     const label n = ctx_->nCells();
-    cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
-    interpolatedCells_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
+    cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n + ctx_->nGhosts()), scalar(1)));
+    interpolatedCells_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n + ctx_->nGhosts()), scalar(1)));
     refuseOversetTurbulence("overPimpleDyMFoam", turbulence_->type());
     if (turbulence_->type() != "Stokes") {
         // OpenFOAM builds the stencil of the initial mesh on first use:
@@ -321,10 +368,7 @@ void OversetPimpleSolver::updateOverset() {
     overset_->update(*movedMesh_, g);
     const overset::CellCellStencil& st = overset_->stencil();
     log_ << overset_->method() << " : detected " << st.nZones << " mesh regions\n";
-    log_ << "Overset analysis : nCells : " << nc << "\n"
-         << "    calculated   : " << st.count(overset::calculated) << "\n"
-         << "    interpolated : " << st.count(overset::interpolated) << "\n"
-         << "    hole         : " << st.count(overset::hole) << "\n\n";
+    overset_->printAnalysis(log_);
 
     // dynamicMotionSolverListFvMesh::update ends with
     // U.correctBoundaryConditions(): with the stencil already moved (a mesh
@@ -340,8 +384,9 @@ void OversetPimpleSolver::updateOverset() {
 
     // setCellMask.H / setInterpolatedCells.H; the old mask is the previous
     // step's (the current one at the first step).
-    Array<scalar> newMask(nc);
-    cellMaskKernel(nc, overset_->cellTypes().data(), newMask.data(), interpolatedCells_.data());
+    Array<scalar> newMask(nc + ctx_->nGhosts());
+    cellMaskKernel(nc + ctx_->nGhosts(), overset_->cellTypesWithGhosts().data(), newMask.data(),
+                   interpolatedCells_.data());
     cellMaskOld_ = masksSet_ ? std::move(cellMask_) : newMask.clone();
     cellMask_ = std::move(newMask);
     masksSet_ = true;
@@ -395,7 +440,7 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
         overset_->interpolate(H.data());
         if (time_->writeTime()) {
             lastH_ = std::make_unique<fv::volVectorField>(ctx, "H", Vec3{}, "zeroGradient");
-            lastH_->internal().assign(H.toHost());
+            lastH_->setInternal(H);
             lastH_->evaluateBoundaries();
         }
         hbyaKernel(v, rAU.internal().data(), rAU.boundary().data(), H.data(), HbyA.internal().data(),
@@ -415,7 +460,7 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
         linalg::copy(lastRAU_->internal().span(), rAU.internal().cspan());
         linalg::copy(lastRAU_->boundary().span(), rAU.boundary().cspan());
         lastHbyA_ = std::make_unique<fv::volVectorField>(ctx, "HbyA", Vec3{}, "zeroGradient");
-        lastHbyA_->internal().assign(HbyA.internal().toHost());
+        lastHbyA_->setInternal(HbyA.internal());
         lastHbyA_->boundary().assign(HbyA.boundary().toHost());
     }
     if (ddtCorr) {
@@ -434,6 +479,7 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
             fixMask.assign(h);
         }
         const Array<scalar> fmo = faceMask(cellMaskOld_);
+        ctx.fillGhosts(U.oldTimeRef().data());  // processor neighbours of the interpolated old values
         ddtCorrKernel(v, UfOld_.data(), U.oldTime().data(), UoldB_.data(), rAU.internal().data(), rAU.boundary().data(),
                       fmo.data(), fixMask.data(), scalar(1) / static_cast<scalar>(time_->deltaT()),
                       phiHbyA.values().data());
@@ -481,8 +527,10 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
                 t.v[2] = v.m.V[c] * ce[c];
                 return t;
             });
+        scalar sums[3] = {r.v[0], r.v[1], r.v[2]};
+        parallel::sum(sums, 3);
         const scalar dt = static_cast<scalar>(time_->deltaT());
-        const scalar sl = dt * r.v[1] / r.v[0], gl = dt * r.v[2] / r.v[0];
+        const scalar sl = dt * sums[1] / sums[0], gl = dt * sums[2] / sums[0];
         cumulativeContErr_ += gl;
         log_ << "time step continuity errors : sum local = " << num(sl) << ", global = " << num(gl)
              << ", cumulative = " << num(cumulativeContErr_) << "\n";
@@ -534,6 +582,13 @@ void OversetPimpleSolver::courantNumber(scalar& meanCo, scalar& maxCo) const {
         sumS += s[c];
         sumV += V[c];
         mx = std::max(mx, s[c] / V[c]);
+    }
+    {
+        scalar sums[2] = {sumS, sumV};
+        parallel::sum(sums, 2);
+        sumS = sums[0];
+        sumV = sums[1];
+        mx = parallel::max(mx);
     }
     const scalar dt = static_cast<scalar>(time_->deltaT());
     maxCo = scalar(0.5) * mx * dt;
@@ -673,14 +728,12 @@ OversetSimpleSolver::OversetSimpleSolver(const std::string& caseDir, std::ostrea
     overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
     const overset::CellCellStencil& st = overset_->stencil();
     log_ << overset_->method() << " : detected " << st.nZones << " mesh regions\n";
-    log_ << "Overset analysis : nCells : " << ctx_->nCells() << "\n"
-         << "    calculated   : " << st.count(overset::calculated) << "\n"
-         << "    interpolated : " << st.count(overset::interpolated) << "\n"
-         << "    hole         : " << st.count(overset::hole) << "\n\n";
+    overset_->printAnalysis(log_);
     const label n = ctx_->nCells();
-    cellMask_ = Array<scalar>(n);
-    interpolatedCells_ = Array<scalar>(n);
-    cellMaskKernel(n, overset_->cellTypes().data(), cellMask_.data(), interpolatedCells_.data());
+    cellMask_ = Array<scalar>(n + ctx_->nGhosts());
+    interpolatedCells_ = Array<scalar>(n + ctx_->nGhosts());
+    cellMaskKernel(n + ctx_->nGhosts(), overset_->cellTypesWithGhosts().data(), cellMask_.data(),
+                   interpolatedCells_.data());
     faceMask_ = Array<scalar>(ctx_->nFaces());
     faceMaskKernel(ctx_->view(), cellMask_.data(), faceMask_.data());
     // turbulence->validate() comes after the update: nut is interpolated.
@@ -780,8 +833,10 @@ void OversetSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
                 t.v[2] = v.m.V[c] * ce[c];
                 return t;
             });
+        scalar sums[3] = {r.v[0], r.v[1], r.v[2]};
+        parallel::sum(sums, 3);
         const scalar dt = static_cast<scalar>(time_->deltaT());
-        const scalar sl = dt * r.v[1] / r.v[0], gl = dt * r.v[2] / r.v[0];
+        const scalar sl = dt * sums[1] / sums[0], gl = dt * sums[2] / sums[0];
         cumulativeContErr_ += gl;
         log_ << "time step continuity errors : sum local = " << num(sl) << ", global = " << num(gl)
              << ", cumulative = " << num(cumulativeContErr_) << "\n";
