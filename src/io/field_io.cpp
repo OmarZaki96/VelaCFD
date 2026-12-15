@@ -15,6 +15,27 @@ namespace vela::io {
 
 namespace {
 
+// Whether a constraint patch field type can sit on a mesh patch of type
+// `patchType` (v1912 constraint field constructors: isType for wedge,
+// empty, symmetry, symmetryPlane, processorCyclic; isA for the cyclic,
+// cyclicAMI, cyclicACMI and processor families). Other field types fit.
+bool constraintFieldFits(const std::string& fieldType, const std::string& patchType) {
+    auto in = [&](std::initializer_list<const char*> l) {
+        for (const char* t : l)
+            if (patchType == t) return true;
+        return false;
+    };
+    if (fieldType == "wedge" || fieldType == "empty" || fieldType == "symmetry" ||
+        fieldType == "symmetryPlane" || fieldType == "processorCyclic")
+        return patchType == fieldType;
+    if (fieldType == "cyclic" || fieldType == "cyclicSlip" || fieldType == "nonuniformTransformCyclic")
+        return in({"cyclic", "cyclicSlip", "nonuniformTransformCyclic"});
+    if (fieldType == "cyclicAMI") return in({"cyclicAMI", "cyclicACMI", "cyclicPeriodicAMI"});
+    if (fieldType == "cyclicACMI") return patchType == "cyclicACMI";
+    if (fieldType == "processor") return in({"processor", "processorCyclic"});
+    return true;
+}
+
 const char* elementTypeName(int nComp, const std::string& className) {
     if (className.find("SphericalTensor") != std::string::npos) return "sphericalTensor";
     if (className.find("SymmTensor") != std::string::npos) return "symmTensor";
@@ -255,6 +276,11 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
                 f.patches.push_back(std::move(p));
                 continue;
             }
+            // OpenFOAM's constraint conditions stop on a patch of another
+            // type ("patch type 'patch' not constraint type 'wedge'").
+            if (!constraintFieldFits(p.type, pi.type))
+                throw ParseError(ctx + ": boundaryField/" + pi.name + ": patch type '" + pi.type +
+                                 "' not constraint type '" + p.type + "' (OpenFOAM stops here)");
             if (pd->found("value")) {
                 TokenStream ts(pd->lookupStream("value"), ctx + ": boundaryField/" + pi.name + "/value");
                 readFieldValue(ts, f.nComponents, p.valueUniform, p.value);
