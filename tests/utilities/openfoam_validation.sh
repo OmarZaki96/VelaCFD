@@ -11078,6 +11078,9 @@ EOF2
         TRIBALL='ball { type triSurfaceMesh; file "ball.stl"; }'
         TRI=$S/ball.stl SURF='ball { level (1 1); }' LOC=$OUT shm_variant stlOutside plain "$TRIBALL" '' '' -overwrite
         TRI=$S/ball.stl SURF='ball { level (2 2); }' LOC=$OUT shm_variant stlGraded graded "$TRIBALL" '' '' -overwrite
+        # distributedTriSurfaceMesh: in a serial run every query is triSurfaceMesh's.
+        SNAP=true MINDET=0.001 TRI=$S/ball.stl SURF='ball { level (1 1); }' LOC=$OUT shm_variant stlDistributed plain \
+            'ball { type distributedTriSurfaceMesh; file "ball.stl"; distributionType independent; }' '' '' -overwrite
         # With a box shell: coplanar split boundary faces merged, straight
         # edge points removed, merges undone on the graded block (its cells
         # fail minDeterminant), transition refinement at level 3.
@@ -11138,6 +11141,19 @@ EOF2
         SNAP=true MINDET=0.001 SURF='ball { level (1 1); }' shm_variant snapGraded graded "$BALL" '' ''
         SNAP=true MINDET=0.001 TRI=$S/ball.stl SURF='ball { level (2 2); }' shm_variant snapStlGraded graded \
             "$TRIBALL" '' '' -overwrite
+        # Background mesh with split (non-hex) cells, as DTCHull makes with
+        # refineMesh (useHexTopology no, x-y directions): fine while
+        # refinement stays away from them (OpenFOAM aborts otherwise).
+        rm -rf "${S:?}/splitcells" && cp -r "$S/plain" "$S/splitcells"
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }\nactions ( { name c0; type cellSet; action new; source boxToCell; sourceInfo { box (-1 -1 -1) (0.1 0.35 2); } } );\n' \
+            >"$S/splitcells/system/topoSetDict"
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object refineMeshDict; }\nset c0;\ncoordinateSystem global;\nglobalCoeffs { tan1 (1 0 0); tan2 (0 1 0); }\ndirections ( tan1 tan2 );\nuseHexTopology no;\ngeometricCut yes;\nwriteMesh no;\n' \
+            >"$S/splitcells/system/refineMeshDict"
+        (cd "$S/splitcells" && topoSet >log.topoSet 2>&1 && refineMesh -dict system/refineMeshDict -overwrite >log.refineMesh 2>&1 &&
+            rm -rf constant/polyMesh/sets)
+        SURF='ball { level (1 1); }' LOC=$OUT shm_variant splitCells splitcells "$BALL" '' '' -overwrite
+        SNAP=true MINDET=0.001 SURF='ball { level (1 1); }' LOC=$OUT shm_variant splitCellsSnap splitcells "$BALL" '' '' -overwrite
+        SURF='ball { level (2 2); }' LOC=$OUT shm_variant splitCellsLevel2 splitcells "$BALL" '' '' -overwrite
         SNAP=true MINDET=0.001 TRI=$TB/tbox.stl SURF='tbox { level (1 2); }' shm_variant snapStlBox plain "$TBOX" '' '' \
             -overwrite
         SNAP=true MINDET=0.001 TRI=$S/ball2r.stl \

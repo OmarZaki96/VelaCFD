@@ -169,6 +169,7 @@ struct Shape {
     // the faces of each edge and the edges of each point.
     bool closed = false;  // closedTriSurfaceMesh
     mutable bool sideBuilt = false;
+    mutable bool sideClosed = false;  // every edge has two faces
     mutable std::vector<Vec3> faceNormals;
     mutable std::vector<std::array<label, 2> > edges;
     mutable std::vector<std::vector<label> > edgeFaces, pointEdges;
@@ -1697,10 +1698,11 @@ bool buildSideAddressing(const Shape& s) {
         s.pointEdges.assign(s.tp.size(), {});
         for (std::size_t e = 0; e < s.edges.size(); ++e)
             for (label q : s.edges[e]) s.pointEdges[static_cast<std::size_t>(q)].push_back(static_cast<label>(e));
+        s.sideClosed = true;
+        for (const auto& ef : s.edgeFaces)
+            if (ef.size() != 2) s.sideClosed = false;
     }
-    for (const auto& ef : s.edgeFaces)
-        if (ef.size() != 2) return false;
-    return true;
+    return s.sideClosed;
 }
 
 // orientedSurface::orient(s, outsidePt, true): every connected part made
@@ -3780,12 +3782,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 s.b = readVec(g, "point2");
                 s.radius = g.get<double>("radius");
             } else if (g.get<std::string>("type") == "triSurfaceMesh" ||
-                       g.get<std::string>("type") == "closedTriSurfaceMesh") {
+                       g.get<std::string>("type") == "closedTriSurfaceMesh" ||
+                       g.get<std::string>("type") == "distributedTriSurfaceMesh") {
+                // distributedTriSurfaceMesh: in a serial run every query is
+                // triSurfaceMesh's (v1912 tests Pstream::parRun()).
                 s.type = "triSurface";
                 s.closed = g.get<std::string>("type") == "closedTriSurfaceMesh";
                 for (const io::Entry* k : g.entries())
                     if (k->keyword() != "type" && k->keyword() != "name" && k->keyword() != "file" &&
-                        k->keyword() != "regions" && k->keyword() != "patchInfo")  // patchInfo: not read here
+                        k->keyword() != "regions" && k->keyword() != "patchInfo" &&  // patchInfo: not read here
+                        !(g.get<std::string>("type") == "distributedTriSurfaceMesh" &&
+                          (k->keyword() == "distributionType" || k->keyword() == "mergeDistance")))
                         io::refuse(kTool, "triSurfaceMesh entries with " + k->keyword() + " (" + e->keyword() + ")");
                 const std::string fileName = g.found("file") ? g.get<std::string>("file") : e->keyword();
                 const fs::path file = root / "constant" / "triSurface" / fileName;
@@ -4658,8 +4665,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
 
         zonesToLists(st);
         PolyMesh& mesh = st.mesh;
-        auto hexPtr = std::make_unique<HexRefinement>(mesh);
-        if (hexPtr->nProtected() > 0) io::refuse(kTool, "background meshes with cells that are not hexahedra");
+        // Cells that are not hexahedra (refineMesh's split cells in DTCHull)
+        // are fine as long as refinement never reaches them.
+        auto hexPtr = std::make_unique<HexRefinement>(mesh, true);
+        hexPtr->setRefuseProtected(true);
 
         // ------------------------------------------------------------ surface intersections
         // Per face the surface its cell-cell ray hits (-1: none).
@@ -4969,7 +4978,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         std::cout << "Selecting decompositionMethod none [1]\n";
         if (!mergePatchFacesOn) std::cout << "Not merging patch-faces of cell to preserve (split)hex cell shape.\n\n";
         // The engine works on the mesh with the added patches.
-        hexPtr = std::make_unique<HexRefinement>(mesh);
+        hexPtr = std::make_unique<HexRefinement>(mesh, true);
+        hexPtr->setRefuseProtected(true);
         HexRefinement& hex = *hexPtr;
 
         // ------------------------------------------------------------ refinement

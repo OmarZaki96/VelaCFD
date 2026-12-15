@@ -3170,6 +3170,12 @@ and layered variants are identical. `searchableSurfaceCollection`
 transforms may use the old `coordinateSystem { coordinateRotation {...} }`
 form.
 
+Background meshes may hold cells that are not hexahedra (refineMesh's
+split cells, as in the DTCHull tutorials) as long as refinement stays away
+from them. `distributedTriSurfaceMesh` geometry is read as
+`triSurfaceMesh` (all its queries are the same in a serial run); the
+distributedTriSurfaceMesh and DTCHull tutorials are identical.
+
 Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
 `surfaceIndex` (compressed with `writeCompression on`) and the log are OpenFOAM's; the mesh goes to constant
 (`-overwrite`) or the next time.
@@ -3181,7 +3187,7 @@ face splitting (`nFaceSplitInterval`), `nSmoothInternal`, `strictRegionSnap`, sn
 with faceZones that have no master/slave patches (zones already in the mesh), or with constraint patches other than symmetry and
 symmetryPlane, layers on coupled patches or with a shrinker other than
 the medial-axis one, meshes
-already refined, coupled patches, non-hexahedral cells, `locationsOutsideMesh` that lie in a kept region (OpenFOAM writes a leak path and stops),
+already refined, coupled patches, refinement that reaches a cell that is not a hexahedron (OpenFOAM aborts there), `locationsOutsideMesh` that lie in a kept region (OpenFOAM writes a leak path and stops),
 and the debug flags. `maxLocalCells` only switches the order of
 refinement and balancing, which is the same in serial. `writeFlags`
 (`noRefinement`, `layerSets`, ...) and surfaces given as `.gz` are read.

@@ -92,6 +92,11 @@ public:
     // (one flag per cell) until no face separates cells whose levels after
     // refinement differ by more than one.
     void consistentRefinement(std::vector<char>& refine) const;
+    // snappyHexMesh: OpenFOAM's hexRef8 has no protected cells there and
+    // aborts when it has to split a cell without 8 anchors, so
+    // consistentRefinement throws std::runtime_error instead of keeping
+    // such a cell (and its neighbour) unrefined.
+    void setRefuseProtected(bool on) { refuseProtected_ = on; }
     // Refines the given cells (with consistentRefinement already applied).
     // cellCentres/faceCentres: the geometry of the current mesh.
     HexRefinementMap refine(const std::vector<label>& cells, const std::vector<Vec3>& cellCentres,
@@ -200,6 +205,7 @@ private:
     void rankBoundaryFaces(const std::unordered_map<Key, label, KeyHash>& oldFace, label nOldInternal, label nOldFaces);
     std::unordered_map<Key, label, KeyHash> meshFace_;  // current mesh face of a key
     std::vector<std::string> patchNames_;
+    bool refuseProtected_ = false;
     scalar level0Edge_ = 0;
 
     // Translational cyclic patches: face k of the first patch couples to

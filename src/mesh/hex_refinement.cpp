@@ -885,6 +885,9 @@ void HexRefinement::removeCells(const PolyMesh& m, const std::vector<label>& cel
 void HexRefinement::consistentRefinement(std::vector<char>& refine) const {
     const label nInt = mesh_.nInternalFaces();
     for (std::size_t c = 0; c < refine.size(); ++c) {
+        if (frozen_[c] >= 0 && refine[c] && refuseProtected_)
+            throw std::runtime_error("refinement of cell " + std::to_string(c) +
+                                     ", which is not a hexahedron (OpenFOAM aborts there)");
         if (frozen_[c] >= 0) refine[c] = 0;
     }
     for (bool changed = true; changed;) {
@@ -894,6 +897,9 @@ void HexRefinement::consistentRefinement(std::vector<char>& refine) const {
             if (lo > ln + 1 && !refine[n]) {
                 // A protected cell cannot follow: its neighbour stays.
                 if (frozen_[n] >= 0) {
+                    if (refuseProtected_)
+                        throw std::runtime_error("refinement of cell " + std::to_string(n) +
+                                                 ", which is not a hexahedron (OpenFOAM aborts there)");
                     refine[o] = 0;
                 } else {
                     refine[n] = 1;
@@ -901,6 +907,9 @@ void HexRefinement::consistentRefinement(std::vector<char>& refine) const {
                 changed = true;
             } else if (ln > lo + 1 && !refine[o]) {
                 if (frozen_[o] >= 0) {
+                    if (refuseProtected_)
+                        throw std::runtime_error("refinement of cell " + std::to_string(o) +
+                                                 ", which is not a hexahedron (OpenFOAM aborts there)");
                     refine[n] = 0;
                 } else {
                     refine[o] = 1;
