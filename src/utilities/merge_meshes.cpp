@@ -64,7 +64,9 @@ Source readCase(const fs::path& caseDir, const std::string& region) {
     io::FileHeader h;
     if (!io::readHeader(lx, h)) lx.error("missing FoamFile header");
     s.xyz = lx.readScalarList(3);
-    s.overset = oversetLoaded(io::readDictionary((caseDir / "system" / "controlDict").string()));
+    io::ParseOptions po;
+    po.caseDir = caseDir.string();
+    s.overset = oversetLoaded(io::readDictionary((caseDir / "system" / "controlDict").string(), po));
     return s;
 }
 
@@ -121,7 +123,8 @@ int runMergeMeshes(const std::vector<std::string>& argv) {
             out.points.emplace_back(static_cast<scalar>(xyz[i]), static_cast<scalar>(xyz[i + 1]),
                                     static_cast<scalar>(xyz[i + 2]));
         out.faceOffsets.push_back(0);
-        std::vector<label> mFace(static_cast<std::size_t>(M.mesh.nFaces())), aFace(static_cast<std::size_t>(A.mesh.nFaces()));
+        std::vector<label> mFace(static_cast<std::size_t>(M.mesh.nFaces())),
+            aFace(static_cast<std::size_t>(A.mesh.nFaces()));
         auto add = [&](const PolyMesh& m, label f, label pOff, label cOff, bool internal) {
             const label* v = m.face(f);
             for (label k = 0; k < m.faceSize(f); ++k) out.faceVertices.push_back(v[k] + pOff);
@@ -130,8 +133,10 @@ int runMergeMeshes(const std::vector<std::string>& argv) {
             if (internal) out.neighbour.push_back(m.neighbour[static_cast<std::size_t>(f)] + cOff);
             return out.nFaces() - 1;
         };
-        for (label f = 0; f < M.mesh.nInternalFaces(); ++f) mFace[static_cast<std::size_t>(f)] = add(M.mesh, f, 0, 0, true);
-        for (label f = 0; f < A.mesh.nInternalFaces(); ++f) aFace[static_cast<std::size_t>(f)] = add(A.mesh, f, nPm, nCm, true);
+        for (label f = 0; f < M.mesh.nInternalFaces(); ++f)
+            mFace[static_cast<std::size_t>(f)] = add(M.mesh, f, 0, 0, true);
+        for (label f = 0; f < A.mesh.nInternalFaces(); ++f)
+            aFace[static_cast<std::size_t>(f)] = add(A.mesh, f, nPm, nCm, true);
 
         // Patches: master's, then the added mesh's new ones.
         const std::size_t nMp = M.mesh.patches.size();
@@ -149,8 +154,10 @@ int runMergeMeshes(const std::vector<std::string>& argv) {
             std::string name = ap.name;
             for (std::size_t p = 0; p < nMp; ++p)
                 if (M.mesh.patches[p].name == ap.name) {
-                    if (M.mesh.patches[p].type == ap.type) addTarget[q] = static_cast<long>(p);
-                    else name = ap.name + "_" + addName;
+                    if (M.mesh.patches[p].type == ap.type)
+                        addTarget[q] = static_cast<long>(p);
+                    else
+                        name = ap.name + "_" + addName;
                     break;
                 }
             if (addTarget[q] >= 0) continue;

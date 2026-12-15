@@ -176,8 +176,9 @@ struct Settings {
 class Filter {
 public:
     Filter(PolyMesh mesh, std::vector<label> priority, const Settings& s, std::vector<SetFile>& fileSets,
-           SetFile& indirect, const fs::path& setsDir, const io::WriteOptions& wo)
+           SetFile& indirect, const fs::path& setsDir, const io::WriteOptions& wo, io::MeshExtras& zones)
         : m_(std::move(mesh)),
+          zones_(zones),
           prio_(std::move(priority)),
           s_(s),
           fileSets_(fileSets),
@@ -589,6 +590,28 @@ private:
                 mapSet(s, reversePointMap);
         };
         mapOne(indirect_);
+        // Zones: polyTopoChange keeps each element's zone (and face flip)
+        // and rebuilds every zone in new label order.
+        auto mapZones = [](std::vector<io::Zone>& zl, const std::vector<label>& rev) {
+            for (io::Zone& z : zl) {
+                std::vector<std::pair<label, bool>> v;
+                for (std::size_t i = 0; i < z.labels.size(); ++i) {
+                    const label n = rev[static_cast<std::size_t>(z.labels[i])];
+                    if (n >= 0) v.emplace_back(n, i < z.flipMap.size() && z.flipMap[i]);
+                }
+                std::sort(v.begin(), v.end());
+                const bool hasFlip = !z.flipMap.empty();
+                z.labels.clear();
+                z.flipMap.clear();
+                for (const auto& [l, fl] : v) {
+                    z.labels.push_back(l);
+                    if (hasFlip) z.flipMap.push_back(fl);
+                }
+            }
+        };
+        mapZones(zones_.cellZones, reverseCellMap);
+        mapZones(zones_.faceZones, r.reverseFaceMap);
+        mapZones(zones_.pointZones, reversePointMap);
         for (SetFile& s : fileSets_) {
             mapOne(s);
             writeSet(setsDir_, s, wo_);
@@ -601,6 +624,7 @@ private:
     int indent_ = 2;
     bool filterMode_ = true;
     PolyMesh m_;
+    io::MeshExtras& zones_;
     std::vector<label> prio_;
     Settings s_;
     std::vector<SetFile>& fileSets_;
@@ -615,8 +639,9 @@ PolyMesh collapseGivenEdges(const PolyMesh& mesh, const std::map<label, Vec3>& c
                             const std::vector<char>& collapseEdge, int indent, const char* tool) {
     std::vector<SetFile> noSets;
     SetFile noIndirect;
+    io::MeshExtras noZones;  // the callers keep their own zones
     Filter flt(mesh, std::vector<label>(static_cast<std::size_t>(mesh.nPoints()), 0), Settings{}, noSets, noIndirect,
-               fs::path(), io::WriteOptions{});
+               fs::path(), io::WriteOptions{}, noZones);
     flt.collapseGiven(collapsePointToLocation, collapseEdge, indent, tool);
     return flt.mesh();
 }
@@ -659,7 +684,8 @@ int runCollapseEdges(const std::vector<std::string>& argv) {
         const io::ControlDict control = io::readControlDict(caseDir);
         io::WriteOptions wo = control.writeOptions();
         wo.pointsMinPrecision = 0;  // polyMesh::write at writePrecision
-        const std::string startName = io::timeName(control.startTime, control);
+        const StartTime start = startTimeOf(control, caseDir);
+        const std::string startName = start.name;
         std::error_code ec;
         for (const auto& e : fs::directory_iterator(root, ec)) {
             if (!e.is_directory()) continue;
@@ -669,7 +695,9 @@ int runCollapseEdges(const std::vector<std::string>& argv) {
                 io::refuse(kTool, "a mesh in time directory " + n);
         }
         std::cout.precision(wo.precision);
-        std::cout << "Create time\n\nCreate mesh for time = " << startName << "\n\n";
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Create mesh for time = " << startName << "\n\n";
         const std::string pmDir = io::polyMeshDir(caseDir);
         io::MeshExtras extras;
         PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
@@ -678,9 +706,24 @@ int runCollapseEdges(const std::vector<std::string>& argv) {
                 p.type == "cyclicACMI" || p.type == "cyclicSlip" || p.type == "cyclicPeriodicAMI" ||
                 p.type == "nonConformalCyclic")
                 io::refuse(kTool, p.type + " patch " + p.name);
-        for (const auto* zl : {&extras.cellZones, &extras.faceZones, &extras.pointZones})
-            for (const io::Zone& z : *zl)
-                if (!z.labels.empty()) io::refuse(kTool, "a mesh with non-empty zones (zone " + z.name + ")");
+        // polyTopoChange keeps one zone per element (whichZone): elements in
+        // two zones of a kind would lose one.
+        {
+            const std::size_t sizes[3] = {static_cast<std::size_t>(mesh.nCells),
+                                          static_cast<std::size_t>(mesh.nFaces()), mesh.points.size()};
+            const std::vector<io::Zone>* lists[3] = {&extras.cellZones, &extras.faceZones, &extras.pointZones};
+            for (int k = 0; k < 3; ++k) {
+                std::vector<char> in(sizes[k], 0);
+                for (const io::Zone& z : *lists[k])
+                    for (label l : z.labels) {
+                        if (l < 0 || static_cast<std::size_t>(l) >= sizes[k])
+                            throw std::runtime_error("zone " + z.name + ": label " + std::to_string(l) +
+                                                     " out of range");
+                        if (in[static_cast<std::size_t>(l)]++)
+                            io::refuse(kTool, "an element in more than one zone (zone " + z.name + ")");
+                    }
+            }
+        }
 
         const fs::path dictPath = dictFile.empty()                   ? root / "system" / "collapseDict"
                                   : fs::path(dictFile).is_absolute() ? fs::path(dictFile)
@@ -789,7 +832,8 @@ int runCollapseEdges(const std::vector<std::string>& argv) {
             if (st.minLen < 0) io::refuse(kTool, "a negative minimumEdgeLength");
         }
 
-        Filter filter(mesh, priority, st, fileSets, indirect, setsDir, wo);
+        io::MeshExtras ox = extras;
+        Filter filter(mesh, priority, st, fileSets, indirect, setsDir, wo, ox);
         label prev = kLabelMax;
         for (int it = 0;; ++it) {
             std::cout << "\n" << spaces(1) << "Inner iteration = " << it << "\n\n";
@@ -798,7 +842,7 @@ int runCollapseEdges(const std::vector<std::string>& argv) {
             prev = n;
         }
 
-        const std::string outTime = overwrite ? startName : io::timeName(control.startTime + control.deltaT, control);
+        const std::string outTime = overwrite ? startName : io::timeName(start.value + control.deltaT, control);
         std::cout << "\nWriting collapsed mesh to time " << outTime << "\n\n";
         fs::path outDir;
         std::string location;
@@ -809,7 +853,6 @@ int runCollapseEdges(const std::vector<std::string>& argv) {
             outDir = root / outTime / "polyMesh";
             location = outTime + "/polyMesh";
         }
-        io::MeshExtras ox = extras;
         io::writePolyMesh(filter.mesh(), outDir.string(), wo, &ox, location);
         if (ox.cellZones.empty())
             io::writeZones({}, (outDir / "cellZones").string(), "regIOobject", "cellLabels", wo, location);

@@ -2975,8 +2975,17 @@ cp('zones', 'started')
 p = S + '/started/m/system/controlDict'
 text = re.sub(r'\nstartTime\s+[^;]*;', '\nstartTime 0.5;', open(p).read())
 open(p, 'w').write(text)
+# controlDicts that #include "<case>/..." (needs each case's directory) and
+# write binary (binary payloads compared decoded).
+cp('zones', 'incl')
+for c in ('m', 'a'):
+    p = S + '/incl/' + c + '/system/controlDict'
+    text = re.sub(r'\nwriteFormat\s+[^;]*;', '\nwriteFormat binary;', open(p).read())
+    open(p, 'w').write(text + '\n#include "<case>/system/extraDict"\n')
+    open(S + '/incl/' + c + '/system/extraDict', 'w').write('extraEntry 1;\n')
 PY
     merge_pair mergeMeshes_basic "$S/base" m pass . ../a -overwrite
+    merge_pair mergeMeshes_caseIncludeBinary "$S/incl" m pass . ../a -overwrite
     merge_pair mergeMeshes_reversed "$S/base" a pass . ../m -overwrite
     merge_pair mergeMeshes_zones "$S/zones" m pass . ../a -overwrite
     merge_pair mergeMeshes_zonesReversed "$S/zones" a pass . ../m
@@ -2991,7 +3000,7 @@ PY
     merge_pair mergeMeshes_regions "$S/regions" m pass . ../a -masterRegion r1 -addRegion r2 -overwrite
     merge_pair mergeMeshes_regionsNewTime "$S/regions" m pass . ../a -masterRegion r1 -addRegion r2
     MM_VELA_ARGS='. ../m -overwrite' merge_pair mergeMeshes_control "$S/zones" m fail . ../a -overwrite
-    rm -rf "${S:?}/base" "${S:?}/zones" "${S:?}/patches" "${S:?}/regions" "${S:?}/started" "${S:?}/precision"
+    rm -rf "${S:?}/base" "${S:?}/zones" "${S:?}/patches" "${S:?}/regions" "${S:?}/started" "${S:?}/precision" "${S:?}/incl"
     replay_calls mergeMeshes merge_pair "$S"
 fi
 
@@ -8496,6 +8505,20 @@ actions (
 );
 EOF
     (cd "$S/degSets" && topoSet >/dev/null 2>&1)
+    # ... with cell, face (flipped too) and point zones, renumbered.
+    cp -r "$S/deg" "$S/degZones"
+    cat >"$S/degZones/system/topoSetDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions (
+ { name c0; type cellSet; action new; source boxToCell; box (0 0.5 0) (0.6 1 1); }
+ { name cz; type cellZoneSet; action new; source setToCellZone; set c0; }
+ { name f0; type faceSet; action new; source boxToFace; box (0 0.3 0) (0.8 1 1); }
+ { name fz; type faceZoneSet; action new; source setAndNormalToFaceZone; faceSet f0; normal (0 1 0); }
+ { name p0; type pointSet; action new; source boxToPoint; box (0 0.5 0) (0.6 1 1); }
+ { name pz; type pointZoneSet; action new; source setToPointZone; set p0; }
+);
+EOF
+    (cd "$S/degZones" && topoSet >/dev/null 2>&1 && rm -rf constant/polyMesh/sets)
     # ... with point priorities (masters by priority).
     cp -r "$S/deg" "$S/degPriority"
     mkdir -p "$S/degPriority/0"
@@ -8581,6 +8604,7 @@ EOF
     ce thin thin thin pass -overwrite
     ce deg deg deg pass -overwrite
     ce degSets degSets degSets pass
+    ce degZones degZones degZones pass -overwrite
     ce degPriority degPriority degPriority pass -overwrite
     ce merge merge merge pass -overwrite
     ce pitzDaily pd pd pass -overwrite

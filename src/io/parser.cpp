@@ -791,8 +791,10 @@ void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, 
 std::string Parser::expandPath(Lexer& lx, const std::string& raw, const std::string& fileDir) const {
     std::string p;
     std::size_t i = 0;
+    bool fromCase = false;  // starts with the case directory (taken as given)
     auto caseDir = [&]() -> std::string {
         if (opts_.caseDir.empty()) lx.error("include path '" + raw + "' needs the case directory");
+        if (p.empty()) fromCase = true;
         return opts_.caseDir;
     };
     // Tags used by OpenFOAM.com.
@@ -839,7 +841,9 @@ std::string Parser::expandPath(Lexer& lx, const std::string& raw, const std::str
     fs::path fp(p);
     // A relative path is taken from the including file's directory, except
     // "./..." which OpenFOAM takes from the working directory.
-    if (fp.is_relative() && !fileDir.empty() && p.rfind("./", 0) != 0) fp = fs::path(fileDir) / fp;
+    // A path that starts with a relative case directory (<case>, $FOAM_CASE)
+    // is taken from the working directory too.
+    if (fp.is_relative() && !fileDir.empty() && p.rfind("./", 0) != 0 && !fromCase) fp = fs::path(fileDir) / fp;
     return fp.lexically_normal().string();
 }
 

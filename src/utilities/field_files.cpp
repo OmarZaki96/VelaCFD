@@ -243,6 +243,18 @@ std::vector<std::string> selectTimes(const std::string& caseDir, const io::Contr
     return out;
 }
 
+StartTime startTimeOf(const io::ControlDict& control, const std::string& caseDir) {
+    StartTime s{io::timeName(control.startTime, control), control.startTime};
+    if (control.startFrom == "firstTime" || control.startFrom == "latestTime") {
+        const auto times = io::listTimes(caseDir);
+        if (!times.empty()) {
+            const io::TimeDir& t = control.startFrom == "firstTime" ? times.front() : times.back();
+            s = {t.name, t.value};
+        }
+    }
+    return s;
+}
+
 std::vector<double> constantOf(const io::TokenList& t, int nc) {
     const std::size_t i0 = t.size() > 0 && (t[0].isWord("constant") || t[0].isWord("uniform")) ? 1 : 0;
     std::size_t i = i0;

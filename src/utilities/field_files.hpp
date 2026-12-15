@@ -204,6 +204,15 @@ bool validFileName(const std::string& s);
 // The header warnings of OpenFOAM's IOobjectList for a time directory.
 void warnFilesWithoutHeader(const char* tool, const std::filesystem::path& dir, const std::string& location);
 
+// The time OpenFOAM's Time starts at: startFrom firstTime/latestTime ->
+// that time directory (when there is one); startTime -> the startTime
+// value, whether or not its directory exists.
+struct StartTime {
+    std::string name;
+    double value = 0;
+};
+StartTime startTimeOf(const io::ControlDict& control, const std::string& caseDir);
+
 // The absolute path OpenFOAM names a file by (from $PWD, like its cwd()).
 std::string absolutePath(const std::filesystem::path& p);
 

@@ -729,16 +729,9 @@ int runRefineMesh(const std::vector<std::string>& argv) {
         const io::WriteOptions wo = control.writeOptions();
         // startFrom firstTime/latestTime: that time directory; startTime:
         // the value itself, whether or not its directory exists.
-        std::string startName = io::timeName(control.startTime, control);
-        double startValue = control.startTime;
-        if (control.startFrom == "firstTime" || control.startFrom == "latestTime") {
-            const auto times = io::listTimes(caseDir);
-            if (!times.empty()) {
-                const io::TimeDir& t = control.startFrom == "firstTime" ? times.front() : times.back();
-                startName = t.name;
-                startValue = t.value;
-            }
-        }
+        const StartTime start = startTimeOf(control, caseDir);
+        const std::string startName = start.name;
+        const double startValue = start.value;
         std::error_code ec;
         for (const auto& e : fs::directory_iterator(root, ec)) {
             if (!e.is_directory()) continue;

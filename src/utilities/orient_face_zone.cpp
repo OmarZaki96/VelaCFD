@@ -45,9 +45,12 @@ enum Status : int { UNVISITED = 0, FLIP = 1, NOFLIP = 2 };
 
 Status flipped(Status s) { return s == FLIP ? NOFLIP : s == NOFLIP ? FLIP : s; }
 
+// Info prints at the controlDict writePrecision.
+int gPrecision = 6;
+
 std::string g6(double v) {
     char b[64];
-    std::snprintf(b, sizeof b, "%g", v);
+    std::snprintf(b, sizeof b, "%.*g", gPrecision, v);
     return b;
 }
 
@@ -109,6 +112,7 @@ int runOrientFaceZone(const std::vector<std::string>& argv) {
         const fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
         const io::ControlDict control = io::readControlDict(caseDir);
         const io::WriteOptions wo = control.writeOptions();
+        gPrecision = control.writePrecision;
         io::TimeDir start{control.startTime, io::timeName(control.startTime, control)};
         if (control.startFrom != "startTime" && !io::listTimes(caseDir).empty())
             start = io::startTimeDir(caseDir, control);
@@ -124,6 +128,7 @@ int runOrientFaceZone(const std::vector<std::string>& argv) {
 
         std::ostream& out = std::cout;
         out << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
         out << "Create polyMesh " << (region.empty() ? std::string() : region + " ") << "for time = " << start.name
             << "\n\n";
         out << "Orienting faceZone " << zoneName << " such that " << vec6(outside) << " is outside\n\n";
