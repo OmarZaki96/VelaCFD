@@ -4073,7 +4073,10 @@ void KinematicCloud::addChildren(ParcelArrays& P, scalar trackTime, bool injecti
     }
     ParcelArrays cp;
     cp.upload(ch);
+    // The children's move sets the removal flag: keep the parents' too.
+    const bool parentsRemoved = lastMoveRemoved_;
     move(cp, trackTime, false, correct);
+    lastMoveRemoved_ = lastMoveRemoved_ || parentsRemoved;
     const HostParcels moved = cp.download();
     const auto keepC = cp.keep.toHost();
     for (std::size_t k = 0; k < moved.size(); ++k) {
