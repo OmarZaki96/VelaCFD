@@ -205,6 +205,7 @@ void CompressibleInterSolver::readPhaseTransport() {
     }
     // Options: only the phase-limit stabilisation of a Maxwell phase's sigma.
     for (const auto& o : fvOptions_->options()) {
+        if (o->type() == "VoFSolidificationMeltingSource") continue;
         const auto* pl = dynamic_cast<const fv::PhaseLimitStabilization*>(o.get());
         if (!pl)
             io::refuse("compressibleInterFoamFvOptions",

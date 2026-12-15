@@ -254,6 +254,18 @@ public:
 // Option type names VelaCFD implements (for `vela -help`).
 std::vector<std::string> supportedFvOptionTypes();
 
+// What VoFSolidificationMeltingSource (an option of compressibleInterFilmFoam
+// only) reads from the solver, bound once the solver's fields exist.
+struct VoFMeltingBinding {
+    const volScalarField* alpha1 = nullptr;        // the first phase's fraction
+    const thermo::FluidThermo* thermo1 = nullptr;  // the first phase's thermo (Cp)
+    const volScalarField* T = nullptr;             // the temperature
+    std::function<const scalar*()> rhoOld = {};    // the mixture density's old level
+    const FvSchemes* schemes = nullptr;            // the solver's schemes
+};
+// Binds `o` if it is a VoFSolidificationMeltingSource; false otherwise.
+bool bindVoFSolidificationMelting(FvOption& o, const VoFMeltingBinding& b);
+
 // Kernels and helpers shared by the option implementations.
 namespace options_detail {
 // Cell containing `pt` (cells sorted by centre distance, first whose face

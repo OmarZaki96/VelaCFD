@@ -687,7 +687,8 @@ std::vector<std::string> supportedFvOptionTypes() {
             "constantHeatTransfer",
             "variableHeatTransfer",
             "tabulatedHeatTransfer",
-            "solidificationMeltingSource"};
+            "solidificationMeltingSource",
+            "VoFSolidificationMeltingSource"};
 }
 
 namespace {
