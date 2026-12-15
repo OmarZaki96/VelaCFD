@@ -13,6 +13,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
@@ -298,9 +299,11 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
         {
             scalar* fm = fixMask.data();
             parallel_for(nb, VELA_LAMBDA(label b) { fm[b] = 1; });
+            // OpenFOAM Foundation (13): zero on every non-coupled patch.
+            const bool foundation = io::foundationDialect();
             for (label i = 0; i < U.nPatches(); ++i) {
                 const fv::PatchField<Vec3>& pf = U.patchField(i);
-                if (!pf.fixesValue()) continue;
+                if (foundation ? pf.coupled() : !pf.fixesValue()) continue;
                 const label b0 = pf.boundaryStart();
                 parallel_for(pf.size(), VELA_LAMBDA(label k) { fm[b0 + k] = 0; });
             }

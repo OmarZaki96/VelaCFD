@@ -181,6 +181,12 @@ struct PressureCorrectorOptions {
     // limits applied after the continuity equation.
     bool parcelPRgh = false;
     const scalar* Srho = nullptr;
+    // OpenFOAM 13 massSource fvModels: each cell's mass rate (kg/s, not
+    // divided by the volume), added with Srho (null: none).
+    const scalar* Smass = nullptr;
+    // OpenFOAM 13 clouds with `rho semiImplicit`: Srho enters as
+    // Sp(neg(S) S/p, p) + pos0(S) S (implicit only where mass leaves).
+    bool SrhoSemi13 = false;
     // rhoReactingBuoyantFoam's p_rgh corrector: no reference level, and
     // correctRho, dpdt and the continuity equation after the solution.
     bool reactingBuoyant = false;

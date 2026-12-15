@@ -74,6 +74,11 @@ void setStartTimeOverride(const std::string& name);
 // differently, Foundation's rules apply.
 void setFoundationDialect(bool on);
 bool foundationDialect();
+// OpenFOAM 13's own discretisation of a Foundation compressible case (its
+// viscous stress form, its pressure work div(phi, p/rho)): on unless the
+// environment sets VELA_V1912_FORMS (validation gates that check a
+// Foundation layout against the same case in v1912 layout).
+bool foundationCompressibleForms();
 // A Foundation case's fvModels and fvConstraints (constant/ or system/ of
 // `region`) in the OpenFOAM.com fvOptions form, for the types with an
 // equivalent: semiImplicitSource (one option per field), meanVelocityForce

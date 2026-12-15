@@ -975,6 +975,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if (t == "zeroGradient" || t == "kqRWallFunction") {
         return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
     }
+    // OpenFOAM 13's internal patch (faces inside the mesh, usually none).
+    if (t == "internal" && p.type == "internal") return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec, t);
     // fixedInternalValue: zero gradient; the turbulence models that
     // manipulate their epsilon/omega matrices at the boundary also fix the
     // patch's face cells at their current values (WallData::wallCellMask).
