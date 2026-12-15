@@ -309,6 +309,8 @@ const std::vector<Application> applications = {
      "N incompressible phases, Euler-Euler with interfacial drag, virtual mass and surface tension (laminar)"},
     {"compressibleInterFoam", Kind::compressibleInter,
      "two compressible non-isothermal immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
+    {"compressibleInterFilmFoam", Kind::compressibleInter,
+     "compressibleInterFoam with a surface film region (thermoSingleLayer, VoFPatchTransfer)"},
     {"compressibleInterDyMFoam", Kind::compressibleInterDyM,
      "compressibleInterFoam on a moving mesh (dynamicMeshDict), with its own pressure equation"},
     {"compressibleMultiphaseInterFoam", Kind::compressibleMultiphaseInter,

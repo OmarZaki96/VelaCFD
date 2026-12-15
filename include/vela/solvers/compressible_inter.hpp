@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "vela/solvers/inter.hpp"
+#include "vela/solvers/surface_film.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::solvers {
@@ -131,6 +132,10 @@ private:
     // Face flux of phase 2: phi - alphaPhi1 (time-averaged over sub-cycles).
     Array<scalar> alphaPhi2_;
     long long stepCount_ = 0;
+    // compressibleInterFilmFoam: the surface film and its sources of the
+    // current step (thermoSingleLayer::Srho and Sh, per cell).
+    std::unique_ptr<SurfaceFilm> film_;
+    Array<scalar> filmSrho_, filmSh_;
     // compressibleInterDyMFoam: its formulation, and the divergences of
     // the start of the step.
     bool dym_ = false;

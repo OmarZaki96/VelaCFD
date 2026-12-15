@@ -951,6 +951,21 @@ void FluidThermo::Cv(Array<scalar>& cells, Array<scalar>& boundary) const {
     parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = mv.face(b).Cv(pb[b], Tb[b]); });
 }
 
+void FluidThermo::Cp(Array<scalar>& cells, Array<scalar>& boundary) const {
+    const MixtureView mv = mixtureView();
+    const label nc = ctx_.nCells(), nb = ctx_.nBoundaryFaces();
+    cells.resize(nc);
+    boundary.resize(nb);
+    const scalar* pc = p_.internal().data();
+    const scalar* pb = p_.boundary().data();
+    const scalar* Tc = T_->internal().data();
+    const scalar* Tb = T_->boundary().data();
+    scalar* oc = cells.data();
+    scalar* ob = boundary.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = mv.cell(c).Cp(pc[c], Tc[c]); });
+    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = mv.face(b).Cp(pb[b], Tb[b]); });
+}
+
 void FluidThermo::rho(fv::volScalarField& rho) const {
     const label nc = ctx_.nCells(), nb = ctx_.nBoundaryFaces();
     scalar* rc = rho.internal().data();
