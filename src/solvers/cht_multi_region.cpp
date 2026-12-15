@@ -2391,10 +2391,8 @@ int ChtMultiRegionSolver::run() {
                 solveSolid(*rp, finalIter);
             }
         }
-        if (time_->writeTime()) {
-            write();
-            if (stopAtNextWrite_) break;
-        }
+        const bool lastStep = stopWriteNow_ || stopNoWriteNow_ || (stopAtNextWrite_ && time_->writeTime());
+        if (time_->writeTime() || stopWriteNow_) write();
         char buf[128];
         std::snprintf(buf, sizeof(buf), "ExecutionTime = %g s  ClockTime = %d s\n\n", cpuSeconds() - cpu0_, 0);
         log_ << buf;
@@ -2406,13 +2404,13 @@ int ChtMultiRegionSolver::run() {
             external_->execute();
             using S = ExternalCoupled::Stop;
             const S stop = external_->stopRequest();
-            if (stop == S::writeNow) {
-                write();
-                break;
+            if (!lastStep) {
+                stopWriteNow_ = stop == S::writeNow;
+                stopNoWriteNow_ = stop == S::noWriteNow;
+                stopAtNextWrite_ = stop == S::nextWrite;
             }
-            if (stop == S::noWriteNow) break;
-            if (stop == S::nextWrite) stopAtNextWrite_ = true;
         }
+        if (lastStep) break;
     }
     for (auto& rp : regions_)
         if (rp->fluid) rp->fluid->endFunctionObjects();

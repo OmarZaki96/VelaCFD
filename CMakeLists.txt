@@ -260,6 +260,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/wall_fields.cpp
+  src/functionObjects/external_coupled_function_object.cpp
   src/functionObjects/field_functions.cpp
   src/functionObjects/field_operations.cpp
   src/functionObjects/field_utilities.cpp

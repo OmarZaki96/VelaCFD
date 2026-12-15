@@ -321,6 +321,13 @@ rm -rf "$c" && cp -r "$WORK/externalCoupledSolids" "$c"
 transient "$c" 1000 50 20
 slave[externalCoupledTransient]="T heater_rightSolid/coupleGroup 450"
 cases+=("externalCoupledTransient chtMultiRegionFoam 1000 $kappaCtl")
+# The external program asks for writeNow in its 3rd answer (after step 7
+# of 40): v1912 runs one more step, writes it and stops (t = 400).
+c="$WORK/externalCoupledWriteNow"
+rm -rf "$c" && cp -r "$WORK/externalCoupledSolids" "$c"
+transient "$c" 2000 50 40
+slave[externalCoupledWriteNow]="T heater_rightSolid/coupleGroup 450 3:writeNow"
+cases+=("externalCoupledWriteNow chtMultiRegionFoam 400 $kappaCtl")
 
 c="$WORK/adaptiveSolids"
 newCase "$base" "$c"
@@ -1051,7 +1058,7 @@ fi
 # runCase <case-dir> <log> <command...>: with an external program for the
 # case (slave[name]), the solver runs in the background while it answers.
 runCase() {
-    local d=$1 lg=$2 name n pid sf sdir sinit
+    local d=$1 lg=$2 name n pid sf sdir sinit sstop
     shift 2
     name=$(basename "$d")
     name=${name%_control}
@@ -1060,7 +1067,7 @@ runCase() {
         (cd "$d" && "$@" > "$lg" 2>&1)
         return
     fi
-    read -r sf sdir sinit <<<"${slave[$name]}"
+    read -r sf sdir sinit sstop <<<"${slave[$name]}"
     # The group's patches in file order: nFaces:type of the field.
     n=$(python3 - "$d" "$sdir" "$sf" <<'PYEOF'
 import re, sys
@@ -1081,7 +1088,8 @@ PYEOF
     rm -rf "$d/comms"
     (cd "$d" && "$@" > "$lg" 2>&1) &
     pid=$!
-    python3 "$HERE/external_slave.py" "$d" "$sf" "$sdir" "$n" "$sinit" > "$d/log.slave" 2>&1 ||
+    # shellcheck disable=SC2086 # the optional stop request
+    python3 "$HERE/external_slave.py" "$d" "$sf" "$sdir" "$n" "$sinit" ${sstop:-} > "$d/log.slave" 2>&1 ||
         { kill "$pid" 2>/dev/null; wait "$pid" || true; echo "$name: external program failed"; tail "$d/log.slave"; return 1; }
     wait "$pid"
 }
