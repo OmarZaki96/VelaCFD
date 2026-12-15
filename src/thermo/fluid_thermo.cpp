@@ -266,13 +266,12 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                     "pureMixture, multiComponentMixture, reactingMixture, singleStepReactingMixture");
     if (multi && s.type == "heSolidThermo") refuseModel("mixture", mixture + " with heSolidThermo", "pureMixture");
     if (tt.found("properties")) {
-        // OpenFOAM Foundation liquidThermo: heRhoThermo, pureMixture,
-        // `properties liquid` and `mixture { <liquid>; }` (or a
+        // liquidThermo: heRhoThermo, pureMixture, `properties liquid` and
+        // `mixture { <liquid>; }` (OpenFOAM Foundation also takes a
         // `<liquid> { ... }` dictionary overriding its coefficients).
         const std::string props = word(tt, "properties");
         if (props != "liquid") refuseModel("properties", props, "liquid");
-        if (!io::foundationDialect())
-            refuseModel("properties", "liquid outside OpenFOAM Foundation cases", "Foundation liquidThermo");
+        const bool v1912 = !io::foundationDialect();
         if (s.type != "heRhoThermo" || mixture != "pureMixture")
             refuseModel("thermoType", s.type + " " + mixture + " with properties liquid", "heRhoThermo pureMixture");
         const std::string energy = word(tt, "energy");
@@ -282,6 +281,11 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         const std::vector<std::string> keys = mix.keys();
         if (keys.empty()) throw std::runtime_error(s.file + ": mixture names no liquid");
         const std::string name = keys.front();
+        // (v1912 reads a `<liquid> { ... }` dictionary with defaultCoeffs and
+        // <liquid>Coeffs, a different layout)
+        if (v1912 && mix.isDict(name))
+            refuseModel("mixture", name + " { ... } with properties liquid in v1912 cases",
+                        "a built-in liquid named as `mixture { " + name + "; }`");
         const LiquidProperties defaults = makeLiquid(name);
         const LiquidProperties l = mix.isDict(name) ? makeLiquid(name, &mix.subDict(name)) : defaults;
         ThermoProperties& p = s.props;
@@ -306,6 +310,11 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         // hf = h(Tstd) of the built-in coefficients (OpenFOAM sets it
         // before reading a coefficient dictionary).
         p.Hf = static_cast<scalar>(defaults.h(kTstd));
+        // v1912: hs = ha = h(T), hc = 0 and es = hs - p/rho.
+        if (v1912) {
+            p.Hf = 0;
+            p.liquidEsPv = 1;
+        }
         s.dpdt = s.dict.getOrDefault<bool>("dpdt", true);
         return s;
     }

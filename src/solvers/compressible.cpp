@@ -10,6 +10,7 @@
 // results agree to round-off.
 #include "vela/solvers/compressible.hpp"
 
+#include <cstring>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -225,10 +226,18 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     {
         const thermo::ThermoSettings& s = thermo_->settings();
         const io::Dictionary& tt = s.dict.subDict("thermoType");
-        log_ << "Selecting thermodynamics package {" << s.type << ", " << tt.get<std::string>("mixture") << ", "
-             << tt.get<std::string>("transport") << ", " << tt.get<std::string>("thermo") << ", "
-             << tt.get<std::string>("equationOfState") << ", " << tt.get<std::string>("specie") << ", "
-             << tt.get<std::string>("energy") << "}\n\n";
+        if (tt.found("properties")) {
+            // (OpenFOAM prints the thermoType dictionary for liquidThermo)
+            log_ << "Selecting thermodynamics package \n{\n";
+            for (const char* k : {"type", "mixture", "properties", "energy"})
+                log_ << "    " << k << std::string(16 - std::strlen(k), ' ') << tt.get<std::string>(k) << ";\n";
+            log_ << "}\n\n";
+        } else {
+            log_ << "Selecting thermodynamics package {" << s.type << ", " << tt.get<std::string>("mixture") << ", "
+                 << tt.get<std::string>("transport") << ", " << tt.get<std::string>("thermo") << ", "
+                 << tt.get<std::string>("equationOfState") << ", " << tt.get<std::string>("specie") << ", "
+                 << tt.get<std::string>("energy") << "}\n\n";
+        }
     }
     ctx_->registry().add(thermo_->T());
     ctx_->registry().add(thermo_->psi());  // totalPressure with psi

@@ -155,6 +155,10 @@ struct ThermoProperties {
         return static_cast<scalar>(f(static_cast<double>(T)));
     }
     VELA_HD scalar liquidSigma(scalar T) const { return nsrds(lo, T); }
+    // v1912 liquidThermo (thermophysicalPropertiesSelector<liquidProperties>):
+    // hs = ha = h(T) without the h(Tstd) offset (Hf 0) and es = hs - p/rho;
+    // OpenFOAM Foundation (0) has es = hs.
+    int liquidEsPv = 0;
 
     // c0 + c1 x + c2 x^2 + ... summed in order, the powers by repeated
     // multiplication (OpenFOAM's Polynomial::value).
@@ -318,9 +322,9 @@ struct ThermoProperties {
                                          : (c * (T - Tref) + heRef) + p / rho(p, T);
     }
     VELA_HD scalar Es(scalar p, scalar T) const {
-        // OpenFOAM's liquidProperties: es = hs.
+        // OpenFOAM Foundation's liquidProperties: es = hs; v1912's: hs - p/rho.
         return capacity == eConst           ? c * (T - Tref) + heRef
-               : capacity == liquidCapacity ? Hs(p, T)
+               : capacity == liquidCapacity ? (liquidEsPv ? Hs(p, T) - p / rho(p, T) : Hs(p, T))
                                             : Hs(p, T) - p / rho(p, T);
     }
     // Absolute enthalpy: the sensible enthalpy plus the heat of formation
