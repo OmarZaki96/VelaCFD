@@ -388,6 +388,14 @@ if [ -d "$FS" ] && { [ -z "${VELA_CASES:-}" ] || [[ $name =~ $VELA_CASES ]]; }; 
     cp -r "$c" "$cu"
     fd -entry boundaryField/region0_to_pyrolysisRegion_coupledWall \
         -set '{ type filmPyrolysisVelocityCoupled; value uniform (0 0 0); }' "$cu/0/U"
+    # k converges in one PBiCGStab iteration here, and on some CPUs
+    # OpenFOAM's PBiCGStab then divides by zero (floating-point trap):
+    # use PBiCG for k in this variant.
+    fd -entry 'solvers/"(U|Yi|k|h|omega)"' -remove "$cu/system/fvSolution"
+    fd -entry 'solvers/"(U|Yi|k|h|omega)Final"' -remove "$cu/system/fvSolution"
+    fd -entry 'solvers/"(U|Yi|h|omega)"' -set "$B" "$cu/system/fvSolution"
+    fd -entry 'solvers/"(U|Yi|h|omega)Final"' -set "$B" "$cu/system/fvSolution"
+    fd -entry 'solvers/"k(|Final)"' -set "${B/PBiCGStab/PBiCG}" "$cu/system/fvSolution"
     cp -r "$cu" "$vu"
     (cd "$c" && fireFoam > log.fireFoam 2>&1) || { echo "$name: fireFoam failed"; tail "$c/log.fireFoam"; exit 1; }
     echo "== $name"
