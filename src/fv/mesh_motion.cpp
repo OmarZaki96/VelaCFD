@@ -532,11 +532,16 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
         dict.findDict(type + "Coeffs");
     } else if (type == "interfaceTrackingFvMesh") {
         m->interfaceTracking_ = true;
+    } else if (type == "dynamicMotionSolverTopoFvMesh") {
+        // The motion as dynamicMotionSolverFvMesh's; the mesh modifiers are
+        // read by the solver.
+        m->topoChanger_ = true;
     } else if (type != "dynamicMotionSolverFvMesh") {
         io::refuse("dynamicMesh", "constant/dynamicMeshDict: dynamicFvMesh " + type +
                                       " is not supported yet (staticFvMesh, dynamicMotionSolverFvMesh, "
-                                      "dynamicMultiMotionSolverFvMesh, interfaceTrackingFvMesh and, with the "
-                                      "overset solvers, dynamicOversetFvMesh are)");
+                                      "dynamicMotionSolverTopoFvMesh, dynamicMultiMotionSolverFvMesh, "
+                                      "interfaceTrackingFvMesh and, with the overset solvers, dynamicOversetFvMesh "
+                                      "are)");
     }
     m->parse(dict, mesh, extras);
     return m;
@@ -561,7 +566,8 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         description_ = solver;
         return;
     }
-    if (solver == "displacementLaplacian" || solver == "velocityLaplacian" || solver == "displacementSBRStress") {
+    if (solver == "displacementLaplacian" || solver == "velocityLaplacian" || solver == "displacementSBRStress" ||
+        solver == "displacementLayeredMotion") {
         const io::Dictionary* sub = dict.findDict(solver + "Coeffs");
         const io::Dictionary& lc = sub ? *sub : dict;
         coeffs_ = &lc;
@@ -631,6 +637,7 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
                                       " is not supported yet (solidBody, solidBodyDisplacementLaplacian, "
                                       "multiSolidBodyMotionSolver, velocityComponentLaplacian, velocityLaplacian, "
                                       "displacementComponentLaplacian, displacementLaplacian, displacementSBRStress, "
+                                      "displacementLayeredMotion, "
                                       "sixDoFRigidBodyMotion and "
                                       "rigidBodyMotion are)");
     }

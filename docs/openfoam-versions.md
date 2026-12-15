@@ -104,6 +104,41 @@ The Foundation modules' numerics differ from v1912 in places (they are a
 rewrite), so a Foundation case run by VelaCFD gives v1912's answer for its
 settings, which may differ slightly from the Foundation release's own.
 
+## v2412-only applications
+
+- **solidFoam** (energy transport in one solid region, the case root, with
+  an `heSolidThermo`): `PIMPLE` solves the energy `nCorrectors` times per
+  outer corrector with the time step on `maxDi` (no initial adjustment, as
+  v2412); `SIMPLE` solves it `nNonOrthogonalCorrectors + 1` times per
+  iteration, with an `Euler` ddt term if the schemes ask for one. The thermo
+  is corrected after every solution, `betavSolid` is read when present, and
+  `fvOptions` apply. A moving mesh (`dynamicMeshDict`, as the movingCone
+  tutorial's) is refused; `meshFluxCorrection` is ignored with a notice on a
+  static mesh (v2412 stops there). The movingCone mesh held still matches
+  v2412's solidFoam to 1e-13 with PIMPLE, SIMPLE and a `betavSolid`.
+
+- **acousticFoam** (the acoustic pressure wave equation
+  `d2dt2(pa) - c0^2 laplacian(pa) = 0`, `c0` from
+  `constant/transportProperties`): Euler `d2dt2`, the Laplacian explicit (so
+  the matrix is diagonal and solved as OpenFOAM's `diagonal` solver; an
+  equation relaxation factor is ignored with a notice, v2412 stops there),
+  `PIMPLE` `nCorrectors` solutions per step, `solvePrimaryRegion`. The
+  `acousticWaveTransmissive` condition (an `advective` outlet at the
+  constant `advectiveSpeed`) is supported; the obliqueAirJet tutorial's
+  `vibrationShell` (a finite-area Kirchhoff shell) is not. A restart from a
+  time with `pa_0` is refused. Matches v2412 to 1e-15 on a pulse in a box.
+
+- **kinematicParcelFoam** (pimpleFoam with a two-way coupled kinematic
+  cloud, `constant/<cloud>Properties`, default `kinematicCloud`): the cloud
+  evolves before the PIMPLE loop and its momentum source (explicit or
+  semi-implicit) enters the momentum equation unscaled by `rhoInf`
+  (`constant/transportProperties` gives `rhoInf`, the carrier density the
+  cloud sees, with `mu = rhoInf nu`). The cloud is the basic kinematic one:
+  no collision model and no packing models; parcels write `UCorrect` as
+  v2412's. A Newtonian viscosity only; refused in parallel, on a moving
+  mesh and with a surface film. Matches v2412 to 1e-13 (carrier and
+  parcels), also after a restart.
+
 ## Where newer releases compute something else
 
 These differences between OpenFOAM v2412 and v1912 were found by running
@@ -127,6 +162,14 @@ for example rhoSimpleFoam angledDuctExplicitFixedCoeff goes from 7% to
 at relTol 0.1) from 38% to 1e-11.
 
 ## Checks
+
+`tests/solvers/solid_foam_validation.sh` runs solidFoam (transient and
+steady, with a `betavSolid`) against a one-solid-region chtMultiRegionFoam
+/ chtMultiRegionSimpleFoam case run by OpenFOAM v1912 (v1912 has no
+solidFoam but solves the same solid equation); T agrees to 1e-13.
+`tests/solvers/acoustic_foam_validation.sh` runs acousticFoam against an
+independent implementation of v2412's algorithm (v1912 has no acoustic
+solver); pa agrees to 1e-14.
 
 `tests/io/newer_openfoam_validation.sh` runs a Foundation-dialect case, a
 case with its mesh in `0/polyMesh` and a v2412-syntax case (table file,

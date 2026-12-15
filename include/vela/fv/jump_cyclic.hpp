@@ -57,6 +57,10 @@ public:
     const Array<scalar>& jump() const { return jump_; }
     // energyJump: the jump the thermo computes (owner only).
     Array<scalar>& energyJump() { return jump_; }
+    // energyJump(AMI): after the thermo wrote energyJump(), recomputes the
+    // neighbour side's interpolated jump (AMI pairs; nothing on cyclics).
+    void refreshNeighbourJump() { updateNeighbourJump(); }
+    bool ami() const { return ami_; }
 
 private:
     // Per-face host values of the flux, divided by the face area (and the

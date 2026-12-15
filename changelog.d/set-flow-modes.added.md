@@ -1,0 +1,1 @@
+- The `setFlow` function object's `rotation`, `vortex2D` and `vortex3D` modes (as v1912, quirks included), so the interIsoFoam discInReversedVortexFlow, notchedDiscInSolidBodyRotation and sphereInReversedVortexFlow tutorials run. Validated against OpenFOAM v1912.
