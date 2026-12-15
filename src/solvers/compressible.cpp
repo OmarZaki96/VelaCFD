@@ -558,6 +558,7 @@ const fv::volScalarField* CompressibleSolver::findExtraScalarField(const std::st
         for (label i = 0; i < thermo_->nSpecies(); ++i)
             if (thermo_->Y(i).name() == name) return &thermo_->Y(i);
     if (radiation_ && name == "qr") return &radiation_->qr();
+    if (radiation_ && name == "G") return radiation_->G();
     return nullptr;
 }
 
