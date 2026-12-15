@@ -1,0 +1,1 @@
+- overInterDyMFoam: `rigidBodyMotion` body trees on nested overset zones (a hull with propeller and rudder child bodies turned by `prescribedRotation`, after the boatAndPropeller tutorial); the body forces use the velocity gradient interpolated at the acceptor cells, as OpenFOAM v1912 does. Validated against v1912 by the new hullPropellerRudder gate (~7e-11).

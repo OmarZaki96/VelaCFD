@@ -195,7 +195,7 @@ void BoussinesqSolver::updateAlphat() {
         parallel_for(pf.size(), VELA_LAMBDA(label k) { ab[b0 + k] = kb[b0 + k]; });
     }
     for (const JayatillekePatch& jp : jayatilleke_) alphatJayatillekeWallFunction(jp.patchi, jp.Prt, jp.kappa, jp.E);
-    for (label i = 0; i < alphat_->nPatches(); ++i) models::EddyViscosity::fixPatchValues(*alphat_, i);
+    for (label i = 0; i < alphat_->nPatches(); ++i) models::EddyViscosity::fixAlphatPatchValues(*alphat_, i);
     alphat_->correctBoundaryConditions();
 }
 

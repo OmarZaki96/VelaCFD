@@ -512,6 +512,7 @@ std::vector<std::string> availableTypes() {
                                   "momentum",
                                   "nearWallFields",
                                   "particleDistribution",
+                                  "pointHistory",
                                   "pressure",
                                   "probes",
                                   "processorField",
@@ -557,6 +558,7 @@ std::vector<std::string> availableTypes() {
                                   "writeCellCentres",
                                   "writeCellVolumes",
                                   "writeDictionary",
+                                  "writeFreeSurface",
                                   "writeObjects",
                                   "yPlus",
                                   "zeroGradient"};
@@ -625,6 +627,8 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "flux") return std::make_unique<Flux>(host, name, dict);
     if (type == "continuityError") return std::make_unique<ContinuityError>(host, name, dict);
     if (type == "timeInfo") return std::make_unique<TimeInfo>(host, name, dict);
+    if (type == "pointHistory") return std::make_unique<PointHistory>(host, name, dict);
+    if (type == "writeFreeSurface") return std::make_unique<WriteFreeSurface>(host, name, dict);
     if (type == "sizeDistribution") return std::make_unique<SizeDistribution>(host, name, dict);
     if (type == "phaseForces") return std::make_unique<PhaseForces>(host, name, dict);
     if (type == "forces") return std::make_unique<Forces>(host, name, dict, false);

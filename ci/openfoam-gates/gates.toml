@@ -51,6 +51,13 @@ script = "tests/io/newer_openfoam_validation.sh"
 estimate = 40
 
 [[gate]]
+name = "foundationFvModels"
+title = "Foundation fvModels/fvConstraints and v2412 geometric selections"
+shard = "compressible-2"
+script = "tests/io/foundation_fv_models_validation.sh"
+estimate = 60
+
+[[gate]]
 name = "solvers-1"
 title = "Solver validation against OpenFOAM (part 1)"
 shard = "solvers-1"
@@ -64,7 +71,7 @@ title = "Solver validation against OpenFOAM (part 2)"
 shard = "solvers-2"
 script = "tests/solvers/openfoam_validation.sh"
 env = { VELA_SKIP_CASES = "^(pitzDaily.*|simpleRotor|twoSimpleRotors|overCylinder|overAeroFoil|T3A|rotor2DSRF)$" }
-estimate = 1010
+estimate = 1250
 
 [[gate]]
 name = "compressible-1"
@@ -109,6 +116,13 @@ title = "Multi-species solver (reactingFoam) validation against OpenFOAM"
 shard = "heat-b"
 script = "tests/combustion/reacting_validation.sh"
 estimate = 226
+
+[[gate]]
+name = "semiPermeableBaffle"
+title = "semiPermeableBaffleMassFraction/Velocity (reactingFoam membrane) against OpenFOAM"
+shard = "heat-b"
+script = "tests/combustion/semi_permeable_baffle_validation.sh"
+estimate = 2
 
 [[gate]]
 name = "xi"
@@ -555,6 +569,13 @@ script = "tests/solvers/external_coupled_validation.sh"
 estimate = 4
 
 [[gate]]
+name = "energyJump"
+title = "energyJump (jump-cyclic temperatures in rhoPimpleFoam) against OpenFOAM"
+shard = "compressible-2"
+script = "tests/solvers/energy_jump_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "internalValueBC"
 title = "fixedInternalValue and mapped(Pushed)InternalValue conditions against OpenFOAM"
 shard = "solvers-2"
@@ -566,4 +587,11 @@ name = "ensemble"
 title = "Ensemble runs (vela ensemble) bit-identical to single runs"
 shard = "solvers-2"
 script = "tests/ensemble/ensemble_validation.sh"
+estimate = 60
+
+[[gate]]
+name = "solverSelection"
+title = "solverSelection auto (size-based GAMG acceleration) validation against OpenFOAM"
+shard = "solvers-1"
+script = "tests/solvers/solver_selection_validation.sh"
 estimate = 60

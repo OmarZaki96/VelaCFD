@@ -35,6 +35,9 @@ struct WallData {
     Array<scalar> wallCellMask;
     // Number of cells with mask 1 (the matrix is manipulated only if > 0).
     label nMaskedCells = 0;
+    // Face cells of the fixedInternalValue patches (host; kept in the mask
+    // when the ACMI weights change).
+    std::vector<label> fixedInternalCells;
     // Weight of each boundary face's wall function, empty when all are 1:
     // the nonOverlapPatch of a cyclicACMI only acts where it is not
     // overlapped (1 - mask; OpenFOAM's updateWeightedCoeffs and weighted
@@ -45,6 +48,10 @@ struct WallData {
 // OpenFOAM's wall functions (epsilon/omegaWallFunction::tolerance_): a
 // weighted face only acts above this weight.
 constexpr scalar wallFunctionWeightTolerance = 1e-5;
+
+// Recomputes the cyclicACMI nonOverlapPatch weights (faceWeight) and the
+// constrained-cell mask of `w` from the (moved) mesh.
+void updateAcmiWallWeights(WallData& w, const PolyMesh& mesh);
 
 // The wall-function values of a cell from the values v0, g0 accumulated
 // over its wall faces (corner-weighted) and its current values v, g: faces
@@ -170,6 +177,11 @@ public:
     // that correctBoundaryConditions() keeps them (calculated and
     // wall-function patches).
     static void fixPatchValues(fv::volScalarField& f, label patchi);
+    // The same for alphat = rho*nut/Prt (OpenFOAM's EddyDiffusivity
+    // correctAlphat): a plain fixed-value patch of the alphat file
+    // (fixedValue, uniformFixedValue, ...) keeps its own value, since
+    // OpenFOAM's fixed-value patch fields ignore the assignment.
+    static void fixAlphatPatchValues(fv::volScalarField& f, label patchi);
     // After nut = f(k, ...) on all faces: wall-function and calculated nut
     // patches keep the new values (fixPatchValues); fixed-value patches of
     // the nut file (fixedValue, uniformFixedValue, ...) keep their own value,
