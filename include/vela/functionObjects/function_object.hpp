@@ -221,6 +221,11 @@ public:
     // Decides for the current time; call once per time step.
     bool check(const Host& host);
     bool onEnd() const { return kind_ == Kind::onEnd; }
+    // runTime/adjustableRunTime intervals are user times (OpenFOAM's
+    // userTimeToTime): converted once the host is known.
+    void toTime(const Host& host) {
+        if (kind_ == Kind::runTime) interval_ = host.userTimeToTime(interval_);
+    }
 
 private:
     enum class Kind { timeStep, writeTime, runTime, clockTime, cpuTime, onEnd, none };

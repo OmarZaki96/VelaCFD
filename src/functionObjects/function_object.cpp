@@ -364,8 +364,11 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
         item->fo = std::move(fo);
         item->executeControl = TimeControl(d, "execute");
         item->writeControl = TimeControl(d, "write");
-        d.readIfPresent("timeStart", item->timeStart);
-        d.readIfPresent("timeEnd", item->timeEnd);
+        // In user time (crank-angle degrees on engines), as in OpenFOAM.
+        item->executeControl.toTime(host_);
+        item->writeControl.toTime(host_);
+        if (d.readIfPresent("timeStart", item->timeStart)) item->timeStart = host_.userTimeToTime(item->timeStart);
+        if (d.readIfPresent("timeEnd", item->timeEnd)) item->timeEnd = host_.userTimeToTime(item->timeEnd);
         host_.functionObjectsByName[item->fo->name()] = item->fo.get();
         items_.push_back(std::move(item));
     }

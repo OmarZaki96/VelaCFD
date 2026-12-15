@@ -255,6 +255,9 @@ public:
     std::ostream& log() override { return s().log_; }
     std::string num(double x) const override { return s().num(x); }
     double time() const override { return s().time_->value(); }
+    // crankConRod engines: user time in crank-angle degrees.
+    double timeToUserTime(double t) const override { return t * s().time_->userTimeScale(); }
+    double userTimeToTime(double t) const override { return t / s().time_->userTimeScale(); }
     const std::string& timeName() const override { return s().time_->timeName(); }
     long long timeIndex() const override { return s().time_->timeIndex(); }
     const std::string& startTimeName() const override { return start_ ? startName_ : s().startTimeName_; }
@@ -381,10 +384,21 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         userScale = engineUserTimeScale(io::readDictionary(eg, po));
         case_.setUserTimeScale(userScale);
         // Function objects keep their times in user time in OpenFOAM
-        // (timeStart, intervals, table time columns); not converted yet.
+        // (timeStart/timeEnd and runTime intervals are converted by the
+        // function object list; table time columns are written in user
+        // time). Checked so far: coded (setDeltaT, userTimeToTime) and
+        // momentum; the others may write seconds in their tables.
         const io::Dictionary* fos = control.dict.findDict("functions");
-        if (userScale != 1 && fos && !fos->empty())
-            io::refuse("functions", "function objects with a crank-angle engine time (engineType crankConRod)");
+        if (userScale != 1 && fos) {
+            for (const io::Entry* e : fos->entries()) {
+                if (!e->isDict() || !e->dict().getOrDefault<bool>("enabled", true)) continue;
+                const std::string type = e->dict().getOrDefault<std::string>("type", "");
+                if (type != "coded" && type != "momentum")
+                    io::refuse("functions", "function object " + e->keyword() + " (" + type +
+                                                ") with a crank-angle engine time (engineType crankConRod): "
+                                                "only coded and momentum are supported");
+            }
+        }
     }
     time_ = std::make_unique<RunTime>(control, t0.value, startIndex, userScale);
     // With adjustTimeStep, OpenFOAM continues from the written time step
