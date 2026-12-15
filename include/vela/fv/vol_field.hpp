@@ -55,6 +55,8 @@ public:
     // kept, filled by the next operator or updateGhosts()). Use this, not
     // internal().assign(), which would drop the ghost slots.
     void setInternal(const std::vector<T>& owned);
+    // The same from a backend array of nCells (or nCells + nGhosts) values.
+    void setInternal(const Array<T>& owned);
     Array<T>& boundary() { return boundary_; }
     const Array<T>& boundary() const { return boundary_; }
 

@@ -97,7 +97,11 @@ public:
     void dragCoefficient(const Drag& m, fv::volScalarField& K) const;
     // multiphaseSystem::solve.
     void solveAlphas(scalar dt);
-    void solvePhaseFractions();
+    // p_rgh field relaxation: its previous iteration, stored at each outer
+    // corrector's start when a "p_rgh" factor exists.
+    bool pRelaxStore_ = false;
+    Array<scalar> pRghPrev_, pRghPrevB_;
+    void solvePhaseFractions(bool laterOuter);
     void calcAlphas();
     // nHatfv(alpha_i, alpha_j) & Sf (contact-angle correction on alpha_i's
     // alphaContactAngle walls if asked), and the curvature -div of the

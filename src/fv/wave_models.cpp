@@ -358,9 +358,7 @@ inline D3 scaled(double fraction, const D3& uf, double tCoeff) {
 
 // ------------------------------------------------ waveGenerationModel family
 struct Generation : WaveModel::Impl {
-    void readGeneration() {
-        activeAbsorption = need<bool>("activeAbsorption");
-    }
+    void readGeneration() { activeAbsorption = need<bool>("activeAbsorption"); }
     double readWaveHeight() const {
         const double h = need<double>("waveHeight");
         if (h < 0) throw std::runtime_error("constant/waveProperties: patch " + patchName + ": waveHeight < 0");
@@ -385,7 +383,8 @@ struct Regular : Irregular {
         waveHeight = readWaveHeight();
         waveAngle = readWaveAngle();
         wavePeriod = need<double>("wavePeriod");
-        if (wavePeriod < 0) throw std::runtime_error("constant/waveProperties: patch " + patchName + ": wavePeriod < 0");
+        if (wavePeriod < 0)
+            throw std::runtime_error("constant/waveProperties: patch " + patchName + ": wavePeriod < 0");
         dict.readIfPresent("wavePhase", wavePhase);
     }
     // Wave number components of the model's wave length.
@@ -412,8 +411,7 @@ struct StokesI : Regular {
         readRegular();
         waveLength = linearWaveLength(magG, waterDepthRef, wavePeriod);
     }
-    virtual double eta(double H, double kx, double x, double ky, double y, double omega, double t,
-                       double phase) const {
+    virtual double eta(double H, double kx, double x, double ky, double y, double omega, double t, double phase) const {
         const double ph = kx * x + ky * y - omega * t + phase;
         return H * 0.5 * std::cos(ph);
     }
@@ -439,10 +437,10 @@ struct StokesI : Regular {
             paddleFace(level, i, fraction, zf);
             if (fraction > 0) {
                 const label p = faceToPaddle[i];
-                U[i] = scaled(fraction,
-                              velocityAt(waveHeight, waterDepthRef, kx, xPaddle[p], ky, yPaddle[p], omega, t,
-                                         wavePhase, zf),
-                              tCoeff);
+                U[i] = scaled(
+                    fraction,
+                    velocityAt(waveHeight, waterDepthRef, kx, xPaddle[p], ky, yPaddle[p], omega, t, wavePhase, zf),
+                    tCoeff);
             }
         }
     }
@@ -455,18 +453,19 @@ struct StokesII : StokesI {
         const double k = std::sqrt(kx * kx + ky * ky);
         const double sigma = std::tanh(k * h);
         const double ph = kx * x + ky * y - omega * t + phase;
-        return H * 0.5 * std::cos(ph) + k * H * H / 4.0 * (3.0 - sigma * sigma) / (4.0 * pow3(sigma)) * std::cos(2.0 * ph);
+        return H * 0.5 * std::cos(ph) +
+               k * H * H / 4.0 * (3.0 - sigma * sigma) / (4.0 * pow3(sigma)) * std::cos(2.0 * ph);
     }
     D3 velocityAt(double H, double h, double kx, double x, double ky, double y, double omega, double t, double phase,
                   double zz) const override {
         const double k = std::sqrt(kx * kx + ky * ky);
         const double ph = kx * x + ky * y - omega * t + phase;
-        const double u = H * 0.5 * omega * std::cos(ph) * std::cosh(k * zz) / std::sinh(k * h) +
-                         3.0 / 4.0 * H * H / 4.0 * omega * k * std::cosh(2.0 * k * zz) / pow4(std::sinh(k * h)) *
-                             std::cos(2.0 * ph);
-        const double w = H * 0.5 * omega * std::sin(ph) * std::sinh(k * zz) / std::sinh(k * h) +
-                         3.0 / 4.0 * H * H / 4.0 * omega * k * std::sinh(2.0 * k * zz) / pow4(std::sinh(k * h)) *
-                             std::sin(2.0 * ph);
+        const double u =
+            H * 0.5 * omega * std::cos(ph) * std::cosh(k * zz) / std::sinh(k * h) +
+            3.0 / 4.0 * H * H / 4.0 * omega * k * std::cosh(2.0 * k * zz) / pow4(std::sinh(k * h)) * std::cos(2.0 * ph);
+        const double w =
+            H * 0.5 * omega * std::sin(ph) * std::sinh(k * zz) / std::sinh(k * h) +
+            3.0 / 4.0 * H * H / 4.0 * omega * k * std::sinh(2.0 * k * zz) / pow4(std::sinh(k * h)) * std::sin(2.0 * ph);
         return project(u, w);
     }
 };
@@ -567,8 +566,8 @@ double B44(double h, double k) {
 double p55(double c, bool powForm) {
     const double c4 = powForm ? ipow(c, 4) : ipow(c, 4);
     const double c2 = powForm ? ipow(c, 2) : sqr(c);
-    return 192000 * ipow(c, 16) - 262720 * ipow(c, 14) + 83680 * ipow(c, 12) + 20160 * ipow(c, 10) -
-           7280 * ipow(c, 8) + 7160 * ipow(c, 6) - 1800 * c4 - 1050 * c2 + 225;
+    return 192000 * ipow(c, 16) - 262720 * ipow(c, 14) + 83680 * ipow(c, 12) + 20160 * ipow(c, 10) - 7280 * ipow(c, 8) +
+           7160 * ipow(c, 6) - 1800 * c4 - 1050 * c2 + 225;
 }
 double B55(double h, double k) {
     const SC q(h, k);
@@ -594,7 +593,8 @@ double C1(double h, double k) {
 double C1k(double h, double k) {
     const SC q(h, k);
     const double s = q.s, c = q.c, sk = h * s, ck = h * c;
-    return (4 * 8 * pow3(c) * ck - 2 * 8 * c * ck) / (8 * pow4(s)) - (8 * pow4(c) - 8 * sqr(c) + 9) * 4 * sk / (8 * pow5(s));
+    return (4 * 8 * pow3(c) * ck - 2 * 8 * c * ck) / (8 * pow4(s)) -
+           (8 * pow4(c) - 8 * sqr(c) + 9) * 4 * sk / (8 * pow5(s));
 }
 double p2(double c) {
     return 3840 * ipow(c, 12) - 4096 * ipow(c, 10) + 2592 * ipow(c, 8) - 1008 * ipow(c, 6) + 5944 * ipow(c, 4) -
@@ -680,10 +680,12 @@ struct StokesV : StokesI {
         const double a5u = 5 * 2 * pi / T / k * (l5 * a55);
         const double th = kx * x + ky * y - 2 * pi / T * t + phase;
         const double u = a1u * std::cosh(k * zz) * std::cos(th) + a2u * std::cosh(2 * k * zz) * std::cos(2 * th) +
-                         a3u * std::cosh(3 * k * zz) * std::cos(3 * th) + a4u * std::cosh(4 * k * zz) * std::cos(4 * th) +
+                         a3u * std::cosh(3 * k * zz) * std::cos(3 * th) +
+                         a4u * std::cosh(4 * k * zz) * std::cos(4 * th) +
                          a5u * std::cosh(5 * k * zz) * std::cos(5 * th);
         const double w = a1u * std::sinh(k * zz) * std::sin(th) + a2u * std::sinh(2 * k * zz) * std::sin(2 * th) +
-                         a3u * std::sinh(3 * k * zz) * std::sin(3 * th) + a4u * std::sinh(4 * k * zz) * std::sin(4 * th) +
+                         a3u * std::sinh(3 * k * zz) * std::sin(3 * th) +
+                         a4u * std::sinh(4 * k * zz) * std::sin(4 * th) +
                          a5u * std::sinh(5 * k * zz) * std::sin(5 * th);
         return project(u, w);
     }
@@ -691,8 +693,8 @@ struct StokesV : StokesI {
         double omega, kx, ky;
         waveNumbers(omega, kx, ky);
         for (label p = 0; p < nPaddle; ++p)
-            level[p] = waterDepthRef +
-                       tCoeff * eta5(waterDepthRef, kx, ky, wavePeriod, xPaddle[p], yPaddle[p], t, wavePhase);
+            level[p] =
+                waterDepthRef + tCoeff * eta5(waterDepthRef, kx, ky, wavePeriod, xPaddle[p], yPaddle[p], t, wavePhase);
     }
     void setVelocity(double t, double tCoeff, const std::vector<double>& level) override {
         double omega, kx, ky;
@@ -774,8 +776,7 @@ struct Cnoidal : Regular {
             double K, E;
             elliptic::KE(mE, K, E);
             const double L = K * std::sqrt(16.0 * pow3(d) * mE / (3.0 * H));
-            const double c =
-                std::sqrt(magG * d) * (1.0 - H / d / 2.0 + H / d / mE * (1.0 - 3.0 / 2.0 * E / K));
+            const double c = std::sqrt(magG * d) * (1.0 - H / d / 2.0 + H / d / mE * (1.0 - 3.0 / 2.0 * E / K));
             const double err = std::abs(T - L / c);
             if (err <= minErr) {
                 m = mE;
@@ -852,10 +853,9 @@ struct Cnoidal : Regular {
             paddleFace(level, i, fraction, zf);
             if (fraction > 0) {
                 const label p = faceToPaddle[i];
-                U[i] = scaled(
-                    fraction,
-                    velocityC(waveHeight, waterDepthRef, kx, ky, wavePeriod, xPaddle[p], yPaddle[p], t, zf),
-                    tCoeff);
+                U[i] = scaled(fraction,
+                              velocityC(waveHeight, waterDepthRef, kx, ky, wavePeriod, xPaddle[p], yPaddle[p], t, zf),
+                              tCoeff);
             }
         }
     }
@@ -907,10 +907,10 @@ struct StreamFunction : Regular {
             paddleFace(level, i, fraction, zf);
             if (fraction > 0) {
                 const label p = faceToPaddle[i];
-                U[i] = scaled(fraction,
-                              velocityS(waterDepthRef, kx, ky, wavePeriod, xPaddle[p], yPaddle[p], omega, t,
-                                        wavePhase, zf),
-                              tCoeff);
+                U[i] = scaled(
+                    fraction,
+                    velocityS(waterDepthRef, kx, ky, wavePeriod, xPaddle[p], yPaddle[p], omega, t, wavePhase, zf),
+                    tCoeff);
             }
         }
     }
@@ -959,8 +959,7 @@ struct IrregularMulti : Irregular {
         for (std::size_t i = 0; i < heights.size(); ++i)
             for (std::size_t j = 0; j < heights[i].size(); ++j) {
                 const double ks = kTwoPi / lengths[i][j], om = kTwoPi / periods[i][j];
-                const double ph =
-                    ks * x * std::cos(dirs[i][j]) + ks * y * std::sin(dirs[i][j]) - om * t + phases[i][j];
+                const double ph = ks * x * std::cos(dirs[i][j]) + ks * y * std::sin(dirs[i][j]) - om * t + phases[i][j];
                 const double H = heights[i][j], ksh = ks * h, ksz = ks * zz;
                 u += H * 0.5 * om * std::cos(ph) * (std::cosh(ksz) / std::sinh(ksh)) * std::cos(dirs[i][j]);
                 v += H * 0.5 * om * std::cos(ph) * (std::cosh(ksz) / std::sinh(ksh)) * std::sin(dirs[i][j]);
@@ -1010,9 +1009,9 @@ struct Solitary : Generation {
             paddleFace(level, i, fraction, zf);
             if (fraction > 0) {
                 const label p = faceToPaddle[i];
-                U[i] = scaled(
-                    fraction,
-                    velocityW(waveHeight, waterDepthRef, xPaddle[p], yPaddle[p], waveAngle, t, x0, zf), tCoeff);
+                U[i] =
+                    scaled(fraction, velocityW(waveHeight, waterDepthRef, xPaddle[p], yPaddle[p], waveAngle, t, x0, zf),
+                           tCoeff);
             }
         }
     }
@@ -1039,13 +1038,11 @@ struct Boussinesq : Solitary {
         d.z = -4 * sqr(a) * b * (std::exp(6 * a * Xa) - 11 * std::exp(4 * a * Xa) + 11 * ex - 1) / pow5(1 + ex);
         return d;
     }
-    D3 velocityW(double H, double h, double x, double y, double theta, double t, double X0,
-                 double zz) const override {
+    D3 velocityW(double H, double h, double x, double y, double theta, double t, double X0, double zz) const override {
         const double C = std::sqrt(magG * (H + h));
         const double e = etaW(H, h, x, y, theta, t, X0);
         const D3 d = deta(H, h, x, y, theta, t, X0);
-        const double u =
-            C * e / h * (1.0 - e / (4.0 * h) + sqr(h) / (3.0 * e) * (1.0 - 3.0 / 2.0 * sqr(zz / h)) * d.y);
+        const double u = C * e / h * (1.0 - e / (4.0 * h) + sqr(h) / (3.0 * e) * (1.0 - 3.0 / 2.0 * sqr(zz / h)) * d.y);
         const double w =
             -C * zz / h * ((1.0 - e / (2.0 * h)) * d.x + sqr(h) / 3.0 * (1.0 - 1.0 / 2.0 * sqr(zz / h)) * d.z);
         return project(u, w);
@@ -1069,8 +1066,7 @@ struct Grimshaw : Solitary {
         const double q2 = q * q;
         return h * (eps * s2 - 0.75 * eps2 * s2 * q2 + eps3 * (0.625 * s2 * q2 - 1.2625 * s2 * s2 * q2));
     }
-    D3 velocityW(double H, double h, double x, double y, double theta, double t, double X0,
-                 double zz) const override {
+    D3 velocityW(double H, double h, double x, double y, double theta, double t, double X0, double zz) const override {
         const double eps = H / h, eps2 = eps * eps, eps3 = eps * eps2;
         const double C = std::sqrt(magG * h) * std::sqrt(1.0 + eps - 0.05 * eps2 - (3.0 / 70.0) * eps3);
         const double ts = 3.5 * h / std::sqrt(eps);
@@ -1142,8 +1138,7 @@ struct McCowan : Solitary {
         const double Xa = -C * t + ts - X0 + x * std::cos(theta) + y * std::sin(theta);
         return solveEta(0.5 * H, h, Xa, m, n);
     }
-    D3 velocityW(double H, double h, double x, double y, double theta, double t, double X0,
-                 double zz) const override {
+    D3 velocityW(double H, double h, double x, double y, double theta, double t, double X0, double zz) const override {
         double m, n;
         mn(H, h, m, n);
         const double C = std::sqrt((magG * h) / m * std::tan(m));
@@ -1191,8 +1186,11 @@ std::unique_ptr<WaveModel::Impl> makeImpl(const std::string& t) {
 }  // namespace
 
 std::vector<std::string> availableWaveModels() {
-    return {"StokesI",  "StokesII", "StokesV",  "cnoidal", "streamFunction", "irregularMultiDirectional",
-            "Boussinesq", "Grimshaw", "McCowan", "shallowWaterAbsorption"};
+    return {"StokesI",        "StokesII",
+            "StokesV",        "cnoidal",
+            "streamFunction", "irregularMultiDirectional",
+            "Boussinesq",     "Grimshaw",
+            "McCowan",        "shallowWaterAbsorption"};
 }
 
 WaveModel::WaveModel(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}

@@ -90,7 +90,8 @@ std::string num(double v) {
 
 ExtractEulerianParticles::ExtractEulerianParticles(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1) io::refuse("functionObjects", dict.path() + ": extractEulerianParticles in decomposed runs");
+    if (parallel::nRanks() > 1)
+        io::refuse("functionObjects", dict.path() + ": extractEulerianParticles in decomposed runs");
     const PolyMesh& mesh = host.polyMesh();
     const auto& extras = host.caseRef().meshExtras();
     for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
@@ -190,7 +191,8 @@ ExtractEulerianParticles::ExtractEulerianParticles(Host& host, std::string name,
             s->readIfPresent("discardedVolume", discardedVolume_);
         }
     }
-    const std::string cloudDir = host.caseRef().dataDir() + "/" + host.startTimeName() + "/lagrangian/eulerianParticleCloud";
+    const std::string cloudDir =
+        host.caseRef().dataDir() + "/" + host.startTimeName() + "/lagrangian/eulerianParticleCloud";
     if (std::filesystem::exists(cloudDir + "/positions")) {
         io::refuse("functionObjects",
                    dict.path() + ": extractEulerianParticles restarted from a time with an eulerianParticleCloud");
@@ -358,8 +360,9 @@ void ExtractEulerianParticles::execute() {
         }
     }
     if (log_) {
-        host_.log() << "    Collected particles   : " << nCollected_ << "\n    Collected volume      : "
-                    << host_.num(collectedVolume_) << "\n    Discarded particles   : " << nDiscarded_
+        host_.log() << "    Collected particles   : " << nCollected_
+                    << "\n    Collected volume      : " << host_.num(collectedVolume_)
+                    << "\n    Discarded particles   : " << nDiscarded_
                     << "\n    Discarded volume      : " << host_.num(discardedVolume_)
                     << "\n    Particles in progress : " << particles_.size() << "\n\n";
     }
@@ -403,8 +406,8 @@ void ExtractEulerianParticles::write() {
     };
     // cloudProperties (all particles made so far, as v1912's counter).
     {
-        std::string s = io::fileHeader("dictionary", tn + "/uniform/lagrangian/eulerianParticleCloud", "cloudProperties",
-                                       opts);
+        std::string s =
+            io::fileHeader("dictionary", tn + "/uniform/lagrangian/eulerianParticleCloud", "cloudProperties", opts);
         s += "geometry        positions;\n\nprocessor0\n{\n    particleCount   " + std::to_string(particleCounter()) +
              ";\n}\n" + io::fileFooter();
         std::filesystem::create_directories(dir + "/uniform/lagrangian/eulerianParticleCloud");
