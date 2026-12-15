@@ -1,0 +1,1 @@
+- `vela singleCellMesh` prints OpenFOAM's warnings for files without a FoamFile header in its log.

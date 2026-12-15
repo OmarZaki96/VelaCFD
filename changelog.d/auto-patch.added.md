@@ -1,0 +1,1 @@
+- `vela autoPatch`: split the boundary into patches at feature edges, matching OpenFOAM v1912 (patch names, face order, written mesh).

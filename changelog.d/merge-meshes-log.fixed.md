@@ -1,0 +1,2 @@
+- `vela mergeMeshes` now writes OpenFOAM's full log (master/add case lines, patch names and dicts, zone names, name-clash notes) and follows `startFrom` for its output time.
+- Utility logs (subsetMesh, splitMeshRegions, reconstructParMesh, createBaffles, mergeOrSplitBaffles, setAlphaField, surfaceFeatureExtract, extrudeMesh) end with OpenFOAM's blank line after `End`.
