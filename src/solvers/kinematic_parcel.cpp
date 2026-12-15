@@ -57,8 +57,6 @@ KinematicParcelSolver::KinematicParcelSolver(const std::string& caseDir, std::os
           return s;
       }()) {
     const fv::FvContext& ctx = *ctx_;
-    if (parallel::active())
-        io::refuse("parallel", "Lagrangian clouds in decomposed (-parallel) runs are not supported yet");
     if (meshDynamic())
         io::refuse("dynamicMesh",
                    "kinematicParcelFoam on a moving mesh (constant/dynamicMeshDict) is not supported yet");
@@ -84,10 +82,10 @@ KinematicParcelSolver::KinematicParcelSolver(const std::string& caseDir, std::os
     mu_ = std::make_unique<fv::volScalarField>(ctx, "muc", rhoInf * nu, "calculated");
 
     polyGeometry_ = computeGeometry(*polyMesh_);
-    trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_);
+    trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_, nullptr, &case_.meshExtras());
     log_ << "Constructing kinematicCloud " << cloudName() << "\n";
     cloud_ = std::make_unique<lagrangian::KinematicCloud>(cloudName(), case_, *trackMesh_, g_, log_);
-    cloud_->readRestart(case_.dir() + "/" + startTimeName_);
+    cloud_->readRestart(case_.dataDir() + "/" + startTimeName_);
     // v2412's basicKinematicCloud has no collision model.
     if (!cloud_->collisionUName().empty())
         io::refuse("collisionModel", "constant/" + cloudName() +
@@ -101,7 +99,7 @@ KinematicParcelSolver::KinematicParcelSolver(const std::string& caseDir, std::os
                                          cloud_->alphacName() + ") in kinematicParcelFoam");
     cloud_->setCarrier(&rho_->internal(), &U_->internal(), &mu_->internal(), &U_->boundary());
     if (cloud_->needsPointValues("rho") || cloud_->needsPointValues("U") || cloud_->needsPointValues("mu")) {
-        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
+        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_, &case_.meshExtras());
         if (cloud_->needsPointValues("U") && pointInterp_->hasConstraintPatches())
             io::refuse("interpolationSchemes",
                        "cellPoint interpolation of U on a mesh with symmetry or wedge patches (point constraints) "

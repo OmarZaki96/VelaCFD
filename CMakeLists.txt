@@ -371,6 +371,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/ensight_write.cpp
   src/parallel/device_comm.cpp
   src/parallel/processor_patches.cpp
+  src/parallel/shared_points.cpp
   src/parallel/ami_halo.cpp
 )
 

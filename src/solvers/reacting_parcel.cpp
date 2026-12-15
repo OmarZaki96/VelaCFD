@@ -54,8 +54,6 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
       foundation_(foundationClouds(caseDir, spray)) {
     const fv::FvContext& ctx = *ctx_;
     const std::string app = spray ? "sprayFoam" : "reactingParcelFoam";
-    if (parallel::active())
-        io::refuse("parallel", "Lagrangian clouds in decomposed (-parallel) runs are not supported yet");
     if (thermo_->he().name() != "h" && thermo_->he().name() != "e")
         throw std::runtime_error(app + ": the energy must be h or e");
     const io::Dictionary& d = algorithmDict();
@@ -80,7 +78,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
         radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
 
     polyGeometry_ = computeGeometry(*polyMesh_);
-    trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_);
+    trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_, nullptr, &case_.meshExtras());
     log_ << (spray ? "\nConstructing spray cloud\n" : "\nConstructing reacting cloud\n");
     cloud_ = std::make_unique<lagrangian::KinematicCloud>(
         spray ? std::string("sprayCloud") : cloudName(), case_, *trackMesh_, g_, log_, "", false,
@@ -88,7 +86,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
         : foundation_ ? foundationCloudKind(case_, cloudName())
                       : lagrangian::CloudKind::reactingMultiphase,
         spray || (foundation_ && foundationCloudType(case_, cloudName()) == "sprayCloud"));
-    cloud_->readRestart(case_.dir() + "/" + startTimeName_);
+    cloud_->readRestart(case_.dataDir() + "/" + startTimeName_);
     // SLGThermo: the cloud reads the liquids and solids of the carrier's
     // thermophysicalProperties (its own copy of the file).
     for (const char* k : {"liquids", "solids"})
@@ -108,7 +106,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
                                  thermo_->settings().species, thermo_->settings().speciesProps, Y);
     }
     if (cloud_->needsPointValues("rho") || cloud_->needsPointValues("U") || cloud_->needsPointValues("mu")) {
-        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
+        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_, &case_.meshExtras());
         if (cloud_->needsPointValues("U") && pointInterp_->hasConstraintPatches())
             io::refuse("interpolationSchemes",
                        "cellPoint interpolation of U on a mesh with symmetry or wedge patches (point constraints) "
@@ -618,7 +616,7 @@ int ReactingParcelSolver::run() {
     startFunctionObjects();
     const auto write = [this] {
         writeFieldsRho();
-        cloud_->write(case_.dir() + "/" + io::timeName(time_->value(), case_.control()),
+        cloud_->write(case_.dataDir() + "/" + io::timeName(time_->value(), case_.control()),
                       case_.control().writePrecision);
         if (film_) film_->write(time_->value(), time_->timeIndex(), time_->deltaT());
     };
