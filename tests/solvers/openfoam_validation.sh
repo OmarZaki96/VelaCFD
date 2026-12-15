@@ -3347,15 +3347,15 @@ EOF
 potentialGate potentialBackwardStep "$potentialStep" "-writePhi -writephi -writep" p U Phi phi
 
 # overPotentialFoam: the cylinder tutorial (a cylinder mesh merged into a
-# background mesh) with the inverseDistance stencil instead of its
-# leastSquares one (not ported yet): the overset Phi matrix, three
+# background mesh) with its leastSquares stencil (overPotentialCylinder) and
+# with inverseDistance (overPotentialCylinderID): the overset Phi matrix, three
 # correctors restarting from flux(U), the overset interpolation of the
 # fields OpenFOAM creates (div(phi), div(phi,U), ...) and -writep. The cylinder
 # cells are skewed, so v1912's reconstruct and F & div(phi,U) hit the Debian
 # build's aliasing defect: Vela emulates it (VELA_EMULATE_V1912_ALIASING=3d).
 # p differs by about 2e-8 (an unexplained part of the defect).
-overPotentialGate() {
-    local name=overPotentialCylinder
+overPotentialGate() {  # name stencil-method
+    local name=$1
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then return; fi
     local s="$WORK/$name.src" c="$WORK/$name" v="$WORK/${name}_vela" k
     rm -rf "$s"; cp -r "$TUT/basic/overPotentialFoam/cylinder" "$s"; chmod -R u+w "$s"
@@ -3365,7 +3365,7 @@ overPotentialGate() {
         rm -rf 0 && cp -r 0.orig 0 && setFields > log.setFields 2>&1) ||
         { echo "$name: mesh preparation failed"; exit 1; }
     rm -rf "$c"; cp -r "$s/cylinderAndBackground" "$c"
-    fd -entry oversetInterpolation/method -set inverseDistance "$c/system/fvSchemes"
+    fd -entry oversetInterpolation/method -set "$2" "$c/system/fvSchemes"
     for k in Phi p; do
         fd -entry "solvers/$k" -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }" "$c/system/fvSolution"
     done
@@ -3390,7 +3390,8 @@ overPotentialGate() {
         echo "  must-fail control: detected (as required)"
     fi
 }
-overPotentialGate
+overPotentialGate overPotentialCylinder leastSquares
+overPotentialGate overPotentialCylinderID inverseDistance
 
 # dnsFoam: boxTurb16 (16^3 periodic box, initial field from boxTurb, Gauss
 # cubic convection) for 10 steps. Vela reproduces v1912's random forcing

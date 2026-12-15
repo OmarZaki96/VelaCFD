@@ -157,9 +157,9 @@ overset::InverseDistanceSettings readOversetSettings(const io::Dictionary& schem
     const io::Dictionary* d = schemes.findDict("oversetInterpolation");
     if (!d) throw std::runtime_error("system/fvSchemes: no oversetInterpolation dictionary");
     const std::string method = d->get<std::string>("method");
-    if (method != "inverseDistance" && method != "cellVolumeWeight") {
+    if (method != "inverseDistance" && method != "cellVolumeWeight" && method != "leastSquares") {
         io::refuse("overset", d->path() + "/method: " + method +
-                                  " is not supported yet (inverseDistance and cellVolumeWeight are)");
+                                  " is not supported yet (inverseDistance, leastSquares and cellVolumeWeight are)");
     }
     overset::InverseDistanceSettings s;
     s.method = method;
