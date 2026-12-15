@@ -277,7 +277,7 @@ void CompressibleSolver::correctReaction() {
             Array<scalar> dtc(nc);
             scalar* o = dtc.data();
             const scalar* rd = rDeltaT_.data();
-            const scalar mt = chem_.maxIntegrationTime;
+            const scalar mt = static_cast<scalar>(chem_.maxIntegrationTime);
             parallel_for(
                 nc, VELA_LAMBDA(label i) {
                     const scalar t = scalar(1) / rd[i];

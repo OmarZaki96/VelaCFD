@@ -66,6 +66,10 @@ struct OptionsHost {
     // Compressible solvers: the density's old-time level on the cells (null
     // before it exists), for fvc::ddt(rho, f) in options.
     std::function<const scalar*()> rhoOld = {};
+    // Euler-Euler solvers: the thermophysical model of a phase (options
+    // with a "phase" entry: limitTemperature, fixedTemperatureConstraint);
+    // null for an unknown phase.
+    std::function<const thermo::FluidThermo*(const std::string&)> phaseThermo = {};
     // The solver's flux phi (volumetric, or mass flux when rho is set).
     std::function<const surfaceScalarField*()> phi = {};
     // Multi-region cases: the region whose files the options read
@@ -204,6 +208,9 @@ public:
         host_.nut = std::move(nut);
     }
     const volScalarField* density() const { return rho_; }
+    void setPhaseThermo(std::function<const thermo::FluidThermo*(const std::string&)> f) {
+        host_.phaseThermo = std::move(f);
+    }
     void setOldDensity(std::function<const scalar*()> rhoOld) { host_.rhoOld = std::move(rhoOld); }
 
     // Sources of the equation of eqn.psi() (fvOptions(psi) on the right).
@@ -222,6 +229,10 @@ public:
     void constrain(fvScalarMatrix& eqn);
     void correct(volVectorField& psi);
     void correct(volScalarField& psi);
+    // The same for a field whose options name it differently from its own
+    // name (the Euler-Euler phases' energy, e.<phase>).
+    void constrain(fvScalarMatrix& eqn, const std::string& field);
+    void correct(volScalarField& psi, const std::string& field);
     void addSup(FvMatrix<SymmTensor>& eqn);
     void addSupKinematic(FvMatrix<SymmTensor>& eqn);
     void constrain(FvMatrix<SymmTensor>& eqn);
@@ -258,6 +269,18 @@ public:
 
 // Option type names VelaCFD implements (for `vela -help`).
 std::vector<std::string> supportedFvOptionTypes();
+
+// What VoFSolidificationMeltingSource (an option of compressibleInterFilmFoam
+// only) reads from the solver, bound once the solver's fields exist.
+struct VoFMeltingBinding {
+    const volScalarField* alpha1 = nullptr;        // the first phase's fraction
+    const thermo::FluidThermo* thermo1 = nullptr;  // the first phase's thermo (Cp)
+    const volScalarField* T = nullptr;             // the temperature
+    std::function<const scalar*()> rhoOld = {};    // the mixture density's old level
+    const FvSchemes* schemes = nullptr;            // the solver's schemes
+};
+// Binds `o` if it is a VoFSolidificationMeltingSource; false otherwise.
+bool bindVoFSolidificationMelting(FvOption& o, const VoFMeltingBinding& b);
 
 // Kernels and helpers shared by the option implementations.
 namespace options_detail {

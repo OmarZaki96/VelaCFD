@@ -79,8 +79,10 @@ fvSchemes. `ft` and `FSDomega` are written.
 ## Radiation
 
 `constant/radiationProperties` may select `none`, `P1` or `fvDOM` (see
-[radiation](heat-transfer.md)). With fvDOM, `absorptionEmissionModel` may be
-`constantAbsorptionEmission` or `greyMeanAbsorptionEmission`: the
+[radiation](heat-transfer.md), which also covers the banded models,
+`constantScatter` and the `mixtureFractionSoot` soot field). With fvDOM,
+`absorptionEmissionModel` may be `constantAbsorptionEmission` or
+`greyMeanAbsorptionEmission` (among others): the
 absorption coefficient is the sum over the listed species of their mole
 fraction times `p / 1 atm` times a polynomial in T (or 1/T with
 `invTemp true`), with the coefficients of the range that contains T

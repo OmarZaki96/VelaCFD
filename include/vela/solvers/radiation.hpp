@@ -64,8 +64,8 @@ public:
     void correct(long long timeIndex, bool finalIter);
     // EEqn == radiation->Sh(thermo, he).
     virtual void addSh(fv::fvScalarMatrix& E) const = 0;
-    // Fields written at write times.
-    virtual std::vector<io::FieldData> writeData() const = 0;
+    // Fields written at write times (the model's, then soot).
+    std::vector<io::FieldData> writeData() const;
     // Radiative heat flux on the boundary faces (qr), for coupled walls.
     virtual const fv::volScalarField& qr() const = 0;
     // Logs (and records for residualControl) the solves of G or the rays;
@@ -98,6 +98,18 @@ public:
     using WallEmissivityFn = std::function<std::vector<double>(label patchi)>;
     void setWallEmissivity(WallEmissivityFn f) { wallEmissivity_ = std::move(f); }
 
+    // sootModel mixtureFractionSoot<...> (v1912): an output field
+    // soot = sootMax mapField/mapFieldMax, set after every correct(); it
+    // does not enter the radiation. The solver of a singleStepReactingMixture
+    // supplies sootMax and mapFieldMax from its reaction (setSootSource);
+    // other solvers refuse it at the first correct().
+    struct SootSettings {
+        double nuSoot = 0, Wsoot = 0;
+        std::string mappingField;  // empty: the first product of the reaction
+    };
+    const SootSettings* soot() const { return sootOn_ ? &soot_ : nullptr; }
+    void setSootSource(const fv::volScalarField& mapField, double sootMax, double mapFieldMax);
+
 protected:
     const fv::volScalarField* Qdot_ = nullptr;
     WallEmissivityFn wallEmissivity_;
@@ -105,12 +117,24 @@ protected:
 
     explicit Radiation(long long solverFreq) : solverFreq_(solverFreq) {}
     virtual void calculate(bool finalIter) = 0;
+    virtual std::vector<io::FieldData> modelWriteData() const = 0;
     void logSolve(const std::vector<linalg::SolverPerformance>& perfs, std::ostream& log, int precision) const;
 
 private:
+    void initSoot(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime, const io::Dictionary& dict,
+                  std::ostream& log);
+    void correctSoot();
+
     long long solverFreq_ = 1;
     bool first_ = true;
     SolveLogger logger_;
+    bool sootOn_ = false;
+    SootSettings soot_;
+    io::FieldData sootData_;
+    std::unique_ptr<fv::volScalarField> sootField_;
+    std::vector<char> sootKeep_;  // per patch: 1 keeps its value (fixedValue)
+    const fv::volScalarField* sootMap_ = nullptr;
+    double sootMax_ = 0, sootMapMax_ = 1;
 };
 
 // Stefan-Boltzmann constant as OpenFOAM computes it from the constants of

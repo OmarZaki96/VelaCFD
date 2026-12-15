@@ -1,0 +1,1 @@
+- MRF zones in cases with cyclic, processor and processorCyclic patches, including zones cut by processor patches in decomposed runs (all solvers with MRF). Validated against OpenFOAM v1912's decomposed runs on mixerVessel2D (simpleFoam and pimpleFoam) and a reacting bubble column, and on a reacting bubble column with cyclic side walls next to the zone.

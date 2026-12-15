@@ -54,9 +54,9 @@ std::vector<T> patchEntry(const io::Dictionary& d, const char* key, std::size_t 
 
 // Whether OpenFOAM writes a "value" entry for this patch type.
 bool writesValue(const std::string& type) {
-    return !(type == "zeroGradient" || type == "noSlip" || type == "empty" || type == "symmetryPlane" ||
-             type == "symmetry" || type == "slip" || type == "extrapolatedCalculated" || type == "wedge" ||
-             type == "cyclic");
+    return !(type == "zeroGradient" || type == "fixedInternalValue" || type == "noSlip" || type == "empty" ||
+             type == "symmetryPlane" || type == "symmetry" || type == "slip" || type == "extrapolatedCalculated" ||
+             type == "wedge" || type == "cyclic");
 }
 
 bool isConstraint(const std::string& patchType) { return fv::isConstraintPatchType(patchType); }
@@ -167,8 +167,9 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
         // State written back by the condition (syringePressure's ams).
         for (const auto& [key, text] : pf.stateEntries()) pd.dict.setText(key, text);
         // Gradient set by the solver (fixedFluxPressure) is written back.
-        if (pd.type == "fixedFluxPressure" || pd.type == "constantAlphaContactAngle" ||
-            pd.type == "timeVaryingAlphaContactAngle" || pd.type == "dynamicAlphaContactAngle") {
+        if (pd.type == "fixedFluxPressure" || pd.type == "fixedFluxExtrapolatedPressure" ||
+            pd.type == "constantAlphaContactAngle" || pd.type == "timeVaryingAlphaContactAngle" ||
+            pd.type == "dynamicAlphaContactAngle") {
             if (const auto* m = dynamic_cast<const fv::MixedPatchField<T>*>(&pf)) {
                 const auto g = m->refGrad().toHost();
                 std::vector<double> gd;
@@ -324,7 +325,7 @@ void correctBoundaryKeepingFixedFluxValues(fv::volScalarField& p) {
     p.correctBoundaryConditions();
     for (label i = 0; i < p.nPatches(); ++i) {
         auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
-        if (!mp || mp->type() != "fixedFluxPressure" || mp->size() == 0) continue;
+        if (!mp || !fv::isFixedFluxPressure(*mp) || mp->size() == 0) continue;
         const label b0 = mp->boundaryStart();
         const scalar* sv = saved.data();
         scalar* pb = p.boundary().data();

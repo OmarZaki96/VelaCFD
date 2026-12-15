@@ -177,7 +177,7 @@ void LowReKEpsilon::correct(bool finalIter) {
         eqn.addSource(su, 1);
         if (kind_ == Kind::LienLeschziner) eqn.addSource(E, 1);
         relax(eqn, finalIter);
-        if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
+        if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
         bound(epsilon_, epsilonMin_);
     }

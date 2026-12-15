@@ -231,7 +231,7 @@ void CompressibleMultiphaseInterSolver::mixtureRho(Array<scalar>& cells, Array<s
 void CompressibleMultiphaseInterSolver::updateRho() {
     Array<scalar> c, b;
     mixtureRho(c, b);
-    rho_->internal() = std::move(c);
+    rho_->setInternal(c);  // keeps the ghost slots (coupled patches)
     rho_->boundary() = std::move(b);
     if (ctx_->nGhosts() > 0) rho_->updateGhosts();
 }

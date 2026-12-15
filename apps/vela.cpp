@@ -97,6 +97,7 @@
 #include "vela/utilities/pdr_set_fields.hpp"
 #include "vela/utilities/plot3d_to_foam.hpp"
 #include "vela/utilities/poly_dual_mesh.hpp"
+#include "vela/utilities/poly_hexcore_mesh.hpp"
 #include "vela/utilities/profiling_summary.hpp"
 #include "vela/utilities/reconstruct_par_mesh.hpp"
 #include "vela/utilities/refine_hex_mesh.hpp"
@@ -197,6 +198,7 @@ enum class Kind {
     buoyantPimple,
     chtSimple,
     cht,
+    chtTwoPhaseEuler,
     scalarTransport,
     solidDisplacement,
     solidEquilibriumDisplacement,
@@ -382,6 +384,8 @@ const std::vector<Application> applications = {
     {"overRhoSimpleFoam", Kind::overRhoSimple, "steady compressible on overset meshes"},
     {"chtMultiRegionSimpleFoam", Kind::chtSimple, "steady multi-region conjugate heat transfer (solid regions)"},
     {"chtMultiRegionFoam", Kind::cht, "transient multi-region conjugate heat transfer (solid regions)"},
+    {"chtMultiRegionTwoPhaseEulerFoam", Kind::chtTwoPhaseEuler,
+     "transient multi-region conjugate heat transfer with reacting two-phase Euler fluid regions (wall boiling)"},
 };
 
 // Applications on the roadmap, so the refusal can say when.
@@ -466,6 +470,7 @@ void printHelp() {
               << "  viewFactorsGen      view factors between agglomerated faces (radiation)\n"
               << "  mirrorMesh          mirror the mesh about a plane\n"
               << "  polyDualMesh        convert the mesh to its polyhedral dual\n"
+              << "  polyHexcoreMesh     mesh surfaces with an octree hex core (VelaCFD mesher)\n"
               << "  refineHexMesh       refine the cells of a cellSet 2x2x2 (hexRef8)\n"
               << "  extrudeToRegionMesh extrude face zones into a new region mesh (film, baffle layers)\n"
               << "  mergeMeshes      append the mesh of one case to another's\n"
@@ -687,6 +692,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::ChtMultiRegionSimpleSolver>(o, label.c_str(), out);
             case Kind::cht:
                 return apps::runSolver<solvers::ChtMultiRegionPimpleSolver>(o, label.c_str(), out);
+            case Kind::chtTwoPhaseEuler:
+                return apps::runSolver<solvers::ChtMultiRegionTwoPhaseEulerSolver>(o, label.c_str(), out);
             case Kind::scalarTransport:
                 return apps::runSolver<solvers::ScalarTransportSolver>(o, label.c_str(), out);
             case Kind::boundary:
@@ -946,6 +953,8 @@ int main(int argc, char** argv) {
         return utilities::runMirrorMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "polyDualMesh")
         return utilities::runPolyDualMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "polyHexcoreMesh")
+        return utilities::runPolyHexcoreMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "refineHexMesh")
         return utilities::runRefineHexMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "extrudeToRegionMesh")

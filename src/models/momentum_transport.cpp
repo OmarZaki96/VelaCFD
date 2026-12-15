@@ -158,6 +158,7 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
                                          "PDRkEpsilon",
                                          "buoyantKEpsilon",
                                          "kOmegaSST",
+                                         "kOmegaSSTSato",
                                          "RNGkEpsilon",
                                          "kOmega",
                                          "realizableKE",
@@ -244,6 +245,13 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
     }
     if (props.simulationType == "RAS" && props.model == "kOmegaSST") {
         return std::make_unique<KOmegaSST>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "kOmegaSSTSato") {
+        if (!mc.services.rho())
+            io::refuse("kOmegaSSTSato", props.file +
+                                            ": kOmegaSSTSato is a two-phase Euler model (OpenFOAM offers it to "
+                                            "twoPhaseEulerFoam and reactingTwoPhaseEulerFoam only)");
+        return std::make_unique<KOmegaSSTSato>(mc, props.coeffs);
     }
     if (props.simulationType == "RAS" && props.model == "kOmegaSSTSAS") {
         return std::make_unique<KOmegaSSTSAS>(mc, props.coeffs);

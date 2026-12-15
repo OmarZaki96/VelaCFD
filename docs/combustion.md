@@ -130,6 +130,7 @@ reversible:
 | `(ir)reversibleLandauTellerReaction` | Arrhenius times `exp(B/T^(1/3) + C/T^(2/3))` |
 | `(ir)reversibleJanevReaction` | Arrhenius times `exp(sum b_n log(T)^n)`, `b` nine coefficients |
 | `(ir)reversiblepowerSeriesReaction` | Arrhenius times `exp(sum coeffs_n/T^n)`, four coefficients |
+| `(ir)reversibleLangmuirHinshelwoodReaction` | `K0/(T (1 + K1 c_CO + K2 c_C3H6)^2 (1 + K3 c_CO^2 c_C3H6^2) (1 + K4 c_NO^0.7))`, `Ki = A_i exp(-Ta_i/T)` from `coeffs` (five `(A Ta)` pairs); the mechanism must have the species CO, C3H6 and NO |
 | `nonEquilibriumReversible{Arrhenius,thirdBodyArrhenius,LandauTeller,Janev,powerSeries}Reaction` | forward and reverse rates each from their own `forward` / `reverse` sub-dictionary |
 
 The reverse rate of a reversible reaction is `kf/max(Kc, 1e-6)`, with the

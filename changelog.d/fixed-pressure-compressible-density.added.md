@@ -1,0 +1,1 @@
+- `fixedPressureCompressibleDensity` boundary condition (cavitatingFoam's density: rholSat + psil (p - pSat) from the patch pressure at every update), validated against OpenFOAM v1912 on the throttle tutorial (case `throttleRhoBC` of the cavitatingFoam gate).

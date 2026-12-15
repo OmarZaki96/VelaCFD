@@ -136,7 +136,7 @@ name = "chem"
 title = "Single-cell chemistry (chemFoam) validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/combustion/chem_validation.sh"
-estimate = 10
+estimate = 12
 
 [[gate]]
 name = "adiabatic"
@@ -179,6 +179,13 @@ title = "Multi-region solver validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/cht/cht_validation.sh"
 estimate = 342
+
+[[gate]]
+name = "chtTwoPhaseEuler"
+title = "Two-phase Euler conjugate heat transfer validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/cht/two_phase_euler_validation.sh"
+estimate = 60
 
 [[gate]]
 name = "functionObjects"
@@ -237,6 +244,13 @@ name = "postprocessingUtilities"
 title = "Post-processing and miscellaneous utilities (profilingSummary, foamHelp, smapToFoam, engineCompRatio, noise, foamToTetDualMesh) validation against OpenFOAM"
 shard = "utilities"
 script = "tests/utilities/postprocessing_utilities_validation.sh"
+estimate = 30
+
+[[gate]]
+name = "polyHexcoreMesh"
+title = "polyHexcoreMesh quality, volume and determinism checks (checkMesh)"
+shard = "utilities"
+script = "tests/meshing/poly_hexcore_validation.sh"
 estimate = 30
 
 [[gate]]
@@ -314,28 +328,28 @@ name = "twoPhaseEuler"
 title = "Euler-Euler two-phase (twoPhaseEulerFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/multiphase/two_phase_euler_openfoam_validation.sh"
-estimate = 132
+estimate = 200
 
 [[gate]]
 name = "reactingTwoPhaseEuler"
 title = "Euler-Euler two-phase (reactingTwoPhaseEulerFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh"
-estimate = 209
+estimate = 440
 
 [[gate]]
 name = "reactingMultiphaseEuler"
 title = "Euler-Euler multiphase (reactingMultiphaseEulerFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/multiphase/reacting_multiphase_euler_openfoam_validation.sh"
-estimate = 47
+estimate = 105
 
 [[gate]]
 name = "multiphaseEuler"
 title = "Euler-Euler N-phase (multiphaseEulerFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/multiphase/multiphase_euler_openfoam_validation.sh"
-estimate = 15
+estimate = 24
 
 [[gate]]
 name = "stressAnalysis"
@@ -398,7 +412,7 @@ name = "interFilm"
 title = "compressibleInterFilmFoam (film and VOF transfer) against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/film/inter_film_validation.sh"
-estimate = 30
+estimate = 45
 
 [[gate]]
 name = "spray"
@@ -569,6 +583,13 @@ script = "tests/solvers/pressure_inlet_validation.sh"
 estimate = 120
 
 [[gate]]
+name = "fixedFluxExtrapolated"
+title = "fixedFluxExtrapolatedPressure (pimpleFoam, rhoPimpleFoam, buoyantPimpleFoam, interFoam) against OpenFOAM"
+shard = "solvers-1"
+script = "tests/solvers/fixed_flux_extrapolated_validation.sh"
+estimate = 60
+
+[[gate]]
 name = "generalBC"
 title = "General boundary conditions (uniformNormalFixedValue, fixedProfile, matchedFlowRateOutletVelocity, ...) against OpenFOAM"
 shard = "solvers-1"
@@ -601,6 +622,13 @@ name = "exprBC"
 title = "Expression boundary conditions (exprFixedValue, exprMixed) against OpenFOAM"
 shard = "solvers-2"
 script = "tests/solvers/expr_bc_validation.sh"
+estimate = 3
+
+[[gate]]
+name = "internalValueBC"
+title = "fixedInternalValue and mapped(Pushed)InternalValue conditions against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/internal_value_bc_validation.sh"
 estimate = 3
 
 [[gate]]
