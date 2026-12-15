@@ -5737,6 +5737,7 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
         const double meshDt0 = meshDeltaT_;
         double tSub = time - deltaT;
         if (mesh_.moving()) collision_->meshMoved();
+        collision_->resetStatus();
         for (label k = 0; k < nSub; ++k) {
             if (spans) {
                 const double dts = deltaT / static_cast<double>(nSub);
@@ -5750,6 +5751,7 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
             collision_->collide(parcels_, dt, *Ub_);
             halfStep(dt);
         }
+        collision_->checkStatus();
         if (spans) {
             mesh_.setStepFractionSpan(0, 1);
             meshDeltaT_ = meshDt0;

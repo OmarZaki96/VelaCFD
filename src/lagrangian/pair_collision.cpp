@@ -544,7 +544,28 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
     const bool eq = useEquivalentSize_, weq = wallUseEquivalentSize_;
     const scalar dt = deltaT;
     label* failed = failed_.data();
-    parallel_for(1, VELA_LAMBDA(label) { failed[0] = 0; });
+    if (pos_.size() < n) {
+        pos_ = Array<Vec3>(n);
+        omega_ = Array<Vec3>(n);
+        dEff_ = Array<scalar>(n);
+        mass_ = Array<scalar>(n);
+    }
+    Vec3* xs = pos_.data();
+    Vec3* om = omega_.data();
+    scalar* de = dEff_.data();
+    scalar* ms = mass_.data();
+    // Each parcel's position and size once, not once per neighbour.
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            xs[i] = position(m, st[i]);
+            const scalar di = dP[i];
+            const scalar mi = rhoP[i] * (kPi / scalar(6) * (di * di * di));
+            ms[i] = mi;
+            om[i] = L[i] / (scalar(0.1) * mi * (di * di));
+            scalar dEff = di;
+            if (eq) dEff *= std::cbrt(nPart[i] * vf);
+            de[i] = dEff;
+        });
     parallel_for(
         n, VELA_LAMBDA(label me) {
             Records R;
@@ -561,22 +582,18 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
                 R.wAcc[i] = false;
             }
             const label cell = st[me].cell;
-            const Vec3 xMe = position(m, st[me]);
+            const Vec3 xMe = xs[me];
             const scalar dMe = dP[me];
-            const scalar massMe = rhoP[me] * (kPi / scalar(6) * (dMe * dMe * dMe));
-            const Vec3 omegaMe = L[me] / (scalar(0.1) * massMe * (dMe * dMe));
-            scalar dEffMe = dMe;
-            if (eq) dEffMe *= std::cbrt(nPart[me] * vf);
+            const scalar massMe = ms[me];
+            const Vec3 omegaMe = om[me];
+            const scalar dEffMe = de[me];
             Vec3 F{0, 0, 0}, T{0, 0, 0};
 
             // PairSpringSliderDashpot::evaluatePair seen from this parcel
             // (as pA); for the other side the forces are exactly opposite.
             auto pair = [&](label o) {
-                const Vec3 xO = position(m, st[o]);
-                const Vec3 rAB = xMe - xO;
-                const scalar dO = dP[o];
-                scalar dEffO = dO;
-                if (eq) dEffO *= std::cbrt(nPart[o] * vf);
+                const Vec3 rAB = xMe - xs[o];
+                const scalar dEffO = de[o];
                 const scalar rMag = mag(rAB);
                 const scalar overlap = scalar(0.5) * (dEffMe + dEffO) - rMag;
                 if (!(overlap > 0)) return;
@@ -588,14 +605,14 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
                 const Vec3 rHat = rAB / (rMag + kVSmall);
                 const Vec3 UAB = U[me] - U[o];
                 const scalar Rr = scalar(0.5) * dEffMe * dEffO / (dEffMe + dEffO);
-                const scalar massO = rhoP[o] * (kPi / scalar(6) * (dO * dO * dO));
+                const scalar massO = ms[o];
                 const scalar M = massMe * massO / (massMe + massO);
                 const scalar kN = (scalar(4) / scalar(3)) * std::sqrt(Rr) * Estar;
                 const scalar etaN = alpha * std::sqrt(M * kN) * pow025(overlap);
                 Vec3 fN = rHat * (kN * std::pow(overlap, b) - etaN * dotOF(UAB, rHat));
                 fN *= forceCoeff;
                 F += fN;
-                const Vec3 omegaO = L[o] / (scalar(0.1) * massO * (dO * dO));
+                const Vec3 omegaO = om[o];
                 const Vec3 USlip = UAB - dotOF(UAB, rHat) * rHat - crossOF(dEffMe / 2 * omegaMe + dEffO / 2 * omegaO, rHat);
                 const int ri = R.matchPair(oid[o]);
                 if (ri < 0) return;
@@ -762,6 +779,14 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
             if (R.overflow || overflowSites) failed[0] = 1;
             if (badWallRecord) failed[0] = 2;
         });
+}
+
+void PairCollision::resetStatus() {
+    label* failed = failed_.data();
+    parallel_for(1, VELA_LAMBDA(label) { failed[0] = 0; });
+}
+
+void PairCollision::checkStatus() {
     const label fl = failed_.toHost()[0];
     if (fl == 1)
         throw std::runtime_error(file_ + ": a parcel has more collision contacts than VelaCFD keeps (" +

@@ -47,7 +47,12 @@ public:
     // f and torque of every parcel from its contacts (PairCollision::collide)
     // over a (sub-)step of deltaT; `wallU`: the carrier velocity on the
     // boundary faces (index face - nInternalFaces).
+    // Failures are flagged on the device; checkStatus() reports them.
     void collide(ParcelArrays& p, scalar deltaT, const Array<Vec3>& wallU);
+    // Before a step's move-collide sub-cycles: clears the failure flag.
+    void resetStatus();
+    // After them: one host copy of the flag, throws as OpenFOAM fails.
+    void checkStatus();
     // The mesh moved: the wall faces' centres and normals follow the points
     // (the interaction lists stay those of the mesh at construction, as
     // OpenFOAM's InteractionLists).
@@ -92,6 +97,10 @@ private:
     // Cell occupancy (parcel indices by cell, in parcel order).
     Array<label> occOffsets_, occ_, occFill_, occTot_;
     Array<label> failed_;
+    // Per-parcel values the pair loop reads for every neighbour: position,
+    // equivalent diameter, mass, angular velocity.
+    Array<Vec3> pos_, omega_;
+    Array<scalar> dEff_, mass_;
 };
 
 }  // namespace vela::lagrangian
