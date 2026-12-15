@@ -427,6 +427,9 @@ VELA_LAUNCH_INLINE void parallel_for(label n, F f) {
             return;
         }
     }
+    // Launched now: the launches queued before it go first (a lambda that is
+    // not trivially copyable, such as a __host__ __device__ one, is not queued).
+    if (!detail::capturing()) detail::flushDeferredLaunches();
     detail::countKernel();
     detail::profiled<F>([&] { detail::launchFor(n, f); });
 }
@@ -573,6 +576,9 @@ VELA_LAUNCH_INLINE void parallel_sum_to(label n, F f, T* out) {
             return;
         }
     }
+    // Launched now: the launches queued before it go first (a lambda that is
+    // not trivially copyable, such as a __host__ __device__ one, is not queued).
+    if (!detail::capturing()) detail::flushDeferredLaunches();
     detail::countKernel();
 #if defined(VELA_ENABLE_CUDA)
     detail::profiled<F>([&] { detail::launchSumTo<T>(n, f, out); });
@@ -786,6 +792,9 @@ VELA_LAUNCH_INLINE void single_block(F f) {
             return;
         }
     }
+    // Launched now: the launches queued before it go first (a lambda that is
+    // not trivially copyable, such as a __host__ __device__ one, is not queued).
+    if (!detail::capturing()) detail::flushDeferredLaunches();
     detail::countKernel();
     detail::profiled<F>([&] { detail::launchSingleBlock(f); });
 }
@@ -832,6 +841,9 @@ VELA_LAUNCH_INLINE void parallel_blocks(label nBlocks, F f) {
             return;
         }
     }
+    // Launched now: the launches queued before it go first (a lambda that is
+    // not trivially copyable, such as a __host__ __device__ one, is not queued).
+    if (!detail::capturing()) detail::flushDeferredLaunches();
     detail::countKernel();
     detail::profiled<F>([&] { detail::launchBlocks(nBlocks, f); });
 }
