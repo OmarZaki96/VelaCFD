@@ -963,6 +963,19 @@ void IncompressibleSolver::readRestartOldTimes() {
     readExtraRestartOldTimes();
 }
 
+namespace {
+// The ddt scheme kind of an entry, Euler for "none" (no time derivative:
+// steady and particle-only solvers), which parseDdtScheme refuses.
+fv::DdtScheme::Kind ddtKind(const fv::FvSchemes& schemes, const std::string& term) {
+    const std::string e = schemes.entry("ddtSchemes", term);
+    const std::size_t b = e.find_first_not_of(" \t");
+    if (b != std::string::npos && e.compare(b, 4, "none") == 0 &&
+        (e.size() == b + 4 || e.find_first_not_of(" \t;", b + 4) == std::string::npos))
+        return fv::DdtScheme::Kind::Euler;
+    return schemes.ddt(term).kind;
+}
+}  // namespace
+
 bool IncompressibleSolver::ddtBackward(const std::string& field) const {
     const io::Dictionary* d = schemes_.dict().findDict("ddtSchemes");
     if (!d) return false;
@@ -976,10 +989,10 @@ bool IncompressibleSolver::ddtBackward(const std::string& field) const {
         const std::size_t c = args.rfind(',');
         if ((c == std::string::npos ? args : args.substr(c + 1)) != field) continue;
         explicitEntry = true;
-        backward = backward || twoLevels(schemes_.ddt(key).kind);
+        backward = backward || twoLevels(ddtKind(schemes_, key));
     }
     if (explicitEntry) return backward;
-    return d->found("default") && twoLevels(schemes_.ddt("default").kind);
+    return d->found("default") && twoLevels(ddtKind(schemes_, "default"));
 }
 
 bool IncompressibleSolver::crankNicolson(const std::string& term) const {
@@ -1040,10 +1053,10 @@ bool IncompressibleSolver::ddtCrankNicolson(const std::string& field) const {
         const std::size_t c = args.rfind(',');
         if ((c == std::string::npos ? args : args.substr(c + 1)) != field) continue;
         explicitEntry = true;
-        cn = cn || schemes_.ddt(key).kind == fv::DdtScheme::Kind::CrankNicolson;
+        cn = cn || ddtKind(schemes_, key) == fv::DdtScheme::Kind::CrankNicolson;
     }
     if (explicitEntry) return cn;
-    return d->found("default") && schemes_.ddt("default").kind == fv::DdtScheme::Kind::CrankNicolson;
+    return d->found("default") && ddtKind(schemes_, "default") == fv::DdtScheme::Kind::CrankNicolson;
 }
 
 namespace {
@@ -1400,8 +1413,7 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
     if (transient && ddtU.kind != fv::DdtScheme::Kind::steadyState) {
         // Euler weights on the first time step only (see fvm::ddt): after a
         // restart without U_0/phi_0 the old-old levels are the old ones.
-        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward &&
-                              ((U.nOldTimes() >= 2 && nOldPhi_ >= 2) || time_->timeIndex() >= 2);
+        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward && time_->timeIndex() >= 2;
         const scalar dt = static_cast<scalar>(time_->deltaT());
         const scalar dt0 = static_cast<scalar>(time_->deltaT0());
         const scalar rDt = scalar(1) / dt;

@@ -1457,9 +1457,12 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
         return M;
     }
     // backwardDdtScheme: Euler weights on the first time step only (time
-    // index 1). The first step after a restart is backward, with the old-old
-    // level a copy of the old one unless the restart's <field>_0 was read.
-    if (s.kind == DdtScheme::Kind::backward && (psi.nOldTimes() >= 2 || psi.context().registry().timeIndex() >= 2)) {
+    // index 1), even when a <field>_0 was read at the start. The first step
+    // after a restart is backward, with the old-old level a copy of the old
+    // one unless the restart's <field>_0 was read. (A registry without a time
+    // index, 0: backward once two levels exist.)
+    const long long ti = psi.context().registry().timeIndex();
+    if (s.kind == DdtScheme::Kind::backward && (ti >= 2 || (ti == 0 && psi.nOldTimes() >= 2))) {
         if (dt0 <= 0) dt0 = dt;
         const scalar c = 1 + dt / (dt + dt0);
         const scalar c00 = dt * dt / (dt0 * (dt + dt0));

@@ -323,8 +323,7 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
         // backward ddt(U) (v1912 backwardDdtScheme::fvcDdtPhiCorr): Euler
         // weights on the first time step only; after a restart without
         // U_0/phi_0 the old-old levels are copies of the old ones.
-        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward &&
-                              ((U.nOldTimes() >= 2 && nOldPhi_ >= 2) || time_->timeIndex() >= 2);
+        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward && time_->timeIndex() >= 2;
         scalar c0 = 1, c00 = 0;
         if (backward) {
             const scalar dt = static_cast<scalar>(time_->deltaT());
