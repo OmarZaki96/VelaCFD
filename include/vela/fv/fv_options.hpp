@@ -79,6 +79,10 @@ struct OptionsHost {
     std::function<double()> deltaT = {};
     // controlDict writePrecision (files options write themselves).
     int writePrecision = 6;
+    // Compressible solvers: the `radiation` option (OpenFOAM's fv::radiation:
+    // radiationProperties' model, corrected and added to the energy
+    // equation) is applied by the solver itself; elsewhere it is refused.
+    bool radiationOption = false;
     // Two-phase VoF solvers (interFoam): the phase fractions and the phases'
     // constant kinematic viscosities (OpenFOAM 13 VoFTurbulenceDamping).
     struct VoFMixture {
@@ -274,6 +278,9 @@ public:
     // device array of the cells); false when no option has one.
     bool addMassSource(scalar* S);
     bool hasMassSources() const;
+    // The name of the `radiation` option, or empty (see
+    // OptionsHost::radiationOption).
+    const std::string& radiationOption() const { return radiationOption_; }
     void constrain(fvVectorMatrix& eqn);
     void constrain(fvScalarMatrix& eqn);
     void correct(volVectorField& psi);
@@ -302,6 +309,7 @@ private:
     const volScalarField* rho_ = nullptr;
     io::Dictionary dict_;
     std::vector<std::unique_ptr<FvOption>> options_;
+    std::string radiationOption_;
     bool checked_ = false;
 };
 

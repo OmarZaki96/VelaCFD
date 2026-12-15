@@ -292,7 +292,7 @@ public:
     // combustion->correct() and Qdot before the species equations (the
     // chemistry, when on).
     virtual void correctCombustion() {
-        if (chemistry_) correctReaction();
+        if (chemistry_ || kappa_) correctReaction();
     }
     // == R(Yi) of the combustion model other than the chemistry's.
     virtual void addSpecieReactionRate(fv::fvScalarMatrix& /*eqn*/, label /*specie*/) {}

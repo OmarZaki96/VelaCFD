@@ -121,7 +121,11 @@ sootModel       none;
   `constant/boundaryRadiationProperties` (`type lookup; emissivity ...;`).
 - **P1 absorption**: `constantAbsorptionEmission`, or
   `multiBandAbsorptionEmission` (`absorptivity` and `emissivity` lists;
-  P1 uses the first band's values and no emission source `E`). With
+  P1 uses the first band's values and no emission source `E`), or
+  `greyMeanAbsorptionEmission` in the multi-species solvers (the per-cell
+  absorption of the species as for fvDOM, boundary values from the
+  adjacent cell, `gammaRad` per cell and per face, and `E = EhrrCoeff
+  Qdot`, as OpenFOAM v1912). With
   several bands the walls need as many: `opaqueDiffusive` with
   `wallAbsorptionEmissionModel { type multiBandAbsorption; }`, whose first
   emissivity the Marshak condition uses (v1912 refuses `lookup` walls

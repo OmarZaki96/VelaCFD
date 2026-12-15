@@ -64,6 +64,9 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
                          algorithm == "PIMPLE" && region.empty() && !movingMesh && !overset && !reacting),
       reacting_(reacting) {
     // createRadiationModel.H.
+    if (!fvOptions_->radiationOption().empty())
+        io::refuse("fvOptions", "the radiation option with a solver that has its own radiation model "
+                                "(radiationProperties already applies)");
     radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
     if (radiation_)
         radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });

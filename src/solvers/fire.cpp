@@ -438,6 +438,9 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
     if (!mrf_->empty()) io::refuse("MRFProperties", "fireFoam with MRF zones is not supported yet");
 
     // createRadiationModel.H (corrected before the energy equation).
+    if (!fvOptions_->radiationOption().empty())
+        io::refuse("fvOptions", "the radiation option with a solver that has its own radiation model "
+                                "(radiationProperties already applies)");
     radiation_ = Radiation::New(ctx, case_, schemes_, startTimeName_, *thermo_, log_);
     if (radiation_) {
         radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
