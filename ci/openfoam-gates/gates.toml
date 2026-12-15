@@ -258,7 +258,7 @@ name = "interFoam"
 title = "Two-phase (interFoam) validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/multiphase/openfoam_validation.sh"
-estimate = 760
+estimate = 800
 
 [[gate]]
 name = "compressibleMultiphase"

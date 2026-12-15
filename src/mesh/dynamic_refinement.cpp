@@ -10,6 +10,10 @@ namespace vela {
 DynamicRefinement::DynamicRefinement(const PolyMesh& mesh, DynamicRefinementControls controls)
     : controls_(std::move(controls)), hex_(mesh) {}
 
+DynamicRefinement::DynamicRefinement(const PolyMesh& mesh, const std::vector<label>& cellLevel,
+                                     const std::vector<label>& pointLevel, DynamicRefinementControls controls)
+    : controls_(std::move(controls)), hex_(mesh, cellLevel, pointLevel) {}
+
 namespace {
 
 // Face-neighbour layer around marked cells (dynamicRefineFvMesh::extendMarkedCells),
