@@ -650,7 +650,10 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::
             default:
                 // A jump cyclic temperature (fixedJump, uniformJump, fan):
                 // energyJump, as OpenFOAM's heBoundaryTypes.
-                s.type = dynamic_cast<const fv::JumpCyclicPatchField*>(&pf) ? "energyJump" : pf.type();
+                {
+                    const auto* jc = dynamic_cast<const fv::JumpCyclicPatchField*>(&pf);
+                    s.type = jc ? (jc->ami() ? "energyJumpAMI" : "energyJump") : pf.type();
+                }
                 break;
         }
     }
@@ -1114,6 +1117,7 @@ void FluidThermo::updateEnergyJumps() {
         scalar* hjump = hj->energyJump().data();
         const label s0 = hj->start(), b0 = hj->boundaryStart();
         parallel_for(hj->size(), VELA_LAMBDA(label k) { hjump[k] = mv.cell(m.owner[s0 + k]).HE(pb[b0 + k], Tj[k]); });
+        hj->refreshNeighbourJump();
     }
 }
 
