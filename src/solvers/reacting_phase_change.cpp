@@ -21,6 +21,7 @@
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 
@@ -66,9 +67,18 @@ void TwoPhaseEulerSolver::readSaturation(const io::Dictionary& pp, const std::st
         std::vector<scalar> xs(x.begin(), x.end());
         satX_ = Array<scalar>(xs);
         satY_ = Array<scalar>(y);
+    } else if (st == "polynomial") {
+        // Tsat = C<8>.value(p): c0 + c1 p + ... + c7 p^7 (Polynomial::value,
+        // powers by repeated products).
+        saturationType_ = 3;
+        const std::vector<double> c = sd.get<std::vector<double>>("C<8>");
+        if (c.size() != 8) throw std::runtime_error(src + ": saturationModel polynomial: C<8> needs 8 coefficients");
+        std::vector<scalar> cs(c.begin(), c.end());
+        satY_ = Array<scalar>(cs);
     } else {
+        // (AntoineExtended and ArdenBuck have no Tsat in v1912.)
         io::refuse("saturationModel",
-                   src + ": saturation model " + st + " is not implemented yet (constant, Antoine, function1)");
+                   src + ": saturation model " + st + " is not implemented (constant, Antoine, function1, polynomial)");
     }
     // fieldRelaxationFactor("iDmdt"): required.
     const double r = fv::relaxFactor(case_.fvSolution(), "fields", "iDmdt", false);
@@ -252,6 +262,21 @@ void TwoPhaseEulerSolver::saturationTemperature(const scalar* p, label n, scalar
         parallel_for(n, VELA_LAMBDA(label c) { o[c] = B / (std::log(p[c]) - A) - C; });
         return;
     }
+    if (saturationType_ == 3) {
+        const scalar* cc = satY_.data();
+        parallel_for(
+            n, VELA_LAMBDA(label c) {
+                const scalar x = p[c];
+                scalar val = cc[0];
+                scalar powX = 1;
+                for (int i = 1; i < 8; ++i) {
+                    powX *= x;
+                    val += cc[i] * powX;
+                }
+                o[c] = val;
+            });
+        return;
+    }
     // OpenFOAM's TableBase: clamped at the ends, else the interval of the
     // last abscissa below p, w0 = (x1 - p)/(x1 - x0), w0 y0 + (1 - w0) y1.
     const scalar* x = satX_.data();
@@ -317,10 +342,6 @@ void TwoPhaseEulerSolver::initPairInterfaceThermo() {
 }
 
 void TwoPhaseEulerSolver::correctInterfaceThermo() {
-    if (interfaceComposition_) {
-        correctCompositionInterfaceThermo();
-        return;
-    }
     for (pcCur_ = 0; pcCur_ < pcPairs_.size(); ++pcCur_) correctPairInterfaceThermo();
     pcCur_ = 0;
 }
@@ -385,11 +406,13 @@ void TwoPhaseEulerSolver::correctPairInterfaceThermo() {
             m[c] = (scalar(1) - rel) * md + rel * mNew;
         });
     const auto stats = [&](const scalar* x) {
-        const scalar mn = minOf(nc, x);
-        const scalar hi =
-            parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return x[c]; }, std::numeric_limits<scalar>::lowest());
-        const scalar sum = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return x[c]; });
-        log_ << ": min = " << num(mn) << ", mean = " << num(sum / static_cast<scalar>(nc)) << ", max = " << num(hi);
+        // Over all processes of a decomposed run (OpenFOAM's gMin, gAverage, gMax).
+        const scalar mn = parallel::min(minOf(nc, x));
+        const scalar hi = parallel::max(
+            parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return x[c]; }, std::numeric_limits<scalar>::lowest()));
+        scalar sn[2] = {parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return x[c]; }), static_cast<scalar>(nc)};
+        parallel::sum(sn, 2);
+        log_ << ": min = " << num(mn) << ", mean = " << num(sn[0] / sn[1]) << ", max = " << num(hi);
     };
     log_ << "Tf." << pcp().name;
     stats(tf);
@@ -398,7 +421,7 @@ void TwoPhaseEulerSolver::correctPairInterfaceThermo() {
         const fv::FvView v = ctx_->view();
         log_ << "iDmdt." << pcp().name;
         stats(m);
-        const scalar I = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c] * m[c]; });
+        const scalar I = parallel::sum(parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c] * m[c]; }));
         log_ << ", integral = " << num(I) << "\n";
     }
     correctWallPhaseChange();
@@ -407,17 +430,18 @@ void TwoPhaseEulerSolver::correctPairInterfaceThermo() {
         const scalar* w = pcp().wDmdt.data();
         log_ << "wDmdt." << pcp().name;
         stats(w);
-        const scalar I = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c] * w[c]; });
+        const scalar I = parallel::sum(parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c] * w[c]; }));
         log_ << ", integral = " << num(I) << "\n";
     }
 }
 
-void TwoPhaseEulerSolver::phaseChangeDmdt(int i, Array<scalar>& dmdt) const {
+void TwoPhaseEulerSolver::phaseChangeDmdt(int i, Array<scalar>& dmdt, bool accumulate) const {
     // ThermalPhaseChangePhaseSystem::dmdts(): + iDmdt into each pair's
     // phase1 and - iDmdt into its phase2, pair by pair, then wDmdt the same
-    // way (pairs with boiling walls).
+    // way (pairs with boiling walls); onto dmdt as it is when accumulating
+    // (the population balance's pDmdt come first).
     const label nc = ctx_->nCells();
-    zeroedArrayS(dmdt, nc);
+    if (!accumulate) zeroedArrayS(dmdt, nc);
     scalar* o = dmdt.data();
     for (int pass = 0; pass < 2; ++pass)
         for (const PcPair& pr : pcPairs_) {
@@ -479,32 +503,75 @@ void TwoPhaseEulerSolver::phaseChangeHeatTransfer(int i, Array<scalar>& hD, Arra
             });
     }
     pcCur_ = keep;
-    for (const PcPair& pr : pcPairs_) {
-        if (pr.a != i && pr.b != i) continue;
-        const scalar* tf = pr.Tf.data();
-        const scalar* m = pr.wall ? pr.dmdt.data() : pr.iDmdt.data();
-        const scalar* K1 = phases_[static_cast<std::size_t>(pr.a)].K->internal().data();
-        const scalar* K2 = phases_[static_cast<std::size_t>(pr.b)].K->internal().data();
-        if (i == pr.a)
-            parallel_for(
-                nc, VELA_LAMBDA(label c) {
-                    const scalar V = v.m.V[c];
-                    const scalar hTf = mv.cell(c).HE(p[c], tf[c]);
-                    const scalar d21 = maxS(m[c], scalar(0));
-                    D[c] = D[c] + -(V * d21);
-                    S[c] = S[c] + -(V * (d21 * (K2[c] - K1[c])));
-                    S[c] = S[c] - V * (d21 * hTf);
-                });
-        else
-            parallel_for(
-                nc, VELA_LAMBDA(label c) {
-                    const scalar V = v.m.V[c];
-                    const scalar hTf = mv.cell(c).HE(p[c], tf[c]);
-                    const scalar d12 = minS(m[c], scalar(0));
-                    D[c] = D[c] - -(V * d12);
-                    S[c] = S[c] - -(V * (d12 * (K1[c] - K2[c])));
-                    S[c] = S[c] + V * (d12 * hTf);
-                });
+    // Pass 2 runs over the phase pairs in order: the phase change pairs
+    // (he(p, Tf)) and, with several velocity groups, the population
+    // balance's pairs without a heat transfer model (pDmdt; the other
+    // phase's he):
+    //   phase 1: += -fvm::Sp(dmdt21, he1) + dmdt21 (K2 - K1) + dmdt21 he2
+    //   phase 2: -= -fvm::Sp(dmdt12, he2) + dmdt12 (K1 - K2) + dmdt12 he1
+    const bool multiVg = popBal_.on && popBal_.vgs.size() > 1;
+    const std::size_t nq = multiphaseSystem_ ? mpairs_.size() : 1;
+    for (std::size_t q = 0; q < nq; ++q) {
+        const PcPair* found = nullptr;
+        for (const PcPair& pr : pcPairs_)
+            if (!multiphaseSystem_ || pr.mpair == static_cast<int>(q)) found = &pr;
+        if (found) {
+            const PcPair& pr = *found;
+            if (pr.a != i && pr.b != i) continue;
+            const scalar* tf = pr.Tf.data();
+            const scalar* m = pr.wall ? pr.dmdt.data() : pr.iDmdt.data();
+            const scalar* K1 = phases_[static_cast<std::size_t>(pr.a)].K->internal().data();
+            const scalar* K2 = phases_[static_cast<std::size_t>(pr.b)].K->internal().data();
+            if (i == pr.a)
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        const scalar V = v.m.V[c];
+                        const scalar hTf = mv.cell(c).HE(p[c], tf[c]);
+                        const scalar d21 = maxS(m[c], scalar(0));
+                        D[c] = D[c] + -(V * d21);
+                        S[c] = S[c] + -(V * (d21 * (K2[c] - K1[c])));
+                        S[c] = S[c] - V * (d21 * hTf);
+                    });
+            else
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        const scalar V = v.m.V[c];
+                        const scalar hTf = mv.cell(c).HE(p[c], tf[c]);
+                        const scalar d12 = minS(m[c], scalar(0));
+                        D[c] = D[c] - -(V * d12);
+                        S[c] = S[c] - -(V * (d12 * (K1[c] - K2[c])));
+                        S[c] = S[c] + V * (d12 * hTf);
+                    });
+            continue;
+        }
+        if (!multiVg || !multiphaseSystem_) continue;
+        const MPair& mp = mpairs_[q];
+        for (const PopulationBalance::MassPair& m : popBal_.pDmdt) {
+            if (m.m.empty() || !((m.a == mp.a && m.b == mp.b) || (m.a == mp.b && m.b == mp.a))) continue;
+            if (m.a != i && m.b != i) continue;
+            const scalar* md = m.m.data();
+            const scalar* heO = phases_[static_cast<std::size_t>(i == m.a ? m.b : m.a)].thermo->he().internal().data();
+            const scalar* K1 = phases_[static_cast<std::size_t>(m.a)].K->internal().data();
+            const scalar* K2 = phases_[static_cast<std::size_t>(m.b)].K->internal().data();
+            if (i == m.a)
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        const scalar V = v.m.V[c];
+                        const scalar d21 = maxS(md[c], scalar(0));
+                        D[c] = D[c] + -(V * d21);
+                        S[c] = S[c] + -(V * (d21 * (K2[c] - K1[c])));
+                        S[c] = S[c] - V * (d21 * heO[c]);
+                    });
+            else
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        const scalar V = v.m.V[c];
+                        const scalar d12 = minS(md[c], scalar(0));
+                        D[c] = D[c] - -(V * d12);
+                        S[c] = S[c] - -(V * (d12 * (K1[c] - K2[c])));
+                        S[c] = S[c] + V * (d12 * heO[c]);
+                    });
+        }
     }
     for (const PcPair& pr : pcPairs_) {
         if (pr.a != i && pr.b != i) continue;

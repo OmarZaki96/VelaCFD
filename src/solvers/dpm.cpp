@@ -68,12 +68,12 @@ Array<scalar> ddtPlusDiv(const Array<scalar>& a, const Array<scalar>& a0, scalar
 }  // namespace
 
 std::string& DPMSolver::cloudName() {
-    static std::string name = "kinematicCloud";
+    static thread_local std::string name = "kinematicCloud";
     return name;
 }
 
 bool& DPMSolver::mppic() {
-    static bool on = false;
+    static thread_local bool on = false;
     return on;
 }
 
@@ -94,7 +94,7 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log)
 
     log_ << "Reading transportProperties\n\n";
     {
-        static io::Dictionary tp;
+        static thread_local io::Dictionary tp;
         tp = readConstant(case_.dir(), "transportProperties", true);
         (void)tp.get<std::string>("continuousPhase");
         const std::string model = tp.getOrDefault<std::string>("transportModel", "Newtonian");
@@ -594,7 +594,7 @@ void DPMSolver::correctPressureDPM(fv::fvVectorMatrix& UcEqn, bool finalInner) {
         Vec3* hbb = HbyA.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
-            if (pf.assignable() || pf.isEmpty()) continue;
+            if (pf.assignable() || pf.isEmpty() || fv::extrapolatesHbyA(*p_, i)) continue;
             const label b0 = pf.boundaryStart();
             parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
         }
@@ -648,7 +648,7 @@ void DPMSolver::correctPressureDPM(fv::fvVectorMatrix& UcEqn, bool finalInner) {
     // constrainPressure(p, Uc, phiHbyA, rAUcf).
     for (label i = 0; i < p.nPatches(); ++i) {
         auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
-        if (!mp || mp->type() != "fixedFluxPressure" || mp->size() == 0) continue;
+        if (!mp || !fv::isFixedFluxPressure(*mp) || mp->size() == 0) continue;
         const label s0 = mp->start(), b0 = mp->boundaryStart();
         const scalar* ph = phiHbyA.values().data();
         const Vec3* ub = U.boundary().data();

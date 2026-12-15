@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "vela/functionObjects/population_balance_view.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_matrix.hpp"
 #include "vela/fv/fv_options.hpp"
@@ -46,6 +47,7 @@ class Chemistry;
 namespace vela::solvers {
 
 class LaplacianMotion;
+class InterfaceTracking;
 class BodyMotion;
 struct MeshRefinement;
 
@@ -79,7 +81,17 @@ public:
     bool writeTime() const { return writeTime_; }
     void setDeltaT(double dt, bool adjustToWrite = true);
     // Replaces every deltaT the solver sets by f(time) (setTimeStep).
-    void setDeltaTFunction(std::function<double(double)> f) { dtFunction_ = std::move(f); }
+    // OpenFOAM builds the function objects when the time step is first
+    // adjusted (functionObjectList::adjustTimeStep reads them): if the
+    // solver already adjusted the step at this index (setInitialDeltaT),
+    // the function acts on it now, as it did there.
+    void setDeltaTFunction(std::function<double(double)> f) {
+        dtFunction_ = std::move(f);
+        if (adjustIndex_ == index_ && dtFunctionIndex_ != index_) {
+            dtFunctionIndex_ = index_;
+            dt_ = dtFunction_(t_);
+        }
+    }
     // Force a write at the current time (writeNow / converged).
     void forceWrite() { writeTime_ = true; }
     // Jump to an existing time (post-processing).
@@ -106,6 +118,8 @@ private:
     bool writeTime_ = false;
     std::string name_;
     std::function<double(double)> dtFunction_;
+    long long dtFunctionIndex_ = -1;  // the time index setTimeStep last acted at
+    long long adjustIndex_ = -1;      // the time index of the last adjusting setDeltaT
 };
 
 // What a solver rebuilt on a refined mesh takes over from the solver it
@@ -537,6 +551,8 @@ protected:
         // An engine mesh (coldEngineFoam, XiEngineFoam): the motion of
         // constant/engineGeometry instead of a dynamicMeshDict.
         bool engineMesh = false;
+        // The solver tracks free surfaces (interfaceTrackingFvMesh; pimpleFoam).
+        bool interfaceTracking = false;
         // The velocity and flux of one phase of a multiphase solver
         // (DPMFoam's continuous phase): U.<phase> and phi.<phase>.
         std::string phase = {};
@@ -551,6 +567,14 @@ protected:
     // Further face-flux fields for function objects (rhoPhi).
     virtual const fv::surfaceScalarField* findExtraSurfaceField(const std::string& /*name*/) const {
         return nullptr;
+    }
+    // The phaseForces function object's fields of one phase (reacting
+    // Euler solvers); false if the solver has none.
+    virtual bool phaseForceFields(const std::string& /*phase*/, std::vector<io::FieldData>& /*out*/) { return false; }
+    // A population balance for the sizeDistribution function object.
+    virtual bool populationBalanceView(const std::string& /*name*/,
+                                       functionObjects::PopulationBalanceView& /*out*/) const {
+        return false;
     }
     // Further fields written at write times.
     virtual void extraWriteData(std::vector<io::FieldData>& /*data*/) const {}
@@ -610,14 +634,19 @@ protected:
     // ---- moving mesh (see the public methods) ----
     std::unique_ptr<fv::MeshMotion> motion_;
     std::unique_ptr<LaplacianMotion> laplacianMotion_;  // Laplacian motion solvers
+    std::unique_ptr<InterfaceTracking> interfaceTracking_;  // interfaceTrackingFvMesh
     // dynamicMultiMotionSolverFvMesh: per part, its Laplacian solver (null
     // for a solid body).
     std::vector<std::unique_ptr<LaplacianMotion>> partMotions_;
     // sixDoFRigidBodyMotion: the body (made at the first move) and the fluid
     // force on its patches.
     std::unique_ptr<BodyMotion> bodyMotion_;
-    std::unique_ptr<functionObjects::PatchForces> bodyForces_;
+    std::vector<std::unique_ptr<functionObjects::PatchForces>> bodyForces_;
     void moveBodies(bool firstIter);
+    // The body motion's new points (it is made on the first call).
+    std::vector<Vec3> bodyPoints(const fv::MeshMotion& motion, bool firstIter);
+    // Velocities bodies publish (sixDoF CofGvelocity) for drivenLinearMotion.
+    std::map<std::string, Vec3> publishedVelocities_;
     functionObjects::Host& functionObjectHost();
     void writeBodyState() const;
     std::unique_ptr<PolyMesh> movedMesh_;  // the mesh at the current points
@@ -628,11 +657,18 @@ protected:
     std::vector<Vec3> stepStartPoints_;  // the points at the start of the time step
     long long motionTimeIndex_ = -1;     // time step of the last move
     Array<Vec3> Uf_, UfOld_;             // mesh-face velocity and its old time level
+    Array<Vec3> UfOldOld_;               // and the level before (backward ddt)
+    int nOldUf_ = 0;                     // old levels of Uf stored (0..2)
     // The compressible solvers keep the face momentum rhoUf in Uf_ (created
     // by the solver once rho exists, written as rhoUf).
     bool momentumUf_ = false;
     bool writeFaceVelocity_ = true;  // Uf/rhoUf written (not by rhoCentralDyMFoam)
     Array<scalar> meshPhi_;  // swept volume / deltaT per face
+    // fvc::meshPhi(U) with a backward ddt(U): c meshPhi - c00 (previous
+    // step's meshPhi); empty when it equals meshPhi_ (Euler).
+    Array<scalar> meshPhiPrev_;
+    Array<scalar> meshPhiDdt_;
+    bool meshPhiBackward_ = false;
     // interFoam with correctPhi: 1/A of the last pressure corrector (1 at
     // the start), whose interpolate is CorrectPhi's rAUf; null: rAUf = 1.
     std::unique_ptr<fv::volScalarField> motionRAU_;
@@ -689,7 +725,7 @@ protected:
     Array<scalar> cnCorrPhi_;
     // Moving mesh: ddtCorrDdt0(Uf) (all faces) and Uf's old-old level, which
     // exists from the correction's first advance on (as OpenFOAM's).
-    Array<Vec3> cnCorrUf_, UfOldOld_;
+    Array<Vec3> cnCorrUf_;
     bool hasUfOldOld_ = false;
     long long cnCorrIndex_ = -1, cnCorrSteps_ = 0;
     // Crank-Nicolson flux correction: the time index of its first advance

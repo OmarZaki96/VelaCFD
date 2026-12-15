@@ -1,0 +1,1 @@
+- reactingTwoPhaseEulerFoam and reactingMultiphaseEulerFoam cases: `phaseTransfer` with the `deposition` model (blended droplet deposition onto a surface phase, in the pressure, momentum and energy equations; pU and faceMomentum).

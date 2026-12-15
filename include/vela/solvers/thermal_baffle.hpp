@@ -46,7 +46,11 @@ public:
         label nbrPatch = -1;
         Array<label> nbrFace;  // mesh face of the other side, per face
         Array<scalar> KDs;     // kappa_solid/thickness, per face
-        Array<scalar> halfQs;  // qs/(2 KDs), per face
+        Array<scalar> halfQs;  // qs/(2 KDs), per face (power solid: qs/2)
+        // hPowerSolidThermoPhysics: KDs holds kappa0/thickness, and kappa
+        // follows (T/Tref)^n0 at the mean face temperature.
+        bool power = false;
+        scalar n0 = 0, Tref = 1;
     };
 
 private:

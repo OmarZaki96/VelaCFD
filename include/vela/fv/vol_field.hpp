@@ -55,6 +55,8 @@ public:
     // kept, filled by the next operator or updateGhosts()). Use this, not
     // internal().assign(), which would drop the ghost slots.
     void setInternal(const std::vector<T>& owned);
+    // The same from a backend array of nCells (or nCells + nGhosts) values.
+    void setInternal(const Array<T>& owned);
     Array<T>& boundary() { return boundary_; }
     const Array<T>& boundary() const { return boundary_; }
 
@@ -96,6 +98,17 @@ public:
     // Old-time levels for ddt schemes. storeOldTime() shifts
     // old -> oldOld and copies the current internal field into old.
     void storeOldTime();
+    // A restart that brings the previous level (OpenFOAM's <field>_0): the
+    // next storeOldTime() makes it the old-old level.
+    void presetOldTime(const Array<T>& internal, const Array<T>& boundary) {
+        old_ = internal.clone();
+        oldB_ = boundary.clone();
+        nOld_ = 1;
+    }
+    // After a mesh motion that changed the AMI weights: the old levels'
+    // ghost values are interpolated again (OpenFOAM interpolates an old
+    // field across a coupled patch with the current weights).
+    void refreshOldTimeGhosts();
     label nOldTimes() const { return nOld_; }
     const Array<T>& oldTime() const { return old_; }
     Array<T>& oldTimeRef() { return old_; }
@@ -203,5 +216,13 @@ using volTensorField = VolField<Tensor>;
 using volSymmTensorField = VolField<SymmTensor>;
 using surfaceScalarField = SurfaceField<scalar>;
 using surfaceVectorField = SurfaceField<Vec3>;
+
+// OpenFOAM's fixedFluxPressure and fixedFluxExtrapolatedPressure, the
+// latter a fixedFluxPressure in every respect but constrainHbyA.
+bool isFixedFluxPressure(const PatchField<scalar>& pf);
+// constrainHbyA: HbyA takes U's boundary values on the patches where U is
+// not assignable, except where the pressure p is
+// fixedFluxExtrapolatedPressure (HbyA keeps its extrapolated values there).
+bool extrapolatesHbyA(const volScalarField& p, label patchi);
 
 }  // namespace vela::fv

@@ -42,6 +42,9 @@ namespace vela::fv {
 class FvContext;
 class MeshMotion;
 }  // namespace vela::fv
+namespace vela::functionObjects {
+class Host;
+}
 
 namespace vela::solvers {
 
@@ -49,6 +52,9 @@ namespace vela::solvers {
 struct MotionSolveServices {
     std::function<linalg::LinearSolver&(const std::string&)> solver;
     std::function<void(const std::vector<linalg::SolverPerformance>&)> log;
+    // The solver's fields and time (lumpedPointDisplacement: pressure
+    // forces, time stamps, stop requests); may be null.
+    functionObjects::Host* host = nullptr;
 };
 
 class LaplacianMotion {
@@ -68,6 +74,15 @@ public:
     // time t. finalIter selects the <field>Final solver settings.
     virtual std::vector<Vec3> newPoints(const PolyMesh& mesh, double t, double deltaT, const fv::FvSchemes& schemes,
                                         bool finalIter, const MotionSolveServices& services) = 0;
+
+    // Overrides the values of a fixedValue point patch (vector point
+    // fields only): values[k] for mesh point points[k] (interfaceTracking
+    // drives its free-surface points this way). False if the patch is not
+    // a fixed vector patch.
+    virtual bool setFixedPointValues(label /*patchi*/, const std::vector<label>& /*points*/,
+                                     const std::vector<Vec3>& /*values*/) {
+        return false;
+    }
 
     // The cell and point fields for writing.
     virtual std::vector<io::FieldData> writeData() const = 0;

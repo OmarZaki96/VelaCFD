@@ -41,7 +41,7 @@ IncompressibleMomentumTransport::IncompressibleMomentumTransport(const ModelCont
     if (mc.transport && ViscosityModel::isGeneralisedNewtonian(mc.transport->model)) {
         viscosity_ = std::make_unique<ViscosityModel>(*mc.transport);
         nuField_ = std::make_unique<fv::volScalarField>(mc.U.context(), "nu", mc.nu, "calculated");
-        viscosity_->correct(U_, schemes_, *nuField_);
+        viscosity_->correct(U_, schemes_, *nuField_, false);
     } else if (svc_.rho() || svc_.laminarNu()) {
         nuField_ = std::make_unique<fv::volScalarField>(mc.U.context(), "nu", scalar(0), "calculated");
         correctViscosity();
@@ -154,26 +154,11 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
         return std::make_unique<LaminarStokes>(mc);
     }
     if (mc.services.rho()) {
-        static const char* const ok[] = {"kEpsilon",
-                                         "PDRkEpsilon",
-                                         "buoyantKEpsilon",
-                                         "kOmegaSST",
-                                         "RNGkEpsilon",
-                                         "kOmega",
-                                         "realizableKE",
-                                         "LaunderSharmaKE",
-                                         "SpalartAllmaras",
-                                         "kOmegaSSTSAS",
-                                         "v2f",
-                                         "kEpsilonPhitF",
-                                         "kOmegaSSTLM",
-                                         "mixtureKEpsilon",
-                                         "phasePressure",
-                                         "kineticTheory",
-                                         "LRR",
-                                         "SSG",
-                                         "LaheyKEpsilon",
-                                         "continuousGasKEpsilon"};
+        static const char* const ok[] = {
+            "kEpsilon",      "PDRkEpsilon",   "buoyantKEpsilon",      "kOmegaSST",       "kOmegaSSTSato", "RNGkEpsilon",
+            "kOmega",        "realizableKE",  "LaunderSharmaKE",      "SpalartAllmaras", "kOmegaSSTSAS",  "v2f",
+            "kEpsilonPhitF", "kOmegaSSTLM",   "mixtureKEpsilon",      "phasePressure",   "kineticTheory", "LRR",
+            "SSG",           "LaheyKEpsilon", "continuousGasKEpsilon"};
         bool found = false;
         for (const char* m : ok) found = found || props.model == m;
         static const char* const les[] = {"Smagorinsky",
@@ -244,6 +229,13 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
     }
     if (props.simulationType == "RAS" && props.model == "kOmegaSST") {
         return std::make_unique<KOmegaSST>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "kOmegaSSTSato") {
+        if (!mc.services.rho())
+            io::refuse("kOmegaSSTSato", props.file +
+                                            ": kOmegaSSTSato is a two-phase Euler model (OpenFOAM offers it to "
+                                            "twoPhaseEulerFoam and reactingTwoPhaseEulerFoam only)");
+        return std::make_unique<KOmegaSSTSato>(mc, props.coeffs);
     }
     if (props.simulationType == "RAS" && props.model == "kOmegaSSTSAS") {
         return std::make_unique<KOmegaSSTSAS>(mc, props.coeffs);

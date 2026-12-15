@@ -38,6 +38,20 @@ void TwoPhaseEulerSolver::solveAlphasMultiphase() {
     const label nSub = nAlphaSubCycles_;
     const std::size_t np = phases_.size();
     std::vector<Array<scalar>> psi0(np);
+    // LTS: rDeltaT, or nAlphaSubCycles rDeltaT (localRSubDeltaT).
+    Array<scalar> rSub;
+    const scalar* rDtc = nullptr;
+    if (lts_) {
+        rDtc = rDeltaT_->internal().data();
+        if (nSub > 1) {
+            const label nc = ctx.nCells();
+            rSub = Array<scalar>(nc);
+            scalar* o = rSub.data();
+            const scalar n = static_cast<scalar>(nSub);
+            parallel_for(nc, VELA_LAMBDA(label c) { o[c] = n * rDtc[c]; });
+            rDtc = rSub.data();
+        }
+    }
     if (nSub > 1) {
         // OpenFOAM v1912 sub-cycles the time itself, which changes the time
         // index: alpha's old level is stored again at every sub-cycle (and
@@ -54,7 +68,7 @@ void TwoPhaseEulerSolver::solveAlphasMultiphase() {
                 for (Phase& ph : phases_)
                     if (ph.alpha00.has) ph.alpha00.v = ph.alpha->internal().clone();
             for (std::size_t i = 0; i < np; ++i) psi0[i] = phases_[i].alpha->internal().clone();
-            solveAlphasMultiphaseOnce(dts, psi0);
+            solveAlphasMultiphaseOnce(dts, psi0, rDtc);
             for (std::size_t i = 0; i < np; ++i) {
                 scalar* s = sums[i].values().data();
                 const scalar* a = phases_[i].alphaPhi->values().data();
@@ -69,10 +83,11 @@ void TwoPhaseEulerSolver::solveAlphasMultiphase() {
         }
     } else {
         for (std::size_t i = 0; i < np; ++i) psi0[i] = phases_[i].alpha0.clone();
-        solveAlphasMultiphaseOnce(static_cast<scalar>(dt), psi0);
+        solveAlphasMultiphaseOnce(static_cast<scalar>(dt), psi0, rDtc);
     }
 
     for (Phase& ph : phases_) {
+        if (ph.stationary) continue;
         // alphaRhoPhi = interpolate(rho) alphaPhi.
         const auto rf = fv::fvc::interpolate(*ph.thermo->rhoField());
         const scalar* r = rf.values().data();
@@ -94,7 +109,8 @@ void TwoPhaseEulerSolver::solveAlphasMultiphase() {
     profileMark("alpha equation");
 }
 
-void TwoPhaseEulerSolver::solveAlphasMultiphaseOnce(scalar dt, const std::vector<Array<scalar>>& psi0) {
+void TwoPhaseEulerSolver::solveAlphasMultiphaseOnce(scalar dt, const std::vector<Array<scalar>>& psi0,
+                                                    const scalar* rDtc) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces(), nf = ctx.nFaces(), ni = ctx.nInternalFaces();
@@ -107,10 +123,47 @@ void TwoPhaseEulerSolver::solveAlphasMultiphaseOnce(scalar dt, const std::vector
     // phi_j, plus min(cAlpha phic, max(phic)) nHatf(alpha_i, alpha_j) for
     // pairs with interface compression, phic = (|phi| + |phir|)/|Sf|.
     const int np = nPhases();
+    // Stationary phases (StationaryPhaseModel): alphaVoid = 1 - their sum
+    // (cells and boundary faces), the moving phases' limit is min(alphaVoid,
+    // alphaMax) and their correction is the negated upwind flux.
+    bool anyStationary = false;
+    for (const Phase& ph : phases_) anyStationary = anyStationary || ph.stationary;
+    Array<scalar> voidI, voidB;
+    if (anyStationary) {
+        voidI = Array<scalar>(nc);
+        voidB = Array<scalar>(nb);
+        const SW o = {voidI.data(), voidB.data()};
+        cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = scalar(1); });
+        for (const Phase& ph : phases_) {
+            if (!ph.stationary) continue;
+            const SP a = rd(*ph.alpha);
+            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = o(k, b) - a(k, b); });
+        }
+    }
     std::vector<fv::surfaceScalarField> corrs;
     for (const Phase& ph : phases_) corrs.emplace_back(ctx, "alphaPhiCorr." + ph.name, scalar(0));
     for (int i = 0; i < np; ++i) {
         Phase& pi = phases_[static_cast<std::size_t>(i)];
+        if (pi.stationary) {
+            // - upwind flux(phi, alpha_s), boundary faces phi_b alpha_b.
+            scalar* o = corrs[static_cast<std::size_t>(i)].values().data();
+            const scalar* ph = phi.values().data();
+            const scalar* a = pi.alpha->internal().data();
+            const scalar* ab = pi.alpha->boundary().data();
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    if (v.active(f) == 0) {
+                        o[f] = 0;
+                        return;
+                    }
+                    if (f < ni) {
+                        o[f] = -(ph[f] * (ph[f] >= 0 ? a[v.m.owner[f]] : a[v.m.neighbour[f]]));
+                    } else {
+                        o[f] = -(ph[f] * ab[f - ni]);
+                    }
+                });
+            continue;
+        }
         fv::volScalarField& ai = *pi.alpha;
         const fv::GradScheme gradI = schemes_.grad("grad(" + ai.name() + ")");
         const fv::DivScheme alphaScheme = schemes_.div("div(phi," + ai.name() + ")");
@@ -168,8 +221,16 @@ void TwoPhaseEulerSolver::solveAlphasMultiphaseOnce(scalar dt, const std::vector
                     if (v.boundaryActive[b] != 0) o[ni + b] = p[ni + b] * ab[b];
                 });
         }
-        fv::mules::limitCorr(ai, psi0[static_cast<std::size_t>(i)], rDt, phi, c, pi.alphaMax, scalar(0),
-                             mulesControls_);
+        Array<scalar> mxCells;
+        if (anyStationary) {
+            mxCells = Array<scalar>(nc);
+            scalar* o = mxCells.data();
+            const scalar* vd = voidI.data();
+            const scalar am = pi.alphaMax;
+            parallel_for(nc, VELA_LAMBDA(label c) { o[c] = minS(vd[c], am); });
+        }
+        fv::mules::limitCorr(ai, psi0[static_cast<std::size_t>(i)], rDt, phi, c, pi.alphaMax, scalar(0), mulesControls_,
+                             anyStationary ? mxCells.data() : nullptr, rDtc);
     }
     // MULES::limitSum(alphafs, corrs, fixed = none) on internal faces: the
     // corrections are shifted by lambda alphaf_i, lambda = -sum corr/sum
@@ -180,13 +241,28 @@ void TwoPhaseEulerSolver::solveAlphasMultiphaseOnce(scalar dt, const std::vector
         scalar* sc = sumC.data();
         scalar* sa = sumA.data();
         const scalar* ph = phi.values().data();
+        // Moving phases first (alphaNotFixed, corrNotFixed), then the fixed
+        // stationary corrections: lambda = -(corrNotFixed + corrFixed)/
+        // alphaNotFixed, applied to the moving phases only.
+        Array<scalar> sumF(ni);
+        scalar* sf = sumF.data();
+        parallel_for(ni, VELA_LAMBDA(label f) { sf[f] = scalar(0); });
         for (int i = 0; i < np; ++i) {
+            if (!phases_[static_cast<std::size_t>(i)].stationary) continue;
+            const scalar* c = corrs[static_cast<std::size_t>(i)].values().data();
+            parallel_for(ni, VELA_LAMBDA(label f) { sf[f] = sf[f] + c[f]; });
+        }
+        bool firstMoving = true;
+        for (int i = 0; i < np; ++i) {
+            if (phases_[static_cast<std::size_t>(i)].stationary) continue;
+            const bool first = firstMoving;
+            firstMoving = false;
             const scalar* c = corrs[static_cast<std::size_t>(i)].values().data();
             const scalar* a = phases_[static_cast<std::size_t>(i)].alpha->internal().data();
             // The first phase sets the sums and the others add to them: two
             // kernels, since nvcc 12.6 never finishes compiling this kernel
             // when the choice is made inside it.
-            if (i == 0) {
+            if (first) {
                 parallel_for(
                     ni, VELA_LAMBDA(label f) {
                         sc[f] = c[f];
@@ -202,12 +278,13 @@ void TwoPhaseEulerSolver::solveAlphasMultiphaseOnce(scalar dt, const std::vector
             }
         }
         for (int i = 0; i < np; ++i) {
+            if (phases_[static_cast<std::size_t>(i)].stationary) continue;
             scalar* c = corrs[static_cast<std::size_t>(i)].values().data();
             const scalar* a = phases_[static_cast<std::size_t>(i)].alpha->internal().data();
             parallel_for(
                 ni, VELA_LAMBDA(label f) {
                     const label cl = ph[f] >= 0 ? v.m.owner[f] : v.m.neighbour[f];
-                    const scalar lambda = -(sc[f] + scalar(0)) / sa[f];
+                    const scalar lambda = -(sc[f] + sf[f]) / sa[f];
                     c[f] += lambda * a[cl];
                 });
         }
@@ -218,6 +295,7 @@ void TwoPhaseEulerSolver::solveAlphasMultiphaseOnce(scalar dt, const std::vector
     const fv::volScalarField divPhi = fv::fvc::div(phi);
     for (int i = 0; i < np; ++i) {
         Phase& pi = phases_[static_cast<std::size_t>(i)];
+        if (pi.stationary) continue;
         fv::volScalarField& ai = *pi.alpha;
         fv::surfaceScalarField& ap = corrs[static_cast<std::size_t>(i)];
         {
@@ -281,7 +359,7 @@ void TwoPhaseEulerSolver::solveAlphasMultiphaseOnce(scalar dt, const std::vector
                     });
             }
         }
-        fv::mules::explicitUpdate(ai, psi0[static_cast<std::size_t>(i)], rDt, ap, Sp.data(), Su.data());
+        fv::mules::explicitUpdate(ai, psi0[static_cast<std::size_t>(i)], rDt, ap, Sp.data(), Su.data(), rDtc);
         pi.alphaPhi->values() = ap.values().clone();
     }
 
@@ -289,22 +367,33 @@ void TwoPhaseEulerSolver::solveAlphasMultiphaseOnce(scalar dt, const std::vector
     Array<scalar> sumI(nc), sumB(nb);
     {
         const SW o = {sumI.data(), sumB.data()};
+        // sumAlphaMoving (the moving phases only).
+        cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = scalar(0); });
         for (int i = 0; i < np; ++i) {
+            if (phases_[static_cast<std::size_t>(i)].stationary) continue;
             const SP a = rd(*phases_[static_cast<std::size_t>(i)].alpha);
-            const bool first = i == 0;
-            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = first ? a(k, b) : o(k, b) + a(k, b); });
+            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = o(k, b) + a(k, b); });
         }
     }
     {
         const scalar big = std::numeric_limits<scalar>::max();
         const auto stats = [&](const scalar* a, scalar& mean, scalar& mn, scalar& mx) {
-            scalar s[2] = {parallel_sum<scalar>(
-                               nc, VELA_LAMBDA(label c) { return a[c] * v.m.V[c]; }),
-                           parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c]; })};
+            // Sums, max and -min in one reduction (one host wait instead of
+            // four; the same values as separate reductions).
+            const SumsMaxes<2> r = parallel_sum<SumsMaxes<2>>(
+                nc, VELA_LAMBDA(label c) {
+                    SumsMaxes<2> e;
+                    e.v[0] = a[c] * v.m.V[c];
+                    e.v[1] = v.m.V[c];
+                    e.v[2] = a[c];
+                    e.v[3] = -a[c];
+                    return e;
+                });
+            scalar s[2] = {r.v[0], r.v[1]};
             parallel::sum(s, 2);
             mean = s[0] / s[1];
-            mx = parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return a[c]; }, -big));
-            mn = -parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -a[c]; }, -big));
+            mx = parallel::max(nc > 0 ? r.v[2] : -big);
+            mn = -parallel::max(nc > 0 ? r.v[3] : -big);
         };
         scalar mean = 0, mn = 0, mx = 0;
         for (const Phase& ph : phases_) {
@@ -316,24 +405,30 @@ void TwoPhaseEulerSolver::solveAlphasMultiphaseOnce(scalar dt, const std::vector
         {
             scalar* o = rep.data();
             const scalar* si = sumI.data();
-            parallel_for(nc, VELA_LAMBDA(label c) { o[c] = (si[c] + scalar(1)) - scalar(1); });
+            const scalar* vd = anyStationary ? voidI.data() : nullptr;
+            parallel_for(nc, VELA_LAMBDA(label c) { o[c] = (si[c] + scalar(1)) - (vd ? vd[c] : scalar(1)); });
         }
         stats(rep.data(), mean, mn, mx);
         log_ << "Phase-sum volume fraction, min, max = " << num(mean) << ' ' << num(mn) << ' ' << num(mx) << "\n";
     }
+    // alpha_i *= alphaVoid/sumAlphaMoving (alphaVoid = 1 without
+    // stationary phases).
     for (Phase& ph : phases_) {
+        if (ph.stationary) continue;
         fv::volScalarField& a = *ph.alpha;
-        const Array<scalar> upd = reactingArithmeticFaces(a);
+        const Array<scalar>& upd = reactingArithmeticFaces(a);
         scalar* x = a.internal().data();
         scalar* xb = a.boundary().data();
         const scalar* u = upd.data();
         const scalar* si = sumI.data();
         const scalar* sb = sumB.data();
-        parallel_for(nc, VELA_LAMBDA(label c) { x[c] *= scalar(1) / si[c]; });
+        const scalar* vd = anyStationary ? voidI.data() : nullptr;
+        const scalar* vb = anyStationary ? voidB.data() : nullptr;
+        parallel_for(nc, VELA_LAMBDA(label c) { x[c] *= (vd ? vd[c] : scalar(1)) / si[c]; });
         if (nb > 0)
             parallel_for(
                 nb, VELA_LAMBDA(label b) {
-                    if (u[b] != 0) xb[b] *= scalar(1) / sb[b];
+                    if (u[b] != 0) xb[b] *= (vb ? vb[b] : scalar(1)) / sb[b];
                 });
         // A calculated patch keeps the value it was given (OpenFOAM's
         // calculated evaluate changes nothing): store it as the patch's

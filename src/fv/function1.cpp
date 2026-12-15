@@ -61,6 +61,8 @@ public:
     T value(double) const override { return v_; }
     std::string type() const override { return name_; }
     bool isConstant() const override { return true; }
+    bool integrable() const override { return true; }
+    T integrate(double x1, double x2) const override { return v_ * static_cast<scalar>(x2 - x1); }
 
 private:
     T v_;
@@ -126,6 +128,25 @@ public:
         return true;
     }
 
+    bool integrable() const override { return !step_; }
+    // The integral of the linear interpolation; v1912 refuses limits
+    // outside the table whatever outOfBounds says.
+    T integrate(double a, double b) const override {
+        const double x0 = pts_.front().first, x1 = pts_.back().first;
+        if (a < x0 || a > x1 || b < x0 || b > x1)
+            throw std::runtime_error(ctx_ + ": integrating outside the table " + std::to_string(x0) + ".." +
+                                     std::to_string(x1) + " (from " + std::to_string(a) + " to " + std::to_string(b) +
+                                     ") is not possible (OpenFOAM v1912 stops too)");
+        if (b < a) return integrate(b, a) * scalar(-1);
+        T s = zero<T>();
+        for (std::size_t i = 0; i + 1 < pts_.size(); ++i) {
+            const double lo = std::max(a, pts_[i].first), hi = std::min(b, pts_[i + 1].first);
+            if (!(hi > lo)) continue;
+            s = s + (value(lo) + value(hi)) * static_cast<scalar>(0.5 * (hi - lo));
+        }
+        return s;
+    }
+
 private:
     std::vector<std::pair<double, T>> pts_;
     Bounds bounds_;
@@ -141,6 +162,23 @@ public:
     T value(double x) const override {
         T s = zero<T>();
         for (const auto& [c, e] : terms_) s = s + mulCmpt(c, powCmpt(x, e));
+        return s;
+    }
+    bool integrable() const override { return true; }
+    // sum c (x2^(e+1) - x1^(e+1))/(e+1), c log(x2/x1) for e = -1 (per component).
+    T integrate(double x1, double x2) const override {
+        T s = zero<T>();
+        for (const auto& [c, e] : terms_) {
+            T t = zero<T>();
+            for (int d = 0; d < FieldTraits<T>::nComponents; ++d) {
+                using Tr = FieldTraits<T>;
+                const double ed = static_cast<double>(Tr::cmpt(e, d));
+                const double v = std::abs(ed + 1) < 1e-15 ? std::log(x2 / x1)
+                                                          : (std::pow(x2, ed + 1) - std::pow(x1, ed + 1)) / (ed + 1);
+                Tr::setCmpt(t, d, Tr::cmpt(c, d) * static_cast<scalar>(v));
+            }
+            s = s + t;
+        }
         return s;
     }
 
@@ -236,6 +274,59 @@ private:
 };
 
 // "(x y)" pairs: "((0 1) (1 2))", optionally with a leading count.
+// A file name of a Function1 entry: $FOAM_CASE/, <case>/, <constant>/ and
+// <system>/ expand; a relative name is relative to the case (OpenFOAM's
+// working directory): the directory above constant/ or system/ (also for the
+// dictionaries of a region, constant/<region>/...), else two levels above the
+// dictionary the entry is in.
+std::string caseFile(std::string file, const io::Dictionary& owner) {
+    std::string src = owner.sourceName();
+    std::size_t top = std::string::npos;
+    for (const char* d : {"/constant/", "/system/"}) {
+        const std::size_t k = src.rfind(d);
+        if (k != std::string::npos && (top == std::string::npos || k > top)) top = k;
+    }
+    if (src.rfind("constant/", 0) == 0 || src.rfind("system/", 0) == 0) {
+        src = ".";
+    } else if (top != std::string::npos) {
+        src = src.substr(0, top);
+    } else {
+        for (int up = 0; up < 2; ++up) {
+            const std::size_t k = src.find_last_of('/');
+            src = k == std::string::npos ? std::string(".") : src.substr(0, k);
+        }
+    }
+    if (file.rfind("$FOAM_CASE/", 0) == 0 || file.rfind("<case>/", 0) == 0) {
+        file = file.substr(file.find('/') + 1);
+    } else if (file.rfind("<constant>/", 0) == 0) {
+        file = "constant" + file.substr(10);
+    } else if (file.rfind("<system>/", 0) == 0) {
+        file = "system" + file.substr(8);
+    } else if (file.size() > 1 && file[0] == '$') {
+        // Other leading variables ($FOAM_TUTORIALS/... in v2412 tutorials)
+        // come from the environment, as OpenFOAM's stringOps::expand does.
+        const bool braced = file[1] == '{';
+        const std::size_t end = braced ? file.find('}') : file.find('/');
+        const std::string name =
+            file.substr(braced ? 2 : 1, end == std::string::npos ? std::string::npos : end - (braced ? 2 : 1));
+        const char* v = std::getenv(name.c_str());
+        if (!v)
+            throw std::runtime_error(owner.sourceName() + ": file " + file + ": environment variable " + name +
+                                     " is not set");
+        file = std::string(v) + (end == std::string::npos ? std::string() : file.substr(end + (braced ? 1 : 0)));
+    }
+    if (file.empty() || file[0] != '/') file = src + "/" + file;
+    return file;
+}
+
+std::string readTextFile(const std::string& file, const std::string& ctx) {
+    std::ifstream is(file);
+    if (!is) throw std::runtime_error(ctx + ": cannot open " + file);
+    std::ostringstream ss;
+    ss << is.rdbuf();
+    return ss.str();
+}
+
 template <class T>
 std::vector<std::pair<double, T>> readTable(io::TokenStream& ts) {
     if (!ts.eof() && ts.peek().isLabel()) ts.next();
@@ -270,6 +361,26 @@ inline double csvNumber(const std::string& s, const std::string& ctx) {
     return v;
 }
 
+// The `file` entry of a csvFile or tableFile.
+inline std::string caseFile(const io::Dictionary& coeffs, const io::Dictionary& owner) {
+    return caseFile(coeffs.get<std::string>("file"), owner);
+}
+
+// OpenFOAM's tableFile: the file holds the table's list of (x value)
+// pairs, read as the inline table of `table`.
+template <class T>
+std::vector<std::pair<double, T>> readTableFile(const io::Dictionary& coeffs, const io::Dictionary& owner,
+                                                const std::string& ctx) {
+    const std::string file = caseFile(coeffs, owner);
+    std::ifstream is(file);
+    if (!is) throw std::runtime_error(ctx + ": cannot open table file " + file);
+    std::stringstream text;
+    text << is.rdbuf();
+    const io::TokenList toks = io::tokenize(text.str(), file);
+    io::TokenStream ts(toks, ctx);
+    return readTable<T>(ts);
+}
+
 template <class T>
 std::vector<std::pair<double, T>> readCsv(const io::Dictionary& coeffs, const io::Dictionary& owner,
                                           const std::string& ctx) {
@@ -293,16 +404,7 @@ std::vector<std::pair<double, T>> readCsv(const io::Dictionary& coeffs, const io
     const std::string sepText = coeffs.getOrDefault<std::string>("separator", ",");
     const char sep = sepText.empty() ? ',' : sepText[0];
     const bool merge = coeffs.get<bool>("mergeSeparators");
-    std::string file = coeffs.get<std::string>("file");
-    if (file.rfind("$FOAM_CASE/", 0) == 0 || file.rfind("<case>/", 0) == 0) file = file.substr(file.find('/') + 1);
-    if (file.empty() || file[0] != '/') {
-        std::string src = owner.sourceName();
-        for (int up = 0; up < 2; ++up) {
-            const std::size_t k = src.find_last_of('/');
-            src = k == std::string::npos ? std::string(".") : src.substr(0, k);
-        }
-        file = src + "/" + file;
-    }
+    const std::string file = caseFile(coeffs, owner);
     std::ifstream is(file);
     if (!is) throw std::runtime_error(ctx + ": cannot open CSV file " + file);
     std::string line;
@@ -438,6 +540,13 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
     if (type == "one") return std::make_unique<ConstantF<T>>(FieldTraits<T>::uniform(1), type);
     if (type == "table") {
         if (inlineArgs && !inlineArgs->eof()) return makeTable<T>(readTable<T>(*inlineArgs), coeffs, ctx);
+        if (!coeffs.found("values") && coeffs.found("file")) {
+            // OpenFOAM v2412: the table list read from a file.
+            const io::TokenList toks = io::tokenize(readTextFile(caseFile(coeffs.get<std::string>("file"), owner), ctx),
+                                                    coeffs.get<std::string>("file"));
+            io::TokenStream ts(toks, ctx);
+            return makeTable<T>(readTable<T>(ts), coeffs, ctx);
+        }
         if (!coeffs.found("values")) fail(owner, key, "table needs a 'values' list");
         io::TokenStream ts(coeffs.lookupStream("values"), ctx);
         return makeTable<T>(readTable<T>(ts), coeffs, ctx);
@@ -447,6 +556,7 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
         return makeTable<T>(readTableFile<T>(coeffs, ctx), coeffs, ctx);
     }
     if (type == "csvFile") return makeTable<T>(readCsv<T>(coeffs, owner, ctx), coeffs, ctx);
+    if (type == "tableFile") return makeTable<T>(readTableFile<T>(coeffs, owner, ctx), coeffs, ctx);
     if (type == "polynomial") {
         if (inlineArgs && !inlineArgs->eof()) return std::make_unique<PolynomialF<T>>(readPolynomial<T>(rest()));
         if (!coeffs.found("coeffs")) fail(owner, key, "polynomial needs coefficients");
@@ -495,6 +605,7 @@ std::vector<std::string> supportedFunction1Types() {
             "table",
             "tableFile",
             "csvFile",
+            "tableFile",
             "polynomial",
             "sine",
             "square",
@@ -538,6 +649,11 @@ std::unique_ptr<Function1<T>> Function1<T>::NewOrDefault(const std::string& key,
                                                          const T& deflt) {
     if (!dict.found(key)) return std::make_unique<ConstantF<T>>(deflt, "constant");
     return New(key, dict);
+}
+
+template <class T>
+T Function1<T>::integrate(double, double) const {
+    throw std::runtime_error("Function1 " + type() + ": integration is not implemented (nor in OpenFOAM v1912)");
 }
 
 template <class T>

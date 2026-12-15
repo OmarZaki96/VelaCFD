@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gates of the newer OpenFOAM case formats: the same pitzDaily
+# k-epsilon case (5 SIMPLE iterations, tight solver tolerances, upwind k and
+# epsilon) is written once as OpenFOAM v1912 expects it, run by OpenFOAM, and
+# once in a newer dialect, run by VelaCFD (the `vela` command, -strict).
+# The results must agree to 1e-10:
+#   - foundation: an OpenFOAM Foundation (v11+) case: no `application`,
+#     `solver incompressibleFluid`, constant/physicalProperties
+#     (viscosityModel constant), momentumTransport (model, viscosityModel
+#     Newtonian), system/functions with a multi-line #includeFunc, and a
+#     Foundation setFieldsDict (defaultValues, a box zone) for the initial k;
+#     OpenFOAM runs v1912's setFields (boxToCell) and simpleFoam; the steady
+#     controls in PIMPLE, nu given
+#     with a unit ("0.1 [cm^2/s]") and a semiImplicitSource fvModel (v1912:
+#     fvOptions with injectionRateSuSp);
+#   - meshInTime: the mesh in 0/polyMesh (as PDRMesh -overwrite leaves it),
+#     where OpenFOAM's faces instance rule finds it;
+#   - v2412Syntax: the inlet velocity a Function1 `table` read from a file
+#     ("<constant>/inletU", v2412), the wall functions with `blending
+#     stepwise`, a streamLine with `direction backward`, a `sets` function
+#     object with its sets as a dictionary, a semiImplicitSource with
+#     `sources { U { explicit; implicit; } }` and the U relaxation factor
+#     as a Function1 table (OpenFOAM v1912: inline table, no blending,
+#     trackForward false, a sets list, injectionRateSuSp, a number); the
+#     streamline tracks and sampled lines are compared too.
+# Must-fail controls: each comparison is repeated with nu x 1.001 in the
+# VelaCFD copy, and must FAIL.
+#
+set -eo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: newer_openfoam_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+command -v simpleFoam >/dev/null || { echo "OpenFOAM is not sourced (simpleFoam not found)"; exit 1; }
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+COMPARE="$HERE/../solvers/compare_fields.py"
+COMPARE_PP="$HERE/../functionObjects/compare_postprocessing.py"
+
+TUT=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/incompressible/simpleFoam/pitzDaily" ]; then TUT=$d; break; fi
+done
+[ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
+TUT="$TUT/incompressible/simpleFoam/pitzDaily"
+echo "== OpenFOAM: $(command -v simpleFoam), tutorial: $TUT, work dir: $WORK"
+
+# Ubuntu's OpenFOAM v1912 aborts reading function objects (dictionary::
+# digest() fails on its SHA1 stream): runs with function objects preload a
+# library returning a fixed digest.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
+
+fd() { foamDictionary "$@" >/dev/null; }
+header() {  # class object
+    printf 'FoamFile\n{\n    version 2.0;\n    format ascii;\n    class %s;\n    object %s;\n}\n' "$1" "$2"
+}
+
+# The v1912 reference case (OpenFOAM) and its mesh.
+base="$WORK/base"
+rm -rf "$base"
+cp -r "$TUT" "$base"
+chmod -R u+w "$base"
+rm -rf "$base"/[1-9]* "$base"/log.* "$base/system/streamlines"
+fd -entry functions -remove "$base/system/controlDict" || true
+for k in endTime writeInterval; do fd -entry $k -set 5 "$base/system/controlDict"; done
+fd -entry writePrecision -set 17 "$base/system/controlDict"
+fd -entry writeFormat -set ascii "$base/system/controlDict"
+for k in p '"(U|k|epsilon|omega|f|v2)"'; do
+    fd -entry "solvers/$k/tolerance" -set 1e-14 "$base/system/fvSolution"
+    fd -entry "solvers/$k/relTol" -set 0 "$base/system/fvSolution"
+    fd -entry "solvers/$k/maxIter" -set 5000 "$base/system/fvSolution"
+done
+fd -entry "divSchemes/div(phi,k)" -set "bounded Gauss upwind" "$base/system/fvSchemes"
+fd -entry "divSchemes/div(phi,epsilon)" -set "bounded Gauss upwind" "$base/system/fvSchemes"
+(cd "$base" && blockMesh > log.blockMesh 2>&1) || { echo "blockMesh failed"; tail "$base/log.blockMesh"; exit 1; }
+
+newCase() {  # name: the OpenFOAM copy $WORK/<name> and the VelaCFD copy $WORK/<name>_vela
+    rm -rf "$WORK/$1" "$WORK/$1_vela"
+    cp -r "$base" "$WORK/$1"
+    rm -f "$WORK/$1"/log.*
+}
+
+# --- foundation ------------------------------------------------------------------
+c="$WORK/foundation"
+newCase foundation
+cat > "$c/system/setFieldsDict" <<EOF
+$(header dictionary setFieldsDict)
+defaultFieldValues ( volScalarFieldValue k 0.375 );
+regions ( boxToCell { box (0.01 -0.02 -1) (0.1 0.0101 1); fieldValues ( volScalarFieldValue k 0.6 ); } );
+EOF
+header dictionary fvOptions > "$c/constant/fvOptions"
+echo 'push { type vectorSemiImplicitSource; selectionMode all; volumeMode specific; injectionRateSuSp { U ((0.3 0 0) -0.05); } }' >> "$c/constant/fvOptions"
+cp -r "$c" "${c}_vela"
+v="${c}_vela"
+# OpenFOAM Foundation dictionaries (steady controls in PIMPLE, as the
+# fluid modules write them).
+sed -i 's/^SIMPLE/PIMPLE/' "$v/system/fvSolution"
+rm "$v/constant/fvOptions"
+header dictionary fvModels > "$v/constant/fvModels"
+echo 'push { type semiImplicitSource; cellZone all; volumeMode specific; sources { U { explicit (0.3 0 0); implicit -0.05; } } }' >> "$v/constant/fvModels"
+fd -entry application -remove "$v/system/controlDict"
+fd -entry solver -add incompressibleFluid "$v/system/controlDict"
+rm "$v/constant/transportProperties" "$v/constant/turbulenceProperties"
+cat > "$v/constant/physicalProperties" <<EOF
+$(header dictionary physicalProperties)
+viscosityModel  constant;
+nu              0.1 [cm^2/s];
+EOF
+cat > "$v/constant/momentumTransport" <<EOF
+$(header dictionary momentumTransport)
+simulationType RAS;
+RAS
+{
+    model           kEpsilon;
+    turbulence      on;
+    printCoeffs     on;
+    viscosityModel  Newtonian;
+}
+EOF
+cat > "$v/system/functions" <<EOF
+$(header dictionary functions)
+#includeFunc streamlinesLine
+(
+    name=streamlines,
+    start=(-0.0205 0.001 0.00001),
+    end=(-0.0205 0.0251 0.00001),
+    nPoints=10,
+    fields=(p k U)
+)
+EOF
+cat > "$v/system/setFieldsDict" <<EOF
+$(header dictionary setFieldsDict)
+defaultValues
+{
+    k   0.375;
+}
+zones
+{
+    nearStep
+    {
+        type    box;
+        box     (0.01 -0.02 -1) (0.1 0.0101 1);
+        values
+        {
+            k   0.6;
+        }
+    }
+}
+EOF
+(cd "$c" && setFields > log.setFields 2>&1) || { echo "foundation: setFields failed"; tail "$c/log.setFields"; exit 1; }
+"$BUILD/vela" setFields -case "$v" > "$v/log.setFields" 2>&1 ||
+    { echo "foundation: vela setFields failed"; tail "$v/log.setFields"; exit 1; }
+cp -r "$v" "${v}_control"
+sed -i 's/^nu .*/nu              0.1001 [cm^2\/s];/' "${v}_control/constant/physicalProperties"
+
+# --- meshInTime ------------------------------------------------------------------
+c="$WORK/meshInTime"
+newCase meshInTime
+mv "$c/constant/polyMesh" "$c/0/polyMesh"
+cp -r "$c" "${c}_vela"
+cp -r "$c" "${c}_vela_control"
+sed -i -E 's/^nu( +)(\[[^]]*\] *)?1e-05;/nu\1\21.001e-05;/' "${c}_vela_control/constant/transportProperties"
+
+# --- v2412Syntax -----------------------------------------------------------------
+c="$WORK/v2412Syntax"
+newCase v2412Syntax
+fd -entry boundaryField/inlet -set '{ type uniformFixedValue; uniformValue table ((0 (10 0 0)) (2 (10.5 0 0)) (10 (10.5 0 0))); value uniform (10 0 0); }' "$c/0/U"
+streamFo='type streamLine; libs ("libfieldFunctionObjects.so"); writeControl writeTime; setFormat raw;
+        fields (p k U); lifeTime 300; nSubCycle 3; cloud tracksBack;
+        seedSampleSet { type uniform; axis xyz; start (0.2 -0.02 0.0001); end (0.2 0.02 0.0001); nPoints 6; }'
+setsFo='type sets; libs ("libsampling.so"); writeControl writeTime; setFormat raw; interpolationScheme cellPoint; fields (p U);'
+line='{ type uniform; axis distance; start (0.01 -0.02 0.0001); end (0.2 0.02 0.0001); nPoints 12; }'
+fd -entry functions -set "{ back { $streamFo trackForward false; } lines { $setsFo sets ( line1 $line ); } }" "$c/system/controlDict"
+srcOpt='type vectorSemiImplicitSource; active yes; selectionMode all; volumeMode specific;'
+header dictionary fvOptions > "$c/constant/fvOptions"
+printf 'push { %s injectionRateSuSp { U ((0.5 0 0) -0.1); } }\n' "$srcOpt" >> "$c/constant/fvOptions"
+cp -r "$c" "${c}_vela"
+v="${c}_vela"
+printf '(\n    (0 (10 0 0))\n    (2 (10.5 0 0))\n    (10 (10.5 0 0))\n)\n' > "$v/constant/inletU"
+fd -entry boundaryField/inlet -set '{ type uniformFixedValue; uniformValue { type table; file "<constant>/inletU"; } value uniform (10 0 0); }' "$v/0/U"
+fd -entry functions -set "{ back { $streamFo direction backward; } lines { $setsFo sets { line1 $line } } }" "$v/system/controlDict"
+header dictionary fvOptions > "$v/constant/fvOptions"
+printf 'push { %s sources { U { explicit (0.5 0 0); implicit -0.1; } } }\n' "$srcOpt" >> "$v/constant/fvOptions"
+fd -entry relaxationFactors/equations/U -set '{ type table; values ((0 0.9) (100 0.9)); }' "$v/system/fvSolution"
+for f in nut epsilon; do
+    for p in upperWall lowerWall; do fd -entry "boundaryField/$p/blending" -add stepwise "$v/0/$f"; done
+done
+cp -r "$v" "${v}_control"
+sed -i -E 's/^nu( +)(\[[^]]*\] *)?1e-05;/nu\1\21.001e-05;/' "${v}_control/constant/transportProperties"
+
+# --- runs and comparisons --------------------------------------------------------
+fail=0
+for name in foundation meshInTime v2412Syntax; do
+    c="$WORK/$name"
+    echo "== $name"
+    (cd "$c" && LD_PRELOAD="$PRELOAD" simpleFoam > log.simpleFoam 2>&1) ||
+        { echo "  $name: simpleFoam failed"; tail "$c/log.simpleFoam"; exit 1; }
+    for v in "${c}_vela" "${c}_vela_control"; do
+        "$BUILD/vela" -strict -case "$v" > "$v/log.vela" 2>&1 ||
+            { echo "  $name: vela failed ($v)"; tail "$v/log.vela"; fail=1; continue 2; }
+    done
+    python3 "$COMPARE" "${c}_vela/5" "$c/5" 1e-10 U p phi k epsilon nut || fail=1
+    if python3 "$COMPARE" "${c}_vela_control/5" "$c/5" 1e-10 U p phi k epsilon nut > "${c}_vela_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see nu x 1.001"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+    if [ -d "$c/postProcessing" ]; then
+        python3 "$COMPARE_PP" "${c}_vela" "$c" 1e-9 || fail=1
+    fi
+done
+grep -q "running as simpleFoam" "$WORK/foundation_vela/log.vela" ||
+    { echo "  foundation: the solver module was not mapped to simpleFoam"; fail=1; }
+
+if [ "$fail" -ne 0 ]; then
+    echo "newer OpenFOAM format gates FAILED"
+    exit 1
+fi
+echo "newer OpenFOAM format gates passed"

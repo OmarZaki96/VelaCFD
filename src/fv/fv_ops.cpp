@@ -494,7 +494,10 @@ std::unique_ptr<Array<T>> snGradCorrection(const VolField<T>& vf, const SnGradSc
     const FvView v = ctx.view();
     const auto g = fvc::gradShared(vf, gs);
     const GradType<T>* gi = g->internal().data();
+    const GradType<T>* gb = g->boundary().data();
+    const BoundaryCoupledView bv = ctx.mesh().boundaryCoupledView();
     const T* vi = vf.internal().data();
+    const T* vb = vf.boundary().data();
     auto corr = std::make_unique<Array<T>>(ctx.nFaces());
     T* c = corr->data();
     const bool limited = s.kind == SnGradScheme::Kind::limited;
@@ -502,7 +505,32 @@ std::unique_ptr<Array<T>> snGradCorrection(const VolField<T>& vf, const SnGradSc
     parallel_for(
         v.nActiveFaces, VELA_LAMBDA(label f) {
             if (f >= v.m.nInternalFaces) {
-                c[f] = FieldTraits<T>::uniform(0);
+                // Boundary faces have no correction, except the
+                // boundary-coupled ones (FvMesh::boundaryCorrVecs).
+                const Vec3 k = v.corrVecs[f];
+                if (k.x == 0 && k.y == 0 && k.z == 0) {
+                    c[f] = FieldTraits<T>::uniform(0);
+                    return;
+                }
+                const label bf = f - v.m.nInternalFaces;
+                const label o = v.m.owner[f];
+                GradType<T> gf = gb[bf];
+                if (bv.offsets) {
+                    // Interpolated across, as the gradient field keeps the
+                    // coupled patch.
+                    GradType<T> gn = FieldTraits<GradType<T>>::uniform(0);
+                    for (label j = bv.offsets[bf]; j < bv.offsets[bf + 1]; ++j) gn += bv.weights[j] * gi[bv.cells[j]];
+                    const scalar w = bv.ownerWeight[bf];
+                    gf = w * gi[o] + (1 - w) * gn;
+                }
+                T cr = dotGrad(k, gf);
+                if (limited) {
+                    const T unc = v.m.deltaCoeffs[f] * (vb[bf] - vi[o]);
+                    const scalar lim =
+                        minS(lc * std::sqrt(magSqrT(unc)) / ((1 - lc) * std::sqrt(magSqrT(cr)) + smallNum), 1);
+                    cr = lim * cr;
+                }
+                c[f] = cr;
                 return;
             }
             const label o = v.m.owner[f], n = v.m.neighbour[f];
@@ -867,7 +895,7 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
 }
 
 namespace {
-GradReuse* innermostReuse = nullptr;
+thread_local GradReuse* innermostReuse = nullptr;
 
 bool sameScheme(const GradScheme& a, const GradScheme& b) {
     return a.kind == b.kind && a.cellLimited == b.cellLimited && a.limitCoeff == b.limitCoeff;
@@ -1423,10 +1451,12 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
     }
     if (psi.nOldTimes() < 1) throw std::runtime_error("ddt(" + psi.name() + "): no old-time level stored");
     if (psi.context().mesh().moving() &&
-        ((s.kind != DdtScheme::Kind::Euler && s.kind != DdtScheme::Kind::CrankNicolson) || rDeltaT)) {
-        io::refuse(
-            "dynamicMesh",
-            "ddt(" + psi.name() + "): only the Euler and CrankNicolson schemes are supported on a moving mesh so far");
+        ((s.kind != DdtScheme::Kind::Euler && s.kind != DdtScheme::Kind::CrankNicolson &&
+          !(s.kind == DdtScheme::Kind::backward && psi.context().backwardOnMovingMesh())) ||
+         rDeltaT)) {
+        io::refuse("dynamicMesh", "ddt(" + psi.name() +
+                                      "): only the Euler, CrankNicolson and backward schemes are supported on a "
+                                      "moving mesh so far");
     }
     const FvView v = psi.context().view();
     scalar* d = M.ldu().diag().data();
@@ -1468,12 +1498,22 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
         const scalar c00 = dt * dt / (dt0 * (dt + dt0));
         const scalar c0 = c + c00;
         const T* oo = psi.nOldTimes() >= 2 ? psi.oldOldTime().data() : o;
-        parallel_for(
-            v.m.nCells, VELA_LAMBDA(label i) {
-                const scalar Vr = rDt * v.m.V[i];
-                d[i] = c * Vr;
-                src[i] = Vr * (c0 * o[i] - c00 * oo[i]);
-            });
+        if (v.m.V0 != v.m.V) {
+            // Moving mesh: each old level fills its own volume.
+            psi.context().mesh().V00();  // used by the scheme: V0 is written
+            parallel_for(
+                v.m.nCells, VELA_LAMBDA(label i) {
+                    d[i] = c * rDt * v.m.V[i];
+                    src[i] = rDt * (c0 * v.m.V0[i] * o[i] - c00 * v.m.V00[i] * oo[i]);
+                });
+        } else {
+            parallel_for(
+                v.m.nCells, VELA_LAMBDA(label i) {
+                    const scalar Vr = rDt * v.m.V[i];
+                    d[i] = c * Vr;
+                    src[i] = Vr * (c0 * o[i] - c00 * oo[i]);
+                });
+        }
     } else {
         // Moving mesh: the old value fills the old volume (V0 is V on a
         // static mesh).

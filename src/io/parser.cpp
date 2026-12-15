@@ -3,6 +3,7 @@
 #include "vela/io/parser.hpp"
 
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -10,6 +11,7 @@
 #include <regex>
 #include <sstream>
 
+#include "vela/io/case.hpp"
 #include "vela/io/code_stream.hpp"
 #include "vela/io/expression.hpp"
 
@@ -222,8 +224,31 @@ void Parser::parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDi
                 break;
             case Token::Type::Variable: {
                 // "$name;" at keyword position merges a dictionary's entries.
-                const Entry* e = dict.findScoped(tok.text);
-                if (!e) lx.error("undefined variable $" + tok.text);
+                // "${...$other...}": the inner variables are expanded first
+                // (OpenFOAM's recursive substitution, e.g. "${/$LESModel}").
+                std::string name = tok.text;
+                for (std::size_t at = name.find('$'); at != std::string::npos; at = name.find('$', at)) {
+                    std::size_t end = at + 1;
+                    while (end < name.size() && (std::isalnum(static_cast<unsigned char>(name[end])) ||
+                                                 name[end] == '_' || name[end] == '.' || name[end] == ':'))
+                        ++end;
+                    const Entry* inner = dict.findScoped(name.substr(at + 1, end - at - 1));
+                    if (!inner || inner->isDict() || inner->stream().empty())
+                        lx.error("undefined variable $" + name.substr(at + 1, end - at - 1) + " in $" + tok.text);
+                    inner->markUsed();
+                    const std::string v = inner->stream().front().isStringOrWord() ? inner->stream().front().text
+                                                                                   : inner->stream().front().toString();
+                    name.replace(at, end - at, v);
+                    at += v.size();
+                }
+                const Entry* e = dict.findScoped(name);
+                if (!e) {
+                    // As OpenFOAM: an unknown "$name;" entry is skipped.
+                    warn(lx.sourceName() + ":" + std::to_string(tok.line) + ": ignoring undefined $" + tok.text);
+                    Token semi;
+                    if (lx.next(semi) && !semi.isPunct(';')) lx.putBack(std::move(semi));
+                    break;
+                }
                 if (!e->isDict()) lx.error("$" + tok.text + " used as an entry must be a dictionary");
                 const Dictionary copy = e->dict();  // copy: `e` may live inside `dict`
                 dict.merge(copy, Dictionary::MergeMode::Merge);
@@ -270,7 +295,7 @@ void Parser::parseKeywordEntry(Lexer& lx, Dictionary& dict, std::string key, boo
                 auto entry =
                     std::make_unique<Entry>(std::move(key), pattern, std::make_unique<Dictionary>(std::move(copy)));
                 entry->setLine(line);
-        entry->setQuoted(quoted);
+                entry->setQuoted(quoted);
                 dict.add(std::move(entry), mode_);
                 return;
             }
@@ -283,9 +308,171 @@ void Parser::parseKeywordEntry(Lexer& lx, Dictionary& dict, std::string key, boo
     readPrimitive(lx, dict, value);
     auto entry = std::make_unique<Entry>(std::move(key), pattern, std::move(value));
     entry->setLine(line);
-        entry->setQuoted(quoted);
+    entry->setQuoted(quoted);
     dict.add(std::move(entry), mode_);
 }
+
+namespace {
+
+// OpenFOAM Foundation unit conversions: "value [unit]" scales the value to
+// SI ("1 [mm]" is 0.001, "1500 [rpm]" is 157.08 rad/s). Returns false when
+// the text is not a unit expression (a dimension set "[0 2 -1 0 0]" is
+// accepted with factor 1, as it only states the dimensions).
+class UnitParser {
+public:
+    explicit UnitParser(std::string s) : s_(std::move(s)) {}
+    bool parse(double& f) {
+        try {
+            skip();
+            if (pos_ < s_.size() && (std::isdigit(static_cast<unsigned char>(s_[pos_])) || s_[pos_] == '-')) {
+                // a dimension set: numbers only
+                std::istringstream is(s_);
+                double x;
+                int n = 0;
+                while (is >> x) ++n;
+                if (!is.eof() || (n != 5 && n != 7)) return false;
+                f = 1;
+                return true;
+            }
+            f = product();
+            skip();
+            return pos_ == s_.size();
+        } catch (const std::exception&) {
+            return false;
+        }
+    }
+
+private:
+    void skip() {
+        while (pos_ < s_.size() && s_[pos_] == ' ') ++pos_;
+    }
+    double product() {
+        double v = power();
+        for (;;) {
+            skip();
+            if (pos_ >= s_.size()) return v;
+            const char c = s_[pos_];
+            if (c == '*' || c == '/') {
+                ++pos_;
+                const double r = power();
+                v = c == '*' ? v * r : v / r;
+            } else if (std::isalpha(static_cast<unsigned char>(c)) || c == '(' || c == '%') {
+                v *= power();  // juxtaposition
+            } else {
+                return v;
+            }
+        }
+    }
+    double power() {
+        double b = atom();
+        skip();
+        if (pos_ < s_.size() && s_[pos_] == '^') {
+            ++pos_;
+            skip();
+            std::size_t used = 0;
+            const double e = std::stod(s_.substr(pos_), &used);
+            pos_ += used;
+            b = std::pow(b, e);
+        }
+        return b;
+    }
+    double atom() {
+        skip();
+        if (pos_ < s_.size() && s_[pos_] == '(') {
+            ++pos_;
+            const double v = product();
+            skip();
+            if (pos_ >= s_.size() || s_[pos_] != ')') throw std::runtime_error("unit");
+            ++pos_;
+            return v;
+        }
+        std::size_t b = pos_;
+        while (pos_ < s_.size() && (std::isalpha(static_cast<unsigned char>(s_[pos_])) || s_[pos_] == '%')) ++pos_;
+        if (b == pos_) throw std::runtime_error("unit");
+        return unit(s_.substr(b, pos_ - b));
+    }
+    static double unit(const std::string& u) {
+        static const double pi = 3.14159265358979323846;
+        static const std::pair<const char*, double> named[] = {
+            {"m", 1},          {"s", 1},          {"kg", 1},
+            {"K", 1},          {"mol", 1},        {"A", 1},
+            {"cd", 1},         {"rad", 1},        {"sr", 1},
+            {"dimless", 1},    {"N", 1},          {"Pa", 1},
+            {"J", 1},          {"W", 1},          {"Hz", 1},
+            {"C", 1},          {"V", 1},          {"g", 1e-3},
+            {"l", 1e-3},       {"L", 1e-3},       {"bar", 1e5},
+            {"atm", 101325.0}, {"min", 60},       {"h", 3600},
+            {"day", 86400},    {"cal", 4.184},    {"rpm", 2 * pi / 60},
+            {"rps", 2 * pi},   {"deg", pi / 180}, {"%", 0.01}};
+        for (const auto& [n, f] : named)
+            if (u == n) return f;
+        static const std::pair<const char*, double> prefixes[] = {{"k", 1e3},  {"M", 1e6},  {"G", 1e9}, {"c", 1e-2},
+                                                                  {"m", 1e-3}, {"u", 1e-6}, {"n", 1e-9}};
+        for (const auto& [p, f] : prefixes)
+            if (u.size() > 1 && u[0] == p[0])
+                for (const auto& [n, g] : named)
+                    if (u.substr(1) == n && std::string(n) != "kg" && std::string(n) != "%") return f * g;
+        throw std::runtime_error("unit");
+    }
+    std::string s_;
+    std::size_t pos_ = 0;
+};
+
+// Folds "number [unit]" and "( numbers ) [unit]" at the end of `out` (the
+// ']' just appended): the numbers are scaled and the bracket removed.
+void foldUnits(TokenList& out) {
+    if (out.empty() || !out.back().isPunct(']')) return;
+    std::size_t open = out.size() - 1;
+    while (open > 0 && !out[open - 1].isPunct('[')) --open;
+    if (open == 0) return;
+    const std::size_t lb = open - 1;  // index of '['
+    if (lb == 0) return;
+    std::string text;
+    bool word = false;
+    for (std::size_t i = lb + 1; i + 1 < out.size(); ++i) {
+        const Token& t = out[i];
+        if (t.isWord()) {
+            text += t.text;
+            word = true;
+        } else if (t.isLabel()) {
+            text += std::to_string(t.labelValue);
+        } else if (t.isScalar()) {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%.17g", t.scalarValue);
+            text += buf;
+        } else if (t.isPunct('(') || t.isPunct(')')) {
+            text += t.punct;
+        } else {
+            return;
+        }
+        text += ' ';
+    }
+    if (!word) return;  // a dimension set after a value is left as written
+    double f = 1;
+    if (!UnitParser(text).parse(f)) return;
+    std::vector<std::size_t> nums;
+    const Token& prev = out[lb - 1];
+    if (prev.isScalar() || prev.isLabel()) {
+        nums.push_back(lb - 1);
+    } else if (prev.isPunct(')')) {
+        std::size_t i = lb - 1;
+        while (i > 0 && !out[i - 1].isPunct('(')) {
+            if (!(out[i - 1].isScalar() || out[i - 1].isLabel())) return;
+            nums.push_back(--i);
+        }
+        if (i == 0 || nums.empty()) return;
+    } else {
+        return;
+    }
+    for (std::size_t i : nums) {
+        Token& t = out[i];
+        const double v = t.isScalar() ? t.scalarValue : static_cast<double>(t.labelValue);
+        if (f != 1 || t.isScalar()) t = Token::makeScalar(v * f, t.line);
+    }
+    out.erase(out.begin() + static_cast<std::ptrdiff_t>(lb), out.end());
+}
+
+}  // namespace
 
 void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
     std::string open;  // the open brackets, innermost last
@@ -302,6 +489,7 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
                 open.pop_back();
             }
             out.push_back(std::move(t));
+            if (c == ']' && foundationDialect()) foldUnits(out);
             continue;
         }
         if (t.isVariable()) {
@@ -677,7 +865,10 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
         lx.error("cannot find etc file '" + name + "' (set FOAM_ETC or WM_PROJECT_DIR)");
     }
     if (d == "includeFunc" || d == "includeModel" || d == "includeFuncIfPresent") {
-        const std::string rest = lx.readRestOfLine();
+        std::string rest = lx.readRestOfLine();
+        // The arguments may start on the next line, in parentheses
+        // (OpenFOAM Foundation: "#includeFunc name\n(\n  a=1,\n  b=2\n)").
+        if (rest.find('(') == std::string::npos && lx.peekChar() == '(') rest += " " + lx.readRestOfLine();
         warn(lx.sourceName() + ":" + std::to_string(tok.line) + ": ignoring #" + d + rest);
         return;
     }
