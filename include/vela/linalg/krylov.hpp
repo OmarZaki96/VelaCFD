@@ -42,6 +42,28 @@ private:
     std::unique_ptr<detail::DeviceSolveState> dev_;
 };
 
+// OpenFOAM's coupled PBiCCCG (LduMatrix<vector, scalar, scalar>): the
+// components of a vector equation, which share one matrix, solved as one
+// system by preconditioned bi-conjugate gradients. The step lengths are
+// sums over all components; residuals, normalisation and the convergence
+// test (every component below its tolerance) are per component, with the
+// tolerances cmptTolerance/cmptRelTol of the components' directions.
+class PBiCCCG final : public LinearSolver {
+public:
+    explicit PBiCCCG(SolverControls c) : LinearSolver(std::move(c)) {}
+    SolverPerformance solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) override;
+    // diags must all be the same (the coupled matrix has one diagonal); the
+    // components are the directions 0, 1, 2 in order.
+    std::vector<SolverPerformance> solveComponents(LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                                                   const std::vector<Span<scalar>>& xs,
+                                                   const std::vector<Span<const scalar>>& bs) override;
+
+private:
+    std::vector<SolverPerformance> solveCoupled(const LduMatrix& A, const std::vector<Span<scalar>>& xs,
+                                                const std::vector<Span<const scalar>>& bs);
+    std::unique_ptr<Preconditioner> precon_;
+};
+
 // OpenFOAM smoothSolver: repeated smoother sweeps, residual checked every
 // nSweeps. GaussSeidel/symGaussSeidel/DIC/DILU smoothers map to
 // multicolour Gauss-Seidel; "Jacobi" uses damped Jacobi.

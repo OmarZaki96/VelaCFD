@@ -55,6 +55,7 @@ private:
     fv::fvVectorMatrix d2dt2();
     void iterateEquilibrium();
     bool equilibrium_ = false;
+    bool cubicDiv_ = false;  // stress divergence Gauss cubic
     scalar accFac_ = 1;
     std::unique_ptr<fv::volVectorField> Dcorr_;
     std::unique_ptr<fv::volTensorField> sigmaExp_;
