@@ -989,10 +989,11 @@ fv::fvVectorMatrix CompressibleSolver::divDevRhoReff() {
         const Tensor* gb = gradU.boundary().data();
         Tensor* ti = tau.internal().data();
         Tensor* tb = tau.boundary().data();
-        parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = muDev2T(mi[c], gi[c]); });
-        parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = muDev2T(mb[b], gb[b]); });
+        const bool split = foundationStress_;
+        parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = muDev2T(split ? scalar(1) : mi[c], gi[c]); });
+        parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = muDev2T(split ? scalar(1) : mb[b], gb[b]); });
     }
-    auto divTau = fv::fvc::div(tau);
+    auto divTau = foundationStress_ ? fv::fvc::div(muEff, tau) : fv::fvc::div(tau);
     fv::fvVectorMatrix M =
         -fv::fvm::laplacian(muEff, U, schemes_.laplacian("laplacian((rho*nuEff)," + U.name() + ")"), gs);
     M.addSource(divTau.internal(), 1);

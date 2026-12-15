@@ -61,6 +61,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
         io::refuse("PIMPLE", app + ": solveFlow false is not supported yet");
     readGravity();
     if (foundation_ && cloudName() == "reactingCloud1") cloudName() = "cloud";
+    foundationStress_ = foundation_;
     if (!spray && !foundation_) {
         makeGh();
         // Force p_rgh to be consistent with p.

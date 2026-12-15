@@ -404,6 +404,10 @@ protected:
     // convection weights and the heat release Qdot.
     // Species diffusivity: muEff (reactingFoam) or alphaEff (fireFoam).
     bool alphaEffDiffusion_ = false;
+    // OpenFOAM 13's linearViscousStress: div(interpolate(rho nuEff) (Sf &
+    // interpolate(dev2(T(grad U))))) (v1912 interpolates the product). Set
+    // by the solvers validated against OpenFOAM 13 itself.
+    bool foundationStress_ = false;
     label inert_ = -1;
     std::unique_ptr<thermo::Chemistry> chemistry_;
     thermo::ChemistrySettings chem_;
