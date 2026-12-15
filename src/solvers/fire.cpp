@@ -253,6 +253,7 @@ SingleStepReaction singleStepReaction(const thermo::ThermoSettings& ts) {
     }
     for (std::size_t i = 0; i < n; ++i)
         s.stoich[i] = static_cast<scalar>(nu[i] * W(static_cast<label>(i)) / (Wu * std::abs(nu[F])));
+    for (std::size_t i = 0; i < n; ++i) s.W.push_back(W(static_cast<label>(i)));
     s.s = static_cast<scalar>(sO2);
     s.stoicRatio = static_cast<scalar>(stoicRatio);
     s.qFuel = static_cast<scalar>(qFuel);
@@ -446,6 +447,37 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
     if (radiation_) {
         radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
         radiation_->setHeatRelease(&Qdot());
+        if (const Radiation::SootSettings* soot = radiation_->soot()) {
+            // mixtureFractionSoot: the soot's share of the maximum products
+            // with nuSoot added to the reaction's right side. As v1912 the
+            // products' coefficients are the mixture's specieStoichCoeffs,
+            // which are mass-normalised (per kg of fuel) by then, while
+            // nuSoot is used as given.
+            const SingleStepReaction& r = reaction_;
+            double totalMol = 0;
+            for (label k : r.rhs) totalMol += std::abs(static_cast<double>(r.stoich[static_cast<std::size_t>(k)]));
+            totalMol += soot->nuSoot;
+            double Wm = 0;
+            for (label k : r.rhs) {
+                const double X = std::abs(static_cast<double>(r.stoich[static_cast<std::size_t>(k)])) / totalMol;
+                Wm += X * r.W[static_cast<std::size_t>(k)];
+            }
+            const double Xsoot = soot->nuSoot / totalMol;
+            Wm += Xsoot * soot->Wsoot;
+            const double sootMax = Xsoot * soot->Wsoot / Wm;
+            log_ << "Maximum soot mass concentrations: " << sootMax << "\n";
+            label map = r.rhs.front();
+            if (!soot->mappingField.empty()) {
+                const auto& sp = thermo_->settings().species;
+                const auto it = std::find(sp.begin(), sp.end(), soot->mappingField);
+                if (it == sp.end())
+                    throw std::runtime_error("mixtureFractionSootCoeffs: mappingField " + soot->mappingField +
+                                             " is not one of the species");
+                map = static_cast<label>(it - sp.begin());
+            }
+            radiation_->setSootSource(thermo_->Y(map), sootMax,
+                                      static_cast<double>(r.Yprod0[static_cast<std::size_t>(map)]));
+        }
     }
     radiationBeforeEnergy_ = true;
     if (radiation_ && pyrolysis_ && solvePrimary_)

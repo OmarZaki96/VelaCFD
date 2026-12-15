@@ -31,6 +31,8 @@ struct SingleStepReaction {
     // The species of the reaction's sides (fres).
     std::vector<label> lhs, rhs;
     scalar s = 0, stoicRatio = 0, qFuel = 0;
+    // Molar weight per specie.
+    std::vector<double> W;
 };
 
 // FSD: Cv, ftVarMin; relaxation C, alpha; the fuel's consumptionSpeed.
