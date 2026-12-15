@@ -14,8 +14,8 @@
 //    their order within each patch; the mesh is written to the next time
 //    (start time + deltaT) or over the old one with -overwrite, with empty
 //    zone files.
-// Meshes with coupled patches are refused (OpenFOAM leaves cyclics broken
-// there: their faces move to auto patches).
+// Coupled patches keep their entries but lose every face to the auto
+// patches, as in OpenFOAM; processor patches are refused.
 #include "vela/utilities/auto_patch.hpp"
 
 #include <algorithm>
@@ -93,7 +93,8 @@ int runAutoPatch(const std::vector<std::string>& argv) {
         io::MeshExtras extras;
         PolyMesh mesh = io::readPolyMesh(pmDir, &extras, false);
         for (const Patch& p : mesh.patches)
-            if (isCoupledPatchType(p.type)) io::refuse(kTool, "coupled patch " + p.name + " (type " + p.type + ")");
+            if (p.type == "processor" || p.type == "processorCyclic")
+                io::refuse(kTool, "coupled patch " + p.name + " (type " + p.type + ")");
         if (extras.patches.size() != mesh.patches.size()) {
             extras.patches.resize(mesh.patches.size());
             for (std::size_t p = 0; p < mesh.patches.size(); ++p) {

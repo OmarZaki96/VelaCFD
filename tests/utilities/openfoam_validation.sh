@@ -6516,9 +6516,10 @@ if selected autoPatch; then
     S=$WORK/ap-cases
     rm -rf "${S:?}" && mkdir -p "$S"
     # Base meshes (no fields): cavity, pitzDaily and the curved blockMesh
-    # tutorials sphere and pipe.
+    # tutorials sphere and pipe; boxTurb16 (cyclics, emptied into auto
+    # patches) and pipeCyclic (cyclicAMI).
     for c in incompressible/icoFoam/cavity/cavity incompressible/simpleFoam/pitzDaily mesh/blockMesh/sphere \
-        mesh/blockMesh/pipe; do
+        mesh/blockMesh/pipe DNS/dnsFoam/boxTurb16 incompressible/simpleFoam/pipeCyclic; do
         b=$(basename "$c")
         [ -d "$TUT/$c" ] || continue
         cp -r "$TUT/$c" "$S/$b" && rm -rf "$S/$b/0"
@@ -6568,6 +6569,8 @@ if selected autoPatch; then
     ap pipe20 pipe pass 20
     ap named named pass 30
     ap binary binary pass 30
+    ap cyclic boxTurb16 pass 45
+    ap cyclicAMI pipeCyclic pass 45
     # Must-fail control: VelaCFD splits pitzDaily at 45 degrees, OpenFOAM at 10.
     ap control pitzDaily control 10
     rm -rf "${S:?}"
