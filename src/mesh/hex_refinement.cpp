@@ -215,7 +215,7 @@ HexRefinement::HexRefinement(const PolyMesh& mesh, bool polyFaces) {
     const scalar tol = scalar(1e-6) * level0Edge_;
     for (std::size_t a = 0; a < mesh.patches.size(); ++a) {
         const Patch& pa = mesh.patches[a];
-        if (pa.type != "cyclic") continue;
+        if (pa.type != "cyclic" && pa.type != "cyclicSlip") continue;
         label b = -1;
         for (std::size_t j = 0; j < mesh.patches.size(); ++j) {
             if (mesh.patches[j].name == pa.coupling.neighbourPatch) b = static_cast<label>(j);
@@ -1025,6 +1025,31 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
             wantFace(pk, cellLevel_[c] + 1);
             coupledSplit.emplace_back(k, pk);
         }
+    }
+    if (!couples_.empty()) {
+        // An edge of a coupled face split by a refined cell that does not
+        // own the face (the edge only touches the coupled patch) splits its
+        // partner edge too (hexRef8 syncs edge midpoints across couplings).
+        std::unordered_set<std::uint64_t> coupledFaceEdges;
+        for (std::size_t pi = 0; pi < mesh_.patches.size(); ++pi) {
+            if (couplePartnerPatch_[pi] < 0) continue;
+            const Patch& pt = mesh_.patches[pi];
+            for (label f = pt.start; f < pt.start + pt.size; ++f) {
+                const label* v = mesh_.face(f);
+                const label n = mesh_.faceSize(f);
+                for (label k = 0; k < n; ++k) coupledFaceEdges.insert(edgeKey(v[k], v[(k + 1) % n]));
+            }
+        }
+        std::vector<std::tuple<label, label, label>> extra;
+        for (const auto& [e, level] : newEdges) {
+            const label lo = std::get<1>(e), hi = std::get<2>(e);
+            if (!coupledFaceEdges.count(edgeKey(lo, hi))) continue;
+            const auto pl = pointPartner_.find(lo), ph = pointPartner_.find(hi);
+            if (pl == pointPartner_.end() || ph == pointPartner_.end()) continue;
+            extra.emplace_back(pl->second, ph->second, level);
+            coupledEdges.push_back({lo, hi, pl->second, ph->second});
+        }
+        for (const auto& [p, q, level] : extra) wantEdge(p, q, level);
     }
     for (const auto& [e, level] : newEdges) {
         const label lo = std::get<1>(e), hi = std::get<2>(e);

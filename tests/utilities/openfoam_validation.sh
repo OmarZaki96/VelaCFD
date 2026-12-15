@@ -11034,6 +11034,50 @@ PYEOF
         cp -r "$ACT" "$S/annularct" && chmod -R u+w "$S/annularct"
         (cd "$S/annularct" && blockMesh >log.blockMesh 2>&1)
         shm_pair snappyHexMesh_annularExistingPatches "$S/annularct" -overwrite
+        # Its real order: createPatch makes the rotational cyclicSlip pair
+        # first. Castellation across the cyclics (snap false); snapping is
+        # still refused.
+        cp -r "$ACT" "$S/annularcyc" && chmod -R u+w "$S/annularcyc"
+        (cd "$S/annularcyc" && blockMesh >log.blockMesh 2>&1 &&
+            createPatch -dict system/createPatchDict.cyclic -overwrite >log.createPatch 2>&1)
+        cp -r "$S/annularcyc" "$S/annularcycsnap"
+        sed -i 's/^snap .*/snap false;/' "$S/annularcyc/system/snappyHexMeshDict"
+        shm_pair snappyHexMesh_annularCyclic "$S/annularcyc" -overwrite
+        if (cd "$S/annularcycsnap" && "$BUILD/vela" snappyHexMesh -overwrite >log.shm 2>&1); then
+            echo "FAIL snappyHexMesh_cyclicSnapRefused: vela ran"; fail=1
+        elif grep -q "snapping meshes with cyclic patches" "$S/annularcycsnap/log.shm"; then
+            echo "ok   snappyHexMesh_cyclicSnapRefused"
+        else echo "FAIL snappyHexMesh_cyclicSnapRefused: $(tail -1 "$S/annularcycsnap/log.shm")"; fail=1; fi
+    fi
+    # motorBike_leakDetection (serial): the outside location is reachable,
+    # so both stop after writing the shortestPathSet leak path (ensight
+    # tracks) to postProcessing/<instance>; with and without -overwrite.
+    LK=$TUT/mesh/snappyHexMesh/motorBike_leakDetection
+    if [ -d "$LK" ]; then
+        cp -r "$LK" "$S/leak" && chmod -R u+w "$S/leak"
+        (cd "$S/leak" && surfaceFeatureExtract >log.sfe 2>&1 && blockMesh >log.blockMesh 2>&1)
+        for args in -overwrite ""; do
+            inst=constant
+            [ -n "$args" ] || inst=1
+            rm -rf "$S/leak.of" "$S/leak.vela" && cp -r "$S/leak" "$S/leak.of" && cp -r "$S/leak" "$S/leak.vela"
+            orc=0 vrc=0
+            (cd "$S/leak.of" && PWD=$S/leak.of snappyHexMesh $args >log.shm 2>&1) || orc=$?
+            (cd "$S/leak.vela" && "$BUILD/vela" snappyHexMesh $args >log.shm 2>&1) || vrc=$?
+            bad=""
+            [ $orc -ne 0 ] && [ $vrc -ne 0 ] || bad="$bad exit($orc,$vrc)"
+            for f in case mesh 000.leakPath; do
+                cmp -s "$S/leak.of/postProcessing/$inst/leakPath_leakPath.$f" \
+                    "$S/leak.vela/postProcessing/$inst/leakPath_leakPath.$f" || bad="$bad $f"
+            done
+            lk_log() { shm_norm "$1" | sed '/FATAL ERROR/,$d' | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'; }
+            diff -q <(lk_log "$S/leak.of/log.shm") <(lk_log "$S/leak.vela/log.shm") >/dev/null || bad="$bad log"
+            lk_msg() { grep -A2 'FATAL ERROR' "$1" | sed -n '2,3p' | sed "s#$2#CASE#"; }
+            [ "$(lk_msg "$S/leak.of/log.shm" "$S/leak.of")" = "$(lk_msg "$S/leak.vela/log.shm" "$S/leak.vela")" ] ||
+                bad="$bad message"
+            if [ -n "$bad" ]; then echo "FAIL snappyHexMesh_leakPath$args: differs:$bad"; fail=1
+            else echo "ok   snappyHexMesh_leakPath$args ($(sed -n 9p "$S/leak.of/postProcessing/$inst/leakPath_leakPath.mesh" | tr -d ' ') points in track 1)"; fi
+        done
+        [ -n "${VELA_KEEP:-}" ] || rm -rf "${S:?}/leak.of" "${S:?}/leak.vela"
     fi
     # MPPICFoam cyclone: two cell-cell segments run exactly along a surface
     # edge, where only the octree leaf walk decides hit or miss.

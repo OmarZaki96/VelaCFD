@@ -3286,8 +3286,18 @@ with faceZones that have no master/slave patches (zones already in the mesh), or
 symmetryPlane, layers on coupled patches or with a shrinker other than
 the medial-axis one and `displacementMotionSolver` with `displacementLaplacian`
 (uniform, inverseDistance or quadratic diffusivity, PCG solver), meshes
-already refined, coupled patches, refinement that reaches a cell that is not a hexahedron (OpenFOAM aborts there), `locationsOutsideMesh` that lie in a kept region (OpenFOAM writes a leak path and stops),
-and the debug flags. `maxLocalCells` only switches the order of
+already refined, coupled patches other than rotational `cyclic`/`cyclicSlip` pairs, snapping or layers on meshes with
+cyclic patches, refinement that reaches a cell that is not a hexahedron (OpenFOAM aborts there), leak paths in a
+`setFormat` other than `ensight`, and the debug flags.
+
+Rotational cyclic and cyclicSlip patch pairs are castellated as OpenFOAM
+does: neighbour data and intersections across the pair, coupled edge
+splits in hexRef8, coupled region walks, baffles and faceZones, and the
+log's coupled face and point counts. A `locationsOutsideMesh` point in a
+kept region stops the run as OpenFOAM does, after writing the
+shortestPathSet leak path (ensight tracks, cells found with the
+cell-tetrahedra search) to
+`postProcessing/<instance>/leakPath_leakPath.case`. `maxLocalCells` only switches the order of
 refinement and balancing, which is the same in serial. `writeFlags`
 (`noRefinement`, `layerSets`, ...) and surfaces given as `.gz` are read.
 
@@ -3347,6 +3357,11 @@ to level 3, with a box shell for face merging, merge
 undo and transition refinement): mesh, zones, level files, `surfaceIndex`,
 `wrongFaces` and log all identical. A must-fail control changes a
 sphere's radius; iglooWithFridges (displacementMotionSolver shrinker) must be refused.
+annularCombustorTurbine after its cyclic createPatch step castellates
+across the rotational cyclicSlip pair (snap off; snapping must be
+refused), and motorBike_leakDetection (serial, with and without
+`-overwrite`) must stop with the same message and byte-identical leak
+path files.
 
 ## createBoxTurb
 
