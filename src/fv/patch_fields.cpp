@@ -747,6 +747,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "compressible::turbulentTemperatureTwoPhaseRadCoupledMixed (chtMultiRegionTwoPhaseEulerFoam cases)",
             "externalWallHeatFluxTemperature (multi-region cases)",
             "filmPyrolysisRadiativeCoupledMixed (fireFoam with a surface film over a pyrolysis region)",
+            "inclinedFilmNusseltHeight, inclinedFilmNusseltInletVelocity, filmHeightInletVelocity (surface-film "
+            "region inlets)",
             "greyDiffusiveRadiationViewFactor (viewFactor radiation)",
             "MarshakRadiation (P1 radiation)",
             "MarshakRadiationFixedTemperature (P1 radiation)",

@@ -436,6 +436,13 @@ script = "tests/film/inter_film_validation.sh"
 estimate = 45
 
 [[gate]]
+name = "filmInlet"
+title = "Surface-film inlet conditions (inclinedFilmNusselt*, filmHeightInletVelocity) against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/film/film_inlet_validation.sh"
+estimate = 8
+
+[[gate]]
 name = "spray"
 title = "Spray (sprayFoam) validation against OpenFOAM"
 shard = "heat-b"
