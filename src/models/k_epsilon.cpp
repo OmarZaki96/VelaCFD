@@ -1125,8 +1125,10 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
 WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, bool withNormals,
                               const WallDistance* previous) {
     bool correctWalls = true;
-    // OpenFOAM 13 corrects the wave by a second, wall-face wave instead.
-    label nCorrectors13 = io::foundationDialect() ? 2 : -1;
+    // OpenFOAM 13 corrects the wave by a second, wall-face wave instead
+    // (incompressible Foundation cases, as the OpenFOAM 13 RAS forms).
+    const bool of13 = io::foundationDialect() && mc.services.rho() == nullptr;
+    label nCorrectors13 = of13 ? 2 : -1;
     const io::Dictionary* adCoeffs = nullptr;
     if (const io::Dictionary* wd = mc.schemes.dict().findDict("wallDist")) {
         const std::string method = wd->getOrDefault<std::string>("method", "meshWave");
@@ -1143,7 +1145,7 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
                                      " is not implemented (use meshWave or advectionDiffusion)");
         }
         correctWalls = predictor->getOrDefault<bool>("correctWalls", true);
-        if (io::foundationDialect()) nCorrectors13 = predictor->getOrDefault<label>("nCorrectors", 2);
+        if (of13) nCorrectors13 = predictor->getOrDefault<label>("nCorrectors", 2);
         // nRequired: the wall normals are computed whenever a model needs them.
         wd->getOrDefault<bool>("nRequired", false);
     }

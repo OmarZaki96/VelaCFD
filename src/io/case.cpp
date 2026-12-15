@@ -296,6 +296,7 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                                   "SemiImplicitSource;\n" + foundationSelection(o) +
                                   foundationCopy(o, {"type", "libs", "selectionMode", "cellZone", "cellSet", "points",
                                                      "sources"}) +
+                                  (foundationDialect() ? "foundationSuSp true;\n" : "") +
                                   "sources\n{\n" + fe->keyword() + "\n{\n" + fe->dict().toString() + "}\n}\n}\n";
                     }
                 } else if (type == "meanVelocityForce" || type == "limitTemperature") {
