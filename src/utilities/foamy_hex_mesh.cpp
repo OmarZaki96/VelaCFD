@@ -133,7 +133,7 @@ struct Surface {
     std::vector<int> triRegion;
     std::vector<std::string> localNames;   // region names in the file
     std::vector<std::string> regionNames;  // global (patch) names
-    std::vector<Vec3> normal;              // unit, out of the enclosed volume
+    std::vector<Vec3> normal;              // unit, out of the inside
     std::vector<double> area;
     octree::Tree tree;
     bool closed = false;
@@ -174,9 +174,10 @@ struct Surface {
             area.push_back(0.5 * mag(n));
             normal.push_back(unit(n));
         }
+        // Normals stay as in the file: they point out of the "inside"
+        // (OpenFOAM's getVolumeType sense), which for inward-facing files is
+        // the unbounded region.
         inward = closed && vol < 0;
-        if (inward)
-            for (Vec3& n : normal) n = -1.0 * n;
         Surface* sp = this;
         std::vector<Vec3> used;
         for (const auto& f : tris)
@@ -1976,6 +1977,23 @@ int run(const Options& opt) {
                 badCells.insert(o);
             }
         }
+        // Non-manifold boundary: an edge on more than two boundary faces.
+        {
+            std::map<std::pair<label, label>, std::vector<label> > be;
+            for (label f = nInt; f < mesh.nFaces(); ++f) {
+                const label nv = mesh.faceSize(f);
+                for (label k = 0; k < nv; ++k) {
+                    label a = mesh.face(f)[k], b = mesh.face(f)[(k + 1) % nv];
+                    if (a > b) std::swap(a, b);
+                    be[{a, b}].push_back(f);
+                }
+            }
+            for (const auto& kv : be)
+                if (kv.second.size() > 2) {
+                    ++nBadFaces;
+                    for (label f : kv.second) badCells.insert(mesh.owner[static_cast<std::size_t>(f)]);
+                }
+        }
         std::size_t nConcave = 0, nDet = 0;
         for (label c = 0; c < mesh.nCells; ++c) {
             const auto& cfs = cellFaces[static_cast<std::size_t>(c)];
@@ -2035,7 +2053,7 @@ int run(const Options& opt) {
         }
         std::cout << "Mesh check pass " << repair << ": " << mesh.nCells << " cells, " << nBadFaces << " bad faces, "
                   << nConcave << " concave cells, " << nDet << " cells with small determinant (" << elapsed() << " s)\n";
-        if (badCells.empty() || repair >= 30) break;
+        if (badCells.empty() || repair >= (std::getenv("VELA_FHM_MAXREPAIR") ? std::atoi(std::getenv("VELA_FHM_MAXREPAIR")) : 30)) break;  // DEBUG
         // Remove: a volume generator, else the generator pair of the cell.
         std::vector<char> dropSurf(surf.size(), 0), dropVol(vol.size(), 0);
         std::set<std::array<int, 3> > dropTriples;
