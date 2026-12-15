@@ -588,3 +588,10 @@ title = "solverSelection auto (size-based GAMG acceleration) validation against 
 shard = "solvers-1"
 script = "tests/solvers/solver_selection_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "solidFoam"
+title = "solidFoam (v2412) and betavSolid vs a one-solid-region chtMultiRegion case"
+shard = "multiphase-a"
+script = "tests/solvers/solid_foam_validation.sh"
+estimate = 30

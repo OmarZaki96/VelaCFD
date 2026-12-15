@@ -104,6 +104,19 @@ The Foundation modules' numerics differ from v1912 in places (they are a
 rewrite), so a Foundation case run by VelaCFD gives v1912's answer for its
 settings, which may differ slightly from the Foundation release's own.
 
+## v2412-only applications
+
+- **solidFoam** (energy transport in one solid region, the case root, with
+  an `heSolidThermo`): `PIMPLE` solves the energy `nCorrectors` times per
+  outer corrector with the time step on `maxDi` (no initial adjustment, as
+  v2412); `SIMPLE` solves it `nNonOrthogonalCorrectors + 1` times per
+  iteration, with an `Euler` ddt term if the schemes ask for one. The thermo
+  is corrected after every solution, `betavSolid` is read when present, and
+  `fvOptions` apply. A moving mesh (`dynamicMeshDict`, as the movingCone
+  tutorial's) is refused; `meshFluxCorrection` is ignored with a notice on a
+  static mesh (v2412 stops there). The movingCone mesh held still matches
+  v2412's solidFoam to 1e-13 with PIMPLE, SIMPLE and a `betavSolid`.
+
 ## Where newer releases compute something else
 
 These differences between OpenFOAM v2412 and v1912 were found by running
@@ -127,6 +140,11 @@ for example rhoSimpleFoam angledDuctExplicitFixedCoeff goes from 7% to
 at relTol 0.1) from 38% to 1e-11.
 
 ## Checks
+
+`tests/solvers/solid_foam_validation.sh` runs solidFoam (transient and
+steady, with a `betavSolid`) against a one-solid-region chtMultiRegionFoam
+/ chtMultiRegionSimpleFoam case run by OpenFOAM v1912 (v1912 has no
+solidFoam but solves the same solid equation); T agrees to 1e-13.
 
 `tests/io/newer_openfoam_validation.sh` runs a Foundation-dialect case, a
 case with its mesh in `0/polyMesh` and a v2412-syntax case (table file,

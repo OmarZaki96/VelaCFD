@@ -1,0 +1,1 @@
+- Solid regions of `chtMultiRegionFoam`/`chtMultiRegionSimpleFoam` now read `betavSolid` (it scales the ddt and Laplacian terms, as in OpenFOAM); it was ignored before. The `Min/max T` line includes the patch values, as OpenFOAM's.
