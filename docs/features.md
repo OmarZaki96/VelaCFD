@@ -275,6 +275,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `fixedGradient` |  |
 | `fixedIncidentRadiation` | pyrolysis regions of fireFoam |
 | `fixedJump` |  |
+| `fixedJumpAMI` | scalars |
 | `fixedMean` |  |
 | `fixedMeanOutletInlet` |  |
 | `fixedPressureCompressibleDensity` | cavitatingFoam (rholSat, pSat, psil from thermodynamicProperties) |
@@ -363,6 +364,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `uniformFixedValue` |  |
 | `uniformInletOutlet` |  |
 | `uniformJump` |  |
+| `uniformJumpAMI` | scalars |
 | `uniformNormalFixedValue` | vectors |
 | `uniformTotalPressure` |  |
 | `v2WallFunction` | wall functions as their base types |
