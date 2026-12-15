@@ -1,0 +1,1 @@
+- Vector equations accept OpenFOAM's `type coupled` solvers (`PBiCCCG`, `PBiCICG`, `smoothSolver` with vector tolerances), with the component-0 diagonal of `fvMatrix::solveCoupled`, so the pisoFoam cavityCoupledU tutorial is no longer refused. Gated against v1912 (also with slip walls, where the diagonal matters).

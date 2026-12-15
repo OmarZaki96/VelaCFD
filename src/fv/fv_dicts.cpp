@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/fv_dicts.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 
 #include "vela/fv/function1.hpp"
@@ -38,8 +39,40 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
             c.preconditioner = d.get<std::string>("preconditioner");
         }
     }
-    d.readIfPresent("tolerance", c.tolerance);
-    d.readIfPresent("relTol", c.relTol);
+    std::string type;
+    if (d.readIfPresent("type", type) && type != "segregated") {
+        if (type != "coupled") throw std::runtime_error(d.path() + ": type " + type + " (segregated or coupled)");
+        // OpenFOAM's coupled (LduMatrix) solvers solve the components
+        // together with a vector tolerance; Vela solves them one by one with
+        // its own solver of the same family, each to the smallest
+        // component's tolerance (the same answer once converged).
+        c.coupled = true;
+        if (c.solver == "PBiCCCG")
+            c.solver = "PBiCG";
+        else if (c.solver == "PBiCICG")
+            c.solver = "PCG";
+        else if (c.solver != "smoothSolver")
+            throw std::runtime_error(d.path() + ": coupled solver " + c.solver +
+                                     " (PBiCCCG, PBiCICG or smoothSolver)");
+        const auto cmptMin = [&](const char* key, scalar& out) {
+            const io::Entry* e = d.findEntry(key);
+            if (!e) return;
+            const io::TokenList& t = e->stream();
+            if (t.size() == 1 && t[0].isNumber()) {
+                out = static_cast<scalar>(t[0].number());
+                return;
+            }
+            const Vec3 v = d.get<Vec3>(key);
+            out = std::min(v.x, std::min(v.y, v.z));
+            if (v.x != v.y || v.y != v.z)
+                io::notices().approximated(d, key, "components solved separately to the smallest " + std::string(key));
+        };
+        cmptMin("tolerance", c.tolerance);
+        cmptMin("relTol", c.relTol);
+    } else {
+        d.readIfPresent("tolerance", c.tolerance);
+        d.readIfPresent("relTol", c.relTol);
+    }
     d.readIfPresent("maxIter", c.maxIter);
     d.readIfPresent("minIter", c.minIter);
     d.readIfPresent("nSweeps", c.nSweeps);

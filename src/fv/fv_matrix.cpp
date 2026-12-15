@@ -10,6 +10,7 @@
 #include "vela/core/fill.hpp"
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/overset.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
 namespace vela::fv {
@@ -739,6 +740,18 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
             componentSystem(v, diag0.data(), source_.data(), internalCoeffs_.data(), boundaryCoeffs_.data(),
                             su ? su->data() : nullptr, d, ds.back().data(), bs.back().data());
             extractComponent(psi_->internal().data(), xs.back().data(), n, d);
+        }
+        if (solver.controls().coupled && !dirs.empty()) {
+            // OpenFOAM fvMatrix::solveCoupled: one diagonal for every
+            // component, with internalCoeffs component 0.
+            // (Coupled patches without rotation have the same coefficients
+            // in every component.)
+            if (!ctx.mesh().couplings().transforms.empty())
+                io::refuse("coupledSolver", psi_->name() + ": coupled solver type with rotational couplings");
+            Array<scalar> d0(n), b0(n);
+            componentSystem(v, diag0.data(), source_.data(), internalCoeffs_.data(), boundaryCoeffs_.data(),
+                            su ? su->data() : nullptr, 0, d0.data(), b0.data());
+            for (auto& dd : ds) linalg::copy(dd.span(), d0.cspan());
         }
         if constexpr (std::is_same_v<T, Vec3>) {
             // Vector jump cyclics: the jump enters the source only.
