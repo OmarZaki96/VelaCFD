@@ -177,7 +177,7 @@ SolidDisplacementSolver::SolidDisplacementSolver(const std::string& caseDir, std
     log_ << "Reading mechanical properties\n\n";
     const std::string mfile = case_.constantDir() + "/mechanicalProperties";
     if (!io::fileExists(mfile)) throw std::runtime_error(mfile + " not found");
-    static io::Dictionary mech;
+    static thread_local io::Dictionary mech;
     mech = io::readDictionary(mfile, po);
     io::notices().watch(mech, mfile, {});
     rho_ = readUniformProperty(mech, mfile, "rho");
@@ -199,7 +199,7 @@ SolidDisplacementSolver::SolidDisplacementSolver(const std::string& caseDir, std
     }
 
     const std::string tfile = case_.constantDir() + "/thermalProperties";
-    static io::Dictionary therm;
+    static thread_local io::Dictionary therm;
     if (!equilibrium_) log_ << "Reading thermal properties\n\n";
     if (!equilibrium_ && io::fileExists(tfile)) {
         therm = io::readDictionary(tfile, po);

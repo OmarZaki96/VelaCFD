@@ -1,1 +1,0 @@
-- `nutkFilmWallFunction` and `alphatFilmWallFunction` on the gas side of a surface film: the wall's turbulent viscosity and thermal diffusivity from log laws blown by the film's evaporation; validated against OpenFOAM with an evaporating film under a kEpsilon gas.

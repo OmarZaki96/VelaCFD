@@ -31,7 +31,7 @@ const char* noticeKindName(NoticeKind k) {
 }
 
 Notices& notices() {
-    static Notices n;
+    static thread_local Notices n;
     return n;
 }
 
@@ -396,8 +396,9 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
             if (lib.rfind("lib", 0) == 0) lib = lib.substr(3);
             if (lib.size() > 3 && lib.compare(lib.size() - 3, 3, ".so") == 0) lib.resize(lib.size() - 3);
             if (lib != "thermalBaffleModels" && lib != "fvMotionSolvers" && lib != "fieldFunctionObjects" &&
-                lib != "solverFunctionObjects" && lib != "liquidPropertiesFvPatchFields" &&
-                lib != "initialisationFunctionObjects" && lib != "snappyHexMesh")  // zeroFixedValue point conditions
+                lib != "lumpedPointMotion" && lib != "meshTools" && lib != "solverFunctionObjects" &&
+                lib != "liquidPropertiesFvPatchFields" && lib != "initialisationFunctionObjects" &&
+                lib != "snappyHexMesh")  // zeroFixedValue point conditions
                 allKnown = false;
         }
         if (allKnown)

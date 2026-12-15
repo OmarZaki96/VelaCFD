@@ -65,21 +65,19 @@ private:
     cudaStreamCaptureMode mode_ = cudaStreamCaptureModeRelaxed;
 };
 
-// Waits for all device work, or (while recording a graph, when that is not
-// allowed) for the work on the legacy default stream only.
+// Waits for the device work of this host thread: its per-thread default
+// stream, which every launch and graph of the thread is ordered on (the
+// other cases of an ensemble run keep running).
 void syncOutsideCapture() {
-    if (vela::detail::capturing()) {
-        RelaxedCapture relaxed;
-        VELA_CUDA_CHECK(cudaStreamSynchronize(cudaStreamLegacy));
-    } else {
-        VELA_CUDA_CHECK(cudaDeviceSynchronize());
-    }
+    // Allowed while a graph is being recorded only in relaxed mode.
+    RelaxedCapture relaxed;
+    VELA_CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
 }
 }  // namespace
 #endif
 
 TransferCounters& transferCounters() {
-    static TransferCounters c;
+    static thread_local TransferCounters c;
     return c;
 }
 
@@ -88,7 +86,7 @@ namespace {
 void* deviceAllocate(std::size_t bytes) {
     RelaxedCapture relaxed;
     void* p = nullptr;
-    const cudaError_t e = usePool() ? cudaMallocAsync(&p, bytes, cudaStreamLegacy) : cudaMalloc(&p, bytes);
+    const cudaError_t e = usePool() ? cudaMallocAsync(&p, bytes, cudaStreamPerThread) : cudaMalloc(&p, bytes);
     if (e != cudaSuccess) {
         (void)cudaGetLastError();
         return nullptr;
@@ -104,7 +102,7 @@ void deviceFree(void* p) noexcept {
     }
     RelaxedCapture relaxed;
     if (usePool()) {
-        cudaFreeAsync(p, cudaStreamLegacy);
+        cudaFreeAsync(p, cudaStreamPerThread);
     } else {
         cudaFree(p);
     }
@@ -113,9 +111,10 @@ void deviceFree(void* p) noexcept {
 // Freed blocks kept for reuse, by rounded size. Measured on an A100,
 // cudaMallocAsync/cudaFreeAsync from the default pool cost 100-300 us per
 // pair inside the solver loop (about 260 per SIMPLE iteration), so blocks
-// are recycled here instead. All device work is ordered on the legacy
-// default stream (graphs are launched on it too), so a block freed by the
-// host can be handed out again at once: every kernel that used it was
+// are recycled here instead. All device work of a host thread is ordered
+// on its per-thread default stream (graphs are launched on it too) and the
+// cache is per thread, so a block freed by the host can be handed out again
+// at once: every kernel that used it was
 // launched, and therefore runs, before any kernel of the next owner.
 struct BlockCache {
     std::unordered_map<std::size_t, std::vector<void*>> free;
@@ -131,7 +130,7 @@ struct BlockCache {
     }
 };
 BlockCache& blockCache() {
-    static BlockCache* c = new BlockCache;  // never destroyed: CUDA may be torn down first at exit
+    static thread_local BlockCache* c = new BlockCache;  // never destroyed: CUDA may be torn down first at exit
     return *c;
 }
 std::size_t roundedSize(std::size_t bytes) { return (bytes + 511) / 512 * 512; }
@@ -147,7 +146,7 @@ struct CpuBlockCache {
     std::unordered_map<void*, std::size_t> sizeOf;
 };
 CpuBlockCache& cpuCache() {
-    static CpuBlockCache* c = new CpuBlockCache;
+    static thread_local CpuBlockCache* c = new CpuBlockCache;
     return *c;
 }
 #endif
@@ -317,7 +316,8 @@ void orderFreeBlocks() {
 void synchronize() {
     vela::detail::flushDeferredLaunches();  // queued launches first
 #if defined(VELA_ENABLE_CUDA)
-    VELA_CUDA_CHECK(cudaDeviceSynchronize());
+    // This host thread's work (its per-thread default stream).
+    VELA_CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
 #endif
 }
 
