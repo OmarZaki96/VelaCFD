@@ -2398,7 +2398,7 @@ void CompressibleSolver::courantNumberRho(scalar& meanCo, scalar& maxCo) const {
 void CompressibleSolver::correctTurbulence(bool finalIter) {
     turbulence_->correctViscosity();
     turbulence_->correct(finalIter);
-    if (alphat_) updateAlphat();
+    if (alphat_ && !alphatAtPredict_) updateAlphat();
 }
 
 void CompressibleSolver::updateAlphat() {
@@ -3021,11 +3021,19 @@ int RhoSimpleSolver::run() {
 RhoPimpleSolver::RhoPimpleSolver(const std::string& caseDir, std::ostream& log)
     : CompressibleSolver(caseDir, log, "PIMPLE", false, "", true, true, false, false, false, true) {
     refuseTransonicMotion();
+    // OpenFOAM 13 fluid: the thermophysical transport's predict() sets
+    // alphat at the start of each PIMPLE iteration (from the nut of the
+    // previous turbulence correction), so the written alphat lags nut.
+    alphatAtPredict_ = foundationStress_;
 }
 
 RhoPimpleSolver::RhoPimpleSolver(const std::string& caseDir, std::ostream& log, bool overset)
     : CompressibleSolver(caseDir, log, "PIMPLE", false, "", true, true, false, overset) {
     refuseTransonicMotion();
+    // OpenFOAM 13 fluid: the thermophysical transport's predict() sets
+    // alphat at the start of each PIMPLE iteration (from the nut of the
+    // previous turbulence correction), so the written alphat lags nut.
+    alphatAtPredict_ = foundationStress_;
 }
 
 void RhoPimpleSolver::refuseTransonicMotion() const {
@@ -3090,6 +3098,7 @@ void RhoPimpleSolver::step() {
         }
         storePrevIterRho();
         if (outer == 1 && !simpleRho) solveContinuity();
+        if (alphatAtPredict_ && alphat_) updateAlphat();
         auto UEqn = assembleMomentumRho(final);
         if (momentumPredictor) {
             solveMomentum(*UEqn, final);

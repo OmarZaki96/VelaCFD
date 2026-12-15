@@ -167,6 +167,11 @@ Foundation files that are read:
   thermo density) and of the internal-energy pressure work
   (`div(phi, p/rho)`, scheme `div(phi,(p|rho))`), matching OpenFOAM 13 to
   round-off on a laminar `fluid` channel (gate `foundationBlockedChannel`).
+  Their RAS models (kEpsilon, kOmegaSST) take OpenFOAM 13's forms as in
+  incompressible cases, alphat is set from nut at the start of each PIMPLE
+  iteration, and without `constant/thermophysicalTransport` the turbulent
+  Prandtl number is 1 (OpenFOAM 13's default unityLewisEddyDiffusivity);
+  gate `foundationFluidRAS`.
   The environment variable `VELA_V1912_FORMS` selects v1912's forms
   instead (used by gates that compare a Foundation layout with v1912).
 - OpenFOAM v2012+ fvOptions `selectionMode geometric` (topoSet sources in

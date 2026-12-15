@@ -418,6 +418,9 @@ protected:
     bool foundationStress_ = false;
     // OpenFOAM 13 fluid pressure work: fvc::div(phi, p/rho) for e.
     bool foundationPressureWork_ = false;
+    // OpenFOAM 13 fluid: alphat from nut at the start of each PIMPLE
+    // iteration instead of after the turbulence correction.
+    bool alphatAtPredict_ = false;
     label inert_ = -1;
     std::unique_ptr<thermo::Chemistry> chemistry_;
     thermo::ChemistrySettings chem_;

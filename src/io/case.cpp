@@ -596,8 +596,9 @@ namespace {
 // OpenFOAM Foundation: the turbulent heat flux model is in
 // thermophysicalTransport next to momentumTransport. eddyDiffusivity (and
 // unityLewisEddyDiffusivity, the same for one specie) is v1912's
-// alphat = rho nut/Prt, with Prt defaulting to 0.85 (v1912: 1, read from
-// the turbulence model's coefficients). Fourier/unityLewisFourier is the
+// alphat = rho nut/Prt, with Prt defaulting to 0.85, or 1 when the file is
+// absent (OpenFOAM 13's default unityLewisEddyDiffusivity; v1912: 1, read
+// from the turbulence model's coefficients). Fourier/unityLewisFourier is the
 // laminar kappa/Cp. Other models are refused. Applies to the Foundation
 // layout only (momentumTransport or thermophysicalTransport present).
 void foundationThermophysicalTransport(TurbulenceProperties& t) {
@@ -608,7 +609,9 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
     const bool foundationLayout =
         fs::path(t.file).filename().string().rfind("momentumTransport", 0) == 0 || fileExists(file);
     if (!foundationLayout) return;
-    double prt = 0.85;
+    // Without the file OpenFOAM 13 selects unityLewisEddyDiffusivity with
+    // its default Prt 1; a model given in the file reads its Prt.
+    double prt = fileExists(file) ? 0.85 : 1.0;
     if (fileExists(file)) {
         ParseOptions po;
         Dictionary d = readDictionary(file, po);

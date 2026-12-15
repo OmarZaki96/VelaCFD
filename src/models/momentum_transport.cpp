@@ -46,10 +46,9 @@ scalar& pendingNutMaxCoeff() {
 
 IncompressibleMomentumTransport::IncompressibleMomentumTransport(const ModelContext& mc)
     : U_(mc.U), phi_(mc.phi), nu_(mc.nu), schemes_(mc.schemes), svc_(mc.services) {
-    // OpenFOAM 13 forms in incompressible Foundation cases only: the
-    // compressible Foundation solvers follow v1912's algorithm, which OF13's
-    // fluid modules differ from anyway (validated against v1912).
-    foundation_ = io::foundationDialect() && svc_.rho() == nullptr;
+    // OpenFOAM 13 forms in Foundation cases (compressible ones unless
+    // VELA_V1912_FORMS asks for v1912's, see io::foundationCompressibleForms).
+    foundation_ = io::foundationDialect() && (svc_.rho() == nullptr || io::foundationCompressibleForms());
     nutMaxCoeff13_ = pendingNutMaxCoeff();
     if (mc.transport && ViscosityModel::isGeneralisedNewtonian(mc.transport->model)) {
         viscosity_ = std::make_unique<ViscosityModel>(*mc.transport);
