@@ -377,7 +377,7 @@ struct Geometry {
                 else if (q[d] > o[d] + sp[d])
                     q[d] = o[d] + sp[d];
             }
-            h.pt = Vec3{q[0], q[1], q[2]};
+            h.pt = octree::v3(q[0], q[1], q[2]);
             h.hit = !(magSqr(h.pt - sample) > nearestDistSqr);
             if (!h.hit) h.pt = sample;
             return h;
@@ -565,7 +565,7 @@ Vec3 multiNearest(const Surfaces& s, const Vec3& start, double distSqr) {
                     pt[i1] = (C(n2, i2) * n1p1 - C(n1, i2) * n2p2) / (C(n1, i1) * C(n2, i2) - C(n2, i1) * C(n1, i2));
                     pt[i2] = (C(n2, i1) * n1p1 - C(n1, i1) * n2p2) / (C(n1, i2) * C(n2, i1) - C(n1, i1) * C(n2, i2));
                     const Vec3 n = dir / mag(dir);
-                    Vec3 d = Vec3{pt[0], pt[1], pt[2]} - near;
+                    Vec3 d = octree::v3(pt[0], pt[1], pt[2]) - near;
                     d = d - dot(d, n) * n;
                     const double magD = mag(d);
                     if (magD > 1e-15) {
@@ -1603,10 +1603,10 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                         lo = Vec3{std::min(lo.x, a.x), std::min(lo.y, a.y), std::min(lo.z, a.z)};
                         hi = Vec3{std::max(hi.x, b.x), std::max(hi.y, b.y), std::max(hi.z, b.z)};
                     }
-                    lo = Vec3{std::max<double>(lo.x, -kGreatD), std::max<double>(lo.y, -kGreatD),
-                              std::max<double>(lo.z, -kGreatD)};
-                    hi = Vec3{std::min<double>(hi.x, kGreatD), std::min<double>(hi.y, kGreatD),
-                              std::min<double>(hi.z, kGreatD)};
+                    lo = octree::v3(std::max<double>(lo.x, -kGreatD), std::max<double>(lo.y, -kGreatD),
+                                    std::max<double>(lo.z, -kGreatD));
+                    hi = octree::v3(std::min<double>(hi.x, kGreatD), std::min<double>(hi.y, kGreatD),
+                                    std::min<double>(hi.z, kGreatD));
                     verts.push_back(multiNearest(surf, p, magSqr(hi - lo)));
                     continue;
                 }
