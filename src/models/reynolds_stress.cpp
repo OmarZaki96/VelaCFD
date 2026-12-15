@@ -342,6 +342,7 @@ void LRR::setup(const ModelContext& mc, const io::Dictionary& /*coeffs*/) {
     epsWallPatches_ = epsilonWallFunctionPatches(epsData_, mc.U.context(), model, epsWall);
     const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
     wall_ = makeWallData(polyMesh_, geom.cellCentres, epsWall, fixedInternalValuePatches(epsData_));
+    setLowReCorrection(wall_, epsData_, mc.U.context());
 
     // Wall faces per cell (the production limiter runs once per wall face).
     // (PolyMesh numbering: same cells and patch sizes as the FvMesh.)

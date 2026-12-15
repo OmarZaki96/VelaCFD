@@ -1789,7 +1789,10 @@ DerivedField::DerivedField(Host& host, std::string name, const io::Dictionary& d
         io::notices().ignored(dict, "calcTotal", "pressure: use mode total");
         io::notices().ignored(dict, "calcCoeff", "pressure: use mode staticCoeff/totalCoeff");
     }
-    if (UName_ != host.U().name()) throw std::runtime_error(dict.path() + ": " + UName_ + " is not the velocity here");
+    // The static modes never read U (v1912 looks it up only for total and
+    // isentropic pressure), so any name passes there.
+    if (UName_ != host.U().name() && (kind_ != Kind::pressure || total_ || isentropic_))
+        throw std::runtime_error(dict.path() + ": " + UName_ + " is not the velocity here");
 }
 
 void DerivedField::execute() {

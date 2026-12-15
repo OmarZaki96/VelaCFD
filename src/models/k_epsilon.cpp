@@ -1209,11 +1209,6 @@ std::vector<label> epsilonWallFunctionPatches(io::FieldData& epsData, const fv::
         const std::string& et = epsData.patches[i].type;
         if (et == "epsilonWallFunction") {
             checkWallFunctionBlending(epsData.patches[i].dict, et, patches[i].name);
-            // OpenFOAM writes lowReCorrection into the field files; only the
-            // default (off) is implemented.
-            if (epsData.patches[i].dict.getOrDefault<bool>("lowReCorrection", false))
-                io::refuse("epsilonWallFunction",
-                           "lowReCorrection on patch " + patches[i].name + " is not implemented (only off)");
             // Older cases give Cmu, kappa and E here; v1912's
             // epsilonWallFunction takes them from the nut wall function and
             // never reads these entries.
@@ -1229,6 +1224,23 @@ std::vector<label> epsilonWallFunctionPatches(io::FieldData& epsData, const fv::
         }
     }
     return out;
+}
+
+void setLowReCorrection(WallData& wall, const io::FieldData& epsData, const fv::FvContext& ctx) {
+    const auto& patches = ctx.patches();
+    const label nIn = ctx.mesh().view().nInternalFaces;
+    std::vector<scalar> flag;
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        if (epsData.patches[i].type != "epsilonWallFunction") continue;
+        if (!epsData.patches[i].dict.getOrDefault<bool>("lowReCorrection", false)) continue;
+        if (flag.empty()) flag.assign(static_cast<std::size_t>(ctx.mesh().view().nFaces - nIn), scalar(0));
+        for (label f = 0; f < patches[i].size; ++f) flag[static_cast<std::size_t>(patches[i].start - nIn + f)] = 1;
+    }
+    if (flag.empty()) {
+        wall.lowReFace = Array<scalar>();
+    } else {
+        wall.lowReFace.assign(flag);
+    }
 }
 
 void epsilonWallFunction(const WallData& wall, const WallFunctionCoeffs& wf, scalar nu0, const scalar* vf,
@@ -1249,6 +1261,8 @@ void epsilonWallFunction(const WallData& wall, const WallFunctionCoeffs& wf, sca
     scalar* ei = epsilon.internal().data();
     scalar* g = G.data();
     const scalar* fw = wall.faceWeight.empty() ? nullptr : wall.faceWeight.data();
+    const scalar* lowRe = wall.lowReFace.empty() ? nullptr : wall.lowReFace.data();
+    const scalar ypl = wf.yPlusLam();
     parallel_for(
         wall.nWallCells, VELA_LAMBDA(label i) {
             const label c = cells[i];
@@ -1259,6 +1273,11 @@ void epsilonWallFunction(const WallData& wall, const WallFunctionCoeffs& wf, sca
                 const label b = faces[j];
                 const label f = m.nInternalFaces + b;
                 const scalar nu = vf ? vf[b] : nu0;
+                // lowReCorrection below yPlusLam: the viscous-sublayer value.
+                if (lowRe && lowRe[b] != 0 && Cmu25 * y[b] * std::sqrt(kc) / nu < ypl) {
+                    eps += w * scalar(2) * kc * nu / (y[b] * y[b]);
+                    continue;
+                }
                 const scalar magGradUw = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
                 eps += w * Cmu75 * std::pow(kc, scalar(1.5)) / (kappa * y[b]);
                 gc += w * (nutb[b] + nu) * magGradUw * Cmu25 * std::sqrt(kc) / (kappa * y[b]);
@@ -1483,6 +1502,7 @@ KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
     }
     wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres, epsWall,
                          fixedInternalValuePatches(epsData_));
+    setLowReCorrection(wall_, epsData_, mc.U.context());
 
     patchInternalStart(epsilon_, epsWallPatches_);
     bound(k_, kMin_);

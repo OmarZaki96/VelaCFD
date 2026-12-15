@@ -590,6 +590,13 @@ script = "tests/solvers/turbulent_inflow_validation.sh"
 estimate = 40
 
 [[gate]]
+name = "bump2D"
+title = "simpleFoam bump2D (kEpsilonPhitF, epsilonWallFunction lowReCorrection, pressure coefficient) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/bump2d_validation.sh"
+estimate = 20
+
+[[gate]]
 name = "cavitating"
 title = "Cavitation (cavitatingFoam)"
 shard = "multiphase-b"
