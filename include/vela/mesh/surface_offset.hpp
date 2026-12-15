@@ -1,0 +1,50 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Offset surface for prism layers grown from a triangulation (the first
+// step of "prism layers from the surface" in docs/meshing.md): every vertex
+// of the layered triangles moves into the fluid along a smoothed normal by
+// a thickness that is limited by the room in front of it and tapers to zero
+// where the layers stop, so the triangles between the surface and the
+// offset surface can be filled with prisms.
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <vector>
+
+namespace vela::mesher {
+
+struct OffsetSettings {
+    // Layers stop (thickness 0) at edges whose triangles meet at more than
+    // this angle (degrees), as well as at open edges and next to triangles
+    // without layers.
+    double featureAngle = 60;
+    // At most this fraction of the free distance along the normal to the
+    // nearest other triangle (gaps and thin parts never get crossing
+    // layers).
+    double maxGapFraction = 0.4;
+    // Laplacian smoothing passes of the vertex normals.
+    int nSmoothNormals = 3;
+    // Passes that taper the thickness towards vertices that stay.
+    int nSmoothThickness = 5;
+};
+
+struct OffsetStats {
+    std::size_t layeredVertices = 0;  // vertices of layered triangles
+    std::size_t stopped = 0;          // of those, left at thickness 0
+    std::size_t gapLimited = 0;       // thinner than wanted for lack of room
+    std::size_t flipPasses = 0;       // passes that shrank folded triangles
+};
+
+// points/tris: the triangulation (tris index points; the normal of
+// (p1-p0)x(p2-p0) points INTO the fluid). layered[t]: triangle t gets
+// layers. thickness[v]: the wanted total thickness at vertex v. Returns the
+// offset point of every vertex (the vertex itself where its thickness is 0)
+// and the thickness used in `thickness`.
+std::vector<std::array<double, 3>> offsetSurface(const std::vector<std::array<double, 3>>& points,
+                                                 const std::vector<std::array<int, 3>>& tris,
+                                                 const std::vector<char>& layered, std::vector<double>& thickness,
+                                                 const OffsetSettings& settings, OffsetStats& stats);
+
+}  // namespace vela::mesher

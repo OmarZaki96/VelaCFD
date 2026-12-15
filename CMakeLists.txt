@@ -54,6 +54,7 @@ set(VELA_HOST_SOURCES
   src/mesh/hex_refinement.cpp
   src/mesh/hexcore_octree.cpp
   src/mesh/layer_addition.cpp
+  src/mesh/surface_offset.cpp
   src/mesh/refined_base_mesh.cpp
   src/mesh/dynamic_refinement.cpp
   src/mesh/cell_volume_weights.cpp
