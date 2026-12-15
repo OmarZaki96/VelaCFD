@@ -11,9 +11,11 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <map>
 #include <ostream>
+#include <regex>
 #include <sstream>
 #include <stdexcept>
 
@@ -161,6 +163,9 @@ struct ChtMultiRegionSolver::Region {
     // (<specie>Thickness, written; zero but on the condensing walls).
     std::unique_ptr<fv::volScalarField> film;
     label nNonOrthCorr = 0;
+    // Solid regions: the initial residual of each field's first solution in
+    // the current time step (OpenFOAM's solverPerformanceDict first()).
+    std::map<std::string, scalar> firstResiduals;
     bool finalIter = false;  // final outer corrector of a transient step (the *Final solvers)
     bool steadyDdt = false;  // solid with ddt steadyState in a transient run: no ddt term
     // solidFoam: energy solutions per outer corrector (PIMPLE nCorrectors;
@@ -2324,8 +2329,10 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
         const double a = fv::relaxFactor(r.cs->fvSolution(), "equations", h.name(), r.finalIter);
         if (a > 0) E.relax(static_cast<scalar>(a));
         r.options->constrain(E);
-        for (const auto& perf : E.solve(r.linearSolver(solverName)))
+        for (const auto& perf : E.solve(r.linearSolver(solverName))) {
             log_ << perf.str(std::max(1, case_->control().writePrecision)) << "\n";
+            r.firstResiduals.emplace(h.name(), perf.initialResidual);
+        }
         r.options->correct(h);
         if (solidFoam_) correctSolidThermo(r);
     }
@@ -2423,11 +2430,16 @@ void ChtMultiRegionSolver::write() {
 int ChtMultiRegionSolver::run() {
     const io::Dictionary* pimple = case_->fvSolution().findDict("PIMPLE");
     const label nOuter = transient_ && pimple ? pimple->getOrDefault<label>("nOuterCorrectors", 1) : 1;
-    if (const io::Dictionary* algo = case_->fvSolution().findDict(transient_ ? "PIMPLE" : "SIMPLE")) {
-        if (algo->found("energyCoupling"))
-            io::refuse("energyCoupling", std::string(transient_ ? "PIMPLE" : "SIMPLE") +
-                                             " energyCoupling (the extra energy loops of the multi-region "
-                                             "solvers) is not supported yet");
+    const io::Dictionary* algo = case_->fvSolution().findDict(transient_ ? "PIMPLE" : "SIMPLE");
+    const io::Dictionary* coupling = algo ? algo->findDict("energyCoupling") : nullptr;
+    if (coupling) {
+        for (const auto& rp : regions_)
+            if (rp->euler)
+                io::refuse("energyCoupling", "energyCoupling loops with two-phase Euler fluid regions");
+        if (solidFoam_) io::refuse("energyCoupling", "energyCoupling in solidFoam");
+        if (transient_ && nOuter <= 1)
+            io::notices().ignored(*algo, "energyCoupling",
+                                  "PIMPLE energyCoupling runs only with nOuterCorrectors > 1 (OpenFOAM too)");
     }
     // Adjustable time step on the fluid Courant numbers (maxCo) and the
     // solid diffusion numbers (maxDi): OpenFOAM setInitialMultiRegionDeltaT
@@ -2501,6 +2513,7 @@ int ChtMultiRegionSolver::run() {
         }
         for (auto& rp : regions_)
             if (rp->euler) rp->euler->beginStep();
+        for (auto& rp : regions_) rp->firstResiduals.clear();
         for (label outer = 0; outer < nOuter; ++outer) {
             const bool finalIter = outer == nOuter - 1;
             for (auto& rp : regions_) {
@@ -2513,6 +2526,10 @@ int ChtMultiRegionSolver::run() {
                 log_ << "\nSolving for solid region " << rp->name << "\n";
                 solveSolid(*rp, finalIter);
             }
+            // Additional loops for the energy only (OpenFOAM loopControl):
+            // SIMPLE after each iteration, PIMPLE after the first of more
+            // than one outer correctors.
+            if (coupling && (!transient_ || (outer == 0 && nOuter > 1))) energyCouplingLoops(*coupling, finalIter);
         }
         const bool lastStep = stopWriteNow_ || stopNoWriteNow_ || (stopAtNextWrite_ && time_->writeTime());
         if (time_->writeTime() || stopWriteNow_) write();
@@ -2524,7 +2541,7 @@ int ChtMultiRegionSolver::run() {
         for (auto& rp : regions_)
             if (rp->fluid) rp->fluid->executeFunctionObjects();
         if (external_) {
-            external_->execute();
+            external_->execute(time_->timeIndex());
             using S = ExternalCoupled::Stop;
             const S stop = external_->stopRequest();
             if (!lastStep) {
@@ -2541,6 +2558,96 @@ int ChtMultiRegionSolver::run() {
     log_ << "End\n\n";
     io::notices().printSummary(log_);
     return 0;
+}
+
+namespace {
+
+// OpenFOAM wordRes matching of function object names: literal words, or
+// regular expressions when quoted in the dictionary.
+bool matchesName(const std::vector<std::string>& names, const std::string& n) {
+    for (const std::string& w : names) {
+        if (w == n) return true;
+        try {
+            if (std::regex_match(n, std::regex(w))) return true;
+        } catch (const std::regex_error&) {
+        }
+    }
+    return false;
+}
+
+std::vector<std::string> wordList(const io::Dictionary& d, const std::string& key) {
+    return d.found(key) ? d.get<std::vector<std::string>>(key) : std::vector<std::string>{};
+}
+
+}  // namespace
+
+// OpenFOAM's loopControl "energyCoupling" (chtMultiRegion(Simple)Foam):
+// active while timeStart - deltaT/2 <= t <= timeEnd + deltaT/2; up to
+// `iterations` passes solving only the fluid energy (frozen flow) and the
+// solids. Before each pass the convergence entries are compared with the
+// initial residual of each field's FIRST solution in this time step over
+// all regions (all below: onConverged function objects fire and the loop
+// stops); onLoop fires every `interval` passes, onEnd when the passes run
+// out unconverged. Only externalCoupled acts on these calls.
+void ChtMultiRegionSolver::energyCouplingLoops(const io::Dictionary& d, bool finalIter) {
+    // OpenFOAM rereads the whole dictionary every step, used or not.
+    const std::function<void(const io::Dictionary&)> markAll = [&](const io::Dictionary& x) {
+        for (const io::Entry* e : x.entries()) {
+            e->markUsed();
+            if (e->isDict()) markAll(e->dict());
+        }
+    };
+    markAll(d);
+    if (!d.getOrDefault<bool>("enabled", true)) return;
+    const double t = time_->value(), half = 0.5 * time_->deltaT();
+    if (d.found("timeStart") && !(t >= d.get<double>("timeStart") - half)) return;
+    if (d.found("timeEnd") && !(t <= d.get<double>("timeEnd") + half)) return;
+    const label total = d.getOrDefault<label>("iterations", 0);
+    const label interval = d.getOrDefault<label>("interval", 0);
+    const io::Dictionary* conv = d.findDict("convergence");
+    const std::vector<std::string> onLoop = wordList(d, "onLoop"), onConverged = wordList(d, "onConverged"),
+                                   onEnd = wordList(d, "onEnd");
+    const auto fire = [&](const std::vector<std::string>& names) {
+        if (external_ && matchesName(names, external_->name())) external_->performCoupling(time_->timeIndex());
+    };
+    const auto converged = [&] {
+        if (!conv || conv->entries().empty()) return false;
+        bool checked = false, achieved = true;
+        for (const auto& rp : regions_) {
+            const std::map<std::string, scalar>& res = rp->fluid ? rp->fluid->initialResiduals() : rp->firstResiduals;
+            for (const auto& [field, r0] : res) {
+                const double tol = conv->getOrDefault<double>(field, -1);
+                if (tol > 0) {
+                    checked = true;
+                    achieved = achieved && r0 < tol;
+                }
+            }
+        }
+        return checked && achieved;
+    };
+    bool isConverged = false;
+    label index = 0;
+    while (index < total) {
+        ++index;
+        isConverged = converged();
+        if (isConverged) {
+            fire(onConverged);
+            return;
+        }
+        if (interval && index % interval == 0 && !onLoop.empty()) fire(onLoop);
+        log_ << "\nenergyCoupling: " << index << '/' << total << "\n";
+        for (auto& rp : regions_) {
+            if (rp->solid) continue;
+            log_ << "\nSolving for fluid region " << rp->name << "\n";
+            rp->fluid->solveEnergy(finalIter && transient_);
+        }
+        for (auto& rp : regions_) {
+            if (!rp->solid) continue;
+            log_ << "\nSolving for solid region " << rp->name << "\n";
+            solveSolid(*rp, finalIter);
+        }
+    }
+    if (index && !isConverged && !onEnd.empty()) fire(onEnd);
 }
 
 // solveFluid.H: steady, one SIMPLE iteration of the region's buoyant
