@@ -294,6 +294,14 @@ Averaging starts with the run: a restarted run does not continue the
 averages of an earlier one (reported as approximated), and `window`
 averages stop the run with `unsupported [fieldAverageWindow]`.
 
+With `subRegion <surfaces object>.<surface>` the fields sampled on a stored
+surface (a `surfaces` function object with `store true`, before this one)
+are averaged per face on the host and written at write times to
+`<time>/functionObjectObjects/<surface>/<field>Mean` (polySurfaceScalarField
+or polySurfaceVectorField), as v1912; `prime2Mean` is refused there.
+`resetOnStartUp` and `resetOnOutput` are not fieldAverage keywords in v1912
+and are left unread there too.
+
 ## sets
 
 `fields`, `setFormat` (`raw` or `vtk`), `interpolationScheme` and `sets ( <name> {
@@ -376,7 +384,17 @@ are cut like boundary faces (approximated). `isoSurface`, the other surface
 types and plane types, and formats other than `raw` and `vtk`, are reported
 as ignored. `surfaceFormat none` samples without writing: with `store
 true` a plane or cuttingPlane is kept for `surfaceFieldValue`
-(`regionType functionObjectSurface`). `sampleOnExecute` and
+(`regionType functionObjectSurface`, `fluxSummary` `mode
+functionObjectSurface`, `fieldAverage` `subRegion`). `sampledTriSurfaceMesh`
+(`surface <file>` in `constant/triSurface`, STL or OBJ, `source cells` or
+`insideCells`) samples a triangulated surface with the cell value of each
+triangle, faces sorted by region: with `source cells` the cell is, as in
+v1912, the one with the nearest centre among the cells whose bounding box
+meets the surface's (intersected with the mesh's, grown by half its span
+each way and by 1e-6 of its diagonal), which matters where the surface lies
+on mesh faces; `insideCells` keeps the triangles whose centre is in a cell.
+It is refused with `interpolate true`, `source boundaryFaces` and in
+decomposed runs. `sampleOnExecute` and
 `removeFieldsOnExecute` change nothing here (the mesh does not move, and
 fields of function objects are recomputed when those run).
 
@@ -744,7 +762,11 @@ from its first step. Other condition types are refused.
   count with the zone's flip map; with a direction a face counts positive
   when the cosine between its normal and the direction is above
   `tolerance`, negative otherwise, as v1912. The time column is a plain
-  number. The cellZone and surface modes are refused.
+  number. With `mode functionObjectSurface` (or `surface`) and `surfaces
+  (<surfaces object>.<surface> ...)`, the flux through stored surfaces is
+  the sampled `phi` vector field (for example `rhoU` of derivedFields)
+  dotted with the face area vectors, unflipped, and the header names the
+  surface, as v1912. The cellZone and surfaceAndDirection modes are refused.
 - `surfaceDistance` (`geometry { <name> { type searchableBox; min ...;
   max ...; } <name> { type searchableSphere; centre ...; radius ...; } }`,
   `calculateCells`, default yes): `surfaceDistance` field, the distance
@@ -1232,6 +1254,7 @@ and compares every output:
 | 16^3 box (L = 0.125) | energySpectrum at two write times of a pimpleFoam run | 1.5e-12 |
 | pitzDaily | cellPoint: sets (uniform, face, midPointAndFace, cloud), probes, interpolated patch surfaces | 5.4e-09 |
 | pitzDaily (-postProcess) | fluxSummary (faceZone with flipped faces, directions, tolerance, scaleFactor) | identical |
+| injectorPipe tutorial (-postProcess of v1912's fields after 4 iterations) | sampledTriSurfaceMesh planes (one on snapped mesh faces), fluxSummary functionObjectSurface of rhoU, fieldAverage subRegion means, surfaceFieldValue weightedAreaIntegrate on the surfaces | identical |
 | pitzDaily (-postProcess) | surfaceDistance (box and spheres, two objects), blendingFactor, nearWallFields, streamFunction | 1e-12 |
 | pitzDaily (-postProcess) | vtkWrite (ascii with point data and ids, binary, patch selection; connectivity, points and values) | identical |
 | squareBend (rhoSimpleFoam, k-epsilon, coarsened) | the tutorial's own function objects: derivedFields, surfaces (dictionary form, surfaceFormat none, stored planes with bounds, one along cell faces), surfaceFieldValue on them (areaNormalIntegrate, uniformity, weighted operations with T and rhoU), isentropic pressure | 1.3e-11 |

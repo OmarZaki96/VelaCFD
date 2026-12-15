@@ -409,10 +409,16 @@ private:
         long long count = 0;
         double totalTime = 0;
         bool resolved = false, missing = false;  // field found / not found at the first execute
+        std::vector<double> surfMean;            // subRegion: the mean on each face (nc per face)
     };
     bool resolve(Item& it);
     void unregister(const Item& it) const;
+    void executeSurface();
+    void writeSurface() const;
     std::vector<Item> items_;
+    std::string subRegion_;  // a stored surface (functionObjectSurface) instead of the mesh
+    std::vector<label> surfCells_;
+    bool surfReady_ = false;
 };
 
 // vorticity (curl U) and Q (0.5 (tr(G)^2 - tr(G & G)), G = grad U), written
@@ -700,6 +706,7 @@ private:
     };
     std::vector<std::string> fields_;
     void build();
+    void buildTriSurface(const std::string& name, const io::Dictionary& d);
     std::vector<Surface> surfaces_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     io::Dictionary surfacesDict_;  // the surfaces, cut again on moving meshes
@@ -1681,9 +1688,14 @@ private:
         Vec3 direction{};
         bool hasDirection = false, headerWritten = false;
         scalar area = 0;
+        std::vector<Vec3> Sf;  // surface mode: area vectors (faces = cells)
     };
+    void writeSurfaces();
     double scaleFactor_ = 1;
     std::vector<Zone> zones_;
+    bool surfaceMode_ = false, surfacesReady_ = false;
+    std::vector<std::string> surfaceNames_;
+    std::string phiName_;
 };
 
 // psi/rhoReactionThermoMoleFractions: X_<specie> = W Y_k / W_k with W the

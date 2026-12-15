@@ -1494,6 +1494,110 @@ PYEOF
     done
 fi
 
+# --- injectorPipe (rhoSimpleFoam tutorial, snappyHexMesh mesh): STL planes
+# sampled with sampledTriSurfaceMesh (source cells, store true, surfaceFormat
+# none), fluxSummary functionObjectSurface of the sampled rhoU, fieldAverage
+# with subRegion on the stored surfaces, and surfaceFieldValue
+# weightedAreaIntegrate on them. Plane x = 0.25 lies on mesh faces (snapped
+# to within 1e-5), where only v1912's rule (nearest centre among the cells
+# whose bounding box meets the surface's box) picks the same cells. Both
+# codes post-process OpenFOAM's fields after 4 iterations (the tutorial's
+# scalarTransport replaced by readFields, with a non-trivial tracer0), then
+# Vela runs the tutorial itself for 4 iterations. Control: plane-0.25 moved
+# by 5e-6 in x.
+if command -v rhoSimpleFoam >/dev/null && command -v snappyHexMesh >/dev/null; then
+    ip="$WORK/injectorPipe"
+    rm -rf "$ip" "${ip}_pp" "${ip}_pp_vela" "${ip}_pp_control" "${ip}_vela"
+    cp -r "$TUT/compressible/rhoSimpleFoam/gasMixing/injectorPipe" "$ip" && chmod -R u+w "$ip"
+    find "$ip" -name '*.gz' -exec gunzip {} +
+    (cd "$ip" && surfaceFeatureExtract > log.surfaceFeatureExtract 2>&1 && blockMesh > log.blockMesh 2>&1 &&
+        snappyHexMesh -overwrite > log.snappyHexMesh 2>&1) || { echo "injectorPipe: meshing failed"; exit 1; }
+    rm -rf "$ip/0" && cp -r "$ip/0.orig" "$ip/0"
+    # Dimensioned rhoMin/rhoMax entries as plain numbers.
+    sed -i -E 's/^(\s*)(rhoM(in|ax))\s+rhoM(in|ax)\s+\[[^]]*\]\s+/\1\2 /' "$ip/system/fvSolution"
+    fd -entry endTime -set 4 "$ip/system/controlDict"
+    fd -entry writeInterval -set 4 "$ip/system/controlDict"
+    fd -entry writeFormat -set ascii "$ip/system/controlDict"
+    fd -entry writePrecision -set 12 "$ip/system/controlDict"
+    for q in $(foamDictionary -entry solvers -keywords "$ip/system/fvSolution"); do
+        fd -entry "solvers/$q/tolerance" -set 1e-12 "$ip/system/fvSolution"
+        fd -entry "solvers/$q/relTol" -set 0 "$ip/system/fvSolution"
+        fd -entry "solvers/$q/maxIter" -set 3000 "$ip/system/fvSolution"
+    done
+    cp -r "$ip" "${ip}_vela"
+    (cd "$ip" && of rhoSimpleFoam > log.rhoSimpleFoam 2>&1) ||
+        { echo "injectorPipe: rhoSimpleFoam failed"; tail "$ip/log.rhoSimpleFoam"; exit 1; }
+    pp="${ip}_pp"
+    mkdir "$pp" && cp -r "$ip"/{constant,system} "$pp/" && mkdir "$pp/4"
+    for f in T U alphat epsilon k nut p phi rho; do cp "$ip/4/$f" "$pp/4/"; done
+    python3 - "$pp/4" <<'EOF'
+import re, sys
+d = sys.argv[1]
+t = open(d + "/T").read().replace("object      T;", "object      tracer0;")
+open(d + "/tracer0", "w").write(re.sub(r"dimensions\s+\[[^\]]*\];", "dimensions      [0 0 0 0 0 0 0];", t))
+EOF
+    # (foamDictionary expanded the #include'd function objects.)
+    fd -entry functions/tracer0 -remove "$pp/system/controlDict"
+    fd -entry functions/rf -add "{ type readFields; libs (fieldFunctionObjects); fields (tracer0); }" \
+        "$pp/system/controlDict"
+    grep -q 'scalarTransport' "$pp/system/controlDict" && { echo "injectorPipe: scalarTransport still there"; exit 1; }
+    cp -r "$pp" "${pp}_vela" && cp -r "$pp" "${pp}_control"
+    sed -i -E 's/vertex 0\.25 /vertex 0.250005 /' "${pp}_control/constant/triSurface/plane-0.25.stl"
+    (cd "$pp" && of rhoSimpleFoam -postProcess -latestTime > log.postProcess 2>&1) ||
+        { echo "injectorPipe: rhoSimpleFoam -postProcess failed"; tail "$pp/log.postProcess"; exit 1; }
+    echo "== injectorPipe (vela -postProcess -strict as rhoSimpleFoam): STL surfaces, fluxSummary, fieldAverage subRegion"
+    surfMeans() {  # vela-case reference-case
+        python3 - "$1" "$2" <<'EOF'
+import os, re, sys
+def read(p):
+    t = open(p).read()
+    m = re.search(r"value\s+(nonuniform List<(\w+)>\s*(\d+)\s*\((.*)\)\s*;|uniform\s+(.*?);)", t, re.S)
+    if m.group(5) is not None:
+        return ["uniform " + m.group(5)]
+    if m.group(2) == "vector":
+        return [tuple(map(float, x.split())) for x in re.findall(r"\(([^()]*)\)", m.group(4))]
+    return [float(x) for x in m.group(4).split()]
+a, b = sys.argv[1] + "/4/functionObjectObjects", sys.argv[2] + "/4/functionObjectObjects"
+bad = 0
+for s in sorted(os.listdir(b)):
+    for f in sorted(os.listdir(b + "/" + s)):
+        p = a + "/" + s + "/" + f
+        if not os.path.exists(p):
+            print("  %s/%s: missing" % (s, f)); bad = 1; continue
+        x, y = read(p), read(b + "/" + s + "/" + f)
+        ok = x == y
+        print("  %s/%s: %d faces, %s" % (s, f, len(y), "identical" if ok else "DIFFER"))
+        bad |= not ok
+sys.exit(bad)
+EOF
+    }
+    if (cd "${pp}_vela" && "$BUILD/vela" -postProcess -strict -latestTime > log.vela 2>&1); then
+        python3 "$HERE/compare_postprocessing.py" "${pp}_vela" "$pp" 1e-12 || fail=1
+        surfMeans "${pp}_vela" "$pp" || fail=1
+    else
+        echo "  vela failed"; tail "${pp}_vela/log.vela"; fail=1
+    fi
+    if (cd "${pp}_control" && "$BUILD/vela" -postProcess -strict -latestTime > log.vela 2>&1) &&
+        python3 "$HERE/compare_postprocessing.py" "${pp}_control" "$pp" 1e-12 > "${pp}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see the cell choice on plane-0.25"
+        cat "${pp}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+    # The tutorial itself runs (4 iterations; its fvSolution has entries
+    # v1912 does not read either, so not -strict).
+    echo "== injectorPipe tutorial (vela as rhoSimpleFoam, 4 iterations)"
+    if "$BUILD/vela" -case "${ip}_vela" > "${ip}_vela/log.vela" 2>&1 &&
+        [ -f "${ip}_vela/postProcessing/flux/0/sampled.plane-0.45.dat" ] &&
+        [ -f "${ip}_vela/4/functionObjectObjects/sampled.plane-0.45/UMean" ]; then
+        echo "  ran, flux and surface averages written"
+    else
+        echo "  vela failed"; tail "${ip}_vela/log.vela"; fail=1
+    fi
+else
+    echo "== injectorPipe skipped (no rhoSimpleFoam/snappyHexMesh)"
+fi
+
 # --- energySpectrum on a 16^3 box of cubic cells (lid-driven, from a
 # smooth three-dimensional velocity field): the binned spectrum at each
 # write time. The box size is a power of two: with other sizes v1912's
