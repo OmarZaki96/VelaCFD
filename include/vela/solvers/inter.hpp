@@ -128,6 +128,7 @@ protected:
     InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup);
     // fvSolution alpha controls (alphaControls.H) and interfaceProperties'
     // sigma (a value or the constant surfaceTensionModel) from `d`.
+    void readFoundationAlphaControls(const io::Dictionary& alphaControls);
     void readAlphaControls();
     void readSigma(const io::Dictionary& d, const std::string& file);
 
@@ -190,6 +191,14 @@ protected:
     bool MULESCorr_ = false, alphaApplyPrevCorr_ = false;
     scalar cAlpha_ = 0, icAlpha_ = 0, scAlpha_ = 0;
     fv::mules::Controls mulesControls_;
+    // OpenFOAM Foundation (13) VoF: div(phi,alpha) is "Gauss
+    // interfaceCompression <scheme> <cAlpha>" (or noInterfaceCompression
+    // <scheme>, or a plain scheme): the alpha flux is phi times the face
+    // value <scheme> + cAlpha sign(phi) a (1 - a) nHatf/|Sf| (a the linear
+    // face value; no compression on non-coupled boundary faces), bounded to
+    // [0, 1]. foundationAlphaScheme_ is <scheme>.
+    bool foundationCompression_ = false;
+    fv::DivScheme foundationAlphaScheme_;
     scalar deltaN_ = 0;
 
     io::FieldData alpha1data_;

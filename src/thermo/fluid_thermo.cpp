@@ -23,7 +23,11 @@
 
 namespace vela::thermo {
 
-double universalGasConstant() { return 1e3 * (kAvogadro * kBoltzmann); }
+double universalGasConstant() {
+    // OpenFOAM Foundation (13) has no NA in etc/controlDict: its built-in
+    // default 6.02214e+23 applies (v1912's file gives 6.0221417930e+23).
+    return 1e3 * ((io::foundationDialect() ? kAvogadroFoundation : kAvogadro) * kBoltzmann);
+}
 
 namespace {
 

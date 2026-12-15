@@ -37,6 +37,7 @@ namespace vela::thermo {
 
 // Physical constants as OpenFOAM's etc/controlDict (SI): RR = 1000 NA k.
 inline constexpr double kAvogadro = 6.0221417930e+23;
+inline constexpr double kAvogadroFoundation = 6.02214e+23;
 inline constexpr double kBoltzmann = 1.38065e-23;
 double universalGasConstant();  // J/(kmol K)
 

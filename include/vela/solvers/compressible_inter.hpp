@@ -102,6 +102,30 @@ public:
     void phaseTransportWriteData(std::vector<io::FieldData>& data) const;
     struct PhaseTransport;
 
+    // OpenFOAM Foundation (13) compressibleVoF (foamRun solver
+    // compressibleVoF; constant/phaseProperties and
+    // physicalProperties.<phase>). Its differences from compressibleInterFoam:
+    //  * after the phase fraction (prePredictor) each phase's mass flux
+    //    alphaRhoPhi_i = interpolate(rho_i) alphaPhi_i, rhoPhi their sum,
+    //    and the continuity errors contErr_i = ddt(alpha_i, rho_i) +
+    //    div(alphaRhoPhi_i) (the momentum equation removes their sum);
+    //  * the temperature equation (thermophysicalPredictor):
+    //    correction(sum Cv_i (ddt(alpha_i, rho_i, T) + div(alphaRhoPhi_i, T)
+    //    - Sp(contErr_i, T))) + sum (ddt(alpha_i, rho_i, e_i) +
+    //    div(alphaRhoPhi_i, e_i) - contErr_i e_i) - laplacian(kappaEff, T)
+    //    + [div(phi, p) + ddt(rho, K) + div(rhoPhi, K) - (contErr_1 +
+    //    contErr_2) K | p div(phi)] = 0, kappaEff = sum alpha_i kappa_i, Cv
+    //    and kappa of each phase as its last thermo update left them;
+    //  * the pressure: pos(alpha) is alpha > 0, p = p_rgh + rho gh + pRef
+    //    with the `bound` fvConstraint on p (no pMin), and p_rgh again from
+    //    p after the densities follow the pressure.
+    void foundationPrePredictor();
+    void solveTemperatureFoundation(bool finalIter);
+    // Cv and kappa of each phase at the state of its thermo now.
+    void storeFoundationThermoFields();
+    // Foam::bound(p, pBound_).
+    void boundPressure();
+
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
@@ -141,6 +165,14 @@ private:
     // the start of the step.
     bool dym_ = false;
     Array<scalar> divU0_, divUp0_;
+    // OpenFOAM Foundation compressibleVoF (foundationPrePredictor).
+    bool foundation_ = false, totalInternalEnergy_ = true;
+    scalar vDotResidualAlpha_ = 1e-4, pRef_ = 0;
+    bool hasPBound_ = false;
+    scalar pBound_ = 0;
+    std::unique_ptr<fv::surfaceScalarField> alphaRhoPhi1_, alphaRhoPhi2_;
+    Array<scalar> contErr1_, contErr2_, e1Old_, e2Old_;
+    Array<scalar> cv1_, cv1B_, cv2_, cv2B_, kappa1_, kappa1B_, kappa2_, kappa2B_;
 };
 
 // compressibleInterDyMFoam.

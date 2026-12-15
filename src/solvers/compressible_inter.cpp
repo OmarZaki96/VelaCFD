@@ -122,10 +122,17 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
                        "PIMPLE transonic yes in compressibleInterFoam cases is not implemented yet");
     }
     readThermo();
+    if (foundation_ && (movingMesh || filmApp || vofMelting_ || twoPhaseTransport))
+        io::refuse("compressibleVoF",
+                   "OpenFOAM Foundation compressibleVoF cases are supported on static meshes, without surface films, "
+                   "melting sources or a model per phase");
+    if (foundation_ && !fvOptions_->options().empty())
+        io::refuse("compressibleVoF", "fvModels in OpenFOAM Foundation compressibleVoF cases are not implemented yet");
     readGravity();
     readAlphaControls();
     trackAlphaPhiMean_ = true;
     initCompressibleFields();
+    if (foundation_) storeFoundationThermoFields();
     momentumSp_ = &contErr_;
     // The model's laminar viscosity mu/rho needs the mixture mu.
     updateViscosity();
@@ -192,7 +199,12 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
 
 void CompressibleInterSolver::readThermo() {
     log_ << "Constructing twoPhaseMixtureThermo\n\n";
-    const std::string file = case_.constantDir() + "/thermophysicalProperties";
+    std::string file = case_.constantDir() + "/thermophysicalProperties";
+    // OpenFOAM Foundation compressibleVoF: constant/phaseProperties (phases,
+    // sigma, totalInternalEnergy) and physicalProperties.<phase>.
+    foundation_ = io::foundationDialect() && !io::fileExists(file) &&
+                  io::fileExists(case_.constantDir() + "/phaseProperties");
+    if (foundation_) file = case_.constantDir() + "/phaseProperties";
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
     static thread_local io::Dictionary tp;  // kept alive for the unread-keyword scan
     tp = io::readDictionary(file, case_.parseOptions());
@@ -201,7 +213,26 @@ void CompressibleInterSolver::readThermo() {
     if (phases.size() != 2) throw std::runtime_error(file + ": phases must name two phases");
     phase1_ = phases[0];
     phase2_ = phases[1];
-    pMin_ = plainValue(tp, "pMin");
+    if (foundation_) {
+        pMin_ = -std::numeric_limits<scalar>::max();
+        totalInternalEnergy_ = tp.getOrDefault<bool>("totalInternalEnergy", true);
+        const std::string alphaName = "alpha." + phase1_;
+        const io::Dictionary& ad = io::solverDict(case_.fvSolution(), alphaName);
+        vDotResidualAlpha_ = ad.getOrDefault<scalar>("vDotResidualAlpha", 1e-4);
+        const io::FoundationOptions fo = io::foundationFvOptions(case_.dir());
+        for (const auto& [field, min] : fo.bounds) {
+            hasPBound_ = true;
+            pBound_ = static_cast<scalar>(min);
+        }
+        const std::string pRefFile = case_.constantDir() + "/pRef";
+        if (io::fileExists(pRefFile)) {
+            static thread_local io::Dictionary pr;
+            pr = io::readDictionary(pRefFile, case_.parseOptions());
+            pRef_ = plainValue(pr, "value");
+        }
+    } else {
+        pMin_ = plainValue(tp, "pMin");
+    }
     readSigma(tp, file);
 
     // T and p of the mixture; each phase's thermo starts from a copy of T
@@ -423,15 +454,16 @@ bool CompressibleInterSolver::alphaSources(const fv::surfaceScalarField& phiCN, 
                     su[c] = u;
                 });
         } else {
+        const scalar res = vDotResidualAlpha_;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 scalar p = 0, u = 0;
                 const scalar d = g[c];
                 if (d > 0) {
-                    p -= d / maxS(scalar(1) - a[c], scalar(1e-4));
-                    u += d / maxS(scalar(1) - a[c], scalar(1e-4));
+                    p -= d / maxS(scalar(1) - a[c], res);
+                    u += d / maxS(scalar(1) - a[c], res);
                 } else if (d < 0) {
-                    p += d / maxS(a[c], scalar(1e-4));
+                    p += d / maxS(a[c], res);
                 }
                 sp[c] = p;
                 su[c] = u;
@@ -685,6 +717,8 @@ void CompressibleInterSolver::phaseCompressibility(int phase, Array<scalar>& dia
     const scalar* p0 = pRghOld_.data();
     const scalar* dapr = divAPR.internal().data();
     const scalar* dap = divAP.internal().data();
+    // OpenFOAM Foundation's pos(alpha) is alpha > 0.
+    const bool strictPos = foundation_;
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             const scalar V = v.m.V[c];
@@ -698,7 +732,7 @@ void CompressibleInterSolver::phaseCompressibility(int phase, Array<scalar>& dia
             const scalar ddtAR = rDt * (a[c] * r[c] - alpha0[c] * rho0[c]);
             const scalar ddtA = rDt * (a[c] - alpha0[c]);
             const scalar e = ((ddtAR + dapr[c]) / r[c] - ddtA) - dap[c];
-            const scalar pos = a[c] >= 0 ? scalar(1) : scalar(0);
+            const scalar pos = (strictPos ? a[c] > 0 : a[c] >= 0) ? scalar(1) : scalar(0);
             D[c] = d0 * fct * pos;
             S[c] = (s1 * fct - V * e) * pos;
         });
@@ -844,9 +878,33 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
         profileMark("pressure solve");
         if (!finalNonOrth) continue;
 
+        // OpenFOAM Foundation: p = p_rgh + rho gh + pRef, bounded by the
+        // `bound` constraint, p_rgh = p - rho gh - pRef.
+        if (foundation_) {
+            const scalar pRef = pRef_;
+            const scalar* ri = rho_->internal().data();
+            const scalar* rb = rho_->boundary().data();
+            const scalar* gi = gh_->internal().data();
+            const scalar* gb = gh_->boundary().data();
+            scalar* pi = p.internal().data();
+            scalar* pb = p.boundary().data();
+            scalar* si = pStatic_->internal().data();
+            scalar* sb = pStatic_->boundary().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { si[c] = (pi[c] + ri[c] * gi[c]) + pRef; });
+            parallel_for(nb, VELA_LAMBDA(label b) { sb[b] = (pb[b] + rb[b] * gb[b]) + pRef; });
+            if (hasPBound_) boundPressure();
+            if (pAssignable_.empty()) pAssignable_ = assignableFaces(p);
+            const scalar* am = pAssignable_.data();
+            parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = (si[c] - ri[c] * gi[c]) - pRef; });
+            parallel_for(
+                nb, VELA_LAMBDA(label b) {
+                    if (am[b] != 0) pb[b] = (sb[b] - rb[b] * gb[b]) - pRef;
+                });
+            p.correctBoundaryConditions();
+            if (ctx.nGhosts() > 0) pStatic_->updateGhosts();
+        } else {
         // p = max(p_rgh + (alpha1 rho1 + alpha2 rho2) gh, pMin);
         // p_rgh = p - (alpha1 rho1 + alpha2 rho2) gh.
-        {
             const scalar pMin = pMin_;
             const scalar* r1i = thermo1_->rhoField()->internal().data();
             const scalar* r1b = thermo1_->rhoField()->boundary().data();
@@ -961,6 +1019,7 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
     correctPhaseRho(*thermo1_);
     correctPhaseRho(*thermo2_);
     updateRho();
+    if (foundation_) updateViscosity();  // mixture.correct()
     // compressibleInterDyMFoam: p = max(p_rgh + rho gh, pMin) first.
     if (dym_) {
         const scalar pMin = pMin_;
@@ -986,13 +1045,22 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
         const scalar* rb = rho_->boundary().data();
         const scalar* gi = gh_->internal().data();
         const scalar* gb = gh_->boundary().data();
-        parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = si[c] - ri[c] * gi[c]; });
+        const scalar pRef = pRef_;
         if (pAssignable_.empty()) pAssignable_ = assignableFaces(p);
         const scalar* am = pAssignable_.data();
-        parallel_for(
-            nb, VELA_LAMBDA(label b) {
-                if (am[b] != 0) pb[b] = sb[b] - rb[b] * gb[b];
-            });
+        if (foundation_) {
+            parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = (si[c] - ri[c] * gi[c]) - pRef; });
+            parallel_for(
+                nb, VELA_LAMBDA(label b) {
+                    if (am[b] != 0) pb[b] = (sb[b] - rb[b] * gb[b]) - pRef;
+                });
+        } else {
+            parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = si[c] - ri[c] * gi[c]; });
+            parallel_for(
+                nb, VELA_LAMBDA(label b) {
+                    if (am[b] != 0) pb[b] = sb[b] - rb[b] * gb[b];
+                });
+        }
         p.correctBoundaryConditions();
     }
     updateKineticEnergy();
@@ -1014,10 +1082,17 @@ void CompressibleInterSolver::step() {
     Told_ = T_->internal().clone();
     KEold_ = KE_->internal().clone();
     pRghOld_ = p_->internal().clone();
-    if (!first) {
+    if (!first || foundation_) {
+        // OpenFOAM Foundation: the phases' densities are first asked for
+        // before they change (the continuity errors after the phase
+        // fraction), and with sub-cycles alpha2's old value is set first.
         rho1Old_ = thermo1_->rhoField()->internal().clone();
         rho2Old_ = thermo2_->rhoField()->internal().clone();
-        alpha2Old_ = alpha2_->internal().clone();
+        if (!first || nAlphaSubCycles_ > 1) alpha2Old_ = alpha2_->internal().clone();
+    }
+    if (foundation_) {
+        e1Old_ = thermo1_->he().internal().clone();
+        e2Old_ = thermo2_->he().internal().clone();
     }
     thermo1_->storeOldTimes();
     thermo2_->storeOldTimes();
@@ -1070,7 +1145,10 @@ void CompressibleInterSolver::step() {
         // momentum predictor (K) and the temperature equation (rho1, rho2,
         // alpha2).
         if (first && outer == 1) rho0_ = rho_->internal().clone();
-        continuityError();
+        // Without sub-cycles alpha2's old value is first stored after the
+        // phase fraction (OpenFOAM Foundation's continuity error).
+        if (foundation_ && first && outer == 1 && nAlphaSubCycles_ == 1) alpha2Old_ = alpha2_->internal().clone();
+        if (!foundation_) continuityError();
         if (film_) {
             // contErr -= posPart(Srho).
             scalar* ce = contErr_.data();
@@ -1086,6 +1164,7 @@ void CompressibleInterSolver::step() {
             const scalar* a1 = alphaPhiMean_.data();
             parallel_for(nf, VELA_LAMBDA(label f) { o2[f] = ph[f] - a1[f]; });
         }
+        if (foundation_) foundationPrePredictor();
         updateViscosity();
         auto UEqn = assembleUEqn(final);
         if (momentumPredictor) {
@@ -1093,8 +1172,11 @@ void CompressibleInterSolver::step() {
             updateKineticEnergy();
         }
         if (first && outer == 1) KEold_ = KE_->internal().clone();
-        solveTemperature(final);
-        if (first && outer == 1) {
+        if (foundation_)
+            solveTemperatureFoundation(final);
+        else
+            solveTemperature(final);
+        if (first && outer == 1 && !foundation_) {
             rho1Old_ = thermo1_->rhoField()->internal().clone();
             rho2Old_ = thermo2_->rhoField()->internal().clone();
         }
@@ -1103,7 +1185,8 @@ void CompressibleInterSolver::step() {
         // again when the pressure equation asks for it, so ddt(alpha2) sees
         // the current alpha2. Without sub-cycles that happens only in the
         // first time step.
-        if ((first && outer == 1) || nAlphaSubCycles_ > 1) alpha2Old_ = alpha2_->internal().clone();
+        if (!foundation_ && ((first && outer == 1) || nAlphaSubCycles_ > 1))
+            alpha2Old_ = alpha2_->internal().clone();
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {
             o.finalCorrector = corr == nCorr;
@@ -1115,6 +1198,354 @@ void CompressibleInterSolver::step() {
             profileMark("turbulence");
         }
     }
+}
+
+// ============================================================== Foundation compressibleVoF
+
+namespace {
+
+// OpenFOAM's fvSchemes lookup: the name itself, else with the phase group
+// names (".<word>") filtered out ("div(alphaRhoPhi.water,e.water)" ->
+// "div(alphaRhoPhi,e)"), else the default.
+std::string filterGroup(const std::string& name) {
+    std::string out;
+    bool found = false;
+    for (const char c : name) {
+        if (c == '.') {
+            found = true;
+        } else if (!found || !std::isalnum(static_cast<unsigned char>(c))) {
+            found = false;
+            out += c;
+        }
+    }
+    return out;
+}
+
+std::string groupedTerm(const fv::FvSchemes& s, const char* section, const std::string& term) {
+    const io::Dictionary* d = s.dict().findDict(section);
+    if (d && !d->found(term) && term.find('.') != std::string::npos && d->found(filterGroup(term)))
+        return filterGroup(term);
+    return term;
+}
+
+}  // namespace
+
+void CompressibleInterSolver::storeFoundationThermoFields() {
+    // heThermo::calculate of OpenFOAM Foundation stores Cv and kappa with the
+    // other properties; the equations use those until the next update.
+    const auto one = [&](const thermo::FluidThermo& th, Array<scalar>& cv, Array<scalar>& cvB, Array<scalar>& k,
+                         Array<scalar>& kB) {
+        th.Cv(cv, cvB);
+        const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
+        k = Array<scalar>(nc);
+        kB = Array<scalar>(nb);
+        const thermo::FluidThermo::MixtureView mv = th.mixtureView();
+        const scalar* pc = th.p().internal().data();
+        const scalar* pb = th.p().boundary().data();
+        const scalar* Tc = th.T().internal().data();
+        const scalar* Tb = th.T().boundary().data();
+        scalar* ko = k.data();
+        scalar* kbo = kB.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { ko[c] = mv.cell(c).kappa(pc[c], Tc[c]); });
+        parallel_for(nb, VELA_LAMBDA(label b) { kbo[b] = mv.face(b).kappa(pb[b], Tb[b]); });
+    };
+    one(*thermo1_, cv1_, cv1B_, kappa1_, kappa1B_);
+    one(*thermo2_, cv2_, cv2B_, kappa2_, kappa2B_);
+}
+
+void CompressibleInterSolver::foundationPrePredictor() {
+    // alphaRhoPhi_i = interpolate(rho_i) alphaPhi_i, rhoPhi = their sum,
+    // contErr_i = ddt(alpha_i, rho_i) + div(alphaRhoPhi_i).
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nc = ctx.nCells(), nf = ctx.nFaces();
+    if (!alphaRhoPhi1_) {
+        alphaRhoPhi1_ = std::make_unique<fv::surfaceScalarField>(ctx, "alphaRhoPhi." + phase1_, scalar(0));
+        alphaRhoPhi2_ = std::make_unique<fv::surfaceScalarField>(ctx, "alphaRhoPhi." + phase2_, scalar(0));
+    }
+    {
+        const Array<scalar> r1f = faceValues(*thermo1_->rhoField());
+        const Array<scalar> r2f = faceValues(*thermo2_->rhoField());
+        scalar* o1 = alphaRhoPhi1_->values().data();
+        scalar* o2 = alphaRhoPhi2_->values().data();
+        scalar* r = rhoPhi_->values().data();
+        const scalar* a1 = alphaPhiMean_.data();
+        const scalar* a2 = alphaPhi2_.data();
+        const scalar* f1 = r1f.data();
+        const scalar* f2 = r2f.data();
+        parallel_for(
+            nf, VELA_LAMBDA(label f) {
+                if (v.active(f) == 0) {
+                    o1[f] = o2[f] = r[f] = 0;
+                    return;
+                }
+                o1[f] = f1[f] * a1[f];
+                o2[f] = f2[f] * a2[f];
+                r[f] = o1[f] + o2[f];
+            });
+    }
+    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    const auto d1 = fv::fvc::div(*alphaRhoPhi1_);
+    const auto d2 = fv::fvc::div(*alphaRhoPhi2_);
+    contErr1_ = Array<scalar>(nc);
+    contErr2_ = Array<scalar>(nc);
+    contErr_ = Array<scalar>(nc);
+    scalar* c1 = contErr1_.data();
+    scalar* c2 = contErr2_.data();
+    scalar* ce = contErr_.data();
+    const scalar* a1 = alpha1_->internal().data();
+    const scalar* a2 = alpha2_->internal().data();
+    const scalar* a10 = alphaOld_.data();
+    const scalar* a20 = alpha2Old_.data();
+    const scalar* r1 = thermo1_->rhoField()->internal().data();
+    const scalar* r2 = thermo2_->rhoField()->internal().data();
+    const scalar* r10 = rho1Old_.data();
+    const scalar* r20 = rho2Old_.data();
+    const scalar* d1i = d1.internal().data();
+    const scalar* d2i = d2.internal().data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            c1[c] = rDt * (a1[c] * r1[c] - a10[c] * r10[c]) + d1i[c];
+            c2[c] = rDt * (a2[c] * r2[c] - a20[c] * r20[c]) + d2i[c];
+            ce[c] = c1[c] + c2[c];
+        });
+}
+
+namespace {
+
+// fvMatrix *= cell field: rows scaled (diagonal, the owner row's upper and
+// neighbour row's lower coefficients, source and the boundary coefficients
+// of each face's cell).
+void scaleRows(fv::fvScalarMatrix& M, const Array<scalar>& sc) {
+    const fv::FvView v = M.context().view();
+    const label nc = v.m.nCells, ni = v.m.nInternalFaces, nb = M.context().nBoundaryFaces();
+    const scalar* s = sc.data();
+    scalar* D = M.ldu().diag().data();
+    scalar* S = M.source().data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            D[c] *= s[c];
+            S[c] *= s[c];
+        });
+    scalar* L = M.ldu().lower().data();
+    scalar* Up = M.ldu().upper().data();
+    parallel_for(
+        ni, VELA_LAMBDA(label f) {
+            Up[f] *= s[v.m.owner[f]];
+            const label n = v.m.neighbour[f];
+            if (n < nc) L[f] *= s[n];
+        });
+    scalar* ic = M.internalCoeffs().data();
+    scalar* bc = M.boundaryCoeffs().data();
+    parallel_for(
+        nb, VELA_LAMBDA(label b) {
+            const scalar x = s[v.m.owner[ni + b]];
+            ic[b] *= x;
+            bc[b] *= x;
+        });
+}
+
+}  // namespace
+
+void CompressibleInterSolver::solveTemperatureFoundation(bool finalIter) {
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+    fv::volScalarField& T = *T_;
+    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    const fv::GradScheme gs = schemes_.grad("grad(T)");
+
+    // Cv_i (ddt(alpha_i, rho_i, T) + div(alphaRhoPhi_i, T) - Sp(contErr_i, T))
+    const auto phaseMatrix = [&](int phase) {
+        const fv::surfaceScalarField& arp = phase == 1 ? *alphaRhoPhi1_ : *alphaRhoPhi2_;
+        fv::fvScalarMatrix M =
+            fv::fvm::div(arp, T, schemes_.div(groupedTerm(schemes_, "divSchemes", "div(" + arp.name() + ",T)")), gs);
+        scalar* D = M.ldu().diag().data();
+        scalar* S = M.source().data();
+        const scalar* a = (phase == 1 ? alpha1_ : alpha2_)->internal().data();
+        const scalar* a0 = phase == 1 ? alphaOld_.data() : alpha2Old_.data();
+        const scalar* r = (phase == 1 ? thermo1_ : thermo2_)->rhoField()->internal().data();
+        const scalar* r0 = phase == 1 ? rho1Old_.data() : rho2Old_.data();
+        const scalar* t0 = Told_.data();
+        const scalar* ce = phase == 1 ? contErr1_.data() : contErr2_.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar V = v.m.V[c];
+                D[c] = rDt * a[c] * r[c] * V + D[c];
+                S[c] = rDt * a0[c] * r0[c] * t0[c] * V + S[c];
+                D[c] -= V * ce[c];
+            });
+        scaleRows(M, phase == 1 ? cv1_ : cv2_);
+        return M;
+    };
+    fv::fvScalarMatrix M = phaseMatrix(1);
+    {
+        fv::fvScalarMatrix M2 = phaseMatrix(2);
+        M += M2;
+    }
+    // correction(M): M - (M & T).
+    {
+        const Array<scalar> mt = M.applyToPsi();
+        scalar* S = M.source().data();
+        const scalar* m = mt.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { S[c] += v.m.V[c] * m[c]; });
+    }
+    // + ddt(alpha_i, rho_i, e_i) + div(alphaRhoPhi_i, e_i) - contErr_i e_i
+    for (int phase = 1; phase <= 2; ++phase) {
+        const thermo::FluidThermo& th = phase == 1 ? *thermo1_ : *thermo2_;
+        const fv::surfaceScalarField& arp = phase == 1 ? *alphaRhoPhi1_ : *alphaRhoPhi2_;
+        const fv::volScalarField& e = th.he();
+        const auto de =
+            fv::fvc::div(arp, e,
+                         schemes_.div(groupedTerm(schemes_, "divSchemes", "div(" + arp.name() + "," + e.name() + ")")),
+                         schemes_.grad("grad(" + e.name() + ")"));
+        scalar* S = M.source().data();
+        const scalar* a = (phase == 1 ? alpha1_ : alpha2_)->internal().data();
+        const scalar* a0 = phase == 1 ? alphaOld_.data() : alpha2Old_.data();
+        const scalar* r = th.rhoField()->internal().data();
+        const scalar* r0 = phase == 1 ? rho1Old_.data() : rho2Old_.data();
+        const scalar* ei = e.internal().data();
+        const scalar* e0 = phase == 1 ? e1Old_.data() : e2Old_.data();
+        const scalar* dei = de.internal().data();
+        const scalar* ce = phase == 1 ? contErr1_.data() : contErr2_.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar V = v.m.V[c];
+                S[c] -= V * (rDt * (a[c] * r[c] * ei[c] - a0[c] * r0[c] * e0[c]));
+                S[c] -= V * dei[c];
+                S[c] += V * (ce[c] * ei[c]);
+            });
+    }
+    // - laplacian(kappaEff, T), kappaEff = alpha1 kappa1 + alpha2 kappa2.
+    {
+        fv::volScalarField kappaEff = calculated(ctx, "kappaEff");
+        scalar* oi = kappaEff.internal().data();
+        scalar* ob = kappaEff.boundary().data();
+        const scalar* a1 = alpha1_->internal().data();
+        const scalar* a1b = alpha1_->boundary().data();
+        const scalar* a2 = alpha2_->internal().data();
+        const scalar* a2b = alpha2_->boundary().data();
+        const scalar* k1 = kappa1_.data();
+        const scalar* k1b = kappa1B_.data();
+        const scalar* k2 = kappa2_.data();
+        const scalar* k2b = kappa2B_.data();
+        parallel_for(nc, VELA_LAMBDA(label i) { oi[i] = a1[i] * k1[i] + a2[i] * k2[i]; });
+        parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = a1b[i] * k1b[i] + a2b[i] * k2b[i]; });
+        if (ctx.nGhosts() > 0) kappaEff.updateGhosts();
+        fv::fvScalarMatrix L = fv::fvm::laplacian(kappaEff, T, schemes_.laplacian("laplacian(kappaEff,T)"), gs);
+        M -= L;
+    }
+    // + div(phi, p) + ddt(rho, K) + div(rhoPhi, K) - (contErr1 + contErr2) K
+    //   (totalInternalEnergy), else + p div(phi).
+    {
+        scalar* S = M.source().data();
+        const scalar* p = pStatic_->internal().data();
+        if (totalInternalEnergy_) {
+            const auto divUp = fv::fvc::div(*phi_, *pStatic_, schemes_.div("div(phi,p)"));
+            const auto divK = fv::fvc::div(*rhoPhi_, *KE_, schemes_.div("div(rhoPhi,K)"));
+            const scalar* du = divUp.internal().data();
+            const scalar* dk = divK.internal().data();
+            const scalar* r = rho_->internal().data();
+            const scalar* r0 = rho0_.data();
+            const scalar* k = KE_->internal().data();
+            const scalar* k0 = KEold_.data();
+            const scalar* c1 = contErr1_.data();
+            const scalar* c2 = contErr2_.data();
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar ddtK = rDt * (r[c] * k[c] - r0[c] * k0[c]);
+                    const scalar x = (du[c] + (ddtK + dk[c])) - (c1[c] + c2[c]) * k[c];
+                    S[c] -= v.m.V[c] * x;
+                });
+        } else {
+            const auto dphi = fv::fvc::div(*phi_);
+            const scalar* d = dphi.internal().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { S[c] -= v.m.V[c] * (p[c] * d[c]); });
+        }
+    }
+    const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", T.name(), finalIter);
+    if (alpha > 0) M.relax(static_cast<scalar>(alpha));
+    logSolve(M.solve(linearSolver(finalIter ? "TFinal" : "T")));
+    T.correctBoundaryConditions();
+
+    // correctThermo, then the mixture's density and viscosity.
+    thermo1_->setEnergyFrom(T);
+    thermo1_->correct();
+    thermo2_->setEnergyFrom(T);
+    thermo2_->correct();
+    storeFoundationThermoFields();
+    updateRho();
+    updateViscosity();
+    profileMark("energy");
+}
+
+void CompressibleInterSolver::boundPressure() {
+    // Foam::bound(p, min): where p falls below min, max(p, average(max(p,
+    // min)) pos0(-p), min) per cell, and max(p_b, p_P pos0(-p_b), min) on
+    // the boundary faces (forced, ==).
+    fv::volScalarField& p = *pStatic_;
+    const fv::FvView v = p.context().view();
+    const label nc = v.m.nCells, nb = v.nActiveBoundaryFaces;
+    scalar* pi = p.internal().data();
+    scalar* pb = p.boundary().data();
+    const scalar big = scalar(1e300);
+    const scalar* act = v.boundaryActive;
+    const scalar psiMin = pBound_;
+    const scalar minV = parallel::min(-parallel_max<scalar>(
+        nc + nb,
+        VELA_LAMBDA(label i) {
+            if (i < nc) return -pi[i];
+            return act[i - nc] != 0 ? -pb[i - nc] : -big;
+        },
+        -big));
+    if (!(minV < psiMin)) return;
+    const scalar maxV = parallel::max(parallel_max<scalar>(
+        nc + nb,
+        VELA_LAMBDA(label i) {
+            if (i < nc) return pi[i];
+            return act[i - nc] != 0 ? pb[i - nc] : -big;
+        },
+        -big));
+    const scalar avg = parallel::sum(parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return pi[c]; })) /
+                       static_cast<scalar>(parallel::sum(static_cast<long long>(nc)));
+    log_ << "bounding " << p.name() << ", min: " << minV << " max: " << maxV << " average: " << avg << "\n";
+    Array<scalar> out(nc);
+    scalar* o = out.data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar x = pi[c];
+            scalar r = x;
+            if (x <= 0) {
+                scalar sm = 0, ar = 0;
+                for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                    const label f = v.m.cellFaces[k];
+                    scalar val;
+                    if (f < v.m.nInternalFaces) {
+                        const scalar w = v.m.weights[f];
+                        const scalar a = maxS(pi[v.m.owner[f]], psiMin), b = maxS(pi[v.m.neighbour[f]], psiMin);
+                        val = w * (a - b) + b;
+                    } else {
+                        const label b = f - v.m.nInternalFaces;
+                        if (v.boundaryActive[b] == 0) continue;
+                        val = maxS(pb[b], psiMin);
+                    }
+                    sm += v.m.magSf[f] * val;
+                    ar += v.m.magSf[f];
+                }
+                r = maxS(x, sm / ar);
+            }
+            o[c] = maxS(r, psiMin);
+        });
+    const scalar* oc = out.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = oc[c]; });
+    parallel_for(
+        nb, VELA_LAMBDA(label b) {
+            if (act[b] == 0) return;
+            const scalar x = pb[b];
+            const scalar pP = pi[v.m.owner[v.m.nInternalFaces + b]];
+            pb[b] = maxS(maxS(x, x <= 0 ? pP : scalar(0)), psiMin);
+        });
+    if (p.context().nGhosts() > 0) p.updateGhosts();
 }
 
 // ============================================================== turbulence

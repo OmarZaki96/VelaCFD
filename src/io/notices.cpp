@@ -330,6 +330,12 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
     // (foundationFvOptions); the others are refused.
     if (foundationDialect()) {
         const FoundationOptions fo = foundationFvOptions(caseDir);
+        // `bound` on p: compressibleVoF bounds p after each pressure solve.
+        const bool vof = control.getOrDefault<std::string>("solver", "") == "compressibleVoF";
+        for (const auto& [field, min] : fo.bounds)
+            if (!vof || field != "p")
+                refuse("fvConstraints", fo.source + ": bound of " + field +
+                                            " is supported only on p with the compressibleVoF solver");
         if (!fo.untranslated.empty())
             refuse("fvModels", fo.source + " define(s) " + join(fo.untranslated) +
                                    ", which VelaCFD cannot translate to fvOptions; running without them would give "

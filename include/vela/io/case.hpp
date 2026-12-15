@@ -86,6 +86,9 @@ struct FoundationOptions {
     std::string text;                                                   // fvOptions dictionary text (empty: none)
     std::string source;                                                 // the files read, for messages
     std::vector<std::pair<std::string, std::string>> pressureControls;  // keyword, value
+    // fvConstraints `bound` (Foam::bound(field, min)): field, min. Only
+    // OpenFOAM Foundation compressibleVoF (p) applies them.
+    std::vector<std::pair<std::string, double>> bounds;
     std::vector<std::string> untranslated;
 };
 FoundationOptions foundationFvOptions(const std::string& caseDir, const std::string& region = "");
