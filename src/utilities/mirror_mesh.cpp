@@ -303,6 +303,18 @@ int runMirrorMesh(const std::vector<std::string>& argv) {
             ox.patches.push_back(extras.patches[p]);
         }
 
+        // OpenFOAM builds the new mesh before writing it; cyclic halves that
+        // no longer match in size (one half merged on the plane) abort there.
+        for (std::size_t p = 0; p < out.patches.size(); ++p) {
+            if (out.patches[p].type != "cyclic") continue;
+            const io::Entry* e = ox.patches[p].dict.findEntry("neighbourPatch");
+            if (!e || e->stream().empty()) continue;
+            const std::string nb = e->stream().front().toString();
+            for (const Patch& q : out.patches)
+                if (q.name == nb && q.size != out.patches[p].size)
+                    io::refuse(kTool, "cyclic patch " + out.patches[p].name + " whose halves differ in size after "
+                                      "mirroring (OpenFOAM aborts)");
+        }
         io::WriteOptions wo = control.writeOptions();
         wo.precision = std::max(10, wo.precision > 0 ? wo.precision : 6);
         std::string location;
