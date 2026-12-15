@@ -5,8 +5,10 @@
 #include <cstdio>
 #include <memory>
 #include <stdexcept>
+#include <type_traits>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
 
 namespace vela::solvers {
 
@@ -92,7 +94,7 @@ fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data
         if (s.inletValue.empty()) s.inletValue = patchEntry<T>(pd.dict, "outletValue", n);
         // Other conditions use these keywords with their own meaning (e.g.
         // surfaceNormalFixedValue's scalar refValue) and read them themselves.
-        if (s.type == "mixed") {
+        if (s.type == "mixed" || s.type == "exprMixed") {
             s.refValue = patchEntry<T>(pd.dict, "refValue", n);
             s.refGradient = patchEntry<T>(pd.dict, "refGradient", n);
             if (pd.dict.found("valueFraction")) s.valueFraction = patchEntry<scalar>(pd.dict, "valueFraction", n);
@@ -152,6 +154,18 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
         if (pd.hasValue) {
             for (label f = 0; f < patches[i].size; ++f) appendDoubles(pd.value, b[patches[i].start - nInt + f]);
         }
+        // The plenum state of plenumPressure (v1912 writes it back).
+        if constexpr (std::is_same_v<T, scalar>) {
+            if (const auto* pp = dynamic_cast<const fv::PlenumPressurePatchField*>(&pf)) {
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "%.17g", static_cast<double>(pp->plenumDensity()));
+                pd.dict.setText("plenumDensity", buf);
+                std::snprintf(buf, sizeof(buf), "%.17g", static_cast<double>(pp->plenumTemperature()));
+                pd.dict.setText("plenumTemperature", buf);
+            }
+        }
+        // State written back by the condition (syringePressure's ams).
+        for (const auto& [key, text] : pf.stateEntries()) pd.dict.setText(key, text);
         // Gradient set by the solver (fixedFluxPressure) is written back.
         if (pd.type == "fixedFluxPressure" || pd.type == "constantAlphaContactAngle" ||
             pd.type == "timeVaryingAlphaContactAngle" || pd.type == "dynamicAlphaContactAngle") {

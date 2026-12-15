@@ -85,6 +85,9 @@ const CaseOverlay* caseOverlay();
 // Makes readControlDict replace the controlDict functions with these
 // entries (case-file text, as -postProcess -func builds; empty: none).
 void setFunctionsOverride(const std::string& entries);
+// postProcess -dict <file>: the function objects are the file's `functions`
+// (path relative to the case); "" for controlDict's.
+void setFunctionsDictFile(const std::string& path);
 
 // ---- system/fvSchemes, system/fvSolution --------------------------------------
 
@@ -150,6 +153,11 @@ public:
     const ParseOptions& parseOptions() const { return parse_; }
 
     const ControlDict& control() const { return control_; }
+    // User time units per second (crank-angle engine time: 6 rpm): time
+    // directory names, and the value and time steps of uniform/time, are in
+    // user time; the times passed to writeTime are in seconds.
+    void setUserTimeScale(double s) { userScale_ = s; }
+    double userTimeScale() const { return userScale_; }
     const Dictionary& fvSchemes() const { return fvSchemes_; }
     const Dictionary& fvSolution() const { return fvSolution_; }
     // Re-read system/ files (runTimeModifiable).
@@ -182,6 +190,7 @@ private:
     std::string region_;
     ParseOptions parse_;
     ControlDict control_;
+    double userScale_ = 1;
     Dictionary fvSchemes_;
     Dictionary fvSolution_;
     PolyMesh mesh_;

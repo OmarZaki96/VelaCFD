@@ -199,8 +199,9 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
 
 InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup d)
     : IncompressibleSolver(caseDir, log, "PIMPLE", [&] {
-          Setup s{"p_rgh", true, d.compressible};
+          Setup s{d.pressureName, true, d.compressible};
           s.pressureReference = d.pressureReference;
+          s.movingMesh = d.movingMesh;
           return s;
       }()) {
     checkSupport();
@@ -243,6 +244,9 @@ void InterSolver::checkSupport() {
             if (!e->isDict()) continue;
             std::string type;
             if (!e->dict().readIfPresent("type", type)) continue;
+            // scalarTransport: interFoam itself (its mixture viscosity and
+            // the alphaPhiUn flux of the phase form).
+            if (type == "scalarTransport" && typeid(*this) == typeid(InterSolver)) continue;
             for (const char* bad : {"forces", "forceCoeffs", "wallShearStress", "yPlus", "scalarTransport", "pressure"})
                 if (type == bad)
                     io::refuse("functionObjects", "function object " + e->keyword() + " (" + type +
@@ -258,7 +262,7 @@ void InterSolver::readProperties() {
     po.caseDir = case_.dir();
     const std::string tpFile = case_.dir() + "/constant/transportProperties";
     if (!io::fileExists(tpFile)) throw std::runtime_error(tpFile + " not found");
-    static io::Dictionary tp;  // kept alive for the unread-keyword scan
+    static thread_local io::Dictionary tp;  // kept alive for the unread-keyword scan
     tp = io::readDictionary(tpFile, po);
     io::notices().watch(tp, tpFile, {});
     transportDict_ = &tp;

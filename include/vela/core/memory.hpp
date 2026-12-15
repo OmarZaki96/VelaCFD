@@ -66,7 +66,7 @@ struct ExecCounters {
     double mpiSeconds = 0;
 };
 inline ExecCounters& execCounters() {
-    static ExecCounters c;
+    static thread_local ExecCounters c;
     return c;
 }
 

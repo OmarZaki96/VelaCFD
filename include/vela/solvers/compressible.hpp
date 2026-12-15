@@ -12,6 +12,7 @@
 // mass flux. They share the case set-up, time control, logging and
 // function objects of the incompressible solvers.
 
+#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -154,6 +155,11 @@ public:
     void pRghFromP();
     // p += shift on cells and boundary faces.
     void shiftThermoPressure(scalar shift);
+    // The hydrostaticPressure function object (buoyant solvers). Defined
+    // in buoyant.cpp.
+    std::string hydrostaticPressure(const functionObjects::HydrostaticPressureRequest& r) override;
+    // p = p_rgh' + rho gh + pRef on the cells and the assignable patches.
+    void thermoPressureFrom(const fv::volScalarField& pRgh, scalar pRef);
     // rho (U.g) on the right-hand side of the energy equation.
     void addBuoyancyEnergySource(fv::fvScalarMatrix& E);
     // Continuity (rhoEqn.H): solves ddt(rho) + div(phi) = 0 for rho.
@@ -212,6 +218,18 @@ public:
     // from the thermal law of the wall, with the heat flux lagged on the
     // previous wall alphat (alphaEffB = CpByCpv (alpha + alphat_old) on the faces).
     void alphatJayatillekeWallFunction(const JayatillekePatch& jp, const Array<scalar>& alphaEffB);
+    // An alphatFilmWallFunction patch (surface films) and its coefficients.
+    struct AlphatFilmPatch {
+        label patchi;
+        scalar B, yPlusCrit, Cmu, kappa, Prt;
+    };
+    // alphatFilmWallFunction: alphat_w = max(0, rho_w u_tau f/y_n - alpha_w)
+    // with f from the thermal log law blown by the film's mass transfer
+    // (zero without it).
+    void alphatFilmWallFunction(const AlphatFilmPatch& fp);
+    // The mass leaving a surface film per boundary face in its last step
+    // (nutkFilmWallFunction, alphatFilmWallFunction); boundary-face numbering.
+    void setWallMassTransfer(const Array<scalar>& m);
     // Local time stepping (ddtSchemes default localEuler, rhoPimpleFoam's
     // setRDeltaT.H): rDeltaT per cell from the local Courant number
     // (maxCo, maxDeltaT; transonic: also the psi flux), smoothed and damped.
@@ -348,6 +366,20 @@ protected:
     // XiFoam's variant of it: no p.relax, pressure limits or rho =
     // thermo.rho() at its end.
     bool xiPressure_ = false;
+    // The engine solvers' UEqn has no relax().
+    bool momentumRelax_ = true;
+
+    // ---- engine solvers (coldEngineFoam, XiEngineFoam; src/solvers/engine.cpp)
+    // layeredEngineMesh::move(): moves the points (the flux is left as it
+    // is); logs deltaZ, clearance and piston speed.
+    void moveEngineMesh();
+    // engineTime::theta(): the time in user units (crank-angle degrees).
+    double engineTheta() const { return time_->value() * time_->userTimeScale(); }
+    // startSummary.H / logSummary.H: logSummary.<start>.dat with the mean p,
+    // T, u' (and 1 - mean b with `b`).
+    void openEngineSummary(bool withB);
+    void writeEngineSummary(const fv::volScalarField* b);
+    std::unique_ptr<std::ofstream> engineSummary_;
     // Face weights of the energy convection (a multivariate scheme); null:
     // the div(phi,he) scheme.
     const Array<scalar>* heConvectionWeights_ = nullptr;
@@ -368,7 +400,7 @@ protected:
     TimeLevels<Vec3> U0_;
     Array<scalar> phi0_, phi00_;
     bool hasPhi0_ = false, hasPhi00_ = false;
-    Array<scalar> divRhoU_;  // moving mesh with correctPhi
+    Array<scalar> divRhoU_;       // moving mesh with correctPhi
     bool writeDivRhoU_ = true;    // false: divrhoU is not a written field (rhoCentralDyMFoam, sonicDyMFoam)
     bool divRhoUMapped_ = false;  // rebuilt after a refinement: divRhoU_ of the old mesh, mapped
     // Previous iterates (field relaxation).
@@ -397,6 +429,8 @@ protected:
     // coefficients; near-wall distance of the boundary faces.
     std::vector<JayatillekePatch> jayatilleke_;
     Array<scalar> wallY_, yPlusB_;
+    std::vector<AlphatFilmPatch> alphatFilm_;
+    Array<scalar> wallMass_;
 };
 
 class RhoSimpleSolver : public CompressibleSolver {

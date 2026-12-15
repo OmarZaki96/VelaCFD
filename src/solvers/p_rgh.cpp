@@ -44,7 +44,7 @@ void IncompressibleSolver::readGravity() {
     log_ << "\nReading g\n";
     const std::string gFile = case_.dir() + "/constant/g";
     if (!io::fileExists(gFile)) throw std::runtime_error(gFile + " not found");
-    static io::Dictionary gd;
+    static thread_local io::Dictionary gd;
     gd = io::readDictionary(gFile, po);
     io::notices().watch(gd, gFile, {{"dimensions", io::UnreadLevel::silent}});
     g_ = gd.get<Vec3>("value");
@@ -52,7 +52,7 @@ void IncompressibleSolver::readGravity() {
     log_ << "\nReading hRef\n";
     const std::string hFile = case_.dir() + "/constant/hRef";
     if (io::fileExists(hFile)) {
-        static io::Dictionary hd;
+        static thread_local io::Dictionary hd;
         hd = io::readDictionary(hFile, po);
         io::notices().watch(hd, hFile, {{"dimensions", io::UnreadLevel::silent}});
         hRef_ = hd.get<scalar>("value");
@@ -65,7 +65,7 @@ void IncompressibleSolver::refuseRadiation() {
     if (io::fileExists(radFile)) {
         io::ParseOptions po;
         po.caseDir = case_.dir();
-        static io::Dictionary rd;
+        static thread_local io::Dictionary rd;
         rd = io::readDictionary(radFile, po);
         bool on = rd.getOrDefault<bool>("radiation", true);
         std::string model = "none";
@@ -89,6 +89,22 @@ void IncompressibleSolver::makeGh(bool log) {
             ghRef = dot(g_, dir * hRef_);
         }
         ctx_->registry().setGravity(g_, ghRef);
+        // Conditions that OpenFOAM evaluates from g at construction
+        // (uniformDensityHydrostaticPressure without a value) could not be
+        // evaluated before g was read.
+        if (p_) {
+            fv::PatchUpdateArgs a;
+            a.internal = p_->internal().data();
+            a.boundary = p_->boundary().data();
+            for (label i = 0; i < p_->nPatches(); ++i) {
+                fv::PatchField<scalar>& pf = p_->patchField(i);
+                if (pf.type() != "uniformDensityHydrostaticPressure" || !pf.updateOnConstruction()) continue;
+                pf.clearUpdated();
+                pf.update(a);
+                pf.evaluate(p_->internal().data(), p_->boundary().data());
+                pf.clearUpdated();
+            }
+        }
         // (On a moving mesh the same fields are recomputed.)
         if (!gh_) gh_ = std::make_unique<fv::volScalarField>(calcField(ctx, "gh"));
         if (!ghf_) ghf_ = std::make_unique<fv::surfaceScalarField>(ctx, "ghf", scalar(0));

@@ -48,6 +48,7 @@ struct Options {
     std::string time;  // -time: comma-separated times and ranges (a:b, :b, a:)
     bool latestTime = false, noZero = false;
     std::vector<std::string> funcs;  // -func / -funcs: function objects to run instead of controlDict's
+    std::string dict;                // -dict: file whose `functions` replace controlDict's
     // Application-specific switches (potentialFoam's -writep, -writephi,
     // -writePhi, -initialiseUBCs, -withFunctionObjects; -pName <name>).
     std::vector<std::string> appFlags;
@@ -119,6 +120,8 @@ inline bool parseOptions(int argc, char** argv, const char* name, bool allowSolv
             o.noZero = true;
         } else if (isOpt(a, "func") && hasValue) {
             o.funcs.push_back(argv[++i]);
+        } else if (isOpt(a, "dict") && hasValue) {
+            o.dict = argv[++i];
         } else if (isOpt(a, "funcs") && hasValue) {
             for (const auto& f : splitFuncs(argv[++i])) o.funcs.push_back(f);
         } else if (allowSolver && (isOpt(a, "writep") || isOpt(a, "writephi") || isOpt(a, "writePhi") ||
@@ -133,8 +136,8 @@ inline bool parseOptions(int argc, char** argv, const char* name, bool allowSolv
             return false;
         }
     }
-    if (!o.funcs.empty() && !o.postProcess) {
-        std::cerr << name << ": -func and -funcs go with -postProcess\n";
+    if ((!o.funcs.empty() || !o.dict.empty()) && !o.postProcess) {
+        std::cerr << name << ": -func, -funcs and -dict go with -postProcess\n";
         return false;
     }
     return true;
@@ -152,6 +155,7 @@ inline const char* commonUsage() {
            "  -func <call>     with -postProcess: run this function object instead of controlDict's,\n"
            "                   e.g. -func 'mag(U)' or -func 'flowRatePatch(name=outlet)'\n"
            "  -funcs <list>    with -postProcess: several, e.g. -funcs '(vorticity mag(U))'\n"
+           "  -dict <file>     with -postProcess: run the `functions` of this file (e.g. system/preProcess)\n"
            "  -cloud <name>    Lagrangian solvers: the cloud (default kinematicCloud)\n"
            "  -help            this text\n"
            "  -version         print the version\n";
@@ -236,9 +240,10 @@ inline std::vector<std::string> selectTimes(const Options& o) {
     return out;
 }
 
-// Runs `Solver` on the case, reporting errors as OpenFOAM does.
+// Runs `Solver` on the case, reporting errors as OpenFOAM does. The log goes
+// to `out`: std::cout, or the case's own log file in `vela ensemble`.
 template <class Solver>
-int runSolver(const Options& o, const char* name) {
+int runSolver(const Options& o, const char* name, std::ostream& out = std::cout) {
     io::notices().setShowAll(o.noticesAll);
     io::notices().setStrict(o.strict);
     try {
@@ -248,31 +253,33 @@ int runSolver(const Options& o, const char* name) {
             std::string entries;
             for (const auto& f : o.funcs) entries += functionObjects::funcSpecDictionary(f) + "\n";
             io::setFunctionsOverride(entries);
-            Solver solver(o.caseDir, std::cout);
+            io::setFunctionsDictFile(o.dict);
+            Solver solver(o.caseDir, out);
             io::setStartTimeOverride("");
             io::setFunctionsOverride("");
+            io::setFunctionsDictFile("");
             solver.postProcess(times);
-            io::notices().printSummary(std::cout);
-            std::cout << "End\n\n" << std::flush;
+            io::notices().printSummary(out);
+            out << "End\n\n" << std::flush;
             return 0;
         }
         if constexpr (std::is_base_of_v<solvers::IncompressibleSolver, Solver>) {
             // Adaptive refinement rebuilds the solver on each new mesh; the
             // rebuilt solver continues the time step (its set-up is not logged).
-            std::ostream log(std::cout.rdbuf());
+            std::ostream log(out.rdbuf());
             auto solver = std::make_unique<Solver>(o.caseDir, log);
             int rc = solver->run();
             while (auto state = solver->takeResumeState()) {
                 solver.reset();
                 log.rdbuf(nullptr);
                 solver = std::make_unique<Solver>(o.caseDir, log);
-                log.rdbuf(std::cout.rdbuf());
+                log.rdbuf(out.rdbuf());
                 solver->resume(std::move(state));
                 rc = solver->run();
             }
             return rc;
         } else {
-            Solver solver(o.caseDir, std::cout);
+            Solver solver(o.caseDir, out);
             return solver.run();
         }
     } catch (const io::UnsupportedError& e) {

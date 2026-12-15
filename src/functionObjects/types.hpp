@@ -12,11 +12,13 @@
 #include <set>
 
 #include "point_interpolation.hpp"
+#include "../fv/coded/coded_library.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/lagrangian/point_interpolation.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/fv/function1.hpp"
+#include "vela/fv/fv_options.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/mesh_to_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"
@@ -91,6 +93,11 @@ private:
     bool constantD_ = false;
     scalar D_ = 0, alphaD_ = 1, alphaDt_ = 1;
     label nCorr_ = 0;
+    // Two-phase form (phase keyword): the phase fraction field and the
+    // compressed phase flux (v1912 interFoam's alphaPhiUn, always zero).
+    std::string phaseName_ = "none", phasePhiName_ = "alphaPhiUn";
+    // The object's own fvOptions (null when it has none).
+    std::unique_ptr<fv::FvOptions> fvOptions_;
 };
 
 // energyTransport (single phase, incompressible): rhoCp (ddt(T) +
@@ -1090,6 +1097,22 @@ private:
     io::DimensionSet dims_;
 };
 
+// hydrostaticPressure (initialisationFunctionObjects): reads ph_rgh and, at
+// the first time step (or with reInitialise), lets the buoyant solver set
+// p_rgh, p and rho from it (see Host::hydrostaticPressure); ph_rgh is
+// written at write times.
+class HydrostaticPressure : public FunctionObject {
+public:
+    HydrostaticPressure(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "hydrostaticPressure"; }
+    void execute() override {}
+    std::vector<io::FieldData> writeData() const override;
+
+private:
+    io::FieldData phData_;
+    std::unique_ptr<fv::volScalarField> ph_;
+};
+
 // momentum: linear momentum sum(rho U V) of the whole mesh and its volume.
 class Momentum : public FunctionObject {
 public:
@@ -1725,6 +1748,45 @@ public:
     std::string type() const override { return "dsmcFields"; }
     void execute() override {}
     void write() override;
+};
+
+// coded: codeData, codeRead, codeExecute, codeWrite and codeEnd compiled
+// against VelaCFD's subset of the OpenFOAM interface (docs/coded.md).
+class CodedFunctionObject : public FunctionObject {
+public:
+    CodedFunctionObject(Host& host, std::string name, const io::Dictionary& dict);
+    ~CodedFunctionObject() override;
+    std::string type() const override { return "coded"; }
+    void execute() override;
+    void write() override;
+    void end() override;
+
+private:
+    struct Buffers;
+    void call(int kind);
+    void updateGeometry();
+    int lookup(const char* name, int* nc, const double** cells, const double** boundary, const double** dims);
+    int write(const char* name, int nc, const double* cells, const double* boundary, const double* dims,
+              bool runField);
+    static int lookupField(void* host, const char* name, int* nc, const double** cells, const double** boundary,
+                           const double** dims);
+    static int writeFieldCb(void* host, const char* name, int nc, const double* cells, const double* boundary,
+                            const double* dims, int runField);
+    static int storeFieldCb(void* host, const char* name, int nc, const double* cells, double* boundary);
+    int store(const char* name, int nc, const double* cells, double* boundary);
+    static void setDeltaTCb(void* host, double dt);
+    static double userTimeCb(void* host, double t, int toUser);
+    static const char* dictEntryCb(void* host, const char* key);
+
+    fv::coded::EntryFunction entry_ = nullptr;
+    void* instance_ = nullptr;
+    std::string libName_;
+    Buffers* buffers_ = nullptr;
+    bool geometryValid_ = false;
+    std::vector<Vec3> points_;
+    std::vector<double> C_, V_, Cf_, Sf_;
+    std::vector<std::string> patchNames_, patchTypes_;
+    std::vector<long> patchStart_, patchSize_;
 };
 
 }  // namespace vela::functionObjects
