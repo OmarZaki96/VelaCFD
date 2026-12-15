@@ -464,6 +464,7 @@ void SonicLiquidSolver::writeFieldsLiquid() {
     }
     std::vector<const io::FieldData*> ptrs;
     for (const auto& f : data) ptrs.push_back(&f);
+    case_.setTimePrecision(time_->control().timePrecision);
     case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT());
     case_.purgeOldTimes();
     const auto t1 = std::chrono::steady_clock::now();

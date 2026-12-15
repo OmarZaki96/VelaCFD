@@ -83,6 +83,8 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
                   [&] {
                       DeferSetup d;
                       d.movingMesh = movingMesh;
+                      // compressibleInterFoam's UEqn has no MRF.correctBoundaryVelocity.
+                      d.mrf = MRFUse::noBoundaryVelocity;
                       return d;
                   }()),
       dym_(movingMesh) {
@@ -698,7 +700,7 @@ void CompressibleInterSolver::phaseCompressibility(int phase, Array<scalar>& dia
             const scalar ddtAR = rDt * (a[c] * r[c] - alpha0[c] * rho0[c]);
             const scalar ddtA = rDt * (a[c] - alpha0[c]);
             const scalar e = ((ddtAR + dapr[c]) / r[c] - ddtA) - dap[c];
-            const scalar pos = a[c] >= 0 ? scalar(1) : scalar(0);
+            const scalar pos = a[c] > 0 ? scalar(1) : scalar(0);  // v1912 pos(0) = 0
             D[c] = d0 * fct * pos;
             S[c] = (s1 * fct - V * e) * pos;
         });

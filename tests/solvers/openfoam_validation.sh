@@ -1455,6 +1455,22 @@ cases+=("pipeCyclicAMI simpleFoam velaSimple 10 U p phi k epsilon nut")
 c21="$WORK/pipeCyclicAMIRefined"
 pipeCase "$c21" cyclicAMI refine
 cases+=("pipeCyclicAMIRefined simpleFoam velaSimple 10 U p phi k epsilon nut")
+# fixedJumpAMI and uniformJumpAMI on p across the same AMI pair (side1 owns
+# the jump; side2 takes it interpolated with the AMI weights), on the
+# matching and the refined (non-matching) sides. v1912 couples these jumps
+# in scalar solves only (its vector solve stops with "not implemented").
+for v in "" Refined; do
+    cj="$WORK/pipeFixedJumpAMI$v"
+    pipeCase "$cj" cyclicAMI ${v:+refine}
+    fd -entry boundaryField/side1 -set '{ type fixedJumpAMI; patchType cyclicAMI; jump uniform 0.2; value uniform 0; }' "$cj/0/p"
+    fd -entry boundaryField/side2 -set '{ type fixedJumpAMI; patchType cyclicAMI; value uniform 0; }' "$cj/0/p"
+    cases+=("pipeFixedJumpAMI$v simpleFoam velaSimple 10 U p phi k epsilon nut")
+done
+cu="$WORK/pipeUniformJumpAMI"
+pipeCase "$cu" cyclicAMI refine
+fd -entry boundaryField/side1 -set '{ type uniformJumpAMI; patchType cyclicAMI; jumpTable table ((0 0.1) (10 0.4)); value uniform 0; }' "$cu/0/p"
+fd -entry boundaryField/side2 -set '{ type uniformJumpAMI; patchType cyclicAMI; value uniform 0; }' "$cu/0/p"
+cases+=("pipeUniformJumpAMI simpleFoam velaSimple 10 U p phi k epsilon nut")
 
 # oscillatingInletACMI2D on a static mesh (staticFvMesh instead of the
 # moving inlet block): the cyclicACMI pair couples where the two sides
@@ -2105,6 +2121,18 @@ rasDict() { echo "{ RASModel $1; turbulence on; printCoeffs on; $2 }"; }
 cube="delta cubeRootVol; cubeRootVolCoeffs { deltaCoeff 1; }"
 lesDict() { echo "{ LESModel $1; turbulence on; printCoeffs on; $cube $2 }"; }
 for m in kEpsilon RNGkEpsilon realizableKE; do coneTurb "$m" RAS "$(rasDict $m)" "k epsilon nut" $kE; done
+# movingChannelCN, movingChannelkEpsilonCN: the laminar and kEpsilon
+# channels with CrankNicolson 0.5 (OpenFOAM then off-centres the mesh flux
+# itself, re-evaluated on every use: relative fluxes, the movingWallVelocity
+# top wall, kEpsilon's absolute divU).
+for n in Laminar kEpsilon; do
+    rm -rf "$WORK/movingChannel${n}CN" && cp -r "$WORK/movingChannel$n" "$WORK/movingChannel${n}CN"
+    fd -entry ddtSchemes/default -set "CrankNicolson 0.5" "$WORK/movingChannel${n}CN/system/fvSchemes"
+done
+cases+=("movingChannelLaminarCN pimpleFoam velaPimple 0.02 U p phi meshPhi cellDisplacement")
+tolerance[movingChannelLaminarCN]=1e-9
+cases+=("movingChannelkEpsilonCN pimpleFoam velaPimple 0.02 U p phi meshPhi k epsilon nut")
+tolerance[movingChannelkEpsilonCN]=1e-8
 coneTurb LaunderSharmaKE RAS "$(rasDict LaunderSharmaKE)" "k epsilon nut" \
     k:0.01:fixedValue:1e-10 epsilon:0.1:zeroGradient nut:0:nutLowReWallFunction
 coneTurb v2f RAS "$(rasDict v2f)" "k epsilon v2 f nut" $kE v2:0.006:v2WallFunction f:0:fWallFunction

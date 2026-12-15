@@ -37,7 +37,10 @@ class ChtMultiRegionSolver {
 public:
     // twoPhaseEuler: chtMultiRegionTwoPhaseEulerFoam (the fluid regions are
     // reacting two-phase Euler systems).
-    ChtMultiRegionSolver(const std::string& caseDir, std::ostream& log, bool transient, bool twoPhaseEuler = false);
+    // solidFoam: the v2412 single-region solid solver (the case root is the
+    // one solid region; SIMPLE in fvSolution selects the steady loop).
+    ChtMultiRegionSolver(const std::string& caseDir, std::ostream& log, bool transient, bool twoPhaseEuler = false,
+                         bool solidFoam = false);
     virtual ~ChtMultiRegionSolver();
     int run();
     int postProcess(const std::vector<std::string>& times);
@@ -61,6 +64,7 @@ public:
                                                                 const std::string& where);
     void updateHumidityWall(Region& r, Coupling& c);
     void solveSolid(Region& r, bool finalIter);
+    void correctSolidThermo(Region& r);  // thermo.correct() and the Min/max T line
     fv::volSymmTensorField anisotropicAlpha(Region& r);
     void solveFluid(Region& r, bool firstOuter, bool finalIter);
     void write();
@@ -71,6 +75,7 @@ private:
     std::ostream& log_;
     bool transient_;
     bool twoPhaseEuler_ = false;
+    bool solidFoam_ = false;
     std::unique_ptr<io::Case> case_;  // the case root: controlDict, fvSolution
     std::unique_ptr<RunTime> time_;
     std::vector<std::unique_ptr<Region>> regions_;
@@ -78,7 +83,11 @@ private:
     std::string num(double x) const;
     void createFunctionObjects();
     std::unique_ptr<class ExternalCoupled> external_;
-    bool stopAtNextWrite_ = false;
+    // A stop the external program asked for (v1912 Time::stopAt): writeNow
+    // and noWriteNow end the run after the next time step (written or not),
+    // nextWrite at the next write time; the function objects still execute
+    // after that last step.
+    bool stopAtNextWrite_ = false, stopWriteNow_ = false, stopNoWriteNow_ = false;
 };
 
 class ChtMultiRegionSimpleSolver : public ChtMultiRegionSolver {
@@ -91,6 +100,18 @@ class ChtMultiRegionPimpleSolver : public ChtMultiRegionSolver {
 public:
     ChtMultiRegionPimpleSolver(const std::string& caseDir, std::ostream& log)
         : ChtMultiRegionSolver(caseDir, log, true) {}
+};
+
+// OpenFOAM v2412 solidFoam: energy transport in one solid (heSolidThermo)
+// region, the case root. PIMPLE: nOuterCorrectors x nCorrectors energy
+// solutions per step, the time step adjusted on maxDi; SIMPLE:
+// nNonOrthogonalCorrectors + 1 per iteration. The equation is
+//   ddt(betav*rho, h) - laplacian(betav*alpha, h) = fvOptions(rho, h)
+// with betav the optional betavSolid field (1 without it).
+class SolidFoamSolver : public ChtMultiRegionSolver {
+public:
+    SolidFoamSolver(const std::string& caseDir, std::ostream& log)
+        : ChtMultiRegionSolver(caseDir, log, true, false, true) {}
 };
 
 class ChtMultiRegionTwoPhaseEulerSolver : public ChtMultiRegionSolver {
