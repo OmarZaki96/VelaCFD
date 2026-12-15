@@ -237,13 +237,26 @@ private:
 
 // "(x y)" pairs: "((0 1) (1 2))", optionally with a leading count.
 // A file name of a Function1 entry: $FOAM_CASE/, <case>/, <constant>/ and
-// <system>/ expand; a relative name is relative to the case (two levels
-// above the dictionary the entry is in).
+// <system>/ expand; a relative name is relative to the case (OpenFOAM's
+// working directory): the directory above constant/ or system/ (also for the
+// dictionaries of a region, constant/<region>/...), else two levels above the
+// dictionary the entry is in.
 std::string caseFile(std::string file, const io::Dictionary& owner) {
     std::string src = owner.sourceName();
-    for (int up = 0; up < 2; ++up) {
-        const std::size_t k = src.find_last_of('/');
-        src = k == std::string::npos ? std::string(".") : src.substr(0, k);
+    std::size_t top = std::string::npos;
+    for (const char* d : {"/constant/", "/system/"}) {
+        const std::size_t k = src.rfind(d);
+        if (k != std::string::npos && (top == std::string::npos || k > top)) top = k;
+    }
+    if (src.rfind("constant/", 0) == 0 || src.rfind("system/", 0) == 0) {
+        src = ".";
+    } else if (top != std::string::npos) {
+        src = src.substr(0, top);
+    } else {
+        for (int up = 0; up < 2; ++up) {
+            const std::size_t k = src.find_last_of('/');
+            src = k == std::string::npos ? std::string(".") : src.substr(0, k);
+        }
     }
     if (file.rfind("$FOAM_CASE/", 0) == 0 || file.rfind("<case>/", 0) == 0) {
         file = file.substr(file.find('/') + 1);
@@ -310,21 +323,9 @@ inline double csvNumber(const std::string& s, const std::string& ctx) {
     return v;
 }
 
-// The `file` entry of a csvFile or tableFile: a relative name is taken
-// from the case directory (OpenFOAM's working directory), found two levels
-// above the dictionary's file.
+// The `file` entry of a csvFile or tableFile.
 inline std::string caseFile(const io::Dictionary& coeffs, const io::Dictionary& owner) {
-    std::string file = coeffs.get<std::string>("file");
-    if (file.rfind("$FOAM_CASE/", 0) == 0 || file.rfind("<case>/", 0) == 0) file = file.substr(file.find('/') + 1);
-    if (file.empty() || file[0] != '/') {
-        std::string src = owner.sourceName();
-        for (int up = 0; up < 2; ++up) {
-            const std::size_t k = src.find_last_of('/');
-            src = k == std::string::npos ? std::string(".") : src.substr(0, k);
-        }
-        file = src + "/" + file;
-    }
-    return file;
+    return caseFile(coeffs.get<std::string>("file"), owner);
 }
 
 // OpenFOAM's tableFile: the file holds the table's list of (x value)

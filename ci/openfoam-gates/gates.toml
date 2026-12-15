@@ -181,6 +181,13 @@ script = "tests/cht/cht_validation.sh"
 estimate = 342
 
 [[gate]]
+name = "chtTwoPhaseEuler"
+title = "Two-phase Euler conjugate heat transfer validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/cht/two_phase_euler_validation.sh"
+estimate = 60
+
+[[gate]]
 name = "functionObjects"
 title = "Function object validation against OpenFOAM"
 shard = "multiphase-a"

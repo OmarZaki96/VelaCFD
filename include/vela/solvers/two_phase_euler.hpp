@@ -23,6 +23,7 @@
 // models implemented.
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -59,13 +60,36 @@ struct RDt {
 
 class TwoPhaseEulerSolver : public IncompressibleSolver {
 public:
-    TwoPhaseEulerSolver(const std::string& caseDir, std::ostream& log);
+    // region: a fluid region of a chtMultiRegionTwoPhaseEulerFoam case
+    // (files in the region's directories; the multi-region solver drives the
+    // time loop).
+    TwoPhaseEulerSolver(const std::string& caseDir, std::ostream& log, const std::string& region = {});
     ~TwoPhaseEulerSolver() override;
 
     int run() override;
     // One time step (all outer and pressure correctors), after the time
     // increment.
     void step();
+    // The parts of a step, for the multi-region solver: the step's start
+    // (old-time levels), and one outer corrector with the region's PIMPLE
+    // settings (chtMultiRegionTwoPhaseEulerFoam corrects the turbulence
+    // after every outer corrector).
+    void beginStep();
+    void outerCorrector(bool finalIter);
+    void setTurbulenceEveryOuter(bool on) { turbulenceEveryOuter_ = on; }
+    // Called with the phase index just before a phase's energy (and so
+    // temperature) conditions are updated (coupled walls of other regions).
+    void setBeforeEnergyBoundaries(std::function<void(int)> f) { beforeEnergyBoundaries_ = std::move(f); }
+    // chtMultiRegionTwoPhaseEulerFoam's Courant number: 0.5 max over the
+    // cells of max(sum |phi|, sum |phi1|, sum |phi2|)/V deltaT.
+    scalar chtCourantNumber() const;
+    // Per face of a patch: the phase's fraction, effective conductivity
+    // Cp (alpha + alphat) and face-cell temperature (two-phase coupled walls).
+    void wallPhaseData(int phase, label patch, Array<scalar>& alpha, Array<scalar>& kappaEff, Array<scalar>& Tc) const;
+    int phaseIndex(const std::string& name) const;
+    thermo::FluidThermo& phaseThermo(int i) { return *phases_[static_cast<std::size_t>(i)].thermo; }
+    // Writes the fields of the current time (multi-region runs).
+    void writeRegionFields() { writeFields(); }
 
     // One phase: fraction, velocity, fluxes and thermo, with the old-time
     // levels the equations use.
@@ -92,6 +116,14 @@ public:
         // (its contact angle phi and the pair's surface tension).
         bool departureKI = false;
         scalar kiPhi = 0, kiSigma = 0;
+        // The transition and film boiling regimes, on when all six models
+        // are given (Spiegler Leidenfrost temperature, Zuber critical heat
+        // flux, HuaXu sub-cooling factor, Jeschar minimum heat flux,
+        // Schroeder departure from nucleate boiling temperature, Bromley
+        // film boiling), and the transition weight wp.
+        bool film = false;
+        scalar Tcrit = 374, chfCn = 0.131, Kburn = 1.5, Kmhf = 1, kg = 1.666, filmCn = 0.62, emissivity = 1, filmL = 0,
+               wp = 1;
         Array<scalar> dmdt, mDotL, alphatConv, dDep, qq, AbyV;
     };
     struct Phase {
@@ -750,6 +782,9 @@ private:
     bool popBalVmLamb(int i) const;
     scalar popBalSigma(int i) const;
     PopulationBalance popBal_;
+    bool turbulenceEveryOuter_ = false;
+    std::function<void(int)> beforeEnergyBoundaries_;
+    void updatePhaseEnergyBoundaries(int i);
     bool firstKinematics_ = true;  ///< reacting: DUDt and K not evaluated yet this run
     bool multiphaseSystem_ = false;
     io::FieldData pData_, dgdtData_;

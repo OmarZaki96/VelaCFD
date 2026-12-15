@@ -35,6 +35,8 @@ namespace {
 constexpr scalar kVSmallWb = scalar(1e-300);  // OpenFOAM VSMALL
 constexpr scalar kVGreatWb = scalar(1e300);   // OpenFOAM VGREAT
 constexpr scalar kPiWb = scalar(3.14159265358979323846);
+// OpenFOAM v1912's Stefan-Boltzmann constant (from its etc/controlDict k, h, c).
+constexpr scalar kSigmaSB = scalar(5.670408558060824e-08);
 
 struct JayCoeffs {
     scalar Prt, kappa, E, Cmu25;
@@ -229,11 +231,38 @@ void TwoPhaseEulerSolver::readPhaseChangeWall(int i, label patch, const io::Dict
                                      " (TolubinskiKostanchuk and KocamustafaogullariIshii are implemented)");
             }
             model("departureFreqModel", "Cole");
-            for (const char* k :
-                 {"LeidenfrostModel", "CHFModel", "CHFSubCoolModel", "MHFModel", "TDNBModel", "filmBoilingModel"})
-                if (d.found(k))
-                    io::refuse("bc",
-                               where + ": " + k + " (the transition and film boiling regimes) is not implemented");
+            // The transition and film boiling models: v1912 uses them only
+            // when all six are given.
+            int nFilm = 0;
+            const auto filmModel = [&](const char* key, const char* name) -> const io::Dictionary* {
+                if (!d.found(key)) return nullptr;
+                ++nFilm;
+                return &model(key, name);
+            };
+            if (const io::Dictionary* m = filmModel("LeidenfrostModel", "Spiegler"))
+                w->Tcrit = static_cast<scalar>(m->getOrDefault<double>("Tcrit", 374));
+            if (const io::Dictionary* m = filmModel("CHFModel", "Zuber"))
+                w->chfCn = static_cast<scalar>(m->getOrDefault<double>("Cn", 0.131));
+            if (const io::Dictionary* m = filmModel("CHFSubCoolModel", "HuaXu"))
+                w->Kburn = static_cast<scalar>(m->getOrDefault<double>("Kburn", 1.5));
+            if (const io::Dictionary* m = filmModel("MHFModel", "Jeschar"))
+                w->Kmhf = static_cast<scalar>(m->getOrDefault<double>("Kmhf", 1));
+            if (const io::Dictionary* m = filmModel("TDNBModel", "Schroeder"))
+                w->kg = static_cast<scalar>(m->getOrDefault<double>("kg", 1.666));
+            if (const io::Dictionary* m = filmModel("filmBoilingModel", "Bromley")) {
+                w->filmCn = static_cast<scalar>(m->getOrDefault<double>("Cn", 0.62));
+                w->emissivity = static_cast<scalar>(m->getOrDefault<double>("emissivity", 1));
+                w->filmL = static_cast<scalar>(m->get<double>("L"));
+            }
+            w->film = nFilm == 6;
+            if (nFilm > 0 && !w->film)
+                io::notices().ignored(d, "LeidenfrostModel",
+                                      where +
+                                          ": the transition and film boiling regimes need all six models "
+                                          "(LeidenfrostModel, CHFModel, CHFSubCoolModel, MHFModel, TDNBModel, "
+                                          "filmBoilingModel); as in OpenFOAM they are not used");
+            w->wp = static_cast<scalar>(d.getOrDefault<double>("wp", 1));
+            d.findEntry("K");  // read by v1912 and never used
             fillPatch(w->dDep, d, "dDep", n, scalar(1e-5));
             fillPatch(w->qq, d, "qQuenching", n, 0);
         } else {
@@ -362,6 +391,16 @@ void TwoPhaseEulerSolver::phaseChangeWallAlphat(int i, PhaseChangeWall& w) {
     const bool ki = w.departureKI;
     const scalar kiPhi = w.kiPhi, kiSigma = w.kiSigma;
     const scalar magG = magV(g_);
+    // Transition and film boiling.
+    const bool film = w.film;
+    const scalar TLeidenfrost = 27 * w.Tcrit / 32, chfCn = w.chfCn, Kburn = w.Kburn, Kmhf = w.Kmhf, kg = w.kg,
+                 filmCn = w.filmCn, emissivity = w.emissivity, filmL = w.filmL, wp = w.wp;
+    const scalar sigmaPair = sigma_;
+    const scalar Rgas = static_cast<scalar>(thermo::kAvogadro * thermo::kBoltzmann);  // J/(mol K)
+    const scalar* atl = th.alpha().boundary().data();
+    const scalar* atv = tv.alpha().boundary().data();
+    const scalar* muv = tv.mu().boundary().data();
+    const scalar* Tvb = tv.T().boundary().data();
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label b = b0 + k, f = s0 + k, c = v.m.owner[f];
@@ -392,7 +431,60 @@ void TwoPhaseEulerSolver::phaseChangeWallAlphat(int i, PhaseChangeWall& w) {
             const scalar conv =
                 jayAlphat(jc, ac[k], aw[b], hs[k], rb[b], kb[b], yb[b], mub[b], magV(uc[c] - ub[b]), magV(ub[b]));
             ac[k] = conv;
-            if (Tw > Tsat) {
+            // The transition and film boiling quantities (v1912 GREAT
+            // temperatures without the models).
+            scalar Qtb = 0, tDNB = scalar(1e15), TLeid = scalar(1e15), htcFilm = 0;
+            if (film) {
+                const scalar Cpw = ml.face(b).Cp(pb[b], Tw);
+                const scalar CHF =
+                    chfCn * rhoV * L *
+                    std::pow(sigmaPair * magG * (maxS(rhoL - rhoV, scalar(0)) / (rhoV * rhoV)), scalar(0.25));
+                const scalar Pe = std::pow(sigmaPair, scalar(0.75)) /
+                                  (atl[b] * std::pow(magG * (rhoL - rhoV), scalar(0.25)) * sqrtS(rhoV));
+                const scalar JaSub = rhoL * Cpw * maxS(Tsat - Tl, scalar(0)) / (rhoV * L);
+                const scalar CHFSubCool = Kburn * (1 + 0.345 * JaSub / std::pow(Pe, scalar(0.25)));
+                const scalar CHFtotal = CHF * CHFSubCool;
+                const scalar W = scalar(1e-3) * ml.face(b).W;
+                tDNB = Tsat / (1 - std::log(2 * kg + 1) * (Rgas * Tsat) / (W * L));
+                const scalar MHF = Kmhf * 0.09 * rhoV * L *
+                                   (std::pow(sigmaPair / (magG * (rhoL - rhoV)), scalar(0.25)) *
+                                    sqrtS(magG * (rhoL - rhoV) / (rhoL + rhoV)));
+                TLeid = TLeidenfrost;
+                // Bromley: the vapour's conductivity Cp alpha, viscosity and
+                // heat capacity on the face, and radiation.
+                const scalar CpV = mvv.face(b).Cp(pb[b], Tvb[b]);
+                const scalar kappaV = CpV * atv[b];
+                const scalar dT = Tw - Tsat;
+                const scalar Tw2 = Tw * Tw, Ts2 = Tsat * Tsat;
+                const scalar htcRad = emissivity * kSigmaSB * (Tw2 * Tw2 - Ts2 * Ts2) / maxS(dT, scalar(1e-4));
+                htcFilm = filmCn * std::pow(kappaV * (kappaV * kappaV) * rhoV * (rhoL - rhoV) * magG *
+                                                (L + 0.4 * CpV * maxS(dT, scalar(0))) /
+                                                (filmL * muv[b] * maxS(dT, scalar(1e-4))),
+                                            scalar(0.25)) +
+                          0.75 * htcRad;
+                const scalar phi = minS(maxS(wp * (Tw - tDNB) / (TLeid - tDNB), scalar(0)), scalar(1));
+                Qtb = CHFtotal * (1 - phi) + phi * MHF;
+            }
+            if (Tw > Tsat && !(Tw < tDNB)) {
+                if (Tw > tDNB && Tw < TLeid) {
+                    // Transition boiling: no convection, no quenching.
+                    ac[k] = 0.0;
+                    dm[k] = fl * (relax * Qtb * abv[k] / L + (1 - relax) * dm[k]);
+                    mL[k] = dm[k] * L;
+                    qq[k] = 0.0;
+                    ab[b] = maxS((mL[k] / abv[k] / maxS(hs[k], scalar(1e-16))) / maxS(liq, scalar(1e-8)), scalar(1e-8));
+                } else if (Tw > TLeid) {
+                    // Film boiling: the coupled wall adds the liquid's alpha
+                    // back and weights by its fraction.
+                    ac[k] = 0.0;
+                    dm[k] = fl * (relax * htcFilm * maxS(Tw - Tsat, scalar(0)) * abv[k] / L + (1 - relax) * dm[k]);
+                    mL[k] = dm[k] * L;
+                    qq[k] = 0.0;
+                    const scalar alphaFilm = mL[k] / abv[k] / maxS(hs[k], scalar(1e-16));
+                    ab[b] = alphaFilm / maxS(liq, scalar(1e-8)) - ahe[b];
+                }
+                // Tw equal to tDNB or TLeid: v1912 leaves the face as it was.
+            } else if (Tw > Tsat) {
                 const scalar Cpw = ml.face(b).Cp(pb[b], Tw);
                 const scalar Ja = rb[b] * Cpw * (Tsat - Tl) / (rhoV * L);
                 const scalar Al = fl * 4.8 * std::exp(minS(-Ja / 80, std::log(kVGreatWb)));

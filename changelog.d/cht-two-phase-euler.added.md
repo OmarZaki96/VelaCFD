@@ -1,0 +1,3 @@
+- `chtMultiRegionTwoPhaseEulerFoam`: solid regions coupled to reacting two-phase Euler fluid regions through `compressible::turbulentTemperatureTwoPhaseRadCoupledMixed`, validated against OpenFOAM v1912 on the solidQuenching2D tutorial (`tests/cht/two_phase_euler_validation.sh`).
+- Wall boiling: the transition and film boiling regimes of `alphatWallBoilingWallFunction` (`Spiegler`, `Zuber`, `HuaXu`, `Jeschar`, `Schroeder`, `Bromley`).
+- Two-phase Euler: `mixtureKEpsilon` next to symmetry patches.

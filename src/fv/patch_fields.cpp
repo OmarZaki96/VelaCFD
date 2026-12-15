@@ -731,6 +731,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "compressible::turbulentTemperatureCoupledBaffleMixed (multi-region cases)",
             "compressible::turbulentTemperatureRadCoupledMixed (multi-region cases)",
             "humidityTemperatureCoupledMixed (multi-region cases)",
+            "compressible::turbulentTemperatureTwoPhaseRadCoupledMixed (chtMultiRegionTwoPhaseEulerFoam cases)",
             "externalWallHeatFluxTemperature (multi-region cases)",
             "greyDiffusiveRadiationViewFactor (viewFactor radiation)",
             "MarshakRadiation (P1 radiation)",
@@ -1028,7 +1029,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (!regionCoupling)
             io::refuse("coupledTemperature", "patch " + p.name + ": " + t +
                                                  " couples the regions of a multi-region case "
-                                                 "(chtMultiRegionSimpleFoam, chtMultiRegionFoam)");
+                                                 "(chtMultiRegionSimpleFoam, chtMultiRegionFoam, "
+                                                 "chtMultiRegionTwoPhaseEulerFoam)");
         // As OpenFOAM's constructor without refValue: the value, zero
         // gradient, value fraction 1; the solver sets the coefficients.
         if (spec.refValue.empty()) {
