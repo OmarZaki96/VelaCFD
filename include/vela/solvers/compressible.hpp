@@ -281,6 +281,8 @@ public:
     void updateInert(const Array<scalar>& sumYc, const Array<scalar>& sumYb);
     // Effective dynamic viscosity mu + rho*nut (laminar: mu), cells and faces.
     fv::volScalarField muEff() const;
+    // Its boundary values (the registry's boundaryMuEff).
+    Array<scalar> muEffBoundary() const;
     // eqn == rate (per cell): source += V*rate (times kappa when given).
     void addRate(fv::fvScalarMatrix& eqn, const scalar* rate, const scalar* kappa = nullptr) const;
     // reaction->correct() and Qdot = reaction->Qdot() (laminar, PaSR, EDC).

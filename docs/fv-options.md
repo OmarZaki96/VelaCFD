@@ -49,7 +49,7 @@ A `scalarTransport` function object takes the options of its own
 |---|---|
 | `type` | option type (below) |
 | `active` | `true` by default |
-| `selectionMode` | `all`, `cellZone` (`cellZone name`), `cellSet` (`cellSet name`, read from `constant/polyMesh/sets`), `points` (`points ((x y z) ...)`: the cells containing the points) |
+| `selectionMode` | `all`, `cellZone` (`cellZone name`), `cellSet` (`cellSet name`, read from `constant/polyMesh/sets`), `points` (`points ((x y z) ...)`: the cells containing the points), `geometric` (v2012+: `selection { name { action use; source cylinder; ... } ... }`, topoSet cell sources; a moving source (`solidBodyMotionFunction`) is selected again each time step and is supported for semi-implicit sources and fixed-value constraints) |
 | `timeStart`, `duration` | the option acts while `timeStart <= t <= timeStart + duration` |
 | `<type>Coeffs` | optional sub-dictionary holding the option's keywords (selection included); without it they are read from the entry itself |
 
@@ -84,7 +84,8 @@ Not supported yet (named refusals, exit code 2): other option types,
 `rotorDisk` with `trimModel targetCoeffTrim` or data read from files,
 coordinate systems other than cartesian with `axes` (or `none`) rotation, MRF or
 rotor disks next to coupled patches, actuation and rotor disks in decomposed runs. OpenFOAM.org `fvModels`/`fvConstraints`
-files are refused with `unsupported [fvModels]`.
+are translated for the types listed in [openfoam-versions.md](openfoam-versions.md); other types are refused with
+`unsupported [fvModels]`.
 
 ## MRF
 

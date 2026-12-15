@@ -54,6 +54,7 @@ set(VELA_HOST_SOURCES
   src/mesh/hex_refinement.cpp
   src/mesh/hexcore_octree.cpp
   src/mesh/layer_addition.cpp
+  src/mesh/surface_offset.cpp
   src/mesh/refined_base_mesh.cpp
   src/mesh/dynamic_refinement.cpp
   src/mesh/cell_volume_weights.cpp
@@ -68,6 +69,7 @@ set(VELA_HOST_SOURCES
   src/io/mesh_io.cpp
   src/io/field_io.cpp
   src/io/case.cpp
+  src/io/foundation_fv_models.cpp
   src/io/notices.cpp
   src/functionObjects/function_object.cpp
   src/functionObjects/interface_tracking_fos.cpp

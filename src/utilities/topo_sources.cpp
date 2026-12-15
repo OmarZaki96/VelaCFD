@@ -270,6 +270,7 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
                             std::vector<char>& selected) {
     const PolyMesh& mesh = *ctx.mesh;
     const MeshGeometry& geo = *ctx.geometry;
+    const std::vector<Vec3>& centres = ctx.cellCentres ? *ctx.cellCentres : geo.cellCentres;
     const label nCells = mesh.nCells;
     const label nFaces = mesh.nFaces();
     const SetKind kind = topoSourceKind(type);
@@ -281,7 +282,7 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
 
     if (type == "boxToCell" || type == "boxToFace") {
         const auto boxes = readBoxes(dict);
-        const auto& pts = kind == SetKind::cell ? geo.cellCentres : geo.faceCentres;
+        const auto& pts = kind == SetKind::cell ? centres : geo.faceCentres;
         for (std::size_t i = 0; i < selected.size(); ++i)
             for (const auto& b : boxes)
                 if (b.contains(pts[i])) {
@@ -300,7 +301,7 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
         const double vol = dot(i, jk);
         if (vol == 0) throw std::runtime_error(dict.path() + ": i, j and k do not span a volume");
         for (label c = 0; c < nCells; ++c) {
-            const Vec3 d = geo.cellCentres[c] - o;
+            const Vec3 d = centres[c] - o;
             const double a = dot(d, jk) / vol, b = dot(d, ki) / vol, e = dot(d, ij) / vol;
             if (a >= 0 && a <= 1 && b >= 0 && b <= 1 && e >= 0 && e <= 1) selected[c] = 1;
         }
@@ -311,23 +312,27 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
         const double r = dict.get<double>("radius");
         const double ri = dict.getOrDefault<double>("innerRadius", 0.0);
         const double r2 = r * r, ri2 = ri * ri;
+        // closed: the cells on the surface too (OpenFOAM Foundation's sphere
+        // zone, used for its fvModels).
+        const bool closed = dict.getOrDefault<bool>("closed", false);
         for (label c = 0; c < nCells; ++c) {
-            const double d2 = magSqr(geo.cellCentres[c] - o);
-            if (d2 < r2 && (ri <= 0 || d2 > ri2)) selected[c] = 1;
+            const double d2 = magSqr(centres[c] - o);
+            if ((d2 < r2 || (closed && d2 == r2)) && (ri <= 0 || d2 > ri2)) selected[c] = 1;
         }
         std::string s = "Adding cells within sphere, origin = " + formatVector(o) + ", radius = " + formatNumber(r);
         if (ri > 0) s += ", innerRadius = " + formatNumber(ri);
         return s;
     }
     if (type == "cylinderToCell") {
-        const Vec3 p1 = dict.get<Vec3>(std::string_view("p1"));
-        const Vec3 p2 = dict.get<Vec3>(std::string_view("p2"));
+        // point1/point2 (v2012+) or p1/p2
+        const Vec3 p1 = dict.get<Vec3>(std::string_view(firstKey(dict, {"point1", "p1"})));
+        const Vec3 p2 = dict.get<Vec3>(std::string_view(firstKey(dict, {"point2", "p2"})));
         const double r = dict.get<double>("radius");
         const double ri = dict.getOrDefault<double>("innerRadius", 0.0);
         const Vec3 axis = p2 - p1;
         const double L2 = magSqr(axis);
         for (label c = 0; c < nCells; ++c) {
-            const Vec3 d = geo.cellCentres[c] - p1;
+            const Vec3 d = centres[c] - p1;
             const double s = dot(d, axis);
             if (s <= 0 || s >= L2) continue;
             const double d2 = magSqr(d) - s * s / L2;
