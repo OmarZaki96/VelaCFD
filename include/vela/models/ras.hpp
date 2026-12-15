@@ -30,8 +30,11 @@ struct WallData {
     // 1/(number of such faces of its cell).
     Array<label> wallCells, wallOffsets, wallFaces;
     label nWallCells = 0;
-    // 1 for cells in wallCells, else 0 (fvMatrix::setValues mask). [nCells]
+    // 1 for cells in wallCells and for the face cells of fixedInternalValue
+    // patches, else 0 (fvMatrix::setValues mask). [nCells]
     Array<scalar> wallCellMask;
+    // Number of cells with mask 1 (the matrix is manipulated only if > 0).
+    label nMaskedCells = 0;
     // Weight of each boundary face's wall function, empty when all are 1:
     // the nonOverlapPatch of a cyclicACMI only acts where it is not
     // overlapped (1 - mask; OpenFOAM's updateWeightedCoeffs and weighted
@@ -73,8 +76,14 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
 
 // Builds the wall-function data. wallFunctionPatch[i] marks the patches
 // whose cells get epsilon/omega wall-function values.
+// fixedInternalPatch: patches whose face cells are only held at their
+// current values (OpenFOAM fixedInternalValue: matrix.setValues in
+// boundaryManipulate), without a wall function.
 WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres,
-                      const std::vector<bool>& wallFunctionPatch);
+                      const std::vector<bool>& wallFunctionPatch, const std::vector<bool>& fixedInternalPatch = {});
+
+// Patches of a field file whose condition is fixedInternalValue.
+std::vector<bool> fixedInternalValuePatches(const io::FieldData& data);
 
 // Distance from each cell centre and boundary face centre to the nearest
 // wall (patches of type wall), as OpenFOAM wallDist with the meshWave method

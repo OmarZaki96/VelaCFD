@@ -527,6 +527,13 @@ script = "tests/solvers/expr_bc_validation.sh"
 estimate = 3
 
 [[gate]]
+name = "internalValueBC"
+title = "fixedInternalValue and mapped(Pushed)InternalValue conditions against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/internal_value_bc_validation.sh"
+estimate = 3
+
+[[gate]]
 name = "ensemble"
 title = "Ensemble runs (vela ensemble) bit-identical to single runs"
 shard = "solvers-2"

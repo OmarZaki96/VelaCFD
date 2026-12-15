@@ -628,6 +628,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
     return {"fixedValue",
             "uniformFixedValue",
             "zeroGradient",
+            "fixedInternalValue",
             "fixedGradient",
             "calculated",
             "extrapolatedCalculated",
@@ -710,6 +711,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "scaledFixedValue",
             "exprFixedValue, exprMixed (scalars and vectors)",
             "mapped",
+            "mappedFixedInternalValue",
+            "mappedFixedPushedInternalValue",
             "mappedVelocityFlux",
             "pressurePIDControlInletVelocity",
             "codedFixedValue",
@@ -864,6 +867,14 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<MappedPatchField<T>>(ctx, patchi, spec, true);
         }
     }
+    if (t == "mappedFixedInternalValue" || t == "mappedFixedPushedInternalValue") {
+        if constexpr (FieldTraits<T>::nComponents > 3) {
+            wrongRank<T>(t, p, "scalar or vector");
+        } else {
+            return std::make_unique<MappedInternalValuePatchField<T>>(ctx, patchi, spec,
+                                                                      t == "mappedFixedPushedInternalValue");
+        }
+    }
     if (t == "mapped") {
         if constexpr (FieldTraits<T>::nComponents > 3) {
             wrongRank<T>(t, p, "scalar or vector");
@@ -921,6 +932,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if (t == "zeroGradient" || t == "kqRWallFunction") {
         return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
     }
+    // fixedInternalValue: zero gradient; the turbulence models that
+    // manipulate their epsilon/omega matrices at the boundary also fix the
+    // patch's face cells at their current values (WallData::wallCellMask).
+    if (t == "fixedInternalValue") return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec, t);
     // overset: zero gradient; the field's interpolated cells are updated
     // before its patches are evaluated (VolField::correctBoundaryConditions).
     if (t == "overset") {
