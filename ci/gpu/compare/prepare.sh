@@ -130,16 +130,36 @@ for spec in ${MORE_CASES:-}; do
     tut)  # tut:<name>=<tutorial path>@<steps>: any v1912 tutorial run by the `vela` CLI (VelaCFD only),
           # fixed deltaT (the tutorial's initial one), <steps> steps from the start time, clean exit.
           # Options after the steps, comma-separated: dt=<deltaT> sets deltaT; of=<app> also times
-          # OpenFOAM v1912 <app> on one core of the build runner (log tail in this job's log).
+          # OpenFOAM v1912 <app> on one core of the build runner (log tail in this job's log);
+          # mech=dlr36|h2 swaps a reactingFoam GRI case's mechanism for DLR_A_LTS's 36-species
+          # reduced GRI or chemFoam h2's 10-species hydrogen one (CHEMKIN; the CH4 field becomes H2).
       name=${f%%=*}; rest=${f#*=}; rel=${rest%@*}; n=${rest##*@}; [ "$n" != "$rest" ] || n=30
-      setdt=""; ofapp=""; IFS=, read -ra topts <<< "$n"; n=${topts[0]}
-      for o in "${topts[@]:1}"; do case $o in dt=*) setdt=${o#dt=} ;; of=*) ofapp=${o#of=} ;; esac; done
+      setdt=""; ofapp=""; mech=""; IFS=, read -ra topts <<< "$n"; n=${topts[0]}
+      for o in "${topts[@]:1}"; do
+        case $o in dt=*) setdt=${o#dt=} ;; of=*) ofapp=${o#of=} ;; mech=*) mech=${o#mech=} ;; esac
+      done
       c="$OUT/$name"
       [ -d "$TUT/$rel" ] || { echo "WARNING: no tutorial $rel; $name skipped"; continue; }
       cp -r "$TUT/$rel" "$c"; chmod -R u+w "$c"
       sed -i '/#sinclude/d;/#include.*FOAM_CASE/d' "$c/system/controlDict"
       [ -d "$c/0" ] || { [ -d "$c/0.orig" ] && cp -r "$c/0.orig" "$c/0"; }
       for o in "$c"/0/*.orig; do [ -e "$o" ] && [ ! -e "${o%.orig}" ] && cp "$o" "${o%.orig}"; done
+      case $mech in
+        "") ;;
+        dlr36) cp "$TUT/combustion/reactingFoam/RAS/DLR_A_LTS/constant/"{reactionsGRI,thermo.compressibleGasGRI} "$c/constant/" ;;
+        h2)
+          cp -r "$TUT/combustion/chemFoam/h2/chemkin" "$c/"
+          python3 - "$c/constant/thermophysicalProperties" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s = re.sub(r"chemistryReader\s+\w+;", 'chemistryReader chemkinReader;\nCHEMKINFile "<case>/chemkin/chem.inp";\n'
+           'CHEMKINThermoFile "<case>/chemkin/therm.dat";\nCHEMKINTransportFile "<case>/chemkin/transportProperties";', s)
+open(p, "w").write(re.sub(r"\n\s*foamChemistry\w*\s+[^;]*;", "", s))
+PY
+          mv "$c/0/CH4" "$c/0/H2"; sed -i 's/object *CH4;/object H2;/' "$c/0/H2" ;;
+        *) echo "unknown mech=$mech"; exit 1 ;;
+      esac
       st=$(foamDictionary -entry startTime -value "$c/system/controlDict")
       [ -z "$setdt" ] || fd -entry deltaT -set "$setdt" "$c/system/controlDict"
       dt=$(foamDictionary -entry deltaT -value "$c/system/controlDict")
