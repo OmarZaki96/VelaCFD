@@ -69,6 +69,7 @@ set(VELA_HOST_SOURCES
   src/io/mesh_io.cpp
   src/io/field_io.cpp
   src/io/case.cpp
+  src/io/foundation_fv_models.cpp
   src/io/notices.cpp
   src/functionObjects/function_object.cpp
   src/functionObjects/interface_tracking_fos.cpp

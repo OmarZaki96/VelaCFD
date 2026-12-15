@@ -51,6 +51,13 @@ script = "tests/io/newer_openfoam_validation.sh"
 estimate = 40
 
 [[gate]]
+name = "foundationFvModels"
+title = "Foundation fvModels/fvConstraints and v2412 geometric selections"
+shard = "compressible-2"
+script = "tests/io/foundation_fv_models_validation.sh"
+estimate = 60
+
+[[gate]]
 name = "solvers-1"
 title = "Solver validation against OpenFOAM (part 1)"
 shard = "solvers-1"
