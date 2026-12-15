@@ -31,15 +31,19 @@ bool foundationClouds(const std::string& caseDir, bool spray) {
     return !fs::exists(caseDir + "/0/p_rgh") && !fs::exists(caseDir + "/0/p_rgh.orig");
 }
 
-lagrangian::CloudKind foundationCloudKind(const io::Case& c, const std::string& name) {
+std::string foundationCloudType(const io::Case& c, const std::string& name) {
     io::ParseOptions po;
     po.caseDir = c.dir();
     const io::Dictionary d = io::readDictionary(c.constantDir() + "/" + name + "Properties", po);
-    const std::string type = d.getOrDefault<std::string>("type", "reactingMultiphaseCloud");
-    if (type == "reactingCloud") return lagrangian::CloudKind::reacting;
+    return d.getOrDefault<std::string>("type", "reactingMultiphaseCloud");
+}
+
+lagrangian::CloudKind foundationCloudKind(const io::Case& c, const std::string& name) {
+    const std::string type = foundationCloudType(c, name);
+    if (type == "reactingCloud" || type == "sprayCloud") return lagrangian::CloudKind::reacting;
     if (type == "reactingMultiphaseCloud") return lagrangian::CloudKind::reactingMultiphase;
     io::refuse("cloudType", "constant/" + name + "Properties: cloud type " + type +
-                                " is not supported yet (reactingCloud, reactingMultiphaseCloud)");
+                                " is not supported yet (reactingCloud, reactingMultiphaseCloud, sprayCloud)");
 }
 
 }  // namespace
@@ -82,7 +86,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
         spray       ? lagrangian::CloudKind::reacting
         : foundation_ ? foundationCloudKind(case_, cloudName())
                       : lagrangian::CloudKind::reactingMultiphase,
-        spray);
+        spray || (foundation_ && foundationCloudType(case_, cloudName()) == "sprayCloud"));
     cloud_->readRestart(case_.dir() + "/" + startTimeName_);
     // SLGThermo: the cloud reads the liquids and solids of the carrier's
     // thermophysicalProperties (its own copy of the file).

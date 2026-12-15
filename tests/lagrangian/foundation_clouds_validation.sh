@@ -30,6 +30,14 @@
 # uniformFixedValue conditions): OpenFOAM 13's field sources, the energy of
 # the source temperature and mass fractions, and the mass in the continuity
 # and pressure equations.
+# Case spray: the drops box with a sprayCloud (SprayParcel liquid
+# properties at the cell pressure, ReitzDiwakar breakup) fed by two
+# coneInjection models: a disc nozzle with flowRateAndDischarge velocity, a
+# table flowRateProfile (OpenFOAM 13's table integral) and RosinRammler
+# sizes, and a point nozzle from 1.5 ms with constant velocity and a fixed
+# size (each topoChange and disc position locates with a particle, which
+# takes an id). The carrier's viscous coefficient is rho*(mu/rho of the
+# thermo), which differs from mu in the evaporating cells.
 # Must-fail control: the drops case with the droplets' T0 350 -> 350.1.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
@@ -49,11 +57,9 @@ REF="$HERE/data/foundationClouds"
 FIELDS="$HERE/../solvers/compare_fields.py"
 CLOUD="$HERE/compare_cloud.py"
 TOL=${VELA_FCLOUD_TOL:-1e-9}
-# U: the hydrostatic imbalance of p (1e5 Pa solved to 1e-14 relative) and
-# rho g leaves velocities whose last 8 digits are round-off of the pressure
-# solution (OpenFOAM 13 against itself with its pressure tolerance changed
-# gives the same size).
-U_TOL=${VELA_FCLOUD_U_TOL:-1e-6}
+# U: velocities near 1e-5 m/s in still cells carry the round-off of the
+# 1e5 Pa pressure (solved to 1e-14 relative).
+U_TOL=${VELA_FCLOUD_U_TOL:-1e-8}
 CLOUD_TOL=${VELA_FCLOUD_CLOUD_TOL:-1e-9}
 END=0.02
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
@@ -78,7 +84,27 @@ EOF
 }
 
 injection() {  # kind
-    if [ "$1" = patch ]; then
+    if [ "$1" = spray ]; then
+        cat <<'EOF'
+        disc
+        {
+            type coneInjection; SOI 0; massTotal 2e-6; uniformParcelSize volume;
+            injectionMethod disc; flowType flowRateAndDischarge; dInner 2e-4; dOuter 1e-3;
+            duration 0.01; position (0.0512 0.0731 0.0043); direction (0.1 -1 0.05);
+            parcelsPerSecond 2300; Cd constant 0.9; thetaInner constant 5; thetaOuter constant 25;
+            flowRateProfile table ((0 0.2) (0.003 1) (0.0071 0.8) (0.01 0) (1 0));
+            sizeDistribution { type RosinRammler; Q 3; min 2e-05; max 0.00015; d 8e-05; n 3; }
+        }
+        point
+        {
+            type coneInjection; SOI 0.0015; massTotal 5e-7; uniformParcelSize volume;
+            injectionMethod point; flowType constantVelocity; Umag constant 0.8;
+            duration 0.008; position (0.0271 0.0623 0.0041); direction (0 -1 0);
+            parcelsPerSecond 1500; thetaInner constant 0; thetaOuter constant 20;
+            sizeDistribution { type fixedValue; value 6e-05; }
+        }
+EOF
+    elif [ "$1" = patch ]; then
         cat <<'EOF'
         model1
         {
@@ -106,7 +132,7 @@ EOF
 setUp() {  # dir T0 [kind: drops|patch]
     local c=$1 t0=$2 kind=${3:-drops}
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
-    if [ "$kind" != drops ]; then
+    if [ "$kind" = patch ] || [ "$kind" = mass ]; then
     { header dictionary blockMeshDict
       cat <<'EOF'
 convertToMeters 0.01;
@@ -223,7 +249,7 @@ EOF
     } > "$c/constant/cloudPositions"
     { header dictionary cloudProperties
       cat <<EOF
-type reactingCloud;
+type $([ "$kind" = spray ] && echo sprayCloud || echo reactingCloud);
 solution
 {
     coupled true; transient yes; cellValueSourceCorrection off; maxCo 0.3;
@@ -249,6 +275,8 @@ $(injection "${kind/mass/patch}")
     radiation off;
     standardWallInteractionCoeffs { type rebound; }
     RanzMarshallCoeffs { BirdCorrection off; }
+$([ "$kind" = spray ] && echo '    atomisationModel none; breakupModel ReitzDiwakar;
+    ReitzDiwakarCoeffs { solveOscillationEq yes; Cbag 6; Cb 0.785; Cstrip 0.5; Cs 10; }')
     singlePhaseMixtureCoeffs { phases (liquid { H2O 1; }); }
     liquidEvaporationCoeffs { enthalpyTransfer enthalpyDifference; activeLiquids (H2O); }
 }
@@ -291,12 +319,13 @@ sources() {  # file massIn-condition massOut-condition
 }
 
 GAS="T U p H2O rho"
-CASES="drops patch mass"
+# VELA_FCLOUD_CASES picks cases (MAKE_REFERENCE then rewrites only those).
+CASES=${VELA_FCLOUD_CASES:-drops patch mass spray}
 CLOUD_FIELDS="U,d,T,Cp,nParticle,age"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"
     for k in $CASES; do
+        rm -rf "${REF:?}/$k"
         mkdir -p "$REF/$k/lagrangian/cloud"
         setUp "$WORK/$k" 350 "$k"
         (cd "$WORK/$k" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||

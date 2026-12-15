@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <cstdio>
 #include <filesystem>
 #include <limits>
@@ -974,8 +975,17 @@ fv::fvVectorMatrix CompressibleSolver::divDevRhoReff() {
         const scalar* mb = thermo_->mu().boundary().data();
         scalar* oc = muEff.internal().data();
         scalar* ob = muEff.boundary().data();
-        parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * (tc ? tc[c] + mc[c] / rc[c] : mc[c] / rc[c]); });
-        parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = rb[b] * (tb ? tb[b] + mb[b] / rb[b] : mb[b] / rb[b]); });
+        // OpenFOAM 13: nu = mu/rho of the thermo (its density, not the
+        // solver's continuity density), so rho*nuEff = rho*(nut + mu/rhoThermo).
+        std::optional<fv::volScalarField> rhoThermo;
+        if (foundationStress_) {
+            rhoThermo.emplace(scalarTemp(ctx, "thermo:rho"));
+            thermo_->rho(*rhoThermo);
+        }
+        const scalar* hc = rhoThermo ? rhoThermo->internal().data() : rc;
+        const scalar* hb = rhoThermo ? rhoThermo->boundary().data() : rb;
+        parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * (tc ? tc[c] + mc[c] / hc[c] : mc[c] / hc[c]); });
+        parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = rb[b] * (tb ? tb[b] + mb[b] / hb[b] : mb[b] / hb[b]); });
         muEff.updateGhosts();
     }
     const fv::GradScheme gs = schemes_.grad("grad(" + U.name() + ")");

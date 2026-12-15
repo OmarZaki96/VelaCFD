@@ -157,6 +157,9 @@ struct TimeFunction {
     std::vector<double> x, y;
     double value(double t) const;
     double integrate(double t1, double t2) const;
+    // OpenFOAM 13's Table::integral (linearInterpolationWeights with clamp
+    // bounds: the weights gathered per sample, then summed in order).
+    double integrate13(double t1, double t2) const;
 };
 
 // Momentum-source slots per parcel and move (sub-steps of a coupled
@@ -381,7 +384,7 @@ private:
     // Injection models (InjectionModelList), in dictionary order.
     struct Injector {
         std::string name;
-        int type = 0;  // 0 manualInjection, 1 patchInjection, 2 coneNozzleInjection
+        int type = 0;  // 0 manualInjection, 1 patchInjection, 2 coneNozzleInjection, 3 coneInjection (OF13)
         double SOI = 0, time0 = 0, timeStep0 = 0, massTotal = 0, volumeTotal = 0, delayedVolume = 0;
         double nParticleFixed = 1, minParticlesPerParcel = 1;
         int parcelBasis = 2;  // 0 mass, 1 number, 2 fixed
@@ -413,6 +416,11 @@ private:
         D3v position, direction, tanVec1, tanVec2;
         label injectorCell = -1;
         TimeFunction flowRateProfile, Cd, thetaInner, thetaOuter;
+        // OpenFOAM 13 coneInjection: Umag, parcelsPerSecond and the mass
+        // flow rate (mScale13 * massFlowRate13(t)) as Function1s of the time
+        // since SOI.
+        TimeFunction Umag13, pps13, massFlowRate13f;
+        double mScale13 = 1;
         // manualInjection: positions, their cells and diameters
         std::vector<Vec3> positions;
         std::vector<label> cells;
@@ -425,6 +433,7 @@ private:
         std::vector<Vec3> patchNormal;
     };
     void readInjector(const std::string& rel, const std::string& key, const io::Dictionary& d);
+    void readFoundationCone(Injector& in, const std::string& rel, const io::Dictionary& d);
     // patchInjectionBase::setPositionAndCell of OpenFOAM 13.
     TrackState foundationPatchPosition(const Injector& in);
     void readFoundationPatchInjection(Injector& in, const std::string& rel, const std::string& key,

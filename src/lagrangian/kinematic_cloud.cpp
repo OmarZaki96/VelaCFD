@@ -196,8 +196,9 @@ KinematicCloud::KinematicCloud(const std::string& name, const io::Case& c, const
     parcels_.nY = reacting_.nY();
     parcels_.nSpray = reacting_.spray ? kSprayFields : 0;
     failed_ = Array<label>(1);
-    if (reacting_.spray && active_) {
-        // SprayCloud: InjectionModelList::averageParcelMass (mass weighted).
+    if (reacting_.spray && active_ && !foundation_) {
+        // SprayCloud: InjectionModelList::averageParcelMass (mass weighted;
+        // OpenFOAM 13 logs none).
         double mass = 0, massTotal = 0;
         for (const Injector& in : injectors_) {
             label nTotal = 0;
@@ -1782,6 +1783,23 @@ D3 operator*(double s, D3 a) { return {s * a.x, s * a.y, s * a.z}; }
 double dot(D3 a, D3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 D3 cross(D3 a, D3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
 double mag(D3 a) { return std::sqrt(dot(a, a)); }
+D3 operator*(D3 a, double s) { return {a.x * s, a.y * s, a.z * s}; }
+// OpenFOAM 13 normalised (zero below rootVSmall) and perpendicular (the
+// unit vector along the smallest component, crossed with v).
+D3 normalised13(D3 v) {
+    const double s = mag(v);
+    return s < 1e-150 ? D3{} : D3{v.x / s, v.y / s, v.z / s};
+}
+D3 perpendicular13(D3 v) {
+    const double c[3] = {std::abs(v.x), std::abs(v.y), std::abs(v.z)};
+    int k = 0;
+    for (int i = 1; i < 3; ++i)
+        if (c[i] < c[k]) k = i;
+    D3 u;
+    (k == 0 ? u.x : k == 1 ? u.y : u.z) = 1;
+    return cross(u, v);
+}
+D3 coneNormalised(const D3v& v) { return normalised13(D3{v.x, v.y, v.z}); }
 // triangle::areaNormal
 D3 triAreaNormal(D3 a, D3 b, D3 c) { return 0.5 * cross(b - a, c - a); }
 
@@ -1848,6 +1866,74 @@ double TimeFunction::value(double t) const {
     double v = w0 * y[I];
     v += w1 * y[I + 1];
     return v;
+}
+
+double TimeFunction::integrate13(double t1, double t2) const {
+    if (!table) return c * (t2 - t1);
+    const label ns = static_cast<label>(x.size());
+    const auto X = [&](label i) { return x[static_cast<std::size_t>(i)]; };
+    double sign = 1;
+    if (t1 > t2) {
+        std::swap(t1, t2);
+        sign = -1;
+    }
+    // findLower: the last sample below the value (-1 if none).
+    const auto findLower = [&](double v) {
+        label r = -1;
+        for (label k = 0; k < ns; ++k)
+            if (X(k) < v) r = k;
+        return r;
+    };
+    const label i1 = findLower(t1), i2 = findLower(t2);
+    const label iClip1 = std::min(std::max(i1, label(0)), ns - 2);
+    const label iClip2 = std::min(std::max(i2, label(0)), ns - 2);
+    const label n = std::max(i2 - i1 + label(i1 == iClip1) + label(i2 == iClip2), label(1));
+    std::vector<label> ind(static_cast<std::size_t>(n), -1);
+    std::vector<double> w(static_cast<std::size_t>(n), 0.0);
+    const auto at = [](auto& v, label i) -> auto& { return v[static_cast<std::size_t>(i)]; };
+    if (i1 == -1) {
+        at(ind, 0) = 0;
+        at(w, 0) += sign * (X(0) - t1);
+    }
+    if (i2 == -1) {
+        at(ind, 0) = 0;
+        at(w, 0) -= sign * (X(0) - t2);
+    }
+    if (i1 == iClip1) {
+        const double f = (t1 - X(i1)) / (X(i1 + 1) - X(i1));
+        const double d = X(i1 + 1) - t1;
+        at(ind, 0) = i1;
+        at(w, 0) += sign * (1 - f) * d / 2;
+        at(ind, 1) = i1 + 1;
+        at(w, 1) += sign * (1 + f) * d / 2;
+    }
+    if (i1 != i2)
+        for (label i = i1 + 1; i <= iClip2; ++i) {
+            const double d = X(i + 1) - X(i);
+            at(ind, i - iClip1) = i;
+            at(w, i - iClip1) += sign * d / 2;
+            at(ind, i - iClip1 + 1) = i + 1;
+            at(w, i - iClip1 + 1) += sign * d / 2;
+        }
+    if (i2 == iClip2) {
+        const double f = (t2 - X(i2)) / (X(i2 + 1) - X(i2));
+        const double d = X(i2 + 1) - t2;
+        at(ind, n - 2) = i2;
+        at(w, n - 2) -= sign * (1 - f) * d / 2;
+        at(ind, n - 1) = i2 + 1;
+        at(w, n - 1) -= sign * (1 + f) * d / 2;
+    }
+    if (i1 == ns - 1) {
+        at(ind, n - 1) = ns - 1;
+        at(w, n - 1) -= sign * (t1 - X(ns - 1));
+    }
+    if (i2 == ns - 1) {
+        at(ind, n - 1) = ns - 1;
+        at(w, n - 1) += sign * (t2 - X(ns - 1));
+    }
+    double sum = 0;
+    for (label i = 0; i < n; ++i) sum += at(w, i) * y[static_cast<std::size_t>(at(ind, i))];
+    return sum;
 }
 
 double TimeFunction::integrate(double t1, double t2) const {
@@ -2012,6 +2098,81 @@ void KinematicCloud::readConeNozzle(Injector& in, const std::string& rel, const 
     }
 }
 
+// OpenFOAM 13 coneInjection (ConeInjection: point or disc injection, a cone
+// between thetaInner and thetaOuter, constantVelocity or
+// flowRateAndDischarge velocity; Function1s of the time since SOI).
+void KinematicCloud::readFoundationCone(Injector& in, const std::string& rel, const io::Dictionary& d) {
+    const std::string where = rel + ": " + in.name;
+    const std::string im = d.getOrDefault<std::string>("injectionMethod", "point");
+    if (im == "point")
+        in.injectionMethod = 0;
+    else if (im == "disc")
+        in.injectionMethod = 1;
+    else
+        throw std::runtime_error(where + ": injectionMethod must be either 'point' or 'disc'");
+    // position and direction: constant vectors.
+    for (const char* k : {"position", "direction"}) {
+        const io::TokenList& t = d.lookupStream(k);
+        if (t.empty() || !t[0].isPunct('('))
+            refuse("coneInjection", where + ": a " + std::string(k) + " that varies in time is not supported yet");
+    }
+    {
+        const Vec3 p = d.get<Vec3>("position"), dir = d.get<Vec3>("direction");
+        in.position = D3v{double(p.x), double(p.y), double(p.z)};
+        in.direction = D3v{double(dir.x), double(dir.y), double(dir.z)};
+    }
+    const std::string ft = d.getOrDefault<std::string>("flowType", "constantVelocity");
+    if (ft == "constantVelocity") {
+        in.flowType = 0;
+        in.Umag13 = readTimeFunction(d, "Umag", where);
+    } else if (ft == "flowRateAndDischarge") {
+        in.flowType = 1;
+        in.Cd = readTimeFunction(d, "Cd", where);
+    } else if (ft == "pressureDrivenVelocity") {
+        refuse("flowType", where + ": flowType pressureDrivenVelocity is not supported yet");
+    } else {
+        throw std::runtime_error(where + ": flowType must be either 'constantVelocity', 'pressureDrivenVelocity' or "
+                                         "'flowRateAndDischarge'");
+    }
+    if (in.injectionMethod == 1 || in.flowType == 1) {
+        in.innerDiameter = d.get<double>("dInner");
+        in.outerDiameter = d.get<double>("dOuter");
+    }
+    in.duration = d.get<double>("duration");
+    in.pps13 = readTimeFunction(d, "parcelsPerSecond", where);
+    // readMassFlowRate: massFlowRate, or massTotal over the duration
+    // (scaled by flowRateProfile's integral when one is given).
+    if (d.found("nParticle")) {
+        in.massFlowRate13f.c = std::numeric_limits<double>::quiet_NaN();
+    } else if (d.found("massFlowRate")) {
+        if (d.found("massTotal"))
+            throw std::runtime_error(where + ": Cannot specify both massFlowRate and massTotal");
+        in.massFlowRate13f = readTimeFunction(d, "massFlowRate", where);
+    } else if (d.found("flowRateProfile")) {
+        in.massFlowRate13f = readTimeFunction(d, "flowRateProfile", where);
+        in.mScale13 = d.get<double>("massTotal") / in.massFlowRate13f.integrate13(0, in.duration);
+    } else {
+        in.massFlowRate13f.c = d.get<double>("massTotal") / in.duration;
+    }
+    // Cone angles: degrees, converted on reading.
+    const double deg = 3.14159265358979323846 / 180;
+    for (TimeFunction* f : {&in.thetaInner, &in.thetaOuter}) {
+        *f = readTimeFunction(d, f == &in.thetaInner ? "thetaInner" : "thetaOuter", where);
+        f->c *= deg;
+        for (double& v : f->y) v *= deg;
+    }
+    if (in.injectionMethod == 0) {
+        // setInjectionMethod and the constructor both call topoChange,
+        // which locates the point with a particle (an id each time).
+        Vec3 p{static_cast<scalar>(in.position.x), static_cast<scalar>(in.position.y),
+               static_cast<scalar>(in.position.z)};
+        in.injectorCell = findCellAtPosition(p);
+        if (in.injectorCell < 0) throw std::runtime_error(where + ": Cannot find parcel injection cell");
+        in.positions.assign(1, p);
+        nextOrigId_ += 2;
+    }
+}
+
 void KinematicCloud::readInjector(const std::string& rel, const std::string& key, const io::Dictionary& d) {
     Injector in;
     in.name = key;
@@ -2022,12 +2183,14 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
         in.type = 1;
     else if (type == "coneNozzleInjection")
         in.type = 2;
+    else if (type == "coneInjection" && foundation_)
+        in.type = 3;
     else
         refuse("injectionModels", rel + ": injection model " + type +
                                       " is not supported yet (manualInjection, patchInjection, coneNozzleInjection)");
     if (foundation_ && in.type == 2)
         refuse("injectionModels", rel + ": OpenFOAM Foundation injection model " + type +
-                                      " is not supported yet (manualInjection, patchInjection)");
+                                      " is not supported yet (manualInjection, patchInjection, coneInjection)");
     in.SOI = d.get<double>("SOI");
     in.minParticlesPerParcel = d.getOrDefault<double>("minParticlesPerParcel", 1.0);
     in.injectorId = d.getOrDefault<label>("injectorID", -1);
@@ -2057,7 +2220,7 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
         in.nParticleFixed = d.get<double>("nParticle");
     } else
         refuse("parcelBasisType", rel + ": parcelBasisType " + basis);
-    if (in.type != 2) in.U0 = d.get<Vec3>("U0");
+    if (in.type != 2 && in.type != 3) in.U0 = d.get<Vec3>("U0");
     const io::Dictionary& sd = d.subDict("sizeDistribution");
     const std::string st = sd.get<std::string>("type");
     if (foundation_) {
@@ -2144,6 +2307,11 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
     }
     if (in.type == 2) {
         readConeNozzle(in, rel, d);
+        injectors_.push_back(std::move(in));
+        return;
+    }
+    if (in.type == 3) {
+        readFoundationCone(in, rel, d);
         injectors_.push_back(std::move(in));
         return;
     }
@@ -2412,6 +2580,14 @@ void KinematicCloud::inject(double time, double deltaT) {
                 const bool now = 0.0 >= t0 && 0.0 < t1;
                 nInj = now ? double(in.positions.size()) : 0.0;
                 mInj = now ? in.massTotal : 0.0;
+            } else if (in.type == 3) {
+                // ConeInjection: the integrals of parcelsPerSecond and the
+                // mass flow rate.
+                if (t1 >= 0 && t0 < in.duration) {
+                    const double a = std::max(t0, 0.0), b = std::min(t1, in.duration);
+                    nInj = in.pps13.integrate13(a, b);
+                    mInj = in.mScale13 * in.massFlowRate13f.integrate13(a, b);
+                }
             } else if (t1 >= 0 && t0 < in.duration) {
                 // PatchInjection: the integrals of the constant rates.
                 const double a = std::max(t0, 0.0), b = std::min(t1, in.duration);
@@ -2485,7 +2661,30 @@ void KinematicCloud::inject(double time, double deltaT) {
                 D3v coneNormal;
                 bool direct = false;
                 TrackState st13;
-                if (foundation_ && in.type == 1) {
+                double rCone = 0;
+                D3 tanCone{};
+                if (in.type == 3) {
+                    // ConeInjection::setPositionAndCell.
+                    if (in.injectionMethod == 0) {
+                        p = in.positions[0];
+                        cell = in.injectorCell;
+                    } else {
+                        const double beta = 2 * pi * rnd13_.scalar01();
+                        const double frac = rnd13_.scalar01();
+                        const D3 n = coneNormalised(in.direction);
+                        const D3 t1v = normalised13(perpendicular13(n));
+                        const D3 t2v = normalised13(cross(n, t1v));
+                        tanCone = t1v * std::cos(beta) + t2v * std::sin(beta);
+                        const double dd = std::sqrt((1 - frac) * (in.innerDiameter * in.innerDiameter) +
+                                                    frac * (in.outerDiameter * in.outerDiameter));
+                        const D3 q = D3{in.position.x, in.position.y, in.position.z} + dd / 2 * tanCone;
+                        p = Vec3{static_cast<scalar>(q.x), static_cast<scalar>(q.y), static_cast<scalar>(q.z)};
+                        cell = findCellAtPosition(p);
+                        if (cell < 0) continue;
+                        // findCellAtPosition located it with a particle.
+                        ++nextOrigId_;
+                    }
+                } else if (foundation_ && in.type == 1) {
                     // On a patch face triangle: placed by its coordinates.
                     st13 = foundationPatchPosition(in);
                     cell = st13.cell;
@@ -2599,6 +2798,44 @@ void KinematicCloud::inject(double time, double deltaT) {
                     }
                     U = Vec3{static_cast<scalar>(Umag * dv.x), static_cast<scalar>(Umag * dv.y),
                              static_cast<scalar>(Umag * dv.z)};
+                    dk = sampleSize(in);
+                } else if (in.type == 3) {
+                    // ConeInjection::setProperties: the angle from the axis
+                    // and the tangent (disc: from the position), the
+                    // velocity, then the size.
+                    const double t = timeInj - in.SOI;
+                    const D3 n = coneNormalised(in.direction);
+                    const D3 pos0{in.position.x, in.position.y, in.position.z};
+                    double theta;
+                    D3 tanVec;
+                    if (in.injectionMethod == 0) {
+                        const double beta = 2 * pi * rnd13_.scalar01();
+                        const double frac = rnd13_.scalar01();
+                        const D3 t1v = normalised13(perpendicular13(n));
+                        const D3 t2v = normalised13(cross(n, t1v));
+                        tanVec = t1v * std::cos(beta) + t2v * std::sin(beta);
+                        const double ti = in.thetaInner.value(t), to = in.thetaOuter.value(t);
+                        theta = std::sqrt((1 - frac) * (ti * ti) + frac * (to * to));
+                    } else {
+                        const D3 rp = d3(p) - pos0;
+                        const double r = std::sqrt(dot(rp, rp));
+                        const double frac = (2 * r - in.innerDiameter) / (in.outerDiameter - in.innerDiameter);
+                        tanVec = normalised13(rp);
+                        theta = (1 - frac) * in.thetaInner.value(t) + frac * in.thetaOuter.value(t);
+                    }
+                    (void)rCone;
+                    (void)tanCone;
+                    const D3 dirVec = normalised13(std::cos(theta) * n + std::sin(theta) * tanVec);
+                    double Umag;
+                    if (in.flowType == 0) {
+                        Umag = in.Umag13.value(t);
+                    } else {
+                        const double A = 0.25 * pi * (in.outerDiameter * in.outerDiameter -
+                                                      in.innerDiameter * in.innerDiameter);
+                        Umag = in.mScale13 * in.massFlowRate13f.value(t) / (rhoP * in.Cd.value(t) * A);
+                    }
+                    U = Vec3{static_cast<scalar>(Umag * dirVec.x), static_cast<scalar>(Umag * dirVec.y),
+                             static_cast<scalar>(Umag * dirVec.z)};
                     dk = sampleSize(in);
                 } else {
                     dk = in.type == 0 ? in.diameters[static_cast<std::size_t>(k)] : sampleSize(in);
