@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iomanip>
 #include <iostream>
@@ -67,6 +68,9 @@
 #include "vela/lagrangian/tracking.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/hex_refinement.hpp"
+#include "vela/fv/fv_dicts.hpp"
+#include "vela/linalg/solver.hpp"
+#include "vela/solvers/laplacian_motion.hpp"
 #include "vela/utilities/foam_hash.hpp"
 #include "vela/utilities/patch_entries.hpp"
 
@@ -10731,7 +10735,36 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (isCoupledPatchType(pt.type)) io::refuse(kTool, "layers on meshes with coupled patches");
                 if (pt.type == "wedge") io::refuse(kTool, "layers on meshes with " + pt.type + " patches");
             }
-            if (lp.meshShrinker != "displacementMedialAxis") io::refuse(kTool, "meshShrinker " + lp.meshShrinker);
+            const bool motionShrinker = lp.meshShrinker == "displacementMotionSolver";
+            if (lp.meshShrinker != "displacementMedialAxis" && !motionShrinker)
+                io::refuse(kTool, "meshShrinker " + lp.meshShrinker);
+            // displacementMotionSolver: the motion solver and its diffusivity
+            // (uniform, inverseDistance, optionally quadratic).
+            std::vector<std::string> diffusionTypes;
+            const io::Dictionary* shrinkCoeffs = nullptr;
+            if (motionShrinker) {
+                const std::string solver = layerDict.get<std::string>("solver");
+                if (solver != "displacementLaplacian")
+                    io::refuse(kTool, "meshShrinker displacementMotionSolver with solver " + solver +
+                                          " (displacementLaplacian is supported)");
+                shrinkCoeffs = &layerDict.subDict("displacementLaplacianCoeffs");
+                for (const char* k : {"fvOptions", "frozenPointsZone", "cellZone", "cellSet"})
+                    if (shrinkCoeffs->found(k) || layerDict.found(k))
+                        io::refuse(kTool, std::string("displacementMotionSolver with ") + k);
+                const io::TokenList& t = shrinkCoeffs->lookupStream("diffusivity");
+                for (const io::Token& tok : t) {
+                    if (tok.isPunct('(')) break;
+                    if (!tok.isWord()) io::refuse(kTool, "displacementLaplacian diffusivity " + io::toString(t));
+                    const std::string w = tok.text;
+                    if (w != "uniform" && w != "quadratic" && w != "inverseDistance")
+                        io::refuse(kTool, "displacementLaplacian diffusivity " + w +
+                                              " (uniform, inverseDistance and quadratic are supported)");
+                    diffusionTypes.push_back(w);
+                    if (w != "quadratic") break;
+                }
+                if (fs::exists(root / io::timeName(control.startTime, control) / "cellDisplacement"))
+                    io::refuse(kTool, "displacementMotionSolver with a cellDisplacement field in the start time");
+            }
             for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
                 if (numLayers[pi] == 0) io::refuse(kTool, "nSurfaceLayers 0 on a patch (fixed points)");
             std::vector<label> patchIDs;
@@ -11045,14 +11078,43 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
 
             // ---- the medial-axis mesh mover (adapt patches = patchIDs).
-            std::cout << "Selecting externalDisplacementMeshMover displacementMedialAxis\n";
+            std::cout << "Selecting externalDisplacementMeshMover " << lp.meshShrinker << "\n";
+            const std::string moverName = lp.meshShrinker;
             std::vector<char> isAdapt(mesh.patches.size(), 0);
             for (label pi : patchIDs) isAdapt[static_cast<std::size_t>(pi)] = 1;
             std::vector<int> patchKinds(mesh.patches.size(), 2);
             for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
                 if (isAdapt[pi] || mesh.patches[pi].type == "empty" || isCoupledPatchType(mesh.patches[pi].type))
                     patchKinds[pi] = 0;
-            const MedialAxis ma = medialAxisUpdate(mesh, me, pp, layerDict, patchKinds, out);
+            MedialAxis ma;
+            std::unique_ptr<solvers::LaplacianMotion> shrinker;
+            std::unique_ptr<io::Case> shrinkCase;
+            std::map<std::string, std::unique_ptr<linalg::LinearSolver> > shrinkSolvers;
+            if (motionShrinker) {
+                // displacementMotionSolverMeshMover: the solver on the mesh
+                // as it is now (points0), pointDisplacement fixedValue on the
+                // layer patches, slip elsewhere (constraint types kept).
+                std::cout << "Selecting motion solver: displacementLaplacian\n";
+                std::cout << "Applying solid body motion to entire mesh\n";
+                for (const std::string& w : diffusionTypes) {
+                    std::cout << "Selecting motion diffusion: " << w << "\n";
+                    if (w == "inverseDistance") std::cout << "Selecting patchDistMethod meshWave\n";
+                }
+                shrinkCase = std::make_unique<io::Case>(caseDir);
+                std::vector<std::string> types(mesh.patches.size(), "slip");
+                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                    const std::string& t = mesh.patches[pi].type;
+                    if (isAdapt[pi])
+                        types[pi] = "fixedValue";
+                    else if (t == "empty" || t == "symmetry" || t == "symmetryPlane" || t == "wedge")
+                        types[pi] = t;
+                }
+                shrinker = solvers::LaplacianMotion::NewOwnMesh(mesh, *shrinkCase,
+                                                                io::timeName(control.startTime, control),
+                                                                *shrinkCoeffs, types);
+            } else {
+                ma = medialAxisUpdate(mesh, me, pp, layerDict, patchKinds, out);
+            }
 
             // motionSmootherAlgo pieces (displacement field "pointDisplacement":
             // fixedValue on the layer patches, slip elsewhere).
@@ -11327,28 +11389,87 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         mDisp[i] = disp[static_cast<std::size_t>(pp.meshPoints[i])];
                         if (magV(mDisp[i]) <= minThickness[i] + 1e-15) mStatus[i] = NOEXTRUDE;
                     }
-                    medialAxisDisplacement(mesh, me, pp, ma, layerDict, minThickness, mStatus, mDisp, disp, out);
+                    if (motionShrinker) {
+                        // displacementMotionSolverMeshMover::move: the patch
+                        // displacement smoothed (fieldSmoother::minSmoothField,
+                        // not below minThickness), then the Laplacian solve.
+                        const label nSmooth = layerDict.get<label>("nSmoothThickness");
+                        const EdgeWeights ew = calcEdgeWeights(mesh, pp.meshPoints, pp.edges);
+                        std::cout << "fieldSmoother : Smoothing field ...\n";
+                        for (label it = 0; it < nSmooth; ++it) {
+                            std::vector<Vec3> average = weightedSum(pp.edges, ew.w, mDisp);
+                            for (std::size_t i = 0; i < nPP; ++i) average[i] = ew.invSum[i] * average[i];
+                            for (std::size_t i = 0; i < nPP; ++i) {
+                                average[i] = 0.5 * (mDisp[i] + average[i]);
+                                if (magV(average[i]) < magV(mDisp[i]) &&
+                                    magV(average[i]) >= std::abs(minThickness[i]))
+                                    mDisp[i] = average[i];
+                            }
+                            if (it % 10 == 0) {
+                                double sum = 0;
+                                for (std::size_t i = 0; i < nPP; ++i) sum += magV(mDisp[i] - average[i]);
+                                std::cout << "    Iteration " << it << "   residual "
+                                          << out.num(sum / double(nPP)) << "\n";
+                            }
+                        }
+                        for (std::size_t i = 0; i < nPP; ++i) disp[static_cast<std::size_t>(pp.meshPoints[i])] = mDisp[i];
+                        slipOthers(disp);
+                        for (label pi : patchIDs) {
+                            const Patch& pt = mesh.patches[static_cast<std::size_t>(pi)];
+                            std::vector<label> pts;
+                            std::set<label> seen;
+                            for (label f = pt.start; f < pt.start + pt.size; ++f)
+                                for (label k = 0; k < mesh.faceSize(f); ++k)
+                                    if (seen.insert(mesh.face(f)[k]).second) pts.push_back(mesh.face(f)[k]);
+                            std::vector<Vec3> vals;
+                            for (label q : pts) vals.push_back(disp[static_cast<std::size_t>(q)]);
+                            shrinker->setFixedPointValues(pi, pts, vals);
+                        }
+                        solvers::MotionSolveServices services;
+                        services.solver = [&](const std::string& name) -> linalg::LinearSolver& {
+                            auto& sp = shrinkSolvers[name];
+                            if (!sp) {
+                                // OpenFOAM's own iterates: the solve meets its
+                                // tolerance against a normalisation factor that
+                                // inverseDistance makes huge.
+                                const linalg::SolverControls sc =
+                                    fv::solverControls(io::solverDict(shrinkCase->fvSolution(), name));
+                                if (sc.solver != "PCG")
+                                    io::refuse(kTool, "displacementMotionSolver: " + name + " solver " + sc.solver +
+                                                          " (PCG is supported)");
+                                sp = linalg::makeSequentialSolver(sc);
+                            }
+                            return *sp;
+                        };
+                        services.log = [&](const std::vector<linalg::SolverPerformance>& perf) {
+                            for (const auto& p : perf) std::cout << p.str(6) << "\n";
+                        };
+                        const fv::FvSchemes schemes(shrinkCase->fvSchemes());
+                        (void)shrinker->newPoints(mesh, control.startTime, 1.0, schemes, false, services);
+                        disp = *shrinker->pointDisplacement();
+                    } else {
+                        medialAxisDisplacement(mesh, me, pp, ma, layerDict, minThickness, mStatus, mDisp, disp, out);
+                    }
                     // shrinkMesh
                     // setDisplacementPatchFields: slip patches evaluated, corners.
                     slipOthers(disp);
-                    std::cout << "displacementMedialAxis : Moving mesh ...\n";
+                    std::cout << moverName << " : Moving mesh ...\n";
                     const double savedReduction = errorReduction;
                     std::vector<label> checkFaces(static_cast<std::size_t>(mesh.nFaces()));
                     std::iota(checkFaces.begin(), checkFaces.end(), 0);
                     for (label it = 0; it < 2 * nSnapIter; ++it) {
-                        std::cout << "displacementMedialAxis : Iteration " << it << "\n";
+                        std::cout << moverName << " : Iteration " << it << "\n";
                         if (it == nSnapIter) {
-                            std::cout
-                                << "displacementMedialAxis : Displacement scaling for error reduction set to 0.\n";
+                            std::cout << moverName << " : Displacement scaling for error reduction set to 0.\n";
                             errorReduction = 0;
                         }
                         if (scaleMesh(checkFaces, nInitErrors)) {
-                            std::cout << "displacementMedialAxis : Successfully moved mesh\n";
+                            std::cout << moverName << " : Successfully moved mesh\n";
                             break;
                         }
                     }
                     errorReduction = savedReduction;
-                    std::cout << "displacementMedialAxis : Finished moving mesh ...\n";
+                    std::cout << moverName << " : Finished moving mesh ...\n";
                     pp.movePoints(mesh);
                     for (std::size_t i = 0; i < nPP; ++i)
                         patchDisp[i] = oldPatchPos[i] - pp.localPoint(mesh, static_cast<label>(i));

@@ -3170,6 +3170,13 @@ and layered variants are identical. `searchableSurfaceCollection`
 transforms may use the old `coordinateSystem { coordinateRotation {...} }`
 form.
 
+The `displacementMotionSolver` layer shrinker solves its
+`cellDisplacement` equation with OpenFOAM's own sequential DIC/diagonal PCG
+(not the GPU solvers): with an inverseDistance diffusivity the solve stops
+after one iteration against a huge normalisation factor, so only
+OpenFOAM's exact iterates give its mesh (iglooWithFridges with layers
+matches; residuals below 1e-12 in the log are round-off).
+
 Background meshes may hold cells that are not hexahedra (refineMesh's
 split cells, as in the DTCHull tutorials) as long as refinement stays away
 from them. `distributedTriSurfaceMesh` geometry is read as
@@ -3186,7 +3193,8 @@ Refused (not approximated): open triangulated shells, `mergeAcrossPatches`, bina
 face splitting (`nFaceSplitInterval`), `nSmoothInternal`, `strictRegionSnap`, snapping
 with faceZones that have no master/slave patches (zones already in the mesh), or with constraint patches other than symmetry and
 symmetryPlane, layers on coupled patches or with a shrinker other than
-the medial-axis one, meshes
+the medial-axis one and `displacementMotionSolver` with `displacementLaplacian`
+(uniform, inverseDistance or quadratic diffusivity, PCG solver), meshes
 already refined, coupled patches, refinement that reaches a cell that is not a hexahedron (OpenFOAM aborts there), `locationsOutsideMesh` that lie in a kept region (OpenFOAM writes a leak path and stops),
 and the debug flags. `maxLocalCells` only switches the order of
 refinement and balancing, which is the same in serial. `writeFlags`

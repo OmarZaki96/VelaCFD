@@ -110,6 +110,7 @@ set(VELA_CUDA_SOURCES
   src/linalg/preconditioners.cpp
   src/linalg/gamg.cpp
   src/linalg/gathered.cpp
+  src/linalg/sequential_pcg.cpp
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp

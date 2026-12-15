@@ -10682,7 +10682,9 @@ if selected snappyHexMesh; then
     # sheared, graded block.
     S=$WORK/snappyHexMesh
     rm -rf "${S:?}" && mkdir -p "$S"
-    shm_norm() { sed -n '/^Create time/,$p' "$1" | grep -v 'FOAM Warning\|    From \|    in file' | sed -E 's/= [0-9.e+-]+ s/= T s/; s#"[^"]*/system/snappyHexMeshDict#"<dict>#'; }
+    # Residuals below 1e-12 are round-off (the shrinker's solves "converge"
+    # in one iteration against a huge normalisation factor).
+    shm_norm() { sed -n '/^Create time/,$p' "$1" | grep -v 'FOAM Warning\|    From \|    in file' | sed -E 's/= [0-9.e+-]+ s/= T s/; s#"[^"]*/system/snappyHexMeshDict#"<dict>#; s/(residual = )[0-9.]+e-(1[3-9]|[2-9][0-9]|[1-9][0-9][0-9])/\1~0/g'; }
     shm_pair() {  # name dir [args...]: run both on copies of dir, compare
         local name=$1 dir=$2
         shift 2
@@ -10808,14 +10810,17 @@ if selected snappyHexMesh; then
     fi
     # iglooWithFridges: a searchableSurfaceCollection of two scaled, moved
     # copies of a box (mergeSubRegions), an unsized edgeMesh feature file
-    # and a regions key that matches no region; layers off (its
-    # displacementMotionSolver shrinker is not ported).
+    # and a regions key that matches no region; then with its layers
+    # (displacementMotionSolver shrinker: displacementLaplacian, quadratic
+    # inverseDistance, OpenFOAM's sequential DICPCG).
     IG=$TUT/heatTransfer/buoyantBoussinesqSimpleFoam/iglooWithFridges
     if [ -d "$IG" ]; then
-        cp -r "$IG" "$S/igloo" && chmod -R u+w "$S/igloo"
+        cp -r "$IG" "$S/igloolayers" && chmod -R u+w "$S/igloolayers"
+        (cd "$S/igloolayers" && blockMesh >log.blockMesh 2>&1)
+        cp -r "$S/igloolayers" "$S/igloo"
         sed -i 's/^addLayers .*/addLayers false;/' "$S/igloo/system/snappyHexMeshDict"
-        (cd "$S/igloo" && blockMesh >log.blockMesh 2>&1)
         shm_pair snappyHexMesh_iglooWithFridges "$S/igloo" -overwrite
+        shm_pair snappyHexMesh_iglooWithFridgesLayers "$S/igloolayers" -overwrite
     fi
     # Surface zones: snappyMultiRegionHeater as its Allrun meshes it (5
     # closed multi-region named surfaces, faceZone + cellZone inside,
