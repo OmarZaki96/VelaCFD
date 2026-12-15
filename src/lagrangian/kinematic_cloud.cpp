@@ -950,6 +950,9 @@ void KinematicCloud::readProperties() {
     if (const io::Entry* t = dict.findEntry("type")) {
         t->markUsed();
         foundation_ = true;
+        // MomentumCloud: rndGen_(0), stdNormal_(rndGen_.generator()).
+        rnd13_ = Random13(0);
+        stdNormal13_ = rnd13_.generator();
     }
     const io::Dictionary& sol = dict.subDict("solution");
     active_ = sol.getOrDefault<bool>("active", true);
@@ -2022,9 +2025,9 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
     else
         refuse("injectionModels", rel + ": injection model " + type +
                                       " is not supported yet (manualInjection, patchInjection, coneNozzleInjection)");
-    if (foundation_ && in.type != 0)
+    if (foundation_ && in.type == 2)
         refuse("injectionModels", rel + ": OpenFOAM Foundation injection model " + type +
-                                      " is not supported yet (manualInjection)");
+                                      " is not supported yet (manualInjection, patchInjection)");
     in.SOI = d.get<double>("SOI");
     in.minParticlesPerParcel = d.getOrDefault<double>("minParticlesPerParcel", 1.0);
     in.injectorId = d.getOrDefault<label>("injectorID", -1);
@@ -2057,7 +2060,56 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
     if (in.type != 2) in.U0 = d.get<Vec3>("U0");
     const io::Dictionary& sd = d.subDict("sizeDistribution");
     const std::string st = sd.get<std::string>("type");
-    if (st == "fixedValue") {
+    if (foundation_) {
+        // distribution::New(dims, dict, sampleQ, owner.rndGen().generator()):
+        // the generator is taken (one draw of the cloud's) whatever the type.
+        const std::string ups = d.getOrDefault<std::string>("uniformParcelSize", "nParticle");
+        const int sampleQ = ups == "volume" ? 3 : ups == "surfaceArea" ? 2 : 0;
+        auto dist = std::make_shared<Distribution13>();
+        dist->rnd = rnd13_.generator();
+        if (sd.found("rndGenSeed")) dist->rnd = Random13(static_cast<std::uint64_t>(sd.get<label>("rndGenSeed")));
+        const auto qOf = [&]() { return sampleQ - static_cast<int>(sd.get<double>("Q")); };
+        if (st == "fixedValue") {
+            dist->type = Distribution13::fixedValue;
+            dist->value = sd.get<double>("value");
+        } else if (st == "tabulatedDensity") {
+            const int q = qOf();
+            std::vector<double> num;
+            {
+                const std::string txt = io::toString(sd.lookupStream("distribution"));
+                const char* c = txt.c_str();
+                while (*c) {
+                    char* e = nullptr;
+                    const double v = std::strtod(c, &e);
+                    if (e != c) {
+                        num.push_back(v);
+                        c = e;
+                    } else {
+                        ++c;
+                    }
+                }
+            }
+            if (num.size() < 4 || num.size() % 2)
+                throw std::runtime_error(rel + ": " + key + ": tabulatedDensity distribution: (x density) pairs expected");
+            std::vector<double> xs, ys;
+            for (std::size_t i = 0; i < num.size(); i += 2) {
+                xs.push_back(num[i]);
+                ys.push_back(num[i + 1]);
+            }
+            dist->setTabulated(xs, ys, q);
+        } else if (st == "RosinRammler") {
+            if (qOf() != 0)
+                refuse("sizeDistribution", rel + ": " + key + ": RosinRammler sampled for another size exponent than "
+                                                              "its Q (uniformParcelSize) is not supported yet");
+            const double lo = sd.found("min") ? sd.get<double>("min") : sd.get<double>("minValue");
+            const double hi = sd.found("max") ? sd.get<double>("max") : sd.get<double>("maxValue");
+            dist->setRosinRammler(lo, hi, sd.get<double>("d"), sd.get<double>("n"));
+        } else {
+            refuse("sizeDistribution", rel + ": OpenFOAM Foundation size distribution " + st +
+                                           " is not supported yet (fixedValue, tabulatedDensity, RosinRammler)");
+        }
+        in.dist13 = dist;
+    } else if (st == "fixedValue") {
         in.sizeDist = 0;
         // Foundation: the value inline.
         in.dValue = sd.found("value") ? sd.get<double>("value")
@@ -2121,6 +2173,10 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
             in.cells.push_back(c);
         }
         in.positions = keptPos;
+        // OpenFOAM 13 locates each position with a particle constructed
+        // for it, which takes a particle id: the injected parcels' origIds
+        // start after them.
+        if (foundation_) nextOrigId_ += static_cast<label>(in.positions.size());
         // The constructor samples one diameter per position.
         double v = 0;
         for (std::size_t k = 0; k < in.positions.size(); ++k) {
@@ -2128,6 +2184,8 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
             v += std::pow(in.diameters.back(), 3);
         }
         in.volumeTotal = v * 3.14159265358979323846 / 6.0;
+    } else if (foundation_) {
+        readFoundationPatchInjection(in, rel, key, d);
     } else {
         in.duration = d.get<double>("duration");
         in.parcelsPerSecond = d.get<double>("parcelsPerSecond");
@@ -2187,7 +2245,116 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
     injectors_.push_back(std::move(in));
 }
 
+namespace {
+
+// A Function1 given as a number or `constant <number>` (others refused).
+double constantFunction1(const io::Dictionary& d, const std::string& key, const std::string& where) {
+    const io::TokenList& t = d.lookupStream(key);
+    std::vector<std::string> w;
+    for (const io::Token& k : t) w.push_back(io::toString(io::TokenList{k}));
+    if (w.size() == 1) return std::stod(w[0]);
+    if (w.size() == 2 && w[0] == "constant") return std::stod(w[1]);
+    refuse(key, where + ": " + key + " other than a constant is not supported yet");
+}
+
+}  // namespace
+
+void KinematicCloud::readFoundationPatchInjection(Injector& in, const std::string& rel, const std::string& key,
+                                                  const io::Dictionary& d) {
+    // PatchInjection (OpenFOAM 13): duration, a mass flow rate (or massTotal
+    // over the duration), parcelsPerSecond; parcels placed on the patch's
+    // face triangles by area.
+    const std::string where = rel + ": " + key;
+    in.duration = d.get<double>("duration");
+    in.parcelsPerSecond = constantFunction1(d, "parcelsPerSecond", where);
+    if (d.found("massFlowRate")) {
+        in.massFlowRate13 = constantFunction1(d, "massFlowRate", where);
+        // flowRateProfile is not read when the mass flow rate is given.
+        if (const io::Entry* e = d.findEntry("flowRateProfile")) e->markUsed();
+    } else if (d.found("massTotal")) {
+        if (d.found("flowRateProfile")) {
+            // massTotal/integral(profile) * profile: constant profiles only.
+            const double p = constantFunction1(d, "flowRateProfile", where);
+            in.massFlowRate13 = in.massTotal / (p * in.duration) * p;
+        } else {
+            in.massFlowRate13 = in.massTotal / in.duration;
+        }
+    } else if (in.parcelBasis != 2) {
+        throw std::runtime_error(where + ": massFlowRate or massTotal expected");
+    }
+    const std::string patch = d.get<std::string>("patchName");
+    const PolyMesh& pm = mesh_.mesh();
+    const Patch* pp = nullptr;
+    for (const Patch& q : pm.patches)
+        if (q.name == patch) pp = &q;
+    if (!pp) throw std::runtime_error(where + ": no patch " + patch);
+    in.patchStart13 = pp->start;
+    if (mesh_.nGeometricD() < 3)
+        refuse("injectionModels", where + ": OpenFOAM Foundation patchInjection on a 2-D mesh is not supported yet");
+    // patchInjectionBase::topoChange: cumulative areas of each face's tet
+    // triangles (tetIndices::faceTri) and of the faces.
+    const std::vector<label>& base = mesh_.tetBasePtIs();
+    double patchArea = 0;
+    for (label f = 0; f < pp->size; ++f) {
+        const label gf = pp->start + f;
+        const label* fv = pm.face(gf);
+        const label n = pm.faceSize(gf);
+        label b = base[static_cast<std::size_t>(gf)];
+        if (b < 0) b = 0;
+        std::vector<double> tri;
+        double faceArea = 0;
+        for (label t = 0; t < n - 2; ++t) {
+            const label fp = (t + 1 + b) % n;
+            const label op = fp == n - 1 ? 0 : fp + 1;
+            const D3 A = d3(pm.points[static_cast<std::size_t>(fv[b])]);
+            const D3 B = d3(pm.points[static_cast<std::size_t>(fv[fp])]);
+            const D3 C = d3(pm.points[static_cast<std::size_t>(fv[op])]);
+            faceArea += mag(0.5 * cross(B - A, C - A));
+            tri.push_back(faceArea);
+        }
+        patchArea += faceArea;
+        in.sumFaceArea13.push_back(patchArea);
+        in.sumFaceTriArea13.push_back(std::move(tri));
+    }
+    in.patchArea = patchArea;
+}
+
+TrackState KinematicCloud::foundationPatchPosition(const Injector& in) {
+    // findArea: the entry an area falls in of cumulative areas, searched
+    // from the end, the area left measured from that entry's start.
+    const auto findArea = [](const std::vector<double>& areas, double& area) -> label {
+        for (std::size_t i = areas.size(); i > 0; --i)
+            if (area >= areas[i - 1]) {
+                area -= areas[i - 1];
+                return static_cast<label>(i);
+            }
+        return 0;
+    };
+    double area = rnd13_.scalar01() * in.patchArea;
+    const std::vector<double> proc{in.patchArea};
+    findArea(proc, area);
+    const label f = findArea(in.sumFaceArea13, area);
+    const label t = findArea(in.sumFaceTriArea13[static_cast<std::size_t>(f)], area);
+    // barycentric2D01: s then t, reflected into the triangle.
+    double a = rnd13_.scalar01();
+    double c = rnd13_.scalar01();
+    if (a + c > 1) {
+        a = 1 - a;
+        c = 1 - c;
+    }
+    TrackState st;
+    const label gf = in.patchStart13 + f;
+    st.cell = mesh_.mesh().owner[static_cast<std::size_t>(gf)];
+    st.y = Bary{0, static_cast<scalar>(1 - a - c), static_cast<scalar>(a), static_cast<scalar>(c)};
+    st.tetFace = gf;
+    st.tetPt = t + 1;
+    st.face = gf;
+    st.stepFraction = 0;
+    return st;
+}
+
 double KinematicCloud::sampleSize(const Injector& in) {
+    if (in.dist13) return in.dist13->sample();
     if (in.sizeDist == 0) return in.dValue;
     if (in.sizeDist == 3) {
         // distributionModels::RosinRammler::sample
@@ -2226,6 +2393,7 @@ void KinematicCloud::inject(double time, double deltaT) {
     hn.nSpray = parcels_.nSpray;
     std::vector<Vec3> pos;
     std::vector<scalar> lagDt, sf0;
+    std::vector<label> directNew;  // placed by coordinates: not located
     std::vector<label> fromInjector, injAdded(injectors_.size(), 0);
     std::vector<scalar> pHost;  // the carrier pressure (spray parcels)
     for (std::size_t ii = 0; ii < injectors_.size(); ++ii) {
@@ -2238,12 +2406,23 @@ void KinematicCloud::inject(double time, double deltaT) {
             // OpenFOAM 13 InjectionModel::inject: the parcels and mass
             // between the times, the remainders deferred.
             const double t0 = (time - deltaT) - in.SOI, t1 = time - in.SOI;
-            const bool now = 0.0 >= t0 && 0.0 < t1;  // ManualInjection
-            const double nRaw = (now ? double(in.positions.size()) : 0.0) + in.nParcelsDeferred;
+            double nInj = 0, mInj = 0;
+            if (in.type == 0) {
+                // ManualInjection: everything at SOI.
+                const bool now = 0.0 >= t0 && 0.0 < t1;
+                nInj = now ? double(in.positions.size()) : 0.0;
+                mInj = now ? in.massTotal : 0.0;
+            } else if (t1 >= 0 && t0 < in.duration) {
+                // PatchInjection: the integrals of the constant rates.
+                const double a = std::max(t0, 0.0), b = std::min(t1, in.duration);
+                nInj = (b - a) * in.parcelsPerSecond;
+                mInj = (b - a) * in.massFlowRate13;
+            }
+            const double nRaw = nInj + in.nParcelsDeferred;
             newParcels = static_cast<label>(std::floor(nRaw));
             in.nParcelsDeferred = nRaw - double(newParcels);
             if (in.parcelBasis != 2) {
-                const double mass = (now ? in.massTotal : 0.0) + in.massDeferred;
+                const double mass = mInj + in.massDeferred;
                 in.massDeferred = newParcels > 0 ? 0.0 : mass;
                 in.foundationMass = mass;
                 if (mass == 0) {
@@ -2304,7 +2483,14 @@ void KinematicCloud::inject(double time, double deltaT) {
                 Vec3 p;
                 label cell;
                 D3v coneNormal;
-                if (in.type == 0) {
+                bool direct = false;
+                TrackState st13;
+                if (foundation_ && in.type == 1) {
+                    // On a patch face triangle: placed by its coordinates.
+                    st13 = foundationPatchPosition(in);
+                    cell = st13.cell;
+                    direct = true;
+                } else if (in.type == 0) {
                     p = in.positions[static_cast<std::size_t>(k)];
                     cell = in.cells[static_cast<std::size_t>(k)];
                 } else if (in.type == 2) {
@@ -2448,6 +2634,7 @@ void KinematicCloud::inject(double time, double deltaT) {
                 st.tetPt = 1;
                 st.face = -1;
                 st.stepFraction = 0;
+                if (direct) st = st13;
                 pushNewParcel(hn, st, U, static_cast<scalar>(dk), static_cast<scalar>(rhoP), npS, oid, in.injectorId);
                 if (reacting_.kind != CloudKind::kinematic) setParcelThermo(hn, hn.size() - 1);
                 if (reacting_.spray) {
@@ -2468,6 +2655,7 @@ void KinematicCloud::inject(double time, double deltaT) {
                     sp[spPos0z] = p.z;
                 }
                 pos.push_back(p);
+                directNew.push_back(direct ? 1 : 0);
                 lagDt.push_back(static_cast<scalar>(dt));
                 // checkParcelProperties: stepFraction = (carrierDt - lagrangianDt)/carrierDt
                 // (Foundation: dt/trackTime, the part of the step already gone)
@@ -2504,13 +2692,16 @@ void KinematicCloud::inject(double time, double deltaT) {
         // centre to the position.
         Array<TrackState> S(hn.state);
         Array<Vec3> X(pos);
+        Array<label> DN(directNew);
         TrackState* ps = S.data();
         const Vec3* px = X.data();
+        const label* dn = DN.data();
         const TrackMeshView mv = mesh_.view();
         label* failed = failed_.data();
         parallel_for(1, VELA_LAMBDA(label) { failed[0] = 0; });
         parallel_for(
             nNew, VELA_LAMBDA(label i) {
+                if (dn[i]) return;
                 TrackState s = ps[i];
                 bool ok = true;
                 track(mv, s, px[i] - position(mv, s), 0, ok);
@@ -2558,6 +2749,16 @@ void KinematicCloud::evolve(double time, double deltaT) {
                 uc[c] = 0;
             });
         resetThermoSources();
+    }
+    if (foundation_) {
+        // OpenFOAM 13 Cloud::changeTimeStep: the step fractions are reset
+        // before the injection, which then starts new parcels part way
+        // through the step.
+        const label n = parcels_.size();
+        if (n > 0) {
+            TrackState* s = parcels_.state.data();
+            parallel_for(n, VELA_LAMBDA(label i) { s[i].stepFraction = 0; });
+        }
     }
     inject(time, deltaT);
     if (!collision_) {
@@ -2648,7 +2849,7 @@ void KinematicCloud::linearTrack(scalar dt, bool correct) {
     const label n = parcels_.size();
     if (n == 0) return;
     TrackState* s = parcels_.state.data();
-    parallel_for(n, VELA_LAMBDA(label i) { s[i].stepFraction = 0; });
+    if (!foundation_) parallel_for(n, VELA_LAMBDA(label i) { s[i].stepFraction = 0; });
     move(parcels_, dt, false, correct);
     const auto keep = parcels_.keep.toHost();
     bool any = false;

@@ -1,0 +1,151 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// The random streams and size distributions of OpenFOAM Foundation (13)
+// clouds, reproduced so that its injection models draw the same numbers:
+//  - the generator is the same 48-bit linear congruential generator as
+//    v1912's (multiplier 0x5DEECE66D, increment 0xB, seed s loaded as
+//    (s << 16) + 0x330E, 31-bit outputs: the state >> 17), but a scalar in
+//    [0, 1) is ONE output divided by 2^31 (v1912 combines two), and a
+//    child generator (generator()) is seeded with the parent's next output;
+//  - the distributions sample for the injection's size exponent sampleQ
+//    (uniformParcelSize nParticle 0, surfaceArea 2, volume 3) from a
+//    distribution given for the exponent Q: q = sampleQ - Q.
+// Host code: a cloud draws sequentially, in parcel order.
+
+#include <cmath>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace vela::lagrangian {
+
+class Random13 {
+public:
+    explicit Random13(std::uint64_t seed = 0) : x_((seed << 16) + 0x330EULL) {}
+
+    std::uint64_t sample() {
+        x_ = (kA * x_ + kC) % kM;
+        return x_ >> 17;
+    }
+    double scalar01() { return static_cast<double>(sample()) / static_cast<double>(kM >> 17); }
+    // A generator seeded with the next output.
+    Random13 generator() { return Random13(sample()); }
+
+private:
+    static constexpr std::uint64_t kA = 0x5DEECE66DULL, kC = 0xBULL, kM = std::uint64_t(1) << 48;
+    std::uint64_t x_;
+};
+
+// x^e for an integer e (OpenFOAM's integerPow: repeated multiplication of
+// the magnitude, then the reciprocal for a negative exponent).
+inline double integerPow13(double x, int e) {
+    if (e == 0) return 1;
+    double r = 1;
+    const int n = e < 0 ? -e : e;
+    for (int i = 0; i < n; ++i) r *= x;
+    return e < 0 ? 1 / r : r;
+}
+
+// A size distribution with its own generator.
+struct Distribution13 {
+    enum Type { fixedValue, tabulatedDensity, RosinRammler };
+    Type type = fixedValue;
+    Random13 rnd;
+    double value = 0;                  // fixedValue
+    std::vector<double> x, PDF, CDF;   // tabulatedDensity (for q)
+    double min = 0, max = 0, d = 0, n = 0, Phi0 = 0, Phi1 = 0;  // RosinRammler (q = 0)
+
+    double sample() {
+        switch (type) {
+            case fixedValue:
+                return value;
+            case tabulatedDensity: {
+                const double s = rnd.scalar01();
+                std::size_t i = 0;
+                for (; i < x.size() && CDF[i + 1] < s; ++i) {
+                }
+                return sampleInterval(x[i], x[i + 1], PDF[i], PDF[i + 1], CDF[i], CDF[i + 1], s);
+            }
+            case RosinRammler: {
+                const double s = rnd.scalar01();
+                const double PhiS = (1 - s) * Phi0 + s * Phi1;
+                return d * std::pow(-std::log(-PhiS), 1 / n);
+            }
+        }
+        return value;
+    }
+
+    // tabulatedDensity: x and the density at x for the exponent Q, sampled
+    // for exponent q = sampleQ - Q.
+    void setTabulated(const std::vector<double>& xs, const std::vector<double>& density, int q) {
+        type = tabulatedDensity;
+        x = xs;
+        PDF.resize(x.size());
+        for (std::size_t i = 0; i < x.size(); ++i) PDF[i] = integerPow13(x[i], q) * density[i];
+        CDF.assign(x.size(), 0.0);
+        for (std::size_t i = 1; i < x.size(); ++i) CDF[i] = CDF[i - 1] + (x[i] - x[i - 1]) * (PDF[i] + PDF[i - 1]) / 2;
+        const double last = CDF.back();
+        for (double& v : PDF) v /= last;
+        for (double& v : CDF) v /= last;
+    }
+    // RosinRammler for q = 0: Phi(x) = -exp(-(x/d)^n).
+    void setRosinRammler(double lo, double hi, double dd, double nn) {
+        type = RosinRammler;
+        min = lo;
+        max = hi;
+        d = dd;
+        n = nn;
+        Phi0 = -std::exp(-std::pow(lo / d, n));
+        Phi1 = -std::exp(-std::pow(hi / d, n));
+    }
+
+private:
+    // unintegrable::sampleInterval: the root in (0, 1) of the quadratic of
+    // a linear density, else the linear guess.
+    static double sampleInterval(double x0, double x1, double phi0, double phi1, double Phi0, double Phi1,
+                                 double s) {
+        double f = (s - Phi0) / (Phi1 - Phi0);
+        const double a = (x1 - x0) * (phi1 - phi0) / 2;
+        const double b = Phi1 - Phi0 - a;
+        const double c = Phi0 - s;
+        double r[2];
+        bool real[2];
+        quadraticRoots(a, b, c, r, real);
+        for (int k = 0; k < 2; ++k)
+            if (real[k] && r[k] > 0 && r[k] < 1) f = r[k];
+        return (1 - f) * x0 + f * x1;
+    }
+    // linearEqn(a, b)::roots: -b/a, not real for a = 0 or |b/vGreat| >= |a|.
+    static void linearRoot(double a, double b, double& r, bool& real) {
+        real = !(a == 0) && !(std::abs(b / 1e300) >= std::abs(a));
+        r = real ? -b / a : 0;
+    }
+    // quadraticEqn(a, b, c)::roots(): the root with the smaller round-off
+    // first, the other from the product of the roots.
+    static void quadraticRoots(double a, double b, double c, double* r, bool* real) {
+        if (a == 0) {
+            linearRoot(b, c, r[0], real[0]);
+            real[1] = false;
+            r[1] = 0;
+            return;
+        }
+        const double disc = b * b / 4 - a * c;
+        if (disc == 0) {
+            linearRoot(a, b / 2, r[0], real[0]);
+            r[1] = r[0];
+            real[1] = real[0];
+        } else if (disc > 0) {
+            const double x = -b / 2 - (b >= 0 ? 1.0 : -1.0) * std::sqrt(disc);
+            linearRoot(-a, x, r[0], real[0]);
+            linearRoot(-x, c, r[1], real[1]);
+        } else {
+            real[0] = real[1] = false;
+            r[0] = r[1] = 0;
+        }
+    }
+};
+
+}  // namespace vela::lagrangian

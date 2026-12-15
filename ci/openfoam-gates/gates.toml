@@ -457,6 +457,13 @@ script = "tests/lagrangian/reacting_validation.sh"
 estimate = 300
 
 [[gate]]
+name = "foundationClouds"
+title = "OpenFOAM 13 multicomponentFluid with the clouds fvModel against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/lagrangian/foundation_clouds_validation.sh"
+estimate = 5
+
+[[gate]]
 name = "surfaceFilm"
 title = "Surface film (reactingParcelFoam rivuletPanel) validation against OpenFOAM"
 shard = "multiphase-b"
