@@ -1,0 +1,276 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# `vela createZones` (OpenFOAM 13's createZones, system/createZonesDict)
+# against zone files OpenFOAM 13 wrote for the same cases, stored gzipped in
+# tests/utilities/data/createZones (CI installs OpenFOAM v1912, which has no
+# createZones). The mesh is made by `vela blockMesh` here and by OpenFOAM
+# 13's blockMesh for the reference (the two are bit-identical on these
+# blocks); the zone files after the header must be identical.
+#
+#   generators  two disconnected blocks (12 x 6 x 5 and 12 x 4 x 5 cells):
+#               box (min/max, box, boxes, select outside), sphere (points),
+#               cylinder (faces), annulus, containsPoints, face (cellFaces
+#               all, inner, outer, outerInternal), plane (all and closest),
+#               point, union (cells; oriented and unoriented faces),
+#               difference, a volume generator over a zone (`zone`,
+#               `zones`), `name`, lookup by dictionary, plate and OBJ
+#               surfaces
+#   binary      the same dictionary with writeFormat binary
+#   rerun       createZones run twice (zones replaced in place; lookups of
+#               zones read back from the files)
+#   baffles     createBaffles with OpenFOAM 13's dictionary (owner and
+#               neighbour patches, `type surface`): a cyclic pair from a
+#               plane face zone cutting both blocks (OpenFOAM 13 orders the
+#               new cyclic faces by walking each of the two regions from a
+#               seed face) and a plate of wall baffles; the mesh files must
+#               hold the same tokens
+#
+# Must-fail control: the box of the first generator moved by 0.01 must
+# FAIL. MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the reference.
+#
+# Usage: tests/utilities/create_zones_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "create_zones_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: create_zones_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/createZones"
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+
+header() {
+    printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
+}
+
+setUp() {  # dir format x0
+    local c=$1 fmt=$2 x0=$3
+    rm -rf "$c"; mkdir -p "$c/system" "$c/constant/geometry"
+    { header dictionary controlDict
+      echo "application foamRun; startFrom startTime; startTime 0; stopAt endTime; endTime 1; deltaT 1;"
+      echo "writeControl timeStep; writeInterval 1; writeFormat $fmt; writePrecision 12;"
+    } > "$c/system/controlDict"
+    { header dictionary blockMeshDict
+      cat <<'EOF'
+vertices
+(
+    (0 0 0) (1 0 0) (1 0.4 0) (0 0.4 0) (0 0 0.6) (1 0 0.6) (1 0.4 0.6) (0 0.4 0.6)
+    (0 0.5 0) (1 0.5 0) (1 0.8 0) (0 0.8 0) (0 0.5 0.6) (1 0.5 0.6) (1 0.8 0.6) (0 0.8 0.6)
+);
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (12 6 5) simpleGrading (1 1 1)
+    hex (8 9 10 11 12 13 14 15) (12 4 5) simpleGrading (1 1 1)
+);
+boundary
+(
+    lower { type wall; faces ((0 3 2 1) (4 5 6 7) (0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2)); }
+);
+EOF
+    } > "$c/system/blockMeshDict"
+    cat > "$c/constant/geometry/tri.obj" <<'EOF'
+v 0.61 -0.1 -0.1
+v 0.61 0.9 -0.1
+v 0.61 -0.1 0.31
+v 0.61 0.9 0.31
+f 1 2 3
+f 4 3 2
+EOF
+    { header dictionary createZonesDict
+      cat <<EOF
+boxCell { type box; zoneType cell; min ($x0 0.13 0.11); max (0.62 0.71 0.43); }
+boxesOut
+{
+    type box; zoneType cell; select outside;
+    boxes ((0 0 0) (0.31 0.31 0.31) (0.7 0.45 0.2) (1 0.8 0.6));
+}
+sph { type sphere; zoneType point; centre (0.48 0.37 0.29); radius 0.23; }
+cyl { type cylinder; zoneType face; point1 (0.07 0.2 0.3); point2 (0.93 0.6 0.3); radius 0.17; }
+ann { type annulus; zoneType cell; point1 (0.5 0.4 -0.1); point2 (0.5 0.4 0.7); outerRadius 0.37; innerRadius 0.19; }
+cp { type containsPoints; points ((0.33 0.21 0.17) (0.71 0.55 0.41) (0.5 0.45 0.3)); }
+allF { type face; boxCell; }
+innerF { type face; cellFaces inner; boxCell; }
+outerF { type face; cellFaces outer; ann; }
+outerIntF { type face; cellFaces outerInternal; boxCell; }
+plane1 { type plane; point (0.43 0 0); normal (1 0 0); }
+planeY { type plane; point (0 0.31 0); normal (0 -1 0.2); }
+planeC { type plane; point (0.55 0.71 0.2); normal (1 0.1 0); include closest; }
+pts { type point; cyl; cp; }
+uni { type union; zoneType cell; boxCell; ann; }
+uniF { type union; plane1; planeY; }
+uniMixed { type union; plane1; cyl; }
+dif { type difference; boxesOut; boxCell; }
+volZone { type box; zoneType face; min (0 0 0); max (1 0.35 0.6); zone plane1; }
+volZones
+{
+    type sphere; zoneType cell; centre (0.5 0.4 0.3); radius 0.3; select outside;
+    zones { ann; boxCell; inline { type box; zoneType cell; min (0 0.5 0); max (0.2 0.8 0.6); } }
+}
+renamed { type box; zoneType cell; name otherName; box (0.2 0.2 0.2) (0.4 0.4 0.4); }
+lookedUp { type union; zoneType cell; otherName { zoneType cell; } cp; }
+plate { type surface; surface plate; origin (0.31 0.05 0.05); span (0 0.3 0.45); }
+triSurf { type surface; surface triSurface; file "tri.obj"; }
+EOF
+    } > "$c/system/createZonesDict"
+}
+
+setUpBaffles() {  # dir
+    local c=$1
+    rm -rf "$c"; mkdir -p "$c/system" "$c/constant"
+    { header dictionary controlDict
+      echo "application foamRun; startFrom startTime; startTime 0; stopAt endTime; endTime 1; deltaT 1;"
+      echo "writeControl timeStep; writeInterval 1; writeFormat ascii; writePrecision 12;"
+    } > "$c/system/controlDict"
+    { header dictionary blockMeshDict
+      cat <<'EOF'
+vertices
+(
+    (0 0 0) (1 0 0) (1 0.4 0) (0 0.4 0) (0 0 0.6) (1 0 0.6) (1 0.4 0.6) (0 0.4 0.6)
+    (0 0.5 0) (1 0.5 0) (1 0.8 0) (0 0.8 0) (0 0.5 0.6) (1 0.5 0.6) (1 0.8 0.6) (0 0.8 0.6)
+);
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (12 6 5) simpleGrading (1 1.3 1)
+    hex (8 9 10 11 12 13 14 15) (12 4 5) simpleGrading (1 1 1)
+);
+boundary
+(
+    walls { type wall; faces ((0 3 2 1) (4 5 6 7) (1 2 6 5) (0 1 5 4) (3 7 6 2)); }
+    inlet { type patch; faces ((0 4 7 3)); }
+);
+EOF
+    } > "$c/system/blockMeshDict"
+    { header dictionary createZonesDict
+      cat <<'EOF'
+midFaces { type plane; point (0.43 0 0); normal (1 0 0); }
+EOF
+    } > "$c/system/createZonesDict"
+    { header dictionary createBafflesDict
+      cat <<'EOF'
+internalFacesOnly true;
+baffles
+{
+    cyc
+    {
+        type faceZone; zoneName midFaces;
+        owner { name cyc0; type cyclic; neighbourPatch cyc1; }
+        neighbour { name cyc1; type cyclic; neighbourPatch cyc0; }
+    }
+    plate
+    {
+        type surface; surface plate; origin (0.81 0.05 0.1); span (0 0.3 0.3);
+        patches
+        {
+            owner { name plate0; type wall; }
+            neighbour { name plate1; type wall; }
+        }
+    }
+}
+EOF
+    } > "$c/system/createBafflesDict"
+}
+
+ZONES="cellZones faceZones pointZones"
+MESH="boundary faces owner neighbour points faceZones cellZones"
+CASES="generators binary"
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    command -v createZones >/dev/null || { echo "OpenFOAM 13 is not sourced"; exit 1; }
+    rm -rf "${REF:?}"
+    for k in $CASES; do
+        fmt=ascii; [ "$k" = binary ] && fmt=binary
+        setUp "$WORK/$k" "$fmt" 0.2
+        (cd "$WORK/$k" && blockMesh > log.blockMesh 2>&1 && createZones > log.createZones 2>&1) ||
+            { echo "OpenFOAM failed for $k"; exit 1; }
+        mkdir -p "$REF/$k"
+        for f in $ZONES; do gzip -9 -c "$WORK/$k/constant/polyMesh/$f" > "$REF/$k/$f.gz"; done
+        if [ "$k" = generators ]; then
+            (cd "$WORK/$k" && createZones > log.createZones2 2>&1) || { echo "OpenFOAM rerun failed"; exit 1; }
+            mkdir -p "$REF/rerun"
+            for f in $ZONES; do gzip -9 -c "$WORK/$k/constant/polyMesh/$f" > "$REF/rerun/$f.gz"; done
+        fi
+    done
+    setUpBaffles "$WORK/baffles"
+    (cd "$WORK/baffles" && blockMesh > log.blockMesh 2>&1 && createZones > log.createZones 2>&1 &&
+        createBaffles > log.createBaffles 2>&1) || { echo "OpenFOAM failed for baffles"; exit 1; }
+    mkdir -p "$REF/baffles"
+    for f in $MESH; do
+        [ -f "$WORK/baffles/constant/polyMesh/$f" ] || continue
+        gzip -9 -c "$WORK/baffles/constant/polyMesh/$f" > "$REF/baffles/$f.gz"
+    done
+    echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
+
+# The zone file after its header (from the list size on).
+body() { sed -n '/^[0-9][0-9]*$/,$p' | sed '/^\/\/ \*/d'; }
+
+compare() {  # reference-case dir -> 0 if every zone file matches
+    local ok=0 f
+    for f in $ZONES; do
+        if ! cmp -s <(gunzip -c "$REF/$1/$f.gz" | body) <(body < "$2/constant/polyMesh/$f"); then
+            echo "  $f differs from OpenFOAM 13's:"
+            diff <(gunzip -c "$REF/$1/$f.gz" | body) <(body < "$2/constant/polyMesh/$f") | head -10 || true
+            ok=1
+        else
+            echo "  $f identical"
+        fi
+    done
+    return $ok
+}
+
+runVela() {  # dir
+    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" createZones > log.createZones 2>&1) ||
+        { echo "vela failed in $1"; tail -5 "$1/log.createZones"; exit 1; }
+}
+
+fail=0
+for k in $CASES; do
+    fmt=ascii; [ "$k" = binary ] && fmt=binary
+    setUp "$WORK/$k" "$fmt" 0.2
+    runVela "$WORK/$k"
+    echo "== $k"
+    if compare "$k" "$WORK/$k"; then echo "PASS $k"; else echo "FAIL $k"; fail=1; fi
+done
+
+echo "== rerun"
+(cd "$WORK/generators" && "$BUILD/vela" createZones > log.createZones2 2>&1) || { echo "vela rerun failed"; exit 1; }
+if compare rerun "$WORK/generators"; then echo "PASS rerun"; else echo "FAIL rerun"; fail=1; fi
+
+# The tokens of a mesh file after its header (list layouts differ:
+# OpenFOAM 13 writes word lists one per line).
+tokens() { sed '1,/^}/d' | sed 's|//.*||' | tr -s ' \n\t' ' ' | sed 's/List<[a-z]*> //g; s/ *( */(/g; s/ *) */)/g'; }
+
+echo "== baffles"
+setUpBaffles "$WORK/baffles"
+(cd "$WORK/baffles" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" createZones > log.createZones 2>&1 &&
+    "$BUILD/vela" createBaffles > log.createBaffles 2>&1) || { echo "vela failed for baffles"; tail -5 "$WORK/baffles"/log.*; exit 1; }
+bok=0
+for f in $MESH; do
+    if [ ! -f "$REF/baffles/$f.gz" ]; then
+        if [ -f "$WORK/baffles/constant/polyMesh/$f" ]; then echo "  $f written (OpenFOAM 13 writes none)"; bok=1; fi
+        continue
+    fi
+    if [ ! -f "$WORK/baffles/constant/polyMesh/$f" ]; then echo "  $f missing"; bok=1; continue; fi
+    if [ "$(gunzip -c "$REF/baffles/$f.gz" | tokens)" = "$(tokens < "$WORK/baffles/constant/polyMesh/$f")" ]; then
+        echo "  $f same tokens"
+    else
+        echo "  $f differs from OpenFOAM 13's"; bok=1
+    fi
+done
+if [ "$bok" = 0 ]; then echo "PASS baffles"; else echo "FAIL baffles"; fail=1; fi
+
+echo "== must-fail control (box moved by 0.01)"
+setUp "$WORK/control" ascii 0.21
+runVela "$WORK/control"
+if compare generators "$WORK/control" > "$WORK/control.log"; then
+    echo "must-fail control PASSED: the comparison cannot see the moved box"; fail=1
+else
+    echo "PASS must-fail control"
+fi
+
+[ "$fail" = 0 ] && echo "== createZones validation: PASS" || { echo "== createZones validation: FAIL"; exit 1; }

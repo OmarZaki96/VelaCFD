@@ -247,6 +247,8 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 
 | Type | Notes |
 |---|---|
+| `activeBaffleVelocity` | pimpleFoam, simpleFoam, PDRFoam |
+| `activePressureForceBaffleVelocity` | pimpleFoam, simpleFoam, PDRFoam |
 | `adjointOutletPressure` | adjointShapeOptimizationFoam |
 | `adjointOutletVelocity` | adjointShapeOptimizationFoam |
 | `advective` |  |
@@ -282,6 +284,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `extrapolatedCalculated` |  |
 | `fan` |  |
 | `fanPressure` |  |
+| `filmPyrolysisRadiativeCoupledMixed` | fireFoam with a surface film over a pyrolysis region |
 | `fixedFluxExtrapolatedPressure` |  |
 | `fixedFluxPressure` |  |
 | `fixedGradient` |  |

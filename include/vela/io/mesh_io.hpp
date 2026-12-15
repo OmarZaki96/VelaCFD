@@ -32,6 +32,9 @@ struct Zone {
     std::string type;  // cellZone, faceZone, pointZone
     std::vector<label> labels;
     std::vector<bool> flipMap;  // faceZone only
+    // faceZone: false when the zone has no orientation (OpenFOAM 13 writes
+    // and reads it without a flipMap).
+    bool oriented = true;
 };
 
 // Data from polyMesh that is not part of the topology itself.
@@ -87,9 +90,11 @@ void writePoints(const std::vector<Vec3>& points, const std::string& polyMeshDir
                  const WriteOptions& opts = {}, const std::string& object = "points");
 
 // Write a cellZones / faceZones / pointZones file (labelsKey cellLabels,
-// faceLabels or pointLabels).
+// faceLabels or pointLabels). `foundation`: OpenFOAM 13's form (no `type`
+// entry, no flipMap for a face zone without orientation).
 void writeZones(const std::vector<Zone>& zones, const std::string& path, const char* className, const char* labelsKey,
-                const WriteOptions& opts = {}, const std::string& location = "constant/polyMesh");
+                const WriteOptions& opts = {}, const std::string& location = "constant/polyMesh",
+                bool foundation = false);
 
 // True for patch types OpenFOAM treats as constraint types (empty, cyclic,
 // symmetryPlane, wedge, processor, ...).

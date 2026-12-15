@@ -28,7 +28,6 @@
 #include "vela/solvers/compressible.hpp"
 #include "vela/solvers/compressible_inter.hpp"
 #include "vela/solvers/compressible_multiphase_inter.hpp"
-#include "vela/solvers/ico_reacting_multiphase_inter.hpp"
 #include "vela/solvers/dns.hpp"
 #include "vela/solvers/dpm.hpp"
 #include "vela/solvers/drift_flux.hpp"
@@ -36,9 +35,12 @@
 #include "vela/solvers/electromagnetics.hpp"
 #include "vela/solvers/engine.hpp"
 #include "vela/solvers/fire.hpp"
+#include "vela/solvers/ico_reacting_multiphase_inter.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/inter.hpp"
 #include "vela/solvers/inter_condensating_evaporating.hpp"
+#include "vela/solvers/inter_iso.hpp"
+#include "vela/solvers/inter_mixing.hpp"
 #include "vela/solvers/inter_phase_change.hpp"
 #include "vela/solvers/lagrangian.hpp"
 #include "vela/solvers/md.hpp"
@@ -53,8 +55,6 @@
 #include "vela/solvers/solid_displacement.hpp"
 #include "vela/solvers/sonic_liquid.hpp"
 #include "vela/solvers/two_liquid_mixing.hpp"
-#include "vela/solvers/inter_iso.hpp"
-#include "vela/solvers/inter_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
 #include "vela/utilities/ansys_to_foam.hpp"
@@ -73,6 +73,7 @@
 #include "vela/utilities/create_external_coupled_patch_geometry.hpp"
 #include "vela/utilities/create_patch.hpp"
 #include "vela/utilities/create_zero_directory.hpp"
+#include "vela/utilities/create_zones.hpp"
 #include "vela/utilities/dat_to_foam.hpp"
 #include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/deformed_geom.hpp"
@@ -128,7 +129,6 @@
 #include "vela/utilities/refine_hex_mesh.hpp"
 #include "vela/utilities/refine_mesh.hpp"
 #include "vela/utilities/refine_wall_layer.hpp"
-#include "vela/utilities/split_cells.hpp"
 #include "vela/utilities/refinement_level.hpp"
 #include "vela/utilities/remove_faces.hpp"
 #include "vela/utilities/renumber_mesh.hpp"
@@ -141,6 +141,7 @@
 #include "vela/utilities/single_cell_mesh.hpp"
 #include "vela/utilities/smap_to_foam.hpp"
 #include "vela/utilities/snappy_hex_mesh.hpp"
+#include "vela/utilities/split_cells.hpp"
 #include "vela/utilities/split_mesh.hpp"
 #include "vela/utilities/split_mesh_regions.hpp"
 #include "vela/utilities/star4_to_foam.hpp"
@@ -399,7 +400,8 @@ const std::vector<Application> applications = {
     {"compressibleMultiphaseInterFoam", Kind::compressibleMultiphaseInter,
      "N compressible non-isothermal immiscible fluids, VOF with MULES and pairwise surface tension (laminar, RAS)"},
     {"icoReactingMultiphaseInterFoam", Kind::icoReactingMultiphaseInter,
-     "N incompressible non-isothermal phases with species, VOF with MULES, Lee mass transfer, melting solids (laminar, RAS)"},
+     "N incompressible non-isothermal phases with species, VOF with MULES, Lee mass transfer, melting solids (laminar, "
+     "RAS)"},
     {"rhoPorousSimpleFoam", Kind::rhoPorousSimple,
      "steady compressible, SIMPLE, with porosity zones (pressure-explicit and implicit; laminar, RAS, LES)"},
     {"rhoPimpleAdiabaticFoam", Kind::rhoPimpleAdiabatic,
@@ -523,6 +525,7 @@ void printHelp() {
               << "  flattenMesh      flatten the front and back planes of a 2-D mesh\n"
               << "  rotateMesh       rotate the mesh and its vector/tensor fields from one vector onto another\n"
               << "  setsToZones      make zones from the sets of the same name (constant/polyMesh/sets)\n"
+              << "  createZones      generate cell, face and point zones (OpenFOAM 13 system/createZonesDict)\n"
               << "  mergeOrSplitBaffles merge baffles (pairs of boundary faces) into internal faces\n"
               << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
@@ -636,7 +639,19 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     if (module == "incompressibleMultiphaseVoF") return "multiphaseInterFoam";
     if (module == "compressibleMultiphaseVoF") return "compressibleMultiphaseInterFoam";
     if (module == "incompressibleDriftFlux") return "driftFluxFoam";
-    if (module == "multicomponentFluid") return "reactingFoam";
+    if (module == "multicomponentFluid") {
+        // v1912 splits the module by thermo and gravity: reactingFoam
+        // (hePsiThermo), rhoReactingFoam (heRhoThermo) and
+        // rhoReactingBuoyantFoam (heRhoThermo with constant/g, p_rgh).
+        std::string type;
+        try {
+            const io::Dictionary pp = io::readDictionary(caseDir + "/constant/physicalProperties");
+            if (const io::Dictionary* tt = pp.findDict("thermoType")) tt->readIfPresent("type", type);
+        } catch (const std::exception&) {
+        }
+        if (type != "heRhoThermo" || steady) return "reactingFoam";
+        return hasG ? "rhoReactingBuoyantFoam" : "rhoReactingFoam";
+    }
     if (module == "XiFluid") return "XiFoam";
     if (module == "shockFluid") return "rhoCentralFoam";
     if (module == "multiphaseEuler") return "multiphaseEulerFoam";
@@ -661,6 +676,33 @@ std::string applicationOf(const std::string& caseDir) {
     if (unset) unsetenv("FOAM_EXECUTABLE");
     std::string module;
     c.dict.readIfPresent("solver", module);
+    // OpenFOAM Foundation foamMultiRun: regionSolvers { <region> <module>; }.
+    if (const io::Dictionary* rs = c.dict.findDict("regionSolvers");
+        rs && (c.application.empty() || c.application == "foamMultiRun") && module.empty()) {
+        for (const io::Entry* e : rs->entries()) {
+            const std::string m = e->isStream() ? rs->get<std::string>(e->keyword()) : "";
+            if (m != "fluid" && m != "solid")
+                io::refuse("foundationDialect", caseDir + "/system/controlDict: regionSolvers: region " + e->keyword() +
+                                                    " uses module " + m +
+                                                    " (fluid and solid regions run as chtMultiRegionFoam)");
+        }
+        bool steady = false;
+        for (const io::Entry* e : rs->entries()) {
+            if (rs->get<std::string>(e->keyword()) != "fluid") continue;
+            try {
+                const io::Dictionary s = io::readDictionary(caseDir + "/system/" + e->keyword() + "/fvSchemes");
+                if (const io::Dictionary* d = s.findDict("ddtSchemes"); d && d->findEntry("default")) {
+                    const io::TokenList& t = d->lookupStream("default");
+                    steady = !t.empty() && t[0].isWord("steadyState");
+                }
+            } catch (const std::exception&) {
+            }
+        }
+        const std::string app = steady ? "chtMultiRegionSimpleFoam" : "chtMultiRegionFoam";
+        io::setFoundationDialect(true);
+        std::cout << "OpenFOAM Foundation foamMultiRun (regionSolvers): running as " << app << "\n";
+        return app;
+    }
     if (c.application.empty() && module.empty())
         throw std::runtime_error(caseDir + "/system/controlDict: no `application` entry; pass -solver <name>");
     if (c.application.empty() || c.application == "foamRun") {
@@ -943,6 +985,8 @@ int main(int argc, char** argv) {
         return utilities::runSubsetMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "changeDictionary")
         return utilities::runChangeDictionary(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "createZones")
+        return utilities::runCreateZones(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createBaffles")
         return utilities::runCreateBaffles(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfacePointMerge")

@@ -120,10 +120,9 @@ MultiphaseInterSolver::~MultiphaseInterSolver() = default;
 
 void MultiphaseInterSolver::readMultiphase() {
     log_ << "Reading transportProperties\n\n";
-    const std::string file = case_.dir() + "/constant/transportProperties";
-    if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
+    std::string file;
     static thread_local io::Dictionary tp;  // kept alive for the unread-keyword scan
-    tp = io::readDictionary(file, case_.parseOptions());
+    tp = io::readPhaseTransportProperties(case_.dir(), case_.parseOptions(), file, true);
     io::notices().watch(tp, file, {});
     transportDict_ = &tp;
 
@@ -187,8 +186,17 @@ void MultiphaseInterSolver::readMultiphaseControls() {
     // alphaControls: solverDict("alpha"); MULES reads each phase's own.
     const std::string alphaKey = "alpha";
     const io::Dictionary& ad = io::solverDict(case_.fvSolution(), alphaKey);
-    nAlphaSubCycles_ = ad.get<label>("nAlphaSubCycles");
-    cAlpha_ = ad.get<scalar>("cAlpha");
+    const bool foundation = io::foundationDialect();
+    nAlphaSubCycles_ = foundation ? ad.getOrDefault<label>("nAlphaSubCycles", 1) : ad.get<label>("nAlphaSubCycles");
+    cAlpha_ = foundation ? ad.getOrDefault<scalar>("cAlpha", 0) : ad.get<scalar>("cAlpha");
+    // OpenFOAM Foundation's alpha nCorrectors (io::Case gives it as
+    // nAlphaCorr) has no v1912 multiphaseInterFoam counterpart.
+    if (const io::Entry* e = ad.findEntry("nAlphaCorr"); e && foundation) {
+        e->markUsed();
+        if (ad.get<label>("nAlphaCorr") != 1)
+            io::notices().approximated(ad.sourceName(), "nCorrectors",
+                                       "multiphaseInterFoam (v1912) solves the phase fractions once per step");
+    }
     if (nAlphaSubCycles_ < 1) throw std::runtime_error(ad.sourceName() + ": nAlphaSubCycles must be at least 1");
     for (Phase& ph : phases_) {
         const std::string key = "alpha." + ph.name;
@@ -228,6 +236,22 @@ void MultiphaseInterSolver::readPhaseFractions() {
             if (ph.alpha->patchField(i).type() != "alphaContactAngle") continue;
             const io::PatchFieldData& pd = ph.data.patches.at(static_cast<std::size_t>(i));
             const io::Entry* te = pd.dict.findEntry("thetaProperties");
+            // OpenFOAM Foundation: contactAngleProperties { <other phase> { theta0 ...; } ... }.
+            if (const io::Dictionary* cp = pd.dict.findDict("contactAngleProperties"); cp && !te) {
+                for (const io::Entry* e : cp->entries()) {
+                    if (!e->isDict()) continue;
+                    e->markUsed();
+                    const io::Dictionary& d = e->dict();
+                    ThetaProps tp;
+                    tp.first = ph.name;
+                    tp.theta0 = entryValue(d, "theta0");
+                    tp.uTheta = d.found("uTheta") ? entryValue(d, "uTheta") : scalar(0);
+                    tp.thetaA = d.found("thetaA") ? entryValue(d, "thetaA") : scalar(0);
+                    tp.thetaR = d.found("thetaR") ? entryValue(d, "thetaR") : scalar(0);
+                    ph.theta[static_cast<std::size_t>(i)][pairKey(ph.name, e->keyword())] = tp;
+                }
+                continue;
+            }
             if (!te || !te->isStream())
                 throw std::runtime_error(name + ": patch " + pd.name + ": alphaContactAngle needs thetaProperties");
             io::TokenStream ts(te->stream(), name + ": patch " + pd.name + ": thetaProperties");
