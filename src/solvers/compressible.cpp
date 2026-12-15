@@ -190,6 +190,9 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
           return s;
       }()) {
     transient_ = algorithm_ != "SIMPLE";
+    // OpenFOAM 13 (Foundation) cases: its viscous stress form and, for e,
+    // its pressure work div(phi, p/rho).
+    foundationStress_ = foundationPressureWork_ = io::foundationDialect();
     buoyant_ = buoyant;
     cnMotion_ = crankNicolsonMotion;
     rhoIO_ = rhoIO;
@@ -1214,7 +1217,24 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
             const fv::volScalarField divK = explicitConvection(*phi_, *K_, "div(phi,K)");
             E.addSource(divK.internal(), -1);
         }
-        if (isE) {
+        if (isE && foundationPressureWork_) {
+            // OpenFOAM 13 fluid: + fvc::div(phi, p/rho) with the
+            // div(phi,(p|rho)) scheme (v1912: div(phi/rho_f, p)).
+            fv::volScalarField pByRho = scalarTemp(ctx, "(p|rho)");
+            {
+                const scalar* pc = pt_->internal().data();
+                const scalar* pb = pt_->boundary().data();
+                const scalar* rc = rho_->internal().data();
+                const scalar* rb = rho_->boundary().data();
+                scalar* oc = pByRho.internal().data();
+                scalar* ob = pByRho.boundary().data();
+                parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { oc[c] = pc[c] / rc[c]; });
+                parallel_for(static_cast<label>(pByRho.boundary().size()), VELA_LAMBDA(label b) { ob[b] = rb[b] != 0 ? pb[b] / rb[b] : scalar(0); });
+                pByRho.updateGhosts();
+            }
+            const fv::volScalarField divp = explicitConvection(*phi_, pByRho, "div(phi,(p|rho))");
+            E.addSource(divp.internal(), -1);
+        } else if (isE) {
             // + fvc::div(phi/interpolate(rho), p, "div(phiv,p)")
             const fv::surfaceScalarField rhof = fv::fvc::interpolate(*rho_);
             fv::surfaceScalarField phiv(ctx, "phiv", scalar(0));

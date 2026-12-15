@@ -758,7 +758,10 @@ void Case::reloadSystem() {
             }
         }
         if (div && !steady) {
-            if (const Entry* e = div->findEntry("div(phi,(p|rho))"); e && e->isStream() && !div->found("div(phiv,p)")) {
+            // OpenFOAM 13 solvers convect p/rho itself (CompressibleSolver's
+            // foundationPressureWork_); the translation is for other readers.
+            if (const Entry* e = div->findEntry("div(phi,(p|rho))");
+                e && e->isStream() && !div->found("div(phiv,p)") && !foundationDialect()) {
                 e->markUsed();
                 div->set("div(phiv,p)", e->stream());
                 notices().approximated(schemes, "divSchemes/div(phi,(p|rho))",

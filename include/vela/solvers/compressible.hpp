@@ -410,6 +410,8 @@ protected:
     // interpolate(dev2(T(grad U))))) (v1912 interpolates the product). Set
     // by the solvers validated against OpenFOAM 13 itself.
     bool foundationStress_ = false;
+    // OpenFOAM 13 fluid pressure work: fvc::div(phi, p/rho) for e.
+    bool foundationPressureWork_ = false;
     label inert_ = -1;
     std::unique_ptr<thermo::Chemistry> chemistry_;
     thermo::ChemistrySettings chem_;
