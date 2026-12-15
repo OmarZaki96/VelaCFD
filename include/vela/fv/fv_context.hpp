@@ -160,6 +160,16 @@ public:
     void setOldTimeBoundary(OldBoundaryFn f) { oldBoundary_ = std::move(f); }
     const void* oldTimeBoundary(const std::string& name) const { return oldBoundary_ ? oldBoundary_(name) : nullptr; }
     const VolField<scalar>* turbulenceNuField() const { return turbulenceNuField_; }
+    // Boundary values (all boundary faces, an Array<T> of the field's type)
+    // of a field's old level read from a restart's <name>_0 file. Conditions
+    // that keep their own old values (advective) start from them.
+    void setRestartOldBoundary(const std::string& name, std::shared_ptr<const void> b) {
+        restartOldBoundary_[name] = std::move(b);
+    }
+    const void* restartOldBoundary(const std::string& name) const {
+        auto it = restartOldBoundary_.find(name);
+        return it == restartOldBoundary_.end() ? nullptr : it->second.get();
+    }
     double turbulenceNu() const { return turbulenceNu_; }
 
     // Gravity of the p_rgh solvers (constant/g and the reference level
@@ -194,6 +204,10 @@ public:
     const VolField<Vec3>* vectorField(const std::string& name) const;
     const SurfaceField<scalar>* surfaceScalar(const std::string& name) const;
     const VolField<Tensor>* tensorField(const std::string& name) const;
+    // Every registered field, by registered name (aliases included).
+    const std::map<std::string, const VolField<scalar>*>& scalarFields() const { return scalars_; }
+    const std::map<std::string, const VolField<Vec3>*>& vectorFields() const { return vectors_; }
+    const std::map<std::string, const VolField<Tensor>*>& tensorFields() const { return tensors_; }
 
     // The flux of a coupled region on the patch sampled by a mapped patch
     // (mappedFlowRate's nbrPhi): one value per face of `patchi`, host
@@ -265,6 +279,7 @@ private:
     const void* thermoCpOwner_ = nullptr;
     PatchCpFn thermoCp_;
     OldBoundaryFn oldBoundary_;
+    std::map<std::string, std::shared_ptr<const void>> restartOldBoundary_;
     Vec3 g_{};
     double ghRef_ = 0;
     bool hasGravity_ = false;

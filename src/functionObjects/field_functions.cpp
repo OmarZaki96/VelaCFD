@@ -519,6 +519,10 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
                                            s);
         }
     }
+    if (fixedLocations_ && patch_ && host.meshMoving()) {
+        io::notices().approximated(file, scope + "/fixedLocations",
+                                   "patchProbes keep the faces found at the start on a moving mesh");
+    }
     io::notices().ignored(dict, "includeOutOfBounds", "points outside the mesh are written as -1e+300");
 
     // Files of fields made by other function objects start at the time they
@@ -645,11 +649,11 @@ std::vector<T> Probes::sample(const fv::VolField<T>& f) const {
 }
 
 void Probes::write() {
-    if (fixedLocations_ && !patch_ && !movedNoticed_ && host_.context().meshMoves() > 0) {
-        movedNoticed_ = true;
-        io::notices().approximated(dict_.sourceName(), "functions/" + name_,
-                                   "probes keep the cells found on the initial mesh when it moves (OpenFOAM v1912 "
-                                   "finds them again after each motion unless fixedLocations is false)");
+    // OpenFOAM probes::movePoints: with fixedLocations the cells holding the
+    // points are found again on the moved mesh.
+    if (!patch_ && fixedLocations_ && host_.meshMoving() && locatedAt_ != host_.timeIndex()) {
+        locate(true);
+        locatedAt_ = host_.timeIndex();
     }
     const int P = host_.caseRef().control().writePrecision;
     const int w = P + 7;
@@ -1055,7 +1059,7 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         bool internalFace = false;
         for (label f : zoneFaces_) internalFace = internalFace || f < ctx.nInternalFaces();
         for (const auto& f : fields_) {
-            if (f != host.phi().name() && internalFace) {
+            if (f != host.phi().name() && !host.findSurfaceField(f) && internalFace) {
                 throw std::runtime_error(dict.path() + ": faceZone values of " + f +
                                          " on internal faces (volume fields have no values there; OpenFOAM v1912 "
                                          "stops too): use the flux " +

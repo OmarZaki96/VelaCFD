@@ -88,6 +88,13 @@ env = { VELA_SKIP_CASES = "^(pitzDaily.*|simpleRotor|twoSimpleRotors|overCylinde
 estimate = 1300
 
 [[gate]]
+name = "restart"
+title = "Restarts with backward and Crank-Nicolson ddt (_0 and ddt0 files) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/restart_validation.sh"
+estimate = 200
+
+[[gate]]
 name = "compressible-1"
 title = "Compressible solver validation against OpenFOAM (part 1)"
 shard = "compressible-1"
@@ -630,6 +637,20 @@ title = "Expression boundary conditions (exprFixedValue, exprMixed) against Open
 shard = "solvers-2"
 script = "tests/solvers/expr_bc_validation.sh"
 estimate = 3
+
+[[gate]]
+name = "movingSampling"
+title = "probes and surfaces on a moving mesh validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/functionObjects/moving_sampling_openfoam_validation.sh"
+estimate = 20
+
+[[gate]]
+name = "vofFunctionObjects"
+title = "Function objects on rhoPhi in the VOF solvers validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/multiphase/vof_function_objects_openfoam_validation.sh"
+estimate = 25
 
 [[gate]]
 name = "activeBaffle"

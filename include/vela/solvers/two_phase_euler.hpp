@@ -188,6 +188,12 @@ public:
         Array<scalar> alpha0, alpha0B, rho0, rho0B, K0, phi0;
         Array<Vec3> U0B;
         bool hasAlpha0 = false;
+        // Crank-Nicolson: the old-old levels (cells), each created as a copy
+        // of the old level where OpenFOAM first asks for it, then shifted at
+        // every time step.
+        OldOld<scalar> alpha00, rho00, K00, he00;
+        std::vector<OldOld<scalar>> Y00;  ///< CN: per specie (multi-component phases)
+        OldOld<Vec3> U00;
         // Momentum transport (constant/turbulenceProperties.<phase>; null
         // for laminar Stokes, formed in the momentum equation), with what it
         // reads from the solver: alpha rho and nu = mu/rho, on cells and
@@ -568,7 +574,9 @@ public:
     void updateKineticEnergy(int i);
     // DDtU.H.
     void lazyFirstKinematics();
-    void substantiveDerivative(int i, bool mrf = true);
+    // u0: the old velocity to use instead of U's (a Crank-Nicolson restart's
+    // createDDtU.H, which sees U_0).
+    void substantiveDerivative(int i, bool mrf = true, const Array<Vec3>* u0 = nullptr);
     // p_rgh = p - rho gh on cells and the boundary faces that take
     // assignments.
     void pRghFromP();
@@ -674,6 +682,10 @@ public:
 
     // Public (not protected/private) for nvcc's device lambdas, as above.
     void extraWriteData(std::vector<io::FieldData>& data) const override;
+    // Crank-Nicolson: the ddt0(...) fields and the <field>_0 files OpenFOAM
+    // writes (replacing the generic old-time output), and their restart.
+    void appendOldTimeData(std::vector<io::FieldData>& data) const override;
+    void readExtraRestartOldTimes() override;
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     bool populationBalanceView(const std::string& name, functionObjects::PopulationBalanceView& out) const override;
     bool phaseForceFields(const std::string& phase, std::vector<io::FieldData>& out) override;
@@ -700,6 +712,19 @@ private:
     MBlending mblending_[8];
     scalar deltaN_ = 0;
     bool reacting_ = false;
+    // Set while the phase-system constructor state is built (reacting
+    // isothermal d is still its d0 initial value there).
+    bool ctorDiameters_ = false;
+    bool deferFirstDUDt_ = false;  ///< CN: phase 1's first DUDt after its momentum matrix
+    /// CN, reactingMultiphaseEulerFoam: per phase, the virtual-mass
+    /// coefficient of each pair's fvm::ddt(U) in OpenFOAM's order (every
+    /// one advances ddt0(U)).
+    std::vector<std::vector<Array<scalar>>> cnVmUses_;
+    Array<Vec3> cnVmZ_;
+    /// CN, reactingMultiphaseEulerFoam, first outer corrector of a run:
+    /// ddt0(U) after each fvm::ddt(U) that comes before the phase's lazy
+    /// first DUDt (which then advances ddt0(U) once more).
+    std::vector<std::vector<Array<Vec3>>> cnZSnap_;
     // populationBalanceTwoPhaseSystem: one population balance with one
     // velocity group (the phase whose diameterModel is velocityGroup).
     struct PopulationBalance {
@@ -796,6 +821,10 @@ private:
     // p_rgh's old level: OpenFOAM stores it the first time the pressure
     // equation asks for it, after p_rgh = p - rho gh of the first corrector.
     Array<scalar> pRghOld_;
+    // Crank-Nicolson (twoPhaseEulerFoam): the ddt scheme is CrankNicolson,
+    // and the old-old levels of p_rgh and p.
+    bool cn_ = false;
+    OldOld<scalar> pRgh00_, p00_;
     bool hasPRghOld_ = false;
     // reactingEulerFoam's dpdt (enthalpy phases) and p.oldTime().
     Array<scalar> dpdt_, pOld_;

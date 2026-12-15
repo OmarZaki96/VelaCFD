@@ -842,8 +842,8 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
     // Face values are the patch values; point values (interpolate true) are
     // cellPoint's.
     const std::string scheme = dict.getOrDefault<std::string>("interpolationScheme", "cell");
-    // Surfaces are cut once (static mesh), so sampling at execute times
-    // changes nothing; fields made by other function objects are never
+    // Surfaces are cut at construction and again at writes after the mesh
+    // moved, so sampling at execute times changes nothing; fields made by other function objects are never
     // removed (they are recomputed when those run).
     dict.findEntry("sampleOnExecute");
     dict.findEntry("removeFieldsOnExecute");
@@ -861,7 +861,22 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
         if (a == std::string::npos || b == std::string::npos || b < a) throw expected();
         parsed = io::parseDictionary(text.substr(a + 1, b - a - 1), dict.path() + "/surfaces");
     }
-    const io::Dictionary& surfaces = se->isDict() ? se->dict() : parsed;
+    surfacesDict_ = se->isDict() ? se->dict() : parsed;
+    scheme_ = scheme;
+    build();
+}
+
+// Cuts the surfaces on the current mesh (again after the mesh moved: v1912
+// sampledSurfaces::movePoints expires them, and they are cut anew at the
+// next write).
+void Surfaces::build() {
+    Host& host = host_;
+    const io::Dictionary& surfaces = surfacesDict_;
+    const std::string& scheme = scheme_;
+    const std::string file = dict_.sourceName();
+    const std::string scope = "functions/" + name_;
+    surfaces_.clear();
+    cellPoint_.reset();
     const fv::FvContext& ctx = host.context();
     const MeshGeometry& geo = ctx.mesh().hostGeometry();
     for (const io::Entry* e : surfaces.entries()) {
@@ -1068,8 +1083,8 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
             for (const io::Entry* x : d.entries()) x->markUsed();
             continue;
         }
-        // triangulate false is what is written; true (the default) is not done.
-        if (d.getOrDefault<bool>("triangulate", true)) {
+        // v1912 sampledPatch: triangulate defaults to false (faces as they are).
+        if (d.getOrDefault<bool>("triangulate", false)) {
             io::notices().ignored(d, "triangulate", "patch faces are written as they are");
         }
         Surface s;
@@ -1213,6 +1228,10 @@ std::vector<T> gatherInOrder(const std::vector<T>& mine, std::size_t width, std:
 }  // namespace
 
 void Surfaces::write() {
+    if (host_.meshMoving() && builtAt_ != host_.timeIndex() && (!disabled_ || noFormat_)) {
+        build();
+        builtAt_ = host_.timeIndex();
+    }
     if (disabled_) return;
     const int P = host_.caseRef().control().writePrecision;
     const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();

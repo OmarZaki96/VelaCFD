@@ -157,11 +157,16 @@ void IncompressibleSolver::setupMeshMotion() {
         const fv::DdtScheme ds = schemes_.ddt("ddt(" + U_->name() + ")");
         meshPhiPsi_ = ds.kind == fv::DdtScheme::Kind::CrankNicolson && crankNicolsonOnMovingMesh() ? ds.psi : scalar(-1);
         meshPhiOld_ = meshPhi_.clone();
-        meshPhiCNStart_ = -1;
-        if (crankNicolsonMeshPhi() && case_.hasField("meshPhiCN_0", startTimeName_))
-            io::refuse("dynamicMesh", startTimeName_ +
-                                          "/meshPhiCN_0: restarting a Crank-Nicolson run on a moving mesh is not "
-                                          "supported yet");
+        meshPhiCNStart_ = meshPhiCNHold_ = -1;
+        meshPhiCNExists_ = false;
+        // A restart: meshPhiCN_0 is read as a DDt0Field (full off-centring
+        // at once, not advanced in the start step).
+        if (crankNicolsonMeshPhi() && case_.hasField("meshPhiCN_0", startTimeName_)) {
+            meshPhiCN0_ = makeSurfaceField(*ctx_, case_.readField("meshPhiCN_0", startTimeName_)).values().clone();
+            meshPhiCNHold_ = time_->timeIndex();
+            meshPhiCNStart_ = meshPhiCNHold_ - 2;
+            meshPhiCNExists_ = true;
+        }
     }
     // createUfIfPresent.H: Uf from the file, else interpolate(U). (The
     // compressible solvers create rhoUf themselves.)
@@ -178,6 +183,21 @@ void IncompressibleSolver::setupMeshMotion() {
         parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { uf[f] = v.active(f) != 0 ? ui[f] : Vec3{}; });
     }
     UfOld_ = Uf_.clone();
+    // A Crank-Nicolson restart: Uf_0 (written once Uf keeps an old-old
+    // level) and V0 (fvMesh reads it and creates V00 as a copy at once).
+    if (crankNicolsonMeshPhi() && case_.hasField("meshPhiCN_0", startTimeName_)) {
+        if (!momentumUf_ && case_.hasField("Uf_0", startTimeName_)) {
+            UfOld_.assign(readSurfaceVectorValues(*ctx_, case_.readField("Uf_0", startTimeName_)));
+            nOldUf_ = 1;
+        }
+        const std::string vf = case_.dataDir() + "/" + startTimeName_ + "/V0";
+        if (io::fileExists(vf)) {
+            const io::Dictionary d = io::readDictionary(vf);
+            const std::vector<double> v0 = io::readPatchEntry(d, "value", 1, static_cast<std::size_t>(ctx_->nCells()));
+            mesh_->presetOldVolumes(std::vector<scalar>(v0.begin(), v0.end()));
+            mesh_->requestV00();
+        }
+    }
     // A restart of a backward run: OpenFOAM writes the previous levels of
     // U and Uf (U_0, Uf_0) and the volumes before the last move (V0), which
     // become the old-old levels of the first step.
@@ -205,14 +225,15 @@ const Array<scalar>& IncompressibleSolver::ddtMeshPhi(long long timeIndex) {
     const label nf = ctx_->nFaces();
     const long long ti = timeIndex >= 0 ? timeIndex : time_->timeIndex();
     const scalar oc = meshPhiPsi_;
-    if (meshPhiCNStart_ < 0 || meshPhiCN0_.size() != nf) {
+    if (!meshPhiCNExists_ || meshPhiCN0_.size() != nf) {
         // Created now (zero, stamped with this time index): not evaluated
         // in this time step.
-        meshPhiCNStart_ = ti;
+        meshPhiCNStart_ = meshPhiCNHold_ = ti;
+        meshPhiCNExists_ = true;
         meshPhiCN0_ = Array<scalar>(nf);
         scalar* m0 = meshPhiCN0_.data();
         parallel_for(nf, VELA_LAMBDA(label f) { m0[f] = 0; });
-    } else if (ti != meshPhiCNStart_) {
+    } else if (ti != meshPhiCNHold_) {
         // meshPhiCN_0 = coef0 meshPhi.oldTime() - ocCoeff meshPhiCN_0
         const scalar c0 = ti > meshPhiCNStart_ + 1 ? 1 + oc : scalar(1);
         scalar* m0 = meshPhiCN0_.data();
@@ -229,10 +250,20 @@ const Array<scalar>& IncompressibleSolver::ddtMeshPhi(long long timeIndex) {
     return meshPhiCN_;
 }
 
+void IncompressibleSolver::restartMovingWalls() {
+    // A restart of a moving mesh (meshPhi read, so the mesh is moving and
+    // changing from the start): interFoam's initial CorrectPhi evaluates
+    // the patches that fix U (correctUphiBCs). The old points are the
+    // points then, so movingWallVelocity takes only the normal mesh-flux
+    // velocity. Those values are what the first step's body forces see.
+    if (!meshMoving() || !case_.hasField("meshPhi", startTimeName_)) return;
+    if (updateMovingWallVelocity(true)) U_->correctFixedValueBoundaries();
+}
+
 // movingWallVelocity: Up = (Cf - Cf0)/deltaT with its normal component
 // replaced by the mesh flux's, Un = meshPhi/|Sf| (fvc::meshPhi(U), one call
-// per patch).
-bool IncompressibleSolver::updateMovingWallVelocity() {
+// per patch). atRest: the old face centres are the current ones (Up = Un n).
+bool IncompressibleSolver::updateMovingWallVelocity(bool atRest) {
     const double dt = time_->deltaT();
     const MeshGeometry& g = mesh_->hostGeometry();
     const std::vector<Vec3>& cf0 = mesh_->oldFaceCentres();
@@ -248,7 +279,7 @@ bool IncompressibleSolver::updateMovingWallVelocity() {
         std::vector<Vec3> up(static_cast<std::size_t>(mp->size()));
         for (label k = 0; k < mp->size(); ++k) {
             const label f = s0 + k;
-            const Vec3 Uc = (g.faceCentres[f] - cf0[f]) / static_cast<scalar>(dt);
+            const Vec3 Uc = atRest ? Vec3{} : (g.faceCentres[f] - cf0[f]) / static_cast<scalar>(dt);
             const scalar magSf = mag(g.faceAreas[f]);
             const Vec3 n = g.faceAreas[f] / magSf;
             const scalar Un = mph[f] / (magSf + kVSmallMotion);
@@ -364,11 +395,11 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
 
     // meshPhi = swept volume / deltaT (zero on empty faces).
     const fv::FvView v = ctx_->view();
-    // meshPhi.oldTime(): the mesh flux of the previous time step.
-    if (newStep && crankNicolsonMeshPhi()) meshPhiOld_ = meshPhi_.clone();
     {
         const scalar rDt = scalar(1) / static_cast<scalar>(dt);
         const scalar* sv = mesh_->sweptVolumes().data();
+        // fvMesh::phi().oldTime(): the mesh flux of the previous step.
+        if (newStep && crankNicolsonMeshPhi()) meshPhiOld_ = meshPhi_.clone();
         scalar* m = meshPhi_.data();
         parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { m[f] = v.active(f) != 0 ? sv[f] * rDt : scalar(0); });
         // fvc::meshPhi(U): the backward scheme combines this step's and the
@@ -546,10 +577,33 @@ void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data
         mp.values() = meshPhi_.clone();
         data.push_back(toFieldData(mp, dimensions(0, 3, -1)));
     }
+    const fv::DdtScheme::Kind ddtU = schemes_.ddt("ddt(" + U_->name() + ")").kind;
+    if (meshMoving() && (ctx_->mesh().hasV00cn() || ddtU == fv::DdtScheme::Kind::backward)) {
+        // fvMesh writes V0 once V00 exists (backward or Crank-Nicolson).
+        io::FieldData v0;
+        v0.name = "V0";
+        v0.className = "volScalarField::Internal";
+        v0.nComponents = 1;
+        v0.dimensions = dimensions(0, 3, 0);
+        v0.internalUniform = false;
+        const std::vector<scalar> h = ctx_->mesh().V0().toHost();
+        v0.internal.assign(h.begin(), h.end());
+        data.push_back(std::move(v0));
+    }
+    if (meshPhiCNExists_ && meshPhiCN0_.size() == ctx_->nFaces()) {
+        fv::surfaceScalarField m0(*ctx_, "meshPhiCN_0");
+        m0.values() = meshPhiCN0_.clone();
+        data.push_back(toFieldData(m0, dimensions(0, 3, -1)));
+    }
     if (writeFaceVelocity_ && momentumUf_)
         data.push_back(toFieldData(*ctx_, "rhoUf", Uf_, dimensions(1, -2, -1)));
-    else if (writeFaceVelocity_)
+    else if (writeFaceVelocity_) {
         data.push_back(toFieldData(*ctx_, "Uf", Uf_, dimensions(0, 1, -1)));
+        // Uf_0 once Uf keeps an old-old level: backward from the first
+        // step, Crank-Nicolson from the second.
+        if ((ddtU == fv::DdtScheme::Kind::backward && nOldUf_ >= 1) || (crankNicolsonMeshPhi() && nOldUf_ >= 2))
+            data.push_back(toFieldData(*ctx_, "Uf_0", UfOld_, dimensions(0, 1, -1)));
+    }
     if (laplacianMotion_)
         for (auto& d : laplacianMotion_->writeData()) data.push_back(std::move(d));
     if (bodyMotion_) data.push_back(bodyMotion_->writeData());

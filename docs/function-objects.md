@@ -234,6 +234,13 @@ reported as approximated. The files
 `postProcessing/<name>/<startTime>/<field>` have OpenFOAM's layout, and
 points outside the mesh are marked `# Not Found` and written as -1e+300.
 
+On a moving mesh, `fixedLocations` (default true) finds the cells holding
+the points again after each motion, as OpenFOAM's probes::movePoints;
+`fixedLocations false` keeps the start cells, so the probes ride with the
+mesh (with `cellPoint`, the start mesh's weights are kept, reported as
+approximated). `patchProbes` keep their start faces on a moving mesh
+(approximated).
+
 ## surfaceFieldValue
 
 `regionType patch` (volume fields, `phi`, or another flux the solver
@@ -317,7 +324,12 @@ the v1912 tutorials), written to
 `FACE_DATA` header, then the face centre and the patch value of each face
 of the listed patches, in OpenFOAM's raw layout. With `interpolate true`
 the file has `POINT_DATA`: the patch points, in the order the faces first
-use them, with their cellPoint point values.
+use them, with their cellPoint point values. `triangulate true` on a
+patch surface is reported as ignored (the faces are written whole, as with
+v1912's default `triangulate false`).
+
+On a moving mesh every surface is cut again on the moved mesh before it
+is written, as OpenFOAM's sampledSurfaces::movePoints does.
 
 `type plane` (`planeType pointAndNormal`) cuts the cells as OpenFOAM v1912
 selects them (a cell is cut when two of its faces cross the plane; mesh

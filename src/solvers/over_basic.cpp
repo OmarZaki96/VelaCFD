@@ -15,6 +15,8 @@
 #include <ostream>
 #include <string>
 
+#include "euler_io.hpp"
+#include "overset_common.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
@@ -22,8 +24,6 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/solvers/basic.hpp"
 #include "vela/solvers/case_fields.hpp"
-#include "euler_io.hpp"
-#include "overset_common.hpp"
 
 namespace vela::solvers {
 

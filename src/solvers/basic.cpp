@@ -327,24 +327,24 @@ int PotentialSolver::run() {
     if (pPot_->needReference()) adjustPhi(phi);
 
     for (label pisoCorr = 1; pisoCorr <= nCorr; ++pisoCorr) {
-    // overPotentialFoam: each corrector starts from the flux of U.
-    if (overset_) phi.values() = fv::fvc::flux(U).values().clone();
-    // Non-orthogonal velocity potential corrector loop.
-    for (label corr = 0; corr <= nNonOrth; ++corr) {
-        // fvm::laplacian(1, Phi) == fvc::div(phi)
-        fv::fvScalarMatrix M =
-            fv::fvm::laplacian(scalar(1), Phi, schemes_.laplacian("laplacian(1,Phi)"), schemes_.grad("grad(Phi)"));
-        const auto divPhi = fv::fvc::div(phi);
-        M.addSource(divPhi.internal(), 1);
-        if (PhiRefCell >= 0) M.setReference(PhiRefCell, PhiRefValue);
-        logSolve(M.solve(linearSolver("Phi")));
-        if (corr == nNonOrth) {
-            const auto fl = M.flux();
-            scalar* ph = phi.values().data();
-            const scalar* f = fl.values().data();
-            parallel_for(ctx.nFaces(), VELA_LAMBDA(label i) { ph[i] -= f[i]; });
+        // overPotentialFoam: each corrector starts from the flux of U.
+        if (overset_) phi.values() = fv::fvc::flux(U).values().clone();
+        // Non-orthogonal velocity potential corrector loop.
+        for (label corr = 0; corr <= nNonOrth; ++corr) {
+            // fvm::laplacian(1, Phi) == fvc::div(phi)
+            fv::fvScalarMatrix M =
+                fv::fvm::laplacian(scalar(1), Phi, schemes_.laplacian("laplacian(1,Phi)"), schemes_.grad("grad(Phi)"));
+            const auto divPhi = fv::fvc::div(phi);
+            M.addSource(divPhi.internal(), 1);
+            if (PhiRefCell >= 0) M.setReference(PhiRefCell, PhiRefValue);
+            logSolve(M.solve(linearSolver("Phi")));
+            if (corr == nNonOrth) {
+                const auto fl = M.flux();
+                scalar* ph = phi.values().data();
+                const scalar* f = fl.values().data();
+                parallel_for(ctx.nFaces(), VELA_LAMBDA(label i) { ph[i] -= f[i]; });
+            }
         }
-    }
 
     // Continuity error = weighted average of |div(phi)|.
     {

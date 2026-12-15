@@ -1169,6 +1169,38 @@ void FluidThermo::rho(fv::volScalarField& rho) const {
     rho.updateGhosts();
 }
 
+void FluidThermo::rhoAt(const Array<scalar>& pCells, const Array<scalar>& pBoundary, Array<scalar>& rhoCells,
+                        Array<scalar>& rhoBoundary) const {
+    const MixtureView mv = mixtureView();
+    const label nc = ctx_.nCells(), nb = ctx_.nBoundaryFaces();
+    rhoCells = Array<scalar>(ctx_.nCellsWithGhosts());
+    rhoBoundary = Array<scalar>(nb);
+    const scalar* pc = pCells.data();
+    const scalar* pb = pBoundary.data();
+    const scalar* Tc = T_->internal().data();
+    const scalar* Tb = T_->boundary().data();
+    scalar* rc = rhoCells.data();
+    scalar* rb = rhoBoundary.data();
+    parallel_for(nb, VELA_LAMBDA(label b) { rb[b] = 0; });
+    const bool psiRho = !rho_;
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const ThermoProperties tp = mv.cell(c);
+            rc[c] = psiRho ? tp.psi(pc[c], Tc[c]) * pc[c] : tp.rho(pc[c], Tc[c]);
+        });
+    for (label i = 0; i < T_->nPatches(); ++i) {
+        const fv::PatchField<scalar>& pf = T_->patchField(i);
+        if (pf.size() == 0 || pf.isEmpty()) continue;
+        const label b0 = pf.boundaryStart();
+        parallel_for(
+            pf.size(), VELA_LAMBDA(label k) {
+                const label b = b0 + k;
+                const ThermoProperties tp = mv.face(b);
+                rb[b] = psiRho ? tp.psi(pb[b], Tb[b]) * pb[b] : tp.rho(pb[b], Tb[b]);
+            });
+    }
+}
+
 void FluidThermo::correctRho(const Array<scalar>& dCells, const Array<scalar>& dBoundary, scalar rhoMin,
                              scalar rhoMax) {
     if (!rho_) return;

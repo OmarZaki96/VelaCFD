@@ -72,6 +72,8 @@ public:
     double deltaT() const { return dt_; }
     double deltaT0() const { return dt0_; }
     long long timeIndex() const { return index_; }
+    // The time index of the start time (<start>/uniform/time, 0 without).
+    long long startTimeIndex() const { return startIndex_; }
     const std::string& timeName() const { return name_; }
     double userTimeScale() const { return userScale_; }
     // True while time + 0.5*deltaT < endTime (stopAt endTime).
@@ -210,6 +212,61 @@ struct PRghFluxes {
     std::unique_ptr<fv::surfaceScalarField> phiHbyA, phig;
 };
 
+// Crank-Nicolson state of one ddt term (OpenFOAM's DDt0Field "ddt0(...)"):
+// the off-centred time derivative on cells and boundary faces (or on faces
+// for a flux), and the time index of the step that created it.
+template <class T>
+struct CnDdt0 {
+    Array<T> c, b;
+    long long start = -1;
+    // OpenFOAM's timeIndex() of the DDt0Field: ddt0 is advanced at every
+    // use in a step other than this one (the creation step; the run's start
+    // step for a field read on a restart, whose start is -2).
+    long long index = -1;
+};
+// An old-old time level kept outside a VolField: OpenFOAM creates it as a
+// copy of the old level when a ddt scheme first asks for it, and shifts it
+// at every new time step from then on.
+template <class T>
+struct OldOld {
+    Array<T> v;
+    bool has = false;
+    // OpenFOAM writes <field>_0 once a time step stored the old levels while
+    // this one existed (and always for a <field>_0 read on a restart).
+    bool writeOld = false;
+    // A restart's <field>_0: the old-old level from the first step on.
+    Array<T> pending;
+    // oldTime().oldTime(): the level, created from `old` at the first call.
+    const T* use(const Array<T>& old) {
+        if (!has) {
+            v = old.clone();
+            has = true;
+        }
+        return v.data();
+    }
+    // At a new time step, before the old level is overwritten.
+    void shift(const Array<T>& previousOld) {
+        if (!pending.empty()) {
+            v = std::move(pending);
+            pending = Array<T>();
+            has = writeOld = true;
+        } else if (has) {
+            v = previousOld.clone();
+            writeOld = true;
+        }
+    }
+};
+// Coefficients of one Crank-Nicolson term in the current step:
+//   ddt(x) = rDtCoef*(x - x0) - oc*ddt0, with ddt0 first advanced (when
+//   evaluate) to rDtCoef0*(x0 - x00) - oc*ddt0.
+struct CnStep {
+    scalar rDtCoef = 0, rDtCoef0 = 0, oc = 0;
+    bool evaluate = false;
+    // Moving mesh: the old and old-old cell volumes (null on a static mesh).
+    const scalar* V0 = nullptr;
+    const scalar* V00 = nullptr;
+};
+
 class IncompressibleSolver {
 public:
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm);
@@ -312,6 +369,32 @@ public:
     bool logContinuityErrors_ = true;
 
     void storeOldTimes();
+    // OpenFOAM's readOldTimeIfPresent on a restart: every registered field
+    // with a <name>_0 file at the start time takes it as its old level (and
+    // phi phi_0), so the first backward step after a restart is the same
+    // second-order step OpenFOAM takes. Called once, before the time loop.
+    void readRestartOldTimes();
+    // For solvers that keep old levels outside the registered fields.
+    virtual void readExtraRestartOldTimes() {}
+    // True if a ddt term of `field` uses the backward or the Crank-Nicolson
+    // scheme (OpenFOAM then keeps two old levels and writes <field>_0).
+    bool ddtBackward(const std::string& field) const;
+    bool ddtCrankNicolson(const std::string& field) const;
+    // Crank-Nicolson: the state of term key (created zero at its first use)
+    // and the coefficients of a use of ddt scheme `term` in this step.
+    bool crankNicolson(const std::string& term) const;
+    CnStep cnStep(const std::string& term, long long start, long long index) const;
+    // (a flux key, ddtCorrDdt0(phi) or ddtCorrDdt0(phi.<phase>), lives on
+    // all faces).
+    CnDdt0<scalar>& cnScalar(const std::string& key, label nb);
+    CnDdt0<Vec3>& cnVector(const std::string& key, label nb);
+    // Crank-Nicolson restart state (OpenFOAM's ddt0(<field>),
+    // ddtCorrDdt0(U), ddtCorrDdt0(phi)): written with the fields and read
+    // back by readRestartOldTimes.
+    void appendCrankNicolsonData(std::vector<io::FieldData>& data) const;
+    void readCrankNicolsonRestart();
+    // The <name>_0 files of the written fields that keep two old levels.
+    virtual void appendOldTimeData(std::vector<io::FieldData>& data) const;
     // Crank-Nicolson history of the pressure equation's flux correction
     // (advanced on every call from the second step, as OpenFOAM does).
     void advanceDdtCorrCrankNicolson(scalar psi, scalar dt0);
@@ -403,13 +486,13 @@ public:
     const Array<scalar>& ddtMeshPhi(long long timeIndex = -1);
     // OpenFOAM's mesh.moving() with a Crank-Nicolson mesh flux: true once
     // the mesh flux has been asked for after a move.
-    bool ddtMeshPhiStarted() const { return meshPhiCNStart_ >= 0; }
+    bool ddtMeshPhiStarted() const { return meshPhiCNExists_; }
     bool crankNicolsonMeshPhi() const { return meshPhiPsi_ >= 0; }
     // movingWallVelocity's updateCoeffs on every such U patch (each calls
     // fvc::meshPhi(U) once). With a Crank-Nicolson ddt(U) the solvers call it
     // wherever OpenFOAM updates U's boundary coefficients.
     // Returns whether U has such a patch.
-    bool updateMovingWallVelocity();
+    bool updateMovingWallVelocity(bool atRest = false);
     // OpenFOAM's updateCoeffs/evaluate cycle of movingWallVelocity with a
     // Crank-Nicolson ddt(U): the coefficients update (one fvc::meshPhi(U)
     // call per patch) unless already updated since U's boundary was last
@@ -546,6 +629,8 @@ protected:
     // Further scalar fields for function objects and boundary conditions
     // (T, rho, alpha, ...).
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
+    // Further face-flux fields for function objects (rhoPhi).
+    virtual const fv::surfaceScalarField* findExtraSurfaceField(const std::string& /*name*/) const { return nullptr; }
     // The phaseForces function object's fields of one phase (reacting
     // Euler solvers); false if the solver has none.
     virtual bool phaseForceFields(const std::string& /*phase*/, std::vector<io::FieldData>& /*out*/) { return false; }
@@ -648,6 +733,10 @@ protected:
     // every later use, not once per step) and the last result.
     Array<scalar> meshPhiOld_, meshPhiCN0_, meshPhiCN_;
     long long meshPhiCNStart_ = -1;  // time index meshPhiCN_0 was created in
+    // the time index in which it is not advanced (its creation step; the
+    // start step when read on a restart, with meshPhiCNStart_ two before)
+    long long meshPhiCNHold_ = -1;
+    bool meshPhiCNExists_ = false;
     bool movingWallsCNUpdated_ = false, movingWallsCNAny_ = false;
     scalar meshPhiPsi_ = -1;         // ocCoeff of ddt(U); < 0: not Crank-Nicolson
     // fvc::meshPhi(U) with a backward ddt(U): c meshPhi - c00 (previous
@@ -667,6 +756,9 @@ protected:
     // flux, which correctPhiDivU_ points at.
     Array<scalar> correctPhiDivUOwned_;
     std::vector<scalar> meshPhiHost_;
+    // A restart of a moving mesh: the movingWallVelocity values at rest
+    // (OpenFOAM's initial correctUphiBCs).
+    void restartMovingWalls();
     // Adaptive refinement: the refinement engine (kept across rebuilds), the
     // mesh changed at the start of this time step, the solver was rebuilt
     // in this time step (run() continues it), and the state a rebuild
@@ -696,6 +788,14 @@ protected:
     Array<Vec3> cnCorrUf_;
     Array<scalar> cnCorrPhiUf() const;
     long long cnCorrIndex_ = -1, cnCorrSteps_ = 0;
+    // Crank-Nicolson flux correction: the time index of its first advance
+    // (v1912 creates phi's old-old level there, and writes phi_0 from the
+    // next step on), or 0 after a restart that read phi_0.
+    long long cnCorrFirstAdvance_ = -1;
+    bool cnCorrRestarted_ = false;
+    // Crank-Nicolson ddt0 fields by name.
+    std::map<std::string, CnDdt0<scalar>> cnScalar_;
+    std::map<std::string, CnDdt0<Vec3>> cnVector_;
     std::unique_ptr<fv::FvContext> ctx_;
     fv::FvSchemes schemes_;
     std::unique_ptr<RunTime> time_;
@@ -756,6 +856,10 @@ protected:
     // Coupled faces are FvMesh faces from nPolyInternalFaces on, in ghost order.
     const scalar* ddtCorrGhostMask();
     label nOldPhi_ = 0;
+    bool restartOldTimesRead_ = false;
+    // deltaT0 of <start>/uniform/time (0 without): OpenFOAM's Time holds it
+    // until the first time increment, so ddt terms evaluated at setup use it.
+    double restartDeltaT0_ = 0;
     Array<scalar> pPrevIter_, pPrevIterBoundary_;
 
     label pRefCell_ = -1;

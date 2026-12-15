@@ -10,6 +10,10 @@
 #                       blended SchillerNaumann drag, virtual mass,
 #                       isothermal air bubbles), tutorial settings, 0.25 s
 #   bubbleColumnLinear  as bubbleColumn with linear momentum convection
+#   bubbleColumnCN      as bubbleColumnLinear with CrankNicolson 0.9 (the
+#                       off-centred ddt terms of both momentum terms, DDtU
+#                       and the flux correction; the alpha sub-cycle's
+#                       old-old levels)
 #   bubbleColumnOuter   as bubbleColumnLinear with 3 outer correctors, 0.05 s
 #   bubbleColumnRelax   as bubbleColumnOuter with p_rgh relaxation 0.9
 #   bubbleColumnCyclic  as bubbleColumnLinear with cyclic side walls, 0.1 s
@@ -21,6 +25,8 @@
 #                       tension with interface compression, contact angles,
 #                       adjustable time step, totalPressure and
 #                       fluxCorrectedVelocity outlets), 0.05 s
+#   damBreak4phaseCN    damBreak4phase with CrankNicolson 0.9 (three alpha
+#                       sub-cycles, changing time steps), 0.02 s
 #   mixerVessel2D       four phases mixed by a rotor in an MRF zone (3072
 #                       cells, rotating blade walls), two time steps: the
 #                       tutorial diverges in OpenFOAM v1912 from the second
@@ -30,9 +36,10 @@
 # the solver iteration paths: at 1e-13 the light air (rho 1) drifts by 1e-9
 # in a few steps.
 #
-# Gates: every written time must agree within 1e-7 (bubbleColumnLinear) or
-# 1e-6 (damBreak4phase) of each field's largest reference value (alpha,
-# U and phi of every phase, p_rgh, p). The tutorial bubbleColumn uses
+# Gates: every written time must agree within 1e-7 (bubbleColumnLinear and
+# bubbleColumnCN) or 1e-6 (damBreak4phase, damBreak4phaseCN) of each
+# field's largest reference value (alpha, U and phi of every phase, p_rgh,
+# p). The tutorial bubbleColumn uses
 # limitedLinearV, whose limiter switches on the last bits of the velocity
 # differences: OpenFOAM's own result moves by 3e-7 when the water density
 # changes by one unit in the last place. That case is held to 1e-6 in the
@@ -129,6 +136,13 @@ makeCase bubbleColumn "$c" 0.25 0.05
 sed -i 's/Gauss limitedLinearV 1;/Gauss linear;/' "$c/system/fvSchemes"
 cases+=("bubbleColumnLinear 0.25")
 fieldsOf[bubbleColumnLinear]=$bubbleFields
+
+c="$WORK/bubbleColumnCN"
+makeCase bubbleColumn "$c" 0.25 0.05
+sed -i 's/Gauss limitedLinearV 1;/Gauss linear;/' "$c/system/fvSchemes"
+fd -entry ddtSchemes/default -set "CrankNicolson 0.9" "$c/system/fvSchemes"
+cases+=("bubbleColumnCN 0.25")
+fieldsOf[bubbleColumnCN]=$bubbleFields
 
 # bubbleColumnOuter: bubbleColumnLinear with 3 outer correctors and the
 # tutorial's 2 alpha sub-cycles, 0.05 s. OpenFOAM's sub-cycles store alpha's
@@ -230,6 +244,14 @@ gate[damBreak4phase]=1e-6
 fourFields="alpha.water alpha.oil alpha.mercury alpha.air U.water U.oil U.mercury U.air
     phi.water phi.oil phi.mercury phi.air p_rgh p"
 fieldsOf[damBreak4phase]=$fourFields
+
+c="$WORK/damBreak4phaseCN"
+makeCase damBreak4phase "$c" 0.02 0.01
+fd -entry maxAlphaCo -remove "$c/system/controlDict"
+fd -entry ddtSchemes/default -set "CrankNicolson 0.9" "$c/system/fvSchemes"
+cases+=("damBreak4phaseCN 0.02")
+gate[damBreak4phaseCN]=1e-6
+fieldsOf[damBreak4phaseCN]=$fourFields
 
 c="$WORK/mixerVessel2D"
 makeCase mixerVessel2D "$c" 0.00027 1

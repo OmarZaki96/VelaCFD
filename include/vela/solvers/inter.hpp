@@ -158,6 +158,10 @@ protected:
     void readSigma(const io::Dictionary& d, const std::string& file);
 
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    // v1912 registers the mass flux rhoPhi (surfaceFieldValue on it).
+    const fv::surfaceScalarField* findExtraSurfaceField(const std::string& name) const override {
+        return name == "rhoPhi" ? rhoPhi_.get() : nullptr;
+    }
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     void snapshotExtraData(std::vector<io::FieldData>& data) const override;
     const fv::volScalarField* laminarViscosityField() const override { return nu_.get(); }
@@ -235,7 +239,10 @@ protected:
     // the stored derivative ddt0(rho,U) with this step's coefficients.
     Array<scalar> rho00_;
     Array<Vec3> ddt0RhoU_;
-    long long rhoUCnIndex_ = -1, rhoUCnSteps_ = 0;
+    scalar rhoUCoef_ = 1, rhoUOffCentre_ = 0;
+    // Crank-Nicolson ddt0(rho,U): creation step (-2: read on a restart), the
+    // step without an advance (creation, or the restart's start).
+    long long rhoUCnIndex_ = -1, rhoUCnSteps_ = 0, rhoUCnStart_ = -1;
     // Crank-Nicolson momentum with Crank-Nicolson alpha: the end-of-step
     // alpha flux of the previous step (OpenFOAM's alphaPhi10.oldTime()).
     Array<scalar> alphaPhi10Old_;

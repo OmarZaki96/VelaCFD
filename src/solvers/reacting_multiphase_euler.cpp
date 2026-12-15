@@ -481,6 +481,8 @@ void TwoPhaseEulerSolver::multiphaseTransfer(std::vector<PhaseTransfer>& pt,
     const int np = nPhases();
     pt.clear();
     pt.resize(static_cast<std::size_t>(np));
+    cnVmUses_.clear();
+    if (cn_) cnVmUses_.resize(static_cast<std::size_t>(np));
     pairK.clear();
     const bool mrf = !mrf_->empty();
     std::vector<Array<Vec3>> acc(static_cast<std::size_t>(np));
@@ -531,6 +533,7 @@ void TwoPhaseEulerSolver::multiphaseTransfer(std::vector<PhaseTransfer>& pt,
                 Vec3* vo = t.VmDDtUOther.data();
                 Vec3* mo = t.VmMrfOther.data();
                 const scalar* vm = Vm.data();
+                if (cn_) cnVmUses_[static_cast<std::size_t>(i)].push_back(Vm.clone());
                 const Vec3* dd = phases_[static_cast<std::size_t>(j)].DDtU.data();
                 const Vec3* aj = mrf ? acc[static_cast<std::size_t>(j)].data() : nullptr;
                 parallel_for(
