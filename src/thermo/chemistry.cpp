@@ -2126,7 +2126,7 @@ double envDouble(const char* name, double def) {
 // A100, counterFlowFlame2D (4000 cells), ms/step one thread / warp per cell:
 // GRI-Mech 53 species 86.2 / 43.3, DLR 36 species 51.3 / 28.9, H2 10 species
 // 9.8 / 9.2, 5 species 5.1 / 5.7; aachenBomb spray (5 species) 82 / 124.
-constexpr int WARP_MIN_SPECIES_DEFAULT = 10;
+[[maybe_unused]] constexpr int WARP_MIN_SPECIES_DEFAULT = 10;  // used by GPU builds
 
 // VELA_CHEM_WARP: 0 one thread per cell, 1 warp per cell with the results
 // of the one-thread integrator, 2 warp per cell over all lanes. Unset: 1
