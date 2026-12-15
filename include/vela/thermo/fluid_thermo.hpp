@@ -699,6 +699,8 @@ public:
     void initEnergy();
     void initUnburnt();
     void normaliseMassFractions();
+    // energyJump patches: he at the jump temperature.
+    void updateEnergyJumps();
 
 private:
     FluidThermo(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime, fv::volScalarField& p,
