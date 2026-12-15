@@ -57,6 +57,8 @@ VELA_HD inline scalar viscosity(const ViscosityModel::Coeffs& c, scalar sr) {
             return minS(c.nu0, (c.tau0 + c.k * std::pow(sr, c.n)) / maxS(sr, kVSmall));
         case K::powerLaw:
             return maxS(c.nuMin, minS(c.nuMax, c.k * std::pow(maxS(sr, detail::kSmall), c.n - 1)));
+        case K::Newtonian:
+            return c.nu0;
         case K::Casson: {
             const scalar s = std::sqrt(c.tau0 / maxS(sr, kVSmall)) + std::sqrt(c.m);
             return maxS(c.nuMin, minS(c.nuMax, s * s));
@@ -70,6 +72,11 @@ VELA_HD inline scalar strainRate(const Tensor& g) { return std::sqrt(scalar(2) *
 }  // namespace
 
 bool ViscosityModel::isGeneralisedNewtonian(const std::string& m) {
+    if (m.rfind("Arrhenius", 0) == 0) {
+        const std::string b = m.substr(9);
+        return b == "Newtonian" || b == "BirdCarreau" || b == "Casson" || b == "CrossPowerLaw" ||
+               b == "HerschelBulkley";
+    }
     return m == "CrossPowerLaw" || m == "BirdCarreau" || m == "HerschelBulkley" || m == "powerLaw" || m == "Casson";
 }
 
@@ -77,30 +84,46 @@ ViscosityModel::ViscosityModel(const io::TransportProperties& tp) : type_(tp.mod
     if (!isGeneralisedNewtonian(type_)) {
         io::refuse("transportModel", "transport model " + type_ +
                                          " is not implemented (Newtonian, CrossPowerLaw, BirdCarreau, "
-                                         "HerschelBulkley, powerLaw, Casson)");
+                                         "HerschelBulkley, powerLaw, Casson, Arrhenius<Newtonian, BirdCarreau, "
+                                         "Casson, CrossPowerLaw, HerschelBulkley>)");
     }
-    const io::Dictionary* cd = tp.dict.findDict(type_ + "Coeffs");
+    // Arrhenius<base>: the base model's coefficients, and alpha, Talpha and
+    // field from "Arrhenius<base>Coeffs" or the top level.
+    std::string base = type_;
+    if (type_.rfind("Arrhenius", 0) == 0) {
+        base = type_.substr(9);
+        arrhenius_ = true;
+        const io::Dictionary* ac = tp.dict.findDict("Arrhenius<" + base + ">Coeffs");
+        const io::Dictionary& a = ac ? *ac : tp.dict;
+        alpha_ = required(a, "alpha", type_);
+        Talpha_ = required(a, "Talpha", type_);
+        field_ = a.getOrDefault<std::string>("field", "T");
+    }
+    const io::Dictionary* cd = tp.dict.findDict(base + "Coeffs");
     const io::Dictionary& d = cd ? *cd : tp.dict;
-    if (type_ == "CrossPowerLaw") {
+    if (base == "Newtonian") {
+        c_.kind = Kind::Newtonian;
+        c_.nu0 = required(tp.dict, "nu", type_);
+    } else if (base == "CrossPowerLaw") {
         c_.kind = Kind::CrossPowerLaw;
         c_.nu0 = required(d, "nu0", type_);
         c_.nuInf = required(d, "nuInf", type_);
         c_.m = required(d, "m", type_);
         c_.n = required(d, "n", type_);
-    } else if (type_ == "BirdCarreau") {
+    } else if (base == "BirdCarreau") {
         c_.kind = Kind::BirdCarreau;
         c_.nu0 = required(d, "nu0", type_);
         c_.nuInf = required(d, "nuInf", type_);
         c_.k = required(d, "k", type_);
         c_.n = required(d, "n", type_);
         readDimScalar(d, "a", c_.a);
-    } else if (type_ == "HerschelBulkley") {
+    } else if (base == "HerschelBulkley") {
         c_.kind = Kind::HerschelBulkley;
         c_.k = required(d, "k", type_);
         c_.n = required(d, "n", type_);
         c_.tau0 = required(d, "tau0", type_);
         c_.nu0 = required(d, "nu0", type_);
-    } else if (type_ == "powerLaw") {
+    } else if (base == "powerLaw") {
         c_.kind = Kind::powerLaw;
         c_.k = required(d, "k", type_);
         c_.n = required(d, "n", type_);
@@ -115,18 +138,41 @@ ViscosityModel::ViscosityModel(const io::TransportProperties& tp) : type_(tp.mod
     }
 }
 
-void ViscosityModel::correct(const fv::volVectorField& U, const fv::FvSchemes& schemes, fv::volScalarField& nu) const {
-    const auto gradU = fv::fvc::grad(U, schemes.grad("grad(" + U.name() + ")"));
+void ViscosityModel::correct(const fv::volVectorField& U, const fv::FvSchemes& schemes, fv::volScalarField& nu,
+                             bool arrhenius) const {
     const Coeffs c = c_;
     const fv::FvView v = U.context().view();
-    const Tensor* gi = gradU.internal().data();
-    const Tensor* gb = gradU.boundary().data();
     scalar* ni = nu.internal().data();
     scalar* nb = nu.boundary().data();
-    parallel_for(v.m.nCells, VELA_LAMBDA(label i) { ni[i] = viscosity(c, strainRate(gi[i])); });
-    parallel_for(
-        v.nBoundaryFaces,
-        VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? viscosity(c, strainRate(gb[b])) : scalar(0); });
+    const fv::volScalarField* T = arrhenius_ && arrhenius ? U.context().registry().scalarField(field_) : nullptr;
+    if (c.kind == Kind::Newtonian) {
+        // Newtonian::correct() does nothing: the constant at construction,
+        // then the current nu times the Arrhenius factor at every call.
+        if (!arrhenius) {
+            parallel_for(v.m.nCells, VELA_LAMBDA(label i) { ni[i] = c.nu0; });
+            parallel_for(
+                v.nBoundaryFaces, VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? c.nu0 : scalar(0); });
+        }
+    } else {
+        const auto gradU = fv::fvc::grad(U, schemes.grad("grad(" + U.name() + ")"));
+        const Tensor* gi = gradU.internal().data();
+        const Tensor* gb = gradU.boundary().data();
+        parallel_for(v.m.nCells, VELA_LAMBDA(label i) { ni[i] = viscosity(c, strainRate(gi[i])); });
+        parallel_for(
+            v.nBoundaryFaces,
+            VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? viscosity(c, strainRate(gb[b])) : scalar(0); });
+    }
+    if (T) {
+        // nu *= exp(-alpha (T - Talpha)) on cells and boundary faces.
+        const scalar a = alpha_, Ta = Talpha_;
+        const scalar* ti = T->internal().data();
+        const scalar* tb = T->boundary().data();
+        parallel_for(v.m.nCells, VELA_LAMBDA(label i) { ni[i] *= std::exp(-a * (ti[i] - Ta)); });
+        parallel_for(
+            v.nBoundaryFaces, VELA_LAMBDA(label b) {
+                if (v.boundaryActive[b] != 0) nb[b] *= std::exp(-a * (tb[b] - Ta));
+            });
+    }
 }
 
 }  // namespace vela::models

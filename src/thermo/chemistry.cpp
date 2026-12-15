@@ -27,13 +27,36 @@ ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion) {
     const io::Dictionary comb = io::readDictionary(cp, c.parseOptions());
     const std::string model = comb.getOrDefault<std::string>("combustionModel", "none");
     if (model == "none" || !comb.getOrDefault<bool>("active", true)) return s;
-    if (model != "laminar" && model != "PaSR" && model != "EDC")
-        io::refuse("combustionModel", cp + ": combustionModel " + model + " is not supported yet (laminar, PaSR, EDC)");
+    if (model != "laminar" && model != "PaSR" && model != "EDC" && model != "diffusionMulticomponent")
+        io::refuse("combustionModel", cp + ": combustionModel " + model +
+                                          " is not supported yet (laminar, PaSR, EDC, diffusionMulticomponent)");
     s.combustionModel = model;
     static const io::Dictionary empty;
     const io::Dictionary* cd = comb.findDict(model + "Coeffs");
     const io::Dictionary& coeffs = cd ? *cd : empty;
-    if (model != "EDC" && !coeffs.getOrDefault<bool>("integrateReactionRate", true))
+    if (model == "diffusionMulticomponent") {
+        s.dmcFuels = coeffs.get<std::vector<std::string>>("fuels");
+        s.dmcOxidants = coeffs.get<std::vector<std::string>>("oxidants");
+        const auto list = [&](const char* k) {
+            std::vector<scalar> v;
+            if (coeffs.found(k))
+                for (double x : coeffs.get<std::vector<double>>(k)) v.push_back(static_cast<scalar>(x));
+            return v;
+        };
+        s.dmcOxidantRes = list("oxidantRes");
+        if (!coeffs.found("oxidantRes"))
+            throw std::runtime_error(cp + ": diffusionMulticomponentCoeffs: oxidantRes not found");
+        s.dmcCi = list("Ci");
+        s.dmcYoxStream = list("YoxStream");
+        s.dmcYfStream = list("YfStream");
+        s.dmcSigma = list("sigma");
+        s.dmcFtCorr = list("ftCorr");
+        s.dmcAlpha = static_cast<scalar>(coeffs.getOrDefault<double>("alpha", 1));
+        if (coeffs.getOrDefault<bool>("laminarIgn", false))
+            io::refuse("combustionModel", cp + ": diffusionMulticomponent laminarIgn yes is not supported yet");
+    }
+    if (model != "EDC" && model != "diffusionMulticomponent" &&
+        !coeffs.getOrDefault<bool>("integrateReactionRate", true))
         io::refuse("combustionModel", cp + ": " + model + " integrateReactionRate false is not supported yet");
     if (model == "PaSR") s.Cmix = static_cast<scalar>(coeffs.get<double>("Cmix"));
     if (model == "EDC") {
@@ -278,8 +301,23 @@ Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<s
     const io::Dictionary* rd = chemistryFile.findDict("reactions");
     if (!rd) return mech;
     const std::string supported =
-        "(ir)reversible Arrhenius, thirdBodyArrhenius, ArrheniusLindemannFallOff, ArrheniusTroeFallOff, "
-        "irreversibleinfinite";
+        "(ir)reversible Arrhenius, thirdBodyArrhenius, LandauTeller, Janev, powerSeries, "
+        "Arrhenius{Lindemann,Troe,SRI}{FallOff,ChemicallyActivated}, nonEquilibriumReversible Arrhenius and "
+        "LandauTeller, irreversibleinfinite";
+    // The coefficients of the simple rates (k and x) from `rd`.
+    const auto readSimple = [&](int rateType, const io::Dictionary& rd, ArrheniusCoeffs& k, scalar* x) {
+        k = readArrhenius(rd);
+        if (rateType == ReactionData::LandauTeller) {
+            x[0] = static_cast<scalar>(rd.get<double>("B"));
+            x[1] = static_cast<scalar>(rd.get<double>("C"));
+        } else if (rateType == ReactionData::Janev || rateType == ReactionData::PowerSeries) {
+            const std::size_t n = rateType == ReactionData::Janev ? 9 : 4;
+            const std::vector<double> b = rd.get<std::vector<double>>(rateType == ReactionData::Janev ? "b" : "coeffs");
+            if (b.size() != n)
+                throw std::runtime_error(rd.sourceName() + ": " + std::to_string(n) + " coefficients expected");
+            for (std::size_t i = 0; i < n; ++i) x[i] = static_cast<scalar>(b[i]);
+        }
+    };
     for (const std::string& key : rd->keys()) {
         const io::Dictionary& r = rd->subDict(key);
         const std::string where = r.sourceName() + ": reaction " + key;
@@ -291,31 +329,62 @@ Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<s
         } else if (type.rfind("reversible", 0) == 0) {
             rate = type.substr(10);
             d.reversible = 1;
+        } else if (type.rfind("nonEquilibriumReversible", 0) == 0) {
+            rate = type.substr(24);
+            d.reversible = 1;
+            d.nonEquilibrium = 1;
         } else {
             io::refuse("reactions", where + ": reaction type " + type + " is not supported yet (" + supported + ")");
         }
-        if (rate == "ArrheniusReaction") {
-            d.rate = ReactionData::Arrhenius;
-            d.k = readArrhenius(r);
+        const int simple = rate == "ArrheniusReaction"      ? ReactionData::Arrhenius
+                           : rate == "LandauTellerReaction" ? ReactionData::LandauTeller
+                           : rate == "JanevReaction"        ? ReactionData::Janev
+                           : rate == "powerSeriesReaction"  ? ReactionData::PowerSeries
+                                                            : -1;
+        if (d.nonEquilibrium && simple != ReactionData::Arrhenius && simple != ReactionData::LandauTeller)
+            io::refuse("reactions", where + ": reaction type " + type + " is not supported yet (" + supported + ")");
+        if (d.nonEquilibrium) {
+            d.rate = simple;
+            readSimple(simple, r.subDict("forward"), d.k, d.x);
+            readSimple(simple, r.subDict("reverse"), d.kRev, d.xRev);
+        } else if (simple >= 0) {
+            d.rate = simple;
+            readSimple(simple, r, d.k, d.x);
         } else if (rate == "thirdBodyArrheniusReaction") {
             d.rate = ReactionData::ThirdBody;
             d.k = readArrhenius(r);
             d.eff = static_cast<int>(mech.efficiencies.size());
             const std::vector<scalar> e = readEfficiencies(r, species, where);
             mech.efficiencies.insert(mech.efficiencies.end(), e.begin(), e.end());
-        } else if (rate == "ArrheniusLindemannFallOffReaction" || rate == "ArrheniusTroeFallOffReaction") {
-            d.rate = rate == "ArrheniusTroeFallOffReaction" ? ReactionData::Troe : ReactionData::Lindemann;
-            d.k0 = readArrhenius(r.subDict("k0"));
-            d.k = readArrhenius(r.subDict("kInf"));
-            if (d.rate == ReactionData::Troe) {
-                const io::Dictionary& F = r.subDict("F");
+        } else if (rate == "ArrheniusLindemannFallOffReaction" || rate == "ArrheniusTroeFallOffReaction" ||
+                   rate == "ArrheniusSRIFallOffReaction" || rate == "ArrheniusLindemannChemicallyActivatedReaction" ||
+                   rate == "ArrheniusTroeChemicallyActivatedReaction" ||
+                   rate == "ArrheniusSRIChemicallyActivatedReaction") {
+            const bool ca = rate.find("ChemicallyActivated") != std::string::npos;
+            const int fn = rate.find("Troe") != std::string::npos ? 1 : rate.find("SRI") != std::string::npos ? 2 : 0;
+            static const int rates[2][3] = {
+                {ReactionData::Lindemann, ReactionData::Troe, ReactionData::SRI},
+                {ReactionData::ChemActLindemann, ReactionData::ChemActTroe, ReactionData::ChemActSRI}};
+            d.rate = rates[ca ? 1 : 0][fn];
+            // v1912 FallOffReactionRate reads the k0, kInf, F and
+            // thirdBodyEfficiencies sub-dictionaries, but
+            // ChemicallyActivatedReactionRate reads all four from the
+            // reaction dictionary itself, so k0 == kInf there.
+            d.k0 = readArrhenius(ca ? r : r.subDict("k0"));
+            d.k = readArrhenius(ca ? r : r.subDict("kInf"));
+            if (fn == 1) {
+                const io::Dictionary& F = ca ? r : r.subDict("F");
                 d.alpha = static_cast<scalar>(F.get<double>("alpha"));
                 d.Tsss = static_cast<scalar>(F.get<double>("Tsss"));
                 d.Ts = static_cast<scalar>(F.get<double>("Ts"));
                 d.Tss = static_cast<scalar>(F.get<double>("Tss"));
+            } else if (fn == 2) {
+                const io::Dictionary& F = ca ? r : r.subDict("F");
+                const char* names[] = {"a", "b", "c", "d", "e"};
+                for (int i = 0; i < 5; ++i) d.x[i] = static_cast<scalar>(F.get<double>(names[i]));
             }
             d.eff = static_cast<int>(mech.efficiencies.size());
-            const std::vector<scalar> e = readEfficiencies(r.subDict("thirdBodyEfficiencies"), species, where);
+            const std::vector<scalar> e = readEfficiencies(ca ? r : r.subDict("thirdBodyEfficiencies"), species, where);
             mech.efficiencies.insert(mech.efficiencies.end(), e.begin(), e.end());
         } else if (rate == "infiniteReaction" && !d.reversible) {
             d.rate = ReactionData::Infinite;
@@ -396,21 +465,70 @@ VELA_HD inline scalar troeF(const ReactionData& R, scalar T, scalar Pr) {
     return std::pow(scalar(10), logFcent / (1 + sqrS((logPr + c) / (n - d * (logPr + c)))));
 }
 
+// OpenFOAM's SRIFallOffFunction (x: a, b, c, d, e).
+VELA_HD inline scalar sriF(const ReactionData& R, scalar T, scalar Pr) {
+    const scalar lp = std::log10(maxS(Pr, kSmall));
+    const scalar X = 1 / (1 + lp * lp);
+    return R.x[3] * std::pow(R.x[0] * std::exp(-R.x[1] / T) + std::exp(-T / R.x[2]), X) * std::pow(T, R.x[4]);
+}
+
+// The simple (concentration-independent) rates: Arrhenius, LandauTeller,
+// Janev, powerSeries.
+VELA_HD inline scalar simpleRate(int rate, const ArrheniusCoeffs& k, const scalar* x, scalar T) {
+    switch (rate) {
+        case ReactionData::LandauTeller: {
+            scalar lta = k.A;
+            if (absS(k.beta) > kVSmall) lta *= std::pow(T, k.beta);
+            scalar e = 0;
+            if (absS(k.Ta) > kVSmall) e -= k.Ta / T;
+            if (absS(x[0]) > kVSmall) e += x[0] / std::cbrt(T);
+            if (absS(x[1]) > kVSmall) e += x[1] / std::pow(T, scalar(2) / scalar(3));
+            if (absS(e) > kVSmall) lta *= std::exp(e);
+            return lta;
+        }
+        case ReactionData::Janev: {
+            scalar lta = k.A;
+            if (absS(k.beta) > kVSmall) lta *= std::pow(T, k.beta);
+            scalar e = 0;
+            if (absS(k.Ta) > kVSmall) e -= k.Ta / T;
+            const scalar lnT = std::log(T);
+            for (int n = 0; n < 9; ++n) e += x[n] * std::pow(lnT, scalar(n));
+            return lta * std::exp(e);
+        }
+        case ReactionData::PowerSeries: {
+            scalar lta = k.A;
+            if (absS(k.beta) > kVSmall) lta *= std::pow(T, k.beta);
+            scalar e = 0;
+            for (int n = 0; n < 4; ++n) e += x[n] / std::pow(T, scalar(n + 1));
+            return lta * std::exp(e);
+        }
+        default:
+            return arrhenius(k, T);
+    }
+}
+
 // Forward rate constant.
 VELA_HD inline scalar rateKf(const MechView& m, const ReactionData& R, scalar T, SV c) {
     switch (R.rate) {
         case ReactionData::ThirdBody:
             return thirdBodyM(m, R, c) * arrhenius(R.k, T);
         case ReactionData::Lindemann:
-        case ReactionData::Troe: {
+        case ReactionData::Troe:
+        case ReactionData::SRI:
+        case ReactionData::ChemActLindemann:
+        case ReactionData::ChemActTroe:
+        case ReactionData::ChemActSRI: {
             const scalar k0 = arrhenius(R.k0, T);
             const scalar kInf = arrhenius(R.k, T);
             const scalar Pr = k0 * thirdBodyM(m, R, c) / kInf;
-            const scalar F = R.rate == ReactionData::Troe ? troeF(R, T, Pr) : scalar(1);
+            const scalar F = R.rate == ReactionData::Troe || R.rate == ReactionData::ChemActTroe ? troeF(R, T, Pr)
+                             : R.rate == ReactionData::SRI || R.rate == ReactionData::ChemActSRI ? sriF(R, T, Pr)
+                                                                                                 : scalar(1);
+            if (R.rate >= ReactionData::ChemActLindemann) return k0 * (1 / (1 + Pr)) * F;
             return kInf * (Pr / (1 + Pr)) * F;
         }
         default:
-            return arrhenius(R.k, T);
+            return simpleRate(R.rate, R.k, R.x, T);
     }
 }
 
@@ -432,6 +550,7 @@ VELA_HD inline scalar reactionKc(const MechView& m, const ReactionData& R, scala
 
 VELA_HD inline scalar rateKr(const MechView& m, const ReactionData& R, scalar kf, scalar T) {
     if (!R.reversible) return 0;
+    if (R.nonEquilibrium) return simpleRate(R.rate, R.kRev, R.xRev, T);
     return kf / maxS(reactionKc(m, R, T), scalar(1e-6));
 }
 
@@ -1146,9 +1265,12 @@ Chemistry::Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const 
     const Mechanism mech = readReactions(ts.reactions, ts.species, ts.speciesProps);
     for (const ReactionData& r : mech.reactions)
         if (r.rate == ReactionData::Infinite)
-            io::refuse("reactions", ts.file + ": an irreversibleinfiniteReaction in a chemistry model (it is for "
-                                              "singleStepReactingMixture's combustion models)");
+            io::refuse("reactions", ts.file +
+                                        ": an irreversibleinfiniteReaction in a chemistry model (it is for "
+                                        "singleStepReactingMixture's combustion models)");
     reactions_.assign(mech.reactions);
+    hostReactions_ = mech.reactions;
+    for (const ThermoProperties& p : ts.speciesProps) W_.push_back(p.W);
     if (!mech.efficiencies.empty()) efficiencies_.assign(mech.efficiencies);
     nCells_ = ctx.nCells();
     deltaTChem_ = Array<scalar>(nCells_);
@@ -1159,6 +1281,43 @@ Chemistry::Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const 
     for (const ThermoProperties& p : ts.speciesProps) hc.push_back(p.janafHc());
     Hc_.assign(hc);
     failed_ = Array<int>(1);
+}
+
+void Chemistry::setReactionRatesFromFuel(const std::vector<const scalar*>& Rijk, const std::vector<label>& fuel) {
+    const label nc = nCells_;
+    scalar* RR = RR_.data();
+    for (const ReactionData& r : hostReactions_) {
+        for (int l = 0; l < r.nl; ++l) {
+            scalar* o = RR + static_cast<std::size_t>(r.lhs[l].index) * nc;
+            parallel_for(nc, VELA_LAMBDA(label c) { o[c] = 0; });
+        }
+        for (int l = 0; l < r.nr; ++l) {
+            scalar* o = RR + static_cast<std::size_t>(r.rhs[l].index) * nc;
+            parallel_for(nc, VELA_LAMBDA(label c) { o[c] = 0; });
+        }
+    }
+    for (std::size_t k = 0; k < hostReactions_.size(); ++k) {
+        const ReactionData& r = hostReactions_[k];
+        const label fi = fuel[k];
+        scalar fuelStoic = 1;
+        for (int l = 0; l < r.nl; ++l)
+            if (r.lhs[l].index == fi) {
+                fuelStoic = r.lhs[l].stoich;
+                break;
+            }
+        const scalar MwFuel = W_[static_cast<std::size_t>(fi)];
+        const scalar* R = Rijk[k];
+        for (int side = 0; side < 2; ++side) {
+            const int n = side == 0 ? r.nl : r.nr;
+            for (int l = 0; l < n; ++l) {
+                const ReactionTerm& t = side == 0 ? r.lhs[l] : r.rhs[l];
+                scalar* o = RR + static_cast<std::size_t>(t.index) * nc;
+                const scalar st = t.stoich, w = W_[static_cast<std::size_t>(t.index)];
+                const scalar sgn = side == 0 ? scalar(-1) : scalar(1);
+                parallel_for(nc, VELA_LAMBDA(label c) { o[c] += (sgn * R[c]) * st * w / fuelStoic / MwFuel; });
+            }
+        }
+    }
 }
 
 void Chemistry::solve(scalar deltaT) { solveImpl(deltaT, nullptr); }
@@ -1172,9 +1331,7 @@ scalar Chemistry::deltaTMin() const {
     return m;
 }
 
-scalar Chemistry::deltaTChem(label cell) const {
-    return deltaTChem_.toHost()[static_cast<std::size_t>(cell)];
-}
+scalar Chemistry::deltaTChem(label cell) const { return deltaTChem_.toHost()[static_cast<std::size_t>(cell)]; }
 
 void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
     if (!settings_.on) return;

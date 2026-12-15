@@ -81,6 +81,7 @@ private:
 class ScalarTransport : public FunctionObject {
 public:
     ScalarTransport(Host& host, std::string name, const io::Dictionary& dict);
+    ~ScalarTransport() override;
     std::string type() const override { return "scalarTransport"; }
     void execute() override;
     std::vector<io::FieldData> writeData() const override;
@@ -93,6 +94,7 @@ private:
     bool constantD_ = false;
     scalar D_ = 0, alphaD_ = 1, alphaDt_ = 1;
     label nCorr_ = 0;
+    bool registered_ = false;  // s_ is in the field registry
     // Two-phase form (phase keyword): the phase fraction field and the
     // compressed phase flux (v1912 interFoam's alphaPhiUn, always zero).
     std::string phaseName_ = "none", phasePhiName_ = "alphaPhiUn";
@@ -106,9 +108,13 @@ private:
 class EnergyTransport : public FunctionObject {
 public:
     EnergyTransport(Host& host, std::string name, const io::Dictionary& dict);
+    ~EnergyTransport() override;
     std::string type() const override { return "energyTransport"; }
     void execute() override;
     std::vector<io::FieldData> writeData() const override;
+    // Public because nvcc does not allow device lambdas in private member
+    // functions.
+    void addViscousDissipation(fv::fvScalarMatrix& M, const std::string& UName, scalar rho) const;
 
 private:
     std::string fieldName_, phiName_, schemesField_;
@@ -116,6 +122,10 @@ private:
     std::unique_ptr<fv::volScalarField> s_;
     scalar Cp_ = 0, kappa_ = 0, rhoInf_ = 0, Prt_ = 1;
     label nCorr_ = 0;
+    // fvOptions viscousDissipation sources: their velocity name and rhoInf.
+    std::vector<std::pair<std::string, scalar>> dissipation_;
+    double relax_ = 0;         // the field's equation relaxation factor
+    bool registered_ = false;  // s_ is in the field registry
 };
 
 // solverInfo (OpenFOAM v1912 solverInfo.dat: solver name, initial and final

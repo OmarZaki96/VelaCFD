@@ -41,7 +41,7 @@ IncompressibleMomentumTransport::IncompressibleMomentumTransport(const ModelCont
     if (mc.transport && ViscosityModel::isGeneralisedNewtonian(mc.transport->model)) {
         viscosity_ = std::make_unique<ViscosityModel>(*mc.transport);
         nuField_ = std::make_unique<fv::volScalarField>(mc.U.context(), "nu", mc.nu, "calculated");
-        viscosity_->correct(U_, schemes_, *nuField_);
+        viscosity_->correct(U_, schemes_, *nuField_, false);
     } else if (svc_.rho() || svc_.laminarNu()) {
         nuField_ = std::make_unique<fv::volScalarField>(mc.U.context(), "nu", scalar(0), "calculated");
         correctViscosity();
