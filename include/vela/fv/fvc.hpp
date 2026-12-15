@@ -94,9 +94,6 @@ volScalarField div(const surfaceVectorField& ssf);
 // T_f linearly interpolated (boundary faces take the boundary values). Used
 // for the explicit div(nuEff*dev2(T(grad(U)))) stress term.
 volVectorField div(const volTensorField& vf);
-// With the interpolation of a "Gauss <interpolation>" div scheme (linear or
-// cubic).
-volVectorField div(const volTensorField& vf, const InterpScheme& scheme);
 // OpenFOAM-13 linearViscousStress form: sum over faces of
 // interpolate(gamma) (Sf & interpolate(vf)), both linearly interpolated
 // (boundary faces take the boundary values). v1912 interpolates the product.

@@ -56,8 +56,6 @@ private:
     void iterateEquilibrium();
     bool equilibrium_ = false;
     scalar accFac_ = 1;
-    // Interpolation of the stress divergence (Gauss linear or cubic).
-    fv::InterpScheme divSigma_;
     std::unique_ptr<fv::volVectorField> Dcorr_;
     std::unique_ptr<fv::volTensorField> sigmaExp_;
 

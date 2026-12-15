@@ -66,7 +66,7 @@ void interpLinear(const FvView v, const T* vi, const T* vb, T* out) {
 
 // ----------------------------------------------------------- gradient
 template <class T>
-void gaussGradKernel(const FvView v, const T* vi, const T* vb, GradType<T>* g, const T* corr = nullptr) {
+void gaussGradKernel(const FvView v, const T* vi, const T* vb, GradType<T>* g) {
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
             GradType<T> G{};
@@ -74,8 +74,7 @@ void gaussGradKernel(const FvView v, const T* vi, const T* vb, GradType<T>* g, c
                 const label f = v.m.cellFaces[k];
                 if (f < v.m.nInternalFaces) {
                     const scalar w = v.m.weights[f];
-                    T vf = w * (vi[v.m.owner[f]] - vi[v.m.neighbour[f]]) + vi[v.m.neighbour[f]];
-                    if (corr) vf += corr[f];
+                    const T vf = w * (vi[v.m.owner[f]] - vi[v.m.neighbour[f]]) + vi[v.m.neighbour[f]];
                     const scalar s = v.m.owner[f] == c ? scalar(1) : scalar(-1);
                     G += s * outerProduct(v.m.Sf[f], vf);
                 } else {
@@ -350,20 +349,6 @@ VELA_HD inline Vec3 cubicFace(const Vec3* vi, const Tensor* g, label o, label n,
     return Vec3{cubicCorrComponent(a.x, b.x, gradColumn(g[o], 0), gradColumn(g[n], 0), w, Sf, ms, dc),
                 cubicCorrComponent(a.y, b.y, gradColumn(g[o], 1), gradColumn(g[n], 1), w, Sf, ms, dc),
                 cubicCorrComponent(a.z, b.z, gradColumn(g[o], 2), gradColumn(g[n], 2), w, Sf, ms, dc)};
-}
-
-// Component k of a tensor array.
-void tensorComponent(label n, const Tensor* t, int k, scalar* out) {
-    if (n > 0) parallel_for(n, VELA_LAMBDA(label i) { out[i] = t[i][k]; });
-}
-// Adds component k's cubic correction to corr (internal faces).
-void addCubicComponent(const FvView v, const scalar* vi, const Vec3* g, int k, Tensor* corr) {
-    parallel_for(
-        v.m.nInternalFaces, VELA_LAMBDA(label f) {
-            const label o = v.m.owner[f], n = v.m.neighbour[f];
-            const Vec3 d = v.m.C[n] - v.m.C[o];
-            corr[f][k] = cubicFace(vi, g, o, n, v.m.weights[f], v.m.Sf[f], v.m.magSf[f], scalar(1) / mag(d));
-        });
 }
 
 template <class T>
@@ -853,18 +838,6 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
         lsGradKernel(v, vi, vb, g.internal().data());
     } else {
         gaussGradKernel(v, vi, vb, g.internal().data());
-        if (s.cubic) {
-            // Gauss cubic: linear face values plus the cubic correction,
-            // which takes the Gauss linear gradient computed above.
-            if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
-                ctx.fillGhosts(g.internal().data());
-                Array<T> corr(ctx.nFaces());
-                cubicCorr<T>(v, vi, g.internal().data(), corr.data());
-                gaussGradKernel(v, vi, vb, g.internal().data(), corr.data());
-            } else {
-                io::refuse("gradSchemes", "Gauss cubic gradient of " + vf.name() + " (scalar and vector fields only)");
-            }
-        }
     }
     // Overset: the gradient's correctBoundaryConditions interpolates its
     // interpolated cells (unless the name, e.g. grad(p), is suppressed);
@@ -1007,46 +980,6 @@ volVectorField div(const volTensorField& vf) {
             if (f < v.m.nInternalFaces) {
                 const scalar w = v.m.weights[f];
                 tf = w * (vi[v.m.owner[f]] - vi[v.m.neighbour[f]]) + vi[v.m.neighbour[f]];
-            } else {
-                tf = vb[f - v.m.nInternalFaces];
-            }
-            pf[f] = v.active(f) * dot(v.m.Sf[f], tf);
-        });
-    auto out = derivedField<Vec3>(ctx, "div(" + vf.name() + ")");
-    surfaceSumKernel(v, fl.data(), 1, true, false, out.internal().data());
-    out.correctBoundaryConditions();
-    return out;
-}
-
-volVectorField div(const volTensorField& vf, const InterpScheme& s) {
-    if (s.kind == Interp::linear) return div(vf);
-    if (s.kind != Interp::cubic) io::refuse("divSchemes", "div(" + vf.name() + "): Gauss linear or Gauss cubic");
-    vf.updateGhosts();
-    const FvContext& ctx = vf.context();
-    const FvView v = ctx.view();
-    // OpenFOAM cubic::correction, component by component, with the Gauss
-    // linear gradient of each component.
-    Array<Tensor> corr(ctx.nFaces());
-    volScalarField comp(ctx, vf.name() + ".component", scalar(0), "calculated");
-    for (int k = 0; k < 9; ++k) {
-        tensorComponent(ctx.nCells(), vf.internal().data(), k, comp.internal().data());
-        tensorComponent(ctx.nBoundaryFaces(), vf.boundary().data(), k, comp.boundary().data());
-        if (ctx.nGhosts() > 0) comp.updateGhosts();
-        const auto g = grad(comp, GradScheme{});
-        addCubicComponent(v, comp.internal().data(), g.internal().data(), k, corr.data());
-    }
-    Array<Vec3> fl(ctx.nFaces());
-    Vec3* pf = fl.data();
-    const Tensor* vi = vf.internal().data();
-    const Tensor* vb = vf.boundary().data();
-    const Tensor* pc = corr.data();
-    parallel_for(
-        v.nActiveFaces, VELA_LAMBDA(label f) {
-            Tensor tf;
-            if (f < v.m.nInternalFaces) {
-                const scalar w = v.m.weights[f];
-                tf = w * (vi[v.m.owner[f]] - vi[v.m.neighbour[f]]) + vi[v.m.neighbour[f]];
-                tf += pc[f];
             } else {
                 tf = vb[f - v.m.nInternalFaces];
             }

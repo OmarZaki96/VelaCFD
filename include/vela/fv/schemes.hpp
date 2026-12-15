@@ -18,8 +18,6 @@ struct GradScheme {
     // cellLimited <base> k  (Barth-Jespersen style minmod limiter, k in [0,1]).
     bool cellLimited = false;
     scalar limitCoeff = 1;
-    // "Gauss cubic": the face values carry OpenFOAM's cubic correction.
-    bool cubic = false;
 };
 // "Gauss linear", "leastSquares", "cellLimited Gauss linear 1", ...
 GradScheme parseGradScheme(const std::string& entry);
