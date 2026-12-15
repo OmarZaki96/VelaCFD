@@ -46,11 +46,13 @@
 #include "vela/io/notices.hpp"
 #include "vela/mesh/dynamic_refinement.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/mesh/layer_addition_removal.hpp"
 #include "vela/mesh/refined_base_mesh.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/incompressible.hpp"
+#include "vela/solvers/laplacian_motion.hpp"
 
 namespace fs = std::filesystem;
 
@@ -89,12 +91,38 @@ struct MeshRefinement {
     }
 };
 
+struct LayerTopology {
+    std::unique_ptr<LayerAdditionRemoval> engine;
+    // The motion solver's initial points (points0), mapped through the
+    // changes.
+    std::vector<Vec3> points0;
+    std::string snapshotDir;  // the rebuilt solvers' fields
+    // The topology changed (in this run or before the start time): v1912
+    // then writes the whole mesh, points0 and meshModifiers at every write.
+    bool changed = false;
+    LayerTopology() = default;
+    LayerTopology(const LayerTopology&) = delete;
+    LayerTopology& operator=(const LayerTopology&) = delete;
+    ~LayerTopology() {
+        if (snapshotDir.empty()) return;
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(snapshotDir, ec)) fs::remove(e.path(), ec);
+        fs::remove(snapshotDir, ec);
+    }
+};
+
 namespace {
 
 // The refinement a solver built from an overlay continues with.
 std::shared_ptr<MeshRefinement>& carriedRefinement() {
     static thread_local std::shared_ptr<MeshRefinement> r;
     return r;
+}
+
+// The layer topology a solver built from an overlay continues with.
+std::shared_ptr<LayerTopology>& carriedLayers() {
+    static thread_local std::shared_ptr<LayerTopology> l;
+    return l;
 }
 
 // ---- field mapping ----------------------------------------------------------------
@@ -248,7 +276,8 @@ void mapField(io::FieldData& f, const MeshChange& ch, const std::vector<scalar>&
             const auto kind = map.faceKind[fi];
             for (int k = 0; k < n; ++k) {
                 if (kind == HexRefinementMap::FaceKind::copy) {
-                    all[fi * n + k] = oldAll[static_cast<std::size_t>(map.faceMap[fi]) * n + k];
+                    const bool flip = n == 1 && !map.faceFlip.empty() && map.faceFlip[fi] != 0;
+                    all[fi * n + k] = (flip ? -1.0 : 1.0) * oldAll[static_cast<std::size_t>(map.faceMap[fi]) * n + k];
                 } else if (kind == HexRefinementMap::FaceKind::merged) {
                     double s = 0;
                     for (label g : map.faceSources[fi]) s += oldAll[static_cast<std::size_t>(g) * n + k];
@@ -1108,9 +1137,11 @@ std::unique_ptr<ResumeState> IncompressibleSolver::takeResumeState() {
     if (resumeOut_) {
         io::setCaseOverlay(resumeOut_->overlay);
         carriedRefinement() = resumeOut_->refinement;
+        carriedLayers() = resumeOut_->layers;
     } else {
         io::setCaseOverlay(nullptr);
         carriedRefinement().reset();
+        carriedLayers().reset();
     }
     return std::move(resumeOut_);
 }
@@ -1303,6 +1334,208 @@ void IncompressibleSolver::writeRefinedMesh() const {
         level.setInternal(lv);
         io::writeField(tdir + "/cellLevel", toFieldData(level, dimensions(0, 0, 0), "calculated"), tname, opts);
     }
+}
+
+// ---- layer addition/removal (dynamicMotionSolverTopoFvMesh) ---------------------------
+
+namespace {
+
+// The points of a patch in OpenFOAM's order (first appearance in its faces).
+std::vector<label> patchPointList(const PolyMesh& m, const Patch& p) {
+    std::vector<label> out;
+    std::unordered_map<label, char> seen;
+    for (label f = p.start; f < p.start + p.size; ++f)
+        for (label k = 0; k < m.faceSize(f); ++k)
+            if (seen.emplace(m.face(f)[k], 1).second) out.push_back(m.face(f)[k]);
+    return out;
+}
+
+// A point field through a layer change: a point takes its source point's
+// value (a new layer point: its pair's); non-uniform patch values follow
+// their points.
+void mapPointField(io::FieldData& f, const PolyMesh& om, const PolyMesh& nm, const std::vector<label>& source) {
+    const int n = f.nComponents;
+    if (!f.internalUniform) {
+        std::vector<double> out(source.size() * static_cast<std::size_t>(n));
+        for (std::size_t q = 0; q < source.size(); ++q)
+            for (int k = 0; k < n; ++k) out[q * n + k] = f.internal[static_cast<std::size_t>(source[q]) * n + k];
+        f.internal = std::move(out);
+    }
+    for (std::size_t pi = 0; pi < nm.patches.size() && pi < f.patches.size(); ++pi) {
+        io::PatchFieldData& pd = f.patches[pi];
+        if (!pd.hasValue || pd.valueUniform) continue;
+        const std::vector<label> op = patchPointList(om, om.patches[pi]);
+        const std::vector<label> np = patchPointList(nm, nm.patches[pi]);
+        std::unordered_map<label, std::size_t> at;
+        for (std::size_t k = 0; k < op.size(); ++k) at.emplace(op[k], k);
+        std::vector<double> v(np.size() * static_cast<std::size_t>(n), 0.0);
+        for (std::size_t k = 0; k < np.size(); ++k) {
+            const label src = source[static_cast<std::size_t>(np[k])];
+            auto it = at.find(src);
+            for (int c = 0; c < n; ++c) {
+                v[k * n + c] = it != at.end()
+                                   ? pd.value[it->second * n + c]
+                                   : (f.internalUniform ? 0.0 : f.internal[static_cast<std::size_t>(np[k]) * n + c]);
+            }
+        }
+        pd.value = std::move(v);
+    }
+}
+
+}  // namespace
+
+void IncompressibleSolver::createLayerTopology() {
+    if (io::caseOverlay() && carriedLayers()) {
+        layers_ = carriedLayers();
+        meshPoints0_ = layers_->points0;
+        return;
+    }
+    if (!setup_.layerChanges) {
+        io::refuse("dynamicMesh",
+                   "dynamicMotionSolverTopoFvMesh (layer addition/removal) works in pimpleFoam only so far");
+    }
+    if (motion_->solver() != "displacementLayeredMotion") {
+        io::refuse("dynamicMesh", "dynamicMotionSolverTopoFvMesh with the " + motion_->solver() +
+                                      " motion solver is not supported yet (displacementLayeredMotion is)");
+    }
+    if (parallel::active()) {
+        io::refuse("dynamicMesh", "dynamicMotionSolverTopoFvMesh in a decomposed run is not supported yet");
+    }
+    std::string file = case_.meshDir() + "/meshModifiers";
+    if (!io::fileExists(file)) file = case_.dataDir() + "/constant/polyMesh/meshModifiers";
+    auto l = std::make_shared<LayerTopology>();
+    if (io::fileExists(file)) {
+        l->engine = LayerAdditionRemoval::read(file);
+    } else {
+        // No modifiers: v1912 then moves the mesh only.
+        io::notices().ignored("constant/dynamicMeshDict", "dynamicFvMesh",
+                              "dynamicMotionSolverTopoFvMesh without constant/polyMesh/meshModifiers: the mesh "
+                              "moves, its topology never changes");
+    }
+    {
+        std::random_device rd;
+        const fs::path dir =
+            fs::temp_directory_path() / ("vela-layers-" + std::to_string(::getpid()) + "-" + std::to_string(rd()));
+        fs::create_directories(dir);
+        l->snapshotDir = dir.string();
+    }
+    // A restart from a changed mesh: its initial points as written.
+    const std::string p0 = case_.dataDir() + "/" + startTimeName_ + "/polyMesh/points0";
+    if (io::fileExists(p0)) {
+        meshPoints0_ = io::readPoints(p0);
+        l->changed = true;
+        if (meshPoints0_.size() != polyMesh_->points.size())
+            throw std::runtime_error(p0 + ": " + std::to_string(meshPoints0_.size()) + " points, the mesh has " +
+                                     std::to_string(polyMesh_->points.size()));
+    }
+    layers_ = std::move(l);
+}
+
+bool IncompressibleSolver::changeLayerTopology() {
+    if (!layers_ || !layers_->engine) return false;
+    std::vector<LayerAdditionRemoval::Change> changes = layers_->engine->update(*movedMesh_, case_.meshExtras(), log_);
+    if (changes.empty()) return false;
+
+    // The motion solver's displacement at the new time on the current mesh
+    // (v1912 solves for it to map points0): a new point's initial position
+    // is its position less its pair's displacement, so that it stays put in
+    // this time step.
+    std::vector<Vec3> disp;
+    {
+        MotionSolveServices services;
+        services.solver = [this](const std::string& name) -> linalg::LinearSolver& { return linearSolver(name); };
+        services.log = [](const std::vector<linalg::SolverPerformance>&) {};
+        services.host = &functionObjectHost();
+        const std::vector<Vec3> pNew =
+            laplacianMotion_->newPoints(*movedMesh_, time_->value(), time_->deltaT(), schemes_, false, services);
+        disp.resize(pNew.size());
+        for (std::size_t i = 0; i < pNew.size(); ++i) disp[i] = pNew[i] - meshPoints0_[i];
+    }
+    std::vector<Vec3> points0 = meshPoints0_;
+    for (const LayerAdditionRemoval::Change& ch : changes) {
+        std::vector<Vec3> p0(ch.mesh.points.size()), d(ch.mesh.points.size());
+        for (std::size_t q = 0; q < p0.size(); ++q) {
+            const auto src = static_cast<std::size_t>(ch.pointSource[q]);
+            d[q] = disp[src];
+            p0[q] = ch.map.pointMap[q] >= 0 ? points0[src] : ch.mesh.points[q] - disp[src];
+        }
+        points0 = std::move(p0);
+        disp = std::move(d);
+    }
+
+    std::vector<io::FieldData> data = collectFieldData(true);
+    // The motion solver's point field (re-read by the rebuilt solver).
+    for (io::FieldData& f : laplacianMotion_->writeData())
+        if (f.className.rfind("point", 0) == 0) data.push_back(std::move(f));
+    for (io::FieldData& f : data) {
+        if (const fv::volScalarField* sf = ctx_->registry().scalarField(f.name)) {
+            fillBoundaryValues(*sf, f);
+        } else if (const fv::volVectorField* vf = ctx_->registry().vectorField(f.name)) {
+            fillBoundaryValues(*vf, f);
+        }
+    }
+    std::vector<std::vector<scalar>> oldVolumes;
+    std::vector<MeshGeometry> newGeometry;
+    for (std::size_t i = 0; i < changes.size(); ++i) {
+        oldVolumes.push_back(computeGeometry(i == 0 ? *movedMesh_ : changes[i - 1].mesh).cellVolumes);
+        newGeometry.push_back(computeGeometry(changes[i].mesh));
+    }
+    auto map = [&](io::FieldData& f) {
+        for (std::size_t i = 0; i < changes.size(); ++i) {
+            const PolyMesh& om = i == 0 ? *movedMesh_ : changes[i - 1].mesh;
+            if (f.className.rfind("point", 0) == 0) {
+                mapPointField(f, om, changes[i].mesh, changes[i].pointSource);
+                continue;
+            }
+            const MeshChange ch{&om, &changes[i].mesh, &changes[i].map};
+            mapField(f, ch, oldVolumes[i], &newGeometry[i]);
+        }
+    };
+    for (io::FieldData& f : data) map(f);
+    const std::string& dir = layers_->snapshotDir;
+    {
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(dir, ec)) fs::remove(e.path(), ec);
+    }
+    io::WriteOptions wo;
+    wo.binary = true;
+    for (const io::FieldData& f : data) io::writeField(dir + "/" + f.name, f, time_->timeName(), wo);
+
+    auto overlay = std::make_shared<io::CaseOverlay>();
+    overlay->time = io::TimeDir{time_->value(), time_->timeName()};
+    overlay->mesh = changes.back().mesh;
+    overlay->extras = changes.back().extras;
+    overlay->fieldDir = dir;
+    layers_->points0 = std::move(points0);
+    layers_->changed = true;
+
+    auto st = std::make_unique<ResumeState>();
+    st->time = std::move(time_);
+    st->layers = layers_;
+    st->overlay = std::move(overlay);
+    st->nIterations = nIterations_;
+    st->cumulativeContErr = cumulativeContErr_;
+    st->unreadScanned = unreadScanned_;
+    st->setupSeconds = setupSeconds_;
+    st->writeSeconds = writeSeconds_;
+    st->cpu0 = cpu0_;
+    st->start = start_;
+    st->loopStart = loopStart_;
+    st->lastMark = lastMark_;
+    carryFunctionObjects(*st, map);
+    oldTimeLevelNames(st->oldTimeLevels);
+    resumeOut_ = std::move(st);
+    return true;
+}
+
+void IncompressibleSolver::writeLayerMesh() const {
+    if (!layers_ || !layers_->changed) return;
+    const std::string tname = time_->timeName();
+    const std::string tdir = case_.dataDir() + "/" + tname;
+    const io::WriteOptions opts = case_.control().writeOptions();
+    io::writePolyMesh(*movedMesh_, tdir + "/polyMesh", opts, &case_.meshExtras(), tname + "/polyMesh");
+    io::writePoints(layers_->points0, tdir + "/polyMesh", tname + "/polyMesh", opts, "points0");
+    layers_->engine->write(tdir + "/polyMesh", tname + "/polyMesh", opts);
 }
 
 }  // namespace vela::solvers

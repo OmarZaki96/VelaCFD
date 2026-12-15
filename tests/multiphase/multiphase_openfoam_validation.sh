@@ -18,6 +18,9 @@
 #                            mercury (static and dynamic angles)
 #   damBreak4phaseRAS        kEpsilon with wall functions (k, epsilon and
 #                            nut compared too)
+#   damBreak4phaseCN         CrankNicolson 0.5
+#   damBreak4phaseShaken(CN) the open tank shaken as a solid body,
+#                            Euler and CrankNicolson 0.5
 # The linear solvers are converged to 1e-13 (p_rgh and pcorr with
 # DIC-PCG), so that the comparison checks the discretisation and the
 # algorithm rather than solver iteration paths. Every written time must
@@ -114,6 +117,31 @@ fd -entry "solvers/$alphaKey/cAlpha" -set 0.5 "$c/system/fvSolution"
 fd -entry PIMPLE/momentumPredictor -set yes "$c/system/fvSolution"
 fd -entry PIMPLE/nOuterCorrectors -set 2 "$c/system/fvSolution"
 cases+=("damBreak4phaseOuter 0.02")
+
+# damBreak4phaseShaken: the open tank shaken as a solid body
+# (oscillatingLinearMotion, movingWallVelocity walls; v1912's
+# multiphaseInterFoam reads dynamicMeshDict); damBreak4phaseShakenCN: the
+# same with CrankNicolson 0.5 (momentum,
+# ddtCorr through Uf, the mesh flux and the moving walls off-centred; the
+# phase fractions stay explicit).
+for n in Shaken ShakenCN; do
+    c="$WORK/damBreak4phase$n"
+    tutorialCase "$c" 0.02
+    fd -entry "solvers/$alphaKey/nAlphaSubCycles" -set 1 "$c/system/fvSolution"
+    sed -i 's/type *noSlip;/type movingWallVelocity; value uniform (0 0 0);/' "$c/0/U"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }\ndynamicFvMesh dynamicMotionSolverFvMesh;\nmotionSolverLibs (fvMotionSolvers);\nmotionSolver solidBody;\nsolidBodyMotionFunction oscillatingLinearMotion;\namplitude (0.05 0.02 0);\nomega 20;\n' \
+        > "$c/constant/dynamicMeshDict"
+    [ "$n" = ShakenCN ] && fd -entry ddtSchemes/default -set "CrankNicolson 0.5" "$c/system/fvSchemes"
+    extraFields[damBreak4phase$n]="meshPhi Uf"
+    cases+=("damBreak4phase$n 0.02")
+done
+
+# damBreak4phaseCN: the tutorial with CrankNicolson 0.5 (momentum and
+# ddtCorr off-centred; v1912 never reads ddt(alpha) here).
+c="$WORK/damBreak4phaseCN"
+tutorialCase "$c" 0.02
+fd -entry ddtSchemes/default -set "CrankNicolson 0.5" "$c/system/fvSchemes"
+cases+=("damBreak4phaseCN 0.02")
 
 c="$WORK/damBreak4phaseSigmas"
 tutorialCase "$c" 0.02

@@ -441,7 +441,7 @@ void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDelta
 
 void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
                surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c, const scalar* psiMaxCells,
-               const scalar* rDeltaTc) {
+               const scalar* rDeltaTc, const scalar* Sp, const scalar* Su) {
     const FvContext& ctx = psi.context();
     const FvView v = ctx.view();
     psi.updateGhosts();
@@ -474,14 +474,37 @@ void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, c
                   psiMax,
                   psiMin,
                   rDeltaTc,
-                  nullptr,
-                  nullptr};
+                  Sp,
+                  Su};
     a.psiMaxc = psiMaxCells;
     Array<scalar> lambda;
     limiter(ctx, a, c, lambda);
     scalar* pp = phiPsi.values().data();
     const scalar* lam = lambda.data();
     parallel_for(nf, VELA_LAMBDA(label f) { pp[f] *= lam[f]; });
+}
+
+Array<scalar> explicitLimiter(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT,
+                              const surfaceScalarField& phiBD, const surfaceScalarField& phiCorr, scalar psiMax,
+                              scalar psiMin, const Controls& c) {
+    psi.updateGhosts();
+    const Array<int> kinds = boundaryKinds(psi);
+    LimiterArgs a{psi.internal().data(),
+                  psi.boundary().data(),
+                  psi0.data(),
+                  phiBD.values().data(),
+                  nullptr,
+                  phiCorr.values().data(),
+                  kinds.data(),
+                  rDeltaT,
+                  psiMax,
+                  psiMin,
+                  nullptr,
+                  nullptr,
+                  nullptr};
+    Array<scalar> lambda;
+    limiter(psi.context(), a, c, lambda);
+    return lambda;
 }
 
 namespace {

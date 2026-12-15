@@ -1,0 +1,1 @@
+- `multiphaseInterFoam` accepts `CrankNicolson` for the momentum `ddt` on static and moving meshes, validated against OpenFOAM v1912 (damBreak4phaseCN, damBreak4phaseShaken, damBreak4phaseShakenCN).

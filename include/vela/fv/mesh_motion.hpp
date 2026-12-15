@@ -114,6 +114,10 @@ public:
     bool interfaceTracking() const { return interfaceTracking_; }
     // The dynamicMeshDict (top level).
     const io::Dictionary& meshDict() const { return *dict_; }
+    // dynamicMotionSolverTopoFvMesh: the motion of a dynamicMotionSolverFvMesh
+    // plus the topology changers of constant/polyMesh/meshModifiers
+    // (vela/mesh/layer_addition_removal.hpp).
+    bool topoChanger() const { return topoChanger_; }
     // sixDoFRigidBodyMotion or rigidBodyMotion: bodies moved by the flow
     // (solvers::BodyMotion); topDict() is the dictionary holding motionSolver.
     bool bodyMotion() const { return solver_ == "sixDoFRigidBodyMotion" || solver_ == "rigidBodyMotion"; }
@@ -158,6 +162,7 @@ private:
     bool interfaceTracking_ = false;
     bool list_ = false;
     std::string caseDir_;
+    bool topoChanger_ = false;
     std::string description_;
     std::string solver_ = "solidBody";
     int component_ = -1;

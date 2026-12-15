@@ -52,6 +52,7 @@ set(VELA_HOST_SOURCES
   src/mesh/mapped.cpp
   src/mesh/mesh_to_mesh.cpp
   src/mesh/hex_refinement.cpp
+  src/mesh/layer_addition_removal.cpp
   src/mesh/hexcore_octree.cpp
   src/mesh/layer_addition.cpp
   src/mesh/surface_offset.cpp
@@ -127,6 +128,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fvc_reconstruct.cpp
   src/fv/fvc_smooth.cpp
   src/fv/mules.cpp
+  src/fv/iso_advection.cpp
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
   src/fv/fv_option_mangroves.cpp
@@ -171,6 +173,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/basic_more.cpp
   src/solvers/move_dynamic_mesh.cpp
   src/solvers/over_basic.cpp
+  src/solvers/acoustic_foam.cpp
   src/solvers/electromagnetics.cpp
   src/solvers/dns.cpp
   src/solvers/shallow_water.cpp
@@ -197,11 +200,14 @@ set(VELA_CUDA_SOURCES
   src/solvers/cavitating.cpp
   src/solvers/compressible_inter_phase_transport.cpp
   src/solvers/compressible_multiphase_inter.cpp
+  src/solvers/ico_reacting_multiphase_inter.cpp
   src/solvers/inter_phase_change.cpp
   src/solvers/inter_condensating_evaporating.cpp
   src/solvers/multiphase_inter.cpp
   src/solvers/drift_flux.cpp
   src/solvers/two_liquid_mixing.cpp
+  src/solvers/inter_mixing.cpp
+  src/solvers/inter_iso.cpp
   src/solvers/two_phase_euler.cpp
   src/solvers/two_phase_euler_models.cpp
   src/solvers/reacting_multiphase_euler.cpp
@@ -238,6 +244,7 @@ set(VELA_CUDA_SOURCES
   src/lagrangian/dsmc_cloud.cpp
   src/lagrangian/md_cloud.cpp
   src/solvers/lagrangian.cpp
+  src/solvers/kinematic_parcel.cpp
   src/solvers/dsmc.cpp
   src/solvers/md.cpp
   src/solvers/dpm.cpp
@@ -260,6 +267,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/wall_fields.cpp
+  src/functionObjects/external_coupled_function_object.cpp
   src/functionObjects/field_functions.cpp
   src/functionObjects/field_operations.cpp
   src/functionObjects/field_utilities.cpp
