@@ -1296,7 +1296,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
                     pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = w[k] * rv[k] + (scalar(1) - w[k]) * hbb[b0 + k]; });
                 continue;
             }
-            if (pf.assignable()) continue;
+            if (pf.assignable() || fv::extrapolatesHbyA(*p_, i)) continue;
             parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
         }
     }
@@ -1378,7 +1378,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     bool anyFixedFlux = false;
     for (label i = 0; i < p.nPatches(); ++i) {
         auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
-        if (!mp || mp->type() != "fixedFluxPressure") continue;
+        if (!mp || !fv::isFixedFluxPressure(*mp)) continue;
         if (o.trTU)
             io::refuse("0/" + pName,
                        "fixedFluxPressure with pressure-implicit porosity: porousSimpleFoam does not "

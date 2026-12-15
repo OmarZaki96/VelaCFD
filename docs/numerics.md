@@ -228,6 +228,12 @@ OpenFOAM v1912 unless noted:
   total-temperature value `T0/(1 + 0.5 psi (gamma-1)/gamma |U|^2)`.
 - `uniformDensityHydrostaticPressure`: `pRefValue + rho g.(Cf - pRefPoint)`
   (solvers with gravity).
+- `fixedFluxExtrapolatedPressure`: a `fixedFluxPressure` (gradient set
+  from the flux by the pressure equation) whose patches are left out of
+  `constrainHbyA`: `HbyA` keeps its extrapolated cell values there instead
+  of taking the wall velocity, so the wall-normal part of the momentum
+  predictor's flux sets the pressure gradient (v1912's behaviour, in every
+  solver that constrains `HbyA`).
 - `syringePressure`: the pressure `(psI VsI + ams/psi)/Vs(t)` of a syringe
   whose volume `Vs` grows with the piston (`Ap`, `Sp`, accelerating over
   `tas`..`tae`, decelerating over `tds`..`tde`) and whose gas mass `ams`
