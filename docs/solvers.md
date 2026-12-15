@@ -910,7 +910,7 @@ with `cyclic` patches, the function objects not listed above, and refinement in 
 
 ## Layer addition and removal
 
-`pimpleFoam` runs `dynamicFvMesh dynamicMotionSolverTopoFvMesh` meshes
+`pimpleFoam` and `compressibleInterDyMFoam` run `dynamicFvMesh dynamicMotionSolverTopoFvMesh` meshes
 whose `polyMesh/meshModifiers` lists `layerAdditionRemoval` modifiers
 (`faceZoneName`, `minLayerThickness`, `maxLayerThickness`,
 `thicknessFromVolume false`, `active`), moved by `motionSolver
@@ -943,7 +943,14 @@ Not yet (refused with `[dynamicMesh]`): other mesh modifiers,
 `thicknessFromVolume true`, other motion solvers with
 `dynamicMotionSolverTopoFvMesh`, decomposed runs, other
 `displacementLayeredMotion` interpolation schemes and boundary
-conditions, and solvers other than `pimpleFoam`.
+conditions, and solvers other than `pimpleFoam` and `compressibleInterDyMFoam`.
+
+The compressibleInterDyMFoam sphereDrop tutorial runs as it is: its
+`sixDoFRigidBodyDisplacement` sphere carries its body state across each
+layer change (the rebuilt solver moves the body once per time step).
+OpenFOAM v1912 cannot run this tutorial (its thermophysics fails in the
+first step), so there is no reference to compare against; the layer
+changes themselves are validated by sphereDropLayers above.
 
 ## Turbulence models
 

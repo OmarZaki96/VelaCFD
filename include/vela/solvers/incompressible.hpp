@@ -53,6 +53,7 @@ struct ImplicitPackingData;
 namespace vela::solvers {
 
 class LaplacianMotion;
+struct MotionSolveServices;
 class InterfaceTracking;
 class BodyMotion;
 struct MeshRefinement;
@@ -593,6 +594,8 @@ public:
     // check on the current points. True if the mesh changed: run() must
     // return (the solver is rebuilt as for adaptive refinement).
     bool changeLayerTopology();
+    // The services of the mesh motion solvers (moving_mesh.cpp).
+    MotionSolveServices motionServices(bool logSolves);
     // Writes the changed mesh (polyMesh, points0) at write times.
     void writeLayerMesh() const;
     // Fields of the snapshot a rebuilt solver starts from (the written

@@ -322,20 +322,15 @@ void IncompressibleSolver::makeRelative(fv::surfaceScalarField& phi, scalar sign
     parallel_for(phi.values().size(), VELA_LAMBDA(label f) { ph[f] -= sign * m[f]; });
 }
 
-void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
-    const double dt = time_->deltaT();
-    // Moves within one time step (moveMeshOuterCorrectors) all sweep from
-    // the points at its start.
-    const bool newStep = motionTimeIndex_ != time_->timeIndex();
-    if (newStep) {
-        stepStartPoints_ = movedMesh_->points;
-        motionTimeIndex_ = time_->timeIndex();
-        meshPhiPrev_ = meshPhi_.clone();
-    }
-    const std::vector<Vec3> oldPoints = ctx_->overset() ? movedMesh_->points : std::vector<Vec3>{};
+// The services the motion solvers use: linear solvers, logging (off for
+// a solve whose result is not the step's motion), the function-object host
+// and the patch forces of sixDoFRigidBodyDisplacement conditions.
+MotionSolveServices IncompressibleSolver::motionServices(bool logSolves) {
     MotionSolveServices services;
     services.solver = [this](const std::string& name) -> linalg::LinearSolver& { return linearSolver(name); };
-    services.log = [this](const std::vector<linalg::SolverPerformance>& perf) { logSolve(perf, false); };
+    services.log = [this, logSolves](const std::vector<linalg::SolverPerformance>& perf) {
+        if (logSolves) logSolve(perf, false);
+    };
     services.host = &functionObjectHost();
     services.deltaT0 = time_->deltaT0();
     services.patchForce = [this](label patch, const std::string& rhoName, double rhoInf, const Vec3& cofR,
@@ -352,6 +347,21 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         }
         pf->compute(cofR, F, M);
     };
+    return services;
+}
+
+void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
+    const double dt = time_->deltaT();
+    // Moves within one time step (moveMeshOuterCorrectors) all sweep from
+    // the points at its start.
+    const bool newStep = motionTimeIndex_ != time_->timeIndex();
+    if (newStep) {
+        stepStartPoints_ = movedMesh_->points;
+        motionTimeIndex_ = time_->timeIndex();
+        meshPhiPrev_ = meshPhi_.clone();
+    }
+    const std::vector<Vec3> oldPoints = ctx_->overset() ? movedMesh_->points : std::vector<Vec3>{};
+    MotionSolveServices services = motionServices(true);
     if (motion_->list()) {
         // dynamicMotionSolverListFvMesh: the parts' displacements add up, each
         // part moving the points of its cells. A drivenLinearMotion follows
