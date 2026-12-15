@@ -35,6 +35,9 @@ struct WallData {
     Array<scalar> wallCellMask;
     // Number of cells with mask 1 (the matrix is manipulated only if > 0).
     label nMaskedCells = 0;
+    // Face cells of the fixedInternalValue patches (host; kept in the mask
+    // when the ACMI weights change).
+    std::vector<label> fixedInternalCells;
     // Weight of each boundary face's wall function, empty when all are 1:
     // the nonOverlapPatch of a cyclicACMI only acts where it is not
     // overlapped (1 - mask; OpenFOAM's updateWeightedCoeffs and weighted
@@ -45,6 +48,10 @@ struct WallData {
 // OpenFOAM's wall functions (epsilon/omegaWallFunction::tolerance_): a
 // weighted face only acts above this weight.
 constexpr scalar wallFunctionWeightTolerance = 1e-5;
+
+// Recomputes the cyclicACMI nonOverlapPatch weights (faceWeight) and the
+// constrained-cell mask of `w` from the (moved) mesh.
+void updateAcmiWallWeights(WallData& w, const PolyMesh& mesh);
 
 // The wall-function values of a cell from the values v0, g0 accumulated
 // over its wall faces (corner-weighted) and its current values v, g: faces
