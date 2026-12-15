@@ -174,6 +174,13 @@ script = "tests/lagrangian/kinematic_validation.sh"
 estimate = 75
 
 [[gate]]
+name = "kinematicParcel"
+title = "kinematicParcelFoam (v2412) against a stored v2412 reference and v1912 pimpleFoam"
+shard = "compressible-2"
+script = "tests/lagrangian/kinematic_parcel_validation.sh"
+estimate = 15
+
+[[gate]]
 name = "dsmc"
 title = "DSMC (dsmcFoam) validation against OpenFOAM"
 shard = "heat-b"
@@ -630,3 +637,17 @@ title = "solverSelection auto (size-based GAMG acceleration) validation against 
 shard = "solvers-1"
 script = "tests/solvers/solver_selection_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "solidFoam"
+title = "solidFoam (v2412) and betavSolid vs a one-solid-region chtMultiRegion case"
+shard = "multiphase-a"
+script = "tests/solvers/solid_foam_validation.sh"
+estimate = 30
+
+[[gate]]
+name = "acousticFoam"
+title = "acousticFoam (v2412) and acousticWaveTransmissive vs an independent implementation"
+shard = "solvers-2"
+script = "tests/solvers/acoustic_foam_validation.sh"
+estimate = 90

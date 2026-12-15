@@ -191,6 +191,8 @@ enum class Kind {
     chtSimple,
     cht,
     chtTwoPhaseEuler,
+    solid,
+    acoustic,
     scalarTransport,
     solidDisplacement,
     solidEquilibriumDisplacement,
@@ -204,6 +206,7 @@ enum class Kind {
     overPotential,
     financial,
     icoUncoupledKinematicParcel,
+    kinematicParcel,
     dpm,
     mppic,
     electrostatic,
@@ -279,6 +282,8 @@ const std::vector<Application> applications = {
      "mdFoam with the velocities rescaled to system/mdEquilibrationDict's targetTemperature at write times"},
     {"mdInitialise", Kind::mdInitialise,
      "fills the cell zones of a case with molecules from system/mdInitialiseDict (also `vela mdInitialise`)"},
+    {"kinematicParcelFoam", Kind::kinematicParcel,
+     "transient incompressible with a two-way coupled kinematic cloud, PIMPLE (OpenFOAM v2412)"},
     {"icoUncoupledKinematicParcelFoam", Kind::icoUncoupledKinematicParcel,
      "passive transport of one kinematic particle cloud in a given velocity field (-cloud <name>)"},
     {"DPMFoam", Kind::dpm,
@@ -374,6 +379,9 @@ const std::vector<Application> applications = {
     {"chtMultiRegionFoam", Kind::cht, "transient multi-region conjugate heat transfer (solid regions)"},
     {"chtMultiRegionTwoPhaseEulerFoam", Kind::chtTwoPhaseEuler,
      "transient multi-region conjugate heat transfer with reacting two-phase Euler fluid regions (wall boiling)"},
+    {"acousticFoam", Kind::acoustic,
+     "acoustic pressure wave equation, d2dt2(pa) = c0^2 laplacian(pa) (OpenFOAM v2412)"},
+    {"solidFoam", Kind::solid, "energy transport in a solid (heSolidThermo), PIMPLE or SIMPLE (OpenFOAM v2412)"},
 };
 
 // Applications on the roadmap, so the refusal can say when.
@@ -688,6 +696,10 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::ChtMultiRegionPimpleSolver>(o, label.c_str(), out);
             case Kind::chtTwoPhaseEuler:
                 return apps::runSolver<solvers::ChtMultiRegionTwoPhaseEulerSolver>(o, label.c_str(), out);
+            case Kind::acoustic:
+                return apps::runSolver<solvers::AcousticSolver>(o, label.c_str(), out);
+            case Kind::solid:
+                return apps::runSolver<solvers::SolidFoamSolver>(o, label.c_str(), out);
             case Kind::scalarTransport:
                 return apps::runSolver<solvers::ScalarTransportSolver>(o, label.c_str(), out);
             case Kind::boundary:
@@ -724,6 +736,9 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::MdEquilibrationSolver>(o, label.c_str(), out);
             case Kind::mdInitialise:
                 return apps::runSolver<solvers::MdInitialiseSolver>(o, label.c_str(), out);
+            case Kind::kinematicParcel:
+                if (!o.cloud.empty()) solvers::KinematicParcelSolver::cloudName() = o.cloud;
+                return apps::runSolver<solvers::KinematicParcelSolver>(o, label.c_str(), out);
             case Kind::icoUncoupledKinematicParcel:
                 if (!o.cloud.empty()) solvers::IcoUncoupledKinematicParcelSolver::cloudName() = o.cloud;
                 return apps::runSolver<solvers::IcoUncoupledKinematicParcelSolver>(o, label.c_str(), out);

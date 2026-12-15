@@ -735,6 +735,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "prghTotalPressure",
             "advective",
             "waveTransmissive",
+            "acousticWaveTransmissive",
             "SRFVelocity, SRFWallVelocity, SRFFreestreamVelocity (SRFSimpleFoam, SRFPimpleFoam)",
             "adjointOutletPressure, adjointOutletVelocity (adjointShapeOptimizationFoam)",
             "compressible::turbulentTemperatureCoupledBaffleMixed (multi-region cases)",
@@ -1093,11 +1094,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         }
         return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
     }
-    if (t == "advective" || t == "waveTransmissive") {
+    if (t == "advective" || t == "waveTransmissive" || t == "acousticWaveTransmissive") {
         if constexpr (std::is_same_v<T, Tensor> || std::is_same_v<T, SymmTensor> || std::is_same_v<T, SymmTensorGrad>) {
             wrongRank<T>(t, p, "scalar or vector");
         } else {
-            return std::make_unique<AdvectivePatchField<T>>(ctx, patchi, spec, t == "waveTransmissive");
+            return std::make_unique<AdvectivePatchField<T>>(ctx, patchi, spec, t == "waveTransmissive",
+                                                            t == "acousticWaveTransmissive");
         }
     }
     if (t == externalWallTemperatureType()) {

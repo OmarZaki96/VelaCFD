@@ -73,8 +73,8 @@ A fluid region takes one step of the buoyant solver on its own mesh:
 
 A solid region:
 
-- steady: `-laplacian(alpha, h) = fvOptions(rho, h)`;
-- transient: `ddt(rho, h) - laplacian(alpha, h) = fvOptions(rho, h)`
+- steady: `-laplacian(betav*alpha, h) = fvOptions(rho, h)`;
+- transient: `ddt(betav*rho, h) - laplacian(betav*alpha, h) = fvOptions(rho, h)`
   (Euler, or `steadyState`: the solid then has no ddt term, as the
   reverseBurner tutorial's), with the `hFinal` solver on the final outer
   corrector;
@@ -84,7 +84,8 @@ A solid region:
 - `nNonOrthogonalCorrectors` from the region's `SIMPLE`/`PIMPLE` dictionary;
 - then `T` from `h` and the `Min/max T` line.
 
-`alpha = kappa/Cp`. With `adjustTimeStep yes`, the time step follows the
+`alpha = kappa/Cp`; `betav` is the region's `betavSolid` field when the
+start time has one (a solid volume fraction), else 1. With `adjustTimeStep yes`, the time step follows the
 largest fluid Courant number (`maxCo`, default 1) and the largest solid
 diffusion number (`maxDi`, default 10; `maxDeltaT`), the latter being
 `deltaCoeffs^2 kappa/(rho Cp) deltaT` over a region's faces, including its

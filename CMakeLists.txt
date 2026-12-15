@@ -172,6 +172,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/basic_more.cpp
   src/solvers/move_dynamic_mesh.cpp
   src/solvers/over_basic.cpp
+  src/solvers/acoustic_foam.cpp
   src/solvers/electromagnetics.cpp
   src/solvers/dns.cpp
   src/solvers/shallow_water.cpp
@@ -242,6 +243,7 @@ set(VELA_CUDA_SOURCES
   src/lagrangian/dsmc_cloud.cpp
   src/lagrangian/md_cloud.cpp
   src/solvers/lagrangian.cpp
+  src/solvers/kinematic_parcel.cpp
   src/solvers/dsmc.cpp
   src/solvers/md.cpp
   src/solvers/dpm.cpp
