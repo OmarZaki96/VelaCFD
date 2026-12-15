@@ -1,1 +1,0 @@
-- Dictionary words may contain `[` and `]` after their first character, as in OpenFOAM (OpenFOAM's `etc/thermoData` specie `H3PO3__[P(OH)3]` stopped the reader).

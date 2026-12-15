@@ -1,1 +1,0 @@
-- `vela ideasUnvToFoam` converts I-DEAS universal files (tetrahedra, prisms, hexahedra, groups as patches, cellZones and faceZones) to the same polyMesh as OpenFOAM v1912.

@@ -1,1 +1,0 @@
-- `wallHeatTransfer` temperature boundary condition (ambient temperature through a wall heat transfer coefficient) in the compressible solvers, validated against OpenFOAM v1912 on a buoyantPimpleFoam hotRoom.

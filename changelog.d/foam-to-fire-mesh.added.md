@@ -1,1 +1,0 @@
-- `vela foamToFireMesh` writes the mesh as an AVL/FIRE polyhedral mesh (ASCII or binary), byte-identical to OpenFOAM v1912.

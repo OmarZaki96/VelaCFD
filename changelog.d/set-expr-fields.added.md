@@ -1,1 +1,0 @@
-- `vela setExprFields` sets fields from OpenFOAM v1912 volume expressions (setExprFieldsDict: variables, conditions, created fields), writing the same fields as OpenFOAM's setExprFields.
