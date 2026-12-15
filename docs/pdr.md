@@ -66,8 +66,9 @@ the cyclic (area-weighted, divided by the wall area; or the force with
 per step, within [1e-6, 1 - 1e-6]. The face areas of both cyclic halves
 become `openFraction` times their initial areas and the wall's
 `1 - openFraction` (with `opening` false, the other way round). The open
-fraction is written with `U`, so a restart continues from it. Other
-solvers refuse the condition.
+fraction is written with `U`, so a restart continues from it. The same
+condition, and `activeBaffleVelocity`, also run in pimpleFoam and
+simpleFoam (see [numerics](numerics.md)).
 
 ## Not yet supported
 

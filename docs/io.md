@@ -50,7 +50,8 @@ c.writeParaViewStub();                        // <case>.foam for ParaView
 - `#include`, `#includeIfPresent`, `#sinclude` (with `$FOAM_CASE`, `<case>`,
   `<system>`, `<constant>`), `#includeEtc` (searches `$FOAM_ETC` and
   `$WM_PROJECT_DIR/etc`, with a built-in `caseDicts/setConstraintTypes`),
-  `#remove`, `#inputMode merge|overwrite|protect|error`.
+  `#remove`, `#inputMode merge|overwrite|protect|error`, `#neg` (OpenFOAM
+  Foundation: the negated number or `$variable` that follows).
 - `#includeFunc` / `#includeModel` are ignored with a warning (function objects
   are not implemented yet). `#calc` is rejected with a message asking for a
   literal value.

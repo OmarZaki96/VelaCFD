@@ -247,6 +247,8 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 
 | Type | Notes |
 |---|---|
+| `activeBaffleVelocity` | pimpleFoam, simpleFoam, PDRFoam |
+| `activePressureForceBaffleVelocity` | pimpleFoam, simpleFoam, PDRFoam |
 | `adjointOutletPressure` | adjointShapeOptimizationFoam |
 | `adjointOutletVelocity` | adjointShapeOptimizationFoam |
 | `advective` |  |
@@ -272,6 +274,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `dynamicAlphaContactAngle` |  |
 | `empty` |  |
 | `energyJump` | the energy of compressible solvers on a `fixedJump`, `uniformJump` or `fan` temperature cyclic (derived from T, as v1912) |
+| `energyJumpAMI` | the energy of compressible solvers on a `fixedJumpAMI` or `uniformJumpAMI` temperature (derived from T, as v1912) |
 | `epsilonWallFunction` | wall functions as their base types |
 | `exprFixedValue` | scalars and vectors |
 | `exprMixed` | scalars and vectors |
@@ -281,6 +284,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `extrapolatedCalculated` |  |
 | `fan` |  |
 | `fanPressure` |  |
+| `filmPyrolysisRadiativeCoupledMixed` | fireFoam with a surface film over a pyrolysis region |
 | `fixedFluxExtrapolatedPressure` |  |
 | `fixedFluxPressure` |  |
 | `fixedGradient` |  |

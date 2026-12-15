@@ -492,8 +492,17 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
     points_ = dict.get<std::vector<Vec3>>("probeLocations");
     const std::string file = dict.sourceName();
     const std::string scope = "functions/" + name_;
-    if (const io::Entry* e = dict.findEntry("interpolationScheme")) {
-        (void)e;
+    // fixedLocations false: the probes keep their cells when the mesh moves
+    // and OpenFOAM v1912 samples the cell value whatever the
+    // interpolationScheme (it warns and ignores the scheme). Without mesh
+    // motion the setting changes nothing.
+    fixedLocations_ = dict.getOrDefault<bool>("fixedLocations", true);
+    // Tutorials (v2412 TJunction) give probes a `name`, which OpenFOAM's
+    // probes do not read either: the output directory is the function name.
+    if (const io::Entry* e = dict.findEntry("name"); e && !patch) e->markUsed();
+    if (const io::Entry* e = dict.findEntry("interpolationScheme"); e && !fixedLocations_) {
+        e->markUsed();
+    } else if (e) {
         const std::string s = dict.get<std::string>("interpolationScheme");
         if (s == "cellPoint") {
             cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
@@ -509,14 +518,6 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
                                        "not " +
                                            s);
         }
-    }
-    fixedLocations_ = dict.getOrDefault<bool>("fixedLocations", true);
-    // fixedLocations false keeps the start cells, as OpenFOAM: exact for
-    // cell values; cellPoint weights stay those of the start mesh.
-    if (!fixedLocations_ && cellPoint_ && host.meshMoving()) {
-        io::notices().approximated(file, scope + "/fixedLocations",
-                                   "probes with fixedLocations false and cellPoint interpolation keep the start "
-                                   "mesh's interpolation weights on a moving mesh");
     }
     if (fixedLocations_ && patch_ && host.meshMoving()) {
         io::notices().approximated(file, scope + "/fixedLocations",
@@ -617,7 +618,14 @@ void Probes::locate(bool newMesh) {
 
 void Probes::releaseMesh() { deviceCells_ = Array<label>(); }
 
-void Probes::attachMesh() { locate(true); }
+void Probes::attachMesh() {
+    if (!fixedLocations_ && !patch_) {
+        io::notices().approximated(dict_.sourceName(), "functions/" + name_ + "/fixedLocations",
+                                   "probes: on a refined mesh the points are located again (OpenFOAM v1912 follows "
+                                   "the old cells through the mesh map)");
+    }
+    locate(true);
+}
 
 template <class T>
 std::vector<T> Probes::sample(const fv::VolField<T>& f) const {
@@ -879,7 +887,17 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
     : FunctionObject(host, std::move(name), dict) {
     const std::string file = dict.sourceName();
     const std::string scope = "functions/" + name_;
-    const std::string regionType = dict.get<std::string>("regionType");
+    // OpenFOAM Foundation names the region directly: `patch <name>`
+    // (or faceZone <name>) without regionType.
+    std::string regionType, foundationRegion;
+    if (!dict.readIfPresent("regionType", regionType)) {
+        for (const char* k : {"patch", "faceZone"})
+            if (dict.found(k) && io::foundationDialect()) {
+                regionType = k;
+                foundationRegion = dict.get<std::string>(k);
+            }
+        if (regionType.empty()) regionType = dict.get<std::string>("regionType");
+    }
     operation_ = dict.get<std::string>("operation");
     fields_ = dict.get<std::vector<std::string>>("fields");
     if (regionType != "patch" && regionType != "faceZone" && regionType != "sampledSurface" &&
@@ -903,14 +921,22 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         for (const io::Entry* e : dict.entries()) e->markUsed();
         return;
     }
-    const std::string regionName = dict.get<std::string>("name");
+    const std::string regionName = foundationRegion.empty() ? dict.get<std::string>("name") : foundationRegion;
     if (regionType == "patch") {
         patch_ = selectPatches({regionName}).front();
         region_ = "patch " + host.context().patches()[static_cast<std::size_t>(patch_)].name;
     } else {
         region_ = regionType + " " + regionName;
     }
-    if (operation_.rfind("weighted", 0) == 0) weightField_ = dict.get<std::string>("weightField");
+    // v1912 reads weightField for every operation; the weighted ones and
+    // uniformity use it.
+    if (operation_.rfind("weighted", 0) == 0) {
+        weightField_ = dict.get<std::string>("weightField");
+    } else if (const io::Entry* e = dict.findEntry("weightField")) {
+        e->markUsed();
+        if (operation_ == "uniformity") weightField_ = dict.get<std::string>("weightField");
+        if (weightField_ == "none") weightField_.clear();
+    }
     scaleFactor_ = dict.getOrDefault<double>("scaleFactor", 1.0);
     if (dict.getOrDefault<bool>("writeFields", false)) {
         io::notices().ignored(file, scope + "/writeFields", "surfaceFieldValue does not write surface files");

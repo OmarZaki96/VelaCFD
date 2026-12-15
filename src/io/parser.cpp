@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/io/parser.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -528,8 +529,25 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             }
             continue;
         }
+        if (t.isDirective() && t.text == "neg") {
+            // OpenFOAM Foundation: "#neg $var" / "#neg 1.5" is minus that
+            // number.
+            Token n;
+            if (!lx.next(n)) lx.error("#neg: a value expected");
+            TokenList v;
+            if (n.isVariable())
+                expandVariable(lx, n, ctx, v);
+            else
+                v.push_back(n);
+            if (v.size() != 1 || !v[0].isNumber()) lx.error("#neg: a number expected");
+            if (v[0].type == Token::Type::Label)
+                out.push_back(Token::makeLabel(-v[0].labelValue, t.line));
+            else
+                out.push_back(Token::makeScalar(-v[0].scalarValue, t.line));
+            continue;
+        }
         if (t.isDirective()) {
-            if (t.text == "calc" || t.text == "neg") {
+            if (t.text == "calc") {
                 lx.error("#" + t.text +
                          " is not supported (it requires run-time code compilation or expression "
                          "evaluation); replace it with a literal value");
@@ -948,10 +966,37 @@ Dictionary parseDictionary(std::string text, const std::string& sourceName, cons
     return d;
 }
 
+namespace {
+
+// OpenFOAM Foundation radiationProperties name the absorption/emission and
+// scatter models without their v1912 suffix ("constant" for
+// constantAbsorptionEmission, coefficients in constantCoeffs); the v1912
+// names and coefficient dictionaries are added.
+void foundationRadiationNames(Dictionary& d) {
+    const auto rename = [&](const char* key, const std::string& suffix, std::initializer_list<const char*> shortNames) {
+        const Entry* e = d.findEntry(key);
+        if (!e || !e->isStream() || e->stream().size() != 1) return;
+        const std::string name = e->stream()[0].text;
+        if (std::find(shortNames.begin(), shortNames.end(), name) == shortNames.end()) return;
+        const std::string full = name + suffix;
+        if (const Dictionary* c = d.findDict(name + "Coeffs"); c && !d.findDict(full + "Coeffs"))
+            d.set(full + "Coeffs", Dictionary(*c));
+        d.setText(key, full);
+    };
+    rename("absorptionEmissionModel", "AbsorptionEmission",
+           {"constant", "greyMean", "greyMeanSolid", "wideBand", "multiBand", "binary", "cloud"});
+    rename("scatterModel", "Scatter", {"constant", "cloud"});
+}
+
+}  // namespace
+
 Dictionary readDictionary(const std::string& path, const ParseOptions& opts, FileHeader* header) {
     std::string resolved;
     std::string text = readFileContents(path, &resolved);
-    return parseDictionary(std::move(text), resolved, opts, header);
+    Dictionary d = parseDictionary(std::move(text), resolved, opts, header);
+    if (foundationDialect() && std::filesystem::path(path).filename() == "radiationProperties")
+        foundationRadiationNames(d);
+    return d;
 }
 
 TokenList tokenize(std::string_view text, const std::string& sourceName) {

@@ -11,6 +11,9 @@
 #   ejEnthalpy     sensibleEnthalpy, T fixedJump 303.15
 #   ejEnergy       sensibleInternalEnergy, T fixedJump 400
 #   ejUniform      sensibleEnthalpy, T uniformJump (a table in time)
+#   ejAMIEnthalpy  as ejEnthalpy through a cyclicAMI pair (fixedJumpAMI,
+#                  energyJumpAMI)
+#   ejAMIUniform   sensibleInternalEnergy, uniformJumpAMI
 #
 # v1912 sets the energy's jump to he(p, T jump) with the face cells'
 # composition: the energy AT the jump temperature (hConst: Cp (jump -
@@ -42,6 +45,9 @@ declare -A controlOf=()
 # channel <case> <energy> <T jump condition> <control: file key value> [right patch condition]
 channel() {
     local c="$WORK/$1"
+    # COUPLE=cyclicAMI: the same channel periodic through a cyclicAMI pair.
+    local cp=${COUPLE:-cyclic} tr=""
+    [ "$cp" = cyclic ] || tr="transform translational; separationVector (0.4 0 0);"
     rm -rf "${c:?}"
     mkdir -p "$c/0" "$c/constant" "$c/system"
     cat > "$c/system/blockMeshDict" <<EOF
@@ -50,8 +56,8 @@ vertices ( (0 0 0) (0.4 0 0) (0.4 0.1 0) (0 0.1 0) (0 0 0.01) (0.4 0 0.01) (0.4 
 blocks ( hex (0 1 2 3 4 5 6 7) (40 10 1) simpleGrading (1 1 1) );
 boundary
 (
-    left { type cyclic; neighbourPatch right; faces ((0 4 7 3)); }
-    right { type cyclic; neighbourPatch left; faces ((1 2 6 5)); }
+    left { type $cp; neighbourPatch right; $tr faces ((0 4 7 3)); }
+    right { type $cp; neighbourPatch left; $tr faces ((1 2 6 5)); }
     top { type wall; faces ((3 7 6 2)); }
     bottom { type wall; faces ((0 1 5 4)); }
     frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }
@@ -111,8 +117,8 @@ dimensions [0 1 -1 0 0 0 0];
 internalField uniform (1 0 0);
 boundaryField
 {
-    left { type cyclic; }
-    right { type cyclic; }
+    left { type $cp; }
+    right { type $cp; }
     top { type noSlip; }
     bottom { type noSlip; }
     frontAndBack { type empty; }
@@ -124,8 +130,8 @@ dimensions [1 -1 -2 0 0 0 0];
 internalField uniform 1e5;
 boundaryField
 {
-    left { type cyclic; }
-    right { type cyclic; }
+    left { type $cp; }
+    right { type $cp; }
     top { type zeroGradient; }
     bottom { type zeroGradient; }
     frontAndBack { type empty; }
@@ -137,8 +143,8 @@ dimensions [0 0 0 1 0 0 0];
 internalField uniform 300;
 boundaryField
 {
-    left { $3 patchType cyclic; value uniform 300; }
-    right { ${5:-$3} patchType cyclic; value uniform 300; }
+    left { $3 patchType $cp; value uniform 300; }
+    right { ${5:-$3} patchType $cp; value uniform 300; }
     top { type fixedValue; value uniform 290; }
     bottom { type zeroGradient; }
     frontAndBack { type empty; }
@@ -152,6 +158,10 @@ channel ejEnthalpy sensibleEnthalpy "type fixedJump; jump uniform 303.15;" "0/T 
 channel ejEnergy sensibleInternalEnergy "type fixedJump; jump uniform 400;" "0/T boundaryField.left.jump uniform 400.1"
 channel ejUniform sensibleEnthalpy "type uniformJump; jumpTable table ((0 300) (0.03 306));" \
     "0/T boundaryField.left.jumpTable table ((0 300.1) (0.03 306.1))" "type uniformJump;"
+COUPLE=cyclicAMI channel ejAMIEnthalpy sensibleEnthalpy "type fixedJumpAMI; jump uniform 303.15;" \
+    "0/T boundaryField.left.jump uniform 303.25" "type fixedJumpAMI;"
+COUPLE=cyclicAMI channel ejAMIUniform sensibleInternalEnergy "type uniformJumpAMI; jumpTable table ((0 300) (0.03 306));" \
+    "0/T boundaryField.left.jumpTable table ((0 300.1) (0.03 306.1))" "type uniformJumpAMI;"
 
 # --- run and compare ----------------------------------------------------------
 vela() { "$BUILD/vela" -strict -case "$1" > "$2" 2>&1; }

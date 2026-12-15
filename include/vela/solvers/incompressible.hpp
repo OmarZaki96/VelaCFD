@@ -801,6 +801,25 @@ protected:
     std::unique_ptr<RunTime> time_;
 
     io::FieldData Udata_, pdata_;
+    // activeBaffleVelocity and activePressureForceBaffleVelocity walls
+    // (OpenFOAM v1912): a zero fixedValue for U whose wall shares its faces
+    // with a cyclic pair. Once per time step, at the first momentum matrix,
+    // updateActiveBaffles moves the open fraction with the pressure across
+    // the cyclic and rescales the face areas of the wall (1 - fraction) and
+    // of both cyclic halves (fraction). Read from U by readActiveBaffles.
+    struct ActiveBaffle {
+        bool pressureForce = false;           // activePressureForceBaffleVelocity
+        label wall = -1, cyc = -1, nbr = -1;  // patch indices
+        std::vector<Vec3> initWallSf, initCyclicSf, nbrCyclicSf;
+        scalar openFraction = 0, openingTime = 0, maxOpenFractionDelta = 0, minThresholdValue = 0;
+        scalar orientation = 1;  // activeBaffleVelocity
+        bool forceBased = false, opening = false, activated = false;
+        long long curTimeIndex = -1;
+        std::string pName = "p";
+    };
+    std::vector<ActiveBaffle> activeBaffles_;
+    void readActiveBaffles();
+    void updateActiveBaffles();
     std::unique_ptr<fv::volVectorField> U_;
     // SRF solvers build HbyA as a copy of the velocity with its conditions
     // (no constrainHbyA): assigning rAU*H keeps fixed values and blends
@@ -845,6 +864,9 @@ protected:
 
     label pRefCell_ = -1;
     scalar pRefValue_ = 0;
+    // OpenFOAM Foundation buoyant solvers: p = p_rgh + rho gh + pRef with
+    // pRef from constant/pRef (v1912 has no such offset: 0).
+    scalar foundationPRef_ = 0;
     scalar cumulativeContErr_ = 0;
 
     std::map<std::string, std::unique_ptr<linalg::LinearSolver>> solvers_;

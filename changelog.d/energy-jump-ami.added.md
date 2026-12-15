@@ -1,0 +1,1 @@
+- `energyJumpAMI`: `fixedJumpAMI` and `uniformJumpAMI` on the temperature of compressible solvers (the energy's jump as v1912's `energyJumpAMI`). Cases `ejAMIEnthalpy` and `ejAMIUniform` in gate `energyJump`.
