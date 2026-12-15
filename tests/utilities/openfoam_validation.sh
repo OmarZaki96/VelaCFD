@@ -8699,6 +8699,22 @@ EOF
     cp "$TUT/resources/geometry/flange.stl.gz" "$S/flange/constant/triSurface/"
     (cd "$S/flange" && blockMesh >/dev/null 2>&1 && surfaceFeatureExtract >/dev/null 2>&1 &&
         snappyHexMesh -overwrite >/dev/null 2>&1)
+    # The merged box with frontAndBack split into a cyclic pair: coupled
+    # faces are never combined, wall faces still are.
+    cp -r "$S/box" "$S/boxCyclic"
+    python3 - "$S/boxCyclic/constant/polyMesh/boundary" <<'EOF'
+import re, sys
+fn = sys.argv[1]
+s = open(fn).read()
+m = re.search(r'frontAndBack\s*\{[^}]*?nFaces\s+(\d+);[^}]*?startFace\s+(\d+);[^}]*\}', s)
+n, st = int(m.group(1)) // 2, int(m.group(2))
+pair = ('back\n    {\n        type cyclic;\n        nFaces %d;\n        startFace %d;\n        neighbourPatch front;\n    }\n'
+        '    front\n    {\n        type cyclic;\n        nFaces %d;\n        startFace %d;\n        neighbourPatch back;\n    }'
+        % (n, st, n, st + n))
+s = s[:m.start()] + pair + s[m.end():]
+s = re.sub(r'\n(\d+)\s*\n\(', lambda k: '\n%d\n(' % (int(k.group(1)) + 1), s, count=1)
+open(fn, 'w').write(s)
+EOF
     # Control: VelaCFD's copy has one point moved.
     cp -r "$S/box" "$S/boxChanged"
     sed -i '0,/^(0.05 0.05 0.005)$/{/^(0.05 0.05 0.005)$/s//(0.05 0.05 0.0051)/}' "$S/boxChanged/constant/polyMesh/points"
@@ -8739,6 +8755,7 @@ EOF
     cpf boxBinary boxBinary boxBinary pass 30
     cpf flange flange flange pass 30 -overwrite
     cpf flangeWide flange flange pass 120 -overwrite
+    cpf boxCyclic boxCyclic boxCyclic pass 30 -overwrite
     cpf meshQuality box box refuse 30 -meshQuality -overwrite
     cpf control box boxChanged pass 30 -overwrite
     rm -rf "${S:?}"

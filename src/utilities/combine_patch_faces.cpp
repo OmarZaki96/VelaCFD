@@ -18,8 +18,9 @@
 //  - the mesh is written only when something changed (start + deltaT, or
 //    the mesh's instance with -overwrite); polyMesh/sets and processor
 //    addressing files there are removed.
+// Faces on coupled patches are never combined (OpenFOAM's combineFaces).
 // Refused: -meshQuality, merges whose faces fail OpenFOAM's face-pyramid
-// check (OpenFOAM restores them), face and point zones, coupled patches, meshes in time
+// check (OpenFOAM restores them), face and point zones, processor patches, meshes in time
 // directories.
 
 #include "vela/utilities/combine_patch_faces.hpp"
@@ -43,6 +44,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/utilities/patch_entries.hpp"
 
 namespace vela::utilities {
 
@@ -407,9 +409,7 @@ int runCombinePatchFaces(const std::vector<std::string>& argv) {
         io::MeshExtras extras;
         PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
         for (const Patch& p : mesh.patches)
-            if (p.type == "processor" || p.type == "processorCyclic" || p.type == "cyclic" || p.type == "cyclicAMI" ||
-                p.type == "cyclicACMI" || p.type == "cyclicSlip" || p.type == "cyclicPeriodicAMI" ||
-                p.type == "nonConformalCyclic")
+            if (p.type == "processor" || p.type == "processorCyclic" || p.type == "nonConformalCyclic")
                 io::refuse(kTool, p.type + " patch " + p.name);
         // Cells are never added or removed, so cell zones carry over as they are.
         for (const auto* zl : {&extras.faceZones, &extras.pointZones})
@@ -557,6 +557,13 @@ int runCombinePatchFaces(const std::vector<std::string>& argv) {
             }
             std::cout << "Writing morphed mesh to time " << outTime << "\n";
             io::MeshExtras ox = extras;
+            // Patches are written back in their polyPatch::write form.
+            const bool overset = oversetLoaded(io::readDictionary((root / "system" / "controlDict").string()));
+            for (std::size_t p = 0; p < mesh.patches.size() && p < ox.patches.size(); ++p) {
+                io::Dictionary d = ox.patches[p].dict;
+                d.setText("type", mesh.patches[p].type);
+                ox.patches[p] = patchEntry(mesh.patches[p].name, d, kTool, overset);
+            }
             io::writePolyMesh(mesh, outDir.string(), wo, &ox, location);
             if (ox.cellZones.empty())
                 io::writeZones({}, (outDir / "cellZones").string(), "regIOobject", "cellLabels", wo, location);
