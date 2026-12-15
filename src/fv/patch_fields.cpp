@@ -792,9 +792,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if (ctx.coupledPatch(patchi)) {
         // Jump cyclics (OpenFOAM's jumpCyclic family).
         if constexpr (std::is_same_v<T, scalar>) {
-            if (t == "energyJump")
+            if (t == "energyJump" || t == "energyJumpAMI")
                 return std::make_unique<JumpCyclicPatchField>(ctx, patchi, spec,
-                                                              JumpCyclicPatchField::Kind::energyJump);
+                                                              JumpCyclicPatchField::Kind::energyJump,
+                                                              t == "energyJumpAMI");
         }
         if (t == "fixedJump" || t == "uniformJump" || t == "fan" || t == "porousBafflePressure") {
             if constexpr (std::is_same_v<T, scalar>) {
