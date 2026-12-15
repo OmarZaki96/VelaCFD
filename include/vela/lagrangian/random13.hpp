@@ -14,6 +14,7 @@
 //    distribution given for the exponent Q: q = sampleQ - Q.
 // Host code: a cloud draws sequentially, in parcel order.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
@@ -38,6 +39,18 @@ private:
     static constexpr std::uint64_t kA = 0x5DEECE66DULL, kC = 0xBULL, kM = std::uint64_t(1) << 48;
     std::uint64_t x_;
 };
+
+// OpenFOAM 13's distributions::standardNormal: one uniform sample s per
+// draw, inverted with the approximate inverse error function (a = 0.147):
+// sqrt(2) erfInv(2 s - 1).
+inline double standardNormal13(Random13& rnd) {
+    constexpr double a = 0.147, pi = 3.14159265358979323846, small = 1e-15;
+    const double y = 2 * rnd.scalar01() - 1;
+    const double l = std::log(std::max(1 - y * y, small / 2));
+    const double b = 2 / (pi * a) + l / 2;
+    const double erfInv = (y >= 0 ? 1.0 : -1.0) * std::sqrt(-b + std::sqrt(b * b - l / a));
+    return erfInv * std::sqrt(2.0);
+}
 
 // x^e for an integer e (OpenFOAM's integerPow: repeated multiplication of
 // the magnitude, then the reciprocal for a negative exponent).

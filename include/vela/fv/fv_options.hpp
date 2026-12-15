@@ -75,6 +75,10 @@ struct OptionsHost {
     // The solver applies OpenFOAM 13 volumeSource continuity sources
     // (FvOptions::addMassSource in its pressure equation).
     bool volumeSources = false;
+    // The time step (incompressible solvers; OpenFOAM 13 OUForce).
+    std::function<double()> deltaT = {};
+    // controlDict writePrecision (files options write themselves).
+    int writePrecision = 6;
     // Multi-region cases: the region whose files the options read
     // (constant/<region>, system/<region>, <time>/<region>); empty otherwise.
     std::string region = {};
@@ -351,9 +355,14 @@ std::unique_ptr<FvOption> makeEnergyOption(const std::string& name, const std::s
 // explicitPorositySource (rhoPorousSimpleFoam).
 std::unique_ptr<FvOption> makePorosityZone(const std::string& name, const io::Dictionary& dict,
                                            const OptionsHost& host);
-// OpenFOAM 13 massSource (type foundationMassSource; null for other types).
+// OpenFOAM 13 volumeBlockage (type foundationVolumeBlockage; null for other types).
 std::unique_ptr<FvOption> makeVolumeBlockageOption(const std::string& name, const std::string& type,
                                                    const io::Dictionary& dict, const OptionsHost& host);
+// OpenFOAM 13 OUForce (type foundationOUForce; null for other types).
+std::unique_ptr<FvOption> makeOUForceOption(const std::string& name, const std::string& type,
+                                            const io::Dictionary& dict, const OptionsHost& host);
+// OpenFOAM 13 massSource and volumeSource (types foundationMassSource,
+// foundationVolumeSource; null for other types).
 std::unique_ptr<FvOption> makeMassSourceOption(const std::string& name, const std::string& type,
                                                const io::Dictionary& dict, const OptionsHost& host);
 std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::string& type, const io::Dictionary& dict,

@@ -79,11 +79,20 @@ private:
 // one shifts it back to the centre afterwards (OpenFOAM's fft::transform).
 void dnsTransform(std::vector<std::complex<double>>& f, const std::array<int, 3>& nn, int sign);
 
+// OpenFOAM 13's fft::transform (the Numerical Recipes radix-2 algorithm,
+// power-of-2 sizes only): isign +1 forward, -1 reverse. The reverse
+// transform shifts the zero wave number to the corner first, the forward
+// one shifts it back afterwards, and both scale by 1/sqrt(N). Same
+// arithmetic as OpenFOAM 13, so its results match to the last bit.
+void foundationFft(std::vector<std::complex<double>>& f, const std::array<int, 3>& nn, int isign);
+
 // Kmesh of a box mesh from its points and cell centres (refuses meshes that
 // are not a box of uniform hexahedra).
 WaveNumberMesh makeWaveNumbers(const std::vector<Vec3>& points, const std::vector<Vec3>& centres);
 
-// calcEk(U, K) written as <dir>/Ek.xy (graphFormat raw).
-void writeEnergySpectrum(const std::vector<Vec3>& U, const WaveNumberMesh& K, const std::string& dir, int precision);
+// calcEk(U, K) written as <dir>/Ek.xy (graphFormat raw); foundation: OpenFOAM
+// 13's writeEk (its transform and raw set-writer layout).
+void writeEnergySpectrum(const std::vector<Vec3>& U, const WaveNumberMesh& K, const std::string& dir, int precision,
+                         bool foundation = false);
 
 }  // namespace vela::solvers

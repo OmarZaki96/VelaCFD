@@ -144,19 +144,25 @@ Foundation files that are read:
   and the constraints `fixedTemperature` and `fixedValue` become their v1912
   fvOptions. A `cellZone { type ...; }` zone generator selects cells:
   `box`, `sphere` (cells on the surface included), `cylinder`,
-  `containsPoints`, `lookup`, with `select inside|outside`. Other types
-  (OUForce, volumeBlockage, ...) are refused. `massSource` (with the
-  fields' `sources` conditions: uniformInletOutlet, uniformFixedValue,
-  internal, turbulentIntensityKineticEnergy, turbulentMixingLength*, and
-  the energy of the source temperature and mass fractions) is supported in
-  multicomponentFluid cases with clouds, as OpenFOAM 13 applies it.
+  `containsPoints`, `lookup`, with `select inside|outside`. `massSource`
+  (with the fields' `sources` conditions: uniformInletOutlet,
+  uniformFixedValue, internal, turbulentIntensityKineticEnergy,
+  turbulentMixingLength*, and the energy of the source temperature and
+  mass fractions) is supported in multicomponentFluid cases with clouds, as
+  OpenFOAM 13 applies it. In incompressibleFluid: `volumeSource`,
+  `volumeBlockage` (`volumeFractionSource`, alpha.<volumePhase> in
+  constant/), and `OUForce` (the random forcing of a periodic box whose
+  cells per direction are powers of 2, with its `graphs/<time>/Ek.xy`
+  spectrum; host-side, so meant for small boxes such as boxTurb16), all
+  matching OpenFOAM 13 to round-off. Other types are refused.
 - OpenFOAM v2012+ fvOptions `selectionMode geometric` (topoSet sources in
   `selection`, short names such as `box` and `cylinder`, actions `use`,
   `add`, `subtract`, `subset`, `invert`, `ignore`): box, rotated box, sphere
   and cylinder sources can move with a `solidBodyMotionFunction`; the cells
   are selected again each time step, as v2412.
-- `flowRateInletVelocity` `profile` (laminarBL/turbulentBL) is refused: the
-  inlet velocity is uniform, as in v1912.
+- `flowRateInletVelocity` `profile` (`laminarBL`, `turbulentBL`, or a
+  Function1 of the normalised wall distance) with `meanVelocity`, as
+  OpenFOAM 13.
 - VoF cases (`incompressibleVoF`, `incompressibleMultiphaseVoF`,
   `incompressibleDriftFlux`): `constant/phaseProperties` (`phases`,
   `sigma`/`sigmas`, drift-flux models) with one

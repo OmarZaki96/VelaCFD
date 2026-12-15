@@ -222,6 +222,12 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
         r.text += n + "\n{\ntype foundationVolumeBlockage;\n" + copyExcept(c, {"type", "libs"}) + "}\n";
         return true;
     }
+    if (type == "OUForce") {
+        // OpenFOAM 13 OUForce: random forcing of a periodic box.
+        const Dictionary& c = coeffsOf(o, type);
+        r.text += n + "\n{\ntype foundationOUForce;\n" + copyExcept(c, {"type", "libs"}) + "}\n";
+        return true;
+    }
     if (type == "phaseLimitStabilisation") {
         // v1912's <type>PhaseLimitStabilization; the stabilised fields are
         // the viscoelastic stresses (symmTensor).
