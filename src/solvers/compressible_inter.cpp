@@ -236,6 +236,7 @@ void CompressibleInterSolver::readThermo() {
             hasPBound_ = true;
             pBound_ = static_cast<scalar>(min);
         }
+        readCavitation(fo.vofCavitation);
         const std::string pRefFile = case_.constantDir() + "/pRef";
         if (io::fileExists(pRefFile)) {
             static thread_local io::Dictionary pr;
@@ -490,10 +491,13 @@ bool CompressibleInterSolver::alphaSources(const fv::surfaceScalarField& phiCN, 
                     su[c] = u;
                 });
         } else {
+        // OpenFOAM 13 alphaSuSp: Su and Sp start from the fvModels' terms.
+        const bool cav = cavitation_.model >= 0;
+        if (cav) cavitationAlphaSuSp(Su, Sp);
         const scalar res = vDotResidualAlpha_;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
-                scalar p = 0, u = 0;
+                scalar p = cav ? sp[c] : scalar(0), u = cav ? su[c] : scalar(0);
                 const scalar d = g[c];
                 if (d > 0) {
                     p -= d / maxS(scalar(1) - a[c], res);
@@ -876,6 +880,10 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
     const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian(rAUf," + pName + ")");
     const fv::GradScheme gradP = schemes_.grad("grad(" + pName + ")");
     const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
+    // OpenFOAM 13: p_rghEqnIncomp == sum_i sourceProxy(alpha_i, rho_i, p_rgh)/rho_i.
+    Array<scalar> srcD, srcS;
+    const bool cavP = foundation_ && cavitation_.model >= 0;
+    if (cavP) cavitationPressureSource(srcD, srcS);
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
         // p_rghEqnIncomp = div(phiHbyA) - laplacian(rAUf, p_rgh), then the
@@ -900,9 +908,15 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
                         S[c] = (sa[c] * f1[c] + sb[c] * f2[c]) + S[c];
                     });
             } else {
+                const scalar* bd = srcD.data();
+                const scalar* bs = srcS.data();
                 parallel_for(
                     nc, VELA_LAMBDA(label c) {
                         S[c] -= v.m.V[c] * dv[c];
+                        if (cavP) {
+                            D[c] -= bd[c];
+                            S[c] -= bs[c];
+                        }
                         D[c] = (a[c] + b[c]) + D[c];
                         S[c] = (sa[c] + sb[c]) + S[c];
                     });
@@ -1349,10 +1363,20 @@ void CompressibleInterSolver::foundationPrePredictor() {
     const scalar* r20 = rho2Old_.data();
     const scalar* d1i = d1.internal().data();
     const scalar* d2i = d2.internal().data();
+    // - fvModels().source(alpha_i, rho_i) & rho_i
+    Array<scalar> S1, S2;
+    const bool cav = cavitation_.model >= 0;
+    if (cav) cavitationContinuity(S1, S2);
+    const scalar* s1 = S1.data();
+    const scalar* s2 = S2.data();
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             c1[c] = rDt * (a1[c] * r1[c] - a10[c] * r10[c]) + d1i[c];
             c2[c] = rDt * (a2[c] * r2[c] - a20[c] * r20[c]) + d2i[c];
+            if (cav) {
+                c1[c] = c1[c] - s1[c];
+                c2[c] = c2[c] - s2[c];
+            }
             ce[c] = c1[c] + c2[c];
         });
 }

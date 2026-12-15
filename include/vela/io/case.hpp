@@ -89,6 +89,9 @@ struct FoundationOptions {
     // fvConstraints `bound` (Foam::bound(field, min)): field, min. Only
     // OpenFOAM Foundation compressibleVoF (p) applies them.
     std::vector<std::pair<std::string, double>> bounds;
+    // fvModels `compressible::VoFCavitation`: entry name, file. Only
+    // OpenFOAM Foundation compressibleVoF applies them.
+    std::vector<std::pair<std::string, std::string>> vofCavitation;
     std::vector<std::string> untranslated;
 };
 FoundationOptions foundationFvOptions(const std::string& caseDir, const std::string& region = "");

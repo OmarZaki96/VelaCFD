@@ -336,6 +336,9 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
             if (!vof || field != "p")
                 refuse("fvConstraints", fo.source + ": bound of " + field +
                                             " is supported only on p with the compressibleVoF solver");
+        if (!fo.vofCavitation.empty() && !vof)
+            refuse("fvModels", fo.source + ": " + fo.vofCavitation.front().first +
+                                   " (compressible::VoFCavitation) is supported only with the compressibleVoF solver");
         if (!fo.untranslated.empty())
             refuse("fvModels", fo.source + " define(s) " + join(fo.untranslated) +
                                    ", which VelaCFD cannot translate to fvOptions; running without them would give "
