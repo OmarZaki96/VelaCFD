@@ -35,11 +35,19 @@ VELA_HD inline Tensor nuDev2T(scalar nu, const Tensor& g) {
     return nu * t;
 }
 
+// RAS nutMaxCoeff of the model being made (makeMomentumTransport sets it
+// before construction, so the constructors' bounds see it).
+scalar& pendingNutMaxCoeff() {
+    static scalar v = 1e5;
+    return v;
+}
+
 }  // namespace
 
 IncompressibleMomentumTransport::IncompressibleMomentumTransport(const ModelContext& mc)
     : U_(mc.U), phi_(mc.phi), nu_(mc.nu), schemes_(mc.schemes), svc_(mc.services) {
     foundation_ = io::foundationDialect();
+    nutMaxCoeff13_ = pendingNutMaxCoeff();
     if (mc.transport && ViscosityModel::isGeneralisedNewtonian(mc.transport->model)) {
         viscosity_ = std::make_unique<ViscosityModel>(*mc.transport);
         nuField_ = std::make_unique<fv::volScalarField>(mc.U.context(), "nu", mc.nu, "calculated");
@@ -346,7 +354,12 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
 
 std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io::TurbulenceProperties& props,
                                                                        const ModelContext& mc) {
+    pendingNutMaxCoeff() = 1e5;
+    if (io::foundationDialect() && props.simulationType == "RAS")
+        if (const io::Dictionary* ras = props.dict.findDict("RAS"))
+            pendingNutMaxCoeff() = ras->getOrDefault<double>("nutMaxCoeff", 1e5);
     auto m = createModel(props, mc);
+    pendingNutMaxCoeff() = 1e5;
     // The effective viscosity, for boundary conditions that read it
     // (fixedShearStress: OpenFOAM's turbulenceModel::nuEff(patchi)).
     if (mc.group.empty()) {

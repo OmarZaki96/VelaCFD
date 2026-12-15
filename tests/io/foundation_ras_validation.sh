@@ -11,14 +11,21 @@
 #     its bound epsilon >= Cmu k^2/(nutMaxCoeff nu);
 #   - epsilonWallFunction: log-law or laminar values by yPlus, averaged over
 #     a cell's wall faces by area;
+#   - kOmegaSST: omega >= k/(nutMaxCoeff nu) after the omega and the k
+#     solves, nut from the F23 of before the solves, omegaWallFunction
+#     switching (not blending) by yPlus with the log-law G, area-averaged;
+#   - the meshWave wall distance corrected by a two-layer wall-face wave,
+#     zeroGradient on the non-wall patches (F1 and F23 there);
 #   - OpenFOAM 13's face centres (round-off, but it decides the limitedLinear
 #     limiters on the uniform initial k and epsilon). For the same reason the
 #     mesh points are OpenFOAM 13 blockMesh's (stored): its graded points
 #     differ from VelaCFD's blockMesh in the last digit at a few points.
 # A backward-facing step (2-D, 1040 cells graded towards the lower wall) as
 # pitzDailySteady: SIMPLE, bounded limitedLinear, uniform initial fields,
-# five iterations with tight solver tolerances: U, p, k, epsilon, nut.
-# Must-fail control: C1 1.44 -> 1.4401.
+# five iterations with tight solver tolerances, with kEpsilon (U, p, k,
+# epsilon, nut) and with kOmegaSST (U, p, k, omega, nut).
+# Must-fail controls: kEpsilon C1 1.44 -> 1.4401, kOmegaSST beta1 0.075 ->
+# 0.0751.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -36,7 +43,6 @@ REF="$HERE/data/foundationRAS"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_RAS_TOL:-1e-9}
 END=5
-NAMES="U p k epsilon nut"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 header() {
@@ -51,7 +57,15 @@ field() {  # file class dims internal inlet outlet wall
     } > "$1"
 }
 
-setUp() {  # dir C1
+names() {  # model
+    if [ "$1" = kEpsilon ]; then echo "U p k epsilon nut"; else echo "U p k omega nut"; fi
+}
+
+refDir() {  # model
+    if [ "$1" = kEpsilon ]; then echo "$REF"; else echo "$REF/$1"; fi
+}
+
+setUp() {  # dir model coefficient-entry
     local c=$1
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
@@ -98,6 +112,7 @@ divSchemes
     div(phi,U) bounded Gauss linearUpwind grad(U);
     div(phi,k) bounded Gauss limitedLinear 1;
     div(phi,epsilon) bounded Gauss limitedLinear 1;
+    div(phi,omega) bounded Gauss limitedLinear 1;
     div((nuEff*dev2(T(grad(U))))) Gauss linear;
 }
 laplacianSchemes { default Gauss linear corrected; }
@@ -111,7 +126,7 @@ EOF
 solvers
 {
     p { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
-    "(U|k|epsilon)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+    "(U|k|epsilon|omega)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
 }
 SIMPLE { nNonOrthogonalCorrectors 0; consistent yes; }
 relaxationFactors { equations { U 0.9; ".*" 0.9; } }
@@ -120,7 +135,7 @@ EOF
     { header dictionary physicalProperties; echo 'viscosityModel constant; nu [0 2 -1 0 0 0 0] 1e-5;'; } \
         > "$c/constant/physicalProperties"
     { header dictionary momentumTransport
-      printf 'simulationType RAS;\nRAS { model kEpsilon; turbulence on; kEpsilonCoeffs { C1 %s; } }\n' "$2"
+      printf 'simulationType RAS;\nRAS { model %s; turbulence on; %sCoeffs { %s } }\n' "$2" "$2" "$3"
     } > "$c/constant/momentumTransport"
     field "$c/0/U" volVectorField '[0 1 -1 0 0 0 0]' 'uniform (0 0 0)' 'type fixedValue; value uniform (10 0 0);' \
         'type zeroGradient;' 'type noSlip;'
@@ -131,23 +146,36 @@ EOF
     field "$c/0/epsilon" volScalarField '[0 2 -3 0 0 0 0]' 'uniform 14.855' \
         'type fixedValue; value uniform 14.855;' 'type inletOutlet; inletValue uniform 14.855; value uniform 14.855;' \
         'type epsilonWallFunction; value uniform 14.855;'
+    field "$c/0/omega" volScalarField '[0 0 -1 0 0 0 0]' 'uniform 440.15' \
+        'type fixedValue; value uniform 440.15;' 'type inletOutlet; inletValue uniform 440.15; value uniform 440.15;' \
+        'type omegaWallFunction; value uniform 440.15;'
     field "$c/0/nut" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 0' 'type calculated; value uniform 0;' \
         'type calculated; value uniform 0;' 'type nutkWallFunction; value uniform 0;'
 }
 
+MODELS="kEpsilon kOmegaSST"
+coeffs() {  # model control
+    case "$1:$2" in
+        kEpsilon:0) echo "C1 1.44;" ;;
+        kEpsilon:1) echo "C1 1.4401;" ;;
+        kOmegaSST:0) echo "beta1 0.075;" ;;
+        kOmegaSST:1) echo "beta1 0.0751;" ;;
+    esac
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
-    setUp "$WORK/ref" 1.44
-    (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed"; exit 1; }
-    for f in $NAMES; do gzip -9 -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
-    gzip -9 -c "$WORK/ref/constant/polyMesh/points" > "$REF/points.gz"
+    for m in $MODELS; do
+        d=$(refDir "$m"); mkdir -p "$d"
+        setUp "$WORK/ref-$m" "$m" "$(coeffs "$m" 0)"
+        (cd "$WORK/ref-$m" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+            { echo "OpenFOAM failed ($m)"; exit 1; }
+        for f in $(names "$m"); do gzip -9 -c "$WORK/ref-$m/$END/$f" > "$d/$f.gz"; done
+    done
+    gzip -9 -c "$WORK/ref-kEpsilon/constant/polyMesh/points" > "$REF/points.gz"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
-
-r="$WORK/reference/$END"
-rm -rf "$WORK/reference"; mkdir -p "$r"
-for f in $NAMES; do gunzip -c "$REF/$f.gz" > "$r/$f"; done
 
 runVela() {  # dir
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
@@ -156,23 +184,29 @@ runVela() {  # dir
 }
 
 fail=0
-setUp "$WORK/case" 1.44
-runVela "$WORK/case"
-# shellcheck disable=SC2086
-if python3 "$FIELDS" "$WORK/case/$END" "$r" "$TOL" $NAMES; then
-    echo "PASS kEpsilon backward-facing step"
-else
-    echo "FAIL kEpsilon backward-facing step"; fail=1
-fi
+for m in $MODELS; do
+    r="$WORK/reference-$m/$END"
+    rm -rf "$WORK/reference-$m"; mkdir -p "$r"
+    for f in $(names "$m"); do gunzip -c "$(refDir "$m")/$f.gz" > "$r/$f"; done
 
-setUp "$WORK/control" 1.4401
-runVela "$WORK/control"
-# shellcheck disable=SC2086
-if python3 "$FIELDS" "$WORK/control/$END" "$r" "$TOL" $NAMES > "$WORK/control/compare.log" 2>&1; then
-    cat "$WORK/control/compare.log"
-    echo "must-fail control PASSED: the comparison cannot see C1"; fail=1
-else
-    echo "PASS must-fail control (C1 1.44 -> 1.4401)"
-fi
+    setUp "$WORK/case-$m" "$m" "$(coeffs "$m" 0)"
+    runVela "$WORK/case-$m"
+    # shellcheck disable=SC2046
+    if python3 "$FIELDS" "$WORK/case-$m/$END" "$r" "$TOL" $(names "$m"); then
+        echo "PASS $m backward-facing step"
+    else
+        echo "FAIL $m backward-facing step"; fail=1
+    fi
+
+    setUp "$WORK/control-$m" "$m" "$(coeffs "$m" 1)"
+    runVela "$WORK/control-$m"
+    # shellcheck disable=SC2046
+    if python3 "$FIELDS" "$WORK/control-$m/$END" "$r" "$TOL" $(names "$m") > "$WORK/control-$m/compare.log" 2>&1; then
+        cat "$WORK/control-$m/compare.log"
+        echo "must-fail control PASSED: the comparison cannot see $(coeffs "$m" 1)"; fail=1
+    else
+        echo "PASS must-fail control ($m $(coeffs "$m" 1))"
+    fi
+done
 
 [ "$fail" = 0 ] && echo "== foundation RAS validation: PASS" || { echo "== foundation RAS validation: FAIL"; exit 1; }

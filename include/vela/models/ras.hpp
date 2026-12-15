@@ -120,6 +120,15 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                                   const Couplings* couplings = nullptr, bool withNormals = false,
                                   const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0);
 
+// OpenFOAM 13's meshWave wall distance correction (fvPatchDistWave::
+// correct): a second face-cell wave carrying the nearest wall-face polygon
+// for nCorrections layers (wall faces -> cells -> faces -> cells for 2),
+// replacing the distance of every cell and boundary face it reaches with
+// the exact distance to that polygon. Takes a wave without correctWalls.
+// No transfer across coupled patches.
+void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, label nCorrections,
+                                   WallDistance& d);
+
 // Wall-function constants (OpenFOAM nutWallFunction defaults).
 struct WallFunctionCoeffs {
     scalar Cmu = 0.09, kappa = 0.41, E = 9.8;
@@ -360,8 +369,6 @@ protected:
     scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
     // RNG k-epsilon (Yakhot et al. 1992) epsilon source.
     bool rng_ = false;
-    // OpenFOAM 13 (Foundation cases): RAS nutMaxCoeff and its epsilon bound.
-    scalar nutMaxCoeff_ = 1e5;
     // buoyantKEpsilon: the buoyancy sources -SuSp(Gcoef, k) and
     // -SuSp(C1 tanh(|v|/u) Gcoef, epsilon), Gcoef = Cg Cmu k (g & grad(rho))
     // /(epsilon + epsilonMin), v the velocity along g and u across it.
@@ -589,11 +596,16 @@ public:
     fv::volScalarField blendedDiffusivity(const std::string& name, const fv::volScalarField& F1, scalar a1,
                                           scalar a2) const;
     // nut = a1 k/max(a1 omega, b1 F23 sqrt(S2)), then the nut wall functions.
-    void correctNut(const fv::volScalarField& S2);
+    // F23 given: use it (OpenFOAM 13 passes the one computed before the
+    // omega and k solves); otherwise recompute it from the current fields.
+    void correctNut(const fv::volScalarField& S2, const fv::volScalarField* F23given = nullptr);
     // Added to nut before the wall functions (kOmegaSSTSato).
     virtual void addNutExtra() {}
     // omegaWallFunction: omega and G in the wall cells, omega on the wall faces.
     void omegaWallFunction(Array<scalar>& G);
+    // OpenFOAM 13 forms (Foundation cases; public: device lambdas).
+    void foundationOmegaWallFunction(Array<scalar>& G);
+    void boundOmega13();
     // Hooks of the derived models (OpenFOAM kOmegaSSTBase::Pk, epsilonByk),
     // on cells. Production of k from G: min(G, c1 betaStar k omega).
     virtual void Pk(const Array<scalar>& G, Array<scalar>& out) const;

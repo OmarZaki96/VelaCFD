@@ -17,6 +17,7 @@
 #include "vela/core/fill.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -1124,6 +1125,8 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
 WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, bool withNormals,
                               const WallDistance* previous) {
     bool correctWalls = true;
+    // OpenFOAM 13 corrects the wave by a second, wall-face wave instead.
+    label nCorrectors13 = io::foundationDialect() ? 2 : -1;
     const io::Dictionary* adCoeffs = nullptr;
     if (const io::Dictionary* wd = mc.schemes.dict().findDict("wallDist")) {
         const std::string method = wd->getOrDefault<std::string>("method", "meshWave");
@@ -1140,6 +1143,7 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
                                      " is not implemented (use meshWave or advectionDiffusion)");
         }
         correctWalls = predictor->getOrDefault<bool>("correctWalls", true);
+        if (io::foundationDialect()) nCorrectors13 = predictor->getOrDefault<label>("nCorrectors", 2);
         // nRequired: the wall normals are computed whenever a model needs them.
         wd->getOrDefault<bool>("nRequired", false);
     }
@@ -1163,7 +1167,8 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
         pg.faceCentres[f] = geom.faceCentres[ff];
         pg.faceAreas[f] = geom.faceAreas[ff];
     }
-    WallDistance out = meshWaveWallDistance(pm, pg, correctWalls, &fvm.couplings(), withNormals);
+    WallDistance out = meshWaveWallDistance(pm, pg, correctWalls && nCorrectors13 < 0, &fvm.couplings(), withNormals);
+    if (nCorrectors13 >= 0) foundationCorrectWallDistance(pm, pg, nCorrectors13, out);
     if (adCoeffs) advectionDiffusionWallDistance(mc, *adCoeffs, out, withNormals);
     return out;
 }
@@ -1556,7 +1561,7 @@ void KEpsilon::storeOldTimes() {
 // cells (nutMaxCoeff 1e5), so that nut stays below nutMaxCoeff nu.
 void KEpsilon::boundEpsilon13() {
     const label nc = k_.context().nCells();
-    const scalar Cmu = Cmu_, nutMax = nutMaxCoeff_, nu0 = nu_;
+    const scalar Cmu = Cmu_, nutMax = nutMaxCoeff13_, nu0 = nu_;
     const scalar* ki = k_.internal().data();
     const scalar* nuc = nuCells();
     scalar* ei = epsilon_.internal().data();
