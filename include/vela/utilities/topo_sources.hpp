@@ -24,6 +24,10 @@ struct TopoContext {
     const MeshGeometry* geometry = nullptr;
     std::string polyMeshDir;  // sets are read from <polyMeshDir>/sets/<name>
     std::string timeDir;      // fieldToCell reads <timeDir>/<field>
+    // The cell centres box/rotatedBox/sphere/cylinder sources test, when
+    // they are not geometry->cellCentres: OpenFOAM v2412 moves them with a
+    // source's solidBodyMotionFunction (fvOptions selectionMode geometric).
+    const std::vector<Vec3>* cellCentres = nullptr;
 };
 
 // Kind of set a source type adds to; throws an UnsupportedError naming the

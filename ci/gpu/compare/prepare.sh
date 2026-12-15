@@ -133,10 +133,13 @@ for spec in ${MORE_CASES:-}; do
           # OpenFOAM v1912 <app> on one core of the build runner (log tail in this job's log);
           # mech=dlr36|h2 swaps a reactingFoam GRI case's mechanism for DLR_A_LTS's 36-species
           # reduced GRI or chemFoam h2's 10-species hydrogen one (CHEMKIN; the CH4 field becomes H2).
+          # ref=<N> refines every 2-D block N x N in-plane and divides deltaT by N; keep writes the
+          # final fields (ascii, 17 digits), which run.sh copies to results/fields/ with the
+          # case's input, so a CPU run can be compared with the GPU one.
       name=${f%%=*}; rest=${f#*=}; rel=${rest%@*}; n=${rest##*@}; [ "$n" != "$rest" ] || n=30
-      setdt=""; ofapp=""; mech=""; IFS=, read -ra topts <<< "$n"; n=${topts[0]}
+      setdt=""; ofapp=""; mech=""; tref=1; keep=""; IFS=, read -ra topts <<< "$n"; n=${topts[0]}
       for o in "${topts[@]:1}"; do
-        case $o in dt=*) setdt=${o#dt=} ;; of=*) ofapp=${o#of=} ;; mech=*) mech=${o#mech=} ;; esac
+        case $o in dt=*) setdt=${o#dt=} ;; of=*) ofapp=${o#of=} ;; mech=*) mech=${o#mech=} ;; ref=*) tref=${o#ref=} ;; keep) keep=1 ;; esac
       done
       c="$OUT/$name"
       [ -d "$TUT/$rel" ] || { echo "WARNING: no tutorial $rel; $name skipped"; continue; }
@@ -157,6 +160,14 @@ for spec in ${MORE_CASES:-}; do
       st=$(foamDictionary -entry startTime -value "$c/system/controlDict")
       [ -z "$setdt" ] || fd -entry deltaT -set "$setdt" "$c/system/controlDict"
       dt=$(foamDictionary -entry deltaT -value "$c/system/controlDict")
+      if [ "$tref" != 1 ]; then  # a field written for the coarse mesh is reset from its .orig
+        for o in "$c"/0/*.orig; do [ -e "$o" ] && cp -f "$o" "${o%.orig}"; done
+        # (setFields sets those fields again; without a .orig, start from uniform 0)
+        perl -0pi -e 's/internalField\s+nonuniform\s+List<scalar>\s*\d+\s*\(.*?\)\s*;/internalField   uniform 0;/s' "$c"/0/*
+        hexRefine "$c" "$tref" 2
+        dt=$(awk -v d="$dt" -v r="$tref" 'BEGIN{printf "%.10g", d/r}')
+        fd -entry deltaT -set "$dt" "$c/system/controlDict"
+      fi
       fd -entry adjustTimeStep -set no "$c/system/controlDict" 2>/dev/null || true
       common "$c" "$(awk -v s="$st" -v d="$dt" -v n="$n" 'BEGIN{printf "%.10g", s+n*d}')"
       if [ -z "$SHIM" ]; then  # Ubuntu's v1912 aborts in dictionary::digest(); stub it out.
@@ -167,6 +178,12 @@ for spec in ${MORE_CASES:-}; do
       if grep -lq 'lumpedMassWallTemperature' "$c"/0/* 2>/dev/null; then  # not in VelaCFD yet
         echo "NOTE: $name: lumpedMassWallTemperature -> fixedValue"
         perl -pi -e 's/type\s+lumpedMassWallTemperature;/type fixedValue;/' "$c"/0/*
+      fi
+      if [ -n "$keep" ]; then
+        fd -entry writeInterval -set "$n" "$c/system/controlDict"
+        fd -entry writeFormat -set ascii "$c/system/controlDict"
+        fd -entry writePrecision -set 17 "$c/system/controlDict"
+        touch "$c/.keep"
       fi
       mesh "$c"
       for u in topoSet setFields; do

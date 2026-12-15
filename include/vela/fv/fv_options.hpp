@@ -86,15 +86,36 @@ struct OptionsHost {
 
 // Cells an option acts on (OpenFOAM cellSetOption).
 struct CellSelection {
-    std::string mode = "all";  // all, cellZone, cellSet, points
+    std::string mode = "all";  // all, cellZone, cellSet, points, geometric
     std::vector<label> cells;  // host copy
     Array<label> dev;          // device copy
     scalar V = 0;              // total volume
     // Reads selectionMode and its entry from `dict`, logs as OpenFOAM.
     void read(const io::Dictionary& dict, const OptionsHost& host);
+    // selectionMode geometric (OpenFOAM v2012+): the topoSet sources of the
+    // `selection` dictionary, applied in order with their action (use, add,
+    // subtract, subset, invert, ignore). OpenFOAM selects again whenever
+    // the option is used, so that a source with a solidBodyMotionFunction
+    // moves with time: update() does that once per time value.
+    bool dynamic() const { return geometric_ != nullptr; }
+    void update(const OptionsHost& host);
+
+    CellSelection();
+    CellSelection(const CellSelection&) = delete;
+    CellSelection& operator=(const CellSelection&) = delete;
+    CellSelection(CellSelection&&) noexcept;
+    CellSelection& operator=(CellSelection&&) noexcept;
+    ~CellSelection();
+
     // The cells of cellZone `zone` (where: the dictionary path, for errors).
     void readZone(const std::string& zone, const std::string& where, const OptionsHost& host);
     label size() const { return static_cast<label>(cells.size()); }
+
+private:
+    struct Geometric;
+    std::unique_ptr<Geometric> geometric_;
+    void selectGeometric(const OptionsHost& host);
+    void setVolume(const OptionsHost& host);
 };
 
 class FvOption {
@@ -149,6 +170,14 @@ public:
     // (jouleHeatingSource:V); host-side copies.
     virtual std::vector<io::FieldData> writeData() const { return {}; }
 
+    // Geometric cell selections whose sources move with time (selectionMode
+    // geometric with a solidBodyMotionFunction): selected again for the
+    // current time before the option is used.
+    std::vector<CellSelection*>& movingSelections() { return movingSelections_; }
+    void updateSelections() {
+        for (CellSelection* s : movingSelections_) s->update(host_);
+    }
+
     // Field names the option was applied to (for the unused-field warning).
     std::vector<bool>& applied() { return applied_; }
     const std::vector<std::string>& fieldNames() const { return fieldNames_; }
@@ -166,6 +195,7 @@ protected:
     double timeStart_ = -1, duration_ = 0;
     std::vector<std::string> fieldNames_;
     std::vector<bool> applied_;
+    std::vector<CellSelection*> movingSelections_;
 };
 
 // scalar/vector/symmTensorPhaseLimitStabilization (OpenFOAM v1912): in a

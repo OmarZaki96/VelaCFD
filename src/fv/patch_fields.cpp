@@ -674,6 +674,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "tractionDisplacement (solidDisplacementFoam)",
             "fixedIncidentRadiation (pyrolysis regions of fireFoam)",
             "totalFlowRateAdvectiveDiffusive (fireFoam)",
+            "semiPermeableBaffleMassFraction, semiPermeableBaffleVelocity (reactingFoam)",
             "mappedFlowRate (fireFoam with a pyrolysis region)",
             "totalPressure",
             "uniformTotalPressure",
@@ -1161,6 +1162,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<PhaseHydrostaticPressurePatchField>(ctx, patchi, spec);
         if (t == "totalFlowRateAdvectiveDiffusive")
             return std::make_unique<TotalFlowRateAdvectiveDiffusivePatchField>(ctx, patchi, spec);
+        if (t == "semiPermeableBaffleMassFraction")
+            return std::make_unique<SemiPermeableBaffleMassFractionPatchField>(ctx, patchi, spec);
         if (t == "outletMachNumberPressure")
             return std::make_unique<OutletMachNumberPressurePatchField>(ctx, patchi, spec);
         if (t == "prghTotalHydrostaticPressure")
@@ -1247,6 +1250,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             if (mode) return std::make_unique<PressureInletVelocityPatchField>(ctx, patchi, spec, *mode);
         }
         if (t == "flowRateInletVelocity") return std::make_unique<FlowRateInletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "semiPermeableBaffleVelocity")
+            return std::make_unique<SemiPermeableBaffleVelocityPatchField>(ctx, patchi, spec);
         if (t == "mappedFlowRate") return std::make_unique<MappedFlowRatePatchField>(ctx, patchi, spec);
         if (t == "interstitialInletVelocity")
             return std::make_unique<InterstitialInletVelocityPatchField>(ctx, patchi, spec);

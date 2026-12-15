@@ -108,6 +108,15 @@ fv::volScalarField CompressibleSolver::muEff() const {
     return m;
 }
 
+Array<scalar> CompressibleSolver::muEffBoundary() const {
+    const fv::volScalarField m = muEff();
+    Array<scalar> b(m.boundary().size());
+    const scalar* src = m.boundary().data();
+    scalar* dst = b.data();
+    parallel_for(b.size(), VELA_LAMBDA(label i) { dst[i] = src[i]; });
+    return b;
+}
+
 void CompressibleSolver::updateInert(const Array<scalar>& sumYc, const Array<scalar>& sumYb) {
     fv::volScalarField& Yi = thermo_->Y(inert_);
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
