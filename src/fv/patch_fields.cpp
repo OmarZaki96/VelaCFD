@@ -739,6 +739,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "greyDiffusiveRadiation (fvDOM radiation)",
             "wideBandDiffusiveRadiation (fvDOM radiation with bands)",
             "compressible::thermalBaffle1D<hConstSolidThermoPhysics> (temperature, compressible fluid solvers)",
+            "compressible::thermalBaffle1D<hPowerSolidThermoPhysics> (temperature, compressible fluid solvers)",
             "compressible::thermalBaffle (temperature, the thermalBaffle region model)",
             "constantAlphaContactAngle",
             "timeVaryingAlphaContactAngle",

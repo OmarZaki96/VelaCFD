@@ -265,7 +265,7 @@ OpenFOAM either).
 ## Thermal baffles
 
 A one-dimensional thermal baffle (`compressible::thermalBaffle1D<hConstSolidThermoPhysics>`
-on `T`) models a thin solid sheet between the two patches that
+or `<hPowerSolidThermoPhysics>` on `T`) models a thin solid sheet between the two patches that
 `createBaffles` makes from internal faces, as in the circuitBoardCooling
 tutorial. One side gives the sheet's `thickness`, the heat flux `qs`
 released in it and the solid's properties (only `transport/kappa` matters
@@ -277,7 +277,12 @@ is a mixed condition updated before the energy equation is assembled:
 - `valueFraction = KDs/(KDs + KDelta)`,
 
 with `KDs = kappa/thickness` and `KDelta = (kappa + Cp alphat) deltaCoeffs`
-of the fluid next to the face. The patches are updated in patch order, so
+of the fluid next to the face. With `thermalBaffle1D<hPowerSolidThermoPhysics>`
+the solid's conductivity is `kappa0 (T/Tref)^n0` (`transport/kappa0`, `n0`,
+`Tref`) at the mean of the two face temperatures, re-evaluated at each
+update. v1912's `hPowerThermo` writes no `thermodynamics` sub-dictionary,
+so the field file `createBaffles` writes for it has to get that entry back
+before OpenFOAM can read it. The patches are updated in patch order, so
 the second side sees the first side's new face temperature, as in v1912.
 `libs (thermalBaffleModels)` in controlDict is accepted. Baffles work in
 `buoyantSimpleFoam`, `buoyantPimpleFoam`, `rhoSimpleFoam`, `rhoPimpleFoam`
