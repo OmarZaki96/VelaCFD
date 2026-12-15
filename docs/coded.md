@@ -167,6 +167,12 @@ matrix off-diagonal and boundary coefficients, `codeOptions` and
 libraries), and code kept in `system/codeDict` instead of the condition
 (refused).
 
+`codedFixedValue` also works as a point condition of the Laplacian mesh-motion
+solvers (`pointDisplacement`, `pointDisplacementy`, ...): the code sees the
+time, `this->patch().Cf()` as the patch points and sets the values with
+`operator==` (XiDyMFoam oscillatingCylinder, validated in
+`tests/combustion/xi_validation.sh`).
+
 `vela -postProcess -dict <file>` runs the `functions` of another file
 instead of controlDict's, as OpenFOAM's `-postProcess -dict` (tutorials
 such as rutlandVortex2D initialise their fields this way).
