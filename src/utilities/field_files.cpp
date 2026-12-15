@@ -23,6 +23,8 @@
 #include "vela/io/values.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
+#include "primitive_patch.hpp"
 
 namespace vela::utilities {
 
@@ -1874,6 +1876,91 @@ void pointPatchWrittenForms(io::FieldData& f, const std::string& cls, const Poly
         f.internal = std::move(internal);
         f.internalUniform = false;
     }
+}
+
+}  // namespace vela::utilities
+
+namespace vela::utilities {
+
+namespace {
+using T9 = std::array<double, 9>;
+// transform(tt, x) as OpenFOAM writes it (transform.H), op for op.
+std::vector<double> transformed(const T9& t, const double* v, int nc) {
+    auto a = [&](int i, int j) { return t[static_cast<std::size_t>(3 * i + j)]; };
+    if (nc == 1) return {v[0]};
+    if (nc == 3) {
+        return {a(0, 0) * v[0] + a(0, 1) * v[1] + a(0, 2) * v[2], a(1, 0) * v[0] + a(1, 1) * v[1] + a(1, 2) * v[2],
+                a(2, 0) * v[0] + a(2, 1) * v[1] + a(2, 2) * v[2]};
+    }
+    // Full tensor x (nc 9, row-major) or symmetric (nc 6: xx xy xz yy yz zz).
+    auto x = [&](int i, int j) {
+        if (nc == 9) return v[3 * i + j];
+        static const int k[3][3] = {{0, 1, 2}, {1, 3, 4}, {2, 4, 5}};
+        return v[k[i][j]];
+    };
+    // Row i of (tt & x) dotted with row j of tt: ((tt_i0 x_0k + tt_i1 x_1k + tt_i2 x_2k) * tt_jk) summed over k.
+    auto rr = [&](int i, int k) { return a(i, 0) * x(0, k) + a(i, 1) * x(1, k) + a(i, 2) * x(2, k); };
+    auto c = [&](int i, int j) { return rr(i, 0) * a(j, 0) + rr(i, 1) * a(j, 1) + rr(i, 2) * a(j, 2); };
+    if (nc == 9) return {c(0, 0), c(0, 1), c(0, 2), c(1, 0), c(1, 1), c(1, 2), c(2, 0), c(2, 1), c(2, 2)};
+    return {c(0, 0), c(0, 1), c(0, 2), c(1, 1), c(1, 2), c(2, 2)};
+}
+// I - 2.0*sqr(n).
+T9 mirrorTensor(const PPoint& n) {
+    T9 t{};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) t[static_cast<std::size_t>(3 * i + j)] = i == j ? 1.0 - 2.0 * (n[i] * n[j]) : -(2.0 * (n[i] * n[j]));
+    return t;
+}
+// gAverage of the patch's face::unitNormal (primitivePatch faceNormals).
+PPoint averageUnitNormal(const PolyMesh& mesh, const std::vector<PPoint>& pts, const Patch& mp) {
+    PPoint s{0, 0, 0};
+    for (label i = 0; i < mp.size; ++i) {
+        const label f = mp.start + i;
+        const std::vector<label> fv(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
+        const PPoint n = faceUnitNormal(fv, pts);
+        for (int k = 0; k < 3; ++k) s[k] += n[k];
+    }
+    for (int k = 0; k < 3; ++k) s[k] /= static_cast<double>(mp.size);
+    return s;
+}
+}  // namespace
+
+bool transformConstraintValues(const std::string& t, int nc, const PolyMesh& mesh, const std::vector<PPoint>& pts,
+                               const Patch& mp, const std::vector<double>& cells, std::vector<double>& out) {
+    out.clear();
+    const bool basic = t == "symmetry" || t == "slip";
+    if (!basic && t != "symmetryPlane" && t != "wedge") return false;
+    if (nc != 1 && nc != 3 && nc != 6 && nc != 9) return false;
+    if (mp.size == 0) return true;
+    T9 plane{}, wedgeT{};
+    if (t == "symmetryPlane") plane = mirrorTensor(averageUnitNormal(mesh, pts, mp));
+    if (t == "wedge") {
+        const PPoint n = averageUnitNormal(mesh, pts, mp);
+        Tensor faceT, cellT;
+        fv::wedgeTransforms(Vec3{n[0], n[1], n[2]}, faceT, cellT);
+        wedgeT = {faceT.xx, faceT.xy, faceT.xz, faceT.yx, faceT.yy, faceT.yz, faceT.zx, faceT.zy, faceT.zz};
+    }
+    for (label i = 0; i < mp.size; ++i) {
+        const label f = mp.start + i;
+        const double* iF = cells.data() + static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)]) * nc;
+        if (t == "wedge") {
+            const std::vector<double> r = transformed(wedgeT, iF, nc);
+            out.insert(out.end(), r.begin(), r.end());
+            continue;
+        }
+        T9 m = plane;
+        if (basic) {
+            // nf() = Sf/magSf, magSf = mag(Sf) + VSMALL.
+            const std::vector<label> fv(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
+            PPoint centre, area;
+            meshFaceCentreArea(fv, pts, centre, area);
+            const double magSf = std::sqrt(area[0] * area[0] + area[1] * area[1] + area[2] * area[2]) + 1e-300;
+            m = mirrorTensor(PPoint{area[0] / magSf, area[1] / magSf, area[2] / magSf});
+        }
+        const std::vector<double> r = transformed(m, iF, nc);
+        for (int k = 0; k < nc; ++k) out.push_back((iF[k] + r[static_cast<std::size_t>(k)]) / 2.0);
+    }
+    return true;
 }
 
 }  // namespace vela::utilities

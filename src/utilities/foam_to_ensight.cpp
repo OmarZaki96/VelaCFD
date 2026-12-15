@@ -199,6 +199,7 @@ int convert(const std::vector<std::string>& argv, const bool partsMode) {
 
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(caseDir, region), &extras);
+        const std::vector<PPoint> meshPts = readMeshPointsDouble(io::polyMeshDir(caseDir, region));
         std::vector<label> sizes;
         for (const Patch& p : mesh.patches) {
             sizes.push_back(p.size);
@@ -338,11 +339,15 @@ int convert(const std::vector<std::string>& argv, const bool partsMode) {
                         } else if (isConstraint(mp.type) || isConstraint(t)) {
                             if (t != mp.type)
                                 io::refuse(kTool, where + ": field type " + t + " on a " + mp.type + " patch");
-                            if (f.nComponents != 1)
-                                io::refuse(kTool, where + ": " + t + " on a non-scalar field (transformed value)");
-                            for (label i = 0; i < mp.size; ++i)
-                                v.push_back(o.cells[static_cast<std::size_t>(
-                                    mesh.owner[static_cast<std::size_t>(mp.start + i)])]);
+                            if (!transformConstraintValues(t, f.nComponents, mesh, meshPts, mp, o.cells, v)) {
+                                if (f.nComponents != 1)
+                                    io::refuse(kTool, where + ": " + t + " on a non-scalar field (transformed value)");
+                                for (label i = 0; i < mp.size; ++i)
+                                    v.push_back(o.cells[static_cast<std::size_t>(
+                                        mesh.owner[static_cast<std::size_t>(mp.start + i)])]);
+                            }
+                        } else if (t == "slip") {
+                            transformConstraintValues(t, f.nComponents, mesh, meshPts, mp, o.cells, v);
                         } else {
                             v = patchValueOnRead(f, q, mp, mesh.owner, o.cells, libs, wo, where, kTool, true);
                         }

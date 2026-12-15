@@ -7857,6 +7857,24 @@ PY
         sed -i 's/^writePrecision .*/writePrecision 8;/' system/controlDict && icoFoam >/dev/null 2>&1)
     printf 'FoamFile { version 2.0; format ascii; class dictionary; object foamDataToFluentDict; }\np 7;\nU -1;\n' \
         >"$S/symmetry/system/foamDataToFluentDict"
+    # Transformed constraint values (wedge, symmetryPlane; symmetry above)
+    # of a random velocity field: LadenburgJet60psi and forwardStep.
+    for c in LadenburgJet60psi forwardStep; do
+        [ -d "$TUT/compressible/rhoCentralFoam/$c" ] || continue
+        cp -r "$TUT/compressible/rhoCentralFoam/$c" "$S/$c"
+        (cd "$S/$c" && { [ -d 0 ] || cp -r 0.orig 0; } && blockMesh >/dev/null 2>&1 && python3 - <<'PY'
+import re, random
+random.seed(7)
+n = int(re.search(rb'nCells:\s*(\d+)', open('constant/polyMesh/owner', 'rb').read()).group(1))
+s = open('0/U').read()
+v = '\n'.join('(%r %r %r)' % tuple(random.uniform(-3, 3) for _ in range(3)) for _ in range(n))
+s = re.sub(r'(?m)^internalField\s+[^;]*;', 'internalField nonuniform List<vector> %d\n(\n%s\n);' % (n, v), s, count=1)
+open('0/U', 'w').write(s)
+PY
+        )
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object foamDataToFluentDict; }\nU 2;\n' \
+            >"$S/$c/system/foamDataToFluentDict"
+    done
     # Control: VelaCFD's copy has another pressure at the last time.
     cp -r "$S/pitzDaily" "$S/pitzDailyChanged"
     python3 - "$S/pitzDailyChanged/4/p" <<'PY'
@@ -7889,6 +7907,8 @@ PY
     df symmetry symmetry symmetry
     df latest symmetry symmetry -latestTime
     df range symmetry symmetry -time '0.1:0.3' -noZero
+    [ -d "$S/LadenburgJet60psi" ] && df wedge LadenburgJet60psi LadenburgJet60psi
+    [ -d "$S/forwardStep" ] && df symmetryPlane forwardStep forwardStep
     df control pitzDaily pitzDailyChanged
     rm -rf "${S:?}"
 fi

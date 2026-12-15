@@ -5,6 +5,7 @@
 // patches, shared by the utilities that split or subset a case's fields.
 #pragma once
 
+#include <array>
 #include <filesystem>
 #include <map>
 #include <set>
@@ -147,6 +148,15 @@ std::string geometricFieldHeader(const char* cls, const std::string& time, const
 // for noSlip, ... Refuses types it cannot decode. `cells`: internal values.
 // `generic`: the utility links genericPatchFields (other types keep the
 // value of their file, unless controlDict libs make them real).
+// The values a symmetry, slip, symmetryPlane or wedge condition evaluates
+// on construction (basicSymmetry (iF + transform(I - 2 nn, iF))/2 with
+// nf = Sf/magSf, symmetryPlane with the patch's average face::unitNormal,
+// wedge transform(faceT, iF)), op for op. cells holds nc values per cell;
+// pts are the mesh points as read. False when t is none of those types.
+bool transformConstraintValues(const std::string& t, int nc, const PolyMesh& mesh,
+                               const std::vector<std::array<double, 3>>& pts, const Patch& mp,
+                               const std::vector<double>& cells, std::vector<double>& out);
+
 std::vector<double> patchValueOnRead(const io::FieldData& f, std::size_t q, const Patch& mp,
                                      const std::vector<label>& owner, const std::vector<double>& cells, bool libs,
                                      const io::WriteOptions& wo, const std::string& where, const char* tool,

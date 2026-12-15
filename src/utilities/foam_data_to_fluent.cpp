@@ -99,6 +99,7 @@ int runFoamDataToFluent(const std::vector<std::string>& argv) {
 
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(caseDir, region), &extras);
+        const std::vector<PPoint> meshPts = readMeshPointsDouble(io::polyMeshDir(caseDir, region));
         std::vector<label> sizes;
         long long nFaces = mesh.nFaces();
         for (const Patch& p : mesh.patches) {
@@ -174,11 +175,15 @@ int runFoamDataToFluent(const std::vector<std::string>& argv) {
                         } else if (isConstraint(mp.type) || isConstraint(t)) {
                             if (t != mp.type)
                                 io::refuse(kTool, where + ": field type " + t + " on a " + mp.type + " patch");
-                            if (o.nc != 1)
-                                io::refuse(kTool, where + ": " + t + " on a non-scalar field (transformed value)");
-                            for (label i = 0; i < mp.size; ++i)
-                                v.push_back(o.cells[static_cast<std::size_t>(
-                                    mesh.owner[static_cast<std::size_t>(mp.start + i)])]);
+                            if (!transformConstraintValues(t, o.nc, mesh, meshPts, mp, o.cells, v)) {
+                                if (o.nc != 1)
+                                    io::refuse(kTool, where + ": " + t + " on a non-scalar field (transformed value)");
+                                for (label i = 0; i < mp.size; ++i)
+                                    v.push_back(o.cells[static_cast<std::size_t>(
+                                        mesh.owner[static_cast<std::size_t>(mp.start + i)])]);
+                            }
+                        } else if (t == "slip") {
+                            transformConstraintValues(t, o.nc, mesh, meshPts, mp, o.cells, v);
                         } else {
                             v = patchValueOnRead(f, q, mp, mesh.owner, o.cells, libs, wo, where, kTool, true);
                         }
