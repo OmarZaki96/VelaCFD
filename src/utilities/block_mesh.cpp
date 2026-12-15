@@ -51,7 +51,10 @@
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/utilities/patch_entries.hpp"
+#include "foam_octree.hpp"
+#include "foam_tri_geometry.hpp"
 #include "sliding_interface.hpp"
+#include "tri_surface_io.hpp"
 #include "topo_change.hpp"
 
 namespace vela::utilities {
@@ -201,13 +204,24 @@ struct NearHit {
     Vec3 pt{};
 };
 
+// A triSurfaceMesh: the triangles as triSurface reads them and the
+// indexedOctree triSurfaceSearch builds over them.
+struct TriGeom {
+    std::vector<Vec3> pts;
+    std::vector<std::array<int, 3>> tris;
+    octree::Tree tree;
+};
+
 struct Geometry {
-    enum class Kind { cylinder, sphere } kind = Kind::sphere;
+    enum class Kind { cylinder, sphere, triSurface } kind = Kind::sphere;
     std::string name;
     Vec3 p1{}, p2{};  // cylinder axis ends; sphere origin in p1
     double radius = 0;
     double magDir = 0;
     Vec3 unitDir{};
+    std::shared_ptr<TriGeom> tri;
+    // triSurfaceMesh: per hit, the triangle (for its normal).
+    mutable label lastTri = -1;
 
     void init() {
         if (kind == Kind::cylinder) {
@@ -219,6 +233,32 @@ struct Geometry {
     NearHit findNearest(const Vec3& sample, double nearestDistSqr) const {
         NearHit h;
         h.pt = sample;
+        if (kind == Kind::triSurface) {
+            // treeDataTriSurface::findNearestOp: strictly nearer triangles win.
+            Vec3 best{};
+            const TriGeom& T = *tri;
+            lastTri = T.tree.findNearest(
+                sample, nearestDistSqr, [&](const std::vector<label>& ids, const Vec3& smp, double& bd, label& bi) {
+                    for (label ti : ids) {
+                        const auto& f = T.tris[static_cast<std::size_t>(ti)];
+                        const Vec3 np = trigeom::triNearest(T.pts[static_cast<std::size_t>(f[0])],
+                                                            T.pts[static_cast<std::size_t>(f[1])],
+                                                            T.pts[static_cast<std::size_t>(f[2])], smp);
+                        const double dist = mag(np - smp);
+                        const double d2 = dist * dist;
+                        if (d2 < bd) {
+                            bd = d2;
+                            bi = ti;
+                            best = np;
+                        }
+                    }
+                });
+            if (lastTri != -1) {
+                h.hit = true;
+                h.pt = best;
+            }
+            return h;
+        }
         if (kind == Kind::sphere) {
             const Vec3 n = sample - p1;
             const double magN = mag(n);
@@ -264,7 +304,17 @@ struct Geometry {
         return h;
     }
 
+    // The normal at the last hit of findNearest (triSurface: the hit
+    // triangle's unit normal).
     Vec3 normal(const Vec3& hitPt) const {
+        if (kind == Kind::triSurface) {
+            const auto& f = tri->tris[static_cast<std::size_t>(lastTri)];
+            const Vec3& a = tri->pts[static_cast<std::size_t>(f[0])];
+            const Vec3 n = 0.5 * cross(tri->pts[static_cast<std::size_t>(f[1])] - a,
+                                       tri->pts[static_cast<std::size_t>(f[2])] - a);
+            const double m = mag(n);
+            return m < kRootVSmallD ? Vec3{0, 0, 0} : n / m;
+        }
         if (kind == Kind::sphere) {
             const Vec3 d = hitPt - p1;
             const double m = mag(d);
@@ -283,6 +333,15 @@ struct Geometry {
     }
 
     void bounds(Vec3& lo, Vec3& hi) const {
+        if (kind == Kind::triSurface) {
+            lo = Vec3{kGreatD, kGreatD, kGreatD};
+            hi = Vec3{-kGreatD, -kGreatD, -kGreatD};
+            for (const Vec3& p : tri->pts) {
+                lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+                hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+            }
+            return;
+        }
         if (kind == Kind::sphere) {
             lo = p1 - radius * Vec3{1, 1, 1};
             hi = p1 + radius * Vec3{1, 1, 1};
@@ -1078,9 +1137,44 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     G.kind = Geometry::Kind::sphere;
                     G.p1 = vec(g.found("centre") ? "centre" : "origin");
                     G.radius = g.get<double>("radius");
+                } else if (type == "triSurfaceMesh") {
+                    G.kind = Geometry::Kind::triSurface;
+                    for (const io::Entry* k : g.entries())
+                        if (k->keyword() != "type" && k->keyword() != "file")
+                            io::refuse("blockMesh", "triSurfaceMesh entries with " + k->keyword() + " (" + G.name + ")");
+                    const std::string file = g.found("file") ? g.get<std::string>("file") : G.name;
+                    fs::path fp = fs::path(file);
+                    if (fp.is_relative()) fp = fs::path(caseDir) / "constant" / "geometry" / fp;
+                    if (!fs::exists(fp))
+                        throw std::runtime_error("Cannot find triSurfaceMesh " + file + " in constant/geometry");
+                    const TriSurfaceData d = readTriSurface(fp.string(), "blockMesh");
+                    auto T = std::make_shared<TriGeom>();
+                    for (const auto& q : d.points)
+                        T->pts.push_back(Vec3{static_cast<scalar>(q[0]), static_cast<scalar>(q[1]),
+                                              static_cast<scalar>(q[2])});
+                    T->tris = d.faces;
+                    std::vector<char> used(T->pts.size(), 0);
+                    for (const auto& f : T->tris)
+                        for (int v : f) used[static_cast<std::size_t>(v)] = 1;
+                    std::vector<Vec3> up;
+                    for (std::size_t i = 0; i < T->pts.size(); ++i)
+                        if (used[i]) up.push_back(T->pts[i]);
+                    if (!T->tris.empty()) {
+                        TriGeom* tp = T.get();
+                        T->tree.build(
+                            octree::searchDomain(up), static_cast<label>(T->tris.size()),
+                            [tp](label t, const octree::Box& b) {
+                                const auto& f = tp->tris[static_cast<std::size_t>(t)];
+                                return trigeom::triOverlapsBox(tp->pts[static_cast<std::size_t>(f[0])],
+                                                               tp->pts[static_cast<std::size_t>(f[1])],
+                                                               tp->pts[static_cast<std::size_t>(f[2])], b);
+                            },
+                            10);
+                    }
+                    G.tri = std::move(T);
                 } else {
                     io::refuse("blockMesh", "geometry '" + G.name + "' of type " + type +
-                                                " is not supported yet (cylinder, sphere)");
+                                                " is not supported yet (cylinder, sphere, triSurfaceMesh)");
                 }
                 geometry[G.name] = G;
             }

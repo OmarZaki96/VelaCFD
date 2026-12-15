@@ -614,7 +614,7 @@ does, point for point:
   `writePrecision` as OpenFOAM does.
 
 - `project` vertices, edges and faces onto `geometry` cylinders (end caps
-  included) and spheres, with v1912's algorithms: a vertex moves to the
+  included), spheres and `triSurfaceMesh` surfaces (constant/geometry), with v1912's algorithms: a vertex moves to the
   nearest surface point; an edge's straight points are projected, then
   moved along the projected polyline to their parameters and projected
   again until the residual drops; a face's points are projected, then

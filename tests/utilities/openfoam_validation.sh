@@ -1848,9 +1848,10 @@ DICT
     # collapsed (wedge and prism) blocks, cyclic halves ordered, default
     # patches, mapped, overset (generic and loaded) and AMI patches, binary
     # meshes. Skipped: cases OpenFOAM's blockMesh cannot run here (#codeStream
-    # needs a compiler) and cases VelaCFD refuses (projection onto triSurface,
-    # plate and extrudedCircle geometry). mergePatchPairs: LBend, iobasin;
-    # projected faces: sphere, sphere7, sphere7ProjectedEdges.
+    # needs a compiler) and cases VelaCFD refuses (pipe: plate and
+    # extrudedCircle geometry, projectCurve). mergePatchPairs: LBend, iobasin;
+    # projected faces: sphere, sphere7, sphere7ProjectedEdges; triSurfaceMesh
+    # projection: both aerofoilNACA0012.
     n_ok=0 n_skip=0 n_refused=0
     while read -r dict; do
         tut=${dict%/system/blockMeshDict}
