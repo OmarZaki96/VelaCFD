@@ -106,7 +106,7 @@ constexpr int maxSumValues = 16;
 
 // Scratch for the gathered partial values of global sums.
 scalar* gatherScratch(std::size_t n) {
-    static Array<scalar> buf;
+    static thread_local Array<scalar> buf;
     if (static_cast<std::size_t>(buf.size()) < n) {
         if (detail::capturing()) throw std::logic_error("device sum scratch grown while recording a graph");
         buf = Array<scalar>(static_cast<label>(n));

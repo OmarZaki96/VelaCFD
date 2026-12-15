@@ -111,7 +111,7 @@ LaplacianSolver::LaplacianSolver(const std::string& caseDir, std::ostream& log)
         if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
         io::ParseOptions po;
         po.caseDir = caseDir;
-        static io::Dictionary tp;
+        static thread_local io::Dictionary tp;
         tp = io::readDictionary(file, po);
         io::notices().watch(tp, file, {});
         const scalar DT = fv::options_detail::readDimensionedScalar(tp, "DT");
@@ -248,7 +248,7 @@ FinancialSolver::FinancialSolver(const std::string& caseDir, std::ostream& log)
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
     io::ParseOptions po;
     po.caseDir = caseDir;
-    static io::Dictionary fp;
+    static thread_local io::Dictionary fp;
     fp = io::readDictionary(file, po);
     io::notices().watch(fp, file, {});
     const std::string gf = case_.control().dict.getOrDefault<std::string>("graphFormat", "raw");

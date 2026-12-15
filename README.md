@@ -37,6 +37,7 @@ OpenFOAM time folders, so ParaView and existing post-processing keep working.
 | Sources | fvOptions, MRF, coded boundary conditions and sources | [fvOptions](docs/fv-options.md), [coded](docs/coded.md) |
 | Post-processing | dozens of function objects (forces, probes, sets, surfaces, fieldAverage, streamLine, vtkWrite, ...) and `-postProcess` | [function objects](docs/function-objects.md) |
 | Scale | decomposed multi-GPU runs with `mpirun -np N vela -parallel` | [parallel](docs/parallel.md) |
+| Sweeps | many small cases at once on one GPU with `vela ensemble`, each bit-identical to its single run | [ensemble](docs/ensemble.md) |
 
 `vela -help` lists every supported application, model, boundary condition
 and scheme for the build you have.
