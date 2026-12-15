@@ -911,9 +911,12 @@ and every other cell as `nfaced`, patch faces as `tria3`, `quad4` and
 `nsided`; values are rounded to single precision (`%12.5e` in ascii).
 Output is identical to v1912's on hexahedral, prismatic and polyhedral
 meshes (pyramids and tetrahedra not checked). `fields` may hold regular
-expressions, as for vtkWrite. Cell
-zones (`selection`), face zones, point data (`nodeValues`) and `collateTimes
-false` are refused. Decomposed runs write the merged mesh as v1912: the
+expressions, as for vtkWrite. `nodeValues true` writes point values
+instead (the cell-to-point interpolation of cellPoint sampling, matching
+v1912's volPointInterpolation): each part holds one `coordinates` block,
+the internal part at every mesh point and each patch at its points, and the
+case file declares the variables `per node` (serial runs only). Cell
+zones (`selection`), face zones and `collateTimes false` are refused. Decomposed runs write the merged mesh as v1912: the
 points of processor 0, then each next processor's new ones, and each
 element type in rank order.
 
