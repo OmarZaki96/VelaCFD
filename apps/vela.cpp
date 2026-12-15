@@ -500,7 +500,19 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     if (module == "incompressibleMultiphaseVoF") return "multiphaseInterFoam";
     if (module == "compressibleMultiphaseVoF") return "compressibleMultiphaseInterFoam";
     if (module == "incompressibleDriftFlux") return "driftFluxFoam";
-    if (module == "multicomponentFluid") return "reactingFoam";
+    if (module == "multicomponentFluid") {
+        // v1912 splits the module by thermo and gravity: reactingFoam
+        // (hePsiThermo), rhoReactingFoam (heRhoThermo) and
+        // rhoReactingBuoyantFoam (heRhoThermo with constant/g, p_rgh).
+        std::string type;
+        try {
+            const io::Dictionary pp = io::readDictionary(caseDir + "/constant/physicalProperties");
+            if (const io::Dictionary* tt = pp.findDict("thermoType")) tt->readIfPresent("type", type);
+        } catch (const std::exception&) {
+        }
+        if (type != "heRhoThermo" || steady) return "reactingFoam";
+        return hasG ? "rhoReactingBuoyantFoam" : "rhoReactingFoam";
+    }
     if (module == "XiFluid") return "XiFoam";
     if (module == "shockFluid") return "rhoCentralFoam";
     if (module == "multiphaseEuler") return "multiphaseEulerFoam";

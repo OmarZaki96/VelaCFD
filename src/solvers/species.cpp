@@ -13,7 +13,9 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/fv/schemes.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/compressible.hpp"
 #include "vela/thermo/chemistry.hpp"
@@ -147,7 +149,28 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
         for (label i = 0; i < n; ++i) fields.push_back(&thermo_->Y(i));
         fields.push_back(&thermo_->he());
         const io::TokenList t = io::schemeFor(schemes_.dict(), "divSchemes", "div(phi,Yi_h)");
-        if (t.size() >= 2 && t[1].isWord("multivariateSelection")) {
+        mvIndependent_.clear();
+        heConvectionScheme_ = nullptr;
+        if (t.size() >= 3 && t[0].isWord("Gauss") && t[1].isWord("multivariateIndependent") && t[2].isPunct('{')) {
+            // OpenFOAM's multivariateIndependent: each field convected with
+            // its own scheme (keys may be regular expressions).
+            std::string body;
+            std::size_t i = 3;
+            for (int depth = 1; i < t.size(); ++i) {
+                if (t[i].isPunct('{')) ++depth;
+                if (t[i].isPunct('}') && --depth == 0) break;
+                body += t[i].toString() + (t[i].isPunct(';') ? "\n" : " ");
+            }
+            const io::Dictionary per = io::parseDictionary(body, "fvSchemes div(phi,Yi_h)");
+            for (const fv::volScalarField* f : fields) {
+                const io::Entry* e = per.findEntry(f->name());
+                if (!e || !e->isStream())
+                    throw std::runtime_error("fvSchemes div(phi,Yi_h): multivariateIndependent has no scheme for " +
+                                             f->name());
+                mvIndependent_.push_back(fv::parseDivScheme("Gauss " + io::toString(e->stream())));
+            }
+            if (heMultivariate) heConvectionScheme_ = &mvIndependent_.back();
+        } else if (t.size() >= 2 && t[1].isWord("multivariateSelection")) {
             // One limited scheme per field (OpenFOAM v2412 fireFoam tutorials).
             std::vector<std::string> names;
             for (const fv::volScalarField* f : fields) names.push_back(f->name());
@@ -162,7 +185,7 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
             }
             mvWeights_ = fv::fvm::multivariateWeights(*phi_, fields, ds.interp, grads);
         }
-        if (heMultivariate) heConvectionWeights_ = &mvWeights_;
+        if (heMultivariate && mvIndependent_.empty()) heConvectionWeights_ = &mvWeights_;
     }
     correctCombustion();
     // reactingFoam: muEff; fireFoam: turbulence->alphaEff().
@@ -183,7 +206,13 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
         // ddt(rho, Yi) + div(phi, Yi) - laplacian(muEff, Yi) == R(Yi) + fvOptions(rho, Yi)
         fv::fvScalarMatrix eqn(Yi);
         addRhoDdt(eqn, Yi);
-        eqn += fv::fvm::div(*phi_, Yi, mvWeights_);
+        if (mvIndependent_.empty()) {
+            eqn += fv::fvm::div(*phi_, Yi, mvWeights_);
+        } else {
+            const fv::DivScheme& ds = mvIndependent_[static_cast<std::size_t>(i)];
+            eqn += fv::fvm::div(*phi_, Yi, ds,
+                                schemes_.grad(ds.interp.gradName.empty() ? "grad(" + yn + ")" : ds.interp.gradName));
+        }
         eqn -= fv::fvm::laplacian(mu, Yi, schemes_.laplacian("laplacian(" + dn + "," + yn + ")"),
                                   schemes_.grad("grad(" + yn + ")"));
         if (chemistry_) addRate(eqn, chemistry_->RR(i), kappa_ ? kappa_->internal().data() : nullptr);  // == R(Yi)

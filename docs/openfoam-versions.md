@@ -16,6 +16,7 @@ there).
 | Function1 `table` with `file "<constant>/name"` | the table list is read from that file. `$FOAM_CASE/`, `<case>/`, `<constant>/` and `<system>/` expand in table and CSV file names. |
 | `timeActivatedFileUpdate` `timeVsFile` names with `<system>/`, `<constant>/` | expanded. |
 | `div(phi,Yi_h) Gauss multivariateSelection { Y scheme; ...; h scheme; }` (fireFoam, reactingFoam) | one limited scheme per field. |
+| `div(phi,Yi_h) Gauss multivariateIndependent { Y scheme; ".*" scheme; }` (also v1912) | each specie and the energy convected with its own scheme (keys may be regular expressions). |
 | Wall functions with `blending stepwise` | read; `stepwise` is v1912's behaviour. Other blendings are refused. |
 | `sets { name { ... } }` (a dictionary instead of a list) in `sets` function objects | read. |
 | `plane` surfaces without `planeType` (`point`/`normal` given directly or in `pointAndNormalDict`) | read as `pointAndNormal`. |
@@ -53,7 +54,7 @@ prints the mapping:
 | `incompressibleMultiphaseVoF` | `multiphaseInterFoam` |
 | `compressibleMultiphaseVoF` | `compressibleMultiphaseInterFoam` |
 | `incompressibleDriftFlux` | `driftFluxFoam` |
-| `multicomponentFluid` | `reactingFoam` |
+| `multicomponentFluid` | `reactingFoam` (hePsiThermo or steady), `rhoReactingBuoyantFoam` (heRhoThermo with `constant/g`), else `rhoReactingFoam` |
 | `XiFluid` | `XiFoam` |
 | `shockFluid` | `rhoCentralFoam` |
 | `multiphaseEuler` | `multiphaseEulerFoam` |
@@ -95,6 +96,18 @@ Foundation files that are read:
   (`viscosityModel constant; nu ...`) and of `thermophysicalProperties`
   (including `hf` for the formation enthalpy; `hConst`/`eConst` with the
   standard reference only).
+- `mixture multicomponentMixture` (mass-fraction mixing of the
+  coefficients) is v1912's `multiComponentMixture`, with `defaultSpecie` as
+  its `inertSpecie`. `coefficientWilkeMulticomponentMixture` (Wilke's
+  viscosity mixing) has no v1912 equivalent and is refused.
+- `const`/`eConst`/`Boussinesq` with internal energy (v1912 builds
+  Boussinesq with `hConst` only): e = Cv (T - Tref), Cp = Cv, as the
+  Foundation defines it.
+- Steady runs of the `fluid` module: `div(phi,K)` and `div(phi,(p|rho))`
+  become v1912's single `div(phi,Ekp)` (the `div(phi,K)` scheme; a notice
+  when the two schemes differ), and `PIMPLE/nCorrectors` above 1 is a
+  notice (v1912's SIMPLE corrects once per iteration; the converged
+  solution is the same).
 - `constant/momentumTransport` in place of `turbulenceProperties`
   (`model`, and `viscosityModel Newtonian`; generalised-Newtonian laminar
   models are refused).
@@ -165,7 +178,11 @@ the linear solvers stop after a different number of iterations. With the
 tolerances tightened (relTol 0, tolerance 1e-14) the results agree again;
 for example rhoSimpleFoam angledDuctExplicitFixedCoeff goes from 7% to
 3e-11, and simpleFoam backwardFacingStep2D (strongly stretched cells, GAMG
-at relTol 0.1) from 38% to 1e-11.
+at relTol 0.1) from 38% to 1e-11. `tests/io/foundation_fluid_validation.sh` runs a lock exchange as
+a Foundation multicomponentFluid case (multicomponentMixture,
+multivariateIndependent, Foundation setFieldsDict) and as a v1912
+rhoReactingBuoyantFoam case: the same bits on both layouts and 1e-12 from
+OpenFOAM v1912.
 
 ## Checks
 

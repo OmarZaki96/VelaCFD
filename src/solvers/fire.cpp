@@ -1168,6 +1168,7 @@ void FireSolver::step() {
             log_ << "min/max(T) = " << num(parallel::min(mn)) << ", " << num(parallel::max(mx)) << "\n";
         }
         heConvectionWeights_ = nullptr;
+        heConvectionScheme_ = nullptr;
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {
             o.finalCorrector = corr == nCorr;

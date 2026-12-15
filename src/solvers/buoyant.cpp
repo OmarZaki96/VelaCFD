@@ -646,6 +646,7 @@ void BuoyantPimpleSolver::outerCorrector(bool final, bool turbulence) {
         solveSpecies(false, final);
     solveEnergy(final);
     heConvectionWeights_ = nullptr;
+    heConvectionScheme_ = nullptr;
     o.finalOuter = final;
     for (label corr = 1; corr <= nCorr; ++corr) {
         o.finalCorrector = corr == nCorr;

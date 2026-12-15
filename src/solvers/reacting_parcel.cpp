@@ -422,6 +422,7 @@ void ReactingParcelSolver::step() {
             log_ << "T gas min/max   = " << num(parallel::min(mn)) << ", " << num(parallel::max(mx)) << "\n";
         }
         heConvectionWeights_ = nullptr;
+        heConvectionScheme_ = nullptr;
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {
             o.finalCorrector = corr == nCorr;
@@ -471,6 +472,7 @@ void ReactingParcelSolver::sprayStep() {
             log_ << "T gas min/max   " << num(parallel::min(mn)) << ", " << num(parallel::max(mx)) << "\n";
         }
         heConvectionWeights_ = nullptr;
+        heConvectionScheme_ = nullptr;
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {
             o.finalCorrector = corr == nCorr;

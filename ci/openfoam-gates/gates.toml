@@ -58,6 +58,13 @@ script = "tests/cht/foundation_multi_run_validation.sh"
 estimate = 10
 
 [[gate]]
+name = "foundationFluid"
+title = "OpenFOAM Foundation multicomponentFluid cases against rhoReactingBuoyantFoam"
+shard = "heat-a"
+script = "tests/io/foundation_fluid_validation.sh"
+estimate = 5
+
+[[gate]]
 name = "solvers-1"
 title = "Solver validation against OpenFOAM (part 1)"
 shard = "solvers-1"

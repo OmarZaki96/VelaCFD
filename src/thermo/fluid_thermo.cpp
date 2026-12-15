@@ -234,7 +234,15 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     s.dict = std::move(dict);
     const io::Dictionary& tt = s.dict.subDict("thermoType");
     s.type = word(tt, "type");
-    const std::string mixture = word(tt, "mixture");
+    std::string mixture = word(tt, "mixture");
+    // OpenFOAM Foundation's multicomponentMixture mixes the thermodynamic and
+    // transport coefficients by mass fraction, as v1912's
+    // multiComponentMixture; its defaultSpecie is v1912's inertSpecie.
+    if (io::foundationDialect() && mixture == "multicomponentMixture") {
+        mixture = "multiComponentMixture";
+        if (s.dict.found("defaultSpecie") && !s.dict.found("inertSpecie"))
+            s.dict.setText("inertSpecie", s.dict.get<std::string>("defaultSpecie"));
+    }
     const auto refuseModel = [&](const std::string& what, const std::string& name, const std::string& supported) {
         io::refuse("thermophysicalProperties",
                    s.file + ": " + what + " " + name + " is not implemented (supported: " + supported + ")");
@@ -322,10 +330,15 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     // v1912 builds Boussinesq with const/hConst, sutherland/hConst and
     // sutherland/janaf, and adiabaticPerfectFluid with const/hConst (both
     // energies) and const/eConst (internal energy), all single-component.
+    // OpenFOAM Foundation cases also use const/eConst/Boussinesq with
+    // internal energy: e = Cv (T - Tref) + esRef (Boussinesq adds no energy
+    // and Cp = Cv), the same functions as the eConst thermo here.
     if (eos == "Boussinesq" || eos == "adiabaticPerfectFluid") {
         const bool ok = eos == "Boussinesq"
                             ? ((transport == "const" && thermo == "hConst") ||
-                               (transport == "sutherland" && (thermo == "hConst" || thermo == "janaf")))
+                               (transport == "sutherland" && (thermo == "hConst" || thermo == "janaf")) ||
+                               (io::foundationDialect() && transport == "const" && thermo == "eConst" &&
+                                energy == "sensibleInternalEnergy"))
                             : (transport == "const" &&
                                (thermo == "hConst" || (thermo == "eConst" && energy == "sensibleInternalEnergy")));
         if (!ok || multi || s.type != "heRhoThermo")

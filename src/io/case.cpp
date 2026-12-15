@@ -673,8 +673,19 @@ void Case::reloadSystem() {
         const Dictionary* pimple = fvSolution_.findDict("PIMPLE");
         const Dictionary* ddt = fvSchemes_.findDict("ddtSchemes");
         const Entry* def = ddt ? ddt->findEntry("default") : nullptr;
-        if (pimple && def && def->isStream() && !def->stream().empty() && def->stream()[0].isWord("steadyState"))
+        if (pimple && def && def->isStream() && !def->stream().empty() && def->stream()[0].isWord("steadyState")) {
             fvSolution_.set("SIMPLE", Dictionary(*pimple));
+            // v1912's SIMPLE applications correct the pressure once per
+            // iteration: more correctors change the path to the steady
+            // state, not the converged answer.
+            for (const char* d : {"PIMPLE", "SIMPLE"})
+                if (const Entry* n = fvSolution_.subDict(d).findEntry("nCorrectors")) n->markUsed();
+            if (const Entry* n = fvSolution_.subDict("SIMPLE").findEntry("nCorrectors");
+                n && n->isStream() && toString(n->stream()) != "1")
+                notices().approximated(solution, "PIMPLE/nCorrectors",
+                                       "a steady run corrects the pressure once per iteration (v1912 SIMPLE); "
+                                       "the converged solution is the same");
+        }
     }
     if (foundationDialect()) {
         translateFoundationVoF(fvSchemes_, fvSolution_);
@@ -691,7 +702,31 @@ void Case::reloadSystem() {
         // The pressure work of an internal-energy equation: OpenFOAM
         // Foundation's div(phi, p/rho) ("div(phi,(p|rho))") for v1912's
         // div(phi/rho_f, p) ("div(phiv,p)").
-        if (Dictionary* div = fvSchemes_.findDict("divSchemes")) {
+        // A steady internal-energy equation (v1912 buoyantSimpleFoam,
+        // rhoSimpleFoam) convects K + p/rho together ("div(phi,Ekp)"); the
+        // Foundation writes the two terms apart. Interpolation by a scheme
+        // that is linear in the field (linear, upwind, ...) gives the same
+        // sum; a different scheme for each part is an approximation.
+        bool steady = false;
+        if (const Dictionary* ddt = fvSchemes_.findDict("ddtSchemes")) {
+            if (const Entry* d = ddt->findEntry("default"); d && d->isStream())
+                steady = !d->stream().empty() && d->stream()[0].isWord("steadyState");
+        }
+        Dictionary* div = fvSchemes_.findDict("divSchemes");
+        if (div && steady && !div->found("div(phi,Ekp)")) {
+            const Entry* k = div->findEntry("div(phi,K)");
+            const Entry* pr = div->findEntry("div(phi,(p|rho))");
+            if (k && pr && k->isStream() && pr->isStream()) {
+                k->markUsed();
+                pr->markUsed();
+                div->set("div(phi,Ekp)", k->stream());
+                if (toString(k->stream()) != toString(pr->stream()))
+                    notices().approximated(schemes, "divSchemes/div(phi,(p|rho))",
+                                           "a steady run convects K + p/rho together (v1912 div(phi,Ekp)) with "
+                                           "the div(phi,K) scheme");
+            }
+        }
+        if (div && !steady) {
             if (const Entry* e = div->findEntry("div(phi,(p|rho))"); e && e->isStream() && !div->found("div(phiv,p)")) {
                 e->markUsed();
                 div->set("div(phiv,p)", e->stream());
