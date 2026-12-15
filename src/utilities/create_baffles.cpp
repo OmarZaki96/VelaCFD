@@ -73,11 +73,13 @@ Vec3 faceCentre13(const std::vector<Vec3>& pts, const std::vector<label>& f) {
     Vec3 avg{0, 0, 0};
     for (std::size_t i = 0; i < n; ++i) avg = avg + P(i);
     const double dn = static_cast<double>(n);
-    avg = Vec3{avg.x / dn, avg.y / dn, avg.z / dn};
+    avg = Vec3{static_cast<scalar>(avg.x / dn), static_cast<scalar>(avg.y / dn), static_cast<scalar>(avg.z / dn)};
     Vec3 sumA{0, 0, 0};
     for (std::size_t i = 0; i < n; ++i) sumA = sumA + cross(P((i + 1) % n) - P(i), avg - P(i));
     const double magA = std::sqrt(dot(sumA, sumA));
-    const Vec3 hat = magA > 0 ? Vec3{sumA.x / magA, sumA.y / magA, sumA.z / magA} : Vec3{0, 0, 0};
+    const Vec3 hat = magA > 0 ? Vec3{static_cast<scalar>(sumA.x / magA), static_cast<scalar>(sumA.y / magA),
+                                    static_cast<scalar>(sumA.z / magA)}
+                             : Vec3{0, 0, 0};
     double sumAn = 0;
     Vec3 sumAnc{0, 0, 0};
     for (std::size_t i = 0; i < n; ++i) {
@@ -89,7 +91,8 @@ Vec3 faceCentre13(const std::vector<Vec3>& pts, const std::vector<label>& f) {
     }
     if (sumAn > 1e-300) {
         const Vec3 t = (1.0 / 3.0) * sumAnc;
-        return Vec3{t.x / sumAn, t.y / sumAn, t.z / sumAn};
+        return Vec3{static_cast<scalar>(t.x / sumAn), static_cast<scalar>(t.y / sumAn),
+                    static_cast<scalar>(t.z / sumAn)};
     }
     return avg;
 }
@@ -178,8 +181,8 @@ void order13(const std::vector<Vec3>& pts, const FaceVerts& own, const FaceVerts
         for (label v : own[i]) {
             const Vec3& p = pts[static_cast<std::size_t>(v)];
             const Vec3 d = p - cc;
-            maxLenSqr = std::max(maxLenSqr, dot(d, d));
-            maxCmpt = std::max(maxCmpt, std::max(std::abs(p.x), std::max(std::abs(p.y), std::abs(p.z))));
+            maxLenSqr = std::max(maxLenSqr, static_cast<double>(dot(d, d)));
+            maxCmpt = std::max(maxCmpt, static_cast<double>(std::max(std::abs(p.x), std::max(std::abs(p.y), std::abs(p.z)))));
         }
         const double tol = std::max(1e-15, std::max(1e-15 * maxCmpt, std::sqrt(maxLenSqr)));
         const auto r = static_cast<std::size_t>(region[i]);

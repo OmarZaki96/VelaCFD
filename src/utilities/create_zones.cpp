@@ -84,7 +84,8 @@ std::vector<Vec3> points3(const io::TokenList& ts, const std::string& where) {
     const std::vector<double> v = numbers(ts);
     if (v.size() % 3 != 0) throw std::runtime_error(where + ": expected points");
     std::vector<Vec3> p;
-    for (std::size_t i = 0; i < v.size(); i += 3) p.push_back(Vec3{v[i], v[i + 1], v[i + 2]});
+    for (std::size_t i = 0; i < v.size(); i += 3)
+        p.push_back(Vec3{static_cast<scalar>(v[i]), static_cast<scalar>(v[i + 1]), static_cast<scalar>(v[i + 2])});
     return p;
 }
 
@@ -555,7 +556,8 @@ Surface readSurface(const io::Dictionary& d, const Ctx& c) {
         std::array<Vec3, 3> tri;
         for (int k = 0; k < 3; ++k) {
             const auto& p = t.points[static_cast<std::size_t>(f[static_cast<std::size_t>(k)])];
-            tri[static_cast<std::size_t>(k)] = Vec3{p[0], p[1], p[2]};
+            tri[static_cast<std::size_t>(k)] =
+                Vec3{static_cast<scalar>(p[0]), static_cast<scalar>(p[1]), static_cast<scalar>(p[2])};
         }
         s.tris.push_back(tri);
     }
@@ -581,7 +583,7 @@ std::optional<Vec3> findLine(const Surface& s, const Vec3& a, const Vec3& b) {
             if (j == k) continue;
             if (pp[j] < o[j] || pp[j] > o[j] + sp[j]) return std::nullopt;
         }
-        return Vec3{k == 0 ? 1.0 : 0.0, k == 1 ? 1.0 : 0.0, k == 2 ? 1.0 : 0.0};
+        return Vec3{k == 0 ? scalar(1) : scalar(0), k == 1 ? scalar(1) : scalar(0), k == 2 ? scalar(1) : scalar(0)};
     }
     double bestT = std::numeric_limits<double>::max();
     std::optional<Vec3> n;
