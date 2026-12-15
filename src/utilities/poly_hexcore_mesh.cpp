@@ -1418,6 +1418,9 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
                         static_cast<int>(controls->getOrDefault<double>("nSmoothThickness", ls.nSmoothThickness));
                     ls.maxEdgeFraction = controls->getOrDefault<double>("maxEdgeFraction", ls.maxEdgeFraction);
                     ls.maxNonOrtho = controls->getOrDefault<double>("maxNonOrtho", ls.maxNonOrtho);
+                    ls.maxVolumeRatio = controls->getOrDefault<double>("maxVolumeRatio", ls.maxVolumeRatio);
+                    ls.minFaceWeight = controls->getOrDefault<double>("minFaceWeight", ls.minFaceWeight);
+                    ls.mixedFaceLayers = controls->getOrDefault<int>("mixedFaceLayers", ls.mixedFaceLayers);
                 }
                 mesher::LayerStats lst;
                 mesh = mesher::addLayers(mesh, layered, cellSize, ls, lst);
