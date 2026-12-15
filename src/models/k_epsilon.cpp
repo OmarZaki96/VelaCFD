@@ -456,6 +456,16 @@ EddyViscosity::UPlusTable readUPlusTable(const io::Dictionary& patchDict, const 
 
 }  // namespace
 
+// OpenFOAM v2412 wall functions take `blending` (viscous/log sublayer
+// blending); its default, stepwise, is the v1912 behaviour and the only
+// one implemented.
+static void checkWallFunctionBlending(const io::Dictionary& d, const std::string& type, const std::string& patch) {
+    std::string b = "stepwise";
+    d.readIfPresent("blending", b);
+    if (b != "stepwise")
+        io::refuse(type, "blending " + b + " on patch " + patch + " is not implemented (only stepwise)");
+}
+
 void EddyViscosity::readNutWallFunctions(const std::string& model) {
     const auto& patches = nut_.context().patches();
     const label nIn = nut_.context().nInternalFaces();  // fv numbering, like patches
@@ -465,6 +475,8 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& nt = nutData_.patches[i].type;
         const label pi = static_cast<label>(i);
+        if (nt.size() > 12 && nt.compare(nt.size() - 12, 12, "WallFunction") == 0)
+            checkWallFunctionBlending(nutData_.patches[i].dict, nt, patches[i].name);
         if (nt == "nutkWallFunction") {
             nutkPatches_.push_back(pi);
         } else if (nt == "nutUBlendedWallFunction") {
@@ -1186,6 +1198,7 @@ std::vector<label> epsilonWallFunctionPatches(io::FieldData& epsData, const fv::
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& et = epsData.patches[i].type;
         if (et == "epsilonWallFunction") {
+            checkWallFunctionBlending(epsData.patches[i].dict, et, patches[i].name);
             // OpenFOAM writes lowReCorrection into the field files; only the
             // default (off) is implemented.
             if (epsData.patches[i].dict.getOrDefault<bool>("lowReCorrection", false))

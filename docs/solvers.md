@@ -78,8 +78,8 @@ solver: `simpleFoam` with `velaSimple`'s algorithm, `pimpleFoam` and
 their own momentum equations on the same PISO loop, `rhoSimpleFoam`, `rhoPorousSimpleFoam`, `rhoPimpleFoam`,
 `rhoPimpleAdiabaticFoam`, `sonicFoam`, `sonicLiquidFoam` and `rhoCentralFoam` with the compressible solvers
 ([compressible.md](compressible.md)), `reactingFoam` and `rhoReactingFoam` with the
-multi-species solver ([combustion.md](combustion.md)), `compressibleInterFoam` with the
-compressible two-phase solver
+multi-species solver ([combustion.md](combustion.md)), `compressibleInterFoam` and
+`compressibleInterFilmFoam` with the compressible two-phase solver
 ([multiphase.md](multiphase.md#compressibleinterfoam-cases)),
 `interPhaseChangeFoam` with the cavitation solver
 ([multiphase.md](multiphase.md#interphasechangefoam-cases)),
@@ -311,7 +311,8 @@ that way. Each patch point then moves with the lumped points interpolated
 linearly along the axis (rotated by the interpolated rotation about the
 interpolated point; beyond the end locations, the end point's motion).
 `lumpedPointMovement -slave` (OpenFOAM's utility, which replays a
-response table) can drive VelaCFD unchanged; `interpolationScheme` must be
+response table, or `vela lumpedPointMovement -slave`; see
+[utilities.md](utilities.md)) can drive VelaCFD unchanged; `interpolationScheme` must be
 `linear`, and decomposed runs are refused for now. A relative `commsDir`
 is relative to the working directory, as in OpenFOAM, so run VelaCFD from
 the case directory or use `<case>/comms`.
@@ -1014,7 +1015,13 @@ be `Gauss linear`; compressible solvers refuse the model.
 `transportModel` in `constant/transportProperties` may be a strain-rate
 dependent model of OpenFOAM v1912 (`src/models/viscosity.cpp`):
 `CrossPowerLaw`, `BirdCarreau` (`a` defaults to 2), `HerschelBulkley`,
-`powerLaw` or `Casson`, with coefficients in `<model>Coeffs`. nu is a field,
+`powerLaw` or `Casson`, with coefficients in `<model>Coeffs`, or
+`Arrhenius<model>` (`ArrheniusNewtonian`, `ArrheniusBirdCarreau`, ...;
+`Arrhenius<model>Coeffs`: `alpha`, `Talpha`, `field` (default T)), which
+multiplies nu by `exp(-alpha (T - Talpha))` whenever the temperature field
+exists (for example one transported by the `energyTransport` function
+object). As in v1912, `ArrheniusNewtonian` applies the factor to the
+previous nu at every correction, so it compounds. nu is a field,
 evaluated on cells and boundary faces from the strain rate sqrt(2)
 |symm(grad U)| at start-up and after each pressure correction (where
 OpenFOAM calls `laminarTransport.correct()`), and is used as nuEff by the

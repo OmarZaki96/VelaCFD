@@ -274,6 +274,24 @@ thermo "$c" thermoType/equationOfState incompressiblePerfectGas
 thermo "$c" mixture/equationOfState "{ pRef 1.1e5; }"
 thermo "$c" mixture/thermodynamics "{ Cp 1005; Hf 0; }"
 cases+=("squareBendIncompressiblePerfectGas rhoSimpleFoam 20 U p T rho phi")
+# WLF viscosity (mu = mu0 exp(-C1 (T - Tr)/(C2 + T - Tr)); v1912 builds it
+# only as WLF/eConst/rhoConst with internal energy) on the water case, and
+# a water-like adiabaticPerfectFluid (rho = rho0 ((p + B)/(p0 + B))^(1/gamma)).
+c="$WORK/squareBendWLF"
+newCase "$WORK/squareBendRhoConst" "$c"
+thermo "$c" thermoType/transport WLF
+thermo "$c" thermoType/thermo eConst
+thermo "$c" mixture/thermodynamics "{ Cv 4195; Hf 0; }"
+thermo "$c" mixture/transport "{ mu0 1e-3; Tr 290; C1 2; C2 50; Pr 7; }"
+sed -i 's/zeroGradient;/fixedValue; value uniform 330;/' "$c/0/T"  # heated walls
+cases+=("squareBendWLF rhoSimpleFoam 20 U p T rho phi")
+c="$WORK/squareBendAdiabaticFluid"
+newCase "$WORK/squareBendRhoConst" "$c"
+thermo "$c" thermoType/equationOfState adiabaticPerfectFluid
+thermo "$c" thermoType/thermo eConst
+thermo "$c" mixture/equationOfState "{ rho0 1000; p0 1e5; gamma 7.15; B 3e8; }"
+thermo "$c" mixture/thermodynamics "{ Cv 4195; Hf 0; }"
+cases+=("squareBendAdiabaticFluid rhoSimpleFoam 20 U p T rho phi")
 
 # squareBend driven by a total-pressure inlet: the density form
 # (p0 - 0.5 rho |U|^2) and the compressible psi form with gamma 1.4.
@@ -318,6 +336,32 @@ fd -entry relaxationFactors/equations/U -set 0.7 "$c/system/fvSolution"
 fd -entry relaxationFactors/fields -set "{ p 0.3; rho 0.05; }" "$c/system/fvSolution"
 fd -entry SIMPLE -set "{ nNonOrthogonalCorrectors 0; pMinFactor 0.1; pMaxFactor 2; }" "$c/system/fvSolution"
 cases+=("squareBendH rhoSimpleFoam 20 U p T rho phi")
+
+# PengRobinsonGas (cubic Z, departure functions in H, Cp and Cp - Cv): CO2
+# in squareBend with hePsiThermo, sutherland/janaf and internal energy, and
+# squareBendH (enthalpy) with sutherland/hConst. Tcommon is moved off the
+# inlet temperature of 1000 K: with the coefficients switching there, cells
+# a round-off away on either side take different polynomials.
+c="$WORK/squareBendPengRobinson"
+newCase "$WORK/squareBend" "$c"
+thermo "$c" thermoType/type hePsiThermo
+thermo "$c" thermoType/thermo janaf
+thermo "$c" thermoType/equationOfState PengRobinsonGas
+thermo "$c" mixture/specie/molWeight 44.01
+thermo "$c" mixture/equationOfState "{ Tc 304.13; Vc 0.0941; Pc 7.3773e6; omega 0.2239; }"
+thermo "$c" mixture/thermodynamics "{ Tlow 200; Thigh 5000; Tcommon 1600;
+    highCpCoeffs (4.45362 0.00314017 -1.27841e-06 2.394e-10 -1.66903e-14 -48967 -0.955396);
+    lowCpCoeffs (2.27572 0.00992207 -1.04091e-05 6.86669e-09 -2.11728e-12 -48373.1 10.1885); }"
+cases+=("squareBendPengRobinson rhoSimpleFoam 20 U p T rho phi")
+c="$WORK/squareBendHPengRobinson"
+newCase "$WORK/squareBendH" "$c"
+thermo "$c" thermoType/transport sutherland
+thermo "$c" thermoType/equationOfState PengRobinsonGas
+thermo "$c" mixture/specie/molWeight 44.01
+thermo "$c" mixture/equationOfState "{ Tc 304.13; Vc 0.0941; Pc 7.3773e6; omega 0.2239; }"
+thermo "$c" mixture/thermodynamics "{ Cp 846; Hf 0; }"
+thermo "$c" mixture/transport "{ As 1.5039e-06; Ts 222; }"
+cases+=("squareBendHPengRobinson rhoSimpleFoam 20 U p T rho phi")
 
 # squareBend with its RAS model (k-epsilon, nutkWallFunction,
 # epsilonWallFunction, compressible::alphatWallFunction), coarsened.

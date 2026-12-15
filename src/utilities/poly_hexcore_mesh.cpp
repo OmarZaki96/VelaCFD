@@ -1136,7 +1136,7 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
             caseDir = args[++i];
         } else if (s == "-help" || s == "-h" || s == "--help") {
             std::cout << "Usage: vela polyHexcoreMesh [-case <dir>]\n"
-                         "VelaCFD's octree mesher (stage 1: hexahedral core with a staircase boundary), "
+                         "VelaCFD's octree mesher (hexahedral core, cut cells at the surface, optional prism layers), "
                          "driven by system/polyHexcoreMeshDict. Writes constant/polyMesh.\n";
             return 0;
         } else {
