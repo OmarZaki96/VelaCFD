@@ -1680,8 +1680,8 @@ fv::volScalarField XiSolver::xiCorr13(const fv::volScalarField& b, const fv::sur
             Vk += (1 - double(bh[c])) * V;
             AkEst += ((double(p1[c]) - double(bh[c]) * double(p2[c])) + double(dMgb)) * V;
         }
-        Vk = parallel::sum(Vk);
-        AkEst = parallel::sum(AkEst);
+        Vk = double(parallel::sum(scalar(Vk)));
+        AkEst = double(parallel::sum(scalar(AkEst)));
         if (!(Vk > double(kSmall13))) continue;
         double Ak = 0;
         if (m.corr == "cylindrical") {
