@@ -7,6 +7,7 @@
 //   PotentialSolver        potentialFoam (velocity potential, U and phi)
 //   LaplacianSolver        laplacianFoam (diffusion of T)
 //   FinancialSolver        financialFoam (Black-Scholes equation for V)
+//   MoveDynamicMeshSolver  moveDynamicMesh (moves the mesh of constant/dynamicMeshDict)
 
 #include <memory>
 #include <string>
@@ -53,7 +54,14 @@ public:
     static Options& options();
 
     PotentialSolver(const std::string& caseDir, std::ostream& log);
+    ~PotentialSolver() override;
     int run() override;
+
+protected:
+    PotentialSolver(const std::string& caseDir, std::ostream& log, Setup setup);
+    // overPotentialFoam: the overset mesh (moved once, before the solve).
+    std::shared_ptr<fv::Overset> overset_;
+    std::string application_ = "potentialFoam";
 
 private:
     const io::Dictionary& dict() const;
@@ -64,6 +72,14 @@ private:
     label refCell(const fv::volScalarField& f, const std::string& prefix, scalar& refValue) const;
     io::FieldData pPotData_, PhiData_;
     std::unique_ptr<fv::volScalarField> pPot_, Phi_;
+};
+
+// overPotentialFoam: potentialFoam on a dynamicOversetFvMesh (the mesh is
+// moved once and the stencil built; pisoControl's nCorrectors repeat the
+// potential solve, U reconstruction and its overset interpolation).
+class OverPotentialSolver : public PotentialSolver {
+public:
+    OverPotentialSolver(const std::string& caseDir, std::ostream& log);
 };
 
 // laplacianFoam: ddt(T) - laplacian(DT, T) == fvOptions(T), with
@@ -79,11 +95,15 @@ public:
     const fv::volScalarField& T() const { return *T_; }
 
 protected:
+    LaplacianSolver(const std::string& caseDir, std::ostream& log, Setup setup);
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     void reloadExtraFields(const std::string& t) override;
-
-private:
+    // The T equation (nNonOrthogonalCorrectors + 1 solves), T's old level
+    // already stored.
+    void solveT();
+    // write.H: the components of grad(T) (and DT grad(T) with `flux`).
+    void writeGradT(std::vector<io::FieldData>& data, bool flux) const;
     const io::Dictionary& dict() const;
     io::FieldData Tdata_, DTdata_;
     bool DTfromFile_ = false;
@@ -111,6 +131,49 @@ private:
     scalar strike_ = 0, r_ = 0, sigma_ = 0;
     std::unique_ptr<fv::volScalarField> V_, DV_, delta_;
     std::unique_ptr<fv::surfaceScalarField> phiV_;
+};
+
+// moveDynamicMesh: moves the mesh by constant/dynamicMeshDict over the
+// run's times (no flow), writing the points, meshPhi and the motion
+// solver's fields at the write times.
+// overLaplacianDyMFoam: laplacianFoam's T equation on a moving overset
+// mesh (dynamicOversetFvMesh); writes the gradient components of T.
+class OverLaplacianSolver : public LaplacianSolver {
+public:
+    OverLaplacianSolver(const std::string& caseDir, std::ostream& log);
+    ~OverLaplacianSolver() override;
+    int run() override;
+
+protected:
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+
+private:
+    void step();
+    std::shared_ptr<fv::Overset> overset_;
+};
+
+class MoveDynamicMeshSolver : public IncompressibleSolver {
+public:
+    // The OpenFOAM utility emulated: moveDynamicMesh; moveMesh (the
+    // motionSolver of dynamicMeshDict alone); moveEngineMesh (the engine
+    // mesh of constant/engineGeometry).
+    enum class Utility { moveDynamicMesh, moveMesh, moveEngineMesh };
+    MoveDynamicMeshSolver(const std::string& caseDir, std::ostream& log, Utility u = Utility::moveDynamicMesh);
+    int run() override;
+};
+
+// moveMesh: the motionSolver of dynamicMeshDict alone.
+class MoveMeshSolver : public MoveDynamicMeshSolver {
+public:
+    MoveMeshSolver(const std::string& caseDir, std::ostream& log)
+        : MoveDynamicMeshSolver(caseDir, log, Utility::moveMesh) {}
+};
+
+// moveEngineMesh: the engine mesh (constant/engineGeometry) alone.
+class MoveEngineMeshSolver : public MoveDynamicMeshSolver {
+public:
+    MoveEngineMeshSolver(const std::string& caseDir, std::ostream& log)
+        : MoveDynamicMeshSolver(caseDir, log, Utility::moveEngineMesh) {}
 };
 
 }  // namespace vela::solvers

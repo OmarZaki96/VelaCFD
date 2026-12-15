@@ -8,6 +8,7 @@
 #include "detail.hpp"
 #include "vela/core/distributed.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/linalg/gamg.hpp"
 #include "vela/linalg/gathered.hpp"
 #include "vela/linalg/krylov.hpp"
@@ -140,7 +141,73 @@ std::unique_ptr<LinearSolver> makeOneSolver(const SolverControls& c) {
 }
 }  // namespace
 
+SolverControls autoSelectedControls(const SolverControls& c, label nGlobal, bool symmetric, std::string* changed) {
+    SolverControls f = c;
+    f.autoKrylovMinCells = f.autoWeightsMinCells = 0;
+    std::string what;
+    if (!symmetric || c.solver != "GAMG") return f;
+    if (c.autoKrylovMinCells > 0 && nGlobal >= c.autoKrylovMinCells && c.relTol <= kAutoKrylovMaxRelTol) {
+        f.krylovAcceleration = true;
+        if (c.autoKrylovOneVcycle) f.nVcycles = 1;
+        f.krylovSingleSweeps = c.autoKrylovSingleSweeps;
+        what = "krylovAcceleration";
+    }
+    if (c.autoWeightsMinCells > 0 && nGlobal >= c.autoWeightsMinCells) {
+        f.faceAreaWeights = "magnitude";
+        what += std::string(what.empty() ? "" : " and ") + "faceAreaWeights magnitude";
+    }
+    if (changed) *changed = what;
+    return f;
+}
+
+namespace {
+// solverSelection auto: picks the solver once per addressing from the global
+// size of the system (the same decision on every process).
+class AutoSelectSolver final : public LinearSolver {
+public:
+    explicit AutoSelectSolver(SolverControls c) : LinearSolver(std::move(c)) {}
+    SolverPerformance solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) override {
+        return pick(A).solve(A, x, b);
+    }
+    std::vector<SolverPerformance> solveComponents(LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                                                   const std::vector<Span<scalar>>& xs,
+                                                   const std::vector<Span<const scalar>>& bs) override {
+        return pick(A).solveComponents(A, diags, xs, bs);
+    }
+
+private:
+    LinearSolver& pick(const LduMatrix& A) {
+        if (current_ && decidedFor_ == &A.addressing() && decidedId_ == A.addressing().id() &&
+            decidedAsym_ == A.asymmetric())
+            return *current_;
+        decidedFor_ = &A.addressing();
+        decidedId_ = A.addressing().id();
+        decidedAsym_ = A.asymmetric();
+        scalar total = static_cast<scalar>(A.nCells());
+        if (dist::active() && dist::sumHook()) dist::sumHook()(&total, 1);
+        std::string changed;
+        const SolverControls f = autoSelectedControls(controls_, static_cast<label>(total), !A.asymmetric(), &changed);
+        const int key = (f.krylovAcceleration ? 1 : 0) + (f.faceAreaWeights == "magnitude" ? 2 : 0);
+        if (!solvers_[key]) solvers_[key] = makeSolver(f);
+        if (!changed.empty()) {
+            io::notices().approximated(controls_.autoNoticeFile, controls_.autoNoticeKey,
+                                       "solverSelection auto: " + changed + " on this " +
+                                           std::to_string(static_cast<long long>(total)) +
+                                           "-cell system (same tolerances, different iteration path than OpenFOAM)");
+        }
+        current_ = solvers_[key].get();
+        return *current_;
+    }
+    std::unique_ptr<LinearSolver> solvers_[4];
+    LinearSolver* current_ = nullptr;
+    const LduAddressing* decidedFor_ = nullptr;
+    std::uint64_t decidedId_ = 0;
+    bool decidedAsym_ = false;
+};
+}  // namespace
+
 std::unique_ptr<LinearSolver> makeSolver(const SolverControls& c) {
+    if (c.autoKrylovMinCells > 0 || c.autoWeightsMinCells > 0) return std::make_unique<AutoSelectSolver>(c);
     // Decomposed runs: small systems are gathered and solved as in a serial
     // run on every process (vela/linalg/gathered.hpp).
     if (dist::active() && dist::gatherHook() && gatherSolveCells() > 0)

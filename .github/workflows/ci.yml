@@ -18,6 +18,11 @@ concurrency:
 permissions:
   contents: read
 
+# Comparisons against OpenFOAM run OpenFOAM's linear-solver path (the
+# default solverSelection auto changes it on large meshes).
+env:
+  VELA_SOLVER_SELECTION: exact
+
 jobs:
   cpu:
     name: CPU backend (${{ matrix.compiler }}, ${{ matrix.precision }})

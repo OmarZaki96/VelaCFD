@@ -11,6 +11,7 @@
 // where a cell would invert, until every cell is valid.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <vector>
 
@@ -61,7 +62,16 @@ struct LayerStats {
 // layered[p]: patch p gets layers. cellSize[c]: the local cell size (cube
 // edge) of cell c. The result keeps the patches (in order, with more faces)
 // and appends the layer cells after the existing ones.
+//
+// bottom (optional, one entry per mesh point): layers grown from the
+// surface. The mesh's wall was meshed against an offset surface; bottom[p]
+// is where wall point p lies on the real surface (or NaN where it has no
+// layers). Each wall point then drops to bottom[p] and the gap between it
+// and its old position fills with the layers: the cells next to the wall
+// keep their shape, and where a column has to go (bad cells) the point's
+// thickness shrinks towards the real surface, so the cell above grows.
 PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const std::vector<double>& cellSize,
-                   const LayerSettings& settings, LayerStats& stats);
+                   const LayerSettings& settings, LayerStats& stats,
+                   const std::vector<std::array<double, 3>>* bottom = nullptr);
 
 }  // namespace vela::mesher
