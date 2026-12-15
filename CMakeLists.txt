@@ -389,6 +389,8 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_to_patch.cpp
   src/utilities/surface_patch.cpp
   src/utilities/extrude_2d_mesh.cpp
+  src/utilities/delaunay_2d.cpp
+  src/utilities/foamy_quad_mesh.cpp
   src/utilities/particle_tracks.cpp
   src/utilities/split_mesh.cpp
   src/utilities/attach_mesh.cpp

@@ -137,6 +137,11 @@
 #                 surfaces for the flange STL, a jittered OBJ grid, a box OBJ
 #                 and a six-solid STL with global, per-region and regex
 #                 autoPatch modifiers; cut refused; control
+#   foamyQuadMesh `vela foamyQuadMesh` (Vela's own 2-D conformal Voronoi
+#                 mesher) on the square, jaggedBoundary and OpenCFD tutorials:
+#                 OpenFOAM's checkMesh passes after the tutorial steps, the
+#                 tutorial's patches, a second run identical; extrude on
+#                 refused; control
 #   extrude2DMesh `vela extrude2DMesh` against extrude2DMesh: log and mesh for
 #                 jittered quad/triangle surfaces (MeshedSurface.obj, one
 #                 with a hole and OBJ groups) and 2-D polyMeshes built from
@@ -4476,6 +4481,83 @@ EOF
     e2d refuse onAxis small2D onAxis 0 polyMesh2D
     e2d refuse linearNormal small.obj normal 0 MeshedSurface
     e2d control control small.obj lin2 0 MeshedSurface
+    rm -rf "${S:?}"
+fi
+
+if selected foamyQuadMesh; then
+    S=$WORK/fqm-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # Vela's own 2-D conformal Voronoi mesher. OpenFOAM's foamyQuadMesh
+    # output depends on CGAL's internal order and random seeding (and the
+    # Debian package does not ship it), so the tutorials are judged by
+    # OpenFOAM's checkMesh after the tutorial's own steps (Vela's
+    # surfaceFeatureExtract and extrude2DMesh), by their patches, and by a
+    # second run giving identical files.
+    fqm_check() {  # dir extrude-source -> prints a summary, status 0 when the mesh passes
+        local d=$1 src=$2
+        # square's wedge axis lies on its y=0 boundary (zero-length edges that
+        # OpenFOAM collapses and vela extrude2DMesh refuses): check it planar.
+        if grep -q '^extrudeModel *wedge;' "$d/system/extrude2DMeshDict"; then
+            sed -i 's/^extrudeModel *wedge;/extrudeModel linearDirection;\nnLayers 1;\nexpansionRatio 1;\nlinearDirectionCoeffs { direction (0 0 1); thickness 0.1; }/; s/^patchType *wedge;/patchType empty;/' \
+                "$d/system/extrude2DMeshDict"
+        fi
+        (cd "$d" && "$BUILD/vela" extrude2DMesh -overwrite "$src" >log.extrude2DMesh 2>&1) || return 1
+        (cd "$d" && checkMesh -allGeometry -allTopology -constant -noZero >log.checkMesh 2>&1) || return 1
+        grep -q '^Mesh OK' "$d/log.checkMesh" || return 1
+        echo "$(grep -m1 'cells:' "$d/log.checkMesh" | awk '{print $2}') cells, non-orthogonality max" \
+            "$(grep -m1 'non-orthogonality Max' "$d/log.checkMesh" | awk '{print $4}'), skewness max" \
+            "$(grep -m1 'Max skewness' "$d/log.checkMesh" | awk '{print $4}')"
+    }
+    fqm() {  # name extrude-source endTime("" keeps the tutorial's) expected-patches...
+        local n=$1 src=$2 endT=$3 rc=0 sum
+        shift 3
+        cp -r "$TUT/mesh/foamyQuadMesh/$n" "$S/$n"
+        [ -n "$endT" ] && sed -i "s/^endTime .*/endTime $endT;/" "$S/$n/system/controlDict"
+        (cd "$S/$n" && "$BUILD/vela" surfaceFeatureExtract >log.surfaceFeatureExtract 2>&1) ||
+            { echo "FAIL foamyQuadMesh_$n: surfaceFeatureExtract failed"; fail=1; return; }
+        cp -r "$S/$n" "$S/${n}_again"
+        (cd "$S/$n" && "$BUILD/vela" foamyQuadMesh -overwrite >log.foamyQuadMesh 2>&1) || rc=$?
+        if [ $rc != 0 ]; then echo "FAIL foamyQuadMesh_$n: vela failed:"; tail -3 "$S/$n/log.foamyQuadMesh"; fail=1; return; fi
+        (cd "$S/${n}_again" && "$BUILD/vela" foamyQuadMesh -overwrite >log.foamyQuadMesh 2>&1)
+        if ! diff -r "$S/$n/constant/polyMesh" "$S/${n}_again/constant/polyMesh" >/dev/null ||
+            ! diff <(tail -n +2 "$S/$n/MeshedSurface.obj") <(tail -n +2 "$S/${n}_again/MeshedSurface.obj") >/dev/null; then
+            echo "FAIL foamyQuadMesh_$n: a second run differs"; fail=1; return
+        fi
+        local patches
+        patches=$(sed -n '/^(/,/^)/p' "$S/$n/constant/polyMesh/boundary" | awk 'NF == 1 && $1 ~ /^[A-Za-z]/ {print $1}' | xargs)
+        if [ "$patches" != "$*" ]; then echo "FAIL foamyQuadMesh_$n: patches '$patches', expected '$*'"; fail=1; return; fi
+        if ! sum=$(fqm_check "$S/$n" "$src"); then
+            echo "FAIL foamyQuadMesh_$n: checkMesh fails:"; grep -E '\*\*\*|Failed' "$S/$n/log.checkMesh" | head -5; fail=1; return
+        fi
+        echo "ok   foamyQuadMesh_$n ($sum)"
+    }
+    fqm square polyMesh2D "" cube_inlet cube_cube.tri
+    fqm jaggedBoundary MeshedSurface "" jaggedBoundary
+    fqm OpenCFD polyMesh2D 0.3 letters bottom top inlet outlet
+    # Refused: extrusion inside the mesher.
+    cp -r "$TUT/mesh/foamyQuadMesh/square" "$S/extrudeOn"
+    sed -i 's/^\( *extrude \+\)off;/\1on;/' "$S/extrudeOn/system/foamyQuadMeshDict"
+    rc=0
+    (cd "$S/extrudeOn" && "$BUILD/vela" foamyQuadMesh -overwrite >log.foamyQuadMesh 2>&1) || rc=$?
+    if [ $rc = 2 ]; then echo "ok   foamyQuadMesh_extrudeOn (refused: $(tail -1 "$S/extrudeOn/log.foamyQuadMesh"))"
+    else echo "FAIL foamyQuadMesh_extrudeOn: expected a refusal, got exit $rc"; fail=1; fi
+    # Must-fail control: the square mesh with one point moved across its
+    # cell fails the check.
+    rm -rf "${S:?}/control" && mkdir -p "$S/control/constant"
+    cp -r "$S/square_again/system" "$S/control/"
+    cp -r "$S/square_again/constant/polyMesh" "$S/control/constant/"
+    python3 - "$S/control/constant/polyMesh/points" <<'PYEOF'
+import sys, re
+p = sys.argv[1]
+t = open(p).read()
+i = t.index('(', t.index('}') + 1)
+m = re.compile(r'\(([^()]*)\)').search(t, i + 1)
+x, y, z = m.group(1).split()
+t = t[:m.start()] + '(%s %s %s)' % (float(x) + 0.3, float(y) + 0.3, z) + t[m.end():]
+open(p, 'w').write(t)
+PYEOF
+    if fqm_check "$S/control" polyMesh2D >/dev/null; then echo "FAIL foamyQuadMesh_control: must-fail control passed"; fail=1
+    else echo "ok   foamyQuadMesh_control (must-fail control failed as it should)"; fi
     rm -rf "${S:?}"
 fi
 

@@ -2136,6 +2136,37 @@ span, for example a wedge touching its axis), zones, existing front/back
 patches and other extrude models are refused. Validated in the
 `extrude2DMesh` section of `tests/utilities/openfoam_validation.sh`.
 
+## foamyQuadMesh
+
+```bash
+vela foamyQuadMesh [-case <dir>] [-overwrite]
+```
+
+A two-dimensional conformal Voronoi mesher driven by
+`system/foamyQuadMeshDict`, with Vela's own algorithm (OpenFOAM's version
+depends on CGAL, so its exact cells cannot be reproduced; Vela's mesh is
+validated by quality instead). The closed triangulated surfaces in
+`geometry` are sliced at the z of `surfaceConformation.locationInMesh`;
+the domain is the `meshableSide` (inside by default) of each conform
+surface. Corners come from the `extendedFeatureEdgeMesh` features. The
+cell size follows `defaultCellSize`, `minCellSize`, `shapeControlFunctions`
+of type `searchableSurfaceControl` (`uniform`, `uniformDistance`,
+`linearDistance`, `surfaceOffsetLinearDistance`, priorities and
+`*Coeff` factors as OpenFOAM reads them). Boundary edges come from mirrored
+generator pairs on overlapping protection circles, interior generators are
+smoothed by Lloyd iterations, and short edges are collapsed while every
+cell stays convex. Patches are named `<geometry>_<region>` (or the
+geometry or renamed region alone) like OpenFOAM's; the mesh goes to
+`constant` with `-overwrite`, else to endTime + deltaT, together with
+`MeshedSurface.obj`. Extrude with `vela extrude2DMesh` afterwards.
+Refused: `extrude on`, `objOutput yes`, `additionalFeatures`, faceZones,
+per-region shape controls, other geometry, cell size and feature types,
+and open or box conform surfaces. On the three v1912 tutorials (square,
+jaggedBoundary, OpenCFD) the extruded meshes pass OpenFOAM's
+`checkMesh -allGeometry -allTopology` with lower non-orthogonality and
+skewness than OpenFOAM's own foamyQuadMesh. Validated in the
+`foamyQuadMesh` section of `tests/utilities/openfoam_validation.sh`.
+
 ## extrudeMesh
 
 ```bash

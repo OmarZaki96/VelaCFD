@@ -265,7 +265,7 @@ title = "Pre-processing utilities validation against OpenFOAM (part 3)"
 shard = "utilities"
 script = "tests/utilities/openfoam_validation.sh"
 env = { VELA_SKIP_CASES = "^(tutorials|patchTypes|sources|decompose|map|checkMesh|foamToVTK|topoSet|createPatch|blockMesh|subsetMesh|changeDictionary|splitMeshRegions|createBaffles|transformPoints|extrudeMesh|refineMesh)$" }
-estimate = 1370
+estimate = 1480
 
 [[gate]]
 name = "meshConversion"
