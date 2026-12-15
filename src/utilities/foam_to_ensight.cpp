@@ -200,6 +200,7 @@ int convert(const std::vector<std::string>& argv, const bool partsMode) {
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(caseDir, region), &extras);
         const std::vector<PPoint> meshPts = readMeshPointsDouble(io::polyMeshDir(caseDir, region));
+        std::unique_ptr<MeshGeometry> geom;
         std::vector<label> sizes;
         for (const Patch& p : mesh.patches) {
             sizes.push_back(p.size);
@@ -332,9 +333,13 @@ int convert(const std::vector<std::string>& argv, const bool partsMode) {
                         const std::string& t = f.patches[q].type;
                         if (f.patches[q].dict.findEntry("patchType", false, false))
                             io::refuse(kTool, where + ": patchType entry");
-                        if (isCoupledPatchType(mp.type)) io::refuse(kTool, where + ": coupled patch type " + mp.type);
                         std::vector<double> v;
-                        if (mp.type == "empty") {
+                        if (isCoupledPatchType(mp.type)) {
+                            if (!geom) geom = std::make_unique<MeshGeometry>(computeGeometry(mesh));
+                            if (t != mp.type ||
+                                !cyclicPatchValues(mesh, *geom, extras.patches, q, f.nComponents, o.cells, v))
+                                io::refuse(kTool, where + ": coupled patch type " + mp.type);
+                        } else if (mp.type == "empty") {
                             // No values (emptyFvPatchField): no data part.
                         } else if (isConstraint(mp.type) || isConstraint(t)) {
                             if (t != mp.type)
@@ -413,6 +418,7 @@ int convert(const std::vector<std::string>& argv, const bool partsMode) {
             if (times.size() > 1) out << "Search for moving mesh ... none detected.\n";
             if (!noLagrangian) out << "Searching for lagrangian ... none detected.\n";
             out << "Startup in 0 s, " << memKb() << " kB\n\n";
+            warnFilesWithoutHeader(kTool, timeDir(times.back()), times.back().name);
 
             const auto oneBased = [](std::vector<label> v) {
                 for (label& x : v) ++x;
@@ -493,6 +499,7 @@ int convert(const std::vector<std::string>& argv, const bool partsMode) {
                     }
                     out << " )\n";
                 }
+                warnFilesWithoutHeader(kTool, timeDir(times[ti]), times[ti].name);
                 out << "Write volume field (";
                 for (const Out& o : perTime[ti]) {
                     const std::string vn = varName(o.name);
@@ -588,6 +595,7 @@ int convert(const std::vector<std::string>& argv, const bool partsMode) {
         if (times.size() > 1) out << "Search for moving mesh ... none detected.\n";
         if (!noLagrangian) out << "Searching for lagrangian ... none detected.\n";
         out << "Startup in 0 s, " << memKb() << " kB\n\n";
+        warnFilesWithoutHeader(kTool, timeDir(times.back()), times.back().name);
 
         std::map<std::string, std::string> variables;  // ensight name -> type
         for (std::size_t ti = 0; ti < times.size(); ++ti) {
@@ -654,6 +662,7 @@ int convert(const std::vector<std::string>& argv, const bool partsMode) {
                     }
                 }
             }
+            warnFilesWithoutHeader(kTool, timeDir(times[ti]), times[ti].name);
             out << "Write volume field (";
             for (const Out& o : perTime[ti]) {
                 const std::string vn = varName(o.name);

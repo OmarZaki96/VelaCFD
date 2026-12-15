@@ -100,6 +100,7 @@ int runFoamDataToFluent(const std::vector<std::string>& argv) {
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(caseDir, region), &extras);
         const std::vector<PPoint> meshPts = readMeshPointsDouble(io::polyMeshDir(caseDir, region));
+        std::unique_ptr<MeshGeometry> geom;
         std::vector<label> sizes;
         long long nFaces = mesh.nFaces();
         for (const Patch& p : mesh.patches) {
@@ -165,9 +166,13 @@ int runFoamDataToFluent(const std::vector<std::string>& argv) {
                         const std::string& t = f.patches[q].type;
                         if (f.patches[q].dict.findEntry("patchType", false, false))
                             io::refuse(kTool, where + ": patchType entry");
-                        if (isCoupledPatchType(mp.type)) io::refuse(kTool, where + ": coupled patch type " + mp.type);
                         std::vector<double> v;
-                        if (mp.type == "empty") {
+                        if (isCoupledPatchType(mp.type)) {
+                            if (!geom) geom = std::make_unique<MeshGeometry>(computeGeometry(mesh));
+                            if (t != mp.type ||
+                                !cyclicPatchValues(mesh, *geom, extras.patches, q, o.nc, o.cells, v))
+                                io::refuse(kTool, where + ": coupled patch type " + mp.type);
+                        } else if (mp.type == "empty") {
                             if (o.nc == 1)
                                 for (label i = 0; i < mp.size; ++i)
                                     v.push_back(o.cells[static_cast<std::size_t>(
@@ -203,6 +208,7 @@ int runFoamDataToFluent(const std::vector<std::string>& argv) {
         fs::create_directories(root / "fluentInterface");
         for (std::size_t ti = 0; ti < times.size(); ++ti) {
             out << "Time = " << times[ti].name << "\n";
+            warnFilesWithoutHeader(kTool, root / times[ti].name / regionPath, times[ti].name);
             std::ostringstream os;
             os << "(0 \"FOAM to Fluent data File\")\n\n";
             os << "(33 (" << mesh.nCells << " " << nFaces << " " << mesh.points.size() << "))\n";

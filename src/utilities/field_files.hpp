@@ -17,6 +17,7 @@
 #include "vela/io/field_io.hpp"
 #include "vela/io/token.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 
 namespace vela::utilities {
@@ -156,6 +157,13 @@ std::string geometricFieldHeader(const char* cls, const std::string& time, const
 bool transformConstraintValues(const std::string& t, int nc, const PolyMesh& mesh,
                                const std::vector<std::array<double, 3>>& pts, const Patch& mp,
                                const std::vector<double>& cells, std::vector<double>& out);
+
+// A parallel cyclic patch's values as coupledFvPatchField::evaluate gives
+// them on construction: w iF + (1 - w) nbr with cyclicFvPatch's weights
+// (w = dni/(di + dni), d = nf & (Cf - Cn)). False for other patches, for
+// rotational cyclics and when the neighbour patch cannot be found.
+bool cyclicPatchValues(const PolyMesh& mesh, const MeshGeometry& g, const std::vector<io::PatchInfo>& infos,
+                       std::size_t q, int nc, const std::vector<double>& cells, std::vector<double>& out);
 
 std::vector<double> patchValueOnRead(const io::FieldData& f, std::size_t q, const Patch& mp,
                                      const std::vector<label>& owner, const std::vector<double>& cells, bool libs,

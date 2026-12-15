@@ -1964,3 +1964,53 @@ bool transformConstraintValues(const std::string& t, int nc, const PolyMesh& mes
 }
 
 }  // namespace vela::utilities
+
+namespace vela::utilities {
+
+bool cyclicPatchValues(const PolyMesh& mesh, const MeshGeometry& g, const std::vector<io::PatchInfo>& infos,
+                       std::size_t q, int nc, const std::vector<double>& cells, std::vector<double>& out) {
+    out.clear();
+    const Patch& mp = mesh.patches[q];
+    if (mp.type != "cyclic" || q >= infos.size()) return false;
+    const io::Dictionary& d = infos[q].dict;
+    const io::Entry* nb = d.findEntry("neighbourPatch", false, false);
+    if (!nb || nb->stream().empty()) return false;
+    const std::string nbName = nb->stream().front().toString();
+    std::size_t r = mesh.patches.size();
+    for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+        if (mesh.patches[p].name == nbName) r = p;
+    if (r == mesh.patches.size() || mesh.patches[r].size != mp.size) return false;
+    const Patch& np = mesh.patches[r];
+    if (const io::Entry* t = d.findEntry("transform", false, false))
+        if (!t->stream().empty() && t->stream().front().toString() == "rotational") return false;
+    auto nf = [&](label f) {
+        const Vec3& s = g.faceAreas[static_cast<std::size_t>(f)];
+        const double m = std::sqrt(s.x * s.x + s.y * s.y + s.z * s.z) + 1e-300;
+        return Vec3{s.x / m, s.y / m, s.z / m};
+    };
+    // Only parallel cyclics (opposite face normals): no forwardT.
+    for (label i = 0; i < mp.size; ++i) {
+        const Vec3 a = nf(mp.start + i), b = nf(np.start + i);
+        const double sx = a.x + b.x, sy = a.y + b.y, sz = a.z + b.z;
+        if (sx * sx + sy * sy + sz * sz > 1e-12) return false;
+    }
+    // coupledFvPatch::delta = Cf - Cn; w = dni/(di + dni) with d = nf & delta.
+    auto delta = [&](label f) {
+        const Vec3& c = g.faceCentres[static_cast<std::size_t>(f)];
+        const Vec3& cn = g.cellCentres[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+        const Vec3 dl{c.x - cn.x, c.y - cn.y, c.z - cn.z};
+        const Vec3 n = nf(f);
+        return n.x * dl.x + n.y * dl.y + n.z * dl.z;
+    };
+    for (label i = 0; i < mp.size; ++i) {
+        const label f = mp.start + i, fn = np.start + i;
+        const double di = delta(f), dni = delta(fn);
+        const double w = dni / (di + dni);
+        const double* iF = cells.data() + static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)]) * nc;
+        const double* pnf = cells.data() + static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(fn)]) * nc;
+        for (int k = 0; k < nc; ++k) out.push_back(w * iF[k] + (1.0 - w) * pnf[k]);
+    }
+    return true;
+}
+
+}  // namespace vela::utilities
