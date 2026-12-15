@@ -58,6 +58,7 @@
 #include "primitive_patch.hpp"
 #include "topo_change.hpp"
 #include "tri_surface_io.hpp"
+#include "vela/fv/fv_dicts.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
@@ -66,10 +67,9 @@
 #include "vela/lagrangian/cloud_files.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/lagrangian/tracking.hpp"
+#include "vela/linalg/solver.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/hex_refinement.hpp"
-#include "vela/fv/fv_dicts.hpp"
-#include "vela/linalg/solver.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
 #include "vela/utilities/foam_hash.hpp"
 #include "vela/utilities/patch_entries.hpp"
@@ -4867,7 +4867,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 label idx = -1;
                 for (std::size_t p = 0; p < mesh.patches.size(); ++p)
                     if (mesh.patches[p].name == name) idx = static_cast<label>(p);
-                if (idx >= 0) io::refuse(kTool, "surface patches that already exist (" + name + ")");
+                if (idx >= 0) {
+                    // meshRefinement::addPatch keeps an existing patch as it
+                    // is (type, groups, faces).
+                    if (std::find(meshedPatches.begin(), meshedPatches.end(), name) == meshedPatches.end())
+                        meshedPatches.push_back(name);
+                    std::cout << std::setw(6) << idx << std::setw(20)
+                              << mesh.patches[static_cast<std::size_t>(idx)].type << std::setw(30) << name << "\n";
+                    return idx;
+                }
                 Patch np;
                 np.name = name;
                 np.type = rr.patchType;
@@ -4978,7 +4986,27 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             addFaceZonePatches(names);
         }
-        edgeTest(0);
+        {
+            // Re-do the intersections on the meshed patches (an existing
+            // patch reused for a surface region has faces already).
+            static const std::set<std::string> kConstraint = {"empty",
+                                                              "symmetry",
+                                                              "symmetryPlane",
+                                                              "wedge",
+                                                              "cyclic",
+                                                              "cyclicAMI",
+                                                              "cyclicACMI",
+                                                              "cyclicSlip",
+                                                              "processor",
+                                                              "processorCyclic",
+                                                              "nonuniformTransformCyclic"};
+            std::vector<label> fs;
+            for (const std::string& name : meshedPatches)
+                for (const Patch& pt : mesh.patches)
+                    if (pt.name == name && !kConstraint.count(pt.type))
+                        for (label i = 0; i < pt.size; ++i) fs.push_back(pt.start + i);
+            updateIntersections(fs);
+        }
         std::cout << "Selecting decompositionMethod none [1]\n";
         if (!mergePatchFacesOn) std::cout << "Not merging patch-faces of cell to preserve (split)hex cell shape.\n\n";
         // The engine works on the mesh with the added patches.
@@ -11109,9 +11137,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     else if (t == "empty" || t == "symmetry" || t == "symmetryPlane" || t == "wedge")
                         types[pi] = t;
                 }
-                shrinker = solvers::LaplacianMotion::NewOwnMesh(mesh, *shrinkCase,
-                                                                io::timeName(control.startTime, control),
-                                                                *shrinkCoeffs, types);
+                shrinker = solvers::LaplacianMotion::NewOwnMesh(
+                    mesh, *shrinkCase, io::timeName(control.startTime, control), *shrinkCoeffs, types);
             } else {
                 ma = medialAxisUpdate(mesh, me, pp, layerDict, patchKinds, out);
             }
@@ -11401,18 +11428,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             for (std::size_t i = 0; i < nPP; ++i) average[i] = ew.invSum[i] * average[i];
                             for (std::size_t i = 0; i < nPP; ++i) {
                                 average[i] = 0.5 * (mDisp[i] + average[i]);
-                                if (magV(average[i]) < magV(mDisp[i]) &&
-                                    magV(average[i]) >= std::abs(minThickness[i]))
+                                if (magV(average[i]) < magV(mDisp[i]) && magV(average[i]) >= std::abs(minThickness[i]))
                                     mDisp[i] = average[i];
                             }
                             if (it % 10 == 0) {
                                 double sum = 0;
                                 for (std::size_t i = 0; i < nPP; ++i) sum += magV(mDisp[i] - average[i]);
-                                std::cout << "    Iteration " << it << "   residual "
-                                          << out.num(sum / double(nPP)) << "\n";
+                                std::cout << "    Iteration " << it << "   residual " << out.num(sum / double(nPP))
+                                          << "\n";
                             }
                         }
-                        for (std::size_t i = 0; i < nPP; ++i) disp[static_cast<std::size_t>(pp.meshPoints[i])] = mDisp[i];
+                        for (std::size_t i = 0; i < nPP; ++i)
+                            disp[static_cast<std::size_t>(pp.meshPoints[i])] = mDisp[i];
                         slipOthers(disp);
                         for (label pi : patchIDs) {
                             const Patch& pt = mesh.patches[static_cast<std::size_t>(pi)];

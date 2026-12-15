@@ -10944,6 +10944,15 @@ if selected snappyHexMesh; then
         (cd "$S/intermotorbike" && surfaceFeatureExtract >log.sfe 2>&1 && blockMesh >log.blockMesh 2>&1)
         shm_pair snappyHexMesh_interFoamMotorBike "$S/intermotorbike" -overwrite
     fi
+    # annularCombustorTurbine (XiDyMFoam) before its createPatch steps:
+    # the surface regions inlet, outlet and walls reuse the blockMesh
+    # patches of the same names (their faces re-intersected).
+    ACT=$TUT/combustion/XiDyMFoam/annularCombustorTurbine
+    if [ -d "$ACT" ]; then
+        cp -r "$ACT" "$S/annular" && chmod -R u+w "$S/annular"
+        (cd "$S/annular" && blockMesh >log.blockMesh 2>&1)
+        shm_pair snappyHexMesh_annularExistingPatches "$S/annular" -overwrite
+    fi
     # MPPICFoam cyclone: two cell-cell segments run exactly along a surface
     # edge, where only the octree leaf walk decides hit or miss.
     CY=$TUT/lagrangian/MPPICFoam/cyclone
