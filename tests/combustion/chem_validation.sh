@@ -28,6 +28,7 @@
 #     more than the ODE solvers (the first step's Qdot, a difference of
 #     concentrations, already differs by 2e-9), so this case is compared at
 #     1e-7;
+#   - nc7h16: n-heptane with CHEMKIN REV reactions (see below);
 #   - gri: GRI-Mech 3.0 methane/air (53 species, 325 reactions), the
 #     tutorial's 70 ms through ignition, at 1e-7 (the time history differs
 #     by up to 7e-9 at ignition, the fields by about 1e-13), with the
@@ -176,6 +177,16 @@ python3 "$HERE/add_langmuir_hinshelwood.py" chemkin "$c" "$TUT"
     constant/reactions constant/thermo > log.chemkinToFoam 2>&1) || { echo "$c: chemkinToFoam failed"; exit 1; }
 python3 "$HERE/add_langmuir_hinshelwood.py" reactions "$c/constant/reactions"
 cases+=("h2LH 1e-9 0.001 0.002 0.003")
+
+# nc7h16: n-heptane/air (544 species, 2446 reactions) with CHEMKIN REV
+# reactions, among them third-body ones
+# (nonEquilibriumReversiblethirdBodyArrheniusReaction: forward and reverse
+# with their own efficiencies), shortened to the start of the run. Compared
+# at 1e-8: CO and C3H6 have just passed 1e-12 there and differ by 1e-20
+# (round-off, 2e-9 of their size); every other field agrees to 4e-12.
+c="$WORK/nc7h16"
+newCase "$c" nc7h16 2e-5 1e-5
+cases+=("nc7h16 1e-8 1e-05 2e-05")
 
 c="$WORK/gri"
 newCase "$c" gri 0.07 0.01

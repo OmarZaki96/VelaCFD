@@ -87,8 +87,10 @@ struct ReactionData {
     scalar x[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     int lh[3] = {-1, -1, -1};
     // nonEquilibriumReversible: the reverse rate has its own coefficients
-    // (same rate type) instead of kf/Kc.
+    // (same rate type) instead of kf/Kc; a third-body reverse rate has its
+    // own efficiencies at effRev.
     int nonEquilibrium = 0;
+    int effRev = -1;
     ArrheniusCoeffs kRev;
     scalar xRev[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     // Reaction thermo: mass Y, molecular weight W, janaf coefficients.

@@ -307,7 +307,7 @@ Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<s
     const std::string supported =
         "(ir)reversible Arrhenius, thirdBodyArrhenius, LandauTeller, Janev, powerSeries, "
         "Arrhenius{Lindemann,Troe,SRI}{FallOff,ChemicallyActivated}, (ir)reversible LangmuirHinshelwood, "
-        "nonEquilibriumReversible Arrhenius and "
+        "nonEquilibriumReversible Arrhenius, thirdBodyArrhenius and "
         "LandauTeller, irreversibleinfinite";
     // The coefficients of the simple rates (k and x) from `rd`.
     const auto readSimple = [&](int rateType, const io::Dictionary& rd, ArrheniusCoeffs& k, scalar* x) {
@@ -346,9 +346,24 @@ Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<s
                            : rate == "JanevReaction"        ? ReactionData::Janev
                            : rate == "powerSeriesReaction"  ? ReactionData::PowerSeries
                                                             : -1;
-        if (d.nonEquilibrium && simple != ReactionData::Arrhenius && simple != ReactionData::LandauTeller)
+        if (d.nonEquilibrium && rate == "thirdBodyArrheniusReaction") {
+            // v1912 NonEquilibriumReversibleReaction with
+            // thirdBodyArrheniusReactionRate: forward and reverse each read
+            // A, beta, Ta and their own efficiencies from their sub-dictionary.
+            d.rate = ReactionData::ThirdBody;
+            const io::Dictionary& fd = r.subDict("forward");
+            const io::Dictionary& rv = r.subDict("reverse");
+            d.k = readArrhenius(fd);
+            d.kRev = readArrhenius(rv);
+            d.eff = static_cast<int>(mech.efficiencies.size());
+            const std::vector<scalar> ef = readEfficiencies(fd, species, where);
+            mech.efficiencies.insert(mech.efficiencies.end(), ef.begin(), ef.end());
+            d.effRev = static_cast<int>(mech.efficiencies.size());
+            const std::vector<scalar> er = readEfficiencies(rv, species, where);
+            mech.efficiencies.insert(mech.efficiencies.end(), er.begin(), er.end());
+        } else if (d.nonEquilibrium && simple != ReactionData::Arrhenius && simple != ReactionData::LandauTeller) {
             io::refuse("reactions", where + ": reaction type " + type + " is not supported yet (" + supported + ")");
-        if (d.nonEquilibrium) {
+        } else if (d.nonEquilibrium) {
             d.rate = simple;
             readSimple(simple, r.subDict("forward"), d.k, d.x);
             readSimple(simple, r.subDict("reverse"), d.kRev, d.xRev);
@@ -476,8 +491,8 @@ VELA_HD inline scalar arrhenius(const ArrheniusCoeffs& k, scalar T) {
     return ak;
 }
 
-VELA_HD inline scalar thirdBodyM(const MechView& m, const ReactionData& R, SV c) {
-    const scalar* e = m.eff + R.eff;
+VELA_HD inline scalar thirdBodyM(const MechView& m, int eff, SV c) {
+    const scalar* e = m.eff + eff;
     scalar M = 0;
     for (int i = 0; i < m.n; ++i) M += e[i] * c[i];
     return M;
@@ -539,7 +554,7 @@ VELA_HD inline scalar simpleRate(int rate, const ArrheniusCoeffs& k, const scala
 VELA_HD inline scalar rateKf(const MechView& m, const ReactionData& R, scalar T, SV c) {
     switch (R.rate) {
         case ReactionData::ThirdBody:
-            return thirdBodyM(m, R, c) * arrhenius(R.k, T);
+            return thirdBodyM(m, R.eff, c) * arrhenius(R.k, T);
         case ReactionData::Lindemann:
         case ReactionData::Troe:
         case ReactionData::SRI:
@@ -548,7 +563,7 @@ VELA_HD inline scalar rateKf(const MechView& m, const ReactionData& R, scalar T,
         case ReactionData::ChemActSRI: {
             const scalar k0 = arrhenius(R.k0, T);
             const scalar kInf = arrhenius(R.k, T);
-            const scalar Pr = k0 * thirdBodyM(m, R, c) / kInf;
+            const scalar Pr = k0 * thirdBodyM(m, R.eff, c) / kInf;
             const scalar F = R.rate == ReactionData::Troe || R.rate == ReactionData::ChemActTroe ? troeF(R, T, Pr)
                              : R.rate == ReactionData::SRI || R.rate == ReactionData::ChemActSRI ? sriF(R, T, Pr)
                                                                                                  : scalar(1);
@@ -588,8 +603,9 @@ VELA_HD inline scalar reactionKc(const MechView& m, const ReactionData& R, scala
     return Kp * std::pow(kPstd / (m.RR * T), nm);
 }
 
-VELA_HD inline scalar rateKr(const MechView& m, const ReactionData& R, scalar kf, scalar T) {
+VELA_HD inline scalar rateKr(const MechView& m, const ReactionData& R, scalar kf, scalar T, SV c) {
     if (!R.reversible) return 0;
+    if (R.nonEquilibrium && R.rate == ReactionData::ThirdBody) return thirdBodyM(m, R.effRev, c) * arrhenius(R.kRev, T);
     if (R.nonEquilibrium) return simpleRate(R.rate, R.kRev, R.xRev, T);
     return kf / maxS(reactionKc(m, R, T), scalar(1e-6));
 }
@@ -625,7 +641,7 @@ VELA_HD inline scalar sideRate(const ReactionTerm* t, int n, scalar k, SV c, int
 VELA_HD inline scalar reactionOmega(const MechView& m, const ReactionData& R, SV c, scalar T, scalar& pf, int& lRef,
                                     scalar& pr, int& rRef) {
     const scalar kf = rateKf(m, R, T, c);
-    const scalar kr = rateKr(m, R, kf, T);
+    const scalar kr = rateKr(m, R, kf, T, c);
     pf = sideRate(R.lhs, R.nl, kf, c, lRef);
     pr = sideRate(R.rhs, R.nr, kr, c, rRef);
     return pf * maxS(c[lRef], scalar(0)) - pr * maxS(c[rRef], scalar(0));
@@ -852,7 +868,7 @@ struct ChemOde {
         for (int r = 0; r < m.nR; ++r) {
             const ReactionData& R = m.R[r];
             const scalar kf0 = rateKf(m, R, T, cc);
-            const scalar kr0 = rateKr(m, R, kf0, T);
+            const scalar kr0 = rateKr(m, R, kf0, T, cc);
             for (int j = 0; j < R.nl; ++j) {
                 const int sj = R.lhs[j].index;
                 scalar kf = kf0;
