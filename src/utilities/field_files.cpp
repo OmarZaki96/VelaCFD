@@ -1937,7 +1937,8 @@ bool transformConstraintValues(const std::string& t, int nc, const PolyMesh& mes
     if (t == "wedge") {
         const PPoint n = averageUnitNormal(mesh, pts, mp);
         Tensor faceT, cellT;
-        fv::wedgeTransforms(Vec3{n[0], n[1], n[2]}, faceT, cellT);
+        fv::wedgeTransforms(Vec3{static_cast<scalar>(n[0]), static_cast<scalar>(n[1]), static_cast<scalar>(n[2])}, faceT,
+                            cellT);
         wedgeT = {faceT.xx, faceT.xy, faceT.xz, faceT.yx, faceT.yy, faceT.yz, faceT.zx, faceT.zy, faceT.zz};
     }
     for (label i = 0; i < mp.size; ++i) {
@@ -1984,23 +1985,24 @@ bool cyclicPatchValues(const PolyMesh& mesh, const MeshGeometry& g, const std::v
     if (const io::Entry* t = d.findEntry("transform", false, false))
         if (!t->stream().empty() && t->stream().front().toString() == "rotational") return false;
     auto nf = [&](label f) {
-        const Vec3& s = g.faceAreas[static_cast<std::size_t>(f)];
-        const double m = std::sqrt(s.x * s.x + s.y * s.y + s.z * s.z) + 1e-300;
-        return Vec3{s.x / m, s.y / m, s.z / m};
+        const Vec3& a = g.faceAreas[static_cast<std::size_t>(f)];
+        const double s[3] = {double(a.x), double(a.y), double(a.z)};
+        const double m = std::sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]) + 1e-300;
+        return std::array<double, 3>{s[0] / m, s[1] / m, s[2] / m};
     };
     // Only parallel cyclics (opposite face normals): no forwardT.
     for (label i = 0; i < mp.size; ++i) {
-        const Vec3 a = nf(mp.start + i), b = nf(np.start + i);
-        const double sx = a.x + b.x, sy = a.y + b.y, sz = a.z + b.z;
+        const auto a = nf(mp.start + i), b = nf(np.start + i);
+        const double sx = a[0] + b[0], sy = a[1] + b[1], sz = a[2] + b[2];
         if (sx * sx + sy * sy + sz * sz > 1e-12) return false;
     }
     // coupledFvPatch::delta = Cf - Cn; w = dni/(di + dni) with d = nf & delta.
     auto delta = [&](label f) {
         const Vec3& c = g.faceCentres[static_cast<std::size_t>(f)];
         const Vec3& cn = g.cellCentres[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
-        const Vec3 dl{c.x - cn.x, c.y - cn.y, c.z - cn.z};
-        const Vec3 n = nf(f);
-        return n.x * dl.x + n.y * dl.y + n.z * dl.z;
+        const double dl[3] = {double(c.x) - double(cn.x), double(c.y) - double(cn.y), double(c.z) - double(cn.z)};
+        const auto n = nf(f);
+        return n[0] * dl[0] + n[1] * dl[1] + n[2] * dl[2];
     };
     for (label i = 0; i < mp.size; ++i) {
         const label f = mp.start + i, fn = np.start + i;
