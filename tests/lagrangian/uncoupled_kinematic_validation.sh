@@ -37,6 +37,17 @@ BUILD=$(cd "${1:?usage: uncoupled_kinematic_validation.sh <build-dir> [work-dir]
 WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
+# postProcess reads function objects, which the Ubuntu v1912 package aborts
+# on (dictionary::digest); see tests/functionObjects/openfoam_validation.sh.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
 command -v uncoupledKinematicParcelFoam >/dev/null ||
     { echo "OpenFOAM is not sourced (uncoupledKinematicParcelFoam not found)"; exit 1; }
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
@@ -117,8 +128,8 @@ TP
         # kOmegaSST's constructor looks up the wall distance method.
         echo 'wallDist { method meshWave; }' >> "$d/system/fvSchemes"
     fi
-    (cd "$d" && postProcess -func writeCellCentres -time 0 > log.cellCentres 2>&1) ||
-        { echo "writeCellCentres failed in $d"; exit 1; }
+    (cd "$d" && LD_PRELOAD="$PRELOAD" postProcess -func writeCellCentres -time 0 > log.cellCentres 2>&1) ||
+        { echo "writeCellCentres failed in $d"; tail "$d/log.cellCentres"; exit 1; }
     python3 - "$d" "$turb" <<'PY'
 import math, re, sys
 d, turb = sys.argv[1], sys.argv[2]
