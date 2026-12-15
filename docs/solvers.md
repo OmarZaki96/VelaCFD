@@ -1139,7 +1139,7 @@ exp(-y/(y* Aplus))) y), Aplus 26, Cdelta 0.158, with y and the nearest wall's
 y* = nu/sqrt((nu + nut) |snGrad U|) from a wall-distance wave that stops at
 y+ = 500). vanDriest depends on the flow: it starts as the geometric delta
 and is recomputed on the host at the start of the model update every
-`calcInterval` time steps, as in OpenFOAM; it is refused for the DES models. As in OpenFOAM, delta is 0 on boundary faces, so nut is 0 there
+`calcInterval` time steps, as in OpenFOAM, for the LES and the DES/DDES models (IDDES needs IDDESDelta). As in OpenFOAM, delta is 0 on boundary faces, so nut is 0 there
 before the nut boundary conditions are evaluated.
 
 **DES** (`src/models/des.cpp`) follows OpenFOAM v1912 `SpalartAllmarasDES`/
@@ -1790,6 +1790,7 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, pimpleFoam, LRR | the LRR start with the pimpleFoam tutorial settings, upwind R; 11 steps | identical time steps; fields agree to about 1e-9 |
 | pitzDaily LES, pisoFoam | DeardorffDiffStress from the kEqn start (R = 2/3 k I, R = 0 on walls), limitedLinear R, cubeRootVol and vanDriest; 20 steps | identical time steps; fields agree to about 3e-10 |
 | pitzDaily LES, pisoFoam | SpalartAllmarasIDDES and kOmegaSSTIDDES with IDDESDelta; 20 steps from a 20-step DES start | identical time steps; fields agree to about 5e-10 |
+| pitzDaily LES, pisoFoam | SpalartAllmarasDDES and kOmegaSSTDES with vanDriest (calcInterval 1 and 2); 20 steps from a 20-step DES start | identical time steps; fields agree to about 6e-10 |
 | pitzDaily, simpleFoam, laminar | CrossPowerLaw (shear-thinning) fluid; 50 iterations | fields agree to about 1e-10 |
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |
 | pitzDaily, simpleFoam / pisoFoam | CrossPowerLaw fluid with kEpsilon, kOmegaSST, SpalartAllmaras (Spalding walls) and LES Smagorinsky with vanDriest | fields agree to about 2e-8 |
