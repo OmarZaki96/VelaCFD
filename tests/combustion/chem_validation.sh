@@ -29,6 +29,7 @@
 #     concentrations, already differs by 2e-9), so this case is compared at
 #     1e-7;
 #   - nc7h16: n-heptane with CHEMKIN REV reactions (see below);
+#   - ic8h18_TDAC: iso-octane with TDAC and DAC reduction (see below);
 #   - gri: GRI-Mech 3.0 methane/air (53 species, 325 reactions), the
 #     tutorial's 70 ms through ignition, at 1e-7 (the time history differs
 #     by up to 7e-9 at ignition, the fields by about 1e-13), with the
@@ -187,6 +188,18 @@ cases+=("h2LH 1e-9 0.001 0.002 0.003")
 c="$WORK/nc7h16"
 newCase "$c" nc7h16 2e-5 1e-5
 cases+=("nc7h16 1e-8 1e-05 2e-05")
+
+# ic8h18_TDAC: the ic8h18 mechanism (874 species, 3796 reactions) with
+# v1912's TDAC chemistry model and DAC mechanism reduction (initial set CO,
+# IC8H18, HO2, tolerance 1e-4), shortened to the start of the run (26 steps,
+# over 200 species used). Compared at 1e-7: a few species still near
+# 1e-10 (CH2O, NEOC5KET; 1e-12 kmol/m^3, the ODE's absTol) differ by 1e-8
+# of their size, round-off far below the solver tolerance; T, p and the
+# main species agree to 1e-12. v1912 writes only the species the reduction
+# has used, and TabulationResults (2 without tabulation): VelaCFD too.
+c="$WORK/ic8h18_TDAC"
+newCase "$c" ic8h18_TDAC 2e-4 1e-4
+cases+=("ic8h18_TDAC 1e-7 0.0001 0.0002")
 
 c="$WORK/gri"
 newCase "$c" gri 0.07 0.01
