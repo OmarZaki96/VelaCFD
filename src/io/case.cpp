@@ -11,6 +11,7 @@
 #include <iomanip>
 #include <sstream>
 
+#include "foundation_fv_models.hpp"
 #include "vela/io/lexer.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/mesh/mapped.hpp"
@@ -231,6 +232,12 @@ namespace {
 std::string foundationSelection(const Dictionary& d) {
     std::string out;
     if (d.found("selectionMode")) return "selectionMode " + toString(d.lookupStream("selectionMode")) + ";\n";
+    if (const Entry* ze = d.findEntry("cellZone"); ze && ze->isDict()) {
+        // A zone generator (Foundation v12+).
+        std::string why;
+        if (!foundationZoneSelection(ze->dict(), out, why)) refuse("fvModels", ze->dict().path() + ": " + why);
+        return out;
+    }
     if (d.found("cellZone")) {
         const std::string z = d.get<std::string>("cellZone");
         return z == "all" ? "selectionMode all;\n" : "selectionMode cellZone;\ncellZone " + z + ";\n";
@@ -316,7 +323,7 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                 } else if (type == "radiation" &&
                            fs::exists(fs::path(caseDir) / "constant" / region / "radiationProperties")) {
                     // the applications run the radiation model of radiationProperties
-                } else {
+                } else if (!translateFoundationModel(n, type, o, caseDir, region, r, foundationSelection)) {
                     r.untranslated.push_back(n + " (" + type + ")");
                 }
             }

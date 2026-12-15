@@ -1,0 +1,221 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// OpenFOAM Foundation (v11+) fvModels and fvConstraints in the OpenFOAM.com
+// fvOptions form (io::foundationFvOptions): the model types with a v1912
+// equivalent, and the zone generators of a `cellZone { type ...; }`
+// selection.
+#include "foundation_fv_models.hpp"
+
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <regex>
+#include <set>
+#include <sstream>
+
+#include "vela/io/case.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
+
+namespace fs = std::filesystem;
+
+namespace vela::io {
+
+namespace {
+
+std::string entryText(const Entry& e) {
+    return e.isDict() ? e.keyword() + "\n{\n" + e.dict().toString() + "}\n"
+                      : e.keyword() + " " + toString(e.stream()) + ";\n";
+}
+
+// Names used as $variables in the case's fvModels/fvConstraints files:
+// entries that only hold a value for those are not copied (OpenFOAM never
+// reads them as coefficients).
+thread_local std::set<std::string> macroNames;
+
+void collectMacroNames(const std::string& caseDir, const std::string& region) {
+    macroNames.clear();
+    static const std::regex var(R"(\$\{?([A-Za-z_][A-Za-z0-9_]*))");
+    for (const char* f : {"fvModels", "fvConstraints"})
+        for (const char* top : {"constant", "system"}) {
+            fs::path p = fs::path(caseDir) / top;
+            if (!region.empty()) p /= region;
+            p /= f;
+            std::ifstream in(p);
+            if (!in) continue;
+            std::stringstream ss;
+            ss << in.rdbuf();
+            const std::string text = ss.str();
+            for (auto it = std::sregex_iterator(text.begin(), text.end(), var); it != std::sregex_iterator(); ++it)
+                macroNames.insert((*it)[1].str());
+        }
+}
+
+// The entries of `d` except those named in `skip` (all marked read).
+std::string copyExcept(const Dictionary& d, std::initializer_list<const char*> skip) {
+    std::string out;
+    for (const Entry* e : d.entries()) {
+        e->markUsed();
+        bool s = macroNames.count(e->keyword()) > 0;
+        for (const char* k : skip) s = s || e->keyword() == k;
+        if (!s) out += entryText(*e);
+    }
+    return out;
+}
+
+// A geometric selection step (v2412 cellSetOption form) for one source.
+std::string step(const std::string& name, const std::string& action, const std::string& source,
+                 const std::string& body) {
+    return name + "\n{\naction " + action + ";\nsource " + source + ";\n" + body + "}\n";
+}
+
+// The model's coefficients: <type>Coeffs when present, else the entry.
+const Dictionary& coeffsOf(const Dictionary& o, const std::string& type) {
+    if (const Dictionary* c = o.findDict(type + "Coeffs")) {
+        o.findEntry(type + "Coeffs")->markUsed();
+        return *c;
+    }
+    return o;
+}
+
+}  // namespace
+
+bool foundationZoneSelection(const Dictionary& z, std::string& text, std::string& why) {
+    const std::string type = z.get<std::string>("type");
+    std::string select = "inside";
+    z.readIfPresent("select", select);
+    if (const Entry* e = z.findEntry("moveUpdate")) e->markUsed();  // the solvers here do not move the mesh
+    if (const Entry* e = z.findEntry("zoneType")) {
+        if (toString(e->stream()) != "cell") {
+            why = "a " + toString(e->stream()) + " zone is not a cell selection";
+            return false;
+        }
+    }
+    if (select != "inside" && select != "outside") {
+        why = "select " + select + " (inside or outside)";
+        return false;
+    }
+    std::string body;
+    if (type == "containsPoints") {
+        if (select == "outside") {
+            why = "containsPoints with select outside";
+            return false;
+        }
+        text = "selectionMode points;\npoints " + toString(z.lookupStream("points")) + ";\n";
+        return true;
+    }
+    if (type == "lookup") {
+        if (select == "outside") {
+            why = "lookup with select outside";
+            return false;
+        }
+        text = "selectionMode cellZone;\ncellZone " + z.get<std::string>("name") + ";\n";
+        return true;
+    }
+    if (type == "box") {
+        for (const char* k : {"box", "boxes", "min", "max"})
+            if (const Entry* e = z.findEntry(k)) body += k + std::string(" ") + toString(e->stream()) + ";\n";
+        body = step("zone", "use", "boxToCell", body);
+    } else if (type == "sphere") {
+        // Foundation's sphere includes the cells on its surface (<=).
+        body = step("zone", "use", "sphereToCell",
+                    "origin " + toString(z.lookupStream("centre")) + ";\nradius " + toString(z.lookupStream("radius")) +
+                        ";\nclosed true;\n");
+    } else if (type == "cylinder") {
+        body = step("zone", "use", "cylinderToCell",
+                    "point1 " + toString(z.lookupStream("point1")) + ";\npoint2 " + toString(z.lookupStream("point2")) +
+                        ";\nradius " + toString(z.lookupStream("radius")) + ";\n");
+    } else {
+        why = "the " + type + " zone generator is not supported (box, sphere, cylinder, containsPoints, lookup)";
+        return false;
+    }
+    if (select == "outside") body += "outside\n{\naction invert;\n}\n";
+    for (const Entry* e : z.entries()) e->markUsed();
+    text = "selectionMode geometric;\nselection\n{\n" + body + "}\n";
+    return true;
+}
+
+bool translateFoundationModel(const std::string& n, const std::string& type, const Dictionary& o,
+                              const std::string& caseDir, const std::string& region, FoundationOptions& r,
+                              const std::function<std::string(const Dictionary&)>& selection) {
+    collectMacroNames(caseDir, region);
+    if (type == "buoyancyForce") {
+        // eqn += g (kinematic) or rho g, as v1912's buoyancyForce.
+        const Dictionary& c = coeffsOf(o, type);
+        if (c.found("phase")) return false;
+        const std::string U = c.getOrDefault<std::string>("U", "U");
+        r.text += n + "\n{\ntype buoyancyForce;\nfields (" + U + ");\n}\n";
+        return true;
+    }
+    if (type == "porosityForce") {
+        // explicitPorositySource: the porosity model reads the same
+        // coefficients (cellZone, type, <model>Coeffs or inline values).
+        const Dictionary& c = coeffsOf(o, type);
+        const Entry* z = c.findEntry("cellZone");
+        if (!z) z = o.findEntry("cellZone");
+        if (!z || z->isDict()) return false;
+        z->markUsed();
+        r.text += n + "\n{\ntype explicitPorositySource;\nexplicitPorositySourceCoeffs\n{\nselectionMode cellZone;\n" +
+                  "cellZone " + toString(z->stream()) + ";\n" + copyExcept(c, {"cellZone", "libs"}) + "}\n}\n";
+        return true;
+    }
+    if (type == "actuationDisk") {
+        const Dictionary& c = coeffsOf(o, type);
+        if (c.found("phase")) return false;
+        const std::string U = c.getOrDefault<std::string>("U", "U");
+        // Foundation weights the thrust with each cell's density (v1912: the
+        // upstream cell's).
+        r.text += n + "\n{\ntype actuationDiskSource;\n" + selection(o) + "fields (" + U + ");\ncellDensity true;\n" +
+                  copyExcept(c, {"type", "libs", "U", "cellZone", "cellSet", "points", "selectionMode",
+                                 "actuationDiskCoeffs"}) +
+                  "}\n";
+        return true;
+    }
+    if (type == "rotorDisk") {
+        const Dictionary& c = coeffsOf(o, type);
+        const std::string U = c.getOrDefault<std::string>("U", "U");
+        r.text +=
+            n + "\n{\ntype rotorDisk;\n" + selection(o) + "fields (" + U + ");\n" +
+            copyExcept(c, {"type", "libs", "U", "cellZone", "cellSet", "points", "selectionMode", "rotorDiskCoeffs"}) +
+            "}\n";
+        return true;
+    }
+    if (type == "fixedTemperature") {
+        const Dictionary& c = coeffsOf(o, type);
+        if (c.found("phase")) return false;
+        r.text += n + "\n{\ntype fixedTemperatureConstraint;\n" + selection(o) +
+                  copyExcept(
+                      c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "fixedTemperatureCoeffs"}) +
+                  "}\n";
+        return true;
+    }
+    if (type == "phaseLimitStabilisation") {
+        // v1912's <type>PhaseLimitStabilization; the stabilised fields are
+        // the viscoelastic stresses (symmTensor).
+        const Dictionary& c = coeffsOf(o, type);
+        r.text += n + "\n{\ntype symmTensorPhaseLimitStabilization;\n" +
+                  copyExcept(c, {"type", "libs", "phaseLimitStabilisationCoeffs"}) + "}\n";
+        return true;
+    }
+    if (type == "fixedValue") {
+        // One typed fixed-value constraint per field.
+        const Dictionary& c = coeffsOf(o, type);
+        const Dictionary* fv = c.findDict("fieldValues");
+        if (!fv) return false;
+        const std::string sel = selection(o);
+        const std::string rest = copyExcept(
+            c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "fieldValues", "fixedValueCoeffs"});
+        for (const Entry* e : fv->entries()) {
+            e->markUsed();
+            if (!e->isStream() || e->stream().empty()) return false;
+            const bool vec = e->stream()[0].isPunct('(');
+            r.text += n + "_" + e->keyword() + "\n{\ntype " + (vec ? "vector" : "scalar") + "FixedValueConstraint;\n" +
+                      sel + rest + "fieldValues\n{\n" + entryText(*e) + "}\n}\n";
+        }
+        return true;
+    }
+    return false;
+}
+
+}  // namespace vela::io

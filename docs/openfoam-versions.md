@@ -137,8 +137,18 @@ Foundation files that are read:
   equivalent fvOptions (`cellZone all | <zone>`, `cellSet`, `points`
   selections), `limitPressure` becomes the `pMin`/`pMax`(`Factor`) controls,
   and `radiation` is the radiation model of `constant/radiationProperties`.
-  Other types (buoyancyForce, clouds, porosityForce, OUForce, ...) are
-  refused.
+  `buoyancyForce`, `porosityForce`, `actuationDisk` (with each cell's
+  density, as Foundation), `rotorDisk` (`omega`), `phaseLimitStabilisation`,
+  and the constraints `fixedTemperature` and `fixedValue` become their v1912
+  fvOptions. A `cellZone { type ...; }` zone generator selects cells:
+  `box`, `sphere` (cells on the surface included), `cylinder`,
+  `containsPoints`, `lookup`, with `select inside|outside`. Other types
+  (clouds, OUForce, volumeBlockage, massSource, ...) are refused.
+- OpenFOAM v2012+ fvOptions `selectionMode geometric` (topoSet sources in
+  `selection`, short names such as `box` and `cylinder`, actions `use`,
+  `add`, `subtract`, `subset`, `invert`, `ignore`): box, rotated box, sphere
+  and cylinder sources can move with a `solidBodyMotionFunction`; the cells
+  are selected again each time step, as v2412.
 - `flowRateInletVelocity` `profile` (laminarBL/turbulentBL) is refused: the
   inlet velocity is uniform, as in v1912.
 - VoF cases (`incompressibleVoF`, `incompressibleMultiphaseVoF`,

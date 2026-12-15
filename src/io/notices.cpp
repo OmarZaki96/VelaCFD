@@ -349,6 +349,7 @@ bool knownLibraries(const Entry& e) {
                                                     "sixDoFRigidBodyMotion",
                                                     "snappyHexMesh",
                                                     "thermalBaffleModels",
+                                                    "semiPermeableBaffle",
                                                     "liquidPropertiesFvPatchFields",
                                                     "atmosphericModels",
                                                     "incompressibleTurbulenceModels",
