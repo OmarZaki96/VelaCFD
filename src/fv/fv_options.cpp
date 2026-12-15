@@ -357,6 +357,8 @@ FvOption::FvOption(std::string name, std::string type, const io::Dictionary& dic
     : name_(std::move(name)), type_(std::move(type)), dict_(&dict), coeffs_(&dict), host_(host) {
     if (const io::Dictionary* c = dict.findDict(type_ + "Coeffs")) coeffs_ = c;
     dict.readIfPresent("active", active_);
+    // OpenFOAM loads the implementations from `libs`; VelaCFD has its own.
+    dict.findEntry("libs");
     if (coeffs_->readIfPresent("timeStart", timeStart_)) duration_ = coeffs_->get<double>("duration");
 }
 
@@ -365,6 +367,17 @@ bool FvOption::isActive() const {
     if (timeStart_ < 0) return true;
     const double t = host_.time();
     return t >= timeStart_ && t <= timeStart_ + duration_;
+}
+
+RadiationOption::RadiationOption(std::string name, std::string type, const io::Dictionary& dict,
+                                 const OptionsHost& host)
+    : FvOption(std::move(name), std::move(type), dict, host) {
+    setFieldNames({"h", "e"});  // thermo.he()
+}
+
+void RadiationOption::addSup(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {
+    if (!handled)
+        io::refuse("fvOptions", name_ + ": the radiation option is supported in reactingFoam and rhoReactingFoam");
 }
 
 label FvOption::applyToField(const std::string& field) const {
@@ -797,6 +810,7 @@ std::vector<std::string> supportedFvOptionTypes() {
             "symmTensorFixedValueConstraint",
             "meanVelocityForce",
             "patchMeanVelocityForce",
+            "radiation",
             "limitVelocity",
             "scalarPhaseLimitStabilization",
             "vectorPhaseLimitStabilization",
@@ -928,6 +942,8 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
             o = std::make_unique<LimitVelocity>(n, type, d, host_);
         } else if (type == "velocityDampingConstraint") {
             o = std::make_unique<VelocityDampingConstraint>(n, type, d, host_);
+        } else if (type == "radiation") {
+            o = std::make_unique<RadiationOption>(n, type, d, host_);
         } else if (type == "meanVelocityForce" || type == "patchMeanVelocityForce") {
             o = std::make_unique<MeanVelocityForce>(n, type, d, host_);
         } else {

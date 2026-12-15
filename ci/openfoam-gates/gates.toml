@@ -139,6 +139,13 @@ script = "tests/combustion/reacting_validation.sh"
 estimate = 226
 
 [[gate]]
+name = "radiationFvOption"
+title = "radiation fvOption in reactingFoam (SandiaD, P1 greyMeanAbsorptionEmission) against OpenFOAM"
+shard = "heat-b"
+script = "tests/combustion/radiation_fvoption_validation.sh"
+estimate = 25
+
+[[gate]]
 name = "semiPermeableBaffle"
 title = "semiPermeableBaffleMassFraction/Velocity (reactingFoam membrane) against OpenFOAM"
 shard = "heat-b"
