@@ -57,7 +57,12 @@ public:
     FoundationMassSource(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
         : FvOption(std::move(name), std::move(type), dict, host) {
         sel_.read(coeffs(), host);
-        mdot_ = Function1<scalar>::New("massFlowRate", coeffs());
+        // volumeSource (incompressible solvers): a volumetric flow rate
+        // (m3/s), the continuity source of the pressure equation.
+        volume_ = type_ == "foundationVolumeSource";
+        if (volume_ && !host.volumeSources)
+            io::refuse("fvModels", name_ + ": volumeSource is supported in the incompressible solvers only");
+        mdot_ = Function1<scalar>::New(volume_ ? "volumetricFlowRate" : "massFlowRate", coeffs());
         readSources(host);
         std::vector<std::string> names;
         for (const auto& [f, s] : sources_) names.push_back(f);
@@ -83,8 +88,14 @@ public:
 
     void addSup(const volScalarField& /*rho*/, fvScalarMatrix& eqn, label /*fieldi*/) override { add(eqn); }
     void addSup(const volScalarField& /*rho*/, fvVectorMatrix& eqn, label /*fieldi*/) override { add(eqn); }
-    void addSup(fvScalarMatrix& eqn, label) override { kinematic(); (void)eqn; }
-    void addSup(fvVectorMatrix& eqn, label) override { kinematic(); (void)eqn; }
+    void addSup(fvScalarMatrix& eqn, label) override {
+        if (!volume_) kinematic();
+        add(eqn);
+    }
+    void addSup(fvVectorMatrix& eqn, label) override {
+        if (!volume_) kinematic();
+        add(eqn);
+    }
 
 private:
     CellSelection sel_;
@@ -92,6 +103,7 @@ private:
     std::map<std::string, FieldSource> sources_;
     std::string heName_;
     bool continuityUsed_ = false;
+    bool volume_ = false;
 
     [[noreturn]] void kinematic() const {
         io::refuse("fvModels", name() + ": massSource is supported in the compressible multicomponentFluid solver "
@@ -318,7 +330,7 @@ public:
     // Public only because it holds extended __device__ lambdas (nvcc).
     template <class T>
     void add(FvMatrix<T>& eqn) {
-        if (!continuityUsed_)
+        if (!continuityUsed_ && !volume_)
             io::refuse("fvModels", name() + ": massSource is supported in the multicomponentFluid solver with "
                                             "clouds only (its continuity source is not applied here)");
         const std::string f = eqn.psi().name();
@@ -362,7 +374,7 @@ private:
 
 std::unique_ptr<FvOption> makeMassSourceOption(const std::string& name, const std::string& type,
                                                const io::Dictionary& dict, const OptionsHost& host) {
-    if (type != "foundationMassSource") return nullptr;
+    if (type != "foundationMassSource" && type != "foundationVolumeSource") return nullptr;
     return std::make_unique<FoundationMassSource>(name, type, dict, host);
 }
 

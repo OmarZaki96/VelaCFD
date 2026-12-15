@@ -928,6 +928,7 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
             o = makeEnergyOption(n, type, d, host_);
             if (!o) o = makeSourceOption(n, type, d, host_);
             if (!o) o = makeMassSourceOption(n, type, d, host_);
+            if (!o) o = makeVolumeBlockageOption(n, type, d, host_);
         }
         if (!o) {
             std::string list;
@@ -990,7 +991,7 @@ bool FvOptions::addMassSource(scalar* S) {
 }
 bool FvOptions::hasMassSources() const {
     for (const auto& o : options_)
-        if (o->type() == "foundationMassSource") return true;
+        if (o->type() == "foundationMassSource" || o->type() == "foundationVolumeSource") return true;
     return false;
 }
 

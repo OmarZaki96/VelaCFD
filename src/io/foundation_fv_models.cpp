@@ -206,6 +206,22 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
                   "}\n";
         return true;
     }
+    if (type == "volumeSource") {
+        // OpenFOAM 13 volumeSource: the incompressible massSource.
+        const Dictionary& c = coeffsOf(o, type);
+        if (c.found("phase")) return false;
+        r.text += n + "\n{\ntype foundationVolumeSource;\n" + selection(o) +
+                  copyExcept(c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "volumeSourceCoeffs"}) +
+                  "}\n";
+        return true;
+    }
+    if (type == "volumeBlockage" || type == "volumeFractionSource") {
+        // OpenFOAM 13 volumeBlockage: alpha.<volumePhase> blocks part of
+        // each cell (superficial flux and velocity).
+        const Dictionary& c = coeffsOf(o, type);
+        r.text += n + "\n{\ntype foundationVolumeBlockage;\n" + copyExcept(c, {"type", "libs"}) + "}\n";
+        return true;
+    }
     if (type == "phaseLimitStabilisation") {
         // v1912's <type>PhaseLimitStabilization; the stabilised fields are
         // the viscoelastic stresses (symmTensor).

@@ -308,6 +308,7 @@ public:
     }
     const fv::OptionsHost* optionsHost() const override { return s().optionsHost_.get(); }
     bool meshMoving() const override { return s().meshMoving(); }
+    fv::FvOptions* caseOptions() const override { return s().fvOptions_.get(); }
     const fv::volScalarField* mixtureNu() const override { return s().laminarViscosityField(); }
     bool zeroFluxField(const std::string& name) const override { return s().zeroFluxField(name); }
     std::string hydrostaticPressure(const functionObjects::HydrostaticPressureRequest& r) override {
@@ -582,6 +583,9 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
                         [this] { return time_->writeTime(); }, [this](double x) { return num(x); }, nu_});
     optionsHost_->region = setup.region;
     optionsHost_->phi = [this]() -> const fv::surfaceScalarField* { return phi_.get(); };
+    optionsHost_->schemes = &schemes_;
+    // OpenFOAM 13 volumeSource fvModels: their rates in the pressure equation.
+    optionsHost_->volumeSources = !compressible_;
     // rhoCentralFoam creates no MRF zones (OpenFOAM v1912 never reads
     // MRFProperties there).
     mrf_ = std::make_unique<fv::MRFZoneList>(*optionsHost_, algorithm_ != "central");
@@ -1770,10 +1774,24 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     // Non-orthogonal pressure corrector loop.
     const fv::LaplacianScheme lapS = schemes_.laplacian(lapName);
     const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
+    // OpenFOAM 13 volumeSource rates (m3/s per cell; empty: none).
+    Array<scalar> volSrc;
+    if (!compressible_ && fvOptions_->hasMassSources()) {
+        volSrc = Array<scalar>(nc);
+        scalar* z = volSrc.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { z[c] = 0; });
+        if (!fvOptions_->addMassSource(volSrc.data())) volSrc = Array<scalar>();
+    }
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
         fv::fvScalarMatrix pEqn = (o.trTU ? fv::fvm::laplacian(*o.trTU, p, lapS, gradP)
                                           : fv::fvm::laplacian(*rAtU, p, lapS, gradP)) == divPhiHbyA.internal();
+        if (volSrc.size()) {
+            // OpenFOAM 13: == div(phiHbyA) - fvModels.sourceProxy(p).
+            scalar* S = pEqn.source().data();
+            const scalar* vs = volSrc.data();
+            parallel_for(nc, VELA_LAMBDA(label c) { S[c] -= vs[c]; });
+        }
         if (p.needReference() && pRefCell_ >= 0) pEqn.setReference(pRefCell_, pRefValue_);
         // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
         const bool finalInner = o.transient && o.finalCorrector && finalNonOrth;

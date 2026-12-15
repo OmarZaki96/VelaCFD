@@ -72,6 +72,9 @@ struct OptionsHost {
     std::function<const thermo::FluidThermo*(const std::string&)> phaseThermo = {};
     // The solver's flux phi (volumetric, or mass flux when rho is set).
     std::function<const surfaceScalarField*()> phi = {};
+    // The solver applies OpenFOAM 13 volumeSource continuity sources
+    // (FvOptions::addMassSource in its pressure equation).
+    bool volumeSources = false;
     // Multi-region cases: the region whose files the options read
     // (constant/<region>, system/<region>, <time>/<region>); empty otherwise.
     std::string region = {};
@@ -128,7 +131,7 @@ public:
     // active flag and timeStart/duration limits at the current time.
     bool isActive() const;
     // Index of `field` in the option's field list, or -1.
-    label applyToField(const std::string& field) const;
+    virtual label applyToField(const std::string& field) const;
 
     virtual void addSup(fvVectorMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void addSup(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {}
@@ -349,6 +352,8 @@ std::unique_ptr<FvOption> makeEnergyOption(const std::string& name, const std::s
 std::unique_ptr<FvOption> makePorosityZone(const std::string& name, const io::Dictionary& dict,
                                            const OptionsHost& host);
 // OpenFOAM 13 massSource (type foundationMassSource; null for other types).
+std::unique_ptr<FvOption> makeVolumeBlockageOption(const std::string& name, const std::string& type,
+                                                   const io::Dictionary& dict, const OptionsHost& host);
 std::unique_ptr<FvOption> makeMassSourceOption(const std::string& name, const std::string& type,
                                                const io::Dictionary& dict, const OptionsHost& host);
 std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::string& type, const io::Dictionary& dict,
