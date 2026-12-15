@@ -4,7 +4,7 @@
 #
 # Validation gate of the direct simulation Monte Carlo solver: VelaCFD (the
 # `vela` command, as dsmcFoam and dsmcInitialise) against a real OpenFOAM
-# installation, on the three non-periodic dsmcFoam tutorials. DSMC is
+# installation, on the four dsmcFoam tutorials. DSMC is
 # stochastic, but both codes draw the same random numbers in the same order,
 # so every comparison is exact: the cloud files (parcel order, barycentric
 # coordinates, U, Ei, typeId, origId) and the written fields must be
@@ -15,8 +15,10 @@
 #   stream    freeSpaceStream (FreeStream inflow, VHS, open patches), 100 steps
 #   corner    supersonicCorner (MaxwellianThermal walls, symmetryPlane), 20 steps
 #   wedge     wedge15Ma5 (2-D: empty patches, Larsen-Borgnakke VHS), 40 steps
+#   periodic  freeSpacePeriodic (parcels crossing cyclic patches), 20 steps
 #   restart   wedge15Ma5 restarted at step 20 by both codes from OpenFOAM's
-#             output (the random generator is reseeded on restart)
+#             output (the random generator is reseeded on restart), and
+#             freeSpacePeriodic restarted at step 10 the same way
 # The dsmcFoam runs start from OpenFOAM's own initial state and keep the
 # tutorials' function objects: fieldAverage of the cloud fields, dsmcFields
 # (UMean, translationalT, internalT, overallT, p) and, on wedge15Ma5, forces
@@ -131,9 +133,9 @@ runVela() {  # <dir> [vela arguments]
 }
 
 # -- dsmcInitialise and the runs ------------------------------------------
-declare -A endTime=([freeSpaceStream]=1e-4 [supersonicCorner]=2e-5 [wedge15Ma5]=8e-5)
-declare -A writeInterval=([freeSpaceStream]=5e-5 [supersonicCorner]=1e-5 [wedge15Ma5]=4e-5)
-for t in freeSpaceStream supersonicCorner wedge15Ma5; do
+declare -A endTime=([freeSpaceStream]=1e-4 [supersonicCorner]=2e-5 [wedge15Ma5]=8e-5 [freeSpacePeriodic]=2e-5)
+declare -A writeInterval=([freeSpaceStream]=5e-5 [supersonicCorner]=1e-5 [wedge15Ma5]=4e-5 [freeSpacePeriodic]=1e-5)
+for t in freeSpaceStream supersonicCorner wedge15Ma5 freeSpacePeriodic; do
     of="$WORK/$t.of"
     prepare "$t" "$of" "${endTime[$t]}" "${writeInterval[$t]}"
     init="$WORK/$t.init"
@@ -175,6 +177,17 @@ done
 runOF "$WORK/restart.of" dsmcFoam
 runVela "$WORK/restart.vela"
 check "restart at 8e-05" "$WORK/restart.of/8e-05" "$WORK/restart.vela/8e-05" dsmc
+for c in of vela; do
+    d="$WORK/restartPeriodic.$c"
+    rm -rf "$d"
+    mkdir -p "$d"
+    cp -r "$WORK/freeSpacePeriodic.of/constant" "$WORK/freeSpacePeriodic.of/system" "$WORK/freeSpacePeriodic.of/1e-05" "$d/"
+    edit "$d/system/controlDict" "re.sub(r'\nstartFrom\s+[^;]*;', '\nstartFrom latestTime;', s)"
+    edit "$d/system/controlDict" "s[:s.index(chr(10) + 'functions')] + chr(10)"
+done
+runOF "$WORK/restartPeriodic.of" dsmcFoam
+runVela "$WORK/restartPeriodic.vela"
+check "freeSpacePeriodic restart at 2e-05" "$WORK/restartPeriodic.of/2e-05" "$WORK/restartPeriodic.vela/2e-05" dsmc
 
 # -- determinism -------------------------------------------------------------
 again="$WORK/wedge15Ma5.again"

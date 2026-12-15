@@ -143,6 +143,8 @@ private:
     std::vector<Vec3> faceAreas_;
     // OpenFOAM solutionD / geometricD: -1 for an empty (or wedge) direction.
     int solutionD_[3] = {1, 1, 1};
+    // cyclic patches: the neighbour patch of each patch (-1: not cyclic)
+    std::vector<label> cyclicNbr_;
 };
 
 }  // namespace vela::lagrangian

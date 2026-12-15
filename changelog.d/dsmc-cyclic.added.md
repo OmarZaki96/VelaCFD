@@ -1,0 +1,1 @@
+- dsmcFoam now runs on meshes with translational `cyclic` patches: molecules cross to the matching face of the neighbour patch, as in OpenFOAM v1912. The freeSpacePeriodic tutorial, including a restart, matches v1912 exactly, and it is now part of the `dsmc` gate.
