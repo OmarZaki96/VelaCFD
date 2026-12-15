@@ -296,6 +296,16 @@ was extruded from. Supported so far:
   evaporated mass (zero without phase change);
 - `turbulence laminar` (`Cf`: surface shear against the gas next to the
   wall, wall shear `mu/(delta/3)` limited to 5000);
+- film inlet conditions: `inclinedFilmNusseltHeight` (`deltaf`) and
+  `inclinedFilmNusseltInletVelocity` (`Uf`) set the thickness and velocity
+  of a Nusselt film of mass flow per width `GammaMean + a sin(omega 2 pi d)`
+  (`Function1`s of time, `d` the distance along the inlet) under the
+  gravity along the wall, from the film's own density and viscosity next to
+  the inlet; `filmHeightInletVelocity` (`Uf`; `phi`, `rho`, `deltaf`) turns
+  the film flux through the inlet into a normal velocity,
+  `phi/(rho magSf deltaf)`. As in v1912 they update when the film builds its
+  momentum and thickness equations and evaluates `Uf`, and the default
+  `rho` is the gas density next to the wall (`rho rhof` takes the film's);
 - forces `thermocapillary`, `contactAngle` (`Ccf`, `theta`) and
   `distributionContactAngle` (a `normal` distribution of angles drawn per
   cell and boundary face with OpenFOAM's random sequence);

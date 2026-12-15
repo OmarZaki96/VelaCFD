@@ -411,7 +411,7 @@ if [ -d "$FS" ] && { [ -z "${VELA_CASES:-}" ] || [[ $name =~ $VELA_CASES ]]; }; 
         echo "$name: vela failed"; tail "$v/log.vela"; fail=1
     fi
     (cd "$cu" && fireFoam > log.fireFoam 2>&1) ||
-        { echo "${name}FilmVelocity: fireFoam failed"; tail "$cu/log.fireFoam"; exit 1; }
+        { echo "${name}FilmVelocity: fireFoam failed"; tail -n 60 "$cu/log.fireFoam"; exit 1; }
     echo "== ${name}FilmVelocity"
     if vela "$vu" "$vu/log.vela"; then
         compareFilm "$vu" "$cu" || fail=1
