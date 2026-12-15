@@ -11,6 +11,8 @@
 
 #include "vela/utilities/foam_format_convert.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -231,13 +233,118 @@ void relist(io::Entry& e, const std::string& path) {
     ts = std::move(out);
 }
 
-void refuseDirectives(const std::string& path, const io::FileHeader& h) {
-    if (h.stream.binary) return;
-    const io::TokenList toks = io::tokenize(io::readFileContents(path), path);
-    for (const io::Token& t : toks)
-        if (t.type == io::Token::Type::Directive)
-            io::refuse(kTool, path + ": #" + t.text +
-                                  " (OpenFOAM keeps directives unexpanded without -enableFunctionEntries)");
+// OpenFOAM without -enableFunctionEntries keeps a '#' directive as an entry
+// holding the directive and the rest of its line (functionEntry), written
+// back character for character at the start of a line. Each directive line
+// becomes a placeholder entry here; `raw` gets the text to write back.
+std::string protectDirectives(const std::string& text, const std::string& path, std::vector<std::string>& raw) {
+    if (text.find('#') == std::string::npos) return text;
+    io::TokenList toks;
+    {
+        io::Lexer lx(text, path);
+        io::FileHeader fh;
+        io::readHeader(lx, fh);
+        io::Token t;
+        while (lx.next(t)) toks.push_back(std::move(t));
+    }
+    std::vector<std::string> lines;
+    for (std::size_t a = 0;;) {
+        const std::size_t b = text.find('\n', a);
+        lines.push_back(text.substr(a, b == std::string::npos ? std::string::npos : b - a));
+        if (b == std::string::npos) break;
+        a = b + 1;
+    }
+    std::set<int> protectedLines;
+    for (std::size_t i = 0; i < toks.size(); ++i) {
+        const io::Token& t = toks[i];
+        if (t.isVariable()) {
+            // "$name;" in keyword position: not substituted, an entry named
+            // "$name" with no value (written quoted).
+            const bool keywordPos = i == 0 || toks[i - 1].isPunct(';') || toks[i - 1].isPunct('{') ||
+                                    toks[i - 1].isPunct('}') || toks[i - 1].line != t.line;
+            const bool prevOk = i == 0 || toks[i - 1].isPunct(';') || toks[i - 1].isPunct('{') ||
+                                toks[i - 1].isPunct('}') || protectedLines.count(toks[i - 1].line);
+            if (!keywordPos || !prevOk) continue;
+            if (i + 1 >= toks.size() || !toks[i + 1].isPunct(';')) {
+                if (i + 1 < toks.size() && toks[i + 1].isPunct('{'))
+                    io::refuse(kTool, path + ": " + t.toString() + " { } (kept unexpanded by OpenFOAM)");
+                continue;
+            }
+            // The variable becomes a placeholder keyword in place (the
+            // writer puts each entry on its own line).
+            std::string& line = lines[static_cast<std::size_t>(t.line - 1)];
+            const std::string v = t.toString();
+            const std::size_t at = line.find(v);
+            if (at == std::string::npos || line.find(v, at + 1) != std::string::npos)
+                io::refuse(kTool, path + ": " + v + "; (kept unexpanded by OpenFOAM) not found once on its line");
+            line.replace(at, v.size(), "__velaDirective" + std::to_string(raw.size()));
+            protectedLines.insert(t.line);
+            raw.push_back(std::string("\x01") + t.toString());
+            continue;
+        }
+        if (t.type != io::Token::Type::Directive) continue;
+        auto refuse = [&](const std::string& why) {
+            io::refuse(kTool, path + ": #" + t.text + " " + why);
+        };
+        if (i > 0 && toks[i - 1].line == t.line) refuse("after other text on its line");
+        if (i + 1 >= toks.size() || toks[i + 1].line != t.line) refuse("with nothing after it on its line");
+        if (t.line < 1 || static_cast<std::size_t>(t.line) > lines.size()) refuse("(line not found)");
+        std::string& line = lines[static_cast<std::size_t>(t.line - 1)];
+        const std::size_t at = line.find_first_not_of(" \t");
+        if (at == std::string::npos || line.compare(at, t.text.size() + 1, "#" + t.text) != 0)
+            refuse("(not at the start of its line)");
+        std::string r = line.substr(at);
+        if (!r.empty() && r.back() == '\r') r.pop_back();
+        line = "__velaDirective" + std::to_string(raw.size()) + ";";
+        protectedLines.insert(t.line);
+        raw.push_back(r);
+    }
+    if (raw.empty()) return text;
+    std::string out;
+    for (std::size_t k = 0; k < lines.size(); ++k) {
+        if (k) out += '\n';
+        out += lines[k];
+    }
+    return out;
+}
+
+// The written dictionary with each placeholder line replaced by its
+// directive's text.
+std::string restoreDirectives(const std::string& written, const std::vector<std::string>& raw) {
+    if (raw.empty()) return written;
+    std::string out;
+    std::size_t a = 0;
+    std::size_t found = 0;
+    while (a < written.size()) {
+        std::size_t b = written.find('\n', a);
+        const std::size_t e = b == std::string::npos ? written.size() : b;
+        const std::string line = written.substr(a, e - a);
+        const std::size_t at = line.find_first_not_of(" \t");
+        bool replaced = false;
+        if (at != std::string::npos && line.compare(at, 15, "__velaDirective") == 0) {
+            std::size_t q = at + 15, n = 0;
+            while (q < line.size() && std::isdigit(static_cast<unsigned char>(line[q]))) n = n * 10 + static_cast<std::size_t>(line[q++] - '0');
+            const std::size_t rest = line.find_first_not_of(" \t;", q);
+            if (q > at + 15 && rest == std::string::npos && n < raw.size()) {
+                if (!raw[n].empty() && raw[n][0] == '\x01') {
+                    // writeKeyword: indented, quoted, padded to column 16.
+                    const std::string kw = raw[n].substr(1);
+                    const long pad = std::max(1L, 16L - static_cast<long>(kw.size()) - 2L);
+                    out += line.substr(0, at) + "\"" + kw + "\"" + std::string(static_cast<std::size_t>(pad), ' ') + ";";
+                } else {
+                    out += raw[n];
+                }
+                replaced = true;
+                ++found;
+            }
+        }
+        if (!replaced) out += line;
+        if (b == std::string::npos) break;
+        out += '\n';
+        a = b + 1;
+    }
+    if (found != raw.size()) throw std::runtime_error("internal: directive placeholders not written back");
+    return out;
 }
 
 }  // namespace
@@ -440,16 +547,18 @@ int runFoamFormatConvert(const std::vector<std::string>& argv) {
                     const std::string cls = headerClass(path, &h);
                     if (!fieldClasses.count(cls)) continue;
                     out() << "        Reading " << cls << " : " << name << "\n";
-                    refuseDirectives(path, h);
+                    std::vector<std::string> raw;
+                    const std::string text = protectDirectives(io::readFileContents(path), path, raw);
                     io::ParseOptions po;
                     po.keepVariables = true;
                     po.caseDir = caseDir;
                     io::FileHeader fh;
-                    const io::Dictionary d = io::readDictionary(path, po, &fh);
+                    const io::Dictionary d = io::parseDictionary(text, path, po, &fh);
                     out() << "        Writing " << name << "\n";
                     const std::string location = regionPrefix.empty() ? t.name : t.name + "/" + regionPrefix;
                     writeObject(path, header(cls, fh.note, location, name, fmt.binary),
-                                openfoamDictionaryText(d, fmt.precision, fmt.binary), fmt.compress);
+                                restoreDirectives(openfoamDictionaryText(d, fmt.precision, fmt.binary), raw),
+                                fmt.compress);
                 }
 
                 if (!meshCreated) {

@@ -7063,8 +7063,21 @@ PY
         else echo "FAIL foamFormatConvert_$n differs"; fail=1; fi
         rm -rf "${S:?}/$n.of" "${S:?}/$n.vela" "$S/$n.of.log" "$S/$n.vela.log"
     }
+    # Directives and "$var;" entries OpenFOAM keeps unexpanded: rotorDisk
+    # (#includeEtc, $Uinlet), freePiston (binary header, ASCII body with
+    # #include and "front { $back; }"), simpleCar ($intakeType1;).
+    for t in incompressible/simpleFoam/rotorDisk combustion/coldEngineFoam/freePiston \
+        incompressible/simpleFoam/simpleCar; do
+        cp -r "$TUT/$t" "$S/$(basename "$t")"
+        (cd "$S/$(basename "$t")" && blockMesh >/dev/null 2>&1)
+    done
+    cp -r "$S/rotorDisk" "$S/rotorDiskBinary" && ffcFormat rotorDiskBinary binary 6 off
     ffc ascii cavity cavity
     ffc binary binary binary
+    ffc directives rotorDisk rotorDisk
+    ffc directivesBinary rotorDiskBinary rotorDiskBinary
+    ffc binaryHeader freePiston freePiston
+    ffc dollarEntries simpleCar simpleCar
     ffc compressed gz gz
     ffc precision p10 p10
     ffc binaryCompressed bingz bingz
