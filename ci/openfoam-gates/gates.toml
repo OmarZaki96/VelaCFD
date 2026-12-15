@@ -405,7 +405,7 @@ name = "interFilm"
 title = "compressibleInterFilmFoam (film and VOF transfer) against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/film/inter_film_validation.sh"
-estimate = 30
+estimate = 45
 
 [[gate]]
 name = "spray"
