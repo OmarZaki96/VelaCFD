@@ -7,11 +7,11 @@
 // cospherical and coplanar points.
 #include "delaunay_3d.hpp"
 
-#include "exact_expansion.hpp"
-
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+
+#include "exact_expansion.hpp"
 
 namespace vela::utilities::delaunay {
 
@@ -309,7 +309,8 @@ void Tetrahedralisation::insert(int vi) {
             for (int i = 0; i < 4; ++i) {
                 const int nb = tt.n[static_cast<std::size_t>(i)];
                 if (nb >= 0 && mark_[static_cast<std::size_t>(nb)] == stamp_) continue;
-                const int a = tt.v[static_cast<std::size_t>(kFace[i][0])], b = tt.v[static_cast<std::size_t>(kFace[i][1])],
+                const int a = tt.v[static_cast<std::size_t>(kFace[i][0])],
+                          b = tt.v[static_cast<std::size_t>(kFace[i][1])],
                           c = tt.v[static_cast<std::size_t>(kFace[i][2])];
                 if (orient3d(p, pts_[static_cast<std::size_t>(a)], pts_[static_cast<std::size_t>(b)],
                              pts_[static_cast<std::size_t>(c)]) <= 0) {

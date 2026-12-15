@@ -22,22 +22,25 @@
 //     the plane of the three centres. The Voronoi face between such a pair
 //     is the triangle of the three centres, so the boundary of the Voronoi
 //     cells of the inner generators is a triangulation of the ball centres,
-//     which lie on the surface. Sampling that leaves a generator without
-//     its partner is repaired by shrinking the balls there and resampling.
+//     which lie on the surface. A generator whose partner is covered by
+//     another ball is kept alone.
 //  4. The volume is filled with generators outside all balls, graded by
 //     the size field, and smoothed by Lloyd iterations (centroidal Voronoi
 //     with density 1/h^5) while the surface generators stay fixed.
 //  5. The mesh is the Voronoi diagram of the inner generators: convex
 //     polyhedral cells with planar faces.
+//  6. Cells failing checkMesh's quality tests (skewness, non-orthogonality,
+//     concavity, determinant, non-manifold boundary edges) lose their
+//     generator, or their generator pair, and the diagram is rebuilt.
 #include "vela/utilities/foamy_hex_mesh.hpp"
 
 #include <algorithm>
-#include <cstdio>
-#include <cstdlib>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -86,14 +89,16 @@ using delaunay::P3;
 // Protecting ball radius / cell size, face sampling cover factor, edge ball
 // spacing / radius, the safety factor on the feature-separation rule, and
 // the clearance of the volume generators outside the balls.
-static double kAlpha = std::getenv("VELA_FHM_ALPHA") ? std::atof(std::getenv("VELA_FHM_ALPHA")) : 0.85;  // DEBUG
-static double kBeta = std::getenv("VELA_FHM_BETA") ? std::atof(std::getenv("VELA_FHM_BETA")) : 0.9;  // DEBUG
-static double kEdgeSpacing = std::getenv("VELA_FHM_ES") ? std::atof(std::getenv("VELA_FHM_ES")) : 1.0;  // DEBUG
-static double kKappa = std::getenv("VELA_FHM_KAPPA") ? std::atof(std::getenv("VELA_FHM_KAPPA")) : 1.0;  // DEBUG
-static double kEdgeR = std::getenv("VELA_FHM_EDGER") ? std::atof(std::getenv("VELA_FHM_EDGER")) : 1.0;  // DEBUG
+constexpr double kAlpha = 0.85;
+constexpr double kBeta = 0.9;
+constexpr double kEdgeSpacing = 1.0;
+constexpr double kKappa = 1.0;
 constexpr double kMargin = 0.1;
-static double kSpacing = std::getenv("VELA_FHM_SPACING") ? std::atof(std::getenv("VELA_FHM_SPACING")) : 1.35;  // DEBUG
-static int kRelax = std::getenv("VELA_FHM_RELAX") ? std::atoi(std::getenv("VELA_FHM_RELAX")) : 30;  // DEBUG
+// Face-ball relaxation: rest length / mean radius, iterations.
+constexpr double kSpacing = 1.35;
+constexpr int kRelax = 30;
+// Mesh repair passes.
+constexpr int kMaxRepair = 30;
 
 inline Vec3 toV(const P3& p) { return Vec3{p.x, p.y, p.z}; }
 inline P3 toP(const Vec3& v) { return P3{v.x, v.y, v.z}; }
@@ -214,7 +219,8 @@ struct Surface {
             const long b0 = std::clamp<long>(static_cast<long>(std::floor((z0 - gz0) / gdz)), 0, gnz - 1);
             const long b1 = std::clamp<long>(static_cast<long>(std::floor((z1 - gz0) / gdz)), 0, gnz - 1);
             for (long b = b0; b <= b1; ++b)
-                for (long a = a0; a <= a1; ++a) gcells[static_cast<std::size_t>(b * gny + a)].push_back(static_cast<int>(t));
+                for (long a = a0; a <= a1; ++a)
+                    gcells[static_cast<std::size_t>(b * gny + a)].push_back(static_cast<int>(t));
         }
     }
 
@@ -337,7 +343,9 @@ struct SizeFunction {
         Vec3 hit;
         const int t = surf->nearest(p, reach * reach, hit);
         if (t < 0) return false;
-        const int rr = regionRule.empty() ? -1 : regionRule[static_cast<std::size_t>(surf->triRegion[static_cast<std::size_t>(t)])];
+        const int rr = regionRule.empty()
+                           ? -1
+                           : regionRule[static_cast<std::size_t>(surf->triRegion[static_cast<std::size_t>(t)])];
         const SizeRule& r = rr < 0 ? rule : regionRules[static_cast<std::size_t>(rr)];
         const double dist = mag(p - hit);
         if (dist > r.reach()) return false;
@@ -447,13 +455,15 @@ struct SizeField {
                 for (long kk = 0; kk < nz; ++kk)
                     for (long jj = 0; jj < ny; ++jj)
                         for (long ii = 0; ii < nx; ++ii) {
-                            const long i = dir ? nx - 1 - ii : ii, j = dir ? ny - 1 - jj : jj, k = dir ? nz - 1 - kk : kk;
+                            const long i = dir ? nx - 1 - ii : ii, j = dir ? ny - 1 - jj : jj,
+                                       k = dir ? nz - 1 - kk : kk;
                             float& g = grid[idx(i, j, k)];
                             for (long c = std::max(0L, k - 1); c <= std::min(nz - 1, k + 1); ++c)
                                 for (long b = std::max(0L, j - 1); b <= std::min(ny - 1, j + 1); ++b)
                                     for (long a = std::max(0L, i - 1); a <= std::min(nx - 1, i + 1); ++a) {
-                                        const double dist = gh * std::sqrt(static_cast<double>(
-                                                                    (a - i) * (a - i) + (b - j) * (b - j) + (c - k) * (c - k)));
+                                        const double dist =
+                                            gh * std::sqrt(static_cast<double>((a - i) * (a - i) + (b - j) * (b - j) +
+                                                                               (c - k) * (c - k)));
                                         const float lim = static_cast<float>(grid[idx(a, b, c)] + lipschitz * dist);
                                         if (lim < g) {
                                             g = lim;
@@ -478,8 +488,8 @@ struct SizeField {
         double s = 0;
         for (int c = 0; c < 8; ++c) {
             const long a = i[0] + (c & 1), b = i[1] + ((c >> 1) & 1), k = i[2] + ((c >> 2) & 1);
-            const double w = ((c & 1) ? u[0] : 1 - u[0]) * (((c >> 1) & 1) ? u[1] : 1 - u[1]) *
-                             (((c >> 2) & 1) ? u[2] : 1 - u[2]);
+            const double w =
+                ((c & 1) ? u[0] : 1 - u[0]) * (((c >> 1) & 1) ? u[1] : 1 - u[1]) * (((c >> 2) & 1) ? u[2] : 1 - u[2]);
             s += w * static_cast<double>(grid[static_cast<std::size_t>((k * ny + b) * nx + a)]);
         }
         return s;
@@ -666,8 +676,7 @@ int run(const Options& opt) {
         if (singleRegionName && g->localNames.size() == 1) {
             g->regionNames[0] = g->name;
         } else {
-            for (std::size_t r = 0; r < g->localNames.size(); ++r)
-                g->regionNames[r] = g->name + "_" + g->localNames[r];
+            for (std::size_t r = 0; r < g->localNames.size(); ++r) g->regionNames[r] = g->name + "_" + g->localNames[r];
         }
         if (const io::Dictionary* rd = gd.findDict("regions")) {
             for (const io::Entry* re : rd->entries()) {
@@ -774,7 +783,8 @@ int run(const Options& opt) {
                 edgeTris[{a, b}].push_back(static_cast<int>(t));
             }
         auto dihedral = [&](int t0, int t1) {
-            const double cs = std::clamp(dot(g->normal[static_cast<std::size_t>(t0)], g->normal[static_cast<std::size_t>(t1)]), -1.0, 1.0);
+            const double cs = std::clamp(
+                dot(g->normal[static_cast<std::size_t>(t0)], g->normal[static_cast<std::size_t>(t1)]), -1.0, 1.0);
             return M_PI - std::acos(cs);
         };
         if (method == "extractFeatures") {
@@ -783,8 +793,10 @@ int run(const Options& opt) {
             for (const auto& kv : edgeTris) {
                 if (kv.second.size() != 2) continue;
                 const int t0 = kv.second[0], t1 = kv.second[1];
-                const bool regionEdge = g->triRegion[static_cast<std::size_t>(t0)] != g->triRegion[static_cast<std::size_t>(t1)];
-                if (dot(g->normal[static_cast<std::size_t>(t0)], g->normal[static_cast<std::size_t>(t1)]) < minCos || regionEdge)
+                const bool regionEdge =
+                    g->triRegion[static_cast<std::size_t>(t0)] != g->triRegion[static_cast<std::size_t>(t1)];
+                if (dot(g->normal[static_cast<std::size_t>(t0)], g->normal[static_cast<std::size_t>(t1)]) < minCos ||
+                    regionEdge)
                     rawSegs.push_back({g->pts[static_cast<std::size_t>(kv.first.first)],
                                        g->pts[static_cast<std::size_t>(kv.first.second)], dihedral(t0, t1)});
             }
@@ -834,8 +846,7 @@ int run(const Options& opt) {
         for (const io::Entry* e : af->entries()) {
             if (!e->isDict()) continue;
             const std::string method = e->dict().getOrDefault<std::string>("featureMethod", "none");
-            if (method != "extendedFeatureEdgeMesh")
-                io::refuse(kTool, "additionalFeatures featureMethod " + method);
+            if (method != "extendedFeatureEdgeMesh") io::refuse(kTool, "additionalFeatures featureMethod " + method);
             std::vector<Vec3> fp;
             std::vector<std::array<int, 2> > fe;
             readEMesh(e->dict().get<std::string>("extendedFeatureEdgeMesh"), fp, fe);
@@ -1121,27 +1132,11 @@ int run(const Options& opt) {
             if (!used[s] && fsegNodes[s][0] != fsegNodes[s][1]) walk(fsegNodes[s][0], static_cast<int>(s));
     }
 
-    // ---- Protecting balls, repaired until every generator has its partner.
-    // shrink: spheres where the ball radii are scaled down.
-    struct Shrink {
-        Vec3 c;
-        double r2;
-    };
-    std::vector<Shrink> shrinks;
-    PointGrid shrinkGrid;
-    shrinkGrid.h = std::max(hmin, span / 256.0);
-    double shrinkMaxR = 0;
-    auto shrinkFactor = [&](const Vec3& p) {
-        double f = 1.0;
-        shrinkGrid.query(p, shrinkMaxR, [&](int i) {
-            if (magSqr(p - shrinks[static_cast<std::size_t>(i)].c) < shrinks[static_cast<std::size_t>(i)].r2) f *= 0.8;
-        });
-        return std::max(f, 0.2);
-    };
+    // ---- Protecting balls.
     auto exactSize = [&](const Vec3& p) { return std::min(size.evaluate(p), size(p)); };
     // Face ball radius: the cell size, limited near features.
     auto faceRadius = [&](const Vec3& p, double hloc) {
-        double r = kAlpha * hloc * shrinkFactor(p);
+        double r = kAlpha * hloc;
         double theta;
         const double d = features.nearest(p, r / (kKappa * minHalfSin), theta);
         const double kappa = kKappa * std::sin(0.5 * theta);
@@ -1151,9 +1146,7 @@ int run(const Options& opt) {
 
     std::vector<Ball> balls;
     std::vector<Seed> seeds;
-    const int maxRounds = 0;
-    for (int round = 0;; ++round) {
-        balls.clear();
+    {
         PointGrid bg;
         bg.h = ballGridH;
         double rmax = 0;
@@ -1176,7 +1169,7 @@ int run(const Options& opt) {
             if (!isCorner[n]) continue;
             Ball b;
             b.c = fnode[n];
-            b.r = kEdgeR * kAlpha * exactSize(b.c) * shrinkFactor(b.c);
+            b.r = kAlpha * exactSize(b.c);
             b.kind = 0;
             b.patch = patchAt(b.c, &b.n);
             cornerR[n] = b.r;
@@ -1192,14 +1185,14 @@ int run(const Options& opt) {
             const double L = s.back();
             if (L <= 0) continue;
             auto at = [&](double t) {
-                const std::size_t k =
-                    std::min<std::size_t>(static_cast<std::size_t>(std::upper_bound(s.begin(), s.end(), t) - s.begin()),
-                                          s.size() - 1);
+                const std::size_t k = std::min<std::size_t>(
+                    static_cast<std::size_t>(std::upper_bound(s.begin(), s.end(), t) - s.begin()), s.size() - 1);
                 const std::size_t k0 = k == 0 ? 0 : k - 1;
                 const double seg = s[k] - s[k0];
                 const double u = seg > 0 ? (t - s[k0]) / seg : 0;
                 return fnode[static_cast<std::size_t>(ch.nodes[k0])] +
-                       u * (fnode[static_cast<std::size_t>(ch.nodes[k])] - fnode[static_cast<std::size_t>(ch.nodes[k0])]);
+                       u * (fnode[static_cast<std::size_t>(ch.nodes[k])] -
+                            fnode[static_cast<std::size_t>(ch.nodes[k0])]);
             };
             const int n0 = ch.nodes.front(), n1 = ch.nodes.back();
             const bool c0 = !ch.closed && isCorner[static_cast<std::size_t>(n0)];
@@ -1211,7 +1204,7 @@ int run(const Options& opt) {
             const double a1 = c1 ? L - std::min(0.9 * cornerR[static_cast<std::size_t>(n1)], 0.45 * L) : L;
             auto radius = [&](double t) {
                 const Vec3 p = at(t);
-                double r = kEdgeR * kAlpha * size(p) * shrinkFactor(p);
+                double r = kAlpha * size(p);
                 if (c0) r = std::min(r, std::max(k0 * t, 0.05 * r));
                 if (c1) r = std::min(r, std::max(k1 * (L - t), 0.05 * r));
                 return r;
@@ -1222,13 +1215,15 @@ int run(const Options& opt) {
             const double dt = (a1 - a0) / nInt;
             for (int i = 0; i < nInt; ++i) {
                 const double tm = a0 + (i + 0.5) * dt;
-                cum[static_cast<std::size_t>(i) + 1] = cum[static_cast<std::size_t>(i)] + dt / (kEdgeSpacing * radius(tm));
+                cum[static_cast<std::size_t>(i) + 1] =
+                    cum[static_cast<std::size_t>(i)] + dt / (kEdgeSpacing * radius(tm));
             }
             const double total = cum.back();
             long nSteps = std::max(1L, static_cast<long>(std::ceil(total)));
             if (ch.closed) nSteps = std::max(nSteps, 4L);
             auto tOf = [&](double target) {
-                const std::size_t k = static_cast<std::size_t>(std::lower_bound(cum.begin(), cum.end(), target) - cum.begin());
+                const std::size_t k =
+                    static_cast<std::size_t>(std::lower_bound(cum.begin(), cum.end(), target) - cum.begin());
                 if (k == 0) return a0;
                 const double f = (target - cum[k - 1]) / std::max(cum[k] - cum[k - 1], 1e-300);
                 return a0 + (static_cast<double>(k - 1) + f) * dt;
@@ -1246,7 +1241,6 @@ int run(const Options& opt) {
             }
         }
         const std::size_t nFeatureBalls = balls.size();
-        std::cout << "  feature balls " << nFeatureBalls << " chains " << chains.size() << " (" << elapsed() << " s)" << std::endl;
         // Faces: maximal Poisson disk sampling of candidate points.
         struct Cand {
             Vec3 p;
@@ -1273,12 +1267,12 @@ int run(const Options& opt) {
                         u = 1 - u;
                         v = 1 - v;
                     }
-                    cands.push_back({A + u * (B - A) + v * (C - A), static_cast<int>(ci), static_cast<int>(t), rng.next()});
+                    cands.push_back(
+                        {A + u * (B - A) + v * (C - A), static_cast<int>(ci), static_cast<int>(t), rng.next()});
                 }
             }
         }
         std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.key < b.key; });
-        std::cout << "  candidates " << cands.size() << " (" << elapsed() << " s)" << std::endl;
         std::size_t nOff = 0;
         for (const Cand& cd : cands) {
             bool covered = false;
@@ -1436,21 +1430,9 @@ int run(const Options& opt) {
                 }
             }
         }
-        std::cout << "Surface sampling round " << round << ": " << nFeatureBalls << " feature and "
-                  << balls.size() - nFeatureBalls << " face balls, " << seeds.size() / 2 << " generator pairs, "
-                  << badTriples.size() << " unpaired (" << elapsed() << " s)\n";
-        if (badTriples.empty() || round >= maxRounds) break;
-        for (const auto& t : badTriples) {
-            Vec3 c{0, 0, 0};
-            double r = 0;
-            for (int b : t) {
-                c = c + (1.0 / 3.0) * balls[static_cast<std::size_t>(b)].c;
-                r = std::max(r, balls[static_cast<std::size_t>(b)].r);
-            }
-            shrinks.push_back({c, 4 * r * r});
-            shrinkGrid.insert(c, static_cast<int>(shrinks.size()) - 1);
-            shrinkMaxR = std::max(shrinkMaxR, 2 * r);
-        }
+        std::cout << "Surface sampling: " << nFeatureBalls << " feature and " << balls.size() - nFeatureBalls
+                  << " face balls, " << seeds.size() / 2 << " generator pairs, " << badTriples.size() << " unpaired ("
+                  << elapsed() << " s)\n";
     }
 
     // ---- Volume generators: octree leaves of about the local cell size,
@@ -1716,14 +1698,16 @@ int run(const Options& opt) {
             int common = -1;
             bool allSurf = true;
             for (int v : tets[t].v)
-                if (delaunay::Tetrahedralisation::isSuper(v) || static_cast<std::size_t>(v - 4) >= nSurf) allSurf = false;
+                if (delaunay::Tetrahedralisation::isSuper(v) || static_cast<std::size_t>(v - 4) >= nSurf)
+                    allSurf = false;
             if (allSurf) {
                 const auto& b0 = surf[static_cast<std::size_t>(tets[t].v[0] - 4)].balls;
                 double bestD = 1e300;
                 for (int b : b0) {
                     bool inAll = true;
                     for (int m = 1; m < 4; ++m) {
-                        const auto& bm = surf[static_cast<std::size_t>(tets[t].v[static_cast<std::size_t>(m)] - 4)].balls;
+                        const auto& bm =
+                            surf[static_cast<std::size_t>(tets[t].v[static_cast<std::size_t>(m)] - 4)].balls;
                         if (std::find(bm.begin(), bm.end(), b) == bm.end()) inAll = false;
                     }
                     if (!inAll) continue;
@@ -1743,7 +1727,6 @@ int run(const Options& opt) {
             } else {
                 tetVertex[t] = static_cast<int>(vpts.size());
                 vpts.push_back(toV(cc[t]));
-
             }
         }
         // Merge Voronoi vertices closer than 1e-3 of the cell size (nearly
@@ -1781,7 +1764,8 @@ int run(const Options& opt) {
         // Cells: the inner generators, in Hilbert-like spatial order.
         cellGen.clear();
         for (std::size_t v = 4; v < all.size() + 4; ++v)
-            if (dt.inserted(static_cast<int>(v)) && isInner(static_cast<int>(v))) cellGen.push_back(static_cast<int>(v));
+            if (dt.inserted(static_cast<int>(v)) && isInner(static_cast<int>(v)))
+                cellGen.push_back(static_cast<int>(v));
         {
             const double cellH = std::max(span / 64.0, 1e-300);
             auto key = [&](int v) {
@@ -1792,32 +1776,9 @@ int run(const Options& opt) {
             };
             std::stable_sort(cellGen.begin(), cellGen.end(), [&](int x, int y) { return key(x) < key(y); });
         }
-        if (std::getenv("VELA_FHM_DUMP")) {  // DEBUG
-            std::ofstream os(std::getenv("VELA_FHM_DUMP"));
-            std::map<std::array<int, 3>, int> tripleCount;
-            for (const Seed& o : surf) ++tripleCount[o.balls];
-            for (std::size_t c = 0; c < cellGen.size(); ++c) {
-                const std::size_t si = static_cast<std::size_t>(cellGen[c] - 4);
-                os << c;
-                if (si >= nSurf) {
-                    os << " vol\n";
-                    continue;
-                }
-                const Seed& s = surf[si];
-                // paired?
-                const bool paired = tripleCount[s.balls] > 1;
-                os << " surf " << (paired ? "pair" : "unpaired");
-                for (int b : s.balls) os << " " << balls[static_cast<std::size_t>(b)].kind << ":" << balls[static_cast<std::size_t>(b)].r;
-                os << std::setprecision(9) << " seed " << s.p.x << " " << s.p.y << " " << s.p.z;
-                for (int b : s.balls) {
-                    const Ball& bb = balls[static_cast<std::size_t>(b)];
-                    os << " ball " << b << " " << bb.c.x << " " << bb.c.y << " " << bb.c.z << " " << bb.r;
-                }
-                os << "\n";
-            }
-        }
         std::vector<int> cellOf(all.size() + 4, -1);
-        for (std::size_t c = 0; c < cellGen.size(); ++c) cellOf[static_cast<std::size_t>(cellGen[c])] = static_cast<int>(c);
+        for (std::size_t c = 0; c < cellGen.size(); ++c)
+            cellOf[static_cast<std::size_t>(cellGen[c])] = static_cast<int>(c);
         internal.clear();
         boundary.clear();
         std::vector<int> ring;
@@ -1831,7 +1792,8 @@ int run(const Options& opt) {
                     if (u == g || done.count(u)) continue;
                     done.insert(u);
                     if (delaunay::Tetrahedralisation::isSuper(u))
-                        throw std::runtime_error("the surface generators do not enclose the volume (a cell is unbounded)");
+                        throw std::runtime_error(
+                            "the surface generators do not enclose the volume (a cell is unbounded)");
                     const int cu = cellOf[static_cast<std::size_t>(u)];
                     if (cu >= 0 && cu < static_cast<int>(c)) continue;  // internal face done from the other side
                     dt.edgeRing(t, g, u, ring);
@@ -1854,7 +1816,8 @@ int run(const Options& opt) {
                         const Vec3& b = vpts[static_cast<std::size_t>(fv[(k + 1) % fv.size()])];
                         n = n + cross(a, b);
                     }
-                    const Vec3 d = toV(all[static_cast<std::size_t>(u - 4)]) - toV(all[static_cast<std::size_t>(g - 4)]);
+                    const Vec3 d =
+                        toV(all[static_cast<std::size_t>(u - 4)]) - toV(all[static_cast<std::size_t>(g - 4)]);
                     if (dot(n, d) < 0) std::reverse(fv.begin(), fv.end());
                     if (cu >= 0) {
                         internal.push_back({fv, static_cast<int>(c), cu, -1});
@@ -1872,8 +1835,9 @@ int run(const Options& opt) {
                             int ci, ti;
                             Vec3 hit;
                             if (nearestConform(fc, span, ci, ti, hit))
-                                patch = conforms[static_cast<std::size_t>(ci)].patchStart +
-                                        conforms[static_cast<std::size_t>(ci)].s->triRegion[static_cast<std::size_t>(ti)];
+                                patch =
+                                    conforms[static_cast<std::size_t>(ci)].patchStart +
+                                    conforms[static_cast<std::size_t>(ci)].s->triRegion[static_cast<std::size_t>(ti)];
                             else
                                 patch = 0;
                         }
@@ -1948,7 +1912,8 @@ int run(const Options& opt) {
                     const Vec3 ev = (1.0 / m) * sv;
                     double ext = 0;
                     for (label k = 0; k < mesh.faceSize(f); ++k)
-                        ext = std::max(ext, std::abs(dot(mesh.points[static_cast<std::size_t>(mesh.face(f)[k])] - cf, ev)));
+                        ext = std::max(ext,
+                                       std::abs(dot(mesh.points[static_cast<std::size_t>(mesh.face(f)[k])] - cf, ev)));
                     sk = m / std::max(ext, 0.2 * mag(d));
                 }
             }
@@ -2004,7 +1969,8 @@ int run(const Options& opt) {
                 if (mesh.owner[static_cast<std::size_t>(fi)] != c) fn = -1.0 * fn;
                 for (label fj : cfs) {
                     if (fj == fi) continue;
-                    Vec3 pt = geo.faceCentres[static_cast<std::size_t>(fj)] - geo.faceCentres[static_cast<std::size_t>(fi)];
+                    Vec3 pt =
+                        geo.faceCentres[static_cast<std::size_t>(fj)] - geo.faceCentres[static_cast<std::size_t>(fi)];
                     pt = (1.0 / (mag(pt) + 1e-300)) * pt;
                     if (dot(pt, fn) > -1e-5) concave = true;
                 }
@@ -2029,7 +1995,8 @@ int run(const Options& opt) {
                 }
                 det = std::abs(T[0][0] * (T[1][1] * T[2][2] - T[1][2] * T[2][1]) -
                                T[0][1] * (T[1][0] * T[2][2] - T[1][2] * T[2][0]) +
-                               T[0][2] * (T[1][0] * T[2][1] - T[1][1] * T[2][0]));
+                               T[0][2] * (T[1][0] * T[2][1] - T[1][1] * T[2][0])) /
+                      8.0;  // checkMesh normalises by a cube's 8
             }
             for (label fi : cfs) {
                 const Vec3& cc0 = geo.cellCentres[static_cast<std::size_t>(c)];
@@ -2037,7 +2004,8 @@ int run(const Options& opt) {
                 const double sgn = mesh.owner[static_cast<std::size_t>(fi)] == c ? 1.0 : -1.0;
                 const label nv = mesh.faceSize(fi);
                 const double fa = mag(geo.faceAreas[static_cast<std::size_t>(fi)]);
-                const double dd = std::abs(dot(fc - cc0, geo.faceAreas[static_cast<std::size_t>(fi)])) / std::max(fa, 1e-300);
+                const double dd =
+                    std::abs(dot(fc - cc0, geo.faceAreas[static_cast<std::size_t>(fi)])) / std::max(fa, 1e-300);
                 for (label k = 0; k < nv; ++k) {
                     const Vec3& a = mesh.points[static_cast<std::size_t>(mesh.face(fi)[k])];
                     const Vec3& b = mesh.points[static_cast<std::size_t>(mesh.face(fi)[(k + 1) % nv])];
@@ -2052,8 +2020,9 @@ int run(const Options& opt) {
             if (concave || det < 2e-3) badCells.insert(static_cast<int>(c));
         }
         std::cout << "Mesh check pass " << repair << ": " << mesh.nCells << " cells, " << nBadFaces << " bad faces, "
-                  << nConcave << " concave cells, " << nDet << " cells with small determinant (" << elapsed() << " s)\n";
-        if (badCells.empty() || repair >= (std::getenv("VELA_FHM_MAXREPAIR") ? std::atoi(std::getenv("VELA_FHM_MAXREPAIR")) : 30)) break;  // DEBUG
+                  << nConcave << " concave cells, " << nDet << " cells with small determinant (" << elapsed()
+                  << " s)\n";
+        if (badCells.empty() || repair >= kMaxRepair) break;
         // Remove: a volume generator, else the generator pair of the cell.
         std::vector<char> dropSurf(surf.size(), 0), dropVol(vol.size(), 0);
         std::set<std::array<int, 3> > dropTriples;
@@ -2097,14 +2066,14 @@ int run(const Options& opt) {
         io::WriteOptions ascii = wo;
         ascii.binary = false;
         io::writeFileContents((outDir / "sets" / "indirectPatchFaces").string(),
-                              io::fileHeader("faceSet", location + "/sets", "indirectPatchFaces", ascii) + "\n0\n(\n)\n\n" +
-                                  io::fileFooter(),
+                              io::fileHeader("faceSet", location + "/sets", "indirectPatchFaces", ascii) +
+                                  "\n0\n(\n)\n\n" + io::fileFooter(),
                               false);
     }
     std::cout << "Mesh written to " << location << ": " << cellGen.size() << " cells, " << internal.size()
               << " internal faces, " << boundary.size() << " boundary faces (" << nOffSurface
-              << " not from generator pairs, " << nPinched << " pinched), " << mesh.patches.size() << " patches (" << std::setprecision(3)
-              << elapsed() << " s)\n\nEnd\n\n";
+              << " not from generator pairs, " << nPinched << " pinched), " << mesh.patches.size() << " patches ("
+              << std::setprecision(3) << elapsed() << " s)\n\nEnd\n\n";
     return 0;
 }
 

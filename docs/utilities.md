@@ -2167,6 +2167,45 @@ jaggedBoundary, OpenCFD) the extruded meshes pass OpenFOAM's
 skewness than OpenFOAM's own foamyQuadMesh. Validated in the
 `foamyQuadMesh` section of `tests/utilities/openfoam_validation.sh`.
 
+## foamyHexMesh
+
+```bash
+vela foamyHexMesh [-case <dir>]
+```
+
+A three-dimensional conformal Voronoi mesher driven by
+`system/foamyHexMeshDict`, with Vela's own algorithm (OpenFOAM's version
+depends on CGAL's internal order and random seeding, so its cells cannot
+be reproduced; Vela's mesh is validated by quality instead). The domain is
+the `meshableSide` (inside by default, in the sense of the triangle
+normals as OpenFOAM's `getVolumeType`) of every closed `triSurfaceMesh`
+and `box` in `geometryToConformTo`. Feature edges come from
+`extractFeatures` (`includedAngle`) and `extendedFeatureEdgeMesh` files,
+also under `additionalFeatures`. The cell size follows `defaultCellSize`
+and `searchableSurfaceControl` shape controls as in `foamyQuadMesh`.
+
+The boundary is covered by protecting balls (corners, feature edges, then
+a maximal Poisson-disk sampling of the faces kept small near sharp edges);
+every three overlapping balls give a generator pair mirrored across the
+surface, so the cell faces between the pairs triangulate the surface. The
+volume is filled with generators graded by the size field and smoothed by
+Lloyd iterations (`maxSmoothingIterations`). The mesh is the Voronoi
+diagram of the inner generators (exact Delaunay predicates); cells that
+fail checkMesh's quality tests lose their generator and the diagram is
+rebuilt, so the written mesh passes `checkMesh -allGeometry
+-allTopology`. Patches are named like OpenFOAM's (`patchInfo` type and
+groups, `wall` by default); the mesh goes to `<endTime>/polyMesh` with an
+empty `indirectPatchFaces` face set for the tutorials' `collapseEdges`
+steps (not needed: the mesh already passes checkMesh).
+
+Refused: open surfaces, other geometry types and feature methods,
+faceZones and cellZones, `initialPointsMethod pointFile`, `objOutput yes`
+and other cell size or shape control functions. On the v1912 blob, flange
+and simpleShapes tutorials the meshes pass OpenFOAM's checkMesh (OpenFOAM's
+own foamyHexMesh output fails 1, 6 and 3 checks there) with the surfaces'
+enclosed volumes within 0.5%. Validated in the `foamyHexMesh` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## extrudeMesh
 
 ```bash

@@ -142,6 +142,11 @@
 #                 OpenFOAM's checkMesh passes after the tutorial steps, the
 #                 tutorial's patches, a second run identical; extrude on
 #                 refused; control
+#   foamyHexMesh  `vela foamyHexMesh` (Vela's own 3-D conformal Voronoi
+#                 mesher) on the blob, flange (30 smoothing iterations) and
+#                 simpleShapes tutorials: OpenFOAM's checkMesh passes, the
+#                 tutorial's patches and volume, a second blob run identical;
+#                 objOutput refused; control
 #   extrude2DMesh `vela extrude2DMesh` against extrude2DMesh: log and mesh for
 #                 jittered quad/triangle surfaces (MeshedSurface.obj, one
 #                 with a hole and OBJ groups) and 2-D polyMeshes built from
@@ -4558,6 +4563,89 @@ open(p, 'w').write(t)
 PYEOF
     if fqm_check "$S/control" polyMesh2D >/dev/null; then echo "FAIL foamyQuadMesh_control: must-fail control passed"; fail=1
     else echo "ok   foamyQuadMesh_control (must-fail control failed as it should)"; fi
+    rm -rf "${S:?}"
+fi
+
+if selected foamyHexMesh; then
+    S=$WORK/fhm-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # Vela's own 3-D conformal Voronoi mesher. OpenFOAM's foamyHexMesh
+    # depends on CGAL's internal order and random seeding (and the Debian
+    # package does not ship it), so the tutorials are judged by OpenFOAM's
+    # checkMesh (OpenFOAM's own meshes of these tutorials fail it before
+    # collapseEdges), by their patches and enclosed volume, and by a second
+    # run giving identical files.
+    fhm_check() {  # dir time -> prints a summary, status 0 when the mesh passes
+        (cd "$1" && checkMesh -allGeometry -allTopology -time "$2" >log.checkMesh 2>&1) || return 1
+        grep -q '^Mesh OK' "$1/log.checkMesh" || return 1
+        echo "$(grep -m1 'cells:' "$1/log.checkMesh" | awk '{print $2}') cells, volume" \
+            "$(grep -m1 'Total volume' "$1/log.checkMesh" | sed 's/.*Total volume = \([^ ]*\)\..*/\1/'), non-orthogonality max" \
+            "$(grep -m1 'non-orthogonality Max' "$1/log.checkMesh" | awk '{print $4}'), skewness max" \
+            "$(grep -m1 'Max skewness' "$1/log.checkMesh" | awk '{print $4}')"
+    }
+    fhm() {  # name volume(expected, 1%) expected-patches...
+        local n=$1 v=$2 rc=0 sum
+        shift 2
+        (cd "$S/$n" && "$BUILD/vela" foamyHexMesh >log.foamyHexMesh 2>&1) || rc=$?
+        if [ $rc != 0 ]; then echo "FAIL foamyHexMesh_$n: vela failed:"; tail -3 "$S/$n/log.foamyHexMesh"; fail=1; return; fi
+        local t patches
+        t=$(sed -n 's/^endTime *\([^;]*\);.*/\1/p' "$S/$n/system/controlDict")
+        patches=$(sed -n '/^(/,/^)/p' "$S/$n/$t/polyMesh/boundary" | awk 'NF == 1 && $1 ~ /^[A-Za-z]/ {print $1}' | xargs)
+        if [ "$patches" != "$*" ]; then echo "FAIL foamyHexMesh_$n: patches '$patches', expected '$*'"; fail=1; return; fi
+        if ! sum=$(fhm_check "$S/$n" "$t"); then
+            echo "FAIL foamyHexMesh_$n: checkMesh fails:"; grep -E '\*\*\*|Failed' "$S/$n/log.checkMesh" | head -5; fail=1; return
+        fi
+        local got
+        got=$(grep -m1 'Total volume' "$S/$n/log.checkMesh" | sed 's/.*Total volume = \([^ ]*\)\..*/\1/')
+        if ! awk -v a="$got" -v b="$v" 'BEGIN { exit !(a > 0.99 * b && a < 1.01 * b) }'; then
+            echo "FAIL foamyHexMesh_$n: volume $got, expected $v"; fail=1; return
+        fi
+        echo "ok   foamyHexMesh_$n ($sum)"
+    }
+    FT=$TUT/mesh/foamyHexMesh
+    cp -r "$FT/blob" "$S/blob"
+    cp "$TUT/resources/geometry/blob.stl.gz" "$S/blob/constant/triSurface/"
+    cp -r "$FT/flange" "$S/flange"
+    cp "$TUT/resources/geometry/flange.stl.gz" "$S/flange/constant/triSurface/"
+    sed -i 's/^\( *maxSmoothingIterations \+\)[0-9]*;/\130;/' "$S/flange/system/foamyHexMeshDict"
+    cp -r "$FT/simpleShapes" "$S/simpleShapes"
+    chmod -R u+w "$S"
+    (
+        cd "$S/simpleShapes" &&
+            surfaceOrient constant/triSurface/cone.stl -inside '(0 -0.5 0)' constant/triSurface/cone_orient.stl &&
+            surfaceOrient constant/triSurface/sphere.stl -inside '(0 -0.5 0)' constant/triSurface/sphere_orient.stl &&
+            surfaceBooleanFeatures intersection cone_orient.stl sphere_orient.stl
+    ) >"$S/simpleShapes.prep.log" 2>&1 || { echo "FAIL foamyHexMesh_simpleShapes: OpenFOAM surface preparation failed"; fail=1; }
+    cp -r "$S/blob" "$S/blob_again"
+    cp -r "$S/blob" "$S/objOutput"
+    fhm blob 3.817 blob
+    (cd "$S/blob_again" && "$BUILD/vela" foamyHexMesh >log.foamyHexMesh 2>&1)
+    # (checkMesh adds sets to the first run's polyMesh: compare the mesh files.)
+    if ! (for f in points faces owner neighbour boundary; do cmp -s "$S/blob/80/polyMesh/$f" "$S/blob_again/80/polyMesh/$f" || exit 1; done); then
+        echo "FAIL foamyHexMesh_blob: a second run differs"; fail=1
+    else echo "ok   foamyHexMesh_blob_again (identical)"; fi
+    fhm flange 1.5625e-05 wall plate rings outlet
+    fhm simpleShapes 7.2327 sphere cone domain
+    # Refused: OBJ debug output.
+    sed -i 's/^\( *objOutput \+\)[a-z]*;/\1yes;/' "$S/objOutput/system/foamyHexMeshDict"
+    rc=0
+    (cd "$S/objOutput" && "$BUILD/vela" foamyHexMesh >log.foamyHexMesh 2>&1) || rc=$?
+    if [ $rc = 2 ]; then echo "ok   foamyHexMesh_objOutput (refused: $(tail -1 "$S/objOutput/log.foamyHexMesh"))"
+    else echo "FAIL foamyHexMesh_objOutput: expected a refusal, got exit $rc"; fail=1; fi
+    # Must-fail control: the blob mesh with one point moved across its cell.
+    rm -rf "${S:?}/control" && cp -r "$S/blob_again" "$S/control"
+    python3 - "$S/control/80/polyMesh/points" <<'PYEOF'
+import sys, re
+p = sys.argv[1]
+t = open(p).read()
+i = t.index('(', t.index('}') + 1)
+m = re.compile(r'\(([^()]*)\)').search(t, i + 1)
+x, y, z = m.group(1).split()
+t = t[:m.start()] + '(%s %s %s)' % (float(x) + 0.3, float(y) + 0.3, float(z) + 0.3) + t[m.end():]
+open(p, 'w').write(t)
+PYEOF
+    if fhm_check "$S/control" 80 >/dev/null; then echo "FAIL foamyHexMesh_control: must-fail control passed"; fail=1
+    else echo "ok   foamyHexMesh_control (must-fail control failed as it should)"; fi
     rm -rf "${S:?}"
 fi
 
