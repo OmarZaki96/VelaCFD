@@ -284,6 +284,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `extrapolatedCalculated` |  |
 | `fan` |  |
 | `fanPressure` |  |
+| `filmHeightInletVelocity` | surface-film region inlets |
 | `filmPyrolysisRadiativeCoupledMixed` | fireFoam with a surface film over a pyrolysis region |
 | `fixedFluxExtrapolatedPressure` |  |
 | `fixedFluxPressure` |  |
@@ -310,6 +311,8 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `greyDiffusiveRadiation` | fvDOM radiation |
 | `greyDiffusiveRadiationViewFactor` | viewFactor radiation |
 | `humidityTemperatureCoupledMixed` | multi-region cases |
+| `inclinedFilmNusseltHeight` | surface-film region inlets |
+| `inclinedFilmNusseltInletVelocity` | surface-film region inlets |
 | `inletOutlet` |  |
 | `inletOutletTotalTemperature` |  |
 | `interstitialInletVelocity` | DPMFoam, MPPICFoam |

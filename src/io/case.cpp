@@ -320,6 +320,12 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                                                    {"minFactor", "pMinFactor"},
                                                    {"maxFactor", "pMaxFactor"}})
                         if (o.found(from)) r.pressureControls.emplace_back(to, toString(o.lookupStream(from)));
+                } else if (type == "bound") {
+                    for (const char* k : {"type", "libs"})
+                        if (o.found(k)) o.lookupStream(k);
+                    r.bounds.emplace_back(o.get<std::string>("field"), o.get<double>("min"));
+                } else if (type == "compressible::VoFCavitation") {
+                    r.vofCavitation.emplace_back(n, p.string());
                 } else if (type == "radiation" &&
                            fs::exists(fs::path(caseDir) / "constant" / region / "radiationProperties")) {
                     // the applications run the radiation model of radiationProperties
@@ -704,7 +710,10 @@ void Case::reloadSystem() {
         }
     }
     if (foundationDialect()) {
-        translateFoundationVoF(fvSchemes_, fvSolution_);
+        // compressibleVoF reads the Foundation alpha controls and
+        // interfaceCompression scheme itself (its own MULES and compression).
+        if (control_.dict.getOrDefault<std::string>("solver", "") != "compressibleVoF")
+            translateFoundationVoF(fvSchemes_, fvSolution_);
         // Foundation solids solve the internal energy e, the v1912 solids
         // (as VelaCFD's) the enthalpy h: the same equation with a constant
         // density, so the e settings serve for h.

@@ -241,7 +241,9 @@ run() {  # name app end tolerance fields...
 }
 run geometric scalarTransportFoam 0.002 1e-10 T
 run incompressible simpleFoam 5 1e-10 U p phi k epsilon nut
-run compressible rhoSimpleFoam 5 1e-9 U p phi T k epsilon nut rho
+# 3e-6, not 1e-9: OpenFOAM 13's Avogadro number (6.02214e23, used by the
+# Foundation layout) differs from v1912's by 3e-7, so R and rho do too.
+run compressible rhoSimpleFoam 5 3e-6 U p phi T k epsilon nut rho
 
 if [ "$fail" -ne 0 ]; then
     echo "Foundation fvModels gates FAILED"

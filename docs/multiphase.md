@@ -130,8 +130,17 @@ its source.
   old cell volumes, the flux correction uses the old face velocity `Uf`
   through the current faces, and `movingWallVelocity` walls carry the mesh
   flux. Alpha sub-cycling works on a moving mesh (each sub-cycle with the
-  step's old and new cell volumes, as interFoam). Euler time stepping
-  only; local time stepping is refused on a moving mesh.
+  step's old and new cell volumes, as interFoam). Euler and
+  `CrankNicolson <psi>` time stepping (local time stepping is refused on a
+  moving mesh). With Crank-Nicolson, as v1912: the derivatives keep the
+  volume-weighted history (`V0`, `V00`; `V00` starts as a copy of `V0` when
+  the scheme is first used), the flux correction uses the face velocity's
+  derivative `ddtCorrDdt0(Uf)` instead of the flux's, and the mesh flux seen
+  by `movingWallVelocity` and by `makeRelative` is the scheme's off-centred
+  one (`meshPhiCN_0`), advanced at every use: once per moving-wall patch at
+  each evaluation of U's boundary conditions, and once per `makeRelative`
+  or `makeAbsolute`. The tutorial floatingObject with `CrankNicolson 0.5`
+  matches v1912 to about 5e-9 (`floatingObjectCN`).
 - **Adaptive refinement** (`dynamicRefineFvMesh`, see
   [solvers.md](solvers.md#adaptive-mesh-refinement)): after each mesh change
   the flux is rebuilt from the mapped `Uf`, corrected with the mapped `rAU`
@@ -893,7 +902,9 @@ thermophysical model, one dispersed in the other
   `heRhoThermo` model in `thermophysicalProperties.<phase>` with
   `sensibleInternalEnergy`, a `residualAlpha`, an optional `alphaMax` and a
   diameter (`constant` d, `isothermal` d0 (p0/p)^(1/3), or `IATE`, see
-  below). The momentum
+  below; as in v1912 the isothermal d is d0 until the first `fluid.correct()`
+  of a run, so the start-up interface temperature of phase change uses d0,
+  also on a restart). The momentum
   transport of each phase (`constant/turbulenceProperties.<phase>`) is
   laminar (Stokes), a RAS or an LES model, see Turbulence below. Fields: `alpha.<phase1>`
   (`alpha.<phase2>` is 1 - alpha1), `U.<phase>`, `T.<phase>`, `p`, `p_rgh`
@@ -1155,7 +1166,7 @@ Refused: other phase turbulence models (other LES models),
 other lift, wall-lubrication and turbulent-dispersion models, other drag, virtual mass, heat transfer, blending
 and diameter models, fvOptions other than the semi-implicit sources and
 `limitTemperature` (which needs its `phase` entry, as in v1912),
-ddt schemes other than Euler (and localEuler, above), and coupled patches other than `cyclic`,
+ddt schemes other than Euler, `CrankNicolson` (below) and localEuler (above), and coupled patches other than `cyclic`,
 `cyclicAMI` and `cyclicPeriodicAMI` (cyclicACMI and the like). Plain `cyclic` patches and decomposed runs
 (`mpirun -np N vela -parallel`, processor and processorCyclic patches) work
 in every Euler mode (twoPhaseEulerFoam, the reacting 2-phase and N-phase
@@ -1183,6 +1194,31 @@ by 2e-7, which VelaCFD's serial run matches to 3e-9). MRF zones next to
 cyclic and processor patches work too (gate cases bubbleColumnReactingMRF,
 decomposed, and bubbleColumnCyclicMRF).
 
+**Crank-Nicolson.** With `ddtSchemes { default CrankNicolson <psi>; }`
+every time derivative of the laminar solver is off-centred as v1912's:
+`ddt(alpha, rho, U)` and the virtual mass's `ddt(U)` in the momentum
+equations, `ddt(alpha, rho, e)`, `ddt(alpha, rho, K)` and the pressure work's
+`ddt(alpha.<phase1>)` in the energy equations, `ddt(alpha, rho)` in the
+continuity errors, `ddt(alpha.<phase>)` and `ddt(p_rgh)` in the pressure
+equation's compressibility terms, `ddt(p)` (dpdt) and `ddt(U)` in DDtU.
+Each `ddt0(...)` field advances at every use after the step that created
+it, so the terms used several times per step (the pressure work's
+`ddt(alpha.<phase1>)` three times per outer corrector) advance it each
+time, as in v1912. `ddt0(U.<phase>)` is created by createDDtU at the start,
+so the virtual mass is off-centred from the first step. The old-old levels
+appear where v1912 creates them (U, alpha, rho and e at the first
+momentum equation; K and p at their second step), and with two or more
+alpha sub-cycles v1912's sub-cycle stores alpha.<phase1>'s old levels again,
+so its old-old level is the old one (or sub-step n - 2's result) and
+`ddt0(alpha.<phase1>)` stays zero: VelaCFD does the same. The
+pressure-equation terms that v1912 keeps Euler (the residual-alpha
+`rho/deltaT` terms and `ddtPhiCorr`) stay Euler. Restarts read and write
+the `ddt0(...)` fields and `alpha.<phase>_0`, `U.<phase>_0`, `p_rgh_0` and
+`p_0`; with `p_0` the phase densities' old-old level after the first step
+is rho(p_0, T), as v1912's thermo builds its old levels from it.
+`CrankNicolson` is refused with phase turbulence, kinetic theory, phase
+pressure, IATE, coupled patches and decomposed runs.
+
 `tests/multiphase/two_phase_euler_openfoam_validation.sh <build-dir>` runs
 OpenFOAM v1912 `twoPhaseEulerFoam` and `vela -strict` on the laminar
 bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
@@ -1197,6 +1233,7 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 | bubbleColumnLimitT | as bubbleColumnLinear with limitTemperature on both phases (air held at 320 K, water above 345 K) | 0.1 | ~5e-10 |
 | bubbleColumnEnthalpy | as bubbleColumnLinear with hConst sensible-enthalpy air (dpdt) and water (dpdt no) | 0.1 | ~1e-11 |
 | bubbleColumnAdjustable | as bubbleColumnLinear, maxCo 0.1; identical deltaT sequence | 0.1 | ~1.4e-9 |
+| bubbleColumnCN | as bubbleColumnLinear with `CrankNicolson 0.5` (0.9 makes the column unstable within 0.03 s in OpenFOAM itself) | 0.05 | ~7e-9 |
 | bubbleColumnSimple | 1 outer and 2 pressure correctors, no sub-cycles, constant air diameter, no virtual mass, no segregated drag | 0.03 | ~1.3e-9 |
 | bubbleColumnInjection | as bubbleColumnLinear, the injection tutorial's air mass, momentum and energy point sources from t = 0.02 | 0.1 | L2 ~4e-6 |
 | bubbleColumnOuter | as bubbleColumnLinear, 3 outer correctors with the 2 alpha sub-cycles | 0.05 | ~3e-13 |
@@ -1547,7 +1584,20 @@ and GidaspowErgunWenYu drags, and the phase turbulence models RAS
 `continuousGasKEpsilon`, `phasePressure` and `kineticTheory` and LES `Smagorinsky`,
 `SmagorinskyZhang`, `kEqn`, `continuousGasKEqn` and `NicenoKEqn`, thermal phase change, multi-component
 phases (gas or const/eConst liquid) and saturated, Henry, Raoult and
-nonRandomTwoLiquid interface-composition phase change. Refused:
+nonRandomTwoLiquid interface-composition phase change. `CrankNicolson` time stepping works
+for compressible phases (laminar, no faceMomentum or IATE; single- or
+multi-component, with or without thermal or interface-composition phase
+change; reactingMultiphaseEulerFoam below too), as v1912 runs it: every ddt
+term of the phase models (continuity error, momentum, energy, kinetic
+energy, pressure work, species), the pressure equation's compressibility
+and `dpdt` keeps a `ddt0` field advanced at every use; `dpdt` is first
+evaluated at the set-up, and after a restart the first phase's lazy `DUDt`
+sees its `ddt0(U)` advanced by its own momentum matrix first. The species
+equations' residual-alpha pair `fvc::ddt(residualAlpha*rho, Yi) -
+fvm::ddt(residualAlpha*rho, Yi)` shares one `ddt0` field, advanced by the
+fvm term first (the temporary density's old levels are itself). `CrankNicolson` is refused with
+reacting phases, population balances, stationary phases,
+`phaseTransfer`, `transonic`, `partialElimination`, coupled patches and decomposed runs. Refused:
 other phase systems, per-specie models of Raoult and nonRandomTwoLiquid
 other than `saturated`, other phase models, IATE in N-phase cases,
 `phaseTransfer` models other than `deposition`, the generic `alphatPhaseChangeWallFunction`, and everything
@@ -1578,6 +1628,7 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnKEqn | as bubbleColumnLES with kEqn (water) and Smagorinsky (air), fractions within [0.01, 0.99] | 0.01 | ~5e-10 |
 | bubbleColumnDispersion | bubbleColumnRAS with Gosman (water in air) and Burns (air in water) turbulent dispersion | 0.02 | ~8e-9 |
 | bubbleColumnDispersionSwapped | bubbleColumnRAS with LopezDeBertodano and constantCoefficient dispersion, pairs named `(water and air)` | 0.02 | ~7e-9 |
+| bubbleColumnCN | as bubbleColumnLinear with `CrankNicolson 0.5` (0.9 is unstable in OpenFOAM itself; gate 1e-6: v1912's own U moves by 2e-8 in the second step when the p_rgh tolerance changes) | 0.1 | ~5e-8 |
 | bubbleColumnEnthalpy | as bubbleColumnLinear with hRefConst sensible-enthalpy air (dpdt) and eRefConst water | 0.05 | ~7e-9 |
 | bubbleColumnIATE | laminar bubbleColumnIATE tutorial (IATE air diameter, wake entrainment), fixed 5 ms steps, linear kappai convection | 0.05 | ~6e-9 |
 | bubbleColumnMRF | as bubbleColumnLinear with an MRF rotor zone (2 rad/s) across the water column, 6 steps of 1e-3 s (rotation amplifies round-off: v1912's own velocities move by 2e-7 within two tutorial steps when the p_rgh tolerance changes) | 0.006 | L2 ~1e-7 |
@@ -1600,6 +1651,8 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | LBendFriction | solids 0.2-0.51 (Schaeffer friction acts), 3 steps of 1e-6 s | 3e-6 | ~3e-9 |
 | bubbleColumnSpecies | the bubbleColumnEvaporating tutorial as a basicTwoPhaseSystem (air/H2O gas, Ranz-Marshall heat transfer), upwind, a seeded vapour fraction and temperatures around 350 K, 4 steps (the flow is chaotic beyond: v1912's own result moves by 2e-6 at step 8 from a 16th-digit change) | 0.01 | ~9e-10 |
 | bubbleColumnEvaporating | the bubbleColumnEvaporating tutorial (saturated H2O, Arden Buck, spherical/Frossling mass transfer) with the same seeding, 12 steps | 0.03 | ~1e-9 |
+| bubbleColumnSpeciesCN, bubbleColumnEvaporatingCN | bubbleColumnSpecies and bubbleColumnEvaporating with `CrankNicolson 0.2` (0.5 makes OpenFOAM's species case diverge in its third step) | 0.01, 0.03 | ~2e-9, ~7e-10 |
+| steamInjectionCN, steamInjectionSourceCN | steamInjection and steamInjectionSource with `CrankNicolson 0.2` | 0.03 | ~7e-10 |
 | bubbleColumnEvaporatingReacting | the RAS tutorial (reactingPhaseModel gas, reversible water-gas shift with fractional orders, EulerImplicit, PaSR, kEpsilon gas, water evaporation), upwind, 10 steps | 0.01 | ~5e-10 |
 | bubbleColumnEvaporatingReactingLaminar | the same with the laminar combustion model, 5 steps | 0.005 | ~1e-10 |
 | bubbleColumnEvaporatingReactingEDC2005, ...EDC2016 | the same with EDC v2005 / v2016, 5 steps | 0.005 | ~1e-10 |
@@ -1707,6 +1760,17 @@ differs in these places:
   (`alphatWallBoilingWallFunction`) adds each wall's mass transfer to the
   pair of the liquid and the wall's `otherPhase`, so different walls can
   boil into different vapour phases.
+
+`CrankNicolson` works here as in reactingTwoPhaseEulerFoam cases (not with
+MRF zones). Two v1912 details matter with several phases: each virtual-mass
+pair adds its own `fvm::ddt(U)`, so a phase in k pairs advances
+`ddt0(U.<phase>)` k times in its momentum equation (each pair's term sees
+the value after its own advance), and the sub-cycled time stores every
+phase fraction's old levels again at each alpha sub-cycle and at the clip
+after them, so the old-old level is the result of sub-cycle n - 1. After a
+restart, a phase's first `DUDt` follows the `fvm::ddt(U)` terms that come
+before it in the pair order.
+
 - **Partial elimination** (`PIMPLE { partialElimination yes; }`): the
   explicit drag goes into the mixture flux only, and after the pressure
   corrector the coupled drag system (`1` on the diagonal, `-rAU_i K` off
@@ -1762,6 +1826,10 @@ tutorials, linear solvers at 1e-13:
 | bubbleColumnDragA, B, D, F | the two-phase column with the interfacial_variant.py variants, 0.02 s (F 0.01 s: OpenFOAM's own velocities move 2e-6 with a tighter p_rgh tolerance by 0.02 s) | ~1e-8 |
 | column3PhaseCompression | column3Phase with cAlpha 0.5 (air/water) and 1 (water/oil), 0.01 s | ~2e-7 |
 | column3PhaseMRF | column3Phase with an MRF zone in the column, 0.06 s | ~6e-8 |
+| bubbleColumnCN | as bubbleColumnLinear with `CrankNicolson 0.5` (L2 gate 5e-6: OpenFOAM against itself with a tighter p_rgh tolerance differs by 8e-7 in L2) | L2 ~1e-6 |
+| bubbleColumnCNOneCycle | as bubbleColumnCN with one alpha sub-cycle | ~2e-8 |
+| column3PhaseCN | column3Phase with `CrankNicolson 0.5`, 0.02 s | ~3e-9 |
+| bubbleColumnLinearFace, column3PhaseFace, column3PhaseLiftFace, column3PhaseMRFFace | the same with faceMomentum yes, ten steps of 1e-3 s (at 5e-3 s steps a tighter p_rgh tolerance moves OpenFOAM's own velocities by 1e-7 within three steps) | 0.01 | ~2e-10 |
 | bubbleColumnLinearFace, column3PhaseFace, column3PhaseLiftFace, column3PhaseMRFFace, column3PhaseAttouFace | the same with faceMomentum yes, ten steps of 1e-3 s (at 5e-3 s steps a tighter p_rgh tolerance moves OpenFOAM's own velocities by 1e-7 within three steps) | 0.01 | ~2e-10 |
 | mixerVessel2D | tutorial, 3 steps of 1e-5 s, `VELA_EMULATE_V1912_ALIASING=1` | ~2e-8 |
 | wallBoiling1D_2phase | the tutorial with both walls heated from t = 0 (q = 5e5), vapour seeded at 0.01, every phase at the saturation temperature, linear convection, 40 steps of 1e-4 s | ~5e-9 |
@@ -1844,10 +1912,21 @@ on a static mesh:
   velocities take the relaxed pressure (the velocities its matrix flux).
 - **Time step** from `maxCo` on the mixture flux (`maxAlphaCo` is not read,
   as in OpenFOAM v1912).
+- **Crank-Nicolson** (`ddtSchemes { default CrankNicolson <psi>; }`):
+  `fvm::ddt(alpha,U)`, the virtual mass's `fvm::ddt(U)`, `DDtU`'s
+  `fvc::ddt(U)` and the flux correction `ddtCorr(U,phi)` each keep their
+  off-centred derivative as v1912 does: created at the first use (step 1,
+  coefficient 1) and advanced at every use after it, so `ddt0(U.<phase>)`
+  is advanced twice per step (momentum and DDtU) and the flux correction's
+  once per pressure corrector. The alpha sub-cycle leaves v1912's
+  phase-fraction old-old level at the old level (two sub-cycles) or at the
+  result of sub-cycle n - 2, and Vela does the same. Restarts read and write
+  the scheme's files (see [io.md](io.md)).
 
 Refused: phase turbulence, other diameter models, nested `blended` drag,
 a `p_rghFinal` relaxation factor without a `p_rgh` one (OpenFOAM stops),
-ddt schemes other than Euler, fvOptions, coupled patches other
+ddt schemes other than Euler and CrankNicolson (CrankNicolson not with MRF
+zones, coupled patches or decomposed runs), fvOptions, coupled patches other
 than `cyclic` and `cyclicAMI` (gate cases `bubbleColumnCyclic`,
 `bubbleColumnAMI`; decomposed runs work too).
 
@@ -1860,9 +1939,11 @@ tutorials, with `p_rgh`, `p_rghFinal` and `pcorr` converged to 1e-17 (at
 |---|---|---|---|
 | bubbleColumn | tutorial (air into water, blended drag, virtual mass) | 0.25 | L2 ~2e-7 |
 | bubbleColumnLinear | as bubbleColumn, linear momentum convection | 0.25 | ~5e-11 |
+| bubbleColumnCN | as bubbleColumnLinear with `CrankNicolson 0.9` | 0.25 | ~7e-10 |
 | bubbleColumnRelax | as bubbleColumnOuter with p_rgh relaxation 0.9 | 0.05 | ~4e-12 |
 | bubbleColumnMRF | as bubbleColumnLinear with an MRF zone (omega 2 rad/s) on a box in the column | 0.25 | ~4e-11 |
 | damBreak4phase | water, oil, mercury and air: surface tension, compression, contact angles, adjustable deltaT, totalPressure and fluxCorrectedVelocity outlets | 0.05 | ~4e-8 |
+| damBreak4phaseCN | damBreak4phase with `CrankNicolson 0.9` (three alpha sub-cycles, changing deltaT) | 0.02 | ~1.4e-10 |
 | mixerVessel2D | four phases stirred by a rotor in an MRF zone (rotating blade walls), with the reconstruct defect emulated (below) | 2 steps | ~6e-13 |
 
 The numbers are the largest difference of every phase's `alpha`, `U` and

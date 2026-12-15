@@ -991,6 +991,38 @@ volVectorField div(const volTensorField& vf) {
     return out;
 }
 
+volVectorField div(const volScalarField& gamma, const volTensorField& vf) {
+    gamma.updateGhosts();
+    vf.updateGhosts();
+    const FvContext& ctx = vf.context();
+    const FvView v = ctx.view();
+    Array<Vec3> fl(ctx.nFaces());
+    Vec3* pf = fl.data();
+    const scalar* gi = gamma.internal().data();
+    const scalar* gb = gamma.boundary().data();
+    const Tensor* vi = vf.internal().data();
+    const Tensor* vb = vf.boundary().data();
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            Tensor tf;
+            scalar gf;
+            if (f < v.m.nInternalFaces) {
+                const scalar w = v.m.weights[f];
+                const label o = v.m.owner[f], n = v.m.neighbour[f];
+                tf = w * (vi[o] - vi[n]) + vi[n];
+                gf = w * (gi[o] - gi[n]) + gi[n];
+            } else {
+                tf = vb[f - v.m.nInternalFaces];
+                gf = gb[f - v.m.nInternalFaces];
+            }
+            pf[f] = v.active(f) * (gf * dot(v.m.Sf[f], tf));
+        });
+    auto out = derivedField<Vec3>(ctx, "div(" + gamma.name() + "*" + vf.name() + ")");
+    surfaceSumKernel(v, fl.data(), 1, true, false, out.internal().data());
+    out.correctBoundaryConditions();
+    return out;
+}
+
 template <class T>
 VolField<T> div(const surfaceScalarField& phi, const VolField<T>& vf, const DivScheme& s, const GradScheme& gs) {
     vf.updateGhosts();
@@ -1400,7 +1432,27 @@ const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, sc
     }
     // OpenFOAM's scheme asks for V00 on every call on a moving mesh (it is
     // created from V0 on the first one).
-    if (f.context().mesh().moving()) f.context().mesh().requestV00();
+    const FvMesh& mesh = f.context().mesh();
+    const bool moving = mesh.moving();
+    if (moving) mesh.requestV00();
+    const auto advance = [&](Array<T>& d, const Array<T>& o, const Array<T>& oo, scalar coef, scalar rDt0) {
+        if (moving) {
+            const FvMeshView mv = mesh.view();
+            advanceDdt0Moving(d, o, oo, coef, psi, rDt0, mv.V0, mv.V00cn, mv.nCells);
+        } else {
+            advanceDdt0(d, o, oo, coef, psi, rDt0);
+        }
+    };
+    if (cn_.restarted && f.nOldTimes() < 2 && dt0 > 0) {
+        // A restart without <name>_0: the old-old level is a copy of the
+        // old one, so ddt0 = -offCentre ddt0.
+        const scalar rDt0r = scalar(1) / dt0;
+        advance(cn_.ddt0, f.oldTime(), f.oldTime(), 1 + psi, rDt0r);
+        advanceDdt0(cn_.ddt0Boundary, f.oldTimeBoundary(), f.oldTimeBoundary(), 1 + psi, psi, rDt0r);
+        cn_.coef = 1 + psi;
+        cn_.offCentre = psi;
+        return cn_;
+    }
     if (cn_.steps == 1 || f.nOldTimes() < 2 || dt0 <= 0) {
         zeroArray(cn_.ddt0, f.internal().size());
         zeroArray(cn_.ddt0Boundary, f.boundary().size());
@@ -1410,13 +1462,7 @@ const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, sc
     }
     const scalar rDt0 = scalar(1) / dt0;
     const scalar coef0 = cn_.steps == 2 ? scalar(1) : 1 + psi;
-    const FvMesh& mesh = f.context().mesh();
-    if (mesh.moving()) {
-        const FvMeshView mv = mesh.view();
-        advanceDdt0Moving(cn_.ddt0, f.oldTime(), f.oldOldTime(), coef0, psi, rDt0, mv.V0, mv.V00cn, mv.nCells);
-    } else {
-        advanceDdt0(cn_.ddt0, f.oldTime(), f.oldOldTime(), coef0, psi, rDt0);
-    }
+    advance(cn_.ddt0, f.oldTime(), f.oldOldTime(), coef0, rDt0);
     advanceDdt0(cn_.ddt0Boundary, f.oldTimeBoundary(), f.oldOldTimeBoundary(), coef0, psi, rDt0);
     cn_.coef = 1 + psi;
     cn_.offCentre = psi;
@@ -1439,13 +1485,12 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
     }
     if (psi.nOldTimes() < 1) throw std::runtime_error("ddt(" + psi.name() + "): no old-time level stored");
     if (psi.context().mesh().moving() &&
-        ((s.kind != DdtScheme::Kind::Euler &&
-          (s.kind != DdtScheme::Kind::CrankNicolson || !psi.context().mesh().crankNicolsonMotionAllowed()) &&
+        ((s.kind != DdtScheme::Kind::Euler && s.kind != DdtScheme::Kind::CrankNicolson &&
           !(s.kind == DdtScheme::Kind::backward && psi.context().backwardOnMovingMesh())) ||
          rDeltaT)) {
         io::refuse("dynamicMesh", "ddt(" + psi.name() +
-                                      "): only the Euler and backward schemes (and CrankNicolson in pimpleFoam, interFoam, "
-                                      "multiphaseInterFoam and interIsoFoam) are supported on a moving mesh so far");
+                                      "): only the Euler, CrankNicolson and backward schemes are supported on a "
+                                      "moving mesh so far");
     }
     const FvView v = psi.context().view();
     scalar* d = M.ldu().diag().data();
@@ -1476,12 +1521,18 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
             });
         return M;
     }
-    if (s.kind == DdtScheme::Kind::backward && psi.nOldTimes() >= 2) {
+    // backwardDdtScheme: Euler weights on the first time step only (time
+    // index 1), even when a <field>_0 was read at the start. The first step
+    // after a restart is backward, with the old-old level a copy of the old
+    // one unless the restart's <field>_0 was read. (A registry without a time
+    // index, 0: backward once two levels exist.)
+    const long long ti = psi.context().registry().timeIndex();
+    if (s.kind == DdtScheme::Kind::backward && (ti >= 2 || (ti == 0 && psi.nOldTimes() >= 2))) {
         if (dt0 <= 0) dt0 = dt;
         const scalar c = 1 + dt / (dt + dt0);
         const scalar c00 = dt * dt / (dt0 * (dt + dt0));
         const scalar c0 = c + c00;
-        const T* oo = psi.oldOldTime().data();
+        const T* oo = psi.nOldTimes() >= 2 ? psi.oldOldTime().data() : o;
         if (v.m.V0 != v.m.V) {
             // Moving mesh: each old level fills its own volume.
             parallel_for(

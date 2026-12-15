@@ -103,6 +103,9 @@ public:
     virtual bool nuIsField() const { return false; }
     // A scalar field by name (p, nut, k, epsilon, omega, nuEff, ...), or null.
     virtual const fv::volScalarField* findScalarField(const std::string& name) const = 0;
+    // A face-flux field other than phi by name (rhoPhi of the VOF solvers),
+    // or null.
+    virtual const fv::surfaceScalarField* findSurfaceField(const std::string& /*name*/) const { return nullptr; }
     // True in compressible solvers: phi is the mass flux and nu() is not
     // the fluid's viscosity, so objects that need them refuse to run.
     virtual bool compressible() const { return false; }
@@ -158,6 +161,8 @@ public:
     // What the solver's fvOptions read from it, for options a function
     // object reads itself (scalarTransport's fvOptions); null when none.
     virtual const fv::OptionsHost* optionsHost() const { return nullptr; }
+    // True when the mesh moves (its points change during the run).
+    virtual bool meshMoving() const { return false; }
     // Two-phase solvers: the mixture's laminar kinematic viscosity field
     // (the incompressible mixture turbulence model's nu()); null otherwise.
     virtual const fv::volScalarField* mixtureNu() const { return nullptr; }

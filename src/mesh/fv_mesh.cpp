@@ -263,7 +263,7 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
 
 void FvMesh::requestV00() const {
     if (hasV00cn_ && V00cn_.size() == V_.size()) return;
-    const Array<scalar>& v0 = moving_ ? V0_ : V_;
+    const Array<scalar>& v0 = moving_ || presetV0_ ? V0_ : V_;
     V00cn_ = Array<scalar>(v0.size());
     if (v0.size() > 0) mem::copyBackendToBackend(V00cn_.data(), v0.data(), sizeof(scalar) * v0.size());
     hasV00cn_ = true;

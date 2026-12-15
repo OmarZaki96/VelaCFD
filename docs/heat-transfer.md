@@ -78,8 +78,9 @@ energy equation in h or e, continuity, RAS and LES turbulence with
     the relaxed `p_rgh`.
 - **Time schemes**: Euler and backward; buoyantPimpleFoam also
   `CrankNicolson <ocCoeff>` (as rhoPimpleFoam, with `ddt(p_rgh)` keeping its
-  own `ddt0` apart from `dpdt`'s `ddt0(p)`). Local time stepping is refused,
-  and Crank-Nicolson in the other buoyant solvers and fluid regions.
+  own `ddt0` apart from `dpdt`'s `ddt0(p)`; restarts read them back). Local
+  time stepping is refused, and Crank-Nicolson in the other buoyant solvers
+  and fluid regions.
 
 The building blocks (`BuoyantSolver::correctPressureBuoyant`,
 `addEnergySource`, `pRghFromP`, and the rho solvers' momentum, energy,
