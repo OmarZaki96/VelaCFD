@@ -4653,6 +4653,57 @@ if selected foamyHexMesh; then
     else echo "ok   foamyHexMesh_blob_again (identical)"; fi
     fhm flange 1.5625e-05 wall plate rings outlet
     fhm simpleShapes 7.2327 sphere cone domain
+    # Zone surface (meshableSide both, faceZone + cellZone inside): the
+    # porous block of straightDuctImplicit. Its cellZone must hold the
+    # block's volume (0.1 x 0.05 x 0.05 inside the duct) and its faceZone
+    # the two cross-sections of the duct (2 x 0.05 x 0.05).
+    cp -r "$TUT/incompressible/porousSimpleFoam/straightDuctImplicit" "$S/sdi"
+    chmod -R u+w "$S/sdi"
+    cp -r "$S/sdi" "$S/sdiBaffle"
+    (cd "$S/sdi" && surfaceFeatureExtract >log.surfaceFeatureExtract 2>&1) ||
+        { echo "FAIL foamyHexMesh_sdi: surfaceFeatureExtract failed"; fail=1; }
+    fhm sdi 8.75e-4 walls porosityWall front inlet outlet back
+    if [ -f "$S/sdi/log.checkMesh" ]; then
+        zv=$(awk '/Checking basic cellZone addressing/ {z = 1} z && $1 == "porosity" {print $4; exit}' "$S/sdi/log.checkMesh")
+        za=$(python3 - "$S/sdi/100/polyMesh" <<'PYEOF'
+import re, sys
+d = sys.argv[1]
+def body(f):
+    t = open(f).read()
+    return t[t.index('}', t.index('FoamFile')) + 1:]
+def items(f, pat):
+    t = body(f)
+    m = re.search(r'(\d+)\s*\(', t)
+    return re.findall(pat, t[m.end():])[:int(m.group(1))]
+pts = [tuple(map(float, x.split())) for x in items(d + '/points', r'\(([^()]*)\)')]
+faces = [list(map(int, x.split())) for x in items(d + '/faces', r'\d+\(([^()]*)\)')]
+z = re.search(r'faceLabels\s+List<label>\s*\d+\s*\(([^)]*)\)', body(d + '/faceZones')).group(1)
+area = 0.0
+for f in map(int, z.split()):
+    p = [pts[i] for i in faces[f]]
+    c = [sum(q[k] for q in p) / len(p) for k in range(3)]
+    s = [0.0, 0.0, 0.0]
+    for i in range(len(p)):
+        a = [p[i][k] - c[k] for k in range(3)]
+        b = [p[(i + 1) % len(p)][k] - c[k] for k in range(3)]
+        s = [s[0] + a[1] * b[2] - a[2] * b[1], s[1] + a[2] * b[0] - a[0] * b[2], s[2] + a[0] * b[1] - a[1] * b[0]]
+    area += 0.5 * sum(x * x for x in s) ** 0.5
+print(area)
+PYEOF
+        )
+        if awk -v v="$zv" -v a="$za" 'BEGIN { exit !(v > 0.99 * 2.5e-4 && v < 1.01 * 2.5e-4 && a > 0.99 * 5e-3 && a < 1.01 * 5e-3) }'; then
+            echo "ok   foamyHexMesh_sdi_zones (cellZone volume $zv, faceZone area $za)"
+        else
+            echo "FAIL foamyHexMesh_sdi_zones: cellZone volume '$zv' (2.5e-4), faceZone area '$za' (5e-3)"; fail=1
+        fi
+    fi
+    # Refused: a meshableSide both surface without a faceZone (a baffle).
+    sed -i '/^ *faceZone \+porosity;/d; /^ *cellZone/d; /cellZoneInside/d' "$S/sdiBaffle/system/meshDict.conformationSurfaces"
+    rc=0
+    (cd "$S/sdiBaffle" && "$BUILD/vela" foamyHexMesh >log.foamyHexMesh 2>&1) || rc=$?
+    if [ $rc = 2 ] && grep -q 'without a faceZone' "$S/sdiBaffle/log.foamyHexMesh"; then
+        echo "ok   foamyHexMesh_baffleRefused"
+    else echo "FAIL foamyHexMesh_baffleRefused: expected a refusal, got exit $rc"; fail=1; fi
     # Refused: OBJ debug output.
     sed -i 's/^\( *objOutput \+\)[a-z]*;/\1yes;/' "$S/objOutput/system/foamyHexMeshDict"
     rc=0

@@ -2211,12 +2211,24 @@ groups, `wall` by default); the mesh goes to `<endTime>/polyMesh` with an
 empty `indirectPatchFaces` face set for the tutorials' `collapseEdges`
 steps (not needed: the mesh already passes checkMesh).
 
-Refused: open surfaces, other geometry types and feature methods,
-faceZones and cellZones, `initialPointsMethod pointFile`, `objOutput yes`
-and other cell size or shape control functions. On the v1912 blob, flange
-and simpleShapes tutorials the meshes pass OpenFOAM's checkMesh (OpenFOAM's
+A closed surface with `meshableSide both` and a `faceZone` is a zone
+surface inside the domain: it gets protecting balls too, both generators
+of each pair across it become cells, and the zones follow OpenFOAM's
+rules: a cell belongs to the first zone surface that has its generator on
+the `cellZoneInside` side (`inside`, `outside` or `insidePoint`), the
+`cellZone` (when named) holds those cells, and the `faceZone` holds the
+internal faces between cells of different surfaces, flipped when the
+owner is not in the zone.
+
+Refused: open surfaces (so baffle plates such as mixerVessel's),
+`meshableSide both` without a `faceZone`, other geometry types and feature
+methods, `initialPointsMethod pointFile`, `objOutput yes` and other cell
+size or shape control functions. On the v1912 blob, flange and
+simpleShapes tutorials the meshes pass OpenFOAM's checkMesh (OpenFOAM's
 own foamyHexMesh output fails 1, 6 and 3 checks there) with the surfaces'
-enclosed volumes within 0.5%. Validated in the `foamyHexMesh` section of
+enclosed volumes within 0.5%; on porousSimpleFoam's straightDuctImplicit
+the mesh passes too, its `porosity` cellZone holds the porous block's
+volume and its faceZone the duct's two cross-sections, both within 0.01%. Validated in the `foamyHexMesh` section of
 `tests/utilities/openfoam_validation.sh`.
 
 ## extrudeMesh

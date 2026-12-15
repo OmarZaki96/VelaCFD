@@ -29,7 +29,11 @@
 //     with density 1/h^5) while the surface generators stay fixed.
 //  5. The mesh is the Voronoi diagram of the inner generators: convex
 //     polyhedral cells with planar faces.
-//  6. Cells failing checkMesh's quality tests (skewness, non-orthogonality,
+//  6. Zone surfaces (meshableSide both with a faceZone) are sampled like
+//     the boundary, but both generators of a pair across them are cells;
+//     the zones follow OpenFOAM's addZones (cellZone by generator side,
+//     faceZone between cells of different surfaces).
+//  7. Cells failing checkMesh's quality tests (skewness, non-orthogonality,
 //     concavity, determinant, non-manifold boundary edges) lose their
 //     generator, or their generator pair, and the diagram is rebuilt.
 #include "vela/utilities/foamy_hex_mesh.hpp"
@@ -575,6 +579,7 @@ struct Ball {
     int patch = -1;
     Vec3 n{};  // domain-outward surface normal (faces)
     int conform = -1, tri = -1;
+    bool zone = false;  // on a zone (meshableSide both) surface
 };
 
 struct Seed {
@@ -703,6 +708,12 @@ int run(const Options& opt) {
         bool meshInside = true;
         int patchStart = 0;
         std::vector<Vec3> dn;  // domain-outward triangle normals
+        // A zone surface (meshableSide both): inside the domain, meshed on
+        // both sides, its Voronoi faces form a faceZone and the cells on
+        // one side a cellZone.
+        bool zone = false;
+        std::string faceZone, cellZone;
+        int zoneSide = 1;  // cells inside (1) or outside (0) the surface
     };
     std::vector<Conform> conforms;
     std::vector<std::string> patchNames;
@@ -762,16 +773,43 @@ int run(const Options& opt) {
         const io::Dictionary& cd = ce->dict();
         Conform c;
         c.s = g.get();
-        if (cd.found("faceZone") || cd.found("cellZone")) io::refuse(kTool, "faceZone/cellZone in geometryToConformTo");
         const std::string side = cd.getOrDefault<std::string>("meshableSide", "inside");
         if (side == "inside")
             c.meshInside = true;
         else if (side == "outside")
             c.meshInside = false;
+        else if (side == "both")
+            c.zone = true;
         else
-            io::refuse(kTool, "meshableSide " + side + " (inside and outside are supported)");
+            io::refuse(kTool, "meshableSide " + side + " (inside, outside and both are supported)");
         if (!g->closed) io::refuse(kTool, "conforming to the open surface " + g->name);
-        for (const Vec3& n : g->normal) c.dn.push_back(c.meshInside ? n : -1.0 * n);
+        // surfaceZonesInfo: a faceZone, optionally a cellZone and the side
+        // of its cells.
+        if (cd.found("faceZone")) {
+            if (!c.zone) io::refuse(kTool, "faceZone on a surface with meshableSide " + side + " (both only)");
+            c.faceZone = cd.get<std::string>("faceZone");
+            c.cellZone = cd.getOrDefault<std::string>("cellZone", "");
+            std::string inside = "none";
+            if (cd.found("cellZoneInside"))
+                inside = cd.get<std::string>("cellZoneInside");
+            else if (cd.found("zoneInside"))
+                inside = cd.get<bool>("zoneInside") ? "inside" : "outside";
+            if (inside == "inside") {
+                c.zoneSide = 1;
+            } else if (inside == "outside") {
+                c.zoneSide = 0;
+            } else if (inside == "insidePoint") {
+                c.zoneSide = g->insideVolume(readVec(cd, "insidePoint")) ? 1 : 0;
+            } else if (inside == "none") {
+                throw std::runtime_error("Trying to use surface " + g->name +
+                                         " which has non-geometric inside selection method none");
+            } else {
+                throw std::runtime_error(inside + " is not in enumeration: 4 ( inside outside insidePoint none )");
+            }
+        } else if (c.zone) {
+            io::refuse(kTool, "meshableSide both without a faceZone (baffle surfaces)");
+        }
+        for (const Vec3& n : g->normal) c.dn.push_back(c.meshInside || c.zone ? n : -1.0 * n);
         // Features.
         const std::string method = cd.getOrDefault<std::string>("featureMethod", "none");
         // Surface edges -> triangles.
@@ -809,8 +847,13 @@ int run(const Options& opt) {
         } else if (method != "none") {
             io::refuse(kTool, "featureMethod " + method + " (extractFeatures, extendedFeatureEdgeMesh and none)");
         }
-        // Patches.
+        // Patches (none from a zone surface).
         c.patchStart = static_cast<int>(patchNames.size());
+        if (c.zone) {
+            c.patchStart = -1;
+            conforms.push_back(std::move(c));
+            continue;
+        }
         const io::Dictionary* regionsDict = cd.findDict("regions");
         for (std::size_t r = 0; r < g->regionNames.size(); ++r) {
             patchNames.push_back(g->regionNames[r]);
@@ -865,7 +908,7 @@ int run(const Options& opt) {
 
     auto inDomain = [&](const Vec3& p) {
         for (const auto& c : conforms)
-            if (c.s->insideVolume(p) != c.meshInside) return false;
+            if (!c.zone && c.s->insideVolume(p) != c.meshInside) return false;
         return true;
     };
     // A point on conformation surface `own`: on the domain boundary when
@@ -873,7 +916,7 @@ int run(const Options& opt) {
     // meshable side.
     auto onBoundary = [&](const Vec3& p, const Surface* own) {
         for (const auto& c : conforms) {
-            if (c.s == own) continue;
+            if (c.s == own || c.zone) continue;
             Vec3 hit;
             if (c.s->nearest(p, onTol * onTol, hit) >= 0) continue;
             if (c.s->insideVolume(p) != c.meshInside) return false;
@@ -881,11 +924,12 @@ int run(const Options& opt) {
         return true;
     };
     // Nearest conformation triangle: surface index, triangle.
-    auto nearestConform = [&](const Vec3& p, double range, int& ci, int& ti, Vec3& hit) {
+    auto nearestConform = [&](const Vec3& p, double range, int& ci, int& ti, Vec3& hit, bool withZones = true) {
         double best = range * range;
         ci = -1;
         ti = -1;
         for (std::size_t k = 0; k < conforms.size(); ++k) {
+            if (!withZones && conforms[k].zone) continue;
             Vec3 h;
             const int t = conforms[k].s->nearest(p, best, h);
             if (t < 0) continue;
@@ -1158,7 +1202,7 @@ int run(const Options& opt) {
         auto patchAt = [&](const Vec3& p, Vec3* n) {
             int ci, ti;
             Vec3 hit;
-            if (!nearestConform(p, 1e-3 * span + hmin, ci, ti, hit)) return -1;
+            if (!nearestConform(p, 1e-3 * span + hmin, ci, ti, hit, false)) return -1;
             const Conform& c = conforms[static_cast<std::size_t>(ci)];
             if (n) *n = c.dn[static_cast<std::size_t>(ti)];
             return c.patchStart + c.s->triRegion[static_cast<std::size_t>(ti)];
@@ -1291,7 +1335,8 @@ int run(const Options& opt) {
             b.c = cd.p;
             b.r = faceRadius(cd.p, exactSize(cd.p));
             b.kind = 2;
-            b.patch = c.patchStart + c.s->triRegion[static_cast<std::size_t>(cd.tri)];
+            b.patch = c.zone ? -1 : c.patchStart + c.s->triRegion[static_cast<std::size_t>(cd.tri)];
+            b.zone = c.zone;
             b.n = c.dn[static_cast<std::size_t>(cd.tri)];
             b.conform = cd.conform;
             b.tri = cd.tri;
@@ -1339,7 +1384,8 @@ int run(const Options& opt) {
                 b.c = hit;
                 b.tri = tri;
                 b.n = c.dn[static_cast<std::size_t>(tri)];
-                b.patch = c.patchStart + c.s->triRegion[static_cast<std::size_t>(tri)];
+                b.patch = c.zone ? -1 : c.patchStart + c.s->triRegion[static_cast<std::size_t>(tri)];
+                b.zone = c.zone;
                 b.r = faceRadius(hit, exactSize(hit));
             }
             rebuildGrid();
@@ -1359,7 +1405,8 @@ int run(const Options& opt) {
             b.c = cd.p;
             b.r = faceRadius(cd.p, exactSize(cd.p));
             b.kind = 2;
-            b.patch = c.patchStart + c.s->triRegion[static_cast<std::size_t>(cd.tri)];
+            b.patch = c.zone ? -1 : c.patchStart + c.s->triRegion[static_cast<std::size_t>(cd.tri)];
+            b.zone = c.zone;
             b.n = c.dn[static_cast<std::size_t>(cd.tri)];
             b.conform = cd.conform;
             b.tri = cd.tri;
@@ -1421,6 +1468,14 @@ int run(const Options& opt) {
                                 patch = pa[x];
                             }
                         }
+                    }
+                    // On a zone surface both generators of the pair are cells
+                    // (when inside the domain): their Voronoi face is an
+                    // internal face on the surface.
+                    if (A.zone || B.zone || C.zone) {
+                        if (!cp && inDomain(p)) seeds.push_back({p, true, {static_cast<int>(i), j, k}, -1});
+                        if (!cq && inDomain(q)) seeds.push_back({q, true, {static_cast<int>(i), j, k}, -1});
+                        continue;
                     }
                     // An unpaired generator (its partner is covered) is kept on
                     // its side: the Voronoi boundary there runs over the faces of
@@ -1834,7 +1889,7 @@ int run(const Options& opt) {
                             fc = (1.0 / static_cast<double>(fv.size())) * fc;
                             int ci, ti;
                             Vec3 hit;
-                            if (nearestConform(fc, span, ci, ti, hit))
+                            if (nearestConform(fc, span, ci, ti, hit, false))
                                 patch =
                                     conforms[static_cast<std::size_t>(ci)].patchStart +
                                     conforms[static_cast<std::size_t>(ci)].s->triRegion[static_cast<std::size_t>(ti)];
@@ -2055,6 +2110,57 @@ int run(const Options& opt) {
         start += pSize[p];
         mesh.patches.push_back(pt);
         ox.patches.push_back(patchInfos[p]);
+    }
+    // Zones (conformalVoronoiMesh::addZones): a cell belongs to the first
+    // zone surface that has its generator on the zone's side; a faceZone
+    // face is an internal face between cells of different surfaces, given
+    // to the larger surface index, flipped when its owner is not in it.
+    {
+        auto findZone = [](std::vector<io::Zone>& zs, const std::string& name, const char* type) {
+            for (std::size_t z = 0; z < zs.size(); ++z)
+                if (zs[z].name == name) return z;
+            io::Zone nz;
+            nz.name = name;
+            nz.type = type;
+            zs.push_back(nz);
+            return zs.size() - 1;
+        };
+        std::vector<int> cellSurf(cellGen.size(), -1);
+        std::vector<std::size_t> surfFaceZone(conforms.size()), surfCellZone(conforms.size(), SIZE_MAX);
+        bool anyZone = false;
+        for (std::size_t k = 0; k < conforms.size(); ++k) {
+            const Conform& c = conforms[k];
+            if (!c.zone) continue;
+            anyZone = true;
+            surfFaceZone[k] = findZone(ox.faceZones, c.faceZone, "faceZone");
+        }
+        for (std::size_t k = 0; k < conforms.size(); ++k)
+            if (conforms[k].zone && !conforms[k].cellZone.empty())
+                surfCellZone[k] = findZone(ox.cellZones, conforms[k].cellZone, "cellZone");
+        if (anyZone) {
+            for (std::size_t c = 0; c < cellGen.size(); ++c) {
+                const Vec3 g = toV(all[static_cast<std::size_t>(cellGen[c] - 4)]);
+                for (std::size_t k = 0; k < conforms.size() && cellSurf[c] < 0; ++k) {
+                    const Conform& cf = conforms[k];
+                    if (cf.zone && cf.s->insideVolume(g) == (cf.zoneSide == 1)) cellSurf[c] = static_cast<int>(k);
+                }
+                if (cellSurf[c] >= 0 && surfCellZone[static_cast<std::size_t>(cellSurf[c])] != SIZE_MAX)
+                    ox.cellZones[surfCellZone[static_cast<std::size_t>(cellSurf[c])]].labels.push_back(
+                        static_cast<label>(c));
+            }
+            for (std::size_t f = 0; f < internal.size(); ++f) {
+                const int so = cellSurf[static_cast<std::size_t>(mesh.owner[f])];
+                const int sn = cellSurf[static_cast<std::size_t>(mesh.neighbour[f])];
+                if ((so < 0 && sn < 0) || so == sn) continue;
+                io::Zone& z = ox.faceZones[surfFaceZone[static_cast<std::size_t>(std::max(so, sn))]];
+                z.labels.push_back(static_cast<label>(f));
+                z.flipMap.push_back(so != std::max(so, sn));
+            }
+            for (const io::Zone& z : ox.faceZones)
+                std::cout << "Zone " << z.name << ": " << z.labels.size() << " faces\n";
+            for (const io::Zone& z : ox.cellZones)
+                std::cout << "Zone " << z.name << ": " << z.labels.size() << " cells\n";
+        }
     }
     io::WriteOptions wo = control.writeOptions();
     const std::string outTime = io::timeName(control.endTime, control);
