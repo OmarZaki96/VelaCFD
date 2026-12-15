@@ -1,0 +1,1 @@
+- Coupled vector solves (`type coupled; solver PBiCCCG;` with vector tolerances, as in the pisoFoam cavityCoupledU tutorial), including v1912's single diagonal for all components; validated against OpenFOAM v1912 to round-off (gate `coupledSolver`).

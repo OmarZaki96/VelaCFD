@@ -6,10 +6,12 @@
 #include <type_traits>
 #include <utility>
 
+#include "vela/core/distributed.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/overset.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
 namespace vela::fv {
@@ -694,6 +696,17 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
     static const char* names3[] = {"x", "y", "z"};
     static const char* names6[] = {"xx", "xy", "xz", "yy", "yz", "zz"};
     const char* const* names = nc == 6 ? names6 : names3;
+    const bool coupledSolve = solver.controls().coupled;
+    if (coupledSolve) {
+        // OpenFOAM fvMatrix::solveCoupled, as far as it is supported.
+        if (nc != 3) {
+            io::refuse("fvSolution", "solvers/" + psi_->name() + ": type coupled for a field that is not a vector");
+        }
+        if (ctx.mesh().couplings().nGhosts > 0 || dist::active()) {
+            io::refuse("fvSolution",
+                       "solvers/" + psi_->name() + ": type coupled on a mesh with coupled or processor patches");
+        }
+    }
     if constexpr (nc == 1) {
         Array<scalar> x(n), b(n);
         componentSystem(v, diag0.data(), source_.data(), internalCoeffs_.data(), boundaryCoeffs_.data(),
@@ -725,7 +738,8 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
         // being solved (sqr(solutionD) < 0), e.g. xz and yz in x-y 2-D.
         static const int symmI[] = {0, 0, 0, 1, 1, 2}, symmJ[] = {0, 1, 2, 1, 2, 2};
         for (int d = 0; d < nc; ++d) {
-            if (nc == 3 && !ctx.solveDirection(d)) continue;
+            // The coupled solve takes every component, empty directions too.
+            if (nc == 3 && !coupledSolve && !ctx.solveDirection(d)) continue;
             if (nc == 6 && ctx.solveDirection(symmI[d]) != ctx.solveDirection(symmJ[d])) continue;
             dirs.push_back(d);
         }
@@ -739,6 +753,12 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
             componentSystem(v, diag0.data(), source_.data(), internalCoeffs_.data(), boundaryCoeffs_.data(),
                             su ? su->data() : nullptr, d, ds.back().data(), bs.back().data());
             extractComponent(psi_->internal().data(), xs.back().data(), n, d);
+        }
+        if (coupledSolve) {
+            // One diagonal for all components: the matrix diagonal plus the
+            // x component of the boundary's internal coefficients
+            // (OpenFOAM's addBoundaryDiag(diag, 0)).
+            for (std::size_t k = 1; k < ds.size(); ++k) linalg::copy(ds[k].span(), ds[0].cspan());
         }
         if constexpr (std::is_same_v<T, Vec3>) {
             // Vector jump cyclics: the jump enters the source only.
