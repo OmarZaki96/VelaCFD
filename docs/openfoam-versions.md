@@ -78,7 +78,9 @@ Other region modules are refused. In such a case:
   from its own model, no radiative fluxes).
 - `constant/<region>/thermophysicalTransport`: `eddyDiffusivity` (and
   `unityLewisEddyDiffusivity`) with `Prt` (default 0.85; v1912's default is
-  1) and the laminar `Fourier`/`unityLewisFourier`; other models are refused.
+  1; a case that still has `turbulenceProperties` and no
+  `thermophysicalTransport` keeps v1912's) and the laminar
+  `Fourier`/`unityLewisFourier`; other models are refused.
 - `constant/<region>/pRef`: p = p_rgh + rho gh + pRef (v1912 has no offset,
   so p_rgh carries the level there); gravity in `constant/<region>/g` when
   there is no `constant/g`.

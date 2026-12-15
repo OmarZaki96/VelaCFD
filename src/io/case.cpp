@@ -581,10 +581,16 @@ namespace {
 // unityLewisEddyDiffusivity, the same for one specie) is v1912's
 // alphat = rho nut/Prt, with Prt defaulting to 0.85 (v1912: 1, read from
 // the turbulence model's coefficients). Fourier/unityLewisFourier is the
-// laminar kappa/Cp. Other models are refused.
+// laminar kappa/Cp. Other models are refused. Applies to the Foundation
+// layout only (momentumTransport or thermophysicalTransport present).
 void foundationThermophysicalTransport(TurbulenceProperties& t) {
     const std::string file = (fs::path(t.file).parent_path() / "thermophysicalTransport").string();
     const bool turbulent = t.simulationType == "RAS" || t.simulationType == "LES";
+    // A case that still has v1912's turbulenceProperties (and no
+    // thermophysicalTransport) keeps v1912's Prt.
+    const bool foundationLayout =
+        fs::path(t.file).filename().string().rfind("momentumTransport", 0) == 0 || fileExists(file);
+    if (!foundationLayout) return;
     double prt = 0.85;
     if (fileExists(file)) {
         ParseOptions po;
