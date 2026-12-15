@@ -269,9 +269,12 @@ std::vector<double> entryOrBoundaryData(const io::Dictionary& d, const std::stri
         std::cout << log << key << " from \"" << bdDir + "/0/" + key << "\"\n";
     }
     if (v.size() == static_cast<std::size_t>(nc)) {
-        const std::vector<double> one = v;
-        v.clear();
-        for (label i = 0; i < n; ++i) v.insert(v.end(), one.begin(), one.end());
+        // A uniform value, expanded per face (indexed copies: GCC 13's
+        // -Warray-bounds misfires on repeated vector::insert here).
+        const auto snc = static_cast<std::size_t>(nc);
+        std::vector<double> all(static_cast<std::size_t>(n) * snc);
+        for (std::size_t k = 0; k < all.size(); ++k) all[k] = v[k % snc];
+        v.swap(all);
     }
     return v;
 }
