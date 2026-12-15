@@ -332,6 +332,8 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `rotatingWallVelocity` |  |
 | `scaledFixedValue` |  |
 | `slip` |  |
+| `semiPermeableBaffleMassFraction` | reactingFoam |
+| `semiPermeableBaffleVelocity` | reactingFoam |
 | `smoluchowskiJumpT` |  |
 | `SRFFreestreamVelocity` | SRFSimpleFoam, SRFPimpleFoam |
 | `SRFVelocity` | SRFSimpleFoam, SRFPimpleFoam |

@@ -161,6 +161,11 @@ public:
     // that correctBoundaryConditions() keeps them (calculated and
     // wall-function patches).
     static void fixPatchValues(fv::volScalarField& f, label patchi);
+    // The same for alphat = rho*nut/Prt (OpenFOAM's EddyDiffusivity
+    // correctAlphat): a plain fixed-value patch of the alphat file
+    // (fixedValue, uniformFixedValue, ...) keeps its own value, since
+    // OpenFOAM's fixed-value patch fields ignore the assignment.
+    static void fixAlphatPatchValues(fv::volScalarField& f, label patchi);
     // After nut = f(k, ...) on all faces: wall-function and calculated nut
     // patches keep the new values (fixPatchValues); fixed-value patches of
     // the nut file (fixedValue, uniformFixedValue, ...) keep their own value,

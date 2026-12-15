@@ -4,11 +4,12 @@
 // Linear eddy-viscosity base and the standard k-epsilon model, following
 // OpenFOAM v1912 kEpsilon, nutkWallFunction and epsilonWallFunction. All
 // field work runs in device kernels.
-#include <initializer_list>
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <memory>
 #include <stdexcept>
+#include <typeinfo>
 #include <utility>
 
 #include "ras_util.hpp"
@@ -384,6 +385,14 @@ void EddyViscosity::fixPatchValues(fv::volScalarField& f, label patchi) {
     const scalar* b = f.boundary().data() + mp->boundaryStart();
     scalar* rv = mp->refValue().data();
     parallel_for(mp->size(), VELA_LAMBDA(label i) { rv[i] = b[i]; });
+}
+
+void EddyViscosity::fixAlphatPatchValues(fv::volScalarField& f, label patchi) {
+    auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&f.patchField(patchi));
+    if (mp && mp->kind() == fv::MixedPatchField<scalar>::Kind::fixedValue &&
+        typeid(*mp) == typeid(fv::MixedPatchField<scalar>))
+        return;  // refValue unchanged: correctBoundaryConditions restores it
+    fixPatchValues(f, patchi);
 }
 
 void EddyViscosity::fixNutPatchValues() {

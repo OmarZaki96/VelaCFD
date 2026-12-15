@@ -1129,7 +1129,7 @@ void CompressibleInterSolver::updateAlphat() {
     parallel_for(nb, VELA_LAMBDA(label b) { ab[b] = rb[b] * tb[b] / (wp[b] > 0 ? wp[b] : Prt); });
     // Calculated and wall-function patches keep these values; the others
     // are evaluated (alphat.correctBoundaryConditions()).
-    for (label i = 0; i < alphat_->nPatches(); ++i) models::EddyViscosity::fixPatchValues(*alphat_, i);
+    for (label i = 0; i < alphat_->nPatches(); ++i) models::EddyViscosity::fixAlphatPatchValues(*alphat_, i);
     alphat_->correctBoundaryConditions();
 }
 
