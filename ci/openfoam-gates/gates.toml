@@ -499,6 +499,13 @@ script = "tests/solvers/general_bc_validation.sh"
 estimate = 90
 
 [[gate]]
+name = "turbulentInflow"
+title = "Synthetic-turbulence inlets (turbulentDFSEMInlet, turbulentDigitalFilterInlet) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/turbulent_inflow_validation.sh"
+estimate = 40
+
+[[gate]]
 name = "cavitating"
 title = "Cavitation (cavitatingFoam)"
 shard = "multiphase-b"
