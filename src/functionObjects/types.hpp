@@ -11,14 +11,14 @@
 #include <memory>
 #include <set>
 
-#include "point_interpolation.hpp"
 #include "../fv/coded/coded_library.hpp"
+#include "point_interpolation.hpp"
 #include "vela/functionObjects/function_object.hpp"
+#include "vela/fv/function1.hpp"
+#include "vela/fv/fv_options.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/lagrangian/point_interpolation.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
-#include "vela/fv/function1.hpp"
-#include "vela/fv/fv_options.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/mesh_to_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"
@@ -174,6 +174,7 @@ private:
     std::unique_ptr<fv::volVectorField> tau_;
     std::unique_ptr<fv::volScalarField> q_;  // wallHeatFlux
     std::string qrName_ = "qr";
+    bool writeFields_ = true;  // wallShearStress writeFields (OpenFOAM v2412)
     bool headerWritten_ = false;
 };
 
@@ -659,6 +660,11 @@ private:
 // streamLine: tracks of particles moving along the velocity from seed
 // points (uniform or cloud seed sets), sampled with cellPoint, written in
 // raw or vtk format to postProcessing/sets/<name>/<time>/.
+// Track direction of streamLine/wallBoundedStreamLine: the v1912
+// trackForward switch, or v2412's direction (forward | backward |
+// bidirectional); 0, 1, 2.
+int streamLineDirection(const io::Dictionary& dict);
+
 class StreamLine : public FunctionObject {
 public:
     StreamLine(Host& host, std::string name, const io::Dictionary& dict);
@@ -669,7 +675,7 @@ public:
 private:
     std::vector<std::string> fields_;
     std::string U_, format_, axis_;
-    bool forward_ = true;
+    int direction_ = 0;  // 0 forward, 1 backward, 2 bidirectional (v2412 'direction')
     label lifeTime_ = 0, nSubCycle_ = 1;
     double trackLength_ = 0;   // > 0: fixed step length
     std::vector<Vec3> seeds_;  // the seeds this processor holds
@@ -693,7 +699,7 @@ public:
 private:
     std::vector<std::string> fields_;
     std::string U_, format_, axis_;
-    bool forward_ = true;
+    int direction_ = 0;  // 0 forward, 1 backward, 2 bidirectional (v2412 'direction')
     label lifeTime_ = 0;
     std::vector<label> seedFaces_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
@@ -1766,8 +1772,7 @@ private:
     void call(int kind);
     void updateGeometry();
     int lookup(const char* name, int* nc, const double** cells, const double** boundary, const double** dims);
-    int write(const char* name, int nc, const double* cells, const double* boundary, const double* dims,
-              bool runField);
+    int write(const char* name, int nc, const double* cells, const double* boundary, const double* dims, bool runField);
     static int lookupField(void* host, const char* name, int* nc, const double** cells, const double** boundary,
                            const double** dims);
     static int writeFieldCb(void* host, const char* name, int nc, const double* cells, const double* boundary,

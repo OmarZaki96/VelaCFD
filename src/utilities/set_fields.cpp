@@ -123,6 +123,34 @@ struct FieldValue {
     std::vector<double> value;
 };
 
+// OpenFOAM Foundation setFieldsDict (defaultValues / zones): `field value;`
+// entries, the field class from the number of components.
+std::vector<FieldValue> readFoundationValues(const io::Dictionary& d) {
+    std::vector<FieldValue> out;
+    for (const io::Entry* e : d.entries()) {
+        e->markUsed();
+        FieldValue fv;
+        fv.name = e->keyword();
+        for (const io::Token& t : e->stream()) {
+            if (t.isPunct('(') || t.isPunct(')')) continue;
+            if (!t.isNumber()) throw std::runtime_error(d.path() + "/" + fv.name + ": expected a value");
+            fv.value.push_back(t.number());
+        }
+        const std::size_t n = fv.value.size();
+        fv.valueType = n == 1   ? "volScalarFieldValue"
+                       : n == 3 ? "volVectorFieldValue"
+                       : n == 6 ? "volSymmTensorFieldValue"
+                       : n == 9 ? "volTensorFieldValue"
+                                : "";
+        int nComp = 0;
+        const char* cls = classForValueType(fv.valueType, nComp);
+        if (!cls) throw std::runtime_error(d.path() + "/" + fv.name + ": 1, 3, 6 or 9 components expected");
+        fv.className = cls;
+        out.push_back(std::move(fv));
+    }
+    return out;
+}
+
 std::vector<FieldValue> readFieldValues(const io::Dictionary& parent, const std::string& key) {
     const io::TokenList& toks = parent.lookupStream(key);
     io::TokenStream ts(toks, parent.path() + "/" + key);
@@ -309,6 +337,78 @@ void printUsage() {
 
 }  // namespace
 
+// OpenFOAM Foundation (v11+) setFieldsDict: defaultValues { field value; }
+// then zones { <name> { type box|sphere|cylinder|lookup; zoneType cell|face;
+// ...; values { field value; } } }. Cells (faces) are selected by their
+// centres; lookup takes the cellZone (faceZone) of that name.
+void setFoundationZones(const io::Dictionary& dict, const io::Case& c, const PolyMesh& mesh, const MeshGeometry& geo,
+                        SetFields& sf) {
+    std::cout << "Setting field default values\n";
+    if (const io::Dictionary* dv = dict.findDict("defaultValues"))
+        for (const auto& fv : readFoundationValues(*dv)) sf.apply(fv, nullptr, nullptr);
+    std::cout << "\nSetting field zone values\n";
+    const io::Dictionary* zones = dict.findDict("zones");
+    if (!zones) return;
+    for (const io::Entry* ze : zones->entries()) {
+        if (!ze->isDict()) continue;
+        ze->markUsed();
+        const io::Dictionary& z = ze->dict();
+        const std::string type = z.get<std::string>("type");
+        const std::string zoneType = z.getOrDefault<std::string>("zoneType", "cell");
+        if (zoneType != "cell" && zoneType != "face")
+            io::refuse("setFields", z.path() + ": zoneType " + zoneType + " (cell and face are supported)");
+        const bool faces = zoneType == "face";
+        const label n = faces ? mesh.nFaces() : mesh.nCells;
+        const auto centre = [&](label i) { return faces ? geo.faceCentres[i] : geo.cellCentres[i]; };
+        std::vector<char> sel(static_cast<std::size_t>(n), 0);
+        if (type == "box") {
+            Vec3 lo, hi;
+            if (z.found("box")) {
+                io::TokenStream ts(z.lookupStream("box"), z.path() + "/box");
+                io::readValue(ts, lo);
+                io::readValue(ts, hi);
+            } else {
+                lo = z.get<Vec3>("min");
+                hi = z.get<Vec3>("max");
+            }
+            for (label i = 0; i < n; ++i) {
+                const Vec3 x = centre(i);
+                sel[i] = x.x >= lo.x && x.x <= hi.x && x.y >= lo.y && x.y <= hi.y && x.z >= lo.z && x.z <= hi.z;
+            }
+        } else if (type == "sphere") {
+            const Vec3 o = z.get<Vec3>("centre");
+            const double r = z.get<double>("radius");
+            for (label i = 0; i < n; ++i) sel[i] = magSqr(centre(i) - o) <= r * r;
+        } else if (type == "cylinder") {
+            const Vec3 p1 = z.get<Vec3>("point1"), p2 = z.get<Vec3>("point2");
+            const double r = z.get<double>("radius");
+            const Vec3 axis = p2 - p1;
+            const double L2 = magSqr(axis);
+            for (label i = 0; i < n; ++i) {
+                const Vec3 d = centre(i) - p1;
+                const double s = dot(d, axis);
+                sel[i] = s >= 0 && s <= L2 && magSqr(d) - s * s / L2 <= r * r;
+            }
+        } else if (type == "lookup") {
+            const auto& zl = faces ? c.meshExtras().faceZones : c.meshExtras().cellZones;
+            bool found = false;
+            for (const auto& mz : zl) {
+                if (mz.name != ze->keyword()) continue;
+                found = true;
+                for (label i : mz.labels) sel[i] = 1;
+            }
+            if (!found) throw std::runtime_error(z.path() + ": no " + zoneType + "Zone named " + ze->keyword());
+        } else {
+            io::refuse("setFields",
+                       z.path() + ": zone type " + type + " (box, sphere, cylinder, lookup are supported)");
+        }
+        std::cout << "    " << ze->keyword() << ": " << type << " " << zoneType << " zone\n";
+        const io::Dictionary* vals = z.findDict("values");
+        if (!vals) throw std::runtime_error(z.path() + ": values expected");
+        for (const auto& fv : readFoundationValues(*vals)) sf.apply(fv, faces ? nullptr : &sel, faces ? &sel : nullptr);
+    }
+}
+
 int runSetFields(const std::vector<std::string>& args) {
     std::string caseDir = ".", dictPath;
     for (std::size_t i = 0; i < args.size(); ++i) {
@@ -335,6 +435,11 @@ int runSetFields(const std::vector<std::string>& args) {
         const io::Dictionary dict = io::readDictionary(dictPath, c.parseOptions());
 
         SetFields sf(c, geo, start.name);
+        if (dict.found("zones") || dict.found("defaultValues")) {
+            setFoundationZones(dict, c, mesh, geo, sf);
+            std::cout << "\nEnd\n";
+            return 0;
+        }
         std::cout << "Setting field default values\n";
         if (dict.found("defaultFieldValues"))
             for (const auto& fv : readFieldValues(dict, "defaultFieldValues")) sf.apply(fv, nullptr, nullptr);
