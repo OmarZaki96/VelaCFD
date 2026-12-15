@@ -241,6 +241,30 @@ std::vector<Vec3> facePoints(const PolyMesh& m, label f) {
     return p;
 }
 
+// Edge neighbours of the faces of a patch (local face indices).
+std::vector<std::vector<label>> patchFaceNeighbours(const PolyMesh& m, const Patch& p) {
+    std::unordered_map<unsigned long long, std::vector<label>> edgeFaces;
+    for (label i = 0; i < p.size; ++i) {
+        const label f = p.start + i;
+        const label n = m.faceSize(f);
+        for (label k = 0; k < n; ++k) {
+            label a = m.face(f)[k], b = m.face(f)[(k + 1) % n];
+            if (a > b) std::swap(a, b);
+            edgeFaces[(static_cast<unsigned long long>(a) << 32) | static_cast<unsigned long long>(b)].push_back(i);
+        }
+    }
+    std::vector<std::vector<label>> nbr(static_cast<std::size_t>(p.size));
+    for (const auto& e : edgeFaces)
+        for (label a : e.second)
+            for (label b : e.second)
+                if (a != b) nbr[static_cast<std::size_t>(a)].push_back(b);
+    for (auto& v : nbr) {
+        std::sort(v.begin(), v.end());
+        v.erase(std::unique(v.begin(), v.end()), v.end());
+    }
+    return nbr;
+}
+
 // A periodic image of the neighbour patch (cyclicPeriodicAMI): the
 // transform of the periodic patch (OpenFOAM transformPosition: the rotation
 // about the rotation centre, or minus the separation) applied k times, its
@@ -295,7 +319,10 @@ std::vector<Overlap> amiOverlaps(const PolyMesh& mesh, const MeshGeometry& g, co
     }
     meanSize = nPoly > 0 ? meanSize / nPoly : 1;
     const double h = std::max(meanSize, 1e-300);
-    const double tol = 1e-6 * h;
+    // Snapped surfaces leave small normal gaps between the two sides: the
+    // candidate boxes are padded by 1% of the face size (the overlap is a
+    // projection, so the gap itself does not matter).
+    const double tol = 1e-2 * h;
     auto key = [&](long i, long j, long k) { return (i * 73856093) ^ (j * 19349663) ^ (k * 83492791); };
     auto cellOf = [&](scalar v, scalar lo) { return long(std::floor((double(v) - double(lo)) / h)); };
     std::unordered_map<long, std::vector<label>> grid;
@@ -307,7 +334,7 @@ std::vector<Overlap> amiOverlaps(const PolyMesh& mesh, const MeshGeometry& g, co
                     grid[key(i0, j0, k0)].push_back(j);
     }
 
-    std::vector<Overlap> out;
+    std::vector<Overlap> all_;
     std::vector<label> cand;
     const bool pIsSource = &p < &nb;  // both are entries of mesh.patches
     for (label i = 0; i < p.size; ++i) {
@@ -352,9 +379,75 @@ std::vector<Overlap> amiOverlaps(const PolyMesh& mesh, const MeshGeometry& g, co
             // 1e-6 of the source face: the face of the owner patch (the
             // lower patch index), on both sides of the pair.
             const double magSrc = pIsSource ? double(magSf) : double(mag(g.faceAreas[nb.start + j]));
-            if (a > 1e-6 * magSrc) out.push_back({i, j, a});
+            if (a > 1e-6 * magSrc) all_.push_back({i, j, a});
         }
     }
+    // OpenFOAM's faceAreaWeightAMI walks the target faces of each source
+    // face as an advancing front from a seed: only target faces that
+    // overlap are expanded, and an edge neighbour joins the front only if
+    // its normal is within 89 degrees of the face it is reached from
+    // (AMIMethod::appendNbrFaces). Overlaps across sharp patch edges (a
+    // cylinder side against its end cap) are therefore never counted.
+    // Seed: the overlapping target face nearest the source face centre
+    // (among those within 89 degrees of the source face).
+    const scalar cos89 = std::cos(scalar(89) * scalar(3.14159265358979323846) / scalar(180));
+    // Source face s, target face t of a pair; target normals and
+    // adjacency on the target patch.
+    std::vector<Vec3> nbNormal(static_cast<std::size_t>(nPoly));
+    for (label j = 0; j < nPoly; ++j) nbNormal[static_cast<std::size_t>(j)] = polygonNormal(nbPoly[j]);
+    auto pNormal = [&](label i) { return g.faceAreas[p.start + i] / mag(g.faceAreas[p.start + i]); };
+    const std::vector<std::vector<label>> tgtNbr =
+        pIsSource ? patchFaceNeighbours(mesh, nb) : patchFaceNeighbours(mesh, p);
+    auto tgtNormal = [&](label t) { return pIsSource ? nbNormal[static_cast<std::size_t>(t)] : pNormal(t); };
+    auto srcNormal = [&](label s) { return pIsSource ? pNormal(s) : nbNormal[static_cast<std::size_t>(s)]; };
+    std::vector<Vec3> nbCentre(static_cast<std::size_t>(nPoly));
+    for (label j = 0; j < nPoly; ++j) {
+        Vec3 c{0, 0, 0};
+        for (const Vec3& x : nbPoly[j]) c += x;
+        nbCentre[static_cast<std::size_t>(j)] = c / scalar(nbPoly[j].size());
+    }
+    auto pCentre = [&](label i) { return g.faceCentres[p.start + i]; };
+    auto tgtCentre = [&](label t) { return pIsSource ? nbCentre[static_cast<std::size_t>(t)] : pCentre(t); };
+    auto srcCentre = [&](label s) { return pIsSource ? pCentre(s) : nbCentre[static_cast<std::size_t>(s)]; };
+    std::unordered_map<label, std::vector<std::size_t>> bySource;
+    for (std::size_t k = 0; k < all_.size(); ++k) bySource[pIsSource ? all_[k].i : all_[k].j].push_back(k);
+    std::vector<char> keep(all_.size(), 0);
+    std::unordered_map<label, std::size_t> pairOf;
+    std::vector<label> front;
+    std::unordered_map<label, char> visited;
+    for (auto& [src, ks] : bySource) {
+        pairOf.clear();
+        for (std::size_t k : ks) pairOf[pIsSource ? all_[k].j : all_[k].i] = k;
+        const Vec3 ns = srcNormal(src);
+        std::size_t seed = ks[0];
+        double best = std::numeric_limits<double>::max();
+        const Vec3 xs = srcCentre(src);
+        for (std::size_t k : ks) {
+            const label t = pIsSource ? all_[k].j : all_[k].i;
+            if (std::abs(dot(ns, tgtNormal(t))) <= cos89) continue;
+            const double d = double(magSqr(tgtCentre(t) - xs));
+            if (d < best) best = d, seed = k;
+        }
+        visited.clear();
+        front.assign(1, pIsSource ? all_[seed].j : all_[seed].i);
+        visited[front[0]] = 1;
+        while (!front.empty()) {
+            const label t = front.back();
+            front.pop_back();
+            const auto it = pairOf.find(t);
+            if (it == pairOf.end()) continue;  // no overlap: not expanded
+            keep[it->second] = 1;
+            const Vec3 nt = tgtNormal(t);
+            for (label u : tgtNbr[static_cast<std::size_t>(t)]) {
+                if (visited.count(u)) continue;
+                visited[u] = 1;
+                if (dot(nt, tgtNormal(u)) > cos89) front.push_back(u);
+            }
+        }
+    }
+    std::vector<Overlap> out;
+    for (std::size_t k = 0; k < all_.size(); ++k)
+        if (keep[k]) out.push_back(all_[k]);
     return out;
 }
 
