@@ -487,6 +487,7 @@ std::vector<std::string> availableTypes() {
                                   "energyTransport",
                                   "ensightWrite",
                                   "enstrophy",
+                                  "externalCoupled",
                                   "extractEulerianParticles",
                                   "fieldAverage",
                                   "fieldCoordinateSystemTransform",
@@ -637,6 +638,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "solverInfo") return std::make_unique<SolverInfo>(host, name, dict, false);
     if (type == "residuals") return std::make_unique<SolverInfo>(host, name, dict, true);
     if (type == "yPlus") return std::make_unique<WallFunctionObject>(host, name, dict, WallFunctionObject::Kind::yPlus);
+    if (type == "externalCoupled") return std::make_unique<ExternalCoupledFunctionObject>(host, name, dict);
     if (type == "wallHeatFlux") {
         return std::make_unique<WallFunctionObject>(host, name, dict, WallFunctionObject::Kind::wallHeatFlux);
     }

@@ -562,6 +562,13 @@ script = "tests/solvers/expr_bc_validation.sh"
 estimate = 3
 
 [[gate]]
+name = "externalCoupledSingleRegion"
+title = "externalCoupled with externalCoupledTemperature in rhoPimpleFoam against OpenFOAM"
+shard = "compressible-2"
+script = "tests/solvers/external_coupled_validation.sh"
+estimate = 4
+
+[[gate]]
 name = "energyJump"
 title = "energyJump (jump-cyclic temperatures in rhoPimpleFoam) against OpenFOAM"
 shard = "compressible-2"

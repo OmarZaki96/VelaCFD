@@ -3939,6 +3939,83 @@ std::vector<std::pair<std::string, std::string>> SyringePressurePatchField::stat
     return {{"ams", buf}};
 }
 
+// --------------------------------------- externalCoupled(Temperature)
+namespace {
+
+PatchFieldSpec<scalar> externalCoupledSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s,
+                                           const std::string& type) {
+    const Patch& p = ctx.patches()[static_cast<std::size_t>(patchi)];
+    if (type == "externalCoupledTemperature" && s.refValue.empty()) {
+        // v1912: the value (else the cells' values), zero gradient, value
+        // fraction 1.
+        if (s.value.empty() && p.size > 0)
+            io::refuse("externalCoupledTemperature",
+                       "patch " + p.name + ": externalCoupledTemperature without a value or refValue entry");
+        s.refValue = s.value.empty() ? std::vector<scalar>(1, scalar(0)) : s.value;
+        s.refGradient = {scalar(0)};
+        s.valueFraction = {scalar(1)};
+    }
+    return s;
+}
+
+std::string coefficientText(const std::vector<scalar>& v) {
+    char buf[64];
+    bool same = true;
+    for (std::size_t k = 1; k < v.size(); ++k) same = same && v[k] == v[0];
+    if (v.empty() || same) {
+        std::snprintf(buf, sizeof(buf), "uniform %.17g", v.empty() ? 0.0 : static_cast<double>(v[0]));
+        return buf;
+    }
+    std::string text = "nonuniform List<scalar> " + std::to_string(v.size()) + "(";
+    for (std::size_t k = 0; k < v.size(); ++k) {
+        std::snprintf(buf, sizeof(buf), k ? " %.17g" : "%.17g", static_cast<double>(v[k]));
+        text += buf;
+    }
+    return text + ")";
+}
+
+}  // namespace
+
+ExternalCoupledMixedPatchField::ExternalCoupledMixedPatchField(const FvContext& ctx, label patchi,
+                                                               const PatchFieldSpec<scalar>& spec,
+                                                               const std::string& type)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, externalCoupledSpec(ctx, patchi, spec, type), type),
+      temperature_(type == "externalCoupledTemperature") {
+    if (!temperature_ || !spec.dict) return;
+    const io::Dictionary& d = *spec.dict;
+    const Patch& p = ctx.patches()[static_cast<std::size_t>(patchi)];
+    if (d.found("outputTemperature")) {
+        const std::string o = d.get<std::string>("outputTemperature");
+        if (o != "wall" && o != "fluid")
+            throw std::runtime_error("patch " + p.name + ": outputTemperature " + o + " (expected wall or fluid)");
+        fluidOutput_ = o == "fluid";
+    }
+    const std::string r = d.getOrDefault<std::string>("htcRefTemperature", "cell");
+    if (r != "cell" && r != "user")
+        throw std::runtime_error("patch " + p.name + ": htcRefTemperature " + r + " (expected cell or user)");
+    userRef_ = r == "user";
+    if (userRef_) Tref_ = static_cast<scalar>(d.get<double>("Tref"));
+    for (const char* k : {"refValue", "refGradient", "valueFraction", "Tref"})
+        if (const io::Entry* e = d.findEntry(k)) e->markUsed();
+}
+
+std::vector<std::pair<std::string, std::string>> ExternalCoupledMixedPatchField::stateEntries() const {
+    std::vector<std::pair<std::string, std::string>> out = {
+        {"refValue", coefficientText(refValue().toHost())},
+        {"refGradient", coefficientText(refGrad().toHost())},
+        {"valueFraction", coefficientText(valueFraction().toHost())}};
+    if (temperature_) {
+        out.emplace_back("outputTemperature", fluidOutput_ ? "fluid" : "wall");
+        out.emplace_back("htcRefTemperature", userRef_ ? "user" : "cell");
+        if (userRef_) {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%.17g", static_cast<double>(Tref_));
+            out.emplace_back("Tref", buf);
+        }
+    }
+    return out;
+}
+
 // --------------------------------------- fixedPressureCompressibleDensity
 FixedPressureCompressibleDensityPatchField::FixedPressureCompressibleDensityPatchField(
     const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec)

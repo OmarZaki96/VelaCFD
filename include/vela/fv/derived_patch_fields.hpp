@@ -1301,6 +1301,28 @@ private:
     std::string dictName_;
 };
 
+// externalCoupled and externalCoupledTemperature: mixed conditions whose
+// coefficients the externalCoupled function object sets from the external
+// program's files (vela/solvers/external_coupled.hpp). As v1912,
+// externalCoupledTemperature without refValue starts from the value with
+// refGradient 0 and valueFraction 1; outputTemperature (wall|fluid) and
+// htcRefTemperature (cell|user, Tref) choose the temperatures it reports.
+// The coefficients are written back.
+class ExternalCoupledMixedPatchField : public MixedPatchField<scalar> {
+public:
+    ExternalCoupledMixedPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec,
+                                   const std::string& type);
+    std::vector<std::pair<std::string, std::string>> stateEntries() const override;
+    bool temperature() const { return temperature_; }
+    bool fluidOutput() const { return fluidOutput_; }
+    bool userReference() const { return userRef_; }
+    scalar Tref() const { return Tref_; }
+
+private:
+    bool temperature_ = false, fluidOutput_ = false, userRef_ = false;
+    scalar Tref_ = 0;
+};
+
 void wedgeTransforms(const Vec3& wedgeNormal, Tensor& faceT, Tensor& cellT);
 // Rotation tensor taking unit vector a to unit vector b (R . a = b).
 Tensor rotationTensor(const Vec3& a, const Vec3& b);
