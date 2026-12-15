@@ -996,7 +996,7 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
                 writeText(p, s);
             }
         }
-        std::cout << "End\n";
+        std::cout << "End\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela surfaceFeatureExtract):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

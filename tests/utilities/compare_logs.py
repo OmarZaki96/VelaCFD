@@ -7,7 +7,8 @@ usage: compare_logs.py <openfoam log> <vela log>
 
 Both are compared from their "Create time" line on (OpenFOAM's banner
 before it differs), with each log's case directory (the log's own
-directory) written as <case> and trailing blank lines dropped."""
+directory) written as <case> and trailing blank lines dropped. A log
+without "Create time" is compared from the end of OpenFOAM's banner."""
 
 import os
 import sys
@@ -21,6 +22,12 @@ def tail(path):
         if line == "Create time":
             lines = lines[i:]
             break
+    else:
+        # No Time created the usual way (mergeMeshes): after the banner.
+        for i, line in enumerate(lines):
+            if line.startswith("// * * * "):
+                lines = lines[i + 1:]
+                break
     out = [line.replace(case, "<case>") for line in lines]
     while out and not out[-1]:
         out.pop()

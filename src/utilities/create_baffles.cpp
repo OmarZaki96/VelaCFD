@@ -966,7 +966,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         fs::create_directories(fdir, ec);
         for (const auto& [name, f] : fields)
             io::writeField((fdir / name).string(), f, (fs::path(timeName) / regionPath).string(), wo);
-        std::cout << "End\n";
+        std::cout << "End\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela createBaffles):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

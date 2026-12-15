@@ -2905,6 +2905,8 @@ merge_pair() {  # name dir sub expect args...
         echo "FAIL $name: vela mergeMeshes failed:"; tail -3 "$WORK/$name.vela/$sub/log.mergeMeshes"; fail=1; return; fi
     local res ok=1
     res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.mergeMeshes) || ok=0
+    [ $ok = 0 ] || res=$(python3 "$HERE/compare_logs.py" "$WORK/$name.of/$sub/log.mergeMeshes" \
+        "$WORK/$name.vela/$sub/log.mergeMeshes") || ok=0
     if [ "$expect" != fail ]; then
         if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
         else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi

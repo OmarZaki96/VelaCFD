@@ -432,7 +432,7 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
         std::cout << "Writing subsetted mesh and fields to time " << outTime << "\n";
         fs::create_directories(root / outTime, ec);
         for (const auto& [name, f] : fields) io::writeField((root / outTime / name).string(), f, outTime, wo);
-        std::cout << "\nEnd\n";
+        std::cout << "\nEnd\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela subsetMesh):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

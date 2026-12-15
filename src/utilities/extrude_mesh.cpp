@@ -389,7 +389,7 @@ int extrudeSurface(const io::Dictionary& dict, const fs::path& root, const std::
     io::WriteOptions wo = io::readControlDict(caseDir).writeOptions();
     wo.pointsMinPrecision = 0;
     const fs::path outDir = root / "constant" / "polyMesh";
-    std::cout << "Writing mesh to \"" << outDir.string() << "\"\n\nEnd\n";
+    std::cout << "Writing mesh to \"" << outDir.string() << "\"\n\nEnd\n\n";
     io::writePolyMesh(out, outDir.string(), wo, &ox, "constant/polyMesh");
     io::writeZones({}, (outDir / "cellZones").string(), "regIOobject", "cellLabels", wo, "constant/polyMesh");
     io::writeZones({}, (outDir / "faceZones").string(), "regIOobject", "faceLabels", wo, "constant/polyMesh");
@@ -864,7 +864,7 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
             text += io::fileFooter();
             io::writeFileContents((outDir / "sets" / "addedCells").string(), text, wo.compress);
         }
-        std::cout << "End\n";
+        std::cout << "End\n\n";
         if (ox.cellZones.empty())
             io::writeZones({}, (outDir / "cellZones").string(), "regIOobject", "cellLabels", wo, "constant/polyMesh");
         if (ox.faceZones.empty())

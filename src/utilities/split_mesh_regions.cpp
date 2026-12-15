@@ -389,7 +389,7 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
                 io::writeField((fdir / name).string(), o, start.name + "/" + rname, wo);
             }
         }
-        std::cout << "\nEnd\n";
+        std::cout << "\nEnd\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela splitMeshRegions):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
