@@ -1902,6 +1902,38 @@ SurfaceFilm::WallData SurfaceFilm::wallData() const {
     return w;
 }
 
+std::vector<double> SurfaceFilm::primaryPatchAlpha() const {
+    const Impl& im = *impl_;
+    const Patch& cp = im.patch(im.coupled);
+    const Patch& pp = im.pctx.patches()[static_cast<std::size_t>(im.primPatch)];
+    const std::vector<scalar> ab = im.alpha->boundary().toHost();
+    const std::vector<label> pf = im.primFace.toHost();
+    std::vector<double> out(static_cast<std::size_t>(pp.size), 0.0);
+    for (label k = 0; k < cp.size; ++k)
+        out[static_cast<std::size_t>(pf[static_cast<std::size_t>(k)] - pp.start)] =
+            ab[static_cast<std::size_t>(cp.start + k - im.ctx->nInternalFaces())];
+    return out;
+}
+
+std::vector<double> SurfaceFilm::primaryPatchUs() const {
+    const Impl& im = *impl_;
+    const Patch& cp = im.patch(im.coupled);
+    const Patch& pp = im.pctx.patches()[static_cast<std::size_t>(im.primPatch)];
+    const std::vector<Vec3> u = im.U->internal().toHost();
+    const std::vector<label> pf = im.primFace.toHost();
+    const std::vector<label>& own = im.hOwner;
+    const scalar s2 = static_cast<scalar>(std::sqrt(2.0));
+    std::vector<double> out(3 * static_cast<std::size_t>(pp.size), 0.0);
+    for (label k = 0; k < cp.size; ++k) {
+        const Vec3 us = s2 * u[static_cast<std::size_t>(own[static_cast<std::size_t>(cp.start + k)])];
+        const std::size_t j = static_cast<std::size_t>(pf[static_cast<std::size_t>(k)] - pp.start);
+        out[3 * j] = us.x;
+        out[3 * j + 1] = us.y;
+        out[3 * j + 2] = us.z;
+    }
+    return out;
+}
+
 std::vector<scalar> SurfaceFilm::primaryPatchDelta() const {
     const Impl& im = *impl_;
     const Patch& cp = im.patch(im.coupled);

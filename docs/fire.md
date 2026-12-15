@@ -169,7 +169,14 @@ patch (`filmDeltaDry`, `filmDeltaWet`, `convectiveScaling`, `qr`): with
 takes the film temperature by convection (the film's wall heat transfer
 coefficient, `ratio`) and the gas radiation (`1 - ratio`) as v1912 does. The
 film temperature `Tf` may be `mappedField` from the panel's `T` on that patch
-(`nearestPatchFace`), and `inletOutlet` on the film's other patches.
+(`nearestPatchFace`), and `inletOutlet` on the film's other patches. The
+gas velocity on that patch may be `filmPyrolysisVelocityCoupled` (`phi`,
+`rho`) instead of `mappedFlowRate`: the film's surface velocity where it is
+wet (its `alpha`), the panel's outgassing velocity `-phiGas/(rho magSf)`
+along the face normal elsewhere. `filmPyrolysisTemperatureCoupled` is not
+supported: every coupled panel-side condition of v1912 requires the gas
+temperature on the patch to be of its own type, so a gas temperature of
+that type cannot be coupled to a solved panel.
 
 ## Not yet supported
 

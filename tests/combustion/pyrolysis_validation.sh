@@ -380,6 +380,24 @@ if [ -d "$FS" ] && { [ -z "${VELA_CASES:-}" ] || [[ $name =~ $VELA_CASES ]]; }; 
     for k in hf '"(Uf|deltaf\*rhof)"' deltaf; do fd -entry "solvers/$k" -set "$F" "$c/system/filmRegion/fvSolution"; done
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
+    # The same panel with the gas velocity on the wall from the film and the
+    # pyrolysis gas (filmPyrolysisVelocityCoupled instead of mappedFlowRate).
+    cu="$WORK/${name}FilmVelocity"
+    vu="${cu}_vela"
+    rm -rf "${cu:?}" "${vu:?}"
+    cp -r "$c" "$cu"
+    fd -entry boundaryField/region0_to_pyrolysisRegion_coupledWall \
+        -set '{ type filmPyrolysisVelocityCoupled; value uniform (0 0 0); }' "$cu/0/U"
+    # k converges in one iteration here, and on the CI runners (not
+    # locally) OpenFOAM's PBiCGStab and PBiCG both stop on a floating-point
+    # trap in that solve. OpenFOAM runs this variant with FOAM_SIGFPE=false;
+    # a non-finite value it leaves fails the comparison.
+    fd -entry 'solvers/"(U|Yi|k|h|omega)"' -remove "$cu/system/fvSolution"
+    fd -entry 'solvers/"(U|Yi|k|h|omega)Final"' -remove "$cu/system/fvSolution"
+    fd -entry 'solvers/"(U|Yi|h|omega)"' -set "$B" "$cu/system/fvSolution"
+    fd -entry 'solvers/"(U|Yi|h|omega)Final"' -set "$B" "$cu/system/fvSolution"
+    fd -entry 'solvers/"k(|Final)"' -set "${B/PBiCGStab/PBiCG}" "$cu/system/fvSolution"
+    cp -r "$cu" "$vu"
     (cd "$c" && fireFoam > log.fireFoam 2>&1) || { echo "$name: fireFoam failed"; tail "$c/log.fireFoam"; exit 1; }
     echo "== $name"
     if vela "$v" "$v/log.vela"; then
@@ -400,6 +418,21 @@ if [ -d "$FS" ] && { [ -z "${VELA_CASES:-}" ] || [[ $name =~ $VELA_CASES ]]; }; 
         fi
     else
         echo "$name: vela failed"; tail "$v/log.vela"; fail=1
+    fi
+    (cd "$cu" && FOAM_SIGFPE=false fireFoam > log.fireFoam 2>&1) ||
+        { echo "${name}FilmVelocity: fireFoam failed"; tail -n 60 "$cu/log.fireFoam"; exit 1; }
+    echo "== ${name}FilmVelocity"
+    if vela "$vu" "$vu/log.vela"; then
+        compareFilm "$vu" "$cu" || fail=1
+        # Control: the mappedFlowRate run above against this one.
+        if [ -f "$v/log.vela" ] && compareFilm "$v" "$cu" > "$vu/control.txt"; then
+            echo "  must-fail control (mappedFlowRate instead): PASSED the comparison, so the gate cannot see the change"
+            fail=1
+        else
+            echo "  must-fail control (mappedFlowRate instead): detected (as required)"
+        fi
+    else
+        echo "${name}FilmVelocity: vela failed"; tail "$vu/log.vela"; fail=1
     fi
 fi
 

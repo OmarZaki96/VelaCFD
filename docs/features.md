@@ -286,6 +286,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `fanPressure` |  |
 | `filmHeightInletVelocity` | surface-film region inlets |
 | `filmPyrolysisRadiativeCoupledMixed` | fireFoam with a surface film over a pyrolysis region |
+| `filmPyrolysisVelocityCoupled` | fireFoam with a surface film over a pyrolysis region |
 | `fixedFluxExtrapolatedPressure` |  |
 | `fixedFluxPressure` |  |
 | `fixedGradient` |  |

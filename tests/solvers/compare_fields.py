@@ -86,6 +86,11 @@ def main():
             print(f"  {name}: size {len(A)} vs {len(B)}  FAILED")
             ok = False
             continue
+        bad = sum(1 for v in A + B for x in v if not math.isfinite(x))
+        if bad:
+            print(f"  {name}: {bad} values that are not finite  FAILED")
+            ok = False
+            continue
         if l2:
             ref = math.sqrt(sum(x * x for v in B for x in v)) or 1.0
             err = math.sqrt(sum((x - y) ** 2 for u, v in zip(A, B) for x, y in zip(u, v)))
