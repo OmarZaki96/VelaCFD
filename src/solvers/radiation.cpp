@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <stdexcept>
 
+#include "laser_dtrm.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_options.hpp"
@@ -2751,12 +2752,14 @@ std::unique_ptr<Radiation> Radiation::New(const fv::FvContext& ctx, const io::Ca
         log << "Radiation model not active: radiation off\nSelecting radiationModel none\n";
         return nullptr;
     }
-    if (model != "P1" && model != "fvDOM" && model != "viewFactor" && model != "solarLoad")
-        io::refuse("radiation",
-                   file + ": radiation model " + model + " (P1, fvDOM, viewFactor and solarLoad are supported)");
+    if (model != "P1" && model != "fvDOM" && model != "viewFactor" && model != "solarLoad" && model != "laserDTRM")
+        io::refuse("radiation", file + ": radiation model " + model +
+                                    " (P1, fvDOM, viewFactor, solarLoad and laserDTRM are supported)");
     const long long freq = std::max<long long>(1, d.getOrDefault<std::int64_t>("solverFreq", 1));
     std::unique_ptr<Radiation> r;
-    if (model == "solarLoad")
+    if (model == "laserDTRM")
+        r = makeLaserDTRM(ctx, c, schemes, thermo, log, d, freq);
+    else if (model == "solarLoad")
         r = std::make_unique<SolarLoad>(ctx, c, log, d, freq);
     else if (model == "viewFactor")
         r = std::make_unique<ViewFactor>(ctx, c, startTime, thermo, log, d, freq);
