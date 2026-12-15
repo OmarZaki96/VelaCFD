@@ -12,6 +12,7 @@
 #include <stdexcept>
 
 #include "vela/core/foam_eigen.hpp"
+#include "vela/fv/boundary_data.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/dictionary.hpp"
@@ -231,67 +232,13 @@ struct Eddy {
     }
 };
 
-// A list file of constant/boundaryData: optional FoamFile header, then
-// N ( values ), each value a number or a parenthesised tuple.
-std::vector<double> readBoundaryDataList(const std::string& path, int nc) {
-    const io::TokenList toks = io::tokenize(io::readFileContents(path), path);
-    std::size_t i = 0;
-    if (i < toks.size() && toks[i].isWord("FoamFile")) {
-        int depth = 0;
-        for (++i; i < toks.size(); ++i) {
-            if (toks[i].isPunct('{')) ++depth;
-            if (toks[i].isPunct('}') && --depth == 0) {
-                ++i;
-                break;
-            }
-        }
-    }
-    std::vector<double> v;
-    bool open = false;
-    for (; i < toks.size(); ++i) {
-        const io::Token& t = toks[i];
-        if (!open) {
-            if (t.isPunct('(')) open = true;
-            continue;  // the count
-        }
-        if (t.isNumber()) v.push_back(t.number());
-    }
-    if (v.size() % static_cast<std::size_t>(nc) != 0) throw std::runtime_error(path + ": malformed list");
-    return v;
-}
+std::vector<double> readBoundaryDataList(const std::string& path, int nc) { return boundary_data::readList(path, nc); }
 
-// pointToPointPlanarInterpolation with nearestOnly (mapMethod nearestCell):
-// matchPoints with an unlimited tolerance, i.e. the nearest sample point,
-// candidates in order of distance from the samples' mean (stable).
+// pointToPointPlanarInterpolation with nearestOnly (mapMethod nearestCell).
 std::vector<label> nearestSamples(const std::vector<D3>& Cf, const std::string& pointsFile) {
-    const std::vector<double> sp = readBoundaryDataList(pointsFile, 3);
-    const std::size_t ns = sp.size() / 3;
-    std::vector<D3> src(ns);
-    for (std::size_t j = 0; j < ns; ++j) src[j] = {sp[3 * j], sp[3 * j + 1], sp[3 * j + 2]};
-    D3 o;
-    for (const D3& q : src) o = o + q;
-    o = D3{o.x / double(ns), o.y / double(ns), o.z / double(ns)};
-    std::vector<double> m1(ns);
-    for (std::size_t j = 0; j < ns; ++j) {
-        const D3 dd = src[j] - o;
-        m1[j] = dot(dd, dd);
-    }
-    std::vector<std::size_t> order(ns);
-    std::iota(order.begin(), order.end(), 0);
-    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return m1[a] < m1[b]; });
-    std::vector<label> nearest(Cf.size(), -1);
-    for (std::size_t i = 0; i < Cf.size(); ++i) {
-        double best = 1e300;
-        for (std::size_t j : order) {
-            const D3 dd = Cf[i] - src[j];
-            const double ds = dot(dd, dd);
-            if (ds < best) {
-                best = ds;
-                nearest[i] = static_cast<label>(j);
-            }
-        }
-    }
-    return nearest;
+    std::vector<boundary_data::P3> dest(Cf.size());
+    for (std::size_t i = 0; i < Cf.size(); ++i) dest[i] = {Cf[i].x, Cf[i].y, Cf[i].z};
+    return boundary_data::nearestPoints(dest, boundary_data::readPoints(pointsFile));
 }
 
 // A per-face entry of the condition (uniform or nonuniform, nc components)

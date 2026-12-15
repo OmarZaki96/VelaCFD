@@ -590,6 +590,13 @@ script = "tests/solvers/turbulent_inflow_validation.sh"
 estimate = 40
 
 [[gate]]
+name = "mappedInlet"
+title = "timeVaryingMappedFixedValue (boundaryData inlets) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/mapped_inlet_validation.sh"
+estimate = 60
+
+[[gate]]
 name = "cavitating"
 title = "Cavitation (cavitatingFoam)"
 shard = "multiphase-b"

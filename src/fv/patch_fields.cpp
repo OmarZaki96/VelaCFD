@@ -10,6 +10,7 @@
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/expr_patch_fields.hpp"
 #include "vela/fv/jump_cyclic.hpp"
+#include "vela/fv/time_varying_mapped_patch_field.hpp"
 #include "vela/fv/turbulent_inlet_patch_fields.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/case.hpp"
@@ -712,6 +713,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "variableHeightFlowRate",
             "surfaceNormalFixedValue",
             "fixedMean",
+            "timeVaryingMappedFixedValue (scalars and vectors)",
             "fixedMeanOutletInlet",
             "uniformFixedGradient",
             "fixedProfile",
@@ -936,6 +938,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             wrongRank<T>(t, p, "scalar or vector");
         } else {
             return std::make_unique<ScaledFixedValuePatchField<T>>(ctx, patchi, spec);
+        }
+    }
+    if (t == "timeVaryingMappedFixedValue") {
+        if constexpr (FieldTraits<T>::nComponents > 3) {
+            wrongRank<T>(t, p, "scalar or vector");
+        } else {
+            return std::make_unique<TimeVaryingMappedPatchField<T>>(ctx, patchi, spec);
         }
     }
     if (t == "fixedMean") {
