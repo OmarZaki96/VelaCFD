@@ -716,8 +716,11 @@ public:
     // Effective thermal diffusivity of the energy variable for a laminar
     // flow (OpenFOAM thermo.alphahe() = CpByCpv*alpha), cells and faces.
     fv::volScalarField alphahe() const;
-    // Turbulent flow: CpByCpv*(alpha + alphat) (OpenFOAM thermo.alphaEff).
+    // Turbulent flow: CpByCpv*(alpha + alphat) (OpenFOAM v1912
+    // thermo.alphaEff); OpenFOAM 13's thermophysical transport models use
+    // kappa/Cpv + alphat (alphat not scaled) when setUnscaledAlphat(true).
     fv::volScalarField alphaEff(const fv::volScalarField& alphat) const;
+    void setUnscaledAlphat(bool on) { unscaledAlphat_ = on; }
 
     // Cp and Cpv on cells (for diagnostics and models).
     Array<scalar> CpCells() const;
@@ -771,6 +774,7 @@ private:
     fv::volScalarField& p_;
     io::FieldData Tdata_;
     std::unique_ptr<fv::volScalarField> T_, he_, psi_, mu_, alpha_, rho_;
+    bool unscaledAlphat_ = false;
     // Multi-component mixtures: mass fractions, their file data, the
     // species properties and the device arrays of the Y value pointers.
     std::vector<std::unique_ptr<fv::volScalarField>> Y_;

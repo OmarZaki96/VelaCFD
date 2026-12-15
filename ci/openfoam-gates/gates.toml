@@ -513,6 +513,13 @@ script = "tests/io/foundation_fluid_ras_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationPrism"
+title = "OpenFOAM 13 compressible fluid with internal energy (supersonic prism, kEpsilon) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_prism_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationXiFluid"
 title = "OpenFOAM 13 XiFluid (b-Xi premixed combustion, ignition fvModels, transported fu, RaviPetersen) against stored OpenFOAM 13 results"
 shard = "heat-b"

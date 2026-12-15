@@ -171,7 +171,13 @@ Foundation files that are read:
   incompressible cases, alphat is set from nut at the start of each PIMPLE
   iteration, and without `constant/thermophysicalTransport` the turbulent
   Prandtl number is 1 (OpenFOAM 13's default unityLewisEddyDiffusivity);
-  gate `foundationFluidRAS`.
+  gate `foundationFluidRAS`. With internal energy they also follow
+  OpenFOAM 13 where it differs from v1912: the effective diffusivity is
+  kappa/Cpv + alphat (v1912 scales alphat by Cp/Cv too), the pressure
+  corrector keeps the density from the continuity equation instead of
+  resetting it to the thermo density, and the turbulence model's laminar
+  viscosity is mu over the thermo density psi*p; a supersonic prism
+  matches OpenFOAM 13 to round-off (gate `foundationPrism`).
   The environment variable `VELA_V1912_FORMS` selects v1912's forms
   instead (used by gates that compare a Foundation layout with v1912).
 - OpenFOAM v2012+ fvOptions `selectionMode geometric` (topoSet sources in
