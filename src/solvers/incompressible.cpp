@@ -978,7 +978,11 @@ void IncompressibleSolver::readRestartOldTimes() {
     };
     seed(reg.scalarFields());
     seed(reg.vectorFields());
-    if (U_) {
+    // (A moving mesh's backward restart has set U's old boundary values from
+    // U_0 evaluated on the moving walls, setupMeshMotion; keep those.)
+    const bool movingBackwardU0 = meshDynamic() && ctx_->backwardOnMovingMesh() && U_ &&
+                                  schemes_.ddt("ddt(" + U_->name() + ")").kind == fv::DdtScheme::Kind::backward;
+    if (U_ && !movingBackwardU0) {
         if (const auto* b = static_cast<const Array<Vec3>*>(ctx_->registry().restartOldBoundary(U_->name())))
             UoldB_ = b->clone();
     }
@@ -1113,8 +1117,7 @@ void IncompressibleSolver::appendCrankNicolsonData(std::vector<io::FieldData>& d
             const auto& cn = f->crankNicolsonState();
             add(cellFieldData<scalar>(*ctx_, key, perTime(data[i].dimensions), cn.ddt0.toHost(),
                                       cn.ddt0Boundary.toHost()));
-        } else if (const auto* v = reg.vectorField(name);
-                   v && v->name() == name && v->crankNicolsonState().steps > 0) {
+        } else if (const auto* v = reg.vectorField(name); v && v->name() == name && v->crankNicolsonState().steps > 0) {
             const auto& cn = v->crankNicolsonState();
             add(cellFieldData<Vec3>(*ctx_, key, perTime(data[i].dimensions), cn.ddt0.toHost(),
                                     cn.ddt0Boundary.toHost()));
@@ -1193,8 +1196,7 @@ void IncompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) c
     // (On a moving mesh the correction uses Uf instead: no phi_0.)
     const bool cnPhi0 = ddtCrankNicolson(U_ ? U_->name() : std::string()) && cnCorrFirstAdvance_ >= 0 &&
                         time_->timeIndex() > cnCorrFirstAdvance_ && !meshDynamic();
-    if (phi_ && U_ && nOldPhi_ >= 1 && ddtBackward(U_->name()) &&
-        (!ddtCrankNicolson(U_->name()) || cnPhi0)) {
+    if (phi_ && U_ && nOldPhi_ >= 1 && ddtBackward(U_->name()) && (!ddtCrankNicolson(U_->name()) || cnPhi0)) {
         for (std::size_t i = 0; i < n; ++i) {
             if (data[i].name != phi_->name()) continue;
             fv::surfaceScalarField phi0(*ctx_, phi_->name() + "_0");
