@@ -649,8 +649,10 @@ public:
     Array<scalar> profileDev_;
     bool meanVelocity_ = false;
 
-private:
+    // Public only because it holds extended __device__ lambdas (nvcc).
     void profileUpdate(scalar Q);
+
+private:
     bool hasDensityField() const;        // mass flow rate with a registered density
     const scalar* densityField() const;  // face density, null when none
     scalar rho0() const;                 // constant density (1 when volumetric)

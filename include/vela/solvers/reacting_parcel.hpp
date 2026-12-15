@@ -57,6 +57,10 @@ public:
     // sprayFoam's time step (SpraySolver).
     void sprayStep();
 
+    // Public only because they hold extended __device__ lambdas (nvcc).
+    void storeCp13();
+    void foundationStep();
+
 protected:
     // spray: sprayFoam (SpraySolver).
     ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray);
@@ -67,7 +71,6 @@ protected:
     // cloud's mass source, gravity only from the buoyancyForce fvModel (no
     // rho (U & g) in the energy equation), the cloud "cloud".
     bool foundation_ = false;
-    void foundationStep();
     void addWriteData(std::vector<io::FieldData>& data) const override;
     std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override {
         if (cloud_) return {cloud_.get()};
@@ -85,7 +88,6 @@ private:
     // OpenFOAM 13: thermo.Cp() as the last thermo.correct() left it (before
     // the species solve), for the semi-implicit enthalpy source.
     Array<scalar> Cp13_;
-    void storeCp13();
     // Film phase change: Srho and Sh per cell, V Srho, and the cloud's plus
     // the film's Srho (pEqn).
     Array<scalar> filmSrho_, filmSh_, filmSrcV_, SrhoAll_;

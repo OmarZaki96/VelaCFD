@@ -314,6 +314,8 @@ private:
         return he;
     }
 
+public:
+    // Public only because it holds extended __device__ lambdas (nvcc).
     template <class T>
     void add(FvMatrix<T>& eqn) {
         if (!continuityUsed_)
@@ -352,6 +354,8 @@ private:
                 diag[c[i]] -= b[i];
             });
     }
+
+private:
 };
 
 }  // namespace
