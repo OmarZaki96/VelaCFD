@@ -511,7 +511,6 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
     }
 }
 
-
 }  // namespace vela::utilities
 
 namespace vela::utilities {

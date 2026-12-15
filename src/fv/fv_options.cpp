@@ -687,7 +687,8 @@ std::vector<std::string> supportedFvOptionTypes() {
             "constantHeatTransfer",
             "variableHeatTransfer",
             "tabulatedHeatTransfer",
-            "solidificationMeltingSource"};
+            "solidificationMeltingSource",
+            "VoFSolidificationMeltingSource"};
 }
 
 namespace {
@@ -852,6 +853,12 @@ void FvOptions::correct(volVectorField& psi) {
 }
 void FvOptions::correct(volScalarField& psi) {
     forField(options_, psi.name(), [&](FvOption& o, label) { o.correct(psi); });
+}
+void FvOptions::constrain(fvScalarMatrix& eqn, const std::string& field) {
+    forField(options_, field, [&](FvOption& o, label fi) { o.constrain(eqn, fi); });
+}
+void FvOptions::correct(volScalarField& psi, const std::string& field) {
+    forField(options_, field, [&](FvOption& o, label) { o.correct(psi); });
 }
 void FvOptions::addSup(FvMatrix<SymmTensor>& eqn) {
     forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) {

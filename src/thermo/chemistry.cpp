@@ -4,6 +4,7 @@
 #include "vela/thermo/chemistry.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -19,11 +20,12 @@ namespace vela::thermo {
 
 // ============================================================== settings
 
-ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion) {
+ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion, const std::string& phase) {
     ChemistrySettings s;
-    const std::string cp = c.constantDir() + "/combustionProperties";
+    const std::string sfx = phase.empty() ? std::string() : "." + phase;
+    const std::string cp = c.constantDir() + "/combustionProperties" + sfx;
     if (combustion && !io::fileExists(cp)) return s;
-    if (!combustion) return readChemistryProperties(c, s);
+    if (!combustion) return readChemistryProperties(c, s, phase);
     const io::Dictionary comb = io::readDictionary(cp, c.parseOptions());
     const std::string model = comb.getOrDefault<std::string>("combustionModel", "none");
     if (model == "none" || !comb.getOrDefault<bool>("active", true)) return s;
@@ -59,6 +61,8 @@ ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion) {
         !coeffs.getOrDefault<bool>("integrateReactionRate", true))
         io::refuse("combustionModel", cp + ": " + model + " integrateReactionRate false is not supported yet");
     if (model == "PaSR") s.Cmix = static_cast<scalar>(coeffs.get<double>("Cmix"));
+    if (model != "EDC" && coeffs.found("maxIntegrationTime"))
+        s.maxIntegrationTime = coeffs.get<double>("maxIntegrationTime");
     if (model == "EDC") {
         const std::string v = coeffs.getOrDefault<std::string>("version", "v2005");
         const char* names[] = {"v1981", "v1996", "v2005", "v2016"};
@@ -75,11 +79,11 @@ ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion) {
         s.exp1 = static_cast<scalar>(coeffs.getOrDefault<double>("exp1", e1[s.edcVersion]));
         s.exp2 = static_cast<scalar>(coeffs.getOrDefault<double>("exp2", e2[s.edcVersion]));
     }
-    return readChemistryProperties(c, s);
+    return readChemistryProperties(c, s, phase);
 }
 
-ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s) {
-    const std::string ch = c.constantDir() + "/chemistryProperties";
+ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s, const std::string& phase) {
+    const std::string ch = c.constantDir() + "/chemistryProperties" + (phase.empty() ? std::string() : "." + phase);
     const io::Dictionary d = io::readDictionary(ch, c.parseOptions());
     s.on = d.get<bool>("chemistry");
     if (!s.on) return s;
@@ -302,7 +306,8 @@ Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<s
     if (!rd) return mech;
     const std::string supported =
         "(ir)reversible Arrhenius, thirdBodyArrhenius, LandauTeller, Janev, powerSeries, "
-        "Arrhenius{Lindemann,Troe,SRI}{FallOff,ChemicallyActivated}, nonEquilibriumReversible Arrhenius and "
+        "Arrhenius{Lindemann,Troe,SRI}{FallOff,ChemicallyActivated}, (ir)reversible LangmuirHinshelwood, "
+        "nonEquilibriumReversible Arrhenius and "
         "LandauTeller, irreversibleinfinite";
     // The coefficients of the simple rates (k and x) from `rd`.
     const auto readSimple = [&](int rateType, const io::Dictionary& rd, ArrheniusCoeffs& k, scalar* x) {
@@ -386,6 +391,29 @@ Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<s
             d.eff = static_cast<int>(mech.efficiencies.size());
             const std::vector<scalar> e = readEfficiencies(ca ? r : r.subDict("thirdBodyEfficiencies"), species, where);
             mech.efficiencies.insert(mech.efficiencies.end(), e.begin(), e.end());
+        } else if (rate == "LangmuirHinshelwoodReaction" && !d.nonEquilibrium) {
+            // v1912 LangmuirHinshelwoodReactionRate: coeffs is a list of
+            // five (A Ta) pairs; the inhibiting species are always CO, C3H6
+            // and NO (v1912 indexes c with -1 when one is missing).
+            d.rate = ReactionData::LangmuirHinshelwood;
+            const auto coeffs = r.get<std::vector<std::array<double, 2>>>("coeffs");
+            if (coeffs.size() != 5)
+                throw std::runtime_error(where + ": LangmuirHinshelwood coeffs needs 5 (A Ta) pairs, got " +
+                                         std::to_string(coeffs.size()));
+            d.k.A = static_cast<scalar>(coeffs[0][0]);
+            d.k.Ta = static_cast<scalar>(coeffs[0][1]);
+            for (int i = 1; i < 5; ++i) {
+                d.x[i - 1] = static_cast<scalar>(coeffs[i][0]);
+                d.x[i + 3] = static_cast<scalar>(coeffs[i][1]);
+            }
+            const char* names[] = {"CO", "C3H6", "NO"};
+            for (int i = 0; i < 3; ++i) {
+                for (std::size_t s = 0; s < species.size(); ++s)
+                    if (species[s] == names[i]) d.lh[i] = static_cast<int>(s);
+                if (d.lh[i] < 0)
+                    io::refuse("reactions", where + ": LangmuirHinshelwood reactions need the specie " + names[i] +
+                                                " (OpenFOAM v1912 reads past the concentrations without it)");
+            }
         } else if (rate == "infiniteReaction" && !d.reversible) {
             d.rate = ReactionData::Infinite;
         } else {
@@ -526,6 +554,18 @@ VELA_HD inline scalar rateKf(const MechView& m, const ReactionData& R, scalar T,
                                                                                                  : scalar(1);
             if (R.rate >= ReactionData::ChemActLindemann) return k0 * (1 / (1 + Pr)) * F;
             return kInf * (Pr / (1 + Pr)) * F;
+        }
+        case ReactionData::LangmuirHinshelwood: {
+            // A0 e^(-Ta0/T) / (T (1 + K1 cCO + K2 cC3H6)^2 (1 + K3 cCO^2 cC3H6^2)
+            // (1 + K4 cNO^0.7)), Ki = Ai e^(-Tai/T); v1912's evaluation order.
+            const scalar cCO = c[R.lh[0]], cC3H6 = c[R.lh[1]], cNO = c[R.lh[2]];
+            const scalar* A = R.x;
+            const scalar* Ta = R.x + 4;
+            const scalar num = R.k.A * std::exp(-R.k.Ta / T);
+            const scalar s1 = 1 + A[0] * std::exp(-Ta[0] / T) * cCO + A[1] * std::exp(-Ta[1] / T) * cC3H6;
+            const scalar f3 = 1 + A[2] * std::exp(-Ta[2] / T) * sqrS(cCO) * sqrS(cC3H6);
+            const scalar f4 = 1 + A[3] * std::exp(-Ta[3] / T) * std::pow(cNO, scalar(0.7));
+            return num / (T * sqrS(s1) * f3 * f4);
         }
         default:
             return simpleRate(R.rate, R.k, R.x, T);

@@ -703,8 +703,8 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
                 io::refuse("dynamicMesh", path + ": patch " + patches[i].name + ": waveMaker without a value");
             }
             (void)pointData_.patchValues(i, pp.points.size());
-            pp.waveMaker = std::make_shared<WaveMaker>(pd.dict, pts, g, std::stod(startTime),
-                                                       path + ": patch " + patches[i].name);
+            pp.waveMaker =
+                std::make_shared<WaveMaker>(pd.dict, pts, g, std::stod(startTime), path + ": patch " + patches[i].name);
             pp.value.assign(pp.points.size(), T{});
         } else if (kVector && pp.type == "fixedNormalSlip") {
             const std::vector<double> n = pd.dict.get<std::vector<double>>("n");

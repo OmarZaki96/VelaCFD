@@ -355,6 +355,33 @@ each face's composition. `chtMultiRegionSimpleFoam` keeps the composition
 frozen, as v1912 does. interRegion heat transfer next to multi-component
 mixtures is refused.
 
+## Two-phase Euler fluid regions (chtMultiRegionTwoPhaseEulerFoam)
+
+`vela` runs `chtMultiRegionTwoPhaseEulerFoam` (the solidQuenching2D
+tutorial): solid regions as in `chtMultiRegionFoam` and fluid regions that
+are reacting two-phase Euler systems (`constant/<region>/phaseProperties`,
+`thermophysicalProperties.<phase>`, `turbulenceProperties.<phase>`; see
+[multiphase.md](multiphase.md) for the models). Each outer corrector solves
+every fluid region with the reacting two-phase Euler algorithm (alpha,
+`pU` or `pUf` with `faceMomentum`, energy with `nEnergyCorrectors`,
+turbulence on every outer corrector) and then the solids. The number of
+outer correctors comes from the case's own `system/fvSolution` `PIMPLE`,
+the rest of the controls from the region's. The Courant number is
+0.5 max(sum|phi|, sum|phi1|, sum|phi2|)/V dt over the fluid regions.
+
+The wall between a solid and the fluid takes
+`compressible::turbulentTemperatureTwoPhaseRadCoupledMixed` on both sides,
+on the temperature of one phase (`T.liquid`, with `otherPhase`); the other
+phase copies it (`copiedFixedValue`). On the solid side
+(`kappaMethod solidThermo`, `region solid`) the wall temperature mixes the
+two phases' cell temperatures weighted by alpha kappaEff deltaCoeffs; on the
+fluid side (`kappaMethod phaseSystem`, `region fluid`) the other phase and
+the solid both drive the wall. `qr` and `qrNbr` must be `none`. As in
+v1912 the fluid region's coupled temperatures keep their file values until
+the first energy corrector, so the first wall-boiling update sees them.
+Single-phase coupling conditions next to a two-phase region, external wall
+conditions in it, and non-reacting two-phase systems are refused.
+
 ## Not yet supported
 
 Refused by name until implemented: the other `interRegion` options (see
@@ -426,6 +453,14 @@ OpenFOAM v1912 and `vela -strict` and compares T in every region:
 | windshieldCondensation (the tutorial's dictionaries on a 2-D box: humid cabin air over a 260 K windshield, `humidityTemperatureCoupledMixed` with a 0.1 um film, H2O by `scalarTransport`; 100 steps) | chtMultiRegionFoam | cabin T 2e-11, H2O 5e-10, film 9e-11; glass 7e-14 |
 | windshieldEvaporation (the same with a warm 290 K wall, a 10 um film and drier air) | chtMultiRegionFoam | cabin T 2e-12, H2O 2e-10, film 3e-13 |
 | iceMelting (windshieldDefrost's cabin and ice dictionaries on a 2-D box: warm air next to ice at 274 K, `solidificationMeltingSource`; 20 steps. v1912 blows up on the tutorial's own mesh) | chtMultiRegionFoam | ice 1e-11 (alpha1 3e-12), air 6e-8 |
+
+`tests/cht/two_phase_euler_validation.sh` runs the solidQuenching2D
+tutorial (a 1123 K steel block quenched in 333 K water: film boiling with
+all six film models, faceMomentum, mixtureKEpsilon, IshiiZuber drag,
+thermal phase change) with tight solvers for 20 steps of 1e-5 s in both
+codes: water fields within 3e-8 (U.gas, T.gas), solid T 3e-10. Its must-fail
+control changes Bromley's `L` by 0.1 %; VelaCFD runs twice and must write
+identical bytes.
 
 Decomposed runs (`decomposePar -allRegions`, `mpirun -np N vela -parallel`,
 `reconstructPar -allRegions`) are compared with OpenFOAM's decomposed run

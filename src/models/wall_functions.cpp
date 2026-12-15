@@ -576,8 +576,14 @@ void EddyViscosity::validateMapped() {
     nutMapped_ = true;
 }
 
+std::vector<bool> fixedInternalValuePatches(const io::FieldData& data) {
+    std::vector<bool> out(data.patches.size(), false);
+    for (std::size_t i = 0; i < data.patches.size(); ++i) out[i] = data.patches[i].type == "fixedInternalValue";
+    return out;
+}
+
 WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres,
-                      const std::vector<bool>& wallFunctionPatch) {
+                      const std::vector<bool>& wallFunctionPatch, const std::vector<bool>& fixedInternalPatch) {
     WallData w;
     w.y.assign(nearWallDistance(mesh, cellCentres));
     const label nIn = mesh.nInternalFaces();
@@ -606,6 +612,12 @@ WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres
         }
     }
     if (!fw.empty()) w.faceWeight.assign(fw);
+    for (std::size_t pi = 0; pi < mesh.patches.size() && pi < fixedInternalPatch.size(); ++pi) {
+        if (!fixedInternalPatch[pi]) continue;
+        const Patch& p = mesh.patches[pi];
+        for (label i = 0; i < p.size; ++i) mask[static_cast<std::size_t>(mesh.owner[p.start + i])] = 1;
+    }
+    for (scalar m : mask) w.nMaskedCells += m != 0 ? 1 : 0;
     w.nWallCells = static_cast<label>(cells.size());
     w.wallCells.assign(cells);
     w.wallOffsets.assign(offsets);

@@ -1,0 +1,1 @@
+- The Euler-Euler solvers accept the `limitTemperature` fvOption with its `phase` entry (the phase's energy clipped after its solve), and apply fvOptions constraints to the phase energy equations; gates in all three Euler scripts.

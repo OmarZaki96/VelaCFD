@@ -17,6 +17,9 @@
 #     tutorial mechanism uses (SRI fall-off, chemically activated Lindemann,
 #     Troe and SRI, LandauTeller, Janev, powerSeries, non-equilibrium
 #     reversible Arrhenius and LandauTeller; rewrite_rates.py);
+#   - h2LH: h2 with CO, C3H6 and NO added as inert inhibitors and two
+#     reactions rewritten as (ir)reversible LangmuirHinshelwood reactions
+#     (add_langmuir_hinshelwood.py);
 #   - h2EulerImplicit: the same with EulerImplicit (cTauChem 1), a fixed
 #     time step and T0 = 1100 K (from the tutorial's 1000 K, the janaf
 #     Tcommon of these species, T steps back and forth across Tcommon and
@@ -163,6 +166,16 @@ c="$WORK/h2Rates"
 newCase "$c" h2 0.003 5e-4
 python3 "$HERE/rewrite_rates.py" "$c/constant/reactions"
 cases+=("h2Rates 1e-9 0.001 0.002 0.003")
+
+# LangmuirHinshelwood (the rate reads the CO, C3H6 and NO concentrations):
+# the h2 case with those species added and two reactions rewritten.
+c="$WORK/h2LH"
+newCase "$c" h2 0.003 5e-4
+python3 "$HERE/add_langmuir_hinshelwood.py" chemkin "$c" "$TUT"
+(cd "$c" && chemkinToFoam chemkin/chem.inp chemkin/therm.dat chemkin/transportProperties \
+    constant/reactions constant/thermo > log.chemkinToFoam 2>&1) || { echo "$c: chemkinToFoam failed"; exit 1; }
+python3 "$HERE/add_langmuir_hinshelwood.py" reactions "$c/constant/reactions"
+cases+=("h2LH 1e-9 0.001 0.002 0.003")
 
 c="$WORK/gri"
 newCase "$c" gri 0.07 0.01

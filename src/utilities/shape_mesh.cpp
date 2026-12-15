@@ -258,7 +258,8 @@ PolyMesh shapeMesh(const std::vector<Vec3>& points, const std::vector<CellShape>
         info.dict.setText("type", sp.type);
         if (!sp.physicalType.empty()) info.dict.setText("physicalType", sp.physicalType);
         // polyPatch::New puts wall and constraint patches in their type's group.
-        if (sp.type == "wall" || io::isConstraintPatchType(sp.type)) info.dict.setText("inGroups", "1(" + sp.type + ")");
+        if (sp.type == "wall" || io::isConstraintPatchType(sp.type))
+            info.dict.setText("inGroups", "1(" + sp.type + ")");
         infos.push_back(std::move(info));
     }
     // Unmatched faces.

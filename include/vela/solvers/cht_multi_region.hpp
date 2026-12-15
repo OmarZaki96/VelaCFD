@@ -35,7 +35,9 @@ struct HumidityWall;
 
 class ChtMultiRegionSolver {
 public:
-    ChtMultiRegionSolver(const std::string& caseDir, std::ostream& log, bool transient);
+    // twoPhaseEuler: chtMultiRegionTwoPhaseEulerFoam (the fluid regions are
+    // reacting two-phase Euler systems).
+    ChtMultiRegionSolver(const std::string& caseDir, std::ostream& log, bool transient, bool twoPhaseEuler = false);
     virtual ~ChtMultiRegionSolver();
     int run();
     int postProcess(const std::vector<std::string>& times);
@@ -50,6 +52,7 @@ public:
     // Building blocks; public because nvcc does not allow device lambdas in
     // private member functions.
     void updateCoupledTemperature(Region& r, bool externalWalls = true);
+    void updateTwoPhaseCoupling(Region& r, Coupling& c);
     void updateBoundaryKappa(Region& r);
     const scalar* wallDensity(Region& r);
     cht_detail::ExternalWall parseExternalWall(Region& r, label patchi);
@@ -67,6 +70,7 @@ private:
     std::string caseDir_;
     std::ostream& log_;
     bool transient_;
+    bool twoPhaseEuler_ = false;
     std::unique_ptr<io::Case> case_;  // the case root: controlDict, fvSolution
     std::unique_ptr<RunTime> time_;
     std::vector<std::unique_ptr<Region>> regions_;
@@ -91,6 +95,12 @@ class ChtMultiRegionPimpleSolver : public ChtMultiRegionSolver {
 public:
     ChtMultiRegionPimpleSolver(const std::string& caseDir, std::ostream& log)
         : ChtMultiRegionSolver(caseDir, log, true) {}
+};
+
+class ChtMultiRegionTwoPhaseEulerSolver : public ChtMultiRegionSolver {
+public:
+    ChtMultiRegionTwoPhaseEulerSolver(const std::string& caseDir, std::ostream& log)
+        : ChtMultiRegionSolver(caseDir, log, true, true) {}
 };
 
 }  // namespace vela::solvers
