@@ -156,6 +156,10 @@ public:
     virtual void addResistance(const volVectorField& /*U*/, Array<SymmTensor>& /*AU*/) {
         throw std::logic_error(name_ + ": not a porosity zone");
     }
+    // Mass sources of the continuity and pressure equations (OpenFOAM 13
+    // massSource): adds each cell's mass rate (kg/s) to the device array S;
+    // false when the option has none.
+    virtual bool addMassSource(scalar* /*S*/) { return false; }
     virtual void constrain(fvVectorMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void constrain(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void correct(volVectorField& /*psi*/) {}
@@ -250,6 +254,10 @@ public:
     // equation in a solver whose momentum is density-weighted: the
     // turbulence equations of interFoam's mixture model).
     void addSupKinematic(fvScalarMatrix& eqn);
+    // The options' continuity mass sources (kg/s per cell) added to S (a
+    // device array of the cells); false when no option has one.
+    bool addMassSource(scalar* S);
+    bool hasMassSources() const;
     void constrain(fvVectorMatrix& eqn);
     void constrain(fvScalarMatrix& eqn);
     void correct(volVectorField& psi);
@@ -340,6 +348,9 @@ std::unique_ptr<FvOption> makeEnergyOption(const std::string& name, const std::s
 // explicitPorositySource (rhoPorousSimpleFoam).
 std::unique_ptr<FvOption> makePorosityZone(const std::string& name, const io::Dictionary& dict,
                                            const OptionsHost& host);
+// OpenFOAM 13 massSource (type foundationMassSource; null for other types).
+std::unique_ptr<FvOption> makeMassSourceOption(const std::string& name, const std::string& type,
+                                               const io::Dictionary& dict, const OptionsHost& host);
 std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::string& type, const io::Dictionary& dict,
                                            const OptionsHost& host);
 

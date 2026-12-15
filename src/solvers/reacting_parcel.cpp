@@ -539,6 +539,30 @@ void ReactingParcelSolver::foundationStep() {
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     updateMassSources();
     o.Srho = cloud_->coupled() ? Srho_.data() : nullptr;
+    if (fvOptions_->hasMassSources()) {
+        // massSource fvModels: rhoEqn and pEqn take their mass rates too.
+        const label nc = ctx_->nCells();
+        if (massSrc_.size() != nc) {
+            massSrc_ = Array<scalar>(nc);
+            massAll_ = Array<scalar>(nc);
+        }
+        {
+            scalar* z = massSrc_.data();
+            parallel_for(nc, VELA_LAMBDA(label c) { z[c] = 0; });
+        }
+        if (fvOptions_->addMassSource(massSrc_.data())) {
+            o.Smass = massSrc_.data();
+            if (continuitySource_) {
+                const scalar* a = continuitySource_;
+                const scalar* b = massSrc_.data();
+                scalar* r = massAll_.data();
+                parallel_for(nc, VELA_LAMBDA(label c) { r[c] = a[c] + b[c]; });
+                continuitySource_ = massAll_.data();
+            } else {
+                continuitySource_ = massSrc_.data();
+            }
+        }
+    }
     solveContinuity();
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";

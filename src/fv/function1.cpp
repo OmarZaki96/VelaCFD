@@ -237,6 +237,20 @@ private:
     std::unique_ptr<Function1<T>> value_;
 };
 
+// OpenFOAM 13 squarePulse.
+template <class T>
+class SquarePulseF : public Function1<T> {
+public:
+    SquarePulseF(double start, double duration) : start_(start), duration_(duration) {}
+    std::string type() const override { return "squarePulse"; }
+    T value(double t) const override {
+        return FieldTraits<T>::uniform(start_ < t && t < start_ + duration_ ? scalar(1) : scalar(0));
+    }
+
+private:
+    double start_, duration_;
+};
+
 // Scalar ramps from 0 (t <= start) to 1 (t >= start + duration). For a
 // vector entry the ramp value is applied to all components.
 template <class T>
@@ -591,6 +605,12 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
         if (!(duration > 0)) fail(owner, key, type + ": duration must be positive");
         return std::make_unique<RampF<T>>(shape, coeffs.getOrDefault<double>("start", 0.0), duration, type);
     }
+    if (type == "squarePulse") {
+        // OpenFOAM 13: 1 strictly inside (start, start + duration), else 0.
+        if (!coeffs.found("duration")) fail(owner, key, type + " needs 'duration'");
+        return std::make_unique<SquarePulseF<T>>(coeffs.getOrDefault<double>("start", 0.0),
+                                                 coeffs.get<double>("duration"));
+    }
     std::string list;
     for (const auto& s : supportedFunction1Types()) list += (list.empty() ? "" : ", ") + s;
     fail(owner, key, "Function1 type '" + type + "' is not supported (supported: " + list + ")");
@@ -612,6 +632,7 @@ std::vector<std::string> supportedFunction1Types() {
             "square",
             "scale",
             "linearRamp",
+            "squarePulse",
             "quadraticRamp",
             "halfCosineRamp",
             "quarterSineRamp",

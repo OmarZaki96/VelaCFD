@@ -927,6 +927,7 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
         } else {
             o = makeEnergyOption(n, type, d, host_);
             if (!o) o = makeSourceOption(n, type, d, host_);
+            if (!o) o = makeMassSourceOption(n, type, d, host_);
         }
         if (!o) {
             std::string list;
@@ -977,6 +978,21 @@ void forField(std::vector<std::unique_ptr<FvOption>>& opts, const std::string& f
     }
 }
 }  // namespace
+
+bool FvOptions::addMassSource(scalar* S) {
+    bool any = false;
+    for (auto& o : options_) {
+        if (!o->isActive()) continue;
+        o->updateSelections();
+        any = o->addMassSource(S) || any;
+    }
+    return any;
+}
+bool FvOptions::hasMassSources() const {
+    for (const auto& o : options_)
+        if (o->type() == "foundationMassSource") return true;
+    return false;
+}
 
 void FvOptions::addSup(fvVectorMatrix& eqn) {
     forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) {

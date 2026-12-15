@@ -145,7 +145,11 @@ Foundation files that are read:
   fvOptions. A `cellZone { type ...; }` zone generator selects cells:
   `box`, `sphere` (cells on the surface included), `cylinder`,
   `containsPoints`, `lookup`, with `select inside|outside`. Other types
-  (clouds, OUForce, volumeBlockage, massSource, ...) are refused.
+  (OUForce, volumeBlockage, ...) are refused. `massSource` (with the
+  fields' `sources` conditions: uniformInletOutlet, uniformFixedValue,
+  internal, turbulentIntensityKineticEnergy, turbulentMixingLength*, and
+  the energy of the source temperature and mass fractions) is supported in
+  multicomponentFluid cases with clouds, as OpenFOAM 13 applies it.
 - OpenFOAM v2012+ fvOptions `selectionMode geometric` (topoSet sources in
   `selection`, short names such as `box` and `cylinder`, actions `use`,
   `add`, `subtract`, `subset`, `invert`, `ignore`): box, rotated box, sphere

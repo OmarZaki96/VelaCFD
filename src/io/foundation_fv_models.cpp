@@ -196,6 +196,16 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
                   "}\n";
         return true;
     }
+    if (type == "massSource") {
+        // OpenFOAM 13 massSource: a mass flow rate over a cell zone, with
+        // the fields' values from their `sources` conditions.
+        const Dictionary& c = coeffsOf(o, type);
+        if (c.found("phase") || c.found("rho")) return false;
+        r.text += n + "\n{\ntype foundationMassSource;\n" + selection(o) +
+                  copyExcept(c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "massSourceCoeffs"}) +
+                  "}\n";
+        return true;
+    }
     if (type == "phaseLimitStabilisation") {
         // v1912's <type>PhaseLimitStabilization; the stabilised fields are
         // the viscoelastic stresses (symmTensor).

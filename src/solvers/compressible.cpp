@@ -1686,11 +1686,21 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         } else {
             *pEqn -= fv::fvm::laplacian(rhorAUf, p, lapS, gradP);
         }
-        if (o.Srho) {
+        if (o.Srho && o.Smass) {
+            // Foundation: fvModels.source(psi, p, rho) of clouds and massSource.
+            scalar* S = pEqn->source().data();
+            const scalar* sr = o.Srho;
+            const scalar* sm = o.Smass;
+            parallel_for(nc, VELA_LAMBDA(label c) { S[c] += mv.V[c] * sr[c] + sm[c]; });
+        } else if (o.Srho) {
             // == parcels.Srho() (sprayFoam; Foundation: fvModels sourceProxy)
             scalar* S = pEqn->source().data();
             const scalar* sr = o.Srho;
             parallel_for(nc, VELA_LAMBDA(label c) { S[c] += mv.V[c] * sr[c]; });
+        } else if (o.Smass) {
+            scalar* S = pEqn->source().data();
+            const scalar* sm = o.Smass;
+            parallel_for(nc, VELA_LAMBDA(label c) { S[c] += sm[c]; });
         }
         if (transonic) {
             // Relax the pressure equation to keep it diagonally dominant.

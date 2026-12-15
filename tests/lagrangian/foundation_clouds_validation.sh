@@ -23,6 +23,13 @@
 # with Q 3): OpenFOAM 13's random stream (one generator per cloud, a child
 # generator per size distribution), the face-triangle sampling of the patch,
 # the deferred parcel counts and parcels starting part way through the step.
+# Case mass: the patch case with two massSource fvModels: a square pulse
+# of 1e-5 kg/s into one cell (from 4 to 14 ms; U, T and the species from
+# their uniformInletOutlet source conditions) and a constant 5e-6 kg/s sink
+# over the last two cell columns (uniformInletOutlet, internal and
+# uniformFixedValue conditions): OpenFOAM 13's field sources, the energy of
+# the source temperature and mass fractions, and the mass in the continuity
+# and pressure equations.
 # Must-fail control: the drops case with the droplets' T0 350 -> 350.1.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
@@ -99,7 +106,7 @@ EOF
 setUp() {  # dir T0 [kind: drops|patch]
     local c=$1 t0=$2 kind=${3:-drops}
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
-    if [ "$kind" = patch ]; then
+    if [ "$kind" != drops ]; then
     { header dictionary blockMeshDict
       cat <<'EOF'
 convertToMeters 0.01;
@@ -230,7 +237,7 @@ subModels
     particleForces { sphereDrag; gravity; }
     injectionModels
     {
-$(injection "$kind")
+$(injection "${kind/mass/patch}")
     }
     dispersionModel none;
     patchInteractionModel standardWallInteraction;
@@ -253,10 +260,38 @@ EOF
     field "$c/0/p" volScalarField '[1 -1 -2 0 0 0 0]' 100000 'type fixedFluxPressure; value uniform 100000;'
     field "$c/0/H2O" volScalarField '[0 0 0 0 0 0 0]' 0.01 'type zeroGradient;'
     field "$c/0/air" volScalarField '[0 0 0 0 0 0 0]' 0.99 'type zeroGradient;'
+    if [ "$kind" = mass ]; then
+        { header dictionary fvModels
+          cat <<'EOF'
+buoyancyForce { type buoyancyForce; }
+clouds { type clouds; libs ("liblagrangianParcel.so"); }
+massIn
+{
+    type massSource;
+    cellZone { type containsPoints; points ((0.0612 0.0201 0.0231)); }
+    massFlowRate { type scale; scale squarePulse; start 0.004; duration 0.01; value 1e-5; }
+}
+massOut
+{
+    type massSource;
+    cellZone { type box; min (0.151 -1 -1); max (1 1 1); }
+    massFlowRate -5e-6;
+}
+EOF
+        } > "$c/constant/fvModels"
+        sources "$c/0/U" 'type uniformInletOutlet; uniformInletValue (0 0.5 0);' 'type uniformInletOutlet; uniformInletValue (0 0 0);'
+        sources "$c/0/T" 'type uniformInletOutlet; uniformInletValue 400;' 'type internal;'
+        sources "$c/0/H2O" 'type uniformInletOutlet; uniformInletValue 0.05;' 'type uniformFixedValue; uniformValue 0.01;'
+        sources "$c/0/air" 'type uniformInletOutlet; uniformInletValue 0.95;' 'type uniformFixedValue; uniformValue 0.99;'
+    fi
+}
+
+sources() {  # file massIn-condition massOut-condition
+    printf 'sources\n{\n    massIn { %s }\n    massOut { %s }\n}\n' "$2" "$3" >> "$1"
 }
 
 GAS="T U p H2O rho"
-CASES="drops patch"
+CASES="drops patch mass"
 CLOUD_FIELDS="U,d,T,Cp,nParticle,age"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then

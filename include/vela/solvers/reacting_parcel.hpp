@@ -85,6 +85,9 @@ private:
     // Film phase change: Srho and Sh per cell, V Srho, and the cloud's plus
     // the film's Srho (pEqn).
     Array<scalar> filmSrho_, filmSh_, filmSrcV_, SrhoAll_;
+    // OpenFOAM 13 massSource fvModels: mass rate per cell (kg/s), and the
+    // clouds' continuity source plus it.
+    Array<scalar> massSrc_, massAll_;
     Array<Vec3> UP_;
     // Surface film (constant/surfaceFilmProperties), null without one.
     std::unique_ptr<SurfaceFilm> film_;
