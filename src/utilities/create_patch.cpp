@@ -157,10 +157,13 @@ int runCreatePatch(const std::vector<std::string>& argv) {
         PolyMesh mesh = io::readPolyMesh(pmDir, &extras, false);
         std::cout << "Create polyMesh for time = " << start.name << "\n\n";
         std::cout << "Reading \"" << (fs::path("system") / regionPath / "createPatchDict").string() << "\"\n\n";
-        const io::Dictionary dict = io::readDictionary(dictPath);
+        io::ParseOptions casePo;
+        casePo.caseDir = caseDir;
+        const io::Dictionary dict = io::readDictionary(dictPath, casePo);
         const bool pointSync = dict.get<bool>("pointSync");
         const std::vector<io::Dictionary> entries = readDictList(dict, "patches", dictPath);
-        const bool overset = oversetLoaded(io::readDictionary((fs::path(caseDir) / "system" / "controlDict").string()));
+        const bool overset =
+            oversetLoaded(io::readDictionary((fs::path(caseDir) / "system" / "controlDict").string(), casePo));
 
         const label nInternal = mesh.nInternalFaces();
         const label nBoundary = mesh.nBoundaryFaces();
@@ -345,7 +348,7 @@ int runCreatePatch(const std::vector<std::string>& argv) {
             std::error_code ec;
             fs::remove_all(fs::path(pmDir) / "sets", ec);
         }
-        std::cout << "\nEnd\n";
+        std::cout << "\nEnd\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela createPatch):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
