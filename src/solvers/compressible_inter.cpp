@@ -69,6 +69,17 @@ void zeroedArray(Array<T>& a, label n) {
 
 // Face values interpolated linearly (boundary faces: the boundary values),
 // zero on inactive faces.
+// thermo.T() = T (cells and boundary faces), so that the thermo's Newton
+// iteration for T starts from the solved temperature (correctThermo).
+void copyTemperature(const fv::volScalarField& from, fv::volScalarField& to) {
+    const scalar* fi = from.internal().data();
+    const scalar* fb = from.boundary().data();
+    scalar* ti = to.internal().data();
+    scalar* tb = to.boundary().data();
+    parallel_for(from.internal().size(), VELA_LAMBDA(label c) { ti[c] = fi[c]; });
+    parallel_for(from.boundary().size(), VELA_LAMBDA(label b) { tb[b] = fb[b]; });
+}
+
 Array<scalar> faceValues(const fv::volScalarField& f) {
     auto fi = fv::fvc::interpolate(f);
     return std::move(fi.values());
@@ -233,7 +244,7 @@ void CompressibleInterSolver::readThermo() {
     } else {
         pMin_ = plainValue(tp, "pMin");
     }
-    readSigma(tp, file);
+    readSigma(tp, file, foundation_);
 
     // T and p of the mixture; each phase's thermo starts from a copy of T
     // (OpenFOAM writes T.<phase> from T and reads it back).
@@ -257,6 +268,30 @@ void CompressibleInterSolver::readThermo() {
     };
     thermo1_ = makeThermo(phase1_);
     thermo2_ = makeThermo(phase2_);
+    if (!sigmaLiquidPhase_.empty()) {
+        const thermo::FluidThermo* t = sigmaLiquidPhase_ == phase1_   ? thermo1_.get()
+                                       : sigmaLiquidPhase_ == phase2_ ? thermo2_.get()
+                                                                      : nullptr;
+        if (!t || t->properties().capacity != thermo::ThermoProperties::liquidCapacity)
+            io::refuse("surfaceTension", file + ": sigma liquidProperties needs phase " + sigmaLiquidPhase_ +
+                                             " to be one of the phases with a liquid thermo (properties liquid)");
+    }
+}
+
+void CompressibleInterSolver::sigmaValues(Array<scalar>& cells, Array<scalar>& boundary) const {
+    // OpenFOAM's liquidThermo::sigma(): sigma(p, T) of the liquid on cells
+    // and boundary faces, at the current temperature.
+    const thermo::FluidThermo& t = sigmaLiquidPhase_ == phase1_ ? *thermo1_ : *thermo2_;
+    const thermo::ThermoProperties tp = t.properties();
+    const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
+    cells = Array<scalar>(nc);
+    boundary = Array<scalar>(nb);
+    scalar* oc = cells.data();
+    scalar* ob = boundary.data();
+    const scalar* Ti = t.T().internal().data();
+    const scalar* Tb = t.T().boundary().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = tp.liquidSigma(Ti[c]); });
+    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = tp.liquidSigma(Tb[b]); });
 }
 
 void CompressibleInterSolver::initCompressibleFields() {
@@ -656,8 +691,10 @@ void CompressibleInterSolver::solveTemperature(bool finalIter) {
 
     // mixture.correctThermo(): each phase's energy from the new T, then its
     // thermo (T.<phase>, psi, rho, mu, alpha).
+    copyTemperature(T, thermo1_->T());
     thermo1_->setEnergyFrom(T);
     thermo1_->correct();
+    copyTemperature(T, thermo2_->T());
     thermo2_->setEnergyFrom(T);
     thermo2_->correct();
     profileMark("energy");
@@ -1469,8 +1506,10 @@ void CompressibleInterSolver::solveTemperatureFoundation(bool finalIter) {
     T.correctBoundaryConditions();
 
     // correctThermo, then the mixture's density and viscosity.
+    copyTemperature(T, thermo1_->T());
     thermo1_->setEnergyFrom(T);
     thermo1_->correct();
+    copyTemperature(T, thermo2_->T());
     thermo2_->setEnergyFrom(T);
     thermo2_->correct();
     storeFoundationThermoFields();

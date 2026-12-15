@@ -190,8 +190,50 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         refuseModel("mixture", mixture,
                     "pureMixture, multiComponentMixture, reactingMixture, singleStepReactingMixture");
     if (multi && s.type == "heSolidThermo") refuseModel("mixture", mixture + " with heSolidThermo", "pureMixture");
-    if (tt.found("properties"))
-        refuseModel("properties", word(tt, "properties"), "the specie/thermo/transport form; liquidProperties later");
+    if (tt.found("properties")) {
+        // OpenFOAM Foundation liquidThermo: heRhoThermo, pureMixture,
+        // `properties liquid` and `mixture { <liquid>; }` (or a
+        // `<liquid> { ... }` dictionary overriding its coefficients).
+        const std::string props = word(tt, "properties");
+        if (props != "liquid") refuseModel("properties", props, "liquid");
+        if (!io::foundationDialect())
+            refuseModel("properties", "liquid outside OpenFOAM Foundation cases", "Foundation liquidThermo");
+        if (s.type != "heRhoThermo" || mixture != "pureMixture")
+            refuseModel("thermoType", s.type + " " + mixture + " with properties liquid", "heRhoThermo pureMixture");
+        const std::string energy = word(tt, "energy");
+        if (energy != "sensibleInternalEnergy" && energy != "sensibleEnthalpy")
+            refuseModel("energy", energy + " with properties liquid", "sensibleInternalEnergy, sensibleEnthalpy");
+        const io::Dictionary& mix = s.dict.subDict("mixture");
+        const std::vector<std::string> keys = mix.keys();
+        if (keys.empty()) throw std::runtime_error(s.file + ": mixture names no liquid");
+        const std::string name = keys.front();
+        const LiquidProperties defaults = makeLiquid(name);
+        const LiquidProperties l = mix.isDict(name) ? makeLiquid(name, &mix.subDict(name)) : defaults;
+        ThermoProperties& p = s.props;
+        p.energy = energy == "sensibleEnthalpy" ? ThermoProperties::sensibleEnthalpy
+                                                : ThermoProperties::sensibleInternalEnergy;
+        p.capacity = ThermoProperties::liquidCapacity;
+        p.eos = ThermoProperties::liquid;
+        p.transport = ThermoProperties::liquidTransport;
+        p.W = static_cast<scalar>(l.W);
+        p.RR = static_cast<scalar>(universalGasConstant());
+        p.R = static_cast<scalar>(universalGasConstant() / l.W);
+        const auto pack = [](const NsrdsFunc& f, scalar* a) {
+            a[0] = static_cast<scalar>(f.form);
+            for (int i = 0; i < 6; ++i) a[i + 1] = static_cast<scalar>(f.c[i]);
+        };
+        pack(l.rho, p.rhoC);
+        pack(l.Cp, p.CpC);
+        pack(l.h, p.hC);
+        pack(l.mu, p.muC);
+        pack(l.kappa, p.kappaC);
+        pack(l.sigma, p.lo);
+        // hf = h(Tstd) of the built-in coefficients (OpenFOAM sets it
+        // before reading a coefficient dictionary).
+        p.Hf = static_cast<scalar>(defaults.h(kTstd));
+        s.dpdt = s.dict.getOrDefault<bool>("dpdt", true);
+        return s;
+    }
     const std::string transport = word(tt, "transport");
     const std::string thermo = word(tt, "thermo");
     const std::string eos = word(tt, "equationOfState");

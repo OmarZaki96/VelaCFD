@@ -130,7 +130,12 @@ protected:
     // sigma (a value or the constant surfaceTensionModel) from `d`.
     void readFoundationAlphaControls(const io::Dictionary& alphaControls);
     void readAlphaControls();
-    void readSigma(const io::Dictionary& d, const std::string& file);
+    // allowLiquid: OpenFOAM Foundation's `sigma { type liquidProperties;
+    // phase <phase>; }` (the liquid thermo's sigma(p, T), sigmaValues()).
+    void readSigma(const io::Dictionary& d, const std::string& file, bool allowLiquid = false);
+    // The surface tension per cell and boundary face when sigma comes from
+    // a liquid thermo (sigmaLiquidPhase_ set).
+    virtual void sigmaValues(Array<scalar>& cells, Array<scalar>& boundary) const;
 
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
@@ -185,6 +190,7 @@ protected:
     // Phases.
     std::string phase1_, phase2_;
     scalar rho1_ = 0, rho2_ = 0, nu1_ = 0, nu2_ = 0, sigma_ = 0;
+    std::string sigmaLiquidPhase_;
 
     // Alpha controls (fvSolution/solvers/alpha.<phase1>).
     label nAlphaCorr_ = 1, nAlphaSubCycles_ = 1;

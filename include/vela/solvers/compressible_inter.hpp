@@ -124,6 +124,7 @@ public:
     // Cv and kappa of each phase at the state of its thermo now.
     void storeFoundationThermoFields();
     // Foam::bound(p, pBound_).
+    void sigmaValues(Array<scalar>& cells, Array<scalar>& boundary) const override;
     void boundPressure();
 
 protected:

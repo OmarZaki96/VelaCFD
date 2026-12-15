@@ -299,10 +299,14 @@ void InterSolver::readProperties() {
     readAlphaControls();
 }
 
-void InterSolver::readSigma(const io::Dictionary& tp, const std::string& file) {
+void InterSolver::readSigma(const io::Dictionary& tp, const std::string& file, bool allowLiquid) {
     // Surface tension: a value, or the constant surfaceTensionModel.
     if (const io::Dictionary* sd = tp.findDict("sigma")) {
         const std::string type = sd->get<std::string>("type");
+        if (type == "liquidProperties" && allowLiquid) {
+            sigmaLiquidPhase_ = sd->get<std::string>("phase");
+            return;
+        }
         if (type != "constant")
             io::refuse("surfaceTension",
                        file + ": surface tension model " + type + " is not implemented (constant only)");
@@ -310,6 +314,10 @@ void InterSolver::readSigma(const io::Dictionary& tp, const std::string& file) {
     } else {
         sigma_ = dimensionedValue(tp, "sigma");
     }
+}
+
+void InterSolver::sigmaValues(Array<scalar>&, Array<scalar>&) const {
+    throw std::logic_error("InterSolver: sigma from a liquid thermo needs a compressible solver");
 }
 
 void InterSolver::readAlphaControls() {
@@ -1108,8 +1116,17 @@ fv::surfaceScalarField InterSolver::pRghFaceForce() const {
         scalar* ob = sigmaK.boundary().data();
         const scalar* ki = K_->internal().data();
         const scalar* kb = K_->boundary().data();
-        parallel_for(nc, VELA_LAMBDA(label i) { oi[i] = s * ki[i]; });
-        parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = s * kb[i]; });
+        if (sigmaLiquidPhase_.empty()) {
+            parallel_for(nc, VELA_LAMBDA(label i) { oi[i] = s * ki[i]; });
+            parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = s * kb[i]; });
+        } else {
+            Array<scalar> sc, sb;
+            sigmaValues(sc, sb);
+            const scalar* si = sc.data();
+            const scalar* sbv = sb.data();
+            parallel_for(nc, VELA_LAMBDA(label i) { oi[i] = si[i] * ki[i]; });
+            parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = sbv[i] * kb[i]; });
+        }
     }
     const auto sigmaKf = fv::fvc::interpolate(sigmaK);
     const std::string aName = alpha1_->name();
@@ -1338,6 +1355,21 @@ void InterSolver::setDeltaT(bool initial, scalar co, scalar aCo) {
     if (initial) {
         if (time_->timeIndex() == 0 && co > kSmall)
             time_->setDeltaT(std::min(maxCo * dt / co, std::min(dt, maxDeltaT)));
+        return;
+    }
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 foamRun: the initial step is only capped by maxDeltaT
+        // (the Courant numbers are not known yet), later steps grow by at
+        // most deltaTFactor (1.2) up to the Courant limits.
+        if (initial) {
+            if (time_->timeIndex() == 0) time_->setDeltaT(std::min(dt, maxDeltaT));
+            return;
+        }
+        double lim = maxDeltaT;
+        if (co > 1e-15) lim = std::min(lim, maxCo / co * dt);
+        if (alphaCourantControl_ && aCo > 1e-15) lim = std::min(lim, c.dict.get<double>("maxAlphaCo") / aCo * dt);
+        time_->setDeltaT(std::min(c.dict.getOrDefault<double>("deltaTFactor", 1.2) * dt, lim));
+        log_ << "deltaT = " << num(time_->deltaT()) << "\n";
         return;
     }
     double maxFact = maxCo / (co + 1e-15);
