@@ -112,11 +112,22 @@ Euler solvers; adaptive refinement in decomposed runs; more utilities
 (reconstructParMesh, createZeroDirectory, chemkinToFoam, ...). The full list
 is in [CHANGELOG.md](../CHANGELOG.md#050---2026-12-10).
 
+## 0.6: films, engines, converters and coded input (released 2026-12-14)
+
+cavitatingFoam, compressibleInterDyMFoam, XiEngineFoam, PDRFoam,
+overRhoPimpleDyMFoam, overRhoSimpleFoam, rhoCentralDyMFoam and sonicDyMFoam;
+surface films with evaporation in reactingParcelFoam and pyrolysis regions in
+fireFoam; mesh importers and exporters for gmsh, Fluent, STAR-CD, ANSYS, KIVA
+and more; `#codeStream` and the `coded` function object; expression
+boundary conditions and setExprFields. The full list is in
+[CHANGELOG.md](../CHANGELOG.md#060---2026-12-14), and every supported
+application is listed in [features.md](features.md).
+
 ## Toward full OpenFOAM v1912 coverage
 
-The 69 v1912 applications that `vela` runs (as of 0.5.0): simpleFoam, pimpleFoam,
+The 78 v1912 applications that `vela` runs (as of 0.6.0): simpleFoam, pimpleFoam,
 pisoFoam, boundaryFoam, shallowWaterFoam, dnsFoam, icoFoam, nonNewtonianIcoFoam, porousSimpleFoam, SRFSimpleFoam,
-SRFPimpleFoam, adjointShapeOptimizationFoam, overSimpleFoam,
+SRFPimpleFoam, adjointShapeOptimizationFoam, adjointOptimisationFoam, overSimpleFoam,
 overPimpleDyMFoam, scalarTransportFoam, potentialFoam, laplacianFoam,
 financialFoam, solidDisplacementFoam, solidEquilibriumDisplacementFoam,
 rhoSimpleFoam, rhoPimpleFoam, rhoPorousSimpleFoam, rhoCentralFoam,
@@ -132,14 +143,16 @@ rhoReactingFoam, rhoReactingBuoyantFoam, fireFoam, chemFoam, XiFoam, XiDyMFoam,
 coldEngineFoam, XiEngineFoam, PDRFoam,
 icoUncoupledKinematicParcelFoam, DPMFoam, MPPICFoam, reactingParcelFoam,
 sprayFoam, dsmcFoam, mdFoam,
-mdEquilibrationFoam, electrostaticFoam, mhdFoam and magneticFoam.
+mdEquilibrationFoam, electrostaticFoam, mhdFoam, magneticFoam,
+compressibleInterDyMFoam, overRhoPimpleDyMFoam, overRhoSimpleFoam,
+rhoCentralDyMFoam and sonicDyMFoam.
 
 Still to do, roughly in the order they are planned:
 
 | Family | Remaining v1912 applications | Status |
 |---|---|---|
 | Lagrangian particles | uncoupledKinematicParcelFoam, simpleReactingParcelFoam, coalChemistryFoam, simpleCoalParcelFoam (reactingParcelFoam, sprayFoam done) | in progress |
-| Multiphase | interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam, MPPICInterFoam (cavitatingFoam done) | in progress |
+| Multiphase | interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam, MPPICInterFoam (cavitatingFoam, compressibleInterDyMFoam done) | in progress |
 | Optimisation | adjointOptimisationFoam (single-run sensitivity maps done: laminar and adjoint Spalart-Allmaras, PtLosses/force/moment, volumetric B-spline control-point sensitivities, the shape optimisation loop with steepest descent, conjugate gradient and the BFGS, DBFGS, LBFGS and SR1 quasi-Newton updates, with an optional Armijo line search, several adjoint solvers per run, partialVolume and the constrained SQP and constraintProjection updates; multi-point runs and Bezier parameterisations to come) | in progress |
 
 Beyond the solvers themselves, full coverage also means the remaining
