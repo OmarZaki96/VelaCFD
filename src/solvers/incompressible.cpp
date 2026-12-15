@@ -140,16 +140,18 @@ void RunTime::increment() {
     // max(min(10^-precision, 0.1 deltaT), SMALL)); the raised precision stays.
     if (writeTime_) {
         const int maxPrecision = 3 + 15;  // 3 - log10(SMALL)
-        const double tol = std::max(std::min(std::pow(10.0, -control_.timePrecision), 0.1 * dt_), 1e-15);
+        // In user time (crank-angle degrees on an engine), as the name is.
+        const double tol = std::max(std::min(std::pow(10.0, -control_.timePrecision), 0.1 * dt_ * userScale_), 1e-15);
         auto off = [&] {
             char* end = nullptr;
             const double v = std::strtod(name_.c_str(), &end);
-            return end != name_.c_str() && std::abs(v - oldT - dt_) > tol;
+            const double d = userScale_ == 1 ? v - oldT - dt_ : v - (oldT + dt_) * userScale_;
+            return end != name_.c_str() && std::abs(d) > tol;
         };
         if (off()) {
             while (control_.timePrecision < maxPrecision && off()) {
                 ++control_.timePrecision;
-                name_ = io::timeName(t_, control_);
+                name_ = io::timeName(t_ * userScale_, control_);
             }
         }
     }
