@@ -19,6 +19,7 @@
 // at the cell pressure) or uniformInletOutletEnergyTemperature /
 // uniformFixedEnergyTemperature (uniformInletHe / uniformFixedHe).
 
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -27,7 +28,6 @@
 #include <string>
 #include <type_traits>
 #include <vector>
-#include <cmath>
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/function1.hpp"
@@ -48,7 +48,7 @@ struct FieldSource {
     std::unique_ptr<Function1<scalar>> sValue;  // scalar uniform values
     std::unique_ptr<Function1<Vec3>> vValue;    // vector uniform values
     scalar intensity = 0, mixingLength = 0, Cmu = scalar(0.09);
-    std::string other;  // U of turbulentIntensityKineticEnergy, k of the mixing-length ones
+    std::string other;    // U of turbulentIntensityKineticEnergy, k of the mixing-length ones
     bool energy = false;  // uniform he given (the *EnergyTemperature types)
 };
 
@@ -106,8 +106,9 @@ private:
     bool volume_ = false;
 
     [[noreturn]] void kinematic() const {
-        io::refuse("fvModels", name() + ": massSource is supported in the compressible multicomponentFluid solver "
-                                        "only");
+        io::refuse("fvModels", name() +
+                                   ": massSource is supported in the compressible multicomponentFluid solver "
+                                   "only");
     }
 
     // S_i = V_i/V_zone massFlowRate (kg/s), as OpenFOAM's fvTotalSource.
@@ -331,8 +332,9 @@ public:
     template <class T>
     void add(FvMatrix<T>& eqn) {
         if (!continuityUsed_ && !volume_)
-            io::refuse("fvModels", name() + ": massSource is supported in the multicomponentFluid solver with "
-                                            "clouds only (its continuity source is not applied here)");
+            io::refuse("fvModels", name() +
+                                       ": massSource is supported in the multicomponentFluid solver with "
+                                       "clouds only (its continuity source is not applied here)");
         const std::string f = eqn.psi().name();
         const std::vector<scalar> S = rates();
         const bool he = f == heName_;

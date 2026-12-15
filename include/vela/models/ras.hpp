@@ -135,8 +135,7 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
 // replacing the distance of every cell and boundary face it reaches with
 // the exact distance to that polygon. Takes a wave without correctWalls.
 // No transfer across coupled patches.
-void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, label nCorrections,
-                                   WallDistance& d);
+void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, label nCorrections, WallDistance& d);
 
 // Wall-function constants (OpenFOAM nutWallFunction defaults).
 struct WallFunctionCoeffs {

@@ -7,7 +7,6 @@
 
 #include "types.hpp"
 #include "vela/core/exec.hpp"
-#include "vela/fv/fvc.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
@@ -140,8 +139,8 @@ ScalarTransport::ScalarTransport(Host& host, std::string name, const io::Diction
             alphaD_ = dict.get<scalar>("alphal");
             alphaDt_ = dict.get<scalar>("alphat");
         } else {
-            io::refuse("functionObjects", dict.path() + ": scalarTransport diffusivity " + t +
-                                              " (none, constant, viscosity)");
+            io::refuse("functionObjects",
+                       dict.path() + ": scalarTransport diffusivity " + t + " (none, constant, viscosity)");
         }
     } else {
         constantD_ = dict.readIfPresent("D", D_);

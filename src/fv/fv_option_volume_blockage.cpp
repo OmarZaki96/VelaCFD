@@ -99,8 +99,9 @@ public:
         c.getOrDefault<std::string>("rho", "rho");
         const std::string phase = c.get<std::string>("volumePhase");
         if ((host.rho != nullptr) != (host.thermo != nullptr))
-            io::refuse("fvModels", name_ + ": volumeBlockage is supported in the incompressible solvers and "
-                                           "the single-phase compressible solvers only");
+            io::refuse("fvModels", name_ +
+                                       ": volumeBlockage is supported in the incompressible solvers and "
+                                       "the single-phase compressible solvers only");
         for (const auto& pt : host.ctx.patches())
             if (pt.type == "cyclic" || pt.type == "cyclicAMI" || pt.type == "processor" || pt.type == "cyclicACMI")
                 io::refuse("fvModels", name_ + ": volumeBlockage on meshes with coupled patches is not supported yet");
@@ -240,8 +241,7 @@ public:
         const scalar* ti = nut ? nut->internal().data() : nullptr;
         const scalar* tb = nut ? nut->boundary().data() : nullptr;
         parallel_for(
-            host_.ctx.nCells(),
-            VELA_LAMBDA(label i) { di[i] = (ni ? ni[i] : nu0) + (ti ? ti[i] : scalar(0)); });
+            host_.ctx.nCells(), VELA_LAMBDA(label i) { di[i] = (ni ? ni[i] : nu0) + (ti ? ti[i] : scalar(0)); });
         parallel_for(
             host_.ctx.nBoundaryFaces(),
             VELA_LAMBDA(label i) { db[i] = (nbv ? nbv[i] : nu0) + (tb ? tb[i] : scalar(0)); });
@@ -265,8 +265,8 @@ public:
         scalar* oc = D.internal().data();
         scalar* ob = D.boundary().data();
         parallel_for(host_.ctx.nCells(), VELA_LAMBDA(label i) { oc[i] = mc[i] + (tc ? rc[i] * tc[i] : scalar(0)); });
-        parallel_for(host_.ctx.nBoundaryFaces(),
-                     VELA_LAMBDA(label i) { ob[i] = mb[i] + (tb ? rb[i] * tb[i] : scalar(0)); });
+        parallel_for(
+            host_.ctx.nBoundaryFaces(), VELA_LAMBDA(label i) { ob[i] = mb[i] + (tb ? rb[i] * tb[i] : scalar(0)); });
         return D;
     }
 

@@ -42,7 +42,8 @@ public:
     FoundationOUForce(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
         : FvOption(std::move(name), std::move(type), dict, host) {
         if (!host_.deltaT)
-            io::refuse("fvModels", name_ + ": OUForce is only supported in incompressible solvers (incompressibleFluid)");
+            io::refuse("fvModels",
+                       name_ + ": OUForce is only supported in incompressible solvers (incompressibleFluid)");
         const io::Dictionary& c = coeffs();
         UName_ = c.getOrDefault<std::string>("U", "U");
         setFieldNames({UName_});

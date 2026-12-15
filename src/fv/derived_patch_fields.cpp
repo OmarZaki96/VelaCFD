@@ -1167,7 +1167,8 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
         const label f = p.start + i;
         const label n = pm->faceSize(f);
         const label* v = pm->face(f);
-        for (label k = 0; k < n; ++k) faceEdges[static_cast<std::size_t>(i)].push_back(index[key(v[k], v[(k + 1) % n])]);
+        for (label k = 0; k < n; ++k)
+            faceEdges[static_cast<std::size_t>(i)].push_back(index[key(v[k], v[(k + 1) % n])]);
     }
     for (std::size_t k = 0; k < edges.size(); ++k) edgeFaces[k] = facesOf[edges[k]];
     struct Info {
@@ -1201,8 +1202,8 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
     std::vector<char> edgeChanged(edges.size(), 0), faceChanged(static_cast<std::size_t>(p.size), 0);
     for (std::size_t k = nInternalEdges; k < edges.size(); ++k) {
         if (!wallEdges.count(edges[k])) continue;
-        const Vec3 c = scalar(0.5) * (pts[static_cast<std::size_t>(edges[k].first)] +
-                                      pts[static_cast<std::size_t>(edges[k].second)]);
+        const Vec3 c = scalar(0.5) *
+                       (pts[static_cast<std::size_t>(edges[k].first)] + pts[static_cast<std::size_t>(edges[k].second)]);
         edgeInfo[k] = Info{true, c, 0};
         edgeChanged[k] = 1;
         changedEdges.push_back(static_cast<label>(k));
@@ -1231,8 +1232,8 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
                 Info& cur = edgeInfo[static_cast<std::size_t>(e)];
                 if (cur == w) continue;
                 const E& ed = edges[static_cast<std::size_t>(e)];
-                const Vec3 mid = scalar(0.5) * (pts[static_cast<std::size_t>(ed.first)] +
-                                                pts[static_cast<std::size_t>(ed.second)]);
+                const Vec3 mid =
+                    scalar(0.5) * (pts[static_cast<std::size_t>(ed.first)] + pts[static_cast<std::size_t>(ed.second)]);
                 if (update(cur, mid, w) && !edgeChanged[static_cast<std::size_t>(e)]) {
                     edgeChanged[static_cast<std::size_t>(e)] = 1;
                     changedEdges.push_back(e);
@@ -1244,7 +1245,8 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
     std::vector<scalar> y(static_cast<std::size_t>(p.size), 0);
     for (std::size_t i = 0; i < y.size(); ++i) {
         if (!faceInfo[i].valid)
-            io::refuse("flowRateInletVelocity", "patch " + pn + ": profile: a face of the patch is not connected to a wall");
+            io::refuse("flowRateInletVelocity",
+                       "patch " + pn + ": profile: a face of the patch is not connected to a wall");
         y[i] = std::sqrt(faceInfo[i].d2);
     }
     return y;
@@ -1322,7 +1324,8 @@ FlowRateInletVelocityPatchField::FlowRateInletVelocityPatchField(const FvContext
     extrapolate_ = d.getOrDefault<bool>("extrapolateProfile", false);
     area_ = patchArea(ctx, patchi);
     if (!profile_.empty() || meanVelocity_) {
-        profileDev_.assign(profile_.empty() ? std::vector<scalar>(static_cast<std::size_t>(size_), scalar(1)) : profile_);
+        profileDev_.assign(profile_.empty() ? std::vector<scalar>(static_cast<std::size_t>(size_), scalar(1))
+                                            : profile_);
         if (profile_.empty()) profile_.assign(static_cast<std::size_t>(size_), scalar(1));
         if (!deferred_) profileUpdate(flowRate_->value(ctx.registry().time()));
         return;

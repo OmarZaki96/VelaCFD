@@ -84,7 +84,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     log_ << (spray ? "\nConstructing spray cloud\n" : "\nConstructing reacting cloud\n");
     cloud_ = std::make_unique<lagrangian::KinematicCloud>(
         spray ? std::string("sprayCloud") : cloudName(), case_, *trackMesh_, g_, log_, "", false,
-        spray       ? lagrangian::CloudKind::reacting
+        spray         ? lagrangian::CloudKind::reacting
         : foundation_ ? foundationCloudKind(case_, cloudName())
                       : lagrangian::CloudKind::reactingMultiphase,
         spray || (foundation_ && foundationCloudType(case_, cloudName()) == "sprayCloud"));

@@ -2131,8 +2131,9 @@ void KinematicCloud::readFoundationCone(Injector& in, const std::string& rel, co
     } else if (ft == "pressureDrivenVelocity") {
         refuse("flowType", where + ": flowType pressureDrivenVelocity is not supported yet");
     } else {
-        throw std::runtime_error(where + ": flowType must be either 'constantVelocity', 'pressureDrivenVelocity' or "
-                                         "'flowRateAndDischarge'");
+        throw std::runtime_error(where +
+                                 ": flowType must be either 'constantVelocity', 'pressureDrivenVelocity' or "
+                                 "'flowRateAndDischarge'");
     }
     if (in.injectionMethod == 1 || in.flowType == 1) {
         in.innerDiameter = d.get<double>("dInner");
@@ -2145,8 +2146,7 @@ void KinematicCloud::readFoundationCone(Injector& in, const std::string& rel, co
     if (d.found("nParticle")) {
         in.massFlowRate13f.c = std::numeric_limits<double>::quiet_NaN();
     } else if (d.found("massFlowRate")) {
-        if (d.found("massTotal"))
-            throw std::runtime_error(where + ": Cannot specify both massFlowRate and massTotal");
+        if (d.found("massTotal")) throw std::runtime_error(where + ": Cannot specify both massFlowRate and massTotal");
         in.massFlowRate13f = readTimeFunction(d, "massFlowRate", where);
     } else if (d.found("flowRateProfile")) {
         in.massFlowRate13f = readTimeFunction(d, "flowRateProfile", where);
@@ -2206,8 +2206,9 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
         else if (u == "nParticle" && d.found("nParticle"))
             basis = "fixed";
         else
-            refuse("parcelBasisType", rel + ": uniformParcelSize " + u + " is not supported yet (volume, or nParticle "
-                                            "with a fixed nParticle)");
+            refuse("parcelBasisType", rel + ": uniformParcelSize " + u +
+                                          " is not supported yet (volume, or nParticle "
+                                          "with a fixed nParticle)");
     } else {
         basis = d.get<std::string>("parcelBasisType");
     }
@@ -2253,7 +2254,8 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
                 }
             }
             if (num.size() < 4 || num.size() % 2)
-                throw std::runtime_error(rel + ": " + key + ": tabulatedDensity distribution: (x density) pairs expected");
+                throw std::runtime_error(rel + ": " + key +
+                                         ": tabulatedDensity distribution: (x density) pairs expected");
             std::vector<double> xs, ys;
             for (std::size_t i = 0; i < num.size(); i += 2) {
                 xs.push_back(num[i]);
@@ -2262,8 +2264,9 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
             dist->setTabulated(xs, ys, q);
         } else if (st == "RosinRammler") {
             if (qOf() != 0)
-                refuse("sizeDistribution", rel + ": " + key + ": RosinRammler sampled for another size exponent than "
-                                                              "its Q (uniformParcelSize) is not supported yet");
+                refuse("sizeDistribution", rel + ": " + key +
+                                               ": RosinRammler sampled for another size exponent than "
+                                               "its Q (uniformParcelSize) is not supported yet");
             const double lo = sd.found("min") ? sd.get<double>("min") : sd.get<double>("minValue");
             const double hi = sd.found("max") ? sd.get<double>("max") : sd.get<double>("maxValue");
             dist->setRosinRammler(lo, hi, sd.get<double>("d"), sd.get<double>("n"));
@@ -2275,8 +2278,8 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
     } else if (st == "fixedValue") {
         in.sizeDist = 0;
         // Foundation: the value inline.
-        in.dValue = sd.found("value") ? sd.get<double>("value")
-                                      : sd.subDict("fixedValueDistribution").get<double>("value");
+        in.dValue =
+            sd.found("value") ? sd.get<double>("value") : sd.subDict("fixedValueDistribution").get<double>("value");
     } else if (st == "normal") {
         in.sizeDist = 1;
         const io::Dictionary& nd = sd.subDict("normalDistribution");
@@ -2655,7 +2658,8 @@ void KinematicCloud::inject(double time, double deltaT) {
             const double fpad = std::max(0.0, in.SOI - ft0);
             const std::size_t firstNew = hn.size();
             for (label k = 0; k < newParcels; ++k) {
-                const double timeInj = foundation_ ? ft0 + fpad + fdur * k / newParcels : in.time0 + pad + dur * k / newParcels;
+                const double timeInj =
+                    foundation_ ? ft0 + fpad + fdur * k / newParcels : in.time0 + pad + dur * k / newParcels;
                 Vec3 p;
                 label cell;
                 D3v coneNormal;
@@ -2830,8 +2834,8 @@ void KinematicCloud::inject(double time, double deltaT) {
                     if (in.flowType == 0) {
                         Umag = in.Umag13.value(t);
                     } else {
-                        const double A = 0.25 * pi * (in.outerDiameter * in.outerDiameter -
-                                                      in.innerDiameter * in.innerDiameter);
+                        const double A =
+                            0.25 * pi * (in.outerDiameter * in.outerDiameter - in.innerDiameter * in.innerDiameter);
                         Umag = in.mScale13 * in.massFlowRate13f.value(t) / (rhoP * in.Cd.value(t) * A);
                     }
                     U = Vec3{static_cast<scalar>(Umag * dirVec.x), static_cast<scalar>(Umag * dirVec.y),

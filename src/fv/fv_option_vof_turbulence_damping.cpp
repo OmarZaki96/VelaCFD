@@ -67,8 +67,9 @@ public:
         : FvOption(std::move(name), std::move(type), dict, host) {
         const io::Dictionary& c = coeffs();
         if (!c.getOrDefault<std::string>("phase", "").empty())
-            io::refuse("fvModels", name_ + ": VoFTurbulenceDamping with a phase (per-phase turbulence) is not "
-                                           "supported");
+            io::refuse("fvModels", name_ +
+                                       ": VoFTurbulenceDamping with a phase (per-phase turbulence) is not "
+                                       "supported");
         delta_ = static_cast<scalar>(c.get<double>("delta"));
         C2_ = static_cast<scalar>(c.getOrDefault<double>("C2", 1.92));
         betaStar_ = static_cast<scalar>(c.getOrDefault<double>("betaStar", 0.09));
@@ -80,8 +81,9 @@ public:
         const std::string& f = eqn.psi().name();
         // The solver sets vofMixture after creating its options.
         if (!host_.vofMixture)
-            io::refuse("fvModels", name_ + ": VoFTurbulenceDamping is only supported in two-phase VoF solvers "
-                                           "(incompressibleVoF)");
+            io::refuse("fvModels", name_ +
+                                       ": VoFTurbulenceDamping is only supported in two-phase VoF solvers "
+                                       "(incompressibleVoF)");
         const OptionsHost::VoFMixture mix = host_.vofMixture();
         if (!mix.alpha1) return;
         const scalar d4 = delta_ * delta_ * delta_ * delta_;

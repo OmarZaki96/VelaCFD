@@ -12,10 +12,10 @@
 
 #include <algorithm>
 #include <cmath>
-#include <optional>
 #include <cstdio>
 #include <filesystem>
 #include <limits>
+#include <optional>
 #include <ostream>
 #include <set>
 #include <stdexcept>
@@ -1230,7 +1230,9 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
                 scalar* oc = pByRho.internal().data();
                 scalar* ob = pByRho.boundary().data();
                 parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { oc[c] = pc[c] / rc[c]; });
-                parallel_for(static_cast<label>(pByRho.boundary().size()), VELA_LAMBDA(label b) { ob[b] = rb[b] != 0 ? pb[b] / rb[b] : scalar(0); });
+                parallel_for(
+                    static_cast<label>(pByRho.boundary().size()),
+                    VELA_LAMBDA(label b) { ob[b] = rb[b] != 0 ? pb[b] / rb[b] : scalar(0); });
                 pByRho.updateGhosts();
             }
             const fv::volScalarField divp = explicitConvection(*phi_, pByRho, "div(phi,(p|rho))");

@@ -15,9 +15,9 @@
 #include <utility>
 
 #include "vela/core/exec.hpp"
-#include "vela/io/case.hpp"
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/patch_fields.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
@@ -610,11 +610,12 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         io::Dictionary chem, thermoFile;
         if (foundationReacting) {
             s.species = s.dict.get<std::vector<std::string>>("species");
-            foundationChem.setText("species", "(" + [&] {
-                std::string l;
-                for (const std::string& n : s.species) l += (l.empty() ? "" : " ") + n;
-                return l;
-            }() + ")");
+            foundationChem.setText(
+                "species", "(" + [&] {
+                    std::string l;
+                    for (const std::string& n : s.species) l += (l.empty() ? "" : " ") + n;
+                    return l;
+                }() + ")");
             s.reactions = foundationChem;
         } else if (mixture == "reactingMixture" || singleStep) {
             if (!cp) throw std::runtime_error(source + ": " + mixture + " needs a case directory");

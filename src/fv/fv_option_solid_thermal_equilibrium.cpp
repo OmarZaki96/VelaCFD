@@ -65,8 +65,9 @@ public:
         const io::Dictionary pd = io::readDictionary(props, po);
         const io::Dictionary& tt = pd.subDict("thermoType");
         if (tt.get<std::string>("equationOfState") != "rhoConst")
-            io::refuse(props, "thermoType/equationOfState: solidThermalEquilibrium with a solid density other "
-                              "than rhoConst");
+            io::refuse(props,
+                       "thermoType/equationOfState: solidThermalEquilibrium with a solid density other "
+                       "than rhoConst");
         rhoSolid_ = pd.subDict("mixture").subDict("equationOfState").get<scalar>("rho");
         // The fluid's energy variable names the field the source applies to.
         std::string he = "h";
@@ -100,8 +101,8 @@ public:
     }
 
     void addSup(fvScalarMatrix& eqn, label) override {
-        io::refuse("fvModels", name_ + ": solidThermalEquilibrium in an incompressible solver (" +
-                                   eqn.psi().name() + ")");
+        io::refuse("fvModels",
+                   name_ + ": solidThermalEquilibrium in an incompressible solver (" + eqn.psi().name() + ")");
     }
 
     void addSup(const volScalarField& rho, fvScalarMatrix& eqn, label) override {
@@ -109,8 +110,9 @@ public:
         const DdtScheme s = host_.schemes->ddt("ddt(" + rho.name() + "," + eqn.psi().name() + ")");
         if (s.kind == DdtScheme::Kind::steadyState) return;
         if (s.kind != DdtScheme::Kind::Euler)
-            io::refuse("ddtSchemes", name_ + ": solidThermalEquilibrium with a ddt scheme other than Euler or "
-                                             "steadyState");
+            io::refuse("ddtSchemes", name_ +
+                                         ": solidThermalEquilibrium with a ddt scheme other than Euler or "
+                                         "steadyState");
         // The energy at the start of the time step (the first use in a
         // step comes before the energy solution).
         const long long ti = host_.ctx.registry().timeIndex();

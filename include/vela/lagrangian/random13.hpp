@@ -67,8 +67,8 @@ struct Distribution13 {
     enum Type { fixedValue, tabulatedDensity, RosinRammler };
     Type type = fixedValue;
     Random13 rnd;
-    double value = 0;                  // fixedValue
-    std::vector<double> x, PDF, CDF;   // tabulatedDensity (for q)
+    double value = 0;                                           // fixedValue
+    std::vector<double> x, PDF, CDF;                            // tabulatedDensity (for q)
     double min = 0, max = 0, d = 0, n = 0, Phi0 = 0, Phi1 = 0;  // RosinRammler (q = 0)
 
     double sample() {
@@ -118,8 +118,7 @@ struct Distribution13 {
 private:
     // unintegrable::sampleInterval: the root in (0, 1) of the quadratic of
     // a linear density, else the linear guess.
-    static double sampleInterval(double x0, double x1, double phi0, double phi1, double Phi0, double Phi1,
-                                 double s) {
+    static double sampleInterval(double x0, double x1, double phi0, double phi1, double Phi0, double Phi1, double s) {
         double f = (s - Phi0) / (Phi1 - Phi0);
         const double a = (x1 - x0) * (phi1 - phi0) / 2;
         const double b = Phi1 - Phi0 - a;
