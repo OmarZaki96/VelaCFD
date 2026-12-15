@@ -18,6 +18,8 @@
 #   throttleWallis      Wallis compressibility model
 #   throttlePimple      2 outer correctors (p from the PIMPLE loop, not from
 #                       rho at the first corrector)
+#   throttleRhoBC       rho at the inlet and outlet fixedPressureCompressible-
+#                       Density
 #   throttleMaxCo       adjustTimeStep with the tutorial's maxCo 0.5 and
 #                       maxAcousticCo 0.5 (the tutorial's 50 would take the
 #                       first step past the end), to 2e-8 s; the time-step
@@ -150,6 +152,14 @@ makeCase "$c" RAS/throttle 3e-09
 fd -entry PIMPLE/nOuterCorrectors -set 2 "$c/system/fvSolution"
 cases+=("throttlePimple 3e-09 RAS")
 
+# fixedPressureCompressibleDensity: rho at the inlet and the outlet from
+# the patch pressure (rholSat + psil (p - pSat)) at every rho equation.
+c="$WORK/throttleRhoBC"
+makeCase "$c" RAS/throttle 3e-09
+for b in inlet outlet; do
+    fd -entry "boundaryField/$b" -set "{ type fixedPressureCompressibleDensity; p p; value uniform 845; }" "$c/0/rho"
+done
+cases+=("throttleRhoBC 3e-09 RAS")
 c="$WORK/throttleMaxCo"
 makeCase "$c" RAS/throttle 2e-08
 fd -entry adjustTimeStep -set yes "$c/system/controlDict"

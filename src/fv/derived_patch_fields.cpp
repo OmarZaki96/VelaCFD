@@ -3685,6 +3685,54 @@ std::vector<std::pair<std::string, std::string>> SyringePressurePatchField::stat
     return {{"ams", buf}};
 }
 
+// --------------------------------------- fixedPressureCompressibleDensity
+FixedPressureCompressibleDensityPatchField::FixedPressureCompressibleDensityPatchField(
+    const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, withValue(spec), "fixedPressureCompressibleDensity") {
+    if (spec.dict) pName_ = spec.dict->getOrDefault<std::string>("p", "p");
+}
+
+void FixedPressureCompressibleDensityPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    if (!haveConstants_) {
+        // v1912 looks the constants up in the registered
+        // thermodynamicProperties (cavitatingFoam's).
+        const std::string caseDir = io::notices().caseDir().empty() ? "." : io::notices().caseDir();
+        const std::string file = caseDir + "/constant/thermodynamicProperties";
+        if (!io::fileExists(file))
+            io::refuse("fixedPressureCompressibleDensity",
+                       "patch " + patchName(ctx_, patchi_) +
+                           ": needs constant/thermodynamicProperties (rholSat, pSat, psil; cavitatingFoam)");
+        io::ParseOptions po;
+        po.caseDir = caseDir;
+        const io::Dictionary d = io::readDictionary(file, po);
+        const auto value = [&](const char* key) {
+            const io::Entry* e = d.findEntry(key);
+            if (!e || !e->isStream()) throw std::runtime_error(file + ": " + key + " not found");
+            const io::TokenList& t = e->stream();
+            for (auto it = t.rbegin(); it != t.rend(); ++it) {
+                if (it->isNumber()) return static_cast<scalar>(it->number());
+                if (it->isPunct(']')) break;
+            }
+            throw std::runtime_error(file + ": cannot read a value for " + key);
+        };
+        rholSat_ = value("rholSat");
+        pSat_ = value("pSat");
+        psil_ = value("psil");
+        haveConstants_ = true;
+    }
+    if (size_ == 0) return;
+    const VolField<scalar>* p = ctx_.registry().scalarField(pName_);
+    if (!p) {
+        // Before the solver has registered its pressure (construction).
+        updated_ = false;
+        return;
+    }
+    const scalar* pb = p->boundary().data() + p->patchField(patchi_).boundaryStart();
+    const scalar rholSat = rholSat_, pSat = pSat_, psil = psil_;
+    scalar* rv = refValue().data();
+    parallel_for(size_, VELA_LAMBDA(label i) { rv[i] = rholSat + psil * (pb[i] - pSat); });
+}
+
 // --------------------------------------- uniformDensityHydrostaticPressure
 UniformDensityHydrostaticPressurePatchField::UniformDensityHydrostaticPressurePatchField(
     const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec)
