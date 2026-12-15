@@ -934,7 +934,7 @@ struct TeamOde {
     int* evals;
     L lanes;
     // The back substitution on one lane in the one-thread order (identical
-    // results, VELA_CHEM_WARP=2) instead of by columns over the lanes.
+    // results, VELA_CHEM_WARP=1) instead of by columns over the lanes.
     bool exactBack;
 
     VELA_HD int nEqns() const { return m.n + 2; }
@@ -1740,10 +1740,12 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
     workSizes(s, n, nScalar, nInt);
     // Warp per cell (opt-in): a cell's ODE work spread over the 32 lanes of a
     // warp, for mechanisms whose cells all cost alike (no few stiff cells).
-    // 1: everything over the lanes (round-off differences from the one-thread
-    // integrator, which an adaptive ODE solver amplifies up to its
-    // tolerance); 2: the back substitutions on one lane in the one-thread
-    // order, so the results are those of the one-thread integrator.
+    // 1: the back substitutions on one lane in the one-thread order, so the
+    // results are those of the one-thread integrator; 2: everything over the
+    // lanes (round-off differences from the one-thread integrator, which an
+    // adaptive ODE solver amplifies up to its tolerance). A100, GRI-Mech
+    // counterFlowFlame2D (53 species, 4000 cells): 89.6 ms/step without,
+    // 47.1 with 1, 45.0 with 2; aachenBomb (5 species): 82 without, 124 with.
     static const int warpOpt = static_cast<int>(envDouble("VELA_CHEM_WARP", 0));
     const bool warp = warpOpt > 0 && !euler;
     if (warp) nScalar += teamOdeWork(n, static_cast<int>(reactions_.size()), nTerms_);
@@ -1766,7 +1768,7 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
     }
     const CellChem A{
         m,           Y,      Tc,    pc,   psi,     rhoT,  dtChem, dtMinC, RR,           nc,          deltaTUniform,
-        deltaTCells, Treact, dtMax, cTau, limiter, euler, P,      failed, cost_.data(), warpOpt == 2};
+        deltaTCells, Treact, dtMax, cTau, limiter, euler, P,      failed, cost_.data(), warpOpt == 1};
 
     // The few stiff cells (near a flame or a spray) take thousands of times
     // the ODE work of the rest, and one GPU thread runs them tens of times
