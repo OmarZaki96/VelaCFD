@@ -297,6 +297,10 @@ Momentum::Momentum(Host& host, std::string name, const io::Dictionary& dict)
 }
 
 void Momentum::execute() {
+    // Current geometry: v1912 uses mesh V() and C() of the moving mesh.
+    const MeshGeometry& g = host_.context().mesh().hostGeometry();
+    volumes_ = g.cellVolumes;
+    if (cylindrical_) cellCentres_ = g.cellCentres;
     const std::vector<Vec3> U = host_.U().internalToHost();
     std::vector<scalar> rho;
     if (host_.compressible() && host_.rho()) rho = host_.rho()->internalToHost();

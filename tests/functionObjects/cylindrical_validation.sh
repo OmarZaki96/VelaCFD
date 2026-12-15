@@ -15,6 +15,7 @@
 #                   convection)
 #   pipeCyclicAxes  origin (0 0.02 0.01), axes rotation (e3 and e1) for the
 #                   transform, and momentum with rhoRef 2
+#   movingCone      momentum on a deforming mesh (pimpleFoam tutorial)
 #
 # The tutorial's inlet is a codedFixedValue (OpenFOAM refuses dynamic code
 # when run as root): it is replaced by the same values, computed from the
@@ -138,6 +139,48 @@ for name in pipeCyclic pipeCyclicAxes; do
         echo "  must-fail control: detected (as required)"
     fi
 done
+
+# momentum on a moving mesh (pimpleFoam movingCone, the cone moves and the
+# cells deform): v1912 sums with the current cell volumes and appends a row
+# every time step (writeControl writeTime only controls field output).
+# 10 steps, all solves to 1e-14. Control: cone speed changed by 0.1%.
+if [ -d "$TUT/incompressible/pimpleFoam/laminar/movingCone" ]; then
+    mc="$WORK/movingCone"
+    rm -rf "$mc" "${mc}_vela" "${mc}_control"
+    cp -r "$TUT/incompressible/pimpleFoam/laminar/movingCone" "$mc" && chmod -R u+w "$mc"
+    find "$mc" -name '*.gz' -exec gunzip {} +
+    (cd "$mc" && blockMesh > log.blockMesh 2>&1) || { echo "movingCone: blockMesh failed"; exit 1; }
+    cdict="$mc/system/controlDict"
+    fd -entry endTime -set 5e-05 "$cdict"
+    fd -entry writeInterval -set 5 "$cdict"
+    fd -entry writeFormat -set ascii "$cdict"
+    fd -entry writePrecision -set 17 "$cdict"
+    fd -entry functions -set '{ mom { type momentum; libs ("libfieldFunctionObjects.so"); writeControl writeTime; } }' "$cdict"
+    fsol="$mc/system/fvSolution"
+    for e in p pFinal '"pcorr.*"'; do
+        fd -entry "solvers/$e" -set '{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }' "$fsol"
+    done
+    for e in U UFinal; do
+        fd -entry "solvers/$e" -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }' "$fsol"
+    done
+    fd -entry solvers/cellMotionUx/tolerance -set 1e-14 "$fsol"
+    cp -r "$mc" "${mc}_vela" && cp -r "$mc" "${mc}_control"
+    fd -entry boundaryField/movingWall/uniformValue -set 'constant 1.001' "${mc}_control/0/pointMotionUx"
+    (cd "$mc" && of pimpleFoam > log.pimpleFoam 2>&1) || { echo "movingCone: pimpleFoam failed"; tail "$mc/log.pimpleFoam"; exit 1; }
+    echo "== movingCone (momentum on a moving mesh)"
+    for x in vela control; do
+        "$BUILD/vela" -strict -case "${mc}_$x" > "${mc}_$x/log.vela" 2>&1 ||
+            { echo "movingCone: vela failed ($x)"; tail "${mc}_$x/log.vela"; fail=1; continue; }
+    done
+    rows=$(grep -vc '^#' "$mc/postProcessing/mom/0/momentum.dat" || true)
+    [ "$rows" = 10 ] || { echo "  OpenFOAM wrote $rows momentum rows (expected one per step, 10)"; fail=1; }
+    python3 "$HERE/compare_postprocessing.py" "${mc}_vela" "$mc" 1e-9 || fail=1
+    if python3 "$HERE/compare_postprocessing.py" "${mc}_control" "$mc" 1e-9 > "${mc}_control/compare.txt" 2>&1; then
+        echo "  must-fail control: PASSED the comparison"; cat "${mc}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+fi
 
 if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
 echo "== cylindrical function-object validation passed"
