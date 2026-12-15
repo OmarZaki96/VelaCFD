@@ -1747,6 +1747,19 @@ template <class T>
 void scatterKernel(label n, const label* faces, const T* values, T* out) {
     parallel_for(n, VELA_LAMBDA(label i) { out[faces[i]] = values[i]; });
 }
+// Owner cell of each sampled boundary face (zero samples stay as they are).
+template <class T>
+void gatherOwnerKernel(const FvMeshView m, label n, const label* faces, const T* internal, T* out) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label b = faces[i];
+            if (b >= 0) {
+                out[i] = internal[m.owner[m.nInternalFaces + b]];
+            } else if (b == kZeroSample) {
+                out[i] = FieldTraits<T>::uniform(0);
+            }
+        });
+}
 // Message tag of a mapped patch's exchange (above the processor halo tags).
 constexpr int kMappedTag = 20001;
 template <class T>
@@ -1833,11 +1846,17 @@ MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const 
 }
 
 template <class T>
-void MappedPatchField<T>::exchangeRemote(const T* source, T* rv) {
+void MappedPatchField<T>::exchangeRemote(const T* source, T* rv, bool faceOwners) {
     // Point to point only: ranks without sends or receives skip it.
     if (sendProcs_.empty() && recvProcs_.empty()) return;
     const label ns = sendCells_.size(), nr = recvFaces_.size();
-    if (ns > 0) gatherKernel(ns, sendCells_.data(), source, sendBuf_.data());
+    if (ns > 0) {
+        if (faceOwners) {
+            gatherOwnerKernel(this->ctx_.mesh().view(), ns, sendCells_.data(), source, sendBuf_.data());
+        } else {
+            gatherKernel(ns, sendCells_.data(), source, sendBuf_.data());
+        }
+    }
     const std::vector<T> send = sendBuf_.toHost();
     std::vector<T> recv(static_cast<std::size_t>(nr));
     const int tag = kMappedTag + static_cast<int>(this->patchi_);
@@ -1926,19 +1945,6 @@ void MappedPatchField<T>::mapFlux() {
 
 // ------------------------------------- mapped(Pushed)InternalValue
 namespace {
-// Owner cell of each sampled boundary face (zero samples stay as they are).
-template <class T>
-void gatherOwnerKernel(const FvMeshView m, label n, const label* faces, const T* internal, T* out) {
-    parallel_for(
-        n, VELA_LAMBDA(label i) {
-            const label b = faces[i];
-            if (b >= 0) {
-                out[i] = internal[m.owner[m.nInternalFaces + b]];
-            } else if (b == kZeroSample) {
-                out[i] = FieldTraits<T>::uniform(0);
-            }
-        });
-}
 template <class T>
 void assignCellsKernel(label n, const label* cells, const label* faces, const T* values, T* field) {
     parallel_for(n, VELA_LAMBDA(label i) { field[cells[i]] = values[faces[i]]; });
@@ -1956,10 +1962,6 @@ MappedInternalValuePatchField<T>::MappedInternalValuePatchField(const FvContext&
     if (!push && p.mapping.sampleMode == "nearestCell") {
         throw std::runtime_error("patch " + p.name + ": " + type + " cannot be used in nearestCell mode");
     }
-    if (parallel::active()) {
-        io::refuse("mappedInternalValueParallel",
-                   "patch " + p.name + ": " + type + " is supported in serial runs only");
-    }
     const label n = this->size_;
     std::vector<label> owner(static_cast<std::size_t>(n));
     if (n > 0) mem::copyBackendToHost(owner.data(), ctx.mesh().view().owner + this->start_, sizeof(label) * n);
@@ -1974,6 +1976,33 @@ MappedInternalValuePatchField<T>::MappedInternalValuePatchField(const FvContext&
             faces[it->second] = i;
         }
     }
+    // OpenFOAM's processor patches keep the neighbour's value of their
+    // last evaluation, so the other processor does not see the overwritten
+    // cells until then; not reproduced: refused when a written cell lies on
+    // a processor boundary.
+    bool onProcessor = false;
+    if (parallel::active() && !cells.empty()) {
+        const FvMesh& mesh = ctx.mesh();
+        std::vector<label> own(static_cast<std::size_t>(mesh.nFaces()));
+        if (!own.empty()) mem::copyBackendToHost(own.data(), mesh.view().owner, sizeof(label) * own.size());
+        std::unordered_map<label, bool> written;
+        for (label c : cells) written[c] = true;
+        const auto& patches = ctx.patches();
+        for (std::size_t pi = 0; pi < patches.size() && !onProcessor; ++pi) {
+            if (patches[pi].type != "processor" && patches[pi].type != "processorCyclic") continue;
+            if (!mesh.coupledPatch(static_cast<label>(pi))) continue;
+            for (label i = 0; i < patches[pi].size && !onProcessor; ++i) {
+                const label f = mesh.coupledFace(static_cast<label>(pi), i);
+                onProcessor = written.count(own[static_cast<std::size_t>(f)]) > 0;
+            }
+        }
+    }
+    if (parallel::any(onProcessor)) {
+        io::refuse("mappedInternalValueParallel",
+                   "patch " + p.name + ": " + type +
+                       " writes cells on a processor boundary (decompose so that the cells next to the patch "
+                       "are not next to another processor)");
+    }
     cells_.assign(cells);
     cellFace_.assign(faces);
     buf_.resize(n);
@@ -1983,19 +2012,23 @@ template <class T>
 void MappedInternalValuePatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     MappedPatchField<T>::updateCoeffs(args);
     const label n = this->size_;
-    if (!args.internal || n == 0) return;
+    // (No return on ranks without faces: they may send sampled cells.)
+    if (!args.internal) return;
     if (this->samplesFaces_ && !args.boundary) return;
     T* field = const_cast<T*>(static_cast<const T*>(args.internal));
     const label nc = cells_.size();
     if (push_) {
         // The patch's new values (the mapped values, after setAverage).
-        assignCellsKernel(nc, cells_.data(), cellFace_.data(), static_cast<const T*>(this->refValue().data()), field);
+        if (nc > 0)
+            assignCellsKernel(nc, cells_.data(), cellFace_.data(), static_cast<const T*>(this->refValue().data()),
+                              field);
         return;
     }
     // The sampled faces' cells, gathered before any of them is written.
-    gatherOwnerKernel(this->ctx_.mesh().view(), n, this->sampleCells_.data(), this->sampledField(args, true),
-                      buf_.data());
-    assignCellsKernel(nc, cells_.data(), cellFace_.data(), static_cast<const T*>(buf_.data()), field);
+    const T* cellsSource = this->sampledField(args, true);
+    gatherOwnerKernel(this->ctx_.mesh().view(), n, this->sampleCells_.data(), cellsSource, buf_.data());
+    this->exchangeRemote(cellsSource, buf_.data(), true);
+    if (nc > 0) assignCellsKernel(nc, cells_.data(), cellFace_.data(), static_cast<const T*>(buf_.data()), field);
 }
 
 template class MappedInternalValuePatchField<scalar>;

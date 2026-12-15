@@ -16,6 +16,11 @@
 #   chInternalFace the same with sampleMode nearestFace
 #   chPushed     the same with sampleMode nearestCell half-way down the
 #                channel: U mappedFixedPushedInternalValue
+#   ch*Par       the three channels decomposed over 2 processors (simple
+#                2 1 1: the inlet samples the other processor), run with
+#                pimpleFoam -parallel; each processor's fields compared
+#   chInternalSplit  simple 2 2 1 puts the inlet's cells on a processor
+#                boundary: VelaCFD must refuse it
 #
 # The fields of the last time are compared: the largest difference below
 # 1e-8 times the largest deviation of the reference from its offset.
@@ -225,4 +230,64 @@ for name in "${cases[@]}"; do
         fail=1
     fi
 done
+# --- decomposed channels (2 processors, inlet and outlet on different ones) --------
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+[ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+for base in chInternal chInternalFace chPushed; do
+    name=${base}Par
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
+    c="$WORK/$name"
+    v="$WORK/${name}_vela"
+    for k in "$c" "$v" "${v}_control"; do
+        rm -rf "${k:?}"
+        cp -r "$WORK/$base" "$k"
+        rm -rf "$k"/0.[0-9]* "$k"/log.* "$k"/processor*
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); delta 0.001; }\n' \
+            > "$k/system/decomposeParDict"
+    done
+    fd -entry boundaryField.inlet.type -set mapped "${v}_control/0/U"
+    for k in "$c" "$v" "${v}_control"; do
+        (cd "$k" && decomposePar > log.decomposePar 2>&1) || { echo "$name: decomposePar failed"; exit 1; }
+    done
+    (cd "$c" && $MPIRUN -np 2 pimpleFoam -parallel > log.pimpleFoam 2>&1) ||
+        { echo "$name: pimpleFoam -parallel failed"; tail "$c/log.pimpleFoam"; fail=1; continue; }
+    for k in "$v" "${v}_control"; do
+        (cd "$k" && OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2> log.vela.err) ||
+            { echo "$name: vela -parallel failed in $k"; tail "$k/log.vela" "$k/log.vela.err"; fail=1; continue 2; }
+    done
+    echo "== $name (pimpleFoam -parallel, 2 processors, t = 0.2)"
+    for p in 0 1; do
+        python3 "$COMPARE" "$v/processor$p/0.2" "$c/processor$p/0.2" 1e-8 p U || fail=1
+    done
+    if python3 "$COMPARE" "${v}_control/processor0/0.2" "$c/processor0/0.2" 1e-8 p U > /dev/null 2>&1; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see the perturbation"
+        fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+done
+# Split across the inlet (simple 2 2 1): the written cells lie on a
+# processor boundary, which VelaCFD refuses (OpenFOAM's processor patches
+# would keep the cells' previous values there).
+name=chInternalSplit
+if [ -z "${VELA_CASES:-}" ] || [[ $name =~ $VELA_CASES ]]; then
+    k="$WORK/$name"
+    rm -rf "${k:?}"
+    cp -r "$WORK/chInternal" "$k"
+    rm -rf "$k"/0.[0-9]* "$k"/log.* "$k"/processor*
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 4;\nmethod simple;\nsimpleCoeffs { n (2 2 1); delta 0.001; }\n' \
+        > "$k/system/decomposeParDict"
+    (cd "$k" && decomposePar > log.decomposePar 2>&1) || { echo "$name: decomposePar failed"; exit 1; }
+    echo "== $name (must be refused)"
+    if (cd "$k" && OMP_NUM_THREADS=1 $MPIRUN -np 4 "$BUILD/vela" -parallel -strict > log.vela 2>&1); then
+        echo "  vela ran: NOT refused"
+        fail=1
+    elif grep -q "mappedInternalValueParallel" "$k/log.vela"; then
+        echo "  refused (as required)"
+    else
+        echo "  vela failed without the expected refusal"
+        tail "$k/log.vela"
+        fail=1
+    fi
+fi
 if [ "$fail" = 0 ]; then echo "== selected cases passed"; else echo "== FAILED"; exit 1; fi

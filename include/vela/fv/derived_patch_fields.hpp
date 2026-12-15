@@ -828,7 +828,11 @@ public:
     void mapFlux();
 
 protected:
-    void exchangeRemote(const T* source, T* rv);
+    // Sends the values of the cells (or boundary faces) sampled for other
+    // ranks and stores the received ones in rv. faceOwners: the sampled
+    // boundary faces send their owner cells' values instead (source then
+    // holds cell values).
+    void exchangeRemote(const T* source, T* rv, bool faceOwners = false);
     // The field sampled (this one unless `field` names another).
     const T* sampledField(const PatchUpdateArgs& args, bool internal) const;
 
@@ -859,7 +863,8 @@ protected:
 // - pushed (push = true): with the patch's own new values.
 // The fvm operators update the coefficients when they build the matrix,
 // so the change reaches the solver's start values and every explicit term
-// evaluated after it. Serial runs only.
+// evaluated after it. In decomposed runs the cells of sampled faces on
+// other processors are sent like the mapped values.
 template <class T>
 class MappedInternalValuePatchField : public MappedPatchField<T> {
 public:
