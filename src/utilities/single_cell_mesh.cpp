@@ -240,6 +240,14 @@ int runSingleCellMesh(const std::vector<std::string>& argv) {
         for (const io::TimeDir& t : times) {
             log += "\nTime = " + t.name + "\n";
             const fs::path tdir = root / t.name;
+            {
+                // IOobjectList's header warnings, in the log's order.
+                std::ostringstream warn;
+                std::streambuf* old = std::cout.rdbuf(warn.rdbuf());
+                warnFilesWithoutHeader(kTool, tdir, t.name);
+                std::cout.rdbuf(old);
+                log += warn.str();
+            }
             // ReadFields: names of each class in sorted order.
             std::map<std::string, std::string> clsOf;
             for (const std::string& n : foamReadDirFiles(tdir.string())) clsOf[n] = fieldClass((tdir / n).string());
