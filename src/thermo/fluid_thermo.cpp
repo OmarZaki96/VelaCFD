@@ -6,6 +6,7 @@
 // constant/thermophysicalProperties.
 #include "vela/thermo/fluid_thermo.hpp"
 
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
@@ -265,8 +266,23 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                 for (const std::string& k : rs.keys()) {
                     io::Dictionary* r = rs.findDict(k);
                     if (!r || !r->found("type")) continue;
-                    const std::string t = r->get<std::string>("type");
-                    if (t.size() < 8 || t.compare(t.size() - 8, 8, "Reaction") != 0) r->setText("type", t + "Reaction");
+                    std::string t = r->get<std::string>("type");
+                    // ... and capitalise the rate type: reversibleThirdBodyArrhenius
+                    // is v1912's reversiblethirdBodyArrheniusReaction.
+                    for (const char* pre : {"nonEquilibriumReversible", "irreversible", "reversible"}) {
+                        const std::string p = pre;
+                        if (t.compare(0, p.size(), p) != 0) continue;
+                        for (const char* lower : {"thirdBody", "powerSeries", "infinite"}) {
+                            const std::string l = lower;
+                            if (t.size() >= p.size() + l.size() &&
+                                t.compare(p.size() + 1, l.size() - 1, l, 1, std::string::npos) == 0 &&
+                                t[p.size()] == static_cast<char>(std::toupper(static_cast<unsigned char>(l[0]))))
+                                t[p.size()] = l[0];
+                        }
+                        break;
+                    }
+                    if (t.size() < 8 || t.compare(t.size() - 8, 8, "Reaction") != 0) t += "Reaction";
+                    r->setText("type", t);
                 }
             }
         }
