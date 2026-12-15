@@ -673,7 +673,7 @@ protected:
     // Moving meshes: Uf's old-old level and its Crank-Nicolson time
     // derivative (OpenFOAM's ddtCorrDdt0(Uf)); cnCorrPhiUf() gives
     // Sf & ddtCorrDdt0(Uf) through the current faces.
-    Array<Vec3> UfOldOld_, cnCorrUf_;
+    Array<Vec3> cnCorrUf_;
     Array<scalar> cnCorrPhiUf() const;
     long long cnCorrIndex_ = -1, cnCorrSteps_ = 0;
     std::unique_ptr<fv::FvContext> ctx_;

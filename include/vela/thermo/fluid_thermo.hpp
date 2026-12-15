@@ -95,8 +95,6 @@ struct ThermoProperties {
     // PengRobinsonGas: critical temperature and pressure, acentric factor.
     scalar Tc = 0, Pc = 0, omega = 0;
     scalar kappa0 = 0;  // constIso (solids): thermal conductivity [W/(m K)]
-    scalar beta = 0;    // Boussinesq expansion coefficient [1/K] (rho0 its density at T0)
-    scalar T0 = 0;      // Boussinesq reference temperature [K]
 
     // rPolynomial coefficients C0..C4.
     scalar C[5] = {0, 0, 0, 0, 0};

@@ -1145,7 +1145,7 @@ void IcoReactingMultiphaseInterSolver::solveFluid() {
         for (label i = 0; i < n; ++i) {
             Phase& pi = phases_[static_cast<std::size_t>(i)];
             fv::volScalarField& a = *pi.alpha;
-            if (pi.updatable.size() != nb) pi.updatable = euler::reactingArithmeticFaces(a);
+            if (pi.updatable.size() != nb) pi.updatable = euler::reactingArithmeticFaces(a).clone();
             const scalar* u = pi.updatable.data();
             scalar* x = a.internal().data();
             scalar* xb = a.boundary().data();

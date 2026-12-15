@@ -273,7 +273,9 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                                (transport == "sutherland" && (thermo == "hConst" || thermo == "janaf")))
                             : (transport == "const" &&
                                (thermo == "hConst" || (thermo == "eConst" && energy == "sensibleInternalEnergy")));
-        if (!ok || multi || s.type != "heRhoThermo")
+        // icoReactingMultiphaseInterFoam's multi-component phases (icoForm)
+        // take Boussinesq species too.
+        if (!icoForm && (!ok || multi || s.type != "heRhoThermo"))
             refuseModel("thermoType", transport + "/" + thermo + "/" + eos + " with " + mixture + " (" + s.type + ")",
                         "heRhoThermo pureMixture with const/hConst, sutherland/hConst or sutherland/janaf for "
                         "Boussinesq; const/hConst or const/eConst (internal energy) for adiabaticPerfectFluid");
