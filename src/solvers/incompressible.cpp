@@ -1266,7 +1266,9 @@ static void zeroedArray(Array<T>& a, label n) {
 
 // fvcDdtPhiCoeff: the ddtCorr coupling coefficient is zero on the faces of
 // patches where U fixes its value (1 elsewhere: the coefficient is computed).
+// OpenFOAM Foundation (13) zeroes it on every non-coupled patch.
 Array<scalar> IncompressibleSolver::ddtCorrBoundaryMask() const {
+    const bool foundation = io::foundationDialect();
     const label nb = ctx_->nBoundaryFaces();
     Array<scalar> fixMask(nb);
     scalar* fm = fixMask.data();
@@ -1274,7 +1276,7 @@ Array<scalar> IncompressibleSolver::ddtCorrBoundaryMask() const {
     const fv::volVectorField& U = *U_;
     for (label i = 0; i < U.nPatches(); ++i) {
         const fv::PatchField<Vec3>& pf = U.patchField(i);
-        if (!pf.fixesValue()) continue;
+        if (foundation ? pf.coupled() : !pf.fixesValue()) continue;
         const label b0 = pf.boundaryStart();
         parallel_for(pf.size(), VELA_LAMBDA(label k) { fm[b0 + k] = 0; });
     }
