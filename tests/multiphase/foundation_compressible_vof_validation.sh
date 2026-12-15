@@ -1,0 +1,293 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of OpenFOAM Foundation (OpenFOAM 13) compressibleVoF cases
+# (`solver compressibleVoF;` with constant/phaseProperties and
+# physicalProperties.<phase>). OpenFOAM v1912, which CI installs, has no
+# such solver (its compressibleInterFoam differs: per-phase continuity
+# errors, the Cv-weighted temperature equation, OpenFOAM 13's MULES limiter
+# and interfaceCompression scheme, viscous stress form), so the cases are
+# compared with results OpenFOAM 13's foamRun computed for the same cases,
+# stored gzipped in tests/multiphase/data/foundationCompressibleVoF.
+#
+# Cases (2-D column of water with a high-pressure hot gas bubble, after the
+# depthCharge2D tutorial):
+#   perfectFluid  20 x 40 cells, water perfectFluid/eConst, air
+#                 perfectGas/hConst, sigma 0.07, interfaceCompression
+#                 vanLeer 1, 3 alpha sub-cycles, nOuter 3, 10 steps
+#   bound         the same with a `bound` fvConstraint on p (min 1e5,
+#                 which clips the top of the column), 5 steps
+#   liquid        40 x 80 cells, water from the H2O liquidProperties
+#                 (properties liquid) with the liquid's sigma(T), 1 step
+#   adaptive      liquid with adjustTimeStep (maxCo 0.5) and writes every
+#                 1 ms: the 13 time steps must equal OpenFOAM 13's exactly.
+#                 (The fields are not compared: OpenFOAM 13 itself gives
+#                 1e-3 differences after 13 steps when its own pressure
+#                 tolerance changes from 1e-14 to 1e-15, from pos(alpha) in
+#                 the pressure equation on 1e-22 phase fractions.)
+# Must-fail control: `bound` compared with the perfectFluid run at the same
+# time must FAIL (the constraint acts).
+#
+# MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, setFields, foamRun)
+# rewrites the stored reference.
+#
+# Usage: tests/multiphase/foundation_compressible_vof_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "foundation_compressible_vof_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: foundation_compressible_vof_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/foundationCompressibleVoF"
+FIELDS="$HERE/../solvers/compare_fields.py"
+TOL=${VELA_CVOF_TOL:-1e-9}
+COMPARED="T U p_rgh alpha.water rho"
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+
+header() {
+    printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
+}
+
+# makeCase dir water(perfectFluid|liquid) nx ny endTime writeInterval adjust(yes|no)
+makeCase() {
+    local c=$1 water=$2 nx=$3 ny=$4 endTime=$5 wi=$6 adjust=$7
+    mkdir -p "$c/0" "$c/constant" "$c/system"
+    { header dictionary blockMeshDict
+      cat <<EOF
+convertToMeters 1;
+vertices ((0 0 -0.1) (1 0 -0.1) (1 2 -0.1) (0 2 -0.1) (0 0 0.1) (1 0 0.1) (1 2 0.1) (0 2 0.1));
+blocks (hex (0 1 2 3 4 5 6 7) ($nx $ny 1) simpleGrading (1 1 1));
+boundary
+(
+    walls { type wall; faces ((3 7 6 2) (0 4 7 3) (2 6 5 1) (1 5 4 0)); }
+    frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }
+);
+EOF
+    } > "$c/system/blockMeshDict"
+    { header dictionary controlDict
+      cat <<EOF
+solver compressibleVoF;
+startFrom startTime; startTime 0; stopAt endTime; endTime $endTime; deltaT 0.0001;
+writeControl $([ "$adjust" = yes ] && echo adjustableRunTime || echo timeStep); writeInterval $wi;
+writeFormat ascii; writePrecision 17; writeCompression off; timeFormat general; timePrecision 10;
+adjustTimeStep $adjust; maxCo 0.5; maxAlphaCo 0.5; maxDeltaT 1;
+EOF
+    } > "$c/system/controlDict"
+    { header dictionary fvSchemes
+      cat <<'EOF'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    div(phi,alpha) Gauss interfaceCompression vanLeer 1;
+    div(rhoPhi,U) Gauss upwind;
+    div(alphaRhoPhi,e) Gauss upwind;
+    div(alphaRhoPhi,T) Gauss upwind;
+    div(rhoPhi,K) Gauss upwind;
+    div(phi,p) Gauss upwind;
+    div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear uncorrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default uncorrected; }
+EOF
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF'
+solvers
+{
+    "alpha.water.*" { nCorrectors 1; nSubCycles 3; MULES { nIter 5; tolerance 1e-2; } }
+    ".*(rho|rhoFinal)" { solver diagonal; }
+    "pcorr.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }
+    "p_rgh.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }
+    "U.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }
+    "T.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }
+}
+PIMPLE { momentumPredictor no; transonic no; nOuterCorrectors 3; nCorrectors 1; nNonOrthogonalCorrectors 0; }
+EOF
+    } > "$c/system/fvSolution"
+    { header dictionary setFieldsDict
+      cat <<'EOF'
+defaultValues { alpha.water 1; p_rgh 1e5; p 1e5; T 300; }
+zones
+{
+    bubble { type sphere; centre (0.5 0.5 0); radius 0.15; values { alpha.water 0; p_rgh 1e6; p 1e6; T 578; } }
+    air { type box; box (-10 1 -1) (10 10 1); values { alpha.water 0; } }
+}
+EOF
+    } > "$c/system/setFieldsDict"
+    { header uniformDimensionedVectorField g
+      echo "dimensions [0 1 -2 0 0 0 0]; value (0 -9.81 0);"
+    } > "$c/constant/g"
+    { header dictionary momentumTransport
+      echo "simulationType laminar;"
+    } > "$c/constant/momentumTransport"
+    { header dictionary phaseProperties
+      echo "phases (water air);"
+      if [ "$water" = liquid ]; then
+          echo "sigma { type liquidProperties; phase water; }"
+      else
+          echo "sigma 0.07;"
+      fi
+    } > "$c/constant/phaseProperties"
+    { header dictionary physicalProperties.air
+      cat <<'EOF'
+thermoType
+{
+    type heRhoThermo; mixture pureMixture; transport const; thermo hConst;
+    equationOfState perfectGas; specie specie; energy sensibleInternalEnergy;
+}
+mixture
+{
+    specie { molWeight 28.9; }
+    thermodynamics { Cp 1007; hf 0; }
+    transport { mu 1.84e-05; Pr 0.7; }
+}
+EOF
+    } > "$c/constant/physicalProperties.air"
+    { header dictionary physicalProperties.water
+      if [ "$water" = liquid ]; then
+          cat <<'EOF'
+thermoType { type heRhoThermo; mixture pureMixture; properties liquid; energy sensibleInternalEnergy; }
+mixture { H2O; }
+EOF
+      else
+          cat <<'EOF'
+thermoType
+{
+    type heRhoThermo; mixture pureMixture; transport const; thermo eConst;
+    equationOfState perfectFluid; specie specie; energy sensibleInternalEnergy;
+}
+mixture
+{
+    specie { molWeight 18.0; }
+    equationOfState { R 3000; rho0 1027; }
+    thermodynamics { Cv 4195; hf 0; }
+    transport { mu 3.645e-04; Pr 2.289; }
+}
+EOF
+      fi
+    } > "$c/constant/physicalProperties.water"
+    local bc='walls { type zeroGradient; } frontAndBack { type empty; }'
+    { header volScalarField alpha.water
+      echo "dimensions []; internalField uniform 1; boundaryField { $bc }"
+    } > "$c/0/alpha.water"
+    { header volScalarField T
+      echo "dimensions [0 0 0 1 0 0 0]; internalField uniform 300; boundaryField { $bc }"
+    } > "$c/0/T"
+    { header volVectorField U
+      echo "dimensions [0 1 -1 0 0 0 0]; internalField uniform (0 0 0);"
+      echo "boundaryField { walls { type noSlip; } frontAndBack { type empty; } }"
+    } > "$c/0/U"
+    { header volScalarField p
+      echo "dimensions [1 -1 -2 0 0 0 0]; internalField uniform 1e5;"
+      echo "boundaryField { walls { type calculated; value uniform 1e5; } frontAndBack { type empty; } }"
+    } > "$c/0/p"
+    { header volScalarField p_rgh
+      echo "dimensions [1 -1 -2 0 0 0 0]; internalField uniform 1e5;"
+      echo "boundaryField { walls { type fixedFluxPressure; gradient uniform 0; value uniform 1e5; } frontAndBack { type empty; } }"
+    } > "$c/0/p_rgh"
+}
+
+addBound() {  # dir
+    { header dictionary fvConstraints
+      echo "boundp { type bound; field p; min 1e5; }"
+    } > "$1/system/fvConstraints"
+}
+
+# The cases: name water nx ny endTime writeInterval adjust [bound]
+CASES=(
+    "perfectFluid perfectFluid 20 40 0.001 5 no"
+    "bound perfectFluid 20 40 0.0005 5 no bound"
+    "liquid liquid 40 80 0.0001 1 no"
+    "adaptive liquid 40 80 0.002 0.001 yes"
+)
+endTimeOf() { case $1 in perfectFluid) echo 0.001 ;; bound) echo 0.0005 ;; liquid) echo 0.0001 ;; adaptive) echo 0.002 ;; esac; }
+
+setUp() {  # name -> $WORK/<name>
+    local name water nx ny et wi adj b
+    for spec in "${CASES[@]}"; do
+        read -r name water nx ny et wi adj b <<< "$spec"
+        [ "$name" = "$1" ] || continue
+        rm -rf "${WORK:?}/$name"
+        makeCase "$WORK/$name" "$water" "$nx" "$ny" "$et" "$wi" "$adj"
+        [ "$b" = bound ] && addBound "$WORK/$name"
+        return 0
+    done
+    return 1
+}
+
+deltaTs() {  # log -> the deltaT values, one per line
+    sed -n 's/^deltaT = //p' "$1"
+}
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    rm -rf "${REF:?}"; mkdir -p "$REF"
+    for name in perfectFluid bound liquid adaptive; do
+        setUp "$name"
+        c=$WORK/$name
+        (cd "$c" && blockMesh > log.blockMesh 2>&1 && setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1) ||
+            { echo "OpenFOAM failed for $name"; exit 1; }
+        et=$(endTimeOf "$name")
+        mkdir -p "$REF/$name"
+        if [ "$name" = adaptive ]; then
+            deltaTs "$c/log.foamRun" > "$REF/$name/deltaT"
+        else
+            for f in $COMPARED; do gzip -9 -c "$c/$et/$f" > "$REF/$name/$f.gz"; done
+        fi
+    done
+    echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
+
+runVela() {  # name
+    local c=$WORK/$1
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" setFields > log.setFields 2>&1 &&
+        "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for $1"; tail -20 "$c/log.vela"; exit 1; }
+}
+
+refDir() {  # name -> an unpacked copy of the reference
+    local d=$WORK/ref/$1
+    rm -rf "$d"; mkdir -p "$d"
+    for f in $COMPARED; do gunzip -c "$REF/$1/$f.gz" > "$d/$f"; done
+    echo "$d"
+}
+
+fail=0
+compare() {  # label vela-time-dir ref-name
+    if python3 "$FIELDS" "$2" "$(refDir "$3")" "$TOL" $COMPARED; then
+        echo "PASS $1"
+    else
+        echo "FAIL $1"; return 1
+    fi
+}
+
+for name in perfectFluid bound liquid; do
+    setUp "$name"
+    runVela "$name"
+    compare "$name" "$WORK/$name/$(endTimeOf "$name")" "$name" || fail=1
+done
+
+setUp adaptive
+runVela adaptive
+if diff <(deltaTs "$WORK/adaptive/log.vela") "$REF/adaptive/deltaT" > "$WORK/adaptive/deltaT.diff"; then
+    echo "PASS adaptive ($(wc -l < "$REF/adaptive/deltaT") time steps as OpenFOAM 13)"
+else
+    echo "FAIL adaptive: time steps differ from OpenFOAM 13"; cat "$WORK/adaptive/deltaT.diff"; fail=1
+fi
+
+# Must-fail control: the bound must change the solution (VelaCFD's bound
+# run against its perfectFluid run at the same time).
+mkdir -p "$WORK/control"
+if python3 "$FIELDS" "$WORK/bound/0.0005" "$WORK/perfectFluid/0.0005" "$TOL" p_rgh > "$WORK/control/compare.log" 2>&1; then
+    cat "$WORK/control/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the bound constraint"; fail=1
+else
+    echo "PASS must-fail control (bound vs no bound)"
+fi
+
+[ $fail = 0 ] && echo "foundationCompressibleVoF: all cases passed" || { echo "foundationCompressibleVoF: FAILED"; exit 1; }

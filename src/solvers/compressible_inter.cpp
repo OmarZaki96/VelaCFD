@@ -915,6 +915,44 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
         profileMark("pressure solve");
         if (!finalNonOrth) continue;
 
+        // dgdt = alpha1 (comp2 & p_rgh) - alpha2 (comp1 & p_rgh): v1912 after
+        // the pressure limit, OpenFOAM 13 (vDot) before it.
+        const auto computeDgdt = [&] {
+            Array<scalar> m1, m2;
+            diagonalAction(d1, s1, m1);
+            diagonalAction(d2, s2, m2);
+            scalar* g = dgdt_.data();
+            const scalar* a1 = alpha1_->internal().data();
+            const scalar* a2 = alpha2_->internal().data();
+            const scalar* x1 = m1.data();
+            const scalar* x2 = m2.data();
+            if (dym_) {
+                // pos(alpha2) (comp2 & p_rgh)/rho2 - pos(alpha1) (comp1 & p_rgh)/rho1
+                const scalar* r1 = thermo1_->rhoField()->internal().data();
+                const scalar* r2 = thermo2_->rhoField()->internal().data();
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        // pos(x) is x > 0 in v1912 (pos0 is x >= 0).
+                        const scalar q1 = a1[c] > 0 ? scalar(1) : scalar(0);
+                        const scalar q2 = a2[c] > 0 ? scalar(1) : scalar(0);
+                        g[c] = (q2 * x2[c]) / r2[c] - (q1 * x1[c]) / r1[c];
+                    });
+            } else {
+                parallel_for(nc, VELA_LAMBDA(label c) { g[c] = a1[c] * x2[c] - a2[c] * x1[c]; });
+            }
+        };
+        // phi = phiHbyA + flux: OpenFOAM 13 takes the flux before the
+        // pressure bound, U (below) the one after it; v1912 both after.
+        const auto setPhi = [&](const fv::surfaceScalarField& flux) {
+            const scalar* a = phiHbyA.values().data();
+            const scalar* b = flux.values().data();
+            scalar* out = phi_->values().data();
+            parallel_for(nf, VELA_LAMBDA(label f) { out[f] = v.active(f) != 0 ? a[f] + b[f] : scalar(0); });
+        };
+        if (foundation_) {
+            computeDgdt();
+            setPhi(M.flux());
+        }
         // OpenFOAM Foundation: p = p_rgh + rho gh + pRef, bounded by the
         // `bound` constraint, p_rgh = p - rho gh - pRef.
         if (foundation_) {
@@ -976,39 +1014,10 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
                 pStatic_->updateGhosts();
             }
         }
-        // dgdt = alpha1 (comp2 & p_rgh) - alpha2 (comp1 & p_rgh)
-        {
-            Array<scalar> m1, m2;
-            diagonalAction(d1, s1, m1);
-            diagonalAction(d2, s2, m2);
-            scalar* g = dgdt_.data();
-            const scalar* a1 = alpha1_->internal().data();
-            const scalar* a2 = alpha2_->internal().data();
-            const scalar* x1 = m1.data();
-            const scalar* x2 = m2.data();
-            if (dym_) {
-                // pos(alpha2) (comp2 & p_rgh)/rho2 - pos(alpha1) (comp1 & p_rgh)/rho1
-                const scalar* r1 = thermo1_->rhoField()->internal().data();
-                const scalar* r2 = thermo2_->rhoField()->internal().data();
-                parallel_for(
-                    nc, VELA_LAMBDA(label c) {
-                        // pos(x) is x > 0 in v1912 (pos0 is x >= 0).
-                        const scalar q1 = a1[c] > 0 ? scalar(1) : scalar(0);
-                        const scalar q2 = a2[c] > 0 ? scalar(1) : scalar(0);
-                        g[c] = (q2 * x2[c]) / r2[c] - (q1 * x1[c]) / r1[c];
-                    });
-            } else {
-                parallel_for(nc, VELA_LAMBDA(label c) { g[c] = a1[c] * x2[c] - a2[c] * x1[c]; });
-            }
-        }
+        if (!foundation_) computeDgdt();
         // phi = phiHbyA + flux; U = HbyA + rAU reconstruct((phig + flux)/rAUf)
         const auto fl = M.flux();
-        {
-            const scalar* a = phiHbyA.values().data();
-            const scalar* b = fl.values().data();
-            scalar* out = phi_->values().data();
-            parallel_for(nf, VELA_LAMBDA(label f) { out[f] = v.active(f) != 0 ? a[f] + b[f] : scalar(0); });
-        }
+        if (!foundation_) setPhi(fl);
         fv::surfaceScalarField q(ctx, "(phig+flux)/rAUf");
         {
             scalar* qo = q.values().data();
