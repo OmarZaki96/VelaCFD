@@ -691,11 +691,10 @@ void CompressibleInterSolver::solveTemperature(bool finalIter) {
     if (vofMelting_) fvOptions_->correct(T);
 
     // mixture.correctThermo(): each phase's energy from the new T, then its
-    // thermo (T.<phase>, psi, rho, mu, alpha).
-    copyTemperature(T, thermo1_->T());
+    // thermo (T.<phase>, psi, rho, mu, alpha). v1912 leaves T.<phase> as it
+    // was, so the thermo's Newton iteration starts from the previous T.
     thermo1_->setEnergyFrom(T);
     thermo1_->correct();
-    copyTemperature(T, thermo2_->T());
     thermo2_->setEnergyFrom(T);
     thermo2_->correct();
     profileMark("energy");
