@@ -320,7 +320,7 @@ void TwoPhaseEulerSolver::stepFaceMomentum(bool final, const io::Dictionary& pim
     (void)nf;
     for (int i = 0; i < 2; ++i) updateKineticEnergy(i);
     updateDpdt();
-    if (final) correctPhaseTurbulence(final);
+    if (final || turbulenceEveryOuter_) correctPhaseTurbulence(final);
 }
 
 void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {

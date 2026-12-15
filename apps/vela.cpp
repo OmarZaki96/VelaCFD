@@ -183,6 +183,7 @@ enum class Kind {
     buoyantPimple,
     chtSimple,
     cht,
+    chtTwoPhaseEuler,
     scalarTransport,
     solidDisplacement,
     solidEquilibriumDisplacement,
@@ -340,6 +341,8 @@ const std::vector<Application> applications = {
     {"overRhoSimpleFoam", Kind::overRhoSimple, "steady compressible on overset meshes"},
     {"chtMultiRegionSimpleFoam", Kind::chtSimple, "steady multi-region conjugate heat transfer (solid regions)"},
     {"chtMultiRegionFoam", Kind::cht, "transient multi-region conjugate heat transfer (solid regions)"},
+    {"chtMultiRegionTwoPhaseEulerFoam", Kind::chtTwoPhaseEuler,
+     "transient multi-region conjugate heat transfer with reacting two-phase Euler fluid regions (wall boiling)"},
 };
 
 // Applications on the roadmap, so the refusal can say when.
@@ -645,6 +648,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::ChtMultiRegionSimpleSolver>(o, label.c_str(), out);
             case Kind::cht:
                 return apps::runSolver<solvers::ChtMultiRegionPimpleSolver>(o, label.c_str(), out);
+            case Kind::chtTwoPhaseEuler:
+                return apps::runSolver<solvers::ChtMultiRegionTwoPhaseEulerSolver>(o, label.c_str(), out);
             case Kind::scalarTransport:
                 return apps::runSolver<solvers::ScalarTransportSolver>(o, label.c_str(), out);
             case Kind::boundary:
