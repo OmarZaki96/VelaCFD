@@ -205,7 +205,7 @@ KinematicCloud::KinematicCloud(const std::string& name, const io::Case& c, const
     readProperties();
     parcels_.nY = reacting_.nY();
     parcels_.nSpray = reacting_.spray ? kSprayFields : 0;
-    failed_ = Array<label>(1);
+    failed_ = Array<label>(3);  // move status: failure code, any patch fate, any parcel removed
     if (reacting_.spray && active_) {
         // SprayCloud: InjectionModelList::averageParcelMass (mass weighted).
         double mass = 0, massTotal = 0;
@@ -3126,7 +3126,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const int gd0 = mesh_.geometricD()[0], gd1 = mesh_.geometricD()[1], gd2 = mesh_.geometricD()[2];
     const Vec3 mid = mesh_.boundsMidpoint();
     label* failed = failed_.data();
-    parallel_for(1, VELA_HD_LAMBDA(label) { failed[0] = 0; });
+    parallel_for(1, VELA_HD_LAMBDA(label) { failed[0] = failed[1] = failed[2] = 0; });
     const scalar* tts = trackTimes ? trackTimes->data() : nullptr;
     // Sequential moves (sequentialMove: one thread, the parcels in order)
     // add their sources to the cells as they go (live).
@@ -3882,6 +3882,13 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                 keep[i] = keepP ? 1 : 0;
             }
         });
+    // The move's status in one copy: whether a parcel has a patch fate or
+    // escaped (statistics below) and whether one was removed (linearTrack).
+    parallel_for(
+        n, VELA_HD_LAMBDA(label i) {
+            if (fate[i] != 0 || sysEsc[i] != 0) failed[1] = 1;
+            if (keep[i] == 0) failed[2] = 1;
+        });
     if (thermoCloud) {
         // PhaseChangeModel::addToPhaseChangeMass, in parcel order.
         const auto pm = parcelPhaseChange_.toHost();
@@ -3892,7 +3899,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
             for (scalar v : sr) surfaceReactionMass_.cur += double(v);
         }
     }
-    const label failCode = failed_.toHost()[0];
+    const std::vector<label> status = failed_.toHost();
+    const label failCode = status[0];
+    lastMoveRemoved_ = status[2] != 0;
     if (failCode == 3)
         throw std::runtime_error("cloud " + name_ +
                                  ": the atomization's volumeToInject left the flowRateProfile table (OpenFOAM "
@@ -3928,11 +3937,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                  "supported yet, or the mesh topology is broken)");
     // Patch interaction statistics (PatchInteractionModel escapes, and the
     // interaction model's escape and stick counters), in parcel order.
-    const auto fh = P.fate.toHost();
-    const auto eh = P.sysEscape.toHost();
-    bool anyFate = false;
-    for (std::size_t k = 0; k < fh.size(); ++k) anyFate = anyFate || fh[k] != 0 || eh[k] != 0;
-    if (anyFate) {
+    if (status[1] != 0) {
+        const auto fh = P.fate.toHost();
+        const auto eh = P.sysEscape.toHost();
         const auto dh = P.d.toHost(), rh = P.rho.toHost(), nh = P.nParticle.toHost();
         for (std::size_t k = 0; k < fh.size(); ++k) {
             if (fh[k] == 0 && eh[k] == 0) continue;
@@ -5883,10 +5890,8 @@ void KinematicCloud::linearTrack(scalar dt, bool correct) {
     TrackState* s = parcels_.state.data();
     parallel_for(n, VELA_LAMBDA(label i) { s[i].stepFraction = 0; });
     move(parcels_, dt, false, correct);
+    if (!lastMoveRemoved_) return;
     const auto keep = parcels_.keep.toHost();
-    bool any = false;
-    for (label k : keep) any = any || !k;
-    if (!any) return;
     const HostParcels h = parcels_.download();
     HostParcels kept;
     kept.nY = h.nY;
