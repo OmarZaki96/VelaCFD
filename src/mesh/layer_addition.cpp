@@ -166,7 +166,7 @@ bool joinOutline(const std::vector<const std::vector<label>*>& fs, std::vector<l
 }  // namespace
 
 PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const std::vector<double>& cellSize,
-                   const LayerSettings& s, LayerStats& stats) {
+                   const LayerSettings& s, LayerStats& stats, const std::vector<std::array<double, 3>>* bottom) {
     if (s.nLayers < 1) throw std::runtime_error("addLayers: nLayers must be at least 1");
     if (s.expansionRatio <= 0) throw std::runtime_error("addLayers: expansionRatio must be positive");
     stats = LayerStats{};
@@ -266,17 +266,59 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
 
     // Target thickness, limited by the edges into the fluid.
     std::vector<double> t(nPoints, 0.0);
-    for (std::size_t p = 0; p < nPoints; ++p)
-        if (isWallPoint[p] && !fixed[p]) t[p] = totalRel * h[p];
-    for (const Face& f : F)
-        for (std::size_t k = 0; k < f.v.size(); ++k) {
-            const auto a = static_cast<std::size_t>(f.v[k]);
-            const auto b = static_cast<std::size_t>(f.v[(k + 1) % f.v.size()]);
-            if (isWallPoint[a] == isWallPoint[b]) continue;
-            const std::size_t w = isWallPoint[a] ? a : b, o = isWallPoint[a] ? b : a;
-            const D3 d = sub(P[o], P[w]);
-            t[w] = std::min(t[w], s.maxEdgeFraction * std::sqrt(dot(d, d)));
+    std::vector<D3> top;          // grown from the surface: the points on the offset surface
+    std::vector<char> grownFrom;  // ... and those that still have a column
+    if (bottom) {
+        // Grown from the surface: the wall drops to the real surface and
+        // the columns fill the gap.
+        if (bottom->size() != nPoints) throw std::runtime_error("addLayers: one bottom point per mesh point");
+        // A point whose real surface is not behind every one of its wall
+        // faces (the offset went the wrong way, or the faces fold) keeps
+        // its place without layers, as do points that cannot move.
+        top = P;
+        grownFrom.assign(nPoints, 0);
+        std::vector<char> wrongWay(nPoints, 0);
+        for (std::size_t f : wall) {
+            D3 fc, fa;
+            faceGeom(P, F[f].v, fc, fa);
+            for (label q : F[f].v) {
+                const auto u = static_cast<std::size_t>(q);
+                const D3& b = (*bottom)[u];
+                if (!std::isfinite(b[0])) continue;
+                const D3 d = sub(P[u], b);
+                // fa points out of the fluid, d into it.
+                if (dot(fa, d) > -0.2 * std::sqrt(dot(fa, fa) * dot(d, d))) wrongWay[u] = 1;
+            }
         }
+        for (std::size_t p = 0; p < nPoints; ++p) {
+            const D3& b = (*bottom)[p];
+            if (!isWallPoint[p] || !std::isfinite(b[0])) continue;
+            const D3 d = sub(P[p], b);
+            const double m = std::sqrt(dot(d, d));
+            // Every wall point drops to the real surface; those that cannot
+            // have a column (too thin, fixed, or the wrong way) without
+            // one.
+            P[p] = b;
+            grownFrom[p] = 2;
+            if (fixed[p] || wrongWay[p] || m < s.minThickness * h[p]) continue;
+            normal[p] = mul(-1.0 / m, d);
+            t[p] = m;
+            grownFrom[p] = 1;
+        }
+    }
+    if (!bottom)
+        for (std::size_t p = 0; p < nPoints; ++p)
+            if (isWallPoint[p] && !fixed[p]) t[p] = totalRel * h[p];
+    if (!bottom)
+        for (const Face& f : F)
+            for (std::size_t k = 0; k < f.v.size(); ++k) {
+                const auto a = static_cast<std::size_t>(f.v[k]);
+                const auto b = static_cast<std::size_t>(f.v[(k + 1) % f.v.size()]);
+                if (isWallPoint[a] == isWallPoint[b]) continue;
+                const std::size_t w = isWallPoint[a] ? a : b, o = isWallPoint[a] ? b : a;
+                const D3 d = sub(P[o], P[w]);
+                t[w] = std::min(t[w], s.maxEdgeFraction * std::sqrt(dot(d, d)));
+            }
     // Wall-edge neighbours, for the taper.
     std::vector<std::vector<std::size_t>> nbr(nPoints);
     for (const auto& [e, fs] : wallEdges) {
@@ -299,7 +341,7 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
         for (std::size_t p = 0; p < nPoints; ++p)
             if (t[p] > 0 && t[p] < s.minThickness * h[p]) t[p] = 0;
     };
-    smooth();
+    if (!bottom) smooth();
 
     // Builds the layered mesh for thicknesses t; cellPoints lists, per
     // changed cell, the wall points that moved in it.
@@ -454,6 +496,19 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
                         cleared = true;
                     }
             }
+        // ... and where that cell is bad, the point goes back to the offset
+        // surface, where the cell was meshed.
+        if (bottom)
+            for (const Face& f : faces)
+                if (bad[static_cast<std::size_t>(f.own)] || (f.nei >= 0 && bad[static_cast<std::size_t>(f.nei)]))
+                    for (label q : f.v) {
+                        const auto u = static_cast<std::size_t>(q);
+                        if (u < nPoints && grownFrom[u] == 2) {
+                            grownFrom[u] = 0;
+                            P[u] = top[u];
+                            cleared = true;
+                        }
+                    }
         std::vector<std::size_t> shrink;
         for (std::size_t c = 0; c < bad.size(); ++c)
             if (bad[c] & 2)
@@ -490,6 +545,11 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
             if (t[q] < s.minThickness * h[q]) t[q] = 0;
         for (double& x : t)
             if (x < 0) x = 0;
+        // Grown from the surface, a column that goes leaves the wall on the
+        // real surface: the cell above grows down to it.
+        if (bottom)
+            for (std::size_t p = 0; p < nPoints; ++p)
+                if (grownFrom[p] == 1 && t[p] <= 0) grownFrom[p] = 2;
     }
 
     // Statistics.

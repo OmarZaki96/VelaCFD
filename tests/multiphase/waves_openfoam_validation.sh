@@ -241,8 +241,12 @@ control[$name]=mangroves
 
 # interIsoFoam with a stream-function wave, once this build has interIsoFoam.
 name=waveExampleStreamFunction
-if "$BUILD/vela" -help 2>&1 | grep -qw interIsoFoam; then
+if "$BUILD/vela" -help 2>&1 | grep -w interIsoFoam >/dev/null; then
     makeCase "$name" "$TUT/multiphase/interIsoFoam/$name" "16 1 4" 0.05 0.005 10
+    # Left-overs that OpenFOAM's interIsoFoam does not read either (-strict).
+    for k in nAlphaCorr MULESCorr nLimiterIter solver smoother tolerance relTol; do
+        fd -entry "solvers/\"alpha.water.*\"/$k" -remove "$WORK/$name/system/fvSolution"
+    done
     cases+=("$name interIsoFoam 0.05")
     tol[$name]=1e-7
     control[$name]=uMean

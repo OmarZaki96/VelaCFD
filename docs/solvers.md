@@ -24,12 +24,17 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `fireFoam` | buoyant fires and turbulent diffusion flames: single-step reaction (EDM, infinitelyFastChemistry), radiation, hydrostatic initialisation of `p_rgh`; see [fire.md](fire.md) | `PIMPLE` |
 | `vela` | `compressibleInterFoam` | two compressible, non-isothermal phases, VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#compressibleinterfoam-cases) | `PIMPLE` |
 | `vela` | `interPhaseChangeFoam` | a liquid and its vapour with cavitation (Kunz, Merkle, SchnerrSauer), VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#interphasechangefoam-cases) | `PIMPLE` |
+| `vela` | `interPhaseChangeDyMFoam` | interPhaseChangeFoam on a moving mesh (`dynamicMotionSolverFvMesh`); see [multiphase.md](multiphase.md#interphasechangefoam-cases) | `PIMPLE` |
 | `vela` | `cavitatingFoam` | transient cavitation, homogeneous equilibrium model: one liquid/vapour mixture with a barotropic compressibility (linear, Chung, Wallis), laminar, RAS or LES; see [multiphase.md](multiphase.md#cavitatingfoam-cases) | `PIMPLE` |
+| `vela` | `interMixingFoam` | three incompressible fluids, two of them miscible: VOF with MULES for the immiscible phase, diffusion between the other two, laminar, RAS or LES; see [multiphase.md](multiphase.md#intermixingfoam-cases) | `PIMPLE` |
+| `vela` | `interIsoFoam` | two incompressible immiscible fluids, geometric VOF with the isoAdvector method (isosurface cuts, time-integrated face fluxes), laminar, RAS or LES; see [multiphase.md](multiphase.md#interisofoam-cases) | `PIMPLE` |
+| `vela` | `icoReactingMultiphaseInterFoam` | N incompressible phases with a shared temperature, VOF with MULES, species, Lee mass transfer and melting solids (VollerPrakash porosity), laminar, RAS or LES; see [multiphase.md](multiphase.md#icoreactingmultiphaseinterfoam-cases) | `PIMPLE` |
 | `vela` | `interCondensatingEvaporatingFoam` | a liquid and its vapour with temperature-driven condensation and evaporation (constant model), VOF on `p_rgh` with a temperature equation, PIMPLE; see [multiphase.md](multiphase.md#intercondensatingevaporatingfoam-cases) | `PIMPLE` |
 | `vela` | `potentialFreeSurfaceFoam` | single-phase free-surface flow: incompressible PIMPLE on `p_gh = p - g.C` with a wave-height free surface (`waveSurfacePressure`), laminar, RAS or LES; see [multiphase.md](multiphase.md#potentialfreesurfacefoam-cases) | `PIMPLE` |
 | `vela` | `potentialFreeSurfaceDyMFoam` | potentialFreeSurfaceFoam on a moving mesh (`dynamicMotionSolverFvMesh`); see [multiphase.md](multiphase.md#potentialfreesurfacefoam-cases) | `PIMPLE` |
 | `vela` | `overInterDyMFoam` | interFoam (two-phase VOF on `p_rgh`, PIMPLE) on overset meshes in motion (cellVolumeWeight or inverseDistance stencil; solidBody or six-DoF zones), laminar or kEpsilon; see [multiphase.md](multiphase.md#overinterdymfoam-cases) | `PIMPLE` |
 | `vela` | `multiphaseInterFoam` | any number of immiscible phases, VOF on `p_rgh` with pairwise surface tension, PIMPLE; see [multiphase.md](multiphase.md#multiphaseinterfoam-cases) | `PIMPLE` |
+| `vela` | `multiphaseInterDyMFoam` | alias of `multiphaseInterFoam` (which runs on moving meshes in v1912) | `PIMPLE` |
 | `vela` | `compressibleMultiphaseInterFoam` | any number of compressible, non-isothermal immiscible phases (one heRhoThermo each), VOF with dilatation sources, mixture continuity, temperature and compressible `p_rgh` equations, laminar or RAS/LES; see [multiphase.md](multiphase.md#compressiblemultiphaseinterfoam-cases) | `PIMPLE` |
 | `vela` | `twoPhaseEulerFoam` | two compressible phases with their own velocities and temperatures (Euler-Euler: drag, virtual mass, heat transfer), PIMPLE; see [multiphase.md](multiphase.md#twophaseeulerfoam-cases) | `PIMPLE` |
 | `vela` | `reactingTwoPhaseEulerFoam` | two compressible phases, reactingEulerFoam's algorithm (basicTwoPhaseSystem, thermalPhaseChangeTwoPhaseSystem and interfaceCompositionPhaseChangeTwoPhaseSystem, pure and multi-component gas and liquid phases (Henry dissolution), wall boiling, IATE diameters, laminar, k-epsilon, k-omega SST, mixture k-epsilon, kinetic theory, phase pressure and LES phase turbulence: drag, virtual mass, heat transfer, lift, wall lubrication, turbulent dispersion, two-resistance heat transfer with saturation-driven or species-driven mass transfer; `faceMomentum yes`; MRF zones; semi-implicit fvOptions), PIMPLE; see [multiphase.md](multiphase.md#reactingtwophaseeulerfoam-cases) | `PIMPLE` |
@@ -609,8 +614,9 @@ weights (gate oscillatingInletACMI2D, 1e-10).
 
 Not yet: the other mesh-motion solvers and diffusivities, coupled patches with the
 Laplacian solvers, other motion
-functions, the `CrankNicolson`
-time scheme on a moving mesh, decomposed moving `cyclicACMI` pairs,
+functions, the `CrankNicolson` time scheme on a moving mesh outside
+pimpleFoam, interFoam and interIsoFoam (see
+[numerics.md](numerics.md#schemes-fvschemes)), decomposed moving `cyclicACMI` pairs,
 decomposed runs with the Laplacian solvers, and moving meshes in solvers other than
 `pimpleFoam` (each refused with `[dynamicMesh]`).
 

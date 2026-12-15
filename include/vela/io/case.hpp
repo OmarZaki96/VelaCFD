@@ -174,6 +174,9 @@ public:
     const ParseOptions& parseOptions() const { return parse_; }
 
     const ControlDict& control() const { return control_; }
+    // OpenFOAM raises timePrecision at run time when a write-time name would
+    // not tell neighbouring times apart (Time::operator++).
+    void setTimePrecision(int p) { control_.timePrecision = p; }
     // User time units per second (crank-angle engine time: 6 rpm): time
     // directory names, and the value and time steps of uniform/time, are in
     // user time; the times passed to writeTime are in seconds.

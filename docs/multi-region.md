@@ -287,10 +287,33 @@ With `initByExternal` the first exchange starts by waiting for the lock
 and reading `<field>.in`. A lock file containing `action=writeNow`,
 `action=nextWrite` or `action=noWriteNow` stops the run as in OpenFOAM; at
 the end the data files are removed and the lock file reads `status=done`.
+As in OpenFOAM (`Time::stopAt`), a stop takes effect after the next time
+step: `writeNow` runs one more step, writes it and stops.
 The exchanged fields are the scalar fields of the regions (T in the
-tutorial) on `fixedValue` and `mixed` patches; other conditions,
-`executeControl`, decomposed runs and more than one `externalCoupled`
-object are refused. Other function objects are not run in multi-region
+tutorial) on `fixedValue`, `mixed` and `externalCoupled` patches; other
+conditions (`externalCoupledTemperature` included: it reports the wall heat
+flux of single-region compressible solvers), `executeControl`, decomposed
+runs and more than one `externalCoupled` object are refused.
+
+The same function object runs in the single-region solvers (OpenFOAM's
+`externalCoupledSquareBendLiq` tutorial with rhoPimpleFoam), through the
+function object list (so `executeControl` applies there); the solver's own
+region adds no directory level (`<commsDir>/<group>/`). Two conditions
+belong to it:
+
+- `externalCoupled`: a mixed condition whose `.out` lines start with the
+  header `# Values: value snGrad refValue refGrad valueFraction` and whose
+  `.in` lines have the same five columns (the last three are used);
+- `externalCoupledTemperature` (energy solvers): `.out` lines `area T qDot
+  htc` after the header `# Values: area Twall qDot htc` (`outputTemperature
+  wall`, the default) or `... Tfluid ...` (`outputTemperature fluid`, the
+  cell temperature), with qDot = alphaEff snGrad(he) and htc = |qDot| /
+  |Twall - Tfluid| where that difference exceeds 1e-3 K (`htcRefTemperature
+  user` takes `Tref` as the fluid temperature); `.in` lines `refValue
+  refGradient valueFraction`. Without `refValue` it starts from `value`
+  with valueFraction 1.
+
+Both write their coefficients back at write times. Other function objects are not run in multi-region
 cases yet (they are reported as ignored).
 
 ## Decomposed runs
@@ -414,6 +437,7 @@ OpenFOAM v1912 and `vela -strict` and compares T in every region:
 | multiRegionHeater (the tutorial to t = 0.02: two fluids, three solids, contact layers, adjustable time step) | chtMultiRegionFoam | 2e-9 (air U), else below 4e-11; identical time steps |
 | externalCoupledSolids (heater wall `fixedValue` and rightSolid end `mixed` coupled to an external program every 3 iterations, `initByExternal`) | chtMultiRegionSimpleFoam | 2e-12; exchanged files 1e-11, geometry identical |
 | externalCoupledTransient (the same in time, 20 steps of 50 s) | chtMultiRegionFoam | 2e-12; exchanged files 1e-11, identical time steps |
+| externalCoupledWriteNow (the same, the external program asks for `writeNow` after step 7: step 8 is written and the run stops) | chtMultiRegionFoam | 2e-12; exchanged files 5e-12, identical time steps |
 | heatExchanger (the tutorial on a coarser mesh without its porosity source, 1 iteration: MRF, polynomial thermo, constantHeatTransfer next to touching cells) | chtMultiRegionSimpleFoam | U 2e-12, T 3e-15 |
 | heatExchangerPorosity (the same with the tutorial's interRegionExplicitPorositySource) | chtMultiRegionSimpleFoam | U 2e-12, T 3e-15 |
 | fluidRoomPolynomial (fluidRoom with polynomial air) | chtMultiRegionFoam | 2e-8 |

@@ -93,6 +93,9 @@ struct CnDdt0 {
 struct CnStep {
     scalar rDtCoef = 0, rDtCoef0 = 0, oc = 0;
     bool evaluate = false;
+    // Moving mesh: the old and old-old cell volumes (null on a static mesh).
+    const scalar* V0 = nullptr;
+    const scalar* V00 = nullptr;
 };
 
 class CompressibleSolver : public IncompressibleSolver {
@@ -105,7 +108,8 @@ public:
     // premixed: XiFoam (heheuPsiThermo, which the others refuse).
     CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                        bool buoyant = false, const std::string& region = "", bool rhoIO = true, bool movingMesh = false,
-                       bool premixed = false, bool overset = false, bool engineMesh = false);
+                       bool premixed = false, bool overset = false, bool engineMesh = false,
+                       bool crankNicolsonMotion = false);
     ~CompressibleSolver() override;
 
     thermo::FluidThermo& thermo() { return *thermo_; }
@@ -281,6 +285,8 @@ public:
     void updateInert(const Array<scalar>& sumYc, const Array<scalar>& sumYb);
     // Effective dynamic viscosity mu + rho*nut (laminar: mu), cells and faces.
     fv::volScalarField muEff() const;
+    // Its boundary values (the registry's boundaryMuEff).
+    Array<scalar> muEffBoundary() const;
     // eqn == rate (per cell): source += V*rate (times kappa when given).
     void addRate(fv::fvScalarMatrix& eqn, const scalar* rate, const scalar* kappa = nullptr) const;
     // reaction->correct() and Qdot = reaction->Qdot() (laminar, PaSR, EDC).
@@ -338,6 +344,11 @@ protected:
 
     bool transient_ = false;
     bool buoyant_ = false;
+    // Crank-Nicolson time derivatives allowed on a moving mesh (rhoPimpleFoam),
+    // or at all (buoyantPimpleFoam): the solvers validated with them pass it
+    // to the constructor.
+    bool cnMotion_ = false;
+    bool crankNicolsonOnMovingMesh() const override { return cnMotion_; }
     bool rhoIO_ = true;
     // thermoFoam: the energy equation in its transient form (ddt terms only
     // when transient), always with the iteration's own solver and
@@ -412,7 +423,10 @@ protected:
     TimeLevels<Vec3> U0_;
     Array<scalar> phi0_, phi00_;
     bool hasPhi0_ = false, hasPhi00_ = false;
-    Array<scalar> divRhoU_;       // moving mesh with correctPhi
+    // Crank-Nicolson flux correction on a moving mesh: OpenFOAM's
+    // ddtCorrDdt0(rhoUf) (the face momentum's own time derivative).
+    Array<Vec3> cnRhoUf_;
+    Array<scalar> divRhoU_;  // moving mesh with correctPhi
     bool writeDivRhoU_ = true;    // false: divrhoU is not a written field (rhoCentralDyMFoam, sonicDyMFoam)
     bool divRhoUMapped_ = false;  // rebuilt after a refinement: divRhoU_ of the old mesh, mapped
     // Previous iterates (field relaxation).

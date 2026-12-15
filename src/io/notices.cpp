@@ -433,6 +433,9 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
                                                         "sixDoFRigidBodyMotion",
                                                         "snappyHexMesh",
                                                         "thermalBaffleModels",
+                                                        "OpenFOAM",
+                                                        "finiteVolume",
+                                                        "semiPermeableBaffle",
                                                         "liquidPropertiesFvPatchFields"};
             if (known.count(lib) == 0) allKnown = false;
         }

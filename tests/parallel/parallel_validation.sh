@@ -57,8 +57,8 @@ if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "191
     cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
     OFENV="$WORK/shim/libdigest.so"
 fi
-needsShim() { [ -n "$OFENV" ] && [[ $1 == interFoam || $1 == *EulerFoam ]]; }
-ofRun() {  # solver args...: OpenFOAM solvers, interFoam and the Euler solvers with the shim
+needsShim() { [ -n "$OFENV" ] && [[ $1 == interFoam || $1 == interIsoFoam || $1 == *EulerFoam ]]; }
+ofRun() {  # solver args...: OpenFOAM solvers, interFoam, interIsoFoam and the Euler solvers with the shim
     if needsShim "$1"; then LD_PRELOAD="$OFENV" "$@"; else "$@"; fi
 }
 # OFEXTRA: a per-case library preloaded into OpenFOAM's run as well.
@@ -396,6 +396,46 @@ if [ -d "$MULTI/laminar/damBreak/damBreak" ]; then
     cases+=("damBreakLTS interFoam 30 2_2_1 4 alpha.water U p_rgh p rDeltaT")
     cases+=("damBreakLTS interFoam 30 1_2_1 2 alpha.water U p_rgh p rDeltaT")
     cases+=("damBreakCyclicLTS interFoam 30 2_1_1 2 alpha.water U p_rgh p rDeltaT")
+fi
+# interIsoFoam: the damBreak tutorial (isoAdvector), cut through the water
+# column and the interface (the isoface fluxes and bounding corrections on
+# processor faces are exchanged, as OpenFOAM's syncProcPatches). Linear
+# solvers converged as in tests/multiphase/inter_iso_openfoam_validation.sh.
+ISO="$TUT/multiphase/interIsoFoam"
+isoCase() {  # tutorial dst endTime deltaT
+    local c=$2
+    newCase "$ISO/$1" "$c"
+    rm -rf "$c/0" && cp -r "$c/0.orig" "$c/0"
+    (
+        cd "$c" && blockMesh > log.blockMesh 2>&1
+        setFields > log.setFields 2>&1
+    ) || { echo "$c: case generation failed"; exit 1; }
+    fd -entry startFrom -set startTime "$c/system/controlDict"
+    fd -entry endTime -set "$3" "$c/system/controlDict"
+    fd -entry deltaT -set "$4" "$c/system/controlDict"
+    fd -entry adjustTimeStep -set no "$c/system/controlDict"
+    fd -entry writeControl -set runTime "$c/system/controlDict"
+    fd -entry writeInterval -set "$3" "$c/system/controlDict"
+    fd -entry writePrecision -set 12 "$c/system/controlDict"
+    for k in pRefCell pRefValue pRefPoint; do
+        foamDictionary -entry PIMPLE/$k "$c/system/fvSolution" > /dev/null 2>&1 && fd -entry PIMPLE/$k -remove "$c/system/fvSolution"
+    done
+    fd -entry 'solvers/"alpha.water.*"/nAlphaCorr' -remove "$c/system/fvSolution" 2> /dev/null || true
+    local pcg='solver PCG; preconditioner diagonal; tolerance 1e-15; relTol 0; maxIter 5000;'
+    local bicg='solver PBiCGStab; preconditioner diagonal; tolerance 1e-15; relTol 0; maxIter 1000;'
+    fd -entry 'solvers/"pcorr.*"' -set "{ $pcg }" "$c/system/fvSolution"
+    for k in p_rgh p_rghFinal U; do fd -entry "solvers/$k" -remove "$c/system/fvSolution" 2> /dev/null || true; done
+    fd -entry 'solvers/"p_rgh.*"' -set "{ $pcg }" "$c/system/fvSolution"
+    fd -entry 'solvers/"(U|k|epsilon).*"' -set "{ $bicg }" "$c/system/fvSolution"
+}
+if [ -d "$ISO/damBreak" ]; then
+    isoCase damBreak "$WORK/damBreakIso" 0.1 0.001
+    cases+=("damBreakIso interIsoFoam 0.1 2_2_1 4 alpha.water U p_rgh p phi")
+    # gradAlphaNormal: interface normals from grad(alpha), smoothed through
+    # the points (shared points add every processor's cells).
+    isoCase damBreak "$WORK/damBreakIsoGrad" 0.1 0.001
+    fd -entry 'solvers/"alpha.water.*"/gradAlphaNormal' -set yes "$WORK/damBreakIsoGrad/system/fvSolution"
+    cases+=("damBreakIsoGrad interIsoFoam 0.1 1_3_1 3 alpha.water U p_rgh p phi")
 fi
 
 # Euler-Euler cases: the laminar bubbleColumn tutorials of

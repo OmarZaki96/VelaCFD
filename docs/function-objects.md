@@ -39,6 +39,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `yPlus` | `yPlus` field, `yPlus.dat` | min, max and mean y+ per wall patch |
 | `wallShearStress` | `wallShearStress` field, `wallShearStress.dat` | min and max per patch |
 | `wallHeatFlux` | `wallHeatFlux` field, `wallHeatFlux.dat` | min, max and integral per wall patch (compressible solvers) |
+| `externalCoupled` | `<commsDir>/<group>/<field>.out`, geometry | exchanges patch values with an external program through files and a lock file ([details](multi-region.md#coupling-with-an-external-program-externalcoupled)) |
 | `MachNo` | `Ma` field | compressible solvers |
 | `fieldMinMax` | `fieldMinMax.dat` | min and max of each field with their locations |
 | `probes` | one file per field | cell value at each point |
@@ -236,8 +237,9 @@ points outside the mesh are marked `# Not Found` and written as -1e+300.
 
 ## surfaceFieldValue
 
-`regionType patch` (volume fields or `phi`) or `regionType faceZone`
-(`phi` only, as in OpenFOAM v1912, which stops on volume fields there),
+`regionType patch` (volume fields, `phi`, or another flux the solver
+registers: `rhoPhi` of the VOF solvers) or `regionType faceZone` (the
+fluxes only, as in OpenFOAM v1912, which stops on volume fields there),
 with `name`, `operation`, `fields`, `weightField` for the weighted
 operations, and `scaleFactor`. faceZone values follow the zone's flipMap
 (a flipped face counts with the opposite sign). In a decomposed run, zone
@@ -784,13 +786,32 @@ values from each processor's own faces.
 
 ## setFlow, valueAverage, writeDictionary, Curle, randomise, columnAverage, energyTransport
 
-- `setFlow` (`mode function`, `scale` (Function1 of time, default 1),
-  `velocity` (vector Function1 of time), `reverseTime`): sets U in the cells
-  to `sign * scale(t) * velocity(t)` and its fixedValue patches to
-  `sign * velocity(t)` (not scaled, as v1912), and the flux to U.Sf on
-  every face; `sign` is -1 after `reverseTime`. Writes U and phi. The
-  rotating and vortex modes are refused: v1912 computes them with a wrong
-  position vector. Incompressible solvers; validated with `-postProcess`.
+- `setFlow` (`mode`, `scale` (Function1 of time, default 1),
+  `reverseTime`), as v1912 in every mode, including its quirks. After
+  `reverseTime` U and phi are negated, then both are multiplied by
+  `scale(t)`. The modes:
+  - `function` (`velocity`, a vector Function1 of time): U in the cells
+    `velocity(t)`, its fixedValue patches `velocity(t)` (with the reverse
+    sign but not scaled), phi = U.Sf on every face.
+  - `rotation` (`omega` Function1, `origin`, `refDir`, `axis`): U =
+    `omega(t) (-z, 0, x)` with (x, y, z) = C - origin, then `U & R`, and
+    phi = flux(U) (linear interpolation).
+  - `vortex2D` (`origin`, `refDir`, `axis`): U = `(-sin(2 pi z) sin^2(pi x),
+    0, sin(2 pi x) sin^2(pi z)) & R`; phi from the stream function
+    `sin^2(pi x) sin^2(pi z)/pi` at the points, summed along each face's
+    edges times their y extent (R is not applied to phi).
+  - `vortex3D` (`origin`, `refDir`, `axis`): U = the 3-D deformation field
+    `(2 sin^2(pi x) sin(2 pi y) sin(2 pi z), -sin(2 pi x) sin^2(pi y)
+    sin(2 pi z), -sin(2 pi x) sin(2 pi y) sin^2(pi z)) & R`; phi = the same
+    field at the face centres & Sf, with the face centre relative to
+    `origin` on internal faces but absolute on boundary faces (v1912).
+
+  R has the rows `refDir`, `axis` and `refDir ^ axis` (normalised). The
+  rotation and vortex modes accept only zeroGradient and empty U patches.
+  Writes U and phi. Incompressible solvers only. The function mode is
+  validated with `-postProcess`; the other three with interIsoFoam's
+  discInReversedVortexFlow, notchedDiscInSolidBodyRotation and
+  sphereInReversedVortexFlow tutorials (U and phi identical to OpenFOAM).
 - `valueAverage` (`functionObject`, `fields`, `window`, default no window,
   `resetOnRestart`): running time averages of the named results of another
   function object (`max(p)`, `min(p)`, `max(mag(U))` of fieldMinMax,
@@ -825,7 +846,22 @@ values from each processor's own faces.
   rhoCp nut/Prt, T) = 0` with `rhoCp = rhoInf Cp`, like scalarTransport.
   Single phase, incompressible, transient runs without relaxation of T;
   steady or relaxed runs are refused (v1912's relaxed solve differs from
-  this form in a way not reproduced yet), as are phases and fvOptions.
+  this form in a way not reproduced yet), as are `phases` lists and
+  fvOptions there.
+  With a `phaseThermos` dictionary (multiphaseInterFoam's mixerVessel2D
+  tutorial) it is the v1912 multiphase form: `Cp` and `kappa` are the
+  phase-fraction weighted sums over the listed phases, `rhoCp = rho Cp` with
+  `rho` the solver's density field, `phi` names the mass flux (`rhoPhi`), and
+  `ddt(rhoCp, T) + div(interpolate(Cp) phi, T) - Sp(ddt(rhoCp) +
+  div(rhoCpPhi), T) - laplacian(kappa + Cp nut rho/Prt, T)` is solved with
+  `rhoCp`'s old time from the previous step, relaxed when the equation has a
+  relaxation factor. Its `fvOptions` may hold one `viscousDissipation`
+  source for the field (`rho` a field name; `rhoInf` stops v1912 with a
+  dimension error and is an error here too); fv::option reads `active`, not
+  `enabled`. Euler time stepping only; compressible-form turbulence models
+  (driftFluxFoam, compressibleInterFoam) are refused, as v1912 stops there.
+  Validated in `tests/multiphase/inter_mrf_openfoam_validation.sh`
+  (T - 300 to 2e-11 with strong viscous heating).
 
 ## energySpectrum
 

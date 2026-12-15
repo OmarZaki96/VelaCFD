@@ -51,6 +51,13 @@ script = "tests/io/newer_openfoam_validation.sh"
 estimate = 40
 
 [[gate]]
+name = "foundationFvModels"
+title = "Foundation fvModels/fvConstraints and v2412 geometric selections"
+shard = "compressible-2"
+script = "tests/io/foundation_fv_models_validation.sh"
+estimate = 60
+
+[[gate]]
 name = "solvers-1"
 title = "Solver validation against OpenFOAM (part 1)"
 shard = "solvers-1"
@@ -64,7 +71,7 @@ title = "Solver validation against OpenFOAM (part 2)"
 shard = "solvers-2"
 script = "tests/solvers/openfoam_validation.sh"
 env = { VELA_SKIP_CASES = "^(pitzDaily.*|simpleRotor|twoSimpleRotors|overCylinder|overAeroFoil|T3A|rotor2DSRF)$" }
-estimate = 1250
+estimate = 1300
 
 [[gate]]
 name = "compressible-1"
@@ -109,6 +116,13 @@ title = "Multi-species solver (reactingFoam) validation against OpenFOAM"
 shard = "heat-b"
 script = "tests/combustion/reacting_validation.sh"
 estimate = 226
+
+[[gate]]
+name = "semiPermeableBaffle"
+title = "semiPermeableBaffleMassFraction/Velocity (reactingFoam membrane) against OpenFOAM"
+shard = "heat-b"
+script = "tests/combustion/semi_permeable_baffle_validation.sh"
+estimate = 2
 
 [[gate]]
 name = "xi"
@@ -300,7 +314,7 @@ name = "multiphaseN"
 title = "N-phase (multiphaseInterFoam) validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/multiphase/multiphase_openfoam_validation.sh"
-estimate = 53
+estimate = 75
 
 [[gate]]
 name = "potentialFreeSurface"
@@ -314,7 +328,7 @@ name = "driftFlux"
 title = "Drift-flux (driftFluxFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/multiphase/drift_flux_openfoam_validation.sh"
-estimate = 168
+estimate = 190
 
 [[gate]]
 name = "twoLiquid"
@@ -363,7 +377,7 @@ name = "heatTransfer"
 title = "Buoyant heat-transfer validation against OpenFOAM"
 shard = "heat-b"
 script = "tests/heatTransfer/openfoam_validation.sh"
-estimate = 318
+estimate = 335
 
 [[gate]]
 name = "solar"
@@ -548,6 +562,41 @@ script = "tests/multiphase/cavitating_openfoam_validation.sh"
 estimate = 60
 
 [[gate]]
+name = "interMixing"
+title = "Three-phase mixing (interMixingFoam)"
+shard = "multiphase-b"
+script = "tests/multiphase/inter_mixing_openfoam_validation.sh"
+estimate = 90
+
+[[gate]]
+name = "interIso"
+title = "Geometric VOF (interIsoFoam)"
+shard = "multiphase-b"
+script = "tests/multiphase/inter_iso_openfoam_validation.sh"
+estimate = 420
+
+[[gate]]
+name = "icoReactingMultiphase"
+title = "N-phase VOF with heat and mass transfer (icoReactingMultiphaseInterFoam)"
+shard = "multiphase-a"
+script = "tests/multiphase/ico_reacting_multiphase_openfoam_validation.sh"
+estimate = 135
+
+[[gate]]
+name = "interMRF"
+title = "MRF zones in the interFoam family"
+shard = "multiphase-a"
+script = "tests/multiphase/inter_mrf_openfoam_validation.sh"
+estimate = 60
+
+[[gate]]
+name = "interFreeSurfaceBCs"
+title = "Free-surface inlet/outlet conditions (weirOverflow, DTCHull)"
+shard = "multiphase-a"
+script = "tests/multiphase/inter_free_surface_bcs_openfoam_validation.sh"
+estimate = 90
+
+[[gate]]
 name = "pointMotionBC"
 title = "Mesh-motion point conditions against OpenFOAM"
 shard = "solvers-2"
@@ -560,6 +609,13 @@ title = "Expression boundary conditions (exprFixedValue, exprMixed) against Open
 shard = "solvers-2"
 script = "tests/solvers/expr_bc_validation.sh"
 estimate = 3
+
+[[gate]]
+name = "externalCoupledSingleRegion"
+title = "externalCoupled with externalCoupledTemperature in rhoPimpleFoam against OpenFOAM"
+shard = "compressible-2"
+script = "tests/solvers/external_coupled_validation.sh"
+estimate = 4
 
 [[gate]]
 name = "energyJump"
@@ -580,4 +636,11 @@ name = "ensemble"
 title = "Ensemble runs (vela ensemble) bit-identical to single runs"
 shard = "solvers-2"
 script = "tests/ensemble/ensemble_validation.sh"
+estimate = 60
+
+[[gate]]
+name = "solverSelection"
+title = "solverSelection auto (size-based GAMG acceleration) validation against OpenFOAM"
+shard = "solvers-1"
+script = "tests/solvers/solver_selection_validation.sh"
 estimate = 60

@@ -28,6 +28,7 @@
 #include "vela/solvers/compressible.hpp"
 #include "vela/solvers/compressible_inter.hpp"
 #include "vela/solvers/compressible_multiphase_inter.hpp"
+#include "vela/solvers/ico_reacting_multiphase_inter.hpp"
 #include "vela/solvers/dns.hpp"
 #include "vela/solvers/dpm.hpp"
 #include "vela/solvers/drift_flux.hpp"
@@ -52,6 +53,8 @@
 #include "vela/solvers/solid_displacement.hpp"
 #include "vela/solvers/sonic_liquid.hpp"
 #include "vela/solvers/two_liquid_mixing.hpp"
+#include "vela/solvers/inter_iso.hpp"
+#include "vela/solvers/inter_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
 #include "vela/utilities/ansys_to_foam.hpp"
@@ -137,12 +140,15 @@ enum class Kind {
     compressibleInter,
     compressibleInterDyM,
     compressibleMultiphaseInter,
+    icoReactingMultiphaseInter,
     fire,
     interPhaseChange,
     interCondensatingEvaporating,
     multiphaseInter,
     driftFlux,
     twoLiquidMixing,
+    interMixing,
+    interIso,
     twoPhaseEuler,
     multiphaseEuler,
     simple,
@@ -314,14 +320,23 @@ const std::vector<Application> applications = {
     {"overInterDyMFoam", Kind::overInter, "interFoam on moving overset meshes (cellVolumeWeight, inverseDistance)"},
     {"interPhaseChangeFoam", Kind::interPhaseChange,
      "two incompressible phases with cavitation (Kunz, Merkle, SchnerrSauer), VOF with MULES"},
+    {"interPhaseChangeDyMFoam", Kind::interPhaseChange,
+     "interPhaseChangeFoam on a moving mesh (dynamicMeshDict motion solvers)"},
     {"interCondensatingEvaporatingFoam", Kind::interCondensatingEvaporating,
      "a liquid and its vapour with temperature-driven condensation and evaporation, VOF with MULES"},
     {"multiphaseInterFoam", Kind::multiphaseInter,
      "N incompressible immiscible fluids, VOF with MULES and pairwise surface tension (laminar, RAS, LES)"},
+    {"multiphaseInterDyMFoam", Kind::multiphaseInter,
+     "multiphaseInterFoam on a moving mesh (v1912's multiphaseInterFoam moves meshes itself; its tutorial "
+     "mixerVesselAMI2D still names this older application)"},
     {"driftFluxFoam", Kind::driftFlux,
      "two incompressible phases as a mixture with drift-flux relative motion (laminar, kEpsilon, buoyantKEpsilon)"},
     {"twoLiquidMixingFoam", Kind::twoLiquidMixing,
      "two miscible incompressible liquids, explicit MULES with diffusion (laminar, RAS, LES)"},
+    {"interMixingFoam", Kind::interMixing,
+     "three incompressible fluids, two of them miscible, VOF with MULES and phase-2/3 diffusion (laminar, RAS, LES)"},
+    {"interIsoFoam", Kind::interIso,
+     "two incompressible immiscible fluids, geometric VOF with isoAdvector (laminar, RAS, LES)"},
     {"twoPhaseEulerFoam", Kind::twoPhaseEuler,
      "two compressible phases, Euler-Euler with interfacial drag, virtual mass and heat transfer (laminar)"},
     {"reactingTwoPhaseEulerFoam", Kind::twoPhaseEuler,
@@ -340,6 +355,8 @@ const std::vector<Application> applications = {
      "compressibleInterFoam on a moving mesh (dynamicMeshDict), with its own pressure equation"},
     {"compressibleMultiphaseInterFoam", Kind::compressibleMultiphaseInter,
      "N compressible non-isothermal immiscible fluids, VOF with MULES and pairwise surface tension (laminar, RAS)"},
+    {"icoReactingMultiphaseInterFoam", Kind::icoReactingMultiphaseInter,
+     "N incompressible non-isothermal phases with species, VOF with MULES, Lee mass transfer, melting solids (laminar, RAS)"},
     {"rhoPorousSimpleFoam", Kind::rhoPorousSimple,
      "steady compressible, SIMPLE, with porosity zones (pressure-explicit and implicit; laminar, RAS, LES)"},
     {"rhoPimpleAdiabaticFoam", Kind::rhoPimpleAdiabatic,
@@ -632,6 +649,10 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::DriftFluxSolver>(o, label.c_str(), out);
             case Kind::twoLiquidMixing:
                 return apps::runSolver<solvers::TwoLiquidMixingSolver>(o, label.c_str(), out);
+            case Kind::interMixing:
+                return apps::runSolver<solvers::InterMixingSolver>(o, label.c_str(), out);
+            case Kind::interIso:
+                return apps::runSolver<solvers::InterIsoSolver>(o, label.c_str(), out);
             case Kind::twoPhaseEuler:
                 return apps::runSolver<solvers::TwoPhaseEulerSolver>(o, label.c_str(), out);
             case Kind::multiphaseEuler:
@@ -642,6 +663,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::CompressibleInterDyMSolver>(o, label.c_str(), out);
             case Kind::compressibleMultiphaseInter:
                 return apps::runSolver<solvers::CompressibleMultiphaseInterSolver>(o, label.c_str(), out);
+            case Kind::icoReactingMultiphaseInter:
+                return apps::runSolver<solvers::IcoReactingMultiphaseInterSolver>(o, label.c_str(), out);
             case Kind::boussinesqSimple:
                 return apps::runSolver<solvers::BoussinesqSimpleSolver>(o, label.c_str(), out);
             case Kind::boussinesqPimple:

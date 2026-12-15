@@ -57,6 +57,17 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   the pressure equation keeps OpenFOAM's off-centred history of U and phi,
   advanced on every pressure corrector, so U, p and phi match OpenFOAM to
   round-off as well (1e-12 on the developing cavity flow).
+  On a moving mesh (pimpleFoam, interFoam and interIsoFoam; other solvers
+  refuse it) CrankNicolson also follows v1912: the old levels sit in their
+  own volumes (`V0`, `V00`, the latter created as a copy of `V0` on first
+  use), `ddtCorr` uses the mesh-face velocity `Uf` and its off-centred
+  history, and the mesh flux seen through `fvc::meshPhi(U)` (relative and
+  absolute fluxes, `movingWallVelocity`, kEpsilon's divU) is itself
+  off-centred: `(1 + psi) meshPhi - psi meshPhiCN_0`, where `meshPhiCN_0`
+  is advanced from the previous step's mesh flux on every such use, not
+  once per step. Like every stored `ddt0` field, it is created in the first
+  step and not evaluated there. A restart with a written `meshPhiCN_0` is
+  refused.
 
 ## Boundary conditions
 
@@ -64,6 +75,8 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 `calculated`, `extrapolatedCalculated`, `noSlip`, `movingWallVelocity` (as
 fixedValue on a static mesh; the wall's motion on a moving mesh),
 `rotatingWallVelocity` (`origin`, `axis`, `omega` as a function of time),
+`translatingWallVelocity` (`U` as a function of time, its component normal to
+each face removed; evaluated when read, so the file's `value` is unused),
 `fixedShearStress` (wall velocity t (t . (tau/(nuEff deltaCoeff) + U_P)),
 t = tau/|tau|, with the momentum transport model's nuEff),
 `inletOutlet`, `outletInlet`, `fixedFluxPressure` (gradient set by
@@ -97,8 +110,13 @@ radius when `useRealRadius` is on and rInner < r < rOuter; `origin` defaults
 to the patch centre and the pressure difference is divided by rho for a mass
 flux). For vectors the jump enters the source of the segregated component
 solves only, without the scalar norm shift, as in v1912. `fan` and
-`porousBafflePressure` stay scalar-only, as in OpenFOAM. `fixedJumpAMI`,
-`uniformJumpAMI` and the active baffles are refused. `fanPressure` is
+`porousBafflePressure` stay scalar-only, as in OpenFOAM. `fixedJumpAMI` and
+`uniformJumpAMI` (scalar fields on `cyclicAMI` pairs, rotational ones
+included) take the owner's jump on the owner's faces and the owner's jump
+interpolated with the AMI weights on the neighbour's faces (zero on faces
+below lowWeightCorrection), coupled in the solve as the cyclic jumps are.
+v1912 implements their matrix coupling for scalars only, so vector ones are
+refused. The active baffles are refused. `fanPressure` is
 `totalPressure` with p0 raised (`direction in`) or lowered (`out`) by the
 fan curve (`file` read with the openFoam reader, clamp) at the patch's
 volume flow rate.
@@ -114,6 +132,30 @@ OpenFOAM v1912 unless noted:
   Function1 of time, optional `extrapolateProfile`. A mass flow rate uses
   the density field named by `rho` (default rho) in the compressible
   solvers, else the constant `rhoInlet`.
+- `flowRateOutletVelocity`: `volumetricFlowRate` (Function1 of time). The
+  adjacent cell velocity keeps its tangential part; its outward normal part
+  (inflow removed) is scaled to the flow rate when its rate is above half
+  of it, else raised by the missing rate over the patch area, as v1912.
+  Evaluated at construction when the file has no `value`. `massFlowRate`
+  is refused.
+- `variableHeightFlowRateInletVelocity` (interFoam weirOverflow): the
+  inlet flow rate `flowRate` (Function1 of time) carried by the wetted part
+  of the patch, `U = n avgU alpha` with alpha the face values of the phase
+  fraction named by `alpha` clipped to [0, 1] and `avgU = -flowRate/sum(|Sf|
+  alpha)`.
+- `variableHeightFlowRate` (phase fraction): where the flux enters (phi <
+  -SMALL) the value is the cell value clipped to [`lowerBound`,
+  `upperBound`] (0 below the lower bound, 1 above the upper bound),
+  elsewhere zero gradient. Like every v1912 mixed condition it ignores
+  field assignment: interFoam's under-relaxed MULES correction leaves its
+  last evaluated values.
+- `outletPhaseMeanVelocity` (interFoam DTCHull): mixed condition that sets
+  the alpha-weighted mean normal velocity of the zero-gradient values to
+  `Umean`: refValue 0 and valueFraction 1 - Umean/Uzg when that mean Uzg
+  is at least Umean, else refValue (Umean + Uzg) n and valueFraction 1 -
+  Uzg/Umean. These three are validated against v1912 interFoam in
+  `tests/multiphase/inter_free_surface_bcs_openfoam_validation.sh` (the
+  weirOverflow tutorial and a 2-D channel, ~1e-13 to 1e-9).
 - Field files: `referenceLevel` is added to the internal values and to
   every patch value, as OpenFOAM does when reading (the RAS fluidisedBed's
   `Theta.particles`).
@@ -471,6 +513,26 @@ These change iteration counts slightly but not the converged solution:
    `preconditioner GAMG` the GAMG settings may sit in the
    `preconditioner` sub-dictionary, and `nVcycles` defaults to 2 as in
    OpenFOAM.
+   `solverSelection auto;` in a GAMG solver entry (or
+   `VELA_SOLVER_SELECTION=auto` for every entry) lets VelaCFD choose those
+   extensions by the system: `krylovAcceleration` on symmetric systems of
+   at least 10000 cells over all processes solved to `relTol` 0.02 or
+   tighter (PIMPLE's p and pFinal), and `faceAreaWeights magnitude` from
+   2 million cells (`VELA_AUTO_KRYLOV_MIN_CELLS`,
+   `VELA_AUTO_WEIGHTS_MIN_CELLS`). The rules come from an A100 sweep of
+   pitzDaily at 12k, 110k, 1M and 4.9M cells: Krylov acceleration made the
+   pimpleFoam steps 1.7x, 2.2x and 1.5x faster at 12k, 110k and 1M cells
+   but slowed simpleFoam's loose (relTol 0.1) solves by up to 1.4x below
+   4.9M cells; magnitude weights made simpleFoam at 4.9M cells 1.44x
+   (laminar) and 1.15x (k-epsilon) faster and changed the smaller cases by
+   less than 5%. Smaller or looser systems, asymmetric ones, and any setting
+   the entry gives itself keep OpenFOAM's iteration path, so such cases
+   give the same bits as `solverSelection exact`. A switch is reported as
+   a notice. The default is `auto`; `solverSelection exact;` (or
+   `VELA_SOLVER_SELECTION=exact`) keeps OpenFOAM's iteration path on every
+   system. The OpenFOAM validation gates pin `exact` and the
+   `solverSelection` gate checks that `auto` converges to OpenFOAM's
+   answer.
    `VELA_PCG_GAMG=1` likewise swaps the preconditioner of every PCG entry
    (DIC, FDIC, diagonal or none) for GAMG with one V-cycle, on systems
    of at least 20000 cells over all processes (`VELA_PCG_GAMG_MIN_CELLS`;

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <type_traits>
@@ -249,6 +250,37 @@ void extrapolatedProfile(const FvMeshView m, label start, label n, const Vec3* U
             const scalar un = dot(nf, u);
             const Vec3 ut = u - nf * un;
             rv[i] = ut + nf * (a * minS(un, scalar(0)) + b);
+        });
+}
+
+// flowRateOutletVelocity's profile (v1912 updateValues, volumetric):
+// Up = Ui - (n.Ui) n + nUp n with nUp = max(n.Ui, 0) scaled by
+// |Q|/|estimated| when estimated/Q > 0.5, else shifted by
+// (Q - estimated)/area. Decomposed runs: every processor takes part in the
+// sums, also those without faces of this patch.
+void outletProfile(const FvMeshView m, label start, label n, const Vec3* Ui, scalar flowRate, scalar area, Vec3* rv) {
+    const scalar local = n == 0 ? scalar(0)
+                                : parallel_sum<scalar>(
+                                      n, VELA_LAMBDA(label i) {
+                                          const label f = start + i;
+                                          const Vec3 nf = m.Sf[f] / m.magSf[f];
+                                          return m.magSf[f] * maxS(dot(nf, Ui[m.owner[f]]), scalar(0));
+                                      });
+    const scalar estimated = parallel::sum(local);
+    if (n == 0) return;
+    // estimated/flowRate as IEEE (flowRate 0: +inf when estimated > 0).
+    const bool scale = flowRate != 0 ? estimated / flowRate > scalar(0.5) : estimated > 0;
+    const scalar a = scale ? absS(flowRate) / absS(estimated) : scalar(1);
+    const scalar b = scale ? scalar(0) : (flowRate - estimated) / area;
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 nf = m.Sf[f] / m.magSf[f];
+            const Vec3 u = Ui[m.owner[f]];
+            const scalar un = dot(nf, u);
+            const Vec3 ut = u - un * nf;
+            const scalar nUp = maxS(un, scalar(0));
+            rv[i] = ut + (scale ? nUp * a : nUp + b) * nf;
         });
 }
 
@@ -1165,6 +1197,33 @@ void FlowRateInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) 
     }
 }
 
+// ------------------------------------------------- flowRateOutletVelocity
+FlowRateOutletVelocityPatchField::FlowRateOutletVelocityPatchField(const FvContext& ctx, label patchi,
+                                                                   const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "flowRateOutletVelocity") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "flowRateOutletVelocity");
+    const std::string& pn = patchName(ctx, patchi);
+    if (d.found("volumetricFlowRate")) {
+        flowRate_ = Function1<scalar>::New("volumetricFlowRate", d);
+    } else if (d.found("massFlowRate")) {
+        io::refuse("bc", "patch " + pn +
+                             ": flowRateOutletVelocity with massFlowRate is not implemented yet "
+                             "(volumetricFlowRate is)");
+    } else {
+        throw std::runtime_error("patch " + pn + ": flowRateOutletVelocity needs volumetricFlowRate or massFlowRate");
+    }
+    d.found("rhoOutlet");  // only used with massFlowRate
+    fileValue_ = !spec.value.empty();
+    area_ = patchArea(ctx, patchi);
+}
+
+void FlowRateOutletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0 && !parallel::active()) return;
+    if (!args.internal) return;
+    outletProfile(ctx_.mesh().view(), start_, size_, static_cast<const Vec3*>(args.internal),
+                  flowRate_->value(ctx_.registry().time()), area_, refValue().data());
+}
+
 // ----------------------------------------------- interstitialInletVelocity
 InterstitialInletVelocityPatchField::InterstitialInletVelocityPatchField(const FvContext& ctx, label patchi,
                                                                          const PatchFieldSpec<Vec3>& spec)
@@ -1187,6 +1246,110 @@ void InterstitialInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& /*
     const bool uni = uniformInlet_;
     Vec3* r = refValue().data();
     parallel_for(size_, VELA_LAMBDA(label k) { r[k] = (uni ? in[0] : in[k]) / a[k]; });
+}
+
+// ------------------------------------ variableHeightFlowRateInletVelocity
+namespace {
+PatchFieldSpec<Vec3> mixedStart(PatchFieldSpec<Vec3> s) {
+    // mixedFvPatchField dictionary constructors: refValue 0, refGradient 0,
+    // valueFraction 0.
+    s.refValue = {Vec3{0, 0, 0}};
+    s.refGradient = {Vec3{0, 0, 0}};
+    s.valueFraction = {scalar(0)};
+    return s;
+}
+VELA_HD inline scalar clamp01(scalar a, scalar lo, scalar hi) { return a < lo ? lo : (a > hi ? hi : a); }
+}  // namespace
+
+VariableHeightFlowRateInletVelocityPatchField::VariableHeightFlowRateInletVelocityPatchField(
+    const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec),
+                            "variableHeightFlowRateInletVelocity") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "variableHeightFlowRateInletVelocity");
+    const std::string& pn = patchName(ctx, patchi);
+    if (!d.found("flowRate"))
+        throw std::runtime_error("patch " + pn + ": variableHeightFlowRateInletVelocity needs flowRate");
+    if (!d.found("alpha"))
+        throw std::runtime_error("patch " + pn + ": variableHeightFlowRateInletVelocity needs alpha");
+    flowRate_ = Function1<scalar>::New("flowRate", d);
+    alphaName_ = d.get<std::string>("alpha");
+}
+
+void VariableHeightFlowRateInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    if (!ctx_.registry().scalarField(alphaName_)) {
+        if (size_ == 0 && parallel::active()) {
+            // Still take part in the sum below on every processor.
+        } else {
+            throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                     ": variableHeightFlowRateInletVelocity: no field " + alphaName_);
+        }
+    }
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_;
+    const scalar* a = size_ > 0 ? patchValues(alphaName_) : nullptr;
+    const scalar local =
+        size_ == 0
+            ? scalar(0)
+            : parallel_sum<scalar>(size_, VELA_LAMBDA(label i) { return m.magSf[start + i] * clamp01(a[i], 0, 1); });
+    const scalar wetted = parallel::sum(local);
+    if (size_ == 0) return;
+    const scalar avgU = -flowRate_->value(ctx_.registry().time()) / wetted;
+    Vec3* rv = refValue().data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            rv[i] = (m.Sf[f] / m.magSf[f]) * avgU * clamp01(a[i], 0, 1);
+        });
+}
+
+// ------------------------------------------------ outletPhaseMeanVelocity
+OutletPhaseMeanVelocityPatchField::OutletPhaseMeanVelocityPatchField(const FvContext& ctx, label patchi,
+                                                                     const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::mixed, mixedStart(spec), "outletPhaseMeanVelocity") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "outletPhaseMeanVelocity");
+    const std::string& pn = patchName(ctx, patchi);
+    if (!d.found("Umean")) throw std::runtime_error("patch " + pn + ": outletPhaseMeanVelocity needs Umean");
+    if (!d.found("alpha")) throw std::runtime_error("patch " + pn + ": outletPhaseMeanVelocity needs alpha");
+    Umean_ = static_cast<scalar>(d.get<double>("Umean"));
+    alphaName_ = d.get<std::string>("alpha");
+}
+
+void OutletPhaseMeanVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (!args.internal) {
+        updated_ = false;
+        return;
+    }
+    if (!ctx_.registry().scalarField(alphaName_))
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": outletPhaseMeanVelocity: no field " +
+                                 alphaName_);
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_;
+    const scalar* a = size_ > 0 ? patchValues(alphaName_) : nullptr;
+    const Vec3* Ui = static_cast<const Vec3*>(args.internal);
+    scalar s[2] = {0, 0};
+    if (size_ > 0) {
+        s[0] = parallel_sum<scalar>(
+            size_, VELA_LAMBDA(label i) {
+                const label f = start + i;
+                return clamp01(a[i], 0, 1) * dot(m.Sf[f], Ui[m.owner[f]]);
+            });
+        s[1] = parallel_sum<scalar>(size_, VELA_LAMBDA(label i) { return clamp01(a[i], 0, 1) * m.magSf[start + i]; });
+    }
+    parallel::sum(s, 2);
+    if (size_ == 0) return;
+    const scalar Uzg = s[0] / s[1];
+    const scalar Um = Umean_;
+    const bool above = Uzg >= Um;
+    const scalar w = above ? scalar(1) - Um / Uzg : scalar(1) - Uzg / Um;
+    const scalar r = above ? scalar(0) : Um + Uzg;
+    Vec3* rv = refValue().data();
+    scalar* vf = valueFraction().data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            rv[i] = r * (m.Sf[f] / m.magSf[f]);
+            vf[i] = w;
+        });
 }
 
 // ------------------------------------------------- surfaceNormalFixedValue
@@ -1288,6 +1451,176 @@ void TotalFlowRateAdvectiveDiffusivePatchField::updateCoeffs(const PatchUpdateAr
         totalFlowRateKernel<false>(ctx_.mesh().view(), start_, size_, phip, a, a, massFluxFraction_, refValue().data(),
                                    refGrad().data(), valueFraction().data());
     }
+}
+
+// ------------------------------------------------- semiPermeableBaffle*
+namespace {
+PatchFieldSpec<scalar> semiPermeableSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {
+    if (s.value.empty())
+        throw std::runtime_error("patch " + patchName(ctx, patchi) +
+                                 ": semiPermeableBaffleMassFraction needs a value entry");
+    s.refValue = {scalar(0)};
+    s.refGradient = {scalar(0)};
+    s.valueFraction = {scalar(0)};
+    return s;
+}
+
+void semiPermeablePhiYKernel(const FvMeshView m, label start, label n, scalar c, const label* nbrFaces, const scalar* Y,
+                             scalar* out) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            out[i] = c * m.magSf[f] * (Y[m.owner[f]] - Y[m.owner[nbrFaces[i]]]);
+        });
+}
+
+void semiPermeableCoeffKernel(const FvMeshView m, label start, label bstart, label n, const scalar* phip,
+                              const scalar* muEff, const scalar* phiY, scalar* rv, scalar* rg, scalar* vf) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const scalar AMuEff = m.magSf[f] * muEff[bstart + i];
+            rv[i] = 0;
+            vf[i] = phip[i] / (phip[i] - m.deltaCoeffs[f] * AMuEff);
+            rg[i] = -phiY[i] / AMuEff;
+        });
+}
+
+void semiPermeableVelocityKernel(const FvMeshView m, label start, label n, const scalar* sum, const scalar* rho,
+                                 Vec3* rv) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 nf = m.Sf[f] / m.magSf[f];
+            rv[i] = nf * (sum[i] / (rho[i] * m.magSf[f]));
+        });
+}
+
+void addInto(label n, const scalar* a, scalar* sum) {
+    parallel_for(n, VELA_LAMBDA(label i) { sum[i] += a[i]; });
+}
+}  // namespace
+
+SemiPermeableBaffleMassFractionPatchField::SemiPermeableBaffleMassFractionPatchField(const FvContext& ctx, label patchi,
+                                                                                     const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, semiPermeableSpec(ctx, patchi, spec),
+                              "semiPermeableBaffleMassFraction") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "semiPermeableBaffleMassFraction");
+    const std::string where = "patch " + patchName(ctx, patchi) + ": semiPermeableBaffleMassFraction";
+    c_ = static_cast<scalar>(d.getOrDefault<double>("c", 0.0));
+    phiName_ = word(d, "phi", "phi");
+    // mappedPatchBase(p, NEARESTPATCHFACE, dict): the sample region and
+    // patch, and an offset.
+    const std::string mode = word(d, "sampleMode", "nearestPatchFace");
+    if (mode != "nearestPatchFace")
+        io::refuse("semiPermeableBaffleMassFraction", where + " with sampleMode " + mode + " (OpenFOAM ignores it)");
+    const std::string region = word(d, "sampleRegion", "");
+    if (!region.empty() && region != "region0")
+        io::refuse("semiPermeableBaffleMassFraction", where + " sampling another region (" + region + ")");
+    for (const char* k : {"offset", "offsets", "distance", "offsetMode"}) {
+        if (d.found(k)) io::refuse("semiPermeableBaffleMassFraction", where + " with a sample offset");
+    }
+    if (d.found("coupleGroup"))
+        io::refuse("semiPermeableBaffleMassFraction", where + " with a coupleGroup (samplePatch is supported)");
+    samplePatch_ = word(d, "samplePatch", "");
+    phiY_.resize(size_);
+    // OpenFOAM looks the sample patch up only when c is not zero.
+    if (c_ == scalar(0)) return;
+    if (samplePatch_.empty()) throw std::runtime_error(where + " with c != 0 needs samplePatch");
+    if (parallel::active()) io::refuse("semiPermeableBaffleMassFraction", where + " is supported in serial runs only");
+    buildSampling();
+}
+
+void SemiPermeableBaffleMassFractionPatchField::buildSampling() {
+    // The nearest face of the sample patch to each face centre (the patch
+    // pairs of createBaffles coincide).
+    const auto& patches = ctx_.patches();
+    const Patch* sp = nullptr;
+    for (const Patch& q : patches)
+        if (q.name == samplePatch_) sp = &q;
+    if (!sp)
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": samplePatch " + samplePatch_ + " not found");
+    const auto& Cf = ctx_.mesh().hostGeometry().faceCentres;
+    const Patch& p = patches[patchi_];
+    std::vector<label> nbr(static_cast<std::size_t>(p.size), -1);
+    for (label i = 0; i < p.size; ++i) {
+        const Vec3 x = Cf[p.start + i];
+        scalar best = std::numeric_limits<scalar>::max();
+        for (label j = 0; j < sp->size; ++j) {
+            const scalar d = magSqr(Cf[sp->start + j] - x);
+            if (d < best) {
+                best = d;
+                nbr[static_cast<std::size_t>(i)] = sp->start + j;
+            }
+        }
+    }
+    nbrFaces_.assign(nbr);
+}
+
+void SemiPermeableBaffleMassFractionPatchField::phiY(const scalar* Y, scalar* out) const {
+    if (size_ == 0) return;
+    if (c_ == scalar(0)) {
+        parallel_for(size_, VELA_LAMBDA(label i) { out[i] = 0; });
+        return;
+    }
+    semiPermeablePhiYKernel(ctx_.mesh().view(), start_, size_, c_, nbrFaces_.data(), Y, out);
+}
+
+void SemiPermeableBaffleMassFractionPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    const FieldRegistry& reg = ctx_.registry();
+    if (!reg.boundaryMuEff())
+        io::refuse("semiPermeableBaffleMassFraction",
+                   "patch " + patchName(ctx_, patchi_) +
+                       ": semiPermeableBaffleMassFraction needs a compressible solver with a turbulence model");
+    if (size_ == 0 || !args.internal) return;
+    const scalar* phip = nullptr;
+    if (args.phiBoundary && (!args.phiName || phiName_ == args.phiName)) {
+        phip = args.phiBoundary + bstart_;
+    } else {
+        const SurfaceField<scalar>* phi = reg.surfaceScalar(phiName_);
+        if (!phi)
+            throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                     ": semiPermeableBaffleMassFraction did not find the flux " + phiName_);
+        phip = phi->values().data() + start_;
+    }
+    const Array<scalar> muEff = reg.boundaryMuEff()();
+    phiY(static_cast<const scalar*>(args.internal), phiY_.data());
+    semiPermeableCoeffKernel(ctx_.mesh().view(), start_, bstart_, size_, phip, muEff.data(), phiY_.data(),
+                             refValue().data(), refGrad().data(), valueFraction().data());
+}
+
+SemiPermeableBaffleVelocityPatchField::SemiPermeableBaffleVelocityPatchField(const FvContext& ctx, label patchi,
+                                                                             const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, spec, "semiPermeableBaffleVelocity") {
+    if (spec.value.empty())
+        throw std::runtime_error("patch " + patchName(ctx, patchi) +
+                                 ": semiPermeableBaffleVelocity needs a value entry");
+    if (spec.dict) rhoName_ = word(*spec.dict, "rho", "rho");
+    sum_.resize(size_);
+    part_.resize(size_);
+}
+
+void SemiPermeableBaffleVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    const FieldRegistry& reg = ctx_.registry();
+    const std::string where = "patch " + patchName(ctx_, patchi_) + ": semiPermeableBaffleVelocity";
+    if (!reg.speciesFields())
+        io::refuse("semiPermeableBaffleVelocity", where + " needs a multi-component thermodynamic model");
+    const VolField<scalar>* rho = reg.scalarField(rhoName_);
+    if (!rho) throw std::runtime_error(where + " did not find the density " + rhoName_);
+    const std::vector<const VolField<scalar>*> Y = reg.speciesFields()();
+    if (size_ > 0) fillArray(sum_, size_, scalar(0));
+    for (const VolField<scalar>* y : Y) {
+        const auto* bc = dynamic_cast<const SemiPermeableBaffleMassFractionPatchField*>(&y->patchField(patchi_));
+        if (!bc)
+            throw std::runtime_error("The mass-fraction condition on patch " + patchName(ctx_, patchi_) +
+                                     " is not of type semiPermeableBaffleMassFraction.");
+        if (size_ == 0) continue;
+        bc->phiY(y->internal().data(), part_.data());
+        addInto(size_, part_.data(), sum_.data());
+    }
+    if (size_ == 0) return;
+    semiPermeableVelocityKernel(ctx_.mesh().view(), start_, size_, sum_.data(), rho->boundary().data() + bstart_,
+                                refValue().data());
 }
 
 // --------------------------------------------------------- mappedFlowRate
@@ -1491,6 +1824,33 @@ void RotatingWallVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
     rotatingWallKernel(ctx_.mesh().view(), start_, size_, origin_, axis_ / mag(axis_),
                        omega_->value(ctx_.registry().time()), refValue().data());
 }
+
+// ------------------------------------------------ translatingWallVelocity
+namespace {
+void translatingWallKernel(const FvMeshView m, label start, label n, Vec3 U, Vec3* rv) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 nf = m.Sf[f] / m.magSf[f];
+            rv[i] = U - nf * dot(nf, U);
+        });
+}
+}  // namespace
+
+TranslatingWallVelocityPatchField::TranslatingWallVelocityPatchField(const FvContext& ctx, label patchi,
+                                                                     const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "translatingWallVelocity") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "translatingWallVelocity");
+    U_ = Function1<Vec3>::New("U", d);
+    set();
+}
+
+void TranslatingWallVelocityPatchField::set() {
+    if (size_ == 0) return;
+    translatingWallKernel(ctx_.mesh().view(), start_, size_, U_->value(ctx_.registry().time()), refValue().data());
+}
+
+void TranslatingWallVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) { set(); }
 
 // ------------------------------------------------ cylindricalInletVelocity
 namespace {
@@ -3766,6 +4126,83 @@ std::vector<std::pair<std::string, std::string>> SyringePressurePatchField::stat
     char buf[64];
     std::snprintf(buf, sizeof(buf), "%.17g", ams_);
     return {{"ams", buf}};
+}
+
+// --------------------------------------- externalCoupled(Temperature)
+namespace {
+
+PatchFieldSpec<scalar> externalCoupledSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s,
+                                           const std::string& type) {
+    const Patch& p = ctx.patches()[static_cast<std::size_t>(patchi)];
+    if (type == "externalCoupledTemperature" && s.refValue.empty()) {
+        // v1912: the value (else the cells' values), zero gradient, value
+        // fraction 1.
+        if (s.value.empty() && p.size > 0)
+            io::refuse("externalCoupledTemperature",
+                       "patch " + p.name + ": externalCoupledTemperature without a value or refValue entry");
+        s.refValue = s.value.empty() ? std::vector<scalar>(1, scalar(0)) : s.value;
+        s.refGradient = {scalar(0)};
+        s.valueFraction = {scalar(1)};
+    }
+    return s;
+}
+
+std::string coefficientText(const std::vector<scalar>& v) {
+    char buf[64];
+    bool same = true;
+    for (std::size_t k = 1; k < v.size(); ++k) same = same && v[k] == v[0];
+    if (v.empty() || same) {
+        std::snprintf(buf, sizeof(buf), "uniform %.17g", v.empty() ? 0.0 : static_cast<double>(v[0]));
+        return buf;
+    }
+    std::string text = "nonuniform List<scalar> " + std::to_string(v.size()) + "(";
+    for (std::size_t k = 0; k < v.size(); ++k) {
+        std::snprintf(buf, sizeof(buf), k ? " %.17g" : "%.17g", static_cast<double>(v[k]));
+        text += buf;
+    }
+    return text + ")";
+}
+
+}  // namespace
+
+ExternalCoupledMixedPatchField::ExternalCoupledMixedPatchField(const FvContext& ctx, label patchi,
+                                                               const PatchFieldSpec<scalar>& spec,
+                                                               const std::string& type)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, externalCoupledSpec(ctx, patchi, spec, type), type),
+      temperature_(type == "externalCoupledTemperature") {
+    if (!temperature_ || !spec.dict) return;
+    const io::Dictionary& d = *spec.dict;
+    const Patch& p = ctx.patches()[static_cast<std::size_t>(patchi)];
+    if (d.found("outputTemperature")) {
+        const std::string o = d.get<std::string>("outputTemperature");
+        if (o != "wall" && o != "fluid")
+            throw std::runtime_error("patch " + p.name + ": outputTemperature " + o + " (expected wall or fluid)");
+        fluidOutput_ = o == "fluid";
+    }
+    const std::string r = d.getOrDefault<std::string>("htcRefTemperature", "cell");
+    if (r != "cell" && r != "user")
+        throw std::runtime_error("patch " + p.name + ": htcRefTemperature " + r + " (expected cell or user)");
+    userRef_ = r == "user";
+    if (userRef_) Tref_ = static_cast<scalar>(d.get<double>("Tref"));
+    for (const char* k : {"refValue", "refGradient", "valueFraction", "Tref"})
+        if (const io::Entry* e = d.findEntry(k)) e->markUsed();
+}
+
+std::vector<std::pair<std::string, std::string>> ExternalCoupledMixedPatchField::stateEntries() const {
+    std::vector<std::pair<std::string, std::string>> out = {
+        {"refValue", coefficientText(refValue().toHost())},
+        {"refGradient", coefficientText(refGrad().toHost())},
+        {"valueFraction", coefficientText(valueFraction().toHost())}};
+    if (temperature_) {
+        out.emplace_back("outputTemperature", fluidOutput_ ? "fluid" : "wall");
+        out.emplace_back("htcRefTemperature", userRef_ ? "user" : "cell");
+        if (userRef_) {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%.17g", static_cast<double>(Tref_));
+            out.emplace_back("Tref", buf);
+        }
+    }
+    return out;
 }
 
 // --------------------------------------- fixedPressureCompressibleDensity

@@ -18,6 +18,14 @@
 #   dahlGeneral      general relative velocity model (a1, residualAlpha)
 #   dahlExplicit     explicit MULES (MULESCorr no) with 3 alpha sub-cycles
 #   dahlPredictor    momentum predictor, 2 outer correctors
+#   tank3D           the 3-D tutorial (19166 cells, translatingWallVelocity;
+#                    its polyMesh has internal faces whose neighbours are
+#                    not sorted within an owner), its first two steps of
+#                    0.5 s: the Debian v1912 build's fvc::reconstruct defect
+#                    (see tests/multiphase/openfoam_validation.sh) makes the
+#                    velocities blow up from the first step, so VelaCFD
+#                    repeats it (VELA_EMULATE_V1912_ALIASING=tensor) and the
+#                    run stops there
 # The linear solvers are converged to 1e-13 so that the comparison checks
 # the discretisation and the algorithm rather than solver iteration paths.
 # Every written time must agree within 1e-8 of each field's largest
@@ -94,7 +102,7 @@ tp() { echo "$1/constant/transportProperties"; }
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A extraFields
+declare -A extraFields aliased
 turb="k epsilon nut"
 
 dahlCase "$WORK/dahl" 2
@@ -155,12 +163,41 @@ fd -entry PIMPLE/nOuterCorrectors -set 2 "$c/system/fvSolution"
 cases+=("dahlPredictor 2")
 extraFields[dahlPredictor]=$turb
 
+c="$WORK/tank3D"
+rm -rf "$c"
+cp -r "$TUT/multiphase/driftFluxFoam/RAS/tank3D" "$c"
+chmod -R u+w "$c"
+(cd "$c" && gunzip -f -r . 2>/dev/null; rm -rf log.*) || true
+fd -entry endTime -set 1 "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+# The blown-up first steps need every solver at round-off (diagonal
+# preconditioning: the DIC/Gauss-Seidel paths differ between the codes).
+diagPCG='{ solver PCG; preconditioner diagonal; tolerance 1e-15; relTol 0; maxIter 5000; }'
+diagBiCG='solver PBiCGStab; preconditioner diagonal; tolerance 1e-15; relTol 0; maxIter 2000;'
+fd -entry 'solvers/"alpha.*"/solver' -set PBiCGStab "$c/system/fvSolution"
+fd -entry 'solvers/"alpha.*"/smoother' -remove "$c/system/fvSolution"
+fd -entry 'solvers/"alpha.*"/preconditioner' -add diagonal "$c/system/fvSolution"
+fd -entry 'solvers/"alpha.*"/tolerance' -set 1e-15 "$c/system/fvSolution"
+fd -entry 'solvers/"alpha.*"/maxIter' -add 2000 "$c/system/fvSolution"
+fd -entry 'solvers/"alpha.*Diffusion"' -set "$diagPCG" "$c/system/fvSolution"
+fd -entry solvers/p_rgh -set "$diagPCG" "$c/system/fvSolution"
+fd -entry solvers/p_rghFinal -set "$diagPCG" "$c/system/fvSolution"
+fd -entry 'solvers/"(U|k|epsilon)"' -set "{ $diagBiCG }" "$c/system/fvSolution"
+fd -entry 'solvers/"(U|k|epsilon)Final"' -set "{ $diagBiCG }" "$c/system/fvSolution"
+grep -q translatingWallVelocity "$c/0/U" || { echo "tank3D: no translatingWallVelocity"; exit 1; }
+cases+=("tank3D 1")
+extraFields[tank3D]=$turb
+aliased[tank3D]=tensor
+
 # --- run and compare -----------------------------------------------------------
 fields="alpha.sludge p_rgh p U phi Udm"
-sludgeUp='/^sludge/,/^}/s/^\( *rho  *\)1996;/\11997.996;/'
+sludgeUp='/^sludge/,/^}/{s/^\( *rho  *\)1996;/\11997.996;/;s/^\( *rho  *\)1042;/\11043.042;/}'
 fail=0
 vela() {  # case-dir log-file
-    "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+    VELA_EMULATE_V1912_ALIASING=${aliased[$(basename "${1%_vela*}")]:-} "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
 }
 for entry in "${cases[@]}"; do
     read -r name tEnd <<<"$entry"
