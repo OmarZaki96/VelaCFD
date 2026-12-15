@@ -20,7 +20,6 @@
 #include <ostream>
 #include <sstream>
 #include <stdexcept>
-#include <type_traits>
 
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
@@ -149,6 +148,10 @@ void solidificationKernel(fvVectorMatrix& eqn, const CellSelection& sel, const s
         });
 }
 
+// AU += s I (no constexpr-if in device lambdas: nvcc refuses captures there).
+VELA_HD inline void addIsotropic(Tensor& t, scalar s) { t += Tensor{s, 0, 0, 0, s, 0, 0, 0, s}; }
+VELA_HD inline void addIsotropic(SymmTensor& t, scalar s) { t += SymmTensor{s, 0, 0, s, 0, s}; }
+
 template <class AUType>
 void solidificationResistanceKernel(AUType* AU, const CellSelection& sel, const scalar* cd, const scalar* alpha,
                                     const scalar* rho) {
@@ -158,12 +161,7 @@ void solidificationResistanceKernel(AUType* AU, const CellSelection& sel, const 
             const label c = cells[i];
             const scalar a = alpha ? alpha[c] : scalar(1);
             const scalar r = rho ? rho[c] : scalar(1);
-            const scalar s = a * r * cd[i];
-            if constexpr (std::is_same_v<AUType, Tensor>) {
-                AU[c] += Tensor{s, 0, 0, 0, s, 0, 0, 0, s};
-            } else {
-                AU[c] += SymmTensor{s, 0, 0, s, 0, s};
-            }
+            addIsotropic(AU[c], a * r * cd[i]);
         });
 }
 
