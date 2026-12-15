@@ -239,6 +239,7 @@ set(VELA_CUDA_SOURCES
   src/lagrangian/dsmc_cloud.cpp
   src/lagrangian/md_cloud.cpp
   src/solvers/lagrangian.cpp
+  src/solvers/kinematic_parcel.cpp
   src/solvers/dsmc.cpp
   src/solvers/md.cpp
   src/solvers/dpm.cpp

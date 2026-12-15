@@ -128,6 +128,17 @@ settings, which may differ slightly from the Foundation release's own.
   `vibrationShell` (a finite-area Kirchhoff shell) is not. A restart from a
   time with `pa_0` is refused. Matches v2412 to 1e-15 on a pulse in a box.
 
+- **kinematicParcelFoam** (pimpleFoam with a two-way coupled kinematic
+  cloud, `constant/<cloud>Properties`, default `kinematicCloud`): the cloud
+  evolves before the PIMPLE loop and its momentum source (explicit or
+  semi-implicit) enters the momentum equation unscaled by `rhoInf`
+  (`constant/transportProperties` gives `rhoInf`, the carrier density the
+  cloud sees, with `mu = rhoInf nu`). The cloud is the basic kinematic one:
+  no collision model and no packing models; parcels write `UCorrect` as
+  v2412's. A Newtonian viscosity only; refused in parallel, on a moving
+  mesh and with a surface film. Matches v2412 to 1e-13 (carrier and
+  parcels), also after a restart.
+
 ## Where newer releases compute something else
 
 These differences between OpenFOAM v2412 and v1912 were found by running
