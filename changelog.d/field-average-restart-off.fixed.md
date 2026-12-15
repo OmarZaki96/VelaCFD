@@ -1,1 +1,0 @@
-- `fieldAverage` no longer reports `restartOnOutput off` or `periodicRestart off` as ignored settings (off is what VelaCFD does), so such cases run with `-strict`.
