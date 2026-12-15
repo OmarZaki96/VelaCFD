@@ -104,6 +104,34 @@ The Foundation modules' numerics differ from v1912 in places (they are a
 rewrite), so a Foundation case run by VelaCFD gives v1912's answer for its
 settings, which may differ slightly from the Foundation release's own.
 
+### compressibleVoF (OpenFOAM 13)
+
+A Foundation `compressibleVoF` case (`constant/phaseProperties` with
+`phases (water air)`, `constant/physicalProperties.<phase>`,
+`constant/pRef`) runs with OpenFOAM 13's own numerics rather than v1912's
+compressibleInterFoam, and matches OpenFOAM 13 to 1e-9 or better:
+
+- MULES controls from the `MULES` dictionary of the alpha solver, OpenFOAM
+  13's limiter iteration and corrector, and the `interfaceCompression`
+  scheme (`div(phi,alpha) Gauss interfaceCompression vanLeer 1`).
+- The temperature equation in OpenFOAM 13's form (heat-capacity-weighted,
+  with the kinetic-energy terms when `totalInternalEnergy` is on, the
+  default), and the viscous stress with the viscosity and the velocity
+  gradient interpolated separately.
+- fvConstraints `bound` on `p` (minimum and maximum), applied in OpenFOAM
+  13's order: the flux is corrected before the bound, the velocity after.
+- `properties liquid` thermophysics (`mixture { H2O; }`, NSRDS density,
+  heat capacity, viscosity and conductivity, enthalpy relative to 298.15 K)
+  and surface tension `sigma { type liquidProperties; phase water; }`.
+- OpenFOAM 13's adjustable time step (the first step is `deltaT` capped by
+  `maxDeltaT`, growth at most 1.2 per step) and its Avogadro number
+  (6.02214e23; v1912 uses 6.0221417930e23, so gas constants differ by
+  3e-7 in every Foundation case).
+
+Other Foundation modules keep v1912's viscous stress form; with a variable
+turbulent viscosity OpenFOAM 13's form changes the velocity by up to a few
+per cent over a handful of steps.
+
 ## Where newer releases compute something else
 
 These differences between OpenFOAM v2412 and v1912 were found by running
@@ -134,3 +162,9 @@ wall-function blending, `direction backward` streamlines, a `sets`
 dictionary, fvOptions `sources`, a Function1 relaxation factor) through
 VelaCFD, and the same cases in v1912 form through OpenFOAM v1912; fields,
 streamline tracks and sampled lines agree to 1e-12.
+
+`tests/multiphase/foundation_compressible_vof_validation.sh` compares
+compressibleVoF cases (perfect fluid, `bound`, liquid water, adjustable
+time step) with results written by OpenFOAM 13 and stored in
+`tests/multiphase/data/foundationCompressibleVoF` (`MAKE_REFERENCE=1`
+with OpenFOAM 13 sourced writes them again).
