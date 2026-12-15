@@ -699,6 +699,8 @@ public:
     void initEnergy();
     void initUnburnt();
     void normaliseMassFractions();
+    // energyJump patches: he at the jump temperature.
+    void updateEnergyJumps();
 
 private:
     FluidThermo(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime, fv::volScalarField& p,
@@ -720,7 +722,6 @@ private:
     // Energy patch kinds, per patch: 0 = other, 1 = fixedEnergy,
     // 2 = gradientEnergy, 3 = mixedEnergy.
     std::vector<int> heKind_;
-    void updateEnergyJumps();
     // heheuPsiThermo: Tu (and its file data), heu and heu's patch kinds.
     io::FieldData TuData_;
     std::unique_ptr<fv::volScalarField> Tu_, heu_;
