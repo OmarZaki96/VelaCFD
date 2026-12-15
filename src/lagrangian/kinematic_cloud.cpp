@@ -4170,9 +4170,8 @@ void KinematicCloud::accumulateTheta(label n) {
     const label nc = mesh_.mesh().nCells;
     const label* vn = vfN_.data();
     const label* vc = vfCell_.data();
-    detail::deviceBuckets(
-        n * kSourceSlots, nc,
-        VELA_LAMBDA(label at) { return at % kSourceSlots < vn[at / kSourceSlots] ? vc[at] : label(-1); }, vfOff_,
+    detail::deviceSlotBuckets(
+        n, kSourceSlots, VELA_LAMBDA(label i) { return vn[i]; }, nc, VELA_LAMBDA(label at) { return vc[at]; }, vfOff_,
         vfList_, vfFill_, vfTot_);
     const label* o = vfOff_.data();
     const label* l = vfList_.data();
@@ -4206,10 +4205,9 @@ void KinematicCloud::accumulateSources(const ParcelArrays& P) {
     {
         const label* sn = P.srcN.data();
         const label* sc = P.srcCell.data();
-        detail::deviceBuckets(
-            P.size() * kSourceSlots, nc,
-            VELA_LAMBDA(label at) { return at % kSourceSlots < sn[at / kSourceSlots] ? sc[at] : label(-1); },
-            srcOffsets_, srcList_, srcFill_, srcTot_);
+        detail::deviceSlotBuckets(
+            P.size(), kSourceSlots, VELA_LAMBDA(label i) { return sn[i]; }, nc,
+            VELA_LAMBDA(label at) { return sc[at]; }, srcOffsets_, srcList_, srcFill_, srcTot_);
     }
     const label* o = srcOffsets_.data();
     const label* l = srcList_.data();
