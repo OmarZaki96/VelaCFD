@@ -260,6 +260,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `cylindricalInletVelocity` |  |
 | `dynamicAlphaContactAngle` |  |
 | `empty` |  |
+| `energyJump` | the energy of compressible solvers on a `fixedJump`, `uniformJump` or `fan` temperature cyclic (derived from T, as v1912) |
 | `epsilonWallFunction` | wall functions as their base types |
 | `exprFixedValue` | scalars and vectors |
 | `exprMixed` | scalars and vectors |

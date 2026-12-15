@@ -1,0 +1,1 @@
+- Jump cyclics (`fixedJump`, `uniformJump`, `fan`) on the temperature of compressible solvers: the energy takes v1912's `energyJump`, whose jump is the energy at the temperature jump, he(p, jump), with the face cells' composition (for hConst an offset by Tstd, as in v1912). Gate `energyJump` (`tests/solvers/energy_jump_validation.sh`).

@@ -534,6 +534,13 @@ script = "tests/solvers/expr_bc_validation.sh"
 estimate = 3
 
 [[gate]]
+name = "energyJump"
+title = "energyJump (jump-cyclic temperatures in rhoPimpleFoam) against OpenFOAM"
+shard = "compressible-2"
+script = "tests/solvers/energy_jump_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "ensemble"
 title = "Ensemble runs (vela ensemble) bit-identical to single runs"
 shard = "solvers-2"
