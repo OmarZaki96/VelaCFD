@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "field_files.hpp"
+#include "par_hooks.hpp"
 #include "primitive_patch.hpp"
 #include "time_selector.hpp"
 #include "vela/io/case.hpp"
@@ -84,6 +85,8 @@ int runFoamDataToFluent(const std::vector<std::string>& argv) {
         const io::WriteOptions wo = control.writeOptions();
         const int prec = control.writePrecision;
         const bool libs = controlDictLibs(root, caseDir);
+        const std::vector<std::string> libNames =
+            libs ? controlDictLibNames(root, caseDir) : std::vector<std::string>{};
         std::error_code ec;
         for (const io::TimeDir& t : io::listTimes(caseDir))
             if (fs::exists(root / t.name / regionPath / "polyMesh", ec))
@@ -160,6 +163,22 @@ int runFoamDataToFluent(const std::vector<std::string>& argv) {
                     o.nc = f.nComponents;
                     o.unit = unit;
                     o.cells = f.internalValues(static_cast<std::size_t>(mesh.nCells));
+                    // Constructor-time values (flowRateInletVelocity without a value).
+                    evaluateUnsetPatchValues(f, o.cells, f.nComponents, mesh, wo, path.string(), kTool);
+                    // controlDict libraries: types they define take their
+                    // constructed values, types none defines read as generic.
+                    std::vector<char> fileValue(f.patches.size(), 0);
+                    if (!libNames.empty()) {
+                        for (std::size_t q = 0; q < f.patches.size(); ++q) {
+                            const LibraryPatchType how = libraryPatchType(f.className, f.patches[q].type, libNames);
+                            if (how == LibraryPatchType::unknown)
+                                io::refuse(kTool, path.string() + ": patch " + mesh.patches[q].name + ": " +
+                                                      f.patches[q].type +
+                                                      " with controlDict libs whose patch field types are not known");
+                            fileValue[q] = how == LibraryPatchType::library || how == LibraryPatchType::generic;
+                        }
+                        decomposeLibraryForms(f, path.string(), mesh, wo, libNames, kTool);
+                    }
                     for (std::size_t q = 0; q < mesh.patches.size(); ++q) {
                         const Patch& mp = mesh.patches[q];
                         const std::string where = path.string() + ": patch " + mp.name;
@@ -187,6 +206,15 @@ int runFoamDataToFluent(const std::vector<std::string>& argv) {
                                     v.push_back(o.cells[static_cast<std::size_t>(
                                         mesh.owner[static_cast<std::size_t>(mp.start + i)])]);
                             }
+                        } else if (fileValue[q]) {
+                            if (!f.patches[q].hasValue) io::refuse(kTool, where + ": " + t + " without a value");
+                            v = f.patchValues(q, static_cast<std::size_t>(mp.size));
+                        } else if (t == "fixedGradient") {
+                            if (!geom) geom = std::make_unique<MeshGeometry>(computeGeometry(mesh));
+                            v = fixedGradientValues(
+                                mesh, *geom, mp,
+                                io::readPatchEntry(f.patches[q].dict, "gradient", o.nc, static_cast<std::size_t>(mp.size)),
+                                o.nc, o.cells);
                         } else if (t == "slip") {
                             transformConstraintValues(t, o.nc, mesh, meshPts, mp, o.cells, v);
                         } else {

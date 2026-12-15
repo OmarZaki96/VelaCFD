@@ -2014,3 +2014,30 @@ bool cyclicPatchValues(const PolyMesh& mesh, const MeshGeometry& g, const std::v
 }
 
 }  // namespace vela::utilities
+
+namespace vela::utilities {
+
+std::vector<double> fixedGradientValues(const PolyMesh& mesh, const MeshGeometry& g, const Patch& mp,
+                                        const std::vector<double>& gradient, int nc, const std::vector<double>& cells) {
+    std::vector<double> out;
+    for (label i = 0; i < mp.size; ++i) {
+        const label f = mp.start + i;
+        const label c = mesh.owner[static_cast<std::size_t>(f)];
+        const Vec3& s = g.faceAreas[static_cast<std::size_t>(f)];
+        const double magSf = std::sqrt(s.x * s.x + s.y * s.y + s.z * s.z) + 1e-300;
+        const double n[3] = {s.x / magSf, s.y / magSf, s.z / magSf};
+        const Vec3& cf = g.faceCentres[static_cast<std::size_t>(f)];
+        const Vec3& cn = g.cellCentres[static_cast<std::size_t>(c)];
+        const double d[3] = {cf.x - cn.x, cf.y - cn.y, cf.z - cn.z};
+        // fvPatch::delta = nf*(nf & (Cf - Cn)); deltaCoeffs = 1/mag(delta).
+        const double nd = n[0] * d[0] + n[1] * d[1] + n[2] * d[2];
+        const double dv[3] = {n[0] * nd, n[1] * nd, n[2] * nd};
+        const double dc = 1.0 / std::sqrt(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]);
+        for (int k = 0; k < nc; ++k)
+            out.push_back(cells[static_cast<std::size_t>(c) * nc + k] +
+                          gradient[static_cast<std::size_t>(i) * nc + k] / dc);
+    }
+    return out;
+}
+
+}  // namespace vela::utilities

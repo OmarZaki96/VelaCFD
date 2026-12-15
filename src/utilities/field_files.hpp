@@ -165,6 +165,11 @@ bool transformConstraintValues(const std::string& t, int nc, const PolyMesh& mes
 bool cyclicPatchValues(const PolyMesh& mesh, const MeshGeometry& g, const std::vector<io::PatchInfo>& infos,
                        std::size_t q, int nc, const std::vector<double>& cells, std::vector<double>& out);
 
+// fixedGradient's constructed values: iF + gradient/deltaCoeffs with
+// deltaCoeffs = 1/mag(nf (nf & (Cf - Cn))) (gradient: nc values per face).
+std::vector<double> fixedGradientValues(const PolyMesh& mesh, const MeshGeometry& g, const Patch& mp,
+                                        const std::vector<double>& gradient, int nc, const std::vector<double>& cells);
+
 std::vector<double> patchValueOnRead(const io::FieldData& f, std::size_t q, const Patch& mp,
                                      const std::vector<label>& owner, const std::vector<double>& cells, bool libs,
                                      const io::WriteOptions& wo, const std::string& where, const char* tool,
