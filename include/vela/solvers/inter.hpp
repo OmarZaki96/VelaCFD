@@ -179,6 +179,11 @@ protected:
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     const fv::volScalarField* ddtCorrDensity() const override { return rho_.get(); }
     const fv::volScalarField* forceDensityField() const override { return rho_.get(); }
+    // Plain interFoam only: the derived solvers' pressure, viscosity and
+    // turbulence differ.
+    const fv::volScalarField* mixtureForceDensityField() const override {
+        return typeid(*this) == typeid(InterSolver) ? rho_.get() : nullptr;
+    }
     // With ghost values (coupled faces read the neighbour's value).
     const scalar* localRDeltaT() const override { return lts_ ? rDeltaTField_->internal().data() : nullptr; }
 

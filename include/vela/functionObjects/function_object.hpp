@@ -163,6 +163,10 @@ public:
     // Two-phase solvers: the mixture's laminar kinematic viscosity field
     // (the incompressible mixture turbulence model's nu()); null otherwise.
     virtual const fv::volScalarField* mixtureNu() const { return nullptr; }
+    // interFoam: the mixture density field of the forces function objects
+    // (v1912: p in Pa, viscous stress rho*devReff of the mixture
+    // turbulence model); null in every other solver.
+    virtual const fv::volScalarField* mixtureForceDensity() const { return nullptr; }
     // A face-flux field the solver registers but never sets (v1912
     // interFoam's alphaPhiUn, created zero for scalarTransport).
     virtual bool zeroFluxField(const std::string& /*name*/) const { return false; }

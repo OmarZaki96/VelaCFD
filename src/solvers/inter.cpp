@@ -269,6 +269,9 @@ void InterSolver::checkSupport() {
             // scalarTransport: interFoam itself (its mixture viscosity and
             // the alphaPhiUn flux of the phase form).
             if (type == "scalarTransport" && typeid(*this) == typeid(InterSolver)) continue;
+            // forces/forceCoeffs: interFoam itself (mixture density and
+            // viscosity, see functionObjects::Forces).
+            if ((type == "forces" || type == "forceCoeffs") && typeid(*this) == typeid(InterSolver)) continue;
             for (const char* bad : {"forces", "forceCoeffs", "wallShearStress", "yPlus", "scalarTransport", "pressure"})
                 if (type == bad)
                     io::refuse("functionObjects", "function object " + e->keyword() + " (" + type +

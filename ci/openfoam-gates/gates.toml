@@ -654,10 +654,10 @@ estimate = 20
 
 [[gate]]
 name = "vofFunctionObjects"
-title = "Function objects on rhoPhi in the VOF solvers validation against OpenFOAM"
+title = "Function objects on rhoPhi and interFoam forces in the VOF solvers validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/multiphase/vof_function_objects_openfoam_validation.sh"
-estimate = 25
+estimate = 40
 
 [[gate]]
 name = "activeBaffle"

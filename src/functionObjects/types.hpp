@@ -64,6 +64,7 @@ private:
     std::string rhoName_ = "rho";
     // Compressible: p in Pa, viscous stress from mu + rho nut.
     bool rhoField_ = false;
+    bool mixture_ = false;  // interFoam: p in Pa, rho*nuEff of the mixture
     Array<scalar> muEffB_;
     Vec3 CofR_{};
     scalar magUInf_ = 1, lRef_ = 1, Aref_ = 1;
