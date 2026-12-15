@@ -274,6 +274,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `fixedJump` |  |
 | `fixedMean` |  |
 | `fixedMeanOutletInlet` |  |
+| `fixedPressureCompressibleDensity` | cavitatingFoam (rholSat, pSat, psil from thermodynamicProperties) |
 | `fixedMultiPhaseHeatFlux` | reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam |
 | `fixedNormalInletOutletVelocity` |  |
 | `fixedProfile` |  |

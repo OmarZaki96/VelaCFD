@@ -10,10 +10,12 @@
 #include <sstream>
 #include <stdexcept>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
+#include "vela/core/memory.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
@@ -1745,6 +1747,19 @@ template <class T>
 void scatterKernel(label n, const label* faces, const T* values, T* out) {
     parallel_for(n, VELA_LAMBDA(label i) { out[faces[i]] = values[i]; });
 }
+// Owner cell of each sampled boundary face (zero samples stay as they are).
+template <class T>
+void gatherOwnerKernel(const FvMeshView m, label n, const label* faces, const T* internal, T* out) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label b = faces[i];
+            if (b >= 0) {
+                out[i] = internal[m.owner[m.nInternalFaces + b]];
+            } else if (b == kZeroSample) {
+                out[i] = FieldTraits<T>::uniform(0);
+            }
+        });
+}
 // Message tag of a mapped patch's exchange (above the processor halo tags).
 constexpr int kMappedTag = 20001;
 template <class T>
@@ -1756,10 +1771,11 @@ scalar magOf(const T& v) {
 }  // namespace
 
 template <class T>
-MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool flux)
+MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool flux,
+                                      const char* name)
     : MixedPatchField<T>(ctx, patchi, MixedPatchField<T>::Kind::fixedValue, withValue(spec),
-                         flux ? "mappedVelocityFlux" : "mapped") {
-    const char* type = flux ? "mappedVelocityFlux" : "mapped";
+                         name ? name : (flux ? "mappedVelocityFlux" : "mapped")) {
+    const char* type = name ? name : (flux ? "mappedVelocityFlux" : "mapped");
     const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, type);
     const Patch& p = ctx.patches()[patchi];
     const std::string& pn = p.name;
@@ -1830,11 +1846,17 @@ MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const 
 }
 
 template <class T>
-void MappedPatchField<T>::exchangeRemote(const T* source, T* rv) {
+void MappedPatchField<T>::exchangeRemote(const T* source, T* rv, bool faceOwners) {
     // Point to point only: ranks without sends or receives skip it.
     if (sendProcs_.empty() && recvProcs_.empty()) return;
     const label ns = sendCells_.size(), nr = recvFaces_.size();
-    if (ns > 0) gatherKernel(ns, sendCells_.data(), source, sendBuf_.data());
+    if (ns > 0) {
+        if (faceOwners) {
+            gatherOwnerKernel(this->ctx_.mesh().view(), ns, sendCells_.data(), source, sendBuf_.data());
+        } else {
+            gatherKernel(ns, sendCells_.data(), source, sendBuf_.data());
+        }
+    }
     const std::vector<T> send = sendBuf_.toHost();
     std::vector<T> recv(static_cast<std::size_t>(nr));
     const int tag = kMappedTag + static_cast<int>(this->patchi_);
@@ -1857,23 +1879,26 @@ void MappedPatchField<T>::exchangeRemote(const T* source, T* rv) {
 }
 
 template <class T>
+const T* MappedPatchField<T>::sampledField(const PatchUpdateArgs& args, bool internal) const {
+    if (sourceField_.empty()) return static_cast<const T*>(internal ? args.internal : args.boundary);
+    const VolField<T>* src = nullptr;
+    if constexpr (std::is_same_v<T, scalar>) src = this->ctx_.registry().scalarField(sourceField_);
+    if constexpr (std::is_same_v<T, Vec3>) src = this->ctx_.registry().vectorField(sourceField_);
+    if constexpr (std::is_same_v<T, Tensor>) src = this->ctx_.registry().tensorField(sourceField_);
+    if (!src) {
+        throw std::runtime_error("patch " + this->ctx_.patches()[this->patchi_].name + ": mapped field " +
+                                 sourceField_ + " is not available");
+    }
+    return internal ? src->internal().data() : src->boundary().data();
+}
+
+template <class T>
 void MappedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     const label n = this->size_;
     if (!args.internal) return;
     // nearestPatchFace samples the boundary values of the sample patch.
     if (samplesFaces_ && !args.boundary) return;
-    const T* source = static_cast<const T*>(samplesFaces_ ? args.boundary : args.internal);
-    if (!sourceField_.empty()) {
-        const VolField<T>* src = nullptr;
-        if constexpr (std::is_same_v<T, scalar>) src = this->ctx_.registry().scalarField(sourceField_);
-        if constexpr (std::is_same_v<T, Vec3>) src = this->ctx_.registry().vectorField(sourceField_);
-        if constexpr (std::is_same_v<T, Tensor>) src = this->ctx_.registry().tensorField(sourceField_);
-        if (!src) {
-            throw std::runtime_error("patch " + this->ctx_.patches()[this->patchi_].name + ": mapped field " +
-                                     sourceField_ + " is not available");
-        }
-        source = samplesFaces_ ? src->boundary().data() : src->internal().data();
-    }
+    const T* source = sampledField(args, !samplesFaces_);
     T* rv = this->refValue().data();
     if (n > 0) gatherKernel(n, sampleCells_.data(), source, rv);
     exchangeRemote(source, rv);  // before any early return: other ranks may wait on it
@@ -1917,6 +1942,97 @@ void MappedPatchField<T>::mapFlux() {
     scalar* dst = pb + this->bstart_;
     parallel_for(n, VELA_LAMBDA(label i) { dst[i] = src[i]; });
 }
+
+// ------------------------------------- mapped(Pushed)InternalValue
+namespace {
+template <class T>
+void assignCellsKernel(label n, const label* cells, const label* faces, const T* values, T* field) {
+    parallel_for(n, VELA_LAMBDA(label i) { field[cells[i]] = values[faces[i]]; });
+}
+}  // namespace
+
+template <class T>
+MappedInternalValuePatchField<T>::MappedInternalValuePatchField(const FvContext& ctx, label patchi,
+                                                                const PatchFieldSpec<T>& spec, bool push)
+    : MappedPatchField<T>(ctx, patchi, spec, false,
+                          push ? "mappedFixedPushedInternalValue" : "mappedFixedInternalValue"),
+      push_(push) {
+    const std::string type = push ? "mappedFixedPushedInternalValue" : "mappedFixedInternalValue";
+    const Patch& p = ctx.patches()[patchi];
+    if (!push && p.mapping.sampleMode == "nearestCell") {
+        throw std::runtime_error("patch " + p.name + ": " + type + " cannot be used in nearestCell mode");
+    }
+    const label n = this->size_;
+    std::vector<label> owner(static_cast<std::size_t>(n));
+    if (n > 0) mem::copyBackendToHost(owner.data(), ctx.mesh().view().owner + this->start_, sizeof(label) * n);
+    std::vector<label> cells, faces;
+    std::unordered_map<label, std::size_t> at;
+    for (label i = 0; i < n; ++i) {
+        const auto [it, added] = at.emplace(owner[static_cast<std::size_t>(i)], cells.size());
+        if (added) {
+            cells.push_back(owner[static_cast<std::size_t>(i)]);
+            faces.push_back(i);
+        } else {
+            faces[it->second] = i;
+        }
+    }
+    // OpenFOAM's processor patches keep the neighbour's value of their
+    // last evaluation, so the other processor does not see the overwritten
+    // cells until then; not reproduced: refused when a written cell lies on
+    // a processor boundary.
+    bool onProcessor = false;
+    if (parallel::active() && !cells.empty()) {
+        const FvMesh& mesh = ctx.mesh();
+        std::vector<label> own(static_cast<std::size_t>(mesh.nFaces()));
+        if (!own.empty()) mem::copyBackendToHost(own.data(), mesh.view().owner, sizeof(label) * own.size());
+        std::unordered_map<label, bool> written;
+        for (label c : cells) written[c] = true;
+        const auto& patches = ctx.patches();
+        for (std::size_t pi = 0; pi < patches.size() && !onProcessor; ++pi) {
+            if (patches[pi].type != "processor" && patches[pi].type != "processorCyclic") continue;
+            if (!mesh.coupledPatch(static_cast<label>(pi))) continue;
+            for (label i = 0; i < patches[pi].size && !onProcessor; ++i) {
+                const label f = mesh.coupledFace(static_cast<label>(pi), i);
+                onProcessor = written.count(own[static_cast<std::size_t>(f)]) > 0;
+            }
+        }
+    }
+    if (parallel::any(onProcessor)) {
+        io::refuse("mappedInternalValueParallel",
+                   "patch " + p.name + ": " + type +
+                       " writes cells on a processor boundary (decompose so that the cells next to the patch "
+                       "are not next to another processor)");
+    }
+    cells_.assign(cells);
+    cellFace_.assign(faces);
+    buf_.resize(n);
+}
+
+template <class T>
+void MappedInternalValuePatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
+    MappedPatchField<T>::updateCoeffs(args);
+    const label n = this->size_;
+    // (No return on ranks without faces: they may send sampled cells.)
+    if (!args.internal) return;
+    if (this->samplesFaces_ && !args.boundary) return;
+    T* field = const_cast<T*>(static_cast<const T*>(args.internal));
+    const label nc = cells_.size();
+    if (push_) {
+        // The patch's new values (the mapped values, after setAverage).
+        if (nc > 0)
+            assignCellsKernel(nc, cells_.data(), cellFace_.data(), static_cast<const T*>(this->refValue().data()),
+                              field);
+        return;
+    }
+    // The sampled faces' cells, gathered before any of them is written.
+    const T* cellsSource = this->sampledField(args, true);
+    gatherOwnerKernel(this->ctx_.mesh().view(), n, this->sampleCells_.data(), cellsSource, buf_.data());
+    this->exchangeRemote(cellsSource, buf_.data(), true);
+    if (nc > 0) assignCellsKernel(nc, cells_.data(), cellFace_.data(), static_cast<const T*>(buf_.data()), field);
+}
+
+template class MappedInternalValuePatchField<scalar>;
+template class MappedInternalValuePatchField<Vec3>;
 
 // ------------------------------------------ pressurePIDControlInletVelocity
 PressurePIDControlInletVelocityPatchField::PressurePIDControlInletVelocityPatchField(const FvContext& ctx, label patchi,
@@ -3600,6 +3716,54 @@ std::vector<std::pair<std::string, std::string>> SyringePressurePatchField::stat
     char buf[64];
     std::snprintf(buf, sizeof(buf), "%.17g", ams_);
     return {{"ams", buf}};
+}
+
+// --------------------------------------- fixedPressureCompressibleDensity
+FixedPressureCompressibleDensityPatchField::FixedPressureCompressibleDensityPatchField(
+    const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, withValue(spec), "fixedPressureCompressibleDensity") {
+    if (spec.dict) pName_ = spec.dict->getOrDefault<std::string>("p", "p");
+}
+
+void FixedPressureCompressibleDensityPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    if (!haveConstants_) {
+        // v1912 looks the constants up in the registered
+        // thermodynamicProperties (cavitatingFoam's).
+        const std::string caseDir = io::notices().caseDir().empty() ? "." : io::notices().caseDir();
+        const std::string file = caseDir + "/constant/thermodynamicProperties";
+        if (!io::fileExists(file))
+            io::refuse("fixedPressureCompressibleDensity",
+                       "patch " + patchName(ctx_, patchi_) +
+                           ": needs constant/thermodynamicProperties (rholSat, pSat, psil; cavitatingFoam)");
+        io::ParseOptions po;
+        po.caseDir = caseDir;
+        const io::Dictionary d = io::readDictionary(file, po);
+        const auto value = [&](const char* key) {
+            const io::Entry* e = d.findEntry(key);
+            if (!e || !e->isStream()) throw std::runtime_error(file + ": " + key + " not found");
+            const io::TokenList& t = e->stream();
+            for (auto it = t.rbegin(); it != t.rend(); ++it) {
+                if (it->isNumber()) return static_cast<scalar>(it->number());
+                if (it->isPunct(']')) break;
+            }
+            throw std::runtime_error(file + ": cannot read a value for " + key);
+        };
+        rholSat_ = value("rholSat");
+        pSat_ = value("pSat");
+        psil_ = value("psil");
+        haveConstants_ = true;
+    }
+    if (size_ == 0) return;
+    const VolField<scalar>* p = ctx_.registry().scalarField(pName_);
+    if (!p) {
+        // Before the solver has registered its pressure (construction).
+        updated_ = false;
+        return;
+    }
+    const scalar* pb = p->boundary().data() + p->patchField(patchi_).boundaryStart();
+    const scalar rholSat = rholSat_, pSat = pSat_, psil = psil_;
+    scalar* rv = refValue().data();
+    parallel_for(size_, VELA_LAMBDA(label i) { rv[i] = rholSat + psil * (pb[i] - pSat); });
 }
 
 // --------------------------------------- uniformDensityHydrostaticPressure

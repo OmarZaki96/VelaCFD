@@ -1472,7 +1472,8 @@ KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
             throw std::runtime_error(model + ": k boundary condition " + kt + " is not implemented");
         }
     }
-    wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres, epsWall);
+    wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres, epsWall,
+                         fixedInternalValuePatches(epsData_));
 
     patchInternalStart(epsilon_, epsWallPatches_);
     bound(k_, kMin_);
@@ -1605,7 +1606,7 @@ void KEpsilon::correct(bool finalIter) {
             if (b.size() > 0) eqn.addSuSp(b);
         }
         relax(eqn, finalIter);
-        if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
+        if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
         bound(epsilon_, epsilonMin_);
     }

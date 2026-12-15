@@ -234,6 +234,20 @@ public:
     scalar gamma_ = 1;
 };
 
+// fixedPressureCompressibleDensity (cavitatingFoam's rho): fixed value
+// rholSat + psil (p - pSat) from the pressure's patch values and
+// constant/thermodynamicProperties, at every update (as v1912).
+class FixedPressureCompressibleDensityPatchField : public MixedPatchField<scalar> {
+public:
+    FixedPressureCompressibleDensityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string pName_ = "p";
+    bool haveConstants_ = false;
+    scalar rholSat_ = 0, pSat_ = 0, psil_ = 0;
+};
+
 // uniformDensityHydrostaticPressure: fixed value pRefValue + rho g.(Cf -
 // pRefPoint). Starts from the file's value when there is one.
 class UniformDensityHydrostaticPressurePatchField : public MixedPatchField<scalar> {
@@ -856,15 +870,23 @@ private:
 template <class T>
 class MappedPatchField : public MixedPatchField<T> {
 public:
-    MappedPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool flux = false);
+    // name: the condition's type name (default mapped / mappedVelocityFlux).
+    MappedPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool flux = false,
+                     const char* name = nullptr);
     bool initialValueFromFile() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     // Overwrites the patch flux (public: CUDA device lambdas cannot be
     // defined in private members).
     void mapFlux();
 
-private:
-    void exchangeRemote(const T* source, T* rv);
+protected:
+    // Sends the values of the cells (or boundary faces) sampled for other
+    // ranks and stores the received ones in rv. faceOwners: the sampled
+    // boundary faces send their owner cells' values instead (source then
+    // holds cell values).
+    void exchangeRemote(const T* source, T* rv, bool faceOwners = false);
+    // The field sampled (this one unless `field` names another).
+    const T* sampledField(const PatchUpdateArgs& args, bool internal) const;
 
     std::string fluxName_;  // mappedVelocityFluxFixedValue: the flux it sets
     Array<scalar> fluxBuf_;
@@ -882,6 +904,31 @@ private:
     // up at each update; empty for the field itself.
     std::string sourceField_;
     scalar area_ = 0;
+};
+
+// mappedFixedInternalValue / mappedFixedPushedInternalValue (OpenFOAM
+// v1912): the mapped condition, and on every coefficient update the cells
+// next to the patch are overwritten in the field itself (not the matrix):
+// - internal (push = false): with the sampled patch's patchInternalField
+//   (the cells next to the sampled faces; nearestPatchFace or nearestFace,
+//   nearestCell is refused as OpenFOAM does);
+// - pushed (push = true): with the patch's own new values.
+// The fvm operators update the coefficients when they build the matrix,
+// so the change reaches the solver's start values and every explicit term
+// evaluated after it. In decomposed runs the cells of sampled faces on
+// other processors are sent like the mapped values.
+template <class T>
+class MappedInternalValuePatchField : public MappedPatchField<T> {
+public:
+    MappedInternalValuePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool push);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    bool push_;
+    // Face cells written, each once, with the patch face whose value it
+    // takes (the last one, as OpenFOAM's sequential assignment).
+    Array<label> cells_, cellFace_;
+    Array<T> buf_;
 };
 
 // fluxCorrectedVelocity: zero gradient, with the normal component of the

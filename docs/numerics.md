@@ -297,6 +297,25 @@ OpenFOAM v1912 unless noted:
   it has there (an outlet's outflow flux stays positive on the inlet; faces
   sampling internal faces get zero). Checked on the two pitzDailyMapped
   variants above (pitzDailyMappedFluxPatchFace, pitzDailyMappedFluxFace).
+- `mappedFixedInternalValue` and `mappedFixedPushedInternalValue`: the
+  mapped condition, and each time its coefficients update the
+  cells next to the patch are overwritten in the field itself: with the
+  cells next to the sampled faces (`nearestPatchFace` or `nearestFace`;
+  nearestCell is an error, as in OpenFOAM), or with the patch's own new
+  values (pushed, any sample mode). As in OpenFOAM the matrix assembly
+  updates them, so the solver starts from the overwritten values, and every
+  later boundary update outside a solve (after the pressure correction)
+  overwrites the cells again. In decomposed runs the cells of sampled faces
+  on other processors are sent; a decomposition that puts the written cells
+  on a processor boundary is refused (`[mappedInternalValueParallel]`:
+  OpenFOAM's processor patches keep their previous values there). Checked on
+  a 2-D channel whose inlet samples its outlet, serial and over 2
+  processors.
+- `fixedInternalValue`: zero gradient; in the epsilon and omega equations
+  of the RAS models the cells next to the patch are held at their current
+  values (as the wall-function cells are), OpenFOAM's
+  `boundaryManipulate`. Elsewhere it acts as zero gradient, as in
+  OpenFOAM. Checked with kEpsilon (TJunction) and kOmegaSST (pitzDaily).
 - `pressurePIDControlInletVelocity` (serial runs): a uniform inlet
   velocity -n Q/A. Q is the flow rate that a lossless analysis of the duct
   between the faceZones `upstream` and `downstream` gives for the target drop

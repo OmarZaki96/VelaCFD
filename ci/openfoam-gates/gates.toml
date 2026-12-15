@@ -136,7 +136,7 @@ name = "chem"
 title = "Single-cell chemistry (chemFoam) validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/combustion/chem_validation.sh"
-estimate = 10
+estimate = 12
 
 [[gate]]
 name = "adiabatic"
@@ -179,6 +179,13 @@ title = "Multi-region solver validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/cht/cht_validation.sh"
 estimate = 342
+
+[[gate]]
+name = "chtTwoPhaseEuler"
+title = "Two-phase Euler conjugate heat transfer validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/cht/two_phase_euler_validation.sh"
+estimate = 60
 
 [[gate]]
 name = "functionObjects"
@@ -237,6 +244,13 @@ name = "postprocessingUtilities"
 title = "Post-processing and miscellaneous utilities (profilingSummary, foamHelp, smapToFoam, engineCompRatio, noise, foamToTetDualMesh) validation against OpenFOAM"
 shard = "utilities"
 script = "tests/utilities/postprocessing_utilities_validation.sh"
+estimate = 30
+
+[[gate]]
+name = "polyHexcoreMesh"
+title = "polyHexcoreMesh quality, volume and determinism checks (checkMesh)"
+shard = "utilities"
+script = "tests/meshing/poly_hexcore_validation.sh"
 estimate = 30
 
 [[gate]]
@@ -398,7 +412,7 @@ name = "interFilm"
 title = "compressibleInterFilmFoam (film and VOF transfer) against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/film/inter_film_validation.sh"
-estimate = 30
+estimate = 45
 
 [[gate]]
 name = "spray"
@@ -539,6 +553,13 @@ title = "energyJump (jump-cyclic temperatures in rhoPimpleFoam) against OpenFOAM
 shard = "compressible-2"
 script = "tests/solvers/energy_jump_validation.sh"
 estimate = 2
+
+[[gate]]
+name = "internalValueBC"
+title = "fixedInternalValue and mapped(Pushed)InternalValue conditions against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/internal_value_bc_validation.sh"
+estimate = 3
 
 [[gate]]
 name = "ensemble"
