@@ -26,6 +26,12 @@
 
 namespace vela::solvers {
 
+// Per-field interpolation schemes of a multivariate convection term:
+// "Gauss multivariateSelection { field scheme; ... }" or one scheme for all
+// of `names` (src/solvers/xi.cpp).
+std::vector<fv::InterpScheme> multivariateSchemes(const io::Dictionary& fvSchemes, const std::string& term,
+                                                  const std::vector<std::string>& names);
+
 // Old-time levels of a field as OpenFOAM keeps them: the old level is
 // created by its first use (a copy of the field then), shifted at each new
 // time step, and the old-old level is created by its first use (a copy of
@@ -292,6 +298,9 @@ public:
     void addRate(fv::fvScalarMatrix& eqn, const scalar* rate, const scalar* kappa = nullptr) const;
     // reaction->correct() and Qdot = reaction->Qdot() (laminar, PaSR, EDC).
     void correctReaction();
+    // diffusionMulticomponent::correct (the chemistry's species rates).
+    void correctDiffusionMulticomponent();
+    std::vector<label> dmcFuel_, dmcOx_;  // diffusionMulticomponent: per reaction
     // combustion->correct() and Qdot before the species equations (the
     // chemistry, when on).
     virtual void correctCombustion() {

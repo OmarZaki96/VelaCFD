@@ -107,6 +107,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
+  src/fv/turbulent_inlet_patch_fields.cpp
   src/fv/expr_patch_fields.cpp
   src/fv/free_surface_patch_fields.cpp
   src/fv/wave_models.cpp
@@ -330,6 +331,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/block_mesh.cpp
   src/utilities/check_mesh.cpp
   src/utilities/foam_to_vtk.cpp
+  src/utilities/lumped_point_tools.cpp
   src/utilities/topo_set.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp

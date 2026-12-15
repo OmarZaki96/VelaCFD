@@ -66,7 +66,8 @@ public:
 private:
     std::vector<double> p0File_;
     std::vector<std::pair<double, double>> curve_;
-    int dir_ = 1;  // 2*direction - 1: in -1, out +1
+    std::unique_ptr<Function1<scalar>> fanCurve_;  // v2412 fanCurve entry (no file)
+    int dir_ = 1;                                  // 2*direction - 1: in -1, out +1
     bool nonDimensional_ = false;
     double rpm_ = 0, dm_ = 0;
 };

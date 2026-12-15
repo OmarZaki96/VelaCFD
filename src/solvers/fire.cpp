@@ -85,6 +85,19 @@ void edmKernel(label nc, const FvMeshView m, const scalar* rho, const scalar* YF
         });
 }
 
+// diffusion: wFuel = C muEff |grad(YF) & grad(YO)| pos0(YF) pos0(YO), muEff
+// = mu + rho nut.
+void diffusionKernel(label nc, const scalar* rho, const scalar* mu, const scalar* nut, const Vec3* gF, const Vec3* gO,
+                     const scalar* YF, const scalar* YO, scalar C, scalar* w) {
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar muEff = (nut ? rho[c] * nut[c] : scalar(0)) + mu[c];
+            const scalar d = dot(gF[c], gO[c]);
+            const scalar pos = (YF[c] >= 0 && YO[c] >= 0) ? scalar(1) : scalar(0);
+            w[c] = C * muEff * (d < 0 ? -d : d) * pos;
+        });
+}
+
 // infinitelyFastChemistry: wFuel = rho/(deltaT C) min(YF, YO2/s).
 void ifcKernel(label nc, const scalar* rho, const scalar* YF, const scalar* YO2, scalar s, scalar dtC, scalar* w) {
     parallel_for(
@@ -118,9 +131,10 @@ void fresProductKernel(label nc, const scalar* fresF, const scalar* YF, const sc
 // semi-implicit form -fNorm w fres + fNorm Sp(w, Y) with
 // w = wSpecie/max(fNorm (Y - fres), 1e-2).
 void speciesRateKernel(label nc, const FvMeshView m, const scalar* wFuel, scalar stoich, bool semi, scalar fNorm,
-                       const scalar* Y, const scalar* fres, scalar* diag, scalar* src) {
+                       const scalar* Y, const scalar* fres, scalar* diag, scalar* src, const scalar* zone) {
     parallel_for(
         nc, VELA_LAMBDA(label c) {
+            if (zone && zone[c] == 0) return;  // zoneCombustion: R(Y) zero outside the zones
             scalar w = wFuel[c] * stoich;
             if (!semi) {
                 src[c] += m.V[c] * w;
@@ -175,8 +189,9 @@ const io::Dictionary* readConstantDict(const io::Case& c, const std::string& nam
 SingleStepReaction singleStepReaction(const thermo::ThermoSettings& ts) {
     const thermo::Mechanism mech = thermo::readReactions(ts.reactions, ts.species, ts.speciesProps);
     if (mech.reactions.size() != 1)
-        throw std::runtime_error(ts.file + ": singleStepReactingMixture: only one reaction required for single "
-                                           "step reaction");
+        throw std::runtime_error(ts.file +
+                                 ": singleStepReactingMixture: only one reaction required for single "
+                                 "step reaction");
     const thermo::ReactionData& r = mech.reactions.front();
     const auto index = [&](const std::string& name, const char* what) {
         const auto it = std::find(ts.species.begin(), ts.species.end(), name);
@@ -189,8 +204,7 @@ SingleStepReaction singleStepReaction(const thermo::ThermoSettings& ts) {
     s.fuel = index(ts.fuel, "fuel");
     s.inert = index(ts.inertSpecie, "inertSpecie");
     const auto O2 = std::find(ts.species.begin(), ts.species.end(), "O2");
-    if (O2 == ts.species.end())
-        throw std::runtime_error(ts.file + ": singleStepReactingMixture needs the specie O2");
+    if (O2 == ts.species.end()) throw std::runtime_error(ts.file + ": singleStepReactingMixture needs the specie O2");
     s.O2 = static_cast<label>(O2 - ts.species.begin());
     s.stoich.assign(n, 0);
     s.Yprod0.assign(n, 0);
@@ -220,9 +234,9 @@ SingleStepReaction singleStepReaction(const thermo::ThermoSettings& ts) {
     }
     // massAndAirStoichRatios.
     const auto F = static_cast<std::size_t>(s.fuel);
-    const double stoicRatio = (W(s.inert) * nu[static_cast<std::size_t>(s.inert)] +
-                               W(s.O2) * std::abs(nu[static_cast<std::size_t>(s.O2)])) /
-                              (Wu * std::abs(nu[F]));
+    const double stoicRatio =
+        (W(s.inert) * nu[static_cast<std::size_t>(s.inert)] + W(s.O2) * std::abs(nu[static_cast<std::size_t>(s.O2)])) /
+        (Wu * std::abs(nu[F]));
     const double sO2 = (W(s.O2) * std::abs(nu[static_cast<std::size_t>(s.O2)])) / (Wu * std::abs(nu[F]));
     // calculateMaxProducts.
     double Wm = 0, totalMol = 0;
@@ -278,7 +292,8 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
     if (const io::Dictionary* d = readConstantDict(case_, "reactingCloud1Properties", keep)) {
         const io::Dictionary* sol = d->findDict("solution");
         if (sol && sol->getOrDefault<bool>("active", true))
-            io::refuse("fireFoam", "reactingCloud1Properties: active Lagrangian clouds in fireFoam are not supported yet");
+            io::refuse("fireFoam",
+                       "reactingCloud1Properties: active Lagrangian clouds in fireFoam are not supported yet");
     }
     if (const io::Dictionary* d = readConstantDict(case_, "surfaceFilmProperties", keep)) {
         const std::string m = d->getOrDefault<std::string>("surfaceFilmModel", "none");
@@ -318,18 +333,47 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
     {
         const io::Dictionary* d = readConstantDict(case_, "combustionProperties", keep);
         if (!d) throw std::runtime_error(case_.constantDir() + "/combustionProperties not found");
-        const std::string model = d->get<std::string>("combustionModel");
+        std::string model = d->get<std::string>("combustionModel");
+        // zoneCombustion: the model of constant/zoneCombustionProperties,
+        // its rates kept in the listed cell zones only.
+        if (model == "zoneCombustion") {
+            const io::Dictionary* zc = d->findDict("zoneCombustionCoeffs");
+            const std::vector<std::string> zones = (zc ? *zc : *d).get<std::vector<std::string>>("zones");
+            std::vector<scalar> mask(static_cast<std::size_t>(ctx.nCells()), 0);
+            for (const std::string& z : zones) {
+                bool found = false;
+                for (const auto& cz : case_.meshExtras().cellZones) {
+                    if (cz.name != z) continue;
+                    found = true;
+                    for (label c : cz.labels) mask[static_cast<std::size_t>(c)] = 1;
+                }
+                if (!found) throw std::runtime_error("zoneCombustion: cell zone " + z + " not found");
+            }
+            zoneMask_.assign(mask);
+            // v1912's singleStepCombustion drops the dictionary name: the
+            // inner model takes its type from zoneCombustionProperties but
+            // `active` and <model>Coeffs from combustionProperties (the
+            // other entries of zoneCombustionProperties are unused).
+            const io::Dictionary* z = readConstantDict(case_, "zoneCombustionProperties", keep);
+            if (!z) throw std::runtime_error(case_.constantDir() + "/zoneCombustionProperties not found");
+            model = z->get<std::string>("combustionModel");
+        }
         if (model == "EDM") {
             model_ = Model::EDM;
         } else if (model == "infinitelyFastChemistry") {
             model_ = Model::infinitelyFast;
+        } else if (model == "diffusion") {
+            model_ = Model::diffusion;
+        } else if (model == "FSD") {
+            model_ = Model::FSD;
         } else {
             io::refuse("combustionModel", "fireFoam: combustionModel " + model +
-                                              " is not supported yet (EDM, infinitelyFastChemistry)");
+                                              " is not supported yet (EDM, infinitelyFastChemistry, diffusion, "
+                                              "FSD, zoneCombustion)");
         }
         active_ = d->getOrDefault<bool>("active", true);
         const io::Dictionary* c = d->findDict(model + "Coeffs");
-        if (!c) throw std::runtime_error("combustionProperties: " + model + "Coeffs not found");
+        if (!c) c = d;  // optionalSubDict
         semiImplicit_ = c->get<bool>("semiImplicit");
         if (model_ == Model::EDM) {
             CEDC_ = static_cast<scalar>(c->get<double>("CEDC"));
@@ -338,6 +382,46 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
             if (!rasKEpsilon && !dynamic_cast<const models::KEqn*>(turbulence_.get()))
                 io::refuse("combustionModel",
                            "EDM needs a turbulence model with k and epsilon (kEpsilon family) or the LES model kEqn");
+        } else if (model_ == Model::diffusion) {
+            // wFuel = C muEff |grad(YFuel) & grad(Yoxidant)| where both are
+            // >= 0 (nothing burns without the oxidant specie).
+            C_ = static_cast<scalar>(c->get<double>("C"));
+            const std::string ox = c->getOrDefault<std::string>("oxidant", "O2");
+            const auto& sp = ts.species;
+            const auto it = std::find(sp.begin(), sp.end(), ox);
+            oxidant_ = it == sp.end() ? -1 : static_cast<label>(it - sp.begin());
+        } else if (model_ == Model::FSD) {
+            // FSD (flame surface density; LES): reactionRateFlameArea
+            // relaxation, FSDomega transported, wFuel from a beta pdf of the
+            // mixture fraction ft.
+            if (!dynamic_cast<const models::KEqn*>(turbulence_.get()))
+                io::refuse("combustionModel", "FSD needs the LES model kEqn (other LES models are not supported yet)");
+            fsd_.Cv = static_cast<scalar>(c->get<double>("Cv"));
+            fsd_.ftVarMin = static_cast<scalar>(c->get<double>("ftVarMin"));
+            const std::string rr = c->get<std::string>("reactionRateFlameArea");
+            if (rr != "relaxation")
+                io::refuse("combustionModel", "FSD: reactionRateFlameArea " + rr + " is not supported (relaxation)");
+            const std::string fuel = c->get<std::string>("fuel");
+            const io::Dictionary* rc = c->findDict("relaxationCoeffs");
+            const io::Dictionary& rd = rc ? *rc : *c;
+            fsd_.C = static_cast<scalar>(rd.get<double>("C"));
+            fsd_.alpha = static_cast<scalar>(rd.get<double>("alpha"));
+            const io::Dictionary* fd = rd.findDict(fuel);
+            if (!fd)
+                throw std::runtime_error("combustionProperties: FSD relaxation coefficients of " + fuel + " not found");
+            fsd_.omega0 = static_cast<scalar>(fd->get<double>("omega0"));
+            fsd_.eta = static_cast<scalar>(fd->get<double>("eta"));
+            fsd_.sigmaExt = static_cast<scalar>(fd->get<double>("sigmaExt"));
+            fsd_.omegaMin = static_cast<scalar>(fd->get<double>("omegaMin"));
+            const fv::DivScheme du = schemes_.div("div(U)");
+            if (du.bounded || du.interp.kind != fv::Interp::linear)
+                io::refuse("divSchemes", "FSD: div(U) must be Gauss linear");
+            if (reaction_.O2 < 0) throw std::runtime_error("FSD: specie O2 not found");
+            fsdOmegaData_ = case_.readField("FSDomega", time_->timeName());
+            fsdOmega_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, fsdOmegaData_));
+            ft_ = std::make_unique<fv::volScalarField>(ctx, "ft", scalar(0), "calculated");
+            ctx_->registry().add(*fsdOmega_);
+            ctx_->registry().add(*ft_);
         } else {
             C_ = static_cast<scalar>(c->get<double>("C"));
         }
@@ -562,9 +646,8 @@ void FireSolver::hydrostaticInitialisation() {
         }
         constrainPressureRho(ph, phig, rhof.values().data() + ni);
         const fv::volScalarField divPhig = fv::fvc::div(phig);
-        fv::fvScalarMatrix eqn =
-            fv::fvm::laplacian(rhof, ph, schemes_.laplacian("laplacian(rhof," + ph.name() + ")"),
-                               schemes_.grad("grad(" + ph.name() + ")")) == divPhig.internal();
+        fv::fvScalarMatrix eqn = fv::fvm::laplacian(rhof, ph, schemes_.laplacian("laplacian(rhof," + ph.name() + ")"),
+                                                    schemes_.grad("grad(" + ph.name() + ")")) == divPhig.internal();
         logSolve(eqn.solve(linearSolver(ph.name())));
         thermoPressureFromPRgh(ph);
         thermo_->correct();
@@ -632,23 +715,228 @@ void FireSolver::correctCombustion() {
             edmKernel(nc, ctx_->mesh().view(), rho, YF, YO, r.s, kF.internal().data(), epsF.internal().data(),
                       nut ? nut->internal().data() : nullptr, thermo_->mu().internal().data(), CEDC_, Cd_,
                       wFuel_.data());
+        } else if (model_ == Model::FSD) {
+            correctFSD();
+        } else if (model_ == Model::diffusion) {
+            if (oxidant_ >= 0) {
+                const fv::volScalarField& Yf = thermo_->Y(r.fuel);
+                const fv::volScalarField& Yo = thermo_->Y(oxidant_);
+                const auto gF = fv::fvc::grad(Yf, schemes_.grad("grad(" + Yf.name() + ")"));
+                const auto gO = fv::fvc::grad(Yo, schemes_.grad("grad(" + Yo.name() + ")"));
+                const fv::volScalarField* nut = turbulence_->findField("nut");
+                diffusionKernel(nc, rho, thermo_->mu().internal().data(), nut ? nut->internal().data() : nullptr,
+                                gF.internal().data(), gO.internal().data(), Yf.internal().data(), Yo.internal().data(),
+                                C_, wFuel_.data());
+            }
         } else {
             ifcKernel(nc, rho, YF, YO, r.s, static_cast<scalar>(time_->deltaT()) * C_, wFuel_.data());
         }
     }
     // Qdot = -qFuel (R(YFuel) & YFuel).
     const auto F = static_cast<std::size_t>(r.fuel);
-    qdotKernel(nc, ctx_->mesh().view(), wFuel_.data(), r.stoich[F], semiImplicit_,
-               static_cast<scalar>(r.specieProd[F]), thermo_->Y(r.fuel).internal().data(),
-               semiImplicit_ ? fres_[F].data() : nullptr, r.qFuel, Qdot().internal().data());
+    qdotKernel(nc, ctx_->mesh().view(), wFuel_.data(), r.stoich[F], semiImplicit_, static_cast<scalar>(r.specieProd[F]),
+               thermo_->Y(r.fuel).internal().data(), semiImplicit_ ? fres_[F].data() : nullptr, r.qFuel,
+               Qdot().internal().data());
+    if (zoneMask_.size()) {
+        // zoneCombustion: Qdot zero outside the zones.
+        scalar* q = Qdot().internal().data();
+        const scalar* zm = zoneMask_.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { q[c] *= zm[c]; });
+    }
     profileMark("combustion");
+}
+
+void FireSolver::correctFSD() {
+    const fv::FvContext& ctx = *ctx_;
+    const FvMeshView m = ctx.mesh().view();
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+    const SingleStepReaction& r = reaction_;
+    constexpr scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+    const scalar YFuelStream = 1, YO2OxiStream = scalar(0.23), s = r.s;
+    // ft = (s YFuel - (YO2 - YO2OxiStream))/(s YFuelFuelStream + YO2OxiStream).
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool cells = pass == 0;
+        const fv::volScalarField& YF = thermo_->Y(r.fuel);
+        const fv::volScalarField& YO = thermo_->Y(r.O2);
+        const scalar* yf = cells ? YF.internal().data() : YF.boundary().data();
+        const scalar* yo = cells ? YO.internal().data() : YO.boundary().data();
+        scalar* o = cells ? ft_->internal().data() : ft_->boundary().data();
+        parallel_for(
+            cells ? nc : nb,
+            VELA_LAMBDA(label i) { o[i] = (s * yf[i] - (yo[i] - YO2OxiStream)) / (s * YFuelStream + YO2OxiStream); });
+    }
+    const auto nft = fv::fvc::grad(*ft_, schemes_.grad("grad(ft)"));
+    Array<scalar> mgft(nc), w1(nc), w2(nc), w3(nc);
+    {
+        const Vec3* g = nft.internal().data();
+        const scalar* f = ft_->internal().data();
+        scalar* mg = mgft.data();
+        scalar* a = w1.data();
+        scalar* b = w2.data();
+        scalar* v = w3.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                mg[c] = mag(g[c]);
+                const scalar fc = f[c] * (scalar(1) - f[c]);
+                a[c] = m.V[c] * (fc * mg[c]);
+                b[c] = m.V[c] * fc;
+                v[c] = m.V[c];
+            });
+    }
+    // dMgft = 1e-3 weightedAverage(ft (1-ft) mgft)/(weightedAverage(ft (1-ft)) + SMALL) + SMALL.
+    scalar dMgft;
+    {
+        const std::vector<scalar> a = w1.toHost(), b = w2.toHost(), vol = w3.toHost();
+        double sa = 0, sb = 0, sv = 0;
+        for (label c = 0; c < nc; ++c) sa += a[c], sb += b[c], sv += vol[c];
+        sa = parallel::sum(static_cast<scalar>(sa)), sb = parallel::sum(static_cast<scalar>(sb)),
+        sv = parallel::sum(static_cast<scalar>(sv));
+        const double wa = sv > small ? sa / sv : 0, wb = sv > small ? sb / sv : 0;
+        dMgft = static_cast<scalar>(1.0e-3 * wa / (wb + small) + small);
+    }
+    // sigma = (nft & nft) div(U) - (nft & grad(U) & nft), nft = grad(ft)/mgft.
+    const fv::volVectorField& U = *U_;
+    const fv::volScalarField divU = fv::fvc::div(fv::fvc::flux(U));
+    const auto gradU = fv::fvc::grad(U, schemes_.grad("grad(U)"));
+    const auto* les = dynamic_cast<const models::KEqn*>(turbulence_.get());
+    const fv::volScalarField eps = les->epsilon();
+    const fv::volScalarField& kF = *turbulence_->findField("k");
+    // relaxation::correct: omega0Sigma, tau and Rc of the total strain.
+    Array<scalar> su(nc), sp(nc);
+    {
+        const Vec3* g = nft.internal().data();
+        const Tensor* gu = gradU.internal().data();
+        const scalar* dU = divU.internal().data();
+        const scalar* ep = eps.internal().data();
+        const scalar* k = kF.internal().data();
+        const scalar* rho = rho_->internal().data();
+        scalar* mg = mgft.data();
+        scalar* pu = su.data();
+        scalar* pp = sp.data();
+        const FsdCoeffs f = fsd_;
+        const scalar omegaMin = scalar(1e-4);
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                mg[c] += dMgft;
+                const Vec3 n = g[c] / mg[c];
+                const scalar sigma = dot(n, n) * dU[c] - dot(dot(n, gu[c]), n);
+                const scalar sigmaTotal = sigma + (f.alpha * ep[c]) / (k[c] + small);
+                scalar omegaInf = 0;
+                if (sigmaTotal < f.sigmaExt) {
+                    const scalar sg = sigmaTotal > 0 ? sigmaTotal : scalar(0);
+                    const scalar v = (scalar(1.0) * f.omega0) * (scalar(1.0) - std::exp(f.eta * sg));
+                    omegaInf = v > f.omegaMin ? v : f.omegaMin;
+                }
+                const scalar tau = f.C * (sigmaTotal < 0 ? -sigmaTotal : sigmaTotal);
+                const scalar d = f.omega0 - omegaInf;
+                const scalar Rc =
+                    (tau * omegaInf * d + (omegaMin * omegaMin) * f.sigmaExt) / (d * d + omegaMin * omegaMin);
+                pu[c] = rho[c] * Rc * f.omega0;
+                pp[c] = rho[c] * (tau + Rc);
+            });
+    }
+    // ddt(rho, omega) + div(phi, omega) == rho Rc omega0 - SuSp(rho (tau + Rc), omega)
+    fv::volScalarField& omega = *fsdOmega_;
+    if (fsdTimeIndex_ != time_->timeIndex()) {
+        omega.storeOldTime();
+        fsdTimeIndex_ = time_->timeIndex();
+    }
+    {
+        fv::fvScalarMatrix eqn =
+            fv::fvm::div(*phi_, omega, schemes_.div("div(phi,FSDomega)"), schemes_.grad("grad(FSDomega)"));
+        addRhoDdt(eqn, omega);
+        eqn += fv::fvm::SuSp(sp, omega);
+        addCellSource(eqn, su.data());
+        logSolve(eqn.solve(linearSolver(fsdFinal_ ? "FSDomegaFinal" : "FSDomega")));
+        const scalar o0 = fsd_.omega0;
+        for (int pass = 0; pass < 2; ++pass) {
+            scalar* o = pass == 0 ? omega.internal().data() : omega.boundary().data();
+            parallel_for(
+                pass == 0 ? nc : nb, VELA_LAMBDA(label i) {
+                    scalar v = o[i] < o0 ? o[i] : o0;
+                    o[i] = v > 0 ? v : scalar(0);
+                });
+        }
+    }
+    // omegaFuelBar: the flame-area rate over a beta pdf of ft (variance
+    // Cv delta^2 mgft^2, flame thickening from the filter width), then the
+    // flamelet progress c of the products and wFuel = mgft pc omegaFuelBar.
+    const scalar ftStoich = YO2OxiStream / (s * YFuelStream + YO2OxiStream);
+    // productsIndex: v1912 keeps room for two products and takes the first
+    // two species marked as products (in specie order; an inert specie on
+    // both sides, e.g. N2, counts), writing any further ones past the list.
+    label prod[2] = {-1, -1};
+    {
+        int i = 0;
+        for (std::size_t k = 0; k < r.specieProd.size(); ++k)
+            if (r.specieProd[k] < 0 && i < 2) prod[i++] = static_cast<label>(k);
+    }
+    scalar YprodTotal = 0;
+    for (label k : prod)
+        if (k >= 0) YprodTotal += r.Yprod0[static_cast<std::size_t>(k)];
+    {
+        const scalar* f = ft_->internal().data();
+        const scalar* mg = mgft.data();
+        const scalar* om = omega.internal().data();
+        const scalar* delta = les->delta().data();
+        const scalar* y1 = prod[0] >= 0 ? thermo_->Y(prod[0]).internal().data() : nullptr;
+        const scalar* y2 = prod[1] >= 0 ? thermo_->Y(prod[1]).internal().data() : nullptr;
+        scalar* w = wFuel_.data();
+        const scalar Cv = fsd_.Cv, ftVarMin = fsd_.ftVarMin;
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar ftVar = Cv * (delta[c] * delta[c]) * (mg[c] * mg[c]);
+                const scalar deltaF = delta[c] / scalar(1.5e-3);
+                scalar omegaF = deltaF * (scalar(4.0) / scalar(3.0)) + (scalar(2.0) / scalar(3.0));
+                omegaF = omegaF > 1 ? omegaF : scalar(1);
+                const scalar ftCell = f[c];
+                const scalar wid = 2.0 * ((scalar(0.01) * omegaF) * (scalar(0.01) * omegaF));
+                scalar ofb = 0;
+                if (ftCell > 0 && ftCell < 1) {
+                    if (ftVar > ftVarMin) {
+                        const scalar deltaFt = scalar(1.0) / scalar(300);
+                        scalar a = ftCell * (ftCell * (scalar(1.0) - ftCell) / ftVar - scalar(1.0));
+                        a = a > 0 ? a : scalar(0);
+                        scalar b = a / ftCell - a;
+                        b = b > 0 ? b : scalar(0);
+                        scalar pc = 0;
+                        for (int i = 1; i < 300; ++i) {
+                            const scalar ft = i * deltaFt;
+                            pc += std::pow(ft, a - scalar(1.0)) * std::pow(scalar(1.0) - ft, b - scalar(1.0)) * deltaFt;
+                        }
+                        for (int i = 1; i < 300; ++i) {
+                            const scalar ft = i * deltaFt;
+                            const scalar dft = ft - ftStoich;
+                            ofb += om[c] / omegaF * std::exp(-(dft * dft) / wid) * std::pow(ft, a - scalar(1.0)) *
+                                   std::pow(scalar(1.0) - ft, b - scalar(1.0)) * deltaFt;
+                        }
+                        ofb /= pc > scalar(1e-4) ? pc : scalar(1e-4);
+                    } else {
+                        const scalar dft = ftCell - ftStoich;
+                        ofb = om[c] / omegaF * std::exp(-(dft * dft) / wid);
+                    }
+                }
+                const scalar pc = ftCell < ftStoich ? ftCell * (YprodTotal / ftStoich)
+                                                    : (scalar(1.0) - ftCell) * (YprodTotal / (scalar(1.0) - ftStoich));
+                scalar products = 0;
+                if (y1) products += y1[c];
+                if (y2) products += y2[c];
+                const scalar pcm = pc > scalar(1e-5) ? pc : scalar(1e-5);
+                scalar cc = scalar(1) - products / pcm;
+                cc = cc > 0 ? cc : scalar(0);
+                scalar pc2 = scalar(5.0) * cc;
+                pc2 = pc2 < 1 ? pc2 : scalar(1);
+                w[c] = mg[c] * pc2 * ofb;
+            });
+    }
 }
 
 void FireSolver::addSpecieReactionRate(fv::fvScalarMatrix& eqn, label specie) {
     const auto i = static_cast<std::size_t>(specie);
     speciesRateKernel(ctx_->nCells(), ctx_->mesh().view(), wFuel_.data(), reaction_.stoich[i], semiImplicit_,
                       static_cast<scalar>(reaction_.specieProd[i]), thermo_->Y(specie).internal().data(),
-                      semiImplicit_ ? fres_[i].data() : nullptr, eqn.ldu().diag().data(), eqn.source().data());
+                      semiImplicit_ ? fres_[i].data() : nullptr, eqn.ldu().diag().data(), eqn.source().data(),
+                      zoneMask_.size() ? zoneMask_.data() : nullptr);
 }
 
 void FireSolver::addEnergySource(fv::fvScalarMatrix& E) {
@@ -794,8 +1082,7 @@ void FireSolver::correctPressureFire(fv::fvVectorMatrix& UEqn, const PressureCor
             const scalar* pg = phig.values().data();
             const scalar* b = fl.values().data();
             const scalar* ra = rhorAUf.values().data();
-            parallel_for(
-                nf, VELA_LAMBDA(label f) { qo[f] = v.active(f) > 0 ? (b[f] + pg[f]) / ra[f] : scalar(0); });
+            parallel_for(nf, VELA_LAMBDA(label f) { qo[f] = v.active(f) > 0 ? (b[f] + pg[f]) / ra[f] : scalar(0); });
         }
         const auto rec = fv::fvc::reconstruct(q);
         {
@@ -838,7 +1125,8 @@ void FireSolver::step() {
             solveMomentumPRgh(*UEqn, final);
             updateK();
         }
-        solveSpecies();  // YEEqn.H: combustion, species ...
+        fsdFinal_ = final;
+        solveSpecies();      // YEEqn.H: combustion, species ...
         solveEnergy(final);  // ... radiation and the energy
         {
             const std::vector<scalar> T = thermo_->T().internal().toHost();
@@ -862,6 +1150,10 @@ void FireSolver::step() {
 void FireSolver::addWriteData(std::vector<io::FieldData>& data) const {
     ReactingSolver::addWriteData(data);
     data.push_back(toFieldData(*rho_, dimensions(1, -3, 0)));  // rho is AUTO_WRITE in fireFoam
+    if (fsdOmega_) {                                           // FSD: FSDomega and ft are AUTO_WRITE
+        data.push_back(toFieldData(*fsdOmega_, fsdOmegaData_));
+        data.push_back(toFieldData(*ft_, dimensions(0, 0, 0)));
+    }
 }
 
 int FireSolver::run() {

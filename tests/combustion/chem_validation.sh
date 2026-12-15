@@ -13,6 +13,10 @@
 #   - h2Chemkin: the same reading the CHEMKIN files (chemkinReader);
 #   - h2Volume: the same at constant volume (p = rho0 R T);
 #   - h2Rosenbrock: the same with Rosenbrock34 and mass fractions;
+#   - h2Rates: h2 with ten reactions rewritten to the rate types no
+#     tutorial mechanism uses (SRI fall-off, chemically activated Lindemann,
+#     Troe and SRI, LandauTeller, Janev, powerSeries, non-equilibrium
+#     reversible Arrhenius and LandauTeller; rewrite_rates.py);
 #   - h2EulerImplicit: the same with EulerImplicit (cTauChem 1), a fixed
 #     time step and T0 = 1100 K (from the tutorial's 1000 K, the janaf
 #     Tcommon of these species, T steps back and forth across Tcommon and
@@ -150,6 +154,15 @@ cases+=("h2EulerImplicit 1e-7 0.0001 0.0003 0.0005")
 c="$WORK/h2Chemkin"
 newCase "$c" h2 0.001 2e-4 chemkin
 cases+=("h2Chemkin 1e-9 0.0002 0.0006 0.001")
+
+# Every reaction-rate type the tutorial mechanisms do not use: ten of the
+# h2 reactions rewritten as SRI fall-off, chemically activated (Lindemann,
+# Troe, SRI), LandauTeller, Janev, powerSeries and non-equilibrium
+# reversible Arrhenius / LandauTeller reactions (rewrite_rates.py).
+c="$WORK/h2Rates"
+newCase "$c" h2 0.003 5e-4
+python3 "$HERE/rewrite_rates.py" "$c/constant/reactions"
+cases+=("h2Rates 1e-9 0.001 0.002 0.003")
 
 c="$WORK/gri"
 newCase "$c" gri 0.07 0.01

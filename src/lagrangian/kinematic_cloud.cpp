@@ -4652,8 +4652,9 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
     } else if (st == "normal") {
         in.sizeDist = 1;
         const io::Dictionary& nd = sd.subDict("normalDistribution");
-        in.expectation = nd.get<double>("expectation");
-        in.variance = nd.get<double>("variance");
+        // v2106+ spell these mu/sigma; the old names stay accepted.
+        in.expectation = nd.found("mu") ? nd.get<double>("mu") : nd.get<double>("expectation");
+        in.variance = nd.found("sigma") ? nd.get<double>("sigma") : nd.get<double>("variance");
         in.minValue = nd.get<double>("minValue");
         in.maxValue = nd.get<double>("maxValue");
         if (in.minValue < 0 || in.maxValue < in.minValue)

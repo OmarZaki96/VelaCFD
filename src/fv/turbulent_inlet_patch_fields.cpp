@@ -1,0 +1,1063 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/fv/turbulent_inlet_patch_fields.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <ctime>
+#include <iostream>
+#include <numeric>
+#include <stdexcept>
+
+#include "vela/core/foam_eigen.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
+#include "vela/fv/vol_field.hpp"
+#include "vela/io/dictionary.hpp"
+#include "vela/io/field_io.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/io/values.hpp"
+#include "vela/lagrangian/random.hpp"
+#include "vela/mesh/poly_mesh.hpp"
+#include "vela/parallel/comm.hpp"
+
+namespace vela::fv {
+
+namespace {
+
+// Host arithmetic in double, component by component as v1912.
+struct D3 {
+    double x = 0, y = 0, z = 0;
+    double& operator[](int i) { return i == 0 ? x : (i == 1 ? y : z); }
+    double operator[](int i) const { return i == 0 ? x : (i == 1 ? y : z); }
+};
+D3 operator+(const D3& a, const D3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+D3 operator-(const D3& a, const D3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+D3 operator*(double s, const D3& a) { return {s * a.x, s * a.y, s * a.z}; }
+D3 operator*(const D3& a, double s) { return {a.x * s, a.y * s, a.z * s}; }
+double dot(const D3& a, const D3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+D3 cross(const D3& a, const D3& b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+double mag(const D3& a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); }
+D3 toD3(const Vec3& v) { return {double(v.x), double(v.y), double(v.z)}; }
+
+// Tensor in rows; (T & v) and T.T().
+struct T33 {
+    double t[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+};
+D3 dotTV(const T33& T, const D3& v) {
+    return {T.t[0][0] * v.x + T.t[0][1] * v.y + T.t[0][2] * v.z, T.t[1][0] * v.x + T.t[1][1] * v.y + T.t[1][2] * v.z,
+            T.t[2][0] * v.x + T.t[2][1] * v.y + T.t[2][2] * v.z};
+}
+T33 transpose(const T33& a) {
+    T33 r;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) r.t[i][j] = a.t[j][i];
+    return r;
+}
+
+// symmTensor xx xy xz yy yz zz.
+using Sym = std::array<double, 6>;
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kRootVSmall = 1e-150;
+
+// Foam::Random (vela/lagrangian/random.hpp) with its position<label>.
+using Rng = lagrangian::CloudRandom;
+double position(Rng& r, double a, double b) { return a + r.sample01() * (b - a); }
+long positionLabel(Rng& r, long a, long b) { return std::min(a + long(r.sample01() * double(b - a + 1)), b); }
+
+// v1912 evaluates the arguments of barycentric2D01(s, t) and of
+// vector(epsi, epsi, epsi) right to left (GCC on x86-64): the last argument
+// draws first.
+D3 randomPoint(Rng& r, const D3& a, const D3& b, const D3& c) {
+    double t = r.sample01();
+    double s = r.sample01();
+    if (s + t > 1) {
+        s = 1 - s;
+        t = 1 - t;
+    }
+    const double b0 = 1 - s - t;
+    return (b0 * a + s * b) + t * c;
+}
+
+// face::triangles (face::split at the corner of largest internal angle), as
+// src/solvers/radiation.cpp: a quad gives (s, s+1, s+2), (s+2, s+3, s).
+void splitPolygon(const std::vector<D3>& pts, const std::vector<label>& f, std::vector<std::array<label, 3>>& tris) {
+    const std::size_t n = f.size();
+    if (n < 3) return;
+    if (n == 3) {
+        tris.push_back({f[0], f[1], f[2]});
+        return;
+    }
+    const auto P = [&](std::size_t i) -> const D3& { return pts[static_cast<std::size_t>(f[i % n])]; };
+    const auto unit = [](const D3& a) {
+        const double m = mag(a) + 1e-300;
+        return D3{a.x / m, a.y / m, a.z / m};
+    };
+    std::vector<D3> edges(n);
+    for (std::size_t i = 0; i < n; ++i) edges[i] = unit(P(i + 1) - P(i));
+    D3 c;
+    for (std::size_t i = 0; i < n; ++i) c = c + P(i);
+    c = D3{c.x / double(n), c.y / double(n), c.z / double(n)};
+    D3 an;
+    for (std::size_t i = 0; i < n; ++i) an = an + 0.5 * cross(P(i + 1) - P(i), c - P(i));
+    double maxAngle = -1e300;
+    std::size_t s = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const D3& l = edges[(i + n - 1) % n];
+        const D3& r = edges[i];
+        const D3 en = cross(r, l);
+        const double ea = std::acos(std::max(-1.0, std::min(1.0, dot(l, r))));
+        const double angle = dot(en, an) > 0 ? kPi + ea : kPi - ea;
+        if (angle > maxAngle) {
+            maxAngle = angle;
+            s = i;
+        }
+    }
+    if (n == 4) {
+        tris.push_back({f[s], f[(s + 1) % 4], f[(s + 2) % 4]});
+        tris.push_back({f[(s + 2) % 4], f[(s + 3) % 4], f[s]});
+        return;
+    }
+    const double bisect = maxAngle / 2;
+    const D3& rightEdge = edges[s];
+    std::size_t idx = (s + 2) % n, minIdx = idx;
+    double minDiff = kPi;
+    for (std::size_t i = 0; i + 3 < n; ++i) {
+        const D3 e = unit(P(idx) - P(s));
+        const double a = std::acos(std::max(-1.0, std::min(1.0, dot(e, rightEdge))));
+        const double d = std::fabs(a - bisect);
+        if (d < minDiff) {
+            minDiff = d;
+            minIdx = idx;
+        }
+        idx = (idx + 1) % n;
+    }
+    const std::size_t diff = minIdx > s ? minIdx - s : minIdx + n - s;
+    std::vector<label> f1, f2;
+    for (std::size_t i = 0; i <= diff; ++i) f1.push_back(f[(s + i) % n]);
+    for (std::size_t i = 0; i < n - diff + 1; ++i) f2.push_back(f[(minIdx + i) % n]);
+    splitPolygon(pts, f1, tris);
+    splitPolygon(pts, f2, tris);
+}
+
+// The shuffled gamma^2 list of v1912's eddy class: one per process, shared
+// by every DFSEM patch and never reset.
+thread_local std::array<long, 8> gGamma2{1, 2, 3, 4, 5, 6, 7, 8};
+
+struct Eddy {
+    label face = -1;
+    D3 position0;
+    double x = 0;
+    D3 sigma, alpha;
+    T33 Rpg;
+    double c1 = -1;
+
+    D3 position(const D3& n) const { return position0 + n * x; }
+    double volume() const { return kPi * 4.0 / 3.0 * (sigma.x * sigma.y * sigma.z); }
+
+    // eddy::setScales.
+    static bool setScales(double sigmaX, long gamma2, const D3& e, const D3& lambda, D3& sigma, D3& alpha) {
+        static const double gamma2VsC2[8] = {2, 1.875, 1.737, 1.75, 0.91, 0.825, 0.806, 1.5};
+        const double gamma = std::sqrt(double(gamma2));
+        const double c2 = gamma2VsC2[gamma2 - 1];
+        const int d1 = 2, d2 = 0, d3 = 1;
+        sigma[d1] = sigmaX;
+        sigma[d2] = sigma[d1] / gamma;
+        sigma[d3] = sigma[d2];
+        const D3 sigma2{sigma.x * sigma.x, sigma.y * sigma.y, sigma.z * sigma.z};
+        const double slos2 = lambda.x / sigma2.x + lambda.y / sigma2.y + lambda.z / sigma2.z;
+        bool ok = true;
+        for (int beta = 0; beta < 3; ++beta) {
+            const double x = slos2 - 2 * lambda[beta] / sigma2[beta];
+            if (x < 0) {
+                alpha[beta] = 0;
+                ok = false;
+            } else {
+                alpha[beta] = e[beta] * std::sqrt(x / (2 * c2));
+            }
+        }
+        return ok;
+    }
+
+    Eddy() = default;
+    Eddy(label f, const D3& p0, double x0, double sigmaX, const Sym& R, Rng& rnd) : face(f), position0(p0), x(x0) {
+        scalar T[3][3] = {{scalar(R[0]), scalar(R[1]), scalar(R[2])},
+                          {scalar(R[1]), scalar(R[3]), scalar(R[4])},
+                          {scalar(R[2]), scalar(R[4]), scalar(R[5])}};
+        scalar l[3], E[3][3];
+        foamEigen::eigenValues(T, l);
+        foamEigen::eigenVectors(T, l, E);
+        const D3 lambda{double(l[0]), double(l[1]), double(l[2])};
+        T33 ev;
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) ev.t[i][j] = double(E[i][j]);
+        Rpg = transpose(ev);
+        // epsilon(): vector(epsi, epsi, epsi), arguments drawn last first.
+        D3 e;
+        e.z = rnd.sample01() > 0.5 ? 1 : -1;
+        e.y = rnd.sample01() > 0.5 ? 1 : -1;
+        e.x = rnd.sample01() > 0.5 ? 1 : -1;
+        bool found = false;
+        for (long g2 : gGamma2) {
+            if (setScales(sigmaX, g2, e, lambda, sigma, alpha)) {
+                found = true;
+                break;
+            }
+        }
+        const double av = (sigma.x + sigma.y + sigma.z) / 3;
+        c1 = av / (sigma.x * sigma.y * sigma.z) * std::min(sigma.x, std::min(sigma.y, sigma.z));
+        if (found) {
+            for (long posi = 7; posi > 0; --posi) {
+                const long i = positionLabel(rnd, 0, posi);
+                std::swap(gGamma2[static_cast<std::size_t>(i)], gGamma2[static_cast<std::size_t>(posi)]);
+            }
+        } else {
+            face = -1;
+        }
+    }
+
+    D3 uDash(const D3& xp, const D3& n) const {
+        const D3 d = xp - position(n);
+        const D3 r{d.x / sigma.x, d.y / sigma.y, d.z / sigma.z};
+        if (mag(r) > 1) return {};
+        const D3 rp = dotTV(transpose(Rpg), r);
+        const D3 q{sigma.x * (1 - rp.x * rp.x), sigma.y * (1 - rp.y * rp.y), sigma.z * (1 - rp.z * rp.z)};
+        const D3 ra = cross(rp, alpha);
+        const D3 up{q.x * ra.x, q.y * ra.y, q.z * ra.z};
+        return c1 * dotTV(Rpg, up);
+    }
+};
+
+// A list file of constant/boundaryData: optional FoamFile header, then
+// N ( values ), each value a number or a parenthesised tuple.
+std::vector<double> readBoundaryDataList(const std::string& path, int nc) {
+    const io::TokenList toks = io::tokenize(io::readFileContents(path), path);
+    std::size_t i = 0;
+    if (i < toks.size() && toks[i].isWord("FoamFile")) {
+        int depth = 0;
+        for (++i; i < toks.size(); ++i) {
+            if (toks[i].isPunct('{')) ++depth;
+            if (toks[i].isPunct('}') && --depth == 0) {
+                ++i;
+                break;
+            }
+        }
+    }
+    std::vector<double> v;
+    bool open = false;
+    for (; i < toks.size(); ++i) {
+        const io::Token& t = toks[i];
+        if (!open) {
+            if (t.isPunct('(')) open = true;
+            continue;  // the count
+        }
+        if (t.isNumber()) v.push_back(t.number());
+    }
+    if (v.size() % static_cast<std::size_t>(nc) != 0) throw std::runtime_error(path + ": malformed list");
+    return v;
+}
+
+// pointToPointPlanarInterpolation with nearestOnly (mapMethod nearestCell):
+// matchPoints with an unlimited tolerance, i.e. the nearest sample point,
+// candidates in order of distance from the samples' mean (stable).
+std::vector<label> nearestSamples(const std::vector<D3>& Cf, const std::string& pointsFile) {
+    const std::vector<double> sp = readBoundaryDataList(pointsFile, 3);
+    const std::size_t ns = sp.size() / 3;
+    std::vector<D3> src(ns);
+    for (std::size_t j = 0; j < ns; ++j) src[j] = {sp[3 * j], sp[3 * j + 1], sp[3 * j + 2]};
+    D3 o;
+    for (const D3& q : src) o = o + q;
+    o = D3{o.x / double(ns), o.y / double(ns), o.z / double(ns)};
+    std::vector<double> m1(ns);
+    for (std::size_t j = 0; j < ns; ++j) {
+        const D3 dd = src[j] - o;
+        m1[j] = dot(dd, dd);
+    }
+    std::vector<std::size_t> order(ns);
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return m1[a] < m1[b]; });
+    std::vector<label> nearest(Cf.size(), -1);
+    for (std::size_t i = 0; i < Cf.size(); ++i) {
+        double best = 1e300;
+        for (std::size_t j : order) {
+            const D3 dd = Cf[i] - src[j];
+            const double ds = dot(dd, dd);
+            if (ds < best) {
+                best = ds;
+                nearest[i] = static_cast<label>(j);
+            }
+        }
+    }
+    return nearest;
+}
+
+// A per-face entry of the condition (uniform or nonuniform, nc components)
+// or, without it, constant/boundaryData/<patch>/0/<key> mapped to the
+// faces; n*nc values. `log` names the condition in the message v1912 prints.
+std::vector<double> entryOrBoundaryData(const io::Dictionary& d, const std::string& key, int nc, label n,
+                                        const std::string& bdDir, const std::vector<D3>& Cf,
+                                        std::vector<label>& nearest, const std::string& mapMethod,
+                                        const std::string& type, const std::string& where, const std::string& log,
+                                        bool* interpolated = nullptr) {
+    std::vector<double> v;
+    if (d.found(key)) {
+        v = io::readPatchEntry(d, key, nc, static_cast<std::size_t>(n));
+        if (interpolated) *interpolated = false;
+    } else {
+        if (interpolated) *interpolated = true;
+        const std::vector<double> raw = readBoundaryDataList(bdDir + "/0/" + key, nc);
+        if (nearest.empty() && n > 0) {
+            if (mapMethod != "nearestCell")
+                io::refuse(type, where + ": mapMethod " + mapMethod + " (nearestCell is supported)");
+            nearest = nearestSamples(Cf, bdDir + "/points");
+        }
+        v.resize(static_cast<std::size_t>(n * nc));
+        for (label i = 0; i < n; ++i)
+            for (int c = 0; c < nc; ++c)
+                v[static_cast<std::size_t>(i * nc + c)] =
+                    raw.at(static_cast<std::size_t>(nearest[static_cast<std::size_t>(i)] * nc + c));
+        std::cout << log << key << " from \"" << bdDir + "/0/" + key << "\"\n";
+    }
+    if (v.size() == static_cast<std::size_t>(nc)) {
+        const std::vector<double> one = v;
+        v.clear();
+        for (label i = 0; i < n; ++i) v.insert(v.end(), one.begin(), one.end());
+    }
+    return v;
+}
+
+}  // namespace
+
+struct TurbulentDfsemInletPatchField::State {
+    std::string where;
+    double delta = 0, d = 1, kappa = 0.41;
+    long nCellPerEddy = 5;
+    std::vector<Sym> R;
+    std::vector<double> L;
+    std::vector<D3> U;
+    D3 UMean, patchNormal;
+    std::vector<D3> Cf, Sf;
+    std::vector<double> magSf, sigmax;
+    std::vector<D3> points;
+    std::vector<std::array<label, 3>> triFace;
+    std::vector<label> triToFace;
+    std::vector<double> triCum;
+    double patchArea = -1, v0 = 0, maxSigmaX = 0;
+    std::vector<Eddy> eddies;
+    long nEddy = 0;
+    Rng rnd{123456};
+
+    D3 face(label f) const { return Cf[static_cast<std::size_t>(f)]; }
+
+    // setNewPosition(global): a random point of the patch, area-weighted.
+    std::pair<label, D3> newPosition(bool global) {
+        double af;
+        std::size_t triI = 0;
+        if (global) {
+            af = position(rnd, 0, patchArea);
+            for (std::size_t i = triCum.size(); i-- > 0;)
+                if (af > triCum[i] + 0.0) {
+                    triI = i;
+                    break;
+                }
+        } else {
+            af = position(rnd, 0, triCum.back());
+            for (std::size_t i = triCum.size(); i-- > 0;)
+                if (af > triCum[i]) {
+                    triI = i;
+                    break;
+                }
+        }
+        const auto& t = triFace[triI];
+        const D3 p = randomPoint(rnd, points[static_cast<std::size_t>(t[0])], points[static_cast<std::size_t>(t[1])],
+                                 points[static_cast<std::size_t>(t[2])]);
+        return {triToFace[triI], p};
+    }
+};
+
+TurbulentDfsemInletPatchField::~TurbulentDfsemInletPatchField() = default;
+
+TurbulentDfsemInletPatchField::TurbulentDfsemInletPatchField(const FvContext& ctx, label patchi,
+                                                             const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, spec, "turbulentDFSEMInlet"), s_(std::make_unique<State>()) {
+    State& s = *s_;
+    const Patch& p = ctx.patches()[patchi];
+    s.where = "patch " + p.name + ": turbulentDFSEMInlet";
+    if (!spec.dict) throw std::runtime_error(s.where + " needs its dictionary entries");
+    const io::Dictionary& d = *spec.dict;
+    if (parallel::active()) io::refuse("turbulentDFSEMInlet", s.where + " in a decomposed run");
+    s.delta = d.get<double>("delta");
+    s.d = d.getOrDefault<double>("d", 1.0);
+    s.kappa = d.getOrDefault<double>("kappa", 0.41);
+    s.nCellPerEddy = d.getOrDefault<long>("nCellPerEddy", 5);
+    if (const io::Entry* e = d.findEntry("perturb")) e->markUsed();
+    const std::string mapMethod = d.found("mapMethod") ? d.get<std::string>("mapMethod") : "nearestCell";
+    if (d.getOrDefault<bool>("writeEddies", false))
+        io::refuse("turbulentDFSEMInlet", s.where + ": writeEddies (eddy OBJ output)");
+    const PolyMesh* pm = ctx.registry().polyMesh();
+    if (!pm) io::refuse("turbulentDFSEMInlet", s.where + " with this solver");
+    const label n = p.size;
+    const MeshGeometry& g = ctx.mesh().hostGeometry();
+    s.Cf.resize(static_cast<std::size_t>(n));
+    s.Sf.resize(static_cast<std::size_t>(n));
+    s.magSf.resize(static_cast<std::size_t>(n));
+    for (label i = 0; i < n; ++i) {
+        const auto k = static_cast<std::size_t>(p.start + i);
+        s.Cf[static_cast<std::size_t>(i)] = toD3(g.faceCentres[k]);
+        s.Sf[static_cast<std::size_t>(i)] = toD3(g.faceAreas[k]);
+        s.magSf[static_cast<std::size_t>(i)] = mag(s.Sf[static_cast<std::size_t>(i)]);
+    }
+
+    // R, L and U: patch entries, else interpolated (nearest sample point)
+    // from constant/boundaryData/<patch>/{points,0/<field>}.
+    std::vector<label> nearest;
+    const std::string bdDir = ctx.registry().dataDir() + "/constant/boundaryData/" + p.name;
+    const std::string log = "Turbulent DFSEM patch " + p.name + ": interpolating field ";
+    const auto values = [&](const std::string& key, int nc) {
+        return entryOrBoundaryData(d, key, nc, n, bdDir, s.Cf, nearest, mapMethod, "turbulentDFSEMInlet", s.where, log);
+    };
+    const std::vector<double> R = values("R", 6), L = values("L", 1), U = values("U", 3);
+    s.R.resize(static_cast<std::size_t>(n));
+    s.L = L;
+    s.U.resize(static_cast<std::size_t>(n));
+    for (label i = 0; i < n; ++i) {
+        const auto k = static_cast<std::size_t>(i);
+        for (int c = 0; c < 6; ++c) s.R[k][static_cast<std::size_t>(c)] = R[6 * k + static_cast<std::size_t>(c)];
+        s.U[k] = {U[3 * k], U[3 * k + 1], U[3 * k + 2]};
+    }
+    // checkStresses: the Cholesky constraints.
+    for (label i = 0; i < n; ++i) {
+        const Sym& r = s.R[static_cast<std::size_t>(i)];
+        const std::string at = s.where + ": Reynolds stress at face " + std::to_string(i);
+        if (r[0] <= 0) throw std::runtime_error(at + " does not obey the constraint R_xx > 0");
+        const double axx = std::sqrt(r[0]), axy = r[1] / axx, ayy2 = r[3] - axy * axy;
+        if (ayy2 < 0) throw std::runtime_error(at + " violates R_yy - sqr(a_xy) >= 0");
+        const double ayy = std::sqrt(ayy2), axz = r[2] / axx, ayz = (r[4] - axy * axz) * ayy;
+        if (r[5] - axz * axz - ayz * ayz < 0)
+            throw std::runtime_error(at + " violates R_zz - sqr(a_xz) - sqr(a_yz) >= 0");
+    }
+    // UMean: the patch area average of U.
+    D3 sumU;
+    double sumA = 0;
+    for (label i = 0; i < n; ++i) {
+        const auto k = static_cast<std::size_t>(i);
+        sumU = sumU + s.U[k] * s.magSf[k];
+        sumA += s.magSf[k];
+    }
+    sumA += kRootVSmall;
+    s.UMean = D3{sumU.x / sumA, sumU.y / sumA, sumU.z / sumA};
+
+    // Patch points and face triangles (initialisePatch, done here: the
+    // mesh does not move).
+    const Patch& pp = pm->patches.at(static_cast<std::size_t>(patchi));
+    s.points.reserve(pm->points.size());
+    for (const Vec3& q : pm->points) s.points.push_back(toD3(q));
+    s.triCum.push_back(0.0);
+    std::vector<std::array<label, 3>> tris;
+    for (label i = 0; i < n; ++i) {
+        const label f = pp.start + i;
+        const label* fv = pm->face(f);
+        const std::vector<label> fl(fv, fv + pm->faceSize(f));
+        tris.clear();
+        splitPolygon(s.points, fl, tris);
+        for (const auto& t : tris) {
+            s.triToFace.push_back(i);
+            s.triFace.push_back(t);
+            const D3& a = s.points[static_cast<std::size_t>(t[0])];
+            s.triCum.push_back(mag(0.5 * cross(s.points[static_cast<std::size_t>(t[1])] - a,
+                                               s.points[static_cast<std::size_t>(t[2])] - a)));
+        }
+    }
+    double area = 0;
+    for (double a : s.triCum) area += a;
+    for (std::size_t i = 1; i < s.triCum.size(); ++i) s.triCum[i] += s.triCum[i - 1];
+    s.patchArea = area;
+
+    // patchNormal = -gAverage(nf), normalised.
+    D3 an;
+    for (label i = 0; i < n; ++i) {
+        const auto k = static_cast<std::size_t>(i);
+        an = an + D3{s.Sf[k].x / s.magSf[k], s.Sf[k].y / s.magSf[k], s.Sf[k].z / s.magSf[k]};
+    }
+    an = D3{an.x / double(n), an.y / double(n), an.z / double(n)};
+    an = -1.0 * an;
+    const double ma = mag(an) + kRootVSmall;
+    s.patchNormal = D3{an.x / ma, an.y / ma, an.z / ma};
+
+    // Eddy box (initialiseEddyBox): sigma_x per face, from L, kappa delta
+    // and nCellPerEddy times max(sqrt(magSf), 2/deltaCoeffs).
+    s.sigmax.resize(static_cast<std::size_t>(n));
+    double sumMagSf = 0;
+    for (label i = 0; i < n; ++i) {
+        const auto k = static_cast<std::size_t>(i);
+        const D3 Cn = toD3(g.cellCentres[static_cast<std::size_t>(pm->owner[static_cast<std::size_t>(pp.start + i)])]);
+        const D3 nf{s.Sf[k].x / s.magSf[k], s.Sf[k].y / s.magSf[k], s.Sf[k].z / s.magSf[k]};
+        const D3 delta = nf * dot(nf, s.Cf[k] - Cn);
+        const double deltaCoeff = 1.0 / mag(delta);
+        const double cellDx = std::max(std::sqrt(s.magSf[k]), 2 / deltaCoeff);
+        double sx = std::fabs(s.L[k]);
+        sx = std::min(sx, s.kappa * s.delta);
+        sx = std::max(sx, double(s.nCellPerEddy) * cellDx);
+        s.sigmax[k] = sx;
+        sumMagSf += s.magSf[k];
+    }
+    s.maxSigmaX = n ? *std::max_element(s.sigmax.begin(), s.sigmax.end()) : -1e300;
+    s.v0 = 2 * sumMagSf * s.maxSigmaX;
+}
+
+void TurbulentDfsemInletPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    State& s = *s_;
+    const FieldRegistry& reg = ctx_.registry();
+    const label n = size_;
+    if (curTimeIndex_ == -1) {
+        // initialiseEddies: seed until the eddies fill d times the box.
+        double sumVol = 0;
+        while (sumVol / s.v0 < s.d) {
+            bool search = true;
+            int iter = 0;
+            while (search && iter++ < 1000) {
+                const auto [face, p] = s.newPosition(true);
+                const double x = position(s.rnd, -s.maxSigmaX, s.maxSigmaX);
+                Eddy e(face, p, x, s.sigmax[static_cast<std::size_t>(face)], s.R[static_cast<std::size_t>(face)],
+                       s.rnd);
+                if (e.face != -1) {
+                    s.eddies.push_back(e);
+                    sumVol += e.volume();
+                    search = false;
+                }
+            }
+        }
+        s.nEddy = static_cast<long>(s.eddies.size());
+        if (s.nEddy > 0) {
+            char vol[32];
+            std::snprintf(vol, sizeof vol, "%g", sumVol);
+            std::cout << "Turbulent DFSEM patch: " << ctx_.patches()[patchi_].name << " seeded " << s.nEddy
+                      << " eddies with total volume " << vol << "\n";
+        } else {
+            std::cerr << "Warning: " << s.where << ": no eddies seeded - please check your set-up\n";
+        }
+    }
+    if (curTimeIndex_ == reg.timeIndex()) return;
+    const double dt = reg.deltaT();
+    // convectEddies.
+    const double dx = dt * dot(s.UMean, s.patchNormal);
+    for (Eddy& e : s.eddies) {
+        e.x += dx;
+        const double position0 = e.x;
+        if (position0 > s.maxSigmaX) {
+            int iter = 0;
+            bool search = true;
+            while (search && iter++ < 1000) {
+                const auto [face, p] = s.newPosition(false);
+                e = Eddy(face, p, position0 - std::floor(position0 / s.maxSigmaX) * s.maxSigmaX,
+                         s.sigmax[static_cast<std::size_t>(face)], s.R[static_cast<std::size_t>(face)], s.rnd);
+                if (e.face != -1) search = false;
+            }
+        }
+    }
+    // Face values: the mean profile plus the eddies, rescaled to the flow
+    // rate of UMean.
+    const double c = 2 * std::sqrt(10 * s.v0) / std::sqrt(double(s.nEddy));
+    std::vector<D3> U(static_cast<std::size_t>(n));
+    for (label i = 0; i < n; ++i) {
+        const auto k = static_cast<std::size_t>(i);
+        D3 ud;
+        for (const Eddy& e : s.eddies) ud = ud + e.uDash(s.Cf[k], s.patchNormal);
+        U[k] = s.U[k] + c * ud;
+    }
+    double num = 0, den = 0;
+    const double un = dot(s.UMean, s.patchNormal);
+    for (label i = 0; i < n; ++i) {
+        const auto k = static_cast<std::size_t>(i);
+        num += un * s.magSf[k];
+        den += dot(U[k], -1.0 * s.Sf[k]);
+    }
+    const double fCorr = num / den;
+    std::vector<Vec3> out(static_cast<std::size_t>(n));
+    for (label i = 0; i < n; ++i) {
+        const D3 u = U[static_cast<std::size_t>(i)] * fCorr;
+        out[static_cast<std::size_t>(i)] = Vec3{scalar(u.x), scalar(u.y), scalar(u.z)};
+    }
+    refValue().assign(out);
+    curTimeIndex_ = reg.timeIndex();
+}
+
+// ------------------------------------------------- turbulentDigitalFilterInlet
+namespace {
+
+// Foam::Random::GaussNormal<scalar> (Marsaglia polar method, second value
+// cached).
+struct GaussRng {
+    Rng r;
+    bool has = false;
+    double cached = 0;
+    explicit GaussRng(std::uint32_t seed) : r(seed) {}
+    double gauss() {
+        if (has) {
+            has = false;
+            return cached;
+        }
+        double rsq, v1, v2;
+        do {
+            v1 = 2 * r.sample01() - 1;
+            v2 = 2 * r.sample01() - 1;
+            rsq = v1 * v1 + v2 * v2;
+        } while (rsq >= 1 || rsq == 0);
+        const double fac = std::sqrt(-2 * std::log(rsq) / rsq);
+        cached = v1 * fac;
+        has = true;
+        return v2 * fac;
+    }
+};
+
+// A List<List<scalar>> entry: N ( n ( values ) ... ), counts optional.
+std::vector<std::vector<double>> readListList(const io::Dictionary& d, const std::string& key) {
+    const io::TokenList& toks = d.lookupStream(key);
+    std::vector<std::vector<double>> out;
+    int depth = 0;
+    for (std::size_t i = 0; i < toks.size(); ++i) {
+        const io::Token& t = toks[i];
+        if (t.isPunct('(')) {
+            if (++depth == 2) out.emplace_back();
+        } else if (t.isPunct(')')) {
+            --depth;
+        } else if (t.isNumber() && depth == 2) {
+            out.back().push_back(t.number());
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+struct TurbulentDigitalFilterInletPatchField::State {
+    std::string where;
+    bool fsm = false, isGaussian = true, isContinuous = false, isCorrectedFlowRate = true;
+    double patchNormalSpeed = 0, modelConst = -0.5 * kPi, initialFlowRate = 1;
+    long nx = 0, ny = 0;
+    double invDelta[2] = {0, 0};
+    std::vector<std::pair<label, label>> indexPairs;
+    std::vector<Sym> lws;
+    std::vector<D3> UMean, Sf;
+    double L[9] = {};
+    long lenBox[9] = {}, f2D[3] = {}, f3D[3] = {};
+    std::vector<std::vector<double>> box, filter, filtered;
+    std::unique_ptr<GaussRng> rnd;
+
+    void embedTwoPointCorrs();
+    void shiftRefill();
+};
+
+// The filtering of embedTwoPointCorrs, loop for loop as v1912 (including
+// its index bookkeeping): along the second plane direction, then the
+// first, then in time.
+void TurbulentDigitalFilterInletPatchField::State::embedTwoPointCorrs() {
+    for (int dir = 0; dir < 3; ++dir) {
+        const std::vector<double>& in = box[static_cast<std::size_t>(dir)];
+        std::vector<double>& out = filtered[static_cast<std::size_t>(dir)];
+        const std::vector<double>& filter1 = filter[static_cast<std::size_t>(dir)];
+        const std::vector<double>& filter2 = filter[static_cast<std::size_t>(3 + dir)];
+        const std::vector<double>& filter3 = filter[static_cast<std::size_t>(6 + dir)];
+        const long sz1 = lenBox[dir], sz2 = lenBox[3 + dir], sz3 = lenBox[6 + dir];
+        const long szf1 = long(filter1.size()), szf2 = long(filter2.size()), szf3 = long(filter3.size());
+        const long sz23 = f2D[dir], sz123 = f3D[dir];
+        const long validSlice2 = sz2 - (szf2 - 1), validSlice3 = sz3 - (szf3 - 1);
+        const auto at = [](const std::vector<double>& v, long i) { return v[static_cast<std::size_t>(i)]; };
+
+        std::vector<double> tmp(static_cast<std::size_t>(sz123), 0.0);
+        long filterCentre = szf2 / 2, endIndex = sz2 - filterCentre;
+        long i0 = 0, i1 = 0, i2 = 0;
+        for (long i = 0; i < sz1; ++i) {
+            for (long j = 0; j < sz3; ++j) {
+                i1 += filterCentre;
+                for (long k = filterCentre; k < endIndex; ++k) {
+                    double& t = tmp[static_cast<std::size_t>(i1)];
+                    t = 0.0;
+                    long q = 0;
+                    for (long pp = szf2 - 1; pp >= 0; --pp, ++q) t += at(in, i0 + q) * at(filter2, pp);
+                    ++i0;
+                    ++i1;
+                }
+                i0 += filterCentre + filterCentre;
+                i1 += filterCentre;
+            }
+        }
+        const std::vector<double> tmp2(tmp);
+        filterCentre = szf3 / 2;
+        endIndex = sz3 - filterCentre;
+        for (long i = 0; i < sz1; ++i) {
+            const long sl = i * sz23;
+            for (long j = 0; j < sz2; ++j) {
+                i1 = j + sl;
+                i2 = i1;
+                for (long k = 0; k < endIndex - filterCentre; ++k) {
+                    double& t = tmp[static_cast<std::size_t>(i1)];
+                    t = 0.0;
+                    long q = 0;
+                    for (long pp = szf3 - 1; pp >= 0; --pp, ++q) t += at(tmp2, i2 + q * sz2) * at(filter3, pp);
+                    i1 += sz2;
+                    i2 += sz2;
+                }
+                i1 += sz2 + filterCentre;
+                i2 += sz2 + filterCentre;
+            }
+        }
+        i2 = (szf2 - 1) / 2;
+        long i3 = 0;
+        for (long i = 0; i < validSlice3; ++i) {
+            for (long j = 0; j < validSlice2; ++j) {
+                double sum = 0.0;
+                i1 = i2 + j;
+                for (long k = szf1 - 1; k >= 0; --k) {
+                    sum += at(tmp, i1) * at(filter1, k);
+                    i1 += sz23;
+                }
+                out[static_cast<std::size_t>(i3)] = sum;
+                ++i3;
+            }
+            i2 += sz2;
+        }
+    }
+}
+
+// rndShiftRefill: each box moves one time plane on (inplaceRotateList) and
+// the freed plane is refilled.
+void TurbulentDigitalFilterInletPatchField::State::shiftRefill() {
+    for (int dir = 0; dir < 3; ++dir) {
+        std::vector<double>& r = box[static_cast<std::size_t>(dir)];
+        const long n = f2D[dir];
+        std::rotate(r.begin(), r.end() - n, r.end());
+        for (long i = 0; i < n; ++i) r[static_cast<std::size_t>(i)] = rnd->gauss();
+    }
+}
+
+TurbulentDigitalFilterInletPatchField::~TurbulentDigitalFilterInletPatchField() = default;
+
+TurbulentDigitalFilterInletPatchField::TurbulentDigitalFilterInletPatchField(const FvContext& ctx, label patchi,
+                                                                             const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, spec, "turbulentDigitalFilterInlet"),
+      s_(std::make_unique<State>()) {
+    State& s = *s_;
+    const std::string type = "turbulentDigitalFilterInlet";
+    const Patch& p = ctx.patches()[patchi];
+    s.where = "patch " + p.name + ": " + type;
+    if (!spec.dict) throw std::runtime_error(s.where + " needs its dictionary entries");
+    const io::Dictionary& d = *spec.dict;
+    if (parallel::active()) io::refuse(type, s.where + " in a decomposed run");
+    const PolyMesh* pm = ctx.registry().polyMesh();
+    if (!pm) io::refuse(type, s.where + " with this solver");
+
+    const std::string variant = d.found("variant") ? d.get<std::string>("variant") : "digitalFilter";
+    if (variant == "forwardStepwise" || variant == "reducedDigitalFilter" || variant == "FSM")
+        s.fsm = true;
+    else if (variant != "digitalFilter" && variant != "DFM")
+        throw std::runtime_error(s.where + ": unknown variant " + variant +
+                                 " (digitalFilter, DFM, forwardStepwise, reducedDigitalFilter, FSM)");
+    s.isGaussian = s.fsm ? false : d.getOrDefault<bool>("isGaussian", true);
+    if (s.fsm)
+        if (const io::Entry* e = d.findEntry("isGaussian")) e->markUsed();
+    const bool fixedSeed = d.getOrDefault<bool>("isFixedSeed", true);
+    s.isContinuous = d.getOrDefault<bool>("isContinuous", false);
+    s.isCorrectedFlowRate = d.getOrDefault<bool>("isCorrectedFlowRate", true);
+    (void)d.getOrDefault<bool>("isInsideMesh", false);
+    const bool taylor = d.getOrDefault<bool>("isTaylorHypot", true);
+    const std::string mapMethod = d.found("mapMethod") ? d.get<std::string>("mapMethod") : "nearestCell";
+    const double tiny = d.getOrDefault<double>("threshold", 1e-8);
+    s.patchNormalSpeed = d.get<double>("patchNormalSpeed");
+    if (!(s.patchNormalSpeed >= tiny)) throw std::runtime_error(s.where + ": patchNormalSpeed below threshold");
+    s.modelConst = d.getOrDefault<double>("modelConst", -0.5 * kPi);
+    if (const io::Entry* e = d.findEntry("perturb")) e->markUsed();
+    s.rnd = std::make_unique<GaussRng>(fixedSeed ? 1234u : static_cast<std::uint32_t>(std::time(nullptr)));
+    {
+        io::TokenStream ts(d.lookupStream("planeDivisions"), s.where + "/planeDivisions");
+        ts.expectPunct('(');
+        double a = 0, b = 0;
+        io::readValue(ts, a);
+        io::readValue(ts, b);
+        ts.expectPunct(')');
+        s.nx = long(a);
+        s.ny = long(b);
+        if (!(tiny < double(std::min(s.nx, s.ny))))
+            throw std::runtime_error(s.where + ": planeDivisions must be positive");
+    }
+
+    const label n = p.size;
+    const MeshGeometry& g = ctx.mesh().hostGeometry();
+    std::vector<D3> Cf(static_cast<std::size_t>(n));
+    s.Sf.resize(static_cast<std::size_t>(n));
+    std::vector<double> magSf(static_cast<std::size_t>(n));
+    for (label i = 0; i < n; ++i) {
+        const auto k = static_cast<std::size_t>(p.start + i);
+        Cf[static_cast<std::size_t>(i)] = toD3(g.faceCentres[k]);
+        s.Sf[static_cast<std::size_t>(i)] = toD3(g.faceAreas[k]);
+        magSf[static_cast<std::size_t>(i)] = mag(s.Sf[static_cast<std::size_t>(i)]);
+    }
+    // computePatchNormal: -gAverage(nf), normalised.
+    D3 nf;
+    for (label i = 0; i < n; ++i) {
+        const auto k = static_cast<std::size_t>(i);
+        nf = nf + D3{s.Sf[k].x / magSf[k], s.Sf[k].y / magSf[k], s.Sf[k].z / magSf[k]};
+    }
+    nf = D3{nf.x / double(n), nf.y / double(n), nf.z / double(n)};
+    nf = -1.0 * nf;
+    {
+        const double m = mag(nf);
+        nf = m < kRootVSmall ? D3{} : D3{nf.x / m, nf.y / m, nf.z / m};
+    }
+
+    // patchIndexPairs: the virtual-grid cell of each face. As v1912 the
+    // local position of face i is that of patch point i (meshPoints order),
+    // in axes with z along the normal and x along the axis least aligned
+    // with it.
+    {
+        int minCmpt = 0;
+        double minMag = std::fabs(nf[0]);
+        for (int c = 1; c < 3; ++c)
+            if (std::fabs(nf[c]) < minMag) {
+                minMag = std::fabs(nf[c]);
+                minCmpt = c;
+            }
+        D3 e2;
+        e2[minCmpt] = 1;
+        e2 = e2 - dot(nf, e2) * nf;
+        const double m1 = mag(nf);
+        const D3 ax1{nf.x / m1, nf.y / m1, nf.z / m1};
+        D3 ax2 = e2 - dot(ax1, e2) * ax1;
+        const double m2 = mag(ax2);
+        ax2 = D3{ax2.x / m2, ax2.y / m2, ax2.z / m2};
+        const D3 ax3 = cross(ax1, ax2);
+        const Patch& pp = pm->patches.at(static_cast<std::size_t>(patchi));
+        std::vector<label> meshPoints;
+        std::vector<char> seen(pm->points.size(), 0);
+        for (label i = 0; i < n; ++i) {
+            const label f = pp.start + i;
+            const label* fv = pm->face(f);
+            for (label k = 0; k < pm->faceSize(f); ++k)
+                if (!seen[static_cast<std::size_t>(fv[k])]) {
+                    seen[static_cast<std::size_t>(fv[k])] = 1;
+                    meshPoints.push_back(fv[k]);
+                }
+        }
+        std::vector<D3> local(meshPoints.size());
+        D3 bbMin{1e300, 1e300, 1e300}, bbMax{-1e300, -1e300, -1e300};
+        for (std::size_t k = 0; k < meshPoints.size(); ++k) {
+            const D3 q = toD3(pm->points[static_cast<std::size_t>(meshPoints[k])]);
+            local[k] = {dot(ax2, q), dot(ax3, q), dot(ax1, q)};
+            for (int c = 0; c < 3; ++c) {
+                bbMin[c] = std::min(bbMin[c], local[k][c]);
+                bbMax[c] = std::max(bbMax[c], local[k][c]);
+            }
+        }
+        s.invDelta[0] = double(s.nx) / (bbMax[0] - bbMin[0]);
+        s.invDelta[1] = double(s.ny) / (bbMax[1] - bbMin[1]);
+        // v1912 reads past the end of its grid where such a point lies on
+        // the far edge of the patch (undefined): those faces take the last
+        // row's cell instead.
+        s.indexPairs.resize(static_cast<std::size_t>(n));
+        label outside = 0;
+        for (label i = 0; i < n; ++i) {
+            const D3& q = local.at(static_cast<std::size_t>(i));
+            const long j = long((q[0] - bbMin[0]) * s.invDelta[0]);
+            const long k = long((q[1] - bbMin[1]) * s.invDelta[1]);
+            long idx = k * s.nx + j;
+            if (idx >= s.nx * s.ny || idx < 0) {
+                idx = (s.ny - 1) * s.nx + std::min(std::max(j, 0L), s.nx - 1);
+                ++outside;
+            }
+            s.indexPairs[static_cast<std::size_t>(i)] = {i, static_cast<label>(idx)};
+        }
+        if (outside > 0)
+            io::notices().approximated(
+                "0/" + spec.fieldName, "boundaryField/" + p.name,
+                type + ": " + std::to_string(outside) +
+                    " faces map outside the virtual grid in v1912 (it locates face i by patch point i and reads "
+                    "past the end of its random-number plane there); they take the last grid row");
+    }
+
+    // R (Lund-Wu-Squires transform) and UMean.
+    std::vector<label> nearest;
+    const std::string bdDir = ctx.registry().dataDir() + "/constant/boundaryData/" + p.name;
+    const std::string log = "Turbulent DFM/FSM patch " + p.name + ": Interpolating field ";
+    const std::vector<double> R = entryOrBoundaryData(d, "R", 6, n, bdDir, Cf, nearest, mapMethod, type, s.where, log);
+    s.lws.resize(static_cast<std::size_t>(n));
+    for (label i = 0; i < n; ++i) {
+        const auto k = static_cast<std::size_t>(i);
+        const double xx = R[6 * k], xy = R[6 * k + 1], xz = R[6 * k + 2], yy = R[6 * k + 3], yz = R[6 * k + 4],
+                     zz = R[6 * k + 5];
+        const std::string at = s.where + ": Reynolds stress at face " + std::to_string(i);
+        if (xx <= 0) throw std::runtime_error(at + ": Rxx must be positive");
+        if (yy < 0 || zz < 0) throw std::runtime_error(at + ": Ryy and Rzz cannot be negative");
+        const double term0 = xx * yy - xy * xy;
+        if (term0 <= 0) throw std::runtime_error(at + ": Rxx*Ryy - Rxy^2 must be positive");
+        const double term1 = zz - xz * xz / xx;
+        const double t2 = yz - xy * xz / (xx * term0);
+        if (term1 - t2 * t2 < 0) throw std::runtime_error(at + ": the stress is not realisable");
+        Sym& l = s.lws[k];
+        l[0] = std::sqrt(xx);
+        l[1] = xy / l[0];
+        l[2] = xz / l[0];
+        l[3] = std::sqrt(yy - l[1] * l[1]);
+        l[4] = (yz - l[1] * l[2]) / l[3];
+        l[5] = std::sqrt(zz - l[2] * l[2] - l[4] * l[4]);
+    }
+    const std::vector<double> UM =
+        entryOrBoundaryData(d, "UMean", 3, n, bdDir, Cf, nearest, mapMethod, type, s.where, log);
+    s.UMean.resize(static_cast<std::size_t>(n));
+    for (label i = 0; i < n; ++i) {
+        const auto k = static_cast<std::size_t>(i);
+        s.UMean[k] = {UM[3 * k], UM[3 * k + 1], UM[3 * k + 2]};
+    }
+
+    // L: length scales in units of time steps and virtual cells.
+    {
+        std::vector<double> Lb(9);
+        io::TokenStream ts(d.lookupStream("L"), s.where + "/L");
+        ts.expectPunct('(');
+        for (double& x : Lb) io::readValue(ts, x);
+        ts.expectPunct(')');
+        if (!(tiny < *std::min_element(Lb.begin(), Lb.end())))
+            throw std::runtime_error(s.where + ": every L component must exceed the threshold");
+        for (int i = 0; i < 9; ++i) s.L[i] = Lb[static_cast<std::size_t>(i)];
+        if (taylor)
+            for (int i = 0; i < 3; ++i) s.L[i] /= s.patchNormalSpeed;
+        const double invDeltaT = 1.0 / ctx.registry().deltaT();
+        for (int i = 0; i < 3; ++i) {
+            s.L[i] *= invDeltaT;
+            s.L[3 + i] *= s.invDelta[0];
+            s.L[6 + i] *= s.invDelta[1];
+        }
+    }
+    // const1FSM and const2FSM weight the forward-stepwise blend, which has
+    // no effect in v1912 (see updateCoeffs).
+    for (const char* k : {"const1FSM", "const2FSM"})
+        if (const io::Entry* e = d.findEntry(k)) e->markUsed();
+    // Random-number boxes: time x plane-direction-1 x plane-direction-2.
+    {
+        const long init = s.fsm ? 1 : 0;
+        const int from = s.fsm ? 3 : 0;
+        const long lenGrid[3] = {1, s.nx, s.ny};
+        for (int i = 0; i < 9; ++i) s.lenBox[i] = init;
+        for (int i = from; i < 9; ++i) s.lenBox[i] = lenGrid[i / 3] + 4 * long(std::ceil(s.L[i]));
+        for (int c = 0; c < 3; ++c) {
+            s.f2D[c] = s.lenBox[3 + c] * s.lenBox[6 + c];
+            s.f3D[c] = s.f2D[c] * s.lenBox[c];
+        }
+    }
+    // The boxes are filled even when isContinuous reads them back (v1912
+    // evaluates the fill as the default argument of the lookup).
+    s.box.resize(3);
+    for (int c = 0; c < 3; ++c) {
+        s.box[static_cast<std::size_t>(c)].resize(static_cast<std::size_t>(s.f3D[c]));
+        for (double& x : s.box[static_cast<std::size_t>(c)]) x = s.rnd->gauss();
+    }
+    if (s.isContinuous && d.found("randomBox")) {
+        s.box = readListList(d, "randomBox");
+        bool ok = s.box.size() == 3;
+        for (int c = 0; ok && c < 3; ++c) ok = long(s.box[static_cast<std::size_t>(c)].size()) == s.f3D[c];
+        if (!ok) throw std::runtime_error(s.where + ": randomBox does not fit the planeDivisions and L");
+    } else if (const io::Entry* e = d.findEntry("randomBox")) {
+        e->markUsed();
+    }
+    // Filter coefficients.
+    s.filter.assign(9, std::vector<double>(1, 1.0));
+    for (int dir = s.fsm ? 3 : 0; dir < 9; ++dir) {
+        const long nn = long(std::ceil(s.L[dir]));
+        const long twiceN = 4 * nn;
+        std::vector<double> f(static_cast<std::size_t>(twiceN + 1));
+        for (std::size_t k = 0; k < f.size(); ++k) f[k] = -2 * double(nn) + double(k);
+        const double nSqr = double(nn * nn);
+        double fSum = 0;
+        std::vector<double>& out = s.filter[static_cast<std::size_t>(dir)];
+        out.resize(f.size());
+        if (s.isGaussian) {
+            for (double x : f) {
+                const double e = std::exp(s.modelConst * (x * x) / nSqr);
+                fSum += e * e;
+            }
+            fSum = std::sqrt(fSum);
+            for (std::size_t k = 0; k < f.size(); ++k) out[k] = std::exp(s.modelConst * (f[k] * f[k]) / nSqr) / fSum;
+        } else {
+            for (double x : f) {
+                const double e = std::exp(s.modelConst * std::fabs(x) / double(nn));
+                fSum += e * e;
+            }
+            fSum = std::sqrt(fSum);
+            for (std::size_t k = 0; k < f.size(); ++k)
+                out[k] = std::exp(s.modelConst * std::fabs(f[k]) / double(nn)) / fSum;
+        }
+    }
+    s.filtered.assign(3, std::vector<double>(static_cast<std::size_t>(s.nx * s.ny), 0.0));
+    // U0 of the forward-stepwise variant: drawn, never used.
+    if (s.fsm)
+        for (label i = 0; i < 3 * n; ++i) s.rnd->gauss();
+    if (s.isCorrectedFlowRate) {
+        double q = 0;
+        for (label i = 0; i < n; ++i)
+            q += dot(s.UMean[static_cast<std::size_t>(i)], nf) * magSf[static_cast<std::size_t>(i)];
+        s.initialFlowRate = q;
+    }
+}
+
+void TurbulentDigitalFilterInletPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    State& s = *s_;
+    const FieldRegistry& reg = ctx_.registry();
+    if (curTimeIndex_ == reg.timeIndex()) return;
+    const label n = size_;
+    s.embedTwoPointCorrs();
+    s.shiftRefill();
+    std::vector<D3> U(static_cast<std::size_t>(n));
+    for (const auto& [f, idx] : s.indexPairs) {
+        D3& u = U[static_cast<std::size_t>(f)];
+        u.x = s.filtered[0].at(static_cast<std::size_t>(idx));
+        u.y = s.filtered[1].at(static_cast<std::size_t>(idx));
+        u.z = s.filtered[2].at(static_cast<std::size_t>(idx));
+    }
+    // computeFSM: v1912 assigns U0 c1 + U c2 to U.component(dir), a
+    // temporary copy, so the forward-stepwise blend leaves U unchanged (the
+    // variant differs from digitalFilter only by its single time plane and
+    // exponential filters). Its U0 draws still advance the random stream.
+    for (label i = 0; i < n; ++i) {
+        D3& u = U[static_cast<std::size_t>(i)];
+        const Sym& l = s.lws[static_cast<std::size_t>(i)];
+        u.z = u.x * l[2] + u.y * l[4] + u.z * l[5];
+        u.y = u.x * l[1] + u.y * l[3];
+        u.x = u.x * l[0];
+        u = u + s.UMean[static_cast<std::size_t>(i)];
+    }
+    if (s.isCorrectedFlowRate) {
+        double q = 0;
+        for (label i = 0; i < n; ++i)
+            q += dot(U[static_cast<std::size_t>(i)], -1.0 * s.Sf[static_cast<std::size_t>(i)]);
+        const double f = s.initialFlowRate / q;
+        for (D3& u : U) u = u * f;
+    }
+    std::vector<Vec3> out(static_cast<std::size_t>(n));
+    for (label i = 0; i < n; ++i) {
+        const D3& u = U[static_cast<std::size_t>(i)];
+        out[static_cast<std::size_t>(i)] = Vec3{scalar(u.x), scalar(u.y), scalar(u.z)};
+    }
+    refValue().assign(out);
+    curTimeIndex_ = reg.timeIndex();
+}
+
+// isContinuous: the random boxes are written for a restart.
+std::vector<std::pair<std::string, std::string>> TurbulentDigitalFilterInletPatchField::stateEntries() const {
+    if (!s_->isContinuous) return {};
+    std::string t = "3\n(\n";
+    char buf[40];
+    for (const auto& b : s_->box) {
+        t += std::to_string(b.size()) + "\n(\n";
+        for (double x : b) {
+            std::snprintf(buf, sizeof buf, "%.17g\n", x);
+            t += buf;
+        }
+        t += ")\n";
+    }
+    t += ")";
+    return {{"randomBox", t}};
+}
+
+}  // namespace vela::fv
