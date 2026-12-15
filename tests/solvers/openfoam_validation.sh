@@ -166,24 +166,6 @@ for m in kEpsilon kOmegaSST; do
     cases+=("cavityRAS_$m pimpleFoam velaPimple 0.1 U p phi $flds")
 done
 
-# The pisoFoam RAS cavityCoupledU tutorial: U solved by OpenFOAM's coupled
-# PBiCCCG (type coupled, vector tolerances), whose fvMatrix::solveCoupled
-# gives every component the diagonal of component 0; cavityCoupledUSlip
-# has slip side walls, where that diagonal differs from the segregated one
-# (5.6e-5 in U after 10 steps).
-for v in "" Slip; do
-    cs="$WORK/cavityCoupledU$v"
-    newCase "$TUT/incompressible/pisoFoam/RAS/cavityCoupledU" "$cs"
-    tight "$cs" p pFinal '"(k|epsilon|R|nuTilda)"'
-    fd -entry solvers/U/tolerance -set "(1e-13 1e-13 1e-13)" "$cs/system/fvSolution"
-    fd -entry solvers/U/maxIter -set 5000 "$cs/system/fvSolution"
-    [ -z "$v" ] || bc "$cs" U fixedWalls "type slip;"
-    fd -entry endTime -set 0.05 "$cs/system/controlDict"
-    fd -entry writeControl -set timeStep "$cs/system/controlDict"
-    fd -entry writeInterval -set 10 "$cs/system/controlDict"
-    cases+=("cavityCoupledU$v pisoFoam velaPimple 0.05 U p phi k epsilon nut")
-done
-
 # airFoil2D (Spalart-Allmaras) with the tutorial's freestreamVelocity and
 # freestreamPressure far field.
 # renumberMesh puts the tutorial mesh's faces in upper-triangular order.

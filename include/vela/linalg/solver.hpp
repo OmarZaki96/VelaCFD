@@ -22,10 +22,6 @@ struct SolverControls {
     label maxIter = 1000;
     label minIter = 0;
     label nSweeps = 1;  // smoothSolver
-    // "type coupled" (OpenFOAM's LduMatrix solvers of vector equations): all
-    // components use the diagonal of component 0 (fvMatrix::solveCoupled
-    // adds internalCoeffs component 0 to it).
-    bool coupled = false;
 
     // GAMG options (OpenFOAM names)
     label nCellsInCoarsestLevel = 10;
