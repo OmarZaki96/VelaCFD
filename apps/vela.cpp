@@ -86,6 +86,7 @@
 #include "vela/utilities/gmsh_to_foam.hpp"
 #include "vela/utilities/ideas_unv_to_foam.hpp"
 #include "vela/utilities/kiva_to_foam.hpp"
+#include "vela/utilities/lumped_point_tools.hpp"
 #include "vela/utilities/map_fields.hpp"
 #include "vela/utilities/map_fields_par.hpp"
 #include "vela/utilities/merge_meshes.hpp"
@@ -369,6 +370,8 @@ void printHelp() {
               << "  mdInitialise     fill an mdFoam case with molecules (system/mdInitialiseDict)\n"
               << "  checkMesh        check the mesh and report its quality\n"
               << "  foamToVTK        write the mesh and fields as VTK files for ParaView\n"
+              << "  lumpedPointZones / lumpedPointForces / lumpedPointMovement\n"
+              << "                   lumped point motion: zones, forces, response files or slave\n"
               << "  topoSet          make cell, face and point sets and zones (system/topoSetDict)\n"
               << "  createPatch      create patches from patches or face sets (system/createPatchDict)\n"
               << "  blockMesh        create a block-structured mesh (system/blockMeshDict)\n"
@@ -724,6 +727,12 @@ int main(int argc, char** argv) {
         return utilities::runMapFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "checkMesh")
         return utilities::runCheckMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "lumpedPointZones")
+        return utilities::runLumpedPointZones(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "lumpedPointForces")
+        return utilities::runLumpedPointForces(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "lumpedPointMovement")
+        return utilities::runLumpedPointMovement(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamToVTK")
         return utilities::runFoamToVTK(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "topoSet")
