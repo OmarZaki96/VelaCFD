@@ -184,7 +184,9 @@ fd -entry 'solvers/"rho.*"' -set '{ solver PCG; preconditioner DIC; tolerance 1e
 fd -entry 'solvers/"(U|Yi|k|h|omega)"' -set "$B" "$S"
 fd -entry 'solvers/"(U|Yi|k|h|omega)Final"' -set "$B" "$S"
 fd -entry solvers/Ii -set "$B" "$S"
-fd -entry 'divSchemes/div(phi,Yi_h)' -set 'Gauss upwind' "$c/system/fvSchemes"
+# div(phi,Yi_h) keeps the tutorial's multivariateSelection of linearUpwind
+# schemes: OpenFOAM takes only each scheme's limiter there (linearUpwind's
+# is upwind's), so the weights are upwind and nothing is corrected.
 fd -entry 'divSchemes/div(phi,k)' -set 'Gauss upwind' "$c/system/fvSchemes"
 fd -entry solvers/h -set '{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }' \
     "$c/system/panelRegion/fvSolution"
