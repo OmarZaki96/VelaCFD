@@ -9,7 +9,8 @@
 # it again on the same directory to continue. On success <out.tgz> holds the
 # install (etc, bin, platforms) plus the NVHPC runtime libraries the
 # binaries link, and BUILD_INFO.
-# Env: SPUMA_REPO, SPUMA_REF (branch, tag or commit), NVARCH (default 80, A100).
+# Env: SPUMA_REPO, SPUMA_REF (branch, tag or commit), NVARCH (default 80, A100),
+# SPUMA_TP (nvc++ -tp CPU target, default haswell).
 set -eo pipefail
 SRC=${1:?usage: build-spuma.sh <src-dir> <out.tgz> [minutes]}
 OUT=${2:?usage: build-spuma.sh <src-dir> <out.tgz> [minutes]}
@@ -32,6 +33,14 @@ echo "SPUMA $(git -C "$SRC" rev-parse HEAD) from $(git -C "$SRC" remote get-url 
 # As the SPUMA README says: the NVIDIA compilers, CUDA on, no FPE traps.
 sed -i -E 's/^(export WM_COMPILER=).*/\1Nvidia/; s/^(export FOAM_SIGFPE=).*/\1false/' "$SRC/etc/bashrc"
 grep -q '^export FOAM_SIGFPE=' "$SRC/etc/bashrc" || echo 'export FOAM_SIGFPE=false' >> "$SRC/etc/bashrc"
+# nvc++ compiles for the build machine's CPU unless told otherwise (run 11
+# was built on an Intel Granite Rapids runner, "-tp graniterapids", and every
+# SPUMA run on the AMD Zen 3 pod died with SIGILL). Target Haswell (AVX2),
+# which every runner and GPU-pod CPU supports.
+for rules in "$SRC"/wmake/rules/linux64Nvidia/c "$SRC"/wmake/rules/linux64Nvidia/c++; do
+  if [ -f "$rules" ]; then sed -i -E "s/^(c(\+\+)?ARCH[[:space:]]*:?=[[:space:]]*-m64)[[:space:]]*\$/\1 -tp=${SPUMA_TP:-haswell}/" "$rules"; fi
+done
+grep -hE '^c(\+\+)?ARCH' "$SRC"/wmake/rules/linux64Nvidia/c "$SRC"/wmake/rules/linux64Nvidia/c++ || true
 export have_cuda=true
 set +eu
 # shellcheck disable=SC1091
