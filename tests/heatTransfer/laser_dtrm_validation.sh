@@ -18,8 +18,17 @@
 #                  seeded at the previous one; emission E = 50, solverFreq 2
 #   laserPeak      GaussianPeak (I0, sigma 0.4), 4 rings x 12 sectors,
 #                  steep beam, a = 1 (rays drop below 1% inside the room)
+#   laserPool      two phases (alpha.liquid, alpha.gas read by a readFields
+#                  function object, as v1912 looks them up by name): a
+#                  liquid pool under the beam, localDensityAbsorptionEmission
+#                  and FresnelLaser reflection at the pool surface (the
+#                  reflected rays join the cloud and move in the same pass)
+#   laserDrop      a liquid ball (staircase surface: varied interface
+#                  normals, interpolated to the points and onto the faces
+#                  the rays hit) with Fresnel reflection (nk1, nk2)
 #
-# Must-fail control: the absorptivity x 1.001 in the VelaCFD copy.
+# Must-fail control: the absorptivity x 1.001 in the VelaCFD copy (the
+# liquid's aCoeff in the two-phase cases).
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/heatTransfer/laser_dtrm_validation.sh <build-dir> [work-dir]
 
@@ -83,6 +92,29 @@ radiation() {  # dir body
     printf 'FoamFile { version 2.0; format ascii; class dictionary; object radiationProperties; }\nradiation on;\nradiationModel laserDTRM;\n%s\nscatterModel none;\nsootModel none;\n' \
         "$2" > "$1/constant/radiationProperties"
 }
+phases() {  # dir setFields-source source-settings
+    local c=$1 ph v
+    for ph in liquid gas; do
+        v=0; [ $ph = gas ] && v=1
+        printf 'FoamFile { version 2.0; format ascii; class volScalarField; object alpha.%s; }\ndimensions [0 0 0 0 0 0 0];\ninternalField uniform %s;\nboundaryField { ".*" { type zeroGradient; } }\n' \
+            "$ph" "$v" > "$c/0/alpha.$ph"
+    done
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object setFieldsDict; }\ndefaultFieldValues ( volScalarFieldValue alpha.liquid 0 volScalarFieldValue alpha.gas 1 );\nregions ( %s { %s fieldValues ( volScalarFieldValue alpha.liquid 1 volScalarFieldValue alpha.gas 0 ); } );\n' \
+        "$2" "$3" > "$c/system/setFieldsDict"
+    (cd "$c" && setFields > log.setFieldsPhases 2>&1) || { echo "$c: setFields failed"; exit 1; }
+    fd -entry functions -set '{ readAlpha { type readFields; libs ("libfieldFunctionObjects.so"); fields (alpha.liquid alpha.gas); } }' \
+        "$c/system/controlDict"
+    # v1912's laserDTRM reads phase pairs with the multiphase systems library.
+    fd -entry libs -set '("libIncompressibleMultiphaseSystems.so" "liblaserDTRM.so")' "$c/system/controlDict"
+}
+localDensity='absorptionEmissionModel localDensityAbsorptionEmission;
+localDensityAbsorptionEmissionCoeffs
+{
+    alphaNames (alpha.liquid alpha.gas);
+    aCoeff (0.5 0.02);
+    eCoeff (0 0.01);
+    ECoeff (0 5);
+}'
 absorption() {  # a e E
     printf 'absorptionEmissionModel constantAbsorptionEmission;\nconstantAbsorptionEmissionCoeffs\n{\n    absorptivity absorptivity [0 -1 0 0 0 0 0] %s;\n    emissivity emissivity [0 -1 0 0 0 0 0] %s;\n    E E [1 -1 -3 0 0 0 0] %s;\n}\n' "$1" "$2" "$3"
 }
@@ -130,6 +162,44 @@ laserPower constant 1e5;
 $(absorption 1.0 0 0)"
 cases+=(laserPeak)
 
+c="$WORK/laserPool"
+base "$c"
+phases "$c" boxToCell "box (-1 -1 -1) (11 1.6 11);"
+radiation "$c" "solverFreq 1;
+mode Gaussian;
+sigma 0.5;
+nTheta 8;
+nr 3;
+focalLaserPosition constant (5.1 4.9 4.9);
+laserDirection constant (0.3 -1 0.2);
+focalLaserRadius 1.2;
+laserPower constant 1e5;
+reflectionModel
+(
+    (gas to liquid) { type FresnelLaser; epsilon 2; }
+);
+$localDensity"
+cases+=(laserPool)
+
+c="$WORK/laserDrop"
+base "$c"
+phases "$c" sphereToCell "centre (5.3 0.6 5.4); radius 2.3;"
+radiation "$c" "solverFreq 1;
+mode uniform;
+nTheta 10;
+nr 3;
+focalLaserPosition constant (5.2 4.9 4.8);
+laserDirection constant (0.05 -1 0.08);
+focalLaserRadius 1.8;
+laserPower constant 2e5;
+alphaCut 0.4;
+reflectionModel
+(
+    (gas and liquid) { type Fresnel; FresnelCoeffs { nk1 (1 0); nk2 (2.5 3.2); } }
+);
+$localDensity"
+cases+=(laserDrop)
+
 body() { sed -n '/^\/\/ \* \*/,$p' "$1" | grep -v '^// \*' | sed '/^$/d'; }
 fail=0
 for name in "${cases[@]}"; do
@@ -159,6 +229,7 @@ p = sys.argv[1]
 s = open(p).read()
 s = re.sub(r"(absorptivity absorptivity \[0 -1 0 0 0 0 0\]) ([0-9.e+-]+);",
            lambda m: f"{m.group(1)} {float(m.group(2)) * 1.001!r};", s)
+s = s.replace("aCoeff (0.5 0.02);", "aCoeff (0.5005 0.02);")
 open(p, "w").write(s)
 PY
     "$BUILD/vela" -strict -case "${v}_control" > "${v}_control/log.vela" 2>&1 ||

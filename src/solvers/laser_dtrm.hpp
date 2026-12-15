@@ -11,7 +11,8 @@
 
 namespace vela::solvers {
 
-std::unique_ptr<Radiation> makeLaserDTRM(const fv::FvContext& ctx, const io::Case& c, thermo::FluidThermo& thermo,
-                                         std::ostream& log, const io::Dictionary& dict, long long solverFreq);
+std::unique_ptr<Radiation> makeLaserDTRM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes,
+                                         thermo::FluidThermo& thermo, std::ostream& log, const io::Dictionary& dict,
+                                         long long solverFreq);
 
 }  // namespace vela::solvers

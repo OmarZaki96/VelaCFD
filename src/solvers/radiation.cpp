@@ -2758,7 +2758,7 @@ std::unique_ptr<Radiation> Radiation::New(const fv::FvContext& ctx, const io::Ca
     const long long freq = std::max<long long>(1, d.getOrDefault<std::int64_t>("solverFreq", 1));
     std::unique_ptr<Radiation> r;
     if (model == "laserDTRM")
-        r = makeLaserDTRM(ctx, c, thermo, log, d, freq);
+        r = makeLaserDTRM(ctx, c, schemes, thermo, log, d, freq);
     else if (model == "solarLoad")
         r = std::make_unique<SolarLoad>(ctx, c, log, d, freq);
     else if (model == "viewFactor")
