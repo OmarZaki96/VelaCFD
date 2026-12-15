@@ -149,14 +149,8 @@ for spec in ${MORE_CASES:-}; do
         dlr36) cp "$TUT/combustion/reactingFoam/RAS/DLR_A_LTS/constant/"{reactionsGRI,thermo.compressibleGasGRI} "$c/constant/" ;;
         h2)
           cp -r "$TUT/combustion/chemFoam/h2/chemkin" "$c/"
-          python3 - "$c/constant/thermophysicalProperties" <<'PY'
-import re, sys
-p = sys.argv[1]
-s = open(p).read()
-s = re.sub(r"chemistryReader\s+\w+;", 'chemistryReader chemkinReader;\nCHEMKINFile "<case>/chemkin/chem.inp";\n'
-           'CHEMKINThermoFile "<case>/chemkin/therm.dat";\nCHEMKINTransportFile "<case>/chemkin/transportProperties";', s)
-open(p, "w").write(re.sub(r"\n\s*foamChemistry\w*\s+[^;]*;", "", s))
-PY
+          # (perl: the image has no python3)
+          perl -0777 -pi -e 's/chemistryReader\s+\w+;/chemistryReader chemkinReader;\nCHEMKINFile "<case>\/chemkin\/chem.inp";\nCHEMKINThermoFile "<case>\/chemkin\/therm.dat";\nCHEMKINTransportFile "<case>\/chemkin\/transportProperties";/; s/\n\s*foamChemistry\w*\s+[^;]*;//g' "$c/constant/thermophysicalProperties"
           mv "$c/0/CH4" "$c/0/H2"; sed -i 's/object *CH4;/object H2;/' "$c/0/H2" ;;
         *) echo "unknown mech=$mech"; exit 1 ;;
       esac

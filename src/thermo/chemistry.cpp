@@ -1694,6 +1694,7 @@ scalar Chemistry::deltaTChem(label cell) const { return deltaTChem_.toHost()[sta
 namespace {
 bool chemHostEnabled();
 double envDouble(const char* name, double def);
+int chemWarpMode(int nSpecie);
 }  // namespace
 
 void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
@@ -1746,7 +1747,7 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
     // adaptive ODE solver amplifies up to its tolerance). A100, GRI-Mech
     // counterFlowFlame2D (53 species, 4000 cells): 89.6 ms/step without,
     // 47.1 with 1, 45.0 with 2; aachenBomb (5 species): 82 without, 124 with.
-    static const int warpOpt = static_cast<int>(envDouble("VELA_CHEM_WARP", 0));
+    const int warpOpt = chemWarpMode(n);
     const bool warp = warpOpt > 0 && !euler;
     if (warp) nScalar += teamOdeWork(n, static_cast<int>(reactions_.size()), nTerms_);
     const TeamMech tm{spStart_.data(),  spItems_.data(),    termStart_.data(),  static_cast<int>(entryPos_.size()),
@@ -1962,6 +1963,28 @@ bool chemHostEnabled() {
 double envDouble(const char* name, double def) {
     const char* e = std::getenv(name);
     return e && *e ? std::atof(e) : def;
+}
+
+constexpr int WARP_MIN_SPECIES_DEFAULT = 30;  // A100 sweep: see below
+
+// VELA_CHEM_WARP: 0 one thread per cell, 1 warp per cell with the results
+// of the one-thread integrator, 2 warp per cell over all lanes. Unset: 1
+// in GPU builds for mechanisms of at least VELA_CHEM_WARP_MIN_SPECIES
+// species (default WARP_MIN_SPECIES_DEFAULT), whose cells cost alike and fill
+// a warp's lanes; 0 otherwise (the CPU backend has one lane per cell).
+int chemWarpMode(int nSpecie) {
+    static const int env = [] {
+        const char* e = std::getenv("VELA_CHEM_WARP");
+        return e && *e ? std::atoi(e) : -1;
+    }();
+    if (env >= 0) return env;
+#if defined(VELA_ENABLE_CUDA)
+    static const int minSpecies = static_cast<int>(envDouble("VELA_CHEM_WARP_MIN_SPECIES", WARP_MIN_SPECIES_DEFAULT));
+    return nSpecie >= minSpecies ? 1 : 0;
+#else
+    (void)nSpecie;
+    return 0;
+#endif
 }
 }  // namespace
 
