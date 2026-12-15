@@ -522,6 +522,9 @@ int runFoamFormatConvert(const std::vector<std::string>& argv) {
 
                 // Fields, in the hash-table order of the directory's files.
                 FoamHashOrder objects(128);
+                // The IOobjectList scan warns about files without a header.
+                if (gWrite && fs::is_directory(dir, ec))
+                    warnFilesWithoutHeader(kTool, dir, regionPrefix.empty() ? t.name : t.name + "/" + regionPrefix);
                 for (const std::string& f : foamReadDirFiles(dir)) objects.insert(f);
                 static const std::set<std::string> fieldClasses = {"volScalarField",
                                                                    "volVectorField",

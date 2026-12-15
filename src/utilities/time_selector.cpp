@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <limits>
 #include <ostream>
+#include <string>
 
 #include "vela/io/parser.hpp"
 
@@ -224,11 +225,38 @@ void warnBinaryCompression(const std::string& caseDir, std::ostream& os) {
             }
         }
     }
-    const int from = first < toks.size() ? toks[first].line : 0;
-    const int to = toks.empty() ? 0 : toks.back().line;
+    int from = first < toks.size() ? toks[first].line : 0;
+    int to = toks.empty() ? 0 : toks.back().line;
+    // dictionary::startLineNumber/endLineNumber: the first token of the
+    // first entry and the last token of the last entry, recursing into
+    // sub-dictionaries; included files keep their own line numbers.
+    try {
+        io::ParseOptions po;
+        po.caseDir = caseDir;
+        const io::Dictionary d = io::readDictionary(cdPath, po);
+        auto edge = [](const io::Dictionary& dict, bool last, auto&& self) -> int {
+            const io::Entry* pick = nullptr;
+            for (const io::Entry* e : dict.entries()) {
+                if (!last && !pick) pick = e;
+                if (last) pick = e;
+            }
+            if (!pick) return -1;
+            if (pick->isDict()) return self(pick->dict(), last, self);
+            const io::TokenList& t = pick->stream();
+            return t.empty() ? -1 : (last ? t.back().line : t.front().line);
+        };
+        const int a = edge(d, false, edge), b = edge(d, true, edge);
+        if (a >= 0 && b >= 0) {
+            from = a;
+            to = b;
+        }
+    } catch (const std::exception&) {
+    }
     os << "--> FOAM Warning : \n    From function virtual void Foam::Time::readDict()\n    in file "
           "db/Time/TimeIO.C at line 410\n    Reading \""
-       << fs::absolute(cdPath).lexically_normal().string() << "\" from line " << from << " to line " << to
+       << fs::absolute(cdPath).lexically_normal().string() << "\""
+       << (from < to ? " from line " + std::to_string(from) + " to line " + std::to_string(to)
+                     : " at line " + std::to_string(from))
        << "\n    Disabled binary format compression (inefficient/ineffective)\n";
 }
 
