@@ -219,6 +219,12 @@ public:
         UP_ = UP;
         muP_ = muP;
     }
+    // OpenFOAM v2412's basicKinematicCloud (kinematicParcelFoam): no
+    // collision fields, and UCorrect written with the parcels.
+    void setV2412BasicCloud() {
+        colliding_ = false;
+        writeUCorrect_ = true;
+    }
     // KinematicCloud::evolve for the time step ending at `time`.
     void evolve(double time, double deltaT);
     // Reads the cloud of time directory `timeDir` (lagrangian/<name>/ and
@@ -335,7 +341,8 @@ private:
     Array<int> srcMGid_;  // carrier specie of each srcM component
     Array<label> srcOffsets_, srcList_, srcFill_, srcTot_;
     scalar alphaMax_ = 1;
-    bool colliding_ = true;  // a CollidingCloud (basicKinematicCollidingCloud)
+    bool colliding_ = true;       // a CollidingCloud (basicKinematicCollidingCloud)
+    bool writeUCorrect_ = false;  // v2412 KinematicParcel writes UCorrect
     bool mppicCloud_ = false;
     std::unique_ptr<MPPIC> mppic_;
     std::unique_ptr<PairCollision> collision_;

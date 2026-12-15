@@ -35,6 +35,7 @@
 #                        no fixed level, so p from the initial mass),
 #                        coarsened; the ceiling's lumpedMassWallTemperature
 #                        (not implemented) is a fixed 300 K
+#   hotRoomCompressibleCN  hotRoomCompressible with CrankNicolson 0.9
 #   hotRoomCompressibleOuter  the same with 2 outer correctors and
 #                        relaxation
 #   hotRoomBuoyantKEpsilon  hotRoomCompressible with buoyantKEpsilon
@@ -267,6 +268,15 @@ fd -entry relaxationFactors -set \
 cases+=("hotRoomCompressibleOuter 20")
 app[hotRoomCompressibleOuter]=buoyantPimpleFoam
 fieldList[hotRoomCompressibleOuter]=${fieldList[hotRoomCompressible]}
+
+# Crank-Nicolson (ocCoeff 0.9): ddt(p_rgh) keeps its own ddt0, apart from
+# dpdt's ddt0(p).
+c="$WORK/hotRoomCompressibleCN"
+cp -r "$WORK/hotRoomCompressible" "$c"
+fd -entry ddtSchemes/default -set "CrankNicolson 0.9" "$c/system/fvSchemes"
+cases+=("hotRoomCompressibleCN 20")
+app[hotRoomCompressibleCN]=buoyantPimpleFoam
+fieldList[hotRoomCompressibleCN]=${fieldList[hotRoomCompressible]}
 
 # buoyantKEpsilon (compressible library): the same hotRoom with the buoyancy
 # sources of k and epsilon from g & grad(rho).
@@ -622,7 +632,7 @@ fieldList[hotRoomWallHeatTransfer]=${fieldList[hotRoomCompressible]}
 tol[hotRoomWallHeatTransfer]=1e-6
 sedControl[hotRoomWallHeatTransfer]="0/T s/(alphaWall +uniform +)5;/\\15.005;/"
 
-for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRoomCompressibleRefined hotRoomBuoyantKEpsilon hotRoomBoussinesqEoS hotRadiationRoom radiationRoom \
+for n in buoyantCavity hotRoomCompressible hotRoomCompressibleCN hotRoomCompressibleOuter hotRoomCompressibleRefined hotRoomBuoyantKEpsilon hotRoomBoussinesqEoS hotRadiationRoom radiationRoom \
     hotRadiationRoomFvDOM radiationRoomFvDOM thermocoupleFvDOM thermocouple2DFvDOM; do
     tol[$n]=1e-6
     perturb[$n]="$HERE/../compressible/perturb_mu.py"

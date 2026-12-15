@@ -44,6 +44,9 @@ struct HexRefinementMap {
     };
     std::vector<FaceKind> faceKind;
     std::vector<label> faceMap;
+    // Per new face (empty: none): a copy that negates the source's flux
+    // (scalar surface fields; layer addition's v1912 mapping).
+    std::vector<char> faceFlip;
     std::vector<std::vector<label>> faceSources;
     // Old -> new cell (the cell that keeps an old cell's index; -1 removed).
     std::vector<label> reverseCellMap;

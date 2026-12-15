@@ -70,6 +70,7 @@ bool fixesUdm(const std::string& t) {
                                         "flowRateInletVelocity",
                                         "surfaceNormalFixedValue",
                                         "rotatingWallVelocity",
+                                        "translatingWallVelocity",
                                         "cylindricalInletVelocity",
                                         "swirlFlowRateInletVelocity",
                                         "variableHeightFlowRateInletVelocity",
@@ -94,7 +95,7 @@ VELA_HD inline Tensor outer(const Vec3& a) {
 // ============================================================== set-up
 
 DriftFluxSolver::DriftFluxSolver(const std::string& caseDir, std::ostream& log)
-    : InterSolver(caseDir, log, DeferSetup{true, true}) {
+    : InterSolver(caseDir, log, DeferSetup{true, true, "p_rgh", false, false, MRFUse::full}) {
     if (lts_)
         io::refuse("driftFluxFoamLTS",
                    "local time stepping (localEuler) in driftFluxFoam cases is not implemented yet");
