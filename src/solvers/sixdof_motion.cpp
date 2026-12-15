@@ -278,18 +278,10 @@ struct SixDoFMotion::Impl {
 
 SixDoFMotion::~SixDoFMotion() = default;
 
-SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const std::vector<Vec3>& points0,
-                           const io::Case& cs, const std::string& startTime, const Vec3* gravity)
-    : d_(std::make_unique<Impl>()) {
-    Impl& d = *d_;
-    d.patches = c.get<std::vector<std::string>>("patches");
-    // In a list of motion solvers (dynamicOversetFvMesh's solvers) the
-    // moving cells (the mesh motion reads it) and the published velocity.
-    c.findEntry("cellSet");
-    c.findEntry("cellZone");
-    d.velocityName = c.getOrDefault<std::string>("CofGvelocity", "");
-    d.innerDistance = c.get<scalar>("innerDistance");
-    d.outerDistance = c.get<scalar>("outerDistance");
+namespace {
+// The body: mass, inertia, initial state, solver, constraints, restraints
+// (the sixDoFRigidBodyMotion dictionary; gravity: its g, else `gravity`).
+void readBody(SixDoFMotion::Impl& d, const io::Dictionary& c, const Vec3* gravity, bool readG = true) {
     d.mass = c.get<scalar>("mass");
     {
         const io::Entry* e = c.findEntry("momentOfInertia");
@@ -304,7 +296,7 @@ SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const 
     d.a = readV(c, "acceleration", {0, 0, 0});
     d.pi = readV(c, "angularMomentum", {0, 0, 0});
     d.tau = readV(c, "torque", {0, 0, 0});
-    if (c.found("g"))
+    if (readG && c.found("g"))
         d.g = toV(c.get<Vec3>("g"));
     else if (gravity)
         d.g = toV(*gravity);
@@ -396,6 +388,22 @@ SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const 
             d.restraints.push_back(r);
         }
     }
+}
+}  // namespace
+
+SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const std::vector<Vec3>& points0,
+                           const io::Case& cs, const std::string& startTime, const Vec3* gravity)
+    : d_(std::make_unique<Impl>()) {
+    Impl& d = *d_;
+    d.patches = c.get<std::vector<std::string>>("patches");
+    // In a list of motion solvers (dynamicOversetFvMesh's solvers) the
+    // moving cells (the mesh motion reads it) and the published velocity.
+    c.findEntry("cellSet");
+    c.findEntry("cellZone");
+    d.velocityName = c.getOrDefault<std::string>("CofGvelocity", "");
+    d.innerDistance = c.get<scalar>("innerDistance");
+    d.outerDistance = c.get<scalar>("outerDistance");
+    readBody(d, c, gravity);
     d.x = d.cor0;
     // The initial velocity and angular momentum are kept as given (v1912
     // constrains only the updated ones).
@@ -416,6 +424,51 @@ SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const 
     d.mesh.init(c, d.patches, d.innerDistance, d.outerDistance, mesh, points0, cs, startTime, "sixDoFRigidBodyMotion");
     // The points of the start time (the current state).
     d.updatePoints();
+}
+
+SixDoFMotion::SixDoFMotion(const io::Dictionary& c, BodyOnly, bool readG) : d_(std::make_unique<Impl>()) {
+    Impl& d = *d_;
+    readBody(d, c, nullptr, readG);
+    // v1912: the initial centre of rotation is the initial centre of mass
+    // (a constraint may set it); the state's centre of rotation defaults
+    // to the centre of mass; a restart's dictionary holds the initial
+    // orientation apart from the current one.
+    bool corFromConstraint = false;
+    if (const io::Dictionary* cd = c.findDict("constraints")) {
+        for (const io::Entry* e : cd->entries())
+            if (e->isDict() && cd->findDict(e->keyword())->found("centreOfRotation")) corFromConstraint = true;
+    }
+    if (!corFromConstraint) d.cor0 = d.com0;
+    d.x = readV(c, "centreOfRotation", d.com0);
+    if (c.found("initialOrientation")) d.Q0init = readTensor(c, "initialOrientation");
+    d.Q = c.found("orientation") ? readTensor(c, "orientation") : eye();
+    for (const char* k : {"initialCentreOfMass", "initialCentreOfRotation"}) {
+        if (c.found(k)) io::refuse("dynamicMesh", c.path() + "/" + k + ": not supported in this condition yet");
+    }
+}
+
+void SixDoFMotion::solveBody(double deltaT, const Vec3& fluidForce, const Vec3& fluidMoment, bool firstIter) {
+    d_->solve(deltaT, toV(fluidForce), toV(fluidMoment), firstIter);
+}
+
+Vec3 SixDoFMotion::transformInitial(const Vec3& p) const { return toVec(d_->transformInitial(toV(p))); }
+
+std::vector<std::pair<std::string, std::string>> SixDoFMotion::bodyEntries() const {
+    const Impl& d = *d_;
+    const auto num = [](double v) {
+        char b[40];
+        std::snprintf(b, sizeof b, "%.17g", v);
+        return std::string(b);
+    };
+    const auto vec = [&](const V& v) { return "(" + num(v[0]) + " " + num(v[1]) + " " + num(v[2]) + ")"; };
+    const auto ten = [&](const M& m) {
+        std::string o = "(";
+        for (int i = 0; i < 9; ++i) o += (i ? " " : "") + num(m[i]);
+        return o + ")";
+    };
+    return {{"centreOfRotation", vec(d.x)},      {"orientation", ten(d.Q)},  {"velocity", vec(d.v)},
+            {"acceleration", vec(d.a)},          {"angularMomentum", vec(d.pi)}, {"torque", vec(d.tau)},
+            {"centreOfMass", vec(d.com0)},       {"initialOrientation", ten(d.Q0init)}};
 }
 
 const std::vector<std::string>& SixDoFMotion::patches() const { return d_->patches; }

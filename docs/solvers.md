@@ -273,7 +273,23 @@ as the velocity that reaches it in one step), `waveDisplacement`
 `waveMaker`, `slip`, `fixedNormalSlip` and `zeroGradient`. `p0` is read from
 the condition when written (OpenFOAM v1912 writes it), else taken from the
 patch points at the start; the oscillating velocity and angular conditions
-need a `value` (v1912 evaluates them before `p0` is set without one). The directional diffusivity of a face is `n & (d * n)` for
+need a `value` (v1912 evaluates them before `p0` is set without one). `uniformInterpolatedDisplacement`
+(`field`, `interpolationScheme linear`) blends the point field `field` of
+the two time directories around the current time (`constant` counts as time
+0; directories are found at the start; outside them the end field holds),
+taking its values after its own fixed patches are applied.
+`surfaceSlipDisplacement` (`geometry` of `triSurfaceMesh` surfaces in
+`constant/triSurface`, `followMode nearest|pointNormal|fixedNormal`,
+`projectDirection`, optional `wedgePlane` and `frozenPointsZone`) moves the
+patch points, after the interpolation, onto the surface: the nearest point,
+or the closer hit along the current point normal or `projectDirection`.
+`sixDoFRigidBodyDisplacement` (the body of `sixDoFRigidBodyMotion`:
+`mass`, `momentOfInertia`, `centreOfMass`, restraints, constraints,
+`solver`, `rho`/`rhoInf`, `g`) moves the patch points with a rigid body
+driven by the fluid force on the patch and its own `g`, solved once per
+time step; `uncoupledSixDoFRigidBodyDisplacement` feels no fluid force and
+no gravity. Both write the body state into the condition, so a restart
+continues the motion. The directional diffusivity of a face is `n & (d * n)` for
 its unit normal `n`. The solution is interpolated to the points with
 inverse-distance weights (cell centres for internal points, boundary-face
 centres for points on non-empty patches), the fixed point values are
@@ -1817,7 +1833,7 @@ in solver iteration paths do not hide discretisation differences:
 | sixDoFPointConstraint, sixDoFOrientationConstraint, sixDoFAxisConstraintCrankNicolson, pimpleFoam (rigid body) | the same box: Newmark with the point (and an axis) constraint, Crank-Nicolson with the orientation constraint and with an axis constraint (`voc` 0.6), damped; the start's angular momentum is not along the allowed axes | as above |
 | rigidBodyTree, rigidBodyPrescribedRotation, pimpleFoam (rigid bodies on joints) | the box carrying an arm (rotated transform, Rz and Pa joints) carrying a sphere (Rx), springs and dampers on the children; the box carrying a body spun by `prescribedRotation` (a table of omega, a reference orientation off the body's, `nIter 2`, relaxation) | U, p, phi, meshPhi, Uf and pointDisplacement about 1e-11, the joint state about 1e-12 |
 | rigidBodyNewmark, rigidBodySymplectic, rigidBodyCrankNicolson, pimpleFoam (rigid body on joints) | the same box under `rigidBodyMotion` (rhoInf 1000): Newmark with a cuboid on Px, Pz and Rzyx joints, relaxation, a spring, a linear and a spherical angular damper and `moveMeshOuterCorrectors`; symplectic with a general rigid body (inertia tensor, offset centre of mass, rotated transform) on Pa, Ra and Rz joints and an axial angular spring; Crank-Nicolson with a sphere on Pxyz and Rxyz joints; 10 steps, and a restart from the middle time | U, p, phi, meshPhi, Uf and pointDisplacement agree to about 1e-11, the joint state (`uniform/rigidBodyMotionState`) to about 1e-11 |
-| point mesh-motion conditions, pimpleFoam (moving mesh) | a 2-D box around a square body moved by `angularOscillatingDisplacement` (outer walls `zeroFixedValue`), `angularOscillatingVelocity` (also restarted from OpenFOAM's middle time, reading its `p0`), `oscillatingVelocity`, `waveDisplacement` and `timeVaryingUniformFixedValue` (vector and scalar table files), displacementLaplacian, velocityLaplacian and displacementComponentLaplacian, 20 steps (tests/solvers/point_motion_bc_validation.sh) | U, p, phi, meshPhi and the motion fields agree to about 1e-11 |
+| point mesh-motion conditions, pimpleFoam (moving mesh) | a 2-D box around a square body moved by `angularOscillatingDisplacement` (outer walls `zeroFixedValue`), `angularOscillatingVelocity` (also restarted from OpenFOAM's middle time, reading its `p0`), `oscillatingVelocity`, `waveDisplacement`, `timeVaryingUniformFixedValue` (vector and scalar table files), `uniformInterpolatedDisplacement` (two time directories and `constant`), `surfaceSlipDisplacement` (nearest onto a box surface, pointNormal and fixedNormal onto a curved one) and `sixDoFRigidBodyDisplacement` (coupled, restarted, and uncoupled), displacementLaplacian, velocityLaplacian and displacementComponentLaplacian, 20 steps (tests/solvers/point_motion_bc_validation.sh) | U, p, phi, meshPhi and the motion fields agree to about 1e-11 |
 | movingConeComponent, movingConeVelocity | the cone moved by `displacementComponentLaplacian` (x) and by `velocityLaplacian`, uniform diffusivity, 20 steps | U, p, phi, meshPhi and the motion fields agree to about 5e-9 |
 | movingCone with `moveMeshOuterCorrectors` | both cones with two outer correctors and the mesh moved in each | U, p, phi, meshPhi and the motion fields agree to about 7e-9 (velocityComponentLaplacian) and 5e-9 (displacementLaplacian) |
 | movingCone with `frozenPointsZone` | the displacementLaplacian cone with a 410-point zone at the tip held fixed (the zone changes the fields by 2.5e-2) | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |

@@ -284,6 +284,21 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     services.solver = [this](const std::string& name) -> linalg::LinearSolver& { return linearSolver(name); };
     services.log = [this](const std::vector<linalg::SolverPerformance>& perf) { logSolve(perf, false); };
     services.host = &functionObjectHost();
+    services.deltaT0 = time_->deltaT0();
+    services.patchForce = [this](label patch, const std::string& rhoName, double rhoInf, const Vec3& cofR,
+                                 Vec3& F, Vec3& M) {
+        std::unique_ptr<functionObjects::PatchForces>& pf = bcForces_[patch];
+        if (!pf) {
+            if (!compressible_ && rhoName != "rhoInf" && !forceDensityField()) {
+                throw std::runtime_error("sixDoFRigidBodyDisplacement rho " + rhoName +
+                                         ": this solver has no density field; set \"rho rhoInf;\" and rhoInf");
+            }
+            pf = std::make_unique<functionObjects::PatchForces>(functionObjectHost(), std::vector<label>{patch},
+                                                                rhoName, static_cast<scalar>(rhoInf),
+                                                                forceDensityField());
+        }
+        pf->compute(cofR, F, M);
+    };
     if (motion_->list()) {
         // dynamicMotionSolverListFvMesh: the parts' displacements add up, each
         // part moving the points of its cells. A drivenLinearMotion follows
