@@ -43,6 +43,10 @@ struct WallData {
     // overlapped (1 - mask; OpenFOAM's updateWeightedCoeffs and weighted
     // manipulateMatrix). [nBoundaryFaces]
     Array<scalar> faceWeight;
+    // 1 on the faces of epsilonWallFunction patches with lowReCorrection
+    // (below yPlusLam: epsilon = 2 k nu/y^2, G = 0), empty when no patch
+    // has it. [nBoundaryFaces]
+    Array<scalar> lowRe;
 };
 
 // OpenFOAM's wall functions (epsilon/omegaWallFunction::tolerance_): a
@@ -304,6 +308,9 @@ void epsilonWallFunction(const WallData& wall, const WallFunctionCoeffs& wf, sca
 // epsilon wall functions and wall functions on patches that are not walls.
 std::vector<label> epsilonWallFunctionPatches(io::FieldData& epsData, const fv::FvContext& ctx,
                                               const std::string& model, std::vector<bool>& isWall);
+// Fills wall.lowRe from the epsilonWallFunction patches' lowReCorrection.
+void setLowReCorrection(WallData& wall, const io::FieldData& epsData, const fv::FvContext& ctx,
+                        const std::vector<label>& patches);
 
 // Standard k-epsilon (Launder & Spalding), OpenFOAM kEpsilon, with
 // nutkWallFunction, epsilonWallFunction and kqRWallFunction.

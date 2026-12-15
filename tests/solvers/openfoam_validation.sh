@@ -237,6 +237,14 @@ newCase "$c4" "$WORK/pitzDailyKEpsilon_kLowRe"
 bc "$WORK/pitzDailyKEpsilon_kLowRe" k lowerWall "type kLowReWallFunction; value uniform 1e-3;"
 bc "$WORK/pitzDailyKEpsilon_kLowRe" k upperWall "type kLowReWallFunction; Ceps2 1.8; Ck -0.4; Bk 8.5; C 10; value uniform 1e-3;"
 cases+=("pitzDailyKEpsilon_kLowRe simpleFoam velaSimple 10 U p phi k epsilon nut")
+# epsilonWallFunction lowReCorrection on both walls (simpleFoam bump2D):
+# below yPlusLam epsilon = 2 k nu/y^2 and no production, with
+# nutLowReWallFunction on the lower wall.
+newCase "$c4" "$WORK/pitzDailyKEpsilon_epsLowRe"
+bc "$WORK/pitzDailyKEpsilon_epsLowRe" epsilon lowerWall "type epsilonWallFunction; lowReCorrection on; value uniform 1e-3;"
+bc "$WORK/pitzDailyKEpsilon_epsLowRe" epsilon upperWall "type epsilonWallFunction; lowReCorrection on; value uniform 1e-3;"
+bc "$WORK/pitzDailyKEpsilon_epsLowRe" nut lowerWall "type nutLowReWallFunction; value uniform 0;"
+cases+=("pitzDailyKEpsilon_epsLowRe simpleFoam velaSimple 10 U p phi k epsilon nut")
 # fixedShearStress on the upper wall: the wall velocity that gives the
 # prescribed (kinematic) shear stress with the model's nuEff.
 newCase "$c4" "$WORK/pitzDailyKEpsilon_fixedShearStress"
