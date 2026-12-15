@@ -177,8 +177,10 @@ int runFoamToGMV(const std::vector<std::string>& argv) {
         }
 
         std::ostream& out = std::cout;
-        out << "Create time\n\nCreate mesh " << (region.empty() ? std::string() : region + " ")
-            << "for time = " << startName << "\n\n";
+        out << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        out << "Create mesh " << (region.empty() ? std::string() : region + " ") << "for time = " << startName
+            << "\n\n";
         // instantList: constant (value 0) and the time directories.
         const std::size_t len = times.size() + 1;
         if (len <= 1) {

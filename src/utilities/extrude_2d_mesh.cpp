@@ -38,6 +38,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "field_files.hpp"
 #include "meshed_surface_io.hpp"
 #include "primitive_patch.hpp"
 #include "topo_change.hpp"
@@ -299,7 +300,8 @@ int runExtrude2DMesh(const std::vector<std::string>& argv) {
         const io::ControlDict control = io::readControlDict(caseDir);
         io::WriteOptions wo = control.writeOptions();
         wo.pointsMinPrecision = 0;  // polyMesh::write at writePrecision
-        const std::string startName = io::timeName(control.startTime, control);
+        const StartTime startT = startTimeOf(control, caseDir);
+        const std::string startName = startT.name;
         std::error_code ec;
         for (const auto& e : fs::directory_iterator(root, ec)) {
             if (!e.is_directory()) continue;
@@ -308,7 +310,9 @@ int runExtrude2DMesh(const std::vector<std::string>& argv) {
             if (n == "constant" || n == "system") continue;
             if (fs::exists(e.path() / "polyMesh", ec)) io::refuse(kTool, "a mesh in time directory " + n);
         }
-        std::cout << "Create time\n\nExtruding from " << format << " at time " << startName << "\n";
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Extruding from " << format << " at time " << startName << "\n";
 
         io::ParseOptions po;
         po.caseDir = caseDir;
@@ -563,7 +567,7 @@ int runExtrude2DMesh(const std::vector<std::string>& argv) {
         }
 
         const std::string outTime =
-            overwrite ? std::string("constant") : io::timeName(control.startTime + control.deltaT, control);
+            overwrite ? std::string("constant") : io::timeName(startT.value + control.deltaT, control);
         std::cout << "\nWriting extruded mesh to time = " << (overwrite ? startName : outTime) << "\n\n";
         const fs::path outDir = overwrite ? fs::path(io::polyMeshDir(caseDir)) : root / outTime / "polyMesh";
         const std::string location = overwrite ? "constant/polyMesh" : outTime + "/polyMesh";

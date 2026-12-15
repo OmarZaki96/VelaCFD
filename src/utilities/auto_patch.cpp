@@ -25,6 +25,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "field_files.hpp"
 #include "primitive_patch.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -65,7 +66,8 @@ int runAutoPatch(const std::vector<std::string>& argv) {
         }
         if (args.size() != 1) throw std::runtime_error("expected <featureAngle> (vela autoPatch -help)");
         const io::TokenList tok = io::tokenize(args[0], "featureAngle");
-        if (tok.size() != 1 || !tok[0].isNumber()) throw std::runtime_error("cannot read featureAngle '" + args[0] + "'");
+        if (tok.size() != 1 || !tok[0].isNumber())
+            throw std::runtime_error("cannot read featureAngle '" + args[0] + "'");
         const double featureAngle = tok[0].number();
 
         const fs::path root(caseDir);
@@ -73,20 +75,25 @@ int runAutoPatch(const std::vector<std::string>& argv) {
         const io::ControlDict control = io::readControlDict(caseDir);
         const io::WriteOptions wo = control.writeOptions();
         io::TimeDir start{control.startTime, io::timeName(control.startTime, control)};
-        if (!io::listTimes(caseDir).empty()) start = io::startTimeDir(caseDir, control);
+        {
+            // OpenFOAM's Time: the startTime value itself (startFrom startTime).
+            const StartTime s0 = startTimeOf(control, caseDir);
+            start = io::TimeDir{s0.value, s0.name};
+        }
         std::error_code ec;
         for (const io::TimeDir& td : io::listTimes(caseDir))
             if (fs::exists(root / td.name / regionPath / "polyMesh" / "faces", ec) ||
                 fs::exists(root / td.name / regionPath / "polyMesh" / "faces.gz", ec))
                 io::refuse(kTool, "a mesh in a time directory (" + td.name + "/polyMesh)");
-        std::cout << "Create time\n\nCreate polyMesh " << (region.empty() ? "" : region + " ") << "for time = "
-                  << start.name << "\n\n";
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Create polyMesh " << (region.empty() ? "" : region + " ") << "for time = " << start.name
+                  << "\n\n";
         const std::string pmDir = io::polyMeshDir(caseDir, region);
         io::MeshExtras extras;
         PolyMesh mesh = io::readPolyMesh(pmDir, &extras, false);
         for (const Patch& p : mesh.patches)
-            if (isCoupledPatchType(p.type))
-                io::refuse(kTool, "coupled patch " + p.name + " (type " + p.type + ")");
+            if (isCoupledPatchType(p.type)) io::refuse(kTool, "coupled patch " + p.name + " (type " + p.type + ")");
         if (extras.patches.size() != mesh.patches.size()) {
             extras.patches.resize(mesh.patches.size());
             for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
@@ -98,7 +105,7 @@ int runAutoPatch(const std::vector<std::string>& argv) {
         std::cout << "Mesh read in = 0 s\n\n\n";
 
         const double minCos = std::cos(featureAngle * M_PI / 180.0);
-        std::cout.precision(6);
+        std::cout.precision(control.writePrecision);  // Info precision
         std::cout << "Feature:" << featureAngle << "\nminCos :" << minCos << "\n\n";
 
         const label nInternal = mesh.nInternalFaces();

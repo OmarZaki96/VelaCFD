@@ -93,8 +93,7 @@ public:
         keys_.insert(k);
         auto& b = buckets_[static_cast<std::size_t>(k) & (buckets_.size() - 1)];
         b.insert(b.begin(), k);
-        if (static_cast<double>(keys_.size()) / static_cast<double>(buckets_.size()) > 0.8)
-            resize(2 * buckets_.size());
+        if (static_cast<double>(keys_.size()) / static_cast<double>(buckets_.size()) > 0.8) resize(2 * buckets_.size());
         return true;
     }
     void erase(label k) {
@@ -156,7 +155,8 @@ int runSplitCells(const std::vector<std::string>& argv) {
         const fs::path root(caseDir);
         const io::ControlDict control = io::readControlDict(caseDir);
         const io::WriteOptions wo = control.writeOptions();
-        const std::string startName = io::timeName(control.startTime, control);
+        const StartTime startT = startTimeOf(control, caseDir);
+        const std::string startName = startT.name;
         std::error_code ec;
         for (const auto& e : fs::directory_iterator(root, ec)) {
             if (!e.is_directory()) continue;
@@ -165,7 +165,9 @@ int runSplitCells(const std::vector<std::string>& argv) {
             if (fs::exists(e.path() / "polyMesh" / "points", ec) || fs::exists(e.path() / "polyMesh" / "faces", ec))
                 io::refuse(kTool, "a mesh in time directory " + n);
         }
-        std::cout << "Create time\n\nCreate polyMesh for time = " << startName << "\n\n";
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Create polyMesh for time = " << startName << "\n\n";
         const std::string pmDir = io::polyMeshDir(caseDir);
         io::MeshExtras extras;
         PolyMesh mesh = io::readPolyMesh(pmDir, &extras);

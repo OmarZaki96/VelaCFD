@@ -216,13 +216,16 @@ int runPDRMesh(const std::vector<std::string>& argv) {
         const io::ControlDict control = io::readControlDict(caseDir);
         io::WriteOptions wo = control.writeOptions();
         wo.pointsMinPrecision = 0;  // points at writePrecision
-        const io::TimeDir start = io::startTimeDir(caseDir, control);
+        const StartTime s0 = startTimeOf(control, caseDir);
+        const io::TimeDir start{s0.value, s0.name};
         std::error_code ec;
         for (const io::TimeDir& t : io::listTimes(caseDir))
             if (fs::exists(root / t.name / "polyMesh" / "faces", ec) ||
                 fs::exists(root / t.name / "polyMesh" / "points", ec))
                 io::refuse(kTool, "a mesh in time directory " + t.name);
-        std::cout << "Create time\n\nCreate mesh for time = " << start.name << "\n\n";
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Create mesh for time = " << start.name << "\n\n";
         const std::string pmDir = io::polyMeshDir(caseDir);
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(pmDir, &extras);

@@ -34,6 +34,7 @@
 #include <stdexcept>
 
 #include "face_face_check.hpp"
+#include "field_files.hpp"
 #include "primitive_patch.hpp"
 #include "topo_change.hpp"
 #include "vela/io/case.hpp"
@@ -168,7 +169,8 @@ int runSplitMesh(const std::vector<std::string>& argv) {
         const io::ControlDict control = io::readControlDict(caseDir);
         io::WriteOptions wo = control.writeOptions();
         wo.pointsMinPrecision = 0;
-        const std::string startName = io::timeName(control.startTime, control);
+        const StartTime startT = startTimeOf(control, caseDir);
+        const std::string startName = startT.name;
         std::error_code ec;
         for (const auto& e : fs::directory_iterator(root, ec)) {
             if (!e.is_directory()) continue;
@@ -176,7 +178,9 @@ int runSplitMesh(const std::vector<std::string>& argv) {
             if (n == "constant" || n == "system") continue;
             if (fs::exists(e.path() / "polyMesh", ec)) io::refuse(kTool, "a mesh in time directory " + n);
         }
-        std::cout << "Create time\n\nCreate polyMesh for time = " << startName << "\n\n";
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Create polyMesh for time = " << startName << "\n\n";
         const std::string pmDir = io::polyMeshDir(caseDir);
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
@@ -429,7 +433,7 @@ int runSplitMesh(const std::vector<std::string>& argv) {
         z.flipMap.assign(z.labels.size(), false);
         ox.faceZones.push_back(z);
 
-        const std::string outTime = overwrite ? startName : io::timeName(control.startTime + control.deltaT, control);
+        const std::string outTime = overwrite ? startName : io::timeName(startT.value + control.deltaT, control);
         std::cout << "Writing mesh to " << outTime << "\n\nEnd\n\n";
         const fs::path outDir = overwrite ? fs::path(pmDir) : root / outTime / "polyMesh";
         const std::string location = overwrite ? "constant/polyMesh" : outTime + "/polyMesh";

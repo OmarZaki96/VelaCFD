@@ -31,6 +31,7 @@
 #include <stdexcept>
 
 #include "face_face_check.hpp"
+#include "field_files.hpp"
 #include "primitive_patch.hpp"
 #include "topo_change.hpp"
 #include "vela/io/case.hpp"
@@ -164,8 +165,11 @@ int runAttachMesh(const std::vector<std::string>& argv) {
         const io::ControlDict control = io::readControlDict(caseDir);
         io::WriteOptions wo = control.writeOptions();
         wo.pointsMinPrecision = 0;
-        const io::TimeDir start = io::startTimeDir(caseDir, control);
-        std::cout << "Create time\n\nCreate polyMesh for time = " << start.name << "\n\n";
+        const StartTime s0 = startTimeOf(control, caseDir);
+        const io::TimeDir start{s0.value, s0.name};
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Create polyMesh for time = " << start.name << "\n\n";
 
         // findInstance: the latest time <= start that holds polyMesh/faces.
         std::string inst = "constant";

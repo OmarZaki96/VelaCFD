@@ -130,6 +130,7 @@ int runDeformedGeom(const std::vector<std::string>& argv) {
 
         std::ostream& out = std::cout;
         out << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
         out << "Create mesh " << (region.empty() ? std::string() : region + " ") << "for time = " << start.name
             << "\n\n";
 

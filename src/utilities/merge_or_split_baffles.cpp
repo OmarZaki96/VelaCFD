@@ -112,8 +112,14 @@ int runMergeOrSplitBaffles(const std::vector<std::string>& argv) {
         io::WriteOptions wo = control.writeOptions();
         wo.pointsMinPrecision = 0;  // the mesh is written at writePrecision
         io::TimeDir start{control.startTime, io::timeName(control.startTime, control)};
-        if (!io::listTimes(caseDir).empty()) start = io::startTimeDir(caseDir, control);
-        std::cout << "Create time\n\nCreate mesh for time = " << start.name << "\n\n";
+        {
+            // OpenFOAM's Time: the startTime value itself (startFrom startTime).
+            const StartTime s0 = startTimeOf(control, caseDir);
+            start = io::TimeDir{s0.value, s0.name};
+        }
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Create mesh for time = " << start.name << "\n\n";
 
         const std::string pmDir = io::polyMeshDir(caseDir, region);
         io::MeshExtras extras;

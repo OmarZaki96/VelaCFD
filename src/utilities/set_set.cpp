@@ -639,6 +639,7 @@ int runSetSet(const std::vector<std::string>& args) {
             }
         }
         std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
         if (constantOnly)
             std::cout << "--> VelaCFD Warning:\n    No time specified or available, selecting 'constant'\n";
         std::cout << "Create polyMesh for time = " << S.timeName << "\n\n";

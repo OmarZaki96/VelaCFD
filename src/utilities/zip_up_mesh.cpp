@@ -31,6 +31,7 @@
 #include <string>
 #include <vector>
 
+#include "field_files.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
@@ -59,7 +60,8 @@ label zipCycle(std::vector<std::vector<label>>& faces, const std::vector<Vec3>& 
                const std::vector<label>& neighbour, label nCells, std::vector<label>& problems) {
     const std::vector<std::vector<label>> oldFaces = faces;
     std::vector<std::vector<label>> cells(static_cast<std::size_t>(nCells));
-    for (std::size_t f = 0; f < owner.size(); ++f) cells[static_cast<std::size_t>(owner[f])].push_back(static_cast<label>(f));
+    for (std::size_t f = 0; f < owner.size(); ++f)
+        cells[static_cast<std::size_t>(owner[f])].push_back(static_cast<label>(f));
     for (std::size_t f = 0; f < neighbour.size(); ++f)
         cells[static_cast<std::size_t>(neighbour[f])].push_back(static_cast<label>(f));
     std::vector<std::vector<label>> pFaces(points.size());
@@ -78,7 +80,10 @@ label zipCycle(std::vector<std::vector<label>>& faces, const std::vector<Vec3>& 
             for (const Edge& e : faceEdges(oldFaces[static_cast<std::size_t>(fi)])) {
                 bool found = false;
                 for (const Edge& c : cellEdges)
-                    if (sameEdge(c, e)) { found = true; break; }
+                    if (sameEdge(c, e)) {
+                        found = true;
+                        break;
+                    }
                 if (!found) cellEdges.push_back(e);
             }
             for (label p : oldFaces[static_cast<std::size_t>(fi)])
@@ -88,7 +93,10 @@ label zipCycle(std::vector<std::vector<label>>& faces, const std::vector<Vec3>& 
         for (label fi : curFaces)
             for (const Edge& e : faceEdges(oldFaces[static_cast<std::size_t>(fi)]))
                 for (std::size_t k = 0; k < cellEdges.size(); ++k)
-                    if (sameEdge(cellEdges[k], e)) { ++edgeUsage[k]; break; }
+                    if (sameEdge(cellEdges[k], e)) {
+                        ++edgeUsage[k];
+                        break;
+                    }
         std::vector<Edge> single;
         for (std::size_t k = 0; k < cellEdges.size(); ++k) {
             if (edgeUsage[k] == 1) {
@@ -137,12 +145,22 @@ label zipCycle(std::vector<std::vector<label>>& faces, const std::vector<Vec3>& 
                         if (used[a]) continue;
                         const label s0 = single[a].first, s1 = single[a].second;
                         if (!blockHead) {
-                            if (chain.front() == s0) { chain.push_front(s1); used[a] = 1; }
-                            else if (chain.front() == s1) { chain.push_front(s0); used[a] = 1; }
+                            if (chain.front() == s0) {
+                                chain.push_front(s1);
+                                used[a] = 1;
+                            } else if (chain.front() == s1) {
+                                chain.push_front(s0);
+                                used[a] = 1;
+                            }
                         }
                         if (!blockTail && !used[a]) {
-                            if (chain.back() == s0) { chain.push_back(s1); used[a] = 1; }
-                            else if (chain.back() == s1) { chain.push_back(s0); used[a] = 1; }
+                            if (chain.back() == s0) {
+                                chain.push_back(s1);
+                                used[a] = 1;
+                            } else if (chain.back() == s1) {
+                                chain.push_back(s0);
+                                used[a] = 1;
+                            }
                         }
                         blocked(chain.front(), chain.back(), blockHead, blockTail);
                         if (chain.front() == chain.back()) {
@@ -193,7 +211,10 @@ label zipCycle(std::vector<std::vector<label>>& faces, const std::vector<Vec3>& 
             for (label fi : sharing) {
                 bool changes = false;
                 for (const Edge& e : faceEdges(oldFaces[static_cast<std::size_t>(fi)]))
-                    if (sameEdge(e, testEdge)) { changes = true; break; }
+                    if (sameEdge(e, testEdge)) {
+                        changes = true;
+                        break;
+                    }
                 if (!changes) continue;
                 ++nChanged;
                 std::vector<label>& nf = faces[static_cast<std::size_t>(fi)];
@@ -254,15 +275,16 @@ int runZipUpMesh(const std::vector<std::string>& argv) {
         const io::ControlDict control = io::readControlDict(caseDir);
         io::WriteOptions wo = control.writeOptions();
         wo.pointsMinPrecision = 0;  // the mesh is written at writePrecision
-        io::TimeDir start{control.startTime, io::timeName(control.startTime, control)};
-        if (!io::listTimes(caseDir).empty()) start = io::startTimeDir(caseDir, control);
+        const StartTime start = startTimeOf(control, caseDir);
         std::error_code ec;
         for (const io::TimeDir& td : io::listTimes(caseDir))
             if (fs::exists(root / td.name / regionPath / "polyMesh" / "faces", ec) ||
                 fs::exists(root / td.name / regionPath / "polyMesh" / "faces.gz", ec))
                 io::refuse(kTool, "a mesh in a time directory (" + td.name + "/polyMesh)");
-        std::cout << "Create time\n\nCreate polyMesh " << (region.empty() ? "" : region + " ") << "for time = "
-                  << start.name << "\n\n";
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Create polyMesh " << (region.empty() ? "" : region + " ") << "for time = " << start.name
+                  << "\n\n";
         const std::string pmDir = io::polyMeshDir(caseDir, region);
         io::MeshExtras extras;
         PolyMesh mesh = io::readPolyMesh(pmDir, &extras, false);

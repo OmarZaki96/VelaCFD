@@ -244,15 +244,14 @@ std::vector<std::string> selectTimes(const std::string& caseDir, const io::Contr
 }
 
 StartTime startTimeOf(const io::ControlDict& control, const std::string& caseDir) {
-    StartTime s{io::timeName(control.startTime, control), control.startTime};
-    if (control.startFrom == "firstTime" || control.startFrom == "latestTime") {
-        const auto times = io::listTimes(caseDir);
-        if (!times.empty()) {
-            const io::TimeDir& t = control.startFrom == "firstTime" ? times.front() : times.back();
-            s = {t.name, t.value};
-        }
-    }
-    return s;
+    if (control.startFrom != "firstTime" && control.startFrom != "latestTime")
+        return {io::timeName(control.startTime, control), control.startTime};
+    // Time::setControls: the startTime entry is not read; without time
+    // directories (constant counts as 0) the time stays 0.
+    const auto times = io::listTimes(caseDir);
+    double v = 0;
+    if (!times.empty()) v = control.startFrom == "firstTime" ? times.front().value : times.back().value;
+    return {io::timeName(v, control), v};
 }
 
 std::vector<double> constantOf(const io::TokenList& t, int nc) {
@@ -1590,6 +1589,13 @@ void printOptimisationSwitches(const io::ControlDict& control, const char* tool)
         static const std::set<std::string> registered = {"overset", "dynamicOversetFvMesh", "cellVolumeWeight"};
         std::cout << "Overriding DebugSwitches according to controlDict\n";
         for (const io::Entry* e : ds->entries()) {
+            // Compressible turbulence/thermo types live in libraries a
+            // utility does not link: unregistered unless controlDict loads
+            // libraries.
+            if (!e->isDict() && e->keyword().rfind("compressible::", 0) == 0 && !control.dict.findEntry("libs")) {
+                std::cout << "    " << e->keyword() << " (unregistered)\n";
+                continue;
+            }
             if (e->isDict() || !registered.count(e->keyword()))
                 io::refuse(tool,
                            "DebugSwitches entry " + e->keyword() + " (whether OpenFOAM registers it is not known)");

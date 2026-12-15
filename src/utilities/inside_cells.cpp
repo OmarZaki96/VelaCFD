@@ -65,7 +65,9 @@ int runInsideCells(const std::vector<std::string>& argv) {
         if (!io::listTimes(caseDir).empty()) timeName = io::startTimeDir(caseDir, control).name;
 
         const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(caseDir));
-        std::cout << "Create time\n\nCreate polyMesh for time = " << timeName << "\n\n";
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Create polyMesh for time = " << timeName << "\n\n";
         std::cout << "Reading surface from \"" << surfName << "\"\n";
         const TriSurfaceData surf = readTriSurface(surfName, kTool);
 

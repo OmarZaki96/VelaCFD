@@ -93,7 +93,8 @@ int runRefineWallLayer(const std::vector<std::string>& argv) {
         const fs::path root(caseDir);
         const io::ControlDict control = io::readControlDict(caseDir);
         const io::WriteOptions wo = control.writeOptions();
-        const std::string startName = io::timeName(control.startTime, control);
+        const StartTime startT = startTimeOf(control, caseDir);
+        const std::string startName = startT.name;
         std::error_code ec;
         for (const auto& e : fs::directory_iterator(root, ec)) {
             if (!e.is_directory()) continue;
@@ -102,7 +103,9 @@ int runRefineWallLayer(const std::vector<std::string>& argv) {
             if (fs::exists(e.path() / "polyMesh" / "points", ec) || fs::exists(e.path() / "polyMesh" / "faces", ec))
                 io::refuse(kTool, "a mesh in time directory " + n);
         }
-        std::cout << "Create time\n\nCreate polyMesh for time = " << startName << "\n\n";
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Create polyMesh for time = " << startName << "\n\n";
         const std::string pmDir = io::polyMeshDir(caseDir);
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
@@ -252,7 +255,7 @@ int runRefineWallLayer(const std::vector<std::string>& argv) {
                                         std::vector<char>(ext.points.size(), 0));
         std::cout << "Finished refining\n";
 
-        const std::string outTime = overwrite ? startName : io::timeName(control.startTime + control.deltaT, control);
+        const std::string outTime = overwrite ? startName : io::timeName(startT.value + control.deltaT, control);
         fs::path outDir;
         std::string location;
         if (overwrite) {

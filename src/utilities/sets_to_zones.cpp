@@ -85,13 +85,19 @@ int runSetsToZones(const std::vector<std::string>& argv) {
         const io::ControlDict control = io::readControlDict(caseDir);
         const io::WriteOptions wo = control.writeOptions();
         io::TimeDir start{control.startTime, io::timeName(control.startTime, control)};
-        if (!io::listTimes(caseDir).empty()) start = io::startTimeDir(caseDir, control);
+        {
+            // OpenFOAM's Time: the startTime value itself (startFrom startTime).
+            const StartTime s0 = startTimeOf(control, caseDir);
+            start = io::TimeDir{s0.value, s0.name};
+        }
         const fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
         std::error_code ec;
         for (const auto& t : io::listTimes(caseDir))
             if (t.value <= start.value && fs::exists(fs::path(caseDir) / t.name / regionPath / "polyMesh", ec))
                 io::refuse(kTool, "a mesh in a time directory (" + t.name + "/polyMesh)");
-        std::cout << "Create time\n\nCreate polyMesh for time = " << start.name << "\n\n";
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Create polyMesh for time = " << start.name << "\n\n";
 
         const std::string pmDir = io::polyMeshDir(caseDir, region);
         io::MeshExtras extras;

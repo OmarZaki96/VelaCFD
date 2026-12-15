@@ -367,6 +367,7 @@ int convert(const std::vector<std::string>& argv, const bool partsMode) {
         if (partsMode) {
             out << "Initial memory " << mem0 << " kB\n";
             out << "Create time\n\n";
+            printOptimisationSwitches(control, kTool);
             if (control.writeCompression && control.writeFormat == "binary") warnBinaryCompression(caseDir, out);
             out << log.str();
             out << "Create mesh " << (region.empty() ? std::string() : region + " ") << "for time = " << times[0].name
@@ -569,6 +570,7 @@ int convert(const std::vector<std::string>& argv, const bool partsMode) {
         }
         out << "Initial memory " << mem0 << " kB\n";
         out << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
         if (control.writeCompression && control.writeFormat == "binary") warnBinaryCompression(caseDir, out);
         out << log.str();
         out << "Create mesh " << (region.empty() ? std::string() : region + " ") << "for time = " << times[0].name

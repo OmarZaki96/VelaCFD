@@ -333,6 +333,7 @@ int runTransformPoints(const std::vector<std::string>& argv) {
             now = {t, io::timeName(t, control)};
         }
         std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
 
         // The points: the latest instance at or before the time.
         fs::path instance = "constant";
@@ -491,6 +492,7 @@ int runRotateMesh(const std::vector<std::string>& argv) {
                 fs::exists(root / td.name / "polyMesh" / "faces.gz", ec))
                 io::refuse(tool, "a mesh topology in a time directory (" + td.name + "/polyMesh)");
         std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, tool);
 
         fs::path instance = "constant";
         for (const io::TimeDir& td : io::listTimes(caseDir))
@@ -546,6 +548,7 @@ int runRotateMesh(const std::vector<std::string>& argv) {
         for (const std::string& tn : times) {
             std::cout << "Time = " << tn << "\n";
             const fs::path tdir = root / tn;
+            warnFilesWithoutHeader(tool, tdir, tn);
             // IOobjectList of the time: readdir order into 128 buckets.
             FoamHashOrder objs(128);
             std::map<std::string, std::string> cls;
@@ -571,6 +574,11 @@ int runRotateMesh(const std::vector<std::string>& argv) {
                 for (const auto& n : names)
                     if (cls[n] == k) sel.insert(n);
                 for (const auto& n : sel.keys()) {
+                    // Reading a field on AMI patches builds the AMI weights,
+                    // whose log OpenFOAM prints (not reproduced).
+                    for (const Patch& p : mesh.patches)
+                        if (p.type == "cyclicAMI" || p.type == "cyclicACMI" || p.type == "cyclicPeriodicAMI")
+                            io::refuse(tool, "fields on a mesh with " + p.type + " patch " + p.name);
                     std::cout << "    Rotating " << n << "\n";
                     const std::string path = (tdir / n).string();
                     if (std::string(k).find("SphericalTensor") != std::string::npos)
@@ -632,7 +640,9 @@ int runFlattenMesh(const std::vector<std::string>& argv) {
             if (fs::exists(root / td.name / "polyMesh" / "faces", ec) ||
                 fs::exists(root / td.name / "polyMesh" / "faces.gz", ec))
                 io::refuse(tool, "a mesh topology in a time directory (" + td.name + "/polyMesh)");
-        std::cout << "Create time\n\nCreate polyMesh for time = " << now.name << "\n\n";
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, tool);
+        std::cout << "Create polyMesh for time = " << now.name << "\n\n";
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(caseDir), &extras, false);
 

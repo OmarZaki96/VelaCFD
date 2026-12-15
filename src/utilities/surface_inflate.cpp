@@ -49,6 +49,7 @@
 #include "foam_octree.hpp"
 #include "foam_tri_geometry.hpp"
 #endif
+#include "field_files.hpp"
 #include "primitive_patch.hpp"
 #include "tri_surface_io.hpp"
 #include "vela/io/case.hpp"
@@ -219,7 +220,8 @@ int runSurfaceInflate(const std::vector<std::string>& argv) {
         if (ext != "obj" && ext != "stl" && ext != "stlb" && ext != "vtk")
             io::refuse(kTool, "surface format ." + ext + " is not supported yet");
         const TriSurfaceData data = readTriSurface((root / "constant" / "triSurface" / inputName).string(), kTool);
-        const std::string startName = io::timeName(control.startTime, control);
+        const StartTime startT = startTimeOf(control, caseDir);
+        const std::string startName = startT.name;
         if (fs::exists(root / startName / "triSurface" / "scale") ||
             fs::exists(root / startName / "triSurface" / "scale.gz"))
             io::refuse(kTool, "reading a scale field (" + startName + "/triSurface/scale)");

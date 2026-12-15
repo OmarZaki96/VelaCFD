@@ -121,7 +121,9 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                 io::refuse(kTool, "a mesh in time directory " + n);
         }
 
-        std::cout << "Create time\n\nCreate mesh for time = " << startName << "\n\n";
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Create mesh for time = " << startName << "\n\n";
         const std::string pmDir = io::polyMeshDir(caseDir, region);
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(pmDir, &extras);

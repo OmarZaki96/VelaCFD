@@ -38,6 +38,7 @@
 #include "foam_octree.hpp"
 #include "foam_tri_geometry.hpp"
 #endif
+#include "field_files.hpp"
 #include "primitive_patch.hpp"
 #include "tri_surface_io.hpp"
 #include "vela/io/case.hpp"
@@ -112,7 +113,11 @@ int runSurfaceToPatch(const std::vector<std::string>& argv) {
         io::WriteOptions wo = control.writeOptions();
         wo.pointsMinPrecision = 0;
         io::TimeDir start{control.startTime, io::timeName(control.startTime, control)};
-        if (!io::listTimes(caseDir).empty()) start = io::startTimeDir(caseDir, control);
+        {
+            // OpenFOAM's Time: the startTime value itself (startFrom startTime).
+            const StartTime s0 = startTimeOf(control, caseDir);
+            start = io::TimeDir{s0.value, s0.name};
+        }
         std::error_code ec;
         for (const io::TimeDir& td : io::listTimes(caseDir))
             if (fs::exists(root / td.name / "polyMesh" / "faces", ec) ||

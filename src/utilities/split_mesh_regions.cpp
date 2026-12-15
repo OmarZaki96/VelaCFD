@@ -129,8 +129,14 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
         // whose fields are written as time 0.
         const double t0 = control.startFrom == "startTime" ? control.startTime : 0.0;
         io::TimeDir start{t0, io::timeName(t0, control)};
-        if (!io::listTimes(caseDir).empty()) start = io::startTimeDir(caseDir, control);
-        std::cout << "Create time\n\nCreate mesh for time = " << start.name << "\n\n";
+        {
+            // OpenFOAM's Time: the startTime value itself (startFrom startTime).
+            const StartTime s0 = startTimeOf(control, caseDir);
+            start = io::TimeDir{s0.value, s0.name};
+        }
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, "splitMeshRegions");
+        std::cout << "Create mesh for time = " << start.name << "\n\n";
 
         const std::string pmDir = io::polyMeshDir(caseDir);
         io::MeshExtras extras;

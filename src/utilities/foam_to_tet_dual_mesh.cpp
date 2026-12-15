@@ -120,6 +120,7 @@ int runFoamToTetDualMesh(const std::vector<std::string>& argv) {
         io::Case c(caseDir);
         refuseControlDictLibs(caseDir, kTool, c.parseOptions());
         std::cout << "Create time\n\n";
+        printOptimisationSwitches(io::readControlDict(caseDir), kTool);
 
         // Times as Time::findTimes lists them: constant, then numeric times.
         std::vector<io::TimeDir> times{{0.0, "constant"}};

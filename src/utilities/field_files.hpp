@@ -205,8 +205,8 @@ bool validFileName(const std::string& s);
 void warnFilesWithoutHeader(const char* tool, const std::filesystem::path& dir, const std::string& location);
 
 // The time OpenFOAM's Time starts at: startFrom firstTime/latestTime ->
-// that time directory (when there is one); startTime -> the startTime
-// value, whether or not its directory exists.
+// that time directory (0 when there is none, whatever startTime says);
+// startTime -> the startTime value, whether or not its directory exists.
 struct StartTime {
     std::string name;
     double value = 0;

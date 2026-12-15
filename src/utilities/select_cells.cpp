@@ -111,10 +111,16 @@ int runSelectCells(const std::vector<std::string>& argv) {
         const io::ControlDict control = io::readControlDict(caseDir);
         io::WriteOptions wo = control.writeOptions();
         io::TimeDir start{control.startTime, io::timeName(control.startTime, control)};
-        if (!io::listTimes(caseDir).empty()) start = io::startTimeDir(caseDir, control);
+        {
+            // OpenFOAM's Time: the startTime value itself (startFrom startTime).
+            const StartTime s0 = startTimeOf(control, caseDir);
+            start = io::TimeDir{s0.value, s0.name};
+        }
         std::ostream& os = std::cout;
         os.precision(6);
-        os << "Create time\n\nCreate polyMesh for time = " << start.name << "\n\n";
+        os << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        os << "Create polyMesh for time = " << start.name << "\n\n";
         std::string inst = "constant";
         for (const io::TimeDir& t : io::listTimes(caseDir))
             if (t.value <= start.value && fs::exists(root / t.name / "polyMesh" / "faces")) inst = t.name;

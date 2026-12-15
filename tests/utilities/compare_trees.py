@@ -34,7 +34,10 @@ def unbinary(b):
         data = b[s0:s0 + n * k]
         if all(32 <= c < 127 or c in (9, 10, 13) for c in data):  # an ASCII list such as 1(wall)
             i = s0; continue
-        vals = struct.unpack('<%di' % n, data) if k == 4 else struct.unpack('<%dd' % (n * k // 8), data)
+        if len(data) != n * k:
+            i = s0; continue
+        # 8-byte multiples are doubles, else labels (e.g. 12 = triFace).
+        vals = struct.unpack('<%dd' % (n * k // 8), data) if k % 8 == 0 else struct.unpack('<%di' % (n * k // 4), data)
         out.append(' @@BIN%d@@ ' % len(lists)); lists.append([repr(v) for v in vals])
         i = s0 + n * k
     out.append(b[i:].decode('utf-8', 'replace'))

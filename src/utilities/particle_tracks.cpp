@@ -48,6 +48,9 @@
 
 namespace vela::utilities {
 
+// From field_files.hpp (not included: its FieldKind clashes with ours).
+void printOptimisationSwitches(const io::ControlDict& control, const char* tool);
+
 namespace fs = std::filesystem;
 
 #ifdef VELA_SINGLE_PRECISION
@@ -213,7 +216,9 @@ int runSteadyParticleTracks(const std::vector<std::string>& argv) {
         const std::vector<std::string> userFields = props.get<std::vector<std::string> >("fields");
 
         std::ostream& out = std::cout;
-        out << "Create time\n\n" << tlog.str() << "Create mesh for time = " << startName << "\n\n";
+        out << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        out << tlog.str() << "Create mesh for time = " << startName << "\n\n";
         const fs::path vtkPath = rootName / "VTK";
         fs::create_directories(vtkPath);
         for (const io::TimeDir& t : times) {
@@ -421,7 +426,9 @@ int runParticleTracks(const std::vector<std::string>& argv) {
         if (sampleFrequency <= 0) io::refuse(kTool, "sampleFrequency below 1 (OpenFOAM divides by it)");
 
         std::ostream& out = std::cout;
-        out << "Create time\n\n" << tlog.str() << "Create mesh for time = " << startName << "\n\n";
+        out << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        out << tlog.str() << "Create mesh for time = " << startName << "\n\n";
         out << "Scanning times to determine track data for cloud " << cloud << "\n\n";
         std::vector<std::vector<Parcel> > clouds;
         std::vector<label> maxIds(1, -1);

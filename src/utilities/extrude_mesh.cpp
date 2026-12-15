@@ -25,6 +25,7 @@
 #include <stdexcept>
 #include <tuple>
 
+#include "field_files.hpp"
 #include "meshed_surface_io.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/lexer.hpp"
@@ -160,7 +161,9 @@ int extrudeSurface(const io::Dictionary& dict, const fs::path& root, const std::
     if (fs::path(surfName).is_relative()) surfName = (root / surfName).string();
     const std::string ext = msurf::extOf(surfName);
     if (ext != "vtk" && ext != "obj" && ext != "stl") io::refuse(kTool, "surface format ." + ext);
-    std::cout << "Create time\n\nCreate mesh for time = 0\n\nSelecting extrudeModel " << model
+    std::cout << "Create time\n\n";
+    printOptimisationSwitches(io::readControlDict(caseDir), kTool);
+    std::cout << "Create mesh for time = 0\n\nSelecting extrudeModel " << model
               << "\nExtruding from surface using model " << model << "\n";
     const std::string raw = io::readFileContents(surfName);
     msurf::MeshedSurface surf = ext == "vtk"   ? msurf::readMeshedVtk(raw, surfName, kTool)
@@ -459,7 +462,9 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         const label nLayers = model == "wedge" ? 1 : dict.getOrDefault<label>("nLayers", 1);
         const double ratio = dict.getOrDefault<double>("expansionRatio", 1.0);
 
-        std::cout << "Create time\n\nCreate mesh for time = 0\n\nSelecting extrudeModel " << model << "\n";
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(io::readControlDict(caseDir), kTool);
+        std::cout << "Create mesh for time = 0\n\nSelecting extrudeModel " << model << "\n";
         io::MeshExtras extras;
         const std::string srcMeshDir = io::polyMeshDir(src);
         // (constructFrom mesh: OpenFOAM writes dummy fvSchemes/fvSolution

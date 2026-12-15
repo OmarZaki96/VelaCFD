@@ -190,7 +190,9 @@ int runFoamDataToFluent(const std::vector<std::string>& argv) {
         }
 
         std::ostream& out = std::cout;
-        out << "Create time\n\n" << tlog.str();
+        out << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        out << tlog.str();
         out << "Create mesh " << (region.empty() ? std::string() : region + " ") << "for time = " << startName
             << "\n\n";
         fs::create_directories(root / "fluentInterface");

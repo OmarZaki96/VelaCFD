@@ -163,7 +163,9 @@ int runSingleCellMesh(const std::vector<std::string>& argv) {
             if (isCoupledPatchType(p.type) && p.type != "cyclic")
                 io::refuse(kTool, "coupled patch " + p.name + " (" + p.type + ")");
 
-        std::cout << "Create time\n\nCreate mesh for time = " << times[0].name << "\n\n";
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Create mesh for time = " << times[0].name << "\n\n";
         std::cout << "Creating singleCell mesh\n\n";
 
         // The single-cell mesh.

@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "field_files.hpp"
 #include "time_selector.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
@@ -283,9 +284,7 @@ std::string protectDirectives(const std::string& text, const std::string& path, 
             continue;
         }
         if (t.type != io::Token::Type::Directive) continue;
-        auto refuse = [&](const std::string& why) {
-            io::refuse(kTool, path + ": #" + t.text + " " + why);
-        };
+        auto refuse = [&](const std::string& why) { io::refuse(kTool, path + ": #" + t.text + " " + why); };
         if (i > 0 && toks[i - 1].line == t.line) refuse("after other text on its line");
         if (i + 1 >= toks.size() || toks[i + 1].line != t.line) refuse("with nothing after it on its line");
         if (t.line < 1 || static_cast<std::size_t>(t.line) > lines.size()) refuse("(line not found)");
@@ -323,14 +322,16 @@ std::string restoreDirectives(const std::string& written, const std::vector<std:
         bool replaced = false;
         if (at != std::string::npos && line.compare(at, 15, "__velaDirective") == 0) {
             std::size_t q = at + 15, n = 0;
-            while (q < line.size() && std::isdigit(static_cast<unsigned char>(line[q]))) n = n * 10 + static_cast<std::size_t>(line[q++] - '0');
+            while (q < line.size() && std::isdigit(static_cast<unsigned char>(line[q])))
+                n = n * 10 + static_cast<std::size_t>(line[q++] - '0');
             const std::size_t rest = line.find_first_not_of(" \t;", q);
             if (q > at + 15 && rest == std::string::npos && n < raw.size()) {
                 if (!raw[n].empty() && raw[n][0] == '\x01') {
                     // writeKeyword: indented, quoted, padded to column 16.
                     const std::string kw = raw[n].substr(1);
                     const long pad = std::max(1L, 16L - static_cast<long>(kw.size()) - 2L);
-                    out += line.substr(0, at) + "\"" + kw + "\"" + std::string(static_cast<std::size_t>(pad), ' ') + ";";
+                    out +=
+                        line.substr(0, at) + "\"" + kw + "\"" + std::string(static_cast<std::size_t>(pad), ' ') + ";";
                 } else {
                     out += raw[n];
                 }
@@ -391,6 +392,7 @@ int runFoamFormatConvert(const std::vector<std::string>& argv) {
         if (noConstant) std::cout << "Excluding the constant directory.\n\n";
         std::cout << "Create time\n\n";
         const io::ControlDict control = io::readControlDict(caseDir);
+        printOptimisationSwitches(control, kTool);
         Format fmt;
         fmt.binary = control.writeFormat == "binary";
         fmt.precision = control.writePrecision;

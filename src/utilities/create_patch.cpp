@@ -35,6 +35,7 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include "field_files.hpp"
 #include "vela/core/tensor.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -141,9 +142,14 @@ int runCreatePatch(const std::vector<std::string>& argv) {
         const io::ControlDict control = io::readControlDict(caseDir);
         const io::WriteOptions wo = control.writeOptions();
         io::TimeDir start{control.startTime, io::timeName(control.startTime, control)};
-        if (!io::listTimes(caseDir).empty()) start = io::startTimeDir(caseDir, control);
+        {
+            // OpenFOAM's Time: the startTime value itself (startFrom startTime).
+            const StartTime s0 = startTimeOf(control, caseDir);
+            start = io::TimeDir{s0.value, s0.name};
+        }
 
         std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, "createPatch");
         const std::string pmDir = io::polyMeshDir(caseDir, region);
         io::MeshExtras extras;
         // Not validated: meshes from extrudeMesh may not be upper-triangular

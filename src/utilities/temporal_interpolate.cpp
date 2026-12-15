@@ -309,6 +309,7 @@ int runTemporalInterpolate(const std::vector<std::string>& argv) {
 
         std::ostream& out = std::cout;
         out << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
         if (c.wo.binary && c.wo.compress) {
             warnBinaryCompression(caseDir, out);
             c.wo.compress = false;

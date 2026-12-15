@@ -61,14 +61,15 @@ int runRefinementLevel(const std::vector<std::string>& argv) {
         const fs::path root(caseDir);
         const io::ControlDict control = io::readControlDict(caseDir);
         const io::WriteOptions wo = control.writeOptions();
-        io::TimeDir start{control.startTime, io::timeName(control.startTime, control)};
-        if (!io::listTimes(caseDir).empty()) start = io::startTimeDir(caseDir, control);
+        const StartTime start = startTimeOf(control, caseDir);
         std::error_code ec;
         for (const io::TimeDir& td : io::listTimes(caseDir))
             if (fs::exists(root / td.name / "polyMesh" / "faces", ec) ||
                 fs::exists(root / td.name / "polyMesh" / "faces.gz", ec))
                 io::refuse(kTool, "a mesh in a time directory (" + td.name + "/polyMesh)");
-        std::cout << "Create time\n\nCreate polyMesh for time = " << start.name << "\n\n";
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Create polyMesh for time = " << start.name << "\n\n";
         const std::string pmDir = io::polyMeshDir(caseDir);
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(pmDir, &extras, false);
@@ -79,7 +80,7 @@ int runRefinementLevel(const std::vector<std::string>& argv) {
         std::cout << "Dividing cells into bins depending on cell volume.\nThis will correspond to refinement levels "
                      "for a mesh with only 2x2x2 refinement\nThe upper range for every bin is always 1.1 times the "
                      "lower range to allow for some truncation error.\n\n";
-        std::cout.precision(6);
+        std::cout.precision(control.writePrecision);  // Info precision
         const MeshGeometry geo = computeGeometry(mesh);
         const std::size_t nCells = static_cast<std::size_t>(mesh.nCells);
         if (nCells == 0) io::refuse(kTool, "a mesh without cells");

@@ -181,8 +181,14 @@ int runStitchMesh(const std::vector<std::string>& argv) {
         wo.precision = std::max(10, wo.precision > 0 ? wo.precision : 6);
         wo.pointsMinPrecision = 0;
         io::TimeDir start{control.startTime, io::timeName(control.startTime, control)};
-        if (!io::listTimes(caseDir).empty()) start = io::startTimeDir(caseDir, control);
-        std::cout << "Create time\n\nCreate mesh for time = " << start.name << "\n\n";
+        {
+            // OpenFOAM's Time: the startTime value itself (startFrom startTime).
+            const StartTime s0 = startTimeOf(control, caseDir);
+            start = io::TimeDir{s0.value, s0.name};
+        }
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Create mesh for time = " << start.name << "\n\n";
         std::string inst = "constant";
         for (const io::TimeDir& t : io::listTimes(caseDir))
             if (t.value <= start.value && fs::exists(root / t.name / "polyMesh" / "faces")) inst = t.name;
