@@ -940,6 +940,8 @@ setFunctions "$pm" '    mom { type momentum; libs ("libfieldFunctionObjects.so")
     ens1 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U k UNear); }
     ens2 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U); format binary; patches (inlet outlet); }
     ens3 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields ("(k|epsilon|omega)" "UN.*"); format ascii; }
+    vtk4 { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (U p); format ascii; writeIds yes; interpolate yes;
+        selection { a { action use; source sphere; origin (0.05 0 0); radius 0.03; } b { action subtract; source box; box (0.04 -1 -1) (0.06 1 1); } c { action add; source cylinder; p1 (0.2 0 -1); p2 (0.2 0 1); radius 0.01; } d { action subset; source box; box (-1 -1 -1) (0.25 0.02 1); } } }
     ens4 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U k UNear); nodeValues true; format ascii; }
     ens5 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U); nodeValues true; format binary; patches (inlet "(upper|lower)Wall"); }'
 rm -rf "${pm}_vela" && cp -r "$pm" "${pm}_vela"
@@ -979,11 +981,21 @@ EOF
             echo "  ensightWrite $d must-fail control: detected (as required)"
         fi
     done
-    for d in vtk1 vtk2 vtk3; do
+    for d in vtk1 vtk2 vtk3 vtk4; do
         echo "  vtkWrite $d:"
         python3 "$HERE/compare_vtk.py" "${pm}_vela/postProcessing/$d" "$pm/postProcessing/$d" 1e-6 pitzDailyMod_vela pitzDailyMod ||
             fail=1
     done
+    # selection control: the sphere radius 0.03 -> 0.031.
+    rm -rf "${pm}_selctl" && cp -r "${pm}_vela" "${pm}_selctl" && rm -rf "${pm}_selctl/postProcessing"
+    fd -entry functions/vtk4/selection/a/radius -set 0.031 "${pm}_selctl/system/controlDict"
+    "$BUILD/vela" -postProcess -time '1:' -case "${pm}_selctl" > "${pm}_selctl/log.vela" 2>&1 || true
+    if python3 "$HERE/compare_vtk.py" "${pm}_selctl/postProcessing/vtk4" "$pm/postProcessing/vtk4" 1e-6 pitzDailyMod_selctl \
+        pitzDailyMod > "${pm}_selctl/compare.txt" 2>&1; then
+        echo "  vtkWrite selection must-fail control: PASSED the comparison"; fail=1
+    else
+        echo "  vtkWrite selection must-fail control: detected (as required)"
+    fi
 else
     echo "  vela -postProcess failed"; tail "${pm}_vela/log.vela"; fail=1
 fi

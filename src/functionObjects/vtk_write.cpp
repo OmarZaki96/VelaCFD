@@ -10,13 +10,16 @@
 #include <fstream>
 #include <map>
 #include <set>
+#include <type_traits>
 
+#include "../utilities/mesh_subset.hpp"
 #include "cell_shapes.hpp"
 #include "point_interpolation.hpp"
 #include "types.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/utilities/topo_sources.hpp"
 #include "vtk_xml.hpp"
 
 namespace vela::functionObjects {
@@ -62,14 +65,31 @@ VtkWrite::VtkWrite(Host& host, std::string name, const io::Dictionary& dict)
                                   }),
                    patches_.end());
 
+    if (dict.found("selection")) makeSubset(dict.subDict("selection"));
+    const PolyMesh& outMesh = sub_ ? sub_->mesh : mesh;
+
     // Cell shapes.
-    const label nCells = mesh.nCells;
-    const std::vector<std::vector<label>> cellFaces = shapes::cellFaces(mesh);
+    const label nCells = outMesh.nCells;
+    std::vector<std::vector<label>> cellFaces;
+    if (sub_) {
+        // fvMeshSubset builds the subset from the original cells' face
+        // lists, renumbered: each cell keeps its original face order.
+        const std::vector<std::vector<label>> orig = shapes::cellFaces(mesh);
+        std::vector<label> newFace(static_cast<std::size_t>(mesh.nFaces()), -1);
+        for (const auto& [f, nf] : sub_->faceBack) newFace[static_cast<std::size_t>(f)] = nf.first;
+        cellFaces.resize(sub_->cellMap.size());
+        for (std::size_t i = 0; i < sub_->cellMap.size(); ++i) {
+            for (label f : orig[static_cast<std::size_t>(sub_->cellMap[i])])
+                cellFaces[i].push_back(newFace[static_cast<std::size_t>(f)]);
+        }
+    } else {
+        cellFaces = shapes::cellFaces(outMesh);
+    }
     std::vector<label> pts;
     for (label c = 0; c < nCells; ++c) {
         const std::vector<label>& cf = cellFaces[static_cast<std::size_t>(c)];
         std::uint8_t type = 0;
-        const shapes::Kind kind = shapes::shape(mesh, c, cf, pts);
+        const shapes::Kind kind = shapes::shape(outMesh, c, cf, pts);
         if (kind == shapes::Kind::poly || std::find(pts.begin(), pts.end(), label(-1)) != pts.end()) {
             // Polyhedra (and degenerate hexahedra, v1912's wedges and
             // tetWedges) as VTK face streams: the sorted unique points,
@@ -86,10 +106,10 @@ VtkWrite::VtkWrite(Host& host, std::string name, const io::Dictionary& dict)
             std::vector<label> uniq;
             faces_.push_back(static_cast<std::int32_t>(cf.size()));
             for (label f : cf) {
-                const label* fp = mesh.face(f);
-                const label n = mesh.faceSize(f);
+                const label* fp = outMesh.face(f);
+                const label n = outMesh.faceSize(f);
                 faces_.push_back(static_cast<std::int32_t>(n));
-                const bool own = mesh.owner[static_cast<std::size_t>(f)] == c;
+                const bool own = outMesh.owner[static_cast<std::size_t>(f)] == c;
                 for (label i = 0; i < n; ++i) faces_.push_back(static_cast<std::int32_t>(own ? fp[i] : fp[n - 1 - i]));
                 uniq.insert(uniq.end(), fp, fp + n);
             }
@@ -121,7 +141,92 @@ VtkWrite::VtkWrite(Host& host, std::string name, const io::Dictionary& dict)
         offsets_.push_back(static_cast<std::int32_t>(conn_.size()));
         types_.push_back(type);
     }
-    if (interpolate_) cellPoint_ = std::make_unique<CellPointInterpolation>(mesh);
+    if (interpolate_) cellPoint_ = std::make_unique<CellPointInterpolation>(outMesh);
+}
+
+VtkWrite::~VtkWrite() = default;
+
+// `selection`: cells chosen by topoSet cell sources and the actions use
+// (clear, then add), add, subtract, subset (intersect) and invert, as
+// v1912's vtkWrite. The output is then the mesh subset (fvMeshSubset:
+// cells, used points and internal faces in original order, the patches'
+// kept faces, exposed faces in a last empty patch that is not written).
+void VtkWrite::makeSubset(const io::Dictionary& selection) {
+    if (parallel::nRanks() > 1)
+        io::refuse("functionObjects", selection.path() + ": vtkWrite selection in a decomposed run");
+    const PolyMesh& mesh = host_.polyMesh();
+    const io::MeshExtras& extras = host_.caseRef().meshExtras();
+    const MeshGeometry geo = computeGeometry(mesh);
+    utilities::TopoContext tc;
+    tc.mesh = &mesh;
+    tc.extras = &extras;
+    tc.geometry = &geo;
+    tc.polyMeshDir = host_.caseRef().meshDir();
+    tc.timeDir = (fs::path(host_.caseRef().dir()) / host_.timeName()).string();
+    const std::size_t nc = static_cast<std::size_t>(mesh.nCells);
+    std::vector<char> keep(nc, 0);
+    for (const std::string& key : selection.keys()) {
+        if (!selection.isDict(key)) continue;  // v1912 warns and ignores
+        const io::Dictionary& d = selection.subDict(key);
+        const std::string action = d.get<std::string>("action");
+        if (action == "invert") {
+            for (char& k : keep) k = !k;
+            continue;
+        }
+        if (action != "use" && action != "add" && action != "subtract" && action != "subset") {
+            throw std::runtime_error(d.path() + "/action: " + action + " (use, add, subtract, subset or invert)");
+        }
+        std::string source = d.get<std::string>("source");
+        if (source.size() < 6 || source.compare(source.size() - 6, 6, "ToCell") != 0) source += "ToCell";
+        if (utilities::topoSourceKind(source) != utilities::SetKind::cell)
+            throw std::runtime_error(d.path() + "/source: " + source + " is not a cell source");
+        const io::Dictionary& info = d.isDict("sourceInfo") ? d.subDict("sourceInfo") : d;
+        std::vector<char> sel(nc, 0);
+        utilities::applyTopoSource(source, info, tc, sel);
+        if (action == "use") keep.assign(nc, 0);
+        for (std::size_t c = 0; c < nc; ++c) {
+            if (action == "subtract") {
+                if (sel[c]) keep[c] = 0;
+            } else if (action == "subset") {
+                keep[c] = keep[c] && sel[c];
+            } else if (sel[c]) {
+                keep[c] = 1;
+            }
+        }
+    }
+    sub_ = std::make_unique<utilities::MeshSubset>();
+    utilities::MeshSubset& sub = *sub_;
+    utilities::subsetCells(mesh, keep, sub);
+    std::vector<utilities::SubsetFace> exposed;
+    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+        const bool o = keep[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+        const bool n = keep[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])];
+        if (o != n) exposed.push_back({f, n});
+    }
+    auto& faces = sub.faces;
+    for (std::size_t q = 0; q < mesh.patches.size(); ++q) {
+        utilities::SubsetPatch sp;
+        sp.patch = mesh.patches[q];
+        if (q < extras.patches.size()) sp.info = extras.patches[q];
+        sp.orig = static_cast<int>(q);
+        sp.patch.start = static_cast<label>(faces.size());
+        for (label i = 0; i < mesh.patches[q].size; ++i) {
+            const label f = mesh.patches[q].start + i;
+            if (keep[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])]) faces.push_back({f, false});
+        }
+        sp.patch.size = static_cast<label>(faces.size()) - sp.patch.start;
+        sub.patches.push_back(sp);
+    }
+    utilities::SubsetPatch sp;
+    sp.patch.name = "oldInternalFaces";
+    sp.patch.type = "empty";
+    sp.patch.start = static_cast<label>(faces.size());
+    faces.insert(faces.end(), exposed.begin(), exposed.end());
+    sp.patch.size = static_cast<label>(faces.size()) - sp.patch.start;
+    sp.info.name = sp.patch.name;
+    sp.info.type = sp.patch.type;
+    sub.patches.push_back(sp);
+    utilities::finishSubset(mesh, extras, sub);
 }
 
 namespace {
@@ -167,9 +272,50 @@ void append(std::vector<float>& out, const Vec3& v) {
 }  // namespace
 
 void VtkWrite::write() {
-    const PolyMesh& mesh = host_.polyMesh();
+    const PolyMesh& baseMesh = host_.polyMesh();
+    const PolyMesh& mesh = sub_ ? sub_->mesh : baseMesh;
     const auto& pl = host_.context().patches();
     const label nIntFv = host_.context().nInternalFaces();
+    // Boundary value index of face k of patch pi: the solver's (FvMesh)
+    // numbering, or the subset's own boundary numbering.
+    const auto bIndex = [&](label pi, label k) -> std::size_t {
+        if (sub_)
+            return static_cast<std::size_t>(mesh.patches[static_cast<std::size_t>(pi)].start - mesh.nInternalFaces() +
+                                            k);
+        return static_cast<std::size_t>(pl[static_cast<std::size_t>(pi)].start - nIntFv + k);
+    };
+    // Values on the subset: cells by the cell map, boundary faces from their
+    // original patch face (exposed faces: the kept cell's value).
+    const auto toSubset = [&](auto& cells, auto& boundary) {
+        if (!sub_) return;
+        const utilities::MeshSubset& sb = *sub_;
+        auto c2 = cells;
+        c2.resize(sb.cellMap.size());
+        for (std::size_t i = 0; i < sb.cellMap.size(); ++i) c2[i] = cells[static_cast<std::size_t>(sb.cellMap[i])];
+        auto b2 = boundary;
+        b2.assign(sb.faces.size() - static_cast<std::size_t>(sb.nInternal),
+                  typename std::remove_reference_t<decltype(cells)>::value_type{});
+        const label bInt = baseMesh.nInternalFaces();
+        for (std::size_t j = static_cast<std::size_t>(sb.nInternal); j < sb.faces.size(); ++j) {
+            const label f = sb.faces[j].orig;
+            auto& out = b2[j - static_cast<std::size_t>(sb.nInternal)];
+            if (f < bInt) {
+                const label o = baseMesh.owner[static_cast<std::size_t>(f)];
+                const label kept = sb.faces[j].flip ? baseMesh.neighbour[static_cast<std::size_t>(f)] : o;
+                out = cells[static_cast<std::size_t>(kept)];
+                continue;
+            }
+            for (std::size_t q = 0; q < baseMesh.patches.size(); ++q) {
+                const Patch& p = baseMesh.patches[q];
+                if (f >= p.start && f < p.start + p.size) {
+                    out = boundary[static_cast<std::size_t>(pl[q].start - nIntFv + (f - p.start))];
+                    break;
+                }
+            }
+        }
+        cells = std::move(c2);
+        boundary = std::move(b2);
+    };
     const bool A = ascii_;
     const int P = precision_;
     fs::path casePath = fs::absolute(host_.caseRef().dir()).lexically_normal();
@@ -197,12 +343,14 @@ void VtkWrite::write() {
     for (const std::string& f : scalars) {
         const fv::volScalarField& x = *scalarField(f);
         Host2 h{f, 1, x.internalToHost(), x.boundaryToHost(), {}, {}, {}, {}};
+        toSubset(h.sc, h.sb);
         if (interpolate_ && internal_) h.sp = cellPoint_->pointValues(h.sc, h.sb);
         data.push_back(std::move(h));
     }
     for (const std::string& f : vectors) {
         const fv::volVectorField& x = *vectorField(f);
         Host2 h{f, 3, {}, {}, {}, x.internalToHost(), x.boundaryToHost(), {}};
+        toSubset(h.vc, h.vb);
         if (interpolate_ && internal_) h.vp = cellPoint_->pointValues(h.vc, h.vb);
         data.push_back(std::move(h));
     }
@@ -323,12 +471,11 @@ void VtkWrite::write() {
             }
             std::vector<Vec3> pts;
             for (label g : global) pts.push_back(mesh.points[static_cast<std::size_t>(g)]);
-            const label fvStart = pl[static_cast<std::size_t>(pi)].start - nIntFv;
             std::vector<Array> cellArrays, pointArrays;
             for (const Host2& h : data) {
                 Array a{h.name, h.nc, {}};
                 for (label k = 0; k < p.size; ++k) {
-                    const std::size_t b = static_cast<std::size_t>(fvStart + k);
+                    const std::size_t b = bIndex(pi, k);
                     if (h.nc == 1)
                         append(a.values, h.sb[b]);
                     else
@@ -343,7 +490,7 @@ void VtkWrite::write() {
                         const label f = p.start + k;
                         Vec3 cf, sf;
                         faceCentreAndArea(mesh, f, cf, sf);
-                        const std::size_t b = static_cast<std::size_t>(fvStart + k);
+                        const std::size_t b = bIndex(pi, k);
                         for (std::int32_t i = k ? offs[static_cast<std::size_t>(k - 1)] : 0;
                              i < offs[static_cast<std::size_t>(k)]; ++i) {
                             const std::size_t lp = static_cast<std::size_t>(conn[static_cast<std::size_t>(i)]);
