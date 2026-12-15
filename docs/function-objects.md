@@ -439,7 +439,8 @@ of a serial run.
 
 `U` (default `U`, usually a near-wall field made by `nearWallFields`),
 `fields`, `trackForward`, `lifeTime`, `setFormat` (`raw` or `vtk`) and
-`seedSampleSet` of type `patchSeed` (`patches`, `maxPoints`, `axis`),
+`seedSampleSet` of type `patchSeed` (`patches`, `maxPoints`, `axis`, also
+in a `patchSeedCoeffs` sub-dictionary as in the motorBike tutorial),
 written like streamLine. Tracking follows OpenFOAM v1912 (matched by
 comparing tracks; identical on a graded 3D cavity, 240 tracks):
 
@@ -461,7 +462,10 @@ comparing tracks; identical on a graded 3D cavity, 240 tracks):
 - seeds start a tenth of the way from each patch face centre to its cell
   centre, are moved back onto the face's plane and placed in the fan
   triangle holding them (the first one when they lie on a diagonal),
-  nudged 1e-8 of the way towards that triangle's vertex off the diagonal.
+  nudged 1e-8 of the way towards that triangle's vertex off the diagonal;
+- with more patch faces than `maxPoints`, the faces (in patch order) are
+  shuffled as v1912 does with its Random(0), four passes of swaps with a
+  random position, and the first `maxPoints` seed the tracks in that order.
 
 Approximated: when the moved-back seed lies on a fan diagonal of a face
 whose cell centre is not straight above the face centre, OpenFOAM picks the
@@ -469,8 +473,8 @@ triangle by round-off; VelaCFD's pick can differ, and that track then starts
 with a tiny step to the diagonal (or without it). On a 3D pitzDaily with
 walls front and back (750 tracks from lowerWall) 741 tracks are identical,
 8 differ this way and one differs after bouncing at the step's lip.
-Refused: patches with more
-faces than `maxPoints` (OpenFOAM seeds a random subset), decomposed runs,
+Refused: seeds at
+selected `points`, decomposed runs,
 other seed set types (reported as ignored), `interpolationScheme` other than
 `cellPoint` (approximated).
 
@@ -532,7 +536,7 @@ dimensions and patch types:
 | `components` | `<field>x`, `<field>y`, `<field>z` | `field` a vector field |
 | `add`, `subtract` | `add(<a>,<b>,...)`, `subtract(...)` | `fields` of one type; `result` renames |
 | `grad` | `grad(<field>)` | vector (of a scalar) or tensor (of a vector), `extrapolatedCalculated` patches |
-| `div` | `div(phi)` | of the flux; patch values from the owner cells |
+| `div` | `div(phi)`, `div(<vector field>)` | of the flux, or of a vector field (also one written by an earlier function object, e.g. `lambVector`) with its `div(<field>)` scheme (`Gauss linear`); patch values from the owner cells |
 | `Lambda2` | `Lambda2` | minus the middle eigenvalue of S&S + W&W, S and W the symmetric and skew parts of grad U |
 | `flowType` | `flowType` | (\|D\| - \|W\|)/(\|D\| + \|W\|) of D = symm(grad U), W = skew(grad U): 1 shear/strain, 0 simple shear, -1 rotation |
 | `lambVector` | `lambVector` | (curl U) ^ U |
@@ -789,8 +793,11 @@ Int32 connectivity and ids (`cellID`, `patchID`), scalar fields before
 vector fields, each sorted by name. In `-postProcess` the time index is
 the one in `<time>/uniform/time`, else the position in the list of times.
 Hexahedra, prisms, pyramids and tetrahedra are written as VTK cells with
-the vertex order OpenFOAM uses; polyhedral cells, field name patterns and the
-legacy format are refused. Decomposed runs write the same files as v1912:
+the vertex order OpenFOAM uses; polyhedral cells and the legacy format are
+refused. `fields` may hold regular expressions, which select every volume
+field of the run whose whole name matches; OpenFOAM's incompressible
+transport also registers a constant `nu`, which VelaCFD does not write
+(with a notice when a pattern matches `nu`). Decomposed runs write the same files as v1912:
 the processors' pieces one after the other (points not merged, `cellID`
 the global cell index, and with `writeIds` a `procID` array), patch point
 values from each processor's own faces.
@@ -903,7 +910,8 @@ Hexahedra, prisms (`penta6`), pyramids and tetrahedra are written as such
 and every other cell as `nfaced`, patch faces as `tria3`, `quad4` and
 `nsided`; values are rounded to single precision (`%12.5e` in ascii).
 Output is identical to v1912's on hexahedral, prismatic and polyhedral
-meshes (pyramids and tetrahedra not checked). Field name patterns, cell
+meshes (pyramids and tetrahedra not checked). `fields` may hold regular
+expressions, as for vtkWrite. Cell
 zones (`selection`), face zones, point data (`nodeValues`) and `collateTimes
 false` are refused. Decomposed runs write the merged mesh as v1912: the
 points of processor 0, then each next processor's new ones, and each

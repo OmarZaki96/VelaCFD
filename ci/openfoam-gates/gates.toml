@@ -454,7 +454,7 @@ name = "parallel"
 title = "Decomposed-run validation against OpenFOAM -parallel"
 shard = "heat-a"
 script = "tests/parallel/parallel_validation.sh"
-estimate = 663
+estimate = 700
 
 [[gate]]
 name = "reactingParcel"
@@ -651,6 +651,13 @@ title = "Synthetic-turbulence inlets (turbulentDFSEMInlet, turbulentDigitalFilte
 shard = "solvers-2"
 script = "tests/solvers/turbulent_inflow_validation.sh"
 estimate = 44
+
+[[gate]]
+name = "mappedInlet"
+title = "timeVaryingMappedFixedValue (boundaryData inlets) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/mapped_inlet_validation.sh"
+estimate = 60
 
 [[gate]]
 name = "cavitating"

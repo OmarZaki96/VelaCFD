@@ -303,6 +303,20 @@ OpenFOAM v1912 unless noted:
   `tas`..`tae`, decelerating over `tds`..`tde`) and whose gas mass `ams`
   changes with the patch flux each time step; `ams` is written back for
   restarts. As in v1912 the flux is summed over each processor's own faces.
+- `timeVaryingMappedFixedValue` (scalars and vectors): values read from
+  `constant/boundaryData/<patch>/<time>/<field>` on the sample points of
+  `constant/boundaryData/<patch>/points` and mapped to the face centres.
+  `mapMethod planarInterpolation` (default) triangulates the samples in
+  their own plane after v1912's tie-breaking jitter (`perturb`, default
+  1e-5 of the bounding box, v1912's random stream) and interpolates
+  linearly in the triangle that holds a face centre, or along the nearest
+  edge or from the nearest point outside them; `nearest` takes the nearest
+  sample. Values are interpolated linearly between the sample times around
+  the current time and the last one is held after it. `setAverage` scales
+  them to the area-weighted average stored after each sample list (or
+  offsets them when their average is zero); `offset` adds a Function1 of
+  time. As in v1912 the table is the one named after the field
+  (`fieldTable` is not read). A local `coordinateSystem` is refused.
 - `turbulentDFSEMInlet` (synthetic eddies, Poletto et al.): the mean
   profile `U` plus the fluctuations of eddies seeded in a box of half-width
   `max sigma_x` around the patch, rescaled to the flow rate of the area-mean

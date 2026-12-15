@@ -334,6 +334,22 @@ private:
     Array<scalar> alphaWall_;
 };
 
+// lumpedMassWallTemperature outside multi-region cases (the multi-region
+// solvers update it themselves): a wall of lumped heat capacity mass*Cp
+// whose uniform temperature changes once per time step, at the first update
+// of the step, by Tp -= Q/(mass Cp) deltaT with Q = gSum(kappaEff snGrad(T)
+// magSf); then refValue = Tp, refGrad 0, valueFraction 1. kappaEff is the
+// fluid's (kappaMethod fluidThermo).
+class LumpedMassWallTemperaturePatchField : public MixedPatchField<scalar> {
+public:
+    LumpedMassWallTemperaturePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    scalar mass_ = 0, Cp_ = 0;
+    long long timeIndex_ = -1;
+};
+
 // partialSlip (vectors): value = valueFraction*refValue + (1 -
 // valueFraction)*(I - nn).U_P, a blend of a fixed value and slip; the
 // coefficients are those of OpenFOAM's transformFvPatchField with

@@ -335,6 +335,16 @@ protected:
     io::FieldData readStartField(const std::string& name) const;
     // A field by name (null if there is none): the scalar fields of
     // findScalarField, U, then the fields function objects published.
+    // True if `name` is a regular expression (OpenFOAM wordRe), not a word.
+    static bool isPattern(const std::string& name);
+    // Names of the volume fields known to the solver and function objects,
+    // sorted, for selecting fields by regular expression.
+    std::vector<std::string> registeredNames() const;
+    // The scalar and vector volume fields named or matched by `selection`
+    // (OpenFOAM wordRes), each list sorted and unique; a name that is no
+    // field gives a notice, a pattern that matches none does not.
+    void selectVolFields(const std::vector<std::string>& selection, std::vector<std::string>& scalars,
+                         std::vector<std::string>& vectors, const std::string& who) const;
     const fv::volScalarField* scalarField(const std::string& name) const;
     const fv::volVectorField* vectorField(const std::string& name) const;
 
