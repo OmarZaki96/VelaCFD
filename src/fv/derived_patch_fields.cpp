@@ -8,6 +8,8 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <type_traits>
@@ -1107,6 +1109,175 @@ PatchFieldSpec<Vec3> needValueOrZero(PatchFieldSpec<Vec3> s) {
     if (s.value.empty()) s.value = {Vec3{0, 0, 0}};
     return s;
 }
+// OpenFOAM 13 patchPatchDist: the distance of each face centre of the patch
+// from the nearest centre of the patch's edges on a wall patch, carried
+// face to edge to face as PatchEdgeFaceWave does (patchEdgeFacePoint:
+// propagation tolerance 0.01 on the squared distance).
+std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
+    const PolyMesh* pm = ctx.registry().polyMesh();
+    const std::string pn = patchName(ctx, patchi);
+    if (!pm) io::refuse("flowRateInletVelocity", "patch " + pn + ": profile needs the mesh topology");
+    if (parallel::active())
+        io::refuse("flowRateInletVelocity", "patch " + pn + ": profile in a decomposed run is not supported yet");
+    const Patch& p = pm->patches[static_cast<std::size_t>(patchi)];
+    using E = std::pair<label, label>;
+    const auto key = [](label a, label b) { return a < b ? E{a, b} : E{b, a}; };
+    // Boundary edges of the wall patches.
+    std::set<E> wallEdges;
+    for (const Patch& w : pm->patches) {
+        if (!isWallPatchType(w.type)) continue;
+        std::map<E, int> count;
+        for (label f = w.start; f < w.start + w.size; ++f) {
+            const label n = pm->faceSize(f);
+            const label* v = pm->face(f);
+            for (label k = 0; k < n; ++k) ++count[key(v[k], v[(k + 1) % n])];
+        }
+        for (const auto& [e, c] : count)
+            if (c == 1) wallEdges.insert(e);
+    }
+    // The patch's edges: internal ones first, then boundary ones, each in
+    // order of first appearance; faceEdges in face order.
+    std::map<E, label> first;
+    std::vector<E> order;
+    std::vector<std::vector<label>> faceEdgesTmp(static_cast<std::size_t>(p.size));
+    std::map<E, std::vector<label>> facesOf;
+    for (label i = 0; i < p.size; ++i) {
+        const label f = p.start + i;
+        const label n = pm->faceSize(f);
+        const label* v = pm->face(f);
+        for (label k = 0; k < n; ++k) {
+            const E e = key(v[k], v[(k + 1) % n]);
+            if (!first.count(e)) {
+                first[e] = static_cast<label>(order.size());
+                order.push_back(e);
+            }
+            facesOf[e].push_back(i);
+        }
+    }
+    std::vector<E> edges;
+    for (const E& e : order)
+        if (facesOf[e].size() > 1) edges.push_back(e);
+    const std::size_t nInternalEdges = edges.size();
+    for (const E& e : order)
+        if (facesOf[e].size() == 1) edges.push_back(e);
+    std::map<E, label> index;
+    for (std::size_t k = 0; k < edges.size(); ++k) index[edges[k]] = static_cast<label>(k);
+    std::vector<std::vector<label>> faceEdges(static_cast<std::size_t>(p.size)), edgeFaces(edges.size());
+    for (label i = 0; i < p.size; ++i) {
+        const label f = p.start + i;
+        const label n = pm->faceSize(f);
+        const label* v = pm->face(f);
+        for (label k = 0; k < n; ++k) faceEdges[static_cast<std::size_t>(i)].push_back(index[key(v[k], v[(k + 1) % n])]);
+    }
+    for (std::size_t k = 0; k < edges.size(); ++k) edgeFaces[k] = facesOf[edges[k]];
+    struct Info {
+        bool valid = false;
+        Vec3 origin{0, 0, 0};
+        scalar d2 = 0;
+        bool operator==(const Info& o) const {
+            return valid == o.valid && origin.x == o.origin.x && origin.y == o.origin.y && origin.z == o.origin.z &&
+                   d2 == o.d2;
+        }
+    };
+    const scalar tol = scalar(0.01), small = std::numeric_limits<scalar>::epsilon();
+    const auto update = [&](Info& cur, const Vec3& pt, const Info& w) {
+        const Vec3 d = pt - w.origin;
+        const scalar dist2 = dot(d, d);
+        if (!cur.valid) {
+            cur = Info{true, w.origin, dist2};
+            return true;
+        }
+        const scalar diff = cur.d2 - dist2;
+        if (diff < 0) return false;
+        if (diff < small || (cur.d2 > small && diff / cur.d2 < tol)) return false;
+        cur.d2 = dist2;
+        cur.origin = w.origin;
+        return true;
+    };
+    const auto& Cf = ctx.mesh().hostGeometry().faceCentres;
+    const auto& pts = pm->points;
+    std::vector<Info> edgeInfo(edges.size()), faceInfo(static_cast<std::size_t>(p.size));
+    std::vector<label> changedEdges;
+    std::vector<char> edgeChanged(edges.size(), 0), faceChanged(static_cast<std::size_t>(p.size), 0);
+    for (std::size_t k = nInternalEdges; k < edges.size(); ++k) {
+        if (!wallEdges.count(edges[k])) continue;
+        const Vec3 c = scalar(0.5) * (pts[static_cast<std::size_t>(edges[k].first)] +
+                                      pts[static_cast<std::size_t>(edges[k].second)]);
+        edgeInfo[k] = Info{true, c, 0};
+        edgeChanged[k] = 1;
+        changedEdges.push_back(static_cast<label>(k));
+    }
+    for (std::size_t iter = 0; iter < edges.size(); ++iter) {
+        std::vector<label> changedFaces;
+        std::fill(faceChanged.begin(), faceChanged.end(), 0);
+        for (label e : changedEdges) {
+            const Info& w = edgeInfo[static_cast<std::size_t>(e)];
+            for (label fi : edgeFaces[static_cast<std::size_t>(e)]) {
+                Info& cur = faceInfo[static_cast<std::size_t>(fi)];
+                if (cur == w) continue;
+                if (update(cur, Cf[static_cast<std::size_t>(p.start + fi)], w) &&
+                    !faceChanged[static_cast<std::size_t>(fi)]) {
+                    faceChanged[static_cast<std::size_t>(fi)] = 1;
+                    changedFaces.push_back(fi);
+                }
+            }
+        }
+        if (changedFaces.empty()) break;
+        changedEdges.clear();
+        std::fill(edgeChanged.begin(), edgeChanged.end(), 0);
+        for (label fi : changedFaces) {
+            const Info& w = faceInfo[static_cast<std::size_t>(fi)];
+            for (label e : faceEdges[static_cast<std::size_t>(fi)]) {
+                Info& cur = edgeInfo[static_cast<std::size_t>(e)];
+                if (cur == w) continue;
+                const E& ed = edges[static_cast<std::size_t>(e)];
+                const Vec3 mid = scalar(0.5) * (pts[static_cast<std::size_t>(ed.first)] +
+                                                pts[static_cast<std::size_t>(ed.second)]);
+                if (update(cur, mid, w) && !edgeChanged[static_cast<std::size_t>(e)]) {
+                    edgeChanged[static_cast<std::size_t>(e)] = 1;
+                    changedEdges.push_back(e);
+                }
+            }
+        }
+        if (changedEdges.empty()) break;
+    }
+    std::vector<scalar> y(static_cast<std::size_t>(p.size), 0);
+    for (std::size_t i = 0; i < y.size(); ++i) {
+        if (!faceInfo[i].valid)
+            io::refuse("flowRateInletVelocity", "patch " + pn + ": profile: a face of the patch is not connected to a wall");
+        y[i] = std::sqrt(faceInfo[i].d2);
+    }
+    return y;
+}
+
+// The profile of the faces: y = distance/max(distance), then laminarBL,
+// turbulentBL or any Function1 of y.
+std::vector<scalar> inletProfile(const FvContext& ctx, label patchi, const io::Dictionary& d) {
+    std::vector<scalar> y = patchWallDistance(ctx, patchi);
+    scalar mx = 0;
+    for (scalar v : y) mx = std::max(mx, v);
+    for (scalar& v : y) v /= mx;
+    std::string type;
+    const io::Dictionary* coeffs = &d;
+    if (const io::Dictionary* pd = d.findDict("profile")) {
+        type = pd->get<std::string>("type");
+        coeffs = pd;
+    } else {
+        type = io::toString(d.lookupStream("profile"));
+        if (const io::Dictionary* c = d.findDict("profileCoeffs")) coeffs = c;
+    }
+    if (type == "laminarBL") {
+        for (scalar& v : y) v = v * (2 - v);
+    } else if (type == "turbulentBL") {
+        const scalar ex = static_cast<scalar>(coeffs->getOrDefault<double>("exponent", 1.0 / 7.0));
+        for (scalar& v : y) v = std::pow(v, ex);
+    } else {
+        const auto fn = Function1<scalar>::New("profile", d);
+        for (scalar& v : y) v = fn->value(v);
+    }
+    return y;
+}
+
 scalar patchArea(const FvContext& ctx, label patchi) {
     const Patch& p = ctx.patches()[patchi];
     const auto& g = ctx.mesh().hostGeometry().faceAreas;
@@ -1120,14 +1291,18 @@ FlowRateInletVelocityPatchField::FlowRateInletVelocityPatchField(const FvContext
                                                                  const PatchFieldSpec<Vec3>& spec)
     : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "flowRateInletVelocity") {
     const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "flowRateInletVelocity");
-    // Newer releases shape the inlet profile (Foundation laminarBL /
-    // turbulentBL, v2412 a Function1); v1912's is uniform.
-    if (d.found("profile"))
-        io::refuse("flowRateInletVelocity", "patch " + patchName(ctx, patchi) + ": flowRateInletVelocity profile " +
-                                                io::toString(d.lookupStream("profile")) +
-                                                " is not supported (the velocity is uniform over the patch)");
     const std::string& pn = patchName(ctx, patchi);
-    if (d.found("volumetricFlowRate")) {
+    // Newer releases shape the inlet profile (OpenFOAM 13 laminarBL /
+    // turbulentBL); v1912's is uniform.
+    if (d.found("profile")) {
+        if (d.getOrDefault<bool>("extrapolateProfile", false))
+            io::refuse("flowRateInletVelocity", "patch " + pn + ": profile with extrapolateProfile");
+        profile_ = inletProfile(ctx, patchi, d);
+    }
+    if (d.found("meanVelocity")) {
+        flowRate_ = Function1<scalar>::New("meanVelocity", d);
+        meanVelocity_ = true;
+    } else if (d.found("volumetricFlowRate")) {
         flowRate_ = Function1<scalar>::New("volumetricFlowRate", d);
     } else if (d.found("massFlowRate")) {
         flowRate_ = Function1<scalar>::New("massFlowRate", d);
@@ -1146,6 +1321,12 @@ FlowRateInletVelocityPatchField::FlowRateInletVelocityPatchField(const FvContext
     d.found("rhoInlet");  // only used with massFlowRate
     extrapolate_ = d.getOrDefault<bool>("extrapolateProfile", false);
     area_ = patchArea(ctx, patchi);
+    if (!profile_.empty() || meanVelocity_) {
+        profileDev_.assign(profile_.empty() ? std::vector<scalar>(static_cast<std::size_t>(size_), scalar(1)) : profile_);
+        if (profile_.empty()) profile_.assign(static_cast<std::size_t>(size_), scalar(1));
+        if (!deferred_) profileUpdate(flowRate_->value(ctx.registry().time()));
+        return;
+    }
     // OpenFOAM evaluates the condition at construction, whatever the file's
     // "value" says: the uniform profile here, the extrapolated one through
     // updateOnConstruction().
@@ -1176,7 +1357,45 @@ scalar FlowRateInletVelocityPatchField::rho0() const {
     return rhoInlet_;
 }
 
+void FlowRateInletVelocityPatchField::profileUpdate(scalar Q) {
+    // U = -scale Q/sum(rho profile magSf) profile nf, scale = the patch area
+    // for meanVelocity (OpenFOAM 13 updateValues).
+    const auto& g = ctx_.mesh().hostGeometry().faceAreas;
+    const bool field = !meanVelocity_ && hasDensityField();
+    std::vector<scalar> rho;
+    if (field) {
+        Array<scalar> tmp;
+        tmp.assign(std::vector<scalar>(static_cast<std::size_t>(size_), 0));
+        const scalar* src = densityField();
+        scalar* dst = tmp.data();
+        parallel_for(size_, VELA_LAMBDA(label i) { dst[i] = src[i]; });
+        rho = tmp.toHost();
+    }
+    const scalar r0 = meanVelocity_ || field ? scalar(1) : rho0();
+    double sum = 0;
+    for (label i = 0; i < size_; ++i) {
+        const auto k = static_cast<std::size_t>(i);
+        sum += (field ? rho[k] : r0) * profile_[k] * mag(g[static_cast<std::size_t>(start_ + i)]);
+    }
+    const scalar total = parallel::sum(static_cast<scalar>(sum));
+    const scalar avgU = (meanVelocity_ ? area_ : scalar(1)) * Q / total;
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_;
+    const scalar* pr = profileDev_.data();
+    Vec3* rv = refValue().data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            rv[i] = m.Sf[f] * (-avgU * pr[i] / m.magSf[f]);
+        });
+}
+
 void FlowRateInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (!profileDev_.empty()) {
+        if (size_ == 0 && !parallel::active()) return;
+        profileUpdate(flowRate_->value(ctx_.registry().time()));
+        return;
+    }
     // The extrapolated profile needs a sum over the whole patch, so every
     // processor computes it, also those without faces of the patch.
     if (size_ == 0 && !parallel::active()) return;

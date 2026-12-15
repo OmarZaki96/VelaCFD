@@ -464,6 +464,13 @@ script = "tests/lagrangian/foundation_clouds_validation.sh"
 estimate = 5
 
 [[gate]]
+name = "foundationInletProfile"
+title = "OpenFOAM 13 flowRateInletVelocity profile (turbulentBL, laminarBL) and meanVelocity against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_inlet_profile_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "surfaceFilm"
 title = "Surface film (reactingParcelFoam rivuletPanel) validation against OpenFOAM"
 shard = "multiphase-b"

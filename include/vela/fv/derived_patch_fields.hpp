@@ -642,8 +642,15 @@ public:
     bool deferred_ = false;
     bool extrapolate_ = false;
     scalar area_ = 0;
+    // OpenFOAM 13 / v2412 `profile`: a Function1 of the face's distance from
+    // the walls over the patch, normalised by its largest value (laminarBL
+    // y(2 - y), turbulentBL y^exponent with exponent 1/7), and `meanVelocity`.
+    std::vector<scalar> profile_;  // host, one per face (empty: uniform)
+    Array<scalar> profileDev_;
+    bool meanVelocity_ = false;
 
 private:
+    void profileUpdate(scalar Q);
     bool hasDensityField() const;        // mass flow rate with a registered density
     const scalar* densityField() const;  // face density, null when none
     scalar rho0() const;                 // constant density (1 when volumetric)

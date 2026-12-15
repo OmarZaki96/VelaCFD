@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of OpenFOAM 13's flowRateInletVelocity `profile` and
+# `meanVelocity` against stored OpenFOAM 13 results (OpenFOAM v1912, which CI
+# installs, has neither): the velocity of each inlet face is the flow rate's
+# mean velocity times a function of the face's distance from the walls
+# (patchPatchDist: the nearest wall edge centre, carried over the patch
+# face by face), normalised by its largest value.
+#
+# A laminar incompressibleFluid duct, 1 x 0.2 x 0.1 m (10 x 8 x 6 cells,
+# graded towards y = 0 and z = 0), walls on three sides, a symmetry plane on
+# the fourth, two inlets side by side on x = 0:
+#   tbl  volumetricFlowRate 0.002 m3/s, profile turbulentBL (y^(1/7));
+#   lbl  meanVelocity 0.1 m/s, profile laminarBL (y (2 - y)).
+# Compared after one step (OpenFOAM 13 incompressibleFluid and VelaCFD part
+# at the second step by 1e-6, with a uniform inlet as well): the inlet face
+# values and the cell velocities and pressures.
+# Must-fail control: turbulentBL with exponent 0.15.
+#
+# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
+#
+# Usage: tests/io/foundation_inlet_profile_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "foundation_inlet_profile_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: foundation_inlet_profile_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/foundationInletProfile"
+FIELDS="$HERE/../solvers/compare_fields.py"
+TOL=${VELA_INLET_PROFILE_TOL:-1e-10}
+END=0.01
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+
+header() {
+    printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
+}
+
+setUp() {  # dir exponent
+    local c=$1
+    rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
+    { header dictionary blockMeshDict
+      cat <<'EOF'
+vertices
+(
+    (0 0 0) (1 0 0) (1 0.1 0) (0 0.1 0) (0 0 0.1) (1 0 0.1) (1 0.1 0.1) (0 0.1 0.1)
+    (1 0.2 0) (0 0.2 0) (1 0.2 0.1) (0 0.2 0.1)
+);
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (10 4 6) simpleGrading (1 2 3)
+    hex (3 2 8 9 7 6 10 11) (10 4 6) simpleGrading (1 0.7 3)
+);
+boundary
+(
+    tbl { type patch; faces ((0 4 7 3)); }
+    lbl { type patch; faces ((3 7 11 9)); }
+    outlet { type patch; faces ((1 2 6 5) (2 8 10 6)); }
+    walls { type wall; faces ((0 1 5 4) (9 11 10 8) (0 3 2 1) (3 9 8 2)); }
+    top { type symmetryPlane; faces ((4 5 6 7) (7 6 10 11)); }
+);
+EOF
+    } > "$c/system/blockMeshDict"
+    { header dictionary controlDict
+      cat <<EOF
+solver incompressibleFluid;
+startFrom startTime; startTime 0; stopAt endTime; endTime $END; deltaT 0.01;
+writeControl timeStep; writeInterval 1;
+writeFormat ascii; writePrecision 17; writeCompression off; timeFormat general; timePrecision 6;
+runTimeModifiable false;
+EOF
+    } > "$c/system/controlDict"
+    { header dictionary fvSchemes
+      cat <<'EOF'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) Gauss linearUpwind grad(U); div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF'
+solvers
+{
+    "p.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }
+    "U.*" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; }
+}
+PIMPLE { nCorrectors 2; nNonOrthogonalCorrectors 0; momentumPredictor yes; }
+EOF
+    } > "$c/system/fvSolution"
+    { header dictionary physicalProperties; echo 'viscosityModel constant; nu [0 2 -1 0 0 0 0] 1e-3;'; } > "$c/constant/physicalProperties"
+    { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
+    { header volVectorField U
+      cat <<EOF
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    tbl { type flowRateInletVelocity; volumetricFlowRate 0.002; profile { type turbulentBL; exponent $2; } }
+    lbl { type flowRateInletVelocity; meanVelocity 0.1; profile laminarBL; }
+    outlet { type zeroGradient; }
+    walls { type noSlip; }
+    top { type symmetryPlane; }
+}
+EOF
+    } > "$c/0/U"
+    { header volScalarField p
+      cat <<'EOF'
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    "(tbl|lbl|walls)" { type zeroGradient; }
+    outlet { type fixedValue; value uniform 0; }
+    top { type symmetryPlane; }
+}
+EOF
+    } > "$c/0/p"
+}
+
+# The value list of patch $2 in field file $1, one vector per line.
+patchValues() {
+    python3 - "$1" "$2" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+b = s[s.index("boundaryField"):]
+i = re.search(r"\b" + sys.argv[2] + r"\s*\{", b).end()
+depth, j = 1, i
+while depth:
+    depth += {"{": 1, "}": -1}.get(b[j], 0)
+    j += 1
+p = b[i:j - 1]
+m = re.search(r"value\s+(uniform|nonuniform)", p)
+rest = p[m.end():]
+if m.group(1) == "uniform":
+    print(rest[: rest.index(";")].strip().strip("()"))
+else:
+    body = rest[rest.index("(", rest.index(">")) + 1:]
+    for v in re.findall(r"\(([^()]*)\)", body):
+        print(v)
+PY
+}
+
+comparePatch() {  # vela-file ref-file patch
+    python3 - "$TOL" <(patchValues "$1" "$3") <(patchValues "$2" "$3") "$3" <<'PY'
+import sys
+tol = float(sys.argv[1])
+a = [[float(x) for x in l.split()] for l in open(sys.argv[2]) if l.strip()]
+b = [[float(x) for x in l.split()] for l in open(sys.argv[3]) if l.strip()]
+if len(a) != len(b):
+    print(f"  {sys.argv[4]}: {len(a)} faces against {len(b)}"); sys.exit(1)
+ref = max(abs(x) for v in b for x in v)
+d = max(abs(x - y) for u, v in zip(a, b) for x, y in zip(u, v))
+ok = d <= tol * ref
+print(f"  {sys.argv[4]} face values: max |diff| = {d:.3e} (max |ref| = {ref:.3e}){'' if ok else '  FAILED'}")
+sys.exit(0 if ok else 1)
+PY
+}
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    rm -rf "${REF:?}"; mkdir -p "$REF"
+    setUp "$WORK/ref" 0.14285714285714285
+    (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed"; exit 1; }
+    for f in U p; do gzip -9 -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
+    echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
+
+r="$WORK/reference/$END"
+rm -rf "$WORK/reference"; mkdir -p "$r"
+for f in U p; do gunzip -c "$REF/$f.gz" > "$r/$f"; done
+
+check() {  # case-dir
+    local ok=0
+    comparePatch "$1/$END/U" "$r/U" tbl || ok=1
+    comparePatch "$1/$END/U" "$r/U" lbl || ok=1
+    python3 "$FIELDS" "$1/$END" "$r" "$TOL" U p || ok=1
+    return $ok
+}
+
+runVela() {  # dir
+    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" -strict > log.vela 2>&1) ||
+        { echo "vela failed for $1"; tail -20 "$1/log.vela"; exit 1; }
+}
+
+fail=0
+setUp "$WORK/case" 0.14285714285714285
+runVela "$WORK/case"
+if check "$WORK/case"; then echo "PASS inlet profiles"; else echo "FAIL inlet profiles"; fail=1; fi
+
+setUp "$WORK/control" 0.15
+runVela "$WORK/control"
+if check "$WORK/control" > "$WORK/control/compare.log" 2>&1; then
+    cat "$WORK/control/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the profile exponent"; fail=1
+else
+    echo "PASS must-fail control (exponent 1/7 -> 0.15)"
+fi
+
+[ "$fail" = 0 ] && echo "== foundation inlet profile validation: PASS" || { echo "== foundation inlet profile validation: FAIL"; exit 1; }
