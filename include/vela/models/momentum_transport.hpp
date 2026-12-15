@@ -175,6 +175,12 @@ protected:
     const fv::surfaceScalarField& phi_;
     scalar nu_;
     const fv::FvSchemes& schemes_;
+    // Incompressible OpenFOAM 13 case (Foundation dialect): its
+    // linearViscousStress form and RAS model forms.
+    bool foundation_ = false;
+    // OpenFOAM 13 RAS nutMaxCoeff (RAS dict, default 1e5): the epsilon and
+    // omega bounds keep nut below nutMaxCoeff nu.
+    scalar nutMaxCoeff13_ = 1e5;
     TransportServices& svc_;
     std::unique_ptr<ViscosityModel> viscosity_;
     std::unique_ptr<fv::volScalarField> nuField_;

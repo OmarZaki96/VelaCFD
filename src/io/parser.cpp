@@ -69,7 +69,9 @@ std::string readGzip(const std::string& path) {
 
 bool fileExists(const std::string& path) {
     std::error_code ec;
-    return fs::is_regular_file(path, ec) || fs::is_regular_file(path + ".gz", ec);
+    // OpenFOAM 13 (fileStat variants) also reads <file>.orig.
+    return fs::is_regular_file(path, ec) || fs::is_regular_file(path + ".gz", ec) ||
+           (foundationDialect() && fs::is_regular_file(path + ".orig", ec));
 }
 
 std::string readFileContents(const std::string& path, std::string* resolved) {
@@ -78,6 +80,8 @@ std::string readFileContents(const std::string& path, std::string* resolved) {
     if (!fs::is_regular_file(path, ec)) {
         if (fs::is_regular_file(path + ".gz", ec))
             actual = path + ".gz";
+        else if (foundationDialect() && fs::is_regular_file(path + ".orig", ec))
+            actual = path + ".orig";
         else
             throw ParseError("cannot find file " + path);
     }

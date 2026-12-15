@@ -25,6 +25,11 @@
 #                 assigns to a temporary and changes nothing; VelaCFD
 #                 does the same
 #
+#   pisoTurbulentInlet  pisoFoam LES pitzDaily (dynamicKEqn), 10 steps,
+#                 turbulentInlet on U; restart from OpenFOAM's 5e-5
+#   rhoTurbulentInlet  rhoPimpleFoam LES pitzDaily (kEqn), 10 steps,
+#                 turbulentInlet on U (alpha 0.3) and on T (scalar); restart
+#
 # The one-block mesh keeps v1912's digital filter on its grid: it locates
 # face i by patch point i, and with the tutorial's two-block inlet some of
 # those points lie on the far edge, where v1912 reads past its random
@@ -209,6 +214,48 @@ endOf[inlineFSM]=0.024
 fieldsOf[inlineFSM]="U p"
 restartOf[inlineFSM]=0.012
 controlOf[inlineFSM]="0/U boundaryField/inlet/planeDivisions (10 25)"
+
+# --- turbulentInlet (random relaxation towards a reference value) -------------
+# pitzDaily <src> <dir>: an LES pitzDaily tutorial, 10 steps of 1e-5 s,
+# written every 5 steps, tight solvers, upwind k (limitedLinear flips on
+# round-off).
+pitzDaily() {
+    rm -rf "${2:?}"
+    cp -r "$TUT/$1" "$2"
+    chmod -R u+w "$2"
+    for e in "endTime 1e-4" "deltaT 1e-5" "writeControl timeStep" "writeInterval 5" "writePrecision 17" \
+             "writeFormat ascii" "adjustTimeStep no" "runTimeModifiable false"; do
+        fd -entry "${e% *}" -set "${e#* }" "$2/system/controlDict"
+    done
+    foamDictionary -entry functions -remove "$2/system/controlDict" >/dev/null 2>&1 || true
+    tight "$2"
+    for k in 'div(phi,k)' 'div(phi,B)' 'div(phi,muTilda)'; do
+        foamDictionary -entry "divSchemes/$k" "$2/system/fvSchemes" >/dev/null 2>&1 &&
+            fd -entry "divSchemes/$k" -set 'Gauss upwind' "$2/system/fvSchemes"
+    done
+    (cd "$2" && blockMesh > log.blockMesh 2>&1) || { echo "$2: blockMesh failed"; exit 1; }
+}
+# pisoFoam, dynamicKEqn: its filter(U) evaluates U's conditions while the
+# model is set up, so v1912 draws once at the start time as well.
+c="$WORK/pisoTurbulentInlet"
+pitzDaily incompressible/pisoFoam/LES/pitzDaily "$c"
+cases+=(pisoTurbulentInlet)
+appOf[pisoTurbulentInlet]=pisoFoam
+endOf[pisoTurbulentInlet]=0.0001
+fieldsOf[pisoTurbulentInlet]="U p k nut"
+restartOf[pisoTurbulentInlet]=5e-05
+controlOf[pisoTurbulentInlet]="0/U boundaryField/inlet/fluctuationScale (0.02002 0.01 0.01)"
+# rhoPimpleFoam, kEqn: alpha 0.3 on U and a scalar turbulentInlet on T.
+c="$WORK/rhoTurbulentInlet"
+pitzDaily compressible/rhoPimpleFoam/LES/pitzDaily "$c"
+fd -entry boundaryField/inlet/alpha -set 0.3 "$c/0/U"
+fd -entry boundaryField/inlet -set '{ type turbulentInlet; referenceField uniform 300; fluctuationScale 0.02; value uniform 300; }' "$c/0/T"
+cases+=(rhoTurbulentInlet)
+appOf[rhoTurbulentInlet]=rhoPimpleFoam
+endOf[rhoTurbulentInlet]=0.0001
+fieldsOf[rhoTurbulentInlet]="U p T k nut"
+restartOf[rhoTurbulentInlet]=5e-05
+controlOf[rhoTurbulentInlet]="0/U boundaryField/inlet/alpha 0.3003"
 
 # --- run and compare ----------------------------------------------------------
 vela() { "$BUILD/vela" -strict -case "$1" > "$2" 2>&1; }

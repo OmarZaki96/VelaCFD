@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -14,6 +15,7 @@
 #include "foundation_fv_models.hpp"
 #include "vela/io/lexer.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/mesh/mapped.hpp"
 #include "vela/parallel/comm.hpp"
 
@@ -224,8 +226,16 @@ bool& foundationFlag() {
 }
 }  // namespace
 
-void setFoundationDialect(bool on) { foundationFlag() = on; }
+void setFoundationDialect(bool on) {
+    foundationFlag() = on;
+    // OpenFOAM 13 computes face centres its own way (round-off).
+    setFoundationGeometry(on);
+}
 bool foundationDialect() { return foundationFlag(); }
+bool foundationCompressibleForms() {
+    static const bool v1912 = std::getenv("VELA_V1912_FORMS") != nullptr;
+    return foundationFlag() && !v1912;
+}
 
 namespace {
 // cellZone all | cellZone <name> | cellSet <name> | points (...) -> selectionMode.
@@ -291,7 +301,8 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                                   "SemiImplicitSource;\n" + foundationSelection(o) +
                                   foundationCopy(o, {"type", "libs", "selectionMode", "cellZone", "cellSet", "points",
                                                      "sources"}) +
-                                  "sources\n{\n" + fe->keyword() + "\n{\n" + fe->dict().toString() + "}\n}\n}\n";
+                                  (foundationDialect() ? "foundationSuSp true;\n" : "") + "sources\n{\n" +
+                                  fe->keyword() + "\n{\n" + fe->dict().toString() + "}\n}\n}\n";
                     }
                 } else if (type == "meanVelocityForce" || type == "limitTemperature") {
                     r.text +=
@@ -585,8 +596,9 @@ namespace {
 // OpenFOAM Foundation: the turbulent heat flux model is in
 // thermophysicalTransport next to momentumTransport. eddyDiffusivity (and
 // unityLewisEddyDiffusivity, the same for one specie) is v1912's
-// alphat = rho nut/Prt, with Prt defaulting to 0.85 (v1912: 1, read from
-// the turbulence model's coefficients). Fourier/unityLewisFourier is the
+// alphat = rho nut/Prt, with Prt defaulting to 0.85, or 1 when the file is
+// absent (OpenFOAM 13's default unityLewisEddyDiffusivity; v1912: 1, read
+// from the turbulence model's coefficients). Fourier/unityLewisFourier is the
 // laminar kappa/Cp. Other models are refused. Applies to the Foundation
 // layout only (momentumTransport or thermophysicalTransport present).
 void foundationThermophysicalTransport(TurbulenceProperties& t) {
@@ -597,7 +609,9 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
     const bool foundationLayout =
         fs::path(t.file).filename().string().rfind("momentumTransport", 0) == 0 || fileExists(file);
     if (!foundationLayout) return;
-    double prt = 0.85;
+    // Without the file OpenFOAM 13 selects unityLewisEddyDiffusivity with
+    // its default Prt 1; a model given in the file reads its Prt.
+    double prt = fileExists(file) ? 0.85 : 1.0;
     if (fileExists(file)) {
         ParseOptions po;
         Dictionary d = readDictionary(file, po);
@@ -752,7 +766,12 @@ void Case::reloadSystem() {
             }
         }
         if (div && !steady) {
-            if (const Entry* e = div->findEntry("div(phi,(p|rho))"); e && e->isStream() && !div->found("div(phiv,p)")) {
+            // With OpenFOAM 13's forms (foundationCompressibleForms) the
+            // solvers convect p/rho itself with this entry; an enthalpy case
+            // (-dpdt) leaves it unread, as OpenFOAM 13.
+            const Entry* e = div->findEntry("div(phi,(p|rho))");
+            if (e && foundationCompressibleForms()) e->markUsed();
+            if (e && e->isStream() && !div->found("div(phiv,p)") && !foundationCompressibleForms()) {
                 e->markUsed();
                 div->set("div(phiv,p)", e->stream());
                 notices().approximated(schemes, "divSchemes/div(phi,(p|rho))",
@@ -840,15 +859,17 @@ FieldData Case::readField(const std::string& name, const std::string& time) cons
     return f;
 }
 
-void Case::writeTime(double t, const std::vector<const FieldData*>& fields, long long timeIndex, double deltaT) const {
-    writeTime(t, fields, control_.writeOptions(), timeIndex, deltaT);
+void Case::writeTime(double t, const std::vector<const FieldData*>& fields, long long timeIndex, double deltaT,
+                     double deltaT0) const {
+    writeTime(t, fields, control_.writeOptions(), timeIndex, deltaT, deltaT0);
 }
 
 void Case::writeTime(double t, const std::vector<const FieldData*>& fields, const WriteOptions& opts,
-                     long long timeIndex, double deltaT) const {
+                     long long timeIndex, double deltaT, double deltaT0) const {
     if (userScale_ != 1) {
         t *= userScale_;
         deltaT = (deltaT > 0 ? deltaT : control_.deltaT / userScale_) * userScale_;
+        if (deltaT0 > 0) deltaT0 *= userScale_;
     }
     const std::string tn = timeName(t, control_);
     fs::path dir = fs::path(dataDir_) / tn;
@@ -872,7 +893,12 @@ void Case::writeTime(double t, const std::vector<const FieldData*>& fields, cons
     std::string dt;
     appendScalar(dt, deltaT > 0 ? deltaT : control_.deltaT, 0);
     s += "deltaT          " + dt + ";\n";
-    s += "deltaT0         " + dt + ";\n";
+    std::string dt0 = dt;
+    if (deltaT0 > 0) {
+        dt0.clear();
+        appendScalar(dt0, deltaT0, 0);
+    }
+    s += "deltaT0         " + dt0 + ";\n";
     s += fileFooter();
     writeFileContents((fs::path(dataDir_) / tn / "uniform" / "time").string(), s, false);
 }

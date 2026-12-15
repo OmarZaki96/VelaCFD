@@ -38,8 +38,32 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
             c.preconditioner = d.get<std::string>("preconditioner");
         }
     }
-    d.readIfPresent("tolerance", c.tolerance);
-    d.readIfPresent("relTol", c.relTol);
+    std::string type = "segregated";
+    d.readIfPresent("type", type);
+    if (type == "coupled") {
+        // OpenFOAM's coupled solvers read vector tolerances.
+        c.coupled = true;
+        if (c.solver != "PBiCCCG") {
+            io::refuse("fvSolution", d.path() + ": solver " + c.solver + " with type coupled (PBiCCCG is supported)");
+        }
+        if (c.preconditioner != "DILU" && c.preconditioner != "diagonal" && c.preconditioner != "none") {
+            io::refuse("fvSolution", d.path() + ": preconditioner " + c.preconditioner +
+                                         " of a coupled solver (DILU, diagonal and none are supported)");
+        }
+        Vec3 tol{1e-6, 1e-6, 1e-6}, rel{0, 0, 0};
+        d.readIfPresent("tolerance", tol);
+        d.readIfPresent("relTol", rel);
+        const scalar t3[3] = {tol.x, tol.y, tol.z}, r3[3] = {rel.x, rel.y, rel.z};
+        for (int k = 0; k < 3; ++k) {
+            c.cmptTolerance[k] = t3[k];
+            c.cmptRelTol[k] = r3[k];
+        }
+    } else if (type == "segregated") {
+        d.readIfPresent("tolerance", c.tolerance);
+        d.readIfPresent("relTol", c.relTol);
+    } else {
+        io::refuse("fvSolution", d.path() + ": solver type " + type + " (segregated and coupled are supported)");
+    }
     d.readIfPresent("maxIter", c.maxIter);
     d.readIfPresent("minIter", c.minIter);
     d.readIfPresent("nSweeps", c.nSweeps);

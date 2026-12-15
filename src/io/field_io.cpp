@@ -248,6 +248,18 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
                     if (const Entry* e = f.boundaryField.findEntry(g, false, false); e && e->isDict()) return true;
                 return false;
             };
+            // OpenFOAM 13's `internal` patches (internalPolyPatch, a
+            // constraint type) take the internal condition.
+            if (pi.type == "internal" && (!pd || !literal())) {
+                if (pd)
+                    for (const std::string& k : pd->keys()) pd->findEntry(k);
+                PatchFieldData p;
+                p.name = pi.name;
+                p.type = "internal";
+                p.dict.setText("type", "internal");
+                f.patches.push_back(std::move(p));
+                continue;
+            }
             if (pi.type == "empty" && (!pd || !literal())) {
                 // A wildcard entry used this way counts as read.
                 if (pd)

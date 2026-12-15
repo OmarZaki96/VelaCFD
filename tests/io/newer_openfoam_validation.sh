@@ -12,10 +12,14 @@
 #     (viscosityModel constant), momentumTransport (model, viscosityModel
 #     Newtonian), system/functions with a multi-line #includeFunc, and a
 #     Foundation setFieldsDict (defaultValues, a box zone) for the initial k;
-#     OpenFOAM runs v1912's setFields (boxToCell) and simpleFoam; the steady
-#     controls in PIMPLE, nu given
-#     with a unit ("0.1 [cm^2/s]") and a semiImplicitSource fvModel (v1912:
-#     fvOptions with injectionRateSuSp);
+#     the steady controls in PIMPLE, nu given with a unit ("0.1 [cm^2/s]")
+#     and a semiImplicitSource fvModel with an implicit sink. Its reference
+#     is OpenFOAM 13's run of the same case (stored in
+#     data/newerFormats/foundation; p by PCG): OpenFOAM 13's kEpsilon,
+#     viscous stress, face centres and semiImplicitSource (- SuSp(-Sp), the
+#     sink implicit) differ from v1912's. MAKE_REFERENCE=1 with FOAM13_RUN
+#     set to a command that runs its arguments in an OpenFOAM 13 environment
+#     (and v1912 sourced, for the mesh) rewrites it;
 #   - meshInTime: the mesh in 0/polyMesh (as PDRMesh -overwrite leaves it),
 #     where OpenFOAM's faces instance rule finds it;
 #   - v2412Syntax: the inlet velocity a Function1 `table` read from a file
@@ -53,6 +57,7 @@ command -v simpleFoam >/dev/null || { echo "OpenFOAM is not sourced (simpleFoam 
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 COMPARE="$HERE/../solvers/compare_fields.py"
 COMPARE_PP="$HERE/../functionObjects/compare_postprocessing.py"
+REF13="$HERE/data/newerFormats/foundation"
 
 TUT=""
 for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
@@ -172,7 +177,21 @@ zones
     }
 }
 EOF
-(cd "$c" && setFields > log.setFields 2>&1) || { echo "foundation: setFields failed"; tail "$c/log.setFields"; exit 1; }
+for d in "$c" "$v"; do
+    fd -entry solvers/p -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }" \
+        "$d/system/fvSolution"
+done
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    : "${FOAM13_RUN:?MAKE_REFERENCE=1 needs FOAM13_RUN (runs its arguments with OpenFOAM 13 sourced)}"
+    r="$WORK/foundation_of13"
+    rm -rf "$r"; cp -r "$v" "$r"; chmod -R a+rwX "$r"
+    $FOAM13_RUN bash -c "cd '$r' && setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1" ||
+        { echo "OpenFOAM 13 failed"; tail "$r"/log.*; exit 1; }
+    rm -rf "${REF13:?}"; mkdir -p "$REF13"
+    for f in U p phi k epsilon nut; do gzip -9 -n -c "$r/5/$f" > "$REF13/$f.gz"; done
+    echo "reference written to $REF13"
+    exit 0
+fi
 "$BUILD/vela" setFields -case "$v" > "$v/log.setFields" 2>&1 ||
     { echo "foundation: vela setFields failed"; tail "$v/log.setFields"; exit 1; }
 cp -r "$v" "${v}_control"
@@ -281,8 +300,14 @@ fail=0
 for name in foundation meshInTime v2412Syntax; do
     c="$WORK/$name"
     echo "== $name"
-    (cd "$c" && LD_PRELOAD="$PRELOAD" simpleFoam > log.simpleFoam 2>&1) ||
-        { echo "  $name: simpleFoam failed"; tail "$c/log.simpleFoam"; exit 1; }
+    if [ "$name" = foundation ]; then
+        # OpenFOAM 13's results (stored).
+        rm -rf "$c"; mkdir -p "$c/5"
+        for f in U p phi k epsilon nut; do gunzip -c "$REF13/$f.gz" > "$c/5/$f"; done
+    else
+        (cd "$c" && LD_PRELOAD="$PRELOAD" simpleFoam > log.simpleFoam 2>&1) ||
+            { echo "  $name: simpleFoam failed"; tail "$c/log.simpleFoam"; exit 1; }
+    fi
     for v in "${c}_vela" "${c}_vela_control"; do
         "$BUILD/vela" -strict -case "$v" > "$v/log.vela" 2>&1 ||
             { echo "  $name: vela failed ($v)"; tail "$v/log.vela"; fail=1; continue 2; }

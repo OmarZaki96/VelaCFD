@@ -145,6 +145,14 @@ public:
     // taken implicitly as SuSp(S/rho, rho), each null when absent.
     const scalar* continuitySource_ = nullptr;
     const scalar* continuitySuSp_ = nullptr;
+    // OpenFOAM 13 form of continuitySuSp_: Sp(neg(S) S/rho, rho) + pos0(S) S.
+    bool continuitySemi13_ = false;
+    // OpenFOAM 13 fvModels with continuity sources that follow the flux
+    // (volumeBlockage): their mass rates are taken again for each rhoEqn
+    // and pressure equation (flowMass_, kg/s per cell).
+    bool flowMassSources_ = false;
+    Array<scalar> flowMass_;
+    const scalar* flowMassSource();
     // Pressure corrector (pEqn.H / pcEqn.H).
     void correctPressureRho(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
     // The p_rgh pressure corrector of the buoyant solvers (buoyantSimpleFoam,
@@ -404,6 +412,15 @@ protected:
     // convection weights and the heat release Qdot.
     // Species diffusivity: muEff (reactingFoam) or alphaEff (fireFoam).
     bool alphaEffDiffusion_ = false;
+    // OpenFOAM 13's linearViscousStress: div(interpolate(rho nuEff) (Sf &
+    // interpolate(dev2(T(grad U))))) (v1912 interpolates the product). Set
+    // by the solvers validated against OpenFOAM 13 itself.
+    bool foundationStress_ = false;
+    // OpenFOAM 13 fluid pressure work: fvc::div(phi, p/rho) for e.
+    bool foundationPressureWork_ = false;
+    // OpenFOAM 13 fluid: alphat from nut at the start of each PIMPLE
+    // iteration instead of after the turbulence correction.
+    bool alphatAtPredict_ = false;
     label inert_ = -1;
     std::unique_ptr<thermo::Chemistry> chemistry_;
     thermo::ChemistrySettings chem_;

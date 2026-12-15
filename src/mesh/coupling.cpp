@@ -878,4 +878,9 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std:
     return cp;
 }
 
+Tensor cyclicForwardTransform(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, const Patch& nbr,
+                              bool& isIdentity) {
+    return forwardTransform(mesh, g, p, nbr, isIdentity);
+}
+
 }  // namespace vela

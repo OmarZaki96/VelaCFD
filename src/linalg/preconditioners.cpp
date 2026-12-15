@@ -102,6 +102,48 @@ void MulticolorDILUPreconditioner::precondition(Span<scalar> w, Span<const scala
     }
 }
 
+void MulticolorDILUPreconditioner::preconditionT(Span<scalar> w, Span<const scalar> r) const {
+    const Coloring& col = A_->addressing().coloring();
+    const LduMatrixView M = A_->view();
+    const label* color = col.color.data();
+    const label* cells = col.cells.data();
+    const scalar* rDinv = rDinv_.data();
+    scalar* pw = w.data();
+    const scalar* pr = r.data();
+
+    // As precondition() with each coefficient a_cj replaced by a_jc.
+    for (label k = 0; k < col.nColors; ++k) {
+        const label start = col.hostOffsets[k];
+        parallel_for(
+            col.hostOffsets[k + 1] - start, VELA_LAMBDA(label i) {
+                const label c = cells[start + i];
+                scalar s = pr[c];
+                for (label q = M.addr.rowOffsets[c]; q < M.addr.rowOffsets[c + 1]; ++q) {
+                    const label e = M.addr.rowEntries[q];
+                    if (M.addr.isInterfaceEntry(e)) continue;
+                    const label j = M.addr.rowCols[q];
+                    if (color[j] < k) s -= M.offDiag(~e) * pw[j];
+                }
+                pw[c] = rDinv[c] * s;
+            });
+    }
+    for (label k = col.nColors - 2; k >= 0; --k) {
+        const label start = col.hostOffsets[k];
+        parallel_for(
+            col.hostOffsets[k + 1] - start, VELA_LAMBDA(label i) {
+                const label c = cells[start + i];
+                scalar s = 0;
+                for (label q = M.addr.rowOffsets[c]; q < M.addr.rowOffsets[c + 1]; ++q) {
+                    const label e = M.addr.rowEntries[q];
+                    if (M.addr.isInterfaceEntry(e)) continue;
+                    const label j = M.addr.rowCols[q];
+                    if (color[j] > k) s += M.offDiag(~e) * pw[j];
+                }
+                pw[c] -= rDinv[c] * s;
+            });
+    }
+}
+
 void gaussSeidelSweep(const LduMatrix& A, Span<scalar> x, Span<const scalar> b, bool forward) {
     const Coloring& col = A.addressing().coloring();
     const LduMatrixView M = A.view();

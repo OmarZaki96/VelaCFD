@@ -106,7 +106,10 @@ GradScheme parseGradScheme(const std::string& entry) {
     if (i < t.size() && t[i] == "Gauss") {
         g.kind = GradScheme::Kind::gaussLinear;
         ++i;
-        if (i < t.size() && (t[i] == "linear" || t[i] == "pointLinear")) {
+        if (i < t.size() && t[i] == "cubic") {
+            g.kind = GradScheme::Kind::gaussCubic;
+            ++i;
+        } else if (i < t.size() && (t[i] == "linear" || t[i] == "pointLinear")) {
             if (t[i] == "pointLinear")
                 io::notices().approximated("system/fvSchemes", entry, "Gauss pointLinear is evaluated as Gauss linear");
             ++i;

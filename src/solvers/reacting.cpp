@@ -7,6 +7,7 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -37,6 +38,10 @@ ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bo
         alphaEffDiffusion_ = true;
         return;
     }
+    // OpenFOAM Foundation multicomponentFluid: the default (and only
+    // multi-component) unityLewisFourier / unityLewisEddyDiffusivity
+    // diffuses the species with kappa/Cp (+ alphat); v1912 with muEff.
+    if (io::foundationDialect()) alphaEffDiffusion_ = true;
     const io::Dictionary& d = algorithmDict();
     if (transonic_) io::refuse("PIMPLE", std::string(app) + ": transonic is not supported yet");
     if (d.getOrDefault<bool>("consistent", false))

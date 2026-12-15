@@ -60,3 +60,31 @@ private:
 };
 
 }  // namespace vela::fv
+
+namespace vela::fv {
+
+// turbulentInlet: once per time step every face value relaxes towards
+// referenceField plus a uniform random fluctuation,
+//   v = (1 - alpha) v + alpha (ref + rmsCorr cmptMultiply(r - 0.5, scale) |ref|),
+// rmsCorr = sqrt(12 (2 alpha - alpha^2))/alpha, r in [0,1) per component
+// from v1912's Foam::Random with seed 0 (one generator per patch, faces in
+// order, components x, y, z). Scalar and vector fields.
+template <class T>
+class RandomTurbulentInletPatchField : public MixedPatchField<T> {
+public:
+    RandomTurbulentInletPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
+    ~RandomTurbulentInletPatchField() override;
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    struct State;
+
+private:
+    void relax();
+    std::unique_ptr<State> s_;
+    label curTimeIndex_ = -1;
+};
+
+extern template class RandomTurbulentInletPatchField<scalar>;
+extern template class RandomTurbulentInletPatchField<Vec3>;
+
+}  // namespace vela::fv

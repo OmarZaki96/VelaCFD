@@ -37,6 +37,10 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   faces, and the inverse of the 2D tensor taken as OpenFOAM's
   `inv(symmTensorField)` does (the empty direction is decided by the first
   cell). It is therefore exact for linear fields only away from the boundary.
+  `Gauss cubic` (scalar and vector fields) takes face values linear plus
+  OpenFOAM's cubic correction, built from the Gauss linear gradient of each
+  component; the correction is zero on boundary faces, and meshes with
+  cyclic or processor patches are refused.
 - **divSchemes**: `Gauss` with `upwind`, `linear`, `linearUpwind grad(...)`,
   `LUST grad(...)`, `cubic` (scalar and vector fields), `limitedLinear <k>`, `vanLeer`, `vanAlbada`, `MUSCL`, `Minmod`, the `V`
   variants (`limitedLinearV`, `linearUpwindV`), the `01` variants (treated as
@@ -319,6 +323,14 @@ OpenFOAM v1912 unless noted:
   read past its grid (a patch point on the far edge), the face takes the
   last grid row and a notice says so. Serial runs only; `nearestCell`
   mapping of `constant/boundaryData` only.
+- `turbulentInlet` (scalars and vectors): once per time step each face
+  value relaxes towards `referenceField` plus a random fluctuation,
+  `v = (1 - alpha) v + alpha (ref + rmsCorr cmptMultiply(r - 0.5, fluctuationScale) |ref|)`
+  with `rmsCorr = sqrt(12 (2 alpha - alpha^2))/alpha`. `r` comes from
+  v1912's random stream (seed 0, faces in order), so a case gets v1912's
+  inlet to round-off. As in v1912 the stream restarts at a restart, and
+  dynamicKEqn's test filter updates U's conditions while the model is set
+  up, which adds one relaxation at the start time. Serial runs only.
 - `mapped` on `mappedPatch`/`mappedWall` patches (recycling inlets): the
   field in the cells containing the face centres moved by the patch offset
   (`sampleMode nearestCell`, `interpolationScheme cell`; offsetMode uniform,
@@ -434,6 +446,17 @@ keys `nCellsInCoarsestLevel`, `nPreSweeps`, `nPostSweeps`, `nFinestSweeps`,
 | `GaussSeidel`, `symGaussSeidel`, `DILU` smoothers | multicolour Gauss-Seidel |
 | GAMG `DIC`, `DICGaussSeidel` smoothers | CPU: block DIC (then multicolour Gauss-Seidel); GPU: multicolour Gauss-Seidel |
 | smoothSolver `DIC` smoother | multicolour Gauss-Seidel |
+| `type coupled; solver PBiCCCG;` (vector tolerances) | coupled PBiCCCG, `DILU`/`diagonal`/`none` |
+
+`type coupled` (OpenFOAM's `fvMatrix::solveCoupled`) solves the components
+of a vector equation as one system: preconditioned bi-conjugate gradients
+whose step lengths sum over all components, every component normalised
+and tested against its own `tolerance`/`relTol` entry (the solve stops when
+all have converged). As in OpenFOAM, the matrix has one diagonal, with the
+x component of the boundary's diagonal coefficients for every component
+(different from a segregated solve on walls such as `slip`), and empty
+directions are solved too. Other coupled solvers (`PBiCICG`, smoothers),
+scalar fields, and meshes with cyclic or processor patches are refused.
 
 ## GPU-motivated differences from OpenFOAM
 

@@ -101,6 +101,8 @@ private:
     // compressed phase flux (v1912 interFoam's alphaPhiUn, always zero).
     std::string phaseName_ = "none", phasePhiName_ = "alphaPhiUn";
     // The object's own fvOptions (null when it has none).
+    // OpenFOAM 13 (Foundation cases): the case's fvModels also act on s.
+    fv::FvOptions* foundationOptions() const;
     std::unique_ptr<fv::FvOptions> fvOptions_;
 };
 

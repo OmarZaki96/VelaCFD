@@ -719,6 +719,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "uniformNormalFixedValue (vectors)",
             "turbulentDFSEMInlet",
             "turbulentDigitalFilterInlet",
+            "turbulentInlet (scalars, vectors)",
             "matchedFlowRateOutletVelocity",
             "inletOutletTotalTemperature",
             "uniformDensityHydrostaticPressure",
@@ -968,6 +969,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<OutletMappedUniformInletPatchField<T>>(ctx, patchi, spec);
         }
     }
+    if (t == "turbulentInlet") {
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            return std::make_unique<RandomTurbulentInletPatchField<T>>(ctx, patchi, spec);
+        } else {
+            wrongRank<T>(t, p, "scalar or vector");
+        }
+    }
     if (t == "noSlip") {
         spec.value = {FieldTraits<T>::uniform(0)};
         return std::make_unique<M>(ctx, patchi, K::fixedValue, spec);
@@ -975,6 +983,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if (t == "zeroGradient" || t == "kqRWallFunction") {
         return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
     }
+    // OpenFOAM 13's internal patch (faces inside the mesh, usually none).
+    if (t == "internal" && p.type == "internal") return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec, t);
     // fixedInternalValue: zero gradient; the turbulence models that
     // manipulate their epsilon/omega matrices at the boundary also fix the
     // patch's face cells at their current values (WallData::wallCellMask).

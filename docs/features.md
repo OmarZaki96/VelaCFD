@@ -390,6 +390,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `tractionDisplacement` | solidDisplacementFoam |
 | `turbulentDFSEMInlet` |  |
 | `turbulentDigitalFilterInlet` |  |
+| `turbulentInlet` |  |
 | `turbulentIntensityKineticEnergyInlet` |  |
 | `turbulentMixingLengthDissipationRateInlet` |  |
 | `turbulentMixingLengthFrequencyInlet` |  |
@@ -513,7 +514,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | Dictionary | Supported |
 |---|---|
 | ddtSchemes | steadyState, Euler, backward [ddtPhiCoeff], CrankNicolson <psi>, localEuler (interFoam, rhoPimpleFoam) |
-| gradSchemes | Gauss linear, Gauss pointLinear (as linear), leastSquares, cellLimited/cellMDLimited <grad> <k> |
+| gradSchemes | Gauss linear, Gauss pointLinear (as linear), Gauss cubic (scalars and vectors, uncoupled meshes), leastSquares, cellLimited/cellMDLimited <grad> <k> |
 | divSchemes | [bounded] Gauss <interpolation>, interpolation = linear, upwind, linearUpwind <grad>, linearUpwindV <grad>, LUST <grad>, cubic, interfaceCompression, limitedLinear <k>, vanLeer, vanAlbada, MUSCL, Minmod (and their V forms; the bounded 01 forms of limitedLinear, vanLeer, MUSCL and Minmod) |
 | laplacianSchemes | Gauss linear <snGrad> |
 | snGradSchemes | corrected, uncorrected, orthogonal, limited [corrected] <k> |
@@ -523,6 +524,6 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 
 `fvSolution` solvers. See [numerics.md](numerics.md#linear-solvers-fvsolution).
 
-- PCG (PPCG, PPCR as PCG), PBiCGStab (PBiCG as PBiCGStab), smoothSolver, GAMG
+- PCG (PPCG, PPCR as PCG), PBiCGStab (PBiCG as PBiCGStab), smoothSolver, GAMG; coupled vector solves (`type coupled`, PBiCCCG)
 - preconditioners: none, diagonal, DIC, DILU (FDIC as DIC), GAMG
 - smoothers: GaussSeidel, symGaussSeidel, DIC, DILU, DICGaussSeidel (multicolour versions)

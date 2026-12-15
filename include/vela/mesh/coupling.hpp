@@ -128,6 +128,12 @@ Tensor rotationAbout(const Vec3& axis, scalar angle);
 // rotationTensor(a, b)).
 Tensor rotationOnto(const Vec3& a, const Vec3& b);
 
+// The rotation taking the neighbour patch's side onto patch p's side
+// (OpenFOAM's coupledPolyPatch forwardT of p), identity for translational
+// and collocated couplings (isIdentity tells which).
+Tensor cyclicForwardTransform(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, const Patch& nbr,
+                              bool& isIdentity);
+
 // Overset patches are refused by buildCouplings unless the overset solvers
 // allow them (before they build their mesh).
 void allowOversetPatches(bool allow);

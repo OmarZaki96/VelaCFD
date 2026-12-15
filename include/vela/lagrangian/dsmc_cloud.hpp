@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "vela/core/tensor.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/lagrangian/random.hpp"
@@ -143,6 +144,12 @@ private:
     std::vector<Vec3> faceAreas_;
     // OpenFOAM solutionD / geometricD: -1 for an empty (or wedge) direction.
     int solutionD_[3] = {1, 1, 1};
+    // cyclic patches: the neighbour patch of each patch (-1: not cyclic)
+    std::vector<label> cyclicNbr_;
+    // and its forwardT (rotational cyclics: the velocity of a parcel that
+    // arrives on the patch is rotated by it)
+    std::vector<Tensor> cyclicForwardT_;
+    std::vector<char> cyclicRotational_;
 };
 
 }  // namespace vela::lagrangian
