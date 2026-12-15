@@ -8,8 +8,10 @@
 
 #include <cmath>
 #include <limits>
+#include <map>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
@@ -68,6 +70,16 @@ inline fv::volScalarField calculated(const fv::FvContext& ctx, const std::string
 inline fv::volVectorField calculatedV(const fv::FvContext& ctx, const std::string& name) {
     return fv::volVectorField(ctx, name, Vec3{}, "calculated");
 }
+// Re-evaluates the symmetry / symmetryPlane patches of a vector field
+// whose boundary was filled by hand: OpenFOAM's temporaries (fvMatrix::H(),
+// HbyA) take the constraint condition there, so their face values are the
+// mirrored cell values and carry no flux through the patch.
+inline void evaluateSymmetryPatches(fv::volVectorField& f) {
+    for (label i = 0; i < f.nPatches(); ++i) {
+        auto& p = f.patchField(i);
+        if (dynamic_cast<fv::SymmetryPatchField<Vec3>*>(&p)) p.evaluate(f.internal().data(), f.boundary().data());
+    }
+}
 
 // Read-only and writable views of a cell field and its boundary faces.
 struct SP {
@@ -95,6 +107,11 @@ inline SW wr(fv::volScalarField& f) { return {f.internal().data(), f.boundary().
 inline VP rd(const fv::volVectorField& f) { return {f.internal().data(), f.boundary().data()}; }
 inline VW wr(fv::volVectorField& f) { return {f.internal().data(), f.boundary().data()}; }
 inline SP rd(const Array<scalar>& c, const Array<scalar>& b) { return {c.data(), b.data()}; }
+// byDt of a face value: rDeltaTf x with local time stepping (rf non-null),
+// else x/deltaT.
+VELA_HD VELA_NOINLINE inline scalar byDtf(const scalar* rf, label f, scalar x, scalar dt) {
+    return rf ? rf[f] * x : x / dt;
+}
 
 // fvOptions(alpha, rho, psi) of a phase field (the options name the field
 // with its phase, e.g. U.air, e.air, thermo:rho.air): adds the sources of
@@ -170,6 +187,9 @@ void assignBoundaryLike(const fv::VolField<T>& f, T* out, const Array<T>& newB) 
                     });
                 continue;
             }
+            // OpenFOAM's partialSlip (and JohnsonJacksonParticleSlip) ignores
+            // every assignment: the field's copy keeps its slip values.
+            if (dynamic_cast<const fv::PartialSlipPatchField*>(&pf)) continue;
         }
         if (auto* mp = dynamic_cast<const fv::MixedPatchField<T>*>(&pf)) {
             using K = typename fv::MixedPatchField<T>::Kind;
@@ -199,10 +219,15 @@ void assignBoundary(fv::VolField<T>& f, const Array<T>& newB) {
 
 // 1 on boundary faces whose value an arithmetic update (+=, -=, *=) changes:
 // OpenFOAM's fixedValue, mixed and directionMixed conditions (and the ones
-// derived from them) ignore these updates.
+// derived from them) ignore these updates. The mask depends only on the
+// patch layout and on which patches ignore the updates, so it is uploaded
+// once per layout and kept (an upload every call made the device wait and
+// split the recorded graphs of each alpha and pressure corrector).
 template <class T>
-Array<scalar> reactingArithmeticFaces(const fv::VolField<T>& f) {
-    std::vector<scalar> m(static_cast<std::size_t>(f.context().nBoundaryFaces()), scalar(1));
+const Array<scalar>& reactingArithmeticFaces(const fv::VolField<T>& f) {
+    std::vector<label> key;
+    key.reserve(static_cast<std::size_t>(3 * f.nPatches() + 1));
+    key.push_back(f.context().nBoundaryFaces());
     for (label i = 0; i < f.nPatches(); ++i) {
         const fv::PatchField<T>& pf = f.patchField(i);
         bool ignores = pf.fixesValue() && !pf.assignable();
@@ -213,11 +238,21 @@ Array<scalar> reactingArithmeticFaces(const fv::VolField<T>& f) {
         }
         if constexpr (std::is_same_v<T, Vec3>) {
             if (dynamic_cast<const fv::PressureInletOutletVelocityPatchField*>(&pf)) ignores = true;
+            if (dynamic_cast<const fv::PartialSlipPatchField*>(&pf)) ignores = true;
         }
         if (!ignores) continue;
-        for (label k = 0; k < pf.size(); ++k) m[static_cast<std::size_t>(pf.boundaryStart() + k)] = 0;
+        key.push_back(pf.boundaryStart());
+        key.push_back(pf.size());
     }
-    return Array<scalar>(m);
+    // Per thread (ensemble runs); never destroyed, like the device block cache.
+    thread_local auto* cache = new std::map<std::vector<label>, Array<scalar>>;
+    auto it = cache->find(key);
+    if (it != cache->end()) return it->second;
+    std::vector<scalar> m(static_cast<std::size_t>(key[0]), scalar(1));
+    for (std::size_t j = 1; j + 1 < key.size(); j += 2) {
+        for (label k = 0; k < key[j + 1]; ++k) m[static_cast<std::size_t>(key[j] + k)] = 0;
+    }
+    return cache->emplace(std::move(key), Array<scalar>(m)).first->second;
 }
 
 }  // namespace vela::solvers::euler

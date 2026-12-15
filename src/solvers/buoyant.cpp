@@ -322,7 +322,7 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
         Vec3* hbb = HbyA.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
-            if (pf.assignable() || pf.isEmpty()) continue;
+            if (pf.assignable() || pf.isEmpty() || fv::extrapolatesHbyA(*p_, i)) continue;
             const label b0 = pf.boundaryStart();
             parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
         }
@@ -418,7 +418,8 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
             const scalar ref = (tr && !compressible) ? pRefValue_ : cellValue(pRgh, pRefCell_);
             if (pRefCell_ >= 0) pEqn->setReference(pRefCell_, ref);
         }
-        const bool finalInner = tr && o.finalOuter && o.finalCorrector && finalNonOrth;
+        // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
+        const bool finalInner = tr && o.finalCorrector && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(pEqn->solve(linearSolver(finalInner ? pName + "Final" : pName)));
         profileMark("pressure solve");

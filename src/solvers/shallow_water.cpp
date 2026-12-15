@@ -318,7 +318,9 @@ void ShallowWaterSolver::correctHeight(fv::fvVectorMatrix& hUEqn, bool finalOute
         fv::fvScalarMatrix hEqn = fv::fvm::ddt(h, time_->deltaT(), ddtH, time_->deltaT0());
         hEqn -= fv::fvm::laplacian(ghrAUf, h, lapS, gradH);
         hEqn.addSource(negDiv, 1);
-        const bool finalInner = finalOuter && finalCorr && finalNonOrth;
+        // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
+        (void)finalOuter;
+        const bool finalInner = finalCorr && finalNonOrth;
         logSolve(hEqn.solve(linearSolver(finalInner ? "hFinal" : "h")));
         if (finalNonOrth) {
             const auto fl = hEqn.flux();

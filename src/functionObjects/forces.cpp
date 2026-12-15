@@ -9,11 +9,11 @@
 #include <stdexcept>
 
 #include "types.hpp"
-#include "vela/solvers/body_motion.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/solvers/body_motion.hpp"
 
 namespace vela::functionObjects {
 
@@ -188,7 +188,8 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
     patches_ = selectPatches(dict.get<std::vector<std::string>>("patches"));
     direct_ = dict.getOrDefault<bool>("directForceDensity", false);
     if (direct_ && coeffs_) {
-        io::refuse("forcesDirectForceDensity", "functions/" + name_ + ": directForceDensity in forceCoeffs is not supported yet");
+        io::refuse("forcesDirectForceDensity",
+                   "functions/" + name_ + ": directForceDensity in forceCoeffs is not supported yet");
     }
     if (direct_) {
         // v1912 reads only fD then (default fD): p, U, rho, rhoInf and pRef

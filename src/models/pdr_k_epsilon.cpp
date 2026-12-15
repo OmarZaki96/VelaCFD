@@ -90,7 +90,7 @@ void PDRkEpsilon::correct(bool finalIter) {
         eqn.addSuSp(susp);
         eqn.addSp(sp);
         relax(eqn, finalIter);
-        if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
+        if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
         bound(epsilon_, epsilonMin_);
     }

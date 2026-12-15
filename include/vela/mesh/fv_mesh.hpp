@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <functional>
 #include <utility>
 #include <vector>
 
@@ -35,9 +36,12 @@ struct FvMeshView {
     // Cell volumes at the old time level: those before the last
     // FvMesh::movePoints, the same array as V on a static mesh.
     const scalar* V0{nullptr};  // nCells
-    // Cell volumes two levels back (OpenFOAM's V00, kept once requested with
-    // FvMesh::requestV00, else the same array as V0).
+    // Cell volumes two time levels back (backward ddt on a moving mesh):
+    // V0 before the last new-step move, V on a static mesh.
     const scalar* V00{nullptr};  // nCells
+    // OpenFOAM's V00 as Crank-Nicolson ddt asks for it: created on first
+    // request (FvMesh::requestV00) as a copy of V0, else the same array as V0.
+    const scalar* V00cn{nullptr};  // nCells
 
     // Linear interpolation weight of the owner value: phi_f = w*phi_O + (1-w)*phi_N.
     // Boundary faces: 1.
@@ -57,6 +61,26 @@ struct FvMeshView {
     VELA_HD scalar faceSign(label c, label f) const { return owner[f] == c ? scalar(1) : scalar(-1); }
     // The cell on the other side of internal face f as seen from cell c.
     VELA_HD label otherCell(label c, label f) const { return owner[f] == c ? neighbour[f] : owner[f]; }
+};
+
+// Boundary faces of a coupled patch that one field overrides with a plain
+// condition (OpenFOAM: `patchType cyclicAMI; type fixedValue;`): the
+// field's patch is plain but its fvPatch stays the coupled one, so the face
+// keeps the coupled delta and weight, and fields without the override
+// (e.g. its gradient) still interpolate across: from the owner (weight)
+// and the donor cells (AMI-weighted).
+struct BoundaryCoupledFace {
+    Vec3 delta{};
+    scalar weight{1};
+    std::vector<label> cells;
+    std::vector<scalar> weights;
+};
+// Kernel view: per boundary face, CSR donors (none for plain faces).
+struct BoundaryCoupledView {
+    const label* offsets{nullptr};  // nBoundaryFaces+1, null without coupled faces
+    const label* cells{nullptr};
+    const scalar* weights{nullptr};
+    const scalar* ownerWeight{nullptr};  // nBoundaryFaces
 };
 
 // Kernel view of the ghost-cell donors (Couplings, device copy).
@@ -95,6 +119,10 @@ public:
     // geometry comes from another rank). `couplings` must cover the
     // PolyMesh's coupled patches.
     FvMesh(const PolyMesh& mesh, Couplings couplings);
+    // With some boundary faces described as coupled (BoundaryCoupledFace;
+    // false for a plain face), asked on every build.
+    using BoundaryCouplingFn = std::function<bool(label polyFace, BoundaryCoupledFace& face)>;
+    FvMesh(const PolyMesh& mesh, BoundaryCouplingFn boundaryCoupling);
 
     FvMeshView view() const;
     GhostView ghostView() const;
@@ -130,9 +158,15 @@ public:
     // the same way (they must keep the ghost count and order).
     void movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, bool newTimeStep = true,
                     const Couplings* couplings = nullptr);
+    // Non-orthogonal correction vectors of the boundary-coupled faces (nf -
+    // delta * nonOrthDeltaCoeff, as OpenFOAM's coupled patches; zero on
+    // plain faces), one per boundary face; empty without such faces.
+    const Array<Vec3>& boundaryCorrVecs() const { return boundaryCorrVecs_; }
+    BoundaryCoupledView boundaryCoupledView() const;
     // True once movePoints has been called.
     bool moving() const { return moving_; }
-    // OpenFOAM's fvMesh::V00(): created on first request as a copy of V0;
+    // OpenFOAM's fvMesh::V00() for Crank-Nicolson ddt (FvMeshView::V00cn):
+    // created on first request as a copy of V0;
     // from then on each new time step's movePoints copies V0 into it before
     // V0 takes the current volumes (fvMesh::storeOldVol).
     void requestV00() const;
@@ -140,6 +174,9 @@ public:
     // validated against OpenFOAM's moving-mesh Crank-Nicolson set it.
     void allowCrankNicolsonMotion(bool on) const { crankNicolsonMotion_ = on; }
     bool crankNicolsonMotionAllowed() const { return crankNicolsonMotion_; }
+    // A restart that brings the volumes before the last move (OpenFOAM's
+    // V0): the first move makes them the old-old volumes.
+    void presetOldVolumes(const std::vector<scalar>& V0);
     // Volume swept by each face in the last movePoints (zero before).
     const Array<scalar>& sweptVolumes() const { return sweptVolumes_; }
     // Face centres before the last movePoints (host, this face numbering).
@@ -165,13 +202,18 @@ private:
     Array<label> owner_, neighbour_;
     Array<Vec3> Sf_, Cf_, C_;
     Array<scalar> magSf_, V_, weights_, deltaCoeffs_, nonOrthDeltaCoeffs_;
-    Array<scalar> V0_, sweptVolumes_;
-    mutable Array<scalar> V00_;
-    mutable bool hasV00_ = false;
+    Array<scalar> V0_, V00_, sweptVolumes_;
+    mutable Array<scalar> V00cn_;
+    mutable bool hasV00cn_ = false;
     mutable bool crankNicolsonMotion_ = false;
     std::vector<Vec3> oldFaceCentres_;
     std::vector<label> polyFace_;
+    BoundaryCouplingFn boundaryCoupling_;
+    Array<Vec3> boundaryCorrVecs_;
+    Array<label> bcOffsets_, bcCells_;
+    Array<scalar> bcWeights_, bcOwnerWeight_;
     bool moving_ = false;
+    bool presetV0_ = false;
     Array<label> cellFaceOffsets_, cellFaces_;
     Array<label> donorOffsets_, donorCells_, ghostTransform_;
     Array<scalar> donorWeights_;

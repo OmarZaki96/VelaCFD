@@ -18,6 +18,7 @@
 #include <memory>
 #include <string>
 
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/radiation.hpp"
 #include "vela/solvers/thermal_baffle.hpp"
@@ -25,6 +26,12 @@
 #include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::solvers {
+
+// Per-field interpolation schemes of a multivariate convection term:
+// "Gauss multivariateSelection { field scheme; ... }" or one scheme for all
+// of `names` (src/solvers/xi.cpp).
+std::vector<fv::InterpScheme> multivariateSchemes(const io::Dictionary& fvSchemes, const std::string& term,
+                                                  const std::vector<std::string>& names);
 
 // Old-time levels of a field as OpenFOAM keeps them: the old level is
 // created by its first use (a copy of the field then), shifted at each new
@@ -282,6 +289,9 @@ public:
     void addRate(fv::fvScalarMatrix& eqn, const scalar* rate, const scalar* kappa = nullptr) const;
     // reaction->correct() and Qdot = reaction->Qdot() (laminar, PaSR, EDC).
     void correctReaction();
+    // diffusionMulticomponent::correct (the chemistry's species rates).
+    void correctDiffusionMulticomponent();
+    std::vector<label> dmcFuel_, dmcOx_;  // diffusionMulticomponent: per reaction
     // combustion->correct() and Qdot before the species equations (the
     // chemistry, when on).
     virtual void correctCombustion() {
@@ -352,6 +362,8 @@ protected:
     bool lts_ = false;
     Array<scalar> rDeltaT_, rDeltaTf_;
     std::unique_ptr<fv::volScalarField> rDeltaTField_;
+    // Decomposed local time stepping: the processor patches for fvc::smooth.
+    std::vector<parallel::ProcessorPatch> ltsProcs_;
     long long startTimeIndex_ = 0;
     // Crank-Nicolson ddt0 fields by name.
     std::map<std::string, CnDdt0<scalar>> cnScalar_;

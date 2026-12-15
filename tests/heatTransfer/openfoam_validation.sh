@@ -39,6 +39,8 @@
 #   hotRoomCompressibleOuter  the same with 2 outer correctors and
 #                        relaxation
 #   hotRoomBuoyantKEpsilon  hotRoomCompressible with buoyantKEpsilon
+#   hotRoomBoussinesqEoS hotRoomCompressible with the Boussinesq equation of
+#                        state (sutherland/janaf)
 #   hotRoomCompressibleRefined  hotRoomCompressible with the cells around
 #                        the heater refined (non-orthogonal faces, corrected
 #                        schemes): stale fixedFluxPressure values
@@ -68,6 +70,9 @@
 #                        thermal baffle (thermalBaffle1D, a heat flux in the
 #                        sheet), kEpsilon; the 3D baffle region is left out.
 #                        Its control scales the baffle's conductivity
+#   circuitBoardBaffle1DPower the same with the baffle's solid as
+#                        hPowerSolidThermoPhysics (kappa = kappa0 (T/Tref)^n0,
+#                        n0 4 at Tref 280 K); the control changes n0 by 0.1%
 #   circuitBoardCooling  the whole tutorial: the 1D baffle and the 3D baffle
 #                        region (thermalBaffle region model), region T
 #                        compared too; the control scales its heat source Q
@@ -282,6 +287,25 @@ cases+=("hotRoomBuoyantKEpsilon 20")
 app[hotRoomBuoyantKEpsilon]=buoyantPimpleFoam
 fieldList[hotRoomBuoyantKEpsilon]=${fieldList[hotRoomCompressible]}
 
+# Equations of state without a gas law: hotRoomCompressible with Boussinesq
+# (rho = rho0 (1 - beta (T - T0)), sutherland transport, janaf thermo) and
+# with adiabaticPerfectFluid (rho = rho0 ((p + B)/(p0 + B))^(1/gamma), a
+# water-like liquid, const/eConst with internal energy).
+c="$WORK/hotRoomBoussinesqEoS"
+cp -r "$WORK/hotRoomCompressible" "$c"
+P="$c/constant/thermophysicalProperties"
+fd -entry thermoType/equationOfState -set Boussinesq "$P"
+fd -entry thermoType/transport -set sutherland "$P"
+fd -entry thermoType/thermo -set janaf "$P"
+fd -entry mixture/equationOfState -add "{ rho0 1.16; T0 300; beta 3.3e-3; }" "$P"
+fd -entry mixture/transport -set "{ As 1.4792e-06; Ts 116; }" "$P"
+fd -entry mixture/thermodynamics -set "{ Tlow 200; Thigh 3500; Tcommon 1000;
+    highCpCoeffs (3.0879 0.0012459 -4.2372e-07 6.7477e-11 -3.9708e-15 -995.26 5.9597);
+    lowCpCoeffs (3.5684 -0.00067873 1.5537e-06 -3.2994e-12 -4.6639e-13 -1062.35 3.7158); }" "$P"
+cases+=("hotRoomBoussinesqEoS 20")
+app[hotRoomBoussinesqEoS]=buoyantPimpleFoam
+fieldList[hotRoomBoussinesqEoS]=${fieldList[hotRoomCompressible]}
+
 # Before Vela kept the stale values, this case differed by 6e-3 in U.
 c="$WORK/hotRoomCompressibleRefined"
 refinedCase buoyantPimpleFoam/hotRoom "$c" 20 5 "10 5 10"
@@ -438,6 +462,41 @@ app[circuitBoardBaffle1D]=buoyantSimpleFoam
 fieldList[circuitBoardBaffle1D]="U p_rgh p T phi alphat nut k epsilon"
 baffleControl[circuitBoardBaffle1D]=1
 
+# The same baffle with a power-law solid (exponentialSolidTransport).
+c="$WORK/circuitBoardBaffle1DPower"
+tutorialCase buoyantSimpleFoam/circuitBoardCooling "$c" 20 10
+python3 - "$c/system/createBafflesDict" "$c/0/include/1DBaffle" <<'PYEOF'
+import sys
+p = sys.argv[1]
+t = open(p).read()
+i = t.index('#include "./0/include/baffle3DSetup"')
+j = t.index("// ****", t.index("baffleFacesThermoBaffle3D"))
+open(p, "w").write(t[:i] + "\n}\n" + t[j:])
+d = sys.argv[2]
+p = d + "/1DTemperatureMasterBafflePatches"
+t = open(p).read()
+open(p, "w").write(t.replace("hConstSolidThermoPhysics", "hPowerSolidThermoPhysics"))
+p = d + "/1DbaffleSolidThermo"
+t = open(p).read()
+t = t.replace("kappa           1;", "kappa0 1;\n    n0 4;\n    Tref 280;")
+t = t.replace("Cp              10;", "C0 10;\n    n0 0.5;\n    Tref 300;")
+open(p, "w").write(t)
+PYEOF
+grep -q "kappa0 1;" "$c/0/include/1DBaffle/1DbaffleSolidThermo" || { echo "$c: solid not edited"; exit 1; }
+(cd "$c" && createBaffles -overwrite > log.createBaffles 2>&1) || { echo "$c: createBaffles failed"; exit 1; }
+# v1912's hPowerThermo writes no thermodynamics sub-dictionary, so the
+# field createBaffles writes cannot be read back: put it back (the master
+# side's solid serves both sides).
+fd -entry "boundaryField.baffleFacesThermoBaffle1D_master.thermodynamics" \
+    -set "{ Hf 0; C0 10; n0 0.5; Tref 300; }" "$c/0/T"
+rm -rf "$c/0/baffle3DRegion"
+fd -entry SIMPLE/pRefCell -remove "$c/system/fvSolution"
+fd -entry SIMPLE/pRefValue -remove "$c/system/fvSolution"
+cases+=("circuitBoardBaffle1DPower 20")
+app[circuitBoardBaffle1DPower]=buoyantSimpleFoam
+fieldList[circuitBoardBaffle1DPower]="U p_rgh p T phi alphat nut k epsilon"
+sedControl[circuitBoardBaffle1DPower]="0/T 0,/n0 +4;/s//n0 4.004;/"
+
 # The whole tutorial: the 1D baffle and the 3D baffle (a thermalBaffle
 # region model, 50 layers of a 20 mm sheet with a heat source Q, solved
 # with the fluid's energy equation). Its outlet sees backflow on one face
@@ -573,7 +632,7 @@ fieldList[hotRoomWallHeatTransfer]=${fieldList[hotRoomCompressible]}
 tol[hotRoomWallHeatTransfer]=1e-6
 sedControl[hotRoomWallHeatTransfer]="0/T s/(alphaWall +uniform +)5;/\\15.005;/"
 
-for n in buoyantCavity hotRoomCompressible hotRoomCompressibleCN hotRoomCompressibleOuter hotRoomCompressibleRefined hotRoomBuoyantKEpsilon hotRadiationRoom radiationRoom \
+for n in buoyantCavity hotRoomCompressible hotRoomCompressibleCN hotRoomCompressibleOuter hotRoomCompressibleRefined hotRoomBuoyantKEpsilon hotRoomBoussinesqEoS hotRadiationRoom radiationRoom \
     hotRadiationRoomFvDOM radiationRoomFvDOM thermocoupleFvDOM thermocouple2DFvDOM; do
     tol[$n]=1e-6
     perturb[$n]="$HERE/../compressible/perturb_mu.py"

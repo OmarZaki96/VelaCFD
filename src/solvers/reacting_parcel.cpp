@@ -98,9 +98,13 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     }
     if (!spray) {
         // createSurfaceFilmModel.H (after the clouds).
-        film_ = SurfaceFilm::New(case_, ctx, g_,
-                                 SurfaceFilm::Primary{U_.get(), pt_, rho_.get(), &thermo_->T(), thermo_.get()},
-                                 startTimeName_, log_);
+        SurfaceFilm::Primary primary;
+        primary.U = U_.get();
+        primary.p = pt_;
+        primary.rho = rho_.get();
+        primary.T = &thermo_->T();
+        primary.thermo = thermo_.get();
+        film_ = SurfaceFilm::New(case_, ctx, g_, primary, startTimeName_, log_);
     }
     reportNotices(false);
     mem::synchronize();

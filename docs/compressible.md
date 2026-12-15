@@ -86,9 +86,9 @@ pressure of 1e5 Pa and the pressure solver stalls.
 |---|---|
 | `type` | `hePsiThermo`, `heRhoThermo` |
 | `mixture` | `pureMixture` (multi-species mixtures: `reactingFoam`, see [combustion.md](combustion.md)) |
-| `transport` | `const` (`mu`, `Pr`), `sutherland` (`As`, `Ts`), `polynomial` (`muCoeffs<8>`, `kappaCoeffs<8>`) |
+| `transport` | `const` (`mu`, `Pr`), `sutherland` (`As`, `Ts`), `polynomial` (`muCoeffs<8>`, `kappaCoeffs<8>`), `WLF` (`mu0`, `Tr`, `C1`, `C2`, `Pr`: `mu = mu0 exp(-C1 (T - Tr)/(C2 + T - Tr))`; v1912 builds it only with `eConst`, `rhoConst` and `e` in `heRhoThermo`) |
 | `thermo` | `hConst` (`Cp`, `Hf`), `eConst` (`Cv`, `Hf`), `janaf` (`Tlow`, `Thigh`, `Tcommon`, `lowCpCoeffs`, `highCpCoeffs`; molar coefficients, temperatures clamped to [Tlow, Thigh] in the temperature iteration), `hPolynomial` (`CpCoeffs<8>`, `Hf`; the sensible enthalpy is the integral of Cp from 298.15 K) |
-| `equationOfState` | `perfectGas`; with `heRhoThermo` also `rhoConst` (`rho`), `incompressiblePerfectGas` (`pRef`), `perfectFluid` (`R`, `rho0`), `rPolynomial` (`C`, five coefficients) and `icoPolynomial` (`rhoCoeffs<8>`, rho a polynomial in T) |
+| `equationOfState` | `perfectGas`; with `heRhoThermo` also `rhoConst` (`rho`), `incompressiblePerfectGas` (`pRef`), `perfectFluid` (`R`, `rho0`), `rPolynomial` (`C`, five coefficients), `icoPolynomial` (`rhoCoeffs<8>`, rho a polynomial in T), `Boussinesq` (`rho0`, `T0`, `beta`: `rho0 (1 - beta (T - T0))`) and `adiabaticPerfectFluid` (`p0`, `rho0`, `gamma`, `B`: `rho0 ((p + B)/(p0 + B))^(1/gamma)`); `PengRobinsonGas` (`Tc`, `Vc`, `Pc`, `omega`) in both: the compressibility Z from the cubic and its departure functions added to H, Cp and Cp - Cv, in the combinations v1912 builds |
 | `specie` | `specie` (`molWeight`) |
 | `energy` | `sensibleEnthalpy` (`h`), `sensibleInternalEnergy` (`e`) |
 
@@ -146,8 +146,16 @@ Local time stepping (`default localEuler`; every ddt entry must then be
 of each cell from `maxCo` (and, transonic, the psi flux), limited by
 `maxDeltaT`, smoothed with `rDeltaTSmoothingCoeff` and damped with
 `rDeltaTDampingCoeff`. The field `rDeltaT` is written with the results and
-read on a restart. Not yet with decomposed runs or coupled (cyclic, AMI)
-patches.
+read on a restart. Cyclic patches and decomposed runs (processor,
+processorCyclic) are supported: the smoothing wave crosses them in
+OpenFOAM's order, and the damping also applies to the boundary values (as
+v1912's whole-field `max`). cyclicAMI, cyclicACMI and cyclicPeriodicAMI
+patches too, as v1912's FaceCellWave (an AMI face starts unchanged; an
+uncovered ACMI face receives nothing), also with an AMI pair split between
+processors. Gated decomposed
+(`tests/parallel/parallel_validation.sh`: ductLTS on 2 and 4 ranks,
+forwardStepLTS for rhoCentralFoam on 4, cavityAMILTS cut at and along its
+AMI, ~1e-9..1e-11 against OpenFOAM's decomposed runs).
 
 ### Moving meshes
 
@@ -221,6 +229,9 @@ the turbulent cases also compare the model's fields, nut and alphat):
 | cavityECrankNicolson | rhoPimpleFoam | `CrankNicolson 0.7`, e, 3 outer correctors, SIMPLEC |
 | ductLTS | rhoPimpleFoam | angledDuctLTS: `localEuler`, k-epsilon, explicit porosity, 20 iterations; also compares rDeltaT |
 | ductLTSTransonic | rhoPimpleFoam | the same with the transonic formulation, rDeltaT damping and maxDeltaT |
+| cavityAMILTS | rhoPimpleFoam | the laminar cavity in two blocks joined by a non-conformal cyclicAMI pair, `localEuler` with rDeltaT smoothing across it; also compares rDeltaT |
+| channelACMILTS | rhoPimpleFoam | a laminar air channel on the oscillatingInletACMI2D mesh (static), `localEuler` with rDeltaT smoothing across its cyclicACMI pair (uncovered faces receive nothing); also compares rDeltaT |
+| channelPeriodicAMILTS | rhoPimpleFoam | the same on the oscillatingInletPeriodicAMI2D mesh moved to t = 0.1 (rotational cyclicPeriodicAMI, static) |
 | cavityJayatilleke | rhoPimpleFoam | `compressible::alphatJayatillekeWallFunction` on heated and cooled walls (30 m/s lid, y+ 4..15), nutUSpaldingWallFunction lid |
 | squareBendRNGkEpsilon, -realizableKE, -LaunderSharmaKE | rhoSimpleFoam | the other k-epsilon models; mixing-length inlet with the model's Cmu |
 | squareBendV2f, squareBendKEpsilonPhitF | rhoSimpleFoam | elliptic-relaxation models, from a k-epsilon start |
@@ -551,8 +562,8 @@ central schemes of Kurganov and Tadmor in the form of Greenshields et al.
   entry `localEuler`): rhoCentralFoam's `setRDeltaT.H`, rDeltaT =
   max(1/maxDeltaT, sum of the face wave speeds/(2 maxCo V)) per cell
   (`maxCo`, `maxDeltaT` and `rDeltaTSmoothingCoeff`, default 0.02, from
-  `controlDict`), smoothed; the boundary takes the unsmoothed cell values,
-  and rDeltaT is written.
+  `controlDict`), smoothed (also across cyclic and processor faces); the
+  boundary takes the cell values, and rDeltaT is written.
 
 It needs `hePsiThermo` with `sensibleInternalEnergy` (`const` or `sutherland`
 transport, `hConst`, `eConst` or `janaf`) and the Euler or localEuler time

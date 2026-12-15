@@ -1,0 +1,1 @@
+- interFoam local time stepping: the rDeltaT sweep treats two pieces of information from the same origin as equal whatever their values (as OpenFOAM's sweepData), so a face or cell is not re-taken from a second source at its own origin.

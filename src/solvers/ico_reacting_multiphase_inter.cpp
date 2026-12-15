@@ -1035,8 +1035,8 @@ void IcoReactingMultiphaseInterSolver::solveFluid() {
             Phase& pi = phases_[static_cast<std::size_t>(i)];
             PhaseState& s = states_[static_cast<std::size_t>(i)];
             fv::mules::limitCorr(*pi.alpha, alphaStep_[static_cast<std::size_t>(i)], rDt, *phi_,
-                                 corrs[static_cast<std::size_t>(i)], scalar(1), scalar(0), pi.mules, s.Sp.data(),
-                                 s.Su.data());
+                                 corrs[static_cast<std::size_t>(i)], scalar(1), scalar(0), pi.mules, nullptr,
+                                 nullptr, s.Sp.data(), s.Su.data());
         }
         {
             std::vector<fv::surfaceScalarField*> ptrs;
@@ -1285,7 +1285,7 @@ void IcoReactingMultiphaseInterSolver::solvePhaseSpecies(label k) {
         }
         inflowBoundaryFlux(c, Yi);
         fv::mules::limitCorr(Yi, s.Xold[static_cast<std::size_t>(i)], rDt, *phi_, c, scalar(1), scalar(0),
-                             s.Xmules[static_cast<std::size_t>(i)], Sps[static_cast<std::size_t>(i)].data(),
+                             s.Xmules[static_cast<std::size_t>(i)], nullptr, nullptr, Sps[static_cast<std::size_t>(i)].data(),
                              Sus[static_cast<std::size_t>(i)].data());
     }
     Array<scalar> YtC(nc), YtB(nb);

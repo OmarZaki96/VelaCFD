@@ -147,6 +147,7 @@ WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::D
     } else {
         host.log() << "wallShearStress " << name_ << ":\n    processing "
                    << (dict.found("patches") ? "selected" : "all wall") << " patches\n\n";
+        writeFields_ = dict.getOrDefault<bool>("writeFields", true);
     }
 }
 
@@ -333,8 +334,9 @@ void WallFunctionObject::write() {
         }
     } else {
         computeWallShearStress();
-        writeField(solvers::toFieldData(
-            *tau_, host_.thermo() ? solvers::dimensions(1, -1, -2) : solvers::dimensions(0, 2, -2)));
+        if (writeFields_)
+            writeField(solvers::toFieldData(
+                *tau_, host_.thermo() ? solvers::dimensions(1, -1, -2) : solvers::dimensions(0, 2, -2)));
         const std::vector<Vec3> tb = tau_->boundaryToHost();
         DatFile& f = file("wallShearStress");
         if (!headerWritten_) {
