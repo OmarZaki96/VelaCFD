@@ -19,6 +19,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/cloud_files.hpp"
+#include "vela/mesh/coupling.hpp"
 
 namespace vela::lagrangian {
 
@@ -94,10 +95,11 @@ DsmcCloud::DsmcCloud(const std::string& name, const io::Case& c, const TrackMesh
         if (p.type == "wedge")
             io::refuse("dsmc wedge", "patch " + p.name + ": wedge meshes are not supported by the DSMC cloud");
     }
-    // cyclic patches: parcels cross to the neighbour patch's matching face.
-    // Translational (and coincident) cyclics only: on a rotational one
-    // v1912 also rotates the parcel velocity.
+    // cyclic patches: parcels cross to the neighbour patch's matching face;
+    // on a rotational cyclic their velocity turns with the patch.
     cyclicNbr_.assign(pm.patches.size(), -1);
+    cyclicForwardT_.assign(pm.patches.size(), Tensor(1, 0, 0, 0, 1, 0, 0, 0, 1));
+    cyclicRotational_.assign(pm.patches.size(), 0);
     for (std::size_t i = 0; i < pm.patches.size(); ++i) {
         const auto& p = pm.patches[i];
         if (p.type != "cyclic") continue;
@@ -107,17 +109,10 @@ DsmcCloud::DsmcCloud(const std::string& name, const io::Case& c, const TrackMesh
         if (nbr < 0 || pm.patches[static_cast<std::size_t>(nbr)].size != p.size)
             throw std::runtime_error("patch " + p.name + ": cyclic neighbour patch '" + p.coupling.neighbourPatch +
                                      "' not found or of another size");
-        const label s1 = pm.patches[static_cast<std::size_t>(nbr)].start;
-        bool parallel = p.coupling.transform != "rotational";
-        for (label k = 0; parallel && k < p.size; ++k) {
-            const D3 a = normalised(d3(faceAreas_[static_cast<std::size_t>(p.start + k)]));
-            const D3 b = normalised(d3(faceAreas_[static_cast<std::size_t>(s1 + k)]));
-            parallel = mag(a + b) < 1e-6;
-        }
-        if (!parallel)
-            io::refuse("dsmc rotational cyclic", "patch " + p.name +
-                                                     ": rotational cyclic patches are not supported yet by the DSMC "
-                                                     "cloud (only translational ones)");
+        bool identity = true;
+        cyclicForwardT_[i] =
+            cyclicForwardTransform(pm, mesh_.geometry(), p, pm.patches[static_cast<std::size_t>(nbr)], identity);
+        cyclicRotational_[i] = identity ? 0 : 1;
         cyclicNbr_[i] = nbr;
     }
     // solutionD: -1 in the directions normal to empty patches.
@@ -718,6 +713,15 @@ void DsmcCloud::move(double deltaT) {
                 p.s.cell = view_.owner[nf];
                 p.s.tetPt = view_.faceOffsets[nf + 1] - view_.faceOffsets[nf] - 1 - p.s.tetPt;
                 reflect(p.s);
+                // transformProperties(receiving patch's forwardT): U = T & U
+                const auto recv = static_cast<std::size_t>(cyclicNbr_[patchi]);
+                if (cyclicRotational_[recv]) {
+                    const Tensor& T = cyclicForwardT_[recv];
+                    const D3 u = d3(p.U);
+                    p.U = v3(D3{double(T[0]) * u.x + double(T[1]) * u.y + double(T[2]) * u.z,
+                                double(T[3]) * u.x + double(T[4]) * u.y + double(T[5]) * u.z,
+                                double(T[6]) * u.x + double(T[7]) * u.y + double(T[8]) * u.z});
+                }
             } else {
                 keep = false;
             }

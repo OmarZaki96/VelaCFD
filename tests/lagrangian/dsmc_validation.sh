@@ -16,6 +16,8 @@
 #   corner    supersonicCorner (MaxwellianThermal walls, symmetryPlane), 20 steps
 #   wedge     wedge15Ma5 (2-D: empty patches, Larsen-Borgnakke VHS), 40 steps
 #   periodic  freeSpacePeriodic (parcels crossing cyclic patches), 20 steps
+#   sector    a 90 degree annulus sector with rotational cyclic sides
+#             (dsmc_sector_case.py; parcel velocities turn), 20 steps
 #   restart   wedge15Ma5 restarted at step 20 by both codes from OpenFOAM's
 #             output (the random generator is reseeded on restart), and
 #             freeSpacePeriodic restarted at step 10 the same way
@@ -158,6 +160,26 @@ for t in freeSpaceStream supersonicCorner wedge15Ma5 freeSpacePeriodic; do
         python3 "$HERE/../functionObjects/compare_postprocessing.py" "$vela" "$of" 1e-12 || fail=1
     fi
 done
+# -- rotational cyclic patches --------------------------------------------
+sec="$WORK/sector.of"
+python3 "$HERE/dsmc_sector_case.py" "$TUT/freeSpacePeriodic" "$TUT/supersonicCorner" "$sec"
+edit "$sec/system/controlDict" "re.sub(r'\nendTime\s+[^;]*;', '\nendTime 2e-5;', s)"
+edit "$sec/system/controlDict" "re.sub(r'\nwriteInterval\s+[^;]*;', '\nwriteInterval 1e-5;', s)"
+edit "$sec/system/controlDict" "re.sub(r'\nwritePrecision\s+[^;]*;', '\nwritePrecision 17;', s)"
+(cd "$sec" && blockMesh > log.blockMesh 2>&1) || { echo "blockMesh failed in $sec"; exit 1; }
+rm -rf "$WORK/sector.init" "$WORK/sector.vela"
+cp -r "$sec" "$WORK/sector.init"
+runOF "$sec" dsmcInitialise
+runVela "$WORK/sector.init" dsmcInitialise
+echo "-- init: sector"
+$CLOUD "$sec/0/lagrangian/dsmc" "$WORK/sector.init/0/lagrangian/dsmc" || fail=1
+cp -r "$sec" "$WORK/sector.vela"
+runOF "$sec" dsmcFoam
+runVela "$WORK/sector.vela"
+for w in 1e-05 2e-05; do
+    check "sector at $w" "$sec/$w" "$WORK/sector.vela/$w" dsmc
+done
+
 if [ "$nFo" -eq 0 ]; then
     echo "  no function-object fields were compared  FAILED"
     fail=1

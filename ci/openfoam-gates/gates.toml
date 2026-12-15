@@ -206,7 +206,7 @@ name = "dsmc"
 title = "DSMC (dsmcFoam) validation against OpenFOAM"
 shard = "heat-b"
 script = "tests/lagrangian/dsmc_validation.sh"
-estimate = 110
+estimate = 120
 
 [[gate]]
 name = "md"

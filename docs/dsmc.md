@@ -31,13 +31,14 @@ fields exactly, not just statistically.
   the patch values of `boundaryT` and `boundaryU`).
 - Patches: `wall` (the wall model, and the `q` and `fD` wall fluxes),
   `patch` (molecules leave), `symmetryPlane`/`symmetry` (specular), `empty`
-  (2-D meshes: motion is kept in the plane), translational `cyclic`
-  (molecules cross to the matching face of the neighbour patch, as in the
-  freeSpacePeriodic tutorial; runs and restarts match v1912 exactly).
+  (2-D meshes: motion is kept in the plane), `cyclic` (molecules cross to
+  the matching face of the neighbour patch, as in the freeSpacePeriodic
+  tutorial; on a rotational cyclic their velocity turns with the patch;
+  runs and restarts match v1912 exactly).
 
 ## Not supported yet
 
-Refused with a message (`io::refuse`): rotational `cyclic` patches,
+Refused with a message (`io::refuse`):
 `cyclicAMI`/`cyclicACMI`/`cyclicSlip` patches, `wedge` meshes, `processor` patches and
 decomposed (`-parallel`) runs. The cloud runs on the host, serially, at
 about OpenFOAM's speed.
