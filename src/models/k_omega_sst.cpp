@@ -126,7 +126,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
     wallBeta1_.assign(beta1);
     wallBlended_.assign(blended);
     const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
-    wall_ = makeWallData(polyMesh_, geom.cellCentres, omegaWall);
+    wall_ = makeWallData(polyMesh_, geom.cellCentres, omegaWall, fixedInternalValuePatches(omegaData_));
     if (wallDistance) {
         const WallDistance wd = caseWallDistance(mc, model);
         yCells_.assign(wd.cells);
@@ -447,7 +447,7 @@ void KOmegaSST::correct(bool finalIter) {
             }
         }
         relax(eqn, finalIter);
-        if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
+        if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
         solve(eqn, finalIter);
         bound(omega_, omegaMin_);
     }
@@ -572,7 +572,7 @@ void KOmega::correct(bool finalIter) {
         eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
-        if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
+        if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
         solve(eqn, finalIter);
         bound(omega_, omegaMin_);
     }

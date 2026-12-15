@@ -250,6 +250,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `codedMixed` |  |
 | `compressible::thermalBaffle` | temperature, the thermalBaffle region model |
 | `compressible::thermalBaffle1D<hConstSolidThermoPhysics>` | temperature, compressible fluid solvers |
+| `compressible::thermalBaffle1D<hPowerSolidThermoPhysics>` | temperature, compressible fluid solvers |
 | `compressible::turbulentTemperatureCoupledBaffleMixed` | multi-region cases |
 | `compressible::turbulentTemperatureRadCoupledMixed` | multi-region cases |
 | `constantAlphaContactAngle` |  |
@@ -273,6 +274,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `fixedJump` |  |
 | `fixedMean` |  |
 | `fixedMeanOutletInlet` |  |
+| `fixedPressureCompressibleDensity` | cavitatingFoam (rholSat, pSat, psil from thermodynamicProperties) |
 | `fixedMultiPhaseHeatFlux` | reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam |
 | `fixedNormalInletOutletVelocity` |  |
 | `fixedProfile` |  |

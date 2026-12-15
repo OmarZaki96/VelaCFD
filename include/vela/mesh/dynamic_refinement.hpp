@@ -33,6 +33,10 @@ struct DynamicRefinementControls {
 class DynamicRefinement {
 public:
     DynamicRefinement(const PolyMesh& mesh, DynamicRefinementControls controls);
+    // From a refined mesh without a refinement history (HexRefinement's
+    // level constructor).
+    DynamicRefinement(const PolyMesh& mesh, const std::vector<label>& cellLevel, const std::vector<label>& pointLevel,
+                      DynamicRefinementControls controls);
 
     const DynamicRefinementControls& controls() const { return controls_; }
     HexRefinement& hex() { return hex_; }

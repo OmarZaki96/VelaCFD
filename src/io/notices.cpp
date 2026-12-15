@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <iostream>
 #include <ostream>
+#include <set>
 
 #include "vela/io/case.hpp"
 #include "vela/io/parser.hpp"
@@ -406,12 +407,32 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
             std::string lib = t.text;
             if (lib.rfind("lib", 0) == 0) lib = lib.substr(3);
             if (lib.size() > 3 && lib.compare(lib.size() - 3, 3, ".so") == 0) lib.resize(lib.size() - 3);
-            if (lib != "thermalBaffleModels" && lib != "fvMotionSolvers" && lib != "fieldFunctionObjects" &&
-                lib != "lumpedPointMotion" && lib != "meshTools" && lib != "solverFunctionObjects" &&
-                lib != "liquidPropertiesFvPatchFields" && lib != "initialisationFunctionObjects" &&
-                lib != "snappyHexMesh" &&  // zeroFixedValue point conditions
-                lib != "semiPermeableBaffle")
-                allKnown = false;
+            // Libraries whose models VelaCFD selects by type (and refuses by
+            // name where it lacks one): function objects, overset, mesh
+            // motion and rigid bodies, snappyHexMesh (zeroFixedValue point
+            // conditions), thermal baffles, liquid properties.
+            static const std::set<std::string> known = {"fieldFunctionObjects",
+                                                        "solverFunctionObjects",
+                                                        "initialisationFunctionObjects",
+                                                        "sampling",
+                                                        "forces",
+                                                        "utilityFunctionObjects",
+                                                        "lagrangianFunctionObjects",
+                                                        "reactingEulerFoamFunctionObjects",
+                                                        "randomProcessesFunctionObjects",
+                                                        "sixDoFRigidBodyState",
+                                                        "overset",
+                                                        "fvMotionSolvers",
+                                                        "lumpedPointMotion",
+                                                        "meshTools",
+                                                        "rigidBodyDynamics",
+                                                        "rigidBodyMeshMotion",
+                                                        "sixDoFRigidBodyMotion",
+                                                        "snappyHexMesh",
+                                                        "thermalBaffleModels",
+                                                        "semiPermeableBaffle",
+                                                        "liquidPropertiesFvPatchFields"};
+            if (known.count(lib) == 0) allKnown = false;
         }
         if (allKnown)
             e->markUsed();

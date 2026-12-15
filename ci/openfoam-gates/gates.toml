@@ -143,7 +143,7 @@ name = "chem"
 title = "Single-cell chemistry (chemFoam) validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/combustion/chem_validation.sh"
-estimate = 10
+estimate = 12
 
 [[gate]]
 name = "adiabatic"
@@ -186,6 +186,13 @@ title = "Multi-region solver validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/cht/cht_validation.sh"
 estimate = 342
+
+[[gate]]
+name = "chtTwoPhaseEuler"
+title = "Two-phase Euler conjugate heat transfer validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/cht/two_phase_euler_validation.sh"
+estimate = 60
 
 [[gate]]
 name = "functionObjects"
@@ -247,6 +254,13 @@ script = "tests/utilities/postprocessing_utilities_validation.sh"
 estimate = 30
 
 [[gate]]
+name = "polyHexcoreMesh"
+title = "polyHexcoreMesh quality, volume and determinism checks (checkMesh)"
+shard = "utilities"
+script = "tests/meshing/poly_hexcore_validation.sh"
+estimate = 30
+
+[[gate]]
 name = "fvOptions"
 title = "fvOptions and MRF validation against OpenFOAM"
 shard = "multiphase-b"
@@ -265,7 +279,7 @@ name = "interFoam"
 title = "Two-phase (interFoam) validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/multiphase/openfoam_validation.sh"
-estimate = 760
+estimate = 800
 
 [[gate]]
 name = "compressibleMultiphase"
@@ -405,7 +419,7 @@ name = "interFilm"
 title = "compressibleInterFilmFoam (film and VOF transfer) against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/film/inter_film_validation.sh"
-estimate = 30
+estimate = 45
 
 [[gate]]
 name = "spray"
@@ -538,6 +552,13 @@ name = "exprBC"
 title = "Expression boundary conditions (exprFixedValue, exprMixed) against OpenFOAM"
 shard = "solvers-2"
 script = "tests/solvers/expr_bc_validation.sh"
+estimate = 3
+
+[[gate]]
+name = "internalValueBC"
+title = "fixedInternalValue and mapped(Pushed)InternalValue conditions against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/internal_value_bc_validation.sh"
 estimate = 3
 
 [[gate]]

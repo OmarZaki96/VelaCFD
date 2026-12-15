@@ -83,9 +83,9 @@ std::vector<NamedDict> namedDictList(const io::Dictionary& d, const std::string&
 
 // ============================================================== set-up
 
-TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostream& log)
-    : IncompressibleSolver(caseDir, log, "PIMPLE", [] {
-          Setup s{"p_rgh", false, true};
+TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostream& log, const std::string& region)
+    : IncompressibleSolver(caseDir, log, "PIMPLE", [&] {
+          Setup s{"p_rgh", false, true, region};
           s.pressureReference = true;
           s.readU = false;
           return s;
@@ -1568,12 +1568,13 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
                 pt.dict.setText("type", pt.type);
                 if (pt.type != "fixedValue" && pt.type != "zeroGradient" && pt.type != "inletOutlet" &&
                     pt.type != "calculated" && pt.type != "empty" && pt.type != "kqRWallFunction" &&
-                    pt.type != "cyclic" && pt.type != "processor")
+                    pt.type != "cyclic" && pt.type != "processor" && pt.type != "symmetry" &&
+                    pt.type != "symmetryPlane")
                     io::refuse("mixtureKEpsilon", "patch " + pt.name + ": boundary condition " + pt.type + " of " +
                                                       ml.kData().name + "/" + ml.epsilonData().name +
                                                       " is not implemented for the mixture fields (fixedValue, "
                                                       "zeroGradient, kqRWallFunction, epsilonWallFunction, "
-                                                      "inletOutlet, calculated, cyclic)");
+                                                      "inletOutlet, calculated, cyclic, symmetry)");
             }
             (f == 0 ? mx.km : mx.epsm) = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, data));
         }
@@ -2852,7 +2853,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                 const scalar* kh = Kp.data();
                 const scalar* To = phases_[static_cast<std::size_t>(j)].thermo->T().internal().data();
                 const scalar* Ti = ph.thermo->T().internal().data();
-                if (!heUpdated[static_cast<std::size_t>(i)]) ph.thermo->updateEnergyBoundaries();
+                if (!heUpdated[static_cast<std::size_t>(i)]) updatePhaseEnergyBoundaries(i);
                 heUpdated[static_cast<std::size_t>(i)] = true;
                 const scalar* h = ph.thermo->he().internal().data();
                 const scalar* cv = cpv.internal().data();
@@ -2878,7 +2879,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
         tD.resize(static_cast<std::size_t>(np));
         tS.resize(static_cast<std::size_t>(np));
         for (int i = 0; i < np; ++i) {
-            phases_[static_cast<std::size_t>(i)].thermo->updateEnergyBoundaries();
+            updatePhaseEnergyBoundaries(i);
             heUpdated[static_cast<std::size_t>(i)] = true;
             phaseChangeHeatTransfer(i, tD[static_cast<std::size_t>(i)], tS[static_cast<std::size_t>(i)]);
         }
@@ -2912,7 +2913,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
         // once per energy corrector, at the first fvm term on he (the heat
         // transfer when there is one): stateful conditions (relaxed wall
         // temperatures) must not update twice.
-        if (!heUpdated[static_cast<std::size_t>(i)]) th.updateEnergyBoundaries();
+        if (!heUpdated[static_cast<std::size_t>(i)]) updatePhaseEnergyBoundaries(i);
         const fv::GradScheme gs = schemes_.grad("grad(" + hn + ")");
         auto M = std::make_unique<fv::fvScalarMatrix>(
             fv::fvm::div(*ph.alphaRhoPhi, he, schemes_.div("div(" + ph.alphaRhoPhi->name() + "," + hn + ")"), gs));
@@ -4058,7 +4059,12 @@ void TwoPhaseEulerSolver::storeStepOldTimes() {
     }
 }
 
-void TwoPhaseEulerSolver::step() {
+void TwoPhaseEulerSolver::updatePhaseEnergyBoundaries(int i) {
+    if (beforeEnergyBoundaries_) beforeEnergyBoundaries_(i);
+    phases_[static_cast<std::size_t>(i)].thermo->updateEnergyBoundaries();
+}
+
+void TwoPhaseEulerSolver::beginStep() {
     // The Tomiyama aspect ratio uses the wall distance.
     bool wallAspect = needsWallDistance(aspect_[0]) || needsWallDistance(aspect_[1]);
     for (const MPair& pr : mpairs_)
@@ -4066,13 +4072,26 @@ void TwoPhaseEulerSolver::step() {
     if (wallAspect) ensureWallDistance();
     clearSolverRecords();
     storeStepOldTimes();
+}
+
+void TwoPhaseEulerSolver::step() {
+    beginStep();
     const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
     static const io::Dictionary empty;
     if (!d) d = &empty;
     const label nOuter = std::max<label>(1, d->getOrDefault<label>("nOuterCorrectors", 1));
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+        outerCorrector(outer == nOuter);
+    }
+}
+
+void TwoPhaseEulerSolver::outerCorrector(bool finalIter) {
+    const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
+    static const io::Dictionary empty;
+    if (!d) d = &empty;
+    const bool final = finalIter;
+    do {
         if (reacting_) {
             // reactingTwoPhaseEulerFoam: fluid.solve(), fluid.correct(),
             // UEqns (drag and virtual mass in the matrices), EEqns, pEqn,
@@ -4142,7 +4161,7 @@ void TwoPhaseEulerSolver::step() {
             for (int i = 0; i < 2; ++i) updateKineticEnergy(i);
             updateDpdt();
             // if (pimple.turbCorr()) fluid.correctTurbulence();
-            if (final) correctPhaseTurbulence(final);
+            if (final || turbulenceEveryOuter_) correctPhaseTurbulence(final);
             continue;
         }
         solveAlpha(final);
@@ -4174,7 +4193,7 @@ void TwoPhaseEulerSolver::step() {
         // fluid.correctTurbulence() on the final outer corrector
         // (turbOnFinalIterOnly).
         if (final) correctPhaseTurbulence(final);
-    }
+    } while (false);
 }
 
 void TwoPhaseEulerSolver::updateDpdt() {

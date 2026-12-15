@@ -628,6 +628,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
     return {"fixedValue",
             "uniformFixedValue",
             "zeroGradient",
+            "fixedInternalValue",
             "fixedGradient",
             "calculated",
             "extrapolatedCalculated",
@@ -713,6 +714,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "scaledFixedValue",
             "exprFixedValue, exprMixed (scalars and vectors)",
             "mapped",
+            "mappedFixedInternalValue",
+            "mappedFixedPushedInternalValue",
             "mappedVelocityFlux",
             "pressurePIDControlInletVelocity",
             "codedFixedValue",
@@ -729,6 +732,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "compressible::turbulentTemperatureCoupledBaffleMixed (multi-region cases)",
             "compressible::turbulentTemperatureRadCoupledMixed (multi-region cases)",
             "humidityTemperatureCoupledMixed (multi-region cases)",
+            "compressible::turbulentTemperatureTwoPhaseRadCoupledMixed (chtMultiRegionTwoPhaseEulerFoam cases)",
             "externalWallHeatFluxTemperature (multi-region cases)",
             "greyDiffusiveRadiationViewFactor (viewFactor radiation)",
             "MarshakRadiation (P1 radiation)",
@@ -736,6 +740,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "greyDiffusiveRadiation (fvDOM radiation)",
             "wideBandDiffusiveRadiation (fvDOM radiation with bands)",
             "compressible::thermalBaffle1D<hConstSolidThermoPhysics> (temperature, compressible fluid solvers)",
+            "compressible::thermalBaffle1D<hPowerSolidThermoPhysics> (temperature, compressible fluid solvers)",
             "compressible::thermalBaffle (temperature, the thermalBaffle region model)",
             "constantAlphaContactAngle",
             "timeVaryingAlphaContactAngle",
@@ -867,6 +872,14 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<MappedPatchField<T>>(ctx, patchi, spec, true);
         }
     }
+    if (t == "mappedFixedInternalValue" || t == "mappedFixedPushedInternalValue") {
+        if constexpr (FieldTraits<T>::nComponents > 3) {
+            wrongRank<T>(t, p, "scalar or vector");
+        } else {
+            return std::make_unique<MappedInternalValuePatchField<T>>(ctx, patchi, spec,
+                                                                      t == "mappedFixedPushedInternalValue");
+        }
+    }
     if (t == "mapped") {
         if constexpr (FieldTraits<T>::nComponents > 3) {
             wrongRank<T>(t, p, "scalar or vector");
@@ -924,6 +937,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if (t == "zeroGradient" || t == "kqRWallFunction") {
         return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
     }
+    // fixedInternalValue: zero gradient; the turbulence models that
+    // manipulate their epsilon/omega matrices at the boundary also fix the
+    // patch's face cells at their current values (WallData::wallCellMask).
+    if (t == "fixedInternalValue") return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec, t);
     // overset: zero gradient; the field's interpolated cells are updated
     // before its patches are evaluated (VolField::correctBoundaryConditions).
     if (t == "overset") {
@@ -1014,7 +1031,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (!regionCoupling)
             io::refuse("coupledTemperature", "patch " + p.name + ": " + t +
                                                  " couples the regions of a multi-region case "
-                                                 "(chtMultiRegionSimpleFoam, chtMultiRegionFoam)");
+                                                 "(chtMultiRegionSimpleFoam, chtMultiRegionFoam, "
+                                                 "chtMultiRegionTwoPhaseEulerFoam)");
         // As OpenFOAM's constructor without refValue: the value, zero
         // gradient, value fraction 1; the solver sets the coefficients.
         if (spec.refValue.empty()) {
@@ -1132,6 +1150,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "totalTemperature") return std::make_unique<TotalTemperaturePatchField>(ctx, patchi, spec);
         if (t == "inletOutletTotalTemperature")
             return std::make_unique<InletOutletTotalTemperaturePatchField>(ctx, patchi, spec);
+        if (t == "fixedPressureCompressibleDensity")
+            return std::make_unique<FixedPressureCompressibleDensityPatchField>(ctx, patchi, spec);
         if (t == "uniformDensityHydrostaticPressure")
             return std::make_unique<UniformDensityHydrostaticPressurePatchField>(ctx, patchi, spec);
         if (t == "syringePressure") return std::make_unique<SyringePressurePatchField>(ctx, patchi, spec);

@@ -1239,8 +1239,15 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   departure frequency
   give the quenching heat flux and the evaporation rate `dmdt` per wall face
   (both relaxed by `relax`, a Function1 of time); on the vapour side the
-  convective alphat weighted by `1 - fLiquid`. The transition and film
-  boiling regimes (`CHFModel`, `TDNBModel`, ... ) are refused. The wall
+  convective alphat weighted by `1 - fLiquid`. With all six of
+  `LeidenfrostModel` (`Spiegler`), `CHFModel` (`Zuber`), `CHFSubCoolModel`
+  (`HuaXu`), `MHFModel` (`Jeschar`), `TDNBModel` (`Schroeder`) and
+  `filmBoilingModel` (`Bromley`) the transition and film boiling regimes
+  are added as in v1912: between the departure-from-nucleate-boiling and
+  Leidenfrost temperatures the wall flux blends the critical and minimum
+  heat fluxes, above the Leidenfrost temperature Bromley's film
+  coefficient (with radiation) sets the evaporation and alphat. A partial
+  set of these models is reported and ignored, as v1912 ignores it. The wall
   evaporation enters the pair's mass transfer as `wDmdt.<pair>` (momentum,
   energy and pressure equations, with `iDmdt`) and the liquid energy as
   the latent heat `wMDotL.<pair>`; both are written. The wall temperature

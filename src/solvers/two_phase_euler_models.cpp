@@ -785,7 +785,7 @@ void TwoPhaseEulerSolver::mixtureCt2(fv::volScalarField& out) {
 
 void TwoPhaseEulerSolver::mixtureBubbleG(Array<scalar>& out) const {
     // Cp alpha_l rho_l (|Ur|^3 + (CdRe nu_l/d_g)^(4/3) |Ur|^(5/3)) alpha_g/d_g,
-    // CdRe of the (gas in liquid) drag model (SchillerNaumann).
+    // CdRe of the (gas in liquid) drag model.
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells();
     const Phase& pg = phases_[0];
@@ -795,6 +795,9 @@ void TwoPhaseEulerSolver::mixtureBubbleG(Array<scalar>& out) const {
     fv::volScalarField nul = calculated(ctx, "nu");
     phaseDiameter(0, d);
     phaseNu(1, nul);
+    fv::volScalarField cdRe = calculated(ctx, "CdRe");
+    dispersedCdRe(0, cdRe);
+    const scalar* cd = cdRe.internal().data();
     const scalar* dd = d.internal().data();
     const scalar* nu = nul.internal().data();
     const scalar* al = pl.alpha->internal().data();
@@ -802,19 +805,13 @@ void TwoPhaseEulerSolver::mixtureBubbleG(Array<scalar>& out) const {
     const scalar* rl = pl.thermo->rhoField()->internal().data();
     const Vec3* Ul = pl.U->internal().data();
     const Vec3* Ug = pg.U->internal().data();
-    const scalar resRe = drag_[0].residualRe;
     const scalar Cp = ml.Cp();
     out = Array<scalar>(nc);
     scalar* o = out.data();
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             const scalar magUr = magV(Ul[c] - Ug[c]);
-            // SchillerNaumann CdRe from the pair Re = |Ur| d_g/nu_l.
-            const scalar Re = magV(Ug[c] - Ul[c]) * dd[c] / nu[c];
-            const scalar neg = Re - scalar(1000) < 0 ? scalar(1) : scalar(0);
-            const scalar pos0 = Re - scalar(1000) >= 0 ? scalar(1) : scalar(0);
-            const scalar CdRe = neg * scalar(24.0) * (scalar(1.0) + scalar(0.15) * powS(Re, scalar(0.687))) +
-                                pos0 * scalar(0.44) * maxS(Re, resRe);
+            const scalar CdRe = cd[c];
             const scalar ur3 = magUr * magUr * magUr;
             const scalar t =
                 ur3 + powS(CdRe * nu[c] / dd[c], scalar(4.0) / scalar(3.0)) * powS(magUr, scalar(5.0) / scalar(3.0));

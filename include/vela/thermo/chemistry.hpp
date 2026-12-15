@@ -9,7 +9,8 @@
 // Qdot = -sum_i Hc_i RR_i (Hc: the enthalpy of formation per unit mass).
 //
 // Reactions: (ir)reversible and non-equilibrium reversible Arrhenius,
-// third-body Arrhenius, LandauTeller, Janev and powerSeries rates, and
+// third-body Arrhenius, LandauTeller, Janev, powerSeries and
+// LangmuirHinshelwood (CO/C3H6/NO inhibited catalytic oxidation) rates, and
 // Lindemann / Troe / SRI fall-off and chemically activated rates; the
 // reverse rate is kf/Kc with Kc from the janaf Gibbs energy of the reaction
 // (non-equilibrium reversible reactions give their own). Solvers: EulerImplicit
@@ -57,6 +58,9 @@ struct ReactionData {
     // Janev (b0..b8) and powerSeries (coeffs). Fall-off and chemically
     // activated rates: k0 and kInf (k) with the Lindemann, Troe (alpha,
     // Tsss, Ts, Tss) or SRI (x: a, b, c, d, e) broadening function.
+    // LangmuirHinshelwood: the five (A, Ta) pairs as k (pair 0), x[0..3]
+    // (A1..A4) and x[4..7] (Ta1..Ta4), and the indices of CO, C3H6 and NO
+    // in lh.
     enum Rate : int {
         Arrhenius = 0,
         ThirdBody = 1,
@@ -69,7 +73,8 @@ struct ReactionData {
         ChemActSRI = 8,
         LandauTeller = 9,
         Janev = 10,
-        PowerSeries = 11
+        PowerSeries = 11,
+        LangmuirHinshelwood = 12
     };
     int nl = 0, nr = 0;
     ReactionTerm lhs[kMaxReactionTerms];
@@ -80,6 +85,7 @@ struct ReactionData {
     ArrheniusCoeffs k, k0;
     scalar alpha = 0, Tsss = 0, Ts = 0, Tss = 0;  // Troe
     scalar x[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    int lh[3] = {-1, -1, -1};
     // nonEquilibriumReversible: the reverse rate has its own coefficients
     // (same rate type) instead of kf/Kc.
     int nonEquilibrium = 0;
