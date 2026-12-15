@@ -26,6 +26,7 @@
 #include <set>
 #include <stdexcept>
 
+#include "vela/fv/function1.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -33,6 +34,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
 #include "field_files.hpp"
+#include "par_hooks.hpp"
 
 namespace vela::utilities {
 
@@ -48,6 +50,122 @@ bool backupName(const std::string& name) {
         if (name.size() > std::strlen(ext) && name.compare(name.size() - std::strlen(ext), std::string::npos, ext) == 0)
             return true;
     return false;
+}
+
+
+// True when the Function1 entry `key` is constant in time.
+bool isConstantFunction1(const io::Dictionary& d, const std::string& key, int nc) {
+    if (nc == 1) return fv::Function1<scalar>::New(key, d)->isConstant();
+    if (nc == 3) return fv::Function1<Vec3>::New(key, d)->isConstant();
+    io::refuse(kTool, d.sourceName() + ": uniformValue of a " + std::to_string(nc) + "-component point field");
+}
+
+// Point patch fields of a renumbered mesh (points keep their numbers): the
+// written form of each type as pointPatchField::New builds it, with
+// uniformFixedValue (fvMotionSolvers) evaluated where OpenFOAM does.
+void renumberPointPatches(io::FieldData& f, const std::string& cls, const PolyMesh& mesh,
+                          const std::vector<std::string>& libNames, double t, const io::WriteOptions& wo,
+                          const std::string& path) {
+    const int nc = f.nComponents;
+    const char* lt = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
+    static const std::set<std::string> constraint = {"empty",     "symmetryPlane", "symmetry",
+                                                     "wedge",     "cyclic",        "cyclicSlip",
+                                                     "cyclicAMI", "cyclicACMI",    "nonuniformTransformCyclic",
+                                                     "processor", "processorCyclic"};
+    static const std::set<std::string> plain = {"zeroGradient", "empty", "symmetryPlane", "symmetry", "wedge",
+                                                "slip",         "cyclic"};
+    setFunction1Time(t);
+    std::vector<double> internal = f.internalValues(static_cast<std::size_t>(mesh.nPoints()));
+    bool internalChanged = false;
+    for (std::size_t q = 0; q < f.patches.size(); ++q) {
+        io::PatchFieldData& pd = f.patches[q];
+        const Patch& mp = mesh.patches[q];
+        const std::string where = path + ": patch " + mp.name;
+        // The patch's points (first use over its faces).
+        std::vector<label> pts;
+        {
+            std::set<label> seen;
+            for (label fi = mp.start; fi < mp.start + mp.size; ++fi)
+                for (label k = 0; k < mesh.faceSize(fi); ++k)
+                    if (seen.insert(mesh.face(fi)[k]).second) pts.push_back(mesh.face(fi)[k]);
+        }
+        const label nP = mp.type == "empty" ? 0 : static_cast<label>(pts.size());
+        const io::Entry* pte = pd.dict.findEntry("patchType", false, false);
+        const bool samePatchType =
+            pte && pte->isStream() && pte->stream().size() == 1 && pte->stream()[0].text == mp.type;
+        io::Dictionary od;
+        if (constraint.count(mp.type) && pd.type != mp.type && !samePatchType) {
+            // pointPatchField::New: a constraint patch takes its own type.
+            pd.type = mp.type;
+            od.setText("type", mp.type);
+        } else if (plain.count(pd.type) || pd.type == "fixedValue" || pd.type == "calculated") {
+            od.setText("type", pd.type);
+            if (pte) od.set("patchType", pte->stream());
+            if (pd.type == "fixedValue" || pd.type == "calculated") {
+                if (!pd.dict.findEntry("value", false, false))
+                    io::refuse(kTool, where + ": point patch " + pd.type + " without a value");
+                od.setText("value", dictFieldText(io::readPatchEntry(pd.dict, "value", nc, nP), nc, lt, wo));
+            }
+        } else {
+            const LibraryPatchType how = libraryPatchType(cls, pd.type, libNames);
+            if (how == LibraryPatchType::unknown)
+                io::refuse(kTool, where + ": point patch type " + pd.type +
+                                      " with controlDict libs whose patch field types are not known");
+            if (how == LibraryPatchType::generic) {
+                // genericPointPatchField: type first, the rest as read
+                // (nonuniform lists written as Field entries).
+                od.setText("type", pd.type);
+                for (const io::Entry* e : pd.dict.entries()) {
+                    if (e->keyword() == "type") continue;
+                    if (e->isStream() && !e->stream().empty() && e->stream()[0].isWord("nonuniform")) {
+                        const io::TokenList& tl = e->stream();
+                        int enc = 0;
+                        if (tl.size() > 1 && tl[1].isCompound()) enc = listComponents(tl[1]);
+                        if (enc == 0) io::refuse(kTool, where + ": generic entry " + e->keyword());
+                        od.setText(e->keyword(),
+                                   dictFieldText(io::readPatchEntry(pd.dict, e->keyword(), enc, nP), enc,
+                                                 enc == 1 ? "scalar" : enc == 3 ? "vector" : enc == 6 ? "symmTensor" : "tensor",
+                                                 wo));
+                    } else {
+                        if (e->isDict()) od.set(e->keyword(), e->dict()); else od.set(e->keyword(), e->stream());
+                    }
+                }
+            } else if (pd.type == "uniformFixedValue") {
+                // Constructed from `value` if given, else evaluated (its points
+                // of the internal field take f(t)); the mapping on the mesh
+                // change evaluates again when uniformValue is constant.
+                const std::vector<double> v = evaluateFunction1(pd.dict, "uniformValue", nc, kTool, where);
+                std::vector<double> val;
+                const bool hasValue = pd.dict.findEntry("value", false, false) != nullptr;
+                if (hasValue) val = io::readPatchEntry(pd.dict, "value", nc, nP);
+                const bool constant = isConstantFunction1(pd.dict, "uniformValue", nc);
+                if (!hasValue || constant) {
+                    val.clear();
+                    for (label i = 0; i < nP; ++i) val.insert(val.end(), v.begin(), v.end());
+                    for (label i = 0; i < nP; ++i)
+                        for (int k = 0; k < nc; ++k)
+                            internal[static_cast<std::size_t>(pts[static_cast<std::size_t>(i)]) * nc + k] = v[k];
+                    if (nP > 0) internalChanged = true;
+                }
+                od.setText("type", pd.type);
+                if (pte) od.set("patchType", pte->stream());
+                od.setText("value", dictFieldText(val, nc, lt, wo));
+                writeFunction1(pd.dict, "uniformValue", nc, od, kTool, where);
+            } else {
+                io::refuse(kTool, where + ": point patch field type " + pd.type +
+                                      " (a controlDict library defines it; its written form is not decoded)");
+            }
+        }
+        pd.dict = std::move(od);
+        pd.hasValue = pd.dict.findEntry("value", false, false) != nullptr;
+        pd.value.clear();
+        pd.valueInPlace = pd.hasValue;
+        pd.typeInPlace = true;
+    }
+    if (internalChanged) {
+        f.internal = std::move(internal);
+        f.internalUniform = false;
+    }
 }
 
 }  // namespace
@@ -98,7 +216,17 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
         }
         const io::ControlDict control = io::readControlDict(caseDir);
         io::WriteOptions wo = control.writeOptions();
-        const std::string startName = io::timeName(control.startTime, control);
+        // startFrom firstTime/latestTime: the first/latest time directory.
+        double startValue = control.startTime;
+        std::string startName = io::timeName(control.startTime, control);
+        if (control.startFrom == "firstTime" || control.startFrom == "latestTime") {
+            const auto times = io::listTimes(caseDir);
+            if (!times.empty()) {
+                const io::TimeDir& t = control.startFrom == "firstTime" ? times.front() : times.back();
+                startValue = t.value;
+                startName = t.name;
+            }
+        }
         std::error_code ec;
         for (const auto& e : fs::directory_iterator(root, ec)) {
             if (!e.is_directory()) continue;
@@ -120,13 +248,32 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
         const label nI = mesh.nInternalFaces();
         std::cout << "Mesh size: " << nCells << "\n";
 
-        // Cuthill-McKee over the internal faces.
+        // Cuthill-McKee (bandCompression) over the cell-cell graph of
+        // decompositionMethod::calcCellCells: internal faces in face order,
+        // then cyclic faces, duplicates and self-connections dropped. Each
+        // visited cell queues its unvisited neighbours in that order.
         std::vector<std::vector<label>> nbr(static_cast<std::size_t>(nCells));
         for (label f = 0; f < nI; ++f) {
             nbr[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])].push_back(mesh.neighbour[static_cast<std::size_t>(f)]);
             nbr[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])].push_back(mesh.owner[static_cast<std::size_t>(f)]);
         }
-        for (auto& v : nbr) std::sort(v.begin(), v.end());
+        for (const Patch& p : mesh.patches) {
+            if (p.type != "cyclic" && p.type != "cyclicSlip") continue;
+            const Patch* q = nullptr;
+            for (const Patch& r : mesh.patches)
+                if (r.name == p.coupling.neighbourPatch) q = &r;
+            if (!q || q->size != p.size) io::refuse(kTool, "cyclic patch " + p.name + " without a matching neighbour patch");
+            for (label i = 0; i < p.size; ++i)
+                nbr[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(p.start + i)])].push_back(
+                    mesh.owner[static_cast<std::size_t>(q->start + i)]);
+        }
+        for (label c = 0; c < nCells; ++c) {
+            auto& v = nbr[static_cast<std::size_t>(c)];
+            std::vector<label> kept;
+            for (label n : v)
+                if (n != c && std::find(kept.begin(), kept.end(), n) == kept.end()) kept.push_back(n);
+            v.swap(kept);
+        }
         std::vector<label> order;  // new -> old
         order.reserve(static_cast<std::size_t>(nCells));
         std::vector<char> visited(static_cast<std::size_t>(nCells), 0);
@@ -137,17 +284,15 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                 if (!visited[static_cast<std::size_t>(c)] &&
                     (start < 0 || nbr[static_cast<std::size_t>(c)].size() < nbr[static_cast<std::size_t>(start)].size()))
                     start = c;
-            visited[static_cast<std::size_t>(start)] = 1;
             queue.push_back(start);
             while (!queue.empty()) {
                 const label c = queue.front();
                 queue.pop_front();
+                if (visited[static_cast<std::size_t>(c)]) continue;
+                visited[static_cast<std::size_t>(c)] = 1;
                 order.push_back(c);
                 for (label n : nbr[static_cast<std::size_t>(c)])
-                    if (!visited[static_cast<std::size_t>(n)]) {
-                        visited[static_cast<std::size_t>(n)] = 1;
-                        queue.push_back(n);
-                    }
+                    if (!visited[static_cast<std::size_t>(n)]) queue.push_back(n);
             }
         }
         std::vector<label> newCell(static_cast<std::size_t>(nCells));
@@ -223,15 +368,17 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
         }
 
         // Fields of the start time: all read before anything is written.
-        const std::string outTime = overwrite ? startName : io::timeName(control.startTime + control.deltaT, control);
+        const std::string outTime = overwrite ? startName : io::timeName(startValue + control.deltaT, control);
         const fs::path tdir = root / startName / regionPath;
         std::vector<std::pair<std::string, io::FieldData>> fields;
+        const std::vector<std::string> libNames =
+            controlDictLibs(root, caseDir) ? controlDictLibNames(root, caseDir) : std::vector<std::string>{};
         if (fs::is_directory(tdir, ec)) {
             std::vector<label> sizes;
             for (const Patch& p : mesh.patches) sizes.push_back(p.size);
             io::ParseOptions po;
             po.caseDir = caseDir;
-            for (const auto& [name, cls] : fieldsIn(tdir, false)) {
+            for (const auto& [name, cls] : fieldsIn(tdir, true)) {
                 if (backupName(name)) continue;
                 const FieldKind kind = kindOf(cls);
                 if (kind == FieldKind::other) continue;
@@ -241,7 +388,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                 std::cout << "Reading " << cls << ": " << name << "\n";
                 io::FieldData f;
                 try {
-                    f = kind == FieldKind::point ? io::readField(path, nullptr, nullptr, -1, po)
+                    f = kind == FieldKind::point ? io::readField(path, &extras.patches, nullptr, mesh.nPoints(), po)
                                                  : io::readField(path, &extras.patches, &sizes, -1, po);
                 } catch (const io::UnsupportedError&) {
                     throw;
@@ -250,30 +397,27 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                 }
                 const int nc = f.nComponents;
                 if (kind == FieldKind::point) {
-                    // Point patch fields: their type, and the value of the
-                    // types that keep one.
-                    io::Dictionary bf;
-                    for (const io::Entry* e : f.boundaryField.entries()) {
-                        if (!e->isDict()) io::refuse(kTool, path + ": boundaryField entry " + e->keyword());
-                        const io::Dictionary& pd = e->dict();
-                        const std::string type = pd.get<std::string>("type");
-                        static const std::set<std::string> plain = {"zeroGradient", "empty", "symmetryPlane", "symmetry",
-                                                                    "wedge", "slip", "cyclic"};
-                        io::Dictionary od;
-                        od.setText("type", type);
-                        if (type == "fixedValue" || type == "calculated") {
-                            const io::Entry* v = pd.findEntry("value", false, false);
-                            if (!v) io::refuse(kTool, path + ": point patch " + e->keyword() + " without a value");
-                            od.set("value", v->stream());
-                        } else if (!plain.count(type)) {
-                            io::refuse(kTool, path + ": point patch field type " + type);
-                        }
-                        bf.set(e->keyword(), od);
-                    }
-                    f.boundaryField = bf;
+                    renumberPointPatches(f, cls, mesh, libNames, startValue, wo, path);
                 } else {
                     std::vector<double> cells;
-                    if (kind == FieldKind::vol) cells = f.internalValues(static_cast<std::size_t>(nCells));
+                    std::vector<char> libForm(f.patches.size(), 0);
+                    if (kind == FieldKind::vol) {
+                        cells = f.internalValues(static_cast<std::size_t>(nCells));
+                        // Constructor-time values (flowRateInletVelocity without
+                        // a value), then the controlDict libraries' patch types
+                        // in their own written form.
+                        evaluateUnsetPatchValues(f, cells, nc, mesh, wo, path, kTool);
+                        if (!libNames.empty()) {
+                            for (std::size_t p = 0; p < f.patches.size(); ++p) {
+                                const LibraryPatchType how = libraryPatchType(f.className, f.patches[p].type, libNames);
+                                if (how == LibraryPatchType::unknown)
+                                    io::refuse(kTool, path + ": patch " + mesh.patches[p].name + ": " + f.patches[p].type +
+                                                          " with controlDict libs whose patch field types are not known");
+                                libForm[p] = how == LibraryPatchType::library;
+                            }
+                            decomposeLibraryForms(f, path, mesh, wo, libNames, kTool);
+                        }
+                    }
                     for (std::size_t p = 0; p < f.patches.size(); ++p) {
                         io::PatchFieldData& pd = f.patches[p];
                         const Patch& mp = mesh.patches[p];
@@ -297,7 +441,8 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                                     for (std::size_t q = 0; q < mesh.patches.size(); ++q)
                                         if (mesh.patches[q].name == e->stream()[0].text) owner = p < q;
                             try {
-                                writtenForm(pd, pi, nc, mp.size, owner, wo, path + ": patch " + mp.name, kTool, f.name);
+                                if (!libForm[p])
+                                    writtenForm(pd, pi, nc, mp.size, owner, wo, path + ": patch " + mp.name, kTool, f.name);
                             } catch (const io::UnsupportedError&) {
                                 throw;
                             } catch (const std::exception& e) {
