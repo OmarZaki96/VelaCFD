@@ -261,9 +261,16 @@ SolidDisplacementSolver::SolidDisplacementSolver(const std::string& caseDir, std
     (void)sd.get<double>("D");
     if (const io::Entry* e = sd.findEntry("nCorrectors")) e->markUsed();
 
-    // The stress divergence is Gauss linear (other interpolations refused).
-    const std::string divS = schemes_.entry("divSchemes", "div(sigmaD)");
-    if (divS != "Gauss linear") io::refuse("divSchemes", "div(sigmaD) " + divS + " (Gauss linear is supported)");
+    // The stress divergence (solidEquilibriumDisplacementFoam:
+    // div(sigmaExp + sigmaD)): Gauss linear or Gauss cubic.
+    {
+        const char* term = equilibrium_ ? "div((sigmaExp+sigmaD))" : "div(sigmaD)";
+        const std::string e = schemes_.entry("divSchemes", term);
+        const fv::DivScheme ds = fv::parseDivScheme(e);
+        if (ds.bounded || (ds.interp.kind != fv::Interp::linear && ds.interp.kind != fv::Interp::cubic))
+            io::refuse("divSchemes", std::string(term) + " " + e + " (Gauss linear and Gauss cubic are supported)");
+        divSigma_ = ds.interp;
+    }
     const std::string d2 = schemes_.entry("d2dt2Schemes", "d2dt2(D)");
     if (d2 == "steadyState") {
         steady_ = true;
@@ -297,7 +304,7 @@ SolidDisplacementSolver::SolidDisplacementSolver(const std::string& caseDir, std
                     sigmaD_->boundary().data(), nullptr);
         // (sigmaD keeps the operator's values on symmetry planes here; the
         // updates in the time loop take the transformed cell values.)
-        const auto divS = fv::fvc::div(*sigmaD_);
+        const auto divS = fv::fvc::div(*sigmaD_, divSigma_);
         std::vector<Vec3> a = divS.internalToHost();
         std::vector<Vec3> b;
         if (compactNormalStress_) {
@@ -312,7 +319,7 @@ SolidDisplacementSolver::SolidDisplacementSolver(const std::string& caseDir, std
                               kG.internal().data());
             scaleTensorKernel(gradD.boundary().size(), gradD.boundary().data(), scalar(2) * mu_ + lambda_,
                               kG.boundary().data());
-            b = fv::fvc::div(kG).internalToHost();
+            b = fv::fvc::div(kG, divSigma_).internalToHost();
         }
         for (std::size_t c = 0; c < a.size(); ++c) a[c] -= b[c];
         divSigmaExp_->setInternal(a);
@@ -373,10 +380,10 @@ void SolidDisplacementSolver::updateSigma() {
                 exp.boundary().data());
     symmetrySigma(gradD, &exp);
     if (compactNormalStress_) {
-        divSigmaExp_ = std::make_unique<fv::volVectorField>(fv::fvc::div(exp));
+        divSigmaExp_ = std::make_unique<fv::volVectorField>(fv::fvc::div(exp, divSigma_));
     } else {
         // divSigmaExp (= div(DEqn.flux()) after the solve) += div(sigmaD)
-        const auto d = fv::fvc::div(*sigmaD_);
+        const auto d = fv::fvc::div(*sigmaD_, divSigma_);
         addKernel(ctx_->nCells(), d.internal().data(), divSigmaExp_->internal().data());
     }
 }
@@ -441,7 +448,7 @@ void SolidDisplacementSolver::iterateEquilibrium() {
             addTensorKernel(nc, sigmaExp_->internal().data(), sigmaD_->internal().data(), s.internal().data());
             addTensorKernel(sigmaD_->boundary().size(), sigmaExp_->boundary().data(), sigmaD_->boundary().data(),
                             s.boundary().data());
-            DEqn.addSource(fv::fvc::div(s).internal(), 1);
+            DEqn.addSource(fv::fvc::div(s, divSigma_).internal(), 1);
         }
         const auto perf = DEqn.solve(linearSolver("Dcorr"));
         logSolve(perf);

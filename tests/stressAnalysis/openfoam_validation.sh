@@ -22,9 +22,11 @@
 # and solidEquilibriumDisplacementFoam on the beamEndLoad tutorial (a
 # cantilever with an end load; corrections Dcorr accelerated by
 # accelerationFactor), with linear in place of the tutorial's cubic
-# interpolation (not implemented):
+# interpolation, and the tutorial's Gauss cubic itself:
 #   beamEndLoad         nu 0, accelerationFactor 2, 500 iterations
 #   beamEndLoadNu       nu 0.3, accelerationFactor 0.1 (plane strain diverges in v1912 too)
+#   beamEndLoadCubic    the tutorial's schemes (Gauss cubic grad and div), 500 iterations
+# plus plateHoleCubic (Gauss cubic grad(D) and div(sigmaD), symmetry planes).
 #
 # Must-fail controls: each comparison is repeated with E changed by 0.1% in
 # the VelaCFD copy and must FAIL. A determinism gate runs plateHole twice
@@ -118,6 +120,14 @@ fd -entry stressAnalysis/compactNormalStress -set no "$c/system/fvSolution"
 fd -entry endTime -set 20 "$c/system/controlDict"
 cases+=("plateHoleNonCompact 20 solidDisplacementFoam")
 
+c="$WORK/plateHoleCubic"
+newCase "$base" "$c"
+fd -entry gradSchemes/default -set "Gauss cubic" "$c/system/fvSchemes"
+fd -entry 'gradSchemes/grad(D)' -set "Gauss cubic" "$c/system/fvSchemes"
+fd -entry 'divSchemes/div(sigmaD)' -set "Gauss cubic" "$c/system/fvSchemes"
+fd -entry endTime -set 20 "$c/system/controlDict"
+cases+=("plateHoleCubic 20 solidDisplacementFoam")
+
 c="$WORK/plateHoleRestart"
 newCase "$base" "$c"
 fd -entry endTime -set 50 "$c/system/controlDict"
@@ -154,6 +164,10 @@ fd -entry stressAnalysis/accelerationFactor -set 0.1 "$c/system/fvSolution"
 fd -entry endTime -set 200 "$c/system/controlDict"
 fd -entry writeInterval -set 200 "$c/system/controlDict"
 cases+=("beamEndLoadNu 200 solidEquilibriumDisplacementFoam")
+c="$WORK/beamEndLoadCubic"
+newCase "$beam" "$c"
+cp "$TUT/solidEquilibriumDisplacementFoam/beamEndLoad/system/fvSchemes" "$c/system/fvSchemes"
+cases+=("beamEndLoadCubic 500 solidEquilibriumDisplacementFoam")
 
 fail=0
 vela() { "$BUILD/vela" -strict -case "$1" > "$2" 2>&1; }
