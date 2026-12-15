@@ -537,6 +537,16 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
             if (const io::Dictionary* tt = pp.findDict("thermoType")) tt->readIfPresent("type", type);
         } catch (const std::exception&) {
         }
+        // The clouds fvModel: reactingParcelFoam (without p_rgh in the
+        // Foundation form: ReactingParcelSolver's foundation mode).
+        try {
+            const io::Dictionary fm = io::readDictionary(caseDir + "/constant/fvModels");
+            for (const io::Entry* e : fm.entries())
+                if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "clouds" && !steady &&
+                    type == "heRhoThermo")
+                    return "reactingParcelFoam";
+        } catch (const std::exception&) {
+        }
         if (type != "heRhoThermo" || steady) return "reactingFoam";
         return hasG ? "rhoReactingBuoyantFoam" : "rhoReactingFoam";
     }

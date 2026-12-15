@@ -330,6 +330,11 @@ private:
 
     // solution
     bool active_ = true, transient_ = true;
+    // An OpenFOAM Foundation (v11+) cloud (a `type` entry): its injection
+    // (InjectionModel::inject of OpenFOAM 13: parcels start at their step
+    // fraction without an injection move, deferred parcels and mass,
+    // uniformParcelSize numbers of particles).
+    bool foundation_ = false;
     bool coupled_ = false, semiImplicitU_ = true;
     double sourceCoeffU_ = 1;
     Array<Vec3> UTrans_;
@@ -379,6 +384,9 @@ private:
         Vec3 U0;
         label parcelsAddedTotal = 0, nInjections = 0;
         double massInjected = 0;
+        // OpenFOAM Foundation: the parcels and mass carried to the next
+        // injection (nParcelsDeferred_, massDeferred_).
+        double nParcelsDeferred = 0, massDeferred = 0, foundationMass = 0;
         // sizeDistribution: 0 fixedValue, 2 uniform (min, max), 1 normal (expectation, variance
         // (the standard deviation, as OpenFOAM uses it), min, max), 3 RosinRammler (min, max, d, n)
         int sizeDist = 0;

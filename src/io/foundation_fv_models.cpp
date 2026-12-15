@@ -140,6 +140,12 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
                               const std::string& caseDir, const std::string& region, FoundationOptions& r,
                               const std::function<std::string(const Dictionary&)>& selection) {
     collectMacroNames(caseDir, region);
+    if (type == "clouds") {
+        // The Lagrangian clouds of constant/cloudProperties: the solver
+        // (reactingParcelFoam's Foundation mode) owns them.
+        for (const Entry* e : o.entries()) e->markUsed();
+        return true;
+    }
     if (type == "buoyancyForce") {
         // eqn += g (kinematic) or rho g, as v1912's buoyancyForce.
         const Dictionary& c = coeffsOf(o, type);

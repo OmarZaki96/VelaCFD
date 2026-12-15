@@ -193,7 +193,8 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
                    rel + ": the liquid phase components must be the thermophysicalProperties liquids, in order");
     }
 
-    // Phase change.
+    // Phase change (and the gas constant of the parcel models).
+    s.phaseChange.RR = thermo::universalGasConstant();
     const std::string pcm = sm.getOrDefault<std::string>("phaseChangeModel", "none");
     if (pcm == "liquidEvaporation" || pcm == "liquidEvaporationBoil") {
         PhaseChangeSettings& p = s.phaseChange;

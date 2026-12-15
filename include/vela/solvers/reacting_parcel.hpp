@@ -62,6 +62,12 @@ protected:
     ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray);
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     bool spray_ = false;
+    // OpenFOAM Foundation multicomponentFluid with a clouds fvModel and no
+    // p_rgh (its buoyancy::New): rhoReactingFoam's p corrector with the
+    // cloud's mass source, gravity only from the buoyancyForce fvModel (no
+    // rho (U & g) in the energy equation), the cloud "cloud".
+    bool foundation_ = false;
+    void foundationStep();
     void addWriteData(std::vector<io::FieldData>& data) const override;
     std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override {
         if (cloud_) return {cloud_.get()};

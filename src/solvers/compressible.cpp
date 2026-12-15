@@ -1685,8 +1685,8 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         } else {
             *pEqn -= fv::fvm::laplacian(rhorAUf, p, lapS, gradP);
         }
-        if (o.sprayP && o.Srho) {
-            // == parcels.Srho()
+        if (o.Srho) {
+            // == parcels.Srho() (sprayFoam; Foundation: fvModels sourceProxy)
             scalar* S = pEqn->source().data();
             const scalar* sr = o.Srho;
             parallel_for(nc, VELA_LAMBDA(label c) { S[c] += mv.V[c] * sr[c]; });

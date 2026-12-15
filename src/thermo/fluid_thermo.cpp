@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "vela/core/exec.hpp"
+#include "vela/io/case.hpp"
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/patch_fields.hpp"
 #include "vela/io/notices.hpp"
