@@ -268,6 +268,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `extrapolatedCalculated` |  |
 | `fan` |  |
 | `fanPressure` |  |
+| `filmPyrolysisRadiativeCoupledMixed` | fireFoam with a surface film over a pyrolysis region |
 | `fixedFluxPressure` |  |
 | `fixedGradient` |  |
 | `fixedIncidentRadiation` | pyrolysis regions of fireFoam |

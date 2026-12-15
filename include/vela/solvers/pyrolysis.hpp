@@ -80,6 +80,22 @@ public:
     // the wall) on the faces sampled by a gas patch (solidAbsorption).
     std::vector<double> sampledEmissivity(label gasPatch) const;
 
+    // filmPyrolysisRadiativeCoupledMixed (fireFoam with a surface film on the
+    // panel): the film on the faces of a gas patch (its face order): surface
+    // temperature, lower-surface heat transfer coefficient and thickness.
+    struct FilmPatchData {
+        std::vector<double> Ts, htcw, delta;
+    };
+    using FilmDataFn = std::function<FilmPatchData(label gasPatch)>;
+    void coupleFilm(FilmDataFn data);
+    // The region names the film coupled conditions give (filmRegion): empty
+    // without one.
+    std::string filmRegionName() const;
+    const std::string& regionName() const;
+    // The region's T on the patch sampled by a gas patch, in the gas patch's
+    // face order (a mappedField of the region's T).
+    std::vector<double> boundaryTemperature(label gasPatch) const;
+
     struct Impl;
 
 private:
