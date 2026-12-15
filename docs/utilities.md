@@ -3115,8 +3115,11 @@ identical. A must-fail control refines another level.
 ## snappyHexMesh
 
 ```bash
-vela snappyHexMesh [-case <dir>] [-dict <file>] [-overwrite]
+vela snappyHexMesh [-case <dir>] [-dict <file>] [-overwrite] [-decomposeParDict <file>]
 ```
+
+(`-decomposeParDict` is accepted and, as in a serial OpenFOAM run,
+not read; `-fileHandler` only as `uncollated`.)
 
 Castellated, snapped and layered meshes (all three stages of
 snappyHexMesh). Reads `system/snappyHexMeshDict` and refines the hexahedra of the background mesh as
@@ -3358,7 +3361,8 @@ to level 3, with a box shell for face merging, merge
 undo and transition refinement): mesh, zones, level files, `surfaceIndex`,
 `wrongFaces` and log all identical. A must-fail control changes a
 sphere's radius; iglooWithFridges (displacementMotionSolver shrinker) must be refused.
-annularCombustorTurbine after its cyclic createPatch step castellates
+turbineSiting runs as its Allrun calls it (serially, with
+`-decomposeParDict`). annularCombustorTurbine after its cyclic createPatch step castellates
 across the rotational cyclicSlip pair (snap off; snapping must be
 refused), and motorBike_leakDetection (serial; ensight with and without
 `-overwrite`, and the default vtk) must stop with the same message and

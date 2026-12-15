@@ -3741,8 +3741,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 dictPath = value();
             else if (s == "-overwrite")
                 overwrite = true;
-            else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela snappyHexMesh [-case <dir>] [-dict <file>] [-overwrite]\n"
+            else if (s == "-decomposeParDict")
+                value();  // read only in parallel runs (serial: method none)
+            else if (s == "-fileHandler") {
+                const std::string h = value();
+                if (h != "uncollated") io::refuse(kTool, "-fileHandler " + h);
+            } else if (s == "-help" || s == "-h" || s == "--help") {
+                std::cout << "Usage: vela snappyHexMesh [-case <dir>] [-dict <file>] [-overwrite] "
+                             "[-decomposeParDict <file>]\n"
                              "Castellate a hexahedral mesh (refinement regions) as OpenFOAM's snappyHexMesh does.\n";
                 return 0;
             } else {

@@ -11049,6 +11049,14 @@ PYEOF
             echo "ok   snappyHexMesh_cyclicSnapRefused"
         else echo "FAIL snappyHexMesh_cyclicSnapRefused: $(tail -1 "$S/annularcycsnap/log.shm")"; fail=1; fi
     fi
+    # turbineSiting (simpleFoam) as its Allrun calls it, run serially:
+    # -decomposeParDict is read only in parallel runs.
+    TS=$TUT/incompressible/simpleFoam/turbineSiting
+    if [ -d "$TS" ]; then
+        cp -r "$TS" "$S/turbinesiting" && chmod -R u+w "$S/turbinesiting"
+        (cd "$S/turbinesiting" && rm -rf 0 && blockMesh >log.blockMesh 2>&1)
+        shm_pair snappyHexMesh_turbineSiting "$S/turbinesiting" -overwrite -decomposeParDict system/decomposeParDict.ptscotch
+    fi
     # motorBike_leakDetection (serial): the outside location is reachable,
     # so both stop after writing the shortestPathSet leak path (ensight
     # tracks) to postProcessing/<instance>; with and without -overwrite.
