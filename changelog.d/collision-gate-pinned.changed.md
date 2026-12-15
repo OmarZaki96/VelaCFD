@@ -1,0 +1,1 @@
+- CI: the particle collision gate compares against one pinned set of OpenFOAM results (recorded on main, kept until the gate script or OpenFOAM changes), so its statistical bands no longer move with OpenFOAM's run-to-run scatter on this chaotic case.
