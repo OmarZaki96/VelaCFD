@@ -203,6 +203,11 @@ protected:
     // value <scheme> + cAlpha sign(phi) a (1 - a) nHatf/|Sf| (a the linear
     // face value; no compression on non-coupled boundary faces), bounded to
     // [0, 1]. foundationAlphaScheme_ is <scheme>.
+    // OpenFOAM 13's alpha controls, MULES limiter and interfaceCompression
+    // scheme (set by the Foundation compressibleVoF mode before
+    // readAlphaControls; Foundation incompressibleVoF cases still go through
+    // the v1912 translation).
+    bool foundationVoF_ = false;
     bool foundationCompression_ = false;
     fv::DivScheme foundationAlphaScheme_;
     scalar deltaN_ = 0;

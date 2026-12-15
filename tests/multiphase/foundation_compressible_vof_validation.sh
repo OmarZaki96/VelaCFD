@@ -26,8 +26,9 @@
 #                 1e-3 differences after 13 steps when its own pressure
 #                 tolerance changes from 1e-14 to 1e-15, from pos(alpha) in
 #                 the pressure equation on 1e-22 phase fractions.)
-# Must-fail control: `bound` compared with the perfectFluid run at the same
-# time must FAIL (the constraint acts).
+# Must-fail controls: `bound` compared with the perfectFluid run at the same
+# time, and the liquid with a constant sigma 0.07 against the liquid
+# reference, must FAIL.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, setFields, foamRun)
 # rewrites the stored reference.
@@ -45,6 +46,9 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/foundationCompressibleVoF"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_CVOF_TOL:-1e-9}
+# The liquid case: OpenFOAM 13 against itself with its pressure tolerance
+# changed from 1e-14 to 1e-15 differs by 1.2e-9 in U after this one step.
+LIQUID_TOL=${VELA_CVOF_LIQUID_TOL:-5e-9}
 COMPARED="T U p_rgh alpha.water rho"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
@@ -258,8 +262,8 @@ refDir() {  # name -> an unpacked copy of the reference
 }
 
 fail=0
-compare() {  # label vela-time-dir ref-name
-    if python3 "$FIELDS" "$2" "$(refDir "$3")" "$TOL" $COMPARED; then
+compare() {  # label vela-time-dir ref-name [tol]
+    if python3 "$FIELDS" "$2" "$(refDir "$3")" "${4:-$TOL}" $COMPARED; then
         echo "PASS $1"
     else
         echo "FAIL $1"; return 1
@@ -269,7 +273,8 @@ compare() {  # label vela-time-dir ref-name
 for name in perfectFluid bound liquid; do
     setUp "$name"
     runVela "$name"
-    compare "$name" "$WORK/$name/$(endTimeOf "$name")" "$name" || fail=1
+    tol=$TOL; [ "$name" = liquid ] && tol=$LIQUID_TOL
+    compare "$name" "$WORK/$name/$(endTimeOf "$name")" "$name" "$tol" || fail=1
 done
 
 setUp adaptive
@@ -278,6 +283,18 @@ if diff <(deltaTs "$WORK/adaptive/log.vela") "$REF/adaptive/deltaT" > "$WORK/ada
     echo "PASS adaptive ($(wc -l < "$REF/adaptive/deltaT") time steps as OpenFOAM 13)"
 else
     echo "FAIL adaptive: time steps differ from OpenFOAM 13"; cat "$WORK/adaptive/deltaT.diff"; fail=1
+fi
+
+# Must-fail control: the liquid with a constant sigma 0.07 instead of the
+# liquid's sigma(T) must not match the reference.
+rm -rf "$WORK/liquidSigma"; cp -r "$WORK/liquid" "$WORK/liquidSigma"; rm -rf "$WORK/liquidSigma/0.0001"
+sed -i 's/^sigma .*/sigma 0.07;/' "$WORK/liquidSigma/constant/phaseProperties"
+(cd "$WORK/liquidSigma" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for liquidSigma"; exit 1; }
+if compare "control (liquid, constant sigma)" "$WORK/liquidSigma/0.0001" liquid "$LIQUID_TOL" > "$WORK/liquidSigma/compare.log" 2>&1; then
+    cat "$WORK/liquidSigma/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the liquid's surface tension"; fail=1
+else
+    echo "PASS must-fail control (constant sigma)"
 fi
 
 # Must-fail control: the bound must change the solution (VelaCFD's bound

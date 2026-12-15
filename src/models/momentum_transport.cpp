@@ -7,7 +7,6 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
-#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/models/des.hpp"
 #include "vela/models/les.hpp"
@@ -97,9 +96,6 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
 
     // Stress tensor field nuEff*dev2(T(grad(U))) with boundary values.
     // Every value is set below (empty-patch faces are never read).
-    // OpenFOAM 13 (linearViscousStress) interpolates nuEff and
-    // dev2(T(grad(U))) separately; v1912 interpolates their product.
-    const bool split = io::foundationDialect();
     fv::volTensorField tau(U.context(), "(nuEff*dev2(T(grad(U))))", fv::volTensorField::Unset{}, "calculated");
     {
         const label nc = U.context().nCells(), nb = U.context().view().nActiveBoundaryFaces;
@@ -109,13 +105,13 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
         const Tensor* gb = gradU.boundary().data();
         Tensor* ti = tau.internal().data();
         Tensor* tb = tau.boundary().data();
-        parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = nuDev2T(split ? scalar(1) : nui[c], gi[c]); });
-        parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = nuDev2T(split ? scalar(1) : nub[b], gb[b]); });
+        parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = nuDev2T(nui[c], gi[c]); });
+        parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = nuDev2T(nub[b], gb[b]); });
     }
     // div((nuEff*dev2(T(grad(U))))) is always Gauss linear (the only
     // scheme OpenFOAM cases use for it); a missing entry, as in icoFoam
     // cases, is accepted.
-    auto divTau = split ? fv::fvc::div(nuEff, tau) : fv::fvc::div(tau);
+    auto divTau = fv::fvc::div(tau);
 
     const fv::GradScheme lapGrad = schemes_.grad("grad(" + U.name() + ")");
     fv::fvVectorMatrix M =

@@ -324,7 +324,7 @@ void InterSolver::readAlphaControls() {
     // alphaControls.H and interfaceProperties.
     const std::string alphaName = "alpha." + phase1_;
     const io::Dictionary& ad = io::solverDict(case_.fvSolution(), alphaName);
-    if (io::foundationDialect()) {
+    if (foundationVoF_) {
         readFoundationAlphaControls(ad);
         return;
     }
@@ -1247,7 +1247,9 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
         if (!addPhaseStresses(*M, gradU)) {
             // OpenFOAM 13 (linearViscousStress) interpolates rho*nuEff and
             // dev2(T(grad(U))) separately; v1912 interpolates their product.
-            const bool split = io::foundationDialect();
+            // Only compressibleVoF has been checked against OpenFOAM 13, so
+            // the other Foundation modules keep the v1912 form.
+            const bool split = foundationVoF_;
             fv::volTensorField tau(ctx, "((rho*nuEff)*dev2(T(grad(U))))", Tensor{}, "calculated");
             {
                 const scalar* mi = rhoNu_->internal().data();

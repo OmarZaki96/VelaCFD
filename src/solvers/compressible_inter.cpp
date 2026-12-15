@@ -140,6 +140,7 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
     if (foundation_ && !fvOptions_->options().empty())
         io::refuse("compressibleVoF", "fvModels in OpenFOAM Foundation compressibleVoF cases are not implemented yet");
     readGravity();
+    foundationVoF_ = foundation_;
     readAlphaControls();
     trackAlphaPhiMean_ = true;
     initCompressibleFields();
