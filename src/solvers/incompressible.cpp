@@ -88,6 +88,7 @@ RunTime::RunTime(const io::ControlDict& control, double startTime, long long sta
         start_ = t_ = startTime / userScale_;
         dt_ = dt0_ = control_.deltaT;
     }
+    initDt_ = writtenDt0_ = dt_;
     name_ = io::timeName(t_ * userScale_, control_);
     fv::setRelaxationTime(t_ * userScale_);
 }
@@ -124,7 +125,12 @@ void RunTime::adjustDeltaTForWrite() {
 }
 
 void RunTime::increment() {
-    dt0_ = index_ > startIndex_ ? lastDt_ : dt_;
+    // OpenFOAM's Time::operator++: deltaT0 = the step saved at the previous
+    // increment (in the first step, the start's time step). A run from
+    // index 0 has no use for it in its first step (backward is Euler
+    // there); a restart's backward ddt uses the written step.
+    writtenDt0_ = index_ > startIndex_ ? lastDt_ : initDt_;
+    dt0_ = index_ > startIndex_ ? lastDt_ : startIndex_ > 0 ? initDt_ : dt_;
     lastDt_ = dt_;
     const double oldT = t_;
     t_ += dt_;
@@ -1898,7 +1904,7 @@ void IncompressibleSolver::writeFields() {
     const std::vector<io::FieldData> data = collectFieldData(false);
     std::vector<const io::FieldData*> ptrs;
     for (const auto& d : data) ptrs.push_back(&d);
-    case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT());
+    case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT(), time_->writtenDeltaT0());
     writeMovedPoints();
     writeRefinedMesh();
     writeLayerMesh();

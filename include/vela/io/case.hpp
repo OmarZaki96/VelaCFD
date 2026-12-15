@@ -208,11 +208,12 @@ public:
     bool hasField(const std::string& name, const std::string& time) const;
 
     // Write fields into <case>/<timeName>/ plus uniform/time, using the
-    // controlDict write options unless `opts` is given.
-    void writeTime(double t, const std::vector<const FieldData*>& fields, long long timeIndex = 0,
-                   double deltaT = 0) const;
+    // controlDict write options unless `opts` is given. deltaT0: the
+    // previous time step (<= 0: deltaT), written as OpenFOAM's Time does.
+    void writeTime(double t, const std::vector<const FieldData*>& fields, long long timeIndex = 0, double deltaT = 0,
+                   double deltaT0 = 0) const;
     void writeTime(double t, const std::vector<const FieldData*>& fields, const WriteOptions& opts,
-                   long long timeIndex = 0, double deltaT = 0) const;
+                   long long timeIndex = 0, double deltaT = 0, double deltaT0 = 0) const;
 
     // Delete old time directories beyond controlDict purgeWrite.
     void purgeOldTimes() const;

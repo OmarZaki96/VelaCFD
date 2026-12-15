@@ -221,6 +221,16 @@ if case_on channel; then
     channel "$WORK/channel" 0
     restart_case channel "$WORK/channel" pimpleFoam 0.02 0.05 1e-10 U p
 fi
+# Adjustable time step: the first step after the restart keeps the written
+# deltaT as its deltaT0 (OpenFOAM's Time saves the step it started with),
+# though the step itself grows.
+if case_on channelAdjustable; then
+    channel "$WORK/channelAdjustable" 0
+    for kv in "deltaT 0.001" "adjustTimeStep yes" "maxCo 0.5" "maxDeltaT 1"; do
+        fd -entry "${kv%% *}" -set "${kv#* }" "$WORK/channelAdjustable/system/controlDict"
+    done
+    restart_case channelAdjustable "$WORK/channelAdjustable" pimpleFoam 0.0064416 0.00892992 1e-10 U p
+fi
 if case_on channelKEpsilon; then
     channel "$WORK/channelKEpsilon" 1
     restart_case channelKEpsilon "$WORK/channelKEpsilon" pimpleFoam 0.02 0.05 1e-10 U p k epsilon nut

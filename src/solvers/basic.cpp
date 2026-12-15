@@ -463,7 +463,7 @@ int PotentialSolver::run() {
     std::vector<const io::FieldData*> ptrs;
     for (const auto& d : data) ptrs.push_back(&d);
     case_.setTimePrecision(time_->control().timePrecision);
-    case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT());
+    case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT(), time_->writtenDeltaT0());
 
     if (opt.withFunctionObjects) endFunctionObjects();
     reportNotices(true);
