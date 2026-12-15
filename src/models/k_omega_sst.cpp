@@ -263,6 +263,7 @@ void KOmegaSST::correctNut(const fv::volScalarField& S2) {
         v.nBoundaryFaces, VELA_LAMBDA(label b) {
             nb[b] = v.boundaryActive[b] != 0 ? a1 * kb[b] / maxS(a1 * wb[b], b1 * fb[b] * std::sqrt(sb[b])) : scalar(0);
         });
+    addNutExtra();
     nutWallFunctions(k_);
     fixNutPatchValues();
     nut_.correctBoundaryConditions();
@@ -604,6 +605,42 @@ void KOmega::correct(bool finalIter) {
 std::vector<io::FieldData> KOmegaSST::writeData() const {
     return {solvers::toFieldData(nut_, nutData_), solvers::toFieldData(k_, kData_),
             solvers::toFieldData(omega_, omegaData_)};
+}
+
+KOmegaSSTSato::KOmegaSSTSato(const ModelContext& mc, const io::Dictionary& coeffs)
+    : KOmegaSST(mc, coeffs, "kOmegaSSTSato", true) {
+    Cmub_ = coeff(coeffs, "Cmub", Cmub_);
+}
+
+void KOmegaSSTSato::addNutExtra() {
+    if (!nutExtra) throw std::logic_error("kOmegaSSTSato: the solver did not set the coupling");
+    fv::volScalarField extra(k_.context(), "nutExtra", scalar(0), "calculated");
+    nutExtra(extra);
+    const fv::FvView v = k_.context().view();
+    const scalar c = Cmub_, bs = std::pow(betaStar_, scalar(0.25)), nu = nu_;
+    const scalar* vc = nuCells();
+    const scalar* vf = nuFaces();
+    const scalar* ki = k_.internal().data();
+    const scalar* kb = k_.boundary().data();
+    const scalar* yi = yCells_.data();
+    const scalar* yb = yBoundary_.data();
+    const scalar* ei = extra.internal().data();
+    const scalar* eb = extra.boundary().data();
+    scalar* ni = nut_.internal().data();
+    scalar* nb = nut_.boundary().data();
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label i) {
+            const scalar yPlus = bs * yi[i] * std::sqrt(ki[i]) / (vc ? vc[i] : nu);
+            const scalar f = 1 - std::exp(-yPlus / 16);
+            ni[i] += f * f * c * ei[i];
+        });
+    parallel_for(
+        v.nBoundaryFaces, VELA_LAMBDA(label b) {
+            if (v.boundaryActive[b] == 0) return;
+            const scalar yPlus = bs * yb[b] * std::sqrt(kb[b]) / (vf ? vf[b] : nu);
+            const scalar f = 1 - std::exp(-yPlus / 16);
+            nb[b] += f * f * c * eb[b];
+        });
 }
 
 }  // namespace vela::models

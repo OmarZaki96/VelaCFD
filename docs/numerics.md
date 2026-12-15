@@ -107,7 +107,8 @@ Derived conditions (`derived_patch_fields.cpp`), each checked against
 OpenFOAM v1912 unless noted:
 
 - `uniformFixedValue` with a Function1 `uniformValue` (constant, table,
-  polynomial, sine, square, ramps, and `scale`: a scalar Function1 `scale`
+  tableFile (`file` with a list of `(x y)` pairs), csvFile, polynomial,
+  sine, square, ramps, and `scale`: a scalar Function1 `scale`
   times a Function1 `value`; `fv/function1.hpp`).
 - `flowRateInletVelocity`: `volumetricFlowRate` or `massFlowRate`, as a
   Function1 of time, optional `extrapolateProfile`. A mass flow rate uses
@@ -228,6 +229,12 @@ OpenFOAM v1912 unless noted:
   total-temperature value `T0/(1 + 0.5 psi (gamma-1)/gamma |U|^2)`.
 - `uniformDensityHydrostaticPressure`: `pRefValue + rho g.(Cf - pRefPoint)`
   (solvers with gravity).
+- `fixedFluxExtrapolatedPressure`: a `fixedFluxPressure` (gradient set
+  from the flux by the pressure equation) whose patches are left out of
+  `constrainHbyA`: `HbyA` keeps its extrapolated cell values there instead
+  of taking the wall velocity, so the wall-normal part of the momentum
+  predictor's flux sets the pressure gradient (v1912's behaviour, in every
+  solver that constrains `HbyA`).
 - `syringePressure`: the pressure `(psI VsI + ams/psi)/Vs(t)` of a syringe
   whose volume `Vs` grows with the piston (`Ap`, `Sp`, accelerating over
   `tas`..`tae`, decelerating over `tds`..`tde`) and whose gas mass `ams`

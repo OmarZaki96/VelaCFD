@@ -665,6 +665,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "processorCyclic",
             "overset (overPimpleDyMFoam)",
             "fixedFluxPressure",
+            "fixedFluxExtrapolatedPressure",
             "tractionDisplacement (solidDisplacementFoam)",
             "fixedIncidentRadiation (pyrolysis regions of fireFoam)",
             "totalFlowRateAdvectiveDiffusive (fireFoam)",
@@ -682,6 +683,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "partialSlip (vectors)",
             "maxwellSlipU",
             "smoluchowskiJumpT",
+            "JohnsonJacksonParticleSlip, JohnsonJacksonParticleTheta (kineticTheory phases)",
             "supersonicFreestream",
             "pressureInletOutletVelocity",
             "rotatingPressureInletOutletVelocity",
@@ -964,6 +966,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (spec.gradient.empty()) spec.gradient = {FieldTraits<T>::uniform(0)};
         return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec);
     }
+    if (t == "fixedFluxExtrapolatedPressure") {
+        if (spec.gradient.empty()) spec.gradient = {FieldTraits<T>::uniform(0)};
+        return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec, t);
+    }
     if (t == "extrapolatedCalculated") return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
     if (t == "calculated" || t == "nutkWallFunction" || t == "nutUWallFunction" || t == "nutUBlendedWallFunction" ||
         t == "nutUSpaldingWallFunction" || t == "nutLowReWallFunction" || t == "nutkRoughWallFunction" ||
@@ -1148,6 +1154,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "fixedMultiPhaseHeatFlux")
             return std::make_unique<FixedMultiPhaseHeatFluxPatchField>(ctx, patchi, spec);
         if (t == "smoluchowskiJumpT") return std::make_unique<SmoluchowskiJumpTPatchField>(ctx, patchi, spec);
+        if (t == "JohnsonJacksonParticleTheta")
+            return std::make_unique<JohnsonJacksonParticleThetaPatchField>(ctx, patchi, spec);
         if (t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle")
             return std::make_unique<AlphaContactAnglePatchField>(ctx, patchi, spec);
         // multiphaseInterFoam's alphaContactAngle: zero gradient for the
@@ -1176,8 +1184,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "totalTemperature" || t == "inletOutletTotalTemperature" || t == "uniformDensityHydrostaticPressure" ||
             t == "syringePressure" || t == "waveSurfacePressure" || t == "waveAlpha" || t == "smoluchowskiJumpT" ||
             t == "outletMappedUniformInletHeatAddition" || t == "wallHeatTransfer" || t == "copiedFixedValue" ||
-            t == "fixedMultiPhaseHeatFlux" || t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
-            t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" ||
+            t == "fixedMultiPhaseHeatFlux" || t == "JohnsonJacksonParticleTheta" || t == "constantAlphaContactAngle" ||
+            t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" ||
             t == "turbulentIntensityKineticEnergyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||
             t == "turbulentMixingLengthFrequencyInlet" || t == "adjointOutletPressure" ||
             t == "atmBoundaryLayerInletK" || t == "atmBoundaryLayerInletEpsilon" || t == "rotatingTotalPressure" ||
@@ -1223,6 +1231,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<FixedNormalInletOutletVelocityPatchField>(ctx, patchi, spec);
         if (t == "waveVelocity") return std::make_unique<WaveVelocityPatchField>(ctx, patchi, spec);
         if (t == "maxwellSlipU") return std::make_unique<MaxwellSlipUPatchField>(ctx, patchi, spec);
+        if (t == "JohnsonJacksonParticleSlip")
+            return std::make_unique<JohnsonJacksonParticleSlipPatchField>(ctx, patchi, spec);
         if (t == "supersonicFreestream") return std::make_unique<SupersonicFreestreamPatchField>(ctx, patchi, spec);
         if (t == "SRFVelocity") return std::make_unique<SrfVelocityPatchField>(ctx, patchi, spec);
         if (t == "SRFWallVelocity") return std::make_unique<SrfVelocityPatchField>(ctx, patchi, spec, true);
@@ -1248,7 +1258,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "pressureInletVelocity" || t == "pressureInletUniformVelocity" ||
             t == "pressureDirectedInletVelocity" || t == "pressureDirectedInletOutletVelocity" ||
             t == "pressureNormalInletOutletVelocity" || t == "uniformNormalFixedValue" ||
-            t == "matchedFlowRateOutletVelocity" || t == "turbulentDFSEMInlet" || t == "turbulentDigitalFilterInlet")
+            t == "matchedFlowRateOutletVelocity" || t == "turbulentDFSEMInlet" || t == "turbulentDigitalFilterInlet" ||
+            t == "JohnsonJacksonParticleSlip")
             wrongRank<T>(t, p, "vector");
     }
     std::string list;

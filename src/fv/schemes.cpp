@@ -201,7 +201,8 @@ std::vector<std::string> supportedSchemes() {
         "rhoPimpleFoam)",
         "gradSchemes: Gauss linear, Gauss pointLinear (as linear), leastSquares, cellLimited/cellMDLimited <grad> <k>",
         "divSchemes: [bounded] Gauss <interpolation>, interpolation = linear, upwind, linearUpwind <grad>, "
-        "linearUpwindV <grad>, LUST <grad>, cubic, interfaceCompression, limitedLinear <k>, vanLeer, vanAlbada, MUSCL, Minmod (and their V "
+        "linearUpwindV <grad>, LUST <grad>, cubic, interfaceCompression, limitedLinear <k>, vanLeer, vanAlbada, MUSCL, "
+        "Minmod (and their V "
         "forms; the bounded 01 forms of limitedLinear, vanLeer, MUSCL and Minmod)",
         "laplacianSchemes: Gauss linear <snGrad>",
         "snGradSchemes: corrected, uncorrected, orthogonal, limited [corrected] <k>",

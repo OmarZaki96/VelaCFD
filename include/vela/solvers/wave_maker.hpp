@@ -38,7 +38,8 @@ private:
     Motion motion_ = Motion::piston;
     double n_[3] = {0, 0, 0};
     double magG_ = 0;
-    double initialDepth_ = 0, wavePeriod_ = 0, waveHeight_ = 0, wavePhase_ = 0, waveAngle_ = 0, startTime_ = 0, rampTime_ = 1;
+    double initialDepth_ = 0, wavePeriod_ = 0, waveHeight_ = 0, wavePhase_ = 0, waveAngle_ = 0, startTime_ = 0,
+           rampTime_ = 1;
     bool secondOrder_ = false;
     int nPaddle_ = 1;
     double zMinGb_ = 0;

@@ -1,0 +1,1 @@
+- reactingMultiphaseEulerFoam cases: stationary phases (`pureStationaryIsothermalPhaseModel`), such as a fixed porous bed: no momentum or energy equation, moving phases limited by the void fraction, validated against OpenFOAM v1912.

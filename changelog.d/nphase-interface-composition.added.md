@@ -1,0 +1,1 @@
+- reactingMultiphaseEulerFoam cases: interface-composition phase change (`interfaceCompositionPhaseChangeMultiphaseSystem`; saturated and Henry compositions, spherical and Frossling mass transfer, one interface temperature per phase pair), in pU and faceMomentum runs (validated against OpenFOAM v1912 on a three-phase column where water evaporates into the air, ~5e-9).

@@ -1,0 +1,1 @@
+- reactingTwoPhaseEulerFoam and reactingMultiphaseEulerFoam cases: the isothermal phase models (`pureIsothermalPhaseModel`, `multiComponentIsothermalPhaseModel`), which solve no energy equation and keep their temperature.

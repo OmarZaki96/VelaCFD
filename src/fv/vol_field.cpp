@@ -296,6 +296,19 @@ void VolField<T>::setInternal(const std::vector<T>& owned) {
 }
 
 template <class T>
+void VolField<T>::setInternal(const Array<T>& owned) {
+    const label n = ctx_->nCellsWithGhosts();
+    if (owned.size() == n || ctx_->nGhosts() == 0) {
+        internal_ = owned.clone();
+        return;
+    }
+    if (owned.size() != ctx_->nCells())
+        throw std::runtime_error("VolField " + name_ + ": internal field size mismatch");
+    if (internal_.size() != n) internal_ = Array<T>(n);
+    mem::copyBackendToBackend(internal_.data(), owned.data(), sizeof(T) * static_cast<std::size_t>(ctx_->nCells()));
+}
+
+template <class T>
 void VolField<T>::updateGhosts() const {
     fillGhosts();
 }
@@ -330,5 +343,14 @@ template class SurfaceField<Vec3>;
 template class SurfaceField<Tensor>;
 template class SurfaceField<SymmTensor>;
 template class VolField<SymmTensorGrad>;
+
+bool isFixedFluxPressure(const PatchField<scalar>& pf) {
+    const std::string t = pf.type();
+    return t == "fixedFluxPressure" || t == "fixedFluxExtrapolatedPressure";
+}
+
+bool extrapolatesHbyA(const volScalarField& p, label patchi) {
+    return p.patchField(patchi).type() == "fixedFluxExtrapolatedPressure";
+}
 
 }  // namespace vela::fv
