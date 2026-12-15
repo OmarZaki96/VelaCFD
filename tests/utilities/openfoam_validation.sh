@@ -10202,6 +10202,7 @@ mm_pair() {  # name input-dir expect args...
         echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
     local ok=1 res
     res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.mm) || ok=0
+    [ $ok = 0 ] || res=$(python3 "$HERE/compare_logs.py" "$WORK/$name.of/log.mm" "$WORK/$name.vela/log.mm") || ok=0
     if [ "$expect" = pass ]; then
         if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
         else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
@@ -10244,6 +10245,18 @@ if selected mirrorMesh; then
         (cd "$M/ell" && mirrorMesh -dict system/mirrorMeshDict.X -overwrite >log.x 2>&1)
         mm_pair mirrorMesh_ellipseY "$M/ell" pass -dict system/mirrorMeshDict.Y -overwrite
         mm_pair mirrorMesh_ellipseNewTime "$M/ell" pass -dict system/mirrorMeshDict.Y
+    fi
+    # channel395 coarsened, writePrecision 8: mirrored at its bottom wall
+    # (points on the plane stay as read), the coupled-patch warnings in
+    # the middle of the faces line, the origin at writePrecision.
+    Y=$TUT/incompressible/pimpleFoam/LES/channel395
+    if [ -d "$Y" ]; then
+        cp -r "$Y" "$M/chan" && chmod -R u+w "$M/chan"
+        sed -i 's/(40 25 30)/(6 5 4)/' "$M/chan/system/blockMeshDict"
+        sed -i 's/^writePrecision .*/writePrecision  8;/' "$M/chan/system/controlDict"
+        (cd "$M/chan" && blockMesh >log.blockMesh 2>&1)
+        printf 'FoamFile{version 2.0;format ascii;class dictionary;object mirrorMeshDict;}\nplaneType pointAndNormal;\npointAndNormalDict { point (0 -1.23456789e-12 0); normal (0 -1 0); }\nplaneTolerance 1e-6;\n' >"$M/chan/system/mirrorMeshDict"
+        mm_pair mirrorMesh_channelCyclic "$M/chan" pass -overwrite
     fi
     rm -rf "${M:?}"
 fi

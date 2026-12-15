@@ -204,4 +204,7 @@ bool validFileName(const std::string& s);
 // The header warnings of OpenFOAM's IOobjectList for a time directory.
 void warnFilesWithoutHeader(const char* tool, const std::filesystem::path& dir, const std::string& location);
 
+// The absolute path OpenFOAM names a file by (from $PWD, like its cwd()).
+std::string absolutePath(const std::filesystem::path& p);
+
 }  // namespace vela::utilities
