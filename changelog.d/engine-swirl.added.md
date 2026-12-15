@@ -1,1 +1,0 @@
-- `vela engineSwirl` sets the start-time `U` to the Bessel-function swirl of `constant/engineGeometry`, identical to OpenFOAM v1912's engineSwirl (kivaTest mesh).

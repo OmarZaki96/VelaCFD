@@ -68,12 +68,12 @@ Array<scalar> ddtPlusDiv(const Array<scalar>& a, const Array<scalar>& a0, scalar
 }  // namespace
 
 std::string& DPMSolver::cloudName() {
-    static std::string name = "kinematicCloud";
+    static thread_local std::string name = "kinematicCloud";
     return name;
 }
 
 bool& DPMSolver::mppic() {
-    static bool on = false;
+    static thread_local bool on = false;
     return on;
 }
 
@@ -94,7 +94,7 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log)
 
     log_ << "Reading transportProperties\n\n";
     {
-        static io::Dictionary tp;
+        static thread_local io::Dictionary tp;
         tp = readConstant(case_.dir(), "transportProperties", true);
         (void)tp.get<std::string>("continuousPhase");
         const std::string model = tp.getOrDefault<std::string>("transportModel", "Newtonian");
