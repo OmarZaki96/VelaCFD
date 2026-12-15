@@ -4,6 +4,7 @@
 
 #include <cstdlib>
 
+#include "vela/fv/function1.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/token.hpp"
@@ -150,11 +151,37 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     return c;
 }
 
+namespace {
+double& relaxationTime() {
+    static double t = 0;
+    return t;
+}
+}  // namespace
+
+void setRelaxationTime(double t) { relaxationTime() = t; }
+
 double relaxFactor(const io::Dictionary& fvSolution, const std::string& kind, const std::string& name, bool final) {
     // On the final outer iteration only "<name>Final" applies (patterns and
     // "default" included), so the final iteration is unrelaxed unless a
     // Final factor is given, as in OpenFOAM v1912 and OpenFOAM-dev.
-    return io::relaxationFactor(fvSolution, kind, final ? name + "Final" : name, -1);
+    const std::string key = final ? name + "Final" : name;
+    // OpenFOAM v2412: a factor may be a Function1 of time ("U table ((0
+    // 0.4) (0.5 0.7));"), evaluated at the current time.
+    if (const io::Dictionary* rf = fvSolution.findDict("relaxationFactors")) {
+        const io::Dictionary* sec = rf->findDict(kind);
+        const io::Dictionary& d = sec ? *sec : *rf;
+        const io::Entry* e = d.findEntry(key);
+        std::string k = key;
+        if ((!e || !e->isStream()) && sec && sec->found("default", false)) {
+            e = sec->findEntry("default");
+            k = "default";
+        }
+        if (e && (e->isDict() || (e->isStream() && !e->stream().empty() && !e->stream().front().isNumber()))) {
+            e->markUsed();
+            return static_cast<double>(Function1<scalar>::New(k, d)->value(static_cast<scalar>(relaxationTime())));
+        }
+    }
+    return io::relaxationFactor(fvSolution, kind, key, -1);
 }
 
 }  // namespace vela::fv

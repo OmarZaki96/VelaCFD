@@ -35,6 +35,70 @@ void Radiation::correct(long long timeIndex, bool finalIter) {
         calculate(finalIter);
         first_ = false;
     }
+    if (sootOn_) correctSoot();
+}
+
+std::vector<io::FieldData> Radiation::writeData() const {
+    std::vector<io::FieldData> out = modelWriteData();
+    if (sootOn_) out.push_back(toFieldData(*sootField_, sootData_));
+    return out;
+}
+
+void Radiation::initSoot(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime,
+                         const io::Dictionary& dict, std::ostream& log) {
+    std::string model = "none";
+    dict.readIfPresent("sootModel", model);
+    if (model == "none") return;
+    log << "Selecting sootModel " << model << "\n";
+    if (model != "mixtureFractionSoot<gasHThermoPhysics>" && model != "mixtureFractionSoot<gasEThermoPhysics>")
+        io::refuse("radiation", "sootModel " + model +
+                                    " (none and mixtureFractionSoot<gasHThermoPhysics|gasEThermoPhysics> are "
+                                    "supported)");
+    // subOrEmptyDict: without the coefficients nuSoot is missing.
+    io::Dictionary empty;
+    const io::Dictionary* cd = dict.findDict("mixtureFractionSootCoeffs");
+    if (!cd) cd = &empty;
+    soot_.nuSoot = cd->get<double>("nuSoot");
+    soot_.Wsoot = cd->get<double>("Wsoot");
+    std::string map = cd->getOrDefault<std::string>("mappingField", "none");
+    soot_.mappingField = map == "none" ? std::string() : map;
+    sootData_ = c.readField("soot", startTime);
+    sootField_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, sootData_));
+    // v1912 assigns soot_ = expression: every patch takes the expression's
+    // value except fixedValue, whose assignment is disabled.
+    sootKeep_.assign(static_cast<std::size_t>(sootField_->nPatches()), 0);
+    for (label i = 0; i < sootField_->nPatches(); ++i)
+        sootKeep_[static_cast<std::size_t>(i)] = sootField_->patchField(i).type() == "fixedValue" ? 1 : 0;
+    sootOn_ = true;
+}
+
+void Radiation::setSootSource(const fv::volScalarField& mapField, double sootMax, double mapFieldMax) {
+    sootMap_ = &mapField;
+    sootMax_ = sootMax;
+    sootMapMax_ = mapFieldMax;
+}
+
+namespace {
+// soot = sootMax (mapField/mapFieldMax).
+void sootKernel(label n, const scalar* map, scalar sootMax, scalar mapMax, scalar* soot) {
+    parallel_for(n, VELA_LAMBDA(label i) { soot[i] = sootMax * (map[i] / mapMax); });
+}
+}  // namespace
+
+void Radiation::correctSoot() {
+    if (!sootMap_)
+        io::refuse("radiation",
+                   "sootModel mixtureFractionSoot with this solver (it needs a singleStepReactingMixture "
+                   "thermo, as fireFoam's)");
+    const scalar sm = static_cast<scalar>(sootMax_), mm = static_cast<scalar>(sootMapMax_);
+    sootKernel(sootField_->context().nCells(), sootMap_->internal().data(), sm, mm, sootField_->internal().data());
+    for (label i = 0; i < sootField_->nPatches(); ++i) {
+        if (sootKeep_[static_cast<std::size_t>(i)]) continue;
+        const fv::PatchField<scalar>& pf = sootField_->patchField(i);
+        if (pf.size() == 0) continue;
+        sootKernel(pf.size(), sootMap_->boundary().data() + pf.boundaryStart(), sm, mm,
+                   sootField_->boundary().data() + pf.boundaryStart());
+    }
 }
 
 void Radiation::logSolve(const std::vector<linalg::SolverPerformance>& perfs, std::ostream& log, int precision) const {
@@ -46,6 +110,20 @@ void Radiation::logSolve(const std::vector<linalg::SolverPerformance>& perfs, st
 }
 
 namespace {
+
+// scatterModel: sigmaEff = sigma (3 - C) for constantScatter (sigma and C
+// from constantScatterCoeffs or the dictionary itself), 0 for none.
+double readScatter(const io::Dictionary& dict) {
+    const std::string m = dict.getOrDefault<std::string>("scatterModel", "none");
+    if (m == "none") return 0;
+    if (m != "constantScatter")
+        io::refuse("radiation", "scatterModel " + m + " (none and constantScatter are supported)");
+    const io::Dictionary* cd = dict.findDict("constantScatterCoeffs");
+    if (!cd) cd = &dict;
+    const double sigma = fv::options_detail::readDimensionedScalar(*cd, "sigma");
+    const double C = fv::options_detail::readDimensionedScalar(*cd, "C");
+    return sigma * (3.0 - C);
+}
 
 // Marshak wall: refValue = 4 sigma Tw^4, refGrad = 0, valueFraction =
 // 1/(1 + gamma deltaCoeffs/Ep), Ep = emissivity/(2 (2 - emissivity)).
@@ -123,7 +201,7 @@ public:
         shKernel(E, th.mixtureView(), th.p().internal().data(), th.T().internal().data(), G_->internal().data(), a_, e_,
                  E_, sigma_);
     }
-    std::vector<io::FieldData> writeData() const override {
+    std::vector<io::FieldData> modelWriteData() const override {
         std::vector<io::FieldData> out;
         out.push_back(toFieldData(*G_, Gdata_));
         out.push_back(toFieldData(*qr_, dimensions(1, 0, -3)));
@@ -158,20 +236,33 @@ P1::P1(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes
     : Radiation(solverFreq), ctx_(ctx), case_(c), schemes_(schemes), thermo_(thermo), log_(log) {
     sigma_ = static_cast<scalar>(stefanBoltzmann());
     // Absorption and emission.
+    std::size_t nBands = 1;
     const std::string ae = dict.getOrDefault<std::string>("absorptionEmissionModel", "none");
-    if (ae != "constantAbsorptionEmission")
-        io::refuse("radiation", "absorptionEmissionModel " + ae + " with P1 (constantAbsorptionEmission is supported)");
-    const io::Dictionary* coeffs = dict.findDict("constantAbsorptionEmissionCoeffs");
-    if (!coeffs) throw std::runtime_error("radiationProperties: constantAbsorptionEmissionCoeffs not found");
-    a_ = fv::options_detail::readDimensionedScalar(*coeffs, "absorptivity");
-    e_ = fv::options_detail::readDimensionedScalar(*coeffs, "emissivity");
-    E_ = fv::options_detail::readDimensionedScalar(*coeffs, "E");
-    for (const char* key : {"scatterModel", "sootModel"}) {
-        const std::string m = dict.getOrDefault<std::string>(key, "none");
-        if (m != "none") io::refuse("radiation", std::string(key) + " " + m + " (none is supported)");
+    if (ae == "constantAbsorptionEmission") {
+        const io::Dictionary* coeffs = dict.findDict("constantAbsorptionEmissionCoeffs");
+        if (!coeffs) throw std::runtime_error("radiationProperties: constantAbsorptionEmissionCoeffs not found");
+        a_ = fv::options_detail::readDimensionedScalar(*coeffs, "absorptivity");
+        e_ = fv::options_detail::readDimensionedScalar(*coeffs, "emissivity");
+        E_ = fv::options_detail::readDimensionedScalar(*coeffs, "E");
+    } else if (ae == "multiBandAbsorptionEmission") {
+        // P1 takes band 0: a = absorptivity[0], e = emissivity[0], E = 0.
+        const io::Dictionary* coeffs = dict.findDict("multiBandAbsorptionEmissionCoeffs");
+        if (!coeffs) throw std::runtime_error("radiationProperties: multiBandAbsorptionEmissionCoeffs not found");
+        const std::vector<double> a = coeffs->get<std::vector<double>>("absorptivity");
+        const std::vector<double> e = coeffs->get<std::vector<double>>("emissivity");
+        if (a.empty() || e.empty())
+            throw std::runtime_error("multiBandAbsorptionEmissionCoeffs: empty absorptivity or emissivity");
+        a_ = static_cast<scalar>(a[0]);
+        e_ = static_cast<scalar>(e[0]);
+        nBands = a.size();
+    } else {
+        io::refuse("radiation", "absorptionEmissionModel " + ae +
+                                    " with P1 (constantAbsorptionEmission and multiBandAbsorptionEmission are "
+                                    "supported)");
     }
-    // gammaRad = 1/(3 a + sigmaEff + a0) (no scattering; a0 = ROOTVSMALL).
-    gamma_ = static_cast<scalar>(1.0 / (3.0 * static_cast<double>(a_) + 1e-150));
+    // gammaRad = 1/(3 a + sigmaEff + a0), a0 = ROOTVSMALL.
+    const double sigmaEff = readScatter(dict);
+    gamma_ = static_cast<scalar>(1.0 / (3.0 * static_cast<double>(a_) + sigmaEff + 1e-150));
     gammaField_ = std::make_unique<fv::volScalarField>(ctx, "gammaRad", gamma_, "calculated");
     aField_ = std::make_unique<fv::volScalarField>(ctx, "a", a_, "calculated");
     qr_ = std::make_unique<fv::volScalarField>(ctx, "qr", scalar(0), "calculated");
@@ -197,11 +288,33 @@ P1::P1(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes
         if (!pd)
             throw std::runtime_error("G, patch " + pname + ": " + t +
                                      " needs the patch's emissivity in constant/boundaryRadiationProperties");
+        // The patch's properties must have as many bands as the absorption
+        // model (v1912 aborts otherwise); Marshak takes band 0's emissivity.
         const std::string mode = pd->getOrDefault<std::string>("type", "lookup");
-        if (mode != "lookup")
-            io::refuse("radiation", brp + ", patch " + pname + ": type " + mode + " (lookup is supported)");
-        w.emissivity = static_cast<scalar>(pd->get<double>("emissivity"));
-        if (pd->found("absorptivity")) pd->findEntry("absorptivity")->markUsed();
+        if (mode == "lookup") {
+            if (nBands != 1)
+                throw std::runtime_error(brp + ", patch " + pname +
+                                         ": type lookup has 1 band and the absorption "
+                                         "model " +
+                                         std::to_string(nBands) + " (use opaqueDiffusive with multiBandAbsorption)");
+            w.emissivity = static_cast<scalar>(pd->get<double>("emissivity"));
+            if (pd->found("absorptivity")) pd->findEntry("absorptivity")->markUsed();
+        } else if (mode == "opaqueDiffusive") {
+            const io::Dictionary* wm = pd->findDict("wallAbsorptionEmissionModel");
+            const std::string wt = wm ? wm->getOrDefault<std::string>("type", "") : "";
+            if (wt != "multiBandAbsorption")
+                io::refuse("radiation", brp + ", patch " + pname + ": wallAbsorptionEmissionModel " + wt +
+                                            " with P1 (multiBandAbsorption is supported)");
+            for (const io::Entry* x : wm->entries()) x->markUsed();
+            const std::vector<double> e = wm->get<std::vector<double>>("emissivity");
+            if (e.size() != nBands)
+                throw std::runtime_error(brp + ", patch " + pname + ": " + std::to_string(e.size()) +
+                                         " emissivities for " + std::to_string(nBands) + " bands");
+            w.emissivity = static_cast<scalar>(e[0]);
+        } else {
+            io::refuse("radiation", brp + ", patch " + pname + ": type " + mode +
+                                        " with P1 (lookup and opaqueDiffusive are supported)");
+        }
         if (t == "MarshakRadiationFixedTemperature") {
             const io::Dictionary& gd = Gdata_.patches[static_cast<std::size_t>(i)].dict;
             const std::vector<double> tr = io::readPatchEntry(gd, "Trad", 1, static_cast<std::size_t>(pf.size()));
@@ -426,7 +539,8 @@ void greyDiffusiveKernel(label n, label start, label bstart, const FvMeshView m,
 void wideBandKernel(label n, label start, label bstart, const FvMeshView m, Vec3 d, Vec3 dAve, const scalar* Tb,
                     const scalar* Ib, label nRays, const scalar* const* rayIb, const Vec3* rayD, const Vec3* rayDAve,
                     scalar emissivity, scalar transmissivity, scalar Iext, scalar sigma, scalar* refValue,
-                    scalar* refGrad, scalar* valueFraction, scalar* qr, scalar* qin, scalar* qem) {
+                    scalar* refGrad, scalar* valueFraction, scalar* qr, scalar* qin, scalar* qem,
+                    const scalar* EbB = nullptr) {
     const scalar pi = scalar(3.14159265358979323846);
     parallel_for(
         n, VELA_LAMBDA(label k) {
@@ -449,7 +563,7 @@ void wideBandKernel(label n, label start, label bstart, const FvMeshView m, Vec3
             refGrad[k] = scalar(0);
             if (-(nf.x * d.x + nf.y * d.y + nf.z * d.z) > scalar(0)) {
                 const scalar T2 = Tb[b] * Tb[b];
-                const scalar Eb = sigma * (T2 * T2);
+                const scalar Eb = EbB ? EbB[b] : sigma * (T2 * T2);
                 valueFraction[k] = scalar(1);
                 refValue[k] = Iext * transmissivity + (Ir * (scalar(1) - emissivity) + emissivity * Eb) / pi;
                 qem[b] += refValue[k] * nA;
@@ -465,7 +579,7 @@ void wideBandKernel(label n, label start, label bstart, const FvMeshView m, Vec3
 // the absorption coefficient a per cell (and E per cell when EC is given:
 // greyMeanAbsorptionEmission).
 void raySourceKernel(fv::fvScalarMatrix& eqn, const scalar* T, const scalar* a, scalar E, scalar sigma, scalar omega,
-                     const scalar* EC = nullptr) {
+                     const scalar* EC = nullptr, const scalar* bLambda = nullptr) {
     const fv::FvView v = eqn.context().view();
     scalar* diag = eqn.ldu().diag().data();
     scalar* src = eqn.source().data();
@@ -474,9 +588,85 @@ void raySourceKernel(fv::fvScalarMatrix& eqn, const scalar* T, const scalar* a, 
         eqn.context().nCells(), VELA_LAMBDA(label c) {
             const scalar Ec = EC ? EC[c] : E;
             const scalar T2 = T[c] * T[c];
+            const scalar Eb = bLambda ? bLambda[c] : sigma * (T2 * T2);
             const scalar V = v.m.V[c];
             diag[c] += V * (a[c] * omega);
-            src[c] += V * (scalar(1) / pi * omega * (a[c] * (sigma * (T2 * T2)) + Ec / scalar(4)));
+            src[c] += V * (scalar(1) / pi * omega * (a[c] * Eb + Ec / scalar(4)));
+        });
+}
+
+// Fraction of the black-body emissive power below lambda T [um K]: the
+// standard table of radiative heat transfer texts (as v1912's
+// blackBodyEmission), linear between the points and clamped outside.
+constexpr int kPlanckN = 97;
+const double kPlanckX[kPlanckN] = {
+    1000, 1100, 1200, 1300, 1400, 1500,  1600,  1700,  1800,  1900,  2000,  2100, 2200, 2300, 2400, 2500, 2600,
+    2700, 2800, 2900, 3000, 3100, 3200,  3300,  3400,  3500,  3600,  3700,  3800, 3900, 4000, 4100, 4200, 4300,
+    4400, 4500, 4600, 4700, 4800, 4900,  5000,  5100,  5200,  5300,  5400,  5500, 5600, 5700, 5800, 5900, 6000,
+    6100, 6200, 6300, 6400, 6500, 6600,  6700,  6800,  6900,  7000,  7100,  7200, 7300, 7400, 7500, 7600, 7700,
+    7800, 7900, 8000, 8100, 8200, 8300,  8400,  8500,  8600,  8700,  8800,  8900, 9000, 9100, 9200, 9300, 9400,
+    9500, 9600, 9700, 9800, 9900, 10000, 12000, 15000, 20000, 30000, 40000, 50000};
+const double kPlanckF[kPlanckN] = {
+    0.00032, 0.00091, 0.00213, 0.00432, 0.00779, 0.01280, 0.01972, 0.02853, 0.03934, 0.05210, 0.06672, 0.08305, 0.10088,
+    0.12002, 0.14025, 0.16135, 0.18311, 0.20535, 0.22788, 0.25055, 0.27322, 0.29576, 0.31809, 0.34009, 0.36172, 0.38290,
+    0.40359, 0.42375, 0.44336, 0.46240, 0.48085, 0.49872, 0.51599, 0.53267, 0.54877, 0.56429, 0.57925, 0.59366, 0.60753,
+    0.62088, 0.63372, 0.64606, 0.65794, 0.66935, 0.68033, 0.69087, 0.70101, 0.71076, 0.72012, 0.72913, 0.73778, 0.74610,
+    0.75410, 0.76180, 0.76920, 0.77631, 0.78316, 0.78975, 0.79609, 0.80219, 0.80807, 0.81373, 0.81918, 0.82443, 0.82949,
+    0.83436, 0.83906, 0.84359, 0.84796, 0.85218, 0.85625, 0.86017, 0.86396, 0.86762, 0.87115, 0.87456, 0.87786, 0.88105,
+    0.88413, 0.88711, 0.88999, 0.89277, 0.89547, 0.89807, 0.90060, 0.90304, 0.90541, 0.90770, 0.90992, 0.91207, 0.91415,
+    0.94505, 0.96893, 0.98555, 0.99529, 0.99792, 0.99890};
+
+VELA_HD inline scalar planckFraction(scalar lambdaT, const scalar* X, const scalar* F) {
+    const scalar x = scalar(1e6) * lambdaT;
+    if (x < X[0]) return F[0];
+    if (x >= X[kPlanckN - 1]) return F[kPlanckN - 1];
+    int lo = 0, hi = 0;
+    for (int i = 0; i < kPlanckN; ++i) {
+        if (x >= X[i]) {
+            lo = hi = i;
+        } else {
+            hi = i;
+            break;
+        }
+    }
+    if (lo == hi) return F[hi];
+    return F[lo] + (F[hi] - F[lo]) * (x - X[lo]) / (X[hi] - X[lo]);
+}
+
+// The band's black-body emission sigma T^4 (f(l1 T) - f(l0 T)) per cell or
+// boundary face (blackBodyEmission::EbDeltaLambdaT).
+void bandEmissionKernel(label n, const scalar* T, scalar l0, scalar l1, scalar sigma, const scalar* X, const scalar* F,
+                        scalar* Eb) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar T2 = T[i] * T[i];
+            const scalar e = sigma * (T2 * T2);
+            Eb[i] = e * (planckFraction(l1 * T[i], X, F) - planckFraction(l0 * T[i], X, F));
+        });
+}
+
+// Rp = sum over the bands of 4 sigma a_j (f(l1 T) - f(l0 T)) (v1912's fvDOM::Rp
+// for a banded absorption model).
+void bandRpKernel(label n, const scalar* T, const scalar* const* a, const scalar* lim, int nBands, scalar sigma,
+                  const scalar* X, const scalar* F, scalar* Rp) {
+    parallel_for(
+        n, VELA_LAMBDA(label c) {
+            scalar r = 0;
+            for (int j = 0; j < nBands; ++j) {
+                const scalar d = planckFraction(lim[2 * j + 1] * T[c], X, F) - planckFraction(lim[2 * j] * T[c], X, F);
+                const scalar t = scalar(4) * sigma * a[j][c] * d;
+                r = j == 0 ? t : r + t;
+            }
+            Rp[c] = r;
+        });
+}
+
+// wideBandAbsorptionEmission's E of a band: EhrrCoeff Qdot dLambda/total.
+void bandHrrKernel(label n, const scalar* Q, scalar Ehrr, scalar dLambda, scalar total, scalar* E, bool add) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar e = Ehrr * Q[i] * dLambda / total;
+            E[i] = add ? E[i] + e : e;
         });
 }
 
@@ -595,10 +785,19 @@ public:
     // the first solve: before it only -E remains.
     void addSh(fv::fvScalarMatrix& E) const override {
         const thermo::FluidThermo& th = thermo_;
+        if (wideBand_) {
+            // The emission of every band uses its share of the black body at
+            // the current temperature (Rp) and of the heat release (E).
+            bandRpKernel(ctx_.nCells(), th.T().internal().data(), aPtrs_.data(), bandLim_.data(),
+                         static_cast<int>(nLambda_), sigma_, planckX_.data(), planckF_.data(), RpBand_.data());
+            shCellKernel(E, th.mixtureView(), th.p().internal().data(), th.T().internal().data(), Ru_.data(),
+                         RpBand_.data(), emission(-1));
+            return;
+        }
         shCellKernel(E, th.mixtureView(), th.p().internal().data(), th.T().internal().data(), Ru_.data(), Rp_.data(),
                      greyMean_ ? emission() : nullptr);
     }
-    std::vector<io::FieldData> writeData() const override {
+    std::vector<io::FieldData> modelWriteData() const override {
         std::vector<io::FieldData> out;
         out.push_back(toFieldData(*G_, dimensions(1, 0, -3)));
         out.push_back(toFieldData(*qr_, dimensions(1, 0, -3)));
@@ -635,8 +834,11 @@ private:
     std::size_t sunRay() const;  // the ray closest to the sun
     void updateSources();        // Ru, Rp
     // greyMeanAbsorptionEmission: E = EhrrCoeff Qdot per cell (into EC_).
-    const scalar* emission() const;
+    // wideBandAbsorptionEmission: band j's EhrrCoeff_j Qdot dLambda_j/total,
+    // or (band -1) the sum over the bands.
+    const scalar* emission(int band = 0) const;
     void readGreyMean(const io::Dictionary& dict);
+    void readWideBand(const io::Dictionary& dict);
 
     const fv::FvContext& ctx_;
     const io::Case& case_;
@@ -656,6 +858,17 @@ private:
     Array<scalar> W_;
     scalar Ehrr_ = 0;
     mutable Array<scalar> EC_;
+    // wideBandAbsorptionEmission: per band the species coefficients (gm_
+    // holds nLambda_ x gmN_ entries), the wavelength limits [m], EhrrCoeff,
+    // and the band's black-body emission per cell and boundary face.
+    bool wideBand_ = false;
+    int gmN_ = 0;
+    std::vector<double> lim_, EhrrBand_;
+    double totalWave_ = 0;
+    Array<scalar> bandLim_, planckX_, planckF_;
+    Array<const scalar*> aPtrs_;
+    std::vector<Array<scalar>> bLambda_, bLambdaB_;
+    mutable Array<scalar> RpBand_;
     std::vector<Ray> rays_;
     std::vector<Wall> walls_;
     std::unique_ptr<fv::volScalarField> G_, qr_, qin_, qem_;
@@ -691,6 +904,21 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
         (void)fv::options_detail::readDimensionedScalar(*coeffs, "emissivity");
         E_ = fv::options_detail::readDimensionedScalar(*coeffs, "E");
         aHost.assign(1, std::vector<scalar>(static_cast<std::size_t>(nC), a));
+    } else if (ae == "multiBandAbsorptionEmission") {
+        // Uniform coefficients per band, no emission source; as every
+        // non-wide-band model only band 0 absorbs (below).
+        const io::Dictionary* coeffs = dict.findDict("multiBandAbsorptionEmissionCoeffs");
+        if (!coeffs) throw std::runtime_error("radiationProperties: multiBandAbsorptionEmissionCoeffs not found");
+        const std::vector<double> a = coeffs->get<std::vector<double>>("absorptivity");
+        (void)coeffs->get<std::vector<double>>("emissivity");
+        if (a.empty()) throw std::runtime_error("multiBandAbsorptionEmissionCoeffs: empty absorptivity");
+        aHost.assign(a.size(), {});
+        for (std::size_t j = 0; j < a.size(); ++j)
+            aHost[j].assign(static_cast<std::size_t>(nC), static_cast<scalar>(a[j]));
+    } else if (ae == "wideBandAbsorptionEmission") {
+        // Bands with their own species coefficients, set at every solve.
+        readWideBand(dict);
+        aHost.assign(lim_.size() / 2, std::vector<scalar>(static_cast<std::size_t>(nC), scalar(0)));
     } else if (ae == "multiBandZoneAbsorptionEmission") {
         // Bands with uniform coefficients, replaced in the listed cellZones;
         // no emission source (v1912: ECont is zero, E is zero).
@@ -745,21 +973,33 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
         }
     } else {
         io::refuse("radiation", "absorptionEmissionModel " + ae +
-                                    " with fvDOM (constantAbsorptionEmission, greyMeanAbsorptionEmission and "
-                                    "multiBandZoneAbsorptionEmission are supported)");
+                                    " with fvDOM (constantAbsorptionEmission, greyMeanAbsorptionEmission, "
+                                    "multiBandAbsorptionEmission, multiBandZoneAbsorptionEmission and "
+                                    "wideBandAbsorptionEmission are supported)");
     }
     nLambda_ = static_cast<label>(aHost.size());
     // v1912 quirk: fvDOM's absorptionEmission->correct(a, aLambda) is the
-    // base class's, which sets only aLambda[0]; the other bands keep the
+    // base class's (all but wideBandAbsorptionEmission), which sets only
+    // aLambda[0]; the other bands keep the
     // zero field they were created with, so their gas neither absorbs nor
     // emits.
     for (std::size_t j = 1; j < aHost.size(); ++j) std::fill(aHost[j].begin(), aHost[j].end(), scalar(0));
     aBand_.resize(aHost.size());
     for (std::size_t j = 0; j < aHost.size(); ++j) aBand_[j].assign(aHost[j]);
-    for (const char* key : {"scatterModel", "sootModel"}) {
-        const std::string m = dict.getOrDefault<std::string>(key, "none");
-        if (m != "none") io::refuse("radiation", std::string(key) + " " + m + " (none is supported)");
+    if (wideBand_) {
+        std::vector<const scalar*> ap;
+        for (const auto& a : aBand_) ap.push_back(a.data());
+        aPtrs_.assign(ap);
+        bLambda_.resize(aHost.size());
+        bLambdaB_.resize(aHost.size());
+        for (std::size_t j = 0; j < aHost.size(); ++j) {
+            bLambda_[j] = Array<scalar>(nC);
+            bLambdaB_[j] = Array<scalar>(ctx.nBoundaryFaces());
+        }
+        RpBand_ = Array<scalar>(nC);
     }
+    // v1912's fvDOM constructs the scatter model but never uses it.
+    (void)readScatter(dict);
     const io::Dictionary* fc = dict.findDict("fvDOMCoeffs");
     if (!fc) throw std::runtime_error("radiationProperties: fvDOMCoeffs not found");
     const int nPhi = static_cast<int>(fc->get<std::int64_t>("nPhi"));
@@ -920,6 +1160,11 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
                                      " needs the patch's entry in constant/boundaryRadiationProperties");
         const std::string mode = pd->getOrDefault<std::string>("type", "lookup");
         if (mode == "lookup") {
+            if (nLambda_ != 1)
+                throw std::runtime_error(brp + ", patch " + pname +
+                                         ": type lookup has 1 band and the absorption "
+                                         "model " +
+                                         std::to_string(nLambda_) + " (use opaqueDiffusive with multiBandAbsorption)");
             const scalar e = static_cast<scalar>(pd->get<double>("emissivity"));
             const scalar tr = static_cast<scalar>(pd->getOrDefault<double>("transmissivity", 0.0));
             if (const io::Entry* x = pd->findEntry("absorptivity")) x->markUsed();
@@ -1063,7 +1308,8 @@ scalar FvDOM::correctRay(std::size_t ray, bool finalIter) {
                 wideBandKernel(mp.size(), mp.start(), mp.boundaryStart(), m, r.g.d, r.g.dAve, Tb, I.boundary().data(),
                                static_cast<label>(rays_.size()), rayIb_[jj].data(), rayD_.data(), rayDAve_.data(),
                                w.emissivity[jj], w.transmissivity[jj], Iext, sigma_, mp.refValue().data(),
-                               mp.refGrad().data(), mp.valueFraction().data(), r.qr.data(), r.qin.data(), r.qem.data());
+                               mp.refGrad().data(), mp.valueFraction().data(), r.qr.data(), r.qin.data(), r.qem.data(),
+                               wideBand_ ? bLambdaB_[jj].data() : nullptr);
             else
                 greyDiffusiveKernel(mp.size(), mp.start(), mp.boundaryStart(), m, r.g.dAve, Tb, I.boundary().data(),
                                     static_cast<label>(rays_.size()), rayIb_[jj].data(), rayDAve_.data(),
@@ -1073,8 +1319,12 @@ scalar FvDOM::correctRay(std::size_t ray, bool finalIter) {
         const fv::DivScheme ds = schemes_.div("div(Ji,Ii_h)");
         const fv::GradScheme dg = schemes_.grad(ds.interp.gradName.empty() ? "grad(Ii_h)" : ds.interp.gradName);
         fv::fvScalarMatrix eqn = fv::fvm::div(*r.J, I, ds, dg);
-        raySourceKernel(eqn, thermo_.T().internal().data(), aBand_[jj].data(), E_, sigma_,
-                        static_cast<scalar>(r.g.omega), greyMean_ ? emission() : nullptr);
+        if (wideBand_)
+            raySourceKernel(eqn, thermo_.T().internal().data(), aBand_[jj].data(), E_, sigma_,
+                            static_cast<scalar>(r.g.omega), emission(static_cast<int>(j)), bLambda_[jj].data());
+        else
+            raySourceKernel(eqn, thermo_.T().internal().data(), aBand_[jj].data(), E_, sigma_,
+                            static_cast<scalar>(r.g.omega), greyMean_ ? emission() : nullptr);
         const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", I.name(), finalIter);
         if (alpha > 0) eqn.relax(static_cast<scalar>(alpha));
         const std::vector<linalg::SolverPerformance> perfs = eqn.solve(*solver_);
@@ -1126,13 +1376,101 @@ void FvDOM::readGreyMean(const io::Dictionary& dict) {
     EC_ = Array<scalar>(ctx_.nCells());
 }
 
-const scalar* FvDOM::emission() const {
+const scalar* FvDOM::emission(int band) const {
     const label nc = ctx_.nCells();
-    if (Qdot_)
-        scaleKernel(nc, Qdot_->internal().data(), Ehrr_, EC_.data());
-    else
+    if (!Qdot_) {
         fillKernel(nc, EC_.data(), 0);
+    } else if (wideBand_) {
+        const auto one = [&](std::size_t j, bool add) {
+            bandHrrKernel(nc, Qdot_->internal().data(), static_cast<scalar>(EhrrBand_[j]),
+                          static_cast<scalar>(lim_[2 * j + 1] - lim_[2 * j]), static_cast<scalar>(totalWave_),
+                          EC_.data(), add);
+        };
+        if (band >= 0)
+            one(static_cast<std::size_t>(band), false);
+        else
+            for (std::size_t j = 0; j < EhrrBand_.size(); ++j) one(j, j > 0);
+    } else {
+        scaleKernel(nc, Qdot_->internal().data(), Ehrr_, EC_.data());
+    }
     return EC_.data();
+}
+
+void FvDOM::readWideBand(const io::Dictionary& dict) {
+    const thermo::FluidThermo& th = thermo_;
+    if (!th.multiComponent())
+        throw std::runtime_error("wideBandAbsorptionEmission: the model needs a multi-component thermo package");
+    const io::Dictionary* coeffs = dict.findDict("wideBandAbsorptionEmissionCoeffs");
+    if (!coeffs) throw std::runtime_error("radiationProperties: wideBandAbsorptionEmissionCoeffs not found");
+    const std::string table = coeffs->getOrDefault<std::string>("lookUpTableFileName", "none");
+    if (table != "none")
+        io::refuse("radiation", "wideBandAbsorptionEmission with a lookUpTableFileName (none is supported)");
+    const std::vector<std::string>& species = th.settings().species;
+    // Every sub-dictionary is a band. The species are named by band 0; as
+    // v1912, band j's n-th species entry gives the coefficients of band 0's
+    // n-th species.
+    std::vector<int> index;
+    std::vector<GreyMeanSpecie> all;
+    for (const std::string& key : coeffs->keys()) {
+        const io::Dictionary* bd = coeffs->findDict(key);
+        if (!bd) continue;
+        const std::vector<double> bl = bd->get<std::vector<double>>("bandLimits");
+        if (bl.size() != 2) throw std::runtime_error("wideBandAbsorptionEmissionCoeffs/" + key + ": bad bandLimits");
+        lim_.push_back(bl[0]);
+        lim_.push_back(bl[1]);
+        EhrrBand_.push_back(bd->get<double>("EhrrCoeff"));
+        totalWave_ += bl[1] - bl[0];
+        const io::Dictionary* sd = bd->findDict("species");
+        if (!sd) throw std::runtime_error("wideBandAbsorptionEmissionCoeffs/" + key + ": species not found");
+        const bool first = index.empty() && all.empty();
+        std::size_t n = 0;
+        for (const std::string& sk : sd->keys()) {
+            const io::Dictionary* cd = sd->findDict(sk);
+            if (!cd) continue;
+            const auto it = std::find(species.begin(), species.end(), sk);
+            if (first) {
+                if (it == species.end())
+                    throw std::runtime_error("wideBandAbsorptionEmission: there is no lookup table and the specie " +
+                                             sk + " is not found");
+                index.push_back(static_cast<int>(it - species.begin()));
+            } else if (it == species.end() ||
+                       std::find(index.begin(), index.end(), static_cast<int>(it - species.begin())) == index.end()) {
+                throw std::runtime_error("wideBandAbsorptionEmission: specie " + sk + " is not in all the bands");
+            }
+            if (n >= index.size())
+                throw std::runtime_error("wideBandAbsorptionEmission: band " + key + " has more species than band 0");
+            GreyMeanSpecie g;
+            g.index = index[n];
+            g.Tcommon = static_cast<scalar>(cd->get<double>("Tcommon"));
+            g.invTemp = cd->get<bool>("invTemp") ? 1 : 0;
+            for (const char* k : {"Tlow", "Thigh"}) (void)cd->get<double>(k);
+            const std::vector<double> lo = cd->get<std::vector<double>>("loTcoeffs");
+            const std::vector<double> hi = cd->get<std::vector<double>>("hiTcoeffs");
+            if (lo.size() != 6 || hi.size() != 6)
+                throw std::runtime_error("wideBandAbsorptionEmission, specie " + sk + ": 6 coefficients expected");
+            for (int i = 0; i < 6; ++i) {
+                g.lo[i] = static_cast<scalar>(lo[static_cast<std::size_t>(i)]);
+                g.hi[i] = static_cast<scalar>(hi[static_cast<std::size_t>(i)]);
+            }
+            all.push_back(g);
+            ++n;
+        }
+        if (n != index.size())
+            throw std::runtime_error("wideBandAbsorptionEmission: band " + key + " lists " + std::to_string(n) +
+                                     " species and band 0 " + std::to_string(index.size()));
+    }
+    if (lim_.empty()) throw std::runtime_error("wideBandAbsorptionEmissionCoeffs: no bands");
+    gmN_ = static_cast<int>(index.size());
+    gm_.assign(all);
+    std::vector<scalar> W;
+    for (const thermo::ThermoProperties& p : th.settings().speciesProps) W.push_back(p.W);
+    W_.assign(W);
+    std::vector<scalar> lim(lim_.begin(), lim_.end());
+    bandLim_.assign(lim);
+    planckX_.assign(std::vector<scalar>(kPlanckX, kPlanckX + kPlanckN));
+    planckF_.assign(std::vector<scalar>(kPlanckF, kPlanckF + kPlanckN));
+    wideBand_ = true;
+    EC_ = Array<scalar>(ctx_.nCells());
 }
 
 void FvDOM::calculate(bool finalIter) {
@@ -1158,6 +1496,28 @@ void FvDOM::calculate(bool finalIter) {
         Yd.assign(Y);
         greyMeanAKernel(ctx_.nCells(), th.p().internal().data(), th.T().internal().data(), Yd.data(), W_.data(),
                         static_cast<int>(n), gm_.data(), static_cast<int>(gm_.size()), aBand_[0].data());
+    }
+    if (wideBand_) {
+        // wideBandAbsorptionEmission::correct sets every band; then
+        // updateBlackBodyEmission: each band's share of sigma T^4.
+        const thermo::FluidThermo& th = thermo_;
+        const label n = th.nSpecies();
+        std::vector<const scalar*> Y;
+        for (label i = 0; i < n; ++i) Y.push_back(th.Y(i).internal().data());
+        Array<const scalar*> Yd;
+        Yd.assign(Y);
+        const label nC = ctx_.nCells(), nB = ctx_.nBoundaryFaces();
+        for (label j = 0; j < nLambda_; ++j) {
+            const std::size_t jj = static_cast<std::size_t>(j);
+            greyMeanAKernel(nC, th.p().internal().data(), th.T().internal().data(), Yd.data(), W_.data(),
+                            static_cast<int>(n), gm_.data() + jj * static_cast<std::size_t>(gmN_), gmN_,
+                            aBand_[jj].data());
+            const scalar l0 = static_cast<scalar>(lim_[2 * jj]), l1 = static_cast<scalar>(lim_[2 * jj + 1]);
+            bandEmissionKernel(nC, th.T().internal().data(), l0, l1, sigma_, planckX_.data(), planckF_.data(),
+                               bLambda_[jj].data());
+            bandEmissionKernel(nB, th.T().boundary().data(), l0, l1, sigma_, planckX_.data(), planckF_.data(),
+                               bLambdaB_[jj].data());
+        }
     }
     if (beam_ && tracking_) {
         // As v1912 the sun moves when the time passes the next multiple of
@@ -1536,7 +1896,7 @@ public:
     void addSh(fv::fvScalarMatrix& E) const override {
         if (RuDev_.size() > 0) addCellSource(E, RuDev_.data());
     }
-    std::vector<io::FieldData> writeData() const override {
+    std::vector<io::FieldData> modelWriteData() const override {
         std::vector<io::FieldData> out;
         out.push_back(toFieldData(*qr_, dimensions(1, 0, -3)));
         for (const auto& q : qprimary_) out.push_back(toFieldData(*q, dimensions(1, 0, -3)));
@@ -1702,7 +2062,7 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
     // Surfaces: constant/boundaryRadiationProperties.
     const std::string brp = c.constantDir() + "/boundaryRadiationProperties";
     if (!io::fileExists(brp)) throw std::runtime_error("solarLoad needs " + brp);
-    static std::vector<std::unique_ptr<io::Dictionary>> keep;  // the notices watch the dictionary
+    static thread_local std::vector<std::unique_ptr<io::Dictionary>> keep;  // the notices watch the dictionary
     keep.push_back(std::make_unique<io::Dictionary>(io::readDictionary(brp, c.parseOptions())));
     const io::Dictionary& bdict = *keep.back();
     const auto& patches = ctx.patches();
@@ -2053,7 +2413,7 @@ public:
     // The surface exchange adds no source to the gas (nor does the embedded
     // solar load: v1912 drops its cell source under viewFactor).
     void addSh(fv::fvScalarMatrix& /*E*/) const override {}
-    std::vector<io::FieldData> writeData() const override {
+    std::vector<io::FieldData> modelWriteData() const override {
         std::vector<io::FieldData> out{toFieldData(*qr_, qrData_)};
         if (solar_) {
             std::vector<io::FieldData> s = solar_->writeData();
@@ -2381,7 +2741,7 @@ std::unique_ptr<Radiation> Radiation::New(const fv::FvContext& ctx, const io::Ca
                                           std::ostream& log) {
     const std::string file = c.constantDir() + "/radiationProperties";
     if (!io::fileExists(file)) return nullptr;
-    static std::vector<std::unique_ptr<io::Dictionary>> keep;  // the notices watch the dictionary
+    static thread_local std::vector<std::unique_ptr<io::Dictionary>> keep;  // the notices watch the dictionary
     keep.push_back(std::make_unique<io::Dictionary>(io::readDictionary(file, c.parseOptions())));
     const io::Dictionary& d = *keep.back();
     const bool on = d.getOrDefault<bool>("radiation", true);
@@ -2394,14 +2754,20 @@ std::unique_ptr<Radiation> Radiation::New(const fv::FvContext& ctx, const io::Ca
     if (model != "P1" && model != "fvDOM" && model != "viewFactor" && model != "solarLoad")
         io::refuse("radiation",
                    file + ": radiation model " + model + " (P1, fvDOM, viewFactor and solarLoad are supported)");
-    const long long freq = d.getOrDefault<std::int64_t>("solverFreq", 1);
-    if (model == "solarLoad") return std::make_unique<SolarLoad>(ctx, c, log, d, std::max<long long>(1, freq));
-    if (model == "viewFactor")
-        return std::make_unique<ViewFactor>(ctx, c, startTime, thermo, log, d, std::max<long long>(1, freq));
-    if (model == "fvDOM")
-        return std::make_unique<FvDOM>(ctx, c, schemes, startTime, thermo, log, d, std::max<long long>(1, freq));
-    log << "Selecting radiationModel " << model << "\n";
-    return std::make_unique<P1>(ctx, c, schemes, startTime, thermo, log, d, std::max<long long>(1, freq));
+    const long long freq = std::max<long long>(1, d.getOrDefault<std::int64_t>("solverFreq", 1));
+    std::unique_ptr<Radiation> r;
+    if (model == "solarLoad")
+        r = std::make_unique<SolarLoad>(ctx, c, log, d, freq);
+    else if (model == "viewFactor")
+        r = std::make_unique<ViewFactor>(ctx, c, startTime, thermo, log, d, freq);
+    else if (model == "fvDOM")
+        r = std::make_unique<FvDOM>(ctx, c, schemes, startTime, thermo, log, d, freq);
+    else {
+        log << "Selecting radiationModel " << model << "\n";
+        r = std::make_unique<P1>(ctx, c, schemes, startTime, thermo, log, d, freq);
+    }
+    r->initSoot(ctx, c, startTime, d, log);
+    return r;
 }
 
 }  // namespace vela::solvers

@@ -8,9 +8,12 @@
 // reaction rates are RR_i = (c_i - c0_i) W_i / deltaT. The heat release is
 // Qdot = -sum_i Hc_i RR_i (Hc: the enthalpy of formation per unit mass).
 //
-// Reactions: (ir)reversible Arrhenius, third-body Arrhenius and
-// Lindemann / Troe fall-off rates; the reverse rate is kf/Kc with Kc from
-// the janaf Gibbs energy of the reaction. Solvers: EulerImplicit
+// Reactions: (ir)reversible and non-equilibrium reversible Arrhenius,
+// third-body Arrhenius, LandauTeller, Janev, powerSeries and
+// LangmuirHinshelwood (CO/C3H6/NO inhibited catalytic oxidation) rates, and
+// Lindemann / Troe / SRI fall-off and chemically activated rates; the
+// reverse rate is kf/Kc with Kc from the janaf Gibbs energy of the reaction
+// (non-equilibrium reversible reactions give their own). Solvers: EulerImplicit
 // (linearised implicit Euler sub-steps with OpenFOAM's time-step estimate)
 // and ode (seulex or Rosenbrock34 on the concentrations, the temperature
 // and the pressure, with OpenFOAM's Jacobian). Each cell is one GPU thread,
@@ -51,7 +54,28 @@ struct ArrheniusCoeffs {
 struct ReactionData {
     // Infinite: infiniteReaction (singleStepReactingMixture's combustion
     // models only; the chemistry solvers refuse it).
-    enum Rate : int { Arrhenius = 0, ThirdBody = 1, Lindemann = 2, Troe = 3, Infinite = 4 };
+    // Rates: k (Arrhenius coefficients) with `x` for LandauTeller (B, C),
+    // Janev (b0..b8) and powerSeries (coeffs). Fall-off and chemically
+    // activated rates: k0 and kInf (k) with the Lindemann, Troe (alpha,
+    // Tsss, Ts, Tss) or SRI (x: a, b, c, d, e) broadening function.
+    // LangmuirHinshelwood: the five (A, Ta) pairs as k (pair 0), x[0..3]
+    // (A1..A4) and x[4..7] (Ta1..Ta4), and the indices of CO, C3H6 and NO
+    // in lh.
+    enum Rate : int {
+        Arrhenius = 0,
+        ThirdBody = 1,
+        Lindemann = 2,
+        Troe = 3,
+        Infinite = 4,
+        SRI = 5,
+        ChemActLindemann = 6,
+        ChemActTroe = 7,
+        ChemActSRI = 8,
+        LandauTeller = 9,
+        Janev = 10,
+        PowerSeries = 11,
+        LangmuirHinshelwood = 12
+    };
     int nl = 0, nr = 0;
     ReactionTerm lhs[kMaxReactionTerms];
     ReactionTerm rhs[kMaxReactionTerms];
@@ -60,6 +84,13 @@ struct ReactionData {
     int eff = -1;  // offset of the third-body efficiencies (nSpecie values)
     ArrheniusCoeffs k, k0;
     scalar alpha = 0, Tsss = 0, Ts = 0, Tss = 0;  // Troe
+    scalar x[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    int lh[3] = {-1, -1, -1};
+    // nonEquilibriumReversible: the reverse rate has its own coefficients
+    // (same rate type) instead of kf/Kc.
+    int nonEquilibrium = 0;
+    ArrheniusCoeffs kRev;
+    scalar xRev[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     // Reaction thermo: mass Y, molecular weight W, janaf coefficients.
     scalar Y = 0, W = 0, Tcommon = 0;
     scalar lo[7] = {0, 0, 0, 0, 0, 0, 0};
@@ -78,9 +109,18 @@ struct ChemistrySettings {
     // combustionProperties: laminar, PaSR or EDC ("" with no combustion).
     std::string combustionModel;
     scalar Cmix = 0;  // PaSR
+    // laminar/PaSR coeffs maxIntegrationTime (local time stepping only; <0:
+    // absent).
+    double maxIntegrationTime = -1;
     // EDC: version index (v1981, v1996, v2005, v2016) and coefficients.
     int edcVersion = 2;
     scalar C1 = 0, C2 = 0, Cgamma = 0, Ctau = 0, exp1 = 0, exp2 = 0;
+    // diffusionMulticomponent: per reaction the fuel and oxidant species,
+    // Ci, YoxStream, YfStream, sigma, oxidantRes and ftCorr (empty: v1912's
+    // defaults 1, 0.23, 1, 0.02, -, 0), and the relaxation alpha.
+    std::vector<std::string> dmcFuels, dmcOxidants;
+    std::vector<scalar> dmcCi, dmcYoxStream, dmcYfStream, dmcSigma, dmcOxidantRes, dmcFtCorr;
+    scalar dmcAlpha = 1;
     std::string solver;     // EulerImplicit or ode
     std::string odeSolver;  // ode: seulex or Rosenbrock34
     scalar deltaTChemIni = 0;
@@ -98,10 +138,12 @@ struct ChemistrySettings {
 
 // Reads constant/chemistryProperties and combustionProperties; refuses
 // what is not implemented. on = false when the chemistry is off or the
-// combustion model is none or inactive.
-ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion = true);
+// combustion model is none or inactive. With a phase name the files are
+// combustionProperties.<phase> and chemistryProperties.<phase> (the
+// reactingEulerFoam phase models).
+ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion = true, const std::string& phase = "");
 // constant/chemistryProperties alone (chemFoam: no combustion model), into s.
-ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s);
+ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s, const std::string& phase = "");
 
 // Parses the reactions of a foamChemistryFile (its "reactions" dictionary)
 // against the species and their thermo; refuses unsupported reaction types.
@@ -140,6 +182,13 @@ public:
     // Qdot = -sum_i Hc_i RR_i [W/m^3], per cell.
     void Qdot(scalar* out) const;
     label nReactions() const { return static_cast<label>(reactions_.size()); }
+    // The reactions on the host and the molecular weights of the species.
+    const std::vector<ReactionData>& hostReactions() const { return hostReactions_; }
+    scalar W(label i) const { return W_[static_cast<std::size_t>(i)]; }
+    // diffusionMulticomponent::correct: the species rates from one fuel
+    // rate Rijk per reaction (each species of reaction k gets
+    // -+Rijk stoich W/fuelStoic/WFuel, reactions in order, from zero).
+    void setReactionRatesFromFuel(const std::vector<const scalar*>& Rijk, const std::vector<label>& fuel);
 
     // Public because it holds device lambdas (nvcc rejects extended
     // lambdas in private member functions).
@@ -159,6 +208,8 @@ private:
     Array<int> failed_;
     Array<scalar> RR_;
     Array<scalar> Hc_;
+    std::vector<ReactionData> hostReactions_;
+    std::vector<scalar> W_;
 };
 
 }  // namespace vela::thermo

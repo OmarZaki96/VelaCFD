@@ -237,7 +237,7 @@ void CavitatingSolver::readThermodynamics() {
     log_ << "Reading thermodynamicProperties\n\n";
     const std::string file = case_.dir() + "/constant/thermodynamicProperties";
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
-    static io::Dictionary td;  // kept alive for the unread-keyword scan
+    thread_local io::Dictionary td;  // kept alive for the unread-keyword scan
     io::ParseOptions po;
     po.caseDir = case_.dir();
     td = io::readDictionary(file, po);
@@ -266,7 +266,7 @@ void CavitatingSolver::readPhases() {
     log_ << "Reading transportProperties\n\n";
     const std::string file = case_.dir() + "/constant/transportProperties";
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
-    static io::Dictionary tp;  // kept alive for the unread-keyword scan
+    thread_local io::Dictionary tp;  // kept alive for the unread-keyword scan
     io::ParseOptions po;
     po.caseDir = case_.dir();
     tp = io::readDictionary(file, po);
@@ -507,7 +507,7 @@ void CavitatingSolver::correctPressureCavitating(fv::fvVectorMatrix& UEqn, bool 
         Vec3* hbb = HbyA.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
-            if (pf.isEmpty() || pf.size() == 0 || pf.assignable()) continue;
+            if (pf.isEmpty() || pf.size() == 0 || pf.assignable() || fv::extrapolatesHbyA(*p_, i)) continue;
             const label b0 = pf.boundaryStart();
             parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
         }

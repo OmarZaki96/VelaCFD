@@ -107,7 +107,8 @@ Derived conditions (`derived_patch_fields.cpp`), each checked against
 OpenFOAM v1912 unless noted:
 
 - `uniformFixedValue` with a Function1 `uniformValue` (constant, table,
-  polynomial, sine, square, ramps, and `scale`: a scalar Function1 `scale`
+  tableFile (`file` with a list of `(x y)` pairs), csvFile, polynomial,
+  sine, square, ramps, and `scale`: a scalar Function1 `scale`
   times a Function1 `value`; `fv/function1.hpp`).
 - `flowRateInletVelocity`: `volumetricFlowRate` or `massFlowRate`, as a
   Function1 of time, optional `extrapolateProfile`. A mass flow rate uses
@@ -228,11 +229,37 @@ OpenFOAM v1912 unless noted:
   total-temperature value `T0/(1 + 0.5 psi (gamma-1)/gamma |U|^2)`.
 - `uniformDensityHydrostaticPressure`: `pRefValue + rho g.(Cf - pRefPoint)`
   (solvers with gravity).
+- `fixedFluxExtrapolatedPressure`: a `fixedFluxPressure` (gradient set
+  from the flux by the pressure equation) whose patches are left out of
+  `constrainHbyA`: `HbyA` keeps its extrapolated cell values there instead
+  of taking the wall velocity, so the wall-normal part of the momentum
+  predictor's flux sets the pressure gradient (v1912's behaviour, in every
+  solver that constrains `HbyA`).
 - `syringePressure`: the pressure `(psI VsI + ams/psi)/Vs(t)` of a syringe
   whose volume `Vs` grows with the piston (`Ap`, `Sp`, accelerating over
   `tas`..`tae`, decelerating over `tds`..`tde`) and whose gas mass `ams`
   changes with the patch flux each time step; `ams` is written back for
   restarts. As in v1912 the flux is summed over each processor's own faces.
+- `turbulentDFSEMInlet` (synthetic eddies, Poletto et al.): the mean
+  profile `U` plus the fluctuations of eddies seeded in a box of half-width
+  `max sigma_x` around the patch, rescaled to the flow rate of the area-mean
+  velocity. `R`, `L` and `U` are patch entries or are read from
+  `constant/boundaryData/<patch>/` (`mapMethod nearestCell`). The eddies
+  are drawn from v1912's random stream (seed 123456), so a case gets
+  v1912's inlet to round-off; as in v1912 they are seeded afresh at a
+  restart. Serial runs only; `planarInterpolation` and `writeEddies` are
+  refused.
+- `turbulentDigitalFilterInlet` (`digitalFilter`/`DFM` and
+  `reducedDigitalFilter`/`forwardStepwise`/`FSM`): Gaussian random numbers
+  on a `planeDivisions` grid, filtered over `L` (time steps and grid cells),
+  correlated with the Lund-Wu-Squires factor of `R` and added to `UMean`,
+  rescaled to `UMean`'s flow rate. v1912's random stream (seed 1234) and
+  quirks are kept: face i takes the grid cell of patch point i; the
+  forward-stepwise blend has no effect (v1912 assigns it to a temporary);
+  `isContinuous` writes the random boxes for restarts. Where v1912 would
+  read past its grid (a patch point on the far edge), the face takes the
+  last grid row and a notice says so. Serial runs only; `nearestCell`
+  mapping of `constant/boundaryData` only.
 - `mapped` on `mappedPatch`/`mappedWall` patches (recycling inlets): the
   field in the cells containing the face centres moved by the patch offset
   (`sampleMode nearestCell`, `interpolationScheme cell`; offsetMode uniform,
@@ -270,6 +297,25 @@ OpenFOAM v1912 unless noted:
   it has there (an outlet's outflow flux stays positive on the inlet; faces
   sampling internal faces get zero). Checked on the two pitzDailyMapped
   variants above (pitzDailyMappedFluxPatchFace, pitzDailyMappedFluxFace).
+- `mappedFixedInternalValue` and `mappedFixedPushedInternalValue`: the
+  mapped condition, and each time its coefficients update the
+  cells next to the patch are overwritten in the field itself: with the
+  cells next to the sampled faces (`nearestPatchFace` or `nearestFace`;
+  nearestCell is an error, as in OpenFOAM), or with the patch's own new
+  values (pushed, any sample mode). As in OpenFOAM the matrix assembly
+  updates them, so the solver starts from the overwritten values, and every
+  later boundary update outside a solve (after the pressure correction)
+  overwrites the cells again. In decomposed runs the cells of sampled faces
+  on other processors are sent; a decomposition that puts the written cells
+  on a processor boundary is refused (`[mappedInternalValueParallel]`:
+  OpenFOAM's processor patches keep their previous values there). Checked on
+  a 2-D channel whose inlet samples its outlet, serial and over 2
+  processors.
+- `fixedInternalValue`: zero gradient; in the epsilon and omega equations
+  of the RAS models the cells next to the patch are held at their current
+  values (as the wall-function cells are), OpenFOAM's
+  `boundaryManipulate`. Elsewhere it acts as zero gradient, as in
+  OpenFOAM. Checked with kEpsilon (TJunction) and kOmegaSST (pitzDaily).
 - `pressurePIDControlInletVelocity` (serial runs): a uniform inlet
   velocity -n Q/A. Q is the flow rate that a lossless analysis of the duct
   between the faceZones `upstream` and `downstream` gives for the target drop

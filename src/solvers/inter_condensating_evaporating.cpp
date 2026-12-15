@@ -145,7 +145,7 @@ void InterCondensatingEvaporatingSolver::readThermo() {
     Prt_ = entryValue(tp, "Prt");
 
     log_ << "Reading thermophysicalProperties\n\n";
-    static io::Dictionary thermo;  // kept alive for the unread-keyword scan
+    static thread_local io::Dictionary thermo;  // kept alive for the unread-keyword scan
     readCaseDict(case_.constantDir() + "/thermophysicalProperties", case_.dir(), thermo);
     const io::Dictionary& th = thermo;
     TSat_ = entryValue(th, "TSat");
@@ -154,7 +154,7 @@ void InterCondensatingEvaporatingSolver::readThermo() {
         if (const io::Entry* e = th.findEntry(k)) e->markUsed();
 
     log_ << "Creating temperaturePhaseChangeTwoPhaseMixture\n";
-    static io::Dictionary pc;
+    static thread_local io::Dictionary pc;
     const std::string pcFile = case_.constantDir() + "/phaseChangeProperties";
     readCaseDict(pcFile, case_.dir(), pc);
     const io::Dictionary& pcd = pc;

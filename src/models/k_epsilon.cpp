@@ -4,6 +4,7 @@
 // Linear eddy-viscosity base and the standard k-epsilon model, following
 // OpenFOAM v1912 kEpsilon, nutkWallFunction and epsilonWallFunction. All
 // field work runs in device kernels.
+#include <initializer_list>
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -456,6 +457,16 @@ EddyViscosity::UPlusTable readUPlusTable(const io::Dictionary& patchDict, const 
 
 }  // namespace
 
+// OpenFOAM v2412 wall functions take `blending` (viscous/log sublayer
+// blending); its default, stepwise, is the v1912 behaviour and the only
+// one implemented.
+static void checkWallFunctionBlending(const io::Dictionary& d, const std::string& type, const std::string& patch) {
+    std::string b = "stepwise";
+    d.readIfPresent("blending", b);
+    if (b != "stepwise")
+        io::refuse(type, "blending " + b + " on patch " + patch + " is not implemented (only stepwise)");
+}
+
 void EddyViscosity::readNutWallFunctions(const std::string& model) {
     const auto& patches = nut_.context().patches();
     const label nIn = nut_.context().nInternalFaces();  // fv numbering, like patches
@@ -465,6 +476,8 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& nt = nutData_.patches[i].type;
         const label pi = static_cast<label>(i);
+        if (nt.size() > 12 && nt.compare(nt.size() - 12, 12, "WallFunction") == 0)
+            checkWallFunctionBlending(nutData_.patches[i].dict, nt, patches[i].name);
         if (nt == "nutkWallFunction") {
             nutkPatches_.push_back(pi);
         } else if (nt == "nutUBlendedWallFunction") {
@@ -1186,6 +1199,7 @@ std::vector<label> epsilonWallFunctionPatches(io::FieldData& epsData, const fv::
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& et = epsData.patches[i].type;
         if (et == "epsilonWallFunction") {
+            checkWallFunctionBlending(epsData.patches[i].dict, et, patches[i].name);
             // OpenFOAM writes lowReCorrection into the field files; only the
             // default (off) is implemented.
             if (epsData.patches[i].dict.getOrDefault<bool>("lowReCorrection", false))
@@ -1303,7 +1317,9 @@ KineticTheory::KineticTheory(const ModelContext& mc, const io::Dictionary& coeff
     : EddyViscosity(mc),
       Theta_(readModelField(mc, "Theta", thetaData_)),
       lambda_(mc.U.context(), mc.fieldName("lambda"), scalar(0), "calculated"),
-      nuFric_(mc.U.context(), mc.fieldName("nuFric"), scalar(0), "calculated") {
+      nuFric_(mc.U.context(), mc.fieldName("nuFric"), scalar(0), "calculated"),
+      gs0_(mc.U.context(), mc.fieldName("gs0"), scalar(0), "calculated"),
+      kappa_(mc.U.context(), mc.fieldName("kappa"), scalar(0), "calculated") {
     if (!mc.services.volumetricFlux())
         io::refuse("kineticTheory", "kineticTheory is a two-phase model (twoPhaseEulerFoam phases only)");
     const auto num = [](const io::Dictionary& d, const char* k) {
@@ -1312,35 +1328,53 @@ KineticTheory::KineticTheory(const ModelContext& mc, const io::Dictionary& coeff
             throw std::runtime_error(d.sourceName() + ": kineticTheory: " + std::string(k) + " not found");
         return static_cast<scalar>(x);
     };
-    const auto model = [&](const char* key, const char* only) {
+    const auto model = [&](const char* key, std::initializer_list<const char*> names) {
         const std::string m = coeffs.get<std::string>(key);
-        if (m != only)
-            io::refuse("kineticTheory " + std::string(key) + " " + m,
-                       std::string("only the ") + only + " " + key + " is implemented");
+        int k = 0;
+        std::string list;
+        for (const char* n : names) {
+            if (m == n) return k;
+            list += (k ? ", " : "") + std::string(n);
+            ++k;
+        }
+        io::refuse("kineticTheory " + std::string(key) + " " + m, std::string(key) + " " + m +
+                                                                       " is not implemented yet (" + list + " are)");
+        return 0;
     };
     equilibrium = coeffs.get<bool>("equilibrium");
-    if (equilibrium)
-        io::refuse("kineticTheory equilibrium",
-                   coeffs.sourceName() + ": kineticTheory with equilibrium on is not implemented yet");
     e = num(coeffs, "e");
     alphaMax = num(coeffs, "alphaMax");
     alphaMinFriction = num(coeffs, "alphaMinFriction");
     residualAlpha = num(coeffs, "residualAlpha");
     maxNut = coeff(coeffs, "maxNut", 1000);
-    model("viscosityModel", "Gidaspow");
-    model("conductivityModel", "Gidaspow");
-    model("granularPressureModel", "Lun");
-    model("radialModel", "SinclairJackson");
-    model("frictionalStressModel", "JohnsonJackson");
-    const io::Dictionary* jd = coeffs.findDict("JohnsonJacksonCoeffs");
+    viscosityModel = model("viscosityModel", {"Gidaspow", "Syamlal", "HrenyaSinclair", "none"});
+    conductivityModel = model("conductivityModel", {"Gidaspow", "Syamlal", "HrenyaSinclair"});
+    granularPressureModel = model("granularPressureModel", {"Lun", "SyamlalRogersOBrien"});
+    radialModel = model("radialModel", {"SinclairJackson", "CarnahanStarling", "LunSavage"});
+    frictionalStressModel = model("frictionalStressModel", {"JohnsonJackson", "Schaeffer", "JohnsonJacksonSchaeffer"});
+    if (viscosityModel == 2 || conductivityModel == 2) {
+        // HrenyaSinclair: L from HrenyaSinclairCoeffs (or the coefficients).
+        const io::Dictionary* hd = coeffs.findDict("HrenyaSinclairCoeffs");
+        L = num(hd ? *hd : coeffs, "L");
+    }
+    static const char* const fricNames[] = {"JohnsonJacksonCoeffs", "SchaefferCoeffs", "JohnsonJacksonSchaefferCoeffs"};
+    const char* fricName = fricNames[frictionalStressModel];
+    const io::Dictionary* jd = coeffs.findDict(fricName);
     const io::Dictionary& j = jd ? *jd : coeffs;
-    Fr = num(j, "Fr");
-    eta = num(j, "eta");
-    pExp = num(j, "p");
+    if (frictionalStressModel != 1) {
+        Fr = num(j, "Fr");
+        eta = num(j, "eta");
+        pExp = num(j, "p");
+        alphaDeltaMin = num(j, "alphaDeltaMin");
+    }
     // OpenFOAM: phi *= degToRad() (pi/180).
     phiFric = num(j, "phi");
     phiFric *= static_cast<scalar>(3.14159265358979323846 / 180.0);
-    alphaDeltaMin = num(j, "alphaDeltaMin");
+    mc.U.context().registry().add(Theta_);
+    mc.U.context().registry().add(nut_);
+    mc.U.context().registry().add(nuFric_);
+    mc.U.context().registry().add(gs0_);
+    mc.U.context().registry().add(kappa_);
 }
 
 std::vector<io::FieldData> KineticTheory::writeData() const {
@@ -1438,7 +1472,8 @@ KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
             throw std::runtime_error(model + ": k boundary condition " + kt + " is not implemented");
         }
     }
-    wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres, epsWall);
+    wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres, epsWall,
+                         fixedInternalValuePatches(epsData_));
 
     patchInternalStart(epsilon_, epsWallPatches_);
     bound(k_, kMin_);
@@ -1571,7 +1606,7 @@ void KEpsilon::correct(bool finalIter) {
             if (b.size() > 0) eqn.addSuSp(b);
         }
         relax(eqn, finalIter);
-        if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
+        if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
         bound(epsilon_, epsilonMin_);
     }

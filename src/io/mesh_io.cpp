@@ -3,6 +3,7 @@
 #include "vela/io/mesh_io.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <limits>
 #include <sstream>
@@ -199,6 +200,34 @@ std::string polyMeshDir(const std::string& caseDir, const std::string& region) {
     fs::path p = fs::path(caseDir) / "constant";
     if (!region.empty()) p /= region;
     return (p / "polyMesh").string();
+}
+
+std::string meshInstanceDir(const std::string& caseDir, const std::string& region, const std::string& startTime) {
+    if (!startTime.empty()) {
+        char* end = nullptr;
+        const double t0 = std::strtod(startTime.c_str(), &end);
+        std::error_code ec;
+        double best = 0;
+        std::string bestDir;
+        for (const auto& e : fs::directory_iterator(caseDir, ec)) {
+            if (!e.is_directory(ec)) continue;
+            const std::string n = e.path().filename().string();
+            char* ne = nullptr;
+            const double t = std::strtod(n.c_str(), &ne);
+            if (n.empty() || ne != n.c_str() + n.size() || t > t0) continue;
+            fs::path m = e.path();
+            if (!region.empty()) m /= region;
+            m /= "polyMesh";
+            if (!fs::exists(m / "faces", ec) && !fs::exists(m / "faces.gz", ec)) continue;
+            if (bestDir.empty() || t > best) {
+                best = t;
+                bestDir = m.string();
+            }
+        }
+        (void)end;
+        if (!bestDir.empty()) return bestDir;
+    }
+    return polyMeshDir(caseDir, region);
 }
 
 std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* patches) {

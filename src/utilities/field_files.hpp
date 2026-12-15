@@ -13,8 +13,8 @@
 
 #include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
-#include "vela/io/token.hpp"
 #include "vela/io/field_io.hpp"
+#include "vela/io/token.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 
@@ -73,7 +73,6 @@ std::vector<double> constantOf(const io::TokenList& t, int nc);
 void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, label size, bool cyclicOwner,
                  const io::WriteOptions& wo, const std::string& where, const char* tool,
                  const std::string& fieldName = "", const std::vector<double>* deltaCoeffs = nullptr);
-
 
 // Refuses a non-empty top-level controlDict `libs` list: patch types from
 // libraries are written in their own form.

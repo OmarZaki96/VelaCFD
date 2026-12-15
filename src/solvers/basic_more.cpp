@@ -89,12 +89,15 @@ void cellX(const fv::FvView v, label n, scalar* x) {
 // ============================================================ laplacianFoam
 
 LaplacianSolver::LaplacianSolver(const std::string& caseDir, std::ostream& log)
-    : IncompressibleSolver(caseDir, log, "SIMPLE", [] {
+    : LaplacianSolver(caseDir, log, [] {
           Setup s;
           s.passive = true;
           s.readU = false;
           return s;
-      }()) {
+      }()) {}
+
+LaplacianSolver::LaplacianSolver(const std::string& caseDir, std::ostream& log, Setup setup)
+    : IncompressibleSolver(caseDir, log, "SIMPLE", std::move(setup)) {
     const fv::FvContext& ctx = *ctx_;
     log_ << "Reading field T\n\n";
     Tdata_ = case_.readField("T", startTimeName_);
@@ -111,7 +114,7 @@ LaplacianSolver::LaplacianSolver(const std::string& caseDir, std::ostream& log)
         if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
         io::ParseOptions po;
         po.caseDir = caseDir;
-        static io::Dictionary tp;
+        static thread_local io::Dictionary tp;
         tp = io::readDictionary(file, po);
         io::notices().watch(tp, file, {});
         const scalar DT = fv::options_detail::readDimensionedScalar(tp, "DT");
@@ -137,6 +140,10 @@ void LaplacianSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     data.push_back(toFieldData(*T_, Tdata_));
     data.push_back(DTfromFile_ ? toFieldData(*DT_, DTdata_) : toFieldData(*DT_, dimensions(0, 2, -1)));
     if (!writeDerived_) return;
+    writeGradT(data, true);
+}
+
+void LaplacianSolver::writeGradT(std::vector<io::FieldData>& data, bool flux) const {
     // write.H: the components of grad(T) and DT*grad(T), calculated patches.
     const io::DimensionSet dT = Tdata_.dimensions;
     const auto g = fv::fvc::grad(*T_, schemes_.grad("grad(" + T_->name() + ")"));
@@ -146,9 +153,10 @@ void LaplacianSolver::extraWriteData(std::vector<io::FieldData>& data) const {
         component(g, d, c);
         data.push_back(toFieldData(c, dT + dims(0, -1, 0)));
     }
-    fv::volVectorField flux(*ctx_, "flux", Vec3{}, "calculated");
-    scaleVector(*DT_, g, flux);
-    data.push_back(toFieldData(flux, dT + dims(0, 1, -1)));
+    if (!flux) return;
+    fv::volVectorField DTgradT(*ctx_, "flux", Vec3{}, "calculated");
+    scaleVector(*DT_, g, DTgradT);
+    data.push_back(toFieldData(DTgradT, dT + dims(0, 1, -1)));
 }
 
 void LaplacianSolver::reloadExtraFields(const std::string& t) {
@@ -159,8 +167,12 @@ void LaplacianSolver::reloadExtraFields(const std::string& t) {
 
 void LaplacianSolver::iterate() {
     clearSolverRecords();
+    T_->storeOldTime();
+    solveT();
+}
+
+void LaplacianSolver::solveT() {
     fv::volScalarField& T = *T_;
-    T.storeOldTime();
     const label nNonOrth = dict().getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     const std::string n = T.name();
     const fv::GradScheme gs = schemes_.grad("grad(" + n + ")");
@@ -248,7 +260,7 @@ FinancialSolver::FinancialSolver(const std::string& caseDir, std::ostream& log)
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
     io::ParseOptions po;
     po.caseDir = caseDir;
-    static io::Dictionary fp;
+    static thread_local io::Dictionary fp;
     fp = io::readDictionary(file, po);
     io::notices().watch(fp, file, {});
     const std::string gf = case_.control().dict.getOrDefault<std::string>("graphFormat", "raw");

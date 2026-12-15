@@ -198,14 +198,14 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: spuma-bundle.tgz
-          key: spuma-bundle-${{ env.SPUMA_REF || 'default' }}-nvhpc-sm80-v1
+          key: spuma-bundle-${{ env.SPUMA_REF || 'default' }}-nvhpc-sm80-haswell-v2
       - name: Restore partial build
         if: steps.bundle.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: spuma-src
-          key: spuma-src-${{ env.SPUMA_REF || 'default' }}-${{ github.run_id }}
-          restore-keys: spuma-src-${{ env.SPUMA_REF || 'default' }}-
+          key: spuma-src-haswell-${{ env.SPUMA_REF || 'default' }}-${{ github.run_id }}
+          restore-keys: spuma-src-haswell-${{ env.SPUMA_REF || 'default' }}-
       - name: Free disk space (the NVHPC image is large)
         if: steps.bundle.outputs.cache-hit != 'true'
         run: |
@@ -229,7 +229,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: spuma-src
-          key: spuma-src-${{ env.SPUMA_REF || 'default' }}-${{ github.run_id }}
+          key: spuma-src-haswell-${{ env.SPUMA_REF || 'default' }}-${{ github.run_id }}
       - name: Stop here until the build completes
         if: steps.build.outputs.rc == '75'
         run: |
@@ -240,7 +240,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: spuma-bundle.tgz
-          key: spuma-bundle-${{ env.SPUMA_REF || 'default' }}-nvhpc-sm80-v1
+          key: spuma-bundle-${{ env.SPUMA_REF || 'default' }}-nvhpc-sm80-haswell-v2
       - uses: actions/upload-artifact@v4
         with: { name: spuma-bundle, path: spuma-bundle.tgz, retention-days: 1, compression-level: 0 }
 

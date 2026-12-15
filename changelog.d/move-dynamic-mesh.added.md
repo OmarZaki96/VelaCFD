@@ -1,0 +1,1 @@
+- `vela moveDynamicMesh`: moves the mesh of `constant/dynamicMeshDict` over time without a flow, as OpenFOAM v1912's utility (points, `meshPhi` and the motion solver's fields; validated on movingCone).

@@ -3,15 +3,18 @@
 //
 // `vela`: runs an OpenFOAM case with the VelaCFD solver that matches the
 // `application` entry of system/controlDict (or -solver <application>).
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <vector>
 
+#include "ensemble.hpp"
 #include "solver_main.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/patch_fields.hpp"
 #include "vela/fv/schemes.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/models/momentum_transport.hpp"
 #include "vela/solvers/adjoint_optimisation.hpp"
 #include "vela/solvers/basic.hpp"
@@ -40,6 +43,7 @@
 #include "vela/solvers/md.hpp"
 #include "vela/solvers/multiphase_euler.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
+#include "vela/solvers/pdr.hpp"
 #include "vela/solvers/potential_free_surface.hpp"
 #include "vela/solvers/reacting.hpp"
 #include "vela/solvers/reacting_parcel.hpp"
@@ -50,10 +54,10 @@
 #include "vela/solvers/two_liquid_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
-#include "vela/solvers/pdr.hpp"
-#include "vela/solvers/engine.hpp"
 #include "vela/utilities/ansys_to_foam.hpp"
+#include "vela/utilities/apply_boundary_layer.hpp"
 #include "vela/utilities/block_mesh.hpp"
+#include "vela/utilities/box_turb.hpp"
 #include "vela/utilities/change_dictionary.hpp"
 #include "vela/utilities/check_mesh.hpp"
 #include "vela/utilities/chemkin_to_foam.hpp"
@@ -63,59 +67,58 @@
 #include "vela/utilities/create_zero_directory.hpp"
 #include "vela/utilities/dat_to_foam.hpp"
 #include "vela/utilities/fa_mesh_tools.hpp"
-#include "vela/utilities/box_turb.hpp"
 #include "vela/utilities/foam_mesh_to_fluent.hpp"
 #include "vela/utilities/thermo_tools.hpp"
 #include "vela/utilities/fluent_3d_mesh_to_foam.hpp"
 #include "vela/utilities/decompose_par.hpp"
+#include "vela/utilities/engine_comp_ratio.hpp"
+#include "vela/utilities/engine_swirl.hpp"
 #include "vela/utilities/extrude_mesh.hpp"
 #include "vela/utilities/extrude_to_region_mesh.hpp"
 #include "vela/utilities/face_agglomerate.hpp"
-#include "vela/utilities/gambit_to_foam.hpp"
-#include "vela/utilities/foam_dictionary.hpp"
-#include "vela/utilities/foam_list.hpp"
 #include "vela/utilities/fluent_mesh_to_foam.hpp"
+#include "vela/utilities/foam_dictionary.hpp"
+#include "vela/utilities/foam_help.hpp"
+#include "vela/utilities/foam_list.hpp"
+#include "vela/utilities/foam_to_fire_mesh.hpp"
+#include "vela/utilities/foam_to_star_mesh.hpp"
+#include "vela/utilities/foam_to_tet_dual_mesh.hpp"
 #include "vela/utilities/foam_to_vtk.hpp"
+#include "vela/utilities/foam_upgrade_cyclics.hpp"
+#include "vela/utilities/gambit_to_foam.hpp"
 #include "vela/utilities/gmsh_to_foam.hpp"
 #include "vela/utilities/ideas_unv_to_foam.hpp"
 #include "vela/utilities/kiva_to_foam.hpp"
+#include "vela/utilities/lumped_point_tools.hpp"
 #include "vela/utilities/map_fields.hpp"
-#include "vela/utilities/pdr_block_mesh.hpp"
-#include "vela/utilities/pdr_set_fields.hpp"
-#include "vela/utilities/plot3d_to_foam.hpp"
+#include "vela/utilities/map_fields_par.hpp"
 #include "vela/utilities/merge_meshes.hpp"
 #include "vela/utilities/merge_or_split_baffles.hpp"
 #include "vela/utilities/mirror_mesh.hpp"
+#include "vela/utilities/noise.hpp"
 #include "vela/utilities/pdr_block_mesh.hpp"
+#include "vela/utilities/pdr_set_fields.hpp"
+#include "vela/utilities/plot3d_to_foam.hpp"
 #include "vela/utilities/poly_dual_mesh.hpp"
+#include "vela/utilities/poly_hexcore_mesh.hpp"
+#include "vela/utilities/profiling_summary.hpp"
 #include "vela/utilities/reconstruct_par_mesh.hpp"
 #include "vela/utilities/refine_hex_mesh.hpp"
 #include "vela/utilities/refine_mesh.hpp"
 #include "vela/utilities/renumber_mesh.hpp"
 #include "vela/utilities/set_alpha_field.hpp"
+#include "vela/utilities/set_expr_fields.hpp"
 #include "vela/utilities/set_fields.hpp"
+#include "vela/utilities/smap_to_foam.hpp"
 #include "vela/utilities/split_mesh_regions.hpp"
+#include "vela/utilities/star4_to_foam.hpp"
 #include "vela/utilities/subset_mesh.hpp"
 #include "vela/utilities/surface_feature_extract.hpp"
 #include "vela/utilities/surface_refine_red_green.hpp"
-#include "vela/utilities/star4_to_foam.hpp"
 #include "vela/utilities/vtk_unstructured_to_foam.hpp"
-#include "vela/utilities/foam_to_fire_mesh.hpp"
-#include "vela/utilities/foam_to_star_mesh.hpp"
-#include "vela/utilities/apply_boundary_layer.hpp"
 #include "vela/utilities/adjoint_preprocessing.hpp"
-#include "vela/utilities/engine_swirl.hpp"
 #include "vela/utilities/wall_function_table.hpp"
-#include "vela/utilities/profiling_summary.hpp"
-#include "vela/utilities/foam_help.hpp"
-#include "vela/utilities/smap_to_foam.hpp"
-#include "vela/utilities/engine_comp_ratio.hpp"
-#include "vela/utilities/noise.hpp"
-#include "vela/utilities/foam_to_tet_dual_mesh.hpp"
-#include "vela/utilities/foam_upgrade_cyclics.hpp"
-#include "vela/utilities/set_expr_fields.hpp"
 #include "vela/utilities/write_mesh_obj.hpp"
-#include "vela/utilities/map_fields_par.hpp"
 #include "vela/utilities/surface_transform_points.hpp"
 #include "vela/utilities/tet_mesh_converters.hpp"
 #include "vela/utilities/topo_set.hpp"
@@ -187,12 +190,18 @@ enum class Kind {
     buoyantPimple,
     chtSimple,
     cht,
+    chtTwoPhaseEuler,
     scalarTransport,
     solidDisplacement,
     solidEquilibriumDisplacement,
     potential,
     boundary,
     laplacian,
+    moveDynamicMesh,
+    moveMeshApp,
+    moveEngineMesh,
+    overLaplacian,
+    overPotential,
     financial,
     icoUncoupledKinematicParcel,
     dpm,
@@ -250,6 +259,14 @@ const std::vector<Application> applications = {
      "-pName)"},
     {"boundaryFoam", Kind::boundary, "steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar)"},
     {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
+    {"overPotentialFoam", Kind::overPotential,
+     "potential flow on an overset mesh (-writep, -writePhi, -initialiseUBCs, -pName)"},
+    {"overLaplacianDyMFoam", Kind::overLaplacian, "diffusion of a scalar T on a moving overset mesh (inverseDistance)"},
+    {"moveDynamicMesh", Kind::moveDynamicMesh,
+     "moves the mesh of constant/dynamicMeshDict over time, no flow (-checkAMI accepted)"},
+    {"moveMesh", Kind::moveMeshApp,
+     "moves the mesh by the motionSolver of constant/dynamicMeshDict over time, no flow"},
+    {"moveEngineMesh", Kind::moveEngineMesh, "moves the engine mesh of constant/engineGeometry over time, no flow"},
     {"electrostaticFoam", Kind::electrostatic, "electrostatics: electric potential and space-charge density"},
     {"magneticFoam", Kind::magnetic, "magnetic field of permanent magnets (one potential solve)"},
     {"mhdFoam", Kind::mhd, "incompressible laminar magnetohydrodynamics (PISO + magnetic induction)"},
@@ -317,6 +334,8 @@ const std::vector<Application> applications = {
      "N incompressible phases, Euler-Euler with interfacial drag, virtual mass and surface tension (laminar)"},
     {"compressibleInterFoam", Kind::compressibleInter,
      "two compressible non-isothermal immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
+    {"compressibleInterFilmFoam", Kind::compressibleInter,
+     "compressibleInterFoam with a surface film region (thermoSingleLayer, VoFPatchTransfer)"},
     {"compressibleInterDyMFoam", Kind::compressibleInterDyM,
      "compressibleInterFoam on a moving mesh (dynamicMeshDict), with its own pressure equation"},
     {"compressibleMultiphaseInterFoam", Kind::compressibleMultiphaseInter,
@@ -345,6 +364,8 @@ const std::vector<Application> applications = {
     {"overRhoSimpleFoam", Kind::overRhoSimple, "steady compressible on overset meshes"},
     {"chtMultiRegionSimpleFoam", Kind::chtSimple, "steady multi-region conjugate heat transfer (solid regions)"},
     {"chtMultiRegionFoam", Kind::cht, "transient multi-region conjugate heat transfer (solid regions)"},
+    {"chtMultiRegionTwoPhaseEulerFoam", Kind::chtTwoPhaseEuler,
+     "transient multi-region conjugate heat transfer with reacting two-phase Euler fluid regions (wall boiling)"},
 };
 
 // Applications on the roadmap, so the refusal can say when.
@@ -365,6 +386,7 @@ void printHelp() {
               << apps::commonUsage()
               << "  -solver <name>   run as this OpenFOAM application instead of controlDict's\n\n"
               << "Utilities (vela <utility> -help for their options):\n"
+              << "  ensemble         run many cases at once in one process (one GPU), each with its own log\n"
               << "  setFields        set field values in cell and face regions (system/setFieldsDict)\n"
               << "  decomposePar     split a case into processor directories (system/decomposeParDict)\n"
               << "  reconstructPar   join processor directories back into the case\n"
@@ -374,6 +396,8 @@ void printHelp() {
               << "  mdInitialise     fill an mdFoam case with molecules (system/mdInitialiseDict)\n"
               << "  checkMesh        check the mesh and report its quality\n"
               << "  foamToVTK        write the mesh and fields as VTK files for ParaView\n"
+              << "  lumpedPointZones / lumpedPointForces / lumpedPointMovement\n"
+              << "                   lumped point motion: zones, forces, response files or slave\n"
               << "  topoSet          make cell, face and point sets and zones (system/topoSetDict)\n"
               << "  createPatch      create patches from patches or face sets (system/createPatchDict)\n"
               << "  blockMesh        create a block-structured mesh (system/blockMeshDict)\n"
@@ -426,6 +450,7 @@ void printHelp() {
               << "  viewFactorsGen      view factors between agglomerated faces (radiation)\n"
               << "  mirrorMesh          mirror the mesh about a plane\n"
               << "  polyDualMesh        convert the mesh to its polyhedral dual\n"
+              << "  polyHexcoreMesh     mesh surfaces with an octree hex core (VelaCFD mesher)\n"
               << "  refineHexMesh       refine the cells of a cellSet 2x2x2 (hexRef8)\n"
               << "  extrudeToRegionMesh extrude face zones into a new region mesh (film, baffle layers)\n"
               << "  mergeMeshes      append the mesh of one case to another's\n"
@@ -457,25 +482,287 @@ void printHelp() {
                "smoothers: GaussSeidel, symGaussSeidel, DIC, DILU, DICGaussSeidel (multicolour versions)"});
 }
 
+// OpenFOAM Foundation (v11+) cases have no `application` (or foamRun) and
+// select a solver module with `solver`; the Vela application that solves
+// the same equations. Steady modules (ddtSchemes default steadyState) map
+// to the SIMPLE applications.
+std::string foundationApplication(const std::string& caseDir, const std::string& module) {
+    bool steady = false;
+    try {
+        const io::Dictionary s = io::readDictionary(caseDir + "/system/fvSchemes");
+        if (const io::Dictionary* d = s.findDict("ddtSchemes")) {
+            std::string def;
+            d->readIfPresent("default", def);
+            steady = def == "steadyState";
+        }
+    } catch (const std::exception&) {
+    }
+    namespace fs = std::filesystem;
+    const bool hasG = fs::exists(caseDir + "/constant/g");
+    if (module == "incompressibleFluid") return steady ? "simpleFoam" : "pimpleFoam";
+    if (module == "fluid" || module == "isothermalFluid") {
+        if (hasG) return steady ? "buoyantSimpleFoam" : "buoyantPimpleFoam";
+        return steady ? "rhoSimpleFoam" : "rhoPimpleFoam";
+    }
+    if (module == "incompressibleVoF") return "interFoam";
+    if (module == "compressibleVoF") return "compressibleInterFoam";
+    if (module == "incompressibleMultiphaseVoF") return "multiphaseInterFoam";
+    if (module == "compressibleMultiphaseVoF") return "compressibleMultiphaseInterFoam";
+    if (module == "incompressibleDriftFlux") return "driftFluxFoam";
+    if (module == "multicomponentFluid") return "reactingFoam";
+    if (module == "XiFluid") return "XiFoam";
+    if (module == "shockFluid") return "rhoCentralFoam";
+    if (module == "multiphaseEuler") return "multiphaseEulerFoam";
+    if (module == "incompressibleDenseParticleFluid") return "DPMFoam";
+    io::refuse("foundationDialect", caseDir + "/system/controlDict: OpenFOAM Foundation solver module " + module +
+                                        " has no Vela equivalent yet; pass -solver <application>");
+}
+
 std::string applicationOf(const std::string& caseDir) {
     const io::ControlDict c = io::readControlDict(caseDir);
-    if (c.application.empty())
+    std::string module;
+    c.dict.readIfPresent("solver", module);
+    if (c.application.empty() && module.empty())
         throw std::runtime_error(caseDir + "/system/controlDict: no `application` entry; pass -solver <name>");
-    if (c.application == "foamRun" || c.application == "foamMultiRun") {
-        std::string solver;
-        c.dict.readIfPresent("solver", solver);
-        io::refuse("foundationDialect", "controlDict selects " + c.application +
-                                            (solver.empty() ? std::string() : " -solver " + solver) +
-                                            "; OpenFOAM Foundation modular solvers are not supported yet. "
-                                            "For an incompressibleFluid case pass -solver pimpleFoam if the case "
-                                            "also has ESI-style dictionaries");
+    if (c.application.empty() || c.application == "foamRun") {
+        if (module.empty()) throw std::runtime_error(caseDir + "/system/controlDict: foamRun needs a `solver` entry");
+        const std::string app = foundationApplication(caseDir, module);
+        io::setFoundationDialect(true);
+        std::cout << "OpenFOAM Foundation solver module " << module << ": running as " << app << "\n";
+        return app;
     }
+    if (c.application == "foamMultiRun")
+        io::refuse("foundationDialect",
+                   "controlDict selects foamMultiRun (Foundation multi-region); "
+                   "not supported yet, pass -solver chtMultiRegionFoam for an ESI-style case");
     return c.application;
+}
+
+// Runs one case with the solver its controlDict names (or -solver); the log
+// goes to `out`, errors to std::cerr.
+int runCase(const apps::Options& o, std::ostream& out) {
+    std::string app = o.solver;
+    try {
+        if (app.empty()) app = applicationOf(o.caseDir);
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+    for (const auto& a : applications) {
+        if (app != a.name) continue;
+        if ((!o.appFlags.empty() || !o.pName.empty()) && a.kind != Kind::potential && a.kind != Kind::overPotential) {
+            std::cerr << "--> VelaCFD FATAL ERROR (vela):\n-" << (o.appFlags.empty() ? "pName" : o.appFlags.front())
+                      << " is a potentialFoam option\n";
+            return 1;
+        }
+        const std::string label = "vela (" + app + ")";
+        apps::printBanner(out, label.c_str(), o.caseDir);
+        switch (a.kind) {
+            case Kind::simple:
+                return apps::runSolver<solvers::SimpleSolver>(o, label.c_str(), out);
+            case Kind::pimple:
+                return apps::runSolver<solvers::PimpleSolver>(o, label.c_str(), out);
+            case Kind::overPimple:
+                return apps::runSolver<solvers::OversetPimpleSolver>(o, label.c_str(), out);
+            case Kind::overSimple:
+                return apps::runSolver<solvers::OversetSimpleSolver>(o, label.c_str(), out);
+            case Kind::porousSimple:
+                return apps::runSolver<solvers::PorousSimpleSolver>(o, label.c_str(), out);
+            case Kind::srfSimple:
+                return apps::runSolver<solvers::SrfSimpleSolver>(o, label.c_str(), out);
+            case Kind::srfPimple:
+                return apps::runSolver<solvers::SrfPimpleSolver>(o, label.c_str(), out);
+            case Kind::adjointShape:
+                return apps::runSolver<solvers::AdjointShapeSolver>(o, label.c_str(), out);
+            case Kind::adjointOptimisation:
+                return apps::runSolver<solvers::AdjointOptimisationSolver>(o, label.c_str(), out);
+            case Kind::ico:
+                return apps::runSolver<solvers::IcoSolver>(o, label.c_str(), out);
+            case Kind::dns:
+                return apps::runSolver<solvers::DnsSolver>(o, label.c_str(), out);
+            case Kind::shallowWater:
+                return apps::runSolver<solvers::ShallowWaterSolver>(o, label.c_str(), out);
+            case Kind::potentialFreeSurface:
+                return apps::runSolver<solvers::PotentialFreeSurfaceSolver>(o, label.c_str(), out);
+            case Kind::potentialFreeSurfaceDyM:
+                return apps::runSolver<solvers::PotentialFreeSurfaceDyMSolver>(o, label.c_str(), out);
+            case Kind::cavitating:
+                return apps::runSolver<solvers::CavitatingSolver>(o, label.c_str(), out);
+            case Kind::nonNewtonianIco:
+                return apps::runSolver<solvers::NonNewtonianIcoSolver>(o, label.c_str(), out);
+            case Kind::rhoSimple:
+                return apps::runSolver<solvers::RhoSimpleSolver>(o, label.c_str(), out);
+            case Kind::rhoPimple:
+                return apps::runSolver<solvers::RhoPimpleSolver>(o, label.c_str(), out);
+            case Kind::reacting:
+                return apps::runSolver<solvers::ReactingSolver>(o, label.c_str(), out);
+            case Kind::rhoReacting:
+                return apps::runSolver<solvers::RhoReactingSolver>(o, label.c_str(), out);
+            case Kind::rhoReactingBuoyant:
+                return apps::runSolver<solvers::RhoReactingBuoyantSolver>(o, label.c_str(), out);
+            case Kind::coldEngine:
+                return apps::runSolver<solvers::ColdEngineSolver>(o, label.c_str(), out);
+            case Kind::xiEngine:
+                return apps::runSolver<solvers::XiEngineSolver>(o, label.c_str(), out);
+            case Kind::pdr:
+                return apps::runSolver<solvers::PDRSolver>(o, label.c_str(), out);
+            case Kind::xi:
+                return apps::runSolver<solvers::XiSolver>(o, label.c_str(), out);
+            case Kind::xiDyM:
+                return apps::runSolver<solvers::XiDyMSolver>(o, label.c_str(), out);
+            case Kind::chem:
+                return apps::runSolver<solvers::ChemFoamSolver>(o, label.c_str(), out);
+            case Kind::surfactant:
+                return apps::runSolver<solvers::SurfactantSolver>(o, label.c_str(), out);
+            case Kind::sphereSurfactant:
+                return apps::runSolver<solvers::SphereSurfactantSolver>(o, label.c_str(), out);
+            case Kind::liquidFilm:
+                return apps::runSolver<solvers::LiquidFilmSolver>(o, label.c_str(), out);
+            case Kind::fire:
+                return apps::runSolver<solvers::FireSolver>(o, label.c_str(), out);
+            case Kind::inter:
+                return apps::runSolver<solvers::InterSolver>(o, label.c_str(), out);
+            case Kind::interPhaseChange:
+                return apps::runSolver<solvers::InterPhaseChangeSolver>(o, label.c_str(), out);
+            case Kind::interCondensatingEvaporating:
+                return apps::runSolver<solvers::InterCondensatingEvaporatingSolver>(o, label.c_str(), out);
+            case Kind::multiphaseInter:
+                return apps::runSolver<solvers::MultiphaseInterSolver>(o, label.c_str(), out);
+            case Kind::driftFlux:
+                return apps::runSolver<solvers::DriftFluxSolver>(o, label.c_str(), out);
+            case Kind::twoLiquidMixing:
+                return apps::runSolver<solvers::TwoLiquidMixingSolver>(o, label.c_str(), out);
+            case Kind::twoPhaseEuler:
+                return apps::runSolver<solvers::TwoPhaseEulerSolver>(o, label.c_str(), out);
+            case Kind::multiphaseEuler:
+                return apps::runSolver<solvers::MultiphaseEulerSolver>(o, label.c_str(), out);
+            case Kind::compressibleInter:
+                return apps::runSolver<solvers::CompressibleInterSolver>(o, label.c_str(), out);
+            case Kind::compressibleInterDyM:
+                return apps::runSolver<solvers::CompressibleInterDyMSolver>(o, label.c_str(), out);
+            case Kind::compressibleMultiphaseInter:
+                return apps::runSolver<solvers::CompressibleMultiphaseInterSolver>(o, label.c_str(), out);
+            case Kind::boussinesqSimple:
+                return apps::runSolver<solvers::BoussinesqSimpleSolver>(o, label.c_str(), out);
+            case Kind::boussinesqPimple:
+                return apps::runSolver<solvers::BoussinesqPimpleSolver>(o, label.c_str(), out);
+            case Kind::buoyantSimple:
+                return apps::runSolver<solvers::BuoyantSimpleSolver>(o, label.c_str(), out);
+            case Kind::buoyantPimple:
+                return apps::runSolver<solvers::BuoyantPimpleSolver>(o, label.c_str(), out);
+            case Kind::overBuoyantPimple:
+                return apps::runSolver<solvers::OverBuoyantPimpleSolver>(o, label.c_str(), out);
+            case Kind::overInter:
+                return apps::runSolver<solvers::OverInterSolver>(o, label.c_str(), out);
+            case Kind::overRhoPimple:
+                return apps::runSolver<solvers::OverRhoPimpleSolver>(o, label.c_str(), out);
+            case Kind::overRhoSimple:
+                return apps::runSolver<solvers::OverRhoSimpleSolver>(o, label.c_str(), out);
+            case Kind::rhoPorousSimple:
+                return apps::runSolver<solvers::RhoPorousSimpleSolver>(o, label.c_str(), out);
+            case Kind::sonic:
+                return apps::runSolver<solvers::SonicSolver>(o, label.c_str(), out);
+            case Kind::sonicDyM:
+                return apps::runSolver<solvers::SonicDyMSolver>(o, label.c_str(), out);
+            case Kind::sonicLiquid:
+                return apps::runSolver<solvers::SonicLiquidSolver>(o, label.c_str(), out);
+            case Kind::rhoPimpleAdiabatic:
+                return apps::runSolver<solvers::RhoPimpleAdiabaticSolver>(o, label.c_str(), out);
+            case Kind::thermo:
+                return apps::runSolver<solvers::ThermoSolver>(o, label.c_str(), out);
+            case Kind::rhoCentral:
+                return apps::runSolver<solvers::RhoCentralSolver>(o, label.c_str(), out);
+            case Kind::rhoCentralDyM:
+                return apps::runSolver<solvers::RhoCentralDyMSolver>(o, label.c_str(), out);
+            case Kind::chtSimple:
+                return apps::runSolver<solvers::ChtMultiRegionSimpleSolver>(o, label.c_str(), out);
+            case Kind::cht:
+                return apps::runSolver<solvers::ChtMultiRegionPimpleSolver>(o, label.c_str(), out);
+            case Kind::chtTwoPhaseEuler:
+                return apps::runSolver<solvers::ChtMultiRegionTwoPhaseEulerSolver>(o, label.c_str(), out);
+            case Kind::scalarTransport:
+                return apps::runSolver<solvers::ScalarTransportSolver>(o, label.c_str(), out);
+            case Kind::boundary:
+                return apps::runSolver<solvers::BoundarySolver>(o, label.c_str(), out);
+            case Kind::laplacian:
+                return apps::runSolver<solvers::LaplacianSolver>(o, label.c_str(), out);
+            case Kind::overLaplacian:
+                return apps::runSolver<solvers::OverLaplacianSolver>(o, label.c_str(), out);
+            case Kind::moveDynamicMesh:
+                return apps::runSolver<solvers::MoveDynamicMeshSolver>(o, label.c_str(), out);
+            case Kind::moveMeshApp:
+                return apps::runSolver<solvers::MoveMeshSolver>(o, label.c_str(), out);
+            case Kind::moveEngineMesh:
+                return apps::runSolver<solvers::MoveEngineMeshSolver>(o, label.c_str(), out);
+            case Kind::electrostatic:
+                return apps::runSolver<solvers::ElectrostaticSolver>(o, label.c_str(), out);
+            case Kind::magnetic:
+                return apps::runSolver<solvers::MagneticSolver>(o, label.c_str(), out);
+            case Kind::mhd:
+                return apps::runSolver<solvers::MhdSolver>(o, label.c_str(), out);
+            case Kind::financial:
+                return apps::runSolver<solvers::FinancialSolver>(o, label.c_str(), out);
+            case Kind::solidDisplacement:
+                return apps::runSolver<solvers::SolidDisplacementSolver>(o, label.c_str(), out);
+            case Kind::solidEquilibriumDisplacement:
+                return apps::runSolver<solvers::SolidEquilibriumDisplacementSolver>(o, label.c_str(), out);
+            case Kind::dsmc:
+                return apps::runSolver<solvers::DsmcSolver>(o, label.c_str(), out);
+            case Kind::dsmcInitialise:
+                return apps::runSolver<solvers::DsmcInitialiseSolver>(o, label.c_str(), out);
+            case Kind::md:
+                return apps::runSolver<solvers::MdSolver>(o, label.c_str(), out);
+            case Kind::mdEquilibration:
+                return apps::runSolver<solvers::MdEquilibrationSolver>(o, label.c_str(), out);
+            case Kind::mdInitialise:
+                return apps::runSolver<solvers::MdInitialiseSolver>(o, label.c_str(), out);
+            case Kind::icoUncoupledKinematicParcel:
+                if (!o.cloud.empty()) solvers::IcoUncoupledKinematicParcelSolver::cloudName() = o.cloud;
+                return apps::runSolver<solvers::IcoUncoupledKinematicParcelSolver>(o, label.c_str(), out);
+            case Kind::dpm:
+                if (!o.cloud.empty()) solvers::DPMSolver::cloudName() = o.cloud;
+                return apps::runSolver<solvers::DPMSolver>(o, label.c_str(), out);
+            case Kind::mppic:
+                if (!o.cloud.empty()) solvers::DPMSolver::cloudName() = o.cloud;
+                solvers::DPMSolver::mppic() = true;
+                return apps::runSolver<solvers::DPMSolver>(o, label.c_str(), out);
+            case Kind::reactingParcel:
+                if (!o.cloud.empty()) solvers::ReactingParcelSolver::cloudName() = o.cloud;
+                return apps::runSolver<solvers::ReactingParcelSolver>(o, label.c_str(), out);
+            case Kind::spray:
+                return apps::runSolver<solvers::SpraySolver>(o, label.c_str(), out);
+            case Kind::potential:
+            case Kind::overPotential: {
+                auto& po = solvers::PotentialSolver::options();
+                for (const auto& f : o.appFlags) {
+                    po.writep = po.writep || f == "writep";
+                    po.writephi = po.writephi || f == "writephi";
+                    po.writePhi = po.writePhi || f == "writePhi";
+                    po.initialiseUBCs = po.initialiseUBCs || f == "initialiseUBCs";
+                    po.withFunctionObjects = po.withFunctionObjects || f == "withFunctionObjects";
+                }
+                if (!o.pName.empty()) po.pName = o.pName;
+                if (a.kind == Kind::overPotential)
+                    return apps::runSolver<solvers::OverPotentialSolver>(o, label.c_str(), out);
+                return apps::runSolver<solvers::PotentialSolver>(o, label.c_str(), out);
+            }
+        }
+    }
+    std::string when;
+    for (const auto& p : planned)
+        if (app == p.first) when = std::string(" (planned for ") + p.second + ")";
+    std::string list;
+    for (const auto& a : applications) list += std::string(list.empty() ? "" : ", ") + a.name;
+    std::cerr << "--> VelaCFD FATAL ERROR (vela):\nunsupported [application]: " << app << " is not supported yet"
+              << when << ". Supported: " << list << " (see vela -help)\n";
+    return 2;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "ensemble")
+        return apps::runEnsemble(std::vector<std::string>(argv + 2, argv + argc), runCase);
     if (argc > 1 && std::string(argv[1]) == "setFields")
         return utilities::runSetFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "decomposePar")
@@ -486,6 +773,12 @@ int main(int argc, char** argv) {
         return utilities::runMapFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "checkMesh")
         return utilities::runCheckMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "lumpedPointZones")
+        return utilities::runLumpedPointZones(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "lumpedPointForces")
+        return utilities::runLumpedPointForces(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "lumpedPointMovement")
+        return utilities::runLumpedPointMovement(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamToVTK")
         return utilities::runFoamToVTK(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "topoSet")
@@ -648,6 +941,8 @@ int main(int argc, char** argv) {
         return utilities::runMirrorMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "polyDualMesh")
         return utilities::runPolyDualMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "polyHexcoreMesh")
+        return utilities::runPolyHexcoreMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "refineHexMesh")
         return utilities::runRefineHexMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "extrudeToRegionMesh")
@@ -677,206 +972,5 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (!apps::startParallel(argc, argv, "vela", o)) return 2;
-    std::string app = o.solver;
-    try {
-        if (app.empty()) app = applicationOf(o.caseDir);
-    } catch (const std::exception& e) {
-        std::cerr << "--> VelaCFD FATAL ERROR (vela):\n" << e.what() << "\n";
-        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
-    }
-    for (const auto& a : applications) {
-        if (app != a.name) continue;
-        if ((!o.appFlags.empty() || !o.pName.empty()) && a.kind != Kind::potential) {
-            std::cerr << "--> VelaCFD FATAL ERROR (vela):\n-" << (o.appFlags.empty() ? "pName" : o.appFlags.front())
-                      << " is a potentialFoam option\n";
-            return 1;
-        }
-        const std::string label = "vela (" + app + ")";
-        apps::printBanner(std::cout, label.c_str(), o.caseDir);
-        switch (a.kind) {
-            case Kind::simple:
-                return apps::runSolver<solvers::SimpleSolver>(o, label.c_str());
-            case Kind::pimple:
-                return apps::runSolver<solvers::PimpleSolver>(o, label.c_str());
-            case Kind::overPimple:
-                return apps::runSolver<solvers::OversetPimpleSolver>(o, label.c_str());
-            case Kind::overSimple:
-                return apps::runSolver<solvers::OversetSimpleSolver>(o, label.c_str());
-            case Kind::porousSimple:
-                return apps::runSolver<solvers::PorousSimpleSolver>(o, label.c_str());
-            case Kind::srfSimple:
-                return apps::runSolver<solvers::SrfSimpleSolver>(o, label.c_str());
-            case Kind::srfPimple:
-                return apps::runSolver<solvers::SrfPimpleSolver>(o, label.c_str());
-            case Kind::adjointShape:
-                return apps::runSolver<solvers::AdjointShapeSolver>(o, label.c_str());
-            case Kind::adjointOptimisation:
-                return apps::runSolver<solvers::AdjointOptimisationSolver>(o, label.c_str());
-            case Kind::ico:
-                return apps::runSolver<solvers::IcoSolver>(o, label.c_str());
-            case Kind::dns:
-                return apps::runSolver<solvers::DnsSolver>(o, label.c_str());
-            case Kind::shallowWater:
-                return apps::runSolver<solvers::ShallowWaterSolver>(o, label.c_str());
-            case Kind::potentialFreeSurface:
-                return apps::runSolver<solvers::PotentialFreeSurfaceSolver>(o, label.c_str());
-            case Kind::potentialFreeSurfaceDyM:
-                return apps::runSolver<solvers::PotentialFreeSurfaceDyMSolver>(o, label.c_str());
-            case Kind::cavitating:
-                return apps::runSolver<solvers::CavitatingSolver>(o, label.c_str());
-            case Kind::nonNewtonianIco:
-                return apps::runSolver<solvers::NonNewtonianIcoSolver>(o, label.c_str());
-            case Kind::rhoSimple:
-                return apps::runSolver<solvers::RhoSimpleSolver>(o, label.c_str());
-            case Kind::rhoPimple:
-                return apps::runSolver<solvers::RhoPimpleSolver>(o, label.c_str());
-            case Kind::reacting:
-                return apps::runSolver<solvers::ReactingSolver>(o, label.c_str());
-            case Kind::rhoReacting:
-                return apps::runSolver<solvers::RhoReactingSolver>(o, label.c_str());
-            case Kind::rhoReactingBuoyant:
-                return apps::runSolver<solvers::RhoReactingBuoyantSolver>(o, label.c_str());
-            case Kind::coldEngine:
-                return apps::runSolver<solvers::ColdEngineSolver>(o, label.c_str());
-            case Kind::xiEngine:
-                return apps::runSolver<solvers::XiEngineSolver>(o, label.c_str());
-            case Kind::pdr:
-                return apps::runSolver<solvers::PDRSolver>(o, label.c_str());
-            case Kind::xi:
-                return apps::runSolver<solvers::XiSolver>(o, label.c_str());
-            case Kind::xiDyM:
-                return apps::runSolver<solvers::XiDyMSolver>(o, label.c_str());
-            case Kind::chem:
-                return apps::runSolver<solvers::ChemFoamSolver>(o, label.c_str());
-            case Kind::surfactant:
-                return apps::runSolver<solvers::SurfactantSolver>(o, label.c_str());
-            case Kind::sphereSurfactant:
-                return apps::runSolver<solvers::SphereSurfactantSolver>(o, label.c_str());
-            case Kind::liquidFilm:
-                return apps::runSolver<solvers::LiquidFilmSolver>(o, label.c_str());
-            case Kind::fire:
-                return apps::runSolver<solvers::FireSolver>(o, label.c_str());
-            case Kind::inter:
-                return apps::runSolver<solvers::InterSolver>(o, label.c_str());
-            case Kind::interPhaseChange:
-                return apps::runSolver<solvers::InterPhaseChangeSolver>(o, label.c_str());
-            case Kind::interCondensatingEvaporating:
-                return apps::runSolver<solvers::InterCondensatingEvaporatingSolver>(o, label.c_str());
-            case Kind::multiphaseInter:
-                return apps::runSolver<solvers::MultiphaseInterSolver>(o, label.c_str());
-            case Kind::driftFlux:
-                return apps::runSolver<solvers::DriftFluxSolver>(o, label.c_str());
-            case Kind::twoLiquidMixing:
-                return apps::runSolver<solvers::TwoLiquidMixingSolver>(o, label.c_str());
-            case Kind::twoPhaseEuler:
-                return apps::runSolver<solvers::TwoPhaseEulerSolver>(o, label.c_str());
-            case Kind::multiphaseEuler:
-                return apps::runSolver<solvers::MultiphaseEulerSolver>(o, label.c_str());
-            case Kind::compressibleInter:
-                return apps::runSolver<solvers::CompressibleInterSolver>(o, label.c_str());
-            case Kind::compressibleInterDyM:
-                return apps::runSolver<solvers::CompressibleInterDyMSolver>(o, label.c_str());
-            case Kind::compressibleMultiphaseInter:
-                return apps::runSolver<solvers::CompressibleMultiphaseInterSolver>(o, label.c_str());
-            case Kind::boussinesqSimple:
-                return apps::runSolver<solvers::BoussinesqSimpleSolver>(o, label.c_str());
-            case Kind::boussinesqPimple:
-                return apps::runSolver<solvers::BoussinesqPimpleSolver>(o, label.c_str());
-            case Kind::buoyantSimple:
-                return apps::runSolver<solvers::BuoyantSimpleSolver>(o, label.c_str());
-            case Kind::buoyantPimple:
-                return apps::runSolver<solvers::BuoyantPimpleSolver>(o, label.c_str());
-            case Kind::overBuoyantPimple:
-                return apps::runSolver<solvers::OverBuoyantPimpleSolver>(o, label.c_str());
-            case Kind::overInter:
-                return apps::runSolver<solvers::OverInterSolver>(o, label.c_str());
-            case Kind::overRhoPimple:
-                return apps::runSolver<solvers::OverRhoPimpleSolver>(o, label.c_str());
-            case Kind::overRhoSimple:
-                return apps::runSolver<solvers::OverRhoSimpleSolver>(o, label.c_str());
-            case Kind::rhoPorousSimple:
-                return apps::runSolver<solvers::RhoPorousSimpleSolver>(o, label.c_str());
-            case Kind::sonic:
-                return apps::runSolver<solvers::SonicSolver>(o, label.c_str());
-            case Kind::sonicDyM:
-                return apps::runSolver<solvers::SonicDyMSolver>(o, label.c_str());
-            case Kind::sonicLiquid:
-                return apps::runSolver<solvers::SonicLiquidSolver>(o, label.c_str());
-            case Kind::rhoPimpleAdiabatic:
-                return apps::runSolver<solvers::RhoPimpleAdiabaticSolver>(o, label.c_str());
-            case Kind::thermo:
-                return apps::runSolver<solvers::ThermoSolver>(o, label.c_str());
-            case Kind::rhoCentral:
-                return apps::runSolver<solvers::RhoCentralSolver>(o, label.c_str());
-            case Kind::rhoCentralDyM:
-                return apps::runSolver<solvers::RhoCentralDyMSolver>(o, label.c_str());
-            case Kind::chtSimple:
-                return apps::runSolver<solvers::ChtMultiRegionSimpleSolver>(o, label.c_str());
-            case Kind::cht:
-                return apps::runSolver<solvers::ChtMultiRegionPimpleSolver>(o, label.c_str());
-            case Kind::scalarTransport:
-                return apps::runSolver<solvers::ScalarTransportSolver>(o, label.c_str());
-            case Kind::boundary:
-                return apps::runSolver<solvers::BoundarySolver>(o, label.c_str());
-            case Kind::laplacian:
-                return apps::runSolver<solvers::LaplacianSolver>(o, label.c_str());
-            case Kind::electrostatic:
-                return apps::runSolver<solvers::ElectrostaticSolver>(o, label.c_str());
-            case Kind::magnetic:
-                return apps::runSolver<solvers::MagneticSolver>(o, label.c_str());
-            case Kind::mhd:
-                return apps::runSolver<solvers::MhdSolver>(o, label.c_str());
-            case Kind::financial:
-                return apps::runSolver<solvers::FinancialSolver>(o, label.c_str());
-            case Kind::solidDisplacement:
-                return apps::runSolver<solvers::SolidDisplacementSolver>(o, label.c_str());
-            case Kind::solidEquilibriumDisplacement:
-                return apps::runSolver<solvers::SolidEquilibriumDisplacementSolver>(o, label.c_str());
-            case Kind::dsmc:
-                return apps::runSolver<solvers::DsmcSolver>(o, label.c_str());
-            case Kind::dsmcInitialise:
-                return apps::runSolver<solvers::DsmcInitialiseSolver>(o, label.c_str());
-            case Kind::md:
-                return apps::runSolver<solvers::MdSolver>(o, label.c_str());
-            case Kind::mdEquilibration:
-                return apps::runSolver<solvers::MdEquilibrationSolver>(o, label.c_str());
-            case Kind::mdInitialise:
-                return apps::runSolver<solvers::MdInitialiseSolver>(o, label.c_str());
-            case Kind::icoUncoupledKinematicParcel:
-                if (!o.cloud.empty()) solvers::IcoUncoupledKinematicParcelSolver::cloudName() = o.cloud;
-                return apps::runSolver<solvers::IcoUncoupledKinematicParcelSolver>(o, label.c_str());
-            case Kind::dpm:
-                if (!o.cloud.empty()) solvers::DPMSolver::cloudName() = o.cloud;
-                return apps::runSolver<solvers::DPMSolver>(o, label.c_str());
-            case Kind::mppic:
-                if (!o.cloud.empty()) solvers::DPMSolver::cloudName() = o.cloud;
-                solvers::DPMSolver::mppic() = true;
-                return apps::runSolver<solvers::DPMSolver>(o, label.c_str());
-            case Kind::reactingParcel:
-                if (!o.cloud.empty()) solvers::ReactingParcelSolver::cloudName() = o.cloud;
-                return apps::runSolver<solvers::ReactingParcelSolver>(o, label.c_str());
-            case Kind::spray:
-                return apps::runSolver<solvers::SpraySolver>(o, label.c_str());
-            case Kind::potential: {
-                auto& po = solvers::PotentialSolver::options();
-                for (const auto& f : o.appFlags) {
-                    po.writep = po.writep || f == "writep";
-                    po.writephi = po.writephi || f == "writephi";
-                    po.writePhi = po.writePhi || f == "writePhi";
-                    po.initialiseUBCs = po.initialiseUBCs || f == "initialiseUBCs";
-                    po.withFunctionObjects = po.withFunctionObjects || f == "withFunctionObjects";
-                }
-                if (!o.pName.empty()) po.pName = o.pName;
-                return apps::runSolver<solvers::PotentialSolver>(o, label.c_str());
-            }
-        }
-    }
-    std::string when;
-    for (const auto& p : planned)
-        if (app == p.first) when = std::string(" (planned for ") + p.second + ")";
-    std::string list;
-    for (const auto& a : applications) list += std::string(list.empty() ? "" : ", ") + a.name;
-    std::cerr << "--> VelaCFD FATAL ERROR (vela):\nunsupported [application]: " << app << " is not supported yet"
-              << when << ". Supported: " << list << " (see vela -help)\n";
-    return 2;
+    return runCase(o, std::cout);
 }

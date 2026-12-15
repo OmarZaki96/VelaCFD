@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+"""Cases for the polyHexcoreMesh gate.
+
+usage: poly_hexcore_cases.py sphere <case> <subdivisions>
+       poly_hexcore_cases.py volume <case>
+
+sphere: writes <case>/constant/triSurface/sphere.obj (an icosphere of radius
+0.5 at the origin) and prints its enclosed volume (divergence theorem over
+the facets).
+volume: prints the total cell volume and the summed area of the sphere
+patch of <case>/constant/polyMesh, computed as OpenFOAM's primitiveMesh does
+(face triangles around the face average, cell pyramids around the mean of
+the face centres), and checks that every cell is closed (its face area
+vectors sum to zero relative to its size)."""
+import math
+import os
+import re
+import sys
+
+
+def icosphere(n):
+    t = (1 + 5 ** 0.5) / 2
+    V = [(-1, t, 0), (1, t, 0), (-1, -t, 0), (1, -t, 0), (0, -1, t), (0, 1, t), (0, -1, -t), (0, 1, -t),
+         (t, 0, -1), (t, 0, 1), (-t, 0, -1), (-t, 0, 1)]
+    F = [(0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11), (1, 5, 9), (5, 11, 4), (11, 10, 2), (10, 7, 6),
+         (7, 1, 8), (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9), (4, 9, 5), (2, 4, 11), (6, 2, 10),
+         (8, 6, 7), (9, 8, 1)]
+    V = [tuple(x / math.sqrt(sum(y * y for y in v)) for x in v) for v in V]
+    for _ in range(n):
+        cache = {}
+        NF = []
+
+        def mid(a, b):
+            k = (min(a, b), max(a, b))
+            if k not in cache:
+                p = [(V[a][i] + V[b][i]) / 2 for i in range(3)]
+                m = math.sqrt(sum(x * x for x in p))
+                V.append(tuple(x / m for x in p))
+                cache[k] = len(V) - 1
+            return cache[k]
+
+        for a, b, c in F:
+            ab, bc, ca = mid(a, b), mid(b, c), mid(c, a)
+            NF += [(a, ab, ca), (b, bc, ab), (c, ca, bc), (ab, bc, ca)]
+        F = NF
+    return [tuple(0.5 * x for x in v) for v in V], F
+
+
+def body(path):
+    s = open(path).read()
+    s = re.sub(r'/\*.*?\*/', '', s, flags=re.S)
+    s = re.sub(r'FoamFile\s*\{[^}]*\}', '', s, count=1)
+    return re.sub(r'//[^\n]*', '', s)
+
+
+def sub(a, b):
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+if sys.argv[1] == 'sphere':
+    case, n = sys.argv[2], int(sys.argv[3])
+    V, F = icosphere(n)
+    d = os.path.join(case, 'constant', 'triSurface')
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, 'sphere.obj'), 'w') as o:
+        for v in V:
+            o.write('v %.17g %.17g %.17g\n' % v)
+        o.write('g sphere\n')
+        for f in F:
+            o.write('f %d %d %d\n' % tuple(i + 1 for i in f))
+    vol = sum(sum(a * b for a, b in zip(V[f[0]], cross(V[f[1]], V[f[2]]))) for f in F) / 6
+    print('%.17g' % vol)
+elif sys.argv[1] == 'volume':
+    d = os.path.join(sys.argv[2], 'constant', 'polyMesh')
+    pts = [tuple(map(float, x.split())) for x in re.findall(r'\(([-\d.eE+ ]+)\)', body(d + '/points'))]
+    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\(([\d ]+)\)', body(d + '/faces'))]
+    own = list(map(int, re.findall(r'-?\d+', body(d + '/owner'))))[1:]
+    nei = list(map(int, re.findall(r'-?\d+', body(d + '/neighbour'))))[1:]
+    bnd = re.findall(r'\n\s*(\S+)\s*\{[^}]*?nFaces\s+(\d+);\s*startFace\s+(\d+);', open(d + '/boundary').read())
+    nc = max(max(own), max(nei, default=-1)) + 1
+    fc, fa = [], []
+    for f in faces:
+        p = [pts[i] for i in f]
+        avg = tuple(sum(q[k] for q in p) / len(p) for k in range(3))
+        area = [0.0, 0.0, 0.0]
+        cen = [0.0, 0.0, 0.0]
+        w = 0.0
+        for k in range(len(p)):
+            n = cross(sub(p[k], avg), sub(p[(k + 1) % len(p)], avg))
+            m = math.sqrt(sum(x * x for x in n))
+            for j in range(3):
+                area[j] += 0.5 * n[j]
+                cen[j] += m * (p[k][j] + p[(k + 1) % len(p)][j] + avg[j]) / 3
+            w += m
+        fc.append(tuple(c / w for c in cen) if w > 0 else avg)
+        fa.append(area)
+    est = [[0.0, 0.0, 0.0, 0] for _ in range(nc)]
+    asum = [[0.0, 0.0, 0.0, 0.0] for _ in range(nc)]
+    for i, c in enumerate(own):
+        for j in range(3):
+            est[c][j] += fc[i][j]
+            asum[c][j] += fa[i][j]
+        est[c][3] += 1
+        asum[c][3] += math.sqrt(sum(x * x for x in fa[i]))
+    for i, c in enumerate(nei):
+        for j in range(3):
+            est[c][j] += fc[i][j]
+            asum[c][j] -= fa[i][j]
+        est[c][3] += 1
+        asum[c][3] += math.sqrt(sum(x * x for x in fa[i]))
+    vol = 0.0
+    for i, c in enumerate(own):
+        ce = [est[c][j] / est[c][3] for j in range(3)]
+        vol += sum(fa[i][j] * (fc[i][j] - ce[j]) for j in range(3)) / 3
+    for i, c in enumerate(nei):
+        ce = [est[c][j] / est[c][3] for j in range(3)]
+        vol -= sum(fa[i][j] * (fc[i][j] - ce[j]) for j in range(3)) / 3
+    openness = max(math.sqrt(sum(x * x for x in a[:3])) / a[3] for a in asum)
+    sphereArea = 0.0
+    for name, n, s in bnd:
+        if name == 'sphere':
+            sphereArea = sum(math.sqrt(sum(x * x for x in fa[i])) for i in range(int(s), int(s) + int(n)))
+    print('%.17g %.17g %.3g' % (vol, sphereArea, openness))

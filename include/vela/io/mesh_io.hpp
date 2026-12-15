@@ -46,6 +46,11 @@ struct MeshExtras {
 
 // Path of the polyMesh directory: <case>/constant[/<region>]/polyMesh.
 std::string polyMeshDir(const std::string& caseDir, const std::string& region = "");
+// The polyMesh directory OpenFOAM reads at `startTime` (its faces instance):
+// the latest time directory not after startTime whose polyMesh has faces
+// (PDRMesh -overwrite and other utilities write the mesh there), else
+// constant/[region]/polyMesh. An empty startTime gives the latter.
+std::string meshInstanceDir(const std::string& caseDir, const std::string& region, const std::string& startTime);
 
 // Read a polyMesh directory. Validates the topology (PolyMesh::validate)
 // unless `validate` is false.

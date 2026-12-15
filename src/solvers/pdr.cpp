@@ -212,7 +212,7 @@ PDRSolver::PDRSolver(const std::string& caseDir, std::ostream& log) : XiSolver(c
     // constant/PDRProperties.
     io::ParseOptions po = case_.parseOptions();
     const std::string file = case_.constantDir() + "/PDRProperties";
-    static io::Dictionary pdrDict;
+    thread_local io::Dictionary pdrDict;
     pdrDict = io::readDictionary(file, po);
     const io::Dictionary& pd = pdrDict;
     const std::string dragModel = pd.get<std::string>("PDRDragModel");
@@ -287,7 +287,7 @@ PDRSolver::PDRSolver(const std::string& caseDir, std::ostream& log) : XiSolver(c
     {
         std::string fuelFile = combustionDict_.get<std::string>("fuelFile");
         if (!fuelFile.empty() && fuelFile[0] != '/') fuelFile = case_.dir() + "/" + fuelFile;
-        static io::Dictionary fuelDict;
+        thread_local io::Dictionary fuelDict;
         fuelDict = io::readDictionary(fuelFile, po);
         const io::Dictionary* sc = fuelDict.findDict("SCOPECoeffs");
         const io::Dictionary& c = sc ? *sc : fuelDict;
@@ -1220,7 +1220,7 @@ void PDRSolver::correctPressurePDR(fv::fvVectorMatrix& UEqn, bool finalInner) {
         const Vec3* ub = U.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
-            if (pf.assignable() || pf.isEmpty()) continue;
+            if (pf.assignable() || pf.isEmpty() || fv::extrapolatesHbyA(*p_, i)) continue;
             const label b0 = pf.boundaryStart();
             parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
         }

@@ -35,6 +35,7 @@
 #include "vela/solvers/buoyant.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/external_coupled.hpp"
+#include "vela/solvers/two_phase_euler.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 #include "vela/thermo/liquid_properties.hpp"
 
@@ -73,6 +74,10 @@ struct ChtMultiRegionSolver::Coupling {
     // humidityTemperatureCoupledMixed: condensation/evaporation on the
     // fluid side's wall (host values, one per face of this patch).
     std::shared_ptr<cht_detail::HumidityWall> humidity;
+    // turbulentTemperatureTwoPhaseRadCoupledMixed: the liquid and vapour
+    // phases of the two-phase Euler region (this one or the neighbour).
+    bool twoPhase = false;
+    int liquid = -1, vapour = -1;
 };
 
 namespace cht_detail {
@@ -127,6 +132,10 @@ struct ChtMultiRegionSolver::Region {
     std::unique_ptr<BuoyantSimpleSolver> simple;
     std::unique_ptr<BuoyantPimpleSolver> pimple;
     BuoyantSolver* fluid = nullptr;
+    // chtMultiRegionTwoPhaseEulerFoam: the region's reacting two-phase Euler
+    // solver; thermo/T below are those of the phase with the coupled walls.
+    std::unique_ptr<TwoPhaseEulerSolver> euler;
+    int coupledPhase = 0;
     // The region's mesh context, thermophysical model and (thermodynamic)
     // pressure: owned below for solid regions, the fluid solver's otherwise.
     fv::FvContext* ctx = nullptr;
@@ -1143,8 +1152,9 @@ std::unique_ptr<fv::FvOption> makeRegionOption(ChtMultiRegionSolver::Region& r, 
 
 }  // namespace
 
-ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostream& log, bool transient)
-    : caseDir_(caseDir), log_(log), transient_(transient) {
+ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostream& log, bool transient,
+                                           bool twoPhaseEuler)
+    : caseDir_(caseDir), log_(log), transient_(transient), twoPhaseEuler_(twoPhaseEuler) {
     cpu0_ = cpuSeconds();
     fv::setRegionCouplingActive(true);
     case_ = std::make_unique<io::Case>(caseDir);
@@ -1179,6 +1189,41 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         const fv::ScopedOptionFactory regionOptions(
             [this, &r](const std::string& n, const std::string& type, const io::Dictionary& d,
                        const fv::OptionsHost& h) { return makeRegionOption(r, regions_, n, type, d, h); });
+        if (twoPhaseEuler_) {
+            // createFluidFields.H: a twoPhaseSystem per fluid region.
+            r.euler = std::make_unique<TwoPhaseEulerSolver>(caseDir, log_, r.name);
+            if (!r.euler->reacting() || r.euler->nPhases() != 2)
+                io::refuse("chtMultiRegionTwoPhaseEulerFoam",
+                           "region " + r.name +
+                               ": the fluid regions need a reacting two-phase system (phaseProperties type "
+                               "...TwoPhaseSystem with two phases)");
+            r.euler->setTurbulenceEveryOuter(true);
+            r.ctx = const_cast<fv::FvContext*>(&r.euler->context());
+            // The phase whose temperature carries the coupled walls.
+            int found = -1;
+            for (int ph = 0; ph < 2; ++ph) {
+                const fv::volScalarField& Tp = r.euler->phaseThermo(ph).T();
+                for (label k = 0; k < Tp.nPatches(); ++k) {
+                    if (Tp.patchField(k).type() == fv::externalWallTemperatureType())
+                        io::refuse("chtMultiRegionTwoPhaseEulerFoam",
+                                   "region " + r.name + ": externalWallHeatFluxTemperature in a two-phase region");
+                    if (!fv::isCoupledTemperatureType(Tp.patchField(k).type())) continue;
+                    if (found >= 0 && found != ph)
+                        io::refuse("chtMultiRegionTwoPhaseEulerFoam",
+                                   "region " + r.name + ": coupled walls on the temperatures of both phases");
+                    found = ph;
+                }
+            }
+            r.coupledPhase = std::max(found, 0);
+            r.thermo = &r.euler->phaseThermo(r.coupledPhase);
+            r.p = &r.thermo->p();
+            for (const Patch& p : r.ctx->patches()) {
+                if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processorCyclic")
+                    io::refuse("multiRegionCoupled", "region " + r.name + ", patch " + p.name + ": " + p.type +
+                                                         " patches in multi-region cases are not supported yet");
+            }
+            continue;
+        }
         if (transient_) {
             r.pimple = std::make_unique<BuoyantPimpleSolver>(caseDir, log_, r.name);
             r.fluid = r.pimple.get();
@@ -1306,58 +1351,117 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             // Settings of the condition: the plain solid-solid form.
             const io::Dictionary& pd = r.thermo->Tdata().patches[static_cast<std::size_t>(i)].dict;
             const std::string where = "region " + r.name + ", patch " + p.name + ": ";
-            const std::string Tnbr = pd.getOrDefault<std::string>("Tnbr", "T");
-            if (Tnbr != "T") io::refuse("coupledTemperature", where + "Tnbr " + Tnbr + " (T is supported)");
-            // The conductivity from the region's own model: solidThermo in a
-            // solid, fluidThermo (the turbulence model's kappaEff) in a fluid.
-            const std::string own = r.solid ? "solidThermo" : "fluidThermo";
-            const std::string kappaMethod = pd.getOrDefault<std::string>("kappaMethod", own);
-            if (kappaMethod != own)
-                io::refuse("coupledTemperature", where + "kappaMethod " + kappaMethod + " in a " +
-                                                     (r.solid ? "solid" : "fluid") + " region (" + own +
-                                                     " is supported)");
-            const bool rad = pf.type() == fv::radCoupledTemperatureType();
+            const bool twoPhase = pf.type() == fv::twoPhaseCoupledTemperatureType();
             bool wantQr = false, wantQrNbr = false, inertia = false;
-            if (rad) {
+            double resistance = 0;
+            int tpLiquid = -1, tpVapour = -1;
+            if (twoPhase) {
+                // compressible::turbulentTemperatureTwoPhaseRadCoupledMixed:
+                // a solid (region solid, kappaMethod solidThermo, Tnbr the
+                // liquid's T) against the liquid of a two-phase Euler region
+                // (region fluid, kappaMethod phaseSystem, Tnbr T), with the
+                // vapour (otherPhase) beside it.
+                const std::string side = pd.get<std::string>("region");
+                if (side != "solid" && side != "fluid")
+                    throw std::runtime_error(where + "region " + side + " (solid or fluid expected)");
+                if ((side == "solid") != r.solid)
+                    throw std::runtime_error(where + "region " + side + " in a " + (r.solid ? "solid" : "fluid") +
+                                             " region");
+                const std::string kappaMethod = pd.get<std::string>("kappaMethod");
+                const std::string own = r.solid ? "solidThermo" : "phaseSystem";
+                if (kappaMethod != own)
+                    io::refuse("coupledTemperature", where + "kappaMethod " + kappaMethod + " (" + own +
+                                                         " is supported in a " + side + " region)");
                 for (const char* key : {"qr", "qrNbr"}) {
                     const std::string q = pd.getOrDefault<std::string>(key, "none");
-                    if (q != "none" && q != "qr")
-                        io::refuse("coupledTemperature", where + key + " " + q + " (qr or none is supported)");
-                    (key[2] == 'N' ? wantQrNbr : wantQr) = q != "none";
+                    if (q != "none") io::refuse("coupledTemperature", where + key + " " + q + " (none is supported)");
                 }
-                inertia = pd.getOrDefault<bool>("thermalInertia", false);
-                if (inertia && parallel::active())
-                    io::refuse("coupledTemperature", where + "thermalInertia true in decomposed runs");
-                for (const char* key : {"alphaAni", "alpha"})
-                    if (const io::Entry* e = pd.findEntry(key)) e->markUsed();
-            }
-            // Contact resistance of thin layers between the regions.
-            std::vector<double> thick, kap;
-            for (const char* key : {"thicknessLayers", "kappaLayers"}) {
-                if (!pd.found(key)) continue;
-                std::vector<double>& v = key[0] == 't' ? thick : kap;
-                for (const io::Token& t : pd.lookupStream(key)) {
-                    if (t.type == io::Token::Type::Scalar) v.push_back(t.scalarValue);
-                    if (t.type == io::Token::Type::Label) v.push_back(static_cast<double>(t.labelValue));
+                if (pd.found("kappa")) pd.findEntry("kappa")->markUsed();
+                const std::string other = pd.get<std::string>("otherPhase");
+                const std::string Tnbr = pd.getOrDefault<std::string>("Tnbr", "T");
+                const Region* euler = nullptr;
+                for (const auto& q : regions_)
+                    if (q->name == mp.sampleRegion) euler = q.get();
+                if (!euler) euler = &r;  // reported below
+                const Region& fr = r.solid ? *euler : r;
+                if (!fr.euler)
+                    io::refuse("coupledTemperature", where + pf.type() +
+                                                         " couples a solid with a two-phase Euler region "
+                                                         "(chtMultiRegionTwoPhaseEulerFoam)");
+                const std::string liquidT = r.solid ? Tnbr : r.thermo->T().name();
+                if (liquidT.rfind("T.", 0) != 0)
+                    throw std::runtime_error(where + "the liquid's temperature should be T.<phase> (" + liquidT + ")");
+                if (!r.solid && Tnbr != "T")
+                    io::refuse("coupledTemperature", where + "Tnbr " + Tnbr + " (T is supported)");
+                tpLiquid = fr.euler->phaseIndex(liquidT.substr(2));
+                tpVapour = fr.euler->phaseIndex(other);
+                if (tpLiquid < 0 || tpVapour < 0 || tpLiquid == tpVapour)
+                    throw std::runtime_error(where + "Tnbr/otherPhase should name the two phases of region " + fr.name);
+            } else {
+                const std::string Tnbr = pd.getOrDefault<std::string>("Tnbr", "T");
+                if (Tnbr != "T") io::refuse("coupledTemperature", where + "Tnbr " + Tnbr + " (T is supported)");
+                // The conductivity from the region's own model: solidThermo in a
+                // solid, fluidThermo (the turbulence model's kappaEff) in a fluid.
+                const std::string own = r.solid ? "solidThermo" : "fluidThermo";
+                const std::string kappaMethod = pd.getOrDefault<std::string>("kappaMethod", own);
+                if (kappaMethod != own)
+                    io::refuse("coupledTemperature", where + "kappaMethod " + kappaMethod + " in a " +
+                                                         (r.solid ? "solid" : "fluid") + " region (" + own +
+                                                         " is supported)");
+                const bool rad = pf.type() == fv::radCoupledTemperatureType();
+                if (rad) {
+                    for (const char* key : {"qr", "qrNbr"}) {
+                        const std::string q = pd.getOrDefault<std::string>(key, "none");
+                        if (q != "none" && q != "qr")
+                            io::refuse("coupledTemperature", where + key + " " + q + " (qr or none is supported)");
+                        (key[2] == 'N' ? wantQrNbr : wantQr) = q != "none";
+                    }
+                    inertia = pd.getOrDefault<bool>("thermalInertia", false);
+                    if (inertia && parallel::active())
+                        io::refuse("coupledTemperature", where + "thermalInertia true in decomposed runs");
+                    for (const char* key : {"alphaAni", "alpha"})
+                        if (const io::Entry* e = pd.findEntry(key)) e->markUsed();
                 }
-                pd.findEntry(key)->markUsed();
-            }
-            // "N(...)" lists start with their size.
-            const auto dropSize = [](std::vector<double>& v, const io::TokenList& ts) {
-                if (!ts.empty() && ts.front().type == io::Token::Type::Label && !v.empty()) v.erase(v.begin());
-            };
-            if (pd.found("thicknessLayers")) dropSize(thick, pd.lookupStream("thicknessLayers"));
-            if (pd.found("kappaLayers")) dropSize(kap, pd.lookupStream("kappaLayers"));
-            if (thick.size() != kap.size())
-                throw std::runtime_error(where + "thicknessLayers and kappaLayers differ in length");
-            double resistance = 0;
-            for (std::size_t k = 0; k < thick.size(); ++k) {
-                if (kap[k] <= 0) throw std::runtime_error(where + "kappaLayers must be positive");
-                resistance += thick[k] / kap[k];
+                // Contact resistance of thin layers between the regions.
+                std::vector<double> thick, kap;
+                for (const char* key : {"thicknessLayers", "kappaLayers"}) {
+                    if (!pd.found(key)) continue;
+                    std::vector<double>& v = key[0] == 't' ? thick : kap;
+                    for (const io::Token& t : pd.lookupStream(key)) {
+                        if (t.type == io::Token::Type::Scalar) v.push_back(t.scalarValue);
+                        if (t.type == io::Token::Type::Label) v.push_back(static_cast<double>(t.labelValue));
+                    }
+                    pd.findEntry(key)->markUsed();
+                }
+                // "N(...)" lists start with their size.
+                const auto dropSize = [](std::vector<double>& v, const io::TokenList& ts) {
+                    if (!ts.empty() && ts.front().type == io::Token::Type::Label && !v.empty()) v.erase(v.begin());
+                };
+                if (pd.found("thicknessLayers")) dropSize(thick, pd.lookupStream("thicknessLayers"));
+                if (pd.found("kappaLayers")) dropSize(kap, pd.lookupStream("kappaLayers"));
+                if (thick.size() != kap.size())
+                    throw std::runtime_error(where + "thicknessLayers and kappaLayers differ in length");
+                for (std::size_t k = 0; k < thick.size(); ++k) {
+                    if (kap[k] <= 0) throw std::runtime_error(where + "kappaLayers must be positive");
+                    resistance += thick[k] / kap[k];
+                }
             }
             if (pd.found("kappa")) pd.findEntry("kappa")->markUsed();  // only read by kappaMethod lookup
+            if (!twoPhase) {
+                const Region* nb = nullptr;
+                for (const auto& q : regions_)
+                    if (q->name == mp.sampleRegion) nb = q.get();
+                if (r.euler || (nb && nb->euler))
+                    io::refuse("coupledTemperature", where + pf.type() +
+                                                         " next to a two-phase Euler region "
+                                                         "(compressible::turbulentTemperatureTwoPhaseRadCoupledMixed "
+                                                         "is supported there)");
+            }
             Coupling c;
             c.patch = i;
+            c.twoPhase = twoPhase;
+            c.liquid = tpLiquid;
+            c.vapour = tpVapour;
             c.wantQr = wantQr;
             c.wantQrNbr = wantQrNbr;
             c.thermalInertia = inertia;
@@ -1484,11 +1588,19 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         rp->kappaB.resize(rp->ctx->nBoundaryFaces());
         Region* r = rp.get();
         if (r->fluid) r->fluid->setBeforeEnergy([this, r] { updateCoupledTemperature(*r); });
+        if (r->euler)
+            r->euler->setBeforeEnergyBoundaries([this, r](int ph) {
+                if (ph == r->coupledPhase) updateCoupledTemperature(*r);
+            });
     }
     // (externalWallHeatFluxTemperature is first updated when the energy
     // equation is assembled: until then its wall keeps the file's value,
     // which the first update relaxes towards.)
     for (auto& rp : regions_) {
+        // chtMultiRegionTwoPhaseEulerFoam: the Euler region's coupled
+        // temperatures keep the file values until the first energy
+        // corrector (the first wall-boiling update sees them).
+        if (rp->euler) continue;
         updateCoupledTemperature(*rp, false);
         rp->thermo->T().correctBoundaryConditions();
     }
@@ -1789,6 +1901,10 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
             if (externalWalls) updateHumidityWall(r, c);
             continue;
         }
+        if (c.twoPhase) {
+            updateTwoPhaseCoupling(r, c);
+            continue;
+        }
         auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(c.patch));
         Region& s = *regions_[static_cast<std::size_t>(c.nbrRegion)];
         if (c.gathered) {
@@ -1999,6 +2115,82 @@ void ChtMultiRegionSolver::updateHumidityWall(Region& r, Coupling& c) {
     mp.refValue().assign(rv);
 }
 
+namespace {
+
+// turbulentTemperatureTwoPhaseRadCoupledMixed, solid side: the liquid's and
+// vapour's alpha kappaEff deltaCoeffs on the fluid's faces (patch-local
+// arrays aL.., indexed by the matched face less nbrStart).
+void twoPhaseSolidSideKernel(label n, label s0, const FvMeshView me, const FvMeshView nb, const label* nbrFace,
+                             label nbrStart, const scalar* kappaB, const scalar* aL, const scalar* kL, const scalar* TL,
+                             const scalar* aV, const scalar* kV, const scalar* TV, scalar* refValue, scalar* refGrad,
+                             scalar* vf) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label f = s0 + k;
+            const label g = nbrFace[k];
+            const label j = g - nbrStart;
+            const scalar KDelta = kappaB[f - me.nInternalFaces] * me.deltaCoeffs[f];
+            const scalar KL = aL[j] * kL[j] * nb.deltaCoeffs[g];
+            const scalar KV = aV[j] * kV[j] * nb.deltaCoeffs[g];
+            const scalar c = TL[j] * KL + TV[j] * KV;
+            const scalar KLV = KL + KV;
+            vf[k] = KLV / (KLV + KDelta);
+            refValue[k] = c / KLV;
+            refGrad[k] = 0;
+        });
+}
+
+// Fluid (liquid) side: the solid's kappa deltaCoeffs and face-cell T, with
+// the vapour's conductance beside it.
+void twoPhaseFluidSideKernel(label n, label s0, const FvMeshView me, const FvMeshView nb, const label* nbrFace,
+                             const scalar* kappaNbr, const scalar* Tnbr, const scalar* aL, const scalar* kL,
+                             const scalar* aV, const scalar* kV, const scalar* TV, scalar* refValue, scalar* refGrad,
+                             scalar* vf) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label f = s0 + k;
+            const label g = nbrFace[k];
+            const scalar KDeltaNbr = kappaNbr[g - nb.nInternalFaces] * nb.deltaCoeffs[g];
+            const scalar TcNbr = Tnbr[nb.owner[g]];
+            const scalar KV = aV[k] * kV[k] * me.deltaCoeffs[f];
+            const scalar KL = aL[k] * kL[k] * me.deltaCoeffs[f];
+            const scalar c = TcNbr * KDeltaNbr + TV[k] * KV;
+            const scalar a = KV + KDeltaNbr;
+            vf[k] = a / (a + KL);
+            refValue[k] = c / a;
+            refGrad[k] = 0;
+        });
+}
+
+}  // namespace
+
+void ChtMultiRegionSolver::updateTwoPhaseCoupling(Region& r, Coupling& c) {
+    fv::volScalarField& T = r.thermo->T();
+    auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(c.patch));
+    Region& s = *regions_[static_cast<std::size_t>(c.nbrRegion)];
+    if (c.gathered)
+        io::refuse("coupledTemperature", "region " + r.name + ": two-phase coupled walls in decomposed runs");
+    if (mp.size() == 0) return;
+    Array<scalar> aL, kL, TL, aV, kV, TV;
+    if (r.solid) {
+        updateBoundaryKappa(r);
+        s.euler->wallPhaseData(c.liquid, c.nbrPatch, aL, kL, TL);
+        s.euler->wallPhaseData(c.vapour, c.nbrPatch, aV, kV, TV);
+        twoPhaseSolidSideKernel(mp.size(), mp.start(), r.ctx->mesh().view(), s.ctx->mesh().view(), c.nbrFace.data(),
+                                s.ctx->patches()[static_cast<std::size_t>(c.nbrPatch)].start, r.kappaB.data(),
+                                aL.data(), kL.data(), TL.data(), aV.data(), kV.data(), TV.data(), mp.refValue().data(),
+                                mp.refGrad().data(), mp.valueFraction().data());
+    } else {
+        updateBoundaryKappa(s);
+        r.euler->wallPhaseData(c.liquid, c.patch, aL, kL, TL);
+        r.euler->wallPhaseData(c.vapour, c.patch, aV, kV, TV);
+        twoPhaseFluidSideKernel(mp.size(), mp.start(), r.ctx->mesh().view(), s.ctx->mesh().view(), c.nbrFace.data(),
+                                s.kappaB.data(), s.thermo->T().internal().data(), aL.data(), kL.data(), aV.data(),
+                                kV.data(), TV.data(), mp.refValue().data(), mp.refGrad().data(),
+                                mp.valueFraction().data());
+    }
+}
+
 // constAnIso solids: kappa/Cp as a tensor, on cells and boundary faces.
 fv::volSymmTensorField ChtMultiRegionSolver::anisotropicAlpha(Region& r) {
     const thermo::FluidThermo& th = *r.thermo;
@@ -2092,6 +2284,10 @@ void ChtMultiRegionSolver::write() {
             r.fluid->writeFieldsRho();
             continue;
         }
+        if (r.euler) {
+            r.euler->writeRegionFields();
+            continue;
+        }
         const io::FieldData Td = r.thermo->TwriteData();
         const io::FieldData pd = toFieldData(*r.p, r.pdata);
         const std::vector<io::FieldData> od = r.options->writeData();
@@ -2127,6 +2323,15 @@ int ChtMultiRegionSolver::run() {
         for (const auto& rp : regions_) {
             if (rp->solid) continue;
             scalar mean = 0, mx = 0;
+            if (rp->euler) {
+                // compressibleMultiRegionCourantNo.H of the two-phase solver
+                // (its relative-velocity number is lost to a shadowed
+                // variable in v1912).
+                mx = rp->euler->chtCourantNumber();
+                log_ << "Courant Number max: " << num(mx) << "\n";
+                co = std::max(co, mx);
+                continue;
+            }
             rp->fluid->courantNumberRho(mean, mx);
             log_ << "Region: " << rp->name << " Courant Number mean: " << num(mean) << " max: " << num(mx) << "\n";
             co = std::max(co, mx);
@@ -2162,6 +2367,8 @@ int ChtMultiRegionSolver::run() {
         time_->increment();
         for (auto& rp : regions_)
             if (rp->fluid) rp->fluid->regionIncrementTime(time_->deltaT());
+        for (auto& rp : regions_)
+            if (rp->euler) rp->euler->regionIncrementTime(time_->deltaT());
         log_ << "Time = " << time_->timeName() << "\n\n";
         mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
         if (transient_) {
@@ -2169,6 +2376,8 @@ int ChtMultiRegionSolver::run() {
                 if (rp->solid) rp->thermo->storeOldTimes();
             }
         }
+        for (auto& rp : regions_)
+            if (rp->euler) rp->euler->beginStep();
         for (label outer = 0; outer < nOuter; ++outer) {
             const bool finalIter = outer == nOuter - 1;
             for (auto& rp : regions_) {
@@ -2219,6 +2428,13 @@ int ChtMultiRegionSolver::run() {
 // pressure correctors and turbulence: v1912 corrects the turbulence on
 // every outer corrector, whatever turbOnFinalIterOnly says).
 void ChtMultiRegionSolver::solveFluid(Region& r, bool firstOuter, bool finalIter) {
+    if (r.euler) {
+        // solveFluid.H of chtMultiRegionTwoPhaseEulerFoam: fluid.solve(),
+        // fluid.correct(), YEqns, UEqns, EEqns, pEqn, correctKinematics and
+        // correctTurbulence, with the region's PIMPLE settings.
+        r.euler->outerCorrector(finalIter);
+        return;
+    }
     if (r.simple) {
         r.simple->iterate();
         return;

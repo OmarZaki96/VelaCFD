@@ -6,6 +6,8 @@
 // faces, cell results are gathers over the cell's faces.
 #include "vela/solvers/inter.hpp"
 
+#include <algorithm>
+#include <filesystem>
 #include <cmath>
 #include <optional>
 #include <ostream>
@@ -159,7 +161,18 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
     if (!io::caseOverlay()) {
         // Overset: no stencil exists yet (OpenFOAM builds it at the first
         // mesh update), so pcorr is solved as on a plain mesh.
-        if (overset_) ctx_->setOverset(nullptr);
+        if (overset_) {
+            // A restart's flux makes the initial correction matter; v1912
+            // solves it differently (not reproduced yet).
+            if (std::filesystem::exists(std::filesystem::path(case_.dataDir()) / startTimeName_ / "phi")) {
+                const std::vector<scalar> ph = phi_->values().toHost();
+                if (std::any_of(ph.begin(), ph.end(), [](scalar f) { return f != 0; }))
+                    io::refuse("overset", "overInterDyMFoam: starting from a time with a written nonzero flux phi "
+                                          "(a restart) is not supported yet; its initial flux correction does not "
+                                          "match OpenFOAM v1912");
+            }
+            ctx_->setOverset(nullptr);
+        }
         correctPhiInitial();
         if (overset_) ctx_->setOverset(overset_);
     }
@@ -231,12 +244,7 @@ void InterSolver::checkSupport() {
                                            " must be Euler or CrankNicolson (or localEuler with a localEuler "
                                            "default) in interFoam cases (backward is not implemented)");
     }
-    if (lts_) {
-        if (parallel::nRanks() > 1 || ctx_->nGhosts() > 0)
-            io::refuse("interFoamLTSCoupled",
-                       "local time stepping (localEuler) in interFoam cases is not "
-                       "implemented yet for decomposed runs or coupled patches");
-    }
+    if (lts_ && parallel::nRanks() > 1) ltsProcs_ = parallel::processorPatches(*polyMesh_, case_.meshExtras());
     // Function objects that assume a single fluid (kinematic pressure,
     // one viscosity) would give wrong numbers.
     if (const io::Dictionary* fos = case_.control().dict.findDict("functions")) {
@@ -262,7 +270,7 @@ void InterSolver::readProperties() {
     po.caseDir = case_.dir();
     const std::string tpFile = case_.dir() + "/constant/transportProperties";
     if (!io::fileExists(tpFile)) throw std::runtime_error(tpFile + " not found");
-    static io::Dictionary tp;  // kept alive for the unread-keyword scan
+    static thread_local io::Dictionary tp;  // kept alive for the unread-keyword scan
     tp = io::readDictionary(tpFile, po);
     io::notices().watch(tp, tpFile, {});
     transportDict_ = &tp;
@@ -436,6 +444,8 @@ void InterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     // initCorrectPhi.H: rAU is written (and read on a restart, or after a
     // refinement, mapped).
     if (motionRAU_) data.push_back(toFieldData(*motionRAU_, dimensions(-1, 3, 1), "calculated"));
+    // Local time stepping: the reciprocal time step (createRDeltaT.H registers it AUTO_WRITE).
+    if (lts_) data.push_back(toFieldData(*rDeltaTField_, dimensions(0, 0, -1)));
 }
 
 // ============================================================== mixture
@@ -900,6 +910,14 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 parallel_for(nc, VELA_LAMBDA(label i) { ai[i] = scalar(0.5) * ai[i] + scalar(0.5) * a10[i]; });
                 parallel_for(nb, VELA_LAMBDA(label i) { ab[i] = scalar(0.5) * ab[i] + scalar(0.5) * a10b[i]; });
                 if (ctx.nGhosts() > 0) alpha1.updateGhosts();
+                // variableHeightFlowRate faces hold the cell value of the
+                // last coefficient update (OpenFOAM evaluates them again
+                // from those coefficients, not from the averaged values).
+                for (label p = 0; p < alpha1.nPatches(); ++p) {
+                    const fv::PatchField<scalar>& pf = alpha1.patchField(p);
+                    if (pf.size() > 0 && pf.type() == "variableHeightFlowRate")
+                        pf.evaluate(alpha1.internal().data(), alpha1.boundary().data());
+                }
                 parallel_for(nf, VELA_LAMBDA(label f) { ap[f] += scalar(0.5) * c[f]; });
             }
         } else {
@@ -1298,11 +1316,26 @@ void InterSolver::setRDeltaT() {
     logScale("Flow time scale min/max");
     if (smoothingCoeff < 1 || nAlphaSpreadIter > 0 || nAlphaSweepIter > 0) {
         std::vector<scalar> h = rDeltaT_.toHost();
-        const std::vector<scalar> a = alpha1_->internal().toHost();
+        const std::vector<scalar> a0 = alpha1_->internal().toHost();
         const PolyMesh& pm = *polyMesh_;
-        if (smoothingCoeff < 1) fv::fvc::smooth(pm, h, smoothingCoeff);
-        if (nAlphaSpreadIter > 0) fv::fvc::spread(pm, h, a, nAlphaSpreadIter, alphaSpreadDiff);
-        if (nAlphaSweepIter > 0) fv::fvc::sweep(pm, ctx.mesh().hostGeometry(), h, a, nAlphaSweepIter, alphaSpreadDiff);
+        h.resize(static_cast<std::size_t>(nc));
+        const std::vector<scalar> a(a0.begin(), a0.begin() + nc);
+        // PolyMesh face numbering (the FvMesh's puts coupled faces after the
+        // internal ones).
+        if (!ltsGeometry_) ltsGeometry_ = std::make_unique<MeshGeometry>(computeGeometry(pm));
+        const MeshGeometry& g = *ltsGeometry_;
+        if (parallel::nRanks() > 1 || ctx.nGhosts() > 0) {
+            // Coupled patches: the waves cross cyclic and processor faces.
+            if (smoothingCoeff < 1) fv::fvc::smooth(pm, h, smoothingCoeff, ltsProcs_, &ctx.mesh().couplings());
+            if (nAlphaSpreadIter > 0)
+                fv::fvc::spread(pm, h, a, nAlphaSpreadIter, alphaSpreadDiff, ltsProcs_, &ctx.mesh().couplings());
+            if (nAlphaSweepIter > 0)
+                fv::fvc::sweep(pm, g, h, a, nAlphaSweepIter, alphaSpreadDiff, ltsProcs_, &ctx.mesh().couplings());
+        } else {
+            if (smoothingCoeff < 1) fv::fvc::smooth(pm, h, smoothingCoeff);
+            if (nAlphaSpreadIter > 0) fv::fvc::spread(pm, h, a, nAlphaSpreadIter, alphaSpreadDiff);
+            if (nAlphaSweepIter > 0) fv::fvc::sweep(pm, g, h, a, nAlphaSweepIter, alphaSpreadDiff);
+        }
         rDeltaT_.assign(h);
     }
     logScale("Smoothed flow time scale min/max");
@@ -1321,11 +1354,16 @@ void InterSolver::setRDeltaT() {
         const scalar n = static_cast<scalar>(nAlphaSubCycles_);
         parallel_for(nc, VELA_LAMBDA(label c) { rs[c] *= n; });
     }
-    // The registered copy that fvm::ddt's localEuler reads (turbulence).
+    // The registered copy that fvm::ddt's localEuler reads (turbulence):
+    // boundary = owner value, coupled faces interpolated.
     {
-        scalar* o = rDeltaTField_->internal().data();
+        rDeltaTField_->setInternal(rDeltaT_);
+        rDeltaTField_->updateGhosts();
+        scalar* ob = rDeltaTField_->boundary().data();
         const scalar* r = rDeltaT_.data();
-        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = r[c]; });
+        const label nInt = v.m.nInternalFaces;
+        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = r[v.m.owner[nInt + b]]; });
+        rDeltaTField_->evaluateCoupled();
     }
 }
 

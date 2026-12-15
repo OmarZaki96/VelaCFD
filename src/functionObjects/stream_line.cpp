@@ -51,13 +51,29 @@ std::string fmtG(double v, int precision) {
 
 }  // namespace
 
+int streamLineDirection(const io::Dictionary& dict) {
+    if (dict.findEntry("trackForward")) {
+        if (dict.findEntry("direction")) {
+            throw std::runtime_error(dict.path() + ": give either trackForward or direction, not both");
+        }
+        return dict.get<bool>("trackForward") ? 0 : 1;
+    }
+    if (!dict.findEntry("direction")) return 0;
+    const std::string d = dict.get<std::string>("direction");
+    if (d == "forward") return 0;
+    if (d == "backward") return 1;
+    if (d == "bidirectional") return 2;
+    throw std::runtime_error(dict.path() + "/direction: unknown direction '" + d +
+                             "' (forward, backward or bidirectional)");
+}
+
 StreamLine::StreamLine(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     const std::string file = dict.sourceName();
     const std::string scope = "functions/" + name_;
     fields_ = dict.get<std::vector<std::string>>("fields");
     U_ = dict.getOrDefault<std::string>("U", "U");
-    forward_ = dict.get<bool>("trackForward");
+    direction_ = streamLineDirection(dict);
     lifeTime_ = dict.get<label>("lifeTime");
     const bool hasSub = dict.findEntry("nSubCycle") != nullptr;
     const bool hasLength = dict.findEntry("trackLength") != nullptr;
@@ -121,7 +137,7 @@ StreamLine::StreamLine(Host& host, std::string name, const io::Dictionary& dict)
             seedIds_.push_back(static_cast<label>(k));
         }
     }
-    nSeeds_ = parallel::sum(static_cast<long long>(seeds_.size()));
+    nSeeds_ = parallel::sum(static_cast<long long>(seeds_.size())) * (direction_ == 2 ? 2 : 1);
     cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
     if (parallel::nRanks() > 1) procPatches_ = parallel::processorPatches(host.polyMesh(), host.caseRef().meshExtras());
     for (const Patch& p : host.polyMesh().patches) {
@@ -143,6 +159,7 @@ struct Particle {
     Vec3 x{};
     label cell = -1;
     label life = 0;
+    bool forward = true;
     std::vector<double> samples;
 };
 
@@ -264,7 +281,7 @@ void StreamLine::write() {
                 --p.life;
                 const CellPointInterpolation::Weights w = sample(p);
                 Vec3 U = CellPointInterpolation::interpolate(w, Uc, Up);
-                if (!forward_) U = -U;
+                if (!p.forward) U = -U;
                 const double m = static_cast<double>(mag(U));
                 if (m < 1e-15) return -1;
                 const Vec3 d = U / static_cast<scalar>(m);
@@ -298,18 +315,23 @@ void StreamLine::write() {
     };
 
     std::vector<Particle> active;
+    // Per seed: a backward particle first when bidirectional, as OpenFOAM
+    // v2412 adds them; the halves are separate tracks.
     for (std::size_t k = 0; k < seeds_.size(); ++k) {
-        Particle p;
-        p.id = seedIds_[k];
-        p.x = seeds_[k];
-        p.cell = seedCells_[k];
-        p.life = lifeTime_;
-        active.push_back(std::move(p));
+        for (int half = direction_ == 2 ? 0 : 1; half < 2; ++half) {
+            Particle p;
+            p.id = seedIds_[k];
+            p.x = seeds_[k];
+            p.cell = seedCells_[k];
+            p.life = lifeTime_;
+            p.forward = half == 0 ? false : direction_ != 1;
+            active.push_back(std::move(p));
+        }
     }
     std::vector<Track> tracks;  // in the order the particles stopped here
     for (;;) {
         // Outgoing particles per processor patch: id, x, y, z, life, face
-        // within the patch, number of sample values, sample values.
+        // within the patch, forward flag, number of sample values, sample values.
         std::vector<std::vector<double>> out(procPatches_.size());
         long long moved = 0;
         for (Particle& p : active) {
@@ -322,9 +344,10 @@ void StreamLine::write() {
                 const parallel::ProcessorPatch& pp = procPatches_[i];
                 if (f < pp.start || f >= pp.start + pp.size) continue;
                 std::vector<double>& b = out[i];
-                b.insert(b.end(), {static_cast<double>(p.id), static_cast<double>(p.x.x), static_cast<double>(p.x.y),
-                                   static_cast<double>(p.x.z), static_cast<double>(p.life),
-                                   static_cast<double>(f - pp.start), static_cast<double>(p.samples.size())});
+                b.insert(b.end(),
+                         {static_cast<double>(p.id), static_cast<double>(p.x.x), static_cast<double>(p.x.y),
+                          static_cast<double>(p.x.z), static_cast<double>(p.life), static_cast<double>(f - pp.start),
+                          p.forward ? 1.0 : 0.0, static_cast<double>(p.samples.size())});
                 b.insert(b.end(), p.samples.begin(), p.samples.end());
                 ++moved;
                 break;
@@ -373,10 +396,11 @@ void StreamLine::write() {
                            static_cast<scalar>(b[at + 3]));
                 p.life = static_cast<label>(b[at + 4]);
                 p.cell = mesh.owner[sz(procPatches_[i].start + static_cast<label>(b[at + 5]))];
-                const std::size_t n = static_cast<std::size_t>(b[at + 6]);
-                p.samples.assign(b.begin() + static_cast<std::ptrdiff_t>(at + 7),
-                                 b.begin() + static_cast<std::ptrdiff_t>(at + 7 + n));
-                at += 7 + n;
+                p.forward = b[at + 6] != 0;
+                const std::size_t n = static_cast<std::size_t>(b[at + 7]);
+                p.samples.assign(b.begin() + static_cast<std::ptrdiff_t>(at + 8),
+                                 b.begin() + static_cast<std::ptrdiff_t>(at + 8 + n));
+                at += 8 + n;
                 active.push_back(std::move(p));
             }
         }
