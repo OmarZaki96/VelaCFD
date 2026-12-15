@@ -97,6 +97,27 @@ void clampField(fv::volScalarField& f, scalar lo, scalar hi) {
     f.updateGhosts();
 }
 
+// Device lambdas cannot live in a constructor (nvcc), hence these helpers.
+scalar cellSum(const fv::FvContext& ctx, const fv::volScalarField& f) {
+    const scalar* s = f.internal().data();
+    return parallel_sum<scalar>(ctx.nCells(), VELA_LAMBDA(label c) { return s[c]; });
+}
+
+// out = a * b on cells and boundary faces.
+void multiplyInto(const fv::FvContext& ctx, const fv::volScalarField& a, const fv::volScalarField& b,
+                  fv::volScalarField& out) {
+    const scalar* ac = a.internal().data();
+    const scalar* ab = a.boundary().data();
+    const scalar* bc = b.internal().data();
+    const scalar* bb = b.boundary().data();
+    scalar* oc = out.internal().data();
+    scalar* ob = out.boundary().data();
+    parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { oc[c] = ac[c] * bc[c]; });
+    parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label f) { ob[f] = ab[f] * bb[f]; });
+}
+
+}  // namespace
+
 // Interpolation scheme of each field of the multivariate scheme
 // div(phi,ft_b_ha_hau): "Gauss multivariateSelection { b limitedLinear01 1;
 // ... }" or one scheme for all fields.
@@ -130,29 +151,9 @@ std::vector<fv::InterpScheme> multivariateSchemes(const io::Dictionary& fvScheme
     return out;
 }
 
-// Device lambdas cannot live in a constructor (nvcc), hence these helpers.
-scalar cellSum(const fv::FvContext& ctx, const fv::volScalarField& f) {
-    const scalar* s = f.internal().data();
-    return parallel_sum<scalar>(ctx.nCells(), VELA_LAMBDA(label c) { return s[c]; });
-}
-
-// out = a * b on cells and boundary faces.
-void multiplyInto(const fv::FvContext& ctx, const fv::volScalarField& a, const fv::volScalarField& b,
-                  fv::volScalarField& out) {
-    const scalar* ac = a.internal().data();
-    const scalar* ab = a.boundary().data();
-    const scalar* bc = b.internal().data();
-    const scalar* bb = b.boundary().data();
-    scalar* oc = out.internal().data();
-    scalar* ob = out.boundary().data();
-    parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { oc[c] = ac[c] * bc[c]; });
-    parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label f) { ob[f] = ab[f] * bb[f]; });
-}
-
-}  // namespace
-
 XiSolver::XiSolver(const std::string& caseDir, std::ostream& log, bool movingMesh, bool engineMesh, bool pdr)
-    : CompressibleSolver(caseDir, log, "PIMPLE", false, "", true, movingMesh, true, false, engineMesh), engine_(engineMesh) {
+    : CompressibleSolver(caseDir, log, "PIMPLE", false, "", true, movingMesh, true, false, engineMesh),
+      engine_(engineMesh) {
     const io::Dictionary& d = algorithmDict();
     if (transonic_) io::refuse("PIMPLE", "XiFoam: transonic is not supported yet");
     if (lts_) io::refuse("ddtSchemes", "XiFoam: local time stepping (localEuler) is not supported");
@@ -217,9 +218,9 @@ XiSolver::XiSolver(const std::string& caseDir, std::ostream& log, bool movingMes
         gAlpha_ = static_cast<scalar>(f.get<double>("alpha"));
         gBeta_ = static_cast<scalar>(f.get<double>("beta"));
     } else if (!(pdr && flameSpeedModel_ == "SCOPE")) {
-        io::refuse("combustionProperties",
-                   "laminarFlameSpeedCorrelation " + flameSpeedModel_ + " (constant, Gulders; GuldersEGR and "
-                   "RaviPetersen not yet)");
+        io::refuse("combustionProperties", "laminarFlameSpeedCorrelation " + flameSpeedModel_ +
+                                               " (constant, Gulders; GuldersEGR and "
+                                               "RaviPetersen not yet)");
     }
     // ignition.
     ignite_ = cp.get<bool>("ignite");
@@ -485,7 +486,8 @@ scalar XiSolver::stCorrection(const fv::volScalarField& b, const fv::surfaceScal
     scalar StCorr = 1;
     if (igniting()) {
         const scalar* bc = b.internal().data();
-        const scalar Vk = parallel::sum(parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return (1 - bc[c]) * m.V[c]; }));
+        const scalar Vk =
+            parallel::sum(parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return (1 - bc[c]) * m.V[c]; }));
         if (Vk > kSmall) {
             double Ak = 0;
             const io::Dictionary& cp = combustionDict_;
@@ -511,8 +513,8 @@ scalar XiSolver::stCorrection(const fv::volScalarField& b, const fv::surfaceScal
             const scalar* p1 = dnb.internal().data();
             const scalar* p2 = dn.internal().data();
             const scalar d = dMgb;
-            const scalar AkEst = parallel::sum(parallel_sum<scalar>(
-                nc, VELA_LAMBDA(label c) { return (p1[c] - bc[c] * p2[c] + d) * m.V[c]; }));
+            const scalar AkEst = parallel::sum(
+                parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return (p1[c] - bc[c] * p2[c] + d) * m.V[c]; }));
             const double r = Ak / AkEst;
             StCorr = static_cast<scalar>(std::max(std::min(r, 10.0), 1.0));
             log_ << "StCorr = " << num(StCorr) << "\n";
@@ -549,9 +551,10 @@ void XiSolver::addIgnition(fv::fvScalarMatrix& eqn, const fv::volScalarField& b,
             const scalar* pa = ad.data();
             scalar* D = eqn.ldu().diag().data();
             const label ncl = static_cast<label>(s.cells.size());
-            parallel_for(1, VELA_LAMBDA(label) {
-                for (label i = 0; i < ncl; ++i) D[pc[i]] += pa[i];
-            });
+            parallel_for(
+                1, VELA_LAMBDA(label) {
+                    for (label i = 0; i < ncl; ++i) D[pc[i]] += pa[i];
+                });
         }
     }
 }
@@ -582,8 +585,7 @@ void XiSolver::solveB(bool finalIter) {
         const scalar* bc = b.internal().data();
         const scalar* mc = mgb.internal().data();
         scalar sums[3];
-        sums[0] = parallel_sum<scalar>(
-            nc, VELA_LAMBDA(label c) { return m.V[c] * (bc[c] * (1 - bc[c]) * mc[c]); });
+        sums[0] = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return m.V[c] * (bc[c] * (1 - bc[c]) * mc[c]); });
         sums[1] = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return m.V[c] * (bc[c] * (1 - bc[c])); });
         sums[2] = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return m.V[c]; });
         parallel::sum(sums, 3);
@@ -653,8 +655,7 @@ void XiSolver::solveB(bool finalIter) {
         const scalar* pf = Fi.values().data();
         const scalar* pn = nf.values().data();
         scalar* o = phiSt.values().data();
-        parallel_for(
-            nFaces, VELA_LAMBDA(label f) { o[f] = v.active(f) ? pf[f] * pn[f] : scalar(0); });
+        parallel_for(nFaces, VELA_LAMBDA(label f) { o[f] = v.active(f) ? pf[f] * pn[f] : scalar(0); });
     }
     {
         const fv::surfaceScalarField rf = fv::fvc::interpolate(*rho_);
@@ -768,9 +769,8 @@ void XiSolver::solveB(bool finalIter) {
         const scalar* pn = nf.values().data();
         scalar* o = phiXi.values().data();
         parallel_for(
-            nFaces, VELA_LAMBDA(label f) {
-                o[f] = v.active(f) ? (ps[f] - pq[f] * pn[f]) + pr[f] * pw[f] * pn[f] : scalar(0);
-            });
+            nFaces,
+            VELA_LAMBDA(label f) { o[f] = v.active(f) ? (ps[f] - pq[f] * pn[f]) + pr[f] * pw[f] * pn[f] : scalar(0); });
     }
 
     // Strain rates: sigmat of Ut = U + Su Xi n, sigmas of U and Su n.
@@ -889,8 +889,7 @@ void XiSolver::solveB(bool finalIter) {
             const scalar* p1 = phi_->values().data();
             const scalar* p2 = phiXi.values().data();
             scalar* o = flux.values().data();
-            parallel_for(
-            nFaces, VELA_LAMBDA(label f) { o[f] = p1[f] + p2[f]; });
+            parallel_for(nFaces, VELA_LAMBDA(label f) { o[f] = p1[f] + p2[f]; });
         }
         fv::fvScalarMatrix eqn = fv::fvm::div(flux, Su, schemes_.div("div(phiXi,Su)"), schemes_.grad("grad(Su)"));
         addRhoDdt(eqn, Su);
@@ -964,8 +963,7 @@ void XiSolver::solveB(bool finalIter) {
             const scalar* p1 = phi_->values().data();
             const scalar* p2 = phiXi.values().data();
             scalar* o = flux.values().data();
-            parallel_for(
-            nFaces, VELA_LAMBDA(label f) { o[f] = p1[f] + p2[f]; });
+            parallel_for(nFaces, VELA_LAMBDA(label f) { o[f] = p1[f] + p2[f]; });
         }
         // ddt(rho, Xi) + div(phi + phiXi, Xi) - Sp(div(phiXi), Xi)
         //   == rho R - Sp(rho (R - G), Xi) - Sp(rho max(sigmat - sigmas, 0), Xi)

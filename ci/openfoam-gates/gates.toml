@@ -44,6 +44,13 @@ env = { PYTHON = "${RUNNER_TEMP}/venv/bin/python" }
 estimate = 5
 
 [[gate]]
+name = "newerFormats"
+title = "Newer OpenFOAM case formats (v2412, Foundation)"
+shard = "heat-a"
+script = "tests/io/newer_openfoam_validation.sh"
+estimate = 40
+
+[[gate]]
 name = "solvers-1"
 title = "Solver validation against OpenFOAM (part 1)"
 shard = "solvers-1"
@@ -387,6 +394,13 @@ script = "tests/film/film_validation.sh"
 estimate = 450
 
 [[gate]]
+name = "interFilm"
+title = "compressibleInterFilmFoam (film and VOF transfer) against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/film/inter_film_validation.sh"
+estimate = 30
+
+[[gate]]
 name = "spray"
 title = "Spray (sprayFoam) validation against OpenFOAM"
 shard = "heat-b"
@@ -436,6 +450,13 @@ script = "tests/multiphase/potential_free_surface_dym_openfoam_validation.sh"
 estimate = 120
 
 [[gate]]
+name = "lumpedPoint"
+title = "Lumped point motion (lumpedPointDisplacement) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/solvers/lumped_point_validation.sh"
+estimate = 90
+
+[[gate]]
 name = "waves"
 title = "Wave generation (waveModels, waveMaker, mangroves) validation against OpenFOAM"
 shard = "multiphase-b"
@@ -478,6 +499,13 @@ script = "tests/solvers/general_bc_validation.sh"
 estimate = 90
 
 [[gate]]
+name = "turbulentInflow"
+title = "Synthetic-turbulence inlets (turbulentDFSEMInlet, turbulentDigitalFilterInlet) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/turbulent_inflow_validation.sh"
+estimate = 40
+
+[[gate]]
 name = "cavitating"
 title = "Cavitation (cavitatingFoam)"
 shard = "multiphase-b"
@@ -497,3 +525,10 @@ title = "Expression boundary conditions (exprFixedValue, exprMixed) against Open
 shard = "solvers-2"
 script = "tests/solvers/expr_bc_validation.sh"
 estimate = 3
+
+[[gate]]
+name = "ensemble"
+title = "Ensemble runs (vela ensemble) bit-identical to single runs"
+shard = "solvers-2"
+script = "tests/ensemble/ensemble_validation.sh"
+estimate = 60

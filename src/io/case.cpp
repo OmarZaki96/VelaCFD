@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -106,6 +107,15 @@ ControlDict readControlDict(const std::string& caseDir) {
             if (functionsDictFile().empty()) f.setSourceName("-func");
         }
         c.dict.set("functions", std::move(f), Dictionary::MergeMode::Overwrite);
+    } else if (!c.dict.findEntry("functions")) {
+        // OpenFOAM Foundation: function objects in system/functions when the
+        // controlDict has none.
+        const std::string ff = (fs::path(caseDir) / "system" / "functions").string();
+        if (fileExists(ff)) {
+            Dictionary f = readDictionary(ff, po);
+            f.setSourceName(ff);
+            c.dict.set("functions", std::move(f), Dictionary::MergeMode::Overwrite);
+        }
     }
     const Dictionary& d = c.dict;
     d.readIfPresent("application", c.application);
@@ -176,7 +186,7 @@ std::vector<TimeDir> listTimes(const std::string& caseDir) {
 
 namespace {
 std::string& startTimeOverride() {
-    static std::string name;
+    static thread_local std::string name;
     return name;
 }
 }  // namespace
@@ -184,8 +194,102 @@ std::string& startTimeOverride() {
 void setStartTimeOverride(const std::string& name) { startTimeOverride() = name; }
 
 namespace {
+bool& foundationFlag() {
+    static bool on = false;
+    return on;
+}
+}  // namespace
+
+void setFoundationDialect(bool on) { foundationFlag() = on; }
+bool foundationDialect() { return foundationFlag(); }
+
+namespace {
+// cellZone all | cellZone <name> | cellSet <name> | points (...) -> selectionMode.
+std::string foundationSelection(const Dictionary& d) {
+    std::string out;
+    if (d.found("selectionMode")) return "selectionMode " + toString(d.lookupStream("selectionMode")) + ";\n";
+    if (d.found("cellZone")) {
+        const std::string z = d.get<std::string>("cellZone");
+        return z == "all" ? "selectionMode all;\n" : "selectionMode cellZone;\ncellZone " + z + ";\n";
+    }
+    if (d.found("cellSet")) return "selectionMode cellSet;\ncellSet " + d.get<std::string>("cellSet") + ";\n";
+    if (d.found("points")) return "selectionMode points;\npoints " + toString(d.lookupStream("points")) + ";\n";
+    return "selectionMode all;\n";
+}
+// The entries of `d` except the selection and type ones, as text.
+std::string foundationCopy(const Dictionary& d, std::initializer_list<const char*> skip) {
+    std::string out;
+    for (const Entry* e : d.entries()) {
+        bool s = false;
+        for (const char* k : skip) s = s || e->keyword() == k;
+        if (s) {
+            e->markUsed();
+            continue;
+        }
+        e->markUsed();
+        out += e->isDict() ? e->keyword() + "\n{\n" + e->dict().toString() + "}\n"
+                           : e->keyword() + " " + toString(e->stream()) + ";\n";
+    }
+    return out;
+}
+}  // namespace
+
+FoundationOptions foundationFvOptions(const std::string& caseDir, const std::string& region) {
+    FoundationOptions r;
+    ParseOptions po;
+    po.caseDir = caseDir;
+    const std::initializer_list<const char*> sel = {"type", "libs", "selectionMode", "cellZone", "cellSet", "points"};
+    for (const char* f : {"fvModels", "fvConstraints"}) {
+        for (const char* top : {"constant", "system"}) {
+            fs::path p = fs::path(caseDir) / top;
+            if (!region.empty()) p /= region;
+            p /= f;
+            if (!fs::exists(p)) continue;
+            r.source += (r.source.empty() ? "" : ", ") + std::string(top) + "/" + f;
+            const Dictionary d = readDictionary(p.string(), po);
+            for (const Entry* e : d.entries()) {
+                if (!e->isDict() || e->keyword() == "FoamFile") continue;
+                const Dictionary& o = e->dict();
+                const std::string type = o.getOrDefault<std::string>("type", "");
+                const std::string& n = e->keyword();
+                if (type == "semiImplicitSource" && o.findDict("sources")) {
+                    for (const Entry* fe : o.subDict("sources").entries()) {
+                        if (!fe->isDict()) continue;
+                        const Entry* ex = fe->dict().findEntry("explicit");
+                        const bool vec = ex && ex->isStream() && !ex->stream().empty() && ex->stream()[0].isPunct('(');
+                        r.text += n + "_" + fe->keyword() + "\n{\ntype " + (vec ? "vector" : "scalar") +
+                                  "SemiImplicitSource;\n" + foundationSelection(o) +
+                                  foundationCopy(o, {"type", "libs", "selectionMode", "cellZone", "cellSet", "points",
+                                                     "sources"}) +
+                                  "sources\n{\n" + fe->keyword() + "\n{\n" + fe->dict().toString() + "}\n}\n}\n";
+                    }
+                } else if (type == "meanVelocityForce" || type == "limitTemperature") {
+                    r.text +=
+                        n + "\n{\ntype " + type + ";\n" + foundationSelection(o) + foundationCopy(o, sel) +
+                        (type == "meanVelocityForce" && !o.found("U") && !o.found("fields") ? "fields (U);\n" : "") +
+                        "}\n";
+                } else if (type == "limitPressure") {
+                    for (const auto& [from, to] : {std::pair<const char*, const char*>{"min", "pMin"},
+                                                   {"max", "pMax"},
+                                                   {"minFactor", "pMinFactor"},
+                                                   {"maxFactor", "pMaxFactor"}})
+                        if (o.found(from)) r.pressureControls.emplace_back(to, toString(o.lookupStream(from)));
+                } else if (type == "radiation" &&
+                           fs::exists(fs::path(caseDir) / "constant" / region / "radiationProperties")) {
+                    // the applications run the radiation model of radiationProperties
+                } else {
+                    r.untranslated.push_back(n + " (" + type + ")");
+                }
+            }
+        }
+    }
+    if (!r.text.empty()) r.text = "options\n{\n" + r.text + "}\n";
+    return r;
+}
+
+namespace {
 std::string& functionsOverride() {
-    static std::string text;
+    static thread_local std::string text;
     return text;
 }
 }  // namespace
@@ -194,7 +298,7 @@ void setFunctionsOverride(const std::string& entries) { functionsOverride() = en
 
 namespace {
 std::string& functionsDictFile() {
-    static std::string path;
+    static thread_local std::string path;
     return path;
 }
 }  // namespace
@@ -203,7 +307,7 @@ void setFunctionsDictFile(const std::string& path) { functionsDictFile() = path;
 
 namespace {
 std::shared_ptr<const CaseOverlay>& overlaySlot() {
-    static std::shared_ptr<const CaseOverlay> o;
+    static thread_local std::shared_ptr<const CaseOverlay> o;
     return o;
 }
 }  // namespace
@@ -344,6 +448,13 @@ TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const
     if (!sub.readIfPresent(key, t.model) && !sub.readIfPresent("model", t.model)) t.model = sub.get<std::string>(key);
     sub.readIfPresent("turbulence", t.turbulence);
     sub.readIfPresent("printCoeffs", t.printCoeffs);
+    // OpenFOAM Foundation: the generalised-Newtonian laminar viscosity under
+    // the RAS/LES model; only Newtonian (the plain nu) is supported.
+    std::string viscosityModel = "Newtonian";
+    sub.readIfPresent("viscosityModel", viscosityModel);
+    if (viscosityModel != "Newtonian")
+        refuse("momentumTransport", t.file + ": " + t.simulationType + "/viscosityModel " + viscosityModel +
+                                        " (generalised Newtonian) is not supported; only Newtonian");
     if (const Dictionary* c = sub.findDict(t.model + "Coeffs")) t.coeffs = *c;
     return t;
 }
@@ -367,6 +478,20 @@ void Case::reloadSystem() {
     const std::string solution = (sys / "fvSolution").string();
     fvSchemes_ = fileExists(schemes) ? readDictionary(schemes, parse_) : Dictionary();
     fvSolution_ = fileExists(solution) ? readDictionary(solution, parse_) : Dictionary();
+    // OpenFOAM Foundation's solver modules read PIMPLE for steady runs too;
+    // the SIMPLE applications they map to read it as SIMPLE.
+    if (foundationDialect() && !fvSolution_.findDict("SIMPLE")) {
+        const Dictionary* pimple = fvSolution_.findDict("PIMPLE");
+        const Dictionary* ddt = fvSchemes_.findDict("ddtSchemes");
+        if (pimple && ddt && ddt->getOrDefault<std::string>("default", "") == "steadyState")
+            fvSolution_.set("SIMPLE", Dictionary(*pimple));
+    }
+    // ... and limit the pressure through an fvConstraint (limitPressure).
+    if (foundationDialect()) {
+        const FoundationOptions fo = foundationFvOptions(dir_, region_);
+        const char* algo = fvSolution_.findDict("SIMPLE") ? "SIMPLE" : "PIMPLE";
+        for (const auto& [k, v] : fo.pressureControls) fvSolution_.subDictOrAdd(algo).setText(k, v);
+    }
     notices().watch(fvSchemes_, schemes, fvSchemesRules);
     notices().watch(fvSolution_, solution, fvSolutionRules);
 }
@@ -376,7 +501,17 @@ const PolyMesh& Case::readMesh(bool validate) {
         mesh_ = o->mesh;
         extras_ = o->extras;
     } else {
-        mesh_ = readPolyMesh(polyMeshDir(dataDir_, region_), &extras_, validate);
+        // OpenFOAM reads the mesh from its faces instance: the latest time
+        // directory up to the start time that holds one, else constant.
+        // A case without time directories (a mesh-only utility) reads
+        // constant.
+        std::string start;
+        try {
+            start = startTimeDir(dataDir_, control_).name;
+        } catch (const std::exception&) {
+        }
+        meshDir_ = meshInstanceDir(dataDir_, region_, start);
+        mesh_ = readPolyMesh(meshDir_, &extras_, validate);
     }
     // Every sample point must lie in this mesh (decomposed cases: in some
     // processor's part of it).

@@ -1061,6 +1061,12 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
 // ============================================================== continuity
 
 void CompressibleSolver::solveContinuity() {
+    // OpenFOAM's rhoEqn.solve() looks up solvers/rho(Final) and its diagonal
+    // solver ignores the controls: they count as read.
+    if (const io::Dictionary* sv = case_.fvSolution().findDict("solvers"))
+        for (const char* n : {"rho", "rhoFinal"})
+            if (const io::Entry* e = sv->findEntry(n); e && e->isDict())
+                for (const io::Entry* x : e->dict().entries()) x->markUsed();
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells();
     const FvMeshView m = ctx.mesh().view();

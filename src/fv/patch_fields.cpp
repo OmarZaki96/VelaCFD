@@ -10,6 +10,7 @@
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/expr_patch_fields.hpp"
 #include "vela/fv/jump_cyclic.hpp"
+#include "vela/fv/turbulent_inlet_patch_fields.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/notices.hpp"
@@ -613,7 +614,7 @@ void CoupledPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) co
 
 // ---------------------------------------------------------- factory
 namespace {
-bool regionCoupling = false;
+thread_local bool regionCoupling = false;
 }
 void setRegionCouplingActive(bool active) { regionCoupling = active; }
 
@@ -701,6 +702,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "fixedProfile",
             "outletMappedUniformInlet",
             "uniformNormalFixedValue (vectors)",
+            "turbulentDFSEMInlet",
+            "turbulentDigitalFilterInlet",
             "matchedFlowRateOutletVelocity",
             "inletOutletTotalTemperature",
             "uniformDensityHydrostaticPressure",
@@ -1196,6 +1199,9 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<UniformNormalFixedValuePatchField>(ctx, patchi, spec);
         if (t == "matchedFlowRateOutletVelocity")
             return std::make_unique<MatchedFlowRateOutletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "turbulentDFSEMInlet") return std::make_unique<TurbulentDfsemInletPatchField>(ctx, patchi, spec);
+        if (t == "turbulentDigitalFilterInlet")
+            return std::make_unique<TurbulentDigitalFilterInletPatchField>(ctx, patchi, spec);
         if (t == "freestreamVelocity") return std::make_unique<FreestreamVelocityPatchField>(ctx, patchi, spec);
         if (t == "fluxCorrectedVelocity") return std::make_unique<FluxCorrectedVelocityPatchField>(ctx, patchi, spec);
         if (t == "partialSlip") return std::make_unique<PartialSlipPatchField>(ctx, patchi, spec);
@@ -1232,7 +1238,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "pressureInletVelocity" || t == "pressureInletUniformVelocity" ||
             t == "pressureDirectedInletVelocity" || t == "pressureDirectedInletOutletVelocity" ||
             t == "pressureNormalInletOutletVelocity" || t == "uniformNormalFixedValue" ||
-            t == "matchedFlowRateOutletVelocity" || t == "JohnsonJacksonParticleSlip")
+            t == "matchedFlowRateOutletVelocity" || t == "turbulentDFSEMInlet" || t == "turbulentDigitalFilterInlet" ||
+            t == "JohnsonJacksonParticleSlip")
             wrongRank<T>(t, p, "vector");
     }
     std::string list;

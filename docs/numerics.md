@@ -234,6 +234,26 @@ OpenFOAM v1912 unless noted:
   `tas`..`tae`, decelerating over `tds`..`tde`) and whose gas mass `ams`
   changes with the patch flux each time step; `ams` is written back for
   restarts. As in v1912 the flux is summed over each processor's own faces.
+- `turbulentDFSEMInlet` (synthetic eddies, Poletto et al.): the mean
+  profile `U` plus the fluctuations of eddies seeded in a box of half-width
+  `max sigma_x` around the patch, rescaled to the flow rate of the area-mean
+  velocity. `R`, `L` and `U` are patch entries or are read from
+  `constant/boundaryData/<patch>/` (`mapMethod nearestCell`). The eddies
+  are drawn from v1912's random stream (seed 123456), so a case gets
+  v1912's inlet to round-off; as in v1912 they are seeded afresh at a
+  restart. Serial runs only; `planarInterpolation` and `writeEddies` are
+  refused.
+- `turbulentDigitalFilterInlet` (`digitalFilter`/`DFM` and
+  `reducedDigitalFilter`/`forwardStepwise`/`FSM`): Gaussian random numbers
+  on a `planeDivisions` grid, filtered over `L` (time steps and grid cells),
+  correlated with the Lund-Wu-Squires factor of `R` and added to `UMean`,
+  rescaled to `UMean`'s flow rate. v1912's random stream (seed 1234) and
+  quirks are kept: face i takes the grid cell of patch point i; the
+  forward-stepwise blend has no effect (v1912 assigns it to a temporary);
+  `isContinuous` writes the random boxes for restarts. Where v1912 would
+  read past its grid (a patch point on the far edge), the face takes the
+  last grid row and a notice says so. Serial runs only; `nearestCell`
+  mapping of `constant/boundaryData` only.
 - `mapped` on `mappedPatch`/`mappedWall` patches (recycling inlets): the
   field in the cells containing the face centres moved by the patch offset
   (`sampleMode nearestCell`, `interpolationScheme cell`; offsetMode uniform,

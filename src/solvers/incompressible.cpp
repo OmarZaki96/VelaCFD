@@ -5,7 +5,6 @@
 // momentum assembly, and the Rhie-Chow pressure corrector (simpleFoam and
 // pimpleFoam pEqn.H). Every field operation is a device kernel.
 #include "vela/solvers/incompressible.hpp"
-#include "vela/solvers/engine_motion.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -29,6 +28,7 @@
 #include "vela/parallel/split_ami.hpp"
 #include "vela/solvers/body_motion.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/engine_motion.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
 
 namespace vela::solvers {
@@ -87,6 +87,7 @@ RunTime::RunTime(const io::ControlDict& control, double startTime, long long sta
         dt_ = dt0_ = control_.deltaT;
     }
     name_ = io::timeName(t_ * userScale_, control_);
+    fv::setRelaxationTime(t_ * userScale_);
 }
 
 bool RunTime::running() const { return t_ < control_.endTime - 0.5 * dt_; }
@@ -125,6 +126,7 @@ void RunTime::increment() {
     lastDt_ = dt_;
     t_ += dt_;
     ++index_;
+    fv::setRelaxationTime(t_ * userScale_);
     // Snap to round-off of the time name, as OpenFOAM does for clean names.
     name_ = io::timeName(t_ * userScale_, control_);
     writeTime_ = false;
@@ -442,7 +444,13 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
          !(compressible_ && algorithm_ != "SIMPLE" && (setup_.pressureName == "p" || setup_.twoPhase)))) {
         const io::Dictionary* ad = fvSol.findDict(algorithm_);
         if (!ad) throw std::runtime_error("fvSolution: missing " + algorithm_ + " dictionary");
-        if (ad->found("pRefCell")) {
+        // OpenFOAM Foundation's pressureReference asks for a level only
+        // when the fluid is incompressible: a transient compressible closed
+        // domain runs without one.
+        const bool foundationNoRef = io::foundationDialect() && compressible_ && algorithm_ != "SIMPLE" &&
+                                     !ad->found("pRefCell") && !ad->found("pRefPoint");
+        if (foundationNoRef) {
+        } else if (ad->found("pRefCell")) {
             // Decomposed runs: the cell index refers to processor 0's mesh,
             // as in OpenFOAM.
             pRefCell_ = ad->get<label>("pRefCell");
@@ -483,7 +491,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             throw std::runtime_error("fvSolution/" + algorithm_ +
                                      ": p needs a reference level; set pRefCell or pRefPoint, and pRefValue");
         }
-        pRefValue_ = ad->get<scalar>("pRefValue");
+        if (!foundationNoRef) pRefValue_ = ad->get<scalar>("pRefValue");
     }
 
     io::TransportProperties tp;

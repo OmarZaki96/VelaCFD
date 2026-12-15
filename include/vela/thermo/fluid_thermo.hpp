@@ -520,6 +520,8 @@ public:
     void setEnergyFrom(const fv::volScalarField& T);
     // Cv(p, T) on cells and boundary faces.
     void Cv(Array<scalar>& cells, Array<scalar>& boundary) const;
+    // Cp(p, T) on cells and boundary faces.
+    void Cp(Array<scalar>& cells, Array<scalar>& boundary) const;
     // heRhoThermo's density (null for hePsiThermo).
     const fv::volScalarField* rhoField() const { return rho_.get(); }
 

@@ -27,6 +27,12 @@
 
 namespace vela::solvers {
 
+// Per-field interpolation schemes of a multivariate convection term:
+// "Gauss multivariateSelection { field scheme; ... }" or one scheme for all
+// of `names` (src/solvers/xi.cpp).
+std::vector<fv::InterpScheme> multivariateSchemes(const io::Dictionary& fvSchemes, const std::string& term,
+                                                  const std::vector<std::string>& names);
+
 // Old-time levels of a field as OpenFOAM keeps them: the old level is
 // created by its first use (a copy of the field then), shifted at each new
 // time step, and the old-old level is created by its first use (a copy of

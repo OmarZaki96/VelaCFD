@@ -107,6 +107,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
+  src/fv/turbulent_inlet_patch_fields.cpp
   src/fv/expr_patch_fields.cpp
   src/fv/free_surface_patch_fields.cpp
   src/fv/wave_models.cpp
@@ -168,6 +169,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/potential_free_surface.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
+  src/solvers/lumped_point_movement.cpp
   src/solvers/wave_maker.cpp
   src/solvers/engine_motion.cpp
   src/solvers/engine.cpp
@@ -413,7 +415,10 @@ if(VELA_ENABLE_MPI)
 endif()
 
 if(VELA_ENABLE_CUDA)
-  target_compile_definitions(vela PUBLIC VELA_ENABLE_CUDA)
+  # Per-thread default streams: the cases of an ensemble run (one host
+  # thread each) launch on their own streams and overlap on the GPU. A
+  # single case behaves as before (one thread, one stream, same order).
+  target_compile_definitions(vela PUBLIC VELA_ENABLE_CUDA CUDA_API_PER_THREAD_DEFAULT_STREAM=1)
   target_link_libraries(vela PUBLIC CUDA::cudart_static)
   target_compile_options(vela PUBLIC
     $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda --expt-relaxed-constexpr>)

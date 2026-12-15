@@ -11,11 +11,16 @@
 //
 // Control: the same case with nu moved by one unit in the last place must
 // give different bits, which shows the comparison can see a 1-ULP change.
+//
+// Ensembles (`vela ensemble`): the same cases run at the same time on four
+// host threads (each with its own stream, pools and graph caches) must give
+// the bits of the runs made one after the other.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <sstream>
+#include <thread>
 
 #include "solver_test_util.hpp"
 #include "vela/solvers/incompressible.hpp"
@@ -126,11 +131,35 @@ void testRepeatable(bool les) {
     CHECK(!sameBits(a, c));
 }
 
+void testConcurrent() {
+    struct Job {
+        double nu;
+        bool les;
+    };
+    const std::vector<Job> jobs = {{0.01, false}, {0.02, false}, {1e-4, true}, {0.01, false}};
+    std::vector<Result> alone, together(jobs.size());
+    for (std::size_t i = 0; i < jobs.size(); ++i) {
+        TempDir d("ensembleAlone" + std::to_string(i));
+        alone.push_back(runCavity(d.str(), jobs[i].nu, jobs[i].les));
+    }
+    std::vector<std::thread> pool;
+    for (std::size_t i = 0; i < jobs.size(); ++i)
+        pool.emplace_back([&, i] {
+            TempDir d("ensembleTogether" + std::to_string(i));
+            together[i] = runCavity(d.str(), jobs[i].nu, jobs[i].les);
+        });
+    for (auto& t : pool) t.join();
+    for (std::size_t i = 0; i < jobs.size(); ++i) CHECK(sameBits(alone[i], together[i]));
+    // Control: different cases stay different.
+    CHECK(!sameBits(together[0], together[1]));
+}
+
 }  // namespace
 
 static void run() {
     testRepeatable(false);
     testRepeatable(true);
+    testConcurrent();
 }
 
 VELA_TEST_MAIN(run)

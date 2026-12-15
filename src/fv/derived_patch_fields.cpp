@@ -437,13 +437,16 @@ FanPressurePatchField::FanPressurePatchField(const FvContext& ctx, label patchi,
         for (std::size_t i = 0; i < p0File_.size(); ++i)
             p0File_[i] = static_cast<double>(p0.size() == 1 ? p0[0] : p0[i]);
     }
+    // v2412 also takes the curve as a Function1 `fanCurve` when there is no
+    // `file`; the v1912 file/readerType/outOfBounds form is read below.
+    if (!d.found("file") && d.found("fanCurve")) fanCurve_ = Function1<scalar>::New("fanCurve", d);
     const std::string reader = d.getOrDefault<std::string>("readerType", "openFoam");
     if (reader != "openFoam") io::refuse("fanPressure", where + ": readerType " + reader + " (openFoam is supported)");
     if (d.found("hasHeaderLine")) d.lookupStream("hasHeaderLine");  // csv reader only
     const std::string ob = d.getOrDefault<std::string>("outOfBounds", "clamp");
     if (ob != "clamp" && ob != "warn")
         io::refuse("fanPressure", where + ": outOfBounds " + ob + " (clamp and warn are supported)");
-    std::string file = d.get<std::string>("file");
+    std::string file = fanCurve_ ? std::string() : d.get<std::string>("file");
     const std::string caseDir = io::notices().caseDir().empty() ? "." : io::notices().caseDir();
     bool expanded = false;
     for (const char* var : {"${FOAM_CASE}", "$FOAM_CASE", "<case>"}) {
@@ -461,7 +464,7 @@ FanPressurePatchField::FanPressurePatchField(const FvContext& ctx, label patchi,
         }
     }
     if (!expanded && !file.empty() && file[0] != '/') file = caseDir + "/" + file;
-    curve_ = readTableFile(file, where);
+    if (!fanCurve_) curve_ = readTableFile(file, where);
     const std::string dir = d.get<std::string>("direction");
     if (dir != "in" && dir != "out") throw std::runtime_error(where + ": direction " + dir + " (in or out)");
     dir_ = dir == "in" ? -1 : 1;
@@ -487,7 +490,8 @@ void FanPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
     }
     double flowRate = dir_ * q;
     if (nonDimensional_) flowRate = 120.0 * flowRate / (pi * pi * pi) / (dm_ * dm_ * dm_) / rpm_;
-    double pdFan = interpolateTable(curve_, std::max(flowRate, 0.0));
+    double pdFan = fanCurve_ ? static_cast<double>(fanCurve_->value(std::max(flowRate, 0.0)))
+                             : interpolateTable(curve_, std::max(flowRate, 0.0));
     if (nonDimensional_) pdFan = pdFan * (pi * pi * pi * pi) * (dm_ * rpm_) * (dm_ * rpm_) / 1800;
     std::vector<scalar> p0(p0File_.size());
     for (std::size_t i = 0; i < p0.size(); ++i) p0[i] = static_cast<scalar>(p0File_[i] - dir_ * pdFan);
@@ -1032,6 +1036,12 @@ FlowRateInletVelocityPatchField::FlowRateInletVelocityPatchField(const FvContext
                                                                  const PatchFieldSpec<Vec3>& spec)
     : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "flowRateInletVelocity") {
     const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "flowRateInletVelocity");
+    // Newer releases shape the inlet profile (Foundation laminarBL /
+    // turbulentBL, v2412 a Function1); v1912's is uniform.
+    if (d.found("profile"))
+        io::refuse("flowRateInletVelocity", "patch " + patchName(ctx, patchi) + ": flowRateInletVelocity profile " +
+                                                io::toString(d.lookupStream("profile")) +
+                                                " is not supported (the velocity is uniform over the patch)");
     const std::string& pn = patchName(ctx, patchi);
     if (d.found("volumetricFlowRate")) {
         flowRate_ = Function1<scalar>::New("volumetricFlowRate", d);
@@ -1188,8 +1198,7 @@ PatchFieldSpec<scalar> totalFlowRateSpec(const PatchFieldSpec<scalar>& spec) {
 }
 }  // namespace
 
-TotalFlowRateAdvectiveDiffusivePatchField::TotalFlowRateAdvectiveDiffusivePatchField(const FvContext& ctx,
-                                                                                     label patchi,
+TotalFlowRateAdvectiveDiffusivePatchField::TotalFlowRateAdvectiveDiffusivePatchField(const FvContext& ctx, label patchi,
                                                                                      const PatchFieldSpec<scalar>& spec)
     : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, totalFlowRateSpec(spec), "totalFlowRateAdvectiveDiffusive") {
     if (spec.dict) {
@@ -1221,11 +1230,11 @@ void TotalFlowRateAdvectiveDiffusivePatchField::updateCoeffs(const PatchUpdateAr
     const scalar* a = alpha->boundary().data() + bstart_;
     const scalar* at = alphat ? alphat->boundary().data() + bstart_ : nullptr;
     if (at) {
-        totalFlowRateKernel<true>(ctx_.mesh().view(), start_, size_, phip, a, at, massFluxFraction_,
-                                  refValue().data(), refGrad().data(), valueFraction().data());
+        totalFlowRateKernel<true>(ctx_.mesh().view(), start_, size_, phip, a, at, massFluxFraction_, refValue().data(),
+                                  refGrad().data(), valueFraction().data());
     } else {
-        totalFlowRateKernel<false>(ctx_.mesh().view(), start_, size_, phip, a, a, massFluxFraction_,
-                                   refValue().data(), refGrad().data(), valueFraction().data());
+        totalFlowRateKernel<false>(ctx_.mesh().view(), start_, size_, phip, a, a, massFluxFraction_, refValue().data(),
+                                   refGrad().data(), valueFraction().data());
     }
 }
 
