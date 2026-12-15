@@ -261,6 +261,13 @@ script = "tests/utilities/thermo_utilities_validation.sh"
 estimate = 2
 
 [[gate]]
+name = "createZones"
+title = "createZones (OpenFOAM 13 zone generators) against stored OpenFOAM 13 zone files"
+shard = "utilities"
+script = "tests/utilities/create_zones_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "postprocessingUtilities"
 title = "Post-processing and miscellaneous utilities (profilingSummary, foamHelp, smapToFoam, engineCompRatio, noise, foamToTetDualMesh) validation against OpenFOAM"
 shard = "utilities"
