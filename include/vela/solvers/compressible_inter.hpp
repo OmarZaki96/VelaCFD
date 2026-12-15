@@ -170,6 +170,7 @@ private:
     bool foundation_ = false, totalInternalEnergy_ = true;
     scalar vDotResidualAlpha_ = 1e-4, pRef_ = 0;
     bool hasPBound_ = false;
+    bool foundationPrghStarted_ = false;  // a pressure corrector has run
     scalar pBound_ = 0;
     std::unique_ptr<fv::surfaceScalarField> alphaRhoPhi1_, alphaRhoPhi2_;
     Array<scalar> contErr1_, contErr2_, e1Old_, e2Old_;

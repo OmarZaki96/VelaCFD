@@ -264,6 +264,13 @@ void CompressibleInterSolver::readThermo() {
             io::refuse("thermophysicalProperties", s.file + ": type " + s.type +
                                                        " is not implemented for compressibleInterFoam phases "
                                                        "(heRhoThermo)");
+        // OpenFOAM 13's eConst/hConst sensible energy is Cv (T - Tref) +
+        // esRef with Tref = Tstd by default (v1912: Cv T). The level matters
+        // where phases exchange mass (VoFCavitation: contErr_i e_i).
+        if (foundation_ && (s.props.capacity == thermo::ThermoProperties::eConst ||
+                            s.props.capacity == thermo::ThermoProperties::hConst) &&
+            s.props.Tref == 0 && s.props.heRef == 0)
+            s.props.Tref = static_cast<scalar>(298.15);
         io::FieldData td = Tdata_;
         td.name = "T." + phase;
         return std::make_unique<thermo::FluidThermo>(*ctx_, std::move(s), std::move(td), *pStatic_);
@@ -836,6 +843,15 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
     fv::volScalarField& p = *p_;
     const std::string pName = p.name();
 
+    // OpenFOAM 13 builds the compressibility matrices (fvm::ddt(p_rgh))
+    // before it stores p_rgh_0, and that updates the conditions that set
+    // their value from U, phi or rho (prghTotalPressure): p_rgh_0 holds the
+    // updated values. In the first corrector of a run the conditions still
+    // count as updated from their construction.
+    if (foundation_) {
+        if (foundationPrghStarted_) p.correctBoundaryConditions();
+        foundationPrghStarted_ = true;
+    }
     // p_rgh as it stands (OpenFOAM's p_rgh_0, taken before the solve; the
     // boundary values before the fixedFluxPressure gradients change).
     const Array<scalar> pRgh0 = p.internal().clone();

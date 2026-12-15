@@ -825,8 +825,11 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
     // includes them: before the predictor and in each corrector.
     Array<scalar> Sp, Su, divU;
     const bool phaseChangeForm = alphaSourceForm_ == AlphaSourceForm::phaseChange;
+    // OpenFOAM 13 evaluates them once, before the predictor and correctors.
+    bool srcOnce = false;
+    if (foundationVoF_) srcOnce = alphaSources(phiCN, Sp, Su, divU);
     if (MULESCorr_) {
-        const bool src = alphaSources(phiCN, Sp, Su, divU);
+        const bool src = foundationVoF_ ? srcOnce : alphaSources(phiCN, Sp, Su, divU);
         // Implicit upwind predictor: ddt(alpha1) + div(phiCN, alpha1) =
         // Su + Sp(Sp + divU) alpha1.
         fv::DivScheme upwind;
@@ -887,7 +890,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
     Array<scalar> alpha10Prev;
     if (phaseChangeForm && MULESCorr_) alpha10Prev = alpha1.internal().clone();
     for (label aCorr = 0; aCorr < nAlphaCorr_; ++aCorr) {
-        const bool src = alphaSources(phiCN, Sp, Su, divU);
+        const bool src = foundationVoF_ ? srcOnce : alphaSources(phiCN, Sp, Su, divU);
         // phir = phic nHatf; alphaPhiUn = flux(phi, alpha1) +
         // flux(-flux(-phir, alpha2), alpha1). driftFluxFoam:
         // flux(phi, alpha1) + flux(phir, alpha1) with phir = flux(Udm).

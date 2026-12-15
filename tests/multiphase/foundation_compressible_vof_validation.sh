@@ -197,6 +197,148 @@ EOF
     } > "$c/0/p_rgh"
 }
 
+# makeChannel dir model endTime: a 2-D channel of water with 5% vapour,
+# below the saturation pressure, fed through total-pressure inlet and outlet
+# (fvModels VoFCavitation with the cavitation model `model`, fvConstraints
+# bound on p).
+makeChannel() {
+    local c=$1 model=$2 endTime=$3
+    mkdir -p "$c/0" "$c/constant" "$c/system"
+    { header dictionary blockMeshDict
+      cat <<'EOF'
+convertToMeters 0.001;
+vertices ((0 0 -0.05) (20 0 -0.05) (20 4 -0.05) (0 4 -0.05) (0 0 0.05) (20 0 0.05) (20 4 0.05) (0 4 0.05));
+blocks (hex (0 1 2 3 4 5 6 7) (40 8 1) simpleGrading (1 1 1));
+boundary
+(
+    inlet { type patch; faces ((0 4 7 3)); }
+    outlet { type patch; faces ((2 6 5 1)); }
+    walls { type wall; faces ((3 7 6 2) (1 5 4 0)); }
+    frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }
+);
+EOF
+    } > "$c/system/blockMeshDict"
+    { header dictionary controlDict
+      cat <<EOF
+solver compressibleVoF;
+startFrom startTime; startTime 0; stopAt endTime; endTime $endTime; deltaT 1e-08;
+writeControl timeStep; writeInterval 5;
+writeFormat ascii; writePrecision 17; writeCompression off; timeFormat general; timePrecision 10;
+adjustTimeStep no;
+EOF
+    } > "$c/system/controlDict"
+    { header dictionary fvSchemes
+      cat <<'EOF'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    default none;
+    div(phi,alpha) Gauss interfaceCompression vanLeer 1;
+    div(rhoPhi,U) Gauss upwind;
+    div(alphaRhoPhi,T) Gauss upwind;
+    div(alphaRhoPhi,e) Gauss upwind;
+    div(rhoPhi,K) Gauss upwind;
+    div(phi,p) Gauss upwind;
+    div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF'
+solvers
+{
+    "alpha.vapour.*" { nCorrectors 5; nSubCycles 1; }
+    "p_rgh.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }
+    "(U|T).*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }
+}
+PIMPLE { nOuterCorrectors 1; nCorrectors 3; nNonOrthogonalCorrectors 0; }
+EOF
+    } > "$c/system/fvSolution"
+    { header dictionary fvConstraints
+      echo "boundp { type bound; field p; min 200; }"
+    } > "$c/system/fvConstraints"
+    { header dictionary fvModels
+      cat <<EOF
+cavitation
+{
+    type compressible::VoFCavitation;
+    model $model;
+    KunzCoeffs { liquid water; pSat 2300; UInf 20; tInf 0.005; Cc 1000; Cv 1000; }
+    MerkleCoeffs { liquid water; pSat 2300; UInf 20; tInf 0.005; Cc 80; Cv 1e-03; }
+    SchnerrSauerCoeffs { liquid water; pSat 2300; n 1.6e+13; dNuc 2.0e-06; Cc 1; Cv 1; }
+}
+EOF
+    } > "$c/constant/fvModels"
+    { header uniformDimensionedVectorField g
+      echo "dimensions [0 1 -2 0 0 0 0]; value (0 -9.81 0);"
+    } > "$c/constant/g"
+    { header dictionary momentumTransport
+      echo "simulationType laminar;"
+    } > "$c/constant/momentumTransport"
+    { header dictionary phaseProperties
+      echo "phases (vapour water); sigma 0.07;"
+    } > "$c/constant/phaseProperties"
+    { header dictionary physicalProperties.vapour
+      cat <<'EOF'
+thermoType
+{
+    type heRhoThermo; mixture pureMixture; transport const; thermo hConst;
+    equationOfState perfectGas; specie specie; energy sensibleInternalEnergy;
+}
+mixture
+{
+    specie { molWeight 18.0153; }
+    thermodynamics { Cp 2080; hf 0; }
+    transport { mu 1.0e-05; Pr 1.0; }
+}
+EOF
+    } > "$c/constant/physicalProperties.vapour"
+    { header dictionary physicalProperties.water
+      cat <<'EOF'
+thermoType
+{
+    type heRhoThermo; mixture pureMixture; transport const; thermo eConst;
+    equationOfState rPolynomial; specie specie; energy sensibleInternalEnergy;
+}
+mixture
+{
+    specie { molWeight 18.0; }
+    equationOfState { C (0.001278 -2.1055e-06 3.9689e-09 4.3772e-13 -2.0225e-16); }
+    thermodynamics { Cv 4195; hf 0; }
+    transport { mu 3.645e-04; Pr 2.289; }
+}
+EOF
+    } > "$c/constant/physicalProperties.water"
+    local fb='frontAndBack { type empty; }'
+    { header volScalarField alpha.vapour
+      echo "dimensions []; internalField uniform 0.05; boundaryField { inlet { type fixedValue; value uniform 0.05; }"
+      echo "outlet { type inletOutlet; inletValue uniform 0.05; value uniform 0.05; } walls { type zeroGradient; } $fb }"
+    } > "$c/0/alpha.vapour"
+    { header volScalarField T
+      echo "dimensions [0 0 0 1 0 0 0]; internalField uniform 300; boundaryField { inlet { type fixedValue; value uniform 300; }"
+      echo "outlet { type inletOutlet; inletValue uniform 300; value uniform 300; } walls { type zeroGradient; } $fb }"
+    } > "$c/0/T"
+    { header volVectorField U
+      echo "dimensions [0 1 -1 0 0 0 0]; internalField uniform (0 0 0); boundaryField {"
+      echo "inlet { type pressureInletOutletVelocity; value uniform (0 0 0); }"
+      echo "outlet { type pressureInletOutletVelocity; value uniform (0 0 0); } walls { type noSlip; } $fb }"
+    } > "$c/0/U"
+    { header volScalarField p
+      echo "dimensions [1 -1 -2 0 0 0 0]; internalField uniform 2000; boundaryField {"
+      echo "inlet { type calculated; value uniform 2000; } outlet { type calculated; value uniform 2000; }"
+      echo "walls { type calculated; value uniform 2000; } $fb }"
+    } > "$c/0/p"
+    { header volScalarField p_rgh
+      echo "dimensions [1 -1 -2 0 0 0 0]; internalField uniform 2000; boundaryField {"
+      echo "inlet { type prghTotalPressure; p0 uniform 2e5; } outlet { type prghTotalPressure; p0 uniform 1500; }"
+      echo "walls { type fixedFluxPressure; } $fb }"
+    } > "$c/0/p_rgh"
+}
+
 addBound() {  # dir
     { header dictionary fvConstraints
       echo "boundp { type bound; field p; min 1e5; }"
@@ -210,7 +352,19 @@ CASES=(
     "liquid liquid 40 80 0.0001 1 no"
     "adaptive liquid 40 80 0.002 0.001 yes"
 )
-endTimeOf() { case $1 in perfectFluid) echo 0.001 ;; bound) echo 0.0005 ;; liquid) echo 0.0001 ;; adaptive) echo 0.002 ;; esac; }
+# VoFCavitation cases: name model endTime
+CAV_CASES=(
+    "cavSchnerrSauer SchnerrSauer 1e-07"
+    "cavKunz Kunz 5e-08"
+    "cavMerkle Merkle 5e-08"
+)
+endTimeOf() {
+    case $1 in
+        perfectFluid) echo 0.001 ;; bound) echo 0.0005 ;; liquid) echo 0.0001 ;; adaptive) echo 0.002 ;;
+        cavSchnerrSauer) echo 1e-07 ;; cav*) echo 5e-08 ;;
+    esac
+}
+fieldsOf() { case $1 in cav*) echo "T U p_rgh alpha.vapour rho" ;; *) echo "$COMPARED" ;; esac; }
 
 setUp() {  # name -> $WORK/<name>
     local name water nx ny et wi adj b
@@ -222,6 +376,14 @@ setUp() {  # name -> $WORK/<name>
         [ "$b" = bound ] && addBound "$WORK/$name"
         return 0
     done
+    local model
+    for spec in "${CAV_CASES[@]}"; do
+        read -r name model et <<< "$spec"
+        [ "$name" = "$1" ] || continue
+        rm -rf "${WORK:?}/$name"
+        makeChannel "$WORK/$name" "$model" "$et"
+        return 0
+    done
     return 1
 }
 
@@ -231,7 +393,7 @@ deltaTs() {  # log -> the deltaT values, one per line
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
-    for name in perfectFluid bound liquid adaptive; do
+    for name in perfectFluid bound liquid adaptive cavSchnerrSauer cavKunz cavMerkle; do
         setUp "$name"
         c=$WORK/$name
         (cd "$c" && blockMesh > log.blockMesh 2>&1 && setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1) ||
@@ -241,7 +403,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         if [ "$name" = adaptive ]; then
             deltaTs "$c/log.foamRun" > "$REF/$name/deltaT"
         else
-            for f in $COMPARED; do gzip -9 -c "$c/$et/$f" > "$REF/$name/$f.gz"; done
+            for f in $(fieldsOf "$name"); do gzip -9 -c "$c/$et/$f" > "$REF/$name/$f.gz"; done
         fi
     done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
@@ -257,20 +419,20 @@ runVela() {  # name
 refDir() {  # name -> an unpacked copy of the reference
     local d=$WORK/ref/$1
     rm -rf "$d"; mkdir -p "$d"
-    for f in $COMPARED; do gunzip -c "$REF/$1/$f.gz" > "$d/$f"; done
+    for f in $(fieldsOf "$1"); do gunzip -c "$REF/$1/$f.gz" > "$d/$f"; done
     echo "$d"
 }
 
 fail=0
 compare() {  # label vela-time-dir ref-name [tol]
-    if python3 "$FIELDS" "$2" "$(refDir "$3")" "${4:-$TOL}" $COMPARED; then
+    if python3 "$FIELDS" "$2" "$(refDir "$3")" "${4:-$TOL}" $(fieldsOf "$3"); then
         echo "PASS $1"
     else
         echo "FAIL $1"; return 1
     fi
 }
 
-for name in perfectFluid bound liquid; do
+for name in perfectFluid bound liquid cavSchnerrSauer cavKunz cavMerkle; do
     setUp "$name"
     runVela "$name"
     tol=$TOL; [ "$name" = liquid ] && tol=$LIQUID_TOL
@@ -305,6 +467,18 @@ if python3 "$FIELDS" "$WORK/bound/0.0005" "$WORK/perfectFluid/0.0005" "$TOL" p_r
     echo "must-fail control PASSED: the comparison cannot see the bound constraint"; fail=1
 else
     echo "PASS must-fail control (bound vs no bound)"
+fi
+
+# Must-fail control: the Schnerr-Sauer vaporisation coefficient Cv 1 -> 1.01
+# must not match the reference.
+rm -rf "$WORK/cavControl"; cp -r "$WORK/cavSchnerrSauer" "$WORK/cavControl"; rm -rf "$WORK/cavControl/1e-07" "$WORK/cavControl/5e-08"
+sed -i 's/Cc 1; Cv 1; }/Cc 1; Cv 1.01; }/' "$WORK/cavControl/constant/fvModels"
+(cd "$WORK/cavControl" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for cavControl"; exit 1; }
+if compare "control (Cv 1.01)" "$WORK/cavControl/1e-07" cavSchnerrSauer > "$WORK/cavControl/compare.log" 2>&1; then
+    cat "$WORK/cavControl/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the cavitation rate"; fail=1
+else
+    echo "PASS must-fail control (cavitation Cv)"
 fi
 
 [ $fail = 0 ] && echo "foundationCompressibleVoF: all cases passed" || { echo "foundationCompressibleVoF: FAILED"; exit 1; }
