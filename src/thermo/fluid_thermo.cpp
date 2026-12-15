@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/patch_fields.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -647,7 +648,9 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::
                 s.valueFraction.assign(n, scalar(1));
                 break;
             default:
-                s.type = pf.type();
+                // A jump cyclic temperature (fixedJump, uniformJump, fan):
+                // energyJump, as OpenFOAM's heBoundaryTypes.
+                s.type = dynamic_cast<const fv::JumpCyclicPatchField*>(&pf) ? "energyJump" : pf.type();
                 break;
         }
     }
@@ -751,6 +754,7 @@ void FluidThermo::initEnergy() {
     scalar* hb = he_->boundary().data();
     parallel_for(nc, VELA_LAMBDA(label c) { hc[c] = mv.cell(c).HE(pc[c], Tc[c]); });
     parallel_for(nb, VELA_LAMBDA(label b) { hb[b] = mv.face(b).HE(pb[b], Tb[b]); });
+    updateEnergyJumps();
     he_->updateGhosts();
     const FvMeshView m = ctx_.mesh().view();
     const label nInt = ctx_.nInternalFaces();
@@ -1092,9 +1096,31 @@ void FluidThermo::correctRho(const Array<scalar>& dCells, const Array<scalar>& d
         });
 }
 
+// v1912 energyJump::updateCoeffs (owner patch): jump = he(p_b, T jump) with
+// the face cells' composition. For an absolute energy scale this is the
+// energy AT the jump temperature, not a difference (hConst: Cp (dT - Tstd)),
+// as in v1912.
+void FluidThermo::updateEnergyJumps() {
+    const MixtureView mv = mixtureView();
+    const scalar* pb = p_.boundary().data();
+    const FvMeshView m = ctx_.mesh().view();
+    for (label i = 0; i < he_->nPatches(); ++i) {
+        auto* hj = dynamic_cast<fv::JumpCyclicPatchField*>(&he_->patchField(i));
+        if (!hj || hj->kind() != fv::JumpCyclicPatchField::Kind::energyJump || !hj->owner() || hj->size() == 0)
+            continue;
+        const auto* tj = dynamic_cast<const fv::JumpCyclicPatchField*>(&T_->patchField(i));
+        if (!tj) continue;
+        const scalar* Tj = tj->jump().data();
+        scalar* hjump = hj->energyJump().data();
+        const label s0 = hj->start(), b0 = hj->boundaryStart();
+        parallel_for(hj->size(), VELA_LAMBDA(label k) { hjump[k] = mv.cell(m.owner[s0 + k]).HE(pb[b0 + k], Tj[k]); });
+    }
+}
+
 void FluidThermo::updateEnergyBoundaries() {
     // Tw.evaluate() of every energy patch, then the energy coefficients.
     T_->correctBoundaryConditions();
+    updateEnergyJumps();
     const MixtureView mv = mixtureView();
     const scalar* pb = p_.boundary().data();
     const scalar* Tb = T_->boundary().data();

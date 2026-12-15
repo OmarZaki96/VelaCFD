@@ -21,6 +21,8 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/fv/mesh_motion.hpp"
+#include "vela/utilities/topo_sources.hpp"
 
 namespace fs = std::filesystem;
 
@@ -155,6 +157,28 @@ void readCoordinateSystem(const io::Dictionary& cs, Vec3& origin, Vec3& e1, Vec3
 
 // ============================================================== selection
 
+struct CellSelection::Geometric {
+    struct Step {
+        const io::Dictionary* dict = nullptr;
+        const io::Dictionary* info = nullptr;  // the source's entries
+        std::string action, source;
+        std::unique_ptr<SolidBodyMotionFunction> motion;
+    };
+    const io::Dictionary* selection = nullptr;
+    std::vector<Step> steps;
+    MeshGeometry geometry;  // the polyMesh's (OpenFOAM's cell centres)
+    bool moving = false;
+    double time = 0;
+};
+
+namespace {
+// The moving geometric selections read while one option is built
+// (FvOptions::build collects them for the option).
+thread_local std::vector<CellSelection*>* movingSelectionsSlot = nullptr;
+std::vector<CellSelection*>*& currentMovingSelections() { return movingSelectionsSlot; }
+}  // namespace
+
+
 void CellSelection::read(const io::Dictionary& dict, const OptionsHost& host) {
     mode = dict.get<std::string>("selectionMode");
     const label nc = host.ctx.nCells();
@@ -189,20 +213,125 @@ void CellSelection::read(const io::Dictionary& dict, const OptionsHost& host) {
         }
         for (label c = 0; c < nc; ++c)
             if (sel[c]) cells.push_back(c);
+    } else if (mode == "geometric") {
+        host.log << "    - selecting cells geometrically\n";
+        geometric_ = std::make_unique<Geometric>();
+        Geometric& g = *geometric_;
+        g.selection = &dict.subDict("selection");
+        g.geometry = computeGeometry(host.polyMesh);
+        for (const io::Entry* e : g.selection->entries()) {
+            if (!e->isDict()) continue;
+            e->markUsed();
+            const io::Dictionary& sd = e->dict();
+            Geometric::Step st;
+            st.dict = &sd;
+            st.action = sd.get<std::string>("action");
+            if (st.action == "new") st.action = "use";
+            if (st.action != "use" && st.action != "add" && st.action != "subtract" && st.action != "subset" &&
+                st.action != "invert" && st.action != "ignore")
+                io::refuse("fvOptions", sd.path() + "/action: " + st.action +
+                                            " is not supported (use, add, subtract, subset, invert, ignore)");
+            if (st.action != "invert" && st.action != "ignore") {
+                st.source = sd.get<std::string>("source");
+                // OpenFOAM's short source names (box, cylinder, ...).
+                if (st.source.size() < 6 || st.source.compare(st.source.size() - 6, 6, "ToCell") != 0)
+                    st.source += "ToCell";
+                if (utilities::topoSourceKind(st.source) != utilities::SetKind::cell)
+                    io::refuse("fvOptions", sd.path() + "/source: " + st.source + " is not a cell source");
+                st.info = sd.findDict("sourceInfo") ? &sd.subDict("sourceInfo") : &sd;
+                if (st.info->found("solidBodyMotionFunction")) {
+                    const std::string fn = st.info->get<std::string>("solidBodyMotionFunction");
+                    if (st.source != "boxToCell" && st.source != "rotatedBoxToCell" && st.source != "sphereToCell" &&
+                        st.source != "cylinderToCell")
+                        io::refuse("fvOptions", sd.path() + ": a moving " + st.source +
+                                                    " is not supported (box, rotatedBox, sphere and cylinder "
+                                                    "sources can move)");
+                    st.motion = SolidBodyMotionFunction::New(fn, *st.info);
+                    g.moving = true;
+                }
+            }
+            g.steps.push_back(std::move(st));
+        }
+        selectGeometric(host);
+        g.time = host.time ? host.time() : 0.0;
+        if (g.moving && currentMovingSelections()) currentMovingSelections()->push_back(this);
     } else {
-        io::refuse("fvOptions",
-                   dict.path() + ": selectionMode " + mode + " is not supported (all, cellZone, cellSet, points)");
+        io::refuse("fvOptions", dict.path() + ": selectionMode " + mode +
+                                    " is not supported (all, cellZone, cellSet, points, geometric)");
     }
     for (label c : cells)
         if (c < 0 || c >= nc) throw std::runtime_error(dict.path() + ": selected cell index out of range");
+    setVolume(host);
+    host.log << "    - selected " << cells.size() << " cell(s) with volume " << fmtNum(host, V) << "\n";
+}
+
+void CellSelection::setVolume(const OptionsHost& host) {
     const auto& vol = host.ctx.mesh().hostGeometry().cellVolumes;
     double sum = 0;
     for (label c : cells) sum += vol[c];
     V = static_cast<scalar>(sum);
     globalSumInPlace(&V);  // over all processes of a decomposed run
     dev.assign(cells);
-    host.log << "    - selected " << cells.size() << " cell(s) with volume " << fmtNum(host, V) << "\n";
 }
+
+// OpenFOAM's cellBitSet::select: the steps in order on a cell bit set.
+void CellSelection::selectGeometric(const OptionsHost& host) {
+    Geometric& g = *geometric_;
+    const label nc = host.ctx.nCells();
+    std::vector<char> result(static_cast<std::size_t>(nc), 0), sel;
+    utilities::TopoContext tc;
+    tc.mesh = &host.polyMesh;
+    tc.extras = &host.extras;
+    tc.geometry = &g.geometry;
+    tc.polyMeshDir = io::meshInstanceDir(host.caseDir, host.region, host.startTime);
+    tc.timeDir = host.dir(host.startTime);
+    const double t = host.time ? host.time() : 0.0;
+    std::vector<Vec3> moved;
+    for (const Geometric::Step& st : g.steps) {
+        if (st.action == "ignore") continue;
+        if (st.action == "invert") {
+            for (char& r : result) r = !r;
+            continue;
+        }
+        tc.cellCentres = nullptr;
+        if (st.motion) {
+            const RigidTransform tr = st.motion->transformation(t);
+            moved.resize(g.geometry.cellCentres.size());
+            for (std::size_t c = 0; c < moved.size(); ++c) moved[c] = tr.apply(g.geometry.cellCentres[c]);
+            tc.cellCentres = &moved;
+        }
+        utilities::applyTopoSource(st.source, *st.info, tc, sel);
+        if (st.action == "use") {
+            result = sel;
+        } else if (st.action == "add") {
+            for (label c = 0; c < nc; ++c) result[c] = result[c] || sel[c];
+        } else if (st.action == "subtract") {
+            for (label c = 0; c < nc; ++c) result[c] = result[c] && !sel[c];
+        } else {  // subset
+            for (label c = 0; c < nc; ++c) result[c] = result[c] && sel[c];
+        }
+    }
+    cells.clear();
+    for (label c = 0; c < nc; ++c)
+        if (result[c]) cells.push_back(c);
+}
+
+void CellSelection::update(const OptionsHost& host) {
+    if (!geometric_ || !geometric_->moving || !host.time) return;
+    const double t = host.time();
+    if (t == geometric_->time) return;
+    geometric_->time = t;
+    const scalar V0 = V;
+    selectGeometric(host);
+    setVolume(host);
+    if (fmtNum(host, V0) != fmtNum(host, V))
+        host.log << "    - selected " << cells.size() << " cell(s) with volume " << fmtNum(host, V) << "\n";
+}
+
+CellSelection::CellSelection() = default;
+CellSelection::~CellSelection() = default;
+CellSelection::CellSelection(CellSelection&&) noexcept = default;
+CellSelection& CellSelection::operator=(CellSelection&&) noexcept = default;
 
 void CellSelection::readZone(const std::string& zone, const std::string& where, const OptionsHost& host) {
     mode = "cellZone";
@@ -753,6 +882,11 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
         host_.log << "    Source: " << e->keyword() << "\n";
         std::unique_ptr<FvOption> o;
         const std::string& n = e->keyword();
+        std::vector<CellSelection*> moving;
+        currentMovingSelections() = &moving;
+        struct ResetSlot {
+            ~ResetSlot() { currentMovingSelections() = nullptr; }
+        } resetSlot;
         if (host_.extraOptions) o = host_.extraOptions(n, type, d, host_);
         if (o) {
         } else if (type == "constantHeatTransfer" || type == "variableHeatTransfer" ||
@@ -793,6 +927,19 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
             io::refuse("fvOptions", where + ": " + n + " has type " + type +
                                         ", which VelaCFD does not implement (supported: " + list + ")");
         }
+        currentMovingSelections() = nullptr;
+        if (!moving.empty()) {
+            static const char* const movable[] = {
+                "scalarSemiImplicitSource",   "vectorSemiImplicitSource",   "symmTensorSemiImplicitSource",
+                "scalarFixedValueConstraint", "vectorFixedValueConstraint", "symmTensorFixedValueConstraint"};
+            bool ok = false;
+            for (const char* m : movable) ok = ok || type == m;
+            if (!ok)
+                io::refuse("fvOptions", where + ": " + n + ": a moving geometric selection (solidBodyMotionFunction) "
+                                                     "is supported for semi-implicit sources and fixed-value "
+                                                     "constraints only");
+            o->movingSelections() = std::move(moving);
+        }
         options_.push_back(std::move(o));
     }
     bool accel = false, gravity = false;
@@ -817,6 +964,7 @@ void forField(std::vector<std::unique_ptr<FvOption>>& opts, const std::string& f
         if (!o->isActive()) continue;
         const label fi = o->applyToField(field);
         if (fi < 0) continue;
+        o->updateSelections();
         o->applied()[fi] = true;
         fn(*o, fi);
     }

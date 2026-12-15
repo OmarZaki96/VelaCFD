@@ -150,6 +150,36 @@ void testSingularNeumann() {
     }
 }
 
+// Rows pinned by a 1e15 boundary coefficient (a motion diffusivity of
+// 1/SMALL at a patch) next to ordinary ones: the coarsest GAMG level then
+// has diagonals 15 orders of magnitude apart, which must not be taken for a
+// singular (pure Neumann) matrix and shifted (the shift wrecks the
+// correction of a negative definite matrix).
+void testGamgBadlyScaled() {
+    std::printf("GAMG on a badly scaled SPD matrix:\n");
+    auto p = makeProblem(16, true, 0);
+    for (label c = 0; c < p->h.n / 4; ++c) p->h.diag[c] += scalar(1e15);
+    // Negative definite, as fvm::laplacian assembles it.
+    for (auto* v : {&p->h.diag, &p->h.upper, &p->h.lower})
+        for (auto& a : *v) a = -a;
+    // A smooth solution, which only the coarse levels can correct.
+    std::fill(p->xExact.begin(), p->xExact.end(), scalar(1));
+    p->h.upload(p->A);
+    auto bd = p->h.mul(std::vector<double>(p->xExact.begin(), p->xExact.end()));
+    p->b.assign(bd.begin(), bd.end());
+    for (int sweeps : {1, 30}) {
+        SolverControls c;
+        c.solver = "GAMG";
+        c.smoother = "GaussSeidel";
+        c.tolerance = 0;
+        c.maxIter = sweeps;
+        SolverPerformance perf;
+        const double err = solveAndCheck(*p, c, false, perf);
+        // (The shifted coarsest level left 2.6e-3 after one cycle.)
+        CHECK(err < (sweeps == 1 ? test::tol(1e-8, 1e-3) : test::tol(1e-12, 1e-4)));
+    }
+}
+
 void testAsymmetric() {
     std::printf("Asymmetric convection-diffusion:\n");
     auto p = makeProblem(16, true, 0.6);
@@ -399,6 +429,48 @@ void testKrylovAcceleration() {
     CHECK(perf.converged && perf.solverName == "GAMG");
 }
 
+// solverSelection auto: krylovAcceleration and magnitude face weights from
+// their cell thresholds on, symmetric GAMG systems only.
+void testAutoSelection() {
+    std::printf("solverSelection auto:\n");
+    SolverControls c;
+    c.solver = "GAMG";
+    c.autoKrylovMinCells = 100;
+    c.autoWeightsMinCells = 1000;
+    c.autoKrylovOneVcycle = true;
+    c.autoKrylovSingleSweeps = true;
+    std::string changed;
+    SolverControls f = autoSelectedControls(c, 99, true, &changed);
+    CHECK(!f.krylovAcceleration && f.faceAreaWeights == "directional" && changed.empty());
+    f = autoSelectedControls(c, 100, true, &changed);
+    CHECK(f.krylovAcceleration && f.nVcycles == 1 && f.krylovSingleSweeps && f.faceAreaWeights == "directional");
+    CHECK(changed == "krylovAcceleration");
+    f = autoSelectedControls(c, 1000, true, &changed);
+    CHECK(f.krylovAcceleration && f.faceAreaWeights == "magnitude");
+    CHECK(f.autoKrylovMinCells == 0 && f.autoWeightsMinCells == 0);
+    f = autoSelectedControls(c, 1000, false, &changed);
+    CHECK(!f.krylovAcceleration && f.faceAreaWeights == "directional");
+    // Loose solves (SIMPLE's relTol 0.1) keep GAMG alone.
+    c.relTol = 0.1;
+    f = autoSelectedControls(c, 1000, true, &changed);
+    CHECK(!f.krylovAcceleration && f.faceAreaWeights == "magnitude" && changed == "faceAreaWeights magnitude");
+    c.relTol = 0;
+    // Through makeSolver: the 400-cell problem switches at 100 cells, not at 1000.
+    auto p = makeProblem(20, true, 0, 10);
+    c.tolerance = test::tol(1e-10, 1e-5);
+    for (label minCells : {label(100), label(100000)}) {
+        c.autoKrylovMinCells = minCells;
+        SolverPerformance perf;
+        CHECK(solveAndCheck(*p, c, false, perf) < test::tol(1e-6, 2e-2));
+        CHECK(perf.converged && perf.solverName == (minCells == 100 ? "GAMGPCG" : "GAMG"));
+    }
+    auto q = makeProblem(16, true, 0.6);
+    c.autoKrylovMinCells = 1;
+    SolverPerformance perf;
+    CHECK(solveAndCheck(*q, c, false, perf) < test::tol(1e-6, 2e-2));
+    CHECK(perf.converged && perf.solverName == "GAMG");
+}
+
 // GAMG DIC smoothers (block DIC, see dicSweep): the block schedule orders
 // every cell after its in-block lower neighbours; DICGaussSeidel needs
 // fewer V-cycles than GaussSeidel, and DIC alone, the symmetric cycle of a
@@ -465,8 +537,10 @@ void run() {
     testGamgDic();
     testSymmetric();
     testKrylovAcceleration();
+    testAutoSelection();
     testRelTolAndMaxIter();
     testSingularNeumann();
+    testGamgBadlyScaled();
     testAsymmetric();
     testGamgHierarchy();
     testGamgFused();

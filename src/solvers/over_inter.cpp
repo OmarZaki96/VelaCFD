@@ -360,7 +360,8 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
         fv::fvScalarMatrix pEqn = fv::fvm::laplacian(rAUf, p, lapS, gradP) == divPhiHbyA.internal();
         if (p.needReference() && pRefCell_ >= 0) pEqn.setReference(pRefCell_, cellValue(p, pRefCell_));
-        const bool finalInner = o.finalOuter && o.finalCorrector && finalNonOrth;
+        // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
+        const bool finalInner = o.finalCorrector && finalNonOrth;
         logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
         if (!finalNonOrth) continue;
         const auto fl = pEqn.flux();
