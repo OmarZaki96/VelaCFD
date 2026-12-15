@@ -62,6 +62,10 @@ std::vector<Vec3> readPoints(const std::string& path, bool* binary = nullptr);
 // Read a cellSet/faceSet/pointSet file (constant/polyMesh/sets/<name>).
 std::vector<label> readSetLabels(const std::string& path);
 
+// Read a file laid out as "N ( name { ... } name { ... } )" after its
+// header (boundary and zone files, constant/polyMesh/meshModifiers).
+std::vector<std::pair<std::string, Dictionary>> readNamedDictListFile(const std::string& path);
+
 // Read only the boundary file.
 std::vector<PatchInfo> readBoundary(const std::string& polyMeshDirectory, std::vector<Patch>* patches = nullptr);
 
@@ -75,8 +79,9 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& polyMeshDirectory, c
 
 // Write only the points file into `polyMeshDirectory` (a moving mesh's
 // <time>/polyMesh/points); `location` goes into the header.
+// (`object`: the file name, points0 for a motion solver's initial points.)
 void writePoints(const std::vector<Vec3>& points, const std::string& polyMeshDirectory, const std::string& location,
-                 const WriteOptions& opts = {});
+                 const WriteOptions& opts = {}, const std::string& object = "points");
 
 // Write a cellZones / faceZones / pointZones file (labelsKey cellLabels,
 // faceLabels or pointLabels).

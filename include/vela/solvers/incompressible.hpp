@@ -124,11 +124,16 @@ private:
 
 // What a solver rebuilt on a refined mesh takes over from the solver it
 // replaces (IncompressibleSolver::takeResumeState / resume).
+// dynamicMotionSolverTopoFvMesh: the mesh modifiers and the motion
+// solver's initial points, kept across rebuilds (layer_topology.cpp).
+struct LayerTopology;
+
 struct ResumeState {
     ResumeState();
     ~ResumeState();  // the function-object types are complete there
     std::unique_ptr<RunTime> time;
     std::shared_ptr<MeshRefinement> refinement;
+    std::shared_ptr<LayerTopology> layers;
     std::shared_ptr<const io::CaseOverlay> overlay;
     long long nIterations = 0;
     scalar cumulativeContErr = 0;
@@ -446,6 +451,17 @@ public:
     // CorrectPhi after a topology change: phi from the mapped Uf, made
     // divergence free.
     void correctPhiTopoChange();
+
+    // ---- layer addition/removal (dynamicMotionSolverTopoFvMesh) ----
+    // Reads constant/polyMesh/meshModifiers (a rebuilt solver continues the
+    // previous solver's modifiers and initial points).
+    void createLayerTopology();
+    // Start of a time step (after the time increment): the modifiers'
+    // check on the current points. True if the mesh changed: run() must
+    // return (the solver is rebuilt as for adaptive refinement).
+    bool changeLayerTopology();
+    // Writes the changed mesh (polyMesh, points0) at write times.
+    void writeLayerMesh() const;
     // Fields of the snapshot a rebuilt solver starts from (the written
     // fields plus solver state that is not written, e.g. interFoam's rAU).
     virtual void snapshotExtraData(std::vector<io::FieldData>& /*data*/) const {}
@@ -511,6 +527,9 @@ protected:
         bool overset = false;
         // The solver refines meshes (a dynamicRefineFvMesh).
         bool refiningMesh = false;
+        // The solver adds and removes cell layers
+        // (dynamicMotionSolverTopoFvMesh; pimpleFoam).
+        bool layerChanges = false;
         // An engine mesh (coldEngineFoam, XiEngineFoam): the motion of
         // constant/engineGeometry instead of a dynamicMeshDict.
         bool engineMesh = false;
@@ -653,6 +672,7 @@ protected:
     // in this time step (run() continues it), and the state a rebuild
     // hands over.
     std::shared_ptr<MeshRefinement> refinement_;
+    std::shared_ptr<LayerTopology> layers_;
     bool topoChanged_ = false;
     bool resuming_ = false;
     std::unique_ptr<ResumeState> resumeOut_;

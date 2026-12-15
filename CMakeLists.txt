@@ -52,6 +52,7 @@ set(VELA_HOST_SOURCES
   src/mesh/mapped.cpp
   src/mesh/mesh_to_mesh.cpp
   src/mesh/hex_refinement.cpp
+  src/mesh/layer_addition_removal.cpp
   src/mesh/hexcore_octree.cpp
   src/mesh/layer_addition.cpp
   src/mesh/surface_offset.cpp
