@@ -54,9 +54,11 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <tuple>
 
+#include "field_files.hpp"
 #include "hex_refinement_faces.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/lexer.hpp"
@@ -72,6 +74,53 @@ namespace vela::utilities {
 namespace fs = std::filesystem;
 
 namespace {
+
+// OpenFOAM's refineMesh printEdgeStats: every edge of the mesh sorted into
+// x/y/z aligned (unit vector within 1e-3 of the axis) or other, with the
+// shortest and longest of each (+-GREAT when there are none). Printed at
+// the controlDict writePrecision, as Info is.
+void printEdgeStats(const PolyMesh& m, int precision) {
+    std::vector<std::pair<label, label>> edges;
+    for (label f = 0; f < m.nFaces(); ++f) {
+        const label* v = m.face(f);
+        const label n = m.faceSize(f);
+        for (label k = 0; k < n; ++k) {
+            const label a = v[k], b = v[(k + 1) % n];
+            edges.emplace_back(std::min(a, b), std::max(a, b));
+        }
+    }
+    std::sort(edges.begin(), edges.end());
+    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+    constexpr double great = 1e15, edgeTol = 1e-3;
+    long n[3] = {0, 0, 0};
+    double mn[4] = {great, great, great, great}, mx[4] = {-great, -great, -great, -great};
+    for (const auto& e : edges) {
+        const Vec3& p0 = m.points[static_cast<std::size_t>(e.first)];
+        const Vec3& p1 = m.points[static_cast<std::size_t>(e.second)];
+        double d[3] = {static_cast<double>(p1.x) - p0.x, static_cast<double>(p1.y) - p0.y,
+                       static_cast<double>(p1.z) - p0.z};
+        const double mag = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        for (double& c : d) c /= mag;
+        int k = 3;
+        for (int a = 0; a < 3; ++a)
+            if (std::abs(d[a]) > 1 - edgeTol) {
+                k = a;
+                break;
+            }
+        if (k < 3) ++n[k];
+        mn[k] = std::min(mn[k], mag);
+        mx[k] = std::max(mx[k], mag);
+    }
+    const auto old = std::cout.precision(precision);
+    const long nOther = static_cast<long>(edges.size()) - n[0] - n[1] - n[2];
+    std::cout << "Mesh edge statistics:\n";
+    const char* names[3] = {"x", "y", "z"};
+    for (int a = 0; a < 3; ++a)
+        std::cout << "    " << names[a] << " aligned :  number:" << n[a] << "\tminLen:" << mn[a] << "\tmaxLen:" << mx[a]
+                  << "\n";
+    std::cout << "    other     :  number:" << nOther << "\tminLen:" << mn[3] << "\tmaxLen:" << mx[3] << "\n\n";
+    std::cout.precision(old);
+}
 
 constexpr const char* kTool = "refineMesh";
 
@@ -678,7 +727,18 @@ int runRefineMesh(const std::vector<std::string>& argv) {
         const fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
         const io::ControlDict control = io::readControlDict(caseDir);
         const io::WriteOptions wo = control.writeOptions();
-        const std::string startName = io::timeName(control.startTime, control);
+        // startFrom firstTime/latestTime: that time directory; startTime:
+        // the value itself, whether or not its directory exists.
+        std::string startName = io::timeName(control.startTime, control);
+        double startValue = control.startTime;
+        if (control.startFrom == "firstTime" || control.startFrom == "latestTime") {
+            const auto times = io::listTimes(caseDir);
+            if (!times.empty()) {
+                const io::TimeDir& t = control.startFrom == "firstTime" ? times.front() : times.back();
+                startName = t.name;
+                startValue = t.value;
+            }
+        }
         std::error_code ec;
         for (const auto& e : fs::directory_iterator(root, ec)) {
             if (!e.is_directory()) continue;
@@ -688,7 +748,9 @@ int runRefineMesh(const std::vector<std::string>& argv) {
                 fs::exists(e.path() / regionPath / "polyMesh" / "faces", ec))
                 io::refuse(kTool, "a mesh in time directory " + n);
         }
-        std::cout << "Create time\n\nCreate polyMesh for time = " << startName << "\n\n";
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Create polyMesh for time = " << startName << "\n\n";
         const std::string pmDir = io::polyMeshDir(caseDir, region);
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
@@ -696,6 +758,7 @@ int runRefineMesh(const std::vector<std::string>& argv) {
             if (p.type == "processor" || p.type == "processorCyclic" || p.type == "cyclic" || p.type == "cyclicAMI" ||
                 p.type == "cyclicACMI" || p.type == "cyclicSlip" || p.type == "nonConformalCyclic" || p.type == "wedge")
                 io::refuse(kTool, p.type + " patch " + p.name);
+        printEdgeStats(mesh, control.writePrecision);
 
         // The refinement: cells and directions.
         const D3 X{1, 0, 0}, Y{0, 1, 0}, Z{0, 0, 1};
@@ -706,12 +769,14 @@ int runRefineMesh(const std::vector<std::string>& argv) {
         std::vector<std::vector<D3>> fieldDirs;
         std::vector<std::string> fieldNames;
         bool geometric = false;
-        bool hexPath = false;  // OpenFOAM's hexRef8 refinement
+        bool hexPath = false;      // OpenFOAM's hexRef8 refinement
+        bool globalPrint = false;  // directions prints the global system
+        D3 gNormal, gTan1, gTan2;
         fs::path dp = dictPath.empty() ? root / "system" / regionPath / "refineMeshDict" : fs::path(dictPath);
         if (!dictPath.empty() && dp.is_relative()) dp = root / dp;
         if (!all && !dictPath.empty() && !fs::exists(dp, ec)) throw std::runtime_error("cannot find " + dp.string());
         if (all || !fs::exists(dp, ec)) {
-            std::cout << (all ? "" : "Refinement dictionary refineMeshDict not found\n") << "Refining all cells\n";
+            std::cout << (all ? "" : "Refinement dictionary refineMeshDict not found\n") << "Refining all cells\n\n";
             for (label c = 0; c < mesh.nCells; ++c) cells.push_back(c);
             // The empty direction of a 2-D mesh.
             D3 sum;
@@ -731,25 +796,44 @@ int runRefineMesh(const std::vector<std::string>& argv) {
                     anyEmpty = true;
                 }
             }
-            if (!anyEmpty) {
-                std::cout << "3D case; refining all directions\n";
+            // polyMesh::geometricD: a direction is empty when its component
+            // of the normalised sum of |face area| over the empty patches
+            // exceeds 1e-6 (a 1-D mesh has two).
+            bool emptyDir[3] = {false, false, false};
+            if (anyEmpty) {
+                const double m = std::sqrt(sum.x * sum.x + sum.y * sum.y + sum.z * sum.z);
+                emptyDir[0] = sum.x / m > 1e-6;
+                emptyDir[1] = sum.y / m > 1e-6;
+                emptyDir[2] = sum.z / m > 1e-6;
+            }
+            if (!emptyDir[0] && !emptyDir[1] && !emptyDir[2]) {
+                std::cout << "3D case; refining all directions\n\n";
                 hexPath = true;
             }
             if (!hexPath) {
-                const int emptyAxis = sum.x >= sum.y && sum.x >= sum.z ? 0 : (sum.y >= sum.z ? 1 : 2);
-                const char* names[3] = {"x", "y", "z"};
-                std::vector<int> axes;
-                for (int a : {2, 0, 1})
-                    if (a != emptyAxis) axes.push_back(a);
-                std::cout << "2D case; refining in directions " << names[std::min(axes[0], axes[1])] << ","
-                          << names[std::max(axes[0], axes[1])] << "\n";
-                for (int a : axes) dirs.push_back(a == 0 ? X : (a == 1 ? Y : Z));
+                // OpenFOAM's choice (directions applied normal, tan1, tan2).
+                if (emptyDir[0]) {
+                    std::cout << "2D case; refining in directions y,z\n\n";
+                    dirs = {Z, Y};
+                } else if (emptyDir[1]) {
+                    std::cout << "2D case; refining in directions x,z\n\n";
+                    dirs = {Z, X};
+                } else {
+                    std::cout << "2D case; refining in directions x,y\n\n";
+                    dirs = {X, Y};
+                }
+                std::cout << "Global Coordinate system:\n     normal : (0 0 1)\n     tan1   : (1 0 0)\n     tan2   : "
+                             "(0 1 0)\n\n";
             }
         } else {
             io::ParseOptions po;
             po.caseDir = caseDir;
             const io::Dictionary d = io::readDictionary(dp.string(), po);
-            std::cout << "Refining according to \"" << dp.string() << "\"\n\n";
+            // The bare name, or the -dict value as given (quoted: a fileName).
+            if (dictPath.empty())
+                std::cout << "Refining according to refineMeshDict\n\n";
+            else
+                std::cout << "Refining according to \"" << dictPath << "\"\n\n";
             const std::string setName = d.get<std::string>("set");
             // Three entries with hex topology go to hexRef8 before the
             // coordinate system and the words are looked at (OpenFOAM accepts
@@ -778,7 +862,16 @@ int runRefineMesh(const std::vector<std::string>& argv) {
                 t1 = D3{t1a[0], t1a[1], t1a[2]};
                 t2 = D3{t2a[0], t2a[1], t2a[2]};
             }
-            const D3 nrm = cross(t1, t2);
+            // normalised(tan1 ^ tan2), as directions does.
+            D3 nrm = cross(t1, t2);
+            {
+                const double m = std::sqrt(nrm.x * nrm.x + nrm.y * nrm.y + nrm.z * nrm.z);
+                nrm = m < 1e-150 ? D3{} : D3{nrm.x / m, nrm.y / m, nrm.z / m};
+            }
+            globalPrint = gc && !hexPath;
+            gNormal = nrm;
+            gTan1 = t1;
+            gTan2 = t2;
             bool hasT1 = false, hasT2 = false, hasN = false;
             for (const std::string& w : hexPath || cs == "fieldBased" ? std::vector<std::string>{} : words) {
                 bool* flag = w == "tan1" ? &hasT1 : (w == "tan2" ? &hasT2 : (w == "normal" ? &hasN : nullptr));
@@ -790,6 +883,13 @@ int runRefineMesh(const std::vector<std::string>& argv) {
             if (hasN) dirs.push_back(nrm);
             if (hasT1) dirs.push_back(t1);
             if (hasT2) dirs.push_back(t2);
+            // cellSet(mesh, name) looks for polyMesh/sets from the start time
+            // down to constant: a sets directory in a time directory is
+            // taken from there (not done here).
+            for (const auto& t : io::listTimes(caseDir))
+                if (fs::is_directory(root / t.name / regionPath / "polyMesh" / "sets", ec))
+                    io::refuse(kTool, "cell sets in time directory " + t.name);
+            const std::string setInstance = "constant";
             const fs::path setPath = fs::path(pmDir) / "sets" / setName;
             if (!fs::exists(setPath, ec) && !fs::exists(setPath.string() + ".gz", ec))
                 throw std::runtime_error("cannot find cellSet " + setPath.string());
@@ -799,7 +899,18 @@ int runRefineMesh(const std::vector<std::string>& argv) {
             for (label c : cells)
                 if (c < 0 || c >= mesh.nCells)
                     throw std::runtime_error("cellSet " + setName + ": cell " + std::to_string(c) + " out of range");
-            std::cout << "Read " << cells.size() << " cells from cellSet \"" << setPath.string() << "\"\n\n";
+            std::cout << "Read " << cells.size() << " cells from cellSet \"" << setInstance << "/polyMesh/sets/"
+                      << setName << "\"\n\n";
+            if (globalPrint && !cells.empty()) {
+                const auto vec = [&](const D3& v) {
+                    std::ostringstream o;
+                    o.precision(control.writePrecision);
+                    o << '(' << v.x << ' ' << v.y << ' ' << v.z << ')';
+                    return o.str();
+                };
+                std::cout << "Global Coordinate system:\n     normal : " << vec(gNormal)
+                          << "\n     tan1   : " << vec(gTan1) << "\n     tan2   : " << vec(gTan2) << "\n\n";
+            }
             // (Read only when there are cells to refine.)
             if (!cells.empty())
                 for (const std::string& wn : fieldNames) {
@@ -956,7 +1067,7 @@ int runRefineMesh(const std::vector<std::string>& argv) {
             cellMapOut = w.cellOrigin;
         }
 
-        const std::string outTime = overwrite ? startName : io::timeName(control.startTime + control.deltaT, control);
+        const std::string outTime = overwrite ? startName : io::timeName(startValue + control.deltaT, control);
         fs::path outDir;
         std::string location;
         if (overwrite) {
@@ -968,8 +1079,9 @@ int runRefineMesh(const std::vector<std::string>& argv) {
         }
         io::WriteOptions mo = wo;
         mo.pointsMinPrecision = 0;
+        // instance/polyMesh/sets/name (no region, relative).
         std::cout << "Writing refined cells (" << cells.size() << ") to cellSet \""
-                  << (outDir / "sets" / "refinedCells").string() << "\"\n\n";
+                  << (overwrite ? std::string("constant") : outTime) << "/polyMesh/sets/refinedCells\"\n\n";
         io::writePolyMesh(out, outDir.string(), mo, &ox, location);
         if (ox.cellZones.empty())
             io::writeZones({}, (outDir / "cellZones").string(), "regIOobject", "cellLabels", mo, location);
@@ -990,14 +1102,15 @@ int runRefineMesh(const std::vector<std::string>& argv) {
             const fs::path mapDir = root / outTime / regionPath / "polyMesh";
             fs::create_directories(mapDir, ec);
             const std::string mapLocation = (fs::path(outTime) / regionPath / "polyMesh").string();
-            std::cout << "Writing map from new to old cell to \"" << (mapDir / "cellMap").string() << "\"\n\n";
+            std::cout << "Writing map from new to old cell to \"" << absolutePath(mapDir / "cellMap") << "\"\n\n";
             std::string text = io::fileHeader("labelList", mapLocation, "cellMap", wo,
                                               "From cells in mesh at " + outTime + " to cells in mesh at " + startName);
             io::appendLabelList(text, cellMapOut.data(), cellMapOut.size(), wo);
             text += io::fileFooter();
             io::writeFileContents((mapDir / "cellMap").string(), text, wo.compress);
         }
-        std::cout << "End\n";
+        printEdgeStats(out, control.writePrecision);
+        std::cout << "End\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela refineMesh):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

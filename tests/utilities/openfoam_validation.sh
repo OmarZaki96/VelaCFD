@@ -2882,7 +2882,8 @@ PY
 fi
 
 # Runs both mergeMeshes with the given arguments, in subdirectory <sub> of
-# copies of <dir>, and compares the whole copies (compare_trees.py).
+# copies of <dir>, and compares the whole copies (compare_trees.py) and the
+# logs (compare_logs.py).
 # expect = pass | fail | tutorial (skipped when OpenFOAM itself fails) |
 # refuse (VelaCFD must refuse, whatever OpenFOAM does). A must-fail control gives VelaCFD the arguments in MM_VELA_ARGS instead.
 merge_pair() {  # name dir sub expect args...
@@ -3169,6 +3170,8 @@ refine_pair() {  # name dir sub expect args...
         echo "FAIL $name: vela refineMesh failed:"; tail -3 "$WORK/$name.vela/$sub/log.refineMesh"; fail=1; return; fi
     local res ok=1
     res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.refineMesh) || ok=0
+    [ $ok = 0 ] || res=$(python3 "$HERE/compare_logs.py" "$WORK/$name.of/$sub/log.refineMesh" \
+        "$WORK/$name.vela/$sub/log.refineMesh") || ok=0
     if [ "$expect" != fail ]; then
         if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
         else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
