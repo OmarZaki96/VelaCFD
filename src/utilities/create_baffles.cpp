@@ -655,9 +655,10 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 std::vector<std::string> groups;
                 if (const io::Entry* g = info.dict.findEntry("inGroups", false, false))
                     for (const io::Token& t : g->stream())
-                        if (t.isWord()) groups.push_back(t.text);
+                        if (t.isWord() && t.text != "List<word>") groups.push_back(t.text);
                 if (std::find(groups.begin(), groups.end(), nw.baffle) == groups.end()) groups.push_back(nw.baffle);
-                std::string g = std::to_string(groups.size()) + "(";
+                // (OpenFOAM 13 writes the word list with its type.)
+                std::string g = (io::foundationDialect() ? "List<word> " : "") + std::to_string(groups.size()) + "(";
                 for (std::size_t k = 0; k < groups.size(); ++k) g += (k ? " " : "") + groups[k];
                 info.dict.setText("inGroups", g + ")");
                 info.groups = groups;

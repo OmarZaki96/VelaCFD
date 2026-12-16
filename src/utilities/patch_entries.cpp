@@ -12,6 +12,7 @@
 #include <stdexcept>
 
 #include "vela/core/tensor.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/mesh/coupling.hpp"
 
@@ -47,7 +48,7 @@ std::vector<std::string> readWords(const io::Dictionary& d, const std::string& k
     std::vector<std::string> out;
     if (!d.found(key)) return out;
     for (const io::Token& t : d.lookupStream(key))
-        if (t.isWord() || t.type == io::Token::Type::String) out.push_back(t.text);
+        if ((t.isWord() && t.text != "List<word>") || t.type == io::Token::Type::String) out.push_back(t.text);
     return out;
 }
 
@@ -134,7 +135,8 @@ io::PatchInfo patchEntry(const std::string& name, const io::Dictionary& info, co
     for (const std::string& g : extra)
         if (std::find(groups.begin(), groups.end(), g) == groups.end()) groups.push_back(g);
     if (!groups.empty()) {
-        std::string s = std::to_string(groups.size()) + "(";
+        // (OpenFOAM 13 writes the word list with its type.)
+        std::string s = (io::foundationDialect() ? "List<word> " : "") + std::to_string(groups.size()) + "(";
         for (std::size_t i = 0; i < groups.size(); ++i) s += (i ? " " : "") + groups[i];
         p.dict.setText("inGroups", s + ")");
     }

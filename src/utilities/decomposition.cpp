@@ -40,6 +40,7 @@ extern "C" {
 }
 #endif
 
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
@@ -460,13 +461,24 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                 patch.type = np.type;
                 info.name = np.name;
                 info.type = np.type;
-                info.dict.setText("inGroups", "1(" + np.type + ")");
+                // (OpenFOAM 13 writes the word list with its type.)
+                info.dict.setText("inGroups",
+                                  std::string(io::foundationDialect() ? "List<word> " : "") + "1(" + np.type + ")");
                 info.dict.setText("matchTolerance", "0.0001");
-                // processorCyclic: the referred cyclic's transform type.
-                std::string transform = "unknown";
-                if (np.refer >= 0 && static_cast<std::size_t>(np.refer) < extras.patches.size())
-                    transform = extras.patches[np.refer].dict.getOrDefault<std::string>("transform", "unknown");
-                info.dict.setText("transform", transform);
+                if (io::foundationDialect()) {
+                    // OpenFOAM 13 writes no transform for processor patches;
+                    // its processorCyclic entries (tag) are not known here.
+                    if (np.refer >= 0)
+                        io::refuse("decomposePar", "patch " + np.name +
+                                                       ": processorCyclic patches of an OpenFOAM 13 case are not "
+                                                       "supported yet");
+                } else {
+                    // processorCyclic: the referred cyclic's transform type.
+                    std::string transform = "unknown";
+                    if (np.refer >= 0 && static_cast<std::size_t>(np.refer) < extras.patches.size())
+                        transform = extras.patches[np.refer].dict.getOrDefault<std::string>("transform", "unknown");
+                    info.dict.setText("transform", transform);
+                }
                 info.dict.setText("myProcNo", std::to_string(p));
                 info.dict.setText("neighbProcNo", std::to_string(np.nbr));
                 if (np.refer >= 0) info.dict.setText("referPatch", mesh.patches[np.refer].name);

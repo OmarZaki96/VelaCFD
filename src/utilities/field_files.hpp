@@ -44,6 +44,14 @@ std::string entryText(const std::vector<double>& v, int nc, const char* type, co
 // lists without their type ("nonuniform 0()", binary "nonuniform 0"), and
 // in binary mode lists as ASCII at 17 digits (the writer renders the
 // List<T> compound in binary, with the values unchanged).
+// An empty field list entry ("nonuniform 0()"; OpenFOAM 13 keeps the type).
+std::string emptyListText(const char* type, bool binary);
+// OpenFOAM 13's object names of a time directory (Foam::readDir order;
+// ".gz"/".orig" taken off) and, of those, a class's fields in the order
+// IOobjectList::lookupClass lists them.
+std::vector<std::string> foamHeadedFiles(const std::filesystem::path& dir);
+std::vector<std::string> foamClassFieldOrder(const std::vector<std::string>& objects,
+                                             const std::map<std::string, std::string>& files, const std::string& cls);
 std::string dictFieldText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& opts);
 
 // Patch entries other than `value` that are per-face lists.

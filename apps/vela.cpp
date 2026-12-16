@@ -981,6 +981,13 @@ int main(int argc, char** argv) {
     // OpenFOAM's argList sets FOAM_EXECUTABLE to the application name unless
     // it is already set; a utility runs as its OpenFOAM name.
     if (argc > 1 && argv[1][0] != '-') setenv("FOAM_EXECUTABLE", argv[1], 0);
+    // Utilities on an OpenFOAM Foundation case use OpenFOAM 13's dialect.
+    if (argc > 1 && argv[1][0] != '-' && std::string(argv[1]) != "ensemble") {
+        std::string caseDir = ".";
+        for (int i = 2; i + 1 < argc; ++i)
+            if (std::string(argv[i]) == "-case") caseDir = argv[i + 1];
+        if (io::isFoundationCase(caseDir)) io::setFoundationDialect(true);
+    }
     if (argc > 1 && std::string(argv[1]) == "ensemble")
         return apps::runEnsemble(std::vector<std::string>(argv + 2, argv + argc), runCase);
     if (argc > 1 && std::string(argv[1]) == "setFields")

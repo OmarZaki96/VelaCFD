@@ -243,6 +243,29 @@ void setFoundationDialect(bool on) {
     setStrtodScalars(on);
 }
 bool foundationDialect() { return foundationFlag(); }
+
+bool isFoundationCase(const std::string& caseDir) {
+    std::string text;
+    try {
+        text = readFileContents(caseDir + "/system/controlDict");
+    } catch (const std::exception&) {
+        return false;
+    }
+    // The Foundation's banner, or its application layout: foamRun or
+    // foamMultiRun with a `solver` (module) entry.
+    if (text.find("https://openfoam.org") != std::string::npos) return true;
+    std::istringstream is(text);
+    std::string line;
+    while (std::getline(is, line)) {
+        std::istringstream ls(line);
+        std::string key, value;
+        ls >> key >> value;
+        if (!value.empty() && value.back() == ';') value.pop_back();
+        if (key == "application" && (value == "foamRun" || value == "foamMultiRun")) return true;
+        if (key == "solver" && !value.empty()) return true;
+    }
+    return false;
+}
 bool foundationCompressibleForms() {
     static const bool v1912 = std::getenv("VELA_V1912_FORMS") != nullptr;
     return foundationFlag() && !v1912;

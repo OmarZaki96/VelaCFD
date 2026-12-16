@@ -21,6 +21,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
+#include "vela/utilities/foam_hash.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
@@ -155,8 +156,14 @@ std::string entryText(const std::vector<double>& v, int nc, const char* type, co
     return listText(v, nc, type, opts);
 }
 
+std::string emptyListText(const char* type, bool binary) {
+    // OpenFOAM 13 keeps the list type: "nonuniform List<T> 0()".
+    if (io::foundationDialect()) return std::string("nonuniform List<") + type + (binary ? "> \n0\n" : "> 0()");
+    return binary ? "nonuniform 0" : "nonuniform 0()";
+}
+
 std::string dictFieldText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& opts) {
-    if (v.empty()) return opts.binary ? "nonuniform 0" : "nonuniform 0()";
+    if (v.empty()) return emptyListText(type, opts.binary);
     if (!opts.binary) return entryText(v, nc, type, opts);
     io::WriteOptions a = opts;
     a.binary = false;
@@ -852,6 +859,34 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         pd.valueInPlace = true;
         return;
     }
+    if (io::foundationDialect() && (t == "totalPressure" || t == "prghTotalPressure")) {
+        // OpenFOAM 13 dynamicPressure::write: rho, psi, gamma (as read,
+        // default 1), p0, value (p0 if none); totalPressure then writes U
+        // and phi if different, and the Prgh form its rho once more.
+        if (!has("value") && constantOf(d.lookupStream("p0"), nc).empty() &&
+            !(d.lookupStream("p0").size() > 0 && d.lookupStream("p0")[0].isWord("nonuniform")))
+            io::refuse(tool, where + ": " + t + " with a p0 other than a constant and no value");
+        std::vector<double> v;
+        if (!has("value")) v = entryValues("p0");
+        io::Dictionary out;
+        out.setText("type", t);
+        const io::TokenList rho = has("rho") ? d.lookupStream("rho") : io::TokenList{io::Token::makeWord("rho")};
+        out.set("rho", rho);
+        out.set("psi", has("psi") ? d.lookupStream("psi") : io::TokenList{io::Token::makeWord("none")});
+        out.set("gamma", has("gamma") ? scalarTokensOf(d.lookupStream("gamma")) : io::TokenList{io::Token::makeLabel(1)});
+        out.set("p0", d.lookupStream("p0"));
+        if (has("value")) out.set("value", d.lookupStream("value"));
+        io::Dictionary after;
+        for (const char* k : {"U", "phi"})
+            if (const io::Entry* e = d.findEntry(k, false, false))
+                if (!(e->isStream() && e->stream().size() == 1 && e->stream()[0].isWord(k))) after.set(k, e->stream());
+        d = std::move(out);
+        if (!v.empty()) setValue(v);
+        for (const io::Entry* e : after.entries()) d.set(e->keyword(), e->stream());
+        pd.valueInPlace = true;
+        if (t == "prghTotalPressure") pd.trailing.set("rho", rho);
+        return;
+    }
     for (const char* r : {"turbulentDFSEMInlet", "turbulentDigitalFilterInlet", "codedFixedValue", "codedMixed"})
         if (t == r) io::refuse(tool, where + ": " + t + " (not decoded yet)");
     if (const auto it = forms.find(t); it != forms.end()) {
@@ -1116,7 +1151,7 @@ bool controlDictLibs(const std::filesystem::path& root, const std::string& caseD
 // "nonuniform List<T> " then the list on its own lines and ';' on the next.
 std::string geometricValueText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& wo) {
     if (!v.empty() && allSame(v, nc)) return entryText(v, nc, type, wo) + ";\n";
-    if (v.empty()) return wo.binary ? "nonuniform 0;\n" : "nonuniform 0();\n";
+    if (v.empty()) return emptyListText(type, wo.binary) + ";\n";
     std::string s = "nonuniform List<";
     s += type;
     s += "> \n";
@@ -1552,13 +1587,20 @@ void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original,
                     dc.empty() ? nullptr : &dc);
         if (pd.type != "cyclicAMI" && noValuePatchTypes().count(pd.type)) pd.hasValue = false;
         if (mp.size == 0) {
-            const char* empty = wo.binary ? "nonuniform 0" : "nonuniform 0()";
+            static const char* names[10] = {"", "scalar", "", "vector", "", "", "symmTensor", "", "", "tensor"};
+            const std::string empty = emptyListText(names[nc], wo.binary);
             std::vector<std::string> keys;
             for (const io::Entry* e : pd.dict.entries())
                 if (e->isStream() && !e->stream().empty() &&
                     (e->stream()[0].isWord("uniform") || e->stream()[0].isWord("nonuniform")))
                     keys.push_back(e->keyword());
-            for (const std::string& k : keys) pd.dict.setText(k, empty);
+            for (const std::string& k : keys) {
+                // (valueFraction is a scalar list whatever the field type.)
+                if (k == "valueFraction")
+                    pd.dict.setText(k, emptyListText("scalar", wo.binary));
+                else
+                    pd.dict.setText(k, empty);
+            }
             if (pd.hasValue) {
                 pd.valueInPlace = true;
                 pd.value.clear();
@@ -1566,6 +1608,54 @@ void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original,
             }
         }
     }
+}
+
+// OpenFOAM 13's object names of a time directory: files with an OpenFOAM
+// header, in the order of Foam::readDir's HashSet (capacity 128)
+// (Foam::readDir's backup names dropped, ".gz" taken off).
+std::vector<std::string> foamHeadedFiles(const fs::path& dir) {
+    std::vector<std::string> out;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(dir, ec)) {
+        if (!e.is_regular_file(ec)) continue;
+        std::string name = e.path().filename().string();
+        if (!name.empty() && name.back() == '~') continue;
+        if (const auto dot = name.rfind('.'); dot != std::string::npos && dot > 0) {
+            const std::string ext = name.substr(dot + 1);
+            if (ext == "bak" || ext == "BAK" || ext == "old" || ext == "save") continue;
+        }
+        if (fieldClass(e.path().string()).empty()) continue;
+        // (OpenFOAM 13's readDir also takes the variants ".gz" and ".orig"
+        // off: p.orig is read as p.)
+        for (const char* v : {".gz", ".orig"}) {
+            const std::size_t n = std::char_traits<char>::length(v);
+            if (name.size() > n && name.compare(name.size() - n, n, v) == 0) {
+                name.resize(name.size() - n);
+                break;
+            }
+        }
+        out.push_back(name);
+    }
+    // readDir's names come from a HashSet filled in directory order (taken
+    // as sorted); the IOobjectList is then filled in its order.
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    FoamHashOrder dirSet(128);
+    for (const std::string& n : out) dirSet.insert(n);
+    return dirSet.keys();
+}
+
+std::vector<std::string> foamClassFieldOrder(const std::vector<std::string>& objects,
+                                             const std::map<std::string, std::string>& files, const std::string& cls) {
+    // IOobjectList::lookupClass: a table sized by all the objects, filled
+    // in the order of the table of all the objects.
+    std::size_t n = 0;
+    for (const std::string& o : objects) n += files.count(o) && files.at(o) == cls;
+    if (n == 0) return {};
+    FoamHashOrder table(objects.size());
+    for (const std::string& o : objects)
+        if (files.count(o) && files.at(o) == cls) table.insert(o);
+    return table.keys();
 }
 
 // OpenFOAM's timeSelector: a single value picks the nearest time, ranges

@@ -7,6 +7,7 @@
 #include <map>
 #include <sstream>
 
+#include "vela/io/case.hpp"
 #include "vela/io/lexer.hpp"
 
 namespace vela::io {
@@ -174,6 +175,8 @@ bool DimensionSet::dimensionless() const {
 }
 
 std::string DimensionSet::toString() const {
+    // OpenFOAM 13 writes a dimensionless set as "[]".
+    if (foundationDialect() && dimensionless()) return "[]";
     std::ostringstream os;
     os << '[';
     for (std::size_t i = 0; i < exponents.size(); ++i) {

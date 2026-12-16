@@ -3,6 +3,7 @@
 #include "vela/io/mesh_io.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
@@ -10,6 +11,7 @@
 #include <sstream>
 #include <type_traits>
 
+#include "vela/io/case.hpp"
 #include "vela/io/lexer.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
@@ -379,9 +381,26 @@ PolyMesh readPolyMesh(const std::string& dir, MeshExtras* extras, bool validate)
 
 // ---- writing ----------------------------------------------------------------------------
 
+// OpenFOAM 13 writes one more blank line before a list in its long form
+// ("N\n(...)", the form of lists over 10 entries and of binary lists) than
+// v1912 does: insert it when the body from `at` starts that way.
+// It also ends a binary list at its ")", where v1912 adds a new line.
+void foundationListGap(std::string& s, std::size_t at, bool binary) {
+    if (!foundationDialect()) return;
+    std::size_t i = at;
+    while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
+    if (i > at && i < s.size() && s[i] == '\n') {
+        s.insert(at, "\n");
+        if (binary && s.size() >= 2 && s.compare(s.size() - 2, 2, ")\n") == 0) s.pop_back();
+    }
+}
+
 namespace {
 
 std::string meshNote(const PolyMesh& m) {
+    if (foundationDialect())
+        return "nPoints: " + std::to_string(m.nPoints()) + " nCells: " + std::to_string(m.nCells) +
+               " nFaces: " + std::to_string(m.nFaces()) + " nInternalFaces: " + std::to_string(m.nInternalFaces());
     return "nPoints:" + std::to_string(m.nPoints()) + "  nCells:" + std::to_string(m.nCells) +
            "  nFaces:" + std::to_string(m.nFaces()) + "  nInternalFaces:" + std::to_string(m.nInternalFaces());
 }
@@ -403,7 +422,9 @@ void writePoints(const std::vector<Vec3>& points, const std::string& dir, const 
     WriteOptions popts = opts;
     if (popts.precision > 0 && popts.precision < opts.pointsMinPrecision) popts.precision = opts.pointsMinPrecision;
     std::string s = fileHeader("vectorField", location, object, popts);
+    const std::size_t at = s.size();
     appendScalarList(s, xyz.data(), points.size(), 3, popts);
+    foundationListGap(s, at, popts.binary);
     s += fileFooter();
     writeFileContents((fs::path(dir) / object).string(), s, opts.compress);
 }
@@ -458,7 +479,8 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info) {
         const bool own = ownGroup.count(type) > 0;
         if (own && (!g || plain) && std::find(groups.begin(), groups.end(), type) == groups.end()) {
             groups.push_back(type);
-            std::string text = std::to_string(groups.size()) + "(";
+            // (OpenFOAM 13 writes the word list with its type.)
+            std::string text = (foundationDialect() ? "List<word> " : "") + std::to_string(groups.size()) + "(";
             for (std::size_t i = 0; i < groups.size(); ++i) text += (i ? " " : "") + groups[i];
             d.setText("inGroups", text + ")");
         } else if (g) {
@@ -489,9 +511,12 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
     writePoints(mesh.points, dir, loc, opts);
     if (opts.binary) {
         std::string s = fileHeader("faceCompactList", loc, "faces", opts);
+        const std::size_t at = s.size();
         appendLabelList(s, mesh.faceOffsets.data(), mesh.faceOffsets.size(), opts);
+        foundationListGap(s, at, opts.binary);
         s += "\n";
         appendLabelList(s, mesh.faceVertices.data(), mesh.faceVertices.size(), opts);
+        if (foundationDialect() && s.back() == '\n') s.pop_back();  // OpenFOAM 13 ends a binary list at ")"
         s += fileFooter();
         writeFileContents((base / "faces").string(), s, opts.compress);
     } else {
@@ -499,6 +524,7 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
         // (e.g. ParaView's built-in one) only accept faceCompactList in binary.
         std::string s = fileHeader("faceList", loc, "faces", opts);
         s.reserve(s.size() + mesh.faceVertices.size() * 8 + mesh.owner.size() * 4);
+        if (foundationDialect()) s += "\n";
         s += std::to_string(mesh.nFaces()) + "\n(\n";
         for (label f = 0; f < mesh.nFaces(); ++f) {
             const label n = mesh.faceSize(f);
@@ -517,16 +543,22 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
     }
     {
         std::string s = fileHeader("labelList", loc, "owner", opts, note);
+        const std::size_t at = s.size();
         appendLabelList(s, mesh.owner.data(), mesh.owner.size(), opts);
+        foundationListGap(s, at, opts.binary);
         s += fileFooter();
         writeFileContents((base / "owner").string(), s, opts.compress);
     }
     {
         std::string s = fileHeader("labelList", loc, "neighbour", opts, note);
-        if (mesh.neighbour.empty())
+        const std::size_t at = s.size();
+        if (mesh.neighbour.empty() && foundationDialect())
+            s += opts.binary ? "\n0\n" : "0()";  // OpenFOAM 13: an empty List
+        else if (mesh.neighbour.empty())
             s += "0\n";  // OpenFOAM writes the empty neighbour list as its size alone
         else
             appendLabelList(s, mesh.neighbour.data(), mesh.neighbour.size(), opts);
+        foundationListGap(s, at, opts.binary);
         s += fileFooter();
         writeFileContents((base / "neighbour").string(), s, opts.compress);
     }
@@ -548,22 +580,42 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
             while (pos < body.size()) {
                 const std::size_t nl = body.find('\n', pos);
                 const std::size_t end = nl == std::string::npos ? body.size() : nl;
-                s += "        " + body.substr(pos, end - pos) + "\n";
+                const std::string line = body.substr(pos, end - pos);
                 pos = end + 1;
+                // OpenFOAM 13 writes a word list of two or more entries in
+                // its long form, unindented: "List<word> \nN\n(\na\n...)\n;".
+                static const std::string lw = "List<word> ";
+                const std::size_t at = line.find(lw);
+                if (foundationDialect() && line.rfind("inGroups", 0) == 0 && at != std::string::npos) {
+                    const std::size_t open = line.find('(', at);
+                    const std::string count = line.substr(at + lw.size(), open - at - lw.size());
+                    if (open != std::string::npos && count != "0" && count != "1") {
+                        s += "        " + line.substr(0, at + lw.size()) + "\n" + count + "\n(\n";
+                        std::istringstream words(line.substr(open + 1, line.rfind(')') - open - 1));
+                        for (std::string w; words >> w;) s += w + "\n";
+                        s += ")\n;\n";
+                        continue;
+                    }
+                }
+                s += "        " + line + "\n";
             }
             s += "    }\n";
         }
-        s += ")\n";
+        // (OpenFOAM 13 ends the list without a new line.)
+        s += foundationDialect() ? ")" : ")\n";
         s += fileFooter();
         writeFileContents((base / "boundary").string(), s, false);
     }
     if (extras) {
         if (!extras->cellZones.empty())
-            writeZones(extras->cellZones, (base / "cellZones").string(), "regIOobject", "cellLabels", opts, loc);
+            writeZones(extras->cellZones, (base / "cellZones").string(), "regIOobject", "cellLabels", opts, loc,
+                       foundationDialect());
         if (!extras->faceZones.empty())
-            writeZones(extras->faceZones, (base / "faceZones").string(), "regIOobject", "faceLabels", opts, loc);
+            writeZones(extras->faceZones, (base / "faceZones").string(), "regIOobject", "faceLabels", opts, loc,
+                       foundationDialect());
         if (!extras->pointZones.empty())
-            writeZones(extras->pointZones, (base / "pointZones").string(), "regIOobject", "pointLabels", opts, loc);
+            writeZones(extras->pointZones, (base / "pointZones").string(), "regIOobject", "pointLabels", opts, loc,
+                       foundationDialect());
     }
 }
 

@@ -496,39 +496,6 @@ private:
 
 // The geometric field classes in the order OpenFOAM's postProcess reads
 // (and lists) them.
-// Names of the files of a time directory with an OpenFOAM header, sorted
-// (Foam::readDir's backup names dropped, ".gz" taken off).
-std::vector<std::string> headedFiles(const fs::path& dir) {
-    std::vector<std::string> out;
-    std::error_code ec;
-    for (const auto& e : fs::directory_iterator(dir, ec)) {
-        if (!e.is_regular_file(ec)) continue;
-        std::string name = e.path().filename().string();
-        if (!name.empty() && name.back() == '~') continue;
-        if (const auto dot = name.rfind('.'); dot != std::string::npos && dot > 0) {
-            const std::string ext = name.substr(dot + 1);
-            if (ext == "bak" || ext == "BAK" || ext == "old" || ext == "save") continue;
-        }
-        if (fieldClass(e.path().string()).empty()) continue;
-        // (OpenFOAM 13's readDir also takes the variants ".gz" and ".orig"
-        // off: p.orig is read as p.)
-        for (const char* v : {".gz", ".orig"}) {
-            const std::size_t n = std::char_traits<char>::length(v);
-            if (name.size() > n && name.compare(name.size() - n, n, v) == 0) {
-                name.resize(name.size() - n);
-                break;
-            }
-        }
-        out.push_back(name);
-    }
-    // readDir's names come from a HashSet filled in directory order (taken
-    // as sorted); the IOobjectList is then filled in its order.
-    std::sort(out.begin(), out.end());
-    out.erase(std::unique(out.begin(), out.end()), out.end());
-    FoamHashOrder dirSet(128);
-    for (const std::string& n : out) dirSet.insert(n);
-    return dirSet.keys();
-}
 
 // OpenFOAM 13's polyBoundaryMesh::groupPatchIndices warning for each patch
 // whose name is also a patch group (constraint patches are in the group of
@@ -746,7 +713,7 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
             // sorted, which decides only names sharing a bucket).
             std::vector<std::string> order;
             if (foundation) {
-                const std::vector<std::string> all = headedFiles(fs::path(host.caseRef().dataDir()) / t.name);
+                const std::vector<std::string> all = foamHeadedFiles(fs::path(host.caseRef().dataDir()) / t.name);
                 FoamHashOrder first(128);
                 for (const std::string& n : all) first.insert(n);
                 order = first.keys();

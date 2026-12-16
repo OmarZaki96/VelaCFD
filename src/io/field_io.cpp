@@ -3,10 +3,12 @@
 #include "vela/io/field_io.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <filesystem>
 #include <sstream>
 
+#include "vela/io/case.hpp"
 #include "vela/io/lexer.hpp"
 
 namespace fs = std::filesystem;
@@ -91,6 +93,9 @@ std::string fieldValueText(const std::vector<double>& v, bool uniform, int nComp
     }
     // An empty list (a patch with no faces on this processor), as OpenFOAM
     // writes it at run time (binary streams drop the type and the brackets).
+    // OpenFOAM 13 keeps the type: "nonuniform List<T> 0()".
+    if (v.empty() && foundationDialect())
+        return "nonuniform List<" + std::string(elementTypeName(nComp, className)) + (opts.binary ? "> \n0\n" : "> 0()");
     if (v.empty()) return opts.binary ? "nonuniform 0" : "nonuniform 0()";
     s = "nonuniform List<";
     s += elementTypeName(nComp, className);
@@ -98,6 +103,15 @@ std::string fieldValueText(const std::vector<double>& v, bool uniform, int nComp
     std::string list;
     appendScalarList(list, v.data(), v.size() / nc, nComp, opts);
     if (!list.empty() && list.back() == '\n') list.pop_back();
+    // OpenFOAM 13 starts a long-form list ("N\n(...)") on its own line and
+    // ends an ASCII one with a new line before the ';'.
+    std::size_t i = 0;
+    while (i < list.size() && std::isdigit(static_cast<unsigned char>(list[i]))) ++i;
+    if (foundationDialect() && i > 0 && i < list.size() && list[i] == '\n') {
+        s += "\n" + list;
+        if (!opts.binary) s += "\n";
+        return s;
+    }
     s += list;
     return s;
 }
@@ -351,8 +365,10 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
     if (f.className.size() > internalSuffix.size() &&
         f.className.compare(f.className.size() - internalSuffix.size(), internalSuffix.size(), internalSuffix) == 0) {
         // A DimensionedField (e.g. the mesh's V0): values only, no boundary.
-        s += "\nvalue           " + fieldValueText(f.internal, f.internalUniform, f.nComponents, f.className, opts) +
-             ";\n\n";
+        // (OpenFOAM 13: one blank line after the dimensions, as elsewhere.)
+        s += (foundationDialect() ? "value           " : "\nvalue           ") +
+             fieldValueText(f.internal, f.internalUniform, f.nComponents, f.className, opts) +
+             (foundationDialect() ? ";\n" : ";\n\n");
         s += fileFooter();
         writeFileContents(path, s, opts.compress);
         return;
@@ -382,6 +398,7 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
                 s += "        value           " +
                      fieldValueText(p.value, p.valueUniform, f.nComponents, f.className, opts) + ";\n";
             }
+            if (!p.trailing.empty()) writeDictionary(s, p.trailing, 8, opts);
             s += "    }\n";
         }
     } else {

@@ -9,6 +9,7 @@
 #include <fstream>
 
 #include "vela/core/config.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/lexer.hpp"
 
@@ -29,9 +30,11 @@ std::string fileHeader(const std::string& className, const std::string& location
     h += "  (OpenFOAM-compatible case file)\n";
     h += "\\*---------------------------------------------------------------------------*/\n";
     h += "FoamFile\n{\n";
-    h += "    version     2.0;\n";
+    // OpenFOAM 13 headers carry no version or arch entries.
+    const bool foundation = foundationDialect();
+    if (!foundation) h += "    version     2.0;\n";
     h += opts.binary ? "    format      binary;\n" : "    format      ascii;\n";
-    h += "    arch        \"LSB;label=32;scalar=64\";\n";
+    if (!foundation) h += "    arch        \"LSB;label=32;scalar=64\";\n";
     h += "    class       " + className + ";\n";
     if (!note.empty()) h += "    note        \"" + note + "\";\n";
     if (!location.empty()) h += "    location    \"" + location + "\";\n";
