@@ -393,6 +393,35 @@ def zoned_layers_case(root):
           "writeFlags\n(\n    layerSets\n    layerFields\n);\n\nmergeTolerance 1e-6;\n")
 
 
+def poly_background_case(root):
+    """A background mesh refined in two directions inside a box by
+    refineMesh (the cells around the box get split faces, so they are not
+    hexahedra), then castellated around the body: OpenFOAM 13 leaves those
+    cells unrefined."""
+    common(root, (-1.6, -1.5, -1.4), (1.7, 1.5, 1.4), (11, 10, 9))
+    upper, lower, ring, top, bot = bipyramid()
+    os.makedirs(f"{root}/constant/geometry", exist_ok=True)
+    with open(f"{root}/constant/geometry/body.stl", "w") as f:
+        f.write(stl([("cap", upper), ("base", lower)]))
+    write(f"{root}/system/refineMeshDict",
+          "coordinates\n{\n    type        global;\n    e1          (1 0 0);\n    e2          (0 1 0);\n"
+          "    directions  (e1 e2);\n}\n\nzones\n{\n    inner\n    {\n        type    box;\n"
+          "        box     (-1.25 -1.2 -1.1) (1.4 1.2 1.1);\n    }\n}\n")
+    write(f"{root}/system/snappyHexMeshDict",
+          "#includeEtc \"caseDicts/mesh/generation/snappyHexMeshDict.cfg\"\n\n"
+          "castellatedMesh true;\nsnap            false;\naddLayers       false;\n\n"
+          "geometry\n{\n    body\n    {\n        type triSurface;\n        file \"body.stl\";\n    }\n};\n\n"
+          "castellatedMeshControls\n{\n    maxLocalCells 100000;\n    maxGlobalCells 2000000;\n"
+          "    minRefinementCells 0;\n    nCellsBetweenLevels 1;\n\n    features\n    (\n    );\n\n"
+          "    refinementSurfaces\n    {\n        body\n        {\n            level (1 1);\n        }\n    }\n\n"
+          "    resolveFeatureAngle 30;\n\n    refinementRegions\n    {\n    }\n\n"
+          "    insidePoint (-1.41 -1.32 -1.23);\n}\n\n"
+          "snapControls\n{\n}\n\naddLayersControls\n{\n    layers\n    {\n    }\n\n"
+          "    relativeSizes true;\n    expansionRatio 1.2;\n    finalLayerThickness 0.5;\n"
+          "    minThickness 1e-3;\n}\n\nmeshQualityControls\n{\n    #include \"meshQualityDict\"\n}\n\n"
+          "writeFlags\n(\n    scalarLevels\n);\n\nmergeTolerance 1e-6;\n")
+
+
 def main():
     out = sys.argv[1]
     control = len(sys.argv) > 2 and sys.argv[2] == "control"
@@ -412,6 +441,7 @@ def main():
         baffles_case(os.path.join(out, "baffles"))
         baffles_case(os.path.join(out, "boundaryPlate"), "boundary")
         zoned_layers_case(os.path.join(out, "zonedLayers"))
+        poly_background_case(os.path.join(out, "polyBackground"))
 
 
 if __name__ == "__main__":

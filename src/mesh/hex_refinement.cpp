@@ -936,6 +936,8 @@ void HexRefinement::removeCells(const PolyMesh& m, const std::vector<label>& cel
 void HexRefinement::consistentRefinement(std::vector<char>& refine) const {
     const label nInt = mesh_.nInternalFaces();
     for (std::size_t c = 0; c < refine.size(); ++c) {
+        if (frozen_[c] >= 0 && refine[c] && strictProtected_)
+            throw std::runtime_error("refining a cell that is not a hexahedron (cell " + std::to_string(c) + ")");
         if (frozen_[c] >= 0) refine[c] = 0;
     }
     for (bool changed = true; changed;) {
@@ -944,6 +946,9 @@ void HexRefinement::consistentRefinement(std::vector<char>& refine) const {
             const label lo = cellLevel_[o] + (refine[o] ? 1 : 0), ln = cellLevel_[n] + (refine[n] ? 1 : 0);
             if (lo > ln + 1 && !refine[n]) {
                 // A protected cell cannot follow: its neighbour stays.
+                if (frozen_[n] >= 0 && strictProtected_)
+                    throw std::runtime_error("refining a cell that is not a hexahedron (cell " + std::to_string(n) +
+                                             ")");
                 if (frozen_[n] >= 0) {
                     refine[o] = 0;
                 } else {
@@ -951,6 +956,9 @@ void HexRefinement::consistentRefinement(std::vector<char>& refine) const {
                 }
                 changed = true;
             } else if (ln > lo + 1 && !refine[o]) {
+                if (frozen_[o] >= 0 && strictProtected_)
+                    throw std::runtime_error("refining a cell that is not a hexahedron (cell " + std::to_string(o) +
+                                             ")");
                 if (frozen_[o] >= 0) {
                     refine[n] = 0;
                 } else {
@@ -969,6 +977,10 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
     std::vector<label> cells = cellsIn;
     std::sort(cells.begin(), cells.end());
     cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+    if (strictProtected_)
+        for (label c : cells)
+            if (frozen_[static_cast<std::size_t>(c)] >= 0)
+                throw std::runtime_error("refining a cell that is not a hexahedron (cell " + std::to_string(c) + ")");
     const label nOldCells = static_cast<label>(anchors_.size());
     const KeyMap<label> oldFace = std::exchange(meshFace_, KeyMap<label>{});
     const label nOldFaces = mesh_.nFaces();

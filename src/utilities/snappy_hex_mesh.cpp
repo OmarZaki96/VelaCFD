@@ -59,6 +59,7 @@
 #include "topo_change.hpp"
 #include "tracking13.hpp"
 #include "tri_surface_io.hpp"
+#include "vela/functionObjects/tet_base_points13.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
@@ -5160,7 +5161,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         PolyMesh& mesh = st.mesh;
         auto hexPtr = std::make_unique<HexRefinement>(mesh, true);  // polyhedra refused below
         // (A refined mesh is not refined again: its split-hex cells are fine.)
-        if (!hasLevels && hexPtr->nProtected() > 0)
+        // (OpenFOAM 13 tries: its hexRef8 stops on such a cell only when
+        // asked to refine it; the engine refuses that too.)
+        if (!hasLevels && !of13 && hexPtr->nProtected() > 0)
             io::refuse(kTool, "background meshes with cells that are not hexahedra");
         // hexRef8: cellLevel and pointLevel read when present (else zero),
         // level0Edge read when present. Nothing is refined then, so the
@@ -5334,7 +5337,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::count_if(surfaceIndex.begin(), surfaceIndex.end(), [](label v) { return v != -1; }));
         };
         // meshRefinement::updateIntersections.
+        // OpenFOAM 13 polyMesh::tetBasePtIs: computed by splitMeshRegions
+        // (for findCell), dropped by the next topology change (an
+        // intersection update) or motion; a mesh written while it is held
+        // gets a tetBasePtIs file.
+        std::unique_ptr<PolyMesh> tetBaseMesh;
         auto updateIntersections = [&](const std::vector<label>& changedFaces) {
+            tetBaseMesh.reset();
             std::cout << "Edge intersection testing:\n    Number of edges             : " << mesh.nFaces()
                       << "\n    Number of edges to retest   : " << changedFaces.size() << "\n";
             if (!changedFaces.empty() && !surfaces.empty()) {
@@ -5535,10 +5544,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // The engine works on the mesh with the added patches.
         {
             const double e0 = hexPtr->level0Edge();
-            hexPtr = std::make_unique<HexRefinement>(mesh, hasLevels);
+            hexPtr = std::make_unique<HexRefinement>(mesh, hasLevels || of13);
             if (hasLevels) hexPtr->setLevel0Edge(e0);  // the levels stay fixed
         }
         HexRefinement& hex = *hexPtr;
+        hex.setStrictProtected(of13);
 
         // ------------------------------------------------------------ refinement
         if (wantRefine) std::cout << "\nRefinement phase\n----------------\n\n";
@@ -8618,6 +8628,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // meshRefinement::splitMeshRegions: removes the cells not reachable
         // from locationInMesh.
         auto splitMeshRegions = [&]() {
+            if (of13) tetBaseMesh = std::make_unique<PolyMesh>(mesh);
             label nReg = 0;
             const std::vector<label> region = cellRegions(mesh, nReg);
             const std::vector<char> keep = keepRegions(region, nReg);
@@ -9962,6 +9973,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             if (!keepSets) fs::remove_all(outDir / "sets");
             fs::create_directories(outDir);
             io::writePolyMesh(mesh, outDir.string(), wo, &st.extras, location0);
+            if (tetBaseMesh && tetBaseMesh->points.size() == mesh.points.size() &&
+                std::equal(mesh.points.begin(), mesh.points.end(), tetBaseMesh->points.begin(),
+                           [](const Vec3& a, const Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }) &&
+                tetBaseMesh->faceOffsets == mesh.faceOffsets && tetBaseMesh->faceVertices == mesh.faceVertices &&
+                tetBaseMesh->owner == mesh.owner && tetBaseMesh->neighbour == mesh.neighbour)
+                writeLabelList(outDir / "tetBasePtIs", "labelList", location0, "tetBasePtIs",
+                               functionObjects::tetBasePointsOF13(mesh, computeGeometry(mesh)), wo);
             for (const char* z : {"cellZones", "faceZones", "pointZones"})
                 if (!of13 && !fs::exists(outDir / z)) {
                     const std::string key = std::string(z) == "cellZones"   ? "cellLabels"
@@ -13478,6 +13496,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela snappyHexMesh):\n" << e.what() << "\n";
         return 2;
     } catch (const std::exception& e) {
+        // (OpenFOAM 13's hexRef8 stops too: refused, not approximated.)
+        if (std::string(e.what()).rfind("refining a cell that is not a hexahedron", 0) == 0) {
+            std::cerr << "--> VelaCFD FATAL ERROR (vela snappyHexMesh):\nunsupported [snappyHexMesh]: " << e.what()
+                      << "\n";
+            return 2;
+        }
         std::cerr << "--> VelaCFD FATAL ERROR (vela snappyHexMesh):\n" << e.what() << "\n";
         return 1;
     }

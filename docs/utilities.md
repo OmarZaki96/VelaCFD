@@ -3796,25 +3796,30 @@ not compare face sizes (a face whose points run backwards along a later
 face sharing its first point pairs with it, so their merge sets are kept
 apart), and the layer mover checks every face at each scaling iteration.
 `outsidePoints`, layers on zone faces next to other layers,
-layer side faces next to faceZone faces, faceZones in a background mesh
-that is castellated or snapped and background cells that are not
-hexahedra (the DTC hull after refineMesh) are refused on OpenFOAM 13 cases
-for now. The flange, pipe, cyclone, heatedDuct, annularThermalMixer,
+layer side faces next to faceZone faces and faceZones in a background mesh
+that is castellated or snapped are refused on OpenFOAM 13 cases for now.
+Background cells that are not hexahedra (split by refineMesh) are kept
+unrefined; refining one is refused, as OpenFOAM 13's hexRef8 stops there.
+A mesh written while OpenFOAM 13 still holds the tet base points that
+splitMeshRegions computed (no topology change since) also gets
+`tetBasePtIs`. The flange, pipe, cyclone, heatedDuct, annularThermalMixer,
 iglooWithFridges, propeller (both), motorBike (3.8M points),
 motorBikeSteady, rotorDisk,
 turbineSiting, windAroundBuildings, wingMotion, cavitatingBullet,
 mixerVessel, sloshingCylinder, membrane, stackPlume and
 aeratedStirredTankMRF tutorials (castellation, snapping and layers) and
 the shellAndTubeHeatExchanger tutorial (both passes, run serially) and
-drivaerFastback (small and default meshes) are
+drivaerFastback (small and default meshes), DTCHull, DTCHullMoving,
+DTCHullWave and planingHullW3 (both meshes) are
 identical (log and files); the `snappyHexMesh13` gate
-(`tests/utilities/snappy_hex_mesh13_validation.sh`) compares fifteen
+(`tests/utilities/snappy_hex_mesh13_validation.sh`) compares sixteen
 synthetic cases (five castellated, one with distance regions, one with span
 regions after feature refinement along mesh faces and one with cell-centre
 lines grazing a cylinder, seven snapped, one of them with symmetry patches,
 one with two zoned surfaces and two with an open zoned surface, a baffle or
 boundary plate and shell steps grown by buffer layers, two with layers,
-and a layers-only run on a patch whose faces are in two faceZones) with
+a layers-only run on a patch whose faces are in two faceZones, and a
+background refined by refineMesh in a box) with
 stored OpenFOAM 13 output.
 
 ### Validation
