@@ -456,7 +456,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         std::string method;
         if (hooks) {
             // Methods whose split VelaCFD reproduces exactly.
-            const std::string m = dict.get<std::string>("method");
+            const std::string m = dict.get<std::string>(dict.found("decomposer") ? "decomposer" : "method");
             if (m != "simple" && m != "hierarchical" && m != "manual") io::refuse(tool, "method " + m);
         }
         const std::vector<label> cellProc =

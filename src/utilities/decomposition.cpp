@@ -198,7 +198,7 @@ bool findBinary(label sizeTol, const std::vector<double>& values, label minIndex
 
 std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string& caseDir, const PolyMesh& mesh,
                                   const MeshGeometry& geo, int nProcs, std::string& methodName, bool parallel) {
-    methodName = dict.get<std::string>("method");
+    methodName = dict.get<std::string>(dict.found("decomposer") ? "decomposer" : "method");  // OpenFOAM 13: decomposer
     const label nCells = mesh.nCells;
     std::vector<label> proc(static_cast<std::size_t>(nCells), 0);
     if (nProcs == 1) return proc;
