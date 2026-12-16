@@ -38,6 +38,11 @@ struct Box {
             b.max.z = mid.z;
         return b;
     }
+    // boundBox::overlaps (closed boxes)
+    bool overlaps(const Box& b) const {
+        return b.max.x >= min.x && b.min.x <= max.x && b.max.y >= min.y && b.min.y <= max.y && b.max.z >= min.z &&
+               b.min.z <= max.z;
+    }
     bool contains(const Vec3& p) const {
         return min.x <= p.x && p.x <= max.x && min.y <= p.y && p.y <= max.y && min.z <= p.z && p.z <= max.z;
     }
@@ -402,8 +407,40 @@ public:
         return index;
     }
 
+    // indexedOctree::findBox: the shapes overlapping the box, each once, in
+    // the order the search meets them (overlaps(shape, box) as for build).
+    template <class Overlaps>
+    void findBox(const Box& searchBox, Overlaps overlaps, std::vector<label>& found) const {
+        found.clear();
+        if (nodes_.empty()) return;
+        std::vector<char> seen;
+        findBoxIn(0, searchBox, overlaps, found, seen);
+    }
+
 private:
     enum { kEmpty = 0, kNode = 1, kContent = 2 };
+    template <class Overlaps>
+    void findBoxIn(label nodeI, const Box& searchBox, Overlaps& overlaps, std::vector<label>& found,
+                   std::vector<char>& seen) const {
+        const Node& nod = nodes_[static_cast<std::size_t>(nodeI)];
+        for (int oct = 0; oct < 8; ++oct) {
+            const Sub s = nod.sub[static_cast<std::size_t>(oct)];
+            if (s.kind == kNode) {
+                if (nodes_[static_cast<std::size_t>(s.index)].bb.overlaps(searchBox))
+                    findBoxIn(s.index, searchBox, overlaps, found, seen);
+            } else if (s.kind == kContent) {
+                if (!nod.bb.sub(oct).overlaps(searchBox)) continue;
+                for (label shape : contents_[static_cast<std::size_t>(s.index)]) {
+                    if (!overlaps(shape, searchBox)) continue;
+                    if (static_cast<std::size_t>(shape) >= seen.size())
+                        seen.resize(static_cast<std::size_t>(shape) + 1, 0);
+                    if (seen[static_cast<std::size_t>(shape)]) continue;
+                    seen[static_cast<std::size_t>(shape)] = 1;
+                    found.push_back(shape);
+                }
+            }
+        }
+    }
     Box subBbox(label nodeI, int octant) const {
         const Node& nod = nodes_[static_cast<std::size_t>(nodeI)];
         const Sub s = nod.sub[static_cast<std::size_t>(octant)];
