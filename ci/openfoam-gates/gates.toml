@@ -548,6 +548,13 @@ script = "tests/lagrangian/injected_particle_validation.sh"
 estimate = 10
 
 [[gate]]
+name = "injectedParticleDistribution"
+title = "injectedParticleDistributionInjection (sprayFoam, vofToLagrangian) against OpenFOAM"
+shard = "heat-b"
+script = "tests/lagrangian/injected_particle_distribution_validation.sh"
+estimate = 10
+
+[[gate]]
 name = "spray"
 title = "Spray (sprayFoam) validation against OpenFOAM"
 shard = "heat-b"

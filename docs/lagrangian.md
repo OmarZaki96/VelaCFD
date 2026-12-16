@@ -380,6 +380,17 @@ parcel state):
   reading the cloud sets the particle-id counter to its `particleCount`.
   The particle lists are written with the cloud and read back on restart.
   Not in decomposed runs yet;
+- `injectedParticleDistributionInjection` (`cloud`, `positionOffset`,
+  `binWidth`, `parcelsPerInjector`, `resampleSize`,
+  `applyDistributionMassTotal`): one injector per tag of an injectedParticle
+  cloud (tags with one particle, or all at one time, are dropped), each
+  injecting at its mean volume flow rate between its first and last
+  particle, at `resampleSize` positions and velocities drawn from its
+  particles and with diameters from a piecewise-linear distribution of its
+  particles binned by `binWidth`, OpenFOAM's random stream throughout
+  (vofToLagrangian/lagrangianDistributionInjection). A restart is refused:
+  v1912 cannot read back the size distributions it writes. Not in
+  decomposed runs yet;
 - each step the parcel's liquid properties (Cp, density, surface tension,
   viscosity) at its temperature and pressure, the boiling-point limit of
   the temperature, the diameter rescaled with the density change;

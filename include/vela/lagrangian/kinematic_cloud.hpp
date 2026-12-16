@@ -464,6 +464,20 @@ private:
         std::vector<double> ipTime, ipVolume;
         std::vector<Vec3> ipU;
         label ipCurrent = -1;
+        // injectedParticleDistributionInjection: one injector per tag of
+        // the cloud (with more than one particle over a time span): its
+        // start/end of injection, volume flow rate, resampled positions and
+        // velocities and the general size distribution of its diameters
+        // (bin edges, normalised pdf, cumulative integral).
+        struct Tagged {
+            double start = 0, end = 0, flowRate = 0;
+            std::vector<Vec3> positions, U;
+            std::vector<double> x, y, integral;
+        };
+        std::vector<Tagged> tagged;
+        double parcelsPerInjector = 0;
+        label resampleSize = 100, nParcelsInjected = 0, nParcelsInjected0 = 0;
+        std::size_t taggedCurrent = 0, sampleCurrent = 0;
     };
     void readInjector(const std::string& rel, const std::string& key, const io::Dictionary& d);
     void readFoundationCone(Injector& in, const std::string& rel, const io::Dictionary& d);
@@ -472,7 +486,21 @@ private:
     void readFoundationPatchInjection(Injector& in, const std::string& rel, const std::string& key,
                                       const io::Dictionary& d);
     void readConeNozzle(Injector& in, const std::string& rel, const io::Dictionary& d);
+    // An injectedParticle cloud (extractEulerianParticles output) of the
+    // start time: positions, start of injection, diameters, velocities
+    // (x y z per particle) and, when asked for, the tags.
+    struct InjectedCloud {
+        std::vector<Vec3> P;
+        std::vector<double> soi, d, U;
+        std::vector<label> tag;
+    };
+    InjectedCloud readInjectedCloud(const std::string& rel, const std::string& injector, const std::string& cloud,
+                                    bool tags);
     void readInjectedParticles(Injector& in, const std::string& rel, const io::Dictionary& d);
+    void readInjectedParticleDistribution(Injector& in, const std::string& rel, const io::Dictionary& d);
+    // InjectedParticleDistributionInjection::parcelsToInject/volumeToInject.
+    static label taggedParcelsToInject(Injector& in, double t0, double t1);
+    static double taggedVolumeToInject(const Injector& in, double t0, double t1);
     // InjectionModel::findCellAtPosition (-1: not found).
     label findCellAtPosition(Vec3& p) const;
     double sampleSize(const Injector& in);
