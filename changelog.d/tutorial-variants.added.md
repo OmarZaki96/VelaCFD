@@ -1,0 +1,2 @@
+- Convection schemes `QUICK`, `SFCD`, `SuperBee`, `UMIST` (scalar, `V` and `magSqr`-limited vector forms) and `midPoint`, as in OpenFOAM v1912; the divergenceExample tutorial now runs with all 14 of its schemes.
+- Validation gate `tutorialVariants`: the icoFoam cavity family as its Allrun chains it (cavityFine, cavityGrade, cavityHighRe, cavityClipped), cavityMappingTest, elbow, pisoFoam porousBlockage and every divergenceExample scheme against OpenFOAM v1912.

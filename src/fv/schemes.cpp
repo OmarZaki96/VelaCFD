@@ -69,6 +69,16 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
         s.kind = Interp::Minmod;
     else if (n == "vanAlbada")
         s.kind = Interp::vanAlbada;
+    else if (n == "SuperBee")
+        s.kind = Interp::SuperBee;
+    else if (n == "UMIST")
+        s.kind = Interp::UMIST;
+    else if (n == "QUICK")
+        s.kind = Interp::QUICK;
+    else if (n == "SFCD")
+        s.kind = Interp::SFCD;
+    else if (n == "midPoint" && !s.vectorLimiter)
+        s.kind = Interp::midPoint;
     else if (n == "cubic" && !s.vectorLimiter)
         s.kind = Interp::cubic;
     else if (t[i] == "interfaceCompression")
@@ -76,7 +86,8 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
     else
         bad("interpolation", entry);
 
-    if (s.bounded01 && (!s.isTVD() || s.vectorLimiter || s.kind == Interp::vanAlbada))
+    if (s.bounded01 && (s.vectorLimiter || (s.kind != Interp::limitedLinear && s.kind != Interp::vanLeer &&
+                                            s.kind != Interp::MUSCL && s.kind != Interp::Minmod)))
         bad("interpolation (01 bounding applies to limitedLinear, vanLeer, MUSCL and Minmod)", entry);
     if (s.kind == Interp::limitedLinear) {
         if (i + 1 >= t.size()) bad("interpolation (limitedLinear needs a coefficient)", entry);

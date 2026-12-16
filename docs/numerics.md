@@ -42,8 +42,9 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   component; the correction is zero on boundary faces, and meshes with
   cyclic or processor patches are refused.
 - **divSchemes**: `Gauss` with `upwind`, `linear`, `linearUpwind grad(...)`,
-  `LUST grad(...)`, `cubic` (scalar and vector fields), `limitedLinear <k>`, `vanLeer`, `vanAlbada`, `MUSCL`, `Minmod`, the `V`
-  variants (`limitedLinearV`, `linearUpwindV`), the `01` variants (treated as
+  `LUST grad(...)`, `cubic` (scalar and vector fields), `midPoint`, `limitedLinear <k>`, `vanLeer`, `vanAlbada`, `MUSCL`, `Minmod`,
+  `SuperBee`, `UMIST`, `QUICK`, `SFCD`, the `V`
+  variants (`limitedLinearV`, `linearUpwindV`, `QUICKV`, ...), the `01` variants (treated as
   their parent), and the `bounded` prefix. TVD limiters use OpenFOAM's
   `NVDTVD` / `NVDVTVDV` gradient ratio; for vectors without the `V` suffix the
   limiter is computed on `magSqr(U)`, as OpenFOAM does. `linearUpwindV`
