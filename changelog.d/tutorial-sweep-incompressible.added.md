@@ -1,2 +1,3 @@
 - Incompressible solvers write `nu` at write times for non-Newtonian viscosity models, as OpenFOAM v1912 does (TJunctionArrheniusBirdCarreauTransport tutorial now gated).
 - boundaryFoam prints v1912's per-step near-wall line (`Rey`, `uTau`, `nut+`, `y+`, `u+`, `k+`, `epsilon+`), which the boundaryWallFunctionsProfile tutorial reads; that tutorial is now gated at three Reynolds numbers.
+- energySpectrum bins modes exactly as OpenFOAM v1912 for any box size (cell-centre IJK gather, shifted FFT slots, v1912's floating-point tie rounding); the decayIsoTurb tutorial's spectrum now matches.
