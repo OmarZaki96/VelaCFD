@@ -674,7 +674,14 @@ void appendZoneList(std::string& s, const char* type, const std::vector<T>& v, c
 
 void writeZones(const std::vector<Zone>& zones, const std::string& path, const char* className, const char* labelsKey,
                 const WriteOptions& opts, const std::string& location, bool foundation) {
-    std::string s = fileHeader(className, location, fs::path(path).filename().string(), opts);
+    // OpenFOAM 13 writes its zone lists with their own classes.
+    std::string cls = className;
+    if ((foundation || foundationDialect()) && cls == "regIOobject")
+        cls = std::string(labelsKey) == "cellLabels"   ? "cellZoneList"
+              : std::string(labelsKey) == "faceLabels" ? "faceZoneList"
+                                                       : "pointZoneList";
+    foundation = foundation || foundationDialect();
+    std::string s = fileHeader(cls.c_str(), location, fs::path(path).filename().string(), opts);
     auto putLabel = [](std::string& o, label l) { o += std::to_string(l); };
     // OpenFOAM 13 writes bools as words.
     auto putBool = [foundation](std::string& o, bool b) {
