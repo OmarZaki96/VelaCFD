@@ -250,10 +250,12 @@ void Parser::parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDi
                     break;
                 }
                 if (!e->isDict()) lx.error("$" + tok.text + " used as an entry must be a dictionary");
-                // The template itself is used; its entries share their used
-                // flags with the merged copies, so unread ones are still
-                // reported.
-                e->markUsed();
+                // The template is referenced, not read: its entries share
+                // their used flags with the merged copies, and what those do
+                // not read is reported at the template's own level (a
+                // "(cellDisplacement)" solver that only cellDisplacementFinal
+                // merges, in a case whose solver never moves the mesh).
+                e->markReferenced();
                 const Dictionary copy = e->dict();  // copy: `e` may live inside `dict`
                 dict.merge(copy, Dictionary::MergeMode::Merge);
                 Token semi;
