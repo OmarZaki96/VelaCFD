@@ -870,8 +870,9 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             std::cout << "Create time\n\n";
             if (optionalEntries) {
                 // Time::setControls: startFrom, then adjustTimeStep.
-                for (const auto& [key, value] :
-                     {std::pair<const char*, const char*>{"startFrom", "latestTime"}, {"adjustTimeStep", "false"}})
+                static const std::pair<const char*, const char*> defaults[] = {{"startFrom", "latestTime"},
+                                                                               {"adjustTimeStep", "false"}};
+                for (const auto& [key, value] : defaults)
                     if (!cd.found(key))
                         std::cout << "Default: " << key << " " << value << " in \"system/controlDict\"\n";
             }
