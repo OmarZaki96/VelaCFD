@@ -708,6 +708,11 @@ protected:
     // models of Euler-Lagrange solvers are never validated (nut keeps its
     // file values until the first correct).
     void createTurbulence(fv::volVectorField* Uturb = nullptr, bool validate = true);
+    // The model's field-name suffix (ModelContext::solverSuffix) and the flux
+    // name of the momentum convection scheme, div(<name>,U): set by the
+    // adjoint optimisation's primal solvers with useSolverNameForFields.
+    std::string turbulenceSuffix_;
+    std::string momentumPhiName_ = "phi";
 
     // ---- moving mesh (see the public methods) ----
     std::unique_ptr<fv::MeshMotion> motion_;

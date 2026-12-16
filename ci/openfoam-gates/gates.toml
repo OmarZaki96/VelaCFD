@@ -875,3 +875,10 @@ title = "acousticFoam (v2412) and acousticWaveTransmissive vs an independent imp
 shard = "solvers-2"
 script = "tests/solvers/acoustic_foam_validation.sh"
 estimate = 90
+
+[[gate]]
+name = "adjointMultiPoint"
+title = "adjointOptimisationFoam multi-point (two operating points: sensitivity maps and BFGS)"
+shard = "compressible-2"
+script = "tests/adjoint/adjoint_multipoint_validation.sh"
+estimate = 600

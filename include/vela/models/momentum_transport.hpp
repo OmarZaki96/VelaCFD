@@ -88,6 +88,11 @@ struct ModelContext {
     // files (k.air, epsilon.air, nut.air), as OpenFOAM's IOobject::groupName.
     std::string group{};
     std::string fieldName(const std::string& base) const { return group.empty() ? base : base + "." + group; }
+    // adjointOptimisationFoam primal solvers with useSolverNameForFields:
+    // the model's fields are named <field><solverSuffix> and read from that
+    // file when it exists, else from the base file (OpenFOAM v1912's
+    // variablesSet::renameTurbulenceField).
+    std::string solverSuffix{};
 };
 
 class ViscosityModel;
