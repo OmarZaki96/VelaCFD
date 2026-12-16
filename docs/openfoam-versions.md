@@ -296,7 +296,11 @@ static tank with sub-cycled alpha and an MRF annulus):
 - `dynamicMeshDict` in OpenFOAM 13's layout: `mover { type motionSolver;
   motionSolver <solver>; ... }` (v1912's dynamicMotionSolverFvMesh, e.g.
   the tanks' `solidBody` SDA motion) and `topoChanger { type refiner; }`
-  without a mover (dynamicRefineFvMesh). Other movers (rigid bodies,
+  without a mover (dynamicRefineFvMesh). The Foundation solid-body
+  function `sixDoFMotion` (CofG, `translation` and `rotation` Function1s,
+  rotation in degrees, x then y then z) moves the mesh like v1912's
+  `tabulated6DoFMotion` but with OpenFOAM 13's linear table interpolation;
+  its tables can read one tuple file through `columns (0 1)`. Other movers (rigid bodies,
   `multiSolidBodyMotionSolver` lists) and topology changers are refused.
 - `nAlphaSubCycles` as a Function1 of the interface Courant number (a
   `polynomial` list), `contactAngle` walls (OpenFOAM 13's name for
