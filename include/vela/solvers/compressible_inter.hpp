@@ -48,6 +48,7 @@ public:
     // The interface only: the mixture viscosity is formed for the momentum
     // equation from the phases' thermo.
     void correctMixture() override;
+    void correctPhiAfterMotion() override;
     bool alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
                       Array<scalar>& divU) override;
     // rhoPhi = alphaPhi10 (rho1f - rho2f) + phiRho rho2f.
@@ -166,6 +167,8 @@ private:
     // the start of the step.
     bool dym_ = false;
     Array<scalar> divU0_, divUp0_;
+    // OpenFOAM Foundation compressibleVoF on a moving mesh.
+    bool fdym_ = false;
     // OpenFOAM Foundation compressibleVoF (foundationPrePredictor).
     bool foundation_ = false, totalInternalEnergy_ = true;
     scalar vDotResidualAlpha_ = 1e-4, pRef_ = 0;
@@ -175,6 +178,7 @@ private:
     std::unique_ptr<fv::surfaceScalarField> alphaRhoPhi1_, alphaRhoPhi2_;
     Array<scalar> contErr1_, contErr2_, e1Old_, e2Old_;
     Array<scalar> cv1_, cv1B_, cv2_, cv2B_, kappa1_, kappa1B_, kappa2_, kappa2B_;
+    Array<scalar> cp1_, cp1B_, cp2_, cp2B_;
 
 public:
     // Public only because these hold extended __device__ lambdas (nvcc
