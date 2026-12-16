@@ -124,6 +124,7 @@ void IncompressibleSolver::setupMeshMotion() {
                 interfaceTracking_ = std::make_unique<InterfaceTracking>(
                     *motion_, case_, transportProps_->dict, *movedMesh_, ctx_->patches(), ctx_->mesh().polyFaces(),
                     startTimeName_, nu_, log_);
+                if (interfaceTracking_->solubleSurfactant()) setupBulkSurfactant();
                 // As OpenFOAM v1912: the surface velocity condition starts
                 // from a zero gradient (its value the cell value), also on a
                 // restart, before the old time level is stored.
@@ -364,7 +365,8 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
             const double c = ddtU.kind == fv::DdtScheme::Kind::backward && U_->nOldTimes() >= 2
                                  ? 1.0 + dt / (dt + dt0)
                                  : 1.0;
-            interfaceTracking_->setSurfaceMotion(*movedMesh_, phi_->values().toHost(), dt, c, *laplacianMotion_);
+            interfaceTracking_->setSurfaceMotion(*movedMesh_, phi_->values().toHost(), dt, c, newStep,
+                                                 *laplacianMotion_);
         }
         movedMesh_->points =
             laplacianMotion_->newPoints(*movedMesh_, time_->value(), dt, schemes_, finalIter, services);
@@ -391,7 +393,7 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     }
     if (ctx_->nGhosts() > 0) U_->refreshOldTimeGhosts();
     if (turbulence_) turbulence_->meshMoved();
-    if (interfaceTracking_) interfaceTracking_->meshMoved(*movedMesh_, *U_, *p_);
+    if (interfaceTracking_) interfaceTracking_->meshMoved(*movedMesh_, *U_, *p_, dt);
 
     // meshPhi = swept volume / deltaT (zero on empty faces).
     const fv::FvView v = ctx_->view();
@@ -448,6 +450,52 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
 // sixDoFRigidBodyMotion, rigidBodyMotion: the bodies move under the fluid
 // force and moment on their patches (from the fields at the start of the
 // step), their weight and their restraints; the mesh points follow them.
+// interfaceTrackingFvMesh with a soluble surfactant (v1912
+// solveBulkSurfactant.H): C is solved at each mesh update, before the
+// surface concentration, with the free-surface flux of adsorption and
+// desorption as the gradient of its fixedGradient condition. At the first
+// step of a run that starts afresh C is set to bulkConc.
+void IncompressibleSolver::setupBulkSurfactant() {
+    if (!case_.hasField("C", startTimeName_))
+        throw std::runtime_error(startTimeName_ + "/C not found (the bulk surfactant concentration)");
+    surfactantCData_ = case_.readField("C", startTimeName_);
+    surfactantC_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*ctx_, surfactantCData_));
+    const label pi = interfaceTracking_->patch();
+    auto* cp = dynamic_cast<fv::MixedPatchField<scalar>*>(&surfactantC_->patchField(pi));
+    if (!cp || cp->kind() != fv::MixedPatchField<scalar>::Kind::fixedGradient)
+        io::refuse("interfaceTracking", "C on the free-surface patch must be fixedGradient (soluble surfactant)");
+    const bool fresh = !io::fileExists(case_.dataDir() + "/" + startTimeName_ + "/uniform/time");
+    auto patchValues = [this, pi, cp, fresh]() {
+        fv::volScalarField& C = *surfactantC_;
+        if (surfactantCIndex_ != time_->timeIndex()) {
+            if (surfactantCIndex_ < 0 && fresh) {
+                C.internal().assign(
+                    std::vector<scalar>(static_cast<std::size_t>(C.internal().size()), interfaceTracking_->bulkConc()));
+                C.correctBoundaryConditions();
+            }
+            C.storeOldTime();
+            surfactantCIndex_ = time_->timeIndex();
+        }
+        const std::vector<scalar> b = C.boundary().toHost();
+        const std::size_t b0 = static_cast<std::size_t>(cp->boundaryStart());
+        return std::vector<scalar>(b.begin() + static_cast<std::ptrdiff_t>(b0),
+                                   b.begin() + static_cast<std::ptrdiff_t>(b0 + static_cast<std::size_t>(cp->size())));
+    };
+    auto solve = [this, cp, patchValues](const std::vector<scalar>& gradient) {
+        fv::volScalarField& C = *surfactantC_;
+        cp->refGrad().assign(gradient);
+        const scalar dt = static_cast<scalar>(time_->deltaT());
+        fv::fvScalarMatrix M = fv::fvm::ddt(C, dt, schemes_.ddt("ddt(C)"), static_cast<scalar>(time_->deltaT0()));
+        const fv::DivScheme ds = schemes_.div("div(phi,C)");
+        M += fv::fvm::div(*phi_, C, ds, schemes_.grad(ds.interp.gradName.empty() ? "grad(C)" : ds.interp.gradName));
+        M -= fv::fvm::laplacian(interfaceTracking_->bulkDiffusion(), C, schemes_.laplacian("laplacian(D,C)"),
+                                schemes_.grad("grad(C)"));
+        logSolve(M.solve(linearSolver("C")));
+        return patchValues();
+    };
+    interfaceTracking_->setBulkHooks(patchValues, solve);
+}
+
 void IncompressibleSolver::moveBodies(bool firstIter) { movedMesh_->points = bodyPoints(*motion_, firstIter); }
 
 std::vector<Vec3> IncompressibleSolver::bodyPoints(const fv::MeshMotion& motion, bool firstIter) {
@@ -606,6 +654,7 @@ void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data
     }
     if (laplacianMotion_)
         for (auto& d : laplacianMotion_->writeData()) data.push_back(std::move(d));
+    if (surfactantC_) data.push_back(toFieldData(*surfactantC_, surfactantCData_));
     if (bodyMotion_) data.push_back(bodyMotion_->writeData());
     for (const auto& lm : partMotions_)
         if (lm)
