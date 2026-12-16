@@ -335,6 +335,12 @@
 #                 -time, -scale, -tri, writePrecision 10, binary+compressed
 #                 warning) and a refineHexMesh mesh with hanging points;
 #                 control
+#   cumulativeDisplacement  `vela cumulativeDisplacement` against
+#                 cumulativeDisplacement: log and every displacement and
+#                 normalDisplacement file (writePrecision 17), for pitzDaily
+#                 with moved points at some times (every time, -noZero,
+#                 -latestTime, -time), movingCone (wedge, binary) and a
+#                 multiRegionHeater region; control
 #   foamToGMV     `vela foamToGMV` against foamToGMV: log and every plotGMV
 #                 file byte for byte, for the solved cavity (startTime 0.2,
 #                 ascii and ieeei4r8), pitzDaily (wall-function types,
@@ -7804,6 +7810,83 @@ PY
     ft polyObj poly poly p.obj
     ft polyTri poly poly -tri -scale 1000 p.stl
     ft control poly polyChanged c.obj
+    rm -rf "${S:?}"
+fi
+
+if selected cumulativeDisplacement; then
+    S=$WORK/cd-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # Moved meshes: <t>/polyMesh/points = the constant points displaced
+    # smoothly (as an adjoint shape optimisation writes them).
+    cat >"$S/move.py" <<'PY'
+import math, os, re, sys
+case, t, a = sys.argv[1], sys.argv[2], float(sys.argv[3])
+sub = os.path.join(sys.argv[4], 'polyMesh') if len(sys.argv) > 4 else 'polyMesh'
+s = open(os.path.join(case, 'constant', sub, 'points')).read()
+j = s.index('\n', s.index('// * * *')) + 1
+pts = re.findall(r'\(([-0-9.e+]+) ([-0-9.e+]+) ([-0-9.e+]+)\)', s[j:])
+out = []
+for x, y, z in pts:
+    x, y, z = float(x), float(y), float(z)
+    out.append('(%.12g %.12g %.12g)' % (x + a * math.sin(7 * y + 3 * z), y + a * math.cos(5 * x),
+                                         z + 0.3 * a * math.sin(11 * x * y)))
+d = os.path.join(case, t, sub)
+os.makedirs(d, exist_ok=True)
+hdr = s[:j].replace('"constant/', '"%s/' % t)
+open(os.path.join(d, 'points'), 'w').write(hdr + '\n\n%d\n(\n' % len(out) + '\n'.join(out) + '\n)\n')
+PY
+    # pitzDaily (2-D, empty frontAndBack): moved at 1 and 2, 3 keeps 2's
+    # points; writePrecision 17.
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pitz"
+    (cd "$S/pitz" && blockMesh >/dev/null 2>&1 && python3 ../move.py . 1 0.0001 && python3 ../move.py . 2 0.0003 &&
+        mkdir -p 3 && foamDictionary -entry writePrecision -set 17 system/controlDict >/dev/null)
+    # movingCone (wedge + empty), binary output.
+    cp -r "$TUT/compressible/rhoCentralDyMFoam/movingCone" "$S/cone"
+    (cd "$S/cone" && foamDictionary -entry writeFormat -set ascii system/controlDict >/dev/null &&
+        blockMesh >/dev/null 2>&1 && python3 ../move.py . 0.5 0.001 && python3 ../move.py . 1 0.002 &&
+        foamDictionary -entry writeFormat -set binary system/controlDict >/dev/null &&
+        foamDictionary -entry writePrecision -set 17 system/controlDict >/dev/null)
+    # A region of multiRegionHeater.
+    cp -r "$TUT/heatTransfer/chtMultiRegionFoam/multiRegionHeater" "$S/heater"
+    (cd "$S/heater" && blockMesh >/dev/null 2>&1 && topoSet >/dev/null 2>&1 &&
+        splitMeshRegions -cellZones -overwrite >/dev/null 2>&1 && mkdir -p 0 &&
+        python3 ../move.py . 1 0.001 heater && python3 ../move.py . 2 0.002 heater &&
+        foamDictionary -entry writePrecision -set 17 system/controlDict >/dev/null)
+    # Control: VelaCFD's copy has time 2 moved differently.
+    cp -r "$S/pitz" "$S/pitzChanged"
+    (cd "$S/pitzChanged" && python3 ../move.py . 2 0.0002)
+    cdx() {  # name case vela-case args...
+        local n=$1 c=$2 vc=$3
+        shift 3
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        (cd "$S/of/$n" && cumulativeDisplacement "$@" >../$n.log 2>&1) ||
+            { echo "FAIL cumulativeDisplacement_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/vela/$n" && "$BUILD/vela" cumulativeDisplacement "$@" >../$n.log 2>&1) ||
+            { echo "FAIL cumulativeDisplacement_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; }
+        local ok=1 f files
+        diff <(sed '1,/^\/\/ \* \* \*/d' "$S/of/$n.log" | grep -v '^ExecutionTime') \
+            <(grep -v '^ExecutionTime' "$S/vela/$n.log") >/dev/null || ok=0
+        files=$(cd "$S/of/$n" && find . -name '*isplacement' | sort)
+        [ -n "$files" ] || ok=0
+        for f in $files; do
+            cmp -s <(sed -n '/^FoamFile/,$p' "$S/of/$n/$f") <(sed -n '/^FoamFile/,$p' "$S/vela/$n/$f" 2>/dev/null) ||
+                ok=0
+        done
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   cumulativeDisplacement_$n (must-fail control failed as it should)"
+            else echo "FAIL cumulativeDisplacement_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   cumulativeDisplacement_$n"
+        else echo "FAIL cumulativeDisplacement_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    cdx all pitz pitz
+    cdx noZero pitz pitz -noZero
+    cdx latest pitz pitz -latestTime
+    cdx nearest pitz pitz -time 1.4
+    cdx wedgeBinary cone cone
+    cdx region heater heater -region heater
+    cdx control pitz pitzChanged
     rm -rf "${S:?}"
 fi
 

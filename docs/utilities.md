@@ -1733,6 +1733,23 @@ Output is OBJ or ASCII STL. Other formats and moving meshes are refused.
 The log and the file match OpenFOAM's. Validated in the `foamToSurface`
 section of `tests/utilities/openfoam_validation.sh`.
 
+## cumulativeDisplacement
+
+```bash
+vela cumulativeDisplacement [-case <dir>] [-region <name>] [-time <ranges>]
+                            [-latestTime] [-noZero]
+```
+
+For each selected time, writes the point fields `displacement` (the mesh
+points minus `constant/polyMesh/points`) and `normalDisplacement`, as
+OpenFOAM's cumulativeDisplacement does after an adjoint shape optimisation.
+`normalDisplacement` is the displacement along the unit point normals of
+the mesh at the first selected time, on boundary points only. A time uses
+the points of the latest time up to it that has `polyMesh/points`. Coupled
+patches (cyclic, AMI, processor) and topology changes are refused. The log
+and the fields match OpenFOAM's. Validated in the `cumulativeDisplacement`
+section of `tests/utilities/openfoam_validation.sh`.
+
 ## foamToGMV
 
 ```bash

@@ -74,6 +74,7 @@
 #include "vela/utilities/create_patch.hpp"
 #include "vela/utilities/create_zero_directory.hpp"
 #include "vela/utilities/create_zones.hpp"
+#include "vela/utilities/cumulative_displacement.hpp"
 #include "vela/utilities/dat_to_foam.hpp"
 #include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/deformed_geom.hpp"
@@ -489,6 +490,7 @@ void printHelp() {
               << "  insideCells       cellSet of the cells inside a closed surface\n"
               << "  surfaceMeshExtract  write patches and faceZones as a surface file\n"
               << "  foamToSurface     write the mesh boundary as a surface file\n"
+              << "  cumulativeDisplacement  point displacement of each time from the constant/ mesh\n"
               << "  foamToEnsightParts  EnSight Gold with a part per cellZone and patch\n"
               << "  foamToGMV         write GMV input files\n"
               << "  foamDataToFluent  write fields as Fluent data files\n"
@@ -1045,6 +1047,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceMeshExtract(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamToSurface")
         return utilities::runFoamToSurface(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "cumulativeDisplacement")
+        return utilities::runCumulativeDisplacement(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "insideCells")
         return utilities::runInsideCells(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamToEnsightParts")
