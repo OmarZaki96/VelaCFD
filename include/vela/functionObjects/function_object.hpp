@@ -39,6 +39,7 @@ class Chemistry;
 }  // namespace vela::thermo
 namespace vela::fv {
 struct OptionsHost;
+class FvOptions;
 }  // namespace vela::fv
 
 namespace vela::lagrangian {
@@ -92,6 +93,9 @@ public:
 
     // Fields of the solver and its transport model.
     virtual const fv::volVectorField& U() const = 0;
+    // False when the host has no velocity field (standalone postProcess
+    // without U read): U() must not be called then.
+    virtual bool hasU() const { return true; }
     virtual const fv::volScalarField& p() const = 0;
     virtual const fv::surfaceScalarField& phi() const = 0;
     virtual const models::IncompressibleMomentumTransport& turbulence() const = 0;
@@ -100,6 +104,9 @@ public:
     virtual bool nuIsField() const { return false; }
     // A scalar field by name (p, nut, k, epsilon, omega, nuEff, ...), or null.
     virtual const fv::volScalarField* findScalarField(const std::string& name) const = 0;
+    // A face-flux field other than phi by name (rhoPhi of the VOF solvers),
+    // or null.
+    virtual const fv::surfaceScalarField* findSurfaceField(const std::string& /*name*/) const { return nullptr; }
     // True in compressible solvers: phi is the mass flux and nu() is not
     // the fluid's viscosity, so objects that need them refuse to run.
     virtual bool compressible() const { return false; }
@@ -155,6 +162,11 @@ public:
     // What the solver's fvOptions read from it, for options a function
     // object reads itself (scalarTransport's fvOptions); null when none.
     virtual const fv::OptionsHost* optionsHost() const { return nullptr; }
+    // True when the mesh moves (its points change during the run).
+    virtual bool meshMoving() const { return false; }
+    // The solver's own fvOptions (OpenFOAM 13 function objects apply the
+    // case's fvModels: scalarTransport's fvModels.source(s)); null when none.
+    virtual fv::FvOptions* caseOptions() const { return nullptr; }
     // Two-phase solvers: the mixture's laminar kinematic viscosity field
     // (the incompressible mixture turbulence model's nu()); null otherwise.
     virtual const fv::volScalarField* mixtureNu() const { return nullptr; }
@@ -317,6 +329,16 @@ protected:
     io::FieldData readStartField(const std::string& name) const;
     // A field by name (null if there is none): the scalar fields of
     // findScalarField, U, then the fields function objects published.
+    // True if `name` is a regular expression (OpenFOAM wordRe), not a word.
+    static bool isPattern(const std::string& name);
+    // Names of the volume fields known to the solver and function objects,
+    // sorted, for selecting fields by regular expression.
+    std::vector<std::string> registeredNames() const;
+    // The scalar and vector volume fields named or matched by `selection`
+    // (OpenFOAM wordRes), each list sorted and unique; a name that is no
+    // field gives a notice, a pattern that matches none does not.
+    void selectVolFields(const std::vector<std::string>& selection, std::vector<std::string>& scalars,
+                         std::vector<std::string>& vectors, const std::string& who) const;
     const fv::volScalarField* scalarField(const std::string& name) const;
     const fv::volVectorField* vectorField(const std::string& name) const;
 

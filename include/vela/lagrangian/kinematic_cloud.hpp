@@ -28,8 +28,10 @@
 #include "vela/io/case.hpp"
 #include "vela/lagrangian/mppic.hpp"
 #include "vela/lagrangian/pair_collision.hpp"
+#include "vela/lagrangian/random13.hpp"
 #include "vela/lagrangian/reacting_settings.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 namespace vela::lagrangian {
 
@@ -43,6 +45,7 @@ struct PatchRule {
     scalar e = 1, mu = 0;
     int wall = 0;        // wallPolyPatch
     int constraint = 0;  // symmetry, wedge, cyclic
+    int transfer = 0;    // 1: processor patch (the parcel moves to the neighbouring processor)
     int handled = 0;
     int group = -1;  // statistics entry of the interaction model
 };
@@ -92,7 +95,7 @@ struct HostParcels {
     // Spray parcels: nSpray (kSprayFields or 0) values per parcel.
     std::vector<scalar> spray;
     int nSpray = 0;
-    std::vector<label> origId, typeId, active;
+    std::vector<label> origId, origProc, typeId, active;
     // Collision records: kPairRecords / kWallRecords slots per parcel.
     std::vector<label> nPair, pairId, nWall;
     std::vector<Vec3> pairData, wallPRel, wallData;
@@ -110,7 +113,10 @@ struct ParcelArrays {
     int nY = 0;
     Array<scalar> spray;  // see HostParcels
     int nSpray = 0;
-    Array<label> origId, typeId, active, keep;
+    Array<label> origId, origProc, typeId, active, keep;
+    // Parcels of the last move that stopped on a processor face (they
+    // continue on the neighbouring processor).
+    Array<label> sw;
     // Patch interaction of the last move: 0 none, else 1 + 2*group + k with
     // k = 0 escape, 1 stick (interaction model statistics entry `group`);
     // sysEscape: hits of non-wall, non-constraint patches (OpenFOAM counts
@@ -156,6 +162,9 @@ struct TimeFunction {
     std::vector<double> x, y;
     double value(double t) const;
     double integrate(double t1, double t2) const;
+    // OpenFOAM 13's Table::integral (linearInterpolationWeights with clamp
+    // bounds: the weights gathered per sample, then summed in order).
+    double integrate13(double t1, double t2) const;
 };
 
 // Momentum-source slots per parcel and move (sub-steps of a coupled
@@ -219,11 +228,19 @@ public:
         UP_ = UP;
         muP_ = muP;
     }
+    // OpenFOAM v2412's basicKinematicCloud (kinematicParcelFoam): no
+    // collision fields, and UCorrect written with the parcels.
+    void setV2412BasicCloud() {
+        colliding_ = false;
+        writeUCorrect_ = true;
+    }
     // KinematicCloud::evolve for the time step ending at `time`.
     void evolve(double time, double deltaT);
     // Reads the cloud of time directory `timeDir` (lagrangian/<name>/ and
     // uniform/lagrangian/<name>/), if it has one.
     void readRestart(const std::string& timeDir);
+    // The uniform/lagrangian state (particle count, sub-model state).
+    void readRestartState(const std::string& timeDir);
     // Writes lagrangian/<name>/ in time directory `dir`.
     void write(const std::string& dir, int precision) const;
     label size() const { return parcels_.size(); }
@@ -283,6 +300,11 @@ public:
     void inject(double time, double deltaT);
     void halfStep(scalar dt);
     void linearTrack(scalar dt, bool correct = false);
+    // Cloud::move in a decomposed run: the parcels that stopped on a
+    // processor face go to the neighbouring processor (appended there in
+    // neighbour order) and move on, until no parcel changes processor.
+    // Collective.
+    void transferParcels(scalar dt, bool correct);
     void accumulateSources(const ParcelArrays& p);
     // SprayCloud::penetration.
     double penetration(double fraction) const;
@@ -324,6 +346,15 @@ private:
 
     // solution
     bool active_ = true, transient_ = true;
+    // An OpenFOAM Foundation (v11+) cloud (a `type` entry): its injection
+    // (InjectionModel::inject of OpenFOAM 13: parcels start at their step
+    // fraction without an injection move, deferred parcels and mass,
+    // uniformParcelSize numbers of particles).
+    bool foundation_ = false;
+    // Foundation: the cloud's generator (seed 0) and the standard normal
+    // generator taken from it at construction.
+    Random13 rnd13_, stdNormal13_;
+
     bool coupled_ = false, semiImplicitU_ = true;
     double sourceCoeffU_ = 1;
     Array<Vec3> UTrans_;
@@ -335,7 +366,8 @@ private:
     Array<int> srcMGid_;  // carrier specie of each srcM component
     Array<label> srcOffsets_, srcList_, srcFill_, srcTot_;
     scalar alphaMax_ = 1;
-    bool colliding_ = true;  // a CollidingCloud (basicKinematicCollidingCloud)
+    bool colliding_ = true;       // a CollidingCloud (basicKinematicCollidingCloud)
+    bool writeUCorrect_ = false;  // v2412 KinematicParcel writes UCorrect
     bool mppicCloud_ = false;
     std::unique_ptr<MPPIC> mppic_;
     std::unique_ptr<PairCollision> collision_;
@@ -360,11 +392,21 @@ private:
     std::vector<std::string> groupNames_;
     mutable std::vector<WriteSum> stickMass_, escapeMass_;
     std::vector<label> stickN_, escapeN_;
+    // Decomposed runs: this processor's patch interaction counts since the
+    // last info() (summed over the processors there).
+    struct PendingFates {
+        label escapedParcels = 0;
+        double escapedMass = 0;
+        std::vector<label> escapeN, stickN;
+        std::vector<double> escapeMass, stickMass;
+    };
+    mutable PendingFates pendingFates_;
+    void reduceFates() const;
 
     // Injection models (InjectionModelList), in dictionary order.
     struct Injector {
         std::string name;
-        int type = 0;  // 0 manualInjection, 1 patchInjection, 2 coneNozzleInjection
+        int type = 0;  // 0 manualInjection, 1 patchInjection, 2 coneNozzleInjection, 3 coneInjection (OF13)
         double SOI = 0, time0 = 0, timeStep0 = 0, massTotal = 0, volumeTotal = 0, delayedVolume = 0;
         double nParticleFixed = 1, minParticlesPerParcel = 1;
         int parcelBasis = 2;  // 0 mass, 1 number, 2 fixed
@@ -372,6 +414,17 @@ private:
         Vec3 U0;
         label parcelsAddedTotal = 0, nInjections = 0;
         double massInjected = 0;
+        // OpenFOAM Foundation: the parcels and mass carried to the next
+        // injection (nParcelsDeferred_, massDeferred_).
+        double nParcelsDeferred = 0, massDeferred = 0, foundationMass = 0;
+        // Foundation: the size distribution (its own generator), and
+        // patchInjection's constant mass flow rate and cumulative face and
+        // face-triangle areas (patchInjectionBase::topoChange).
+        std::shared_ptr<Distribution13> dist13;
+        double massFlowRate13 = 0;
+        label patchStart13 = 0;
+        std::vector<double> sumFaceArea13;
+        std::vector<std::vector<double>> sumFaceTriArea13;
         // sizeDistribution: 0 fixedValue, 2 uniform (min, max), 1 normal (expectation, variance
         // (the standard deviation, as OpenFOAM uses it), min, max), 3 RosinRammler (min, max, d, n)
         int sizeDist = 0;
@@ -385,6 +438,11 @@ private:
         D3v position, direction, tanVec1, tanVec2;
         label injectorCell = -1;
         TimeFunction flowRateProfile, Cd, thetaInner, thetaOuter;
+        // OpenFOAM 13 coneInjection: Umag, parcelsPerSecond and the mass
+        // flow rate (mScale13 * massFlowRate13(t)) as Function1s of the time
+        // since SOI.
+        TimeFunction Umag13, pps13, massFlowRate13f;
+        double mScale13 = 1;
         // manualInjection: positions, their cells and diameters
         std::vector<Vec3> positions;
         std::vector<label> cells;
@@ -395,8 +453,16 @@ private:
         std::vector<label> triPts, triToFace, cellOwners;
         std::vector<double> triCumulative;
         std::vector<Vec3> patchNormal;
+        // Decomposed runs: cumulative triangle areas of the processors
+        // (sumTriMagSf: 0, then up to and including each rank).
+        std::vector<double> sumTriProc;
     };
     void readInjector(const std::string& rel, const std::string& key, const io::Dictionary& d);
+    void readFoundationCone(Injector& in, const std::string& rel, const io::Dictionary& d);
+    // patchInjectionBase::setPositionAndCell of OpenFOAM 13.
+    TrackState foundationPatchPosition(const Injector& in);
+    void readFoundationPatchInjection(Injector& in, const std::string& rel, const std::string& key,
+                                      const io::Dictionary& d);
     void readConeNozzle(Injector& in, const std::string& rel, const io::Dictionary& d);
     // InjectionModel::findCellAtPosition (-1: not found).
     label findCellAtPosition(Vec3& p) const;
@@ -405,6 +471,14 @@ private:
     // The cloud's random numbers (KinematicCloud::rndGen, seed 0): the
     // injection and MPPIC isotropy models draw from it.
     CloudRandom rnd_;
+    // Random::globalSample01: drawn by the master, the same on all
+    // processors (collective in a decomposed run).
+    double globalSample01();
+    // InjectionModel::findCellAtPosition in a decomposed run: the highest
+    // rank that finds the cell owns the position (-1 on the others); the
+    // nearest-cell retry for positions no processor finds. Collective.
+    std::vector<label> findOwnedCells(std::vector<Vec3>& positions) const;
+    std::vector<parallel::ProcessorPatch> procPatches_;
     // solution cellValueSourceCorrection: the carrier velocity a parcel sees
     // includes the momentum the parcels before it gave the cell, so the
     // parcels move one after the other (in order, one device thread).

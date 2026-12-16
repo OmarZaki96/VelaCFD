@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <map>
 #include <sstream>
 
 #include "vela/io/lexer.hpp"
@@ -211,8 +212,42 @@ bool unitExponents(const std::string& u, std::array<double, 7>& e) {
     else if (u == "W")
         e = {1, 2, -3, 0, 0, 0, 0};
     else if (u == "rad" || u == "sr" || u == "%" || u == "-" || u == "1") {
-    } else
-        return false;
+    } else {
+        // OpenFOAM 13's named dimension sets (dimensionSets.C).
+        static const std::map<std::string, std::array<double, 7>> named = {
+            {"dimless", {0, 0, 0, 0, 0, 0, 0}},
+            {"mass", {1, 0, 0, 0, 0, 0, 0}},
+            {"length", {0, 1, 0, 0, 0, 0, 0}},
+            {"time", {0, 0, 1, 0, 0, 0, 0}},
+            {"temperature", {0, 0, 0, 1, 0, 0, 0}},
+            {"moles", {0, 0, 0, 0, 1, 0, 0}},
+            {"current", {0, 0, 0, 0, 0, 1, 0}},
+            {"luminousIntensity", {0, 0, 0, 0, 0, 0, 1}},
+            {"area", {0, 2, 0, 0, 0, 0, 0}},
+            {"volume", {0, 3, 0, 0, 0, 0, 0}},
+            {"rate", {0, 0, -1, 0, 0, 0, 0}},
+            {"velocity", {0, 1, -1, 0, 0, 0, 0}},
+            {"momentum", {1, 1, -1, 0, 0, 0, 0}},
+            {"acceleration", {0, 1, -2, 0, 0, 0, 0}},
+            {"density", {1, -3, 0, 0, 0, 0, 0}},
+            {"force", {1, 1, -2, 0, 0, 0, 0}},
+            {"energy", {1, 2, -2, 0, 0, 0, 0}},
+            {"power", {1, 2, -3, 0, 0, 0, 0}},
+            {"pressure", {1, -1, -2, 0, 0, 0, 0}},
+            {"kinematicPressure", {0, 2, -2, 0, 0, 0, 0}},
+            {"compressibility", {0, -2, 2, 0, 0, 0, 0}},
+            {"gasConstant", {0, 2, -2, -1, 0, 0, 0}},
+            {"specificHeatCapacity", {0, 2, -2, -1, 0, 0, 0}},
+            {"kinematicViscosity", {0, 2, -1, 0, 0, 0, 0}},
+            {"dynamicViscosity", {1, -1, -1, 0, 0, 0, 0}},
+            {"thermalConductivity", {1, 1, -3, -1, 0, 0, 0}},
+            {"volumetricFlux", {0, 3, -1, 0, 0, 0, 0}},
+            {"massFlux", {1, 0, -1, 0, 0, 0, 0}},
+        };
+        const auto it = named.find(u);
+        if (it == named.end()) return false;
+        e = it->second;
+    }
     return true;
 }
 

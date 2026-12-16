@@ -528,7 +528,7 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
         const fs::path geomFile = dir / "data" / dirName(static_cast<long long>(geomIndex)) / "geometry";
         if (!fs::exists(geomFile)) {
             fs::create_directories(geomFile.parent_path());
-            EnsightFile os(geomFile, it.binary);
+            ensight::File os(geomFile, it.binary);
             if (it.binary) os.str("C Binary");
             os.str("Ensight Geometry File");
             os.str("Written by OpenFOAM 1912");
@@ -557,7 +557,7 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
             }
         }
         for (const AreaFieldValues* f : selected) {
-            EnsightFile os(dataDir / ensightVarName(f->name), it.binary);
+            ensight::File os(dataDir / ensightVarName(f->name), it.binary);
             os.str(f->nComponents == 1 ? "scalar" : "vector");
             if (!mesh.faces.empty() && !f->values.empty()) {
                 os.str("part");

@@ -338,6 +338,47 @@ bool knownPatchFieldType(int cls, const std::string& t, unsigned libs) {
 
 std::uint32_t hashString(const std::string& s) { return foamStringHash(s); }
 
+}  // namespace
+
+bool anyLibraryPatchType(const std::string& cls, const std::string& type) {
+    const int c = classIndex(cls);
+    return c < 0 || knownPatchFieldType(c, type, ~0u);
+}
+
+LibraryPatchType libraryPatchType(const std::string& cls, const std::string& type,
+                                  const std::vector<std::string>& libs) {
+    const int c = classIndex(cls);
+    if (c < 0) return LibraryPatchType::unknown;
+    if (knownPatchFieldType(c, type, 0)) return LibraryPatchType::builtIn;
+    // Libraries defining no patch fields.
+    static const std::set<std::string> none = {"sampling",
+                                               "forces",
+                                               "utilityFunctionObjects",
+                                               "solverFunctionObjects",
+                                               "randomProcessesFunctionObjects",
+                                               "meshTools",
+                                               "finiteVolume",
+                                               "sixDoFRigidBodyState",
+                                               "lagrangian",
+                                               "dynamicMesh"};
+    unsigned bits = 0;
+    bool unknownLib = false;
+    for (std::string lib : libs) {
+        if (lib.rfind("lib", 0) == 0) lib = lib.substr(3);
+        if (lib.size() > 3 && lib.compare(lib.size() - 3, 3, ".so") == 0) lib.resize(lib.size() - 3);
+        bool found = none.count(lib) > 0;
+        for (std::size_t i = 0; i < std::size(kLibs); ++i)
+            if (lib == kLibs[i]) bits |= 1u << i, found = true;
+        for (const char* n : kNoBcLibs)
+            if (lib == n) found = true;
+        if (!found) unknownLib = true;
+    }
+    if (knownPatchFieldType(c, type, bits)) return LibraryPatchType::library;
+    return unknownLib ? LibraryPatchType::unknown : LibraryPatchType::generic;
+}
+
+namespace {
+
 // OpenFOAM's HashTable<labelList> of patch groups (polyBoundaryMesh::
 // groupPatchIDs): 16 buckets, doubled once more than 0.8 full, new keys at
 // the head of their bucket. Returns the groups in iteration order.
@@ -405,92 +446,6 @@ std::set<std::string> constraintPatchTypes(const std::string& t) {
         t == "nonuniformTransformCyclic" || t == "cyclicACMI" || t == "cyclicPeriodicAMI" || t == "processorCyclic")
         return {t};
     return {};
-}
-
-// fileName::isBackup.
-bool isBackup(const std::string& s) {
-    if (s.empty()) return false;
-    if (s.back() == '~') return true;
-    const auto dot = s.rfind('.');
-    if (dot == std::string::npos || s.find('/', dot) != std::string::npos) return false;
-    const std::string ext = s.substr(dot + 1);
-    return ext == "bak" || ext == "BAK" || ext == "old" || ext == "save";
-}
-
-bool validFileName(const std::string& s) {
-    for (char c : s)
-        if (std::isspace(static_cast<unsigned char>(c)) || c == '"' || c == '\'' || c == '\\' || c == '/' || c == ';' ||
-            c == '{' || c == '}')
-            return false;
-    return !s.empty();
-}
-
-// The absolute path OpenFOAM names a file by (from $PWD, like its cwd()).
-std::string absolutePath(const fs::path& p) {
-    if (p.is_absolute()) return p.lexically_normal().string();
-    fs::path cwd = fs::current_path();
-    if (const char* pwd = std::getenv("PWD")) {
-        std::error_code ec;
-        if (fs::equivalent(pwd, cwd, ec)) cwd = pwd;
-    }
-    return (cwd / p).lexically_normal().string();
-}
-
-// IOobject::readHeader on a file of a time directory: true if it starts
-// with a FoamFile header; else prints OpenFOAM's warning and returns false.
-bool checkHeader(const fs::path& file, const std::string& location, const std::string& name) {
-    const std::string text = io::readFileContents(file.string());
-    std::size_t i = 0, line = 1;
-    while (i < text.size()) {
-        const char c = text[i];
-        if (c == '\n') {
-            ++line, ++i;
-        } else if (std::isspace(static_cast<unsigned char>(c))) {
-            ++i;
-        } else if (text.compare(i, 2, "//") == 0) {
-            while (i < text.size() && text[i] != '\n') ++i;
-        } else if (text.compare(i, 2, "/*") == 0) {
-            const std::size_t e = text.find("*/", i + 2);
-            const std::size_t stop = e == std::string::npos ? text.size() : e + 2;
-            line += static_cast<std::size_t>(
-                std::count(text.begin() + static_cast<long>(i), text.begin() + static_cast<long>(stop), '\n'));
-            i = stop;
-        } else {
-            break;
-        }
-    }
-    const bool foamFile = text.compare(i, 8, "FoamFile") == 0 &&
-                          (i + 8 == text.size() || !(std::isalnum(static_cast<unsigned char>(text[i + 8])) ||
-                                                     text[i + 8] == '_' || text[i + 8] == '.'));
-    if (foamFile) {
-        static const std::regex format(R"(FoamFile\s*\{[^}]*\bformat\s+\w+\s*;)");
-        static const std::regex cls(R"(FoamFile\s*\{[^}]*\bclass\s+[A-Za-z0-9_:<>]+\s*;)");
-        const std::string head = text.substr(i, 4096);
-        if (!std::regex_search(head, format) || !std::regex_search(head, cls))
-            io::refuse("patchSummary", file.string() + ": FoamFile header without format or class");
-        return true;
-    }
-    std::cout << "--> FOAM Warning : \n"
-                 "    From function bool Foam::IOobject::readHeader(Foam::Istream&)\n"
-                 "    in file db/IOobject/IOobjectReadHeader.C at line 118\n"
-                 "    Reading \""
-              << absolutePath(file) << "\" at line " << line
-              << "\n"
-                 "    First token could not be read or is not the keyword 'FoamFile'\n\n"
-                 "Check header is of the form:\n\n"
-                 "/*--------------------------------*- C++ -*----------------------------------*\\\n"
-                 "| =========                 |                                                 |\n"
-                 "| \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |\n"
-                 "|  \\\\    /   O peration     | Version:                                        |\n"
-                 "|   \\\\  /    A nd           | Website:  www.openfoam.com                      |\n"
-                 "|    \\\\/     M anipulation  |                                                 |\n"
-                 "\\*---------------------------------------------------------------------------*/\n"
-                 "FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       IOobject;\n"
-                 "    location    \""
-              << location << "\";\n    object      " << name
-              << ";\n}\n"
-                 "// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //\n\n";
-    return false;
 }
 
 struct SummaryField {
@@ -645,7 +600,7 @@ int runPatchSummary(const std::vector<std::string>& argv) {
                 std::string n = e.path().filename().string();
                 if (!validFileName(n) || isBackup(n) || !e.is_regular_file(ec)) continue;
                 if (n.size() > 3 && n.compare(n.size() - 3, 3, ".gz") == 0) n.resize(n.size() - 3);
-                if (!checkHeader(dir / n, t.name + (region.empty() ? "" : "/" + region), n)) continue;
+                if (!checkHeader("patchSummary", dir / n, t.name + (region.empty() ? "" : "/" + region), n)) continue;
                 names.push_back(n);
             }
             std::sort(names.begin(), names.end());

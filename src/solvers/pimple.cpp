@@ -20,6 +20,7 @@ PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, bool m
           s.movingMesh = movingMesh;
           s.refiningMesh = movingMesh;
           s.interfaceTracking = movingMesh;
+          s.layerChanges = movingMesh;
           return s;
       }()) {}
 
@@ -100,7 +101,7 @@ void PimpleSolver::step() {
         updateDerivedVelocity();
         if (!turbFinalOnly || final) {
             turbulence_->correctViscosity();
-            turbulence_->correct(finalU);
+            if (!turbulence_->frozen()) turbulence_->correct(finalU);
         }
         profileMark("turbulence");
     }
@@ -129,7 +130,7 @@ int PimpleSolver::run() {
             ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
             log_ << "Time = " << time_->timeName() << "\n\n";
             if (algorithm_ == "PIMPLE") log_ << "PIMPLE: iteration 1\n";
-            if (refineMesh()) return 0;  // rebuilt on the new mesh
+            if (refineMesh() || changeLayerTopology()) return 0;  // rebuilt on the new mesh
         }
         profileMark("other (logging, time control)");
         mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)

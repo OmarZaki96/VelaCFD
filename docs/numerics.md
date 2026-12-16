@@ -37,6 +37,10 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   faces, and the inverse of the 2D tensor taken as OpenFOAM's
   `inv(symmTensorField)` does (the empty direction is decided by the first
   cell). It is therefore exact for linear fields only away from the boundary.
+  `Gauss cubic` (scalar and vector fields) takes face values linear plus
+  OpenFOAM's cubic correction, built from the Gauss linear gradient of each
+  component; the correction is zero on boundary faces, and meshes with
+  cyclic or processor patches are refused.
 - **divSchemes**: `Gauss` with `upwind`, `linear`, `linearUpwind grad(...)`,
   `LUST grad(...)`, `cubic` (scalar and vector fields), `limitedLinear <k>`, `vanLeer`, `vanAlbada`, `MUSCL`, `Minmod`, the `V`
   variants (`limitedLinearV`, `linearUpwindV`), the `01` variants (treated as
@@ -116,10 +120,27 @@ included) take the owner's jump on the owner's faces and the owner's jump
 interpolated with the AMI weights on the neighbour's faces (zero on faces
 below lowWeightCorrection), coupled in the solve as the cyclic jumps are.
 v1912 implements their matrix coupling for scalars only, so vector ones are
-refused. The active baffles are refused. `fanPressure` is
+refused. On a compressible solver's temperature the energy takes
+`energyJumpAMI`: the owner's jump is he(p, T jump) with the face cells'
+composition, as `energyJump`, and the neighbour's is interpolated from it. `fanPressure` is
 `totalPressure` with p0 raised (`direction in`) or lowered (`out`) by the
 fan curve (`file` read with the openFoam reader, clamp) at the patch's
 volume flow rate.
+
+Active baffles (pimpleFoam, simpleFoam and PDRFoam, serial runs): a `U`
+wall patch with `activeBaffleVelocity` or
+`activePressureForceBaffleVelocity` shares its faces with a `cyclicPatch`
+pair (as OpenFOAM's PDRMesh makes them). Once per time step, at the
+first momentum matrix, the open fraction moves and the face areas of
+both cyclic halves become the open fraction times their initial areas,
+and the wall's one minus it; the weights and delta coefficients are kept,
+as v1912 rescales only `Sf` and `magSf`. `activeBaffleVelocity` moves
+the fraction by `min(deltaT/openingTime, maxOpenFractionDelta)` in the
+direction of `orientation` times the sign of the force difference across
+the cyclic (each side's cell pressure times its initial face areas; a
+zero difference counts as positive); `activePressureForceBaffleVelocity`
+is described in [PDRFoam](pdr.md). The open fraction is written with `U`
+and read back on a restart. `p` must be the solved pressure.
 
 Derived conditions (`derived_patch_fields.cpp`), each checked against
 OpenFOAM v1912 unless noted:
@@ -282,6 +303,20 @@ OpenFOAM v1912 unless noted:
   `tas`..`tae`, decelerating over `tds`..`tde`) and whose gas mass `ams`
   changes with the patch flux each time step; `ams` is written back for
   restarts. As in v1912 the flux is summed over each processor's own faces.
+- `timeVaryingMappedFixedValue` (scalars and vectors): values read from
+  `constant/boundaryData/<patch>/<time>/<field>` on the sample points of
+  `constant/boundaryData/<patch>/points` and mapped to the face centres.
+  `mapMethod planarInterpolation` (default) triangulates the samples in
+  their own plane after v1912's tie-breaking jitter (`perturb`, default
+  1e-5 of the bounding box, v1912's random stream) and interpolates
+  linearly in the triangle that holds a face centre, or along the nearest
+  edge or from the nearest point outside them; `nearest` takes the nearest
+  sample. Values are interpolated linearly between the sample times around
+  the current time and the last one is held after it. `setAverage` scales
+  them to the area-weighted average stored after each sample list (or
+  offsets them when their average is zero); `offset` adds a Function1 of
+  time. As in v1912 the table is the one named after the field
+  (`fieldTable` is not read). A local `coordinateSystem` is refused.
 - `turbulentDFSEMInlet` (synthetic eddies, Poletto et al.): the mean
   profile `U` plus the fluctuations of eddies seeded in a box of half-width
   `max sigma_x` around the patch, rescaled to the flow rate of the area-mean
@@ -302,6 +337,14 @@ OpenFOAM v1912 unless noted:
   read past its grid (a patch point on the far edge), the face takes the
   last grid row and a notice says so. Serial runs only; `nearestCell`
   mapping of `constant/boundaryData` only.
+- `turbulentInlet` (scalars and vectors): once per time step each face
+  value relaxes towards `referenceField` plus a random fluctuation,
+  `v = (1 - alpha) v + alpha (ref + rmsCorr cmptMultiply(r - 0.5, fluctuationScale) |ref|)`
+  with `rmsCorr = sqrt(12 (2 alpha - alpha^2))/alpha`. `r` comes from
+  v1912's random stream (seed 0, faces in order), so a case gets v1912's
+  inlet to round-off. As in v1912 the stream restarts at a restart, and
+  dynamicKEqn's test filter updates U's conditions while the model is set
+  up, which adds one relaxation at the start time. Serial runs only.
 - `mapped` on `mappedPatch`/`mappedWall` patches (recycling inlets): the
   field in the cells containing the face centres moved by the patch offset
   (`sampleMode nearestCell`, `interpolationScheme cell`; offsetMode uniform,
@@ -417,6 +460,17 @@ keys `nCellsInCoarsestLevel`, `nPreSweeps`, `nPostSweeps`, `nFinestSweeps`,
 | `GaussSeidel`, `symGaussSeidel`, `DILU` smoothers | multicolour Gauss-Seidel |
 | GAMG `DIC`, `DICGaussSeidel` smoothers | CPU: block DIC (then multicolour Gauss-Seidel); GPU: multicolour Gauss-Seidel |
 | smoothSolver `DIC` smoother | multicolour Gauss-Seidel |
+| `type coupled; solver PBiCCCG;` (vector tolerances) | coupled PBiCCCG, `DILU`/`diagonal`/`none` |
+
+`type coupled` (OpenFOAM's `fvMatrix::solveCoupled`) solves the components
+of a vector equation as one system: preconditioned bi-conjugate gradients
+whose step lengths sum over all components, every component normalised
+and tested against its own `tolerance`/`relTol` entry (the solve stops when
+all have converged). As in OpenFOAM, the matrix has one diagonal, with the
+x component of the boundary's diagonal coefficients for every component
+(different from a segregated solve on walls such as `slip`), and empty
+directions are solved too. Other coupled solvers (`PBiCICG`, smoothers),
+scalar fields, and meshes with cyclic or processor patches are refused.
 
 ## GPU-motivated differences from OpenFOAM
 

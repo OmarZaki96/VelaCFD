@@ -22,9 +22,11 @@
 
 #include <cmath>
 #include <filesystem>
+#include <iomanip>
 #include <iostream>
 #include <stdexcept>
 
+#include "field_files.hpp"
 #include "primitive_patch.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -44,7 +46,17 @@ PPoint toP(const Vec3& v) { return {static_cast<double>(v.x), static_cast<double
 double dot(const PPoint& a, const PPoint& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 double mag(const PPoint& a) { return std::sqrt(dot(a, a)); }
 
-void readPlane(const io::Dictionary& dict, PPoint& origin, PPoint& normal) {
+// dictionary::getCompat: an old keyword (v1612) is read with OpenFOAM's
+// warning naming the dictionary by its file's absolute path.
+Vec3 getCompat(const io::Dictionary& d, const char* key, const char* old, const std::string& dictName) {
+    if (d.found(key)) return d.get<Vec3>(key);
+    if (d.found(old))
+        std::cout << "--> FOAM IOWarning :\n    Found [v1612] '" << old << "' entry instead of '" << key
+                  << "' in dictionary \"" << dictName << "\" \n\n    This keyword is deemed to be 36 months old.\n\n";
+    return d.get<Vec3>(old);
+}
+
+void readPlane(const io::Dictionary& dict, PPoint& origin, PPoint& normal, const std::string& dictFile) {
     const std::string type = dict.get<std::string>("planeType");
     if (type == "planeEquation") {
         const io::Dictionary* d = dict.findDict("planeEquationDict");
@@ -77,8 +89,9 @@ void readPlane(const io::Dictionary& dict, PPoint& origin, PPoint& normal) {
     } else if (type == "pointAndNormal") {
         const io::Dictionary* d = dict.findDict("pointAndNormalDict");
         if (!d) throw std::runtime_error("mirrorMeshDict: no pointAndNormalDict");
-        origin = toP(d->found("point") ? d->get<Vec3>("point") : d->get<Vec3>("basePoint"));
-        normal = toP(d->found("normal") ? d->get<Vec3>("normal") : d->get<Vec3>("normalVector"));
+        const std::string name = absolutePath(dictFile) + ".pointAndNormalDict";
+        origin = toP(getCompat(*d, "point", "basePoint", name));
+        normal = toP(getCompat(*d, "normal", "normalVector", name));
     } else {
         throw std::runtime_error("Invalid plane type: " + type +
                                  "\nValid options: (planeEquation embeddedPoints pointAndNormal)");
@@ -123,13 +136,16 @@ int runMirrorMesh(const std::vector<std::string>& argv) {
             dictFile = fs::path(dictPath).is_absolute() ? fs::path(dictPath) : root / dictPath;
             if (fs::is_directory(dictFile)) dictFile /= "mirrorMeshDict";
         }
+        const io::ControlDict control = io::readControlDict(caseDir);
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Reading mirrorMeshDict\n\n";
         io::ParseOptions po;
         po.caseDir = caseDir;
         const io::Dictionary dict = io::readDictionary(dictFile.string(), po);
         PPoint origin, n;
-        readPlane(dict, origin, n);
+        readPlane(dict, origin, n, dictFile.string());
         const double planeTol = dict.get<double>("planeTolerance");
-        const io::ControlDict control = io::readControlDict(caseDir);
 
         const std::string meshDir = io::polyMeshDir(caseDir, "");
         io::MeshExtras extras;
@@ -140,6 +156,8 @@ int runMirrorMesh(const std::vector<std::string>& argv) {
         const label nOldPoints = mesh.nPoints(), nOldFaces = mesh.nFaces(), nOldInternal = mesh.nInternalFaces();
         const label nOldCells = mesh.nCells;
 
+        // Info prints at the controlDict's writePrecision.
+        std::cout << std::setprecision(control.writePrecision);
         std::cout << "Mirroring mesh at origin:(" << origin[0] << ' ' << origin[1] << ' ' << origin[2] << ") normal:("
                   << n[0] << ' ' << n[1] << ' ' << n[2] << ")\n";
         // Points.
@@ -154,7 +172,9 @@ int runMirrorMesh(const std::vector<std::string>& argv) {
                 pts.push_back({q[0] + 2.0 * alpha * n[0], q[1] + 2.0 * alpha * n[1], q[2] + 2.0 * alpha * n[2]});
                 mirrorPoint[static_cast<std::size_t>(p)] = static_cast<label>(pts.size() - 1);
             } else {
-                pts[static_cast<std::size_t>(p)] = {q[0] + alpha * n[0], q[1] + alpha * n[1], q[2] + alpha * n[2]};
+                // A point on the plane is not mirrored. OpenFOAM's "adjust
+                // plane location" writes to the next free slot, not to the
+                // point, so the point stays as read.
                 mirrorPoint[static_cast<std::size_t>(p)] = p;
             }
         }
@@ -175,10 +195,18 @@ int runMirrorMesh(const std::vector<std::string>& argv) {
         std::vector<std::vector<label>> cellFaces(static_cast<std::size_t>(nOldCells));
         for (label f = 0; f < nOldInternal; ++f) cellFaces[static_cast<std::size_t>(mesh.owner[f])].push_back(f);
         std::vector<char> inserted(static_cast<std::size_t>(nOldFaces), 0);
+        std::cout << "Mirroring faces. Old faces: " << nOldFaces;
         for (const Patch& pp : mesh.patches) {
-            if (isCoupledPatchType(pp.type))
-                std::cout << "--> FOAM Warning : Found coupled patch " << pp.name
-                          << "\n    Mirroring faces on coupled patches destroys the ordering.\n";
+            // polyPatch::coupled(): cyclic and processor families (cyclicAMI
+            // says false).
+            if (pp.type == "cyclic" || pp.type == "cyclicSlip" || pp.type == "nonuniformTransformCyclic" ||
+                pp.type == "processor" || pp.type == "processorCyclic")
+                std::cout << "--> FOAM Warning : \n    From function Foam::mirrorFvMesh::mirrorFvMesh(const "
+                             "Foam::IOobject&, const Foam::IOdictionary&)\n    in file mirrorFvMesh.C at line 190\n"
+                             "    Found coupled patch "
+                          << pp.name
+                          << "\n    Mirroring faces on coupled patches destroys the ordering. This might be fixed by "
+                             "running a dummy createPatch afterwards.\n";
             for (label f = pp.start; f < pp.start + pp.size; ++f) {
                 const std::vector<label> of = faceOf(f);
                 std::vector<label> mf(of.size());
@@ -220,7 +248,7 @@ int runMirrorMesh(const std::vector<std::string>& argv) {
             }
             pSize[p] = static_cast<label>(newFaces.size()) - pStart[p];
         }
-        std::cout << "Mirroring faces. Old faces: " << nOldFaces << " New faces: " << newFaces.size() << "\n";
+        std::cout << " New faces: " << newFaces.size() << "\n";
         std::cout << "Mirroring patches. Old patches: " << mesh.patches.size()
                   << " New patches: " << mesh.patches.size() << "\n";
         std::cout << "Mirroring cells. Old cells: " << nOldCells << " New cells: " << 2 * nOldCells << "\n";
@@ -275,6 +303,19 @@ int runMirrorMesh(const std::vector<std::string>& argv) {
             ox.patches.push_back(extras.patches[p]);
         }
 
+        // OpenFOAM builds the new mesh before writing it; cyclic halves that
+        // no longer match in size (one half merged on the plane) abort there.
+        for (std::size_t p = 0; p < out.patches.size(); ++p) {
+            if (out.patches[p].type != "cyclic") continue;
+            const io::Entry* e = ox.patches[p].dict.findEntry("neighbourPatch");
+            if (!e || e->stream().empty()) continue;
+            const std::string nb = e->stream().front().toString();
+            for (const Patch& q : out.patches)
+                if (q.name == nb && q.size != out.patches[p].size)
+                    io::refuse(kTool, "cyclic patch " + out.patches[p].name +
+                                          " whose halves differ in size after "
+                                          "mirroring (OpenFOAM aborts)");
+        }
         io::WriteOptions wo = control.writeOptions();
         wo.precision = std::max(10, wo.precision > 0 ? wo.precision : 6);
         std::string location;

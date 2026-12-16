@@ -407,13 +407,16 @@ void addExplicitKernel(FvMatrix<T>& eqn, const CellSelection& sel, const T su) {
 // RHS += sp*psi, implicit where sp > 0 (OpenFOAM fvm::SuSp on the
 // right-hand side).
 template <class T>
-void addSuSpKernel(FvMatrix<T>& eqn, const CellSelection& sel, const scalar sp) {
+// foundation: OpenFOAM 13's - fvm::SuSp(-Sp, psi), implicit for a sink
+// (Sp < 0) and explicit for Sp > 0; v1912's fvm::SuSp(Sp, psi) is the reverse.
+void addSuSpKernel(FvMatrix<T>& eqn, const CellSelection& sel, const scalar sp, bool foundation = false) {
     const FvView v = eqn.context().view();
     const label* cells = sel.dev.data();
     T* src = eqn.source().data();
     scalar* diag = eqn.ldu().diag().data();
     const T* psi = eqn.psi().internal().data();
-    const scalar spPos = sp > 0 ? sp : scalar(0), spNeg = sp < 0 ? sp : scalar(0);
+    const scalar pos = sp > 0 ? sp : scalar(0), neg = sp < 0 ? sp : scalar(0);
+    const scalar spPos = foundation ? neg : pos, spNeg = foundation ? pos : neg;
     parallel_for(
         sel.size(), VELA_LAMBDA(label i) {
             const label c = cells[i];
@@ -532,6 +535,8 @@ public:
         // sources { field (Su Sp); } / sources { field { explicit Su;
         // implicit Sp; } } (constant values).
         const bool v2412 = !cd.findDict("injectionRateSuSp") && cd.findDict("sources");
+        // Set by the OpenFOAM Foundation (13) fvModels translation.
+        foundation_ = cd.getOrDefault<bool>("foundationSuSp", false);
         const io::Dictionary& inj = coeffs().subDict(v2412 ? "sources" : "injectionRateSuSp");
         std::vector<std::string> names;
         for (const io::Entry* e : inj.entries()) {
@@ -586,7 +591,7 @@ public:
 
     void apply(FvMatrix<T>& eqn, label fi) {
         addExplicitKernel(eqn, sel_, Su_[fi] / VDash_);
-        if (Sp_[fi] != 0) addSuSpKernel(eqn, sel_, Sp_[fi] / VDash_);
+        if (Sp_[fi] != 0) addSuSpKernel(eqn, sel_, Sp_[fi] / VDash_, foundation_);
     }
     void addSup(fvScalarMatrix& eqn, label fi) override {
         if constexpr (std::is_same_v<T, scalar>) apply(eqn, fi);
@@ -609,6 +614,7 @@ private:
 
     CellSelection sel_;
     scalar VDash_ = 1;
+    bool foundation_ = false;
     std::vector<T> Su_;
     std::vector<scalar> Sp_;
 };
@@ -844,6 +850,13 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
     if (file.empty() && io::foundationDialect()) {
         // OpenFOAM Foundation fvModels/fvConstraints, translated.
         const io::FoundationOptions fo = io::foundationFvOptions(host.caseDir, host.region);
+        if (!fo.untranslated.empty())
+            io::refuse(
+                "fvModels", fo.source + (host.region.empty() ? "" : " of region " + host.region) + " define(s) " + [&] {
+                    std::string l;
+                    for (const auto& u : fo.untranslated) l += (l.empty() ? "" : ", ") + u;
+                    return l;
+                }() + ", which VelaCFD cannot translate to fvOptions");
         if (fo.text.empty()) return;
         file = fo.source;
         dict_ = io::parseDictionary(fo.text, fo.source, po);
@@ -920,6 +933,11 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
         } else {
             o = makeEnergyOption(n, type, d, host_);
             if (!o) o = makeSourceOption(n, type, d, host_);
+            if (!o) o = makeMassSourceOption(n, type, d, host_);
+            if (!o) o = makeVolumeBlockageOption(n, type, d, host_);
+            if (!o) o = makeOUForceOption(n, type, d, host_);
+            if (!o) o = makeVoFTurbulenceDampingOption(n, type, d, host_);
+            if (!o) o = makeSolidThermalEquilibriumOption(n, type, d, host_);
         }
         if (!o) {
             std::string list;
@@ -970,6 +988,23 @@ void forField(std::vector<std::unique_ptr<FvOption>>& opts, const std::string& f
     }
 }
 }  // namespace
+
+bool FvOptions::addMassSource(scalar* S) {
+    bool any = false;
+    for (auto& o : options_) {
+        if (!o->isActive()) continue;
+        o->updateSelections();
+        any = o->addMassSource(S) || any;
+    }
+    return any;
+}
+bool FvOptions::hasMassSources() const {
+    for (const auto& o : options_)
+        if (o->type() == "foundationMassSource" || o->type() == "foundationVolumeSource" ||
+            o->type() == "foundationVolumeBlockage")
+            return true;
+    return false;
+}
 
 void FvOptions::addSup(fvVectorMatrix& eqn) {
     forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) {

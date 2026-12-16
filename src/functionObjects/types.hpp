@@ -100,6 +100,8 @@ private:
     // compressed phase flux (v1912 interFoam's alphaPhiUn, always zero).
     std::string phaseName_ = "none", phasePhiName_ = "alphaPhiUn";
     // The object's own fvOptions (null when it has none).
+    // OpenFOAM 13 (Foundation cases): the case's fvModels also act on s.
+    fv::FvOptions* foundationOptions() const;
     std::unique_ptr<fv::FvOptions> fvOptions_;
 };
 
@@ -286,11 +288,18 @@ protected:
     }
     template <class T>
     std::vector<T> sample(const fv::VolField<T>& f) const;
+    // Samples a field given as host cell and boundary-face values (probes
+    // in cells only, not patchProbes).
+    std::vector<scalar> sample(const std::vector<scalar>& cells, const std::vector<scalar>& boundary) const;
     void locate(bool newMesh);
 
     std::vector<std::string> fields_;
     std::vector<Vec3> points_;
     bool patch_ = false;
+    // OpenFOAM fixedLocations (default true): on a moving mesh the probe
+    // cells are found again after each motion; false keeps the start cells.
+    bool fixedLocations_ = true;
+    long long locatedAt_ = -1;  // time index of the last search on a moving mesh
     std::vector<label> cells_;  // -1 where this processor does not hold the point
     std::vector<label> faces_;  // patchProbes: boundary face index (FvMesh), -1 if not here
     std::vector<bool> found_;   // on any processor
@@ -403,10 +412,16 @@ private:
         long long count = 0;
         double totalTime = 0;
         bool resolved = false, missing = false;  // field found / not found at the first execute
+        std::vector<double> surfMean;            // subRegion: the mean on each face (nc per face)
     };
     bool resolve(Item& it);
     void unregister(const Item& it) const;
+    void executeSurface();
+    void writeSurface() const;
     std::vector<Item> items_;
+    std::string subRegion_;  // a stored surface (functionObjectSurface) instead of the mesh
+    std::vector<label> surfCells_;
+    bool surfReady_ = false;
 };
 
 // vorticity (curl U) and Q (0.5 (tr(G)^2 - tr(G & G)), G = grad U), written
@@ -693,8 +708,13 @@ private:
         std::vector<label> conn, offsets;      // vtk: its polygons
     };
     std::vector<std::string> fields_;
+    void build();
+    void buildTriSurface(const std::string& name, const io::Dictionary& d);
     std::vector<Surface> surfaces_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
+    io::Dictionary surfacesDict_;  // the surfaces, cut again on moving meshes
+    std::string scheme_;
+    long long builtAt_ = -1;
     bool disabled_ = false;
     bool noFormat_ = false;  // surfaceFormat none: sampled, never written
     bool vtp_ = false;       // surfaceFormat vtk (XML PolyData), else raw
@@ -1355,12 +1375,15 @@ class StreamFunction : public FunctionObject {
 public:
     StreamFunction(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "streamFunction"; }
-    void execute() override {}
+    void execute() override;
     void write() override;
 
 private:
     std::string phi_, result_;
-    Vec3 normal_{};  // the empty direction
+    Vec3 normal_{};    // the empty direction
+    int slabDir_ = 2;  // its coordinate axis
+    std::vector<double> psi_;
+    bool computed_ = false;
 };
 
 // vtkWrite: the mesh and fields as VTK XML files (internal.vtu, one .vtp per
@@ -1671,9 +1694,14 @@ private:
         Vec3 direction{};
         bool hasDirection = false, headerWritten = false;
         scalar area = 0;
+        std::vector<Vec3> Sf;  // surface mode: area vectors (faces = cells)
     };
+    void writeSurfaces();
     double scaleFactor_ = 1;
     std::vector<Zone> zones_;
+    bool surfaceMode_ = false, surfacesReady_ = false;
+    std::vector<std::string> surfaceNames_;
+    std::string phiName_;
 };
 
 // psi/rhoReactionThermoMoleFractions: X_<specie> = W Y_k / W_k with W the

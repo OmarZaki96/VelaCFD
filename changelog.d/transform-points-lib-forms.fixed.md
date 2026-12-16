@@ -1,0 +1,1 @@
+- `vela transformPoints -rotateFields` writes controlDict-library patch types (wall functions, overset, freeSurface*, ...) in their own v1912 form and evaluates `flowRateInletVelocity`/`cyclicAMI` patches written without a value, instead of refusing them.

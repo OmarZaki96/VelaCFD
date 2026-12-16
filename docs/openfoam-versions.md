@@ -16,6 +16,7 @@ there).
 | Function1 `table` with `file "<constant>/name"` | the table list is read from that file. `$FOAM_CASE/`, `<case>/`, `<constant>/` and `<system>/` expand in table and CSV file names. |
 | `timeActivatedFileUpdate` `timeVsFile` names with `<system>/`, `<constant>/` | expanded. |
 | `div(phi,Yi_h) Gauss multivariateSelection { Y scheme; ...; h scheme; }` (fireFoam, reactingFoam) | one limited scheme per field. |
+| `div(phi,Yi_h) Gauss multivariateIndependent { Y scheme; ".*" scheme; }` (also v1912) | each specie and the energy convected with its own scheme (keys may be regular expressions). |
 | Wall functions with `blending stepwise` | read; `stepwise` is v1912's behaviour. Other blendings are refused. |
 | `sets { name { ... } }` (a dictionary instead of a list) in `sets` function objects | read. |
 | `plane` surfaces without `planeType` (`point`/`normal` given directly or in `pointAndNormalDict`) | read as `pointAndNormal`. |
@@ -31,6 +32,11 @@ there).
 | `patchProbes` with one `patch` instead of `patches` | read. |
 | `wallShearStress` `writeFields false` | the field is not written; the statistics file still is. |
 | `foamChemistryFile "<constant>/<region>/reactions"` in a region | `<constant>` is the case's `constant` directory, as in OpenFOAM. |
+| `libs` naming newer library names (`utilityFunctionObjects`, `overset`, `rigidBodyMeshMotion`, `atmosphericModels`, ...) | accepted quietly. |
+| Solar load `sunDirectionModel constant \| tracking`, `sunLoadModel constant \| fairWeather \| theoreticalMaximum` | read as v1912's `sunDirConstant`, `sunDirTracking`, `sunLoadConstant`, ... |
+| `multiphaseEuler::alphaContactAngle` | read as `alphaContactAngle`. |
+| Entries OpenFOAM itself never reads that v2412 tutorials carry: probes `name`, scalarTransport `write`, `enabled` in a function object's fvOptions (fv options read `active`), `fixedLocations` in `sets`, alpha controls left in `PIMPLE` | listed with `-notices all` only, so `-strict` accepts them. |
+| probes `fixedLocations false` | the probes keep their cells and sample the cell value whatever the `interpolationScheme` (as v1912, which ignores the scheme then). With the default `true`, OpenFOAM finds the cells again after each mesh motion; VelaCFD keeps the initial cells and says so in a notice. |
 
 ## OpenFOAM Foundation (v11+) cases
 
@@ -48,14 +54,43 @@ prints the mapping:
 | `incompressibleMultiphaseVoF` | `multiphaseInterFoam` |
 | `compressibleMultiphaseVoF` | `compressibleMultiphaseInterFoam` |
 | `incompressibleDriftFlux` | `driftFluxFoam` |
-| `multicomponentFluid` | `reactingFoam` |
+| `multicomponentFluid` | `reactingFoam` (hePsiThermo or steady), `rhoReactingBuoyantFoam` (heRhoThermo with `constant/g`), else `rhoReactingFoam` |
 | `XiFluid` | `XiFoam` |
 | `shockFluid` | `rhoCentralFoam` |
 | `multiphaseEuler` | `multiphaseEulerFoam` |
 | `incompressibleDenseParticleFluid` | `DPMFoam` |
 
-Other modules (and `foamMultiRun`) are refused; `-solver <application>`
-picks an application by hand.
+Other modules are refused; `-solver <application>` picks an application
+by hand.
+
+`foamMultiRun` cases (no `application`, `regionSolvers { <region> fluid |
+solid; }` in controlDict) run as `chtMultiRegionFoam`, or
+`chtMultiRegionSimpleFoam` when a fluid region's ddtSchemes default is
+`steadyState`; regionSolvers stands in for `constant/regionProperties`.
+Other region modules are refused. In such a case:
+
+- A solid's `constant/<region>/physicalProperties` with `thermoType
+  constSolidThermo` and uniform `rho`, `Cv`, `kappa` runs as v1912's
+  `heSolidThermo` (`constIso`, `hConst` with `Cp = Cv`, `rhoConst`). A
+  solid needs no `0/<region>/p` file (it gets 1e5, not written).
+- `coupledTemperature` is v1912's
+  `compressible::turbulentTemperatureRadCoupledMixed` (each side's kappa
+  from its own model, no radiative fluxes).
+- `constant/<region>/thermophysicalTransport`: `eddyDiffusivity` (and
+  `unityLewisEddyDiffusivity`) with `Prt` (default 0.85; v1912's default is
+  1; a case that still has `turbulenceProperties` and no
+  `thermophysicalTransport` keeps v1912's) and the laminar
+  `Fourier`/`unityLewisFourier`; other models are refused.
+- `constant/<region>/pRef`: p = p_rgh + rho gh + pRef (v1912 has no offset,
+  so p_rgh carries the level there); gravity in `constant/<region>/g` when
+  there is no `constant/g`.
+- The `heatSource` fvModel (`q` per volume, or `Q` in total) is a
+  scalarSemiImplicitSource on the region's energy; fvModels of a region
+  that VelaCFD does not translate are refused.
+- The pressure work `div(phi,(p|rho))` (Foundation's div(phi, p/rho)) is
+  run as v1912's `div(phiv,p)` with the same scheme, reported as an
+  approximation.
+- Solid energy solver settings `e`/`eFinal` are used for v1912's `h`.
 
 Foundation files that are read:
 
@@ -63,6 +98,25 @@ Foundation files that are read:
   (`viscosityModel constant; nu ...`) and of `thermophysicalProperties`
   (including `hf` for the formation enthalpy; `hConst`/`eConst` with the
   standard reference only).
+- `mixture multicomponentMixture` (mass-fraction mixing of the
+  coefficients) is v1912's `multiComponentMixture`, with `defaultSpecie` as
+  its `inertSpecie`. `coefficientWilkeMulticomponentMixture` (Wilke's
+  viscosity mixing) has no v1912 equivalent and is refused.
+- `const`/`eConst`/`Boussinesq` with internal energy (v1912 builds
+  Boussinesq with `hConst` only): e = Cv (T - Tref), Cp = Cv, as the
+  Foundation defines it.
+- Steady runs of the `fluid` module: `div(phi,K)` and `div(phi,(p|rho))`
+  become v1912's single `div(phi,Ekp)` (the `div(phi,K)` scheme; a notice
+  when the two schemes differ), and `PIMPLE/nCorrectors` above 1 is a
+  notice (v1912's SIMPLE corrects once per iteration; the converged
+  solution is the same).
+- `radiationProperties` with the short model names (`absorptionEmissionModel
+  constant` and `constantCoeffs`, also greyMean, wideBand, multiBand, binary,
+  cloud; `scatterModel constant`/`cloud`), and the wall emissivity in the
+  radiation field's condition (`MarshakRadiation` or
+  `greyDiffusiveRadiation` with `emissivityMode lookup; emissivity uniform
+  e;`) in place of `boundaryRadiationProperties`.
+- A `libs` list inside `system/functions`.
 - `constant/momentumTransport` in place of `turbulenceProperties`
   (`model`, and `viscosityModel Newtonian`; generalised-Newtonian laminar
   models are refused).
@@ -81,7 +135,8 @@ Foundation files that are read:
   know (`CAD`) leaves the entry as written, and reading it then fails.
 - Steady runs with their controls in `PIMPLE` (no `SIMPLE` dictionary).
 - `fvModels` and `fvConstraints` (constant/ or system/): `semiImplicitSource`
-  (`sources`), `meanVelocityForce` and `limitTemperature` become the
+  (`sources`; its implicit part as OpenFOAM 13, a sink implicit and a
+  growth explicit, the reverse of v1912), `meanVelocityForce` and `limitTemperature` become the
   equivalent fvOptions (`cellZone all | <zone>`, `cellSet`, `points`
   selections), `limitPressure` becomes the `pMin`/`pMax`(`Factor`) controls,
   and `radiation` is the radiation model of `constant/radiationProperties`.
@@ -90,19 +145,182 @@ Foundation files that are read:
   and the constraints `fixedTemperature` and `fixedValue` become their v1912
   fvOptions. A `cellZone { type ...; }` zone generator selects cells:
   `box`, `sphere` (cells on the surface included), `cylinder`,
-  `containsPoints`, `lookup`, with `select inside|outside`. Other types
-  (clouds, OUForce, volumeBlockage, massSource, ...) are refused.
+  `containsPoints`, `lookup`, with `select inside|outside`. `massSource`
+  (with the fields' `sources` conditions: uniformInletOutlet,
+  uniformFixedValue, internal, turbulentIntensityKineticEnergy,
+  turbulentMixingLength*, and the energy of the source temperature and
+  mass fractions) is supported in multicomponentFluid cases with clouds, as
+  OpenFOAM 13 applies it. In incompressibleFluid: `volumeSource`,
+  `volumeBlockage` (`volumeFractionSource`, alpha.<volumePhase> in
+  constant/), and `OUForce` (the random forcing of a periodic box whose
+  cells per direction are powers of 2, with its `graphs/<time>/Ek.xy`
+  spectrum; host-side, so meant for small boxes such as boxTurb16), all
+  matching OpenFOAM 13 to round-off. In incompressibleVoF:
+  `VoFTurbulenceDamping` (kEpsilon/kOmegaSST, `delta`, near-interface
+  damping as OpenFOAM 13). In the single-phase compressible solvers
+  (`fluid`): `volumeBlockage` (momentum, energy with kappaEff/Cpv, and the
+  continuity and pressure equations) and `solidThermalEquilibrium` (solid
+  heat capacity from `physicalProperties.<solidPhase>`, rhoConst; Euler).
+  Other types are refused.
+- Compressible Foundation cases use OpenFOAM 13's own discretisation of
+  the viscous stress (`div(rho nuEff dev2(T(grad U)))` with nuEff from the
+  thermo density) and of the internal-energy pressure work
+  (`div(phi, p/rho)`, scheme `div(phi,(p|rho))`), matching OpenFOAM 13 to
+  round-off on a laminar `fluid` channel (gate `foundationBlockedChannel`).
+  Their RAS models (kEpsilon, kOmegaSST) take OpenFOAM 13's forms as in
+  incompressible cases, alphat is set from nut at the start of each PIMPLE
+  iteration, and without `constant/thermophysicalTransport` the turbulent
+  Prandtl number is 1 (OpenFOAM 13's default unityLewisEddyDiffusivity);
+  gate `foundationFluidRAS`. With internal energy they also follow
+  OpenFOAM 13 where it differs from v1912: the effective diffusivity is
+  kappa/Cpv + alphat (v1912 scales alphat by Cp/Cv too), the pressure
+  corrector keeps the density from the continuity equation instead of
+  resetting it to the thermo density, and the turbulence model's laminar
+  viscosity is mu over the thermo density psi*p; a supersonic prism
+  matches OpenFOAM 13 to round-off (gate `foundationPrism`).
+  The environment variable `VELA_V1912_FORMS` selects v1912's forms
+  instead (used by gates that compare a Foundation layout with v1912).
 - OpenFOAM v2012+ fvOptions `selectionMode geometric` (topoSet sources in
   `selection`, short names such as `box` and `cylinder`, actions `use`,
   `add`, `subtract`, `subset`, `invert`, `ignore`): box, rotated box, sphere
   and cylinder sources can move with a `solidBodyMotionFunction`; the cells
   are selected again each time step, as v2412.
-- `flowRateInletVelocity` `profile` (laminarBL/turbulentBL) is refused: the
-  inlet velocity is uniform, as in v1912.
+- Incompressible cases with RAS turbulence follow OpenFOAM 13 rather than
+  v1912: the viscous-stress form, kEpsilon (epsilon source and bound),
+  kOmegaSST (omega bounds, nut from the F23 of before the solves), the
+  epsilon and omega wall functions (laminar or log-law by yPlus, not
+  blended by default, wall cells area-averaged), the meshWave wall distance
+  with its wall-face correction (`nCorrectors`, default 2) and zero
+  gradient on the other patches, `nutMaxCoeff` (RAS dictionary, default
+  1e5), and the face-centre formula. Other RAS models keep v1912's forms;
+  compressible Foundation cases keep v1912's turbulence forms throughout.
+- `flowRateInletVelocity` `profile` (`laminarBL`, `turbulentBL`, or a
+  Function1 of the normalised wall distance) with `meanVelocity`, as
+  OpenFOAM 13.
+- VoF cases (`incompressibleVoF`, `incompressibleMultiphaseVoF`,
+  `incompressibleDriftFlux`): `constant/phaseProperties` (`phases`,
+  `sigma`/`sigmas`, drift-flux models) with one
+  `constant/physicalProperties.<phase>` per phase, in place of
+  `transportProperties`. `div(phi,alpha) Gauss interfaceCompression
+  <scheme> <c>` runs as v1912's `<scheme>` flux plus its compression flux
+  with `cAlpha <c>` (`div(phirb,alpha) Gauss linear`), reported as an
+  approximation; a plain scheme or `noInterfaceCompression` is `cAlpha 0`.
+  The alpha controls `nCorrectors`, `nSubCycles` (default 1) and `MULES {
+  nIter; extremaCoeff; }` are v1912's `nAlphaCorr`, `nAlphaSubCycles`,
+  `nLimiterIter` and `extremaCoeff`; MULES `tolerance` is not used (a
+  notice), and a Courant-number function of sub-cycles (`nSubCycles
+  polynomial (...)`) is refused. `alphaContactAngle` with
+  `contactAngleProperties { <phase> { theta0 ...; } }` is read. The
+  drift-flux `Vc` settling velocity has no v1912 equivalent and is refused.
+- `surfaceFieldValue` with `patch <name>` (or `faceZone <name>`) and no
+  `regionType`.
+- `CrankNicolson ocCoeff { ... }` (a time-varying off-centring Function1,
+  also valid in v1912) is refused: give the coefficient as a number.
 
 The Foundation modules' numerics differ from v1912 in places (they are a
 rewrite), so a Foundation case run by VelaCFD gives v1912's answer for its
 settings, which may differ slightly from the Foundation release's own.
+
+### compressibleVoF (OpenFOAM 13)
+
+A Foundation `compressibleVoF` case (`constant/phaseProperties` with
+`phases (water air)`, `constant/physicalProperties.<phase>`,
+`constant/pRef`) runs with OpenFOAM 13's own numerics rather than v1912's
+compressibleInterFoam, and matches OpenFOAM 13 to 1e-9 or better:
+
+- MULES controls from the `MULES` dictionary of the alpha solver, OpenFOAM
+  13's limiter iteration and corrector, and the `interfaceCompression`
+  scheme (`div(phi,alpha) Gauss interfaceCompression vanLeer 1`).
+- The temperature equation in OpenFOAM 13's form (heat-capacity-weighted,
+  with the kinetic-energy terms when `totalInternalEnergy` is on, the
+  default), and the viscous stress with the viscosity and the velocity
+  gradient interpolated separately.
+- fvConstraints `bound` on `p` (minimum and maximum), applied in OpenFOAM
+  13's order: the flux is corrected before the bound, the velocity after.
+- `properties liquid` thermophysics (`mixture { H2O; }`, NSRDS density,
+  heat capacity, viscosity and conductivity, enthalpy relative to 298.15 K)
+  and surface tension `sigma { type liquidProperties; phase water; }`.
+- fvModels `compressible::VoFCavitation` with the `Kunz`, `Merkle` and
+  `SchnerrSauer` models (constant `pSat`), with each cell's phase
+  densities: its terms in the phase-fraction, pressure and continuity
+  equations. eConst/hConst energies then use OpenFOAM 13's reference
+  `Tref` = 298.15 K (v1912: Cv T), which sets the energy carried by the
+  transferred mass.
+- OpenFOAM 13's adjustable time step (the first step is `deltaT` capped by
+  `maxDeltaT`, growth at most 1.2 per step) and its Avogadro number
+  (6.02214e23; v1912 uses 6.0221417930e23, so gas constants differ by
+  3e-7 in every Foundation case).
+
+Other Foundation modules keep v1912's viscous stress form; with a variable
+turbulent viscosity OpenFOAM 13's form changes the velocity by up to a few
+per cent over a handful of steps.
+
+### XiFluid (OpenFOAM 13)
+
+A Foundation `XiFluid` case runs OpenFOAM 13's rewritten b-Xi model, not
+v1912's XiFoam, and matches OpenFOAM 13 to 1e-10 on its 1D, stratified and
+moriyoshiHomogeneous (propane and hydrogen) tutorials with upwind `ha` and
+`hau` (with the tutorials' limitedLinear the shared multivariate limiter
+switches on round-off and the runs agree to ~1e-6):
+
+- `combustionProperties` with `laminarFlameSpeed { model unstrained |
+  linearEquilibrium | transport | uniformConstant; }` (unstrained speed
+  `constant`, `Gulder` or `RaviPetersen`) and `flameWrinkling { model
+  uniformConstant | equilibrium | transport; }` with the `constant` or
+  `Gulder` equilibrium, `uniform`, `linear` or `cubic` profile and `KTS` or
+  `instability` generation rate. The uniformConstant Xi model (its b
+  diffusivity is rho nuEff) and the instability equilibrium are refused.
+- Ignition fvModels `bXiIgnited` and `constantbXiIgnition` (cell zone,
+  `start`, `duration`, `strength`) with the `cylindrical` or `spherical`
+  `XiCorr` kernel correction; the cell zones come from
+  `constant/zonesGenerator`. `planar` is refused: OpenFOAM 13 itself
+  cannot read its area. `multiCycleConstantbXiIgnition` (moving engine
+  meshes) is refused.
+- `inhomogeneousMixture` transports the fuel fraction `fu` (OpenFOAM 13's
+  thermo mixes from `ft` and `fu`; v1912 derives fu from `b`). EGR mixtures
+  are refused.
+- `hConst` or `janaf` thermo; hConst and eConst energies use `Tref` =
+  298.15 K by default in every Foundation case.
+- `turbulence off` in a RAS model keeps the model with its initial
+  viscosity (OpenFOAM's behaviour) instead of switching to laminar, in
+  every Foundation case.
+- alphat is predicted on the first PIMPLE outer iteration only
+  (`transportPredictionFirst`, default on).
+
+## v2412-only applications
+
+- **solidFoam** (energy transport in one solid region, the case root, with
+  an `heSolidThermo`): `PIMPLE` solves the energy `nCorrectors` times per
+  outer corrector with the time step on `maxDi` (no initial adjustment, as
+  v2412); `SIMPLE` solves it `nNonOrthogonalCorrectors + 1` times per
+  iteration, with an `Euler` ddt term if the schemes ask for one. The thermo
+  is corrected after every solution, `betavSolid` is read when present, and
+  `fvOptions` apply. A moving mesh (`dynamicMeshDict`, as the movingCone
+  tutorial's) is refused; `meshFluxCorrection` is ignored with a notice on a
+  static mesh (v2412 stops there). The movingCone mesh held still matches
+  v2412's solidFoam to 1e-13 with PIMPLE, SIMPLE and a `betavSolid`.
+
+- **acousticFoam** (the acoustic pressure wave equation
+  `d2dt2(pa) - c0^2 laplacian(pa) = 0`, `c0` from
+  `constant/transportProperties`): Euler `d2dt2`, the Laplacian explicit (so
+  the matrix is diagonal and solved as OpenFOAM's `diagonal` solver; an
+  equation relaxation factor is ignored with a notice, v2412 stops there),
+  `PIMPLE` `nCorrectors` solutions per step, `solvePrimaryRegion`. The
+  `acousticWaveTransmissive` condition (an `advective` outlet at the
+  constant `advectiveSpeed`) is supported; the obliqueAirJet tutorial's
+  `vibrationShell` (a finite-area Kirchhoff shell) is not. A restart from a
+  time with `pa_0` is refused. Matches v2412 to 1e-15 on a pulse in a box.
+
+- **kinematicParcelFoam** (pimpleFoam with a two-way coupled kinematic
+  cloud, `constant/<cloud>Properties`, default `kinematicCloud`): the cloud
+  evolves before the PIMPLE loop and its momentum source (explicit or
+  semi-implicit) enters the momentum equation unscaled by `rhoInf`
+  (`constant/transportProperties` gives `rhoInf`, the carrier density the
+  cloud sees, with `mu = rhoInf nu`). The cloud is the basic kinematic one:
+  no collision model and no packing models; parcels write `UCorrect` as
+  v2412's. A Newtonian viscosity only; refused in parallel, on a moving
+  mesh and with a surface film. Matches v2412 to 1e-13 (carrier and
+  parcels), also after a restart.
 
 ## Where newer releases compute something else
 
@@ -124,13 +342,38 @@ the linear solvers stop after a different number of iterations. With the
 tolerances tightened (relTol 0, tolerance 1e-14) the results agree again;
 for example rhoSimpleFoam angledDuctExplicitFixedCoeff goes from 7% to
 3e-11, and simpleFoam backwardFacingStep2D (strongly stretched cells, GAMG
-at relTol 0.1) from 38% to 1e-11.
+at relTol 0.1) from 38% to 1e-11. `tests/io/foundation_fluid_validation.sh` runs a lock exchange as
+a Foundation multicomponentFluid case (multicomponentMixture,
+multivariateIndependent, Foundation setFieldsDict) and as a v1912
+rhoReactingBuoyantFoam case: the same bits on both layouts and 1e-12 from
+OpenFOAM v1912; and v1912's hotRadiationRoom rewritten as a Foundation
+`fluid` case (radiation names, wall emissivity in G): the same bits.
 
 ## Checks
+
+`tests/solvers/solid_foam_validation.sh` runs solidFoam (transient and
+steady, with a `betavSolid`) against a one-solid-region chtMultiRegionFoam
+/ chtMultiRegionSimpleFoam case run by OpenFOAM v1912 (v1912 has no
+solidFoam but solves the same solid equation); T agrees to 1e-13.
+`tests/solvers/acoustic_foam_validation.sh` runs acousticFoam against an
+independent implementation of v2412's algorithm (v1912 has no acoustic
+solver); pa agrees to 1e-14.
 
 `tests/io/newer_openfoam_validation.sh` runs a Foundation-dialect case, a
 case with its mesh in `0/polyMesh` and a v2412-syntax case (table file,
 wall-function blending, `direction backward` streamlines, a `sets`
 dictionary, fvOptions `sources`, a Function1 relaxation factor) through
 VelaCFD, and the same cases in v1912 form through OpenFOAM v1912; fields,
-streamline tracks and sampled lines agree to 1e-12.
+streamline tracks and sampled lines agree to 1e-12. It also runs the laminar
+damBreak written as a Foundation incompressibleVoF case against v1912's
+interFoam on the tutorial layout.
+`tests/cht/foundation_multi_run_validation.sh` runs a heated plate under a
+water channel as a Foundation foamMultiRun case and as a v1912
+chtMultiRegionFoam case; VelaCFD on either layout and OpenFOAM v1912 agree
+to 1e-11.
+
+`tests/multiphase/foundation_compressible_vof_validation.sh` compares
+compressibleVoF cases (perfect fluid, `bound`, liquid water, adjustable
+time step, cavitating channels with total-pressure inlet and outlet) with results written by OpenFOAM 13 and stored in
+`tests/multiphase/data/foundationCompressibleVoF` (`MAKE_REFERENCE=1`
+with OpenFOAM 13 sourced writes them again).

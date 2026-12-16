@@ -13,6 +13,7 @@
 #include <tuple>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/function1.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_matrix.hpp"
 #include "vela/fv/fvc.hpp"
@@ -528,6 +529,11 @@ std::string fmt(double x, int precision) {
 
 }  // namespace
 
+namespace {
+// OpenFOAM's ROOTVSMALL of the build's precision.
+const scalar rootVSmall = static_cast<scalar>(sizeof(scalar) == sizeof(double) ? 1e-150 : 1e-18);
+}  // namespace
+
 struct SurfaceFilm::Impl {
     const fv::FvContext& pctx;
     Primary prim;
@@ -540,6 +546,20 @@ struct SurfaceFilm::Impl {
     std::unique_ptr<fv::FvContext> ctx;
     std::unique_ptr<fv::FvSchemes> schemes;
     io::FieldData Udata, deltaData;
+    // Film inlet conditions (v1912 filmHeightInletVelocity and the
+    // inclinedFilmNusselt pair): fixed values recomputed where OpenFOAM's
+    // updateCoeffs runs.
+    struct InletBC {
+        enum Kind { nusseltHeight, nusseltVelocity, heightVelocity } kind;
+        label patch = -1;
+        std::unique_ptr<fv::Function1<scalar>> GammaMean, a, omega;
+        bool rhoFilm = false;      // filmHeightInletVelocity: rhof (true) or the primary rho mapped (false)
+        std::vector<label> cells;  // face cells
+        std::vector<Vec3> Sf, Cf;
+        mutable bool warned = false;
+    };
+    std::vector<InletBC> inletBCs;
+    bool inletUUpdated = false;
     std::unique_ptr<fv::volVectorField> U, Up, rhoGTan, URho, contactForce;
     std::unique_ptr<fv::volScalarField> delta, alpha, rho, mu, sigma, deltaRho, pP, rhoP, pp, pu, dRUA;
     std::unique_ptr<fv::surfaceScalarField> phi;
@@ -582,6 +602,8 @@ struct SurfaceFilm::Impl {
     io::FieldData Tdata;
     std::unique_ptr<fv::volScalarField> T, hs, Cp, kappa, TP;
     Array<scalar> Tw;
+    std::vector<double> Ts;  // film T when the energy was last solved (cells, host)
+    bool mappedT = false;    // Tf on the coupled patch is a mappedField (Primary::wallT)
     std::unique_ptr<linalg::LinearSolver> hsSolver;
     // Sources from the cloud (addSources), per coupled face, accumulated on
     // the primary faces until the film's next step.
@@ -688,6 +710,115 @@ struct SurfaceFilm::Impl {
         std::fill(USpH.begin(), USpH.end(), 0.0);
     }
 
+    // Writes host values into the boundary values of patch `pi` of `f`.
+    template <class T>
+    void setPatchValues(fv::VolField<T>& f, label pi, const std::vector<T>& v) {
+        const Patch& p = patch(pi);
+        if (p.size == 0) return;
+        mem::copyHostToBackend(f.boundary().data() + (p.start - ctx->nInternalFaces()), v.data(), v.size() * sizeof(T));
+        // A fixedValue patch evaluates to its reference value.
+        if (auto* mp = dynamic_cast<fv::MixedPatchField<T>*>(&f.patchField(pi)))
+            mem::copyHostToBackend(mp->refValue().data(), v.data(), v.size() * sizeof(T));
+    }
+    // The inclinedFilmNusselt height (scalar) or velocity of an inlet at time t:
+    // G = GammaMean + a sin(omega 2 pi d), d the face centre along the inlet
+    // (nHat x n), Re = max(G, 0)/mu, gTan & n with n into the film.
+    void nusselt(const InletBC& b, double t, std::vector<scalar>* h, std::vector<Vec3>* u) const {
+        const std::vector<Vec3> nh = nHat.toHost();
+        const std::vector<scalar> muH = mu->internal().toHost();
+        const std::vector<scalar> rhoH = rho->internal().toHost();
+        const scalar GM = b.GammaMean->value(t), A = b.a->value(t), om = b.omega->value(t);
+        const double twoPi = 2.0 * 3.14159265358979323846;
+        const std::size_t n = b.cells.size();
+        if (h) h->resize(n);
+        if (u) u->resize(n);
+        bool inclined = false;
+        for (std::size_t k = 0; k < n; ++k) {
+            const Vec3 nf = -(b.Sf[k] / mag(b.Sf[k]));
+            const Vec3 nHp = nh[static_cast<std::size_t>(b.cells[k])];
+            const Vec3 gT = g - nHp * dot(g, nHp);
+            const scalar gTan = dot(gT, nf);
+            if (std::abs(gTan) >= scalar(1e-15)) inclined = true;
+            Vec3 nTan = cross(nHp, nf);
+            nTan = nTan / (mag(nTan) + rootVSmall);
+            const scalar d = dot(nTan, b.Cf[k]);
+            const scalar G = GM + A * std::sin(om * static_cast<scalar>(twoPi) * d);
+            const scalar mup = muH[static_cast<std::size_t>(b.cells[k])];
+            const scalar rhop = rhoH[static_cast<std::size_t>(b.cells[k])];
+            const scalar Re = std::max(G, scalar(0)) / mup;
+            if (h) {
+                const scalar r = mup / rhop;
+                (*h)[k] = std::cbrt(3 * (r * r) / (gTan + rootVSmall)) * std::cbrt(Re);
+            }
+            if (u) (*u)[k] = nf * (std::cbrt(gTan * mup / (3 * rhop)) * std::pow(Re, scalar(2.0 / 3.0)));
+        }
+        if (n > 0 && !inclined && !b.warned) {
+            b.warned = true;
+            log << "Warning: region " << region << ": patch " << patch(b.patch).name
+                << ": inclinedFilmNusselt conditions are designed for patches inclined with respect to gravity\n";
+        }
+    }
+    // updateCoeffs of the inclinedFilmNusseltHeight patches of deltaf.
+    void updateInletDelta(double t) {
+        for (const InletBC& b : inletBCs) {
+            if (b.kind != InletBC::nusseltHeight) continue;
+            std::vector<scalar> h;
+            nusselt(b, t, &h, nullptr);
+            setPatchValues(*delta, b.patch, h);
+        }
+    }
+    // updateCoeffs of the inlet velocity patches of Uf.
+    void updateInletU(double t) {
+        std::vector<scalar> phiB, rhoB, dB;
+        for (const InletBC& b : inletBCs) {
+            if (b.kind == InletBC::nusseltHeight) continue;
+            std::vector<Vec3> u;
+            if (b.kind == InletBC::nusseltVelocity) {
+                nusselt(b, t, nullptr, &u);
+            } else {
+                // n phi/(rho magSf deltaf + ROOTVSMALL), boundary values.
+                if (phiB.empty()) {
+                    phiB = phi->values().toHost();
+                    dB = delta->boundary().toHost();
+                }
+                rhoB = (b.rhoFilm ? rho : rhoP)->boundary().toHost();
+                const Patch& p = patch(b.patch);
+                const label nInt = ctx->nInternalFaces();
+                u.resize(b.cells.size());
+                for (std::size_t k = 0; k < u.size(); ++k) {
+                    const std::size_t bf = static_cast<std::size_t>(p.start - nInt) + k;
+                    const scalar magSf = mag(b.Sf[k]);
+                    const Vec3 nf = b.Sf[k] / magSf;
+                    u[k] =
+                        nf * (phiB[static_cast<std::size_t>(p.start) + k] / (rhoB[bf] * magSf * dB[bf] + rootVSmall));
+                }
+            }
+            setPatchValues(*U, b.patch, u);
+        }
+    }
+    // U.correctBoundaryConditions(): the inlet patches recompute unless the
+    // momentum matrix already did since the last evaluation.
+    void correctInletU(double t) {
+        if (!inletUUpdated) updateInletU(t);
+        inletUUpdated = false;
+    }
+    // U = rUA*H: fixedValue ignores the assignment, but
+    // filmHeightInletVelocity::operator= takes the normal part of the
+    // assigned (face cell) values.
+    void assignInletU() {
+        std::vector<Vec3> uc;
+        for (const InletBC& b : inletBCs) {
+            if (b.kind != InletBC::heightVelocity || b.cells.empty()) continue;
+            if (uc.empty()) uc = U->internal().toHost();
+            std::vector<Vec3> u(b.cells.size());
+            for (std::size_t k = 0; k < u.size(); ++k) {
+                const Vec3 nf = b.Sf[k] / mag(b.Sf[k]);
+                u[k] = nf * dot(nf, uc[static_cast<std::size_t>(b.cells[k])]);
+            }
+            setPatchValues(*U, b.patch, u);
+        }
+    }
+
     void setUniform(fv::volScalarField& f, scalar v) {
         fillKernel(ctx->nCells(), v, f.internal().data());
         fillKernel(nb(), v, f.boundary().data());
@@ -735,7 +866,30 @@ struct SurfaceFilm::Impl {
     // updateSurfaceTemperatures: T's boundary evaluated, Tw = T on the
     // coupled patch.
     void updateSurfaceTemperatures() {
+        // correctHsForMappedT: the mapped T sampled now, and hs on that
+        // patch fixed to hs(T) of its boundary.
+        if (mappedT) {
+            const Patch& cp = patch(coupled);
+            const Patch& pp = pctx.patches()[static_cast<std::size_t>(primPatch)];
+            const std::vector<double> w = prim.wallT();
+            const std::vector<label> pf = primFace.toHost();
+            std::vector<scalar> tb = T->boundary().toHost();
+            const std::vector<scalar> cpB = Cp->boundary().toHost();
+            std::vector<scalar> hb = hs->boundary().toHost();
+            for (label k = 0; k < cp.size; ++k) {
+                const std::size_t b = static_cast<std::size_t>(cp.start + k - ctx->nInternalFaces());
+                tb[b] = static_cast<scalar>(w[static_cast<std::size_t>(pf[static_cast<std::size_t>(k)] - pp.start)]);
+                hb[b] = cpB[b] * (tb[b] - static_cast<scalar>(kTref));
+            }
+            T->boundary().assign(tb);
+            setFixedValues(*T);
+            hs->boundary().assign(hb);
+            setFixedValues(*hs);
+        }
         T->correctBoundaryConditions();
+        // Ts = T (zeroGradient on every patch).
+        const auto th = T->internal().toHost();
+        Ts.assign(th.begin(), th.end());
         const Patch& p = patch(coupled);
         const FvMeshView m = view();
         scalar* tw = Tw.data();
@@ -1076,6 +1230,8 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
     im.nOuterCorr = piso.getOrDefault<label>("nOuterCorr", 1);
     im.nCorr = piso.get<label>("nCorr");
     im.nNonOrthCorr = piso.get<label>("nNonOrthCorr");
+    // dfMin (older releases' minimum thickness) is not read by v1912.
+    if (const io::Entry* e = piso.findEntry("dfMin")) e->markUsed();
     im.deltaCoLimit = static_cast<scalar>(sol.getOrDefault<double>("deltaCoLimit", 1e-4));
 
     // Coupled patches: the mappedWall patches sampling the primary region.
@@ -1425,8 +1581,61 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
     const fv::FvContext& ctx = *im.ctx;
     im.deltaData = im.rc->readField("deltaf", startTime);
     im.Udata = im.rc->readField("Uf", startTime);
-    im.delta = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, im.deltaData));
-    im.U = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(ctx, im.Udata));
+    // The film inlet conditions are fixed values the film sets (the files
+    // keep their own types for writing).
+    io::FieldData deltaRead = im.deltaData, URead = im.Udata;
+    {
+        const auto inletBC = [&](io::PatchFieldData& pd, label pi, const std::string& field) {
+            using K = Impl::InletBC;
+            const std::string w = "region " + im.region + ": patch " + pd.name + ": " + pd.type + ": ";
+            Impl::InletBC b;
+            if (field == "deltaf" && pd.type == "inclinedFilmNusseltHeight")
+                b.kind = K::nusseltHeight;
+            else if (field == "Uf" && pd.type == "inclinedFilmNusseltInletVelocity")
+                b.kind = K::nusseltVelocity;
+            else if (field == "Uf" && pd.type == "filmHeightInletVelocity")
+                b.kind = K::heightVelocity;
+            else
+                return;
+            const io::Dictionary& d = pd.dict;
+            if (!pd.hasValue) io::refuse(field, w + "a value entry is required (OpenFOAM reads it)");
+            if (b.kind == K::heightVelocity) {
+                if (d.getOrDefault<std::string>("phi", "phi") != "phi")
+                    io::refuse(field, w + "phi " + d.get<std::string>("phi") + " (the film flux phi is supported)");
+                if (d.getOrDefault<std::string>("deltaf", "deltaf") != "deltaf")
+                    io::refuse(field, w + "deltaf " + d.get<std::string>("deltaf") + " (deltaf is supported)");
+                const std::string rn = d.getOrDefault<std::string>("rho", "rho");
+                if (rn != "rho" && rn != "rhof")
+                    io::refuse(field, w + "rho " + rn +
+                                          " (rho, the primary density mapped onto the film, and rhof are supported)");
+                b.rhoFilm = rn == "rhof";
+            } else {
+                if (d.getOrDefault<std::string>("filmRegion", "surfaceFilmProperties") != "surfaceFilmProperties")
+                    io::refuse(field, w + "filmRegion " + d.get<std::string>("filmRegion") +
+                                          " (the film model surfaceFilmProperties is supported)");
+                b.GammaMean = fv::Function1<scalar>::New("GammaMean", d);
+                b.a = fv::Function1<scalar>::New("a", d);
+                b.omega = fv::Function1<scalar>::New("omega", d);
+            }
+            for (const io::Entry* e : d.entries()) e->markUsed();
+            b.patch = pi;
+            const Patch& p = im.patch(pi);
+            const auto& geo = im.rmesh->hostGeometry();
+            for (label k = 0; k < p.size; ++k) {
+                const label f = p.start + k;
+                b.cells.push_back(rpm.owner[static_cast<std::size_t>(f)]);
+                b.Sf.push_back(geo.faceAreas[static_cast<std::size_t>(f)]);
+                b.Cf.push_back(geo.faceCentres[static_cast<std::size_t>(f)]);
+            }
+            im.inletBCs.push_back(std::move(b));
+            pd.type = "fixedValue";
+        };
+        for (std::size_t i = 0; i < deltaRead.patches.size(); ++i)
+            inletBC(deltaRead.patches[i], static_cast<label>(i), "deltaf");
+        for (std::size_t i = 0; i < URead.patches.size(); ++i) inletBC(URead.patches[i], static_cast<label>(i), "Uf");
+    }
+    im.delta = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, deltaRead));
+    im.U = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(ctx, URead));
     const auto calc = [&](const std::string& n) {
         return std::make_unique<fv::volScalarField>(ctx, n, scalar(0), "calculated");
     };
@@ -1445,6 +1654,9 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
     im.URho = std::make_unique<fv::volVectorField>(ctx, "Uf*rhof", Vec3{}, "calculated");
     im.contactForce = std::make_unique<fv::volVectorField>(ctx, "contactAngle:contactForce", Vec3{}, "calculated");
     im.phi = std::make_unique<fv::surfaceScalarField>(ctx, "phi", scalar(0));
+    // The film's own registry: inletOutlet conditions of the film fields
+    // switch on its phi.
+    im.ctx->registry().add(*im.phi);
     im.rhoSp = calc("rhoSp");
     im.pSp = calc("pSp");
     im.USp = std::make_unique<fv::volVectorField>(ctx, "USp", Vec3{}, "calculated");
@@ -1487,14 +1699,40 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
     im.USolver = linalg::makeSolver(fv::solverControls(io::solverDict(sol, "Uf")));
     if (im.thermo) {
         im.Tdata = im.rc->readField("Tf", startTime);
+        for (std::size_t i = 0; i < im.Tdata.patches.size(); ++i) {
+            io::PatchFieldData& pd = im.Tdata.patches[i];
+            if (pd.type != "mappedField" || static_cast<label>(i) != im.coupled) continue;
+            const std::string w = "region " + im.region + ": patch " + pd.name + ": mappedField: ";
+            const io::Dictionary& d = pd.dict;
+            if (!fields.wallT || d.getOrDefault<std::string>("sampleRegion", "") != fields.mappedRegion)
+                io::refuse("Tf", w + "sampleRegion " + d.getOrDefault<std::string>("sampleRegion", "") +
+                                     " (only the pyrolysis region of fireFoam is supported)");
+            if (d.getOrDefault<std::string>("field", "Tf") != "T")
+                io::refuse("Tf", w + "field " + d.getOrDefault<std::string>("field", "Tf") + " (T is supported)");
+            if (d.getOrDefault<std::string>("sampleMode", "") != "nearestPatchFace")
+                io::refuse("Tf", w + "sampleMode " + d.getOrDefault<std::string>("sampleMode", "") +
+                                     " (nearestPatchFace is supported)");
+            if (d.getOrDefault<bool>("setAverage", false)) io::refuse("Tf", w + "setAverage true is not supported");
+            for (const io::Entry* e : d.entries()) e->markUsed();
+            pd.type = "fixedValue";
+            im.mappedT = true;
+        }
+        // inletOutlet (on the film's phi) for T is, as any mixed condition,
+        // a fixed value for hs.
+        std::vector<char> inletOutletT(im.Tdata.patches.size(), 0);
+        for (std::size_t i = 0; i < im.Tdata.patches.size(); ++i)
+            inletOutletT[i] = im.Tdata.patches[i].type == "inletOutlet";
         for (const io::PatchFieldData& pd : im.Tdata.patches)
-            if (pd.type != "fixedValue" && pd.type != "zeroGradient" && pd.type != "empty")
+            if (pd.type != "fixedValue" && pd.type != "zeroGradient" && pd.type != "empty" && pd.type != "inletOutlet")
                 io::refuse("Tf", "region " + im.region + ": patch " + pd.name + " of type " + pd.type +
-                                     " (fixedValue and zeroGradient are supported for the film temperature)");
+                                     " (fixedValue, zeroGradient, inletOutlet and, on the wall, a mappedField of "
+                                     "the pyrolysis region's T are supported for the film temperature)");
         im.T = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, im.Tdata));
         // hs: fixedValue where Tf fixes its value, Tf's type elsewhere.
         io::FieldData hd = im.Tdata;
         hd.name = "hf";
+        for (std::size_t i = 0; i < hd.patches.size(); ++i)
+            if (inletOutletT[i]) hd.patches[i].type = "fixedValue";
         im.hs = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, hd));
         im.Cp = std::make_unique<fv::volScalarField>(ctx, "Cp", scalar(0), "zeroGradient");
         im.kappa = std::make_unique<fv::volScalarField>(ctx, "kappa", scalar(0), "zeroGradient");
@@ -1534,6 +1772,8 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
         hsKernel(ctx.nCells(), im.Cp->internal().data(), im.T->internal().data(), im.hs->internal().data());
         hsKernel(im.nb(), im.Cp->boundary().data(), im.T->boundary().data(), im.hs->boundary().data());
         im.setFixedValues(*im.hs);
+        const auto th = im.T->internal().toHost();
+        im.Ts.assign(th.begin(), th.end());
     } else {
         im.setUniform(*im.rho, im.rho0);
         im.setUniform(*im.mu, im.mu0);
@@ -1642,6 +1882,26 @@ std::vector<scalar> SurfaceFilm::primaryPatchMassTransfer() const {
     return out;
 }
 
+bool SurfaceFilm::thermal() const { return impl_->thermo; }
+
+SurfaceFilm::WallData SurfaceFilm::wallData() const {
+    const Impl& im = *impl_;
+    if (!im.thermo) throw std::runtime_error("surface film " + im.region + ": the wall data need thermoSingleLayer");
+    const Patch& cp = im.patch(im.coupled);
+    const Patch& pp = im.pctx.patches()[static_cast<std::size_t>(im.primPatch)];
+    const std::vector<scalar> d = primaryPatchDelta();
+    const std::vector<label> pf = im.primFace.toHost();
+    const std::vector<label> own = im.hOwner;
+    WallData w;
+    w.delta.assign(d.begin(), d.end());
+    w.Ts.assign(static_cast<std::size_t>(pp.size), 0.0);
+    w.htcw.assign(static_cast<std::size_t>(pp.size), static_cast<double>(im.hW));
+    for (label k = 0; k < cp.size; ++k)
+        w.Ts[static_cast<std::size_t>(pf[static_cast<std::size_t>(k)] - pp.start)] =
+            im.Ts[static_cast<std::size_t>(own[static_cast<std::size_t>(cp.start + k)])];
+    return w;
+}
+
 std::vector<scalar> SurfaceFilm::primaryPatchDelta() const {
     const Impl& im = *impl_;
     const Patch& cp = im.patch(im.coupled);
@@ -1663,6 +1923,7 @@ void SurfaceFilm::evolve(double deltaT, bool writeTime) {
     const label nf = ctx.nFaces();
     const FvMeshView m = im.view();
     const scalar rDt = static_cast<scalar>(1.0 / deltaT);
+    const double t = im.pctx.registry().time();
     im.log << "\nEvolving " << im.model << " for region " << im.region << "\n";
     // Old-time levels: the values at the start of the step.
     mem::copyBackendToBackend(im.U0.data(), im.U->internal().data(), static_cast<std::size_t>(nc) * sizeof(Vec3));
@@ -1736,6 +1997,9 @@ void SurfaceFilm::evolve(double deltaT, bool writeTime) {
         } else {
             fillKernel(nc, Vec3{}, gradSigma.data());
         }
+        // The momentum matrix updates the velocity conditions.
+        im.updateInletU(t);
+        im.inletUUpdated = true;
         fv::fvVectorMatrix UEqn = fv::fvm::div(*im.phi, *im.U, im.schemes->div("div(phi,Uf)"));
         {
             MomentumTerms t;
@@ -1774,6 +2038,7 @@ void SurfaceFilm::evolve(double deltaT, bool writeTime) {
             for (const auto& perf : UEqn.solve(*im.USolver, R.internal())) im.log << perf.str(im.precision) << "\n";
             projectKernel(nc, im.nHat.data(), im.U->internal().data());
             im.U->correctBoundaryConditions();
+            im.correctInletU(t);
         }
         if (im.thermo) im.solveEnergy(rDt);
         for (label corr = 1; corr <= im.nCorr; ++corr) {
@@ -1789,6 +2054,7 @@ void SurfaceFilm::evolve(double deltaT, bool writeTime) {
                     const fv::PatchField<Vec3>& pf = im.U->patchField(i);
                     if (pf.assignable()) pf.assign(fc.data(), im.U->boundary().data());
                 }
+                im.assignInletU();
             }
             deltaRUAKernel(m, nb, im.delta->internal().data(), im.delta->boundary().data(), rUA.data(),
                            im.dRUA->internal().data(), im.dRUA->boundary().data());
@@ -1815,6 +2081,7 @@ void SurfaceFilm::evolve(double deltaT, bool writeTime) {
             zeroFacesKernel(cpch.start, cpch.size, phid.values().data());
             zeroFacesKernel(ppch.start, ppch.size, phid.values().data());
             for (label nonOrth = 0; nonOrth <= im.nNonOrthCorr; ++nonOrth) {
+                im.updateInletDelta(t);
                 fv::fvScalarMatrix deltaEqn = fv::fvm::div(phid, *im.delta, im.schemes->div("div(phid,deltaf)"));
                 thicknessDdtKernel(m, rDt, im.rho->internal().data(), im.rhoB0.data(), im.delta0.data(),
                                    deltaEqn.ldu().diag().data(), deltaEqn.source().data());
@@ -1839,6 +2106,7 @@ void SurfaceFilm::evolve(double deltaT, bool writeTime) {
             }
             projectKernel(nc, im.nHat.data(), im.U->internal().data());
             im.U->correctBoundaryConditions();
+            im.correctInletU(t);
             im.updateSurfaceVelocities();
             // continuityCheck.
             im.solveContinuity(rDt);
@@ -1926,7 +2194,9 @@ void SurfaceFilm::write(double time, long long timeIndex, double deltaT) {
     const io::FieldData sd = toFieldData(*im.sigma, dimensions(1, 0, -2), "zeroGradient");
     const io::FieldData cd = toFieldData(*im.contactForce, dimensions(1, -1, -2), "calculated");
     const io::FieldData pd = toFieldData(*im.phi, dimensions(1, 1, -1));
-    std::vector<const io::FieldData*> out{&Ud, &dd, &ad, &rd, &md, &sd, &cd, &pd};
+    std::vector<const io::FieldData*> out{&Ud, &dd, &ad, &rd, &md, &sd, &pd};
+    // contactAngle:contactForce exists only with a contact angle force.
+    if (im.contactAngle) out.push_back(&cd);
     io::FieldData Td, Cpd, kd;
     if (im.thermo) {
         Td = toFieldData(*im.T, im.Tdata);

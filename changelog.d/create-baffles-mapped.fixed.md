@@ -1,0 +1,1 @@
+- `vela createBaffles` writes mappedWall/mappedPatch baffle pairs as OpenFOAM v1912 does (`coupleGroup`, `sameGroup off` groups, no offset entries when collocated) and refuses patch types that controlDict `libs` turn into real classes.

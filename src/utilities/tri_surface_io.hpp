@@ -12,8 +12,11 @@
 #pragma once
 
 #include <array>
+#include <iosfwd>
 #include <string>
 #include <vector>
+
+#include "vela/core/vector.hpp"
 
 namespace vela::utilities {
 
@@ -38,6 +41,37 @@ StlTriangles readStlTriangles(const std::string& raw, const std::string& file, c
                               bool attributeZones = false);
 
 TriSurfaceData readObjSurface(const std::string& text, const std::string& file, const char* tool);
-TriSurfaceData readStlSurface(const std::string& raw, const std::string& file, const char* tool);
+// foamNumbering: points numbered as Foam::mergePoints numbers them (by
+// distance from the origin), as triSurface's STL reader does; otherwise by
+// first occurrence.
+TriSurfaceData readStlSurface(const std::string& raw, const std::string& file, const char* tool,
+                              bool foamNumbering = false);
+
+// Read an OBJ or STL file as triSurface does, naming unnamed regions as it
+// does (zone<i> for OBJ, "solid" for ASCII STL; binary STL stays unnamed,
+// written as patch<i>).
+TriSurfaceData readTriSurface(const std::string& path, const char* tool);
+
+// The extension of a surface file name ("obj", "stl", ...).
+std::string surfaceExt(const std::string& path);
+
+// Write as triSurface::write does (OBJ and VTK grouped by region; STL in
+// face order with a solid per run of one region, or with sortStl one solid
+// per region; binary STL with the region as attribute), numbers at
+// `precision` significant digits (VTK points as floats).
+void writeTriSurface(const TriSurfaceData& s, const std::string& path, bool sortStl, int precision);
+
+// triSurface::writeStats: triangles and regions used, used vertices and
+// their bounding box.
+void writeTriSurfaceStats(const TriSurfaceData& s, std::ostream& os);
+
+// The patch names of a surface as triSurface sets them (patch<i> when
+// unnamed), one per region up to the highest used.
+std::vector<std::string> patchNames(const TriSurfaceData& s);
+
+// triSurfaceSearch::calcInside of a closed surface (defined with the
+// snappyHexMesh surface search): outside the octree's bounding box is
+// outside, else the side of the nearest triangle. Open surfaces are refused.
+std::vector<char> triSurfaceCalcInside(const TriSurfaceData& d, const std::vector<Vec3>& samples, const char* tool);
 
 }  // namespace vela::utilities

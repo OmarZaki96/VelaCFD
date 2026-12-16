@@ -33,6 +33,9 @@ struct Zone {
     std::string type;  // cellZone, faceZone, pointZone
     std::vector<label> labels;
     std::vector<bool> flipMap;  // faceZone only
+    // faceZone: false when the zone has no orientation (OpenFOAM 13 writes
+    // and reads it without a flipMap).
+    bool oriented = true;
 };
 
 // Data from polyMesh that is not part of the topology itself.
@@ -59,12 +62,16 @@ PolyMesh readPolyMesh(const std::string& polyMeshDirectory, MeshExtras* extras =
 // Read a points file (a polyMesh's, or a moving mesh's <time>/polyMesh/points);
 // binary, if given, is set to whether the file was binary.
 std::vector<Vec3> readPoints(const std::string& path, bool* binary = nullptr);
+// Read a faces file (faceList or faceCompactList, ASCII or binary, .gz too)
+// as offsets (size nFaces+1) and vertices.
+void readFaces(const std::string& path, std::vector<label>& offsets, std::vector<label>& vertices);
 
 // Read a cellSet/faceSet/pointSet file (constant/polyMesh/sets/<name>).
 std::vector<label> readSetLabels(const std::string& path);
 
-// Read a file holding "N ( name { ... } ... )" after its header (the layout
-// of polyMesh/boundary and of faMesh/faBoundary).
+// Read a file laid out as "N ( name { ... } name { ... } )" after its
+// header (boundary and zone files, constant/polyMesh/meshModifiers,
+// faMesh/faBoundary).
 std::vector<std::pair<std::string, Dictionary>> readNamedDictListFile(const std::string& path);
 
 // Read only the boundary file.
@@ -75,18 +82,24 @@ std::vector<PatchInfo> readBoundary(const std::string& polyMeshDirectory, std::v
 // faceCompactList in binary, like OpenFOAM.
 // `location` goes into the file headers (e.g. "1/polyMesh" for a mesh
 // written into a time directory).
+// A patch's boundary-file entry (without its name) as OpenFOAM writes it.
+Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info);
+
 void writePolyMesh(const PolyMesh& mesh, const std::string& polyMeshDirectory, const WriteOptions& opts = {},
                    const MeshExtras* extras = nullptr, const std::string& location = "constant/polyMesh");
 
 // Write only the points file into `polyMeshDirectory` (a moving mesh's
 // <time>/polyMesh/points); `location` goes into the header.
+// (`object`: the file name, points0 for a motion solver's initial points.)
 void writePoints(const std::vector<Vec3>& points, const std::string& polyMeshDirectory, const std::string& location,
-                 const WriteOptions& opts = {});
+                 const WriteOptions& opts = {}, const std::string& object = "points");
 
 // Write a cellZones / faceZones / pointZones file (labelsKey cellLabels,
-// faceLabels or pointLabels).
+// faceLabels or pointLabels). `foundation`: OpenFOAM 13's form (no `type`
+// entry, no flipMap for a face zone without orientation).
 void writeZones(const std::vector<Zone>& zones, const std::string& path, const char* className, const char* labelsKey,
-                const WriteOptions& opts = {}, const std::string& location = "constant/polyMesh");
+                const WriteOptions& opts = {}, const std::string& location = "constant/polyMesh",
+                bool foundation = false);
 
 // True for patch types OpenFOAM treats as constraint types (empty, cyclic,
 // symmetryPlane, wedge, processor, ...).

@@ -16,6 +16,7 @@
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
+#include "vela/core/fill.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
@@ -87,6 +88,7 @@ RunTime::RunTime(const io::ControlDict& control, double startTime, long long sta
         start_ = t_ = startTime / userScale_;
         dt_ = dt0_ = control_.deltaT;
     }
+    initDt_ = writtenDt0_ = dt_;
     name_ = io::timeName(t_ * userScale_, control_);
     fv::setRelaxationTime(t_ * userScale_);
 }
@@ -115,7 +117,12 @@ void RunTime::adjustDeltaTForWrite() {
     if (wi <= 0) return;
     const double toNext = std::max(0.0, double(writeTimeIndex_ + 1) * wi - (t_ - start_));
     const double nSteps = toNext / dt_;
-    if (nSteps < 2147483647.0) {
+    if (nSteps < 2147483647.0 && io::foundationDialect()) {
+        // OpenFOAM 13: allow up to 1% longer steps before splitting, and
+        // no limit on the change.
+        const long long n = static_cast<long long>(nSteps + 0.99);
+        if (n > 0) dt_ = toNext / static_cast<double>(n);
+    } else if (nSteps < 2147483647.0) {
         const double nStepsToNext = std::max(1.0, std::round(nSteps));
         const double newDt = toNext / nStepsToNext;
         dt_ = newDt >= dt_ ? std::min(newDt, 2.0 * dt_) : std::max(newDt, 0.2 * dt_);
@@ -123,7 +130,12 @@ void RunTime::adjustDeltaTForWrite() {
 }
 
 void RunTime::increment() {
-    dt0_ = index_ > startIndex_ ? lastDt_ : dt_;
+    // OpenFOAM's Time::operator++: deltaT0 = the step saved at the previous
+    // increment (in the first step, the start's time step). A run from
+    // index 0 has no use for it in its first step (backward is Euler
+    // there); a restart's backward ddt uses the written step.
+    writtenDt0_ = index_ > startIndex_ ? lastDt_ : initDt_;
+    dt0_ = index_ > startIndex_ ? lastDt_ : startIndex_ > 0 ? initDt_ : dt_;
     lastDt_ = dt_;
     const double oldT = t_;
     t_ += dt_;
@@ -266,6 +278,9 @@ public:
         if (const fv::volScalarField* f = s().findExtraScalarField(name)) return f;
         return s().turbulence_->findField(name);
     }
+    const fv::surfaceScalarField* findSurfaceField(const std::string& name) const override {
+        return s().findExtraSurfaceField(name);
+    }
     bool compressible() const override { return s().compressible_; }
     const thermo::FluidThermo* thermo() const override { return s().fluidThermo(); }
     const thermo::Chemistry* chemistry() const override { return s().chemistryModel(); }
@@ -298,6 +313,8 @@ public:
         return s().populationBalanceView(name, out);
     }
     const fv::OptionsHost* optionsHost() const override { return s().optionsHost_.get(); }
+    bool meshMoving() const override { return s().meshMoving(); }
+    fv::FvOptions* caseOptions() const override { return s().fvOptions_.get(); }
     const fv::volScalarField* mixtureNu() const override { return s().laminarViscosityField(); }
     bool zeroFluxField(const std::string& name) const override { return s().zeroFluxField(name); }
     std::string hydrostaticPressure(const functionObjects::HydrostaticPressureRequest& r) override {
@@ -353,6 +370,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             d.readIfPresent("deltaT0", restartDt0);
         }
     }
+    restartDeltaT0_ = restartDt0;
     // Engine solvers: crankConRod runs in crank-angle degrees.
     double userScale = 1;
     if (setup.engineMesh) {
@@ -435,16 +453,8 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     if (setup_.readU) {
         log_ << "Reading field " << UName << "\n\n";
         Udata_ = case_.readField(UName, t0.name);
-        // activePressureForceBaffleVelocity rescales the mesh face areas;
-        // only the PDRFoam solver does that so far.
-        for (const io::PatchFieldData& pf : Udata_.patches) {
-            std::string app;
-            control.dict.readIfPresent("application", app);
-            if (pf.type == "activePressureForceBaffleVelocity" && app != "PDRFoam")
-                io::refuse("activePressureForceBaffleVelocity",
-                           "patch " + pf.name + ": activePressureForceBaffleVelocity is only supported by PDRFoam");
-        }
         U_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(*ctx_, Udata_));
+        readActiveBaffles();
     } else {
         U_ = std::make_unique<fv::volVectorField>(*ctx_, "U", Vec3{}, "calculated");
     }
@@ -579,6 +589,11 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
                         [this] { return time_->writeTime(); }, [this](double x) { return num(x); }, nu_});
     optionsHost_->region = setup.region;
     optionsHost_->phi = [this]() -> const fv::surfaceScalarField* { return phi_.get(); };
+    optionsHost_->schemes = &schemes_;
+    // OpenFOAM 13 volumeSource fvModels: their rates in the pressure equation.
+    optionsHost_->volumeSources = !compressible_;
+    optionsHost_->writePrecision = case_.control().writePrecision;
+    if (!compressible_) optionsHost_->deltaT = [this] { return double(time_->deltaT()); };
     // rhoCentralFoam creates no MRF zones (OpenFOAM v1912 never reads
     // MRFProperties there).
     mrf_ = std::make_unique<fv::MRFZoneList>(*optionsHost_, algorithm_ != "central");
@@ -600,18 +615,6 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
                 if (!e->isStream() || io::toString(e->stream()) != "Gauss linear")
                     io::notices().approximated(ds->sourceName(), std::string("divSchemes/") + k,
                                                "the stress divergence is always discretised with Gauss linear");
-            }
-        }
-    }
-    // Crank-Nicolson restarts: OpenFOAM continues from the ddt0(...) fields it
-    // wrote; VelaCFD restarts the scheme with one Euler step.
-    if (t0.value > 0) {
-        if (const io::Dictionary* ds = case_.fvSchemes().findDict("ddtSchemes")) {
-            for (const io::Entry* e : ds->entries()) {
-                if (e->isStream() && io::toString(e->stream()).rfind("CrankNicolson", 0) == 0)
-                    io::notices().approximated(ds->sourceName(), "ddtSchemes/" + e->keyword(),
-                                               "on a restart the first Crank-Nicolson step is Euler (ddt0 fields "
-                                               "written by OpenFOAM are not read)");
             }
         }
     }
@@ -738,6 +741,7 @@ void IncompressibleSolver::startFunctionObjects() { startFunctionObjects(case_.c
 
 void IncompressibleSolver::startFunctionObjects(const io::Dictionary& controlDict) {
     registerFunctionObjectFields();
+    readRestartOldTimes();
     if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
     functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, controlDict);
     if (refinement_) {
@@ -948,6 +952,7 @@ void IncompressibleSolver::logTimingSummary() {
 }
 
 std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool transient, bool finalIter) {
+    updateActiveBaffles();
     fv::volVectorField& U = *U_;
     if (!mrf_->empty()) mrf_->correctBoundaryVelocity(U);
     refreshMovingWallsCN(false);  // the fvMatrix constructor updates U's coefficients
@@ -992,6 +997,261 @@ void IncompressibleSolver::solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIte
     profileMark("momentum solve");
 }
 
+void IncompressibleSolver::readRestartOldTimes() {
+    if (restartOldTimesRead_) return;
+    restartOldTimesRead_ = true;
+    const std::string& t = startTimeName_;
+    const fv::FieldRegistry& reg = ctx_->registry();
+    const auto seed = [&](auto& fields) {
+        for (const auto& [name, f] : fields) {
+            if (!f || f->name() != name || !case_.hasField(name + "_0", t)) continue;
+            using F = std::remove_const_t<std::remove_pointer_t<std::decay_t<decltype(f)>>>;
+            seedOldTime(const_cast<F&>(*f), case_.readField(name + "_0", t));
+        }
+    };
+    seed(reg.scalarFields());
+    seed(reg.vectorFields());
+    // (A moving mesh's backward restart has set U's old boundary values from
+    // U_0 evaluated on the moving walls, setupMeshMotion; keep those.)
+    const bool movingBackwardU0 = meshDynamic() && ctx_->backwardOnMovingMesh() && U_ &&
+                                  schemes_.ddt("ddt(" + U_->name() + ")").kind == fv::DdtScheme::Kind::backward;
+    if (U_ && !movingBackwardU0) {
+        if (const auto* b = static_cast<const Array<Vec3>*>(ctx_->registry().restartOldBoundary(U_->name())))
+            UoldB_ = b->clone();
+    }
+    if (phi_ && case_.hasField(phi_->name() + "_0", t)) {
+        phiOld_ = makeSurfaceField(*ctx_, case_.readField(phi_->name() + "_0", t)).values().clone();
+        nOldPhi_ = 1;
+        cnCorrFirstAdvance_ = 0;  // v1912 writes a phi_0 it read from the first step on
+    }
+    readCrankNicolsonRestart();
+    readExtraRestartOldTimes();
+}
+
+namespace {
+// The ddt scheme kind of an entry, Euler for "none" (no time derivative:
+// steady and particle-only solvers), which parseDdtScheme refuses.
+fv::DdtScheme::Kind ddtKind(const fv::FvSchemes& schemes, const std::string& term) {
+    const std::string e = schemes.entry("ddtSchemes", term);
+    const std::size_t b = e.find_first_not_of(" \t");
+    if (b != std::string::npos && e.compare(b, 4, "none") == 0 &&
+        (e.size() == b + 4 || e.find_first_not_of(" \t;", b + 4) == std::string::npos))
+        return fv::DdtScheme::Kind::Euler;
+    return schemes.ddt(term).kind;
+}
+}  // namespace
+
+bool IncompressibleSolver::ddtBackward(const std::string& field) const {
+    const io::Dictionary* d = schemes_.dict().findDict("ddtSchemes");
+    if (!d) return false;
+    const auto twoLevels = [](fv::DdtScheme::Kind k) {
+        return k == fv::DdtScheme::Kind::backward || k == fv::DdtScheme::Kind::CrankNicolson;
+    };
+    bool explicitEntry = false, backward = false;
+    for (const std::string& key : d->keys()) {
+        if (key == "default" || key.rfind("ddt(", 0) != 0 || key.back() != ')') continue;
+        const std::string args = key.substr(4, key.size() - 5);
+        const std::size_t c = args.rfind(',');
+        if ((c == std::string::npos ? args : args.substr(c + 1)) != field) continue;
+        explicitEntry = true;
+        backward = backward || twoLevels(ddtKind(schemes_, key));
+    }
+    if (explicitEntry) return backward;
+    return d->found("default") && twoLevels(ddtKind(schemes_, "default"));
+}
+
+bool IncompressibleSolver::crankNicolson(const std::string& term) const {
+    return schemes_.ddt(term).kind == fv::DdtScheme::Kind::CrankNicolson;
+}
+
+CnStep IncompressibleSolver::cnStep(const std::string& term, long long start, long long index) const {
+    // CrankNicolsonDdtScheme: coef_ = 1 + ocCoeff after the step that
+    // created ddt0 (1 in it), coef0_ = 1 + ocCoeff from the second step
+    // after it. evaluate(ddt0) compares the time index of ddt0 with the
+    // current one, and assigning ddt0 does not update it (a field without
+    // old-time levels keeps its construction index), so OpenFOAM advances
+    // ddt0 at every use after the step that created it, several times per
+    // step when the term is used several times.
+    const scalar oc = schemes_.ddt(term).psi;
+    const long long ti = time_->timeIndex();
+    CnStep st;
+    st.rDtCoef = (ti > start ? 1 + oc : scalar(1)) / static_cast<scalar>(time_->deltaT());
+    const scalar dt0 = static_cast<scalar>(time_->deltaT0());
+    st.rDtCoef0 = (ti > start + 1 ? 1 + oc : scalar(1)) / (dt0 > 0 ? dt0 : static_cast<scalar>(time_->deltaT()));
+    st.oc = oc;
+    st.evaluate = ti != index;
+    // A Crank-Nicolson scheme on a moving mesh asks for the old-old cell
+    // volumes when it is constructed (a copy of V0 then).
+    if (meshMoving()) {
+        ctx_->mesh().requestV00();
+        const FvMeshView mv = ctx_->mesh().view();
+        st.V0 = mv.V0;
+        st.V00 = mv.V00cn;
+    }
+    return st;
+}
+
+namespace {
+template <class T>
+CnDdt0<T>& cnState(std::map<std::string, CnDdt0<T>>& m, const std::string& key, label nc, label nb, long long ti) {
+    auto it = m.find(key);
+    if (it != m.end()) return it->second;
+    CnDdt0<T>& z = m[key];
+    fillArray(z.c, nc, T{});
+    fillArray(z.b, nb, T{});
+    z.start = ti;
+    z.index = ti;
+    return z;
+}
+}  // namespace
+
+CnDdt0<scalar>& IncompressibleSolver::cnScalar(const std::string& key, label nb) {
+    // A flux (ddtCorrDdt0(phi), or of a phase flux ddtCorrDdt0(phi.<phase>))
+    // lives on all faces, a field on the cells.
+    const bool flux = key == "ddtCorrDdt0(phi)" || key.rfind("ddtCorrDdt0(phi.", 0) == 0;
+    return cnState(cnScalar_, key, flux ? ctx_->nFaces() : ctx_->nCells(), nb, time_->timeIndex());
+}
+
+CnDdt0<Vec3>& IncompressibleSolver::cnVector(const std::string& key, label nb) {
+    return cnState(cnVector_, key, ctx_->nCells(), nb, time_->timeIndex());
+}
+
+bool IncompressibleSolver::ddtCrankNicolson(const std::string& field) const {
+    const io::Dictionary* d = schemes_.dict().findDict("ddtSchemes");
+    if (!d) return false;
+    bool explicitEntry = false, cn = false;
+    for (const std::string& key : d->keys()) {
+        if (key == "default" || key.rfind("ddt(", 0) != 0 || key.back() != ')') continue;
+        const std::string args = key.substr(4, key.size() - 5);
+        const std::size_t c = args.rfind(',');
+        if ((c == std::string::npos ? args : args.substr(c + 1)) != field) continue;
+        explicitEntry = true;
+        cn = cn || ddtKind(schemes_, key) == fv::DdtScheme::Kind::CrankNicolson;
+    }
+    if (explicitEntry) return cn;
+    return d->found("default") && ddtKind(schemes_, "default") == fv::DdtScheme::Kind::CrankNicolson;
+}
+
+namespace {
+io::DimensionSet perTime(io::DimensionSet d) {
+    d.exponents[2] -= 1;
+    return d;
+}
+}  // namespace
+
+void IncompressibleSolver::appendCrankNicolsonData(std::vector<io::FieldData>& data) const {
+    // DDt0Field: AUTO_WRITE from the step that creates it (zero in that
+    // step), cell and boundary values.
+    const fv::FieldRegistry& reg = ctx_->registry();
+    const std::size_t n = data.size();
+    std::vector<std::string> have;
+    for (const io::FieldData& d : data) have.push_back(d.name);
+    const auto add = [&](io::FieldData d) {
+        if (std::find(have.begin(), have.end(), d.name) != have.end()) return;
+        have.push_back(d.name);
+        data.push_back(std::move(d));
+    };
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::string name = data[i].name;
+        const std::string key = "ddt0(" + name + ")";
+        if (const auto* f = reg.scalarField(name); f && f->name() == name && f->crankNicolsonState().steps > 0) {
+            const auto& cn = f->crankNicolsonState();
+            add(cellFieldData<scalar>(*ctx_, key, perTime(data[i].dimensions), cn.ddt0.toHost(),
+                                      cn.ddt0Boundary.toHost()));
+        } else if (const auto* v = reg.vectorField(name); v && v->name() == name && v->crankNicolsonState().steps > 0) {
+            const auto& cn = v->crankNicolsonState();
+            add(cellFieldData<Vec3>(*ctx_, key, perTime(data[i].dimensions), cn.ddt0.toHost(),
+                                    cn.ddt0Boundary.toHost()));
+        }
+    }
+    if (cnCorrSteps_ > 0 && U_ && phi_) {
+        const io::DimensionSet dU = perTime(Udata_.dimensions);
+        add(cellFieldData<Vec3>(*ctx_, "ddtCorrDdt0(" + U_->name() + ")", dU, cnCorrU_.toHost(), cnCorrUB_.toHost()));
+        if (meshDynamic()) {
+            // fvcDdtUfCorr: the face velocity's derivative instead of phi's.
+            if (cnCorrUf_.size() == ctx_->nFaces())
+                add(toFieldData(*ctx_, "ddtCorrDdt0(Uf)", cnCorrUf_, dimensions(0, 1, -2)));
+            return;
+        }
+        fv::surfaceScalarField d(*ctx_, "ddtCorrDdt0(" + phi_->name() + ")");
+        d.values() = cnCorrPhi_.clone();
+        io::DimensionSet dp = dimensions(0, 3, -1);
+        for (const io::FieldData& x : data)
+            if (x.name == phi_->name()) dp = x.dimensions;
+        add(toFieldData(d, perTime(dp)));
+    }
+}
+
+void IncompressibleSolver::readCrankNicolsonRestart() {
+    const std::string& t = startTimeName_;
+    const fv::FieldRegistry& reg = ctx_->registry();
+    const auto seed = [&](auto& fields, auto tag) {
+        for (const auto& [name, f] : fields) {
+            if (!f || f->name() != name || !case_.hasField("ddt0(" + name + ")", t)) continue;
+            using F = std::remove_const_t<std::remove_pointer_t<std::decay_t<decltype(f)>>>;
+            using T = decltype(tag);
+            std::vector<T> c, b;
+            readCellFieldValues<T>(*ctx_, case_.readField("ddt0(" + name + ")", t), c, b);
+            Array<T> ca, ba;
+            ca.assign(c);
+            ba.assign(b);
+            const_cast<F&>(*f).setCrankNicolsonRestart(std::move(ca), std::move(ba));
+        }
+    };
+    seed(reg.scalarFields(), scalar{});
+    seed(reg.vectorFields(), Vec3{});
+    const std::string fluxCorr =
+        meshDynamic() ? std::string("ddtCorrDdt0(Uf)") : "ddtCorrDdt0(" + (phi_ ? phi_->name() : std::string()) + ")";
+    if (U_ && phi_ && case_.hasField("ddtCorrDdt0(" + U_->name() + ")", t) && case_.hasField(fluxCorr, t)) {
+        std::vector<Vec3> c, b;
+        readCellFieldValues<Vec3>(*ctx_, case_.readField("ddtCorrDdt0(" + U_->name() + ")", t), c, b);
+        cnCorrU_.assign(c);
+        cnCorrUB_.assign(b);
+        if (meshDynamic()) {
+            cnCorrUf_.assign(readSurfaceVectorValues(*ctx_, case_.readField(fluxCorr, t)));
+            cnCorrPhi_.assign(std::vector<scalar>(static_cast<std::size_t>(ctx_->nFaces()), scalar(0)));
+        } else
+            cnCorrPhi_ = makeSurfaceField(*ctx_, case_.readField(fluxCorr, t)).values().clone();
+        // The read DDt0Field: full off-centring from the first step, advanced
+        // at its first use.
+        cnCorrSteps_ = 2;
+        cnCorrIndex_ = -1;
+        cnCorrRestarted_ = true;
+    }
+}
+
+void IncompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) const {
+    const fv::FieldRegistry& reg = ctx_->registry();
+    const std::size_t n = data.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::string name = data[i].name;
+        if (!ddtBackward(name)) continue;
+        if (const auto* f = reg.scalarField(name); f && f->name() == name && f->nOldTimes() >= 1) {
+            data.push_back(toOldTimeFieldData(*f, data[i]));
+        } else if (const auto* v = reg.vectorField(name); v && v->name() == name && v->nOldTimes() >= 1) {
+            data.push_back(toOldTimeFieldData(*v, data[i]));
+        }
+    }
+    // ddtCorr keeps two old fluxes with a backward ddt(U); with
+    // Crank-Nicolson phi's old-old level appears at the flux correction's
+    // first advance, and phi_0 is written from the step after it.
+    // (On a moving mesh the correction uses Uf instead: no phi_0.)
+    const bool cnPhi0 = ddtCrankNicolson(U_ ? U_->name() : std::string()) && cnCorrFirstAdvance_ >= 0 &&
+                        time_->timeIndex() > cnCorrFirstAdvance_ && !meshDynamic();
+    if (phi_ && U_ && nOldPhi_ >= 1 && ddtBackward(U_->name()) && (!ddtCrankNicolson(U_->name()) || cnPhi0)) {
+        for (std::size_t i = 0; i < n; ++i) {
+            if (data[i].name != phi_->name()) continue;
+            fv::surfaceScalarField phi0(*ctx_, phi_->name() + "_0");
+            phi0.values() = phiOld_.clone();
+            io::FieldData d0 = toFieldData(phi0, data[i].dimensions);
+            d0.name = phi_->name() + "_0";
+            data.push_back(std::move(d0));
+            break;
+        }
+    }
+    appendCrankNicolsonData(data);
+}
+
 void IncompressibleSolver::storeOldTimes() {
     U_->storeOldTime();
     if (meshDynamic()) {
@@ -1018,7 +1278,9 @@ static void zeroedArray(Array<T>& a, label n) {
 
 // fvcDdtPhiCoeff: the ddtCorr coupling coefficient is zero on the faces of
 // patches where U fixes its value (1 elsewhere: the coefficient is computed).
+// OpenFOAM Foundation (13) zeroes it on every non-coupled patch.
 Array<scalar> IncompressibleSolver::ddtCorrBoundaryMask() const {
+    const bool foundation = io::foundationDialect();
     const label nb = ctx_->nBoundaryFaces();
     Array<scalar> fixMask(nb);
     scalar* fm = fixMask.data();
@@ -1026,7 +1288,7 @@ Array<scalar> IncompressibleSolver::ddtCorrBoundaryMask() const {
     const fv::volVectorField& U = *U_;
     for (label i = 0; i < U.nPatches(); ++i) {
         const fv::PatchField<Vec3>& pf = U.patchField(i);
-        if (!pf.fixesValue()) continue;
+        if (foundation ? pf.coupled() : !pf.fixesValue()) continue;
         const label b0 = pf.boundaryStart();
         parallel_for(pf.size(), VELA_LAMBDA(label k) { fm[b0 + k] = 0; });
     }
@@ -1055,16 +1317,27 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
         }
     }
     if (cnCorrSteps_ == 1) return;
+    if (cnCorrFirstAdvance_ < 0) cnCorrFirstAdvance_ = U.timeIndex();
     const scalar c = dt0 > 0 ? (cnCorrSteps_ == 2 ? scalar(1) : 1 + psi) / dt0 : scalar(0);
     const scalar keep = -psi;
     {
         Vec3* d = cnCorrU_.data();
+        // After a restart without U_0 the old-old level is a copy of the old.
+        // U's old-old level exists from the first step when the momentum
+        // matrix's ddt keeps two levels (Crank-Nicolson or backward ddt(U),
+        // or ddt(rho,U) with a density); otherwise the correction creates it
+        // here in the second step, a copy of the old level.
+        const fv::volScalarField* rhoD = ddtCorrDensity();
+        const fv::DdtScheme::Kind mk =
+            schemes_.ddt(rhoD ? "ddt(" + rhoD->name() + "," + U.name() + ")" : "ddt(" + U.name() + ")").kind;
+        const bool matrixOldOld = mk == fv::DdtScheme::Kind::CrankNicolson || mk == fv::DdtScheme::Kind::backward;
+        const bool two = U.nOldTimes() >= 2 && (matrixOldOld || cnCorrSteps_ >= 3 || cnCorrRestarted_);
         const Vec3* o = U.oldTime().data();
-        const Vec3* oo = U.oldOldTime().data();
+        const Vec3* oo = two ? U.oldOldTime().data() : o;
         parallel_for(nc, VELA_LAMBDA(label i) { d[i] = c * (o[i] - oo[i]) + keep * d[i]; });
         Vec3* db = cnCorrUB_.data();
         const Vec3* ob = U.oldTimeBoundary().data();
-        const Vec3* oob = U.oldOldTimeBoundary().data();
+        const Vec3* oob = two ? U.oldOldTimeBoundary().data() : ob;
         parallel_for(nb, VELA_LAMBDA(label i) { db[i] = c * (ob[i] - oob[i]) + keep * db[i]; });
     }
     {
@@ -1224,8 +1497,9 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
     const fv::volVectorField& U = *U_;
     const fv::DdtScheme ddtU = transient ? schemes_.ddt("ddt(" + U.name() + ")") : fv::DdtScheme{};
     if (transient && ddtU.kind != fv::DdtScheme::Kind::steadyState) {
-        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward && U.nOldTimes() >= 2 &&
-                              (meshDynamic() ? nOldUf_ >= 2 : nOldPhi_ >= 2);
+        // Euler weights on the first time step only (see fvm::ddt): after a
+        // restart without U_0/phi_0 (Uf_0) the old-old levels are the old ones.
+        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward && time_->timeIndex() >= 2;
         const scalar dt = static_cast<scalar>(time_->deltaT());
         const scalar dt0 = static_cast<scalar>(time_->deltaT0());
         const scalar rDt = scalar(1) / dt;
@@ -1258,9 +1532,9 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
             }
         }
         const Vec3* uo = U.oldTime().data();
-        const Vec3* uoo = backward ? U.oldOldTime().data() : uo;
+        const Vec3* uoo = backward && U.nOldTimes() >= 2 ? U.oldOldTime().data() : uo;
         const Vec3* uob = UoldB_.data();
-        const Vec3* uoob = backward ? UoldOldB_.data() : uob;
+        const Vec3* uoob = backward && !UoldOldB_.empty() ? UoldOldB_.data() : uob;
         // Moving mesh (fvcDdtUfCorr): the old flux is that of the old
         // mesh-face velocity through the current faces.
         Array<scalar> phiUf0, phiUf00;
@@ -1281,7 +1555,10 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
             }
         }
         const scalar* po = meshDynamic() ? phiUf0.data() : phiOld_.data();
-        const scalar* poo = backward ? (meshDynamic() ? phiUf00.data() : phiOldOld_.data()) : po;
+        const scalar* poo = !backward       ? po
+                            : meshDynamic() ? (nOldUf_ >= 2 ? phiUf00.data() : po)
+                            : nOldPhi_ >= 2 ? phiOldOld_.data()
+                                            : po;
         const scalar* ri = rAU.internal().data();
         const scalar* rb = rAU.boundary().data();
         // Faces of patches where U fixes the value, and cyclicAMI faces,
@@ -1505,10 +1782,24 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     // Non-orthogonal pressure corrector loop.
     const fv::LaplacianScheme lapS = schemes_.laplacian(lapName);
     const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
+    // OpenFOAM 13 volumeSource rates (m3/s per cell; empty: none).
+    Array<scalar> volSrc;
+    if (!compressible_ && fvOptions_->hasMassSources()) {
+        volSrc = Array<scalar>(nc);
+        scalar* z = volSrc.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { z[c] = 0; });
+        if (!fvOptions_->addMassSource(volSrc.data())) volSrc = Array<scalar>();
+    }
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
         fv::fvScalarMatrix pEqn = (o.trTU ? fv::fvm::laplacian(*o.trTU, p, lapS, gradP)
                                           : fv::fvm::laplacian(*rAtU, p, lapS, gradP)) == divPhiHbyA.internal();
+        if (volSrc.size()) {
+            // OpenFOAM 13: == div(phiHbyA) - fvModels.sourceProxy(p).
+            scalar* S = pEqn.source().data();
+            const scalar* vs = volSrc.data();
+            parallel_for(nc, VELA_LAMBDA(label c) { S[c] -= vs[c]; });
+        }
         if (p.needReference() && pRefCell_ >= 0) pEqn.setReference(pRefCell_, pRefValue_);
         // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
         const bool finalInner = o.transient && o.finalCorrector && finalNonOrth;
@@ -1625,8 +1916,10 @@ std::vector<io::FieldData> IncompressibleSolver::collectFieldData(bool snapshot)
     extraWriteData(data);
     if (snapshot) {
         snapshotExtraData(data);
-    } else if (functionObjects_) {
-        for (auto& d : functionObjects_->writeData()) data.push_back(std::move(d));
+    } else {
+        appendOldTimeData(data);
+        if (functionObjects_)
+            for (auto& d : functionObjects_->writeData()) data.push_back(std::move(d));
     }
     return data;
 }
@@ -1638,14 +1931,15 @@ void IncompressibleSolver::writeFields() {
     const std::vector<io::FieldData> data = collectFieldData(false);
     std::vector<const io::FieldData*> ptrs;
     for (const auto& d : data) ptrs.push_back(&d);
-    case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT());
+    case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT(), time_->writtenDeltaT0());
     writeMovedPoints();
     writeRefinedMesh();
-    fvOptions_->write(case_.dir() + "/" + time_->timeName());
-    writeExtraFiles(case_.dir() + "/" + time_->timeName());
+    writeLayerMesh();
+    fvOptions_->write(case_.dataDir() + "/" + time_->timeName());
+    writeExtraFiles(case_.dataDir() + "/" + time_->timeName());
     {
         const std::string tn = time_->timeName();
-        ctx_->registry().writeObjects(case_.dir() + "/" + tn, tn, case_.control().writePrecision);
+        ctx_->registry().writeObjects(case_.dataDir() + "/" + tn, tn, case_.control().writePrecision);
     }
     case_.purgeOldTimes();
     const auto t1 = std::chrono::steady_clock::now();

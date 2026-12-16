@@ -1,0 +1,383 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// OpenFOAM 13's massSource fvModel (translated to type
+// foundationMassSource): a mass flow rate (kg/s, a Function1 of time) spread
+// over the cells of a zone by volume, S_i = V_i/V_zone*massFlowRate. The
+// continuity and pressure equations take S as an explicit source; every
+// other equation takes S times the field's value in the source, which each
+// field's file gives in its `sources` dictionary (OpenFOAM 13 fvFieldSource
+// conditions): source -= S sourceCoeff, diag += S internalCoeff on the
+// right-hand side, sourceCoeff = (1 - internalCoeff) sourceValue.
+//
+// Field source conditions: uniformInletOutlet (uniformInletValue; internal
+// coefficient 1 where S <= 0), uniformFixedValue (uniformValue), internal,
+// turbulentIntensityKineticEnergy (1.5 I^2 |U|^2 with U's value in the
+// source), turbulentMixingLengthDissipationRate (Cmu^0.75 k^1.5/L),
+// turbulentMixingLengthFrequency (k^0.5/(Cmu^0.25 L)); the energy takes T's
+// condition (he of the source temperature and the species' source values
+// at the cell pressure) or uniformInletOutletEnergyTemperature /
+// uniformFixedEnergyTemperature (uniformInletHe / uniformFixedHe).
+
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+#include "vela/core/exec.hpp"
+#include "vela/fv/function1.hpp"
+#include "vela/fv/fv_options.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/thermo/fluid_thermo.hpp"
+
+namespace vela::fv {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+// One field's source condition.
+struct FieldSource {
+    std::string type;
+    std::unique_ptr<Function1<scalar>> sValue;  // scalar uniform values
+    std::unique_ptr<Function1<Vec3>> vValue;    // vector uniform values
+    scalar intensity = 0, mixingLength = 0, Cmu = scalar(0.09);
+    std::string other;    // U of turbulentIntensityKineticEnergy, k of the mixing-length ones
+    bool energy = false;  // uniform he given (the *EnergyTemperature types)
+};
+
+class FoundationMassSource final : public FvOption {
+public:
+    FoundationMassSource(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
+        : FvOption(std::move(name), std::move(type), dict, host) {
+        sel_.read(coeffs(), host);
+        // volumeSource (incompressible solvers): a volumetric flow rate
+        // (m3/s), the continuity source of the pressure equation.
+        volume_ = type_ == "foundationVolumeSource";
+        if (volume_ && !host.volumeSources)
+            io::refuse("fvModels", name_ + ": volumeSource is supported in the incompressible solvers only");
+        mdot_ = Function1<scalar>::New(volume_ ? "volumetricFlowRate" : "massFlowRate", coeffs());
+        readSources(host);
+        std::vector<std::string> names;
+        for (const auto& [f, s] : sources_) names.push_back(f);
+        if (sources_.count("T")) {
+            heName_ = energyName(host);
+            names.push_back(heName_);
+        }
+        setFieldNames(names);
+    }
+
+    bool addMassSource(scalar* S) override {
+        const std::vector<scalar> s = rates();
+        Array<label> cells;
+        cells.assign(sel_.cells);
+        Array<scalar> d;
+        d.assign(s);
+        const label* c = cells.data();
+        const scalar* v = d.data();
+        parallel_for(sel_.size(), VELA_LAMBDA(label i) { S[c[i]] += v[i]; });
+        continuityUsed_ = true;
+        return true;
+    }
+
+    void addSup(const volScalarField& /*rho*/, fvScalarMatrix& eqn, label /*fieldi*/) override { add(eqn); }
+    void addSup(const volScalarField& /*rho*/, fvVectorMatrix& eqn, label /*fieldi*/) override { add(eqn); }
+    void addSup(fvScalarMatrix& eqn, label) override {
+        if (!volume_) kinematic();
+        add(eqn);
+    }
+    void addSup(fvVectorMatrix& eqn, label) override {
+        if (!volume_) kinematic();
+        add(eqn);
+    }
+
+private:
+    CellSelection sel_;
+    std::unique_ptr<Function1<scalar>> mdot_;
+    std::map<std::string, FieldSource> sources_;
+    std::string heName_;
+    bool continuityUsed_ = false;
+    bool volume_ = false;
+
+    [[noreturn]] void kinematic() const {
+        io::refuse("fvModels", name() +
+                                   ": massSource is supported in the compressible multicomponentFluid solver "
+                                   "only");
+    }
+
+    // S_i = V_i/V_zone massFlowRate (kg/s), as OpenFOAM's fvTotalSource.
+    std::vector<scalar> rates() const {
+        const auto& vol = host_.ctx.mesh().hostGeometry().cellVolumes;
+        const scalar m = mdot_->value(host_.time());
+        std::vector<scalar> s(sel_.cells.size());
+        for (std::size_t i = 0; i < s.size(); ++i) s[i] = (vol[sel_.cells[i]] / sel_.V) * m;
+        return s;
+    }
+
+    static std::string energyName(const OptionsHost& host) {
+        for (const char* f : {"physicalProperties", "thermophysicalProperties"}) {
+            const fs::path p = fs::path(host.dir("constant")) / f;
+            if (!fs::exists(p)) continue;
+            io::ParseOptions po;
+            po.caseDir = host.caseDir;
+            const io::Dictionary d = io::readDictionary(p.string(), po);
+            if (const io::Dictionary* t = d.findDict("thermoType")) {
+                const std::string e = t->getOrDefault<std::string>("energy", "sensibleEnthalpy");
+                return e.find("Enthalpy") != std::string::npos ? "h" : "e";
+            }
+        }
+        return "h";
+    }
+
+    void readSources(const OptionsHost& host) {
+        const fs::path dir = fs::path(host.dir(host.startTime));
+        std::error_code ec;
+        for (const auto& de : fs::directory_iterator(dir, ec)) {
+            if (!de.is_regular_file()) continue;
+            std::string f = de.path().filename().string();
+            const bool orig = f.size() > 5 && f.compare(f.size() - 5, 5, ".orig") == 0;
+            if (orig) {
+                f = f.substr(0, f.size() - 5);
+                if (fs::exists(dir / f)) continue;
+            }
+            if (f.find('.') != std::string::npos) continue;
+            {
+                std::ifstream in(de.path());
+                std::stringstream ss;
+                ss << in.rdbuf();
+                if (ss.str().find("sources") == std::string::npos) continue;
+            }
+            io::ParseOptions po;
+            po.caseDir = host.caseDir;
+            const io::Dictionary d = io::readDictionary(de.path().string(), po);
+            const io::Dictionary* s = d.findDict("sources");
+            if (!s) continue;
+            const io::Dictionary* e = s->findDict(name());
+            if (!e) continue;
+            // A vector field: internalField uniform (x y z) or List<vector>.
+            bool vec = false;
+            if (const io::Entry* in = d.findEntry("internalField"); in && in->isStream()) {
+                const std::string t = io::toString(in->stream());
+                vec = t.find('(') < t.find_first_of("0123456789.-") || t.find("List<vector>") != std::string::npos;
+            }
+            sources_[f] = readSource(*e, f, vec);
+        }
+        if (!sources_.count("U"))
+            io::refuse("fvModels", name() + ": massSource needs a `sources { " + name() + " { ... } }` entry in " +
+                                       (dir / "U").string());
+    }
+
+    FieldSource readSource(const io::Dictionary& e, const std::string& field, bool vec) const {
+        FieldSource s;
+        s.type = e.get<std::string>("type");
+        const auto uniform = [&](const char* key) {
+            if (vec)
+                s.vValue = Function1<Vec3>::New(key, e);
+            else
+                s.sValue = Function1<scalar>::New(key, e);
+        };
+        if (s.type == "uniformInletOutlet") {
+            uniform("uniformInletValue");
+        } else if (s.type == "uniformFixedValue") {
+            uniform("uniformValue");
+        } else if (s.type == "internal") {
+        } else if (s.type == "turbulentIntensityKineticEnergy") {
+            s.intensity = static_cast<scalar>(e.get<double>("intensity"));
+            s.other = e.getOrDefault<std::string>("U", "U");
+        } else if (s.type == "turbulentMixingLengthDissipationRate" || s.type == "turbulentMixingLengthFrequency") {
+            s.mixingLength = static_cast<scalar>(e.get<double>("mixingLength"));
+            s.other = e.getOrDefault<std::string>("k", "k");
+            s.Cmu = static_cast<scalar>(e.getOrDefault<double>("Cmu", 0.09));
+        } else if (s.type == "uniformInletOutletEnergyTemperature") {
+            s.sValue = Function1<scalar>::New("uniformInletHe", e);
+            s.energy = true;
+        } else if (s.type == "uniformFixedEnergyTemperature") {
+            s.sValue = Function1<scalar>::New("uniformFixedHe", e);
+            s.energy = true;
+        } else {
+            io::refuse("fvModels", name() + ": the " + s.type + " source condition of " + field +
+                                       " is not supported (uniformInletOutlet, uniformFixedValue, internal, "
+                                       "turbulentIntensityKineticEnergy, turbulentMixingLength*)");
+        }
+        return s;
+    }
+
+    // internalCoeff of a condition on the zone cells.
+    static std::vector<scalar> internalCoeff(const FieldSource& s, const std::vector<scalar>& S) {
+        std::vector<scalar> ic(S.size(), 0);
+        const bool inletOutlet = s.type == "uniformInletOutlet" || s.type == "uniformInletOutletEnergyTemperature" ||
+                                 s.type == "turbulentIntensityKineticEnergy" ||
+                                 s.type == "turbulentMixingLengthDissipationRate" ||
+                                 s.type == "turbulentMixingLengthFrequency";
+        for (std::size_t i = 0; i < S.size(); ++i) {
+            if (s.type == "internal")
+                ic[i] = 1;
+            else if (inletOutlet)
+                ic[i] = S[i] <= 0 ? scalar(1) : scalar(0);  // neg0
+        }
+        return ic;
+    }
+
+    const FieldSource& source(const std::string& f) const {
+        auto it = sources_.find(f);
+        if (it == sources_.end())
+            io::refuse("fvModels", name() + ": field " + f + " has no source condition for " + name() +
+                                       " (a `sources` entry in its file)");
+        return it->second;
+    }
+
+    std::vector<scalar> internalValues(const std::string& f) const {
+        const volScalarField* p = host_.ctx.registry().scalarField(f);
+        if (!p && host_.thermo) {
+            const thermo::FluidThermo& th = *host_.thermo;
+            for (label i = 0; i < th.nSpecies(); ++i)
+                if (th.Y(i).name() == f) p = &th.Y(i);
+            if (f == th.T().name()) p = &th.T();
+            if (f == th.p().name()) p = &th.p();
+        }
+        if (!p) io::refuse("fvModels", name() + ": field " + f + " is not available to the mass source");
+        const std::vector<scalar> all = p->internal().toHost();
+        std::vector<scalar> v(sel_.cells.size());
+        for (std::size_t i = 0; i < v.size(); ++i) v[i] = all[sel_.cells[i]];
+        return v;
+    }
+    std::vector<Vec3> internalVectors(const std::string& f) const {
+        const volVectorField* p = host_.ctx.registry().vectorField(f);
+        if (!p) io::refuse("fvModels", name() + ": field " + f + " is not available to the mass source");
+        const std::vector<Vec3> all = p->internal().toHost();
+        std::vector<Vec3> v(sel_.cells.size());
+        for (std::size_t i = 0; i < v.size(); ++i) v[i] = all[sel_.cells[i]];
+        return v;
+    }
+
+    // sourceValue of a scalar field's condition.
+    std::vector<scalar> sourceValue(const std::string& f, const std::vector<scalar>& S) const {
+        const FieldSource& s = source(f);
+        const scalar t = static_cast<scalar>(host_.time());
+        if (s.sValue) return std::vector<scalar>(S.size(), s.sValue->value(t));
+        if (s.type == "internal") return internalValues(f);
+        if (s.type == "turbulentIntensityKineticEnergy") {
+            const std::vector<Vec3> U = vectorValue(s.other, S);
+            std::vector<scalar> r(S.size());
+            for (std::size_t i = 0; i < r.size(); ++i) r[i] = scalar(1.5) * (s.intensity * s.intensity) * magSqr(U[i]);
+            return r;
+        }
+        const std::vector<scalar> k = value(s.other, S);
+        std::vector<scalar> r(S.size());
+        for (std::size_t i = 0; i < r.size(); ++i) {
+            if (s.type == "turbulentMixingLengthDissipationRate")
+                r[i] = std::pow(s.Cmu, scalar(0.75)) * k[i] * std::sqrt(k[i]) / s.mixingLength;
+            else
+                r[i] = std::sqrt(k[i]) / (std::pow(s.Cmu, scalar(0.25)) * s.mixingLength);
+        }
+        return r;
+    }
+    std::vector<Vec3> sourceVector(const std::string& f, const std::vector<scalar>& S) const {
+        const FieldSource& s = source(f);
+        if (s.vValue) return std::vector<Vec3>(S.size(), s.vValue->value(host_.time()));
+        if (s.type == "internal") return internalVectors(f);
+        io::refuse("fvModels", name() + ": the " + s.type + " source condition of " + f + " is not supported");
+    }
+
+    // value = sourceCoeff + internalCoeff*internal.
+    std::vector<scalar> value(const std::string& f, const std::vector<scalar>& S) const {
+        const std::vector<scalar> ic = internalCoeff(source(f), S), sv = sourceValue(f, S), in = internalValues(f);
+        std::vector<scalar> r(S.size());
+        for (std::size_t i = 0; i < r.size(); ++i) r[i] = (1 - ic[i]) * sv[i] + ic[i] * in[i];
+        return r;
+    }
+    std::vector<Vec3> vectorValue(const std::string& f, const std::vector<scalar>& S) const {
+        const std::vector<scalar> ic = internalCoeff(source(f), S);
+        const std::vector<Vec3> sv = sourceVector(f, S), in = internalVectors(f);
+        std::vector<Vec3> r(S.size());
+        for (std::size_t i = 0; i < r.size(); ++i) r[i] = (1 - ic[i]) * sv[i] + ic[i] * in[i];
+        return r;
+    }
+
+    // he of the source: T's condition (or a given he) with the species'
+    // source values, at the cell pressure.
+    std::vector<scalar> heSourceValue(const std::vector<scalar>& S) const {
+        const FieldSource& Ts = source("T");
+        if (Ts.energy) return std::vector<scalar>(S.size(), Ts.sValue->value(host_.time()));
+        const thermo::FluidThermo* th = host_.thermo;
+        if (!th) io::refuse("fvModels", name() + ": the energy source needs the thermophysical model");
+        const std::vector<scalar> T = sourceValue("T", S);
+        const std::vector<scalar> p = internalValues(th->p().name());
+        const auto& set = th->settings();
+        std::vector<scalar> he(S.size());
+        if (!set.multiComponent()) {
+            for (std::size_t i = 0; i < he.size(); ++i) he[i] = set.props.HE(p[i], T[i]);
+            return he;
+        }
+        const int n = static_cast<int>(set.speciesProps.size());
+        std::vector<std::vector<scalar>> Y(static_cast<std::size_t>(n));
+        std::vector<const scalar*> Yp(static_cast<std::size_t>(n));
+        for (int k = 0; k < n; ++k) {
+            Y[static_cast<std::size_t>(k)] = value(set.species[static_cast<std::size_t>(k)], S);
+            Yp[static_cast<std::size_t>(k)] = Y[static_cast<std::size_t>(k)].data();
+        }
+        for (std::size_t i = 0; i < he.size(); ++i)
+            he[i] = thermo::mixSpecies(set.speciesProps.data(), n, Yp.data(), static_cast<label>(i)).HE(p[i], T[i]);
+        return he;
+    }
+
+public:
+    // Public only because it holds extended __device__ lambdas (nvcc).
+    template <class T>
+    void add(FvMatrix<T>& eqn) {
+        if (!continuityUsed_ && !volume_)
+            io::refuse("fvModels", name() +
+                                       ": massSource is supported in the multicomponentFluid solver with "
+                                       "clouds only (its continuity source is not applied here)");
+        const std::string f = eqn.psi().name();
+        const std::vector<scalar> S = rates();
+        const bool he = f == heName_;
+        const std::vector<scalar> ic = internalCoeff(he ? source("T") : source(f), S);
+        std::vector<T> su(S.size());
+        std::vector<scalar> sp(S.size());
+        if constexpr (std::is_same_v<T, Vec3>) {
+            const std::vector<Vec3> sv = sourceVector(f, S);
+            for (std::size_t i = 0; i < S.size(); ++i) su[i] = (S[i] * (1 - ic[i])) * sv[i];
+        } else {
+            const std::vector<scalar> sv = he ? heSourceValue(S) : sourceValue(f, S);
+            for (std::size_t i = 0; i < S.size(); ++i) su[i] = S[i] * ((1 - ic[i]) * sv[i]);
+        }
+        for (std::size_t i = 0; i < S.size(); ++i) sp[i] = S[i] * ic[i];
+        Array<label> cells;
+        cells.assign(sel_.cells);
+        Array<T> dsu;
+        dsu.assign(su);
+        Array<scalar> dsp;
+        dsp.assign(sp);
+        const label* c = cells.data();
+        const T* a = dsu.data();
+        const scalar* b = dsp.data();
+        T* src = eqn.source().data();
+        scalar* diag = eqn.ldu().diag().data();
+        // OpenFOAM: eqn == model source, whose source -= S sourceCoeff and
+        // diag += S internalCoeff.
+        parallel_for(
+            sel_.size(), VELA_LAMBDA(label i) {
+                src[c[i]] += a[i];
+                diag[c[i]] -= b[i];
+            });
+    }
+
+private:
+};
+
+}  // namespace
+
+std::unique_ptr<FvOption> makeMassSourceOption(const std::string& name, const std::string& type,
+                                               const io::Dictionary& dict, const OptionsHost& host) {
+    if (type != "foundationMassSource" && type != "foundationVolumeSource") return nullptr;
+    return std::make_unique<FoundationMassSource>(name, type, dict, host);
+}
+
+}  // namespace vela::fv

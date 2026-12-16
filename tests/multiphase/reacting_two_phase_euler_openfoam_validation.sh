@@ -13,6 +13,7 @@
 #                           0.1 s
 #   bubbleColumnAdjustable  as bubbleColumnLinear with maxCo 0.1: the deltaT
 #                           sequence must be identical
+#   bubbleColumnCN          as bubbleColumnLinear with CrankNicolson 0.5
 #   bubbleColumnNoBlending  as bubbleColumnLinear with blending none (water
 #                           continuous), 0.02 s: without blending the flow
 #                           amplifies round-off quickly (OpenFOAM's own result
@@ -240,6 +241,18 @@ fd -entry adjustTimeStep -set yes "$c/system/controlDict"
 fd -entry maxCo -set 0.1 "$c/system/controlDict"
 fd -entry writeControl -set adjustableRunTime "$c/system/controlDict"
 cases+=("bubbleColumnAdjustable 0.1")
+
+# Crank-Nicolson 0.5 (0.9 makes the column unstable in OpenFOAM itself):
+# every ddt term of the phase models, the pressure equation and dpdt keeps
+# a ddt0 field advanced at every use. OpenFOAM's own result moves by 2e-8
+# in U in the second step when the p_rgh tolerance changes from 1e-13 to
+# 1e-15 (the dpdt of the first step is large), so the gate is 1e-6.
+c="$WORK/bubbleColumnCN"
+columnCase "$c" 0.1 0.025
+linearEnergy "$c"
+fd -entry ddtSchemes/default -set "CrankNicolson 0.5" "$c/system/fvSchemes"
+cases+=("bubbleColumnCN 0.1")
+gate[bubbleColumnCN]=1e-6
 
 # The laminar IATE tutorial: the air's diameter from the transported
 # interfacial area concentration (wake entrainment; the random coalescence
@@ -774,6 +787,19 @@ EOP
     ctrl[$n]=${ctrl[steamInjection]}
 done
 
+# steamInjection and steamInjectionSource with CrankNicolson 0.2 (thermal
+# phase change adds no ddt terms of its own).
+for n in steamInjection steamInjectionSource; do
+    c2="$WORK/${n}CN"
+    rm -rf "$c2"
+    cp -r "$WORK/$n" "$c2"
+    fd -entry ddtSchemes/default -set "CrankNicolson 0.2" "$c2/system/fvSchemes"
+    cases+=("${n}CN 0.03")
+    base[${n}CN]=${base[steamInjection]}
+    extra[${n}CN]=${extra[steamInjection]}
+    ctrl[${n}CN]=${ctrl[steamInjection]}
+done
+
 # The laminar injection tutorial (closed column, air injected through
 # fvOptions point sources of mass, momentum and energy), the sources started
 # at 0 instead of 0.1 s, linear convection and five steps of
@@ -873,6 +899,25 @@ cases+=("bubbleColumnEvaporating 0.03")
 base[bubbleColumnEvaporating]="$evapFields"
 extra[bubbleColumnEvaporating]="Tf.gasAndLiquid"
 tfile[bubbleColumnEvaporating]=constant/thermophysicalProperties.liquid
+
+# The same two with CrankNicolson 0.2 (with 0.5 OpenFOAM's species case
+# diverges in its third step): fvm::ddt(alpha, rho, Yi) and the
+# residual-alpha pair fvc::ddt(residualAlpha*rho, Yi) - fvm::ddt(...), which
+# share one ddt0 field advanced by each, the fvm term first (the temporary
+# density's old levels are itself). The order shows with the evaporation.
+for n in bubbleColumnSpeciesCN bubbleColumnEvaporatingCN; do
+    if [ $n = bubbleColumnSpeciesCN ]; then
+        evaporatingCase "$WORK/$n" 4 2 1
+        cases+=("$n 0.01")
+    else
+        evaporatingCase "$WORK/$n" 12 4 0
+        cases+=("$n 0.03")
+        extra[$n]="Tf.gasAndLiquid"
+    fi
+    fd -entry ddtSchemes/default -set "CrankNicolson 0.2" "$WORK/$n/system/fvSchemes"
+    base[$n]="$evapFields"
+    tfile[$n]=constant/thermophysicalProperties.liquid
+done
 
 # The bubbleColumnEvaporatingDissolving tutorial as it ships (multi-component
 # const/eConst/perfectFluid liquid; saturated water vapour on the gas side,

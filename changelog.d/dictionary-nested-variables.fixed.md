@@ -1,0 +1,1 @@
+- Case dictionaries: nested variable names (`${_${FOAM_EXECUTABLE}};`) are expanded, `FOAM_EXECUTABLE` is set to the OpenFOAM application name as OpenFOAM does, and an undefined `$name;` at keyword position is ignored like in OpenFOAM.

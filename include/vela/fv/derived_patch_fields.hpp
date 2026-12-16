@@ -334,6 +334,22 @@ private:
     Array<scalar> alphaWall_;
 };
 
+// lumpedMassWallTemperature outside multi-region cases (the multi-region
+// solvers update it themselves): a wall of lumped heat capacity mass*Cp
+// whose uniform temperature changes once per time step, at the first update
+// of the step, by Tp -= Q/(mass Cp) deltaT with Q = gSum(kappaEff snGrad(T)
+// magSf); then refValue = Tp, refGrad 0, valueFraction 1. kappaEff is the
+// fluid's (kappaMethod fluidThermo).
+class LumpedMassWallTemperaturePatchField : public MixedPatchField<scalar> {
+public:
+    LumpedMassWallTemperaturePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    scalar mass_ = 0, Cp_ = 0;
+    long long timeIndex_ = -1;
+};
+
 // partialSlip (vectors): value = valueFraction*refValue + (1 -
 // valueFraction)*(I - nn).U_P, a blend of a fixed value and slip; the
 // coefficients are those of OpenFOAM's transformFvPatchField with
@@ -642,6 +658,15 @@ public:
     bool deferred_ = false;
     bool extrapolate_ = false;
     scalar area_ = 0;
+    // OpenFOAM 13 / v2412 `profile`: a Function1 of the face's distance from
+    // the walls over the patch, normalised by its largest value (laminarBL
+    // y(2 - y), turbulentBL y^exponent with exponent 1/7), and `meanVelocity`.
+    std::vector<scalar> profile_;  // host, one per face (empty: uniform)
+    Array<scalar> profileDev_;
+    bool meanVelocity_ = false;
+
+    // Public only because it holds extended __device__ lambdas (nvcc).
+    void profileUpdate(scalar Q);
 
 private:
     bool hasDensityField() const;        // mass flow rate with a registered density
@@ -1154,15 +1179,25 @@ private:
 template <class T>
 class AdvectivePatchField : public MixedPatchField<T> {
 public:
-    AdvectivePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool waveTransmissive);
+    // acoustic: v2412's acousticWaveTransmissive, advected at the constant
+    // advectiveSpeed (no flux).
+    AdvectivePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool waveTransmissive,
+                        bool acoustic = false);
     bool initialValueFromFile() const override { return valueGiven_; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    // Until its first update in the time loop the snGrad is OpenFOAM's
+    // constructor coefficients' (valueFraction 0, refGradient 0): zero,
+    // whatever the face values (an explicit laplacian of the first step).
+    bool snGradFromValue() const override { return inLoop_ && MixedPatchField<T>::snGradFromValue(); }
+    void snGrad(const T* internal, T* out) const override;
 
 private:
+    bool inLoop_ = false;
     bool wave_;
     bool valueGiven_;
     std::string fieldName_, phiName_ = "phi", rhoName_ = "rho", psiName_ = "thermo:psi";
     scalar gamma_ = 0;
+    scalar speed_ = -1;  // acousticWaveTransmissive advectiveSpeed
     scalar lInf_ = -1;
     T fieldInf_{};
     // Boundary values of the field at the end of the last two time steps

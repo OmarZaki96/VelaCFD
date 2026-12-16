@@ -1,0 +1,1 @@
+- `vtkWrite` and `ensightWrite` accept regular expressions in `fields`, and `wallBoundedStreamLine` reads a `patchSeedCoeffs` sub-dictionary and seeds the random subset of faces that OpenFOAM v1912 picks when a patch has more faces than `maxPoints`; the motorBike and movingCone tutorials now run. Validated against v1912 in the function-object gate.

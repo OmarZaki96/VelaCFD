@@ -1,0 +1,1 @@
+- `vela surfaceInflate`: OpenFOAM's surfaceInflate (inflate a surface along its point normals, backing off where it would intersect), matching v1912's log and written surfaces.

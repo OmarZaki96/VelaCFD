@@ -28,6 +28,10 @@ MeshGeometry computeGeometry(const PolyMesh& mesh);
 
 // Centre and area vector of one face (computeGeometry's face part).
 void faceCentreAndArea(const PolyMesh& mesh, label face, Vec3& centre, Vec3& area);
+// OpenFOAM 13 face centres (face::areaAndCentre) for Foundation cases; set
+// with the case dialect (io::setFoundationDialect).
+void setFoundationGeometry(bool on);
+bool foundationGeometry();
 
 // Volume swept by each face of `mesh` when its points move linearly from
 // oldPoints to newPoints (the mesh's own points are not used). Positive

@@ -18,11 +18,13 @@
 #include "vela/utilities/merge_meshes.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <filesystem>
 #include <iostream>
 #include <map>
 #include <stdexcept>
 
+#include "field_files.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/lexer.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -46,6 +48,55 @@ struct Source {
     bool overset = false;
 };
 
+// A patch dictionary as mergePolyMesh prints it (polyPatch::write re-read
+// as a dictionary): "\n{\n", entries "    <keyword padded to 16><tokens
+// separated by spaces>;", "}\n". Sub-dictionaries and compound lists are
+// refused.
+std::string printedPatchDict(const io::Dictionary& d, int precision, const char* tool) {
+    std::string s = "\n{\n";
+    for (const io::Entry* e : d.entries()) {
+        if (e->isDict()) io::refuse(tool, "patch entry " + e->keyword() + " is a dictionary (its log form)");
+        std::string line = "    " + e->keyword();
+        line += std::string(e->keyword().size() < 16 ? 16 - e->keyword().size() : 1, ' ');
+        bool first = true;
+        for (const io::Token& t : e->stream()) {
+            std::string v;
+            if (t.isWord() && t.text.rfind("List<", 0) != 0) {
+                v = t.text;
+            } else if (t.isString()) {
+                v = "\"" + t.text + "\"";
+            } else if (t.isLabel()) {
+                v = std::to_string(t.labelValue);
+            } else if (t.isScalar()) {
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "%.*g", precision, t.scalarValue);
+                v = buf;
+            } else if (t.isPunct()) {
+                v = std::string(1, t.punct);
+            } else {
+                io::refuse(tool, "patch entry " + e->keyword() + " (its log form)");
+            }
+            line += (first ? "" : " ") + v;
+            first = false;
+        }
+        s += line + ";\n";
+    }
+    return s + "}\n";
+}
+
+// OpenFOAM's wordList output: N(a b) up to 10 entries, else one per line.
+std::string wordListText(const std::vector<std::string>& w) {
+    std::string s;
+    if (w.size() <= 10) {
+        s = std::to_string(w.size()) + "(";
+        for (std::size_t i = 0; i < w.size(); ++i) s += (i ? " " : "") + w[i];
+        return s + ")";
+    }
+    s = "\n" + std::to_string(w.size()) + "\n(\n";
+    for (const std::string& x : w) s += x + "\n";
+    return s + ")\n";
+}
+
 // Reads the mesh of `caseDir` (region `region`), refusing time-directory meshes.
 Source readCase(const fs::path& caseDir, const std::string& region) {
     Source s;
@@ -64,7 +115,9 @@ Source readCase(const fs::path& caseDir, const std::string& region) {
     io::FileHeader h;
     if (!io::readHeader(lx, h)) lx.error("missing FoamFile header");
     s.xyz = lx.readScalarList(3);
-    s.overset = oversetLoaded(io::readDictionary((caseDir / "system" / "controlDict").string()));
+    io::ParseOptions po;
+    po.caseDir = caseDir.string();
+    s.overset = oversetLoaded(io::readDictionary((caseDir / "system" / "controlDict").string(), po));
     return s;
 }
 
@@ -105,10 +158,34 @@ int runMergeMeshes(const std::vector<std::string>& argv) {
             addName = fs::absolute(addDir).lexically_normal().filename().string();
 
         const io::ControlDict control = io::readControlDict(masterDir.string());
-        std::cout << "Master:      \"" << cases[0] << "\"  region " << (masterRegion.empty() ? "region0" : masterRegion)
-                  << "\nmesh to add: \"" << cases[1] << "\"  region " << (addRegion.empty() ? "region0" : addRegion)
-                  << "\n\n";
+        // mergeMeshes' getRootCase: cleaned; "" or "." -> the working
+        // directory; a relative path ending in ".." -> made absolute.
+        auto rootCase = [](const std::string& c) {
+            std::string p = fs::path(c).lexically_normal().string();
+            while (p.size() > 1 && p.back() == '/') p.pop_back();
+            if (p.empty() || p == ".") {
+                std::string a = fs::path(absolutePath(".")).lexically_normal().string();
+                while (a.size() > 1 && a.back() == '/') a.pop_back();
+                return a;
+            }
+            if (p[0] != '/' && fs::path(p).filename() == "..") {
+                std::string a = fs::path(absolutePath(".") + "/" + p).lexically_normal().string();
+                while (a.size() > 1 && a.back() == '/') a.pop_back();
+                return a;
+            }
+            return p;
+        };
+        std::cout << "Master:      \"" << rootCase(cases[0]) << "\"  region "
+                  << (masterRegion.empty() ? "region0" : masterRegion) << "\nmesh to add: \"" << rootCase(cases[1])
+                  << "\"  region " << (addRegion.empty() ? "region0" : addRegion) << "\n\nCreate Times\n";
+        const io::ControlDict addControl = io::readControlDict(addDir.string());
+        printOptimisationSwitches(control, kTool);
+        printOptimisationSwitches(addControl, kTool);
+        std::cout << "Reading master mesh for time = " << startTimeOf(control, masterDir.string()).name
+                  << "\nCreate mesh\n\n";
         const Source M = readCase(masterDir, masterRegion);
+        std::cout << "Reading mesh to add for time = " << startTimeOf(addControl, addDir.string()).name
+                  << "\nCreate mesh\n\n";
         const Source A = readCase(addDir, addRegion);
         const label nPm = static_cast<label>(M.mesh.points.size());
         const label nCm = M.mesh.nCells;
@@ -121,7 +198,8 @@ int runMergeMeshes(const std::vector<std::string>& argv) {
             out.points.emplace_back(static_cast<scalar>(xyz[i]), static_cast<scalar>(xyz[i + 1]),
                                     static_cast<scalar>(xyz[i + 2]));
         out.faceOffsets.push_back(0);
-        std::vector<label> mFace(static_cast<std::size_t>(M.mesh.nFaces())), aFace(static_cast<std::size_t>(A.mesh.nFaces()));
+        std::vector<label> mFace(static_cast<std::size_t>(M.mesh.nFaces())),
+            aFace(static_cast<std::size_t>(A.mesh.nFaces()));
         auto add = [&](const PolyMesh& m, label f, label pOff, label cOff, bool internal) {
             const label* v = m.face(f);
             for (label k = 0; k < m.faceSize(f); ++k) out.faceVertices.push_back(v[k] + pOff);
@@ -130,8 +208,10 @@ int runMergeMeshes(const std::vector<std::string>& argv) {
             if (internal) out.neighbour.push_back(m.neighbour[static_cast<std::size_t>(f)] + cOff);
             return out.nFaces() - 1;
         };
-        for (label f = 0; f < M.mesh.nInternalFaces(); ++f) mFace[static_cast<std::size_t>(f)] = add(M.mesh, f, 0, 0, true);
-        for (label f = 0; f < A.mesh.nInternalFaces(); ++f) aFace[static_cast<std::size_t>(f)] = add(A.mesh, f, nPm, nCm, true);
+        for (label f = 0; f < M.mesh.nInternalFaces(); ++f)
+            mFace[static_cast<std::size_t>(f)] = add(M.mesh, f, 0, 0, true);
+        for (label f = 0; f < A.mesh.nInternalFaces(); ++f)
+            aFace[static_cast<std::size_t>(f)] = add(A.mesh, f, nPm, nCm, true);
 
         // Patches: master's, then the added mesh's new ones.
         const std::size_t nMp = M.mesh.patches.size();
@@ -140,24 +220,34 @@ int runMergeMeshes(const std::vector<std::string>& argv) {
             std::string name, type;
             const io::PatchInfo* info;
             bool overset;
+            const Patch* src;  // the patch as read, for the log
         };
+        std::string clashLog;
         std::vector<OutPatch> patches;
         for (std::size_t p = 0; p < nMp; ++p)
-            patches.push_back({M.mesh.patches[p].name, M.mesh.patches[p].type, &M.extras.patches[p], M.overset});
+            patches.push_back(
+                {M.mesh.patches[p].name, M.mesh.patches[p].type, &M.extras.patches[p], M.overset, &M.mesh.patches[p]});
         for (std::size_t q = 0; q < A.mesh.patches.size(); ++q) {
             const Patch& ap = A.mesh.patches[q];
             std::string name = ap.name;
             for (std::size_t p = 0; p < nMp; ++p)
                 if (M.mesh.patches[p].name == ap.name) {
-                    if (M.mesh.patches[p].type == ap.type) addTarget[q] = static_cast<long>(p);
-                    else name = ap.name + "_" + addName;
+                    if (M.mesh.patches[p].type == ap.type)
+                        addTarget[q] = static_cast<long>(p);
+                    else {
+                        name = ap.name + "_" + addName;
+                        clashLog += "label patchIndex(const polyPatch& p) : Patch " + std::to_string(q) + " named " +
+                                    ap.name + " in mesh " + addName +
+                                    " already exists, but patch types  do not match.\nCreating a composite name as " +
+                                    name + "\n";
+                    }
                     break;
                 }
             if (addTarget[q] >= 0) continue;
             for (std::size_t p = 0; p < patches.size(); ++p)
                 if (patches[p].name == name) io::refuse(kTool, "two patches named " + name + " after renaming");
             addTarget[q] = static_cast<long>(patches.size());
-            patches.push_back({name, ap.type, &A.extras.patches[q], A.overset});
+            patches.push_back({name, ap.type, &A.extras.patches[q], A.overset, &ap});
         }
         io::MeshExtras ox;
         for (std::size_t p = 0; p < patches.size(); ++p) {
@@ -236,16 +326,48 @@ int runMergeMeshes(const std::vector<std::string>& argv) {
         std::string timeName, location;
         fs::path outDir;
         if (overwrite) {
-            timeName = io::timeName(control.startTime, control);
+            timeName = startTimeOf(control, masterDir.string()).name;
             outDir = fs::path(io::polyMeshDir(masterDir.string(), masterRegion));
             location = (fs::path("constant") / regionPath / "polyMesh").string();
         } else {
-            const double t = resultTime.empty() ? control.startTime + control.deltaT : std::stod(resultTime);
+            const double t = resultTime.empty() ? startTimeOf(control, masterDir.string()).value + control.deltaT
+                                                : std::stod(resultTime);
             timeName = io::timeName(t, control);
             outDir = masterDir / timeName / regionPath / "polyMesh";
             location = (fs::path(timeName) / regionPath / "polyMesh").string();
         }
-        std::cout << "Writing combined mesh to " << timeName << "\n\nEnd\n";
+        // mergePolyMesh's log: addMesh (name clashes), then merge().
+        {
+            const int prec = addControl.writePrecision;
+            std::vector<std::string> names;
+            for (const OutPatch& op : patches) names.push_back(op.name);
+            std::string dicts = "\n" + std::to_string(patches.size()) + "\n(\n";
+            if (patches.size() <= 1) io::refuse(kTool, "a merged mesh with fewer than two patches (its log form)");
+            for (const OutPatch& op : patches) {
+                Patch src = *op.src;
+                src.type = op.type;
+                io::Dictionary d = op.info->dict;
+                d.setText("type", op.type);
+                const io::PatchInfo written = patchEntry(op.name, d, kTool, M.overset || A.overset);
+                dicts += printedPatchDict(io::writtenPatchDict(src, &written), prec, kTool) + "\n";
+            }
+            dicts += ")\n";
+            auto zoneNames = [](const std::vector<io::Zone>& z) {
+                std::vector<std::string> n;
+                for (const io::Zone& x : z) n.push_back(x.name);
+                return n;
+            };
+            std::cout << "Writing combined mesh to " << timeName << "\n"
+                      << clashLog << "patch names: " << wordListText(names) << "\npatch dicts: " << dicts << "\n"
+                      << "point zone names: " << wordListText(zoneNames(ox.pointZones)) << "\n"
+                      << "face zone names: " << wordListText(zoneNames(ox.faceZones)) << "\n"
+                      << "cell zone names: " << wordListText(zoneNames(ox.cellZones)) << "\n";
+            if (patches.size() != nMp) std::cout << "Copying old patches\nAdding new patches. \n";
+            if (ox.pointZones.size() > M.extras.pointZones.size()) std::cout << "Adding new pointZones.\n";
+            if (ox.cellZones.size() > M.extras.cellZones.size()) std::cout << "Adding new cellZones.\n";
+            if (ox.faceZones.size() > M.extras.faceZones.size()) std::cout << "Adding new faceZones.\n";
+            std::cout << "Reordering processor patches last\nEnd\n\n";
+        }
         io::writePolyMesh(out, outDir.string(), wo, &ox, location);
         if (ox.cellZones.empty())
             io::writeZones({}, (outDir / "cellZones").string(), "regIOobject", "cellLabels", wo, location);

@@ -14,13 +14,15 @@ namespace vela::utilities {
 // (`thermoFile` may be empty) and an OpenFOAM-format transport dictionary.
 // `exact`: numbers at full precision and the JANAF coefficients as read, so
 // that reading the files back gives the values OpenFOAM's chemkinReader
-// holds in memory (chemkinToFoam itself writes 10 digits).
+// holds in memory (chemkinToFoam itself writes 10 digits). `foundation`:
+// OpenFOAM 13's layout (species list in the thermo file, no "Reaction"
+// suffix on reaction types, Tlow/Thigh after the reactions).
 struct ChemkinConversion {
     std::string reactions, thermo;
 };
 ChemkinConversion convertChemkin(const std::string& chemkinFile, const std::string& thermoFile,
                                  const std::string& transportFile, bool newFormat, double imbalanceTolerance,
-                                 bool exact);
+                                 bool exact, bool foundation = false);
 
 // Arguments after "chemkinToFoam". Returns the process exit code.
 int runChemkinToFoam(const std::vector<std::string>& args);

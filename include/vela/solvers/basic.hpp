@@ -82,6 +82,30 @@ public:
     OverPotentialSolver(const std::string& caseDir, std::ostream& log);
 };
 
+// acousticFoam (OpenFOAM v2412): the acoustic pressure wave equation
+//   d2dt2(pa) - c0^2 laplacian(pa) = 0   (laplacian explicit)
+// solved PIMPLE nCorrectors times per step (unless PIMPLE
+// solvePrimaryRegion is false, which only re-evaluates the boundary), with
+// c0 (and rho, unused) from constant/transportProperties.
+class AcousticSolver : public IncompressibleSolver {
+public:
+    AcousticSolver(const std::string& caseDir, std::ostream& log);
+    int run() override;
+    void iterate();
+    const fv::volScalarField& pa() const { return *pa_; }
+
+protected:
+    const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+
+private:
+    io::FieldData paData_;
+    std::unique_ptr<fv::volScalarField> pa_;
+    scalar c0_ = 0;
+    label nCorr_ = 1;
+    bool solvePrimary_ = true;
+};
+
 // laplacianFoam: ddt(T) - laplacian(DT, T) == fvOptions(T), with
 // nNonOrthogonalCorrectors + 1 solves per step. DT is the field <time>/DT
 // if present, else the uniform DT of transportProperties. At write times

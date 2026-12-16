@@ -15,6 +15,8 @@
 #include <ostream>
 #include <string>
 
+#include "euler_io.hpp"
+#include "overset_common.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
@@ -22,8 +24,6 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/solvers/basic.hpp"
 #include "vela/solvers/case_fields.hpp"
-#include "euler_io.hpp"
-#include "overset_common.hpp"
 
 namespace vela::solvers {
 
@@ -73,10 +73,7 @@ void OverLaplacianSolver::step() {
     overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
     const overset::CellCellStencil& st = overset_->stencil();
     log_ << overset_->method() << " : detected " << st.nZones << " mesh regions\n";
-    log_ << "Overset analysis : nCells : " << ctx_->nCells() << "\n"
-         << "    calculated   : " << st.count(overset::calculated) << "\n"
-         << "    interpolated : " << st.count(overset::interpolated) << "\n"
-         << "    hole         : " << st.count(overset::hole) << "\n\n";
+    overset_->printAnalysis(log_);
     // interpolateFields: T; its old level exists from the second step on
     // (at the first, ddt creates T_0 from the interpolated T).
     overset_->interpolate(T.internal().data());

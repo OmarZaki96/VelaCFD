@@ -154,10 +154,20 @@ protected:
     InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup);
     // fvSolution alpha controls (alphaControls.H) and interfaceProperties'
     // sigma (a value or the constant surfaceTensionModel) from `d`.
+    void readFoundationAlphaControls(const io::Dictionary& alphaControls);
     virtual void readAlphaControls();
-    void readSigma(const io::Dictionary& d, const std::string& file);
+    // allowLiquid: OpenFOAM Foundation's `sigma { type liquidProperties;
+    // phase <phase>; }` (the liquid thermo's sigma(p, T), sigmaValues()).
+    void readSigma(const io::Dictionary& d, const std::string& file, bool allowLiquid = false);
+    // The surface tension per cell and boundary face when sigma comes from
+    // a liquid thermo (sigmaLiquidPhase_ set).
+    virtual void sigmaValues(Array<scalar>& cells, Array<scalar>& boundary) const;
 
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    // v1912 registers the mass flux rhoPhi (surfaceFieldValue on it).
+    const fv::surfaceScalarField* findExtraSurfaceField(const std::string& name) const override {
+        return name == "rhoPhi" ? rhoPhi_.get() : nullptr;
+    }
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     void snapshotExtraData(std::vector<io::FieldData>& data) const override;
     const fv::volScalarField* laminarViscosityField() const override { return nu_.get(); }
@@ -215,12 +225,26 @@ protected:
     // Phases.
     std::string phase1_, phase2_;
     scalar rho1_ = 0, rho2_ = 0, nu1_ = 0, nu2_ = 0, sigma_ = 0;
+    std::string sigmaLiquidPhase_;
 
     // Alpha controls (fvSolution/solvers/alpha.<phase1>).
     label nAlphaCorr_ = 1, nAlphaSubCycles_ = 1;
     bool MULESCorr_ = false, alphaApplyPrevCorr_ = false;
     scalar cAlpha_ = 0, icAlpha_ = 0, scAlpha_ = 0;
     fv::mules::Controls mulesControls_;
+    // OpenFOAM Foundation (13) VoF: div(phi,alpha) is "Gauss
+    // interfaceCompression <scheme> <cAlpha>" (or noInterfaceCompression
+    // <scheme>, or a plain scheme): the alpha flux is phi times the face
+    // value <scheme> + cAlpha sign(phi) a (1 - a) nHatf/|Sf| (a the linear
+    // face value; no compression on non-coupled boundary faces), bounded to
+    // [0, 1]. foundationAlphaScheme_ is <scheme>.
+    // OpenFOAM 13's alpha controls, MULES limiter and interfaceCompression
+    // scheme (set by the Foundation compressibleVoF mode before
+    // readAlphaControls; Foundation incompressibleVoF cases still go through
+    // the v1912 translation).
+    bool foundationVoF_ = false;
+    bool foundationCompression_ = false;
+    fv::DivScheme foundationAlphaScheme_;
     scalar deltaN_ = 0;
 
     io::FieldData alpha1data_;
@@ -235,7 +259,10 @@ protected:
     // the stored derivative ddt0(rho,U) with this step's coefficients.
     Array<scalar> rho00_;
     Array<Vec3> ddt0RhoU_;
-    long long rhoUCnIndex_ = -1, rhoUCnSteps_ = 0;
+    scalar rhoUCoef_ = 1, rhoUOffCentre_ = 0;
+    // Crank-Nicolson ddt0(rho,U): creation step (-2: read on a restart), the
+    // step without an advance (creation, or the restart's start).
+    long long rhoUCnIndex_ = -1, rhoUCnSteps_ = 0, rhoUCnStart_ = -1;
     // Crank-Nicolson momentum with Crank-Nicolson alpha: the end-of-step
     // alpha flux of the previous step (OpenFOAM's alphaPhi10.oldTime()).
     Array<scalar> alphaPhi10Old_;

@@ -137,10 +137,9 @@ DriftFluxSolver::~DriftFluxSolver() = default;
 
 void DriftFluxSolver::readDrift() {
     log_ << "Reading incompressibleTwoPhaseInteractingMixture\n\n";
-    const std::string file = case_.dir() + "/constant/transportProperties";
-    if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
+    std::string file;
     static thread_local io::Dictionary tp;  // kept alive for the unread-keyword scan
-    tp = io::readDictionary(file, case_.parseOptions());
+    tp = io::readPhaseTransportProperties(case_.dir(), case_.parseOptions(), file);
     io::notices().watch(tp, file, {});
     transportDict_ = &tp;
     const auto phases = tp.get<std::vector<std::string>>("phases");
@@ -209,6 +208,9 @@ void DriftFluxSolver::readDrift() {
     generalUdm_ = rv == "general";
     const io::Dictionary* rc = tp.findDict(rv + "Coeffs");
     const io::Dictionary& rcd = rc ? *rc : tp;
+    if (!rcd.found("V0") && rcd.found("Vc"))
+        io::refuse("relativeVelocityModel",
+                   file + ": Vc (OpenFOAM Foundation's settling velocity) has no v1912 equivalent; give V0");
     V0_ = vectorValue(rcd, "V0");
     a_ = entryValue(rcd, "a");
     residualAlpha_ = entryValue(rcd, "residualAlpha");
@@ -321,7 +323,7 @@ void DriftFluxSolver::initDriftFields() {
     phir_ = std::make_unique<fv::surfaceScalarField>(ctx, "phir", scalar(0));
     driftPhir_ = phir_.get();
     if (case_.hasField("Udm", startTimeName_))
-        io::notices().approximated(case_.dir() + "/" + startTimeName_ + "/Udm", "Udm",
+        io::notices().approximated(case_.dataDir() + "/" + startTimeName_ + "/Udm", "Udm",
                                    "the stored relative velocity is not read; it is formed from the model "
                                    "at the first time step, as it is before it is used");
 
@@ -618,7 +620,7 @@ void DriftFluxSolver::step() {
         }
         if (!turbFinalOnly || final) {
             turbulence_->correctViscosity();
-            turbulence_->correct(final);
+            if (!turbulence_->frozen()) turbulence_->correct(final);
             profileMark("turbulence");
         }
     }

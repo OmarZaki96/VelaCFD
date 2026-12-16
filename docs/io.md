@@ -50,7 +50,8 @@ c.writeParaViewStub();                        // <case>.foam for ParaView
 - `#include`, `#includeIfPresent`, `#sinclude` (with `$FOAM_CASE`, `<case>`,
   `<system>`, `<constant>`), `#includeEtc` (searches `$FOAM_ETC` and
   `$WM_PROJECT_DIR/etc`, with a built-in `caseDicts/setConstraintTypes`),
-  `#remove`, `#inputMode merge|overwrite|protect|error`.
+  `#remove`, `#inputMode merge|overwrite|protect|error`, `#neg` (OpenFOAM
+  Foundation: the negated number or `$variable` that follows).
 - `#includeFunc` / `#includeModel` are ignored with a warning (function objects
   are not implemented yet). `#calc` is rejected with a message asking for a
   literal value.
@@ -111,6 +112,69 @@ bit-exactly. Binary files are written as `label=32;scalar=64`. ASCII meshes
 use `faceList` and binary meshes `faceCompactList`, like OpenFOAM (ParaView's
 reader only accepts `faceCompactList` in binary). Each time directory also
 gets `uniform/time` so OpenFOAM and VelaCFD can restart from it.
+
+Restarts with a `backward` time scheme follow OpenFOAM v1912. A field that
+has a `<name>_0` file in the start time (and `phi_0` for the flux) starts
+with that old level, and the first step uses backward weights with the
+`deltaT0` from `uniform/time`. Without the `_0` files the old-old level is a
+copy of the old one, which is still a backward step and not plain Euler, as
+in v1912 (its backward scheme only falls back to Euler on a run's first time
+step). The solvers write the same `_0` files v1912 writes (U, phi, the
+turbulence fields with backward ddt, and p, rho and p_rgh in the compressible
+and buoyant solvers), so either code can restart from the other's output.
+`tests/solvers/restart_validation.sh` checks this on pimpleFoam (laminar and
+kEpsilon), rhoPimpleFoam, buoyantPimpleFoam and buoyantBoussinesqPimpleFoam.
+twoPhaseEulerFoam, reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam
+(single-component phases) and multiphaseEulerFoam accept Euler and
+Crank-Nicolson ddt; their Crank-Nicolson files are listed below.
+
+Restarts with a `CrankNicolson` time scheme follow v1912 too. Besides the
+`_0` files, the scheme keeps its off-centred time derivative of each term in
+a `ddt0(...)` field, written from the step that creates it: `ddt0(U)`,
+`ddt0(k)` and the flux correction's `ddtCorrDdt0(U)` and `ddtCorrDdt0(phi)` in
+pimpleFoam and buoyantBoussinesqPimpleFoam; `ddt0(rho,U)`, `ddt0(rho,h)`,
+`ddt0(rho,K)`, `ddt0(rho)`, `ddt0(p)` and `ddtCorrDdt0(rho,U)` in
+rhoPimpleFoam; `ddt0(rho,U)` in interFoam (whose alpha equation restarts from
+`alphaPhi0.<phase>`). A `ddt0` field read on a restart is off-centred from
+the first step and advanced at its first use in it, as v1912's read
+`DDt0Field` (without the file the scheme starts afresh: coefficient 1 and a
+zero derivative). rhoPimpleFoam's `dpdt` at the start is `fvc::ddt(p)` with
+the read `ddt0(p)`, not advanced in the start step. Boundary values of the
+`ddt0` fields that no term uses are written as zero. v1912's Crank-Nicolson
+restart is not always identical to its uninterrupted run (pimpleFoam
+restarted at its second step: `phi_0` is first written at the third), so the
+gate compares both codes' restarts with each other. buoyantPimpleFoam adds
+`ddt0(p_rgh)` (its pressure equation). On a moving mesh v1912 also writes the mesh's
+`V0` (read back as both `V0` and `V00`), `Uf_0`, `meshPhiCN_0` and
+`ddtCorrDdt0(Uf)` (in place of `phi_0` and `ddtCorrDdt0(phi)`), and so does
+VelaCFD. twoPhaseEulerFoam writes a `ddt0(...)` field per term
+(`ddt0(alpha.<phase>,thermo:rho.<phase>,U.<phase>)`, `ddt0(U.<phase>)`,
+`ddt0(p_rgh)`, `ddt0(p)`, ...) and `alpha.<phase>_0`, `U.<phase>_0`,
+`p_rgh_0` and `p_0`, from the steps v1912 writes them. Its phase fluxes
+`phi.<phase>` are written `oriented` with the phase model's patch types
+(fixedValue where U is fixed), which v1912 reads back on any restart.
+reactingTwoPhaseEulerFoam writes the same set plus `ddt0(alpha.<phase>)` of
+each phase's pressure work, with `p_0` from the second step (its `dpdt` is
+first evaluated at the set-up, so `ddt0(p)` read on a restart gives the
+set-up `dpdt` too); reactingMultiphaseEulerFoam writes the same files as
+reactingTwoPhaseEulerFoam. Multi-component phases add `<specie>.<phase>_0`
+and, per solved specie, `ddt0(alpha.<phase>,thermo:rho.<phase>,<specie>.<phase>)`
+and `ddt0((residualAlpha*thermo:rho.<phase>),<specie>.<phase>)`. multiphaseEulerFoam writes `ddt0(alpha.<phase>,U.<phase>)`,
+`ddt0(U.<phase>)`, `ddtCorrDdt0(U.<phase>)` and `ddtCorrDdt0(phi.<phase>)`,
+with `U.<phase>_0` (from the first step), `alpha.<phase>_0` (from the
+second) and `phi.<phase>_0` (from the third); its phase fluxes are written
+the same way. The same script covers the Crank-Nicolson cases (channel
+laminar and kEpsilon, sineWaveDamping, hotRoom buoyant and Boussinesq,
+damBreak, damBreak on a stretching mesh, the floatingObject tutorial and the
+twoPhaseEulerFoam, reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam
+and multiphaseEulerFoam bubble columns); it also compares
+the uninterrupted runs of both codes.
+
+A restarted interFoam on a moving mesh evaluates the patches that fix U at
+the start (its initial `CorrectPhi`), when the old points are the current
+ones: `movingWallVelocity` then holds only the mesh flux's normal velocity,
+and the first step's body forces (`sixDoFRigidBodyMotion`) see those values.
+VelaCFD does the same.
 
 ## Compatibility testing
 

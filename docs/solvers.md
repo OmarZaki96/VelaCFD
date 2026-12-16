@@ -849,6 +849,43 @@ a refined `constant/polyMesh` and `cyclic` patches in decomposed runs,
 with `cyclic` patches, the function objects not listed above, and refinement in solvers other than
 `pimpleFoam`, `interFoam` and `rhoPimpleFoam`.
 
+## Layer addition and removal
+
+`pimpleFoam` runs `dynamicFvMesh dynamicMotionSolverTopoFvMesh` meshes
+whose `polyMesh/meshModifiers` lists `layerAdditionRemoval` modifiers
+(`faceZoneName`, `minLayerThickness`, `maxLayerThickness`,
+`thicknessFromVolume false`, `active`), moved by `motionSolver
+displacementLayeredMotion` (cellZone `regions` with `interpolationScheme
+oneSided`, the zone boundaries `uniformFollow` a patch or `slip`), as in
+the sphereDrop tutorial. As in OpenFOAM v1912:
+
+- Each modifier checks the average thickness of the cell layer next to its
+  faceZone (on the points at the start of the step) at every step but the
+  first after a start: above `maxLayerThickness` and growing, a layer is
+  split at 30% of its thickness (the new cells take the velocity and
+  pressure of the cell they split from, the faces their fluxes); below
+  `minLayerThickness` and shrinking, the layer is merged into the cells
+  beyond it (volume-weighted values).
+- Cells, faces and points are numbered as OpenFOAM numbers them, so the
+  written meshes are the same files.
+- Once the topology has changed, every write time gets the whole mesh,
+  `points0` and `meshModifiers` with each modifier's `oldLayerThickness`;
+  a restart reads them and may change the topology in its first step.
+- On wedge meshes v1912 corrects the layered points with the wedge
+  correction of the current points; Vela does the same.
+
+Gate sphereDropLayers (tests/solvers/openfoam_validation.sh): the
+sphereDrop mesh with a prescribed sphere motion in pimpleFoam (v1912
+cannot run the tutorial's two-phase thermo), restarted from OpenFOAM's
+0.0025 through a layer addition and a layer removal: identical meshes,
+velocity within 2e-10.
+
+Not yet (refused with `[dynamicMesh]`): other mesh modifiers,
+`thicknessFromVolume true`, other motion solvers with
+`dynamicMotionSolverTopoFvMesh`, decomposed runs, other
+`displacementLayeredMotion` interpolation schemes and boundary
+conditions, and solvers other than `pimpleFoam`.
+
 ## Turbulence models
 
 `constant/turbulenceProperties` (or `momentumTransport`) selects the model:
@@ -1103,7 +1140,7 @@ exp(-y/(y* Aplus))) y), Aplus 26, Cdelta 0.158, with y and the nearest wall's
 y* = nu/sqrt((nu + nut) |snGrad U|) from a wall-distance wave that stops at
 y+ = 500). vanDriest depends on the flow: it starts as the geometric delta
 and is recomputed on the host at the start of the model update every
-`calcInterval` time steps, as in OpenFOAM; it is refused for the DES models. As in OpenFOAM, delta is 0 on boundary faces, so nut is 0 there
+`calcInterval` time steps, as in OpenFOAM, for the LES and the DES/DDES models (IDDES needs IDDESDelta). As in OpenFOAM, delta is 0 on boundary faces, so nut is 0 there
 before the nut boundary conditions are evaluated.
 
 **DES** (`src/models/des.cpp`) follows OpenFOAM v1912 `SpalartAllmarasDES`/
@@ -1671,8 +1708,29 @@ updated unless its name is in `oversetInterpolationSuppressed`; the Courant
 number sums are interpolated at acceptors). Not supported yet, and refused
 by name: `trackingInverseDistance`,
 turbulence models other than `kEpsilon`, `correctPhi`, `massFluxInterpolation`,
-`moveMeshOuterCorrectors`, `oversetInterpolationRequired`, and coupled
-patches (cyclic, AMI, processor) on overset meshes.
+`moveMeshOuterCorrectors`, `oversetInterpolationRequired`, and cyclic
+and AMI patches on overset meshes.
+
+Decomposed runs (`-parallel`, after decomposePar) work with every overset
+solver. Each processor reads the undecomposed mesh next to the processor
+directories (`constant/polyMesh`) and decomposePar's `*ProcAddressing`
+files, gathers the moved points and builds the stencil on the whole mesh,
+so the cell types and weights are those of the serial run. Donors on other
+processors are exchanged before each interpolation, and they couple the
+matrix rows of their acceptors as one-sided processor interfaces (as
+OpenFOAM's stencil interfaces): a decomposed run matches the serial run to
+round-off, and the "Overset analysis" lines count the interpolated cells by
+where their donors are, as OpenFOAM's do. OpenFOAM v1912's own decomposed
+runs do not always match its serial ones: simpleRotor on 2 processors does
+(1e-11, and VelaCFD's matches it), but on 4 processors it leaves the serial
+run at the rotor angle where 8 interpolated cells first have all their
+donors on other processors (1e-5 in p), and its cellVolumeWeight cases
+(twoSimpleRotors, overLaplacianDyMFoam heatTransfer) differ by 1e-3.
+Overset patches are written with `type overset` for every field (a motion
+field's `cellMotion` names `patchType overset`), as reconstructPar
+requires. The tutorials' `0.orig` has no values on the overset patches,
+which decomposePar needs: copy it to `0` before subsetMesh, which writes
+them.
 
 With `kEpsilon`, k, epsilon and nut (and their old-time values) are
 interpolated with U and p at every mesh update, as OpenFOAM interpolates
@@ -1758,6 +1816,7 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, pimpleFoam, LRR | the LRR start with the pimpleFoam tutorial settings, upwind R; 11 steps | identical time steps; fields agree to about 1e-9 |
 | pitzDaily LES, pisoFoam | DeardorffDiffStress from the kEqn start (R = 2/3 k I, R = 0 on walls), limitedLinear R, cubeRootVol and vanDriest; 20 steps | identical time steps; fields agree to about 3e-10 |
 | pitzDaily LES, pisoFoam | SpalartAllmarasIDDES and kOmegaSSTIDDES with IDDESDelta; 20 steps from a 20-step DES start | identical time steps; fields agree to about 5e-10 |
+| pitzDaily LES, pisoFoam | SpalartAllmarasDDES and kOmegaSSTDES with vanDriest (calcInterval 1 and 2); 20 steps from a 20-step DES start | identical time steps; fields agree to about 6e-10 |
 | pitzDaily, simpleFoam, laminar | CrossPowerLaw (shear-thinning) fluid; 50 iterations | fields agree to about 1e-10 |
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |
 | pitzDaily, simpleFoam / pisoFoam | CrossPowerLaw fluid with kEpsilon, kOmegaSST, SpalartAllmaras (Spalding walls) and LES Smagorinsky with vanDriest | fields agree to about 2e-8 |
@@ -1914,7 +1973,8 @@ of a linear-elastic solid.
   `div(sigmaD - (2 mu + lambda) grad(D))` with `compactNormalStress yes`,
   otherwise the divergence of the D equation's face flux plus
   `div(sigmaD)`, with `sigmaD = mu twoSymm(grad D) + lambda I tr(grad D)`.
-  `d2dt2Schemes` `steadyState` or `Euler`.
+  `d2dt2Schemes` `steadyState` or `Euler`; `div(sigmaD)` `Gauss linear` or
+  `Gauss cubic`.
 - **tractionDisplacement** patches set their gradient from `traction` and
   `pressure`: `((t - p n)/rho + (2 mu + lambda) snGrad(D) - n.sigmaD)/(2 mu
   + lambda)` (+ `n 3K alpha T/(2 mu + lambda)`).
@@ -1941,10 +2001,16 @@ present, otherwise a copy of `D`): each iteration solves
 and `sigmaD`. `sigmaExp = (lambda - mu) grad(Dcorr) + mu grad(Dcorr)^T +
 lambda I tr(grad(Dcorr))`. `tractionDisplacement` patches on `Dcorr` use
 `((t - p n)/rho - n.(sigmaD + sigmaExp))/(2 mu + lambda)`. There is no
-thermal stress. `div(sigmaD)` must be `Gauss linear` (the beamEndLoad
-tutorial's `Gauss cubic` is refused by name; the gate switches it to linear).
+thermal stress. The divergence (`div((sigmaExp+sigmaD))`) is `Gauss linear`
+or `Gauss cubic`, as for solidDisplacementFoam's `div(sigmaD)`: the cubic
+form adds OpenFOAM's cubic correction of each tensor row to the linear
+face values (zero on boundary faces; meshes with coupled patches are
+refused).
 
-Validation: beamEndLoad (500 iterations) and a variant with nu 0.3 and
-accelerationFactor 0.1 match v1912 to about 1e-13. With plane strain that
+Validation: the beamEndLoad tutorial as it is (Gauss cubic gradients and
+divergence, 500 iterations) and a Gauss linear variant with nu 0.3 and
+accelerationFactor 0.1 match v1912 to about 1e-13; plateHole with Gauss
+cubic (compact and non-compact normal stress) to about 1e-13. Each cubic
+case also fails when switched to Gauss linear. With plane strain that
 variant diverges in v1912 as well, so the gate keeps plane stress.
 

@@ -709,7 +709,7 @@ void AdjointOptimisationSolver::readOptimisationLoop() {
             "(meshMovement) have been set");
     // A restart would read the update method's state from
     // <time>/uniform/updateMethodDict.
-    const std::string umd = case_.dir() + "/" + startTimeName_ + "/uniform/updateMethodDict";
+    const std::string umd = case_.dataDir() + "/" + startTimeName_ + "/uniform/updateMethodDict";
     if (std::filesystem::exists(umd) || std::filesystem::exists(umd + ".gz"))
         io::refuse("updateMethodDict",
                    "restarting a shape optimisation (" + startTimeName_ + "/uniform/updateMethodDict)");
@@ -794,7 +794,7 @@ void AdjointOptimisationSolver::readVolBSplines() {
         log_ << "Writing control point positions to file\n";
         writeControlPoints(box, startTimeName_);
         // Parametric coordinates, read back when a previous run wrote them.
-        const std::string stored = case_.dir() + "/" + startTimeName_ + "/parametricCoordinates" + k;
+        const std::string stored = case_.dataDir() + "/" + startTimeName_ + "/parametricCoordinates" + k;
         std::vector<Vec3> storedValues;
         const bool readStored = bd.getOrDefault<bool>("readStoredData", true) &&
                                 (std::filesystem::exists(stored) || std::filesystem::exists(stored + ".gz"));
@@ -812,7 +812,7 @@ void AdjointOptimisationSolver::readVolBSplines() {
     if (boxes_.empty())
         throw std::runtime_error("dynamicMeshDict: no morphing box in volumetricBSplinesMotionSolverCoeffs");
     // parametricCoordinates<box> in the start time.
-    writeExtraFiles(case_.dir() + "/" + startTimeName_);
+    writeExtraFiles(case_.dataDir() + "/" + startTimeName_);
 }
 
 void AdjointOptimisationSolver::writeControlPoints(const adjoint::VolBSplinesBox& box,
@@ -2294,7 +2294,7 @@ void AdjointOptimisationSolver::writeUpdate(const std::vector<scalar>& direction
         for (scalar c : correction_) out += " " + (c == 0 ? std::string("0") : num(c));
         out += " );\n\n\n" + io::fileFooter();
         std::filesystem::create_directories(case_.dir() + "/" + tn + "/uniform");
-        io::writeFileContents(case_.dir() + "/" + tn + "/uniform/updateMethodDict", out, o.compress);
+        io::writeFileContents(case_.dataDir() + "/" + tn + "/uniform/updateMethodDict", out, o.compress);
         if (cumulativeCorrection_.empty()) cumulativeCorrection_.assign(correction_.size(), 0);
         std::string cf, ccf;
         for (std::size_t i = 0; i < correction_.size(); ++i) {
@@ -2409,7 +2409,7 @@ void AdjointOptimisationSolver::lineSearchUpdate(std::vector<scalar>& direction)
                 out += "prevMeritDeriv  " + num(prevMeritDeriv_) + ";\n\niter            " +
                        std::to_string(lineSearchIter_) + ";\n\n\n" + io::fileFooter();
                 std::filesystem::create_directories(case_.dir() + "/" + tn + "/uniform");
-                io::writeFileContents(case_.dir() + "/" + tn + "/uniform/lineSearch", out, false);
+                io::writeFileContents(case_.dataDir() + "/" + tn + "/uniform/lineSearch", out, false);
             }
             break;
         }
