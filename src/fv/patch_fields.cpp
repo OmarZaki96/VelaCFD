@@ -730,6 +730,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "scaledFixedValue",
             "exprFixedValue, exprMixed (scalars and vectors)",
             "mapped",
+            "mappedValue (OpenFOAM Foundation)",
             "mappedFixedInternalValue",
             "mappedFixedPushedInternalValue",
             "mappedVelocityFlux",
@@ -922,11 +923,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                                                                       t == "mappedFixedPushedInternalValue");
         }
     }
-    if (t == "mapped") {
+    // OpenFOAM Foundation (v10+) names v1912's mapped condition mappedValue.
+    if (t == "mapped" || (t == "mappedValue" && io::foundationDialect())) {
         if constexpr (FieldTraits<T>::nComponents > 3) {
             wrongRank<T>(t, p, "scalar or vector");
         } else {
-            return std::make_unique<MappedPatchField<T>>(ctx, patchi, spec);
+            return std::make_unique<MappedPatchField<T>>(ctx, patchi, spec, false,
+                                                         t == "mappedValue" ? "mappedValue" : nullptr);
         }
     }
     if (t == "exprFixedValue" || t == "exprMixed") {

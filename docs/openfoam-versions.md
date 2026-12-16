@@ -311,6 +311,18 @@ static tank with sub-cycled alpha and an MRF annulus):
   the contact line (VelaCFD agrees with v1912 there), and on translating
   meshes OpenFOAM 13's reworked MULES limiter moves alpha by ~1e-8.
 
+### Mapped patches (OpenFOAM Foundation)
+
+Foundation `mapped`/`mappedWall` patches give `neighbourRegion` and
+`neighbourPatch` (no sampleMode): each face takes the neighbour patch's
+face nearest its centre. `transformType none` maps in place,
+`translational` uses `separation`, and without a transformType the
+translation between the two patches' area-weighted centroids is used (none
+when they coincide), as OpenFOAM computes it; `rotational` is refused.
+`mappedValue` is v1912's `mapped` condition (`setAverage` defaults to
+whether an `average` is given); `samePatch yes` takes another field's
+values on the same patch (e.g. `T.gas` from `T.liquid` on a wall).
+
 ### multiphaseEuler (OpenFOAM 13)
 
 A Foundation `multiphaseEuler` case runs as v1912's

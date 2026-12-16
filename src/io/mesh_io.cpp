@@ -11,6 +11,7 @@
 #include <type_traits>
 
 #include "vela/io/lexer.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
 
@@ -131,6 +132,30 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
 // mappedPatchBase::readOffsetMode: an explicit offsetMode, else the entry
 // that is present (offsets, distance, offset).
 void readMapping(const Dictionary& d, label nFaces, PatchMapping& m) {
+    // OpenFOAM Foundation (v10+): `neighbourRegion`/`neighbourPatch` and a
+    // transformType instead of v1912's sample controls: the neighbour
+    // patch's face nearest each face centre, moved by the transform.
+    if (!d.found("sampleMode") && (d.found("neighbourPatch") || d.found("neighbourRegion") || d.found("coupleGroup"))) {
+        if (!d.found("neighbourPatch"))
+            refuse("mappedSampleMode", d.sourceName() + ": " + d.path() +
+                                           ": a Foundation mapped patch without neighbourPatch (coupleGroup) is not "
+                                           "supported yet");
+        m.sampleMode = "nearestPatchFace";
+        d.readIfPresent("neighbourRegion", m.sampleRegion);
+        m.samplePatch = d.get<std::string>("neighbourPatch");
+        m.offsetMode = "uniform";
+        const std::string tt = d.getOrDefault<std::string>("transformType", "");
+        if (tt.empty()) {
+            m.autoTransform = true;
+        } else if (tt == "translational") {
+            m.offset = -d.get<Vec3>("separation");
+        } else if (tt != "none") {
+            refuse("mappedSampleMode", d.sourceName() + ": " + d.path() + ": mapped transformType " + tt +
+                                           " is not supported yet (none, translational, or none given)");
+        }
+        for (const char* k : {"moveUpdate", "method", "matchTol"}) (void)d.findEntry(k);
+        return;
+    }
     d.readIfPresent("sampleMode", m.sampleMode);
     d.readIfPresent("sampleRegion", m.sampleRegion);
     d.readIfPresent("samplePatch", m.samplePatch);
@@ -268,7 +293,7 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             if (p.type == "cyclic" || info.type == "cyclicAMI" || info.type == "cyclicACMI" ||
                 info.type == "cyclicPeriodicAMI")
                 readCoupling(d, p.coupling);
-            if (info.type == "mappedPatch" || info.type == "mappedWall") readMapping(d, p.size, p.mapping);
+            if (info.type == "mappedPatch" || info.type == "mappedWall" || info.type == "mapped") readMapping(d, p.size, p.mapping);
             patches->push_back(std::move(p));
         }
         info.dict = std::move(d);

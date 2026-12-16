@@ -24,6 +24,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/srf.hpp"
 #include "vela/fv/vol_field.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -2494,6 +2495,27 @@ MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const 
         area_ = patchArea(ctx, patchi);
         return;
     }
+    // OpenFOAM Foundation mappedValue `samePatch yes`: another field's
+    // values on this patch (any patch type).
+    if (io::foundationDialect() && d.getOrDefault<bool>("samePatch", false)) {
+        const std::string f = d.get<std::string>("field");
+        if (f == spec.fieldName)
+            throw std::runtime_error("patch " + pn + ": mappedValue with samePatch maps field " + f + " onto itself");
+        sourceField_ = f;
+        setAverage_ = d.getOrDefault<bool>("setAverage", d.found("average"));
+        if (d.found("average")) {
+            const std::vector<T> a = readPatchValues<T>(d, "average", 1);
+            if (!a.empty()) average_ = a[0];
+        } else if (setAverage_) {
+            throw std::runtime_error("patch " + pn + ": mappedValue with setAverage needs average");
+        }
+        std::vector<label> own(static_cast<std::size_t>(this->size_));
+        for (label i = 0; i < this->size_; ++i) own[static_cast<std::size_t>(i)] = p.start + i - ctx.nInternalFaces();
+        sampleCells_.assign(own);
+        samplesFaces_ = true;
+        area_ = patchArea(ctx, patchi);
+        return;
+    }
     // Patches sampling another region have no sample cells (see
     // resolveMappedPatches).
     if (p.mapping.sampleCells.empty() && this->size_ > 0 && !p.mapping.sampleRegion.empty()) {
@@ -2516,7 +2538,9 @@ MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const 
         const std::string f = d.get<std::string>(key);
         if (f != spec.fieldName) sourceField_ = f;
     }
-    setAverage_ = d.getOrDefault<bool>("setAverage", false);
+    // (OpenFOAM Foundation's mappedValue: setAverage defaults to whether an
+    // average is given.)
+    setAverage_ = d.getOrDefault<bool>("setAverage", io::foundationDialect() && d.found("average"));
     if (d.found("average")) {
         const std::vector<T> a = readPatchValues<T>(d, "average", 1);
         if (!a.empty()) average_ = a[0];
