@@ -1,0 +1,1 @@
+- `vela foamSetupCHT` (OpenFOAM 13's foamSetupCHT): region files from `templates/`, `system/regionSolvers` and the `-nonConformalCouples` template, matching OpenFOAM 13 (coolingSphere); gate `foamSetupCHT13`.

@@ -325,6 +325,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/set_waves.cpp
   src/utilities/snappy_hex_mesh_config.cpp
   src/utilities/zero_dimensional_mesh.cpp
+  src/utilities/foam_setup_cht.cpp
   src/utilities/duplicate_points.cpp
   src/utilities/sets_to_zones.cpp
   src/utilities/surface_convert.cpp

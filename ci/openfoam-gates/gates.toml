@@ -331,6 +331,13 @@ script = "tests/utilities/snappy_hex_mesh_config_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foamSetupCHT13"
+title = "foamSetupCHT (OpenFOAM 13) region files, regionSolvers and couples template against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/foam_setup_cht13_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "blockMesh13"
 title = "blockMesh on OpenFOAM 13 cases (log, gradings, arcs, cyclic transforms, mapped patches, -mesh) against stored OpenFOAM 13 output"
 shard = "utilities"
