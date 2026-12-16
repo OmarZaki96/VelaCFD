@@ -25,7 +25,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela createZones` | createZones (OpenFOAM 13) | done (the generators the tutorials use) |
 | `vela mergeOrSplitBaffles` | mergeOrSplitBaffles | done (merge, `-detectOnly`, `-split`) |
 | `vela splitBaffles` | splitBaffles (OpenFOAM 13) | done |
-| `vela createNonConformalCouples` | createNonConformalCouples (OpenFOAM 13) | done (cyclic couples, rotational and translational too, mapped walls between regions, `-fields`; not patches touching cyclics) |
+| `vela createNonConformalCouples` | createNonConformalCouples (OpenFOAM 13) | done (cyclic couples, rotational and translational too, mapped walls between regions, `-fields`, patches touching rotational cyclics) |
 | `vela zeroDimensionalMesh` | zeroDimensionalMesh (OpenFOAM 13) | done |
 | `vela setWaves` | setWaves (OpenFOAM 13) | done (Airy, Stokes2, Stokes5, solitary waves) |
 | `vela snappyHexMeshConfig` | snappyHexMeshConfig (OpenFOAM 13) | done (VTK surfaces refused) |
@@ -1428,23 +1428,29 @@ stitched mesh's non-conformal faces are stored in
   fields are listed under its name. Without it fields are not touched.
 - The log's numbers follow writePrecision, as OpenFOAM 13's Time sets the
   output precision.
+- Original patches that touch a rotational cyclic (the impeller tutorial):
+  the boundary's point order, point normals and edge parts are combined
+  across the cyclic as OpenFOAM 13's syncTools does in serial (the copy
+  with the lowest coupled-patch index combines the others' values brought
+  into its frame, and hands the result back).
 
 Not supported: a mapped wall without a `patchFields` entry for a field
 (with `-fields`), surface and point fields, transformed mapped walls,
-`-parallel`, original patches that touch a cyclic patch (OpenFOAM 13
-synchronises the boundary edges across it; the impeller tutorial), angles
+`-parallel`, original patches that touch a translational cyclic, an AMI
+or processor patch, or a point with several cyclic images, angles
 with units, a projected volume fraction over 0.3 (OpenFOAM 13 warns).
 
 ### Validation
 
 `tests/utilities/create_non_conformal_couples13_validation.sh` (gate
-`createNonConformalCouples13`) builds six synthetic cases with blockMesh
+`createNonConformalCouples13`) builds seven synthetic cases with blockMesh
 (a curved 3-D interface with uncovered parts, a 2-D binary case with
 `-noOverwrite`, two couples from a dictionary along a split interface, a
 30 degree sector with a plain and a rotational couple, `fields yes` with
 a fanPressureJump couple and a uniformTotalPressure table, three region
-meshes with a cyclic couple, mapped walls, fields and writePrecision 8)
-and compares the
+meshes with a cyclic couple, mapped walls, fields and writePrecision 8,
+a sector whose rings meet at an unmatched interface touching its
+rotational cyclic sides) and compares the
 mesh files, polyFaces and the log (cut at the intersection's cpu time)
 with stored OpenFOAM 13 output; a must-fail control shifts one side of
 the curved interface. The OpenFOAM 13 tutorials mixerVessel2D
@@ -1452,7 +1458,9 @@ the curved interface. The OpenFOAM 13 tutorials mixerVessel2D
 (incompressibleFluid and compressibleVoF), rotatingCube,
 mixerVesselHorizontal2D, mixerVesselHorizontal2DParticles,
 annularThermalMixer, notchedRoller (three regions), TJunctionFan and
-misalignedDuct (`fields yes`, the latter with two regions) give identical meshes, polyFaces and logs.
+misalignedDuct (`fields yes`, the latter with two regions) and impeller
+(couple patches touching a rotational cyclic) give identical meshes,
+polyFaces and logs.
 
 ## surfaceConvert
 

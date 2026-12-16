@@ -33,7 +33,7 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/createNonConformalCouples13"
-CASES="curved slab2d dict rotational fields regions"
+CASES="curved slab2d dict rotational fields regions cyclicSector"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 V=("$BUILD/vela")

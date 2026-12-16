@@ -27,6 +27,11 @@ not match: blockMesh leaves them as two patches.
           `fields yes` (each region's T, the mapped sides' patchFields),
           writePrecision 8 (the log's numbers follow it)
 
+  cyclicSector  a 30 degree sector, inner and outer rings unmatched at a
+          curved interface, its sides a rotational cyclic (blockMesh): the
+          coupled patches' edges on the cyclic are synchronised across it
+          (the two-patch form)
+
 Cases with region meshes also get a file `regions` with the regions'
 names, one per line, each built by blockMesh -region.
 
@@ -279,6 +284,24 @@ def rotational(shift):
     return m, "ascii", [], d
 
 
+def cyclicSector(shift):
+    m = Mesh()
+    inner = sector(m, (0.5, 0.75), (0, 30), (0, 0.3), (3, 4, 2), (1.3, 1, 1))
+    outer = sector(m, (0.75, 1), (0, 30), (shift, 0.3 + shift), (2, 5, 3))
+    for blk in (inner, outer):
+        walls(m, blk, ("z0", "z1"))
+    walls(m, inner, ("x0",))
+    walls(m, outer, ("x1",))
+    rot = "cyclic;\n        neighbourPatch %s;\n        transformType rotational;\n" \
+          "        rotationAxis (0 0 1);\n        rotationCentre (0 0 0);\n        rotationAngle %s"
+    for blk in (inner, outer):
+        m.face("side0", rot % ("side30", "-30"), blk, "y0")
+        m.face("side30", rot % ("side0", "30"), blk, "y1")
+    m.face("nonCoupleIn", "patch", inner, "x1")
+    m.face("nonCoupleOut", "patch", outer, "x0")
+    return m, "ascii", ["nonCoupleIn", "nonCoupleOut"], None
+
+
 FIELD = """FoamFile
 {
     format      ascii;
@@ -469,7 +492,7 @@ nonConformalCouples
 
 
 CASES = {"curved": curved, "slab2d": slab2d, "dict": dictCase, "rotational": rotational,
-         "fields": fieldsCase, "regions": regionsCase}
+         "fields": fieldsCase, "regions": regionsCase, "cyclicSector": cyclicSector}
 
 
 def main():

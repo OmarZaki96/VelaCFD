@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
@@ -334,7 +335,8 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             if (p.type == "cyclic" || info.type == "cyclicAMI" || info.type == "cyclicACMI" ||
                 info.type == "cyclicPeriodicAMI")
                 readCoupling(d, p.coupling);
-            if (info.type == "mappedPatch" || info.type == "mappedWall" || info.type == "mapped") readMapping(d, p.size, p.mapping);
+            if (info.type == "mappedPatch" || info.type == "mappedWall" || info.type == "mapped")
+                readMapping(d, p.size, p.mapping);
             patches->push_back(std::move(p));
         }
         info.dict = std::move(d);
@@ -467,8 +469,7 @@ void foundationInlineLabelEnd(std::string& s, std::size_t at, bool binary) {
     if (!foundationDialect() || binary) return;
     std::size_t i = at;
     while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
-    if (i > at && i < s.size() && s[i] == '(' && s.size() >= 2 && s.compare(s.size() - 2, 2, ")\n") == 0)
-        s.pop_back();
+    if (i > at && i < s.size() && s[i] == '(' && s.size() >= 2 && s.compare(s.size() - 2, 2, ")\n") == 0) s.pop_back();
 }
 
 }  // namespace
@@ -579,6 +580,46 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info) {
     return d;
 }
 
+namespace {
+
+// OpenFOAM 13's cyclicTransform::write: its entries at precision 16, the
+// axis normalised, the angle back from radians.
+void foundationTransformEntries(Dictionary& d) {
+    if (!d.found("transformType")) return;
+    auto text = [](double v) {
+        std::string out;
+        appendScalar(out, v, 16);
+        return out;
+    };
+    auto vectorEntry = [&](const char* k, bool normalise) {
+        const Entry* e = d.findEntry(k, false, false);
+        if (!e || !e->isStream()) return;
+        const TokenList& t = e->stream();
+        if (t.size() != 5 || !t[0].isPunct('(') || !t[4].isPunct(')')) return;
+        double v[3];
+        for (int i = 0; i < 3; ++i) {
+            if (!t[static_cast<std::size_t>(i + 1)].isNumber()) return;
+            v[i] = t[static_cast<std::size_t>(i + 1)].number();
+        }
+        if (normalise) {
+            const double m = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            if (m < 1e-300) return;
+            for (double& c : v) c /= m;
+        }
+        d.set(k, TokenList{Token::makeWord("(" + text(v[0]) + " " + text(v[1]) + " " + text(v[2]) + ")")});
+    };
+    vectorEntry("rotationAxis", true);
+    vectorEntry("rotationCentre", false);
+    vectorEntry("separation", false);
+    if (const Entry* e = d.findEntry("rotationAngle", false, false);
+        e && e->isStream() && e->stream().size() == 1 && e->stream()[0].isNumber()) {
+        const double unit = 3.14159265358979323846 / 180;  // unitDegrees
+        d.set("rotationAngle", TokenList{Token::makeWord(text(e->stream()[0].number() * unit / unit))});
+    }
+}
+
+}  // namespace
+
 void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOptions& opts, const MeshExtras* extras,
                    const std::string& loc) {
     const fs::path base(dir);
@@ -652,6 +693,12 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
             const Patch& p = mesh.patches[i];
             const PatchInfo* info = nullptr;
             if (extras && i < extras->patches.size() && extras->patches[i].name == p.name) info = &extras->patches[i];
+            PatchInfo transformed;
+            if (foundationDialect() && info && info->dict.found("transformType")) {
+                transformed = *info;
+                foundationTransformEntries(transformed.dict);
+                info = &transformed;
+            }
             const Dictionary d = writtenPatchDict(p, info);
             s += "    " + p.name + "\n    {\n";
             std::string body = d.toString();

@@ -13,9 +13,10 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <limits>
+#include <limits>
 #include <map>
 #include <memory>
 #include <sstream>
@@ -303,12 +304,155 @@ std::vector<CoupleSpec> readCoupleSpecs(const io::Dictionary& top, const std::st
     return specs;
 }
 
+// syncTools across the region's cyclic patches (single process): the
+// coupled patch (all cyclic faces, patch order), each coupled point's and
+// edge's copies on the other side with the transformation that brings the
+// copy's values to it. A value syncs as globalMeshData::syncData does: the
+// copy with the lowest coupled-patch index (the master) combines its own
+// value with the others' (transformed), every copy takes the result back.
+struct CyclicSync {
+    nc13::Patch cpp;
+    std::unordered_map<label, label> cppPointOf;         // mesh point -> coupled point
+    std::unordered_map<std::uint64_t, label> cppEdgeOf;  // mesh edge -> coupled edge
+    std::vector<nc13::Transformer> transforms;           // per pair: neighbour side -> owner side
+    // Per coupled point/edge: the other copies (index, transform, forward:
+    // the copy is on the neighbour side, its values reach this one by the
+    // transform, else by its inverse).
+    struct Copy {
+        label index;
+        std::size_t transform;
+        bool forward;
+    };
+    std::vector<std::vector<Copy>> pointCopies, edgeCopies;
+    bool empty() const { return cpp.size() == 0; }
+
+    template <class T, class Combine, class Transform>
+    void sync(std::vector<T>& vals, const std::vector<std::vector<Copy>>& copies, Combine cop, Transform top) const {
+        const std::vector<T> orig = vals;
+        for (std::size_t i = 0; i < copies.size(); ++i) {
+            if (copies[i].empty()) continue;
+            bool master = true;
+            for (const Copy& c : copies[i]) master = master && c.index > static_cast<label>(i);
+            if (!master) continue;
+            T elem = orig[i];
+            std::vector<Copy> sorted = copies[i];
+            std::sort(sorted.begin(), sorted.end(), [](const Copy& a, const Copy& b) { return a.index < b.index; });
+            for (const Copy& c : sorted) {
+                T v = orig[static_cast<std::size_t>(c.index)];
+                top(v, transforms[c.transform], c.forward);
+                cop(elem, v);
+            }
+            vals[i] = elem;
+            for (const Copy& c : sorted) {
+                T v = elem;
+                top(v, transforms[c.transform], !c.forward);
+                vals[static_cast<std::size_t>(c.index)] = v;
+            }
+        }
+    }
+};
+
+CyclicSync cyclicSync(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<std::string>& types,
+                      const std::vector<io::PatchInfo>& infos) {
+    CyclicSync cs;
+    std::vector<std::vector<label>> faces;
+    std::vector<std::pair<label, label>> pairs;  // owner, neighbour patch
+    for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+        if (types[p] == "processor" || types[p] == "processorCyclic" || types[p] == "cyclicAMI" ||
+            types[p] == "cyclicACMI")
+            io::refuse(kTool, "original patches next to " + types[p] + " patches");
+        if (types[p] != "cyclic" && types[p] != "cyclicSlip") continue;
+        const Patch& pp = mesh.patches[p];
+        for (label f = pp.start; f < pp.start + pp.size; ++f)
+            faces.emplace_back(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
+        const std::string nbr = infos[p].dict.getOrDefault<std::string>("neighbourPatch", "");
+        for (std::size_t q = p + 1; q < mesh.patches.size(); ++q)
+            if (mesh.patches[q].name == nbr) pairs.emplace_back(static_cast<label>(p), static_cast<label>(q));
+    }
+    if (faces.empty()) return cs;
+    cs.cpp = nc13::makePatch(faces, pts);
+    for (std::size_t i = 0; i < cs.cpp.meshPoints.size(); ++i)
+        cs.cppPointOf[cs.cpp.meshPoints[i]] = static_cast<label>(i);
+    for (std::size_t e = 0; e < cs.cpp.edges.size(); ++e)
+        cs.cppEdgeOf[edgeKey(cs.cpp.meshPoints[static_cast<std::size_t>(cs.cpp.edges[e][0])],
+                             cs.cpp.meshPoints[static_cast<std::size_t>(cs.cpp.edges[e][1])])] = static_cast<label>(e);
+    cs.pointCopies.assign(cs.cpp.meshPoints.size(), {});
+    cs.edgeCopies.assign(cs.cpp.edges.size(), {});
+    for (const auto& [a, b] : pairs) {
+        const Patch& pa = mesh.patches[static_cast<std::size_t>(a)];
+        const Patch& pb = mesh.patches[static_cast<std::size_t>(b)];
+        if (pa.size != pb.size)
+            throw std::runtime_error("cyclic patches " + pa.name + " and " + pb.name + " differ in size");
+        // The transformation taking the neighbour's points onto the owner's
+        // (the owner's cyclicTransform or its inverse, whichever fits).
+        const io::Dictionary& d = infos[static_cast<std::size_t>(a)].dict;
+        const std::string tt = d.getOrDefault<std::string>("transformType", "none");
+        nc13::Transformer tr;
+        if (tt == "rotational") {
+            auto vec = [&](const char* k) {
+                const auto v = d.get<std::vector<double>>(k);
+                return V3{v.at(0), v.at(1), v.at(2)};
+            };
+            const double ang = d.get<double>("rotationAngle") * kDegToRad;
+            const nc13::Transformer t1 = nc13::rotationTransformer(vec("rotationAxis"), vec("rotationCentre"), ang);
+            const nc13::Transformer t2 = nc13::rotationTransformer(vec("rotationAxis"), vec("rotationCentre"), -ang);
+            double e1 = 0, e2 = 0;
+            for (label i = 0; i < pa.size; ++i) {
+                const label fa = pa.start + i, fb = pb.start + i;
+                const label n = mesh.faceSize(fa);
+                for (label k = 0; k < n; ++k) {
+                    const V3& xa = pts[static_cast<std::size_t>(mesh.face(fa)[k])];
+                    const V3& xb = pts[static_cast<std::size_t>(mesh.face(fb)[(n - k) % n])];
+                    e1 = std::max(e1, nc13::mag(t1.transformPosition(xb) - xa));
+                    e2 = std::max(e2, nc13::mag(t2.transformPosition(xb) - xa));
+                }
+            }
+            tr = e1 <= e2 ? t1 : t2;
+        } else if (tt == "translational") {
+            io::refuse(kTool, "original patches next to a translational cyclic");
+        } else {
+            io::refuse(kTool, "original patches next to a cyclic of transformType " + tt);
+        }
+        const std::size_t ti = cs.transforms.size();
+        cs.transforms.push_back(tr);
+        // Face i of the owner matches face i of the neighbour, the points in
+        // reverse order from the first.
+        std::map<std::pair<label, label>, char> seen;
+        for (label i = 0; i < pa.size; ++i) {
+            const label fa = pa.start + i, fb = pb.start + i;
+            const label n = mesh.faceSize(fa);
+            if (mesh.faceSize(fb) != n) throw std::runtime_error("cyclic faces differ in size");
+            for (label k = 0; k < n; ++k) {
+                const label qa = cs.cppPointOf.at(mesh.face(fa)[k]);
+                const label qb = cs.cppPointOf.at(mesh.face(fb)[(n - k) % n]);
+                if (qa == qb) io::refuse(kTool, "a cyclic point that is its own image");
+                if (seen.emplace(std::make_pair(qa, qb), 1).second) {
+                    cs.pointCopies[static_cast<std::size_t>(qa)].push_back({qb, ti, true});
+                    cs.pointCopies[static_cast<std::size_t>(qb)].push_back({qa, ti, false});
+                }
+                const label ka = (k + 1) % n, kb = (n - ka) % n;
+                const label ea = cs.cppEdgeOf.at(edgeKey(mesh.face(fa)[k], mesh.face(fa)[ka]));
+                const label eb = cs.cppEdgeOf.at(edgeKey(mesh.face(fb)[(n - k) % n], mesh.face(fb)[kb]));
+                if (seen.emplace(std::make_pair(-1 - ea, eb), 1).second) {
+                    cs.edgeCopies[static_cast<std::size_t>(ea)].push_back({eb, ti, true});
+                    cs.edgeCopies[static_cast<std::size_t>(eb)].push_back({ea, ti, false});
+                }
+            }
+        }
+    }
+    for (const auto& v : cs.pointCopies)
+        if (v.size() > 1) io::refuse(kTool, "a point coupled to more than one cyclic image");
+    for (const auto& v : cs.edgeCopies)
+        if (v.size() > 1) io::refuse(kTool, "an edge coupled to more than one cyclic image");
+    return cs;
+}
+
 // fvMeshStitcher::connect (stationary, single process): the stitched face
 // areas and centres, then OpenFOAM 13's openness and projected volume
 // fraction lines.
 void stitch(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<std::string>& types,
             std::vector<NcCouple>& couples, const std::vector<NcPatch>& ncPatches, const std::vector<label>& ownerOrig,
-            const std::vector<label>& allOrig, std::ostream& log) {
+            const std::vector<label>& allOrig, const CyclicSync& cs, std::ostream& log) {
     const label nF = mesh.nFaces(), nIF = mesh.nInternalFaces(), nC = mesh.nCells;
     std::vector<V3> fA(static_cast<std::size_t>(nF)), fC(static_cast<std::size_t>(nF));
     for (label f = 0; f < nF; ++f) {
@@ -442,11 +586,62 @@ void stitch(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<
             obParts[static_cast<std::size_t>(obe)] += sign > 0 ? pep[e] : -pep[e];
         }
     }
+    // The boundary's point indices (the lowest over cyclic copies) orient
+    // its edges; the counts and parts sum over the edges' cyclic copies.
+    std::vector<label> obPointIndex(ob.meshPoints.size());
+    for (std::size_t i = 0; i < obPointIndex.size(); ++i) obPointIndex[i] = static_cast<label>(i);
+    std::vector<label> obEdgeCpp(ob.edges.size(), -1);
+    if (!cs.empty()) {
+        std::vector<label> cppIdx(cs.cpp.meshPoints.size(), std::numeric_limits<label>::max());
+        for (std::size_t i = 0; i < obPointIndex.size(); ++i)
+            if (auto it = cs.cppPointOf.find(ob.meshPoints[i]); it != cs.cppPointOf.end())
+                cppIdx[static_cast<std::size_t>(it->second)] = obPointIndex[i];
+        cs.sync(
+            cppIdx, cs.pointCopies, [](label& a, label b) { a = std::min(a, b); },
+            [](label&, const nc13::Transformer&, bool) {});
+        for (std::size_t i = 0; i < obPointIndex.size(); ++i)
+            if (auto it = cs.cppPointOf.find(ob.meshPoints[i]); it != cs.cppPointOf.end())
+                obPointIndex[i] = cppIdx[static_cast<std::size_t>(it->second)];
+        for (std::size_t e = 0; e < ob.edges.size(); ++e) {
+            const auto me = obMeshEdge(static_cast<label>(e));
+            if (auto it = cs.cppEdgeOf.find(edgeKey(me[0], me[1])); it != cs.cppEdgeOf.end()) obEdgeCpp[e] = it->second;
+        }
+    }
+    auto obFlip = [&](std::size_t e) {
+        return obPointIndex[static_cast<std::size_t>(ob.edges[e][0])] >
+               obPointIndex[static_cast<std::size_t>(ob.edges[e][1])];
+    };
+    for (std::size_t e = 0; e < obParts.size(); ++e)
+        if (obFlip(e)) obParts[e] = -obParts[e];
+    auto partTransform = [](Part& p, const nc13::Transformer& t, bool forward) {
+        if (dot(p.area, p.area) == 0) return;
+        if (forward) {
+            p.area = t.rotates ? t.dotT(p.area) : p.area;
+            p.centre = t.transformPosition(p.centre);
+        } else {
+            p.area = t.invTransform(p.area);
+            p.centre = t.invTransformPosition(p.centre);
+        }
+    };
+    if (!cs.empty()) {
+        std::vector<label> cppN(cs.cpp.edges.size(), 0);
+        std::vector<Part> cppP(cs.cpp.edges.size());
+        for (std::size_t e = 0; e < ob.edges.size(); ++e)
+            if (obEdgeCpp[e] >= 0) {
+                cppN[static_cast<std::size_t>(obEdgeCpp[e])] = obN[e];
+                cppP[static_cast<std::size_t>(obEdgeCpp[e])] = obParts[e];
+            }
+        cs.sync(cppN, cs.edgeCopies, [](label& a, label b) { a += b; }, [](label&, const nc13::Transformer&, bool) {});
+        cs.sync(cppP, cs.edgeCopies, [](Part& a, const Part& b) { a += b; }, partTransform);
+        for (std::size_t e = 0; e < ob.edges.size(); ++e)
+            if (obEdgeCpp[e] >= 0) {
+                obN[e] = cppN[static_cast<std::size_t>(obEdgeCpp[e])];
+                obParts[e] = cppP[static_cast<std::size_t>(obEdgeCpp[e])];
+            }
+    }
     for (std::size_t e = 0; e < obParts.size(); ++e) {
-        const bool flip = ob.edges[e][0] > ob.edges[e][1];
-        if (flip) obParts[e] = -obParts[e];
         if (obN[e] != 0) obParts[e].area = obParts[e].area / static_cast<double>(obN[e]);
-        if (flip) obParts[e] = -obParts[e];
+        if (obFlip(e)) obParts[e] = -obParts[e];
     }
     // The error of each patch edge goes to its faces.
     for (label p : ownerOrig) {
@@ -480,16 +675,31 @@ void stitch(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<
             if (f < nIF) return false;
             return isOwnerOrig[static_cast<std::size_t>(mesh.whichPatch(f))] != 0;
         };
+        // Each edge's original faces, counted over its cyclic copies.
+        std::vector<std::vector<label>> obEdgeFaces(ob.edges.size());
+        std::vector<label> obNOrig(ob.edges.size(), 0);
         for (std::size_t e = 0; e < ob.edges.size(); ++e) {
             const auto me = obMeshEdge(static_cast<label>(e));
-            std::vector<label> edgeFaces;
             for (label f : pointFaces[me[0]]) {
                 const auto& fb = pointFaces[me[1]];
                 if (std::find(fb.begin(), fb.end(), f) == fb.end()) continue;
-                if (edgeDirection(mesh.face(f), mesh.faceSize(f), me[0], me[1]) != 0) edgeFaces.push_back(f);
+                if (edgeDirection(mesh.face(f), mesh.faceSize(f), me[0], me[1]) != 0) obEdgeFaces[e].push_back(f);
             }
-            label nOrig = 0;
-            for (label f : edgeFaces) nOrig += isOrig(f) ? 1 : 0;
+            for (label f : obEdgeFaces[e]) obNOrig[e] += isOrig(f) ? 1 : 0;
+        }
+        if (!cs.empty()) {
+            std::vector<label> cppN(cs.cpp.edges.size(), 0);
+            for (std::size_t e = 0; e < ob.edges.size(); ++e)
+                if (obEdgeCpp[e] >= 0) cppN[static_cast<std::size_t>(obEdgeCpp[e])] = obNOrig[e];
+            cs.sync(
+                cppN, cs.edgeCopies, [](label& a, label b) { a += b; }, [](label&, const nc13::Transformer&, bool) {});
+            for (std::size_t e = 0; e < ob.edges.size(); ++e)
+                if (obEdgeCpp[e] >= 0) obNOrig[e] = cppN[static_cast<std::size_t>(obEdgeCpp[e])];
+        }
+        for (std::size_t e = 0; e < ob.edges.size(); ++e) {
+            const auto me = obMeshEdge(static_cast<label>(e));
+            const std::vector<label>& edgeFaces = obEdgeFaces[e];
+            const label nOrig = obNOrig[e];
             const Part& P = obParts[e];
             if (nOrig == 0) continue;
             if (nOrig == 1) {
@@ -690,6 +900,7 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
             std::vector<NcPatch> ncPatches;
             std::vector<label> ownerOrig, allOrig;
             std::unordered_map<label, V3> pointNormal;
+            CyclicSync cs;  // the cyclics the original patches touch
             std::ostringstream log;
         };
         std::vector<std::unique_ptr<Region>> regions;
@@ -746,8 +957,8 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
                     if (side == 0 && couples[k].mapped == mapped) addOnce(rg.ownerOrig, couples[k].patch[0]);
             for (const auto& [k, side] : rg.ncPatches)
                 addOnce(rg.allOrig, couples[k].patch[static_cast<std::size_t>(side)]);
-            // Edges the original patches share with coupled patches would
-            // be synchronised across them (not ported).
+            // Edges the original patches share with cyclic patches are
+            // synchronised across them.
             std::vector<char> onOrig(static_cast<std::size_t>(rg.mesh.nPoints()), 0);
             for (label p : rg.allOrig) {
                 const Patch& pp = rg.mesh.patches[static_cast<std::size_t>(p)];
@@ -755,14 +966,16 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
                     for (label i = 0; i < rg.mesh.faceSize(f); ++i)
                         onOrig[static_cast<std::size_t>(rg.mesh.face(f)[i])] = 1;
             }
+            bool touches = false;
             for (std::size_t p = 0; p < rg.mesh.patches.size(); ++p) {
-                if (rg.types[p].find("yclic") == std::string::npos) continue;
+                if (rg.types[p].find("yclic") == std::string::npos && rg.types[p].find("rocessor") == std::string::npos)
+                    continue;
                 const Patch& pp = rg.mesh.patches[p];
                 for (label f = pp.start; f < pp.start + pp.size; ++f)
                     for (label i = 0; i < rg.mesh.faceSize(f); ++i)
-                        if (onOrig[static_cast<std::size_t>(rg.mesh.face(f)[i])])
-                            io::refuse(kTool, "original patches that touch the coupled patch " + pp.name);
+                        if (onOrig[static_cast<std::size_t>(rg.mesh.face(f)[i])]) touches = true;
             }
+            if (touches) rg.cs = cyclicSync(rg.mesh, rg.pts, rg.types, rg.extras.patches);
         }
         auto faces = [&](const Region& rg, label p) {
             std::vector<std::vector<label>> fs;
@@ -783,6 +996,21 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
             for (std::size_t f = 0; f < ob.size(); ++f) {
                 const V3 n = nc13::normalised(ob.faceAreas[f]);
                 for (label q : ob.localFaces[f]) pn[static_cast<std::size_t>(q)] += n;
+            }
+            if (!rg.cs.empty()) {
+                const CyclicSync& cs = rg.cs;
+                std::vector<V3> cppN(cs.cpp.meshPoints.size());
+                for (std::size_t q = 0; q < pn.size(); ++q)
+                    if (auto it = cs.cppPointOf.find(ob.meshPoints[q]); it != cs.cppPointOf.end())
+                        cppN[static_cast<std::size_t>(it->second)] = pn[q];
+                cs.sync(
+                    cppN, cs.pointCopies, [](V3& a, const V3& b) { a += b; },
+                    [](V3& v, const nc13::Transformer& t, bool forward) {
+                        v = forward ? (t.rotates ? t.dotT(v) : v) : t.invTransform(v);
+                    });
+                for (std::size_t q = 0; q < pn.size(); ++q)
+                    if (auto it = cs.cppPointOf.find(ob.meshPoints[q]); it != cs.cppPointOf.end())
+                        pn[q] = cppN[static_cast<std::size_t>(it->second)];
             }
             for (std::size_t q = 0; q < pn.size(); ++q)
                 rg.pointNormal[ob.meshPoints[q]] = pn[q] / (nc13::mag(pn[q]) + nc13::kVSmall);
@@ -857,7 +1085,7 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
                 cpl.ict.update(cpl.src, pn, cpl.tgt, shownName(cpl, 0), shownName(cpl, 1), rg.log, "",
                                moves ? &tr : nullptr, transformStr(specs[k]));
             }
-            stitch(rg.mesh, rg.pts, rg.types, couples, rg.ncPatches, rg.ownerOrig, rg.allOrig, rg.log);
+            stitch(rg.mesh, rg.pts, rg.types, couples, rg.ncPatches, rg.ownerOrig, rg.allOrig, rg.cs, rg.log);
         }
         if (regions.size() == 1) {
             std::cout << regions[0]->log.str() << "\n";
@@ -1006,7 +1234,12 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
                 const std::string& type = extras.patches[p].type;
                 text += "    " + name + "\n    {\n";
                 if (type.rfind("nonConformal", 0) != 0) {
-                    text += "        type            polyFaces;\n    }\n";
+                    // (label constraint types override: cyclic and processor
+                    // patches carry their patchType)
+                    text += "        type            polyFaces;\n";
+                    if (type == "cyclic" || type == "processor" || type == "processorCyclic")
+                        text += "        patchType       " + type + ";\n";
+                    text += "    }\n";
                     continue;
                 }
                 const std::vector<label> none;
