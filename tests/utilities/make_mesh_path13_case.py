@@ -14,7 +14,10 @@ then mergeMeshes -mesh main -addMeshes '(valve)', createBaffles (a plate
 whose span comes from #calc on $blockMeshDict.main!keywords), splitBaffles,
 transformPoints (Rx and scale), createPatch (a box zone generator; the
 face zones of the baffles keep their labels) and createNonConformalCouples
-(the valve on the channel, the baffle sides), each with -mesh main.
+(the valve on the channel, the baffle sides, and two mapped walls to a
+region without a mesh there, of which only the region0 sides are added),
+each with -mesh main. The channel's inlet side is a mappedWall with method
+and moveUpdate entries.
 
 The file `steps` lists the commands, one per line, arguments separated by
 tabs.
@@ -71,9 +74,10 @@ blocks
 boundary
 (
 """ % cells)
-    for pname, (ptype, sides) in patches.items():
-        out.append("    %s\n    {\n        type %s;\n        faces (%s);\n    }\n"
-                   % (pname, ptype, " ".join(faces[s] for s in sides)))
+    for pname, (ptype, sides, *extra) in patches.items():
+        out.append("    %s\n    {\n        type %s;\n%s        faces (%s);\n    }\n"
+                   % (pname, ptype, "".join("        %s;\n" % e for e in extra),
+                      " ".join(faces[s] for s in sides)))
     out.append(");\n")
     return "".join(out)
 
@@ -148,6 +152,38 @@ NCC = HEADER % "createNonConformalCouplesDict" + """nonConformalCouples
         patches         (nonCouple_below nonCouple_above);
         transform       none;
     }
+
+    // Couples with a region that has no mesh under constant/meshes/main:
+    // only the side in region0 is added.
+    heaterOut
+    {
+        owner
+        {
+            region      region0;
+            patch       outlet;
+        }
+
+        neighbour
+        {
+            region      heater;
+            patch       heaterIn;
+        }
+    }
+
+    heaterWalls
+    {
+        owner
+        {
+            region      heater;
+            patch       heaterSide;
+        }
+
+        neighbour
+        {
+            region      region0;
+            patch       walls;
+        }
+    }
 }
 """
 
@@ -172,7 +208,10 @@ def main():
     files = {
         "controlDict": CONTROL,
         "blockMeshDict.main": block("blockMeshDict.main", 0, 4, 0, 2, (16, 7),
-                                    {"walls": ("wall", ["y0", "x0"]), "outlet": ("patch", ["x1"]),
+                                    {"walls": ("wall", ["y0"]),
+                                     "hot": ("mappedWall", ["x0"], "neighbourRegion heater",
+                                             "neighbourPatch heaterHot", "moveUpdate never", "method nearest"),
+                                     "outlet": ("patch", ["x1"]),
                                      "nonCouple_top": ("patch", ["y1"]), "frontAndBack": ("empty", ["z"])}),
         "blockMeshDict.valve": block("blockMeshDict.valve", 1, 1.5, 2, 3, (3, 5),
                                      {"valveWall": ("wall", ["x1"]), "inlet": ("patch", ["y1"]),

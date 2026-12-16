@@ -1392,7 +1392,14 @@ vela createNonConformalCouples [-case <dir>] [-region <name>] [-mesh <name>] [-n
 
 With `-mesh <name>` the patches are added to `constant/meshes/<name>` and,
 as OpenFOAM 13 does for meshes in a sub-directory, nothing is intersected
-or stitched (no polyFaces, no intersection log).
+or stitched (no polyFaces, no intersection log). Regions without a mesh
+under `constant/meshes/<name>` are skipped, as OpenFOAM 13 does: their
+sides of the couples and their error patches are not added, and with no
+region found at all the run only prints "Nothing to be done". The
+multiRegion CHT engine2Valve2D `Allmesh serial` (blockMesh with mappedWall
+`method` and `moveUpdate` entries, createBaffles and splitBaffles with
+`-region`, createNonConformalCouples on every mesh) matches OpenFOAM 13 file
+for file.
 
 OpenFOAM 13's createNonConformalCouples: for each couple a pair of
 `nonConformalCyclic` patches (and one `nonConformalError` patch per

@@ -123,6 +123,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             dictPath = (root / dictPath).string();
         // OpenFOAM 13 -mesh <name>: the mesh in constant/meshes/<name>[/<region>]
         // (the dictionary stays system/[<region>/]).
+        const std::string regionArg = region;  // as given, for the log
         if (!meshName.empty()) {
             if (!io::isFoundationCase(caseDir)) io::refuse(kTool, "-mesh outside OpenFOAM 13 cases");
             regionPath = fs::path("meshes") / meshName / regionPath;
@@ -139,7 +140,8 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         }
         std::cout << "Create time\n\n";
         printOptimisationSwitches(control, kTool);
-        std::cout << "Create mesh for time = " << start.name << "\n\n";
+        std::cout << "Create mesh" << (regionArg.empty() ? std::string() : " " + regionArg)
+                  << " for time = " << start.name << "\n\n";
 
         const std::string pmDir = io::polyMeshDir(caseDir, region);
         io::MeshExtras extras;

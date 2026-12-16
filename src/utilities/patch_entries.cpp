@@ -94,10 +94,11 @@ io::PatchInfo mappedEntry13(const std::string& name, const io::Dictionary& info,
             copy("offset");
         return p;
     }
-    if (info.found("coupleGroup") || info.found("samePatch") || info.found("moveUpdate") ||
-        info.found("reMapAfterMove") || info.found("method") || info.found("sampleMode"))
-        io::refuse(utility, "patch " + name + ": coupleGroup/samePatch/moveUpdate/method entries of OpenFOAM 13 " +
-                                t + " patches are not supported yet");
+    if (info.found("coupleGroup") || info.found("samePatch") || info.found("reMapAfterMove") ||
+        info.found("sampleMode"))
+        io::refuse(utility, "patch " + name +
+                                ": coupleGroup/samePatch/reMapAfterMove/sampleMode entries of OpenFOAM 13 " + t +
+                                " patches are not supported yet");
     if (const io::Entry* e = either("neighbourRegion", "sampleRegion"))
         p.dict.set("neighbourRegion", e->stream());
     else
@@ -109,6 +110,21 @@ io::PatchInfo mappedEntry13(const std::string& name, const io::Dictionary& info,
         if (tt != "none")
             io::refuse(utility, "patch " + name + ": transformed OpenFOAM 13 mapped patches are not supported yet");
         p.dict.setText("transformType", "none");
+    }
+    // mappedPatchBaseBase: moveUpdate when not "always"; mappedPatchBase:
+    // the patchToPatch method when given.
+    if (info.found("moveUpdate")) {
+        const std::string mu = info.get<std::string>("moveUpdate");
+        if (mu != "always" && mu != "detect" && mu != "never")
+            throw std::runtime_error("patch " + name + ": unknown moveUpdate " + mu);
+        if (mu != "always") p.dict.setText("moveUpdate", mu);
+    }
+    if (info.found("method")) {
+        const std::string m = info.get<std::string>("method");
+        if (m != "intersection" && m != "inverseDistance" && m != "matching" && m != "nearby" && m != "nearest" &&
+            m != "rays")
+            throw std::runtime_error("patch " + name + ": unknown patchToPatch method " + m);
+        p.dict.setText("method", m);
     }
     if (info.found("matchTolerance") && info.get<double>("matchTolerance") != 1e-4) copy("matchTolerance");
     if (t == "mappedExtrudedWall")

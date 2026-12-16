@@ -922,14 +922,27 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
             std::ostringstream log;
         };
         std::vector<std::unique_ptr<Region> > regions;
+        // Under -mesh, regions without a mesh there are skipped (their
+        // couples are not stitched, so OpenFOAM 13 loads them optionally).
+        constexpr std::size_t kMissing = static_cast<std::size_t>(-1);
+        std::vector<std::string> missing;
         auto regionOf = [&](const std::string& name) {
             for (std::size_t r = 0; r < regions.size(); ++r)
                 if (regions[r]->name == name) return r;
+            if (std::find(missing.begin(), missing.end(), name) != missing.end()) return kMissing;
             auto rg = std::make_unique<Region>();
             rg->name = name;
             if (!meshName.empty()) rg->path = fs::path("meshes") / meshName;
             if (name != "region0") rg->path /= name;
             rg->pmDir = io::meshInstanceDir(caseDir, rg->path.string(), start.name);
+            if (!meshName.empty()) {
+                std::error_code ec;
+                const fs::path b = fs::path(rg->pmDir) / "boundary";
+                if (!fs::exists(b, ec) && !fs::exists(fs::path(b.string() + ".gz"), ec)) {
+                    missing.push_back(name);
+                    return kMissing;
+                }
+            }
             for (const auto& [pn, d] : io::readNamedDictListFile((fs::path(rg->pmDir) / "boundary").string())) {
                 const std::string t = d.get<std::string>("type");
                 if (t.rfind("nonConformal", 0) == 0) io::refuse(kTool, "a mesh that already has non-conformal patches");
@@ -956,16 +969,23 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
             c.mapped = specs[k].mapped;
             for (std::size_t side = 0; side < 2; ++side) {
                 c.region[side] = regionOf(specs[k].regions[side]);
-                c.patch[side] = patchIndex(*regions[c.region[side]], specs[k].patches[side]);
+                c.patch[side] =
+                    c.region[side] == kMissing ? -1 : patchIndex(*regions[c.region[side]], specs[k].patches[side]);
             }
-            if (c.region[0] == c.region[1] && c.patch[0] == c.patch[1]) io::refuse(kTool, "a patch coupled to itself");
+            if (c.region[0] != kMissing && c.region[0] == c.region[1] && c.patch[0] == c.patch[1])
+                io::refuse(kTool, "a patch coupled to itself");
+        }
+        if (regions.empty()) {
+            std::cout << "Nothing to be done\n\nEnd\n\n";
+            return 0;
         }
         // Each region's non-conformal patches: per couple, the owner side,
         // then the neighbour side. The owner original patches: cyclic
         // couples first, then mapped walls, each patch once.
         for (std::size_t k = 0; k < couples.size(); ++k)
             for (int side = 0; side < 2; ++side)
-                regions[couples[k].region[static_cast<std::size_t>(side)]]->ncPatches.emplace_back(k, side);
+                if (const std::size_t r = couples[k].region[static_cast<std::size_t>(side)]; r != kMissing)
+                    regions[r]->ncPatches.emplace_back(k, side);
         for (auto& rgp : regions) {
             Region& rg = *rgp;
             auto addOnce = [](std::vector<label>& v, label p) {
