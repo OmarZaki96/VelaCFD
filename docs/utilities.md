@@ -3752,15 +3752,22 @@ pinched patch points (`checkPointManifold`) not extruded, no
 non-string-connected or baffle-face tests, feature edges at the full
 `featureAngle`, the old `minMedianAxisAngle` name accepted, and its
 medial-axis mover (layer termination at half the feature angle, the
-displacement kept pointing out of the wall). `insideSpan`/`outsideSpan`/
-`distance` regions, `outsidePoints`, named (zoned) surfaces, faceZones in the
+displacement kept pointing out of the wall). `insideSpan` and
+`outsideSpan` regions read the surface's
+`<name>.closeness.{internal,external}PointCloseness` field from
+constant/geometry and, as OpenFOAM 13 does, test no inside or outside: a
+cell within the region's distance of the surface takes the level that gives
+`cellsAcrossSpan` cells across the closeness at the nearest surface point,
+with OpenFOAM's integer `log2` of the truncated ratio (the level can go
+down). `distance` regions, `outsidePoints`, named (zoned) surfaces, faceZones in the
 background mesh and background cells that are not hexahedra (the DTC hull
 after refineMesh)
 are refused on OpenFOAM 13 cases for now. The flange tutorial and
 iglooWithFridges (castellation, snapping and layers) are identical (log and
 files); the `snappyHexMesh13` gate
-(`tests/utilities/snappy_hex_mesh13_validation.sh`) compares seven synthetic
-cases (two castellated, three snapped, two with layers) with stored
+(`tests/utilities/snappy_hex_mesh13_validation.sh`) compares eight synthetic
+cases (three castellated, one of them with span regions, three snapped,
+two with layers) with stored
 OpenFOAM 13 output.
 
 ### Validation

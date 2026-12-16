@@ -16,6 +16,7 @@ off):
            (coordinateSystem cartesian), insidePoints with two points, no
            refinementRegions.
 
+the span case (insideSpan and outsideSpan regions with closeness fields),
 and snapped: surfaceSnap (explicit multi-region feature snapping),
 surfaceImplicit (implicit feature snapping, the snappyHexMeshDict.cfg
 default, with near-surface gap detection) and analyticSnap.
@@ -186,6 +187,52 @@ def analytic_case(root, snap=False, layers=False):
           "meshQualityControls\n{\n    #include \"meshQualityDict\"\n}\n\nmergeTolerance 1e-6;\n")
 
 
+def span_case(root):
+    """insideSpan and outsideSpan regions on closed surfaces with closeness
+    fields (castellation only)."""
+    common(root, (-1, -0.9, -0.8), (1.2, 1, 0.9), (11, 10, 9))
+    upper, lower, ring, top, bot = bipyramid()
+    os.makedirs(f"{root}/constant/geometry", exist_ok=True)
+    with gzip.open(f"{root}/constant/geometry/body.stl.gz", "wt") as f:
+        f.write(stl([("cap", upper), ("base", lower)]))
+    scale = lambda tris, k, o: [tuple(tuple(k * p[i] + o[i] for i in range(3)) for p in t) for t in tris]
+    shells = {"hull": scale(upper + lower, 1.5, (0.02, 0.01, 0.03)),
+              "cage": scale(upper + lower, 0.55, (0.35, 0.3, 0.2))}
+    for name, tris in shells.items():
+        with open(f"{root}/constant/geometry/{name}.stl", "w") as f:
+            f.write(stl([(name, tris)]))
+        # Local points: first use in the faces.
+        seen = []
+        for t in tris:
+            for p in t:
+                if p not in seen:
+                    seen.append(p)
+        kind = "internal" if name == "hull" else "external"
+        vals = [0.12 + 0.07 * ((3 * i) % 8) for i in range(len(seen))]
+        write(f"{root}/constant/geometry/{name}.closeness.{kind}PointCloseness",
+              "dimensions      [0 1 0 0 0 0 0];\n\nvalue           nonuniform List<scalar> \n%d\n(\n" % len(vals)
+              + "".join("%g\n" % v for v in vals) + ")\n;\n",
+              cls="triSurfacePointScalarField", loc="constant/geometry")
+    write(f"{root}/system/snappyHexMeshDict",
+          "#includeEtc \"caseDicts/mesh/generation/snappyHexMeshDict.cfg\"\n\n"
+          "castellatedMesh true;\nsnap            false;\naddLayers       false;\n\n"
+          "geometry\n{\n    body\n    {\n        type triSurface;\n        file \"body.stl\";\n    }\n"
+          "    hull\n    {\n        type closedTriSurface;\n        file \"hull.stl\";\n    }\n"
+          "    cage\n    {\n        type closedTriSurface;\n        file \"cage.stl\";\n    }\n};\n\n"
+          "castellatedMeshControls\n{\n    maxLocalCells 100000;\n    maxGlobalCells 2000000;\n"
+          "    minRefinementCells 0;\n    nCellsBetweenLevels 1;\n\n    features\n    (\n    );\n\n"
+          "    refinementSurfaces\n    {\n        body\n        {\n            level (1 1);\n        }\n    }\n\n"
+          "    resolveFeatureAngle 30;\n\n"
+          "    refinementRegions\n    {\n        hull\n        {\n            mode insideSpan;\n"
+          "            level (1000 2);\n            cellsAcrossSpan 2;\n        }\n        cage\n        {\n"
+          "            mode outsideSpan;\n            level (0.45 2);\n            cellsAcrossSpan 3;\n        }\n"
+          "    }\n\n    insidePoint (-0.71 -0.62 -0.53);\n}\n\n"
+          "snapControls\n{\n}\n\naddLayersControls\n{\n    layers\n    {\n    }\n\n"
+          "    relativeSizes true;\n    expansionRatio 1.2;\n    finalLayerThickness 0.5;\n"
+          "    minThickness 1e-3;\n}\n\nmeshQualityControls\n{\n    #include \"meshQualityDict\"\n}\n\n"
+          "mergeTolerance 1e-6;\n")
+
+
 def main():
     out = sys.argv[1]
     control = len(sys.argv) > 2 and sys.argv[2] == "control"
@@ -197,6 +244,7 @@ def main():
         analytic_case(os.path.join(out, "analyticSnap"), snap=True)
         surface_case(os.path.join(out, "surfaceLayers"), False, snap="implicit", layers=True)
         analytic_case(os.path.join(out, "analyticLayers"), snap=True, layers=True)
+        span_case(os.path.join(out, "span"))
 
 
 if __name__ == "__main__":
