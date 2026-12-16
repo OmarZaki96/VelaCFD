@@ -311,18 +311,26 @@ turbulent() {  # <name> <tutorial dir> <mesh> <suffix> <objective file prefix> [
     # Averaged primal fields (<name>Mean), when the case averages.
     local f
     for f in UMean pMean phiMean nutMean nuTildaMean; do [ -e "$tof/$T/$f" ] && extra="$extra $f"; done
+    # The fields OpenFOAM wrote (laminar cases have no turbulence fields,
+    # cases without mesh-movement sensitivities no ma).
+    local fields=""
+    for f in U p phi nut nuTilda Ua pa phia nuaTilda da; do [ -e "$tof/$T/$f" ] && fields="$fields $f"; done
     if [ -n "$maTol" ]; then
-        $FIELDS "$tof/$T" "$tvela/$T" $RTOL U p phi nut nuTilda Ua pa phia nuaTilda da $extra || fail=1
+        $FIELDS "$tof/$T" "$tvela/$T" $RTOL $fields $extra || fail=1
         $FIELDS "$tof/$T" "$tvela/$T" "$maTol" ma || fail=1
     else
-        $FIELDS "$tof/$T" "$tvela/$T" $RTOL U p phi nut nuTilda Ua pa phia nuaTilda da ma $extra || fail=1
+        [ -e "$tof/$T/ma" ] && fields="$fields ma"
+        $FIELDS "$tof/$T" "$tvela/$T" $RTOL $fields $extra || fail=1
     fi
     if ls -d "$tof"/optimisation/*Derivatives > /dev/null 2>&1; then
         echo "-- $name: morphing box (parametric coordinates, control points) and control-point sensitivities"
-        $FIELDS "$tof/0" "$tvela/0" 0 parametricCoordinatesduct || fail=1
-        $FIELDS "$tof/$T" "$tvela/$T" 0 parametricCoordinatesduct || fail=1
-        cmp -s "$tof/optimisation/controlPoints/ductcpsBsplines0.csv" "$tvela/optimisation/controlPoints/ductcpsBsplines0.csv" ||
-            { echo "  control point CSV differs  FAILED"; fail=1; }
+        # The volumetric B-splines box (sbend); naca0012 has Bezier only.
+        if [ -e "$tof/0/parametricCoordinatesduct" ]; then
+            $FIELDS "$tof/0" "$tvela/0" 0 parametricCoordinatesduct || fail=1
+            $FIELDS "$tof/$T" "$tvela/$T" 0 parametricCoordinatesduct || fail=1
+            cmp -s "$tof/optimisation/controlPoints/ductcpsBsplines0.csv" "$tvela/optimisation/controlPoints/ductcpsBsplines0.csv" ||
+                { echo "  control point CSV differs  FAILED"; fail=1; }
+        fi
         python3 - "$tof/optimisation" "$tvela/optimisation" $RTOL <<'PY' || fail=1
 import os, sys
 a, b, rtol = sys.argv[1], sys.argv[2], float(sys.argv[3])
@@ -390,6 +398,10 @@ turbulent sbend.highRe "$TUT/sensitivityMaps/sbend/turbulent/highRe" sbend "" lo
 turbulent sbend.lowReSinglePoint "$TUT/sensitivityMaps/sbend/turbulent/lowRe/singlePoint" sbend "" losses
 turbulent naca.liftMinimumSetup "$TUT/sensitivityMaps/naca0012/turbulent/liftMinimumSetup" naca0012 "" lift
 turbulent sbend.primalAdjointTurbulent "$TUT/shapeOptimisation/sbend/turbulent/primalAdjoint" sbend "" losses
+# The laminar shape-optimisation primalAdjoint tutorials go through the same
+# function: it compares the fields OpenFOAM wrote.
+turbulent naca.dragPrimalAdjoint "$TUT/shapeOptimisation/naca0012/drag/primalAdjoint" naca0012 "" drag
+turbulent sbend.primalAdjointLaminar "$TUT/shapeOptimisation/sbend/laminar/primalAdjoint" sbend "" losses
 
 # -- several adjoint solvers (losses + partialVolume) ----------------------------
 # The constrained sbend tutorial as a singleRun: two adjoint solvers with
