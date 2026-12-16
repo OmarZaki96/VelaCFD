@@ -2167,6 +2167,13 @@ struct TdacOde {
     SV cc, dcdt2;              // complete-size work
 
     VELA_HD int nEqns() const { return ns + 2; }
+    // The integrators' element-wise loops and linear algebra (one thread).
+    template <class G>
+    VELA_HD void each(int n, G&& g) const {
+        SerialLanes{}.each(n, g);
+    }
+    VELA_HD void lu(SV a, int m, IV piv, SV vv) const { luDecompose(a, m, piv, vv); }
+    VELA_HD void backsub(SV a, int m, IV piv, SV b) const { luBacksubstitute(a, m, piv, b); }
     VELA_HD int index(int si) const { return reduced ? c2s[si] : si; }
     VELA_HD void fill(SV y) const {
         if (reduced) {

@@ -4973,7 +4973,7 @@ KinematicCloud::InjectedCloud KinematicCloud::readInjectedCloud(const std::strin
         // Reading a cloud sets the (one, global) particle counter to its
         // particleCount: the parcels injected later take ids from there.
         if (const io::Dictionary* p0 = c.findDict("processor0"))
-            nextOrigId_ = p0->getOrDefault<label>("particleCount", nextOrigId_);
+            *origCounter_ = p0->getOrDefault<label>("particleCount", *origCounter_);
         for (const io::Entry* e : c.entries()) markEntryTreeUsed(*e);
     }
     if (geometry != "coordinates" && geometry != "positions")
