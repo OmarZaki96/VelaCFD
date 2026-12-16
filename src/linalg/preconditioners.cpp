@@ -74,8 +74,8 @@ void MulticolorDILUPreconditioner::update(const LduMatrix& A) {
 
 std::vector<const void*> MulticolorDILUPreconditioner::graphKey() const {
     const LduMatrixView M = A_->view();
-    return {this,   rDinv_.data(), &A_->addressing(), M.diag, M.upper, M.lower, M.rowValues, rDinvPos_.data(),
-            diluValues_.data()};
+    return {this,        rDinv_.data(),    &A_->addressing(), M.diag, M.upper, M.lower,
+            M.rowValues, rDinvPos_.data(), diluValues_.data()};
 }
 
 void MulticolorDILUPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const {

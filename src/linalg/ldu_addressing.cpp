@@ -290,8 +290,10 @@ const Coloring& LduAddressing::coloring() const {
                         const label c = cells[p];
                         for (label q = hRowOffsets_[c]; q < hRowOffsets_[c + 1]; ++q) {
                             if (hRowEntries_[q] >= nFaces_) continue;  // interface entry
-                            if (color[hRowCols_[q]] < k) ++dLower[p];
-                            else if (color[hRowCols_[q]] > k) ++dUpper[p];
+                            if (color[hRowCols_[q]] < k)
+                                ++dLower[p];
+                            else if (color[hRowCols_[q]] > k)
+                                ++dUpper[p];
                         }
                         dStart[p] = nDilu + (p - p0);
                         width = std::max(width, dLower[p] + dUpper[p]);
@@ -307,9 +309,12 @@ const Coloring& LduAddressing::coloring() const {
                     if (hRowEntries_[q] >= nFaces_) continue;
                     const label j = hRowCols_[q];
                     label e;
-                    if (color[j] < k) e = lo++;
-                    else if (color[j] > k) e = up++;
-                    else continue;
+                    if (color[j] < k)
+                        e = lo++;
+                    else if (color[j] > k)
+                        e = up++;
+                    else
+                        continue;
                     dCols[dStart[p] + e * S] = j;
                     dSrc[dStart[p] + e * S] = q;
                 }
