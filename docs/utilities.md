@@ -1627,6 +1627,7 @@ stored OpenFOAM 13 output (files and logs identical); a must-fail control
 changes a line's point count. OpenFOAM 13 tutorials give identical files
 and logs: plateHole (`-func graphUniform`, every time), shockTube
 (`-func sample`), buoyantCavity (`-func sample`, cellPointFace),
+wallBoilingIATE (`graphCell(...)`),
 diffuserIntake (`graphFace(...)`) and roomResidenceTime
 (`patchFlowRate(...)`).
 

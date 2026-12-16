@@ -144,7 +144,8 @@ std::string foundationFuncDictionary(const FuncCall& call) {
                                                               {"graphFace", "lineFace"},
                                                               {"graphCellFace", "lineCellFace"}};
     if (auto g = graphs.find(call.name); g != graphs.end()) {
-        std::string line = "type " + g->second + "; axis " + need("axis") + "; start " + need("start") +
+        const std::string axis = arg("axis").empty() ? "distance" : arg("axis");
+        std::string line = "type " + g->second + "; axis " + axis + "; start " + need("start") +
                            "; end " + need("end") + ";";
         if (g->second == "lineUniform") line += " nPoints " + need("nPoints") + ";";
         return "type sets; libs (\"libsampling.so\"); writeControl writeTime; interpolationScheme cellPoint; "
@@ -321,8 +322,9 @@ public:
     // keep the values written in the file.
     void setModuleTypesGeneric(bool on) { moduleTypesGeneric_ = on; }
 
-    template <class T>
-    void applyGenericValues(fv::VolField<T>& f, const io::FieldData& data) const {
+    // The field as OpenFOAM 13 reads it without the solver modules: the
+    // module-only conditions become `calculated` with the file's value.
+    io::FieldData genericModuleTypes(io::FieldData data) const {
         static const std::set<std::string> moduleTypes = {
             "JohnsonJacksonParticleSlip", "JohnsonJacksonParticleTheta", "activeBaffleVelocity",
             "activePressureForceBaffleVelocity", "adjointOutletPressure", "adjointOutletVelocity",
@@ -330,37 +332,26 @@ public:
             "fixedRho", "hydrostaticDisplacement", "mappedFilmPressure", "maxwellSlipU", "mixedFixedValueSlip",
             "multiphaseCoupledTemperature", "multiphaseExternalTemperature", "singleSizeGroup",
             "smoluchowskiJumpT", "tractionDisplacement"};
-        if (!moduleTypesGeneric_) return;
-        constexpr int nc = sizeof(T) / sizeof(scalar);
-        std::vector<T> b = f.boundaryToHost();
-        bool changed = false;
+        if (!moduleTypesGeneric_) return data;
         const auto& patches = ctx_->patches();
-        for (label i = 0; i < f.nPatches(); ++i) {
-            const io::PatchFieldData& pd = data.patches[static_cast<std::size_t>(i)];
+        for (std::size_t i = 0; i < data.patches.size(); ++i) {
+            io::PatchFieldData& pd = data.patches[i];
             if (!moduleTypes.count(pd.type)) continue;
             if (!pd.hasValue)
-                io::refuse("foamPostProcess", "patch " + patches[static_cast<std::size_t>(i)].name + " of " +
-                                                  data.name + ": " + pd.type +
+                io::refuse("foamPostProcess", "patch " + patches[i].name + " of " + data.name + ": " + pd.type +
                                                   " without a value (OpenFOAM 13 reads it as a generic condition)");
-            const std::size_t n = static_cast<std::size_t>(patches[static_cast<std::size_t>(i)].size);
-            const std::vector<double> vals = data.patchValues(static_cast<std::size_t>(i), n);
-            const std::size_t b0 = static_cast<std::size_t>(f.patchField(i).boundaryStart());
-            for (std::size_t k = 0; k < n; ++k) {
-                scalar* v = reinterpret_cast<scalar*>(&b[b0 + k]);
-                for (int c = 0; c < nc; ++c) v[c] = static_cast<scalar>(vals[nc * k + static_cast<std::size_t>(c)]);
-            }
-            changed = true;
+            pd.type = "calculated";
+            pd.dict.setText("type", "calculated");
         }
-        if (changed) f.boundary().assign(b);
+        return data;
     }
 
     // Reads (or re-reads in place) a field of the current time.
     void load(const std::string& name, const std::string& cls) {
-        const io::FieldData data = case_.readField(name, timeName_);
+        const io::FieldData data = genericModuleTypes(case_.readField(name, timeName_));
         functionObjectDimensions[name] = data.dimensions;
         if (cls == "volScalarField") {
             auto f = solvers::makeVolField<scalar>(*ctx_, data);
-            applyGenericValues(f, data);
             auto it = scalars_.find(name);
             if (it == scalars_.end()) {
                 auto p = std::make_unique<fv::volScalarField>(std::move(f));
@@ -372,7 +363,6 @@ public:
             }
         } else if (cls == "volVectorField") {
             auto f = solvers::makeVolField<Vec3>(*ctx_, data);
-            applyGenericValues(f, data);
             auto it = vectors_.find(name);
             if (it == vectors_.end()) {
                 auto p = std::make_unique<fv::volVectorField>(std::move(f));
@@ -395,7 +385,6 @@ public:
             }
         } else if (cls == "volSymmTensorField") {
             auto f = solvers::makeVolField<SymmTensor>(*ctx_, data);
-            applyGenericValues(f, data);
             auto it = symmTensors_.find(name);
             if (it == symmTensors_.end()) {
                 auto p = std::make_unique<fv::volSymmTensorField>(std::move(f));
