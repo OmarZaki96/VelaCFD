@@ -612,7 +612,13 @@ These change iteration counts slightly but not the converged solution:
    pressure systems DIC-preconditioned CG can take hundreds of iterations
    to reach a tight final tolerance (damBreak refined to 57k cells: up to
    500 iterations per `p_rghFinal` solve, 230 in OpenFOAM; with GAMG at
-   most 26). Off by default and reported as a notice.
+   most 26). Reported as a notice. `solverSelection auto` (the default)
+   makes the same swap on PCG entries from 500000 cells over all
+   processes (`VELA_AUTO_PCG_GAMG_MIN_CELLS`, 0 turns it off; any
+   `VELA_PCG_GAMG` value decides instead): on an A100 it made
+   buoyantPimpleFoam hotRoom 1.98x, 1.18x and 2.44x faster per step at
+   256k, 484k and 1M cells and interFoam damBreak 1.29x faster at 1M, but
+   slower at 20k (0.80x) and 180k (0.95x).
 3. **Vector equations** solved with `smoothSolver` and a Gauss-Seidel
    smoother sweep all components in the same kernels and check their
    residuals with one reduction. A converged component is no longer
