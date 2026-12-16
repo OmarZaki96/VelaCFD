@@ -15,6 +15,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/models/ras.hpp"
+#include "vela/lagrangian/cloud_files.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/lagrangian.hpp"
@@ -165,14 +166,8 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     if (limestone_) limestone_->readRestart(case_.dataDir() + "/" + startTimeName_);
     // SLGThermo: the cloud reads the liquids and solids of the carrier's
     // thermophysicalProperties (its own copy of the file).
-    const std::function<void(const io::Entry&)> markAll = [&](const io::Entry& e) {
-        e.markUsed();
-        if (e.isDict())
-            for (const std::string& key : e.dict().keys())
-                if (const io::Entry* c = e.dict().findEntry(key)) markAll(*c);
-    };
     for (const char* k : {"liquids", "solids"})
-        if (const io::Entry* e = thermo_->settings().dict.findEntry(k)) markAll(*e);
+        if (const io::Entry* e = thermo_->settings().dict.findEntry(k)) lagrangian::markEntryTreeUsed(*e);
     Cpc_ = Array<scalar>(ctx.nCells());
     kappac_ = Array<scalar>(ctx.nCells());
     bool needPoints = false, needUPoints = false;

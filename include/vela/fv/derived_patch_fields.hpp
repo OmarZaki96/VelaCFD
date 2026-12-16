@@ -574,6 +574,33 @@ private:
     std::string phiName_;
 };
 
+// movingWallSlipVelocity (OpenFOAM Foundation): directionMixed with
+// valueFraction n n, refGrad 0 and refValue n Un, Un = meshPhi/|Sf| on a
+// moving mesh (set by the solver), else the normal part of the file's value:
+// slip relative to the wall's normal motion.
+class MovingWallSlipVelocityPatchField : public PatchField<Vec3> {
+public:
+    MovingWallSlipVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    std::string type() const override { return "movingWallSlipVelocity"; }
+    bool fixesValue() const override { return true; }
+    bool assignable() const override { return false; }
+    bool valueSetOnUpdate() const override { return true; }
+    bool evaluatesOnUpdate() const override { return true; }
+    void assign(const Vec3* values, Vec3* boundary) const override;
+    void evaluate(const Vec3* internal, Vec3* boundary) const override;
+    bool snGradFromValue() const override { return false; }
+    void snGrad(const Vec3* internal, Vec3* out) const override;
+    void valueInternalCoeffs(Vec3* out) const override;
+    void valueBoundaryCoeffs(const Vec3* internal, const Vec3* boundary, Vec3* out) const override;
+    void gradientInternalCoeffs(Vec3* out) const override;
+    void gradientBoundaryCoeffs(const Vec3* internal, const Vec3* boundary, Vec3* out) const override;
+    // n Un per face (host values).
+    void setNormalVelocity(const std::vector<Vec3>& nUn);
+
+private:
+    Array<Vec3> refValue_;
+};
+
 // rotatingPressureInletOutletVelocity: pressureInletOutletVelocity whose
 // inflow tangential velocity is that of the rotation omega (a Function1 of
 // time, evaluated when the condition is built, as v1912's):
@@ -724,6 +751,7 @@ public:
     bool snGradFromValue() const override { return false; }
 
     scalar Umean_ = 0;
+    std::unique_ptr<Function1<scalar>> UnMeanFn_;
     std::string alphaName_;
 };
 

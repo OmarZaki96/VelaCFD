@@ -31,6 +31,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/lagrangian/cloud_files.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 
@@ -213,12 +214,19 @@ KinematicCloud::KinematicCloud(const std::string& name, const io::Case& c, const
         // SprayCloud: InjectionModelList::averageParcelMass (mass weighted;
         // OpenFOAM 13 logs none).
         double mass = 0, massTotal = 0;
-        for (const Injector& in : injectors_) {
+        for (Injector& in : injectors_) {
             label nTotal = 0;
             if (in.type == 0)
                 nTotal = static_cast<label>(in.positions.size());
             else if (in.type == 2)
                 nTotal = in.duration > 0 ? static_cast<label>(std::floor(in.duration * in.parcelsPerSecond)) : 0;
+            else if (in.type == 4)
+                // parcelsToInject(0, timeEnd - SOI): the times in [0, max).
+                nTotal = static_cast<label>(std::count_if(in.ipTime.begin(), in.ipTime.end(), [&](double t) {
+                    return t >= 0.0 && t < in.duration - in.SOI;
+                }));
+            else if (in.type == 5)
+                nTotal = taggedParcelsToInject(in, 0.0, in.duration - in.SOI);
             else if (0.0 < in.duration) {
                 // PatchInjection::parcelsToInject(0, duration) (steady: (0,
                 // 1)): draws the cloud's first random number.
@@ -4888,6 +4896,382 @@ void KinematicCloud::readFoundationCone(Injector& in, const std::string& rel, co
     }
 }
 
+namespace {
+// The numbers of a list entry after its size ("N(...)"; "N{v}" expanded to
+// N items of `width` numbers).
+// distributionModels::general::sample of v1912 for the draw y: the
+// interval of the cumulative integral holding y, then x from the area under
+// the linear pdf (a quadratic, or linear when the slope is tiny).
+double sampleGeneral(const std::vector<double>& x, const std::vector<double>& p, const std::vector<double>& integral,
+                     double y) {
+    std::size_t n = 1;
+    while (n + 1 < integral.size() && integral[n] <= y) ++n;
+    const double k = (p[n] - p[n - 1]) / (x[n] - x[n - 1]);
+    const double d = p[n - 1] - k * x[n - 1];
+    const double alpha = y + x[n - 1] * (0.5 * k * x[n - 1] + d) - integral[n - 1];
+    if (std::abs(k) > 1e-15) {
+        const double pp = 2.0 * d / k;
+        const double q = -2.0 * alpha / k;
+        const double sqrtEr = std::sqrt(0.25 * pp * pp - q);
+        const double x1 = -0.5 * pp + sqrtEr;
+        const double x2 = -0.5 * pp - sqrtEr;
+        return (x1 >= x[n - 1] && x1 <= x[n]) ? x1 : x2;
+    }
+    return alpha / d;
+}
+
+std::vector<double> listNumbers(const io::Entry& e, int width) {
+    std::vector<double> v;
+    bool uniform = false;
+    long long n = -1;
+    for (const io::Token& t : e.stream()) {
+        double x;
+        if (t.type == io::Token::Type::Label)
+            x = static_cast<double>(t.labelValue);
+        else if (t.type == io::Token::Type::Scalar)
+            x = t.scalarValue;
+        else {
+            if (t.type == io::Token::Type::Punctuation && t.punct == '{') uniform = true;
+            continue;
+        }
+        if (n < 0 && t.type == io::Token::Type::Label && v.empty()) {
+            n = t.labelValue;
+            continue;
+        }
+        v.push_back(x);
+    }
+    if (uniform && n > 0) {
+        const std::vector<double> one(v.begin(), v.begin() + std::min<std::ptrdiff_t>(std::ptrdiff_t(v.size()), width));
+        v.clear();
+        for (long long k = 0; k < n; ++k) v.insert(v.end(), one.begin(), one.end());
+    }
+    return v;
+}
+}  // namespace
+
+// InjectedParticleInjection (v1912): the particles of an injectedParticle
+// cloud (extractEulerianParticles' output) in the start-time directory,
+// injected again at their recorded times (relative to the first), positions
+// (plus positionOffset), velocities and diameters. Each particle is one
+// parcel of nParticle particles (parcel basis fixed). A restart takes the
+// lists from the cloud's OutputProperties.
+KinematicCloud::InjectedCloud KinematicCloud::readInjectedCloud(const std::string& rel, const std::string& injector,
+                                                                const std::string& cloud, bool tags) {
+    const io::TimeDir start = io::startTimeDir(case_.dir(), case_.control());
+    const std::string timeDir = case_.dataDir() + "/" + start.name;
+    io::ParseOptions po;
+    po.caseDir = case_.dir();
+    // initialise(): the injectedParticle cloud. Without
+    // uniform/lagrangian/<cloud>/cloudProperties the cloud is in
+    // coordinates form; with it, as its `geometry` (default positions).
+    const std::string dir = timeDir + "/lagrangian/" + cloud;
+    std::string geometry = "coordinates";
+    const std::string cp = timeDir + "/uniform/lagrangian/" + cloud + "/cloudProperties";
+    if (std::filesystem::exists(cp)) {
+        const io::Dictionary c = io::readDictionary(cp, po);
+        geometry = c.getOrDefault<std::string>("geometry", "positions");
+        // Reading a cloud sets the (one, global) particle counter to its
+        // particleCount: the parcels injected later take ids from there.
+        if (const io::Dictionary* p0 = c.findDict("processor0"))
+            nextOrigId_ = p0->getOrDefault<label>("particleCount", nextOrigId_);
+        for (const io::Entry* e : c.entries()) markEntryTreeUsed(*e);
+    }
+    if (geometry != "coordinates" && geometry != "positions")
+        throw std::runtime_error(cp + ": unknown geometry " + geometry);
+    const std::string pf = dir + "/" + geometry;
+    if (!std::filesystem::exists(pf)) throw std::runtime_error(rel + ": injector " + injector + ": cannot read " + pf);
+    const auto n = static_cast<std::size_t>(std::stoll(cloudListTokens(pf).at(0)));
+    const TrackMeshView view = mesh_.hostView();
+    std::vector<Vec3> P(n);
+    const auto nCells = static_cast<label>(mesh_.geometry().cellCentres.size());
+    if (geometry == "coordinates") {
+        const std::vector<double> co = readCloudNumbers(pf, n, 7);
+        for (std::size_t k = 0; k < n; ++k) {
+            TrackState st;
+            st.y = Bary{static_cast<scalar>(co[7 * k]), static_cast<scalar>(co[7 * k + 1]),
+                        static_cast<scalar>(co[7 * k + 2]), static_cast<scalar>(co[7 * k + 3])};
+            st.cell = static_cast<label>(co[7 * k + 4]);
+            st.tetFace = static_cast<label>(co[7 * k + 5]);
+            st.tetPt = static_cast<label>(co[7 * k + 6]);
+            if (st.cell < 0 || st.cell >= nCells || st.tetFace < 0 || st.tetFace >= mesh_.mesh().nFaces())
+                throw std::runtime_error(pf + ": particle " + std::to_string(k) +
+                                         " is in a cell or face this mesh does not have (a cloud written "
+                                         "on another mesh?)");
+            P[k] = position(view, st);
+        }
+    } else {
+        // Pre-v1706 form: the position and a cell (what v1912 reads of
+        // a cloud's positions file); located from the cell's centre.
+        const std::vector<double> pc = readCloudNumbers(pf, n, 4);
+        for (std::size_t k = 0; k < n; ++k) {
+            const Vec3 x{static_cast<scalar>(pc[4 * k]), static_cast<scalar>(pc[4 * k + 1]),
+                         static_cast<scalar>(pc[4 * k + 2])};
+            const auto c = static_cast<label>(pc[4 * k + 3]);
+            if (c < 0 || c >= nCells)
+                throw std::runtime_error(pf + ": particle " + std::to_string(k) + ": no cell " + std::to_string(c));
+            P[k] = position(view, locateFromCellCentre(mesh_, view, x, c));
+        }
+    }
+    InjectedCloud ic;
+    ic.P = std::move(P);
+    ic.soi = readCloudNumbers(dir + "/soi", n, 1);
+    ic.d = readCloudNumbers(dir + "/d", n, 1);
+    ic.U = readCloudNumbers(dir + "/U", n, 3);
+    if (tags) {
+        const std::vector<double> t = readCloudNumbers(dir + "/tag", n, 1);
+        for (double v : t) ic.tag.push_back(static_cast<label>(v));
+    }
+    return ic;
+}
+
+void KinematicCloud::readInjectedParticles(Injector& in, const std::string& rel, const io::Dictionary& d) {
+    if (parallel::active())
+        refuse("injectionModels", rel + ": injectedParticleInjection in a decomposed run is not supported yet");
+    const std::string cloud = d.get<std::string>("cloud");
+    const Vec3 offset = d.get<Vec3>("positionOffset");
+    const bool ignoreOut = d.getOrDefault<bool>("ignoreOutOfBounds", false);
+    const io::TimeDir start = io::startTimeDir(case_.dir(), case_.control());
+    const std::string timeDir = case_.dataDir() + "/" + start.name;
+    io::ParseOptions po;
+    po.caseDir = case_.dir();
+    // Restart: the model's lists (getModelProperty).
+    const std::string op = timeDir + "/uniform/lagrangian/" + name_ + "/" + name_ + "OutputProperties";
+    const io::Dictionary* saved = nullptr;
+    io::Dictionary opd;
+    if (std::filesystem::exists(op)) {
+        opd = io::readDictionary(op, po);
+        if (const io::Dictionary* im = opd.findDict("injectionModel"))
+            if (const io::Dictionary* m = im->findDict(in.name))
+                if (m->found("time")) saved = m;
+    }
+    if (saved) {
+        in.ipTime = listNumbers(*saved->findEntry("time"), 1);
+        const std::vector<double> pos = listNumbers(*saved->findEntry("position"), 3);
+        in.diameters = listNumbers(*saved->findEntry("diameter"), 1);
+        const std::vector<double> U = listNumbers(*saved->findEntry("U"), 3);
+        in.ipVolume = listNumbers(*saved->findEntry("volume"), 1);
+        in.ipCurrent = saved->getOrDefault<label>("currentParticlei", -1);
+        const std::size_t n = in.ipTime.size();
+        if (pos.size() != 3 * n || U.size() != 3 * n || in.diameters.size() != n || in.ipVolume.size() != n)
+            throw std::runtime_error(op + ": injectionModel/" + in.name + ": inconsistent particle lists");
+        for (std::size_t k = 0; k < n; ++k) {
+            in.positions.push_back(Vec3{static_cast<scalar>(pos[3 * k]), static_cast<scalar>(pos[3 * k + 1]),
+                                        static_cast<scalar>(pos[3 * k + 2])});
+            in.ipU.push_back(Vec3{static_cast<scalar>(U[3 * k]), static_cast<scalar>(U[3 * k + 1]),
+                                  static_cast<scalar>(U[3 * k + 2])});
+        }
+        in.volumeTotal = saved->getOrDefault<double>("volumeTotal", 0.0);
+    } else {
+        InjectedCloud ic = readInjectedCloud(rel, in.name, cloud, false);
+        const std::size_t n = ic.P.size();
+        const std::vector<Vec3>& P = ic.P;
+        const std::vector<double>& soi = ic.soi;
+        const std::vector<double>& dd = ic.d;
+        const std::vector<double>& U = ic.U;
+        std::vector<double> time(soi);
+        if (n > 0) {
+            const double minTime = *std::min_element(time.begin(), time.end());
+            for (double& t : time) t -= minTime;
+        }
+        std::vector<std::size_t> order(n);
+        for (std::size_t k = 0; k < n; ++k) order[k] = k;
+        std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return time[a] < time[b]; });
+        double sumVolume = 0;
+        for (std::size_t k : order) {
+            in.ipTime.push_back(time[k]);
+            in.positions.push_back(P[k] + offset);
+            in.diameters.push_back(dd[k]);
+            in.ipU.push_back(Vec3{static_cast<scalar>(U[3 * k]), static_cast<scalar>(U[3 * k + 1]),
+                                  static_cast<scalar>(U[3 * k + 2])});
+            const double vol = dd[k] * dd[k] * dd[k] * 3.14159265358979323846 / 16.0;
+            in.ipVolume.push_back(vol);
+            sumVolume += vol;
+        }
+        in.volumeTotal = sumVolume;
+        log_ << "    Read " << n << " particles\n";
+    }
+    // updateMesh: the cells of the positions (nudged towards the nearest
+    // cell centre when outside); out-of-bounds particles are errors, or
+    // dropped with ignoreOutOfBounds.
+    std::vector<double> time, diameter, volume;
+    std::vector<Vec3> positions, U;
+    label nRejected = 0;
+    for (std::size_t k = 0; k < in.ipTime.size(); ++k) {
+        Vec3 p = in.positions[k];
+        const label c = findCellAtPosition(p);
+        if (c < 0) {
+            if (!ignoreOut)
+                throw std::runtime_error(rel + ": injector " + in.name + ": cannot find parcel injection cell for (" +
+                                         std::to_string(p.x) + " " + std::to_string(p.y) + " " + std::to_string(p.z) +
+                                         ")");
+            ++nRejected;
+            continue;
+        }
+        time.push_back(in.ipTime[k]);
+        positions.push_back(p);
+        in.cells.push_back(c);
+        diameter.push_back(in.diameters[k]);
+        U.push_back(in.ipU[k]);
+        volume.push_back(in.ipVolume[k]);
+    }
+    in.ipTime = std::move(time);
+    in.positions = std::move(positions);
+    in.diameters = std::move(diameter);
+    in.ipU = std::move(U);
+    in.ipVolume = std::move(volume);
+    if (nRejected > 0) log_ << "    " << nRejected << " particles ignored, out of bounds\n";
+    in.duration = in.ipTime.empty() ? 0.0 : *std::max_element(in.ipTime.begin(), in.ipTime.end());
+    in.massTotal = in.volumeTotal * double(rho0_);
+}
+
+void KinematicCloud::readInjectedParticleDistribution(Injector& in, const std::string& rel, const io::Dictionary& d) {
+    if (parallel::active())
+        refuse("injectionModels",
+               rel + ": injectedParticleDistributionInjection in a decomposed run is not supported yet");
+    const std::string cloud = d.get<std::string>("cloud");
+    const Vec3 offset = d.get<Vec3>("positionOffset");
+    const double binWidth = d.get<double>("binWidth");
+    in.parcelsPerInjector = std::ceil(d.get<double>("parcelsPerInjector"));
+    in.resampleSize = d.getOrDefault<label>("resampleSize", 100);
+    const bool applyMassTotal = d.get<bool>("applyDistributionMassTotal");
+    d.findEntry("ignoreOutOfBounds");  // read, but unused by v1912 here
+    in.nParcelsInjected = in.parcelsAddedTotal;
+    // A restart reads the injectors from the model's saved state, whose
+    // size distributions v1912 cannot read back (it writes x and y, reads
+    // `distribution`): refused rather than guessed.
+    {
+        const io::TimeDir start = io::startTimeDir(case_.dir(), case_.control());
+        const std::string op =
+            case_.dataDir() + "/" + start.name + "/uniform/lagrangian/" + name_ + "/" + name_ + "OutputProperties";
+        if (std::filesystem::exists(op)) {
+            io::ParseOptions po;
+            po.caseDir = case_.dir();
+            const io::Dictionary opd = io::readDictionary(op, po);
+            if (const io::Dictionary* im = opd.findDict("injectionModel"))
+                if (const io::Dictionary* m = im->findDict(in.name))
+                    if (m->found("startTime"))
+                        refuse("injectionModels",
+                               rel + ": restarting injectedParticleDistributionInjection (injector " + in.name +
+                                   ") is not supported (OpenFOAM v1912 cannot read back its own size distributions)");
+        }
+    }
+    // initialise(): the cloud's particles grouped by tag.
+    const InjectedCloud ic = readInjectedCloud(rel, in.name, cloud, true);
+    const std::size_t n = ic.P.size();
+    label maxTag = -1;
+    for (label t : ic.tag) maxTag = std::max(maxTag, t);
+    if (n > 0 && *std::min_element(ic.tag.begin(), ic.tag.end()) < 0)
+        throw std::runtime_error(rel + ": injector " + in.name + ": negative particle tag in cloud " + cloud);
+    const auto nTags = static_cast<std::size_t>(maxTag + 1);
+    std::vector<double> tStart(nTags, 1e300), tEnd(nTags, -1e300);
+    std::vector<std::vector<std::size_t>> members(nTags);
+    for (std::size_t k = 0; k < n; ++k) {
+        const auto g = static_cast<std::size_t>(ic.tag[k]);
+        tStart[g] = std::min(ic.soi[k], tStart[g]);
+        tEnd[g] = std::max(ic.soi[k], tEnd[g]);
+        members[g].push_back(k);
+    }
+    constexpr double rootVSmall = 1e-300;
+    double sumVolume = 0, minTime = 1e300;
+    for (std::size_t g = 0; g < nTags; ++g) {
+        const std::vector<std::size_t>& mem = members[g];
+        const auto nParticle = static_cast<label>(mem.size());
+        const double dTime = tEnd[g] - tStart[g];
+        if (!(nParticle > 1 && dTime > rootVSmall)) continue;
+        minTime = std::min(minTime, tStart[g]);
+        Injector::Tagged tg;
+        tg.start = tStart[g];
+        tg.end = tEnd[g];
+        // Resampled positions and velocities (Random::position<label>).
+        for (label i = 0; i < in.resampleSize; ++i) {
+            const label posi = std::min<label>(static_cast<label>(globalSample01() * double(nParticle)), nParticle - 1);
+            const std::size_t k = mem[static_cast<std::size_t>(posi)];
+            tg.positions.push_back(ic.P[k] + offset);
+            tg.U.push_back(Vec3{static_cast<scalar>(ic.U[3 * k]), static_cast<scalar>(ic.U[3 * k + 1]),
+                                static_cast<scalar>(ic.U[3 * k + 2])});
+        }
+        double sumPow3 = 0, dMin = 1e300, dMax = -1e300;
+        for (std::size_t k : mem) {
+            sumPow3 += ic.d[k] * ic.d[k] * ic.d[k];
+            dMin = std::min(dMin, ic.d[k]);
+            dMax = std::max(dMax, ic.d[k]);
+        }
+        const double volume = sumPow3 * 3.14159265358979323846 / 16.0;  // v1912's
+        sumVolume += volume;
+        tg.flowRate = volume / dTime;
+        // distributionModels::general from the samples: bins of binWidth,
+        // their left edges and counts, a piecewise linear pdf through them.
+        const auto bin0 = static_cast<long long>(std::floor(dMin / binWidth));
+        const auto bin1 = static_cast<long long>(std::ceil(dMax / binWidth));
+        const long long nEntries = bin1 - bin0;
+        if (nEntries < 2)
+            throw std::runtime_error(rel + ": injector " + in.name + ": the diameters of tag " + std::to_string(g) +
+                                     " fill fewer than two bins of binWidth (no size distribution)");
+        tg.x.resize(static_cast<std::size_t>(nEntries));
+        tg.y.assign(static_cast<std::size_t>(nEntries), 0.0);
+        for (long long b = 0; b < nEntries; ++b) tg.x[static_cast<std::size_t>(b)] = double(bin0 + b) * binWidth;
+        for (std::size_t k : mem) {
+            const long long b = static_cast<long long>(std::floor(ic.d[k] / binWidth)) - bin0;
+            if (b < 0 || b >= nEntries)
+                throw std::runtime_error(rel + ": injector " + in.name + ": diameter " + std::to_string(ic.d[k]) +
+                                         " is an exact multiple of binWidth at the top of the range (OpenFOAM "
+                                         "v1912 writes past its bins there)");
+            tg.y[static_cast<std::size_t>(b)] += 1;
+        }
+        const std::size_t ne = tg.x.size();
+        tg.integral.assign(ne, 0.0);
+        for (std::size_t i = 1; i < ne; ++i) {
+            const double k = (tg.y[i] - tg.y[i - 1]) / (tg.x[i] - tg.x[i - 1] + rootVSmall);
+            const double dd = tg.y[i - 1] - k * tg.x[i - 1];
+            const double y1 = tg.x[i] * (0.5 * k * tg.x[i] + dd);
+            const double y0 = tg.x[i - 1] * (0.5 * k * tg.x[i - 1] + dd);
+            tg.integral[i] = (y1 - y0) + tg.integral[i - 1];
+        }
+        const double sumArea = tg.integral.back();
+        for (std::size_t i = 0; i < ne; ++i) {
+            tg.y[i] /= sumArea + rootVSmall;
+            tg.integral[i] /= sumArea + rootVSmall;
+        }
+        in.tagged.push_back(std::move(tg));
+    }
+    for (Injector::Tagged& tg : in.tagged) {
+        tg.start -= minTime;
+        tg.end -= minTime;
+    }
+    in.volumeTotal = sumVolume;
+    log_ << "    Read " << in.tagged.size() << " injectors with " << n << " total particles\n";
+    in.duration = 0;
+    for (std::size_t i = 0; i < in.tagged.size(); ++i)
+        in.duration = i == 0 ? in.tagged[i].end : std::max(in.duration, in.tagged[i].end);
+    if (applyMassTotal) {
+        in.massTotal = in.volumeTotal * double(rho0_);
+        std::ostringstream os;
+        os.precision(case_.control().writePrecision);
+        os << in.massTotal;
+        log_ << "    Set mass to inject from distribution: " << os.str() << "\n";
+    }
+}
+
+label KinematicCloud::taggedParcelsToInject(Injector& in, double t0, double t1) {
+    (void)t0;
+    in.nParcelsInjected += in.nParcelsInjected0;
+    in.nParcelsInjected0 = 0;
+    if (in.tagged.empty() || in.volumeTotal < 1e-300) return 0;
+    double targetVolume = 0;
+    for (const Injector::Tagged& tg : in.tagged)
+        if (t1 > tg.start) targetVolume += tg.flowRate * (std::min(t1, tg.end) - tg.start);
+    const auto targetParcels = static_cast<label>(
+        std::round(double(in.tagged.size()) * in.parcelsPerInjector * targetVolume / in.volumeTotal));
+    return targetParcels - in.nParcelsInjected;
+}
+
+double KinematicCloud::taggedVolumeToInject(const Injector& in, double t0, double t1) {
+    double volume = 0;
+    for (const Injector::Tagged& tg : in.tagged)
+        if (t1 > tg.start && t1 <= tg.end) volume += tg.flowRate * (std::min(t1, tg.end) - t0);
+    return volume;
+}
+
 void KinematicCloud::readInjector(const std::string& rel, const std::string& key, const io::Dictionary& d) {
     Injector in;
     in.name = key;
@@ -4900,7 +5284,7 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
         in.type = 2;
     else if (type == "kinematicLookupTableInjection" || type == "thermoLookupTableInjection" ||
              type == "reactingLookupTableInjection" || type == "reactingMultiphaseLookupTableInjection") {
-        in.type = 4;
+        in.type = 6;
         const CloudKind k = reacting_.kind;
         const bool ok = type == "kinematicLookupTableInjection" ||
                         (type == "thermoLookupTableInjection" && k != CloudKind::kinematic) ||
@@ -4911,13 +5295,20 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
         in.lookupFields = type[0] == 'k' ? 5 : type[0] == 't' ? 7 : type == "reactingLookupTableInjection" ? 8 : 11;
     } else if (type == "coneInjection" && foundation_) {
         in.type = 3;
-    } else
+    } else if (type == "injectedParticleInjection" && !foundation_)
+        in.type = 4;
+    else if (type == "injectedParticleDistributionInjection" && !foundation_)
+        in.type = 5;
+    else
         refuse("injectionModels", rel + ": injection model " + type +
                                       " is not supported yet (manualInjection, patchInjection, coneNozzleInjection, "
+                                      "injectedParticleInjection, injectedParticleDistributionInjection, "
                                       "<kind>LookupTableInjection)");
     if (foundation_ && in.type == 2)
         refuse("injectionModels", rel + ": OpenFOAM Foundation injection model " + type +
                                       " is not supported yet (manualInjection, patchInjection, coneInjection)");
+    if ((in.type == 4 || in.type == 5) && !transient_)
+        refuse("injectionModels", rel + ": " + key + ": " + type + " in a steady cloud is not supported yet");
     in.minParticlesPerParcel = d.getOrDefault<double>("minParticlesPerParcel", 1.0);
     in.injectorId = d.getOrDefault<label>("injectorID", -1);
     if (!active_) {
@@ -4935,8 +5326,11 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
     // parcelBasisType. Every parcel of a batch gets nParticle = mass/(size
     // sum(m_i/size_i)); with size = volume that is v1912's mass basis.
     std::string basis;
-    if (!d.found("parcelBasisType") && d.found("uniformParcelSize")) {
-        const std::string u = d.get<std::string>("uniformParcelSize");
+    // A positive nParticle without uniformParcelSize means uniformParcelSize
+    // nParticle (OpenFOAM Foundation's InjectionModel default).
+    const bool fixedN = d.found("nParticle") && d.get<double>("nParticle") > 0;
+    if (!d.found("parcelBasisType") && (d.found("uniformParcelSize") || (foundation_ && fixedN))) {
+        const std::string u = d.getOrDefault<std::string>("uniformParcelSize", "nParticle");
         if (u == "volume")
             basis = "mass";
         else if (u == "nParticle" && d.found("nParticle"))
@@ -4958,6 +5352,18 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
     } else
         refuse("parcelBasisType", rel + ": parcelBasisType " + basis);
     if (in.type == 4) {
+        if (in.parcelBasis != 2)
+            throw std::runtime_error(rel + ": injector " + key + ": parcel basis must be set to fixed");
+        readInjectedParticles(in, rel, d);
+        injectors_.push_back(std::move(in));
+        return;
+    }
+    if (in.type == 5) {
+        readInjectedParticleDistribution(in, rel, d);
+        injectors_.push_back(std::move(in));
+        return;
+    }
+    if (in.type == 6) {
         if (!transient_)
             refuse("injectionModels",
                    rel + ": " + key + ": lookup-table injection in a steady cloud is not supported yet");
@@ -5672,6 +6078,16 @@ void KinematicCloud::inject(double time, double deltaT) {
                 // ManualInjection: everything at SOI
                 newParcels = (0.0 >= t0 && 0.0 < t1) ? static_cast<label>(in.positions.size()) : 0;
                 volume = (0.0 >= t0 && 0.0 < t1) ? in.volumeTotal : 0.0;
+            } else if (in.type == 4) {
+                // InjectedParticleInjection: the particles with times in [t0, t1).
+                for (std::size_t k = 0; k < in.ipTime.size(); ++k)
+                    if (in.ipTime[k] >= t0 && in.ipTime[k] < t1) {
+                        ++newParcels;
+                        volume += in.ipVolume[k];
+                    }
+            } else if (in.type == 5) {
+                newParcels = taggedParcelsToInject(in, t0, t1);
+                volume = taggedVolumeToInject(in, t0, t1);
             } else if (in.type == 2) {
                 // ConeNozzleInjection: parcelsPerSecond (no extra parcel),
                 // the volume of the flow rate profile
@@ -5679,7 +6095,7 @@ void KinematicCloud::inject(double time, double deltaT) {
                     newParcels = static_cast<label>(std::floor((t1 - t0) * in.parcelsPerSecond));
                     volume = in.flowRateProfile.integrate(t0, t1);
                 }
-            } else if (in.type == 4) {
+            } else if (in.type == 6) {
                 // LookupTableInjection: parcelsPerSecond per injector, the
                 // injectors' mDot/rho
                 if (t0 >= 0.0 && t0 < in.duration) {
@@ -5709,7 +6125,11 @@ void KinematicCloud::inject(double time, double deltaT) {
         double delayed = 0, massAdded = 0;
         label added = 0;
         if (valid) {
-            const double timeEnd = in.type == 0 ? 1e-150 : in.SOI + in.duration;
+            // timeEnd(): injectedParticleInjection's is the last particle's
+            // time (not offset by SOI, as v1912).
+            const double timeEnd = in.type == 0                     ? 1e-150
+                                   : (in.type == 4 || in.type == 5) ? in.duration
+                                                                    : in.SOI + in.duration;
             const double dur = std::max(0.0, std::min(deltaT, std::min(time - in.SOI, timeEnd - in.time0)));
             const double pad = std::max(0.0, in.SOI - in.time0);
             // OpenFOAM 13: injection across the step from time0 = time - deltaT.
@@ -5732,7 +6152,7 @@ void KinematicCloud::inject(double time, double deltaT) {
                 // injector (randomise) but setProperties always takes
                 // parcelI*nInjectors/nParcels (as OpenFOAM v1912).
                 std::size_t lookupEntry = 0;
-                if (in.type == 4) {
+                if (in.type == 6) {
                     const label nInj = static_cast<label>(in.lookup.size());
                     label posI = k * nInj / newParcels;
                     if (in.randomise) {
@@ -5776,6 +6196,26 @@ void KinematicCloud::inject(double time, double deltaT) {
                     p = in.positions[static_cast<std::size_t>(k)];
                     cell = in.cells[static_cast<std::size_t>(k)];
                     if (cell < 0) continue;  // another processor's
+                } else if (in.type == 4) {
+                    ++in.ipCurrent;
+                    p = in.positions[static_cast<std::size_t>(in.ipCurrent)];
+                    cell = in.cells[static_cast<std::size_t>(in.ipCurrent)];
+                } else if (in.type == 5) {
+                    // InjectedParticleDistributionInjection::setPositionAndCell:
+                    // a random injector, a random sample of its positions.
+                    auto position = [&](std::size_t n) {
+                        const auto m = static_cast<label>(n);
+                        return static_cast<std::size_t>(
+                            std::min<label>(static_cast<label>(globalSample01() * double(m)), m - 1));
+                    };
+                    in.taggedCurrent = position(in.tagged.size());
+                    in.sampleCurrent = position(static_cast<std::size_t>(in.resampleSize));
+                    p = in.tagged[in.taggedCurrent].positions[in.sampleCurrent];
+                    cell = findCellAtPosition(p);
+                    if (cell < 0)
+                        throw std::runtime_error("cloud " + name_ + ": injector " + in.name +
+                                                 ": cannot find parcel injection cell for (" + std::to_string(p.x) +
+                                                 " " + std::to_string(p.y) + " " + std::to_string(p.z) + ")");
                 } else if (in.type == 2) {
                     // ConeNozzleInjection::setPositionAndCell
                     const double beta = 2.0 * pi * globalSample01();
@@ -5823,7 +6263,7 @@ void KinematicCloud::inject(double time, double deltaT) {
                 }
                 double dk;
                 Vec3 U = in.U0;
-                if (in.type == 4) {
+                if (in.type == 6) {
                     const Injector::LookupEntry& e = in.lookup[lookupEntry];
                     U = e.U;
                     dk = e.d;
@@ -5892,6 +6332,14 @@ void KinematicCloud::inject(double time, double deltaT) {
                     U = Vec3{static_cast<scalar>(Umag * dirVec.x), static_cast<scalar>(Umag * dirVec.y),
                              static_cast<scalar>(Umag * dirVec.z)};
                     dk = sampleSize(in);
+                } else if (in.type == 4) {
+                    U = in.ipU[static_cast<std::size_t>(in.ipCurrent)];
+                    dk = in.diameters[static_cast<std::size_t>(in.ipCurrent)];
+                } else if (in.type == 5) {
+                    const Injector::Tagged& tg = in.tagged[in.taggedCurrent];
+                    U = tg.U[in.sampleCurrent];
+                    dk = sampleGeneral(tg.x, tg.y, tg.integral, rnd_.sample01());
+                    ++in.nParcelsInjected0;
                 } else {
                     dk = in.type == 0 ? in.diameters[static_cast<std::size_t>(k)] : sampleSize(in);
                 }
@@ -5929,7 +6377,7 @@ void KinematicCloud::inject(double time, double deltaT) {
                 if (direct) st = st13;
                 pushNewParcel(hn, st, U, static_cast<scalar>(dk), static_cast<scalar>(rhoP), npS, oid, in.injectorId);
                 if (reacting_.kind != CloudKind::kinematic) setParcelThermo(hn, hn.size() - 1);
-                if (in.type == 4) setLookupProperties(in, lookupEntry, hn, hn.size() - 1);
+                if (in.type == 6) setLookupProperties(in, lookupEntry, hn, hn.size() - 1);
                 if (reacting_.spray) {
                     // SprayCloud: the liquids' Cp, sigma and mu;
                     // checkParcelProperties: position0, d0, y0, yDot0 and
@@ -8593,13 +9041,105 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                     os << "    " << name << "\n    {\n        volumeTotal     " << fmt(vol, prec)
                        << ";\n        massInjected    " << fmt(mass, prec) << ";\n        nInjections     " << nInj
                        << ";\n        parcelsAddedTotal " << added << ";\n        timeStep0       " << fmt(ts0, prec)
-                       << ";\n    }\n";
+                       << ";\n";
                 };
                 // The restored entries first (dictionary order), then new ones.
-                for (const StaleInjector& si : staleInjectors_)
+                for (const StaleInjector& si : staleInjectors_) {
                     entry(si.name, si.volumeTotal, si.massInjected, si.nInjections, si.parcelsAddedTotal, si.timeStep0);
-                for (const Injector& in : injectors_)
+                    os << "    }\n";
+                }
+                for (const Injector& in : injectors_) {
                     entry(in.name, in.volumeTotal, in.massInjected, in.nInjections, in.parcelsAddedTotal, in.timeStep0);
+                    if (in.type == 4) {
+                        // InjectedParticleInjection::info: the particle lists,
+                        // written as v1912 writes a dictionary entry made from
+                        // a list (its tokens one space apart).
+                        auto key = [&](const std::string& k) {
+                            os << "        " << k;
+                            for (std::size_t i = k.size(); i < 16; ++i) os << ' ';
+                            if (k.size() >= 16) os << ' ';
+                        };
+                        auto list = [&](const std::string& k, std::size_t n, auto item) {
+                            key(k);
+                            bool uniform = n > 1;
+                            for (std::size_t i = 1; uniform && i < n; ++i) uniform = item(i) == item(0);
+                            if (uniform) {
+                                os << n << " { " << item(0) << " }";
+                            } else {
+                                os << n << " (";
+                                for (std::size_t i = 0; i < n; ++i) os << " " << item(i);
+                                os << " )";
+                            }
+                            os << ";\n";
+                        };
+                        auto vec = [&](const Vec3& v) {
+                            return "( " + fmt(v.x, prec) + " " + fmt(v.y, prec) + " " + fmt(v.z, prec) + " )";
+                        };
+                        const std::size_t n = in.ipTime.size();
+                        key("currentParticlei");
+                        os << in.ipCurrent << ";\n";
+                        list("time", n, [&](std::size_t i) { return fmt(in.ipTime[i], prec); });
+                        list("position", n, [&](std::size_t i) { return vec(in.positions[i]); });
+                        list("diameter", n, [&](std::size_t i) { return fmt(in.diameters[i], prec); });
+                        list("U", n, [&](std::size_t i) { return vec(in.ipU[i]); });
+                        list("volume", n, [&](std::size_t i) { return fmt(in.ipVolume[i], prec); });
+                    }
+                    if (in.type == 5) {
+                        // InjectedParticleDistributionInjection::info.
+                        auto key = [&](const std::string& k) {
+                            os << "        " << k;
+                            for (std::size_t i = k.size(); i < 16; ++i) os << ' ';
+                            if (k.size() >= 16) os << ' ';
+                        };
+                        auto vec = [&](const Vec3& v) {
+                            return "( " + fmt(v.x, prec) + " " + fmt(v.y, prec) + " " + fmt(v.z, prec) + " )";
+                        };
+                        // (a list of lists is never written in the uniform form)
+                        auto items = [&](std::size_t n, auto item, bool canUniform = true) {
+                            std::string r;
+                            bool uniform = canUniform && n > 1;
+                            for (std::size_t i = 1; uniform && i < n; ++i) uniform = item(i) == item(0);
+                            if (uniform) return std::to_string(n) + " { " + item(0) + " }";
+                            r = std::to_string(n) + " (";
+                            for (std::size_t i = 0; i < n; ++i) r += " " + item(i);
+                            return r + " )";
+                        };
+                        const std::vector<Injector::Tagged>& tg = in.tagged;
+                        const std::size_t m = tg.size();
+                        auto scalars = [&](const std::string& k, auto get) {
+                            key(k);
+                            os << items(m, [&](std::size_t i) { return fmt(get(tg[i]), prec); }) << ";\n";
+                        };
+                        auto vectors = [&](const std::string& k, auto get) {
+                            key(k);
+                            os << items(
+                                      m,
+                                      [&](std::size_t i) {
+                                          const std::vector<Vec3>& v = get(tg[i]);
+                                          return items(v.size(), [&](std::size_t j) { return vec(v[j]); });
+                                      },
+                                      false)
+                               << ";\n";
+                        };
+                        scalars("startTime", [](const Injector::Tagged& t) { return t.start; });
+                        scalars("endTime", [](const Injector::Tagged& t) { return t.end; });
+                        vectors("position",
+                                [](const Injector::Tagged& t) -> const std::vector<Vec3>& { return t.positions; });
+                        scalars("volumeFlowRate", [](const Injector::Tagged& t) { return t.flowRate; });
+                        vectors("U", [](const Injector::Tagged& t) -> const std::vector<Vec3>& { return t.U; });
+                        for (std::size_t i = 0; i < m; ++i) {
+                            os << "        distribution" << i << "\n        {\n";
+                            auto line = [&](const char* k, const std::vector<double>& v) {
+                                os << "            " << k << "               "
+                                   << items(v.size(), [&](std::size_t j) { return fmt(v[j], prec); }) << ";\n";
+                            };
+                            line("x", tg[i].x);
+                            line("y", tg[i].y);
+                            os << "        }\n";
+                        }
+                    }
+                    os << "    }\n";
+                }
                 os << "}\n\n";
             }
             os << "patchInteractionModel\n{\n    escapedParcels  " << escapedParcels_ << ";\n    escapedMass     "
@@ -8620,8 +9160,9 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                 os << "    }\n";
             }
             os << "}\n\n";
+            // phaseChangeModel none writes nothing (inactive model).
             if (reacting_.kind != CloudKind::kinematic && reacting_.kind != CloudKind::thermo &&
-                !(reacting_.kind == CloudKind::heterogeneous && reacting_.phaseChange.model == 0))
+                reacting_.phaseChange.model != 0)
                 os << "phaseChangeModel\n{\n    mass            " << fmt(phaseChangeMass_.total(), prec) << ";\n}\n\n";
             if (reacting_.kind == CloudKind::reactingMultiphase) {
                 if (reacting_.coal.devol != 0)

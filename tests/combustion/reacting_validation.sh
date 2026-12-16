@@ -29,6 +29,11 @@
 #   - counterFlowFlame2DLTS*: local time stepping (localEuler) as reactingFoam,
 #     rhoReactingFoam, rhoReactingBuoyantFoam and reactingParcelFoam, 40
 #     iterations with upwind species (rDeltaT and the logged time scales too).
+#   - SandiaD: the RAS tutorial SandiaD_LTS (GRI-Mech species, EDC with the
+#     tutorial's test setting chemistry off, the radiation fvOption with P1
+#     and greyMeanAbsorptionEmission) with Euler time steps of 1e-6 s
+#     instead of localEuler, five steps;
+#   - chokedNozzle: the RAS tutorial (EDC inactive, zero kappa), five steps.
 # The chemistry cases also run the mole-fraction function objects
 # (psi/rhoReactionThermoMoleFractions; X_<specie> fields compared) and the
 # specie reaction rates tables (psi/rhoSpecieReactionRates, all cells and a
@@ -104,26 +109,28 @@ solver() {  # case key preconditioner tolerance
     fd -entry "solvers/$2" -set "{ solver PBiCGStab; preconditioner $3; tolerance $4; relTol 0; maxIter 1000; }" \
         "$1/system/fvSolution"
 }
-# CH4 molecular weight *= factor, or the next double above it (ulp).
-perturbW() {  # case factor|ulp
+# CH4 (or the given specie's) molecular weight *= factor, or the next
+# double above it (ulp).
+perturbW() {  # case factor|ulp [specie (CH4)]
     local f="$1/constant/thermo.compressibleGas"
     [ -e "${f}GRI" ] && f="${f}GRI"
-    python3 - "$f" "$2" <<'PY'
+    python3 - "$f" "$2" "${3:-CH4}" <<'PY'
 import math, re, sys
-p, how = sys.argv[1], sys.argv[2]
+p, how, sp = sys.argv[1], sys.argv[2], sys.argv[3]
 s = open(p).read()
-i = re.search(r"^CH4\s*\{", s, re.M).end()
+i = re.search(r"^" + sp + r"\s*\{", s, re.M).end()
 m = re.compile(r"(molWeight\s+)([-+0-9.eE]+)").search(s, i)
 old = float(m.group(2))
 new = math.nextafter(old, math.inf) if how == "ulp" else old * float(how)
 open(p, "w").write(s[: m.start(2)] + repr(new) + s[m.end(2):])
-print(f"  control: CH4 molWeight {old!r} -> {new!r}")
+print(f"  control: {sp} molWeight {old!r} -> {new!r}")
 PY
 }
 
 # --- cases -------------------------------------------------------------------
 cases=()
 declare -A tolerance=()
+declare -A controlSpecie=()  # the must-fail control's specie (default CH4)
 FIELDS="U p T phi CH4 O2 N2 H2O CO2 Qdot"
 
 c="$WORK/counterFlowFlame2D"
@@ -369,6 +376,54 @@ ltsCase counterFlowFlame2DLTSParcel "$TUT/../../../../lagrangian/reactingParcelF
 cases+=("counterFlowFlame2DLTSParcel 40 $FIELDS p_rgh rho rDeltaT")
 tolerance[counterFlowFlame2DLTSParcel]=1e-6
 
+# SandiaD_LTS as the tutorial's test run (chemistry off), with Euler time
+# steps: the radiation fvOption, P1 with grey-mean absorption from the
+# species and EDC's reacting fraction with no chemistry.
+SANDIA="${TUT%/laminar/counterFlowFlame2D}/RAS/SandiaD_LTS"
+c="$WORK/SandiaD"
+newCase "$SANDIA" "$c"
+(cd "$c" && rm -rf 0 && cp -r 0.orig 0 && chemkinToFoam chemkin/grimech30.dat chemkin/thermo30.dat \
+    chemkin/transportProperties constant/reactionsGRI constant/thermo.compressibleGasGRI > log.chemkinToFoam 2>&1)
+fd -entry chemistry -set off "$c/constant/chemistryProperties"
+fd -entry ddtSchemes/default -set Euler "$c/system/fvSchemes"
+fd -entry deltaT -set 1e-06 "$c/system/controlDict"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+endTime "$c" 5e-06
+# The local time-step settings are not read with Euler time steps.
+for k in maxDeltaT maxCo alphaTemp alphaY Yref rDeltaTSmoothingCoeff rDeltaTDampingCoeff; do
+    fd -entry "PIMPLE/$k" -remove "$c/system/fvSolution"
+done
+for k in '"rho.*"' p pFinal G GFinal '"(U|h|k|epsilon)"' '"(U|h|k|epsilon)Final"' Yi; do
+    fd -entry "solvers/$k" -remove "$c/system/fvSolution"
+done
+fd -entry solvers/'"(rho|rhoFinal)"' -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 3000; }" \
+    "$c/system/fvSolution"
+fd -entry solvers/'"(p|pFinal|G|GFinal)"' -set "{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 3000; }" \
+    "$c/system/fvSolution"
+fd -entry solvers/'"(U|h|k|epsilon|Yi)(|Final)"' -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 3000; }" \
+    "$c/system/fvSolution"
+cases+=("SandiaD 5e-06 U p T CH4 O2 H2O CO2 k epsilon G a qr EDC<psiReactionThermo>:kappa")
+tolerance[SandiaD]=1e-7
+
+# chokedNozzle, the RAS tutorial: N2/O2 through a choked nozzle (kEpsilon,
+# a CSV table inlet, EDC with `active false`: no reaction, and the model's
+# kappa written as zero), five fixed time steps.
+c="$WORK/chokedNozzle"
+newCase "${TUT%/laminar/counterFlowFlame2D}/RAS/chokedNozzle" "$c"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+endTime "$c" 5e-05
+for k in '"rho.*"' p pFinal '"(U|h|k|epsilon)"' '"(U|h|k|epsilon)Final"' Yi; do
+    fd -entry "solvers/$k" -remove "$c/system/fvSolution"
+done
+fd -entry solvers/'"(rho|rhoFinal)"' -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 3000; }" \
+    "$c/system/fvSolution"
+fd -entry solvers/'"(p|pFinal)"' -set "{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 3000; }" \
+    "$c/system/fvSolution"
+fd -entry solvers/'"(U|h|k|epsilon|Yi)(|Final)"' -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 3000; }" \
+    "$c/system/fvSolution"
+cases+=("chokedNozzle 5e-05 U p T phi N2 O2 k epsilon nut alphat Qdot EDC<psiReactionThermo>:kappa")
+controlSpecie[chokedNozzle]=N2
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file
@@ -381,6 +436,9 @@ for entry in "${cases[@]}"; do
     (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$name: blockMesh failed"; exit 1; }
     if [ -e "$c/system/topoSetDict" ]; then
         (cd "$c" && topoSet > log.topoSet 2>&1) || { echo "$name: topoSet failed"; exit 1; }
+    fi
+    if [ -e "$c/system/setFieldsDict" ]; then
+        (cd "$c" && setFields > log.setFields 2>&1) || { echo "$name: setFields failed"; exit 1; }
     fi
     v="$WORK/${name}_vela"
     rm -rf "$v" "${v}_control"
@@ -420,7 +478,7 @@ print(f"  time scales: {len(a)} lines, max rel diff {d:.2e}" + ("" if ok else " 
 sys.exit(0 if ok else 1)
 PY
     fi
-    perturbW "${v}_control" 1.001
+    perturbW "${v}_control" 1.001 "${controlSpecie[$name]:-CH4}"
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
     # shellcheck disable=SC2086
     if python3 "$COMPARE" "${v}_control/$t" "$c/$t" "$tol" $fields > "${v}_control/compare.txt"; then

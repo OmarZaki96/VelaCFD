@@ -712,6 +712,8 @@ protected:
     virtual void addRhoDdt(fv::FvMatrix<SymmTensor>& /*eqn*/, const fv::VolField<SymmTensor>& /*psi*/) {}
     // Two-phase solvers: the mixture's laminar kinematic viscosity.
     virtual const fv::volScalarField* laminarViscosityField() const { return nullptr; }
+    // interFoam: the mixture density of the forces function objects.
+    virtual const fv::volScalarField* mixtureForceDensityField() const { return nullptr; }
     // A face-flux field the solver registers but never sets (v1912
     // interFoam's alphaPhiUn, zero for scalarTransport).
     virtual bool zeroFluxField(const std::string& /*name*/) const { return false; }

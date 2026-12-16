@@ -72,8 +72,9 @@ FIELDS="$HERE/../solvers/compare_fields.py"
 CLOUD="$HERE/compare_cloud.py"
 TOL=${VELA_FCLOUD_TOL:-1e-9}
 # U: velocities near 1e-5 m/s in still cells carry the round-off of the
-# 1e5 Pa pressure (solved to 1e-14 relative).
-U_TOL=${VELA_FCLOUD_U_TOL:-1e-8}
+# 1e5 Pa pressure (solved to 1e-14 relative); the drops case moves by 1e-8
+# when only the ddtCorr SMALL changes (1e-15 vs OpenFOAM 13's DBL_EPSILON).
+U_TOL=${VELA_FCLOUD_U_TOL:-3e-8}
 CLOUD_TOL=${VELA_FCLOUD_CLOUD_TOL:-1e-9}
 END=0.02
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }

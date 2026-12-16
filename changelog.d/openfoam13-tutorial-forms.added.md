@@ -1,0 +1,1 @@
+- OpenFOAM 13 incompressibleVoF tutorials: the OpenFOAM 13 `dynamicMeshDict` layout (`mover`), `nAlphaSubCycles` as a Function1, `contactAngle` and `MRFnoSlip` walls, the Foundation injection default `uniformParcelSize nParticle`; gate `foundationTutorialForms` (moving tank, sub-cycled static tank, MRF annulus) against OpenFOAM 13.

@@ -99,7 +99,12 @@ face mixture minus that of the cell's mixture at the face temperature).
   integrated over the fine-structure residence time `tauStar` of each
   cell, and the rates are scaled by `kappa` from the fine-structure length
   fraction `gammaL`; v2016 makes `Ctau` and `Cgamma` depend on the
-  Damköhler and turbulence Reynolds numbers.
+  Damköhler and turbulence Reynolds numbers. With `chemistry off`, EDC
+  v1981 to v2005 still compute and write `kappa` and give no reaction
+  rates, as v1912 (SandiaD_LTS's test run); v2016 and PaSR need the
+  chemistry's time scale and are refused then. With `active false` in
+  `combustionProperties`, PaSR and EDC write their `kappa` as zero and
+  give no reaction rates (chokedNozzle).
 
 Both need a turbulence model with `k` and `epsilon` fields (the kEpsilon
 family) and write `kappa` as `<model><psiReactionThermo>:kappa`
@@ -231,6 +236,11 @@ stated):
   by species at solver-noise level far from the flame, so the two codes
   part at about 1e-2 from the second step (without local time stepping
   too).
+- the RAS tutorial SandiaD_LTS as its test run (GRI-Mech species, EDC with
+  the chemistry off, the radiation fvOption with P1 and
+  greyMeanAbsorptionEmission), five Euler steps of 1e-6 s instead of
+  localEuler, at 1e-7 (in practice about 5e-9; the limitedLinear schemes
+  are kept), G, a and kappa included.
 
 Each comparison has a must-fail control (the molecular weight of CH4
 changed by 0.1%), and a determinism gate requires identical bytes from

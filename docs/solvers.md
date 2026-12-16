@@ -83,6 +83,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `financialFoam` | Black-Scholes equation for the value `V` of a commodity; see [below](#laplacianfoam-and-financialfoam) | none |
 | `vela` | `overPimpleDyMFoam` | transient incompressible PIMPLE on overset meshes in motion (inverseDistance or cellVolumeWeight stencil); see [below](#overpimpledymfoam-overset-meshes) | `PIMPLE` |
 | `vela` | `overSimpleFoam` | steady incompressible SIMPLE on overset meshes (inverseDistance or cellVolumeWeight stencil); see [below](#oversimplefoam-overset-meshes) | `SIMPLE` |
+| `vela` | `surfactantFoam`, `sphereSurfactantFoam`, `liquidFilmFoam` | finite-area solvers on the area mesh of `constant/faMesh`: surfactant transport on a surface, a thin liquid film driven by gravity and surface tension; see [finite-area.md](finite-area.md) | `faSolution` |
 
 ```bash
 vela -case path/to/pitzDaily        # application simpleFoam -> SIMPLE
@@ -207,6 +208,13 @@ controlDict `deltaT`, `endTime`, `writeControl` (`timeStep`, `runTime`,
 Relaxation on the final PIMPLE outer iteration uses only `<name>Final`
 factors (regex keys and `default` included), so it is unrelaxed unless such
 a factor is given. This matches OpenFOAM v1912 and current OpenFOAM-dev.
+
+Steady (SIMPLE) runs whose `ddtSchemes` is not `steadyState` (for example
+`default Euler;` in rhoSimpleFoam's injectorPipe tutorial) keep the time
+derivative of the turbulence equations and of `scalarTransport`, as v1912's
+models do: with `deltaT 1` it acts as a relaxation towards the previous
+iteration's values (`rho` of compressible solvers as the previous iteration
+left it). The flow equations of the SIMPLE solvers have no time derivative.
 
 ## Moving meshes
 
@@ -531,7 +539,12 @@ attachment point in the body frame) were matched to round-off against v1912
 on probe cases. The mesh points follow the body with the same
 inner/outer-distance weight as `sixDoFRigidBodyMotion`, the rotation
 interpolated by quaternion slerp; points on `fixedValue` patches of
-`pointDisplacement` keep their values. The joint state (`q`, `qDot`,
+`pointDisplacement` keep their values. `symmetryPlane` patches (both rigid
+body solvers, serial runs) take the mean of each point's displacement and
+its mirror image, patch by patch in patch order, and points on the edges of
+symmetry planes then get the combined constraint (sliding along the line
+where two planes meet, fixed where three do), as v1912's
+constrainDisplacement (DTCHullMoving). The joint state (`q`, `qDot`,
 `qDdot`) is written to `<time>/uniform/rigidBodyMotionState` and read on a
 restart.
 
@@ -1448,10 +1461,32 @@ the `PtLosses`, `force`, `moment` and `partialVolume` objectives (`force` has no
 its coefficient, `moment` does, as in v1912), `adjointLaminar` with a
 laminar primal, `adjointSpalartAllmaras` with a `SpalartAllmaras` primal
 (either wall distance method), the
-`surfacePoints`, `volumetricBSplines`, `volumetricBSplinesFI` and
-`multiple` sensitivity types with `adjointMeshMovementSolver` (`ma` is
-created as zero with fixed-value patches when the case has no `0/ma`). Other
-objectives, sensitivity types (`Bezier`, `BezierFI`, `surface`),
+`surface`, `surfacePoints`, `volumetricBSplines`, `volumetricBSplinesFI`,
+`Bezier`, `BezierFI` and `multiple` sensitivity types with `adjointMeshMovementSolver`
+(`ma` is created as zero with fixed-value patches when the case has no
+`0/ma`). The Bezier types read `optimisationDict/Bezier` (`nBezier`,
+`confineX/Y/Zmovement`) and the `dxidXj_<i>` point tensor fields of the
+start time; `BezierFI` solves `laplacian(m) = 0` for each free design
+variable (solver `m`, `dxdbSolver { iters; tolerance; }`, default 1000 and
+1e-7) with `m = dx/db` on the sensitivity patches, and both write
+`optimisation/<type>Derivatives/` one row per free design variable
+(`cp + direction*nBezier`), as v1912 does. `surface` writes the face sensitivities
+`faceSensNormal<solver>(E)SI` (and `faceSensVec`, `faceSensNormalVec` with
+`writeAllSurfaceFiles`), with the objectives' d(Sf)/dx term summed at the
+patch points and averaged back to the faces as v1912 does
+(`writeGeometricInfo` is refused). Primal field averaging
+(`solutionControls { averaging { average true; startIter N; } }`) keeps
+running means of `U`, `p`, `phi`, `nuTilda` and `nut` from iteration
+`startIter` of every primal solve (written as `<name>Mean`); the adjoint,
+the sensitivities and the printed objective (`<objective>Mean<solver>`
+file) use them, as in v1912, also in the optimisation loop, where the
+line-search merit is the mean objective. As in v1912 the scheme names then
+follow the mean field names (`div(-phiMean,Ua)`, `grad(UMean)`), so a
+case's `div(-phi,Ua)` entry no longer applies. The ATC limiter takes
+`maskType faceCells` or `pointCells` (every cell touching a point of a
+`zeroATCPatchTypes` patch) and `nSmooth` passes of v1912's localMin and
+average smoother. Other
+objectives, shape optimisation with Bezier,
 cylindrical morphing boxes, adjoint turbulence models, several
 primal solvers (multi-point runs), `adjointWallVelocityLowRe`,
 `adjointOutletVelocityFlux` and `adjointZeroInlet` are refused.
@@ -1510,6 +1545,10 @@ damped update active) and `SR1` match to 1e-10, as do three cycles with
 an Armijo line search (bisection, and quadratic steps with rejected trials). With the sbend tutorial's own
 solver settings the converged sensitivity map agrees to 1.4e-5 (the linear
 solvers differ, see [Linear solvers](numerics.md#linear-solvers-fvsolution)).
+
+The library's utilities (`vela writeMorpherCPs`, `vela
+writeActiveDesignVariables`, `vela computeSensitivities`) are described in
+[utilities.md](utilities.md#adjoint-optimisation-utilities).
 
 ## nonNewtonianIcoFoam
 

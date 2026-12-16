@@ -15,6 +15,7 @@
 
 #include "vela/core/tensor.hpp"
 #include "vela/io/dictionary.hpp"
+#include "vela/io/writer.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 
 namespace vela::solvers::adjoint {
@@ -96,9 +97,26 @@ private:
     std::vector<Vec3> paramCoords_;
 };
 
+// Writes a box's control points as optimisation/controlPoints/<box>cpsBsplines
+// <time>.csv and constant/controlPoints/<box>cpsBsplines<time> (master only).
+void writeControlPoints(const std::string& caseDir, const VolBSplinesBox& box, const std::string& timeName,
+                        const NumberFormat& num, const io::WriteOptions& o);
+
+// Writes a point field (pointScalarField with nComponents 1, else
+// pointVectorField) as the adjoint library does: the values in the internal
+// field and calculated boundaries (empty patches stay empty). `patches`
+// holds (name, type) in mesh order.
+void writePointField(const std::string& timeDir, const std::string& timeName, const std::string& name,
+                     const std::vector<double>& values, int nComponents,
+                     const std::vector<std::pair<std::string, std::string>>& patches, const io::WriteOptions& o);
+
 // derivatives of a face's centre, area vector and unit normal along the
 // point derivatives pd (deltaBoundary::makeFaceCentresAndAreas_d).
 void faceCentreAndAreaDerivatives(const std::vector<Vec3>& p, const std::vector<Tensor>& pd, Tensor& dCf, Tensor& dSf,
                                   Tensor& dnf);
+// The same along one derivative vector per point (the vectorField overload,
+// whose operation order differs from the tensor one).
+void faceCentreAndAreaDerivatives(const std::vector<Vec3>& p, const std::vector<Vec3>& pd, Vec3& dCf, Vec3& dSf,
+                                  Vec3& dnf);
 
 }  // namespace vela::solvers::adjoint

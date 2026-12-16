@@ -118,6 +118,7 @@ std::vector<ProcessorPatch> processorPatches(const PolyMesh& mesh, const io::Mes
             const label n = findPatch(mesh.patches[r].coupling.neighbourPatch);
             if (n < 0) throw std::runtime_error("patch " + refer + ": neighbourPatch not found");
             pp.tag = 1 + static_cast<int>(std::min(r, n));
+            pp.referPatch = r;
         }
         pp.neighbProcNo = static_cast<int>(d.get<label>("neighbProcNo"));
         const int my = static_cast<int>(d.get<label>("myProcNo"));

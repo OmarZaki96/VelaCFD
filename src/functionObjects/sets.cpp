@@ -25,6 +25,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vtk_xml.hpp"
+#include "vtp_surface.hpp"
 
 namespace vela::functionObjects {
 
@@ -294,10 +295,16 @@ TetCut tetCut(const PolyMesh& mesh, const MeshGeometry& geo, const Vec3& p0, con
     TetCut out;
     std::map<std::pair<label, label>, label> index;
     auto cutPoint = [&](label a, label b) {
+        const double da = dist(a), db = dist(b);
+        // A node on the plane is the cut point of all its edges.
+        if (da == 0)
+            b = a;
+        else if (db == 0)
+            a = b;
         const std::pair<label, label> key{std::min(a, b), std::max(a, b)};
         const auto it = index.find(key);
         if (it != index.end()) return it->second;
-        const double da = dist(a), db = dist(b), t = da / (da - db);
+        const double t = a == b ? 0.0 : da / (da - db);
         const label i = static_cast<label>(out.points.size());
         out.points.push_back(pos(a) + static_cast<scalar>(t) * (pos(b) - pos(a)));
         out.edges.push_back({a, b, t});
@@ -395,7 +402,58 @@ TetCut tetCut(const PolyMesh& mesh, const MeshGeometry& geo, const Vec3& p0, con
     for (const auto& t : out.triangles)
         sorted.triangles.push_back({newIndex[sz(t[0])], newIndex[sz(t[1])], newIndex[sz(t[2])]});
     sorted.cells = std::move(out.cells);
-    return sorted;
+    // OpenFOAM merges the cut points closer than 1e-6 of the mesh's
+    // bounding-box diagonal (each to the first in this order) and drops the
+    // triangles that collapse: cuts through mesh points that lie on the
+    // plane up to round-off.
+    const scalar big = std::numeric_limits<scalar>::max();
+    Vec3 lo{big, big, big}, hi{-big, -big, -big};
+    for (const Vec3& p : mesh.points) {
+        lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+        hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+    }
+    scalar box[6] = {-lo.x, -lo.y, -lo.z, hi.x, hi.y, hi.z};
+    parallel::max(box, 6);
+    const scalar tol = scalar(1e-6) * mag(Vec3{box[3] + box[0], box[4] + box[1], box[5] + box[2]});
+    const std::size_t nCut = sorted.points.size();
+    std::vector<label> rep(nCut);
+    std::vector<scalar> r(nCut);
+    bool merged = false;
+    for (std::size_t i = 0; i < nCut; ++i) {
+        r[i] = mag(sorted.points[i]);
+        rep[i] = static_cast<label>(i);
+        for (std::size_t j = i; j-- > 0 && r[i] - r[j] <= tol;) {
+            if (rep[j] == static_cast<label>(j) && mag(sorted.points[i] - sorted.points[j]) <= tol) {
+                rep[i] = static_cast<label>(j);
+                merged = true;
+            }
+        }
+    }
+    if (!merged) return sorted;
+    TetCut out2;
+    std::vector<label> idx(nCut, -1);
+    for (std::size_t i = 0; i < nCut; ++i)
+        if (rep[i] == static_cast<label>(i)) {
+            idx[i] = static_cast<label>(out2.points.size());
+            out2.points.push_back(sorted.points[i]);
+            out2.edges.push_back(sorted.edges[i]);
+        }
+    // A merged point takes the coordinates of the last triangle corner
+    // merged into it (collapsing triangles included), as OpenFOAM does.
+    for (const auto& t : sorted.triangles)
+        for (label i : t) {
+            const std::size_t m = sz(idx[sz(rep[sz(i)])]);
+            out2.points[m] = sorted.points[sz(i)];
+            out2.edges[m] = sorted.edges[sz(i)];
+        }
+    for (std::size_t k = 0; k < sorted.triangles.size(); ++k) {
+        const auto& t = sorted.triangles[k];
+        const label a = idx[sz(rep[sz(t[0])])], b = idx[sz(rep[sz(t[1])])], c = idx[sz(rep[sz(t[2])])];
+        if (a == b || b == c || a == c) continue;
+        out2.triangles.push_back({a, b, c});
+        out2.cells.push_back(sorted.cells[k]);
+    }
+    return out2;
 }
 
 namespace {}  // namespace
@@ -884,10 +942,27 @@ void Surfaces::build() {
     cellPoint_.reset();
     const fv::FvContext& ctx = host.context();
     const MeshGeometry& geo = ctx.mesh().hostGeometry();
+    // `store` (default from the function object's own `store`) keeps a
+    // surface on the registry for other function objects; `surfMeshStore`
+    // is v1912's deprecated form. Neither changes what is written.
+    dict_.findEntry("store");
     for (const io::Entry* e : surfaces.entries()) {
         if (!e->isDict()) continue;
         e->markUsed();
         const io::Dictionary& d = e->dict();
+        // v1912 drops a surface with `enabled false`: not sampled, not
+        // written, not counted.
+        if (!d.getOrDefault<bool>("enabled", true)) {
+            const auto markAll = [](const io::Dictionary& x, const auto& self) -> void {
+                for (const io::Entry* y : x.entries()) {
+                    y->markUsed();
+                    if (y->isDict()) self(y->dict(), self);
+                }
+            };
+            markAll(d, markAll);
+            continue;
+        }
+        d.findEntry("surfMeshStore");
         const std::string type = d.get<std::string>("type");
         if (type == "plane" || type == "cuttingPlane") {
             const std::string key = scope + "/surfaces/" + e->keyword();
@@ -951,7 +1026,7 @@ void Surfaces::build() {
                                                "writes the cut points on processor boundaries once per processor "
                                                "(OpenFOAM merges them)");
                 }
-                if (d.getOrDefault<bool>("store", false)) {
+                if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false))) {
                     Host::StoredSurface st;
                     st.cells = cut.cells;
                     for (const auto& t : cut.triangles) {
@@ -1028,7 +1103,7 @@ void Surfaces::build() {
                 cutPoints = std::move(keptPoints);
                 edgePoints = std::move(keptEdges);
             }
-            if (d.getOrDefault<bool>("store", false)) {
+            if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false))) {
                 Host::StoredSurface st;
                 st.cells = cells;
                 long long nTri = 0;
@@ -1085,10 +1160,11 @@ void Surfaces::build() {
             buildTriSurface(e->keyword(), d);
             continue;
         }
-        if (type != "patch") {
+        if (type != "patch" && type != "patchInternalField") {
             io::notices().ignored(
                 file, scope + "/surfaces/" + e->keyword(),
-                "surfaces: surface type " + type + " is not implemented (patch, plane) and is not written");
+                "surfaces: surface type " + type +
+                    " is not implemented (patch, patchInternalField, plane) and is not written");
             for (const io::Entry* x : d.entries()) x->markUsed();
             continue;
         }
@@ -1144,8 +1220,137 @@ void Surfaces::build() {
                 s.offsets.push_back(static_cast<label>(s.conn.size()));
             }
         }
-        s.faces.assign(faces);
+        if (type == "patchInternalField")
+            samplePatchInternal(s, faces, d);  // sets s.faces (cells) itself
+        else
+            s.faces.assign(faces);
         surfaces_.push_back(std::move(s));
+    }
+}
+
+// sampledPatchInternalField (OpenFOAM v1912): the patch's faces, each
+// sampled in the cell holding its face centre moved into the domain
+// (offsetMode normal: by `distance` against the face normal; uniform: by
+// `offset`), as mappedPatchBase's nearestCell sampling. Face values are
+// that cell's values. With interpolate, each cell is interpolated
+// (interpolationScheme) at the sample point of the last face mapped to it,
+// every face takes its cell's value, and the points average the faces
+// around them with inverse-distance weights.
+void Surfaces::samplePatchInternal(Surface& s, const std::vector<label>& faces, const io::Dictionary& d) {
+    Host& host = host_;
+    const PolyMesh& mesh = host.polyMesh();
+    const MeshGeometry geo = computeGeometry(mesh);  // PolyMesh numbering
+    const std::string mode = d.getOrDefault<std::string>("offsetMode", "normal");
+    scalar distance = 0;
+    Vec3 offset{};
+    if (mode == "normal") {
+        distance = d.get<scalar>("distance");
+    } else if (mode == "uniform") {
+        offset = d.get<Vec3>("offset");
+    } else {
+        io::refuse("functionObjects", d.path() + ": patchInternalField offsetMode " + mode +
+                                          " is not supported (normal, uniform)");
+    }
+    if (parallel::nRanks() > 1) io::refuse("functionObjects", d.path() + ": patchInternalField in decomposed runs");
+    const std::size_t nf = faces.size();
+    std::vector<Vec3> samples(nf);
+    std::vector<label> cells(nf, -1);
+    // The owner cell holds the sample for small offsets: check it first.
+    std::vector<label> cellFaceOff(static_cast<std::size_t>(mesh.nCells) + 1, 0), cellFaceList;
+    {
+        std::vector<char> want(static_cast<std::size_t>(mesh.nCells), 0);
+        for (label b : faces) want[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(mesh.nInternalFaces() + b)])] = 1;
+        const label nFaces = mesh.nFaces();
+        for (label f = 0; f < nFaces; ++f) {
+            if (want[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])])
+                ++cellFaceOff[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)]) + 1];
+            if (f < mesh.nInternalFaces() && want[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])])
+                ++cellFaceOff[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)]) + 1];
+        }
+        for (std::size_t c = 0; c < static_cast<std::size_t>(mesh.nCells); ++c) cellFaceOff[c + 1] += cellFaceOff[c];
+        cellFaceList.resize(static_cast<std::size_t>(cellFaceOff.back()));
+        std::vector<label> fill(cellFaceOff.begin(), cellFaceOff.end() - 1);
+        for (label f = 0; f < nFaces; ++f) {
+            const label o = mesh.owner[static_cast<std::size_t>(f)];
+            if (want[static_cast<std::size_t>(o)]) cellFaceList[static_cast<std::size_t>(fill[static_cast<std::size_t>(o)]++)] = f;
+            if (f < mesh.nInternalFaces()) {
+                const label n = mesh.neighbour[static_cast<std::size_t>(f)];
+                if (want[static_cast<std::size_t>(n)]) cellFaceList[static_cast<std::size_t>(fill[static_cast<std::size_t>(n)]++)] = f;
+            }
+        }
+    }
+    std::vector<Vec3> retry;
+    std::vector<std::size_t> retryAt;
+    for (std::size_t k = 0; k < nf; ++k) {
+        const label f = mesh.nInternalFaces() + faces[k];
+        const Vec3 Sf = geo.faceAreas[static_cast<std::size_t>(f)];
+        const Vec3 Cf = geo.faceCentres[static_cast<std::size_t>(f)];
+        const Vec3 x = mode == "normal" ? Cf - (distance / mag(Sf)) * Sf : Cf + offset;
+        samples[k] = x;
+        const label c = mesh.owner[static_cast<std::size_t>(f)];
+        bool inside = true;
+        for (label q = cellFaceOff[static_cast<std::size_t>(c)]; q < cellFaceOff[static_cast<std::size_t>(c) + 1] && inside; ++q) {
+            const label g = cellFaceList[static_cast<std::size_t>(q)];
+            const Vec3 Sg = geo.faceAreas[static_cast<std::size_t>(g)];
+            const scalar dd = dot(x - geo.faceCentres[static_cast<std::size_t>(g)], Sg);
+            const scalar tol = scalar(1e-12) * mag(Sg);
+            if (mesh.owner[static_cast<std::size_t>(g)] == c ? dd > -tol : dd < tol) inside = false;
+        }
+        if (inside) {
+            cells[k] = c;
+        } else {
+            retry.push_back(x);
+            retryAt.push_back(k);
+        }
+    }
+    if (!retry.empty()) {
+        const std::vector<label> found = findCells(host, retry);
+        for (std::size_t i = 0; i < retry.size(); ++i) cells[retryAt[i]] = found[i];
+    }
+    for (std::size_t k = 0; k < nf; ++k) {
+        if (cells[k] < 0)
+            throw std::runtime_error(d.path() + ": patchInternalField: a sample point lies outside the mesh");
+    }
+    if (!s.interpolate) {
+        s.onCells = true;
+        s.faces.assign(cells);
+        return;
+    }
+    // Last face per cell wins (v1912's reverse distribution into cells).
+    std::vector<label> lastFace(static_cast<std::size_t>(mesh.nCells), -1);
+    for (std::size_t k = 0; k < nf; ++k) lastFace[static_cast<std::size_t>(cells[k])] = static_cast<label>(k);
+    s.pifCell.resize(nf);
+    s.pifP.resize(3 * nf);
+    s.pifW.resize(4 * nf);
+    for (std::size_t k = 0; k < nf; ++k) {
+        const label c = cells[k];
+        const auto w = cellPoint_->weights(samples[static_cast<std::size_t>(lastFace[static_cast<std::size_t>(c)])], c);
+        s.pifCell[k] = w.cell;
+        for (int i = 0; i < 3; ++i) s.pifP[3 * k + static_cast<std::size_t>(i)] = w.p[i];
+        for (int i = 0; i < 4; ++i) s.pifW[4 * k + static_cast<std::size_t>(i)] = w.w[i];
+    }
+    // Inverse-distance face-to-point weights over the surface's faces.
+    const std::size_t np = s.points.size();
+    std::vector<std::vector<std::pair<label, scalar>>> around(np);
+    label start = 0;
+    for (std::size_t k = 0; k < nf; ++k) {
+        const label end = s.offsets[k];
+        const Vec3 Cf = s.centres[k];
+        for (label q = start; q < end; ++q) {
+            const std::size_t lp = static_cast<std::size_t>(s.conn[static_cast<std::size_t>(q)]);
+            around[lp].push_back({static_cast<label>(k), scalar(1) / mag(Cf - s.geomPoints[lp])});
+        }
+        start = end;
+    }
+    s.pifPointOffsets.assign(1, 0);
+    for (std::size_t p = 0; p < np; ++p) {
+        scalar sum = 0;
+        for (const auto& fw : around[p]) sum += fw.second;
+        for (const auto& fw : around[p]) {
+            s.pifPointFaces.push_back(fw.first);
+            s.pifPointWeights.push_back(fw.second / sum);
+        }
+        s.pifPointOffsets.push_back(static_cast<label>(s.pifPointFaces.size()));
     }
 }
 
@@ -1309,25 +1514,19 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
     st.cells = cells;
     st.nFaces = static_cast<long long>(cells.size());
     s.faces.assign(cells);
-    if (d.getOrDefault<bool>("store", false)) host.functionObjectSurfaces[name_ + "." + name] = std::move(st);
+    if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false)))
+        host.functionObjectSurfaces[name_ + "." + name] = std::move(st);
     surfaces_.push_back(std::move(s));
 }
 
+// XML PolyData writer: see vtp_surface.hpp.
+
 namespace {
-
-// XML PolyData (.vtp) as OpenFOAM v1912's vtk surface writer: Float32
-// points and values, Int32 polygons, six numbers to a line in ascii, one
-// base64 block (8-byte size, then the data) in binary.
-struct VtpArray {
-    std::string name;
-    std::size_t nc;
-    std::vector<double> values;
-};
-
 template <class T>
 void writeVtpData(std::ostream& os, const std::vector<T>& v, bool ascii, int P) {
     vtkxml::writeData(os, v, ascii, P);
 }
+}  // namespace
 
 void writeVtp(const fs::path& path, const std::string& timeName, double time, int P, bool ascii,
               const std::vector<Vec3>& points, const std::vector<label>& conn, const std::vector<label>& offsets,
@@ -1376,6 +1575,8 @@ void writeVtp(const fs::path& path, const std::string& timeName, double time, in
     }
     os << "    </Piece>\n  </PolyData>\n</VTKFile>\n";
 }
+
+namespace {
 
 // Every processor's part, in processor order (as one list on all of them).
 template <class T>
@@ -1475,6 +1676,41 @@ void Surfaces::write() {
                     node(ep.a, a);
                     node(ep.b, b);
                     for (std::size_t c = 0; c < nc; ++c) r[3 + c] = a[c] + ep.t * (b[c] - a[c]);
+                }
+            } else if (s.interpolate && !s.pifCell.empty()) {
+                // patchInternalField: the faces' interpolated cell values,
+                // averaged to the points.
+                const PolyMesh& mesh = host_.polyMesh();
+                const std::size_t nf = s.pifCell.size();
+                std::vector<double> fv(nf * nc);
+                const std::vector<scalar> sc = sfld ? sfld->internalToHost() : std::vector<scalar>{};
+                const std::vector<Vec3> vc = vfld ? vfld->internalToHost() : std::vector<Vec3>{};
+                for (std::size_t k = 0; k < nf; ++k) {
+                    CellPointInterpolation::Weights w;
+                    w.cell = s.pifCell[k];
+                    for (int i = 0; i < 3; ++i) w.p[i] = s.pifP[3 * k + static_cast<std::size_t>(i)];
+                    for (int i = 0; i < 4; ++i) w.w[i] = s.pifW[4 * k + static_cast<std::size_t>(i)];
+                    if (sfld) {
+                        fv[k] = static_cast<double>(CellPointInterpolation::interpolate(w, sc, sPts));
+                    } else {
+                        const Vec3 v = CellPointInterpolation::interpolate(w, vc, vPts);
+                        fv[3 * k] = v.x;
+                        fv[3 * k + 1] = v.y;
+                        fv[3 * k + 2] = v.z;
+                    }
+                }
+                for (label k = 0; k < n; ++k) {
+                    const std::size_t p = static_cast<std::size_t>(s.points[static_cast<std::size_t>(k)]);
+                    double* r = rows.data() + static_cast<std::size_t>(k) * width;
+                    r[0] = mesh.points[p].x;
+                    r[1] = mesh.points[p].y;
+                    r[2] = mesh.points[p].z;
+                    for (label q = s.pifPointOffsets[static_cast<std::size_t>(k)];
+                         q < s.pifPointOffsets[static_cast<std::size_t>(k) + 1]; ++q) {
+                        const std::size_t f = static_cast<std::size_t>(s.pifPointFaces[static_cast<std::size_t>(q)]);
+                        const double wq = static_cast<double>(s.pifPointWeights[static_cast<std::size_t>(q)]);
+                        for (std::size_t c = 0; c < nc; ++c) r[3 + c] += wq * fv[f * nc + c];
+                    }
                 }
             } else if (s.interpolate) {
                 const PolyMesh& mesh = host_.polyMesh();

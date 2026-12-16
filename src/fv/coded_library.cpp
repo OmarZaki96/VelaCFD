@@ -178,7 +178,7 @@ EntryFunction load(const Source& src, std::ostream& log) {
     const std::string source = generateSource(src);
     const std::string cxx = compiler();
     const std::string flags = "-std=c++17 -O2 -fPIC -shared";
-    const std::string key = hex(fnv1a(std::string(apiHeaderText) + abiHeaderText + source + cxx + flags));
+    const std::string key = hex(fnv1a(apiHeaderText + abiHeaderText + source + cxx + flags));
     const fs::path dir = fs::path(src.caseDir) / "dynamicCode" / src.name;
     const fs::path lib = dir / ("lib" + src.name + "_" + key + ".so");
     if (auto it = loaded.find(lib.string()); it != loaded.end()) return it->second;

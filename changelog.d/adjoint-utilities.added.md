@@ -1,0 +1,1 @@
+- `vela writeMorpherCPs`, `vela writeActiveDesignVariables` and `vela computeSensitivities`: the adjoint optimisation utilities of OpenFOAM v1912 (volumetric B-splines morphing boxes), validated against v1912 by `tests/adjoint/adjoint_utilities_validation.sh`.

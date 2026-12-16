@@ -274,6 +274,19 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
                 f.patches.push_back(std::move(p));
                 continue;
             }
+            // OpenFOAM 13 non-conformal couples run as cyclicAMI: the original
+            // patch's own condition applies only where OpenFOAM finds no
+            // overlap, which the AMI pair does not model.
+            if (pi.nonConformalAsAMI) {
+                if (pd)
+                    for (const std::string& k : pd->keys()) pd->findEntry(k);
+                PatchFieldData p;
+                p.name = pi.name;
+                p.type = "cyclicAMI";
+                p.dict.setText("type", "cyclicAMI");
+                f.patches.push_back(std::move(p));
+                continue;
+            }
             if (pi.type == "empty" && (!pd || !literal())) {
                 // A wildcard entry used this way counts as read.
                 if (pd)

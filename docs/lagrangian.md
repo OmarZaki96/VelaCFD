@@ -706,6 +706,28 @@ parcel state):
   `fixedValue`) sizes and OpenFOAM's random stream; the liquid density of
   the injected parcels and the parcel count `nParticle` from the injected
   mass, as OpenFOAM;
+- `injectedParticleInjection` (`cloud`, `positionOffset`,
+  `ignoreOutOfBounds`; parcel basis `fixed`): replays an injectedParticle
+  cloud (the output of the `extractEulerianParticles` function object, in
+  the start-time directory, `coordinates` or the older `positions` form)
+  one parcel per particle at its recorded time, position, velocity and
+  diameter, as the vofToLagrangian tutorials. As v1912, a particle's volume
+  is `d^3 pi/16`, `massTotal` becomes that volume total times `rho0`, the
+  average parcel mass counts the particles before the last time only, and
+  reading the cloud sets the particle-id counter to its `particleCount`.
+  The particle lists are written with the cloud and read back on restart.
+  Not in decomposed runs yet;
+- `injectedParticleDistributionInjection` (`cloud`, `positionOffset`,
+  `binWidth`, `parcelsPerInjector`, `resampleSize`,
+  `applyDistributionMassTotal`): one injector per tag of an injectedParticle
+  cloud (tags with one particle, or all at one time, are dropped), each
+  injecting at its mean volume flow rate between its first and last
+  particle, at `resampleSize` positions and velocities drawn from its
+  particles and with diameters from a piecewise-linear distribution of its
+  particles binned by `binWidth`, OpenFOAM's random stream throughout
+  (vofToLagrangian/lagrangianDistributionInjection). A restart is refused:
+  v1912 cannot read back the size distributions it writes. Not in
+  decomposed runs yet;
 - each step the parcel's liquid properties (Cp, density, surface tension,
   viscosity) at its temperature and pressure, the boiling-point limit of
   the temperature, the diameter rescaled with the density change;

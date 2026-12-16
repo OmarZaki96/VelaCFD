@@ -83,6 +83,9 @@ struct Couplings {
         std::vector<label> donorOffsets{0};
         std::vector<label> donorFaces;
         std::vector<char> ownCell;  // per local face: below lowWeightCorrection
+        // cyclicPeriodicAMI: per donor, the shift of the periodic image the
+        // overlap was found with (empty otherwise; see donorPointShift).
+        std::vector<Vec3> donorPointShift;
     };
     std::vector<SplitAmi> splitAmi;
 
