@@ -791,16 +791,35 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
         // -fields: the volume fields of the start time, as OpenFOAM 13
         // lists them while reading (IOobjectList order per class).
         if (fields) {
-            if (regions.size() != 1) io::refuse(kTool, "fields with couples between regions");
-            for (const NcCouple& c : couples)
-                if (c.mapped) io::refuse(kTool, "fields with nonConformalMappedWall couples");
             std::cout << "Reading geometric fields\n\n";
-            const fs::path tdir = root / start.name / regions[0]->path;
-            for (const auto& [name, fc] : foundationFields(tdir))
-                if (kindOf(fc.second) != FieldKind::vol)
-                    io::refuse(kTool, (tdir / fc.first).string() + ": " + fc.second + " (only volume fields yet)");
-            printFoundationFieldReads(tdir, regions[0]->extras.patches);
-            std::cout << "\n";
+            // Per region; with several regions each line carries the
+            // region's padded name, and so does the closing line.
+            std::size_t width = 0;
+            for (const auto& rg : regions) width = std::max(width, rg->name.size());
+            ++width;
+            for (const auto& rg : regions) {
+                const fs::path tdir = root / start.name / rg->path;
+                for (const auto& [name, fc] : foundationFields(tdir))
+                    if (kindOf(fc.second) != FieldKind::vol)
+                        io::refuse(kTool, (tdir / fc.first).string() + ": " + fc.second + " (only volume fields yet)");
+                std::ostringstream os;
+                std::streambuf* old = std::cout.rdbuf(os.rdbuf());
+                try {
+                    printFoundationFieldReads(tdir, rg->extras.patches);
+                } catch (...) {
+                    std::cout.rdbuf(old);
+                    throw;
+                }
+                std::cout.rdbuf(old);
+                if (regions.size() == 1) {
+                    std::cout << os.str();
+                } else {
+                    const std::string prefix = rg->name + std::string(width - rg->name.size(), ' ');
+                    std::istringstream in(os.str());
+                    for (std::string line; std::getline(in, line);) std::cout << prefix << line << "\n";
+                }
+            }
+            std::cout << (regions.size() == 1 ? std::string() : std::string(width, ' ')) << "\n";
         }
 
         for (const CoupleSpec& c : specs) {
@@ -821,6 +840,8 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
         };
         for (auto& rgp : regions) {
             Region& rg = *rgp;
+            // (OpenFOAM 13's Time sets the output precision to writePrecision)
+            rg.log.precision(wo.precision);
             for (const auto& [k, side] : rg.ncPatches) {
                 NcCouple& cpl = couples[k];
                 if (cpl.intersected) continue;
@@ -1042,16 +1063,29 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
                         if (auto it = ncOf.find(pn); it != ncOf.end()) {
                             const auto [k, side] = it->second;
                             const io::Dictionary& pfs = specs[k].patchFields[static_cast<std::size_t>(side)];
+                            const auto& ncFaces = couples[k].faces[static_cast<std::size_t>(side)];
                             if (pfs.isDict(name)) {
-                                // fanPressureJump only (its OpenFOAM 13 form).
+                                // The entry as OpenFOAM 13 constructs and
+                                // writes it on the patch's stitched faces.
                                 pd.dict = pfs.subDict(name);
                                 pd.type = wordOf(pd.dict, "type", where + ": patch " + pn);
-                                if (pd.type != "fanPressureJump" || nc != 1)
-                                    io::refuse(kTool, where + ": patch " + pn + ": patch field type " + pd.type);
-                                const label n =
-                                    static_cast<label>(couples[k].faces[static_cast<std::size_t>(side)].size());
-                                writtenForm(pd, std::vector<double>(static_cast<std::size_t>(n), 0.0), nc, n, side == 0,
-                                            mwo, where + ": patch " + pn, kTool);
+                                if (const io::Entry* v = pd.dict.findEntry("value", false, false)) {
+                                    pd.hasValue = true;
+                                    pd.valueUniform = false;
+                                    pd.value = io::readPatchEntry(pd.dict, "value", nc, ncFaces.size());
+                                    (void)v;
+                                }
+                                std::vector<double> pi;
+                                for (label f : ncFaces) {
+                                    const label c = mesh.owner[static_cast<std::size_t>(f)];
+                                    for (int q = 0; q < nc; ++q)
+                                        pi.push_back(internal[static_cast<std::size_t>(c * nc + q)]);
+                                }
+                                writtenForm(pd, pi, nc, static_cast<label>(ncFaces.size()), side == 0, mwo,
+                                            where + ": patch " + pn, kTool);
+                            } else if (type == "nonConformalMappedWall") {
+                                // (a calculated field whose values OpenFOAM 13 leaves as constructed)
+                                io::refuse(kTool, where + ": patch " + pn + " without a patchFields entry");
                             }
                         }
                         o.patches.push_back(std::move(pd));

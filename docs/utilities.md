@@ -1421,13 +1421,17 @@ stitched mesh's non-conformal faces are stored in
   the start time are listed as OpenFOAM 13 reads them and written back in
   OpenFOAM 13's form (Function1 entries as dictionaries, values at the
   mesh's precision): the new patches get `nonConformalCyclic` and
-  `nonConformalError`, or a side's `patchFields` entry (fanPressureJump:
-  the jump and its jumpTable or fanCurve on the owner side only). Without
-  it fields are not touched.
+  `nonConformalError`, or a side's `patchFields` entry written as
+  OpenFOAM 13 constructs it on the stitched faces (fanPressureJump: the
+  jump and its jumpTable or fanCurve on the owner side only); a mapped wall
+  needs an entry for every field. With several regions each region's
+  fields are listed under its name. Without it fields are not touched.
+- The log's numbers follow writePrecision, as OpenFOAM 13's Time sets the
+  output precision.
 
-Not supported: `-fields` with mapped walls or several regions, patch
-fields other than fanPressureJump in `patchFields`, surface and point
-fields, transformed mapped walls, `-parallel`, original patches that touch a cyclic patch (OpenFOAM 13
+Not supported: a mapped wall without a `patchFields` entry for a field
+(with `-fields`), surface and point fields, transformed mapped walls,
+`-parallel`, original patches that touch a cyclic patch (OpenFOAM 13
 synchronises the boundary edges across it; the impeller tutorial), angles
 with units, a projected volume fraction over 0.3 (OpenFOAM 13 warns).
 
@@ -1439,15 +1443,16 @@ with units, a projected volume fraction over 0.3 (OpenFOAM 13 warns).
 `-noOverwrite`, two couples from a dictionary along a split interface, a
 30 degree sector with a plain and a rotational couple, `fields yes` with
 a fanPressureJump couple and a uniformTotalPressure table, three region
-meshes with a cyclic couple and mapped walls) and compares the
+meshes with a cyclic couple, mapped walls, fields and writePrecision 8)
+and compares the
 mesh files, polyFaces and the log (cut at the intersection's cpu time)
 with stored OpenFOAM 13 output; a must-fail control shifts one side of
 the curved interface. The OpenFOAM 13 tutorials mixerVessel2D
 (incompressibleFluid and multiphaseEuler), oscillatingInlet, ballValve
 (incompressibleFluid and compressibleVoF), rotatingCube,
 mixerVesselHorizontal2D, mixerVesselHorizontal2DParticles,
-annularThermalMixer, notchedRoller (three regions) and TJunctionFan
-(`fields yes`) give identical meshes, polyFaces and logs.
+annularThermalMixer, notchedRoller (three regions), TJunctionFan and
+misalignedDuct (`fields yes`, the latter with two regions) give identical meshes, polyFaces and logs.
 
 ## surfaceConvert
 

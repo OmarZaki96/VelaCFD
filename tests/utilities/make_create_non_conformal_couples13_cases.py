@@ -23,7 +23,9 @@ not match: blockMesh leaves them as two patches.
           neighbour's by reference)
   regions three region meshes (blockMesh -region): a cyclic couple inside
           the fluid region, then nonConformalMappedWall couples between
-          the regions, the rod's bottom patch coupled to two regions
+          the regions, the rod's bottom patch coupled to two regions;
+          `fields yes` (each region's T, the mapped sides' patchFields),
+          writePrecision 8 (the log's numbers follow it)
 
 Cases with region meshes also get a file `regions` with the regions'
 names, one per line, each built by blockMesh -region.
@@ -52,7 +54,7 @@ deltaT          0.25;
 writeControl    timeStep;
 writeInterval   1;
 writeFormat     %s;
-writePrecision  6;
+writePrecision  %d;
 writeCompression off;
 timeFormat      general;
 timePrecision   6;
@@ -382,7 +384,26 @@ def regionsCase(shift):
     r = rod.block((0, 3), (1, 1.3), (0, 0.3), (7, 2, 3))
     walls(rod, r, ("x0", "x1", "y1", "z0", "z1"))
     rod.face("rodBottom", "wall", r, "y0")
-    d = HEADER % "createNonConformalCouplesDict" + """fields no;
+    zg = ["type zeroGradient"]
+    files = {
+        "fluid": {"T": fieldFile("volScalarField", "T", "[0 0 0 1 0 0 0]", "uniform 300", [
+            ("inlet", ["type fixedValue", "value uniform 310"]), ("walls", zg), ("aRight", zg), ("bLeft", zg),
+            ("fluidRight", zg), ("fluidTop", zg)])},
+        "solid": {"T": fieldFile("volScalarField", "T", "[0 0 0 1 0 0 0]", "uniform 0.12345678912", [
+            ("walls", zg), ("solidLeft", zg), ("solidTop", zg)])},
+        "rod": {"T": fieldFile("volScalarField", "T", "[0 0 0 1 0 0 0]", "uniform 320", [
+            ("walls", zg), ("rodBottom", zg)])},
+    }
+    mapped = """
+            patchFields
+            {
+                T
+                {
+                    type        fixedValue;
+                    value       uniform 305;
+                }
+            }"""
+    d = HEADER % "createNonConformalCouplesDict" + """fields yes;
 
 nonConformalCouples
 {
@@ -394,14 +415,32 @@ nonConformalCouples
 
     fluidSolid
     {
-        regions         (fluid solid);
-        patches         (fluidRight solidLeft);
+        owner
+        {
+            region      fluid;
+            patch       fluidRight;%s
+        }
+
+        neighbour
+        {
+            region      solid;
+            patch       solidLeft;%s
+        }
     }
 
     rodFluid
     {
-        regions         (rod fluid);
-        patches         (rodBottom fluidTop);
+        owner
+        {
+            region      rod;
+            patch       rodBottom;%s
+        }
+
+        neighbour
+        {
+            region      fluid;
+            patch       fluidTop;%s
+        }
     }
 
     rodSolid
@@ -409,7 +448,7 @@ nonConformalCouples
         owner
         {
             region      rod;
-            patch       rodBottom;
+            patch       rodBottom;%s
         }
 
         neighbour
@@ -417,11 +456,16 @@ nonConformalCouples
             region      solid;
             patch       solidTop;
             name        solidUnderRod;
+
+            patchFields
+            {
+                $../../../rodFluid/neighbour/patchFields;
+            }
         }
     }
 }
-"""
-    return {"fluid": fluid, "solid": solid, "rod": rod}, "ascii", [], d
+""" % ((mapped,) * 5)
+    return {"fluid": fluid, "solid": solid, "rod": rod}, "ascii", [], d, files
 
 
 CASES = {"curved": curved, "slab2d": slab2d, "dict": dictCase, "rotational": rotational,
@@ -437,7 +481,7 @@ def main():
         os.makedirs(os.path.join(c, "system"), exist_ok=True)
         os.makedirs(os.path.join(c, "constant"), exist_ok=True)
         with open(os.path.join(c, "system", "controlDict"), "w") as f:
-            f.write(CONTROL % fmt)
+            f.write(CONTROL % (fmt, 8 if name == "regions" else 6))
         if isinstance(m, dict):
             for region, rm in m.items():
                 os.makedirs(os.path.join(c, "system", region), exist_ok=True)
@@ -453,6 +497,12 @@ def main():
             with open(os.path.join(c, "system", "createNonConformalCouplesDict"), "w") as f:
                 f.write(ncDict)
         for name0, text in (rest[0] if rest else {}).items():
+            if isinstance(text, dict):  # a region's fields
+                os.makedirs(os.path.join(c, "0", name0), exist_ok=True)
+                for fname, ftext in text.items():
+                    with open(os.path.join(c, "0", name0, fname), "w") as f:
+                        f.write(ftext)
+                continue
             os.makedirs(os.path.join(c, "0"), exist_ok=True)
             with open(os.path.join(c, "0", name0), "w") as f:
                 f.write(text)

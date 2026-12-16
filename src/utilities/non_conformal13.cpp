@@ -1309,9 +1309,10 @@ Part sumParts(const std::vector<Part>& ps) {
     return r;
 }
 
-std::string fmtG(double v) {
+// A number at the log's precision (OpenFOAM 13: writePrecision).
+std::string fmtG(std::streamsize precision, double v) {
     std::ostringstream s;
-    s.precision(6);
+    s.precision(precision);
     s << v;
     return s.str();
 }
@@ -1721,16 +1722,18 @@ void Intersection::update(const Patch& src, const std::vector<V3>& srcN, const P
             for (double x : v) s += x;
             return v.empty() ? 0.0 : s / static_cast<double>(v.size());
         };
-        log << in2 << "Source min/average/max coverage = " << fmtG(gMin(srcCoverage)) << '/'
-            << fmtG(srcCoupleArea / srcArea) << '/' << fmtG(gMax(srcCoverage)) << "\n"
-            << in2 << "Target min/average/max coverage = " << fmtG(gMin(tgtCoverage)) << '/'
-            << fmtG(tgtCoupleArea / tgtArea) << '/' << fmtG(gMax(tgtCoverage)) << "\n"
-            << in2 << "Source average openness/error/depth/angle = " << fmtG(gAvg(openness)) << '/' << fmtG(gAvg(error))
-            << '/' << fmtG(gAvg(depth)) << '/' << fmtG(gAvg(angle)) << "\n"
-            << in2 << "Source max openness/error/depth/angle = " << fmtG(gMax(openness)) << '/' << fmtG(gMax(error))
-            << '/' << fmtG(gMax(depth)) << '/' << fmtG(gMax(angle)) << "\n";
+        log << in2 << "Source min/average/max coverage = " << fmtG(log.precision(), gMin(srcCoverage)) << '/'
+            << fmtG(log.precision(), srcCoupleArea / srcArea) << '/' << fmtG(log.precision(), gMax(srcCoverage)) << "\n"
+            << in2 << "Target min/average/max coverage = " << fmtG(log.precision(), gMin(tgtCoverage)) << '/'
+            << fmtG(log.precision(), tgtCoupleArea / tgtArea) << '/' << fmtG(log.precision(), gMax(tgtCoverage)) << "\n"
+            << in2 << "Source average openness/error/depth/angle = " << fmtG(log.precision(), gAvg(openness)) << '/'
+            << fmtG(log.precision(), gAvg(error)) << '/' << fmtG(log.precision(), gAvg(depth)) << '/'
+            << fmtG(log.precision(), gAvg(angle)) << "\n"
+            << in2 << "Source max openness/error/depth/angle = " << fmtG(log.precision(), gMax(openness)) << '/'
+            << fmtG(log.precision(), gMax(error)) << '/' << fmtG(log.precision(), gMax(depth)) << '/'
+            << fmtG(log.precision(), gMax(angle)) << "\n";
         log << in2 << nCouples << " couplings calculated in "
-            << fmtG(static_cast<double>(std::clock() - t0) / CLOCKS_PER_SEC) << "s\n";
+            << fmtG(log.precision(), static_cast<double>(std::clock() - t0) / CLOCKS_PER_SEC) << "s\n";
     } else {
         log << in2 << "No couplings found\n";
     }

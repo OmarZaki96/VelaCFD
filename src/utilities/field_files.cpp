@@ -990,7 +990,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         pd.valueInPlace = true;
         return;
     }
-    if (io::foundationDialect() && (t == "totalPressure" || t == "prghTotalPressure")) {
+    if (io::foundationDialect() && (t == "totalPressure" || t == "prghTotalPressure" || t == "entrainmentPressure")) {
         // OpenFOAM 13 dynamicPressure::write: rho, psi, gamma (as read,
         // default 1), p0, value (p0 if none); totalPressure then writes U
         // and phi if different, and the Prgh form its rho once more.
@@ -1009,9 +1009,12 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         out.set("p0", d.lookupStream("p0"));
         if (has("value")) out.set("value", d.lookupStream("value"));
         io::Dictionary after;
+        // (entrainmentPressure: phi only)
         for (const char* k : {"U", "phi"})
             if (const io::Entry* e = d.findEntry(k, false, false))
-                if (!(e->isStream() && e->stream().size() == 1 && e->stream()[0].isWord(k))) after.set(k, e->stream());
+                if (!(t == "entrainmentPressure" && std::string(k) == "U") &&
+                    !(e->isStream() && e->stream().size() == 1 && e->stream()[0].isWord(k)))
+                    after.set(k, e->stream());
         d = std::move(out);
         if (!v.empty()) setValue(v);
         for (const io::Entry* e : after.entries()) d.set(e->keyword(), e->stream());
