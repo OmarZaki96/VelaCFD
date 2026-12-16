@@ -366,6 +366,13 @@ script = "tests/utilities/extrude_mesh13_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "refineMesh13"
+title = "refineMesh on OpenFOAM 13 cases (zone generators in sequence, coordinates e1/e2/e3, geometric fallback, cellSet, cellZone, hexRef8, -all) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/refine_mesh13_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "subsetMesh13"
 title = "subsetMesh -noFields on OpenFOAM 13 cases (subsetMeshDict zone generator, -cellZone, -cellSet, overwrite default) against stored OpenFOAM 13 output"
 shard = "utilities"

@@ -40,7 +40,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela mergeMeshes` | mergeMeshes | done (no coupled patches) |
 | `vela reconstructParMesh` | reconstructParMesh | done (no processorCyclic patches) |
 | `vela renumberMesh` | renumberMesh | done (default CuthillMcKee method, serial) |
-| `vela refineMesh` | refineMesh | done (global coordinates; not hexRef8 three-direction refinement) |
+| `vela refineMesh` | refineMesh | done (global coordinates; OpenFOAM 13 zones and fieldBased; not cuts through vertices) |
 | `vela setAlphaField` | setAlphaField | done (planar cut faces) |
 | `vela surfaceFeatureExtract` | surfaceFeatureExtract | done (extractFromSurface; triangulated STL and OBJ) |
 | `vela surfaceFeatures` | surfaceFeatures (OpenFOAM 13) | done (STL and OBJ; not geometricTestOnly, closeness, VTK) |
@@ -2829,12 +2829,16 @@ global`, `globalCoeffs`, `directions`, `useHexTopology`, `geometricCut`):
   OpenFOAM, it takes every cell and point as level 0, so meshes refined
   before (with hanging points) are refined again the same way.
 
+Topological cuts take cells that are not hexahedra (next to cells split
+before) through the geometric cut, as OpenFOAM's hexCellLooper does. A
+shared edge takes the cut of the last cell in OpenFOAM's visiting order.
+
 Refused: cells that are not hexahedra in a hexRef8 refinement (OpenFOAM
 cuts them with the cell loopers), `patchLocal` and
-`fieldBased` coordinate systems, `writeMesh true`, non-hexahedral cells
-for topological cuts, cuts OpenFOAM resolves in further iterations
-(neighbouring cells cutting a shared edge at different places, planes
-passing close to a vertex), coupled and wedge patches, `-parallel`.
+`fieldBased` coordinate systems, `writeMesh true`, cuts OpenFOAM resolves
+in further iterations (a cell cutting a shared edge more than 0.1 times the
+edge length, as a weight, from an earlier cut; planes passing close to a
+vertex), coupled and wedge patches, `-parallel`.
 
 ### Validation
 
@@ -2845,10 +2849,50 @@ rotated coordinate system, a new time, 17-digit points, `-all` and no
 dictionary; hexRef8 refinements of 3-D cavities (shuffled, graded, with
 zones, `tan3` and `geometricCut true`), the same again on the refined mesh,
 no dictionary and `-all` on 3-D, and a refused set with non-hexahedra; then replays every tutorial Allrun that calls refineMesh
-(34 calls identical, including DTCHull, boatAndPropeller, the throttles
+(42 calls identical, including DTCHull, boatAndPropeller, the throttles
 discInReversedVortexFlow and the three hexRef8 calls of throttle3D; the
-fieldBased, wedge and near-vertex calls are refused). Every file of the case must hold the same
+wedge calls of nozzleFlow2D and one near-vertex call of boatAndPropeller
+are refused). Every file of the case must hold the same
 tokens. A must-fail control refines another cellSet.
+
+### OpenFOAM 13 cases
+
+```bash
+vela refineMesh [-case <dir>] [-dict <file>] [-all] [-noOverwrite]
+```
+
+On a Foundation case refineMesh follows OpenFOAM 13: the mesh is
+overwritten unless `-noOverwrite` (`-overwrite` prints the deprecation
+note), and `system/refineMeshDict` selects the cells with `set`, `zone` (a
+zone generator dictionary or a cellZone name) or `zones` (zone generators
+refined one after the other, each on the mesh the previous one left). The
+coordinates come from the zone's own `coordinates` dictionary, else the
+top-level one (`type global` with `e1`, `e2` and `directions` among `e1
+e2 e3`, e3 = e1 x e2 normalised, applied in the order e3, e1, e2; or `type
+fieldBased` with vectorIOFields of the start time). `useHexTopology` and
+`geometricCut` default to false. The log is OpenFOAM 13's (Read mesh
+counts, edge statistics with only the directions that have edges, the
+cells refined per zone, the global coordinate system, the cell count
+before and after); no refinedCells set or cellMap is written, and a cell
+zone keeps only the cells that kept their label (OpenFOAM 13 maps zones
+through the cell map, where added cells have no master). Cell centres for
+geometric cuts use OpenFOAM 13's face centres (triangles weighted by their
+projected area); split faces are queued per loop as OpenFOAM 13's loop
+map orders them.
+
+Refused besides the above: `hexRef8 yes` (refinement level files),
+existing refinement level files, non-empty face and point zones,
+`-region` and `-mesh`.
+
+The `refineMesh13` gate (`tests/utilities/refine_mesh13_validation.sh`)
+compares the log and mesh files with stored OpenFOAM 13 output for zone
+generators in sequence (the second cutting cells next to split ones),
+a geometricCut zone with `-noOverwrite`, a cellSet with a tilted e1 and
+`-overwrite`, a blockMesh cellZone, hexRef8 and `-all` on 3-D and 2-D
+meshes; a must-fail control lengthens the first box. Every OpenFOAM 13
+tutorial call matches (throttle, wave, wave3D, floatingObjectWaves,
+DTCHull, the first sector step); the later sector steps need cuts through
+existing vertices and are refused.
 
 ## setAlphaField
 
