@@ -465,7 +465,7 @@ void IncompressibleSolver::setupBulkSurfactant() {
     if (!cp || cp->kind() != fv::MixedPatchField<scalar>::Kind::fixedGradient)
         io::refuse("interfaceTracking", "C on the free-surface patch must be fixedGradient (soluble surfactant)");
     const bool fresh = !io::fileExists(case_.dataDir() + "/" + startTimeName_ + "/uniform/time");
-    auto patchValues = [this, pi, cp, fresh]() {
+    auto patchValues = [this, cp, fresh]() {
         fv::volScalarField& C = *surfactantC_;
         if (surfactantCIndex_ != time_->timeIndex()) {
             if (surfactantCIndex_ < 0 && fresh) {
