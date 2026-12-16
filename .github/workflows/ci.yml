@@ -91,8 +91,8 @@ jobs:
     # pulling the multi-GB nvidia/cuda container, which can exhaust runner disk.
     name: CUDA backend (compile only, CUDA ${{ matrix.cuda }})
     runs-on: ubuntu-24.04
-    # A cold-cache build of the whole tree takes ~25-30 min with -j 2.
-    timeout-minutes: 45
+    # A build of the whole tree takes 38-45 min with -j 2 (Dec 2026).
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
