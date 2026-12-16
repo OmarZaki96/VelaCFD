@@ -7464,12 +7464,6 @@ void KinematicCloud::info() const {
         log_ << "    Injector " << in.name << ":\n"
              << "      - parcels added               = " << in.parcelsAddedTotal << "\n"
              << "      - mass introduced             = " << num(in.massInjected) << "\n";
-    // v1912 InjectionModelList holds an unnamed NoInjection model when the
-    // injectionModels dictionary is empty, and it reports like any other.
-    if (injectors_.empty())
-        log_ << "    Injector :\n"
-             << "      - parcels added               = 0\n"
-             << "      - mass introduced             = 0\n";
     log_ << "    Parcel fate: system (number, mass)\n"
          << "      - escape                      = " << escapedParcels_ << ", " << num(escapedMass_.total()) << "\n";
     for (std::size_t i = 0; i < groupNames_.size(); ++i) {
