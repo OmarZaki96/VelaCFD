@@ -10,6 +10,7 @@
 # (3 processors): blockMesh (a patch in two groups), setFields from
 # alpha.water.orig, decomposePar -cellProc (prghTotalPressure,
 # fixedFluxPressure, empty patch lists, cellProc, linked 0/uniform), a
+# reconstructPar with no time beyond 0 (OpenFOAM 13 selects constant/), a
 # copied later time, reconstructPar, reconstructPar -newTimes,
 # reconstructPar -withZero -fields '(U T)' -rm, decomposePar -force
 # -copyZero, decomposePar -force -noFields.
@@ -52,6 +53,8 @@ steps() {
     (cd "$c" && "${V[@]}" decomposePar -cellProc > log.decompose 2>&1)
     python3 "$HERE/case_bundle.py" "$c" "$o/decompose" .
     logBody "$c" log.decompose > "$o/decompose.log"
+    (cd "$c" && "${V[@]}" reconstructPar > log.constant 2>&1)
+    logBody "$c" log.constant > "$o/constant.log"
     for p in "$c"/processor*; do cp -rL "$p/0" "$p/0.5"; done
     (cd "$c" && "${V[@]}" reconstructPar > log.reconstruct 2>&1)
     python3 "$HERE/case_bundle.py" "$c" "$o/reconstruct" 0.5
@@ -68,7 +71,7 @@ steps() {
     python3 "$HERE/case_bundle.py" "$c" "$o/noFields" .
     logBody "$c" log.noFields > "$o/noFields.log"
 }
-STEPS="mesh setFields setFields.log decompose decompose.log reconstruct reconstruct.log newTimes.log rm rm.log
+STEPS="mesh setFields setFields.log decompose decompose.log constant.log reconstruct reconstruct.log newTimes.log rm rm.log
 copyZero copyZero.log noFields noFields.log"
 
 rm -rf "$WORK/cases"

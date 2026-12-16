@@ -622,7 +622,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         // Fields.
         const std::vector<std::string> libNames = controlDictLibNames(root, a.caseDir);
         for (const std::string& t : selectTimes(a.caseDir, control, a.latest, a.noZero, a.time)) {
-            std::cout << (of13 ? "Time = " + t + "s\n\n" : "\nTime = " + t + "\n\n");
+            std::cout << (of13 ? "Time = " + t + (t == "constant" ? "" : "s") + "\n\n" : "\nTime = " + t + "\n\n");
             const fs::path tdir = root / t;
             setFunction1Time(t == "constant" ? 0.0 : std::stod(t));
             const auto fields = fieldsIn(tdir, true);
@@ -1175,10 +1175,15 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
         }
         if (of13) {
             if (a.constant) io::refuse(tool, "-constant (OpenFOAM 13 time selection with constant/)");
+            // OpenFOAM 13 selects constant/ when no time is selected
+            // (timeSelector::select0), so its "No times selected" never
+            // fires.
             if (times.empty()) {
-                std::cout << "--> FOAM Warning : \n    From function int main(int, char**)\n    in file "
-                             "reconstructPar.C at line 271\n    No times selected\n\n";
-                return 1;
+                std::cout << "--> FOAM Warning : \n    From function static Foam::instantList "
+                             "Foam::timeSelector::select0(Foam::Time&, const Foam::argList&)\n    in file "
+                             "db/Time/timeSelector.C at line 269\n    No time specified or available, "
+                             "selecting 'constant'\n";
+                times.push_back("constant");
             }
             if (a.newTimes) {
                 std::vector<std::string> keep;
@@ -1196,7 +1201,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
         if (times.empty()) std::cout << "No times selected\n";
         for (const std::string& t : times) {
             if (a.newTimes && fs::is_directory(root / t, ec)) continue;
-            std::cout << (of13 ? "Time = " + t + "s\n\n" : "\nTime = " + t + "\n\n");
+            std::cout << (of13 ? "Time = " + t + (t == "constant" ? "" : "s") + "\n\n" : "\nTime = " + t + "\n\n");
             const fs::path tdir = root / t;
             setFunction1Time(t == "constant" ? 0.0 : std::stod(t));
             // (OpenFOAM 13 makes the time directory with its first field.)
