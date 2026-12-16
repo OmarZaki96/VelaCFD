@@ -205,7 +205,15 @@ MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
         // condition, which the included faces reproduce (zero relative
         // flux, U = Omega x r). Other patches are excluded faces.
         std::vector<bool> foundationRotating;
+        // OpenFOAM 13 MRFnoSlip sets Omega x r on every face of its patch
+        // (MRFPatchField::makeAbsolute), in the zone named by MRFZoneName or
+        // the only zone, also on faces whose cells are outside the zone.
+        std::vector<bool> foundationAllFaces;
         if (io::foundationDialect()) {
+            label nZones = 0;
+            for (const io::Entry* ze : dict_.entries())
+                if (ze->isDict()) ++nZones;
+            foundationAllFaces.assign(pm.patches.size(), false);
             foundationRotating.assign(pm.patches.size(), false);
             const fs::path ufile = fs::path(host.caseDir) / host.startTime / "U";
             io::ParseOptions po;
@@ -219,6 +227,10 @@ MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
                     for (std::size_t k = 0; !pd && k < keys.size(); ++k)
                         if (matchesAny({keys[k]}, pn)) pd = bf->findDict(keys[k]);
                     foundationRotating[pi] = pd && pd->getOrDefault<std::string>("type", "") == "MRFnoSlip";
+                    if (foundationRotating[pi]) {
+                        const std::string zname = pd->getOrDefault<std::string>("MRFZoneName", "");
+                        foundationAllFaces[pi] = zname.empty() ? nZones == 1 : zname == z->name;
+                    }
                 }
             }
         }
@@ -245,9 +257,13 @@ MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
                                  (!foundationRotating.empty() && !foundationRotating[static_cast<std::size_t>(pi)]);
             const label fvStart = fm.patches()[static_cast<std::size_t>(pi)].start;
             std::vector<label> local;
+            const bool allFaces = !foundationAllFaces.empty() && foundationAllFaces[static_cast<std::size_t>(pi)];
             for (label k = 0; k < p.size; ++k) {
                 const label f = p.start + k;
-                if (!inZone[pm.owner[f]]) continue;
+                if (!inZone[pm.owner[f]]) {
+                    if (allFaces) local.push_back(k);  // wall velocity only
+                    continue;
+                }
                 if (exclude) {
                     excluded.push_back(fvStart + k);
                 } else {

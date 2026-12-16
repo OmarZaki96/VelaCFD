@@ -684,6 +684,40 @@ PatchFieldSpec<scalar> needValueSpec(const FvContext& ctx, label patchi, PatchFi
 }
 }  // namespace
 
+EntrainmentPressurePatchField::EntrainmentPressurePatchField(const FvContext& ctx, label patchi,
+                                                             const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, needValueSpec(ctx, patchi, spec, "entrainmentPressure"),
+                              "entrainmentPressure") {
+    const io::Dictionary& d = *spec.dict;
+    toDevice(p0_, readPatchValues<scalar>(d, "p0", size_), size_);
+    rhoName_ = word(d, "rho", "rho");
+    phiName_ = word(d, "phi", "phi");
+    if (d.found("psi") && word(d, "psi", "none") != "none")
+        throw std::runtime_error("patch " + patchName(ctx, patchi) +
+                                 ": entrainmentPressure with psi (high-speed form) is not implemented yet");
+    if (const io::Entry* e = d.findEntry("gamma")) e->markUsed();
+}
+
+void EntrainmentPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0) return;
+    const FieldRegistry& r = ctx_.registry();
+    const bool mass = r.massFlux(phiName_);
+    const scalar* rho = r.scalarField(rhoName_) ? patchValues(rhoName_) : nullptr;
+    if (mass && !rho) return;  // keeps its value until the density is registered
+    const scalar* phi = patchFlux(args, phiName_);
+    const FvMeshView m = ctx_.mesh().view();
+    const label s0 = start_;
+    const scalar* p0 = p0_.data();
+    scalar* out = refValue().data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            scalar un = phi[i] / m.magSf[s0 + i];
+            if (mass) un /= rho[i];
+            const scalar k = scalar(0.5) * (un < 0 ? un : scalar(0)) * (un < 0 ? -un : un);
+            out[i] = p0[i] + (rho ? rho[i] : scalar(1)) * k;
+        });
+}
+
 CopiedFixedValuePatchField::CopiedFixedValuePatchField(const FvContext& ctx, label patchi,
                                                        const PatchFieldSpec<scalar>& spec)
     : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, needValueSpec(ctx, patchi, spec, "copiedFixedValue"),

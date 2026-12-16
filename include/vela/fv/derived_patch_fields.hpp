@@ -201,6 +201,21 @@ private:
 
 // copiedFixedValue (reactingEulerFoam): the boundary values of another
 // registered field (sourceFieldName), copied at each update.
+// entrainmentPressure (OpenFOAM 13): fixed value p0 + rho 0.5 negPart(Un)
+// |Un| with Un = phi/|Sf| (divided by the face density for a mass flux);
+// without the density for a kinematic pressure (no registered `rho` and a
+// volumetric flux).
+class EntrainmentPressurePatchField : public MixedPatchField<scalar> {
+public:
+    EntrainmentPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    Array<scalar> p0_;
+    std::string rhoName_, phiName_;
+};
+
 class CopiedFixedValuePatchField : public MixedPatchField<scalar> {
 public:
     CopiedFixedValuePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);

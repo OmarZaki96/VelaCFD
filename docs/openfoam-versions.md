@@ -370,6 +370,12 @@ and mixerSRF match to 5e-11):
 - OpenFOAM 13's `freestreamVelocity` blends by the mean of the face and
   cell velocities; its normal gradient (in every version) comes from the
   mixed coefficients, not from the stored face value.
+- `MRFnoSlip` sets Omega x r on every face of its patch (zone named by
+  `MRFZoneName`, or the only zone), also where the patch leaves the
+  zone's cells.
+- `entrainmentPressure`: a fixed value p0 + 0.5 negPart(Un) |Un| (times
+  the face density for a pressure in Pa; the `psi` high-speed form is
+  refused).
 - The flux correction ddtCorr uses OpenFOAM 13's face velocity Uf (rhoUf
   in `fluid`), whose flux is the absolute flux, on every face (v1912
   zeroes it on the zone faces), and none on a run's first step; this
@@ -379,7 +385,10 @@ and mixerSRF match to 5e-11):
   the start of an MRF run, which changes a free stream whose file value
   differs from its cells (not the tutorials' case); the kEpsilon
   mixerVessel2DMRF tutorials differ in epsilon at four wall cells
-  (incompressibleFluid 7e-5, fluid 8e-4 after one step).
+  (incompressibleFluid 7e-5, fluid 8e-4 after one step); simpleRushtonMRF
+  runs (steady PIMPLE with several correctors is run as SIMPLE) and one
+  velocity component differs at 240 cells next to the stirrer even with
+  single correctors.
 
 ### Mapped patches (OpenFOAM Foundation)
 
