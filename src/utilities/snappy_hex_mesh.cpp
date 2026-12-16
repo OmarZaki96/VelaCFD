@@ -240,10 +240,41 @@ Vec3 lineNearest(const Vec3& a, const Vec3& b, const Vec3& p) {
 }
 
 void buildSurfaceTree(const Shape& sh);
+bool& of13Mode();
 
 // treeDataPrimitivePatch::findIntersection for triangle ti on start-end.
+// OpenFOAM 13 caches the triangle bounding boxes (treeDataTriSurface with
+// cacheBb) and so first rejects segments whose ends lie beyond the same
+// side of the triangle's box (treeBoundBox::posBits), which drops segments
+// running along the plane of a box side.
 bool triSegment(const Shape& s, label ti, const Vec3& start, const Vec3& end, Vec3& pt) {
     const auto& f = s.tf[static_cast<std::size_t>(ti)];
+    if (of13Mode()) {
+        const Vec3& a = s.tp[static_cast<std::size_t>(f[0])];
+        const Vec3& b = s.tp[static_cast<std::size_t>(f[1])];
+        const Vec3& c = s.tp[static_cast<std::size_t>(f[2])];
+        const Vec3 lo{std::min(std::min(a.x, b.x), c.x), std::min(std::min(a.y, b.y), c.y),
+                      std::min(std::min(a.z, b.z), c.z)};
+        const Vec3 hi{std::max(std::max(a.x, b.x), c.x), std::max(std::max(a.y, b.y), c.y),
+                      std::max(std::max(a.z, b.z), c.z)};
+        auto posBits = [&](const Vec3& q) {
+            unsigned bits = 0;
+            if (q.x < lo.x)
+                bits |= 1u;
+            else if (q.x > hi.x)
+                bits |= 2u;
+            if (q.y < lo.y)
+                bits |= 4u;
+            else if (q.y > hi.y)
+                bits |= 8u;
+            if (q.z < lo.z)
+                bits |= 16u;
+            else if (q.z > hi.z)
+                bits |= 32u;
+            return bits;
+        };
+        if ((posBits(start) & posBits(end)) != 0) return false;
+    }
     double t;
     return triIntersect(s.tp[static_cast<std::size_t>(f[0])], s.tp[static_cast<std::size_t>(f[1])],
                         s.tp[static_cast<std::size_t>(f[2])], start, end - start, s.tol, pt, t) &&

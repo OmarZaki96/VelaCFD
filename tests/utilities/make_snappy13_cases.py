@@ -89,7 +89,7 @@ def bipyramid():
     return split(upper), split(lower), ring, top, bot
 
 
-def stl(solids):
+def stl(solids, fmt="%.9g"):
     s = ""
     for name, tris in solids:
         s += "solid %s\n" % name
@@ -100,7 +100,7 @@ def stl(solids):
             m = math.sqrt(sum(x * x for x in n)) or 1
             s += "  facet normal %.9g %.9g %.9g\n    outer loop\n" % tuple(x / m for x in n)
             for p in (a, b, c):
-                s += "      vertex %.9g %.9g %.9g\n" % p
+                s += "      vertex " + " ".join(fmt % x for x in p) + "\n"
             s += "    endloop\n  endfacet\n"
         s += "endsolid %s\n" % name
     return s
@@ -244,6 +244,38 @@ def span_case(root):
           "mergeTolerance 1e-6;\n")
 
 
+def tangent_case(root):
+    """A cylinder whose vertex line at angle 0 lies on a column of cell-centre
+    lines that round-off puts an ulp outside it (castellation only): the
+    segments hit the side triangles within the intersection tolerance, but
+    OpenFOAM 13 rejects them on the triangles' cached bounding boxes."""
+    common(root, (-0.55, -0.55, -1), (0.55, 0.55, 1.1), (11, 11, 5))
+    r, n, z0, z1 = 0.5, 50, -0.4, 0.75
+    ring = lambda z: [(r * math.cos(2 * math.pi * k / n), r * math.sin(2 * math.pi * k / n), z) for k in range(n)]
+    lo, hi = ring(z0), ring(z1)
+    side, caps = [], []
+    for k in range(n):
+        m = (k + 1) % n
+        side += [(lo[k], lo[m], hi[m]), (lo[k], hi[m], hi[k])]
+        caps += [((0, 0, z0), lo[m], lo[k]), ((0, 0, z1), hi[k], hi[m])]
+    os.makedirs(f"{root}/constant/geometry", exist_ok=True)
+    with open(f"{root}/constant/geometry/can.stl", "w") as f:
+        f.write(stl([("side", side), ("caps", caps)]))
+    write(f"{root}/system/snappyHexMeshDict",
+          "#includeEtc \"caseDicts/mesh/generation/snappyHexMeshDict.cfg\"\n\n"
+          "castellatedMesh true;\nsnap            false;\naddLayers       false;\n\n"
+          "geometry\n{\n    can\n    {\n        type triSurface;\n        file \"can.stl\";\n    }\n};\n\n"
+          "castellatedMeshControls\n{\n    maxLocalCells 100000;\n    maxGlobalCells 2000000;\n"
+          "    minRefinementCells 0;\n    nCellsBetweenLevels 1;\n\n    features\n    (\n    );\n\n"
+          "    refinementSurfaces\n    {\n        can\n        {\n            level (1 1);\n        }\n    }\n\n"
+          "    resolveFeatureAngle 30;\n\n    refinementRegions\n    {\n    }\n\n"
+          "    insidePoint (-0.52 -0.51 -0.93);\n}\n\n"
+          "snapControls\n{\n}\n\naddLayersControls\n{\n    layers\n    {\n    }\n\n"
+          "    relativeSizes true;\n    expansionRatio 1.2;\n    finalLayerThickness 0.5;\n"
+          "    minThickness 1e-3;\n}\n\nmeshQualityControls\n{\n    #include \"meshQualityDict\"\n}\n\n"
+          "mergeTolerance 1e-6;\n")
+
+
 def main():
     out = sys.argv[1]
     control = len(sys.argv) > 2 and sys.argv[2] == "control"
@@ -256,6 +288,7 @@ def main():
         surface_case(os.path.join(out, "surfaceLayers"), False, snap="implicit", layers=True)
         analytic_case(os.path.join(out, "analyticLayers"), snap=True, layers=True)
         span_case(os.path.join(out, "span"))
+        tangent_case(os.path.join(out, "tangent"))
 
 
 if __name__ == "__main__":

@@ -3763,15 +3763,18 @@ down) and the starting mesh's cell size. Feature-edge refinement follows the
 edges with OpenFOAM 13's particle tracking (its hit thresholds, locating
 from the cell centre through each tet, the remaining edge fraction scaling
 each track), which decides the cells passed where an edge runs along mesh
-faces. `distance` regions, `outsidePoints`, named (zoned) surfaces, faceZones in the
+faces. Surface intersection tests first reject segments beyond one side of
+a triangle's bounding box, as OpenFOAM 13's cached triangle boxes do.
+`distance` regions, `outsidePoints`, named (zoned) surfaces, faceZones in the
 background mesh and background cells that are not hexahedra (the DTC hull
 after refineMesh)
-are refused on OpenFOAM 13 cases for now. The flange, pipe and
+are refused on OpenFOAM 13 cases for now. The flange, pipe, cyclone and
 iglooWithFridges tutorials (castellation, snapping and layers) are identical
 (log and files); the `snappyHexMesh13` gate
-(`tests/utilities/snappy_hex_mesh13_validation.sh`) compares eight synthetic
-cases (three castellated, one of them with span regions after feature
-refinement along mesh faces, three snapped,
+(`tests/utilities/snappy_hex_mesh13_validation.sh`) compares nine synthetic
+cases (four castellated, one of them with span regions after feature
+refinement along mesh faces and one with cell-centre lines grazing a
+cylinder, three snapped,
 two with layers) with stored
 OpenFOAM 13 output.
 
