@@ -619,10 +619,27 @@ wall's normal out of the end points' normals. OpenFOAM
 starts the two end control points about 6e-12 off the face centres for
 reasons not matched, which is the 1e-8.
 
-Only two-dimensional surfaces with uniform spacing, `motionDir` (not
-`normalMotionDir`), empty `fixedFreeSurfacePatches`, laminar Newtonian
-flow and the
-velocityLaplacian motion solver; other set-ups are refused with
+Closed surfaces and `normalMotionDir` (the `contaminatedDroplet2D`
+tutorial) use OpenFOAM's finite-area geometry: point and edge normals,
+curvature, least-squares surface gradients (made once, as in v1912, and not
+updated when the surface moves), control points that move along the face
+normals and start from a volume-conserving offset, and points placed by a
+least-squares plane fit through the neighbouring control points. With
+`surfactantProperties` the surface concentration `Cs` is solved on the
+surface and, for a soluble surfactant, the bulk concentration `C` in the
+liquid (fixed gradient on the surface from adsorption and desorption); the
+surface tension follows `Cs`. Run the tutorial's `makePerturbation` step
+with OpenFOAM, or `tests/solvers/droplet_perturbation.py` and one
+`moveDynamicMesh` step. The tutorial's `skewCorrected linear`
+interpolation and convection are taken as `linear` (with notices). Checked against v1912
+over 25 steps (about 1e-12, gate interfaceSurfactant), with and without
+surfactant; v1912 itself goes unstable on this tutorial at about 1.4 ms,
+and VelaCFD diverges at the same step.
+
+Only two-dimensional surfaces, empty `fixedFreeSurfacePatches`, laminar
+Newtonian flow and the velocityLaplacian motion solver; on the finite-area
+path also no `smoothing`, `rigidFreeSurface`, contact-angle file or
+non-reflecting patches; other set-ups are refused with
 `[interfaceTracking]`. A restart continues as OpenFOAM's does: the
 surface velocity `Us` and the control points start afresh (OpenFOAM does
 not read them back), and with `backward` the previous levels `U_0`, `Uf_0`

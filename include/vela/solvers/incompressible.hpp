@@ -747,6 +747,12 @@ protected:
     std::unique_ptr<fv::MeshMotion> motion_;
     std::unique_ptr<LaplacianMotion> laplacianMotion_;  // Laplacian motion solvers
     std::unique_ptr<InterfaceTracking> interfaceTracking_;  // interfaceTrackingFvMesh
+    // Its bulk surfactant concentration C (a soluble surfactant), solved in
+    // the mesh update.
+    std::unique_ptr<fv::volScalarField> surfactantC_;
+    io::FieldData surfactantCData_;
+    long long surfactantCIndex_ = -1;
+    void setupBulkSurfactant();
     // dynamicMultiMotionSolverFvMesh: per part, its Laplacian solver (null
     // for a solid body).
     std::vector<std::unique_ptr<LaplacianMotion>> partMotions_;
