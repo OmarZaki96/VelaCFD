@@ -29,7 +29,6 @@
 #include <vector>
 
 #include "vela/core/config.hpp"
-#include "vela/core/exec.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
@@ -664,7 +663,8 @@ public:
         int premixed = notPremixed;
         scalar stoic = 0;
         // A pure mixture's properties in device memory, read in place by
-        // forCells/forFaces (null for mixtures).
+        // forThermoCells/forThermoFaces (thermo/thermo_kernels.hpp); null
+        // for mixtures.
         const ThermoProperties* pureDev = nullptr;
         VELA_HD ThermoProperties at(const scalar* const* Y, label i) const {
             if (premixed == homogeneousMixture) return homogeneousMix(species, Y[0][i]);
@@ -674,39 +674,6 @@ public:
         }
         VELA_HD ThermoProperties cell(label c) const { return at(Yc, c); }
         VELA_HD ThermoProperties face(label b) const { return at(Yb, b); }
-        // Runs body(c, properties) for cells [0, n) (Faces: boundary faces
-        // b0 + [0, n)) on the device. A pure mixture gets its own kernel
-        // that reads the properties in place: copying the large
-        // ThermoProperties into each thread, as cell(c) does, spills to
-        // local memory on the GPU.
-        template <class Body>
-        void forCells(label n, Body body) const {
-            if (pureDev) {
-                const ThermoProperties* pp = pureDev;
-                parallel_for(n, VELA_LAMBDA(label c) { body(c, *pp); });
-            } else {
-                const MixtureView mv = *this;
-                parallel_for(
-                    n, VELA_LAMBDA(label c) {
-                        const ThermoProperties tp = mv.at(mv.Yc, c);
-                        body(c, tp);
-                    });
-            }
-        }
-        template <class Body>
-        void forFaces(label b0, label n, Body body) const {
-            if (pureDev) {
-                const ThermoProperties* pp = pureDev;
-                parallel_for(n, VELA_LAMBDA(label k) { body(b0 + k, *pp); });
-            } else {
-                const MixtureView mv = *this;
-                parallel_for(
-                    n, VELA_LAMBDA(label k) {
-                        const ThermoProperties tp = mv.at(mv.Yb, b0 + k);
-                        body(b0 + k, tp);
-                    });
-            }
-        }
         // The unburnt gas (OpenFOAM cellReactants / patchFaceReactants):
         // homogeneous the reactants, inhomogeneous mixture(ft, 1).
         VELA_HD ThermoProperties reactantsAt(const scalar* const* Y, label i) const {
