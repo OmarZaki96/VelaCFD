@@ -76,8 +76,11 @@ energy equation in h or e, continuity, RAS and LES turbulence with
     the continuity equation and `dpdt`.
   - `U = HbyA + rAU reconstruct((phig -+ flux)/rhorAUf)` with the flux of
     the relaxed `p_rgh`.
-- **Time schemes**: Euler and backward (Crank-Nicolson and local time
-  stepping are refused for these solvers).
+- **Time schemes**: Euler and backward; buoyantPimpleFoam also
+  `CrankNicolson <ocCoeff>` (as rhoPimpleFoam, with `ddt(p_rgh)` keeping its
+  own `ddt0` apart from `dpdt`'s `ddt0(p)`; restarts read them back). Local
+  time stepping is refused, and Crank-Nicolson in the other buoyant solvers
+  and fluid regions.
 
 The building blocks (`BuoyantSolver::correctPressureBuoyant`,
 `addEnergySource`, `pRghFromP`, and the rho solvers' momentum, energy,
@@ -385,12 +388,17 @@ where `kappaEff = Cp (alpha + alphat)` on the wall face. Give a `value`
 entry: OpenFOAM v1912 aborts without one (it evaluates the condition before
 the turbulence model exists); Vela starts from the cell values then.
 
+`lumpedMassWallTemperature` (the buoyantPimpleFoam hotRoom tutorial's
+ceiling) works outside multi-region cases too: a wall of lumped heat
+capacity `mass` `Cp` whose uniform temperature changes once per time step,
+at the first energy equation, by -Q/(mass Cp) deltaT with Q the sum of
+kappaEff snGrad(T) magSf over the patch (all processors); kappaMethod
+fluidThermo only.
+
 ## Not supported yet
 
 - Radiation models other than P1, fvDOM, viewFactor and solarLoad (see
   [above](#radiation)).
-- `lumpedMassWallTemperature` outside multi-region cases (see
-  [multi-region.md](multi-region.md)).
 - Non-Newtonian `transportModel`s in the Boussinesq solvers (refused).
 
 ## Validation
@@ -479,6 +487,7 @@ fluxes are pure round-off.
 | buoyantCavity | buoyantSimpleFoam buoyantCavity (10x40x4 cells), kOmegaSST, closed volume, iterations 21-25 | ~4e-7 |
 | hotRoomCompressible | buoyantPimpleFoam hotRoom (10x5x10 cells), kEpsilon, p level from the mass, 10 steps | ~2e-8 |
 | hotRoomCompressibleOuter | the same with 2 outer correctors and relaxation | ~4e-7 |
+| hotRoomCompressibleCN | hotRoomCompressible with `CrankNicolson 0.9` | ~3e-9 |
 | hotRoomBuoyantKEpsilon | hotRoomCompressible with buoyantKEpsilon (max k 0.37 against 0.026 with kEpsilon) | ~7e-9 |
 | hotRoomCompressibleRefined | hotRoomCompressible with the cells around the heater refined 2:1 (non-orthogonal, corrected schemes) | ~1e-8 |
 

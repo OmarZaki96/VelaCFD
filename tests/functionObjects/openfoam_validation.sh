@@ -165,6 +165,7 @@ newCase "$s" "$c"
 rm -rf "$c/0" && cp -r "$s/3" "$c/0" && rm -rf "$c/0/uniform"
 cp "$TUT/incompressible/simpleFoam/pitzDaily/system/fvSchemes" "$c/system/fvSchemes"
 fd -entry "divSchemes/div(phi,s)" -add "bounded Gauss limitedLinear 1" "$c/system/fvSchemes"
+fd -entry "divSchemes/div(lambVector)" -add "Gauss linear" "$c/system/fvSchemes"
 fd -entry 'solvers/"(U|k|epsilon|omega|f|v2|s)"' -add '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
 fd -entry endTime -set 10 "$c/system/controlDict"
 fd -entry writeInterval -set 5 "$c/system/controlDict"
@@ -204,6 +205,9 @@ setFunctions "$c" '
     gradp { type grad; libs ("libfieldFunctionObjects.so"); field p; writeControl writeTime; }
     gradU { type grad; libs ("libfieldFunctionObjects.so"); field U; writeControl writeTime; }
     divphi { type div; libs ("libfieldFunctionObjects.so"); field phi; writeControl writeTime; }
+    lambv { type lambVector; libs ("libfieldFunctionObjects.so"); field U; writeControl writeTime; }
+    divLamb { type div; libs ("libfieldFunctionObjects.so"); field lambVector; writeControl writeTime; }
+    avgDivLamb { type fieldAverage; libs ("libfieldFunctionObjects.so"); writeControl writeTime; fields ( lambVector { mean on; prime2Mean off; base time; } div(lambVector) { mean on; prime2Mean off; base time; } ); }
     lambda2 { type Lambda2; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
     centres { type writeCellCentres; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
     volumes { type writeCellVolumes; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
@@ -363,7 +367,7 @@ python3 "$HERE/../solvers/compare_fields.py" "$WORK/pitzDaily_vela/10" "$WORK/pi
     pStatic pTot Cp "total(p)_coeff" "mag(U)" "magSqr(U)" Ux Uy "grad(p)" "grad(U)" C Cx Cy V "add(p,k)" pmk \
     turbulenceProperties:k turbulenceProperties:epsilon turbulenceProperties:omega turbulenceProperties:nuTilda \
     turbulenceProperties:nut turbulenceProperties:nuEff turbulenceProperties:R turbulenceProperties:devReff \
-    turbulenceProperties:L turbulenceProperties:I || fail=1
+    turbulenceProperties:L turbulenceProperties:I lambVector "div(lambVector)" lambVectorMean "div(lambVector)Mean" || fail=1
 # Lambda2 against OpenFOAM's grad(U) (the v1912 package's eigenvalue
 # solver is off in part of the cells); div(phi) is round-off on both sides.
 python3 "$HERE/check_field_ops.py" "$WORK/pitzDaily_vela/10" "$WORK/pitzDaily/10" || fail=1
@@ -895,7 +899,8 @@ fi
 # fieldCoordinateSystemTransform, processorField, removeRegisteredObject,
 # proudmanAcousticPower, fluxSummary (faceZone flip maps, directions),
 # surfaceDistance (two objects share one field), blendingFactor,
-# nearWallFields, streamFunction (point field), vtkWrite (ascii and binary),
+# nearWallFields, streamFunction (point field), vtkWrite (ascii and binary,
+# fields by regular expression),
 # valueAverage (of fieldMinMax and surfaceFieldValue results, with a window).
 pm="$WORK/pitzDailyMod"
 newCase "$WORK/pitzDaily" "$pm"
@@ -926,6 +931,7 @@ setFunctions "$pm" '    mom { type momentum; libs ("libfieldFunctionObjects.so")
     sf { type streamFunction; libs ("libfieldFunctionObjects.so"); }
     vtk1 { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (U p k); format ascii; interpolate yes; writeIds yes; }
     vtk2 { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (p UNear); internal false; patches (inlet "(upper|lower)Wall"); }
+    vtk3 { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (p "(k|epsilon|omega)" "nu[tT].*" "UN.*"); format ascii; boundary false; }
     vavg1 { type valueAverage; libs ("libfieldFunctionObjects.so"); functionObject mmv; fields (max(p) min(p) max(mag(U)) bogus); window 1; }
     mmv { type fieldMinMax; libs ("libfieldFunctionObjects.so"); fields (p U); }
     vavg2 { type valueAverage; libs ("libfieldFunctionObjects.so"); functionObject mmv; fields (max(p) min(p) max(mag(U))); }
@@ -936,7 +942,8 @@ setFunctions "$pm" '    mom { type momentum; libs ("libfieldFunctionObjects.so")
     ca1 { type columnAverage; libs ("libfieldFunctionObjects.so"); patches (inlet); fields (p U); }
     ca2 { type columnAverage; libs ("libfieldFunctionObjects.so"); patches (upperWall); fields (k); }
     ens1 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U k UNear); }
-    ens2 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U); format binary; patches (inlet outlet); }'
+    ens2 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U); format binary; patches (inlet outlet); }
+    ens3 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields ("(k|epsilon|omega)" "UN.*"); format ascii; }'
 rm -rf "${pm}_vela" && cp -r "$pm" "${pm}_vela"
 (cd "$pm" && of simpleFoam -postProcess -time '1:' > log.postProcess 2>&1) || { echo "pitzDailyMod: failed"; exit 1; }
 echo "== pitzDaily limitFields, reference, momentum, randomise, columnAverage, ensightWrite (-postProcess)"
@@ -947,11 +954,11 @@ if "$BUILD/vela" -strict -postProcess -time '1:' -case "${pm}_vela" > "${pm}_vel
     python3 "$HERE/../solvers/compare_fields.py" "${pm}_vela/10" "$pm/10" 1e-9 p U k 'reference(p)' 'reference(U)' pr \
         'reference(k)' UL U:Transformed p:Transformed processorID pa:P_A pa:L_P surfaceDistance 'blendingFactor(k)' bU UNear pNear kN \
         streamFunction URandom kRandom 'ca1:columnAverage(p)' 'ca1:columnAverage(U)' 'ca2:columnAverage(k)' || fail=1
-    for d in ens1 ens2; do
+    for d in ens1 ens2 ens3; do
         echo "  ensightWrite $d:"
         python3 "$HERE/compare_ensight.py" "${pm}_vela/postProcessing/$d" "$pm/postProcessing/$d" 1e-6 || fail=1
     done
-    for d in vtk1 vtk2; do
+    for d in vtk1 vtk2 vtk3; do
         echo "  vtkWrite $d:"
         python3 "$HERE/compare_vtk.py" "${pm}_vela/postProcessing/$d" "$pm/postProcessing/$d" 1e-6 pitzDailyMod_vela pitzDailyMod ||
             fail=1
@@ -1575,8 +1582,10 @@ fi
 # wall, backward vtk tracks with the lid a plain patch (tracks stop there).
 # The tracks run edge to edge over the wall triangles, so a wrong lifeTime
 # cost or stopping rule changes the number of samples. Must-fail control:
-# lifeTime 99 instead of 100.
-for variant in wall patch; do
+# lifeTime 99 instead of 100. The subset variant seeds a random 100 of the
+# 240 faces (v1912 shuffles the faces with its Random(0)), with the set in
+# the old patchSeedCoeffs form beside an unused uniformCoeffs (motorBike).
+for variant in wall patch subset; do
     c="$WORK/cavityWallTracks_$variant"
     newCase "$TUT/incompressible/icoFoam/cavity/cavity" "$c"
     sed -i 's/(\([01]\) \([01]\) 0.1)/(\1 \2 0.4)/; s/(20 20 1) simpleGrading (1 1 1)/(12 10 6) simpleGrading (2 1 0.5)/' \
@@ -1604,6 +1613,11 @@ for variant in wall patch; do
         cloud wallTracks; interpolationScheme cellPoint;
         seedSampleSet { type patchSeed; patches (frontAndBack); axis xyz; maxPoints 1000; }
     }"
+    if [ "$variant" = subset ]; then
+        funcs=${funcs/'{ type patchSeed; patches (frontAndBack); axis xyz; maxPoints 1000; }'/'{ type patchSeed;
+            uniformCoeffs { axis x; start (0 0 0); end (1 1 1); nPoints 3; }
+            patchSeedCoeffs { patches (frontAndBack); axis xyz; maxPoints 100; } }'}
+    fi
     sed -i '/^functions/,$d' "$c/system/controlDict"
     printf 'functions\n{%s\n}\n' "$funcs" >> "$c/system/controlDict"
     rm -rf "${c}_vela" "${c}_control" && cp -r "$c" "${c}_vela" && cp -r "$c" "${c}_control"

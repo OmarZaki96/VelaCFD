@@ -123,8 +123,22 @@ other forces, injection models, size distributions and interaction models,
 the `particleTrap` cloud function and `particleCollector` with
 `removeCollected` (they change the parcels), other collision models, clouds that reach
 wedge or cyclic patches, cellPoint interpolation of `U` on meshes
-with wedge patches, the pre-v1706 `positions`-only cloud format and
-`-parallel`.
+with wedge patches and the pre-v1706 `positions`-only cloud format.
+
+Decomposed runs (`-parallel`) follow v1912's parallel clouds: a parcel that
+reaches a processor boundary finishes its step on the neighbouring
+processor (parcels pass on in ascending neighbour order until none is left
+moving), each processor draws from its own random numbers (seeded with
+its processor number), and the draws OpenFOAM makes on the master (cone
+directions, patch injection areas, the injection-count draw) are shared.
+A parcel injected at a point belongs to the highest-numbered processor
+that finds its cell. `cellPoint` interpolation adds the contributions of
+every processor to the points they share. The cloud summary and the
+spray penetration are those of the whole cloud. Pair collisions and MPPIC
+clouds are refused in decomposed runs for now, and so are
+`processorCyclic` patches. The gate case `aachenBombSpray` in
+`tests/parallel/parallel_validation.sh` compares a decomposed sprayFoam run
+parcel by parcel with OpenFOAM's on every processor.
 
 `patchPostProcessing` cloud functions write, at each write time,
 `postProcessing/lagrangian/<cloud>/<name>/<time>/<patch>.post` for each of
@@ -487,11 +501,24 @@ was extruded from. Supported so far:
   evaporated mass (zero without phase change);
 - `turbulence laminar` (`Cf`: surface shear against the gas next to the
   wall, wall shear `mu/(delta/3)` limited to 5000);
+- film inlet conditions: `inclinedFilmNusseltHeight` (`deltaf`) and
+  `inclinedFilmNusseltInletVelocity` (`Uf`) set the thickness and velocity
+  of a Nusselt film of mass flow per width `GammaMean + a sin(omega 2 pi d)`
+  (`Function1`s of time, `d` the distance along the inlet) under the
+  gravity along the wall, from the film's own density and viscosity next to
+  the inlet; `filmHeightInletVelocity` (`Uf`; `phi`, `rho`, `deltaf`) turns
+  the film flux through the inlet into a normal velocity,
+  `phi/(rho magSf deltaf)`. As in v1912 they update when the film builds its
+  momentum and thickness equations and evaluates `Uf`, and the default
+  `rho` is the gas density next to the wall (`rho rhof` takes the film's);
 - forces `thermocapillary`, `contactAngle` (`Ccf`, `theta`) and
   `distributionContactAngle` (a `normal` distribution of angles drawn per
   cell and boundary face with OpenFOAM's random sequence);
 - `snGrad` and laplacian schemes `orthogonal` or `uncorrected`, `Euler`
   time derivatives, `linear` interpolation;
+- `Tf` `inletOutlet` on the film's open patches, and `mappedField` from a
+  fireFoam pyrolysis region's `T` on the coupled patch (see
+  [fireFoam](fire.md#surface-film-on-the-panel));
 - restart from a written time (`deltaf`, `Uf` and the flux `phi`).
 
 The film writes `deltaf`, `Uf`, `phi`, `alpha`, `rhof`, `muf`, `sigmaf`,

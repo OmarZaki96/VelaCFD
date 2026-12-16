@@ -136,7 +136,7 @@ overBuoyantPimpleDyMFoam, overInterDyMFoam,
 buoyantBoussinesqSimpleFoam, buoyantBoussinesqPimpleFoam,
 chtMultiRegionSimpleFoam, chtMultiRegionFoam, interFoam,
 compressibleInterFoam, interPhaseChangeFoam,
-interCondensatingEvaporatingFoam, multiphaseInterFoam, compressibleMultiphaseInterFoam, potentialFreeSurfaceFoam, potentialFreeSurfaceDyMFoam, cavitatingFoam, driftFluxFoam,
+interCondensatingEvaporatingFoam, multiphaseInterFoam, compressibleMultiphaseInterFoam, potentialFreeSurfaceFoam, potentialFreeSurfaceDyMFoam, cavitatingFoam, interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam, driftFluxFoam,
 twoLiquidMixingFoam, twoPhaseEulerFoam, multiphaseEulerFoam,
 reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam, reactingFoam,
 rhoReactingFoam, rhoReactingBuoyantFoam, fireFoam, chemFoam, XiFoam, XiDyMFoam,
@@ -152,7 +152,7 @@ Still to do, roughly in the order they are planned:
 | Family | Remaining v1912 applications | Status |
 |---|---|---|
 | Lagrangian particles | All v1912 Lagrangian solvers ported (engineFoam, simpleSprayFoam, uncoupledKinematicParcelFoam, reactingHeterogenousParcelFoam, reactingParcelFoam, simpleReactingParcelFoam, sprayFoam, coalChemistryFoam, simpleCoalParcelFoam, MPPICInterFoam, and the moving-mesh variants DPMDyMFoam, MPPICDyMFoam, sprayDyMFoam, icoUncoupledKinematicParcelDyMFoam, uncoupledKinematicParcelDyMFoam) | done |
-| Multiphase | interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam (cavitatingFoam, compressibleInterDyMFoam, MPPICInterFoam done) | in progress |
+| Multiphase | MPPICInterFoam (cavitatingFoam, interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam, compressibleInterDyMFoam done) | in progress |
 | Optimisation | adjointOptimisationFoam (single-run sensitivity maps done: laminar and adjoint Spalart-Allmaras, PtLosses/force/moment, volumetric B-spline control-point sensitivities, the shape optimisation loop with steepest descent, conjugate gradient and the BFGS, DBFGS, LBFGS and SR1 quasi-Newton updates, with an optional Armijo line search, several adjoint solvers per run, partialVolume and the constrained SQP and constraintProjection updates; multi-point runs and Bezier parameterisations to come) | in progress |
 
 Beyond the solvers themselves, full coverage also means the remaining

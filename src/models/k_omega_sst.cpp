@@ -14,6 +14,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -107,7 +108,8 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
             // Older cases give Cmu, kappa and E here; v1912 never reads them.
             for (const char* key : {"Cmu", "kappa", "E"}) d.getOrDefault<double>(key, 0);
             const scalar b = coeff(d, "beta1", scalar(0.075));
-            const scalar bl = d.getOrDefault<bool>("blended", true) ? scalar(1) : scalar(0);
+            // v1912 blends by default; OpenFOAM 13 switches by yPlusLam.
+            const scalar bl = d.getOrDefault<bool>("blended", !foundation_) ? scalar(1) : scalar(0);
             for (label f = patches[i].start; f < patches[i].start + patches[i].size; ++f) {
                 beta1[f - nIn] = b;
                 blended[f - nIn] = bl;
@@ -126,7 +128,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
     wallBeta1_.assign(beta1);
     wallBlended_.assign(blended);
     const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
-    wall_ = makeWallData(polyMesh_, geom.cellCentres, omegaWall, fixedInternalValuePatches(omegaData_));
+    wall_ = makeWallData(polyMesh_, geom.cellCentres, omegaWall, fixedInternalValuePatches(omegaData_), foundation_);
     if (wallDistance) {
         const WallDistance wd = caseWallDistance(mc, model);
         yCells_.assign(wd.cells);
@@ -147,6 +149,8 @@ void KOmegaSST::meshMoved() {
 }
 
 void KOmegaSST::validate() {
+    // OpenFOAM 13 bounds omega when the model is constructed.
+    if (foundation_) boundOmega13();
     const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     fv::volScalarField S2(k_.context(), "S2", scalar(0), "calculated");
     strainRate(gradU, S2);
@@ -242,17 +246,18 @@ fv::volScalarField KOmegaSST::blendedDiffusivity(const std::string& name, const 
     return D;
 }
 
-void KOmegaSST::correctNut(const fv::volScalarField& S2) {
+void KOmegaSST::correctNut(const fv::volScalarField& S2, const fv::volScalarField* F23given) {
     const fv::FvView v = k_.context().view();
     fv::volScalarField F(k_.context(), "F23", scalar(0), "calculated");
-    F23(F);
+    if (!F23given) F23(F);
+    const fv::volScalarField& Fu = F23given ? *F23given : F;
     const scalar a1 = a1_, b1 = b1_;
     const scalar* ki = k_.internal().data();
     const scalar* kb = k_.boundary().data();
     const scalar* wi = omega_.internal().data();
     const scalar* wb = omega_.boundary().data();
-    const scalar* fi = F.internal().data();
-    const scalar* fb = F.boundary().data();
+    const scalar* fi = Fu.internal().data();
+    const scalar* fb = Fu.boundary().data();
     const scalar* si = S2.internal().data();
     const scalar* sb = S2.boundary().data();
     scalar* ni = nut_.internal().data();
@@ -282,6 +287,10 @@ void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
         args.boundary = omega_.boundary().data();
         for (label p = 0; p < first; ++p)
             if (omega_.patchField(p).type() == "mapped") omega_.patchField(p).update(args);
+    }
+    if (foundation_) {
+        foundationOmegaWallFunction(G);
+        return;
     }
     const FvMeshView m = k_.context().mesh().view();
     const scalar nu0 = nu_, kappa = wf_.kappa, ypl = wf_.yPlusLam();
@@ -339,6 +348,92 @@ void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
             });
         fixPatchValues(omega_, pi);
     }
+}
+
+// OpenFOAM 13's omegaWallFunction: per wall face, below yPlusLam the
+// viscous omega and the cell's own G, above it the log-law omega and
+// G = (u* |grad U_w| y/u+)^2/(nu kappa y+) (blended: both by exp(-Re_y/11));
+// a wall cell takes the area-weighted average over its wall faces.
+void KOmegaSST::foundationOmegaWallFunction(Array<scalar>& G) {
+    if (!wall_.faceWeight.empty())
+        io::refuse("omegaWallFunction", "OpenFOAM 13 wall functions on cyclicACMI walls are not supported");
+    const FvMeshView m = k_.context().mesh().view();
+    const scalar nu0 = nu_, kappa = wf_.kappa, E = wf_.E, ypl = wf_.yPlusLam();
+    const scalar* vf = nuFaces();
+    const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25)), Cmu5 = std::sqrt(wf_.Cmu);
+    const scalar* y = wall_.y.data();
+    const scalar* bt = wallBeta1_.data();
+    const scalar* bl = wallBlended_.data();
+    const scalar* ki = k_.internal().data();
+    const Vec3* Ui = U_.internal().data();
+    const Vec3* Ub = U_.boundary().data();
+    const label* cells = wall_.wallCells.data();
+    const label* off = wall_.wallOffsets.data();
+    const label* faces = wall_.wallFaces.data();
+    scalar* wi = omega_.internal().data();
+    scalar* g = G.data();
+    parallel_for(
+        wall_.nWallCells, VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            const scalar kc = ki[c], Gc = g[c];
+            scalar sumSw = 0, sumW = 0, sumG = 0;
+            for (label j = off[i]; j < off[i + 1]; ++j) {
+                const label b = faces[j];
+                const label f = m.nInternalFaces + b;
+                const scalar nu = vf ? vf[b] : nu0;
+                const scalar Rey = y[b] * std::sqrt(kc) / nu;
+                const scalar yPlus = Cmu25 * Rey;
+                const scalar uPlus = (scalar(1) / kappa) * std::log(E * yPlus);
+                const scalar magGradUw = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
+                scalar gf = 0, wf = 0;
+                if (bl[b] != 0) {
+                    const scalar lamFrac = std::exp(-Rey / 11);
+                    const scalar turbFrac = 1 - lamFrac;
+                    const scalar uStar = std::sqrt(lamFrac * nu * magGradUw + turbFrac * Cmu5 * kc);
+                    const scalar omegaVis = 6 * nu / (bt[b] * (y[b] * y[b]));
+                    const scalar omegaLog = uStar / (Cmu5 * kappa * y[b]);
+                    const scalar t = uStar * magGradUw * y[b] / uPlus;
+                    gf = lamFrac * Gc + turbFrac * (t * t) / (nu * kappa * yPlus);
+                    wf = lamFrac * omegaVis + turbFrac * omegaLog;
+                } else if (yPlus < ypl) {
+                    wf = 6 * nu / (bt[b] * (y[b] * y[b]));
+                    gf = Gc;
+                } else {
+                    const scalar uStar = std::sqrt(Cmu5 * kc);
+                    wf = uStar / (Cmu5 * kappa * y[b]);
+                    const scalar t = uStar * magGradUw * y[b] / uPlus;
+                    gf = (t * t) / (nu * kappa * yPlus);
+                }
+                const scalar a = m.magSf[f];
+                sumSw += a;
+                sumW += a * wf;
+                sumG += a * gf;
+            }
+            const scalar d = sumSw > scalar(1e-300) ? sumSw : scalar(1e-300);
+            wi[c] = sumW / d;
+            g[c] = sumG / d;
+        });
+    scalar* wb = omega_.boundary().data();
+    for (label pi : omegaWallPatches_) {
+        const Patch& p = k_.context().patches()[pi];
+        const label start = p.start, bstart = p.start - m.nInternalFaces;
+        parallel_for(p.size, VELA_LAMBDA(label i) { wb[bstart + i] = wi[m.owner[start + i]]; });
+        fixPatchValues(omega_, pi);
+    }
+}
+
+// OpenFOAM 13's boundOmega: omega >= k/(nutMaxCoeff nu) on the cells.
+void KOmegaSST::boundOmega13() {
+    const label nc = k_.context().nCells();
+    const scalar nutMax = nutMaxCoeff13_, nu0 = nu_;
+    const scalar* ki = k_.internal().data();
+    const scalar* nuc = nuCells();
+    scalar* wi = omega_.internal().data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar b = ki[c] / (nutMax * (nuc ? nuc[c] : nu0));
+            if (wi[c] < b) wi[c] = b;
+        });
 }
 
 void KOmegaSST::correct(bool finalIter) {
@@ -454,7 +549,10 @@ void KOmegaSST::correct(bool finalIter) {
         relax(eqn, finalIter);
         if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
         solve(eqn, finalIter);
-        bound(omega_, omegaMin_);
+        if (foundation_)
+            boundOmega13();
+        else
+            bound(omega_, omegaMin_);
     }
 
     // Turbulent kinetic energy equation.
@@ -479,8 +577,9 @@ void KOmegaSST::correct(bool finalIter) {
         solve(eqn, finalIter);
         bound(k_, kMin_);
     }
+    if (foundation_) boundOmega13();
 
-    correctNut(S2);
+    correctNut(S2, foundation_ ? &F23f : nullptr);
 }
 
 void KOmegaSST::Pk(const Array<scalar>& G, Array<scalar>& out) const {

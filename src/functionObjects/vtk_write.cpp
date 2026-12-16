@@ -33,12 +33,9 @@ VtkWrite::VtkWrite(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     if (dict.getOrDefault<bool>("legacy", false))
         io::refuse("functionObjects", dict.path() + ": vtkWrite legacy format");
-    for (const std::string& f : dict.get<std::vector<std::string>>("fields")) {
-        if (f.find_first_of(".*+?|()[]^$\\") != std::string::npos) {
-            io::refuse("functionObjects", dict.path() + ": vtkWrite field patterns (" + f + "); list the field names");
-        }
-        fields_.push_back(f);
-    }
+    // Names or regular expressions (OpenFOAM wordRes): a pattern selects
+    // every registered volume field whose whole name matches it.
+    fields_ = dict.get<std::vector<std::string>>("fields");
     const std::string format = dict.getOrDefault<std::string>("format", "binary");
     if (format != "ascii" && format != "binary") {
         throw std::runtime_error(dict.path() + ": vtkWrite format " + format + " (ascii or binary)");
@@ -161,19 +158,7 @@ void VtkWrite::write() {
 
     // Fields: scalars, then vectors, each sorted by name.
     std::vector<std::string> scalars, vectors;
-    for (const std::string& f : fields_) {
-        if (scalarField(f))
-            scalars.push_back(f);
-        else if (vectorField(f))
-            vectors.push_back(f);
-        else
-            io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + f,
-                                  "vtkWrite: field " + f + " not found");
-    }
-    std::sort(scalars.begin(), scalars.end());
-    std::sort(vectors.begin(), vectors.end());
-    scalars.erase(std::unique(scalars.begin(), scalars.end()), scalars.end());
-    vectors.erase(std::unique(vectors.begin(), vectors.end()), vectors.end());
+    selectVolFields(fields_, scalars, vectors, "vtkWrite");
     struct Host2 {
         std::string name;
         int nc;

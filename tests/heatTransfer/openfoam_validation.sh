@@ -35,6 +35,7 @@
 #                        no fixed level, so p from the initial mass),
 #                        coarsened; the ceiling's lumpedMassWallTemperature
 #                        (not implemented) is a fixed 300 K
+#   hotRoomCompressibleCN  hotRoomCompressible with CrankNicolson 0.9
 #   hotRoomCompressibleOuter  the same with 2 outer correctors and
 #                        relaxation
 #   hotRoomBuoyantKEpsilon  hotRoomCompressible with buoyantKEpsilon
@@ -85,6 +86,8 @@
 #                        inlet temperature (40 steps; control: Q x 1.001)
 #   hotRoomWallHeatTransfer  hotRoomCompressible with a wallHeatTransfer
 #                        ceiling (control: alphaWall x 1.001)
+#   hotRoomLumpedMass    hotRoomCompressible with a lumpedMassWallTemperature
+#                        ceiling (control: mass x 1.001)
 # The radiation cases also compare the wall heat flux qr on every wall.
 #
 # Must-fail controls: each comparison is repeated with nu (mu for the
@@ -267,6 +270,15 @@ fd -entry relaxationFactors -set \
 cases+=("hotRoomCompressibleOuter 20")
 app[hotRoomCompressibleOuter]=buoyantPimpleFoam
 fieldList[hotRoomCompressibleOuter]=${fieldList[hotRoomCompressible]}
+
+# Crank-Nicolson (ocCoeff 0.9): ddt(p_rgh) keeps its own ddt0, apart from
+# dpdt's ddt0(p).
+c="$WORK/hotRoomCompressibleCN"
+cp -r "$WORK/hotRoomCompressible" "$c"
+fd -entry ddtSchemes/default -set "CrankNicolson 0.9" "$c/system/fvSchemes"
+cases+=("hotRoomCompressibleCN 20")
+app[hotRoomCompressibleCN]=buoyantPimpleFoam
+fieldList[hotRoomCompressibleCN]=${fieldList[hotRoomCompressible]}
 
 # buoyantKEpsilon (compressible library): the same hotRoom with the buoyancy
 # sources of k and epsilon from g & grad(rho).
@@ -622,7 +634,20 @@ fieldList[hotRoomWallHeatTransfer]=${fieldList[hotRoomCompressible]}
 tol[hotRoomWallHeatTransfer]=1e-6
 sedControl[hotRoomWallHeatTransfer]="0/T s/(alphaWall +uniform +)5;/\\15.005;/"
 
-for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRoomCompressibleRefined hotRoomBuoyantKEpsilon hotRoomBoussinesqEoS hotRadiationRoom radiationRoom \
+# lumpedMassWallTemperature outside a multi-region case (the tutorial's
+# hotRoom ceiling) with a light wall (mass 0.5 kg, Cp 4100), so that its
+# temperature moves within 20 steps; updated once per step at the first
+# energy equation.
+c="$WORK/hotRoomLumpedMass"
+cp -r "$WORK/hotRoomCompressible" "$c"
+fd -entry boundaryField/ceiling -set "{ type lumpedMassWallTemperature; kappaMethod fluidThermo; kappa none; mass 0.5; Cp 4100; value uniform 300; }" "$c/0/T"
+cases+=("hotRoomLumpedMass 20")
+app[hotRoomLumpedMass]=buoyantPimpleFoam
+fieldList[hotRoomLumpedMass]=${fieldList[hotRoomCompressible]}
+tol[hotRoomLumpedMass]=1e-6
+sedControl[hotRoomLumpedMass]="0/T s/(mass +)0.5;/\\10.5005;/"
+
+for n in buoyantCavity hotRoomCompressible hotRoomCompressibleCN hotRoomCompressibleOuter hotRoomCompressibleRefined hotRoomBuoyantKEpsilon hotRoomBoussinesqEoS hotRadiationRoom radiationRoom \
     hotRadiationRoomFvDOM radiationRoomFvDOM thermocoupleFvDOM thermocouple2DFvDOM; do
     tol[$n]=1e-6
     perturb[$n]="$HERE/../compressible/perturb_mu.py"

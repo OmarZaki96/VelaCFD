@@ -44,6 +44,7 @@ public:
     // One time step (all outer and pressure correctors), after the time
     // increment.
     virtual void step();
+    bool crankNicolsonOnMovingMesh() const override;
 
     // Access for tests.
     const fv::volScalarField& alpha1() const { return *alpha1_; }
@@ -78,6 +79,11 @@ public:
     // co, alphaCo: the Courant numbers just computed for this time step
     // (alphaCo unused when initial).
     void setDeltaT(bool initial, scalar co, scalar alphaCo);
+    // Extra upper bound on maxDeltaFact (icoReactingMultiphaseInterFoam's
+    // alpha-ddt and diffusion limits); none by default.
+    virtual double extraMaxDeltaTFactor() const { return 1e300; }
+    // Further lines logged after the interface Courant number.
+    virtual void logAlphaCourantExtras() {}
     // Local time stepping (ddtSchemes default localEuler): the per-cell
     // reciprocal time step from the local flow and interface Courant
     // numbers, smoothed and damped (OpenFOAM VoF setRDeltaT.H).
@@ -107,11 +113,20 @@ public:
     virtual bool addPhaseStresses(fv::fvVectorMatrix& /*UEqn*/, const fv::volTensorField& /*gradU*/) { return false; }
 
 protected:
+    // rhoPhi for the function objects (surfaceFieldValue of rhoPhi).
+    void registerFunctionObjectFields() override {
+        if (rhoPhi_) ctx_->registry().add(*rhoPhi_);
+    }
     // overInterDyMFoam (OverInterSolver): the same set-up on a
     // dynamicOversetFvMesh.
     InterSolver(const std::string& caseDir, std::ostream& log, bool overset);
     // For a derived solver that reads its own phase properties and fields:
     // only the common set-up (support checks) runs here.
+    // How an application applies MRF zones: not at all, or interFoam's
+    // terms (Coriolis force, relative flux, zero-filtered ddtCorr, pressure
+    // constraint) with or without MRF.correctBoundaryVelocity(U) in UEqn
+    // (compressibleInterFoam has none).
+    enum class MRFUse { none, full, noBoundaryVelocity };
     struct DeferSetup {
         // The derived solver's momentum transport is in compressible form
         // (rho-weighted models), as compressibleInterFoam's and
@@ -121,18 +136,39 @@ protected:
         // An incompressible mixture: the pressure needs a reference level
         // when no boundary fixes it.
         bool pressureReference = false;
-        // The mesh moves with a dynamicMeshDict (compressibleInterDyMFoam).
-        bool movingMesh = false;
         // The solved pressure (cavitatingFoam: p).
         std::string pressureName = "p_rgh";
+        // dynamicMeshDict motion / refinement allowed (the derived solver
+        // then sets up the motion, e.g. setupCorrectPhiAndMotion or
+        // compressibleInterDyMFoam's own, and handles the mesh update).
+        bool movingMesh = false;
+        bool refiningMesh = false;
+        // MRF zones as the derived application applies them (none: the
+        // application never reads MRFProperties, so MRF zones are refused).
+        MRFUse mrf = MRFUse::none;
     };
+    // initCorrectPhi.H and createUfIfPresent.H: the start-up flux
+    // correction and, on a dynamic mesh, the motion set-up and rAU.
+    // initialCorrectPhi false: no initCorrectPhi.H, and rAU is created
+    // whether or not correctPhi is on (interPhaseChangeDyMFoam).
+    void setupCorrectPhiAndMotion(bool initialCorrectPhi = true);
     InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup);
     // fvSolution alpha controls (alphaControls.H) and interfaceProperties'
     // sigma (a value or the constant surfaceTensionModel) from `d`.
-    void readAlphaControls();
-    void readSigma(const io::Dictionary& d, const std::string& file);
+    void readFoundationAlphaControls(const io::Dictionary& alphaControls);
+    virtual void readAlphaControls();
+    // allowLiquid: OpenFOAM Foundation's `sigma { type liquidProperties;
+    // phase <phase>; }` (the liquid thermo's sigma(p, T), sigmaValues()).
+    void readSigma(const io::Dictionary& d, const std::string& file, bool allowLiquid = false);
+    // The surface tension per cell and boundary face when sigma comes from
+    // a liquid thermo (sigmaLiquidPhase_ set).
+    virtual void sigmaValues(Array<scalar>& cells, Array<scalar>& boundary) const;
 
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    // v1912 registers the mass flux rhoPhi (surfaceFieldValue on it).
+    const fv::surfaceScalarField* findExtraSurfaceField(const std::string& name) const override {
+        return name == "rhoPhi" ? rhoPhi_.get() : nullptr;
+    }
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     void snapshotExtraData(std::vector<io::FieldData>& data) const override;
     const fv::volScalarField* laminarViscosityField() const override { return nu_.get(); }
@@ -149,6 +185,7 @@ protected:
 
     void readProperties();
     void checkSupport();
+    MRFUse mrfUse_ = MRFUse::full;
 
     // -fvm::Sp(momentumSp, U) in the momentum equation (compressible:
     // the continuity error), or null.
@@ -186,18 +223,36 @@ protected:
     // interFoam limits the time step by the interface Courant number too
     // (maxAlphaCo); interPhaseChangeFoam by maxCo alone.
     bool alphaCourantControl_ = true;
+    // Gradient scheme name of the interface normal: interfaceProperties'
+    // "nHat"; interMixingFoam's three-phase properties take the plain
+    // grad(alpha.<phase1>).
+    std::string nHatGradName_ = "nHat";
 
     // constant/transportProperties as read by readProperties().
     const io::Dictionary* transportDict_ = nullptr;
     // Phases.
     std::string phase1_, phase2_;
     scalar rho1_ = 0, rho2_ = 0, nu1_ = 0, nu2_ = 0, sigma_ = 0;
+    std::string sigmaLiquidPhase_;
 
     // Alpha controls (fvSolution/solvers/alpha.<phase1>).
     label nAlphaCorr_ = 1, nAlphaSubCycles_ = 1;
     bool MULESCorr_ = false, alphaApplyPrevCorr_ = false;
     scalar cAlpha_ = 0, icAlpha_ = 0, scAlpha_ = 0;
     fv::mules::Controls mulesControls_;
+    // OpenFOAM Foundation (13) VoF: div(phi,alpha) is "Gauss
+    // interfaceCompression <scheme> <cAlpha>" (or noInterfaceCompression
+    // <scheme>, or a plain scheme): the alpha flux is phi times the face
+    // value <scheme> + cAlpha sign(phi) a (1 - a) nHatf/|Sf| (a the linear
+    // face value; no compression on non-coupled boundary faces), bounded to
+    // [0, 1]. foundationAlphaScheme_ is <scheme>.
+    // OpenFOAM 13's alpha controls, MULES limiter and interfaceCompression
+    // scheme (set by the Foundation compressibleVoF mode before
+    // readAlphaControls; Foundation incompressibleVoF cases still go through
+    // the v1912 translation).
+    bool foundationVoF_ = false;
+    bool foundationCompression_ = false;
+    fv::DivScheme foundationAlphaScheme_;
     scalar deltaN_ = 0;
 
     io::FieldData alpha1data_;
@@ -213,7 +268,9 @@ protected:
     Array<scalar> rho00_;
     Array<Vec3> ddt0RhoU_;
     scalar rhoUCoef_ = 1, rhoUOffCentre_ = 0;
-    long long rhoUCnIndex_ = -1, rhoUCnSteps_ = 0;
+    // Crank-Nicolson ddt0(rho,U): creation step (-2: read on a restart), the
+    // step without an advance (creation, or the restart's start).
+    long long rhoUCnIndex_ = -1, rhoUCnSteps_ = 0, rhoUCnStart_ = -1;
     // Crank-Nicolson momentum with Crank-Nicolson alpha: the end-of-step
     // alpha flux of the previous step (OpenFOAM's alphaPhi10.oldTime()).
     Array<scalar> alphaPhi10Old_;
@@ -223,6 +280,10 @@ protected:
     // Crank-Nicolson ddt(alpha): off-centring coefficient (0 = Euler) and
     // the old boundary values of alpha1.
     scalar alphaOcCoeff_ = 0;
+    // A moving mesh's flux has no old level until phiCN first asks for it
+    // (the mesh-face velocity replaces it in ddtCorr): it is then a copy of
+    // the current flux, kept for the rest of that time step.
+    bool phiOldRequested_ = false;
     Array<scalar> alphaOldB_;
     bool hasAlphaPhiCorr0_ = false;
     // Local time stepping: 1/deltaT per cell (and times nAlphaSubCycles for

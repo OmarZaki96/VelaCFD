@@ -11,6 +11,7 @@
 #include "vela/core/fill.hpp"
 #include "vela/fv/fvc_smooth.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
@@ -27,7 +28,7 @@ VELA_HD inline scalar maxS(scalar a, scalar b) { return a > b ? a : b; }  // Ope
 ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo, bool fire, bool buoyant,
                                bool simple, bool transonicOk, bool movingMesh, bool engineMesh)
     : CompressibleSolver(caseDir, log, simple ? "SIMPLE" : "PIMPLE", fire || buoyant, "", fire, movingMesh, false,
-                         false, engineMesh, buoyant && !fire) {
+                         false, engineMesh, false, buoyant && !fire) {
     const char* app = fire        ? "fireFoam"
                       : simple    ? "simpleReactingParcelFoam"
                       : buoyant   ? "reactingParcelFoam"
@@ -49,6 +50,10 @@ ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bo
         alphaEffDiffusion_ = true;
         return;
     }
+    // OpenFOAM Foundation multicomponentFluid: the default (and only
+    // multi-component) unityLewisFourier / unityLewisEddyDiffusivity
+    // diffuses the species with kappa/Cp (+ alphat); v1912 with muEff.
+    if (io::foundationDialect()) alphaEffDiffusion_ = true;
     const io::Dictionary& d = algorithmDict();
     const char* alg = simple ? "SIMPLE" : "PIMPLE";
     if (transonic_ && !transonicOk) io::refuse(alg, std::string(app) + ": transonic is not supported yet");
@@ -215,6 +220,7 @@ void ReactingSolver::step() {
         solveSpecies();
         solveEnergy(final);
         heConvectionWeights_ = nullptr;
+        heConvectionScheme_ = nullptr;
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {
             o.finalCorrector = corr == nCorr;

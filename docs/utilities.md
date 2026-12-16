@@ -22,6 +22,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela changeDictionary` | changeDictionary | done |
 | `vela splitMeshRegions` | splitMeshRegions | done (`-cellZones`, `-cellZonesOnly` with `-overwrite`) |
 | `vela createBaffles` | createBaffles | done (faceZone and plate selections) |
+| `vela createZones` | createZones (OpenFOAM 13) | done (the generators the tutorials use) |
 | `vela mergeOrSplitBaffles` | mergeOrSplitBaffles | done (merge and `-detectOnly`; not `-split`) |
 | `vela transformPoints` | transformPoints | done (no sphericalTensor fields) |
 | `vela extrudeMesh` | extrudeMesh | done (`constructFrom patch`; linearNormal, linearDirection, wedge) |
@@ -664,7 +665,7 @@ control drops the patch groups on one side.
 ## splitMeshRegions
 
 ```bash
-vela splitMeshRegions -cellZones|-cellZonesOnly -overwrite [-case <dir>]
+vela splitMeshRegions -cellZones|-cellZonesOnly -overwrite [-defaultRegionName <name>] [-case <dir>]
 ```
 
 Splits the mesh into regions for multi-region (conjugate heat transfer)
@@ -673,7 +674,9 @@ cases, as OpenFOAM's splitMeshRegions does:
 - With `-cellZones` a region is a set of cells connected without crossing
   a cell zone boundary (cells in no zone count as one more zone); regions
   are numbered from the lowest cell. With `-cellZonesOnly` each cell zone is
-  a region. A region takes its zone's name, else `domain<i>`.
+  a region. A region takes its zone's name, else `domain<i>`; with
+  OpenFOAM Foundation's `-defaultRegionName <name>` the regions outside
+  every zone are `<name>1`, `<name>2`, ... (or `<name>` when there is one).
 - Each pair of regions that share faces gets two `mappedWall` patches,
   `<a>_to_<b>` and `<b>_to_<a>` (`sampleMode nearestPatchFace`), after the
   original patches. Interfaces are numbered in the order OpenFOAM's
@@ -743,6 +746,20 @@ createBaffles does, from `system/createBafflesDict`:
 Not supported yet: `triSurfaceMesh` and other searchable surfaces,
 internal faces with more than one master/slave pair, `-parallel`.
 
+### OpenFOAM 13 dictionaries
+
+A dictionary in OpenFOAM 13's form (a baffle with `owner`/`neighbour`,
+directly or under `patches`, or `type surface`) is run as OpenFOAM 13 runs
+it: the mesh is always overwritten, fields are only changed with `fields
+true` (a missing `<field>` is read from `<field>.orig`), a new cyclic is
+written with `transformType none`, its faces are ordered with OpenFOAM 13's
+coupled-patch walk (the neighbour's faces follow the owner's, from each
+region's largest face), every face zone keeps the faces made from its faces
+(flipped on reversed faces), and zone files are written in OpenFOAM 13's
+form. The `baffles` case of gate `createZones` (createZones then
+createBaffles with a cyclic and a wall plate) and the `filter` tutorial give
+the same mesh as OpenFOAM 13.
+
 ### Validation
 
 The `createBaffles` section of `tests/utilities/openfoam_validation.sh`
@@ -754,6 +771,53 @@ tutorial Allruns, each replayed with OpenFOAM's mesh tools (10 identical;
 circuitBoardCooling's STL baffles are refused, and foamyHexMesh's mixer
 cannot run here). Every file of the case must hold the same tokens. A
 must-fail control compares against a cyclic baffle.
+
+## createZones
+
+```bash
+vela createZones [-case <dir>] [-dict <file>] [-clear]
+```
+
+OpenFOAM 13's createZones: the zone generators of
+`system/createZonesDict` make cell, face and point zones, written to
+`constant/polyMesh` in OpenFOAM 13's form (no `type` entry, bools as
+`true`/`false`, no flipMap on a face zone without orientation).
+
+- Each top-level entry generates a zone named by its `name` (default: the
+  entry) with its `type` (default: the entry's name). It replaces a zone of
+  the same name and kind or is appended, and later generators see it.
+- Inside a generator, `<zone>;` and a dictionary without `type` look up an
+  existing zone (`zoneType` restricts the kind); a dictionary with `type`
+  generates a zone that is not stored.
+- Generators: `box` (`min`/`max`, `box`, `boxes`), `sphere`, `cylinder` and
+  `annulus` (cell centres, face centres or points by `zoneType`, `select
+  inside|outside`, optionally only within the zones of `zone`/`zones`),
+  `containsPoints`, `lookup`, `face` (`cellFaces` all, inner, outer,
+  outerInternal, oriented), `plane` (faces between cells either side of the
+  plane, flipped when the owner is above it; `include closest` keeps the
+  edge-connected region whose centre is nearest the point), `point`,
+  `union`, `difference` and `surface` (`triSurface` OBJ/STL from
+  `constant/geometry`, or `plate`: faces whose cell-centre segment crosses
+  the surface, oriented by its normal).
+
+Not supported yet: `intersection`, `invert`, `remove`, `set`, `clear`,
+`hemisphere`, `truncatedCone`, `insideSurface`, `periodic`, `normal`,
+`orient`, `flip`, `moveUpdate`, the oriented face generators on meshes with
+coupled patches, `-region`, `-fvMesh`, `-zonesGenerator`, `-parallel`.
+
+### Validation
+
+`tests/utilities/create_zones_validation.sh` (gate `createZones`) compares
+the zone files with the ones OpenFOAM 13 wrote for the same two-block mesh
+and a dictionary using every supported generator and option (ASCII and
+binary, and a second run over the written zones); they must be identical.
+CI has no OpenFOAM 13, so the references are stored. A must-fail control
+moves a box. The createZones calls of the OpenFOAM 13 tutorials (filter,
+roomHeating, injectionChannel, TJunction, TJunctionFan, porousBlockage,
+turbineSiting, venturiTube, parshallFlume, boilingBed, bubblePipe) give the
+same zone files as OpenFOAM 13 on OpenFOAM 13's blockMesh mesh;
+notchedRoller (`#calc` of another dictionary) and trayedPipe
+(`#codeStream`) are refused.
 
 ## mergeOrSplitBaffles
 

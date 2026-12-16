@@ -58,8 +58,10 @@ scalar domainIntegrate(const fv::FvContext& ctx, const scalar* f) {
 
 BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                              const std::string& region, bool movingMesh, bool overset, bool reacting)
+    // Crank-Nicolson: validated for buoyantPimpleFoam itself (a static
+    // single-region mesh, no reactions).
     : CompressibleSolver(caseDir, log, algorithm, true, region, !overset, movingMesh, false, overset, false,
-                         reacting),
+                         algorithm == "PIMPLE" && region.empty() && !movingMesh && !overset && !reacting, reacting),
       reacting_(reacting) {
     // createRadiationModel.H.
     radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
@@ -88,6 +90,15 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
     }
     readGravity();
     makeGh();
+    // OpenFOAM Foundation: p = p_rgh + rho gh + pRef, pRef from constant/pRef.
+    if (io::foundationDialect()) {
+        const std::string f = case_.constantDir() + "/pRef";
+        if (io::fileExists(f)) {
+            const io::Dictionary d = io::readDictionary(f, case_.parseOptions());
+            io::notices().watch(d, f, {{"dimensions", io::UnreadLevel::silent}});
+            foundationPRef_ = static_cast<scalar>(d.get<double>("value"));
+        }
+    }
     // Force p_rgh to be consistent with p.
     pRghFromP();
     // buoyantPimpleFoam: p takes the reference level when p_rgh has no
@@ -113,13 +124,14 @@ void CompressibleSolver::pRghFromP() {
     const scalar* gb = gh_->boundary().data();
     scalar* wi = p_->internal().data();
     scalar* wb = p_->boundary().data();
-    parallel_for(nc, VELA_LAMBDA(label i) { wi[i] = pi[i] - ri[i] * gi[i]; });
+    const scalar pRef = foundationPRef_;
+    parallel_for(nc, VELA_LAMBDA(label i) { wi[i] = pi[i] - ri[i] * gi[i] - pRef; });
     // As OpenFOAM's assignment, fixed-value patches keep their values.
     for (label k = 0; k < p_->nPatches(); ++k) {
         const fv::PatchField<scalar>& pf = p_->patchField(k);
         if (pf.size() == 0 || pf.isEmpty() || (pf.fixesValue() && !pf.assignable())) continue;
         const label b0 = pf.boundaryStart();
-        parallel_for(pf.size(), VELA_LAMBDA(label j) { wb[b0 + j] = pb[b0 + j] - rb[b0 + j] * gb[b0 + j]; });
+        parallel_for(pf.size(), VELA_LAMBDA(label j) { wb[b0 + j] = pb[b0 + j] - rb[b0 + j] * gb[b0 + j] - pRef; });
     }
     (void)nb;
     p_->updateGhosts();
@@ -167,7 +179,7 @@ std::string CompressibleSolver::hydrostaticPressure(const functionObjects::Hydro
     const fv::FvContext& ctx = *ctx_;
     fv::volScalarField& ph = *r.phRgh;
     const std::string tn = time_->timeName();
-    const std::string dir = case_.dir() + "/" + tn + "/";
+    const std::string dir = case_.dataDir() + "/" + tn + "/";
     const io::WriteOptions wo = case_.control().writeOptions();
     const int eos = thermo_->properties().eos;
     const bool incompressible = eos == thermo::ThermoProperties::rhoConst ||
@@ -461,6 +473,7 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
             const Vec3* rc = rec.internal().data();
             parallel_for(nc, VELA_LAMBDA(label c) { ui[c] = hb[c] + r[c] * rc[c]; });
         }
+        refreshMovingWallsCN(true);
         U.correctBoundaryConditions();
         fvOptions_->correct(U);
         if (tr) updateK();
@@ -636,6 +649,7 @@ void BuoyantPimpleSolver::outerCorrector(bool final, bool turbulence) {
         solveSpecies(false, final);
     solveEnergy(final);
     heConvectionWeights_ = nullptr;
+    heConvectionScheme_ = nullptr;
     o.finalOuter = final;
     for (label corr = 1; corr <= nCorr; ++corr) {
         o.finalCorrector = corr == nCorr;

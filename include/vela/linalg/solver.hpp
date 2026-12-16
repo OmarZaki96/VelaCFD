@@ -22,6 +22,12 @@ struct SolverControls {
     label maxIter = 1000;
     label minIter = 0;
     label nSweeps = 1;  // smoothSolver
+    // "type coupled" (OpenFOAM fvMatrix::solveCoupled): the components of a
+    // vector equation solved as one system (solver PBiCCCG), with a
+    // tolerance and relTol per component.
+    bool coupled = false;
+    scalar cmptTolerance[3] = {1e-6, 1e-6, 1e-6};
+    scalar cmptRelTol[3] = {0, 0, 0};
 
     // GAMG options (OpenFOAM names)
     label nCellsInCoarsestLevel = 10;

@@ -27,6 +27,7 @@
 #include "vela/solvers/compressible.hpp"
 #include "vela/solvers/compressible_inter.hpp"
 #include "vela/solvers/compressible_multiphase_inter.hpp"
+#include "vela/solvers/ico_reacting_multiphase_inter.hpp"
 #include "vela/solvers/dns.hpp"
 #include "vela/solvers/dpm.hpp"
 #include "vela/solvers/drift_flux.hpp"
@@ -51,6 +52,8 @@
 #include "vela/solvers/solid_displacement.hpp"
 #include "vela/solvers/sonic_liquid.hpp"
 #include "vela/solvers/two_liquid_mixing.hpp"
+#include "vela/solvers/inter_iso.hpp"
+#include "vela/solvers/inter_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
 #include "vela/utilities/ansys_to_foam.hpp"
@@ -61,6 +64,7 @@
 #include "vela/utilities/check_mesh.hpp"
 #include "vela/utilities/chemkin_to_foam.hpp"
 #include "vela/utilities/create_baffles.hpp"
+#include "vela/utilities/create_zones.hpp"
 #include "vela/utilities/create_external_coupled_patch_geometry.hpp"
 #include "vela/utilities/create_patch.hpp"
 #include "vela/utilities/create_zero_directory.hpp"
@@ -145,12 +149,15 @@ enum class Kind {
     compressibleInter,
     compressibleInterDyM,
     compressibleMultiphaseInter,
+    icoReactingMultiphaseInter,
     fire,
     interPhaseChange,
     interCondensatingEvaporating,
     multiphaseInter,
     driftFlux,
     twoLiquidMixing,
+    interMixing,
+    interIso,
     twoPhaseEuler,
     multiphaseEuler,
     simple,
@@ -199,6 +206,8 @@ enum class Kind {
     chtSimple,
     cht,
     chtTwoPhaseEuler,
+    solid,
+    acoustic,
     scalarTransport,
     solidDisplacement,
     solidEquilibriumDisplacement,
@@ -212,6 +221,7 @@ enum class Kind {
     overPotential,
     financial,
     icoUncoupledKinematicParcel,
+    kinematicParcel,
     dpm,
     mppic,
     electrostatic,
@@ -315,6 +325,8 @@ const std::vector<Application> applications = {
      "mdFoam with the velocities rescaled to system/mdEquilibrationDict's targetTemperature at write times"},
     {"mdInitialise", Kind::mdInitialise,
      "fills the cell zones of a case with molecules from system/mdInitialiseDict (also `vela mdInitialise`)"},
+    {"kinematicParcelFoam", Kind::kinematicParcel,
+     "transient incompressible with a two-way coupled kinematic cloud, PIMPLE (OpenFOAM v2412)"},
     {"icoUncoupledKinematicParcelFoam", Kind::icoUncoupledKinematicParcel,
      "passive transport of one kinematic particle cloud in a given velocity field (-cloud <name>)"},
     {"DPMFoam", Kind::dpm,
@@ -347,14 +359,23 @@ const std::vector<Application> applications = {
     {"overInterDyMFoam", Kind::overInter, "interFoam on moving overset meshes (cellVolumeWeight, inverseDistance)"},
     {"interPhaseChangeFoam", Kind::interPhaseChange,
      "two incompressible phases with cavitation (Kunz, Merkle, SchnerrSauer), VOF with MULES"},
+    {"interPhaseChangeDyMFoam", Kind::interPhaseChange,
+     "interPhaseChangeFoam on a moving mesh (dynamicMeshDict motion solvers)"},
     {"interCondensatingEvaporatingFoam", Kind::interCondensatingEvaporating,
      "a liquid and its vapour with temperature-driven condensation and evaporation, VOF with MULES"},
     {"multiphaseInterFoam", Kind::multiphaseInter,
      "N incompressible immiscible fluids, VOF with MULES and pairwise surface tension (laminar, RAS, LES)"},
+    {"multiphaseInterDyMFoam", Kind::multiphaseInter,
+     "multiphaseInterFoam on a moving mesh (v1912's multiphaseInterFoam moves meshes itself; its tutorial "
+     "mixerVesselAMI2D still names this older application)"},
     {"driftFluxFoam", Kind::driftFlux,
      "two incompressible phases as a mixture with drift-flux relative motion (laminar, kEpsilon, buoyantKEpsilon)"},
     {"twoLiquidMixingFoam", Kind::twoLiquidMixing,
      "two miscible incompressible liquids, explicit MULES with diffusion (laminar, RAS, LES)"},
+    {"interMixingFoam", Kind::interMixing,
+     "three incompressible fluids, two of them miscible, VOF with MULES and phase-2/3 diffusion (laminar, RAS, LES)"},
+    {"interIsoFoam", Kind::interIso,
+     "two incompressible immiscible fluids, geometric VOF with isoAdvector (laminar, RAS, LES)"},
     {"twoPhaseEulerFoam", Kind::twoPhaseEuler,
      "two compressible phases, Euler-Euler with interfacial drag, virtual mass and heat transfer (laminar)"},
     {"reactingTwoPhaseEulerFoam", Kind::twoPhaseEuler,
@@ -373,6 +394,8 @@ const std::vector<Application> applications = {
      "compressibleInterFoam on a moving mesh (dynamicMeshDict), with its own pressure equation"},
     {"compressibleMultiphaseInterFoam", Kind::compressibleMultiphaseInter,
      "N compressible non-isothermal immiscible fluids, VOF with MULES and pairwise surface tension (laminar, RAS)"},
+    {"icoReactingMultiphaseInterFoam", Kind::icoReactingMultiphaseInter,
+     "N incompressible non-isothermal phases with species, VOF with MULES, Lee mass transfer, melting solids (laminar, RAS)"},
     {"rhoPorousSimpleFoam", Kind::rhoPorousSimple,
      "steady compressible, SIMPLE, with porosity zones (pressure-explicit and implicit; laminar, RAS, LES)"},
     {"rhoPimpleAdiabaticFoam", Kind::rhoPimpleAdiabatic,
@@ -399,6 +422,9 @@ const std::vector<Application> applications = {
     {"chtMultiRegionFoam", Kind::cht, "transient multi-region conjugate heat transfer (solid regions)"},
     {"chtMultiRegionTwoPhaseEulerFoam", Kind::chtTwoPhaseEuler,
      "transient multi-region conjugate heat transfer with reacting two-phase Euler fluid regions (wall boiling)"},
+    {"acousticFoam", Kind::acoustic,
+     "acoustic pressure wave equation, d2dt2(pa) = c0^2 laplacian(pa) (OpenFOAM v2412)"},
+    {"solidFoam", Kind::solid, "energy transport in a solid (heSolidThermo), PIMPLE or SIMPLE (OpenFOAM v2412)"},
 };
 
 // Applications on the roadmap, so the refusal can say when.
@@ -438,6 +464,7 @@ void printHelp() {
               << "  changeDictionary change entries of case files (system/changeDictionaryDict)\n"
               << "  splitMeshRegions split the mesh into one region per cell zone\n"
               << "  createBaffles    turn internal faces into baffles (system/createBafflesDict)\n"
+              << "  createZones      generate cell, face and point zones (OpenFOAM 13 system/createZonesDict)\n"
               << "  mergeOrSplitBaffles merge baffles (pairs of boundary faces) into internal faces\n"
               << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
@@ -542,7 +569,29 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     if (module == "incompressibleMultiphaseVoF") return "multiphaseInterFoam";
     if (module == "compressibleMultiphaseVoF") return "compressibleMultiphaseInterFoam";
     if (module == "incompressibleDriftFlux") return "driftFluxFoam";
-    if (module == "multicomponentFluid") return "reactingFoam";
+    if (module == "multicomponentFluid") {
+        // v1912 splits the module by thermo and gravity: reactingFoam
+        // (hePsiThermo), rhoReactingFoam (heRhoThermo) and
+        // rhoReactingBuoyantFoam (heRhoThermo with constant/g, p_rgh).
+        std::string type;
+        try {
+            const io::Dictionary pp = io::readDictionary(caseDir + "/constant/physicalProperties");
+            if (const io::Dictionary* tt = pp.findDict("thermoType")) tt->readIfPresent("type", type);
+        } catch (const std::exception&) {
+        }
+        // The clouds fvModel: reactingParcelFoam (without p_rgh in the
+        // Foundation form: ReactingParcelSolver's foundation mode).
+        try {
+            const io::Dictionary fm = io::readDictionary(caseDir + "/constant/fvModels");
+            for (const io::Entry* e : fm.entries())
+                if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "clouds" && !steady &&
+                    type == "heRhoThermo")
+                    return "reactingParcelFoam";
+        } catch (const std::exception&) {
+        }
+        if (type != "heRhoThermo" || steady) return "reactingFoam";
+        return hasG ? "rhoReactingBuoyantFoam" : "rhoReactingFoam";
+    }
     if (module == "XiFluid") return "XiFoam";
     if (module == "shockFluid") return "rhoCentralFoam";
     if (module == "multiphaseEuler") return "multiphaseEulerFoam";
@@ -555,6 +604,33 @@ std::string applicationOf(const std::string& caseDir) {
     const io::ControlDict c = io::readControlDict(caseDir);
     std::string module;
     c.dict.readIfPresent("solver", module);
+    // OpenFOAM Foundation foamMultiRun: regionSolvers { <region> <module>; }.
+    if (const io::Dictionary* rs = c.dict.findDict("regionSolvers");
+        rs && (c.application.empty() || c.application == "foamMultiRun") && module.empty()) {
+        for (const io::Entry* e : rs->entries()) {
+            const std::string m = e->isStream() ? rs->get<std::string>(e->keyword()) : "";
+            if (m != "fluid" && m != "solid")
+                io::refuse("foundationDialect", caseDir + "/system/controlDict: regionSolvers: region " + e->keyword() +
+                                                    " uses module " + m +
+                                                    " (fluid and solid regions run as chtMultiRegionFoam)");
+        }
+        bool steady = false;
+        for (const io::Entry* e : rs->entries()) {
+            if (rs->get<std::string>(e->keyword()) != "fluid") continue;
+            try {
+                const io::Dictionary s = io::readDictionary(caseDir + "/system/" + e->keyword() + "/fvSchemes");
+                if (const io::Dictionary* d = s.findDict("ddtSchemes"); d && d->findEntry("default")) {
+                    const io::TokenList& t = d->lookupStream("default");
+                    steady = !t.empty() && t[0].isWord("steadyState");
+                }
+            } catch (const std::exception&) {
+            }
+        }
+        const std::string app = steady ? "chtMultiRegionSimpleFoam" : "chtMultiRegionFoam";
+        io::setFoundationDialect(true);
+        std::cout << "OpenFOAM Foundation foamMultiRun (regionSolvers): running as " << app << "\n";
+        return app;
+    }
     if (c.application.empty() && module.empty())
         throw std::runtime_error(caseDir + "/system/controlDict: no `application` entry; pass -solver <name>");
     if (c.application.empty() || c.application == "foamRun") {
@@ -659,6 +735,10 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::DriftFluxSolver>(o, label.c_str(), out);
             case Kind::twoLiquidMixing:
                 return apps::runSolver<solvers::TwoLiquidMixingSolver>(o, label.c_str(), out);
+            case Kind::interMixing:
+                return apps::runSolver<solvers::InterMixingSolver>(o, label.c_str(), out);
+            case Kind::interIso:
+                return apps::runSolver<solvers::InterIsoSolver>(o, label.c_str(), out);
             case Kind::twoPhaseEuler:
                 return apps::runSolver<solvers::TwoPhaseEulerSolver>(o, label.c_str(), out);
             case Kind::multiphaseEuler:
@@ -669,6 +749,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::CompressibleInterDyMSolver>(o, label.c_str(), out);
             case Kind::compressibleMultiphaseInter:
                 return apps::runSolver<solvers::CompressibleMultiphaseInterSolver>(o, label.c_str(), out);
+            case Kind::icoReactingMultiphaseInter:
+                return apps::runSolver<solvers::IcoReactingMultiphaseInterSolver>(o, label.c_str(), out);
             case Kind::boussinesqSimple:
                 return apps::runSolver<solvers::BoussinesqSimpleSolver>(o, label.c_str(), out);
             case Kind::boussinesqPimple:
@@ -707,6 +789,10 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::ChtMultiRegionPimpleSolver>(o, label.c_str(), out);
             case Kind::chtTwoPhaseEuler:
                 return apps::runSolver<solvers::ChtMultiRegionTwoPhaseEulerSolver>(o, label.c_str(), out);
+            case Kind::acoustic:
+                return apps::runSolver<solvers::AcousticSolver>(o, label.c_str(), out);
+            case Kind::solid:
+                return apps::runSolver<solvers::SolidFoamSolver>(o, label.c_str(), out);
             case Kind::scalarTransport:
                 return apps::runSolver<solvers::ScalarTransportSolver>(o, label.c_str(), out);
             case Kind::boundary:
@@ -743,6 +829,9 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::MdEquilibrationSolver>(o, label.c_str(), out);
             case Kind::mdInitialise:
                 return apps::runSolver<solvers::MdInitialiseSolver>(o, label.c_str(), out);
+            case Kind::kinematicParcel:
+                if (!o.cloud.empty()) solvers::KinematicParcelSolver::cloudName() = o.cloud;
+                return apps::runSolver<solvers::KinematicParcelSolver>(o, label.c_str(), out);
             case Kind::icoUncoupledKinematicParcel:
                 if (!o.cloud.empty()) solvers::IcoUncoupledKinematicParcelSolver::cloudName() = o.cloud;
                 return apps::runSolver<solvers::IcoUncoupledKinematicParcelSolver>(o, label.c_str(), out);
@@ -852,6 +941,8 @@ int main(int argc, char** argv) {
         return utilities::runSubsetMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "changeDictionary")
         return utilities::runChangeDictionary(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "createZones")
+        return utilities::runCreateZones(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createBaffles")
         return utilities::runCreateBaffles(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mergeOrSplitBaffles")

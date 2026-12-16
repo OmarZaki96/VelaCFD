@@ -24,12 +24,17 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `fireFoam` | buoyant fires and turbulent diffusion flames: single-step reaction (EDM, infinitelyFastChemistry), radiation, hydrostatic initialisation of `p_rgh`; see [fire.md](fire.md) | `PIMPLE` |
 | `vela` | `compressibleInterFoam` | two compressible, non-isothermal phases, VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#compressibleinterfoam-cases) | `PIMPLE` |
 | `vela` | `interPhaseChangeFoam` | a liquid and its vapour with cavitation (Kunz, Merkle, SchnerrSauer), VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#interphasechangefoam-cases) | `PIMPLE` |
+| `vela` | `interPhaseChangeDyMFoam` | interPhaseChangeFoam on a moving mesh (`dynamicMotionSolverFvMesh`); see [multiphase.md](multiphase.md#interphasechangefoam-cases) | `PIMPLE` |
 | `vela` | `cavitatingFoam` | transient cavitation, homogeneous equilibrium model: one liquid/vapour mixture with a barotropic compressibility (linear, Chung, Wallis), laminar, RAS or LES; see [multiphase.md](multiphase.md#cavitatingfoam-cases) | `PIMPLE` |
+| `vela` | `interMixingFoam` | three incompressible fluids, two of them miscible: VOF with MULES for the immiscible phase, diffusion between the other two, laminar, RAS or LES; see [multiphase.md](multiphase.md#intermixingfoam-cases) | `PIMPLE` |
+| `vela` | `interIsoFoam` | two incompressible immiscible fluids, geometric VOF with the isoAdvector method (isosurface cuts, time-integrated face fluxes), laminar, RAS or LES; see [multiphase.md](multiphase.md#interisofoam-cases) | `PIMPLE` |
+| `vela` | `icoReactingMultiphaseInterFoam` | N incompressible phases with a shared temperature, VOF with MULES, species, Lee mass transfer and melting solids (VollerPrakash porosity), laminar, RAS or LES; see [multiphase.md](multiphase.md#icoreactingmultiphaseinterfoam-cases) | `PIMPLE` |
 | `vela` | `interCondensatingEvaporatingFoam` | a liquid and its vapour with temperature-driven condensation and evaporation (constant model), VOF on `p_rgh` with a temperature equation, PIMPLE; see [multiphase.md](multiphase.md#intercondensatingevaporatingfoam-cases) | `PIMPLE` |
 | `vela` | `potentialFreeSurfaceFoam` | single-phase free-surface flow: incompressible PIMPLE on `p_gh = p - g.C` with a wave-height free surface (`waveSurfacePressure`), laminar, RAS or LES; see [multiphase.md](multiphase.md#potentialfreesurfacefoam-cases) | `PIMPLE` |
 | `vela` | `potentialFreeSurfaceDyMFoam` | potentialFreeSurfaceFoam on a moving mesh (`dynamicMotionSolverFvMesh`); see [multiphase.md](multiphase.md#potentialfreesurfacefoam-cases) | `PIMPLE` |
 | `vela` | `overInterDyMFoam` | interFoam (two-phase VOF on `p_rgh`, PIMPLE) on overset meshes in motion (cellVolumeWeight or inverseDistance stencil; solidBody or six-DoF zones), laminar or kEpsilon; see [multiphase.md](multiphase.md#overinterdymfoam-cases) | `PIMPLE` |
 | `vela` | `multiphaseInterFoam` | any number of immiscible phases, VOF on `p_rgh` with pairwise surface tension, PIMPLE; see [multiphase.md](multiphase.md#multiphaseinterfoam-cases) | `PIMPLE` |
+| `vela` | `multiphaseInterDyMFoam` | alias of `multiphaseInterFoam` (which runs on moving meshes in v1912) | `PIMPLE` |
 | `vela` | `compressibleMultiphaseInterFoam` | any number of compressible, non-isothermal immiscible phases (one heRhoThermo each), VOF with dilatation sources, mixture continuity, temperature and compressible `p_rgh` equations, laminar or RAS/LES; see [multiphase.md](multiphase.md#compressiblemultiphaseinterfoam-cases) | `PIMPLE` |
 | `vela` | `twoPhaseEulerFoam` | two compressible phases with their own velocities and temperatures (Euler-Euler: drag, virtual mass, heat transfer), PIMPLE; see [multiphase.md](multiphase.md#twophaseeulerfoam-cases) | `PIMPLE` |
 | `vela` | `reactingTwoPhaseEulerFoam` | two compressible phases, reactingEulerFoam's algorithm (basicTwoPhaseSystem, thermalPhaseChangeTwoPhaseSystem and interfaceCompositionPhaseChangeTwoPhaseSystem, pure and multi-component gas and liquid phases (Henry dissolution), wall boiling, IATE diameters, laminar, k-epsilon, k-omega SST, mixture k-epsilon, kinetic theory, phase pressure and LES phase turbulence: drag, virtual mass, heat transfer, lift, wall lubrication, turbulent dispersion, two-resistance heat transfer with saturation-driven or species-driven mass transfer; `faceMomentum yes`; MRF zones; semi-implicit fvOptions), PIMPLE; see [multiphase.md](multiphase.md#reactingtwophaseeulerfoam-cases) | `PIMPLE` |
@@ -615,8 +620,9 @@ weights (gate oscillatingInletACMI2D, 1e-10).
 
 Not yet: the other mesh-motion solvers and diffusivities, coupled patches with the
 Laplacian solvers, other motion
-functions, the `CrankNicolson`
-time scheme on a moving mesh, decomposed moving `cyclicACMI` pairs,
+functions, the `CrankNicolson` time scheme on a moving mesh outside
+pimpleFoam, interFoam and interIsoFoam (see
+[numerics.md](numerics.md#schemes-fvschemes)), decomposed moving `cyclicACMI` pairs,
 decomposed runs with the Laplacian solvers, and moving meshes in solvers other than
 `pimpleFoam` (each refused with `[dynamicMesh]`).
 
@@ -848,6 +854,43 @@ a refined `constant/polyMesh` and `cyclic` patches in decomposed runs,
 `correctFluxes` with a velocity field other than `none` (v1912 maps NaN into the flux), other turbulence models, other turbulence models or multi-component mixtures in `rhoPimpleFoam`, a refined `constant/polyMesh`
 with `cyclic` patches, the function objects not listed above, and refinement in solvers other than
 `pimpleFoam`, `interFoam` and `rhoPimpleFoam`.
+
+## Layer addition and removal
+
+`pimpleFoam` runs `dynamicFvMesh dynamicMotionSolverTopoFvMesh` meshes
+whose `polyMesh/meshModifiers` lists `layerAdditionRemoval` modifiers
+(`faceZoneName`, `minLayerThickness`, `maxLayerThickness`,
+`thicknessFromVolume false`, `active`), moved by `motionSolver
+displacementLayeredMotion` (cellZone `regions` with `interpolationScheme
+oneSided`, the zone boundaries `uniformFollow` a patch or `slip`), as in
+the sphereDrop tutorial. As in OpenFOAM v1912:
+
+- Each modifier checks the average thickness of the cell layer next to its
+  faceZone (on the points at the start of the step) at every step but the
+  first after a start: above `maxLayerThickness` and growing, a layer is
+  split at 30% of its thickness (the new cells take the velocity and
+  pressure of the cell they split from, the faces their fluxes); below
+  `minLayerThickness` and shrinking, the layer is merged into the cells
+  beyond it (volume-weighted values).
+- Cells, faces and points are numbered as OpenFOAM numbers them, so the
+  written meshes are the same files.
+- Once the topology has changed, every write time gets the whole mesh,
+  `points0` and `meshModifiers` with each modifier's `oldLayerThickness`;
+  a restart reads them and may change the topology in its first step.
+- On wedge meshes v1912 corrects the layered points with the wedge
+  correction of the current points; Vela does the same.
+
+Gate sphereDropLayers (tests/solvers/openfoam_validation.sh): the
+sphereDrop mesh with a prescribed sphere motion in pimpleFoam (v1912
+cannot run the tutorial's two-phase thermo), restarted from OpenFOAM's
+0.0025 through a layer addition and a layer removal: identical meshes,
+velocity within 2e-10.
+
+Not yet (refused with `[dynamicMesh]`): other mesh modifiers,
+`thicknessFromVolume true`, other motion solvers with
+`dynamicMotionSolverTopoFvMesh`, decomposed runs, other
+`displacementLayeredMotion` interpolation schemes and boundary
+conditions, and solvers other than `pimpleFoam`.
 
 ## Turbulence models
 
@@ -1910,7 +1953,8 @@ of a linear-elastic solid.
   `div(sigmaD - (2 mu + lambda) grad(D))` with `compactNormalStress yes`,
   otherwise the divergence of the D equation's face flux plus
   `div(sigmaD)`, with `sigmaD = mu twoSymm(grad D) + lambda I tr(grad D)`.
-  `d2dt2Schemes` `steadyState` or `Euler`.
+  `d2dt2Schemes` `steadyState` or `Euler`; `div(sigmaD)` `Gauss linear` or
+  `Gauss cubic`.
 - **tractionDisplacement** patches set their gradient from `traction` and
   `pressure`: `((t - p n)/rho + (2 mu + lambda) snGrad(D) - n.sigmaD)/(2 mu
   + lambda)` (+ `n 3K alpha T/(2 mu + lambda)`).
@@ -1937,10 +1981,16 @@ present, otherwise a copy of `D`): each iteration solves
 and `sigmaD`. `sigmaExp = (lambda - mu) grad(Dcorr) + mu grad(Dcorr)^T +
 lambda I tr(grad(Dcorr))`. `tractionDisplacement` patches on `Dcorr` use
 `((t - p n)/rho - n.(sigmaD + sigmaExp))/(2 mu + lambda)`. There is no
-thermal stress. `div(sigmaD)` must be `Gauss linear` (the beamEndLoad
-tutorial's `Gauss cubic` is refused by name; the gate switches it to linear).
+thermal stress. The divergence (`div((sigmaExp+sigmaD))`) is `Gauss linear`
+or `Gauss cubic`, as for solidDisplacementFoam's `div(sigmaD)`: the cubic
+form adds OpenFOAM's cubic correction of each tensor row to the linear
+face values (zero on boundary faces; meshes with coupled patches are
+refused).
 
-Validation: beamEndLoad (500 iterations) and a variant with nu 0.3 and
-accelerationFactor 0.1 match v1912 to about 1e-13. With plane strain that
+Validation: the beamEndLoad tutorial as it is (Gauss cubic gradients and
+divergence, 500 iterations) and a Gauss linear variant with nu 0.3 and
+accelerationFactor 0.1 match v1912 to about 1e-13; plateHole with Gauss
+cubic (compact and non-compact normal stress) to about 1e-13. Each cubic
+case also fails when switched to Gauss linear. With plane strain that
 variant diverges in v1912 as well, so the gate keeps plane stress.
 

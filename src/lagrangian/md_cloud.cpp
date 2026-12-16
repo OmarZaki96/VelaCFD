@@ -631,7 +631,7 @@ MdCloud::MdCloud(const io::Case& c, const TrackMesh& mesh, const MdPotential& po
     log_ << "    Building referred interaction lists\n";
     log_ << "    Building direct interaction lists\n";
     buildInteractionLists();
-    readMolecules(case_.dir() + "/" + startTime);
+    readMolecules(case_.dataDir() + "/" + startTime);
     buildConstProps();
     for (Molecule& m : mols_) {
         const std::size_t n = constProps(m.id).nSites();

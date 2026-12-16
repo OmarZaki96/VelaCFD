@@ -71,6 +71,10 @@ public:
     // The carrier turbulence the dispersion model reads (k, epsilon).
     void updateCloudTurbulence();
 
+    // Public only because they hold extended __device__ lambdas (nvcc).
+    void storeCp13();
+    void foundationStep();
+
 protected:
     // spray: sprayFoam (SpraySolver); simple: simpleReactingParcelFoam
     // (SimpleReactingParcelSolver).
@@ -85,6 +89,11 @@ protected:
     void moveMeshAndCloudGeometry(bool correctPhi);
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     bool spray_ = false, simple_ = false, coal_ = false, simpleCoal_ = false, engine_ = false;
+    // OpenFOAM Foundation multicomponentFluid with a clouds fvModel and no
+    // p_rgh (its buoyancy::New): rhoReactingFoam's p corrector with the
+    // cloud's mass source, gravity only from the buoyancyForce fvModel (no
+    // rho (U & g) in the energy equation), the cloud "cloud".
+    bool foundation_ = false;
     void addWriteData(std::vector<io::FieldData>& data) const override;
     std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override {
         std::vector<const lagrangian::KinematicCloud*> v;
@@ -105,9 +114,15 @@ private:
     Array<scalar> Cpc_, kappac_, rhoP_, muP_;
     // Coupled clouds: sum of rhoTrans/dt (kg/s) and Srho() (kg/m3/s).
     Array<scalar> rhoSrc_, Srho_;
+    // OpenFOAM 13: thermo.Cp() as the last thermo.correct() left it (before
+    // the species solve), for the semi-implicit enthalpy source.
+    Array<scalar> Cp13_;
     // Film phase change: Srho and Sh per cell, V Srho, and the cloud's plus
     // the film's Srho (pEqn).
     Array<scalar> filmSrho_, filmSh_, filmSrcV_, SrhoAll_;
+    // OpenFOAM 13 massSource fvModels: mass rate per cell (kg/s), and the
+    // clouds' continuity source plus it.
+    Array<scalar> massSrc_, massAll_;
     Array<Vec3> UP_;
     Array<scalar> epsilonC_;  // kOmegaSST: epsilon = betaStar k omega
     // gradientDispersionRAS: grad(k) of the current evolve.

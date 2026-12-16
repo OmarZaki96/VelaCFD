@@ -492,14 +492,24 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
     points_ = dict.get<std::vector<Vec3>>("probeLocations");
     const std::string file = dict.sourceName();
     const std::string scope = "functions/" + name_;
-    if (const io::Entry* e = dict.findEntry("interpolationScheme")) {
-        (void)e;
+    // fixedLocations false: the probes keep their cells when the mesh moves
+    // and OpenFOAM v1912 samples the cell value whatever the
+    // interpolationScheme (it warns and ignores the scheme). Without mesh
+    // motion the setting changes nothing.
+    fixedLocations_ = dict.getOrDefault<bool>("fixedLocations", true);
+    // Tutorials (v2412 TJunction) give probes a `name`, which OpenFOAM's
+    // probes do not read either: the output directory is the function name.
+    if (const io::Entry* e = dict.findEntry("name"); e && !patch) e->markUsed();
+    if (const io::Entry* e = dict.findEntry("interpolationScheme"); e && !fixedLocations_) {
+        e->markUsed();
+    } else if (e) {
         const std::string s = dict.get<std::string>("interpolationScheme");
         if (s == "cellPoint") {
             cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
             if (cellPoint_->coupledPoints()) {
                 io::notices().approximated(file, scope + "/interpolationScheme",
-                                           "probes: cellPoint point values next to cyclic patches use the cells of "
+                                           "probes: cellPoint point values next to coupled patches (other than "
+                                           "translational cyclics) use the cells of "
                                            "this side only");
             }
         } else if (s != "cell") {
@@ -509,10 +519,9 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
                                            s);
         }
     }
-    if (!dict.getOrDefault<bool>("fixedLocations", true)) {
-        io::notices().ignored(file, scope + "/fixedLocations",
-                              "probes keep the cells found at the start (they move with a moving mesh, but interpolate "
-                              "as on the initial mesh)");
+    if (fixedLocations_ && patch_ && host.meshMoving()) {
+        io::notices().approximated(file, scope + "/fixedLocations",
+                                   "patchProbes keep the faces found at the start on a moving mesh");
     }
     io::notices().ignored(dict, "includeOutOfBounds", "points outside the mesh are written as -1e+300");
 
@@ -609,7 +618,14 @@ void Probes::locate(bool newMesh) {
 
 void Probes::releaseMesh() { deviceCells_ = Array<label>(); }
 
-void Probes::attachMesh() { locate(true); }
+void Probes::attachMesh() {
+    if (!fixedLocations_ && !patch_) {
+        io::notices().approximated(dict_.sourceName(), "functions/" + name_ + "/fixedLocations",
+                                   "probes: on a refined mesh the points are located again (OpenFOAM v1912 follows "
+                                   "the old cells through the mesh map)");
+    }
+    locate(true);
+}
 
 template <class T>
 std::vector<T> Probes::sample(const fv::VolField<T>& f) const {
@@ -633,6 +649,12 @@ std::vector<T> Probes::sample(const fv::VolField<T>& f) const {
 }
 
 void Probes::write() {
+    // OpenFOAM probes::movePoints: with fixedLocations the cells holding the
+    // points are found again on the moved mesh.
+    if (!patch_ && fixedLocations_ && host_.meshMoving() && locatedAt_ != host_.timeIndex()) {
+        locate(true);
+        locatedAt_ = host_.timeIndex();
+    }
     const int P = host_.caseRef().control().writePrecision;
     const int w = P + 7;
     const double vGreat = 1e300;
@@ -865,7 +887,17 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
     : FunctionObject(host, std::move(name), dict) {
     const std::string file = dict.sourceName();
     const std::string scope = "functions/" + name_;
-    const std::string regionType = dict.get<std::string>("regionType");
+    // OpenFOAM Foundation names the region directly: `patch <name>`
+    // (or faceZone <name>) without regionType.
+    std::string regionType, foundationRegion;
+    if (!dict.readIfPresent("regionType", regionType)) {
+        for (const char* k : {"patch", "faceZone"})
+            if (dict.found(k) && io::foundationDialect()) {
+                regionType = k;
+                foundationRegion = dict.get<std::string>(k);
+            }
+        if (regionType.empty()) regionType = dict.get<std::string>("regionType");
+    }
     operation_ = dict.get<std::string>("operation");
     fields_ = dict.get<std::vector<std::string>>("fields");
     if (regionType != "patch" && regionType != "faceZone" && regionType != "sampledSurface" &&
@@ -889,14 +921,22 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         for (const io::Entry* e : dict.entries()) e->markUsed();
         return;
     }
-    const std::string regionName = dict.get<std::string>("name");
+    const std::string regionName = foundationRegion.empty() ? dict.get<std::string>("name") : foundationRegion;
     if (regionType == "patch") {
         patch_ = selectPatches({regionName}).front();
         region_ = "patch " + host.context().patches()[static_cast<std::size_t>(patch_)].name;
     } else {
         region_ = regionType + " " + regionName;
     }
-    if (operation_.rfind("weighted", 0) == 0) weightField_ = dict.get<std::string>("weightField");
+    // v1912 reads weightField for every operation; the weighted ones and
+    // uniformity use it.
+    if (operation_.rfind("weighted", 0) == 0) {
+        weightField_ = dict.get<std::string>("weightField");
+    } else if (const io::Entry* e = dict.findEntry("weightField")) {
+        e->markUsed();
+        if (operation_ == "uniformity") weightField_ = dict.get<std::string>("weightField");
+        if (weightField_ == "none") weightField_.clear();
+    }
     scaleFactor_ = dict.getOrDefault<double>("scaleFactor", 1.0);
     if (dict.getOrDefault<bool>("writeFields", false)) {
         io::notices().ignored(file, scope + "/writeFields", "surfaceFieldValue does not write surface files");
@@ -1019,7 +1059,7 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         bool internalFace = false;
         for (label f : zoneFaces_) internalFace = internalFace || f < ctx.nInternalFaces();
         for (const auto& f : fields_) {
-            if (f != host.phi().name() && internalFace) {
+            if (f != host.phi().name() && !host.findSurfaceField(f) && internalFace) {
                 throw std::runtime_error(dict.path() + ": faceZone values of " + f +
                                          " on internal faces (volume fields have no values there; OpenFOAM v1912 "
                                          "stops too): use the flux " +
@@ -1087,9 +1127,12 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
         return out;
     }
     if (patch_ < 0) {
-        // faceZone: the flux, signed by flipMap; volume fields on boundary
-        // faces (checked at construction), unsigned.
-        nComponents = field == host_.phi().name() ? 1 : 0;
+        // faceZone: the flux (or another registered surface field, such as
+        // rhoPhi), signed by flipMap; volume fields on boundary faces
+        // (checked at construction), unsigned.
+        const fv::surfaceScalarField* sfield =
+            field == host_.phi().name() ? &host_.phi() : host_.context().registry().surfaceScalar(field);
+        nComponents = sfield ? 1 : 0;
         if (nComponents == 0) {
             std::vector<label> bf;
             for (label f : zoneFaces_) bf.push_back(f - nInt);
@@ -1107,16 +1150,18 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
             }
             return out;
         }
-        const std::vector<scalar> phi = host_.phi().values().toHost();
+        const std::vector<scalar> phi = sfield->values().toHost();
         for (std::size_t k = 0; k < zoneFaces_.size(); ++k) {
             out.push_back(zoneSign_[k] * static_cast<double>(phi[static_cast<std::size_t>(zoneFaces_[k])]));
         }
         return out;
     }
-    if (field == host_.phi().name()) {
+    if (const fv::surfaceScalarField* sf =
+            field == host_.phi().name() ? &host_.phi() : host_.context().registry().surfaceScalar(field)) {
         nComponents = 1;
-        // phi holds every face; boundary faces follow the internal ones.
-        for (scalar x : gatherToHost<scalar>(deviceFaces_, host_.phi().values().data() + nInt)) out.push_back(x);
+        // A surface field holds every face; boundary faces follow the
+        // internal ones.
+        for (scalar x : gatherToHost<scalar>(deviceFaces_, sf->values().data() + nInt)) out.push_back(x);
         return out;
     }
     if (const fv::volScalarField* s = scalarField(field)) {

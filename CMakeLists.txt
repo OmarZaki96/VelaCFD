@@ -52,6 +52,7 @@ set(VELA_HOST_SOURCES
   src/mesh/mapped.cpp
   src/mesh/mesh_to_mesh.cpp
   src/mesh/hex_refinement.cpp
+  src/mesh/layer_addition_removal.cpp
   src/mesh/hexcore_octree.cpp
   src/mesh/layer_addition.cpp
   src/mesh/surface_offset.cpp
@@ -113,6 +114,8 @@ set(VELA_CUDA_SOURCES
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
   src/fv/turbulent_inlet_patch_fields.cpp
+  src/fv/boundary_data.cpp
+  src/fv/time_varying_mapped_patch_field.cpp
   src/fv/expr_patch_fields.cpp
   src/fv/free_surface_patch_fields.cpp
   src/fv/wave_models.cpp
@@ -127,8 +130,14 @@ set(VELA_CUDA_SOURCES
   src/fv/fvc_reconstruct.cpp
   src/fv/fvc_smooth.cpp
   src/fv/mules.cpp
+  src/fv/iso_advection.cpp
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
+  src/fv/fv_option_mass_source.cpp
+  src/fv/fv_option_volume_blockage.cpp
+  src/fv/fv_option_ou_force.cpp
+  src/fv/fv_option_solid_thermal_equilibrium.cpp
+  src/fv/fv_option_vof_turbulence_damping.cpp
   src/fv/fv_option_mangroves.cpp
   src/fv/fv_option_energy.cpp
   src/fv/mesh_motion.cpp
@@ -171,6 +180,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/basic_more.cpp
   src/solvers/move_dynamic_mesh.cpp
   src/solvers/over_basic.cpp
+  src/solvers/acoustic_foam.cpp
   src/solvers/electromagnetics.cpp
   src/solvers/dns.cpp
   src/solvers/shallow_water.cpp
@@ -194,14 +204,18 @@ set(VELA_CUDA_SOURCES
   src/solvers/mesh_refinement.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
+  src/solvers/compressible_vof_cavitation.cpp
   src/solvers/cavitating.cpp
   src/solvers/compressible_inter_phase_transport.cpp
   src/solvers/compressible_multiphase_inter.cpp
+  src/solvers/ico_reacting_multiphase_inter.cpp
   src/solvers/inter_phase_change.cpp
   src/solvers/inter_condensating_evaporating.cpp
   src/solvers/multiphase_inter.cpp
   src/solvers/drift_flux.cpp
   src/solvers/two_liquid_mixing.cpp
+  src/solvers/inter_mixing.cpp
+  src/solvers/inter_iso.cpp
   src/solvers/two_phase_euler.cpp
   src/solvers/two_phase_euler_models.cpp
   src/solvers/reacting_multiphase_euler.cpp
@@ -238,6 +252,7 @@ set(VELA_CUDA_SOURCES
   src/lagrangian/dsmc_cloud.cpp
   src/lagrangian/md_cloud.cpp
   src/solvers/lagrangian.cpp
+  src/solvers/kinematic_parcel.cpp
   src/solvers/dsmc.cpp
   src/solvers/md.cpp
   src/solvers/dpm.cpp
@@ -253,6 +268,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/pyrolysis.cpp
   src/solvers/xi.cpp
   src/solvers/pdr.cpp
+  src/solvers/active_baffles.cpp
   src/thermo/chemistry.cpp
   src/solvers/sonic_liquid.cpp
   src/solvers/thermo_foam.cpp
@@ -261,6 +277,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/wall_fields.cpp
+  src/functionObjects/external_coupled_function_object.cpp
   src/functionObjects/field_functions.cpp
   src/functionObjects/field_operations.cpp
   src/functionObjects/field_utilities.cpp
@@ -280,6 +297,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/mesh_subset.cpp
   src/utilities/split_mesh_regions.cpp
   src/utilities/create_baffles.cpp
+  src/utilities/create_zones.cpp
   src/utilities/merge_or_split_baffles.cpp
   src/utilities/transform_points.cpp
   src/utilities/create_external_coupled_patch_geometry.cpp
@@ -356,6 +374,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/ensight_write.cpp
   src/parallel/device_comm.cpp
   src/parallel/processor_patches.cpp
+  src/parallel/shared_points.cpp
   src/parallel/ami_halo.cpp
 )
 

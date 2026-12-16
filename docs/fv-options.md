@@ -34,7 +34,7 @@ density-weighted forms, as `fvOptions(rho, psi)` in OpenFOAM v1912:
   the laminar viscosity field and the density;
 - `explicitPorositySource`: DarcyForchheimer `mu*D + rho*|U|*F` with the
   laminar viscosity field, powerLaw `rho*C0*|U|^(C1-1)`, fixedCoeff
-  `rhoRef*(alpha + beta*|U|)`;
+  `rhoRef*(alpha + beta*|U|)`, solidification `alpha*rho*D(T)`;
 - semi-implicit sources, constraints, `limitVelocity`,
   `velocityDampingConstraint`, the mean-velocity forces and the coded
   sources are unchanged (OpenFOAM adds them without the density).
@@ -63,7 +63,7 @@ A `scalarTransport` function object takes the options of its own
 | `patchMeanVelocityForce` | `fields (U)` | as `meanVelocityForce`, with the velocity averaged over the faces of `patch` (area-weighted) |
 | `limitVelocity` | `U` (keyword `U`) | scales the velocity down to `max` in the selected cells (and on non-fixed boundary faces with `selectionMode all`) |
 | `velocityDampingConstraint` | `UNames` or `U` | adds `V^(2/3) (|U| - UMax)` to the diagonal where `|U| > UMax`; logs the number of damped cells |
-| `explicitPorositySource` | `UNames` / `U` | porosity with `selectionMode cellZone` and `type DarcyForchheimer` (`d`, `f`), `fixedCoeff` (`alpha`, `beta`) or `powerLaw` (`C0`, `C1`) in `<model>Coeffs`, with an optional `coordinateSystem` (cartesian, `axes` rotation from two of `e1`, `e2`, `e3`); negative resistances become `-value * max component` |
+| `explicitPorositySource` | `UNames` / `U` | porosity with `selectionMode cellZone` and `type DarcyForchheimer` (`d`, `f`), `fixedCoeff` (`alpha`, `beta`) or `powerLaw` (`C0`, `C1`) in `<model>Coeffs`, or `solidification`: an isotropic implicit drag `alpha*D(T)` per unit volume (times `rho` in the compressible solvers), with `D` any Function1 of the temperature field `T` (default `T`), `alpha` an optional phase-fraction field (default `none`) and no latent heat, as OpenFOAM v1912; `D` is evaluated on the host once per momentum equation. The same models serve `constant/porosityProperties` (porousSimpleFoam, rhoPorousSimpleFoam, both pressure modes), with an optional `coordinateSystem` (cartesian, `axes` rotation from two of `e1`, `e2`, `e3`); negative resistances become `-value * max component` |
 | `actuationDiskSource` | `fields` | thrust `2 A (n.U_up)^2 a (1 - a)`, `a = 1 - Cp/Ct`, along the disk normal `diskDir`, `U_up` the velocity in the cell containing `upstreamPoint`, shared among the disk cells by volume |
 | `radialActuationDiskSource` | `fields` | thrust `2 A a (1 - a)` with the radial distribution `coeffs (c0 c1 c2)`: cell share `(V_c/V) (c0 + c1 r^2 + c2 r^4) / (c0 + c1 R^2/2 + c2 R^4/3)`, `r` the distance from the mean of the disk cell centres and `R` its largest value; as in OpenFOAM v1912 the force is `-|U_up| (n_x U_x, n_y U_y, n_z U_z)` times that, `U_up` the upstream velocity |
 | `buoyancyForce` | `fields (U)` | adds the gravity of `constant/g` to every cell |

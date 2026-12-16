@@ -10,8 +10,10 @@
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/expr_patch_fields.hpp"
 #include "vela/fv/jump_cyclic.hpp"
+#include "vela/fv/time_varying_mapped_patch_field.hpp"
 #include "vela/fv/turbulent_inlet_patch_fields.hpp"
 #include "vela/fv/vol_field.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
@@ -620,8 +622,10 @@ void CoupledPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) co
 // ---------------------------------------------------------- factory
 namespace {
 thread_local bool regionCoupling = false;
-}
+thread_local bool filmPyrolysisCoupling = false;
+}  // namespace
 void setRegionCouplingActive(bool active) { regionCoupling = active; }
+void setFilmPyrolysisCouplingActive(bool active) { filmPyrolysisCoupling = active; }
 
 bool isConstraintPatchType(const std::string& t) {
     return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge" || t == "cyclic" ||
@@ -640,6 +644,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "noSlip",
             "movingWallVelocity",
             "rotatingWallVelocity",
+            "translatingWallVelocity",
             "fixedShearStress",
             "cylindricalInletVelocity",
             "swirlInletVelocity",
@@ -658,9 +663,11 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "cyclic",
             "fixedJump",
             "uniformJump",
+            "fixedJumpAMI, uniformJumpAMI (scalars)",
             "swirlFanVelocity",
             "fan",
             "porousBafflePressure",
+            "activeBaffleVelocity, activePressureForceBaffleVelocity (pimpleFoam, simpleFoam, PDRFoam)",
             "fanPressure",
             "outletMachNumberPressure",
             "phaseHydrostaticPressure",
@@ -703,9 +710,14 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "waveVelocity, waveAlpha (interFoam family; constant/waveProperties)",
             "fluxCorrectedVelocity",
             "flowRateInletVelocity",
+            "flowRateOutletVelocity (volumetricFlowRate)",
             "interstitialInletVelocity (DPMFoam, MPPICFoam)",
+            "variableHeightFlowRateInletVelocity",
+            "outletPhaseMeanVelocity",
+            "variableHeightFlowRate",
             "surfaceNormalFixedValue",
             "fixedMean",
+            "timeVaryingMappedFixedValue (scalars and vectors)",
             "fixedMeanOutletInlet",
             "uniformFixedGradient",
             "fixedProfile",
@@ -713,6 +725,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "uniformNormalFixedValue (vectors)",
             "turbulentDFSEMInlet",
             "turbulentDigitalFilterInlet",
+            "turbulentInlet (scalars, vectors)",
             "matchedFlowRateOutletVelocity",
             "inletOutletTotalTemperature",
             "uniformDensityHydrostaticPressure",
@@ -733,6 +746,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "prghTotalPressure",
             "advective",
             "waveTransmissive",
+            "acousticWaveTransmissive",
             "SRFVelocity, SRFWallVelocity, SRFFreestreamVelocity (SRFSimpleFoam, SRFPimpleFoam)",
             "adjointOutletPressure, adjointOutletVelocity (adjointShapeOptimizationFoam)",
             "compressible::turbulentTemperatureCoupledBaffleMixed (multi-region cases)",
@@ -740,6 +754,9 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "humidityTemperatureCoupledMixed (multi-region cases)",
             "compressible::turbulentTemperatureTwoPhaseRadCoupledMixed (chtMultiRegionTwoPhaseEulerFoam cases)",
             "externalWallHeatFluxTemperature (multi-region cases)",
+            "filmPyrolysisRadiativeCoupledMixed (fireFoam with a surface film over a pyrolysis region)",
+            "inclinedFilmNusseltHeight, inclinedFilmNusseltInletVelocity, filmHeightInletVelocity (surface-film "
+            "region inlets)",
             "greyDiffusiveRadiationViewFactor (viewFactor radiation)",
             "MarshakRadiation (P1 radiation)",
             "MarshakRadiationFixedTemperature (P1 radiation)",
@@ -748,7 +765,6 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "compressible::thermalBaffle1D<hConstSolidThermoPhysics> (temperature, compressible fluid solvers)",
             "compressible::thermalBaffle1D<hPowerSolidThermoPhysics> (temperature, compressible fluid solvers)",
             "compressible::thermalBaffle (temperature, the thermalBaffle region model)",
-            "variableHeightFlowRate",
             "constantAlphaContactAngle",
             "timeVaryingAlphaContactAngle",
             "dynamicAlphaContactAngle",
@@ -787,6 +803,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         t = isConstraintPatchType(p.type) ? p.type : "zeroGradient";
         spec.type = t;
     }
+    // OpenFOAM Foundation's coupledTemperature: v1912's radiative coupled
+    // condition (kappa from the region's own model, qr/qrNbr none by default).
+    if (t == "coupledTemperature" && io::foundationDialect()) {
+        t = radCoupledTemperatureType();
+        spec.type = t;
+    }
     // Constraint patches always use the constraint condition.
     if (p.type == "empty") return std::make_unique<EmptyPatchField<T>>(ctx, patchi);
     if (p.type == "wedge") {
@@ -799,9 +821,9 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if (ctx.coupledPatch(patchi)) {
         // Jump cyclics (OpenFOAM's jumpCyclic family).
         if constexpr (std::is_same_v<T, scalar>) {
-            if (t == "energyJump")
-                return std::make_unique<JumpCyclicPatchField>(ctx, patchi, spec,
-                                                              JumpCyclicPatchField::Kind::energyJump);
+            if (t == "energyJump" || t == "energyJumpAMI")
+                return std::make_unique<JumpCyclicPatchField>(ctx, patchi, spec, JumpCyclicPatchField::Kind::energyJump,
+                                                              t == "energyJumpAMI");
         }
         if (t == "fixedJump" || t == "uniformJump" || t == "fan" || t == "porousBafflePressure") {
             if constexpr (std::is_same_v<T, scalar>) {
@@ -830,8 +852,18 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                 wrongRank<T>(t, p, "vector");
             }
         }
-        if (t == "fixedJumpAMI" || t == "uniformJumpAMI" || t == "activeBaffleVelocity" ||
-            t == "activePressureForceBaffleVelocity") {
+        if (t == "fixedJumpAMI" || t == "uniformJumpAMI") {
+            if constexpr (std::is_same_v<T, scalar>) {
+                using J = JumpCyclicPatchField;
+                return std::make_unique<J>(ctx, patchi, spec,
+                                           t == "fixedJumpAMI" ? J::Kind::fixedJump : J::Kind::uniformJump, true);
+            } else {
+                io::refuse("jumpCyclic", "patch " + p.name + ": " + t + " on " + rankName(FieldTraits<T>::nComponents) +
+                                             " fields: OpenFOAM v1912 implements its matrix coupling for scalar "
+                                             "fields only (a vector solve stops there with 'not implemented')");
+            }
+        }
+        if (t == "activeBaffleVelocity" || t == "activePressureForceBaffleVelocity") {
             io::refuse("jumpCyclic", "patch " + p.name + ": boundary condition " + t + " is not implemented");
         }
         return std::make_unique<CoupledPatchField<T>>(ctx, patchi, p.type);
@@ -913,6 +945,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<ScaledFixedValuePatchField<T>>(ctx, patchi, spec);
         }
     }
+    if (t == "timeVaryingMappedFixedValue") {
+        if constexpr (FieldTraits<T>::nComponents > 3) {
+            wrongRank<T>(t, p, "scalar or vector");
+        } else {
+            return std::make_unique<TimeVaryingMappedPatchField<T>>(ctx, patchi, spec);
+        }
+    }
     if (t == "fixedMean") {
         if constexpr (FieldTraits<T>::nComponents > 3) {
             wrongRank<T>(t, p, "scalar or vector");
@@ -920,9 +959,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<FixedMeanPatchField<T>>(ctx, patchi, spec);
         }
     }
-    if (t == "activePressureForceBaffleVelocity") {
+    if (t == "activeBaffleVelocity" || t == "activePressureForceBaffleVelocity") {
         // A zero fixedValue (OpenFOAM sets it to zero whatever its value
-        // entry); the solver rescales the baffle face areas (PDRFoam).
+        // entry); the solver rescales the baffle face areas
+        // (IncompressibleSolver::updateActiveBaffles).
         if constexpr (FieldTraits<T>::nComponents != 3) {
             wrongRank<T>(t, p, "vector");
         } else {
@@ -942,6 +982,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<OutletMappedUniformInletPatchField<T>>(ctx, patchi, spec);
         }
     }
+    if (t == "turbulentInlet") {
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            return std::make_unique<RandomTurbulentInletPatchField<T>>(ctx, patchi, spec);
+        } else {
+            wrongRank<T>(t, p, "scalar or vector");
+        }
+    }
     if (t == "noSlip") {
         spec.value = {FieldTraits<T>::uniform(0)};
         return std::make_unique<M>(ctx, patchi, K::fixedValue, spec);
@@ -949,6 +996,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if (t == "zeroGradient" || t == "kqRWallFunction") {
         return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
     }
+    // OpenFOAM 13's internal patch (faces inside the mesh, usually none).
+    if (t == "internal" && p.type == "internal") return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec, t);
     // fixedInternalValue: zero gradient; the turbulence models that
     // manipulate their epsilon/omega matrices at the boundary also fix the
     // patch's face cells at their current values (WallData::wallCellMask).
@@ -1058,6 +1107,26 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         return std::make_unique<M>(ctx, patchi, K::outletInlet, spec);
     }
     if (t == "mixed") return std::make_unique<M>(ctx, patchi, K::mixed, spec);
+    if (t == filmPyrolysisTemperatureType()) {
+        if (!filmPyrolysisCoupling)
+            io::refuse("coupledTemperature",
+                       "patch " + p.name + ": " + t + " couples fireFoam's gas, surface film and pyrolysis regions");
+        if (spec.refValue.empty()) {
+            spec.refValue = spec.value.empty() ? std::vector<T>(1, FieldTraits<T>::uniform(0)) : spec.value;
+            spec.refGradient = {FieldTraits<T>::uniform(0)};
+            spec.valueFraction = {scalar(1)};
+        }
+        return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
+    }
+    if (t == "externalCoupled" || t == "externalCoupledTemperature") {
+        if constexpr (std::is_same_v<T, scalar>) {
+            return std::make_unique<ExternalCoupledMixedPatchField>(ctx, patchi, spec, t);
+        } else {
+            io::refuse("externalCoupled", "patch " + p.name + ": " + t +
+                                              " of a non-scalar field (the externalCoupled function object "
+                                              "exchanges scalar fields in VelaCFD)");
+        }
+    }
     if (isCoupledTemperatureType(t)) {
         if (!regionCoupling)
             io::refuse("coupledTemperature", "patch " + p.name + ": " + t +
@@ -1073,11 +1142,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         }
         return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
     }
-    if (t == "advective" || t == "waveTransmissive") {
+    if (t == "advective" || t == "waveTransmissive" || t == "acousticWaveTransmissive") {
         if constexpr (std::is_same_v<T, Tensor> || std::is_same_v<T, SymmTensor> || std::is_same_v<T, SymmTensorGrad>) {
             wrongRank<T>(t, p, "scalar or vector");
         } else {
-            return std::make_unique<AdvectivePatchField<T>>(ctx, patchi, spec, t == "waveTransmissive");
+            return std::make_unique<AdvectivePatchField<T>>(ctx, patchi, spec, t == "waveTransmissive",
+                                                            t == "acousticWaveTransmissive");
         }
     }
     if (t == externalWallTemperatureType()) {
@@ -1100,10 +1170,6 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
     }
     if (t == lumpedMassWallTemperatureType()) {
-        if (!regionCoupling)
-            io::refuse("lumpedMassWallTemperature",
-                       "patch " + p.name +
-                           ": supported in multi-region cases (chtMultiRegionSimpleFoam, chtMultiRegionFoam) only");
         // As v1912: refValue and value from "value", refGrad 0, value
         // fraction 1 (a restart's written coefficients are not read).
         if (spec.value.empty() && p.size > 0) throw std::runtime_error("patch " + p.name + ": missing entry 'value'");
@@ -1113,7 +1179,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (spec.dict)
             for (const char* k : {"Cp", "mass", "kappaMethod", "kappa", "refValue", "refGradient", "valueFraction"})
                 if (const io::Entry* e = spec.dict->findEntry(k)) e->markUsed();
-        return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
+        // Multi-region solvers update the condition themselves.
+        if (regionCoupling) return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
+        if constexpr (std::is_same_v<T, scalar>) {
+            return std::make_unique<LumpedMassWallTemperaturePatchField>(ctx, patchi, spec);
+        } else {
+            wrongRank<T>(t, p, "scalar");
+        }
     }
     if (t == "greyDiffusiveRadiationViewFactor") {
         // qr of the viewFactor radiation model, which sets the values.
@@ -1166,6 +1238,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<SemiPermeableBaffleMassFractionPatchField>(ctx, patchi, spec);
         if (t == "outletMachNumberPressure")
             return std::make_unique<OutletMachNumberPressurePatchField>(ctx, patchi, spec);
+        if (t == "variableHeightFlowRate") return std::make_unique<VariableHeightFlowRatePatchField>(ctx, patchi, spec);
         if (t == "prghTotalHydrostaticPressure")
             return std::make_unique<PrghTotalHydrostaticPressurePatchField>(ctx, patchi, spec);
         if (t == "adjointOutletPressure") return std::make_unique<AdjointOutletPressurePatchField>(ctx, patchi, spec);
@@ -1197,11 +1270,11 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<JohnsonJacksonParticleThetaPatchField>(ctx, patchi, spec);
         if (t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle")
             return std::make_unique<AlphaContactAnglePatchField>(ctx, patchi, spec);
-        if (t == "variableHeightFlowRate") return std::make_unique<VariableHeightFlowRatePatchField>(ctx, patchi, spec);
         // multiphaseInterFoam's alphaContactAngle: zero gradient for the
         // phase fraction; the angles (thetaProperties) turn the interface
         // normal in the solver.
-        if (t == "alphaContactAngle") {
+        // (OpenFOAM v2412 names multiphaseEulerFoam's "multiphaseEuler::alphaContactAngle".)
+        if (t == "alphaContactAngle" || t == "multiphaseEuler::alphaContactAngle") {
             if (spec.dict) (void)spec.dict->findEntry("thetaProperties");
             return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec, "alphaContactAngle");
         }
@@ -1226,10 +1299,11 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "outletMappedUniformInletHeatAddition" || t == "wallHeatTransfer" || t == "copiedFixedValue" ||
             t == "fixedMultiPhaseHeatFlux" || t == "JohnsonJacksonParticleTheta" || t == "constantAlphaContactAngle" ||
             t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" ||
-            t == "variableHeightFlowRate" || t == "turbulentIntensityKineticEnergyInlet" ||
-            t == "turbulentMixingLengthDissipationRateInlet" || t == "turbulentMixingLengthFrequencyInlet" ||
-            t == "adjointOutletPressure" || t == "atmBoundaryLayerInletK" || t == "atmBoundaryLayerInletEpsilon" ||
-            t == "rotatingTotalPressure" || t == "plenumPressure")
+            t == "variableHeightFlowRate" || t == "multiphaseEuler::alphaContactAngle" ||
+            t == "turbulentIntensityKineticEnergyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||
+            t == "turbulentMixingLengthFrequencyInlet" || t == "adjointOutletPressure" ||
+            t == "atmBoundaryLayerInletK" || t == "atmBoundaryLayerInletEpsilon" || t == "rotatingTotalPressure" ||
+            t == "plenumPressure")
             wrongRank<T>(t, p, "scalar");
     }
     if constexpr (std::is_same_v<T, Vec3>) {
@@ -1250,11 +1324,16 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             if (mode) return std::make_unique<PressureInletVelocityPatchField>(ctx, patchi, spec, *mode);
         }
         if (t == "flowRateInletVelocity") return std::make_unique<FlowRateInletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "flowRateOutletVelocity") return std::make_unique<FlowRateOutletVelocityPatchField>(ctx, patchi, spec);
         if (t == "semiPermeableBaffleVelocity")
             return std::make_unique<SemiPermeableBaffleVelocityPatchField>(ctx, patchi, spec);
         if (t == "mappedFlowRate") return std::make_unique<MappedFlowRatePatchField>(ctx, patchi, spec);
         if (t == "interstitialInletVelocity")
             return std::make_unique<InterstitialInletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "variableHeightFlowRateInletVelocity")
+            return std::make_unique<VariableHeightFlowRateInletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "outletPhaseMeanVelocity")
+            return std::make_unique<OutletPhaseMeanVelocityPatchField>(ctx, patchi, spec);
         if (t == "surfaceNormalFixedValue")
             return std::make_unique<SurfaceNormalFixedValuePatchField>(ctx, patchi, spec);
         if (t == "uniformNormalFixedValue")
@@ -1281,6 +1360,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "adjointOutletVelocity") return std::make_unique<AdjointOutletVelocityPatchField>(ctx, patchi, spec);
         if (t == "SRFFreestreamVelocity") return std::make_unique<SrfFreestreamVelocityPatchField>(ctx, patchi, spec);
         if (t == "rotatingWallVelocity") return std::make_unique<RotatingWallVelocityPatchField>(ctx, patchi, spec);
+        if (t == "translatingWallVelocity")
+            return std::make_unique<TranslatingWallVelocityPatchField>(ctx, patchi, spec);
         if (t == "fixedShearStress") return std::make_unique<FixedShearStressPatchField>(ctx, patchi, spec);
         if (t == "cylindricalInletVelocity")
             return std::make_unique<CylindricalInletVelocityPatchField>(ctx, patchi, spec);
@@ -1301,7 +1382,9 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "pressureDirectedInletVelocity" || t == "pressureDirectedInletOutletVelocity" ||
             t == "pressureNormalInletOutletVelocity" || t == "uniformNormalFixedValue" ||
             t == "matchedFlowRateOutletVelocity" || t == "turbulentDFSEMInlet" || t == "turbulentDigitalFilterInlet" ||
-            t == "JohnsonJacksonParticleSlip")
+            t == "JohnsonJacksonParticleSlip" || t == "flowRateOutletVelocity" ||
+            t == "translatingWallVelocity" || t == "variableHeightFlowRateInletVelocity" ||
+            t == "outletPhaseMeanVelocity")
             wrongRank<T>(t, p, "vector");
     }
     std::string list;

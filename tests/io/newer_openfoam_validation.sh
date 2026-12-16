@@ -12,10 +12,14 @@
 #     (viscosityModel constant), momentumTransport (model, viscosityModel
 #     Newtonian), system/functions with a multi-line #includeFunc, and a
 #     Foundation setFieldsDict (defaultValues, a box zone) for the initial k;
-#     OpenFOAM runs v1912's setFields (boxToCell) and simpleFoam; the steady
-#     controls in PIMPLE, nu given
-#     with a unit ("0.1 [cm^2/s]") and a semiImplicitSource fvModel (v1912:
-#     fvOptions with injectionRateSuSp);
+#     the steady controls in PIMPLE, nu given with a unit ("0.1 [cm^2/s]")
+#     and a semiImplicitSource fvModel with an implicit sink. Its reference
+#     is OpenFOAM 13's run of the same case (stored in
+#     data/newerFormats/foundation; p by PCG): OpenFOAM 13's kEpsilon,
+#     viscous stress, face centres and semiImplicitSource (- SuSp(-Sp), the
+#     sink implicit) differ from v1912's. MAKE_REFERENCE=1 with FOAM13_RUN
+#     set to a command that runs its arguments in an OpenFOAM 13 environment
+#     (and v1912 sourced, for the mesh) rewrites it;
 #   - meshInTime: the mesh in 0/polyMesh (as PDRMesh -overwrite leaves it),
 #     where OpenFOAM's faces instance rule finds it;
 #   - v2412Syntax: the inlet velocity a Function1 `table` read from a file
@@ -26,6 +30,19 @@
 #     as a Function1 table (OpenFOAM v1912: inline table, no blending,
 #     trackForward false, a sets list, injectionRateSuSp, a number); the
 #     streamline tracks and sampled lines are compared too.
+#   The v2412Syntax case also carries entries v2412 tutorials give that
+#   OpenFOAM reads nowhere (probes `name`, a probes `write` switch) and
+#   probes with `fixedLocations false` and cellPoint (v1912 samples the
+#   cell value then), plus a surfaceFieldValue sum with a weightField
+#   (unused by sum), all under -strict.
+#   - foundationVoF: the laminar damBreak (interFoam, 10 steps) written as
+#     an OpenFOAM Foundation incompressibleVoF case: phaseProperties with
+#     physicalProperties.<phase>, momentumTransport, div(phi,alpha) "Gauss
+#     interfaceCompression vanLeer 1" without div(phirb,alpha), the alpha
+#     controls nCorrectors/nSubCycles and MULES { nIter }, a
+#     surfaceFieldValue with `patch` and no regionType; it must give the
+#     same bits as VelaCFD on the tutorial layout and agree to 1e-7 with
+#     OpenFOAM v1912's interFoam (the multiphase gates' round-off level).
 # Must-fail controls: each comparison is repeated with nu x 1.001 in the
 # VelaCFD copy, and must FAIL.
 #
@@ -40,6 +57,7 @@ command -v simpleFoam >/dev/null || { echo "OpenFOAM is not sourced (simpleFoam 
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 COMPARE="$HERE/../solvers/compare_fields.py"
 COMPARE_PP="$HERE/../functionObjects/compare_postprocessing.py"
+REF13="$HERE/data/newerFormats/foundation"
 
 TUT=""
 for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
@@ -159,7 +177,21 @@ zones
     }
 }
 EOF
-(cd "$c" && setFields > log.setFields 2>&1) || { echo "foundation: setFields failed"; tail "$c/log.setFields"; exit 1; }
+for d in "$c" "$v"; do
+    fd -entry solvers/p -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }" \
+        "$d/system/fvSolution"
+done
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    : "${FOAM13_RUN:?MAKE_REFERENCE=1 needs FOAM13_RUN (runs its arguments with OpenFOAM 13 sourced)}"
+    r="$WORK/foundation_of13"
+    rm -rf "$r"; cp -r "$v" "$r"; chmod -R a+rwX "$r"
+    $FOAM13_RUN bash -c "cd '$r' && setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1" ||
+        { echo "OpenFOAM 13 failed"; tail "$r"/log.*; exit 1; }
+    rm -rf "${REF13:?}"; mkdir -p "$REF13"
+    for f in U p phi k epsilon nut; do gzip -9 -n -c "$r/5/$f" > "$REF13/$f.gz"; done
+    echo "reference written to $REF13"
+    exit 0
+fi
 "$BUILD/vela" setFields -case "$v" > "$v/log.setFields" 2>&1 ||
     { echo "foundation: vela setFields failed"; tail "$v/log.setFields"; exit 1; }
 cp -r "$v" "${v}_control"
@@ -186,11 +218,19 @@ fd -entry functions -set "{ back { $streamFo trackForward false; } lines { $sets
 srcOpt='type vectorSemiImplicitSource; active yes; selectionMode all; volumeMode specific;'
 header dictionary fvOptions > "$c/constant/fvOptions"
 printf 'push { %s injectionRateSuSp { U ((0.5 0 0) -0.1); } }\n' "$srcOpt" >> "$c/constant/fvOptions"
+probeFo='type probes; libs ("libsampling.so"); writeControl writeTime; fields (p U); interpolationScheme cellPoint;
+        fixedLocations false; probeLocations ((0.1 0 0.0001) (0.2 0.01 0.0001));'
+fluxFo='type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); writeControl writeTime; writeFields false;
+        regionType patch; name outlet; operation sum; fields (phi); weightField k;'
+fd -entry functions/probes -set "{ $probeFo }" "$c/system/controlDict"
+fd -entry functions/outletFlux -set "{ $fluxFo }" "$c/system/controlDict"
 cp -r "$c" "${c}_vela"
 v="${c}_vela"
 printf '(\n    (0 (10 0 0))\n    (2 (10.5 0 0))\n    (10 (10.5 0 0))\n)\n' > "$v/constant/inletU"
 fd -entry boundaryField/inlet -set '{ type uniformFixedValue; uniformValue { type table; file "<constant>/inletU"; } value uniform (10 0 0); }' "$v/0/U"
 fd -entry functions -set "{ back { $streamFo direction backward; } lines { $setsFo sets { line1 $line } } }" "$v/system/controlDict"
+fd -entry functions/probes -set "{ $probeFo name probes; write true; }" "$v/system/controlDict"
+fd -entry functions/outletFlux -set "{ $fluxFo }" "$v/system/controlDict"
 header dictionary fvOptions > "$v/constant/fvOptions"
 printf 'push { %s sources { U { explicit (0.5 0 0); implicit -0.1; } } }\n' "$srcOpt" >> "$v/constant/fvOptions"
 fd -entry relaxationFactors/equations/U -set '{ type table; values ((0 0.9) (100 0.9)); }' "$v/system/fvSolution"
@@ -200,13 +240,74 @@ done
 cp -r "$v" "${v}_control"
 sed -i -E 's/^nu( +)(\[[^]]*\] *)?1e-05;/nu\1\21.001e-05;/' "${v}_control/constant/transportProperties"
 
+# --- foundationVoF ---------------------------------------------------------------
+command -v interFoam >/dev/null || { echo "interFoam not found"; exit 1; }
+DB=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/multiphase/interFoam/laminar/damBreak/damBreak" ]; then DB=$d/multiphase/interFoam/laminar/damBreak/damBreak; break; fi
+done
+[ -n "$DB" ] || { echo "damBreak tutorial not found"; exit 1; }
+c="$WORK/foundationVoF"
+rm -rf "$c" "${c}_vela" "${c}_vela_control"
+cp -r "$DB" "$c"
+chmod -R u+w "$c"
+rm -rf "$c"/log.* "$c/0/alpha.water"
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && cp 0/alpha.water.orig 0/alpha.water && setFields > log.setFields 2>&1) ||
+    { echo "foundationVoF: case generation failed"; exit 1; }
+sed -i '/#sinclude/d' "$c/system/controlDict"
+for kv in "endTime 0.01" "deltaT 0.001" "adjustTimeStep no" "writeControl runTime" "writeInterval 0.01" \
+    "writePrecision 17" "writeFormat ascii"; do
+    fd -entry "${kv%% *}" -set "${kv#* }" "$c/system/controlDict"
+done
+for k in '"alpha.water.*"' '"pcorr.*"' p_rgh p_rghFinal; do
+    fd -entry "solvers/$k/tolerance" -set 1e-13 "$c/system/fvSolution"
+    fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
+    fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/fvSolution"
+done
+fd -entry functions -set '{ outletFlux { type surfaceFieldValue; libs ("libfieldFunctionObjects.so");
+    writeControl timeStep; writeFields false; regionType patch; name leftWall; operation areaAverage; fields (p_rgh); } }' \
+    "$c/system/controlDict"
+cp -r "$c" "${c}_v1912vela"
+cp -r "$c" "${c}_vela"
+v="${c}_vela"
+fd -entry application -remove "$v/system/controlDict"
+fd -entry solver -add incompressibleVoF "$v/system/controlDict"
+fd -entry functions -set '{ outletFlux { type surfaceFieldValue; libs ("libfieldFunctionObjects.so");
+    writeControl timeStep; writeFields false; patch leftWall; operation areaAverage; fields (p_rgh); } }' \
+    "$v/system/controlDict"
+rm "$v/constant/transportProperties"
+mv "$v/constant/turbulenceProperties" "$v/constant/momentumTransport"
+{ header dictionary phaseProperties; printf 'phases (water air);\nsigma 0.07;\n'; } > "$v/constant/phaseProperties"
+{ header dictionary physicalProperties.water; printf 'viscosityModel constant;\nnu 1e-06;\nrho 1000;\n'; } \
+    > "$v/constant/physicalProperties.water"
+{ header dictionary physicalProperties.air; printf 'viscosityModel constant;\nnu 1.48e-05;\nrho 1;\n'; } \
+    > "$v/constant/physicalProperties.air"
+fd -entry "divSchemes/div(phi,alpha)" -set "Gauss interfaceCompression vanLeer 1" "$v/system/fvSchemes"
+fd -entry "divSchemes/div(phirb,alpha)" -remove "$v/system/fvSchemes"
+a="solvers/\"alpha.water.*\""
+fd -entry "$a/nAlphaCorr" -remove "$v/system/fvSolution"
+fd -entry "$a/nAlphaSubCycles" -remove "$v/system/fvSolution"
+fd -entry "$a/cAlpha" -remove "$v/system/fvSolution"
+fd -entry "$a/nLimiterIter" -remove "$v/system/fvSolution"
+fd -entry "$a/nCorrectors" -add 2 "$v/system/fvSolution"
+fd -entry "$a/nSubCycles" -add 1 "$v/system/fvSolution"
+fd -entry "$a/MULES" -add "{ nIter 5; }" "$v/system/fvSolution"
+cp -r "$v" "${v}_control"
+sed -i 's/^nu 1e-06;/nu 1.001e-06;/' "${v}_control/constant/physicalProperties.water"
+
 # --- runs and comparisons --------------------------------------------------------
 fail=0
 for name in foundation meshInTime v2412Syntax; do
     c="$WORK/$name"
     echo "== $name"
-    (cd "$c" && LD_PRELOAD="$PRELOAD" simpleFoam > log.simpleFoam 2>&1) ||
-        { echo "  $name: simpleFoam failed"; tail "$c/log.simpleFoam"; exit 1; }
+    if [ "$name" = foundation ]; then
+        # OpenFOAM 13's results (stored).
+        rm -rf "$c"; mkdir -p "$c/5"
+        for f in U p phi k epsilon nut; do gunzip -c "$REF13/$f.gz" > "$c/5/$f"; done
+    else
+        (cd "$c" && LD_PRELOAD="$PRELOAD" simpleFoam > log.simpleFoam 2>&1) ||
+            { echo "  $name: simpleFoam failed"; tail "$c/log.simpleFoam"; exit 1; }
+    fi
     for v in "${c}_vela" "${c}_vela_control"; do
         "$BUILD/vela" -strict -case "$v" > "$v/log.vela" 2>&1 ||
             { echo "  $name: vela failed ($v)"; tail "$v/log.vela"; fail=1; continue 2; }
@@ -221,6 +322,30 @@ for name in foundation meshInTime v2412Syntax; do
         python3 "$COMPARE_PP" "${c}_vela" "$c" 1e-9 || fail=1
     fi
 done
+c="$WORK/foundationVoF"
+echo "== foundationVoF"
+(cd "$c" && LD_PRELOAD="$PRELOAD" interFoam > log.interFoam 2>&1) ||
+    { echo "  foundationVoF: interFoam failed"; tail "$c/log.interFoam"; exit 1; }
+for v in "${c}_vela" "${c}_vela_control" "${c}_v1912vela"; do
+    "$BUILD/vela" -strict -case "$v" > "$v/log.vela" 2>&1 || { echo "  foundationVoF: vela failed ($v)"; tail "$v/log.vela"; fail=1; }
+done
+# The translated settings are v1912's: the same bits as VelaCFD on the
+# tutorial layout, and OpenFOAM's interFoam within the multiphase gates'
+# round-off.
+echo "  VelaCFD, Foundation layout vs v1912 layout:"
+python3 "$COMPARE" "${c}_vela/0.01" "${c}_v1912vela/0.01" 1e-15 alpha.water U p_rgh p phi || fail=1
+echo "  VelaCFD, Foundation layout vs OpenFOAM v1912:"
+python3 "$COMPARE" "${c}_vela/0.01" "$c/0.01" 1e-7 alpha.water U p_rgh p phi || fail=1
+if python3 "$COMPARE" "${c}_vela_control/0.01" "$c/0.01" 1e-7 alpha.water U p_rgh p phi > "${c}_vela_control/compare.txt"; then
+    echo "  must-fail control: PASSED the comparison, so the gate cannot see nu x 1.001"; fail=1
+else
+    echo "  must-fail control: detected (as required)"
+fi
+python3 "$COMPARE_PP" "${c}_vela" "$c" 1e-8 || fail=1
+grep -q "running as interFoam" "${c}_vela/log.vela" || { echo "  foundationVoF: not mapped to interFoam"; fail=1; }
+grep -q "interfaceCompression (OpenFOAM Foundation) runs as" "${c}_vela/log.vela" ||
+    { echo "  foundationVoF: no interfaceCompression notice"; fail=1; }
+
 grep -q "running as simpleFoam" "$WORK/foundation_vela/log.vela" ||
     { echo "  foundation: the solver module was not mapped to simpleFoam"; fail=1; }
 

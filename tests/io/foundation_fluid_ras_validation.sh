@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of OpenFOAM 13's RAS turbulence in a compressible
+# `solver fluid` case against stored OpenFOAM 13 results: a 2-D lid-driven
+# air cavity (hePsiThermo, hConst, enthalpy h) with a hot lid (310 K), after
+# OpenFOAM 13's fluid/cavity tutorial, 3 time steps, with
+#   - kEpsilon and no thermophysicalTransport file (OpenFOAM 13's default
+#     unityLewisEddyDiffusivity, Prt 1), and
+#   - kOmegaSST with eddyDiffusivity Prt 0.85,
+# both with wall functions (nutk, kqR, epsilon/omega, alphat). This checks
+# OpenFOAM 13's compressible RAS forms, its alphat (set from nut at the
+# start of each PIMPLE iteration) and the stress and pressure forms of the
+# foundationBlockedChannel gate with turbulence. The mesh points are
+# OpenFOAM 13 blockMesh's (stored). The pressure is 1e5 Pa with a dynamic
+# part of 0.05 Pa, so the converged pressure solutions themselves agree to
+# about 1e-9 of the flow only, and a limited scheme turns that into 1e-6
+# within 3 steps (limiter switches): the gate uses linear schemes and a
+# 1e-7 tolerance.
+# Must-fail control: kEpsilon C1 1.44 -> 1.45.
+#
+# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
+#
+# Usage: tests/io/foundation_fluid_ras_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "foundation_fluid_ras_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: foundation_fluid_ras_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/foundationFluidRAS"
+FIELDS="$HERE/../solvers/compare_fields.py"
+TOL=${VELA_FLUID_RAS_TOL:-1e-7}
+END=0.03
+MODELS="kEpsilon kOmegaSST"
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+unset VELA_V1912_FORMS
+
+names() {  # model
+    if [ "$1" = kEpsilon ]; then echo "U p T rho phi k epsilon nut alphat"; else echo "U p T rho phi k omega nut alphat"; fi
+}
+
+header() {
+    printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
+}
+
+field() {  # file class dims internal lid walls
+    { header "$2" "$(basename "$1")"
+      printf 'dimensions %s;\ninternalField %s;\nboundaryField\n{\n' "$3" "$4"
+      printf '    movingWall { %s }\n    fixedWalls { %s }\n    frontAndBack { type empty; }\n}\n' "$5" "$6"
+    } > "$1"
+}
+
+setUp() {  # dir model C1
+    local c=$1
+    rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
+    { header dictionary blockMeshDict
+      cat <<'EOF2'
+convertToMeters 0.1;
+vertices ( (0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.1) (1 0 0.1) (1 1 0.1) (0 1 0.1) );
+blocks ( hex (0 1 2 3 4 5 6 7) (20 20 1) simpleGrading (1 1 1) );
+boundary
+(
+    movingWall { type wall; faces ((3 7 6 2)); }
+    fixedWalls { type wall; faces ((0 4 7 3) (2 6 5 1) (1 5 4 0)); }
+    frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }
+);
+EOF2
+    } > "$c/system/blockMeshDict"
+    { header dictionary controlDict
+      cat <<EOF2
+solver fluid;
+startFrom startTime; startTime 0; stopAt endTime; endTime $END; deltaT 0.01;
+writeControl timeStep; writeInterval 3; purgeWrite 0;
+writeFormat ascii; writePrecision 17; writeCompression off;
+timeFormat general; timePrecision 6; runTimeModifiable false; adjustTimeStep no;
+EOF2
+    } > "$c/system/controlDict"
+    { header dictionary fvSchemes
+      cat <<'EOF2'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    default none;
+    div(phi,U) Gauss linear;
+    div(phi,K) Gauss linear;
+    div(phi,h) Gauss linear;
+    div(phi,k) Gauss linear;
+    div(phi,epsilon) Gauss linear;
+    div(phi,omega) Gauss linear;
+    div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear orthogonal; }
+interpolationSchemes { default linear; }
+snGradSchemes { default orthogonal; }
+wallDist { method meshWave; }
+EOF2
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF2'
+solvers
+{
+    "rho.*" { solver diagonal; }
+    "p.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }
+    "(U|h|k|epsilon|omega).*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+}
+PIMPLE { momentumPredictor yes; nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
+EOF2
+    } > "$c/system/fvSolution"
+    { header dictionary physicalProperties
+      cat <<'EOF2'
+thermoType
+{
+    type hePsiThermo; mixture pureMixture; transport const; thermo hConst;
+    equationOfState perfectGas; specie specie; energy sensibleEnthalpy;
+}
+mixture
+{
+    specie { molWeight 28.9; }
+    thermodynamics { Cp 1007; hf 0; }
+    transport { mu 1.84e-05; Pr 0.7; }
+}
+EOF2
+    } > "$c/constant/physicalProperties"
+    { header dictionary momentumTransport
+      printf 'simulationType RAS;\nRAS { model %s; turbulence on; printCoeffs off; kEpsilonCoeffs { C1 %s; } }\n' "$2" "$3"
+    } > "$c/constant/momentumTransport"
+    if [ "$2" = kOmegaSST ]; then
+        { header dictionary thermophysicalTransport; echo 'RAS { model eddyDiffusivity; Prt 0.85; }'; } \
+            > "$c/constant/thermophysicalTransport"
+    fi
+    field "$c/0/U" volVectorField '[0 1 -1 0 0 0 0]' 'uniform (0 0 0)' 'type fixedValue; value uniform (1 0 0);' \
+        'type noSlip;'
+    field "$c/0/T" volScalarField '[0 0 0 1 0 0 0]' 'uniform 300' 'type fixedValue; value uniform 310;' \
+        'type zeroGradient;'
+    field "$c/0/p" volScalarField '[1 -1 -2 0 0 0 0]' 'uniform 1e5' 'type zeroGradient;' 'type zeroGradient;'
+    field "$c/0/k" volScalarField '[0 2 -2 0 0 0 0]' 'uniform 0.00325' 'type kqRWallFunction; value uniform 0.00325;' \
+        'type kqRWallFunction; value uniform 0.00325;'
+    field "$c/0/epsilon" volScalarField '[0 2 -3 0 0 0 0]' 'uniform 0.000765' \
+        'type epsilonWallFunction; value uniform 0.000765;' 'type epsilonWallFunction; value uniform 0.000765;'
+    field "$c/0/omega" volScalarField '[0 0 -1 0 0 0 0]' 'uniform 2.6' 'type omegaWallFunction; value uniform 2.6;' \
+        'type omegaWallFunction; value uniform 2.6;'
+    field "$c/0/nut" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 0' 'type nutkWallFunction; value uniform 0;' \
+        'type nutkWallFunction; value uniform 0;'
+    field "$c/0/alphat" volScalarField '[1 -1 -1 0 0 0 0]' 'uniform 0' \
+        'type compressible::alphatWallFunction; value uniform 0;' 'type compressible::alphatWallFunction; value uniform 0;'
+    [ "$2" = kEpsilon ] && rm "$c/0/omega" || rm "$c/0/epsilon"
+}
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    rm -rf "${REF:?}"; mkdir -p "$REF"
+    for m in $MODELS; do
+        mkdir -p "$REF/$m"
+        setUp "$WORK/ref-$m" "$m" 1.44
+        (cd "$WORK/ref-$m" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+            { echo "OpenFOAM failed ($m)"; exit 1; }
+        for f in $(names "$m"); do gzip -9 -n -c "$WORK/ref-$m/$END/$f" > "$REF/$m/$f.gz"; done
+    done
+    gzip -9 -n -c "$WORK/ref-kEpsilon/constant/polyMesh/points" > "$REF/points.gz"
+    echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
+
+runVela() {  # dir
+    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+        gunzip -c "$REF/points.gz" > constant/polyMesh/points && "$BUILD/vela" -strict > log.vela 2>&1) ||
+        { tail -n 20 "$1"/log.*; exit 1; }
+}
+
+fail=0
+for m in $MODELS; do
+    r="$WORK/reference-$m/$END"
+    rm -rf "$WORK/reference-$m"; mkdir -p "$r"
+    for f in $(names "$m"); do gunzip -c "$REF/$m/$f.gz" > "$r/$f"; done
+    setUp "$WORK/case-$m" "$m" 1.44
+    runVela "$WORK/case-$m"
+    # shellcheck disable=SC2046
+    if python3 "$FIELDS" "$WORK/case-$m/$END" "$r" "$TOL" $(names "$m"); then
+        echo "PASS $m hot-lid cavity (fluid)"
+    else
+        echo "FAIL $m hot-lid cavity (fluid)"; fail=1
+    fi
+done
+
+m=kEpsilon
+setUp "$WORK/control" "$m" 1.45
+runVela "$WORK/control"
+# shellcheck disable=SC2046
+if python3 "$FIELDS" "$WORK/control/$END" "$WORK/reference-$m/$END" "$TOL" $(names "$m") \
+    > "$WORK/control/compare.log" 2>&1; then
+    cat "$WORK/control/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see C1"; fail=1
+else
+    echo "PASS must-fail control (kEpsilon C1 1.44 -> 1.45)"
+fi
+
+[ "$fail" = 0 ] && echo "== foundation fluid RAS validation: PASS" ||
+    { echo "== foundation fluid RAS validation: FAIL"; exit 1; }

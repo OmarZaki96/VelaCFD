@@ -1070,6 +1070,7 @@ void XiSolver::step() {
         heConvectionWeights_ = &mvWeights_;
         solveEnergy(final);
         heConvectionWeights_ = nullptr;
+        heConvectionScheme_ = nullptr;
         if (!ign) thermo_->setUnburntToEnergy();
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {

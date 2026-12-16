@@ -19,6 +19,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/cloud_files.hpp"
+#include "vela/mesh/coupling.hpp"
 
 namespace vela::lagrangian {
 
@@ -86,13 +87,33 @@ DsmcCloud::DsmcCloud(const std::string& name, const io::Case& c, const TrackMesh
     V_.assign(mesh_.geometry().cellVolumes.begin(), mesh_.geometry().cellVolumes.end());
     faceAreas_ = mesh_.geometry().faceAreas;
     for (const auto& p : pm.patches) {
-        if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "cyclicACMI" || p.type == "cyclicSlip" ||
-            p.type == "processor" || p.type == "processorCyclic")
+        if (p.type == "cyclicAMI" || p.type == "cyclicACMI" || p.type == "cyclicSlip" || p.type == "processor" ||
+            p.type == "processorCyclic")
             io::refuse("dsmc " + p.type, "patch " + p.name + ": " + p.type +
                                              " patches are not supported yet by the DSMC cloud (parcels would have to "
                                              "be transferred across it)");
         if (p.type == "wedge")
             io::refuse("dsmc wedge", "patch " + p.name + ": wedge meshes are not supported by the DSMC cloud");
+    }
+    // cyclic patches: parcels cross to the neighbour patch's matching face;
+    // on a rotational cyclic their velocity turns with the patch.
+    cyclicNbr_.assign(pm.patches.size(), -1);
+    cyclicForwardT_.assign(pm.patches.size(), Tensor(1, 0, 0, 0, 1, 0, 0, 0, 1));
+    cyclicRotational_.assign(pm.patches.size(), 0);
+    for (std::size_t i = 0; i < pm.patches.size(); ++i) {
+        const auto& p = pm.patches[i];
+        if (p.type != "cyclic") continue;
+        label nbr = -1;
+        for (std::size_t j = 0; j < pm.patches.size(); ++j)
+            if (pm.patches[j].name == p.coupling.neighbourPatch) nbr = static_cast<label>(j);
+        if (nbr < 0 || pm.patches[static_cast<std::size_t>(nbr)].size != p.size)
+            throw std::runtime_error("patch " + p.name + ": cyclic neighbour patch '" + p.coupling.neighbourPatch +
+                                     "' not found or of another size");
+        bool identity = true;
+        cyclicForwardT_[i] =
+            cyclicForwardTransform(pm, mesh_.geometry(), p, pm.patches[static_cast<std::size_t>(nbr)], identity);
+        cyclicRotational_[i] = identity ? 0 : 1;
+        cyclicNbr_[i] = nbr;
     }
     // solutionD: -1 in the directions normal to empty patches.
     for (const auto& p : pm.patches) {
@@ -208,7 +229,7 @@ DsmcCloud::DsmcCloud(const std::string& name, const io::Case& c, const TrackMesh
 
     // The parcels' positions come first (Cloud), then the remainder draws,
     // then the parcels' fields.
-    readParcels(case_.dir() + "/" + startTime);
+    readParcels(case_.dataDir() + "/" + startTime);
     for (std::size_t c2 = 0; c2 < nc; ++c2) remainder_[c2] = rnd_.sample01();
 }
 
@@ -259,7 +280,9 @@ DsmcField DsmcCloud::makeField(const std::string& field, int nc, const io::Dimen
         const auto& p = pm.patches[i];
         io::PatchFieldData pd;
         pd.name = p.name;
-        pd.type = p.type == "empty" || p.type == "symmetryPlane" || p.type == "symmetry" ? p.type : patchType;
+        pd.type = p.type == "empty" || p.type == "symmetryPlane" || p.type == "symmetry" || p.type == "cyclic"
+                      ? p.type
+                      : patchType;
         f.data.patches.push_back(pd);
         if (p.type != "empty")
             f.patches[i].assign(static_cast<std::size_t>(p.size) * static_cast<std::size_t>(nc), value);
@@ -678,6 +701,27 @@ void DsmcCloud::move(double deltaT) {
                 p.U = v3(reflect(nf, d3(p.U)));
             } else if (isWallPatchType(type)) {
                 hitWallPatch(p, deltaT);
+            } else if (type == "cyclic") {
+                // particle::hitCyclicPatch: the matching face of the
+                // neighbour patch, its owner cell, the tet point counted
+                // from the other end (the face points run the other way),
+                // reflected; a translation leaves the parcel unchanged.
+                const label face = p.s.face;
+                const auto& cp = pm.patches[patchi];
+                const label nf = pm.patches[static_cast<std::size_t>(cyclicNbr_[patchi])].start + (face - cp.start);
+                p.s.face = p.s.tetFace = nf;
+                p.s.cell = view_.owner[nf];
+                p.s.tetPt = view_.faceOffsets[nf + 1] - view_.faceOffsets[nf] - 1 - p.s.tetPt;
+                reflect(p.s);
+                // transformProperties(receiving patch's forwardT): U = T & U
+                const auto recv = static_cast<std::size_t>(cyclicNbr_[patchi]);
+                if (cyclicRotational_[recv]) {
+                    const Tensor& T = cyclicForwardT_[recv];
+                    const D3 u = d3(p.U);
+                    p.U = v3(D3{double(T[0]) * u.x + double(T[1]) * u.y + double(T[2]) * u.z,
+                                double(T[3]) * u.x + double(T[4]) * u.y + double(T[5]) * u.z,
+                                double(T[6]) * u.x + double(T[7]) * u.y + double(T[8]) * u.z});
+                }
             } else {
                 keep = false;
             }

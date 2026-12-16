@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <typeinfo>
+
 // Incompressible pressure-velocity solvers reading OpenFOAM cases:
 //   SimpleSolver  steady SIMPLE / SIMPLEC   (simpleFoam equivalent)
 //   PimpleSolver  transient PISO / PIMPLE   (pimpleFoam equivalent)
@@ -66,14 +68,20 @@ public:
     // A restart with adjustTimeStep: the time step and the previous one, as
     // written in <time>/uniform/time.
     void setRestartDeltaT(double dt, double dt0) {
-        dt_ = dt;
+        dt_ = initDt_ = dt;
         dt0_ = dt0;
     }
 
     double value() const { return t_; }
     double deltaT() const { return dt_; }
     double deltaT0() const { return dt0_; }
+    // OpenFOAM's Time::deltaT0() as written in uniform/time: the previous
+    // step, and in the first step the time step the run started with
+    // (controlDict's, or the restart's) before any adjustment.
+    double writtenDeltaT0() const { return writtenDt0_; }
     long long timeIndex() const { return index_; }
+    // The time index of the start time (<start>/uniform/time, 0 without).
+    long long startTimeIndex() const { return startIndex_; }
     const std::string& timeName() const { return name_; }
     double userTimeScale() const { return userScale_; }
     // True while time + 0.5*deltaT < endTime (stopAt endTime).
@@ -115,6 +123,7 @@ private:
     io::ControlDict control_;
     double userScale_ = 1;
     double start_, t_, dt_, dt0_, lastDt_ = 0;
+    double initDt_ = 0, writtenDt0_ = 0;
     long long index_, startIndex_;
     long long writeTimeIndex_ = 0;
     bool writeTime_ = false;
@@ -126,11 +135,16 @@ private:
 
 // What a solver rebuilt on a refined mesh takes over from the solver it
 // replaces (IncompressibleSolver::takeResumeState / resume).
+// dynamicMotionSolverTopoFvMesh: the mesh modifiers and the motion
+// solver's initial points, kept across rebuilds (layer_topology.cpp).
+struct LayerTopology;
+
 struct ResumeState {
     ResumeState();
     ~ResumeState();  // the function-object types are complete there
     std::unique_ptr<RunTime> time;
     std::shared_ptr<MeshRefinement> refinement;
+    std::shared_ptr<LayerTopology> layers;
     std::shared_ptr<const io::CaseOverlay> overlay;
     long long nIterations = 0;
     scalar cumulativeContErr = 0;
@@ -173,6 +187,12 @@ struct PressureCorrectorOptions {
     const scalar* Srho = nullptr;
     // ... and fvOptions(psi, p_rgh, rho.name()) (scalarSemiImplicitSource).
     bool rhoOptions = false;
+    // OpenFOAM 13 massSource fvModels: each cell's mass rate (kg/s, not
+    // divided by the volume), added with Srho (null: none).
+    const scalar* Smass = nullptr;
+    // OpenFOAM 13 clouds with `rho semiImplicit`: Srho enters as
+    // Sp(neg(S) S/p, p) + pos0(S) S (implicit only where mass leaves).
+    bool SrhoSemi13 = false;
     // rhoReactingBuoyantFoam's p_rgh corrector: no reference level, and
     // correctRho, dpdt and the continuity equation after the solution.
     bool reactingBuoyant = false;
@@ -219,6 +239,61 @@ struct PRghFluxes {
     std::unique_ptr<fv::surfaceScalarField> rAUf;
     std::unique_ptr<fv::volVectorField> HbyA;
     std::unique_ptr<fv::surfaceScalarField> phiHbyA, phig;
+};
+
+// Crank-Nicolson state of one ddt term (OpenFOAM's DDt0Field "ddt0(...)"):
+// the off-centred time derivative on cells and boundary faces (or on faces
+// for a flux), and the time index of the step that created it.
+template <class T>
+struct CnDdt0 {
+    Array<T> c, b;
+    long long start = -1;
+    // OpenFOAM's timeIndex() of the DDt0Field: ddt0 is advanced at every
+    // use in a step other than this one (the creation step; the run's start
+    // step for a field read on a restart, whose start is -2).
+    long long index = -1;
+};
+// An old-old time level kept outside a VolField: OpenFOAM creates it as a
+// copy of the old level when a ddt scheme first asks for it, and shifts it
+// at every new time step from then on.
+template <class T>
+struct OldOld {
+    Array<T> v;
+    bool has = false;
+    // OpenFOAM writes <field>_0 once a time step stored the old levels while
+    // this one existed (and always for a <field>_0 read on a restart).
+    bool writeOld = false;
+    // A restart's <field>_0: the old-old level from the first step on.
+    Array<T> pending;
+    // oldTime().oldTime(): the level, created from `old` at the first call.
+    const T* use(const Array<T>& old) {
+        if (!has) {
+            v = old.clone();
+            has = true;
+        }
+        return v.data();
+    }
+    // At a new time step, before the old level is overwritten.
+    void shift(const Array<T>& previousOld) {
+        if (!pending.empty()) {
+            v = std::move(pending);
+            pending = Array<T>();
+            has = writeOld = true;
+        } else if (has) {
+            v = previousOld.clone();
+            writeOld = true;
+        }
+    }
+};
+// Coefficients of one Crank-Nicolson term in the current step:
+//   ddt(x) = rDtCoef*(x - x0) - oc*ddt0, with ddt0 first advanced (when
+//   evaluate) to rDtCoef0*(x0 - x00) - oc*ddt0.
+struct CnStep {
+    scalar rDtCoef = 0, rDtCoef0 = 0, oc = 0;
+    bool evaluate = false;
+    // Moving mesh: the old and old-old cell volumes (null on a static mesh).
+    const scalar* V0 = nullptr;
+    const scalar* V00 = nullptr;
 };
 
 class IncompressibleSolver {
@@ -322,12 +397,40 @@ public:
     void updateStaticPressure(bool setReferenceLevel);
     // Value of cell `cell` of the global mesh (-1: not on this rank).
     scalar cellValue(const fv::volScalarField& f, label cell) const;
-    // Logs the continuity errors of phi (continuityErrs.H).
+    // Logs the continuity errors of phi (continuityErrs.H), unless
+    // logContinuityErrors_ is off (solvers whose pEqn.H does not include it).
     void continuityErrors();
     // The continuity errors printed after CorrectPhi (DPMDyMFoam: its own).
     virtual void correctPhiContinuityErrors() { continuityErrors(); }
+    bool logContinuityErrors_ = true;
 
     void storeOldTimes();
+    // OpenFOAM's readOldTimeIfPresent on a restart: every registered field
+    // with a <name>_0 file at the start time takes it as its old level (and
+    // phi phi_0), so the first backward step after a restart is the same
+    // second-order step OpenFOAM takes. Called once, before the time loop.
+    void readRestartOldTimes();
+    // For solvers that keep old levels outside the registered fields.
+    virtual void readExtraRestartOldTimes() {}
+    // True if a ddt term of `field` uses the backward or the Crank-Nicolson
+    // scheme (OpenFOAM then keeps two old levels and writes <field>_0).
+    bool ddtBackward(const std::string& field) const;
+    bool ddtCrankNicolson(const std::string& field) const;
+    // Crank-Nicolson: the state of term key (created zero at its first use)
+    // and the coefficients of a use of ddt scheme `term` in this step.
+    bool crankNicolson(const std::string& term) const;
+    CnStep cnStep(const std::string& term, long long start, long long index) const;
+    // (a flux key, ddtCorrDdt0(phi) or ddtCorrDdt0(phi.<phase>), lives on
+    // all faces).
+    CnDdt0<scalar>& cnScalar(const std::string& key, label nb);
+    CnDdt0<Vec3>& cnVector(const std::string& key, label nb);
+    // Crank-Nicolson restart state (OpenFOAM's ddt0(<field>),
+    // ddtCorrDdt0(U), ddtCorrDdt0(phi)): written with the fields and read
+    // back by readRestartOldTimes.
+    void appendCrankNicolsonData(std::vector<io::FieldData>& data) const;
+    void readCrankNicolsonRestart();
+    // The <name>_0 files of the written fields that keep two old levels.
+    virtual void appendOldTimeData(std::vector<io::FieldData>& data) const;
     // Crank-Nicolson history of the pressure equation's flux correction
     // (advanced on every call from the second step, as OpenFOAM does).
     void advanceDdtCorrCrankNicolson(scalar psi, scalar dt0);
@@ -344,6 +447,9 @@ public:
     // every completed time step (after the field write), ended after the
     // last one, as OpenFOAM's Time::run().
     void startFunctionObjects();
+    // Registers solver fields that only the function objects look up (run
+    // at the start of startFunctionObjects, after the solver's set-up).
+    virtual void registerFunctionObjectFields() {}
     // The same from another dictionary's `functions` (the entries of one
     // region of a multi-region case).
     void startFunctionObjects(const io::Dictionary& controlDict);
@@ -395,6 +501,10 @@ public:
     // fvc::makeRelative of the solver's flux phi after a move: phi -=
     // meshPhi, or for a mass flux phi -= interpolate(rho)*meshPhi.
     virtual void makeFluxRelative(fv::surfaceScalarField& phi, scalar sign = 1) { makeRelative(phi, sign); }
+    // Whether this solver's Crank-Nicolson time derivatives on a moving mesh
+    // follow OpenFOAM's (validated: pimpleFoam, interFoam, interIsoFoam);
+    // the others refuse the scheme there.
+    virtual bool crankNicolsonOnMovingMesh() const { return false; }
     // Moving-mesh fields written at write times (meshPhi, Uf or rhoUf, the
     // motion solver's fields) and the moved points.
     void appendMeshMotionData(std::vector<io::FieldData>& data) const;
@@ -404,6 +514,38 @@ public:
     void correctUf(const fv::surfaceScalarField* phiAbsolute = nullptr);
     // phi -= meshPhi (fvc::makeRelative) and its inverse.
     void makeRelative(fv::surfaceScalarField& phi, scalar sign = 1);
+    // fvc::meshPhi(U): the mesh flux, or with a Crank-Nicolson ddt(U) its
+    // off-centred average, which changes on every call (OpenFOAM evaluates
+    // the scheme's stored average again on each use).
+    // timeIndex >= 0: evaluated as in that time step (rhoPimpleFoam asks
+    // for divrhoU before the time is incremented).
+    const Array<scalar>& ddtMeshPhi(long long timeIndex = -1);
+    // OpenFOAM's mesh.moving() with a Crank-Nicolson mesh flux: true once
+    // the mesh flux has been asked for after a move.
+    bool ddtMeshPhiStarted() const { return meshPhiCNExists_; }
+    bool crankNicolsonMeshPhi() const { return meshPhiPsi_ >= 0; }
+    // movingWallVelocity's updateCoeffs on every such U patch (each calls
+    // fvc::meshPhi(U) once). With a Crank-Nicolson ddt(U) the solvers call it
+    // wherever OpenFOAM updates U's boundary coefficients.
+    // Returns whether U has such a patch.
+    bool updateMovingWallVelocity(bool atRest = false);
+    // OpenFOAM's updateCoeffs/evaluate cycle of movingWallVelocity with a
+    // Crank-Nicolson ddt(U): the coefficients update (one fvc::meshPhi(U)
+    // call per patch) unless already updated since U's boundary was last
+    // evaluated; thenEvaluate: U's boundary is evaluated right after
+    // (correctBoundaryConditions), else it stays updated (an fvMatrix
+    // constructor). Returns whether U has such a patch.
+    bool refreshMovingWallsCN(bool thenEvaluate) {
+        if (!crankNicolsonMeshPhi() || !meshMoving()) return false;
+        bool any = movingWallsCNAny_;
+        if (!movingWallsCNUpdated_) {
+            any = movingWallsCNAny_ = updateMovingWallVelocity();
+            if (any) U_->correctFixedValueBoundaries();
+            movingWallsCNUpdated_ = true;
+        }
+        if (thenEvaluate) movingWallsCNUpdated_ = false;
+        return any;
+    }
     bool meshMoving() const { return motion_ != nullptr; }
     // A dynamic mesh (moving or refining): the mesh-face velocity Uf exists
     // and the pressure equation's flux correction uses its old time level.
@@ -428,6 +570,17 @@ public:
     // CorrectPhi after a topology change: phi from the mapped Uf, made
     // divergence free.
     void correctPhiTopoChange();
+
+    // ---- layer addition/removal (dynamicMotionSolverTopoFvMesh) ----
+    // Reads constant/polyMesh/meshModifiers (a rebuilt solver continues the
+    // previous solver's modifiers and initial points).
+    void createLayerTopology();
+    // Start of a time step (after the time increment): the modifiers'
+    // check on the current points. True if the mesh changed: run() must
+    // return (the solver is rebuilt as for adaptive refinement).
+    bool changeLayerTopology();
+    // Writes the changed mesh (polyMesh, points0) at write times.
+    void writeLayerMesh() const;
     // Fields of the snapshot a rebuilt solver starts from (the written
     // fields plus solver state that is not written, e.g. interFoam's rAU).
     virtual void snapshotExtraData(std::vector<io::FieldData>& /*data*/) const {}
@@ -497,6 +650,9 @@ protected:
         bool overset = false;
         // The solver refines meshes (a dynamicRefineFvMesh).
         bool refiningMesh = false;
+        // The solver adds and removes cell layers
+        // (dynamicMotionSolverTopoFvMesh; pimpleFoam).
+        bool layerChanges = false;
         // An engine mesh (coldEngineFoam, XiEngineFoam): the motion of
         // constant/engineGeometry instead of a dynamicMeshDict.
         bool engineMesh = false;
@@ -513,6 +669,8 @@ protected:
     // Further scalar fields for function objects and boundary conditions
     // (T, rho, alpha, ...).
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
+    // Further face-flux fields for function objects (rhoPhi).
+    virtual const fv::surfaceScalarField* findExtraSurfaceField(const std::string& /*name*/) const { return nullptr; }
     // The phaseForces function object's fields of one phase (reacting
     // Euler solvers); false if the solver has none.
     virtual bool phaseForceFields(const std::string& /*phase*/, std::vector<io::FieldData>& /*out*/) { return false; }
@@ -610,6 +768,18 @@ protected:
     bool ddtUKnown_ = false, ddtUBackward_ = false;  // ddt(U) scheme (moving meshes); none: Euler
     bool writeFaceVelocity_ = true;  // Uf/rhoUf written (not by rhoCentralDyMFoam)
     Array<scalar> meshPhi_;  // swept volume / deltaT per face
+    // fvc::meshPhi(U) with a Crank-Nicolson ddt(U) (OpenFOAM's
+    // CrankNicolsonDdtScheme::meshPhi): the mesh flux of the previous step,
+    // its running average meshPhiCN_0 (created at the first use, advanced on
+    // every later use, not once per step) and the last result.
+    Array<scalar> meshPhiOld_, meshPhiCN0_, meshPhiCN_;
+    long long meshPhiCNStart_ = -1;  // time index meshPhiCN_0 was created in
+    // the time index in which it is not advanced (its creation step; the
+    // start step when read on a restart, with meshPhiCNStart_ two before)
+    long long meshPhiCNHold_ = -1;
+    bool meshPhiCNExists_ = false;
+    bool movingWallsCNUpdated_ = false, movingWallsCNAny_ = false;
+    scalar meshPhiPsi_ = -1;         // ocCoeff of ddt(U); < 0: not Crank-Nicolson
     // fvc::meshPhi(U) with a backward ddt(U): c meshPhi - c00 (previous
     // step's meshPhi); empty when it equals meshPhi_ (Euler).
     Array<scalar> meshPhiPrev_;
@@ -623,12 +793,19 @@ protected:
     // pressure), and laplacian(rAUf, pcorr) == div(phi) - divU per cell.
     const fv::volScalarField* correctPhiPressure_ = nullptr;
     const Array<scalar>* correctPhiDivU_ = nullptr;
+    // interPhaseChangeDyMFoam: the divergence of the step-start absolute
+    // flux, which correctPhiDivU_ points at.
+    Array<scalar> correctPhiDivUOwned_;
     std::vector<scalar> meshPhiHost_;
+    // A restart of a moving mesh: the movingWallVelocity values at rest
+    // (OpenFOAM's initial correctUphiBCs).
+    void restartMovingWalls();
     // Adaptive refinement: the refinement engine (kept across rebuilds), the
     // mesh changed at the start of this time step, the solver was rebuilt
     // in this time step (run() continues it), and the state a rebuild
     // hands over.
     std::shared_ptr<MeshRefinement> refinement_;
+    std::shared_ptr<LayerTopology> layers_;
     bool topoChanged_ = false;
     bool resuming_ = false;
     std::unique_ptr<ResumeState> resumeOut_;
@@ -646,12 +823,44 @@ protected:
     bool unreadScanned_ = false;
     Array<Vec3> cnCorrU_, cnCorrUB_;
     Array<scalar> cnCorrPhi_;
+    // Moving meshes: Uf's old-old level and its Crank-Nicolson time
+    // derivative (OpenFOAM's ddtCorrDdt0(Uf)); cnCorrPhiUf() gives
+    // Sf & ddtCorrDdt0(Uf) through the current faces.
+    Array<Vec3> cnCorrUf_;
+    Array<scalar> cnCorrPhiUf() const;
     long long cnCorrIndex_ = -1, cnCorrSteps_ = 0;
+    // Crank-Nicolson flux correction: the time index of its first advance
+    // (v1912 creates phi's old-old level there, and writes phi_0 from the
+    // next step on), or 0 after a restart that read phi_0.
+    long long cnCorrFirstAdvance_ = -1;
+    bool cnCorrRestarted_ = false;
+    // Crank-Nicolson ddt0 fields by name.
+    std::map<std::string, CnDdt0<scalar>> cnScalar_;
+    std::map<std::string, CnDdt0<Vec3>> cnVector_;
     std::unique_ptr<fv::FvContext> ctx_;
     fv::FvSchemes schemes_;
     std::unique_ptr<RunTime> time_;
 
     io::FieldData Udata_, pdata_;
+    // activeBaffleVelocity and activePressureForceBaffleVelocity walls
+    // (OpenFOAM v1912): a zero fixedValue for U whose wall shares its faces
+    // with a cyclic pair. Once per time step, at the first momentum matrix,
+    // updateActiveBaffles moves the open fraction with the pressure across
+    // the cyclic and rescales the face areas of the wall (1 - fraction) and
+    // of both cyclic halves (fraction). Read from U by readActiveBaffles.
+    struct ActiveBaffle {
+        bool pressureForce = false;           // activePressureForceBaffleVelocity
+        label wall = -1, cyc = -1, nbr = -1;  // patch indices
+        std::vector<Vec3> initWallSf, initCyclicSf, nbrCyclicSf;
+        scalar openFraction = 0, openingTime = 0, maxOpenFractionDelta = 0, minThresholdValue = 0;
+        scalar orientation = 1;  // activeBaffleVelocity
+        bool forceBased = false, opening = false, activated = false;
+        long long curTimeIndex = -1;
+        std::string pName = "p";
+    };
+    std::vector<ActiveBaffle> activeBaffles_;
+    void readActiveBaffles();
+    void updateActiveBaffles();
     std::unique_ptr<fv::volVectorField> U_;
     // SRF solvers build HbyA as a copy of the velocity with its conditions
     // (no constrainHbyA): assigning rAU*H keeps fixed values and blends
@@ -688,10 +897,17 @@ protected:
     // Coupled faces are FvMesh faces from nPolyInternalFaces on, in ghost order.
     const scalar* ddtCorrGhostMask();
     label nOldPhi_ = 0;
+    bool restartOldTimesRead_ = false;
+    // deltaT0 of <start>/uniform/time (0 without): OpenFOAM's Time holds it
+    // until the first time increment, so ddt terms evaluated at setup use it.
+    double restartDeltaT0_ = 0;
     Array<scalar> pPrevIter_, pPrevIterBoundary_;
 
     label pRefCell_ = -1;
     scalar pRefValue_ = 0;
+    // OpenFOAM Foundation buoyant solvers: p = p_rgh + rho gh + pRef with
+    // pRef from constant/pRef (v1912 has no such offset: 0).
+    scalar foundationPRef_ = 0;
     scalar cumulativeContErr_ = 0;
 
     std::map<std::string, std::unique_ptr<linalg::LinearSolver>> solvers_;
@@ -799,6 +1015,7 @@ public:
     int run() override;
     // One time step (all outer and PISO correctors), after time increment.
     virtual void step();
+    bool crankNicolsonOnMovingMesh() const override { return typeid(*this) == typeid(PimpleSolver); }
 
 protected:
     PimpleSolver(const std::string& caseDir, std::ostream& log, const Setup& setup);

@@ -1,0 +1,626 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Restart gate: restarting from a written time with the backward or the
+# Crank-Nicolson ddt scheme.
+# OpenFOAM v1912 writes the old time level of every field that keeps two
+# (<field>_0: U_0, phi_0, p_0, rho_0, k_0, ...) and reads them back on a
+# restart, so the first step after it is the same second-order step as in
+# the uninterrupted run; without them the old-old level is a copy of the old
+# one (still the backward weights, not Euler). For each case:
+#
+#   1. OpenFOAM runs from 0 to the restart time and on to the end time.
+#   2. OpenFOAM restarts from its restart-time directory (the reference).
+#   3. VelaCFD restarts from the same directory: must match the reference.
+#   4. Must-fail control: VelaCFD restarts with the <field>_0 files removed
+#      and must NOT match (so the gate sees whether they are read).
+#   5. VelaCFD runs from 0 itself, then restarts from its own restart-time
+#      directory; OpenFOAM restarting from that directory must match it (so
+#      VelaCFD writes the files OpenFOAM needs). Where OpenFOAM's restart
+#      reproduces its uninterrupted run exactly, VelaCFD's must reproduce
+#      its own bit for bit.
+#
+# Cases: a laminar channel and the same channel with kEpsilon (pimpleFoam),
+# rhoPimpleFoam sineWaveDamping, buoyantPimpleFoam and
+# buoyantBoussinesqPimpleFoam hotRoom (backward everywhere). The *CN cases
+# (KIND=cn) use CrankNicolson (0.9, floatingObject 0.5) everywhere: there the
+# scheme's state is in the ddt0(...)/ddtCorrDdt0(...) fields, which step 4
+# removes instead (channel, channelKEpsilon, sineWaveDamping, hotRoom buoyant
+# and Boussinesq, interFoam damBreak, damBreak on a stretching mesh, the
+# floatingObject tutorial, and the twoPhaseEulerFoam, reactingTwoPhaseEulerFoam,
+# reactingMultiphaseEulerFoam and multiphaseEulerFoam bubble columns, and
+# the reactingTwoPhaseEulerFoam evaporating column). Step 5
+# also compares the two codes' uninterrupted runs.
+#
+# Usage: source <OpenFOAM>/etc/bashrc; tests/solvers/restart_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: restart_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+command -v pimpleFoam >/dev/null || { echo "OpenFOAM is not sourced (pimpleFoam not found)"; exit 1; }
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+COMPARE="$HERE/compare_fields.py"
+export OMP_NUM_THREADS=${OMP_NUM_THREADS:-2}
+
+TUT=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/compressible/rhoPimpleFoam/laminar/sineWaveDamping" ]; then TUT=$d; break; fi
+done
+[ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
+echo "== OpenFOAM: $(command -v pimpleFoam), tutorials: $TUT, work dir: $WORK"
+
+fd() { foamDictionary "$@" >/dev/null; }
+tight() { # case, solver dictionary keys...: converged linear solves
+    local c=$1
+    shift
+    for k in "$@"; do
+        fd -entry "solvers/$k/tolerance" -set 1e-14 "$c/system/fvSolution"
+        fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
+        fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/fvSolution"
+    done
+}
+fail=0
+
+# Copies the case's constant, system, 0 and the restart time directory.
+restart_copy() { # src dst time
+    rm -rf "${2:?}"
+    mkdir -p "$2"
+    cp -r "$1/0" "$1/constant" "$1/system" "$1/$3" "$2/"
+    fd -entry startFrom -set latestTime "$2/system/controlDict"
+}
+
+# restart_case <name> <case dir, meshed, 0 ready> <openfoam app> <restart time>
+#              <end time> <tolerance> <fields...>
+restart_case() {
+    local name=$1 c=$2 app=$3 tr=$4 te=$5 tol=$6
+    shift 6
+    local fields="$*"
+    echo "== $name ($app, restart at $tr, compare at $te)"
+    fd -entry startFrom -set startTime "$c/system/controlDict"
+    fd -entry startTime -set 0 "$c/system/controlDict"
+    fd -entry endTime -set "$te" "$c/system/controlDict"
+    (cd "$c" && $app > log.$app 2>&1) || { echo "  $app failed"; tail "$c/log.$app"; fail=1; return; }
+    # KIND=cn: the Crank-Nicolson ddt0 fields are what the restart must
+    # read (the must-fail control removes them; the _0 files stay).
+    local n0 pat='*_0' what='_0'
+    [ "${KIND:-}" = cn ] && pat='ddt0(* *Ddt0(*' && what='ddt0'
+    n0=$(cd "$c/$tr" && { ls -d -- $pat 2>/dev/null || true; } | tr "\n" " ")
+    echo "  OpenFOAM's $what files at $tr: ${n0:-none}"
+    [ -n "$n0" ] || { echo "  no $what files written: the case does not test anything"; fail=1; }
+
+    local o="${c}_ofRestart" v="${c}_velaRestart" n="${c}_velaNo0" vc="${c}_vela" vr="${c}_velaSelf" ov="${c}_ofFromVela"
+    restart_copy "$c" "$o" "$tr"
+    (cd "$o" && $app > log.$app 2>&1) || { echo "  $app restart failed"; fail=1; return; }
+
+    restart_copy "$c" "$v" "$tr"
+    "$BUILD/vela" -strict -case "$v" > "$v/log.vela" 2>&1 || { echo "  vela restart failed"; tail "$v/log.vela"; fail=1; return; }
+    echo "  vela restart vs OpenFOAM restart:"
+    python3 "$COMPARE" "$o/$te" "$v/$te" "$tol" $fields || fail=1
+    for f in $n0; do
+        [ -f "$v/$te/$f" ] || { echo "  vela did not write $f"; fail=1; }
+    done
+
+    restart_copy "$c" "$n" "$tr"
+    (cd "$n/$tr" && rm -f -- $pat)
+    "$BUILD/vela" -strict -case "$n" > "$n/log.vela" 2>&1 || { echo "  control run failed"; fail=1; return; }
+    if python3 "$COMPARE" "$o/$te" "$n/$te" "$tol" $fields > "$n/compare.txt"; then
+        echo "  must-fail control (no $what files): PASSED the comparison, so the gate cannot see them"
+        cat "$n/compare.txt"
+        fail=1
+    else
+        echo "  must-fail control (no $what files): detected (as required)"
+    fi
+
+    rm -rf "${vc:?}"
+    mkdir -p "$vc"
+    cp -r "$c/0" "$c/constant" "$c/system" "$vc/"
+    "$BUILD/vela" -strict -case "$vc" > "$vc/log.vela" 2>&1 || { echo "  vela run failed"; fail=1; return; }
+    echo "  vela vs OpenFOAM, uninterrupted runs:"
+    python3 "$COMPARE" "$c/$te" "$vc/$te" "$tol" $fields || fail=1
+    restart_copy "$vc" "$vr" "$tr"
+    "$BUILD/vela" -strict -case "$vr" > "$vr/log.vela" 2>&1 || { echo "  vela self-restart failed"; fail=1; return; }
+    restart_copy "$vc" "$ov" "$tr"
+    (cd "$ov" && $app > log.$app 2>&1) || { echo "  $app restart from vela output failed"; fail=1; return; }
+    echo "  OpenFOAM and vela restarting from vela's output:"
+    python3 "$COMPARE" "$ov/$te" "$vr/$te" "$tol" $fields || fail=1
+    # Where OpenFOAM's own restart reproduces its uninterrupted run (no
+    # state outside the written fields), vela's must do so bit for bit.
+    local exact=1 f
+    for f in $fields; do cmp -s "$c/$te/$f" "$o/$te/$f" || exact=0; done
+    if [ "$exact" = 1 ]; then
+        if diff -r -x uniform "$vc/$te" "$vr/$te" > /dev/null; then
+            echo "  vela restart from its own output: identical to its uninterrupted run (as OpenFOAM's)"
+        else
+            echo "  vela restart from its own output: DIFFERS from its uninterrupted run (OpenFOAM's does not)"
+            python3 "$COMPARE" "$vc/$te" "$vr/$te" 0 $fields || true
+            fail=1
+        fi
+    else
+        echo "  (OpenFOAM's restart differs from its uninterrupted run here (state it does not write), so vela's is not checked bit for bit)"
+    fi
+}
+
+# ------------------------------------------------- laminar / kEpsilon channel
+channel() { # dir turbulent(0|1)
+    local c=$1
+    rm -rf "${c:?}"
+    mkdir -p "$c/0" "$c/constant" "$c/system"
+    cat > "$c/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+convertToMeters 1;
+vertices ( (0 0 0) (1 0 0) (1 0.2 0) (0 0.2 0) (0 0 0.02) (1 0 0.02) (1 0.2 0.02) (0 0.2 0.02) );
+blocks ( hex (0 1 2 3 4 5 6 7) (30 8 1) simpleGrading (1 1 1) );
+boundary (
+ inlet { type patch; faces ((0 4 7 3)); }
+ outlet { type patch; faces ((1 2 6 5)); }
+ walls { type wall; faces ((0 1 5 4) (3 7 6 2)); }
+ frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }
+);
+EOF
+    cat > "$c/system/controlDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+application pimpleFoam; startFrom startTime; startTime 0; stopAt endTime; endTime 0.05; deltaT 0.01;
+writeControl timeStep; writeInterval 1; purgeWrite 0; writeFormat ascii; writePrecision 17;
+writeCompression off; timeFormat general; timePrecision 6; runTimeModifiable false;
+EOF
+    cat > "$c/system/fvSchemes" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }
+ddtSchemes { default backward; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) Gauss linear; div(phi,k) Gauss upwind; div(phi,epsilon) Gauss upwind;
+  div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    cat > "$c/system/fvSolution" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers { "p.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }
+  "(U|k|epsilon).*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; } }
+PIMPLE { momentumPredictor yes; nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
+EOF
+    echo 'FoamFile { version 2.0; format ascii; class dictionary; object transportProperties; }
+transportModel Newtonian; nu 0.01;' > "$c/constant/transportProperties"
+    echo 'FoamFile { version 2.0; format ascii; class volVectorField; object U; }
+dimensions [0 1 -1 0 0 0 0]; internalField uniform (0 0 0);
+boundaryField { inlet { type fixedValue; value uniform (1 0 0); } outlet { type zeroGradient; }
+  walls { type noSlip; } frontAndBack { type empty; } }' > "$c/0/U"
+    echo 'FoamFile { version 2.0; format ascii; class volScalarField; object p; }
+dimensions [0 2 -2 0 0 0 0]; internalField uniform 0;
+boundaryField { inlet { type zeroGradient; } outlet { type fixedValue; value uniform 0; }
+  walls { type zeroGradient; } frontAndBack { type empty; } }' > "$c/0/p"
+    if [ "$2" = 1 ]; then
+        echo 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }
+simulationType RAS; RAS { RASModel kEpsilon; turbulence on; printCoeffs off; }' > "$c/constant/turbulenceProperties"
+        for f in k:0.01:"0 2 -2":kqRWallFunction epsilon:0.01:"0 2 -3":epsilonWallFunction; do
+            IFS=: read -r name val dims wall <<< "$f"
+            echo "FoamFile { version 2.0; format ascii; class volScalarField; object $name; }
+dimensions [$dims 0 0 0 0]; internalField uniform $val;
+boundaryField { inlet { type fixedValue; value uniform $val; } outlet { type zeroGradient; }
+  walls { type $wall; value uniform $val; } frontAndBack { type empty; } }" > "$c/0/$name"
+        done
+        echo 'FoamFile { version 2.0; format ascii; class volScalarField; object nut; }
+dimensions [0 2 -1 0 0 0 0]; internalField uniform 0;
+boundaryField { inlet { type calculated; value uniform 0; } outlet { type calculated; value uniform 0; }
+  walls { type nutkWallFunction; value uniform 0; } frontAndBack { type empty; } }' > "$c/0/nut"
+    else
+        echo 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }
+simulationType laminar;' > "$c/constant/turbulenceProperties"
+    fi
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "blockMesh failed"; exit 1; }
+}
+
+case_on() { [ -z "${VELA_CASES:-}" ] || [[ "$1" =~ ${VELA_CASES} ]]; }
+
+if case_on channel; then
+    channel "$WORK/channel" 0
+    restart_case channel "$WORK/channel" pimpleFoam 0.02 0.05 1e-10 U p
+fi
+# Adjustable time step: the first step after the restart keeps the written
+# deltaT as its deltaT0 (OpenFOAM's Time saves the step it started with),
+# though the step itself grows.
+if case_on channelAdjustable; then
+    channel "$WORK/channelAdjustable" 0
+    for kv in "deltaT 0.001" "adjustTimeStep yes" "maxCo 0.5" "maxDeltaT 1"; do
+        fd -entry "${kv%% *}" -set "${kv#* }" "$WORK/channelAdjustable/system/controlDict"
+    done
+    restart_case channelAdjustable "$WORK/channelAdjustable" pimpleFoam 0.0064416 0.00892992 1e-10 U p
+fi
+if case_on channelKEpsilon; then
+    channel "$WORK/channelKEpsilon" 1
+    restart_case channelKEpsilon "$WORK/channelKEpsilon" pimpleFoam 0.02 0.05 1e-10 U p k epsilon nut
+fi
+# Crank-Nicolson: ddt0(<field>) and ddtCorrDdt0(U|phi) carry the scheme's
+# state. Restart at step 3 or later (phi_0 is first written at step 3).
+cn() { fd -entry ddtSchemes/default -set "CrankNicolson 0.9" "$1/system/fvSchemes"; }
+if case_on channelCN; then
+    channel "$WORK/channelCN" 0
+    cn "$WORK/channelCN"
+    KIND=cn restart_case channelCN "$WORK/channelCN" pimpleFoam 0.03 0.05 1e-10 U p
+fi
+if case_on channelKEpsilonCN; then
+    channel "$WORK/channelKEpsilonCN" 1
+    cn "$WORK/channelKEpsilonCN"
+    KIND=cn restart_case channelKEpsilonCN "$WORK/channelKEpsilonCN" pimpleFoam 0.03 0.05 1e-10 U p k epsilon nut
+fi
+
+# ----------------------------------------------- rhoPimpleFoam sineWaveDamping
+sine_wave() { # dir
+    local c=$1
+    rm -rf "${c:?}"
+    cp -r "$TUT/compressible/rhoPimpleFoam/laminar/sineWaveDamping" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.* "$c/constant/polyMesh" "$c"/[1-9]* "$c"/0.[0-9]*
+    fd -entry writeControl -set runTime "$c/system/controlDict"
+    fd -entry writeInterval -set 2e-5 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry writeFormat -set ascii "$c/system/controlDict"
+    fd -entry functions -remove "$c/system/controlDict" || true
+    rm -f "$c/0/V"
+    fd -entry 'solvers/"(U|h)"' -set "{ solver PBiCGStab; preconditioner DILU; }" "$c/system/fvSolution"
+    tight "$c" p pFinal '"rho.*"' '"(U|h)"' '"(U|h)Final"'
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "blockMesh failed"; exit 1; }
+}
+# 250 steps to the restart (a developed wave), 10 after it.
+if case_on sineWaveDamping; then
+    sine_wave "$WORK/sineWaveDamping"
+    restart_case sineWaveDamping "$WORK/sineWaveDamping" rhoPimpleFoam 0.0005 0.00052 1e-9 U p T rho
+fi
+if case_on sineWaveDampingCN; then
+    sine_wave "$WORK/sineWaveDampingCN"
+    cn "$WORK/sineWaveDampingCN"
+    KIND=cn restart_case sineWaveDampingCN "$WORK/sineWaveDampingCN" rhoPimpleFoam 0.0005 0.00052 1e-9 U p T rho
+fi
+
+# ----------------------------------------- interFoam damBreak, Crank-Nicolson
+# ddt0(rho,U), ddtCorrDdt0(U|phi), and the alpha equation's off-centring
+# (fixed time step: 30 steps to the restart, 20 after it).
+dam_break() { # dir
+    local c=$1 k
+    rm -rf "${c:?}"
+    cp -r "$TUT/multiphase/interFoam/laminar/damBreak/damBreak" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.* "$c/0/alpha.water"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && cp 0/alpha.water.orig 0/alpha.water &&
+        setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
+    sed -i '/#sinclude/d' "$c/system/controlDict"
+    fd -entry deltaT -set 0.001 "$c/system/controlDict"
+    fd -entry adjustTimeStep -set no "$c/system/controlDict"
+    fd -entry writeControl -set runTime "$c/system/controlDict"
+    fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    for k in '"alpha.water.*"' '"pcorr.*"' p_rgh p_rghFinal U; do
+        foamDictionary -entry solvers -keywords "$c/system/fvSolution" 2> /dev/null | grep -qxF -- "$k" || continue
+        fd -entry "solvers/$k/tolerance" -set 1e-14 "$c/system/fvSolution"
+        fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
+        fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/fvSolution"
+    done
+}
+if case_on damBreakCN; then
+    dam_break "$WORK/damBreakCN"
+    cn "$WORK/damBreakCN"
+    KIND=cn restart_case damBreakCN "$WORK/damBreakCN" interFoam 0.03 0.05 1e-8 U p_rgh alpha.water
+fi
+
+# A moving mesh (Crank-Nicolson): the open tank (no obstacle) whose right
+# wall moves out (displacementLaplacian), as the multiphase gate's
+# damBreakStretched. The restart also reads the mesh's V0 (V00 starts as
+# it), Uf_0, meshPhiCN_0 (the off-centred mesh flux of the moving walls and
+# makeRelative) and ddtCorrDdt0(Uf) (the flux correction uses Uf there).
+dam_break_stretched() { # dir
+    local c=$1
+    dam_break "$c"
+    cat > "$c/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+convertToMeters 0.146;
+vertices ((0 0 -0.05)(4 0 -0.05)(4 4 -0.05)(0 4 -0.05)(0 0 0.05)(4 0 0.05)(4 4 0.05)(0 4 0.05));
+blocks (hex (0 1 2 3 4 5 6 7) (32 32 1) simpleGrading (1 1 1));
+boundary (
+ leftWall { type wall; faces ((0 4 7 3)); }
+ rightWall { type wall; faces ((2 6 5 1)); }
+ lowerWall { type wall; faces ((1 5 4 0)); }
+ atmosphere { type patch; faces ((3 7 6 2)); }
+ defaultFaces { type empty; faces ((0 3 2 1)(4 5 6 7)); }
+);
+EOF
+    (cd "$c" && rm -rf constant/polyMesh 0/alpha.water && blockMesh > log.blockMesh 2>&1 &&
+        cp 0/alpha.water.orig 0/alpha.water && setFields > log.setFields 2>&1) ||
+        { echo "$c: case generation failed"; exit 1; }
+    sed -i 's/type *noSlip;/type movingWallVelocity; value uniform (0 0 0);/' "$c/0/U"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }\ndynamicFvMesh dynamicMotionSolverFvMesh;\nmotionSolverLibs (fvMotionSolvers);\nmotionSolver displacementLaplacian; displacementLaplacianCoeffs { diffusivity uniform; }\n' \
+        > "$c/constant/dynamicMeshDict"
+    cat > "$c/0/pointDisplacement" <<'EOF'
+FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }
+dimensions [0 1 0 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    leftWall { type fixedValue; value uniform (0 0 0); }
+    rightWall { type uniformFixedValue; uniformValue table ((0 (0 0 0)) (1 (0.2 0 0))); }
+    lowerWall { type slip; }
+    atmosphere { type slip; }
+    defaultFaces { type empty; }
+}
+EOF
+    fd -entry 'solvers/"cellDisplacement.*"' -set '{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
+}
+if case_on damBreakStretchedCN; then
+    dam_break_stretched "$WORK/damBreakStretchedCN"
+    cn "$WORK/damBreakStretchedCN"
+    KIND=cn restart_case damBreakStretchedCN "$WORK/damBreakStretchedCN" interFoam 0.03 0.05 1e-8 U p_rgh alpha.water meshPhi Uf
+fi
+
+# interFoam's floatingObject tutorial (sixDoFRigidBodyMotion, kEpsilon), as
+# the multiphase gate's floatingObjectCN: the body state restarts from
+# uniform/sixDoFRigidBodyMotionState, and the restarted run first evaluates
+# the moving wall at rest (v1912's initial CorrectPhi). v1912's reconstruct
+# defect is emulated (VELA_EMULATE_V1912_ALIASING=3d). (meshPhi and
+# pointDisplacement are still tiny at 0.025 s: compared relative to their
+# maximum they only reach ~1e-6, from round-off of the body state.)
+floating_object() { # dir
+    local c=$1
+    rm -rf "${c:?}"
+    cp -r "$TUT/multiphase/interFoam/RAS/floatingObject" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.* "$c/0"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+        subsetMesh -overwrite c0 -patch floatingObject > log.subsetMesh 2>&1 && cp -r 0.orig 0 &&
+        setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
+    cp "$c/constant/dynamicMeshDict.sixDoF" "$c/constant/dynamicMeshDict"
+    python3 - "$c/constant/dynamicMeshDict" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s = re.sub(r"mass\s+#eval\{[^}]*\};", "mass 15;", s)
+s = re.sub(r"momentOfInertia\s+#codeStream.*?#\};\s*\};", "momentOfInertia (0.3625 0.425 0.1625);", s, flags=re.S)
+s = re.sub(r"\(\$Lx \$Ly \$Lz\)", "(0.3 0.2 0.5)", s)
+s = re.sub(r"^\s*(Lx|Ly|Lz|rhoSolid)\s+[^;]*;\s*$", "", s, flags=re.M)
+s = re.sub(r"^\s*rho\s+500;\s*$", "", s, flags=re.M)
+open(p, "w").write(s)
+PY
+    sed -i '/^functions/,$d' "$c/system/controlDict"
+    fd -entry deltaT -set 0.005 "$c/system/controlDict"
+    fd -entry adjustTimeStep -set no "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set 1 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry writeCompression -set off "$c/system/controlDict"
+    fd -entry solvers -set '{
+    "alpha.water.*" { nAlphaCorr 3; nAlphaSubCycles 1; cAlpha 1; MULESCorr yes; nLimiterIter 5;
+        alphaApplyPrevCorr yes; solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; }
+    "(pcorr|p_rgh).*" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 2000; }
+    "(U|k|epsilon).*" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; }
+}' "$c/system/fvSolution"
+    fd -entry boundaryField/atmosphere -set '{ type noSlip; }' "$c/0/U"
+    fd -entry boundaryField/atmosphere -set '{ type fixedFluxPressure; value uniform 0; }' "$c/0/p_rgh"
+    for f in alpha.water k epsilon; do fd -entry boundaryField/atmosphere -set '{ type zeroGradient; }' "$c/0/$f"; done
+    fd -entry boundaryField/atmosphere -set '{ type calculated; value uniform 0; }' "$c/0/nut"
+    fd -entry PIMPLE/pRefPoint -add '(0.525 0.475 0.95)' "$c/system/fvSolution"
+    fd -entry PIMPLE/pRefValue -add 0 "$c/system/fvSolution"
+}
+if case_on floatingObjectCN; then
+    floating_object "$WORK/floatingObjectCN"
+    fd -entry ddtSchemes/default -set "CrankNicolson 0.5" "$WORK/floatingObjectCN/system/fvSchemes"
+    VELA_EMULATE_V1912_ALIASING=3d KIND=cn restart_case floatingObjectCN "$WORK/floatingObjectCN" interFoam 0.015 0.025 5e-8 \
+        U p_rgh alpha.water k epsilon Uf
+fi
+
+# -------------------------------------------- buoyant solvers, hotRoom (RAS)
+hot_room() { # dir app-dir
+    local c=$1
+    rm -rf "${c:?}"
+    cp -r "$TUT/heatTransfer/$2/hotRoom" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.* "$c/constant/polyMesh" "$c"/[1-9]* "$c"/0.[0-9]*
+    fd -entry ddtSchemes/default -set backward "$c/system/fvSchemes"
+    fd -entry deltaT -set 2 "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set 5 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry writeFormat -set ascii "$c/system/controlDict"
+    fd -entry functions -remove "$c/system/controlDict" || true
+    if [ "$2" = buoyantPimpleFoam ]; then
+        tight "$c" p_rgh p_rghFinal '"(U|h|e|k|epsilon|R)"' '"(U|h|e|k|epsilon|R)Final"'
+    else
+        tight "$c" p_rgh p_rghFinal '"(U|T|k|epsilon|R)"' '"(U|T|k|epsilon|R)Final"'
+    fi
+    [ -d "$c/0" ] || cp -r "$c/0.orig" "$c/0"
+    [ -f "$c/0/T" ] || cp "$c/0/T.orig" "$c/0/T"
+    # lumpedMassWallTemperature is supported in multi-region cases only.
+    if grep -q lumpedMassWallTemperature "$c/0/T"; then
+        fd -entry boundaryField/ceiling -set "{ type fixedValue; value uniform 300; }" "$c/0/T"
+    fi
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && setFields > log.setFields 2>&1) ||
+        { echo "hotRoom preparation failed"; exit 1; }
+}
+if case_on hotRoomBuoyant; then
+    hot_room "$WORK/hotRoomBuoyant" buoyantPimpleFoam
+    restart_case hotRoomBuoyant "$WORK/hotRoomBuoyant" buoyantPimpleFoam 10 20 1e-7 U p_rgh p T k epsilon
+fi
+if case_on hotRoomBoussinesq; then
+    hot_room "$WORK/hotRoomBoussinesq" buoyantBoussinesqPimpleFoam
+    restart_case hotRoomBoussinesq "$WORK/hotRoomBoussinesq" buoyantBoussinesqPimpleFoam 10 20 1e-8 U p_rgh T k epsilon
+fi
+if case_on hotRoomBuoyantCN; then
+    hot_room "$WORK/hotRoomBuoyantCN" buoyantPimpleFoam
+    cn "$WORK/hotRoomBuoyantCN"
+    KIND=cn restart_case hotRoomBuoyantCN "$WORK/hotRoomBuoyantCN" buoyantPimpleFoam 10 20 1e-7 U p_rgh p T k epsilon
+fi
+if case_on hotRoomBoussinesqCN; then
+    hot_room "$WORK/hotRoomBoussinesqCN" buoyantBoussinesqPimpleFoam
+    cn "$WORK/hotRoomBoussinesqCN"
+    KIND=cn restart_case hotRoomBoussinesqCN "$WORK/hotRoomBoussinesqCN" buoyantBoussinesqPimpleFoam 10 20 1e-8 U p_rgh T k epsilon
+fi
+
+# ------------------------------------------- twoPhaseEulerFoam bubbleColumn
+# Crank-Nicolson 0.5 (0.9 makes the column unstable within 0.03 s), linear
+# convection of the energy, converged solvers. Every ddt term of the momentum,
+# energy, continuity and pressure equations and of DDtU keeps a ddt0 field;
+# U.<phase>_0, alpha.<phase>_0, p_rgh_0 and p_0 carry the old-old levels.
+# Ubuntu's v1912 twoPhaseEulerFoam and setFields abort in
+# dictionary::digest() (SHA1 stream): a one-function shim replaces it.
+eulerShim() {
+    [ -f "$WORK/shim/libdigest.so" ] && return
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+}
+twoPhaseEulerFoamShim() { LD_PRELOAD="$WORK/shim/libdigest.so" twoPhaseEulerFoam "$@"; }
+bubble_column() { # dir
+    local c=$1
+    eulerShim
+    rm -rf "$c"
+    cp -r "$TUT/multiphase/twoPhaseEulerFoam/laminar/bubbleColumn" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.*
+    (cd "$c" && cp 0/alpha.air.orig 0/alpha.air && blockMesh > log.blockMesh 2>&1 &&
+        LD_PRELOAD="$WORK/shim/libdigest.so" setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
+    fd -entry writeInterval -set 0.025 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry timePrecision -set 8 "$c/system/controlDict"
+    fd -entry functions -remove "$c/system/controlDict"
+    local s='{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; minIter 1; }'
+    local p='{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }'
+    fd -entry solvers/p_rgh -set "$p" "$c/system/fvSolution"
+    fd -entry solvers/p_rghFinal -set "$p" "$c/system/fvSolution"
+    fd -entry 'solvers/"U.*"' -set "$s" "$c/system/fvSolution"
+    fd -entry 'solvers/"e.*"' -set "$s" "$c/system/fvSolution"
+    sed -i 's/Gauss limitedLinear 1;/Gauss linear;/' "$c/system/fvSchemes"
+    fd -entry ddtSchemes/default -set "CrankNicolson 0.5" "$c/system/fvSchemes"
+}
+if case_on bubbleColumnCN; then
+    bubble_column "$WORK/bubbleColumnCN"
+    KIND=cn restart_case bubbleColumnCN "$WORK/bubbleColumnCN" twoPhaseEulerFoamShim 0.025 0.05 5e-8 \
+        alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water
+fi
+
+# ------------------------------- reactingTwoPhaseEulerFoam bubbleColumn (CN)
+# The laminar tutorial with linear convection of e and K, CrankNicolson 0.5
+# (0.9 makes it unstable in OpenFOAM itself) and converged solvers. As
+# twoPhaseEulerFoam, plus ddt0(alpha.<phase>) of the pressure work and the
+# set-up dpdt = fvc::ddt(p) (ddt0(p) exists before the first step).
+reactingTwoPhaseEulerFoamShim() { LD_PRELOAD="$WORK/shim/libdigest.so" reactingTwoPhaseEulerFoam "$@"; }
+reacting_bubble_column() { # dir [app (reactingTwoPhaseEulerFoam)]
+    local c=$1
+    eulerShim
+    rm -rf "$c"
+    cp -r "$TUT/multiphase/${2:-reactingTwoPhaseEulerFoam}/laminar/bubbleColumn" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.*
+    (cd "$c" && { [ ! -f 0/alpha.air.orig ] || cp 0/alpha.air.orig 0/alpha.air; } &&
+        { [ ! -f 0/alpha.water.orig ] || cp 0/alpha.water.orig 0/alpha.water; } && blockMesh > log.blockMesh 2>&1 &&
+        LD_PRELOAD="$WORK/shim/libdigest.so" setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
+    fd -entry writeControl -set runTime "$c/system/controlDict"
+    fd -entry writeInterval -set 0.025 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry timePrecision -set 8 "$c/system/controlDict"
+    fd -entry functions -remove "$c/system/controlDict" || true
+    local s='{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; minIter 1; }'
+    local p='{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }'
+    fd -entry solvers/p_rgh -set "$p" "$c/system/fvSolution"
+    fd -entry solvers/p_rghFinal -set "$p" "$c/system/fvSolution"
+    fd -entry 'solvers/"U.*"' -set "$s" "$c/system/fvSolution"
+    fd -entry 'solvers/"e.*"' -set "$s" "$c/system/fvSolution"
+    sed -i 's/Gauss limitedLinear 1;/Gauss linear;/' "$c/system/fvSchemes"
+    fd -entry ddtSchemes/default -set "CrankNicolson 0.5" "$c/system/fvSchemes"
+}
+if case_on reactingBubbleColumnCN; then
+    reacting_bubble_column "$WORK/reactingBubbleColumnCN"
+    KIND=cn restart_case reactingBubbleColumnCN "$WORK/reactingBubbleColumnCN" reactingTwoPhaseEulerFoamShim 0.025 0.05 \
+        1e-7 alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water
+fi
+
+# ------------------- reactingTwoPhaseEulerFoam bubbleColumnEvaporating (CN)
+# The interface-composition tutorial (water evaporating into air; species
+# with the residual-alpha stabilisation pair) with upwind convection,
+# CrankNicolson 0.2 (0.5 diverges in OpenFOAM itself) and converged solvers.
+# Reads ddt0 and _0 of the gas species; the constructor's interface
+# temperature uses the isothermal diameter's d0 (it is NO_READ), not
+# d0 (p0/p)^(1/3) of the restart pressure.
+if case_on reactingEvaporatingCN; then
+    c="$WORK/reactingEvaporatingCN"
+    eulerShim
+    rm -rf "$c"
+    cp -r "$TUT/multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumnEvaporating" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.*
+    (cd "$c" && cp 0/alpha.gas.orig 0/alpha.gas && cp 0/alpha.liquid.orig 0/alpha.liquid &&
+        blockMesh > log.blockMesh 2>&1 &&
+        LD_PRELOAD="$WORK/shim/libdigest.so" setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
+    fd -entry writeControl -set runTime "$c/system/controlDict"
+    fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry timePrecision -set 8 "$c/system/controlDict"
+    fd -entry writeCompression -set off "$c/system/controlDict"
+    fd -entry functions -remove "$c/system/controlDict" || true
+    es='{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; minIter 1; }'
+    ep='{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }'
+    fd -entry solvers/p_rgh -set "$ep" "$c/system/fvSolution"
+    fd -entry solvers/p_rghFinal -set "$ep" "$c/system/fvSolution"
+    fd -entry 'solvers/"U.*"' -set "$es" "$c/system/fvSolution"
+    fd -entry 'solvers/"(e|h).*"' -set "$es" "$c/system/fvSolution"
+    fd -entry 'solvers/"Yi.*"' -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 5000; minIter 1; residualAlpha 1e-8; }' "$c/system/fvSolution"
+    sed -i 's/Gauss limitedLinearV 1;/Gauss upwind;/; s/Gauss limitedLinear 1;/Gauss upwind;/' "$c/system/fvSchemes"
+    fd -entry ddtSchemes/default -set "CrankNicolson 0.2" "$c/system/fvSchemes"
+    KIND=cn restart_case reactingEvaporatingCN "$c" reactingTwoPhaseEulerFoamShim 0.01 0.02 \
+        1e-7 alpha.gas p_rgh p U.gas U.liquid T.gas T.liquid H2O.gas air.gas phi.gas phi.liquid
+fi
+
+# ------------------------ reactingMultiphaseEulerFoam bubbleColumn (CN)
+# The laminar tutorial (air and water both transported) as above, with one
+# alpha sub-cycle (with two, every sub-cycle re-stores alpha's old levels,
+# so its _0 file is not read in effect). The virtual-mass pair asks for the
+# water's first DUDt after fvm::ddt(U.air), and the air's after
+# fvm::ddt(U.water): after a restart each use advances the read ddt0(U).
+reactingMultiphaseEulerFoamShim() { LD_PRELOAD="$WORK/shim/libdigest.so" reactingMultiphaseEulerFoam "$@"; }
+if case_on reactingMultiphaseBubbleColumnCN; then
+    c="$WORK/reactingMultiphaseBubbleColumnCN"
+    reacting_bubble_column "$c" reactingMultiphaseEulerFoam
+    sed -i 's/nAlphaSubCycles 2;/nAlphaSubCycles 1;/' "$c/system/fvSolution"
+    grep -q "nAlphaSubCycles 1;" "$c/system/fvSolution" || { echo "$c: sub-cycle edit failed"; exit 1; }
+    KIND=cn restart_case reactingMultiphaseBubbleColumnCN "$c" reactingMultiphaseEulerFoamShim 0.025 0.05 \
+        1e-7 alpha.air alpha.water p_rgh p U.air U.water T.air T.water phi.air phi.water
+fi
+
+# ------------------------------------- multiphaseEulerFoam bubbleColumn (CN)
+# The tutorial (two alpha sub-cycles) with linear momentum convection and
+# CrankNicolson 0.9. ddt0(alpha.<phase>,U.<phase>), ddt0(U.<phase>) (shared
+# by the virtual mass and DDtU) and the flux correction's ddtCorrDdt0(U.<phase>)
+# and ddtCorrDdt0(phi.<phase>) keep the scheme's state; U.<phase>_0,
+# alpha.<phase>_0 and phi.<phase>_0 the old-old levels.
+multiphaseEulerFoamShim() { LD_PRELOAD="$WORK/shim/libdigest.so" multiphaseEulerFoam "$@"; }
+multiphase_bubble_column() { # dir
+    local c=$1
+    eulerShim
+    rm -rf "$c"
+    cp -r "$TUT/multiphase/multiphaseEulerFoam/bubbleColumn" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.*
+    (cd "$c" && cp 0/alpha.air.orig 0/alpha.air && cp 0/alpha.water.orig 0/alpha.water && blockMesh > log.blockMesh 2>&1 &&
+        LD_PRELOAD="$WORK/shim/libdigest.so" setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
+    fd -entry writeInterval -set 0.025 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry timePrecision -set 8 "$c/system/controlDict"
+    fd -entry functions -remove "$c/system/controlDict" || true
+    local p='{ solver PCG; preconditioner DIC; tolerance 1e-17; relTol 0; maxIter 3000; }'
+    fd -entry solvers/p_rgh -set "$p" "$c/system/fvSolution"
+    fd -entry solvers/p_rghFinal -set "$p" "$c/system/fvSolution"
+    fd -entry 'solvers/"pcorr.*"' -set "$p" "$c/system/fvSolution"
+    sed -i 's/Gauss limitedLinearV 1;/Gauss linear;/' "$c/system/fvSchemes"
+    fd -entry ddtSchemes/default -set "CrankNicolson 0.9" "$c/system/fvSchemes"
+}
+if case_on multiphaseBubbleColumnCN; then
+    multiphase_bubble_column "$WORK/multiphaseBubbleColumnCN"
+    KIND=cn restart_case multiphaseBubbleColumnCN "$WORK/multiphaseBubbleColumnCN" multiphaseEulerFoamShim 0.025 0.05 \
+        1e-8 alpha.air alpha.water p_rgh p U.air U.water phi.air phi.water
+fi
+
+if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
+echo "== restart gate passed"

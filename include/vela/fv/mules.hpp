@@ -62,9 +62,24 @@ struct Controls {
     scalar smoothLimiter = 0;
     scalar extremaCoeff = 0;
     scalar boundaryExtremaCoeff = 0;
+    // OpenFOAM Foundation's (13) limiter: the first sweep counts no limited
+    // incoming correction, each sweep replaces lambda (v1912 keeps the
+    // smallest so far), wedge faces take no correction, the sweeps stop
+    // once the largest lambda change weighted with |phiCorr| / (V rDeltaT)
+    // falls below tol (0: never), and globalBounds bounds by psiMin/psiMax
+    // only. The corrector form applies (rDeltaT - Sp) psi - div(phiCorr)
+    // with no explicit source.
+    bool foundation = false;
+    scalar tol = 0;
+    bool globalBounds = false;
 };
 // Reads the limiter settings; the corrector form requires nLimiterIter.
 Controls readControls(const io::Dictionary& solverDict, bool corrector);
+// OpenFOAM Foundation's MULES::control: the optional MULES sub-dictionary
+// (nIter, tolerance, globalBounds, smoothingCoeff, extremaCoeff,
+// boundaryExtremaCoeff), else nLimiterIter and MULEStolerance; nIter
+// defaults to 3, every coefficient to 0, and one sweep has no tolerance.
+Controls readFoundationControls(const io::Dictionary& solverDict);
 
 // Corrector form, OpenFOAM's MULES::correct(rho = 1, psi, phi, phiCorr,
 // psiMax, psiMin): limits phiCorr in place (outflow boundary faces, where
@@ -100,7 +115,16 @@ void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDelta
 // rDeltaTc: a per-cell 1/deltaT (local time stepping; null: rDeltaT).
 void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
                surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c,
-               const scalar* psiMaxCells = nullptr, const scalar* rDeltaTc = nullptr);
+               const scalar* psiMaxCells = nullptr, const scalar* rDeltaTc = nullptr, const scalar* Sp = nullptr,
+               const scalar* Su = nullptr);
+
+// OpenFOAM's MULES::limiter (rho = 1, Sp = Su = 0) with a given bounded
+// flux phiBD (all faces, boundary ones included) and correction phiCorr,
+// psi.oldTime() = psi0: returns the face limiter lambda (1 on boundary
+// faces of non-coupled patches, 0 on wedges), as interMixingFoam uses it.
+Array<scalar> explicitLimiter(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT,
+                              const surfaceScalarField& phiBD, const surfaceScalarField& phiCorr, scalar psiMax,
+                              scalar psiMin, const Controls& c);
 
 // OpenFOAM's MULES::limitSum for N corrections: on each face, the
 // corrections of the sign that dominates are scaled so that they sum to

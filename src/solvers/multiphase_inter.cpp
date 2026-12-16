@@ -76,15 +76,28 @@ Array<scalar> updatableFaces(const fv::volScalarField& f) {
 // ============================================================== set-up
 
 MultiphaseInterSolver::MultiphaseInterSolver(const std::string& caseDir, std::ostream& log)
-    : InterSolver(caseDir, log, DeferSetup{}) {
+    : InterSolver(caseDir, log, [] {
+          DeferSetup d;
+          // An incompressible mixture: a closed domain needs pRefCell.
+          d.pressureReference = true;
+          d.mrf = MRFUse::full;
+          // v1912 multiphaseInterFoam runs on a dynamicFvMesh (its
+          // tutorial mixerVesselAMI2D names the multiphaseInterDyMFoam of
+          // older versions); refinement is not ported.
+          d.movingMesh = true;
+          return d;
+      }()) {
     if (lts_)
         io::refuse("multiphaseInterFoamLTS",
                    "local time stepping (localEuler) in multiphaseInterFoam cases is not implemented yet");
-    for (const char* term : {"ddt(alpha)", "ddt(rho,U)", "ddt(U)"}) {
-        if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
-            io::refuse("multiphaseInterFoamDdt",
-                       case_.fvSchemes().sourceName() + ": ddtSchemes " + term +
-                           " must be Euler in multiphaseInterFoam cases (CrankNicolson is not implemented yet)");
+    // The phase fractions are always advanced explicitly (v1912's
+    // multiphaseMixture never reads ddt(alpha)); the momentum equation and
+    // ddtCorr take Euler or CrankNicolson.
+    for (const char* term : {"ddt(rho,U)", "ddt(U)"}) {
+        const fv::DdtScheme::Kind k = schemes_.ddt(term).kind;
+        if (k != fv::DdtScheme::Kind::Euler && k != fv::DdtScheme::Kind::CrankNicolson)
+            io::refuse("multiphaseInterFoamDdt", case_.fvSchemes().sourceName() + ": ddtSchemes " + term +
+                                                     " must be Euler or CrankNicolson in multiphaseInterFoam cases");
     }
     if (!fvOptions_->empty())
         io::refuse("multiphaseInterFoamFvOptions", "fvOptions in multiphaseInterFoam cases are not implemented yet");
@@ -92,7 +105,7 @@ MultiphaseInterSolver::MultiphaseInterSolver(const std::string& caseDir, std::os
     initMultiphaseFields();
     startTimeIndex_ = time_->timeIndex();
     createTurbulence();
-    correctPhiInitial();
+    setupCorrectPhiAndMotion();
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -107,10 +120,9 @@ MultiphaseInterSolver::~MultiphaseInterSolver() = default;
 
 void MultiphaseInterSolver::readMultiphase() {
     log_ << "Reading transportProperties\n\n";
-    const std::string file = case_.dir() + "/constant/transportProperties";
-    if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
+    std::string file;
     static thread_local io::Dictionary tp;  // kept alive for the unread-keyword scan
-    tp = io::readDictionary(file, case_.parseOptions());
+    tp = io::readPhaseTransportProperties(case_.dir(), case_.parseOptions(), file, true);
     io::notices().watch(tp, file, {});
     transportDict_ = &tp;
 
@@ -174,8 +186,17 @@ void MultiphaseInterSolver::readMultiphaseControls() {
     // alphaControls: solverDict("alpha"); MULES reads each phase's own.
     const std::string alphaKey = "alpha";
     const io::Dictionary& ad = io::solverDict(case_.fvSolution(), alphaKey);
-    nAlphaSubCycles_ = ad.get<label>("nAlphaSubCycles");
-    cAlpha_ = ad.get<scalar>("cAlpha");
+    const bool foundation = io::foundationDialect();
+    nAlphaSubCycles_ = foundation ? ad.getOrDefault<label>("nAlphaSubCycles", 1) : ad.get<label>("nAlphaSubCycles");
+    cAlpha_ = foundation ? ad.getOrDefault<scalar>("cAlpha", 0) : ad.get<scalar>("cAlpha");
+    // OpenFOAM Foundation's alpha nCorrectors (io::Case gives it as
+    // nAlphaCorr) has no v1912 multiphaseInterFoam counterpart.
+    if (const io::Entry* e = ad.findEntry("nAlphaCorr"); e && foundation) {
+        e->markUsed();
+        if (ad.get<label>("nAlphaCorr") != 1)
+            io::notices().approximated(ad.sourceName(), "nCorrectors",
+                                       "multiphaseInterFoam (v1912) solves the phase fractions once per step");
+    }
     if (nAlphaSubCycles_ < 1) throw std::runtime_error(ad.sourceName() + ": nAlphaSubCycles must be at least 1");
     for (Phase& ph : phases_) {
         const std::string key = "alpha." + ph.name;
@@ -215,6 +236,22 @@ void MultiphaseInterSolver::readPhaseFractions() {
             if (ph.alpha->patchField(i).type() != "alphaContactAngle") continue;
             const io::PatchFieldData& pd = ph.data.patches.at(static_cast<std::size_t>(i));
             const io::Entry* te = pd.dict.findEntry("thetaProperties");
+            // OpenFOAM Foundation: contactAngleProperties { <other phase> { theta0 ...; } ... }.
+            if (const io::Dictionary* cp = pd.dict.findDict("contactAngleProperties"); cp && !te) {
+                for (const io::Entry* e : cp->entries()) {
+                    if (!e->isDict()) continue;
+                    e->markUsed();
+                    const io::Dictionary& d = e->dict();
+                    ThetaProps tp;
+                    tp.first = ph.name;
+                    tp.theta0 = entryValue(d, "theta0");
+                    tp.uTheta = d.found("uTheta") ? entryValue(d, "uTheta") : scalar(0);
+                    tp.thetaA = d.found("thetaA") ? entryValue(d, "thetaA") : scalar(0);
+                    tp.thetaR = d.found("thetaR") ? entryValue(d, "thetaR") : scalar(0);
+                    ph.theta[static_cast<std::size_t>(i)][pairKey(ph.name, e->keyword())] = tp;
+                }
+                continue;
+            }
             if (!te || !te->isStream())
                 throw std::runtime_error(name + ": patch " + pd.name + ": alphaContactAngle needs thetaProperties");
             io::TokenStream ts(te->stream(), name + ": patch " + pd.name + ": thetaProperties");
@@ -802,6 +839,7 @@ void MultiphaseInterSolver::alphaCourantNumber(scalar& meanCo, scalar& maxCo) co
 void MultiphaseInterSolver::step() {
     clearSolverRecords();
     storeOldTimes();
+    rho00_ = std::move(rho0_);
     rho0_ = rho_->internal().clone();
     const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
     static const io::Dictionary empty;
@@ -817,9 +855,21 @@ void MultiphaseInterSolver::step() {
     // the step (their old-time values); the limiter sees the current ones.
     std::vector<Array<scalar>> stepOld;
     for (const Phase& ph : phases_) stepOld.push_back(ph.alpha->internal().clone());
+    // readDyMControls.H: correctPhi defaults to on for a moving mesh.
+    const bool correctPhi = meshMoving() && d->getOrDefault<bool>("correctPhi", true);
+    const bool moveMeshOuter = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
+    if (meshMoving()) d->findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
+        if (meshMoving() && (outer == 1 || moveMeshOuter)) {
+            // mesh.update(); gh and ghf on the moved mesh; with correctPhi
+            // the corrected flux of Uf made relative (multiphaseMixture's
+            // correct() then changes nothing for Newtonian phases).
+            moveMesh(correctPhi, final);
+            makeGh(false);
+            profileMark("mesh motion");
+        }
         storePrevIter();
         for (std::size_t k = 0; k < phases_.size(); ++k) phases_[k].old = stepOld[k].clone();
         solveMixture();

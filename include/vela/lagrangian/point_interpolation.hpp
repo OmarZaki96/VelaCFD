@@ -16,6 +16,7 @@
 // constraints. Wedge constraints are not implemented: vector interpolation
 // refuses wedge meshes (scalars are not transformed by constraints).
 
+#include <memory>
 #include <string>
 
 #include "vela/core/memory.hpp"
@@ -23,11 +24,23 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 
+namespace vela::io {
+struct MeshExtras;
+}
+namespace vela::parallel {
+class SharedPoints;
+}
+
 namespace vela::lagrangian {
 
 class PointInterpolation {
 public:
-    PointInterpolation(const PolyMesh& mesh, const MeshGeometry& geometry);
+    // extras: the case's boundary-file entries; in a decomposed run the
+    // processor patches' points are shared with the neighbouring processors
+    // (weights and values summed over all copies, as v1912's
+    // syncPointList).
+    PointInterpolation(const PolyMesh& mesh, const MeshGeometry& geometry, const io::MeshExtras* extras = nullptr);
+    ~PointInterpolation();
 
     label nPoints() const { return nPoints_; }
     // True if vector point values need constraint transforms that are not
@@ -48,6 +61,9 @@ public:
     }
 
 private:
+    template <class T>
+    void syncShared(Array<T>& out) const;
+    std::unique_ptr<parallel::SharedPoints> shared_;
     label nPoints_ = 0, nCells_ = 0;
     bool constrained_ = false;
     Array<label> offsets_, sources_;

@@ -90,6 +90,13 @@ std::vector<Zone> readZones(const std::string& path, const char* labelsKey) {
             std::vector<std::int64_t> flips = d.get<std::vector<std::int64_t>>("flipMap");
             z.flipMap.assign(flips.begin(), flips.end());
         }
+        // OpenFOAM 13 writes no `type`, and no flipMap for a face zone
+        // without orientation.
+        if (z.type.empty()) {
+            const std::string k = labelsKey;
+            z.type = k == "cellLabels" ? "cellZone" : k == "faceLabels" ? "faceZone" : "pointZone";
+            if (z.type == "faceZone") z.oriented = d.found("flipMap");
+        }
         zones.push_back(std::move(z));
     }
     return zones;
@@ -99,6 +106,12 @@ std::vector<Zone> readZones(const std::string& path, const char* labelsKey) {
 void readCoupling(const Dictionary& d, PatchCoupling& c) {
     d.readIfPresent("neighbourPatch", c.neighbourPatch);
     d.readIfPresent("transform", c.transform);
+    // OpenFOAM 13: transformType none|rotational|translational (none: the
+    // halves coincide, which `unknown` finds from the geometry).
+    if (!d.found("transform")) {
+        std::string tt;
+        if (d.readIfPresent("transformType", tt)) c.transform = tt == "none" ? "unknown" : tt;
+    }
     if (d.readIfPresent("separationVector", c.separation)) c.hasSeparation = true;
     d.readIfPresent("rotationAxis", c.rotationAxis);
     d.readIfPresent("rotationCentre", c.rotationCentre);
@@ -222,6 +235,12 @@ std::string meshInstanceDir(const std::string& caseDir, const std::string& regio
         if (!bestDir.empty()) return bestDir;
     }
     return polyMeshDir(caseDir, region);
+}
+
+std::vector<std::pair<std::string, Dictionary>> readNamedDictListFile(const std::string& path) {
+    FileHeader h;
+    Lexer lx = openListFile(path, h);
+    return readNamedDictList(lx);
 }
 
 std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* patches) {
@@ -367,7 +386,7 @@ std::string meshNote(const PolyMesh& m) {
 }  // namespace
 
 void writePoints(const std::vector<Vec3>& points, const std::string& dir, const std::string& location,
-                 const WriteOptions& opts) {
+                 const WriteOptions& opts, const std::string& object) {
     std::error_code ec;
     fs::create_directories(fs::path(dir), ec);
     std::vector<double> xyz(points.size() * 3);
@@ -380,10 +399,10 @@ void writePoints(const std::vector<Vec3>& points, const std::string& dir, const 
     // utilities; see WriteOptions::pointsMinPrecision).
     WriteOptions popts = opts;
     if (popts.precision > 0 && popts.precision < opts.pointsMinPrecision) popts.precision = opts.pointsMinPrecision;
-    std::string s = fileHeader("vectorField", location, "points", popts);
+    std::string s = fileHeader("vectorField", location, object, popts);
     appendScalarList(s, xyz.data(), points.size(), 3, popts);
     s += fileFooter();
-    writeFileContents((fs::path(dir) / "points").string(), s, opts.compress);
+    writeFileContents((fs::path(dir) / object).string(), s, opts.compress);
 }
 
 void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOptions& opts, const MeshExtras* extras,
@@ -511,11 +530,15 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
 // (binary) when empty, otherwise "List<T> " and the list: N(a b) for up to
 // 10 values, N{v} when all values are equal (ASCII), else one value per
 // line (ASCII) or the raw bytes (binary).
+// OpenFOAM 13 (`foundation`) keeps the "List<T> " prefix on empty lists:
+// "List<T> 0()" (ASCII), "List<T> \n0\n" (binary).
 template <class T, class Put>
-void appendZoneList(std::string& s, const char* type, const std::vector<T>& v, const WriteOptions& opts, Put put) {
+void appendZoneList(std::string& s, const char* type, const std::vector<T>& v, const WriteOptions& opts, Put put,
+                    bool foundation = false) {
     const std::size_t n = v.size();
     if (n == 0) {
-        s += opts.binary ? "0" : "0()";
+        if (foundation) s += std::string("List<") + type + "> " + (opts.binary ? "\n0\n" : "0()");
+        else s += opts.binary ? "0" : "0()";
         return;
     }
     s += std::string("List<") + type + "> ";
@@ -555,10 +578,14 @@ void appendZoneList(std::string& s, const char* type, const std::vector<T>& v, c
 }
 
 void writeZones(const std::vector<Zone>& zones, const std::string& path, const char* className, const char* labelsKey,
-                const WriteOptions& opts, const std::string& location) {
+                const WriteOptions& opts, const std::string& location, bool foundation) {
     std::string s = fileHeader(className, location, fs::path(path).filename().string(), opts);
     auto putLabel = [](std::string& o, label l) { o += std::to_string(l); };
-    auto putBool = [](std::string& o, bool b) { o += b ? '1' : '0'; };
+    // OpenFOAM 13 writes bools as words.
+    auto putBool = [foundation](std::string& o, bool b) {
+        if (foundation) o += b ? "true" : "false";
+        else o += b ? '1' : '0';
+    };
     auto key = [](std::string k) {
         k.resize(std::max<std::size_t>(k.size() + 1, 16), ' ');
         return k;
@@ -570,14 +597,16 @@ void writeZones(const std::vector<Zone>& zones, const std::string& path, const c
         for (std::size_t i = 0; i < zones.size(); ++i) {
             const Zone& z = zones[i];
             if (i) s += "\n";
-            s += z.name + "\n{\n    type " + z.type + ";\n" + key(labelsKey);
-            appendZoneList(s, "label", z.labels, opts, putLabel);
+            s += z.name + "\n{\n";
+            if (!foundation) s += "    type " + z.type + ";\n";
+            s += key(labelsKey);
+            appendZoneList(s, "label", z.labels, opts, putLabel, foundation);
             s += ";\n";
-            if (z.type == "faceZone") {
+            if (z.type == "faceZone" && (!foundation || z.oriented)) {
                 std::vector<bool> flip = z.flipMap;
                 flip.resize(z.labels.size(), false);
                 s += key("flipMap");
-                appendZoneList(s, "bool", flip, opts, putBool);
+                appendZoneList(s, "bool", flip, opts, putBool, foundation);
                 s += ";\n";
             }
             s += "}\n";

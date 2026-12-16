@@ -22,6 +22,7 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/mesh_to_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"
+#include "vela/solvers/external_coupled.hpp"
 
 namespace vela::functionObjects {
 
@@ -99,6 +100,8 @@ private:
     // compressed phase flux (v1912 interFoam's alphaPhiUn, always zero).
     std::string phaseName_ = "none", phasePhiName_ = "alphaPhiUn";
     // The object's own fvOptions (null when it has none).
+    // OpenFOAM 13 (Foundation cases): the case's fvModels also act on s.
+    fv::FvOptions* foundationOptions() const;
     std::unique_ptr<fv::FvOptions> fvOptions_;
 };
 
@@ -108,6 +111,11 @@ private:
 class EnergyTransport : public FunctionObject {
 public:
     EnergyTransport(Host& host, std::string name, const io::Dictionary& dict);
+    // Multiphase form (phaseThermos, mass flux phi): rho Cp from the
+    // mixture density and the phase-fraction-weighted Cp. Public only
+    // because nvcc device lambdas cannot sit in private members.
+    fv::volScalarField mixtureCp() const;
+    void executeMultiphase();
     ~EnergyTransport() override;
     std::string type() const override { return "energyTransport"; }
     void execute() override;
@@ -117,11 +125,22 @@ public:
     void addViscousDissipation(fv::fvScalarMatrix& M, const std::string& UName, scalar rho) const;
 
 private:
-    std::string fieldName_, phiName_, schemesField_;
+    std::string fieldName_, phiName_, schemesField_, rhoName_;
     io::FieldData data_;
     std::unique_ptr<fv::volScalarField> s_;
     scalar Cp_ = 0, kappa_ = 0, rhoInf_ = 0, Prt_ = 1;
     label nCorr_ = 0;
+    // phaseThermos: phase-fraction field names with their Cp and kappa, in
+    // dictionary order; rhoCp of the previous execution (OpenFOAM's
+    // rhoCp_.oldTime()).
+    std::vector<std::string> phaseNames_;
+    std::vector<scalar> Cps_, kappas_;
+    Array<scalar> rhoCp_;
+    // fvOptions viscousDissipation (multiphase form only): the heating
+    // rho nuEff dev(twoSymm(grad U)) && grad U, rho a field or rhoInf.
+    bool viscousDissipation_ = false;
+    std::string vdU_ = "U", vdRho_ = "none";
+    scalar vdRhoInf_ = 0;
     // fvOptions viscousDissipation sources: their velocity name and rhoInf.
     std::vector<std::pair<std::string, scalar>> dissipation_;
     double relax_ = 0;         // the field's equation relaxation factor
@@ -154,6 +173,23 @@ private:
 // average per patch).
 // wallShearStress: -(Sf/|Sf|) & devReff on wall patches (or `patches`),
 // written as a field plus min/max per patch in wallShearStress.dat.
+// externalCoupled in single-region solvers: vela/solvers/external_coupled.hpp
+// on the solver's own region (region0; no region level in the
+// communications directory), run by the function object list's execute
+// control. Stops the external program asks for end the run as v1912's
+// Time::stopAt (after the next time step).
+class ExternalCoupledFunctionObject : public FunctionObject {
+public:
+    ExternalCoupledFunctionObject(Host& host, std::string name, const io::Dictionary& dict);
+    ~ExternalCoupledFunctionObject() override;
+    std::string type() const override { return "externalCoupled"; }
+    void execute() override;
+    void end() override;
+
+private:
+    std::unique_ptr<solvers::ExternalCoupled> coupled_;
+};
+
 class WallFunctionObject : public FunctionObject {
 public:
     enum class Kind { yPlus, wallShearStress, wallHeatFlux };
@@ -257,6 +293,10 @@ protected:
     std::vector<std::string> fields_;
     std::vector<Vec3> points_;
     bool patch_ = false;
+    // OpenFOAM fixedLocations (default true): on a moving mesh the probe
+    // cells are found again after each motion; false keeps the start cells.
+    bool fixedLocations_ = true;
+    long long locatedAt_ = -1;  // time index of the last search on a moving mesh
     std::vector<label> cells_;  // -1 where this processor does not hold the point
     std::vector<label> faces_;  // patchProbes: boundary face index (FvMesh), -1 if not here
     std::vector<bool> found_;   // on any processor
@@ -659,8 +699,12 @@ private:
         std::vector<label> conn, offsets;      // vtk: its polygons
     };
     std::vector<std::string> fields_;
+    void build();
     std::vector<Surface> surfaces_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
+    io::Dictionary surfacesDict_;  // the surfaces, cut again on moving meshes
+    std::string scheme_;
+    long long builtAt_ = -1;
     bool disabled_ = false;
     bool noFormat_ = false;  // surfaceFormat none: sampled, never written
     bool vtp_ = false;       // surfaceFormat vtk (XML PolyData), else raw
@@ -1350,9 +1394,21 @@ private:
     std::vector<std::pair<std::string, std::string>> series_;  // time, file
 };
 
-// setFlow (mode function): U = scale(t) velocity(t) in the cells, phi its
-// flux on every face, fixedValue patches set to velocity(t) (unscaled, with
-// the reverse sign), as OpenFOAM v1912. Reversed after reverseTime.
+// setFlow, as OpenFOAM v1912. Modes:
+//   function  U = scale(t) velocity(t) in the cells, phi its flux on every
+//             face, fixedValue patches set to velocity(t) (unscaled, with
+//             the reverse sign)
+//   rotation  U = omega(t) (-z, 0, x) about origin (cells and raw patch
+//             values at the face centres), U & R, phi = flux(U)
+//   vortex2D  U = (-sin(2 pi z) sin^2(pi x), 0, sin(2 pi x) sin^2(pi z)) & R;
+//             phi from the point stream function sin^2(pi x) sin^2(pi z)/pi
+//             summed along each face's edges (times dy)
+//   vortex3D  U = the 3-D deformation field & R; phi = the same field at
+//             the face centres & Sf (relative to origin on internal faces,
+//             absolute on boundary faces, as v1912)
+// with R = (refDir, axis, refDir^axis) as rows, U and phi reversed after
+// reverseTime and multiplied by scale(t). The rotation and vortex modes
+// accept only zeroGradient and empty U patches.
 class SetFlow : public FunctionObject {
 public:
     SetFlow(Host& host, std::string name, const io::Dictionary& dict);
@@ -1361,8 +1417,14 @@ public:
     void write() override;
 
 private:
+    enum class Mode { function, rotation, vortex2D, vortex3D };
+    void executeFunction(double t);
+    Mode mode_ = Mode::function;
     std::unique_ptr<fv::Function1<scalar>> scale_;
     std::unique_ptr<fv::Function1<Vec3>> velocity_;
+    std::unique_ptr<fv::Function1<scalar>> omega_;
+    Vec3 origin_{};
+    Tensor R_{};
     double reverseTime_ = -1;
     bool hasReverse_ = false;
 };

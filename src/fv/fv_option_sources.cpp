@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
 // Momentum sources of fvOptions: explicitPorositySource (DarcyForchheimer,
-// fixedCoeff, powerLaw), actuationDiskSource and rotorDisk (blade element
+// fixedCoeff, powerLaw, solidification), actuationDiskSource and rotorDisk (blade element
 // model with lookup/series profiles and fixedTrim). Geometry is prepared on
 // the host once; each application is one kernel over the selected cells.
 // Written from the OpenFOAM v1912 user documentation and checked against its
@@ -22,7 +22,9 @@
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
+#include "vela/core/fill.hpp"
 #include "vela/core/tensor.hpp"
+#include "vela/fv/function1.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/table_file.hpp"
 #include "vela/io/notices.hpp"
@@ -129,6 +131,45 @@ void porosityResistanceKernel(SymmTensor* AU, const Vec3* U, const CellSelection
         });
 }
 
+// The solidification porosity: an isotropic drag alpha rho D(T) per unit
+// volume, D evaluated per selected cell (cd[i], selection order).
+// alpha/rho null mean 1. OpenFOAM v1912 porosityModels::solidification.
+void solidificationKernel(fvVectorMatrix& eqn, const CellSelection& sel, const scalar* cd, const scalar* alpha,
+                          const scalar* rho) {
+    const FvView v = eqn.context().view();
+    const label* cells = sel.dev.data();
+    scalar* diag = eqn.ldu().diag().data();
+    parallel_for(
+        sel.size(), VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            const scalar a = alpha ? alpha[c] : scalar(1);
+            const scalar r = rho ? rho[c] : scalar(1);
+            diag[c] += v.m.V[c] * a * r * cd[i];
+        });
+}
+
+// AU += s I (no constexpr-if in device lambdas: nvcc refuses captures there).
+VELA_HD inline void addIsotropic(Tensor& t, scalar s) { t += Tensor{s, 0, 0, 0, s, 0, 0, 0, s}; }
+VELA_HD inline void addIsotropic(SymmTensor& t, scalar s) { t += SymmTensor{s, 0, 0, s, 0, s}; }
+
+template <class AUType>
+void solidificationResistanceKernel(AUType* AU, const CellSelection& sel, const scalar* cd, const scalar* alpha,
+                                    const scalar* rho) {
+    const label* cells = sel.dev.data();
+    parallel_for(
+        sel.size(), VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            const scalar a = alpha ? alpha[c] : scalar(1);
+            const scalar r = rho ? rho[c] : scalar(1);
+            addIsotropic(AU[c], a * r * cd[i]);
+        });
+}
+
+void gatherKernel(scalar* out, const scalar* f, const CellSelection& sel) {
+    const label* cells = sel.dev.data();
+    parallel_for(sel.size(), VELA_LAMBDA(label i) { out[i] = f[cells[i]]; });
+}
+
 class ExplicitPorositySource final : public FvOption {
 public:
     // zone: an entry of constant/porosityProperties (porosity model on the
@@ -205,12 +246,26 @@ public:
             k_.model = 1;
             k_.C0 = options_detail::readDimensionedScalar(*mc, "C0");
             k_.C1m1b2 = (options_detail::readDimensionedScalar(*mc, "C1") - 1) / 2;
+        } else if (model == "solidification") {
+            // v1912: S = -alpha rho D(T) U (isotropic, no latent heat); rho
+            // only when the momentum equation is in force units.
+            solid_ = true;
+            mc->readIfPresent("T", TName_);
+            mc->readIfPresent("alpha", alphaName_);
+            mc->readIfPresent("rho", rhoName_);
+            D_ = Function1<scalar>::New("D", *mc);
+            fillArray(Tsel_, sel_.size(), scalar(0));
+            fillArray(Dsel_, sel_.size(), scalar(0));
         } else {
             io::refuse("fvOptions", coeffs().path() + "/type: porosity model " + model +
-                                        " is not supported (DarcyForchheimer, fixedCoeff, powerLaw)");
+                                        " is not supported (DarcyForchheimer, fixedCoeff, powerLaw, solidification)");
         }
     }
     void addSup(fvVectorMatrix& eqn, label) override {
+        if (solid_) {
+            solidificationKernel(eqn, sel_, evaluateD(), alphaField(), nullptr);
+            return;
+        }
         if (needsNu_) {
             io::refuse("explicitPorositySource",
                        "DarcyForchheimer porosity with a generalised-Newtonian transportModel is not implemented");
@@ -218,6 +273,10 @@ public:
         porosityKernel(eqn, sel_, k_);
     }
     void addResistance(const volVectorField& U, Array<SymmTensor>& AU) override {
+        if (solid_) {
+            solidificationResistanceKernel(AU.data(), sel_, evaluateD(), alphaField(), nullptr);
+            return;
+        }
         if (needsNu_) {
             io::refuse("porosityProperties",
                        "DarcyForchheimer porosity with a generalised-Newtonian transportModel is not implemented");
@@ -225,6 +284,10 @@ public:
         porosityResistanceKernel(AU.data(), U.internal().data(), sel_, k_);
     }
     void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override {
+        if (solid_) {
+            solidificationKernel(eqn, sel_, evaluateD(), alphaField(), solidRho(rho));
+            return;
+        }
         PorosityKernelData k = k_;
         if (k.model == 0 && !fixedCoeff_) {
             k.muField = host_.mu ? host_.mu->internal().data() : nullptr;
@@ -240,6 +303,10 @@ public:
         porosityKernel(eqn, sel_, k);
     }
     void addResistance(const volScalarField& rho, const volVectorField& U, Array<Tensor>& AU) override {
+        if (solid_) {
+            solidificationResistanceKernel(AU.data(), sel_, evaluateD(), alphaField(), solidRho(rho));
+            return;
+        }
         PorosityKernelData k = k_;
         if (k.model == 0 && !fixedCoeff_) {
             k.muField = host_.mu ? host_.mu->internal().data() : nullptr;
@@ -250,10 +317,39 @@ public:
     }
 
 private:
+    // D(T) of the selected cells, evaluated on the host (any Function1).
+    const scalar* evaluateD() {
+        const volScalarField* T = host_.ctx.registry().scalarField(TName_);
+        if (!T)
+            throw std::runtime_error(name_ + ": solidification porosity: temperature field " + TName_ + " not found");
+        if (sel_.size() == 0) return Dsel_.data();
+        gatherKernel(Tsel_.data(), T->internal().data(), sel_);
+        std::vector<scalar> t = Tsel_.toHost();
+        for (scalar& x : t) x = static_cast<scalar>(D_->value(static_cast<double>(x)));
+        Dsel_.assign(t);
+        return Dsel_.data();
+    }
+    const scalar* alphaField() const {
+        if (alphaName_ == "none") return nullptr;
+        const volScalarField* a = host_.ctx.registry().scalarField(alphaName_);
+        if (!a)
+            throw std::runtime_error(name_ + ": solidification porosity: phase fraction " + alphaName_ + " not found");
+        return a->internal().data();
+    }
+    const scalar* solidRho(const volScalarField& rho) const {
+        if (rhoName_ != "rho" && rhoName_ != rho.name())
+            io::refuse("fvOptions", name_ + ": solidification porosity rho " + rhoName_ +
+                                        ": only the solver's density (rho) is supported");
+        return rho.internal().data();
+    }
+
     CellSelection sel_;
     PorosityKernelData k_{};
-    bool needsNu_ = false, fixedCoeff_ = false;
+    bool needsNu_ = false, fixedCoeff_ = false, solid_ = false;
     scalar rhoRef_ = 1;
+    std::string TName_ = "T", alphaName_ = "none", rhoName_ = "rho";
+    std::unique_ptr<Function1<scalar>> D_;
+    Array<scalar> Tsel_, Dsel_;
 };
 
 // ============================================================== actuation disk

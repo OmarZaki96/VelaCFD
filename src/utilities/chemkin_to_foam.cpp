@@ -18,6 +18,7 @@
 
 #include <array>
 #include <bitset>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -1065,6 +1066,8 @@ private:
                 return;
             }
             case rThermoEnd:
+                TlowDefault_ = std::max(TlowDefault_, l.lowT);
+                ThighDefault_ = std::min(ThighDefault_, l.highT);
                 state_ = INITIAL;
                 return;
             case rReactions:
@@ -1669,10 +1672,30 @@ private:
         for (const auto& c : l.rhs) need(speciesTable_.at(static_cast<std::size_t>(c.index)));
         if (l.rhs.empty()) fatal("reaction" + prevLine() + " has no products");
         const std::string name = "un-named-reaction-" + std::to_string(nReactions_++);
-        reactions_ += begin(4, name) + entry(8, "type", type) +
+        // OpenFOAM 13's reaction type names drop v1912's "Reaction" suffix
+        // and capitalise the rate type (reversibleThirdBodyArrhenius).
+        std::string t = type;
+        if (foundation_) {
+            if (t.size() > 8 && t.compare(t.size() - 8, 8, "Reaction") == 0) t.resize(t.size() - 8);
+            for (const char* pre : {"nonEquilibriumReversible", "irreversible", "reversible"}) {
+                const std::size_t n = std::char_traits<char>::length(pre);
+                if (t.size() > n && t.compare(0, n, pre) == 0) {
+                    t[n] = static_cast<char>(std::toupper(static_cast<unsigned char>(t[n])));
+                    break;
+                }
+            }
+        }
+        reactions_ += begin(4, name) + entry(8, "type", t) +
                       entry(8, "reaction", "\"" + reactionStr(l.lhs, l.rhs) + "\"") + rateText + end(4);
     }
 
+public:
+    // OpenFOAM 13 output; its reactions' default temperature range is the
+    // last thermo record's (max of Tlow, min of Thigh) at each thermo END.
+    bool foundation_ = false;
+    double TlowDefault_ = 0, ThighDefault_ = 1e15;
+
+private:
     const io::Dictionary& transport_;
     bool newFormat_;
     double imbalanceTol_;
@@ -1725,7 +1748,7 @@ std::string readFile(const std::string& path) {
 
 ChemkinConversion convertChemkin(const std::string& chemkinFile, const std::string& thermoFile,
                                  const std::string& transportFile, bool newFormat, double imbalanceTolerance,
-                                 bool exact) {
+                                 bool exact, bool foundation) {
     struct Precision {
         explicit Precision(int p) { tPrecision = p; }
         ~Precision() { tPrecision = 10; }
@@ -1733,18 +1756,29 @@ ChemkinConversion convertChemkin(const std::string& chemkinFile, const std::stri
     io::ParseOptions po;
     const io::Dictionary transport = io::readDictionary(transportFile, po);
     Reader reader(transport, newFormat, imbalanceTolerance);
+    reader.foundation_ = foundation;
     if (!thermoFile.empty()) {
         reader.scan(readFile(thermoFile), false);
         reader.resetLine();
     }
     reader.scan(readFile(chemkinFile), true);
 
-    std::string reactions = "elements        " + wordList(reader.elementNames()) + ";\n\n";
-    const std::string sp = wordList(reader.species());
-    reactions += "species         " + sp + ";\n\n";
-    reactions += "reactions\n{\n" + reader.reactionsText() + "}\n";
+    std::string reactions, thermo;
+    if (foundation) {
+        // OpenFOAM 13: the species list heads the thermo file (as a token
+        // stream), the reactions file has only the reactions and the
+        // default temperature range.
+        reactions = "reactions\n{\n" + reader.reactionsText() + "}\n" + entry(0, "Tlow", reread(reader.TlowDefault_)) +
+                    entry(0, "Thigh", reread(reader.ThighDefault_)) + "\n";
+        thermo = "species         " + std::to_string(reader.species().size()) + " (";
+        for (const std::string& n : reader.species()) thermo += " " + n;
+        thermo += " );\n\n";
+    } else {
+        reactions = "elements        " + wordList(reader.elementNames()) + ";\n\n";
+        reactions += "species         " + wordList(reader.species()) + ";\n\n";
+        reactions += "reactions\n{\n" + reader.reactionsText() + "}\n";
+    }
 
-    std::string thermo;
     const auto keys = reader.thermoOrder().keys();
     for (std::size_t k = 0; k < keys.size(); ++k) {
         const std::string& name = keys[k];
@@ -1802,8 +1836,24 @@ int runChemkinToFoam(const std::vector<std::string>& argv) {
         }
         if (files.size() != 5) fatal("Wrong number of arguments, expected 5 found " + std::to_string(files.size()));
 
+        // OpenFOAM 13's chemkinToFoam takes no case options and writes its
+        // own layout: recognised from the case it is run in (a controlDict
+        // that selects foamRun/foamMultiRun or a solver module).
+        bool foundation = false;
+        try {
+            // (OpenFOAM 13 tutorials may ship only controlDict.orig.)
+            const std::string cdf =
+                io::fileExists("system/controlDict") ? "system/controlDict" : "system/controlDict.orig";
+            if (io::fileExists(cdf)) {
+                const io::Dictionary cd = io::readDictionary(cdf);
+                const std::string app = cd.getOrDefault<std::string>("application", "");
+                foundation = app == "foamRun" || app == "foamMultiRun" ||
+                             (app.empty() && (cd.found("solver") || cd.found("regionSolvers")));
+            }
+        } catch (const std::exception&) {
+        }
         const ChemkinConversion out =
-            convertChemkin(files[0], files[1], files[2], newFormat, std::sqrt(1.0e-15), false);
+            convertChemkin(files[0], files[1], files[2], newFormat, std::sqrt(1.0e-15), false, foundation);
         std::ofstream(files[3], std::ios::binary) << out.reactions;
         std::ofstream(files[4], std::ios::binary) << out.thermo;
         std::cout << "End\n\n";

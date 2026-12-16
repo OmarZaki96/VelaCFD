@@ -7,6 +7,9 @@
 #include <limits>
 #include <stdexcept>
 
+#include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
+
 namespace vela::lagrangian {
 
 namespace {
@@ -53,8 +56,11 @@ double minQuality(const PolyMesh& m, const Vec3& cC, label fI, bool isOwner, lab
 
 }  // namespace
 
-TrackMesh::TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const std::vector<label>* tetBasePtIs)
+TrackMesh::TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const std::vector<label>* tetBasePtIs,
+                     const io::MeshExtras* extras)
     : mesh_(mesh), geometry_(geometry) {
+    const bool par = parallel::active() && extras;
+    parallel_ = par;
     const label nc = mesh.nCells, nf = mesh.nFaces(), ni = mesh.nInternalFaces();
     // primitiveMesh::cells: owned faces, then neighbour faces.
     std::vector<label> count(static_cast<std::size_t>(nc), 0);
@@ -92,6 +98,75 @@ TrackMesh::TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const s
                 if (q > tol) {
                     tetBaseHost_[static_cast<std::size_t>(f)] = b;
                     break;
+                }
+            }
+        }
+        if (par) {
+            // Processor faces: the lower rank finds the base point with its
+            // own and the neighbour's cell centre (as an internal face);
+            // the higher rank, whose face lists the points the other way
+            // round, takes n - b (b >= 1).
+            const std::vector<parallel::ProcessorPatch> pps = parallel::processorPatches(mesh, *extras);
+            const int me = parallel::myRank();
+            std::vector<std::vector<double>> sendC(pps.size()), recvC(pps.size());
+            for (std::size_t i = 0; i < pps.size(); ++i) {
+                for (label k = 0; k < pps[i].size; ++k) {
+                    const Vec3& c = geometry.cellCentres[static_cast<std::size_t>(
+                        mesh.owner[static_cast<std::size_t>(pps[i].start + k)])];
+                    sendC[i].insert(sendC[i].end(), {double(c.x), double(c.y), double(c.z)});
+                }
+                recvC[i].resize(sendC[i].size());
+            }
+            {
+                parallel::Exchange ex;
+                for (std::size_t i = 0; i < pps.size(); ++i)
+                    ex.receive(pps[i].neighbProcNo, 7421 + pps[i].tag, recvC[i].data(),
+                               recvC[i].size() * sizeof(double));
+                for (std::size_t i = 0; i < pps.size(); ++i)
+                    ex.send(pps[i].neighbProcNo, 7421 + pps[i].tag, sendC[i].data(), sendC[i].size() * sizeof(double));
+                ex.waitAll();
+            }
+            std::vector<std::vector<label>> sendB(pps.size()), recvB(pps.size());
+            for (std::size_t i = 0; i < pps.size(); ++i) {
+                const bool owner = me < pps[i].neighbProcNo;
+                for (label k = 0; k < pps[i].size; ++k) {
+                    const label f = pps[i].start + k;
+                    label best = -2;
+                    if (owner) {
+                        best = -1;
+                        const Vec3& oC =
+                            geometry.cellCentres[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                        const double* r = recvC[i].data() + 3 * k;
+                        const Vec3 nC{scalar(r[0]), scalar(r[1]), scalar(r[2])};
+                        for (label b = 0; b < mesh.faceSize(f); ++b) {
+                            const double q =
+                                std::min(minQuality(mesh, oC, f, true, b), minQuality(mesh, nC, f, false, b));
+                            if (q > tol) {
+                                best = b;
+                                break;
+                            }
+                        }
+                        tetBaseHost_[static_cast<std::size_t>(f)] = best;
+                    }
+                    sendB[i].push_back(best);
+                }
+                recvB[i].resize(sendB[i].size());
+            }
+            {
+                parallel::Exchange ex;
+                for (std::size_t i = 0; i < pps.size(); ++i)
+                    ex.receive(pps[i].neighbProcNo, 7431 + pps[i].tag, recvB[i].data(),
+                               recvB[i].size() * sizeof(label));
+                for (std::size_t i = 0; i < pps.size(); ++i)
+                    ex.send(pps[i].neighbProcNo, 7431 + pps[i].tag, sendB[i].data(), sendB[i].size() * sizeof(label));
+                ex.waitAll();
+            }
+            for (std::size_t i = 0; i < pps.size(); ++i) {
+                if (me < pps[i].neighbProcNo) continue;
+                for (label k = 0; k < pps[i].size; ++k) {
+                    const label f = pps[i].start + k;
+                    const label b = recvB[i][static_cast<std::size_t>(k)];
+                    tetBaseHost_[static_cast<std::size_t>(f)] = b < 1 ? b : mesh.faceSize(f) - b;
                 }
             }
         }
@@ -148,6 +223,18 @@ TrackMesh::TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const s
                 dir[2] += std::abs(a.z) / m;
             }
         }
+        if (par) {
+            // calcDirections over the whole mesh.
+            scalar v[6] = {scalar(emptyDir[0]), scalar(emptyDir[1]), scalar(emptyDir[2]),
+                           scalar(wedgeDir[0]), scalar(wedgeDir[1]), scalar(wedgeDir[2])};
+            parallel::sum(v, 6);
+            for (int d = 0; d < 3; ++d) {
+                emptyDir[d] = v[d];
+                wedgeDir[d] = v[3 + d];
+            }
+            anyEmpty = parallel::any(anyEmpty);
+            anyWedge = parallel::any(anyWedge);
+        }
         for (int d = 0; d < 3; ++d) {
             double e = 0, w = 0;
             {
@@ -175,7 +262,15 @@ void TrackMesh::buildSearch() {
             lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
             hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
         }
-        mid_ = scalar(0.5) * (lo + hi);
+        if (parallel_) {
+            // polyMesh::bounds() is the bounding box of the whole mesh.
+            scalar l3[3] = {-lo.x, -lo.y, -lo.z}, h3[3] = {hi.x, hi.y, hi.z};
+            parallel::max(l3, 3);
+            parallel::max(h3, 3);
+            mid_ = scalar(0.5) * (Vec3{-l3[0], -l3[1], -l3[2]} + Vec3{h3[0], h3[1], h3[2]});
+        } else {
+            mid_ = scalar(0.5) * (lo + hi);
+        }
         // Bins for the nearest-centre search (about 4 cells per bin).
         const double nPerDir = std::max(1.0, std::cbrt(static_cast<double>(nc) / 4.0));
         const Vec3 span = hi - lo;

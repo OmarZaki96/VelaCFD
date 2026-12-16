@@ -15,12 +15,22 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 
+namespace vela::io {
+struct MeshExtras;
+}
+
 namespace vela::lagrangian {
 
 class TrackMesh {
 public:
     // tetBasePtIsFile: polyMesh/tetBasePtIs if the case has one ("" if not).
-    TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const std::vector<label>* tetBasePtIs = nullptr);
+    // extras: the boundary-file entries of a decomposed case; the tet base
+    // points of the processor faces are then shared with the neighbouring
+    // processor (found by the lower rank from both cell centres, as
+    // OpenFOAM's coupled faces), and the bounds and geometric directions
+    // are those of the whole mesh.
+    TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const std::vector<label>* tetBasePtIs = nullptr,
+              const io::MeshExtras* extras = nullptr);
 
     TrackMeshView view() const;
     // The same mesh on the host (for host-side tracking).
@@ -75,6 +85,7 @@ public:
 
 private:
     void buildSearch();
+    bool parallel_ = false;  // decomposed run with processor patches
     bool moving_ = false;
     std::vector<Vec3> oldPointsHost_, ccOldHost_, ccNewHost_;
     Array<Vec3> oldPoints_, ccOld_, ccNew_;

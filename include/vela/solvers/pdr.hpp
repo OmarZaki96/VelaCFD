@@ -68,11 +68,6 @@ public:
     using XiSolver::addRhoDdt;
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override;
     void addWriteData(std::vector<io::FieldData>& data) const override;
-    // activePressureForceBaffleVelocity (OpenFOAM v1912): once per time
-    // step, at the first momentum matrix, updates the open fraction from the
-    // pressure difference across the cyclic and rescales the face areas of
-    // the wall (1 - fraction) and of both cyclic halves (fraction).
-    void updateActiveBaffles();
 
 private:
     template <class T>
@@ -94,15 +89,6 @@ private:
     // Index of each boundary face within its patch (SCOPEXiEq reads the
     // cell value at that index for its boundary values, as OpenFOAM).
     Array<label> bLocal_;
-    struct ActiveBaffle {
-        label wall = -1, cyc = -1, nbr = -1;  // patch indices
-        std::vector<Vec3> initWallSf, initCyclicSf, nbrCyclicSf;
-        scalar openFraction = 0, openingTime = 0, maxOpenFractionDelta = 0, minThresholdValue = 0;
-        bool forceBased = false, opening = false, activated = false;
-        long long curTimeIndex = -1;
-        std::string pName = "p";
-    };
-    std::vector<ActiveBaffle> baffles_;
 };
 
 }  // namespace vela::solvers

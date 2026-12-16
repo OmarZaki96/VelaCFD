@@ -39,6 +39,9 @@ struct FvMeshView {
     // Cell volumes two time levels back (backward ddt on a moving mesh):
     // V0 before the last new-step move, V on a static mesh.
     const scalar* V00{nullptr};  // nCells
+    // OpenFOAM's V00 as Crank-Nicolson ddt asks for it: created on first
+    // request (FvMesh::requestV00) as a copy of V0, else the same array as V0.
+    const scalar* V00cn{nullptr};  // nCells
 
     // Linear interpolation weight of the owner value: phi_f = w*phi_O + (1-w)*phi_N.
     // Boundary faces: 1.
@@ -162,6 +165,18 @@ public:
     BoundaryCoupledView boundaryCoupledView() const;
     // True once movePoints has been called.
     bool moving() const { return moving_; }
+    // OpenFOAM's fvMesh::V00() for Crank-Nicolson ddt (FvMeshView::V00cn):
+    // created on first request as a copy of V0;
+    // from then on each new time step's movePoints copies V0 into it before
+    // V0 takes the current volumes (fvMesh::storeOldVol).
+    void requestV00() const;
+    bool hasV00cn() const { return hasV00cn_; }
+    // The old cell volumes (V before a static mesh first moves).
+    const Array<scalar>& V0() const { return moving_ || presetV0_ ? V0_ : V_; }
+    // Crank-Nicolson time derivatives on this moving mesh: only solvers
+    // validated against OpenFOAM's moving-mesh Crank-Nicolson set it.
+    void allowCrankNicolsonMotion(bool on) const { crankNicolsonMotion_ = on; }
+    bool crankNicolsonMotionAllowed() const { return crankNicolsonMotion_; }
     // A restart that brings the volumes before the last move (OpenFOAM's
     // V0): the first move makes them the old-old volumes.
     void presetOldVolumes(const std::vector<scalar>& V0);
@@ -191,6 +206,9 @@ private:
     Array<Vec3> Sf_, Cf_, C_;
     Array<scalar> magSf_, V_, weights_, deltaCoeffs_, nonOrthDeltaCoeffs_;
     Array<scalar> V0_, V00_, sweptVolumes_;
+    mutable Array<scalar> V00cn_;
+    mutable bool hasV00cn_ = false;
+    mutable bool crankNicolsonMotion_ = false;
     std::vector<Vec3> oldFaceCentres_;
     std::vector<label> polyFace_;
     BoundaryCouplingFn boundaryCoupling_;

@@ -167,10 +167,28 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
     if (f.name.size() > 3 && f.name.compare(f.name.size() - 3, 3, ".gz") == 0) f.name.resize(f.name.size() - 3);
     f.className = h.className;
     f.nComponents = fieldComponents(h.className);
+    const std::string internalSuffix = "::Internal";
+    const bool internalOnly =
+        h.className.size() > internalSuffix.size() &&
+        h.className.compare(h.className.size() - internalSuffix.size(), internalSuffix.size(), internalSuffix) == 0;
+    if (internalOnly)
+        f.nComponents = fieldComponents(h.className.substr(0, h.className.size() - internalSuffix.size()));
     if (f.nComponents == 0) throw ParseError(path + ": unsupported field class '" + h.className + "'");
 
     const std::string ctx = d.sourceName();
     if (d.found("dimensions")) f.dimensions = d.get<DimensionSet>("dimensions");
+    if (internalOnly) {
+        // A DimensionedField (e.g. the mesh's V0): its values, no boundary.
+        TokenStream ts(d.lookupStream("value"), ctx + ": value");
+        readFieldValue(ts, f.nComponents, f.internalUniform, f.internal);
+        ts.expectEnd();
+        if (!f.internalUniform && nValues >= 0 &&
+            f.internal.size() != static_cast<std::size_t>(nValues) * static_cast<std::size_t>(f.nComponents))
+            throw ParseError(ctx + ": value has " +
+                             std::to_string(f.internal.size() / static_cast<std::size_t>(f.nComponents)) +
+                             " values but the mesh has " + std::to_string(nValues));
+        return f;
+    }
 
     {
         TokenStream ts(d.lookupStream("internalField"), ctx + ": internalField");
@@ -222,6 +240,18 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
                     if (const Entry* e = f.boundaryField.findEntry(g, false, false); e && e->isDict()) return true;
                 return false;
             };
+            // OpenFOAM 13's `internal` patches (internalPolyPatch, a
+            // constraint type) take the internal condition.
+            if (pi.type == "internal" && (!pd || !literal())) {
+                if (pd)
+                    for (const std::string& k : pd->keys()) pd->findEntry(k);
+                PatchFieldData p;
+                p.name = pi.name;
+                p.type = "internal";
+                p.dict.setText("type", "internal");
+                f.patches.push_back(std::move(p));
+                continue;
+            }
             if (pi.type == "empty" && (!pd || !literal())) {
                 // A wildcard entry used this way counts as read.
                 if (pd)
@@ -289,6 +319,16 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
         writeDictionary(s, o, 0, opts);
         s += "\n";
         rest.remove("oriented");
+    }
+    const std::string internalSuffix = "::Internal";
+    if (f.className.size() > internalSuffix.size() &&
+        f.className.compare(f.className.size() - internalSuffix.size(), internalSuffix.size(), internalSuffix) == 0) {
+        // A DimensionedField (e.g. the mesh's V0): values only, no boundary.
+        s += "\nvalue           " + fieldValueText(f.internal, f.internalUniform, f.nComponents, f.className, opts) +
+             ";\n\n";
+        s += fileFooter();
+        writeFileContents(path, s, opts.compress);
+        return;
     }
     s += "internalField   " + fieldValueText(f.internal, f.internalUniform, f.nComponents, f.className, opts) + ";\n\n";
     if (!rest.empty()) {

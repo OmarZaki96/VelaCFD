@@ -39,6 +39,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `yPlus` | `yPlus` field, `yPlus.dat` | min, max and mean y+ per wall patch |
 | `wallShearStress` | `wallShearStress` field, `wallShearStress.dat` | min and max per patch |
 | `wallHeatFlux` | `wallHeatFlux` field, `wallHeatFlux.dat` | min, max and integral per wall patch (compressible solvers) |
+| `externalCoupled` | `<commsDir>/<group>/<field>.out`, geometry | exchanges patch values with an external program through files and a lock file ([details](multi-region.md#coupling-with-an-external-program-externalcoupled)) |
 | `MachNo` | `Ma` field | compressible solvers |
 | `fieldMinMax` | `fieldMinMax.dat` | min and max of each field with their locations |
 | `probes` | one file per field | cell value at each point |
@@ -233,10 +234,18 @@ reported as approximated. The files
 `postProcessing/<name>/<startTime>/<field>` have OpenFOAM's layout, and
 points outside the mesh are marked `# Not Found` and written as -1e+300.
 
+On a moving mesh, `fixedLocations` (default true) finds the cells holding
+the points again after each motion, as OpenFOAM's probes::movePoints;
+`fixedLocations false` keeps the start cells, so the probes ride with the
+mesh (with `cellPoint`, the start mesh's weights are kept, reported as
+approximated). `patchProbes` keep their start faces on a moving mesh
+(approximated).
+
 ## surfaceFieldValue
 
-`regionType patch` (volume fields or `phi`) or `regionType faceZone`
-(`phi` only, as in OpenFOAM v1912, which stops on volume fields there),
+`regionType patch` (volume fields, `phi`, or another flux the solver
+registers: `rhoPhi` of the VOF solvers) or `regionType faceZone` (the
+fluxes only, as in OpenFOAM v1912, which stops on volume fields there),
 with `name`, `operation`, `fields`, `weightField` for the weighted
 operations, and `scaleFactor`. faceZone values follow the zone's flipMap
 (a flipped face counts with the opposite sign). In a decomposed run, zone
@@ -315,7 +324,12 @@ the v1912 tutorials), written to
 `FACE_DATA` header, then the face centre and the patch value of each face
 of the listed patches, in OpenFOAM's raw layout. With `interpolate true`
 the file has `POINT_DATA`: the patch points, in the order the faces first
-use them, with their cellPoint point values.
+use them, with their cellPoint point values. `triangulate true` on a
+patch surface is reported as ignored (the faces are written whole, as with
+v1912's default `triangulate false`).
+
+On a moving mesh every surface is cut again on the moved mesh before it
+is written, as OpenFOAM's sampledSurfaces::movePoints does.
 
 `type plane` (`planeType pointAndNormal`) cuts the cells as OpenFOAM v1912
 selects them (a cell is cut when two of its faces cross the plane; mesh
@@ -425,7 +439,8 @@ of a serial run.
 
 `U` (default `U`, usually a near-wall field made by `nearWallFields`),
 `fields`, `trackForward`, `lifeTime`, `setFormat` (`raw` or `vtk`) and
-`seedSampleSet` of type `patchSeed` (`patches`, `maxPoints`, `axis`),
+`seedSampleSet` of type `patchSeed` (`patches`, `maxPoints`, `axis`, also
+in a `patchSeedCoeffs` sub-dictionary as in the motorBike tutorial),
 written like streamLine. Tracking follows OpenFOAM v1912 (matched by
 comparing tracks; identical on a graded 3D cavity, 240 tracks):
 
@@ -447,7 +462,10 @@ comparing tracks; identical on a graded 3D cavity, 240 tracks):
 - seeds start a tenth of the way from each patch face centre to its cell
   centre, are moved back onto the face's plane and placed in the fan
   triangle holding them (the first one when they lie on a diagonal),
-  nudged 1e-8 of the way towards that triangle's vertex off the diagonal.
+  nudged 1e-8 of the way towards that triangle's vertex off the diagonal;
+- with more patch faces than `maxPoints`, the faces (in patch order) are
+  shuffled as v1912 does with its Random(0), four passes of swaps with a
+  random position, and the first `maxPoints` seed the tracks in that order.
 
 Approximated: when the moved-back seed lies on a fan diagonal of a face
 whose cell centre is not straight above the face centre, OpenFOAM picks the
@@ -455,8 +473,8 @@ triangle by round-off; VelaCFD's pick can differ, and that track then starts
 with a tiny step to the diagonal (or without it). On a 3D pitzDaily with
 walls front and back (750 tracks from lowerWall) 741 tracks are identical,
 8 differ this way and one differs after bouncing at the step's lip.
-Refused: patches with more
-faces than `maxPoints` (OpenFOAM seeds a random subset), decomposed runs,
+Refused: seeds at
+selected `points`, decomposed runs,
 other seed set types (reported as ignored), `interpolationScheme` other than
 `cellPoint` (approximated).
 
@@ -518,7 +536,7 @@ dimensions and patch types:
 | `components` | `<field>x`, `<field>y`, `<field>z` | `field` a vector field |
 | `add`, `subtract` | `add(<a>,<b>,...)`, `subtract(...)` | `fields` of one type; `result` renames |
 | `grad` | `grad(<field>)` | vector (of a scalar) or tensor (of a vector), `extrapolatedCalculated` patches |
-| `div` | `div(phi)` | of the flux; patch values from the owner cells |
+| `div` | `div(phi)`, `div(<vector field>)` | of the flux, or of a vector field (also one written by an earlier function object, e.g. `lambVector`) with its `div(<field>)` scheme (`Gauss linear`); patch values from the owner cells |
 | `Lambda2` | `Lambda2` | minus the middle eigenvalue of S&S + W&W, S and W the symmetric and skew parts of grad U |
 | `flowType` | `flowType` | (\|D\| - \|W\|)/(\|D\| + \|W\|) of D = symm(grad U), W = skew(grad U): 1 shear/strain, 0 simple shear, -1 rotation |
 | `lambVector` | `lambVector` | (curl U) ^ U |
@@ -775,21 +793,43 @@ Int32 connectivity and ids (`cellID`, `patchID`), scalar fields before
 vector fields, each sorted by name. In `-postProcess` the time index is
 the one in `<time>/uniform/time`, else the position in the list of times.
 Hexahedra, prisms, pyramids and tetrahedra are written as VTK cells with
-the vertex order OpenFOAM uses; polyhedral cells, field name patterns and the
-legacy format are refused. Decomposed runs write the same files as v1912:
+the vertex order OpenFOAM uses; polyhedral cells and the legacy format are
+refused. `fields` may hold regular expressions, which select every volume
+field of the run whose whole name matches; OpenFOAM's incompressible
+transport also registers a constant `nu`, which VelaCFD does not write
+(with a notice when a pattern matches `nu`). Decomposed runs write the same files as v1912:
 the processors' pieces one after the other (points not merged, `cellID`
 the global cell index, and with `writeIds` a `procID` array), patch point
 values from each processor's own faces.
 
 ## setFlow, valueAverage, writeDictionary, Curle, randomise, columnAverage, energyTransport
 
-- `setFlow` (`mode function`, `scale` (Function1 of time, default 1),
-  `velocity` (vector Function1 of time), `reverseTime`): sets U in the cells
-  to `sign * scale(t) * velocity(t)` and its fixedValue patches to
-  `sign * velocity(t)` (not scaled, as v1912), and the flux to U.Sf on
-  every face; `sign` is -1 after `reverseTime`. Writes U and phi. The
-  rotating and vortex modes are refused: v1912 computes them with a wrong
-  position vector. Incompressible solvers; validated with `-postProcess`.
+- `setFlow` (`mode`, `scale` (Function1 of time, default 1),
+  `reverseTime`), as v1912 in every mode, including its quirks. After
+  `reverseTime` U and phi are negated, then both are multiplied by
+  `scale(t)`. The modes:
+  - `function` (`velocity`, a vector Function1 of time): U in the cells
+    `velocity(t)`, its fixedValue patches `velocity(t)` (with the reverse
+    sign but not scaled), phi = U.Sf on every face.
+  - `rotation` (`omega` Function1, `origin`, `refDir`, `axis`): U =
+    `omega(t) (-z, 0, x)` with (x, y, z) = C - origin, then `U & R`, and
+    phi = flux(U) (linear interpolation).
+  - `vortex2D` (`origin`, `refDir`, `axis`): U = `(-sin(2 pi z) sin^2(pi x),
+    0, sin(2 pi x) sin^2(pi z)) & R`; phi from the stream function
+    `sin^2(pi x) sin^2(pi z)/pi` at the points, summed along each face's
+    edges times their y extent (R is not applied to phi).
+  - `vortex3D` (`origin`, `refDir`, `axis`): U = the 3-D deformation field
+    `(2 sin^2(pi x) sin(2 pi y) sin(2 pi z), -sin(2 pi x) sin^2(pi y)
+    sin(2 pi z), -sin(2 pi x) sin(2 pi y) sin^2(pi z)) & R`; phi = the same
+    field at the face centres & Sf, with the face centre relative to
+    `origin` on internal faces but absolute on boundary faces (v1912).
+
+  R has the rows `refDir`, `axis` and `refDir ^ axis` (normalised). The
+  rotation and vortex modes accept only zeroGradient and empty U patches.
+  Writes U and phi. Incompressible solvers only. The function mode is
+  validated with `-postProcess`; the other three with interIsoFoam's
+  discInReversedVortexFlow, notchedDiscInSolidBodyRotation and
+  sphereInReversedVortexFlow tutorials (U and phi identical to OpenFOAM).
 - `valueAverage` (`functionObject`, `fields`, `window`, default no window,
   `resetOnRestart`): running time averages of the named results of another
   function object (`max(p)`, `min(p)`, `max(mag(U))` of fieldMinMax,
@@ -824,7 +864,22 @@ values from each processor's own faces.
   rhoCp nut/Prt, T) = 0` with `rhoCp = rhoInf Cp`, like scalarTransport.
   Single phase, incompressible, transient runs without relaxation of T;
   steady or relaxed runs are refused (v1912's relaxed solve differs from
-  this form in a way not reproduced yet), as are phases and fvOptions.
+  this form in a way not reproduced yet), as are `phases` lists and
+  fvOptions there.
+  With a `phaseThermos` dictionary (multiphaseInterFoam's mixerVessel2D
+  tutorial) it is the v1912 multiphase form: `Cp` and `kappa` are the
+  phase-fraction weighted sums over the listed phases, `rhoCp = rho Cp` with
+  `rho` the solver's density field, `phi` names the mass flux (`rhoPhi`), and
+  `ddt(rhoCp, T) + div(interpolate(Cp) phi, T) - Sp(ddt(rhoCp) +
+  div(rhoCpPhi), T) - laplacian(kappa + Cp nut rho/Prt, T)` is solved with
+  `rhoCp`'s old time from the previous step, relaxed when the equation has a
+  relaxation factor. Its `fvOptions` may hold one `viscousDissipation`
+  source for the field (`rho` a field name; `rhoInf` stops v1912 with a
+  dimension error and is an error here too); fv::option reads `active`, not
+  `enabled`. Euler time stepping only; compressible-form turbulence models
+  (driftFluxFoam, compressibleInterFoam) are refused, as v1912 stops there.
+  Validated in `tests/multiphase/inter_mrf_openfoam_validation.sh`
+  (T - 300 to 2e-11 with strong viscous heating).
 
 ## energySpectrum
 
@@ -855,7 +910,8 @@ Hexahedra, prisms (`penta6`), pyramids and tetrahedra are written as such
 and every other cell as `nfaced`, patch faces as `tria3`, `quad4` and
 `nsided`; values are rounded to single precision (`%12.5e` in ascii).
 Output is identical to v1912's on hexahedral, prismatic and polyhedral
-meshes (pyramids and tetrahedra not checked). Field name patterns, cell
+meshes (pyramids and tetrahedra not checked). `fields` may hold regular
+expressions, as for vtkWrite. Cell
 zones (`selection`), face zones, point data (`nodeValues`) and `collateTimes
 false` are refused. Decomposed runs write the merged mesh as v1912: the
 points of processor 0, then each next processor's new ones, and each

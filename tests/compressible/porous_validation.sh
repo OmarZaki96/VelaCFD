@@ -8,7 +8,9 @@
 # porosity zone, fixedTemperatureConstraint), 20 SIMPLE iterations each:
 #   - explicit: pressure-explicit porosity (nUCorrectors 0), as the tutorial;
 #   - implicit: pressure-implicit porosity (nUCorrectors 2), the tensorial
-#     rAU and the tensor-diffusivity pressure Laplacian.
+#     rAU and the tensor-diffusivity pressure Laplacian;
+#   - solidExplicit, solidImplicit: the same two modes with the
+#     solidification porosity model (drag rho D(T), D a table).
 # Every linear solver is replaced by a tight Krylov solve (1e-16), so that
 # the comparison checks the discretisation, not the smoother.
 #
@@ -92,10 +94,38 @@ newCase() {  # variant dst iterations
 # --- cases -------------------------------------------------------------------
 cases=()
 newCase explicit "$WORK/explicit" 20
-cases+=("explicit 20")
+cases+=("explicit 20 explicit")
 newCase implicit "$WORK/implicit" 20
 fd -entry porosity1/coordinateSystem/e1 -set "(1 0 0)" "$WORK/implicit/constant/porosityProperties"
-cases+=("implicit 20")
+cases+=("implicit 20 implicit")
+# The solidification porosity model (isotropic drag rho D(T), D a table of
+# the temperature) in both pressure modes; the zone is held at 350 K.
+solid() {  # dir
+    python3 - "$1/constant/porosityProperties" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+i = s.index("porosity1")
+s = s[:i] + """porosity1
+{
+    type            solidification;
+    cellZone        porosity;
+    solidificationCoeffs
+    {
+        D table ((293 2000) (400 0));
+        coordinateSystem { origin (0 0 0); e1 (1 0 0); e2 (0 0 1); }
+    }
+}
+"""
+open(p, "w").write(s)
+PY
+}
+newCase explicit "$WORK/solidExplicit" 20
+solid "$WORK/solidExplicit"
+cases+=("solidExplicit 20 explicit")
+newCase implicit "$WORK/solidImplicit" 20
+solid "$WORK/solidImplicit"
+cases+=("solidImplicit 20 implicit")
 FIELDS="U p T phi k epsilon nut alphat"
 
 # --- run and compare -----------------------------------------------------------
@@ -104,7 +134,7 @@ vela() {  # case-dir log-file
     "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
 }
 for entry in "${cases[@]}"; do
-    read -r name t <<<"$entry"
+    read -r name t mode <<<"$entry"
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     c="$WORK/$name"
     (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$name: blockMesh failed"; exit 1; }
@@ -116,7 +146,7 @@ for entry in "${cases[@]}"; do
         { echo "$name: rhoPorousSimpleFoam failed"; tail "$c/log.rhoPorousSimpleFoam"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela (rhoPorousSimpleFoam)" "$v/log.vela" || { echo "$name: vela did not run rhoPorousSimpleFoam"; fail=1; }
-    grep -q "Using pressure $name porosity" "$v/log.vela" || { echo "$name: vela did not use $name porosity"; fail=1; }
+    grep -q "Using pressure $mode porosity" "$v/log.vela" || { echo "$name: vela did not use $mode porosity"; fail=1; }
     echo "== $name (vela as rhoPorousSimpleFoam, $t iterations)"
     python3 "$COMPARE" "$v/$t" "$c/$t" 1e-6 $FIELDS || fail=1
     python3 "$HERE/perturb_mu.py" "${v}_control" 1.001

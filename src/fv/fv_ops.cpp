@@ -66,7 +66,7 @@ void interpLinear(const FvView v, const T* vi, const T* vb, T* out) {
 
 // ----------------------------------------------------------- gradient
 template <class T>
-void gaussGradKernel(const FvView v, const T* vi, const T* vb, GradType<T>* g) {
+void gaussGradKernel(const FvView v, const T* vi, const T* vb, GradType<T>* g, const T* corr = nullptr) {
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
             GradType<T> G{};
@@ -74,7 +74,8 @@ void gaussGradKernel(const FvView v, const T* vi, const T* vb, GradType<T>* g) {
                 const label f = v.m.cellFaces[k];
                 if (f < v.m.nInternalFaces) {
                     const scalar w = v.m.weights[f];
-                    const T vf = w * (vi[v.m.owner[f]] - vi[v.m.neighbour[f]]) + vi[v.m.neighbour[f]];
+                    T vf = w * (vi[v.m.owner[f]] - vi[v.m.neighbour[f]]) + vi[v.m.neighbour[f]];
+                    if (corr) vf += corr[f];
                     const scalar s = v.m.owner[f] == c ? scalar(1) : scalar(-1);
                     G += s * outerProduct(v.m.Sf[f], vf);
                 } else {
@@ -773,6 +774,28 @@ void tangentialFluxKernel(const FvView v, const Vec3* corrV, const GradType<T>* 
         });
 }
 
+// The cubic correction is zero on boundary faces here, as OpenFOAM has it
+// on uncoupled patches; on coupled ones (cyclic*, processor) it is not, so
+// Gauss cubic gradients and divergences refuse those meshes.
+void refuseCubicOnCoupled(const FvContext& ctx, const std::string& what) {
+    for (const auto& p : ctx.patches()) {
+        if (p.type.rfind("cyclic", 0) == 0 || p.type.rfind("processor", 0) == 0) {
+            io::refuse("gradSchemes", what + " on a mesh with the coupled patch " + p.name + " (" + p.type +
+                                          "; Gauss cubic is supported on uncoupled meshes)");
+        }
+    }
+}
+
+// Row r of each tensor as a vector.
+void tensorRowKernel(label n, const Tensor* t, int r, Vec3* out) {
+    if (n <= 0) return;
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const Tensor& a = t[i];
+            out[i] = r == 0 ? Vec3{a.xx, a.xy, a.xz} : r == 1 ? Vec3{a.yx, a.yy, a.yz} : Vec3{a.zx, a.zy, a.zz};
+        });
+}
+
 }  // namespace
 
 // ==================================================================== fvc
@@ -836,6 +859,18 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
     const T* vb = vf.boundary().data();
     if (s.kind == GradScheme::Kind::leastSquares) {
         lsGradKernel(v, vi, vb, g.internal().data());
+    } else if (s.kind == GradScheme::Kind::gaussCubic) {
+        // Face values linear + the cubic correction, which takes the Gauss
+        // linear gradient of the field (OpenFOAM's cubic::correction).
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            refuseCubicOnCoupled(ctx, "Gauss cubic gradient of " + vf.name());
+            const auto g0 = grad(vf, GradScheme{});
+            Array<T> corr(ctx.nFaces());
+            cubicCorr<T>(v, vi, g0.internal().data(), corr.data());
+            gaussGradKernel(v, vi, vb, g.internal().data(), corr.data());
+        } else {
+            io::refuse("gradSchemes", "Gauss cubic gradient of " + vf.name() + " (scalars and vectors are supported)");
+        }
     } else {
         gaussGradKernel(v, vi, vb, g.internal().data());
     }
@@ -986,6 +1021,77 @@ volVectorField div(const volTensorField& vf) {
             pf[f] = v.active(f) * dot(v.m.Sf[f], tf);
         });
     auto out = derivedField<Vec3>(ctx, "div(" + vf.name() + ")");
+    surfaceSumKernel(v, fl.data(), 1, true, false, out.internal().data());
+    out.correctBoundaryConditions();
+    return out;
+}
+
+volVectorField div(const volTensorField& vf, bool cubic) {
+    if (!cubic) return div(vf);
+    vf.updateGhosts();
+    const FvContext& ctx = vf.context();
+    refuseCubicOnCoupled(ctx, "Gauss cubic divergence of " + vf.name());
+    const FvView v = ctx.view();
+    // The cubic correction of each tensor row (a vector field: its Gauss
+    // linear gradient per component, as OpenFOAM's cubic::correction).
+    Array<Vec3> corr[3] = {Array<Vec3>(ctx.nFaces()), Array<Vec3>(ctx.nFaces()), Array<Vec3>(ctx.nFaces())};
+    for (int r = 0; r < 3; ++r) {
+        volVectorField row(ctx, vf.name() + "_row", Vec3{}, "calculated");
+        tensorRowKernel(vf.internal().size(), vf.internal().data(), r, row.internal().data());
+        tensorRowKernel(vf.boundary().size(), vf.boundary().data(), r, row.boundary().data());
+        const auto g = grad(row, GradScheme{});
+        cubicCorr<Vec3>(v, row.internal().data(), g.internal().data(), corr[r].data());
+    }
+    Array<Vec3> fl(ctx.nFaces());
+    Vec3* pf = fl.data();
+    const Tensor* vi = vf.internal().data();
+    const Tensor* vb = vf.boundary().data();
+    const Vec3 *c0 = corr[0].data(), *c1 = corr[1].data(), *c2 = corr[2].data();
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            Tensor tf;
+            if (f < v.m.nInternalFaces) {
+                const scalar w = v.m.weights[f];
+                tf = w * (vi[v.m.owner[f]] - vi[v.m.neighbour[f]]) + vi[v.m.neighbour[f]];
+                tf = tf + Tensor(c0[f].x, c0[f].y, c0[f].z, c1[f].x, c1[f].y, c1[f].z, c2[f].x, c2[f].y, c2[f].z);
+            } else {
+                tf = vb[f - v.m.nInternalFaces];
+            }
+            pf[f] = v.active(f) * dot(v.m.Sf[f], tf);
+        });
+    auto out = derivedField<Vec3>(ctx, "div(" + vf.name() + ")");
+    surfaceSumKernel(v, fl.data(), 1, true, false, out.internal().data());
+    out.correctBoundaryConditions();
+    return out;
+}
+
+volVectorField div(const volScalarField& gamma, const volTensorField& vf) {
+    gamma.updateGhosts();
+    vf.updateGhosts();
+    const FvContext& ctx = vf.context();
+    const FvView v = ctx.view();
+    Array<Vec3> fl(ctx.nFaces());
+    Vec3* pf = fl.data();
+    const scalar* gi = gamma.internal().data();
+    const scalar* gb = gamma.boundary().data();
+    const Tensor* vi = vf.internal().data();
+    const Tensor* vb = vf.boundary().data();
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            Tensor tf;
+            scalar gf;
+            if (f < v.m.nInternalFaces) {
+                const scalar w = v.m.weights[f];
+                const label o = v.m.owner[f], n = v.m.neighbour[f];
+                tf = w * (vi[o] - vi[n]) + vi[n];
+                gf = w * (gi[o] - gi[n]) + gi[n];
+            } else {
+                tf = vb[f - v.m.nInternalFaces];
+                gf = gb[f - v.m.nInternalFaces];
+            }
+            pf[f] = v.active(f) * (gf * dot(v.m.Sf[f], tf));
+        });
+    auto out = derivedField<Vec3>(ctx, "div(" + gamma.name() + "*" + vf.name() + ")");
     surfaceSumKernel(v, fl.data(), 1, true, false, out.internal().data());
     out.correctBoundaryConditions();
     return out;
@@ -1352,6 +1458,30 @@ void advanceDdt0(Array<T>& ddt0, const Array<T>& o, const Array<T>& oo, scalar c
     const T* b = oo.data();
     parallel_for(n, VELA_LAMBDA(label i) { d[i] = coef * rDt0 * (a[i] - b[i]) - offCentre * d[i]; });
 }
+// Moving mesh (OpenFOAM's CrankNicolsonDdtScheme with mesh.moving()):
+// ddt0 = (coef*rDt0*(V0 o - V00 oo) - V00 offCentre ddt0)/V0 on the first
+// nCells values (the rest as on a static mesh).
+template <class T>
+void advanceDdt0Moving(Array<T>& ddt0, const Array<T>& o, const Array<T>& oo, scalar coef, scalar offCentre,
+                       scalar rDt0, const scalar* V0, const scalar* V00, label nCells) {
+    const label n = o.size();
+    if (ddt0.size() != n) {
+        ddt0 = Array<T>(n);
+        T* d = ddt0.data();
+        parallel_for(n, VELA_LAMBDA(label i) { d[i] = T{}; });
+    }
+    if (oo.size() != n) return;
+    T* d = ddt0.data();
+    const T* a = o.data();
+    const T* b = oo.data();
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            if (i < nCells)
+                d[i] = (coef * rDt0 * (V0[i] * a[i] - V00[i] * b[i]) - V00[i] * offCentre * d[i]) / V0[i];
+            else
+                d[i] = coef * rDt0 * (a[i] - b[i]) - offCentre * d[i];
+        });
+}
 template <class T>
 void zeroArray(Array<T>& a, label n) {
     a = Array<T>(n);
@@ -1374,6 +1504,29 @@ const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, sc
         ++cn_.steps;
         cn_.index = timeIndex_;
     }
+    // OpenFOAM's scheme asks for V00 on every call on a moving mesh (it is
+    // created from V0 on the first one).
+    const FvMesh& mesh = f.context().mesh();
+    const bool moving = mesh.moving();
+    if (moving) mesh.requestV00();
+    const auto advance = [&](Array<T>& d, const Array<T>& o, const Array<T>& oo, scalar coef, scalar rDt0) {
+        if (moving) {
+            const FvMeshView mv = mesh.view();
+            advanceDdt0Moving(d, o, oo, coef, psi, rDt0, mv.V0, mv.V00cn, mv.nCells);
+        } else {
+            advanceDdt0(d, o, oo, coef, psi, rDt0);
+        }
+    };
+    if (cn_.restarted && f.nOldTimes() < 2 && dt0 > 0) {
+        // A restart without <name>_0: the old-old level is a copy of the
+        // old one, so ddt0 = -offCentre ddt0.
+        const scalar rDt0r = scalar(1) / dt0;
+        advance(cn_.ddt0, f.oldTime(), f.oldTime(), 1 + psi, rDt0r);
+        advanceDdt0(cn_.ddt0Boundary, f.oldTimeBoundary(), f.oldTimeBoundary(), 1 + psi, psi, rDt0r);
+        cn_.coef = 1 + psi;
+        cn_.offCentre = psi;
+        return cn_;
+    }
     if (cn_.steps == 1 || f.nOldTimes() < 2 || dt0 <= 0) {
         zeroArray(cn_.ddt0, f.internal().size());
         zeroArray(cn_.ddt0Boundary, f.boundary().size());
@@ -1383,7 +1536,7 @@ const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, sc
     }
     const scalar rDt0 = scalar(1) / dt0;
     const scalar coef0 = cn_.steps == 2 ? scalar(1) : 1 + psi;
-    advanceDdt0(cn_.ddt0, f.oldTime(), f.oldOldTime(), coef0, psi, rDt0);
+    advance(cn_.ddt0, f.oldTime(), f.oldOldTime(), coef0, rDt0);
     advanceDdt0(cn_.ddt0Boundary, f.oldTimeBoundary(), f.oldOldTimeBoundary(), coef0, psi, rDt0);
     cn_.coef = 1 + psi;
     cn_.offCentre = psi;
@@ -1406,11 +1559,12 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
     }
     if (psi.nOldTimes() < 1) throw std::runtime_error("ddt(" + psi.name() + "): no old-time level stored");
     if (psi.context().mesh().moving() &&
-        ((s.kind != DdtScheme::Kind::Euler &&
+        ((s.kind != DdtScheme::Kind::Euler && s.kind != DdtScheme::Kind::CrankNicolson &&
           !(s.kind == DdtScheme::Kind::backward && psi.context().backwardOnMovingMesh())) ||
          rDeltaT)) {
         io::refuse("dynamicMesh", "ddt(" + psi.name() +
-                                      "): only the Euler and backward schemes are supported on a moving mesh so far");
+                                      "): only the Euler, CrankNicolson and backward schemes are supported on a "
+                                      "moving mesh so far");
     }
     const FvView v = psi.context().view();
     scalar* d = M.ldu().diag().data();
@@ -1432,20 +1586,27 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
         const auto& cn = crankNicolsonState(psi, s.psi, dt0);
         const scalar c = cn.coef * rDt, oc = cn.offCentre;
         const T* d0 = cn.ddt0.data();
+        // Moving mesh: the old part fills the old volume (V0 is V on a
+        // static mesh).
         parallel_for(
             v.m.nCells, VELA_LAMBDA(label i) {
-                const scalar V = v.m.V[i];
-                d[i] = c * V;
-                src[i] = V * (c * o[i] + oc * d0[i]);
+                d[i] = c * v.m.V[i];
+                src[i] = v.m.V0[i] * (c * o[i] + oc * d0[i]);
             });
         return M;
     }
-    if (s.kind == DdtScheme::Kind::backward && psi.nOldTimes() >= 2) {
+    // backwardDdtScheme: Euler weights on the first time step only (time
+    // index 1), even when a <field>_0 was read at the start. The first step
+    // after a restart is backward, with the old-old level a copy of the old
+    // one unless the restart's <field>_0 was read. (A registry without a time
+    // index, 0: backward once two levels exist.)
+    const long long ti = psi.context().registry().timeIndex();
+    if (s.kind == DdtScheme::Kind::backward && (ti >= 2 || (ti == 0 && psi.nOldTimes() >= 2))) {
         if (dt0 <= 0) dt0 = dt;
         const scalar c = 1 + dt / (dt + dt0);
         const scalar c00 = dt * dt / (dt0 * (dt + dt0));
         const scalar c0 = c + c00;
-        const T* oo = psi.oldOldTime().data();
+        const T* oo = psi.nOldTimes() >= 2 ? psi.oldOldTime().data() : o;
         if (v.m.V0 != v.m.V) {
             // Moving mesh: each old level fills its own volume.
             parallel_for(
