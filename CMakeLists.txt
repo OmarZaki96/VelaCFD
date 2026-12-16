@@ -452,6 +452,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/iso_surface.cpp
   src/functionObjects/sets.cpp
+  src/functionObjects/iso_surface_cell.cpp
   src/functionObjects/area_write.cpp
   src/functionObjects/vtk_write.cpp
   src/functionObjects/ensight_write.cpp
