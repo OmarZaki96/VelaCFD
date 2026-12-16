@@ -6,6 +6,7 @@
 // header; the public interface is vela/functionObjects/function_object.hpp).
 
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -16,6 +17,7 @@
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_options.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/lagrangian/point_interpolation.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
@@ -905,6 +907,9 @@ public:
 private:
     double cpu0_ = 0, wall0_ = 0;
     bool headerWritten_ = false;
+    // perTimeStep: also the cpu and clock time since the previous row.
+    bool perTimeStep_ = false;
+    double cpuPrev_ = 0, clockPrev_ = 0;
 };
 
 // phaseForces (reactingEulerFoam function objects): the interfacial force
@@ -1247,19 +1252,137 @@ private:
     std::unique_ptr<fv::volScalarField> ph_;
 };
 
+// OpenFOAM v1912 coordSystem::cylindrical: a base rotation (axes as
+// columns) and, per point, the radial/tangential/axial axes.
+struct CylindricalSystem {
+    Vec3 origin{};
+    Vec3 c0{1, 0, 0}, c1{0, 1, 0}, c2{0, 0, 1};  // columns of the base rotation
+
+    static scalar magOf(const Vec3& v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
+    static Vec3 crossOf(const Vec3& a, const Vec3& b) {
+        return Vec3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    }
+    // coordinateRotation::findOrthogonal
+    static Vec3 findOrthogonal(const Vec3& a) {
+        const scalar v[3] = {a.x, a.y, a.z};
+        int maxCmpt = 0;
+        scalar maxVal = std::abs(v[0]);
+        for (int k = 1; k < 3; ++k) {
+            if (maxVal < std::abs(v[k])) {
+                maxVal = std::abs(v[k]);
+                maxCmpt = k;
+            }
+        }
+        const int cmpt = maxCmpt == 2 ? 0 : maxCmpt + 1;
+        scalar d[3] = {0, 0, 0};
+        d[cmpt] = v[maxCmpt] < 0 ? -1 : 1;
+        return Vec3{d[0], d[1], d[2]};
+    }
+    // axes::rotation(axis1, axis2, order): order 0 E1_E2, 1 E2_E3, 2 E3_E1.
+    void setAxes(const Vec3& axis1, const Vec3& axis2, int order, const std::string& where) {
+        const scalar m1 = magOf(axis1);
+        if (m1 < scalar(1e-150)) throw std::runtime_error(where + ": the dominant axis has zero length");
+        const Vec3 ax1{axis1.x / m1, axis1.y / m1, axis1.z / m1};
+        Vec3 ax2 = magOf(axis2) < scalar(1e-150) ? findOrthogonal(axis1) : axis2;
+        auto removeColinear = [&](Vec3 a) {
+            const scalar d = ax1.x * a.x + ax1.y * a.y + ax1.z * a.z;
+            return Vec3{a.x - d * ax1.x, a.y - d * ax1.y, a.z - d * ax1.z};
+        };
+        ax2 = removeColinear(ax2);
+        scalar m2 = magOf(ax2);
+        if (m2 < scalar(1e-15)) {
+            ax2 = removeColinear(findOrthogonal(axis1));
+            m2 = magOf(ax2);
+            if (m2 < scalar(1e-15)) throw std::runtime_error(where + ": no second axis");
+        }
+        ax2 = Vec3{ax2.x / m2, ax2.y / m2, ax2.z / m2};
+        if (order == 0) {
+            c0 = ax1, c1 = ax2, c2 = crossOf(ax1, ax2);
+        } else if (order == 1) {
+            c0 = crossOf(ax1, ax2), c1 = ax1, c2 = ax2;
+        } else {
+            c0 = ax2, c1 = crossOf(ax1, ax2), c2 = ax1;
+        }
+    }
+    // origin and rotation (or coordinateRotation) of a coordinate-system
+    // dictionary; rotation types cylindrical (axis) and axes.
+    void read(const io::Dictionary& cs) {
+        cs.readIfPresent("origin", origin);
+        const io::Dictionary* rd = cs.findDict("rotation");
+        if (!rd) rd = cs.findDict("coordinateRotation");
+        if (!rd) throw std::runtime_error(cs.path() + ": no rotation entry for the cylindrical coordinate system");
+        const std::string type = rd->getOrDefault<std::string>("type", "axes");
+        if (type == "cylindrical" || type == "cylindricalRotation") {
+            const Vec3 axis = rd->found("axis") ? rd->get<Vec3>("axis") : rd->get<Vec3>("e3");
+            setAxes(axis, Vec3{}, 2, rd->path());
+        } else if (type == "axes" || type == "axesRotation") {
+            if (rd->found("e1") && rd->found("e2")) {
+                setAxes(rd->get<Vec3>("e1"), rd->get<Vec3>("e2"), 0, rd->path());
+            } else if (rd->found("e2") && rd->found("e3")) {
+                setAxes(rd->get<Vec3>("e2"), rd->get<Vec3>("e3"), 1, rd->path());
+            } else if (rd->found("e3") && rd->found("e1")) {
+                setAxes(rd->get<Vec3>("e3"), rd->get<Vec3>("e1"), 2, rd->path());
+            } else {
+                setAxes(rd->get<Vec3>("axis"), rd->get<Vec3>("direction"), 2, rd->path());
+            }
+        } else {
+            io::refuse("coordinateSystem",
+                       rd->path() + ": rotation type " + type +
+                           " of a cylindrical coordinate system (cylindrical and axes are supported)");
+        }
+    }
+    // cylindrical::R(global): radial, tangential and axial columns.
+    void R(const Vec3& p, Vec3& r0, Vec3& r1, Vec3& r2) const {
+        const Vec3 ax1 = c2;
+        Vec3 ax2{p.x - origin.x, p.y - origin.y, p.z - origin.z};
+        const scalar d = ax1.x * ax2.x + ax1.y * ax2.y + ax1.z * ax2.z;
+        ax2 = Vec3{ax2.x - d * ax1.x, ax2.y - d * ax1.y, ax2.z - d * ax1.z};
+        const scalar m = magOf(ax2);
+        r2 = c2;
+        if (m < scalar(1e-15)) {
+            r0 = c0;
+            r1 = c1;
+            return;
+        }
+        r0 = Vec3{ax2.x / m, ax2.y / m, ax2.z / m};
+        r1 = crossOf(ax1, r0);
+    }
+    // invTransform(R(p), v) = R^T & v
+    Vec3 toLocal(const Vec3& p, const Vec3& v) const {
+        Vec3 r0, r1, r2;
+        R(p, r0, r1, r2);
+        return Vec3{r0.x * v.x + r0.y * v.y + r0.z * v.z, r1.x * v.x + r1.y * v.y + r1.z * v.z,
+                    r2.x * v.x + r2.y * v.y + r2.z * v.z};
+    }
+    // localPosition: (r, theta, z) from the base rotation.
+    Vec3 localPosition(const Vec3& p) const {
+        const Vec3 q{p.x - origin.x, p.y - origin.y, p.z - origin.z};
+        const scalar x = c0.x * q.x + c0.y * q.y + c0.z * q.z;
+        const scalar y = c1.x * q.x + c1.y * q.y + c1.z * q.z;
+        const scalar z = c2.x * q.x + c2.y * q.y + c2.z * q.z;
+        return Vec3{std::hypot(x, y), std::atan2(y, x), z};
+    }
+};
+
 // momentum: linear momentum sum(rho U V) of the whole mesh and its volume.
 class Momentum : public FunctionObject {
 public:
     Momentum(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "momentum"; }
     void execute() override;
-    void write() override;
+    std::vector<io::FieldData> writeData() const override;
 
 private:
     double rhoRef_ = 1, volume_ = 0;
     bool writeToFile_ = true, headerWritten_ = false;
     Vec3 momentum_{};
     std::vector<scalar> volumes_;
+    // cylindrical true: angular momentum (and writePosition's cyl_* fields).
+    bool cylindrical_ = false, writePosition_ = false;
+    CylindricalSystem cs_;
+    Vec3 angular_{};
+    std::vector<Vec3> cellCentres_, faceCentres_;
+    void report();  // log lines and the row of the momentum file
 };
 
 // abort: ends the run when its file appears (nextWrite, writeNow or
@@ -1308,6 +1431,11 @@ private:
     std::vector<std::string> fields_;
     Vec3 e1_{1, 0, 0}, e2_{0, 1, 0}, e3_{0, 0, 1};
     std::vector<Result> results_;
+    // A cylindrical coordinate system: rotations per cell and boundary face.
+    bool cylindrical_ = false;
+    CylindricalSystem cs_;
+    std::vector<Vec3> cellCentres_, boundaryCentres_;
+    void transformCylindrical(const fv::volVectorField& x, fv::volVectorField& out);
 };
 
 // processorField: processorID, the rank of each cell's processor.

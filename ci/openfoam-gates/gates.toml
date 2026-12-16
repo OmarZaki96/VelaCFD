@@ -251,6 +251,13 @@ script = "tests/functionObjects/hydrostatic_validation.sh"
 estimate = 60
 
 [[gate]]
+name = "cylindricalFO"
+title = "Cylindrical momentum and coordinate-transform function objects validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/functionObjects/cylindrical_validation.sh"
+estimate = 5
+
+[[gate]]
 name = "utilities-1"
 title = "Pre-processing utilities validation against OpenFOAM (part 1)"
 shard = "utilities"
