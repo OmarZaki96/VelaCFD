@@ -496,11 +496,6 @@ void translateFoundationVoF(Dictionary& schemes, Dictionary& solution) {
         for (const auto& [from, to] :
              {std::pair<const char*, const char*>{"nCorrectors", "nAlphaCorr"}, {"nSubCycles", "nAlphaSubCycles"}}) {
             if (const Entry* e = d->findEntry(from); e && e->isStream() && !d->found(to)) {
-                if (e->stream().size() != 1 || !e->stream()[0].isNumber())
-                    refuse("alphaControls", solution.sourceName() + ": solvers/" + std::string(from) + " " +
-                                                toString(e->stream()) +
-                                                ": a Courant-number function of sub-cycles (OpenFOAM Foundation) "
-                                                "is not supported; give a number");
                 d->set(to, e->stream());
                 d->remove(from);
             }
