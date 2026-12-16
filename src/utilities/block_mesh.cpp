@@ -235,12 +235,15 @@ struct Curve {
     Vec3 axis{};
     double length = 0;
 
+    Vec3 segment13(long i, double lambda) const;
+    Vec3 spline13(double lambda) const;
     Vec3 pos(double t) const {
         if (kind == Kind::arc && of13) {
             const double a = angle * t;
             const Vec3 r1 = pts.front() - centre, r2 = cross(axis, r1);
             return centre + r1 * std::cos(a) + r2 * std::sin(a) + axis * length * t;
         }
+        if (kind == Kind::spline && of13) return spline13(t);
         if (t <= 0) return pts.front();
         if (t >= 1) return pts.back();
         if (kind == Kind::arc) {
@@ -259,6 +262,51 @@ struct Curve {
                       u * u * u * (3.0 * p1 - p0 - 3.0 * p2 + p3));
     }
 };
+
+// OpenFOAM 13's Catmull-Rom segment (uniform knots, reflected end points).
+Vec3 Curve::segment13(long i, double lambda) const {
+    const long n = static_cast<long>(pts.size()) - 1;
+    if (i < 0) return pts.front();
+    if (i >= n) return pts.back();
+    const Vec3& p0 = pts[static_cast<std::size_t>(i)];
+    const Vec3& p1 = pts[static_cast<std::size_t>(i + 1)];
+    const Vec3 pm = i == 0 ? 2.0 * p0 - p1 : pts[static_cast<std::size_t>(i - 1)];
+    const Vec3 p2 = i == n - 1 ? 2.0 * p1 - p0 : pts[static_cast<std::size_t>(i + 2)];
+    const double u = std::min(std::max(lambda, 0.0), 1.0);
+    const Vec3 A = -1.0 * pm + 3.0 * p0 - 3.0 * p1 + p2;
+    const Vec3 B = 2.0 * pm - 5.0 * p0 + 4.0 * p1 - p2;
+    const Vec3 C = -1.0 * pm + p1;
+    const Vec3 D = 2.0 * p0;
+    return (u * (u * (u * A + B) + C) + D) / 2.0;
+}
+
+// OpenFOAM 13's Spline::position: the uniform-knot parameter corrected (16
+// passes, tolerance sqrt(eps)) until the point's distances to the two ends
+// split as the requested parameter does.
+Vec3 Curve::spline13(double lambda) const {
+    if (lambda <= 0) return pts.front();
+    if (lambda >= 1) return pts.back();
+    const double nSeg = static_cast<double>(pts.size() - 1);
+    auto eval = [&](double l) {
+        const double x = l * nSeg;
+        const double f = std::floor(x);
+        return segment13(static_cast<long>(f), x - f);
+    };
+    const double tol = std::sqrt(std::numeric_limits<double>::epsilon());
+    double star = lambda, error = std::numeric_limits<double>::max() / 10;
+    for (int iter = 0; error > tol && iter < 16; ++iter) {
+        const Vec3 p = eval(star);
+        const double d0 = mag(p - pts.front()), d1 = mag(p - pts.back());
+        const double dist = d0 / (d0 + d1);
+        error = std::abs(lambda - dist);
+        const bool below = lambda < dist;
+        const double s0 = below ? 0 : star, s1 = below ? star : 1;
+        const double l0 = below ? 0 : dist, l1 = below ? dist : 1;
+        const double x = (lambda - l0) / std::max(l1 - l0, std::numeric_limits<double>::min());
+        star = (1 - x) * s0 + x * s1;
+    }
+    return eval(star);
+}
 
 Curve makeArc(const Vec3& a, const Vec3& m, const Vec3& b, const std::string& where) {
     // Circumcentre of a, m, b.
@@ -805,10 +853,24 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         };
         const fs::path outDir = meshPath.empty() ? fs::path(io::polyMeshDir(caseDir, region))
                                                  : fs::path(caseDir) / "constant" / regionPath / "polyMesh";
+        // OpenFOAM 13 with InfoSwitches/writeOptionalEntries: every
+        // defaulted entry Time and blockMesh look up.
+        bool optionalEntries = false;
+        if (of13) {
+            const io::Dictionary cd = io::readDictionary((fs::path(caseDir) / "system" / "controlDict").string());
+            if (const io::Dictionary* is = cd.findDict("InfoSwitches"))
+                optionalEntries = is->getOrDefault<double>("writeOptionalEntries", 0) != 0;
+            std::cout << "Create time\n\n";
+            if (optionalEntries) {
+                // Time::setControls: startFrom, then adjustTimeStep.
+                for (const auto& [key, value] : {std::pair<const char*, const char*>{"startFrom", "latestTime"},
+                                                 {"adjustTimeStep", "false"}})
+                    if (!cd.found(key)) std::cout << "Default: " << key << " " << value << " in \"system/controlDict\"\n";
+            }
+        }
         if (of13) {
             // OpenFOAM 13's start: the mesh named, the old polyMesh deleted,
             // the dictionary read.
-            std::cout << "Create time\n\n";
             if (!meshPath.empty()) std::cout << "\nGenerating mesh " << meshPath.string() << "\n";
             if (!region.empty()) std::cout << "\nGenerating mesh for region " << region << "\n";
             if (!noClean && fs::exists(outDir)) {
@@ -835,14 +897,6 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         io::ParseOptions popts;
         popts.evalPrecision = wo.precision > 0 ? wo.precision : 6;
         const io::Dictionary dict = io::readDictionary(dictPath, popts);
-        // OpenFOAM 13 with InfoSwitches/writeOptionalEntries: every
-        // defaulted switch blockMesh looks up.
-        bool optionalEntries = false;
-        if (of13) {
-            const io::Dictionary cd = io::readDictionary((fs::path(caseDir) / "system" / "controlDict").string());
-            if (const io::Dictionary* is = cd.findDict("InfoSwitches"))
-                optionalEntries = is->getOrDefault<double>("writeOptionalEntries", 0) != 0;
-        }
         auto defaulted = [&](const char* key, const char* value) {
             if (optionalEntries && !dict.found(key))
                 std::cout << "Default: " << key << " " << value << " in \"" << dictRel << "\"\n";
@@ -978,6 +1032,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     pts.push_back(verts[static_cast<std::size_t>(b)]);
                     cv = std::make_unique<Curve>(
                         makeLine(kind == "spline" ? Curve::Kind::spline : Curve::Kind::polyLine, std::move(pts)));
+                    cv->of13 = of13;
                 } else if (kind == "project") {
                     cv = std::make_unique<Curve>();
                     cv->kind = Curve::Kind::projected;
@@ -1003,7 +1058,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             std::cout << (dict.found("edges") ? "Creating block edges\n" : "No non-linear block edges defined\n")
                       << (dict.found("faces") ? "Creating block faces\n" : "No non-planar block faces defined\n")
                       << "Creating topology blocks\n";
-        else
+        else if (!of13)
             std::cout << (curveStore.empty() ? "No non-linear block edges defined\n" : "Creating block edges\n");
 
         // Blocks.

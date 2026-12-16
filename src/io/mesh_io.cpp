@@ -397,6 +397,20 @@ void foundationListGap(std::string& s, std::size_t at, bool binary) {
 
 namespace {
 
+// OpenFOAM 13 ends a short ASCII label list written on one line
+// ("N(a b ...)") at its ")".
+void foundationInlineLabelEnd(std::string& s, std::size_t at, bool binary) {
+    if (!foundationDialect() || binary) return;
+    std::size_t i = at;
+    while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
+    if (i > at && i < s.size() && s[i] == '(' && s.size() >= 2 && s.compare(s.size() - 2, 2, ")\n") == 0)
+        s.pop_back();
+}
+
+}  // namespace
+
+namespace {
+
 std::string meshNote(const PolyMesh& m, bool topoChange = false) {
     if (foundationDialect() && !topoChange)
         return "nPoints: " + std::to_string(m.nPoints()) + " nCells: " + std::to_string(m.nCells) +
@@ -546,6 +560,7 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
         const std::size_t at = s.size();
         appendLabelList(s, mesh.owner.data(), mesh.owner.size(), opts);
         foundationListGap(s, at, opts.binary);
+        foundationInlineLabelEnd(s, at, opts.binary);
         s += fileFooter();
         writeFileContents((base / "owner").string(), s, opts.compress);
     }
@@ -559,6 +574,7 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
         else
             appendLabelList(s, mesh.neighbour.data(), mesh.neighbour.size(), opts);
         foundationListGap(s, at, opts.binary);
+        foundationInlineLabelEnd(s, at, opts.binary);
         s += fileFooter();
         writeFileContents((base / "neighbour").string(), s, opts.compress);
     }

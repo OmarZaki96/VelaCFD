@@ -661,6 +661,29 @@ every tutorial blockMeshDict, and compares the whole polyMesh (points to
 matches all 281 tutorials OpenFOAM can build here; 9 use the unsupported
 features above. A must-fail control changes one grading ratio.
 
+### OpenFOAM 13 cases
+
+On an OpenFOAM Foundation case (`foamRun` or a `solver` entry), `vela
+blockMesh` follows OpenFOAM 13's blockMesh: its log (edge and face lines,
+merge passes, cell sizes per block, `verbose no`, the `Default:` lines of
+`writeOptionalEntries`, the defaultPatch warning, "Deleting polyMesh
+directory"), its arc construction (three-point and angle-axis `arc a b
+angle (axis)` forms), `-mesh <name>` (system/meshes/<name> to
+constant/meshes/<name>), `-noClean`, a bare `-dict` name looked up in
+system/, the `internal` and mapped patch types with their written entries,
+and OpenFOAM 13's cyclics: the transform is computed on the block topology,
+scaled, and written with matchTolerance, neighbourPatch and the rotational
+or translational entries; the cyclic faces are reordered as OpenFOAM 13
+orders them.
+
+Validation: `tests/utilities/block_mesh13_validation.sh` (gate
+`blockMesh13`) compares the log and every polyMesh file with stored
+OpenFOAM 13 output for 9 synthetic cases (gradings, curved edges, the
+defaultPatch warning, translational and rotational cyclics, mapped
+patches with `-region`, `-mesh`, `-dict`) and a second run. All 159
+OpenFOAM 13 tutorial blockMeshDicts that run here give identical logs and
+meshes. A must-fail control moves one vertex by 1e-6.
+
 ## subsetMesh
 
 ```bash

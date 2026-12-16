@@ -331,6 +331,13 @@ script = "tests/utilities/snappy_hex_mesh_config_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "blockMesh13"
+title = "blockMesh on OpenFOAM 13 cases (log, gradings, arcs, cyclic transforms, mapped patches, -mesh) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/block_mesh13_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationParForms"
 title = "OpenFOAM 13 file forms, setFields, decomposePar and reconstructPar on a Foundation case against stored OpenFOAM 13 output"
 shard = "utilities"
