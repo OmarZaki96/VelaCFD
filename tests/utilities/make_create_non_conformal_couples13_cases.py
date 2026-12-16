@@ -17,6 +17,12 @@ not match: blockMesh leaves them as two patches.
           with moveUpdate detect, one owner/neighbour pair with a name
   rotational  a 30 degree sector in two unmatched halves: a plain couple
           between them and a rotational couple between its sides
+  regions three region meshes (blockMesh -region): a cyclic couple inside
+          the fluid region, then nonConformalMappedWall couples between
+          the regions, the rod's bottom patch coupled to two regions
+
+Cases with region meshes also get a file `regions` with the regions'
+names, one per line, each built by blockMesh -region.
 
 Usage: make_create_non_conformal_couples13_cases.py <out> [z shift of curved]
 """
@@ -267,7 +273,74 @@ def rotational(shift):
     return m, "ascii", [], d
 
 
-CASES = {"curved": curved, "slab2d": slab2d, "dict": dictCase, "rotational": rotational}
+def regionsCase(shift):
+    # fluid: two unmatched blocks side by side; solid: a block to their
+    # right; rod: a block over all of them (its bottom face meets the
+    # fluid's and the solid's tops).
+    fluid = Mesh()
+    a = fluid.block((0, 1), (0, 1), (0, 0.3), (3, 4, 2))
+    b = fluid.block((1, 2), (0, 1), (0, 0.3), (4, 3, 2), (1.3, 1, 1))
+    fluid.face("inlet", "patch", a, "x0")
+    walls(fluid, a, ("y0", "z0", "z1"))
+    walls(fluid, b, ("y0", "z0", "z1"))
+    fluid.face("aRight", "patch", a, "x1")
+    fluid.face("bLeft", "patch", b, "x0")
+    fluid.face("fluidRight", "wall", b, "x1")
+    fluid.face("fluidTop", "wall", a, "y1")
+    fluid.face("fluidTop", "wall", b, "y1")
+    solid = Mesh()
+    s = solid.block((2, 3), (0, 1), (0, 0.3), (2, 5, 3))
+    walls(solid, s, ("x1", "y0", "z0", "z1"))
+    solid.face("solidLeft", "wall", s, "x0")
+    solid.face("solidTop", "wall", s, "y1")
+    rod = Mesh()
+    r = rod.block((0, 3), (1, 1.3), (0, 0.3), (7, 2, 3))
+    walls(rod, r, ("x0", "x1", "y1", "z0", "z1"))
+    rod.face("rodBottom", "wall", r, "y0")
+    d = HEADER % "createNonConformalCouplesDict" + """fields no;
+
+nonConformalCouples
+{
+    inner
+    {
+        region          fluid;
+        patches         (aRight bLeft);
+    }
+
+    fluidSolid
+    {
+        regions         (fluid solid);
+        patches         (fluidRight solidLeft);
+    }
+
+    rodFluid
+    {
+        regions         (rod fluid);
+        patches         (rodBottom fluidTop);
+    }
+
+    rodSolid
+    {
+        owner
+        {
+            region      rod;
+            patch       rodBottom;
+        }
+
+        neighbour
+        {
+            region      solid;
+            patch       solidTop;
+            name        solidUnderRod;
+        }
+    }
+}
+"""
+    return {"fluid": fluid, "solid": solid, "rod": rod}, "ascii", [], d
+
+
+CASES = {"curved": curved, "slab2d": slab2d, "dict": dictCase, "rotational": rotational,
+         "regions": regionsCase}
 
 
 def main():
@@ -280,8 +353,17 @@ def main():
         os.makedirs(os.path.join(c, "constant"), exist_ok=True)
         with open(os.path.join(c, "system", "controlDict"), "w") as f:
             f.write(CONTROL % fmt)
-        with open(os.path.join(c, "system", "blockMeshDict"), "w") as f:
-            f.write(m.text())
+        if isinstance(m, dict):
+            for region, rm in m.items():
+                os.makedirs(os.path.join(c, "system", region), exist_ok=True)
+                os.makedirs(os.path.join(c, "constant", region), exist_ok=True)
+                with open(os.path.join(c, "system", region, "blockMeshDict"), "w") as f:
+                    f.write(rm.text())
+            with open(os.path.join(c, "regions"), "w") as f:
+                f.write("".join(r + "\n" for r in m))
+        else:
+            with open(os.path.join(c, "system", "blockMeshDict"), "w") as f:
+                f.write(m.text())
         if ncDict:
             with open(os.path.join(c, "system", "createNonConformalCouplesDict"), "w") as f:
                 f.write(ncDict)

@@ -11,7 +11,8 @@
 # Cases from make_create_non_conformal_couples13_cases.py: a curved 3-D
 # interface with uncovered parts (two-patch form), a 2-D binary case
 # (-noOverwrite), two couples from createNonConformalCouplesDict and a
-# sector with a plain and a rotational couple.
+# sector with a plain and a rotational couple, and three region meshes
+# with a cyclic couple and nonConformalMappedWall couples between them.
 #
 # After blockMesh and createNonConformalCouples the case's files (from
 # their FoamFile line on) and the log from "Create time" on (the line with
@@ -31,7 +32,7 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/createNonConformalCouples13"
-CASES="curved slab2d dict rotational"
+CASES="curved slab2d dict rotational regions"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 V=("$BUILD/vela")
@@ -41,8 +42,14 @@ run() {  # case dir, out dir
     local c=$1 o=$2 args=()
     mkdir -p "$o"
     while IFS= read -r -d '' a; do args+=("$a"); done < "$c/args"
-    (cd "$c" && "${V[@]}" blockMesh > log.blockMesh 2>&1 &&
-        "${V[@]}" createNonConformalCouples "${args[@]}" > log.createNonConformalCouples 2>&1)
+    if [ -f "$c/regions" ]; then
+        while read -r r; do
+            (cd "$c" && "${V[@]}" blockMesh -region "$r" > "log.blockMesh.$r" 2>&1 < /dev/null)
+        done < "$c/regions"
+    else
+        (cd "$c" && "${V[@]}" blockMesh > log.blockMesh 2>&1)
+    fi
+    (cd "$c" && "${V[@]}" createNonConformalCouples "${args[@]}" > log.createNonConformalCouples 2>&1)
     python3 "$HERE/case_bundle.py" "$c" "$o/files" constant $(cd "$c" && ls -d 0.* 2>/dev/null)
     sed -n '/^Create time/,$p' "$c/log.createNonConformalCouples" |
         sed 's/ couplings calculated in .*/ couplings calculated/' > "$o/log"

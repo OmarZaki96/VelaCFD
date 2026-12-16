@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
 // `vela createNonConformalCouples`: OpenFOAM 13's createNonConformalCouples
-// (serial, stationary meshes). Adds a nonConformalCyclic pair and the
-// nonConformalError patches for each couple, intersects the original
-// patches (non_conformal13.cpp), stitches the mesh to check it and writes
-// the boundary and the polyFaces of the non-conformal patches.
+// (serial, stationary meshes). Adds a nonConformalCyclic (or, between
+// regions, nonConformalMappedWall) pair and the nonConformalError patches
+// for each couple, intersects the original patches (non_conformal13.cpp),
+// stitches each region's mesh to check it and writes the boundaries and
+// the polyFaces of the non-conformal patches.
 #include "vela/utilities/create_non_conformal_couples.hpp"
 
 #include <algorithm>
@@ -16,6 +17,7 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
@@ -43,13 +45,20 @@ using nc13::V3;
 // One nonConformalCyclic couple: its original patches, their primitive
 // patches and their intersection.
 struct NcCouple {
-    label srcPatch = -1, tgtPatch = -1;
+    // Owner side 0, neighbour side 1: region and original patch.
+    std::array<std::size_t, 2> region{};
+    std::array<label, 2> patch{-1, -1};
+    bool mapped = false;  // nonConformalMappedWall (else nonConformalCyclic)
     nc13::Patch src, tgt;
     nc13::Intersection ict;
+    bool intersected = false;
     // The non-conformal patches' faces: poly face, area, centre.
-    std::vector<label> ownFaces, nbrFaces;
-    std::vector<V3> ownSf, ownCf, nbrSf, nbrCf;
+    std::array<std::vector<label>, 2> faces;
+    std::array<std::vector<V3>, 2> ncSf, ncCf;
 };
+
+// A non-conformal patch of a region: couple k, side.
+using NcPatch = std::pair<std::size_t, int>;
 
 std::uint64_t edgeKey(label a, label b) {
     if (a > b) std::swap(a, b);
@@ -100,7 +109,8 @@ Stats stats(const std::vector<double>& v) {
 
 // A couple as createNonConformalCouples reads it.
 struct CoupleSpec {
-    std::array<std::string, 2> patches, names;
+    std::array<std::string, 2> regions, patches, names;
+    bool mapped = false;  // nonConformalMappedWall
     std::string moveUpdate = "always";
     // cyclicTransform: none, rotational (axis normalised, angle in radians)
     // or translational.
@@ -189,8 +199,8 @@ std::array<std::string, 2> wordPair(const io::Dictionary& d, const std::string& 
 
 // createNonConformalCouplesDict: the nonConformalCouples sub-dictionary
 // (or the top level), one couple per dictionary entry, in order. Refuses
-// what is not ported: fields, regions, mapped walls, transformations,
-// per-patch settings beyond moveUpdate.
+// what is not ported: fields, transformed mapped walls, per-patch
+// settings beyond moveUpdate.
 std::vector<CoupleSpec> readCoupleSpecs(const io::Dictionary& top, const std::string& path,
                                         const std::string& regionName) {
     if (const io::Entry* e = top.findEntry("fields"); e && e->isStream()) {
@@ -208,18 +218,18 @@ std::vector<CoupleSpec> readCoupleSpecs(const io::Dictionary& top, const std::st
         CoupleSpec c;
         for (const std::string& k : d.keys()) {
             if (k == "patches" || k == "owner" || k == "neighbour" || k == "names" || k == "moveUpdate" ||
-                k == "region" || k == "type")
+                k == "region" || k == "regions" || k == "type")
                 continue;
             if (k == "transform" || k == "transformType" || k == "rotationAxis" || k == "rotationCentre" ||
                 k == "rotationAngle" || k == "separation" || k == "separationVector")
                 continue;
             io::refuse(kTool, where + ": the " + k + " entry");
         }
-        if (d.found("regions")) io::refuse(kTool, where + ": couples between regions");
-        if (d.found("region") && wordOf(d, "region", where) != regionName)
-            io::refuse(kTool, where + ": a couple in another region");
-        if (d.found("type") && wordOf(d, "type", where) != "nonConformalCyclic")
-            io::refuse(kTool, where + ": couple type " + wordOf(d, "type", where));
+        if (d.found("region") && d.found("regions"))
+            throw std::runtime_error(where +
+                                     ": Regions should be specified either by a \"region\" entry with a "
+                                     "single region name (for in-region cyclics), or by a \"regions\" "
+                                     "entry with a pair of names (for inter-region mapped walls)");
         const bool havePatches = d.found("patches");
         if (havePatches == (d.found("owner") || d.found("neighbour")))
             throw std::runtime_error(where +
@@ -227,6 +237,10 @@ std::vector<CoupleSpec> readCoupleSpecs(const io::Dictionary& top, const std::st
                                      "with a pair of patch names, or with two sub-dictionaries named "
                                      "\"owner\" and \"neighbour\"");
         if (havePatches) {
+            c.regions = d.found("region")
+                            ? std::array<std::string, 2>{wordOf(d, "region", where), wordOf(d, "region", where)}
+                        : d.found("regions") ? wordPair(d, "regions", where)
+                                             : std::array<std::string, 2>{regionName, regionName};
             c.patches = wordPair(d, "patches", where);
             c.names = d.found("names") ? wordPair(d, "names", where)
                                        : std::array<std::string, 2>{e->keyword() + "_on_" + c.patches[0],
@@ -236,11 +250,12 @@ std::vector<CoupleSpec> readCoupleSpecs(const io::Dictionary& top, const std::st
                 const io::Dictionary* sd = d.findDict(side == 0 ? "owner" : "neighbour");
                 if (!sd)
                     throw std::runtime_error(where + ": no " + (side == 0 ? "owner" : "neighbour") + " dictionary");
+                // (patchFields only apply with fields, refused above)
                 for (const std::string& k : sd->keys())
-                    if (k != "patch" && k != "name" && k != "region")
+                    if (k != "patch" && k != "name" && k != "region" && k != "patchFields")
                         io::refuse(kTool, where + ": the " + k + " entry of a couple side");
-                if (sd->found("region") && wordOf(*sd, "region", where) != regionName)
-                    io::refuse(kTool, where + ": couples between regions");
+                c.regions[static_cast<std::size_t>(side)] =
+                    sd->found("region") ? wordOf(*sd, "region", where) : regionName;
                 c.patches[static_cast<std::size_t>(side)] = wordOf(*sd, "patch", where);
             }
             for (int side = 0; side < 2; ++side) {
@@ -267,6 +282,19 @@ std::vector<CoupleSpec> readCoupleSpecs(const io::Dictionary& top, const std::st
                 io::refuse(kTool, where + ": transformType " + c.transformType);
             }
         }
+        {
+            const std::string type = d.found("type")                ? wordOf(d, "type", where)
+                                     : c.regions[0] == c.regions[1] ? "nonConformalCyclic"
+                                                                    : "nonConformalMappedWall";
+            if (type != "nonConformalCyclic" && type != "nonConformalMappedWall")
+                io::refuse(kTool, where + ": couple type " + type);
+            c.mapped = type == "nonConformalMappedWall";
+            if (!c.mapped && c.regions[0] != c.regions[1])
+                throw std::runtime_error(where + ": a nonConformalCyclic between regions");
+            if (c.mapped && c.transformType != "none")
+                io::refuse(kTool, where + ": a transformed nonConformalMappedWall");
+            if (c.mapped && d.found("moveUpdate")) io::refuse(kTool, where + ": moveUpdate of a mapped wall");
+        }
         if (d.found("moveUpdate")) {
             c.moveUpdate = wordOf(d, "moveUpdate", where);
             if (c.moveUpdate != "always" && c.moveUpdate != "detect" && c.moveUpdate != "never")
@@ -281,7 +309,8 @@ std::vector<CoupleSpec> readCoupleSpecs(const io::Dictionary& top, const std::st
 // areas and centres, then OpenFOAM 13's openness and projected volume
 // fraction lines.
 void stitch(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<std::string>& types,
-            std::vector<NcCouple>& couples, std::ostream& log) {
+            std::vector<NcCouple>& couples, const std::vector<NcPatch>& ncPatches, const std::vector<label>& ownerOrig,
+            const std::vector<label>& allOrig, std::ostream& log) {
     const label nF = mesh.nFaces(), nIF = mesh.nInternalFaces(), nC = mesh.nCells;
     std::vector<V3> fA(static_cast<std::size_t>(nF)), fC(static_cast<std::size_t>(nF));
     for (label f = 0; f < nF; ++f) {
@@ -323,12 +352,7 @@ void stitch(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<
         Cf[static_cast<std::size_t>(f)] = q.centre;
     };
 
-    // The owner original patches (one per couple, in patch order) and the
-    // boundary they make.
-    std::vector<label> ownerOrig;
-    for (const NcCouple& c : couples)
-        if (std::find(ownerOrig.begin(), ownerOrig.end(), c.srcPatch) == ownerOrig.end())
-            ownerOrig.push_back(c.srcPatch);
+    // The boundary of the owner original patches.
     std::vector<std::vector<label>> obFaces;
     for (label p : ownerOrig) {
         const Patch& pp = mesh.patches[static_cast<std::size_t>(p)];
@@ -348,10 +372,11 @@ void stitch(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<
     // Per owner original patch: its patch and edge parts.
     std::map<label, const nc13::Patch*> ownerPatch;
     std::map<label, std::vector<Part>> patchEdgeParts;
-    for (NcCouple& c : couples) {
-        if (ownerPatch.count(c.srcPatch)) continue;
-        ownerPatch[c.srcPatch] = &c.src;
-        patchEdgeParts[c.srcPatch].assign(c.src.edges.size(), Part());
+    for (const auto& [k, side] : ncPatches) {
+        const NcCouple& c = couples[k];
+        if (side != 0 || ownerPatch.count(c.patch[0])) continue;
+        ownerPatch[c.patch[0]] = &c.src;
+        patchEdgeParts[c.patch[0]].assign(c.src.edges.size(), Part());
     }
     auto patchEdgeObEdge = [&](const nc13::Patch& pp, std::size_t e, int& sign) {
         const label a = pp.meshPoints[static_cast<std::size_t>(pp.edges[e][0])];
@@ -362,11 +387,11 @@ void stitch(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<
         return obe;
     };
 
-    // intersectNonConformalCyclic, owner then neighbour of each couple.
-    for (NcCouple& c : couples) {
-        const label srcStart = mesh.patches[static_cast<std::size_t>(c.srcPatch)].start;
-        const label tgtStart = mesh.patches[static_cast<std::size_t>(c.tgtPatch)].start;
-        for (int side = 0; side < 2; ++side) {
+    // intersectNonConformalCyclic / intersectNonConformalMappedWall, in
+    // patch order.
+    for (const auto& [k, side] : ncPatches) {
+        NcCouple& c = couples[k];
+        {
             const bool owner = side == 0;
             const auto& faceOther = owner ? c.ict.srcLocalTgtFaces : c.ict.tgtLocalSrcFaces;
             const auto& cpls = owner ? c.ict.srcCouples : c.ict.tgtCouples;
@@ -378,10 +403,10 @@ void stitch(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<
                     idx.push_back(x);
                 }
             std::sort(idx.begin(), idx.end());
-            const label start = owner ? srcStart : tgtStart;
-            auto& faces = owner ? c.ownFaces : c.nbrFaces;
-            auto& ncSf = owner ? c.ownSf : c.nbrSf;
-            auto& ncCf = owner ? c.ownCf : c.nbrCf;
+            const label start = mesh.patches[static_cast<std::size_t>(c.patch[static_cast<std::size_t>(side)])].start;
+            auto& faces = c.faces[static_cast<std::size_t>(side)];
+            auto& ncSf = c.ncSf[static_cast<std::size_t>(side)];
+            auto& ncCf = c.ncCf[static_cast<std::size_t>(side)];
             for (const auto& x : idx) {
                 const label origFacei = x[owner ? 0 : 1];
                 const Couple& cp = cpls[static_cast<std::size_t>(origFacei)][static_cast<std::size_t>(x[2] - 1)];
@@ -398,8 +423,8 @@ void stitch(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<
             }
             if (owner) {
                 for (std::size_t f = 0; f < c.ict.srcErrorParts.size(); ++f)
-                    addTo(static_cast<label>(f) + srcStart, c.ict.srcErrorParts[f]);
-                auto& pep = patchEdgeParts[c.srcPatch];
+                    addTo(static_cast<label>(f) + start, c.ict.srcErrorParts[f]);
+                auto& pep = patchEdgeParts[c.patch[0]];
                 for (std::size_t e = 0; e < c.ict.srcEdgeParts.size(); ++e) pep[e] += c.ict.srcEdgeParts[e];
             }
         }
@@ -490,10 +515,6 @@ void stitch(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<
         }
     }
     // stabiliseOrigPatchFaces: every original patch.
-    std::vector<label> allOrig;
-    for (const NcCouple& c : couples)
-        for (label p : {c.srcPatch, c.tgtPatch})
-            if (std::find(allOrig.begin(), allOrig.end(), p) == allOrig.end()) allOrig.push_back(p);
     for (label p : allOrig) {
         const Patch& pp = mesh.patches[static_cast<std::size_t>(p)];
         for (label f = pp.start; f < pp.start + pp.size; ++f) {
@@ -549,11 +570,11 @@ void stitch(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<
         for (label f = pp.start; f < pp.start + pp.size; ++f)
             boundaryFace(mesh.owner[f], Sf[static_cast<std::size_t>(f)], Cf[static_cast<std::size_t>(f)]);
     }
-    for (const NcCouple& c : couples) {
-        for (std::size_t k = 0; k < c.ownFaces.size(); ++k)
-            boundaryFace(mesh.owner[c.ownFaces[k]], c.ownSf[k], c.ownCf[k]);
-        for (std::size_t k = 0; k < c.nbrFaces.size(); ++k)
-            boundaryFace(mesh.owner[c.nbrFaces[k]], c.nbrSf[k], c.nbrCf[k]);
+    for (const auto& [k, side] : ncPatches) {
+        const NcCouple& c = couples[k];
+        const std::size_t sd = static_cast<std::size_t>(side);
+        for (std::size_t i = 0; i < c.faces[sd].size(); ++i)
+            boundaryFace(mesh.owner[c.faces[sd][i]], c.ncSf[sd][i], c.ncCf[sd][i]);
     }
     // polyMesh::nSolutionD: empty directions knocked out.
     int nSolutionD = 3;
@@ -633,29 +654,11 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
         io::WriteOptions wo = control.writeOptions();
         const StartTime start = startTimeOf(control, caseDir);
         std::cout << "Create time\n\n";
-        const std::string pmDir = io::meshInstanceDir(caseDir, region, start.name);
-        for (const auto& [name, d] : io::readNamedDictListFile((fs::path(pmDir) / "boundary").string())) {
-            const std::string t = d.get<std::string>("type");
-            if (t.rfind("nonConformal", 0) == 0) io::refuse(kTool, "a mesh that already has non-conformal patches");
-            if (t == "processor" || t == "processorCyclic") io::refuse(kTool, "decomposed meshes");
-        }
-        io::MeshExtras extras;
-        PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
-        const std::vector<PPoint> ptsD = readMeshPointsDouble(pmDir);
-        std::vector<V3> pts(ptsD.size());
-        for (std::size_t i = 0; i < ptsD.size(); ++i) pts[i] = V3{ptsD[i][0], ptsD[i][1], ptsD[i][2]};
-        std::vector<std::string> types(mesh.patches.size());
-        for (std::size_t p = 0; p < mesh.patches.size(); ++p)
-            types[p] = p < extras.patches.size() ? extras.patches[p].type : mesh.patches[p].type;
-        auto patchIndex = [&](const std::string& n) {
-            for (std::size_t p = 0; p < mesh.patches.size(); ++p)
-                if (mesh.patches[p].name == n) return static_cast<label>(p);
-            throw std::runtime_error("Cannot find patch " + n);
-        };
         // The couples: the two patches given, or createNonConformalCouplesDict.
         std::vector<CoupleSpec> specs;
         if (!args.empty()) {
             CoupleSpec c;
+            c.regions = {regionName, regionName};
             c.patches = {args[0], args[1]};
             c.names = {"nonConformalCyclic_on_" + args[0], "nonConformalCyclic_on_" + args[1]};
             specs.push_back(c);
@@ -674,196 +677,302 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
             specs = readCoupleSpecs(io::readDictionary(path), path, regionName);
         }
         if (specs.empty()) io::refuse(kTool, "a dictionary without couples");
+
+        // The regions, in order of first appearance in the couples.
+        struct Region {
+            std::string name;
+            fs::path path;  // empty for region0
+            std::string pmDir;
+            PolyMesh mesh;
+            io::MeshExtras extras;
+            std::vector<V3> pts;
+            std::vector<std::string> types;
+            std::vector<NcPatch> ncPatches;
+            std::vector<label> ownerOrig, allOrig;
+            std::unordered_map<label, V3> pointNormal;
+            std::ostringstream log;
+        };
+        std::vector<std::unique_ptr<Region>> regions;
+        auto regionOf = [&](const std::string& name) {
+            for (std::size_t r = 0; r < regions.size(); ++r)
+                if (regions[r]->name == name) return r;
+            auto rg = std::make_unique<Region>();
+            rg->name = name;
+            if (name != "region0") rg->path = name;
+            rg->pmDir = io::meshInstanceDir(caseDir, rg->path.string(), start.name);
+            for (const auto& [pn, d] : io::readNamedDictListFile((fs::path(rg->pmDir) / "boundary").string())) {
+                const std::string t = d.get<std::string>("type");
+                if (t.rfind("nonConformal", 0) == 0) io::refuse(kTool, "a mesh that already has non-conformal patches");
+                if (t == "processor" || t == "processorCyclic") io::refuse(kTool, "decomposed meshes");
+            }
+            rg->mesh = io::readPolyMesh(rg->pmDir, &rg->extras);
+            const std::vector<PPoint> ptsD = readMeshPointsDouble(rg->pmDir);
+            rg->pts.resize(ptsD.size());
+            for (std::size_t i = 0; i < ptsD.size(); ++i) rg->pts[i] = V3{ptsD[i][0], ptsD[i][1], ptsD[i][2]};
+            rg->types.resize(rg->mesh.patches.size());
+            for (std::size_t p = 0; p < rg->mesh.patches.size(); ++p)
+                rg->types[p] = p < rg->extras.patches.size() ? rg->extras.patches[p].type : rg->mesh.patches[p].type;
+            regions.push_back(std::move(rg));
+            return regions.size() - 1;
+        };
+        auto patchIndex = [&](const Region& rg, const std::string& n) {
+            for (std::size_t p = 0; p < rg.mesh.patches.size(); ++p)
+                if (rg.mesh.patches[p].name == n) return static_cast<label>(p);
+            throw std::runtime_error("Cannot find patch " + n + " in region " + rg.name);
+        };
         std::vector<NcCouple> couples(specs.size());
         for (std::size_t k = 0; k < specs.size(); ++k) {
-            couples[k].srcPatch = patchIndex(specs[k].patches[0]);
-            couples[k].tgtPatch = patchIndex(specs[k].patches[1]);
-            if (couples[k].srcPatch == couples[k].tgtPatch) io::refuse(kTool, "a patch coupled to itself");
+            NcCouple& c = couples[k];
+            c.mapped = specs[k].mapped;
+            for (std::size_t side = 0; side < 2; ++side) {
+                c.region[side] = regionOf(specs[k].regions[side]);
+                c.patch[side] = patchIndex(*regions[c.region[side]], specs[k].patches[side]);
+            }
+            if (c.region[0] == c.region[1] && c.patch[0] == c.patch[1]) io::refuse(kTool, "a patch coupled to itself");
         }
-        // Edges the original patches share with coupled patches would be
-        // synchronised across them (not ported).
-        {
-            std::vector<char> onOrig(static_cast<std::size_t>(mesh.nPoints()), 0);
-            for (const NcCouple& c : couples)
-                for (label p : {c.srcPatch, c.tgtPatch}) {
-                    const Patch& pp = mesh.patches[static_cast<std::size_t>(p)];
-                    for (label f = pp.start; f < pp.start + pp.size; ++f)
-                        for (label i = 0; i < mesh.faceSize(f); ++i)
-                            onOrig[static_cast<std::size_t>(mesh.face(f)[i])] = 1;
-                }
-            for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
-                const std::string& t = types[p];
-                if (t.find("yclic") == std::string::npos) continue;
-                const Patch& pp = mesh.patches[p];
+        // Each region's non-conformal patches: per couple, the owner side,
+        // then the neighbour side. The owner original patches: cyclic
+        // couples first, then mapped walls, each patch once.
+        for (std::size_t k = 0; k < couples.size(); ++k)
+            for (int side = 0; side < 2; ++side)
+                regions[couples[k].region[static_cast<std::size_t>(side)]]->ncPatches.emplace_back(k, side);
+        for (auto& rgp : regions) {
+            Region& rg = *rgp;
+            auto addOnce = [](std::vector<label>& v, label p) {
+                if (std::find(v.begin(), v.end(), p) == v.end()) v.push_back(p);
+            };
+            for (bool mapped : {false, true})
+                for (const auto& [k, side] : rg.ncPatches)
+                    if (side == 0 && couples[k].mapped == mapped) addOnce(rg.ownerOrig, couples[k].patch[0]);
+            for (const auto& [k, side] : rg.ncPatches)
+                addOnce(rg.allOrig, couples[k].patch[static_cast<std::size_t>(side)]);
+            // Edges the original patches share with coupled patches would
+            // be synchronised across them (not ported).
+            std::vector<char> onOrig(static_cast<std::size_t>(rg.mesh.nPoints()), 0);
+            for (label p : rg.allOrig) {
+                const Patch& pp = rg.mesh.patches[static_cast<std::size_t>(p)];
                 for (label f = pp.start; f < pp.start + pp.size; ++f)
-                    for (label i = 0; i < mesh.faceSize(f); ++i)
-                        if (onOrig[static_cast<std::size_t>(mesh.face(f)[i])])
+                    for (label i = 0; i < rg.mesh.faceSize(f); ++i)
+                        onOrig[static_cast<std::size_t>(rg.mesh.face(f)[i])] = 1;
+            }
+            for (std::size_t p = 0; p < rg.mesh.patches.size(); ++p) {
+                if (rg.types[p].find("yclic") == std::string::npos) continue;
+                const Patch& pp = rg.mesh.patches[p];
+                for (label f = pp.start; f < pp.start + pp.size; ++f)
+                    for (label i = 0; i < rg.mesh.faceSize(f); ++i)
+                        if (onOrig[static_cast<std::size_t>(rg.mesh.face(f)[i])])
                             io::refuse(kTool, "original patches that touch the coupled patch " + pp.name);
             }
         }
-        auto faces = [&](label p) {
+        auto faces = [&](const Region& rg, label p) {
             std::vector<std::vector<label>> fs;
-            const auto& pp = mesh.patches[static_cast<std::size_t>(p)];
+            const auto& pp = rg.mesh.patches[static_cast<std::size_t>(p)];
             for (label f = pp.start; f < pp.start + pp.size; ++f)
-                fs.emplace_back(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
+                fs.emplace_back(rg.mesh.face(f), rg.mesh.face(f) + rg.mesh.faceSize(f));
             return fs;
         };
         // nonConformalBoundary: point normals of the owner original
-        // patches' boundary (each patch once, in couple order).
-        std::vector<label> ownerOrig;
-        for (const NcCouple& c : couples)
-            if (std::find(ownerOrig.begin(), ownerOrig.end(), c.srcPatch) == ownerOrig.end())
-                ownerOrig.push_back(c.srcPatch);
-        std::unordered_map<label, V3> meshPointNormal;
-        {
+        // patches' boundary.
+        for (auto& rgp : regions) {
+            Region& rg = *rgp;
             std::vector<std::vector<label>> obFaces;
-            for (label p : ownerOrig)
-                for (auto& f : faces(p)) obFaces.push_back(std::move(f));
-            const nc13::Patch ob = nc13::makePatch(obFaces, pts);
+            for (label p : rg.ownerOrig)
+                for (auto& f : faces(rg, p)) obFaces.push_back(std::move(f));
+            const nc13::Patch ob = nc13::makePatch(obFaces, rg.pts);
             std::vector<V3> pn(ob.localPoints.size());
             for (std::size_t f = 0; f < ob.size(); ++f) {
                 const V3 n = nc13::normalised(ob.faceAreas[f]);
                 for (label q : ob.localFaces[f]) pn[static_cast<std::size_t>(q)] += n;
             }
             for (std::size_t q = 0; q < pn.size(); ++q)
-                meshPointNormal[ob.meshPoints[q]] = pn[q] / (nc13::mag(pn[q]) + nc13::kVSmall);
+                rg.pointNormal[ob.meshPoints[q]] = pn[q] / (nc13::mag(pn[q]) + nc13::kVSmall);
         }
 
         for (const CoupleSpec& c : specs) {
-            std::cout << "Adding nonConformalCyclic interfaces between patches: \n    (" << c.patches[0] << ' '
-                      << c.patches[1] << ")\nIn regions: \n    (" << regionName << ' ' << regionName
-                      << ")\nNamed:\n    (" << c.names[0] << ' ' << c.names[1] << ")\nWith transform: \n";
+            std::cout << "Adding " << (c.mapped ? "nonConformalMappedWall" : "nonConformalCyclic")
+                      << " interfaces between patches: \n    (" << c.patches[0] << ' ' << c.patches[1]
+                      << ")\nIn regions: \n    (" << c.regions[0] << ' ' << c.regions[1] << ")\nNamed:\n    ("
+                      << c.names[0] << ' ' << c.names[1] << ")\nWith transform: \n";
             for (const auto& [k, v] : transformEntries(c, true))
                 std::cout << "    " << k << std::string(k.size() < 15 ? 16 - k.size() : 1, ' ') << v << ";\n";
             std::cout << "\n";
         }
-        // The intersections, in patch order of the owner patches.
-        for (std::size_t k = 0; k < couples.size(); ++k) {
-            NcCouple& cpl = couples[k];
-            cpl.src = nc13::makePatch(faces(cpl.srcPatch), pts);
-            cpl.tgt = nc13::makePatch(faces(cpl.tgtPatch), pts);
-            std::vector<V3> pn(cpl.src.localPoints.size());
-            for (std::size_t q = 0; q < pn.size(); ++q) pn[q] = meshPointNormal.at(cpl.src.meshPoints[q]);
-            const nc13::Transformer tr = transformerOf(specs[k]);
-            const bool moves = tr.rotates || tr.translates;
-            cpl.ict.update(cpl.src, pn, cpl.tgt, specs[k].patches[0], specs[k].patches[1], std::cout, "",
-                           moves ? &tr : nullptr, transformStr(specs[k]));
-        }
-        stitch(mesh, pts, types, couples, std::cout);
-        std::cout << "\n";
-
-        // The new patches: the couple, then the error patches, all empty.
-        const label nF = mesh.nFaces();
-        auto addPatch = [&](const std::string& name, const std::string& type,
-                            std::vector<std::pair<std::string, std::string>> entries) {
-            Patch p;
-            p.name = name;
-            p.type = type;
-            p.start = nF;
-            p.size = 0;
-            mesh.patches.push_back(p);
-            io::PatchInfo info;
-            info.name = name;
-            info.type = type;
-            info.groups = {type};
-            info.dict.setText("type", type);
-            info.dict.setText("inGroups", "List<word> 1(" + type + ")");
-            // (verbatim: the transform entries carry 16 digits)
-            for (const auto& [k, v] : entries) info.dict.set(k, io::TokenList{io::Token::makeWord(v)});
-            extras.patches.resize(mesh.patches.size() - 1);
-            extras.patches.push_back(info);
+        // Per region: the intersections not done yet, in patch order, then
+        // the stitch.
+        auto shownName = [&](const NcCouple& c, std::size_t side) {
+            const std::string& rn = regions[c.region[side]]->name;
+            const std::string& pn = specs[static_cast<std::size_t>(&c - couples.data())].patches[side];
+            return c.mapped || rn != "region0" ? pn + " in region " + rn : pn;
         };
-        for (const CoupleSpec& c : specs)
-            for (int side = 0; side < 2; ++side) {
-                std::vector<std::pair<std::string, std::string>> e = {{"matchTolerance", "0.0001"},
-                                                                      {"neighbourPatch", c.names[1 - side]}};
-                for (auto& kv : transformEntries(c, side == 0)) e.push_back(kv);
-                e.emplace_back("originalPatch", c.patches[side]);
-                if (c.moveUpdate != "always") e.emplace_back("moveUpdate", c.moveUpdate);
-                addPatch(c.names[side], "nonConformalCyclic", e);
+        for (auto& rgp : regions) {
+            Region& rg = *rgp;
+            for (const auto& [k, side] : rg.ncPatches) {
+                NcCouple& cpl = couples[k];
+                if (cpl.intersected) continue;
+                cpl.intersected = true;
+                const Region& r0 = *regions[cpl.region[0]];
+                const Region& r1 = *regions[cpl.region[1]];
+                cpl.src = nc13::makePatch(faces(r0, cpl.patch[0]), r0.pts);
+                cpl.tgt = nc13::makePatch(faces(r1, cpl.patch[1]), r1.pts);
+                std::vector<V3> pn(cpl.src.localPoints.size());
+                for (std::size_t q = 0; q < pn.size(); ++q) pn[q] = r0.pointNormal.at(cpl.src.meshPoints[q]);
+                const nc13::Transformer tr = transformerOf(specs[k]);
+                const bool moves = tr.rotates || tr.translates;
+                cpl.ict.update(cpl.src, pn, cpl.tgt, shownName(cpl, 0), shownName(cpl, 1), rg.log, "",
+                               moves ? &tr : nullptr, transformStr(specs[k]));
             }
-        std::vector<std::string> errorDone;
-        for (const CoupleSpec& c : specs)
-            for (const std::string& p : c.patches) {
-                if (std::find(errorDone.begin(), errorDone.end(), p) != errorDone.end()) continue;
-                errorDone.push_back(p);
-                addPatch("nonConformalError_on_" + p, "nonConformalError", {{"originalPatch", p}});
+            stitch(rg.mesh, rg.pts, rg.types, couples, rg.ncPatches, rg.ownerOrig, rg.allOrig, rg.log);
+        }
+        if (regions.size() == 1) {
+            std::cout << regions[0]->log.str() << "\n";
+        } else {
+            // Each region's lines prefixed by its name, padded.
+            std::size_t width = 0;
+            for (const auto& rg : regions) width = std::max(width, rg->name.size());
+            ++width;
+            for (const auto& rg : regions) {
+                const std::string prefix = rg->name + std::string(width - rg->name.size(), ' ');
+                std::istringstream in(rg->log.str());
+                for (std::string line; std::getline(in, line);) std::cout << prefix << line << "\n";
             }
-        extras.topoChangeNote = true;
+            std::cout << std::string(width, ' ') << "\n";
+        }
 
         std::string timeName = start.name;
-        fs::path outDir = pmDir;
-        std::string location = fs::relative(fs::path(pmDir), root).lexically_normal().string();
-        if (!overwrite) {
-            timeName = io::timeName(start.value + control.deltaT, control);
-            outDir = root / timeName / regionPath / "polyMesh";
-            location = (fs::path(timeName) / regionPath / "polyMesh").string();
-        }
+        if (!overwrite) timeName = io::timeName(start.value + control.deltaT, control);
         std::cout << "Writing mesh to " << timeName << "\n\n";
-        io::WriteOptions mwo = wo;
-        mwo.precision = std::max(10, wo.precision);
-        mwo.pointsMinPrecision = 0;
-        io::writePolyMesh(mesh, outDir.string(), mwo, &extras, location);
-        const std::pair<const std::vector<io::Zone>*, std::array<const char*, 3>> zl[] = {
-            {&extras.cellZones, {"cellZones", "cellZoneList", "cellLabels"}},
-            {&extras.faceZones, {"faceZones", "faceZoneList", "faceLabels"}},
-            {&extras.pointZones, {"pointZones", "pointZoneList", "pointLabels"}}};
-        for (const auto& [zs, n] : zl)
-            if (!zs->empty()) io::writeZones(*zs, (outDir / n[0]).string(), n[1], n[2], mwo, location, true);
-
-        // fvMesh/polyFaces: the poly faces of the non-conformal patches.
-        const fs::path fvDir = outDir.parent_path() / "fvMesh";
-        const std::string fvLocation = (fs::path(location).parent_path() / "fvMesh").string();
-        std::string text = io::fileHeader("surfaceLabelField", fvLocation, "polyFaces", mwo);
-        text += "dimensions      [];\n\ninternalField   uniform -1;\n\nboundaryField\n{\n";
-        auto labels = [&](const std::vector<label>& v) {
-            std::string out = "nonuniform List<label> ";
-            if (mwo.binary) {
-                // (32-bit labels; an empty list has no parentheses.)
-                out += "\n" + std::to_string(v.size()) + "\n";
-                if (!v.empty()) {
-                    out += "(";
-                    for (label x : v) {
-                        const std::int32_t y = static_cast<std::int32_t>(x);
-                        out.append(reinterpret_cast<const char*>(&y), sizeof y);
-                    }
-                    out += ")";
+        for (std::size_t ri = 0; ri < regions.size(); ++ri) {
+            Region& rg = *regions[ri];
+            PolyMesh& mesh = rg.mesh;
+            io::MeshExtras& extras = rg.extras;
+            // The new patches: the couples' sides, then the error patches,
+            // all empty.
+            const label nF = mesh.nFaces();
+            auto addPatch = [&](const std::string& name, const std::string& type,
+                                const std::vector<std::string>& groups, const std::string& groupsText,
+                                const std::vector<std::pair<std::string, std::string>>& entries) {
+                Patch p;
+                p.name = name;
+                p.type = type;
+                p.start = nF;
+                p.size = 0;
+                mesh.patches.push_back(p);
+                io::PatchInfo info;
+                info.name = name;
+                info.type = type;
+                info.groups = groups;
+                info.dict.setText("type", type);
+                info.dict.setText("inGroups", groupsText);
+                // (verbatim: the transform entries carry 16 digits)
+                for (const auto& [k, v] : entries) info.dict.set(k, io::TokenList{io::Token::makeWord(v)});
+                extras.patches.resize(mesh.patches.size() - 1);
+                extras.patches.push_back(info);
+            };
+            std::map<std::string, NcPatch> ncOf;
+            for (const auto& [k, side] : rg.ncPatches) {
+                const CoupleSpec& c = specs[k];
+                const std::size_t s = static_cast<std::size_t>(side);
+                ncOf[c.names[s]] = {k, side};
+                if (c.mapped) {
+                    addPatch(c.names[s], "nonConformalMappedWall", {"wall", "mapped"},
+                             "List<word> \n2\n(\nwall\nmapped\n)\n",
+                             {{"originalPatch", c.patches[s]},
+                              {"neighbourRegion", c.regions[1 - s]},
+                              {"neighbourPatch", c.names[1 - s]},
+                              {"transformType", "none"},
+                              {"owner", side == 0 ? "true" : "false"}});
+                    continue;
                 }
-                return out + ";";
+                std::vector<std::pair<std::string, std::string>> e = {{"matchTolerance", "0.0001"},
+                                                                      {"neighbourPatch", c.names[1 - s]}};
+                for (auto& kv : transformEntries(c, side == 0)) e.push_back(kv);
+                e.emplace_back("originalPatch", c.patches[s]);
+                if (c.moveUpdate != "always") e.emplace_back("moveUpdate", c.moveUpdate);
+                addPatch(c.names[s], "nonConformalCyclic", {"nonConformalCyclic"}, "List<word> 1(nonConformalCyclic)",
+                         e);
             }
-            bool uniform = v.size() > 1;
-            for (label x : v) uniform = uniform && x == v[0];
-            if (uniform) return out + std::to_string(v.size()) + "{" + std::to_string(v[0]) + "};";
-            if (v.size() <= 10) {
-                out += std::to_string(v.size()) + "(";
-                for (std::size_t i = 0; i < v.size(); ++i) out += (i ? " " : "") + std::to_string(v[i]);
-                return out + ");";
+            std::vector<label> errorDone;
+            for (const auto& [k, side] : rg.ncPatches) {
+                const label p = couples[k].patch[static_cast<std::size_t>(side)];
+                if (std::find(errorDone.begin(), errorDone.end(), p) != errorDone.end()) continue;
+                errorDone.push_back(p);
+                const std::string& pn = specs[k].patches[static_cast<std::size_t>(side)];
+                addPatch("nonConformalError_on_" + pn, "nonConformalError", {"nonConformalError"},
+                         "List<word> 1(nonConformalError)", {{"originalPatch", pn}});
             }
-            out += "\n" + std::to_string(v.size()) + "\n(\n";
-            for (label x : v) out += std::to_string(x) + "\n";
-            return out + ")\n;";
-        };
-        for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
-            const std::string& name = mesh.patches[p].name;
-            const std::string& type = extras.patches[p].type;
-            text += "    " + name + "\n    {\n";
-            if (type.rfind("nonConformal", 0) != 0) {
-                text += "        type            polyFaces;\n    }\n";
-                continue;
+            extras.topoChangeNote = true;
+
+            fs::path outDir = rg.pmDir;
+            std::string location = fs::relative(fs::path(rg.pmDir), root).lexically_normal().string();
+            if (!overwrite) {
+                outDir = root / timeName / rg.path / "polyMesh";
+                location = (fs::path(timeName) / rg.path / "polyMesh").string();
             }
-            const std::vector<label> none;
-            const std::vector<label>* v = &none;
-            for (std::size_t k = 0; k < specs.size(); ++k) {
-                if (name == specs[k].names[0]) v = &couples[k].ownFaces;
-                if (name == specs[k].names[1]) v = &couples[k].nbrFaces;
+            io::WriteOptions mwo = wo;
+            mwo.precision = std::max(10, wo.precision);
+            mwo.pointsMinPrecision = 0;
+            io::writePolyMesh(mesh, outDir.string(), mwo, &extras, location);
+            const std::pair<const std::vector<io::Zone>*, std::array<const char*, 3>> zl[] = {
+                {&extras.cellZones, {"cellZones", "cellZoneList", "cellLabels"}},
+                {&extras.faceZones, {"faceZones", "faceZoneList", "faceLabels"}},
+                {&extras.pointZones, {"pointZones", "pointZoneList", "pointLabels"}}};
+            for (const auto& [zs, n] : zl)
+                if (!zs->empty()) io::writeZones(*zs, (outDir / n[0]).string(), n[1], n[2], mwo, location, true);
+
+            // fvMesh/polyFaces: the poly faces of the non-conformal patches.
+            const fs::path fvDir = outDir.parent_path() / "fvMesh";
+            const std::string fvLocation = (fs::path(location).parent_path() / "fvMesh").string();
+            std::string text = io::fileHeader("surfaceLabelField", fvLocation, "polyFaces", mwo);
+            text += "dimensions      [];\n\ninternalField   uniform -1;\n\nboundaryField\n{\n";
+            auto labels = [&](const std::vector<label>& v) {
+                std::string out = "nonuniform List<label> ";
+                if (mwo.binary) {
+                    // (32-bit labels; an empty list has no parentheses.)
+                    out += "\n" + std::to_string(v.size()) + "\n";
+                    if (!v.empty()) {
+                        out += "(";
+                        for (label x : v) {
+                            const std::int32_t y = static_cast<std::int32_t>(x);
+                            out.append(reinterpret_cast<const char*>(&y), sizeof y);
+                        }
+                        out += ")";
+                    }
+                    return out + ";";
+                }
+                bool uniform = v.size() > 1;
+                for (label x : v) uniform = uniform && x == v[0];
+                if (uniform) return out + std::to_string(v.size()) + "{" + std::to_string(v[0]) + "};";
+                if (v.size() <= 10) {
+                    out += std::to_string(v.size()) + "(";
+                    for (std::size_t i = 0; i < v.size(); ++i) out += (i ? " " : "") + std::to_string(v[i]);
+                    return out + ");";
+                }
+                out += "\n" + std::to_string(v.size()) + "\n(\n";
+                for (label x : v) out += std::to_string(x) + "\n";
+                return out + ")\n;";
+            };
+            for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+                const std::string& name = mesh.patches[p].name;
+                const std::string& type = extras.patches[p].type;
+                text += "    " + name + "\n    {\n";
+                if (type.rfind("nonConformal", 0) != 0) {
+                    text += "        type            polyFaces;\n    }\n";
+                    continue;
+                }
+                const std::vector<label> none;
+                const std::vector<label>* v = &none;
+                if (auto it = ncOf.find(name); it != ncOf.end())
+                    v = &couples[it->second.first].faces[static_cast<std::size_t>(it->second.second)];
+                text += type == "nonConformalMappedWall"
+                            ? std::string("        type            nonConformalMappedPolyFaces;\n")
+                            : "        type            nonConformalPolyFaces;\n        patchType       " + type + ";\n";
+                text += "        size            " + std::to_string(v->size()) + ";\n        value           " +
+                        labels(*v) + "\n    }\n";
             }
-            text += "        type            nonConformalPolyFaces;\n        patchType       " + type +
-                    ";\n        size            " + std::to_string(v->size()) + ";\n        value           " +
-                    labels(*v) + "\n    }\n";
+            text += "}\n" + io::fileFooter();
+            fs::create_directories(fvDir);
+            io::writeFileContents((fvDir / "polyFaces").string(), text, mwo.compress);
         }
-        text += "}\n" + io::fileFooter();
-        fs::create_directories(fvDir);
-        io::writeFileContents((fvDir / "polyFaces").string(), text, mwo.compress);
         std::cout << "End\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela createNonConformalCouples):\n" << e.what() << "\n";
