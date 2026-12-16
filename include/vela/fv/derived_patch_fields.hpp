@@ -93,6 +93,9 @@ private:
 // prghTotalPressure (total = true): p_rgh = p0 - 0.5 rho (1 - pos0(phi))
 // |U|^2 - rho (g.Cf - ghRef), keywords p0, U, phi, rho (defaults U, phi,
 // rho).
+// prghEntrainmentPressure (OpenFOAM 13, entrainment = true): p_rgh = p0 +
+// rho 0.5 negPart(Un) |Un| - rho (g.Cf - ghRef), Un = phi/magSf (keywords
+// p0, phi, rho).
 // phaseHydrostaticPressure: mixed, the hydrostatic value pRefValue +
 // rho g.(Cf - pRefPoint) weighted by the bounded phase fraction on the
 // patch, zero gradient elsewhere (OpenFOAM's
@@ -185,14 +188,15 @@ private:
 
 class PrghPressurePatchField : public MixedPatchField<scalar> {
 public:
-    PrghPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec, bool total = false);
+    PrghPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec, bool total = false,
+                           bool entrainment = false);
     bool initialValueFromFile() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
 private:
     Array<scalar> p_;
     std::string rhoName_, UName_, phiName_;
-    bool total_ = false;
+    bool total_ = false, entrainment_ = false;
 };
 
 // copiedFixedValue (reactingEulerFoam): the boundary values of another

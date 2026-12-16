@@ -632,6 +632,9 @@ private:
     void setCells();
     std::vector<std::string> fields_;
     std::string operation_, weightField_, region_;
+    // OpenFOAM 13 cell selection (cellZone <name|all>): the header's
+    // Selection line, empty for v1912's Region.
+    std::string selection_;
     std::vector<label> cells_;
     double scaleFactor_ = 1, volume_ = 0;
     long long nCells_ = 0;
