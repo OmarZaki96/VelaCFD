@@ -541,6 +541,13 @@ script = "tests/film/film_inlet_validation.sh"
 estimate = 8
 
 [[gate]]
+name = "injectedParticle"
+title = "injectedParticleInjection (sprayFoam, vofToLagrangian) against OpenFOAM"
+shard = "heat-b"
+script = "tests/lagrangian/injected_particle_validation.sh"
+estimate = 10
+
+[[gate]]
 name = "spray"
 title = "Spray (sprayFoam) validation against OpenFOAM"
 shard = "heat-b"

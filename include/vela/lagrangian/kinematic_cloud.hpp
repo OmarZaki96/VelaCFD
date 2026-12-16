@@ -406,7 +406,8 @@ private:
     // Injection models (InjectionModelList), in dictionary order.
     struct Injector {
         std::string name;
-        int type = 0;  // 0 manualInjection, 1 patchInjection, 2 coneNozzleInjection, 3 coneInjection (OF13)
+        int type = 0;  // 0 manualInjection, 1 patchInjection, 2 coneNozzleInjection, 3 coneInjection (OF13),
+                       // 4 injectedParticleInjection
         double SOI = 0, time0 = 0, timeStep0 = 0, massTotal = 0, volumeTotal = 0, delayedVolume = 0;
         double nParticleFixed = 1, minParticlesPerParcel = 1;
         int parcelBasis = 2;  // 0 mass, 1 number, 2 fixed
@@ -456,6 +457,13 @@ private:
         // Decomposed runs: cumulative triangle areas of the processors
         // (sumTriMagSf: 0, then up to and including each rank).
         std::vector<double> sumTriProc;
+        // injectedParticleInjection: the particles of an injectedParticle
+        // cloud sorted by their start of injection (relative to the first;
+        // positions, cells and diameters above), their velocities and
+        // volumes (d^3 pi/16, as v1912), the last particle injected.
+        std::vector<double> ipTime, ipVolume;
+        std::vector<Vec3> ipU;
+        label ipCurrent = -1;
     };
     void readInjector(const std::string& rel, const std::string& key, const io::Dictionary& d);
     void readFoundationCone(Injector& in, const std::string& rel, const io::Dictionary& d);
@@ -464,6 +472,7 @@ private:
     void readFoundationPatchInjection(Injector& in, const std::string& rel, const std::string& key,
                                       const io::Dictionary& d);
     void readConeNozzle(Injector& in, const std::string& rel, const io::Dictionary& d);
+    void readInjectedParticles(Injector& in, const std::string& rel, const io::Dictionary& d);
     // InjectionModel::findCellAtPosition (-1: not found).
     label findCellAtPosition(Vec3& p) const;
     double sampleSize(const Injector& in);
