@@ -24,6 +24,8 @@
 #             mesh rotating (solidBody rotatingMotion), to 0.05 s: tracking
 #             through moving tets, grad(k) on the moved mesh, positions of
 #             a non-colliding cloud written in the new geometry
+#   parallel  laminar plus facePostProcessing on 2 processors against
+#             OpenFOAM -parallel (MPIRUN overrides the launcher)
 #
 # Must-fail control: laminar with the Sutherland coefficient As changed by
 # 0.1% in the VelaCFD copy (the carrier viscosity); it must FAIL.
@@ -288,6 +290,61 @@ runOF "$WORK/restart"
 runVela "$WORK/restart_vela"
 compareCase restart 0.1
 python3 "$HERE/compare_post.py" "$WORK/restart" "$WORK/restart_vela" 0 2 || fail=1
+
+# Decomposed: the laminar case (all its cloud functions) plus two
+# facePostProcessing objects on faceZones (a plane the beads fall through
+# and the faces between the processors), on 2 processors (simple 2 1 1)
+# against OpenFOAM -parallel: each processor's parcels and tracks, the
+# reconstructed fields and cloud-function fields, and the post-processing
+# files the master gathers (patchPostProcessing, particleCollector,
+# facePostProcessing).
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+copyCase laminar parallel
+edit "$WORK/parallel/constant/kinematicCloudProperties" "s.replace('cloudFunctions\n{', '''cloudFunctions
+{
+    faces1 { type facePostProcessing; surfaceFormat none; resetOnWrite no; log yes; faceZones (plane split); }
+    faces2 { type facePostProcessing; surfaceFormat none; resetOnWrite yes; log yes; faceZones (split); }''', 1)"
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); delta 0.001; }\n' \
+    > "$WORK/parallel/system/decomposeParDict"
+(cd "$WORK/parallel" && decomposePar > log.decomposePar0 2>&1) || { echo "decomposePar failed"; exit 1; }
+python3 "$HERE/hopper_face_zones.py" "$WORK/parallel" "$WORK/parallel/processor0/constant/polyMesh"
+rm -rf "$WORK/parallel/processor"*
+copyCase parallel parallel_vela
+(cd "$WORK/parallel" && decomposePar > log.decomposePar 2>&1 &&
+    $MPIRUN -np 2 uncoupledKinematicParcelFoam -parallel > log.of 2>&1 < /dev/null &&
+    reconstructPar > log.reconstructPar 2>&1) || { echo "OpenFOAM -parallel failed"; tail "$WORK/parallel/log.of"; exit 1; }
+(cd "$WORK/parallel_vela" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+    $MPIRUN -np 2 "$BUILD/vela" -parallel -strict -case "$WORK/parallel_vela" > log.vela 2>&1 < /dev/null &&
+    "$BUILD/vela" reconstructPar > log.reconstructPar 2>&1) ||
+    { echo "vela -parallel failed"; tail -20 "$WORK/parallel_vela/log.vela"; exit 1; }
+ok=1
+for t in 0.05 0.1; do
+    for p in 0 1; do
+        echo "-- parallel, processor$p, t = $t"
+        python3 "$COMPARE" "$WORK/parallel/processor$p/$t/lagrangian/kinematicCloud" \
+            "$WORK/parallel_vela/processor$p/$t/lagrangian/kinematicCloud" "$TOL" || ok=0
+    done
+    python3 "$FIELDS" "$WORK/parallel/$t" "$WORK/parallel_vela/$t" 1e-12 U T p rho phi || ok=0
+done
+for p in 0 1; do
+    python3 "$HERE/compare_post.py" "$WORK/parallel/processor$p" "$WORK/parallel_vela/processor$p" 0 1 || ok=0
+done
+# reconstructPar gathers OpenFOAM's tracks clouds into the case (vela's
+# leaves them in the processor directories, compared above).
+rm -rf "$WORK/parallel"/0.*/lagrangian/kinematicCloudTracks
+python3 "$HERE/compare_post.py" "$WORK/parallel" "$WORK/parallel_vela" 0 100 || ok=0
+python3 "$HERE/compare_cloud_fn_fields.py" "$WORK/parallel" "$WORK/parallel_vela" 1e-12 8 || ok=0
+for f in faces1/0/facePostProcessing_plane.dat faces1/0/facePostProcessing_split.dat \
+    faces2/0/facePostProcessing_split.dat; do
+    cmp "$WORK/parallel/postProcessing/lagrangian/kinematicCloud/$f" \
+        "$WORK/parallel_vela/postProcessing/lagrangian/kinematicCloud/$f" || { echo "  $f differs"; ok=0; }
+done
+grep -q "^0.1	0.0[1-9]" "$WORK/parallel/postProcessing/lagrangian/kinematicCloud/faces1/0/facePostProcessing_plane.dat" ||
+    { echo "  facePostProcessing: no mass crossed the plane (the check would be empty)"; ok=0; }
+[ "$ok" = 1 ] && echo "== parallel: PASS" || { echo "== parallel: FAIL"; fail=1; }
 
 echo "-- must-fail control (Sutherland As changed by 0.1%)"
 if python3 "$COMPARE" "$WORK/laminar/0.1/lagrangian/kinematicCloud" "$WORK/control/0.1/lagrangian/kinematicCloud" \

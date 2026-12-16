@@ -2576,8 +2576,6 @@ void KinematicCloud::readProperties() {
             refuse("collisionModel", rel + ": collision model " + cm + " is not supported yet (none, pairCollision)");
         }
     }
-    if (const io::Dictionary* cf = dict.findDict("cloudFunctions"); cf && !cf->keys().empty() && parallel::active())
-        refuse("parallel", rel + ": cloud functions in decomposed (-parallel) runs are not supported yet");
     if (!transient_ && (collision_ || mppicCloud_))
         refuse("transient", rel + ": steady-state tracking of colliding or MPPIC clouds is not supported yet");
     // The cloud's random numbers start here: the cloud functions are built
@@ -3266,9 +3264,12 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
             trY_.resize(n * kTrackHits * (nYp > 0 ? nYp : 1));
         }
         const auto oid = P.origId.toHost();
+        const auto opr = P.origProc.toHost();
         std::vector<label> c0(static_cast<std::size_t>(n));
         for (label k = 0; k < n; ++k) {
-            const auto it = tracksFn_->count.find(oid[static_cast<std::size_t>(k)]);
+            // v1912 faceHitCounter_: by (origProc, origId), per processor.
+            const auto it =
+                tracksFn_->count.find(pairKey(opr[static_cast<std::size_t>(k)], oid[static_cast<std::size_t>(k)]));
             c0[static_cast<std::size_t>(k)] = it == tracksFn_->count.end() ? 0 : it->second;
         }
         trCount_.assign(c0);
@@ -4045,10 +4046,12 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         const auto cnt = trCount_.toHost();
         const auto nh = trN_.toHost();
         const auto oid = P.origId.toHost();
+        const auto opr = P.origProc.toHost();
         const auto tid = P.typeId.toHost();
         bool any = false;
         for (label k = 0; k < n; ++k) {
-            tracksFn_->count[oid[static_cast<std::size_t>(k)]] = cnt[static_cast<std::size_t>(k)];
+            tracksFn_->count[pairKey(opr[static_cast<std::size_t>(k)], oid[static_cast<std::size_t>(k)])] =
+                cnt[static_cast<std::size_t>(k)];
             any = any || nh[static_cast<std::size_t>(k)] > 0;
         }
         if (any) {
@@ -4067,6 +4070,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                     tracksFn_->samples.push_back(
                         rec[static_cast<std::size_t>(k) * kTrackHits + static_cast<std::size_t>(h)]);
                     tracksFn_->origId.push_back(oid[static_cast<std::size_t>(k)]);
+                    tracksFn_->origProc.push_back(opr[static_cast<std::size_t>(k)]);
                     tracksFn_->typeId.push_back(tid[static_cast<std::size_t>(k)]);
                     tracksFn_->mass0.push_back(m0[static_cast<std::size_t>(k)]);
                     const std::size_t slot = static_cast<std::size_t>(k) * kTrackHits + static_cast<std::size_t>(h);
@@ -7192,7 +7196,7 @@ bool postFieldSelected(const PatchPostProcessingFn& f, const std::string& name) 
 // writeProperties of the parcel types (particle, Kinematic, Thermo,
 // Reacting, ReactingMultiphase), names only for the header.
 std::string KinematicCloud::postRecord(const PatchPostProcessingFn& f, const PostHit& h, const scalar* Y, int nY,
-                                       label origId, label typeId, scalar mass0) const {
+                                       label origId, label typeId, scalar mass0, label origProc) const {
     // namesOnly when Y is null (the header).
     const bool names = Y == nullptr && nY < 0;
     const int prec = case_.control().writePrecision;
@@ -7246,7 +7250,6 @@ std::string KinematicCloud::postRecord(const PatchPostProcessingFn& f, const Pos
         }
         pos = vec(x);
     }
-    const std::string lbl0 = "0";
     prop("coordinates", names ? "" : "(" + num(s.y.a) + " " + num(s.y.b) + " " + num(s.y.c) + " " + num(s.y.d) + ")",
          4);
     prop("position", pos, 3);
@@ -7255,7 +7258,7 @@ std::string KinematicCloud::postRecord(const PatchPostProcessingFn& f, const Pos
     prop("tetPti", std::to_string(s.tetPt), 1);
     prop("facei", std::to_string(s.face), 1);
     prop("stepFraction", names ? "" : num(s.stepFraction), 1);
-    prop("origProc", lbl0, 1);
+    prop("origProc", std::to_string(origProc), 1);
     prop("origId", std::to_string(origId), 1);
     prop("active", std::to_string(h.active), 1);
     prop("typeId", std::to_string(typeId), 1);
@@ -7309,6 +7312,8 @@ void KinematicCloud::collectPostHits(const ParcelArrays& P) {
     const auto Yh = postHitY_.toHost();
     const auto oid = P.origId.toHost();
     const auto tid = P.typeId.toHost();
+    const auto oproc = P.origProc.toHost();
+    const std::string me = std::to_string(parallel::myRank());
     const std::vector<scalar> m0 = P.mass0.size() == n ? P.mass0.toHost() : std::vector<scalar>(n, 0);
     for (label i = 0; i < n; ++i) {
         const label c = cnt[static_cast<std::size_t>(i)];
@@ -7327,9 +7332,9 @@ void KinematicCloud::collectPostHits(const ParcelArrays& P) {
                 const std::size_t lp = static_cast<std::size_t>(it - f.patches.begin());
                 if (static_cast<label>(f.data[lp].size()) >= f.maxStored) continue;
                 f.times[lp].push_back(curTime_);
-                f.data[lp].push_back("0" + postRecord(f, h, y ? y : &none, nY, oid[static_cast<std::size_t>(i)],
-                                                      tid[static_cast<std::size_t>(i)],
-                                                      m0[static_cast<std::size_t>(i)]));
+                f.data[lp].push_back(me + postRecord(f, h, y ? y : &none, nY, oid[static_cast<std::size_t>(i)],
+                                                     tid[static_cast<std::size_t>(i)], m0[static_cast<std::size_t>(i)],
+                                                     oproc[static_cast<std::size_t>(i)]));
             }
         }
     }
@@ -7337,8 +7342,36 @@ void KinematicCloud::collectPostHits(const ParcelArrays& P) {
 
 void KinematicCloud::writePostFns(double time) {
     // PatchPostProcessing::write: <patch>.post per patch, sorted by time.
+    // Decomposed: the processors' entries gathered on the master in
+    // processor order (its own header line), which writes the file.
     const int prec = case_.control().writePrecision;
     for (PatchPostProcessingFn& f : postFns_) {
+        if (parallel::active()) {
+            for (std::size_t lp = 0; lp < f.patches.size(); ++lp) {
+                f.times[lp] = parallel::allGathervOf(f.times[lp]);
+                std::vector<char> bytes;
+                for (const std::string& line : f.data[lp]) {
+                    bytes.insert(bytes.end(), line.begin(), line.end());
+                    bytes.push_back('\0');
+                }
+                const std::vector<char> all = parallel::allGathervOf(bytes);
+                f.data[lp].clear();
+                std::size_t b = 0;
+                for (std::size_t e = 0; e < all.size(); ++e)
+                    if (all[e] == '\0') {
+                        f.data[lp].emplace_back(all.begin() + static_cast<std::ptrdiff_t>(b),
+                                                all.begin() + static_cast<std::ptrdiff_t>(e));
+                        b = e + 1;
+                    }
+            }
+            if (!parallel::master()) {
+                for (std::size_t lp = 0; lp < f.patches.size(); ++lp) {
+                    f.times[lp].clear();
+                    f.data[lp].clear();
+                }
+                continue;
+            }
+        }
         const std::string dir = case_.dir() + "/postProcessing/lagrangian/" + name_ + "/" + f.name + "/" +
                                 io::timeName(time, case_.control());
         std::filesystem::create_directories(dir);
@@ -7370,6 +7403,10 @@ void KinematicCloud::readFacePostProcessing(const std::string& name, const io::D
     if (f.surfaceFormat != "none" && f.surfaceFormat != "vtk")
         refuse("cloudFunctions", "cloud " + name_ + ": " + name + ": surfaceFormat " + f.surfaceFormat +
                                      " is not supported yet (vtk, none)");
+    if (f.surfaceFormat != "none" && parallel::active())
+        refuse("parallel", "cloud " + name_ + ": " + name + ": facePostProcessing surfaces (surfaceFormat " +
+                               f.surfaceFormat +
+                               ") in decomposed (-parallel) runs are not supported yet (surfaceFormat none)");
     if (const io::Dictionary* fo = fd.findDict("formatOptions"))
         if (const io::Dictionary* v = fo->findDict("vtk")) {
             f.ascii = v->getOrDefault<std::string>("format", "binary") == "ascii";
@@ -7378,7 +7415,7 @@ void KinematicCloud::readFacePostProcessing(const std::string& name, const io::D
     const double t0 = userToSeconds(io::startTimeDir(case_.dir(), case_.control()).value);
     f.timeOld = t0;
     io::MeshExtras extras;
-    const PolyMesh pmFull = io::readPolyMesh(io::polyMeshDir(case_.dir()), &extras, false);
+    const PolyMesh pmFull = io::readPolyMesh(io::polyMeshDir(case_.dataDir()), &extras, false);
     const PolyMesh& pm = mesh_.mesh();
     const std::vector<Vec3>& Sf = mesh_.geometry().faceAreas;
     for (const std::string& zn : fd.get<std::vector<std::string>>("faceZones")) {
@@ -7394,7 +7431,13 @@ void KinematicCloud::readFacePostProcessing(const std::string& name, const io::D
         z.massTotal.assign(nf, 0.0);
         z.massFlowRate.assign(nf, 0.0);
         for (std::size_t j = 0; j < nf; ++j) z.index.emplace(z.faces[j], static_cast<label>(j));
-        log_ << "        " << zn << " faces: " << nf << "\n";
+        std::size_t nfAll = nf;
+        if (parallel::active()) {
+            long long all = 0;
+            for (long long c : parallel::allGathervOf(std::vector<long long>{static_cast<long long>(nf)})) all += c;
+            nfAll = static_cast<std::size_t>(all);
+        }
+        log_ << "        " << zn << " faces: " << nfAll << "\n";
         double area = 0;
         for (label fi : z.faces) {
             if (fi >= pm.nInternalFaces()) {
@@ -7404,7 +7447,12 @@ void KinematicCloud::readFacePostProcessing(const std::string& name, const io::D
                     if (fi >= q.start && fi < q.start + q.size) pp = &q;
                 const io::PatchInfo* info =
                     pp ? &extras.patches[static_cast<std::size_t>(pp - pm.patches.data())] : nullptr;
-                if (info && (info->type == "cyclic" || info->type == "processor" || info->type == "cyclicAMI")) {
+                if (info && info->type == "processor") {
+                    // coupledPolyPatch::owner(): the lower processor.
+                    if (info->dict.getOrDefault<label>("myProcNo", 0) >
+                        info->dict.getOrDefault<label>("neighbProcNo", 0))
+                        continue;
+                } else if (info && (info->type == "cyclic" || info->type == "cyclicAMI")) {
                     if (info->type != "cyclic")
                         refuse("cloudFunctions", "cloud " + name_ + ": " + name + ": faceZone " + zn + " on a " +
                                                      info->type + " patch is not supported yet");
@@ -7439,13 +7487,19 @@ void KinematicCloud::readFacePostProcessing(const std::string& name, const io::D
             }
             z.offsets.push_back(static_cast<label>(z.conn.size()));
         }
-        if (f.log) {
+        if (parallel::active()) {
+            // returnReduce: the faces and the area of all processors.
+            const std::vector<double> a = parallel::allGathervOf(std::vector<double>{area});
+            area = 0;
+            for (double v : a) area += v;
+        }
+        if (f.log && parallel::master()) {
             const std::string dir = case_.dir() + "/postProcessing/lagrangian/" + name_ + "/" + name + "/" +
                                     io::timeName(t0, case_.control());
             std::filesystem::create_directories(dir);
             z.file = dir + "/facePostProcessing_" + zn + ".dat";
             std::ofstream os(z.file);
-            os << "# Source    : facePostProcessing\n# Face zone : " << zn << "\n# Faces     : " << nf
+            os << "# Source    : facePostProcessing\n# Face zone : " << zn << "\n# Faces     : " << nfAll
                << "\n# Area      : " << fmt(area, prec) << "\n# Time\tmass\tmassFlowRate\n";
         }
         f.zones.push_back(std::move(z));
@@ -7735,7 +7789,7 @@ void KinematicCloud::readParticleCollector(const std::string& name, const io::Di
     f.mass.assign(nf, 0.0);
     f.massTotal.assign(nf, 0.0);
     f.massFlowRate.assign(nf, 0.0);
-    if (f.log) {
+    if (f.log && parallel::master()) {
         // makeLogFile: <start>/particleCollector.dat with the geometry.
         const std::string dir =
             case_.dir() + "/postProcessing/lagrangian/" + name_ + "/" + name + "/" + io::timeName(t0, case_.control());
@@ -7864,9 +7918,27 @@ void KinematicCloud::writeCollectors(double time) {
         double sumT = 0, sumR = 0;
         std::ofstream os;
         if (!f.file.empty()) os.open(f.file, std::ios::app);
+        // Decomposed: Pstream::gatherList over the tree, so a processor
+        // sums the values of its subtree (ranks r .. r + 2^tz(r) - 1; the
+        // master all of them) in rank order.
+        std::vector<double> allT, allR;
+        long long sub0 = 0, sub1 = 1;
+        if (parallel::active()) {
+            allT = parallel::allGathervOf(f.massTotal);
+            allR = parallel::allGathervOf(f.massFlowRate);
+            const long long r = parallel::myRank(), np = parallel::nRanks();
+            sub0 = r;
+            sub1 = r == 0 ? np : std::min(np, r + (r & -r));
+        }
+        const auto procSum = [&](const std::vector<double>& all, std::size_t k, double own) {
+            if (!parallel::active()) return own;
+            double v = 0;
+            for (long long q = sub0; q < sub1; ++q) v += all[static_cast<std::size_t>(q) * nf + k];
+            return v;
+        };
         for (std::size_t k = 0; k < nf; ++k) {
-            tot[k] += f.massTotal[k];
-            rate[k] += f.massFlowRate[k];
+            tot[k] += procSum(allT, k, f.massTotal[k]);
+            rate[k] += procSum(allR, k, f.massFlowRate[k]);
             sumT += tot[k];
             sumR += rate[k];
             if (os) os << tn << "\t" << k << "\t" << fmt(tot[k], prec) << "\t" << fmt(rate[k], prec) << "\n";
@@ -7874,7 +7946,7 @@ void KinematicCloud::writeCollectors(double time) {
         // Info writes at writePrecision.
         log_ << "    sum(total mass) = " << fmt(sumT, prec) << "\n    sum(average mass flow rate) = " << fmt(sumR, prec)
              << "\n\n";
-        if (f.surfaceFormat == "vtk") {
+        if (f.surfaceFormat == "vtk" && parallel::master()) {
             const std::string dir = case_.dir() + "/postProcessing/lagrangian/" + name_ + "/" + f.name + "/" + tn;
             std::filesystem::create_directories(dir);
             std::vector<label> conn, offsets;
@@ -7922,9 +7994,13 @@ void KinematicCloud::writeFaceFns(double time) {
             }
         log_ << "facePostProcessing output:\n";
         for (auto& z : f.zones) {
+            // Decomposed: the processors' per-face values gathered on the
+            // master in processor order and summed there.
+            const std::vector<double> mt = parallel::active() ? parallel::allGathervOf(z.massTotal) : z.massTotal;
+            const std::vector<double> mr = parallel::active() ? parallel::allGathervOf(z.massFlowRate) : z.massFlowRate;
             double sm = 0, sr = 0;
-            for (double v : z.massTotal) sm += v;
-            for (double v : z.massFlowRate) sr += v;
+            for (double v : mt) sm += v;
+            for (double v : mr) sr += v;
             log_ << "    " << z.name << ": total mass = " << fmt(sm, prec)
                  << "; average mass flow rate = " << fmt(sr, prec) << "\n";
             if (!z.file.empty()) {
@@ -7949,6 +8025,17 @@ void KinematicCloud::writeFaceFns(double time) {
     }
 }
 
+std::string KinematicCloud::particleCountEntries() const {
+    // Cloud::writeCloudUniformProperties: every processor's particle count
+    // (listCombineGather + scatter), one processorN dictionary each.
+    std::vector<long long> n{static_cast<long long>(*origCounter_)};
+    if (parallel::active()) n = parallel::allGathervOf(n);
+    std::string o;
+    for (std::size_t i = 0; i < n.size(); ++i)
+        o += "processor" + std::to_string(i) + "\n{\n    particleCount   " + std::to_string(n[i]) + ";\n}\n\n";
+    return o;
+}
+
 void KinematicCloud::writeTracks(double time) {
     // ParticleTracks::write: "<cloud>Tracks", a bare clone of the cloud
     // holding the samples (the cloud's own fields), then cleared when
@@ -7957,7 +8044,7 @@ void KinematicCloud::writeTracks(double time) {
     const int prec = case_.control().writePrecision;
     const std::string tn = io::timeName(time, case_.control());
     const std::string cname = name_ + "Tracks";
-    const std::string dir = case_.dir() + "/" + tn;
+    const std::string dir = case_.dataDir() + "/" + tn;
     const std::string loc = tn + "/lagrangian/" + cname;
     const std::string out = dir + "/lagrangian/" + cname;
     const std::string cls = reacting_.kind == CloudKind::kinematic ? "Cloud<basicKinematicParcel>"
@@ -8023,7 +8110,7 @@ void KinematicCloud::writeTracks(double time) {
         writeList(out + "/tTurb", "scalarField", loc, "tTurb", tT, sc);
         writeList(out + "/UTurb", "vectorField", loc, "UTurb", UT, vec);
         writeList(out + "/origId", "labelField", loc, "origId", f.origId, lb);
-        writeList(out + "/origProcId", "labelField", loc, "origProcId", std::vector<label>(np, 0), lb);
+        writeList(out + "/origProcId", "labelField", loc, "origProcId", f.origProc, lb);
         writeList(out + "/typeId", "labelField", loc, "typeId", f.typeId, lb);
         writeList(out + "/active", "labelField", loc, "active", act, lb);
         if (reacting_.kind != CloudKind::kinematic) {
@@ -8060,11 +8147,13 @@ void KinematicCloud::writeTracks(double time) {
     std::filesystem::create_directories(udir);
     std::ofstream os(udir + "/cloudProperties");
     header(os, "dictionary", tn + "/uniform/lagrangian/" + cname, "cloudProperties");
-    os << "geometry        coordinates;\n\nprocessor0\n{\n    particleCount   " << *origCounter_
-       << ";\n}\n\n\n// ************************************************************************* //\n";
+    os << "geometry        coordinates;\n\n"
+       << particleCountEntries()
+       << "\n// ************************************************************************* //\n";
     if (f.resetOnWrite) {
         f.samples.clear();
         f.origId.clear();
+        f.origProc.clear();
         f.typeId.clear();
         f.mass0.clear();
         f.Y.clear();
@@ -8487,8 +8576,9 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
     {
         std::ofstream os(udir + "/cloudProperties");
         header(os, "dictionary", uloc, "cloudProperties");
-        os << "geometry        coordinates;\n\nprocessor0\n{\n    particleCount   " << *origCounter_
-           << ";\n}\n\n\n// ************************************************************************* //\n";
+        os << "geometry        coordinates;\n\n"
+           << particleCountEntries()
+           << "\n// ************************************************************************* //\n";
     }
     {
         std::ofstream os(udir + "/" + name_ + "OutputProperties");

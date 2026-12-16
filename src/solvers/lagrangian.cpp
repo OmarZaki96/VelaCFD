@@ -157,7 +157,7 @@ void IcoUncoupledKinematicParcelSolver::moveMeshAndCloudGeometry() {
     trackMesh_->movePoints(oldPoints);
     updateAmiCrossing();
     if (pointInterp_) {
-        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
+        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_, &case_.meshExtras());
         if (rhoP_.size()) pointInterp_->interpolate(rho_->internal(), rho_->boundary(), rhoP_);
         if (UP_.size()) pointInterp_->interpolate(U_->internal(), U_->boundary(), UP_);
         if (muP_.size()) pointInterp_->interpolate(mu_->internal(), mu_->boundary(), muP_);
@@ -257,8 +257,6 @@ UncoupledKinematicParcelSolver::UncoupledKinematicParcelSolver(const std::string
           return s;
       }()) {
     const fv::FvContext& ctx = *ctx_;
-    if (parallel::active())
-        io::refuse("parallel", "Lagrangian clouds in decomposed (-parallel) runs are not supported yet");
     readGravity();
     (void)case_.fvSolution().findDict("solvers");
     log_ << "Reading thermophysical properties\n\n";
@@ -311,7 +309,7 @@ UncoupledKinematicParcelSolver::UncoupledKinematicParcelSolver(const std::string
     }
     cloud_->readRestart(case_.dir() + "/" + startTimeName_);
     if (cloud_->needsPointValues("rho") || cloud_->needsPointValues("U") || cloud_->needsPointValues("mu")) {
-        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
+        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_, &case_.meshExtras());
         if (cloud_->needsPointValues("U") && pointInterp_->hasConstraintPatches())
             io::refuse("interpolationSchemes",
                        "cellPoint interpolation of U on a mesh with symmetry or wedge patches (point constraints) "
@@ -340,7 +338,7 @@ void UncoupledKinematicParcelSolver::moveMeshAndCloudGeometry() {
     setAmiCrossing(*polyMesh_, *mesh_, *trackMesh_);
     if (pointInterp_) {
         const fv::volScalarField& mu = thermo_->mu();
-        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
+        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_, &case_.meshExtras());
         if (rhoP_.size()) pointInterp_->interpolate(rho_->internal(), rho_->boundary(), rhoP_);
         if (UP_.size()) pointInterp_->interpolate(U_->internal(), U_->boundary(), UP_);
         if (muP_.size()) pointInterp_->interpolate(mu.internal(), mu.boundary(), muP_);

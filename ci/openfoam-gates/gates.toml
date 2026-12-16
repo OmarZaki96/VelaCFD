@@ -636,7 +636,7 @@ name = "uncoupledKinematic"
 title = "Kinematic cloud in a compressible flow (uncoupledKinematicParcelFoam) validation against OpenFOAM"
 shard = "solvers-2"
 script = "tests/lagrangian/uncoupled_kinematic_validation.sh"
-estimate = 150
+estimate = 190
 
 [[gate]]
 name = "kinematicDyM"

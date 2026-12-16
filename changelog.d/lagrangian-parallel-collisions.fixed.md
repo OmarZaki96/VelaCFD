@@ -1,1 +1,2 @@
 - Decomposed clouds: parcels moving to another processor now carry their turbulent dispersion and combustion state (`UTurb`, `tTurb`, `canCombust`); the MPPIC summary's volume-fraction extremes and dense parcel count are those of the whole cloud.
+- Decomposed clouds write every processor's `particleCount` in `uniform/lagrangian/<cloud>/cloudProperties`, and particleTracks write to the processor directories with the parcels' `origProcId`.

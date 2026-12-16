@@ -112,9 +112,9 @@ struct ParticleTracksFn {
     std::string name;
     label interval = 1, maxSamples = 0;
     bool resetOnWrite = true;
-    std::unordered_map<label, label> count;
+    std::unordered_map<long long, label> count;  // by pairKey(origProc, origId)
     std::vector<PostHit> samples;
-    std::vector<label> origId, typeId;
+    std::vector<label> origId, origProc, typeId;
     std::vector<scalar> mass0, Y;  // Y: nY per sample
 };
 
@@ -809,8 +809,9 @@ private:
     void writeFnsAtWrite(double time);
     void collectPostHits(const ParcelArrays& P);
     std::string postRecord(const PatchPostProcessingFn& f, const PostHit& h, const scalar* Y, int nY, label origId,
-                           label typeId, scalar mass0) const;
+                           label typeId, scalar mass0, label origProc = 0) const;
     void writePostFns(double time);
+    std::string particleCountEntries() const;
     std::unique_ptr<ParticleTracksFn> tracksFn_;
     int trackSlots_ = 8;
     Array<label> trCount_, trN_;

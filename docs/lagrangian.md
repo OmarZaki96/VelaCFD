@@ -163,6 +163,21 @@ those matching `fields`), under a header naming them, as OpenFOAM v1912
 thermo and reacting (single or multiphase) clouds; colliding, MPPIC and
 heterogeneous clouds and sprays with child parcels refuse them for now.
 
+In decomposed runs the cloud functions behave as OpenFOAM v1912's: the
+master gathers the processors' `patchPostProcessing` samples (processor
+order, then sorted by time) and writes the `.post` files under its own
+header; `particleCollector` and `facePostProcessing` totals are summed
+over the processors and only the master writes the `.dat` files and
+collector surfaces (each processor stores the sums of its processor
+subtree in its `OutputProperties`, as `gatherList` leaves them); the
+field-writing functions write each processor's fields; `particleTracks`
+counts face crossings per processor by (origProc, origId) and writes each
+processor's samples in its own directory. `facePostProcessing` surfaces
+(`surfaceFormat` other than `none`) are refused in decomposed runs for
+now. The `parallel` case of
+`tests/lagrangian/uncoupled_kinematic_validation.sh` checks all of these
+against OpenFOAM `-parallel`.
+
 `particleTracks` cloud functions sample each parcel at every
 `trackInterval`-th face it crosses (at most `maxSamples` samples per parcel,
 counted over the run) and write the samples at each write time as the
@@ -235,8 +250,9 @@ is constructed but never solved; `stochasticDispersionRAS` and
 `epsilon` as read (kEpsilon family) or `epsilon = betaStar k omega`
 (kOmegaSST). `rho`, `p`, `T`, the mass flux `phi` (`linearInterpolate(rho
 U) & Sf`) and the turbulence fields are written unchanged, as OpenFOAM
-does. Not supported: `rhoThermo`, multi-component mixtures, other
-dispersion models and `-parallel`.
+does. Not supported: `rhoThermo`, multi-component mixtures and other
+dispersion models. Decomposed runs (`-parallel`) are supported, cloud
+functions included (see below).
 
 ## reactingHeterogenousParcelFoam cases
 

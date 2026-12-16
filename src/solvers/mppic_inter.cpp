@@ -99,7 +99,7 @@ MPPICInterSolver::MPPICInterSolver(const std::string& caseDir, std::ostream& log
     cloud_->setAlphac(&alphac_->internal());
     if (cloud_->needsPointValues("rho") || cloud_->needsPointValues("U") || cloud_->needsPointValues("mu") ||
         cloud_->needsPointValues("gradAlpha")) {
-        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
+        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_, &case_.meshExtras());
         if (pointInterp_->hasConstraintPatches())
             io::refuse("interpolationSchemes",
                        "cellPoint interpolation on a mesh with wedge patches is not supported yet");
