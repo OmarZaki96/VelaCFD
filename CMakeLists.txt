@@ -415,6 +415,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_hook_up.cpp
   src/utilities/modify_mesh.cpp
   src/utilities/select_cells.cpp
+  src/utilities/surface_cell_classification.cpp
   src/utilities/surface_inflate.cpp
   src/utilities/surface_split_non_manifolds.cpp
   src/utilities/surface_coarsen.cpp
