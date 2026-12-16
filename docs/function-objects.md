@@ -102,8 +102,8 @@ reported as an `ignored` notice (an error with `-strict`); keywords of the
 implemented ones that VelaCFD does not know are reported as `unread`, like
 any other case setting ([notices](solvers.md#notices-and-refusals)).
 `libs` is accepted, `region` must be the default region, and options that
-would change the computed numbers (`porosity`, force bins, scalarTransport
-`fvOptions` in compressible solvers) stop the run with a named `unsupported
+would change the computed numbers (scalarTransport `fvOptions` in
+compressible solvers, for example) stop the run with a named `unsupported
 [...]` error. `#includeFunc` entries are still ignored with a warning.
 
 ## forces and forceCoeffs
@@ -125,9 +125,31 @@ the coefficients are the force components over 0.5 rhoInf magUInf^2 Aref
 (moments also over `lRef`), and Cd(f) = Cd/2 + CmRoll, Cs(f) = Cs/2 +
 CmYaw, Cl(f) = Cl/2 + CmPitch (r with a minus sign). Both write their
 tables every time they execute, whatever the write control (OpenFOAM v1912
-behaviour). Not supported: `porosity`, force bins (`binData` with `nBin` >
-1) and `directForceDensity` in `forceCoeffs`; they stop the run with an
-error.
+behaviour). `directForceDensity` in `forceCoeffs` is not supported and
+stops the run with an error.
+
+`porosity on` adds the force of each porosity model (fvOptions
+`explicitPorositySource`, porousSimpleFoam's `porosityProperties` zones;
+DarcyForchheimer, fixedCoeff and powerLaw) on the fluid in its cells,
+V (Cd & U) with Cd = mu D + rho |U| F as v1912's porosityModel::force, rho
+and mu being rhoInf and rhoInf nu in the incompressible solvers and the
+density and viscosity fields in compressible ones; moments about `CofR`
+from the cell centres. The tables then get a porous column and the log a
+`Porous` line, and the totals and coefficients include it.
+
+`binData` with `nBin` > 1 (`direction`, `cumulative`, optional `min` and
+`max`) splits the forces into bins along `direction` from the face (and
+porous cell) centres: by default from the smallest centre to 1.0001 times
+the extent, as v1912. forces writes `forceBin.dat` and `momentBin.dat`,
+forceCoeffs `CdBin.dat` ... `CmYawBin.dat`, with v1912's headers (bin
+end points) and cumulative sums when asked.
+
+`writeFields true`: forces writes `<name>:force` and `<name>:moment`
+(patch face values of the selected patches, porous cell values, zero
+elsewhere), forceCoeffs only `<name>:forceCoeff` and `<name>:momentCoeff`
+(the same over Aref pDyn and Aref lRef pDyn), at its write times as v1912.
+Refused in decomposed runs. Both objects set v1912's results (Cd, ...,
+`normalForce`, ...) for runTimeControl's average condition.
 
 `directForceDensity yes` (forces): the force per area is the vector field
 `fD` (keyword `fD`, default `fD`), as written by dsmcFoam: normal force
@@ -135,8 +157,7 @@ Sf/|Sf| (Sf & fD) (reported as pressure), tangential |Sf| fD - normal
 (reported as viscous). `p`, `U`, `rho`, `rhoInf` and `pRef` are then not
 used. As in v1912, the `fDName` keyword of the dsmcFoam tutorials is not
 read either: those tutorials integrate the instantaneous `fD`, not
-`fDMean`. `writeFields
-yes` is reported as ignored.
+`fDMean`.
 
 In the compressible solvers (rhoSimpleFoam, rhoPimpleFoam) the pressure is
 in Pa and the viscous stress is the compressible model's devRhoReff, as in
@@ -725,6 +746,22 @@ each group, and each condition without one, ends the run on its own.
   Checked from time index 2.
 - `maxDuration`: `duration` in whole seconds of wall time.
 - `minTimeStep`: `minValue` (deltaT below it).
+- `average`: `functionObject`, `fields` (its results, such as forceCoeffs'
+  `Cd`), `tolerance`, optional `window` with `windowType` (none, approximate
+  or exact) and `nIterStartUp` (10): holds once every result is within
+  `tolerance` of its time average, after `nIterStartUp` + 1 calls. The
+  averages follow v1912 exactly, including its approximate window (whose
+  total time grows twice per step) and its exact-window sum. A restart
+  whose start time holds the object's state is refused (unless
+  `resetOnRestart`).
+
+`satisfiedAction setTrigger` with `trigger` sets the function objects'
+trigger index instead of ending the run (it only grows; the control then
+stops), and any function object with `triggerStart` (optional `triggerEnd`)
+and `controlMode` trigger, timeOrTrigger or timeAndTrigger runs according
+to it from the same time step, as v1912. The index is written as
+`triggerIndex` in `uniform/functionObjects/functionObjectProperties` and
+read back on a restart. `nWriteStep` is refused.
 
 The time index counts from the case's first time, so a restarted run checks
 from its first step. Other condition types are refused.

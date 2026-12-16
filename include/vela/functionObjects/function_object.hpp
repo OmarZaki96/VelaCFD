@@ -21,6 +21,7 @@
 #include <fstream>
 #include <functional>
 #include <iosfwd>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -40,6 +41,7 @@ class Chemistry;
 namespace vela::fv {
 struct OptionsHost;
 class FvOptions;
+class FvOption;
 }  // namespace vela::fv
 
 namespace vela::lagrangian {
@@ -167,6 +169,9 @@ public:
     // The solver's own fvOptions (OpenFOAM 13 function objects apply the
     // case's fvModels: scalarTransport's fvModels.source(s)); null when none.
     virtual fv::FvOptions* caseOptions() const { return nullptr; }
+    // The porosity models of the run (fvOptions explicitPorositySource and
+    // porousSimpleFoam's porosityProperties zones), for forces' porosity.
+    virtual std::vector<const fv::FvOption*> porosityModels() const;
     // Two-phase solvers: the mixture's laminar kinematic viscosity field
     // (the incompressible mixture turbulence model's nu()); null otherwise.
     virtual const fv::volScalarField* mixtureNu() const { return nullptr; }
@@ -210,6 +215,10 @@ public:
     std::map<std::string, StoredSurface> functionObjectSurfaces;
     // The function objects by name, for the ones that read others' results.
     std::map<std::string, const FunctionObject*> functionObjectsByName;
+    // OpenFOAM's function-object trigger index (state triggerIndex, set by
+    // runTimeControl's setTrigger; labelMin until then): objects with
+    // controlMode trigger run while it is within [triggerStart, triggerEnd].
+    long long triggerIndex = std::numeric_limits<int>::min();
 
     // Linear solver for a field (fvSolution/solvers) and solver-line logging
     // (also recorded for solverInfo/residuals).

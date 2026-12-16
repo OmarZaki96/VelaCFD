@@ -814,6 +814,13 @@ script = "tests/multiphase/vof_function_objects_openfoam_validation.sh"
 estimate = 40
 
 [[gate]]
+name = "porosityForces"
+title = "forces/forceCoeffs porosity, bins and fields, runTimeControl triggers validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/functionObjects/porosity_forces_validation.sh"
+estimate = 3
+
+[[gate]]
 name = "activeBaffle"
 title = "Active baffles (activeBaffleVelocity, activePressureForceBaffleVelocity) against OpenFOAM"
 shard = "solvers-2"

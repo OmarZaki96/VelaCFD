@@ -49,16 +49,20 @@ public:
     void releaseMesh() override;
     void attachMesh() override;
 
-    Vec3 pressureForce() const { return forceP_; }
-    Vec3 viscousForce() const { return forceV_; }
-    Vec3 pressureMoment() const { return momentP_; }
-    Vec3 viscousMoment() const { return momentV_; }
+    void write() override;
 
 private:
     void setFaces();
     void calculate();
+    void distribute();
+    void addPorosity();
+    void initialiseBins(const std::vector<Vec3>& porousCentres);
+    label bin(const Vec3& d) const;
     void writeForces();
+    void writeBins();
     void writeCoefficients();
+    io::FieldData vectorFieldData(const std::string& name, const std::vector<Vec3>& cells,
+                                  const std::vector<Vec3>& faces, const io::DimensionSet& dims) const;
 
     bool coeffs_;
     std::vector<label> patches_;
@@ -80,6 +84,21 @@ private:
     Array<scalar> work_;  // device: per-face contributions, 12 per face
     Vec3 forceP_{}, forceV_{}, momentP_{}, momentV_{};
     bool headerWritten_[2] = {false, false};
+    // porosity: the forces of the porosity models on the fluid in their
+    // cells. Bins (binData nBin > 1) along binDir_ from binMin_ by binDx_;
+    // force_[k][bin] and moment_[k][bin], k = pressure, viscous, porous.
+    bool porosity_ = false;
+    label nBin_ = 1;
+    scalar binMin_ = 0, binMax_ = 0, binDx_ = 0;
+    bool binMinSet_ = false, binMaxSet_ = false;
+    Vec3 binDir_{1, 0, 0};
+    bool binCumulative_ = false, binsReady_ = false, warnedNoPorosity_ = false;
+    bool binHeaders_[2] = {false, false}, coeffBinHeaders_[6] = {false, false, false, false, false, false};
+    std::vector<Vec3> force_[3], moment_[3];
+    // writeFields: force and moment per cell (porous zones) and boundary
+    // face (the patches), OpenFOAM's <name>:force and <name>:moment.
+    bool writeFields_ = false;
+    std::vector<Vec3> fieldForceCells_, fieldForceFaces_, fieldMomentCells_, fieldMomentFaces_;
 };
 
 // scalarTransport: a passive scalar s (field name `field`, default "s")
@@ -1041,9 +1060,22 @@ private:
         std::vector<std::string> fields;
         double value = 0;
         bool maximum = false;
+        // average: the results `fields` of function object `functionObject`
+        // averaged over time (window none, approximate or exact).
+        std::string functionObject;
+        double window = -1;
+        int windowType = 0;  // 0 none, 1 approximate, 2 exact
+        long long nIterStartUp = 10, iter = -1;
+        std::vector<double> totalTime;
+        std::vector<std::vector<double>> mean;                       // per field
+        std::vector<std::vector<double>> windowTimes;                // per field (exact)
+        std::vector<std::vector<std::vector<double>>> windowValues;  // per field (exact)
     };
+    bool applyAverage(Condition& c, std::string& detail);
     std::vector<Condition> conditions_;
     double wall0_ = 0;
+    bool active_ = true, setTrigger_ = false;
+    long long trigger_ = 0;
 };
 
 // readFields: loads fields from the start time directory and registers
