@@ -10,7 +10,8 @@
 # tests/utilities/data/createNonConformalCouples13; CI has no OpenFOAM 13).
 # Cases from make_create_non_conformal_couples13_cases.py: a curved 3-D
 # interface with uncovered parts (two-patch form), a 2-D binary case
-# (-noOverwrite) and two couples from createNonConformalCouplesDict.
+# (-noOverwrite), two couples from createNonConformalCouplesDict and a
+# sector with a plain and a rotational couple.
 #
 # After blockMesh and createNonConformalCouples the case's files (from
 # their FoamFile line on) and the log from "Create time" on (the line with
@@ -30,7 +31,7 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/createNonConformalCouples13"
-CASES="curved slab2d dict"
+CASES="curved slab2d dict rotational"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 V=("$BUILD/vela")

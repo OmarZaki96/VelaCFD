@@ -90,7 +90,44 @@ struct Patch {
 // `faces` in mesh point labels; `points` the mesh points.
 Patch makePatch(const std::vector<std::vector<label>>& faces, const std::vector<V3>& points);
 
-// intersection patchToPatch (single process, no transformation).
+// OpenFOAM 13's transformer (rotation and/or translation, no scaling):
+// position x -> T & x + t.
+struct Transformer {
+    bool rotates = false, translates = false;
+    double T[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};  // row major
+    V3 t{};
+    V3 dotT(const V3& v) const {
+        return {T[0] * v.x + T[1] * v.y + T[2] * v.z, T[3] * v.x + T[4] * v.y + T[5] * v.z,
+                T[6] * v.x + T[7] * v.y + T[8] * v.z};
+    }
+    V3 dotInvT(const V3& v) const {  // T^T & v
+        return {T[0] * v.x + T[3] * v.y + T[6] * v.z, T[1] * v.x + T[4] * v.y + T[7] * v.z,
+                T[2] * v.x + T[5] * v.y + T[8] * v.z};
+    }
+    V3 transformPosition(const V3& p) const {
+        if (translates && !rotates) return p + t;
+        if (!translates && rotates) return dotT(p);
+        if (translates && rotates) return dotT(p) + t;
+        return p;
+    }
+    V3 invTransform(const V3& v) const { return rotates ? dotInvT(v) : v; }
+    V3 invTransformPosition(const V3& p) const {
+        if (translates && !rotates) return p - t;
+        if (!translates && rotates) return dotInvT(p);
+        if (translates && rotates) return dotInvT(p - t);
+        return p;
+    }
+};
+// cyclicTransform: a rotation by `angleRad` about the axis (normalised)
+// through `centre`, or a translation by `separation`.
+Transformer rotationTransformer(const V3& axis, const V3& centre, double angleRad);
+Transformer translationTransformer(const V3& separation);
+
+// The patch with every point moved by `tr` (its geometry recomputed).
+Patch transformedPatch(const Patch& p, const Transformer& tr);
+
+// intersection patchToPatch (single process).
+
 class Intersection {
 public:
     std::vector<std::vector<label>> srcLocalTgtFaces, tgtLocalSrcFaces;
@@ -101,8 +138,11 @@ public:
     // patchToPatch::update: prints OpenFOAM 13's log (indent: the current
     // indentation) and throws std::runtime_error for what is not handled
     // (self-intersecting faces).
+    // `tgtToSrc` (may be null) moves the target onto the source; `tName`
+    // is its log description (cyclicTransform::str).
     void update(const Patch& src, const std::vector<V3>& srcPointNormals, const Patch& tgt, const std::string& srcName,
-                const std::string& tgtName, std::ostream& log, const std::string& indent);
+                const std::string& tgtName, std::ostream& log, const std::string& indent,
+                const Transformer* tgtToSrc = nullptr, const std::string& tName = "");
 
 private:
     bool intersectFaces(const Patch& src, const std::vector<V3>& srcN, const Patch& tgt, label srcFacei,

@@ -13,8 +13,10 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <iomanip>
 #include <iostream>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -100,12 +102,81 @@ Stats stats(const std::vector<double>& v) {
 struct CoupleSpec {
     std::array<std::string, 2> patches, names;
     std::string moveUpdate = "always";
+    // cyclicTransform: none, rotational (axis normalised, angle in radians)
+    // or translational.
+    std::string transformType = "none";
+    V3 axis{}, centre{}, separation{};
+    double angle = 0;
 };
+
+constexpr double kPi = 3.14159265358979323846;
+// unitDegrees: degrees -> radians multiplies by pi/180.
+constexpr double kDegToRad = kPi / 180;
+
+std::string numberText(double v, int precision) {
+    std::ostringstream os;
+    os << std::setprecision(precision) << v;
+    return os.str();
+}
+std::string vectorText(const V3& v, int precision) {
+    return "(" + numberText(v.x, precision) + " " + numberText(v.y, precision) + " " + numberText(v.z, precision) + ")";
+}
+
+// cyclicTransform::write entries (precision 16) for side `owner`, whose
+// transform is the couple's (owner) or its inverse.
+std::vector<std::pair<std::string, std::string>> transformEntries(const CoupleSpec& c, bool owner) {
+    std::vector<std::pair<std::string, std::string>> e = {{"transformType", c.transformType}};
+    if (c.transformType == "rotational") {
+        e.emplace_back("rotationAxis", vectorText(c.axis, 16));
+        e.emplace_back("rotationCentre", vectorText(c.centre, 16));
+        e.emplace_back("rotationAngle", numberText((owner ? c.angle : -c.angle) / kDegToRad, 16));
+    } else if (c.transformType == "translational") {
+        e.emplace_back("separation", vectorText(owner ? c.separation : -c.separation, 16));
+    }
+    return e;
+}
+
+// cyclicTransform::str: the transformation in the intersection log.
+std::string transformStr(const CoupleSpec& c) {
+    if (c.transformType == "rotational")
+        return "axis=" + vectorText(c.axis, 6) + ", centre=" + vectorText(c.centre, 6) +
+               ", angle=" + numberText(c.angle / kDegToRad, 6);
+    if (c.transformType == "translational") return "separation=" + vectorText(c.separation, 6);
+    return "";
+}
+
+nc13::Transformer transformerOf(const CoupleSpec& c) {
+    if (c.transformType == "rotational") return nc13::rotationTransformer(c.axis, c.centre, c.angle);
+    if (c.transformType == "translational") return nc13::translationTransformer(c.separation);
+    return {};
+}
 
 std::string wordOf(const io::Dictionary& d, const std::string& key, const std::string& where) {
     const io::TokenList& t = d.lookupStream(key);
     if (t.size() != 1 || !t[0].isWord()) throw std::runtime_error(where + ": " + key + " is not a word");
     return t[0].text;
+}
+
+V3 vectorOf(const io::Dictionary& d, const std::string& key, const std::string& where) {
+    std::vector<double> v;
+    for (const io::Token& t : d.lookupStream(key)) {
+        if (t.isPunct('(') || t.isPunct(')')) continue;
+        if (t.isLabel())
+            v.push_back(static_cast<double>(t.labelValue));
+        else if (t.type == io::Token::Type::Scalar)
+            v.push_back(t.scalarValue);
+        else
+            throw std::runtime_error(where + ": " + key + " is not a vector");
+    }
+    if (v.size() != 3) throw std::runtime_error(where + ": " + key + " is not a vector");
+    return V3{v[0], v[1], v[2]};
+}
+
+double scalarOf(const io::Dictionary& d, const std::string& key, const std::string& where) {
+    const io::TokenList& t = d.lookupStream(key);
+    if (t.size() != 1 || !(t[0].isLabel() || t[0].type == io::Token::Type::Scalar))
+        io::refuse(kTool, where + ": " + key + " with units or an expression");
+    return t[0].isLabel() ? static_cast<double>(t[0].labelValue) : t[0].scalarValue;
 }
 
 std::array<std::string, 2> wordPair(const io::Dictionary& d, const std::string& key, const std::string& where) {
@@ -139,10 +210,9 @@ std::vector<CoupleSpec> readCoupleSpecs(const io::Dictionary& top, const std::st
             if (k == "patches" || k == "owner" || k == "neighbour" || k == "names" || k == "moveUpdate" ||
                 k == "region" || k == "type")
                 continue;
-            if (k == "transform" || k == "transformType") {
-                if (wordOf(d, k, where) != "none") io::refuse(kTool, where + ": transformed couples");
+            if (k == "transform" || k == "transformType" || k == "rotationAxis" || k == "rotationCentre" ||
+                k == "rotationAngle" || k == "separation" || k == "separationVector")
                 continue;
-            }
             io::refuse(kTool, where + ": the " + k + " entry");
         }
         if (d.found("regions")) io::refuse(kTool, where + ": couples between regions");
@@ -178,6 +248,23 @@ std::vector<CoupleSpec> readCoupleSpecs(const io::Dictionary& top, const std::st
                 c.names[static_cast<std::size_t>(side)] =
                     sd->found("name") ? wordOf(*sd, "name", where)
                                       : e->keyword() + "_on_" + c.patches[static_cast<std::size_t>(side)];
+            }
+        }
+        // cyclicTransform(dict, true): transformType (or transform), none by default.
+        {
+            const char* tk = d.found("transformType") ? "transformType" : d.found("transform") ? "transform" : nullptr;
+            c.transformType = tk ? wordOf(d, tk, where) : "none";
+            if (c.transformType == "rotational") {
+                c.axis = nc13::normalised(vectorOf(d, "rotationAxis", where));
+                c.centre = vectorOf(d, "rotationCentre", where);
+                if (!d.found("rotationAngle")) io::refuse(kTool, where + ": a rotation without rotationAngle");
+                c.angle = scalarOf(d, "rotationAngle", where) * kDegToRad;
+            } else if (c.transformType == "translational") {
+                const char* sk = d.found("separation") ? "separation" : "separationVector";
+                if (!d.found(sk)) io::refuse(kTool, where + ": a translation without separation");
+                c.separation = vectorOf(d, sk, where);
+            } else if (c.transformType != "none") {
+                io::refuse(kTool, where + ": transformType " + c.transformType);
             }
         }
         if (d.found("moveUpdate")) {
@@ -642,11 +729,14 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
                 meshPointNormal[ob.meshPoints[q]] = pn[q] / (nc13::mag(pn[q]) + nc13::kVSmall);
         }
 
-        for (const CoupleSpec& c : specs)
+        for (const CoupleSpec& c : specs) {
             std::cout << "Adding nonConformalCyclic interfaces between patches: \n    (" << c.patches[0] << ' '
                       << c.patches[1] << ")\nIn regions: \n    (" << regionName << ' ' << regionName
-                      << ")\nNamed:\n    (" << c.names[0] << ' ' << c.names[1]
-                      << ")\nWith transform: \n    transformType   none;\n\n";
+                      << ")\nNamed:\n    (" << c.names[0] << ' ' << c.names[1] << ")\nWith transform: \n";
+            for (const auto& [k, v] : transformEntries(c, true))
+                std::cout << "    " << k << std::string(k.size() < 15 ? 16 - k.size() : 1, ' ') << v << ";\n";
+            std::cout << "\n";
+        }
         // The intersections, in patch order of the owner patches.
         for (std::size_t k = 0; k < couples.size(); ++k) {
             NcCouple& cpl = couples[k];
@@ -654,7 +744,10 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
             cpl.tgt = nc13::makePatch(faces(cpl.tgtPatch), pts);
             std::vector<V3> pn(cpl.src.localPoints.size());
             for (std::size_t q = 0; q < pn.size(); ++q) pn[q] = meshPointNormal.at(cpl.src.meshPoints[q]);
-            cpl.ict.update(cpl.src, pn, cpl.tgt, specs[k].patches[0], specs[k].patches[1], std::cout, "");
+            const nc13::Transformer tr = transformerOf(specs[k]);
+            const bool moves = tr.rotates || tr.translates;
+            cpl.ict.update(cpl.src, pn, cpl.tgt, specs[k].patches[0], specs[k].patches[1], std::cout, "",
+                           moves ? &tr : nullptr, transformStr(specs[k]));
         }
         stitch(mesh, pts, types, couples, std::cout);
         std::cout << "\n";
@@ -675,16 +768,17 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
             info.groups = {type};
             info.dict.setText("type", type);
             info.dict.setText("inGroups", "List<word> 1(" + type + ")");
-            for (const auto& [k, v] : entries) info.dict.setText(k, v);
+            // (verbatim: the transform entries carry 16 digits)
+            for (const auto& [k, v] : entries) info.dict.set(k, io::TokenList{io::Token::makeWord(v)});
             extras.patches.resize(mesh.patches.size() - 1);
             extras.patches.push_back(info);
         };
         for (const CoupleSpec& c : specs)
             for (int side = 0; side < 2; ++side) {
                 std::vector<std::pair<std::string, std::string>> e = {{"matchTolerance", "0.0001"},
-                                                                      {"neighbourPatch", c.names[1 - side]},
-                                                                      {"transformType", "none"},
-                                                                      {"originalPatch", c.patches[side]}};
+                                                                      {"neighbourPatch", c.names[1 - side]}};
+                for (auto& kv : transformEntries(c, side == 0)) e.push_back(kv);
+                e.emplace_back("originalPatch", c.patches[side]);
                 if (c.moveUpdate != "always") e.emplace_back("moveUpdate", c.moveUpdate);
                 addPatch(c.names[side], "nonConformalCyclic", e);
             }

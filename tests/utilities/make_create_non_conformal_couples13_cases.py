@@ -15,9 +15,12 @@ not match: blockMesh leaves them as two patches.
   dict    createNonConformalCouplesDict with two couples along a split
           interface (the owner patches share an edge): one `patches` entry
           with moveUpdate detect, one owner/neighbour pair with a name
+  rotational  a 30 degree sector in two unmatched halves: a plain couple
+          between them and a rotational couple between its sides
 
 Usage: make_create_non_conformal_couples13_cases.py <out> [z shift of curved]
 """
+import math
 import os
 import sys
 
@@ -211,7 +214,60 @@ nonConformalCouples
     return m, "ascii", [], d
 
 
-CASES = {"curved": curved, "slab2d": slab2d, "dict": dictCase}
+def polar(r, deg, z):
+    a = math.radians(deg)
+    return (round(r * math.cos(a), 12), round(r * math.sin(a), 12), z)
+
+
+def sector(m, r, t, z, cells, grading=(1, 1, 1)):
+    """A hexahedron over radii r, angles t (degrees) and heights z, with
+    arcs along its circular edges."""
+    b = len(m.vertices)
+    for k in (0, 1):
+        for j, i in ((0, 0), (0, 1), (1, 1), (1, 0)):
+            m.vertices.append(polar(r[i], t[j], z[k]))
+    m.blocks.append(([b + i for i in range(8)], cells, grading))
+    blk = len(m.blocks) - 1
+    mid = 0.5 * (t[0] + t[1])
+    for k in (0, 1):
+        m.arc(blk, 4 * k + 0, 4 * k + 3, polar(r[0], mid, z[k]))
+        m.arc(blk, 4 * k + 1, 4 * k + 2, polar(r[1], mid, z[k]))
+    return blk
+
+
+def rotational(shift):
+    m = Mesh()
+    # A 30 degree sector in two halves that do not match at 15 degrees;
+    # its 0 and 30 degree sides are coupled by a rotation.
+    a = sector(m, (0.5, 1), (0, 15), (0, 0.3), (4, 3, 2), (1.4, 1, 1))
+    b = sector(m, (0.5, 1), (15, 30), (0, 0.3), (5, 2, 3))
+    for blk in (a, b):
+        walls(m, blk, ("x0", "x1", "z0", "z1"))
+    m.face("side0", "patch", a, "y0")
+    m.face("side30", "patch", b, "y1")
+    m.face("midA", "patch", a, "y1")
+    m.face("midB", "patch", b, "y0")
+    d = HEADER % "createNonConformalCouplesDict" + """nonConformalCouples
+{
+    middle
+    {
+        patches         (midA midB);
+    }
+
+    periodic
+    {
+        patches         (side0 side30);
+        transform       rotational;
+        rotationAxis    (0 0 2);
+        rotationCentre  (0 0 0);
+        rotationAngle   -30;
+    }
+}
+"""
+    return m, "ascii", [], d
+
+
+CASES = {"curved": curved, "slab2d": slab2d, "dict": dictCase, "rotational": rotational}
 
 
 def main():

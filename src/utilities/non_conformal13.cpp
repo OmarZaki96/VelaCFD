@@ -514,6 +514,58 @@ void Part::operator+=(const Part& p) {
 
 // ---- patch --------------------------------------------------------------------
 
+namespace {
+void patchGeometry(Patch& p) {
+    p.faceAreas.resize(p.localFaces.size());
+    p.faceCentres.resize(p.localFaces.size());
+    for (std::size_t f = 0; f < p.localFaces.size(); ++f) {
+        std::vector<V3> ps;
+        for (label q : p.localFaces[f]) ps.push_back(p.localPoints[static_cast<std::size_t>(q)]);
+        V3 a, c;
+        faceAreaAndCentre(ps, a, c);
+        p.faceAreas[f] = faceArea(ps);
+        p.faceCentres[f] = c;
+    }
+}
+}  // namespace
+
+Transformer rotationTransformer(const V3& axis, const V3& centre, double angleRad) {
+    Transformer r;
+    if (angleRad == 0) return r;
+    // quaternion(d, theta).R()
+    const V3 d = normalised(axis);
+    const double w = std::cos(0.5 * angleRad);
+    const V3 v = (std::sin(0.5 * angleRad) / mag(d)) * d;
+    const double w2 = w * w, x2 = v.x * v.x, y2 = v.y * v.y, z2 = v.z * v.z;
+    const double txy = 2 * v.x * v.y, twz = 2 * w * v.z, txz = 2 * v.x * v.z;
+    const double twy = 2 * w * v.y, tyz = 2 * v.y * v.z, twx = 2 * w * v.x;
+    const double R[9] = {w2 + x2 - y2 - z2, txy - twz, txz + twy, txy + twz,        w2 - x2 + y2 - z2,
+                         tyz - twx,         txz - twy, tyz + twx, w2 - x2 - y2 + z2};
+    std::copy(R, R + 9, r.T);
+    r.rotates = true;
+    if (mag(centre) != 0) {
+        // translation(c) & rotation(R) & translation(-c): t = (R & -c) + c.
+        r.translates = true;
+        r.t = r.dotT(-centre) + centre;
+    }
+    return r;
+}
+
+Transformer translationTransformer(const V3& separation) {
+    Transformer r;
+    if (mag(separation) == 0) return r;
+    r.translates = true;
+    r.t = separation;
+    return r;
+}
+
+Patch transformedPatch(const Patch& p, const Transformer& tr) {
+    Patch q = p;
+    for (V3& x : q.localPoints) x = tr.transformPosition(x);
+    patchGeometry(q);
+    return q;
+}
+
 Patch makePatch(const std::vector<std::vector<label>>& faces, const std::vector<V3>& points) {
     const PrimitivePatch pp(faces);
     Patch p;
@@ -527,16 +579,7 @@ Patch makePatch(const std::vector<std::vector<label>>& faces, const std::vector<
     p.pointFaces.assign(p.meshPoints.size(), {});
     for (std::size_t f = 0; f < p.localFaces.size(); ++f)
         for (label q : p.localFaces[f]) p.pointFaces[static_cast<std::size_t>(q)].push_back(static_cast<label>(f));
-    p.faceAreas.resize(faces.size());
-    p.faceCentres.resize(faces.size());
-    for (std::size_t f = 0; f < faces.size(); ++f) {
-        std::vector<V3> ps;
-        for (label q : p.localFaces[f]) ps.push_back(p.localPoints[static_cast<std::size_t>(q)]);
-        V3 a, c;
-        faceAreaAndCentre(ps, a, c);
-        p.faceAreas[f] = faceArea(ps);
-        p.faceCentres[f] = c;
-    }
+    patchGeometry(p);
     return p;
 }
 
@@ -1519,14 +1562,22 @@ void Intersection::intersectPatches(const Patch& src, const std::vector<V3>& src
     (void)nSrcFaceComplete;
 }
 
-void Intersection::update(const Patch& src, const std::vector<V3>& srcN, const Patch& tgt, const std::string& srcName,
-                          const std::string& tgtName, std::ostream& log, const std::string& indent) {
+void Intersection::update(const Patch& src, const std::vector<V3>& srcN, const Patch& tgtIn, const std::string& srcName,
+                          const std::string& tgtName, std::ostream& log, const std::string& indent,
+                          const Transformer* tgtToSrc, const std::string& tName) {
     const std::clock_t t0 = std::clock();
-    if (src.size() == 0 || tgt.size() == 0) return;
+    if (src.size() == 0 || tgtIn.size() == 0) return;
+    // The target moved onto the source (its own geometry is kept for the
+    // coverage).
+    Patch moved;
+    if (tgtToSrc) moved = transformedPatch(tgtIn, *tgtToSrc);
+    const Patch& tgt = tgtToSrc ? moved : tgtIn;
     const std::string in2 = indent + "    ";
     log << indent << "patchToPatch: Calculating couplings between ...\n"
         << in2 << "source patch " << srcName << " with " << src.size() << " faces and ...\n"
-        << in2 << "target patch " << tgtName << " with " << tgt.size() << " faces\n";
+        << in2 << "target patch " << tgtName << " with " << tgt.size() << " faces";
+    if (!tName.empty()) log << " ...\n" << in2 << "with transformation " << tName;
+    log << "\n";
     // initialise
     srcLocalTgtFaces.assign(src.size(), {});
     tgtLocalSrcFaces.assign(tgt.size(), {});
@@ -1606,7 +1657,15 @@ void Intersection::update(const Patch& src, const std::vector<V3>& srcN, const P
     };
     double srcArea, srcCoupleArea, tgtArea, tgtCoupleArea;
     coverage(src, srcCouples, srcArea, srcCoupleArea, srcCoverage);
-    coverage(tgt, tgtCouples, tgtArea, tgtCoupleArea, tgtCoverage);
+    if (tgtToSrc)
+        for (auto& cs : tgtCouples)
+            for (Couple& c : cs) {
+                c.area = tgtToSrc->invTransform(c.area);
+                c.centre = tgtToSrc->invTransformPosition(c.centre);
+                c.nbr.area = tgtToSrc->invTransform(c.nbr.area);
+                c.nbr.centre = tgtToSrc->invTransformPosition(c.nbr.centre);
+            }
+    coverage(tgtIn, tgtCouples, tgtArea, tgtCoupleArea, tgtCoverage);
     srcTriPoints_.clear();
     srcTriFaceEdges_.clear();
     tgtTriPoints_.clear();

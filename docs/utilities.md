@@ -25,7 +25,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela createZones` | createZones (OpenFOAM 13) | done (the generators the tutorials use) |
 | `vela mergeOrSplitBaffles` | mergeOrSplitBaffles | done (merge, `-detectOnly`, `-split`) |
 | `vela splitBaffles` | splitBaffles (OpenFOAM 13) | done |
-| `vela createNonConformalCouples` | createNonConformalCouples (OpenFOAM 13) | done (in-region cyclic couples without transformation; not `-fields`, mapped walls, transforms) |
+| `vela createNonConformalCouples` | createNonConformalCouples (OpenFOAM 13) | done (in-region cyclic couples, rotational and translational too; not `-fields`, mapped walls, patches touching cyclics) |
 | `vela zeroDimensionalMesh` | zeroDimensionalMesh (OpenFOAM 13) | done |
 | `vela setWaves` | setWaves (OpenFOAM 13) | done (Airy, Stokes2, Stokes5, solitary waves) |
 | `vela snappyHexMeshConfig` | snappyHexMeshConfig (OpenFOAM 13) | done (VTK surfaces refused) |
@@ -1390,7 +1390,10 @@ stitched mesh's non-conformal faces are stored in
 - With two patch names, one couple named `nonConformalCyclic_on_<patch>`;
   without, the couples of `system/[<region>/]createNonConformalCouplesDict`
   (`nonConformalCouples` entries with `patches` or `owner`/`neighbour`
-  sub-dictionaries, `names`/`name`, `moveUpdate`), in order.
+  sub-dictionaries, `names`/`name`, `moveUpdate`, a rotational or
+  translational `transform`), in order. A transformed couple intersects
+  the owner patch with the neighbour patch moved onto it (OpenFOAM 13's
+  quaternion rotation), the neighbour side gets the inverse transform.
 - The original patches are intersected as OpenFOAM 13's intersection
   patchToPatch does (triangulated faces projected along the owner side's
   point normals, the face-edge and error parts), with the same log
@@ -1404,19 +1407,21 @@ stitched mesh's non-conformal faces are stored in
   startTime + deltaT. Fields are not touched.
 
 Not supported: `-fields` (or `fields yes`, the non-conformal patch
-conditions), transformed couples, couples between regions
-(`nonConformalMappedWall`), `-parallel`, original patches that touch a
-cyclic patch, a projected volume fraction over 0.3 (OpenFOAM 13 warns).
+conditions), couples between regions (`nonConformalMappedWall`),
+`-parallel`, original patches that touch a cyclic patch (OpenFOAM 13
+synchronises the boundary edges across it; the impeller tutorial), angles
+with units, a projected volume fraction over 0.3 (OpenFOAM 13 warns).
 
 ### Validation
 
 `tests/utilities/create_non_conformal_couples13_validation.sh` (gate
-`createNonConformalCouples13`) builds three synthetic cases with blockMesh
+`createNonConformalCouples13`) builds four synthetic cases with blockMesh
 (a curved 3-D interface with uncovered parts, a 2-D binary case with
-`-noOverwrite`, two couples from a dictionary along a split interface) and
-compares the mesh files, polyFaces and the log (cut at the intersection's
-cpu time) with stored OpenFOAM 13 output; a must-fail control shifts one
-side of the curved interface. The OpenFOAM 13 tutorials mixerVessel2D
+`-noOverwrite`, two couples from a dictionary along a split interface, a
+30 degree sector with a plain and a rotational couple) and compares the
+mesh files, polyFaces and the log (cut at the intersection's cpu time)
+with stored OpenFOAM 13 output; a must-fail control shifts one side of
+the curved interface. The OpenFOAM 13 tutorials mixerVessel2D
 (incompressibleFluid and multiphaseEuler), oscillatingInlet, ballValve
 (incompressibleFluid and compressibleVoF), rotatingCube,
 mixerVesselHorizontal2D, mixerVesselHorizontal2DParticles and
