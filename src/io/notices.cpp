@@ -165,6 +165,11 @@ void Notices::scan(const Dictionary& d, const std::string& prefix, const Watched
             continue;
         }
         UnreadLevel level = UnreadLevel::loud;
+        // A top-level entry that an #include brought from another file and
+        // nothing read holds $variables for the file (OpenFOAM
+        // Foundation tutorials: #include "caseSettings").
+        if (prefix.empty() && (e->included() || (e->isDict() && e->dict().sourceName() != d.sourceName())))
+            level = UnreadLevel::quiet;
         for (const auto& r : w.rules) {
             if (globMatch(r.pattern, path)) {
                 level = r.level;

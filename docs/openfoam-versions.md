@@ -255,6 +255,29 @@ Other Foundation modules keep v1912's viscous stress form; with a variable
 turbulent viscosity OpenFOAM 13's form changes the velocity by up to a few
 per cent over a handful of steps.
 
+### shockFluid (OpenFOAM 13)
+
+A Foundation `shockFluid` case runs VelaCFD's rhoCentralFoam with OpenFOAM
+13's forms (checked to 1e-12 against OpenFOAM 13 on the obliqueShock,
+shockTube, forwardStep and LadenburgJet60psi tutorials):
+
+- `PIMPLE { nOuterCorrectors N; }`: each outer corrector rebuilds the
+  central fluxes from the latest fields and solves again from the old time
+  level (OpenFOAM 13's shockTube uses 2).
+- The time step from the Courant number of the fluxes built last (the
+  previous step's), growing by at most `deltaTFactor` (1.2) per step.
+- OpenFOAM 13 creates the old time of the kinetic energy K lazily, so the
+  first step of a run takes K_0 = the new K (v1912 uses the true K_0).
+- rho*U is rebuilt from rho and U for the fluxes (v1912 keeps the boundary
+  values of its rhoU solve); the viscous stress is interpolate(rho nuEff)
+  times interpolate(dev2(T(grad(U)))), with nu = mu/(psi p) and the density
+  of the continuity solve; alphat is set when the transport is predicted.
+- OpenFOAM 13 names the thermo fields `psi` and `mu` (waveTransmissive
+  and totalPressure defaults); `transportCorrectionFinal` is read as
+  v1912's `turbOnFinalIterOnly`; `Pr` under `sutherland` and `nut` in alphat
+  wall functions are read and unused, as in OpenFOAM 13.
+- With `VELA_V1912_FORMS=1` the v1912 rhoCentralFoam forms are kept.
+
 ### XiFluid (OpenFOAM 13)
 
 A Foundation `XiFluid` case runs OpenFOAM 13's rewritten b-Xi model, not
@@ -296,7 +319,11 @@ static tank with sub-cycled alpha and an MRF annulus):
 - `dynamicMeshDict` in OpenFOAM 13's layout: `mover { type motionSolver;
   motionSolver <solver>; ... }` (v1912's dynamicMotionSolverFvMesh, e.g.
   the tanks' `solidBody` SDA motion) and `topoChanger { type refiner; }`
-  without a mover (dynamicRefineFvMesh). Other movers (rigid bodies,
+  without a mover (dynamicRefineFvMesh). The Foundation solid-body
+  function `sixDoFMotion` (CofG, `translation` and `rotation` Function1s,
+  rotation in degrees, x then y then z) moves the mesh like v1912's
+  `tabulated6DoFMotion` but with OpenFOAM 13's linear table interpolation;
+  its tables can read one tuple file through `columns (0 1)`. Other movers (rigid bodies,
   `multiSolidBodyMotionSolver` lists) and topology changers are refused.
 - `nAlphaSubCycles` as a Function1 of the interface Courant number (a
   `polynomial` list), `contactAngle` walls (OpenFOAM 13's name for
@@ -310,6 +337,85 @@ static tank with sub-cycled alpha and an MRF annulus):
 - Not matched yet: a rotating tank differs from OpenFOAM 13 by ~1e-5 at
   the contact line (VelaCFD agrees with v1912 there), and on translating
   meshes OpenFOAM 13's reworked MULES limiter moves alpha by ~1e-8.
+
+### Mapped patches (OpenFOAM Foundation)
+
+Foundation `mapped`/`mappedWall` patches give `neighbourRegion` and
+`neighbourPatch` (no sampleMode): each face takes the neighbour patch's
+face nearest its centre. `transformType none` maps in place,
+`translational` uses `separation`, and without a transformType the
+translation between the two patches' area-weighted centroids is used (none
+when they coincide), as OpenFOAM computes it; `rotational` is refused.
+`mappedValue` is v1912's `mapped` condition (`setAverage` defaults to
+whether an `average` is given); `samePatch yes` takes another field's
+values on the same patch (e.g. `T.gas` from `T.liquid` on a wall).
+
+### Non-conformal couples (OpenFOAM 13)
+
+OpenFOAM 13's `createNonConformalCouples` writes zero-face
+`nonConformalCyclic` and `nonConformalError` patches and keeps the faces on
+their `originalPatch` patches. VelaCFD runs each pair of original patches as
+a `cyclicAMI` pair (with the couple's transform) and skips the zero-face
+patches; this is reported as approximated, since AMI weights are not
+OpenFOAM 13's stitched faces (mixerVessel2D runs within about 0.5 % of
+OpenFOAM 13 after one step). Also read for these cases:
+
+- `movingWallSlipVelocity`: slip on a moving wall, whose normal velocity is
+  the mesh flux velocity (or the normal part of the file value on a static
+  mesh).
+- The `cylindrical` function object (`origin`, `axis`, `field`,
+  `toCartesian`, `result`): writes `cylindrical(<field>)`, or with
+  `toCartesian` the Cartesian field back.
+- `#includeFunc fieldAverage(<field>, ...)` is expanded to a fieldAverage of
+  the mean at write times, as OpenFOAM 13's template; other `#includeFunc`
+  templates still only write post-processing output and are skipped with a
+  warning.
+
+### Dictionary directives (OpenFOAM Foundation)
+
+- `#calc "<expression>"` is evaluated without compiling code: numbers,
+  vectors and tensors with `+ - * / &`, `$name`, `${name}`, `$<type>name`,
+  and the functions OpenFOAM 13's tutorials use (sqrt, pow, sin, cos, atan,
+  ceil, round, degToRad, radToDeg, scalar, label, vector, cmptProduct,
+  cmptSqr, Rx/Ry/Rz, transform, ...). Integer arithmetic stays integer as in
+  C++, and the result is written at the stream precision (controlDict's
+  writePrecision), as OpenFOAM does. `#calcInclude` is skipped.
+- `#includeConstraint limitPressure(...)`, `limitLowPressure(...)` and
+  `limitTemperature(...)` expand with OpenFOAM 13's template defaults.
+- Entries that an `#include` brings into a file's top level and that nothing
+  reads (`#include "caseSettings"` variable sets) are not reported as unread.
+- With both a SIMPLE and a PIMPLE dictionary in fvSolution, only the one of
+  the run's algorithm is read (steadyState default ddt scheme: SIMPLE).
+
+### multiphaseEuler (OpenFOAM 13)
+
+A Foundation `multiphaseEuler` case runs as v1912's
+reactingMultiphaseEulerFoam (`basicMultiphaseSystem`) on a translation of
+its layout:
+
+- `constant/momentumTransfer` (drag, virtualMass, lift, wallLubrication,
+  turbulentDispersion) and `constant/heatTransfer`, one dictionary of
+  interfaces per model: `a_dispersedIn_b` is `(a in b)`,
+  `a_segregatedWith_b` and `a_b` are `(a and b)`; `type none` entries are
+  no model. The aspect ratio given inside a drag or lift model (also the
+  lift of a `wallDamped` one) becomes v1912's aspectRatio table.
+- Named blending methods in phaseProperties (`blending segregated;` in a
+  model table, or an inline one): `continuous { phase c; }` is v1912's
+  `none` with that continuous phase; `segregated` keeps only the
+  segregated models.
+- `surfaceTension` and `interfaceCompression` as interface dictionaries,
+  `diameterModel none` (a phase that is never dispersed), SchillerNaumann,
+  WenYu and Gidaspow drag without `residualRe` (OpenFOAM 13 dropped it;
+  v1912's max(Re, residualRe) acts only above Re = 1000), the alpha
+  controls `nCorrectors`/`nSubCycles` (default 1), a `limitPressure`
+  fvConstraint's `min` (else no lower limit), and scheme names without
+  phase names (`div(alphaRhoPhi,U)` for `div(alphaRhoPhi.air,U.air)`,
+  OpenFOAM 13's rule, with `rho.<phase>` in the stress term).
+- The run is flagged approximated: OpenFOAM 13 couples the phase momenta
+  implicitly (`dragCorrection`, `VmDdtCorrection`), so its results differ
+  (mixerVessel2DMRF: p_rgh 40% apart after ten steps).
+  `populationBalances`, `phaseTransfer` and other phase systems are
+  refused.
 
 ## v2412-only applications
 

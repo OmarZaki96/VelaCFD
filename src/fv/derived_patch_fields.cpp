@@ -24,6 +24,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/srf.hpp"
 #include "vela/fv/vol_field.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -319,6 +320,21 @@ void freestreamFractionKernel(const FvMeshView m, label start, label n, const Ve
             const scalar mu = mag(u);
             const scalar c = mu > 0 ? dot(u, m.Sf[f]) / (mu * m.magSf[f]) : scalar(0);
             vf[i] = scalar(0.5) + sign * scalar(0.5) * c;
+        });
+}
+
+// --- movingWallSlipVelocity (directionMixed, valueFraction n n) -------------
+// value = n (n.refValue) + (I - n n).iF; implicit diagonal sqrt(|n_i n_i|).
+VELA_HD inline Vec3 mwsDiag(const Vec3& nf) { return {absS(nf.x), absS(nf.y), absS(nf.z)}; }
+VELA_HD inline Vec3 mwsValue(const Vec3& nf, const Vec3& rv, const Vec3& iF) {
+    return nf * dot(nf, rv) + iF - nf * dot(nf, iF);
+}
+// refValue = n n . value (the constructor's).
+void normalPartKernel(const FvMeshView m, label start, label n, Vec3* v) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const Vec3 nf = m.Sf[start + i] / m.magSf[start + i];
+            v[i] = nf * dot(nf, v[i]);
         });
 }
 
@@ -1590,9 +1606,14 @@ OutletPhaseMeanVelocityPatchField::OutletPhaseMeanVelocityPatchField(const FvCon
     : MixedPatchField<Vec3>(ctx, patchi, Kind::mixed, mixedStart(spec), "outletPhaseMeanVelocity") {
     const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "outletPhaseMeanVelocity");
     const std::string& pn = patchName(ctx, patchi);
-    if (!d.found("Umean")) throw std::runtime_error("patch " + pn + ": outletPhaseMeanVelocity needs Umean");
+    // OpenFOAM Foundation (v10+) names it UnMean, a Function1 of time.
+    if (!d.found("Umean") && !d.found("UnMean"))
+        throw std::runtime_error("patch " + pn + ": outletPhaseMeanVelocity needs Umean (or UnMean)");
     if (!d.found("alpha")) throw std::runtime_error("patch " + pn + ": outletPhaseMeanVelocity needs alpha");
-    Umean_ = static_cast<scalar>(d.get<double>("Umean"));
+    if (d.found("Umean"))
+        Umean_ = static_cast<scalar>(d.get<double>("Umean"));
+    else
+        UnMeanFn_ = Function1<scalar>::New("UnMean", d);
     alphaName_ = d.get<std::string>("alpha");
 }
 
@@ -1620,7 +1641,7 @@ void OutletPhaseMeanVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args
     parallel::sum(s, 2);
     if (size_ == 0) return;
     const scalar Uzg = s[0] / s[1];
-    const scalar Um = Umean_;
+    const scalar Um = UnMeanFn_ ? UnMeanFn_->value(ctx_.registry().time()) : Umean_;
     const bool above = Uzg >= Um;
     const scalar w = above ? scalar(1) - Um / Uzg : scalar(1) - Uzg / Um;
     const scalar r = above ? scalar(0) : Um + Uzg;
@@ -2494,6 +2515,27 @@ MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const 
         area_ = patchArea(ctx, patchi);
         return;
     }
+    // OpenFOAM Foundation mappedValue `samePatch yes`: another field's
+    // values on this patch (any patch type).
+    if (io::foundationDialect() && d.getOrDefault<bool>("samePatch", false)) {
+        const std::string f = d.get<std::string>("field");
+        if (f == spec.fieldName)
+            throw std::runtime_error("patch " + pn + ": mappedValue with samePatch maps field " + f + " onto itself");
+        sourceField_ = f;
+        setAverage_ = d.getOrDefault<bool>("setAverage", d.found("average"));
+        if (d.found("average")) {
+            const std::vector<T> a = readPatchValues<T>(d, "average", 1);
+            if (!a.empty()) average_ = a[0];
+        } else if (setAverage_) {
+            throw std::runtime_error("patch " + pn + ": mappedValue with setAverage needs average");
+        }
+        std::vector<label> own(static_cast<std::size_t>(this->size_));
+        for (label i = 0; i < this->size_; ++i) own[static_cast<std::size_t>(i)] = p.start + i - ctx.nInternalFaces();
+        sampleCells_.assign(own);
+        samplesFaces_ = true;
+        area_ = patchArea(ctx, patchi);
+        return;
+    }
     // Patches sampling another region have no sample cells (see
     // resolveMappedPatches).
     if (p.mapping.sampleCells.empty() && this->size_ > 0 && !p.mapping.sampleRegion.empty()) {
@@ -2516,7 +2558,9 @@ MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const 
         const std::string f = d.get<std::string>(key);
         if (f != spec.fieldName) sourceField_ = f;
     }
-    setAverage_ = d.getOrDefault<bool>("setAverage", false);
+    // (OpenFOAM Foundation's mappedValue: setAverage defaults to whether an
+    // average is given.)
+    setAverage_ = d.getOrDefault<bool>("setAverage", io::foundationDialect() && d.found("average"));
     if (d.found("average")) {
         const std::vector<T> a = readPatchValues<T>(d, "average", 1);
         if (!a.empty()) average_ = a[0];
@@ -4610,6 +4654,107 @@ template class MappedPatchField<scalar>;
 template class MappedPatchField<Vec3>;
 template class AdvectivePatchField<scalar>;
 template class AdvectivePatchField<Vec3>;
+// ------------------------------------------------ movingWallSlipVelocity
+MovingWallSlipVelocityPatchField::MovingWallSlipVelocityPatchField(const FvContext& ctx, label patchi,
+                                                                   const PatchFieldSpec<Vec3>& spec)
+    : PatchField<Vec3>(ctx, patchi) {
+    std::vector<Vec3> v = spec.value;
+    if (v.size() != static_cast<std::size_t>(size_)) v.assign(static_cast<std::size_t>(size_), Vec3{0, 0, 0});
+    toDevice(refValue_, v, size_);
+    if (size_ > 0) normalPartKernel(ctx.mesh().view(), start_, size_, refValue_.data());
+}
+
+void MovingWallSlipVelocityPatchField::setNormalVelocity(const std::vector<Vec3>& nUn) {
+    if (size_ > 0) toDevice(refValue_, nUn, size_);
+}
+
+void MovingWallSlipVelocityPatchField::evaluate(const Vec3* internal, Vec3* boundary) const {
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_;
+    Vec3* b = boundary + bstart_;
+    const Vec3* rv = refValue_.data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            b[i] = mwsValue(m.Sf[f] / m.magSf[f], rv[i], internal[m.owner[f]]);
+        });
+}
+
+void MovingWallSlipVelocityPatchField::snGrad(const Vec3* internal, Vec3* out) const {
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_;
+    Vec3* o = out + bstart_;
+    const Vec3* rv = refValue_.data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 pif = internal[m.owner[f]];
+            o[i] = (mwsValue(m.Sf[f] / m.magSf[f], rv[i], pif) - pif) * m.deltaCoeffs[f];
+        });
+}
+
+void MovingWallSlipVelocityPatchField::assign(const Vec3* values, Vec3* boundary) const {
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_, b0 = bstart_;
+    const Vec3* rv = refValue_.data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            boundary[b0 + i] = mwsValue(m.Sf[f] / m.magSf[f], rv[i], values[b0 + i]);
+        });
+}
+
+void MovingWallSlipVelocityPatchField::valueInternalCoeffs(Vec3* out) const {
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_;
+    Vec3* o = out + bstart_;
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            o[i] = Vec3{1, 1, 1} - mwsDiag(m.Sf[f] / m.magSf[f]);
+        });
+}
+
+void MovingWallSlipVelocityPatchField::valueBoundaryCoeffs(const Vec3* internal, const Vec3*, Vec3* out) const {
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_;
+    Vec3* o = out + bstart_;
+    const Vec3* rv = refValue_.data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 nf = m.Sf[f] / m.magSf[f];
+            const Vec3 iF = internal[m.owner[f]];
+            o[i] = mwsValue(nf, rv[i], iF) - cmptMultiply(Vec3{1, 1, 1} - mwsDiag(nf), iF);
+        });
+}
+
+void MovingWallSlipVelocityPatchField::gradientInternalCoeffs(Vec3* out) const {
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_;
+    Vec3* o = out + bstart_;
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            o[i] = -m.deltaCoeffs[f] * mwsDiag(m.Sf[f] / m.magSf[f]);
+        });
+}
+
+void MovingWallSlipVelocityPatchField::gradientBoundaryCoeffs(const Vec3* internal, const Vec3*, Vec3* out) const {
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_;
+    Vec3* o = out + bstart_;
+    const Vec3* rv = refValue_.data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 nf = m.Sf[f] / m.magSf[f];
+            const Vec3 iF = internal[m.owner[f]];
+            const scalar dc = m.deltaCoeffs[f];
+            o[i] = (mwsValue(nf, rv[i], iF) - iF) * dc + cmptMultiply(dc * mwsDiag(nf), iF);
+        });
+}
+
 // ------------------------------------------- rotatingPressureInletOutletVelocity
 
 RotatingPressureInletOutletVelocityPatchField::RotatingPressureInletOutletVelocityPatchField(

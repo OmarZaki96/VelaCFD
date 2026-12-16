@@ -7,9 +7,11 @@
 // selection.
 #include "foundation_fv_models.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -275,6 +277,20 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
 // with the same motion solver and coefficients. A topoChanger, any other
 // mover and the v1912 form are returned as read (the case check refuses
 // what has no v1912 form).
+namespace {
+// The translated dictionary keeps the files that top-level sub-dictionaries
+// were #included from (unread ones there are variable sets).
+Dictionary keepIncludeSources(const Dictionary& from, Dictionary to) {
+    for (const Entry* e : to.entries()) {
+        if (!e->isDict()) continue;
+        for (const Entry* o : from.entries())
+            if (o->keyword() == e->keyword() && o->isDict() && o->dict().sourceName() != from.sourceName())
+                const_cast<Entry*>(e)->dict().setSourceName(o->dict().sourceName());  // no lookup: stays unread
+    }
+    return to;
+}
+}  // namespace
+
 Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po) {
     Dictionary d = readDictionary(file, po);
     if (!foundationDialect()) return d;
@@ -290,7 +306,7 @@ Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po) 
         for (const Entry* e : d.entries()) {
             if (e->keyword() != "topoChanger") text += entryText(*e);
         }
-        return parseDictionary(text, file, po);
+        return keepIncludeSources(d, parseDictionary(text, file, po));
     }
     const Dictionary* mover = d.findDict("mover");
     if (!mover) return d;
@@ -301,6 +317,170 @@ Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po) 
     for (const Entry* e : d.entries()) {
         if (e->keyword() != "mover") text += entryText(*e);
     }
+    return keepIncludeSources(d, parseDictionary(text, file, po));
+}
+
+}  // namespace vela::io
+
+namespace vela::io {
+
+namespace {
+
+// "a_dispersedIn_b" -> "(a in b)", "a_segregatedWith_b" and "a_b" ->
+// "(a and b)" (OpenFOAM Foundation phase interface names); empty when the
+// name is not an interface of two of `phases`.
+std::string foundationInterface(const std::string& key, const std::vector<std::string>& phases) {
+    const auto isPhase = [&](const std::string& n) { return std::find(phases.begin(), phases.end(), n) != phases.end(); };
+    for (const auto& [sep, kind] : {std::pair<const char*, const char*>{"_dispersedIn_", "in"},
+                                    {"_segregatedWith_", "and"}, {"_", "and"}}) {
+        const std::string s = sep;
+        for (std::size_t p = key.find(s); p != std::string::npos; p = key.find(s, p + 1)) {
+            const std::string a = key.substr(0, p), b = key.substr(p + s.size());
+            if (isPhase(a) && isPhase(b)) return "(" + a + " " + kind + " " + b + ")";
+        }
+    }
+    return "";
+}
+
+// An OpenFOAM Foundation blending method in its v1912 form: `continuous
+// { phase c; }` is v1912's `none` with that continuous phase, `segregated`
+// keeps only the segregated models (v1912 has no such method).
+std::string foundationBlending(const Dictionary& b, const std::string& src) {
+    const std::string type = b.get<std::string>("type");
+    if (type == "continuous") return "type none;\ncontinuousPhase " + b.get<std::string>("phase") + ";\n";
+    if (type == "segregated") return "type segregated;\n";
+    if (type != "linear" && type != "hyperbolic")
+        refuse("blendingMethod", src + ": blending type " + type + " is not implemented (linear, hyperbolic, continuous, segregated)");
+    macroNames.clear();
+    return copyExcept(b, {});
+}
+
+}  // namespace
+
+Dictionary readFoundationPhaseProperties(const std::string& constantDir, const ParseOptions& po) {
+    const std::string file = constantDir + "/phaseProperties";
+    const Dictionary pp = readDictionary(file, po);
+    if (!foundationDialect() || pp.found("type")) return pp;
+    macroNames.clear();
+    const auto phases = pp.get<std::vector<std::string>>("phases");
+    for (const char* k : {"populationBalances", "phaseTransfer"})
+        if (pp.found(k))
+            refuse("foundationDialect", file + ": " + k +
+                                            " (OpenFOAM Foundation multiphaseEuler) is not supported yet in the "
+                                            "Foundation layout");
+    std::string text = "type basicMultiphaseSystem;\n";
+    // Phases and the other entries VelaCFD reads as they are.
+    text += copyExcept(pp, {"blending", "surfaceTension", "interfaceCompression"});
+    // Named blending methods (default + those the model tables select).
+    const Dictionary* named = pp.findDict("blending");
+    if (named) pp.findEntry("blending")->markUsed();
+    const auto namedBlending = [&](const std::string& name) -> std::string {
+        const Dictionary* d = named ? named->findDict(name) : nullptr;
+        if (!d) throw std::runtime_error(file + ": blending " + name + " not found");
+        named->findEntry(name)->markUsed();
+        return foundationBlending(*d, file + ": blending/" + name);
+    };
+    std::string blending = "blending\n{\n";
+    if (named && named->findDict("default")) blending += "default\n{\n" + namedBlending("default") + "}\n";
+    // OpenFOAM Foundation gives the aspect ratio inside the drag and lift
+    // models (also the lift of a wallDamped one); v1912 has one aspectRatio
+    // table.
+    std::vector<std::pair<std::string, std::string>> aspect;
+    std::function<std::string(const Dictionary&, const std::string&, const std::string&)> withoutAspectRatio =
+        [&](const Dictionary& d, const std::string& pair, const std::string& src) {
+            std::string out;
+            for (const Entry* e : d.entries()) {
+                e->markUsed();
+                if (e->keyword() == "aspectRatio" && e->isDict()) {
+                    const std::string a = e->dict().toString();
+                    bool found = false;
+                    for (const auto& [p, t] : aspect)
+                        if (p == pair) {
+                            found = true;
+                            if (t != a)
+                                refuse("foundationDialect", src + ": " + pair +
+                                                                ": different aspect ratio models in its drag and lift");
+                        }
+                    if (!found) aspect.emplace_back(pair, a);
+                } else if (e->keyword() == "lift" && e->isDict()) {
+                    out += "lift\n{\n" + withoutAspectRatio(e->dict(), pair, src) + "}\n";
+                } else {
+                    out += entryText(*e);
+                }
+            }
+            return out;
+        };
+    // One interface table in the v1912 list form.
+    const auto table = [&](const Dictionary& d, const std::string& src, bool values) {
+        std::string out = "(\n";
+        for (const Entry* e : d.entries()) {
+            if (e->keyword() == "blending") continue;
+            e->markUsed();
+            const std::string pair = foundationInterface(e->keyword(), phases);
+            if (pair.empty())
+                refuse("foundationDialect", src + ": " + e->keyword() +
+                                                " is not a phase interface VelaCFD supports (a_dispersedIn_b, "
+                                                "a_segregatedWith_b, a_b)");
+            // A `none` model is no model.
+            if (!values && e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "none") continue;
+            if (values)
+                out += pair + " " + toString(e->stream()) + "\n";
+            else if (e->isDict())
+                out += pair + "\n{\n" + withoutAspectRatio(e->dict(), pair, src) + "}\n";
+            else
+                refuse("foundationDialect", src + ": " + e->keyword() + " must be a dictionary");
+        }
+        return out + ");\n";
+    };
+    for (const char* k : {"surfaceTension", "interfaceCompression"})
+        if (const Dictionary* d = pp.findDict(k)) {
+            pp.findEntry(k)->markUsed();
+            text += std::string(k) + "\n" + table(*d, file + ": " + k, std::string(k) == "interfaceCompression");
+        }
+    // constant/momentumTransfer and constant/heatTransfer: one dictionary of
+    // interfaces per model, with a named or inline blending.
+    static const char* models[] = {"drag", "virtualMass", "lift", "wallLubrication", "turbulentDispersion"};
+    const auto modelBlending = [&](const std::string& model, const Dictionary& d, const std::string& src) {
+        const Entry* e = d.findEntry("blending");
+        if (!e) return;
+        e->markUsed();
+        blending += model + "\n{\n" +
+                    (e->isDict() ? foundationBlending(e->dict(), src + "/blending") : namedBlending(d.get<std::string>("blending"))) +
+                    "}\n";
+    };
+    const std::string mt = constantDir + "/momentumTransfer";
+    if (fileExists(mt)) {
+        const Dictionary m = readDictionary(mt, po);
+        for (const Entry* e : m.entries()) {
+            const bool known = std::find_if(std::begin(models), std::end(models), [&](const char* k) {
+                                   return e->keyword() == k;
+                               }) != std::end(models);
+            if (!known || !e->isDict())
+                refuse("foundationDialect", mt + ": " + e->keyword() + " is not supported yet (drag, virtualMass, lift, wallLubrication, turbulentDispersion)");
+        }
+        for (const char* k : models) {
+            const Dictionary* d = m.findDict(k);
+            text += std::string(k) + "\n" + (d ? table(*d, mt + ": " + k, false) : std::string("(\n);\n"));
+            if (d) modelBlending(k, *d, mt + ": " + k);
+        }
+    } else {
+        for (const char* k : models) text += std::string(k) + " ();\n";
+    }
+    const std::string ht = constantDir + "/heatTransfer";
+    if (fileExists(ht)) {
+        const Dictionary h = readDictionary(ht, po);
+        text += "heatTransfer\n" + table(h, ht, false);
+        modelBlending("heatTransfer", h, ht);
+    } else {
+        text += "heatTransfer ();\n";
+    }
+    if (!aspect.empty()) {
+        text += "aspectRatio\n(\n";
+        for (const auto& [p, t] : aspect) text += p + "\n{\n" + t + "}\n";
+        text += ");\n";
+    }
+    text += "phaseTransfer ();\n";
+    text += blending + "}\n";
     return parseDictionary(text, file, po);
 }
 

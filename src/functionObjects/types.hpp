@@ -495,6 +495,9 @@ private:
 //                    field rho, else rhoRef U and rhoRef (p + 0.5 |U|^2)
 //  writeCellCentres  C, Cx, Cy, Cz (face centres on patches)
 //  writeCellVolumes  V (0 on patches)
+//  cylindrical       (OpenFOAM Foundation) a vector field in the local
+//                    (radial, tangential, axial) frame about origin/axis at
+//                    each cell and face centre, or back (toCartesian)
 class FieldOperation : public FunctionObject {
 public:
     enum class Kind {
@@ -511,7 +514,8 @@ public:
         flowType,
         lambVector,
         MachNo,
-        derivedFields
+        derivedFields,
+        cylindrical
     };
     FieldOperation(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
     std::string type() const override { return type_; }
@@ -538,6 +542,8 @@ private:
     std::vector<std::string> fields_;
     std::vector<Result> results_;
     double rhoRef_ = 1;  // derivedFields
+    Vec3 origin_{}, axis_{0, 0, 1};  // cylindrical
+    bool toCartesian_ = false;       // cylindrical
     bool done_ = false;  // results made and published
 };
 
