@@ -25,7 +25,11 @@
 #   - counterFlowFlame2DPaSR / EDCv2005 / EDCv2016: the kEpsilon case with
 #     the chemistry and a turbulent combustion model, to 20 ms;
 #   - counterFlowFlame2DKEpsilon: the upwind case with RAS kEpsilon (muEff = mu +
-#     rho*nut in the species, alphat in the energy), to 1 ms.
+#     rho*nut in the species, alphat in the energy), to 1 ms;
+#   - SandiaD: the RAS tutorial SandiaD_LTS (GRI-Mech species, EDC with the
+#     tutorial's test setting chemistry off, the radiation fvOption with P1
+#     and greyMeanAbsorptionEmission) with Euler time steps of 1e-6 s
+#     instead of localEuler, five steps.
 # The chemistry cases also run the mole-fraction function objects
 # (psi/rhoReactionThermoMoleFractions; X_<specie> fields compared) and the
 # specie reaction rates tables (psi/rhoSpecieReactionRates, all cells and a
@@ -297,6 +301,35 @@ for m in PaSR EDCv2005 EDCv2016; do
     tolerance[counterFlowFlame2D$m]=1e-7
 done
 
+# SandiaD_LTS as the tutorial's test run (chemistry off), with Euler time
+# steps: the radiation fvOption, P1 with grey-mean absorption from the
+# species and EDC's reacting fraction with no chemistry.
+SANDIA="${TUT%/laminar/counterFlowFlame2D}/RAS/SandiaD_LTS"
+c="$WORK/SandiaD"
+newCase "$SANDIA" "$c"
+(cd "$c" && rm -rf 0 && cp -r 0.orig 0 && chemkinToFoam chemkin/grimech30.dat chemkin/thermo30.dat \
+    chemkin/transportProperties constant/reactionsGRI constant/thermo.compressibleGasGRI > log.chemkinToFoam 2>&1)
+fd -entry chemistry -set off "$c/constant/chemistryProperties"
+fd -entry ddtSchemes/default -set Euler "$c/system/fvSchemes"
+fd -entry deltaT -set 1e-06 "$c/system/controlDict"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+endTime "$c" 5e-06
+# The local time-step settings are not read with Euler time steps.
+for k in maxDeltaT maxCo alphaTemp alphaY Yref rDeltaTSmoothingCoeff rDeltaTDampingCoeff; do
+    fd -entry "PIMPLE/$k" -remove "$c/system/fvSolution"
+done
+for k in '"rho.*"' p pFinal G GFinal '"(U|h|k|epsilon)"' '"(U|h|k|epsilon)Final"' Yi; do
+    fd -entry "solvers/$k" -remove "$c/system/fvSolution"
+done
+fd -entry solvers/'"(rho|rhoFinal)"' -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 3000; }" \
+    "$c/system/fvSolution"
+fd -entry solvers/'"(p|pFinal|G|GFinal)"' -set "{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 3000; }" \
+    "$c/system/fvSolution"
+fd -entry solvers/'"(U|h|k|epsilon|Yi)(|Final)"' -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 3000; }" \
+    "$c/system/fvSolution"
+cases+=("SandiaD 5e-06 U p T CH4 O2 H2O CO2 k epsilon G a qr EDC<psiReactionThermo>:kappa")
+tolerance[SandiaD]=1e-7
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file
@@ -309,6 +342,9 @@ for entry in "${cases[@]}"; do
     (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$name: blockMesh failed"; exit 1; }
     if [ -e "$c/system/topoSetDict" ]; then
         (cd "$c" && topoSet > log.topoSet 2>&1) || { echo "$name: topoSet failed"; exit 1; }
+    fi
+    if [ -e "$c/system/setFieldsDict" ]; then
+        (cd "$c" && setFields > log.setFields 2>&1) || { echo "$name: setFields failed"; exit 1; }
     fi
     v="$WORK/${name}_vela"
     rm -rf "$v" "${v}_control"
