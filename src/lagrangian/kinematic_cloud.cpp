@@ -7458,9 +7458,6 @@ void KinematicCloud::info() const {
          << "   |Linear momentum|                = " << num(magMom) << "\n"
          << "    Linear kinetic energy           = " << num(ke) << "\n"
          << "    Average particle per parcel     = " << num(nP.empty() ? 0.0 : nSum / double(nP.size())) << "\n";
-    // No injection model: OpenFOAM's list holds one unnamed NoInjection.
-    if (injectors_.empty())
-        log_ << "    Injector :\n      - parcels added               = 0\n      - mass introduced             = 0\n";
     for (const Injector& in : injectors_)
         log_ << "    Injector " << in.name << ":\n"
              << "      - parcels added               = " << in.parcelsAddedTotal << "\n"
