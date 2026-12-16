@@ -3806,7 +3806,7 @@ turbineSiting, windAroundBuildings, wingMotion, cavitatingBullet,
 mixerVessel, sloshingCylinder, membrane, stackPlume and
 aeratedStirredTankMRF tutorials (castellation, snapping and layers) and
 the shellAndTubeHeatExchanger tutorial (both passes, run serially) and
-drivaerFastback (small mesh) are
+drivaerFastback (small and default meshes) are
 identical (log and files); the `snappyHexMesh13` gate
 (`tests/utilities/snappy_hex_mesh13_validation.sh`) compares fifteen
 synthetic cases (five castellated, one with distance regions, one with span
