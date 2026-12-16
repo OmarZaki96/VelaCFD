@@ -45,6 +45,10 @@ const std::vector<UnreadRule> controlDictRules = {
     // fixedLocations is read by probes only; sets tutorials carry it too.
     {"functions/*/fixedLocations", L::quiet},
     {"functions/*/fvOptions/*/enabled", L::quiet},
+    // fieldAverage's OpenFOAM 2.x switches (v1912 reads restartOnRestart /
+    // restartOnOutput; injectorPipe still carries the old names).
+    {"functions/*/resetOnStartUp", L::quiet},
+    {"functions/*/resetOnOutput", L::quiet},
 };
 const std::vector<UnreadRule> fvSchemesRules = {
     {"*Schemes", L::quiet},      {"*Schemes/*", L::quiet},       {"wallDist", L::quiet},
@@ -54,6 +58,10 @@ const std::vector<UnreadRule> fvSolutionRules = {
     {"solvers/*", L::quiet},
     {"relaxationFactors", L::quiet},
     {"relaxationFactors/**", L::quiet},
+    // Variants kept for $-merging (rhoSimpleFoam injectorPipe:
+    // relaxationFactors-SIMPLE / -PIMPLE).
+    {"relaxationFactors-*", L::quiet},
+    {"relaxationFactors-*/**", L::quiet},
     {"SIMPLE", L::quiet},
     {"PIMPLE", L::quiet},
     {"PISO", L::quiet},

@@ -14,12 +14,17 @@
 #   - moriyoshiHomogeneousModels: that case with SuModel transport and
 #     XiModel algebraic, to 0.5 ms, with the XiReactionRate function
 #     object (St and wdot);
+#   - moriyoshiHomogeneousHydrogen(Lean): RaviPetersen flame speed of
+#     hydrogen, in and below its tabulated equivalence-ratio range;
 #   - moriyoshiHomogeneousEquilibrium: SuModel equilibrium with a constant
 #     laminar flame speed, to 0.5 ms;
 #   - moriyoshiHomogeneousStretched (XiDyMFoam): the upwind case with its
 #     right plane moved 10 mm in 1 ms (displacementLaplacian), to 0.5 ms;
 #   - moriyoshiHomogeneousTranslating (XiDyMFoam): the upwind case moving as
 #     a solid body (linearMotion), to 0.5 ms;
+#   - oscillatingCylinder (XiDyMFoam tutorial): a codedFixedValue point
+#     condition moves the cylinder (OpenFOAM: the same sine as
+#     uniformFixedValue), upwind, 20 steps;
 #   - annularCombustorTurbine (XiDyMFoam tutorial): inhomogeneous mixture,
 #     LES kEqn, a rotating cellZone behind cyclicAMI, a
 #     cylindricalInletVelocity inlet and waveTransmissive outlet. The mesh
@@ -166,6 +171,32 @@ fd -entry laminarFlameSpeedCorrelation -set constant "$c/constant/combustionProp
 cases+=("moriyoshiHomogeneousEquilibrium 0.0005 $FIELDS")
 tolerance[moriyoshiHomogeneousEquilibrium]=1e-9
 
+# moriyoshiHomogeneousHydrogen (the tutorial Allrun's third case): the
+# RaviPetersen laminar flame speed of HydrogenInAir with the hydrogen
+# thermophysical properties, at its equivalence ratio 1 (in the tabulated
+# range, pressure interpolated between its first two points) and at 0.4
+# (below the range: extended linearly from its bound).
+hydrogen() {  # case equivalenceRatio
+    fd -entry laminarFlameSpeedCorrelation -set RaviPetersen "$1/constant/combustionProperties"
+    fd -entry fuel -set HydrogenInAir "$1/constant/combustionProperties"
+    fd -entry equivalenceRatio -set "equivalenceRatio [0 0 0 0 0 0 0] $2" "$1/constant/combustionProperties"
+    mv "$1/constant/thermophysicalProperties" "$1/constant/thermophysicalProperties.propane"
+    mv "$1/constant/thermophysicalProperties.hydrogen" "$1/constant/thermophysicalProperties"
+}
+c="$WORK/moriyoshiHomogeneousHydrogen"
+newCase "$WORK/moriyoshiHomogeneousUpwind" "$c"
+endTime "$c" 0.0005
+hydrogen "$c" 1
+cases+=("moriyoshiHomogeneousHydrogen 0.0005 $FIELDS")
+tolerance[moriyoshiHomogeneousHydrogen]=1e-9
+
+c="$WORK/moriyoshiHomogeneousHydrogenLean"
+newCase "$WORK/moriyoshiHomogeneousUpwind" "$c"
+endTime "$c" 0.0005
+hydrogen "$c" 0.4
+cases+=("moriyoshiHomogeneousHydrogenLean 0.0005 $FIELDS")
+tolerance[moriyoshiHomogeneousHydrogenLean]=1e-9
+
 xidym() {  # case
     fd -entry application -set XiDyMFoam "$1/system/controlDict"
     fd -entry "divSchemes/div(meshPhi,p)" -add "Gauss linear" "$1/system/fvSchemes"
@@ -279,6 +310,47 @@ else
     echo "== annularCombustorTurbine tutorial not found ($ATUT); skipped"
 fi
 
+# oscillatingCylinder (XiDyMFoam tutorial): a cylinder moved in y by a
+# codedFixedValue point condition (a sin(2 pi f t), displacementComponentLaplacian).
+# OpenFOAM cannot compile coded conditions, so its copy gets the same motion
+# from uniformFixedValue with a sine Function1; the VelaCFD copies keep the
+# tutorial's code. 20 steps of 1e-5, upwind, solved tight.
+declare -A velaPrep=()
+OTUT="${TUT%/XiFoam/*}/XiDyMFoam/oscillatingCylinder"
+if [ -d "$OTUT" ]; then
+    c="$WORK/oscillatingCylinder"
+    newCase "$OTUT" "$c"
+    for e in "endTime 0.0002" "writeInterval 0.0002" "writeControl adjustableRunTime"; do
+        fd -entry "${e% *}" -set "${e#* }" "$c/system/controlDict"
+    done
+    fd -entry solvers -set '{
+        "(p|rho|cellDisplacementy)(|Final)" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 3000; }
+        "pcorr.*" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 3000; }
+        "(U|b|ft|fu|Su|Xi|ha|hau|k|epsilon)(|Final)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 3000; }
+    }' "$c/system/fvSolution"
+    # The tutorial's limited schemes switch on round-off in its uniform
+    # initial fields (see above), so the convection is upwind.
+    for k in 'div(phi,U)' 'div(phid,p)' 'div(phi,K)' 'div(phi,k)' 'div(phi,epsilon)' 'div(phi,R)' 'div(phiXi,Su)' 'div(phiSt,b)'; do
+        fd -entry "divSchemes/$k" -set "Gauss upwind" "$c/system/fvSchemes"
+    done
+    fd -entry 'divSchemes/div(phi,ft_b_ha_hau)' \
+        -set "Gauss multivariateSelection { fu upwind; ft upwind; b upwind; ha upwind; hau upwind; }" \
+        "$c/system/fvSchemes"
+    cp "$c/0/pointDisplacementy" "$c/pointDisplacementy.coded"
+    fd -entry boundaryField/cylinder -set '{ type uniformFixedValue; uniformValue { type sine; amplitude 0.001; frequency 200; scale 1; level 0; } value uniform 0; }' \
+        "$c/0/pointDisplacementy"
+    codedCylinder() {  # vela case dirs: the tutorial's coded condition
+        local k
+        for k in "$@"; do cp "$k/pointDisplacementy.coded" "$k/0/pointDisplacementy"; done
+    }
+    velaPrep[oscillatingCylinder]=codedCylinder
+    cases+=("oscillatingCylinder 0.0002 U p T Tu b ft Xi Su k epsilon phi rho meshPhi")
+    tolerance[oscillatingCylinder]=1e-8
+    component[oscillatingCylinder]=oxidant
+else
+    echo "== oscillatingCylinder tutorial not found ($OTUT); skipped"
+fi
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file
@@ -297,6 +369,7 @@ for entry in "${cases[@]}"; do
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
+    if [ -n "${velaPrep[$name]:-}" ]; then "${velaPrep[$name]}" "$v" "${v}_control"; fi
     app=$(foamDictionary -entry application -value "$c/system/controlDict")
     (cd "$c" && LD_PRELOAD="$PRELOAD" $app > log.$app 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }

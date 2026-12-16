@@ -1,0 +1,1 @@
+- `ensightWrite` `nodeValues true` (point data, serial runs), identical to OpenFOAM v1912's output in ascii and binary; used by the simpleFoam windAroundBuildings tutorial.

@@ -232,12 +232,17 @@ void ScalarTransport::execute() {
     const fv::GradScheme gs =
         schemes.grad(ds.interp.gradName.empty() ? "grad(" + schemesField_ + ")" : ds.interp.gradName);
     const double relax = fv::relaxFactor(host_.caseRef().fvSolution(), "equations", schemesField_, false);
-    if (host_.transient()) s.storeOldTime();
+    // Steady runs keep the time derivative unless the scheme is
+    // steadyState (as v1912: Euler acts as a relaxation by deltaT).
+    const bool ddt = host_.transient() ||
+                     schemes.ddt(rhoForm ? "ddt(rho," + schemesField_ + ")" : "ddt(" + schemesField_ + ")").kind !=
+                         fv::DdtScheme::Kind::steadyState;
+    if (ddt) s.storeOldTime();
     for (label i = 0; i <= nCorr_; ++i) {
         fv::fvScalarMatrix M = fv::fvm::div(phi, s, ds, gs);
-        if (host_.transient() && rhoForm) {
+        if (ddt && rhoForm) {
             host_.addRhoDdt(M, s);  // fvm::ddt(rho, s)
-        } else if (host_.transient()) {
+        } else if (ddt) {
             M += fv::fvm::ddt(s, static_cast<scalar>(host_.deltaT()), schemes.ddt("ddt(" + schemesField_ + ")"),
                               static_cast<scalar>(host_.deltaT0()));
         }

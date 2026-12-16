@@ -91,12 +91,15 @@ def fieldTokens(path, geom):
     if b"\0" not in data[:80]:
         return tokens(path)
     nc = 3 if b"<vector>" in data[:80] else 1
-    counts, part, i = {}, None, 0
+    counts, npoints, part, i = {}, {}, None, 0
     while i < len(geom):
         if geom[i] == "part":
             part = int(geom[i + 1])
             i += 2
-        elif geom[i] in KEYWORDS and geom[i] != "coordinates":
+        elif geom[i] == "coordinates":
+            npoints[part] = int(geom[i + 1])
+            i += 2
+        elif geom[i] in KEYWORDS:
             counts.setdefault(part, []).append((geom[i], int(geom[i + 1])))
             i += 2
         else:
@@ -108,6 +111,13 @@ def fieldTokens(path, geom):
         (p,) = struct.unpack("<i", data[pos:pos + 4])
         pos += 4
         out.append(float(p))
+        if data[pos:pos + 80].split(b"\0")[0].strip() == b"coordinates":  # nodeValues
+            out.append("coordinates")
+            pos += 80
+            n = npoints[p]
+            out.extend(struct.unpack("<%df" % (n * nc), data[pos:pos + 4 * n * nc]))
+            pos += 4 * n * nc
+            continue
         for t, n in counts[p]:
             out.append(data[pos:pos + 80].split(b"\0")[0].decode().strip())
             pos += 80

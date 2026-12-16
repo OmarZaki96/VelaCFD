@@ -1436,7 +1436,7 @@ StreamFunction::StreamFunction(Host& host, std::string name, const io::Dictionar
 }
 
 namespace {
-double cmptOf(const Vec3& v, int d) { return static_cast<double>(d == 0 ? v.x : d == 1 ? v.y : v.z); }
+double cmptOfD(const Vec3& v, int d) { return static_cast<double>(d == 0 ? v.x : d == 1 ? v.y : v.z); }
 }  // namespace
 
 // OpenFOAM v1912's walk: all points of the first boundary face without
@@ -1468,8 +1468,8 @@ void StreamFunction::execute() {
     };
     double lo = 1e300, hi = -1e300;
     for (const Vec3& x : mesh.points) {
-        lo = std::min(lo, cmptOf(x, slabDir_));
-        hi = std::max(hi, cmptOf(x, slabDir_));
+        lo = std::min(lo, cmptOfD(x, slabDir_));
+        hi = std::max(hi, cmptOfD(x, slabDir_));
     }
     const double thickness = nPoints ? hi - lo : 0;
     const auto phi = [&](label f) { return static_cast<double>(phiValues[sz(f)]); };
@@ -1478,7 +1478,7 @@ void StreamFunction::execute() {
     // direction).
     const auto edgeHat = [&](label a, label b) {
         double e[3];
-        for (int d = 0; d < 3; ++d) e[d] = cmptOf(mesh.points[sz(b)], d) - cmptOf(mesh.points[sz(a)], d);
+        for (int d = 0; d < 3; ++d) e[d] = cmptOfD(mesh.points[sz(b)], d) - cmptOfD(mesh.points[sz(a)], d);
         e[slabDir_] = 0;
         const double m = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
         for (double& x : e) x = m < 1e-150 ? 0 : x / m;
@@ -1487,7 +1487,7 @@ void StreamFunction::execute() {
     const auto unitArea = [&](label f) {
         const Vec3& a = geo.faceAreas[sz(f)];
         const double m = std::sqrt(static_cast<double>(dot(a, a)));
-        return std::array<double, 2>{cmptOf(a, 0) / m, cmptOf(a, 1) / m};
+        return std::array<double, 2>{cmptOfD(a, 0) / m, cmptOfD(a, 1) / m};
     };
     constexpr double vSmall = 1e-300;
     psi_.assign(nPoints, 0.0);
