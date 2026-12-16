@@ -35,6 +35,7 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include "field_files.hpp"
 #include "vela/core/tensor.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -141,9 +142,14 @@ int runCreatePatch(const std::vector<std::string>& argv) {
         const io::ControlDict control = io::readControlDict(caseDir);
         const io::WriteOptions wo = control.writeOptions();
         io::TimeDir start{control.startTime, io::timeName(control.startTime, control)};
-        if (!io::listTimes(caseDir).empty()) start = io::startTimeDir(caseDir, control);
+        {
+            // OpenFOAM's Time: the startTime value itself (startFrom startTime).
+            const StartTime s0 = startTimeOf(control, caseDir);
+            start = io::TimeDir{s0.value, s0.name};
+        }
 
         std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, "createPatch");
         const std::string pmDir = io::polyMeshDir(caseDir, region);
         io::MeshExtras extras;
         // Not validated: meshes from extrudeMesh may not be upper-triangular
@@ -151,10 +157,13 @@ int runCreatePatch(const std::vector<std::string>& argv) {
         PolyMesh mesh = io::readPolyMesh(pmDir, &extras, false);
         std::cout << "Create polyMesh for time = " << start.name << "\n\n";
         std::cout << "Reading \"" << (fs::path("system") / regionPath / "createPatchDict").string() << "\"\n\n";
-        const io::Dictionary dict = io::readDictionary(dictPath);
+        io::ParseOptions casePo;
+        casePo.caseDir = caseDir;
+        const io::Dictionary dict = io::readDictionary(dictPath, casePo);
         const bool pointSync = dict.get<bool>("pointSync");
         const std::vector<io::Dictionary> entries = readDictList(dict, "patches", dictPath);
-        const bool overset = oversetLoaded(io::readDictionary((fs::path(caseDir) / "system" / "controlDict").string()));
+        const bool overset =
+            oversetLoaded(io::readDictionary((fs::path(caseDir) / "system" / "controlDict").string(), casePo));
 
         const label nInternal = mesh.nInternalFaces();
         const label nBoundary = mesh.nBoundaryFaces();
@@ -257,8 +266,16 @@ int runCreatePatch(const std::vector<std::string>& argv) {
         std::vector<Patch> outPatches;
         std::vector<io::PatchInfo> outInfos;
         std::vector<std::vector<label>> outFaces;
+        // Kept: patches named in the dictionary, non-empty patches and
+        // coupled patches (the other half refers to them).
+        auto coupled = [](const std::string& t) {
+            return t == "cyclic" || t == "cyclicSlip" || t == "nonuniformTransformCyclic" || t == "cyclicAMI" ||
+                   t == "cyclicACMI" || t == "cyclicPeriodicAMI" || t == "processor" || t == "processorCyclic";
+        };
+        std::set<std::string> added;
+        for (const io::Dictionary& e : entries) added.insert(e.get<std::string>("name"));
         for (std::size_t p = 0; p < patches.size(); ++p) {
-            if (faces[p].empty()) {
+            if (faces[p].empty() && !added.count(patches[p].name) && !coupled(patches[p].type)) {
                 std::cout << "Removing zero-sized patch " << patches[p].name << " type " << patches[p].type
                           << " at position " << p << "\n";
                 continue;
@@ -267,7 +284,7 @@ int runCreatePatch(const std::vector<std::string>& argv) {
             outInfos.push_back(infos[p]);
             outFaces.push_back(faces[p]);
         }
-        std::cout << "Removing patches.\n";
+        std::cout << (outPatches.size() != patches.size() ? "Removing patches.\n" : "No patches removed.\n");
 
         // Renumber the boundary faces.
         PolyMesh out;
@@ -331,7 +348,7 @@ int runCreatePatch(const std::vector<std::string>& argv) {
             std::error_code ec;
             fs::remove_all(fs::path(pmDir) / "sets", ec);
         }
-        std::cout << "\nEnd\n";
+        std::cout << "\nEnd\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela createPatch):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

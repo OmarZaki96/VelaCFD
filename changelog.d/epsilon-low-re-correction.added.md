@@ -1,0 +1,1 @@
+- `epsilonWallFunction` supports `lowReCorrection` (below yPlusLam: epsilon = 2 k nu/y^2 and no production), as in OpenFOAM v1912, so the simpleFoam bump2D tutorial is no longer refused. Gated against v1912 on pitzDaily k-epsilon.

@@ -370,6 +370,11 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
         // cyclicAMI faces get no correction either (ddtCouplingCoeff).
         const scalar* gmask = ddtCorrGhostMask();
         const label nPolyIn = mesh_->nPolyInternalFaces();
+#ifdef VELA_SINGLE_PRECISION
+        const scalar small = kSmall;
+#else
+        const scalar small = scalar(io::openfoamSmall());
+#endif
         // With MRF zones the correction is zeroed on the zone faces
         // (MRF.zeroFilter) before it is added.
         std::unique_ptr<fv::surfaceScalarField> ddtCorr;
@@ -390,7 +395,7 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                     u0f = uob[f - v.m.nInternalFaces];
                 }
                 const scalar corrOld = po[f] - dot(Sf, u0f);
-                scalar coeff = scalar(1) - minS(absS(corrOld) / (absS(po[f]) + kSmall), scalar(1));
+                scalar coeff = scalar(1) - minS(absS(corrOld) / (absS(po[f]) + small), scalar(1));
                 if (f >= v.m.nInternalFaces)
                     coeff *= fm[f - v.m.nInternalFaces];
                 else if (gmask && f >= nPolyIn)

@@ -1,0 +1,1 @@
+- `vela foamFormatConvert` rewrites mesh and field files in the `system/controlDict` write format (ASCII, binary, compressed, precision), byte-identical to OpenFOAM v1912 apart from the banner.

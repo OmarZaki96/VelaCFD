@@ -1,0 +1,3 @@
+- `vela redistributePar` writes more library patch types as v1912 does (nutU/nutLowRe/nutUSpalding/nutUBlended/nutkRough wall functions, alphatJayatilleke, turbulentMixingLengthFrequencyInlet, convectiveHeatTransfer, outletMachNumberPressure) and keeps types no loaded library defines (tractionDisplacement, copiedFixedValue) as generic, as read.
+- Meshes written by the utilities add a wall or constraint patch's own type to its `inGroups`, as OpenFOAM's patch constructors do.
+- `vela redistributePar` also writes `lumpedMassWallTemperature` and evaluates `freeSurfacePressure` without a value (as `pa`), as v1912 does.

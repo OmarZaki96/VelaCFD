@@ -1,0 +1,1 @@
+- Reading a field whose constraint condition (`wedge`, `empty`, `symmetry`, `symmetryPlane`, the `cyclic`, `cyclicAMI`, `cyclicACMI` and `processor` families) sits on a mesh patch of another type now stops, as OpenFOAM v1912 does, instead of carrying on (`transformPoints` swept over 140 tutorials: 124 identical, 0 differ).

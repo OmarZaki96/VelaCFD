@@ -324,7 +324,7 @@ const fv::volScalarField* FunctionObject::scalarField(const std::string& name) c
 }
 
 const fv::volVectorField* FunctionObject::vectorField(const std::string& name) const {
-    if (name == host_.U().name()) return &host_.U();
+    if (host_.hasU() && name == host_.U().name()) return &host_.U();
     const auto it = host_.functionObjectVectors.find(name);
     if (it != host_.functionObjectVectors.end()) return it->second;
     return host_.context().registry().vectorField(name);  // readFields
@@ -369,11 +369,16 @@ io::DimensionSet FunctionObject::dimensionsOf(const std::string& name) const {
         return d;
     }
     static const std::map<std::string, std::array<double, 3>> known = {
-        {"U", {0, 1, -1}},        {"p", {0, 2, -2}},   {"k", {0, 2, -2}},         {"epsilon", {0, 2, -3}},
-        {"omega", {0, 0, -1}},    {"nut", {0, 2, -1}}, {"nuEff", {0, 2, -1}},     {"nuTilda", {0, 2, -1}},
-        {"nu", {0, 2, -1}},       {"phi", {0, 3, -1}}, {"vorticity", {0, 0, -1}}, {"Q", {0, 0, -2}},
-        {"enstrophy", {0, 0, -2}}};
+        {"U", {0, 1, -1}},         {"p", {0, 2, -2}},   {"k", {0, 2, -2}},         {"epsilon", {0, 2, -3}},
+        {"omega", {0, 0, -1}},     {"nut", {0, 2, -1}}, {"nuEff", {0, 2, -1}},     {"nuTilda", {0, 2, -1}},
+        {"nu", {0, 2, -1}},        {"phi", {0, 3, -1}}, {"vorticity", {0, 0, -1}}, {"Q", {0, 0, -2}},
+        {"enstrophy", {0, 0, -2}}, {"rho", {1, -3, 0}}};
     io::DimensionSet d;
+    // Compressible solvers: the mass flux.
+    if (name == "phi" && host_.compressible()) {
+        d.exponents = {1, 0, -1, 0, 0, 0, 0};
+        return d;
+    }
     const auto k = known.find(name);
     if (k != known.end()) d.exponents = {k->second[0], k->second[1], k->second[2], 0, 0, 0, 0};
     return d;
@@ -459,8 +464,11 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
         item->fo = std::move(fo);
         item->executeControl = TimeControl(d, "execute");
         item->writeControl = TimeControl(d, "write");
-        d.readIfPresent("timeStart", item->timeStart);
-        d.readIfPresent("timeEnd", item->timeEnd);
+        // In user time (crank-angle degrees on engines), as in OpenFOAM.
+        item->executeControl.toTime(host_);
+        item->writeControl.toTime(host_);
+        if (d.readIfPresent("timeStart", item->timeStart)) item->timeStart = host_.userTimeToTime(item->timeStart);
+        if (d.readIfPresent("timeEnd", item->timeEnd)) item->timeEnd = host_.userTimeToTime(item->timeEnd);
         if (label ts = 0; d.readIfPresent("triggerStart", ts)) {
             item->triggerStart = ts;
             if (label te = 0; d.readIfPresent("triggerEnd", te)) item->triggerEnd = te;

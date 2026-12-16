@@ -85,7 +85,8 @@ InterIsoSolver::InterIsoSolver(const std::string& caseDir, std::ostream& log)
                                               " must be Euler or CrankNicolson in interIsoFoam cases");
     }
     for (const Patch& p : polyMeshRef().patches) {
-        if (p.type != "cyclic" && p.type != "processor" && functionObjects::isCoupledPatchType(p.type))
+        if (p.type != "cyclic" && p.type != "processor" && p.type != "processorCyclic" &&
+            functionObjects::isCoupledPatchType(p.type))
             io::refuse("interIsoFoamCoupled", "interIsoFoam with " + p.type + " patches is not implemented yet");
     }
     readProperties();
@@ -380,7 +381,7 @@ void InterIsoSolver::step() {
         }
         if (!turbFinalOnly || final) {
             turbulence_->correctViscosity();
-            turbulence_->correct(final);
+            if (!turbulence_->frozen()) turbulence_->correct(final);
             profileMark("turbulence");
         }
     }

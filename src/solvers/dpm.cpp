@@ -14,6 +14,7 @@
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
@@ -22,8 +23,6 @@
 namespace vela::solvers {
 
 namespace {
-
-constexpr scalar kSmall = 1e-15;  // OpenFOAM SMALL
 
 VELA_HD inline scalar absS(scalar x) { return x < 0 ? -x : x; }
 VELA_HD inline scalar minS(scalar a, scalar b) { return a < b ? a : b; }
@@ -49,8 +48,21 @@ io::Dictionary readConstant(const std::string& caseDir, const std::string& name,
     return d;
 }
 
+// OpenFOAM Foundation (incompressibleDenseParticleFluid) keeps the carrier's
+// properties in constant/physicalProperties (continuousPhaseName,
+// viscosityModel); v1912 DPMFoam in constant/transportProperties.
+bool foundationLayout(const std::string& caseDir) {
+    return io::foundationDialect() && !io::fileExists(caseDir + "/constant/transportProperties") &&
+           io::fileExists(caseDir + "/constant/physicalProperties");
+}
+
+std::string carrierFile(const std::string& caseDir) {
+    return foundationLayout(caseDir) ? "physicalProperties" : "transportProperties";
+}
+
 std::string continuousPhaseOf(const std::string& caseDir) {
-    return readConstant(caseDir, "transportProperties", false).get<std::string>("continuousPhase");
+    return readConstant(caseDir, carrierFile(caseDir), false)
+        .get<std::string>(foundationLayout(caseDir) ? "continuousPhaseName" : "continuousPhase");
 }
 
 // rDt*(a - a0) + div_c: fvc::ddt(alphac) + fvc::div(flux) per cell.
@@ -92,15 +104,19 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log)
         io::refuse("coupledPatches", "DPMFoam cases with coupled (cyclic, AMI) patches are not supported yet");
     readGravity();
 
-    log_ << "Reading transportProperties\n\n";
+    const bool foundation = foundationLayout(case_.dir());
+    const std::string carrier = carrierFile(case_.dir());
+    log_ << "Reading " << carrier << "\n\n";
     {
         static thread_local io::Dictionary tp;
-        tp = readConstant(case_.dir(), "transportProperties", true);
-        (void)tp.get<std::string>("continuousPhase");
-        const std::string model = tp.getOrDefault<std::string>("transportModel", "Newtonian");
+        tp = readConstant(case_.dir(), carrier, true);
+        (void)tp.get<std::string>(foundation ? "continuousPhaseName" : "continuousPhase");
+        std::string model = tp.getOrDefault<std::string>(foundation ? "viscosityModel" : "transportModel",
+                                                         foundation ? "constant" : "Newtonian");
+        if (foundation && model == "constant") model = "Newtonian";
         if (model != "Newtonian")
-            io::refuse("transportModel",
-                       "constant/transportProperties: transportModel " + model + " is not supported yet (Newtonian)");
+            io::refuse("transportModel", "constant/" + carrier + ": viscosity model " + model +
+                                             " is not supported yet (Newtonian)");
         nuc_ = fv::options_detail::readDimensionedScalar(tp, "nu");
         rhocValue_ = fv::options_detail::readDimensionedScalar(tp, "rho." + phase_);
     }
@@ -145,6 +161,20 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log)
 
     polyGeometry_ = computeGeometry(*polyMesh_);
     trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_, nullptr, &case_.meshExtras());
+    if (foundation) {
+        // OpenFOAM Foundation: the cloud is "cloud" (constant/cloudProperties,
+        // cloudPositions); its type selects MPPIC.
+        cloudName() = "cloud";
+        const io::Dictionary cp = readConstant(case_.dir(), "cloudProperties", false);
+        const std::string type = cp.getOrDefault<std::string>("type", "collidingCloud");
+        if (type == "MPPICCloud")
+            mppic() = true;
+        else if (type == "collidingCloud")
+            mppic() = false;
+        else
+            io::refuse("cloudType", "constant/cloudProperties: cloud type " + type +
+                                        " (collidingCloud and MPPICCloud are supported)");
+    }
     log_ << "Constructing kinematicCloud " << cloudName() << "\n";
     cloud_ = std::make_unique<lagrangian::KinematicCloud>(cloudName(), case_, *trackMesh_, g_, log_, phase_, mppic());
     alphacMin_ = scalar(1) - cloud_->alphaMax();
@@ -618,6 +648,7 @@ void DPMSolver::correctPressureDPM(fv::fvVectorMatrix& UcEqn, bool finalInner) {
         const scalar* af = alphacf.values().data();
         const scalar* rf = rAUcf.values().data();
         scalar* ph = phiHbyA.values().data();
+        const scalar small = scalar(io::openfoamSmall());
         parallel_for(
             nf, VELA_LAMBDA(label f) {
                 if (v.active(f) == 0) {
@@ -633,7 +664,7 @@ void DPMSolver::correctPressureDPM(fv::fvVectorMatrix& UcEqn, bool finalInner) {
                     u0f = uob[f - v.m.nInternalFaces];
                 }
                 const scalar phiCorr = po[f] - dot(Sf, u0f);
-                scalar coeff = scalar(1) - minS(absS(phiCorr) / (absS(po[f]) + kSmall), scalar(1));
+                scalar coeff = scalar(1) - minS(absS(phiCorr) / (absS(po[f]) + small), scalar(1));
                 if (f >= v.m.nInternalFaces) coeff *= fm[f - v.m.nInternalFaces];
                 ph[f] += (af[f] * rf[f]) * (coeff * (rDt * phiCorr));
             });
@@ -807,7 +838,7 @@ void DPMSolver::step() {
         // pimple.turbCorr(): the final outer corrector unless
         // turbOnFinalIterOnly is off.
         if (turbulent_ && (final || !d->getOrDefault<bool>("turbOnFinalIterOnly", true))) {
-            turbulence_->correct(final);
+            if (!turbulence_->frozen()) turbulence_->correct(final);
             profileMark("turbulence");
         }
     }

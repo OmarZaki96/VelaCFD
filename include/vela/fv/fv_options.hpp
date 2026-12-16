@@ -246,6 +246,18 @@ private:
     scalar residualAlpha_ = 0;
 };
 
+// type radiation (OpenFOAM radiation::fvOptions::radiation): the
+// solver's radiation model (constant/radiationProperties) corrects and adds
+// Sh to the energy equation. The option only stands for it: a solver that
+// supports it creates the model and sets `handled`; in any other solver
+// the energy equation refuses it.
+class RadiationOption final : public FvOption {
+public:
+    RadiationOption(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host);
+    void addSup(fvScalarMatrix& eqn, label fieldi) override;
+    bool handled = false;
+};
+
 class FvOptions {
 public:
     // Reads the case's fvOptions file; empty when there is none.

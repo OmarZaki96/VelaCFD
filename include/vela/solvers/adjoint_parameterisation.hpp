@@ -100,5 +100,9 @@ private:
 // point derivatives pd (deltaBoundary::makeFaceCentresAndAreas_d).
 void faceCentreAndAreaDerivatives(const std::vector<Vec3>& p, const std::vector<Tensor>& pd, Tensor& dCf, Tensor& dSf,
                                   Tensor& dnf);
+// The same along one derivative vector per point (the vectorField overload,
+// whose operation order differs from the tensor one).
+void faceCentreAndAreaDerivatives(const std::vector<Vec3>& p, const std::vector<Vec3>& pd, Vec3& dCf, Vec3& dSf,
+                                  Vec3& dnf);
 
 }  // namespace vela::solvers::adjoint

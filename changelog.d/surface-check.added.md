@@ -1,0 +1,1 @@
+- `vela surfaceCheck`: OpenFOAM's surfaceCheck utility (`-blockMesh`, `-splitNonManifold`, `-outputThreshold`), with OpenFOAM v1912's report, face-label files, zoning `.vtp` and part OBJ files.

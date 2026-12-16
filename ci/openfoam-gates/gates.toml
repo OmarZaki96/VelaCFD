@@ -139,6 +139,13 @@ script = "tests/combustion/reacting_validation.sh"
 estimate = 226
 
 [[gate]]
+name = "radiationFvOption"
+title = "radiation fvOption in reactingFoam (SandiaD, P1 greyMeanAbsorptionEmission) against OpenFOAM"
+shard = "heat-b"
+script = "tests/combustion/radiation_fvoption_validation.sh"
+estimate = 25
+
+[[gate]]
 name = "semiPermeableBaffle"
 title = "semiPermeableBaffleMassFraction/Velocity (reactingFoam membrane) against OpenFOAM"
 shard = "heat-b"
@@ -150,7 +157,7 @@ name = "xi"
 title = "Premixed combustion (XiFoam) validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/combustion/xi_validation.sh"
-estimate = 85
+estimate = 100
 
 [[gate]]
 name = "fire"
@@ -161,7 +168,7 @@ estimate = 71
 
 [[gate]]
 name = "pyrolysis"
-title = "Pyrolysis region (fireFoam reactingOneDim) validation against OpenFOAM"
+title = "Pyrolysis region (fireFoam reactingOneDim and thermo) validation against OpenFOAM"
 shard = "solvers-2"
 script = "tests/combustion/pyrolysis_validation.sh"
 estimate = 90
@@ -220,7 +227,7 @@ name = "cht"
 title = "Multi-region solver validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/cht/cht_validation.sh"
-estimate = 342
+estimate = 400
 
 [[gate]]
 name = "chtTwoPhaseEuler"
@@ -242,6 +249,13 @@ title = "hydrostaticPressure function object validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/functionObjects/hydrostatic_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "cylindricalFO"
+title = "Cylindrical momentum and coordinate-transform function objects validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/functionObjects/cylindrical_validation.sh"
+estimate = 5
 
 [[gate]]
 name = "utilities-1"
@@ -454,7 +468,7 @@ name = "parallel"
 title = "Decomposed-run validation against OpenFOAM -parallel"
 shard = "heat-a"
 script = "tests/parallel/parallel_validation.sh"
-estimate = 700
+estimate = 770
 
 [[gate]]
 name = "reactingParcel"
@@ -520,6 +534,27 @@ script = "tests/io/foundation_fluid_ras_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationPrism"
+title = "OpenFOAM 13 compressible fluid with internal energy (supersonic prism, kEpsilon) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_prism_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationTutorialForms"
+title = "OpenFOAM 13 tutorial forms (mover dynamicMeshDict, contactAngle, Courant-number alpha sub-cycles, MRFnoSlip, zonesGenerator) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_tutorial_forms_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationXiFluid"
+title = "OpenFOAM 13 XiFluid (b-Xi premixed combustion, ignition fvModels, transported fu, RaviPetersen) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_xifluid_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "surfaceFilm"
 title = "Surface film (reactingParcelFoam rivuletPanel) validation against OpenFOAM"
 shard = "multiphase-b"
@@ -539,6 +574,20 @@ title = "Surface-film inlet conditions (inclinedFilmNusselt*, filmHeightInletVel
 shard = "multiphase-b"
 script = "tests/film/film_inlet_validation.sh"
 estimate = 8
+
+[[gate]]
+name = "injectedParticle"
+title = "injectedParticleInjection (sprayFoam, vofToLagrangian) against OpenFOAM"
+shard = "heat-b"
+script = "tests/lagrangian/injected_particle_validation.sh"
+estimate = 10
+
+[[gate]]
+name = "injectedParticleDistribution"
+title = "injectedParticleDistributionInjection (sprayFoam, vofToLagrangian) against OpenFOAM"
+shard = "heat-b"
+script = "tests/lagrangian/injected_particle_distribution_validation.sh"
+estimate = 10
 
 [[gate]]
 name = "spray"
@@ -588,6 +637,13 @@ title = "Free surface on moving meshes (potentialFreeSurfaceDyMFoam) validation 
 shard = "multiphase-b"
 script = "tests/multiphase/potential_free_surface_dym_openfoam_validation.sh"
 estimate = 120
+
+[[gate]]
+name = "injectorPipe"
+title = "rhoSimpleFoam injectorPipe (steady Euler ddt, surface function objects) validation against OpenFOAM"
+shard = "compressible-2"
+script = "tests/solvers/injector_pipe_validation.sh"
+estimate = 60
 
 [[gate]]
 name = "lumpedPoint"
@@ -724,10 +780,10 @@ estimate = 20
 
 [[gate]]
 name = "vofFunctionObjects"
-title = "Function objects on rhoPhi in the VOF solvers validation against OpenFOAM"
+title = "Function objects on rhoPhi and interFoam forces in the VOF solvers validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/multiphase/vof_function_objects_openfoam_validation.sh"
-estimate = 25
+estimate = 40
 
 [[gate]]
 name = "porosityForces"

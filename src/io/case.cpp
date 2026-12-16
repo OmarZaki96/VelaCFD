@@ -18,6 +18,7 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/mapped.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/utilities/create_zones.hpp"
 
 namespace fs = std::filesystem;
 
@@ -44,6 +45,10 @@ const std::vector<UnreadRule> controlDictRules = {
     // fixedLocations is read by probes only; sets tutorials carry it too.
     {"functions/*/fixedLocations", L::quiet},
     {"functions/*/fvOptions/*/enabled", L::quiet},
+    // fieldAverage's OpenFOAM 2.x switches (v1912 reads restartOnRestart /
+    // restartOnOutput; injectorPipe still carries the old names).
+    {"functions/*/resetOnStartUp", L::quiet},
+    {"functions/*/resetOnOutput", L::quiet},
 };
 const std::vector<UnreadRule> fvSchemesRules = {
     {"*Schemes", L::quiet},      {"*Schemes/*", L::quiet},       {"wallDist", L::quiet},
@@ -53,6 +58,10 @@ const std::vector<UnreadRule> fvSolutionRules = {
     {"solvers/*", L::quiet},
     {"relaxationFactors", L::quiet},
     {"relaxationFactors/**", L::quiet},
+    // Variants kept for $-merging (rhoSimpleFoam injectorPipe:
+    // relaxationFactors-SIMPLE / -PIMPLE).
+    {"relaxationFactors-*", L::quiet},
+    {"relaxationFactors-*/**", L::quiet},
     {"SIMPLE", L::quiet},
     {"PIMPLE", L::quiet},
     {"PISO", L::quiet},
@@ -337,6 +346,8 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                     r.bounds.emplace_back(o.get<std::string>("field"), o.get<double>("min"));
                 } else if (type == "compressible::VoFCavitation") {
                     r.vofCavitation.emplace_back(n, p.string());
+                } else if (type == "bXiIgnited" || type == "constantbXiIgnition") {
+                    r.bXiIgnition.emplace_back(n, p.string());
                 } else if (type == "radiation" &&
                            fs::exists(fs::path(caseDir) / "constant" / region / "radiationProperties")) {
                     // the applications run the radiation model of radiationProperties
@@ -493,11 +504,6 @@ void translateFoundationVoF(Dictionary& schemes, Dictionary& solution) {
         for (const auto& [from, to] :
              {std::pair<const char*, const char*>{"nCorrectors", "nAlphaCorr"}, {"nSubCycles", "nAlphaSubCycles"}}) {
             if (const Entry* e = d->findEntry(from); e && e->isStream() && !d->found(to)) {
-                if (e->stream().size() != 1 || !e->stream()[0].isNumber())
-                    refuse("alphaControls", solution.sourceName() + ": solvers/" + std::string(from) + " " +
-                                                toString(e->stream()) +
-                                                ": a Courant-number function of sub-cycles (OpenFOAM Foundation) "
-                                                "is not supported; give a number");
                 d->set(to, e->stream());
                 d->remove(from);
             }
@@ -806,6 +812,18 @@ const PolyMesh& Case::readMesh(bool validate) {
         }
         meshDir_ = meshInstanceDir(dataDir_, region_, start);
         mesh_ = readPolyMesh(meshDir_, &extras_, validate);
+        // OpenFOAM 13 generates the zones of constant/zonesGenerator when
+        // it reads the mesh.
+        if (foundationDialect()) {
+            fs::path zg = fs::path(dataDir_) / "constant";
+            if (!region_.empty()) zg /= region_;
+            zg /= "zonesGenerator";
+            if (fs::exists(zg)) {
+                ParseOptions po;
+                po.caseDir = dataDir_;
+                utilities::applyZoneGenerators(mesh_, extras_, readDictionary(zg.string(), po), dataDir_, zg.string());
+            }
+        }
     }
     // Every sample point must lie in this mesh (decomposed cases: in some
     // processor's part of it).

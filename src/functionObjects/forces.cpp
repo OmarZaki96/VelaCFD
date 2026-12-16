@@ -115,6 +115,13 @@ void densityTimesViscosity(const fv::volScalarField& rho, const fv::volScalarFie
     parallel_for(rho.boundary().size(), VELA_LAMBDA(label b) { out[b] = rb[b] * nb[b]; });
 }
 
+// rhoInf nuEff on the boundary faces (a free function: nvcc refuses
+// device lambdas in private member functions).
+void uniformDensityTimesViscosity(scalar rho, const fv::volScalarField& nuEff, scalar* out) {
+    const scalar* nb = nuEff.boundary().data();
+    parallel_for(nuEff.boundary().size(), VELA_LAMBDA(label b) { out[b] = rho * nb[b]; });
+}
+
 // rho (nut + mu/rho) on the boundary faces (OpenFOAM's rho*nuEff of
 // devRhoReff, compressible nu = mu/rho); empty-patch faces hold rho = 0.
 void dynamicEffectiveViscosity(const fv::volScalarField& rho, const fv::volScalarField& mu,
@@ -223,6 +230,15 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
             io::refuse("functionObjects", type() + " in this compressible solver: no density or viscosity field");
         rhoField_ = true;
         if (coeffs_ || rhoName_ == "rhoInf") rhoInf_ = dict.get<scalar>("rhoInf");
+    } else if (host.mixtureForceDensity()) {
+        // OpenFOAM v1912 forces in interFoam: p is in Pa (rho(p) = 1), the
+        // viscous stress is rho()*devReff of the incompressible mixture
+        // turbulence model, rho() being the field rho or uniform rhoInf.
+        mixture_ = true;
+        if (rhoName_ != "rho" && rhoName_ != "rhoInf")
+            throw std::runtime_error("function object " + name_ + ": rho " + rhoName_ +
+                                     ": interFoam has no such density field (rho or rhoInf)");
+        if (coeffs_ || rhoName_ == "rhoInf") rhoInf_ = dict.get<scalar>("rhoInf");
     } else {
         if (rhoName_ != "rhoInf") {
             throw std::runtime_error("function object " + name_ + ": rho " + rhoName_ +
@@ -290,7 +306,7 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
         if (dict.found("fD")) host.log() << "    fD: " << fDName_ << "\n";
     } else {
         host.log() << "    rho: " << rhoName_ << "\n";
-        if (!rhoField_ || rhoName_ == "rhoInf")
+        if ((!rhoField_ && !mixture_) || rhoName_ == "rhoInf")
             host.log() << "    Freestream density (rhoInf) set to " << host.num(rhoInf_) << "\n";
         if (pRef_ != 0) host.log() << "    Reference pressure (pRef) set to " << host.num(pRef_) << "\n";
     }
@@ -318,7 +334,7 @@ void Forces::setFaces() {
     faces_.assign(faces);
     sums_.resize(12);
     work_.resize(12 * faces_.size());
-    if (rhoField_) muEffB_.resize(host_.context().nBoundaryFaces());
+    if (rhoField_ || mixture_) muEffB_.resize(host_.context().nBoundaryFaces());
 }
 
 void Forces::releaseMesh() {
@@ -360,6 +376,14 @@ void Forces::calculate() {
     scalar rho = rhoInf_;
     if (rhoField_) {
         dynamicEffectiveViscosity(*host_.rho(), *host_.mu(), host_.findScalarField("nut"), muEffB_.data());
+        visc = muEffB_.data();
+        rho = 1;
+    } else if (mixture_) {
+        if (rhoName_ == "rhoInf") {
+            uniformDensityTimesViscosity(rhoInf_, nuEff, muEffB_.data());
+        } else {
+            densityTimesViscosity(*host_.mixtureForceDensity(), nuEff, muEffB_.data());
+        }
         visc = muEffB_.data();
         rho = 1;
     }

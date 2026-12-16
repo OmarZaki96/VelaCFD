@@ -1,0 +1,1 @@
+- `vela pdfPlot` samples a distribution model (RosinRammler, normal, uniform, exponential, general) and writes its histogram graph and samples, matching OpenFOAM v1912's pdfPlot output.

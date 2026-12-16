@@ -171,7 +171,13 @@ Foundation files that are read:
   incompressible cases, alphat is set from nut at the start of each PIMPLE
   iteration, and without `constant/thermophysicalTransport` the turbulent
   Prandtl number is 1 (OpenFOAM 13's default unityLewisEddyDiffusivity);
-  gate `foundationFluidRAS`.
+  gate `foundationFluidRAS`. With internal energy they also follow
+  OpenFOAM 13 where it differs from v1912: the effective diffusivity is
+  kappa/Cpv + alphat (v1912 scales alphat by Cp/Cv too), the pressure
+  corrector keeps the density from the continuity equation instead of
+  resetting it to the thermo density, and the turbulence model's laminar
+  viscosity is mu over the thermo density psi*p; a supersonic prism
+  matches OpenFOAM 13 to round-off (gate `foundationPrism`).
   The environment variable `VELA_V1912_FORMS` selects v1912's forms
   instead (used by gates that compare a Foundation layout with v1912).
 - OpenFOAM v2012+ fvOptions `selectionMode geometric` (topoSet sources in
@@ -248,6 +254,62 @@ compressibleInterFoam, and matches OpenFOAM 13 to 1e-9 or better:
 Other Foundation modules keep v1912's viscous stress form; with a variable
 turbulent viscosity OpenFOAM 13's form changes the velocity by up to a few
 per cent over a handful of steps.
+
+### XiFluid (OpenFOAM 13)
+
+A Foundation `XiFluid` case runs OpenFOAM 13's rewritten b-Xi model, not
+v1912's XiFoam, and matches OpenFOAM 13 to 1e-10 on its 1D, stratified and
+moriyoshiHomogeneous (propane and hydrogen) tutorials with upwind `ha` and
+`hau` (with the tutorials' limitedLinear the shared multivariate limiter
+switches on round-off and the runs agree to ~1e-6):
+
+- `combustionProperties` with `laminarFlameSpeed { model unstrained |
+  linearEquilibrium | transport | uniformConstant; }` (unstrained speed
+  `constant`, `Gulder` or `RaviPetersen`) and `flameWrinkling { model
+  uniformConstant | equilibrium | transport; }` with the `constant` or
+  `Gulder` equilibrium, `uniform`, `linear` or `cubic` profile and `KTS` or
+  `instability` generation rate. The uniformConstant Xi model (its b
+  diffusivity is rho nuEff) and the instability equilibrium are refused.
+- Ignition fvModels `bXiIgnited` and `constantbXiIgnition` (cell zone,
+  `start`, `duration`, `strength`) with the `cylindrical` or `spherical`
+  `XiCorr` kernel correction; the cell zones come from
+  `constant/zonesGenerator`. `planar` is refused: OpenFOAM 13 itself
+  cannot read its area. `multiCycleConstantbXiIgnition` (moving engine
+  meshes) is refused.
+- `inhomogeneousMixture` transports the fuel fraction `fu` (OpenFOAM 13's
+  thermo mixes from `ft` and `fu`; v1912 derives fu from `b`). EGR mixtures
+  are refused.
+- `hConst` or `janaf` thermo; hConst and eConst energies use `Tref` =
+  298.15 K by default in every Foundation case.
+- `turbulence off` in a RAS model keeps the model with its initial
+  viscosity (OpenFOAM's behaviour) instead of switching to laminar, in
+  every Foundation case.
+- alphat is predicted on the first PIMPLE outer iteration only
+  (`transportPredictionFirst`, default on).
+
+### incompressibleVoF tutorials (OpenFOAM 13)
+
+Foundation `incompressibleVoF` cases on moving meshes and with MRF follow
+OpenFOAM 13 (checked to 1e-9 against OpenFOAM 13 on a sloshing tank, a
+static tank with sub-cycled alpha and an MRF annulus):
+
+- `dynamicMeshDict` in OpenFOAM 13's layout: `mover { type motionSolver;
+  motionSolver <solver>; ... }` (v1912's dynamicMotionSolverFvMesh, e.g.
+  the tanks' `solidBody` SDA motion) and `topoChanger { type refiner; }`
+  without a mover (dynamicRefineFvMesh). Other movers (rigid bodies,
+  `multiSolidBodyMotionSolver` lists) and topology changers are refused.
+- `nAlphaSubCycles` as a Function1 of the interface Courant number (a
+  `polynomial` list), `contactAngle` walls (OpenFOAM 13's name for
+  `constantAlphaContactAngle`, `limit gradient`) and `MRFnoSlip` walls.
+- OpenFOAM 13's discretisation: the viscous stress with rho*nuEff and
+  dev2(T(grad(U))) interpolated separately, the interface corrected after
+  every mesh motion (with or without `correctPhi`), `maxAlphaCo` read only
+  with `adjustTimeStep`, and SMALL = DBL_EPSILON (2.2e-16) in the ddtCorr
+  coupling coefficient (v1912: 1e-15), with no coupling on any
+  non-coupled patch. `VELA_V1912_FORMS=1` keeps v1912's forms.
+- Not matched yet: a rotating tank differs from OpenFOAM 13 by ~1e-5 at
+  the contact line (VelaCFD agrees with v1912 there), and on translating
+  meshes OpenFOAM 13's reworked MULES limiter moves alpha by ~1e-8.
 
 ## v2412-only applications
 

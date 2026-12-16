@@ -95,6 +95,9 @@ public:
 
     // Fields of the solver and its transport model.
     virtual const fv::volVectorField& U() const = 0;
+    // False when the host has no velocity field (standalone postProcess
+    // without U read): U() must not be called then.
+    virtual bool hasU() const { return true; }
     virtual const fv::volScalarField& p() const = 0;
     virtual const fv::surfaceScalarField& phi() const = 0;
     virtual const models::IncompressibleMomentumTransport& turbulence() const = 0;
@@ -172,6 +175,10 @@ public:
     // Two-phase solvers: the mixture's laminar kinematic viscosity field
     // (the incompressible mixture turbulence model's nu()); null otherwise.
     virtual const fv::volScalarField* mixtureNu() const { return nullptr; }
+    // interFoam: the mixture density field of the forces function objects
+    // (v1912: p in Pa, viscous stress rho*devReff of the mixture
+    // turbulence model); null in every other solver.
+    virtual const fv::volScalarField* mixtureForceDensity() const { return nullptr; }
     // A face-flux field the solver registers but never sets (v1912
     // interFoam's alphaPhiUn, created zero for scalarTransport).
     virtual bool zeroFluxField(const std::string& /*name*/) const { return false; }
@@ -226,6 +233,11 @@ public:
     // Decides for the current time; call once per time step.
     bool check(const Host& host);
     bool onEnd() const { return kind_ == Kind::onEnd; }
+    // runTime/adjustableRunTime intervals are user times (OpenFOAM's
+    // userTimeToTime): converted once the host is known.
+    void toTime(const Host& host) {
+        if (kind_ == Kind::runTime) interval_ = host.userTimeToTime(interval_);
+    }
 
 private:
     enum class Kind { timeStep, writeTime, runTime, clockTime, cpuTime, onEnd, none };

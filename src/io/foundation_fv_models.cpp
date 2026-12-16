@@ -270,4 +270,38 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
     return false;
 }
 
+// OpenFOAM Foundation (v10+) dynamicMeshDict: `mover { type motionSolver;
+// motionSolver <solver>; <coefficients> }` is v1912's dynamicMotionSolverFvMesh
+// with the same motion solver and coefficients. A topoChanger, any other
+// mover and the v1912 form are returned as read (the case check refuses
+// what has no v1912 form).
+Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po) {
+    Dictionary d = readDictionary(file, po);
+    if (!foundationDialect()) return d;
+    if (const Dictionary* topo = d.findDict("topoChanger")) {
+        // `topoChanger { type refiner; mover none; ... }` without a mover is
+        // v1912's dynamicRefineFvMesh with the same coefficients.
+        std::string type, inner = "none";
+        topo->readIfPresent("mover", inner);
+        if (!topo->readIfPresent("type", type) || type != "refiner" || inner != "none" || d.found("mover")) return d;
+        macroNames.clear();
+        std::string text = "dynamicFvMesh dynamicRefineFvMesh;\ndynamicRefineFvMeshCoeffs\n{\n" +
+                           copyExcept(*topo, {"type", "libs", "mover"}) + "}\n";
+        for (const Entry* e : d.entries()) {
+            if (e->keyword() != "topoChanger") text += entryText(*e);
+        }
+        return parseDictionary(text, file, po);
+    }
+    const Dictionary* mover = d.findDict("mover");
+    if (!mover) return d;
+    std::string type;
+    if (!mover->readIfPresent("type", type) || type != "motionSolver" || !mover->found("motionSolver")) return d;
+    macroNames.clear();
+    std::string text = "dynamicFvMesh dynamicMotionSolverFvMesh;\n" + copyExcept(*mover, {"type", "libs"});
+    for (const Entry* e : d.entries()) {
+        if (e->keyword() != "mover") text += entryText(*e);
+    }
+    return parseDictionary(text, file, po);
+}
+
 }  // namespace vela::io

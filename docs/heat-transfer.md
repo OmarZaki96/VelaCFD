@@ -126,6 +126,14 @@ sootModel       none;
   `wallAbsorptionEmissionModel { type multiBandAbsorption; }`, whose first
   emissivity the Marshak condition uses (v1912 refuses `lookup` walls
   then, and so does VelaCFD, also for fvDOM).
+- **P1 with greyMeanAbsorptionEmission** (multi-component thermo): `a = e`
+  per cell from the listed species (mole fraction times pressure in atm
+  times the polynomial in `T` or `1/T` of the side of `Tcommon`), `E =
+  EhrrCoeff Qdot`; `gammaRad` is per cell, and on the boundary it takes the
+  owner cell's `a` (as v1912's extrapolatedCalculated field), which the
+  Marshak walls and `qr` use. The energy source re-evaluates `a` from the
+  current state, as v1912's `aCont`/`eCont`. `lookUpTableFileName` other
+  than `none` is refused.
 - **Scattering**: `scatterModel constantScatter` (`sigma` and `C` from
   `constantScatterCoeffs` or the dictionary itself) gives `sigmaEff =
   sigma (3 - C)` in P1's `gammaRad`. fvDOM reads it but, as v1912, never

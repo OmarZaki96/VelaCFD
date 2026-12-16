@@ -63,7 +63,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `AMIWeights` | `AMIWeights.dat` and a log table at each write | per `cyclicAMI` pair (owner side): min, max and average of the faces' AMI weight sums (overlap area over face area) and of their neighbour counts, on both sides. Counts match OpenFOAM v1912 exactly; the weight sums agree to about 1e-7 (v1912's own sums exceed 1 by up to 7e-7 from its face-intersection round-off). Decomposed runs give the statistics of the whole pair and add a `distributed` column (`true` when the pair is split between processors), as v1912. `writeFields yes`, cyclicACMI and cyclicPeriodicAMI patches are refused |
 | `mapFields` | `<time>/<mapRegion>/<field>` at write times | volume scalar and vector `fields` mapped onto the mesh in `constant/<mapRegion>/polyMesh`: each cell gets the overlap-volume-weighted average of the cells it overlaps, each patch face the overlap-area-weighted sum over the faces of the patch of the same name (OpenFOAM `mapMethod cellVolumeWeight`, `patchMapMethod faceAreaWeightAMI`, `consistent yes`); `correctedCellVolumeWeight` extrapolates each source value to the overlap centroid with its gradient (scheme `grad(<field>)`; for vectors `grad(U) & dx`, as v1912); patches are written as `calculated`. Needs `system/<mapRegion>/fvSchemes` and `fvSolution`, as v1912. With `consistent no`, `patchMap (<patch here> <region patch> ...)` pairs patches and the region's `cuttingPatches` take the values of their cells; a region patch in neither is refused (v1912 writes uninitialised memory there). Decomposed runs (the region decomposed with `decomposePar -region`, in any decomposition) map each processor's part of the region from the whole of this mesh, gathered on every processor; the region's processor patches take the mapped values of the cells across them, as v1912. Refused: other map methods (v1912's `mapNearest` crashes), coupled patches. Cells with warped faces are cut about their face centres, so they can differ from OpenFOAM by the warp |
 | `sixDoFRigidBodyState` | `sixDoFRigidBodyState.dat` at each write | the `sixDoFRigidBodyMotion` body's centre of rotation, centre of mass, orientation as XYZ Euler angles, velocity and angular velocity (`angleFormat` radians, the default, or degrees), as v1912's library of that name (`libs (sixDoFRigidBodyState)` is accepted). Matches v1912 to about 5e-13 on the sixDoFNewmark and sixDoFCrankNicolson gates (tests/solvers). Any other mesh motion stops the run with an error, as in OpenFOAM |
-| `thermoCoupleProbes` | `T` file of bead temperatures (other fields: header only) | compressible solvers: a bead (`rho`, `Cp`, `d`, `epsilon`) at each probe point heated by convection from the fluid (Whitaker sphere correlation) and by `radiationField`; heated over one time step in each step where the object executes or writes, as OpenFOAM v1912; the state is stored in `uniform/functionObjects/functionObjectProperties` for restarts. Vela integrates to 1e-13 whatever the `solver`, so results match OpenFOAM to its ODE tolerance; `Tinit` is ignored (as in v1912); in decomposed runs each processor integrates its beads and stores all of them in its own `functionObjectProperties`, as v1912; cellPoint interpolation is refused |
+| `thermoCoupleProbes` | `T` file of bead temperatures (other fields: header only) | compressible solvers: a bead (`rho`, `Cp`, `d`, `epsilon`) at each probe point heated by convection from the fluid (Whitaker sphere correlation) and by `radiationField`; heated over one time step in each step where the object executes or writes, as OpenFOAM v1912; the state is stored in `uniform/functionObjects/functionObjectProperties` for restarts. Vela integrates to 1e-13 whatever the `solver`, so results match OpenFOAM to its ODE tolerance; `Tinit` is ignored (as in v1912); in decomposed runs each processor integrates its beads and stores all of them in its own `functionObjectProperties`, as v1912; `interpolationScheme cellPoint` interpolates every sampled quantity (T, |U|, rho, kappa = Cp alpha, mu, Cp, G) from cell and boundary values, as v1912 |
 | `systemCall` | (commands) | `executeCalls`, `writeCalls` and `endCalls` run in a shell at each execute, each write and at the end, in function-object order; exit codes are ignored; like OpenFOAM v1912, nothing runs (with its warning) for root; in decomposed runs every processor runs every call, as v1912 |
 | `setFlow`, `valueAverage`, `writeDictionary`, `Curle`, `randomise`, `columnAverage`, `energyTransport` | fields and tables | [details](#setflow-valueaverage-writedictionary-curle-randomise-columnaverage-energytransport) |
 | `psiReactionThermoMoleFractions`, `rhoReactionThermoMoleFractions` | `X_<specie>` fields | [details](#mole-fractions-and-specie-reaction-rates) |
@@ -315,6 +315,14 @@ Averaging starts with the run: a restarted run does not continue the
 averages of an earlier one (reported as approximated), and `window`
 averages stop the run with `unsupported [fieldAverageWindow]`.
 
+With `subRegion <surfaces object>.<surface>` the fields sampled on a stored
+surface (a `surfaces` function object with `store true`, before this one)
+are averaged per face on the host and written at write times to
+`<time>/functionObjectObjects/<surface>/<field>Mean` (polySurfaceScalarField
+or polySurfaceVectorField), as v1912; `prime2Mean` is refused there.
+`resetOnStartUp` and `resetOnOutput` are not fieldAverage keywords in v1912
+and are left unread there too.
+
 ## sets
 
 `fields`, `setFormat` (`raw` or `vtk`), `interpolationScheme` and `sets ( <name> {
@@ -397,7 +405,19 @@ are cut like boundary faces (approximated). `isoSurface`, the other surface
 types and plane types, and formats other than `raw` and `vtk`, are reported
 as ignored. `surfaceFormat none` samples without writing: with `store
 true` a plane or cuttingPlane is kept for `surfaceFieldValue`
-(`regionType functionObjectSurface`). `sampleOnExecute` and
+(`regionType functionObjectSurface`, `fluxSummary` `mode
+functionObjectSurface`, `fieldAverage` `subRegion`); a `store` given
+beside `surfaces` is every surface's default. A surface with `enabled
+false` is skipped (not sampled, not written), as v1912. `sampledTriSurfaceMesh`
+(`surface <file>` in `constant/triSurface`, STL or OBJ, `source cells` or
+`insideCells`) samples a triangulated surface with the cell value of each
+triangle, faces sorted by region: with `source cells` the cell is, as in
+v1912, the one with the nearest centre among the cells whose bounding box
+meets the surface's (intersected with the mesh's, grown by half its span
+each way and by 1e-6 of its diagonal), which matters where the surface lies
+on mesh faces; `insideCells` keeps the triangles whose centre is in a cell.
+It is refused with `interpolate true`, `source boundaryFaces` and in
+decomposed runs. `sampleOnExecute` and
 `removeFieldsOnExecute` change nothing here (the mesh does not move, and
 fields of function objects are recomputed when those run).
 
@@ -615,7 +635,8 @@ in OpenFOAM v1912's layout. `writeFields true` is reported as ignored.
 deltaT times the volume average of |div(phi)|, global = the same without
 the magnitude, and their running sum (incompressible solvers). `timeInfo`
 writes `timeInfo.dat` with the CPU time and whole seconds of wall time
-since the start of the run.
+since the start of the run. With `perTimeStep true` it adds the CPU and wall time
+of the step (cpu/step, clock/step) as v1912.
 
 ## pointHistory and writeFreeSurface
 
@@ -735,9 +756,15 @@ from its first step. Other condition types are refused.
   (with a notice) unless it is `sample`.
 - `momentum`: `momentum.dat` with sum(rho U V) over the mesh and its volume,
   rho = `rhoRef` (default 1) in incompressible solvers and the density
-  field in compressible ones. Only `regionType all` and linear momentum
-  (no `cylindricalCS`); v1912 writes no momentum fields, so
-  `writeMomentum`, `writeVelocity` and `writePosition` only give a notice.
+  field in compressible ones. Only `regionType all`. With `cylindrical
+  true` (`origin`, `rotation`/`e3` of a cylindrical system) the header
+  names origin and axis and each row adds the angular momentum
+  (momentum_r momentum_rtheta momentum_axis), the velocity rotated into the
+  local frame of each cell centre times rho V, as v1912. Rows and the log
+  come at each execute, as v1912. `writePosition` writes
+  `momentum:cyl_r`, `momentum:cyl_theta` and `momentum:cyl_z` (radius,
+  angle, axial position of cells and boundary faces); like v1912,
+  `writeMomentum` and `writeVelocity` write nothing.
 - `abort` (`file`, default `$FOAM_CASE/<name>`; `action` nextWrite,
   writeNow or noWriteNow): ends the run when the file appears. As v1912 the
   file is deleted at the start and at the end, it is looked for after every
@@ -755,8 +782,9 @@ from its first step. Other condition types are refused.
   ...)`): copies the file of the last time reached onto `fileToUpdate`, at
   the start and after each time step that reaches the next entry, as v1912.
 - `fieldCoordinateSystemTransform` (`fields`, `coordinateSystem` with an
-  axes rotation): `<field>:Transformed`, vectors in the local axes (scalars
-  copied); `processorField`: `processorID`, each cell's rank;
+  axes rotation, or `type cylindrical` with the local frame of each cell
+  and boundary face centre): `<field>:Transformed`, vectors in the local
+  axes (scalars copied); `processorField`: `processorID`, each cell's rank;
   `removeRegisteredObject`: accepted, nothing to do.
 - `heatTransferCoeff` (compressible solvers; `field T`, `patches`,
   `htcModel` fixedReferenceTemperature with `TRef`, or
@@ -785,7 +813,11 @@ from its first step. Other condition types are refused.
   count with the zone's flip map; with a direction a face counts positive
   when the cosine between its normal and the direction is above
   `tolerance`, negative otherwise, as v1912. The time column is a plain
-  number. The cellZone and surface modes are refused.
+  number. With `mode functionObjectSurface` (or `surface`) and `surfaces
+  (<surfaces object>.<surface> ...)`, the flux through stored surfaces is
+  the sampled `phi` vector field (for example `rhoU` of derivedFields)
+  dotted with the face area vectors, unflipped, and the header names the
+  surface, as v1912. The cellZone and surfaceAndDirection modes are refused.
 - `surfaceDistance` (`geometry { <name> { type searchableBox; min ...;
   max ...; } <name> { type searchableSphere; centre ...; radius ...; } }`,
   `calculateCells`, default yes): `surfaceDistance` field, the distance
@@ -948,9 +980,12 @@ and every other cell as `nfaced`, patch faces as `tria3`, `quad4` and
 `nsided`; values are rounded to single precision (`%12.5e` in ascii).
 Output is identical to v1912's on hexahedral, prismatic and polyhedral
 meshes (pyramids and tetrahedra not checked). `fields` may hold regular
-expressions, as for vtkWrite. Cell
-zones (`selection`), face zones, point data (`nodeValues`) and `collateTimes
-false` are refused. Decomposed runs write the merged mesh as v1912: the
+expressions, as for vtkWrite. `nodeValues true` writes point values
+instead (the cell-to-point interpolation of cellPoint sampling, matching
+v1912's volPointInterpolation): each part holds one `coordinates` block,
+the internal part at every mesh point and each patch at its points, and the
+case file declares the variables `per node` (serial runs only). Cell
+zones (`selection`), face zones and `collateTimes false` are refused. Decomposed runs write the merged mesh as v1912: the
 points of processor 0, then each next processor's new ones, and each
 element type in rank order.
 
@@ -1277,6 +1312,7 @@ and compares every output:
 | 16^3 box (L = 0.125) | energySpectrum at two write times of a pimpleFoam run | 1.5e-12 |
 | pitzDaily | cellPoint: sets (uniform, face, midPointAndFace, cloud), probes, interpolated patch surfaces | 5.4e-09 |
 | pitzDaily (-postProcess) | fluxSummary (faceZone with flipped faces, directions, tolerance, scaleFactor) | identical |
+| injectorPipe tutorial (-postProcess of v1912's fields after 4 iterations) | sampledTriSurfaceMesh planes (one on snapped mesh faces), fluxSummary functionObjectSurface of rhoU, fieldAverage subRegion means, surfaceFieldValue weightedAreaIntegrate on the surfaces | identical |
 | pitzDaily (-postProcess) | surfaceDistance (box and spheres, two objects), blendingFactor, nearWallFields, streamFunction | 1e-12 |
 | pitzDaily (-postProcess) | vtkWrite (ascii with point data and ids, binary, patch selection; connectivity, points and values) | identical |
 | squareBend (rhoSimpleFoam, k-epsilon, coarsened) | the tutorial's own function objects: derivedFields, surfaces (dictionary form, surfaceFormat none, stored planes with bounds, one along cell faces), surfaceFieldValue on them (areaNormalIntegrate, uniformity, weighted operations with T and rhoU), isentropic pressure | 1.3e-11 |

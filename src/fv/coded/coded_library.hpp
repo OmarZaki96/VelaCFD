@@ -22,8 +22,8 @@ class Dictionary;
 
 namespace vela::fv::coded {
 
-extern const char* const apiHeaderText;
-extern const char* const abiHeaderText;
+extern const std::string apiHeaderText;
+extern const std::string abiHeaderText;
 
 using EntryFunction = int (*)(VelaCodedContext*);
 

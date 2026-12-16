@@ -1,0 +1,1 @@
+- `vela stitchMesh` now maps per-face patch entries other than `value` (for example a mixed `refValue`) on partially stitched patches, and writes them as empty lists on emptied patches, as OpenFOAM does.

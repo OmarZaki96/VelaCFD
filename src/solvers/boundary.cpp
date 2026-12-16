@@ -265,7 +265,7 @@ void BoundarySolver::iterate() {
     gradP_ = gradP_ + dU / (sumRAV / sumV);
 
     turbulence_->correctViscosity();
-    turbulence_->correct(false);
+    if (!turbulence_->frozen()) turbulence_->correct(false);
     log_ << "Uncorrected Ubar = " << num(dot(flowDirection_, UbarStar))
          << ", pressure gradient = " << num(dot(flowDirection_, gradP_)) << "\n";
     profileMark("boundary");

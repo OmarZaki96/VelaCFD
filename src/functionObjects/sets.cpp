@@ -17,6 +17,7 @@
 #include <set>
 #include <type_traits>
 
+#include "../utilities/tri_surface_io.hpp"
 #include "point_interpolation.hpp"
 #include "types.hpp"
 #include "vela/core/exec.hpp"
@@ -293,10 +294,16 @@ TetCut tetCut(const PolyMesh& mesh, const MeshGeometry& geo, const Vec3& p0, con
     TetCut out;
     std::map<std::pair<label, label>, label> index;
     auto cutPoint = [&](label a, label b) {
+        const double da = dist(a), db = dist(b);
+        // A node on the plane is the cut point of all its edges.
+        if (da == 0)
+            b = a;
+        else if (db == 0)
+            a = b;
         const std::pair<label, label> key{std::min(a, b), std::max(a, b)};
         const auto it = index.find(key);
         if (it != index.end()) return it->second;
-        const double da = dist(a), db = dist(b), t = da / (da - db);
+        const double t = a == b ? 0.0 : da / (da - db);
         const label i = static_cast<label>(out.points.size());
         out.points.push_back(pos(a) + static_cast<scalar>(t) * (pos(b) - pos(a)));
         out.edges.push_back({a, b, t});
@@ -394,7 +401,58 @@ TetCut tetCut(const PolyMesh& mesh, const MeshGeometry& geo, const Vec3& p0, con
     for (const auto& t : out.triangles)
         sorted.triangles.push_back({newIndex[sz(t[0])], newIndex[sz(t[1])], newIndex[sz(t[2])]});
     sorted.cells = std::move(out.cells);
-    return sorted;
+    // OpenFOAM merges the cut points closer than 1e-6 of the mesh's
+    // bounding-box diagonal (each to the first in this order) and drops the
+    // triangles that collapse: cuts through mesh points that lie on the
+    // plane up to round-off.
+    const scalar big = std::numeric_limits<scalar>::max();
+    Vec3 lo{big, big, big}, hi{-big, -big, -big};
+    for (const Vec3& p : mesh.points) {
+        lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+        hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+    }
+    scalar box[6] = {-lo.x, -lo.y, -lo.z, hi.x, hi.y, hi.z};
+    parallel::max(box, 6);
+    const scalar tol = scalar(1e-6) * mag(Vec3{box[3] + box[0], box[4] + box[1], box[5] + box[2]});
+    const std::size_t nCut = sorted.points.size();
+    std::vector<label> rep(nCut);
+    std::vector<scalar> r(nCut);
+    bool merged = false;
+    for (std::size_t i = 0; i < nCut; ++i) {
+        r[i] = mag(sorted.points[i]);
+        rep[i] = static_cast<label>(i);
+        for (std::size_t j = i; j-- > 0 && r[i] - r[j] <= tol;) {
+            if (rep[j] == static_cast<label>(j) && mag(sorted.points[i] - sorted.points[j]) <= tol) {
+                rep[i] = static_cast<label>(j);
+                merged = true;
+            }
+        }
+    }
+    if (!merged) return sorted;
+    TetCut out2;
+    std::vector<label> idx(nCut, -1);
+    for (std::size_t i = 0; i < nCut; ++i)
+        if (rep[i] == static_cast<label>(i)) {
+            idx[i] = static_cast<label>(out2.points.size());
+            out2.points.push_back(sorted.points[i]);
+            out2.edges.push_back(sorted.edges[i]);
+        }
+    // A merged point takes the coordinates of the last triangle corner
+    // merged into it (collapsing triangles included), as OpenFOAM does.
+    for (const auto& t : sorted.triangles)
+        for (label i : t) {
+            const std::size_t m = sz(idx[sz(rep[sz(i)])]);
+            out2.points[m] = sorted.points[sz(i)];
+            out2.edges[m] = sorted.edges[sz(i)];
+        }
+    for (std::size_t k = 0; k < sorted.triangles.size(); ++k) {
+        const auto& t = sorted.triangles[k];
+        const label a = idx[sz(rep[sz(t[0])])], b = idx[sz(rep[sz(t[1])])], c = idx[sz(rep[sz(t[2])])];
+        if (a == b || b == c || a == c) continue;
+        out2.triangles.push_back({a, b, c});
+        out2.cells.push_back(sorted.cells[k]);
+    }
+    return out2;
 }
 
 namespace {}  // namespace
@@ -594,6 +652,13 @@ void Sets::buildSets() {
         set.deviceCells.assign(set.cells);
         sets_.push_back(std::move(set));
     }
+    // OpenFOAM v1912 (sampledSets::read) lists the sets once, and writes
+    // nothing per sample.
+    if (!sets_.empty()) {
+        host.log() << "Reading set description:\n";
+        for (const auto& s : sets_) host.log() << "    " << s.name << "\n";
+        host.log() << "\n";
+    }
 }
 
 void Sets::write() {
@@ -616,7 +681,6 @@ void Sets::write() {
     const int P = host_.caseRef().control().writePrecision;
     const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
     if (parallel::master()) fs::create_directories(dir);
-    if (log_) host_.log() << "sets " << name_ << " write:\n";
     // cellPoint: host copies of the cell and point values.
     std::vector<std::vector<scalar>> sCells, sPoints;
     std::vector<std::vector<Vec3>> vCells, vPoints;
@@ -746,7 +810,6 @@ void Sets::write() {
                     os << fmtG(cols[c], P) << (c + 1 < cols.size() ? " \t" : "\n");
                 }
             }
-            if (log_) host_.log() << "    writing " << (dir / fileName).string() << "\n";
         };
         if (vtk_) {
             // Legacy VTK, one file per field type as the raw files: the
@@ -774,7 +837,6 @@ void Sets::write() {
                     }
                     os << "\n";
                 }
-                if (log_) host_.log() << "    writing " << path.string() << "\n";
             };
             if (!sNames.empty()) writeVtk(sNames, 5, 1);
             if (!vNames.empty()) writeVtk(vNames, 5 + sNames.size(), 3);
@@ -791,7 +853,6 @@ void Sets::write() {
             writeFile(fn + ".xy", 5 + sNames.size(), 3 * vNames.size());
         }
     }
-    if (log_) host_.log() << "\n";
 }
 
 }  // namespace vela::functionObjects
@@ -846,6 +907,7 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
     // moved, so sampling at execute times changes nothing; fields made by other function objects are never
     // removed (they are recomputed when those run).
     dict.findEntry("sampleOnExecute");
+    dict.findEntry("verbose");  // log detail only
     dict.findEntry("removeFieldsOnExecute");
     // surfaces is a list ( <name> { ... } ... ) or, as in the v1912
     // tutorials, a dictionary { <name> { ... } ... }.
@@ -879,10 +941,27 @@ void Surfaces::build() {
     cellPoint_.reset();
     const fv::FvContext& ctx = host.context();
     const MeshGeometry& geo = ctx.mesh().hostGeometry();
+    // `store` (default from the function object's own `store`) keeps a
+    // surface on the registry for other function objects; `surfMeshStore`
+    // is v1912's deprecated form. Neither changes what is written.
+    dict_.findEntry("store");
     for (const io::Entry* e : surfaces.entries()) {
         if (!e->isDict()) continue;
         e->markUsed();
         const io::Dictionary& d = e->dict();
+        // v1912 drops a surface with `enabled false`: not sampled, not
+        // written, not counted.
+        if (!d.getOrDefault<bool>("enabled", true)) {
+            const auto markAll = [](const io::Dictionary& x, const auto& self) -> void {
+                for (const io::Entry* y : x.entries()) {
+                    y->markUsed();
+                    if (y->isDict()) self(y->dict(), self);
+                }
+            };
+            markAll(d, markAll);
+            continue;
+        }
+        d.findEntry("surfMeshStore");
         const std::string type = d.get<std::string>("type");
         if (type == "plane" || type == "cuttingPlane") {
             const std::string key = scope + "/surfaces/" + e->keyword();
@@ -946,7 +1025,7 @@ void Surfaces::build() {
                                                "writes the cut points on processor boundaries once per processor "
                                                "(OpenFOAM merges them)");
                 }
-                if (d.getOrDefault<bool>("store", false)) {
+                if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false))) {
                     Host::StoredSurface st;
                     st.cells = cut.cells;
                     for (const auto& t : cut.triangles) {
@@ -1023,7 +1102,7 @@ void Surfaces::build() {
                 cutPoints = std::move(keptPoints);
                 edgePoints = std::move(keptEdges);
             }
-            if (d.getOrDefault<bool>("store", false)) {
+            if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false))) {
                 Host::StoredSurface st;
                 st.cells = cells;
                 long long nTri = 0;
@@ -1074,6 +1153,10 @@ void Surfaces::build() {
                 }
             }
             surfaces_.push_back(std::move(s));
+            continue;
+        }
+        if (type == "sampledTriSurfaceMesh" || type == "triSurfaceMesh") {
+            buildTriSurface(e->keyword(), d);
             continue;
         }
         if (type != "patch") {
@@ -1138,6 +1221,171 @@ void Surfaces::build() {
         s.faces.assign(faces);
         surfaces_.push_back(std::move(s));
     }
+}
+
+// sampledTriSurfaceMesh (OpenFOAM v1912): a triangulated surface read from
+// constant/triSurface, each triangle sampled with the cell nearest to its
+// centre (source cells: nearest cell centre; insideCells: the cell holding
+// the centre, triangles outside the mesh left out). Faces are sorted by
+// region; the values are the cell values (interpolate false).
+void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d) {
+    Host& host = host_;
+    const std::string source = d.getOrDefault<std::string>("source", "insideCells");
+    if (source != "cells" && source != "insideCells") {
+        io::refuse("functionObjects",
+                   d.path() + ": sampledTriSurfaceMesh source " + source + " is not implemented (cells, insideCells)");
+    }
+    if (parallel::nRanks() > 1) io::refuse("functionObjects", d.path() + ": sampledTriSurfaceMesh in decomposed runs");
+    if (d.getOrDefault<bool>("interpolate", false))
+        io::refuse("functionObjects", d.path() + ": sampledTriSurfaceMesh with interpolate true");
+    const std::string surf = d.get<std::string>("surface");
+    namespace fs = std::filesystem;
+    const fs::path path = fs::path(host.caseRef().constantDir()) / "triSurface" / surf;
+    if (!fs::exists(path)) throw std::runtime_error(d.path() + ": surface file " + path.string() + " not found");
+    const std::string raw = io::readFileContents(path.string());
+    const std::string ext = path.extension().string();
+    utilities::TriSurfaceData t;
+    if (ext == ".stl")
+        t = utilities::readStlSurface(raw, path.string(), "functionObjects");
+    else if (ext == ".obj")
+        t = utilities::readObjSurface(raw, path.string(), "functionObjects");
+    else
+        io::refuse("functionObjects", d.path() + ": surface format " + ext + " (stl and obj are supported)");
+    const auto pt = [&](int i) {
+        const auto& q = t.points[static_cast<std::size_t>(i)];
+        return Vec3{static_cast<scalar>(q[0]), static_cast<scalar>(q[1]), static_cast<scalar>(q[2])};
+    };
+    const std::size_t nTri = t.faces.size();
+    std::vector<Vec3> fc(nTri);
+    for (std::size_t k = 0; k < nTri; ++k) {
+        const auto& f = t.faces[k];
+        double c[3] = {0, 0, 0};
+        for (int v = 0; v < 3; ++v)
+            for (int j = 0; j < 3; ++j) c[j] += t.points[static_cast<std::size_t>(f[v])][static_cast<std::size_t>(j)];
+        fc[k] = Vec3{static_cast<scalar>(c[0] / 3), static_cast<scalar>(c[1] / 3), static_cast<scalar>(c[2] / 3)};
+    }
+    std::vector<label> cellOf(nTri, -1);
+    if (source == "cells") {
+        // v1912 searches an octree holding only the cells whose bounding
+        // box overlaps the surface's (intersected with the mesh's, grown by
+        // half its span each way and inflated by 1e-6 of its diagonal):
+        // the nearest centre among those cells.
+        const PolyMesh& mesh = host.polyMesh();
+        const auto lo = [](Vec3& a, const Vec3& b) {
+            a = Vec3{std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)};
+        };
+        const auto hi = [](Vec3& a, const Vec3& b) {
+            a = Vec3{std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)};
+        };
+        const scalar big = std::numeric_limits<scalar>::max();
+        Vec3 sMin{big, big, big}, sMax{-big, -big, -big};
+        for (const auto& f : t.faces)
+            for (int v = 0; v < 3; ++v) {
+                lo(sMin, pt(f[v]));
+                hi(sMax, pt(f[v]));
+            }
+        Vec3 mMin{big, big, big}, mMax{-big, -big, -big};
+        for (const Vec3& p : mesh.points) {
+            lo(mMin, p);
+            hi(mMax, p);
+        }
+        Vec3 bMin = sMin, bMax = sMax;
+        hi(bMin, mMin);
+        lo(bMax, mMax);
+        if (bMin.x <= bMax.x && bMin.y <= bMax.y && bMin.z <= bMax.z) {
+            const Vec3 span = bMax - bMin;
+            bMin = bMin - span * scalar(0.5);
+            bMax = bMax + span * scalar(0.5);
+            const scalar e = scalar(1e-6) * mag(bMax - bMin);
+            bMin = bMin - Vec3{e, e, e};
+            bMax = bMax + Vec3{e, e, e};
+        } else {
+            // No overlap: a tiny box at the middle of the mesh (v1912).
+            const Vec3 span = mMax - mMin;
+            bMin = mMin + span * scalar(0.5 - 1e-6);
+            bMax = mMax - span * scalar(0.5 - 1e-6);
+        }
+        const label nCells = mesh.nCells;
+        std::vector<Vec3> cMin(static_cast<std::size_t>(nCells), Vec3{big, big, big}),
+            cMax(static_cast<std::size_t>(nCells), Vec3{-big, -big, -big});
+        for (label f = 0; f < mesh.nFaces(); ++f) {
+            const label* v = mesh.face(f);
+            const label o = mesh.owner[static_cast<std::size_t>(f)];
+            const label n = f < mesh.nInternalFaces() ? mesh.neighbour[static_cast<std::size_t>(f)] : -1;
+            for (label i = 0; i < mesh.faceSize(f); ++i) {
+                const Vec3& p = mesh.points[static_cast<std::size_t>(v[i])];
+                lo(cMin[static_cast<std::size_t>(o)], p);
+                hi(cMax[static_cast<std::size_t>(o)], p);
+                if (n >= 0) {
+                    lo(cMin[static_cast<std::size_t>(n)], p);
+                    hi(cMax[static_cast<std::size_t>(n)], p);
+                }
+            }
+        }
+        std::vector<label> candidates;
+        for (label c = 0; c < nCells; ++c) {
+            const Vec3 &a = cMin[static_cast<std::size_t>(c)], &b = cMax[static_cast<std::size_t>(c)];
+            if (b.x >= bMin.x && a.x <= bMax.x && b.y >= bMin.y && a.y <= bMax.y && b.z >= bMin.z && a.z <= bMax.z)
+                candidates.push_back(c);
+        }
+        // PolyMesh cell numbering is the FvMesh one for serial meshes.
+        const std::vector<Vec3>& cc = host.context().mesh().hostGeometry().cellCentres;
+        const long long nCand = static_cast<long long>(candidates.size());
+#pragma omp parallel for schedule(static)
+        for (long long k = 0; k < static_cast<long long>(nTri); ++k) {
+            double best = std::numeric_limits<double>::max();
+            label bc = -1;
+            for (long long j = 0; j < nCand; ++j) {
+                const label c = candidates[static_cast<std::size_t>(j)];
+                const Vec3 r = fc[static_cast<std::size_t>(k)] - cc[static_cast<std::size_t>(c)];
+                const double d2 = static_cast<double>(dot(r, r));
+                if (d2 < best) {
+                    best = d2;
+                    bc = c;
+                }
+            }
+            cellOf[static_cast<std::size_t>(k)] = bc;
+        }
+    } else {
+        const std::vector<label> found = findCells(host, fc);
+        for (std::size_t k = 0; k < nTri; ++k) cellOf[k] = found[k] >= 0 ? found[k] : -1;
+    }
+    // Kept triangles, stably sorted by region.
+    std::vector<std::size_t> order;
+    for (std::size_t k = 0; k < nTri; ++k)
+        if (cellOf[k] >= 0) order.push_back(k);
+    std::stable_sort(order.begin(), order.end(),
+                     [&](std::size_t a, std::size_t b) { return t.region[a] < t.region[b]; });
+    Surface s;
+    s.name = name;
+    s.onCells = true;
+    std::vector<label> cells;
+    std::vector<label> local(t.points.size(), -1);
+    Host::StoredSurface st;
+    for (std::size_t k : order) {
+        const auto& f = t.faces[k];
+        cells.push_back(cellOf[k]);
+        s.centres.push_back(fc[k]);
+        for (int v = 0; v < 3; ++v) {
+            label& l = local[static_cast<std::size_t>(f[v])];
+            if (l < 0) {
+                l = static_cast<label>(s.geomPoints.size());
+                s.geomPoints.push_back(pt(f[v]));
+            }
+            s.conn.push_back(l);
+        }
+        s.offsets.push_back(static_cast<label>(s.conn.size()));
+        // triFace::areaNormal: half the cross product of the edges from the
+        // first point.
+        const Vec3 a = pt(f[0]), b = pt(f[1]), c = pt(f[2]);
+        st.Sf.push_back(cross(b - a, c - a) * scalar(0.5));
+    }
+    st.cells = cells;
+    st.nFaces = static_cast<long long>(cells.size());
+    s.faces.assign(cells);
+    if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false)))
+        host.functionObjectSurfaces[name_ + "." + name] = std::move(st);
+    surfaces_.push_back(std::move(s));
 }
 
 namespace {
