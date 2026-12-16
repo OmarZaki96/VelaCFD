@@ -1346,7 +1346,10 @@ int FireSolver::run() {
             film_->evolve(time_->deltaT(), time_->writeTime());
             updateFilmSources();
         }
-        if (pyrolysis_ && solvePyrolysis_) pyrolysis_->evolve(time_->deltaT());
+        if (pyrolysis_ && solvePyrolysis_) {
+            pyrolysis_->setTime(time_->value());
+            pyrolysis_->evolve(time_->deltaT());
+        }
         if (solvePrimary_) step();
         ++nIterations_;
         if (time_->writeTime()) {

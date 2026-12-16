@@ -290,9 +290,11 @@ setFunctions "$c" '
     surf4
     {
         type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat raw; interpolationScheme cellPoint; fields (p U);
+        store true;
         surfaces
         (
             cutX { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate false; }
+            cutOff { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.15 0 0); normal (1 0 0); } interpolate false; enabled false; store false; }
             cutXPts { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate true; }
             cutSlanted { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate false; regularise false; }
             cutSlantedPts { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate true; regularise false; }
@@ -362,6 +364,13 @@ setFunctions "$c" '
     }
     probesCP { type probes; libs ("libsampling.so"); interpolationScheme cellPoint; fields (p U); probeLocations ((0.01 0.001 0) (0.1 -0.01 0.0002) (0.2 0.02 -0.0003) (5 5 5)); }'
 run pitzDaily simpleFoam velaSimple 10 yPlus wallShearStress
+# A surface with `enabled false` is neither sampled nor written (v1912).
+if compgen -G "$WORK/pitzDaily/postProcessing/surf4/*/*cutOff*" > /dev/null ||
+    compgen -G "$WORK/pitzDaily_vela/postProcessing/surf4/*/*cutOff*" > /dev/null; then
+    echo "  surf4: the disabled surface cutOff was written"; fail=1
+else
+    echo "  surf4: the disabled surface cutOff is not written (as required)"
+fi
 echo "== pitzDaily volume fields of the function objects"
 python3 "$HERE/../solvers/compare_fields.py" "$WORK/pitzDaily_vela/10" "$WORK/pitzDaily/10" 1e-6 vorticity Q enstrophy \
     pStatic pTot Cp "total(p)_coeff" "mag(U)" "magSqr(U)" Ux Uy "grad(p)" "grad(U)" C Cx Cy V "add(p,k)" pmk \

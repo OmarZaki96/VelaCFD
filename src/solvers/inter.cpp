@@ -274,6 +274,9 @@ void InterSolver::checkSupport() {
             // scalarTransport: interFoam itself (its mixture viscosity and
             // the alphaPhiUn flux of the phase form).
             if (type == "scalarTransport" && typeid(*this) == typeid(InterSolver)) continue;
+            // forces/forceCoeffs: interFoam itself (mixture density and
+            // viscosity, see functionObjects::Forces).
+            if ((type == "forces" || type == "forceCoeffs") && typeid(*this) == typeid(InterSolver)) continue;
             for (const char* bad : {"forces", "forceCoeffs", "wallShearStress", "yPlus", "scalarTransport", "pressure"})
                 if (type == bad)
                     io::refuse("functionObjects", "function object " + e->keyword() + " (" + type +
@@ -349,8 +352,16 @@ void InterSolver::readAlphaControls() {
     // an interfaceCompression scheme (io::Case translates the settings).
     const bool foundation = io::foundationDialect();
     nAlphaCorr_ = foundation ? ad.getOrDefault<label>("nAlphaCorr", 1) : ad.get<label>("nAlphaCorr");
-    nAlphaSubCycles_ = foundation ? ad.getOrDefault<label>("nAlphaSubCycles", 1) : ad.get<label>("nAlphaSubCycles");
-    if (nAlphaSubCycles_ > 1 && schemes_.ddt("ddt(alpha)").kind == fv::DdtScheme::Kind::CrankNicolson)
+    if (const io::Entry* e = ad.findEntry("nAlphaSubCycles");
+        foundation && e && e->isStream() && !(e->stream().size() == 1 && e->stream()[0].isNumber())) {
+        nAlphaSubCyclesFn_ = fv::Function1<scalar>::New("nAlphaSubCycles", ad);
+        nAlphaSubCycles_ = 1;
+    } else {
+        nAlphaSubCycles_ =
+            foundation ? ad.getOrDefault<label>("nAlphaSubCycles", 1) : ad.get<label>("nAlphaSubCycles");
+    }
+    if ((nAlphaSubCycles_ > 1 || nAlphaSubCyclesFn_) &&
+        schemes_.ddt("ddt(alpha)").kind == fv::DdtScheme::Kind::CrankNicolson)
         throw std::runtime_error(case_.fvSolution().sourceName() + ": " + alphaName +
                                  ": sub-cycling (nAlphaSubCycles > 1) is not supported with the "
                                  "CrankNicolson ddt scheme");
@@ -381,13 +392,15 @@ void InterSolver::readFoundationAlphaControls(const io::Dictionary& ad) {
     nAlphaCorr_ = ad.found("nCorrectors") || !ad.found("nAlphaCorr") ? ad.getOrDefault<label>("nCorrectors", 1)
                                                                       : ad.get<label>("nAlphaCorr");
     const char* subKey = ad.found("nAlphaSubCycles") ? "nAlphaSubCycles" : "nSubCycles";
-    if (const io::Entry* e = ad.findEntry(subKey); e && (!e->isStream() || e->stream().size() != 1 ||
-                                                         !e->stream()[0].isNumber()))
-        io::refuse("alphaControls", src + "/" + subKey +
-                                        ": a Courant-number function of the sub-cycles is not supported; give a "
-                                        "number");
-    nAlphaSubCycles_ = static_cast<label>(std::ceil(ad.get<scalar>(subKey)));
-    if (nAlphaSubCycles_ > 1 && schemes_.ddt("ddt(alpha)").kind == fv::DdtScheme::Kind::CrankNicolson)
+    if (const io::Entry* e = ad.findEntry(subKey);
+        e && e->isStream() && !(e->stream().size() == 1 && e->stream()[0].isNumber())) {
+        nAlphaSubCyclesFn_ = fv::Function1<scalar>::New(subKey, ad);
+        nAlphaSubCycles_ = 1;
+    } else {
+        nAlphaSubCycles_ = static_cast<label>(std::ceil(ad.getOrDefault<scalar>(subKey, 1)));
+    }
+    if ((nAlphaSubCycles_ > 1 || nAlphaSubCyclesFn_) &&
+        schemes_.ddt("ddt(alpha)").kind == fv::DdtScheme::Kind::CrankNicolson)
         throw std::runtime_error(src + ": sub-cycling is not supported with the CrankNicolson ddt scheme");
     MULESCorr_ = ad.getOrDefault<bool>("MULESCorr", false);
     alphaApplyPrevCorr_ = ad.getOrDefault<bool>("alphaApplyPrevCorr", false);
@@ -654,6 +667,14 @@ void InterSolver::correctInterface() {
                     rg[i] = dot(nf, n) * magG;
                 });
             ca->evaluate(alpha1_->internal().data(), alpha1_->boundary().data());
+            if (io::foundationDialect() && alpha2_) {
+                // OpenFOAM Foundation also sets alpha2 = 1 - alpha1 on the
+                // wall (v1912 keeps alpha2's value from the alpha solve).
+                scalar* a2b = alpha2_->boundary().data();
+                const scalar* a1b = alpha1_->boundary().data();
+                const label bs = ca->boundaryStart();
+                parallel_for(ca->size(), VELA_LAMBDA(label i) { a2b[bs + i] = scalar(1) - a1b[bs + i]; });
+            }
         }
     }
     const auto divN = fv::fvc::div(*nHatf_);
@@ -719,7 +740,20 @@ void InterSolver::logPhaseFraction() {
 
 // ============================================================== alpha
 
+void InterSolver::updateAlphaSubCycles() {
+    // OpenFOAM Foundation's twoPhaseSolver::alphaPredictor: ceil(f(alphaCoNum))
+    // with the interface Courant number of the step's start (preSolve: the
+    // fluxes and the time step of the previous step).
+    if (!nAlphaSubCyclesFn_ || nAlphaSubCyclesIndex_ == time_->timeIndex()) return;
+    nAlphaSubCyclesIndex_ = time_->timeIndex();
+    scalar mean = 0, co = 0;
+    alphaCourantNumber(mean, co);
+    const double co0 = double(co) * time_->deltaT0() / time_->deltaT();
+    nAlphaSubCycles_ = std::max<label>(1, static_cast<label>(std::ceil(nAlphaSubCyclesFn_->value(co0))));
+}
+
 void InterSolver::solveAlpha(bool finalIter) {
+    updateAlphaSubCycles();
     const scalar dt = static_cast<scalar>(time_->deltaT());
     if (nAlphaSubCycles_ > 1) {
         const fv::FvContext& ctx = *ctx_;
@@ -1313,9 +1347,9 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
         if (!addPhaseStresses(*M, gradU)) {
             // OpenFOAM 13 (linearViscousStress) interpolates rho*nuEff and
             // dev2(T(grad(U))) separately; v1912 interpolates their product.
-            // Only compressibleVoF has been checked against OpenFOAM 13, so
-            // the other Foundation modules keep the v1912 form.
-            const bool split = foundationVoF_;
+            // Checked against OpenFOAM 13 for compressibleVoF and
+            // incompressibleVoF.
+            const bool split = foundationVoF_ || io::foundationCompressibleForms();
             fv::volTensorField tau(ctx, "((rho*nuEff)*dev2(T(grad(U))))", Tensor{}, "calculated");
             {
                 const scalar* mi = rhoNu_->internal().data();
@@ -1603,6 +1637,8 @@ void InterSolver::step() {
     const bool frozenFlow = d->getOrDefault<bool>("frozenFlow", false);
     const bool turbFinalOnly = d->getOrDefault<bool>("turbOnFinalIterOnly", true);
     // readDyMControls.H: correctPhi defaults to on for a moving mesh.
+    // OpenFOAM 13's VoFSolver reads it on static meshes too.
+    if (io::foundationDialect()) d->findEntry("correctPhi");
     const bool correctPhi = meshDynamic() && d->getOrDefault<bool>("correctPhi", true);
     const bool moveMeshOuter = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
     if (meshDynamic()) d->findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
@@ -1618,7 +1654,13 @@ void InterSolver::step() {
             // the corrected flux of Uf made relative, then the mixture.
             moveMesh(correctPhi, final);
             makeGh(false);
-            if (correctPhi) correctMixture();
+            if (correctPhi) {
+                correctMixture();
+            } else if (io::foundationCompressibleForms() && typeid(*this) == typeid(InterSolver)) {
+                // OpenFOAM 13's VoFSolver::motionCorrector corrects the
+                // interface on the moved mesh with or without correctPhi.
+                correctInterface();
+            }
             profileMark("mesh motion");
         } else if (outer == 1 && topoChanged_) {
             // The mesh was refined: gh and ghf of the new mesh; with
@@ -1632,10 +1674,21 @@ void InterSolver::step() {
         }
         storePrevIter();
         solveAlpha(final);
-        // interFoam corrects the mixture once more after the alpha
-        // sub-cycles: a no-op for the interface except on contact-angle
-        // walls, whose gradient converges over these corrections.
-        correctMixture();
+        if (io::foundationDialect() && typeid(*this) == typeid(InterSolver)) {
+            // OpenFOAM Foundation's twoPhaseSolver::prePredictor: the
+            // mixture's rho and nu after the alpha solve, which corrected
+            // the interface (contact angles) once.
+            mixtureNu(ctx_->nCells(), alpha1_->internal().data(), rho1_, rho2_, nu1_, nu2_,
+                      nu_->internal().data());
+            mixtureNu(ctx_->nBoundaryFaces(), alpha1_->boundary().data(), rho1_, rho2_, nu1_, nu2_,
+                      nu_->boundary().data());
+            updateRho();
+        } else {
+            // interFoam corrects the mixture once more after the alpha
+            // sub-cycles: a no-op for the interface except on contact-angle
+            // walls, whose gradient converges over these corrections.
+            correctMixture();
+        }
         if (frozenFlow) continue;
         auto UEqn = assembleUEqn(final);
         if (momentumPredictor) solveMomentumPRgh(*UEqn, final);
@@ -1702,7 +1755,12 @@ int InterSolver::run() {
         scalar am = 0, ac = 0;
         if (alphaCourantControl_) {
             // alphaCourantNo.H reads maxAlphaCo every step, adjustable or not.
-            (void)case_.control().dict.get<double>("maxAlphaCo");
+            // OpenFOAM 13 reads it only to adjust the time step (and never warns
+            // about an unread keyword), so a fixed-step Foundation case may omit it.
+            if (!io::foundationDialect() || case_.control().dict.getOrDefault<bool>("adjustTimeStep", false))
+                (void)case_.control().dict.get<double>("maxAlphaCo");
+            else
+                (void)case_.control().dict.findEntry("maxAlphaCo");
             alphaCourantNumber(am, ac);
             log_ << "Interface Courant Number mean: " << num(am) << " max: " << num(ac) << "\n";
             logAlphaCourantExtras();

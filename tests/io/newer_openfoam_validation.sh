@@ -326,8 +326,9 @@ c="$WORK/foundationVoF"
 echo "== foundationVoF"
 (cd "$c" && LD_PRELOAD="$PRELOAD" interFoam > log.interFoam 2>&1) ||
     { echo "  foundationVoF: interFoam failed"; tail "$c/log.interFoam"; exit 1; }
+# v1912's discretisation (VELA_V1912_FORMS), as the comparison is with v1912.
 for v in "${c}_vela" "${c}_vela_control" "${c}_v1912vela"; do
-    "$BUILD/vela" -strict -case "$v" > "$v/log.vela" 2>&1 || { echo "  foundationVoF: vela failed ($v)"; tail "$v/log.vela"; fail=1; }
+    VELA_V1912_FORMS=1 "$BUILD/vela" -strict -case "$v" > "$v/log.vela" 2>&1 || { echo "  foundationVoF: vela failed ($v)"; tail "$v/log.vela"; fail=1; }
 done
 # The translated settings are v1912's: the same bits as VelaCFD on the
 # tutorial layout, and OpenFOAM's interFoam within the multiphase gates'

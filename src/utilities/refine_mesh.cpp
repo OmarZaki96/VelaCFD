@@ -623,7 +623,8 @@ void refineHex8(const PolyMesh& mesh, io::MeshExtras& zones, std::vector<label>&
     // A mesh refined before has faces with hanging points; OpenFOAM takes
     // every cell and point as level 0, so its cells with such faces are
     // simply not hexahedra.
-    const auto hex = std::make_unique<HexRefinement>(mesh, true);
+    auto hex = std::make_unique<HexRefinement>(mesh, true);
+    hex->setOneShot(true);  // no fields are mapped, nothing is unrefined
     std::vector<char> flags(static_cast<std::size_t>(mesh.nCells), 0);
     for (label c : cells) {
         // OpenFOAM cuts the other cells with the cell loopers in the listed
@@ -638,9 +639,14 @@ void refineHex8(const PolyMesh& mesh, io::MeshExtras& zones, std::vector<label>&
     std::vector<label> refine = cells;
     std::sort(refine.begin(), refine.end());
     if (!refine.empty()) {
-        const MeshGeometry g = computeGeometry(hex->mesh());
-        const HexRefinementMap map = hex->refine(refine, g.cellCentres, g.faceCentres);
-        out = hex->mesh();
+        HexRefinementMap map;
+        {
+            const MeshGeometry g = computeGeometry(hex->mesh());
+            map = hex->refine(refine, g.cellCentres, g.faceCentres);
+        }
+        // The engine's lookups are not needed any more.
+        out = hex->takeMesh();
+        hex.reset();
         orderHexRefinementFaces(mesh, std::vector<label>(static_cast<std::size_t>(mesh.nPoints()), 0),
                                 std::vector<label>(static_cast<std::size_t>(mesh.nCells), 0), refine, out);
         cellMap = map.cellMap;

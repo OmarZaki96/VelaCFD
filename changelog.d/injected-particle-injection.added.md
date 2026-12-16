@@ -1,0 +1,2 @@
+- sprayFoam (and every v1912 kinematic/reacting cloud) accepts `injectedParticleInjection`: an injectedParticle cloud written by `extractEulerianParticles` is injected again particle by particle (vofToLagrangian/lagrangianParticleInjection). Matches OpenFOAM v1912 parcel by parcel (new `injectedParticle` gate, with a restart).
+- Cloud output properties no longer carry an empty `phaseChangeModel` block when the phase change model is `none` (as v1912), and the liquids' `defaultCoeffs` switch no longer shows as unread in sprayFoam under `-strict`.

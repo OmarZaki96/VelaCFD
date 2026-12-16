@@ -8,8 +8,10 @@
 // for rho, and OpenFOAM's pressure limits. Every field operation is a device
 // kernel; the floating-point operations follow OpenFOAM's order so that
 // results agree to round-off.
+#include "vela/io/case.hpp"
 #include "vela/solvers/compressible.hpp"
 
+#include <cstring>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -231,10 +233,18 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     {
         const thermo::ThermoSettings& s = thermo_->settings();
         const io::Dictionary& tt = s.dict.subDict("thermoType");
-        log_ << "Selecting thermodynamics package {" << s.type << ", " << tt.get<std::string>("mixture") << ", "
-             << tt.get<std::string>("transport") << ", " << tt.get<std::string>("thermo") << ", "
-             << tt.get<std::string>("equationOfState") << ", " << tt.get<std::string>("specie") << ", "
-             << tt.get<std::string>("energy") << "}\n\n";
+        if (tt.found("properties")) {
+            // (OpenFOAM prints the thermoType dictionary for liquidThermo)
+            log_ << "Selecting thermodynamics package \n{\n";
+            for (const char* k : {"type", "mixture", "properties", "energy"})
+                log_ << "    " << k << std::string(16 - std::strlen(k), ' ') << tt.get<std::string>(k) << ";\n";
+            log_ << "}\n\n";
+        } else {
+            log_ << "Selecting thermodynamics package {" << s.type << ", " << tt.get<std::string>("mixture") << ", "
+                 << tt.get<std::string>("transport") << ", " << tt.get<std::string>("thermo") << ", "
+                 << tt.get<std::string>("equationOfState") << ", " << tt.get<std::string>("specie") << ", "
+                 << tt.get<std::string>("energy") << "}\n\n";
+        }
     }
     ctx_->registry().add(thermo_->T());
     ctx_->registry().add(thermo_->psi());  // totalPressure with psi
@@ -396,8 +406,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     const io::Dictionary& d = algorithmDict();
     transonic_ = !buoyant_ && d.getOrDefault<bool>("transonic", false);
     if (transient_ || buoyant_) {
-        rhoMax_ = static_cast<scalar>(d.getOrDefault<double>("rhoMax", kGreat));
-        rhoMin_ = static_cast<scalar>(d.getOrDefault<double>("rhoMin", 0.0));
+        rhoMax_ = d.found("rhoMax") ? fv::options_detail::readDimensionedScalar(d, "rhoMax") : scalar(kGreat);
+        rhoMin_ = d.found("rhoMin") ? fv::options_detail::readDimensionedScalar(d, "rhoMin") : scalar(0);
     }
     if (transient_ || !buoyant_) {
         bool pLimits = false;
@@ -448,7 +458,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
                     throw std::runtime_error(where +
                                              ": 'rhoMax' given but the reference pressure or density cannot "
                                              "be evaluated from the boundary conditions; give pMax instead");
-                pMax_ = maxS(static_cast<scalar>(d.get<double>("rhoMax")) / rhoRefMax, scalar(1)) * pMax;
+                pMax_ = maxS(fv::options_detail::readDimensionedScalar(d, "rhoMax") / rhoRefMax, scalar(1)) * pMax;
                 limitMaxP_ = true;
             }
             if (d.readIfPresent("pMin", pMin_)) {
@@ -465,7 +475,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
                     throw std::runtime_error(where +
                                              ": 'rhoMin' given but the reference pressure or density cannot "
                                              "be evaluated from the boundary conditions; give pMin instead");
-                pMin_ = minS(static_cast<scalar>(d.get<double>("rhoMin")) / rhoRefMin, scalar(1)) * pMin;
+                pMin_ = minS(fv::options_detail::readDimensionedScalar(d, "rhoMin") / rhoRefMin, scalar(1)) * pMin;
                 limitMinP_ = true;
             }
         }
@@ -2140,6 +2150,7 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
     scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
     const label nInt = mv.nInternalFaces;
     const scalar fixedCoeff = schemes_.ddt("ddt(rho,U)").ddtPhiCoeff;  // backward <coeff>
+    const scalar small = scalar(io::openfoamSmall());
     // No correction on cyclicAMI faces either (ddtCouplingCoeff).
     const scalar* gmask = ddtCorrGhostMask();
     const label nPolyIn = mesh_->nPolyInternalFaces();
@@ -2150,7 +2161,7 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
             const scalar phiCorr = p0[f] - dot(Sf, r0f[f]);
             scalar coeff = f >= nInt         ? scalar(0)
                            : fixedCoeff >= 0 ? fixedCoeff
-                                             : scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + kSmall), scalar(1));
+                                             : scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + small), scalar(1));
             if (gmask && f < nInt && f >= nPolyIn) coeff *= gmask[f - nPolyIn];
             scalar corr;
             if (cnPhi)
@@ -2988,6 +2999,10 @@ RhoSimpleSolver::RhoSimpleSolver(const std::string& caseDir, std::ostream& log, 
 
 void RhoSimpleSolver::iterate() {
     clearSolverRecords();
+    // The density's old level (used only by the models' time derivatives
+    // under a non-steadyState ddt scheme): the density as the previous
+    // iteration left it, once something has asked for it.
+    rho0_.advance(rho_->internal(), rho_->boundary());
     const io::Dictionary& d = algorithmDict();
     auto UEqn = assembleMomentumRho(false);
     // rhoSimpleFoam always solves the momentum predictor.
@@ -3912,14 +3927,17 @@ void RhoPimpleAdiabaticSolver::addDdtCorrPhiByRho(const fv::surfaceScalarField& 
         parallel_for(nc, VELA_LAMBDA(label c) { xc[c] = bw ? c0 * u0[c] - c00 * u00[c] : u0[c]; });
         parallel_for(nb, VELA_LAMBDA(label b) { xb[b] = bw ? c0 * u0b[b] - c00 * u00b[b] : u0b[b]; });
     }
-    // No coupling on the patches where U fixes the value.
+    // No coupling on the patches where U fixes the value (OpenFOAM 13: on
+    // every non-coupled patch).
+    const bool foundation = io::foundationDialect();
+    const scalar small = scalar(io::openfoamSmall());
     Array<scalar> fixMask(nb);
     {
         scalar* fm = fixMask.data();
         parallel_for(nb, VELA_LAMBDA(label b) { fm[b] = 1; });
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
-            if (!pf.fixesValue()) continue;
+            if (foundation ? pf.coupled() : !pf.fixesValue()) continue;
             const label b0 = pf.boundaryStart();
             parallel_for(pf.size(), VELA_LAMBDA(label q) { fm[b0 + q] = 0; });
         }
@@ -3952,7 +3970,7 @@ void RhoPimpleAdiabaticSolver::addDdtCorrPhiByRho(const fv::surfaceScalarField& 
             scalar coeff = fixedCoeff;
             if (coeff < 0) {
                 const scalar phiCorr = p0[f] - dot(Sf, u0f);
-                coeff = scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + kSmall), scalar(1));
+                coeff = scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + small), scalar(1));
             }
             if (f >= nInt) coeff = fm[f - nInt] > 0 ? coeff : scalar(0);
             const scalar d = bw ? (c0 * p0[f] - c00 * p00[f]) - dot(Sf, xf) : p0[f] - dot(Sf, xf);

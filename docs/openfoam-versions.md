@@ -287,6 +287,30 @@ switches on round-off and the runs agree to ~1e-6):
 - alphat is predicted on the first PIMPLE outer iteration only
   (`transportPredictionFirst`, default on).
 
+### incompressibleVoF tutorials (OpenFOAM 13)
+
+Foundation `incompressibleVoF` cases on moving meshes and with MRF follow
+OpenFOAM 13 (checked to 1e-9 against OpenFOAM 13 on a sloshing tank, a
+static tank with sub-cycled alpha and an MRF annulus):
+
+- `dynamicMeshDict` in OpenFOAM 13's layout: `mover { type motionSolver;
+  motionSolver <solver>; ... }` (v1912's dynamicMotionSolverFvMesh, e.g.
+  the tanks' `solidBody` SDA motion) and `topoChanger { type refiner; }`
+  without a mover (dynamicRefineFvMesh). Other movers (rigid bodies,
+  `multiSolidBodyMotionSolver` lists) and topology changers are refused.
+- `nAlphaSubCycles` as a Function1 of the interface Courant number (a
+  `polynomial` list), `contactAngle` walls (OpenFOAM 13's name for
+  `constantAlphaContactAngle`, `limit gradient`) and `MRFnoSlip` walls.
+- OpenFOAM 13's discretisation: the viscous stress with rho*nuEff and
+  dev2(T(grad(U))) interpolated separately, the interface corrected after
+  every mesh motion (with or without `correctPhi`), `maxAlphaCo` read only
+  with `adjustTimeStep`, and SMALL = DBL_EPSILON (2.2e-16) in the ddtCorr
+  coupling coefficient (v1912: 1e-15), with no coupling on any
+  non-coupled patch. `VELA_V1912_FORMS=1` keeps v1912's forms.
+- Not matched yet: a rotating tank differs from OpenFOAM 13 by ~1e-5 at
+  the contact line (VelaCFD agrees with v1912 there), and on translating
+  meshes OpenFOAM 13's reworked MULES limiter moves alpha by ~1e-8.
+
 ## v2412-only applications
 
 - **solidFoam** (energy transport in one solid region, the case root, with

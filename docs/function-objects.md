@@ -385,7 +385,9 @@ types and plane types, and formats other than `raw` and `vtk`, are reported
 as ignored. `surfaceFormat none` samples without writing: with `store
 true` a plane or cuttingPlane is kept for `surfaceFieldValue`
 (`regionType functionObjectSurface`, `fluxSummary` `mode
-functionObjectSurface`, `fieldAverage` `subRegion`). `sampledTriSurfaceMesh`
+functionObjectSurface`, `fieldAverage` `subRegion`); a `store` given
+beside `surfaces` is every surface's default. A surface with `enabled
+false` is skipped (not sampled, not written), as v1912. `sampledTriSurfaceMesh`
 (`surface <file>` in `constant/triSurface`, STL or OBJ, `source cells` or
 `insideCells`) samples a triangulated surface with the cell value of each
 triangle, faces sorted by region: with `source cells` the cell is, as in
@@ -612,7 +614,8 @@ in OpenFOAM v1912's layout. `writeFields true` is reported as ignored.
 deltaT times the volume average of |div(phi)|, global = the same without
 the magnitude, and their running sum (incompressible solvers). `timeInfo`
 writes `timeInfo.dat` with the CPU time and whole seconds of wall time
-since the start of the run.
+since the start of the run. With `perTimeStep true` it adds the CPU and wall time
+of the step (cpu/step, clock/step) as v1912.
 
 ## pointHistory and writeFreeSurface
 
@@ -716,9 +719,15 @@ from its first step. Other condition types are refused.
   (with a notice) unless it is `sample`.
 - `momentum`: `momentum.dat` with sum(rho U V) over the mesh and its volume,
   rho = `rhoRef` (default 1) in incompressible solvers and the density
-  field in compressible ones. Only `regionType all` and linear momentum
-  (no `cylindricalCS`); v1912 writes no momentum fields, so
-  `writeMomentum`, `writeVelocity` and `writePosition` only give a notice.
+  field in compressible ones. Only `regionType all`. With `cylindrical
+  true` (`origin`, `rotation`/`e3` of a cylindrical system) the header
+  names origin and axis and each row adds the angular momentum
+  (momentum_r momentum_rtheta momentum_axis), the velocity rotated into the
+  local frame of each cell centre times rho V, as v1912. Rows and the log
+  come at each execute, as v1912. `writePosition` writes
+  `momentum:cyl_r`, `momentum:cyl_theta` and `momentum:cyl_z` (radius,
+  angle, axial position of cells and boundary faces); like v1912,
+  `writeMomentum` and `writeVelocity` write nothing.
 - `abort` (`file`, default `$FOAM_CASE/<name>`; `action` nextWrite,
   writeNow or noWriteNow): ends the run when the file appears. As v1912 the
   file is deleted at the start and at the end, it is looked for after every
@@ -736,8 +745,9 @@ from its first step. Other condition types are refused.
   ...)`): copies the file of the last time reached onto `fileToUpdate`, at
   the start and after each time step that reaches the next entry, as v1912.
 - `fieldCoordinateSystemTransform` (`fields`, `coordinateSystem` with an
-  axes rotation): `<field>:Transformed`, vectors in the local axes (scalars
-  copied); `processorField`: `processorID`, each cell's rank;
+  axes rotation, or `type cylindrical` with the local frame of each cell
+  and boundary face centre): `<field>:Transformed`, vectors in the local
+  axes (scalars copied); `processorField`: `processorID`, each cell's rank;
   `removeRegisteredObject`: accepted, nothing to do.
 - `heatTransferCoeff` (compressible solvers; `field T`, `patches`,
   `htcModel` fixedReferenceTemperature with `TRef`, or

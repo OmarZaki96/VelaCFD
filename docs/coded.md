@@ -154,8 +154,8 @@ the compiler's message and the path of the generated source.
 | Mixed | `this->refValue()`, `this->refGrad()`, `this->valueFraction()`, `this->patch().deltaCoeffs()`, `snGrad()` |
 | Sources | `mesh_` / `mesh()`: `C()`, `V()`, `nCells()`, `time()`; `cells_` (the selected cells), `V_` (their volume); `eqn.source()` (right-hand side, as OpenFOAM), `eqn.diag()`, `eqn.psi()`; in `codeCorrect`, `field` (the cell values) |
 | Output | `Info`, `Pout`, `endl`, `nl` |
-| Function objects | `mesh()`: `C()` (a `volVectorField`, boundary values = face centres), `V()`, `Vsc()`, `nCells()`, `boundaryMesh()` (`findPatchID`, `size`, `[i].name()/type()/size()`), `boundary()[i]` (`Cf()`, `Sf()`, `magSf()`, `nf()`), `lookupObject<volScalarField / volVectorField>(name)`, `foundObject`, `findObject`, `getObjectPtr`, `time()` (also `timeToUserTime`, `userTimeToTime`, `endTimeValue()`, and `setDeltaT` through `const_cast`); `time_`, `name()`; codeRead's `dict` (`get`, `getOrDefault`, `lookupOrDefault`, `readIfPresent`, `found` for scalar, label, word, Switch and vector entries) |
-| Volume fields | `volScalarField`, `volVectorField`: `primitiveField()`, `primitiveFieldRef()`, `boundaryField()[patchi]`, `boundaryFieldRef()[patchi]`, `name()`, `dimensions()`, `weightedAverage(weights)` (prints as `weightedAverage(<name>) [dimensions] value`), `write()`; constructed as a renamed copy (`IOobject("name", ...), field`) or uniform (`IOobject(...), mesh(), dimensionedScalar("name", dimVelocity, 0)`); `dimensioned<T>`, `dimless`, `dimLength`, `dimVelocity`, `dimPressure` and other common dimension sets; whole-field algebra (`+ - * / & ^`, unary minus, `mag`, `magSqr`, `sqr`, `sqrt`, `pow`, `exp`, `log`, trigonometric functions, `sign`, `pos`, `neg`, `normalised`) between volume fields, values and `dimensioned` values, with boundary values and dimensions carried along (`UA = uInf*(dimensionedVector(vector(1,0,0)) - pow(radius/magCentres, 2)*cs2theta)`); assignment `=` keeps the field's name; a looked-up field of the run is writable: change its cells through `primitiveFieldRef()`, then `correctBoundaryConditions()` evaluates its own boundary conditions and `write()` writes it with them, and the solver continues with the new values |
+| Function objects | `mesh()`: `C()` (a `volVectorField`, boundary values = face centres), `V()`, `Vsc()`, `nCells()`, `boundaryMesh()` (`findPatchID`, `size`, `[i].name()/type()/size()`), `boundary()[i]` (`Cf()`, `Sf()`, `magSf()`, `nf()`), `lookupObject<volScalarField / volVectorField>(name)`, `foundObject`, `findObject`, `getObjectPtr`, `cellZones()` (a `cellZoneMesh`: `size()`, `empty()`, `findZoneID`, `names()`, range-for over `cellZone`s, each a `labelList` of cells with `name()` and `index()`), `time()` (also `timeToUserTime`, `userTimeToTime`, `endTimeValue()`, and `setDeltaT` through `const_cast`); `time_`, `name()`; codeRead's `dict` (`get`, `getOrDefault`, `lookupOrDefault`, `readIfPresent`, `found` for scalar, label, word, Switch and vector entries) |
+| Volume fields | `volScalarField`, `volVectorField`: `primitiveField()`, `primitiveFieldRef()`, `boundaryField()[patchi]`, `boundaryFieldRef()[patchi]`, `name()`, `dimensions()`, `weightedAverage(weights)` (prints as `weightedAverage(<name>) [dimensions] value`), `write()`; constructed as a renamed copy (`IOobject("name", ...), field`), uniform (`IOobject(...), mesh(), dimensionedScalar("name", dimVelocity, 0)`) or from dimensions and a patch type (`IOobject(...), mesh, dimless, zeroGradientFvPatchField<scalar>::typeName`; `calculated` too); `store()` hands a new field to the run: later calls find it with `getObjectPtr`/`lookupObject`, the function objects after this one (surfaces, probes, ...) sample it, and `correctBoundaryConditions()` evaluates its patches; `UIndirectList<T>(field, cells) = value`; `dimensioned<T>`, `dimless`, `dimLength`, `dimVelocity`, `dimPressure` and other common dimension sets; whole-field algebra (`+ - * / & ^`, unary minus, `mag`, `magSqr`, `sqr`, `sqrt`, `pow`, `exp`, `log`, trigonometric functions, `sign`, `pos`, `neg`, `normalised`) between volume fields, values and `dimensioned` values, with boundary values and dimensions carried along (`UA = uInf*(dimensionedVector(vector(1,0,0)) - pow(radius/magCentres, 2)*cs2theta)`); assignment `=` keeps the field's name; a looked-up field of the run is writable: change its cells through `primitiveFieldRef()`, then `correctBoundaryConditions()` evaluates its own boundary conditions and `write()` writes it with them, and the solver continues with the new values |
 | Errors | `FatalErrorInFunction << ... << exit(FatalError)` stops the run with the message; `WarningInFunction` |
 | Headers | `codeInclude` may name common OpenFOAM headers (`fvCFD.H`, `volFields.H`, `surfaceFields.H`, `pointField.H`, `fvMesh.H`, ...): they map to the interface above |
 
@@ -167,13 +167,19 @@ matrix off-diagonal and boundary coefficients, `codeOptions` and
 libraries), and code kept in `system/codeDict` instead of the condition
 (refused).
 
+`codedFixedValue` also works as a point condition of the Laplacian mesh-motion
+solvers (`pointDisplacement`, `pointDisplacementy`, ...): the code sees the
+time, `this->patch().Cf()` as the patch points and sets the values with
+`operator==` (XiDyMFoam oscillatingCylinder, validated in
+`tests/combustion/xi_validation.sh`).
+
 `vela -postProcess -dict <file>` runs the `functions` of another file
 instead of controlDict's, as OpenFOAM's `-postProcess -dict` (tutorials
 such as rutlandVortex2D initialise their fields this way).
 
 ## Validation
 
-`tests/coded/openfoam_validation.sh` compares ten cases with OpenFOAM
+`tests/coded/openfoam_validation.sh` compares eleven cases with OpenFOAM
 v1912. The Ubuntu OpenFOAM package cannot compile coded conditions, so the
 OpenFOAM runs get the same values another way:
 
@@ -204,6 +210,10 @@ OpenFOAM runs get the same values another way:
   (`system/preProcess` run with `-postProcess -dict`: overwrites U, p and T),
   unchanged. `check_tutorial_code.py` evaluates the same formulas from
   OpenFOAM's cell centres.
+- `angledDuct`: the `cellZoneID` function object of the rhoPorousSimpleFoam
+  angledDuct/implicit tutorial, unchanged (a stored zeroGradient field of
+  the cell-zone indices), sampled by the tutorial's cuttingPlane. OpenFOAM
+  reads the same field made by `setFields` (`zoneToCell`); the planes agree.
 - `codeStream`: the tutorials' blockMeshDicts of potentialFoam cylinder
   (vertices) and simpleFoam bump2D (two 100-point splines), unchanged, meshed
   by `vela blockMesh`; OpenFOAM's blockMesh meshes them with the code's output
