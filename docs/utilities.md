@@ -2847,6 +2847,7 @@ be refused.
 
 ```bash
 vela renumberMesh [-case <dir>] [-dict <file>] [-region <name>] [-overwrite]
+                  [-noOverwrite] [-noFields]   (OpenFOAM 13 cases)
 ```
 
 Renumbers the cells to reduce the bandwidth, as OpenFOAM's renumberMesh
@@ -2867,6 +2868,22 @@ does with its default `CuthillMcKee` method:
 Refused: other methods and dictionary options (`random`, `reverse`,
 `sortCoupledFaceCells`, ...), time options, `-parallel`, processor
 patches.
+
+OpenFOAM 13 cases: the mesh is overwritten by default (`-noOverwrite`
+writes it to the first selected time plus deltaT; `-overwrite` prints
+OpenFOAM 13's deprecation note), `-noFields` leaves the fields alone, the
+times are OpenFOAM 13's (every time directory, `0/` included unless
+`-noZero`, `constant/` with `-constant`, `-latestTime`; none: `constant/`
+with the select0 warning) and the mesh is read at the first. The log reads
+the fields as OpenFOAM 13 does ("Reading geometric fields", one line per
+field in OpenFOAM 13's object order, the patch-group clash warning at the
+first), the mesh carries the topology change note, points are written at
+`writePrecision` and empty zone files are not written. Refused there:
+`-time`, sets, refinement data and processor addressing in the mesh. Gate
+`renumberMesh13` (`tests/utilities/renumber_mesh13_validation.sh`): a
+two-region case renumbered with fields, with `-noOverwrite` and with
+`-overwrite -noFields`, every file and log identical to OpenFOAM 13's, with
+a must-fail control.
 
 ### Validation
 

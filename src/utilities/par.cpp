@@ -294,21 +294,6 @@ void copyDir(const fs::path& from, const fs::path& to) {
     if (ec) throw std::runtime_error("cannot copy " + from.string() + " to " + to.string() + ": " + ec.message());
 }
 
-// OpenFOAM 13's polyBoundaryMesh::groupPatchIndices warning for each patch
-// whose name is also a patch group (a patch "wall" of type wall).
-void patchGroupWarnings(const std::vector<io::PatchInfo>& patches) {
-    std::set<std::string> groups;
-    for (const io::PatchInfo& pi : patches) groups.insert(pi.groups.begin(), pi.groups.end());
-    for (std::size_t i = 0; i < patches.size(); ++i)
-        if (groups.count(patches[i].name))
-            std::cout << "--> FOAM Warning : \n"
-                         "    From function const Foam::HashTable<Foam::List<int>, Foam::word>& "
-                         "Foam::polyBoundaryMesh::groupPatchIndices() const\n"
-                         "    in file meshes/polyMesh/polyBoundaryMesh/polyBoundaryMesh.C at line 506\n"
-                         "    Removing patchGroup '"
-                      << patches[i].name << "' which clashes with patch " << i << " of the same name.\n";
-}
-
 struct Args {
     std::string caseDir = ".";
     std::string dict;

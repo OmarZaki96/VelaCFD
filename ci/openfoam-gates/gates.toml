@@ -380,6 +380,13 @@ script = "tests/utilities/foundation_par_rebuild_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "renumberMesh13"
+title = "renumberMesh on an OpenFOAM 13 case (overwrite default, -noOverwrite, -noFields) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/renumber_mesh13_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "refineMesh13"
 title = "refineMesh on OpenFOAM 13 cases (zone generators in sequence, coordinates e1/e2/e3, geometric fallback, cellSet, cellZone, hexRef8, -all) against stored OpenFOAM 13 output"
 shard = "utilities"

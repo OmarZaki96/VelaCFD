@@ -1,7 +1,6 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "field_files.hpp"
-#include "vela/utilities/create_zones.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -16,17 +15,18 @@
 #include <set>
 #include <sstream>
 
+#include "primitive_patch.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
-#include "vela/utilities/foam_hash.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
-#include "vela/fv/derived_patch_fields.hpp"
-#include "primitive_patch.hpp"
+#include "vela/utilities/create_zones.hpp"
+#include "vela/utilities/foam_hash.hpp"
 
 namespace vela::utilities {
 
@@ -588,7 +588,8 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         {"freestreamPressure", {{{"freestreamValue", K::keep, ""}}, "freestreamValue"}},
         {"SRFVelocity", {{{"relative", K::keep, ""}, {"inletValue", K::keep, ""}}, nullptr}},
         {"rotatingWallVelocity", {{{"origin", K::keep, ""}, {"axis", K::keep, ""}, {"omega", K::func1, ""}}, nullptr}},
-        {"outletPhaseMeanVelocity", {{{"Umean", K::keep, ""}, {"UnMean", K::keep, ""}, {"alpha", K::keep, ""}}, nullptr}},
+        {"outletPhaseMeanVelocity",
+         {{{"Umean", K::keep, ""}, {"UnMean", K::keep, ""}, {"alpha", K::keep, ""}}, nullptr}},
         {"variableHeightFlowRateInletVelocity", {{{"flowRate", K::func1, ""}, {"alpha", K::keep, ""}}, nullptr}},
         {"interstitialInletVelocity", {{{"alpha", K::keep, ""}, {"inletVelocity", K::keep, ""}}, nullptr}},
         {"prghTotalPressure",
@@ -882,7 +883,8 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         const io::TokenList rho = has("rho") ? d.lookupStream("rho") : io::TokenList{io::Token::makeWord("rho")};
         out.set("rho", rho);
         out.set("psi", has("psi") ? d.lookupStream("psi") : io::TokenList{io::Token::makeWord("none")});
-        out.set("gamma", has("gamma") ? scalarTokensOf(d.lookupStream("gamma")) : io::TokenList{io::Token::makeLabel(1)});
+        out.set("gamma",
+                has("gamma") ? scalarTokensOf(d.lookupStream("gamma")) : io::TokenList{io::Token::makeLabel(1)});
         out.set("p0", d.lookupStream("p0"));
         if (has("value")) out.set("value", d.lookupStream("value"));
         io::Dictionary after;
@@ -1389,8 +1391,7 @@ void writeCellSet(const std::filesystem::path& setsDir, const std::string& name,
     // The labels are text in binary files too (HashSet output); the header
     // says binary (with arch) as the write format does.
     io::writeFileContents((setsDir / name).string(),
-                          foamFileHeader("cellSet", location, name, wo) + body + io::fileFooter(),
-                          wo.compress);
+                          foamFileHeader("cellSet", location, name, wo) + body + io::fileFooter(), wo.compress);
 }
 
 GraphFormat graphFormat(const std::string& format, int precision, const char* tool) {
@@ -2016,7 +2017,8 @@ std::vector<double> transformed(const T9& t, const double* v, int nc) {
 T9 mirrorTensor(const PPoint& n) {
     T9 t{};
     for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j) t[static_cast<std::size_t>(3 * i + j)] = i == j ? 1.0 - 2.0 * (n[i] * n[j]) : -(2.0 * (n[i] * n[j]));
+        for (int j = 0; j < 3; ++j)
+            t[static_cast<std::size_t>(3 * i + j)] = i == j ? 1.0 - 2.0 * (n[i] * n[j]) : -(2.0 * (n[i] * n[j]));
     return t;
 }
 // gAverage of the patch's face::unitNormal (primitivePatch faceNormals).
@@ -2045,8 +2047,8 @@ bool transformConstraintValues(const std::string& t, int nc, const PolyMesh& mes
     if (t == "wedge") {
         const PPoint n = averageUnitNormal(mesh, pts, mp);
         Tensor faceT, cellT;
-        fv::wedgeTransforms(Vec3{static_cast<scalar>(n[0]), static_cast<scalar>(n[1]), static_cast<scalar>(n[2])}, faceT,
-                            cellT);
+        fv::wedgeTransforms(Vec3{static_cast<scalar>(n[0]), static_cast<scalar>(n[1]), static_cast<scalar>(n[2])},
+                            faceT, cellT);
         wedgeT = {faceT.xx, faceT.xy, faceT.xz, faceT.yx, faceT.yy, faceT.yz, faceT.zx, faceT.zy, faceT.zz};
     }
     for (label i = 0; i < mp.size; ++i) {
@@ -2148,6 +2150,19 @@ std::vector<double> fixedGradientValues(const PolyMesh& mesh, const MeshGeometry
                           gradient[static_cast<std::size_t>(i) * nc + k] / dc);
     }
     return out;
+}
+
+void patchGroupWarnings(const std::vector<io::PatchInfo>& patches) {
+    std::set<std::string> groups;
+    for (const io::PatchInfo& pi : patches) groups.insert(pi.groups.begin(), pi.groups.end());
+    for (std::size_t i = 0; i < patches.size(); ++i)
+        if (groups.count(patches[i].name))
+            std::cout << "--> FOAM Warning : \n"
+                         "    From function const Foam::HashTable<Foam::List<int>, Foam::word>& "
+                         "Foam::polyBoundaryMesh::groupPatchIndices() const\n"
+                         "    in file meshes/polyMesh/polyBoundaryMesh/polyBoundaryMesh.C at line 506\n"
+                         "    Removing patchGroup '"
+                      << patches[i].name << "' which clashes with patch " << i << " of the same name.\n";
 }
 
 }  // namespace vela::utilities

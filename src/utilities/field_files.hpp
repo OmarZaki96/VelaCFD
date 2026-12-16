@@ -53,6 +53,10 @@ std::vector<std::string> foamHeadedFiles(const std::filesystem::path& dir);
 std::vector<std::string> foamClassFieldOrder(const std::vector<std::string>& objects,
                                              const std::map<std::string, std::string>& files, const std::string& cls);
 std::string dictFieldText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& opts);
+// OpenFOAM 13's polyBoundaryMesh::groupPatchIndices warning for each patch
+// whose name is also a patch group (a patch "wall" of type wall), printed
+// at the mesh's first patch-group lookup (its first field read).
+void patchGroupWarnings(const std::vector<io::PatchInfo>& patches);
 
 // Patch entries other than `value` that are per-face lists.
 struct ListEntry {
