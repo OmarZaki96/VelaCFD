@@ -690,6 +690,17 @@ private:
 
 // surfaces: patch values of fields on `type patch` surfaces, written in
 // OpenFOAM's raw format (<field>_<surface>.raw, face centres and values).
+// One surface's collated EnSight series (v1912 ensightSurfaceWriter): the
+// times written, which of them carry a new geometry, and the fields in the
+// order they were first written (name, components).
+struct EnsightSurfaceSeries {
+    std::vector<double> times;
+    std::vector<bool> meshes;
+    std::vector<std::pair<std::string, std::size_t>> fields;
+    bool read = false;          // fieldsDict of an earlier run looked at
+    long long geometryOf = -1;  // build count of the last geometry written
+};
+
 class Surfaces : public FunctionObject {
 public:
     Surfaces(Host& host, std::string name, const io::Dictionary& dict);
@@ -727,6 +738,12 @@ private:
     void writeSymmTensor(const std::string& field, const Host::HostSymmTensorField& t, const std::filesystem::path& dir,
                          int precision) const;
     bool vtpAscii_ = false;  // formatOptions { vtk { format ascii; } }
+    // surfaceFormat ensight: formatOptions { ensight { format; collateTimes; } }
+    bool ensight_ = false;
+    bool ensightBinary_ = false;
+    bool ensightCollate_ = true;
+    std::map<std::string, EnsightSurfaceSeries> ensightSeries_;
+    long long builds_ = 0;  // times the surfaces were cut
 };
 
 // streamLine: tracks of particles moving along the velocity from seed

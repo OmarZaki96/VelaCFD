@@ -5,6 +5,7 @@
 // format (postProcessing/<name>/<time>/<set>_<fields>.xy).
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -18,12 +19,14 @@
 #include <type_traits>
 
 #include "../utilities/tri_surface_io.hpp"
+#include "ensight_file.hpp"
 #include "point_interpolation.hpp"
 #include "types.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/utilities/foam_hash.hpp"
 #include "vtk_xml.hpp"
 
 namespace vela::functionObjects {
@@ -154,6 +157,99 @@ Vec3 cutPoint(const PolyMesh& mesh, const std::vector<double>& dist, const std::
     return mesh.points[sz(a)] + static_cast<scalar>(t) * (mesh.points[sz(b)] - mesh.points[sz(a)]);
 }
 
+// The cut polygon of cell c as v1912's cuttingSurfaceBase::walkCellCuts
+// walks it: the crossing edges go into a 128-bucket EdgeMap (lookup3 hash
+// of the sorted end points, new keys at the head of their bucket) in cell
+// face order (owner faces, then neighbour faces, each ascending; edges in
+// vertex order). The loop starts at the first edge in table order and
+// steps from face to face, taking the first entry (in table order) that
+// holds the current face; it is flipped about its first point when its
+// normal opposes that first edge (lower side to upper side).
+std::vector<label> v1912CutLoop(const PolyMesh& mesh, const std::vector<double>& dist, const std::vector<label>& faces,
+                                const std::map<std::pair<label, label>, label>& pointIds) {
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    constexpr double tol = 1e-15;
+    const auto side = [&](label p) { return dist[sz(p)] < -tol ? 0 : dist[sz(p)] > tol ? 2 : 1; };
+    const auto hashLabel = [](label x, std::uint32_t seed) {
+        const std::int32_t v = static_cast<std::int32_t>(x);
+        std::string bytes(4, '\0');
+        std::memcpy(bytes.data(), &v, 4);
+        return utilities::foamStringHash(bytes, seed);
+    };
+    struct Entry {
+        label a, b;  // oriented: a on the lower side
+        label f0 = -1, f1 = -1;
+        label id;
+        Vec3 x;
+    };
+    std::vector<std::vector<Entry>> table(128);
+    const auto find = [&](label a, label b) -> Entry* {
+        const label lo = std::min(a, b), hi = std::max(a, b);
+        auto& ch = table[hashLabel(hi, hashLabel(lo, 0)) & 127u];
+        for (Entry& e : ch)
+            if (std::min(e.a, e.b) == lo && std::max(e.a, e.b) == hi) return &e;
+        return nullptr;
+    };
+    std::size_t n = 0;
+    for (label f : faces) {
+        const label m = mesh.faceSize(f);
+        const label* v = mesh.face(f);
+        for (label k = 0; k < m; ++k) {
+            label a = v[k], b = v[(k + 1) % m];
+            if (side(b) < side(a)) std::swap(a, b);
+            if (side(a) == side(b)) continue;
+            Entry* e = find(a, b);
+            if (!e) {
+                std::pair<label, label> key = side(a) == 1   ? std::pair<label, label>{a, a}
+                                              : side(b) == 1 ? std::pair<label, label>{b, b}
+                                                             : std::pair<label, label>{std::min(a, b), std::max(a, b)};
+                auto& ch = table[hashLabel(std::max(a, b), hashLabel(std::min(a, b), 0)) & 127u];
+                ch.insert(ch.begin(), Entry{a, b, -1, -1, pointIds.at(key), cutPoint(mesh, dist, key)});
+                e = &ch.front();
+                ++n;
+            }
+            if (e->f0 == -1)
+                e->f0 = f;
+            else if (e->f1 == -1 && e->f0 != f)
+                e->f1 = f;
+        }
+    }
+    std::vector<label> loop;
+    std::vector<Vec3> xs;
+    const Entry* first = nullptr;
+    for (const auto& ch : table)
+        if (!ch.empty()) {
+            first = &ch.front();
+            break;
+        }
+    if (!first) return loop;
+    const Vec3 ref = mesh.points[sz(first->b)] - mesh.points[sz(first->a)];
+    label next = first->f0;
+    for (std::size_t it = 0; it < 2 * n; ++it) {
+        bool ok = false;
+        for (auto& ch : table) {
+            for (auto e = ch.begin(); e != ch.end(); ++e) {
+                if (e->f0 != next && e->f1 != next) continue;
+                next = e->f0 == next ? e->f1 : e->f0;
+                loop.push_back(e->id);
+                xs.push_back(e->x);
+                ch.erase(e);
+                ok = true;
+                break;
+            }
+            if (ok) break;
+        }
+        if (!ok) break;
+    }
+    if (loop.size() != n) return {};
+    Vec3 c{}, an{};
+    for (const Vec3& x : xs) c = c + x;
+    c = c / static_cast<scalar>(xs.size());
+    for (std::size_t k = 0; k < xs.size(); ++k) an = an + cross(xs[k] - c, xs[(k + 1) % xs.size()] - c);
+    if (dot(an, ref) < 0) std::reverse(loop.begin() + 1, loop.end());
+    return loop;
+}
+
 // Cells cut by the plane through p0 with normal n (planeCutCells): per cut
 // cell, the centre of the cut polygon, computed like a face centre
 // (triangles around the average point, area weighted). Cells in ascending
@@ -164,6 +260,14 @@ void planeCut(const PolyMesh& mesh, const Vec3& p0, const Vec3& n, std::vector<l
               std::vector<Vec3>& centres, const std::map<std::pair<label, label>, label>* pointIds = nullptr,
               std::vector<label>* conn = nullptr, std::vector<label>* offsets = nullptr) {
     const PlaneCutCells pc = planeCutCells(mesh, p0, n);
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    // OpenFOAM's cell faces: owner faces, then neighbour faces.
+    std::vector<std::vector<label>> ofCellFaces;
+    if (pointIds) {
+        ofCellFaces.resize(sz(mesh.nCells));
+        for (label f = 0; f < mesh.nFaces(); ++f) ofCellFaces[sz(mesh.owner[sz(f)])].push_back(f);
+        for (label f = 0; f < mesh.nInternalFaces(); ++f) ofCellFaces[sz(mesh.neighbour[sz(f)])].push_back(f);
+    }
     for (std::size_t i = 0; i < pc.cells.size(); ++i) {
         std::vector<Vec3> poly;
         std::vector<label> ids;
@@ -189,9 +293,14 @@ void planeCut(const PolyMesh& mesh, const Vec3& p0, const Vec3& n, std::vector<l
             }
             std::sort(ordered.begin(), ordered.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
             if (pointIds) {
-                std::sort(orderedIds.begin(), orderedIds.end(),
-                          [](const auto& x, const auto& y) { return x.first < y.first; });
-                for (const auto& [angle, id] : orderedIds) conn->push_back(id);
+                std::vector<label> loop = v1912CutLoop(mesh, pc.dist, ofCellFaces[sz(pc.cells[i])], *pointIds);
+                if (loop.size() != poly.size()) {  // walk failed: anticlockwise from the angle order
+                    std::sort(orderedIds.begin(), orderedIds.end(),
+                              [](const auto& x, const auto& y) { return x.first < y.first; });
+                    loop.clear();
+                    for (const auto& [angle, id] : orderedIds) loop.push_back(id);
+                }
+                conn->insert(conn->end(), loop.begin(), loop.end());
                 offsets->push_back(static_cast<label>(conn->size()));
             }
             double area = 0;
@@ -899,6 +1008,27 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
                                        "surfaces: boundaryData files of parallel runs hold each processor's part in "
                                        "turn, with the points on processor boundaries repeated");
         }
+    } else if (format == "ensight") {
+        // v1912 ensightSurfaceWriter: EnSight Gold, collated by default
+        // (<surface>/<surface>.case, data/<index>/geometry and fields).
+        ensight_ = true;
+        if (const io::Dictionary* fo = dict.findDict("formatOptions")) {
+            if (const io::Dictionary* eo = fo->findDict("ensight")) {
+                const std::string f = eo->getOrDefault<std::string>("format", "ascii");
+                if (f != "ascii" && f != "binary") {
+                    throw std::runtime_error(eo->path() + ": format " + f + " (ascii or binary)");
+                }
+                ensightBinary_ = f == "binary";
+                ensightCollate_ = eo->getOrDefault<bool>("collateTimes", true);
+                for (const io::Entry* x : eo->entries()) x->markUsed();
+            }
+            for (const io::Entry* x : fo->entries()) x->markUsed();
+        }
+        if (parallel::nRanks() > 1) {
+            io::notices().approximated(file, scope + "/surfaceFormat",
+                                       "surfaces: ensight files of parallel runs hold each processor's part in turn, "
+                                       "with the points on processor boundaries repeated");
+        }
     } else if (format == "none") {
         // Sampled (and kept for other function objects with store true),
         // never written.
@@ -907,7 +1037,8 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
     } else if (format != "raw") {
         io::notices().ignored(file, scope + "/surfaceFormat",
                               "surfaces: surfaceFormat " + format +
-                                  " is not implemented (raw and vtk are) and the surfaces are not written");
+                                  " is not implemented (raw, vtk, ensight and boundaryData are) and the surfaces "
+                                  "are not written");
         disabled_ = true;
     }
     // Face values are the patch values; point values (interpolate true) are
@@ -949,6 +1080,7 @@ void Surfaces::build() {
     const std::string scope = "functions/" + name_;
     surfaces_.clear();
     cellPoint_.reset();
+    ++builds_;
     const fv::FvContext& ctx = host.context();
     const MeshGeometry& geo = ctx.mesh().hostGeometry();
     // `store` (default from the function object's own `store`) keeps a
@@ -1142,9 +1274,10 @@ void Surfaces::build() {
             }
             s.faces.assign(cells);
             s.geomPoints = cutPoints;
-            if (!noFormat_ && vtp_ && d.getOrDefault<bool>("triangulate", true)) {
+            if (!noFormat_ && (vtp_ || ensight_) && d.getOrDefault<bool>("triangulate", true)) {
                 io::notices().approximated(file, key + "/triangulate",
-                                           "surfaces: vtk files hold the cut polygons whole (as triangulate false)");
+                                           "surfaces: vtk and ensight files hold the cut polygons whole (as "
+                                           "triangulate false)");
             }
             const bool triangulate = d.getOrDefault<bool>("triangulate", true);
             if (!noFormat_ && triangulate && !vtp_ && !d.getOrDefault<bool>("interpolate", false)) {
@@ -1483,6 +1616,278 @@ std::vector<T> gatherInOrder(const std::vector<T>& mine, std::size_t width, std:
     return out;
 }
 
+// ------------------------------------------------ surfaceFormat ensight
+// OpenFOAM v1912's ensightSurfaceWriter. Collated (the default):
+// <fo>/<surface>/<surface>.case, fieldsDict (the series state, read again
+// on restart), data/<index>/geometry (only when the surface changed),
+// data/<index>/<field> and data/<index>/time. Uncollated:
+// <fo>/<time>/<field>/<surface>.case, .00000000.mesh and .00000000.<field>.
+// The part holds every surface point (contiguous), faces by size (tria3,
+// quad4, nsided); values are Float32, %12.5e in ascii.
+
+// EnSight variable and file names, stripped as ensight::VarName and
+// ensight::FileName do.
+std::string ensightVarName(const std::string& s) {
+    std::string out;
+    for (char c : s) {
+        if (std::isspace(static_cast<unsigned char>(c)) || std::strchr("\"'/\\;{}!#%()*+,-.@[]^", c)) continue;
+        out += c;
+    }
+    if (!out.empty() && std::isdigit(static_cast<unsigned char>(out[0]))) out.insert(out.begin(), '_');
+    return out;
+}
+
+std::string ensightFileName(const std::string& s) {
+    std::string out;
+    for (char c : s) {
+        if (std::isspace(static_cast<unsigned char>(c)) || std::strchr("\"'*%", c)) continue;
+        out += c;
+    }
+    return out;
+}
+
+constexpr double ensightTimeTol = 3.1622776601683794e-08;  // ROOTSMALL
+
+std::string ensightSci(double v) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.5e", v);
+    return buf;
+}
+
+std::string ensightIndex(std::size_t i) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%08zu", i);
+    return buf;
+}
+
+void writeEnsightGeometry(const fs::path& file, const std::string& partName, bool binary,
+                          const std::vector<Vec3>& points, const std::vector<label>& conn,
+                          const std::vector<label>& offsets) {
+    ensight::File os(file, binary);
+    if (binary) os.str("C Binary");
+    os.str("Ensight Geometry File");
+    os.str("Written by VelaCFD");
+    os.str("node id assign");
+    os.str("element id assign");
+    os.str("part");
+    os.integer(1);
+    os.str(partName);
+    os.str("coordinates");
+    os.integer(static_cast<long long>(points.size()));
+    for (int d = 0; d < 3; ++d)
+        for (const Vec3& x : points) os.value(static_cast<double>(d == 0 ? x.x : d == 1 ? x.y : x.z));
+    static const char* keys[] = {"tria3", "quad4", "nsided"};
+    for (int b = 0; b < 3; ++b) {
+        std::vector<std::vector<label>> faces;
+        label start = 0;
+        for (label end : offsets) {
+            const label n = end - start;
+            if ((n == 3 ? 0 : n == 4 ? 1 : 2) == b) {
+                std::vector<label> f;
+                for (label q = start; q < end; ++q) f.push_back(conn[static_cast<std::size_t>(q)] + 1);
+                faces.push_back(std::move(f));
+            }
+            start = end;
+        }
+        if (faces.empty()) continue;
+        os.str(keys[b]);
+        os.integer(static_cast<long long>(faces.size()));
+        if (b == 2)
+            for (const auto& f : faces) os.integer(static_cast<long long>(f.size()));
+        for (const auto& f : faces) os.line(f);
+    }
+}
+
+void writeEnsightValues(const fs::path& file, bool binary, bool pointData, const std::vector<label>& offsets,
+                        const VtpArray& a) {
+    ensight::File os(file, binary);
+    os.str(a.nc == 1 ? "scalar" : "vector");
+    os.str("part");
+    os.integer(1);
+    const std::size_t n = a.values.size() / a.nc;
+    if (pointData) {
+        os.str("coordinates");
+        for (std::size_t c = 0; c < a.nc; ++c)
+            for (std::size_t i = 0; i < n; ++i) os.value(a.values[i * a.nc + c]);
+        return;
+    }
+    static const char* keys[] = {"tria3", "quad4", "nsided"};
+    for (int b = 0; b < 3; ++b) {
+        std::vector<std::size_t> ids;
+        label start = 0;
+        for (std::size_t k = 0; k < offsets.size(); ++k) {
+            const label m = offsets[k] - start;
+            if ((m == 3 ? 0 : m == 4 ? 1 : 2) == b) ids.push_back(k);
+            start = offsets[k];
+        }
+        if (ids.empty()) continue;
+        os.str(keys[b]);
+        for (std::size_t c = 0; c < a.nc; ++c)
+            for (std::size_t i : ids) os.value(a.values[i * a.nc + c]);
+    }
+}
+
+// The time-set block of a case file: six values to a line, each " %12.5e".
+void ensightTimeset(std::ostream& os, int ts, const std::vector<double>& times, const std::vector<std::size_t>* ids) {
+    os << "time set:               " << ts << "\n";
+    char buf[64];
+    if (!ids) {
+        os << "number of steps:        " << times.size() << "\n";
+        os << "filename start number:  0\nfilename increment:     1\n";
+    } else {
+        os << "number of steps:        " << ids->size() << "\nfilename numbers:\n";
+        for (std::size_t k = 0; k < ids->size(); ++k) {
+            if (k && k % 6 == 0) os << "\n";
+            std::snprintf(buf, sizeof(buf), " %8zu", (*ids)[k]);
+            os << buf;
+        }
+        os << "\n";
+    }
+    os << "time values:\n";
+    const std::size_t n = ids ? ids->size() : times.size();
+    for (std::size_t k = 0; k < n; ++k) {
+        if (k && k % 6 == 0) os << "\n";
+        std::snprintf(buf, sizeof(buf), " %12.5e", times[ids ? (*ids)[k] : k]);
+        os << buf;
+    }
+    os << "\n\n";
+}
+
+// fieldsDict of an earlier run (restart): its times, geometry indices and
+// fields.
+void readEnsightSeries(const fs::path& file, EnsightSurfaceSeries& series) {
+    if (!fs::exists(file)) return;
+    try {
+        std::ifstream in(file);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const io::Dictionary d = io::parseDictionary(text, file.string());
+        if (d.found("times")) series.times = d.get<std::vector<double>>("times");
+        series.meshes.assign(series.times.size(), false);
+        const std::vector<label> geometry =
+            d.found("geometry") ? d.get<std::vector<label>>("geometry") : std::vector<label>{};
+        for (label g : geometry)
+            if (g >= 0 && static_cast<std::size_t>(g) < series.meshes.size())
+                series.meshes[static_cast<std::size_t>(g)] = true;
+        if (const io::Dictionary* f = d.findDict("fields")) {
+            for (const io::Entry* e : f->entries()) {
+                if (!e->isDict()) continue;
+                const std::string type = e->dict().getOrDefault<std::string>("type", "scalar");
+                series.fields.emplace_back(e->keyword(), type == "vector" ? 3 : 1);
+            }
+        }
+    } catch (const std::exception&) {
+        series = EnsightSurfaceSeries{};
+    }
+}
+
+void writeEnsightSurface(const fs::path& foDir, const std::string& surface, const std::string& timeName, double time,
+                         int P, bool binary, bool collate, bool pointData, bool meshChanged,
+                         EnsightSurfaceSeries& series, const std::vector<Vec3>& points, const std::vector<label>& conn,
+                         const std::vector<label>& offsets, const std::vector<VtpArray>& arrays) {
+    const std::string surfName = ensightFileName(surface);
+    const char* per = pointData ? " per node:    1  " : " per element: 1  ";
+    char buf[512];
+    if (!collate) {
+        for (const VtpArray& a : arrays) {
+            const std::string var = ensightVarName(a.name);
+            const fs::path base = foDir / timeName / var;
+            fs::create_directories(base);
+            const std::string mesh = surfName + ".00000000.mesh";
+            std::ofstream cs(base / (surfName + ".case"));
+            std::snprintf(buf, sizeof(buf), "%s%s%-15s %s.********.%s\n", a.nc == 1 ? "scalar" : "vector", per,
+                          var.c_str(), surfName.c_str(), var.c_str());
+            cs << "FORMAT\ntype: ensight gold\n\nGEOMETRY\nmodel:  1   " << mesh << "\n\nVARIABLE\n"
+               << buf << "\nTIME\ntime set:               1\nnumber of steps:        1\n"
+               << "filename start number:  0\nfilename increment:     1\ntime values:\n    " << ensightSci(time)
+               << "\n\n# end\n";
+            writeEnsightGeometry(base / mesh, mesh, binary, points, conn, offsets);
+            writeEnsightValues(base / (surfName + ".00000000." + var), binary, pointData, offsets, a);
+        }
+        return;
+    }
+    const fs::path base = foDir / surface;
+    fs::create_directories(base);
+    if (!series.read) {
+        series.read = true;
+        if (series.times.empty()) readEnsightSeries(base / "fieldsDict", series);
+    }
+    // The index of this time: after every earlier time (a time already
+    // written, within ROOTSMALL, is written again in place).
+    std::size_t index = 0;
+    while (index < series.times.size() && series.times[index] < time &&
+           std::abs(series.times[index] - time) > ensightTimeTol)
+        ++index;
+    bool stateChanged = meshChanged;
+    if (index + 1 < series.meshes.size()) series.meshes[index] = false;
+    series.meshes.resize(index + 1, false);
+    series.times.resize(index + 1, std::numeric_limits<double>::max());
+    if (meshChanged) series.meshes[index] = true;
+    if (std::abs(series.times[index] - time) > ensightTimeTol) {
+        stateChanged = true;
+        series.times[index] = time;
+    }
+    std::size_t geomIndex = 0;
+    for (std::size_t k = 0; k < series.meshes.size(); ++k)
+        if (series.meshes[k]) geomIndex = k;
+    const std::string geometryName = "data/" + ensightIndex(geomIndex) + "/geometry";
+    for (const VtpArray& a : arrays) {
+        bool known = false;
+        for (const auto& f : series.fields) known |= f.first == a.name;
+        if (!known) {
+            series.fields.emplace_back(a.name, a.nc);
+            stateChanged = true;
+        }
+    }
+    if (stateChanged) {
+        std::size_t nMeshes = 0;
+        std::vector<std::size_t> geomIds;
+        for (std::size_t k = 0; k < series.meshes.size(); ++k)
+            if (series.meshes[k]) {
+                ++nMeshes;
+                geomIds.push_back(k);
+            }
+        {
+            std::ofstream fd(base / "fieldsDict");
+            fd << "// Summary of Ensight fields, times\n\n";
+            fd << "geometry        " << geomIds.size() << " (";
+            for (std::size_t g : geomIds) fd << ' ' << g;
+            fd << " );\n\ntimes           " << series.times.size() << " (";
+            for (double t : series.times) fd << ' ' << fmtG(t, P);
+            fd << " );\n\nfields\n{\n";
+            for (const auto& [name, nc] : series.fields) {
+                fd << "    " << name << "\n    {\n        type            " << (nc == 1 ? "scalar" : "vector")
+                   << ";\n        name            " << ensightVarName(name) << ";\n    }\n";
+            }
+            fd << "}\n";
+        }
+        const int ts = nMeshes <= 1 ? 0 : nMeshes == series.times.size() ? 1 : 2;
+        std::ofstream cs(base / (surfName + ".case"));
+        cs << "FORMAT\ntype: ensight gold\n\nGEOMETRY\n";
+        if (ts)
+            cs << "model:  " << ts << "   data/********/geometry\n";
+        else
+            cs << "model:  " << geometryName << "\n";
+        cs << "\nVARIABLE\n";
+        for (const auto& [name, nc] : series.fields) {
+            const std::string var = ensightVarName(name);
+            std::snprintf(buf, sizeof(buf), "%s%s%-15s data/********/%s\n", nc == 1 ? "scalar" : "vector", per,
+                          var.c_str(), var.c_str());
+            cs << buf;
+        }
+        cs << "\nTIME\n";
+        ensightTimeset(cs, 1, series.times, nullptr);
+        if (ts == 2) ensightTimeset(cs, 2, series.times, &geomIds);
+        cs << "# end\n";
+    }
+    const fs::path dataDir = base / "data" / ensightIndex(index);
+    fs::create_directories(dataDir);
+    if (!fs::exists(base / geometryName))
+        writeEnsightGeometry(base / geometryName, "geometry", binary, points, conn, offsets);
+    for (const VtpArray& a : arrays)
+        writeEnsightValues(dataDir / ensightVarName(a.name), binary, pointData, offsets, a);
+    std::ofstream(dataDir / "time") << "#   timestep time\n" << ensightIndex(index) << ' ' << fmtG(time, P) << "\n";
+}
+
 }  // namespace
 
 // v1912 boundaryDataSurfaceWriter: the points (rows' x y z) and the values
@@ -1521,7 +1926,7 @@ void Surfaces::writeBoundaryData(const std::string& surface, const std::string& 
 void Surfaces::writeSymmTensor(const std::string& field, const Host::HostSymmTensorField& t, const fs::path& dir,
                                int precision) const {
     const std::string scope = "functions/" + name_ + "/fields/" + field;
-    if (vtp_ || parallel::nRanks() > 1) {
+    if (vtp_ || ensight_ || parallel::nRanks() > 1) {
         io::notices().ignored(dict_.sourceName(), scope,
                               "surfaces: symmetric-tensor fields are written in serial raw and boundaryData surfaces "
                               "only");
@@ -1571,7 +1976,7 @@ void Surfaces::write() {
     if (disabled_) return;
     const int P = host_.caseRef().control().writePrecision;
     const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
-    if (parallel::master() && !boundaryData_) fs::create_directories(dir);
+    if (parallel::master() && !boundaryData_ && !ensight_) fs::create_directories(dir);
     if (log_) host_.log() << "surfaces " << name_ << " write:\n";
     std::vector<std::vector<VtpArray>> vtpArrays(surfaces_.size());
     for (const auto& field : fields_) {
@@ -1710,7 +2115,7 @@ void Surfaces::write() {
                 writeBoundaryData(s.name, field, rows, width, P);
                 continue;
             }
-            if (vtp_) {
+            if (vtp_ || ensight_) {
                 VtpArray arr{field, nc, {}};
                 for (std::size_t i = 0; i < rows.size() / width; ++i) {
                     for (std::size_t c = 0; c < nc; ++c) arr.values.push_back(rows[i * width + 3 + c]);
@@ -1734,7 +2139,7 @@ void Surfaces::write() {
             if (log_) host_.log() << "    writing " << path.string() << "\n";
         }
     }
-    if (vtp_) {
+    if (vtp_ || ensight_) {
         for (std::size_t i = 0; i < surfaces_.size(); ++i) {
             const Surface& s = surfaces_[i];
             std::vector<Vec3> points = s.geomPoints;
@@ -1763,6 +2168,17 @@ void Surfaces::write() {
             std::stable_sort(arrays.begin(), arrays.end(), [](const VtpArray& a, const VtpArray& b) {
                 return a.nc != b.nc ? a.nc < b.nc : a.name < b.name;
             });
+            if (ensight_) {
+                if (s.offsets.empty()) continue;  // v1912 writes no empty surface
+                EnsightSurfaceSeries& series = ensightSeries_[s.name];
+                const bool meshChanged = series.geometryOf != builds_;
+                series.geometryOf = builds_;
+                const fs::path foDir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_;
+                writeEnsightSurface(foDir, s.name, host_.timeName(), host_.time(), P, ensightBinary_, ensightCollate_,
+                                    s.interpolate, meshChanged, series, points, conn, offsets, arrays);
+                if (log_) host_.log() << "    writing " << (foDir / s.name).string() << "\n";
+                continue;
+            }
             const fs::path path = dir / (s.name + ".vtp");
             writeVtp(path, host_.timeName(), host_.time(), P, vtpAscii_, points, conn, offsets, s.interpolate, arrays);
             if (log_) host_.log() << "    writing " << path.string() << "\n";

@@ -325,7 +325,7 @@ the sample points (through single precision, as OpenFOAM v1912) and one
 
 ## surfaces
 
-`fields`, `surfaceFormat` (`raw`, `vtk`, `boundaryData` or `none`) and `surfaces ( <name> { type patch;
+`fields`, `surfaceFormat` (`raw`, `vtk`, `ensight`, `boundaryData` or `none`) and `surfaces ( <name> { type patch;
 patches (...); } )` (or the dictionary form `surfaces { <name> { ... } }` of
 the v1912 tutorials), written to
 `postProcessing/<name>/<time>/<field>_<surface>.raw` at write times: a
@@ -346,6 +346,19 @@ OpenFOAM lists. Symmetric-tensor fields of turbulenceFields (`R`,
 evaluated coupled values, as OpenFOAM's field algebra gives them. The
 surfaceMountedCube initChannel tutorial's inlet profile (U, R, L, nuTilda
 on a cyclic patch) matches v1912 to about 1e-12.
+
+With `surfaceFormat ensight` (v1912's ensightSurfaceWriter; `formatOptions {
+ensight { format ascii|binary; collateTimes true|false; } }`, ascii and
+collated by default) each surface writes the collated series
+`postProcessing/<name>/<surface>/<surface>.case`, `fieldsDict` (the times,
+geometry indices and fields, read again when a run restarts),
+`data/<index>/geometry` (written again only when the surface was cut anew)
+and `data/<index>/<field>` and `time`; uncollated, each write goes to
+`<time>/<field>/<surface>.case` with `<surface>.00000000.mesh` and
+`<surface>.00000000.<field>`. The part holds every surface point, faces by
+size (tria3, quad4, nsided); sampled-plane polygons start where v1912's cut
+walk starts them. Patch and plane surfaces on the cavity match v1912 file
+for file.
 
 On a moving mesh every surface is cut again on the moved mesh before it
 is written, as OpenFOAM's sampledSurfaces::movePoints does.

@@ -1,3 +1,4 @@
 - `surfaces` writes `surfaceFormat boundaryData` (the `timeVaryingMappedFixedValue` input) and samples turbulenceFields' symmetric tensors (`R`, `devReff`), with v1912's evaluated values on coupled patches; the surfaceMountedCube initChannel profile matches v1912 to about 1e-12.
 - `ensightWrite` takes `consecutive` and `overwrite` as v1912's ensightCase.
 - `sixDoFRigidBodyMotion` accepts the default `updateControl timeStep; updateInterval 1;` (wingMotion2D_pimpleFoam runs under `-strict`).
+- `surfaces` writes `surfaceFormat ensight` (collated or not, ascii or binary) as v1912's ensightSurfaceWriter, and sampled-plane polygons now start at the vertex v1912's cut walk starts them.

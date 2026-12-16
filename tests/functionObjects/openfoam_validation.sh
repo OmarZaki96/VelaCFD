@@ -1996,5 +1996,50 @@ else
     echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
 fi
 
+# --- cavity: surfaces with surfaceFormat ensight (v1912 ensightSurfaceWriter):
+# collated ascii and binary (fieldsDict, case, geometry, data/<index>), face
+# and point values on patches and on a sampled plane (polygons in v1912's
+# walk order), and uncollated (<time>/<field>/<surface>.case). Ascii values
+# have 6 digits, so a last-digit flip is 1e-5 of the largest value: compared
+# at 2e-5 (the nu x 1.001 control differs by 1e-3).
+c="$WORK/cavityEnsight"
+newCase "$TUT/incompressible/icoFoam/cavity/cavity" "$c"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "cavityEnsight: blockMesh failed"; exit 1; }
+fd -entry endTime -set 0.015 "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+tight "$c" p U
+setFunctions "$c" '    surfEns { type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat ensight;
+        formatOptions { ensight { format ascii; } } interpolationScheme cellPoint; fields (p U);
+        surfaces ( lid { type patch; patches (movingWall); interpolate false; }
+                   wallPts { type patch; patches (fixedWalls); interpolate true; }
+                   planeX { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.0512 0 0); normal (1 0 0); } interpolate false; triangulate false; } ); }
+    surfEnsBin { type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat ensight;
+        formatOptions { ensight { format binary; collateTimes true; } } interpolationScheme cellPoint; fields (U p);
+        surfaces ( lid { type patch; patches (movingWall); interpolate true; }
+                   planeX { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.0512 0 0); normal (1 0 0); } interpolate true; triangulate false; } ); }
+    surfEnsUnc { type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat ensight;
+        formatOptions { ensight { collateTimes false; } } fields (p U);
+        surfaces ( lid { type patch; patches (movingWall); interpolate false; } ); }'
+rm -rf "${c}_vela" "${c}_control" && cp -r "$c" "${c}_vela" && cp -r "$c" "${c}_control"
+python3 "$HERE/../solvers/perturb_nu.py" "${c}_control" 1.001
+(cd "$c" && of icoFoam > log.icoFoam 2>&1) || { echo "cavityEnsight: icoFoam failed"; tail "$c/log.icoFoam"; exit 1; }
+echo "== cavity surfaces (surfaceFormat ensight)"
+ensDirs="surfEns/lid surfEns/wallPts surfEns/planeX surfEnsBin/lid surfEnsBin/planeX surfEnsUnc"
+if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
+    for d in $ensDirs; do
+        echo "  $d:"
+        python3 "$HERE/compare_ensight.py" "${c}_vela/postProcessing/$d" "$c/postProcessing/$d" 2e-5 || fail=1
+    done
+    "$BUILD/vela" -strict -case "${c}_control" > "${c}_control/log.vela" 2>&1 || true
+    if python3 "$HERE/compare_ensight.py" "${c}_control/postProcessing/surfEns/lid" "$c/postProcessing/surfEns/lid" 2e-5 \
+        > "${c}_control/compare.txt" 2>&1; then
+        echo "  must-fail control (nu x 1.001): PASSED the comparison"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+else
+    echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
+fi
+
 [ "$fail" = 0 ] && echo "All function-object comparisons passed." || echo "Some comparisons FAILED."
 exit "$fail"
