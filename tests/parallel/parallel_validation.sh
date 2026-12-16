@@ -86,14 +86,17 @@ newCase() {  # src dst
     chmod -R u+w "$2"
     rm -rf "$2"/[1-9]* "$2"/0.[0-9]* "$2"/log.* "$2"/processor*
 }
-decompDict() {  # case n "simpleCoeffs n"
+decompDict() {  # case n "n" [method: simple (default) or hierarchical]
+    local m=${4:-simple}
     cat > "$1/system/decomposeParDict" <<DICT
 FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
 numberOfSubdomains $2;
-method simple;
-simpleCoeffs { n ($3); delta 0.001; }
+method $m;
+${m}Coeffs { n ($3); delta 0.001; order xyz; }
 DICT
 }
+# Cases decomposed with method hierarchical instead of simple.
+declare -A decompMethod
 
 # --- cases: name ofSolver endTime "decomposition" n fields -------------------
 cases=()
@@ -512,6 +515,33 @@ if [ -d "$ISO/damBreak" ]; then
     fd -entry 'solvers/"alpha.water.*"/gradAlphaNormal' -set yes "$WORK/damBreakIsoGrad/system/fvSolution"
     cases+=("damBreakIsoGrad interIsoFoam 0.1 1_3_1 3 alpha.water U p_rgh p phi")
 fi
+# interIsoFoam across cyclics split between processors: the disc of the
+# discInConstantFlowCyclicBCs tutorial leaves through the left cyclic at
+# t ~ 1.7. v1912 exchanges the isoface fluxes on processorCyclic faces (an
+# in-processor cyclic is not synchronised, so OpenFOAM's own serial and
+# decomposed runs differ), and adds point values across processorCyclic
+# patches after the collocated sum (a point on two of them adds both). The
+# hierarchical split (2 2 1) of this one-cell-deep mesh cuts the two cyclic
+# sides at different heights, which puts such points where the disc crosses.
+if [ -d "$ISO/discInConstantFlowCyclicBCs" ]; then
+    c="$WORK/discCyclicIso"
+    newCase "$ISO/discInConstantFlowCyclicBCs" "$c"
+    rm -rf "$c/0" && cp -r "$c/0.orig" "$c/0"
+    (
+        cd "$c" && blockMesh > log.blockMesh 2>&1
+        setAlphaField > log.setAlphaField 2>&1
+    ) || { echo "$c: case generation failed"; exit 1; }
+    fd -entry endTime -set 1.9 "$c/system/controlDict"
+    fd -entry writeInterval -set 1.9 "$c/system/controlDict"
+    fd -entry writePrecision -set 12 "$c/system/controlDict"
+    # Frozen flow: no linear solvers or MULES settings are used.
+    for k in nAlphaCorr MULESCorr nLimiterIter solver smoother tolerance relTol; do
+        fd -entry "solvers/\"alpha.water.*\"/$k" -remove "$c/system/fvSolution"
+    done
+    for k in '"pcorr.*"' p_rgh p_rghFinal U; do fd -entry "solvers/$k" -remove "$c/system/fvSolution"; done
+    decompMethod[discCyclicIso]=hierarchical
+    cases+=("discCyclicIso interIsoFoam 1.9 2_2_1 4 alpha.water phi")
+fi
 
 # Euler-Euler cases: the laminar bubbleColumn tutorials of
 # twoPhaseEulerFoam, reactingTwoPhaseEulerFoam (also with faceMomentum and
@@ -924,7 +954,7 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # wave visits them, which a processor boundary changes (OpenFOAM's damBreakLTS
 # on 4 processors differs from its serial run by 8e-3 in alpha after 30
 # steps).
-decompRef=" aachenBombSpray mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS "
+decompRef=" discCyclicIso aachenBombSpray mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
@@ -939,7 +969,7 @@ meshIfNeeded() { [ -f "$1/constant/polyMesh/owner" ] || (cd "$1" && blockMesh > 
 decomposed() {  # src dst decomposition n
     newCase "$1" "$2"
     meshIfNeeded "$2"
-    decompDict "$2" "$4" "${3//_/ }"
+    decompDict "$2" "$4" "${3//_/ }" "${decompMethod[$(basename "$1")]:-}"
     (cd "$2" && decomposePar -force > log.decomposePar 2>&1) || { echo "decomposePar failed in $2"; exit 1; }
 }
 reconstruct() { (cd "$1" && reconstructPar -latestTime > log.reconstructPar 2>&1); }
@@ -1043,7 +1073,10 @@ for entry in "${cases[@]}"; do
         fail=1
     fi
     # Must-fail control.
-    if [ "$ofSolver" = interFoam ]; then
+    if [ "$name" = discCyclicIso ]; then  # frozen flow: the velocity + 0.1%
+        for r in "$vc"/processor*; do sed -i 's/uniform (-0.2 0 -0.05);/uniform (-0.2002 0 -0.05005);/' "$r/0/U"; done
+        grep -q -- "-0.2002" "$vc/processor0/0/U" || { echo "  control edit failed"; fail=1; }
+    elif [ "$ofSolver" = interFoam ]; then
         python3 "$HERE/../multiphase/perturb_phase.py" "$vc" water nu 1.001 > /dev/null
     elif [ -f "$vc/constant/sprayCloudProperties" ]; then  # spray: parcel T0 + 0.1%
         sed -i 's/^\( *T0  *\)320;/\1320.32;/' "$vc/constant/sprayCloudProperties"
