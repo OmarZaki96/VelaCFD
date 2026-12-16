@@ -428,10 +428,10 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         // moving mesh builds them again after each move (collective).
         decomposedCouplings_ = [procPatches](const PolyMesh& m, std::shared_ptr<const parallel::AmiHalo>* halo,
                                              label* haloOffset) {
-            const std::vector<char> splitAmi = parallel::splitAmiPatches(m);
+            const std::vector<char> splitAmi = parallel::splitAmiPatches(m, &procPatches);
             const MeshGeometry g = computeGeometry(m);
             Couplings cp = buildCouplings(m, g, splitAmi);
-            parallel::AmiHaloPlan amiPlan = parallel::addSplitAmiCouplings(cp, m, g, splitAmi);
+            parallel::AmiHaloPlan amiPlan = parallel::addSplitAmiCouplings(cp, m, g, splitAmi, &procPatches);
             *haloOffset = parallel::addProcessorCouplings(cp, m, g, procPatches);
             if (!cp.splitAmi.empty()) *halo = std::make_shared<const parallel::AmiHalo>(std::move(amiPlan), m.nCells);
             return cp;
