@@ -24,7 +24,9 @@
 #     cavity tutorial with k-omega SST (wall functions, alphat), also with
 #     heated walls and compressible::alphatJayatillekeWallFunction;
 #   - Crank-Nicolson time derivatives on the cavities, and local time
-#     stepping (localEuler) on the angledDuctLTS tutorial.
+#     stepping (localEuler) on the angledDuctLTS tutorial;
+#   - the aerofoilNACA0012 tutorials of rhoSimpleFoam and rhoPimpleFoam
+#     (kOmegaSST, limitTemperature, extruded mesh), a few iterations.
 #   - moving meshes: the cavity with a receding wall (displacementLaplacian;
 #     enthalpy, internal energy, mesh moved at every outer corrector, no
 #     correctPhi, k-omega SST) and rotating as a solid body; fast walls
@@ -1091,6 +1093,33 @@ rigidBodyMotionCoeffs
         }
     }
 }"
+
+# aerofoilNACA0012, the rhoSimpleFoam and rhoPimpleFoam tutorials: a NACA
+# 0012 aerofoil at Mach 0.72 (kOmegaSST, Sutherland transport, the
+# limitTemperature fvOption, freestream far field) on the tutorials' own
+# extruded mesh (blockMesh, transformPoints, extrudeMesh): 20 SIMPLE
+# iterations and 10 time steps. Their Gauss-Seidel smoothed solves are
+# PBiCGStab here (VelaCFD's Gauss-Seidel is multicoloured).
+aerofoil() {  # name solver tutorial end-time
+    local c="$WORK/$1" k
+    newCase "$TUT/compressible/$3" "$c"
+    fd -entry functions -remove "$c/system/controlDict" || true
+    fd -entry endTime -set "$4" "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set "$5" "$c/system/controlDict"
+    for k in "${@:6}"; do
+        fd -entry "solvers/$k/solver" -set PBiCGStab "$c/system/fvSolution"
+        fd -entry "solvers/$k/preconditioner" -set DILU "$c/system/fvSolution"
+        fd -entry "solvers/$k/smoother" -remove "$c/system/fvSolution" || true
+    done
+    tight "$c" p "${@:6}"
+    meshCmd[$1]="blockMesh && transformPoints -scale '(1 0 1)' && extrudeMesh"
+    cases+=("$1 $2 $4 U p T phi k omega nut alphat")
+}
+aerofoil aerofoilSimple rhoSimpleFoam rhoSimpleFoam/aerofoilNACA0012 20 20 '"(U|k|omega|e)"'
+aerofoil aerofoilPimple rhoPimpleFoam rhoPimpleFoam/RAS/aerofoilNACA0012 0.0002 10 \
+    '"(rho|U|k|omega|e)"' '"(rho|U|k|omega|e)Final"'
+tight "$WORK/aerofoilPimple" pFinal
 
 # --- run and compare -----------------------------------------------------------
 fail=0
