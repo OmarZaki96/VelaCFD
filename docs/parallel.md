@@ -177,6 +177,20 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
 - Wall distance (meshWave, for k-omega SST, Spalart-Allmaras, LES/DES)
   crosses processor patches like OpenFOAM's FaceCellWave, iterating until
   no process has changes left.
+- Surface films (kinematicSingleLayer, thermoSingleLayer) run on the film
+  region's own decomposition (`decomposePar -region wallFilmRegion`, any
+  split): the film mesh gets its processor halo, and a film cell's gas face
+  may be on another process. Every process gathers the centres of the gas
+  sample patch once and matches its film faces to them; the gas values
+  next to the wall (U, p, rho, T, vapour fraction, mu) and the cloud's
+  sources then travel to the film, and the film's mass and energy
+  transfer, thickness and surface temperature back to the gas, through
+  fixed send lists (`RemoteCells`). The contact angle force treats a
+  processor face as v1912 does (its patch value is the neighbour cell's),
+  and with distributed random angles each process draws its own sequence,
+  as OpenFOAM does. Film summaries and Courant numbers are reduced over the
+  processes. Films coupled to a VOF liquid (compressibleInterFilmFoam) are
+  still refused in decomposed runs.
 
 ## Validation
 
@@ -224,6 +238,14 @@ on the floatingObject mesh, the body cut between 2 processors) match
 OpenFOAM's decomposed run to about 1e-6 after 5 steps: the flow starting
 from rest amplifies round-off, so the decomposition alone moves either
 code by about 1e-5 and the serial run is not a reference.
+Surface films on reactingParcelFoam's rivuletPanel (gas split 2x2, film
+4x1, so many film cells sample the gas on another processor): the
+tutorial's kinematic film with random contact angles matches OpenFOAM's
+decomposed run to 1e-15, and an evaporating thermoSingleLayer film over
+the solved gas matches OpenFOAM's serial run to 1e-11. OpenFOAM's own
+decomposed evaporating film drifts from its serial run (3e-4 in the film
+velocity at 0.01 s, from the second step), while VelaCFD's stays at its
+serial run.
 Each case has a must-fail control (nu changed by 0.1%), and a determinism
 gate requires identical bytes from two decomposed runs (and different bytes
 after a one-ULP change of nu).
