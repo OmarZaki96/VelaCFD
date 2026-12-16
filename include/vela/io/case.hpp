@@ -74,11 +74,15 @@ void setStartTimeOverride(const std::string& name);
 // differently, Foundation's rules apply.
 void setFoundationDialect(bool on);
 bool foundationDialect();
-// OpenFOAM 13's own discretisation of a Foundation compressible case (its
-// viscous stress form, its pressure work div(phi, p/rho)): on unless the
+// OpenFOAM 13's own discretisation of a Foundation case (its viscous stress
+// form, its pressure work div(phi, p/rho), SMALL, the VoF interface
+// correction after mesh motion): on unless the
 // environment sets VELA_V1912_FORMS (validation gates that check a
 // Foundation layout against the same case in v1912 layout).
 bool foundationCompressibleForms();
+// OpenFOAM's SMALL for the case's forms: 1e-15 in v1912, DBL_EPSILON in
+// OpenFOAM 13 (e.g. the ddtCorr coupling coefficient |phiCorr|/(|phi| + SMALL)).
+inline double openfoamSmall() { return foundationCompressibleForms() ? 2.2204460492503131e-16 : 1e-15; }
 // A Foundation case's fvModels and fvConstraints (constant/ or system/ of
 // `region`) in the OpenFOAM.com fvOptions form, for the types with an
 // equivalent: semiImplicitSource (one option per field), meanVelocityForce
@@ -103,6 +107,9 @@ struct FoundationOptions {
     std::vector<std::string> untranslated;
 };
 FoundationOptions foundationFvOptions(const std::string& caseDir, const std::string& region = "");
+// constant/dynamicMeshDict, with an OpenFOAM Foundation `mover { type
+// motionSolver; ... }` in its v1912 dynamicMotionSolverFvMesh form.
+Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po);
 // An in-memory start time that replaces the case's files for the solvers
 // built while it is set: adaptive mesh refinement rebuilds the solver on
 // the changed mesh from the mapped fields. startTimeDir returns its time,

@@ -2691,8 +2691,11 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
     // parcelBasisType. Every parcel of a batch gets nParticle = mass/(size
     // sum(m_i/size_i)); with size = volume that is v1912's mass basis.
     std::string basis;
-    if (!d.found("parcelBasisType") && d.found("uniformParcelSize")) {
-        const std::string u = d.get<std::string>("uniformParcelSize");
+    // A positive nParticle without uniformParcelSize means uniformParcelSize
+    // nParticle (OpenFOAM Foundation's InjectionModel default).
+    const bool fixedN = d.found("nParticle") && d.get<double>("nParticle") > 0;
+    if (!d.found("parcelBasisType") && (d.found("uniformParcelSize") || (foundation_ && fixedN))) {
+        const std::string u = d.getOrDefault<std::string>("uniformParcelSize", "nParticle");
         if (u == "volume")
             basis = "mass";
         else if (u == "nParticle" && d.found("nParticle"))
