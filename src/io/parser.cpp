@@ -803,6 +803,26 @@ void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, 
         out.push_back(Token::makeString(opts_.caseDir, var.line));
         return;
     }
+    // $<file>!<scoped keyword>: an entry of another dictionary file, relative
+    // to the directory of the dictionary being read (OpenFOAM 13).
+    if (const std::size_t mark = name.find('!'); mark != std::string::npos && mark > 0) {
+        if (depth_ != 0) lx.error("$" + name + ": a file-scoped variable inside an included file is not supported");
+        std::filesystem::path file(name.substr(0, mark));
+        if (file.is_relative()) file = std::filesystem::path(lx.sourceName()).parent_path() / file;
+        if (std::filesystem::path(lx.sourceName()).lexically_normal() == file.lexically_normal())
+            lx.error("Attempt to re-read current dictionary " + file.string() + " for keyword " + name);
+        ParseOptions sub = opts_;
+        const Dictionary other = readDictionary(file.string(), sub);
+        const std::string local = name.substr(mark + 1);
+        const Entry* e = other.findScoped(local, false);
+        if (!e) lx.error("keyword " + local + " is undefined in dictionary " + file.string());
+        if (e->isDict()) lx.error("$" + name + ": a dictionary from another file is not supported");
+        for (Token t : e->stream()) {
+            t.line = var.line;
+            out.push_back(std::move(t));
+        }
+        return;
+    }
     if (const char* env = std::getenv(name.c_str())) {
         out.push_back(Token::makeWord(env, var.line));
         return;

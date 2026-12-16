@@ -46,7 +46,8 @@ c.writeParaViewStub();                        // <case>.foam for ParaView
 - `$var` / `${var}` expansion with both scoping spellings: `$a.b`, `$:a`,
   `$..a` (OpenFOAM.com) and `$a/b`, `$!a`, `$../a` (OpenFOAM.org);
   `$dict;` merges a dictionary, `key $dict;` copies one; `$FOAM_CASE` and
-  environment variables.
+  environment variables; `$<file>!<keyword>` (OpenFOAM 13) reads a value
+  from another dictionary file, relative to the one being read.
 - `#include`, `#includeIfPresent`, `#sinclude` (with `$FOAM_CASE`, `<case>`,
   `<system>`, `<constant>`), `#includeEtc` (searches `$FOAM_ETC` and
   `$WM_PROJECT_DIR/etc`, with a built-in `caseDicts/setConstraintTypes`),

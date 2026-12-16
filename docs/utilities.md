@@ -1210,12 +1210,13 @@ must-fail control compares against a cyclic baffle.
 ## createZones
 
 ```bash
-vela createZones [-case <dir>] [-dict <file>] [-clear]
+vela createZones [-case <dir>] [-region <name>] [-dict <file>] [-clear]
 ```
 
 OpenFOAM 13's createZones: the zone generators of
-`system/createZonesDict` make cell, face and point zones, written to
-`constant/polyMesh` in OpenFOAM 13's form (no `type` entry, bools as
+`system/[<region>/]createZonesDict` (or `-dict`: a bare name is read from
+there, a path from the case) make cell, face and point zones, written to
+`constant/[<region>/]polyMesh` in OpenFOAM 13's form (no `type` entry, bools as
 `true`/`false`, no flipMap on a face zone without orientation).
 
 - Each top-level entry generates a zone named by its `name` (default: the
@@ -1231,25 +1232,31 @@ OpenFOAM 13's createZones: the zone generators of
   outerInternal, oriented), `plane` (faces between cells either side of the
   plane, flipped when the owner is above it; `include closest` keeps the
   edge-connected region whose centre is nearest the point), `point`,
-  `union`, `difference` and `surface` (`triSurface` OBJ/STL from
-  `constant/geometry`, or `plate`: faces whose cell-centre segment crosses
-  the surface, oriented by its normal).
+  `union`, `difference`, `intersection` (elements every sub-generator
+  selects), `remove` (deletes named zones) and `surface` (`triSurface`
+  OBJ/STL from `constant/geometry`, `plate`, `disk` or `cylinder`: faces
+  whose cell-centre segment crosses the surface, oriented by its normal;
+  OpenFOAM's disk tests the segment's start against the radius).
 
-Not supported yet: `intersection`, `invert`, `remove`, `set`, `clear`,
+Not supported yet: `invert`, `set`, `clear`,
 `hemisphere`, `truncatedCone`, `insideSurface`, `periodic`, `normal`,
 `orient`, `flip`, `moveUpdate`, the oriented face generators on meshes with
-coupled patches, `-region`, `-fvMesh`, `-zonesGenerator`, `-parallel`.
+coupled patches, `-fvMesh`, `-zonesGenerator`, `-parallel`.
 
 ### Validation
 
 `tests/utilities/create_zones_validation.sh` (gate `createZones`) compares
 the zone files with the ones OpenFOAM 13 wrote for the same two-block mesh
 and a dictionary using every supported generator and option (ASCII and
-binary, and a second run over the written zones); they must be identical.
-CI has no OpenFOAM 13, so the references are stored. A must-fail control
-moves a box. The createZones calls of the OpenFOAM 13 tutorials (filter,
+binary, and a second run over the written zones), and a `-region` case
+with `-dict`, intersections, `remove`, disk and cylinder surfaces and a
+`$file!keyword` value; zone files (and that case's log) must be identical.
+CI has no OpenFOAM 13, so the references are stored. Must-fail controls
+move a box and widen the disk. The createZones calls of the OpenFOAM 13 tutorials (filter,
 roomHeating, injectionChannel, TJunction, TJunctionFan, porousBlockage,
-turbineSiting, venturiTube, parshallFlume, boilingBed, bubblePipe) give the
+turbineSiting, venturiTube, parshallFlume, boilingBed, bubblePipe,
+simpleRushtonMRF, coolingSphere, circuitBoardCooling, heatExchanger's two
+calls) give the
 same zone files as OpenFOAM 13 on OpenFOAM 13's blockMesh mesh;
 notchedRoller (`#calc` of another dictionary) and trayedPipe
 (`#codeStream`) are refused.
