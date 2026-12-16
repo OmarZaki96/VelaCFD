@@ -61,6 +61,14 @@ public:
 
 class BuoyantPimpleSolver : public BuoyantSolver {
 public:
+    // OpenFOAM 13 foamMultiRun stages of one outer corrector (outerCorrector
+    // split): momentum predictor, energy (and species), pressure corrector
+    // (with turbulence).
+    // OpenFOAM 13 thermophysicalTransportPredictor (alphat from nut).
+    void foundationTransportPredict(bool firstOuter);
+    void foundationMomentum(bool final);
+    void foundationEnergy(bool final);
+    void foundationPressure(bool final, bool turbulence);
     BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region = "",
                         bool movingMesh = false, bool overset = false, bool reacting = false);
     int run() override;
@@ -70,6 +78,8 @@ public:
     // correctors, optionally turbulence).
     void beginStep();
     void outerCorrector(bool final, bool turbulence);
+private:
+    std::unique_ptr<fv::fvVectorMatrix> stageUEqn_;
 };
 
 // rhoReactingBuoyantFoam: reactingFoam (heRhoThermo, species with one

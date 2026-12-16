@@ -1038,6 +1038,30 @@ private:
     std::unique_ptr<PatchField<T>> ref_;
 };
 
+// A mixed (or fixed-value) condition whose coefficients a multi-region
+// solver sets from another region whenever the field updates its
+// conditions (OpenFOAM 13's filmSurfaceVelocity, and mappedValue sampling
+// another region). Without a hook it keeps its coefficients.
+template <class T>
+class RegionHookPatchField : public MixedPatchField<T> {
+public:
+    using Hook = std::function<void(RegionHookPatchField<T>&, const PatchUpdateArgs&)>;
+    RegionHookPatchField(const FvContext& ctx, label patchi, typename MixedPatchField<T>::Kind kind,
+                         const PatchFieldSpec<T>& spec, std::string typeName)
+        : MixedPatchField<T>(ctx, patchi, kind, spec, std::move(typeName)) {}
+    void setHook(Hook h) { hook_ = std::move(h); }
+    void updateCoeffs(const PatchUpdateArgs& args) override {
+        if (hook_) hook_(*this, args);
+        MixedPatchField<T>::updateCoeffs(args);
+    }
+    // Keeps the value-based snGrad of the coefficients (no batching: the
+    // hook runs in updateCoeffs).
+    bool batchableEvaluate() const override { return false; }
+
+private:
+    Hook hook_;
+};
+
 // mapped (OpenFOAM mappedFixedValue): fixed value equal to the field in the
 // cells sampled by the mesh patch (mappedPatch / mappedWall, sampleMode
 // nearestCell, interpolationScheme cell), optionally scaled or offset so
