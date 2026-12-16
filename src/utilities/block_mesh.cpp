@@ -1245,9 +1245,9 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
     for (std::size_t i = 0; i < pairs.size(); ++i) {
         const std::string mergeName = pairs[i].first + pairs[i].second + std::to_string(i);
         masterZone[i] = static_cast<label>(extras.faceZones.size());
-        for (const auto& [suffix, patchName] : {std::pair<std::string, std::string>{"MasterZone", pairs[i].first},
-                                                {"SlaveZone", pairs[i].second},
-                                                {"CutFaceZone", std::string()}}) {
+        const std::array<std::pair<std::string, std::string>, 3> zoneParts{
+            {{"MasterZone", pairs[i].first}, {"SlaveZone", pairs[i].second}, {"CutFaceZone", std::string()}}};
+        for (const auto& [suffix, patchName] : zoneParts) {
             io::Zone z{mergeName + suffix, "faceZone", {}, {}};
             if (!patchName.empty()) {
                 const Patch& P = mesh.patches[static_cast<std::size_t>(findPatch(patchName))];
