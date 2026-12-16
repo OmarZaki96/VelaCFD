@@ -459,6 +459,17 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     ctx_->registry().setTime(t0.value);
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
     ctx_->registry().setSchemes(&schemes_);
+    // fvSolution cache { grad(U); ... }: gradients reused while their field
+    // is unchanged (OpenFOAM solution::cache; "active false" turns it off).
+    if (case_.fvSolution().isDict("cache")) {
+        const io::Dictionary& cd = case_.fvSolution().subDict("cache");
+        if (!cd.found("active") || cd.get<bool>("active")) {
+            std::set<std::string> names;
+            for (const std::string& k : cd.keys())
+                if (k != "active") names.insert(k);
+            ctx_->registry().setCachedNames(std::move(names));
+        }
+    }
 
     if (!hasPressure()) {
         p_ = std::make_unique<fv::volScalarField>(*ctx_, "p", scalar(0), "calculated");
