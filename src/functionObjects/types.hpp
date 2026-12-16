@@ -1214,7 +1214,8 @@ private:
     std::string UName_;
     label N_ = 0;
     double L_ = 1;
-    std::vector<label> index_;  // cell at IJK position (i fastest)
+    std::vector<label> index_;  // v1912 cellAddr: the cell gathered to FFT slot a
+    std::vector<label> bin_;    // v1912's wave-number bin of FFT slot a
 };
 
 // AMIWeights: per cyclicAMI pair (owner side), the min, max and average of

@@ -1019,14 +1019,15 @@ function object on other meshes and its FFT is wrong for other N), written
 at each write time to `postProcessing/<name>/<time>/<name>.dat` with the
 columns `kappa E(kappa)`, kappa = b 2 pi / L for bins b = 0 .. N-1. The
 3D FFT of each velocity component is normalised by N^3 and a mode adds
-half its energy, divided by 2 pi / L, to its bin. Along each axis FFT index
-m counts as m + 1 below N/2 and N - m from N/2 up; the bin is the length of
-that index vector rounded to the nearest integer (modes beyond the last bin
-are dropped). This is v1912's binning when its arithmetic is exact, which
-it is when the box size L is a power of two (identical then). v1912
-computes the indices from the cell centres in floating point, so for other
-sizes round-off moves some modes one bin up or down; VelaCFD keeps the
-exact binning and reports it as approximated. Refused in decomposed runs.
+half its energy to its bin, the sum divided by 2 pi / L (modes beyond the
+last bin are dropped). The binning is v1912's: the cells are gathered in
+I-J-K order from their centres (cellAddr = k + j N + i N^2), the FFT
+output is shifted so that slot m of each axis holds index (m + N/2) mod N,
+and slot a goes to bin round(|(i, j, k)|) with i = round((C - c0 -
+deltaC/2)/deltaC (N - 1)) of its cell centre, where c0 and deltaC are the
+minimum and the extent of the cell centres. These are evaluated in v1912's
+floating-point order, so the half-integer ties round as they do there for
+any box size (cubes of 0.125 and 0.1 match to 1e-12). Refused in decomposed runs.
 
 ## ensightWrite
 
@@ -1372,7 +1373,7 @@ and compares every output:
 | pitzDaily | surfaces and sets in vtk format (binary and ascii; patch, cuttingPlane, plane; cell and point data) | 1.9e-08 (single precision) |
 | pitzDaily | streamLine: the tutorial's streamlines (vtk), backward with lifeTime and a seed outside the mesh, trackLength (raw) | 6.9e-08 |
 | 3D cavity (-postProcess) | wallBoundedStreamLine of nearWallFields' UNear: forward raw with all walls, backward vtk with the lid a plain patch | 2e-13 (tracks identical) |
-| 16^3 box (L = 0.125) | energySpectrum at two write times of a pimpleFoam run | 1.5e-12 |
+| 16^3 box (L = 0.125 and 0.1) | energySpectrum at two write times of a pimpleFoam run | 1e-12 |
 | pitzDaily | cellPoint: sets (uniform, face, midPointAndFace, cloud), probes, interpolated patch surfaces | 5.4e-09 |
 | pitzDaily (-postProcess) | fluxSummary (faceZone with flipped faces, directions, tolerance, scaleFactor) | identical |
 | injectorPipe tutorial (-postProcess of v1912's fields after 4 iterations) | sampledTriSurfaceMesh planes (one on snapped mesh faces), fluxSummary functionObjectSurface of rhoU, fieldAverage subRegion means, surfaceFieldValue weightedAreaIntegrate on the surfaces | identical |

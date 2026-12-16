@@ -67,6 +67,10 @@ IncompressibleMomentumTransport::~IncompressibleMomentumTransport() {
     }
 }
 
+const fv::volScalarField* IncompressibleMomentumTransport::writtenNu() const {
+    return viscosity_ && viscosity_->writesNu() ? nuField_.get() : nullptr;
+}
+
 void IncompressibleMomentumTransport::correctViscosity() {
     if (viscosity_) viscosity_->correct(U_, schemes_, *nuField_);
     if (const fv::volScalarField* nu = svc_.laminarNu()) {
