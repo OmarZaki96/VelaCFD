@@ -23,6 +23,11 @@
 #                  zero-gradient mean is below it) and variableHeightFlowRate,
 #                  open top; 250 steps of 2e-3 s.
 #   channelSlow    the same with Umean 0.8 (the mean is above it), 50 steps.
+#   DTCHull        the RAS tutorial (kOmegaSST, LTS, cached grad(U)) on a
+#                  coarse snappyHexMesh mesh, 2 iterations; its must-fail
+#                  control drops fvSolution's cache dictionary.
+#   DTCHullMoving  the same mesh with sixDoF hull motion, 3 steps of 1e-4 s;
+#                  control: inflow speed x 1.001.
 # Fixed time steps; linear solvers converged to round-off (tolerance 1e-15,
 # relTol 0). Fields are compared to the given fraction of their largest
 # reference values. VelaCFD runs with -strict.
@@ -115,25 +120,35 @@ cases+=("weirOverflow 0.3 1e-9 U p_rgh p phi alpha.water k epsilon nut")
 # U's event number: v1912 reuses the gradient cached by the turbulence
 # model's validate() (file boundary values). The must-fail control drops
 # the cache dictionary from the VelaCFD copy.
-c="$WORK/DTCHull"
-rm -rf "$c"
-cp -r "$TUT/RAS/DTCHull" "$c"
-chmod -R u+w "$c"
-rm -f "$c/Allrun" "$c/Allclean"
 GEOM=""
 for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
     if [ -n "$d" ] && [ -f "$d/resources/geometry/DTC-scaled.stl.gz" ]; then GEOM=$d/resources/geometry/DTC-scaled.stl.gz; break; fi
 done
 [ -n "$GEOM" ] || { echo "DTCHull: DTC-scaled.stl.gz not found"; exit 1; }
-cp "$GEOM" "$c/constant/triSurface/"
-sed -i 's/(42 19 \([0-9]*\))/(21 10 \1)/' "$c/system/blockMeshDict"
-grep -q "(21 10 50)" "$c/system/blockMeshDict" || { echo "DTCHull: blockMesh coarsening did not apply"; exit 1; }
-(cd "$c" && of surfaceFeatureExtract > log.sfe 2>&1 && of blockMesh > log.blockMesh 2>&1 &&
-    of snappyHexMesh -overwrite > log.snappy 2>&1 && rm -rf 0 && cp -r 0.orig 0 &&
-    of setFields > log.setFields 2>&1) || { echo "DTCHull: mesh set-up failed"; tail "$c"/log.*; exit 1; }
-rm -f "$c"/log.*
-controls "$c" 1 2 1
+# dtc <tutorial>: the tutorial on the coarse snappyHexMesh mesh.
+dtc() {
+    local c="$WORK/$1"
+    rm -rf "$c"
+    cp -r "$TUT/RAS/$1" "$c"
+    chmod -R u+w "$c"
+    rm -f "$c/Allrun" "$c/Allclean"
+    cp "$GEOM" "$c/constant/triSurface/"
+    sed -i 's/(42 19 \([0-9]*\))/(21 10 \1)/' "$c/system/blockMeshDict"
+    grep -q "(21 10 50)" "$c/system/blockMeshDict" || { echo "$1: blockMesh coarsening did not apply"; exit 1; }
+    (cd "$c" && of surfaceFeatureExtract > log.sfe 2>&1 && of blockMesh > log.blockMesh 2>&1 &&
+        of snappyHexMesh -overwrite > log.snappy 2>&1 && rm -rf 0 && cp -r 0.orig 0 &&
+        of setFields > log.setFields 2>&1) || { echo "$1: mesh set-up failed"; tail "$c"/log.*; exit 1; }
+    rm -f "$c"/log.*
+}
+dtc DTCHull
+controls "$WORK/DTCHull" 1 2 1
 cases+=("DTCHull 2 1e-9 U p_rgh phi alpha.water k omega nut")
+# DTCHullMoving: the same mesh with the hull's sixDoF heave and pitch,
+# 3 steps of 1e-4 s (the moving mesh recomputes every gradient, in v1912
+# too). Its must-fail control changes the inflow speed by 0.1%.
+dtc DTCHullMoving
+controls "$WORK/DTCHullMoving" 0.0001 0.0003 1
+cases+=("DTCHullMoving 0.0003 1e-8 U p_rgh phi Uf meshPhi alpha.water k omega nut")
 
 # channel dir Umean
 channel() {
@@ -221,7 +236,7 @@ vela() {  # case-dir log-file
     local e=()
     case "$(basename "$1")" in
         weirOverflow_vela*) e=(VELA_EMULATE_V1912_ALIASING=1) ;;
-        DTCHull_vela*) e=(VELA_EMULATE_V1912_ALIASING=3d) ;;
+        DTCHull_vela* | DTCHullMoving_vela*) e=(VELA_EMULATE_V1912_ALIASING=3d) ;;
     esac
     env "${e[@]}" "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
 }
@@ -241,12 +256,13 @@ for entry in "${cases[@]}"; do
     # Must-fail control: flow rate or Umean x 1.001.
     sed -i 's/^inletFlowRate .*/inletFlowRate        75.075;/' "${v}_control/0/include/initialConditions" 2>/dev/null || true
     sed -i -e 's/Umean  *1.2;/Umean 1.2012;/' -e 's/Umean  *0.8;/Umean 0.8008;/' "${v}_control/0/U"
+    [ "$name" != DTCHullMoving ] || sed -i 's/^mUmean  *-1.668;/mUmean -1.669668;/' "${v}_control/0/U"
     if [ "$name" = DTCHull ]; then
         python3 -c 'import re,sys; p=sys.argv[1]; s=open(p).read(); open(p,"w").write(re.sub(r"\ncache\s*\{[^}]*\}", "\n", s))' \
             "${v}_control/system/fvSolution"
         ! grep -q "^cache" "${v}_control/system/fvSolution" || { echo "$name: control did not apply"; fail=1; continue; }
     else
-        grep -q "75.075\|1.2012\|0.8008" "${v}_control/0/U" "${v}_control/0/include/initialConditions" 2>/dev/null ||
+        grep -q "75.075\|1.2012\|0.8008\|-1.669668" "${v}_control/0/U" "${v}_control/0/include/initialConditions" 2>/dev/null ||
             { echo "$name: control did not apply"; fail=1; continue; }
     fi
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
