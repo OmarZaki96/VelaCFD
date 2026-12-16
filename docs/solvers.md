@@ -201,6 +201,13 @@ Relaxation on the final PIMPLE outer iteration uses only `<name>Final`
 factors (regex keys and `default` included), so it is unrelaxed unless such
 a factor is given. This matches OpenFOAM v1912 and current OpenFOAM-dev.
 
+Steady (SIMPLE) runs whose `ddtSchemes` is not `steadyState` (for example
+`default Euler;` in rhoSimpleFoam's injectorPipe tutorial) keep the time
+derivative of the turbulence equations and of `scalarTransport`, as v1912's
+models do: with `deltaT 1` it acts as a relaxation towards the previous
+iteration's values (`rho` of compressible solvers as the previous iteration
+left it). The flow equations of the SIMPLE solvers have no time derivative.
+
 ## Moving meshes
 
 `pimpleFoam` cases with a `constant/dynamicMeshDict` that selects

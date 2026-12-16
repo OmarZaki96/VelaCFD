@@ -359,11 +359,16 @@ io::DimensionSet FunctionObject::dimensionsOf(const std::string& name) const {
         return d;
     }
     static const std::map<std::string, std::array<double, 3>> known = {
-        {"U", {0, 1, -1}},        {"p", {0, 2, -2}},   {"k", {0, 2, -2}},         {"epsilon", {0, 2, -3}},
-        {"omega", {0, 0, -1}},    {"nut", {0, 2, -1}}, {"nuEff", {0, 2, -1}},     {"nuTilda", {0, 2, -1}},
-        {"nu", {0, 2, -1}},       {"phi", {0, 3, -1}}, {"vorticity", {0, 0, -1}}, {"Q", {0, 0, -2}},
-        {"enstrophy", {0, 0, -2}}};
+        {"U", {0, 1, -1}},         {"p", {0, 2, -2}},   {"k", {0, 2, -2}},         {"epsilon", {0, 2, -3}},
+        {"omega", {0, 0, -1}},     {"nut", {0, 2, -1}}, {"nuEff", {0, 2, -1}},     {"nuTilda", {0, 2, -1}},
+        {"nu", {0, 2, -1}},        {"phi", {0, 3, -1}}, {"vorticity", {0, 0, -1}}, {"Q", {0, 0, -2}},
+        {"enstrophy", {0, 0, -2}}, {"rho", {1, -3, 0}}};
     io::DimensionSet d;
+    // Compressible solvers: the mass flux.
+    if (name == "phi" && host_.compressible()) {
+        d.exponents = {1, 0, -1, 0, 0, 0, 0};
+        return d;
+    }
     const auto k = known.find(name);
     if (k != known.end()) d.exponents = {k->second[0], k->second[1], k->second[2], 0, 0, 0, 0};
     return d;

@@ -604,6 +604,13 @@ script = "tests/multiphase/potential_free_surface_dym_openfoam_validation.sh"
 estimate = 120
 
 [[gate]]
+name = "injectorPipe"
+title = "rhoSimpleFoam injectorPipe (steady Euler ddt, surface function objects) validation against OpenFOAM"
+shard = "compressible-2"
+script = "tests/solvers/injector_pipe_validation.sh"
+estimate = 60
+
+[[gate]]
 name = "lumpedPoint"
 title = "Lumped point motion (lumpedPointDisplacement) validation against OpenFOAM"
 shard = "multiphase-b"
