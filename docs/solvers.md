@@ -531,7 +531,12 @@ attachment point in the body frame) were matched to round-off against v1912
 on probe cases. The mesh points follow the body with the same
 inner/outer-distance weight as `sixDoFRigidBodyMotion`, the rotation
 interpolated by quaternion slerp; points on `fixedValue` patches of
-`pointDisplacement` keep their values. The joint state (`q`, `qDot`,
+`pointDisplacement` keep their values. `symmetryPlane` patches (both rigid
+body solvers, serial runs) take the mean of each point's displacement and
+its mirror image, patch by patch in patch order, and points on the edges of
+symmetry planes then get the combined constraint (sliding along the line
+where two planes meet, fixed where three do), as v1912's
+constrainDisplacement (DTCHullMoving). The joint state (`q`, `qDot`,
 `qDdot`) is written to `<time>/uniform/rigidBodyMotionState` and read on a
 restart.
 

@@ -336,6 +336,17 @@ use them, with their cellPoint point values. `triangulate true` on a
 patch surface is reported as ignored (the faces are written whole, as with
 v1912's default `triangulate false`).
 
+`type patchInternalField` (pisoFoam LES pitzDaily) samples the cells next
+to the listed patches, as OpenFOAM v1912's sampledPatchInternalField: each
+face's sample point is its centre moved `distance` inwards along the face
+normal (`offsetMode normal`, the default) or moved by `offset` (`offsetMode
+uniform`), and the face takes the value of the cell that contains it. With
+`interpolate true` each such cell is interpolated (cellPoint) at the sample
+point of the last face that uses it, every face takes its cell's value, and
+the points get inverse-distance averages of their faces' values. Other
+offset modes, sample points outside the mesh and decomposed runs are
+refused.
+
 On a moving mesh every surface is cut again on the moved mesh before it
 is written, as OpenFOAM's sampledSurfaces::movePoints does.
 

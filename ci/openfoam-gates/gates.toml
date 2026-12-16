@@ -115,7 +115,7 @@ name = "rhoCentral"
 title = "Density-based solver validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/compressible/rho_central_validation.sh"
-estimate = 116
+estimate = 170
 
 [[gate]]
 name = "sonic"

@@ -14,6 +14,8 @@
 #   - obliqueShock;
 #   - LadenburgJet60psi (axisymmetric wedge mesh, Sutherland viscosity,
 #     waveTransmissive, totalPressure and totalTemperature conditions);
+#   - biconic25-55Run35 (Mach 8 over a biconic, the tutorial's
+#     datToFoam/collapseEdges wedge mesh, adjustTimeStep), to t = 2e-5;
 #   - turbulent forwardStep variants (RAS kOmegaSST, kEpsilon,
 #     SpalartAllmaras, LES kEqn) and one with fvOptions and MRFProperties
 #     (which rhoCentralFoam applies only to the model equations / ignores).
@@ -244,6 +246,30 @@ printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvOptions
     > "$c/constant/fvOptions"
 printf 'FoamFile { version 2.0; format ascii; class dictionary; object MRFProperties; }\nMRF1 { cellZone all; active yes; nonRotatingPatches (); origin (0 0 0); axis (0 0 1); omega 10; }\n' \
     > "$c/constant/MRFProperties"
+
+# biconic25-55Run35: Mach 8 viscous flow over a 25/55 degree biconic
+# (axisymmetric wedge) on the tutorial's own mesh (blockMesh, datToFoam of
+# grid256.dat, collapseEdges, wedge patches), Sutherland viscosity and
+# adjustTimeStep at maxCo 0.5, to t = 2e-5. The viscous corrections are
+# solved tightly.
+prepBiconic() {
+    datToFoam grid256.dat &&
+        cat constant/pointsHeader constant/points.tmp > constant/polyMesh/points &&
+        collapseEdges -overwrite &&
+        sed -f constant/wedgeScr constant/polyMesh/boundary > boundary.tmp &&
+        mv boundary.tmp constant/polyMesh/boundary
+}
+c="$WORK/biconic25-55Run35"
+newCase "$TUT/biconic25-55Run35" "$c"
+fd -entry endTime -set 2e-5 "$c/system/controlDict"
+fd -entry writeInterval -set 2e-5 "$c/system/controlDict"
+for k in U e; do
+    fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-16; relTol 0; maxIter 5000; }" \
+        "$c/system/fvSolution"
+done
+prep[biconic25-55Run35]=prepBiconic
+cases+=("biconic25-55Run35 2e-05 U p T rho")
+control[biconic25-55Run35]="1.001 As"
 
 # rhoCentralDyMFoam movingCone (the tutorial: a cone moving at 160 m/s
 # into still air, velocityComponentLaplacian mesh motion, movingWallVelocity

@@ -709,9 +709,18 @@ private:
         std::vector<Vec3> cutPoints;           // their positions
         std::vector<Vec3> geomPoints;          // vtk: the surface's points
         std::vector<label> conn, offsets;      // vtk: its polygons
+        // patchInternalField with interpolate: per face, the cellPoint
+        // weights (cell, 3 points, 4 weights) at the sample point of the
+        // last face sampled in the same cell; per surface point, the faces
+        // around it with inverse-distance weights (faceToPointInterpolate).
+        std::vector<label> pifCell, pifP;
+        std::vector<scalar> pifW;
+        std::vector<label> pifPointOffsets, pifPointFaces;
+        std::vector<scalar> pifPointWeights;
     };
     std::vector<std::string> fields_;
     void build();
+    void samplePatchInternal(Surface& s, const std::vector<label>& faces, const io::Dictionary& d);
     void buildTriSurface(const std::string& name, const io::Dictionary& d);
     std::vector<Surface> surfaces_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
