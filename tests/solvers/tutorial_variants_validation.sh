@@ -9,6 +9,7 @@
 # cavityClipped from mapFields with a mapFieldsDict, cavityHighRe continues
 # cavity at nu = 1e-3), cavityMappingTest (mapFields function object onto
 # a coarse region), elbow (fluentMeshToFoam mesh), pisoFoam porousBlockage,
+# simpleFoam pitzDaily with a frozen RAS model (turbulence off),
 # every scheme of the scalarTransportFoam divergenceExample, and the
 # damBreak fine-mesh variants (interFoam, multiphaseInterFoam,
 # multiphaseEulerFoam) and the interFoam sloshing tanks on moving meshes.
@@ -190,6 +191,18 @@ tight "$c" p pFinal '"(U|k|epsilon|omega|R|nuTilda)"'
 run "$c" blockMesh
 run "$c" topoSet
 cases+=("porousBlockage pisoFoam 1 U p phi")
+
+# turbulence off: OpenFOAM keeps the RAS model (nut from validate() on the
+# initial k and epsilon, never corrected), not a laminar run; pitzDaily
+# simpleFoam with kEpsilon frozen, 20 iterations.
+c="$WORK/pitzDailyFrozen"
+newCase "$TUT/incompressible/simpleFoam/pitzDaily" "$c"
+times "$c" 20 20
+fd -entry RAS/turbulence -set off "$c/constant/turbulenceProperties"
+fd -entry functions -remove "$c/system/controlDict"
+tight "$c" p '"(U|k|epsilon|omega|f|v2)"'
+run "$c" blockMesh
+cases+=("pitzDailyFrozen simpleFoam 20 U p phi nut")
 
 # divergenceExample: scalarTransportFoam advecting a step in T across the
 # diagonal with every scheme of the tutorial's schemesToTest (DT = 0, so

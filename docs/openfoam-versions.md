@@ -306,7 +306,7 @@ switches on round-off and the runs agree to ~1e-6):
   298.15 K by default in every Foundation case.
 - `turbulence off` in a RAS model keeps the model with its initial
   viscosity (OpenFOAM's behaviour) instead of switching to laminar, in
-  every Foundation case.
+  every case (Foundation and v1912 alike).
 - alphat is predicted on the first PIMPLE outer iteration only
   (`transportPredictionFirst`, default on).
 
