@@ -74,8 +74,8 @@ def case(root, fmt, nProcs):
         [("atmosphere", ["type prghTotalPressure", "p0 uniform 100000"]),
          ("frontAndBack", ["type empty"])]))
     write(f"{root}/0/T", "volScalarField", "0", field(
-        "volScalarField", "[0 0 0 1 0 0 0]", "uniform 300",
-        [("walls", ["type fixedValue", "value uniform 310"]),
+        "volScalarField", "[0 0 0 1 0 0 0]", "uniform 300.12345678901234",
+        [("walls", ["type fixedValue", "value uniform 310.98765432101234"]),
          ("atmosphere", ["type inletOutlet", "inletValue uniform 300", "value uniform 300"]),
          ("frontAndBack", ["type empty"])]))
     write(f"{root}/0/uniform/time", "dictionary", "0/uniform",

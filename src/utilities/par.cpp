@@ -667,6 +667,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         }
         io::WriteOptions opts = asciiOpts(control);
         // redistributePar raises the precision before writing.
+        // OpenFOAM 13 raises the default precision to at least 10 when it
+        // writes the processor meshes, before the fields (not with -fields).
+        if (of13 && !load && opts.precision > 0) opts.precision = std::max(opts.precision, 10);
         if (hooks && hooks->minPrecision > 0 && opts.precision > 0)
             opts.precision = std::max(opts.precision, hooks->minPrecision);
         std::vector<ProcMesh> procs;
@@ -1573,7 +1576,11 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             std::cout << "Reconstructing fields for mesh region0\n";
         }
         const io::ControlDict control = io::readControlDict(a.caseDir);
-        const io::WriteOptions opts = control.writeOptions();
+        io::WriteOptions opts = control.writeOptions();
+        // OpenFOAM 13 writes the complete mesh (domainDecomposition::
+        // writeComplete) at each time before the fields, raising the
+        // default precision to at least 10 for everything after.
+        if (of13 && opts.precision > 0) opts.precision = std::max(opts.precision, 10);
         // Times: those of processor0.
         const fs::path p0 = root / "processor0";
         std::vector<std::string> times;
