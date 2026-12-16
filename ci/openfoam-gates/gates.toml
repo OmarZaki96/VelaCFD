@@ -171,7 +171,7 @@ name = "pyrolysis"
 title = "Pyrolysis region (fireFoam reactingOneDim and thermo) validation against OpenFOAM"
 shard = "solvers-2"
 script = "tests/combustion/pyrolysis_validation.sh"
-estimate = 90
+estimate = 240
 
 [[gate]]
 name = "chem"
@@ -433,7 +433,7 @@ name = "tutorialVariants"
 title = "v1912 tutorial variants (icoFoam cavity family, elbow, porousBlockage, divergenceExample schemes) against OpenFOAM"
 shard = "solvers-1"
 script = "tests/solvers/tutorial_variants_validation.sh"
-estimate = 90
+estimate = 240
 
 [[gate]]
 name = "stressAnalysis"
@@ -671,7 +671,7 @@ name = "lumpedPoint"
 title = "Lumped point motion (lumpedPointDisplacement) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/solvers/lumped_point_validation.sh"
-estimate = 90
+estimate = 240
 
 [[gate]]
 name = "waves"
@@ -713,7 +713,7 @@ name = "adjointUtilities"
 title = "Adjoint optimisation utilities (writeMorpherCPs, writeActiveDesignVariables, computeSensitivities) against OpenFOAM"
 shard = "solvers-2"
 script = "tests/adjoint/adjoint_utilities_validation.sh"
-estimate = 90
+estimate = 240
 
 [[gate]]
 name = "pressureInlet"
@@ -734,7 +734,7 @@ name = "generalBC"
 title = "General boundary conditions (uniformNormalFixedValue, fixedProfile, matchedFlowRateOutletVelocity, ...) against OpenFOAM"
 shard = "solvers-1"
 script = "tests/solvers/general_bc_validation.sh"
-estimate = 90
+estimate = 240
 
 [[gate]]
 name = "turbulentInflow"
@@ -762,7 +762,7 @@ name = "interMixing"
 title = "Three-phase mixing (interMixingFoam)"
 shard = "multiphase-b"
 script = "tests/multiphase/inter_mixing_openfoam_validation.sh"
-estimate = 90
+estimate = 240
 
 [[gate]]
 name = "interIso"
@@ -790,7 +790,7 @@ name = "interFreeSurfaceBCs"
 title = "Free-surface inlet/outlet conditions (weirOverflow, DTCHull)"
 shard = "multiphase-a"
 script = "tests/multiphase/inter_free_surface_bcs_openfoam_validation.sh"
-estimate = 90
+estimate = 240
 
 [[gate]]
 name = "pointMotionBC"
@@ -874,4 +874,4 @@ name = "acousticFoam"
 title = "acousticFoam (v2412) and acousticWaveTransmissive vs an independent implementation"
 shard = "solvers-2"
 script = "tests/solvers/acoustic_foam_validation.sh"
-estimate = 90
+estimate = 240

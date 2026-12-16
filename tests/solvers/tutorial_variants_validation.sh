@@ -8,9 +8,10 @@
 # cavityGrade start from mapFields -consistent of the previous case,
 # cavityClipped from mapFields with a mapFieldsDict, cavityHighRe continues
 # cavity at nu = 1e-3), cavityMappingTest (mapFields function object onto
-# a coarse region), elbow (fluentMeshToFoam mesh), pisoFoam porousBlockage
-# and LES pitzDaily, the scalarTransportFoam divergenceExample and the
-# solidEquilibriumDisplacementFoam beamEndLoad.
+# a coarse region), elbow (fluentMeshToFoam mesh), pisoFoam porousBlockage,
+# every scheme of the scalarTransportFoam divergenceExample, and the
+# damBreak fine-mesh variants (interFoam, multiphaseInterFoam,
+# multiphaseEulerFoam).
 #
 # OpenFOAM prepares every start state (meshes, mapFields), then both codes
 # run the same steps with tight linear solvers and the written fields are
@@ -222,6 +223,60 @@ while read -r scheme; do
     control[divergence_$tag]="sed -i 's/value *uniform 1;/value uniform 1.001;/' [0-9]*/T"
     postCheck[divergence_$tag]=1
 done < "$DIV/system/schemesToTest"
+
+# The damBreak "Fine" variants (the tutorials run them decomposed; serial
+# here): interFoam laminar and RAS with the Allrun's setDamBreakFine mesh
+# (46/40 x 76 cells, deltaT 5e-4) and multiphaseInterFoam's
+# damBreak4phaseFine, 0.02 s with the tutorials' adjustable time step.
+MP="$TUT/multiphase"
+fineDamBreak() {  # case: the Allrun's setDamBreakFine edits
+    sed -i -e 's/23 8/46 10/g' -e 's/19 8/40 10/g' \
+        -e 's/23 42\(.*\) 1 1)/46 76\1 2 1)/g' -e 's/4 42\(.*\) 1 1)/4 76\1 2 1)/g' \
+        -e 's/19 42\(.*\) 1 1)/40 76\1 2 1)/g' "$1/system/blockMeshDict"
+    fd -entry deltaT -set 5e-4 "$1/system/controlDict"
+}
+vofCase() {  # name source end "solver keys" fine(0|1)
+    local c="$WORK/$1"
+    newCase "$2" "$c"
+    [ -d "$c/0.orig" ] && { rm -rf "$c/0"; cp -r "$c/0.orig" "$c/0"; }
+    [ -f "$c/0/alpha.water.orig" ] && cp "$c/0/alpha.water.orig" "$c/0/alpha.water"
+    [ "$5" = 1 ] && fineDamBreak "$c"
+    fd -entry endTime -set "$3" "$c/system/controlDict"
+    fd -entry writeControl -set adjustable "$c/system/controlDict"
+    fd -entry writeInterval -set "$3" "$c/system/controlDict"
+    # shellcheck disable=SC2086
+    tight "$c" $4
+    run "$c" blockMesh
+    run "$c" setFields
+}
+vofCase damBreakFine "$MP/interFoam/laminar/damBreak/damBreak" 0.02 '"alpha.water.*" "pcorr.*" p_rgh p_rghFinal U' 1
+cases+=("damBreakFine interFoam 0.02 alpha.water p_rgh U phi")
+tolerance[damBreakFine]=5e-7  # MULES limiter iterations: ~1e-7, as the damBreak gate
+vofCase damBreakFineRAS "$MP/interFoam/RAS/damBreak/damBreak" 0.02 '"alpha.water.*" "pcorr.*" p_rgh p_rghFinal "(U|k|epsilon).*"' 1
+cases+=("damBreakFineRAS interFoam 0.02 alpha.water p_rgh U phi k epsilon nut")
+tolerance[damBreakFineRAS]=5e-7
+vofCase damBreak4phaseFine "$MP/multiphaseInterFoam/laminar/damBreak4phaseFine" 0.02 '"pcorr.*" p_rgh p_rghFinal U' 0
+cases+=("damBreak4phaseFine multiphaseInterFoam 0.02 alpha.water alpha.oil alpha.mercury alpha.air p_rgh U phi")
+
+# multiphaseEulerFoam damBreak4phaseFine (the 4-phase dam break on the
+# fine mesh), set up as the damBreak4phase case of the Euler gate.
+c="$WORK/damBreak4phaseFineEuler"
+newCase "$MP/multiphaseEulerFoam/damBreak4phaseFine" "$c"
+rm -rf "$c/0" && cp -r "$c/0.orig" "$c/0"
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry writeControl -set adjustable "$c/system/controlDict"
+fd -entry writeInterval -set 0.02 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+fd -entry maxAlphaCo -remove "$c/system/controlDict"  # never read by v1912's multiphaseEulerFoam
+for k in p_rgh p_rghFinal '"pcorr.*"'; do
+    fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 5000; }" "$c/system/fvSolution"
+done
+run "$c" blockMesh
+run "$c" setFields
+# Phase velocities weighted by their phase fraction: where a phase is
+# nearly absent its velocity follows round-off (U.oil 1e-6 in 3 cells).
+cases+=("damBreak4phaseFineEuler multiphaseEulerFoam 0.02 alpha.water alpha.oil alpha.mercury alpha.air U.water*alpha.water U.oil*alpha.oil U.mercury*alpha.mercury U.air*alpha.air p_rgh p")
 
 # --- run and compare -----------------------------------------------------------
 fail=0
