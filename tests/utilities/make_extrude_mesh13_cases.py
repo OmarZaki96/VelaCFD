@@ -19,9 +19,14 @@ options, each ended by a NUL:
               edge collapsing (mergeTol 0), cellSet addedCells
   direction   linearDirection sub-dictionary (2 layers) on two source
               patches, sourceCase "."
+  path        constructFrom mesh with the path model (12 graded layers)
+              along a gzipped OBJ polyline (a comment, an unused vertex):
+              the outlet patch first moves onto the path's start plane
 
-Usage: make_extrude_mesh13_cases.py <out>
+Usage: make_extrude_mesh13_cases.py <out> [wedge angle] [path shift]
 """
+import gzip
+import math
 import os
 import sys
 
@@ -151,7 +156,36 @@ extrudeModel
 flipNormals false;
 mergeFaces false;
 """, []),
+    "path": ("extrudeMeshDict", """constructFrom mesh;
+sourceCase "$FOAM_CASE";
+sourcePatches (outlet);
+
+extrudeModel
+{
+    type            path;
+    nLayers         12;
+    expansionRatio  1.2;
+    path            "constant/geometry/curve.obj";
 }
+
+flipNormals false;
+mergeFaces false;
+""", []),
+}
+
+
+def curve(shift):
+    """A bending, rising polyline from the outlet, as OBJ text."""
+    lines = ["# path for the extrusion", "v 9 9 9"]
+    n = 14
+    for i in range(n):
+        a = 0.35 * i
+        x = 1.02 + 0.6 * math.sin(a)
+        y = 0.26 + 0.6 * (1 - math.cos(a)) + 0.03 * i * i / n
+        z = 0.05 + 0.04 * i + (shift if i == 4 else 0.0)
+        lines.append("v %.9g %.9g %.9g" % (x, y, z))
+    lines.append("l " + " ".join(str(i + 2) for i in range(n)))
+    return "\n".join(lines) + "\n"
 
 
 def write(path, text):
@@ -163,15 +197,20 @@ def write(path, text):
 def main():
     out = sys.argv[1]
     angle = sys.argv[2] if len(sys.argv) > 2 else "5"
+    shift = float(sys.argv[3]) if len(sys.argv) > 3 else 0.0
     for name, (dictName, body, args) in EXTRUDE.items():
         d = os.path.join(out, name)
         h = "0.1"
-        nz = 1 if name != "mesh" else 2
+        nz = 2 if name in ("mesh", "path") else 1
         write(os.path.join(d, "system", "controlDict"), CONTROL % (8 if name == "wedge" else 7))
         write(os.path.join(d, "system", "blockMeshDict"), BLOCK % {"h": h, "nz": nz})
         write(os.path.join(d, "system", dictName), HEADER % "extrudeMeshDict" + body % {"angle": angle})
         for f in ("fvSchemes", "fvSolution"):
             write(os.path.join(d, "system", f), HEADER % f)
+        if name == "path":
+            os.makedirs(os.path.join(d, "constant", "geometry"), exist_ok=True)
+            with gzip.GzipFile(os.path.join(d, "constant", "geometry", "curve.obj.gz"), "wb", mtime=0) as g:
+                g.write(curve(shift).encode())
         with open(os.path.join(d, "args"), "w") as f:
             f.write("".join(a + "\0" for a in args))
 

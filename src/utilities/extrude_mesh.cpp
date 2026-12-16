@@ -59,6 +59,57 @@ D3 unit(D3 a) {
     return m > 0 ? D3{a.x / m, a.y / m, a.z / m} : a;
 }
 
+// edgeMesh OBJ reader (OpenFOAM 13 OBJedgeFormat): the "v" points that an
+// "l" line (or a two-vertex "f" line) uses, in file order. '#' lines are
+// comments and a trailing backslash joins the next line.
+std::vector<D3> readObjEdgePoints(const std::string& text) {
+    std::vector<D3> points;
+    std::vector<bool> used;
+    std::istringstream in(text);
+    std::string line;
+    auto next = [&](std::string& out) {
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (!line.empty() && line[0] == '#') continue;
+            out = line;
+            return true;
+        }
+        return false;
+    };
+    std::string l;
+    while (next(l)) {
+        if (!l.empty() && l.back() == '\\') {
+            std::string more;
+            if (next(more)) l += more;
+        }
+        std::istringstream ls(l);
+        std::string cmd;
+        ls >> cmd;
+        if (cmd == "v") {
+            std::string a, b, c;
+            ls >> a >> b >> c;
+            points.push_back({std::strtod(a.c_str(), nullptr), std::strtod(b.c_str(), nullptr),
+                              std::strtod(c.c_str(), nullptr)});
+            used.push_back(false);
+        } else if (cmd == "l" || cmd == "f") {
+            std::vector<long> verts;
+            std::string tok;
+            while (ls >> tok) {
+                const long v = std::strtol(tok.c_str(), nullptr, 10);  // "a/b/c": the vertex
+                if (v < 1 || v > static_cast<long>(points.size()))
+                    io::refuse(kTool, "an OBJ path with relative or out-of-range vertex indices");
+                verts.push_back(v - 1);
+            }
+            if (cmd == "f" && verts.size() != 2) continue;
+            for (const long v : verts) used[static_cast<std::size_t>(v)] = true;
+        }
+    }
+    std::vector<D3> kept;
+    for (std::size_t i = 0; i < points.size(); ++i)
+        if (used[i]) kept.push_back(points[i]);
+    return kept;
+}
+
 // Area vector of a polygon, as OpenFOAM computes it (triangles about the
 // average point; a triangle directly).
 D3 areaVector(const std::vector<D3>& p) {
@@ -644,7 +695,8 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         const std::string coeffsName = (model == "wedge" && !of13 ? std::string("sector") : model) + "Coeffs";
         const io::Dictionary* coeffsPtr = modelDict ? modelDict : dict.findDict(coeffsName);
         const io::Dictionary& coeffs = coeffsPtr ? *coeffsPtr : dict;
-        if (of13 && model != "wedge" && model != "plane" && model != "linearNormal" && model != "linearDirection")
+        if (of13 && model != "wedge" && model != "plane" && model != "linearNormal" && model != "linearDirection" &&
+            model != "path")
             io::refuse(kTool, "extrudeModel " + model);
         const bool single = of13 && (model == "wedge" || model == "plane");
         // The wedge model always makes one layer.
@@ -685,8 +737,8 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         io::MeshExtras extras;
         const std::string srcMeshDir = io::polyMeshDir(src);
         // (constructFrom mesh: OpenFOAM writes dummy fvSchemes/fvSolution
-        // files when the case has none.)
-        if (meshMode)
+        // files when the case has none; OpenFOAM 13 does not.)
+        if (meshMode && !of13)
             for (const char* f : {"fvSchemes", "fvSolution"})
                 if (!fs::exists(root / "system" / f))
                     io::refuse(kTool, std::string("constructFrom mesh without system/") + f);
@@ -768,6 +820,73 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
             const D3 dir = unit({d.x, d.y, d.z});
             const double t = coeffs.get<double>("thickness");
             layerPoint = [&, t, dir](const D3& p, const D3&, label k) { return p + (t * sumThickness(k)) * dir; };
+        } else if (model == "path" && of13) {
+            // OpenFOAM 13 path: points move along a polyline (edgeMesh OBJ)
+            // with a frame carried by reflecting the first normal at each
+            // vertex; the point's offset from the first path point, in the
+            // first frame, keeps its two cross-path components.
+            const std::string pathName = coeffs.get<std::string>("path");
+            std::string ext = fs::path(pathName).extension().string();
+            if (ext == ".gz") ext = fs::path(pathName).stem().extension().string();
+            if (ext != ".obj") io::refuse(kTool, "a path extrudeModel file that is not OBJ");
+            const fs::path pathFile = fs::path(pathName).is_absolute() ? fs::path(pathName) : fs::path(caseDir) / pathName;
+            const std::vector<D3> pp = readObjEdgePoints(io::readFileContents(pathFile.string()));
+            if (pp.size() < 2) io::refuse(kTool, "a path with fewer than two points");
+            const std::size_t nPath = pp.size();
+            std::vector<double> distances(nPath, 0.0);
+            std::vector<D3> directions(nPath), pathNormals(nPath);
+            directions[0] = unit(pp[1] - pp[0]);
+            {
+                // The Cartesian axis most orthogonal to the first direction.
+                double best = -1;
+                int bestDir = 0;
+                for (int c = 0; c < 3; ++c) {
+                    D3 e;
+                    (c == 0 ? e.x : c == 1 ? e.y : e.z) = 1;
+                    const D3 x = cross(e, directions[0]);
+                    const double o = dot(x, x);
+                    if (o > best) {
+                        best = o;
+                        bestDir = c;
+                    }
+                }
+                D3 e;
+                (bestDir == 0 ? e.x : bestDir == 1 ? e.y : e.z) = 1;
+                pathNormals[0] = e;
+            }
+            for (std::size_t i = 0; i + 1 < nPath; ++i) {
+                const D3 d = pp[i + 1] - pp[i];
+                distances[i + 1] = distances[i] + mag(d);
+                directions[i + 1] = unit(d);
+                pathNormals[i + 1] = pathNormals[i] - (2 * dot(directions[i], pathNormals[i])) * directions[i];
+            }
+            // Columns of the frame: T, (T^N)^T normalised..., B = T^N normalised.
+            struct Frame {
+                D3 t, tnt, b;
+            };
+            auto basis = [](const D3& t, const D3& n) {
+                const D3 b = unit(cross(t, n));
+                return Frame{t, unit(cross(b, t)), b};
+            };
+            const Frame f0 = basis(directions[0], pathNormals[0]);
+            const double total = distances.back();
+            layerPoint = [&, pp, distances, directions, pathNormals, f0, total, basis](const D3& p, const D3&,
+                                                                                      label k) {
+                const double d = sumThickness(k) * total;
+                std::size_t frame = distances.size() - 1;
+                for (std::size_t i = 0; i + 1 < distances.size(); ++i)
+                    if (distances[i] <= d && d < distances[i + 1]) {
+                        frame = i;
+                        break;
+                    }
+                const D3 v = p - pp[0];
+                // R0^T & v with the x component dropped.
+                const double ly = dot(f0.tnt, v), lz = dot(f0.b, v);
+                const Frame r = basis(directions[frame], pathNormals[frame]);
+                const D3 rl{r.t.x * 0.0 + r.tnt.x * ly + r.b.x * lz, r.t.y * 0.0 + r.tnt.y * ly + r.b.y * lz,
+                            r.t.z * 0.0 + r.tnt.z * ly + r.b.z * lz};
+                return (pp[frame] + (d - distances[frame]) * directions[frame]) + rl;
+            };
         } else if (model == "wedge" && of13 && !meshMode) {
             // OpenFOAM 13 sector, one layer: the point's offset from the axis
             // turned by -angle/2 (layer 0) or angle/2 about the axis.
@@ -824,9 +943,15 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
             double moved = 0;
             for (std::size_t i = 0; i < nP; ++i) moved = std::max(moved, mag(layerPoint(outPts[i], normals[i], 0) - outPts[i]));
             if (moved > std::numeric_limits<double>::epsilon()) {
-                if (model != "wedge") io::refuse(kTool, "an extrudeModel whose layer 0 moves the patch points");
+                if (model != "wedge" && model != "path")
+                    io::refuse(kTool, "an extrudeModel whose layer 0 moves the patch points");
                 std::cout << "Moving mesh to layer0 points since differ from original points - this can happen "
                              "for wedge extrusions.\n\n";
+                if (model == "path")
+                    for (std::size_t i = 0; i < nP; ++i) {
+                        outPts[i] = layerPoint(outPts[i], normals[i], 0);
+                        if (meshMode) pts[static_cast<std::size_t>(localPoints[i])] = outPts[i];
+                    }
             }
         }
         if (model == "wedge") {

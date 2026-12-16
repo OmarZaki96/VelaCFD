@@ -2457,13 +2457,17 @@ On an OpenFOAM Foundation case `vela extrudeMesh` follows OpenFOAM 13:
 `plane` (one layer, `thickness`) makes front and back `empty` patches;
 `-dict` takes a bare name in `system/`. Edges shorter than `mergeTol` of the
 bounding box (a wedge's points on its axis) are collapsed as OpenFOAM 13
-does: the faces on the axis go and the collapsed points come last. The log,
-the mesh and the `addedCells` set are OpenFOAM 13's. The `path`, `sector`
-and radial models, `constructFrom surface` and collapses other than lone
-boundary edges are refused. Gate `extrudeMesh13` compares log and mesh
-with stored OpenFOAM 13 output; the climbingRod, aerofoilNACA0012,
-flowWithOpenBoundary, forcedUpstreamWave, waterChannel, wave, wallBoiling
-and Grossetete tutorial runs are identical.
+does: the faces on the axis go and the collapsed points come last. The
+`path` model follows a polyline read with OpenFOAM 13's OBJ edge-mesh rules
+(`path` names the file, gzipped or not; only vertices on `l` lines count)
+and first moves the source patch onto the plane through the path's start,
+as OpenFOAM 13 does. The log, the mesh and the `addedCells` set are
+OpenFOAM 13's. The `sector` and radial models, other `path` file formats,
+`constructFrom surface` and collapses other than lone boundary edges are
+refused. Gate `extrudeMesh13` compares log and mesh with stored OpenFOAM 13
+output; the climbingRod, aerofoilNACA0012, flowWithOpenBoundary,
+forcedUpstreamWave, waterChannel, wave, wallBoiling, Grossetete and
+spiralPipe tutorial runs are identical.
 
 ### Validation
 
