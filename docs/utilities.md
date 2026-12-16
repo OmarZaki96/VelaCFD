@@ -30,7 +30,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela snappyHexMeshConfig` | snappyHexMeshConfig (OpenFOAM 13) | done (VTK surfaces refused) |
 | `vela transformPoints` | transformPoints | done (no sphericalTensor fields) |
 | `vela extrudeMesh` | extrudeMesh | done (`constructFrom patch`; linearNormal, linearDirection, wedge) |
-| `vela extrudeToRegionMesh` | extrudeToRegionMesh | done (faceZones; linearNormal, linearDirection) |
+| `vela extrudeToRegionMesh` | extrudeToRegionMesh | done (faceZones, OpenFOAM 13 patches; linearNormal, linearDirection) |
 | `vela createExternalCoupledPatchGeometry` | createExternalCoupledPatchGeometry | done |
 | `vela faceAgglomerate` | faceAgglomerate | done |
 | `vela viewFactorsGen` | viewFactorsGen | done |
@@ -2506,6 +2506,30 @@ Refused: `faceSets`, `faceZonesShadow`, `oneDPolyPatchType wedge` (OpenFOAM
 v1912 rejects such wedges), other extrude models, decomposed meshes, zones
 on or next to coupled patches, flipped boundary faces with `adaptMesh` and
 `patchFaceCentres` files.
+
+### OpenFOAM 13 cases
+
+On an OpenFOAM Foundation case `vela extrudeToRegionMesh` follows OpenFOAM
+13: faces come from `faceZones` and/or `patches`; `extrudeModel` may be a
+sub-dictionary (`type`, coefficients, `nLayers`, `expansionRatio`);
+`intrude yes` extrudes into the domain; `patchNames`/`patchTypes`,
+`regionPatchNames`/`regionPatchTypes` and `regionOppositePatchNames`/
+`regionOppositePatchTypes` name and type the coupling patches, which are
+`mappedWall`/`mappedExtrudedWall` by default and generic (written back as
+given) for types the plain utility does not know, such as `filmWall`.
+Faces on edges shared by two zones stay internal (no inter-zone patches),
+point normals take OpenFOAM 13's small face-centre term, the meshes are
+written without offsets, addressing files or dummy fv files, and an
+adapted mesh keeps its face zones with OpenFOAM 13's flips. The mesh is
+written in place unless `-noOverwrite` is given. Refused: `faceSets`,
+`oppositeFaceZones`/`oppositePatches`, extrude models other than
+linearNormal and linearDirection, `-mesh`. Gate `extrudeToRegionMesh13`
+compares log and meshes with stored OpenFOAM 13 output (a film extruded
+into the domain, an internal plane zone with `adaptMesh`, a wall patch with
+default names and `-noOverwrite`, 1-D columns; must-fail control: the film
+5% thicker). The 8 OpenFOAM 13 tutorial calls (cylinder, cylinderDripping,
+cylinderVoF, VoFToFilm, splashPanel, rivuletBox's two, circuitBoardCooling)
+are identical.
 
 ### Validation
 
