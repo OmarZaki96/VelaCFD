@@ -358,6 +358,21 @@ public:
     }
     bool empty() const { return nodes_.empty(); }
 
+    // indexedOctree::findInside: the first shape of the leaf holding p (in
+    // content order) that contains it; -1 if none.
+    template <class Contains>
+    label findInside(const Vec3& p, Contains contains) const {
+        if (nodes_.empty()) return -1;
+        label nodeI = 0;
+        int octant = 0;
+        findNode(0, p, nodeI, octant);
+        const Sub s = nodes_[static_cast<std::size_t>(nodeI)].sub[static_cast<std::size_t>(octant)];
+        if (s.kind != kContent) return -1;
+        for (label shapeI : contents_[static_cast<std::size_t>(s.index)])
+            if (contains(shapeI)) return shapeI;
+        return -1;
+    }
+
     // findNearest(sample, startDistSqr): op(indices, sample, distSqr&,
     // index&) tests the shapes of a leaf in order (strictly nearer wins).
     template <class NearestOp>

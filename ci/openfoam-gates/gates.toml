@@ -380,6 +380,13 @@ script = "tests/utilities/foundation_par_rebuild_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "snappyHexMesh13"
+title = "snappyHexMesh castellation on OpenFOAM 13 cases (triSurface/collection geometry, insidePoints, etc defaults) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/snappy_hex_mesh13_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "renumberMesh13"
 title = "renumberMesh on an OpenFOAM 13 case (overwrite default, -noOverwrite, -noFields) against stored OpenFOAM 13 output"
 shard = "utilities"

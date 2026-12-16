@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+"""Synthetic OpenFOAM 13 snappyHexMesh cases for the snappyHexMesh13 gate.
+
+make_snappy13_cases.py <dir> [control] writes, castellation only (snap and
+addLayers off):
+
+  surface  a gzipped two-region ASCII STL body (a tilted hexagonal
+           bipyramid, type triSurface in constant/geometry), an edgeMesh
+           feature file, refinementRegions sphere (inside, level 2) and box
+           (outside, level 1), insidePoint, writeFlags scalarLevels, the
+           defaults from #includeEtc snappyHexMeshDict.cfg and
+           meshQualityDict;
+  analytic a sphere, a cylinder and a collection of two scaled boxes
+           (coordinateSystem cartesian), insidePoints with two points, no
+           refinementRegions.
+
+With "control" the surface case's sphere wants level 3.
+"""
+import gzip
+import math
+import os
+import sys
+
+BANNER = ("/*--------------------------------*- C++ -*----------------------------------*\\\n"
+          "  =========                 |\n"
+          "  \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox\n"
+          "   \\\\    /   O peration     | Website:  https://openfoam.org\n"
+          "    \\\\  /    A nd           | Version:  13\n"
+          "     \\\\/     M anipulation  |\n"
+          "\\*---------------------------------------------------------------------------*/\n")
+HEAD = BANNER + "FoamFile\n{\n    format      ascii;\n    class       %s;\n    location    \"%s\";\n    object      %s;\n}\n\n"
+
+
+def write(path, text, cls="dictionary", loc="system"):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(HEAD % (cls, loc, os.path.basename(path)) + text)
+
+
+def common(root, lo, hi, n):
+    write(f"{root}/system/controlDict",
+          "application     foamRun;\n\nsolver          fluid;\n\nstartFrom       startTime;\n\nstartTime       0;\n\n"
+          "stopAt          endTime;\n\nendTime         1;\n\ndeltaT          1;\n\nwriteControl    timeStep;\n\n"
+          "writeInterval   1;\n\nwriteFormat     ascii;\n\nwritePrecision  6;\n\nwriteCompression off;\n\n"
+          "timeFormat      general;\n\ntimePrecision   6;\n")
+    write(f"{root}/system/fvSchemes", "")
+    write(f"{root}/system/fvSolution", "")
+    write(f"{root}/system/meshQualityDict", "#includeEtc \"caseDicts/mesh/generation/meshQualityDict\"\n")
+    v = [(lo[0], lo[1], lo[2]), (hi[0], lo[1], lo[2]), (hi[0], hi[1], lo[2]), (lo[0], hi[1], lo[2]),
+         (lo[0], lo[1], hi[2]), (hi[0], lo[1], hi[2]), (hi[0], hi[1], hi[2]), (lo[0], hi[1], hi[2])]
+    write(f"{root}/system/blockMeshDict",
+          "vertices\n(\n" + "".join("    (%g %g %g)\n" % p for p in v) + ");\n\n"
+          "blocks\n(\n    hex (0 1 2 3 4 5 6 7) (%d %d %d) simpleGrading (1 1 1)\n);\n\n" % n +
+          "boundary\n(\n    walls\n    {\n        type wall;\n        faces\n        (\n"
+          "            (0 4 7 3) (2 6 5 1) (1 5 4 0) (3 7 6 2)\n        );\n    }\n"
+          "    ends\n    {\n        type patch;\n        faces ((0 3 2 1) (4 5 6 7));\n    }\n);\n")
+
+
+def rot(p):
+    # Tilt about x by 0.3 rad and about z by 0.2 rad.
+    x, y, z = p
+    c, s = math.cos(0.3), math.sin(0.3)
+    y, z = c * y - s * z, s * y + c * z
+    c, s = math.cos(0.2), math.sin(0.2)
+    x, y = c * x - s * y, s * x + c * y
+    return (x + 0.05, y - 0.03, z + 0.02)
+
+
+def bipyramid():
+    ring = [rot((0.45 * math.cos(k * math.pi / 3), 0.45 * math.sin(k * math.pi / 3), 0)) for k in range(6)]
+    top, bot = rot((0, 0, 0.5)), rot((0, 0, -0.4))
+    upper = [(top, ring[k], ring[(k + 1) % 6]) for k in range(6)]
+    lower = [(bot, ring[(k + 1) % 6], ring[k]) for k in range(6)]
+    # Split every facet in four so each region has more triangles.
+    def split(tris):
+        out = []
+        for a, b, c in tris:
+            m = lambda p, q: tuple(0.5 * (p[i] + q[i]) for i in range(3))
+            ab, bc, ca = m(a, b), m(b, c), m(c, a)
+            out += [(a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca)]
+        return out
+    return split(upper), split(lower), ring, top, bot
+
+
+def stl(solids):
+    s = ""
+    for name, tris in solids:
+        s += "solid %s\n" % name
+        for a, b, c in tris:
+            u = [b[i] - a[i] for i in range(3)]
+            w = [c[i] - a[i] for i in range(3)]
+            n = (u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0])
+            m = math.sqrt(sum(x * x for x in n)) or 1
+            s += "  facet normal %.9g %.9g %.9g\n    outer loop\n" % tuple(x / m for x in n)
+            for p in (a, b, c):
+                s += "      vertex %.9g %.9g %.9g\n" % p
+            s += "    endloop\n  endfacet\n"
+        s += "endsolid %s\n" % name
+    return s
+
+
+def surface_case(root, control):
+    common(root, (-1, -0.9, -0.8), (1.2, 1, 0.9), (11, 10, 9))
+    upper, lower, ring, top, bot = bipyramid()
+    os.makedirs(f"{root}/constant/geometry", exist_ok=True)
+    with gzip.open(f"{root}/constant/geometry/body.stl.gz", "wt") as f:
+        f.write(stl([("cap", upper), ("base", lower)]))
+    pts = ring + [top]
+    edges = [(k, (k + 1) % 6) for k in range(6)] + [(6, k) for k in range(6)]
+    write(f"{root}/constant/geometry/body.eMesh",
+          "%d\n(\n" % len(pts) + "".join("(%.9g %.9g %.9g)\n" % p for p in pts) + ")\n\n"
+          "%d\n(\n" % len(edges) + "".join("(%d %d)\n" % e for e in edges) + ")\n",
+          cls="featureEdgeMesh", loc="constant/geometry")
+    level = 3 if control else 2
+    write(f"{root}/system/snappyHexMeshDict",
+          "#includeEtc \"caseDicts/mesh/generation/snappyHexMeshDict.cfg\"\n\n"
+          "castellatedMesh true;\nsnap            false;\naddLayers       false;\n\n"
+          "geometry\n{\n    body\n    {\n        type triSurface;\n        file \"body.stl\";\n    }\n"
+          "    ball\n    {\n        type sphere;\n        centre (0.3 0.2 0.1);\n        radius 0.35;\n    }\n"
+          "    far\n    {\n        type box;\n        min (-0.6 -0.6 -0.6);\n        max (0.8 0.7 0.7);\n    }\n};\n\n"
+          "castellatedMeshControls\n{\n    maxLocalCells 100000;\n    maxGlobalCells 2000000;\n"
+          "    minRefinementCells 0;\n    nCellsBetweenLevels 1;\n\n"
+          "    features\n    (\n        {\n            file \"body.eMesh\";\n            level 1;\n        }\n    );\n\n"
+          "    refinementSurfaces\n    {\n        body\n        {\n            level (1 1);\n"
+          "            regions\n            {\n                cap\n                {\n"
+          "                    level (2 2);\n                }\n            }\n        }\n    }\n\n"
+          "    resolveFeatureAngle 30;\n\n"
+          "    refinementRegions\n    {\n        ball\n        {\n            mode inside;\n"
+          "            level %d;\n        }\n        far\n        {\n            mode outside;\n"
+          "            level 1;\n        }\n    }\n\n" % level +
+          "    insidePoint (-0.71 -0.62 -0.53);\n}\n\n"
+          "snapControls\n{\n}\n\naddLayersControls\n{\n    layers\n    {\n    }\n\n"
+          "    relativeSizes true;\n    expansionRatio 1.2;\n    finalLayerThickness 0.5;\n"
+          "    minThickness 1e-3;\n}\n\nmeshQualityControls\n{\n    #include \"meshQualityDict\"\n}\n\n"
+          "writeFlags\n(\n    scalarLevels\n);\n\nmergeTolerance 1e-6;\n")
+
+
+def analytic_case(root):
+    common(root, (-2, -2, 0), (8, 8, 5), (10, 10, 5))
+    write(f"{root}/system/snappyHexMeshDict",
+          "castellatedMesh true;\nsnap            false;\naddLayers       false;\n\n"
+          "geometry\n{\n    dome\n    {\n        type sphere;\n        centre (3 3 0);\n        radius 4;\n    }\n"
+          "    pillar\n    {\n        type cylinder;\n        point1 (6 1 0);\n        point2 (6 1 3);\n"
+          "        radius 0.6;\n    }\n"
+          "    crate\n    {\n        type box;\n        min (0 0 0);\n        max (1 1 1);\n    }\n"
+          "    pair\n    {\n        type collection;\n        mergeSubRegions true;\n"
+          + "".join("        %s\n        {\n            surface crate;\n            scale (1.0 1.0 1.6);\n"
+                    "            transform\n            {\n                coordinateSystem\n                {\n"
+                    "                    type    cartesian;\n                    origin  (%s);\n"
+                    "                    coordinateRotation\n                    {\n"
+                    "                        type    axesRotation;\n                        e1      (1 0 0);\n"
+                    "                        e3      (0 0 1);\n                    }\n                }\n"
+                    "            }\n        }\n" % (n, o) for n, o in (("left", "2.1 2.2 0"), ("right", "3.4 3.1 0")))
+          + "    }\n};\n\n"
+          "castellatedMeshControls\n{\n    maxLocalCells 100000;\n    maxGlobalCells 2000000;\n"
+          "    minRefinementCells 0;\n    nCellsBetweenLevels 2;\n\n    features\n    (\n    );\n\n"
+          "    refinementSurfaces\n    {\n        dome\n        {\n            level (1 1);\n        }\n"
+          "        pillar\n        {\n            level (1 2);\n            patchInfo\n            {\n"
+          "                type patch;\n            }\n        }\n        pair\n        {\n"
+          "            level (2 2);\n        }\n    }\n\n    resolveFeatureAngle 60;\n\n"
+          "    insidePoints ((3 0.28 0.43) (4.5 4.4 0.7));\n\n    allowFreeStandingZoneFaces true;\n}\n\n"
+          "snapControls\n{\n    nSmoothPatch 3;\n    tolerance 4.0;\n    nSolveIter 30;\n    nRelaxIter 5;\n}\n\n"
+          "addLayersControls\n{\n    relativeSizes true;\n    layers\n    {\n    }\n    expansionRatio 1.0;\n"
+          "    finalLayerThickness 0.5;\n    minThickness 0.25;\n    nGrow 0;\n    featureAngle 60;\n"
+          "    nRelaxIter 5;\n    nSmoothSurfaceNormals 1;\n    nSmoothNormals 3;\n    nSmoothThickness 10;\n"
+          "    maxFaceThicknessRatio 0.5;\n    maxThicknessToMedialRatio 0.3;\n    minMedialAxisAngle 90;\n"
+          "    nBufferCellsNoExtrude 0;\n    nLayerIter 50;\n}\n\n"
+          "meshQualityControls\n{\n    #include \"meshQualityDict\"\n}\n\nmergeTolerance 1e-6;\n")
+
+
+def main():
+    out = sys.argv[1]
+    control = len(sys.argv) > 2 and sys.argv[2] == "control"
+    surface_case(os.path.join(out, "surface"), control)
+    analytic_case(os.path.join(out, "analytic"))
+
+
+if __name__ == "__main__":
+    main()

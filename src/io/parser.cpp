@@ -92,7 +92,95 @@ std::string readFileContents(const std::string& path, std::string* resolved) {
 
 // ---- built-in etc files -------------------------------------------------------------
 
-const char* builtinEtcFile(std::string_view name) {
+const char* builtinEtcFile(std::string_view name, bool foundation) {
+    // OpenFOAM 13 mesh-generation defaults (etc/caseDicts/mesh/generation).
+    if (foundation && name == "caseDicts/mesh/generation/meshQualityDict") {
+        return R"(
+maxNonOrtho 65;
+maxBoundarySkewness 20;
+maxInternalSkewness 4;
+maxConcave 80;
+minVol -1e30;
+minTetQuality 1e-15;
+minTwist 0.02;
+minDeterminant 0.001;
+minFaceWeight 0.05;
+minVolRatio 0.01;
+nSmoothScale 4;
+errorReduction 0.75;
+)";
+    }
+    if (foundation && name == "caseDicts/mesh/generation/meshQualityDict.cfg") {
+        return R"(
+maxNonOrtho 65;
+maxBoundarySkewness 20;
+maxInternalSkewness 4;
+maxConcave 80;
+minVol -1e30;
+minTetQuality -1e30;
+minTwist 0.02;
+minDeterminant 0.001;
+minFaceWeight 0.05;
+minVolRatio 0.01;
+nSmoothScale 4;
+errorReduction 0.75;
+relaxed { maxNonOrtho 75; }
+)";
+    }
+    if (foundation && name == "caseDicts/mesh/generation/snappyHexMeshDict.cfg") {
+        return R"(
+castellatedMesh true;
+snap true;
+addLayers true;
+castellatedMeshControls
+{
+    maxLocalCells 100000;
+    maxGlobalCells 100000000;
+    minRefinementCells 10;
+    maxLoadUnbalance 0.10;
+    nCellsBetweenLevels 3;
+    resolveFeatureAngle 30;
+    allowFreeStandingZoneFaces true;
+    extendedRefinementSpan true;
+    features ();
+}
+snapControls
+{
+    nSmoothPatch 3;
+    tolerance 2.0;
+    nSolveIter 100;
+    nRelaxIter 5;
+    nFeatureSnapIter 10;
+    explicitFeatureSnap false;
+    multiRegionFeatureSnap false;
+    implicitFeatureSnap true;
+}
+addLayersControls
+{
+    featureAngle 100;
+    slipFeatureAngle 30;
+    nLayerIter 50;
+    nRelaxedIter 20;
+    nRelaxIter 5;
+    nGrow 0;
+    nSmoothSurfaceNormals 1;
+    nSmoothNormals 3;
+    nSmoothThickness 10;
+    maxFaceThicknessRatio 0.5;
+    maxThicknessToMedialRatio 0.6;
+    minMedialAxisAngle 90;
+    nMedialAxisIter 10;
+    nBufferCellsNoExtrude 0;
+    additionalReporting false;
+}
+meshQualityControls
+{
+    #include "${FOAM_CASE}/system/meshQualityDict"
+}
+debug 0;
+mergeTolerance 1e-6;
+)";
+    }
     if (name == "caseDicts/setConstraintTypes") {
         return R"(
 cyclic { type cyclic; }
@@ -1108,6 +1196,15 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
     }
     if (d == "includeEtc" || d == "includeEtcIfPresent") {
         const std::string name = nextWord("a file name");
+        if (opts_.foundation && opts_.etcDirs.empty()) {
+            if (const char* builtin = builtinEtcFile(name, true); builtin && name.rfind("caseDicts/mesh/", 0) == 0) {
+                Lexer sub(builtin, "<builtin etc/" + name + ">");
+                Parser p(opts_, depth_ + 1);
+                p.mode_ = mode_;
+                p.parseEntries(sub, dict, fileDir, 0);
+                return;
+            }
+        }
         std::vector<std::string> dirs = opts_.etcDirs;
         if (dirs.empty()) {
             if (const char* e = std::getenv("FOAM_ETC")) dirs.emplace_back(e);

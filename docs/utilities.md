@@ -3564,7 +3564,7 @@ identical. A must-fail control refines another level.
 ## snappyHexMesh
 
 ```bash
-vela snappyHexMesh [-case <dir>] [-dict <file>] [-overwrite]
+vela snappyHexMesh [-case <dir>] [-dict <file>] [-overwrite] [-noOverwrite]
 ```
 
 Castellated, snapped and layered meshes (all three stages of
@@ -3717,6 +3717,32 @@ already refined, coupled patches, non-hexahedral cells, `locationsOutsideMesh` t
 and the debug flags. `maxLocalCells` only switches the order of
 refinement and balancing, which is the same in serial. `writeFlags`
 (`noRefinement`, `layerSets`, ...) and surfaces given as `.gz` are read.
+
+### OpenFOAM 13 cases
+
+On an OpenFOAM 13 case (its banner or a top-level `solver` in
+`controlDict`) castellation follows OpenFOAM 13: the mesh is overwritten
+unless `-noOverwrite` is given (`-overwrite` prints the deprecation note);
+geometry types `triSurface`, `closedTriSurface` and `collection` (its
+`coordinateSystem cartesian` printed as a dictionary) read from
+`constant/geometry` when it exists; `insidePoint`, `insidePoints` or
+`locationInMesh`; `refinementRegions` (optional) with `mode inside|outside`
+and `level`; surfaces with more than one region take per-triangle levels
+raised by the regions around them (`extendedRefinementSpan`, default on),
+other surfaces their region 0 level, with no shell test at the hit;
+OpenFOAM 13's cell removal (regions split at faces hit from both ends),
+baffle and free-standing baffle steps, its quality checks (no area or
+triangle-twist checks), `meshSearch` cell lookup, zero-sized patch
+report, `[]` dimensions and calculated `cellLevel` patches, and no empty
+zone files. Without an OpenFOAM installation, `#includeEtc` of
+`caseDicts/mesh/generation/{meshQualityDict,meshQualityDict.cfg,snappyHexMeshDict.cfg}`
+uses built-in copies of OpenFOAM 13's defaults. Snapping and layers,
+`insideSpan`/`outsideSpan`/`distance` regions, `outsidePoints`, named
+(zoned) surfaces and faceZones in the background mesh are refused on
+OpenFOAM 13 cases for now. The flange and iglooWithFridges tutorials'
+castellation is identical (log and files); the `snappyHexMesh13` gate
+(`tests/utilities/snappy_hex_mesh13_validation.sh`) compares two synthetic
+cases with stored OpenFOAM 13 output.
 
 ### Validation
 

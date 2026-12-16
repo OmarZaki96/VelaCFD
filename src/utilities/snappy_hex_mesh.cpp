@@ -3732,6 +3732,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         const fs::path dictFile = dictPath.empty() ? root / "system" / "snappyHexMeshDict" : fs::path(dictPath);
         io::ParseOptions popts;
         popts.caseDir = root.string();
+        popts.foundation = of13;
         const io::Dictionary dict = io::readDictionary(dictFile.string(), popts);
         auto sub = [&](const io::Dictionary& d, const char* k) -> const io::Dictionary& {
             if (!d.isDict(k)) fatal(std::string("Entry '") + k + "' not found in dictionary " + dictFile.string());
@@ -3961,9 +3962,27 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     s.subOrigin.push_back(origin);
                     s.subOffset.push_back(startIndex);
                     startIndex += member->size();
-                    std::cout << "    instance : " << me->keyword() << "\n    surface  : " << member->ioName
-                              << "\n    scale    : " << out.vec(scale) << "\n    transform: origin: " << out.vec(origin)
-                              << " " << axesText << "\n";
+                    if (of13) {
+                        // OpenFOAM 13: transform { coordinateSystem { type
+                        // cartesian; origin; coordinateRotation { type
+                        // axesRotation; ... } } }, printed as its dictionary.
+                        if (!oldRot || cs.get<std::string>("type") != "cartesian" ||
+                            cs.subDict("coordinateRotation").get<std::string>("type") != "axesRotation")
+                            io::refuse(kTool,
+                                       "OpenFOAM 13 collection transforms other than coordinateSystem "
+                                       "cartesian with axesRotation (" +
+                                           e->keyword() + ")");
+                        std::cout << "    instance : " << me->keyword() << "\n    surface  : " << member->ioName
+                                  << "\n    scale    : " << out.vec(scale) << "\n    coordsys : cartesian\n{\n"
+                                  << "    type            cartesian;\n    origin          " << out.vec(origin)
+                                  << ";\n    coordinateRotation\n    {\n        type            axesRotation;\n"
+                                  << "        e1              (1 0 0);\n        e2              (0 1 0);\n"
+                                  << "        e3              (0 0 1);\n    }\n}\n\n";
+                    } else {
+                        std::cout << "    instance : " << me->keyword() << "\n    surface  : " << member->ioName
+                                  << "\n    scale    : " << out.vec(scale)
+                                  << "\n    transform: origin: " << out.vec(origin) << " " << axesText << "\n";
+                    }
                     // regions(): instance_surfI when merged, else instance_region.
                     if (s.mergeSubRegions) {
                         s.regionNames.push_back(me->keyword() + "_" + std::to_string(s.sub.size() - 1));
@@ -4196,7 +4215,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // Shells.
         std::cout << (of13 ? "Reading refinement regions...\n" : "Reading refinement shells.\n");
         std::vector<Shell> shells;
-        const io::Dictionary& regions = sub(refineDict, "refinementRegions");
+        // OpenFOAM 13: refinementRegions is optional.
+        static const io::Dictionary noRegions;
+        const io::Dictionary& regions =
+            of13 && !refineDict.isDict("refinementRegions") ? noRegions : sub(refineDict, "refinementRegions");
         std::set<std::string> unmatched;
         for (const io::Entry* e : regions.entries()) unmatched.insert(e->keyword());
         for (std::size_t g = 0; g < shapes.size(); ++g) {
@@ -4313,8 +4335,6 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // the shell level at its centre (extendedRefinementSpan, default
         // true; else the region level).
         const bool extendedSpan = refineDict.getOrDefault<bool>("extendedRefinementSpan", true);
-        if (!of13 && refineDict.found("extendedRefinementSpan"))
-            io::refuse(kTool, "extendedRefinementSpan (not an entry of this OpenFOAM version)");
         for (const RefSurface& rs : surfaces) {
             Shape& sh = shapes[static_cast<std::size_t>(rs.geom)];
             if (sh.type != "triSurface" || sh.tf.size() <= 10) continue;
@@ -4542,7 +4562,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         for (label v : ft.edges[e])
                             ft.pointEdges[static_cast<std::size_t>(v)].push_back(static_cast<label>(e));
                 } else {
-                    const fs::path fpath = constDir / "triSurface" / ft.file;
+                    const fs::path fpath = constDir / geometryDir / ft.file;
                     if (!fs::exists(fpath)) fatal("Could not open " + fpath.string());
                     {
                         // edgeMeshFormat: the points list, then the edges list;
@@ -4753,6 +4773,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         const bool wantRefine = dict.get<bool>("castellatedMesh");
         const bool wantSnap = dict.get<bool>("snap");
         const bool wantLayers = dict.get<bool>("addLayers");
+        // OpenFOAM 13's snap and layer drivers differ from v1912's (not
+        // ported yet).
+        if (of13 && wantSnap) io::refuse(kTool, "snapping on OpenFOAM 13 cases (snap true)");
+        if (of13 && wantLayers) io::refuse(kTool, "layer addition on OpenFOAM 13 cases (addLayers true)");
         // mergePatchFaces false: FaceMergeType NONE (castellation merges only
         // sets of 4 faces, without undo; nothing merged after snapping).
         const bool mergePatchFacesOn = dict.getOrDefault<bool>("mergePatchFaces", true);
@@ -5115,10 +5139,58 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
 
         // ------------------------------------------------------------ refinement
         if (wantRefine) std::cout << "\nRefinement phase\n----------------\n\n";
+        // OpenFOAM 13 meshSearch::findCell: indexedOctree::findInside on a
+        // cell tree (treeDataCell, mesh bounds extended by 1e-4, levels 8,
+        // leaf 10, duplicity 5) with pointInCell tets.
+        auto findCell13 = [&](const Vec3& pt) -> label {
+            const MeshGeometry g = computeGeometry(mesh);
+            const auto cells = quality::cellFaces(mesh);
+            const auto base = quality::faceBasePoints(mesh, g);
+            octree::Box bb{mesh.points.empty() ? Vec3{} : mesh.points[0],
+                           mesh.points.empty() ? Vec3{} : mesh.points[0]};
+            for (const Vec3& q : mesh.points) {
+                bb.min = Vec3{std::min(bb.min.x, q.x), std::min(bb.min.y, q.y), std::min(bb.min.z, q.z)};
+                bb.max = Vec3{std::max(bb.max.x, q.x), std::max(bb.max.y, q.y), std::max(bb.max.z, q.z)};
+            }
+            {
+                // treeBoundBox::extend(s): asymmetric growth by s*|span|.
+                const Vec3 a{(std::sqrt(5.0) + 1) / 2, std::sqrt(2.0), (std::sqrt(13.0) - 1) / 2};
+                const Vec3 b{a.y, a.z, a.x};
+                const Vec3 sp = bb.max - bb.min;
+                const double delta = 1e-4 * std::sqrt(sp.x * sp.x + sp.y * sp.y + sp.z * sp.z);
+                const double rvs = 1e-150;  // rootVSmall
+                bb.min = Vec3{bb.min.x - std::max(delta * a.x, rvs), bb.min.y - std::max(delta * a.y, rvs),
+                              bb.min.z - std::max(delta * a.z, rvs)};
+                bb.max = Vec3{bb.max.x + std::max(delta * b.x, rvs), bb.max.y + std::max(delta * b.y, rvs),
+                              bb.max.z + std::max(delta * b.z, rvs)};
+            }
+            std::vector<octree::Box> cellBb(static_cast<std::size_t>(mesh.nCells));
+            for (label c = 0; c < mesh.nCells; ++c) {
+                octree::Box cb{Vec3{1e300, 1e300, 1e300}, Vec3{-1e300, -1e300, -1e300}};
+                for (label f : cells[static_cast<std::size_t>(c)])
+                    for (label k = 0; k < mesh.faceSize(f); ++k) {
+                        const Vec3& q = mesh.points[static_cast<std::size_t>(mesh.face(f)[k])];
+                        cb.min = Vec3{std::min(cb.min.x, q.x), std::min(cb.min.y, q.y), std::min(cb.min.z, q.z)};
+                        cb.max = Vec3{std::max(cb.max.x, q.x), std::max(cb.max.y, q.y), std::max(cb.max.z, q.z)};
+                    }
+                cellBb[static_cast<std::size_t>(c)] = cb;
+            }
+            octree::Tree tree;
+            tree.build(
+                bb, mesh.nCells,
+                [&](label c, const octree::Box& box) {
+                    const octree::Box& cb = cellBb[static_cast<std::size_t>(c)];
+                    return cb.max.x >= box.min.x && cb.min.x <= box.max.x && cb.max.y >= box.min.y &&
+                           cb.min.y <= box.max.y && cb.max.z >= box.min.z && cb.min.z <= box.max.z;
+                },
+                8, 10, 5.0);
+            return tree.findInside(pt, [&](label c) { return quality::pointInCellTets(mesh, g, cells, base, c, pt); });
+        };
         auto findLocation = [&](const Vec3& loc) {
             const MeshGeometry g = computeGeometry(mesh);
             const auto cells = quality::cellFaces(mesh);
-            const label c = quality::findCell(mesh, g, cells, quality::faceBasePoints(mesh, g), loc);
+            const label c =
+                of13 ? findCell13(loc) : quality::findCell(mesh, g, cells, quality::faceBasePoints(mesh, g), loc);
             if (c < 0)
                 fatal("Point " + out.vec(loc) +
                       " is not inside the mesh or on a face or edge.\nBounding box of the mesh:" + out.vec(bbMin) +
@@ -5135,8 +5207,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const MeshGeometry g = computeGeometry(mesh);
             const auto cells = quality::cellFaces(mesh);
             const auto base = quality::faceBasePoints(mesh, g);
-            label c = quality::findCell(mesh, g, cells, base, pt);
-            if (c < 0) c = quality::findCell(mesh, g, cells, base, pt + Vec3{mergeDist, mergeDist, mergeDist});
+            auto find = [&](const Vec3& q) {
+                return of13 ? findCell13(q) : quality::findCell(mesh, g, cells, base, q);
+            };
+            label c = find(pt);
+            if (c < 0) c = find(pt + Vec3{mergeDist, mergeDist, mergeDist});
             if (c < 0)
                 fatal("Point " + out.vec(pt) + " is not inside the mesh.\nBounding box of the mesh:" + out.vec(bbMin) +
                       " " + out.vec(bbMax));
