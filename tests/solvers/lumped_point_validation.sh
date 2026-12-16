@@ -255,5 +255,50 @@ for ctl in div scale; do
     fi
 done
 
+# --- the steady case as the tutorial writes it ----------------------------------
+# The tutorial's own controlDict and fvSolution (steady settings selected by
+# ${_${FOAM_EXECUTABLE}}, solver dictionaries merged by "$p;" into regex
+# keys), its kEpsilon fields and its dynamicMeshDict (not read by
+# simpleFoam), on the block mesh above, run by simpleFoam: 20 iterations,
+# linear solves converged fully. Must-fail control: nu x 1.001.
+echo "== lumpedPointBuilding steady (vela as simpleFoam, the tutorial's dictionaries)"
+s=${c}_steady
+rm -rf "$s" "${s}_vela" "${s}_nu"
+mkdir -p "$s/system" "$s/constant"
+cp -r "$c/constant/polyMesh" "$c/constant/transportProperties" "$SRC/steady/constant/turbulenceProperties" \
+    "$SRC/steady/constant/dynamicMeshDict" "$s/constant/"
+cp "$SRC"/steady/system/{controlDict,fvSchemes,fvSolution,lumpedPointMovement} "$s/system/"
+cp -r "$SRC/steady/0.orig" "$s/0"
+chmod -R u+w "$s"
+python3 - "$s/system" <<'EOF3'
+import re, sys
+d = sys.argv[1]
+c = open(d + "/controlDict").read()
+c = c.replace("endTime         500;", "endTime         20;").replace("writeInterval   100;", "writeInterval   20;")
+c = re.sub(r"^writeFormat\s+binary;", "writeFormat     ascii;", c, flags=re.M)
+c = re.sub(r"^writePrecision\s+8;", "writePrecision  12;", c, flags=re.M)
+open(d + "/controlDict", "w").write(c)
+f = open(d + "/fvSolution").read()
+# Converged linear solves; the dictionary structure ($pcorr, $p, $U) is kept.
+f = f.replace("tolerance       1e-2;", "tolerance       1e-13; maxIter 5000;")
+f = f.replace("tolerance       1e-7;\n        relTol          0.01;", "tolerance       1e-13;\n        relTol          0;")
+f = f.replace("tolerance        1e-8;\n        relTol           0.1;", "tolerance        1e-13;\n        relTol           0; maxIter 5000;")
+open(d + "/fvSolution", "w").write(f)
+EOF3
+for d in "${s}_vela" "${s}_nu"; do cp -r "$s" "$d"; done
+sed -i 's/^nu .*/nu [0 2 -1 0 0 0 0] 1.5015e-05;/' "${s}_nu/constant/transportProperties"
+grep -q '^nu \[0 2 -1 0 0 0 0\] 1.5015e-05;' "${s}_nu/constant/transportProperties" ||
+    { echo "control nu: transportProperties not changed"; cat "${s}_nu/constant/transportProperties"; exit 1; }
+(cd "$s" && simpleFoam > log.simpleFoam 2>&1) || { echo "simpleFoam failed"; tail "$s/log.simpleFoam"; exit 1; }
+for d in "${s}_vela" "${s}_nu"; do
+    (cd "$d" && "$BUILD/vela" -strict -case . > log.vela 2>&1) || { echo "$d: vela failed"; tail "$d/log.vela"; exit 1; }
+done
+python3 "$HERE/compare_fields.py" "${s}_vela/20" "$s/20" 1e-8 U p phi k epsilon nut || fail=1
+if python3 "$HERE/compare_fields.py" "${s}_nu/20" "$s/20" 1e-8 U p phi k epsilon nut > "${s}_nu/compare.txt" 2>&1; then
+    echo "  must-fail control (nu): PASSED the comparison"; cat "${s}_nu/compare.txt"; fail=1
+else
+    echo "  must-fail control (nu): detected (as required)"
+fi
+
 [ $fail = 0 ] && echo "lumpedPointDisplacement gate: PASS" || echo "lumpedPointDisplacement gate: FAIL"
 exit $fail

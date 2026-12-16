@@ -238,7 +238,7 @@ void Parser::parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDi
                 // (OpenFOAM's recursive substitution, e.g. "${/$LESModel}",
                 // "${_${FOAM_EXECUTABLE}}").
                 const std::string name = resolveName(lx, tok.text, dict);
-                const Entry* e = dict.findScoped(name);
+                const Entry* e = dict.findScoped(name, true, false);
                 if (!e) {
                     // As OpenFOAM: an unknown "$name;" entry is skipped.
                     warn(lx.sourceName() + ":" + std::to_string(tok.line) + ": ignoring undefined $" + tok.text);

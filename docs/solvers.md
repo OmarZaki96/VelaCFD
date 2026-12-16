@@ -329,7 +329,10 @@ response table, or `vela lumpedPointMovement -slave`; see
 [utilities.md](utilities.md)) can drive VelaCFD unchanged; `interpolationScheme` must be
 `linear`, and decomposed runs are refused for now. A relative `commsDir`
 is relative to the working directory, as in OpenFOAM, so run VelaCFD from
-the case directory or use `<case>/comms`.
+the case directory or use `<case>/comms`. The tutorial's steady case runs
+unchanged too: static-mesh applications (`simpleFoam`, `potentialFoam`,
+`icoFoam`, ...) ignore `constant/dynamicMeshDict` as OpenFOAM does, and the
+steady settings come from `${_${FOAM_EXECUTABLE}}` in its dictionaries.
 
 `velocityLaplacian` solves the same equation for the point velocity vector
 (`cellMotionU`, `0/pointMotionU`, scheme `laplacian(diffusivity,cellMotionU)`)
