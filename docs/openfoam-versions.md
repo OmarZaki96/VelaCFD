@@ -468,10 +468,13 @@ fluid region runs OpenFOAM 13's buoyant transient `fluid` forms
 (`interpolate(rho)*flux(HbyA)`, the stored and relaxed net force, the
 pressure and density update at the end of each corrector, no pressure
 reference for a compressible gas, alphat predicted at the start of the time
-step). Validated against OpenFOAM 13 to 1e-13 (gate `foundationFilmBox`,
-fixed outlet `p_rgh`). Not ported yet: `hydrostaticInitialisation` (the
-tutorial's `ph_rgh` start and `prghTotalHydrostaticPressure` outlet, both
-refused), film transfer fvModels to fluid or VoF regions (refused), and
+step) and the PIMPLE `hydrostaticInitialisation` start (`ph_rgh` from `0`,
+`nHydrostaticCorrectors`, written back into `0`), which the
+`prghTotalHydrostaticPressure` inlet/outlet uses. Validated against OpenFOAM
+13 to 4e-11 (gate `foundationFilmBox`); the tutorial itself (with a fixed
+film inlet instead of its random `turbulentInlet`) matches in the film and
+panel to 1e-10 and in the air to its loose solver tolerances. Not ported
+yet: film transfer fvModels to fluid or VoF regions (refused), and
 `vela extrudeToRegionMesh` does not read OpenFOAM 13's film extrusion
 dictionary yet (make the film mesh with OpenFOAM 13).
 

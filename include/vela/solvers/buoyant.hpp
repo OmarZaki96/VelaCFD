@@ -45,10 +45,18 @@ public:
     void addEnergySource(fv::fvScalarMatrix& E) override;
     // Qdot and kappa of a fluid region with species.
     void addWriteData(std::vector<io::FieldData>& data) const override { addSpeciesWriteData(data); }
+    // OpenFOAM 13 fluid's hydrostaticInitialisation (PIMPLE
+    // hydrostaticInitialisation yes): ph_rgh from "0", nHydrostaticCorrectors
+    // solves of laplacian(rhof, ph_rgh) == div(phig) with p and rho updated
+    // from the thermo; ph_rgh is written into "0" and assigned to p_rgh.
+    // Returns false when the dictionary does not ask for it.
+    bool foundationHydrostaticInitialisation();
 
 protected:
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     bool reacting_ = false;
+    io::FieldData phRghData_;
+    std::unique_ptr<fv::volScalarField> phRgh_;
 };
 
 class BuoyantSimpleSolver : public BuoyantSolver {

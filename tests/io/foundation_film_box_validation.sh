@@ -10,9 +10,10 @@
 # mappedValue (film surface velocity), film U filmSurfaceVelocity (Cs drag),
 # film p mappedFilmPressure (box pressure), coupledTemperature on both sides
 # of both interfaces. The box is OpenFOAM 13's buoyant transient `fluid`
-# (perfect gas, laminar, fixed p_rgh at inlet/outlet, no hydrostatic
-# initialisation). 5 fixed steps of 1e-4 s. Vela and OpenFOAM 13 agree to
-# about 1e-13; tolerance 1e-9 (T relative to its change from 300 K).
+# (perfect gas, laminar) with the tutorial's hydrostaticInitialisation
+# (ph_rgh, also compared) and prghTotalHydrostaticPressure inlet/outlet.
+# 5 fixed steps of 1e-4 s. Vela and OpenFOAM 13 agree to 4e-11 (box phi,
+# relative to its largest value), the rest closer; tolerance 1e-9 (T relative to its change from 300 K).
 # Must-fail control: film surface drag Cs 0.005 -> 0.0055.
 #
 # The meshes (box blockMesh, panel and film extruded by OpenFOAM 13's
@@ -131,7 +132,11 @@ EOF2
     field "$c/0/box/p" volScalarField "[1 -1 -2 0 0 0 0]" "uniform 1e5" \
         "\".*\" { type calculated; value uniform 1e5; }"
     field "$c/0/box/p_rgh" volScalarField "[1 -1 -2 0 0 0 0]" "uniform 0" \
-        "\"(inlet|outlet)\" { type fixedValue; value uniform 0; }" \
+        "\"(inlet|outlet)\" { type prghTotalHydrostaticPressure; value uniform 0; }" \
+        "\"(sides|film|window)\" { type fixedFluxPressure; }"
+    field "$c/0/box/ph_rgh" volScalarField "[1 -1 -2 0 0 0 0]" "uniform 0" \
+        "inlet { type fixedFluxPressure; value uniform 0; }" \
+        "outlet { type fixedValue; value uniform 0; }" \
         "\"(sides|film|window)\" { type fixedFluxPressure; }"
     # Film fields.
     field "$c/0/film/delta" volScalarField "[0 1 0 0 0 0 0]" "uniform 0" \
@@ -223,11 +228,11 @@ EOF2
     } > "$c/system/box/fvSchemes"
     { header dictionary fvSolution
       printf 'solvers\n{\n    "rho.*" { solver diagonal; }\n'
-      printf '    "p_rgh.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }\n'
+      printf '    "(p_rgh.*|ph_rgh)" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }\n'
       solvers "(U|h).*"
       cat <<'EOF2'
 }
-PIMPLE { momentumPredictor yes; nCorrectors 2; nNonOrthogonalCorrectors 0; hydrostaticInitialisation no; }
+PIMPLE { momentumPredictor yes; nCorrectors 2; nNonOrthogonalCorrectors 0; hydrostaticInitialisation yes; nHydrostaticCorrectors 5; }
 relaxationFactors { equations { ".*" 1; } }
 EOF2
     } > "$c/system/box/fvSolution"
@@ -300,6 +305,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         { tail -20 "$WORK"/ref/log.*; echo "OpenFOAM failed"; exit 1; }
     for f in delta alpha U phi alphaRhoPhi T; do gzip -9 -n -c "$WORK/ref/$END/film/$f" > "$REF/film/$f.gz"; done
     for f in U p_rgh phi T; do gzip -9 -n -c "$WORK/ref/$END/box/$f" > "$REF/box/$f.gz"; done
+    gzip -9 -n -c "$WORK/ref/0/box/ph_rgh" > "$REF/box/ph_rgh.gz"
     gzip -9 -n -c "$WORK/ref/$END/panel/T" > "$REF/panel/T.gz"
     for r in box film panel; do
         for f in $MESH; do gzip -9 -n -c "$WORK/ref/constant/$r/polyMesh/$f" > "$REF/mesh/$r/$f.gz"; done
@@ -320,6 +326,7 @@ compare() {  # dir
     # shellcheck disable=SC2086
     python3 "$FIELDS" "$1/$END/film" "$WORK/reference/film" "$TOL" $FILM_NAMES &&
         python3 "$FIELDS" "$1/$END/box" "$WORK/reference/box" "$TOL" $BOX_NAMES &&
+        python3 "$FIELDS" "$1/0/box" "$WORK/reference/box0" "$TOL" ph_rgh &&
         python3 "$FIELDS" "$1/$END/panel" "$WORK/reference/panel" "$TOL" T@300
 }
 
@@ -327,6 +334,8 @@ rm -rf "$WORK/reference"
 for r in box film panel; do mkdir -p "$WORK/reference/$r"; done
 for f in delta alpha U phi alphaRhoPhi T; do gunzip -c "$REF/film/$f.gz" > "$WORK/reference/film/$f"; done
 for f in U p_rgh phi T; do gunzip -c "$REF/box/$f.gz" > "$WORK/reference/box/$f"; done
+mkdir -p "$WORK/reference/box0"
+gunzip -c "$REF/box/ph_rgh.gz" > "$WORK/reference/box0/ph_rgh"
 gunzip -c "$REF/panel/T.gz" > "$WORK/reference/panel/T"
 fail=0
 setUp "$WORK/case"

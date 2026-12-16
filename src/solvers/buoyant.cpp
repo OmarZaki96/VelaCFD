@@ -65,11 +65,6 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
       reacting_(reacting) {
     // createRadiationModel.H.
     radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
-    // OpenFOAM 13 fluid: hydrostaticInitialisation solves ph_rgh and sets p,
-    // p_rgh and rho hydrostatic before the first step; not ported yet.
-    if (algorithmDict().getOrDefault<bool>("hydrostaticInitialisation", false))
-        io::refuse("fvSolution", "hydrostaticInitialisation (OpenFOAM 13 fluid ph_rgh initialisation) is not "
-                                 "supported yet");
     if (radiation_)
         radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
     // A fluid region of chtMultiRegionFoam (transient) carries the
@@ -104,8 +99,9 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
             foundationPRef_ = static_cast<scalar>(d.get<double>("value"));
         }
     }
-    // Force p_rgh to be consistent with p.
-    pRghFromP();
+    // OpenFOAM 13 fluid: hydrostaticInitialisation, else force p_rgh to be
+    // consistent with p.
+    if (!foundationHydrostaticInitialisation()) pRghFromP();
     // buoyantPimpleFoam: p takes the reference level when p_rgh has no
     // fixed level (p_rgh keeps its values).
     // (Not OpenFOAM 13 with a compressible thermo: no reference level.)
@@ -181,6 +177,83 @@ void CompressibleSolver::thermoPressureFrom(const fv::volScalarField& pRgh, scal
         pf.assign(r, pt_->boundary().data());
     }
     pt_->updateGhosts();
+}
+
+bool BuoyantSolver::foundationHydrostaticInitialisation() {
+    const io::Dictionary& d = algorithmDict();
+    if (!d.getOrDefault<bool>("hydrostaticInitialisation", false)) return false;
+    if (!io::foundationDialect())
+        io::refuse("fvSolution", "hydrostaticInitialisation is OpenFOAM 13's fluid initialisation");
+    if (meshDynamic()) io::refuse("fvSolution", "hydrostaticInitialisation on a moving mesh is not supported yet");
+    const fv::FvContext& ctx = *ctx_;
+    const label nCorr = d.getOrDefault<label>("nHydrostaticCorrectors", 5);
+    // ph_rgh (MUST_READ) from the time directory "0", registered for
+    // prghTotalHydrostaticPressure.
+    phRghData_ = case_.readField("ph_rgh", "0");
+    phRgh_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, phRghData_));
+    ctx_->registry().add(*phRgh_);
+    // A restart (start time other than 0) keeps the fields as read.
+    if (std::abs(time_->value()) > 1e-15) {
+        pRghFromP();
+        return true;
+    }
+    fv::volScalarField& ph = *phRgh_;
+    const FvMeshView mv = ctx.mesh().view();
+    const fv::FvView v = ctx.view();
+    const label nf = ctx.nFaces(), ni = ctx.nInternalFaces();
+    const scalar pRef = foundationPRef_;
+    thermoPressureFrom(ph, pRef);
+    thermo_->correct();
+    rhoFromThermo();
+    for (label i = 0; i < nCorr; ++i) {
+        const fv::surfaceScalarField rhof = fv::fvc::interpolate(*rho_);
+        // phig = -rhof ghf snGrad(rho) magSf
+        fv::surfaceScalarField phig(ctx, "phig", scalar(0));
+        {
+            const auto snR = fv::fvc::snGrad(*rho_, schemes_.snGrad("snGrad(" + rho_->name() + ")"),
+                                             schemes_.grad("grad(" + rho_->name() + ")"));
+            const scalar* sr = snR.values().data();
+            const scalar* rr = rhof.values().data();
+            const scalar* gf = ghf_->values().data();
+            scalar* pg = phig.values().data();
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    pg[f] = v.active(f) > 0 ? ((-rr[f] * gf[f]) * sr[f]) * mv.magSf[f] : scalar(0);
+                });
+        }
+        constrainPressureRho(ph, phig, rhof.values().data() + ni);
+        const fv::volScalarField divPhig = fv::fvc::div(phig);
+        fv::fvScalarMatrix eqn = fv::fvm::laplacian(rhof, ph, schemes_.laplacian("laplacian(rhof," + ph.name() + ")"),
+                                                    schemes_.grad("grad(" + ph.name() + ")")) == divPhig.internal();
+        logSolve(eqn.solve(linearSolver(ph.name())), false);
+        thermoPressureFrom(ph, pRef);
+        thermo_->correct();
+        rhoFromThermo();
+        // max(ph_rgh) - min(ph_rgh) over the cells and boundary faces.
+        const std::vector<scalar> hc = ph.internal().toHost(), hb = ph.boundary().toHost();
+        scalar mx = std::numeric_limits<scalar>::lowest(), mn = std::numeric_limits<scalar>::max();
+        for (scalar x : hc) mx = std::max(mx, x), mn = std::min(mn, x);
+        for (scalar x : hb) mx = std::max(mx, x), mn = std::min(mn, x);
+        mx = parallel::max(mx);
+        mn = parallel::min(mn);
+        log_ << "Hydrostatic pressure variation " << num(mx - mn) << "\n";
+    }
+    {
+        const io::FieldData out = toFieldData(ph, phRghData_);
+        const std::string dir = case_.dataDir() + "/0/" + (case_.region().empty() ? "" : case_.region() + "/");
+        io::writeField(dir + "ph_rgh", out, "0", case_.control().writeOptions());
+    }
+    // p_rgh = ph_rgh: the cells and the patches that accept assignment
+    // (fixedValue- and mixed-derived ones ignore it).
+    fv::volScalarField& pRgh = *p_;
+    mem::copyBackendToBackend(pRgh.internal().data(), ph.internal().data(), ph.internal().size() * sizeof(scalar));
+    for (label i = 0; i < pRgh.nPatches(); ++i) {
+        const fv::PatchField<scalar>& pf = pRgh.patchField(i);
+        if (!pf.assignable() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
+        pf.assign(ph.boundary().data(), pRgh.boundary().data());
+    }
+    pRgh.updateGhosts();
+    return true;
 }
 
 // v1912 functionObjects::hydrostaticPressure::calculateAndWrite.
