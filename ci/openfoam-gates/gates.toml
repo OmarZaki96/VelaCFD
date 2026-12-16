@@ -331,6 +331,13 @@ script = "tests/utilities/snappy_hex_mesh_config_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationParForms"
+title = "OpenFOAM 13 file forms, setFields, decomposePar and reconstructPar on a Foundation case against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/foundation_par_forms_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "postprocessingUtilities"
 title = "Post-processing and miscellaneous utilities (profilingSummary, foamHelp, smapToFoam, engineCompRatio, noise, foamToTetDualMesh) validation against OpenFOAM"
 shard = "utilities"

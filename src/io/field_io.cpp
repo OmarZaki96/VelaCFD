@@ -393,7 +393,16 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
                 else
                     d.set(e->keyword(), e->stream());
             }
-            writeDictionary(s, d, 8, opts);
+            {
+                std::string text;
+                writeDictionary(text, d, 8, opts);
+                // OpenFOAM 13 writes an empty typed list in binary as
+                // "List<T> \n0\n" (the tokens come back as "List<T> 0\n()").
+                if (foundationDialect() && opts.binary)
+                    for (std::size_t at = text.find("> 0\n();"); at != std::string::npos; at = text.find("> 0\n();", at))
+                        text.replace(at, 7, "> \n0\n;");
+                s += text;
+            }
             if (p.hasValue && !p.valueInPlace) {
                 s += "        value           " +
                      fieldValueText(p.value, p.valueUniform, f.nComponents, f.className, opts) + ";\n";

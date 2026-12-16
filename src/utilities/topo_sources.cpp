@@ -16,6 +16,7 @@
 #include <regex>
 #include <stdexcept>
 
+#include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/values.hpp"
@@ -289,7 +290,9 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
                     selected[i] = 1;
                     break;
                 }
-        return std::string("Adding ") + (kind == SetKind::cell ? "cells" : "faces") + " with centre within boxes " +
+        // (OpenFOAM 13's boxToCell says "center", its boxToFace "centre".)
+        return std::string("Adding ") + (kind == SetKind::cell ? "cells" : "faces") +
+               (kind == SetKind::cell && io::foundationDialect() ? " with center within boxes " : " with centre within boxes ") +
                boxesText(boxes);
     }
     if (type == "rotatedBoxToCell") {

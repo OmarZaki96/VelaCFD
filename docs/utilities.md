@@ -270,6 +270,27 @@ the average, a second run gives the same files, OpenFOAM's reconstructPar
 gives back the original fields and OpenFOAM's icoFoam runs the decomposed
 cavity.
 
+### OpenFOAM Foundation cases
+
+On a Foundation case (the Foundation banner, `application foamRun` or
+`foamMultiRun`, or a `solver` entry in `controlDict`) both tools run as
+OpenFOAM 13's: its log (fields listed class by class in OpenFOAM's hash
+order), processor patches without `transform`, no `boundaryProcAddressing`
+(reconstructPar rebuilds it from the patch order), `constant/polyMesh/cellProc`,
+`volScalarField::Internal` fields, `prghTotalPressure`/`totalPressure` in
+OpenFOAM 13's written form, `.orig` fields decomposed under their plain name,
+and a linked `uniform/` directory (copied with `-copyUniform`). decomposePar
+also takes `-cellProc`, `-copyZero`, `-copyUniform`, `-noFields` and
+`-force`; reconstructPar `-rm`, `-noFields`, `-noLagrangian`, `-noSets` and
+`-cellProc`. Lagrangian clouds, processorCyclic patches and
+`decomposePar -fields` are refused there for now. The same cases get
+OpenFOAM 13's file forms from every utility (headers without
+`version`/`arch`, `[]` for dimensionless, typed empty lists, `List<word>`
+groups). Validated by `tests/utilities/foundation_par_forms_validation.sh`
+(gate `foundationParForms`): blockMesh, setFields and the decomposePar and
+reconstructPar options on an ASCII and a binary case, every file and log
+identical to OpenFOAM 13's (stored), with a must-fail control.
+
 ## redistributePar
 
 ```

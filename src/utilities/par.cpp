@@ -576,6 +576,12 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             std::cout << "\nNumber of processor faces = " << totalProcFaces / 2 << "\nMax number of cells = "
                       << maxCells << "\n";
         }
+        if (of13) {
+            // domainDecomposition::writeProcs: the decomposition as a labelList
+            // in the complete mesh's directory.
+            writeLabelList(fs::path(io::polyMeshDir(a.caseDir)) / "cellProc", "labelList", "cellProc", loc, cellProc,
+                           opts);
+        }
         if (hooks && hooks->meshesWritten) hooks->meshesWritten(mesh, extras, cellProc, procs);
 
         // Sets.
@@ -1441,7 +1447,10 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     std::cout << "Collecting uniform files\n";
                     // reconstructUniform copies the directory into the time
                     // directory, or as it when there is none yet.
-                    copyDir(p0 / t / "uniform", fs::is_directory(tdir, ec) ? tdir / "uniform" : tdir);
+                    const fs::path to = fs::is_directory(tdir, ec) ? tdir / "uniform" : tdir;
+                    // (A processor's uniform directory linked to the case's
+                    // own is that directory: nothing to copy.)
+                    if (!(fs::exists(to, ec) && fs::equivalent(p0 / t / "uniform", to, ec))) copyDir(p0 / t / "uniform", to);
                     std::cout << "\n";
                 }
                 if (a.rm && t != "constant") {

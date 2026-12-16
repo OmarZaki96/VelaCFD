@@ -431,19 +431,24 @@ int runSetFields(const std::vector<std::string>& args) {
         const PolyMesh& mesh = c.readMesh();
         const MeshGeometry geo = computeGeometry(mesh);
         if (dictPath.empty()) dictPath = c.dir() + "/system/setFieldsDict";
-        std::cout << "Reading setFieldsDict\n\n";
+        const bool of13 = io::foundationDialect();
+        std::cout << (of13 ? "Reading \"setFieldsDict\"\n\n" : "Reading setFieldsDict\n\n");
         const io::Dictionary dict = io::readDictionary(dictPath, c.parseOptions());
 
         SetFields sf(c, geo, start.name);
         if (dict.found("zones") || dict.found("defaultValues")) {
             setFoundationZones(dict, c, mesh, geo, sf);
-            std::cout << "\nEnd\n";
+            std::cout << (of13 ? "\nEnd\n\n" : "\nEnd\n");
             return 0;
         }
         std::cout << "Setting field default values\n";
+        // OpenFOAM 13 still reads the v1912 entries, with a note each.
+        if (of13 && dict.found("defaultFieldValues"))
+            std::cout << "    The 'defaultFieldValues' entry is deprecated, please use 'default'\n";
         if (dict.found("defaultFieldValues"))
             for (const auto& fv : readFieldValues(dict, "defaultFieldValues")) sf.apply(fv, nullptr, nullptr);
         std::cout << "\nSetting field region values\n";
+        if (of13 && dict.found("regions")) std::cout << "    The 'regions' entry is deprecated, please use 'zones'\n";
 
         TopoContext ctx;
         ctx.mesh = &mesh;
@@ -493,7 +498,7 @@ int runSetFields(const std::vector<std::string>& args) {
                     sf.apply(fv, nullptr, &selected);
             }
         }
-        std::cout << "\nEnd\n";
+        std::cout << (of13 ? "\nEnd\n\n" : "\nEnd\n");
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela setFields):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
