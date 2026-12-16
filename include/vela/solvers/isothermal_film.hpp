@@ -70,7 +70,7 @@ public:
     fv::surfaceScalarField faceForce(bool momentum);
     void removeNormal();
     void continuityErrors(bool finalIter);
-    void courantNumber(scalar& mean, scalar& max) const;
+    void courantNumber(scalar& mean, scalar& max) const override;
     void updateFilmDeltaCoeffs();
     Array<Vec3> contactForce() const;
     // filmGauss gradient of a field (cells and boundary faces).

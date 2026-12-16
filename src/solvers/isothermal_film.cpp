@@ -116,6 +116,22 @@ void gradBoundaryKernel(const FvMeshView m, label nb, const scalar* active, cons
         });
 }
 
+// alpha*rho*U, cells and boundary faces (a free function: nvcc refuses
+// device lambdas in constructors).
+void alphaRhoU(fv::volVectorField& out, const fv::volScalarField& alpha, const fv::volScalarField& rho,
+               const fv::volVectorField& U) {
+    const scalar* ai = alpha.internal().data();
+    const scalar* ab = alpha.boundary().data();
+    const scalar* ri = rho.internal().data();
+    const scalar* rb = rho.boundary().data();
+    const Vec3* ui = U.internal().data();
+    const Vec3* ub = U.boundary().data();
+    Vec3* oi = out.internal().data();
+    Vec3* ob = out.boundary().data();
+    parallel_for(out.internal().size(), VELA_LAMBDA(label c) { oi[c] = ui[c] * (ai[c] * ri[c]); });
+    parallel_for(out.boundary().size(), VELA_LAMBDA(label b) { ob[b] = ub[b] * (ab[b] * rb[b]); });
+}
+
 }  // namespace
 
 // ------------------------------------------------------------------------
@@ -171,7 +187,7 @@ IsothermalFilmSolver::IsothermalFilmSolver(const std::string& caseDir, std::ostr
         ca.gTheta = fv::options_detail::readDimensionedScalar(*cd, "gTheta");
         contactAngles_.push_back(ca);
     }
-    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+    const label nc = ctx.nCells();
     {
         const auto& patches = ctx.patches();
         std::vector<fv::PatchFieldSpec<scalar>> specs(patches.size());
@@ -213,16 +229,7 @@ IsothermalFilmSolver::IsothermalFilmSolver(const std::string& caseDir, std::ostr
             makeSurfaceField(ctx, case_.readField("alphaRhoPhi", startTimeName_)));
     } else {
         fv::volVectorField aRU(ctx, "alphaRhoU", Vec3{}, "calculated");
-        const scalar* ai = alpha_->internal().data();
-        const scalar* ab = alpha_->boundary().data();
-        const scalar* ri = rho_->internal().data();
-        const scalar* rb = rho_->boundary().data();
-        const Vec3* ui = U_->internal().data();
-        const Vec3* ub = U_->boundary().data();
-        Vec3* oi = aRU.internal().data();
-        Vec3* ob = aRU.boundary().data();
-        parallel_for(nc, VELA_LAMBDA(label c) { oi[c] = ui[c] * (ai[c] * ri[c]); });
-        parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = ub[b] * (ab[b] * rb[b]); });
+        alphaRhoU(aRU, *alpha_, *rho_, *U_);
         alphaRhoPhi_ = std::make_unique<fv::surfaceScalarField>(fv::fvc::flux(aRU));
     }
     alphaRhoPhi_->setName("alphaRhoPhi");
