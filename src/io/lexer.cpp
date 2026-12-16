@@ -3,6 +3,7 @@
 #include "vela/io/lexer.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <charconv>
 #include <cmath>
@@ -52,6 +53,11 @@ bool parseLabel(std::string_view s, std::int64_t& out) {
 // (measured with OpenFOAM v1912 on random decimals). The same reading keeps
 // mesh points, and so the geometry, identical to OpenFOAM's to the last bit,
 // which decides the TVD limiters where a field is flat.
+std::atomic<bool>& strtodScalars() {
+    static std::atomic<bool> on{false};
+    return on;
+}
+
 bool parseScalar(std::string_view s, double& out) {
     if (s.empty()) return false;
     const char* b = s.data();
@@ -62,7 +68,10 @@ bool parseScalar(std::string_view s, double& out) {
     auto res = std::from_chars(b, e, d, std::chars_format::general);
     const bool range = res.ec == std::errc::result_out_of_range;
     if (!(res.ec == std::errc() || range) || res.ptr != e) return false;
-    if constexpr (sizeof(long double) > sizeof(double)) {
+    // OpenFOAM v1912 reads through strtold, rounded again to double (a
+    // last-bit difference now and then); OpenFOAM 13 through strtod, the
+    // correctly rounded value from_chars gives too.
+    if (sizeof(long double) > sizeof(double) && !strtodScalars().load(std::memory_order_relaxed)) {
         char tmp[128];
         const std::size_t n = static_cast<std::size_t>(e - b);
         if (n < sizeof(tmp)) {
@@ -88,6 +97,8 @@ bool parseScalar(std::string_view s, double& out) {
 }
 
 }  // namespace
+
+void setStrtodScalars(bool on) { strtodScalars() = on; }
 
 // ---------------------------------------------------------------------------
 // Token

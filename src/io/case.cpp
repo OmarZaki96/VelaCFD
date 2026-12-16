@@ -239,6 +239,8 @@ void setFoundationDialect(bool on) {
     foundationFlag() = on;
     // OpenFOAM 13 computes face centres its own way (round-off).
     setFoundationGeometry(on);
+    // ... and reads numbers with strtod (v1912: strtold).
+    setStrtodScalars(on);
 }
 bool foundationDialect() { return foundationFlag(); }
 bool foundationCompressibleForms() {

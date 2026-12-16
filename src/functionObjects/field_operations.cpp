@@ -148,6 +148,10 @@ void component(label n, const Vec3* a, int c, scalar* o) {
     parallel_for(n, VELA_LAMBDA(label i) { o[i] = c == 0 ? a[i].x : (c == 1 ? a[i].y : a[i].z); });
 }
 
+void component(label n, const SymmTensor* a, int c, scalar* o) {
+    parallel_for(n, VELA_LAMBDA(label i) { o[i] = a[i][c]; });
+}
+
 // o = a (first) or o + w a.
 template <class T>
 void accumulate(label n, const T* a, scalar w, bool first, T* o) {
@@ -305,12 +309,16 @@ void FieldOperation::execute() {
                 break;
             }
             case Kind::components:
-                if (!vectorField(fields_[0])) {
+                if (vectorField(fields_[0])) {
+                    for (const char* c : {"x", "y", "z"})
+                        scalarResult(resultName_ + c, dimensionsOf(fields_[0]), "calculated");
+                } else if (ctx.registry().symmTensorField(fields_[0])) {
+                    for (const char* c : {"xx", "xy", "xz", "yy", "yz", "zz"})
+                        scalarResult(resultName_ + c, dimensionsOf(fields_[0]), "calculated");
+                } else {
                     throw std::runtime_error("function object " + name_ + ": " + fields_[0] +
-                                             " is not a vector field of this run");
+                                             " is not a vector or symmTensor field of this run");
                 }
-                for (const char* c : {"x", "y", "z"})
-                    scalarResult(resultName_ + c, dimensionsOf(fields_[0]), "calculated");
                 break;
             case Kind::add:
             case Kind::subtract:
@@ -401,6 +409,15 @@ void FieldOperation::execute() {
             if (cc) {
                 fv::volVectorField& C = *results_[0].v;
                 centres(m, nInt, C.boundary().size(), C.internal().data(), C.boundary().data(), nullptr);
+            }
+            if (!cc && !vectorField(fields_[0])) {
+                const fv::volSymmTensorField& t = *ctx.registry().symmTensorField(fields_[0]);
+                for (int c = 0; c < 6; ++c) {
+                    fv::volScalarField& r = *results_[static_cast<std::size_t>(c)].s;
+                    component(t.internal().size(), t.internal().data(), c, r.internal().data());
+                    component(t.boundary().size(), t.boundary().data(), c, r.boundary().data());
+                }
+                break;
             }
             const fv::volVectorField& v = cc ? *results_[0].v : *vectorField(fields_[0]);
             for (int c = 0; c < 3; ++c) {

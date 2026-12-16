@@ -42,6 +42,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela setAlphaField` | setAlphaField | done (planar cut faces) |
 | `vela surfaceFeatureExtract` | surfaceFeatureExtract | done (extractFromSurface; triangulated STL and OBJ) |
 | `vela surfaceFeatures` | surfaceFeatures (OpenFOAM 13) | done (STL and OBJ; not geometricTestOnly, closeness, VTK) |
+| `vela foamPostProcess` | foamPostProcess (OpenFOAM 13) | done (function objects as `vela postProcess`; OpenFOAM 13 `sets` with line sets, cell/cellPoint, raw) |
 | `vela surfaceRefineRedGreen` | surfaceRefineRedGreen | done (OBJ/STL in; OBJ, STL, STLB, VTK out) |
 | `vela foamListTimes` | foamListTimes | done (uncollated cases) |
 | `vela foamListRegions` | foamListRegions | done |
@@ -1575,6 +1576,47 @@ On the Debian/Ubuntu v1912 build, `Lambda2` hits that build's tensor product
 aliasing defect, so its output differs from VelaCFD's (which is exact).
 Validated in the `postProcess` section of
 `tests/utilities/openfoam_validation.sh`.
+
+## foamPostProcess
+
+```bash
+vela foamPostProcess [-case <dir>] -func '<name>(<args>)' | -funcs '(<name> ...)'
+                     [-time <ranges>] [-latestTime] [-noZero]
+```
+
+OpenFOAM 13's foamPostProcess: postProcess (above) on an OpenFOAM 13 case,
+with its log forms ("Time = <t>s", plural class names, the "Reading
+fields:" lists in the order of OpenFOAM 13's object hash table), numbers
+read as OpenFOAM 13 reads them, and OpenFOAM 13's face centres.
+volSymmTensorFields are read too. Boundary conditions that only a solver
+module defines (for example `tractionDisplacement`) keep the value in the
+file, as foamPostProcess without `-solver` does. A field-expression
+function (`mag`, `components`, ...) whose field is missing at a time warns
+and fails there, as OpenFOAM 13 does.
+
+The `sets` function object is OpenFOAM 13's: `lineUniform`, `lineFace`,
+`lineCell` and `lineCellFace` sets (the older names `uniform`, `face`,
+`midPoint` and `midPointAndFace` are errors in OpenFOAM 13), tracked through
+the cells' tetrahedra as OpenFOAM 13's sampledSetParticle does (segments
+where a line leaves and re-enters the mesh); `axis` x, y, z, xyz, distance
+or default (distance and x y z); `interpolationScheme` cell or cellPoint
+(OpenFOAM 13's point weights and point constraints on symmetryPlane
+patches); `setFormat raw` (one `<set>.xy` file per set and time, columns
+in the order of `fields`). A missing field is warned about and left out.
+
+Refused: other set types and formats, cellPointFace, tensor fields,
+symmTensor fields with cellPoint next to constrained patches, vector
+fields with cellPoint next to symmetry, wedge, cyclic or processor
+patches, and decomposed cases.
+
+Validated by `tests/utilities/foam_post_process_validation.sh` (gate
+`foamPostProcess`): warped 3-D and 2-D synthetic meshes, scalar, vector and
+symmTensor fields at two times, every set type, axis and interpolation,
+lines starting on and outside the boundary and a missing field, against
+stored OpenFOAM 13 output (files and logs identical); a must-fail control
+changes a line's point count. OpenFOAM 13's plateHole tutorial
+(`foamPostProcess -func graphUniform`) gives identical files and log at
+every time.
 
 ## surfaceCheck
 

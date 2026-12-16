@@ -14,4 +14,7 @@ namespace vela::utilities {
 // Arguments after "postProcess". Returns the process exit code.
 int runPostProcess(const std::vector<std::string>& args);
 
+// OpenFOAM 13's foamPostProcess: the same with OpenFOAM 13's case dialect and log.
+int runFoamPostProcess(const std::vector<std::string>& args);
+
 }  // namespace vela::utilities

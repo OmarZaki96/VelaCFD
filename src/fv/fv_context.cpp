@@ -323,11 +323,13 @@ void FieldRegistry::add(const VolField<scalar>& f) { scalars_[f.name()] = &f; }
 void FieldRegistry::add(const VolField<Vec3>& f) { vectors_[f.name()] = &f; }
 void FieldRegistry::add(const SurfaceField<scalar>& f) { surfaces_[f.name()] = &f; }
 void FieldRegistry::add(const VolField<Tensor>& f) { tensors_[f.name()] = &f; }
+void FieldRegistry::add(const VolField<SymmTensor>& f) { symmTensors_[f.name()] = &f; }
 void FieldRegistry::remove(const std::string& name) {
     scalars_.erase(name);
     vectors_.erase(name);
     surfaces_.erase(name);
     tensors_.erase(name);
+    symmTensors_.erase(name);
 }
 const VolField<scalar>* FieldRegistry::scalarField(const std::string& name) const {
     const auto it = scalars_.find(name);
@@ -344,6 +346,10 @@ const SurfaceField<scalar>* FieldRegistry::surfaceScalar(const std::string& name
 const VolField<Tensor>* FieldRegistry::tensorField(const std::string& name) const {
     const auto it = tensors_.find(name);
     return it == tensors_.end() ? nullptr : it->second;
+}
+const VolField<SymmTensor>* FieldRegistry::symmTensorField(const std::string& name) const {
+    const auto it = symmTensors_.find(name);
+    return it == symmTensors_.end() ? nullptr : it->second;
 }
 
 }  // namespace vela::fv

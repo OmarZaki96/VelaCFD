@@ -688,6 +688,27 @@ private:
     bool vtk_ = false;  // setFormat vtk (else raw)
 };
 
+// sets in OpenFOAM 13's form (sets_of13.cpp): particle-tracked line sets,
+// one raw <set>.xy file per set with a header.
+class SetsOF13 : public FunctionObject {
+public:
+    SetsOF13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "sets"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    struct Set {
+        std::string name, type, axis;
+        Vec3 start{}, end{};
+        label nPoints = 0;
+    };
+    std::shared_ptr<io::Dictionary> setsDict_;
+    std::vector<std::string> fields_;
+    std::string interp_;
+    std::vector<Set> sets_;
+};
+
 // surfaces: patch values of fields on `type patch` surfaces, written in
 // OpenFOAM's raw format (<field>_<surface>.raw, face centres and values).
 class Surfaces : public FunctionObject {

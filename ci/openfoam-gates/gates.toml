@@ -310,6 +310,13 @@ script = "tests/utilities/surface_features_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foamPostProcess"
+title = "foamPostProcess (OpenFOAM 13) sets function object against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/foam_post_process_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "postprocessingUtilities"
 title = "Post-processing and miscellaneous utilities (profilingSummary, foamHelp, smapToFoam, engineCompRatio, noise, foamToTetDualMesh) validation against OpenFOAM"
 shard = "utilities"

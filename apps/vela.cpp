@@ -483,6 +483,7 @@ void printHelp() {
               << "  surfaceOrient    orient surface triangles consistently about a point\n"
               << "  autoPatch        split the boundary into patches at feature edges\n"
               << "  postProcess      run function objects (-func/-funcs) on existing time directories\n"
+              << "  foamPostProcess  the same for OpenFOAM 13 cases (OpenFOAM 13's log)\n"
               << "  surfaceCheck     geometric and topological quality report of a surface\n"
               << "  surfaceInertia   mass, centre of mass and inertia tensor of a surface (writes axes.obj)\n"
               << "  foamFormatConvert rewrite mesh and field files in the controlDict write format\n"
@@ -1072,6 +1073,8 @@ int main(int argc, char** argv) {
         return utilities::runFoamRestoreFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "postProcess")
         return utilities::runPostProcess(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamPostProcess")
+        return utilities::runFoamPostProcess(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "refinementLevel")
         return utilities::runRefinementLevel(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "autoPatch")

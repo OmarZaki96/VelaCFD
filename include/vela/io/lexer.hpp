@@ -31,6 +31,11 @@ struct StreamFormat {
     void applyArch(const std::string& arch);
 };
 
+// Scalars read as OpenFOAM 13 reads them (strtod, correctly rounded)
+// instead of v1912's strtold rounded again to double. Set with the
+// Foundation dialect.
+void setStrtodScalars(bool on);
+
 class Lexer {
 public:
     Lexer(std::string content, std::string sourceName);
