@@ -352,6 +352,13 @@ script = "tests/utilities/set_fields13_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "transformPoints13"
+title = "transformPoints on OpenFOAM 13 cases (transformation string, point zones and sets) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/transform_points13_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationParForms"
 title = "OpenFOAM 13 file forms, setFields, decomposePar and reconstructPar on a Foundation case against stored OpenFOAM 13 output"
 shard = "utilities"

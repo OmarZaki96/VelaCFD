@@ -2321,6 +2321,17 @@ transformPoints does:
 Not supported yet: `sphericalTensor` fields with `-rotateFields`,
 `-parallel`.
 
+### OpenFOAM 13 cases
+
+On an OpenFOAM Foundation case `vela transformPoints` takes OpenFOAM 13's
+single transformation string, for example
+`vela transformPoints "translate=(1 0 0), Rx=90, scale=(2 1 1)"`, with
+`translate`, `scale`, `Rx`/`Ry`/`Rz` and `Ra` (angles in degrees) applied in
+the order given, and `-pointZone`/`-pointSet` to move only some points. The
+log and the written points are OpenFOAM 13's. Other OpenFOAM 13 options are
+refused. Gate `transformPoints13` compares log and points with stored
+OpenFOAM 13 output, with a must-fail control.
+
 ### Validation
 
 The `transformPoints` section of `tests/utilities/openfoam_validation.sh`
