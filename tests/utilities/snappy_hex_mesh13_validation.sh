@@ -44,18 +44,20 @@ logBody() {  # log -> the log from "Create time" on, timings and the work dir bl
     sed -n '/^Create time/,$p' "$1" | sed -E 's/= [0-9.e+-]+ s/= T s/' | sed "s|$WORK/|WORK/|g"
 }
 
-CASES="surface analytic surfaceSnap surfaceImplicit symmetrySnap distance analyticSnap surfaceLayers analyticLayers span tangent zones baffles boundaryPlate"
+CASES="surface analytic surfaceSnap surfaceImplicit symmetrySnap distance analyticSnap surfaceLayers analyticLayers span tangent zones baffles boundaryPlate zonedLayers"
 steps() {  # cases dir, out dir
     local d=$1 o=$2 c
     mkdir -p "$o"
     for c in $CASES; do
-        (cd "$d/$c" && "${V[@]}" blockMesh > log.blockMesh 2>&1 && "${V[@]}" snappyHexMesh > log.snappyHexMesh 2>&1)
+        (cd "$d/$c" && "${V[@]}" blockMesh > log.blockMesh 2>&1 &&
+            { [ ! -f addZones.py ] || python3 addZones.py; } && "${V[@]}" snappyHexMesh > log.snappyHexMesh 2>&1)
         python3 "$HERE/case_bundle.py" "$d/$c" "$o/$c" constant/polyMesh $( [ -d "$d/$c/0" ] && echo 0)
         logBody "$d/$c/log.snappyHexMesh" > "$o/$c.log"
     done
 }
 STEPS="surface surface.log analytic analytic.log surfaceSnap surfaceSnap.log surfaceImplicit surfaceImplicit.log symmetrySnap symmetrySnap.log distance distance.log\
-    analyticSnap analyticSnap.log surfaceLayers surfaceLayers.log analyticLayers analyticLayers.log span span.log tangent tangent.log zones zones.log baffles baffles.log boundaryPlate boundaryPlate.log"
+    analyticSnap analyticSnap.log surfaceLayers surfaceLayers.log analyticLayers analyticLayers.log span span.log tangent tangent.log zones zones.log baffles baffles.log boundaryPlate boundaryPlate.log\
+    zonedLayers zonedLayers.log"
 
 rm -rf "$WORK/cases"
 python3 "$HERE/make_snappy13_cases.py" "$WORK/cases"

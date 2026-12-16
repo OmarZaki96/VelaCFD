@@ -848,21 +848,34 @@ struct State {
     // Zone membership (-1: none) and faceZone flips.
     std::vector<label> cellZone, faceZone, pointZone;
     std::vector<char> faceFlip;
+    // OpenFOAM 13: further faceZones of a face (zone, flip), beyond
+    // faceZone (its first zone). Empty unless some face is in two zones.
+    std::vector<std::vector<std::pair<label, char> > > faceZoneExtra;
 };
 
-void zonesToLists(State& s) {
+// multi (OpenFOAM 13): a face in several faceZones keeps its first zone in
+// faceZone and the others in faceZoneExtra; else the last zone wins.
+void zonesToLists(State& s, bool multi = false) {
     const PolyMesh& m = s.mesh;
     s.cellZone.assign(static_cast<std::size_t>(m.nCells), -1);
     s.faceZone.assign(static_cast<std::size_t>(m.nFaces()), -1);
     s.faceFlip.assign(static_cast<std::size_t>(m.nFaces()), 0);
+    s.faceZoneExtra.clear();
     s.pointZone.assign(static_cast<std::size_t>(m.nPoints()), -1);
     for (std::size_t z = 0; z < s.extras.cellZones.size(); ++z)
         for (label c : s.extras.cellZones[z].labels) s.cellZone[static_cast<std::size_t>(c)] = static_cast<label>(z);
     for (std::size_t z = 0; z < s.extras.faceZones.size(); ++z) {
         const io::Zone& zn = s.extras.faceZones[z];
         for (std::size_t i = 0; i < zn.labels.size(); ++i) {
-            s.faceZone[static_cast<std::size_t>(zn.labels[i])] = static_cast<label>(z);
-            s.faceFlip[static_cast<std::size_t>(zn.labels[i])] = i < zn.flipMap.size() && zn.flipMap[i];
+            const std::size_t f = static_cast<std::size_t>(zn.labels[i]);
+            const char flip = i < zn.flipMap.size() && zn.flipMap[i];
+            if (multi && s.faceZone[f] != -1) {
+                if (s.faceZoneExtra.empty()) s.faceZoneExtra.resize(static_cast<std::size_t>(m.nFaces()));
+                s.faceZoneExtra[f].emplace_back(static_cast<label>(z), flip);
+                continue;
+            }
+            s.faceZone[f] = static_cast<label>(z);
+            s.faceFlip[f] = flip;
         }
     }
     for (std::size_t z = 0; z < s.extras.pointZones.size(); ++z)
@@ -880,12 +893,19 @@ void listsToZones(State& s) {
     for (std::size_t c = 0; c < s.cellZone.size(); ++c)
         if (s.cellZone[c] >= 0)
             s.extras.cellZones[static_cast<std::size_t>(s.cellZone[c])].labels.push_back(static_cast<label>(c));
-    for (std::size_t f = 0; f < s.faceZone.size(); ++f)
+    for (std::size_t f = 0; f < s.faceZone.size(); ++f) {
         if (s.faceZone[f] >= 0) {
             auto& z = s.extras.faceZones[static_cast<std::size_t>(s.faceZone[f])];
             z.labels.push_back(static_cast<label>(f));
             z.flipMap.push_back(s.faceFlip[f] != 0);
         }
+        if (f < s.faceZoneExtra.size())
+            for (const auto& [zi, flip] : s.faceZoneExtra[f]) {
+                auto& z = s.extras.faceZones[static_cast<std::size_t>(zi)];
+                z.labels.push_back(static_cast<label>(f));
+                z.flipMap.push_back(flip != 0);
+            }
+    }
     for (std::size_t p = 0; p < s.pointZone.size(); ++p)
         if (s.pointZone[p] >= 0)
             s.extras.pointZones[static_cast<std::size_t>(s.pointZone[p])].labels.push_back(static_cast<label>(p));
@@ -2199,6 +2219,9 @@ enum class LayerSpec { illegal, firstAndTotal, firstAndExpansion, finalAndTotal,
 struct LayerParameters {
     const io::Dictionary* dict = nullptr;
     std::vector<label> numLayers;  // per patch, -1 if none given
+    // OpenFOAM 13 mergeFaces per patch: -1 if on a meshed patch, 0 no,
+    // 1 yes (top-level default, then the patch's layer entry).
+    std::vector<int> mergeFaces;
     bool relativeSizes = false;
     LayerSpec spec = LayerSpec::illegal;
     std::vector<double> firstLayerThickness, finalLayerThickness, thickness, expansionRatio, minThickness;
@@ -2335,6 +2358,7 @@ LayerParameters readLayerParameters(const io::Dictionary& dict, const std::vecto
     lp.dict = &dict;
     const std::size_t nP = patchNames.size();
     lp.numLayers.assign(nP, -1);
+    lp.mergeFaces.assign(nP, dict.found("mergeFaces") ? (dict.get<bool>("mergeFaces") ? 1 : 0) : -1);
     lp.relativeSizes = dict.get<bool>("relativeSizes");
     lp.firstLayerThickness.assign(nP, -123);
     lp.finalLayerThickness.assign(nP, -123);
@@ -2456,6 +2480,7 @@ LayerParameters readLayerParameters(const io::Dictionary& dict, const std::vecto
                     break;
             }
             readIf("minThickness", lp.minThickness);
+            if (ld.found("mergeFaces")) lp.mergeFaces[pi] = ld.get<bool>("mergeFaces") ? 1 : 0;
         }
     }
     return lp;
@@ -3843,8 +3868,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             std::cout << "Reading \"" << shown << "\"\n\n";
         }
-        if (fs::exists(meshDir / "cellLevel") || fs::exists(meshDir / "pointLevel"))
-            io::refuse(kTool, "meshes that are already refined (cellLevel/pointLevel)");
+        // A refined mesh (cellLevel/pointLevel) only for an OpenFOAM 13
+        // run without castellation (checked once the dictionary is read).
+        const bool hasLevels = fs::exists(meshDir / "cellLevel") || fs::exists(meshDir / "pointLevel");
         // symmetryPlanePolyPatch::calcGeometry: the plane normal is the
         // average unit face normal of the mesh as read, kept through all
         // later topology changes.
@@ -5066,6 +5092,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         const io::Dictionary* fzControls = refineDict.findDict("faceZoneControls");
 
         const bool wantRefine = dict.get<bool>("castellatedMesh");
+        if (hasLevels && (!of13 || wantRefine))
+            io::refuse(kTool, "meshes that are already refined (cellLevel/pointLevel)");
         const bool wantSnap = dict.get<bool>("snap");
         const bool wantLayers = dict.get<bool>("addLayers");
         // OpenFOAM 13's layer driver differs from v1912's (not ported yet).
@@ -5081,10 +5109,31 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             io::refuse(kTool, "meshes with non-manifold boundary points");
         if (duplicateFacePairs(st.mesh) > 0) io::refuse(kTool, "meshes with baffles");
 
-        zonesToLists(st);
+        zonesToLists(st, of13);
+        // (Faces in several faceZones: only through the layer stage.)
+        if (!st.faceZoneExtra.empty() && (wantRefine || wantSnap))
+            io::refuse(kTool, "castellation or snapping on meshes with faces in more than one faceZone");
         PolyMesh& mesh = st.mesh;
         auto hexPtr = std::make_unique<HexRefinement>(mesh, true);  // polyhedra refused below
-        if (hexPtr->nProtected() > 0) io::refuse(kTool, "background meshes with cells that are not hexahedra");
+        // (A refined mesh is not refined again: its split-hex cells are fine.)
+        if (!hasLevels && hexPtr->nProtected() > 0)
+            io::refuse(kTool, "background meshes with cells that are not hexahedra");
+        // hexRef8: cellLevel and pointLevel read when present (else zero),
+        // level0Edge read when present. Nothing is refined then, so the
+        // levels stay fixed (no refinement engine).
+        std::vector<label> readCellLevel, readPointLevel;
+        if (hasLevels) {
+            readCellLevel.assign(static_cast<std::size_t>(mesh.nCells), 0);
+            readPointLevel.assign(static_cast<std::size_t>(mesh.nPoints()), 0);
+            if (fs::exists(meshDir / "cellLevel")) readCellLevel = io::readSetLabels((meshDir / "cellLevel").string());
+            if (fs::exists(meshDir / "pointLevel"))
+                readPointLevel = io::readSetLabels((meshDir / "pointLevel").string());
+            if (readCellLevel.size() != static_cast<std::size_t>(mesh.nCells) ||
+                readPointLevel.size() != static_cast<std::size_t>(mesh.nPoints()))
+                fatal("cellLevel/pointLevel sizes do not match the mesh");
+            if (fs::exists(meshDir / "level0Edge"))
+                hexPtr->setLevel0Edge(io::readDictionary((meshDir / "level0Edge").string()).get<double>("value"));
+        }
 
         // ------------------------------------------------------------ surface intersections
         // Per face the surface its cell-cell ray hits (-1: none).
@@ -5093,6 +5142,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // Cell and point levels once the engine is gone (baffles).
         bool engineOn = true;
         std::vector<label> fixedCellLevel, fixedPointLevel;
+        if (hasLevels) {
+            engineOn = false;
+            fixedCellLevel = readCellLevel;
+            fixedPointLevel = readPointLevel;
+        }
         auto curCellLevel = [&]() -> const std::vector<label>& {
             return engineOn ? hexPtr->cellLevel() : fixedCellLevel;
         };
@@ -5396,8 +5450,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 zoneSlavePatch[static_cast<std::size_t>(rs.faceZoneID)] = rs.regions[0].slavePatch;
             }
         if (of13) {
+            // OpenFOAM 13 adds no patches for the mesh's own faceZones: they
+            // are carried through the topology changes. Only a mesh that is
+            // castellated or snapped again is supported with them.
             for (const auto& z : st.extras.faceZones)
-                if (!surfaceFaceZones.count(z.name))
+                if (!surfaceFaceZones.count(z.name) && (wantRefine || wantSnap))
                     io::refuse(kTool, "OpenFOAM 13 meshes with faceZones of their own (" + z.name + ")");
         } else {
             FoamHashOrder order(128);
@@ -5432,7 +5489,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         }
         if (!mergePatchFacesOn) std::cout << "Not merging patch-faces of cell to preserve (split)hex cell shape.\n\n";
         // The engine works on the mesh with the added patches.
-        hexPtr = std::make_unique<HexRefinement>(mesh);
+        {
+            const double e0 = hexPtr->level0Edge();
+            hexPtr = std::make_unique<HexRefinement>(mesh, hasLevels);
+            if (hasLevels) hexPtr->setLevel0Edge(e0);  // the levels stay fixed
+        }
         HexRefinement& hex = *hexPtr;
 
         // ------------------------------------------------------------ refinement
@@ -6699,6 +6760,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const bool flipped = r.cellMap[static_cast<std::size_t>(r.mesh.owner[f])] != old.owner[o];
                 ff[f] = static_cast<char>(st.faceFlip[o] != flipped);
                 si[f] = surfaceIndex[o];
+            }
+            if (!st.faceZoneExtra.empty()) {
+                std::vector<std::vector<std::pair<label, char> > > fe(r.faceMap.size());
+                for (std::size_t f = 0; f < r.faceMap.size(); ++f) {
+                    const std::size_t o = static_cast<std::size_t>(r.faceMap[f]);
+                    const bool flipped = r.cellMap[static_cast<std::size_t>(r.mesh.owner[f])] != old.owner[o];
+                    for (const auto& [z, fl] : st.faceZoneExtra[o]) fe[f].emplace_back(z, (fl != 0) != flipped);
+                }
+                st.faceZoneExtra = std::move(fe);
             }
             st.cellZone = std::move(cz);
             st.faceZone = std::move(fz);
@@ -9176,7 +9246,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // by default the same as minCos.
         auto mergeFacesAndEdges = [&](const double minCos, const bool castellation,
                                       const std::vector<char>* preserve = nullptr, bool mergeSize4 = false,
-                                      double concaveCos = 2.0) {
+                                      double concaveCos = 2.0, const std::vector<int>* mergeFacesOf = nullptr) {
             if (concaveCos == 2.0) concaveCos = minCos;
             // motionSmoother::checkMesh of an undo iteration: faces in error.
             auto undoCheck = [&](label iteration, std::vector<char>& wrong) {
@@ -9245,13 +9315,33 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     for (label i = 0; i < mesh.patches[pi].size; ++i)
                         facePatch[static_cast<std::size_t>(mesh.patches[pi].start + i)] = static_cast<label>(pi);
                 std::vector<label> inserted;
+                // The patches whose faces may merge: the meshed patches, in
+                // order; OpenFOAM 13's layer phase: a labelHashSet of them
+                // with the layers' mergeFaces yes added and no removed.
+                std::vector<label> mergePatches;
                 for (const std::string& name : meshedPatches)
-                    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
-                        const Patch& pt = mesh.patches[pi];
-                        if (pt.name != name || kConstraint.count(pt.type)) continue;
-                        for (label i = 0; i < pt.size; ++i)
-                            inserted.push_back(mesh.owner[static_cast<std::size_t>(pt.start + i)]);
-                    }
+                    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
+                        if (mesh.patches[pi].name == name) mergePatches.push_back(static_cast<label>(pi));
+                if (mergeFacesOf) {
+                    std::vector<label> ins = mergePatches;
+                    for (std::size_t pi = 0; pi < mergeFacesOf->size(); ++pi)
+                        if ((*mergeFacesOf)[pi] == 1) ins.push_back(static_cast<label>(pi));
+                    std::vector<label> ordered =
+                        labelHashSetOrder(ins, 2 * static_cast<label>(mergePatches.size()), true);
+                    mergePatches.clear();
+                    for (label pi : ordered)
+                        if (static_cast<std::size_t>(pi) >= mergeFacesOf->size() ||
+                            (*mergeFacesOf)[static_cast<std::size_t>(pi)] != 0)
+                            mergePatches.push_back(pi);
+                }
+                std::vector<char> isMergePatch(mesh.patches.size(), 0);
+                for (label pi : mergePatches) isMergePatch[static_cast<std::size_t>(pi)] = 1;
+                for (label pi : mergePatches) {
+                    const Patch& pt = mesh.patches[static_cast<std::size_t>(pi)];
+                    if (kConstraint.count(pt.type)) continue;
+                    for (label i = 0; i < pt.size; ++i)
+                        inserted.push_back(mesh.owner[static_cast<std::size_t>(pt.start + i)]);
+                }
                 {
                     std::vector<char> seen(static_cast<std::size_t>(mesh.nCells), 0);
                     std::vector<label> uniq;
@@ -9313,6 +9403,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             kConstraint.count(mesh.patches[static_cast<std::size_t>(p1)].type))
                             continue;
                         if (p0 != p1) continue;
+                        // OpenFOAM 13 regioniseFaces: only faces of the
+                        // merge patches (v1912: any patch).
+                        if (of13 && !isMergePatch[static_cast<std::size_t>(p0)]) continue;
                         if (dotV3(unit(g.faceAreas[static_cast<std::size_t>(f0)]),
                                   unit(g.faceAreas[static_cast<std::size_t>(f1)])) <= minCos)
                             continue;
@@ -9885,13 +9978,21 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // points away from).
         auto createAllZoneBaffles = [&]() {
             const std::size_t nFaceZones = st.extras.faceZones.size();
-            if (nFaceZones > 0) {
+            // (OpenFOAM 13: when there are named surfaces.)
+            bool named = !of13 && nFaceZones > 0;
+            if (of13)
+                for (const RefSurface& rs : surfaces) named = named || !rs.faceZone.empty();
+            if (named) {
                 std::cout << "Converting zoned faces into baffles ...\n";
                 std::vector<label> ownPatch(static_cast<std::size_t>(mesh.nFaces()), -1), neiPatch(ownPatch);
                 std::vector<label> nBaffles(nFaceZones, 0);
                 for (label f = 0; f < mesh.nInternalFaces(); ++f) {
                     const label z = st.faceZone[static_cast<std::size_t>(f)];
-                    if (z < 0) continue;
+                    // (OpenFOAM 13: the mesh's own faceZones, without
+                    // patches, are not baffled.)
+                    if (z < 0 || static_cast<std::size_t>(z) >= zoneMasterPatch.size() ||
+                        zoneMasterPatch[static_cast<std::size_t>(z)] < 0)
+                        continue;
                     const label mp = zoneMasterPatch[static_cast<std::size_t>(z)],
                                 sp = zoneSlavePatch[static_cast<std::size_t>(z)];
                     const bool flip = st.faceFlip[static_cast<std::size_t>(f)] != 0;
@@ -11934,7 +12035,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::vector<char> preserve(static_cast<std::size_t>(mesh.nFaces()), 0);
                 for (const auto& pr : duplicateFaces(mesh))
                     preserve[static_cast<std::size_t>(pr.first)] = preserve[static_cast<std::size_t>(pr.second)] = 1;
-                mergeFacesAndEdges(minCos, false, &preserve, false, concaveCos);
+                mergeFacesAndEdges(minCos, false, &preserve, false, concaveCos, of13 ? &lp.mergeFaces : nullptr);
             }
             // Patches that get layers (coupled patches are refused earlier).
             const std::vector<label>& numLayers = lp.numLayers;
@@ -11945,9 +12046,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             // internal faces again after the snap.
             label nZoneFacesWithLayers = 0;
             for (std::size_t z = 0; z < zoneMasterPatch.size(); ++z) {
+                // (OpenFOAM 13: only internal zone faces become baffles.)
                 label nz = 0;
-                for (label f : st.faceZone)
-                    if (f == static_cast<label>(z)) ++nz;
+                const std::size_t nCount = of13 ? static_cast<std::size_t>(mesh.nInternalFaces()) : st.faceZone.size();
+                for (std::size_t f = 0; f < nCount; ++f)
+                    if (st.faceZone[f] == static_cast<label>(z)) ++nz;
                 const label mpi = zoneMasterPatch[z], spi = zoneSlavePatch[z];
                 if (mpi >= 0 && numLayers[static_cast<std::size_t>(mpi)] > 0) nZoneFacesWithLayers += nz;
                 if (spi >= 0 && numLayers[static_cast<std::size_t>(spi)] > 0) nZoneFacesWithLayers += nz;
@@ -12031,8 +12134,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                           << " illegal faces (concave, zero area or negative cell pyramid volume)\n";
             }
             // addLayers: every faceZone becomes baffles (createZoneBaffles).
+            // (OpenFOAM 13 carries the mesh's own faceZones unbaffled.)
+            auto zoneHasPatches = [&](std::size_t z) { return z < zoneMasterPatch.size() && zoneMasterPatch[z] != -1; };
             for (std::size_t z = 0; z < st.extras.faceZones.size(); ++z)
-                if (z >= zoneMasterPatch.size() || zoneMasterPatch[z] == -1)
+                if (!of13 && !zoneHasPatches(z))
                     io::refuse(kTool, "layers on meshes with faceZones that have no patches (" +
                                           st.extras.faceZones[z].name + ")");
             zoneFaceType.resize(st.extras.faceZones.size(), "internal");
@@ -12055,9 +12160,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             // Layers on one side of a faceZone only freeze the other side.
             std::vector<char> nonDupZone(st.extras.faceZones.size(), 0);
             for (std::size_t z = 0; z < st.extras.faceZones.size(); ++z) {
+                if (!zoneHasPatches(z)) continue;
                 const bool m = numLayers[static_cast<std::size_t>(zoneMasterPatch[z])] > 0;
                 const bool sl = numLayers[static_cast<std::size_t>(zoneSlavePatch[z])] > 0;
-                if (m != sl) io::refuse(kTool, "layers on one side of a faceZone only");
+                if (m != sl && !of13)  // (OpenFOAM 13 has no rule for this)
+                    io::refuse(kTool, "layers on one side of a faceZone only");
                 nonDupZone[z] = !m;
             }
             // Duplicate the layer patch points that are not manifold
@@ -12105,6 +12212,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::vector<label> edgePatchID(pp.edges.size(), -1), inflateFaceID(pp.edges.size(), -1);
             std::vector<label> edgeZoneID(pp.edges.size(), -1);
             std::vector<char> edgeFlip(pp.edges.size(), 0);
+            // OpenFOAM 13 (addPatchCellLayer ppEdgeFaceZones): a side face
+            // joins the faceZones of the other faces on its edge; not ported.
+            std::vector<char> of13EdgeZoned(pp.edges.size(), 0);
             {
                 std::vector<label> facePatch(static_cast<std::size_t>(mesh.nFaces()), -1);
                 for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
@@ -12138,6 +12248,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     const bool twoFaces = pp.edgeFaces[e].size() == 2;
                     for (label f : meshFaces) {
                         if (ppFaces.count(f)) continue;
+                        if (of13 &&
+                            (st.faceZone[static_cast<std::size_t>(f)] != -1 ||
+                             (!st.faceZoneExtra.empty() && !st.faceZoneExtra[static_cast<std::size_t>(f)].empty())))
+                            of13EdgeZoned[e] = 1;
                         const bool internal = f < mesh.nInternalFaces();
                         if (internal && !twoFaces) continue;  // useInternalFaces only for 2-face edges
                         // setFaceProps: patch and zone (flip corrected
@@ -12536,6 +12650,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::vector<double> faceRealThickness;
                 std::vector<label> faceZone;  // per new face
                 std::vector<char> faceFlip;
+                std::vector<std::vector<std::pair<label, char> > > faceZoneExtra;
             };
             Extrusion saved;
             bool haveSaved = false;
@@ -12846,6 +12961,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     if (t.own > t.nei) fatal("addPatchCellLayer: side face owner above neighbour");
                                 }
                                 faces.push_back(std::move(t));
+                                if (of13 && of13EdgeZoned[static_cast<std::size_t>(startEdge)])
+                                    io::refuse(kTool, "layers next to faceZone faces");
                                 const label ez = edgeZoneID[static_cast<std::size_t>(startEdge)];
                                 tZone.push_back(ez);
                                 tFlip.push_back(ez != -1 && !edgeFlip[static_cast<std::size_t>(startEdge)] ? 1 : 0);
@@ -12866,11 +12983,25 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     for (label& p : ex.r.pointMap) p = pointMaster[static_cast<std::size_t>(p)];
                     ex.faceZone.assign(ex.r.faceMap.size(), -1);
                     ex.faceFlip.assign(ex.r.faceMap.size(), 0);
-                    for (std::size_t i = 0; i < faces.size(); ++i) {
-                        const label nf = ex.r.reverseFaceMap[i];
-                        if (nf < 0) continue;
-                        ex.faceZone[static_cast<std::size_t>(nf)] = tZone[i];
-                        ex.faceFlip[static_cast<std::size_t>(nf)] = tFlip[i];
+                    if (of13) {
+                        // OpenFOAM 13 faceZone::topoChange: a face is in the
+                        // zones of the face it maps from (its master), flip kept.
+                        if (!st.faceZoneExtra.empty()) ex.faceZoneExtra.resize(ex.r.faceMap.size());
+                        for (std::size_t nf = 0; nf < ex.r.faceMap.size(); ++nf) {
+                            const label o = ex.r.faceMap[nf];
+                            if (o < 0) continue;
+                            ex.faceZone[nf] = st.faceZone[static_cast<std::size_t>(o)];
+                            ex.faceFlip[nf] = st.faceFlip[static_cast<std::size_t>(o)];
+                            if (!st.faceZoneExtra.empty())
+                                ex.faceZoneExtra[nf] = st.faceZoneExtra[static_cast<std::size_t>(o)];
+                        }
+                    } else {
+                        for (std::size_t i = 0; i < faces.size(); ++i) {
+                            const label nf = ex.r.reverseFaceMap[i];
+                            if (nf < 0) continue;
+                            ex.faceZone[static_cast<std::size_t>(nf)] = tZone[i];
+                            ex.faceFlip[static_cast<std::size_t>(nf)] = tFlip[i];
+                        }
                     }
                     ex.layerFaces.resize(pp.size());
                     for (std::size_t f = 0; f < pp.size(); ++f)
@@ -12987,6 +13118,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 }
                 std::vector<label> fz = saved.faceZone;
                 std::vector<char> ff = saved.faceFlip;
+                st.faceZoneExtra = saved.faceZoneExtra;
                 for (label f : r.faceMap) si.push_back(f >= 0 ? surfaceIndex[static_cast<std::size_t>(f)] : -1);
                 fixedCellLevel = std::move(cl);
                 fixedPointLevel = std::move(pl);
@@ -13130,15 +13262,20 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     applyChange(mr, {}, false);
                     std::cout << "Merged points in = " << timer.increment() << " s\n\n\n";
                 }
-                if (!st.extras.faceZones.empty()) {
-                    std::cout << "Converting baffles back into zoned faces ...\n";
-                    std::vector<std::pair<label, label> > zb;
+                std::vector<std::pair<label, label> > zb;
+                if (!st.extras.faceZones.empty())
                     for (const auto& pr : duplicateFaces(mesh)) {
                         const label z0 = st.faceZone[static_cast<std::size_t>(pr.first)];
                         if (z0 != -1 && zoneFaceType[static_cast<std::size_t>(z0)] == "internal" &&
                             z0 == st.faceZone[static_cast<std::size_t>(pr.second)])
                             zb.push_back(pr);
                     }
+                // (OpenFOAM 13: only when there are baffles, with their count.)
+                if (of13 ? !zb.empty() : !st.extras.faceZones.empty()) {
+                    if (of13)
+                        std::cout << "Converting " << zb.size() << " baffles back into zoned faces ...\n";
+                    else
+                        std::cout << "Converting baffles back into zoned faces ...\n";
                     if (!zb.empty()) {
                         TopoResult mr;
                         mergeBaffles(zb, &mr);

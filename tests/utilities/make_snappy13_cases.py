@@ -356,6 +356,43 @@ def baffles_case(root, face_type="baffle"):
           "mergeTolerance 1e-6;\n")
 
 
+ZONES_PY = """import re
+
+b = open("constant/polyMesh/boundary").read()
+m = re.search(r"ends\\s*\\{[^}]*?nFaces\\s+(\\d+);\\s*startFace\\s+(\\d+);", b)
+n, start = int(m.group(1)), int(m.group(2))
+faces = " ".join(str(start + i) for i in range(n))
+body = "".join(
+    "%s\\n{\\n    type faceZone;\\n    faceLabels List<label> %d(%s);\\n    flipMap List<bool> %d(%s);\\n}\\n"
+    % (name, n, faces, n, " ".join(flip for i in range(n))) for name, flip in (("endsA", "0"), ("endsB", "1")))
+open("constant/polyMesh/faceZones", "w").write(
+    "FoamFile\\n{\\n    format      ascii;\\n    class       faceZoneList;\\n"
+    "    location    \\"constant/polyMesh\\";\\n    object      faceZones;\\n}\\n\\n2\\n(\\n" + body + ")\\n")
+"""
+
+
+def zoned_layers_case(root):
+    """Layers only (castellatedMesh and snap off) on a patch whose faces are
+    in two faceZones (addZones.py writes them after blockMesh): OpenFOAM 13
+    keeps both, and the layer faces join the zones of their patch face."""
+    common(root, (-1, -0.9, -0.8), (1.2, 1, 0.9), (11, 10, 9))
+    with open(f"{root}/addZones.py", "w") as f:
+        f.write(ZONES_PY)
+    write(f"{root}/system/snappyHexMeshDict",
+          "#includeEtc \"caseDicts/mesh/generation/snappyHexMeshDict.cfg\"\n\n"
+          "castellatedMesh false;\nsnap            false;\naddLayers       true;\n\n"
+          "geometry\n{\n};\n\n"
+          "castellatedMeshControls\n{\n    maxLocalCells 100000;\n    maxGlobalCells 2000000;\n"
+          "    minRefinementCells 0;\n    nCellsBetweenLevels 1;\n\n    features\n    (\n    );\n\n"
+          "    refinementSurfaces\n    {\n    }\n\n    resolveFeatureAngle 30;\n\n"
+          "    refinementRegions\n    {\n    }\n\n    insidePoint (-0.71 -0.62 -0.53);\n}\n\n"
+          "snapControls\n{\n}\n\naddLayersControls\n{\n    layers\n    {\n"
+          "        ends\n        {\n            nSurfaceLayers 2;\n        }\n    }\n\n"
+          "    relativeSizes true;\n    expansionRatio 1.2;\n    finalLayerThickness 0.5;\n"
+          "    minThickness 1e-3;\n}\n\nmeshQualityControls\n{\n    #include \"meshQualityDict\"\n}\n\n"
+          "writeFlags\n(\n    layerSets\n    layerFields\n);\n\nmergeTolerance 1e-6;\n")
+
+
 def main():
     out = sys.argv[1]
     control = len(sys.argv) > 2 and sys.argv[2] == "control"
@@ -374,6 +411,7 @@ def main():
         zones_case(os.path.join(out, "zones"))
         baffles_case(os.path.join(out, "baffles"))
         baffles_case(os.path.join(out, "boundaryPlate"), "boundary")
+        zoned_layers_case(os.path.join(out, "zonedLayers"))
 
 
 if __name__ == "__main__":

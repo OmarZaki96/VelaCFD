@@ -3785,23 +3785,31 @@ triangles (v1912: when the hit points are apart). `distance` refinement
 regions take the level of the distance band of the nearest surface point. Layer
 sets are written in OpenFOAM 13's hash-table form (each label followed by
 a space), nSurfaceLayers keeps a zero internal field, and the layer table is
-printed after the layer sets and fields.
-`outsidePoints`, layers on zone faces next to other layers,
-faceZones in the background mesh and background cells that are not
+printed after the layer sets and fields. A layers-only run (castellation
+and snapping off) also takes an already refined mesh (its cellLevel and
+pointLevel kept), faces in several faceZones and faceZones of the mesh's
+own; as in OpenFOAM 13 every added face joins the zones of the face it is
+made from, faces are merged per patch as `mergeFaces` asks (OpenFOAM 13's
+per-patch layer setting), and baffles are converted back only when there
+are some. `outsidePoints`, layers on zone faces next to other layers,
+layer side faces next to faceZone faces, faceZones in a background mesh
+that is castellated or snapped and background cells that are not
 hexahedra (the DTC hull after refineMesh) are refused on OpenFOAM 13 cases
 for now. The flange, pipe, cyclone, heatedDuct, annularThermalMixer,
 iglooWithFridges, propeller (both), motorBike (3.8M points),
 motorBikeSteady, rotorDisk,
 turbineSiting, windAroundBuildings, wingMotion, cavitatingBullet,
 mixerVessel, sloshingCylinder, membrane, stackPlume and
-aeratedStirredTankMRF tutorials (castellation, snapping and layers) are
+aeratedStirredTankMRF tutorials (castellation, snapping and layers) and
+the shellAndTubeHeatExchanger tutorial (both passes, run serially) are
 identical (log and files); the `snappyHexMesh13` gate
-(`tests/utilities/snappy_hex_mesh13_validation.sh`) compares fourteen
+(`tests/utilities/snappy_hex_mesh13_validation.sh`) compares fifteen
 synthetic cases (five castellated, one with distance regions, one with span
 regions after feature refinement along mesh faces and one with cell-centre
 lines grazing a cylinder, seven snapped, one of them with symmetry patches,
 one with two zoned surfaces and two with an open zoned surface, a baffle or
-boundary plate and shell steps grown by buffer layers, two with layers) with
+boundary plate and shell steps grown by buffer layers, two with layers,
+and a layers-only run on a patch whose faces are in two faceZones) with
 stored OpenFOAM 13 output.
 
 ### Validation
