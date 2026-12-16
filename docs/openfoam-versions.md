@@ -468,7 +468,8 @@ fluid region runs OpenFOAM 13's buoyant transient `fluid` forms
 (`interpolate(rho)*flux(HbyA)`, the stored and relaxed net force, the
 pressure and density update at the end of each corrector, no pressure
 reference for a compressible gas, alphat predicted at the start of the time
-step) and the PIMPLE `hydrostaticInitialisation` start (`ph_rgh` from `0`,
+step, and dpdt starting at zero: p's old time is made by the first
+`fvc::ddt(p)`) and the PIMPLE `hydrostaticInitialisation` start (`ph_rgh` from `0`,
 `nHydrostaticCorrectors`, written back into `0`), which the
 `prghTotalHydrostaticPressure` inlet/outlet uses. Validated against OpenFOAM
 13 to 4e-11 (gate `foundationFilmBox`); the tutorial itself (with a fixed

@@ -115,8 +115,10 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
         shiftThermoPressure(pRefValue_ - cellValue(*pt_, pRefCell_));
     // createDpdt.H: fvc::ddt(p) creates p's old level. A fluid region of
     // chtMultiRegionFoam has no createDpdt.H: the level is created by the
-    // first fvc::ddt(p), in the first pressure corrector.
-    if (transient_ && region.empty()) pt0_.ensure0(pt_->internal(), pt_->boundary());
+    // first fvc::ddt(p), in the first pressure corrector; so does OpenFOAM
+    // 13's fluid module (dpdt starts at zero).
+    if (transient_ && region.empty() && !io::foundationCompressibleForms())
+        pt0_.ensure0(pt_->internal(), pt_->boundary());
     // OpenFOAM 13 isothermalFluid: netForce from the initial fields.
     if (transient_ && io::foundationCompressibleForms()) netForce_ = std::make_unique<fv::volVectorField>(pRghForce());
     reportNotices(false);
