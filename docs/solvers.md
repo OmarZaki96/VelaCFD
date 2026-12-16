@@ -202,6 +202,13 @@ Relaxation on the final PIMPLE outer iteration uses only `<name>Final`
 factors (regex keys and `default` included), so it is unrelaxed unless such
 a factor is given. This matches OpenFOAM v1912 and current OpenFOAM-dev.
 
+Steady (SIMPLE) runs whose `ddtSchemes` is not `steadyState` (for example
+`default Euler;` in rhoSimpleFoam's injectorPipe tutorial) keep the time
+derivative of the turbulence equations and of `scalarTransport`, as v1912's
+models do: with `deltaT 1` it acts as a relaxation towards the previous
+iteration's values (`rho` of compressible solvers as the previous iteration
+left it). The flow equations of the SIMPLE solvers have no time derivative.
+
 ## Moving meshes
 
 `pimpleFoam` cases with a `constant/dynamicMeshDict` that selects
@@ -1442,10 +1449,32 @@ the `PtLosses`, `force`, `moment` and `partialVolume` objectives (`force` has no
 its coefficient, `moment` does, as in v1912), `adjointLaminar` with a
 laminar primal, `adjointSpalartAllmaras` with a `SpalartAllmaras` primal
 (either wall distance method), the
-`surfacePoints`, `volumetricBSplines`, `volumetricBSplinesFI` and
-`multiple` sensitivity types with `adjointMeshMovementSolver` (`ma` is
-created as zero with fixed-value patches when the case has no `0/ma`). Other
-objectives, sensitivity types (`Bezier`, `BezierFI`, `surface`),
+`surface`, `surfacePoints`, `volumetricBSplines`, `volumetricBSplinesFI`,
+`Bezier`, `BezierFI` and `multiple` sensitivity types with `adjointMeshMovementSolver`
+(`ma` is created as zero with fixed-value patches when the case has no
+`0/ma`). The Bezier types read `optimisationDict/Bezier` (`nBezier`,
+`confineX/Y/Zmovement`) and the `dxidXj_<i>` point tensor fields of the
+start time; `BezierFI` solves `laplacian(m) = 0` for each free design
+variable (solver `m`, `dxdbSolver { iters; tolerance; }`, default 1000 and
+1e-7) with `m = dx/db` on the sensitivity patches, and both write
+`optimisation/<type>Derivatives/` one row per free design variable
+(`cp + direction*nBezier`), as v1912 does. `surface` writes the face sensitivities
+`faceSensNormal<solver>(E)SI` (and `faceSensVec`, `faceSensNormalVec` with
+`writeAllSurfaceFiles`), with the objectives' d(Sf)/dx term summed at the
+patch points and averaged back to the faces as v1912 does
+(`writeGeometricInfo` is refused). Primal field averaging
+(`solutionControls { averaging { average true; startIter N; } }`) keeps
+running means of `U`, `p`, `phi`, `nuTilda` and `nut` from iteration
+`startIter` of every primal solve (written as `<name>Mean`); the adjoint,
+the sensitivities and the printed objective (`<objective>Mean<solver>`
+file) use them, as in v1912, also in the optimisation loop, where the
+line-search merit is the mean objective. As in v1912 the scheme names then
+follow the mean field names (`div(-phiMean,Ua)`, `grad(UMean)`), so a
+case's `div(-phi,Ua)` entry no longer applies. The ATC limiter takes
+`maskType faceCells` or `pointCells` (every cell touching a point of a
+`zeroATCPatchTypes` patch) and `nSmooth` passes of v1912's localMin and
+average smoother. Other
+objectives, shape optimisation with Bezier,
 cylindrical morphing boxes, adjoint turbulence models, several
 primal solvers (multi-point runs), `adjointWallVelocityLowRe`,
 `adjointOutletVelocityFlux` and `adjointZeroInlet` are refused.

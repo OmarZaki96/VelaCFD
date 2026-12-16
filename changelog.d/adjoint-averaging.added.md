@@ -1,0 +1,1 @@
+- adjointOptimisationFoam: averaged primal fields (`averaging { average true; startIter N; }`, written as `<name>Mean`, mean objective file) in single runs and in the shape-optimisation loop, and the ATC `maskType pointCells` and `nSmooth` limiter options, as OpenFOAM v1912 runs them (the motorBike sensitivity-map and shape-optimisation tutorials).

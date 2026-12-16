@@ -437,4 +437,48 @@ void writePointField(const std::string& timeDir, const std::string& timeName, co
     io::writeFileContents(timeDir + "/" + name, out, o.compress);
 }
 
+void faceCentreAndAreaDerivatives(const std::vector<Vec3>& p, const std::vector<Vec3>& pd, Vec3& dCf, Vec3& dSf,
+                                  Vec3& dnf) {
+    const std::size_t n = p.size();
+    Vec3 fAreas, fAreas_d;
+    if (n == 3) {
+        fAreas = scalar(0.5) * cross(p[1] - p[0], p[2] - p[0]);
+        dCf = (scalar(1) / 3) * (pd[0] + pd[1] + pd[2]);
+        fAreas_d = scalar(0.5) * cross(pd[1] - pd[0], p[2] - p[0]) + scalar(0.5) * cross(p[1] - p[0], pd[2] - pd[0]);
+    } else {
+        Vec3 sumN{}, sumN_d{}, sumAc{}, sumAc_d{};
+        scalar sumA = 0, sumA_d = 0;
+        Vec3 fCentre = p[0], fCentre_d = pd[0];
+        for (std::size_t i = 1; i < n; ++i) {
+            fCentre += p[i];
+            fCentre_d += pd[i];
+        }
+        fCentre = fCentre / scalar(n);
+        fCentre_d = fCentre_d / scalar(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            const Vec3& next = p[(i + 1) % n];
+            const Vec3& next_d = pd[(i + 1) % n];
+            const Vec3 c = p[i] + next + fCentre;
+            const Vec3 c_d = pd[i] + next_d + fCentre_d;
+            const Vec3 nn = cross(next - p[i], fCentre - p[i]);
+            const Vec3 n_d = cross(next_d - pd[i], fCentre - p[i]) + cross(next - p[i], fCentre_d - pd[i]);
+            const scalar a = mag(nn);
+            if (a < scalar(1e-300)) continue;
+            const scalar a_d = dot(nn, n_d) / mag(nn);
+            sumN += nn;
+            sumN_d += n_d;
+            sumA += a;
+            sumA_d += a_d;
+            sumAc += a * c;
+            sumAc_d += a_d * c + a * c_d;
+        }
+        fAreas = scalar(0.5) * sumN;
+        dCf = (scalar(1) / 3) * (sumAc_d * sumA - sumAc * sumA_d) / sumA / sumA;
+        fAreas_d = scalar(0.5) * sumN_d;
+    }
+    const scalar ds = mag(fAreas);
+    dSf = fAreas_d;
+    dnf = fAreas_d / ds - (fAreas * dot(fAreas, fAreas_d)) / ds / ds / ds;
+}
+
 }  // namespace vela::solvers::adjoint
