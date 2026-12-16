@@ -45,6 +45,10 @@ public:
 private:
     const LduMatrix* A_ = nullptr;
     Array<scalar> rDinv_;
+    // Colour-ordered copies for precondition(): 1/D* by position and the
+    // coefficients of Coloring::diluSrc (same values, same order).
+    Array<scalar> rDinvPos_;
+    Array<scalar> diluValues_;
 };
 
 // Multicolour Gauss-Seidel sweeps on A x = b (in place).

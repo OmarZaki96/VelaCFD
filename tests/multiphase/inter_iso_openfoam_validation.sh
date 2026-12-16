@@ -482,6 +482,29 @@ cases+=("standingWave 0.3 laminar rho")
 # The codes agree to 9e-10 in U at 0.3 s (the slosh grows round-off).
 tol[standingWave]=1e-8
 
+# The weirOverflow tutorial (kEpsilon, pressureInletOutletVelocity
+# atmosphere, cells of very different sizes): 5 fixed steps of 1e-3 s from
+# its setFields start. v1912's Debian build writes the symmTensor & vector
+# product into the vector in odd cells (the aliasing defect, see
+# tests/solvers/potential_check.py); without the emulation U differs by 2e-3
+# in alternate air cells from step 1, with it the codes agree to 2e-12.
+c="$WORK/weirOverflow"
+rm -rf "${c:?}"
+cp -r "$TUT/$APP/weirOverflow" "$c"
+chmod -R u+w "$c"
+(
+    cd "$c" && rm -rf 0 && cp -r 0.orig 0 && of blockMesh > log.blockMesh 2>&1 &&
+        cp 0/alpha.water.orig 0/alpha.water && of setFields > log.setFields 2>&1 && rm -f log.*
+) || { echo "weirOverflow set-up failed"; exit 1; }
+converged "$c"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry endTime -set 0.005 "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 5 "$c/system/controlDict"
+fd -entry writePrecision -set 15 "$c/system/controlDict"
+cases+=("weirOverflow 0.005 RAS rho")
+aliased[weirOverflow]=1
+
 # --- run and compare -----------------------------------------------------------
 t=1e-9
 fail=0

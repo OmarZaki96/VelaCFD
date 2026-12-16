@@ -185,15 +185,19 @@ void marshakKernel(label n, label start, label bstart, const FvMeshView m, const
 }
 
 // G equation, negated: -laplacian(gamma, G) + a G = 4 e sigma T^4 + E.
-void gSourceKernel(fv::fvScalarMatrix& eqn, const scalar* T, scalar a, scalar e, scalar E, scalar sigma) {
+void gSourceKernel(fv::fvScalarMatrix& eqn, const scalar* T, scalar a, scalar e, scalar E, scalar sigma,
+                   const scalar* aDisp = nullptr, const scalar* EDisp = nullptr) {
     const fv::FvView v = eqn.context().view();
     scalar* diag = eqn.ldu().diag().data();
     scalar* src = eqn.source().data();
     parallel_for(
         eqn.context().nCells(), VELA_LAMBDA(label c) {
             const scalar T2 = T[c] * T[c];
-            diag[c] += v.m.V[c] * a;
-            src[c] += v.m.V[c] * (scalar(4) * (e * sigma * (T2 * T2)) + E);
+            // a = aCont + aDisp, E = ECont + EDisp (cloud absorption).
+            const scalar ac = aDisp ? a + aDisp[c] : a;
+            const scalar Ec = EDisp ? E + EDisp[c] : E;
+            diag[c] += v.m.V[c] * ac;
+            src[c] += v.m.V[c] * (scalar(4) * (e * sigma * (T2 * T2)) + Ec);
         });
 }
 
@@ -339,12 +343,15 @@ public:
         return out;
     }
     const fv::volScalarField& qr() const override { return *qr_; }
+    const std::vector<std::string>& cloudNames() const override { return cloudNames_; }
+    const fv::volScalarField* incidentRadiation() const override { return G_.get(); }
     const fv::volScalarField* G() const override { return G_.get(); }
 
 protected:
     void calculate(bool finalIter) override;
 
 private:
+    std::vector<std::string> cloudNames_;
     struct Wall {
         label patch = -1;
         scalar emissivity = 1;
@@ -377,15 +384,37 @@ P1::P1(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes
        thermo::FluidThermo& thermo, std::ostream& log, const io::Dictionary& dict, long long solverFreq)
     : Radiation(solverFreq), ctx_(ctx), case_(c), schemes_(schemes), thermo_(thermo), log_(log) {
     sigma_ = static_cast<scalar>(stefanBoltzmann());
-    // Absorption and emission.
+    // Absorption and emission: constantAbsorptionEmission,
+    // multiBandAbsorptionEmission, or binaryAbsorptionEmission of
+    // constantAbsorptionEmission (model1) and cloudAbsorptionEmission (model2).
     std::size_t nBands = 1;
     const std::string ae = dict.getOrDefault<std::string>("absorptionEmissionModel", "none");
-    if (ae == "constantAbsorptionEmission") {
-        const io::Dictionary* coeffs = dict.findDict("constantAbsorptionEmissionCoeffs");
+    const auto readConstant = [&](const io::Dictionary& d) {
+        const io::Dictionary* coeffs = d.findDict("constantAbsorptionEmissionCoeffs");
         if (!coeffs) throw std::runtime_error("radiationProperties: constantAbsorptionEmissionCoeffs not found");
         a_ = fv::options_detail::readDimensionedScalar(*coeffs, "absorptivity");
         e_ = fv::options_detail::readDimensionedScalar(*coeffs, "emissivity");
         E_ = fv::options_detail::readDimensionedScalar(*coeffs, "E");
+    };
+    const auto readClouds = [&](const io::Dictionary& d, const std::string& key) {
+        const io::Dictionary* coeffs = d.findDict(key);
+        if (!coeffs) throw std::runtime_error("radiationProperties: " + key + " not found");
+        return coeffs->get<std::vector<std::string>>("cloudNames");
+    };
+    if (ae == "constantAbsorptionEmission") {
+        readConstant(dict);
+    } else if (ae == "binaryAbsorptionEmission") {
+        const io::Dictionary* b = dict.findDict("binaryAbsorptionEmissionCoeffs");
+        if (!b) throw std::runtime_error("radiationProperties: binaryAbsorptionEmissionCoeffs not found");
+        const io::Dictionary& m1 = b->subDict("model1");
+        const io::Dictionary& m2 = b->subDict("model2");
+        const std::string t1 = m1.get<std::string>("absorptionEmissionModel");
+        const std::string t2 = m2.get<std::string>("absorptionEmissionModel");
+        if (t1 != "constantAbsorptionEmission" || t2 != "cloudAbsorptionEmission")
+            io::refuse("radiation", "binaryAbsorptionEmission of " + t1 + " and " + t2 +
+                                        " (constantAbsorptionEmission and cloudAbsorptionEmission are supported)");
+        readConstant(m1);
+        cloudNames_ = readClouds(m2, "cloudAbsorptionEmissionCoeffs");
     } else if (ae == "multiBandAbsorptionEmission") {
         // P1 takes band 0: a = absorptivity[0], e = emissivity[0], E = 0.
         const io::Dictionary* coeffs = dict.findDict("multiBandAbsorptionEmissionCoeffs");
@@ -407,11 +436,20 @@ P1::P1(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes
         EC_ = Array<scalar>(ctx.nCells());
     } else {
         io::refuse("radiation", "absorptionEmissionModel " + ae +
-                                    " with P1 (constantAbsorptionEmission, multiBandAbsorptionEmission and "
-                                    "greyMeanAbsorptionEmission are supported)");
+                                    " with P1 (constantAbsorptionEmission, multiBandAbsorptionEmission, "
+                                    "greyMeanAbsorptionEmission, and binaryAbsorptionEmission of "
+                                    "constantAbsorptionEmission and cloudAbsorptionEmission are supported)");
     }
+    // cloudScatter: v1912's ThermoCloud::sigmap() multiplies a zero field,
+    // so no scattering; the clouds still take part (their radiation sums).
+    const bool cloudScatter = dict.getOrDefault<std::string>("scatterModel", "none") == "cloudScatter";
+    if (cloudScatter)
+        for (const std::string& n : readClouds(dict, "cloudScatterCoeffs"))
+            if (std::find(cloudNames_.begin(), cloudNames_.end(), n) == cloudNames_.end()) cloudNames_.push_back(n);
     // gammaRad = 1/(3 a + sigmaEff + a0), a0 = ROOTVSMALL.
-    const double sigmaEff = readScatter(dict);
+    if (greyMean_ && !cloudNames_.empty())
+        io::refuse("radiation", "greyMeanAbsorptionEmission with cloudScatter is not supported yet");
+    const double sigmaEff = cloudScatter ? 0.0 : readScatter(dict);
     sigmaEff_ = sigmaEff;
     gamma_ = static_cast<scalar>(1.0 / (3.0 * static_cast<double>(a_) + sigmaEff + 1e-150));
     gammaField_ = std::make_unique<fv::volScalarField>(ctx, "gammaRad", gamma_, "calculated");
@@ -477,6 +515,17 @@ P1::P1(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes
     solver_ = linalg::makeSolver(fv::solverControls(io::solverDict(c.fvSolution(), "G")));
 }
 
+// a = aCont + aDisp per cell (the boundary keeps aCont: the clouds' ap()
+// is zero there), gammaRad = 1/(3a + sigmaEff + a0).
+void dispersedAbsorptionKernel(label n, scalar a0, const scalar* aD, scalar* ac, scalar* gc) {
+    parallel_for(
+        n, VELA_LAMBDA(label c) {
+            const scalar a = a0 + aD[c];
+            ac[c] = a;
+            gc[c] = scalar(1) / ((scalar(3) * a + scalar(0)) + scalar(1e-150));
+        });
+}
+
 const scalar* P1::emission() const {
     if (Qdot_)
         scaleKernel(ctx_.nCells(), Qdot_->internal().data(), Ehrr_, EC_.data());
@@ -513,13 +562,17 @@ void P1::calculate(bool finalIter) {
                       mp.refGrad().data(), mp.valueFraction().data(), gammaB);
     }
     const fv::FvSchemes& schemes = schemes_;
+    const scalar* aD = aDisp_ ? aDisp_->data() : nullptr;
+    const scalar* ED = EDisp_ ? EDisp_->data() : nullptr;
+    if (aD)
+        dispersedAbsorptionKernel(ctx_.nCells(), a_, aD, aField_->internal().data(), gammaField_->internal().data());
     fv::fvScalarMatrix GEqn =
         fv::fvm::laplacian(*gammaField_, *G_, schemes.laplacian("laplacian(gammaRad,G)"), schemes.grad("grad(G)"));
     GEqn.negate();
     if (greyMean_)
         gSourceCellKernel(GEqn, T.internal().data(), aField_->internal().data(), emission(), sigma_);
     else
-        gSourceKernel(GEqn, T.internal().data(), a_, e_, E_, sigma_);
+        gSourceKernel(GEqn, T.internal().data(), a_, e_, E_, sigma_, aD, ED);
     if (finalIter && !solverFinal_)
         solverFinal_ = linalg::makeSolver(fv::solverControls(io::solverDict(case_.fvSolution(), "GFinal")));
     logSolve(GEqn.solve(finalIter ? *solverFinal_ : *solver_), log_, std::max(1, case_.control().writePrecision));

@@ -13,5 +13,6 @@ compile_commands.json
 # Case outputs
 *.log
 processor*/
+!tests/lagrangian/data/foundationClouds/*/processor*/
 postProcessing/
 __pycache__/

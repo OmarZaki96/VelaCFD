@@ -307,8 +307,11 @@ def compare_dat(vela, ref, rtol, name):
     # whose concentrations are below the chemistry solvers' tolerances.
     rates = name.endswith("SpecieReactionRates.dat")
     floor = 0.0
-    if rates:
-        floor = 1e-12 * max([abs(v) for _, items in rr for k, v in items[1:] if k == "num"] + [0.0])
+    # Probes: the same floor, for rows that are round-off around zero (Curle
+    # at the first step, where p's old time is a copy of the current value).
+    probes = "/probes/" in name.replace("\\", "/")
+    if rates or probes:
+        floor = 1e-12 * max([abs(v) for _, items in rr for k, v in items[1:] if k == "num" and abs(v) < 1e299] + [0.0])
         rv = [(t, [("word", str(int(items[0][1])))] + items[1:]) for t, items in rv]
         rr = [(t, [("word", str(int(items[0][1])))] + items[1:]) for t, items in rr]
     for (tv, iv), (tr, ir) in zip(rv, rr):

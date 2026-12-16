@@ -96,10 +96,12 @@ public:
     // movingMesh: the solver moves the mesh of a dynamicMeshDict
     // (rhoPimpleFoam).
     // premixed: XiFoam (heheuPsiThermo, which the others refuse).
+    // buoyantLts: a buoyant solver with local time stepping (reactingParcelFoam,
+    // rhoReactingBuoyantFoam).
     CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                        bool buoyant = false, const std::string& region = "", bool rhoIO = true, bool movingMesh = false,
                        bool premixed = false, bool overset = false, bool engineMesh = false,
-                       bool crankNicolsonMotion = false);
+                       bool crankNicolsonMotion = false, bool buoyantLts = false);
     ~CompressibleSolver() override;
 
     thermo::FluidThermo& thermo() { return *thermo_; }
@@ -145,6 +147,8 @@ public:
     // taken implicitly as SuSp(S/rho, rho), each null when absent.
     const scalar* continuitySource_ = nullptr;
     const scalar* continuitySuSp_ = nullptr;
+    // reactingParcelFoam's rhoEqn: fvOptions(rho) (scalarSemiImplicitSource).
+    bool continuityRhoOptions_ = false;
     // OpenFOAM 13 form of continuitySuSp_: Sp(neg(S) S/rho, rho) + pos0(S) S.
     bool continuitySemi13_ = false;
     // OpenFOAM 13 fvModels with continuity sources that follow the flux
@@ -177,7 +181,9 @@ public:
     void compressibleContinuityErrors();
     // thermo.correctRho(psi*p - psip0, rhoMin, rhoMax) with the
     // thermodynamic pressure.
-    void correctThermoRho(const fv::volScalarField& psip0);
+    // thermo.correctRho(psi*p - psip0) (clipped to rhoMin/rhoMax), or with
+    // twoPart thermo.rho() -= psip0 then += psi*p (unclipped).
+    void correctThermoRho(const fv::volScalarField& psip0, bool clip = true, bool twoPart = false);
     // dpdt = fvc::ddt(p) of the thermodynamic pressure (if thermo.dpdt()).
     void updateDpdt();
     // Transient part of the pressure equation of the solved pressure p_:
@@ -243,6 +249,14 @@ public:
     // setRDeltaT.H): rDeltaT per cell from the local Courant number
     // (maxCo, maxDeltaT; transonic: also the psi flux), smoothed and damped.
     void setRDeltaT();
+    // Copies rDeltaT_ into the registered rDeltaT field (boundary = owner
+    // value) and its face interpolate.
+    void publishRDeltaT();
+    // Local time stepping of the species solvers: reactingFoam's
+    // setRDeltaT.H (flow, Qdot with alphaTemp < 1, species with alphaY < 1;
+    // also rhoReactingBuoyantFoam), or with parcel set reactingParcelFoam's
+    // (flow and |hsTrans/(V deltaT) + Qdot|; hsTrans may be null).
+    void setRDeltaTReacting(bool parcel, const scalar* hsTrans);
     // Crank-Nicolson restart state: written ddt0 fields, read back on a restart.
     void appendCrankNicolsonMaps(std::vector<io::FieldData>& data) const;
     void readCrankNicolsonMaps();
