@@ -473,6 +473,23 @@ x component of the boundary's diagonal coefficients for every component
 directions are solved too. Other coupled solvers (`PBiCICG`, smoothers),
 scalar fields, and meshes with cyclic or processor patches are refused.
 
+### Cached gradients (`cache`)
+
+fvSolution's `cache { grad(U); }` (OpenFOAM `solution::cache`) is honoured
+for gradients in the single-region solvers: `fvc::grad` of a listed field
+stores its result and returns it again while the field keeps the event
+number it was computed at, as v1912's `gradScheme::grad` does. A field's
+event number changes when it is set or its boundary evaluated
+(`correctBoundaryConditions`, `setInternal`), but not in the coefficient
+update of matrix assembly, which v1912's `fvMatrix` constructor makes with
+the event number kept. This matters where a condition changes its values in
+that update: `pressureInletOutletVelocity` evaluates there, so in the
+DTCHull tutorial the momentum equation's `grad(U)` is the one the turbulence
+model cached in `validate()`, with the atmosphere's file values. Moving
+meshes always recompute (v1912 deletes the cached field while the mesh
+changes); `active false` turns caching off. Multi-region solvers still
+recompute every gradient.
+
 ## GPU-motivated differences from OpenFOAM
 
 These change iteration counts slightly but not the converged solution:

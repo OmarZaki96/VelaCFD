@@ -586,8 +586,9 @@ void PrghTotalHydrostaticPressurePatchField::updateCoeffs(const PatchUpdateArgs&
 
 // --------------------------------------------------------- prghPressure
 namespace {
-PatchFieldSpec<scalar> prghPressureSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s, bool total) {
-    const char* type = total ? "prghTotalPressure" : "prghPressure";
+PatchFieldSpec<scalar> prghPressureSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s, bool total,
+                                        bool entrainment) {
+    const char* type = entrainment ? "prghEntrainmentPressure" : total ? "prghTotalPressure" : "prghPressure";
     const char* key = total ? "p0" : "p";
     const io::Dictionary& d = *needDict(ctx, patchi, s.dict, type);
     if (!d.found(key)) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs " + key);
@@ -610,15 +611,35 @@ void prghTotalPressureKernel(const FvMeshView m, label start, label n, const sca
                 (p0[i] - ((scalar(0.5) * rho[i]) * in) * magSqr(U[i])) - rho[i] * (dot(g, m.Cf[start + i]) - ghRef);
         });
 }
+
+// OpenFOAM 13 entrainmentPressure under PrghPressure: p0 + rho K with
+// K = 0.5 negPart(Un) |Un|, then - rho (g.Cf - ghRef).
+void prghEntrainmentPressureKernel(const FvMeshView m, label start, label n, const scalar* p0, const scalar* rho,
+                                   const scalar* phi, Vec3 g, scalar ghRef, scalar* out) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar un = phi[i] / m.magSf[start + i];
+            const scalar k = scalar(0.5) * (un < 0 ? un : scalar(0)) * (un < 0 ? -un : un);
+            const scalar pd = p0[i] + rho[i] * k;
+            out[i] = pd - rho[i] * (dot(g, m.Cf[start + i]) - ghRef);
+        });
+}
 }  // namespace
 
 PrghPressurePatchField::PrghPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec,
-                                               bool total)
-    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, prghPressureSpec(ctx, patchi, spec, total),
-                              total ? "prghTotalPressure" : "prghPressure"),
-      total_(total) {
-    toDevice(p_, readPatchValues<scalar>(*spec.dict, total ? "p0" : "p", size_), size_);
+                                               bool total, bool entrainment)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue,
+                              prghPressureSpec(ctx, patchi, spec, total || entrainment, entrainment),
+                              entrainment ? "prghEntrainmentPressure" : total ? "prghTotalPressure" : "prghPressure"),
+      total_(total), entrainment_(entrainment) {
+    toDevice(p_, readPatchValues<scalar>(*spec.dict, total || entrainment ? "p0" : "p", size_), size_);
     rhoName_ = word(*spec.dict, "rho", "rho");
+    if (entrainment) {
+        phiName_ = word(*spec.dict, "phi", "phi");
+        if (spec.dict->found("psi") && word(*spec.dict, "psi", "none") != "none")
+            throw std::runtime_error("patch " + patchName(ctx, patchi) +
+                                     ": prghEntrainmentPressure with psi (high-speed form) is not implemented yet");
+    }
     if (total) {
         UName_ = word(*spec.dict, "U", "U");
         phiName_ = word(*spec.dict, "phi", "phi");
@@ -633,6 +654,12 @@ void PrghPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
                                  " needs a solver with gravity (p_rgh)");
     // Until the solver registers the density the condition keeps its value.
     if (!r.scalarField(rhoName_)) return;
+    if (entrainment_) {
+        prghEntrainmentPressureKernel(ctx_.mesh().view(), start_, size_, p_.data(), patchValues(rhoName_),
+                                      patchFlux(args, phiName_), r.gravity(), static_cast<scalar>(r.ghRef()),
+                                      refValue().data());
+        return;
+    }
     if (total_) {
         prghTotalPressureKernel(ctx_.mesh().view(), start_, size_, p_.data(), patchValues(rhoName_),
                                 patchFlux(args, phiName_), patchVectorValues(UName_), r.gravity(),

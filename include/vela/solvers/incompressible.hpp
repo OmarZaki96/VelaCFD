@@ -46,6 +46,10 @@ class FluidThermo;
 class Chemistry;
 }  // namespace vela::thermo
 
+namespace vela::lagrangian {
+struct ImplicitPackingData;
+}
+
 namespace vela::solvers {
 
 class LaplacianMotion;
@@ -181,6 +185,8 @@ struct PressureCorrectorOptions {
     // limits applied after the continuity equation.
     bool parcelPRgh = false;
     const scalar* Srho = nullptr;
+    // ... and fvOptions(psi, p_rgh, rho.name()) (scalarSemiImplicitSource).
+    bool rhoOptions = false;
     // OpenFOAM 13 massSource fvModels: each cell's mass rate (kg/s, not
     // divided by the volume), added with Srho (null: none).
     const scalar* Smass = nullptr;
@@ -195,6 +201,18 @@ struct PressureCorrectorOptions {
     // the pressure solution, Srho added after the laplacian, no pressure
     // limits, and the "rho min/max" log line.
     bool sprayP = false;
+    // coalChemistryFoam's pEqn.H: sprayFoam's without the density clipping
+    // and relaxation, the trailing p.relax and the "rho min/max" line.
+    bool coalP = false;
+    // simpleReactingParcelFoam's pEqn.H (steady): psip0, Srho after the
+    // laplacian, no flux adjustment or reference level, then p.relax,
+    // thermo.correctRho(psi*p - psip0) (unclipped), continuity errors, U,
+    // rho = thermo.rho() clipped to rhoMin / rhoMax and relaxed, and the
+    // "p min/max" log line.
+    bool simpleParcel = false;
+    // simpleCoalParcelFoam's pEqn.H: simpleParcel's with thermo.rho() -=
+    // psi*p before and += psi*p after the solution instead of correctRho.
+    bool simpleCoal = false;
 };
 
 // Validation only: VELA_EMULATE_V1912_ALIASING=1 reproduces a defect of the
@@ -284,6 +302,11 @@ public:
     virtual ~IncompressibleSolver();
 
     // Runs the time / iteration loop to the end. Returns 0 on success.
+    // MPPIC clouds (DPMFoam, MPPICInterFoam): the finite-volume part of the
+    // implicit packing model (PackingModels::Implicit), with the carrier
+    // density rhoc. Public for nvcc device lambdas.
+    void mppicImplicitPacking(lagrangian::ImplicitPackingData& d, const fv::volScalarField& rhoc,
+                              const std::string& cloudName);
     virtual int run() = 0;
 
     // Public only because it holds extended __device__ lambdas (nvcc
@@ -377,6 +400,8 @@ public:
     // Logs the continuity errors of phi (continuityErrs.H), unless
     // logContinuityErrors_ is off (solvers whose pEqn.H does not include it).
     void continuityErrors();
+    // The continuity errors printed after CorrectPhi (DPMDyMFoam: its own).
+    virtual void correctPhiContinuityErrors() { continuityErrors(); }
     bool logContinuityErrors_ = true;
 
     void storeOldTimes();
@@ -602,6 +627,10 @@ protected:
         bool readP = true;
         // phi is written with U (boundaryFoam's phi is never written).
         bool writePhi = true;
+        // Moving meshes: write Uf (solvers without a mesh-face velocity do not).
+        bool writeUf = true;
+        // The file name of the mesh-face velocity (DPMDyMFoam: Ucf).
+        std::string ufName = "Uf";
         // The solved velocity field (SRF solvers: Urel).
         std::string velocityName = "U";
         // The derived solver creates the momentum transport model itself
@@ -640,6 +669,8 @@ protected:
     // Further scalar fields for function objects and boundary conditions
     // (T, rho, alpha, ...).
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
+    // porousSimpleFoam's porosityProperties zones (forces' porosity).
+    virtual std::vector<const fv::FvOption*> porosityZones() const { return {}; }
     // Further face-flux fields for function objects (rhoPhi).
     virtual const fv::surfaceScalarField* findExtraSurfaceField(const std::string& /*name*/) const { return nullptr; }
     // The phaseForces function object's fields of one phase (reacting
@@ -706,6 +737,11 @@ protected:
     // models of Euler-Lagrange solvers are never validated (nut keeps its
     // file values until the first correct).
     void createTurbulence(fv::volVectorField* Uturb = nullptr, bool validate = true);
+    // The model's field-name suffix (ModelContext::solverSuffix) and the flux
+    // name of the momentum convection scheme, div(<name>,U): set by the
+    // adjoint optimisation's primal solvers with useSolverNameForFields.
+    std::string turbulenceSuffix_;
+    std::string momentumPhiName_ = "phi";
 
     // ---- moving mesh (see the public methods) ----
     std::unique_ptr<fv::MeshMotion> motion_;
@@ -738,6 +774,7 @@ protected:
     // The compressible solvers keep the face momentum rhoUf in Uf_ (created
     // by the solver once rho exists, written as rhoUf).
     bool momentumUf_ = false;
+    bool ddtUKnown_ = false, ddtUBackward_ = false;  // ddt(U) scheme (moving meshes); none: Euler
     bool writeFaceVelocity_ = true;  // Uf/rhoUf written (not by rhoCentralDyMFoam)
     Array<scalar> meshPhi_;  // swept volume / deltaT per face
     // fvc::meshPhi(U) with a Crank-Nicolson ddt(U) (OpenFOAM's
@@ -972,6 +1009,11 @@ public:
     PorousSimpleSolver(const std::string& caseDir, std::ostream& log);
     ~PorousSimpleSolver() override;
     void addMomentumResistance(fv::fvVectorMatrix& UEqn) override;
+    std::vector<const fv::FvOption*> porosityZones() const override {
+        std::vector<const fv::FvOption*> out;
+        for (const auto& z : zones_) out.push_back(z.get());
+        return out;
+    }
 
 private:
     std::vector<std::unique_ptr<io::Dictionary>> zoneDicts_;

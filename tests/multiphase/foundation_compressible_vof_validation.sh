@@ -26,12 +26,24 @@
 #                 1e-3 differences after 13 steps when its own pressure
 #                 tolerance changes from 1e-14 to 1e-15, from pos(alpha) in
 #                 the pressure equation on 1e-22 phase fractions.)
+#   moving        perfectFluid in a tank that rocks about the z axis
+#                 (solidBody oscillatingRotatingMotion, movingWallVelocity
+#                 walls), correctPhi off: OpenFOAM 13's mesh-motion forms
+#                 (relative fluxes, the mesh flux in the phases'
+#                 compressibility, absolute fluxes in the energy
+#                 equation), 2 steps. The rotated points agree with
+#                 OpenFOAM 13's to round-off (4e-16), which the
+#                 pressurised bubble amplifies to 5e-10 in U after 2 steps
+#                 (about tenfold per step), so the case is compared to
+#                 MOVING_TOL. (With correctPhi VelaCFD is 5e-9 off OpenFOAM
+#                 13 per step, not yet explained.)
 # Must-fail controls: `bound` compared with the perfectFluid run at the same
-# time, and the liquid with a constant sigma 0.07 against the liquid
-# reference, must FAIL.
+# time, the liquid with a constant sigma 0.07 against the liquid reference
+# and the moving tank rocking 1% further against the moving reference must
+# FAIL.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, setFields, foamRun)
-# rewrites the stored reference.
+# rewrites the stored reference (REF_CASES="name ..." only those cases).
 #
 # Usage: tests/multiphase/foundation_compressible_vof_validation.sh <build-dir> [work-dir]
 
@@ -49,6 +61,7 @@ TOL=${VELA_CVOF_TOL:-1e-9}
 # The liquid case: OpenFOAM 13 against itself with its pressure tolerance
 # changed from 1e-14 to 1e-15 differs by 1.2e-9 in U after this one step.
 LIQUID_TOL=${VELA_CVOF_LIQUID_TOL:-5e-9}
+MOVING_TOL=${VELA_CVOF_MOVING_TOL:-5e-9}
 COMPARED="T U p_rgh alpha.water rho"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
@@ -339,6 +352,26 @@ EOF
     } > "$c/0/p_rgh"
 }
 
+addMotion() {  # dir
+    { header dictionary dynamicMeshDict
+      cat <<'EOF'
+mover
+{
+    type motionSolver;
+    libs ("libfvMotionSolvers.so");
+    motionSolver solidBody;
+    cellZone all;
+    solidBodyMotionFunction oscillatingRotatingMotion;
+    origin (0.5 1 0);
+    amplitude (0 0 2);
+    omega 20;
+}
+EOF
+    } > "$1/constant/dynamicMeshDict"
+    sed -i 's/nNonOrthogonalCorrectors 0; }/nNonOrthogonalCorrectors 0; correctPhi no; }/' "$1/system/fvSolution"
+    sed -i 's/walls { type noSlip; }/walls { type movingWallVelocity; value uniform (0 0 0); }/' "$1/0/U"
+}
+
 addBound() {  # dir
     { header dictionary fvConstraints
       echo "boundp { type bound; field p; min 1e5; }"
@@ -351,6 +384,7 @@ CASES=(
     "bound perfectFluid 20 40 0.0005 5 no bound"
     "liquid liquid 40 80 0.0001 1 no"
     "adaptive liquid 40 80 0.002 0.001 yes"
+    "moving perfectFluid 20 40 0.0002 2 no motion"
 )
 # VoFCavitation cases: name model endTime
 CAV_CASES=(
@@ -360,7 +394,7 @@ CAV_CASES=(
 )
 endTimeOf() {
     case $1 in
-        perfectFluid) echo 0.001 ;; bound) echo 0.0005 ;; liquid) echo 0.0001 ;; adaptive) echo 0.002 ;;
+        perfectFluid) echo 0.001 ;; bound) echo 0.0005 ;; moving) echo 0.0002 ;; liquid) echo 0.0001 ;; adaptive) echo 0.002 ;;
         cavSchnerrSauer) echo 1e-07 ;; cav*) echo 5e-08 ;;
     esac
 }
@@ -374,6 +408,7 @@ setUp() {  # name -> $WORK/<name>
         rm -rf "${WORK:?}/$name"
         makeCase "$WORK/$name" "$water" "$nx" "$ny" "$et" "$wi" "$adj"
         [ "$b" = bound ] && addBound "$WORK/$name"
+        [ "$b" = motion ] && addMotion "$WORK/$name"
         return 0
     done
     local model
@@ -392,8 +427,9 @@ deltaTs() {  # log -> the deltaT values, one per line
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF"
-    for name in perfectFluid bound liquid adaptive cavSchnerrSauer cavKunz cavMerkle; do
+    if [ -z "${REF_CASES:-}" ]; then rm -rf "${REF:?}"; fi
+    mkdir -p "$REF"
+    for name in ${REF_CASES:-perfectFluid bound liquid adaptive cavSchnerrSauer cavKunz cavMerkle moving}; do
         setUp "$name"
         c=$WORK/$name
         (cd "$c" && blockMesh > log.blockMesh 2>&1 && { [ ! -f system/setFieldsDict ] || setFields > log.setFields 2>&1; } &&
@@ -404,6 +440,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         if [ "$name" = adaptive ]; then
             deltaTs "$c/log.foamRun" > "$REF/$name/deltaT"
         else
+            rm -rf "${REF:?}/$name"; mkdir -p "$REF/$name"
             for f in $(fieldsOf "$name"); do gzip -9 -c "$c/$et/$f" > "$REF/$name/$f.gz"; done
         fi
     done
@@ -434,10 +471,10 @@ compare() {  # label vela-time-dir ref-name [tol]
     fi
 }
 
-for name in perfectFluid bound liquid cavSchnerrSauer cavKunz cavMerkle; do
+for name in perfectFluid bound liquid cavSchnerrSauer cavKunz cavMerkle moving; do
     setUp "$name"
     runVela "$name"
-    tol=$TOL; [ "$name" = liquid ] && tol=$LIQUID_TOL
+    tol=$TOL; [ "$name" = liquid ] && tol=$LIQUID_TOL; [ "$name" = moving ] && tol=$MOVING_TOL
     compare "$name" "$WORK/$name/$(endTimeOf "$name")" "$name" "$tol" || fail=1
 done
 
@@ -469,6 +506,18 @@ if python3 "$FIELDS" "$WORK/bound/0.0005" "$WORK/perfectFluid/0.0005" "$TOL" p_r
     echo "must-fail control PASSED: the comparison cannot see the bound constraint"; fail=1
 else
     echo "PASS must-fail control (bound vs no bound)"
+fi
+
+# Must-fail control: the tank rocking 1% further (amplitude 2 -> 2.02
+# degrees) must not match the reference.
+rm -rf "$WORK/movingControl"; cp -r "$WORK/moving" "$WORK/movingControl"; rm -rf "$WORK/movingControl/0.0002"
+sed -i 's/amplitude (0 0 2);/amplitude (0 0 2.02);/' "$WORK/movingControl/constant/dynamicMeshDict"
+(cd "$WORK/movingControl" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for movingControl"; exit 1; }
+if compare "control (moving, amplitude 2.02)" "$WORK/movingControl/0.0002" moving "$MOVING_TOL" > "$WORK/movingControl/compare.log" 2>&1; then
+    cat "$WORK/movingControl/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the mesh motion"; fail=1
+else
+    echo "PASS must-fail control (moving, amplitude 2.02)"
 fi
 
 # Must-fail control: the Schnerr-Sauer vaporisation coefficient Cv 1 -> 1.01

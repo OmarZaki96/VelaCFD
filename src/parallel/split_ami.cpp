@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/parallel/split_ami.hpp"
 
+#include <array>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -146,6 +147,7 @@ GatheredAmiPair gatherAmiPair(const PolyMesh& mesh, const MeshGeometry& g, label
     globalA.assign(static_cast<std::size_t>(nr), 0);
     globalB.assign(static_cast<std::size_t>(nr), 0);
     pm.faceOffsets.push_back(0);
+    std::map<std::array<double, 3>, label> pointIndex;
     auto addFaces = [&](std::size_t half) {
         for (int r = 0; r < nr; ++r) {
             if (half < 2) (half ? globalB : globalA)[r] = static_cast<label>(owner.size());
@@ -157,9 +159,14 @@ GatheredAmiPair gatherAmiPair(const PolyMesh& mesh, const MeshGeometry& g, label
                 const FaceRecord& fr = all[k];
                 if (h == half) {
                     for (long long v = 0; v < fr.nPoints; ++v) {
-                        pm.faceVertices.push_back(static_cast<label>(pm.points.size()));
-                        pm.points.push_back(Vec3{scalar(allPts[q + 3 * v]), scalar(allPts[q + 3 * v + 1]),
-                                                 scalar(allPts[q + 3 * v + 2])});
+                        // Points shared by faces of different processes are
+                        // merged (identical coordinates), so the gathered
+                        // patches keep their edge connectivity (the AMI walk
+                        // follows face neighbours).
+                        const std::array<double, 3> x{allPts[q + 3 * v], allPts[q + 3 * v + 1], allPts[q + 3 * v + 2]};
+                        const auto [it, added] = pointIndex.emplace(x, static_cast<label>(pm.points.size()));
+                        if (added) pm.points.push_back(Vec3{scalar(x[0]), scalar(x[1]), scalar(x[2])});
+                        pm.faceVertices.push_back(it->second);
                     }
                     pm.faceOffsets.push_back(static_cast<label>(pm.faceVertices.size()));
                     pm.owner.push_back(static_cast<label>(owner.size()));

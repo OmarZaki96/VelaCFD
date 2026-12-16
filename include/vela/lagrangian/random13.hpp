@@ -25,7 +25,20 @@ namespace vela::lagrangian {
 
 class Random13 {
 public:
-    explicit Random13(std::uint64_t seed = 0) : x_((seed << 16) + 0x330EULL) {}
+    // A non-global generator: in a decomposed run the seed is offset by
+    // (UINT64_MAX/nProcs)*myProcNo (randomGenerator::seed::x(false)).
+    explicit Random13(std::uint64_t seed = 0) : x_(((seed + procOffset()) << 16) + 0x330EULL) {}
+
+    // The offset of this processor's seeds (set once when the run is
+    // decomposed; 0 in serial).
+    static std::uint64_t& procOffset() {
+        static std::uint64_t offset = 0;
+        return offset;
+    }
+    static void setProcessor(int rank, int nProcs) {
+        procOffset() =
+            nProcs > 1 ? (UINT64_MAX / static_cast<std::uint64_t>(nProcs)) * static_cast<std::uint64_t>(rank) : 0;
+    }
 
     std::uint64_t sample() {
         x_ = (kA * x_ + kC) % kM;

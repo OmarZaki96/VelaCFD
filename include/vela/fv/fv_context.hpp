@@ -101,6 +101,23 @@ public:
 
 class FieldRegistry {
 public:
+    // fvSolution's cache dictionary (OpenFOAM solution::cache): names of
+    // results kept between uses; fvc::grad honours grad(<field>) entries.
+    void setCachedNames(std::set<std::string> names) {
+        cachedNames_ = std::move(names);
+        gradCache_.clear();
+    }
+    bool cached(const std::string& name) const { return cachedNames_.count(name) != 0; }
+    struct CachedGrad {
+        const void* field = nullptr;
+        long long eventNo = 0;
+        int kind = 0;
+        bool cellLimited = false;
+        double limitCoeff = 1;
+        std::shared_ptr<const void> grad;
+    };
+    std::map<std::string, CachedGrad>& gradCache() { return gradCache_; }
+
     void setTime(double t) { time_ = t; }
     double time() const { return time_; }
     // Time step data for conditions that expose it (codedFixedValue).
@@ -264,6 +281,8 @@ public:
     const std::string& startTimeName() const { return startTimeName_; }
 
 private:
+    std::set<std::string> cachedNames_;
+    std::map<std::string, CachedGrad> gradCache_;
     MappedFluxFn mappedFlux_;
     std::map<std::string, std::shared_ptr<RegistryObject>> objects_;
     const PolyMesh* polyMesh_ = nullptr;

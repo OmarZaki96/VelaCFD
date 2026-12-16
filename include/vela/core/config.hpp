@@ -20,6 +20,8 @@
 #define VELA_HD __host__ __device__
 #define VELA_DEVICE __device__
 #define VELA_LAMBDA [=] __device__
+// A kernel that may also run on the host (mem::HostScope).
+#define VELA_HD_LAMBDA [=] __host__ __device__
 // A device helper kept out of line: CUDA 12.6's device compiler never
 // finishes kernels that inline many "pointer ? a : b" helpers (the local
 // time stepping 1/deltaT of the Euler solvers); 12.9 is unaffected.
@@ -28,6 +30,7 @@
 #define VELA_HD
 #define VELA_DEVICE
 #define VELA_LAMBDA [=]
+#define VELA_HD_LAMBDA [=]
 #define VELA_NOINLINE
 #endif
 

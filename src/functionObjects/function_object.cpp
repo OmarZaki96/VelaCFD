@@ -19,7 +19,9 @@
 #include <stdexcept>
 
 #include "types.hpp"
+#include "vela/fv/fv_options.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/parallel/comm.hpp"
 
@@ -249,6 +251,14 @@ DatFile& FunctionObject::file(const std::string& fileName, const std::string& ex
     return ref;
 }
 
+std::vector<const fv::FvOption*> Host::porosityModels() const {
+    std::vector<const fv::FvOption*> out;
+    if (const fv::FvOptions* o = caseOptions()) {
+        for (const auto& opt : o->options()) out.push_back(opt.get());
+    }
+    return out;
+}
+
 bool FunctionObject::isPattern(const std::string& name) {
     return name.find_first_of(".*+?|()[]{}^$\\") != std::string::npos;
 }
@@ -380,12 +390,39 @@ struct FunctionObjectList::Item {
     std::unique_ptr<FunctionObject> fo;
     TimeControl executeControl, writeControl;
     double timeStart = -1e300, timeEnd = 1e300;
+    // v1912 timeControl: controlMode time, trigger, timeOrTrigger or
+    // timeAndTrigger (read when triggerStart is given).
+    enum class Mode { time, trigger, timeOrTrigger, timeAndTrigger } mode = Mode::time;
+    long long triggerStart = std::numeric_limits<int>::max(), triggerEnd = std::numeric_limits<int>::max();
+    bool active(double t, long long triggeri) const {
+        const bool inTime = !(t < timeStart || t > timeEnd);
+        const bool inTrigger = triggeri >= triggerStart && triggeri <= triggerEnd;
+        switch (mode) {
+            case Mode::trigger:
+                return inTrigger;
+            case Mode::timeOrTrigger:
+                return inTime || inTrigger;
+            case Mode::timeAndTrigger:
+                return inTime && inTrigger;
+            default:
+                return inTime;
+        }
+    }
 };
 
 FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& controlDict) : host_(host) {
     const io::Dictionary* functions = controlDict.findDict("functions");
     if (!functions) return;
     const std::string file = controlDict.sourceName();
+    // The trigger index of a restart (v1912 keeps it in the state dictionary).
+    {
+        const std::string state =
+            host.caseRef().dataDir() + "/" + host.startTimeName() + "/uniform/functionObjects/functionObjectProperties";
+        if (std::filesystem::exists(state)) {
+            const io::Dictionary sd = io::readDictionary(state);
+            if (label ti = 0; sd.readIfPresent("triggerIndex", ti)) host_.triggerIndex = ti;
+        }
+    }
     for (const io::Entry* e : functions->entries()) {
         e->markUsed();
         if (!e->isDict()) {
@@ -432,6 +469,23 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
         item->writeControl.toTime(host_);
         if (d.readIfPresent("timeStart", item->timeStart)) item->timeStart = host_.userTimeToTime(item->timeStart);
         if (d.readIfPresent("timeEnd", item->timeEnd)) item->timeEnd = host_.userTimeToTime(item->timeEnd);
+        if (label ts = 0; d.readIfPresent("triggerStart", ts)) {
+            item->triggerStart = ts;
+            if (label te = 0; d.readIfPresent("triggerEnd", te)) item->triggerEnd = te;
+            const std::string m = d.get<std::string>("controlMode");
+            if (m == "time") {
+                item->mode = Item::Mode::time;
+            } else if (m == "trigger") {
+                item->mode = Item::Mode::trigger;
+            } else if (m == "timeOrTrigger") {
+                item->mode = Item::Mode::timeOrTrigger;
+            } else if (m == "timeAndTrigger") {
+                item->mode = Item::Mode::timeAndTrigger;
+            } else {
+                throw std::runtime_error(d.path() + "/controlMode: " + m +
+                                         " (time, trigger, timeOrTrigger or timeAndTrigger)");
+            }
+        }
         host_.functionObjectsByName[item->fo->name()] = item->fo.get();
         items_.push_back(std::move(item));
     }
@@ -440,6 +494,7 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
 FunctionObjectList::~FunctionObjectList() {
     host_.functionObjectScalars.clear();
     host_.functionObjectVectors.clear();
+    host_.functionObjectSymmTensors.clear();
     host_.functionObjectDimensions.clear();
     host_.functionObjectSurfaces.clear();
     host_.functionObjectsByName.clear();
@@ -449,7 +504,9 @@ FunctionObjectList::~FunctionObjectList() {
 void FunctionObjectList::execute() {
     const double t = host_.time();
     for (auto& it : items_) {
-        if (t < it->timeStart || t > it->timeEnd) continue;
+        // The trigger index can change during the loop (runTimeControl's
+        // setTrigger), as in v1912.
+        if (!it->active(t, host_.triggerIndex)) continue;
         if (it->executeControl.check(host_)) it->fo->execute();
         if (it->writeControl.check(host_)) it->fo->write();
     }
@@ -459,6 +516,8 @@ void FunctionObjectList::execute() {
 
 void FunctionObjectList::writeState() const {
     std::string body;
+    if (host_.triggerIndex != std::numeric_limits<int>::min())
+        body = "triggerIndex    " + std::to_string(host_.triggerIndex) + ";\n";
     for (const auto& it : items_) {
         const std::string e = it->fo->stateEntry();
         if (e.empty()) continue;
@@ -515,6 +574,7 @@ void FunctionObjectList::releaseMesh() {
     // Fields the objects published are gone with the old mesh.
     host_.functionObjectScalars.clear();
     host_.functionObjectVectors.clear();
+    host_.functionObjectSymmTensors.clear();
 }
 
 void FunctionObjectList::attachMesh(const std::vector<io::FieldData>& mapped) {
