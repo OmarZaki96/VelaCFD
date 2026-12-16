@@ -366,6 +366,13 @@ script = "tests/utilities/extrude_mesh13_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "subsetMesh13"
+title = "subsetMesh -noFields on OpenFOAM 13 cases (subsetMeshDict zone generator, -cellZone, -cellSet, overwrite default) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/subset_mesh13_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationParForms"
 title = "OpenFOAM 13 file forms, setFields, decomposePar and reconstructPar on a Foundation case against stored OpenFOAM 13 output"
 shard = "utilities"

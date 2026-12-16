@@ -739,6 +739,18 @@ volume fields of the start time on them, as OpenFOAM's subsetMesh does:
 Not supported yet: `-region`, `-zone`, `-patches`, `-time`, surface and
 point fields.
 
+### OpenFOAM 13 cases
+
+On an OpenFOAM Foundation case `vela subsetMesh` takes OpenFOAM 13's
+options: the cells come from `-cellZone`, `-cellSet` or
+`system/subsetMeshDict` (`zone` a zone generator or a zone name, and an
+optional `patch` for the exposed faces); the mesh is overwritten unless
+`-noOverwrite`; the exposed faces go to an `internal` patch
+oldInternalFaces. Only `-noFields` runs are supported yet. Gate
+`subsetMesh13` compares log and mesh with stored OpenFOAM 13 output; the
+damBreak3D, floatingObject and both potentialFreeSurface oscillating box
+tutorial runs are identical.
+
 ### Validation
 
 The `subsetMesh` section of `tests/utilities/openfoam_validation.sh` runs

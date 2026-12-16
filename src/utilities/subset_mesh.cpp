@@ -34,6 +34,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/utilities/create_zones.hpp"
 
 namespace vela::utilities {
 
@@ -146,10 +147,30 @@ io::FieldData subsetPointField(io::FieldData f, const std::string& cls, const Po
 int runSubsetMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".", setName, exposedPatch, resultTime;
     bool overwrite = false;
+    // OpenFOAM 13: no positional cellSet; -cellSet/-cellZone or
+    // system/subsetMeshDict (a zone generator), overwrite by default.
+    const bool of13 = io::foundationDialect();
+    bool noFields = false, deprecatedOverwrite = false;
+    std::string dictArg, zoneArg;
+    if (of13) overwrite = true;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
-            if (s == "-case" && i + 1 < argv.size()) {
+            if (of13 && s == "-noFields") {
+                noFields = true;
+            } else if (of13 && s == "-noOverwrite") {
+                overwrite = false;
+            } else if (of13 && s == "-overwrite") {
+                deprecatedOverwrite = true;
+            } else if (of13 && s == "-dict" && i + 1 < argv.size()) {
+                dictArg = argv[++i];
+            } else if (of13 && s == "-cellZone" && i + 1 < argv.size()) {
+                zoneArg = argv[++i];
+            } else if (of13 && s == "-cellSet" && i + 1 < argv.size()) {
+                setName = argv[++i];
+            } else if (of13 && !s.empty() && s[0] != '-') {
+                throw std::runtime_error("unexpected argument " + s + " (vela subsetMesh -help)");
+            } else if (s == "-case" && i + 1 < argv.size()) {
                 caseDir = argv[++i];
             } else if (s == "-patch" && i + 1 < argv.size()) {
                 exposedPatch = argv[++i];
@@ -173,7 +194,8 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
                 throw std::runtime_error("unexpected argument " + s + " (vela subsetMesh -help)");
             }
         }
-        if (setName.empty()) throw std::runtime_error("missing the cellSet name (vela subsetMesh -help)");
+        if (setName.empty() && !of13) throw std::runtime_error("missing the cellSet name (vela subsetMesh -help)");
+        if (of13 && !noFields) io::refuse("subsetMesh", "subsetting fields on an OpenFOAM 13 case (use -noFields)");
         const fs::path root(caseDir);
         const io::ControlDict control = io::readControlDict(caseDir);
         io::WriteOptions wo = control.writeOptions();
@@ -183,8 +205,13 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
         if (!io::listTimes(caseDir).empty() && control.startFrom != "startTime")
             start = io::startTimeDir(caseDir, control);
         std::cout << "Create time\n\n";
-        printOptimisationSwitches(control, "subsetMesh");
+        if (of13)
+            printTimeDefaults(caseDir);
+        else
+            printOptimisationSwitches(control, "subsetMesh");
         std::cout << "Create mesh for time = " << start.name << "\n\n";
+        if (deprecatedOverwrite)
+            std::cout << "Deprecated option 'overwrite' specified, this is now the default behaviour\n\n";
 
         const std::string pmDir = io::polyMeshDir(caseDir);
         io::MeshExtras extras;
@@ -196,20 +223,80 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
             for (std::size_t q = 0; q < mesh.patches.size(); ++q)
                 if (mesh.patches[q].name == exposedPatch) exposedIndex = static_cast<label>(q);
             if (exposedIndex < 0) throw std::runtime_error("cannot find patch " + exposedPatch + " (-patch)");
-            std::cout << "Adding exposed internal faces to existing patch \"" << exposedPatch << "\"\n\n";
+            if (of13)
+                std::cout << "Adding exposed internal faces to patch " << exposedPatch << "\n\n";
+            else
+                std::cout << "Adding exposed internal faces to existing patch \"" << exposedPatch << "\"\n\n";
+        } else if (of13) {
+            std::cout << "Adding exposed internal faces to a patch called \"oldInternalFaces\" (created if necessary)\n\n";
         } else {
             std::cout << "Adding exposed internal faces to patch \"oldInternalFaces\" (created if necessary)\n\n";
         }
+        for (const char* f : {"cellLevel", "pointLevel", "level0Edge", "refinementHistory"})
+            if (of13 && (fs::exists(fs::path(pmDir) / f) || fs::exists(fs::path(pmDir) / (std::string(f) + ".gz"))))
+                io::refuse("subsetMesh", std::string("refinement data (") + f + ") on an OpenFOAM 13 case");
 
-        const fs::path setPath = fs::path(pmDir) / "sets" / setName;
-        if (!fs::exists(setPath) && !fs::exists(setPath.string() + ".gz"))
-            throw std::runtime_error("cannot find cellSet " + setPath.string());
-        std::cout << "Using cellSet " << setName << "\n\n";
         std::vector<char> keep(static_cast<std::size_t>(nCells), 0);
-        for (label c : io::readSetLabels(setPath.string())) {
-            if (c < 0 || c >= nCells)
-                throw std::runtime_error(setPath.string() + ": cell " + std::to_string(c) + " out of range");
-            keep[static_cast<std::size_t>(c)] = 1;
+        auto zoneCells = [&](const std::string& z) {
+            for (const io::Zone& cz : extras.cellZones)
+                if (cz.name == z) {
+                    for (label c : cz.labels) keep[static_cast<std::size_t>(c)] = 1;
+                    return;
+                }
+            throw std::runtime_error("cannot find cellZone " + z);
+        };
+        if (of13 && !zoneArg.empty()) {
+            std::cout << "Selecting cellZone " << zoneArg << "\n\n";
+            zoneCells(zoneArg);
+        } else if (of13 && setName.empty()) {
+            // systemDict("subsetMeshDict"): -dict names a file in system/
+            // when it is a plain name, else a path from the case.
+            std::string shown = "subsetMeshDict";
+            fs::path dictPath = root / "system" / "subsetMeshDict";
+            if (!dictArg.empty()) {
+                const fs::path given(dictArg);
+                const fs::path probe = given.is_absolute() ? given : root / given;
+                shown = dictArg;
+                if (fs::is_directory(probe)) {
+                    shown = (given / "subsetMeshDict").string();
+                    dictPath = probe / "subsetMeshDict";
+                } else {
+                    dictPath = given.has_parent_path() || given.is_absolute() ? probe : root / "system" / given;
+                }
+            }
+            std::cout << "Reading \"" << shown << "\"\n\n";
+            io::ParseOptions po;
+            po.caseDir = caseDir;
+            const io::Dictionary dict = io::readDictionary(dictPath.string(), po);
+            if (exposedIndex < 0 && dict.found("patch")) {
+                const std::string pn = dict.get<std::string>("patch");
+                for (std::size_t q = 0; q < mesh.patches.size(); ++q)
+                    if (mesh.patches[q].name == pn) exposedIndex = static_cast<label>(q);
+                if (exposedIndex < 0) throw std::runtime_error("cannot find patch " + pn + " (subsetMeshDict)");
+                exposedPatch = pn;
+            }
+            if (const io::Dictionary* zd = dict.findDict("zone")) {
+                io::MeshExtras scratch = extras;
+                const GeneratedZone gz =
+                    generateZone(mesh, scratch, "zone", *zd, caseDir, "cell",
+                                 writeOptionalEntries(caseDir) ? "system/subsetMeshDict/zone" : "");
+                std::cout << "Selecting cellZone zone of type " << gz.type << "\n";
+                for (label c : gz.cells) keep[static_cast<std::size_t>(c)] = 1;
+            } else {
+                const std::string z = dict.get<std::string>("zone");
+                std::cout << "Selecting cellZone " << z << "\n";
+                zoneCells(z);
+            }
+        } else {
+            const fs::path setPath = fs::path(pmDir) / "sets" / setName;
+            if (!fs::exists(setPath) && !fs::exists(setPath.string() + ".gz"))
+                throw std::runtime_error("cannot find cellSet " + setPath.string());
+            std::cout << (of13 ? "Selecting cellSet " : "Using cellSet ") << setName << "\n\n";
+            for (label c : io::readSetLabels(setPath.string())) {
+                if (c < 0 || c >= nCells)
+                    throw std::runtime_error(setPath.string() + ": cell " + std::to_string(c) + " out of range");
+                keep[static_cast<std::size_t>(c)] = 1;
+            }
         }
 
         MeshSubset sub;
@@ -238,10 +325,11 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
                 }
             }
         }
-        if (nUncoupled > 0)
+        if (nUncoupled > 0 && of13) io::refuse("subsetMesh", "uncoupling cyclic faces on an OpenFOAM 13 case");
+        if (!of13 && nUncoupled > 0)
             std::cout << "Uncoupled " << nUncoupled
                       << " faces on coupled patches. (processorPolyPatch, cyclicPolyPatch)\n";
-        std::cout << "Subset " << sub.cellMap.size() << " of " << nCells << " cells\n\n";
+        if (!of13) std::cout << "Subset " << sub.cellMap.size() << " of " << nCells << " cells\n\n";
 
         // Boundary faces patch by patch; internal faces with one kept cell
         // ("exposed") go, pointing out of it, to the end of the -patch patch
@@ -276,16 +364,18 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
         }
         if (exposedIndex < 0) {
             SubsetPatch sp;
+            // (OpenFOAM 13: an `internal` patch.)
+            const std::string ptype = of13 ? "internal" : "empty";
             sp.patch.name = "oldInternalFaces";
-            sp.patch.type = "empty";
+            sp.patch.type = ptype;
             sp.patch.start = static_cast<label>(faces.size());
             faces.insert(faces.end(), exposed.begin(), exposed.end());
             sp.patch.size = static_cast<label>(faces.size()) - sp.patch.start;
             sp.info.name = sp.patch.name;
             sp.info.type = sp.patch.type;
-            sp.info.groups = {"empty"};
-            sp.info.dict.setText("type", "empty");
-            sp.info.dict.setText("inGroups", "1(empty)");
+            sp.info.groups = {ptype};
+            sp.info.dict.setText("type", ptype);
+            sp.info.dict.setText("inGroups", (of13 ? "List<word> 1(" : "1(") + ptype + ")");
             sub.patches.push_back(sp);
         }
         finishSubset(mesh, extras, sub);
@@ -309,6 +399,15 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
             location = outTime + "/polyMesh";
         }
 
+        if (of13) {
+            // -noFields: the mesh alone (zones with it, no empty zone files,
+            // sets left as they are).
+            io::MeshExtras ox = outExtras;
+            std::cout << "Writing mesh to \"" << location << "\"\n";
+            io::writePolyMesh(out, outMeshDir.string(), wo, &ox, location);
+            std::cout << "End\n\n";
+            return 0;
+        }
         // Fields of the start time.
         std::vector<std::pair<std::string, io::FieldData>> fields;
         const fs::path tdir = root / start.name;
