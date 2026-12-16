@@ -4669,7 +4669,7 @@ void TwoPhaseEulerSolver::correctPhaseTurbulence(bool final) {
         }
         ph.turbulence->correctViscosity();
         if (!mixture_.on) {
-            ph.turbulence->correct(final);
+            if (!ph.turbulence->frozen()) ph.turbulence->correct(final);
             // EddyDiffusivity::correctNut updates alphat with nut.
             correctEnergyTransport(i);
         }

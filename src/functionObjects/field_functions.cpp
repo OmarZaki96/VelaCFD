@@ -672,6 +672,17 @@ std::vector<T> Probes::sample(const fv::VolField<T>& f) const {
     return gatherToHost<T>(deviceCells_, f.internal().data());
 }
 
+std::vector<scalar> Probes::sample(const std::vector<scalar>& cells, const std::vector<scalar>& boundary) const {
+    std::vector<scalar> out(points_.size(), scalar(0));
+    const std::vector<scalar> points = cellPoint_ ? cellPoint_->pointValues(cells, boundary) : std::vector<scalar>{};
+    for (std::size_t k = 0; k < points_.size(); ++k) {
+        if (cells_[k] < 0) continue;
+        out[k] = cellPoint_ ? CellPointInterpolation::interpolate(weights_[k], cells, points)
+                            : cells[static_cast<std::size_t>(cells_[k])];
+    }
+    return out;
+}
+
 void Probes::write() {
     // OpenFOAM probes::movePoints: with fixedLocations the cells holding the
     // points are found again on the moved mesh.
@@ -752,8 +763,6 @@ ThermoCoupleProbes::ThermoCoupleProbes(Host& host, std::string name, const io::D
     : Probes(host, std::move(name), dict) {
     if (!host.thermo())
         io::refuse("functionObjects", dict.path() + ": thermoCoupleProbes needs a compressible (thermo) solver");
-    if (cellPoint_)
-        io::refuse("functionObjects", dict.path() + ": thermoCoupleProbes with interpolationScheme cellPoint");
     rho_ = dict.get<double>("rho");
     Cp_ = dict.get<double>("Cp");
     d_ = dict.get<double>("d");
@@ -817,15 +826,24 @@ void ThermoCoupleProbes::advance() {
         throw std::runtime_error("function object " + name_ + ": radiation field " + radiationField_ + " not found");
     const fv::volScalarField* rhoF = host_.rho();
     if (!rhoF) throw std::runtime_error("function object " + name_ + ": no density field");
-    const auto Tf = sample(th.T()), mu = sample(th.mu()), alpha = sample(th.alpha()), g = sample(*G),
-               rho = sample(*rhoF);
+    const auto Tf = sample(th.T()), mu = sample(th.mu()), g = sample(*G), rho = sample(*rhoF);
     const auto U = sample(host_.U());
-    const std::vector<scalar> CpCells = th.CpCells().toHost();
+    // kappa = Cp alpha and Cp sampled like the other fields (cell value, or
+    // cellPoint from cell and boundary values), as OpenFOAM v1912 samples
+    // thermo.kappa() and thermo.Cp().
+    Array<scalar> CpC, CpB;
+    th.Cp(CpC, CpB);
+    const std::vector<scalar> cpCells = CpC.toHost(), cpBnd = CpB.toHost();
+    const std::vector<scalar> aCells = th.alpha().internalToHost(), aBnd = th.alpha().boundaryToHost();
+    std::vector<scalar> kCells(cpCells.size()), kBnd(cpBnd.size());
+    for (std::size_t i = 0; i < kCells.size(); ++i) kCells[i] = cpCells[i] * aCells[i];
+    for (std::size_t i = 0; i < kBnd.size(); ++i) kBnd[i] = cpBnd[i] * aBnd[i];
+    const std::vector<scalar> Cp = sample(cpCells, cpBnd), kap = sample(kCells, kBnd);
     for (std::size_t k = 0; k < Tc_.size(); ++k) {
         if (cells_[k] < 0) continue;
-        const double cp = CpCells[static_cast<std::size_t>(cells_[k])];
-        const double kappa = cp * alpha[k];
-        const double Pr = cp * mu[k] / kappa;
+        const double cp = Cp[k];
+        const double kappa = kap[k];
+        const double Pr = std::max(1e-150, cp * mu[k] / kappa);
         const double magU = std::sqrt(double(U[k].x) * U[k].x + double(U[k].y) * U[k].y + double(U[k].z) * U[k].z);
         const double Re = rho[k] * magU * d_ / mu[k];
         const double Nu = 2 + (0.4 * std::sqrt(Re) + 0.06 * std::pow(Re, 2.0 / 3.0)) * std::pow(Pr, 0.4);

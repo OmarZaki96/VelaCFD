@@ -251,6 +251,7 @@ public:
         return out;
     }
     const fv::volScalarField& qr() const override { return *qr_; }
+    const fv::volScalarField* G() const override { return G_.get(); }
 
 protected:
     void calculate(bool finalIter) override;
@@ -850,6 +851,7 @@ public:
         return out;
     }
     const fv::volScalarField& qr() const override { return *qr_; }
+    const fv::volScalarField* G() const override { return G_.get(); }
 
 protected:
     void calculate(bool finalIter) override;

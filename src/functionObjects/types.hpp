@@ -289,6 +289,9 @@ protected:
     }
     template <class T>
     std::vector<T> sample(const fv::VolField<T>& f) const;
+    // Samples a field given as host cell and boundary-face values (probes
+    // in cells only, not patchProbes).
+    std::vector<scalar> sample(const std::vector<scalar>& cells, const std::vector<scalar>& boundary) const;
     void locate(bool newMesh);
 
     std::vector<std::string> fields_;

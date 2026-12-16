@@ -484,7 +484,7 @@ void OverInterSolver::step() {
         }
         if (!turbFinalOnly || final) {
             turbulence_->correctViscosity();
-            turbulence_->correct(final);
+            if (!turbulence_->frozen()) turbulence_->correct(final);
             profileMark("turbulence");
         }
     }

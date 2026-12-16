@@ -874,6 +874,24 @@ for des in SpalartAllmarasDES:SA SpalartAllmarasDDES:SA SpalartAllmarasIDDES:SA 
         cases+=("$n pisoFoam velaPimple 0.0002 U p phi nut k omega")
     fi
 done
+# DES with the van Driest delta (the vortexShed tutorial's setting): the
+# damped filter width is recomputed from the wall y* before each turbulence
+# correction (every second step with calcInterval 2 in the SST case).
+for des in SpalartAllmarasDDES:SA:1 kOmegaSSTDES:SST:2; do
+    IFS=: read -r model fam interval <<< "$des"
+    n=pitzDailyDES_${model}_vanDriest
+    cs="$WORK/$n"
+    newCase "$WORK/pitzDaily${fam}DESStart" "$cs"
+    rm -rf "$cs/0" && cp -r "$WORK/pitzDaily${fam}DESStart/0.0002" "$cs/0" && rm -rf "$cs/0/uniform"
+    fd -entry LES/LESModel -set "$model" "$cs/constant/turbulenceProperties"
+    fd -entry LES/delta -set vanDriest "$cs/constant/turbulenceProperties"
+    fd -entry LES/vanDriestCoeffs/calcInterval -add "$interval" "$cs/constant/turbulenceProperties"
+    if [ "$fam" = SA ]; then
+        cases+=("$n pisoFoam velaPimple 0.0002 U p phi nut nuTilda")
+    else
+        cases+=("$n pisoFoam velaPimple 0.0002 U p phi nut k omega")
+    fi
+done
 
 # scalarTransportFoam pitzDaily tutorial (linearUpwind T in the tutorial's
 # velocity field), 20 steps; the must-fail control changes DT.

@@ -19,6 +19,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/linalg/vector_ops.hpp"
 #include "vela/models/les.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -28,6 +29,8 @@ namespace vela::solvers {
 namespace {
 
 constexpr scalar kSmall = scalar(1e-15);  // OpenFOAM SMALL (double)
+// OpenFOAM Foundation's small: the double epsilon.
+constexpr scalar kSmall13 = scalar(2.220446049250313080847e-16);
 constexpr double kPi = 3.14159265358979323846;
 
 fv::volScalarField calcField(const fv::FvContext& ctx, const std::string& name) {
@@ -53,99 +56,90 @@ scalar dimensioned(const io::Dictionary& d, const std::string& key) {
 // Gulders: SuRef(phi) (Tu/300)^alpha (p/1.013e5)^beta (1 - f Yres) with
 // Yres = 0, SuRef = W phi^eta exp(-xi (phi - 1.075)^2) for phi > SMALL.
 VELA_HD inline scalar guldersSu(scalar W, scalar eta, scalar xi, scalar f, scalar alpha, scalar beta, scalar p,
-                                scalar Tu, scalar phi) {
+                                scalar Tu, scalar phi, scalar small) {
     const scalar d = phi - scalar(1.075);
-    const scalar ref = phi > kSmall ? W * std::pow(phi, eta) * std::exp(-xi * (d * d)) : scalar(0);
+    const scalar ref = phi > small ? W * std::pow(phi, eta) * std::exp(-xi * (d * d)) : scalar(0);
     return ref * std::pow(Tu / scalar(300), alpha) * std::pow(p / scalar(1.013e5), beta) * (1 - f * scalar(0));
 }
 
-// RaviPetersen (OpenFOAM laminarFlameSpeedModels::RaviPetersen): in each
-// equivalence-ratio interval and at each tabulated pressure,
-// Su = A(EqR) (Tu/TRef)^B(EqR) with polynomials A and B; linear in p
-// between the pressure points (clamped outside), and outside the EqR range
-// extended linearly from the bound, max(TB (A + (A' + A ln(Tu/TRef) B')
-// (EqR - EqRlim)), 0).
-struct RaviPetersenTables {
-    const scalar* p;
-    const scalar* eqr;
-    const scalar* alpha;
-    const scalar* beta;
-    label nP, nEqR, na, nb;
-    scalar TRef;
-};
-
-VELA_HD inline scalar rpPolynomial(const scalar* c, label n, scalar x) {
-    scalar xPow = 1, y = 0;
-    for (label i = 0; i < n; ++i) {
-        y += c[i] * xPow;
-        xPow *= x;
-    }
-    return y;
-}
-
-VELA_HD inline scalar rpDPolynomial(const scalar* c, label n, scalar x) {
-    scalar xPow = 1, y = 0;
-    for (label i = 1; i < n; ++i) {
-        y += scalar(i) * c[i] * xPow;
-        xPow *= x;
-    }
-    return y;
-}
-
-// The interval of x in the points: index, fraction and the clamped value;
-// false outside the range.
-VELA_HD inline bool rpInterval(const scalar* pts, label n, scalar x, label& idx, scalar& frac, scalar& lim) {
-    if (x < pts[0]) {
-        idx = 0;
-        frac = 0;
-        lim = pts[0];
+// RaviPetersen: polynomials in the equivalence ratio per (equivalence-ratio
+// interval, pressure point), linear in pressure between the points.
+// interval(): below the first point index 0, weight 0, limit the first
+// point (out of range); above the last index n - 2, weight 1, limit the
+// last point; else the interval holding x and its weight.
+VELA_HD inline bool rpInterval(const scalar* x, label n, scalar v, label& i, scalar& w, scalar& lim) {
+    if (v < x[0]) {
+        i = 0;
+        w = 0;
+        lim = x[0];
         return false;
     }
-    if (x > pts[n - 1]) {
-        idx = n - 2;
-        frac = 1;
-        lim = pts[n - 1];
+    if (v > x[n - 1]) {
+        i = n - 2;
+        w = 1;
+        lim = x[n - 1];
         return false;
     }
-    idx = 0;
-    while (x > pts[idx + 1]) ++idx;
-    frac = (x - pts[idx]) / (pts[idx + 1] - pts[idx]);
-    lim = x;
+    for (i = 0; v > x[i + 1]; ++i) {
+    }
+    w = (v - x[i]) / (x[i + 1] - x[i]);
+    lim = v;
     return true;
 }
 
-VELA_HD inline scalar raviPetersenSu(const RaviPetersenTables& t, scalar EqR, scalar p, scalar Tu) {
-    label ei = 0, pi = 0;
-    scalar ef = 0, pf = 0, elim = 0, plim = 0;
-    const bool inRange = rpInterval(t.eqr, t.nEqR, EqR, ei, ef, elim);
-    rpInterval(t.p, t.nP, p, pi, pf, plim);
-    const scalar That = Tu / t.TRef;
+VELA_HD inline scalar rpPoly(const scalar* c, label n, scalar x) {
+    scalar xp = 1, y = 0;
+    for (label i = 0; i < n; ++i) {
+        y += c[i] * xp;
+        xp *= x;
+    }
+    return y;
+}
+
+VELA_HD inline scalar rpDPoly(const scalar* c, label n, scalar x) {
+    scalar xp = 1, y = 0;
+    for (label i = 1; i < n; ++i) {
+        y += (scalar(i) * c[i]) * xp;
+        xp *= x;
+    }
+    return y;
+}
+
+// Su0(EqR, p, Tu): inside the equivalence-ratio range alpha(EqR) (Tu/TRef)^beta(EqR),
+// outside a linear extrapolation from the range limit, clipped at 0.
+VELA_HD inline scalar raviPetersenSu(const scalar* pp, label np, const scalar* eq, label neq, const scalar* A,
+                                     const label* aOff, const label* aLen, const scalar* B, const label* bOff,
+                                     const label* bLen, scalar TRef, scalar EqR, scalar p, scalar Tu) {
+    label ie = 0, ip = 0;
+    scalar we = 0, wp = 0, eLim = 0, pLim = 0;
+    const bool inRange = rpInterval(eq, neq, EqR, ie, we, eLim);
+    rpInterval(pp, np, p, ip, wp, pLim);
     scalar Su = 0;
     for (label k = 0; k < 2; ++k) {
-        const label row = ei * t.nP + pi + k;
-        const scalar* a = t.alpha + row * t.na;
-        const scalar* b = t.beta + row * t.nb;
+        const label j = ie * np + ip + k;
+        const scalar* a = A + aOff[j];
+        const scalar* b = B + bOff[j];
         scalar s;
         if (inRange) {
-            s = rpPolynomial(a, t.na, EqR) * std::pow(That, rpPolynomial(b, t.nb, EqR));
+            s = rpPoly(a, aLen[j], EqR) * std::pow(Tu / TRef, rpPoly(b, bLen[j], EqR));
         } else {
-            const scalar A = rpPolynomial(a, t.na, elim);
-            const scalar dA = rpDPolynomial(a, t.na, elim);
-            const scalar dB = rpDPolynomial(b, t.nb, elim);
-            const scalar TB = std::pow(That, rpPolynomial(b, t.nb, elim));
-            const scalar v = TB * (A + (dA + A * std::log(That) * dB) * (EqR - elim));
+            const scalar a0 = rpPoly(a, aLen[j], eLim);
+            const scalar da = rpDPoly(a, aLen[j], eLim);
+            const scalar db = rpDPoly(b, bLen[j], eLim);
+            const scalar tb = std::pow(Tu / TRef, rpPoly(b, bLen[j], eLim));
+            const scalar v = tb * (a0 + (da + (a0 * std::log(Tu / TRef)) * db) * (EqR - eLim));
             s = v > 0 ? v : scalar(0);
         }
-        Su += (1 - pf) * s;
-        pf = 1 - pf;
+        Su += (1 - wp) * s;
+        wp = 1 - wp;
     }
     return Su;
 }
 
 // Equivalence ratio from the mixture fraction: stoic ft/max(1 - ft, SMALL).
-VELA_HD inline scalar equivalenceRatioOf(scalar stoic, scalar ft) {
+VELA_HD inline scalar equivalenceRatioOf(scalar stoic, scalar ft, scalar small) {
     const scalar d = 1 - ft;
-    return stoic * ft / (d > kSmall ? d : kSmall);
+    return stoic * ft / (d > small ? d : small);
 }
 
 // f == values: cells and every boundary value, and the reference value of
@@ -260,6 +254,19 @@ XiSolver::XiSolver(const std::string& caseDir, std::ostream& log, bool movingMes
     for (std::size_t i = 0; i < ts.species.size(); ++i) {
         if (ts.species[i] == "b") bIndex_ = static_cast<label>(i);
         if (ts.species[i] == "ft") ftIndex_ = static_cast<label>(i);
+        if (ts.species[i] == "fu") fuIndex_ = static_cast<label>(i);
+    }
+    foundation13_ = io::foundationDialect();
+    if (foundation13_) {
+        if (engine_ || pdr || movingMesh)
+            io::refuse("solver", "XiFluid: moving and engine meshes are not supported for OpenFOAM 13 cases yet");
+        // OpenFOAM 13 isothermalFluid: rhoPimpleFoam's pressure corrector,
+        // alphat set at the start of each PIMPLE iteration.
+        legacyPressure_ = false;
+        xiPressure_ = false;
+        alphatAtPredict_ = foundationStress_;
+        readFoundation13();
+        return;
     }
     const bool rasKEpsilon = turbulence_ && turbulence_->findField("k") && turbulence_->findField("epsilon");
     if (!rasKEpsilon && !dynamic_cast<const models::KEqn*>(turbulence_.get()))
@@ -301,7 +308,9 @@ XiSolver::XiSolver(const std::string& caseDir, std::ostream& log, bool movingMes
         gAlpha_ = static_cast<scalar>(f.get<double>("alpha"));
         gBeta_ = static_cast<scalar>(f.get<double>("beta"));
     } else if (flameSpeedModel_ == "RaviPetersen") {
-        readRaviPetersen(cp);
+        const std::string fuel = cp.get<std::string>("fuel");
+        const io::Dictionary* rc = cp.findDict("RaviPetersenCoeffs");
+        readRaviPetersen((rc ? *rc : cp).subDict(fuel));
     } else if (!(pdr && flameSpeedModel_ == "SCOPE")) {
         io::refuse("combustionProperties", "laminarFlameSpeedCorrelation " + flameSpeedModel_ +
                                                " (constant, Gulders, RaviPetersen; GuldersEGR not yet)");
@@ -430,6 +439,7 @@ void XiSolver::computeMultivariateWeights() {
     std::vector<const fv::volScalarField*> fields;
     std::vector<std::string> names;
     if (ftIndex_ >= 0) fields.push_back(&thermo_->Y(ftIndex_));
+    if (fuIndex_ >= 0) fields.push_back(&thermo_->Y(fuIndex_));
     fields.push_back(&thermo_->Y(bIndex_));
     fields.push_back(&thermo_->he());
     fields.push_back(&thermo_->heu());
@@ -455,101 +465,6 @@ void XiSolver::solveFt(bool finalIter) {
     fvOptions_->correct(ft);
 }
 
-namespace {
-
-// A nested list of numbers, "( (1 2) (3 4) )" or with size prefixes
-// "2( 2(1 2) 2(3 4) )".
-struct NumList {
-    std::vector<NumList> items;
-    double value = 0;
-    bool leaf = false;
-};
-
-NumList parseNumList(const io::TokenList& t, std::size_t& i, const std::string& where) {
-    NumList out;
-    if (i < t.size() && t[i].isNumber() && i + 1 < t.size() && t[i + 1].isPunct('(')) ++i;  // size prefix
-    if (i >= t.size()) throw std::runtime_error(where + ": list ended early");
-    if (t[i].isNumber()) {
-        out.leaf = true;
-        out.value = t[i].number();
-        ++i;
-        return out;
-    }
-    if (!t[i].isPunct('(')) throw std::runtime_error(where + ": expected a list of numbers");
-    ++i;
-    while (i < t.size() && !t[i].isPunct(')')) out.items.push_back(parseNumList(t, i, where));
-    if (i >= t.size()) throw std::runtime_error(where + ": unterminated list");
-    ++i;
-    return out;
-}
-
-NumList numListEntry(const io::Dictionary& d, const std::string& key) {
-    const io::Entry* e = d.findEntry(key);
-    if (!e || !e->isStream()) throw std::runtime_error(d.path() + ": " + key + " not found");
-    std::size_t i = 0;
-    return parseNumList(e->stream(), i, d.path() + "/" + key);
-}
-
-std::vector<double> flatList(const NumList& l, const std::string& where) {
-    std::vector<double> out;
-    for (const NumList& x : l.items) {
-        if (!x.leaf) throw std::runtime_error(where + ": expected numbers");
-        out.push_back(x.value);
-    }
-    return out;
-}
-
-}  // namespace
-
-void XiSolver::readRaviPetersen(const io::Dictionary& cp) {
-    const std::string fuel = cp.get<std::string>("fuel");
-    const io::Dictionary* rc = cp.findDict("RaviPetersenCoeffs");
-    const io::Dictionary& f = (rc ? *rc : cp).subDict(fuel);
-    const std::vector<double> pPts = flatList(numListEntry(f, "pPoints"), f.path() + "/pPoints");
-    const std::vector<double> ePts = flatList(numListEntry(f, "EqRPoints"), f.path() + "/EqRPoints");
-    // OpenFOAM's fatal checks: increasing points, alpha/beta of shape
-    // [EqR intervals][p points][same length per interval].
-    for (const auto* pts : {&ePts, &pPts}) {
-        for (std::size_t i = 1; i < pts->size(); ++i) {
-            if ((*pts)[i] <= (*pts)[i - 1])
-                throw std::runtime_error(f.path() + ": data points for the " +
-                                         (pts == &ePts ? "equivalenceRatio" : "pressure") +
-                                         " do not increase monotonically");
-        }
-    }
-    if (pPts.size() < 2 || ePts.size() < 2)
-        throw std::runtime_error(f.path() + ": RaviPetersen needs at least two pressure and EqR points");
-    const auto table = [&](const std::string& key, label& width) {
-        const NumList l = numListEntry(f, key);
-        bool ok = l.items.size() == ePts.size() - 1;
-        width = 0;
-        for (const NumList& e : l.items) {
-            ok = ok && !e.leaf && e.items.size() == pPts.size();
-            if (!ok) break;
-            for (const NumList& r : e.items) {
-                ok = ok && !r.leaf && r.items.size() == e.items[0].items.size();
-                width = std::max(width, static_cast<label>(r.items.size()));
-            }
-        }
-        if (!ok) throw std::runtime_error(f.path() + ": inconsistent size of " + key + " coefficients array");
-        // Padded with zero coefficients: the same polynomial values.
-        std::vector<scalar> out;
-        for (const NumList& e : l.items)
-            for (const NumList& r : e.items) {
-                const std::vector<double> c = flatList(r, f.path() + "/" + key);
-                for (label k = 0; k < width; ++k)
-                    out.push_back(k < static_cast<label>(c.size()) ? static_cast<scalar>(c[static_cast<std::size_t>(k)])
-                                                                     : scalar(0));
-            }
-        return out;
-    };
-    rpAlpha_.assign(table("alpha", rpNa_));
-    rpBeta_.assign(table("beta", rpNb_));
-    rpP_.assign(std::vector<scalar>(pPts.begin(), pPts.end()));
-    rpEqR_.assign(std::vector<scalar>(ePts.begin(), ePts.end()));
-    rpTRef_ = static_cast<scalar>(f.get<double>("TRef"));
-}
-
 fv::volScalarField XiSolver::laminarFlameSpeed() const {
     const fv::FvContext& ctx = *ctx_;
     fv::volScalarField Su0 = calcField(ctx, "Su0");
@@ -562,20 +477,28 @@ fv::volScalarField XiSolver::laminarFlameSpeed() const {
         return Su0;
     }
     if (flameSpeedModel_ == "RaviPetersen") {
-        // Cells only: OpenFOAM leaves the boundary values of Su0 at zero.
-        const RaviPetersenTables t{rpP_.data(), rpEqR_.data(), rpAlpha_.data(), rpBeta_.data(), rpP_.size(),
-                                   rpEqR_.size(), rpNa_, rpNb_, rpTRef_};
+        // Cells only: the boundary values stay 0 (calculated, as OpenFOAM).
+        const scalar* pp = rpP_.data();
+        const scalar* eq = rpEqR_.data();
+        const scalar* A = rpA_.data();
+        const scalar* B = rpB_.data();
+        const label* ao = rpAOff_.data();
+        const label* al = rpALen_.data();
+        const label* bo = rpBOff_.data();
+        const label* bl = rpBLen_.data();
+        const label np = rpP_.size(), neq = rpEqR_.size();
+        const scalar TRef = rpTRef_;
         const scalar* pc = thermoPressure().internal().data();
         const scalar* Tc = thermo_->Tu().internal().data();
         const scalar* fc = ftIndex_ >= 0 ? thermo_->Y(ftIndex_).internal().data() : nullptr;
         const scalar phi0 = equivalenceRatio_;
         const scalar stoic = thermo_->settings().stoicRatio;
+        const scalar small = foundation13_ ? kSmall13 : kSmall;
         parallel_for(
             ctx.nCells(), VELA_LAMBDA(label c) {
-                const scalar phi = fc ? equivalenceRatioOf(stoic, fc[c]) : phi0;
-                oc[c] = raviPetersenSu(t, phi, pc[c], Tc[c]);
+                const scalar phi = fc ? equivalenceRatioOf(stoic, fc[c], small) : phi0;
+                oc[c] = raviPetersenSu(pp, np, eq, neq, A, ao, al, B, bo, bl, TRef, phi, pc[c], Tc[c]);
             });
-        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = 0; });
         return Su0;
     }
     // Gulders: SuRef(phi) (Tu/300)^alpha (p/1.013e5)^beta (1 - f Yres),
@@ -590,15 +513,16 @@ fv::volScalarField XiSolver::laminarFlameSpeed() const {
     const scalar* fb = hasFt ? thermo_->Y(ftIndex_).boundary().data() : nullptr;
     const scalar phi0 = equivalenceRatio_;
     const scalar stoic = thermo_->settings().stoicRatio;
+    const scalar small = foundation13_ ? kSmall13 : kSmall;
     parallel_for(
         ctx.nCells(), VELA_LAMBDA(label c) {
-            const scalar phi = fc ? equivalenceRatioOf(stoic, fc[c]) : phi0;
-            oc[c] = guldersSu(W, eta, xi, f, al, be, pc[c], Tc[c], phi);
+            const scalar phi = fc ? equivalenceRatioOf(stoic, fc[c], small) : phi0;
+            oc[c] = guldersSu(W, eta, xi, f, al, be, pc[c], Tc[c], phi, small);
         });
     parallel_for(
         ctx.nBoundaryFaces(), VELA_LAMBDA(label b) {
-            const scalar phi = fb ? equivalenceRatioOf(stoic, fb[b]) : phi0;
-            ob[b] = guldersSu(W, eta, xi, f, al, be, pb[b], Tb[b], phi);
+            const scalar phi = fb ? equivalenceRatioOf(stoic, fb[b], small) : phi0;
+            ob[b] = guldersSu(W, eta, xi, f, al, be, pb[b], Tb[b], phi, small);
         });
     return Su0;
 }
@@ -1214,6 +1138,16 @@ const fv::volScalarField* XiSolver::findExtraScalarField(const std::string& name
 }
 
 void XiSolver::addWriteData(std::vector<io::FieldData>& data) const {
+    if (foundation13_) {
+        // OpenFOAM 13 writes Xi with the transport model, Su with the
+        // linearEquilibrium and transport models.
+        if (writeXi13_)
+            data.push_back(XiData_.name.empty() ? toFieldData(*Xi_, dimensions(0, 0, 0)) : toFieldData(*Xi_, XiData_));
+        if (writeSu13_)
+            data.push_back(SuData_.name.empty() ? toFieldData(*Su_, dimensions(0, 1, -1)) : toFieldData(*Su_, SuData_));
+        data.push_back(thermo_->TuWriteData());
+        return;
+    }
     data.push_back(toFieldData(*Xi_, XiData_));
     data.push_back(toFieldData(*Su_, SuData_));
     data.push_back(toFieldData(*St_, dimensions(0, 1, -1)));
@@ -1221,6 +1155,10 @@ void XiSolver::addWriteData(std::vector<io::FieldData>& data) const {
 }
 
 void XiSolver::step() {
+    if (foundation13_) {
+        step13();
+        return;
+    }
     clearSolverRecords();
     if (meshMoving() && !engine_ && algorithmDict().getOrDefault<bool>("correctPhi", true)) storeDivRhoU();
     storeOldTimesRho();
@@ -1315,6 +1253,1125 @@ int XiSolver::run() {
     io::notices().printSummary(log_);
     log_ << "End\n\n" << std::flush;
     return 0;
+}
+
+// ================================================== OpenFOAM 13 XiFluid
+
+namespace {
+
+// The value of `key` in a coefficient dictionary: plain, dimensioned or
+// "key key [dims] value".
+scalar coeff13(const io::Dictionary& d, const std::string& key) { return dimensioned(d, key); }
+
+scalar coeff13(const io::Dictionary& d, const std::string& key, scalar def) {
+    return d.found(key) ? dimensioned(d, key) : def;
+}
+
+// OpenFOAM's optionalSubDict(name): the subdictionary if there is one.
+// A pointer, not a reference: the name is often a temporary.
+const io::Dictionary* optionalSub(const io::Dictionary& d, const std::string& name) {
+    const io::Dictionary* s = d.findDict(name);
+    return s ? s : &d;
+}
+
+}  // namespace
+
+void XiSolver::readRaviPetersen(const io::Dictionary& d) {
+    using List3 = std::vector<std::vector<std::vector<double>>>;
+    const std::vector<double> pp = d.get<std::vector<double>>("pPoints");
+    const std::vector<double> eq = d.get<std::vector<double>>("EqRPoints");
+    const List3 alpha = d.get<List3>("alpha");
+    const List3 beta = d.get<List3>("beta");
+    rpTRef_ = static_cast<scalar>(d.get<double>("TRef"));
+    const auto monotonic = [&](const std::vector<double>& x, const char* what) {
+        for (std::size_t i = 1; i < x.size(); ++i)
+            if (x[i] <= x[i - 1])
+                throw std::runtime_error(d.sourceName() + ": RaviPetersen data points for the " + what +
+                                         " do not increase monotonically");
+        if (x.size() < 2) throw std::runtime_error(d.sourceName() + ": RaviPetersen needs two " + what + " points");
+    };
+    monotonic(eq, "equivalenceRatio");
+    monotonic(pp, "pressure");
+    const auto flatten = [&](const List3& x, const char* what, Array<scalar>& v, Array<label>& off, Array<label>& len) {
+        bool ok = x.size() == eq.size() - 1;
+        for (const auto& xi : x) {
+            ok = ok && xi.size() == pp.size();
+            for (const auto& xij : xi) ok = ok && xij.size() == xi.front().size();
+        }
+        if (!ok) throw std::runtime_error(d.sourceName() + ": inconsistent size of " + what + " coefficients array");
+        std::vector<scalar> vals;
+        std::vector<label> o, l;
+        for (const auto& xi : x)
+            for (const auto& xij : xi) {
+                o.push_back(static_cast<label>(vals.size()));
+                l.push_back(static_cast<label>(xij.size()));
+                for (double c : xij) vals.push_back(static_cast<scalar>(c));
+            }
+        v.assign(vals);
+        off.assign(o);
+        len.assign(l);
+    };
+    flatten(alpha, "alpha", rpA_, rpAOff_, rpALen_);
+    flatten(beta, "beta", rpB_, rpBOff_, rpBLen_);
+    std::vector<scalar> p(pp.begin(), pp.end()), e(eq.begin(), eq.end());
+    rpP_.assign(p);
+    rpEqR_.assign(e);
+}
+
+void XiSolver::readFoundation13() {
+    const fv::FvContext& ctx = *ctx_;
+    const std::string file = case_.constantDir() + "/combustionProperties";
+    combustionDict_ = io::readDictionary(file, case_.parseOptions());
+    const io::Dictionary& cp = combustionDict_;
+    for (const std::string& sp : thermo_->settings().species)
+        if (sp == "egr")
+            io::refuse("physicalProperties", "XiFluid: the " + sp + " mixture fraction is not supported yet");
+    // laminarFlameSpeed { model unstrained|linearEquilibrium|transport|uniformConstant; ... }
+    {
+        const io::Dictionary& sd = cp.subDict("laminarFlameSpeed");
+        su13_ = sd.get<std::string>("model");
+        const io::Dictionary& c = *optionalSub(sd, su13_ + "Coeffs");
+        if (su13_ == "uniformConstant") {
+            suConst13_ = coeff13(c, "Su");
+        } else if (su13_ == "unstrained" || su13_ == "linearEquilibrium" || su13_ == "transport") {
+            if (su13_ != "unstrained") sigmaExt13_ = coeff13(c, "sigmaExt");
+            // laminarFlameSpeed::New: constant or Gulder, its coefficients in
+            // <model>Coeffs and then the fuel's subdictionary.
+            const io::Dictionary& u = c.subDict("unstrainedLaminarFlameSpeed");
+            const std::string m = u.get<std::string>("model");
+            const io::Dictionary& uc =
+                *optionalSub(*optionalSub(u, m + "Coeffs"), u.getOrDefault<std::string>("fuel", "unknown"));
+            if (ftIndex_ < 0) equivalenceRatio_ = dimensioned(u, "equivalenceRatio");
+            if (m == "constant") {
+                flameSpeedModel_ = "constant";
+                SuConst_ = dimensioned(uc, "Su");
+            } else if (m == "Gulder") {
+                flameSpeedModel_ = "Gulders";
+                gW_ = static_cast<scalar>(uc.get<double>("W"));
+                gEta_ = static_cast<scalar>(uc.get<double>("eta"));
+                gXi_ = static_cast<scalar>(uc.get<double>("xi"));
+                gF_ = static_cast<scalar>(uc.get<double>("f"));
+                gAlpha_ = static_cast<scalar>(uc.get<double>("alpha"));
+                gBeta_ = static_cast<scalar>(uc.get<double>("beta"));
+            } else if (m == "RaviPetersen") {
+                flameSpeedModel_ = "RaviPetersen";
+                readRaviPetersen(uc);
+            } else {
+                io::refuse("combustionProperties",
+                           "unstrainedLaminarFlameSpeed model " + m + " (constant, Gulder, RaviPetersen)");
+            }
+        } else {
+            io::refuse("combustionProperties", "laminarFlameSpeed model " + su13_ +
+                                                   " (unstrained, linearEquilibrium, transport, uniformConstant)");
+        }
+    }
+    // flameWrinkling { model uniformConstant|equilibrium|transport; equilibrium {...} profile {...}
+    // generationRate {...} }
+    {
+        const io::Dictionary& xd = cp.subDict("flameWrinkling");
+        xi13_ = xd.get<std::string>("model");
+        const io::Dictionary& c = *optionalSub(xd, xi13_ + "Coeffs");
+        if (xi13_ == "uniformConstant") {
+            // Its Db is rho nuEff, which the energy equations would use too.
+            io::refuse("combustionProperties", "flameWrinkling model uniformConstant is not supported yet");
+        } else if (xi13_ == "equilibrium" || xi13_ == "transport") {
+            const io::Dictionary& ed = c.subDict("equilibrium");
+            xiEq13_ = ed.get<std::string>("model");
+            const io::Dictionary& ec = *optionalSub(ed, xiEq13_ + "Coeffs");
+            if (xiEq13_ == "constant") {
+                xiEqConst13_ = coeff13(ec, "XiEq");
+            } else if (xiEq13_ == "Gulder") {
+                xiEqCoeff13_ = coeff13(ec, "XiEqCoeff", xiEqCoeff13_);
+                xiEqSuMin13_ = coeff13(ec, "SuMin", -1);
+            } else {
+                io::refuse("combustionProperties",
+                           "flameWrinkling equilibrium model " + xiEq13_ + " (constant, Gulder; instability not yet)");
+            }
+            const io::Dictionary& pd = c.subDict("profile");
+            profile13_ = pd.get<std::string>("model");
+            const io::Dictionary& pc = *optionalSub(pd, profile13_ + "Coeffs");
+            if (profile13_ == "linear" || profile13_ == "cubic")
+                shape13_ = coeff13(pc, "XiShapeCoeff", 1);
+            else if (profile13_ != "uniform")
+                io::refuse("combustionProperties",
+                           "flameWrinkling profile model " + profile13_ + " (uniform, linear, cubic)");
+            if (xi13_ == "transport") {
+                const io::Dictionary& gd = c.subDict("generationRate");
+                xiG13_ = gd.get<std::string>("model");
+                const io::Dictionary* gc = optionalSub(gd, xiG13_ + "Coeffs");
+                if (xiG13_ == "instability") {
+                    gin13_ = coeff13(*gc, "Gin");
+                    const io::Dictionary& inner = gc->subDict("generationRate");
+                    xiG13_ = inner.get<std::string>("model");
+                    gc = optionalSub(inner, xiG13_ + "Coeffs");
+                }
+                if (xiG13_ != "KTS")
+                    io::refuse("combustionProperties",
+                               "flameWrinkling generationRate model " + xiG13_ + " (KTS, instability)");
+                geta13_ = coeff13(*gc, "Geta", geta13_);
+            }
+        } else {
+            io::refuse("combustionProperties",
+                       "flameWrinkling model " + xi13_ + " (equilibrium, transport; uniformConstant not yet)");
+        }
+    }
+    const bool needK = xiEq13_ == "Gulder" || !xiG13_.empty();
+    if (needK) {
+        const bool rasKEpsilon = turbulence_ && turbulence_->findField("k") && turbulence_->findField("epsilon");
+        if (!rasKEpsilon && !dynamic_cast<const models::KEqn*>(turbulence_.get()))
+            io::refuse("momentumTransport",
+                       "XiFluid's Gulder and KTS models need a RAS model with k and epsilon "
+                       "fields (kEpsilon family) or the LES kEqn model yet");
+    }
+
+    // Ignition: the bXiIgnition fvModels.
+    {
+        const io::FoundationOptions fo = io::foundationFvOptions(case_.dir());
+        const io::MeshExtras& ex = optionsHost_->extras;
+        const auto zoneCells = [&](const io::Dictionary& d, const std::string& where) {
+            const std::string z = d.get<std::string>("cellZone");
+            std::vector<label> cells;
+            if (z == "all") {
+                for (label c = 0; c < ctx.nCells(); ++c) cells.push_back(c);
+                return cells;
+            }
+            for (const io::Zone& cz : ex.cellZones)
+                if (cz.name == z) return std::vector<label>(cz.labels.begin(), cz.labels.end());
+            throw std::runtime_error(where + ": cellZone " + z + " not found");
+        };
+        for (const auto& [name, path] : fo.bXiIgnition) {
+            const io::Dictionary fd = io::readDictionary(path, case_.parseOptions());
+            const io::Dictionary& d = fd.subDict(name);
+            Ignition13 g;
+            g.name = name;
+            const std::string type = d.get<std::string>("type");
+            d.findEntry("libs");
+            if (type == "bXiIgnited") {
+                g.always = true;
+            } else {
+                const io::Dictionary& c = *optionalSub(d, type + "Coeffs");
+                g.cells = zoneCells(c, path + "/" + name);
+                const double k = time_->userTimeScale();
+                g.start = static_cast<scalar>(dimensioned(c, "start") / k);
+                g.duration = static_cast<scalar>(dimensioned(c, "duration") / k);
+                g.strength = coeff13(c, "strength");
+                const io::Dictionary& xd = c.subDict("XiCorr");
+                g.corr = xd.get<std::string>("type");
+                const io::Dictionary& xc = *optionalSub(xd, g.corr + "Coeffs");
+                g.corrCells = zoneCells(xc, path + "/" + name + "/XiCorr");
+                g.bMin = coeff13(xc, "bMin", g.bMin);
+                if (g.corr == "cylindrical") {
+                    g.thickness = coeff13(xc, "thickness");
+                    g.fraction = coeff13(xc, "cylinderFraction", 1);
+                } else if (g.corr == "spherical") {
+                    g.fraction = coeff13(xc, "sphereFraction", 1);
+                } else if (g.corr == "planar") {
+                    // OpenFOAM 13 reads planar's area through an unnamed
+                    // dimensionedScalar (it looks up the keyword "NaN"),
+                    // so no OpenFOAM 13 case can use it.
+                    io::refuse("fvModels", name + ": XiCorr type planar (OpenFOAM 13 itself cannot read its area); "
+                                                  "cylindrical, spherical");
+                } else {
+                    io::refuse("fvModels", name + ": XiCorr type " + g.corr + " (cylindrical, spherical)");
+                }
+            }
+            ign13_.push_back(std::move(g));
+        }
+    }
+
+    // Xi and Su: read if present (Xi 1, Su 0 otherwise); the unstrained
+    // family sets Su to the unstrained laminar flame speed at construction.
+    const std::string t0 = time_->timeName();
+    if (case_.hasField("Xi", t0)) {
+        XiData_ = case_.readField("Xi", t0);
+        Xi_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, XiData_));
+    } else {
+        Xi_ = std::make_unique<fv::volScalarField>(ctx, "Xi", scalar(1), "calculated");
+    }
+    if (case_.hasField("Su", t0)) {
+        SuData_ = case_.readField("Su", t0);
+        Su_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, SuData_));
+    } else {
+        Su_ = std::make_unique<fv::volScalarField>(ctx, "Su", scalar(0), "calculated");
+    }
+    if (su13_ == "uniformConstant") {
+        const fv::volScalarField c(ctx, "Su", suConst13_, "calculated");
+        forceAssign(*Su_, c.internal(), c.boundary());
+    } else {
+        const fv::volScalarField Su0 = laminarFlameSpeed();
+        forceAssign(*Su_, Su0.internal(), Su0.boundary());
+    }
+    // transport: SuMin 0.01 Su.average(), SuMax 4 Su.average(); Gulder's
+    // XiEq: SuMin 0.01 Su.average() unless given.
+    {
+        const scalar local = cellSum(ctx, *Su_);
+        const scalar n = static_cast<scalar>(parallel::sum(static_cast<long long>(ctx.nCells())));
+        const scalar avg = parallel::sum(local) / n;
+        SuMin_ = scalar(0.01) * avg;
+        SuMax_ = 4 * avg;
+        if (xiEq13_ == "Gulder" && xiEqSuMin13_ < 0) xiEqSuMin13_ = SuMin_;
+    }
+    writeSu13_ = su13_ == "linearEquilibrium" || su13_ == "transport";
+    writeXi13_ = xi13_ == "transport";
+    if (xi13_ == "equilibrium") {
+        const fv::volScalarField e = xiEq13();
+        const fv::volScalarField p = xiProfile13(thermo_->Y(bIndex_));
+        fv::volScalarField x = calcField(ctx, "Xi");
+        const scalar* ec = e.internal().data();
+        const scalar* eb = e.boundary().data();
+        const scalar* pc = p.internal().data();
+        const scalar* pb = p.boundary().data();
+        scalar* xc = x.internal().data();
+        scalar* xb = x.boundary().data();
+        parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { xc[c] = 1 + pc[c] * (ec[c] - 1); });
+        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label f) { xb[f] = 1 + pb[f] * (eb[f] - 1); });
+        forceAssign(*Xi_, x.internal(), x.boundary());
+    }
+    St_ = std::make_unique<fv::volScalarField>(calcField(ctx, "St"));
+}
+
+bool XiSolver::igniting13() const {
+    const double t = time_->value(), dt = time_->deltaT();
+    for (const Ignition13& g : ign13_) {
+        if (g.always) continue;
+        const double dur = std::max(double(g.duration), dt);
+        if (t > g.start - 0.5 * dt && t < g.start + dur) return true;
+    }
+    return false;
+}
+
+bool XiSolver::ignited13() const {
+    const double t = time_->value(), dt = time_->deltaT();
+    for (const Ignition13& g : ign13_)
+        if (g.always || t > g.start - 0.5 * dt) return true;
+    return false;
+}
+
+void XiSolver::turbulenceScales13(fv::volScalarField& up, fv::volScalarField& tauEta) const {
+    const fv::FvContext& ctx = *ctx_;
+    const fv::volScalarField& kF = *turbulence_->findField("k");
+    const auto* kEqn = dynamic_cast<const models::KEqn*>(turbulence_.get());
+    std::optional<fv::volScalarField> epsLes;
+    if (kEqn) epsLes.emplace(kEqn->epsilon());
+    const fv::volScalarField& epsF = kEqn ? *epsLes : *turbulence_->findField("epsilon");
+    const fv::volScalarField muu = thermo_->muu();
+    const fv::volScalarField rhou = thermo_->rhou();
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool cells = pass == 0;
+        const scalar* k = cells ? kF.internal().data() : kF.boundary().data();
+        const scalar* e = cells ? epsF.internal().data() : epsF.boundary().data();
+        const scalar* mu = cells ? muu.internal().data() : muu.boundary().data();
+        const scalar* ru = cells ? rhou.internal().data() : rhou.boundary().data();
+        scalar* pu = cells ? up.internal().data() : up.boundary().data();
+        scalar* pt = cells ? tauEta.internal().data() : tauEta.boundary().data();
+        parallel_for(
+            cells ? ctx.nCells() : ctx.nBoundaryFaces(), VELA_LAMBDA(label i) {
+                pu[i] = std::sqrt((scalar(2.0) / scalar(3.0)) * k[i]);
+                pt[i] = std::sqrt(std::abs(mu[i] / (ru[i] * e[i])));
+            });
+    }
+}
+
+fv::volScalarField XiSolver::xiEq13() const {
+    const fv::FvContext& ctx = *ctx_;
+    fv::volScalarField out = calcField(ctx, "XiEq");
+    if (xiEq13_ == "constant") {
+        const scalar x = xiEqConst13_;
+        scalar* oc = out.internal().data();
+        scalar* ob = out.boundary().data();
+        parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { oc[c] = x; });
+        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label f) { ob[f] = x; });
+        return out;
+    }
+    // Gulder: 1 + XiEqCoeff sqrt(up/max(Su, SuMin)) Reta,
+    // Reta = up/(sqrt(epsilon tauEta) + 1e-8).
+    fv::volScalarField up = calcField(ctx, "up"), tauEta = calcField(ctx, "tauEta");
+    turbulenceScales13(up, tauEta);
+    const auto* kEqn = dynamic_cast<const models::KEqn*>(turbulence_.get());
+    std::optional<fv::volScalarField> epsLes;
+    if (kEqn) epsLes.emplace(kEqn->epsilon());
+    const fv::volScalarField& epsF = kEqn ? *epsLes : *turbulence_->findField("epsilon");
+    const scalar coef = xiEqCoeff13_, smin = xiEqSuMin13_;
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool cells = pass == 0;
+        const scalar* u = cells ? up.internal().data() : up.boundary().data();
+        const scalar* t = cells ? tauEta.internal().data() : tauEta.boundary().data();
+        const scalar* e = cells ? epsF.internal().data() : epsF.boundary().data();
+        const scalar* s = cells ? Su_->internal().data() : Su_->boundary().data();
+        scalar* o = cells ? out.internal().data() : out.boundary().data();
+        parallel_for(
+            cells ? ctx.nCells() : ctx.nBoundaryFaces(), VELA_LAMBDA(label i) {
+                const scalar reta = u[i] / (std::sqrt(e[i] * t[i]) + scalar(1e-8));
+                const scalar su = s[i] > smin ? s[i] : smin;
+                o[i] = 1 + coef * std::sqrt(u[i] / su) * reta;
+            });
+    }
+    return out;
+}
+
+fv::volScalarField XiSolver::xiG13() const {
+    // KTS: Geta/tauEta; instability: Gin^2/(Gin + G) + G.
+    const fv::FvContext& ctx = *ctx_;
+    fv::volScalarField up = calcField(ctx, "up"), tauEta = calcField(ctx, "tauEta");
+    turbulenceScales13(up, tauEta);
+    fv::volScalarField out = calcField(ctx, "G");
+    const scalar geta = geta13_, gin = gin13_;
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool cells = pass == 0;
+        const scalar* t = cells ? tauEta.internal().data() : tauEta.boundary().data();
+        scalar* o = cells ? out.internal().data() : out.boundary().data();
+        parallel_for(
+            cells ? ctx.nCells() : ctx.nBoundaryFaces(), VELA_LAMBDA(label i) {
+                const scalar g = geta / t[i];
+                o[i] = gin >= 0 ? gin * gin / (gin + g) + g : g;
+            });
+    }
+    return out;
+}
+
+fv::volScalarField XiSolver::xiProfile13(const fv::volScalarField& b) const {
+    const fv::FvContext& ctx = *ctx_;
+    fv::volScalarField out = calcField(ctx, "profile");
+    const int kind = profile13_ == "uniform" ? 0 : profile13_ == "linear" ? 1 : 2;
+    const scalar sh = shape13_;
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool cells = pass == 0;
+        const scalar* bb = cells ? b.internal().data() : b.boundary().data();
+        scalar* o = cells ? out.internal().data() : out.boundary().data();
+        parallel_for(
+            cells ? ctx.nCells() : ctx.nBoundaryFaces(), VELA_LAMBDA(label i) {
+                if (kind == 0) {
+                    o[i] = 1;
+                } else if (kind == 1) {
+                    o[i] = 1 + sh * 2 * (scalar(0.5) - bb[i]);
+                } else {
+                    const scalar x = 2 * (scalar(0.5) - bb[i]);
+                    o[i] = 1 + sh * (x * x * x);
+                }
+            });
+    }
+    return out;
+}
+
+fv::volScalarField XiSolver::xiCorr13(const fv::volScalarField& b, const fv::surfaceScalarField& nf, scalar dMgb) {
+    const fv::FvContext& ctx = *ctx_;
+    fv::volScalarField XiC = calcField(ctx, "XiCorrected");
+    forceAssign(XiC, Xi_->internal(), Xi_->boundary());
+    if (!igniting13()) return XiC;
+    // mgb = div(nf, b) - b div(nf) + dMgb
+    const fv::volScalarField dnb = fv::fvc::div(nf, b, schemes_.div("div(phiSt,b)"), schemes_.grad("grad(b)"));
+    const fv::volScalarField dn = fv::fvc::div(nf);
+    const std::vector<scalar> p1 = dnb.internal().toHost();
+    const std::vector<scalar> p2 = dn.internal().toHost();
+    const std::vector<scalar> bh = b.internal().toHost();
+    const MeshGeometry& g = ctx.mesh().hostGeometry();
+    for (const Ignition13& m : ign13_) {
+        if (m.always) continue;
+        const double t = time_->value(), dt = time_->deltaT();
+        const double dur = std::max(double(m.duration), dt);
+        if (!(t > m.start - 0.5 * dt && t < m.start + dur)) continue;
+        double bMin = std::numeric_limits<double>::max();
+        for (label c : m.corrCells) bMin = std::min(bMin, double(bh[c]));
+        bMin = parallel::min(bMin);
+        if (!(bMin > m.bMin)) continue;
+        double Vk = 0, AkEst = 0;
+        for (label c : m.corrCells) {
+            const double V = g.cellVolumes[c];
+            Vk += (1 - double(bh[c])) * V;
+            AkEst += ((double(p1[c]) - double(bh[c]) * double(p2[c])) + double(dMgb)) * V;
+        }
+        Vk = double(parallel::sum(scalar(Vk)));
+        AkEst = double(parallel::sum(scalar(AkEst)));
+        if (!(Vk > double(kSmall13))) continue;
+        double Ak = 0;
+        if (m.corr == "cylindrical") {
+            const double rk = std::sqrt(Vk / (double(m.fraction) * kPi * double(m.thickness)));
+            Ak = double(m.fraction) * 2 * kPi * rk * double(m.thickness);
+        } else {  // spherical
+            const double rk = std::pow((3.0 / 4.0) * Vk / (double(m.fraction) * kPi), 1.0 / 3.0);
+            Ak = double(m.fraction) * 4 * kPi * (rk * rk);
+        }
+        const scalar k = static_cast<scalar>(std::max(std::min(Ak / AkEst, 10.0), 1.0));
+        scalar* xc = XiC.internal().data();
+        scalar* xb = XiC.boundary().data();
+        parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { xc[c] *= k; });
+        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label f) { xb[f] *= k; });
+    }
+    XiC.updateGhosts();
+    return XiC;
+}
+
+fv::volScalarField XiSolver::sigmas13(const fv::volVectorField& n) const {
+    // ((n & n) div(U) - (n & grad(U) & n))/Xi
+    //   + ((n & n) div(Su n) - (n & grad(Su n) & n)) (Xi + 1)/(2 Xi)
+    const fv::FvContext& ctx = *ctx_;
+    fv::volVectorField Sun = calcVector(ctx, "(Su*n)");
+    {
+        const Vec3* pnc = n.internal().data();
+        const Vec3* pnb = n.boundary().data();
+        const scalar* sc = Su_->internal().data();
+        const scalar* sb = Su_->boundary().data();
+        Vec3* sn = Sun.internal().data();
+        Vec3* snb = Sun.boundary().data();
+        parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { sn[c] = sc[c] * pnc[c]; });
+        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label i) { snb[i] = sb[i] * pnb[i]; });
+        Sun.updateGhosts();
+    }
+    const auto linearDiv = [&](const fv::volVectorField& f, const std::string& term) {
+        const fv::DivScheme ds = schemes_.div(term);
+        if (ds.interp.kind != fv::Interp::linear || ds.bounded)
+            io::refuse("fvSchemes", term + ": only Gauss linear is supported");
+        return fv::fvc::div(fv::fvc::flux(f));
+    };
+    const fv::volScalarField divU = linearDiv(*U_, "div(U)");
+    const fv::volTensorField gradU = fv::fvc::grad(*U_, schemes_.grad("grad(U)"));
+    const fv::volScalarField divSn = linearDiv(Sun, "div((Su*n))");
+    const fv::volTensorField gradSn = fv::fvc::grad(Sun, schemes_.grad("grad((Su*n))"));
+    fv::volScalarField sigmas = calcField(ctx, "sigmas");
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool cells = pass == 0;
+        const Vec3* pn = cells ? n.internal().data() : n.boundary().data();
+        const scalar* xi = cells ? Xi_->internal().data() : Xi_->boundary().data();
+        const scalar* du = cells ? divU.internal().data() : divU.boundary().data();
+        const Tensor* gu = cells ? gradU.internal().data() : gradU.boundary().data();
+        const scalar* dsn = cells ? divSn.internal().data() : divSn.boundary().data();
+        const Tensor* gsn = cells ? gradSn.internal().data() : gradSn.boundary().data();
+        scalar* ss = cells ? sigmas.internal().data() : sigmas.boundary().data();
+        parallel_for(
+            cells ? ctx.nCells() : ctx.nBoundaryFaces(), VELA_LAMBDA(label i) {
+                const Vec3 nn = pn[i];
+                const scalar n2 = dot(nn, nn);
+                ss[i] = (n2 * du[i] - dot(dot(nn, gu[i]), nn)) / xi[i] +
+                        (n2 * dsn[i] - dot(dot(nn, gsn[i]), nn)) * (xi[i] + scalar(1)) / (2 * xi[i]);
+            });
+    }
+    return sigmas;
+}
+
+fv::surfaceScalarField XiSolver::phiXi13(const fv::surfaceScalarField& phiSt, const fv::volScalarField& Db,
+                                         const fv::volScalarField& b, const fv::volScalarField& mgb,
+                                         const fv::surfaceScalarField& nf) const {
+    // phiSt + (-interpolate(laplacian(Db, b)/mgb) nf + interpolate(rho) interpolate(Su (1/Xi - Xi)) nf)
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+    const fv::volScalarField lap =
+        fv::fvc::laplacian(Db, b, schemes_.laplacian("laplacian(Db,b)"), schemes_.grad("grad(b)"));
+    fv::volScalarField q = calcField(ctx, "lapByMgb"), w = calcField(ctx, "SuXiTerm");
+    {
+        const scalar* lc = lap.internal().data();
+        const scalar* lb = lap.boundary().data();
+        const scalar* mc = mgb.internal().data();
+        const scalar* mb = mgb.boundary().data();
+        const scalar* sc = Su_->internal().data();
+        const scalar* sb = Su_->boundary().data();
+        const scalar* xc = Xi_->internal().data();
+        const scalar* xb = Xi_->boundary().data();
+        scalar* qc = q.internal().data();
+        scalar* qb = q.boundary().data();
+        scalar* wc = w.internal().data();
+        scalar* wb = w.boundary().data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                qc[c] = lc[c] / mc[c];
+                wc[c] = sc[c] * (scalar(1) / xc[c] - xc[c]);
+            });
+        parallel_for(
+            nb, VELA_LAMBDA(label i) {
+                qb[i] = lb[i] / mb[i];
+                wb[i] = sb[i] * (scalar(1) / xb[i] - xb[i]);
+            });
+        q.updateGhosts();
+        w.updateGhosts();
+    }
+    const fv::surfaceScalarField qi = fv::fvc::interpolate(q);
+    const fv::surfaceScalarField wi = fv::fvc::interpolate(w);
+    const fv::surfaceScalarField ri = fv::fvc::interpolate(*rho_);
+    fv::surfaceScalarField phiXi(ctx, "phiXi", scalar(0));
+    const scalar* pq = qi.values().data();
+    const scalar* pw = wi.values().data();
+    const scalar* pr = ri.values().data();
+    const scalar* ps = phiSt.values().data();
+    const scalar* pn = nf.values().data();
+    scalar* o = phiXi.values().data();
+    parallel_for(
+        ctx.nFaces(), VELA_LAMBDA(label f) {
+            o[f] = v.active(f) ? ps[f] + (-(pq[f] * pn[f]) + (pr[f] * pw[f]) * pn[f]) : scalar(0);
+        });
+    return phiXi;
+}
+
+void XiSolver::correctXi13(bool finalIter, const fv::surfaceScalarField& phiSt, const fv::volScalarField& Db,
+                           const fv::volScalarField& mgb, const fv::volVectorField& n,
+                           const fv::surfaceScalarField& nf) {
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+    const fv::volScalarField& b = thermo_->Y(bIndex_);
+    const fv::volScalarField XiEqEta = xiEq13();
+    const fv::volScalarField prof = xiProfile13(b);
+    if (xi13_ == "equilibrium") {
+        fv::volScalarField x = calcField(ctx, "Xi");
+        for (int pass = 0; pass < 2; ++pass) {
+            const bool cells = pass == 0;
+            const scalar* e = cells ? XiEqEta.internal().data() : XiEqEta.boundary().data();
+            const scalar* p = cells ? prof.internal().data() : prof.boundary().data();
+            scalar* o = cells ? x.internal().data() : x.boundary().data();
+            parallel_for(cells ? nc : nb, VELA_LAMBDA(label i) { o[i] = 1 + p[i] * (e[i] - 1); });
+        }
+        forceAssign(*Xi_, x.internal(), x.boundary());
+        return;
+    }
+    // transport
+    const fv::volScalarField GEta = xiG13();
+    fv::volScalarField R = calcField(ctx, "R"), G = calcField(ctx, "G"), XiEq = calcField(ctx, "XiEq");
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool cells = pass == 0;
+        const scalar* e = cells ? XiEqEta.internal().data() : XiEqEta.boundary().data();
+        const scalar* ge = cells ? GEta.internal().data() : GEta.boundary().data();
+        const scalar* p = cells ? prof.internal().data() : prof.boundary().data();
+        scalar* pR = cells ? R.internal().data() : R.boundary().data();
+        scalar* pG = cells ? G.internal().data() : G.boundary().data();
+        scalar* pE = cells ? XiEq.internal().data() : XiEq.boundary().data();
+        parallel_for(
+            cells ? nc : nb, VELA_LAMBDA(label i) {
+                const scalar r = ge[i] * e[i] / (e[i] - scalar(0.999));
+                const scalar star = r / (r - ge[i]);
+                const scalar xe = 1 + p[i] * (star - 1);
+                pR[i] = r;
+                pE[i] = xe;
+                pG[i] = r * (xe - 1) / xe;
+            });
+    }
+    const fv::surfaceScalarField phiXi = phiXi13(phiSt, Db, b, mgb, nf);
+    // sigmat of Ut = U + Su Xi n, sigmas.
+    fv::volScalarField sigmat = calcField(ctx, "sigmat");
+    {
+        fv::volVectorField Ut = calcVector(ctx, "(U+((Su*Xi)*n))");
+        const Vec3* uc = U_->internal().data();
+        const Vec3* ub = U_->boundary().data();
+        const Vec3* pnc = n.internal().data();
+        const Vec3* pnb = n.boundary().data();
+        const scalar* sc = Su_->internal().data();
+        const scalar* sb = Su_->boundary().data();
+        const scalar* xc = Xi_->internal().data();
+        const scalar* xb = Xi_->boundary().data();
+        Vec3* tc = Ut.internal().data();
+        Vec3* tb = Ut.boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { tc[c] = uc[c] + (sc[c] * xc[c]) * pnc[c]; });
+        parallel_for(nb, VELA_LAMBDA(label i) { tb[i] = ub[i] + (sb[i] * xb[i]) * pnb[i]; });
+        Ut.updateGhosts();
+        const fv::DivScheme ds = schemes_.div("div((U+((Su*Xi)*n)))");
+        if (ds.interp.kind != fv::Interp::linear || ds.bounded)
+            io::refuse("fvSchemes", "div((U+((Su*Xi)*n))): only Gauss linear is supported");
+        const fv::volScalarField divUt = fv::fvc::div(fv::fvc::flux(Ut));
+        const fv::volTensorField gradUt = fv::fvc::grad(Ut, schemes_.grad("grad((U+((Su*Xi)*n)))"));
+        for (int pass = 0; pass < 2; ++pass) {
+            const bool cells = pass == 0;
+            const Vec3* pn = cells ? n.internal().data() : n.boundary().data();
+            const scalar* dut = cells ? divUt.internal().data() : divUt.boundary().data();
+            const Tensor* gut = cells ? gradUt.internal().data() : gradUt.boundary().data();
+            scalar* st = cells ? sigmat.internal().data() : sigmat.boundary().data();
+            parallel_for(
+                cells ? nc : nb, VELA_LAMBDA(label i) {
+                    const Vec3 nn = pn[i];
+                    st[i] = dot(nn, nn) * dut[i] - dot(dot(nn, gut[i]), nn);
+                });
+        }
+    }
+    const fv::volScalarField sigmas = sigmas13(n);
+    fv::volScalarField& Xi = *Xi_;
+    Array<scalar> rhoR(nc), spRG(nc), spSig(nc);
+    {
+        const scalar* r = rho_->internal().data();
+        const scalar* pR = R.internal().data();
+        const scalar* pG = G.internal().data();
+        const scalar* st = sigmat.internal().data();
+        const scalar* ss = sigmas.internal().data();
+        scalar* a = rhoR.data();
+        scalar* bb = spRG.data();
+        scalar* c2 = spSig.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                a[c] = r[c] * pR[c];
+                bb[c] = r[c] * (pR[c] - pG[c]);
+                const scalar d = st[c] - ss[c];
+                c2[c] = r[c] * (d > 0 ? d : scalar(0));
+            });
+    }
+    fv::surfaceScalarField flux(ctx, "(phi+phiXi)", scalar(0));
+    {
+        const scalar* p1 = phi_->values().data();
+        const scalar* p2 = phiXi.values().data();
+        scalar* o = flux.values().data();
+        parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { o[f] = p1[f] + p2[f]; });
+    }
+    // ddt(rho, Xi) + div(phi + phiXi, Xi) - Sp(div(phiXi), Xi)
+    //   == rho R - Sp(rho (R - G), Xi) - Sp(rho max(sigmat - sigmas, 0), Xi)
+    fv::fvScalarMatrix eqn = fv::fvm::div(flux, Xi, schemes_.div("div(phiXi,Xi)"), schemes_.grad("grad(Xi)"));
+    addRhoDdt(eqn, Xi);
+    const fv::volScalarField dXi = fv::fvc::div(phiXi);
+    eqn -= fv::fvm::Sp(dXi.internal(), Xi);
+    eqn.addSource(rhoR, 1);
+    eqn += fv::fvm::Sp(spRG, Xi);
+    eqn += fv::fvm::Sp(spSig, Xi);
+    fvOptions_->addSup(eqn);
+    const double a = fv::relaxFactor(case_.fvSolution(), "equations", "Xi", finalIter);
+    if (a > 0) eqn.relax(static_cast<scalar>(a));
+    fvOptions_->constrain(eqn);
+    logSolve(eqn.solve(linearSolver(finalIter ? "XiFinal" : "Xi")));
+    fvOptions_->correct(Xi);
+    // Xi.max(1); Xi = min(Xi, 2 XiEq) (fixed-value patches keep their values).
+    clampField(Xi, scalar(1), std::numeric_limits<scalar>::max());
+    {
+        scalar* xc = Xi.internal().data();
+        scalar* xb = Xi.boundary().data();
+        const scalar* ec = XiEq.internal().data();
+        const scalar* eb = XiEq.boundary().data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar m = 2 * ec[c];
+                xc[c] = xc[c] < m ? xc[c] : m;
+            });
+        for (label p = 0; p < Xi.nPatches(); ++p) {
+            auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&Xi.patchField(p));
+            if (mp && mp->kind() == fv::MixedPatchField<scalar>::Kind::fixedValue) continue;
+            const label s = Xi.patchField(p).boundaryStart(), np = Xi.patchField(p).size();
+            parallel_for(
+                np, VELA_LAMBDA(label i) {
+                    const scalar m = 2 * eb[s + i];
+                    xb[s + i] = xb[s + i] < m ? xb[s + i] : m;
+                });
+        }
+        Xi.updateGhosts();
+    }
+}
+
+void XiSolver::correctSu13(bool finalIter, const fv::surfaceScalarField& phiSt, const fv::volScalarField& Db,
+                           const fv::volScalarField& mgb, const fv::volVectorField& n,
+                           const fv::surfaceScalarField& nf) {
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+    if (su13_ == "uniformConstant") return;
+    const fv::volScalarField Su0 = laminarFlameSpeed();
+    if (su13_ == "unstrained") {
+        forceAssign(*Su_, Su0.internal(), Su0.boundary());
+        return;
+    }
+    const fv::volScalarField sigmas = sigmas13(n);
+    fv::volScalarField SuInf = calcField(ctx, "SuInf");
+    {
+        const scalar se = sigmaExt13_;
+        for (int pass = 0; pass < 2; ++pass) {
+            const bool cells = pass == 0;
+            const scalar* s0 = cells ? Su0.internal().data() : Su0.boundary().data();
+            const scalar* ss = cells ? sigmas.internal().data() : sigmas.boundary().data();
+            scalar* o = cells ? SuInf.internal().data() : SuInf.boundary().data();
+            parallel_for(
+                cells ? nc : nb, VELA_LAMBDA(label i) {
+                    const scalar x = scalar(1) - ss[i] / se;
+                    o[i] = s0[i] * (x > scalar(0.01) ? x : scalar(0.01));
+                });
+        }
+    }
+    if (su13_ == "linearEquilibrium") {
+        forceAssign(*Su_, SuInf.internal(), SuInf.boundary());
+        return;
+    }
+    // transport
+    const fv::volScalarField& b = thermo_->Y(bIndex_);
+    const fv::surfaceScalarField phiXi = phiXi13(phiSt, Db, b, mgb, nf);
+    fv::volScalarField& Su = *Su_;
+    Array<scalar> sA(nc), sB(nc);
+    {
+        const scalar* ss = sigmas.internal().data();
+        const scalar* si = SuInf.internal().data();
+        const scalar* s0 = Su0.internal().data();
+        const scalar* su = Su.internal().data();
+        const scalar* r = rho_->internal().data();
+        scalar* pa = sA.data();
+        scalar* pb = sB.data();
+        const scalar smin = SuMin_, se = sigmaExt13_;
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar d = s0[c] - si[c];
+                const scalar rc = (ss[c] * si[c] * d + smin * smin * se) / (d * d + smin * smin);
+                pa[c] = -r[c] * rc * s0[c] / su[c];
+                pb[c] = r[c] * (ss[c] + rc);
+            });
+    }
+    fv::surfaceScalarField flux(ctx, "(phi+phiXi)", scalar(0));
+    {
+        const scalar* p1 = phi_->values().data();
+        const scalar* p2 = phiXi.values().data();
+        scalar* o = flux.values().data();
+        parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { o[f] = p1[f] + p2[f]; });
+    }
+    fv::fvScalarMatrix eqn = fv::fvm::div(flux, Su, schemes_.div("div(phiXi,Su)"), schemes_.grad("grad(Su)"));
+    addRhoDdt(eqn, Su);
+    const fv::volScalarField dXi = fv::fvc::div(phiXi);
+    eqn -= fv::fvm::Sp(dXi.internal(), Su);
+    eqn += fv::fvm::SuSp(sA, Su);
+    eqn += fv::fvm::SuSp(sB, Su);
+    fvOptions_->addSup(eqn);
+    const double a = fv::relaxFactor(case_.fvSolution(), "equations", "Su", finalIter);
+    if (a > 0) eqn.relax(static_cast<scalar>(a));
+    fvOptions_->constrain(eqn);
+    logSolve(eqn.solve(linearSolver(finalIter ? "SuFinal" : "Su")));
+    fvOptions_->correct(Su);
+    clampField(Su, SuMin_, SuMax_);
+}
+
+void XiSolver::solveFt13(bool finalIter, const fv::volScalarField& Db) {
+    fv::volScalarField& ft = thermo_->Y(ftIndex_);
+    // ddt(rho, ft) + mvConvection(phi, ft) - laplacian(Db, ft) == fvModels
+    fv::fvScalarMatrix eqn = fv::fvm::div(*phi_, ft, mvWeights_);
+    addRhoDdt(eqn, ft);
+    eqn -= fv::fvm::laplacian(Db, ft, schemes_.laplacian("laplacian(Db,ft)"), schemes_.grad("grad(ft)"));
+    fvOptions_->addSup(eqn);
+    const double a = fv::relaxFactor(case_.fvSolution(), "equations", "ft", finalIter);
+    if (a > 0) eqn.relax(static_cast<scalar>(a));
+    fvOptions_->constrain(eqn);
+    logSolve(eqn.solve(linearSolver(finalIter ? "ftFinal" : "ft")));
+    fvOptions_->correct(ft);
+}
+
+void XiSolver::solveFu13(bool finalIter, const fv::volScalarField& Db, const Array<scalar>& bSource) {
+    // OpenFOAM 13 inhomogeneousMixture: the fuel fraction fu is transported,
+    //   ddt(rho, fu) + mvConvection(phi, fu) - laplacian(Db, fu)
+    //     == Sp(fuDot, fu) - fuDot fres + fvModels,
+    //   fuDot = bSource/(b + 0.001)
+    //     - 2 Db c |grad ft|/max(ft, 1e-6) |grad fuFres|/max(fuFres, 1e-6),
+    // with c = 1 - b, fres = max(ft - (1 - ft)/stoic, 0) and
+    // fuFres = max(fu - fres, 0).
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+    fv::volScalarField& fu = thermo_->Y(fuIndex_);
+    const fv::volScalarField& ft = thermo_->Y(ftIndex_);
+    const fv::volScalarField& b = thermo_->Y(bIndex_);
+    const scalar stoic = thermo_->settings().stoicRatio;
+    fv::volScalarField fres = calcField(ctx, "fres");
+    fv::volScalarField fuFres = calcField(ctx, "fuFres");
+    {
+        const scalar* tc = ft.internal().data();
+        const scalar* tb = ft.boundary().data();
+        const scalar* uc = fu.internal().data();
+        const scalar* ub = fu.boundary().data();
+        scalar* rc = fres.internal().data();
+        scalar* rb = fres.boundary().data();
+        scalar* fc = fuFres.internal().data();
+        scalar* fb = fuFres.boundary().data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar r = tc[c] - (scalar(1) - tc[c]) / stoic;
+                rc[c] = r > 0 ? r : scalar(0);
+                const scalar d = uc[c] - rc[c];
+                fc[c] = d > 0 ? d : scalar(0);
+            });
+        parallel_for(
+            nb, VELA_LAMBDA(label i) {
+                const scalar r = tb[i] - (scalar(1) - tb[i]) / stoic;
+                rb[i] = r > 0 ? r : scalar(0);
+                const scalar d = ub[i] - rb[i];
+                fb[i] = d > 0 ? d : scalar(0);
+            });
+        fres.updateGhosts();
+        fuFres.updateGhosts();
+    }
+    const fv::volVectorField gradFt = fv::fvc::grad(ft, schemes_.grad("grad(ft)"));
+    const fv::volVectorField gradFuFres = fv::fvc::grad(fuFres, schemes_.grad("grad(max((fu-fres),0))"));
+    Array<scalar> fuDot(nc), fuDotFres(nc);
+    {
+        const scalar* bs = bSource.data();
+        const scalar* bc = b.internal().data();
+        const scalar* dc = Db.internal().data();
+        const scalar* tc = ft.internal().data();
+        const scalar* fc = fuFres.internal().data();
+        const scalar* rc = fres.internal().data();
+        const Vec3* g1 = gradFt.internal().data();
+        const Vec3* g2 = gradFuFres.internal().data();
+        scalar* pd = fuDot.data();
+        scalar* ps = fuDotFres.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar ftm = tc[c] > scalar(1e-6) ? tc[c] : scalar(1e-6);
+                const scalar ffm = fc[c] > scalar(1e-6) ? fc[c] : scalar(1e-6);
+                const scalar d = bs[c] / (bc[c] + scalar(0.001)) -
+                                 ((((2 * dc[c]) * (scalar(1) - bc[c])) * mag(g1[c])) / ftm) * mag(g2[c]) / ffm;
+                pd[c] = d;
+                ps[c] = d * rc[c];
+            });
+    }
+    fv::fvScalarMatrix eqn = fv::fvm::div(*phi_, fu, mvWeights_);
+    addRhoDdt(eqn, fu);
+    eqn -= fv::fvm::laplacian(Db, fu, schemes_.laplacian("laplacian(Db,fu)"), schemes_.grad("grad(fu)"));
+    eqn -= fv::fvm::Sp(fuDot, fu);
+    eqn.addSource(fuDotFres, -1);
+    fvOptions_->addSup(eqn);
+    const double a = fv::relaxFactor(case_.fvSolution(), "equations", "fu", finalIter);
+    if (a > 0) eqn.relax(static_cast<scalar>(a));
+    fvOptions_->constrain(eqn);
+    logSolve(eqn.solve(linearSolver(finalIter ? "fuFinal" : "fu")));
+    fvOptions_->correct(fu);
+}
+
+void XiSolver::solveUnburntEnergy13(bool finalIter, const fv::volScalarField& Db) {
+    // ddt(rho, hau) + mvConvection(phi, hau)
+    //   + rho/rhou ((fvc::ddt(rho, K) + fvc::div(phi, K)) - dpdt)
+    //   - laplacian(Db, hau) == fvModels
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells();
+    thermo_->updateUnburntBoundaries();
+    fv::volScalarField& heu = thermo_->heu();
+    const std::string hn = heu.name();
+    if (hn != "hau")
+        io::refuse("physicalProperties", "XiFluid: only the absolute enthalpy form (ha, hau) is supported");
+    fv::fvScalarMatrix E = fv::fvm::div(*phi_, heu, mvWeights_);
+    addRhoDdt(E, heu);
+    const fv::volScalarField rhou = thermo_->rhou();
+    const Array<scalar> ddtK = ddtRhoK();
+    const fv::DivScheme ks = schemes_.div("div(phi,K)");
+    const fv::volScalarField divK =
+        fv::fvc::div(*phi_, *K_, ks, schemes_.grad(ks.interp.gradName.empty() ? "grad(K)" : ks.interp.gradName));
+    Array<scalar> a(nc);
+    {
+        const scalar* dk = ddtK.data();
+        const scalar* vk = divK.internal().data();
+        const scalar* r = rho_->internal().data();
+        const scalar* ru = rhou.internal().data();
+        const scalar* dp = dpdt_ ? dpdt_->internal().data() : nullptr;
+        scalar* pa = a.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar w = dp ? -dp[c] : scalar(0);
+                pa[c] = (r[c] / ru[c]) * ((dk[c] + vk[c]) + w);
+            });
+    }
+    E.addSource(a, -1);
+    E -= fv::fvm::laplacian(Db, heu, schemes_.laplacian("laplacian(Db," + hn + ")"), schemes_.grad("grad(" + hn + ")"));
+    fvOptions_->addSup(E);
+    const double rf = fv::relaxFactor(case_.fvSolution(), "equations", hn, finalIter);
+    if (rf > 0) E.relax(static_cast<scalar>(rf));
+    fvOptions_->constrain(E);
+    logSolve(E.solve(linearSolver(finalIter ? hn + "Final" : hn)));
+    fvOptions_->correct(heu);
+}
+
+void XiSolver::solveB13(bool finalIter, const fv::volScalarField& Db) {
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const FvMeshView m = v.m;
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces(), nFaces = ctx.nFaces();
+    fv::volScalarField& b = thermo_->Y(bIndex_);
+    const fv::volScalarField rhou = thermo_->rhou();
+    const fv::GradScheme gradB = schemes_.grad("grad(b)");
+
+    // n = grad(b), mgb = |n| + dMgb.
+    fv::volVectorField n = fv::fvc::grad(b, gradB);
+    fv::volScalarField mgb = calcField(ctx, "mgb");
+    {
+        const Vec3* nc_ = n.internal().data();
+        const Vec3* nb_ = n.boundary().data();
+        scalar* mc = mgb.internal().data();
+        scalar* mb = mgb.boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { mc[c] = mag(nc_[c]); });
+        parallel_for(nb, VELA_LAMBDA(label i) { mb[i] = mag(nb_[i]); });
+    }
+    scalar dMgb;
+    {
+        // 1e-3 weightedAverage(b c mgb)/(weightedAverage(b c) + small) + small.
+        const scalar* bc = b.internal().data();
+        const scalar* mc = mgb.internal().data();
+        scalar sums[3];
+        sums[0] = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return m.V[c] * (bc[c] * (1 - bc[c]) * mc[c]); });
+        sums[1] = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return m.V[c] * (bc[c] * (1 - bc[c])); });
+        sums[2] = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return m.V[c]; });
+        parallel::sum(sums, 3);
+        dMgb = scalar(1e-3) * (sums[0] / sums[2]) / ((sums[1] / sums[2]) + kSmall13) + kSmall13;
+    }
+    {
+        scalar* mc = mgb.internal().data();
+        scalar* mb = mgb.boundary().data();
+        const scalar d = dMgb;
+        parallel_for(nc, VELA_LAMBDA(label c) { mc[c] += d; });
+        parallel_for(nb, VELA_LAMBDA(label i) { mb[i] += d; });
+        mgb.updateGhosts();
+    }
+    fv::surfaceScalarField nf(ctx, "nf", scalar(0));
+    {
+        const fv::surfaceVectorField nfI = fv::fvc::interpolate(n);
+        const fv::surfaceScalarField sn = fv::fvc::snGrad(b, schemes_.snGrad("snGrad(b)"), gradB);
+        const Vec3* pi = nfI.values().data();
+        const scalar* ps = sn.values().data();
+        scalar* o = nf.values().data();
+        const scalar d = dMgb;
+        parallel_for(
+            nFaces, VELA_LAMBDA(label f) {
+                if (v.active(f) == 0) {
+                    o[f] = 0;
+                    return;
+                }
+                const Vec3 Sh = m.Sf[f] / m.magSf[f];
+                Vec3 w = pi[f];
+                w = w + Sh * (ps[f] - dot(Sh, w));
+                w = w / (mag(w) + d);
+                o[f] = dot(m.Sf[f], w);
+            });
+    }
+    {
+        Vec3* pc = n.internal().data();
+        Vec3* pb = n.boundary().data();
+        const scalar* mc = mgb.internal().data();
+        const scalar* mb = mgb.boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { pc[c] = pc[c] / mc[c]; });
+        parallel_for(nb, VELA_LAMBDA(label i) { pb[i] = pb[i] / mb[i]; });
+        n.updateGhosts();
+    }
+
+    // phiSt = interpolate(rhou Su XiCorr(Xi)) nf
+    const fv::volScalarField XiC = xiCorr13(b, nf, dMgb);
+    fv::surfaceScalarField phiSt(ctx, "phiSt", scalar(0));
+    {
+        fv::volScalarField F = calcField(ctx, "rhouSuXi");
+        const scalar* rc = rhou.internal().data();
+        const scalar* rb = rhou.boundary().data();
+        const scalar* sc = Su_->internal().data();
+        const scalar* sb = Su_->boundary().data();
+        const scalar* xc = XiC.internal().data();
+        const scalar* xb = XiC.boundary().data();
+        scalar* oc = F.internal().data();
+        scalar* ob = F.boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = (rc[c] * sc[c]) * xc[c]; });
+        parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = (rb[i] * sb[i]) * xb[i]; });
+        F.updateGhosts();
+        const fv::surfaceScalarField Fi = fv::fvc::interpolate(F);
+        const scalar* pf = Fi.values().data();
+        const scalar* pn = nf.values().data();
+        scalar* o = phiSt.values().data();
+        parallel_for(nFaces, VELA_LAMBDA(label f) { o[f] = v.active(f) ? pf[f] * pn[f] : scalar(0); });
+    }
+
+    Array<scalar> bSource;  // (bSourceEqn & b), for the fu equation
+    {
+        // bSourceEqn = fvModels(rho, b) - div(phiSt, b) + Sp(div(phiSt), b),
+        // kept apart: the fu equation takes (bSourceEqn & b).
+        const fv::volScalarField dSt = fv::fvc::div(phiSt);
+        fv::fvScalarMatrix src = fv::fvm::Sp(dSt.internal(), b);
+        src -= fv::fvm::div(phiSt, b, schemes_.div("div(phiSt,b)"), gradB);
+        // constantbXiIgnition: the sink rhou strength/(duration (b + 0.001)) b
+        // in the zone while igniting.
+        if (igniting13()) {
+            const double t = time_->value(), dt = time_->deltaT();
+            const std::vector<scalar> bh = b.internal().toHost();
+            const std::vector<scalar> rh = rhou.internal().toHost();
+            const MeshGeometry& g = ctx.mesh().hostGeometry();
+            for (const Ignition13& s : ign13_) {
+                if (s.always || s.cells.empty()) continue;
+                const double dur = std::max(double(s.duration), dt);
+                if (!(t > s.start - 0.5 * dt && t < s.start + dur)) continue;
+                std::vector<scalar> inc(s.cells.size());
+                for (std::size_t i = 0; i < s.cells.size(); ++i) {
+                    const label c = s.cells[i];
+                    inc[i] = g.cellVolumes[c] * rh[c] * s.strength / (s.duration * (bh[c] + scalar(0.001)));
+                }
+                Array<label> cl;
+                cl.assign(s.cells);
+                Array<scalar> ad;
+                ad.assign(inc);
+                const label* pc = cl.data();
+                const scalar* pa = ad.data();
+                scalar* D = src.ldu().diag().data();
+                const label ncl = static_cast<label>(s.cells.size());
+                parallel_for(
+                    1, VELA_LAMBDA(label) {
+                        for (label i = 0; i < ncl; ++i) D[pc[i]] -= pa[i];
+                    });
+            }
+        }
+        // ddt(rho, b) + mvConvection(phi, b) - laplacian(Db, b) == bSourceEqn
+        fv::fvScalarMatrix eqn = fv::fvm::div(*phi_, b, mvWeights_);
+        addRhoDdt(eqn, b);
+        eqn -= fv::fvm::laplacian(Db, b, schemes_.laplacian("laplacian(Db,b)"), gradB);
+        eqn -= src;
+        fvOptions_->addSup(eqn);
+        const double a = fv::relaxFactor(case_.fvSolution(), "equations", "b", finalIter);
+        if (a > 0) eqn.relax(static_cast<scalar>(a));
+        fvOptions_->constrain(eqn);
+        logSolve(eqn.solve(linearSolver(finalIter ? "bFinal" : "b")));
+        fvOptions_->correct(b);
+        if (fuIndex_ >= 0) bSource = src.applyToPsi();
+    }
+    correctXi13(finalIter, phiSt, Db, mgb, n, nf);
+    correctSu13(finalIter, phiSt, Db, mgb, n, nf);
+    if (fuIndex_ >= 0) solveFu13(finalIter, Db, bSource);
+    profileMark("b equation");
+}
+
+void XiSolver::thermophysicalPredictor13(bool finalIter) {
+    const bool ign = ignited13();
+    computeMultivariateWeights();
+    // Db: the b diffusivity DEff(b) = alphaEff (unity Lewis number).
+    const fv::volScalarField Db = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
+    if (ftIndex_ >= 0) solveFt13(finalIter, Db);
+    if (ign) {
+        solveB13(finalIter, Db);
+        solveUnburntEnergy13(finalIter, Db);
+    } else if (fuIndex_ >= 0) {
+        // Not ignited: fu = ft (cells and boundary values).
+        fv::volScalarField& fu = thermo_->Y(fuIndex_);
+        const fv::volScalarField& ft = thermo_->Y(ftIndex_);
+        linalg::copy(fu.internal().span(), ft.internal().cspan());
+        linalg::copy(fu.boundary().span(), ft.boundary().cspan());
+        fu.updateGhosts();
+    }
+    heConvectionWeights_ = &mvWeights_;
+    solveEnergy(finalIter);
+    heConvectionWeights_ = nullptr;
+    heConvectionScheme_ = nullptr;
+    if (!ign) thermo_->setUnburntToEnergy();
+}
+
+void XiSolver::step13() {
+    clearSolverRecords();
+    storeOldTimesRho();
+    for (label i = 0; i < thermo_->nSpecies(); ++i) thermo_->Y(i).storeOldTime();
+    Xi_->storeOldTime();
+    Su_->storeOldTime();
+    thermo_->heu().storeOldTime();
+    const io::Dictionary& d = algorithmDict();
+    const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
+    const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
+    const bool momentumPredictor = d.getOrDefault<bool>("momentumPredictor", true);
+    const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
+    const bool simpleRho = d.getOrDefault<bool>("SIMPLErho", false);
+    const bool predictFirst = !alphatAtPredict_ || d.getOrDefault<bool>("transportPredictionFirst", true);
+    PressureCorrectorOptions o;
+    o.transient = true;
+    o.consistent = d.getOrDefault<bool>("consistent", false);
+    o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    for (label outer = 1; outer <= nOuter; ++outer) {
+        log_ << "PIMPLE: iteration " << outer << "\n";
+        const bool final = outer == nOuter;
+        storePrevIterRho();
+        if (outer == 1 && !simpleRho) solveContinuity();
+        // OpenFOAM 13 pimple.predictTransport(): only on the first outer
+        // iteration unless transportPredictionFirst is off.
+        if (alphatAtPredict_ && alphat_ && (outer == 1 || !predictFirst)) updateAlphat();
+        auto UEqn = assembleMomentumRho(final);
+        if (momentumPredictor) {
+            solveMomentum(*UEqn, final);
+            updateK();
+        }
+        thermophysicalPredictor13(final);
+        o.finalOuter = final;
+        for (label corr = 1; corr <= nCorr; ++corr) {
+            o.finalCorrector = corr == nCorr;
+            correctPressureRho(*UEqn, o);
+            profileMark("pressure correction");
+        }
+        if (!turbFinalOnly || final) correctTurbulence(final);
+        profileMark("turbulence");
+    }
+    rhoFromThermo();
 }
 
 }  // namespace vela::solvers

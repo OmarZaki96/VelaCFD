@@ -49,8 +49,8 @@ public:
     void solveFt(bool finalIter);
     void solveB(bool finalIter);
     void solveUnburntEnergy(bool finalIter);
-    // The unstrained laminar flame speed (constant, Gulders or RaviPetersen),
-    // cells and boundary faces.
+    // The unstrained laminar flame speed (constant or Gulders), cells and
+    // boundary faces.
     fv::volScalarField laminarFlameSpeed() const;
     // fvc::ddt(rho, K) per cell (Euler / backward).
     Array<scalar> ddtRhoK();
@@ -61,26 +61,68 @@ public:
     void addIgnition(fv::fvScalarMatrix& eqn, const fv::volScalarField& b, const fv::volScalarField& rhou);
     void addWriteData(std::vector<io::FieldData>& data) const override;
 
+    // OpenFOAM 13 XiFluid (a Foundation case): combustionProperties
+    // laminarFlameSpeed/flameWrinkling, the bXiIgnition fvModels and the
+    // module's thermophysicalPredictor (ft, b with the ignition kernel's Xi
+    // correction, then the Xi model before the Su model, hau, ha).
+    struct Ignition13 {
+        std::string name;
+        bool always = false;  // bXiIgnited
+        std::vector<label> cells;
+        scalar start = 0, duration = 0, strength = 0;
+        // XiCorr: planar, cylindrical or spherical kernel area.
+        std::string corr;
+        std::vector<label> corrCells;
+        scalar thickness = 0, fraction = 1, bMin = scalar(0.001);
+    };
+    void readFoundation13();
+    bool igniting13() const;
+    bool ignited13() const;
+    void step13();
+    void thermophysicalPredictor13(bool finalIter);
+    void solveFt13(bool finalIter, const fv::volScalarField& Db);
+    void solveFu13(bool finalIter, const fv::volScalarField& Db, const Array<scalar>& bSource);
+    void solveB13(bool finalIter, const fv::volScalarField& Db);
+    void solveUnburntEnergy13(bool finalIter, const fv::volScalarField& Db);
+    // XiEq (equilibrium model) and the generation rate G (KTS) on cells
+    // and boundary faces.
+    fv::volScalarField xiEq13() const;
+    fv::volScalarField xiG13() const;
+    fv::volScalarField xiProfile13(const fv::volScalarField& b) const;
+    // up = sqrt(2/3 k) and tauEta = sqrt(|muu/(rhou epsilon)|).
+    void turbulenceScales13(fv::volScalarField& up, fv::volScalarField& tauEta) const;
+    // The Xi of the kernel correction (XiCorr): Xi times the correction
+    // of each igniting model.
+    fv::volScalarField xiCorr13(const fv::volScalarField& b, const fv::surfaceScalarField& nf, scalar dMgb);
+    fv::volScalarField sigmas13(const fv::volVectorField& n) const;
+    fv::surfaceScalarField phiXi13(const fv::surfaceScalarField& phiSt, const fv::volScalarField& Db,
+                                   const fv::volScalarField& b, const fv::volScalarField& mgb,
+                                   const fv::surfaceScalarField& nf) const;
+    void correctXi13(bool finalIter, const fv::surfaceScalarField& phiSt, const fv::volScalarField& Db,
+                     const fv::volScalarField& mgb, const fv::volVectorField& n, const fv::surfaceScalarField& nf);
+    void correctSu13(bool finalIter, const fv::surfaceScalarField& phiSt, const fv::volScalarField& Db,
+                     const fv::volScalarField& mgb, const fv::volVectorField& n, const fv::surfaceScalarField& nf);
+
 protected:
     // Xi and Su besides the compressible fields (XiReactionRate).
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
 
     int nGeometricD() const;
 
-    label bIndex_ = 0, ftIndex_ = -1;
+    label bIndex_ = 0, ftIndex_ = -1, fuIndex_ = -1;
     // combustionProperties.
     std::string SuModel_, XiModel_, flameSpeedModel_;
     scalar sigmaExt_ = 0, XiCoef_ = 0, XiShapeCoef_ = 0, uPrimeCoef_ = 1;
     scalar SuConst_ = 0, equivalenceRatio_ = 0;
     // Gulders coefficients of the fuel.
     scalar gW_ = 0, gEta_ = 0, gXi_ = 0, gF_ = 0, gAlpha_ = 0, gBeta_ = 0;
-    // RaviPetersen tables of the fuel: pressure and equivalence-ratio points,
-    // polynomial coefficients [EqR interval][p point][power] padded with
-    // zeros to rpNa_ (alpha) and rpNb_ (beta) powers.
-    Array<scalar> rpP_, rpEqR_, rpAlpha_, rpBeta_;
-    label rpNa_ = 0, rpNb_ = 0;
-    scalar rpTRef_ = 0;
-    void readRaviPetersen(const io::Dictionary& cp);
+    // RaviPetersen correlation: pressure and equivalence-ratio points,
+    // flattened alpha/beta polynomials (offset and length per interval and
+    // pressure point).
+    Array<scalar> rpP_, rpEqR_, rpA_, rpB_;
+    Array<label> rpAOff_, rpALen_, rpBOff_, rpBLen_;
+    scalar rpTRef_ = 1;
+    void readRaviPetersen(const io::Dictionary& d);
     bool ignite_ = false;
     std::vector<IgnitionSite> sites_;
     io::Dictionary combustionDict_;
@@ -92,6 +134,13 @@ protected:
     Array<scalar> mvWeights_;
     bool engine_ = false;  // XiEngineFoam
     bool mvXi_ = false;    // PDRFoam: Xi is in the multivariate table
+    // OpenFOAM 13 XiFluid.
+    bool foundation13_ = false;
+    std::string su13_, xi13_, xiEq13_, profile13_, xiG13_;
+    scalar xiConst13_ = 1, suConst13_ = 0, xiEqConst13_ = 0, xiEqCoeff13_ = scalar(0.62), xiEqSuMin13_ = 0;
+    scalar shape13_ = 1, geta13_ = scalar(0.28), gin13_ = -1, sigmaExt13_ = 0;
+    bool writeXi13_ = false, writeSu13_ = false;
+    std::vector<Ignition13> ign13_;
 };
 
 // XiDyMFoam: XiFoam on a moving mesh.

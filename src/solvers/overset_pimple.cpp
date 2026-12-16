@@ -22,6 +22,7 @@
 #include <ostream>
 #include <stdexcept>
 
+#include "overset_common.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
@@ -32,7 +33,6 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/incompressible.hpp"
-#include "overset_common.hpp"
 
 namespace vela::solvers {
 
@@ -582,7 +582,7 @@ void OversetPimpleSolver::step() {
         }
         if (!turbFinalOnly || final) {
             turbulence_->correctViscosity();
-            turbulence_->correct(final);
+            if (!turbulence_->frozen()) turbulence_->correct(final);
         }
     }
 }
@@ -706,7 +706,7 @@ void OversetSimpleSolver::iterate() {
     correctPressureOverset(*UEqn, d.getOrDefault<label>("nNonOrthogonalCorrectors", 0));
     profileMark("pressure correction");
     turbulence_->correctViscosity();
-    turbulence_->correct(false);
+    if (!turbulence_->frozen()) turbulence_->correct(false);
     profileMark("turbulence");
 }
 

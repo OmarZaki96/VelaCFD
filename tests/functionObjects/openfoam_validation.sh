@@ -1430,6 +1430,75 @@ PY
     else
         echo "  must-fail control: detected (as required)"
     fi
+    # The same beads with interpolationScheme cellPoint (the tutorial
+    # thermocoupleTestCase's setting): T, |U|, rho, kappa = Cp alpha, mu, Cp
+    # and G are all interpolated from cell and boundary values. The corner
+    # bead (0.003 0.003) uses wall values. Control: the bead Cp x 1.001.
+    k="$WORK/rhoCavityThermoCoupleCellPoint"
+    rm -rf "$k" "${k}_vela" "${k}_control" && mkdir "$k" && cp -r "$c"/{0,constant,system} "$k/"
+    sed -i 's/fields (T); radiationField G;/fields (T); interpolationScheme cellPoint; radiationField G;/' \
+        "$k/system/controlDict"
+    grep -q 'interpolationScheme cellPoint' "$k/system/controlDict" || { echo "cellPoint edit failed"; exit 1; }
+    cp -r "$k" "${k}_vela" && cp -r "$k" "${k}_control"
+    sed -i 's/Cp 100;/Cp 100.1;/' "${k}_control/system/controlDict"
+    (cd "$k" && of rhoPimpleFoam > log.rhoPimpleFoam 2>&1) ||
+        { echo "rhoCavityThermoCoupleCellPoint: rhoPimpleFoam failed"; tail "$k/log.rhoPimpleFoam"; exit 1; }
+    echo "== rhoCavityThermoCoupleCellPoint (vela -strict as rhoPimpleFoam): thermoCoupleProbes with cellPoint"
+    if "$BUILD/vela" -strict -case "${k}_vela" > "${k}_vela/log.vela" 2>&1; then
+        python3 "$HERE/compare_postprocessing.py" "${k}_vela" "$k" 1e-9 || fail=1
+        [ "$(grep Tc "${k}_vela/0.002/uniform/functionObjects/functionObjectProperties")" = \
+            "$(grep Tc "$k/0.002/uniform/functionObjects/functionObjectProperties")" ] ||
+            { echo "  stored bead temperatures differ at 0.002"; fail=1; }
+    else
+        echo "  vela failed"; tail "${k}_vela/log.vela"; fail=1
+    fi
+    if "$BUILD/vela" -strict -case "${k}_control" > "${k}_control/log.vela" 2>&1 &&
+        python3 "$HERE/compare_postprocessing.py" "${k}_control" "$k" 1e-9 > "${k}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in the bead Cp"
+        cat "${k}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+    # The thermocoupleTestCase tutorial itself (buoyantPimpleFoam, fvDOM:
+    # the bead reads the radiation model's G), on a 6x6x6 mesh with a second
+    # bead near the hot wall corner, the ODE solver tightened from the
+    # tutorial's rodas23 relTol 1e-8 (whose error shows at 1e-6) to RKCK45
+    # relTol 1e-12. Control: the bead epsilon x 1.001.
+    t="$WORK/thermocoupleTestCase"
+    rm -rf "$t" "${t}_vela" "${t}_control"
+    cp -r "$TUT/heatTransfer/buoyantPimpleFoam/thermocoupleTestCase" "$t" && chmod -R u+w "$t"
+    find "$t" -name '*.gz' -exec gunzip {} +
+    sed -i 's/(20 20 20)/(6 6 6)/' "$t/system/blockMeshDict"
+    (cd "$t" && blockMesh > log.blockMesh 2>&1) || { echo "thermocoupleTestCase: blockMesh failed"; exit 1; }
+    fd -entry endTime -set 0.3 "$t/system/controlDict"
+    fd -entry writeInterval -set 0.3 "$t/system/controlDict"
+    fd -entry writePrecision -set 12 "$t/system/controlDict"
+    fd -entry functions/probes/probeLocations -set "((0.5 0.5 0.5) (0.03 0.05 0.97))" "$t/system/controlDict"
+    fd -entry functions/probes/solver -set RKCK45 "$t/system/controlDict"
+    fd -entry functions/probes/relTol -set 1e-12 "$t/system/controlDict"
+    grep -q 'interpolationScheme cellPoint' "$t/system/controlDict" || { echo "thermocoupleTestCase: no cellPoint"; exit 1; }
+    for q in $(foamDictionary -entry solvers -keywords "$t/system/fvSolution"); do
+        fd -entry "solvers/$q/tolerance" -set 1e-13 "$t/system/fvSolution"
+        fd -entry "solvers/$q/relTol" -set 0 "$t/system/fvSolution"
+        fd -entry "solvers/$q/maxIter" -set 2000 "$t/system/fvSolution"
+    done
+    cp -r "$t" "${t}_vela" && cp -r "$t" "${t}_control"
+    fd -entry functions/probes/epsilon -set 0.85085 "${t}_control/system/controlDict"
+    (cd "$t" && of buoyantPimpleFoam > log.buoyantPimpleFoam 2>&1) ||
+        { echo "thermocoupleTestCase: buoyantPimpleFoam failed"; tail "$t/log.buoyantPimpleFoam"; exit 1; }
+    echo "== thermocoupleTestCase (vela -strict as buoyantPimpleFoam): thermoCoupleProbes with cellPoint and fvDOM G"
+    if "$BUILD/vela" -strict -case "${t}_vela" > "${t}_vela/log.vela" 2>&1; then
+        python3 "$HERE/compare_postprocessing.py" "${t}_vela" "$t" 1e-9 || fail=1
+    else
+        echo "  vela failed"; tail "${t}_vela/log.vela"; fail=1
+    fi
+    if "$BUILD/vela" -strict -case "${t}_control" > "${t}_control/log.vela" 2>&1 &&
+        python3 "$HERE/compare_postprocessing.py" "${t}_control" "$t" 1e-9 > "${t}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in the bead epsilon"
+        cat "${t}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
 else
     echo "== compressible cavity skipped (no rhoPimpleFoam)"
 fi

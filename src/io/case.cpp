@@ -18,6 +18,7 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/mapped.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/utilities/create_zones.hpp"
 
 namespace fs = std::filesystem;
 
@@ -337,6 +338,8 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                     r.bounds.emplace_back(o.get<std::string>("field"), o.get<double>("min"));
                 } else if (type == "compressible::VoFCavitation") {
                     r.vofCavitation.emplace_back(n, p.string());
+                } else if (type == "bXiIgnited" || type == "constantbXiIgnition") {
+                    r.bXiIgnition.emplace_back(n, p.string());
                 } else if (type == "radiation" &&
                            fs::exists(fs::path(caseDir) / "constant" / region / "radiationProperties")) {
                     // the applications run the radiation model of radiationProperties
@@ -806,6 +809,18 @@ const PolyMesh& Case::readMesh(bool validate) {
         }
         meshDir_ = meshInstanceDir(dataDir_, region_, start);
         mesh_ = readPolyMesh(meshDir_, &extras_, validate);
+        // OpenFOAM 13 generates the zones of constant/zonesGenerator when
+        // it reads the mesh.
+        if (foundationDialect()) {
+            fs::path zg = fs::path(dataDir_) / "constant";
+            if (!region_.empty()) zg /= region_;
+            zg /= "zonesGenerator";
+            if (fs::exists(zg)) {
+                ParseOptions po;
+                po.caseDir = dataDir_;
+                utilities::applyZoneGenerators(mesh_, extras_, readDictionary(zg.string(), po), dataDir_, zg.string());
+            }
+        }
     }
     // Every sample point must lie in this mesh (decomposed cases: in some
     // processor's part of it).
