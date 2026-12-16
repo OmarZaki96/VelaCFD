@@ -134,7 +134,10 @@ directions, patch injection areas, the injection-count draw) are shared.
 A parcel injected at a point belongs to the highest-numbered processor
 that finds its cell. `cellPoint` interpolation adds the contributions of
 every processor to the points they share. The cloud summary and the
-spray penetration are those of the whole cloud. Pair collisions and MPPIC
+spray penetration are those of the whole cloud. `facePostProcessing`
+surfaces are merged on the master as v1912 does: the points processors
+share become one, kept by the lowest-numbered processor, and the faces
+and their values follow in processor order. Pair collisions and MPPIC
 clouds run decomposed too (see their sections); `processorCyclic` patches
 are refused. The gate cases `aachenBombSpray` (sprayFoam), `mppicColumn`
 (MPPICFoam column) and `dpmCollide` (DPMFoam, parcels in contact across
