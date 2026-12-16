@@ -165,6 +165,11 @@ void Notices::scan(const Dictionary& d, const std::string& prefix, const Watched
             continue;
         }
         UnreadLevel level = UnreadLevel::loud;
+        // A top-level entry that an #include brought from another file and
+        // nothing read holds $variables for the file (OpenFOAM
+        // Foundation tutorials: #include "caseSettings").
+        if (prefix.empty() && (e->included() || (e->isDict() && e->dict().sourceName() != d.sourceName())))
+            level = UnreadLevel::quiet;
         for (const auto& r : w.rules) {
             if (globMatch(r.pattern, path)) {
                 level = r.level;
@@ -411,7 +416,7 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
     std::string application;
     control.readIfPresent("application", application);
     if (const fs::path p = c / "constant" / "dynamicMeshDict"; fs::exists(p) && application != "PDRFoam") {
-        const Dictionary d = readDictionary(p.string(), po);
+        const Dictionary d = readDynamicMeshDict(p.string(), po);
         std::string type = "staticFvMesh";
         d.readIfPresent("dynamicFvMesh", type);
         // OpenFOAM.org 10+: "mover", "topoChanger", "distributor". A

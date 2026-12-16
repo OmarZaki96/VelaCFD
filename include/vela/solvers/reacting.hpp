@@ -40,6 +40,9 @@ public:
 protected:
     fv::volScalarField& Qdot() { return *Qdot_; }
     label inertIndex() const { return inert_; }
+
+private:
+    void setupRadiationOption();
 };
 
 // rhoReactingFoam: heRhoThermo, and rhoPimpleFoam's pressure corrector

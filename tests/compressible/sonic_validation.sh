@@ -9,7 +9,8 @@
 #     (700 steps), with the tutorial's schemes;
 #   - forwardStep (laminar Mach 3 flow over a step) to t = 0.05 (25 steps);
 #   - prism (RAS kEpsilon with wall functions, supersonicFreestream far
-#     field, waveTransmissive outlet) to t = 1e-4 (200 steps).
+#     field, waveTransmissive outlet) to t = 1e-4 (200 steps);
+#   - nacaAirfoil (RAS LaunderSharmaKE, star4ToFoam mesh) for 10 steps.
 # Every linear solver is replaced by a tight PBiCGStab solve (1e-16), so
 # that the comparison checks the discretisation, not the smoother (VelaCFD's
 # Gauss-Seidel is multicoloured).
@@ -113,6 +114,39 @@ for f in k epsilon; do
 done
 cases+=("prism 0.0001 U p T phi k epsilon nut alphat")
 
+# nacaAirfoil (RAS LaunderSharmaKE with wall functions, Mach 0.9 around a
+# NACA airfoil, the tutorial's STAR-CD mesh through star4ToFoam with the
+# symmetry planes made empty) for 10 steps. The flow starts uniform, so
+# round-off picks discrete switches that the two codes cannot share:
+#   - the cellLimited grad(U) inside the limitedLinearV limiter of U is a
+#     ratio of round-off of the empty-direction Uz at most faces (the
+#     limiter flips between upwind and linear): grad(U) is Gauss linear;
+#   - the scalar limitedLinear of e, K and the pressure work: linearUpwind,
+#     as forwardStep;
+#   - the far-field corner where the supersonicFreestream inlet meets the
+#     inletOutlet outlet has faces with round-off flux, whose in/out
+#     switches flip after about 15 steps: hence 10 steps.
+# epsilon spans 1e4 to 1e12 m2/s3, so k and epsilon are solved to 1e-24:
+# the normalised residual is dominated by the wall cells, and at 1e-16 the
+# low-epsilon wake cells (and nut there) stay 1e-3 apart.
+prepNaca() {
+    star4ToFoam -scale 1 "$TUT/../../resources/geometry/nacaAirfoil/nacaAirfoil" &&
+        sed -i -e 's/symmetry\([)]*;\)/empty\1/' constant/polyMesh/boundary &&
+        rm -f constant/cellTable constant/polyMesh/cellTableId constant/polyMesh/interfaces \
+            constant/polyMesh/origCellId
+}
+c="$WORK/nacaAirfoil"
+newCase "$TUT/RAS/nacaAirfoil" "$c" 4e-07
+fd -entry "gradSchemes/grad(U)" -set "Gauss linear" "$c/system/fvSchemes"
+fd -entry 'solvers/"(k|epsilon).*"' -add "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-24; relTol 0; maxIter 500; }" \
+    "$c/system/fvSolution"
+for t in "phi,e e" "phi,K K" "phid,p p"; do
+    read -r term f <<<"$t"
+    fd -entry "divSchemes/div($term)" -set "Gauss linearUpwind grad($f)" "$c/system/fvSchemes"
+done
+prep[nacaAirfoil]=prepNaca
+cases+=("nacaAirfoil 4e-07 U p T phi k epsilon nut alphat")
+
 # sonicDyMFoam movingCone (the tutorial: a cone moving at 160 m/s into
 # still air, velocityComponentLaplacian motion, movingWallVelocity, wedge,
 # correctPhi, 2 outer and 2 pressure correctors, the time step adjusted to
@@ -149,7 +183,9 @@ for entry in "${cases[@]}"; do
     read -r name t fields <<<"$entry"
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     c="$WORK/$name"
-    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$name: blockMesh failed"; exit 1; }
+    if [ -e "$c/system/blockMeshDict" ]; then
+        (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$name: blockMesh failed"; exit 1; }
+    fi
     if [ -n "${prep[$name]:-}" ]; then
         (cd "$c" && ${prep[$name]} > log.prep 2>&1) || { echo "$name: ${prep[$name]} failed"; exit 1; }
     fi

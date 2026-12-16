@@ -65,6 +65,7 @@ set(VELA_HOST_SOURCES
   src/io/values.cpp
   src/io/dictionary.cpp
   src/io/parser.cpp
+  src/io/calc_expression.cpp
   src/io/expression.cpp
   src/io/writer.cpp
   src/io/mesh_io.cpp
@@ -96,6 +97,22 @@ file(READ ${PROJECT_SOURCE_DIR}/src/fv/coded/vela_coded_api.H VELA_CODED_API_TEX
 file(READ ${PROJECT_SOURCE_DIR}/src/fv/coded/vela_coded_abi.h VELA_CODED_ABI_TEXT)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   ${PROJECT_SOURCE_DIR}/src/fv/coded/vela_coded_api.H ${PROJECT_SOURCE_DIR}/src/fv/coded/vela_coded_abi.h)
+# Each text becomes raw string literals of at most 30000 characters (a
+# single literal past 65536 characters is not portable: clang -Werror
+# refuses it).
+function(vela_raw_chunks text out)
+  string(LENGTH "${text}" n)
+  set(res "")
+  set(i 0)
+  while(i LESS n)
+    string(SUBSTRING "${text}" ${i} 30000 part)
+    string(APPEND res "    R\"VELACODED(${part})VELACODED\",\n")
+    math(EXPR i "${i} + 30000")
+  endwhile()
+  set(${out} "${res}" PARENT_SCOPE)
+endfunction()
+vela_raw_chunks("${VELA_CODED_API_TEXT}" VELA_CODED_API_CHUNKS)
+vela_raw_chunks("${VELA_CODED_ABI_TEXT}" VELA_CODED_ABI_CHUNKS)
 configure_file(src/fv/coded/coded_texts.cpp.in ${PROJECT_BINARY_DIR}/generated/coded_texts.cpp @ONLY)
 list(APPEND VELA_HOST_SOURCES ${PROJECT_BINARY_DIR}/generated/coded_texts.cpp)
 set(VELA_CUDA_SOURCES
@@ -314,6 +331,11 @@ set(VELA_CUDA_SOURCES
   src/utilities/kiva_to_foam.cpp
   src/utilities/ansys_to_foam.cpp
   src/utilities/dat_to_foam.cpp
+  src/utilities/fa_mesh_tools.cpp
+  src/fa/fa_mesh.cpp
+  src/fa/fa_operators.cpp
+  src/fa/fa_io.cpp
+  src/solvers/finite_area.cpp
   src/utilities/box_turb.cpp
   src/utilities/foam_mesh_to_fluent.cpp
   src/utilities/thermo_tools.cpp
@@ -329,6 +351,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/foam_to_fire_mesh.cpp
   src/utilities/foam_to_star_mesh.cpp
   src/utilities/apply_boundary_layer.cpp
+  src/utilities/adjoint_preprocessing.cpp
   src/utilities/engine_swirl.cpp
   src/utilities/wall_function_table.cpp
   src/utilities/profiling_summary.cpp
@@ -427,11 +450,13 @@ set(VELA_CUDA_SOURCES
   src/utilities/topo_set.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp
+  src/functionObjects/area_write.cpp
   src/functionObjects/vtk_write.cpp
   src/functionObjects/ensight_write.cpp
   src/parallel/device_comm.cpp
   src/parallel/processor_patches.cpp
   src/parallel/shared_points.cpp
+  src/parallel/remote_cells.cpp
   src/parallel/ami_halo.cpp
 )
 

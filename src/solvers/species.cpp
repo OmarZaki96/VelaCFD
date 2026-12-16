@@ -66,10 +66,20 @@ void CompressibleSolver::setupSpecies(bool rhoThermo, bool fire) {
             io::refuse("combustionModel",
                        "combustionModel " + chem.combustionModel +
                            " needs a turbulence model with k and epsilon fields yet (kEpsilon family)");
-        if (!chemistry_)
-            io::refuse("combustionModel", "combustionModel " + chem.combustionModel + " with the chemistry off");
+        // With the chemistry off v1912 still computes EDC's kappa (written
+        // with the fields); the reaction rates and Qdot are 0. PaSR and EDC
+        // v2016 also need the chemical time scale.
+        if (!chemistry_ && (chem.combustionModel == "PaSR" || chem.edcVersion == 3))
+            io::refuse("combustionModel", "combustionModel " + chem.combustionModel +
+                                              (chem.combustionModel == "EDC" ? " v2016" : "") +
+                                              " with the chemistry off");
         // OpenFOAM names it by the model's template type name.
         const std::string tn = chem.combustionModel + (rhoThermo ? "<rhoReactionThermo>" : "<psiReactionThermo>");
+        kappa_ = std::make_unique<fv::volScalarField>(*ctx_, tn + ":kappa", scalar(0), "calculated");
+    } else if (!chem.inactiveCombustionModel.empty()) {
+        // Inactive model: v1912 still writes its kappa (zero everywhere).
+        const std::string tn =
+            chem.inactiveCombustionModel + (rhoThermo ? "<rhoReactionThermo>" : "<psiReactionThermo>");
         kappa_ = std::make_unique<fv::volScalarField>(*ctx_, tn + ":kappa", scalar(0), "calculated");
     }
 }
@@ -259,8 +269,9 @@ void CompressibleSolver::correctReaction() {
     const std::string& model = chem_.combustionModel;
     // combustionModel::rho() is the turbulence model's, i.e. the solver's rho.
     const scalar* rhoS = rho_->internal().data();
-    const scalar* eps = kappa_ ? turbulence_->findField("epsilon")->internal().data() : nullptr;
-    scalar* kap = kappa_ ? kappa_->internal().data() : nullptr;
+    const bool kappaModel = kappa_ && (model == "EDC" || model == "PaSR");
+    const scalar* eps = kappaModel ? turbulence_->findField("epsilon")->internal().data() : nullptr;
+    scalar* kap = kappaModel ? kappa_->internal().data() : nullptr;
     if (model == "diffusionMulticomponent") {
         correctDiffusionMulticomponent();
     } else if (model == "EDC") {
@@ -307,7 +318,7 @@ void CompressibleSolver::correctReaction() {
                     kap[i] = v > 0 ? v : scalar(0);
                 }
             });
-        chemistry_->solve(tauStar.data());
+        if (chemistry_) chemistry_->solve(tauStar.data());
     } else {
         chemistry_->solve(static_cast<scalar>(time_->deltaT()));
         if (model == "PaSR") {
@@ -330,6 +341,11 @@ void CompressibleSolver::correctReaction() {
     }
     // Qdot = reaction->Qdot() (kappa Qdot for PaSR and EDC).
     scalar* q = Qdot_->internal().data();
+    if (!chemistry_) {
+        parallel_for(nc, VELA_LAMBDA(label i) { q[i] = 0; });
+        profileMark("chemistry");
+        return;
+    }
     chemistry_->Qdot(q);
     if (kap) parallel_for(nc, VELA_LAMBDA(label i) { q[i] = kap[i] * q[i]; });
     profileMark("chemistry");

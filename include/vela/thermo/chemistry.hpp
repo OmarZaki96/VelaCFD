@@ -87,8 +87,10 @@ struct ReactionData {
     scalar x[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     int lh[3] = {-1, -1, -1};
     // nonEquilibriumReversible: the reverse rate has its own coefficients
-    // (same rate type) instead of kf/Kc.
+    // (same rate type) instead of kf/Kc; a third-body reverse rate has its
+    // own efficiencies at effRev.
     int nonEquilibrium = 0;
+    int effRev = -1;
     ArrheniusCoeffs kRev;
     scalar xRev[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     // Reaction thermo: mass Y, molecular weight W, janaf coefficients.
@@ -108,6 +110,9 @@ struct ChemistrySettings {
     bool on = false;
     // combustionProperties: laminar, PaSR or EDC ("" with no combustion).
     std::string combustionModel;
+    // PaSR or EDC with `active false`: OpenFOAM v1912 still builds the model,
+    // which writes its kappa field (zero), with no reaction.
+    std::string inactiveCombustionModel;
     scalar Cmix = 0;  // PaSR
     // laminar/PaSR coeffs maxIntegrationTime (local time stepping only; <0:
     // absent).
@@ -134,6 +139,13 @@ struct ChemistrySettings {
     int maxSteps = 10000;
     scalar safeScale = scalar(0.9), alphaInc = scalar(0.2), alphaDec = scalar(0.25), minScale = scalar(0.2),
            maxScale = 10;
+    // chemistryType method TDAC (v1912 TDACChemistryModel): solved cell by
+    // cell on the host; reduction (DAC, a fixed initialSet) when active.
+    bool tdac = false;
+    bool reduction = false;
+    bool reductionLog = false;
+    scalar reductionTol = scalar(1e-4);
+    std::vector<std::string> initialSet;
 };
 
 // Reads constant/chemistryProperties and combustionProperties; refuses
@@ -194,6 +206,16 @@ public:
     // lambdas in private member functions).
     void solveImpl(scalar deltaT, const scalar* deltaTCells);
 
+    // Whether TDAC's reduction has made specie i active so far (always true
+    // without reduction). v1912 also counts the species read from a field
+    // file as active, and writes and solves only active species.
+    bool reducedActive(label i) const { return active_.empty() || active_[static_cast<std::size_t>(i)]; }
+    // TDAC's TabulationResults field (written at every write time): 0 at
+    // the start, then per cell 0 (added to the table), 1 (grown) or 2
+    // (retrieved, and every cell without tabulation).
+    bool tdac() const { return settings_.tdac; }
+    const std::vector<scalar>& tabulationResults() const { return tabulationResults_; }
+
 private:
     const FluidThermo& thermo_;
     ChemistrySettings settings_;
@@ -210,6 +232,14 @@ private:
     Array<scalar> Hc_;
     std::vector<ReactionData> hostReactions_;
     std::vector<scalar> W_;
+    // TDAC
+    void solveTdac(scalar deltaTUniform, const scalar* deltaTCells);
+    std::vector<scalar> hostEfficiencies_;
+    std::vector<ThermoProperties> hostSpecies_;
+    std::vector<int> initialSet_;  // species indices, ascending
+    std::vector<char> active_;
+    std::vector<scalar> tabulationResults_;
+    label timeSteps_ = 0;
 };
 
 }  // namespace vela::thermo

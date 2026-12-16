@@ -638,7 +638,9 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "calculated",
             "extrapolatedCalculated",
             "noSlip",
+            "MRFnoSlip (OpenFOAM Foundation)",
             "movingWallVelocity",
+            "movingWallSlipVelocity (OpenFOAM Foundation)",
             "rotatingWallVelocity",
             "translatingWallVelocity",
             "fixedShearStress",
@@ -729,6 +731,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "scaledFixedValue",
             "exprFixedValue, exprMixed (scalars and vectors)",
             "mapped",
+            "mappedValue (OpenFOAM Foundation)",
             "mappedFixedInternalValue",
             "mappedFixedPushedInternalValue",
             "mappedVelocityFlux",
@@ -764,6 +767,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "constantAlphaContactAngle",
             "timeVaryingAlphaContactAngle",
             "dynamicAlphaContactAngle",
+            "contactAngle (OpenFOAM Foundation, constant theta0)",
             "alphaContactAngle (multiphaseInterFoam)",
             "turbulentIntensityKineticEnergyInlet",
             "turbulentMixingLengthDissipationRateInlet",
@@ -920,11 +924,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                                                                       t == "mappedFixedPushedInternalValue");
         }
     }
-    if (t == "mapped") {
+    // OpenFOAM Foundation (v10+) names v1912's mapped condition mappedValue.
+    if (t == "mapped" || (t == "mappedValue" && io::foundationDialect())) {
         if constexpr (FieldTraits<T>::nComponents > 3) {
             wrongRank<T>(t, p, "scalar or vector");
         } else {
-            return std::make_unique<MappedPatchField<T>>(ctx, patchi, spec);
+            return std::make_unique<MappedPatchField<T>>(ctx, patchi, spec, false,
+                                                         t == "mappedValue" ? "mappedValue" : nullptr);
         }
     }
     if (t == "exprFixedValue" || t == "exprMixed") {
@@ -985,7 +991,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             wrongRank<T>(t, p, "scalar or vector");
         }
     }
-    if (t == "noSlip") {
+    // OpenFOAM Foundation's MRFnoSlip: zero relative velocity, the MRF
+    // zone's rotation on its faces (as v1912's MRF correctBoundaryVelocity
+    // sets on fixed-value walls of the zone).
+    if (t == "noSlip" || (t == "MRFnoSlip" && io::foundationDialect())) {
         spec.value = {FieldTraits<T>::uniform(0)};
         return std::make_unique<M>(ctx, patchi, K::fixedValue, spec);
     }
@@ -1266,6 +1275,11 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<JohnsonJacksonParticleThetaPatchField>(ctx, patchi, spec);
         if (t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle")
             return std::make_unique<AlphaContactAnglePatchField>(ctx, patchi, spec);
+        // OpenFOAM Foundation's contactAngle with an inline theta0 (its
+        // constant contactAngleModel) is v1912's constantAlphaContactAngle.
+        if (t == "contactAngle" && io::foundationDialect() && spec.dict && !spec.dict->isDict("contactAngle") &&
+            spec.dict->found("theta0"))
+            return std::make_unique<AlphaContactAnglePatchField>(ctx, patchi, spec);
         // multiphaseInterFoam's alphaContactAngle: zero gradient for the
         // phase fraction; the angles (thetaProperties) turn the interface
         // normal in the solver.
@@ -1305,6 +1319,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if constexpr (std::is_same_v<T, Vec3>) {
         if (t == "pressureInletOutletVelocity")
             return std::make_unique<PressureInletOutletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "movingWallSlipVelocity") return std::make_unique<MovingWallSlipVelocityPatchField>(ctx, patchi, spec);
         if (t == "rotatingPressureInletOutletVelocity")
             return std::make_unique<RotatingPressureInletOutletVelocityPatchField>(ctx, patchi, spec);
         {
@@ -1366,7 +1381,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<AtmBoundaryLayerInletPatchField<Vec3>>(
                 ctx, patchi, spec, AtmBoundaryLayerInletPatchField<Vec3>::Quantity::velocity);
     } else {
-        if (t == "pressureInletOutletVelocity" || t == "flowRateInletVelocity" || t == "surfaceNormalFixedValue" ||
+        if (t == "pressureInletOutletVelocity" || t == "movingWallSlipVelocity" || t == "flowRateInletVelocity" ||
+            t == "surfaceNormalFixedValue" ||
             t == "mappedFlowRate" || t == "freestreamVelocity" || t == "fluxCorrectedVelocity" ||
             t == "interstitialInletVelocity" || t == "freestreamVelocity" || t == "partialSlip" ||
             t == "maxwellSlipU" || t == "supersonicFreestream" || t == "SRFVelocity" || t == "SRFWallVelocity" ||

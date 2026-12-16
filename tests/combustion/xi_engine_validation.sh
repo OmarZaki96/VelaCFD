@@ -9,7 +9,9 @@
 #   - kivaTest: the tutorial from -180 to -170 CA-deg (40 steps);
 #   - kivaTestIgnition: the ignition site fires at -178 CA-deg for 20
 #     degrees, so the flame kernel grows during the run (b, Xi, Su, Tu);
-#   - kivaTestRestart: restarted from OpenFOAM's -175 output to -170.
+#   - kivaTestRestart: restarted from OpenFOAM's -175 output to -170;
+#   - kivaTestFunctions: the tutorial's coded and momentum function objects
+#     in crank-angle time (see below).
 # The tutorial's coded function object (a smaller deltaT from -15 CA-deg)
 # and its momentum function object are removed. The mixture fraction ft is
 # uniform, so the limiter of its limitedLinear01 entry in the multivariate
@@ -43,6 +45,19 @@ done
 TUT="$TUT/combustion/XiEngineFoam/kivaTest"
 echo "== OpenFOAM: $(command -v XiEngineFoam), tutorial: $TUT, work dir: $WORK"
 
+# OpenFOAM v1912 as packaged for Ubuntu aborts when a case has function
+# objects (dictionary::digest() fails on its SHA1 stream; see
+# tests/functionObjects/openfoam_validation.sh): a small LD_PRELOAD library
+# returns a fixed digest (kivaTestFunctions has function objects).
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
 fd() { foamDictionary "$@" >/dev/null; }
 newCase() {  # dst
     rm -rf "$1"
@@ -177,6 +192,91 @@ for entry in "${cases[@]}"; do
         echo "  must-fail control: detected (as required)"
     fi
 done
+
+# kivaTestFunctions: the tutorial's own function objects, which run in
+# crank-angle time: its coded object cutting the step to 0.025 CA-deg
+# (Time::setDeltaT through userTimeToTime; from -170.6 here, not -15) and
+# momentum. OpenFOAM v1912 as packaged cannot compile coded objects, and a
+# restart is not a reference (v1912 restarted at -170.5 differs from its
+# own continuous run by 4e-6), so the gate checks the steps VelaCFD takes
+# (38 of 0.25, then 20 of 0.025 from -170.5) and its fields at -170.5
+# against OpenFOAM run without the coded object. (Checked once by hand
+# against v1912 with an equivalent compiled function object: 2e-11 at
+# -170.) momentum keeps only its table: the cylindrical settings and the
+# field switches, which v1912 ignores without cylindrical, are dropped.
+name=kivaTestFunctions
+if [ -z "${VELA_CASES:-}" ] || [[ $name =~ $VELA_CASES ]]; then
+    c="$WORK/$name"
+    newCase "$c"
+    fd -entry writeInterval -set 0.5 "$c/system/controlDict"
+    python3 - "$TUT/system/controlDict" "$c/system/controlDict" <<'PY'
+import re, sys
+src, dst = sys.argv[1], sys.argv[2]
+t = open(src).read()
+i = t.index("functions")
+j = t.index("{", i)
+depth = 0
+for k in range(j, len(t)):
+    depth += {"{": 1, "}": -1}.get(t[k], 0)
+    if depth == 0:
+        break
+block = t[i : k + 1].replace(">= -15.0", ">= -170.6")
+if ">= -170.6" not in block:
+    sys.exit("could not move the coded time-step change")
+d = open(dst).read()
+d = re.sub(r"\n// \*+ //\s*$", "\n" + block + "\n", d)
+open(dst, "w").write(d)
+PY
+    cp "$TUT/system/momentum" "$c/system/momentum"
+    python3 - "$c/system/momentum" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s = re.sub(r"\n\s*origin\s+\([^)]*\);", "\n", s)
+s = re.sub(r"\n\s*rotation\s*\{[^}]*\}", "\n", s)
+s = re.sub(r"\n\s*(writeMomentum|writePosition|writeVelocity|cylindrical)\s+\w+;", "\n", s)
+open(p, "w").write(s)
+PY
+    v="$WORK/${name}_vela"
+    o="$WORK/${name}_openfoam"
+    rm -rf "$v" "${v}_control" "$o"
+    cp -r "$c" "$v"
+    cp -r "$c" "${v}_control"
+    cp -r "$c" "$o"
+    fd -entry functions/timeStep -remove "$o/system/controlDict"
+    fd -entry endTime -set -170.5 "$o/system/controlDict"
+    (cd "$o" && LD_PRELOAD="$PRELOAD" XiEngineFoam > log.XiEngineFoam 2>&1) || { echo "$name: XiEngineFoam failed"; exit 1; }
+    checkSteps() {  # vela-log
+        python3 - "$1" <<'PY'
+import re, sys
+a = [float(x) for x in re.findall(r"^Crank angle = ([-0-9.eE+]+)", open(sys.argv[1]).read(), re.M)]
+want = [-180 + 0.25 * (i + 1) for i in range(38)] + [-170.5 + 0.025 * (i + 1) for i in range(20)]
+d = max(abs(x - y) for x, y in zip(a, want)) if len(a) == len(want) else float("inf")
+ok = d < 1e-9
+print(f"  steps: {len(a)} (want {len(want)}), max |angle diff| = {d:.1e}" + ("" if ok else "  FAILED"))
+sys.exit(0 if ok else 1)
+PY
+    }
+    if vela "$v" "$v/log.vela"; then
+        echo "== $name (t = -170.5)"
+        checkSteps "$v/log.vela" || fail=1
+        [ -f "$v/postProcessing/momentum/-180/momentum.dat" ] || { echo "  no momentum table"; fail=1; }
+        # shellcheck disable=SC2086
+        python3 "$COMPARE" "$v/-170.5" "$o/-170.5" 1e-8 $FIELDS || fail=1
+        comparePoints "$v" "$o" -170.5 1e-12 || fail=1
+        perturbW "${v}_control" 1.001
+        if ! vela "${v}_control" "${v}_control/log.vela"; then
+            echo "$name: control run failed"; fail=1
+        elif python3 "$COMPARE" "${v}_control/-170.5" "$o/-170.5" 1e-8 $FIELDS > "${v}_control/compare.txt"; then
+            echo "  must-fail control: PASSED the comparison, so the gate cannot see the change"
+            cat "${v}_control/compare.txt"; fail=1
+        else
+            echo "  must-fail control: detected (as required)"
+        fi
+    else
+        echo "$name: vela failed"; tail "$v/log.vela"; fail=1
+    fi
+fi
 
 if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
 echo "== all XiEngineFoam gates passed"

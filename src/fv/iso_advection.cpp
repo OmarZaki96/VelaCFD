@@ -686,6 +686,10 @@ void IsoAdvection::setProcessorPatches(std::vector<parallel::ProcessorPatch> pat
     procMark_.assign(sz(nb), 0);
     for (const auto& p : procPatches_)
         for (label k = 0; k < p.size; ++k) procFace_[sz(p.start + k - nInternal_)] = 1;
+    // Point values add the copies across processor and processorCyclic
+    // patches (collective).
+    if (parallel::nRanks() > 1)
+        interp_ = std::make_unique<functionObjects::CellPointInterpolation>(mesh_, procPatches_);
 }
 
 void IsoAdvection::syncProcPatches(std::vector<scalar>& dVf) const {
@@ -713,7 +717,9 @@ void IsoAdvection::syncProcPatches(std::vector<scalar>& dVf) const {
 void IsoAdvection::meshMoved() {
     geo_ = computeGeometry(mesh_);
     for (label f = 0; f < mesh_.nFaces(); ++f) magSf_[sz(f)] = mag(geo_.faceAreas[sz(f)]);
-    interp_ = std::make_unique<functionObjects::CellPointInterpolation>(mesh_);
+    interp_ = parallel::nRanks() > 1 && !procPatches_.empty()
+                  ? std::make_unique<functionObjects::CellPointInterpolation>(mesh_, procPatches_)
+                  : std::make_unique<functionObjects::CellPointInterpolation>(mesh_);
     cutter_ = std::make_unique<Cutter>(mesh_, geo_, cellFaceOffsets_, cellFaces_, cellPointOffsets_, cellPoints_);
 }
 

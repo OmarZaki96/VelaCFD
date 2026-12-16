@@ -64,6 +64,9 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
     // Ordered side of "(d in c)": 0 when d is the pair's first phase.
     const auto side = [&](const PairEntry& p, MPair*& pr) {
         const int d = phaseIndex(p.first), c = phaseIndex(p.second);
+        if (phases_[static_cast<std::size_t>(d)].noDiameter)
+            throw std::runtime_error(src + ": (" + p.first + " in " + p.second + "): phase " + p.first +
+                                     " has diameterModel none and cannot be dispersed");
         pr = &pairOf(d, c);
         return d == pr->a ? 0 : 1;
     };
@@ -96,6 +99,11 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
         if (type == "none") {
             b.none = true;
             b.continuous = phaseIndex(d->get<std::string>("continuousPhase"));
+        } else if (type == "segregated") {
+            // OpenFOAM Foundation's segregated method (no v1912 form): only
+            // the segregated models, no dispersed ones.
+            b.none = true;
+            b.continuous = -1;
         } else if (type == "hyperbolic") {
             b.hyperbolic = true;
             b.scale = entryValue(*d, "transitionAlphaScale");
@@ -112,7 +120,7 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
             }
         } else {
             io::refuse("blendingMethod",
-                       src + ": blending type " + type + " is not implemented (linear, hyperbolic, none)");
+                       src + ": blending type " + type + " is not implemented (linear, hyperbolic, none, segregated)");
         }
         mblending_[m] = b;
     }

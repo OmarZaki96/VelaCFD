@@ -28,7 +28,11 @@ ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion, cons
     if (!combustion) return readChemistryProperties(c, s, phase);
     const io::Dictionary comb = io::readDictionary(cp, c.parseOptions());
     const std::string model = comb.getOrDefault<std::string>("combustionModel", "none");
-    if (model == "none" || !comb.getOrDefault<bool>("active", true)) return s;
+    if (model == "none") return s;
+    if (!comb.getOrDefault<bool>("active", true)) {
+        if (model == "PaSR" || model == "EDC") s.inactiveCombustionModel = model;
+        return s;
+    }
     if (model != "laminar" && model != "PaSR" && model != "EDC" && model != "diffusionMulticomponent")
         io::refuse("combustionModel", cp + ": combustionModel " + model +
                                           " is not supported yet (laminar, PaSR, EDC, diffusionMulticomponent)");
@@ -79,8 +83,24 @@ ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion, cons
         s.exp1 = static_cast<scalar>(coeffs.getOrDefault<double>("exp1", e1[s.edcVersion]));
         s.exp2 = static_cast<scalar>(coeffs.getOrDefault<double>("exp2", e2[s.edcVersion]));
     }
-    return readChemistryProperties(c, s, phase);
+    s = readChemistryProperties(c, s, phase);
+    // (the flow solvers would also need v1912's inactive species, which
+    // are neither solved nor written, and the TabulationResults field)
+    if (s.tdac)
+        io::refuse("chemistryType", c.constantDir() + "/chemistryProperties" + sfx +
+                                        ": chemistry method TDAC outside chemFoam is not supported yet");
+    return s;
 }
+
+namespace {
+// Marks every keyword of `d` as read (settings this run does not use).
+void markAllUsed(const io::Dictionary& d) {
+    for (const io::Entry* e : d.entries()) {
+        e->markUsed();
+        if (e->isDict()) markAllUsed(e->dict());
+    }
+}
+}  // namespace
 
 ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s, const std::string& phase) {
     const std::string ch = c.constantDir() + "/chemistryProperties" + (phase.empty() ? std::string() : "." + phase);
@@ -90,8 +110,36 @@ ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s
     const io::Dictionary& type = d.subDict("chemistryType");
     s.solver = type.get<std::string>("solver");
     const std::string method = type.getOrDefault<std::string>("method", "standard");
-    if (method != "standard")
-        io::refuse("chemistryType", ch + ": chemistry method " + method + " is not supported yet");
+    if (method != "standard" && method != "TDAC")
+        io::refuse("chemistryType", ch + ": chemistry method " + method + " is not supported yet (standard, TDAC)");
+    if (method == "TDAC") {
+        s.tdac = true;
+        if (type.get<std::string>("solver") != "ode")
+            io::refuse("chemistryType", ch + ": TDAC with solver " + type.get<std::string>("solver") +
+                                            " (v1912 builds TDAC with ode only)");
+        const io::Dictionary& red = d.subDict("reduction");
+        s.reduction = red.getOrDefault<bool>("active", false);
+        s.reductionLog = red.getOrDefault<bool>("log", false);
+        if (s.reductionLog && red.getOrDefault<bool>("active", false))
+            io::notices().ignored(red, "log", "the TDAC/ timing files (cpu_*.out, nActiveSpecies.out) are not written");
+        s.reductionTol = static_cast<scalar>(red.getOrDefault<double>("tolerance", 1e-4));
+        const std::string rm = red.get<std::string>("method");
+        if (rm != "none" && rm != "DAC")
+            io::refuse("reduction", ch + ": reduction method " + rm + " is not supported yet (none, DAC)");
+        if (rm == "none") s.reduction = false;
+        if (s.reduction) {
+            if (red.getOrDefault<bool>("automaticSIS", true))
+                io::refuse("reduction", ch + ": DAC automaticSIS on is not supported yet (set automaticSIS off)");
+            s.initialSet = red.subDict("initialSet").keys();
+            if (red.found("fuelSpecies")) markAllUsed(red.subDict("fuelSpecies"));  // (automaticSIS only)
+        }
+        const io::Dictionary& tab = d.subDict("tabulation");
+        const std::string tm = tab.get<std::string>("method");
+        if (tm != "none" && tab.getOrDefault<bool>("active", false))
+            io::refuse("tabulation", ch + ": tabulation method " + tm + " is not supported yet (none)");
+        markAllUsed(tab);
+        if (d.found("importantSpecies")) markAllUsed(d.subDict("importantSpecies"));  // (unread in v1912)
+    }
     if (s.solver != "EulerImplicit" && s.solver != "ode")
         io::refuse("chemistryType",
                    ch + ": chemistry solver " + s.solver + " is not supported yet (EulerImplicit, ode)");
@@ -307,7 +355,7 @@ Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<s
     const std::string supported =
         "(ir)reversible Arrhenius, thirdBodyArrhenius, LandauTeller, Janev, powerSeries, "
         "Arrhenius{Lindemann,Troe,SRI}{FallOff,ChemicallyActivated}, (ir)reversible LangmuirHinshelwood, "
-        "nonEquilibriumReversible Arrhenius and "
+        "nonEquilibriumReversible Arrhenius, thirdBodyArrhenius and "
         "LandauTeller, irreversibleinfinite";
     // The coefficients of the simple rates (k and x) from `rd`.
     const auto readSimple = [&](int rateType, const io::Dictionary& rd, ArrheniusCoeffs& k, scalar* x) {
@@ -346,9 +394,24 @@ Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<s
                            : rate == "JanevReaction"        ? ReactionData::Janev
                            : rate == "powerSeriesReaction"  ? ReactionData::PowerSeries
                                                             : -1;
-        if (d.nonEquilibrium && simple != ReactionData::Arrhenius && simple != ReactionData::LandauTeller)
+        if (d.nonEquilibrium && rate == "thirdBodyArrheniusReaction") {
+            // v1912 NonEquilibriumReversibleReaction with
+            // thirdBodyArrheniusReactionRate: forward and reverse each read
+            // A, beta, Ta and their own efficiencies from their sub-dictionary.
+            d.rate = ReactionData::ThirdBody;
+            const io::Dictionary& fd = r.subDict("forward");
+            const io::Dictionary& rv = r.subDict("reverse");
+            d.k = readArrhenius(fd);
+            d.kRev = readArrhenius(rv);
+            d.eff = static_cast<int>(mech.efficiencies.size());
+            const std::vector<scalar> ef = readEfficiencies(fd, species, where);
+            mech.efficiencies.insert(mech.efficiencies.end(), ef.begin(), ef.end());
+            d.effRev = static_cast<int>(mech.efficiencies.size());
+            const std::vector<scalar> er = readEfficiencies(rv, species, where);
+            mech.efficiencies.insert(mech.efficiencies.end(), er.begin(), er.end());
+        } else if (d.nonEquilibrium && simple != ReactionData::Arrhenius && simple != ReactionData::LandauTeller) {
             io::refuse("reactions", where + ": reaction type " + type + " is not supported yet (" + supported + ")");
-        if (d.nonEquilibrium) {
+        } else if (d.nonEquilibrium) {
             d.rate = simple;
             readSimple(simple, r.subDict("forward"), d.k, d.x);
             readSimple(simple, r.subDict("reverse"), d.kRev, d.xRev);
@@ -476,8 +539,8 @@ VELA_HD inline scalar arrhenius(const ArrheniusCoeffs& k, scalar T) {
     return ak;
 }
 
-VELA_HD inline scalar thirdBodyM(const MechView& m, const ReactionData& R, SV c) {
-    const scalar* e = m.eff + R.eff;
+VELA_HD inline scalar thirdBodyM(const MechView& m, int eff, SV c) {
+    const scalar* e = m.eff + eff;
     scalar M = 0;
     for (int i = 0; i < m.n; ++i) M += e[i] * c[i];
     return M;
@@ -539,7 +602,7 @@ VELA_HD inline scalar simpleRate(int rate, const ArrheniusCoeffs& k, const scala
 VELA_HD inline scalar rateKf(const MechView& m, const ReactionData& R, scalar T, SV c) {
     switch (R.rate) {
         case ReactionData::ThirdBody:
-            return thirdBodyM(m, R, c) * arrhenius(R.k, T);
+            return thirdBodyM(m, R.eff, c) * arrhenius(R.k, T);
         case ReactionData::Lindemann:
         case ReactionData::Troe:
         case ReactionData::SRI:
@@ -548,7 +611,7 @@ VELA_HD inline scalar rateKf(const MechView& m, const ReactionData& R, scalar T,
         case ReactionData::ChemActSRI: {
             const scalar k0 = arrhenius(R.k0, T);
             const scalar kInf = arrhenius(R.k, T);
-            const scalar Pr = k0 * thirdBodyM(m, R, c) / kInf;
+            const scalar Pr = k0 * thirdBodyM(m, R.eff, c) / kInf;
             const scalar F = R.rate == ReactionData::Troe || R.rate == ReactionData::ChemActTroe ? troeF(R, T, Pr)
                              : R.rate == ReactionData::SRI || R.rate == ReactionData::ChemActSRI ? sriF(R, T, Pr)
                                                                                                  : scalar(1);
@@ -588,8 +651,9 @@ VELA_HD inline scalar reactionKc(const MechView& m, const ReactionData& R, scala
     return Kp * std::pow(kPstd / (m.RR * T), nm);
 }
 
-VELA_HD inline scalar rateKr(const MechView& m, const ReactionData& R, scalar kf, scalar T) {
+VELA_HD inline scalar rateKr(const MechView& m, const ReactionData& R, scalar kf, scalar T, SV c) {
     if (!R.reversible) return 0;
+    if (R.nonEquilibrium && R.rate == ReactionData::ThirdBody) return thirdBodyM(m, R.effRev, c) * arrhenius(R.kRev, T);
     if (R.nonEquilibrium) return simpleRate(R.rate, R.kRev, R.xRev, T);
     return kf / maxS(reactionKc(m, R, T), scalar(1e-6));
 }
@@ -625,7 +689,7 @@ VELA_HD inline scalar sideRate(const ReactionTerm* t, int n, scalar k, SV c, int
 VELA_HD inline scalar reactionOmega(const MechView& m, const ReactionData& R, SV c, scalar T, scalar& pf, int& lRef,
                                     scalar& pr, int& rRef) {
     const scalar kf = rateKf(m, R, T, c);
-    const scalar kr = rateKr(m, R, kf, T);
+    const scalar kr = rateKr(m, R, kf, T, c);
     pf = sideRate(R.lhs, R.nl, kf, c, lRef);
     pr = sideRate(R.rhs, R.nr, kr, c, rRef);
     return pf * maxS(c[lRef], scalar(0)) - pr * maxS(c[rRef], scalar(0));
@@ -852,7 +916,7 @@ struct ChemOde {
         for (int r = 0; r < m.nR; ++r) {
             const ReactionData& R = m.R[r];
             const scalar kf0 = rateKf(m, R, T, cc);
-            const scalar kr0 = rateKr(m, R, kf0, T);
+            const scalar kr0 = rateKr(m, R, kf0, T, cc);
             for (int j = 0; j < R.nl; ++j) {
                 const int sj = R.lhs[j].index;
                 scalar kf = kf0;
@@ -939,8 +1003,9 @@ VELA_HD inline scalar normalizeError(const OdeParams& P, SV y0, SV y, SV err, in
 // dfdy, a (2 N*N); ints: piv (N).
 VELA_HD inline label rosenbrock34Work(int N) { return 10 * static_cast<label>(N) + 2 * static_cast<label>(N) * N; }
 
+template <class Ode>
 struct Rosenbrock34 {
-    const ChemOde& ode;
+    const Ode& ode;
     const OdeParams& P;
     SV k1, k2, k3, k4, err, dydx, dfdx, dydx0, yTemp, vv, dfdy, a;
     IV piv;
@@ -1019,8 +1084,9 @@ VELA_HD inline label seulexWork(int N) {
     return (8 + kSeulexKMax) * static_cast<label>(N) + 2 * static_cast<label>(N) * N;
 }
 
+template <class Ode>
 struct Seulex {
-    const ChemOde& ode;
+    const Ode& ode;
     const OdeParams& P;
     SV dfdx, y0, ySeq, scale, dy, yTemp, dydx, vv, table, dfdy, a;
     IV piv;
@@ -1321,6 +1387,23 @@ Chemistry::Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const 
     for (const ThermoProperties& p : ts.speciesProps) hc.push_back(p.janafHc());
     Hc_.assign(hc);
     failed_ = Array<int>(1);
+    if (settings.tdac) {
+        tabulationResults_.assign(static_cast<std::size_t>(nCells_), 0);
+        hostEfficiencies_ = mech.efficiencies;
+        hostSpecies_ = ts.speciesProps;
+        if (settings.reduction) {
+            // v1912 DAC: the initial set in specie order.
+            for (int i = 0; i < nSpecie_; ++i)
+                if (std::find(settings.initialSet.begin(), settings.initialSet.end(), ts.species[i]) !=
+                    settings.initialSet.end())
+                    initialSet_.push_back(i);
+            if (initialSet_.size() != settings.initialSet.size())
+                throw std::runtime_error("chemistryProperties: " +
+                                         std::to_string(settings.initialSet.size() - initialSet_.size()) +
+                                         " species in the initial set are not in the mechanism");
+            active_.assign(static_cast<std::size_t>(nSpecie_), 0);
+        }
+    }
 }
 
 void Chemistry::setReactionRatesFromFuel(const std::vector<const scalar*>& Rijk, const std::vector<label>& fuel) {
@@ -1375,6 +1458,10 @@ scalar Chemistry::deltaTChem(label cell) const { return deltaTChem_.toHost()[sta
 
 void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
     if (!settings_.on) return;
+    if (settings_.tdac) {
+        solveTdac(deltaTUniform, deltaTCells);
+        return;
+    }
     const FluidThermo::MixtureView mv = thermo_.mixtureView();
     const int n = nSpecie_;
     MechView m{reactions_.data(),
@@ -1476,7 +1563,7 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
                     c[n + 1] = pc[cell];
                     bool ok;
                     if (P.solver == 0) {
-                        Seulex so{ode,
+                        Seulex<ChemOde> so{ode,
                                   P,
                                   vec(off, N),
                                   vec(off, N),
@@ -1493,7 +1580,7 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
                         so.init();
                         ok = odeIntegrate(so, P.maxSteps, 0, deltaT, c, sub);
                     } else {
-                        Rosenbrock34 ro{ode,
+                        Rosenbrock34<ChemOde> ro{ode,
                                         P,
                                         vec(off, N),
                                         vec(off, N),
@@ -1524,6 +1611,390 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
                                  " did not reach the end of the time "
                                  "step within maxSteps " +
                                  std::to_string(s.maxSteps) + " steps in some cell");
+}
+
+// ------------------------------------------------------------------ TDAC
+// v1912 TDACChemistryModel: each cell on the host, in cell order. With DAC
+// reduction the ODE system holds the species of the cell's simplified
+// mechanism (in specie order); the others keep their concentrations (third
+// bodies) and the reactions with an inactive specie are skipped.
+
+namespace {
+
+struct TdacMaps {
+    bool reduced = false;
+    int ns = 0;                    // species in the ODE system
+    std::vector<char> disabled;    // per reaction
+    std::vector<int> s2c, c2s;     // simplified <-> complete indices
+    std::vector<scalar> completeC; // the complete concentrations
+};
+
+// The derivative factor of one reaction side with respect to its specie j
+// (StandardChemistryModel::jacobian).
+VELA_HD inline scalar sideDerivative(const ReactionTerm* t, int nt, scalar k, int j, SV cc) {
+    for (int i = 0; i < nt; ++i) {
+        const int si = t[i].index;
+        const scalar e = t[i].exponent;
+        if (i == j) {
+            if (e < 1) {
+                if (cc[si] > kSmall)
+                    k *= e * std::pow(cc[si], e - 1);
+                else
+                    k = 0;
+            } else {
+                k *= e * std::pow(cc[si], e - 1);
+            }
+        } else {
+            k *= std::pow(cc[si], e);
+        }
+    }
+    return k;
+}
+
+// TDACChemistryModel::derivatives and jacobian (the maps as raw pointers so
+// that the ODE solvers' host-device code can call them).
+struct TdacOde {
+    MechView m;  // the complete mechanism
+    int ns;      // species in the ODE system
+    bool reduced;
+    const char* disabled;      // per reaction
+    const int* s2c;            // simplified -> complete
+    const int* c2s;            // complete -> simplified
+    const scalar* completeC;   // the complete concentrations
+    SV cc, dcdt2;              // complete-size work
+
+    VELA_HD int nEqns() const { return ns + 2; }
+    VELA_HD int index(int si) const { return reduced ? c2s[si] : si; }
+    VELA_HD void fill(SV y) const {
+        if (reduced) {
+            for (int i = 0; i < m.n; ++i) cc[i] = completeC[i];
+            for (int i = 0; i < ns; ++i) cc[s2c[i]] = maxS(y[i], scalar(0));
+        } else {
+            for (int i = 0; i < m.n; ++i) cc[i] = maxS(y[i], scalar(0));
+        }
+    }
+    VELA_HD void omega(scalar T, SV dcdt, int nz) const {
+        for (int i = 0; i < nz; ++i) dcdt[i] = 0;
+        for (int r = 0; r < m.nR; ++r) {
+            if (disabled[r]) continue;
+            const ReactionData& R = m.R[r];
+            scalar pf, pr;
+            int lRef, rRef;
+            const scalar w = reactionOmega(m, R, cc, T, pf, lRef, pr, rRef);
+            for (int s = 0; s < R.nl; ++s) dcdt[index(R.lhs[s].index)] -= R.lhs[s].stoich * w;
+            for (int s = 0; s < R.nr; ++s) dcdt[index(R.rhs[s].index)] += R.rhs[s].stoich * w;
+        }
+    }
+    VELA_HD void derivatives(SV y, SV dcdt) const {
+        const scalar T = y[ns];
+        fill(y);
+        omega(T, dcdt, ns + 2);
+        // rho and cp of the complete set, dT of the simplified one
+        scalar rho = 0;
+        for (int i = 0; i < m.n; ++i) rho += m.sp[i].W * cc[i];
+        scalar cp = 0;
+        for (int i = 0; i < m.n; ++i) cp += cc[i] * (m.sp[i].janafCp(T) * m.sp[i].W);
+        cp /= rho;
+        scalar dT = 0;
+        for (int i = 0; i < ns; ++i) {
+            const int si = reduced ? s2c[i] : i;
+            dT += (m.sp[si].janafHa(T) * m.sp[si].W) * dcdt[i];
+        }
+        dT /= rho * cp;
+        dcdt[ns] = -dT;
+        dcdt[ns + 1] = 0;
+    }
+    VELA_HD void jacobian(SV y, SV dcdt, SV dfdc) const {
+        const int n = ns, N = n + 2;
+        const scalar T = y[n];
+        fill(y);
+        for (int i = 0; i < N * N; ++i) dfdc[i] = 0;
+        for (int r = 0; r < m.nR; ++r) {
+            if (disabled[r]) continue;
+            const ReactionData& R = m.R[r];
+            const scalar kf0 = rateKf(m, R, T, cc);
+            const scalar kr0 = rateKr(m, R, kf0, T, cc);
+            for (int j = 0; j < R.nl; ++j) {
+                const int sj = index(R.lhs[j].index);
+                const scalar kf = sideDerivative(R.lhs, R.nl, kf0, j, cc);
+                for (int i = 0; i < R.nl; ++i) dfdc[index(R.lhs[i].index) * N + sj] -= R.lhs[i].stoich * kf;
+                for (int i = 0; i < R.nr; ++i) dfdc[index(R.rhs[i].index) * N + sj] += R.rhs[i].stoich * kf;
+            }
+            for (int j = 0; j < R.nr; ++j) {
+                const int sj = index(R.rhs[j].index);
+                const scalar kr = sideDerivative(R.rhs, R.nr, kr0, j, cc);
+                for (int i = 0; i < R.nl; ++i) dfdc[index(R.lhs[i].index) * N + sj] += R.lhs[i].stoich * kr;
+                for (int i = 0; i < R.nr; ++i) dfdc[index(R.rhs[i].index) * N + sj] -= R.rhs[i].stoich * kr;
+            }
+        }
+        const scalar delta = scalar(1e-3);
+        omega(T + delta, dcdt2, n);
+        for (int i = 0; i < n; ++i) dfdc[i * N + n] = dcdt2[i];
+        omega(T - delta, dcdt2, n);
+        for (int i = 0; i < n; ++i) dfdc[i * N + n] = scalar(0.5) * (dfdc[i * N + n] - dcdt2[i]) / delta;
+        dfdc[n * N + n] = 0;
+        dfdc[(n + 1) * N + n] = 0;
+        omega(T, dcdt, n + 2);
+    }
+};
+
+// v1912 DAC::reduceMechanism with automaticSIS off: the direct interaction
+// coefficients rAB = |sum over the reactions of A and B of nu_A omega| /
+// max(production, consumption of A), propagated from the initial set
+// (breadth first) as products along the paths; species reached with R >=
+// tolerance are active, reactions with an inactive specie are disabled.
+class Dac {
+public:
+    Dac(int n, std::vector<int> initialSet, scalar tol)
+        : n_(n), sis_(std::move(initialSet)), tol_(tol), pos_(static_cast<std::size_t>(n) * n, -1),
+          num_(n), other_(n), PA_(n), CA_(n), R_(n), mark_(n, 0) {}
+
+    void reduce(const MechView& m, SV c, scalar T, TdacMaps& mp, std::vector<char>& everActive) {
+        for (int i = 0; i < n_; ++i) {
+            for (int o : other_[i]) pos_[static_cast<std::size_t>(i) * n_ + o] = -1;
+            num_[i].clear();
+            other_[i].clear();
+            PA_[i] = 0;
+            CA_[i] = 0;
+            R_[i] = 0;
+        }
+        std::vector<scalar> wA;
+        std::vector<int> wAID;
+        std::vector<int> fifo;
+        for (int r = 0; r < m.nR; ++r) {
+            const ReactionData& R = m.R[r];
+            scalar pf, pr;
+            int lRef, rRef;
+            const scalar omegai = reactionOmega(m, R, c, T, pf, lRef, pr, rRef);
+            wA.clear();
+            wAID.clear();
+            const auto term = [&](int ss, scalar sl) {
+                // the other species of the reaction, lhs then rhs, once each
+                fifo.clear();
+                for (int j = 0; j < R.nl; ++j) fifo.push_back(R.lhs[j].index);
+                for (int j = 0; j < R.nr; ++j) fifo.push_back(R.rhs[j].index);
+                for (int sj : fifo) mark_[sj] = 1;
+                mark_[ss] = 0;
+                for (int cur : fifo) {
+                    if (!mark_[cur]) continue;
+                    mark_[cur] = 0;
+                    int& p = pos_[static_cast<std::size_t>(ss) * n_ + cur];
+                    if (p == -1) {
+                        p = static_cast<int>(num_[ss].size());
+                        num_[ss].push_back(sl * omegai);
+                        other_[ss].push_back(cur);
+                    } else {
+                        num_[ss][p] += sl * omegai;
+                    }
+                }
+                bool found = false;
+                for (std::size_t id = 0; id < wAID.size(); ++id)
+                    if (ss == wAID[id]) {
+                        wA[id] += sl * omegai;
+                        found = true;
+                    }
+                if (!found) {
+                    wA.push_back(sl * omegai);
+                    wAID.push_back(ss);
+                }
+            };
+            for (int s = 0; s < R.nl; ++s) term(R.lhs[s].index, -R.lhs[s].stoich);
+            for (int s = 0; s < R.nr; ++s) term(R.rhs[s].index, R.rhs[s].stoich);
+            for (std::size_t id = 0; id < wAID.size(); ++id) {
+                if (wA[id] > 0)
+                    PA_[wAID[id]] = PA_[wAID[id]] == 0 ? wA[id] : PA_[wAID[id]] + wA[id];
+                else
+                    CA_[wAID[id]] = CA_[wAID[id]] == 0 ? -wA[id] : CA_[wAID[id]] + -wA[id];
+            }
+        }
+        std::vector<char> active(static_cast<std::size_t>(n_), 0);
+        int count = 0;
+        std::vector<int> Q;
+        for (int q : sis_) {
+            active[q] = 1;
+            ++count;
+            Q.push_back(q);
+            R_[q] = 1;
+        }
+        for (std::size_t h = 0; h < Q.size(); ++h) {
+            const int u = Q[h];
+            const scalar Den = std::max(PA_[u], CA_[u]);
+            if (Den == 0) continue;
+            for (std::size_t v = 0; v < num_[u].size(); ++v) {
+                const int o = other_[u][v];
+                scalar rAB = std::fabs(num_[u][v]) / Den;
+                if (rAB > 1) rAB = 1;
+                if (rAB >= tol_) {
+                    const scalar Rtemp = R_[u] * rAB;
+                    if (R_[o] < Rtemp && Rtemp >= tol_) {
+                        Q.push_back(o);
+                        R_[o] = Rtemp;
+                        if (!active[o]) {
+                            active[o] = 1;
+                            ++count;
+                        }
+                    }
+                }
+            }
+        }
+        mp.reduced = true;
+        mp.disabled.assign(static_cast<std::size_t>(m.nR), 0);
+        for (int r = 0; r < m.nR; ++r) {
+            const ReactionData& R = m.R[r];
+            for (int s = 0; s < R.nl && !mp.disabled[r]; ++s)
+                if (!active[R.lhs[s].index]) mp.disabled[r] = 1;
+            for (int s = 0; s < R.nr && !mp.disabled[r]; ++s)
+                if (!active[R.rhs[s].index]) mp.disabled[r] = 1;
+        }
+        mp.ns = count;
+        mp.s2c.assign(static_cast<std::size_t>(count), 0);
+        mp.c2s.assign(static_cast<std::size_t>(n_), -1);
+        int j = 0;
+        for (int i = 0; i < n_; ++i)
+            if (active[i]) {
+                mp.s2c[j] = i;
+                mp.c2s[i] = j++;
+                everActive[i] = 1;
+            }
+    }
+
+private:
+    int n_;
+    std::vector<int> sis_;
+    scalar tol_;
+    std::vector<int> pos_;  // n x n: position of B in A's list, -1 if none
+    std::vector<std::vector<scalar>> num_;
+    std::vector<std::vector<int>> other_;
+    std::vector<scalar> PA_, CA_, R_;
+    std::vector<char> mark_;
+};
+
+}  // namespace
+
+void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
+    ++timeSteps_;
+    const int n = nSpecie_, N = n + 2;
+    const label nc = nCells_;
+    const MechView m{hostReactions_.data(),
+                     static_cast<int>(hostReactions_.size()),
+                     hostEfficiencies_.data(),
+                     hostSpecies_.data(),
+                     n,
+                     static_cast<scalar>(universalGasConstant())};
+    std::vector<std::vector<scalar>> Y(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) Y[i] = thermo_.Y(i).internal().toHost();
+    const std::vector<scalar> T = thermo_.T().internal().toHost();
+    const std::vector<scalar> p = thermo_.p().internal().toHost();
+    const std::vector<scalar> rho = thermo_.rhoField() ? thermo_.rhoField()->internal().toHost()
+                                                       : std::vector<scalar>();
+    const std::vector<scalar> psi = thermo_.psi().internal().toHost();
+    std::vector<scalar> dt = deltaTCells ? std::vector<scalar>(deltaTCells, deltaTCells + nc)
+                                         : std::vector<scalar>(static_cast<std::size_t>(nc), deltaTUniform);
+    std::vector<scalar> dtChem = deltaTChem_.toHost();
+    std::vector<scalar> dtMin(static_cast<std::size_t>(nc), scalar(1e300));
+    std::vector<scalar> RR(static_cast<std::size_t>(n) * nc, 0);
+    const ChemistrySettings& s = settings_;
+    const OdeParams P{s.odeSolver == "seulex" ? 0 : 1, s.absTol, s.relTol, s.maxSteps, s.safeScale,
+                      s.alphaInc,                     s.alphaDec, s.minScale, s.maxScale};
+    // Work for the largest system.
+    std::vector<scalar> w(static_cast<std::size_t>(2 * N + n + N + 12 * N + kSeulexKMax * N + 3 * N * N), 0);
+    std::vector<int> iw(static_cast<std::size_t>(N), 0);
+    std::size_t off = 0;
+    const auto vec = [&](std::size_t len) {
+        SV v{w.data() + off, 1};
+        off += len;
+        return v;
+    };
+    SV c = vec(N), c0 = vec(N), sc = vec(N), cc = vec(n), dcdt2 = vec(N);
+    const std::size_t odeOff = off;
+    IV piv{iw.data(), 1};
+    TdacMaps mp;
+    Dac reducer(n, initialSet_, s.reductionTol);
+    std::fill(tabulationResults_.begin(), tabulationResults_.end(), scalar(2));
+    for (label cell = 0; cell < nc; ++cell) {
+        const scalar rhoi = rho.empty() ? psi[cell] * p[cell] : rho[cell];
+        const scalar pi = p[cell];
+        scalar Ti = T[cell];
+        for (int i = 0; i < n; ++i) {
+            c[i] = rhoi * Y[i][cell] / m.sp[i].W;
+            c0[i] = c[i];
+        }
+        if (s.reduction) {
+            reducer.reduce(m, c, Ti, mp, active_);
+        } else {
+            mp.reduced = false;
+            mp.ns = n;
+            mp.disabled.assign(hostReactions_.size(), 0);
+        }
+        scalar sub = dtChem[cell];
+        scalar timeLeft = dt[cell];
+        while (timeLeft > kSmall) {
+            const scalar dti = timeLeft;
+            const int ns = mp.ns, Ns = ns + 2;
+            // the ODE state: the simplified (or complete) concentrations, T, p
+            if (mp.reduced) {
+                mp.completeC.assign(c.p, c.p + n);
+                for (int i = 0; i < ns; ++i) sc[i] = c[mp.s2c[i]];
+            } else {
+                for (int i = 0; i < ns; ++i) sc[i] = c[i];
+            }
+            sc[ns] = Ti;
+            sc[ns + 1] = pi;
+            if (!mp.reduced) mp.completeC.assign(c.p, c.p + n);
+            const TdacOde ode{m,           ns,          mp.reduced,          mp.disabled.data(), mp.s2c.data(),
+                              mp.c2s.data(), mp.completeC.data(), cc, dcdt2};
+            off = odeOff;
+            bool ok;
+            if (P.solver == 0) {
+                Seulex<TdacOde> so{ode,
+                                   P,
+                                   vec(Ns),
+                                   vec(Ns),
+                                   vec(Ns),
+                                   vec(Ns),
+                                   vec(Ns),
+                                   vec(Ns),
+                                   vec(Ns),
+                                   vec(Ns),
+                                   vec(static_cast<std::size_t>(kSeulexKMax) * Ns),
+                                   vec(static_cast<std::size_t>(Ns) * Ns),
+                                   vec(static_cast<std::size_t>(Ns) * Ns),
+                                   piv};
+                so.init();
+                ok = odeIntegrate(so, P.maxSteps, 0, dti, sc, sub);
+            } else {
+                Rosenbrock34<TdacOde> ro{ode,
+                                         P,
+                                         vec(Ns),
+                                         vec(Ns),
+                                         vec(Ns),
+                                         vec(Ns),
+                                         vec(Ns),
+                                         vec(Ns),
+                                         vec(Ns),
+                                         vec(Ns),
+                                         vec(Ns),
+                                         vec(Ns),
+                                         vec(static_cast<std::size_t>(Ns) * Ns),
+                                         vec(static_cast<std::size_t>(Ns) * Ns),
+                                         piv};
+                ok = odeIntegrate(ro, P.maxSteps, 0, dti, sc, sub);
+            }
+            if (!ok)
+                throw std::runtime_error("chemistry: the ODE solver " + s.odeSolver +
+                                         " did not reach the end of the time step within maxSteps " +
+                                         std::to_string(s.maxSteps) + " steps in cell " + std::to_string(cell));
+            for (int i = 0; i < ns; ++i) c[mp.reduced ? mp.s2c[i] : i] = maxS(scalar(0), sc[i]);
+            Ti = sc[ns];
+            timeLeft -= dti;
+        }
+        dtMin[cell] = sub;
+        dtChem[cell] = minS(sub, s.deltaTChemMax);
+        for (int i = 0; i < n; ++i) RR[static_cast<std::size_t>(i) * nc + cell] = (c[i] - c0[i]) * m.sp[i].W / dt[cell];
+    }
+    deltaTChem_.assign(dtChem);
+    dtMin_.assign(dtMin);
+    RR_.assign(RR);
 }
 
 void Chemistry::tc(scalar* out) const {

@@ -76,6 +76,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `financialFoam` | Black-Scholes equation for the value `V` of a commodity; see [below](#laplacianfoam-and-financialfoam) | none |
 | `vela` | `overPimpleDyMFoam` | transient incompressible PIMPLE on overset meshes in motion (inverseDistance or cellVolumeWeight stencil); see [below](#overpimpledymfoam-overset-meshes) | `PIMPLE` |
 | `vela` | `overSimpleFoam` | steady incompressible SIMPLE on overset meshes (inverseDistance or cellVolumeWeight stencil); see [below](#oversimplefoam-overset-meshes) | `SIMPLE` |
+| `vela` | `surfactantFoam`, `sphereSurfactantFoam`, `liquidFilmFoam` | finite-area solvers on the area mesh of `constant/faMesh`: surfactant transport on a surface, a thin liquid film driven by gravity and surface tension; see [finite-area.md](finite-area.md) | `faSolution` |
 
 ```bash
 vela -case path/to/pitzDaily        # application simpleFoam -> SIMPLE
@@ -200,6 +201,13 @@ controlDict `deltaT`, `endTime`, `writeControl` (`timeStep`, `runTime`,
 Relaxation on the final PIMPLE outer iteration uses only `<name>Final`
 factors (regex keys and `default` included), so it is unrelaxed unless such
 a factor is given. This matches OpenFOAM v1912 and current OpenFOAM-dev.
+
+Steady (SIMPLE) runs whose `ddtSchemes` is not `steadyState` (for example
+`default Euler;` in rhoSimpleFoam's injectorPipe tutorial) keep the time
+derivative of the turbulence equations and of `scalarTransport`, as v1912's
+models do: with `deltaT 1` it acts as a relaxation towards the previous
+iteration's values (`rho` of compressible solvers as the previous iteration
+left it). The flow equations of the SIMPLE solvers have no time derivative.
 
 ## Moving meshes
 
@@ -524,7 +532,12 @@ attachment point in the body frame) were matched to round-off against v1912
 on probe cases. The mesh points follow the body with the same
 inner/outer-distance weight as `sixDoFRigidBodyMotion`, the rotation
 interpolated by quaternion slerp; points on `fixedValue` patches of
-`pointDisplacement` keep their values. The joint state (`q`, `qDot`,
+`pointDisplacement` keep their values. `symmetryPlane` patches (both rigid
+body solvers, serial runs) take the mean of each point's displacement and
+its mirror image, patch by patch in patch order, and points on the edges of
+symmetry planes then get the combined constraint (sliding along the line
+where two planes meet, fixed where three do), as v1912's
+constrainDisplacement (DTCHullMoving). The joint state (`q`, `qDot`,
 `qDdot`) is written to `<time>/uniform/rigidBodyMotionState` and read on a
 restart.
 
@@ -1139,7 +1152,7 @@ exp(-y/(y* Aplus))) y), Aplus 26, Cdelta 0.158, with y and the nearest wall's
 y* = nu/sqrt((nu + nut) |snGrad U|) from a wall-distance wave that stops at
 y+ = 500). vanDriest depends on the flow: it starts as the geometric delta
 and is recomputed on the host at the start of the model update every
-`calcInterval` time steps, as in OpenFOAM; it is refused for the DES models. As in OpenFOAM, delta is 0 on boundary faces, so nut is 0 there
+`calcInterval` time steps, as in OpenFOAM, for the LES and the DES/DDES models (IDDES needs IDDESDelta). As in OpenFOAM, delta is 0 on boundary faces, so nut is 0 there
 before the nut boundary conditions are evaluated.
 
 **DES** (`src/models/des.cpp`) follows OpenFOAM v1912 `SpalartAllmarasDES`/
@@ -1441,10 +1454,32 @@ the `PtLosses`, `force`, `moment` and `partialVolume` objectives (`force` has no
 its coefficient, `moment` does, as in v1912), `adjointLaminar` with a
 laminar primal, `adjointSpalartAllmaras` with a `SpalartAllmaras` primal
 (either wall distance method), the
-`surfacePoints`, `volumetricBSplines`, `volumetricBSplinesFI` and
-`multiple` sensitivity types with `adjointMeshMovementSolver` (`ma` is
-created as zero with fixed-value patches when the case has no `0/ma`). Other
-objectives, sensitivity types (`Bezier`, `BezierFI`, `surface`),
+`surface`, `surfacePoints`, `volumetricBSplines`, `volumetricBSplinesFI`,
+`Bezier`, `BezierFI` and `multiple` sensitivity types with `adjointMeshMovementSolver`
+(`ma` is created as zero with fixed-value patches when the case has no
+`0/ma`). The Bezier types read `optimisationDict/Bezier` (`nBezier`,
+`confineX/Y/Zmovement`) and the `dxidXj_<i>` point tensor fields of the
+start time; `BezierFI` solves `laplacian(m) = 0` for each free design
+variable (solver `m`, `dxdbSolver { iters; tolerance; }`, default 1000 and
+1e-7) with `m = dx/db` on the sensitivity patches, and both write
+`optimisation/<type>Derivatives/` one row per free design variable
+(`cp + direction*nBezier`), as v1912 does. `surface` writes the face sensitivities
+`faceSensNormal<solver>(E)SI` (and `faceSensVec`, `faceSensNormalVec` with
+`writeAllSurfaceFiles`), with the objectives' d(Sf)/dx term summed at the
+patch points and averaged back to the faces as v1912 does
+(`writeGeometricInfo` is refused). Primal field averaging
+(`solutionControls { averaging { average true; startIter N; } }`) keeps
+running means of `U`, `p`, `phi`, `nuTilda` and `nut` from iteration
+`startIter` of every primal solve (written as `<name>Mean`); the adjoint,
+the sensitivities and the printed objective (`<objective>Mean<solver>`
+file) use them, as in v1912, also in the optimisation loop, where the
+line-search merit is the mean objective. As in v1912 the scheme names then
+follow the mean field names (`div(-phiMean,Ua)`, `grad(UMean)`), so a
+case's `div(-phi,Ua)` entry no longer applies. The ATC limiter takes
+`maskType faceCells` or `pointCells` (every cell touching a point of a
+`zeroATCPatchTypes` patch) and `nSmooth` passes of v1912's localMin and
+average smoother. Other
+objectives, shape optimisation with Bezier,
 cylindrical morphing boxes, adjoint turbulence models, several
 primal solvers (multi-point runs), `adjointWallVelocityLowRe`,
 `adjointOutletVelocityFlux` and `adjointZeroInlet` are refused.
@@ -1503,6 +1538,10 @@ damped update active) and `SR1` match to 1e-10, as do three cycles with
 an Armijo line search (bisection, and quadratic steps with rejected trials). With the sbend tutorial's own
 solver settings the converged sensitivity map agrees to 1.4e-5 (the linear
 solvers differ, see [Linear solvers](numerics.md#linear-solvers-fvsolution)).
+
+The library's utilities (`vela writeMorpherCPs`, `vela
+writeActiveDesignVariables`, `vela computeSensitivities`) are described in
+[utilities.md](utilities.md#adjoint-optimisation-utilities).
 
 ## nonNewtonianIcoFoam
 
@@ -1703,8 +1742,29 @@ updated unless its name is in `oversetInterpolationSuppressed`; the Courant
 number sums are interpolated at acceptors). Not supported yet, and refused
 by name: `trackingInverseDistance`,
 turbulence models other than `kEpsilon`, `correctPhi`, `massFluxInterpolation`,
-`moveMeshOuterCorrectors`, `oversetInterpolationRequired`, and coupled
-patches (cyclic, AMI, processor) on overset meshes.
+`moveMeshOuterCorrectors`, `oversetInterpolationRequired`, and cyclic
+and AMI patches on overset meshes.
+
+Decomposed runs (`-parallel`, after decomposePar) work with every overset
+solver. Each processor reads the undecomposed mesh next to the processor
+directories (`constant/polyMesh`) and decomposePar's `*ProcAddressing`
+files, gathers the moved points and builds the stencil on the whole mesh,
+so the cell types and weights are those of the serial run. Donors on other
+processors are exchanged before each interpolation, and they couple the
+matrix rows of their acceptors as one-sided processor interfaces (as
+OpenFOAM's stencil interfaces): a decomposed run matches the serial run to
+round-off, and the "Overset analysis" lines count the interpolated cells by
+where their donors are, as OpenFOAM's do. OpenFOAM v1912's own decomposed
+runs do not always match its serial ones: simpleRotor on 2 processors does
+(1e-11, and VelaCFD's matches it), but on 4 processors it leaves the serial
+run at the rotor angle where 8 interpolated cells first have all their
+donors on other processors (1e-5 in p), and its cellVolumeWeight cases
+(twoSimpleRotors, overLaplacianDyMFoam heatTransfer) differ by 1e-3.
+Overset patches are written with `type overset` for every field (a motion
+field's `cellMotion` names `patchType overset`), as reconstructPar
+requires. The tutorials' `0.orig` has no values on the overset patches,
+which decomposePar needs: copy it to `0` before subsetMesh, which writes
+them.
 
 With `kEpsilon`, k, epsilon and nut (and their old-time values) are
 interpolated with U and p at every mesh update, as OpenFOAM interpolates
@@ -1790,6 +1850,7 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, pimpleFoam, LRR | the LRR start with the pimpleFoam tutorial settings, upwind R; 11 steps | identical time steps; fields agree to about 1e-9 |
 | pitzDaily LES, pisoFoam | DeardorffDiffStress from the kEqn start (R = 2/3 k I, R = 0 on walls), limitedLinear R, cubeRootVol and vanDriest; 20 steps | identical time steps; fields agree to about 3e-10 |
 | pitzDaily LES, pisoFoam | SpalartAllmarasIDDES and kOmegaSSTIDDES with IDDESDelta; 20 steps from a 20-step DES start | identical time steps; fields agree to about 5e-10 |
+| pitzDaily LES, pisoFoam | SpalartAllmarasDDES and kOmegaSSTDES with vanDriest (calcInterval 1 and 2); 20 steps from a 20-step DES start | identical time steps; fields agree to about 6e-10 |
 | pitzDaily, simpleFoam, laminar | CrossPowerLaw (shear-thinning) fluid; 50 iterations | fields agree to about 1e-10 |
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |
 | pitzDaily, simpleFoam / pisoFoam | CrossPowerLaw fluid with kEpsilon, kOmegaSST, SpalartAllmaras (Spalding walls) and LES Smagorinsky with vanDriest | fields agree to about 2e-8 |

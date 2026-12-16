@@ -10,6 +10,9 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/fv_context.hpp"
+#include "vela/linalg/ldu_addressing.hpp"
+#include "vela/mesh/geometry.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
 
@@ -38,15 +41,60 @@ void scaleFacesKernel(label n, const label* faces, const scalar* s, scalar* phi)
     parallel_for(n, VELA_LAMBDA(label i) { phi[faces[i]] *= s[i]; });
 }
 
+// The halo of the extended addressing of a decomposed run: the base
+// addressing's slots (processor faces), then the remote donors.
+class OversetHalo final : public linalg::HaloExchange {
+public:
+    OversetHalo(std::shared_ptr<const linalg::HaloExchange> base, label baseHalo,
+                std::shared_ptr<const parallel::RemoteCells> remote)
+        : base_(std::move(base)), baseHalo_(baseHalo), remote_(std::move(remote)) {}
+    void update(const scalar* x, scalar* halo) const override {
+        if (base_) base_->update(x, halo);
+        remote_->fetch(x, halo + baseHalo_);
+    }
+    std::vector<std::vector<std::pair<long long, scalar>>> slotDonors(
+        const std::vector<long long>& ownGlobalIds) const override {
+        std::vector<std::vector<std::pair<long long, scalar>>> out;
+        if (base_) {
+            out = base_->slotDonors(ownGlobalIds);
+            if (parallel::any(static_cast<label>(out.size()) != baseHalo_)) return {};
+        } else if (parallel::any(baseHalo_ != 0)) {
+            return {};
+        }
+        std::vector<long long> ids(static_cast<std::size_t>(remote_->nSlots()));
+        remote_->fetchHost(ownGlobalIds.data(), ids.data());
+        for (long long id : ids) out.push_back({{id, scalar(1)}});
+        return out;
+    }
+
+private:
+    std::shared_ptr<const linalg::HaloExchange> base_;
+    label baseHalo_;
+    std::shared_ptr<const parallel::RemoteCells> remote_;
+};
+
 }  // namespace
 
-Overset::Overset(const FvContext& ctx, std::vector<label> zoneID, overset::InverseDistanceSettings settings)
-    : ctx_(ctx), zoneID_(std::move(zoneID)), settings_(settings) {
+Overset::~Overset() = default;
+
+Overset::Overset(const FvContext& ctx, std::vector<label> zoneID, overset::InverseDistanceSettings settings,
+                 std::unique_ptr<Decomposition> decomposition)
+    : ctx_(ctx), zoneID_(std::move(zoneID)), settings_(settings), dec_(std::move(decomposition)) {
     if (static_cast<label>(zoneID_.size()) != ctx.nCells()) {
         throw std::runtime_error("overset: zoneID has " + std::to_string(zoneID_.size()) + " values, the mesh " +
                                  std::to_string(ctx.nCells()) + " cells");
     }
-    if (ctx.nGhosts() > 0) {
+    if (dec_) {
+        // Only processor patches may be coupled.
+        const label nGhostsProc = [&] {
+            label k = 0;
+            for (const Patch& p : ctx.mesh().patches())
+                if (p.type == "processor") k += p.size;
+            return k;
+        }();
+        if (ctx.nGhosts() != nGhostsProc)
+            throw std::runtime_error("overset: coupled patches (cyclic, AMI) are not supported yet");
+    } else if (ctx.nGhosts() > 0) {
         throw std::runtime_error("overset: coupled patches (cyclic, AMI, processor) are not supported yet");
     }
     // OpenFOAM's nonInterpolatedFields of the stencil method.
@@ -66,16 +114,135 @@ bool Overset::suppressed(const std::string& name) const {
     return suppressed_.count(b) != 0;
 }
 
+void Overset::distributedStencil(const PolyMesh& mesh) {
+    Decomposition& d = *dec_;
+    PolyMesh& g = d.global;
+    const label n = ctx_.nCells();
+    const int me = parallel::myRank();
+    // The moved points of every processor in the undecomposed numbering.
+    {
+        std::vector<double> xyz(3 * mesh.points.size());
+        for (std::size_t i = 0; i < mesh.points.size(); ++i) {
+            xyz[3 * i] = double(mesh.points[i].x);
+            xyz[3 * i + 1] = double(mesh.points[i].y);
+            xyz[3 * i + 2] = double(mesh.points[i].z);
+        }
+        const std::vector<double> all = parallel::allGathervOf(xyz);
+        const std::vector<label> ids = parallel::allGathervOf(d.pointAddr);
+        for (std::size_t i = 0; i < ids.size(); ++i)
+            g.points[static_cast<std::size_t>(ids[i])] =
+                Vec3{scalar(all[3 * i]), scalar(all[3 * i + 1]), scalar(all[3 * i + 2])};
+    }
+    const MeshGeometry gg = computeGeometry(g);
+    const overset::CellCellStencil G =
+        settings_.method == "cellVolumeWeight"
+            ? overset::cellVolumeWeight(g, gg, d.zoneID, globalTypes_, settings_.layerRelax)
+            : overset::inverseDistance(g, gg, d.zoneID, globalTypes_, settings_);
+    globalTypes_ = G.cellTypes;
+    const std::size_t nG = G.cellTypes.size();
+    std::vector<char> isInterp(nG, 0);
+    for (label c : G.interpolationCells) isInterp[static_cast<std::size_t>(c)] = 1;
+
+    // Remote donors of this processor's interpolated cells: slots ordered
+    // by processor, then global cell.
+    std::vector<std::pair<int, label>> slots;
+    for (label c = 0; c < n; ++c) {
+        const label gc = d.cellAddr[static_cast<std::size_t>(c)];
+        if (!isInterp[static_cast<std::size_t>(gc)]) continue;
+        for (label k = G.stencilOffsets[gc]; k < G.stencilOffsets[gc + 1]; ++k) {
+            const label dg = G.stencilCells[k];
+            const int p = d.cellProc[static_cast<std::size_t>(dg)];
+            if (p != me) slots.push_back({p, dg});
+        }
+    }
+    std::sort(slots.begin(), slots.end());
+    slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
+    const int nr = parallel::nRanks();
+    std::vector<label> recvCount(static_cast<std::size_t>(nr), 0);
+    for (const auto& sl : slots) ++recvCount[static_cast<std::size_t>(sl.first)];
+    auto slotOf = [&](int p, label dg) {
+        return static_cast<label>(std::lower_bound(slots.begin(), slots.end(), std::make_pair(p, dg)) - slots.begin());
+    };
+    // What the other processors need from this one (the same rule on their
+    // side): per processor, its interpolated cells' donors owned here.
+    std::vector<std::vector<label>> needed(static_cast<std::size_t>(nr));
+    for (std::size_t gc = 0; gc < nG; ++gc) {
+        if (!isInterp[gc]) continue;
+        const int p = d.cellProc[gc];
+        if (p == me) continue;
+        for (label k = G.stencilOffsets[gc]; k < G.stencilOffsets[gc + 1]; ++k) {
+            const label dg = G.stencilCells[k];
+            if (d.cellProc[static_cast<std::size_t>(dg)] == me) needed[static_cast<std::size_t>(p)].push_back(dg);
+        }
+    }
+    std::vector<std::vector<label>> sendCells(static_cast<std::size_t>(nr));
+    for (std::size_t p = 0; p < needed.size(); ++p) {
+        std::vector<label>& v = needed[p];
+        std::sort(v.begin(), v.end());
+        v.erase(std::unique(v.begin(), v.end()), v.end());
+        for (label dg : v) sendCells[p].push_back(d.cellLocal[static_cast<std::size_t>(dg)]);
+    }
+    remote_ = std::make_shared<parallel::RemoteCells>(std::move(sendCells), std::move(recvCount), n, 7451);
+
+    // The stencil of this processor's cells.
+    overset::CellCellStencil& st = stencil_;
+    st = overset::CellCellStencil{};
+    st.cellTypes.resize(static_cast<std::size_t>(n));
+    st.interpolationWeight.resize(static_cast<std::size_t>(n));
+    st.stencilOffsets.assign(static_cast<std::size_t>(n) + 1, 0);
+    for (label c = 0; c < n; ++c) {
+        const label gc = d.cellAddr[static_cast<std::size_t>(c)];
+        st.cellTypes[c] = G.cellTypes[gc];
+        st.interpolationWeight[c] = G.interpolationWeight[gc];
+        if (isInterp[static_cast<std::size_t>(gc)]) {
+            st.interpolationCells.push_back(c);
+            for (label k = G.stencilOffsets[gc]; k < G.stencilOffsets[gc + 1]; ++k) {
+                const label dg = G.stencilCells[k];
+                const int p = d.cellProc[static_cast<std::size_t>(dg)];
+                st.stencilCells.push_back(p == me ? d.cellLocal[static_cast<std::size_t>(dg)] : n + slotOf(p, dg));
+                st.stencilWeights.push_back(G.stencilWeights[k]);
+            }
+        }
+        st.stencilOffsets[c + 1] = static_cast<label>(st.stencilCells.size());
+    }
+    st.voxels = G.voxels;
+    st.nZones = G.nZones;
+    st.nCellsPerZone = G.nCellsPerZone;
+
+    // The cell type across each processor face.
+    const FvMesh& fm = ctx_.mesh();
+    const label nPolyIn = fm.nPolyInternalFaces();
+    ghostTypes_.assign(static_cast<std::size_t>(fm.nGhosts()), overset::calculated);
+    for (label i = 0; i < fm.nGhosts(); ++i) {
+        const label pf = fm.polyFaces()[static_cast<std::size_t>(nPolyIn + i)];
+        const label gf = d.faceAddr[static_cast<std::size_t>(pf)];
+        const label gc = d.cellAddr[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(pf)])];
+        if (gf >= static_cast<label>(g.neighbour.size()))
+            throw std::logic_error("overset: a processor face is not an internal face of the undecomposed mesh");
+        const label other = g.owner[gf] == gc ? g.neighbour[gf] : g.owner[gf];
+        ghostTypes_[static_cast<std::size_t>(i)] = G.cellTypes[other];
+    }
+}
+
 void Overset::update(const PolyMesh& mesh, const MeshGeometry& geometry) {
-    const std::vector<label> previous = updated_ ? stencil_.cellTypes : std::vector<label>{};
-    stencil_ = settings_.method == "cellVolumeWeight"
-                   ? overset::cellVolumeWeight(mesh, geometry, zoneID_, previous, settings_.layerRelax)
-                   : overset::inverseDistance(mesh, geometry, zoneID_, previous, settings_);
+    if (dec_) {
+        distributedStencil(mesh);
+    } else {
+        const std::vector<label> previous = updated_ ? stencil_.cellTypes : std::vector<label>{};
+        stencil_ = settings_.method == "cellVolumeWeight"
+                       ? overset::cellVolumeWeight(mesh, geometry, zoneID_, previous, settings_.layerRelax)
+                       : overset::inverseDistance(mesh, geometry, zoneID_, previous, settings_);
+    }
     updated_ = true;
     const label n = ctx_.nCells();
     std::vector<scalar> factor(static_cast<std::size_t>(n), scalar(0));
     for (label c : stencil_.interpolationCells) factor[c] = stencil_.interpolationWeight[c];
     cellTypesD_.assign(stencil_.cellTypes);
+    {
+        std::vector<label> ext(stencil_.cellTypes);
+        if (dec_) ext.insert(ext.end(), ghostTypes_.begin(), ghostTypes_.end());
+        cellTypesExtD_.assign(ext);
+    }
     factorD_.assign(factor);
     interpCellsD_.assign(stencil_.interpolationCells);
     offsetsD_.assign(stencil_.stencilOffsets);
@@ -87,10 +254,18 @@ void Overset::update(const PolyMesh& mesh, const MeshGeometry& geometry) {
     // it; otherwise a new face (min, max) is appended. The faces are then put
     // in upper-triangular order (by lower cell, then upper cell, stable).
     const linalg::LduAddressing& base = ctx_.ldu();
-    if (!base.interfaces().empty()) {
+    if (!base.interfaces().empty() && !dec_) {
         throw std::runtime_error("overset: coupled patches (cyclic, AMI, processor) are not supported yet");
     }
     nBaseCoeffs_ = base.nCoeffs();
+    nBaseFaces_ = base.nFaces();
+    nBaseIfCoeffs_ = base.interfaces().nCoeffs;
+    {
+        const linalg::InterfaceAddressing& bi = base.interfaces();
+        std::vector<label> rows(static_cast<std::size_t>(bi.nCoeffs), -1);
+        for (std::size_t e = 0; e < bi.coeff.size(); ++e) rows[static_cast<std::size_t>(bi.coeff[e])] = bi.row[e];
+        ifCoeffRowD_.assign(rows);
+    }
     const std::vector<label>& bl = base.hostLower();
     const std::vector<label>& bu = base.hostUpper();
     const label nf0 = static_cast<label>(bl.size());
@@ -108,9 +283,14 @@ void Overset::update(const PolyMesh& mesh, const MeshGeometry& geometry) {
     const label nEntries = static_cast<label>(stencil_.stencilCells.size());
     std::vector<label> entryFace(static_cast<std::size_t>(nEntries));
     std::vector<label> entryUpper(static_cast<std::size_t>(nEntries));
+    std::vector<label> remoteEntries;  // stencil entries with a remote donor
     for (label c = 0; c < n; ++c) {
         for (label k = stencil_.stencilOffsets[c]; k < stencil_.stencilOffsets[c + 1]; ++k) {
             const label d = stencil_.stencilCells[k];
+            if (d >= n) {
+                remoteEntries.push_back(k);
+                continue;
+            }
             label f = triIndex(c, d);
             if (f < 0) {
                 f = static_cast<label>(lower.size());
@@ -134,15 +314,41 @@ void Overset::update(const PolyMesh& mesh, const MeshGeometry& geometry) {
         newLower[i] = lower[order[i]];
         newUpper[i] = upper[order[i]];
     }
-    for (label& f : entryFace) f = oldToNew[f];
+    std::vector<char> isRemote(static_cast<std::size_t>(nEntries), 0);
+    for (label k : remoteEntries) isRemote[static_cast<std::size_t>(k)] = 1;
+    for (label k = 0; k < nEntries; ++k)
+        if (!isRemote[static_cast<std::size_t>(k)]) entryFace[k] = oldToNew[entryFace[k]];
     faceMapD_.assign(std::vector<label>(oldToNew.begin(), oldToNew.begin() + nf0));
+    if (base.interfaces().empty() && remoteEntries.empty()) {
+        extended_ = std::make_unique<linalg::LduAddressing>(n, newLower, newUpper);
+    } else {
+        // The base interfaces (processor faces), then one coefficient per
+        // remote donor entry: a one-sided coupling of the acceptor's row to
+        // the donor's halo slot (after the base slots).
+        linalg::InterfaceAddressing ia = base.interfaces();
+        const label baseHalo = base.nHalo();
+        for (label k : remoteEntries) {
+            label c = 0;
+            while (stencil_.stencilOffsets[c + 1] <= k) ++c;
+            const label coeff = ia.nCoeffs++;
+            ia.coeff.push_back(coeff);
+            ia.row.push_back(c);
+            ia.col.push_back(n + baseHalo + (stencil_.stencilCells[k] - n));
+            if (!ia.weight.empty()) ia.weight.push_back(scalar(1));
+            if (!ia.diagShare.empty()) ia.diagShare.push_back(scalar(1));
+            entryFace[k] = nf + coeff;
+            entryUpper[k] = 1;
+        }
+        extended_ = std::make_unique<linalg::LduAddressing>(n, newLower, newUpper, std::move(ia));
+        if (dec_) extended_->setHaloExchange(std::make_shared<OversetHalo>(base.haloExchange(), baseHalo, remote_));
+    }
     entryFacesD_.assign(entryFace);
     entryUpperD_.assign(entryUpper);
-    extended_ = std::make_unique<linalg::LduAddressing>(n, newLower, newUpper);
 
     fringeFaces_.clear();
     fringeZone_.clear();
     fringeSign_.clear();
+    fringeCount_.clear();
     const std::vector<label>& ct = stencil_.cellTypes;
     for (label f = 0; f < static_cast<label>(mesh.neighbour.size()); ++f) {
         const label to = ct[mesh.owner[f]], tn = ct[mesh.neighbour[f]];
@@ -152,10 +358,56 @@ void Overset::update(const PolyMesh& mesh, const MeshGeometry& geometry) {
         fringeFaces_.push_back(f);
         fringeSign_.push_back(ownCalc ? 1 : -1);
         fringeZone_.push_back(zoneID_[mesh.owner[f]]);
+        fringeCount_.push_back(1);
     }
+    if (dec_) {
+        // Processor faces (FvMesh coupled faces, oriented out of this
+        // processor's cell): both sides scale them, only the calculated
+        // side counts them.
+        const FvMesh& fm = ctx_.mesh();
+        const label nPolyIn = fm.nPolyInternalFaces();
+        for (label i = 0; i < fm.nGhosts(); ++i) {
+            const label pf = fm.polyFaces()[static_cast<std::size_t>(nPolyIn + i)];
+            const label c = mesh.owner[static_cast<std::size_t>(pf)];
+            const label to = ct[c], tn = ghostTypes_[static_cast<std::size_t>(i)];
+            const bool ownCalc = to == overset::calculated && tn == overset::interpolated;
+            const bool neiCalc = to == overset::interpolated && tn == overset::calculated;
+            if (!ownCalc && !neiCalc) continue;
+            fringeFaces_.push_back(nPolyIn + i);
+            fringeSign_.push_back(ownCalc ? 1 : -1);
+            fringeZone_.push_back(zoneID_[c]);
+            fringeCount_.push_back(ownCalc ? 1 : 0);
+        }
+    }
+    nZones_ = 0;
+    for (label z : dec_ ? dec_->zoneID : zoneID_) nZones_ = std::max(nZones_, z + 1);
     fringeFacesD_.assign(fringeFaces_);
     owner_ = mesh.owner;
     neighbour_ = mesh.neighbour;
+}
+
+void Overset::printAnalysis(std::ostream& os) const {
+    const overset::CellCellStencil& st = stencil_;
+    const label n = ctx_.nCells();
+    label c[7] = {n, st.count(overset::calculated), st.count(overset::interpolated), st.count(overset::hole), 0, 0, 0};
+    for (label cell : st.interpolationCells) {
+        bool local = false, remote = false;
+        for (label k = st.stencilOffsets[cell]; k < st.stencilOffsets[cell + 1]; ++k)
+            (st.stencilCells[k] >= n ? remote : local) = true;
+        if (remote)
+            ++c[local ? 5 : 6];
+        else if (local)
+            ++c[4];
+    }
+    if (dec_)
+        for (label& x : c) x = static_cast<label>(parallel::sum(static_cast<long long>(x)));
+    os << "Overset analysis : nCells : " << c[0] << "\n"
+       << "    calculated   : " << c[1] << "\n"
+       << "    interpolated : " << c[2];
+    if (settings_.method != "cellVolumeWeight")
+        os << " (interpolated from local:" << c[4] << "  mixed local/remote:" << c[5] << "  remote:" << c[6] << ")";
+    os << "\n"
+       << "    hole         : " << c[3] << "\n\n";
 }
 
 void Overset::stabiliseNorm(std::vector<scalar>& norm) const {
@@ -163,6 +415,13 @@ void Overset::stabiliseNorm(std::vector<scalar>& norm) const {
     const label n = static_cast<label>(norm.size());
     bool any = false;
     for (scalar x : norm) any = any || x * x < kSmall * kSmall;
+    if (dec_) {
+        if (parallel::any(any))
+            throw std::runtime_error(
+                "overset: matrix rows with a zero diagonal (hole cells) need the normalisation walk, which is not "
+                "supported in decomposed runs yet");
+        return;
+    }
     if (!any) return;
     const std::vector<label>& types = stencil_.cellTypes;
     const label nFaces = static_cast<label>(owner_.size());
@@ -228,26 +487,35 @@ void Overset::stabiliseNorm(std::vector<scalar>& norm) const {
 }
 
 void Overset::adjustPhi(scalar* phi, label nInternalFaces, std::ostream& log) const {
-    // Coupled patches are refused on overset meshes, so only internal faces
-    // can be fringe faces (OpenFOAM's swapBoundaryCellList gives a plain
-    // boundary face its own cell's type).
+    // Fringe faces: internal faces, and in decomposed runs the processor
+    // faces (OpenFOAM's swapBoundaryCellList gives a plain boundary face
+    // its own cell's type, so those never are).
     std::vector<scalar> ph(static_cast<std::size_t>(nInternalFaces));
     mem::copyBackendToHost(ph.data(), phi, sizeof(scalar) * static_cast<std::size_t>(nInternalFaces));
-    label nZones = 0;
-    for (label z : zoneID_) nZones = std::max(nZones, z + 1);
+    const label nZones = nZones_;
     std::vector<scalar> massIn(static_cast<std::size_t>(nZones), scalar(0));
     std::vector<scalar> massOut(static_cast<std::size_t>(nZones), scalar(0));
     const std::size_t nF = fringeFaces_.size();
     for (std::size_t i = 0; i < nF; ++i) {
+        if (!fringeCount_[i]) continue;
         const scalar flux = fringeSign_[i] * ph[fringeFaces_[i]];
         if (flux < 0)
             massIn[fringeZone_[i]] -= flux;
         else
             massOut[fringeZone_[i]] += flux;
     }
-    // VSMALL + sum(mag(phi)) over the internal faces.
+    // VSMALL + sum(mag(phi)) over the internal faces (of every processor;
+    // the processor faces are not internal).
+    const label nSum = dec_ ? ctx_.mesh().nPolyInternalFaces() : nInternalFaces;
     scalar total = 0;
-    for (label f = 0; f < nInternalFaces; ++f) total += std::abs(ph[f]);
+    for (label f = 0; f < nSum; ++f) total += std::abs(ph[f]);
+    if (dec_) {
+        total = parallel::sum(total);
+        for (label z = 0; z < nZones; ++z) {
+            massIn[z] = parallel::sum(massIn[z]);
+            massOut[z] = parallel::sum(massOut[z]);
+        }
+    }
     total = scalar(1e-300) + total;
     std::vector<scalar> corr(static_cast<std::size_t>(nZones), scalar(1));
     for (label z = 0; z < nZones; ++z) {
@@ -275,8 +543,19 @@ void Overset::adjustPhi(scalar* phi, label nInternalFaces, std::ostream& log) co
 template <class T>
 void Overset::interpolate(T* psi) const {
     const label nI = static_cast<label>(stencil_.interpolationCells.size());
-    if (nI == 0) return;
     const label n = ctx_.nCells();
+    if (remote_) {
+        // Decomposed: the remote donors' values after the own cells
+        // (collective, also where this processor interpolates nothing).
+        Array<T> work(n + remote_->nSlots());
+        copyKernel(n, static_cast<const T*>(psi), work.data());
+        remote_->fetch(static_cast<const T*>(psi), work.data() + n);
+        if (nI == 0) return;
+        interpolateKernel(nI, interpCellsD_.data(), offsetsD_.data(), donorsD_.data(), weightsD_.data(),
+                          factorD_.data(), static_cast<const T*>(work.data()), psi);
+        return;
+    }
+    if (nI == 0) return;
     Array<T> work(n);
     copyKernel(n, static_cast<const T*>(psi), work.data());
     interpolateKernel(nI, interpCellsD_.data(), offsetsD_.data(), donorsD_.data(), weightsD_.data(), factorD_.data(),

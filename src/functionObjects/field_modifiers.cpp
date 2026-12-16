@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <ostream>
 #include <stdexcept>
@@ -276,27 +277,48 @@ Momentum::Momentum(Host& host, std::string name, const io::Dictionary& dict)
     if (regionType != "all") {
         throw std::runtime_error(dict.path() + ": regionType " + regionType + " is not supported (all)");
     }
-    if (dict.findEntry("cylindricalCS") || dict.findEntry("origin")) {
-        throw std::runtime_error(dict.path() + ": angular momentum (cylindricalCS) is not supported");
-    }
     rhoRef_ = dict.getOrDefault<double>("rhoRef", 1.0);
     writeToFile_ = dict.getOrDefault<bool>("writeToFile", true);
-    for (const char* k : {"writeMomentum", "writeVelocity", "writePosition"}) {
-        // OpenFOAM v1912 announces the fields but never writes them.
-        if (dict.getOrDefault<bool>(k, false)) {
-            io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/" + k,
-                                  "momentum: OpenFOAM v1912 writes no momentum fields");
+    cylindrical_ = dict.getOrDefault<bool>("cylindrical", false);
+    if (cylindrical_) {
+        cs_.read(dict);
+    } else {
+        // v1912 reads the coordinate system only with cylindrical true
+        // (kivaTest sets origin and rotation with cylindrical false).
+        const std::function<void(const io::Entry&)> mark = [&](const io::Entry& e) {
+            e.markUsed();
+            if (e.isDict())
+                for (const io::Entry* c : e.dict().entries()) mark(*c);
+        };
+        for (const char* key : {"origin", "rotation", "coordinateSystem", "e1", "e3", "axis"}) {
+            if (const io::Entry* e = dict.findEntry(key)) mark(*e);
         }
     }
-    volumes_ = computeGeometry(host.polyMesh()).cellVolumes;
+    writePosition_ = dict.getOrDefault<bool>("writePosition", false) && cylindrical_;
+    // writeMomentum and writeVelocity: OpenFOAM v1912 announces the fields
+    // but does not write them (checked against the pipeCyclic tutorial),
+    // so neither does VelaCFD. writePosition writes
+    // the cylindrical positions (cylindrical true only).
+    (void)dict.getOrDefault<bool>("writeMomentum", false);
+    (void)dict.getOrDefault<bool>("writeVelocity", false);
+    const MeshGeometry g = computeGeometry(host.polyMesh());
+    volumes_ = g.cellVolumes;
+    if (cylindrical_) {
+        cellCentres_ = g.cellCentres;
+        faceCentres_ = g.faceCentres;
+    }
     if (log_) host.log() << "momentum " << name_ << ":\nIntegrating for selection: all (region0)\n\n";
 }
 
 void Momentum::execute() {
+    // Current geometry: v1912 uses mesh V() and C() of the moving mesh.
+    const MeshGeometry& g = host_.context().mesh().hostGeometry();
+    volumes_ = g.cellVolumes;
+    if (cylindrical_) cellCentres_ = g.cellCentres;
     const std::vector<Vec3> U = host_.U().internalToHost();
     std::vector<scalar> rho;
     if (host_.compressible() && host_.rho()) rho = host_.rho()->internalToHost();
-    double sum[4] = {0, 0, 0, 0};
+    double sum[7] = {0, 0, 0, 0, 0, 0, 0};
     for (std::size_t c = 0; c < U.size(); ++c) {
         const double r = rho.empty() ? rhoRef_ : static_cast<double>(rho[c]);
         const double v = volumes_[c];
@@ -304,36 +326,104 @@ void Momentum::execute() {
         sum[1] += r * v * U[c].y;
         sum[2] += r * v * U[c].z;
         sum[3] += v;
+        if (cylindrical_) {
+            // angularVelocity * V * rho (OpenFOAM's order of products)
+            const Vec3 w = cs_.toLocal(cellCentres_[c], U[c]);
+            sum[4] += (w.x * v) * r;
+            sum[5] += (w.y * v) * r;
+            sum[6] += (w.z * v) * r;
+        }
     }
     if (parallel::nRanks() > 1) {
-        scalar s[4] = {static_cast<scalar>(sum[0]), static_cast<scalar>(sum[1]), static_cast<scalar>(sum[2]),
-                       static_cast<scalar>(sum[3])};
-        parallel::sum(s, 4);
-        for (int k = 0; k < 4; ++k) sum[k] = s[k];
+        scalar s[7];
+        for (int k = 0; k < 7; ++k) s[k] = static_cast<scalar>(sum[k]);
+        parallel::sum(s, 7);
+        for (int k = 0; k < 7; ++k) sum[k] = s[k];
     }
     momentum_ = Vec3{static_cast<scalar>(sum[0]), static_cast<scalar>(sum[1]), static_cast<scalar>(sum[2])};
+    angular_ = Vec3{static_cast<scalar>(sum[4]), static_cast<scalar>(sum[5]), static_cast<scalar>(sum[6])};
     volume_ = sum[3];
+    // v1912 logs and appends the row when it executes.
+    report();
 }
 
-void Momentum::write() {
+void Momentum::report() {
     if (log_) {
         char vol[32];
         std::snprintf(vol, sizeof(vol), "%g", volume_);
         host_.log() << "momentum " << name_ << " write:\n    Sum of Momentum (volume " << vol << ")\n"
                     << "        linear  : (" << host_.num(momentum_.x) << " " << host_.num(momentum_.y) << " "
-                    << host_.num(momentum_.z) << ")\n\n";
+                    << host_.num(momentum_.z) << ")\n";
+        if (cylindrical_) {
+            host_.log() << "        angular : (" << host_.num(angular_.x) << " " << host_.num(angular_.y) << " "
+                        << host_.num(angular_.z) << ")\n";
+        }
+        host_.log() << "\n";
     }
-    if (!writeToFile_) return;
-    DatFile& f = file("momentum");
-    if (!headerWritten_) {
-        f.header("Momentum");
-        f.os() << "#\n";
-        f.columns({"(momentum_x momentum_y momentum_z)", "volume"});
-        headerWritten_ = true;
+    if (writeToFile_) {
+        DatFile& f = file("momentum");
+        if (!headerWritten_) {
+            if (cylindrical_) {
+                f.header("Momentum, Angular Momentum");
+                f.headerValue("origin", f.fmt(cs_.origin));
+                f.headerValue("axis", f.fmt(cs_.c2));
+            } else {
+                f.header("Momentum");
+            }
+            f.os() << "#\n";
+            if (cylindrical_) {
+                f.columns(
+                    {"(momentum_x momentum_y momentum_z)", "(momentum_r momentum_rtheta momentum_axis)", "volume"});
+            } else {
+                f.columns({"(momentum_x momentum_y momentum_z)", "volume"});
+            }
+            headerWritten_ = true;
+        }
+        f.time(host_.timeName());
+        f << momentum_;
+        if (cylindrical_) f << angular_;
+        f << volume_;
+        f.endRow();
     }
-    f.time(host_.timeName());
-    f << momentum_ << volume_;
-    f.endRow();
+}
+
+namespace {
+scalar cmptOf(const Vec3& v, int k) { return k == 0 ? v.x : k == 1 ? v.y : v.z; }
+}  // namespace
+
+std::vector<io::FieldData> Momentum::writeData() const {
+    std::vector<io::FieldData> out;
+    if (!writePosition_) return out;
+    // momentum:cyl_r, cyl_theta and cyl_z: the cylindrical positions of the
+    // cell centres and boundary faces (calculated, constraint types kept).
+    const PolyMesh& pm = host_.polyMesh();
+    const char* names[3] = {"cyl_r", "cyl_theta", "cyl_z"};
+    const io::DimensionSet dims[3] = {solvers::dimensions(0, 1, 0), solvers::dimensions(0, 0, 0),
+                                      solvers::dimensions(0, 1, 0)};
+    for (int k = 0; k < 3; ++k) {
+        io::FieldData fd;
+        fd.name = name_ + ":" + names[k];
+        fd.className = "volScalarField";
+        fd.nComponents = 1;
+        fd.dimensions = dims[k];
+        fd.internalUniform = false;
+        for (const Vec3& c : cellCentres_) fd.internal.push_back(static_cast<double>(cmptOf(cs_.localPosition(c), k)));
+        for (const auto& p : pm.patches) {
+            io::PatchFieldData pd;
+            pd.name = p.name;
+            pd.type = fv::isConstraintPatchType(p.type) ? p.type : "calculated";
+            pd.hasValue = !(pd.type == "empty" || pd.type == "symmetryPlane" || pd.type == "symmetry" ||
+                            pd.type == "wedge" || pd.type == "cyclic");
+            pd.valueUniform = false;
+            if (pd.hasValue) {
+                for (label f = 0; f < p.size; ++f)
+                    pd.value.push_back(static_cast<double>(cmptOf(cs_.localPosition(faceCentres_[p.start + f]), k)));
+            }
+            fd.patches.push_back(std::move(pd));
+        }
+        out.push_back(std::move(fd));
+    }
+    return out;
 }
 
 }  // namespace vela::functionObjects
@@ -432,8 +522,15 @@ void toLocalAxes(label n, const Vec3* x, Vec3 e1, Vec3 e2, Vec3 e3, Vec3* out) {
 FieldCoordinateSystemTransform::FieldCoordinateSystemTransform(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     fields_ = dict.get<std::vector<std::string>>("fields");
-    Vec3 origin;
-    fv::options_detail::readCoordinateSystem(dict.subDict("coordinateSystem"), origin, e1_, e2_, e3_);
+    const io::Dictionary& csd = dict.subDict("coordinateSystem");
+    if (csd.getOrDefault<std::string>("type", "cartesian") == "cylindrical") {
+        // A rotation per cell centre and boundary face centre.
+        cylindrical_ = true;
+        cs_.read(csd);
+    } else {
+        Vec3 origin;
+        fv::options_detail::readCoordinateSystem(csd, origin, e1_, e2_, e3_);
+    }
 }
 
 void FieldCoordinateSystemTransform::execute() {
@@ -463,10 +560,41 @@ void FieldCoordinateSystemTransform::execute() {
             r.s->boundary() = x.boundary().clone();
         } else {
             const fv::volVectorField& x = *vectorField(r.field);
+            if (cylindrical_) {
+                transformCylindrical(x, *r.v);
+                continue;
+            }
             toLocalAxes(x.internal().size(), x.internal().data(), e1_, e2_, e3_, r.v->internal().data());
             toLocalAxes(x.boundary().size(), x.boundary().data(), e1_, e2_, e3_, r.v->boundary().data());
         }
     }
+}
+
+// invTransform(R, U) with R from the cell centres (internal values) and the
+// patch face centres (boundary values), as v1912's vrotTensor.
+void FieldCoordinateSystemTransform::transformCylindrical(const fv::volVectorField& x, fv::volVectorField& out) {
+    const fv::FvContext& ctx = host_.context();
+    if (cellCentres_.empty()) {
+        const MeshGeometry g = computeGeometry(host_.polyMesh());
+        cellCentres_ = g.cellCentres;
+        // Boundary slots in the field's layout, from the polyMesh patches.
+        const auto& patches = ctx.patches();
+        const auto& polyPatches = host_.polyMesh().patches;
+        const label nInt = ctx.nInternalFaces();
+        boundaryCentres_.assign(static_cast<std::size_t>(x.boundary().size()), Vec3{});
+        for (std::size_t i = 0; i < patches.size() && i < polyPatches.size(); ++i) {
+            for (label f = 0; f < patches[i].size && f < polyPatches[i].size; ++f) {
+                const label slot = patches[i].start - nInt + f;
+                if (slot >= 0 && slot < static_cast<label>(boundaryCentres_.size()))
+                    boundaryCentres_[slot] = g.faceCentres[polyPatches[i].start + f];
+            }
+        }
+    }
+    std::vector<Vec3> vi = x.internalToHost(), vb = x.boundaryToHost();
+    for (std::size_t c = 0; c < vi.size(); ++c) vi[c] = cs_.toLocal(cellCentres_[c], vi[c]);
+    for (std::size_t b = 0; b < vb.size(); ++b) vb[b] = cs_.toLocal(boundaryCentres_[b], vb[b]);
+    out.setInternal(vi);
+    out.boundary().assign(vb);
 }
 
 void FieldCoordinateSystemTransform::write() {
@@ -751,9 +879,19 @@ FluxSummary::FluxSummary(Host& host, std::string name, const io::Dictionary& dic
         }
         ts.expectPunct(')');
         for (std::size_t k = 0; k < names.size(); ++k) zones.push_back({names[k], &dirs[k]});
+    } else if (mode == "functionObjectSurface" || mode == "surface") {
+        // Surfaces kept by a surfaces function object (store true): the
+        // flux is the sampled phi (a vector field) dotted with the face
+        // area vectors, unflipped (OpenFOAM v1912 surface mode). The
+        // surfaces are looked up at the first write.
+        surfaceMode_ = true;
+        surfaceNames_ = dict.get<std::vector<std::string>>("surfaces");
+        phiName_ = dict.getOrDefault<std::string>("phi", "phi");
+        dict.findEntry("tolerance");
+        return;
     } else {
-        io::refuse("functionObjects",
-                   dict.path() + ": fluxSummary mode " + mode + " is not supported (faceZone, faceZoneAndDirection)");
+        io::refuse("functionObjects", dict.path() + ": fluxSummary mode " + mode +
+                                          " is not supported (faceZone, faceZoneAndDirection, functionObjectSurface)");
     }
     const std::string file = dict.sourceName(), scope = "functions/" + name_;
     const MeshGeometry& geo = host.context().mesh().hostGeometry();
@@ -794,7 +932,74 @@ FluxSummary::FluxSummary(Host& host, std::string name, const io::Dictionary& dic
 
 void FluxSummary::execute() {}
 
+void FluxSummary::writeSurfaces() {
+    std::ostream& log = host_.log();
+    if (!surfacesReady_) {
+        for (const std::string& n : surfaceNames_) {
+            const auto it = host_.functionObjectSurfaces.find(n);
+            if (it == host_.functionObjectSurfaces.end())
+                throw std::runtime_error("function object " + name_ + ": unable to find surface " + n +
+                                         " (a surfaces function object before this one with store true keeps it)");
+            Zone z;
+            z.name = n;
+            z.faces = it->second.cells;
+            z.Sf = it->second.Sf;
+            double area = 0;
+            for (const Vec3& a : z.Sf) area += static_cast<double>(mag(a));
+            z.area = parallel::sum(static_cast<scalar>(area));
+            zones_.push_back(std::move(z));
+        }
+        surfacesReady_ = true;
+        if (log_) {
+            log << "fluxSummary " << name_ << " output:\n";
+            for (const Zone& z : zones_) log << "    Surface: " << z.name << ", area: " << host_.num(z.area) << "\n";
+            log << "\n\n";
+        }
+    }
+    const fv::volVectorField* phi = vectorField(phiName_);
+    if (!phi) throw std::runtime_error("function object " + name_ + ": field " + phiName_ + " not found");
+    const std::vector<Vec3> cells = phi->internalToHost();
+    const char* kind = host_.compressible() ? " mass" : " volumetric";
+    if (log_)
+        for (std::size_t k = 0; k < zones_.size(); ++k) log << "fluxSummary " << name_ << kind << " write:\n";
+    for (Zone& z : zones_) {
+        scalar sums[2] = {0, 0};  // positive, negative
+        for (std::size_t k = 0; k < z.faces.size(); ++k) {
+            const scalar q = dot(cells[static_cast<std::size_t>(z.faces[k])], z.Sf[k]);
+            if (q > 0)
+                sums[0] += q;
+            else
+                sums[1] += q;
+        }
+        if (parallel::nRanks() > 1) parallel::sum(sums, 2);
+        const double s = scaleFactor_;
+        const double pos = s * sums[0], neg = s * sums[1], net = pos + neg, abs = pos - neg;
+        if (log_) {
+            log << "    surface " << z.name << ":\n        positive : " << host_.num(pos)
+                << "\n        negative : " << host_.num(neg) << "\n        net      : " << host_.num(net)
+                << "\n        absolute : " << host_.num(abs) << "\n\n";
+        }
+        DatFile& f = file(z.name);
+        if (!z.headerWritten) {
+            f.header("Flux summary");
+            f.headerValue("Surface", z.name);
+            f.headerValue("Total area", f.fmt(static_cast<double>(z.area)));
+            f.headerValue("Scale factor", f.fmt(s));
+            f.columnsUnpadded({"positive", "negative", "net", "absolute"});
+            z.headerWritten = true;
+        }
+        f.os() << f.fmt(host_.time());
+        f << pos << neg << net << abs;
+        f.endRow();
+    }
+    if (log_) log << "\n";
+}
+
 void FluxSummary::write() {
+    if (surfaceMode_) {
+        writeSurfaces();
+        return;
+    }
     const std::vector<scalar> phi = host_.phi().values().toHost();
     std::ostream& log = host_.log();
     if (log_) {
@@ -1245,7 +1450,7 @@ StreamFunction::StreamFunction(Host& host, std::string name, const io::Dictionar
 }
 
 namespace {
-double cmptOf(const Vec3& v, int d) { return static_cast<double>(d == 0 ? v.x : d == 1 ? v.y : v.z); }
+double cmptOfD(const Vec3& v, int d) { return static_cast<double>(d == 0 ? v.x : d == 1 ? v.y : v.z); }
 }  // namespace
 
 // OpenFOAM v1912's walk: all points of the first boundary face without
@@ -1277,8 +1482,8 @@ void StreamFunction::execute() {
     };
     double lo = 1e300, hi = -1e300;
     for (const Vec3& x : mesh.points) {
-        lo = std::min(lo, cmptOf(x, slabDir_));
-        hi = std::max(hi, cmptOf(x, slabDir_));
+        lo = std::min(lo, cmptOfD(x, slabDir_));
+        hi = std::max(hi, cmptOfD(x, slabDir_));
     }
     const double thickness = nPoints ? hi - lo : 0;
     const auto phi = [&](label f) { return static_cast<double>(phiValues[sz(f)]); };
@@ -1287,7 +1492,7 @@ void StreamFunction::execute() {
     // direction).
     const auto edgeHat = [&](label a, label b) {
         double e[3];
-        for (int d = 0; d < 3; ++d) e[d] = cmptOf(mesh.points[sz(b)], d) - cmptOf(mesh.points[sz(a)], d);
+        for (int d = 0; d < 3; ++d) e[d] = cmptOfD(mesh.points[sz(b)], d) - cmptOfD(mesh.points[sz(a)], d);
         e[slabDir_] = 0;
         const double m = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
         for (double& x : e) x = m < 1e-150 ? 0 : x / m;
@@ -1296,7 +1501,7 @@ void StreamFunction::execute() {
     const auto unitArea = [&](label f) {
         const Vec3& a = geo.faceAreas[sz(f)];
         const double m = std::sqrt(static_cast<double>(dot(a, a)));
-        return std::array<double, 2>{cmptOf(a, 0) / m, cmptOf(a, 1) / m};
+        return std::array<double, 2>{cmptOfD(a, 0) / m, cmptOfD(a, 1) / m};
     };
     constexpr double vSmall = 1e-300;
     psi_.assign(nPoints, 0.0);

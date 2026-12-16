@@ -21,6 +21,19 @@ label findPatch(const PolyMesh& mesh, const std::string& name) {
     return -1;
 }
 
+// The faces of a cyclic half on this process: its own faces and those of
+// the processorCyclic patches that refer to it.
+std::vector<label> cyclicHalfFaces(const PolyMesh& mesh, label patchi, const std::vector<ProcessorPatch>* procPatches) {
+    std::vector<label> out;
+    const Patch& p = mesh.patches[static_cast<std::size_t>(patchi)];
+    for (label i = 0; i < p.size; ++i) out.push_back(p.start + i);
+    if (procPatches)
+        for (const ProcessorPatch& pp : *procPatches)
+            if (pp.referPatch == patchi)
+                for (label i = 0; i < pp.size; ++i) out.push_back(pp.start + i);
+    return out;
+}
+
 // One face of a split pair as gathered from its process.
 struct FaceRecord {
     double area[3], centre[3], cellCentre[3];
@@ -30,7 +43,7 @@ struct FaceRecord {
 
 }  // namespace
 
-std::vector<char> splitAmiPatches(const PolyMesh& mesh) {
+std::vector<char> splitAmiPatches(const PolyMesh& mesh, const std::vector<ProcessorPatch>* procPatches) {
     std::vector<char> split(mesh.patches.size(), 0);
     for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
         const Patch& p = mesh.patches[pi];
@@ -39,9 +52,21 @@ std::vector<char> splitAmiPatches(const PolyMesh& mesh) {
         const label nbSize = ni >= 0 ? mesh.patches[static_cast<std::size_t>(ni)].size : 0;
         const long long gp = parallel::sum(static_cast<long long>(p.size));
         const long long gn = parallel::sum(static_cast<long long>(nbSize));
-        // Whole on one process: that process holds every face of both halves.
-        const bool whole = parallel::any(gp + gn > 0 && p.size == gp && nbSize == gn);
-        if (!whole && p.type != "cyclicAMI") {
+        // Whole on one process: that process holds every face of both halves
+        // (and, for cyclicPeriodicAMI, of both halves of the periodic cyclic,
+        // whose transform comes from all its faces).
+        bool here = gp + gn > 0 && p.size == gp && nbSize == gn;
+        if (p.type == "cyclicPeriodicAMI") {
+            const label qi = findPatch(mesh, p.coupling.periodicPatch);
+            const Patch* q = qi >= 0 ? &mesh.patches[static_cast<std::size_t>(qi)] : nullptr;
+            const label qn = q ? findPatch(mesh, q->coupling.neighbourPatch) : -1;
+            const long long s0 = qi >= 0 ? static_cast<long long>(cyclicHalfFaces(mesh, qi, procPatches).size()) : 0;
+            const long long s1 = qn >= 0 ? static_cast<long long>(cyclicHalfFaces(mesh, qn, procPatches).size()) : 0;
+            const long long g0 = parallel::sum(s0), g1 = parallel::sum(s1);
+            here = here && s0 == g0 && s1 == g1;
+        }
+        const bool whole = parallel::any(here);
+        if (!whole && p.type == "cyclicACMI") {
             io::refuse(p.type, "patch " + p.name + ": a " + p.type +
                                    " pair split between processors is not supported yet; keep "
                                    "it on one processor (decomposeParDict: preservePatches (" +
@@ -52,17 +77,33 @@ std::vector<char> splitAmiPatches(const PolyMesh& mesh) {
     return split;
 }
 
-GatheredAmiPair gatherAmiPair(const PolyMesh& mesh, const MeshGeometry& g, label pa, label pb) {
+GatheredAmiPair gatherAmiPair(const PolyMesh& mesh, const MeshGeometry& g, label pa, label pb,
+                              const std::vector<ProcessorPatch>* procPatches) {
     const int nr = nRanks();
     const Patch& A = mesh.patches[static_cast<std::size_t>(pa)];
     const Patch& B = mesh.patches[static_cast<std::size_t>(pb)];
     GatheredAmiPair out;
-    // Gather both halves.
+    // Gather both halves (and those of a cyclicPeriodicAMI's periodic
+    // cyclic, as patches 2 and 3 of the gathered mesh).
+    std::vector<const Patch*> halves{&A, &B};
+    std::vector<std::vector<label>> halfFaces{cyclicHalfFaces(mesh, pa, nullptr), cyclicHalfFaces(mesh, pb, nullptr)};
+    if (A.type == "cyclicPeriodicAMI") {
+        const label qi = findPatch(mesh, A.coupling.periodicPatch);
+        const label qn =
+            qi >= 0 ? findPatch(mesh, mesh.patches[static_cast<std::size_t>(qi)].coupling.neighbourPatch) : -1;
+        if (qi < 0 || qn < 0)
+            throw std::runtime_error("cyclicPeriodicAMI patch " + A.name + ": periodicPatch '" +
+                                     A.coupling.periodicPatch + "' or its neighbour not found");
+        halves.push_back(&mesh.patches[static_cast<std::size_t>(qi)]);
+        halves.push_back(&mesh.patches[static_cast<std::size_t>(qn)]);
+        halfFaces.push_back(cyclicHalfFaces(mesh, qi, procPatches));
+        halfFaces.push_back(cyclicHalfFaces(mesh, qn, procPatches));
+    }
+    const std::size_t nh = halves.size();
     std::vector<FaceRecord> rec;
     std::vector<double> pts;
-    for (const Patch* p : {&A, &B}) {
-        for (label i = 0; i < p->size; ++i) {
-            const label f = p->start + i;
+    for (const std::vector<label>& faces : halfFaces) {
+        for (const label f : faces) {
             const label o = mesh.owner[f];
             FaceRecord r{};
             const Vec3 a = g.faceAreas[f], c = g.faceCentres[f], cc = g.cellCentres[o];
@@ -78,8 +119,9 @@ GatheredAmiPair gatherAmiPair(const PolyMesh& mesh, const MeshGeometry& g, label
             }
         }
     }
-    const std::vector<long long> sizes =
-        allGathervOf(std::vector<long long>{static_cast<long long>(A.size), static_cast<long long>(B.size)});
+    std::vector<long long> mySizes;
+    for (const std::vector<label>& faces : halfFaces) mySizes.push_back(static_cast<long long>(faces.size()));
+    const std::vector<long long> sizes = allGathervOf(mySizes);
     const std::vector<FaceRecord> all = allGathervOf(rec);
     const std::vector<double> allPts = allGathervOf(pts);
 
@@ -88,10 +130,11 @@ GatheredAmiPair gatherAmiPair(const PolyMesh& mesh, const MeshGeometry& g, label
     // order.
     std::vector<std::size_t> recStart(static_cast<std::size_t>(nr) + 1, 0), ptStart(recStart);
     for (int r = 0; r < nr; ++r) {
-        const long long na = sizes[2 * r], nb = sizes[2 * r + 1];
-        out.facesA.push_back(static_cast<label>(na));
-        out.facesB.push_back(static_cast<label>(nb));
-        recStart[r + 1] = recStart[r] + static_cast<std::size_t>(na + nb);
+        long long nAll = 0;
+        for (std::size_t h = 0; h < nh; ++h) nAll += sizes[nh * r + h];
+        out.facesA.push_back(static_cast<label>(sizes[nh * r]));
+        out.facesB.push_back(static_cast<label>(sizes[nh * r + 1]));
+        recStart[r + 1] = recStart[r] + static_cast<std::size_t>(nAll);
         std::size_t np = 0;
         for (std::size_t k = recStart[r]; k < recStart[r + 1]; ++k) np += static_cast<std::size_t>(all[k].nPoints);
         ptStart[r + 1] = ptStart[r] + 3 * np;
@@ -105,15 +148,16 @@ GatheredAmiPair gatherAmiPair(const PolyMesh& mesh, const MeshGeometry& g, label
     globalB.assign(static_cast<std::size_t>(nr), 0);
     pm.faceOffsets.push_back(0);
     std::map<std::array<double, 3>, label> pointIndex;
-    auto addFaces = [&](bool half) {
+    auto addFaces = [&](std::size_t half) {
         for (int r = 0; r < nr; ++r) {
-            (half ? globalB : globalA)[r] = static_cast<label>(owner.size());
+            if (half < 2) (half ? globalB : globalA)[r] = static_cast<label>(owner.size());
             std::size_t k = recStart[r], q = ptStart[r];
-            const long long na = sizes[2 * r];
-            for (long long i = 0; i < na + sizes[2 * r + 1]; ++i, ++k) {
+            std::size_t h = 0;
+            long long end = sizes[nh * r];
+            for (long long i = 0; i < static_cast<long long>(recStart[r + 1] - recStart[r]); ++i, ++k) {
+                while (i >= end) end += sizes[nh * r + (++h)];
                 const FaceRecord& fr = all[k];
-                const bool inB = i >= na;
-                if (inB == half) {
+                if (h == half) {
                     for (long long v = 0; v < fr.nPoints; ++v) {
                         // Points shared by faces of different processes are
                         // merged (identical coordinates), so the gathered
@@ -137,22 +181,25 @@ GatheredAmiPair gatherAmiPair(const PolyMesh& mesh, const MeshGeometry& g, label
             }
         }
     };
-    addFaces(false);
-    const label nA = static_cast<label>(owner.size());
-    out.nA = nA;
-    addFaces(true);
+    std::vector<label> starts;
+    for (std::size_t h = 0; h < nh; ++h) {
+        starts.push_back(static_cast<label>(owner.size()));
+        addFaces(h);
+    }
+    starts.push_back(static_cast<label>(owner.size()));
+    out.nA = starts[1];
     pm.nCells = static_cast<label>(owner.size());
-    Patch a = A, b = B;
-    a.start = 0;
-    a.size = nA;
-    b.start = nA;
-    b.size = pm.nCells - nA;
-    pm.patches = {a, b};
+    for (std::size_t h = 0; h < nh; ++h) {
+        Patch q = *halves[h];
+        q.start = starts[h];
+        q.size = starts[h + 1] - starts[h];
+        pm.patches.push_back(q);
+    }
     return out;
 }
 
 AmiHaloPlan addSplitAmiCouplings(Couplings& cp, const PolyMesh& mesh, const MeshGeometry& g,
-                                 const std::vector<char>& split) {
+                                 const std::vector<char>& split, const std::vector<ProcessorPatch>* procPatches) {
     AmiHaloPlan plan;
     const int me = myRank(), nr = nRanks();
     if (cp.patchGhostStart.empty()) cp.patchGhostStart.assign(mesh.patches.size(), -1);
@@ -179,7 +226,7 @@ AmiHaloPlan addSplitAmiCouplings(Couplings& cp, const PolyMesh& mesh, const Mesh
         if (static_cast<std::size_t>(pb) < pa) continue;  // pair handled from its lower patch
         const Patch& B = mesh.patches[static_cast<std::size_t>(pb)];
 
-        GatheredAmiPair gathered = gatherAmiPair(mesh, g, static_cast<label>(pa), pb);
+        GatheredAmiPair gathered = gatherAmiPair(mesh, g, static_cast<label>(pa), pb, procPatches);
         Couplings::SplitAmi info;
         info.patchA = static_cast<label>(pa);
         info.patchB = pb;
@@ -191,7 +238,18 @@ AmiHaloPlan addSplitAmiCouplings(Couplings& cp, const PolyMesh& mesh, const Mesh
         const std::vector<label>& globalA = gathered.globalA;
         const std::vector<label>& globalB = gathered.globalB;
         const label nA = gathered.nA;
-        const Couplings pc = buildCouplings(pm, pg);
+        // The periodic cyclic's halves (patches 2 and 3) only give the
+        // transform: no couplings of their own.
+        const Couplings pc = buildCouplings(pm, pg, std::vector<char>{0, 0, 1, 1});
+        // The stored number of periodic transforms, as on the whole pair.
+        for (int h = 0; h < 2; ++h) {
+            const PatchCoupling& from = pm.patches[static_cast<std::size_t>(h)].coupling;
+            const PatchCoupling& to = (h ? B : A).coupling;
+            to.nTransforms = from.nTransforms;
+            to.nTransformsIn = from.nTransformsIn;
+            to.geometryHash = from.geometryHash;
+            to.hasGeometryHash = from.hasGeometryHash;
+        }
         std::map<label, label> transformIndex;  // pair's transform -> couplings'
 
         // Ghosts of this process's faces, and the donor lists of every
@@ -232,6 +290,8 @@ AmiHaloPlan addSplitAmiCouplings(Couplings& cp, const PolyMesh& mesh, const Mesh
                             const auto& [rank, cell] = owner[static_cast<std::size_t>(pc.donorCells[k])];
                             d.push_back({rank, cell, pc.donorWeights[k]});
                             info.donorFaces.push_back(pc.donorFaces[k]);
+                            if (!pc.donorPointShift.empty())
+                                info.donorPointShift.push_back(pc.donorPointShift[static_cast<std::size_t>(k)]);
                             if (rank != me) {
                                 auto [it, added] =
                                     recvSeen[rank].emplace(cell, static_cast<label>(recvFrom[rank].size()));

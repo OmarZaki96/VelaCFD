@@ -25,6 +25,8 @@
 #
 # Must-fail control: omega 158.1 instead of 158 in the VelaCFD copy.
 #
+# Also the rotatingFanInRoom tutorial (fan zone in a snapped room), one step.
+#
 # Usage: source <OpenFOAM>/etc/bashrc; tests/solvers/propeller_ami_validation.sh <build-dir> [work-dir]
 
 set -eo pipefail
@@ -148,6 +150,51 @@ if python3 "$FIELDS_CMP" "${v}_control/0.0001" "$c/0.0001" 1e-8 U p > "${v}_cont
     fail=1
 else
     echo "  must-fail control (omega 158.1): detected (as required)"
+fi
+
+# 3. rotatingFanInRoom (pimpleFoam/RAS): kOmegaSST, a fan zone rotating
+# inside a snapped room (cyclicAMI between them), the tutorial's own mesh
+# (Allrun.pre with OpenFOAM, 134,820 cells). One fixed step of 2e-4 s,
+# solvers to 1e-11 (GAMG stalls near 2e-13 on this mesh), U, p, k, omega,
+# nut, phi to 1e-7 (omega is bounded in some cells; ~1e-8 observed).
+# Must-fail control: omega 10.01 instead of 10.
+r="$WORK/rotatingFanInRoom"
+rm -rf "${r:?}" "${r}_vela" "${r}_vela_control"
+cp -r "$TUT/incompressible/pimpleFoam/RAS/rotatingFanInRoom" "$r"
+chmod -R u+w "$r"
+(
+    cd "$r"
+    surfaceFeatureExtract > log.surfaceFeatureExtract 2>&1
+    blockMesh > log.blockMesh 2>&1
+    snappyHexMesh -overwrite > log.snappyHexMesh 2>&1
+    rm -rf 0
+    renumberMesh -overwrite > log.renumberMesh 2>&1
+    createPatch -overwrite > log.createPatch 2>&1
+    cp -r 0.orig 0
+) || { echo "rotatingFanInRoom meshing failed"; exit 1; }
+rc=$r/system/controlDict
+fd -entry endTime -set 2e-4 "$rc"
+fd -entry adjustTimeStep -set no "$rc"
+fd -entry writeControl -set timeStep "$rc"
+fd -entry writeInterval -set 1 "$rc"
+fd -entry writeFormat -set ascii "$rc"
+fd -entry writePrecision -set 17 "$rc"
+sed -i -E 's/(tolerance\s+)[^;]+;/\11e-11;/g; s/(relTol\s+)[^;]+;/\10;/g' "$r/system/fvSolution"
+cp -r "$r" "${r}_vela"
+cp -r "$r" "${r}_vela_control"
+fd -entry omega -set 10.01 "${r}_vela_control/constant/dynamicMeshDict"
+(cd "$r" && pimpleFoam > log.of 2>&1) || { echo "pimpleFoam (rotatingFanInRoom) failed"; tail "$r/log.of"; exit 1; }
+"$BUILD/vela" -strict -case "${r}_vela" > "${r}_vela/log.vela" 2>&1 ||
+    { echo "vela (rotatingFanInRoom) failed"; tail -20 "${r}_vela/log.vela"; exit 1; }
+echo "-- rotatingFanInRoom, t = 0.0002"
+python3 "$FIELDS_CMP" "${r}_vela/0.0002" "$r/0.0002" 1e-7 U p k omega nut phi || fail=1
+"$BUILD/vela" -strict -case "${r}_vela_control" > "${r}_vela_control/log.vela" 2>&1 || { echo "control run failed"; exit 1; }
+if python3 "$FIELDS_CMP" "${r}_vela_control/0.0002" "$r/0.0002" 1e-7 U p > "${r}_vela_control/compare.txt" 2>&1; then
+    echo "  must-fail control (omega 10.01): PASSED the comparison, so the gate cannot see the change"
+    cat "${r}_vela_control/compare.txt"
+    fail=1
+else
+    echo "  must-fail control (omega 10.01): detected (as required)"
 fi
 
 if [ "$fail" -ne 0 ]; then

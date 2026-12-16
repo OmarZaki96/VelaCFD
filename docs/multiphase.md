@@ -203,6 +203,7 @@ variants of it, and the capillaryRise tutorial:
 | floatingObject | RAS tutorial (kEpsilon): a box floating under `sixDoFRigidBodyMotion` (Newmark, line and axis constraints, 3 outer correctors with `moveMeshOuterCorrectors`), Euler ddt, closed at the top (with the open atmosphere the moving mesh's round-off flux switches `totalPressure` between inflow and outflow differently in the two codes); v1912 reconstruct defect emulated (`=3d`) | 0.1 | ~5e-9 (body state ~1e-11) |
 | floatingObjectCN | floatingObject with the tutorial's own `CrankNicolson 0.5` (mesh flux, body patch, ddtCorr, momentum, alpha and kEpsilon off-centred on the moving mesh) | 0.1 | ~5e-9 (body state ~1e-11) |
 | floatingObjectRigidBody | the same with the tutorial's default `rigidBodyMotion` (a cuboid on Py and Ry joints, Newmark, 3 outer correctors with `moveMeshOuterCorrectors`) | 0.1 | ~5e-9 (joint state ~1e-11) |
+| floatingObjectRigidBodySymmetry | floatingObjectRigidBody with the floor and the y = 0 wall as `symmetryPlane` patches (symmetryPlane pointDisplacement, as DTCHullMoving) | 0.1 | ~6e-9 (joint state ~1e-11) |
 | testTubeMixer | tutorial (3-D): multiMotion of rotatingMotion and oscillatingRotatingMotion; the stirred flow amplifies round-off, so 43 steps | 0.02 | ~3e-10 |
 | sloshingTank3D6DoF | tutorial (3-D): solidBody tabulated6DoFMotion from the tutorial's 6DoF.dat; reconstruct defect emulated (`=3d`); 5 steps | 0.05 | ~1e-11 |
 | damBreakScalarTransport | RAS damBreak with the angledDuct tutorial's two-phase `scalarTransport` function object (`phase alpha.water`, unit source from its own `fvOptions`; angledDuct itself blows up in the Debian v1912 build); `s` compared too | 0.1 | ~2e-8 (s ~1e-10) |
@@ -2258,6 +2259,20 @@ interIsoFoam to 0.1 s on 4 (2 2 1) processors and with `gradAlphaNormal`
 on 3 (1 3 1) processors against
 OpenFOAM v1912 `interIsoFoam -parallel` (agreement ~1e-12) and against
 VelaCFD's serial run.
+
+Cyclics split between processors (`processorCyclic` patches) work as in
+OpenFOAM v1912: the isoface volume through a processorCyclic face is
+computed by the side the interface leaves and sent to the other side, as
+on processor faces (an in-processor cyclic is not synchronised, so
+OpenFOAM's own serial and decomposed runs of such a case differ, by 0.3 in
+alpha in discInConstantFlowCyclicBCs), and the point values of alpha and U
+add the other side's values across each processorCyclic patch after the
+collocated copies are summed, as v1912's volPointInterpolation (a point on
+two processorCyclic patches adds both; then every copy takes the value of
+its copy on the lowest processor). The parallel gate case `discCyclicIso`
+(discInConstantFlowCyclicBCs to 1.9 s, hierarchical (2 2 1) split, the
+disc crossing the split cyclic) agrees with `interIsoFoam -parallel` to
+1e-13.
 
 ## icoReactingMultiphaseInterFoam cases
 
