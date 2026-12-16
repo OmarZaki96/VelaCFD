@@ -332,7 +332,7 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             if (p.type == "cyclic" || info.type == "cyclicAMI" || info.type == "cyclicACMI" ||
                 info.type == "cyclicPeriodicAMI")
                 readCoupling(d, p.coupling);
-            if (info.type == "mappedPatch" || info.type == "mappedWall" || info.type == "mapped") readMapping(d, p.size, p.mapping);
+            if (info.type == "mappedPatch" || info.type == "mappedWall" || info.type == "mappedFilmWall" || info.type == "mapped") readMapping(d, p.size, p.mapping);
             patches->push_back(std::move(p));
         }
         info.dict = std::move(d);
