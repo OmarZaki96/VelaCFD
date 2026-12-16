@@ -296,7 +296,7 @@ void BoussinesqSimpleSolver::iterate() {
     correctPRgh(*UEqn, o);
     profileMark("pressure correction");
     turbulence_->correctViscosity();
-    turbulence_->correct(false);
+    if (!turbulence_->frozen()) turbulence_->correct(false);
     profileMark("turbulence");
 }
 
@@ -396,7 +396,7 @@ void BoussinesqPimpleSolver::step() {
         }
         if (!turbFinalOnly || final) {
             turbulence_->correctViscosity();
-            turbulence_->correct(final);
+            if (!turbulence_->frozen()) turbulence_->correct(final);
         }
         profileMark("turbulence");
     }

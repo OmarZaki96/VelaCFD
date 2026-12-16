@@ -211,6 +211,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         pt_ = p_.get();
     }
     thermo_ = std::make_unique<thermo::FluidThermo>(ctx, case_, startTimeName_, *pt_);
+    // OpenFOAM 13: alphaEff = kappa/Cpv + alphat (v1912 scales alphat by Cp/Cv too).
+    thermo_->setUnscaledAlphat(foundationPressureWork_);
     // Refinement is checked against v1912 for single-component flow,
     // laminar or with these RAS models.
     if (refinement_) {
@@ -581,6 +583,22 @@ DdtCoeffs CompressibleSolver::ddtCoeffs(const std::string& term) const {
         k.c0 = k.c + k.c00;
     }
     return k;
+}
+
+const fv::volScalarField* CompressibleSolver::laminarViscosityField() const {
+    if (!foundationStress_ || !thermo_) return nullptr;
+    if (!nuThermo13_) nuThermo13_ = std::make_unique<fv::volScalarField>(*ctx_, "nu", scalar(0), "calculated");
+    fv::volScalarField& nu = *nuThermo13_;
+    thermo_->rho(nu);  // psi p (heRhoThermo: its rho)
+    const fv::volScalarField& mu = thermo_->mu();
+    const scalar* mc = mu.internal().data();
+    const scalar* mb = mu.boundary().data();
+    scalar* nc = nu.internal().data();
+    scalar* nb = nu.boundary().data();
+    parallel_for(ctx_->nCells(), VELA_LAMBDA(label c) { nc[c] = mc[c] / nc[c]; });
+    parallel_for(ctx_->nBoundaryFaces(), VELA_LAMBDA(label b) { nb[b] = nb[b] > 0 ? mb[b] / nb[b] : scalar(0); });
+    nu.updateGhosts();
+    return nuThermo13_.get();
 }
 
 void CompressibleSolver::rhoFromThermo() { thermo_->rho(*rho_); }
@@ -1929,6 +1947,20 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         rhoFromThermo();
         if (meshDynamic()) correctRhoUf();
         updateDpdt();
+    } else if (foundationPressureWork_ && !meshDynamic()) {
+        // OpenFOAM 13 isothermalFluid: thermo.correctRho, then rho from
+        // the continuity equation (correctDensity), kept (not reset to
+        // thermo.rho) until the next corrector; then p.relax, U, K, dpdt.
+        const bool limited = limitPressure();
+        if (limited) p.correctBoundaryConditions();
+        correctThermoRho(psip0);
+        if (limited) rhoFromThermo();
+        solveContinuity();
+        continuityErrors(true);
+        relaxP();
+        correctVelocity();
+        updateK();
+        updateDpdt();
     } else {
         relaxP();
         correctVelocity();
@@ -2399,7 +2431,7 @@ void CompressibleSolver::courantNumberRho(scalar& meanCo, scalar& maxCo) const {
 
 void CompressibleSolver::correctTurbulence(bool finalIter) {
     turbulence_->correctViscosity();
-    turbulence_->correct(finalIter);
+    if (!turbulence_->frozen()) turbulence_->correct(finalIter);
     if (alphat_ && !alphatAtPredict_) updateAlphat();
 }
 
@@ -3078,6 +3110,7 @@ void RhoPimpleSolver::step() {
     const bool momentumPredictor = d.getOrDefault<bool>("momentumPredictor", true);
     const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
     const bool simpleRho = d.getOrDefault<bool>("SIMPLErho", false);
+    const bool predictFirst = !alphatAtPredict_ || d.getOrDefault<bool>("transportPredictionFirst", true);
     PressureCorrectorOptions o;
     o.transient = true;
     o.consistent = d.getOrDefault<bool>("consistent", false);
@@ -3100,7 +3133,9 @@ void RhoPimpleSolver::step() {
         }
         storePrevIterRho();
         if (outer == 1 && !simpleRho) solveContinuity();
-        if (alphatAtPredict_ && alphat_) updateAlphat();
+        // OpenFOAM 13 pimple.predictTransport(): only on the first outer
+        // iteration unless transportPredictionFirst is off.
+        if (alphatAtPredict_ && alphat_ && (outer == 1 || !predictFirst)) updateAlphat();
         auto UEqn = assembleMomentumRho(final);
         if (momentumPredictor) {
             solveMomentum(*UEqn, final);
