@@ -53,6 +53,7 @@ public:
 
 private:
     void setFaces();
+    void createFields();
     void calculate();
     void distribute();
     void addPorosity();
@@ -99,6 +100,8 @@ private:
     // face (the patches), OpenFOAM's <name>:force and <name>:moment.
     bool writeFields_ = false;
     std::vector<Vec3> fieldForceCells_, fieldForceFaces_, fieldMomentCells_, fieldMomentFaces_;
+    std::unique_ptr<fv::volVectorField> forceField_, momentField_;
+    io::DimensionSet forceDims_, momentDims_;
 };
 
 // scalarTransport: a passive scalar s (field name `field`, default "s")
@@ -1726,6 +1729,8 @@ private:
     Vec3 x0_{};
     Vec3 F0_{}, F00_{};
     bool have0_ = false, have00_ = false;
+    bool published_ = false;  // the field exists from the first execute
+    bool copied00_ = false;   // F00_ is a copy of F0_ (no old-old time yet)
     std::unique_ptr<fv::volScalarField> field_;
     io::DimensionSet dims_;
 };

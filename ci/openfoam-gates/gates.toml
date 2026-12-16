@@ -905,6 +905,13 @@ script = "tests/functionObjects/porosity_forces_validation.sh"
 estimate = 3
 
 [[gate]]
+name = "vortexShed"
+title = "pimpleFoam LES vortexShed (DDES, vanDriest, Curle, forces fields, patchProbes, ensight cuttingPlane) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/functionObjects/vortex_shed_validation.sh"
+estimate = 5
+
+[[gate]]
 name = "activeBaffle"
 title = "Active baffles (activeBaffleVelocity, activePressureForceBaffleVelocity) against OpenFOAM"
 shard = "solvers-2"
