@@ -290,7 +290,8 @@ static void testCalcAndTemplates() {
         "calcDict");
     CHECK(d.get<double>("angle") == -0.0872665);
     const Vec3 U = d.get<Vec3>("U");
-    CHECK(U.x == 249.049 && U.y == 0 && U.z == 21.7889);
+    // Vec3 holds floats in single-precision builds.
+    CHECK(std::abs(U.x - 249.049) < 1e-4 && U.y == 0 && std::abs(U.z - 21.7889) < 1e-5);
     CHECK(d.get<double>("mass") == 15);
     CHECK(d.get<double>("half") == 1.5);
     CHECK(d.get<int>("ihalf") == 1);
