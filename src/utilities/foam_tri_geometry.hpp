@@ -133,4 +133,63 @@ inline bool triOverlapsBox(const Vec3& a, const Vec3& b, const Vec3& c, const oc
     return bb.intersectsSegment(a, b) || bb.intersectsSegment(b, c) || bb.intersectsSegment(c, a);
 }
 
+// OpenFOAM 13 triangleFuncs::intersectAxesBundle: rays from the origins
+// along axis i0 (length maxLength) against the triangle V0 + a V10 + b V20.
+inline bool triAxesBundle13(const Vec3& V0, const Vec3& V10, const Vec3& V20, int i0, const Vec3* origin, int nOrigin,
+                            double maxLength) {
+    const auto comp = [](const Vec3& v, int i) { return i == 0 ? v.x : (i == 1 ? v.y : v.z); };
+    const int i1 = (i0 + 1) % 3, i2 = (i1 + 1) % 3;
+    const double u1 = comp(V10, i1), v1 = comp(V10, i2), u2 = comp(V20, i1), v2 = comp(V20, i2);
+    const double localScale = std::abs(u1) + std::abs(v1) + std::abs(u2) + std::abs(v2);
+    const double det = v2 * u1 - u2 * v1;
+    if (localScale < fk::vSmall() || std::abs(det) / localScale < fk::small()) return false;
+    for (int k = 0; k < nOrigin; ++k) {
+        const Vec3& P = origin[k];
+        const double u0 = comp(P, i1) - comp(V0, i1), v0 = comp(P, i2) - comp(V0, i2);
+        double alpha = 0, beta = 0;
+        bool inter = false;
+        if (std::abs(u1) < fk::rootVSmall()) {
+            beta = u0 / u2;
+            if (beta >= 0 && beta <= 1) {
+                alpha = (v0 - beta * v2) / v1;
+                inter = alpha >= 0 && (alpha + beta) <= 1;
+            }
+        } else {
+            beta = (v0 * u1 - u0 * v1) / det;
+            if (beta >= 0 && beta <= 1) {
+                alpha = (u0 - beta * u2) / u1;
+                inter = alpha >= 0 && (alpha + beta) <= 1;
+            }
+        }
+        if (inter) {
+            const Vec3 pInter = V0 + alpha * V10 + beta * V20;
+            const double sv = comp(pInter, i0) - comp(P, i0);
+            if (sv >= 0 && sv <= maxLength) return true;
+        }
+    }
+    return false;
+}
+
+// OpenFOAM 13's overlaps(triangle, cubeBb): as triOverlapsBox, but the box
+// edges are tested as axis-aligned ray bundles (intersectAxesBundle).
+inline bool triOverlapsBox13(const Vec3& a, const Vec3& b, const Vec3& c, const octree::Box& bb) {
+    const Vec3 tmin{std::min({a.x, b.x, c.x}), std::min({a.y, b.y, c.y}), std::min({a.z, b.z, c.z})};
+    const Vec3 tmax{std::max({a.x, b.x, c.x}), std::max({a.y, b.y, c.y}), std::max({a.z, b.z, c.z})};
+    if (!(tmax.x >= bb.min.x && tmin.x <= bb.max.x && tmax.y >= bb.min.y && tmin.y <= bb.max.y && tmax.z >= bb.min.z &&
+          tmin.z <= bb.max.z))
+        return false;
+    if (bb.contains(a) || bb.contains(b) || bb.contains(c)) return true;
+    const Vec3 p10 = b - a, p20 = c - a;
+    const Vec3 &mn = bb.min, &mx = bb.max;
+    const Vec3 cube0 = mn, cube1{mn.x, mn.y, mx.z}, cube2{mx.x, mn.y, mx.z}, cube3{mx.x, mn.y, mn.z},
+               cube4{mn.x, mx.y, mn.z}, cube5{mn.x, mx.y, mx.z}, cube7{mx.x, mx.y, mn.z};
+    const Vec3 ox[4] = {cube0, cube1, cube5, cube4};
+    if (triAxesBundle13(a, p10, p20, 0, ox, 4, mx.x - mn.x)) return true;
+    const Vec3 oy[4] = {cube0, cube1, cube2, cube3};
+    if (triAxesBundle13(a, p10, p20, 1, oy, 4, mx.y - mn.y)) return true;
+    const Vec3 oz[4] = {cube0, cube3, cube7, cube4};
+    if (triAxesBundle13(a, p10, p20, 2, oz, 4, mx.z - mn.z)) return true;
+    return bb.intersectsSegment(a, b) || bb.intersectsSegment(b, c) || bb.intersectsSegment(c, a);
+}
+
 }  // namespace vela::utilities::trigeom

@@ -227,6 +227,7 @@ double dotV(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z *
 using trigeom::triIntersect;
 using trigeom::triNearest;
 using trigeom::triOverlapsBox;
+using trigeom::triOverlapsBox13;
 
 // line::nearestDist(p): nearest point of segment a-b to p.
 Vec3 lineNearest(const Vec3& a, const Vec3& b, const Vec3& p) {
@@ -1939,8 +1940,9 @@ void buildSurfaceTree(const Shape& sh) {
         treeDomain(pts), static_cast<label>(sh.tf.size()),
         [&](label t, const octree::Box& b) {
             const auto& f = sh.tf[static_cast<std::size_t>(t)];
-            return triOverlapsBox(sh.tp[static_cast<std::size_t>(f[0])], sh.tp[static_cast<std::size_t>(f[1])],
-                                  sh.tp[static_cast<std::size_t>(f[2])], b);
+            return (of13Mode() ? triOverlapsBox13 : triOverlapsBox)(sh.tp[static_cast<std::size_t>(f[0])],
+                                                                    sh.tp[static_cast<std::size_t>(f[1])],
+                                                                    sh.tp[static_cast<std::size_t>(f[2])], b);
         },
         10);
 }
@@ -1974,8 +1976,9 @@ LineHit nearestOnShapeRegions(const Shape& sh, const Vec3& sample, double distSq
                 treeDomain(pts), static_cast<label>(tris.size()),
                 [&](label t, const octree::Box& b) {
                     const auto& f = sh.tf[static_cast<std::size_t>(tris[static_cast<std::size_t>(t)])];
-                    return triOverlapsBox(sh.tp[static_cast<std::size_t>(f[0])], sh.tp[static_cast<std::size_t>(f[1])],
-                                          sh.tp[static_cast<std::size_t>(f[2])], b);
+                    return (of13Mode() ? triOverlapsBox13 : triOverlapsBox)(sh.tp[static_cast<std::size_t>(f[0])],
+                                                                            sh.tp[static_cast<std::size_t>(f[1])],
+                                                                            sh.tp[static_cast<std::size_t>(f[2])], b);
                 },
                 10);
         }
