@@ -1695,7 +1695,7 @@ void CompressibleInterSolver::correctTurbulence(bool finalIter) {
     }
     updateViscosity();
     turbulence_->correctViscosity();
-    turbulence_->correct(finalIter);
+    if (!turbulence_->frozen()) turbulence_->correct(finalIter);
     if (alphat_) updateAlphat();
 }
 

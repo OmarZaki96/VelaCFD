@@ -1779,7 +1779,7 @@ void IcoReactingMultiphaseInterSolver::step() {
         if (!turbFinalOnly || final) {
             updateViscosity();
             turbulence_->correctViscosity();
-            turbulence_->correct(final);
+            if (!turbulence_->frozen()) turbulence_->correct(final);
             profileMark("turbulence");
         }
     }

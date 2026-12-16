@@ -55,8 +55,7 @@ std::vector<T> patchEntry(const io::Dictionary& d, const char* key, std::size_t 
 // Whether OpenFOAM writes a "value" entry for this patch type.
 bool writesValue(const std::string& type) {
     return !(type == "zeroGradient" || type == "fixedInternalValue" || type == "noSlip" || type == "empty" ||
-             type == "symmetryPlane" || type == "symmetry" || type == "slip" || type == "extrapolatedCalculated" ||
-             type == "wedge" || type == "cyclic");
+             type == "symmetryPlane" || type == "symmetry" || type == "slip" || type == "wedge" || type == "cyclic");
 }
 
 bool isConstraint(const std::string& patchType) { return fv::isConstraintPatchType(patchType); }
@@ -222,7 +221,10 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::DimensionSet& 
         io::PatchFieldData pd;
         pd.name = patches[i].name;
         const std::string ft = field.patchField(static_cast<label>(i)).type();
-        pd.type = isConstraint(patches[i].type) ? patches[i].type : (isConstraint(ft) ? ft : patchType);
+        // overset patches take overset conditions for every field (OpenFOAM
+        // refuses another type there, e.g. in reconstructPar).
+        pd.type = isConstraint(patches[i].type) || patches[i].type == "overset" ? patches[i].type
+                                                                                : (isConstraint(ft) ? ft : patchType);
         pd.hasValue = writesValue(pd.type);
         pd.valueUniform = false;
         if (pd.hasValue) {

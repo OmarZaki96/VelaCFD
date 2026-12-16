@@ -210,6 +210,23 @@ void oversetOffDiag(label nFaces, const label* lowerAddr, const label* upperAddr
         });
 }
 
+// Interface (processor) coefficients into the extended addressing: as the
+// base faces, rows of interpolated cells scaled by 1 - f, hole rows zero
+// (OpenFOAM scales the processor patches' internal and boundary
+// coefficients of those cells).
+void oversetIfCoeffs(label nIf, label baseFaces, label extFaces, const label* rows, const scalar* u0, const scalar* l0,
+                     const label* type, const scalar* factor, scalar* u, scalar* l) {
+    parallel_for(
+        nIf, VELA_LAMBDA(label i) {
+            const label c = rows[i];
+            scalar sc = 1;
+            if (type[c] == 1) sc = scalar(1) - factor[c];
+            if (type[c] == 2) sc = 0;
+            u[extFaces + i] = u0[baseFaces + i] * sc;
+            l[extFaces + i] = l0[baseFaces + i];
+        });
+}
+
 // The interpolated rows: diag (1 - f) + sum_k norm f w_k in stencil order,
 // the donor coefficients -norm f w_k on the acceptor's side of their face.
 void oversetInterpRows(label nI, const label* cells, const label* offs, const scalar* w, const label* entryFace,
@@ -836,7 +853,7 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
     const FvContext& ctx = context();
     const FvView v = ctx.view();
     const label n = ctx.nCells();
-    if (ov.nBaseCoeffs() != A_.nFaces()) {
+    if (ov.nBaseCoeffs() != A_.nFaces() && !ov.distributed()) {
         throw std::logic_error("FvMatrix: overset solve with coupled patches is not supported");
     }
     Array<scalar> norm(n);
@@ -845,7 +862,7 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
         std::vector<scalar> h = norm.toHost();
         bool zero = false;
         for (scalar x : h) zero = zero || x * x < scalar(1e-30);
-        if (zero) {
+        if (zero || ov.distributed()) {
             ov.stabiliseNorm(h);
             norm.assign(h);
         }
@@ -870,6 +887,10 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
         linalg::fill(l, scalar(0));
         oversetOffDiag(A_.nFaces(), bv.lowerAddr, bv.upperAddr, ov.faceMap().data(), std::as_const(A_).upper().data(),
                        std::as_const(A_).lower().data(), ov.cellTypes().data(), ov.factor().data(), u.data(), l.data());
+        if (ov.nBaseInterfaceCoeffs() > 0)
+            oversetIfCoeffs(ov.nBaseInterfaceCoeffs(), A_.nFaces(), ext.nFaces(), ov.interfaceCoeffRows().data(),
+                            std::as_const(A_).upper().data(), std::as_const(A_).lower().data(), ov.cellTypes().data(),
+                            ov.factor().data(), u.data(), l.data());
         oversetRowsAndBoundary(v, ov.cellTypes().data(), ov.factor().data(), norm.data(), psi_->internal().data(),
                                source_.data(), su ? su->data() : nullptr, internalCoeffs_.data(),
                                boundaryCoeffs_.data(), dMod.data(), srcMod.data(), icMod.data(), bcMod.data());

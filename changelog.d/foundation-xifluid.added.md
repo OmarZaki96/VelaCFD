@@ -1,0 +1,2 @@
+- OpenFOAM 13 `XiFluid` cases run OpenFOAM 13's b-Xi model: its laminar flame speed and flame wrinkling models, the `bXiIgnited` and `constantbXiIgnition` ignition fvModels with the XiCorr kernel correction, cell zones from `constant/zonesGenerator`, and the transported fuel fraction `fu` of inhomogeneous mixtures. Matches OpenFOAM 13 to 1e-10 on its XiFluid tutorials (gate `foundationXiFluid`).
+- The `RaviPetersen` laminar flame speed correlation (v1912 XiFoam and OpenFOAM 13 XiFluid).

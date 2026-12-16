@@ -294,6 +294,40 @@ fd -entry writePrecision -set 17 "$c/system/controlDict"
 fd -entry endTime -set 2.5e-4 "$c/system/controlDict"
 fd -entry writeInterval -set 2.5e-4 "$c/system/controlDict"
 cases+=("aachenBombSpray sprayFoam 0.00025 2_2_1 4 U T p rho C7H16 k epsilon")
+# Overset: overPimpleDyMFoam simpleRotor (a rotor mesh turning over a
+# background mesh, the inverseDistance stencil rebuilt every step), 10 fixed
+# steps. Every processor builds the stencil on the undecomposed mesh; donors
+# on other processors are exchanged and couple the pressure matrix like
+# processor faces (OpenFOAM's stencil interfaces).
+c="$WORK/simpleRotorOverset"
+newCase "$TUT/incompressible/overPimpleDyMFoam/simpleRotor" "$c"
+# The fields go through subsetMesh, which writes the overset patches'
+# values (decomposePar needs them; 0.orig has none).
+(cd "$c" && rm -rf 0 && cp -r 0.orig 0 && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+    subsetMesh box -patch hole -overwrite > log.subsetMesh 2>&1 && topoSet > log.topoSet.box 2>&1 &&
+    setFields > log.setFields 2>&1) ||
+    { echo "simpleRotorOverset: mesh preparation failed"; exit 1; }
+for k in p pFinal; do
+    fd -entry "solvers/$k" -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }" \
+        "$c/system/fvSolution"
+done
+# No momentum predictor and no correctPhi: U and pcorr are never solved.
+for k in pcorr pcorrFinal '"(U|k|epsilon)"' '"(U|k|epsilon)Final"'; do fd -entry "solvers/$k" -remove "$c/system/fvSolution"; done
+fd -entry libs -remove "$c/system/controlDict"  # OpenFOAM libraries (-strict reports them)
+fd -entry DT -remove "$c/constant/transportProperties"  # unused by the solver
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry deltaT -set 2.5e-4 "$c/system/controlDict"
+fd -entry endTime -set 0.0025 "$c/system/controlDict"
+fd -entry writeInterval -set 0.0025 "$c/system/controlDict"
+fd -entry writePrecision -set 12 "$c/system/controlDict"
+cases+=("simpleRotorOverset overPimpleDyMFoam 0.0025 2_1_1 2 U p phi cellTypes")
+# The same on 4 processors (interpolated cells whose donors are all on other
+# processors): OpenFOAM v1912's run on these 4 processors leaves its serial
+# run in the last step (1e-5 in p, at the rotor angle where it first has 8
+# such cells; on 2 processors it matches its serial run to 1e-11), so the
+# comparison is with OpenFOAM's serial run.
+cp -r "$c" "$WORK/simpleRotorOverset4"
+cases+=("simpleRotorOverset4 overPimpleDyMFoam 0.0025 2_2_1 4 U p phi cellTypes")
 # Local time stepping (as forwardStepLTS in
 # tests/compressible/rho_central_validation.sh): rDeltaT smoothed across
 # processor faces.
@@ -867,7 +901,7 @@ cases+=("movingChannelCyclicVelocityP pimpleFoam 0.02 3_2_1 6 U p phi meshPhi ce
 # the cells next to the processor faces (its displacement solve reports a
 # "solution singularity" there, from the 1/SMALL wall diffusivity), while
 # VelaCFD's serial run matches OpenFOAM's serial run exactly.
-serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST channelCyclic ductCyclicKOmegaSST pipeCyclicAMIRefined pipeCyclicRotational movingChannel_inverseDistance "
+serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST channelCyclic ductCyclicKOmegaSST pipeCyclicAMIRefined pipeCyclicRotational movingChannel_inverseDistance simpleRotorOverset4 "
 # Next to a cyclicAMI, OpenFOAM v1912's wall distance moves wall points by
 # the face centres, which is wrong unless faces match one to one (see
 # docs/solvers.md); VelaCFD's differs on purpose, so the k-omega SST AMI pipe

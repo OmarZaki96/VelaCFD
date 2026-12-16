@@ -743,7 +743,7 @@ void CavitatingSolver::step() {
         for (label corr = 1; corr <= nCorr; ++corr) correctPressureCavitating(*UEqn, corr == nCorr, final, nOuter);
         if (!turbFinalOnly || final) {
             turbulence_->correctViscosity();
-            turbulence_->correct(final);
+            if (!turbulence_->frozen()) turbulence_->correct(final);
         }
     }
 }

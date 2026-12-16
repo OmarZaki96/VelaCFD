@@ -1,0 +1,1 @@
+- `vela foamRestoreFields`: OpenFOAM's foamRestoreFields utility (`-method mean|orig`, `-dry-run`, `-verbose`, named fields, `-processor`, `-withZero`, `-constant`), renaming in OpenFOAM's order with an identical log.
