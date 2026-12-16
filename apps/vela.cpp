@@ -96,6 +96,7 @@
 #include "vela/utilities/foam_to_fire_mesh.hpp"
 #include "vela/utilities/foam_to_gmv.hpp"
 #include "vela/utilities/foam_to_star_mesh.hpp"
+#include "vela/utilities/foam_to_surface.hpp"
 #include "vela/utilities/foam_to_tet_dual_mesh.hpp"
 #include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/foam_upgrade_cyclics.hpp"
@@ -487,6 +488,7 @@ void printHelp() {
               << "  foamToEnsight     convert a case to EnSight Gold format\n"
               << "  insideCells       cellSet of the cells inside a closed surface\n"
               << "  surfaceMeshExtract  write patches and faceZones as a surface file\n"
+              << "  foamToSurface     write the mesh boundary as a surface file\n"
               << "  foamToEnsightParts  EnSight Gold with a part per cellZone and patch\n"
               << "  foamToGMV         write GMV input files\n"
               << "  foamDataToFluent  write fields as Fluent data files\n"
@@ -1041,6 +1043,8 @@ int main(int argc, char** argv) {
         return utilities::runFoamToGMV(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceMeshExtract")
         return utilities::runSurfaceMeshExtract(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamToSurface")
+        return utilities::runFoamToSurface(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "insideCells")
         return utilities::runInsideCells(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamToEnsightParts")

@@ -329,6 +329,12 @@
 #                 regexes, -latestTime, -noZero, faceZones from topoSet,
 #                 -time) and a multiRegionHeater region (writePrecision 8);
 #                 control
+#   foamToSurface `vela foamToSurface` against foamToSurface: log and the
+#                 surface (OBJ, ASCII STL) for an icoFoam cavity run (every
+#                 time with and without uniform/time, -latestTime, -noZero,
+#                 -time, -scale, -tri, writePrecision 10, binary+compressed
+#                 warning) and a refineHexMesh mesh with hanging points;
+#                 control
 #   foamToGMV     `vela foamToGMV` against foamToGMV: log and every plotGMV
 #                 file byte for byte, for the solved cavity (startTime 0.2,
 #                 ascii and ieeei4r8), pitzDaily (wall-function types,
@@ -7732,6 +7738,72 @@ PY
     sx regionObj regions regions -region heater h.obj
     sx regionStl regions regions -region topAir -time 0 t.stl
     sx control pitzDaily pitzDailyChanged -time 0 c.obj
+    rm -rf "${S:?}"
+fi
+
+if selected foamToSurface; then
+    S=$WORK/fts-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # A run with saved times (uniform/time indices), one time without its
+    # uniform/time, writePrecision 10.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/run"
+    (cd "$S/run" && foamDictionary -entry endTime -set 0.015 system/controlDict >/dev/null &&
+        foamDictionary -entry writeInterval -set 1 system/controlDict >/dev/null &&
+        foamDictionary -entry writePrecision -set 10 system/controlDict >/dev/null &&
+        blockMesh >/dev/null 2>&1 && icoFoam >/dev/null 2>&1 && rm -rf 0.01/uniform)
+    # Binary + compressed controlDict (Time's warning).
+    cp -r "$S/run" "$S/binary"
+    (cd "$S/binary" && foamDictionary -entry writeFormat -set binary system/controlDict >/dev/null &&
+        foamDictionary -entry writeCompression -set on system/controlDict >/dev/null)
+    # Polygons with hanging points (refineHexMesh), walls all round.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/poly"
+    sed -i 's/(20 20 1)/(6 6 6)/; s/empty/wall/; s/ 0\.1)/ 1)/' "$S/poly/system/blockMeshDict"
+    cat >"$S/poly/system/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions ( { name c0; type cellSet; action new; source boxToCell; sourceInfo { box (0 0 0) (0.05 0.05 0.5); } } );
+DICT
+    (cd "$S/poly" && blockMesh >/dev/null 2>&1 && topoSet >/dev/null 2>&1 && mv 0 0.keep &&
+        refineHexMesh c0 -overwrite >/dev/null 2>&1 && mv 0.keep 0)
+    # Control: VelaCFD's copy has a point moved.
+    cp -r "$S/poly" "$S/polyChanged"
+    python3 - "$S/polyChanged/constant/polyMesh/points" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+i = s.index('(\n(', s.index('FoamFile')) + 3
+open(p, 'w').write(s[:i] + '0.5 ' + s[i:].split(' ', 1)[1])
+PY
+    ft() {  # name case vela-case args... (the last one is the output file)
+        local n=$1 c=$2 vc=$3
+        shift 3
+        local out=${*: -1}
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        (cd "$S/of/$n" && foamToSurface "$@" >../$n.log 2>&1) ||
+            { echo "FAIL foamToSurface_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/vela/$n" && "$BUILD/vela" foamToSurface "$@" >../$n.log 2>&1) ||
+            { echo "FAIL foamToSurface_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; }
+        local ok=1
+        norm() { sed -E 's#'"$S"'/(of|vela)/#CASE/#'; }
+        diff <(sed '1,/^\/\/ \* \* \*/d' "$S/of/$n.log" | norm) <(norm <"$S/vela/$n.log") >/dev/null || ok=0
+        [ -f "$S/of/$n/$out" ] || ok=0
+        diff <(grep -v '^# Wavefront OBJ file written' "$S/of/$n/$out") \
+            <(grep -v '^# Wavefront OBJ file written' "$S/vela/$n/$out" 2>/dev/null) >/dev/null || ok=0
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   foamToSurface_$n (must-fail control failed as it should)"
+            else echo "FAIL foamToSurface_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   foamToSurface_$n"
+        else echo "FAIL foamToSurface_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    ft allTimes run run all.obj
+    ft latest run run -latestTime -scale 1.23456789 l.stl
+    ft noZero run run -noZero -tri nz.obj
+    ft nearest run run -time 0.007 near.obj
+    ft binary binary binary b.obj
+    ft polyObj poly poly p.obj
+    ft polyTri poly poly -tri -scale 1000 p.stl
+    ft control poly polyChanged c.obj
     rm -rf "${S:?}"
 fi
 

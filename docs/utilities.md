@@ -1715,6 +1715,24 @@ formats and moving meshes are refused. The log and the file match
 OpenFOAM's. Validated in the `surfaceMeshExtract` section of
 `tests/utilities/openfoam_validation.sh`.
 
+## foamToSurface
+
+```bash
+vela foamToSurface [-case <dir>] [-scale <factor>] [-tri] [-time <ranges>]
+                   [-latestTime] [-noZero] <output.obj|output.stl>
+```
+
+Writes every boundary face of the mesh as one surface, as OpenFOAM's
+foamToSurface does. Each patch that has faces becomes a zone, points come in
+order of first use, and coordinates are written at the controlDict
+writePrecision. `-scale` multiplies the points (factors > 0 other than 1),
+and `-tri` splits polygons into triangles after scaling. The output path is
+relative to the working directory, not the case. Each selected time is
+listed with its `uniform/time` index, and the static mesh is written once.
+Output is OBJ or ASCII STL. Other formats and moving meshes are refused.
+The log and the file match OpenFOAM's. Validated in the `foamToSurface`
+section of `tests/utilities/openfoam_validation.sh`.
+
 ## foamToGMV
 
 ```bash
