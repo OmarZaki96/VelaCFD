@@ -126,7 +126,7 @@ private:
     // confined directions per control point.
     label nBezier_ = 0;
     std::vector<std::vector<Tensor>> dxidXj_;
-    std::vector<std::vector<char>> bezierConfine_;  // [dir][cp]
+    std::vector<std::vector<char>> bezierConfine_;         // [dir][cp]
     bool includeMeshMovement_ = false;                     // some sensitivity solves the adjoint mesh movement
     std::vector<label> sensPatches_;                       // the patches of the sensitivity being computed
     std::vector<scalar> pointSensNormal_;                  // per mesh point (written when set)

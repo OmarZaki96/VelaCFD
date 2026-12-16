@@ -808,8 +808,7 @@ void AdjointOptimisationSolver::readBezier() {
     for (label cp = 0; cp < nBezier_; ++cp) {
         const std::string f = case_.dataDir() + "/" + startTimeName_ + "/dxidXj_" + std::to_string(cp);
         const bool plain = std::filesystem::exists(f);
-        if (!plain && !std::filesystem::exists(f + ".gz"))
-            throw std::runtime_error("Bezier: cannot find " + f);
+        if (!plain && !std::filesystem::exists(f + ".gz")) throw std::runtime_error("Bezier: cannot find " + f);
         const io::FieldData fd = io::readField(plain ? f : f + ".gz");
         const std::vector<double> v = fd.internalValues(np);
         if (v.size() != 9 * np) throw std::runtime_error("Bezier: " + f + " is not a point tensor field");
@@ -3000,8 +2999,8 @@ void AdjointOptimisationSolver::computeSensitivities() {
                 for (label iter = 0; iter < sp.dxdbIters; ++iter) {
                     log_ << "Mesh Movement Propagation(direction, CP), (" << dir << ", " << cp
                          << "), Iteration : " << iter << "\n";
-                    fv::fvVectorMatrix mEqn = fv::fvm::laplacian(scalar(1), mF, schemes_.laplacian("laplacian(m)"),
-                                                                 schemes_.grad("grad(m)"));
+                    fv::fvVectorMatrix mEqn =
+                        fv::fvm::laplacian(scalar(1), mF, schemes_.laplacian("laplacian(m)"), schemes_.grad("grad(m)"));
                     const auto perf = mEqn.solve(linearSolver("m"));
                     logSolve(perf, false);
                     scalar r2 = 0;
