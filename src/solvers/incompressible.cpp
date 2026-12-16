@@ -317,6 +317,11 @@ public:
     const fv::OptionsHost* optionsHost() const override { return s().optionsHost_.get(); }
     bool meshMoving() const override { return s().meshMoving(); }
     fv::FvOptions* caseOptions() const override { return s().fvOptions_.get(); }
+    std::vector<const fv::FvOption*> porosityModels() const override {
+        std::vector<const fv::FvOption*> out = functionObjects::Host::porosityModels();
+        for (const fv::FvOption* z : s().porosityZones()) out.push_back(z);
+        return out;
+    }
     const fv::volScalarField* mixtureNu() const override { return s().laminarViscosityField(); }
     const fv::volScalarField* mixtureForceDensity() const override { return s().mixtureForceDensityField(); }
     bool zeroFluxField(const std::string& name) const override { return s().zeroFluxField(name); }
@@ -428,10 +433,10 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         // moving mesh builds them again after each move (collective).
         decomposedCouplings_ = [procPatches](const PolyMesh& m, std::shared_ptr<const parallel::AmiHalo>* halo,
                                              label* haloOffset) {
-            const std::vector<char> splitAmi = parallel::splitAmiPatches(m);
+            const std::vector<char> splitAmi = parallel::splitAmiPatches(m, &procPatches);
             const MeshGeometry g = computeGeometry(m);
             Couplings cp = buildCouplings(m, g, splitAmi);
-            parallel::AmiHaloPlan amiPlan = parallel::addSplitAmiCouplings(cp, m, g, splitAmi);
+            parallel::AmiHaloPlan amiPlan = parallel::addSplitAmiCouplings(cp, m, g, splitAmi, &procPatches);
             *haloOffset = parallel::addProcessorCouplings(cp, m, g, procPatches);
             if (!cp.splitAmi.empty()) *halo = std::make_shared<const parallel::AmiHalo>(std::move(amiPlan), m.nCells);
             return cp;
@@ -661,8 +666,8 @@ void IncompressibleSolver::createTurbulence(fv::volVectorField* Uturb, bool vali
     log_ << "Selecting momentum transport model type "
          << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
     const models::ModelContext mc{
-        Uturb ? *Uturb : *U_, turbulenceFlux(),      nu_,         schemes_, *services_, case_, startTimeName_,
-        *polyMesh_,           transportProps_.get(), setup_.phase};
+        Uturb ? *Uturb : *U_, turbulenceFlux(),      nu_,          schemes_,         *services_, case_, startTimeName_,
+        *polyMesh_,           transportProps_.get(), setup_.phase, turbulenceSuffix_};
     turbulence_ = models::makeMomentumTransport(turb, mc);
     log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
          << turbulence_->type() << "\n\n";
@@ -970,7 +975,7 @@ std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool 
     fv::volVectorField& U = *U_;
     if (!mrf_->empty()) mrf_->correctBoundaryVelocity(U);
     refreshMovingWallsCN(false);  // the fvMatrix constructor updates U's coefficients
-    const fv::DivScheme ds = schemes_.div("div(phi," + U.name() + ")");
+    const fv::DivScheme ds = schemes_.div("div(" + momentumPhiName_ + "," + U.name() + ")");
     const fv::GradScheme dg = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + U.name() + ")" : ds.interp.gradName);
     std::unique_ptr<fv::fvVectorMatrix> M;
     {
@@ -1926,6 +1931,8 @@ std::vector<io::FieldData> IncompressibleSolver::collectFieldData(bool snapshot)
     appendMeshMotionData(data);
     if (!setup_.passive)
         for (auto& d : turbulence_->writeData()) data.push_back(std::move(d));
+    // v1912 singlePhaseTransportModel: a non-Newtonian nu is AUTO_WRITE.
+    if (const fv::volScalarField* nu = turbulence_->writtenNu()) data.push_back(toFieldData(*nu, dimensions(0, 2, -1)));
     for (const fv::volVectorField* f : fvOptions_->outputFields())
         data.push_back(toFieldData(*f, dimensions(0, 1, -2)));
     extraWriteData(data);

@@ -22,6 +22,11 @@ public:
     AdjointOptimisationSolver(const std::string& caseDir, std::ostream& log);
     ~AdjointOptimisationSolver() override;
     int run() override;
+    // `vela computeSensitivities`: run() only evaluates the objectives and
+    // the sensitivities from the fields of the start time (v1912's
+    // computeSensitivities utility), solving nothing but the adjoint mesh
+    // movement.
+    static void setSensitivitiesOnly(bool on) { sensitivitiesOnly_ = on; }
 
     // One adjointSimple iteration.
     void adjointIterate();
@@ -236,6 +241,15 @@ private:
         scalar contErr = 0;
         bool maCreated = false, maWritten = false, fileStarted = false;
         std::vector<scalar> sens;  // aggregated control-point sensitivities
+        // The solver's adjoint manager: its primal solver and weight.
+        label primal = 0;
+        scalar opWeight = 1;
+        // Adjoint Spalart-Allmaras and eikonal state.
+        std::unique_ptr<AdjointSA> sa;
+        io::FieldData nuaData, daData;
+        std::unique_ptr<fv::volScalarField> nuaTilda, da;
+        std::vector<Vec3> adjMomentumBCSource;
+        bool daCreated = false, daWritten = false;
     };
     std::vector<AdjointState> adjointStates_;
     label activeAdjoint_ = 0;
@@ -248,6 +262,33 @@ private:
     void swapAdjointState(AdjointState& s);
     void activateAdjoint(label i);
     label nAdjointSolvers() const { return static_cast<label>(adjointStates_.size()); }
+    label adjointPrimal_ = 0;  // the active adjoint solver's primal solver
+
+    // Several primal solvers (operating points): the base solver's U, p,
+    // phi and momentum transport model hold the active one, the others wait
+    // in primalStates_ (swapped in and out). Empty with one primal solver
+    // without useSolverNameForFields (the base fields as they are).
+    struct PrimalState {
+        std::string name, suffix;
+        label iters = 0, initialIters = 0;
+        const io::Dictionary* residualControl = nullptr;
+        io::FieldData Udata, pdata;
+        std::unique_ptr<fv::volVectorField> U;
+        std::unique_ptr<fv::volScalarField> p;
+        std::unique_ptr<fv::surfaceScalarField> phi;
+        std::unique_ptr<models::IncompressibleMomentumTransport> turbulence;
+        Array<scalar> pPrevIter, pPrevIterBoundary;
+        scalar contErr = 0;
+        std::string momentumPhiName;
+    };
+    std::vector<PrimalState> primalStates_;
+    label activePrimal_ = 0;
+    std::string primalSuffix_;  // the active primal solver's field suffix
+    void swapPrimalState(PrimalState& s);
+    void activatePrimal(label i);
+    label nPrimalSolvers() const { return primalStates_.empty() ? 1 : static_cast<label>(primalStates_.size()); }
+    // Builds the primal solvers' renamed fields and models (useSolverNameForFields).
+    void setupPrimalSolvers(const std::vector<std::string>& names, const std::vector<std::string>& suffixes);
 
     void readOptimisationDict();
     void readOptimisationLoop();
@@ -311,6 +352,9 @@ private:
     void writeObjectiveFile(double t) const;
     fv::fvVectorMatrix adjointMomentum();
     void computeSensitivities();
+    int runSensitivitiesOnly();
+    void writeObjectiveMeanValues() const;
+    static inline bool sensitivitiesOnly_ = false;
     void readSensitivitySpec(const io::Dictionary& d, const std::string& name,
                              const std::vector<std::string>& parentPatches, SensitivitySpec& s);
     void readVolBSplines();

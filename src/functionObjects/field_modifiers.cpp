@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <ostream>
 #include <stdexcept>
@@ -279,7 +280,20 @@ Momentum::Momentum(Host& host, std::string name, const io::Dictionary& dict)
     rhoRef_ = dict.getOrDefault<double>("rhoRef", 1.0);
     writeToFile_ = dict.getOrDefault<bool>("writeToFile", true);
     cylindrical_ = dict.getOrDefault<bool>("cylindrical", false);
-    if (cylindrical_) cs_.read(dict);
+    if (cylindrical_) {
+        cs_.read(dict);
+    } else {
+        // v1912 reads the coordinate system only with cylindrical true
+        // (kivaTest sets origin and rotation with cylindrical false).
+        const std::function<void(const io::Entry&)> mark = [&](const io::Entry& e) {
+            e.markUsed();
+            if (e.isDict())
+                for (const io::Entry* c : e.dict().entries()) mark(*c);
+        };
+        for (const char* key : {"origin", "rotation", "coordinateSystem", "e1", "e3", "axis"}) {
+            if (const io::Entry* e = dict.findEntry(key)) mark(*e);
+        }
+    }
     writePosition_ = dict.getOrDefault<bool>("writePosition", false) && cylindrical_;
     // writeMomentum and writeVelocity: OpenFOAM v1912 announces the fields
     // but does not write them (checked against the pipeCyclic tutorial),

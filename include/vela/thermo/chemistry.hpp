@@ -110,6 +110,9 @@ struct ChemistrySettings {
     bool on = false;
     // combustionProperties: laminar, PaSR or EDC ("" with no combustion).
     std::string combustionModel;
+    // PaSR or EDC with `active false`: OpenFOAM v1912 still builds the model,
+    // which writes its kappa field (zero), with no reaction.
+    std::string inactiveCombustionModel;
     scalar Cmix = 0;  // PaSR
     // laminar/PaSR coeffs maxIntegrationTime (local time stepping only; <0:
     // absent).

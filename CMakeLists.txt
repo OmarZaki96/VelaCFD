@@ -65,6 +65,7 @@ set(VELA_HOST_SOURCES
   src/io/values.cpp
   src/io/dictionary.cpp
   src/io/parser.cpp
+  src/io/calc_expression.cpp
   src/io/expression.cpp
   src/io/writer.cpp
   src/io/mesh_io.cpp
@@ -331,6 +332,11 @@ set(VELA_CUDA_SOURCES
   src/utilities/kiva_to_foam.cpp
   src/utilities/ansys_to_foam.cpp
   src/utilities/dat_to_foam.cpp
+  src/utilities/fa_mesh_tools.cpp
+  src/fa/fa_mesh.cpp
+  src/fa/fa_operators.cpp
+  src/fa/fa_io.cpp
+  src/solvers/finite_area.cpp
   src/utilities/box_turb.cpp
   src/utilities/foam_mesh_to_fluent.cpp
   src/utilities/thermo_tools.cpp
@@ -346,6 +352,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/foam_to_fire_mesh.cpp
   src/utilities/foam_to_star_mesh.cpp
   src/utilities/apply_boundary_layer.cpp
+  src/utilities/adjoint_preprocessing.cpp
   src/utilities/engine_swirl.cpp
   src/utilities/wall_function_table.cpp
   src/utilities/profiling_summary.cpp
@@ -443,7 +450,9 @@ set(VELA_CUDA_SOURCES
   src/utilities/lumped_point_tools.cpp
   src/utilities/topo_set.cpp
   src/functionObjects/field_modifiers.cpp
+  src/functionObjects/iso_surface.cpp
   src/functionObjects/sets.cpp
+  src/functionObjects/area_write.cpp
   src/functionObjects/vtk_write.cpp
   src/functionObjects/ensight_write.cpp
   src/parallel/device_comm.cpp

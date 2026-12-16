@@ -22,6 +22,7 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/functionObjects/function_object.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -271,6 +272,20 @@ bool IncompressibleSolver::updateMovingWallVelocity(bool atRest) {
     fv::volVectorField& U = *U_;
     bool any = false;
     for (label i = 0; i < U.nPatches(); ++i) {
+        // movingWallSlipVelocity (OpenFOAM Foundation): refValue = n Un.
+        if (auto* ws = dynamic_cast<fv::MovingWallSlipVelocityPatchField*>(&U.patchField(i))) {
+            any = true;
+            const std::vector<scalar> mph = ddtMeshPhi().toHost();
+            const label s0 = ws->start();
+            std::vector<Vec3> nUn(static_cast<std::size_t>(ws->size()));
+            for (label k = 0; k < ws->size(); ++k) {
+                const label f = s0 + k;
+                const scalar magSf = mag(g.faceAreas[f]);
+                nUn[k] = g.faceAreas[f] / magSf * (mph[f] / (magSf + kVSmallMotion));
+            }
+            ws->setNormalVelocity(nUn);
+            continue;
+        }
         auto* mp = dynamic_cast<fv::MixedPatchField<Vec3>*>(&U.patchField(i));
         if (!mp || mp->type() != "movingWallVelocity") continue;
         any = true;

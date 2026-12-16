@@ -249,6 +249,12 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     ctx_->registry().add(thermo_->T());
     ctx_->registry().add(thermo_->psi());  // totalPressure with psi
     ctx_->registry().add(thermo_->mu());   // maxwellSlipU, smoluchowskiJumpT
+    // OpenFOAM Foundation names the thermo fields without the "thermo:"
+    // prefix (waveTransmissive's psi default is psi there too).
+    if (io::foundationDialect()) {
+        if (!ctx_->registry().scalarField("psi")) ctx_->registry().add("psi", thermo_->psi());
+        if (!ctx_->registry().scalarField("mu")) ctx_->registry().add("mu", thermo_->mu());
+    }
     ctx_->registry().setThermoDict(&thermo_->settings().dict);
     ctx_->registry().setBoundaryCp([this] { return thermo_->CpBoundary(); });
     ctx_->registry().setBoundaryKappaEff([this] { return thermo_->kappaEffBoundary(alphat_.get()); });
@@ -501,6 +507,10 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         std::vector<scalar> wallPrt(static_cast<std::size_t>(ctx.nBoundaryFaces()), 0);
         for (label i = 0; i < alphat_->nPatches(); ++i) {
             const io::PatchFieldData& pd = alphatData_.patches[static_cast<std::size_t>(i)];
+            // OpenFOAM Foundation tutorials name the nut field in alphat
+            // wall functions; OpenFOAM 13 does not read the entry either.
+            if (io::foundationDialect() && pd.type.rfind("compressible::alphat", 0) == 0)
+                if (const io::Entry* nut = pd.dict.findEntry("nut")) nut->markUsed();
             if (pd.type == "compressible::alphatWallFunction") {
                 const scalar prtw = static_cast<scalar>(pd.dict.getOrDefault<double>("Prt", 0.85));
                 const fv::PatchField<scalar>& pf = alphat_->patchField(i);
@@ -2379,7 +2389,8 @@ void CompressibleSolver::updateDpdt() {
             const scalar rdt = k.rDtCells ? k.rDtCells[mv.owner[mv.nInternalFaces + b]] : k.rDt;
             ob[b] = bw ? rdt * (k.c * pb[b] - k.c0 * pb0[b] + k.c00 * pb00[b]) : rdt * (pb[b] - pb0[b]);
         });
-    if (moving) {
+    // OpenFOAM 13's fluid module: dpdt = fvc::ddt(p), no mesh-flux term.
+    if (moving && !io::foundationCompressibleForms()) {
         // dpdt -= fvc::div(fvc::meshPhi(rho, U), p) (the div field's
         // boundary values are its cell values).
         fv::surfaceScalarField mp(*ctx_, "meshPhi", scalar(0));
@@ -2991,11 +3002,18 @@ void CompressibleSolver::correctRhoUf() {
 
 // ============================================================== rhoSimpleFoam
 
+// OpenFOAM 13 runs steady fluid cases through its PIMPLE loop: the
+// thermophysical transport's predict() sets alphat at the start of each
+// iteration (from the nut of the previous turbulence correction).
 RhoSimpleSolver::RhoSimpleSolver(const std::string& caseDir, std::ostream& log)
-    : CompressibleSolver(caseDir, log, "SIMPLE") {}
+    : CompressibleSolver(caseDir, log, "SIMPLE") {
+    alphatAtPredict_ = foundationStress_;
+}
 
 RhoSimpleSolver::RhoSimpleSolver(const std::string& caseDir, std::ostream& log, bool overset)
-    : CompressibleSolver(caseDir, log, "SIMPLE", false, "", true, overset, false, overset) {}
+    : CompressibleSolver(caseDir, log, "SIMPLE", false, "", true, overset, false, overset) {
+    alphatAtPredict_ = foundationStress_;
+}
 
 void RhoSimpleSolver::iterate() {
     clearSolverRecords();
@@ -3003,6 +3021,7 @@ void RhoSimpleSolver::iterate() {
     // under a non-steadyState ddt scheme): the density as the previous
     // iteration left it, once something has asked for it.
     rho0_.advance(rho_->internal(), rho_->boundary());
+    if (alphatAtPredict_ && alphat_) updateAlphat();
     const io::Dictionary& d = algorithmDict();
     auto UEqn = assembleMomentumRho(false);
     // rhoSimpleFoam always solves the momentum predictor.

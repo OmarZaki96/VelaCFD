@@ -171,6 +171,17 @@ public:
     virtual void addResistance(const volVectorField& /*U*/, Array<SymmTensor>& /*AU*/) {
         throw std::logic_error(name_ + ": not a porosity zone");
     }
+    // OpenFOAM's porosityModel::force(U, rho, mu), as the forces function
+    // object's porosity uses it: the force of the zone on the fluid in each
+    // of its cells, V (Cd & U), in zone cell order. U, rho, mu and V are
+    // host values of all cells. False for options that are no porosity zone.
+    virtual bool porosityForce(const std::vector<Vec3>& /*U*/, const std::vector<scalar>& /*rho*/,
+                               const std::vector<scalar>& /*mu*/, const std::vector<scalar>& /*V*/,
+                               std::vector<label>& /*cells*/, std::vector<Vec3>& /*force*/) const {
+        return false;
+    }
+    // The cells of a porosity zone (zone order); false for other options.
+    virtual bool porosityZoneCells(std::vector<label>& /*cells*/) const { return false; }
     // Mass sources of the continuity and pressure equations (OpenFOAM 13
     // massSource): adds each cell's mass rate (kg/s) to the device array S;
     // false when the option has none.

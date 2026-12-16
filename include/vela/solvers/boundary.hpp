@@ -32,6 +32,7 @@ private:
     // 2/3 k I - nut dev(twoSymm(grad(U))), on cells and boundary faces.
     fv::VolField<SymmTensor> reynoldsStress() const;
     void writeGraphs() const;
+    void evaluateNearWall() const;
     Vec3 Ubar_{}, flowDirection_{}, wallNormal_{};
     Vec3 gradP_{};
     label wallPatch_ = -1, wallFace_ = -1;

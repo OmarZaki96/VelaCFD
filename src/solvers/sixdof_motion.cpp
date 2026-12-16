@@ -273,6 +273,7 @@ struct SixDoFMotion::Impl {
             const M Rs = s >= 1 ? R : partial(s);
             points[i] = toVec(vadd(vadd(cor0, vscale(s, dx)), mv(Rs, vsub(p0, cor0))));
         }
+        mesh.constrain(points);
     }
 };
 
@@ -326,8 +327,14 @@ SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const 
                                           " is not supported (Newmark, symplectic and CrankNicolson are)");
         }
     }
-    for (const char* k : {"updateControl", "updateInterval"}) {
-        if (c.found(k)) io::notices().ignored(c, k, "the body moves every time step, as with updateControl timeStep 1");
+    // dynamicFvMesh::controlledUpdate (timeControl "update"): the body moves
+    // when the control fires. Only the every-step default is supported.
+    if (c.found("updateControl") || c.found("updateInterval")) {
+        const std::string ctl = c.getOrDefault<std::string>("updateControl", "timeStep");
+        const scalar every = c.getOrDefault<scalar>("updateInterval", 1);
+        if (!(ctl == "none" || (ctl == "timeStep" && every <= 1)))
+            io::refuse("dynamicMesh", c.path() + ": updateControl " + ctl + " with updateInterval " +
+                                          std::to_string(every) + " (the mesh moves every time step only)");
     }
     if (const io::Dictionary* cd = c.findDict("constraints")) {
         for (const io::Entry* e : cd->entries()) {

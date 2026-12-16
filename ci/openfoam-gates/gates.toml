@@ -85,7 +85,7 @@ title = "Solver validation against OpenFOAM (part 2)"
 shard = "solvers-2"
 script = "tests/solvers/openfoam_validation.sh"
 env = { VELA_SKIP_CASES = "^(pitzDaily.*|simpleRotor|twoSimpleRotors|overCylinder|overAeroFoil|T3A|rotor2DSRF)$" }
-estimate = 1300
+estimate = 1450
 
 [[gate]]
 name = "restart"
@@ -115,7 +115,7 @@ name = "rhoCentral"
 title = "Density-based solver validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/compressible/rho_central_validation.sh"
-estimate = 116
+estimate = 170
 
 [[gate]]
 name = "sonic"
@@ -468,7 +468,7 @@ name = "parallel"
 title = "Decomposed-run validation against OpenFOAM -parallel"
 shard = "heat-a"
 script = "tests/parallel/parallel_validation.sh"
-estimate = 770
+estimate = 1090
 
 [[gate]]
 name = "reactingParcel"
@@ -545,6 +545,20 @@ name = "foundationTutorialForms"
 title = "OpenFOAM 13 tutorial forms (mover dynamicMeshDict, contactAngle, Courant-number alpha sub-cycles, MRFnoSlip, zonesGenerator) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_tutorial_forms_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationMultiphaseEuler"
+title = "OpenFOAM Foundation multiphaseEuler layout (momentumTransfer, heatTransfer, interface names, named blending) gives the same bits as the v1912 reactingMultiphaseEulerFoam layout"
+shard = "heat-b"
+script = "tests/io/foundation_multiphase_euler_validation.sh"
+estimate = 2
+
+[[gate]]
+name = "foundationShockFluid"
+title = "OpenFOAM 13 shockFluid (outer correctors, OpenFOAM 13 time-step rule, first-step K, viscous stress forms) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_shock_fluid_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -681,6 +695,20 @@ script = "tests/compressible/overset_validation.sh"
 estimate = 240
 
 [[gate]]
+name = "finiteArea"
+title = "Finite-area mesh tools and solvers (surfactantFoam, liquidFilmFoam) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/finiteArea/finite_area_validation.sh"
+estimate = 60
+
+[[gate]]
+name = "adjointUtilities"
+title = "Adjoint optimisation utilities (writeMorpherCPs, writeActiveDesignVariables, computeSensitivities) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/adjoint/adjoint_utilities_validation.sh"
+estimate = 90
+
+[[gate]]
 name = "pressureInlet"
 title = "Pressure-driven inlet velocities, rotatingTotalPressure and plenumPressure against OpenFOAM"
 shard = "solvers-2"
@@ -786,6 +814,13 @@ script = "tests/multiphase/vof_function_objects_openfoam_validation.sh"
 estimate = 40
 
 [[gate]]
+name = "porosityForces"
+title = "forces/forceCoeffs porosity, bins and fields, runTimeControl triggers validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/functionObjects/porosity_forces_validation.sh"
+estimate = 3
+
+[[gate]]
 name = "activeBaffle"
 title = "Active baffles (activeBaffleVelocity, activePressureForceBaffleVelocity) against OpenFOAM"
 shard = "solvers-2"
@@ -847,3 +882,10 @@ title = "contaminatedDroplet2D: closed free surface (normalMotionDir) with solub
 shard = "solvers-1"
 script = "tests/solvers/interface_surfactant_validation.sh"
 estimate = 120
+
+[[gate]]
+name = "adjointMultiPoint"
+title = "adjointOptimisationFoam multi-point (two operating points: sensitivity maps and BFGS)"
+shard = "compressible-2"
+script = "tests/adjoint/adjoint_multipoint_validation.sh"
+estimate = 600
