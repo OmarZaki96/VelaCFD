@@ -126,6 +126,7 @@ set(VELA_CUDA_SOURCES
   src/linalg/preconditioners.cpp
   src/linalg/gamg.cpp
   src/linalg/gathered.cpp
+  src/linalg/sequential_pcg.cpp
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
@@ -404,6 +405,10 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_to_patch.cpp
   src/utilities/surface_patch.cpp
   src/utilities/extrude_2d_mesh.cpp
+  src/utilities/delaunay_2d.cpp
+  src/utilities/foamy_quad_mesh.cpp
+  src/utilities/foamy_hex_mesh.cpp
+  src/utilities/delaunay_3d.cpp
   src/utilities/particle_tracks.cpp
   src/utilities/split_mesh.cpp
   src/utilities/attach_mesh.cpp

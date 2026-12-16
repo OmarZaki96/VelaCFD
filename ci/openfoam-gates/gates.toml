@@ -278,8 +278,16 @@ name = "utilities-3"
 title = "Pre-processing utilities validation against OpenFOAM (part 3)"
 shard = "utilities"
 script = "tests/utilities/openfoam_validation.sh"
-env = { VELA_SKIP_CASES = "^(tutorials|patchTypes|sources|decompose|map|checkMesh|foamToVTK|topoSet|createPatch|blockMesh|subsetMesh|changeDictionary|splitMeshRegions|createBaffles|transformPoints|extrudeMesh|refineMesh)$" }
-estimate = 1370
+env = { VELA_SKIP_CASES = "^(tutorials|patchTypes|sources|decompose|map|checkMesh|foamToVTK|topoSet|createPatch|blockMesh|subsetMesh|changeDictionary|splitMeshRegions|createBaffles|transformPoints|extrudeMesh|refineMesh|foamyHexMesh)$" }
+estimate = 1720
+
+[[gate]]
+name = "utilities-4"
+title = "Pre-processing utilities validation against OpenFOAM (part 4: foamyHexMesh)"
+shard = "utilities"
+script = "tests/utilities/openfoam_validation.sh"
+env = { VELA_CASES = "^(foamyHexMesh)$" }
+estimate = 700
 
 [[gate]]
 name = "meshConversion"

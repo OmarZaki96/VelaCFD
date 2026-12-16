@@ -17,6 +17,11 @@
 
 namespace vela::utilities::octree {
 
+// A Vec3 from double components (narrowed in single-precision builds).
+inline Vec3 v3(double x, double y, double z) {
+    return Vec3{static_cast<scalar>(x), static_cast<scalar>(y), static_cast<scalar>(z)};
+}
+
 struct Box {
     Vec3 min{}, max{};
     Vec3 centre() const { return 0.5 * (min + max); }
@@ -111,37 +116,37 @@ struct Box {
             if (ptBits & 1) {
                 if (std::abs(oVec.x) > vSmall) {
                     const double s = (min.x - oStart.x) / oVec.x;
-                    pt = Vec3{min.x, oStart.y + oVec.y * s, oStart.z + oVec.z * s};
+                    pt = v3(min.x, oStart.y + oVec.y * s, oStart.z + oVec.z * s);
                 } else
                     pt.x = min.x;
             } else if (ptBits & 2) {
                 if (std::abs(oVec.x) > vSmall) {
                     const double s = (max.x - oStart.x) / oVec.x;
-                    pt = Vec3{max.x, oStart.y + oVec.y * s, oStart.z + oVec.z * s};
+                    pt = v3(max.x, oStart.y + oVec.y * s, oStart.z + oVec.z * s);
                 } else
                     pt.x = max.x;
             } else if (ptBits & 4) {
                 if (std::abs(oVec.y) > vSmall) {
                     const double s = (min.y - oStart.y) / oVec.y;
-                    pt = Vec3{oStart.x + oVec.x * s, min.y, oStart.z + oVec.z * s};
+                    pt = v3(oStart.x + oVec.x * s, min.y, oStart.z + oVec.z * s);
                 } else
                     pt.x = min.y;
             } else if (ptBits & 8) {
                 if (std::abs(oVec.y) > vSmall) {
                     const double s = (max.y - oStart.y) / oVec.y;
-                    pt = Vec3{oStart.x + oVec.x * s, max.y, oStart.z + oVec.z * s};
+                    pt = v3(oStart.x + oVec.x * s, max.y, oStart.z + oVec.z * s);
                 } else
                     pt.y = max.y;
             } else if (ptBits & 16) {
                 if (std::abs(oVec.z) > vSmall) {
                     const double s = (min.z - oStart.z) / oVec.z;
-                    pt = Vec3{oStart.x + oVec.x * s, oStart.y + oVec.y * s, min.z};
+                    pt = v3(oStart.x + oVec.x * s, oStart.y + oVec.y * s, min.z);
                 } else
                     pt.z = min.z;
             } else if (ptBits & 32) {
                 if (std::abs(oVec.z) > vSmall) {
                     const double s = (max.z - oStart.z) / oVec.z;
-                    pt = Vec3{oStart.x + oVec.x * s, oStart.y + oVec.y * s, max.z};
+                    pt = v3(oStart.x + oVec.x * s, oStart.y + oVec.y * s, max.z);
                 } else
                     pt.z = max.z;
             }
@@ -167,7 +172,7 @@ struct Box {
             else if (std::abs(q[d] - mx[d]) < std::abs(pv[d]))
                 p[d] = inside ? mx[d] - (pv[d] + rootVSmall) : mx[d] + (pv[d] + rootVSmall);
         }
-        return Vec3{p[0], p[1], p[2]};
+        return v3(p[0], p[1], p[2]);
     }
     // indexedOctree::pushPoint(bb, faceID, pt, pushInside)
     Vec3 pushPointFace(int faceID, const Vec3& pt, bool inside, double tol) const {
@@ -182,7 +187,7 @@ struct Box {
             else if (faceID & hi)
                 p[d] = inside ? mx[d] - (pv[d] + rootVSmall) : mx[d] + (pv[d] + rootVSmall);
         }
-        return Vec3{p[0], p[1], p[2]};
+        return v3(p[0], p[1], p[2]);
     }
     // indexedOctree::pushPointIntoFace(bb, dir, pt): a point on several
     // faces is moved onto the one the direction is most normal to.
@@ -294,31 +299,31 @@ struct Box {
 // treeBoundBox(points).extend(Random(seed), 1e-4) widened by ROOTVSMALL
 // (seed 65431 for triSurfaceSearch).
 inline Box searchDomain(const std::vector<Vec3>& pts, std::uint32_t seed = 65431) {
-    Box bb{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};
+    Box bb{v3(1e300, 1e300, 1e300), v3(-1e300, -1e300, -1e300)};
     for (const Vec3& p : pts) {
-        bb.min = Vec3{std::min(bb.min.x, p.x), std::min(bb.min.y, p.y), std::min(bb.min.z, p.z)};
-        bb.max = Vec3{std::max(bb.max.x, p.x), std::max(bb.max.y, p.y), std::max(bb.max.z, p.z)};
+        bb.min = v3(std::min(bb.min.x, p.x), std::min(bb.min.y, p.y), std::min(bb.min.z, p.z));
+        bb.max = v3(std::max(bb.max.x, p.x), std::max(bb.max.y, p.y), std::max(bb.max.z, p.z));
     }
     lagrangian::CloudRandom rnd(seed);
     const double s = 1e-4;
     Vec3 span = bb.max - bb.min;
-    const double minSpan = s * std::sqrt(span.x * span.x + span.y * span.y + span.z * span.z);
-    span = Vec3{std::max(span.x, minSpan), std::max(span.y, minSpan), std::max(span.z, minSpan)};
+    const scalar minSpan = static_cast<scalar>(s) * std::sqrt(span.x * span.x + span.y * span.y + span.z * span.z);
+    span = v3(std::max(span.x, minSpan), std::max(span.y, minSpan), std::max(span.z, minSpan));
     Vec3 r1;
     r1.x = rnd.sample01();
     r1.y = rnd.sample01();
     r1.z = rnd.sample01();
     r1 = s * r1;
-    bb.min = bb.min - Vec3{r1.x * span.x, r1.y * span.y, r1.z * span.z};
+    bb.min = bb.min - v3(r1.x * span.x, r1.y * span.y, r1.z * span.z);
     Vec3 r2;
     r2.x = rnd.sample01();
     r2.y = rnd.sample01();
     r2.z = rnd.sample01();
     r2 = s * r2;
-    bb.max = bb.max + Vec3{r2.x * span.x, r2.y * span.y, r2.z * span.z};
+    bb.max = bb.max + v3(r2.x * span.x, r2.y * span.y, r2.z * span.z);
     const double rootVSmall = 1e-150;
-    bb.min = bb.min - Vec3{rootVSmall, rootVSmall, rootVSmall};
-    bb.max = bb.max + Vec3{rootVSmall, rootVSmall, rootVSmall};
+    bb.min = bb.min - v3(rootVSmall, rootVSmall, rootVSmall);
+    bb.max = bb.max + v3(rootVSmall, rootVSmall, rootVSmall);
     return bb;
 }
 
@@ -565,8 +570,8 @@ private:
                 const Vec3 mid = 0.5 * (nod.bb.min + nod.bb.max);
                 Vec3 other{(oct & 1) ? nod.bb.max.x : nod.bb.min.x, (oct & 2) ? nod.bb.max.y : nod.bb.min.y,
                            (oct & 4) ? nod.bb.max.z : nod.bb.min.z};
-                Box b{Vec3{std::min(mid.x, other.x), std::min(mid.y, other.y), std::min(mid.z, other.z)},
-                      Vec3{std::max(mid.x, other.x), std::max(mid.y, other.y), std::max(mid.z, other.z)}};
+                Box b{v3(std::min(mid.x, other.x), std::min(mid.y, other.y), std::min(mid.z, other.z)),
+                      v3(std::max(mid.x, other.x), std::max(mid.y, other.y), std::max(mid.z, other.z))};
                 if (b.overlapsSphere(sample, distSqr))
                     op(contents_[static_cast<std::size_t>(s.index)], sample, distSqr, idx);
             }

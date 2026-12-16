@@ -124,6 +124,11 @@ struct Triangle {
     D3 normal;  // unit
     int patch;  // output patch
     int minLevel, maxLevel;
+    // Thin sheets: the index of this triangle's coincident, reversed
+    // duplicate (a zero-thickness part given as a surface and its shadow),
+    // or -1. Sheets have fluid on both sides: they take no part in the
+    // inside/outside parity and are cut as walls on both sides.
+    int twin = -1;
 };
 
 // Triangles binned on a uniform grid for box queries.
@@ -226,14 +231,17 @@ struct EdgeKeyHash {
 struct CutStats {
     std::set<mesher::Lattice> unsnap;  // on points of cubes that could not be cut
     std::size_t pockets = 0, splitWalls = 0, cutCubes = 0, cutCells = 0, wallFaces = 0, dropped = 0, broken = 0,
-                unmatched = 0, merged = 0, agglomerated = 0, joined = 0;
+                unmatched = 0, merged = 0, agglomerated = 0, joined = 0, sheetWalls = 0, sheetSnapped = 0;
 };
 
 // Crossings of the segment a-b with the surface: parameters t in (0, 1)
-// from a, sorted, near-duplicates (shared triangle edges) merged.
+// from a, sorted, near-duplicates (shared triangle edges) merged. Thin
+// sheets (Triangle::twin) go to `sheet` instead, once per pair, with the
+// triangle of the pair that has the lower index.
 void segmentCrossings(TriangleGrid& grid, const std::vector<Triangle>& tris, const D3& a, const D3& b,
-                      std::vector<double>& ts, std::vector<int>& hits) {
+                      std::vector<double>& ts, std::vector<int>& hits, std::vector<std::pair<double, int>>& sheet) {
     ts.clear();
+    sheet.clear();
     D3 lo, hi;
     for (int k = 0; k < 3; ++k) {
         lo[k] = std::min(a[k], b[k]);
@@ -256,10 +264,17 @@ void segmentCrossings(TriangleGrid& grid, const std::vector<Triangle>& tris, con
         if (v < -1e-12 || u + v > 1 + 1e-12) continue;
         const double s = dot(e2, qv) * inv;
         if (s <= 1e-12 || s >= 1 - 1e-12) continue;
-        ts.push_back(s);
+        if (tr.twin < 0)
+            ts.push_back(s);
+        else if (t < tr.twin)
+            sheet.emplace_back(s, t);
     }
     std::sort(ts.begin(), ts.end());
     ts.erase(std::unique(ts.begin(), ts.end(), [](double x, double y) { return std::abs(x - y) < 1e-10; }), ts.end());
+    std::sort(sheet.begin(), sheet.end());
+    sheet.erase(std::unique(sheet.begin(), sheet.end(),
+                            [](const auto& x, const auto& y) { return std::abs(x.first - y.first) < 1e-10; }),
+                sheet.end());
 }
 
 // The outline of faces (same orientation) as one polygon: edges shared by
@@ -341,6 +356,10 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     std::unordered_map<Lattice, std::vector<long>, LatticeKeyHash> pointRegions;  // regions a point bounds
     std::vector<std::vector<Lattice>> regionPoints(regionLeaves.size());
     std::unordered_map<EdgeKey, std::vector<double>, EdgeKeyHash> edgeT;  // from the smaller end
+    // Edges a thin sheet crosses once: the crossing (from the smaller end)
+    // and the sheet triangle.
+    std::unordered_map<EdgeKey, std::pair<double, int>, EdgeKeyHash> edgeSheet;
+    std::vector<std::pair<double, int>> sheetTs;
     auto ekey = [](const Lattice& a, const Lattice& b) { return a < b ? EdgeKey{a, b} : EdgeKey{b, a}; };
     for (std::size_t l = 0; l < nLeaves; ++l)
         for (const auto& pc : pieces[l]) {
@@ -350,8 +369,9 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 const Lattice& b = pc.v[(i + 1) % m];
                 const EdgeKey k = ekey(a, b);
                 if (!edgeT.count(k)) {
-                    segmentCrossings(grid, tris, tree.point(k.first), tree.point(k.second), ts, hits);
+                    segmentCrossings(grid, tris, tree.point(k.first), tree.point(k.second), ts, hits, sheetTs);
                     edgeT.emplace(k, ts);
+                    if (sheetTs.size() == 1) edgeSheet.emplace(k, sheetTs.front());
                     adj[a].push_back(b);
                     adj[b].push_back(a);
                 }
@@ -457,18 +477,60 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         const auto it = cls.find(p);
         return it == cls.end() ? 0 : it->second;
     };
+    // Sheet snapping: a fluid point whose sheet crossings all lie within
+    // 0.45 of an edge from it, and on average within snapFraction, moves
+    // onto the sheet (the mean of those crossings), so no sliver is cut off
+    // next to it. An edge between two such points lies on the sheet and
+    // counts as a chord.
+    std::unordered_map<Lattice, D3, LatticeKeyHash> sheetSnapped;
+    if (snapFraction > 0 && !edgeSheet.empty()) {
+        for (const auto& [p, nbrs] : adj) {
+            const auto cp = cls.find(p);
+            if (cp == cls.end() || cp->second != 1 || noSnap.count(p)) continue;
+            D3 sum{0, 0, 0};
+            int n = 0;
+            double meanFrom = 0;
+            bool near = true;
+            for (const Lattice& q : nbrs) {
+                const EdgeKey k = ekey(p, q);
+                const auto es = edgeSheet.find(k);
+                if (es == edgeSheet.end()) continue;
+                const auto cq = cls.find(q);
+                if (cq != cls.end() && cq->second != 1) continue;
+                const double fromP = p == k.first ? es->second.first : 1.0 - es->second.first;
+                if (fromP >= 0.45) {
+                    near = false;
+                    break;
+                }
+                meanFrom += fromP;
+                const D3 a = tree.point(k.first), b = tree.point(k.second);
+                sum = add(sum, add(a, mul(es->second.first, sub(b, a))));
+                ++n;
+            }
+            if (near && n > 0 && meanFrom < snapFraction * n) sheetSnapped.emplace(p, mul(1.0 / n, sum));
+        }
+        stats.sheetSnapped += sheetSnapped.size();
+    }
 
     // Points: lattice points, then crossings (keyed by their edge).
     std::vector<D3> points;
     std::vector<char> pointOn;  // per point: on the surface (snapped or a crossing)
     std::unordered_map<Lattice, label, LatticeKeyHash> latticeId;
     std::unordered_map<EdgeKey, label, EdgeKeyHash> crossId;
+    std::unordered_map<label, Lattice> latOf;  // lattice point ids
+    std::vector<char> isSheetPoint;            // on a sheet: crossings, sheet-snapped points
     auto latId = [&](const Lattice& p) {
         const auto [it, added] = latticeId.emplace(p, static_cast<label>(points.size()));
         if (added) {
+            latOf.emplace(it->second, p);
             const auto sp = snapped.find(p);
-            points.push_back(sp == snapped.end() ? tree.point(p) : sp->second);
-            pointOn.push_back(sp != snapped.end());
+            const auto ss = sheetSnapped.find(p);
+            points.push_back(sp != snapped.end() ? sp->second : ss != sheetSnapped.end() ? ss->second : tree.point(p));
+            pointOn.push_back(sp != snapped.end() || ss != sheetSnapped.end());
+            if (ss != sheetSnapped.end()) {
+                isSheetPoint.resize(points.size(), 0);
+                isSheetPoint.back() = 1;
+            }
         }
         return it->second;
     };
@@ -485,6 +547,73 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         pointOn.push_back(1);
         crossId.emplace(k, static_cast<label>(points.size()) - 1);
         return static_cast<label>(points.size()) - 1;
+    };
+    // Thin sheets. A sheet crossing on an edge between two fluid points
+    // splits every polygon with that edge; a polygon with two such points
+    // is cut along the chord between them, and the chords of a cube that
+    // close into loops separate its fluid into the two sides of the sheet.
+    std::unordered_map<EdgeKey, label, EdgeKeyHash> sheetId;
+    auto sheetPoint = [&](label q) {
+        return static_cast<std::size_t>(q) < isSheetPoint.size() && isSheetPoint[static_cast<std::size_t>(q)];
+    };
+    auto sheetOn = [&](label a, label b) -> label {
+        if (edgeSheet.empty()) return -1;
+        const auto ia = latOf.find(a), ib = latOf.find(b);
+        if (ia == latOf.end() || ib == latOf.end()) return -1;
+        if (sheetSnapped.count(ia->second) || sheetSnapped.count(ib->second)) return -1;
+        const EdgeKey k = ekey(ia->second, ib->second);
+        const auto es = edgeSheet.find(k);
+        if (es == edgeSheet.end()) return -1;
+        auto fluidPoint = [&](const Lattice& q) {
+            const auto it = cls.find(q);
+            return it == cls.end() || it->second == 1;
+        };
+        if (!fluidPoint(k.first) || !fluidPoint(k.second)) return -1;
+        const auto it = sheetId.find(k);
+        if (it != sheetId.end()) return it->second;
+        const double t = std::clamp(es->second.first, clampFraction, 1.0 - clampFraction);
+        const D3 pa = tree.point(k.first), pb = tree.point(k.second);
+        points.push_back(add(pa, mul(t, sub(pb, pa))));
+        pointOn.push_back(1);
+        const label id = static_cast<label>(points.size()) - 1;
+        isSheetPoint.resize(points.size(), 0);
+        isSheetPoint[static_cast<std::size_t>(id)] = 1;
+        sheetId.emplace(k, id);
+        return id;
+    };
+    // The run with its sheet points inserted, cut in two along the chord
+    // when it has exactly two.
+    auto sheetSplit = [&](const std::vector<label>& r, std::vector<std::vector<label>>& out) {
+        std::vector<label> v;
+        std::vector<std::size_t> at;
+        for (std::size_t i = 0; i < r.size(); ++i) {
+            if (sheetPoint(r[i])) at.push_back(v.size());
+            v.push_back(r[i]);
+            const label q = sheetOn(r[i], r[(i + 1) % r.size()]);
+            if (q >= 0) {
+                at.push_back(v.size());
+                v.push_back(q);
+            }
+        }
+        // Both halves need three points (two sheet points next to each
+        // other: the polygon only touches the sheet).
+        if (at.size() != 2 || at[1] - at[0] < 2 || v.size() - (at[1] - at[0]) < 2) {
+            out.push_back(std::move(v));
+            return;
+        }
+        out.emplace_back(v.begin() + static_cast<std::ptrdiff_t>(at[0]),
+                         v.begin() + static_cast<std::ptrdiff_t>(at[1]) + 1);
+        std::vector<label> b(v.begin() + static_cast<std::ptrdiff_t>(at[1]), v.end());
+        b.insert(b.end(), v.begin(), v.begin() + static_cast<std::ptrdiff_t>(at[0]) + 1);
+        out.push_back(std::move(b));
+    };
+    // A run's key point: its smallest point that is not a sheet point (the
+    // two halves of a cut run share their sheet points).
+    auto keyPoint = [&](const std::vector<label>& r) {
+        label mn = std::numeric_limits<label>::max();
+        for (label q : r)
+            if (!sheetPoint(q)) mn = std::min(mn, q);
+        return mn;
     };
 
     // Cells. A run is known by its piece (the two leaves, or the leaf and a
@@ -503,11 +632,12 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     struct CellFace {
         std::vector<label> v;  // outward
         RunKey key;
-        int boxFace;        // >= 0: on the box
-        bool wall;          // a wall loop
-        bool partial;       // a run from a crossing to a crossing
-        bool fluid = true;  // holds a fluid point (not wholly on the surface)
-        std::size_t leaf;   // for the wall patch
+        int boxFace;         // >= 0: on the box
+        bool wall;           // a wall loop
+        bool partial;        // a run from a crossing to a crossing
+        bool fluid = true;   // holds a fluid point (not wholly on the surface)
+        std::size_t leaf;    // for the wall patch
+        bool sheet = false;  // a wall on a thin sheet
     };
     std::vector<std::vector<CellFace>> cellFaces;
     std::unordered_map<RunKey, std::vector<label>, RunKeyHash> runCells;  // up to 2 cells
@@ -578,8 +708,10 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     }
                 }
             }
-            for (auto& r : runs) {
-                const label mn = *std::min_element(r.begin(), r.end());
+            std::vector<std::vector<label>> split;
+            for (const auto& r : runs) sheetSplit(r, split);
+            for (auto& r : split) {
+                const label mn = keyPoint(r);
                 polys.push_back(
                     {std::move(r), {ka, kb, mn}, pc.nbr < 0 ? pc.boxFace : -1, false, partial, anyFluid, l});
             }
@@ -686,25 +818,85 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     if (classOf(q) == 2) stats.unsnap.insert(q);
             continue;
         }
-        // Components: polygons sharing an edge.
-        std::vector<std::size_t> parent(all.size());
-        for (std::size_t i = 0; i < parent.size(); ++i) parent[i] = i;
-        std::function<std::size_t(std::size_t)> root = [&](std::size_t i) {
-            while (parent[i] != i) i = parent[i] = parent[parent[i]];
-            return i;
-        };
-        std::unordered_map<std::uint64_t, std::size_t> edgeOwner;
-        for (std::size_t i = 0; i < all.size(); ++i) {
-            const auto& v = all[i].v;
-            for (std::size_t k = 0; k < v.size(); ++k) {
-                const auto a0 = static_cast<std::uint64_t>(std::min(v[k], v[(k + 1) % v.size()]));
-                const auto b0 = static_cast<std::uint64_t>(std::max(v[k], v[(k + 1) % v.size()]));
-                const auto [it, added] = edgeOwner.emplace((a0 << 32) | b0, i);
-                if (!added) parent[root(i)] = root(it->second);
+        // Components: polygons sharing an edge (a sheet chord joins nothing
+        // when the sheet cuts the cube through).
+        auto components = [&](bool splitSheets) {
+            std::vector<std::size_t> parent(all.size());
+            for (std::size_t i = 0; i < parent.size(); ++i) parent[i] = i;
+            std::function<std::size_t(std::size_t)> root = [&](std::size_t i) {
+                while (parent[i] != i) i = parent[i] = parent[parent[i]];
+                return i;
+            };
+            std::unordered_map<std::uint64_t, std::size_t> edgeOwner;
+            for (std::size_t i = 0; i < all.size(); ++i) {
+                const auto& v = all[i].v;
+                for (std::size_t k = 0; k < v.size(); ++k) {
+                    const label p0 = v[k], p1 = v[(k + 1) % v.size()];
+                    if (splitSheets && sheetPoint(p0) && sheetPoint(p1)) continue;
+                    const auto a0 = static_cast<std::uint64_t>(std::min(p0, p1));
+                    const auto b0 = static_cast<std::uint64_t>(std::max(p0, p1));
+                    const auto [it, added] = edgeOwner.emplace((a0 << 32) | b0, i);
+                    if (!added) parent[root(i)] = root(it->second);
+                }
             }
-        }
+            std::map<std::size_t, std::vector<CellFace>> comps;
+            for (std::size_t i = 0; i < all.size(); ++i) comps[root(i)].push_back(all[i]);
+            return comps;
+        };
+        // The sheet walls of a component: its chords without a reversed twin
+        // in it, reversed and chained into loops. False if they do not chain.
+        auto sheetWalls = [&](std::vector<CellFace>& faces) {
+            std::set<std::pair<label, label>> chords;
+            for (const CellFace& f : faces) {
+                if (f.wall) continue;
+                for (std::size_t k = 0; k < f.v.size(); ++k) {
+                    const label p0 = f.v[k], p1 = f.v[(k + 1) % f.v.size()];
+                    if (sheetPoint(p0) && sheetPoint(p1)) chords.emplace(p0, p1);
+                }
+            }
+            std::map<label, label> next;
+            for (const auto& [a, b] : chords)
+                if (!chords.count({b, a}) && !next.emplace(b, a).second) return false;
+            std::vector<std::vector<label>> loops;
+            while (!next.empty()) {
+                std::vector<label> loop{next.begin()->first};
+                for (;;) {
+                    const auto it = next.find(loop.back());
+                    if (it == next.end()) return false;
+                    const label q = it->second;
+                    next.erase(it);
+                    if (q == loop.front()) break;
+                    loop.push_back(q);
+                }
+                if (loop.size() < 3) return false;
+                loops.push_back(std::move(loop));
+            }
+            for (auto& loop : loops) {
+                CellFace w{std::move(loop), {0, 0, 0}, -1, true, false, false, l};
+                w.sheet = true;
+                faces.push_back(std::move(w));
+            }
+            return true;
+        };
         std::map<std::size_t, std::vector<CellFace>> comps;
-        for (std::size_t i = 0; i < all.size(); ++i) comps[root(i)].push_back(std::move(all[i]));
+        if (!sheetId.empty()) {
+            comps = components(true);
+            bool ok = true;
+            std::size_t walls = 0;
+            for (auto& [r, faces] : comps) {
+                const std::size_t before = faces.size();
+                if (!sheetWalls(faces)) {
+                    ok = false;
+                    break;
+                }
+                walls += faces.size() - before;
+            }
+            if (!ok)
+                comps.clear();
+            else
+                stats.sheetWalls += walls;
+        }
+        if (comps.empty()) comps = components(false);
         for (auto& [r, faces] : comps) {
             (void)r;
             bool fluid = false;
@@ -755,6 +947,9 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     }
 
     // Faces.
+    // A wall's patch: that of the nearest triangle near its leaf, solid
+    // surfaces first. A sheet wall takes the triangle of the nearest sheet
+    // pair whose normal points into its cell.
     auto wallPatch = [&](const std::vector<label>& v, std::size_t leaf) -> label {
         D3 c{0, 0, 0};
         for (label p : v) c = add(c, points[static_cast<std::size_t>(p)]);
@@ -762,16 +957,43 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         grid.query(tree.lower(leaf), tree.upper(leaf), hits);
         double best = std::numeric_limits<double>::max();
         label patch = 6;
+        for (int pass = 0; pass < 2 && best == std::numeric_limits<double>::max(); ++pass)
+            for (int t : hits) {
+                const Triangle& tr = tris[static_cast<std::size_t>(t)];
+                if (pass == 0 && tr.twin >= 0) continue;
+                const D3 q = closestOnTriangle(c, tr.p[0], tr.p[1], tr.p[2]);
+                const double d2 = dot(sub(q, c), sub(q, c));
+                if (d2 < best) {
+                    best = d2;
+                    patch = tr.patch;
+                }
+            }
+        return patch;
+    };
+    auto sheetPatch = [&](const std::vector<label>& v, std::size_t leaf) -> label {
+        D3 c{0, 0, 0}, n{0, 0, 0};
+        for (label p : v) c = add(c, points[static_cast<std::size_t>(p)]);
+        c = mul(1.0 / static_cast<double>(v.size()), c);
+        for (std::size_t k = 0; k < v.size(); ++k)
+            n = add(n, cross(sub(points[static_cast<std::size_t>(v[k])], c),
+                             sub(points[static_cast<std::size_t>(v[(k + 1) % v.size()])], c)));
+        grid.query(tree.lower(leaf), tree.upper(leaf), hits);
+        double best = std::numeric_limits<double>::max();
+        int tBest = -1;
         for (int t : hits) {
             const Triangle& tr = tris[static_cast<std::size_t>(t)];
+            if (tr.twin < 0) continue;
             const D3 q = closestOnTriangle(c, tr.p[0], tr.p[1], tr.p[2]);
             const double d2 = dot(sub(q, c), sub(q, c));
             if (d2 < best) {
                 best = d2;
-                patch = tr.patch;
+                tBest = t;
             }
         }
-        return patch;
+        if (tBest < 0) return wallPatch(v, leaf);
+        const Triangle& tr = tris[static_cast<std::size_t>(tBest)];
+        // The wall's normal points out of its cell, into the sheet.
+        return dot(tr.normal, n) < 0 ? tr.patch : tris[static_cast<std::size_t>(tr.twin)].patch;
     };
     struct OutFace {
         std::vector<label> v;
@@ -783,7 +1005,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         if (nc < 0) continue;
         for (const CellFace& f : cellFaces[static_cast<std::size_t>(c)]) {
             if (f.wall) {
-                out.push_back({f.v, nc, -1, wallPatch(f.v, f.leaf)});
+                out.push_back({f.v, nc, -1, f.sheet ? sheetPatch(f.v, f.leaf) : wallPatch(f.v, f.leaf)});
                 ++stats.wallFaces;
                 continue;
             }
@@ -1391,6 +1613,35 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
             surfaceTris[name] = {first, tris.size()};
             std::cout << "Surface " << name << ": " << s.faces.size() << " triangles, " << nRegions << " region(s)\n";
         }
+        // Thin sheets: triangles with a coincident reversed duplicate.
+        std::vector<char> sheetPatchFlag(patchNames.size(), 0);
+        {
+            std::map<std::array<D3, 3>, std::vector<int>> byCorners;
+            for (std::size_t t = 0; t < tris.size(); ++t) {
+                std::array<D3, 3> k{tris[t].p[0], tris[t].p[1], tris[t].p[2]};
+                std::sort(k.begin(), k.end());
+                byCorners[k].push_back(static_cast<int>(t));
+            }
+            std::size_t nSheet = 0;
+            for (const auto& [k, ts] : byCorners) {
+                (void)k;
+                if (ts.size() != 2) continue;
+                Triangle& a = tris[static_cast<std::size_t>(ts[0])];
+                Triangle& b = tris[static_cast<std::size_t>(ts[1])];
+                if (dot(a.normal, b.normal) >= 0) continue;
+                a.twin = ts[1];
+                b.twin = ts[0];
+                sheetPatchFlag[static_cast<std::size_t>(a.patch)] = 1;
+                sheetPatchFlag[static_cast<std::size_t>(b.patch)] = 1;
+                ++nSheet;
+            }
+            if (nSheet) {
+                std::size_t nPatches = 0;
+                for (char f : sheetPatchFlag) nPatches += f != 0;
+                std::cout << "Thin sheets: " << nSheet << " double-sided triangles on " << nPatches
+                          << " patches, meshed with fluid on both sides\n";
+            }
+        }
         if (const io::Dictionary* rb = refinement.findDict("regions"))
             for (const io::Entry* e : rb->entries()) {
                 if (!e->isDict()) continue;
@@ -1433,6 +1684,14 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
                 if (n > 0) nLayers = n;
             }
             ls.nLayers = std::max(nLayers, 1);
+            // Sheet walls get no layers (both sides would need them).
+            std::size_t nSheetPatches = 0;
+            for (std::size_t p = 0; p < layered.size(); ++p)
+                if (layered[p] && sheetPatchFlag[p]) {
+                    layered[p] = 0;
+                    ++nSheetPatches;
+                }
+            if (nSheetPatches) std::cout << "Layers: none on " << nSheetPatches << " patches with thin sheets\n";
             if (controls) {
                 ls.expansionRatio = controls->getOrDefault<double>("expansionRatio", ls.expansionRatio);
                 ls.finalLayerThickness = controls->getOrDefault<double>("finalLayerThickness", ls.finalLayerThickness);
@@ -1614,6 +1873,9 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
             if (st.pockets) std::cout << ", " << st.pockets << " uncut cubes kept behind the surfaces";
             if (st.splitWalls) std::cout << ", " << st.splitWalls << " folded wall faces split";
             if (st.unmatched) std::cout << ", " << st.unmatched << " unmatched faces made walls";
+            if (st.sheetWalls)
+                std::cout << ", " << st.sheetWalls << " thin-sheet wall faces (" << st.sheetSnapped
+                          << " points snapped to sheets)";
             std::cout << "\n";
         } else {
             std::vector<long> cellOfLeaf;
