@@ -1710,8 +1710,29 @@ updated unless its name is in `oversetInterpolationSuppressed`; the Courant
 number sums are interpolated at acceptors). Not supported yet, and refused
 by name: `trackingInverseDistance`,
 turbulence models other than `kEpsilon`, `correctPhi`, `massFluxInterpolation`,
-`moveMeshOuterCorrectors`, `oversetInterpolationRequired`, and coupled
-patches (cyclic, AMI, processor) on overset meshes.
+`moveMeshOuterCorrectors`, `oversetInterpolationRequired`, and cyclic
+and AMI patches on overset meshes.
+
+Decomposed runs (`-parallel`, after decomposePar) work with every overset
+solver. Each processor reads the undecomposed mesh next to the processor
+directories (`constant/polyMesh`) and decomposePar's `*ProcAddressing`
+files, gathers the moved points and builds the stencil on the whole mesh,
+so the cell types and weights are those of the serial run. Donors on other
+processors are exchanged before each interpolation, and they couple the
+matrix rows of their acceptors as one-sided processor interfaces (as
+OpenFOAM's stencil interfaces): a decomposed run matches the serial run to
+round-off, and the "Overset analysis" lines count the interpolated cells by
+where their donors are, as OpenFOAM's do. OpenFOAM v1912's own decomposed
+runs do not always match its serial ones: simpleRotor on 2 processors does
+(1e-11, and VelaCFD's matches it), but on 4 processors it leaves the serial
+run at the rotor angle where 8 interpolated cells first have all their
+donors on other processors (1e-5 in p), and its cellVolumeWeight cases
+(twoSimpleRotors, overLaplacianDyMFoam heatTransfer) differ by 1e-3.
+Overset patches are written with `type overset` for every field (a motion
+field's `cellMotion` names `patchType overset`), as reconstructPar
+requires. The tutorials' `0.orig` has no values on the overset patches,
+which decomposePar needs: copy it to `0` before subsetMesh, which writes
+them.
 
 With `kEpsilon`, k, epsilon and nut (and their old-time values) are
 interpolated with U and p at every mesh update, as OpenFOAM interpolates

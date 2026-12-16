@@ -751,9 +751,19 @@ FluxSummary::FluxSummary(Host& host, std::string name, const io::Dictionary& dic
         }
         ts.expectPunct(')');
         for (std::size_t k = 0; k < names.size(); ++k) zones.push_back({names[k], &dirs[k]});
+    } else if (mode == "functionObjectSurface" || mode == "surface") {
+        // Surfaces kept by a surfaces function object (store true): the
+        // flux is the sampled phi (a vector field) dotted with the face
+        // area vectors, unflipped (OpenFOAM v1912 surface mode). The
+        // surfaces are looked up at the first write.
+        surfaceMode_ = true;
+        surfaceNames_ = dict.get<std::vector<std::string>>("surfaces");
+        phiName_ = dict.getOrDefault<std::string>("phi", "phi");
+        dict.findEntry("tolerance");
+        return;
     } else {
-        io::refuse("functionObjects",
-                   dict.path() + ": fluxSummary mode " + mode + " is not supported (faceZone, faceZoneAndDirection)");
+        io::refuse("functionObjects", dict.path() + ": fluxSummary mode " + mode +
+                                          " is not supported (faceZone, faceZoneAndDirection, functionObjectSurface)");
     }
     const std::string file = dict.sourceName(), scope = "functions/" + name_;
     const MeshGeometry& geo = host.context().mesh().hostGeometry();
@@ -794,7 +804,74 @@ FluxSummary::FluxSummary(Host& host, std::string name, const io::Dictionary& dic
 
 void FluxSummary::execute() {}
 
+void FluxSummary::writeSurfaces() {
+    std::ostream& log = host_.log();
+    if (!surfacesReady_) {
+        for (const std::string& n : surfaceNames_) {
+            const auto it = host_.functionObjectSurfaces.find(n);
+            if (it == host_.functionObjectSurfaces.end())
+                throw std::runtime_error("function object " + name_ + ": unable to find surface " + n +
+                                         " (a surfaces function object before this one with store true keeps it)");
+            Zone z;
+            z.name = n;
+            z.faces = it->second.cells;
+            z.Sf = it->second.Sf;
+            double area = 0;
+            for (const Vec3& a : z.Sf) area += static_cast<double>(mag(a));
+            z.area = parallel::sum(static_cast<scalar>(area));
+            zones_.push_back(std::move(z));
+        }
+        surfacesReady_ = true;
+        if (log_) {
+            log << "fluxSummary " << name_ << " output:\n";
+            for (const Zone& z : zones_) log << "    Surface: " << z.name << ", area: " << host_.num(z.area) << "\n";
+            log << "\n\n";
+        }
+    }
+    const fv::volVectorField* phi = vectorField(phiName_);
+    if (!phi) throw std::runtime_error("function object " + name_ + ": field " + phiName_ + " not found");
+    const std::vector<Vec3> cells = phi->internalToHost();
+    const char* kind = host_.compressible() ? " mass" : " volumetric";
+    if (log_)
+        for (std::size_t k = 0; k < zones_.size(); ++k) log << "fluxSummary " << name_ << kind << " write:\n";
+    for (Zone& z : zones_) {
+        scalar sums[2] = {0, 0};  // positive, negative
+        for (std::size_t k = 0; k < z.faces.size(); ++k) {
+            const scalar q = dot(cells[static_cast<std::size_t>(z.faces[k])], z.Sf[k]);
+            if (q > 0)
+                sums[0] += q;
+            else
+                sums[1] += q;
+        }
+        if (parallel::nRanks() > 1) parallel::sum(sums, 2);
+        const double s = scaleFactor_;
+        const double pos = s * sums[0], neg = s * sums[1], net = pos + neg, abs = pos - neg;
+        if (log_) {
+            log << "    surface " << z.name << ":\n        positive : " << host_.num(pos)
+                << "\n        negative : " << host_.num(neg) << "\n        net      : " << host_.num(net)
+                << "\n        absolute : " << host_.num(abs) << "\n\n";
+        }
+        DatFile& f = file(z.name);
+        if (!z.headerWritten) {
+            f.header("Flux summary");
+            f.headerValue("Surface", z.name);
+            f.headerValue("Total area", f.fmt(static_cast<double>(z.area)));
+            f.headerValue("Scale factor", f.fmt(s));
+            f.columnsUnpadded({"positive", "negative", "net", "absolute"});
+            z.headerWritten = true;
+        }
+        f.os() << f.fmt(host_.time());
+        f << pos << neg << net << abs;
+        f.endRow();
+    }
+    if (log_) log << "\n";
+}
+
 void FluxSummary::write() {
+    if (surfaceMode_) {
+        writeSurfaces();
+        return;
+    }
     const std::vector<scalar> phi = host_.phi().values().toHost();
     std::ostream& log = host_.log();
     if (log_) {

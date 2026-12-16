@@ -17,6 +17,7 @@
 #include <set>
 #include <type_traits>
 
+#include "../utilities/tri_surface_io.hpp"
 #include "point_interpolation.hpp"
 #include "types.hpp"
 #include "vela/core/exec.hpp"
@@ -849,6 +850,7 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
     // moved, so sampling at execute times changes nothing; fields made by other function objects are never
     // removed (they are recomputed when those run).
     dict.findEntry("sampleOnExecute");
+    dict.findEntry("verbose");  // log detail only
     dict.findEntry("removeFieldsOnExecute");
     // surfaces is a list ( <name> { ... } ... ) or, as in the v1912
     // tutorials, a dictionary { <name> { ... } ... }.
@@ -1079,6 +1081,10 @@ void Surfaces::build() {
             surfaces_.push_back(std::move(s));
             continue;
         }
+        if (type == "sampledTriSurfaceMesh" || type == "triSurfaceMesh") {
+            buildTriSurface(e->keyword(), d);
+            continue;
+        }
         if (type != "patch") {
             io::notices().ignored(
                 file, scope + "/surfaces/" + e->keyword(),
@@ -1141,6 +1147,170 @@ void Surfaces::build() {
         s.faces.assign(faces);
         surfaces_.push_back(std::move(s));
     }
+}
+
+// sampledTriSurfaceMesh (OpenFOAM v1912): a triangulated surface read from
+// constant/triSurface, each triangle sampled with the cell nearest to its
+// centre (source cells: nearest cell centre; insideCells: the cell holding
+// the centre, triangles outside the mesh left out). Faces are sorted by
+// region; the values are the cell values (interpolate false).
+void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d) {
+    Host& host = host_;
+    const std::string source = d.getOrDefault<std::string>("source", "insideCells");
+    if (source != "cells" && source != "insideCells") {
+        io::refuse("functionObjects",
+                   d.path() + ": sampledTriSurfaceMesh source " + source + " is not implemented (cells, insideCells)");
+    }
+    if (parallel::nRanks() > 1) io::refuse("functionObjects", d.path() + ": sampledTriSurfaceMesh in decomposed runs");
+    if (d.getOrDefault<bool>("interpolate", false))
+        io::refuse("functionObjects", d.path() + ": sampledTriSurfaceMesh with interpolate true");
+    const std::string surf = d.get<std::string>("surface");
+    namespace fs = std::filesystem;
+    const fs::path path = fs::path(host.caseRef().constantDir()) / "triSurface" / surf;
+    if (!fs::exists(path)) throw std::runtime_error(d.path() + ": surface file " + path.string() + " not found");
+    const std::string raw = io::readFileContents(path.string());
+    const std::string ext = path.extension().string();
+    utilities::TriSurfaceData t;
+    if (ext == ".stl")
+        t = utilities::readStlSurface(raw, path.string(), "functionObjects");
+    else if (ext == ".obj")
+        t = utilities::readObjSurface(raw, path.string(), "functionObjects");
+    else
+        io::refuse("functionObjects", d.path() + ": surface format " + ext + " (stl and obj are supported)");
+    const auto pt = [&](int i) {
+        const auto& q = t.points[static_cast<std::size_t>(i)];
+        return Vec3{static_cast<scalar>(q[0]), static_cast<scalar>(q[1]), static_cast<scalar>(q[2])};
+    };
+    const std::size_t nTri = t.faces.size();
+    std::vector<Vec3> fc(nTri);
+    for (std::size_t k = 0; k < nTri; ++k) {
+        const auto& f = t.faces[k];
+        double c[3] = {0, 0, 0};
+        for (int v = 0; v < 3; ++v)
+            for (int j = 0; j < 3; ++j) c[j] += t.points[static_cast<std::size_t>(f[v])][static_cast<std::size_t>(j)];
+        fc[k] = Vec3{static_cast<scalar>(c[0] / 3), static_cast<scalar>(c[1] / 3), static_cast<scalar>(c[2] / 3)};
+    }
+    std::vector<label> cellOf(nTri, -1);
+    if (source == "cells") {
+        // v1912 searches an octree holding only the cells whose bounding
+        // box overlaps the surface's (intersected with the mesh's, grown by
+        // half its span each way and inflated by 1e-6 of its diagonal):
+        // the nearest centre among those cells.
+        const PolyMesh& mesh = host.polyMesh();
+        const auto lo = [](Vec3& a, const Vec3& b) {
+            a = Vec3{std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)};
+        };
+        const auto hi = [](Vec3& a, const Vec3& b) {
+            a = Vec3{std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)};
+        };
+        const scalar big = std::numeric_limits<scalar>::max();
+        Vec3 sMin{big, big, big}, sMax{-big, -big, -big};
+        for (const auto& f : t.faces)
+            for (int v = 0; v < 3; ++v) {
+                lo(sMin, pt(f[v]));
+                hi(sMax, pt(f[v]));
+            }
+        Vec3 mMin{big, big, big}, mMax{-big, -big, -big};
+        for (const Vec3& p : mesh.points) {
+            lo(mMin, p);
+            hi(mMax, p);
+        }
+        Vec3 bMin = sMin, bMax = sMax;
+        hi(bMin, mMin);
+        lo(bMax, mMax);
+        if (bMin.x <= bMax.x && bMin.y <= bMax.y && bMin.z <= bMax.z) {
+            const Vec3 span = bMax - bMin;
+            bMin = bMin - span * scalar(0.5);
+            bMax = bMax + span * scalar(0.5);
+            const scalar e = scalar(1e-6) * mag(bMax - bMin);
+            bMin = bMin - Vec3{e, e, e};
+            bMax = bMax + Vec3{e, e, e};
+        } else {
+            // No overlap: a tiny box at the middle of the mesh (v1912).
+            const Vec3 span = mMax - mMin;
+            bMin = mMin + span * scalar(0.5 - 1e-6);
+            bMax = mMax - span * scalar(0.5 - 1e-6);
+        }
+        const label nCells = mesh.nCells;
+        std::vector<Vec3> cMin(static_cast<std::size_t>(nCells), Vec3{big, big, big}),
+            cMax(static_cast<std::size_t>(nCells), Vec3{-big, -big, -big});
+        for (label f = 0; f < mesh.nFaces(); ++f) {
+            const label* v = mesh.face(f);
+            const label o = mesh.owner[static_cast<std::size_t>(f)];
+            const label n = f < mesh.nInternalFaces() ? mesh.neighbour[static_cast<std::size_t>(f)] : -1;
+            for (label i = 0; i < mesh.faceSize(f); ++i) {
+                const Vec3& p = mesh.points[static_cast<std::size_t>(v[i])];
+                lo(cMin[static_cast<std::size_t>(o)], p);
+                hi(cMax[static_cast<std::size_t>(o)], p);
+                if (n >= 0) {
+                    lo(cMin[static_cast<std::size_t>(n)], p);
+                    hi(cMax[static_cast<std::size_t>(n)], p);
+                }
+            }
+        }
+        std::vector<label> candidates;
+        for (label c = 0; c < nCells; ++c) {
+            const Vec3 &a = cMin[static_cast<std::size_t>(c)], &b = cMax[static_cast<std::size_t>(c)];
+            if (b.x >= bMin.x && a.x <= bMax.x && b.y >= bMin.y && a.y <= bMax.y && b.z >= bMin.z && a.z <= bMax.z)
+                candidates.push_back(c);
+        }
+        // PolyMesh cell numbering is the FvMesh one for serial meshes.
+        const std::vector<Vec3>& cc = host.context().mesh().hostGeometry().cellCentres;
+        const long long nCand = static_cast<long long>(candidates.size());
+#pragma omp parallel for schedule(static)
+        for (long long k = 0; k < static_cast<long long>(nTri); ++k) {
+            double best = std::numeric_limits<double>::max();
+            label bc = -1;
+            for (long long j = 0; j < nCand; ++j) {
+                const label c = candidates[static_cast<std::size_t>(j)];
+                const Vec3 r = fc[static_cast<std::size_t>(k)] - cc[static_cast<std::size_t>(c)];
+                const double d2 = static_cast<double>(dot(r, r));
+                if (d2 < best) {
+                    best = d2;
+                    bc = c;
+                }
+            }
+            cellOf[static_cast<std::size_t>(k)] = bc;
+        }
+    } else {
+        const std::vector<label> found = findCells(host, fc);
+        for (std::size_t k = 0; k < nTri; ++k) cellOf[k] = found[k] >= 0 ? found[k] : -1;
+    }
+    // Kept triangles, stably sorted by region.
+    std::vector<std::size_t> order;
+    for (std::size_t k = 0; k < nTri; ++k)
+        if (cellOf[k] >= 0) order.push_back(k);
+    std::stable_sort(order.begin(), order.end(),
+                     [&](std::size_t a, std::size_t b) { return t.region[a] < t.region[b]; });
+    Surface s;
+    s.name = name;
+    s.onCells = true;
+    std::vector<label> cells;
+    std::vector<label> local(t.points.size(), -1);
+    Host::StoredSurface st;
+    for (std::size_t k : order) {
+        const auto& f = t.faces[k];
+        cells.push_back(cellOf[k]);
+        s.centres.push_back(fc[k]);
+        for (int v = 0; v < 3; ++v) {
+            label& l = local[static_cast<std::size_t>(f[v])];
+            if (l < 0) {
+                l = static_cast<label>(s.geomPoints.size());
+                s.geomPoints.push_back(pt(f[v]));
+            }
+            s.conn.push_back(l);
+        }
+        s.offsets.push_back(static_cast<label>(s.conn.size()));
+        // triFace::areaNormal: half the cross product of the edges from the
+        // first point.
+        const Vec3 a = pt(f[0]), b = pt(f[1]), c = pt(f[2]);
+        st.Sf.push_back(cross(b - a, c - a) * scalar(0.5));
+    }
+    st.cells = cells;
+    st.nFaces = static_cast<long long>(cells.size());
+    s.faces.assign(cells);
+    if (d.getOrDefault<bool>("store", false)) host.functionObjectSurfaces[name_ + "." + name] = std::move(st);
+    surfaces_.push_back(std::move(s));
 }
 
 namespace {
