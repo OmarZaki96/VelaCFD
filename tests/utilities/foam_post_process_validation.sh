@@ -35,12 +35,15 @@ REF="$HERE/data/foamPostProcess"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 CASES="box3d slab2d"
-FUNCS="setsCell setsCellPoint setsTensor setsMissing"
+FUNCS="setsCell setsCellPoint setsCellPointFace setsTensor setsMissing"
 rm -rf "$WORK/cases"
 python3 "$HERE/make_post_process_cases.py" "$WORK/cases"
 
 outputs() {  # case dir -> postProcessing files, relative
     (cd "$1" && find postProcessing -type f | sort)
+}
+refPath() {  # case, postProcessing/<path> -> stored file (files/<path>.gz: git ignores postProcessing/)
+    echo "$REF/$1/files/${2#postProcessing/}.gz"
 }
 logBody() {  # log -> from "Create time" on
     sed -n '/^Create time/,$p' | grep -av '^ExecutionTime'
@@ -57,8 +60,9 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
             logBody < "$WORK/cases/$c/log.$fn" | gzip -9n > "$REF/$c/log.$fn.gz"
         done
         for f in $(outputs "$WORK/cases/$c"); do
-            mkdir -p "$REF/$c/$(dirname "$f")"
-            gzip -9n < "$WORK/cases/$c/$f" > "$REF/$c/$f.gz"
+            r=$(refPath "$c" "$f")
+            mkdir -p "$(dirname "$r")"
+            gzip -9n < "$WORK/cases/$c/$f" > "$r"
         done
     done
     echo "reference written to $REF"
@@ -67,13 +71,13 @@ fi
 
 compare() {  # reference case, case dir, functions -> 0 when every output matches
     local r=0 f fn
-    for f in $( (cd "$REF/$1" && find postProcessing -name '*.gz' | sed 's/\.gz$//'; outputs "$2") | sort -u); do
+    for f in $( (cd "$REF/$1/files" && find . -name '*.gz' | sed 's|^\./|postProcessing/|; s/\.gz$//'; outputs "$2") | sort -u); do
         local func=${f#postProcessing/}; func=${func%%/*}
         case " $3 " in *" $func "*) ;; *) continue ;; esac
-        if [ ! -f "$REF/$1/$f.gz" ]; then echo "  $f written (OpenFOAM 13 writes none)"; r=1; continue; fi
+        if [ ! -f "$(refPath "$1" "$f")" ]; then echo "  $f written (OpenFOAM 13 writes none)"; r=1; continue; fi
         if [ ! -f "$2/$f" ]; then echo "  $f missing"; r=1; continue; fi
-        if ! cmp -s <(gunzip -c "$REF/$1/$f.gz") "$2/$f"; then
-            echo "  $f differs:"; diff <(gunzip -c "$REF/$1/$f.gz") "$2/$f" | head -4 || true
+        if ! cmp -s <(gunzip -c "$(refPath "$1" "$f")") "$2/$f"; then
+            echo "  $f differs:"; diff <(gunzip -c "$(refPath "$1" "$f")") "$2/$f" | head -4 || true
             r=1
         fi
     done

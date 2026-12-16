@@ -801,6 +801,20 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
         checkNotices();
 
         bool groupsChecked = false;
+        static const std::vector<std::string> uniformClasses = {
+            "uniformDimensionedScalarField", "uniformDimensionedVectorField",
+            "uniformDimensionedSphericalTensorField", "uniformDimensionedSymmTensorField",
+            "uniformDimensionedTensorField"};
+        std::vector<std::pair<std::string, std::string>> constantFiles;  // name, class
+        if (foundation) {
+            std::error_code ec;
+            const fs::path cdir = fs::path(host.caseRef().dir()) / "constant" / host.caseRef().region();
+            for (const auto& e : fs::directory_iterator(cdir, ec))
+                if (e.is_regular_file(ec)) {
+                    const std::string c = fieldClass(e.path().string());
+                    if (c.rfind("uniformDimensioned", 0) == 0) constantFiles.emplace_back(e.path().filename().string(), c);
+                }
+        }
         for (std::size_t i = 0; i < times.size(); ++i) {
             const io::TimeDir& t = times[i];
             host.setTime(t, static_cast<long long>(i));
@@ -825,6 +839,22 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
                 host.load(name, c);
             }
             if (!cls.empty()) std::cout << "\n";
+            // OpenFOAM 13 then reads the uniform dimensioned fields of
+            // constant/ (g, pRef, ...): a line for each class it has.
+            if (foundation) {
+                for (const std::string& ucls : uniformClasses) {
+                    bool have = false;
+                    for (const auto& [name, c] : constantFiles) {
+                        if (c != ucls) continue;
+                        have = true;
+                        for (const Filter& f : required)
+                            if (f.matches(name))
+                                io::refuse("foamPostProcess", "reading the uniform field " + name +
+                                                                  " (OpenFOAM 13 reads it; VelaCFD does not)");
+                    }
+                    if (have) std::cout << "\n";
+                }
+            }
             std::cout << "\nExecuting functionObjects\n";
             if (!missingNow.empty()) {
                 const std::string who = "    functionObjects::" + singleType + " " + singleName;

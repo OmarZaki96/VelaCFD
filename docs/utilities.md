@@ -1608,12 +1608,13 @@ The `sets` function object is OpenFOAM 13's: `lineUniform`, `lineFace`,
 `midPoint` and `midPointAndFace` are errors in OpenFOAM 13), tracked through
 the cells' tetrahedra as OpenFOAM 13's sampledSetParticle does (segments
 where a line leaves and re-enters the mesh); `axis` x, y, z, xyz, distance
-or default (distance and x y z); `interpolationScheme` cell or cellPoint
+or default (distance and x y z); `interpolationScheme` cell, cellPoint
 (OpenFOAM 13's point weights and point constraints on symmetryPlane
-patches); `setFormat raw` (one `<set>.xy` file per set and time, columns
+patches) or cellPointFace; `setFormat raw` (one `<set>.xy` file per set and time, columns
 in the order of `fields`). A missing field is warned about and left out.
 
-Refused: other set types and formats, cellPointFace, tensor fields,
+Refused: other set types and formats, tensor fields, uniform
+dimensioned fields,
 symmTensor fields with cellPoint next to constrained patches, vector
 fields with cellPoint next to symmetry, wedge, cyclic or processor
 patches, and decomposed cases.
@@ -1625,7 +1626,8 @@ lines starting on and outside the boundary and a missing field, against
 stored OpenFOAM 13 output (files and logs identical); a must-fail control
 changes a line's point count. OpenFOAM 13 tutorials give identical files
 and logs: plateHole (`-func graphUniform`, every time), shockTube
-(`-func sample`), diffuserIntake (`graphFace(...)`) and roomResidenceTime
+(`-func sample`), buoyantCavity (`-func sample`, cellPointFace),
+diffuserIntake (`graphFace(...)`) and roomResidenceTime
 (`patchFlowRate(...)`).
 
 ## surfaceCheck

@@ -1023,6 +1023,153 @@ CellPointInterpolation::Weights cellPointWeight(const SampleMesh& sm, const Vec3
     return w;
 }
 
+// ------------------------------------------------------------ cellPointFace
+
+// OpenFOAM 13's interpolationCellPointFace for one sample: the tet (cell
+// centre, face centre, two face points) holding a point inside a cell,
+// with "barycentric" weights from the distances to the tet faces, or, for a
+// point on a face, the triangle (face centre, two face points).
+struct CellPointFaceWeight {
+    int mode = 0;  // 0: tet, 1: face triangle, 2: the face value only
+    label p[2] = {-1, -1};
+    label face = -1;  // the face whose value is used
+    double phi[4] = {0, 0, 0, 0};
+};
+
+// findTet on face nFace (interpolationCellPointFace::findTet).
+bool cpfFindTet(const SampleMesh& sm, const Vec3& x, label nFace, Vec3 tp[4], label cand[2], label lab[2],
+                double phi[4], double phiCand[4], label& closestFace, double& minDistance) {
+    bool found = false;
+    const label n = sm.mesh.faceSize(nFace);
+    const label* fp = sm.mesh.face(nFace);
+    tp[2] = sm.geo.faceCentres[static_cast<std::size_t>(nFace)];
+    for (label pi = 0; pi < n && !found; ++pi) {
+        lab[0] = fp[pi];
+        lab[1] = fp[(pi + 1) % n];
+        tp[0] = sm.mesh.points[static_cast<std::size_t>(lab[0])];
+        tp[1] = sm.mesh.points[static_cast<std::size_t>(lab[1])];
+        bool inside = true;
+        double dist = 0.0;
+        for (int k = 0; k < 4; ++k) {
+            const int p1 = (k + 1) % 4, p2 = (k + 2) % 4, p3 = (k + 3) % 4;
+            const Vec3 ref = tp[p1];
+            Vec3 nrm = lg::crossOF(tp[p3] - tp[p1], tp[p2] - tp[p1]);
+            nrm /= std::sqrt(lg::dotOF(nrm, nrm));
+            if (lg::dotOF(tp[k] - ref, nrm) < 0) nrm = -nrm;
+            const Vec3 v1 = x - ref + kSmall * nrm;
+            inside = inside && lg::dotOF(v1, nrm) >= 0;
+            const double len = lg::dotOF(x - ref, nrm);
+            const double maxLen = std::max(kVSmall, static_cast<double>(lg::dotOF(tp[k] - ref, nrm)));
+            phi[k] = len / maxLen;
+            dist += phi[k];
+        }
+        if (!inside && std::abs(dist - 1.0) < minDistance) {
+            minDistance = std::abs(dist - 1.0);
+            closestFace = nFace;
+            for (int i = 0; i < 4; ++i) phiCand[i] = phi[i];
+            cand[0] = lab[0];
+            cand[1] = lab[1];
+        }
+        found = inside;
+    }
+    if (found) closestFace = nFace;
+    return found;
+}
+
+CellPointFaceWeight cellPointFaceWeight(const SampleMesh& sm, const Vec3& x, label cell, label face) {
+    CellPointFaceWeight w;
+    if (face >= 0) {
+        // findTriangle.
+        const label n = sm.mesh.faceSize(face);
+        const label* fp = sm.mesh.face(face);
+        Vec3 tp[3];
+        tp[2] = sm.geo.faceCentres[static_cast<std::size_t>(face)];
+        w.face = face;
+        for (label pi = 0; pi < n; ++pi) {
+            const label a = fp[pi], b = fp[(pi + 1) % n];
+            tp[0] = sm.mesh.points[static_cast<std::size_t>(a)];
+            tp[1] = sm.mesh.points[static_cast<std::size_t>(b)];
+            const Vec3 fc = (tp[0] + tp[1] + tp[2]) / scalar(3.0);
+            const Vec3 newPos = x + kSmall * (fc - x);
+            Vec3 edge[3], nrm[3];
+            for (int i = 0; i < 3; ++i) edge[i] = tp[(i + 2) % 3] - tp[(i + 1) % 3];
+            const Vec3 triN = lg::crossOF(edge[1], edge[2]);
+            for (int i = 0; i < 3; ++i) {
+                nrm[i] = lg::crossOF(triN, edge[i]);
+                nrm[i] /= std::sqrt(lg::dotOF(nrm[i], nrm[i])) + kVSmall;
+            }
+            bool inside = true;
+            for (int i = 0; i < 3; ++i) inside = inside && lg::dotOF(newPos - tp[(i + 1) % 3], edge[i]) >= 0;
+            if (inside) {
+                for (int i = 0; i < 3; ++i) {
+                    const int ip = (i + 1) % 3;
+                    const double phiMax = std::max(kVSmall, static_cast<double>(lg::dotOF(nrm[i], edge[ip])));
+                    w.phi[i] = lg::dotOF(x - tp[ip], nrm[i]) / phiMax;
+                }
+                w.mode = 1;
+                w.p[0] = a;
+                w.p[1] = b;
+                return w;
+            }
+        }
+        w.mode = 2;
+        return w;
+    }
+    const Vec3 cc = sm.v.cellCentres[cell];
+    const Vec3 proj = x - cc;
+    Vec3 tp[4];
+    tp[3] = cc;
+    label cand[2] = {-1, -1}, lab[2] = {-1, -1};
+    double phi[4], phiCand[4] = {0, 0, 0, 0};
+    label closestFace = -1;
+    double minDistance = kGreat;
+    const auto& co = sm.tm->cellOffsets();
+    const auto& cf = sm.tm->cellFaces();
+    const label k0 = co[static_cast<std::size_t>(cell)], k1 = co[static_cast<std::size_t>(cell) + 1];
+    for (label k = k0; k < k1; ++k) {
+        const label f = cf[static_cast<std::size_t>(k)];
+        Vec3 nrm = sm.geo.faceAreas[static_cast<std::size_t>(f)];
+        nrm /= std::sqrt(lg::dotOF(nrm, nrm));
+        const double num = lg::dotOF(sm.geo.faceCentres[static_cast<std::size_t>(f)] - cc, nrm);
+        const double den = lg::dotOF(proj, nrm);
+        if (std::abs(den) > kSmall) {
+            const Vec3 ip = cc + static_cast<scalar>(num / den) * proj;
+            const double d = std::sqrt(lg::dotOF(x - ip, x - ip));
+            if (d < minDistance) {
+                closestFace = f;
+                minDistance = d;
+            }
+        }
+    }
+    bool found = false;
+    minDistance = kGreat;
+    if (closestFace != -1)
+        found = cpfFindTet(sm, x, closestFace, tp, cand, lab, phi, phiCand, closestFace, minDistance);
+    auto takeCandidate = [&] {
+        found = true;
+        for (int i = 0; i < 4; ++i) phi[i] = phiCand[i];
+        lab[0] = cand[0];
+        lab[1] = cand[1];
+    };
+    if (!found && minDistance < 1.0e-5) takeCandidate();
+    if (!found) {
+        minDistance = kGreat;
+        for (label k = k0; k < k1 && !found; ++k)
+            found = cpfFindTet(sm, x, cf[static_cast<std::size_t>(k)], tp, cand, lab, phi, phiCand, closestFace,
+                               minDistance);
+    }
+    if (!found && minDistance < 1.0e-3) takeCandidate();
+    if (!found)
+        refuse("cellPointFace: the search failed at a sample point (OpenFOAM 13 reports it and uses the "
+                "nearest face value)");
+    w.mode = 0;
+    w.face = closestFace;
+    w.p[0] = lab[0];
+    w.p[1] = lab[1];
+    for (int i = 0; i < 4; ++i) w.phi[i] = std::max(0.0, std::min(1.0, phi[i]));
+    return w;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------- SetsOF13
@@ -1032,8 +1179,8 @@ SetsOF13::SetsOF13(Host& host, std::string name, const io::Dictionary& dict)
     if (parallel::nRanks() > 1) refuse("OpenFOAM 13 sets in decomposed runs are not implemented");
     fields_ = dict.get<std::vector<std::string>>("fields");
     interp_ = dict.get<std::string>("interpolationScheme");
-    if (interp_ != "cell" && interp_ != "cellPoint")
-        refuse("interpolationScheme " + interp_ + " (cell and cellPoint are implemented)");
+    if (interp_ != "cell" && interp_ != "cellPoint" && interp_ != "cellPointFace")
+        refuse("interpolationScheme " + interp_ + " (cell, cellPoint and cellPointFace are implemented)");
     const std::string format = dict.get<std::string>("setFormat");
     if (format != "raw") refuse("setFormat " + format + " (raw is implemented)");
     for (const char* k : {"writeFormat", "writeCompression"})
@@ -1094,11 +1241,45 @@ void SetsOF13::write() {
         std::string name;
         std::vector<std::string> cmpts;
         std::vector<std::vector<scalar>> cells, points;  // per component
+        std::vector<std::vector<scalar>> faces;          // cellPointFace: per poly face
     };
     std::vector<Field> fields;
     const auto& reg = host_.context().registry();
     std::unique_ptr<PointInterp13> cp;
-    if (interp_ == "cellPoint") cp = std::make_unique<PointInterp13>(sm);
+    const bool cpf = interp_ == "cellPointFace";
+    if (interp_ == "cellPoint" || cpf) cp = std::make_unique<PointInterp13>(sm);
+    // cellPointFace: face values by linear interpolation with OpenFOAM 13's
+    // weights (surfaceInterpolation::makeWeights), boundary values on the
+    // boundary faces.
+    std::vector<double> lambda;
+    std::vector<char> emptyFace;
+    if (cpf) {
+        const PolyMesh& pm = host_.polyMesh();
+        lambda.resize(static_cast<std::size_t>(pm.nInternalFaces()));
+        for (label f = 0; f < pm.nInternalFaces(); ++f) {
+            const std::size_t fs = static_cast<std::size_t>(f);
+            const Vec3& Sf = sm.geo.faceAreas[fs];
+            const Vec3& Cf = sm.geo.faceCentres[fs];
+            const Vec3& Co = sm.geo.cellCentres[static_cast<std::size_t>(pm.owner[fs])];
+            const Vec3& Cn = sm.geo.cellCentres[static_cast<std::size_t>(pm.neighbour[fs])];
+            const double so = std::abs(static_cast<double>(lg::dotOF(Sf, Cf - Co)));
+            const double sn = std::abs(static_cast<double>(lg::dotOF(Sf, Cn - Cf)));
+            const double son = so + sn;
+            if (sn / kVGreat < son) {
+                lambda[fs] = sn / son;
+            } else {
+                const double dOwn = std::sqrt(lg::dotOF(Cf - Co, Cf - Co));
+                const double dNei = std::sqrt(lg::dotOF(Cn - Cf, Cn - Cf));
+                const double dOwnNei = dOwn + dNei;
+                lambda[fs] = dNei / dOwnNei;
+            }
+        }
+        emptyFace.assign(static_cast<std::size_t>(pm.nFaces() - pm.nInternalFaces()), 0);
+        for (const Patch& pp : pm.patches)
+            if (pp.type == "empty")
+                for (label k = 0; k < pp.size; ++k)
+                    emptyFace[static_cast<std::size_t>(pp.start + k - pm.nInternalFaces())] = 1;
+    }
     // Boundary values by polyMesh boundary face (empty faces have none).
     const PolyMesh& pmesh = host_.polyMesh();
     auto polyBoundary = [&](const auto& field, const std::vector<scalar>& fvValues) {
@@ -1119,6 +1300,21 @@ void SetsOF13::write() {
         if (cp)
             for (std::size_t c = 0; c < cells.size(); ++c)
                 f.points.push_back(cp->values(cells[c], polyBoundary(field, bnd[c])));
+        if (cpf) {
+            const PolyMesh& pm = host_.polyMesh();
+            for (std::size_t c = 0; c < cells.size(); ++c) {
+                std::vector<scalar> fv(static_cast<std::size_t>(pm.nFaces()), scalar(0));
+                for (label fi = 0; fi < pm.nInternalFaces(); ++fi) {
+                    const std::size_t fs = static_cast<std::size_t>(fi);
+                    const scalar a = cells[c][static_cast<std::size_t>(pm.owner[fs])];
+                    const scalar b = cells[c][static_cast<std::size_t>(pm.neighbour[fs])];
+                    fv[fs] = static_cast<scalar>(lambda[fs]) * (a - b) + b;
+                }
+                const std::vector<scalar> pb = polyBoundary(field, bnd[c]);
+                for (std::size_t k = 0; k < pb.size(); ++k) fv[static_cast<std::size_t>(pm.nInternalFaces()) + k] = pb[k];
+                f.faces.push_back(std::move(fv));
+            }
+        }
     };
     for (const std::string& n : fields_) {
         Field f;
@@ -1198,14 +1394,42 @@ void SetsOF13::write() {
         // Values.
         std::vector<std::vector<double>> cols;  // per field component
         std::vector<CellPointInterpolation::Weights> w;
-        if (cp)
+        std::vector<CellPointFaceWeight> wf;
+        if (cpf)
+            for (std::size_t i = 0; i < n; ++i)
+                wf.push_back(cellPointFaceWeight(sm, smp.x[i], smp.cell[i], smp.face[i]));
+        else if (cp)
             for (std::size_t i = 0; i < n; ++i) w.push_back(cellPointWeight(sm, smp.x[i], smp.cell[i], smp.face[i]));
+        const label nIntFaces = host_.polyMesh().nInternalFaces();
         for (const Field& f : fields) {
             for (std::size_t c = 0; c < f.cmpts.size(); ++c) {
                 std::vector<double> col(n);
                 for (std::size_t i = 0; i < n; ++i) {
                     const label cell = smp.cell[i];
-                    if (!cp) {
+                    if (cpf) {
+                        const CellPointFaceWeight& q = wf[i];
+                        const scalar cv = f.cells[c][static_cast<std::size_t>(cell)];
+                        // The face's value: interpolated, the boundary value,
+                        // or (empty patches) the cell's.
+                        const scalar fv =
+                            q.face >= nIntFaces && emptyFace[static_cast<std::size_t>(q.face - nIntFaces)]
+                                ? cv
+                                : f.faces[c][static_cast<std::size_t>(q.face)];
+                        const auto& pv = f.points[c];
+                        scalar v = 0;
+                        if (q.mode == 0) {
+                            const scalar ts[4] = {pv[static_cast<std::size_t>(q.p[0])],
+                                                  pv[static_cast<std::size_t>(q.p[1])], fv, cv};
+                            for (int k = 0; k < 4; ++k) v += static_cast<scalar>(q.phi[k]) * ts[k];
+                        } else if (q.mode == 1) {
+                            v += static_cast<scalar>(q.phi[0]) * pv[static_cast<std::size_t>(q.p[0])];
+                            v += static_cast<scalar>(q.phi[1]) * pv[static_cast<std::size_t>(q.p[1])];
+                            v += static_cast<scalar>(q.phi[2]) * fv;
+                        } else {
+                            v = fv;
+                        }
+                        col[i] = v;
+                    } else if (!cp) {
                         col[i] = f.cells[c][static_cast<std::size_t>(cell)];
                     } else {
                         const auto& wi = w[i];

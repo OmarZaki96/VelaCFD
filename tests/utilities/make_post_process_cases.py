@@ -246,6 +246,7 @@ def make_case(out, name, two_d, prec):
     funcs = {
         "setsCell": ("cell", ["T", "U", "Tb"], lines),
         "setsCellPoint": ("cellPoint", ["U", "Tb", "T"], lines),
+        "setsCellPointFace": ("cellPointFace", ["T", "U"], lines),
         "setsTensor": ("cell", ["sig", "T"], lines[:3]),
         "setsMissing": ("cellPoint", ["T", "nosuch", "U"], lines[:2]),
     }
