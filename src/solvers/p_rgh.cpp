@@ -363,8 +363,24 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
             scalar* p0 = phiUf0.data();
             parallel_for(nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
         }
-        const scalar* po = meshDynamic() ? phiUf0.data() : phiOld_.data();
-        const scalar* poo = backward && nOldPhi_ >= 2 && !meshDynamic() ? phiOldOld_.data() : po;
+        // OpenFOAM 13 with MRF zones: ddtCorr(U, phi, Uf), Uf's flux being
+        // the absolute flux, on every face (no MRF.zeroFilter); none on the
+        // run's first step (Uf starts as interpolate(U)).
+        const bool foundationMrf = io::foundationDialect() && !mrf_->empty() && !meshDynamic();
+        Array<scalar> phiUf00;
+        scalar firstStep = 1;
+        if (foundationMrf) {
+            if (mrfUfStart_ < 0) mrfUfStart_ = time_->timeIndex();
+            if (time_->timeIndex() == mrfUfStart_) firstStep = 0;
+            phiUf0 = phiOld_.clone();
+            mrf_->makeAbsolute(phiUf0);
+            if (backward && nOldPhi_ >= 2) {
+                phiUf00 = phiOldOld_.clone();
+                mrf_->makeAbsolute(phiUf00);
+            }
+        }
+        const scalar* po = meshDynamic() || foundationMrf ? phiUf0.data() : phiOld_.data();
+        const scalar* poo = backward && nOldPhi_ >= 2 && !meshDynamic() ? (foundationMrf ? phiUf00.data() : phiOldOld_.data()) : po;
         const scalar* rf = rhoRAUf.values().data();
         const scalar* fm = fixMask.data();
         // cyclicAMI faces get no correction either (ddtCouplingCoeff).
@@ -378,7 +394,8 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
         // With MRF zones the correction is zeroed on the zone faces
         // (MRF.zeroFilter) before it is added.
         std::unique_ptr<fv::surfaceScalarField> ddtCorr;
-        if (!mrf_->empty()) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
+        if (!mrf_->empty() && !foundationMrf)
+            ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
         scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
         parallel_for(
             nf, VELA_LAMBDA(label f) {
@@ -430,7 +447,7 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                     }
                     corr += cnOff * (pd0[f] - dot(Sf, d0f));
                 }
-                ph[f] += rf[f] * (coeff * corr);
+                ph[f] += firstStep * (rf[f] * (coeff * corr));
             });
         if (ddtCorr) {
             mrf_->zeroFilter(*ddtCorr);

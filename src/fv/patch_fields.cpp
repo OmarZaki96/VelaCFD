@@ -740,6 +740,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "codedMixed",
             "freestream",
             "freestreamVelocity",
+            "MRFFreestreamVelocity (OpenFOAM Foundation)",
             "freestreamPressure",
             "prghPressure",
             "prghTotalPressure",
@@ -1359,6 +1360,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "turbulentDigitalFilterInlet")
             return std::make_unique<TurbulentDigitalFilterInletPatchField>(ctx, patchi, spec);
         if (t == "freestreamVelocity") return std::make_unique<FreestreamVelocityPatchField>(ctx, patchi, spec);
+        if (t == "MRFFreestreamVelocity" && io::foundationDialect())
+            return std::make_unique<MrfFreestreamVelocityPatchField>(ctx, patchi, spec);
         if (t == "fluxCorrectedVelocity") return std::make_unique<FluxCorrectedVelocityPatchField>(ctx, patchi, spec);
         if (t == "partialSlip") return std::make_unique<PartialSlipPatchField>(ctx, patchi, spec);
         if (t == "pressureInletOutletParSlipVelocity")

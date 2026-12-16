@@ -772,8 +772,11 @@ void Case::reloadSystem() {
         if (Dictionary* solvers = fvSolution_.findDict("solvers")) {
             for (const char* suffix : {"", "Final"}) {
                 const std::string h = std::string("h") + suffix, e = std::string("e") + suffix;
-                if (solvers->findDict(h)) continue;
-                if (const Dictionary* ed = solvers->findDict(e)) solvers->set(h, Dictionary(*ed));
+                // Asking for h only when there are e settings: the lookup
+                // marks a matching entry ("(U|h|k|epsilon)") read.
+                const Dictionary* ed = solvers->findDict(e);
+                if (!ed || solvers->findDict(h)) continue;
+                solvers->set(h, Dictionary(*ed));
             }
         }
         // The pressure work of an internal-energy equation: OpenFOAM

@@ -868,6 +868,9 @@ protected:
     // which VolField's old-time storage does not keep).
     Array<Vec3> UoldB_, UoldOldB_;
     Array<scalar> phiOld_, phiOldOld_;
+    // OpenFOAM 13 MRF runs: time index of the run's first step (Uf starts as
+    // interpolate(U): no ddtCorr then).
+    long long mrfUfStart_ = -1;
     // Per ghost: 0 on cyclicAMI faces, which get no ddtCorr
     // (OpenFOAM's ddtCouplingCoeff), else 1; empty without such ghosts.
     Array<scalar> ddtCorrGhostMask_;

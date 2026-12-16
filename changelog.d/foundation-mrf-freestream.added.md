@@ -1,0 +1,2 @@
+- OpenFOAM 13 MRF cases: relative flux on every boundary face of the zone, `cellZone all`, and the `MRFFreestreamVelocity` condition (rotor2DSRF, mixerSRF match OpenFOAM 13).
+- OpenFOAM 13 MRF runs correct the face flux with the absolute face velocity (Uf / rhoUf) on every face instead of zeroing it in the zones (incompressibleFluid, incompressibleVoF, fluid).

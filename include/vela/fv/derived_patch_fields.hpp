@@ -1179,10 +1179,28 @@ private:
 
 class FreestreamVelocityPatchField : public MixedPatchField<Vec3> {
 public:
-    FreestreamVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    FreestreamVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec,
+                                 const char* type = "freestreamVelocity");
     bool initialValueFromFile() const override { return true; }
+    // OpenFOAM's mixed snGrad comes from the coefficients, which change
+    // between an update and the next evaluation (the face value read from
+    // the file is not the blend of the first update).
+    bool snGradFromValue() const override { return false; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     const Array<Vec3>& freestreamValue() const { return refValue(); }
+};
+
+// MRFFreestreamVelocity (OpenFOAM 13): freestreamVelocity whose free stream
+// freestreamValue0 turns with the MRF zone (MRFZoneName, or the only zone)
+// the other way: cos(theta) U0 - sin(theta) (axis x U0), theta = |Omega| t.
+class MrfFreestreamVelocityPatchField : public FreestreamVelocityPatchField {
+public:
+    MrfFreestreamVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    Vec3 U0_{};
+    std::string zone_;
 };
 
 // freestreamPressure: mixed condition blending from zero gradient where the
