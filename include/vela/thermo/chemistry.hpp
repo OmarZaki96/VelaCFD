@@ -153,7 +153,9 @@ struct ChemistrySettings {
 // combustion model is none or inactive. With a phase name the files are
 // combustionProperties.<phase> and chemistryProperties.<phase> (the
 // reactingEulerFoam phase models).
-ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion = true, const std::string& phase = "");
+// TDAC is refused unless allowTdac (the solvers that skip inactive species).
+ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion = true, const std::string& phase = "",
+                                        bool allowTdac = false);
 // constant/chemistryProperties alone (chemFoam: no combustion model), into s.
 ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s, const std::string& phase = "");
 
@@ -210,6 +212,11 @@ public:
     // without reduction). v1912 also counts the species read from a field
     // file as active, and writes and solves only active species.
     bool reducedActive(label i) const { return active_.empty() || active_[static_cast<std::size_t>(i)]; }
+    // v1912 TDAC with reduction: a specie read from its own field file
+    // starts active (the others start inactive and unwritten).
+    void setActive(label i) {
+        if (!active_.empty()) active_[static_cast<std::size_t>(i)] = 1;
+    }
     // TDAC's TabulationResults field (written at every write time): 0 at
     // the start, then per cell 0 (added to the table), 1 (grown) or 2
     // (retrieved, and every cell without tabulation).

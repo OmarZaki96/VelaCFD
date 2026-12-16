@@ -174,11 +174,23 @@ the energy: `upwind`, `linear`, or a TVD limited scheme (`limitedLinear`,
 `vanLeer`, ...), whose limiter is the smallest over all species and the
 energy, face by face, and blends linear and upwind weights.
 
+## TDAC (mechanism reduction)
+
+`chemistryType { solver ode; method TDAC; }` with `reduction { method DAC;
+automaticSIS off; }` (or reduction off) runs as in v1912: each cell
+integrates only the species and reactions the DAC search from the
+`initialSet` keeps. With reduction on, a specie without its own field file
+in the start time starts inactive: it is neither solved in the species
+equations nor written until the reduction of some cell first uses it, and
+stays active from then on. `TabulationResults` is written at every write
+time. Tabulation (ISAT) and `automaticSIS on` are refused for now, and the
+`log` files under `TDAC/` are not written (a notice says so).
+
 ## Not yet supported
 
 Refused by name until implemented: other reaction rates (SRI fall-off,
 chemically activated, Landau-Teller, Janev, ...), the other ODE solvers
-(rodas23, Rosenbrock23, SIBS, ...), TDAC, the other combustion models
+(rodas23, Rosenbrock23, SIBS, ...), TDAC tabulation (ISAT), the other combustion models
 (infinitelyFastChemistry, diffusion, FSD, ...), `transonic`, `consistent`, local time stepping, and
 `ddt(psi,p)` schemes other than Euler.
 

@@ -20,7 +20,7 @@ namespace vela::thermo {
 
 // ============================================================== settings
 
-ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion, const std::string& phase) {
+ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion, const std::string& phase, bool allowTdac) {
     ChemistrySettings s;
     const std::string sfx = phase.empty() ? std::string() : "." + phase;
     const std::string cp = c.constantDir() + "/combustionProperties" + sfx;
@@ -84,11 +84,11 @@ ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion, cons
         s.exp2 = static_cast<scalar>(coeffs.getOrDefault<double>("exp2", e2[s.edcVersion]));
     }
     s = readChemistryProperties(c, s, phase);
-    // (the flow solvers would also need v1912's inactive species, which
-    // are neither solved nor written, and the TabulationResults field)
-    if (s.tdac)
+    // (a flow solver also has to skip v1912's inactive species, which are
+    // neither solved nor written, and write the TabulationResults field)
+    if (s.tdac && !allowTdac)
         io::refuse("chemistryType", c.constantDir() + "/chemistryProperties" + sfx +
-                                        ": chemistry method TDAC outside chemFoam is not supported yet");
+                                        ": chemistry method TDAC is not supported by this solver yet");
     return s;
 }
 
