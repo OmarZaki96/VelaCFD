@@ -19,12 +19,13 @@
 namespace vela::utilities::quality {
 
 // meshQualityControls entries (looked up recursively, as OpenFOAM does).
+// OpenFOAM 13 (`of13`) has no minArea or minTriangleTwist checks.
 struct Controls {
     double maxNonOrtho = 0, minVol = 0, minTetQuality = 0, maxConcave = 0, minArea = 0;
     double maxIntSkew = 0, maxBounSkew = 0, minWeight = 0, minVolRatio = 0, minTwist = 0;
     double minTriangleTwist = 0, minFaceFlatness = -1, minDet = 0;
 };
-Controls readControls(const io::Dictionary& dict);
+Controls readControls(const io::Dictionary& dict, bool of13 = false);
 
 // Cell faces in OpenFOAM's cells() order: owned faces, then neighbour
 // faces, each ascending.

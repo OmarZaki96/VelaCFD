@@ -3598,7 +3598,7 @@ label countExtrusion(const LayerPatch& pp, const std::vector<int>& status) {
 
 int runSnappyHexMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".", dictPath;
-    bool overwrite = false;
+    bool overwrite = false, noOverwrite = false;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -3612,8 +3612,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 dictPath = value();
             else if (s == "-overwrite")
                 overwrite = true;
+            else if (s == "-noOverwrite")
+                noOverwrite = true;
             else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela snappyHexMesh [-case <dir>] [-dict <file>] [-overwrite]\n"
+                std::cout << "Usage: vela snappyHexMesh [-case <dir>] [-dict <file>] [-overwrite] [-noOverwrite]\n"
                              "Castellate a hexahedral mesh (refinement regions) as OpenFOAM's snappyHexMesh does.\n";
                 return 0;
             } else {
@@ -3621,6 +3623,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
         }
         const fs::path root(caseDir);
+        // OpenFOAM 13 (a top-level controlDict solver): overwrite by default
+        // (-noOverwrite keeps the start time), the "..." log forms,
+        // constant/geometry, insidePoint and level for refinement regions.
+        const bool of13 = io::isFoundationCase(caseDir);
+        const bool deprecatedOverwrite = of13 && overwrite;
+        if (of13)
+            overwrite = !noOverwrite;
+        else if (noOverwrite)
+            io::refuse(kTool, "-noOverwrite is not an option of this OpenFOAM version");
         io::ControlDict control = io::readControlDict(caseDir);
         // Time::setControls: firstTime/latestTime pick from the time
         // directories ("constant", value 0, when there are none).
@@ -3669,6 +3680,26 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         State st;
         st.mesh = io::readPolyMesh(meshDir.string(), &st.extras, false);
         std::cout << "Read mesh in = " << timer.increment() << " s\n";
+        if (deprecatedOverwrite)
+            std::cout << "Deprecated option 'overwrite' specified, this is now the default behaviour\n\n";
+        if (of13) {
+            // systemDict: the name (or the -dict value; a directory gets the
+            // name appended) is reported before reading.
+            std::string shown = "snappyHexMeshDict";
+            if (!dictPath.empty()) {
+                shown = dictPath;
+                const fs::path full = fs::path(dictPath).is_absolute() ? fs::path(dictPath) : root / dictPath;
+                if (fs::is_directory(full)) {
+                    shown = (fs::path(dictPath) / "snappyHexMeshDict").string();
+                    dictPath = (full / "snappyHexMeshDict").string();
+                } else if (fs::path(dictPath).has_parent_path()) {
+                    dictPath = full.string();
+                } else {
+                    dictPath = (root / "system" / dictPath).string();
+                }
+            }
+            std::cout << "Reading \"" << shown << "\"\n\n";
+        }
         if (fs::exists(meshDir / "cellLevel") || fs::exists(meshDir / "pointLevel"))
             io::refuse(kTool, "meshes that are already refined (cellLevel/pointLevel)");
         // symmetryPlanePolyPatch::calcGeometry: the plane normal is the
@@ -3757,10 +3788,25 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
 
         // Geometry.
         std::vector<Shape> shapes;
+        // searchableSurface::geometryDir: OpenFOAM 13 reads constant/geometry
+        // when it exists.
+        const std::string geometryDir =
+            of13 && fs::is_directory(root / "constant" / "geometry") ? "geometry" : "triSurface";
         for (const io::Entry* e : geometryDict.entries()) {
             if (!e->isDict()) continue;
             const io::Dictionary& g = e->dict();
-            std::string type = g.get<std::string>("type");
+            std::string rawType = g.get<std::string>("type");
+            // OpenFOAM 13 searchableSurfaces names (the old names stay
+            // accepted as backward-compatible aliases).
+            if (of13) {
+                if (rawType == "triSurface")
+                    rawType = "triSurfaceMesh";
+                else if (rawType == "closedTriSurface")
+                    rawType = "closedTriSurfaceMesh";
+                else if (rawType == "collection")
+                    rawType = "searchableSurfaceCollection";
+            }
+            std::string type = rawType;
             if (type.rfind("searchable", 0) == 0) {
                 type = type.substr(10);
                 if (!type.empty()) type[0] = static_cast<char>(std::tolower(type[0]));
@@ -3779,16 +3825,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 s.a = readVec(g, "point1");
                 s.b = readVec(g, "point2");
                 s.radius = g.get<double>("radius");
-            } else if (g.get<std::string>("type") == "triSurfaceMesh" ||
-                       g.get<std::string>("type") == "closedTriSurfaceMesh") {
+            } else if (rawType == "triSurfaceMesh" || rawType == "closedTriSurfaceMesh") {
                 s.type = "triSurface";
-                s.closed = g.get<std::string>("type") == "closedTriSurfaceMesh";
+                s.closed = rawType == "closedTriSurfaceMesh";
                 for (const io::Entry* k : g.entries())
                     if (k->keyword() != "type" && k->keyword() != "name" && k->keyword() != "file" &&
                         k->keyword() != "regions" && k->keyword() != "patchInfo")  // patchInfo: not read here
                         io::refuse(kTool, "triSurfaceMesh entries with " + k->keyword() + " (" + e->keyword() + ")");
                 const std::string fileName = g.found("file") ? g.get<std::string>("file") : e->keyword();
-                const fs::path file = root / "constant" / "triSurface" / fileName;
+                const fs::path file = root / "constant" / geometryDir / fileName;
                 std::string ext = file.extension().string();
                 for (char& ch : ext) ch = static_cast<char>(std::tolower(ch));
                 // triSurface::read: "<name>.<ext>.gz" is read as <ext>, unzipped.
@@ -3840,7 +3885,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     for (std::size_t r = 0; r < s.regionNames.size(); ++r)
                         if (const io::Dictionary* d2 = rd->findDict(s.regionNames[r]))
                             s.regionUserNames[r] = d2->get<std::string>("name");
-            } else if (g.get<std::string>("type") == "searchableSurfaceCollection") {
+            } else if (rawType == "searchableSurfaceCollection") {
                 // searchableSurfaceCollection: members are earlier geometries
                 // (looked up by keyword), scaled then moved by a Cartesian
                 // coordinate system.
@@ -3935,7 +3980,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         }
 
         // Refinement surfaces and features.
-        std::cout << "Reading refinement surfaces.\n";
+        std::cout << (of13 ? "Reading refinement surfaces...\n" : "Reading refinement surfaces.\n");
         std::vector<RefSurface> surfaces;
         if (const io::Dictionary* sd = refineDict.findDict("refinementSurfaces")) {
             std::set<std::string> unused;
@@ -4079,7 +4124,32 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // the named zones.
         std::vector<Vec3> locations;
         std::vector<std::string> zonesInMesh;
-        if (refineDict.found("locationInMesh")) {
+        if (of13) {
+            // OpenFOAM 13 refinementParameters::cellSelectionPoints:
+            // insidePoints, else insidePoint, else locationInMesh.
+            if (refineDict.found("outsidePoints") || refineDict.found("outsidePoint"))
+                io::refuse(kTool, "outsidePoint/outsidePoints");
+            if (refineDict.found("insidePoints")) {
+                std::vector<double> nums;
+                for (const auto& t : refineDict.lookupStream("insidePoints"))
+                    if (t.isNumber()) nums.push_back(t.number());
+                const io::TokenList& t = refineDict.lookupStream("insidePoints");
+                std::size_t skip = !t.empty() && t[0].isLabel() ? 1 : 0;  // optional list size
+                if ((nums.size() - skip) % 3 != 0) fatal("Cannot read insidePoints in " + refineDict.path());
+                for (std::size_t k = skip; k + 2 < nums.size(); k += 3) {
+                    locations.push_back(Vec3{nums[k], nums[k + 1], nums[k + 2]});
+                    zonesInMesh.push_back("none");
+                }
+            } else if (refineDict.found("insidePoint") || refineDict.found("locationInMesh")) {
+                locations.push_back(
+                    readVec(refineDict, refineDict.found("insidePoint") ? "insidePoint" : "locationInMesh"));
+                zonesInMesh.push_back("none");
+            } else {
+                fatal(
+                    "Neither insidePoint/insidePoints nor outsidePoint/outsidePoints specified: cannot select any "
+                    "cells.");
+            }
+        } else if (refineDict.found("locationInMesh")) {
             if (refineDict.found("locationsInMesh"))
                 fatal("Cannot both specify 'locationInMesh' and 'locationsInMesh'");
             locations.push_back(readVec(refineDict, "locationInMesh"));
@@ -4124,7 +4194,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         std::cout << "Read refinement surfaces in = " << timer.increment() << " s\n\n";
 
         // Shells.
-        std::cout << "Reading refinement shells.\n";
+        std::cout << (of13 ? "Reading refinement regions...\n" : "Reading refinement shells.\n");
         std::vector<Shell> shells;
         const io::Dictionary& regions = sub(refineDict, "refinementRegions");
         std::set<std::string> unmatched;
@@ -4138,21 +4208,35 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const io::Dictionary& d = e->dict();
             const std::string mode = d.get<std::string>("mode");
             if (mode == "distance") io::refuse(kTool, "refinement regions of mode distance");
+            if (of13 && (mode == "insideSpan" || mode == "outsideSpan"))
+                io::refuse(kTool, "refinement regions of mode " + mode);
             if (mode != "inside" && mode != "outside") fatal("Unknown refinement mode " + mode);
             for (const char* k : {"smoothDirection", "regions"})
                 if (d.found(k)) io::refuse(kTool, std::string("refinement regions with ") + k);
-            // levels ((distance level) ...): one pair for inside/outside.
-            const io::TokenList& toks = d.lookupStream("levels");
-            std::vector<double> nums;
-            for (const auto& t : toks)
-                if (t.isNumber()) nums.push_back(t.number());
-            if (nums.size() != 2)
-                fatal("For refinement mode " + mode +
-                      " specify only one distance+level. (its distance gets discarded)");
             Shell sh;
             sh.geom = static_cast<label>(g);
             sh.inside = mode == "inside";
-            sh.level = static_cast<label>(nums[1]);
+            if (of13 && (d.found("level") || !d.found("levels"))) {
+                // OpenFOAM 13 refinementRegions::setAndCheckLevels: `level`
+                // (levels kept for backward compatibility, a warning when
+                // both are given).
+                if (d.found("levels")) io::refuse(kTool, "refinement regions with both level and levels");
+                const io::TokenList& lt = d.lookupStream("level");
+                if (lt.size() != 1 || !lt[0].isLabel()) fatal("Cannot read level of shell " + shapes[g].name);
+                sh.level = static_cast<label>(lt[0].number());
+            } else {
+                // levels ((distance level) ...): one pair for inside/outside.
+                const io::TokenList& toks = d.lookupStream("levels");
+                std::vector<double> nums;
+                for (const auto& t : toks)
+                    if (t.isNumber()) nums.push_back(t.number());
+                if (nums.size() != 2)
+                    fatal("For refinement mode " + mode +
+                          " specify only one distance+level. (its distance gets discarded)");
+                sh.level = static_cast<label>(nums[1]);
+            }
+            if (of13 && (d.found("gapLevel") || d.found("levelIncrement") || d.found("gapMode")))
+                io::refuse(kTool, "OpenFOAM 13 refinement regions with gapLevel/levelIncrement");
             if (sh.level < -1)
                 fatal("Shell " + shapes[g].name + " has illegal refinement level " + std::to_string(sh.level));
             if (sh.level == -1) io::refuse(kTool, "refinement level -1 (cell removal)");
@@ -4204,13 +4288,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     Shape& g = shapes[static_cast<std::size_t>(sh.geom)];
                     if (g.type != "triSurface") continue;
                     if (orientShell(g, outsidePt))
-                        std::cout << "shellSurfaces : Flipped orientation of surface " << g.ioName << " so point "
+                        std::cout << (of13 ? "refinementRegions" : "shellSurfaces")
+                                  << " : Flipped orientation of surface " << g.ioName << " so point "
                                   << out.vec(outsidePt) << " is outside.\n";
                 }
             }
         }
-        std::cout << "Read refinement shells in = " << timer.increment() << " s\n\n";
-        std::cout << "Setting refinement level of surface to be consistent with shells.\n";
+        std::cout << (of13 ? "Read refinement regions in = " : "Read refinement shells in = ") << timer.increment()
+                  << " s\n\n";
+        if (!of13) std::cout << "Setting refinement level of surface to be consistent with shells.\n";
         // shellSurfaces::findHigherLevel: the highest shell level above `level`.
         auto shellLevelAt = [&](const Vec3& p, label level) {
             for (const Shell& shl : shells)
@@ -4221,10 +4307,32 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // refinementSurfaces::setMinLevelFields: per triangle the level of its
         // region raised by the shells around its centre (-1 when its points
         // see other shell levels).
+        // OpenFOAM 13 (refinementSurfaces::setMinLevelFields, from the
+        // meshRefinement constructor, silent): only surfaces with more than
+        // one region; each triangle takes the higher of its region level and
+        // the shell level at its centre (extendedRefinementSpan, default
+        // true; else the region level).
+        const bool extendedSpan = refineDict.getOrDefault<bool>("extendedRefinementSpan", true);
+        if (!of13 && refineDict.found("extendedRefinementSpan"))
+            io::refuse(kTool, "extendedRefinementSpan (not an entry of this OpenFOAM version)");
         for (const RefSurface& rs : surfaces) {
             Shape& sh = shapes[static_cast<std::size_t>(rs.geom)];
             if (sh.type != "triSurface" || sh.tf.size() <= 10) continue;
             const std::size_t nT = sh.tf.size();
+            if (of13) {
+                if (sh.regionNames.size() <= 1) continue;
+                sh.levelField.resize(nT);
+                for (std::size_t t = 0; t < nT; ++t) {
+                    const auto& f = sh.tf[t];
+                    const Vec3& a = sh.tp[static_cast<std::size_t>(f[0])];
+                    const Vec3& b = sh.tp[static_cast<std::size_t>(f[1])];
+                    const Vec3& c = sh.tp[static_cast<std::size_t>(f[2])];
+                    const Vec3 ctr = (1.0 / 3.0) * (a + b + c);
+                    const label lvl = rs.regions[static_cast<std::size_t>(sh.treg[t])].minLevel;
+                    sh.levelField[t] = extendedSpan ? std::max(lvl, shellLevelAt(ctr, lvl)) : lvl;
+                }
+                continue;
+            }
             std::vector<label> minLevelField(nT), shellLevel(nT);
             for (std::size_t t = 0; t < nT; ++t) {
                 const auto& f = sh.tf[t];
@@ -4259,7 +4367,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 sh.levelField[t] =
                     std::min(minLevelField[t], shellLevel[t]) < 0 ? -1 : std::max(minLevelField[t], shellLevel[t]);
         }
-        std::cout << "Checked shell refinement in = " << timer.increment() << " s\n\n";
+        if (!of13) std::cout << "Checked shell refinement in = " << timer.increment() << " s\n\n";
         if (refineDict.isDict("limitRegions") && !refineDict.subDict("limitRegions").empty())
             io::refuse(kTool, "limitRegions");
 
@@ -4305,7 +4413,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     });
             }
         };
-        std::cout << "Reading features.\n";
+        std::cout << (of13 ? "Reading features...\n" : "Reading features.\n");
         if (refineDict.found("features")) {
             const io::TokenList& t = refineDict.lookupStream("features");
             std::vector<std::string> groups;
@@ -4623,7 +4731,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         if (!refineDict.getOrDefault<bool>("useTopologicalSnapDetection", true))
             io::refuse(kTool, "useTopologicalSnapDetection false");
         const bool handleSnapProblems = refineDict.getOrDefault<bool>("handleSnapProblems", true);
-        const bool interfaceRefine = refineDict.getOrDefault<bool>("interfaceRefine", true);
+        // OpenFOAM 13 has no interface (transition) refinement.
+        const bool interfaceRefine = !of13 && refineDict.getOrDefault<bool>("interfaceRefine", true);
         if (minRefineCells == -1) io::refuse(kTool, "minRefinementCells -1");
         if (nBufferLayers < 1) fatal("Illegal maxFaceDiff " + std::to_string(nBufferLayers) + "\nValue should be >= 1");
         // locationsOutsideMesh (List<point>): a leak (one in a kept region)
@@ -4649,7 +4758,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         const bool mergePatchFacesOn = dict.getOrDefault<bool>("mergePatchFaces", true);
         if (mergePatchFacesOn && dict.getOrDefault<bool>("mergeAcrossPatches", false))
             io::refuse(kTool, "mergeAcrossPatches");
-        const quality::Controls qc = quality::readControls(motionDict);
+        const quality::Controls qc = quality::readControls(motionDict, of13);
         if (motionDict.getOrDefault<double>("minVolCollapseRatio", -1) > 0)
             io::refuse(kTool, "minVolCollapseRatio (collapse checks on problem cells)");
         if (nonManifoldPoints(st.mesh, quality::cellFaces(st.mesh)) > 0)
@@ -4778,8 +4887,20 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     if (surf[i] != -1) continue;
                     const LineHit h = lineFirst(sh, start[i], end[i]);
                     if (!h.hit) continue;
+                    label level;
+                    if (of13) {
+                        // OpenFOAM 13: the cached triangle level, else the
+                        // level of the surface's region 0 (no shell test).
+                        level = sh.levelField.empty() ? rs.regions[0].minLevel
+                                                      : sh.levelField[static_cast<std::size_t>(h.index)];
+                        if (level > currentLevel[i]) {
+                            surf[i] = static_cast<label>(si);
+                            surfLevel[i] = level;
+                        }
+                        continue;
+                    }
                     const label region = hitRegion(sh, h);
-                    label level = rs.regions[static_cast<std::size_t>(region)].minLevel;
+                    level = rs.regions[static_cast<std::size_t>(region)].minLevel;
                     // refinementSurfaces::findHigherLevel: the cached
                     // triangle level, else the shells at the hit point.
                     const label cached = sh.levelField.empty() ? -1 : sh.levelField[static_cast<std::size_t>(h.index)];
@@ -4834,7 +4955,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         };
 
         std::cout << "\nDetermining initial surface intersections\n-----------------------------------------\n\n";
-        edgeTest(0);
+        if (!of13) edgeTest(0);
         {
             std::vector<label> all(static_cast<std::size_t>(mesh.nFaces()));
             std::iota(all.begin(), all.end(), 0);
@@ -4952,7 +5073,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 zoneMasterPatch[static_cast<std::size_t>(rs.faceZoneID)] = rs.regions[0].patch;
                 zoneSlavePatch[static_cast<std::size_t>(rs.faceZoneID)] = rs.regions[0].slavePatch;
             }
-        {
+        if (of13) {
+            for (const auto& z : st.extras.faceZones)
+                if (!surfaceFaceZones.count(z.name))
+                    io::refuse(kTool, "OpenFOAM 13 meshes with faceZones of their own (" + z.name + ")");
+        } else {
             FoamHashOrder order(128);
             for (const auto& z : st.extras.faceZones)
                 if (!surfaceFaceZones.count(z.name)) order.insert(z.name);
@@ -4965,8 +5090,24 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             addFaceZonePatches(names);
         }
-        edgeTest(0);
-        std::cout << "Selecting decompositionMethod none [1]\n";
+        if (of13) {
+            // OpenFOAM 13: decompositionMethod::NewDistributor, then
+            // refinementParameters::cellSelectionPoints.
+            std::cout << "Selecting distributor none\n";
+            std::cout << "Cell selection insidePoints: " << locations.size();
+            if (locations.size() <= 10) {
+                std::cout << "(";
+                for (std::size_t k = 0; k < locations.size(); ++k) std::cout << (k ? " " : "") << out.vec(locations[k]);
+                std::cout << ")\n";
+            } else {
+                std::cout << "\n(\n";
+                for (const Vec3& l : locations) std::cout << out.vec(l) << "\n";
+                std::cout << ")\n";
+            }
+        } else {
+            edgeTest(0);
+            std::cout << "Selecting decompositionMethod none [1]\n";
+        }
         if (!mergePatchFacesOn) std::cout << "Not merging patch-faces of cell to preserve (split)hex cell shape.\n\n";
         // The engine works on the mesh with the added patches.
         hexPtr = std::make_unique<HexRefinement>(mesh);
@@ -6059,7 +6200,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             namedSurfaces.empty() ? true : refineDict.get<bool>("allowFreeStandingZoneFaces");
         auto zonify = [&](std::vector<label>& region1, std::vector<label>& region2, std::vector<label>& cellToZone,
                           std::vector<label>* namedOut = nullptr, std::vector<char>* posOut = nullptr,
-                          bool allowFreeStanding = true, label backgroundZoneID = -2, label nErodeCellZones = 0) {
+                          bool allowFreeStanding = true, label backgroundZoneID = -2, label nErodeCellZones = 0,
+                          bool intersectionsOnly = false) {
             const label nF = mesh.nFaces(), nInt = mesh.nInternalFaces();
             region1.assign(static_cast<std::size_t>(nF), -1);
             region2.assign(static_cast<std::size_t>(nF), -1);
@@ -6121,6 +6263,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     }
                 }
             }
+            // OpenFOAM 13 getBafflePatches: only these per-face regions.
+            if (intersectionsOnly) return;
             if (!namedSurfaces.empty()) {
                 namedSurfaceIndex.assign(static_cast<std::size_t>(nF), -1);
                 posOrientation.assign(static_cast<std::size_t>(nF), 0);
@@ -6372,6 +6516,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         const label nErodeCellZone = refineDict.getOrDefault<label>("nCellZoneErodeIter", 0);
         auto getBafflePatches = [&](std::vector<label>& ownPatch, std::vector<label>& neiPatch, label nErode) {
             std::vector<label> r1, r2, cellToZone, named;
+            if (of13) {
+                // OpenFOAM 13: the unnamed-surface regions hit from both
+                // ends, nothing else (silent).
+                zonify(r1, r2, cellToZone, nullptr, nullptr, true, -2, 0, true);
+                ownPatch.assign(r1.size(), -1);
+                neiPatch.assign(r1.size(), -1);
+                for (std::size_t f = 0; f < r1.size(); ++f) {
+                    if (r1[f] == -1 || r2[f] == -1) continue;
+                    ownPatch[f] = globalToPatch[static_cast<std::size_t>(r1[f])];
+                    neiPatch[f] = globalToPatch[static_cast<std::size_t>(r2[f])];
+                }
+                return;
+            }
             zonify(r1, r2, cellToZone, &named, nullptr, true, -2, nErode);
             const label nInt = mesh.nInternalFaces();
             ownPatch.assign(static_cast<std::size_t>(mesh.nFaces()), -1);
@@ -6502,7 +6659,16 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 removed[static_cast<std::size_t>(c)] = cellRegion[static_cast<std::size_t>(c)] == -1;
                 if (!removed[static_cast<std::size_t>(c)]) ++nKeep;
             }
-            std::cout << "Keeping all cells containing inside points\nSelected for keeping : " << nKeep << " cells.\n";
+            if (of13) {
+                // OpenFOAM 13 meshRefinement::splitMesh.
+                std::cout << "Selecting all cells in regions containing any of the points in " << locations.size()
+                          << "(";
+                for (std::size_t k = 0; k < locations.size(); ++k) std::cout << (k ? " " : "") << out.vec(locations[k]);
+                std::cout << ")\nSelected: " << nKeep << " cells.\n";
+            } else {
+                std::cout << "Keeping all cells containing inside points\nSelected for keeping : " << nKeep
+                          << " cells.\n";
+            }
             removeCellsExposed(removed, ownPatch);
         };
         // snappyRefineDriver::surfaceProximityBlock (one iteration) ->
@@ -6843,27 +7009,50 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         }
         if (wantRefine) {
             std::cout << "\nRemoving mesh beyond surface intersections\n------------------------------------------\n\n";
-            {
-                // removeLimitShells (no limit shells: nothing goes; v1912 passes
-                // nErodeCellZones = 1 here) ...
-                std::vector<label> ownPatch, neiPatch;
-                getBafflePatches(ownPatch, neiPatch, 1);
-                std::vector<label> cellRegion(static_cast<std::size_t>(mesh.nCells), 0);
-                splitMesh(1, cellRegion, ownPatch, neiPatch);
-            }
-            {
-                // ... then the cells not reachable from locationInMesh.
-                std::vector<label> ownPatch, neiPatch;
-                getBafflePatches(ownPatch, neiPatch, nErodeCellZone);
-                std::vector<char> blocked(static_cast<std::size_t>(mesh.nFaces()), 0);
-                for (std::size_t f = 0; f < blocked.size(); ++f) blocked[f] = ownPatch[f] != -1 || neiPatch[f] != -1;
+            if (of13) {
+                // OpenFOAM 13 splitMesh: regions split by the faces whose cell
+                // centre ray meets the unnamed surfaces at both ends; the
+                // regions holding an inside point are kept, one buffer layer.
+                std::vector<label> r1, r2, cz;
+                zonify(r1, r2, cz, nullptr, nullptr, true, -2, 0, true);
+                std::vector<label> ownPatch(r1.size(), -1), neiPatch(r1.size(), -1);
+                std::vector<char> blocked(r1.size(), 0);
+                for (std::size_t f = 0; f < r1.size(); ++f) {
+                    if (r1[f] == -1 || r2[f] == -1) continue;
+                    ownPatch[f] = globalToPatch[static_cast<std::size_t>(r1[f])];
+                    neiPatch[f] = globalToPatch[static_cast<std::size_t>(r2[f])];
+                    blocked[f] = 1;
+                }
                 label nRegions = 0;
                 std::vector<label> cellRegion = cellRegions(mesh, nRegions, blocked);
                 const std::vector<char> keep = keepRegions(cellRegion, nRegions);
                 for (label& r : cellRegion)
                     if (!keep[static_cast<std::size_t>(r)]) r = -1;
                 splitMesh(1, cellRegion, ownPatch, neiPatch);
-            }
+            } else {
+                {
+                    // removeLimitShells (no limit shells: nothing goes; v1912 passes
+                    // nErodeCellZones = 1 here) ...
+                    std::vector<label> ownPatch, neiPatch;
+                    getBafflePatches(ownPatch, neiPatch, 1);
+                    std::vector<label> cellRegion(static_cast<std::size_t>(mesh.nCells), 0);
+                    splitMesh(1, cellRegion, ownPatch, neiPatch);
+                }
+                {
+                    // ... then the cells not reachable from locationInMesh.
+                    std::vector<label> ownPatch, neiPatch;
+                    getBafflePatches(ownPatch, neiPatch, nErodeCellZone);
+                    std::vector<char> blocked(static_cast<std::size_t>(mesh.nFaces()), 0);
+                    for (std::size_t f = 0; f < blocked.size(); ++f)
+                        blocked[f] = ownPatch[f] != -1 || neiPatch[f] != -1;
+                    label nRegions = 0;
+                    std::vector<label> cellRegion = cellRegions(mesh, nRegions, blocked);
+                    const std::vector<char> keep = keepRegions(cellRegion, nRegions);
+                    for (label& r : cellRegion)
+                        if (!keep[static_cast<std::size_t>(r)]) r = -1;
+                    splitMesh(1, cellRegion, ownPatch, neiPatch);
+                }
+            }  // !of13
 
             // snappyRefineDriver::bigGapOnlyRefine (spreadGapSize): skipped when
             // the overall maximum gap level is 0 (the maximum of two empty
@@ -7322,7 +7511,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     t.patch = op;
                 }
             }
-            if (nBaffles == 0) return;
+            if (nBaffles == 0) {
+                // OpenFOAM 13 still changes the (unchanged) mesh: an edge
+                // test of no faces.
+                if (of13) updateIntersections({});
+                return;
+            }
             const TopoResult r = changeMesh(mesh, faces, std::vector<char>(static_cast<std::size_t>(mesh.nCells), 0),
                                             std::vector<char>(static_cast<std::size_t>(mesh.nPoints()), 0));
             const auto cells = quality::cellFaces(r.mesh);
@@ -7532,7 +7726,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             if (nRemove == 0) return;
             // Foam::List output: one line up to 10 entries, else one per line.
             const bool longList = locations.size() > 10;
-            std::cout << "Keeping all cells containing points " << locations.size() << (longList ? "\n(\n" : "(");
+            std::cout << (of13 ? "Keeping all cells in regions containing any point in "
+                               : "Keeping all cells containing points ")
+                      << locations.size() << (longList ? "\n(\n" : "(");
             for (std::size_t li = 0; li < locations.size(); ++li)
                 std::cout << (longList ? "" : li ? " " : "") << out.vec(locations[li]) << (longList ? "\n" : "");
             std::cout << ")\nSelected for keeping : " << mesh.nCells - nRemove << " cells.\n";
@@ -7562,6 +7758,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             printMeshInfo("After introducing baffles");
             if (handle) {
                 problemCells();
+            }
+            if (handle && !of13) {
                 std::vector<label> ownPatch, neiPatch;
                 getBafflePatches(ownPatch, neiPatch, nErodeCellZone);
                 createBaffles(ownPatch, neiPatch);
@@ -7687,8 +7885,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             if (!couples.empty()) {
                 mergeBaffles(couples);
                 problemCells();
-                std::cout << "\nRemove unreachable sections of mesh\n-----------------------------------\n\n";
-                splitMeshRegions();
+                if (!of13) {
+                    std::cout << "\nRemove unreachable sections of mesh\n-----------------------------------\n\n";
+                    splitMeshRegions();
+                }
             }
             std::cout << "Merged free-standing baffles in = " << timer.increment() << " s\n\n\n";
         };
@@ -7699,7 +7899,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
 
             // meshRefinement::zonify (public): cellZones and faceZones from the
             // named surfaces.
-            {
+            if (!of13 || !namedSurfaces.empty()) {
+                if (of13) io::refuse(kTool, "OpenFOAM 13 named surfaces (faceZone/cellZone)");
                 std::cout << "\nIntroducing zones for interfaces\n--------------------------------\n\n";
                 if (!namedSurfaces.empty()) {
                     std::cout << "Setting cellZones according to named surfaces:\n";
@@ -8140,7 +8341,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const label nNonManifold = nonManifoldPoints(mesh, quality::cellFaces(mesh));
                 std::cout << "dupNonManifoldPoints : Found : " << nNonManifold << " non-manifold points (out of "
                           << mesh.nPoints() << ")\n";
-                if (nNonManifold > 0) dupNonManifoldPoints();
+                if (nNonManifold > 0)
+                    dupNonManifoldPoints();
+                else if (of13)
+                    updateIntersections({});  // OpenFOAM 13 changes the unchanged mesh
                 const std::size_t nCouples = duplicateFaces(mesh).size();
                 std::cout << "Detected unsplittable baffles : " << nCouples << "\n";
                 if (nCouples > 0) {
@@ -8702,11 +8906,32 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         auto removeEmptyPatches = [&]() {
             std::vector<Patch> keptPatches;
             std::vector<io::PatchInfo> keptInfo;
-            for (std::size_t p = 0; p < mesh.patches.size(); ++p)
-                if (mesh.patches[p].size > 0) {
+            // OpenFOAM 13 removeZeroSizedPatches: constraint types stay, the
+            // removed patches are listed.
+            static const std::set<std::string> constraintTypes = {"empty",
+                                                                  "wedge",
+                                                                  "symmetry",
+                                                                  "symmetryPlane",
+                                                                  "cyclic",
+                                                                  "cyclicSlip",
+                                                                  "cyclicAMI",
+                                                                  "processor",
+                                                                  "processorCyclic",
+                                                                  "nonConformalCyclic",
+                                                                  "nonConformalError",
+                                                                  "nonConformalProcessorCyclic",
+                                                                  "internal"};
+            std::string removedLog;
+            for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+                if (mesh.patches[p].size > 0 || (of13 && constraintTypes.count(mesh.patches[p].type))) {
                     keptPatches.push_back(mesh.patches[p]);
                     keptInfo.push_back(st.extras.patches[p]);
+                } else {
+                    removedLog += "    " + mesh.patches[p].name + " type " + mesh.patches[p].type + " at position " +
+                                  std::to_string(p) + "\n";
                 }
+            }
+            if (of13 && !removedLog.empty()) std::cout << "\nRemoving zero-sized patches:\n" << removedLog << "\n";
             mesh.patches = keptPatches;
             st.extras.patches = keptInfo;
         };
@@ -8735,7 +8960,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     if (c != std::string::npos) t.insert(t.find('\n', c) + 1, archLine);
                 }
             }
-            t += "dimensions      [0 0 0 0 0 0 0];\n\n\n";
+            // OpenFOAM 13: dimensionless as "[]", one blank line.
+            t += of13 ? "dimensions      [];\n\n" : "dimensions      [0 0 0 0 0 0 0];\n\n\n";
             auto valueText = [&](const std::vector<double>& vals) {
                 std::string r;
                 bool same = !vals.empty();
@@ -8782,13 +9008,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             outDir = overwrite ? meshDir : root / tname / "polyMesh";
             location0 = (fs::path(tname) / "polyMesh").string();
             listsToZones(st);
+            st.extras.topoChangeNote = of13;  // OpenFOAM 13 note after its topology changes
             io::WriteOptions wo = control.writeOptions();
             wo.pointsMinPrecision = 0;
             if (!keepSets) fs::remove_all(outDir / "sets");
             fs::create_directories(outDir);
             io::writePolyMesh(mesh, outDir.string(), wo, &st.extras, location0);
             for (const char* z : {"cellZones", "faceZones", "pointZones"})
-                if (!fs::exists(outDir / z)) {
+                if (!of13 && !fs::exists(outDir / z)) {
                     const std::string key = std::string(z) == "cellZones"   ? "cellLabels"
                                             : std::string(z) == "faceZones" ? "faceLabels"
                                                                             : "pointLabels";
@@ -8819,7 +9046,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                            const char* defaultType) {
                     writeScalarField(tdir, cls, name, std::vector<double>(lv.begin(), lv.end()), defaultType, nullptr);
                 };
-                writeLevelField("volScalarField", "cellLevel", curCellLevel(), "zeroGradient");
+                if (of13) {
+                    // OpenFOAM 13: calculated patches with their value (0).
+                    std::vector<std::vector<double> > zeros;
+                    for (const Patch& pt : mesh.patches)
+                        zeros.emplace_back(static_cast<std::size_t>(std::max<label>(pt.size, 1)), 0.0);
+                    const std::vector<label>& cl = curCellLevel();
+                    writeScalarField(tdir, "volScalarField", "cellLevel", std::vector<double>(cl.begin(), cl.end()),
+                                     "calculated", &zeros);
+                } else {
+                    writeLevelField("volScalarField", "cellLevel", curCellLevel(), "zeroGradient");
+                }
                 writeLevelField("pointScalarField", "pointLevel", curPointLevel(), "calculated");
             }
             std::cout << "Wrote mesh in = " << timer.increment() << " s.\n";
