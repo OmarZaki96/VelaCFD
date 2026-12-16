@@ -710,6 +710,11 @@ struct Shell {
     double spanDistance = 0, cellsAcrossSpan = 0;
     std::vector<double> closeness;
     std::vector<label> localPoint;  // surface point -> local point (first use in the faces)
+    // OpenFOAM 13 mode distance: levels (decreasing) by increasing distance
+    // to the surface.
+    bool distance = false;
+    std::vector<double> distances;
+    std::vector<label> levels;
 };
 
 // A region of a refinementSurfaces entry (analytic surfaces: one).
@@ -4377,11 +4382,44 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const io::Entry* e = regions.findEntry(shapes[g].name);
             if (!e) continue;
             unmatched.erase(e->keyword());
-            if (shapes[g].type == "triSurface" && !shapes[g].closed && !buildSideAddressing(shapes[g]))
-                fatal("Shell " + shapes[g].name + " does not support testing for inside/outside");
             const io::Dictionary& d = e->dict();
             const std::string mode = d.get<std::string>("mode");
-            if (mode == "distance") io::refuse(kTool, "refinement regions of mode distance");
+            if (mode == "distance" && !of13) io::refuse(kTool, "refinement regions of mode distance");
+            if (mode != "distance" && shapes[g].type == "triSurface" && !shapes[g].closed &&
+                !buildSideAddressing(shapes[g]))
+                fatal("Shell " + shapes[g].name + " does not support testing for inside/outside");
+            if (mode == "distance") {
+                // refinementRegions::setAndCheckLevels: levels ((distance
+                // level) ...), distances increasing and levels not.
+                if (d.found("smoothDirection") || d.found("regions") || d.found("gapLevel") ||
+                    d.found("levelIncrement") || d.found("gapMode"))
+                    io::refuse(kTool, "distance refinement regions with extra entries");
+                Shell sh;
+                sh.geom = static_cast<label>(g);
+                sh.distance = true;
+                std::vector<double> nums;
+                for (const auto& t : d.lookupStream("levels"))
+                    if (t.isNumber()) nums.push_back(t.number());
+                if (nums.empty() || nums.size() % 2 != 0)
+                    fatal("Cannot read levels ((distance level) ...) of shell " + shapes[g].name);
+                for (std::size_t j = 0; j < nums.size(); j += 2) {
+                    sh.distances.push_back(nums[j]);
+                    sh.levels.push_back(static_cast<label>(nums[j + 1]));
+                    const std::size_t k = sh.levels.size() - 1;
+                    if (k > 0 && (sh.distances[k] <= sh.distances[k - 1] || sh.levels[k] > sh.levels[k - 1]))
+                        fatal(
+                            "For refinement mode distance : Refinement should be specified in order of "
+                            "increasing distance (and decreasing refinement level).");
+                }
+                sh.level = sh.levels[0];
+                if (sh.level < 0) io::refuse(kTool, "refinement level -1 (cell removal)");
+                std::cout << "Refinement level according to distance to " << shapes[g].ioName << "\n";
+                for (std::size_t j = 0; j < sh.levels.size(); ++j)
+                    std::cout << "    level " << sh.levels[j] << " for all cells within " << out.num(sh.distances[j])
+                              << " metre.\n";
+                shells.push_back(sh);
+                continue;
+            }
             const bool spanMode = of13 && (mode == "insideSpan" || mode == "outsideSpan");
             if (mode != "inside" && mode != "outside" && !spanMode) fatal("Unknown refinement mode " + mode);
             for (const char* k : {"smoothDirection", "regions"})
@@ -4481,7 +4519,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             bool hasSurface = false;
             for (const Shell& sh : shells) {
                 const Shape& g = shapes[static_cast<std::size_t>(sh.geom)];
-                if (g.type != "triSurface" || g.tf.empty()) continue;
+                if (sh.distance || g.type != "triSurface" || g.tf.empty()) continue;
                 hasSurface = true;
                 for (const Vec3& q : g.tp) {
                     lo = Vec3{std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z)};
@@ -4492,7 +4530,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const Vec3 outsidePt = hi + (hi - lo);
                 for (const Shell& sh : shells) {
                     Shape& g = shapes[static_cast<std::size_t>(sh.geom)];
-                    if (g.type != "triSurface") continue;
+                    if (sh.distance || g.type != "triSurface") continue;
                     if (orientShell(g, outsidePt))
                         std::cout << (of13 ? "refinementRegions" : "shellSurfaces")
                                   << " : Flipped orientation of surface " << g.ioName << " so point "
@@ -4510,6 +4548,28 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             if (shl.span && spanLevel0Edge < 0) spanLevel0Edge = double(HexRefinement(st.mesh, true).level0Edge());
         auto shellLevelAt = [&](const Vec3& p, label level) {
             for (const Shell& shl : shells) {
+                if (shl.distance) {
+                    // refinementRegions::findHigherLevel, distance: the
+                    // furthest band with a higher level sets the search
+                    // radius; the band of the nearest point (findLower on
+                    // the distances) gives the level.
+                    std::size_t band = shl.levels.size();
+                    for (std::size_t j = shl.levels.size(); j-- > 0;)
+                        if (shl.levels[j] > level) {
+                            band = j;
+                            break;
+                        }
+                    if (band == shl.levels.size()) continue;
+                    const Shape& gs = shapes[static_cast<std::size_t>(shl.geom)];
+                    const LineHit h = nearestOnShape(gs, p, shl.distances[band] * shl.distances[band]);
+                    if (!h.hit) continue;
+                    const double dist = magV(h.p - p);
+                    std::size_t lower = 0;  // findLower + 1
+                    for (std::size_t j = 0; j < shl.distances.size(); ++j)
+                        if (shl.distances[j] < dist) lower = j + 1;
+                    level = shl.levels[std::min(lower, shl.levels.size() - 1)];
+                    continue;
+                }
                 if (shl.span) {
                     // refinementRegions::findHigherLevel, insideSpan/outsideSpan:
                     // no inside test; the level from the closeness at the

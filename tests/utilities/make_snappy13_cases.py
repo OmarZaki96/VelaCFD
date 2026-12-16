@@ -106,7 +106,7 @@ def stl(solids, fmt="%.9g"):
     return s
 
 
-def surface_case(root, control, snap=False, layers=False, ends="patch"):
+def surface_case(root, control, snap=False, layers=False, ends="patch", distance=False):
     common(root, (-1, -0.9, -0.8), (1.2, 1, 0.9), (11, 10, 9), ends)
     upper, lower, ring, top, bot = bipyramid()
     os.makedirs(f"{root}/constant/geometry", exist_ok=True)
@@ -132,10 +132,13 @@ def surface_case(root, control, snap=False, layers=False, ends="patch"):
           "    refinementSurfaces\n    {\n        body\n        {\n            level (1 1);\n"
           "            regions\n            {\n                cap\n                {\n"
           "                    level (2 2);\n                }\n            }\n        }\n    }\n\n"
-          "    resolveFeatureAngle 30;\n\n"
-          "    refinementRegions\n    {\n        ball\n        {\n            mode inside;\n"
-          "            level %d;\n        }\n        far\n        {\n            mode outside;\n"
-          "            level 1;\n        }\n    }\n\n" % level +
+          "    resolveFeatureAngle 30;\n\n" +
+          ("    refinementRegions\n    {\n        ball\n        {\n            mode distance;\n"
+           "            levels ((0.08 3) (0.25 2));\n        }\n        far\n        {\n            mode outside;\n"
+           "            level 1;\n        }\n    }\n\n" if distance else
+           "    refinementRegions\n    {\n        ball\n        {\n            mode inside;\n"
+           "            level %d;\n        }\n        far\n        {\n            mode outside;\n"
+           "            level 1;\n        }\n    }\n\n" % level) +
           "    insidePoint (-0.71 -0.62 -0.53);\n}\n\n"
           "snapControls\n{\n%s}\n\naddLayersControls\n{\n    layers\n    {\n%s    }\n\n"
           % ("    nSolveIter 30;\n    nFeatureSnapIter 5;\n" + ("    explicitFeatureSnap true;\n"
@@ -361,6 +364,7 @@ def main():
         surface_case(os.path.join(out, "surfaceSnap"), False, snap="explicit")
         surface_case(os.path.join(out, "surfaceImplicit"), False, snap="implicit")
         surface_case(os.path.join(out, "symmetrySnap"), False, snap="implicit", ends="symmetry")
+        surface_case(os.path.join(out, "distance"), False, distance=True)
         analytic_case(os.path.join(out, "analyticSnap"), snap=True)
         surface_case(os.path.join(out, "surfaceLayers"), False, snap="implicit", layers=True)
         analytic_case(os.path.join(out, "analyticLayers"), snap=True, layers=True)
