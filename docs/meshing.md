@@ -43,10 +43,11 @@ fixes and the GPU paths are still to come. What is implemented:
   next to the wall shrink; thicknesses halve where cells go bad.
   Results (3 layers, `finalLayerThickness 0.3`, `expansionRatio 1.2`):
   sphere 100% of the wall faces layered (61% with `layerMethod cells`).
-  motorBike: 58% of the wall faces, 469k cells in 33 s; OpenFOAM simpleFoam
-  runs 100 iterations stably (max |U| 31.5) and velaSimple k-omega SST 300
-  (Cd 0.454 over the last 50 iterations; the same mesh without layers
-  0.437). With `layerMethod cells` 2 or 3 layers diverge on motorBike;
+  motorBike: 61% of the wall faces without thin sheets, 474k cells in 42 s;
+  OpenFOAM simpleFoam runs 100 iterations stably and velaSimple k-omega SST
+  300 (Cd 0.427 over the last 50 iterations; the same mesh without
+  layers 0.427; before thin sheets were kept, 0.455 and 0.438, see "Thin
+  sheets" below). With `layerMethod cells` 2 or 3 layers diverge on motorBike;
   1 layer runs (48% of the wall faces, Cd 0.429; snappyHexMesh tutorial
   mesh 0.414). Tapered (wedge) layer ends, `mixedFaceLayers 1`, still
   make OpenFOAM diverge with either method.
@@ -64,9 +65,30 @@ mixedFaceLayers 0; featureAngle 60; maxGapFraction 0.4; nSmoothNormals 3;
 maxSlope 0.25; }` (featureAngle to maxSlope: the offset surface). The
 Inputs section below is the full design.
 
-Known limits: thin or open parts of a surface (motorBike's mud guards) still
-give some inverted face pyramids and skewed wall faces; `cutCells false`
-writes the staircase core only.
+Thin sheets: a zero-thickness part given as a surface and its reversed
+copy (coincident triangles with opposite normals, as motorBike's fairing,
+windshield, mud guards and brake disk, regions `X` and `X-shadow`) is
+meshed with fluid on both sides. The sheet takes no part in the
+inside/outside parity; every cube edge it crosses once (between two fluid
+points) gets a crossing point, a cube face with two of them is cut along
+the chord between them, and the chords of a cube that close into loops
+separate its fluid into one cell per side, each with a wall face. The
+cell on the side a triangle's normal points to takes that triangle's
+patch. Lattice points whose sheet crossings are close (as `snapFraction`)
+move onto the sheet, so no slivers are cut off. Sheet patches get no prism
+layers. The cubes the sheet's free edge ends in keep one cell and no wall,
+so a rim up to one cube wide is lost (a curved test plate about 17 cubes
+across keeps 87% of its area). Before this, these parts mostly vanished:
+motorBike kept 8.4 m² of its 12.1 m² of wall (snappyHexMesh 11.2 m²), and
+its drag was too high, because the air passed through the fairing (with the
+parts removed snappyHexMesh's mesh gives Cd 0.494 instead of 0.414). Now
+10.9 m² are kept and Cd drops to 0.427, with 3 prism layers or without
+(snappyHexMesh 0.414, 3% lower). A copy that is not exactly coincident
+(even 1e-4 apart) is not a sheet and still vanishes.
+
+Known limits: thin or open parts of a surface that are not sheet pairs
+still give some inverted face pyramids and skewed wall faces; `cutCells
+false` writes the staircase core only.
 
 `vela polyHexcoreMesh` builds a mesh for the volume inside or outside a set of
 closed triangulated surfaces:
