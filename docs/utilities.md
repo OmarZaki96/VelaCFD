@@ -293,8 +293,14 @@ OpenFOAM 13's written form, `.orig` fields decomposed under their plain name,
 and a linked `uniform/` directory (copied with `-copyUniform`). decomposePar
 also takes `-cellProc`, `-copyZero`, `-copyUniform`, `-noFields` and
 `-force`; reconstructPar `-rm`, `-noFields`, `-noLagrangian`, `-noSets` and
-`-cellProc`. Lagrangian clouds, processorCyclic patches and
-`decomposePar -fields` are refused there for now. The same cases get
+`-cellProc`. `decomposePar -fields` decomposes the fields onto the existing
+decomposition: the processor meshes and their addressing are read back as
+written (they may differ from a fresh split, as after a parallel
+extrudeToRegionMesh), which needs `constant/polyMesh/cellProc`. A patch
+whose name is also a patch group (a patch `wall` of type wall) gets OpenFOAM
+13's warning at the first field read (reconstructPar: once per processor
+mesh). Lagrangian clouds, processorCyclic patches and `-fields` with
+`-copyZero` are refused there for now. The same cases get
 OpenFOAM 13's file forms from every utility (headers without
 `version`/`arch`, `[]` for dimensionless, typed empty lists, `List<word>`
 groups). Validated by `tests/utilities/foundation_par_forms_validation.sh`
@@ -311,13 +317,13 @@ other lines by as many spaces). With reconstructPar, `-latestTime` and
 `-time` drop `0/` unless `-withZero`, as OpenFOAM 13's time selector does
 (so a case with only `0/` reconstructs `constant`). `extrapolatedCalculated`
 patches take their cells' values on read (their constructor evaluates).
-Refused with regions: `-copyZero`, `-cellProc`, `-noFields` with
-`-allRegions`, uniform directories, reconstructPar `-newTimes` and `-rm`
+Refused with regions: `-copyZero` and `-cellProc` with `-allRegions`, uniform directories, reconstructPar `-newTimes` and `-rm`
 with `-allRegions`, and a missing complete region mesh (OpenFOAM 13
 reconstructs it). Gate `foundationParRegions`
 (`tests/utilities/foundation_par_regions_validation.sh`): a fluid and a
 solid region, decomposePar -allRegions, reconstructPar -allRegions (also
-with -latestTime) and decomposePar -region, every file and log identical to
+with -latestTime), decomposePar -region, and decomposePar -allRegions
+-noFields then -fields -allRegions, every file and log identical to
 OpenFOAM 13's. The OpenFOAM 13 tutorials heatedDuct, wallBoiling and
 rivuletPanel give identical decomposePar/reconstructPar runs, except those
 decomposed with scotch.

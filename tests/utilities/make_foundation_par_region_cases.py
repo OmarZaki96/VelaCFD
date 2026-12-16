@@ -56,7 +56,7 @@ def main():
          ("fluid_to_heater", "wall", "(1 5 4 0)"), ("sides", "patch", "(0 3 2 1) (4 5 6 7)")]))
     write(f"{root}/system/heater/blockMeshDict", "dictionary", "system/heater", block(
         0, 0.2, nxs, 3,
-        [("heater_to_fluid", "wall", "(3 7 6 2)"), ("bottom", "wall", "(1 5 4 0)"),
+        [("heater_to_fluid", "wall", "(3 7 6 2)"), ("wall", "wall", "(1 5 4 0)"),
          ("ends", "wall", "(0 4 7 3) (2 6 5 1)"), ("sides", "patch", "(0 3 2 1) (4 5 6 7)")]))
     fp = ["inlet", "outlet", "top", "fluid_to_heater", "sides"]
     write(f"{root}/0/fluid/T", "volScalarField", "0/fluid", field(
@@ -72,10 +72,10 @@ def main():
         "volScalarField", "[0 0 0 0 0 0 0]", "uniform 1",
         [(p, ["type extrapolatedCalculated", "value uniform 0"]) if p == "fluid_to_heater"
          else (p, ["type zeroGradient"]) for p in fp]))
-    hp = ["heater_to_fluid", "bottom", "ends", "sides"]
+    hp = ["heater_to_fluid", "wall", "ends", "sides"]
     write(f"{root}/0/heater/T", "volScalarField", "0/heater", field(
         "volScalarField", "[0 0 0 1 0 0 0]", "uniform 350",
-        [("heater_to_fluid", ["type calculated", "value uniform 340"]), ("bottom", ["type fixedValue",
+        [("heater_to_fluid", ["type calculated", "value uniform 340"]), ("wall", ["type fixedValue",
          "value uniform 400"]), ("ends", ["type zeroGradient"]), ("sides", ["type zeroGradient"])]))
     write(f"{root}/0/heater/cellToRegion", "volScalarField", "0/heater", field(
         "volScalarField", "[0 0 0 0 0 0 0]", "uniform 2",
