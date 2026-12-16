@@ -8,7 +8,9 @@
 #include <cstring>
 #include <stdexcept>
 
-#include "../utilities/foam_octree.hpp"
+#ifndef VELA_SINGLE_PRECISION
+#include "../utilities/foam_octree.hpp"  // double only
+#endif
 #include "buckets.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/io/notices.hpp"
@@ -158,7 +160,7 @@ VELA_HD inline void nearestOnFace(const TrackMeshView& m, label f, const Vec3& c
 }
 
 // face::centre and face::unitNormal of a face given by its points.
-Vec3 faceCentreOf(const std::vector<Vec3>& P) {
+[[maybe_unused]] Vec3 faceCentreOf(const std::vector<Vec3>& P) {
     const std::size_t n = P.size();
     if (n == 3) return (scalar(1) / scalar(3)) * (P[0] + P[1] + P[2]);
     Vec3 c{0, 0, 0};
@@ -176,7 +178,7 @@ Vec3 faceCentreOf(const std::vector<Vec3>& P) {
     return sumA > kVSmall ? sumAc / (3 * sumA) : c;
 }
 
-Vec3 faceUnitNormalOf(const std::vector<Vec3>& P) {
+[[maybe_unused]] Vec3 faceUnitNormalOf(const std::vector<Vec3>& P) {
     const std::size_t n = P.size();
     Vec3 a{0, 0, 0};
     if (n == 3) {
@@ -196,7 +198,7 @@ Vec3 faceUnitNormalOf(const std::vector<Vec3>& P) {
 
 // HashTable<label> iteration (toc) of the keys inserted in this order into
 // a table first sized for `sizeHint` entries: its first key.
-label hashTocFirst(const std::vector<label>& keys, label sizeHint) {
+[[maybe_unused]] label hashTocFirst(const std::vector<label>& keys, label sizeHint) {
     auto canonical = [](label n) -> label {
         if (n < 1) return 0;
         label p = 8;
@@ -559,6 +561,15 @@ void PairCollision::buildInteractionLists() {
     (void)ni;
 }
 
+#ifdef VELA_SINGLE_PRECISION
+void PairCollision::buildReferredLists() {
+    // The referral search uses the double-precision octree of the mesh
+    // utilities.
+    refuse("parallel", file_ +
+                           ": pair collisions in decomposed (-parallel) runs need a double-precision build "
+                           "(VELA_SINGLE_PRECISION)");
+}
+#else
 void PairCollision::buildReferredLists() {
     // InteractionLists::buildInteractionLists, the referred part, for
     // processors without coupling transforms: a cell (wall face) whose box
@@ -802,6 +813,7 @@ void PairCollision::buildReferredLists() {
         rwInv_.assign(list);
     }
 }
+#endif  // VELA_SINGLE_PRECISION
 
 namespace {
 
