@@ -377,36 +377,45 @@ faces in order, each face's edges in vertex order, each point once) with
 values linear along the edge between the cellPoint point values; this
 matches OpenFOAM v1912 for either `triangulate` setting.
 
-`type cuttingPlane` matches OpenFOAM v1912 (black-box comparison, to
-round-off) with `regularise false`:
+`type cuttingPlane` and `type isoSurface` are OpenFOAM v1912's isoSurface
+point algorithm (the signed distance to the plane, or `isoField` at
+`isoValue`; isoSurface needs `interpolate true`, as v1912, and is cut anew
+at every write from the field and its point values):
 
-- the mesh is split into tetrahedra: for every face, in face order, and
-  every face edge, the tetrahedron of the owner cell centre, the neighbour
-  cell centre (the face centre on boundary faces) and the edge's two
-  points. In a decomposed run a processor face uses the neighbouring cell's
+- the mesh is split into tetrahedra: for every cut face (a face whose cells
+  are on different sides, or with a cut edge), in face order, and every
+  face edge, the tetrahedron of the edge's two points, the owner cell
+  centre and the neighbour cell centre (the face centre on boundary faces).
+  In a decomposed run a processor face uses the neighbouring cell's
   centre, as OpenFOAM v1912 does, so both processors cut the tetrahedra
   between the two cells and the triangles there overlap (with
   `interpolate true`, OpenFOAM also merges the cut points shared by
   processors, which VelaCFD writes once per processor; approximated);
-- each tetrahedron cut by the plane gives one triangle, or a quadrilateral
-  split into two triangles, written at the triangle centre with the owner
-  cell's value;
-- with `interpolate true`, the points (one per cut tetrahedron edge) are
-  written in order of distance from the origin, with values linear along
-  the edge: cell values at cell centres, cellPoint values at mesh points,
-  patch values at boundary face centres (the owner cell's value on `empty`
-  patches). Points at exactly the same distance (mirror images in 2D
-  cases) can come in a different order than OpenFOAM's, which depends on
-  its round-off.
+- each cut tetrahedron gives one triangle, or two, written at the triangle
+  centre with the owner cell's value;
+- with `regularise` (true by default; also a filter name: `none`, or
+  `cell`, `diagcell`, `partial`, `full`) cut cells and interior mesh points
+  snap: the cut points within half an edge of a cell centre (or of a point)
+  that form one connected patch of small triangles, a single triangle, or
+  only loose points move to their centre, and every cut point within half
+  an edge of a snapped node takes that position;
+- the triangle corners are merged within `mergeTol` (default 1e-6) of the
+  mesh's bounding-box diagonal, in order of distance from the origin;
+  triangles that collapse, and repeated triangles, are dropped;
+- with `interpolate true` each point's value is the average over the
+  triangle corners merged into it, each linear along its tetrahedron edge:
+  cell values at cell centres, cellPoint values at mesh points, patch
+  values at boundary face centres (the owner cell's value on `empty`
+  patches).
 
-With `regularise true` (the default) OpenFOAM also snaps cut points
-together and merges triangles. VelaCFD does not, and reports this as
-approximated. The two agree when nothing is snapped, as for planes along
-straight mesh lines (the x = const plane of pitzDaily). For cuttingPlane,
-`bounds`, `zone` and `mergeTol` are reported as ignored. In parallel runs, processor faces
-are cut like boundary faces (approximated). `isoSurface`, the other surface
-types and plane types, and formats other than `raw` and `vtk`, are reported
-as ignored. `surfaceFormat none` samples without writing: with `store
+Regularised and unregularised cuts of pitzDaily and of a 3-D cavity
+(where interior points snap too) match v1912 point for point. In parallel
+runs regularisation snaps no point on a processor boundary, nor across one
+(approximated). For cuttingPlane and isoSurface, `bounds`, `zone` and
+`zones` are reported as ignored; isoSurface `average true` is not
+implemented. The other surface types (`distanceSurface`,
+`isoSurfaceCell`, ...) and plane types, and formats other than `raw`,
+`vtk`, `ensight` and `boundaryData`, are reported as ignored. `surfaceFormat none` samples without writing: with `store
 true` a plane or cuttingPlane is kept for `surfaceFieldValue`
 (`regionType functionObjectSurface`, `fluxSummary` `mode
 functionObjectSurface`, `fieldAverage` `subRegion`); a `store` given

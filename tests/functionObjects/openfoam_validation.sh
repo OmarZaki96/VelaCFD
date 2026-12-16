@@ -227,6 +227,7 @@ setFunctions "$c" '
     szBox { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType faceZone; name fz3; operation sumMag; fields (phi); writeFields false; }
     ssAvg { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType sampledSurface; name cut1; sampledSurfaceDict { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate false; } operation areaAverage; fields (p U); writeFields false; }
     ssFlux { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType sampledSurface; name cut2; sampledSurfaceDict { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.2 0 0); normal (1 0.2 0); } interpolate false; regularise false; } operation areaNormalIntegrate; fields (U); writeFields false; }
+    ssFluxReg { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType sampledSurface; name cut3; sampledSurfaceDict { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.2 0.001 0.0003); normal (1 0.2 0.1); } interpolate false; } operation areaNormalIntegrate; fields (U); writeFields false; }
     probesOps { type probes; libs ("libsampling.so"); fields (mag(U) turbulenceProperties:I Ux V); probeLocations ((0.01 0 0) (0.1 0.01 0)); }
     pStatic { type pressure; libs ("libfieldFunctionObjects.so"); writeControl writeTime; mode static; rho rhoInf; rhoInf 1.2; result pStatic; }
     pTotal { type pressure; libs ("libfieldFunctionObjects.so"); writeControl writeTime; mode total; rho rhoInf; rhoInf 1.2; pRef 2; result pTot; }
@@ -298,6 +299,8 @@ setFunctions "$c" '
             cutXPts { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate true; }
             cutSlanted { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate false; regularise false; }
             cutSlantedPts { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate true; regularise false; }
+            cutSlantedReg { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate false; }
+            cutSlantedRegPts { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.0503 0.0021 0.0002); normal (1 0.31 0.27); } interpolate true; mergeTol 1e-5; }
             planeXPts { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate true; }
             planeSlantedPts { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate true; triangulate false; }
             cutY { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.2 0.003 0); normal (0.1 1 0); } interpolate false; regularise false; }
@@ -2007,7 +2010,7 @@ newCase "$TUT/incompressible/icoFoam/cavity/cavity" "$c"
 (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "cavityEnsight: blockMesh failed"; exit 1; }
 fd -entry endTime -set 0.015 "$c/system/controlDict"
 fd -entry writeInterval -set 1 "$c/system/controlDict"
-tight "$c" p U
+tight "$c" p pFinal U
 setFunctions "$c" '    surfEns { type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat ensight;
         formatOptions { ensight { format ascii; } } interpolationScheme cellPoint; fields (p U);
         surfaces ( lid { type patch; patches (movingWall); interpolate false; }
@@ -2033,6 +2036,62 @@ if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
     "$BUILD/vela" -strict -case "${c}_control" > "${c}_control/log.vela" 2>&1 || true
     if python3 "$HERE/compare_ensight.py" "${c}_control/postProcessing/surfEns/lid" "$c/postProcessing/surfEns/lid" 2e-5 \
         > "${c}_control/compare.txt" 2>&1; then
+        echo "  must-fail control (nu x 1.001): PASSED the comparison"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+else
+    echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
+fi
+
+# --- 3-D cavity (walls all round): regularised cuttingPlane (v1912
+# isoSurface point algorithm: cell centres and interior mesh points snap to
+# the plane), face and point values, an unregularised cut of the same plane,
+# and isoSurface surfaces of p (cut anew at every write). Raw surfaces, the
+# points within 1e-12 (the iso surfaces move with p's round-off).
+c="$WORK/cavity3dCut"
+newCase "$TUT/incompressible/icoFoam/cavity/cavity" "$c"
+sed -i 's/(20 20 1)/(9 11 7)/; s/^convertToMeters.*/convertToMeters 0.1;/; s/type empty;/type wall;/' "$c/system/blockMeshDict"
+sed -i 's/type  *empty;/type noSlip;/' "$c/0/U"
+sed -i 's/type  *empty;/type zeroGradient;/' "$c/0/p"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "cavity3dCut: blockMesh failed"; exit 1; }
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+tight "$c" p pFinal U
+setFunctions "$c" '    cuts { type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat raw; interpolationScheme cellPoint; fields (p U);
+        surfaces ( slantF { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.0503 0.0497 0.00511); normal (1 0.37 0.21); } interpolate false; }
+                   slantP { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.0503 0.0497 0.00511); normal (1 0.37 0.21); } interpolate true; }
+                   yP { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.03 0.0612 0.004); normal (0.05 1 0.02); } interpolate true; }
+                   noReg { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.0503 0.0497 0.00511); normal (1 0.37 0.21); } interpolate true; regularise false; }
+                   isoP { type isoSurface; isoField p; isoValue 0.01; interpolate true; }
+                   isoPn { type isoSurface; isoField p; isoValue -0.013; interpolate true; regularise false; } ); }'
+rm -rf "${c}_vela" "${c}_control" && cp -r "$c" "${c}_vela" && cp -r "$c" "${c}_control"
+python3 "$HERE/../solvers/perturb_nu.py" "${c}_control" 1.001
+(cd "$c" && of icoFoam > log.icoFoam 2>&1) || { echo "cavity3dCut: icoFoam failed"; tail "$c/log.icoFoam"; exit 1; }
+echo "== 3-D cavity regularised cuttingPlane"
+cat > "$c/compare_cut.py" <<'PY2'
+import os, sys
+a, b, tol = sys.argv[1], sys.argv[2], float(sys.argv[3])
+def rows(p):
+    return [[float(x) for x in l.split()] for l in open(p) if not l.startswith("#")]
+ok, root = True, "postProcessing/cuts"
+for t in sorted(os.listdir(f"{b}/{root}")):
+    for f in sorted(os.listdir(f"{b}/{root}/{t}")):
+        ra, rb = rows(f"{a}/{root}/{t}/{f}"), rows(f"{b}/{root}/{t}/{f}")
+        if len(ra) != len(rb):
+            print(f"  {t}/{f}: {len(ra)} vs {len(rb)} rows  FAILED"); ok = False; continue
+        scale = max([abs(x) for r in rb for x in r[3:]] + [1e-30])
+        dx = max([abs(x - y) for r, s in zip(ra, rb) for x, y in zip(r[:3], s[:3])] + [0.0])
+        dv = max([abs(x - y) for r, s in zip(ra, rb) for x, y in zip(r[3:], s[3:])] + [0.0]) / scale
+        good = dx <= 1e-10 and dv <= tol
+        ok &= good
+        print(f"  {t}/{f}: {len(rb)} rows, points {dx:.1e}, values {dv:.1e}  {'OK' if good else 'FAILED'}")
+sys.exit(0 if ok else 1)
+PY2
+if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
+    python3 "$c/compare_cut.py" "${c}_vela" "$c" 1e-9 || fail=1
+    "$BUILD/vela" -strict -case "${c}_control" > "${c}_control/log.vela" 2>&1 || true
+    if python3 "$c/compare_cut.py" "${c}_control" "$c" 1e-9 > "${c}_control/compare.txt" 2>&1; then
         echo "  must-fail control (nu x 1.001): PASSED the comparison"; fail=1
     else
         echo "  must-fail control: detected (as required)"

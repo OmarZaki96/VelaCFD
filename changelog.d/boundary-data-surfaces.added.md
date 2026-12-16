@@ -2,3 +2,4 @@
 - `ensightWrite` takes `consecutive` and `overwrite` as v1912's ensightCase.
 - `sixDoFRigidBodyMotion` accepts the default `updateControl timeStep; updateInterval 1;` (wingMotion2D_pimpleFoam runs under `-strict`).
 - `surfaces` writes `surfaceFormat ensight` (collated or not, ascii or binary) as v1912's ensightSurfaceWriter, and sampled-plane polygons now start at the vertex v1912's cut walk starts them.
+- `cuttingPlane` surfaces (and `surfaceFieldValue` sampled cuttingPlanes) are regularised as v1912 by default (its isoSurface point algorithm: snapped cell centres and points, merged corners, `mergeTol`), and `isoSurface` surfaces are new; both match v1912 point for point.
