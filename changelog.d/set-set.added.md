@@ -1,0 +1,1 @@
+- `vela setSet -batch <file>`: OpenFOAM's setSet in batch mode (set commands with positional source arguments, zone sets, the time command, `-loop`, time selection, VTK output of every written set), matching v1912's logs, sets, zones and VTK files.

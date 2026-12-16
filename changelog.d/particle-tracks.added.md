@@ -1,1 +1,1 @@
-- The `particleTracks` cloud function writes the `<cloud>Tracks` sample clouds as OpenFOAM v1912 does (transient kinematic, thermo and reacting multiphase clouds).
+- `vela particleTracks` writes the tracks of a cloud's parcels to a legacy VTK file, matching OpenFOAM v1912's particleTracks.

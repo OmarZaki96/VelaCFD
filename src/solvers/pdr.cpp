@@ -1285,7 +1285,7 @@ void PDRSolver::step() {
             // the model's validate gave it at the start (OpenFOAM v1912;
             // PDRFoam's equations diffuse with Db, not alphat).
             turbulence_->correctViscosity();
-            turbulence_->correct(final);
+            if (!turbulence_->frozen()) turbulence_->correct(final);
         }
         profileMark("turbulence");
     }

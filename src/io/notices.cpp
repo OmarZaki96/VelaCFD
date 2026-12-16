@@ -385,6 +385,9 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         if (!fo.vofCavitation.empty() && !vof)
             refuse("fvModels", fo.source + ": " + fo.vofCavitation.front().first +
                                    " (compressible::VoFCavitation) is supported only with the compressibleVoF solver");
+        if (!fo.bXiIgnition.empty() && control.getOrDefault<std::string>("solver", "") != "XiFluid")
+            refuse("fvModels", fo.source + ": " + fo.bXiIgnition.front().first +
+                                   " (b-Xi ignition) is supported only with the XiFluid solver");
         if (!fo.untranslated.empty())
             refuse("fvModels", fo.source + " define(s) " + join(fo.untranslated) +
                                    ", which VelaCFD cannot translate to fvOptions; running without them would give "

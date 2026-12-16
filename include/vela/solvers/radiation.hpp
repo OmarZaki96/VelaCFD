@@ -68,6 +68,9 @@ public:
     std::vector<io::FieldData> writeData() const;
     // Radiative heat flux on the boundary faces (qr), for coupled walls.
     virtual const fv::volScalarField& qr() const = 0;
+    // The incident radiation G of P1 and fvDOM (null for other models), for
+    // function objects that look it up by name.
+    virtual const fv::volScalarField* G() const { return nullptr; }
     // Logs (and records for residualControl) the solves of G or the rays;
     // without one they go to the log stream.
     using SolveLogger = std::function<void(const std::vector<linalg::SolverPerformance>&)>;

@@ -257,6 +257,7 @@ public:
     const fv::volScalarField& qr() const override { return *qr_; }
     const std::vector<std::string>& cloudNames() const override { return cloudNames_; }
     const fv::volScalarField* incidentRadiation() const override { return G_.get(); }
+    const fv::volScalarField* G() const override { return G_.get(); }
 
 protected:
     void calculate(bool finalIter) override;
@@ -901,6 +902,7 @@ public:
         return out;
     }
     const fv::volScalarField& qr() const override { return *qr_; }
+    const fv::volScalarField* G() const override { return G_.get(); }
 
 protected:
     void calculate(bool finalIter) override;

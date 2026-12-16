@@ -8,8 +8,10 @@
 #include <unistd.h>
 
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <stdexcept>
 
@@ -76,6 +78,20 @@ void testFunction1() {
     const io::Dictionary err = dict("t table ((0 0) (1 1)); outOfBounds error;");
     CHECK(throws([&] { Function1<scalar>::New("t", err)->value(2); }));
     CHECK(throws([&] { Function1<scalar>::New("x", dict("x csvFile;")); }));
+    {
+        // tableFile: the table read from a file (absolute path here).
+        const std::string file = "/tmp/vela_test_tablefile_" + std::to_string(::getpid());
+        {
+            std::ofstream os(file);
+            os << "(\n (0 (1 0 0))\n (10 (3 0.5 0))\n)\n";
+        }
+        const io::Dictionary tf = dict("u tableFile; uCoeffs { file \"" + file + "\"; }");
+        const Vec3 v = Function1<Vec3>::New("u", tf)->value(2.5);
+        CHECK_NEAR(v.x, 1.5, vela::test::tol(1e-12, 1e-5));
+        CHECK_NEAR(v.y, 0.125, vela::test::tol(1e-12, 1e-5));
+        std::remove(file.c_str());
+        CHECK(throws([&] { Function1<scalar>::New("x", dict("x tableFile; xCoeffs { file \"/nonexistent/t\"; }")); }));
+    }
     CHECK(throws([&] { Function1<scalar>::New("x", dict("x table ((1 0) (0 1));")); }));
 }
 

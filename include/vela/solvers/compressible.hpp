@@ -267,6 +267,9 @@ public:
     void addRhoDdtT(fv::FvMatrix<Type>& eqn, const fv::VolField<Type>& psi);
     const fv::volScalarField* densityField() const override { return rho_.get(); }
     const fv::volScalarField* dynamicViscosityField() const override { return &thermo_->mu(); }
+    // OpenFOAM 13 (Foundation cases): the models' laminar nu = mu/rho of the
+    // thermo (psi p), not of the continuity equation; v1912: null (mu/rho).
+    const fv::volScalarField* laminarViscosityField() const override;
     void writeFieldsRho();
     // The radiation model (null without one).
     const Radiation* radiationModel() const { return radiation_.get(); }
@@ -435,6 +438,7 @@ protected:
     // OpenFOAM 13 fluid: alphat from nut at the start of each PIMPLE
     // iteration instead of after the turbulence correction.
     bool alphatAtPredict_ = false;
+    mutable std::unique_ptr<fv::volScalarField> nuThermo13_;
     label inert_ = -1;
     std::unique_ptr<thermo::Chemistry> chemistry_;
     thermo::ChemistrySettings chem_;

@@ -51,8 +51,12 @@ void finishSubset(const PolyMesh& mesh, const io::MeshExtras& extras, MeshSubset
 
 // The field `f` (read on `mesh`) on the subset. Patch value lists take the
 // kept cell's value on exposed faces; new patches are `empty`, or
-// `calculated` with value 0 when `newPatchesCalculated`.
+// `calculated` with value 0 when `newPatchesCalculated`. Patch fields are
+// first put in the form OpenFOAM writes them (`libNames`: controlDict libs).
+// `mapperWarnings`: print OpenFOAM's "mapper does not map all values"
+// warnings for patches that gain exposed faces.
 io::FieldData subsetField(const io::FieldData& f, const PolyMesh& mesh, const MeshSubset& sub, const std::string& path,
-                          const io::WriteOptions& wo, const char* tool, bool newPatchesCalculated);
+                          const io::WriteOptions& wo, const char* tool, bool newPatchesCalculated,
+                          const std::vector<std::string>& libNames = {}, bool mapperWarnings = false);
 
 }  // namespace vela::utilities
