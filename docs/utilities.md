@@ -27,6 +27,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela splitBaffles` | splitBaffles (OpenFOAM 13) | done |
 | `vela zeroDimensionalMesh` | zeroDimensionalMesh (OpenFOAM 13) | done |
 | `vela setWaves` | setWaves (OpenFOAM 13) | done (Airy, Stokes2, Stokes5, solitary waves) |
+| `vela snappyHexMeshConfig` | snappyHexMeshConfig (OpenFOAM 13) | done (VTK surfaces refused) |
 | `vela transformPoints` | transformPoints | done (no sphericalTensor fields) |
 | `vela extrudeMesh` | extrudeMesh | done (`constructFrom patch`; linearNormal, linearDirection, wedge) |
 | `vela extrudeToRegionMesh` | extrudeToRegionMesh | done (faceZones; linearNormal, linearDirection) |
@@ -2875,6 +2876,38 @@ ASCII and binary output, against stored OpenFOAM 13 output (fields and log
 identical); a must-fail control changes the amplitude. The OpenFOAM 13
 tutorials wave, wave3D, floatingObjectWaves and waveSubSurface give
 identical fields and logs.
+
+## snappyHexMeshConfig
+
+```bash
+vela snappyHexMeshConfig [options]
+```
+
+OpenFOAM 13's snappyHexMeshConfig, with the same options: writes
+`system/blockMeshDict`, `system/snappyHexMeshDict`, `system/meshQualityDict`
+and, with `-explicitFeatures`, `system/surfaceFeaturesDict` (under
+`system/<region>` with `-region`) for the OBJ and STL surfaces in
+`constant/geometry` (or the `-surface` file). As in OpenFOAM 13, a closed
+one-part surface with several regions (or with `-closedDomain`) whose box
+contains all others is the external boundary (an external flow when
+`-bounds` is more than 1.5 times larger); regions named `inlet*`/`outlet*`
+become patches; a closed surface whose box contains another becomes a cell
+zone; `-cellZones`, `-rotatingZones` and `-baffles` set the others. The
+Cartesian background box is rounded and sized as OpenFOAM 13 does
+(`-nCells`, `-minDimCells`, `-refineBackground`, patch options), or
+`-cylindricalBackground` writes the projected cylindrical block mesh.
+Refinement levels, regions, boxes, distances, layers, insidePoint(s) and
+`-rm` follow OpenFOAM 13; files and log have the same text (numbers at
+writePrecision). Refused: VTK surfaces, surfaces with near-coincident
+points, degenerate or duplicate triangles.
+
+Validated by `tests/utilities/snappy_hex_mesh_config_validation.sh` (gate
+`snappyHexMeshConfig`): seven synthetic cases (external and internal flows,
+automatic and explicit zones, OBJ, gzipped OBJ, ASCII and binary STL,
+Cartesian and cylindrical backgrounds, most options, then `-rm`) against
+stored OpenFOAM 13 output, dictionaries and logs identical; a must-fail
+control widens a surface. The OpenFOAM 13 tutorials stackPlume and
+aeratedStirredTankMRF give identical dictionaries and logs.
 
 ## surfaceFeatures
 

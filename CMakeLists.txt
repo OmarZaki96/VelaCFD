@@ -317,6 +317,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/merge_or_split_baffles.cpp
   src/utilities/split_baffles.cpp
   src/utilities/set_waves.cpp
+  src/utilities/snappy_hex_mesh_config.cpp
   src/utilities/zero_dimensional_mesh.cpp
   src/utilities/duplicate_points.cpp
   src/utilities/sets_to_zones.cpp

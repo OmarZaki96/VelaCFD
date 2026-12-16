@@ -113,6 +113,7 @@
 #include "vela/utilities/merge_or_split_baffles.hpp"
 #include "vela/utilities/split_baffles.hpp"
 #include "vela/utilities/set_waves.hpp"
+#include "vela/utilities/snappy_hex_mesh_config.hpp"
 #include "vela/utilities/zero_dimensional_mesh.hpp"
 #include "vela/utilities/mirror_mesh.hpp"
 #include "vela/utilities/modify_mesh.hpp"
@@ -612,6 +613,7 @@ void printHelp() {
               << "  PDRblockMesh     rectilinear polyMesh from system/PDRblockMeshDict\n"
               << "  createBoxTurb    isotropic turbulence box (U, k, div(U)) from constant/createBoxTurbDict\n"
               << "  snappyHexMesh    castellate a hex mesh with refinement regions (first stage)\n"
+              << "  snappyHexMeshConfig write the blockMesh/snappyHexMesh dictionaries for constant/geometry (OpenFOAM 13)\n"
               << "  PDRsetFields     PDRFoam blockage/drag fields from obstacle dictionaries\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
@@ -1135,6 +1137,8 @@ int main(int argc, char** argv) {
         return utilities::runSplitBaffles(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "setWaves")
         return utilities::runSetWaves(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "snappyHexMeshConfig")
+        return utilities::runSnappyHexMeshConfig(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "zeroDimensionalMesh")
         return utilities::runZeroDimensionalMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceFeatureExtract")
