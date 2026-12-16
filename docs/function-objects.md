@@ -599,7 +599,8 @@ Fields written at write times, matching OpenFOAM v1912 to round-off:
   writes rhoInf p + pRef, `mode total` rhoInf (p + 0.5 |U|^2) + pRef,
   `staticCoeff` and `totalCoeff` divide (that - pInf) by 0.5 rhoInf |UInf|^2.
   Default names are `static(p)`, `total(p)`, `static(p)_coeff` and
-  `total(p)_coeff`, or `result`.
+  `total(p)_coeff`, or `result`. The static modes never read `U`, so its
+  name is not checked there (bump2D gives `U UInf`).
 
 In the compressible solvers (mass flux phi): `CourantNo` divides |phi| by
 rho; `pressure` writes p itself for `mode static` and p + 0.5 rho |U|^2 for

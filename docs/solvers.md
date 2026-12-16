@@ -1258,7 +1258,8 @@ Wall functions (`src/models/wall_functions.cpp`, kernels in
   and G = (nut_w + nu) |snGrad(U)| Cmu^0.25 sqrt(k)/(kappa y), averaged over
   the cell's wall faces; the cell values are then fixed in the epsilon
   equation (`FvMatrix::setValues`) and copied to the wall faces.
-  `lowReCorrection` is not implemented (OpenFOAM's default is off).
+  With `lowReCorrection on` (default off), a face whose y+ is below
+  yPlusLam contributes epsilon = 2 k nu/y^2 and no production instead.
 - `omegaWallFunction`: in each wall cell omega = sqrt(omegaVis^2 +
   omegaLog^2) with omegaVis = 6 nu/(beta1 y^2) and omegaLog =
   sqrt(k)/(Cmu^0.25 kappa y) (`blended`, OpenFOAM's default; with `blended
