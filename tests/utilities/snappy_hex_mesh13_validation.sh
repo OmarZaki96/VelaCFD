@@ -2,7 +2,7 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# OpenFOAM 13's snappyHexMesh castellation (overwrite by default, triSurface
+# OpenFOAM 13's snappyHexMesh castellation and snapping (overwrite by default, triSurface
 # geometry in constant/geometry, insidePoint(s), refinementRegions `level`,
 # extendedRefinementSpan surface levels, collection coordsys log, the
 # #includeEtc mesh-generation defaults, OpenFOAM 13's baffle/split steps and
@@ -11,7 +11,9 @@
 # tests/utilities/data/snappyHexMesh13; CI has no OpenFOAM 13). Cases from
 # make_snappy13_cases.py: "surface" (two-region STL body, features, sphere
 # and box regions, scalarLevels fields) and "analytic" (sphere, cylinder,
-# collection, two insidePoints).
+# collection, two insidePoints), and snapped: surfaceSnap (explicit
+# multi-region feature snapping), surfaceImplicit (implicit feature snapping
+# with near-surface gaps) and analyticSnap.
 #
 # After blockMesh and snappyHexMesh the mesh (constant/polyMesh) and 0/
 # files from their FoamFile line on, and the log from "Create time" on with
@@ -39,7 +41,7 @@ logBody() {  # log -> the log from "Create time" on, timings blanked
     sed -n '/^Create time/,$p' "$1" | sed -E 's/= [0-9.e+-]+ s/= T s/'
 }
 
-CASES="surface analytic"
+CASES="surface analytic surfaceSnap surfaceImplicit analyticSnap"
 steps() {  # cases dir, out dir
     local d=$1 o=$2 c
     mkdir -p "$o"
@@ -49,7 +51,8 @@ steps() {  # cases dir, out dir
         logBody "$d/$c/log.snappyHexMesh" > "$o/$c.log"
     done
 }
-STEPS="surface surface.log analytic analytic.log"
+STEPS="surface surface.log analytic analytic.log surfaceSnap surfaceSnap.log surfaceImplicit surfaceImplicit.log\
+    analyticSnap analyticSnap.log"
 
 rm -rf "$WORK/cases"
 python3 "$HERE/make_snappy13_cases.py" "$WORK/cases"
@@ -83,6 +86,8 @@ if compare "$WORK/out"; then echo "PASS cases"; else echo "FAIL cases"; fail=1; 
 echo "== must-fail control (sphere region at level 3)"
 rm -rf "$WORK/control"
 python3 "$HERE/make_snappy13_cases.py" "$WORK/control" control
+CASES="surface analytic"  # the control writes only the castellated cases
+STEPS="surface surface.log analytic analytic.log"
 steps "$WORK/control" "$WORK/out-control" > /dev/null 2>&1 || true
 if compare "$WORK/out-control" > "$WORK/control.log"; then
     echo "must-fail control PASSED: the comparison cannot see the refinement level"; fail=1

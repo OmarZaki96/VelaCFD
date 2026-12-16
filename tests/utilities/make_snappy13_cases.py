@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 """Synthetic OpenFOAM 13 snappyHexMesh cases for the snappyHexMesh13 gate.
 
-make_snappy13_cases.py <dir> [control] writes, castellation only (snap and
-addLayers off):
+make_snappy13_cases.py <dir> [control] writes, castellation only (addLayers
+off):
 
   surface  a gzipped two-region ASCII STL body (a tilted hexagonal
            bipyramid, type triSurface in constant/geometry), an edgeMesh
@@ -15,6 +15,10 @@ addLayers off):
   analytic a sphere, a cylinder and a collection of two scaled boxes
            (coordinateSystem cartesian), insidePoints with two points, no
            refinementRegions.
+
+and snapped: surfaceSnap (explicit multi-region feature snapping),
+surfaceImplicit (implicit feature snapping, the snappyHexMeshDict.cfg
+default, with near-surface gap detection) and analyticSnap.
 
 With "control" the surface case's sphere wants level 3.
 """
@@ -101,7 +105,7 @@ def stl(solids):
     return s
 
 
-def surface_case(root, control):
+def surface_case(root, control, snap=False):
     common(root, (-1, -0.9, -0.8), (1.2, 1, 0.9), (11, 10, 9))
     upper, lower, ring, top, bot = bipyramid()
     os.makedirs(f"{root}/constant/geometry", exist_ok=True)
@@ -116,7 +120,7 @@ def surface_case(root, control):
     level = 3 if control else 2
     write(f"{root}/system/snappyHexMeshDict",
           "#includeEtc \"caseDicts/mesh/generation/snappyHexMeshDict.cfg\"\n\n"
-          "castellatedMesh true;\nsnap            false;\naddLayers       false;\n\n"
+          "castellatedMesh true;\nsnap            %s;\naddLayers       false;\n\n" % ("true" if snap else "false") +
           "geometry\n{\n    body\n    {\n        type triSurface;\n        file \"body.stl\";\n    }\n"
           "    ball\n    {\n        type sphere;\n        centre (0.3 0.2 0.1);\n        radius 0.35;\n    }\n"
           "    far\n    {\n        type box;\n        min (-0.6 -0.6 -0.6);\n        max (0.8 0.7 0.7);\n    }\n};\n\n"
@@ -131,16 +135,19 @@ def surface_case(root, control):
           "            level %d;\n        }\n        far\n        {\n            mode outside;\n"
           "            level 1;\n        }\n    }\n\n" % level +
           "    insidePoint (-0.71 -0.62 -0.53);\n}\n\n"
-          "snapControls\n{\n}\n\naddLayersControls\n{\n    layers\n    {\n    }\n\n"
+          "snapControls\n{\n%s}\n\naddLayersControls\n{\n    layers\n    {\n    }\n\n"
+          % ("    nSolveIter 30;\n    nFeatureSnapIter 5;\n" + ("    explicitFeatureSnap true;\n"
+             "    multiRegionFeatureSnap true;\n    implicitFeatureSnap false;\n" if snap == "explicit" else "")
+             if snap else "") +
           "    relativeSizes true;\n    expansionRatio 1.2;\n    finalLayerThickness 0.5;\n"
           "    minThickness 1e-3;\n}\n\nmeshQualityControls\n{\n    #include \"meshQualityDict\"\n}\n\n"
           "writeFlags\n(\n    scalarLevels\n);\n\nmergeTolerance 1e-6;\n")
 
 
-def analytic_case(root):
+def analytic_case(root, snap=False):
     common(root, (-2, -2, 0), (8, 8, 5), (10, 10, 5))
     write(f"{root}/system/snappyHexMeshDict",
-          "castellatedMesh true;\nsnap            false;\naddLayers       false;\n\n"
+          "castellatedMesh true;\nsnap            %s;\naddLayers       false;\n\n" % ("true" if snap else "false") +
           "geometry\n{\n    dome\n    {\n        type sphere;\n        centre (3 3 0);\n        radius 4;\n    }\n"
           "    pillar\n    {\n        type cylinder;\n        point1 (6 1 0);\n        point2 (6 1 3);\n"
           "        radius 0.6;\n    }\n"
@@ -161,7 +168,8 @@ def analytic_case(root):
           "                type patch;\n            }\n        }\n        pair\n        {\n"
           "            level (2 2);\n        }\n    }\n\n    resolveFeatureAngle 60;\n\n"
           "    insidePoints ((3 0.28 0.43) (4.5 4.4 0.7));\n\n    allowFreeStandingZoneFaces true;\n}\n\n"
-          "snapControls\n{\n    nSmoothPatch 3;\n    tolerance 4.0;\n    nSolveIter 30;\n    nRelaxIter 5;\n}\n\n"
+          "snapControls\n{\n    nSmoothPatch 3;\n    tolerance 4.0;\n    nSolveIter 30;\n    nRelaxIter 5;\n%s}\n\n"
+          % ("    nFeatureSnapIter 3;\n    implicitFeatureSnap true;\n" if snap else "") +
           "addLayersControls\n{\n    relativeSizes true;\n    layers\n    {\n    }\n    expansionRatio 1.0;\n"
           "    finalLayerThickness 0.5;\n    minThickness 0.25;\n    nGrow 0;\n    featureAngle 60;\n"
           "    nRelaxIter 5;\n    nSmoothSurfaceNormals 1;\n    nSmoothNormals 3;\n    nSmoothThickness 10;\n"
@@ -175,6 +183,10 @@ def main():
     control = len(sys.argv) > 2 and sys.argv[2] == "control"
     surface_case(os.path.join(out, "surface"), control)
     analytic_case(os.path.join(out, "analytic"))
+    if not control:
+        surface_case(os.path.join(out, "surfaceSnap"), False, snap="explicit")
+        surface_case(os.path.join(out, "surfaceImplicit"), False, snap="implicit")
+        analytic_case(os.path.join(out, "analyticSnap"), snap=True)
 
 
 if __name__ == "__main__":

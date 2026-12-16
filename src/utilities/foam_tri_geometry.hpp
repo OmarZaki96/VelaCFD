@@ -7,6 +7,7 @@
 
 #include <algorithm>
 
+#include "foam_constants.hpp"
 #include "foam_octree.hpp"
 #include "vela/core/vector.hpp"
 
@@ -24,7 +25,7 @@ inline bool triIntersect(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3
     const Vec3 edge1 = b - a, edge2 = c - a;
     const Vec3 pVec = crossV(dir, edge2);
     const double det = dotV(edge1, pVec);
-    const double rootVSmall = 1e-150;
+    const double rootVSmall = fk::rootVSmall();
     if (det > -rootVSmall && det < rootVSmall) return false;
     const double invDet = 1.0 / det;
     const Vec3 tVec = orig - a;
@@ -43,7 +44,7 @@ inline bool triIntersect(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3
 // it lies (nearType 0 interior, 1 vertex nearLabel, 2 edge nearLabel: 0 ab,
 // 1 bc, 2 ca).
 inline Vec3 triNearest(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& p, int& nearType, int& nearLabel) {
-    const double rootVSmall = 1e-150;
+    const double rootVSmall = fk::rootVSmall();
     const Vec3 ab = b - a, ac = c - a, ap = p - a;
     const double d1 = dotV(ab, ap), d2 = dotV(ac, ap);
     nearType = 1;

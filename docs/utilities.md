@@ -3736,13 +3736,23 @@ triangle-twist checks), `meshSearch` cell lookup, zero-sized patch
 report, `[]` dimensions and calculated `cellLevel` patches, and no empty
 zone files. Without an OpenFOAM installation, `#includeEtc` of
 `caseDicts/mesh/generation/{meshQualityDict,meshQualityDict.cfg,snappyHexMeshDict.cfg}`
-uses built-in copies of OpenFOAM 13's defaults. Snapping and layers,
-`insideSpan`/`outsideSpan`/`distance` regions, `outsidePoints`, named
-(zoned) surfaces and faceZones in the background mesh are refused on
-OpenFOAM 13 cases for now. The flange and iglooWithFridges tutorials'
-castellation is identical (log and files); the `snappyHexMesh13` gate
-(`tests/utilities/snappy_hex_mesh13_validation.sh`) compares two synthetic
-cases with stored OpenFOAM 13 output.
+uses built-in copies of OpenFOAM 13's defaults.
+
+Snapping follows OpenFOAM 13's snap driver: patch smoothing with relative
+point averages, OpenFOAM 13 face centres and areas, its implicit and
+explicit feature attraction (baffle edges past 91 degrees, release of
+constraints next to multi-patch points with `multiRegionFeatureSnap`,
+string feature edges and avoid diagonal attraction always on, no face
+splitting), the mesh-quality checks against every face in each scaling
+iteration, and OpenFOAM 13's scalar limits (`small` = machine epsilon,
+`great` = 1/`small`, and so on). Layer addition, `insideSpan`/`outsideSpan`/
+`distance` regions, `outsidePoints`, named (zoned) surfaces and faceZones in
+the background mesh are refused on OpenFOAM 13 cases for now. The flange
+tutorial (castellation and snapping) and iglooWithFridges (castellation, and
+snapping with layers off) are identical (log and files); the
+`snappyHexMesh13` gate (`tests/utilities/snappy_hex_mesh13_validation.sh`)
+compares five synthetic cases (two castellated, three snapped) with stored
+OpenFOAM 13 output.
 
 ### Validation
 
