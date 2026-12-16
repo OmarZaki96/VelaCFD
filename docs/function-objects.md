@@ -348,6 +348,24 @@ the points get inverse-distance averages of their faces' values. Other
 offset modes, sample points outside the mesh and decomposed runs are
 refused.
 
+`type distanceSurface` (simpleFoam and rhoSimpleFoam squareBend) is the
+iso-surface at `distance` from a triangulated surface in
+constant/triSurface (`surfaceType triSurfaceMesh`, `surfaceName`, OBJ or
+STL), cut exactly as OpenFOAM v1912's default `isoAlgorithm cell`
+(isoSurfaceCell): distances from the nearest surface point to the cell
+centres and mesh points (signed along the triangle normal with `signed
+true`, a zero or negative distance, and always the normal distance for
+`distance 0`, which also leaves out cells whose bounding box, grown by a
+tenth, does not hold their nearest surface point), each cell split into
+face-triangle/cell-centre tetrahedra, and with `regularise` (default true,
+or a filter name other than `none`) the v1912 snapping of cut cell centres
+and mesh points and removal of dangling triangles. Each triangle takes the
+value of the cell it cuts; `store true` keeps it for surfaceFieldValue
+`functionObjectSurface`. The triangles, their order and coordinates match
+v1912. `interpolate true`, `bounds`, the `point` and `topo` algorithms,
+decomposed runs and meshes with coupled patches are reported as ignored
+and the surface is not written.
+
 On a moving mesh every surface is cut again on the moved mesh before it
 is written, as OpenFOAM's sampledSurfaces::movePoints does.
 

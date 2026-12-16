@@ -13,11 +13,13 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <ostream>
 #include <set>
 #include <type_traits>
 
 #include "../utilities/tri_surface_io.hpp"
+#include "iso_surface_cell.hpp"
 #include "point_interpolation.hpp"
 #include "types.hpp"
 #include "vela/core/exec.hpp"
@@ -1160,11 +1162,15 @@ void Surfaces::build() {
             buildTriSurface(e->keyword(), d);
             continue;
         }
+        if (type == "distanceSurface") {
+            buildDistanceSurface(e->keyword(), d);
+            continue;
+        }
         if (type != "patch" && type != "patchInternalField") {
             io::notices().ignored(
                 file, scope + "/surfaces/" + e->keyword(),
                 "surfaces: surface type " + type +
-                    " is not implemented (patch, patchInternalField, plane) and is not written");
+                    " is not implemented (patch, patchInternalField, plane, cuttingPlane, triSurfaceMesh, distanceSurface) and is not written");
             for (const io::Entry* x : d.entries()) x->markUsed();
             continue;
         }
@@ -1516,6 +1522,127 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
     s.faces.assign(cells);
     if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false)))
         host.functionObjectSurfaces[name_ + "." + name] = std::move(st);
+    surfaces_.push_back(std::move(s));
+}
+
+// distanceSurface (OpenFOAM v1912): the iso-surface at `distance` from a
+// triangulated surface in constant/triSurface, cut with isoSurfaceCell
+// (iso_surface_cell.cpp); each triangle takes the value of the cell it cuts
+// (interpolate false).
+void Surfaces::buildDistanceSurface(const std::string& name, const io::Dictionary& d) {
+    Host& host = host_;
+    const std::string file = dict_.sourceName();
+    const std::string key = "functions/" + name_ + "/surfaces/" + name;
+    const auto skip = [&](const std::string& what, const std::string& why) {
+        io::notices().ignored(file, key + (what.empty() ? "" : "/" + what),
+                              "surfaces: distanceSurface " + why + " and the surface is not written");
+        for (const io::Entry* x : d.entries()) x->markUsed();
+    };
+    const std::string surfaceType = d.get<std::string>("surfaceType");
+    if (surfaceType != "triSurfaceMesh") {
+        skip("surfaceType", "surfaceType " + surfaceType + " is not implemented (triSurfaceMesh is)");
+        return;
+    }
+    if (parallel::nRanks() > 1) {
+        skip("", "in decomposed runs is not implemented");
+        return;
+    }
+    for (const auto& p : host.polyMesh().patches) {
+        if (p.type.find("cyclic") != std::string::npos || p.type == "processor") {
+            skip("", "on meshes with coupled patches is not implemented");
+            return;
+        }
+    }
+    // v1912: isoAlgorithm cell (default), point or topo; before 1912 the
+    // switch `cell`.
+    std::string algo = "cell";
+    if (const io::Entry* a = d.findEntry("isoAlgorithm")) {
+        algo = d.get<std::string>("isoAlgorithm");
+        (void)a;
+    } else if (d.findEntry("cell")) {
+        algo = d.get<bool>("cell") ? "cell" : "point";
+    }
+    if (algo != "cell") {
+        skip("isoAlgorithm", "isoAlgorithm " + algo + " is not implemented (cell is)");
+        return;
+    }
+    // regularise: a switch (true: the default filter diagcell) or a filter
+    // name; every filter but none regularises the cell algorithm the same way.
+    bool regularise = true;
+    if (d.findEntry("regularise")) {
+        const std::string r = d.get<std::string>("regularise");
+        static const std::set<std::string> no{"false", "off", "no", "n", "f", "none"};
+        static const std::set<std::string> yes{"true",     "on",  "yes",       "y",      "t",
+                                               "cell",     "diagcell", "partial", "full"};
+        if (no.count(r)) {
+            regularise = false;
+        } else if (!yes.count(r)) {
+            throw std::runtime_error(d.path() + "/regularise: " + r +
+                                     " is not a switch or one of none, cell, diagcell, partial, full");
+        }
+    }
+    if (d.findEntry("bounds")) {
+        skip("bounds", "bounds (trimming the surface to a box) is not implemented");
+        return;
+    }
+    if (d.getOrDefault<bool>("interpolate", false)) {
+        skip("interpolate", "interpolate true (point values) is not implemented");
+        return;
+    }
+    const double distance = d.get<double>("distance");
+    // v1912 reads `signed` only for distances above zero.
+    bool signedDistance = true;
+    if (distance > 1e-300)
+        signedDistance = d.get<bool>("signed");
+    else
+        d.findEntry("signed");
+    const std::string surf = d.getOrDefault<std::string>("surfaceName", name);
+    namespace fs = std::filesystem;
+    const fs::path path = fs::path(host.caseRef().constantDir()) / "triSurface" / surf;
+    if (!fs::exists(path)) throw std::runtime_error(d.path() + ": surface file " + path.string() + " not found");
+    const std::string raw = io::readFileContents(path.string());
+    const std::string ext = path.extension().string();
+    utilities::TriSurfaceData t;
+    if (ext == ".stl")
+        t = utilities::readStlSurface(raw, path.string(), "functionObjects");
+    else if (ext == ".obj")
+        t = utilities::readObjSurface(raw, path.string(), "functionObjects");
+    else
+        io::refuse("functionObjects", d.path() + ": surface format " + ext + " (stl and obj are supported)");
+    // v1912 triSurface keeps the triangles grouped by region.
+    std::vector<std::size_t> order(t.faces.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    if (t.region.size() == t.faces.size())
+        std::stable_sort(order.begin(), order.end(),
+                         [&](std::size_t a, std::size_t b) { return t.region[a] < t.region[b]; });
+    std::vector<Vec3> sp;
+    for (const auto& q : t.points)
+        sp.push_back(Vec3{static_cast<scalar>(q[0]), static_cast<scalar>(q[1]), static_cast<scalar>(q[2])});
+    std::vector<std::array<label, 3>> st;
+    for (std::size_t k : order) st.push_back({t.faces[k][0], t.faces[k][1], t.faces[k][2]});
+
+    const PolyMesh& mesh = host.polyMesh();
+    const IsoSurface iso =
+        distanceSurface(mesh, computeGeometry(mesh), sp, st, distance, signedDistance, regularise);
+    Surface s;
+    s.name = name;
+    s.onCells = true;
+    s.geomPoints = iso.points;
+    Host::StoredSurface stored;
+    for (const auto& tri : iso.triangles) {
+        const Vec3 &a = iso.points[static_cast<std::size_t>(tri[0])], &b = iso.points[static_cast<std::size_t>(tri[1])],
+                   &c = iso.points[static_cast<std::size_t>(tri[2])];
+        s.conn.insert(s.conn.end(), tri.begin(), tri.end());
+        s.offsets.push_back(static_cast<label>(s.conn.size()));
+        // face::centre and face::areaNormal of a triangle.
+        s.centres.push_back((a + b + c) * scalar(1.0 / 3.0));
+        stored.Sf.push_back(cross(b - a, c - a) * scalar(0.5));
+    }
+    stored.cells = iso.cells;
+    stored.nFaces = static_cast<long long>(iso.cells.size());
+    s.faces.assign(iso.cells);
+    if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false)))
+        host.functionObjectSurfaces[name_ + "." + name] = std::move(stored);
     surfaces_.push_back(std::move(s));
 }
 

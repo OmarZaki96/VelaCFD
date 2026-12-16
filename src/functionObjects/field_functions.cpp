@@ -998,7 +998,7 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
             io::notices().ignored(file, scope + "/name",
                                   "surfaceFieldValue: no stored surface " + regionName +
                                       " (a surfaces function object before this one, with store true, keeps it; "
-                                      "plane and cuttingPlane surfaces can be kept) and it is not run");
+                                      "plane, cuttingPlane, triSurfaceMesh and distanceSurface surfaces can be kept) and it is not run");
             disabled_ = true;
             for (const io::Entry* e : dict.entries()) e->markUsed();
             return;

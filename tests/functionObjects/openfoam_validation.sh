@@ -6,7 +6,7 @@
 # compressible),
 # solverInfo, yPlus, wallShearStress, fieldMinMax, probes,
 # surfaceFieldValue, fieldAverage, vorticity, Q, sets, surfaces (raw and
-# vtk), streamLine, wallBoundedStreamLine, energySpectrum, CourantNo, enstrophy, pressure, writeObjects, -postProcess,
+# vtk; patch, plane, cuttingPlane, patchInternalField, distanceSurface), streamLine, wallBoundedStreamLine, energySpectrum, CourantNo, enstrophy, pressure, writeObjects, -postProcess,
 # also decomposed) against a real OpenFOAM
 # installation:
 # the same case runs in OpenFOAM and VelaCFD with tight linear-solver
@@ -174,6 +174,11 @@ scalarField "$c/0/s" 'inlet { type fixedValue; value uniform 1; }' \
     'upperWall { type zeroGradient; }' 'lowerWall { type zeroGradient; }' 'frontAndBack { type empty; }'
 (cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1)
 smoothScalar "$c" 40 60
+# A slanted rectangle across the channel (narrower than it, so distance 0
+# ignores the cells beyond its edges) for the distanceSurface samplers.
+mkdir -p "$c/constant/triSurface"
+printf '%s\n' 'o slant' 'v 0.108 -0.0142 -0.0116' 'v 0.096 0.0158 -0.0116' 'v 0.092 0.0142 0.0116' \
+    'v 0.104 -0.0158 0.0116' 'f 1 2 3' 'f 1 3 4' > "$c/constant/triSurface/slant.obj"
 setFunctions "$c" '
     forces1 { type forces; libs ("libforces.so"); patches (lowerWall); rho rhoInf; rhoInf 1.2; CofR (0.1 0 0); pRef 3; }
     coeffs1
@@ -289,6 +294,21 @@ setFunctions "$c" '
             wallPifUniform { type patchInternalField; patches (upperWall); offsetMode uniform; offset (0 -3e-4 0); interpolate true; }
         );
     }
+    surfDist
+    {
+        type surfaces; libs ("libsampling.so"); writeControl writeTime; executeControl timeStep; executeInterval 1; sampleOnExecute true;
+        surfaceFormat raw; interpolationScheme cell; fields (p U); store true;
+        surfaces
+        (
+            dist0 { type distanceSurface; distance 0; signed true; surfaceType triSurfaceMesh; surfaceName slant.obj; }
+            distPos { type distanceSurface; distance 0.01; signed true; surfaceType triSurfaceMesh; surfaceName slant.obj; }
+            distAbs { type distanceSurface; distance 0.004; signed false; surfaceType triSurfaceMesh; surfaceName slant.obj; }
+            distNoReg { type distanceSurface; distance 0; regularise false; surfaceType triSurfaceMesh; surfaceName slant.obj; }
+            distDiag { type distanceSurface; distance -0.003; regularise diagcell; isoAlgorithm cell; surfaceType triSurfaceMesh; surfaceName slant.obj; }
+        );
+    }
+    uniDist { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType functionObjectSurface; name surfDist.dist0; operation uniformity; fields (U p); writeFields false; }
+    normalDist { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType functionObjectSurface; name surfDist.distAbs; operation areaNormalIntegrate; fields (U); writeFields false; }
     surf3
     {
         type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat raw; interpolationScheme cell; fields (p U);

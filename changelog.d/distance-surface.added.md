@@ -1,0 +1,1 @@
+- `surfaces` function object: `type distanceSurface` (the iso-surface at a distance from a triangulated surface), cut as OpenFOAM v1912's isoSurfaceCell with its regularisation, so the simpleFoam and rhoSimpleFoam squareBend sampling (and its `functionObjectSurface` uniformity) now runs; faces, their order and coordinates match v1912.

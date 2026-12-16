@@ -722,6 +722,7 @@ private:
     void build();
     void samplePatchInternal(Surface& s, const std::vector<label>& faces, const io::Dictionary& d);
     void buildTriSurface(const std::string& name, const io::Dictionary& d);
+    void buildDistanceSurface(const std::string& name, const io::Dictionary& d);
     std::vector<Surface> surfaces_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     io::Dictionary surfacesDict_;  // the surfaces, cut again on moving meshes
