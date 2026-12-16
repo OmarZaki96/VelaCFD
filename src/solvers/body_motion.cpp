@@ -3,9 +3,13 @@
 //
 // The mesh points that follow a rigid body, and the body-motion factory.
 #include <algorithm>
+#include <cmath>
+#include <map>
 #include <stdexcept>
 
 #include "body_motion_detail.hpp"
+#include "vela/core/tensor.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/sixdof_motion.hpp"
@@ -126,6 +130,7 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
     }
     const std::string path = c.dataDir() + "/" + startTime + "/pointDisplacement";
     pointData = io::readField(path, &c.meshExtras().patches, &sizes, mesh.nPoints(), c.parseOptions());
+    std::vector<label> symmetryPatches;
     fixedPoint.assign(points0.size(), 0);
     fixedValue.assign(points0.size(), Vec3{});
     for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
@@ -138,15 +143,134 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
                 fixedPoint[q] = 1;
                 if (!v.empty()) fixedValue[q] = Vec3{scalar(v[3 * k]), scalar(v[3 * k + 1]), scalar(v[3 * k + 2])};
             }
+        } else if (pd.type == "symmetryPlane" && mesh.patches[i].type == "symmetryPlane" && !body) {
+            symmetryPatches.push_back(static_cast<label>(i));
         } else if (!body && pd.type != "calculated" && pd.type != "zeroGradient" && pd.type != "processor" &&
                    pd.type != "empty") {
             io::refuse("dynamicMesh", path + ": patch " + mesh.patches[i].name + ": point condition " + pd.type +
                                           " is not supported with " + what +
-                                          " yet (fixedValue, "
+                                          " yet (fixedValue, symmetryPlane, "
                                           "calculated, zeroGradient and empty are)");
         }
     }
+    if (!symmetryPatches.empty()) {
+        if (parallel::nRanks() > 1)
+            io::refuse("dynamicMesh", path + ": symmetryPlane point conditions with " + what + " in decomposed runs");
+        const MeshGeometry g = computeGeometry(mesh);
+        std::vector<Vec3> normal(mesh.patches.size());
+        for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+            const Patch& p = mesh.patches[i];
+            const bool sym = std::find(symmetryPatches.begin(), symmetryPatches.end(), static_cast<label>(i)) !=
+                             symmetryPatches.end();
+            if (sym && p.size > 0) {
+                // symmetryPlanePolyPatch::n(): the average unit face normal.
+                Vec3 sum{};
+                for (label f = p.start; f < p.start + p.size; ++f) {
+                    const Vec3& a = g.faceAreas[static_cast<std::size_t>(f)];
+                    sum = sum + a / mag(a);
+                }
+                normal[i] = sum / scalar(p.size);
+            }
+            if (pointData.patches[i].type == "fixedValue" || (sym && p.size > 0)) {
+                PatchCondition pc;
+                pc.symmetry = sym;
+                pc.n = normal[i];
+                pc.pts = pts[i];
+                conditions.push_back(std::move(pc));
+            }
+        }
+        // Points on the edges of each (non-empty) patch: constraint patches
+        // add their normal to the point's constraint, in patch order.
+        struct Constraint {
+            int n = 0;
+            Vec3 d{};
+        };
+        std::vector<Constraint> con(points0.size());
+        std::vector<char> listed(points0.size(), 0);
+        std::vector<label> order;
+        for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+            const Patch& p = mesh.patches[i];
+            if (p.type == "empty" || p.size == 0) continue;
+            std::map<std::pair<label, label>, int> edges;
+            for (label f = p.start; f < p.start + p.size; ++f) {
+                const label* fv = mesh.face(f);
+                const label nv = mesh.faceSize(f);
+                for (label k = 0; k < nv; ++k) {
+                    const label a = fv[k], b = fv[(k + 1) % nv];
+                    ++edges[{std::min(a, b), std::max(a, b)}];
+                }
+            }
+            std::vector<label> bp;
+            for (const auto& [e, cnt] : edges)
+                if (cnt == 1) bp.insert(bp.end(), {e.first, e.second});
+            std::sort(bp.begin(), bp.end());
+            bp.erase(std::unique(bp.begin(), bp.end()), bp.end());
+            const bool sym = p.type == "symmetryPlane";
+            for (const label q : bp) {
+                const auto qi = static_cast<std::size_t>(q);
+                if (!listed[qi]) {
+                    listed[qi] = 1;
+                    order.push_back(q);
+                }
+                if (!sym) continue;
+                Constraint& c = con[qi];
+                const Vec3& cd = normal[i];
+                if (c.n == 0) {
+                    c.n = 1;
+                    c.d = cd;
+                } else if (c.n == 1) {
+                    const Vec3 pn = cross(cd, c.d);
+                    const scalar m = mag(pn);
+                    if (m > scalar(1e-3)) {
+                        c.n = 2;
+                        c.d = pn / m;
+                    }
+                } else if (c.n == 2) {
+                    if (std::abs(dot(cd, c.d)) > scalar(1e-3)) {
+                        c.n = 3;
+                        c.d = Vec3{};
+                    }
+                }
+            }
+        }
+        for (const label q : order) {
+            const Constraint& c = con[static_cast<std::size_t>(q)];
+            if (c.n == 0) continue;
+            cornerPts.push_back(q);
+            if (c.n == 1)
+                cornerT.push_back(Tensor{1, 0, 0, 0, 1, 0, 0, 0, 1} - outer(c.d, c.d));
+            else if (c.n == 2)
+                cornerT.push_back(outer(c.d, c.d));
+            else
+                cornerT.push_back(Tensor{});
+        }
+    }
     points = points0;
+}
+
+void BodyPoints::constrain(std::vector<Vec3>& points) const {
+    if (conditions.empty() && cornerPts.empty()) return;
+    for (const PatchCondition& pc : conditions) {
+        if (!pc.symmetry) {
+            for (const label q : pc.pts) {
+                const auto qi = static_cast<std::size_t>(q);
+                points[qi] = points0[qi] + fixedValue[qi];
+            }
+            continue;
+        }
+        // (d + (I - 2 n n) & d)/2
+        const Vec3& n = pc.n;
+        const Tensor T = Tensor{1, 0, 0, 0, 1, 0, 0, 0, 1} - scalar(2) * outer(n, n);
+        for (const label q : pc.pts) {
+            const auto qi = static_cast<std::size_t>(q);
+            const Vec3 d = points[qi] - points0[qi];
+            points[qi] = points0[qi] + (d + dot(T, d)) / scalar(2);
+        }
+    }
+    for (std::size_t k = 0; k < cornerPts.size(); ++k) {
+        const auto qi = static_cast<std::size_t>(cornerPts[k]);
+        points[qi] = points0[qi] + dot(cornerT[k], points[qi] - points0[qi]);
+    }
 }
 
 io::FieldData BodyPoints::writeData() const {

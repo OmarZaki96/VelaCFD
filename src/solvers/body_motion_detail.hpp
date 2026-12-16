@@ -14,6 +14,7 @@
 
 #include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
+#include "vela/core/tensor.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 #include "vela/solvers/body_motion.hpp"
@@ -152,6 +153,14 @@ struct BodyPoints {
     io::FieldData pointData;   // pointDisplacement as read (patch conditions)
     std::vector<Vec3> points;  // current
     std::vector<label> patchIds;
+    struct PatchCondition {
+        bool symmetry = false;  // else fixedValue
+        Vec3 n{};               // symmetryPlane: mean unit face normal
+        std::vector<label> pts;
+    };
+    std::vector<PatchCondition> conditions;  // patch order
+    std::vector<label> cornerPts;
+    std::vector<Tensor> cornerT;
 
     // what: the motion solver's name (for messages).
     void init(const io::Dictionary& coeffs, const std::vector<std::string>& patches, double innerDistance,
@@ -159,6 +168,12 @@ struct BodyPoints {
               const std::string& startTime, const std::string& what);
     // pointDisplacement = points - points0.
     io::FieldData writeData() const;
+    // With symmetryPlane patches: the pointDisplacement conditions after the
+    // body motion, as OpenFOAM v1912's constrainDisplacement (each patch in
+    // order: fixedValue sets its value, symmetryPlane takes the mean of the
+    // displacement and its mirror image; then points on the edges of
+    // constraint patches get their combined constraint).
+    void constrain(std::vector<Vec3>& points) const;
     std::size_t nMoving() const;
 };
 
