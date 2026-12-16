@@ -338,6 +338,13 @@ script = "tests/utilities/foam_setup_cht13_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "star3ToFoam13"
+title = "star3ToFoam (OpenFOAM 13) mesh and log against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/star3_to_foam13_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "blockMesh13"
 title = "blockMesh on OpenFOAM 13 cases (log, gradings, arcs, cyclic transforms, mapped patches, -mesh) against stored OpenFOAM 13 output"
 shard = "utilities"

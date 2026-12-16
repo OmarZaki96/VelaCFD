@@ -28,6 +28,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela createNonConformalCouples` | createNonConformalCouples (OpenFOAM 13) | done (cyclic couples, rotational and translational too, mapped walls between regions, `-fields`, patches touching rotational cyclics) |
 | `vela zeroDimensionalMesh` | zeroDimensionalMesh (OpenFOAM 13) | done |
 | `vela foamSetupCHT` | foamSetupCHT (OpenFOAM 13) | done |
+| `vela star3ToFoam` | star3ToFoam (OpenFOAM 13) | done (hex, prism, pyramid and tet cells; not SAMM cells, couples or collapsed faces) |
 | `vela setWaves` | setWaves (OpenFOAM 13) | done (Airy, Stokes2, Stokes5, solitary waves) |
 | `vela snappyHexMeshConfig` | snappyHexMeshConfig (OpenFOAM 13) | done (VTK surfaces refused) |
 | `vela transformPoints` | transformPoints | done (no sphericalTensor fields) |
@@ -3242,6 +3243,26 @@ region with the regions before it, stopping at the first pair of two
 non-solid regions, as OpenFOAM 13 does. The coolingSphere tutorial matches
 OpenFOAM 13; gate `foamSetupCHT13` compares the log, the written files and
 the copied tree with stored OpenFOAM 13 output.
+
+## star3ToFoam
+
+```bash
+vela star3ToFoam [-case <dir>] [-scale <factor>] <pro-STAR prefix>
+```
+
+OpenFOAM 13's star3ToFoam: a pro-STAR v3 mesh (`<prefix>.vrt`, `.cel`,
+`.bnd`, each possibly gzipped) to `constant/polyMesh`. Vertices are read in
+fixed columns; 8-vertex cells become tetrahedra, pyramids, prisms or hexes
+by their repeated vertices; each STAR boundary region becomes a patch named
+`<type><region>` (SYMP symmetry, WALL wall, others patch), every boundary
+face is replaced by the matching cell face, points closer than 1/100 of a
+cell's shortest edge are merged and unused points dropped, and faces in no
+region go to the empty `defaultFaces` patch, all as OpenFOAM 13 does. The
+nacaAirfoil tutorial matches OpenFOAM 13 (log and mesh); gate
+`star3ToFoam13` checks a synthetic mesh with prisms, label gaps, an unused
+vertex and a gzipped cell file. Refused: SAMM cells, wedge and tet-wedge
+cells, cells whose faces collapse, couples (`.cpl`), CYCL patches and an
+existing `boundary` file.
 
 ## setWaves
 

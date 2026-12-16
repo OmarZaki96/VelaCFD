@@ -156,6 +156,7 @@
 #include "vela/utilities/split_cells.hpp"
 #include "vela/utilities/split_mesh.hpp"
 #include "vela/utilities/split_mesh_regions.hpp"
+#include "vela/utilities/star3_to_foam.hpp"
 #include "vela/utilities/star4_to_foam.hpp"
 #include "vela/utilities/stitch_mesh.hpp"
 #include "vela/utilities/subset_mesh.hpp"
@@ -595,6 +596,7 @@ void printHelp() {
         << "  splitBaffles     duplicate the points shared by the two sides of baffles (OpenFOAM 13)\n"
         << "  zeroDimensionalMesh  one-cell mesh of a zero-dimensional case (OpenFOAM 13)\n"
         << "  foamSetupCHT         multi-region case files from templates (OpenFOAM 13)\n"
+        << "  star3ToFoam          pro-STAR v3 mesh to OpenFOAM (OpenFOAM 13)\n"
         << "  setWaves         set volume fraction and velocity from constant/waveProperties (OpenFOAM 13)\n"
         << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
         << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
@@ -1252,6 +1254,8 @@ int main(int argc, char** argv) {
         return utilities::runSetWaves(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "snappyHexMeshConfig")
         return utilities::runSnappyHexMeshConfig(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "star3ToFoam")
+        return utilities::runStar3ToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamSetupCHT")
         return utilities::runFoamSetupCHT(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "zeroDimensionalMesh")
