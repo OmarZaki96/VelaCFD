@@ -52,57 +52,35 @@ V3 nearestOnTri(const V3& a, const V3& b, const V3& c, const V3& p, int& type, i
     const V3 ab = sub(b, a), ac = sub(c, a), ap = sub(p, a);
     const double d1 = dot(ab, ap), d2 = dot(ac, ap);
     type = 1;
-    if (d1 <= 0.0 && d2 <= 0.0) {
-        lbl = 0;
-        return a;
-    }
+    if (d1 <= 0.0 && d2 <= 0.0) { lbl = 0; return a; }
     const V3 bp = sub(p, b);
     const double d3 = dot(ab, bp), d4 = dot(ac, bp);
-    if (d3 >= 0.0 && d4 <= d3) {
-        lbl = 1;
-        return b;
-    }
+    if (d3 >= 0.0 && d4 <= d3) { lbl = 1; return b; }
     const double vc = d1 * d4 - d3 * d2;
     if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
-        if ((d1 - d3) < rootVSmall) {
-            lbl = 0;
-            return a;
-        }
+        if ((d1 - d3) < rootVSmall) { lbl = 0; return a; }
         const double v = d1 / (d1 - d3);
-        type = 2;
-        lbl = 0;
+        type = 2; lbl = 0;
         return add(a, scl(v, ab));
     }
     const V3 cp = sub(p, c);
     const double d5 = dot(ab, cp), d6 = dot(ac, cp);
-    if (d6 >= 0.0 && d5 <= d6) {
-        lbl = 2;
-        return c;
-    }
+    if (d6 >= 0.0 && d5 <= d6) { lbl = 2; return c; }
     const double vb = d5 * d2 - d1 * d6;
     if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
-        if ((d2 - d6) < rootVSmall) {
-            lbl = 0;
-            return a;
-        }
+        if ((d2 - d6) < rootVSmall) { lbl = 0; return a; }
         const double w = d2 / (d2 - d6);
-        type = 2;
-        lbl = 2;
+        type = 2; lbl = 2;
         return add(a, scl(w, ac));
     }
     const double va = d3 * d6 - d5 * d4;
     if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
-        if (((d4 - d3) + (d5 - d6)) < rootVSmall) {
-            lbl = 1;
-            return b;
-        }
+        if (((d4 - d3) + (d5 - d6)) < rootVSmall) { lbl = 1; return b; }
         const double w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        type = 2;
-        lbl = 1;
+        type = 2; lbl = 1;
         return add(b, scl(w, sub(c, b)));
     }
-    type = 0;
-    lbl = 0;
+    type = 0; lbl = 0;
     if ((va + vb + vc) < rootVSmall) return scl(1.0 / 3.0, add(add(a, b), c));
     const double denom = 1.0 / (va + vb + vc);
     const double v = vb * denom, w = vc * denom;
@@ -121,7 +99,8 @@ struct Oriented {
 
     void rebuild() {
         faces.assign(s.faces.size(), {});
-        for (std::size_t f = 0; f < s.faces.size(); ++f) faces[f] = {s.faces[f][0], s.faces[f][1], s.faces[f][2]};
+        for (std::size_t f = 0; f < s.faces.size(); ++f)
+            faces[f] = {s.faces[f][0], s.faces[f][1], s.faces[f][2]};
         pp = PrimitivePatch(faces);
         faceNormals.resize(s.faces.size());
         for (std::size_t f = 0; f < s.faces.size(); ++f) {
@@ -193,24 +172,22 @@ struct Oriented {
             return false;
         }
         known = true;
-        const V3 n =
-            scl(0.5, add(faceNormals[static_cast<std::size_t>(ef[0])], faceNormals[static_cast<std::size_t>(ef[1])]));
+        const V3 n = scl(0.5, add(faceNormals[static_cast<std::size_t>(ef[0])], faceNormals[static_cast<std::size_t>(ef[1])]));
         return dot(sub(sample, nearest), n) > 0;
     }
 
     bool surfaceSide(const V3& sample, label fi, bool& known) const {
         const auto& t = s.faces[static_cast<std::size_t>(fi)];
         int type = 0, lbl = 0;
-        const V3 nearest =
-            nearestOnTri(s.points[static_cast<std::size_t>(t[0])], s.points[static_cast<std::size_t>(t[1])],
-                         s.points[static_cast<std::size_t>(t[2])], sample, type, lbl);
+        const V3 nearest = nearestOnTri(s.points[static_cast<std::size_t>(t[0])], s.points[static_cast<std::size_t>(t[1])],
+                                        s.points[static_cast<std::size_t>(t[2])], sample, type, lbl);
         if (type == 0) {
             known = true;
             return dot(sub(sample, nearest), faceNormals[static_cast<std::size_t>(fi)]) > 0;
         }
         if (type == 2)
-            return edgeSide(sample, nearest, pp.faceEdges[static_cast<std::size_t>(fi)][static_cast<std::size_t>(lbl)],
-                            known);
+            return edgeSide(sample, nearest,
+                            pp.faceEdges[static_cast<std::size_t>(fi)][static_cast<std::size_t>(lbl)], known);
         const label pi = pp.localFaces[static_cast<std::size_t>(fi)][static_cast<std::size_t>(lbl)];
         const V3& base = s.points[static_cast<std::size_t>(pp.meshPoints[static_cast<std::size_t>(pi)])];
         double minDistSqr = 1e30;  // sqr(GREAT)
@@ -254,9 +231,8 @@ struct Oriented {
                 if (state[f] != Unvisited) continue;
                 const auto& t = s.faces[f];
                 int type = 0, lbl = 0;
-                const V3 q =
-                    nearestOnTri(s.points[static_cast<std::size_t>(t[0])], s.points[static_cast<std::size_t>(t[1])],
-                                 s.points[static_cast<std::size_t>(t[2])], sample, type, lbl);
+                const V3 q = nearestOnTri(s.points[static_cast<std::size_t>(t[0])], s.points[static_cast<std::size_t>(t[1])],
+                                          s.points[static_cast<std::size_t>(t[2])], sample, type, lbl);
                 const V3 d = sub(q, sample);
                 const double dist = std::sqrt(dot(d, d));
                 if (dist < minDist) {
@@ -318,7 +294,8 @@ int runSurfaceOrient(const std::vector<std::string>& argv) {
                 args.push_back(a);
             }
         }
-        if (args.size() != 3) throw std::runtime_error("expected <input> <point> <output> (vela surfaceOrient -help)");
+        if (args.size() != 3)
+            throw std::runtime_error("expected <input> <point> <output> (vela surfaceOrient -help)");
         const std::string in = args[0], out = args[2];
         const V3 visible = parsePoint(args[1]);
         const std::string outExt = surfaceExt(out);

@@ -105,6 +105,7 @@ struct Local {
     }
 };
 
+
 // line::nearestDist: hit only when the foot lies strictly inside the edge.
 bool edgeNearest(const Vec3& a, const Vec3& b, const Vec3& p, Vec3& foot, double& dist) {
     const Vec3 v = b - a;

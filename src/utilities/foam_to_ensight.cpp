@@ -375,10 +375,10 @@ int convert(const std::vector<std::string>& argv, const bool partsMode) {
                             v = f.patchValues(q, static_cast<std::size_t>(mp.size));
                         } else if (t == "fixedGradient") {
                             if (!geom) geom = std::make_unique<MeshGeometry>(computeGeometry(mesh));
-                            v = fixedGradientValues(mesh, *geom, mp,
-                                                    io::readPatchEntry(f.patches[q].dict, "gradient", f.nComponents,
-                                                                       static_cast<std::size_t>(mp.size)),
-                                                    f.nComponents, o.cells);
+                            v = fixedGradientValues(
+                                mesh, *geom, mp,
+                                io::readPatchEntry(f.patches[q].dict, "gradient", f.nComponents, static_cast<std::size_t>(mp.size)),
+                                f.nComponents, o.cells);
                         } else if (t == "slip") {
                             transformConstraintValues(t, f.nComponents, mesh, meshPts, mp, o.cells, v);
                         } else {

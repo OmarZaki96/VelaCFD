@@ -190,8 +190,7 @@ Controls readControls(const io::Dictionary& dict) {
 
 std::vector<std::vector<label>> cellFaces(const PolyMesh& mesh) {
     std::vector<std::vector<label>> cells(static_cast<std::size_t>(mesh.nCells));
-    for (label f = 0; f < mesh.nFaces(); ++f)
-        cells[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])].push_back(f);
+    for (label f = 0; f < mesh.nFaces(); ++f) cells[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])].push_back(f);
     for (label f = 0; f < mesh.nInternalFaces(); ++f)
         cells[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])].push_back(f);
     return cells;
@@ -448,9 +447,7 @@ std::vector<label> faceBasePoints(const PolyMesh& m, const MeshGeometry& g) {
     for (label f = 0; f < m.nFaces(); ++f)
         base[static_cast<std::size_t>(f)] =
             f < m.nInternalFaces()
-                ? findSharedBasePoint(
-                      m, g, f, v3(g.cellCentres[static_cast<std::size_t>(m.neighbour[static_cast<std::size_t>(f)])]),
-                      tol)
+                ? findSharedBasePoint(m, g, f, v3(g.cellCentres[static_cast<std::size_t>(m.neighbour[static_cast<std::size_t>(f)])]), tol)
                 : findBasePoint(m, g, f, tol);
     return base;
 }

@@ -312,9 +312,8 @@ int runMirrorMesh(const std::vector<std::string>& argv) {
             const std::string nb = e->stream().front().toString();
             for (const Patch& q : out.patches)
                 if (q.name == nb && q.size != out.patches[p].size)
-                    io::refuse(kTool, "cyclic patch " + out.patches[p].name +
-                                          " whose halves differ in size after "
-                                          "mirroring (OpenFOAM aborts)");
+                    io::refuse(kTool, "cyclic patch " + out.patches[p].name + " whose halves differ in size after "
+                                      "mirroring (OpenFOAM aborts)");
         }
         io::WriteOptions wo = control.writeOptions();
         wo.precision = std::max(10, wo.precision > 0 ? wo.precision : 6);

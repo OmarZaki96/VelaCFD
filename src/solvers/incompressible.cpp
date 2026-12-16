@@ -37,7 +37,6 @@ namespace vela::solvers {
 
 namespace {
 
-constexpr scalar kSmall = 1e-15;  // OpenFOAM SMALL
 constexpr double kVSmall = 1e-300;
 
 VELA_HD inline scalar absS(scalar x) { return x < 0 ? -x : x; }
@@ -1567,6 +1566,7 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
         const scalar* fm = fixMask.data();
         const scalar* gmask = ddtCorrGhostMask();
         const scalar fixedCoeff = ddtU.ddtPhiCoeff;  // backward <coeff> (negative: computed)
+        const scalar small = scalar(io::openfoamSmall());
         const label nPolyIn = mesh_->nPolyInternalFaces();
         // With MRF zones the correction is computed separately and zeroed
         // on the zone faces (MRF.zeroFilter) before it is added.
@@ -1580,7 +1580,7 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
                 // Coupling coefficient from the old-time flux mismatch.
                 const scalar corrOld = po[f] - a * dot(Sf, faceValue(v.m, uo, uob, f));
                 scalar coeff =
-                    fixedCoeff >= 0 ? fixedCoeff : scalar(1) - minS(absS(corrOld) / (absS(po[f]) + kSmall), scalar(1));
+                    fixedCoeff >= 0 ? fixedCoeff : scalar(1) - minS(absS(corrOld) / (absS(po[f]) + small), scalar(1));
                 if (f >= v.m.nInternalFaces)
                     coeff *= fm[f - v.m.nInternalFaces];
                 else if (gmask && f >= nPolyIn)

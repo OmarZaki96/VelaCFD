@@ -931,7 +931,8 @@ void LumpedMassWallTemperaturePatchField::updateCoeffs(const PatchUpdateArgs& ar
                                                                     ke.data(), cells, refValue().data())
                                              : scalar(0));
     const scalar dT = -(Q / mass_ / Cp_) * static_cast<scalar>(reg.deltaT());
-    if (size_ > 0) lumpedMassUpdateKernel(size_, dT, Tb, refValue().data(), refGrad().data(), valueFraction().data());
+    if (size_ > 0)
+        lumpedMassUpdateKernel(size_, dT, Tb, refValue().data(), refGrad().data(), valueFraction().data());
 }
 
 // ---------------------------------------------- constantAlphaContactAngle
@@ -3220,8 +3221,8 @@ void copyKernel(label n, const T* src, T* dst) {
 // boundary of rDeltaT).
 template <class T>
 void advectiveKernel(const FvMeshView m, label start, label n, const scalar* phi, const scalar* rho, const scalar* psi,
-                     scalar gamma, scalar constSpeed, int scheme, scalar dt, const scalar* rDeltaT, scalar lInf,
-                     T fieldInf, const T* old, const T* oldOld, T* rv, scalar* vf) {
+                     scalar gamma, scalar constSpeed, int scheme, scalar dt, const scalar* rDeltaT, scalar lInf, T fieldInf, const T* old,
+                     const T* oldOld, T* rv, scalar* vf) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const label f = start + i;
@@ -3258,9 +3259,7 @@ template <class T>
 AdvectivePatchField<T>::AdvectivePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec,
                                             bool waveTransmissive, bool acoustic)
     : MixedPatchField<T>(ctx, patchi, MixedPatchField<T>::Kind::mixed, advectiveSpec(spec, ctx.patches()[patchi].size),
-                         acoustic           ? "acousticWaveTransmissive"
-                         : waveTransmissive ? "waveTransmissive"
-                                            : "advective"),
+                         acoustic ? "acousticWaveTransmissive" : waveTransmissive ? "waveTransmissive" : "advective"),
       wave_(waveTransmissive),
       valueGiven_(!spec.value.empty()),
       fieldName_(spec.fieldName),

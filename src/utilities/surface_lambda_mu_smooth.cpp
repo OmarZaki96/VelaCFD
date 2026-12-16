@@ -62,7 +62,7 @@ std::vector<P3> readEMeshPoints(const std::string& file) {
     std::vector<P3> pts;
     if (i < toks.size() && toks[i].isNumber()) ++i;
     if (i >= toks.size() || !toks[i].isPunct('(')) throw std::runtime_error("cannot read the points of " + file);
-    for (++i; i < toks.size() && !toks[i].isPunct(')');) {
+    for (++i; i < toks.size() && !toks[i].isPunct(')'); ) {
         if (!toks[i].isPunct('(') || i + 4 >= toks.size() || !toks[i + 4].isPunct(')'))
             throw std::runtime_error("cannot read the points of " + file);
         pts.push_back({toks[i + 1].number(), toks[i + 2].number(), toks[i + 3].number()});
@@ -127,8 +127,7 @@ bool matchPoints(const std::vector<P3>& pts0, const std::vector<P3>& pts1, doubl
 
 double readNumber(const std::string& text, const char* what) {
     const io::TokenList t = io::tokenize(text, what);
-    if (t.size() != 1 || !t[0].isNumber())
-        throw std::runtime_error(std::string("cannot read ") + what + " '" + text + "'");
+    if (t.size() != 1 || !t[0].isNumber()) throw std::runtime_error(std::string("cannot read ") + what + " '" + text + "'");
     return t[0].number();
 }
 
@@ -157,8 +156,7 @@ int runSurfaceLambdaMuSmooth(const std::vector<std::string>& argv) {
             args.push_back(a);
         }
         if (args.size() != 5)
-            throw std::runtime_error(
-                "expected <input> <lambda> <mu> <iterations> <output> (vela surfaceLambdaMuSmooth -help)");
+            throw std::runtime_error("expected <input> <lambda> <mu> <iterations> <output> (vela surfaceLambdaMuSmooth -help)");
         const std::string in = args[0], out = args[4];
         const double lambda = readNumber(args[1], "lambda");
         const double mu = readNumber(args[2], "mu");
@@ -169,8 +167,7 @@ int runSurfaceLambdaMuSmooth(const std::vector<std::string>& argv) {
         if (lambda < 0 || lambda > 1 || mu < 0 || mu > 1) {
             std::ostringstream os;
             os.precision(6);
-            os << (lambda < 0 || lambda > 1 ? lambda : mu)
-               << "\n0: no change   1: move vertices to average of neighbours";
+            os << (lambda < 0 || lambda > 1 ? lambda : mu) << "\n0: no change   1: move vertices to average of neighbours";
             throw std::runtime_error(os.str());
         }
         const std::string inExt = msurf::extOf(in), outExt = msurf::extOf(out);
@@ -210,10 +207,9 @@ int runSurfaceLambdaMuSmooth(const std::vector<std::string>& argv) {
             const std::vector<P3> fpts = readEMeshPoints(featureFile);
             std::vector<int> from0To1;
             if (!matchPoints(fpts, lp, 0.1, from0To1))
-                std::cout
-                    << "--> FOAM Warning : \n    From function void getFixedPoints(const Foam::edgeMesh&, "
-                       "const Foam::pointField&, Foam::bitSet&)\n    in file surfaceLambdaMuSmooth.C at line 118\n"
-                       "    Did not match all feature points to points on the surface\n";
+                std::cout << "--> FOAM Warning : \n    From function void getFixedPoints(const Foam::edgeMesh&, "
+                             "const Foam::pointField&, Foam::bitSet&)\n    in file surfaceLambdaMuSmooth.C at line 118\n"
+                             "    Did not match all feature points to points on the surface\n";
             for (int v : from0To1)
                 if (v != -1) fixed[static_cast<std::size_t>(v)] = 1;
             std::cout << "Number of fixed points on surface = " << std::count(fixed.begin(), fixed.end(), 1) << "\n";

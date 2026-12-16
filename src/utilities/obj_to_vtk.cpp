@@ -44,8 +44,7 @@ double readNumberToken(const std::string& s, std::size_t& pos, const std::string
     if (buf == "-") io::refuse(kTool, "cannot read a number in line '" + line + "'");
     char* end = nullptr;
     const long double v = std::strtold(buf.c_str(), &end);
-    if (end == buf.c_str() || *end != '\0')
-        io::refuse(kTool, "cannot read number '" + buf + "' in line '" + line + "'");
+    if (end == buf.c_str() || *end != '\0') io::refuse(kTool, "cannot read number '" + buf + "' in line '" + line + "'");
     return static_cast<double>(v);
 }
 

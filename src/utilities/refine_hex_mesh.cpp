@@ -24,7 +24,6 @@
 #include <sstream>
 #include <stdexcept>
 
-#include "hex_refinement_faces.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
@@ -32,6 +31,7 @@
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/hex_refinement.hpp"
+#include "hex_refinement_faces.hpp"
 
 namespace vela::utilities {
 
@@ -132,9 +132,9 @@ int runRefineHexMesh(const std::vector<std::string>& argv) {
             const MeshGeometry g = computeGeometry(hex.mesh());
             hex.refine(cells, g.cellCentres, g.faceCentres);
             refined = hex.mesh();
-            cellMids =
-                orderHexRefinementFaces(mesh, std::vector<label>(static_cast<std::size_t>(mesh.nPoints()), 0),
-                                        std::vector<label>(static_cast<std::size_t>(mesh.nCells), 0), cells, refined);
+            cellMids = orderHexRefinementFaces(mesh, std::vector<label>(static_cast<std::size_t>(mesh.nPoints()), 0),
+                                               std::vector<label>(static_cast<std::size_t>(mesh.nCells), 0), cells,
+                                               refined);
         }
         std::cout << "Refined from " << mesh.nCells << " to " << hex.mesh().nCells << " cells.\n\n";
 

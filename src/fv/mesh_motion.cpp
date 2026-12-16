@@ -13,6 +13,7 @@
 
 #include "vela/fv/function1.hpp"
 #include "vela/fv/table_file.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -183,7 +184,7 @@ class SdaMotion : public SolidBodyMotionFunction {
 public:
     explicit SdaMotion(const io::Dictionary& d)
         : cofg_(d.get<Vec3>("CofG")),
-          lamda_(d.get<scalar>("lamda")),
+          lamda_(d.get<scalar>(d.found("lambda") && !d.found("lamda") ? "lambda" : "lamda")),  // OpenFOAM Foundation: lambda
           rollAmax_(d.get<scalar>("rollAmax")),
           rollAmin_(d.get<scalar>("rollAmin")),
           heaveA_(d.get<scalar>("heaveA")),
@@ -420,7 +421,7 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
     po.caseDir = caseDir;
     auto m = std::unique_ptr<MeshMotion>(new MeshMotion);
     // Watched for unread keywords: kept by the motion, which lives as long as the run.
-    m->dict_ = std::make_unique<io::Dictionary>(io::readDictionary(file.string(), po));
+    m->dict_ = std::make_unique<io::Dictionary>(io::readDynamicMeshDict(file.string(), po));
     const io::Dictionary& dict = *m->dict_;
     if (motionSolverOnly()) {
         // moveMesh: the motionSolver alone (dynamicFvMesh is not read).
@@ -649,13 +650,14 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
     std::vector<char> cellIn(static_cast<std::size_t>(mesh.nCells), 0);
     std::string zone;
     if (c.readIfPresent("cellZone", zone)) {
-        if (zone == "none") {
+        const io::Zone* z = nullptr;
+        for (const io::Zone& cz : extras.cellZones) {
+            if (cz.name == zone) z = &cz;
+        }
+        // OpenFOAM Foundation: `all` is every cell unless the mesh has a zone of that name.
+        if (zone == "none" || (!z && zone == "all" && io::foundationDialect())) {
             std::fill(cellIn.begin(), cellIn.end(), 1);
         } else {
-            const io::Zone* z = nullptr;
-            for (const io::Zone& cz : extras.cellZones) {
-                if (cz.name == zone) z = &cz;
-            }
             if (!z) throw std::runtime_error(c.path() + "/cellZone: no cellZone " + zone + " in the mesh");
             for (label ci : z->labels) cellIn[static_cast<std::size_t>(ci)] = 1;
         }

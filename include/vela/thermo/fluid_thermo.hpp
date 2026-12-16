@@ -55,14 +55,7 @@ VELA_HD inline scalar thermoSqrt(scalar x) {
 struct ThermoProperties {
     enum Energy : int { sensibleEnthalpy = 0, sensibleInternalEnergy = 1, absoluteEnthalpy = 2 };
     enum Capacity : int { hConst = 0, eConst = 1, janaf = 2, hPolynomial = 3, liquidCapacity = 4 };
-    enum Transport : int {
-        constTransport = 0,
-        sutherland = 1,
-        constIso = 2,
-        polynomial = 3,
-        WLF = 4,
-        liquidTransport = 5
-    };
+    enum Transport : int { constTransport = 0, sutherland = 1, constIso = 2, polynomial = 3, WLF = 4, liquidTransport = 5 };
     enum EquationOfState : int {
         perfectGas = 0,
         rhoConst = 1,
@@ -314,15 +307,15 @@ struct ThermoProperties {
         return capacity == hConst           ? c + eosCp(p, T)
                : capacity == liquidCapacity ? nsrds(CpC, T)
                : capacity == janaf          ? janafCp(T) + eosCp(p, T)
-               : capacity == hPolynomial    ? poly(CpC, T) + eosCp(p, T)
-                                            : c + CpMCv(p, T);
+               : capacity == hPolynomial ? poly(CpC, T) + eosCp(p, T)
+                                         : c + CpMCv(p, T);
     }
     VELA_HD scalar Hs(scalar p, scalar T) const {
         return capacity == hConst           ? (c * (T - Tref) + heRef) + eosH(p, T)
                : capacity == liquidCapacity ? nsrds(hC, T) - Hf
                : capacity == janaf          ? (janafHa(T) + eosH(p, T)) - janafHc()
-               : capacity == hPolynomial    ? (poly(hC, T) + eosH(p, T)) - Hf
-                                            : (c * (T - Tref) + heRef) + p / rho(p, T);
+               : capacity == hPolynomial ? (poly(hC, T) + eosH(p, T)) - Hf
+                                         : (c * (T - Tref) + heRef) + p / rho(p, T);
     }
     VELA_HD scalar Es(scalar p, scalar T) const {
         // OpenFOAM's liquidProperties: es = hs.
@@ -336,8 +329,8 @@ struct ThermoProperties {
         return capacity == janaf            ? janafHa(T) + eosH(p, T)
                : capacity == liquidCapacity ? nsrds(hC, T)
                : capacity == hPolynomial    ? poly(hC, T) + eosH(p, T)
-               : capacity == eConst         ? ((c * (T - Tref) + heRef) + Hf) + p / rho(p, T)
-                                            : Hs(p, T) + Hf;
+               : capacity == eConst      ? ((c * (T - Tref) + heRef) + Hf) + p / rho(p, T)
+                                         : Hs(p, T) + Hf;
     }
     VELA_HD scalar gamma(scalar p, scalar T) const {
         const scalar cp = Cp(p, T);

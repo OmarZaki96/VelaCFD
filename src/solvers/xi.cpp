@@ -1469,9 +1469,8 @@ void XiSolver::readFoundation13() {
                     // OpenFOAM 13 reads planar's area through an unnamed
                     // dimensionedScalar (it looks up the keyword "NaN"),
                     // so no OpenFOAM 13 case can use it.
-                    io::refuse("fvModels", name +
-                                               ": XiCorr type planar (OpenFOAM 13 itself cannot read its area); "
-                                               "cylindrical, spherical");
+                    io::refuse("fvModels", name + ": XiCorr type planar (OpenFOAM 13 itself cannot read its area); "
+                                                  "cylindrical, spherical");
                 } else {
                     io::refuse("fvModels", name + ": XiCorr type " + g.corr + " (cylindrical, spherical)");
                 }

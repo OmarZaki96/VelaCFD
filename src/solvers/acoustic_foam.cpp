@@ -49,7 +49,8 @@ void scaleKernel(label n, scalar a, scalar* x) {
 // max(deltaCoeffs)*c0*deltaT over all faces (OpenFOAM's max of a surface
 // field includes the boundary values; empty patches have none).
 scalar maxDeltaCoeff(const FvMeshView m, label f0, label n) {
-    return parallel_max<scalar>(n, VELA_LAMBDA(label k) { return m.deltaCoeffs[f0 + k]; }, scalar(0));
+    return parallel_max<scalar>(
+        n, VELA_LAMBDA(label k) { return m.deltaCoeffs[f0 + k]; }, scalar(0));
 }
 
 void markAllUsed(const io::Dictionary& d) {

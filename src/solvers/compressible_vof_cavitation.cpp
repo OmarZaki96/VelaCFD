@@ -62,8 +62,8 @@ void CompressibleInterSolver::readCavitation(const std::vector<std::pair<std::st
     // saturationPressureModel::New("pSat", dict): a number is constantPressure.
     const io::Entry* ps = c.findEntry("pSat");
     if (!ps || ps->isDict() || ps->stream().empty() || !ps->stream()[0].isNumber())
-        io::refuse("VoFCavitation",
-                   file + ": " + name + ": only a constant saturation pressure (pSat <value>;) is implemented");
+        io::refuse("VoFCavitation", file + ": " + name +
+                                        ": only a constant saturation pressure (pSat <value>;) is implemented");
     cav.pSat = static_cast<scalar>(entryValue(c, "pSat"));
     const double pi = 3.14159265358979323846;
     if (model == "SchnerrSauer") {

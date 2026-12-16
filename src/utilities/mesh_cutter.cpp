@@ -1120,6 +1120,7 @@ CutResult Cutter::runEdges(const std::vector<label>& cells, const std::vector<la
     return setRefinement(faceSplitCut);
 }
 
+
 // splitCells' largerAngle: whether faces f0 and f1 of cell c (unit normals
 // n0, n1) make an angle larger than the feature angle (sin only picks the
 // quadrant).
@@ -1192,10 +1193,9 @@ SplitPass Cutter::runSplit(const std::vector<label>& candidates, double minCos, 
                 w.assign(loop.size(), -kGreat);
             } else {
                 const auto& own = a_.m.owner;
-                const Vec3 halfNorm =
-                    ((own[static_cast<std::size_t>(f0)] == c) ^ (own[static_cast<std::size_t>(f1)] == c))
-                        ? 0.5 * (n0 - n1)
-                        : 0.5 * (n0 + n1);
+                const Vec3 halfNorm = ((own[static_cast<std::size_t>(f0)] == c) ^ (own[static_cast<std::size_t>(f1)] == c))
+                                          ? 0.5 * (n0 - n1)
+                                          : 0.5 * (n0 + n1);
                 const auto& ed = a_.edges[static_cast<std::size_t>(e)];
                 const Vec3 eVec = normalised(a_.edgeVec(e));
                 Vec3 planeN = cross(eVec, halfNorm);

@@ -178,8 +178,9 @@ EdgeMesh readEMesh(const std::string& file) {
         ++i;
     };
     EdgeMesh m;
-    readTuples(
-        3, [&](std::size_t j) { m.points.push_back({toks[j].number(), toks[j + 1].number(), toks[j + 2].number()}); });
+    readTuples(3, [&](std::size_t j) {
+        m.points.push_back({toks[j].number(), toks[j + 1].number(), toks[j + 2].number()});
+    });
     readTuples(2, [&](std::size_t j) {
         m.edges.push_back({static_cast<long>(toks[j].number()), static_cast<long>(toks[j + 1].number())});
     });
@@ -236,8 +237,7 @@ void writeEMesh(const std::string& path, const EdgeMesh& m) {
        << ";\n}\n// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //\n\n\n// points:\n";
     writeList<P3>(os, m.points, vec);
     os << "\n\n// edges:\n";
-    writeList<E2>(os, m.edges,
-                  [](const E2& e) { return "(" + std::to_string(e[0]) + " " + std::to_string(e[1]) + ")"; });
+    writeList<E2>(os, m.edges, [](const E2& e) { return "(" + std::to_string(e[0]) + " " + std::to_string(e[1]) + ")"; });
     os << "\n// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //\n";
     std::ofstream out(path, std::ios::binary);
     if (!out) throw std::runtime_error("Cannot open file for writing " + path);
@@ -247,9 +247,9 @@ void writeEMesh(const std::string& path, const EdgeMesh& m) {
 void writeObjEdges(const std::string& path, const EdgeMesh& m) {
     std::ostringstream os;
     os.precision(6);
-    os << "# Wavefront OBJ file written " << dateTime() << "\no " << msurf::stemOf(path)
-       << "\n\n# points : " << m.points.size() << "\n# lines  : " << m.edges.size() << "\n\n# <points count=\""
-       << m.points.size() << "\">\n";
+    os << "# Wavefront OBJ file written " << dateTime() << "\no " << msurf::stemOf(path) << "\n\n# points : "
+       << m.points.size() << "\n# lines  : " << m.edges.size() << "\n\n# <points count=\"" << m.points.size()
+       << "\">\n";
     for (const P3& p : m.points) os << "v " << p[0] << ' ' << p[1] << ' ' << p[2] << '\n';
     os << "# </points>\n\n# <edges count=\"" << m.edges.size() << "\">\n";
     for (const E2& e : m.edges) os << "l " << e[0] + 1 << ' ' << e[1] + 1 << '\n';
@@ -262,8 +262,8 @@ void writeObjEdges(const std::string& path, const EdgeMesh& m) {
 void writeVtkEdges(const std::string& path, const EdgeMesh& m) {
     std::ostringstream os;
     os.precision(6);
-    os << "# vtk DataFile Version 2.0\nfeatureEdgeMesh written " << dateTime() << "\nASCII\n\nDATASET POLYDATA\nPOINTS "
-       << m.points.size() << " double\n";
+    os << "# vtk DataFile Version 2.0\nfeatureEdgeMesh written " << dateTime()
+       << "\nASCII\n\nDATASET POLYDATA\nPOINTS " << m.points.size() << " double\n";
     for (const P3& p : m.points)
         os << static_cast<float>(p[0]) << ' ' << static_cast<float>(p[1]) << ' ' << static_cast<float>(p[2]) << '\n';
     os << "LINES " << m.edges.size() << ' ' << 3 * m.edges.size() << '\n';

@@ -216,8 +216,8 @@ void CompressibleInterSolver::readThermo() {
     std::string file = case_.constantDir() + "/thermophysicalProperties";
     // OpenFOAM Foundation compressibleVoF: constant/phaseProperties (phases,
     // sigma, totalInternalEnergy) and physicalProperties.<phase>.
-    foundation_ =
-        io::foundationDialect() && !io::fileExists(file) && io::fileExists(case_.constantDir() + "/phaseProperties");
+    foundation_ = io::foundationDialect() && !io::fileExists(file) &&
+                  io::fileExists(case_.constantDir() + "/phaseProperties");
     if (foundation_) file = case_.constantDir() + "/phaseProperties";
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
     static thread_local io::Dictionary tp;  // kept alive for the unread-keyword scan
@@ -269,9 +269,8 @@ void CompressibleInterSolver::readThermo() {
         // OpenFOAM 13's eConst/hConst sensible energy is Cv (T - Tref) +
         // esRef with Tref = Tstd by default (v1912: Cv T). The level matters
         // where phases exchange mass (VoFCavitation: contErr_i e_i).
-        if (foundation_ &&
-            (s.props.capacity == thermo::ThermoProperties::eConst ||
-             s.props.capacity == thermo::ThermoProperties::hConst) &&
+        if (foundation_ && (s.props.capacity == thermo::ThermoProperties::eConst ||
+                            s.props.capacity == thermo::ThermoProperties::hConst) &&
             s.props.Tref == 0 && s.props.heRef == 0)
             s.props.Tref = static_cast<scalar>(298.15);
         io::FieldData td = Tdata_;
@@ -501,23 +500,23 @@ bool CompressibleInterSolver::alphaSources(const fv::surfaceScalarField& phiCN, 
                     su[c] = u;
                 });
         } else {
-            // OpenFOAM 13 alphaSuSp: Su and Sp start from the fvModels' terms.
-            const bool cav = cavitation_.model >= 0;
-            if (cav) cavitationAlphaSuSp(Su, Sp);
-            const scalar res = vDotResidualAlpha_;
-            parallel_for(
-                nc, VELA_LAMBDA(label c) {
-                    scalar p = cav ? sp[c] : scalar(0), u = cav ? su[c] : scalar(0);
-                    const scalar d = g[c];
-                    if (d > 0) {
-                        p -= d / maxS(scalar(1) - a[c], res);
-                        u += d / maxS(scalar(1) - a[c], res);
-                    } else if (d < 0) {
-                        p += d / maxS(a[c], res);
-                    }
-                    sp[c] = p;
-                    su[c] = u;
-                });
+        // OpenFOAM 13 alphaSuSp: Su and Sp start from the fvModels' terms.
+        const bool cav = cavitation_.model >= 0;
+        if (cav) cavitationAlphaSuSp(Su, Sp);
+        const scalar res = vDotResidualAlpha_;
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                scalar p = cav ? sp[c] : scalar(0), u = cav ? su[c] : scalar(0);
+                const scalar d = g[c];
+                if (d > 0) {
+                    p -= d / maxS(scalar(1) - a[c], res);
+                    u += d / maxS(scalar(1) - a[c], res);
+                } else if (d < 0) {
+                    p += d / maxS(a[c], res);
+                }
+                sp[c] = p;
+                su[c] = u;
+            });
         }
     }
     if (meshMoving()) {
@@ -1009,8 +1008,8 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
             p.correctBoundaryConditions();
             if (ctx.nGhosts() > 0) pStatic_->updateGhosts();
         } else {
-            // p = max(p_rgh + (alpha1 rho1 + alpha2 rho2) gh, pMin);
-            // p_rgh = p - (alpha1 rho1 + alpha2 rho2) gh.
+        // p = max(p_rgh + (alpha1 rho1 + alpha2 rho2) gh, pMin);
+        // p_rgh = p - (alpha1 rho1 + alpha2 rho2) gh.
             const scalar pMin = pMin_;
             const scalar* r1i = thermo1_->rhoField()->internal().data();
             const scalar* r1b = thermo1_->rhoField()->boundary().data();
@@ -1262,7 +1261,8 @@ void CompressibleInterSolver::step() {
         // again when the pressure equation asks for it, so ddt(alpha2) sees
         // the current alpha2. Without sub-cycles that happens only in the
         // first time step.
-        if (!foundation_ && ((first && outer == 1) || nAlphaSubCycles_ > 1)) alpha2Old_ = alpha2_->internal().clone();
+        if (!foundation_ && ((first && outer == 1) || nAlphaSubCycles_ > 1))
+            alpha2Old_ = alpha2_->internal().clone();
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {
             o.finalCorrector = corr == nCorr;
@@ -1481,9 +1481,10 @@ void CompressibleInterSolver::solveTemperatureFoundation(bool finalIter) {
         const thermo::FluidThermo& th = phase == 1 ? *thermo1_ : *thermo2_;
         const fv::surfaceScalarField& arp = phase == 1 ? *alphaRhoPhi1_ : *alphaRhoPhi2_;
         const fv::volScalarField& e = th.he();
-        const auto de = fv::fvc::div(
-            arp, e, schemes_.div(groupedTerm(schemes_, "divSchemes", "div(" + arp.name() + "," + e.name() + ")")),
-            schemes_.grad("grad(" + e.name() + ")"));
+        const auto de =
+            fv::fvc::div(arp, e,
+                         schemes_.div(groupedTerm(schemes_, "divSchemes", "div(" + arp.name() + "," + e.name() + ")")),
+                         schemes_.grad("grad(" + e.name() + ")"));
         scalar* S = M.source().data();
         const scalar* a = (phase == 1 ? alpha1_ : alpha2_)->internal().data();
         const scalar* a0 = phase == 1 ? alphaOld_.data() : alpha2Old_.data();
@@ -1593,8 +1594,7 @@ void CompressibleInterSolver::boundPressure() {
             return act[i - nc] != 0 ? pb[i - nc] : -big;
         },
         -big));
-    const scalar avg = parallel::sum(parallel_sum<scalar>(
-                           nc, VELA_LAMBDA(label c) { return pi[c]; })) /
+    const scalar avg = parallel::sum(parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return pi[c]; })) /
                        static_cast<scalar>(parallel::sum(static_cast<long long>(nc)));
     log_ << "bounding " << p.name() << ", min: " << minV << " max: " << maxV << " average: " << avg << "\n";
     Array<scalar> out(nc);

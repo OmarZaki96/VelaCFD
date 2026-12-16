@@ -15,8 +15,6 @@
 #include <set>
 #include <sstream>
 
-#include "primitive_patch.hpp"
-#include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
@@ -25,6 +23,8 @@
 #include "vela/io/values.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
+#include "primitive_patch.hpp"
 
 namespace vela::utilities {
 
@@ -1908,8 +1908,7 @@ std::vector<double> transformed(const T9& t, const double* v, int nc) {
 T9 mirrorTensor(const PPoint& n) {
     T9 t{};
     for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j)
-            t[static_cast<std::size_t>(3 * i + j)] = i == j ? 1.0 - 2.0 * (n[i] * n[j]) : -(2.0 * (n[i] * n[j]));
+        for (int j = 0; j < 3; ++j) t[static_cast<std::size_t>(3 * i + j)] = i == j ? 1.0 - 2.0 * (n[i] * n[j]) : -(2.0 * (n[i] * n[j]));
     return t;
 }
 // gAverage of the patch's face::unitNormal (primitivePatch faceNormals).
@@ -1938,8 +1937,8 @@ bool transformConstraintValues(const std::string& t, int nc, const PolyMesh& mes
     if (t == "wedge") {
         const PPoint n = averageUnitNormal(mesh, pts, mp);
         Tensor faceT, cellT;
-        fv::wedgeTransforms(Vec3{static_cast<scalar>(n[0]), static_cast<scalar>(n[1]), static_cast<scalar>(n[2])},
-                            faceT, cellT);
+        fv::wedgeTransforms(Vec3{static_cast<scalar>(n[0]), static_cast<scalar>(n[1]), static_cast<scalar>(n[2])}, faceT,
+                            cellT);
         wedgeT = {faceT.xx, faceT.xy, faceT.xz, faceT.yx, faceT.yy, faceT.yz, faceT.zx, faceT.zy, faceT.zz};
     }
     for (label i = 0; i < mp.size; ++i) {

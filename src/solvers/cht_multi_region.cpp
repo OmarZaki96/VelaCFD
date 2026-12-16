@@ -590,8 +590,10 @@ void scaleByBetav(const fv::volScalarField& betav, fv::VolField<T>& f) {
     const scalar* bb = betav.boundary().data();
     T* fc = f.internal().data();
     T* fb = f.boundary().data();
-    parallel_for(f.context().nCells(), VELA_LAMBDA(label c) { fc[c] = bc[c] * fc[c]; });
-    parallel_for(f.context().nBoundaryFaces(), VELA_LAMBDA(label b) { fb[b] = bb[b] * fb[b]; });
+    parallel_for(
+        f.context().nCells(), VELA_LAMBDA(label c) { fc[c] = bc[c] * fc[c]; });
+    parallel_for(
+        f.context().nBoundaryFaces(), VELA_LAMBDA(label b) { fb[b] = bb[b] * fb[b]; });
     f.updateGhosts();
 }
 
@@ -2330,7 +2332,8 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
                 betavRho = r.rho->internal().clone();
                 const scalar* b = r.betav->internal().data();
                 scalar* br = betavRho.data();
-                parallel_for(r.ctx->nCells(), VELA_LAMBDA(label c) { br[c] = b[c] * br[c]; });
+                parallel_for(
+                    r.ctx->nCells(), VELA_LAMBDA(label c) { br[c] = b[c] * br[c]; });
                 rho = betavRho.data();
             }
             solidDdtKernel(m, scalar(1) / static_cast<scalar>(time_->deltaT()), rho, h.oldTime().data(),
@@ -2358,19 +2361,20 @@ void ChtMultiRegionSolver::correctSolidThermo(Region& r) {
     const label nc = r.ctx->nCells();
     scalar mn =
         -parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -t[c]; }, std::numeric_limits<scalar>::lowest());
-    scalar mx = parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return t[c]; }, std::numeric_limits<scalar>::lowest());
+    scalar mx =
+        parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return t[c]; }, std::numeric_limits<scalar>::lowest());
     // OpenFOAM's min/max of a field include its (non-empty) patch values.
     const scalar* tb = th.T().boundary().data();
     for (label i = 0; i < th.T().nPatches(); ++i) {
         const fv::PatchField<scalar>& pf = th.T().patchField(i);
         if (pf.size() == 0 || pf.isEmpty()) continue;
         const label b0 = pf.start() - r.ctx->nInternalFaces();
-        mn = std::min(
-            mn, -parallel_max<scalar>(
-                    pf.size(), VELA_LAMBDA(label k) { return -tb[b0 + k]; }, std::numeric_limits<scalar>::lowest()));
-        mx = std::max(
-            mx, parallel_max<scalar>(
-                    pf.size(), VELA_LAMBDA(label k) { return tb[b0 + k]; }, std::numeric_limits<scalar>::lowest()));
+        mn = std::min(mn, -parallel_max<scalar>(
+                              pf.size(), VELA_LAMBDA(label k) { return -tb[b0 + k]; },
+                              std::numeric_limits<scalar>::lowest()));
+        mx = std::max(mx, parallel_max<scalar>(
+                              pf.size(), VELA_LAMBDA(label k) { return tb[b0 + k]; },
+                              std::numeric_limits<scalar>::lowest()));
     }
     char buf[96];
     std::snprintf(buf, sizeof(buf), "Min/max T:%g %g\n", static_cast<double>(parallel::min(mn)),

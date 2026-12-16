@@ -330,8 +330,7 @@ int runMergeMeshes(const std::vector<std::string>& argv) {
             outDir = fs::path(io::polyMeshDir(masterDir.string(), masterRegion));
             location = (fs::path("constant") / regionPath / "polyMesh").string();
         } else {
-            const double t = resultTime.empty() ? startTimeOf(control, masterDir.string()).value + control.deltaT
-                                                : std::stod(resultTime);
+            const double t = resultTime.empty() ? startTimeOf(control, masterDir.string()).value + control.deltaT : std::stod(resultTime);
             timeName = io::timeName(t, control);
             outDir = masterDir / timeName / regionPath / "polyMesh";
             location = (fs::path(timeName) / regionPath / "polyMesh").string();

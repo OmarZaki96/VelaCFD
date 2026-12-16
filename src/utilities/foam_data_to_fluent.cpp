@@ -188,7 +188,8 @@ int runFoamDataToFluent(const std::vector<std::string>& argv) {
                         std::vector<double> v;
                         if (isCoupledPatchType(mp.type)) {
                             if (!geom) geom = std::make_unique<MeshGeometry>(computeGeometry(mesh));
-                            if (t != mp.type || !cyclicPatchValues(mesh, *geom, extras.patches, q, o.nc, o.cells, v))
+                            if (t != mp.type ||
+                                !cyclicPatchValues(mesh, *geom, extras.patches, q, o.nc, o.cells, v))
                                 io::refuse(kTool, where + ": coupled patch type " + mp.type);
                         } else if (mp.type == "empty") {
                             if (o.nc == 1)
@@ -210,10 +211,10 @@ int runFoamDataToFluent(const std::vector<std::string>& argv) {
                             v = f.patchValues(q, static_cast<std::size_t>(mp.size));
                         } else if (t == "fixedGradient") {
                             if (!geom) geom = std::make_unique<MeshGeometry>(computeGeometry(mesh));
-                            v = fixedGradientValues(mesh, *geom, mp,
-                                                    io::readPatchEntry(f.patches[q].dict, "gradient", o.nc,
-                                                                       static_cast<std::size_t>(mp.size)),
-                                                    o.nc, o.cells);
+                            v = fixedGradientValues(
+                                mesh, *geom, mp,
+                                io::readPatchEntry(f.patches[q].dict, "gradient", o.nc, static_cast<std::size_t>(mp.size)),
+                                o.nc, o.cells);
                         } else if (t == "slip") {
                             transformConstraintValues(t, o.nc, mesh, meshPts, mp, o.cells, v);
                         } else {

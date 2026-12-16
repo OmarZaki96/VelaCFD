@@ -139,6 +139,13 @@ script = "tests/combustion/reacting_validation.sh"
 estimate = 226
 
 [[gate]]
+name = "radiationFvOption"
+title = "radiation fvOption in reactingFoam (SandiaD, P1 greyMeanAbsorptionEmission) against OpenFOAM"
+shard = "heat-b"
+script = "tests/combustion/radiation_fvoption_validation.sh"
+estimate = 25
+
+[[gate]]
 name = "semiPermeableBaffle"
 title = "semiPermeableBaffleMassFraction/Velocity (reactingFoam membrane) against OpenFOAM"
 shard = "heat-b"
@@ -242,6 +249,13 @@ title = "hydrostaticPressure function object validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/functionObjects/hydrostatic_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "cylindricalFO"
+title = "Cylindrical momentum and coordinate-transform function objects validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/functionObjects/cylindrical_validation.sh"
+estimate = 5
 
 [[gate]]
 name = "utilities-1"
@@ -454,7 +468,7 @@ name = "parallel"
 title = "Decomposed-run validation against OpenFOAM -parallel"
 shard = "heat-a"
 script = "tests/parallel/parallel_validation.sh"
-estimate = 760
+estimate = 770
 
 [[gate]]
 name = "reactingParcel"
@@ -527,6 +541,13 @@ script = "tests/io/foundation_prism_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationTutorialForms"
+title = "OpenFOAM 13 tutorial forms (mover dynamicMeshDict, contactAngle, Courant-number alpha sub-cycles, MRFnoSlip, zonesGenerator) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_tutorial_forms_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationXiFluid"
 title = "OpenFOAM 13 XiFluid (b-Xi premixed combustion, ignition fvModels, transported fu, RaviPetersen) against stored OpenFOAM 13 results"
 shard = "heat-b"
@@ -553,6 +574,20 @@ title = "Surface-film inlet conditions (inclinedFilmNusselt*, filmHeightInletVel
 shard = "multiphase-b"
 script = "tests/film/film_inlet_validation.sh"
 estimate = 8
+
+[[gate]]
+name = "injectedParticle"
+title = "injectedParticleInjection (sprayFoam, vofToLagrangian) against OpenFOAM"
+shard = "heat-b"
+script = "tests/lagrangian/injected_particle_validation.sh"
+estimate = 10
+
+[[gate]]
+name = "injectedParticleDistribution"
+title = "injectedParticleDistributionInjection (sprayFoam, vofToLagrangian) against OpenFOAM"
+shard = "heat-b"
+script = "tests/lagrangian/injected_particle_distribution_validation.sh"
+estimate = 10
 
 [[gate]]
 name = "spray"

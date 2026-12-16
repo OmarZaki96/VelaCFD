@@ -380,8 +380,8 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         const bool vof = control.getOrDefault<std::string>("solver", "") == "compressibleVoF";
         for (const auto& [field, min] : fo.bounds)
             if (!vof || field != "p")
-                refuse("fvConstraints",
-                       fo.source + ": bound of " + field + " is supported only on p with the compressibleVoF solver");
+                refuse("fvConstraints", fo.source + ": bound of " + field +
+                                            " is supported only on p with the compressibleVoF solver");
         if (!fo.vofCavitation.empty() && !vof)
             refuse("fvModels", fo.source + ": " + fo.vofCavitation.front().first +
                                    " (compressible::VoFCavitation) is supported only with the compressibleVoF solver");
@@ -411,7 +411,7 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
     std::string application;
     control.readIfPresent("application", application);
     if (const fs::path p = c / "constant" / "dynamicMeshDict"; fs::exists(p) && application != "PDRFoam") {
-        const Dictionary d = readDictionary(p.string(), po);
+        const Dictionary d = readDynamicMeshDict(p.string(), po);
         std::string type = "staticFvMesh";
         d.readIfPresent("dynamicFvMesh", type);
         // OpenFOAM.org 10+: "mover", "topoChanger", "distributor". A

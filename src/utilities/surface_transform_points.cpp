@@ -52,6 +52,7 @@ using rotations::T33;
 using rotations::V3;
 using namespace msurf;
 
+
 std::vector<double> numbers(const std::string& opt, const std::string& text,
                             std::initializer_list<std::size_t> counts) {
     std::vector<double> v;
@@ -65,6 +66,7 @@ std::vector<double> numbers(const std::string& opt, const std::string& text,
         if (v.size() == c) return v;
     throw std::runtime_error(opt + ": cannot read '" + text + "'");
 }
+
 
 std::string vec(const V3& v) {
     std::ostringstream os;

@@ -25,8 +25,8 @@ bool constraintFieldFits(const std::string& fieldType, const std::string& patchT
             if (patchType == t) return true;
         return false;
     };
-    if (fieldType == "wedge" || fieldType == "empty" || fieldType == "symmetry" || fieldType == "symmetryPlane" ||
-        fieldType == "processorCyclic")
+    if (fieldType == "wedge" || fieldType == "empty" || fieldType == "symmetry" ||
+        fieldType == "symmetryPlane" || fieldType == "processorCyclic")
         return patchType == fieldType;
     if (fieldType == "cyclic" || fieldType == "cyclicSlip" || fieldType == "nonuniformTransformCyclic")
         return in({"cyclic", "cyclicSlip", "nonuniformTransformCyclic"});

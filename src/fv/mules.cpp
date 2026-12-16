@@ -480,8 +480,7 @@ void limiterFoundation(const FvContext& ctx, const LimiterArgs& a, const Control
         }
         if (c.tol != 0) {
             const scalar* dl = delta.data();
-            const scalar mx =
-                parallel::max(parallel_max<scalar>(nf, VELA_LAMBDA(label f) { return dl[f]; }, scalar(0)));
+            const scalar mx = parallel::max(parallel_max<scalar>(nf, VELA_LAMBDA(label f) { return dl[f]; }, scalar(0)));
             if (mx < c.tol) break;
         }
     }
