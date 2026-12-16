@@ -317,6 +317,13 @@ script = "tests/utilities/foam_post_process_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "setWaves"
+title = "setWaves (OpenFOAM 13) wave fields against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/set_waves_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "postprocessingUtilities"
 title = "Post-processing and miscellaneous utilities (profilingSummary, foamHelp, smapToFoam, engineCompRatio, noise, foamToTetDualMesh) validation against OpenFOAM"
 shard = "utilities"

@@ -38,6 +38,7 @@
 
 #include "point_interpolation.hpp"
 #include "types.hpp"
+#include "vela/functionObjects/tet_base_points13.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
@@ -92,8 +93,8 @@ double minQuality13(const PolyMesh& m, const Vec3& cC, label fI, bool isOwner, l
         const label op = fp == n - 1 ? 0 : fp + 1;
         const label pa = isOwner ? f[fp] : f[op];
         const label pb = isOwner ? f[op] : f[fp];
-        const double tq = tetQuality13(cC, bp, m.points[static_cast<std::size_t>(pa)],
-                                       m.points[static_cast<std::size_t>(pb)]);
+        const double tq =
+            tetQuality13(cC, bp, m.points[static_cast<std::size_t>(pa)], m.points[static_cast<std::size_t>(pb)]);
         if (tq < q) q = tq;
     }
     return q;
@@ -319,9 +320,7 @@ struct SampleMesh {
 
     // tetrahedron::inside (OpenFOAM 13 tolerance).
     static bool insideTet(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d, const Vec3& x) {
-        auto area = [](const Vec3& p, const Vec3& q, const Vec3& r) {
-            return scalar(0.5) * lg::crossOF(q - p, r - p);
-        };
+        auto area = [](const Vec3& p, const Vec3& q, const Vec3& r) { return scalar(0.5) * lg::crossOF(q - p, r - p); };
         auto out = [&](Vec3 n, const Vec3& base) {
             const double mg = std::sqrt(lg::dotOF(n, n)) + kVSmall;
             n /= static_cast<scalar>(mg);
@@ -391,7 +390,8 @@ struct SampleMesh {
             }
             if (in) hits.push_back({t, f, x});
         }
-        std::sort(hits.begin(), hits.end(), [](const H& a, const H& b) { return a.t < b.t || (a.t == b.t && a.f < b.f); });
+        std::sort(hits.begin(), hits.end(),
+                  [](const H& a, const H& b) { return a.t < b.t || (a.t == b.t && a.f < b.f); });
         std::vector<std::pair<Vec3, label>> out;
         for (const H& h : hits) {
             bool skip = false;
@@ -817,8 +817,10 @@ Vec3 symmetryPlaneNormal(const SampleMesh& sm, const Patch& pp) {
             a = scalar(1.0 / 2.0) * sum;
         }
         const double mg = std::sqrt(lg::dotOF(a, a));
-        if (mg > 0) a /= static_cast<scalar>(mg);
-        else a = Vec3{};
+        if (mg > 0)
+            a /= static_cast<scalar>(mg);
+        else
+            a = Vec3{};
         n += a;
     }
     n /= static_cast<scalar>(pp.size);
@@ -879,8 +881,8 @@ void constrainVectorPoints(const SampleMesh& sm, std::vector<std::vector<scalar>
     };
     for (const Patch& pp : m.patches) {
         if (pp.size == 0) continue;
-        if (pp.type == "symmetry" || pp.type == "wedge" || pp.type.rfind("cyclic", 0) == 0 ||
-            pp.type == "processor" || pp.type == "processorCyclic")
+        if (pp.type == "symmetry" || pp.type == "wedge" || pp.type.rfind("cyclic", 0) == 0 || pp.type == "processor" ||
+            pp.type == "processorCyclic")
             refuse("cellPoint sets of vector fields next to " + pp.type + " patches");
         if (pp.type != "symmetryPlane") continue;
         const Vec3 n = symmetryPlaneNormal(sm, pp);
@@ -1160,8 +1162,9 @@ CellPointFaceWeight cellPointFaceWeight(const SampleMesh& sm, const Vec3& x, lab
     }
     if (!found && minDistance < 1.0e-3) takeCandidate();
     if (!found)
-        refuse("cellPointFace: the search failed at a sample point (OpenFOAM 13 reports it and uses the "
-                "nearest face value)");
+        refuse(
+            "cellPointFace: the search failed at a sample point (OpenFOAM 13 reports it and uses the "
+            "nearest face value)");
     w.mode = 0;
     w.face = closestFace;
     w.p[0] = lab[0];
@@ -1171,6 +1174,10 @@ CellPointFaceWeight cellPointFaceWeight(const SampleMesh& sm, const Vec3& x, lab
 }
 
 }  // namespace
+
+std::vector<label> tetBasePointsOF13(const PolyMesh& mesh, const MeshGeometry& geometry) {
+    return tetBasePts13(mesh, geometry);
+}
 
 // ---------------------------------------------------------------- SetsOF13
 
@@ -1311,7 +1318,8 @@ void SetsOF13::write() {
                     fv[fs] = static_cast<scalar>(lambda[fs]) * (a - b) + b;
                 }
                 const std::vector<scalar> pb = polyBoundary(field, bnd[c]);
-                for (std::size_t k = 0; k < pb.size(); ++k) fv[static_cast<std::size_t>(pm.nInternalFaces()) + k] = pb[k];
+                for (std::size_t k = 0; k < pb.size(); ++k)
+                    fv[static_cast<std::size_t>(pm.nInternalFaces()) + k] = pb[k];
                 f.faces.push_back(std::move(fv));
             }
         }
@@ -1338,11 +1346,13 @@ void SetsOF13::write() {
                 for (label k = 0; k < pp.size; ++k) {
                     const Vec3 Sf = sm.geo.faceAreas[static_cast<std::size_t>(pp.start + k)];
                     const Vec3 nrm = Sf / static_cast<scalar>(std::sqrt(lg::dotOF(Sf, Sf)));
-                    const std::size_t own = static_cast<std::size_t>(pmesh.owner[static_cast<std::size_t>(pp.start + k)]);
+                    const std::size_t own =
+                        static_cast<std::size_t>(pmesh.owner[static_cast<std::size_t>(pp.start + k)]);
                     double x = c[0][own], y = c[1][own], z = c[2][own];
                     mirrorHalf13(nrm, x, y, z);
                     const std::size_t j = static_cast<std::size_t>(b0 + k);
-                    b[0][j] = static_cast<scalar>(x), b[1][j] = static_cast<scalar>(y), b[2][j] = static_cast<scalar>(z);
+                    b[0][j] = static_cast<scalar>(x), b[1][j] = static_cast<scalar>(y),
+                    b[2][j] = static_cast<scalar>(z);
                 }
             }
             addComponents(f, *v, c, b);
@@ -1411,10 +1421,9 @@ void SetsOF13::write() {
                         const scalar cv = f.cells[c][static_cast<std::size_t>(cell)];
                         // The face's value: interpolated, the boundary value,
                         // or (empty patches) the cell's.
-                        const scalar fv =
-                            q.face >= nIntFaces && emptyFace[static_cast<std::size_t>(q.face - nIntFaces)]
-                                ? cv
-                                : f.faces[c][static_cast<std::size_t>(q.face)];
+                        const scalar fv = q.face >= nIntFaces && emptyFace[static_cast<std::size_t>(q.face - nIntFaces)]
+                                              ? cv
+                                              : f.faces[c][static_cast<std::size_t>(q.face)];
                         const auto& pv = f.points[c];
                         scalar v = 0;
                         if (q.mode == 0) {

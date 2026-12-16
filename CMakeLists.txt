@@ -135,6 +135,7 @@ set(VELA_CUDA_SOURCES
   src/fv/expr_patch_fields.cpp
   src/fv/free_surface_patch_fields.cpp
   src/fv/wave_models.cpp
+  src/fv/foundation_waves.cpp
   src/fv/wave_patch_fields.cpp
   src/fv/jump_cyclic.cpp
   src/fv/srf.cpp
@@ -315,6 +316,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/create_zones.cpp
   src/utilities/merge_or_split_baffles.cpp
   src/utilities/split_baffles.cpp
+  src/utilities/set_waves.cpp
   src/utilities/zero_dimensional_mesh.cpp
   src/utilities/duplicate_points.cpp
   src/utilities/sets_to_zones.cpp

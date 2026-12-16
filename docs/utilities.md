@@ -26,6 +26,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela mergeOrSplitBaffles` | mergeOrSplitBaffles | done (merge, `-detectOnly`, `-split`) |
 | `vela splitBaffles` | splitBaffles (OpenFOAM 13) | done |
 | `vela zeroDimensionalMesh` | zeroDimensionalMesh (OpenFOAM 13) | done |
+| `vela setWaves` | setWaves (OpenFOAM 13) | done (Airy, Stokes2, Stokes5, solitary waves) |
 | `vela transformPoints` | transformPoints | done (no sphericalTensor fields) |
 | `vela extrudeMesh` | extrudeMesh | done (`constructFrom patch`; linearNormal, linearDirection, wedge) |
 | `vela extrudeToRegionMesh` | extrudeToRegionMesh | done (faceZones; linearNormal, linearDirection) |
@@ -2834,6 +2835,46 @@ OpenFOAM 13's zeroDimensionalMesh: the mesh of a zero-dimensional case
 empty patch `boundary`, written to `constant/polyMesh` in the controlDict's
 writeFormat. Gate `createZones` compares the files and the log with stored
 OpenFOAM 13 output.
+
+## setWaves
+
+```bash
+vela setWaves [-case <dir>]
+```
+
+OpenFOAM 13's setWaves: the volume fraction and velocity fields of the
+start time from the waves of `constant/waveProperties` (`origin`,
+`direction`, `waves`, `UMean`, `scale`, `crossScale`, `heightAboveWave`)
+and gravity `constant/g`. `system/setWavesDict` names the fields (`alpha`,
+default `alpha`; `U`, default `U`) and whether `alpha` is the liquid
+(`liquid`, default true); a field missing at the start time is read from
+`<field>.orig`. The height above the wave surface is evaluated at cell
+centres, points and boundary face centres; each cell's tets (face
+triangles with the cell centre on OpenFOAM 13's tet base points) and each
+boundary face's triangles about its centre are cut by that level set,
+giving the liquid fraction and the volume (area) average of the liquid and
+gas velocities. Non-wall patches and wave patches take those values; fixed
+conditions on walls keep theirs. Fields are written in OpenFOAM 13's form
+(Function1 entries as sub-dictionaries, `libs` lists, short lists on one
+line).
+
+Wave models: `Airy`, `Stokes2`, `Stokes5` (length or period, finite or
+deep water; amplitude constant or a table of time) and `solitary`.
+Function1 entries: constants and inline tables (clamped). Boundary
+conditions: waveAlpha, waveVelocity, inletOutlet, outletPhaseMeanVelocity,
+pressureInletOutletVelocity, noSlip, movingWallVelocity, fixedValue,
+calculated, zeroGradient and the constraint types. Refused: `irregular`
+waves, other Function1 types and conditions, coupled patches, decomposed
+cases, time options.
+
+Validated by `tests/utilities/set_waves_validation.sh` (gate `setWaves`):
+warped 2-D and 3-D meshes cut by Airy, Stokes2 (length from the period),
+Stokes5 and solitary waves, superposed and oblique, with a drift at
+t = 0.37, scale and crossScale tables, heightAboveWave, the gas fraction,
+ASCII and binary output, against stored OpenFOAM 13 output (fields and log
+identical); a must-fail control changes the amplitude. The OpenFOAM 13
+tutorials wave, wave3D, floatingObjectWaves and waveSubSurface give
+identical fields and logs.
 
 ## surfaceFeatures
 
