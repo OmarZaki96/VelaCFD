@@ -15,8 +15,11 @@
 #include <unordered_map>
 #include <utility>
 
+#ifndef VELA_SINGLE_PRECISION
 #include "../utilities/foam_tri_geometry.hpp"
+#endif
 #include "../utilities/mesh_quality.hpp"
+#include "vela/io/notices.hpp"
 
 namespace vela::functionObjects {
 
@@ -752,6 +755,15 @@ IsoSurface isoSurfaceCell(const PolyMesh& mesh, const MeshGeometry& geo, const s
 IsoSurface distanceSurface(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector<Vec3>& surfPoints,
                            const std::vector<std::array<label, 3>>& surfTriangles, double distance,
                            bool signedDistance, bool regularise) {
+#ifdef VELA_SINGLE_PRECISION
+    // The triangle search helpers are double-precision only (as the
+    // surface utilities); single-precision builds refuse the surface.
+    (void)mesh, (void)geo, (void)surfPoints, (void)surfTriangles, (void)distance, (void)signedDistance,
+        (void)regularise;
+    io::refuse("surfaces", "distanceSurface in single-precision builds (VELA_SINGLE_PRECISION); use a double-precision "
+                           "build");
+    return IsoSurface{};
+#else
     const bool zero = std::fabs(distance) <= kVSmall;  // v1912 equal(distance, Zero)
     const bool isSigned = signedDistance || distance < 0 || zero;
     std::vector<Vec3> normals(surfTriangles.size());
@@ -817,6 +829,7 @@ IsoSurface distanceSurface(const PolyMesh& mesh, const MeshGeometry& geo, const 
     }
     if (std::find(ignore.begin(), ignore.end(), char{1}) == ignore.end()) ignore.clear();
     return isoSurfaceCell(mesh, geo, cDist, pDist, distance, regularise, 1e-6, ignore);
+#endif
 }
 
 }  // namespace vela::functionObjects

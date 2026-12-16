@@ -236,7 +236,10 @@ public:
                 adjustNegativeResistance(options_detail::readDimensionedVector(*mc, "beta"), mc->path() + "/beta");
             // Incompressible (kinematic) momentum: the reference density is
             // not applied, as OpenFOAM.
-            if (mc->found("rhoRef")) rhoRef_ = options_detail::readDimensionedScalar(*mc, "rhoRef");
+            if (mc->found("rhoRef")) {
+                rhoRef_ = options_detail::readDimensionedScalar(*mc, "rhoRef");
+                fixedCoeffRhoRef_ = true;
+            }
             fixedCoeff_ = true;
             k_.model = 0;
             k_.mu = 1;
@@ -302,6 +305,38 @@ public:
         }
         porosityKernel(eqn, sel_, k);
     }
+    bool porosityZoneCells(std::vector<label>& cells) const override {
+        cells = sel_.cells;
+        return true;
+    }
+    bool porosityForce(const std::vector<Vec3>& U, const std::vector<scalar>& rho, const std::vector<scalar>& mu,
+                       const std::vector<scalar>& V, std::vector<label>& cells,
+                       std::vector<Vec3>& force) const override {
+        if (solid_) {
+            io::refuse("functionObjects", name_ + ": porosity forces of the solidification porosity model");
+        }
+        if (fixedCoeff_ && !fixedCoeffRhoRef_) {
+            // v1912 fixedCoeff::calcForce reads rhoRef from the coefficients.
+            throw std::runtime_error(name_ + ": fixedCoeff porosity forces need rhoRef");
+        }
+        cells = sel_.cells;
+        force.assign(cells.size(), Vec3{});
+        const Tensor I{1, 0, 0, 0, 1, 0, 0, 0, 1};
+        for (std::size_t i = 0; i < cells.size(); ++i) {
+            const auto c = static_cast<std::size_t>(cells[i]);
+            const Vec3 u = U[c];
+            if (k_.model == 1) {  // powerLaw: Udiag U
+                force[i] = (V[c] * rho[c] * k_.C0 * std::pow(magSqr(u), k_.C1m1b2)) * u;
+                continue;
+            }
+            // Udiag U - Usource with Udiag = V tr(Cd), Usource = -V (Cd - I tr(Cd)) & U.
+            const Tensor Cd = fixedCoeff_ ? rhoRef_ * (k_.D + k_.F * mag(u)) : mu[c] * k_.D + (rho[c] * mag(u)) * k_.F;
+            const scalar iso = tr(Cd);
+            const Vec3 Usource = -(V[c] * dot(Cd - I * iso, u));
+            force[i] = (V[c] * iso) * u - Usource;
+        }
+        return true;
+    }
     void addResistance(const volScalarField& rho, const volVectorField& U, Array<Tensor>& AU) override {
         if (solid_) {
             solidificationResistanceKernel(AU.data(), sel_, evaluateD(), alphaField(), solidRho(rho));
@@ -345,7 +380,7 @@ private:
 
     CellSelection sel_;
     PorosityKernelData k_{};
-    bool needsNu_ = false, fixedCoeff_ = false, solid_ = false;
+    bool needsNu_ = false, fixedCoeff_ = false, solid_ = false, fixedCoeffRhoRef_ = false;
     scalar rhoRef_ = 1;
     std::string TName_ = "T", alphaName_ = "none", rhoName_ = "rho";
     std::unique_ptr<Function1<scalar>> D_;

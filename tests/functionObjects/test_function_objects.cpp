@@ -400,7 +400,8 @@ void testBadInput() {
 
     // Options that would change the numbers stop the run with a named error.
     TempDir dir3("foBad3");
-    writeChannel(dir3.str(), "    f { type forces; patches (walls); rho rhoInf; rhoInf 1; porosity yes; }\n");
+    writeChannel(dir3.str(),
+                 "    f { type forceCoeffs; patches (walls); rho rhoInf; rhoInf 1; directForceDensity yes; }\n");
     solvers::SimpleSolver s3(dir3.str(), log);
     std::string code;
     try {
@@ -408,7 +409,7 @@ void testBadInput() {
     } catch (const io::UnsupportedError& e) {
         code = e.code();
     }
-    CHECK(code == "forcesPorosity");
+    CHECK(code == "forcesDirectForceDensity");
 }
 
 }  // namespace

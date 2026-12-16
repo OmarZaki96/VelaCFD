@@ -8,12 +8,16 @@
 #         `mover { type motionSolver; motionSolver solidBody; cellZone all;
 #         solidBodyMotionFunction SDA; lambda ...; }`, with `contactAngle`
 #         walls (theta0, limit gradient), 2 steps;
+#   tank6dof the tank moved by `solidBodyMotionFunction sixDoFMotion` with
+#         translation and rotation tables read from one tuple file through
+#         `columns (0 1)` and `(0 2)`, 2 steps;
 #   basin the same tank at rest with `nSubCycles polynomial (1 40)` (alpha
 #         sub-cycles from the interface Courant number), 6 steps;
 #   mrf   incompressibleFluid in a 2-D annulus with an MRF zone from
 #         constant/zonesGenerator (cylinder) and an `MRFnoSlip` rotor, 4 steps.
 # Laminar, tight linear solvers, stored OpenFOAM 13 blockMesh points.
-# Must-fail controls: theta0 60 -> 61 (tank, basin), omega 20 -> 20.2 (mrf).
+# Must-fail controls: theta0 60 -> 61 (tank, basin), heave 1 mm -> 2 mm
+# (tank6dof), omega 20 -> 20.2 (mrf).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -32,11 +36,11 @@ FIELDS="$HERE/../solvers/compare_fields.py"
 # The basin's air next to the interface amplifies round-off over 6 steps
 # (7e-9 in U; the theta0 control moves U by 5e-4).
 tol() { if [ "$1" = basin ]; then echo "${VELA_TUTORIAL_FORMS_TOL:-1e-7}"; else echo "${VELA_TUTORIAL_FORMS_TOL:-1e-9}"; fi; }
-CASES=${VELA_TUTORIAL_FORMS_CASES:-tank basin mrf}
+CASES=${VELA_TUTORIAL_FORMS_CASES:-tank tank6dof basin mrf}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
-endTime() { case $1 in mrf) echo 0.004 ;; tank) echo 0.0001 ;; *) echo 0.0003 ;; esac; }
+endTime() { case $1 in mrf) echo 0.004 ;; tank|tank6dof) echo 0.0001 ;; *) echo 0.0003 ;; esac; }
 names() { [ "$1" = mrf ] && echo "U p phi" || echo "U p_rgh p alpha.water phi"; }
 
 header() {
@@ -118,7 +122,7 @@ EOF2
     # differs from v1912 (and Vela) by about 1e-8 from the second step with
     # a non-zero flux, for reasons not yet found: the moving tank keeps one
     # sub-cycle and runs 2 steps.
-    if [ "$3" = tank ]; then sub=1; else sub="polynomial (1 40)"; fi
+    if [ "$3" = basin ]; then sub="polynomial (1 40)"; else sub=1; fi
     sed -i "s/SUBCYCLES/$sub/" "$c/system/fvSolution"
     { header dictionary phaseProperties; printf 'phases (water air);\nsigma 0.07;\n'; } > "$c/constant/phaseProperties"
     { header dictionary physicalProperties.water; printf 'viscosityModel constant;\nnu 1e-06;\nrho 1000;\n'; } \
@@ -128,6 +132,29 @@ EOF2
     { header dictionary momentumTransport; printf 'simulationType laminar;\n'; } > "$c/constant/momentumTransport"
     { header uniformDimensionedVectorField g; printf 'dimensions [0 1 -2 0 0 0 0];\nvalue (0 0 -9.81);\n'; } \
         > "$c/constant/g"
+    local theta=$2
+    if [ "$3" = tank6dof ]; then
+        # The control changes the heave, not the contact angle. Rotation
+        # stays 0 (see the roll note above); its column is still read.
+        theta=60
+        { header dictionary dynamicMeshDict
+          cat <<'EOF2'
+mover
+{
+    type motionSolver;
+    libs ("libfvMotionSolvers.so");
+    motionSolver solidBody;
+    cellZone all;
+    solidBodyMotionFunction sixDoFMotion;
+    CofG (0.005 0.05 0.05);
+    translation { type table; file "$FOAM_CASE/constant/6DoF.dat"; columns (0 1); }
+    rotation { type table; file "$FOAM_CASE/constant/6DoF.dat"; columns (0 2); }
+}
+EOF2
+        } > "$c/constant/dynamicMeshDict"
+        printf '3\n(\n(0 (0 0 0) (0 0 0))\n(4e-5 (0 0.0004 %s) (0 0 0))\n(0.001 (0 0.003 0.002) (0 0 0))\n)\n' \
+            "$(python3 -c "print(1e-3 * ($2 - 59))")" > "$c/constant/6DoF.dat"
+    else
     { header dictionary dynamicMeshDict
       cat <<'EOF2'
 mover
@@ -151,6 +178,7 @@ mover
 }
 EOF2
     } > "$c/constant/dynamicMeshDict"
+    fi
     # Water below a tilted surface z = 0.04 + 0.2 y, smeared over a cell (cells
     # numbered y fastest), so that the interface Courant number sets the sub-cycles.
     local alpha
@@ -159,7 +187,7 @@ n = 20; h = 0.1 / n
 v = ["%.6g" % min(1, max(0, 0.5 + (0.04 + 0.2 * (i + 0.5) * h - (j + 0.5) * h) / h)) for j in range(n) for i in range(n)]
 print("nonuniform List<scalar> %d (%s)" % (len(v), " ".join(v)))')
     field "$c/0/alpha.water" volScalarField '[0 0 0 0 0 0 0]' "$alpha" \
-        "walls { type contactAngle; theta0 $2; limit gradient; value uniform 0; }"
+        "walls { type contactAngle; theta0 $theta; limit gradient; value uniform 0; }"
     if [ "$3" = basin ]; then
         rm "$c/constant/dynamicMeshDict"
         field "$c/0/U" volVectorField '[0 1 -1 0 0 0 0]' 'uniform (0 0 0)' 'walls { type noSlip; }'
@@ -239,9 +267,8 @@ setUp() {  # dir case control
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF"
     for k in $CASES; do
-        mkdir -p "$REF/$k"
+        rm -rf "${REF:?}/$k"; mkdir -p "$REF/$k"
         setUp "$WORK/ref-$k" "$k"
         (cd "$WORK/ref-$k" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
             { tail -20 "$WORK/ref-$k/log.foamRun"; echo "OpenFOAM failed ($k)"; exit 1; }
@@ -272,7 +299,7 @@ for k in $CASES; do
     else
         echo "FAIL $k"; fail=1
     fi
-    if [ "$k" = mrf ]; then ctl=20.2; else ctl=61; fi
+    if [ "$k" = mrf ]; then ctl=20.2; else ctl=61; fi  # tank6dof: heave 2 mm
     setUp "$WORK/control-$k" "$k" "$ctl"
     runVela "$WORK/control-$k" "$k"
     # shellcheck disable=SC2046

@@ -108,6 +108,18 @@ private:
     std::vector<std::vector<std::pair<label, label>>> cyclicPairs_;
     template <class T>
     void addCyclic(std::vector<T>& v) const;
+    // Point constraints of symmetry, symmetryPlane and wedge patches.
+    struct PointOp {
+        bool project = false;  // wedge: projection; symmetry: mean with the reflection
+        std::vector<label> points;
+        std::vector<Vec3> normals;
+    };
+    std::vector<PointOp> patchOps_;
+    std::vector<label> cornerPoints_;
+    std::vector<int> cornerRank_;
+    std::vector<Vec3> cornerDir_;
+    void makeConstraints();
+    void constrain(std::vector<Vec3>& v) const;
 };
 
 // Whether a patch type couples its faces to other cells (no patch values

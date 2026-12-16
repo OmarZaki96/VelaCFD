@@ -640,6 +640,8 @@ protected:
     // Further scalar fields for function objects and boundary conditions
     // (T, rho, alpha, ...).
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
+    // porousSimpleFoam's porosityProperties zones (forces' porosity).
+    virtual std::vector<const fv::FvOption*> porosityZones() const { return {}; }
     // Further face-flux fields for function objects (rhoPhi).
     virtual const fv::surfaceScalarField* findExtraSurfaceField(const std::string& /*name*/) const { return nullptr; }
     // The phaseForces function object's fields of one phase (reacting
@@ -706,6 +708,11 @@ protected:
     // models of Euler-Lagrange solvers are never validated (nut keeps its
     // file values until the first correct).
     void createTurbulence(fv::volVectorField* Uturb = nullptr, bool validate = true);
+    // The model's field-name suffix (ModelContext::solverSuffix) and the flux
+    // name of the momentum convection scheme, div(<name>,U): set by the
+    // adjoint optimisation's primal solvers with useSolverNameForFields.
+    std::string turbulenceSuffix_;
+    std::string momentumPhiName_ = "phi";
 
     // ---- moving mesh (see the public methods) ----
     std::unique_ptr<fv::MeshMotion> motion_;
@@ -972,6 +979,11 @@ public:
     PorousSimpleSolver(const std::string& caseDir, std::ostream& log);
     ~PorousSimpleSolver() override;
     void addMomentumResistance(fv::fvVectorMatrix& UEqn) override;
+    std::vector<const fv::FvOption*> porosityZones() const override {
+        std::vector<const fv::FvOption*> out;
+        for (const auto& z : zones_) out.push_back(z.get());
+        return out;
+    }
 
 private:
     std::vector<std::unique_ptr<io::Dictionary>> zoneDicts_;

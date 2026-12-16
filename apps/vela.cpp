@@ -673,7 +673,7 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     }
     if (module == "XiFluid") return "XiFoam";
     if (module == "shockFluid") return "rhoCentralFoam";
-    if (module == "multiphaseEuler") return "multiphaseEulerFoam";
+    if (module == "multiphaseEuler") return "reactingMultiphaseEulerFoam";
     if (module == "incompressibleDenseParticleFluid") return "DPMFoam";
     io::refuse("foundationDialect", caseDir + "/system/controlDict: OpenFOAM Foundation solver module " + module +
                                         " has no Vela equivalent yet; pass -solver <application>");

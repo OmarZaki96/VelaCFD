@@ -164,7 +164,8 @@ def main():
                 flat = av[("Points", "Points")][0]
                 P = [flat[i:i + 3] for i in range(0, len(flat), 3)]
                 types = [int(x) for x in av[("Cells", "types")][0]]
-                bad = sum(volume(P, t, c) <= 0 for t, c in zip(types, cv))
+                # Polyhedra (42): their face streams are compared exactly above.
+                bad = sum(t != 42 and volume(P, t, c) <= 0 for t, c in zip(types, cv))
                 if bad:
                     print(f"  {rel}: {bad} cells with non-positive volume  FAILED")
                     ok = False

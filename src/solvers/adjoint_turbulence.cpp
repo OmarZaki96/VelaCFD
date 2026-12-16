@@ -198,7 +198,11 @@ void AdjointOptimisationSolver::saRead(const io::Dictionary& ar) {
 
 void AdjointOptimisationSolver::saReadFields() {
     const fv::FvContext& ctx = *ctx_;
-    nuaData_ = case_.readField("nuaTilda", startTimeName_);
+    // <base><suffix> if that file exists, else the base file, renamed.
+    const std::string nuaName = "nuaTilda" + fieldSuffix_;
+    nuaData_ = case_.readField(!fieldSuffix_.empty() && case_.hasField(nuaName, startTimeName_) ? nuaName : "nuaTilda",
+                               startTimeName_);
+    nuaData_.name = nuaName;
     io::FieldData conv = nuaData_;
     for (auto& pd : conv.patches)
         if (pd.type == "adjointInletNuaTilda" || pd.type == "adjointOutletNuaTilda" ||
@@ -221,14 +225,14 @@ void AdjointOptimisationSolver::saReadFields() {
             continue;
         fv::PatchFieldSpec<scalar> spec;
         spec.type = "fixedValue";
-        spec.fieldName = "nuaTilda";
+        spec.fieldName = nuaName;
         for (double v : nuaData_.patchValues(i, ctx.patches()[i].size)) spec.value.push_back(static_cast<scalar>(v));
         if (spec.value.empty()) spec.value.push_back(0);
         (void)pd.dict.getOrDefault<std::string>("solverName", "");
         nuaTilda_->setPatchField(pi, std::make_unique<AdjointNuaTildaPatchField>(ctx, pi, spec, *this, k, pd.type));
     }
     ctx_->registry().add(*nuaTilda_);
-    const double fr = fv::relaxFactor(case_.fvSolution(), "fields", "nuaTilda", false);
+    const double fr = fv::relaxFactor(case_.fvSolution(), "fields", nuaTilda_->name(), false);
     if (fr > 0 && fr != 1) io::refuse("nuaTilda", "field relaxation of nuaTilda");
 }
 
@@ -411,7 +415,7 @@ void AdjointOptimisationSolver::saCorrect() {
         scalar* np = negPhi.values().data();
         for (label f = 0; f < ctx.nFaces(); ++f) np[f] = -ph[f];
     }
-    const fv::DivScheme ds = schemes_.div("div(-" + primalName("phi") + ",nuaTilda)");
+    const fv::DivScheme ds = schemes_.div("div(-" + primalName(phip_->name()) + "," + nua.name() + ")");
     const fv::GradScheme gn = schemes_.grad("grad(nuaTilda)");
     const fv::GradScheme dg = ds.interp.gradName.empty() ? gn : schemes_.grad(ds.interp.gradName);
     fv::fvScalarMatrix M = fv::fvm::div(negPhi, nua, ds, dg);
@@ -423,9 +427,9 @@ void AdjointOptimisationSolver::saCorrect() {
     M.addSource(Array<scalar>(rhsExpl), 1);
     M.addSp(Array<scalar>(destr));
     M.addSource(Array<scalar>(cdn), -1);
-    const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", "nuaTilda", false);
+    const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", nua.name(), false);
     if (alpha > 0) M.relax(static_cast<scalar>(alpha));
-    logSolve(M.solve(linearSolver("nuaTilda")));
+    logSolve(M.solve(linearSolver(nua.name())));
     nua.correctBoundaryConditions();
 }
 

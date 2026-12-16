@@ -102,8 +102,8 @@ reported as an `ignored` notice (an error with `-strict`); keywords of the
 implemented ones that VelaCFD does not know are reported as `unread`, like
 any other case setting ([notices](solvers.md#notices-and-refusals)).
 `libs` is accepted, `region` must be the default region, and options that
-would change the computed numbers (`porosity`, force bins, scalarTransport
-`fvOptions` in compressible solvers) stop the run with a named `unsupported
+would change the computed numbers (scalarTransport `fvOptions` in
+compressible solvers, for example) stop the run with a named `unsupported
 [...]` error. `#includeFunc` entries are still ignored with a warning.
 
 ## forces and forceCoeffs
@@ -125,9 +125,31 @@ the coefficients are the force components over 0.5 rhoInf magUInf^2 Aref
 (moments also over `lRef`), and Cd(f) = Cd/2 + CmRoll, Cs(f) = Cs/2 +
 CmYaw, Cl(f) = Cl/2 + CmPitch (r with a minus sign). Both write their
 tables every time they execute, whatever the write control (OpenFOAM v1912
-behaviour). Not supported: `porosity`, force bins (`binData` with `nBin` >
-1) and `directForceDensity` in `forceCoeffs`; they stop the run with an
-error.
+behaviour). `directForceDensity` in `forceCoeffs` is not supported and
+stops the run with an error.
+
+`porosity on` adds the force of each porosity model (fvOptions
+`explicitPorositySource`, porousSimpleFoam's `porosityProperties` zones;
+DarcyForchheimer, fixedCoeff and powerLaw) on the fluid in its cells,
+V (Cd & U) with Cd = mu D + rho |U| F as v1912's porosityModel::force, rho
+and mu being rhoInf and rhoInf nu in the incompressible solvers and the
+density and viscosity fields in compressible ones; moments about `CofR`
+from the cell centres. The tables then get a porous column and the log a
+`Porous` line, and the totals and coefficients include it.
+
+`binData` with `nBin` > 1 (`direction`, `cumulative`, optional `min` and
+`max`) splits the forces into bins along `direction` from the face (and
+porous cell) centres: by default from the smallest centre to 1.0001 times
+the extent, as v1912. forces writes `forceBin.dat` and `momentBin.dat`,
+forceCoeffs `CdBin.dat` ... `CmYawBin.dat`, with v1912's headers (bin
+end points) and cumulative sums when asked.
+
+`writeFields true`: forces writes `<name>:force` and `<name>:moment`
+(patch face values of the selected patches, porous cell values, zero
+elsewhere), forceCoeffs only `<name>:forceCoeff` and `<name>:momentCoeff`
+(the same over Aref pDyn and Aref lRef pDyn), at its write times as v1912.
+Refused in decomposed runs. Both objects set v1912's results (Cd, ...,
+`normalForce`, ...) for runTimeControl's average condition.
 
 `directForceDensity yes` (forces): the force per area is the vector field
 `fD` (keyword `fD`, default `fD`), as written by dsmcFoam: normal force
@@ -135,8 +157,7 @@ Sf/|Sf| (Sf & fD) (reported as pressure), tangential |Sf| fD - normal
 (reported as viscous). `p`, `U`, `rho`, `rhoInf` and `pRef` are then not
 used. As in v1912, the `fDName` keyword of the dsmcFoam tutorials is not
 read either: those tutorials integrate the instantaneous `fD`, not
-`fDMean`. `writeFields
-yes` is reported as ignored.
+`fDMean`.
 
 In the compressible solvers (rhoSimpleFoam, rhoPimpleFoam) the pressure is
 in Pa and the viscous stress is the compressible model's devRhoReff, as in
@@ -326,7 +347,7 @@ the sample points (through single precision, as OpenFOAM v1912) and one
 
 ## surfaces
 
-`fields`, `surfaceFormat` (`raw`, `vtk` or `none`) and `surfaces ( <name> { type patch;
+`fields`, `surfaceFormat` (`raw`, `vtk`, `ensight`, `boundaryData` or `none`) and `surfaces ( <name> { type patch;
 patches (...); } )` (or the dictionary form `surfaces { <name> { ... } }` of
 the v1912 tutorials), written to
 `postProcessing/<name>/<time>/<field>_<surface>.raw` at write times: a
@@ -336,6 +357,30 @@ the file has `POINT_DATA`: the patch points, in the order the faces first
 use them, with their cellPoint point values. `triangulate true` on a
 patch surface is reported as ignored (the faces are written whole, as with
 v1912's default `triangulate false`).
+
+With `surfaceFormat boundaryData` (v1912's boundaryDataSurfaceWriter, the
+input of `timeVaryingMappedFixedValue`) each surface writes
+`postProcessing/<name>/<surface>/points` (the face centres, or the surface
+points with `interpolate true`) and `<surface>/<time>/<field>`, both as
+OpenFOAM lists. Symmetric-tensor fields of turbulenceFields (`R`,
+`devReff`) are sampled as face values in raw and boundaryData surfaces
+(serial runs); their values on cyclic and other coupled patches are the
+evaluated coupled values, as OpenFOAM's field algebra gives them. The
+surfaceMountedCube initChannel tutorial's inlet profile (U, R, L, nuTilda
+on a cyclic patch) matches v1912 to about 1e-12.
+
+With `surfaceFormat ensight` (v1912's ensightSurfaceWriter; `formatOptions {
+ensight { format ascii|binary; collateTimes true|false; } }`, ascii and
+collated by default) each surface writes the collated series
+`postProcessing/<name>/<surface>/<surface>.case`, `fieldsDict` (the times,
+geometry indices and fields, read again when a run restarts),
+`data/<index>/geometry` (written again only when the surface was cut anew)
+and `data/<index>/<field>` and `time`; uncollated, each write goes to
+`<time>/<field>/<surface>.case` with `<surface>.00000000.mesh` and
+`<surface>.00000000.<field>`. The part holds every surface point, faces by
+size (tria3, quad4, nsided); sampled-plane polygons start where v1912's cut
+walk starts them. Patch and plane surfaces on the cavity match v1912 file
+for file.
 
 `type patchInternalField` (pisoFoam LES pitzDaily) samples the cells next
 to the listed patches, as OpenFOAM v1912's sampledPatchInternalField: each
@@ -383,36 +428,45 @@ faces in order, each face's edges in vertex order, each point once) with
 values linear along the edge between the cellPoint point values; this
 matches OpenFOAM v1912 for either `triangulate` setting.
 
-`type cuttingPlane` matches OpenFOAM v1912 (black-box comparison, to
-round-off) with `regularise false`:
+`type cuttingPlane` and `type isoSurface` are OpenFOAM v1912's isoSurface
+point algorithm (the signed distance to the plane, or `isoField` at
+`isoValue`; isoSurface needs `interpolate true`, as v1912, and is cut anew
+at every write from the field and its point values):
 
-- the mesh is split into tetrahedra: for every face, in face order, and
-  every face edge, the tetrahedron of the owner cell centre, the neighbour
-  cell centre (the face centre on boundary faces) and the edge's two
-  points. In a decomposed run a processor face uses the neighbouring cell's
+- the mesh is split into tetrahedra: for every cut face (a face whose cells
+  are on different sides, or with a cut edge), in face order, and every
+  face edge, the tetrahedron of the edge's two points, the owner cell
+  centre and the neighbour cell centre (the face centre on boundary faces).
+  In a decomposed run a processor face uses the neighbouring cell's
   centre, as OpenFOAM v1912 does, so both processors cut the tetrahedra
   between the two cells and the triangles there overlap (with
   `interpolate true`, OpenFOAM also merges the cut points shared by
   processors, which VelaCFD writes once per processor; approximated);
-- each tetrahedron cut by the plane gives one triangle, or a quadrilateral
-  split into two triangles, written at the triangle centre with the owner
-  cell's value;
-- with `interpolate true`, the points (one per cut tetrahedron edge) are
-  written in order of distance from the origin, with values linear along
-  the edge: cell values at cell centres, cellPoint values at mesh points,
-  patch values at boundary face centres (the owner cell's value on `empty`
-  patches). Points at exactly the same distance (mirror images in 2D
-  cases) can come in a different order than OpenFOAM's, which depends on
-  its round-off.
+- each cut tetrahedron gives one triangle, or two, written at the triangle
+  centre with the owner cell's value;
+- with `regularise` (true by default; also a filter name: `none`, or
+  `cell`, `diagcell`, `partial`, `full`) cut cells and interior mesh points
+  snap: the cut points within half an edge of a cell centre (or of a point)
+  that form one connected patch of small triangles, a single triangle, or
+  only loose points move to their centre, and every cut point within half
+  an edge of a snapped node takes that position;
+- the triangle corners are merged within `mergeTol` (default 1e-6) of the
+  mesh's bounding-box diagonal, in order of distance from the origin;
+  triangles that collapse, and repeated triangles, are dropped;
+- with `interpolate true` each point's value is the average over the
+  triangle corners merged into it, each linear along its tetrahedron edge:
+  cell values at cell centres, cellPoint values at mesh points, patch
+  values at boundary face centres (the owner cell's value on `empty`
+  patches).
 
-With `regularise true` (the default) OpenFOAM also snaps cut points
-together and merges triangles. VelaCFD does not, and reports this as
-approximated. The two agree when nothing is snapped, as for planes along
-straight mesh lines (the x = const plane of pitzDaily). For cuttingPlane,
-`bounds`, `zone` and `mergeTol` are reported as ignored. In parallel runs, processor faces
-are cut like boundary faces (approximated). `isoSurface`, the other surface
-types and plane types, and formats other than `raw` and `vtk`, are reported
-as ignored. `surfaceFormat none` samples without writing: with `store
+Regularised and unregularised cuts of pitzDaily and of a 3-D cavity
+(where interior points snap too) match v1912 point for point. In parallel
+runs regularisation snaps no point on a processor boundary, nor across one
+(approximated). For cuttingPlane and isoSurface, `bounds`, `zone` and
+`zones` are reported as ignored; isoSurface `average true` is not
+implemented. The other surface types (`distanceSurface`,
+`isoSurfaceCell`, ...) and plane types, and formats other than `raw`,
+`vtk`, `ensight` and `boundaryData`, are reported as ignored. `surfaceFormat none` samples without writing: with `store
 true` a plane or cuttingPlane is kept for `surfaceFieldValue`
 (`regionType functionObjectSurface`, `fluxSummary` `mode
 functionObjectSurface`, `fieldAverage` `subRegion`); a `store` given
@@ -710,6 +764,22 @@ each group, and each condition without one, ends the run on its own.
   Checked from time index 2.
 - `maxDuration`: `duration` in whole seconds of wall time.
 - `minTimeStep`: `minValue` (deltaT below it).
+- `average`: `functionObject`, `fields` (its results, such as forceCoeffs'
+  `Cd`), `tolerance`, optional `window` with `windowType` (none, approximate
+  or exact) and `nIterStartUp` (10): holds once every result is within
+  `tolerance` of its time average, after `nIterStartUp` + 1 calls. The
+  averages follow v1912 exactly, including its approximate window (whose
+  total time grows twice per step) and its exact-window sum. A restart
+  whose start time holds the object's state is refused (unless
+  `resetOnRestart`).
+
+`satisfiedAction setTrigger` with `trigger` sets the function objects'
+trigger index instead of ending the run (it only grows; the control then
+stops), and any function object with `triggerStart` (optional `triggerEnd`)
+and `controlMode` trigger, timeOrTrigger or timeAndTrigger runs according
+to it from the same time step, as v1912. The index is written as
+`triggerIndex` in `uniform/functionObjects/functionObjectProperties` and
+read back on a restart. `nWriteStep` is refused.
 
 The time index counts from the case's first time, so a restarted run checks
 from its first step. Other condition types are refused.
@@ -855,8 +925,24 @@ Int32 connectivity and ids (`cellID`, `patchID`), scalar fields before
 vector fields, each sorted by name. In `-postProcess` the time index is
 the one in `<time>/uniform/time`, else the position in the list of times.
 Hexahedra, prisms, pyramids and tetrahedra are written as VTK cells with
-the vertex order OpenFOAM uses; polyhedral cells and the legacy format are
-refused. `fields` may hold regular expressions, which select every volume
+the vertex order OpenFOAM uses; every other cell (including v1912's
+degenerate-hexahedron wedges) as a VTK polyhedron: its sorted unique
+points, and `faces` / `faceoffsets` face streams (each face as stored for
+the owner, reversed for the neighbour), as v1912 does without `decompose`
+(`decompose true` with polyhedra, polyhedra in decomposed runs and the
+legacy format are refused). `selection` writes a subset of the cells, as
+v1912: its entries apply topoSet cell sources (`source box`, `sphere`,
+`cylinder`, ... or the full `boxToCell` names, keys in the entry or in
+`sourceInfo`) in order with `action` use (clear, then add), add,
+subtract, subset (intersect) or invert; the output is the mesh subset
+(cells, used points and internal faces in original order, each cell's
+faces in its original order, every original patch with its kept faces,
+exposed faces left out), point values interpolated on the subset (serial
+runs only). Point values (here, in ensightWrite
+`nodeValues` and in cellPoint sampling) apply v1912's point constraints:
+on symmetry and symmetryPlane patches the mean of the value and its mirror
+image, on wedge patches the projection onto the wedge plane, and the
+combined constraint on the edges between patches. `fields` may hold regular expressions, which select every volume
 field of the run whose whole name matches; OpenFOAM's incompressible
 transport also registers a constant `nu`, which VelaCFD does not write
 (with a notice when a pattern matches `nu`). Decomposed runs write the same files as v1912:
@@ -951,14 +1037,15 @@ function object on other meshes and its FFT is wrong for other N), written
 at each write time to `postProcessing/<name>/<time>/<name>.dat` with the
 columns `kappa E(kappa)`, kappa = b 2 pi / L for bins b = 0 .. N-1. The
 3D FFT of each velocity component is normalised by N^3 and a mode adds
-half its energy, divided by 2 pi / L, to its bin. Along each axis FFT index
-m counts as m + 1 below N/2 and N - m from N/2 up; the bin is the length of
-that index vector rounded to the nearest integer (modes beyond the last bin
-are dropped). This is v1912's binning when its arithmetic is exact, which
-it is when the box size L is a power of two (identical then). v1912
-computes the indices from the cell centres in floating point, so for other
-sizes round-off moves some modes one bin up or down; VelaCFD keeps the
-exact binning and reports it as approximated. Refused in decomposed runs.
+half its energy to its bin, the sum divided by 2 pi / L (modes beyond the
+last bin are dropped). The binning is v1912's: the cells are gathered in
+I-J-K order from their centres (cellAddr = k + j N + i N^2), the FFT
+output is shifted so that slot m of each axis holds index (m + N/2) mod N,
+and slot a goes to bin round(|(i, j, k)|) with i = round((C - c0 -
+deltaC/2)/deltaC (N - 1)) of its cell centre, where c0 and deltaC are the
+minimum and the extent of the cell centres. These are evaluated in v1912's
+floating-point order, so the half-integer ties round as they do there for
+any box size (cubes of 0.125 and 0.1 match to 1e-12). Refused in decomposed runs.
 
 ## ensightWrite
 
@@ -978,7 +1065,9 @@ instead (the cell-to-point interpolation of cellPoint sampling, matching
 v1912's volPointInterpolation): each part holds one `coordinates` block,
 the internal part at every mesh point and each patch at its points, and the
 case file declares the variables `per node` (serial runs only). Cell
-zones (`selection`), face zones and `collateTimes false` are refused. Decomposed runs write the merged mesh as v1912: the
+zones (`selection`), face zones and `collateTimes false` are refused. `consecutive true` numbers the
+time directories 0, 1, 2, ... in write order instead of by time index, and `overwrite true` removes an
+existing output directory at the first write, as v1912's ensightCase. Decomposed runs write the merged mesh as v1912: the
 points of processor 0, then each next processor's new ones, and each
 element type in rank order.
 
@@ -1302,7 +1391,7 @@ and compares every output:
 | pitzDaily | surfaces and sets in vtk format (binary and ascii; patch, cuttingPlane, plane; cell and point data) | 1.9e-08 (single precision) |
 | pitzDaily | streamLine: the tutorial's streamlines (vtk), backward with lifeTime and a seed outside the mesh, trackLength (raw) | 6.9e-08 |
 | 3D cavity (-postProcess) | wallBoundedStreamLine of nearWallFields' UNear: forward raw with all walls, backward vtk with the lid a plain patch | 2e-13 (tracks identical) |
-| 16^3 box (L = 0.125) | energySpectrum at two write times of a pimpleFoam run | 1.5e-12 |
+| 16^3 box (L = 0.125 and 0.1) | energySpectrum at two write times of a pimpleFoam run | 1e-12 |
 | pitzDaily | cellPoint: sets (uniform, face, midPointAndFace, cloud), probes, interpolated patch surfaces | 5.4e-09 |
 | pitzDaily (-postProcess) | fluxSummary (faceZone with flipped faces, directions, tolerance, scaleFactor) | identical |
 | injectorPipe tutorial (-postProcess of v1912's fields after 4 iterations) | sampledTriSurfaceMesh planes (one on snapped mesh faces), fluxSummary functionObjectSurface of rhoU, fieldAverage subRegion means, surfaceFieldValue weightedAreaIntegrate on the surfaces | identical |

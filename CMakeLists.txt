@@ -65,6 +65,7 @@ set(VELA_HOST_SOURCES
   src/io/values.cpp
   src/io/dictionary.cpp
   src/io/parser.cpp
+  src/io/calc_expression.cpp
   src/io/expression.cpp
   src/io/writer.cpp
   src/io/mesh_io.cpp
@@ -448,6 +449,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/lumped_point_tools.cpp
   src/utilities/topo_set.cpp
   src/functionObjects/field_modifiers.cpp
+  src/functionObjects/iso_surface.cpp
   src/functionObjects/sets.cpp
   src/functionObjects/iso_surface_cell.cpp
   src/functionObjects/area_write.cpp
