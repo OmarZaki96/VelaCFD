@@ -44,6 +44,9 @@ struct MeshExtras {
     std::vector<Zone> faceZones;
     std::vector<Zone> pointZones;
     bool binary = false;  // format of the points file
+    // OpenFOAM 13 writes the compact "nPoints:N  nCells:N" note after a
+    // polyTopoChange (e.g. blockMesh ordering cyclic faces).
+    bool topoChangeNote = false;
 };
 
 // Path of the polyMesh directory: <case>/constant[/<region>]/polyMesh.

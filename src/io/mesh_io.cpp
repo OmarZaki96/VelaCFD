@@ -397,8 +397,8 @@ void foundationListGap(std::string& s, std::size_t at, bool binary) {
 
 namespace {
 
-std::string meshNote(const PolyMesh& m) {
-    if (foundationDialect())
+std::string meshNote(const PolyMesh& m, bool topoChange = false) {
+    if (foundationDialect() && !topoChange)
         return "nPoints: " + std::to_string(m.nPoints()) + " nCells: " + std::to_string(m.nCells) +
                " nFaces: " + std::to_string(m.nFaces()) + " nInternalFaces: " + std::to_string(m.nInternalFaces());
     return "nPoints:" + std::to_string(m.nPoints()) + "  nCells:" + std::to_string(m.nCells) +
@@ -506,7 +506,7 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
     const fs::path base(dir);
     std::error_code ec;
     fs::create_directories(base, ec);
-    const std::string note = meshNote(mesh);
+    const std::string note = meshNote(mesh, extras && extras->topoChangeNote);
 
     writePoints(mesh.points, dir, loc, opts);
     if (opts.binary) {

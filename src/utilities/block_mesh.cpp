@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <limits>
@@ -52,6 +53,8 @@
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/utilities/patch_entries.hpp"
+
+#include "coupled_order13.hpp"
 
 namespace vela::utilities {
 
@@ -1589,8 +1592,113 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         // owner halves, as OpenFOAM's topology change does.
         bool ordered = false;
         for (const Patch& p : mesh.patches) ordered = ordered || isOrderedCyclicType(p.type);
-        if (ordered) {
-            std::cout << (of13 ? "\n" : "") << "Detected cyclic patches; ordering boundary faces\n";
+        if (ordered && of13) {
+            extras.topoChangeNote = true;
+            // OpenFOAM 13: each cyclic pair's transform from the patch
+            // geometry (calcGeometry, before the reordering), then the
+            // owner walked and the neighbour matched to the owner's seeds.
+            std::cout << "\nDetected cyclic patches; ordering boundary faces\n";
+            auto faceList = [&](const Patch& pp) {
+                FaceVerts fv;
+                for (label k = 0; k < pp.size; ++k) {
+                    const label f = pp.start + k;
+                    fv.emplace_back(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
+                }
+                return fv;
+            };
+            std::vector<label> perm(static_cast<std::size_t>(mesh.nFaces()));
+            std::iota(perm.begin(), perm.end(), 0);
+            std::vector<label> rotateBy(static_cast<std::size_t>(mesh.nFaces()), 0);
+            for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+                const std::string& t = mesh.patches[p].type;
+                if (!isOrderedCyclicType(t)) continue;
+                if (t != "cyclic")
+                    io::refuse("blockMesh", "patch " + mesh.patches[p].name + ": " + t +
+                                                " patches of OpenFOAM 13 cases are not supported yet");
+                const std::string nbrName = patches[p].dict.getOrDefault<std::string>("neighbourPatch", "");
+                std::size_t q = 0;
+                while (q < mesh.patches.size() && mesh.patches[q].name != nbrName) ++q;
+                if (q == mesh.patches.size())
+                    throw std::runtime_error("cyclic patch " + mesh.patches[p].name + ": neighbourPatch '" + nbrName +
+                                             "' not found");
+                if (q < p) continue;
+                const Patch& po = mesh.patches[p];
+                const Patch& pn = mesh.patches[q];
+                if (po.size != pn.size)
+                    throw std::runtime_error("cyclic patches " + po.name + " and " + pn.name +
+                                             " have different numbers of faces");
+                const FaceVerts fo = faceList(po), fn = faceList(pn);
+                // The transforms come from the block topology: the patch
+                // faces as given, on the unscaled vertices; then scaled,
+                // written at 16 digits and read back as the patch
+                // dictionaries of the mesh.
+                auto topoGeometry = [&](const PatchSpec& ps, std::vector<Vec3>& c, std::vector<Vec3>& a) {
+                    for (const auto& f4 : ps.faces) {
+                        // (The block's own face: OpenFOAM keeps the cell's face.)
+                        const auto [bi, bf] = findBlockFace(f4, dictPath + "/boundary/" + ps.name);
+                        std::vector<label> f;
+                        for (int k = 0; k < 4; ++k)
+                            f.push_back(blocks[bi].v[static_cast<std::size_t>(kFace[bf][k])]);
+                        c.push_back(faceCentre13(verts, f));
+                        a.push_back(faceArea13(verts, f));
+                    }
+                };
+                std::vector<Vec3> co, ao, cn, an;
+                topoGeometry(patches[p], co, ao);
+                topoGeometry(patches[q], cn, an);
+                const double tolO = patches[p].dict.getOrDefault<double>("matchTolerance", 1e-4);
+                const double tolN = patches[q].dict.getOrDefault<double>("matchTolerance", 1e-4);
+                const CyclicTransform13 selfO = CyclicTransform13::fromDict(patches[p].dict, false);
+                const CyclicTransform13 selfN = CyclicTransform13::fromDict(patches[q].dict, false);
+                const CyclicTransform13 tO = calcTransform13(po.name, co, ao, selfO, pn.name, cn, an, selfN, tolO);
+                const CyclicTransform13 tN = calcTransform13(pn.name, cn, an, selfN, po.name, co, ao, tO, tolN);
+                auto roundTrip = [&](const CyclicTransform13& t) {
+                    io::Dictionary d;
+                    t.scaled(scale).write(d);
+                    return CyclicTransform13::fromDict(io::parseDictionary(d.toString(), dictPath), false);
+                };
+                const CyclicTransform13 wO = roundTrip(tO), wN = roundTrip(tN);
+                std::vector<label> om, op, nm, np;
+                if (po.size > 0) order13(mesh.points, fo, fn, om, op, nm, np, &wN);
+                for (label k = 0; k < po.size; ++k) {
+                    const std::size_t K = static_cast<std::size_t>(k);
+                    perm[static_cast<std::size_t>(po.start + k)] = po.start + om[K];
+                    rotateBy[static_cast<std::size_t>(po.start + om[K])] = op[K];
+                    perm[static_cast<std::size_t>(pn.start + k)] = pn.start + nm[K];
+                    rotateBy[static_cast<std::size_t>(pn.start + nm[K])] = np[K];
+                }
+                // The written entries: groups, matchTolerance, neighbourPatch, transform.
+                for (std::size_t r : {p, q}) {
+                    const io::Dictionary& old = extras.patches[r].dict;
+                    io::Dictionary d;
+                    if (const io::Entry* e = old.findEntry("inGroups", false, false)) d.set("inGroups", e->stream());
+                    if (const io::Entry* e = old.findEntry("matchTolerance", false, false))
+                        d.set("matchTolerance", e->stream());
+                    if (const io::Entry* e = old.findEntry("neighbourPatch", false, false))
+                        d.set("neighbourPatch", e->stream());
+                    (r == p ? wO : wN).write(d);
+                    extras.patches[r].dict = std::move(d);
+                }
+            }
+            // New face f takes old face perm-inverse(f), rotated.
+            std::vector<label> oldOf(static_cast<std::size_t>(mesh.nFaces()));
+            for (label f = 0; f < mesh.nFaces(); ++f) oldOf[static_cast<std::size_t>(perm[static_cast<std::size_t>(f)])] = f;
+            PolyMesh re = mesh;
+            re.faceVertices.resize(
+                static_cast<std::size_t>(mesh.faceOffsets[static_cast<std::size_t>(mesh.nInternalFaces())]));
+            re.faceOffsets.resize(static_cast<std::size_t>(mesh.nInternalFaces()) + 1);
+            re.owner.resize(static_cast<std::size_t>(mesh.nInternalFaces()));
+            for (label nf = mesh.nInternalFaces(); nf < mesh.nFaces(); ++nf) {
+                const label f = oldOf[static_cast<std::size_t>(nf)];
+                const label n = mesh.faceSize(f);
+                const label r = rotateBy[static_cast<std::size_t>(nf)];
+                for (label k = 0; k < n; ++k) re.faceVertices.push_back(mesh.face(f)[(k + r) % n]);
+                re.faceOffsets.push_back(static_cast<label>(re.faceVertices.size()));
+                re.owner.push_back(mesh.owner[static_cast<std::size_t>(f)]);
+            }
+            mesh = std::move(re);
+        } else if (ordered) {
+            std::cout << "Detected cyclic patches; ordering boundary faces\n";
             const MeshGeometry geo = computeGeometry(mesh);
             std::vector<std::vector<label>> pf(mesh.patches.size());
             for (std::size_t p = 0; p < mesh.patches.size(); ++p)
