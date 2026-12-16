@@ -260,7 +260,13 @@ AdjointOptimisationSolver::AdjointOptimisationSolver(const std::string& caseDir,
 AdjointOptimisationSolver::~AdjointOptimisationSolver() {
     for (label i = 0; i < nAdjointSolvers(); ++i) {
         const std::string sfx = i == activeAdjoint_ ? fieldSuffix_ : adjointStates_[i].fieldSuffix;
-        for (const char* b : {"ma", "phia", "Ua", "pa"}) ctx_->registry().remove(b + sfx);
+        for (const char* b : {"phia", "Ua", "pa", "nuaTilda"}) ctx_->registry().remove(b + sfx);
+    }
+    ctx_->registry().remove("ma");
+    ctx_->registry().remove("da");
+    for (label k = 0; k < static_cast<label>(primalStates_.size()); ++k) {
+        const std::string sfx = k == activePrimal_ ? primalSuffix_ : primalStates_[k].suffix;
+        for (const char* b : {"U", "p", "phi"}) ctx_->registry().remove(b + sfx);
     }
 }
 
@@ -288,16 +294,128 @@ void AdjointOptimisationSolver::swapAdjointState(AdjointState& s) {
     std::swap(maWritten_, s.maWritten);
     std::swap(objectiveFileStarted_, s.fileStarted);
     std::swap(solverSens_, s.sens);
+    std::swap(adjointPrimal_, s.primal);
+    std::swap(operatingPointWeight_, s.opWeight);
+    std::swap(sa_, s.sa);
+    std::swap(nuaData_, s.nuaData);
+    std::swap(nuaTilda_, s.nuaTilda);
+    std::swap(adjMomentumBCSource_, s.adjMomentumBCSource);
+    std::swap(da_, s.da);
+    std::swap(daData_, s.daData);
+    std::swap(daCreated_, s.daCreated);
+    std::swap(daWritten_, s.daWritten);
 }
 
 void AdjointOptimisationSolver::activateAdjoint(label i) {
-    if (i == activeAdjoint_) return;
-    swapAdjointState(adjointStates_[activeAdjoint_]);  // park the active solver
-    swapAdjointState(adjointStates_[i]);
-    activeAdjoint_ = i;
-    Uap_ = Ua_.get();
-    pap_ = pa_.get();
-    phiap_ = phia_.get();
+    if (i != activeAdjoint_) {
+        swapAdjointState(adjointStates_[activeAdjoint_]);  // park the active solver
+        swapAdjointState(adjointStates_[i]);
+        activeAdjoint_ = i;
+        Uap_ = Ua_.get();
+        pap_ = pa_.get();
+        phiap_ = phia_.get();
+    }
+    activatePrimal(adjointPrimal_);
+}
+
+void AdjointOptimisationSolver::swapPrimalState(PrimalState& s) {
+    std::swap(primalName_, s.name);
+    std::swap(primalSuffix_, s.suffix);
+    std::swap(primalIters_, s.iters);
+    std::swap(primalInitialIters_, s.initialIters);
+    std::swap(primalResidualControl_, s.residualControl);
+    std::swap(Udata_, s.Udata);
+    std::swap(pdata_, s.pdata);
+    std::swap(U_, s.U);
+    std::swap(p_, s.p);
+    std::swap(phi_, s.phi);
+    std::swap(turbulence_, s.turbulence);
+    std::swap(pPrevIter_, s.pPrevIter);
+    std::swap(pPrevIterBoundary_, s.pPrevIterBoundary);
+    std::swap(cumulativeContErr_, s.contErr);
+    std::swap(momentumPhiName_, s.momentumPhiName);
+}
+
+void AdjointOptimisationSolver::activatePrimal(label i) {
+    if (primalStates_.empty() || i == activePrimal_) return;
+    swapPrimalState(primalStates_[activePrimal_]);  // park the active solver
+    swapPrimalState(primalStates_[i]);
+    activePrimal_ = i;
+    Up_ = U_.get();
+    pp_ = p_.get();
+    phip_ = phi_.get();
+    primalSA_ = dynamic_cast<const models::SpalartAllmaras*>(turbulence_.get());
+    ctx_->registry().add(models::kNuEffRegistryName, turbulence_->nuEff());
+}
+
+void AdjointOptimisationSolver::setupPrimalSolvers(const std::vector<std::string>& names,
+                                                   const std::vector<std::string>& suffixes) {
+    // incompressibleVars::setFields: p, U and phi read from <base><suffix>
+    // when that file exists, else from the base file, and renamed; phi
+    // without a file is interpolate(U) & Sf. The momentum transport model of
+    // each solver reads its fields the same way (renameTurbulenceField).
+    const fv::FvContext& ctx = *ctx_;
+    const auto read = [&](const std::string& base, const std::string& sfx) {
+        const std::string own = base + sfx;
+        io::FieldData fd =
+            case_.readField(!sfx.empty() && case_.hasField(own, startTimeName_) ? own : base, startTimeName_);
+        fd.name = own;
+        return fd;
+    };
+    // The base solver's fields and model go: they are replaced by the
+    // renamed ones.
+    for (const std::string& n : {U_->name(), p_->name(), phi_->name()}) ctx_->registry().remove(n);
+    for (const io::FieldData& d : turbulence_->writeData()) ctx_->registry().remove(d.name);
+    turbulence_.reset();
+    U_.reset();
+    p_.reset();
+    phi_.reset();
+    primalStates_.resize(names.size());
+    for (std::size_t k = 0; k < names.size(); ++k) {
+        PrimalState& ps = primalStates_[k];
+        ps.name = names[k];
+        ps.suffix = suffixes[k];
+        log_ << "Reading field p" << ps.suffix << "\n";
+        ps.pdata = read("p", ps.suffix);
+        ps.p = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, ps.pdata));
+        log_ << "Reading field U" << ps.suffix << "\n";
+        ps.Udata = read("U", ps.suffix);
+        ps.U = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(ctx, ps.Udata));
+        const std::string phiName = "phi" + ps.suffix;
+        if (case_.hasField(phiName, startTimeName_) || (ps.suffix.empty() && case_.hasField("phi", startTimeName_))) {
+            ps.phi = std::make_unique<fv::surfaceScalarField>(makeSurfaceField(ctx, read("phi", ps.suffix)));
+        } else {
+            ps.phi = std::make_unique<fv::surfaceScalarField>(fv::fvc::flux(*ps.U));
+            ps.phi->setName(phiName);
+        }
+        ps.momentumPhiName = phiName;
+        ps.pPrevIter = Array<scalar>(ctx.nCells());
+        ps.pPrevIterBoundary = Array<scalar>(ps.p->boundary().size());
+    }
+    // The members hold primal solver 0; then each model is made with its
+    // own U and phi.
+    swapPrimalState(primalStates_[0]);
+    activePrimal_ = 0;
+    for (label k = 0; k < static_cast<label>(names.size()); ++k) {
+        activePrimal_ = -1;
+        if (k > 0) {
+            swapPrimalState(primalStates_[k - 1]);
+            swapPrimalState(primalStates_[k]);
+        }
+        activePrimal_ = k;
+        ctx_->registry().add(*p_);
+        ctx_->registry().add(*U_);
+        ctx_->registry().add(*phi_);
+        turbulenceSuffix_ = primalSuffix_;
+        createTurbulence(nullptr, false);
+    }
+    turbulenceSuffix_.clear();
+    const label last = static_cast<label>(names.size()) - 1;
+    activePrimal_ = last;
+    activatePrimal(0);
+    Up_ = U_.get();
+    pp_ = p_.get();
+    phip_ = phi_.get();
 }
 
 void AdjointOptimisationSolver::aggregateSensitivities() {
@@ -348,159 +466,192 @@ void AdjointOptimisationSolver::readOptimisationDict() {
     }
     log_ << "optimisationManager type : " << manager << "\n";
 
-    // Primal solver: one incompressible simple solver.
+    // Primal solvers: incompressible simple solvers, one per operating point.
     const io::Dictionary& primals = d.subDict("primalSolvers");
     const auto pk = primals.keys();
-    if (pk.size() != 1) io::refuse("primalSolvers", "more than one primal solver");
-    primalName_ = pk[0];
-    const io::Dictionary& p1 = primals.subDict(primalName_);
-    if (!p1.getOrDefault<bool>("active", true)) io::refuse("primalSolvers", "an inactive primal solver");
-    if (p1.get<std::string>("type") != "incompressible")
-        io::refuse("primalSolvers", "primal solver type " + p1.get<std::string>("type"));
-    if (p1.get<std::string>("solver") != "simple")
-        io::refuse("primalSolvers", "primal solver " + p1.get<std::string>("solver") + " (only simple)");
-    (void)p1.getOrDefault<bool>("useSolverNameForFields", false);
-    const io::Dictionary& pc = p1.subDict("solutionControls");
-    primalIters_ = pc.get<label>("nIters");
-    // SIMPLEControlOpt: the first optimisation cycle may iterate longer.
-    primalInitialIters_ = steadyOpt_ ? pc.getOrDefault<label>("nInitialIters", primalIters_) : primalIters_;
-    primalResidualControl_ = pc.findDict("residualControl");
-    markResidualControl(primalResidualControl_);
-    if (const io::Dictionary* av = pc.findDict("averaging")) {
-        mean_.average = av->getOrDefault<bool>("average", false);
-        mean_.startIter = av->getOrDefault<label>("startIter", -1);
+    if (pk.empty()) throw std::runtime_error("optimisationDict: no primal solver");
+    std::vector<std::string> suffixes;
+    bool renamed = false;
+    for (const std::string& pn : pk) {
+        const io::Dictionary& p1 = primals.subDict(pn);
+        if (!p1.getOrDefault<bool>("active", true)) io::refuse("primalSolvers", "an inactive primal solver");
+        if (p1.get<std::string>("type") != "incompressible")
+            io::refuse("primalSolvers", "primal solver type " + p1.get<std::string>("type"));
+        if (p1.get<std::string>("solver") != "simple")
+            io::refuse("primalSolvers", "primal solver " + p1.get<std::string>("solver") + " (only simple)");
+        const bool own = p1.getOrDefault<bool>("useSolverNameForFields", false);
+        if (pk.size() > 1 && !own)
+            throw std::runtime_error("optimisationDict: primal solver " + pn +
+                                     " shares its field names with another solver (set useSolverNameForFields)");
+        renamed = renamed || own;
+        suffixes.push_back(own ? pn : std::string());
     }
-    mean_.averageIter = p1.getOrDefault<label>("averageIter", 0);
-    if (mean_.average && mean_.averageIter > 0)
-        io::refuse("averageIter", "continuing an averaged primal run (averageIter > 0 in the primal solver dict)");
+    if (renamed) setupPrimalSolvers(pk, suffixes);
+    for (label k = 0; k < static_cast<label>(pk.size()); ++k) {
+        if (renamed) activatePrimal(k);
+        primalName_ = pk[k];
+        const io::Dictionary& pc = primals.subDict(primalName_).subDict("solutionControls");
+        primalIters_ = pc.get<label>("nIters");
+        // SIMPLEControlOpt: the first optimisation cycle may iterate longer.
+        primalInitialIters_ = steadyOpt_ ? pc.getOrDefault<label>("nInitialIters", primalIters_) : primalIters_;
+        primalResidualControl_ = pc.findDict("residualControl");
+        markResidualControl(primalResidualControl_);
+        if (const io::Dictionary* av = pc.findDict("averaging")) {
+            mean_.average = av->getOrDefault<bool>("average", false);
+            mean_.startIter = av->getOrDefault<label>("startIter", -1);
+        }
+        mean_.averageIter = primals.subDict(primalName_).getOrDefault<label>("averageIter", 0);
+        if (mean_.average && renamed)
+            io::refuse("averaging", "averaged primal fields with several primal solvers (multi-point runs)");
+        if (mean_.average && mean_.averageIter > 0)
+            io::refuse("averageIter", "continuing an averaged primal run (averageIter > 0 in the primal solver dict)");
+    }
+    if (renamed) activatePrimal(0);
 
-    // Adjoint manager and solver.
+    // Adjoint managers (one per operating point) and their solvers.
     const io::Dictionary& managers = d.subDict("adjointManagers");
     const auto mk = managers.keys();
-    if (mk.size() != 1) io::refuse("adjointManagers", "more than one adjoint manager");
-    managerName_ = mk[0];
-    const io::Dictionary& am = managers.subDict(managerName_);
-    if (am.get<std::string>("primalSolver") != primalName_)
-        throw std::runtime_error("optimisationDict: adjoint manager " + managerName_ + " names primal solver " +
-                                 am.get<std::string>("primalSolver"));
-    if (am.findEntry("operatingPointWeights")) io::refuse("operatingPointWeights", "multi-point optimisation");
-    // Weights this operating point in the aggregated sensitivities of a
-    // shape optimisation; a single run writes the solver's own maps.
-    operatingPointWeight_ = am.getOrDefault<scalar>("operatingPointWeight", 1);
-    const io::Dictionary& adjs = am.subDict("adjointSolvers");
-    const auto ak = adjs.keys();
-    if (ak.empty()) throw std::runtime_error("optimisationDict: no adjoint solver in " + managerName_);
-    adjointStates_.resize(ak.size());
-    for (label k = 0; k < static_cast<label>(ak.size()); ++k) {
-        activateAdjoint(k);
-        adjointName_ = ak[k];
-        const io::Dictionary& as = adjs.subDict(adjointName_);
-        if (!as.getOrDefault<bool>("active", true)) io::refuse("adjointSolvers", "an inactive adjoint solver");
-        if (as.get<std::string>("type") != "incompressible")
-            io::refuse("adjointSolvers", "adjoint solver type " + as.get<std::string>("type"));
-        if (as.get<std::string>("solver") != "adjointSimple")
-            io::refuse("adjointSolvers", "adjoint solver " + as.get<std::string>("solver") + " (only adjointSimple)");
-        // useSolverNameForFields: the fields are <base><solver name> (read
-        // from that file if present, else from the base file).
-        fieldSuffix_ = as.getOrDefault<bool>("useSolverNameForFields", false) ? adjointName_ : std::string();
-        if (ak.size() > 1 && fieldSuffix_.empty())
-            throw std::runtime_error("optimisationDict: adjoint solver " + adjointName_ +
-                                     " shares its field names with another solver (set useSolverNameForFields)");
-        isConstraint_ = as.getOrDefault<bool>("isConstraint", false);
-        (void)as.getOrDefault<bool>("computeSensitivities", true);
-        const io::Dictionary& ac = as.subDict("solutionControls");
-        adjointIters_ = ac.get<label>("nIters");
-        adjointInitialIters_ = steadyOpt_ ? ac.getOrDefault<label>("nInitialIters", adjointIters_) : adjointIters_;
-        adjointResidualControl_ = ac.findDict("residualControl");
-        markResidualControl(adjointResidualControl_);
-        if (ac.findDict("averaging") && ac.subDict("averaging").getOrDefault<bool>("average", false))
-            io::refuse("averaging", "averaged adjoint fields");
-        (void)ac.getOrDefault<bool>("printMaxMags", false);
+    if (mk.empty()) throw std::runtime_error("optimisationDict: no adjoint manager");
+    label nAdj = 0;
+    for (const std::string& mn : mk)
+        nAdj += static_cast<label>(managers.subDict(mn).subDict("adjointSolvers").keys().size());
+    adjointStates_.resize(static_cast<std::size_t>(nAdj));
+    label k = 0;
+    for (const std::string& mn : mk) {
+        managerName_ = mn;
+        const io::Dictionary& am = managers.subDict(managerName_);
+        const std::string primalOfManager = am.get<std::string>("primalSolver");
+        const auto pit = std::find(pk.begin(), pk.end(), primalOfManager);
+        if (pit == pk.end())
+            throw std::runtime_error("optimisationDict: adjoint manager " + managerName_ + " names primal solver " +
+                                     primalOfManager);
+        const label primalIndex = static_cast<label>(pit - pk.begin());
+        if (am.findEntry("operatingPointWeights")) io::refuse("operatingPointWeights", "multi-point optimisation");
+        // Weights this operating point in the aggregated sensitivities of a
+        // shape optimisation; a single run writes the solver's own maps.
+        const scalar opWeight = am.getOrDefault<scalar>("operatingPointWeight", 1);
+        const io::Dictionary& adjs = am.subDict("adjointSolvers");
+        const auto ak = adjs.keys();
+        if (ak.empty()) throw std::runtime_error("optimisationDict: no adjoint solver in " + managerName_);
+        for (const std::string& an : ak) {
+            activateAdjoint(k);
+            adjointPrimal_ = primalIndex;
+            operatingPointWeight_ = opWeight;
+            activatePrimal(primalIndex);
+            ++k;
+            adjointName_ = an;
+            const io::Dictionary& as = adjs.subDict(adjointName_);
+            if (!as.getOrDefault<bool>("active", true)) io::refuse("adjointSolvers", "an inactive adjoint solver");
+            if (as.get<std::string>("type") != "incompressible")
+                io::refuse("adjointSolvers", "adjoint solver type " + as.get<std::string>("type"));
+            if (as.get<std::string>("solver") != "adjointSimple")
+                io::refuse("adjointSolvers",
+                           "adjoint solver " + as.get<std::string>("solver") + " (only adjointSimple)");
+            // useSolverNameForFields: the fields are <base><solver name> (read
+            // from that file if present, else from the base file).
+            fieldSuffix_ = as.getOrDefault<bool>("useSolverNameForFields", false) ? adjointName_ : std::string();
+            if (nAdj > 1 && fieldSuffix_.empty())
+                throw std::runtime_error("optimisationDict: adjoint solver " + adjointName_ +
+                                         " shares its field names with another solver (set useSolverNameForFields)");
+            isConstraint_ = as.getOrDefault<bool>("isConstraint", false);
+            (void)as.getOrDefault<bool>("computeSensitivities", true);
+            const io::Dictionary& ac = as.subDict("solutionControls");
+            adjointIters_ = ac.get<label>("nIters");
+            adjointInitialIters_ = steadyOpt_ ? ac.getOrDefault<label>("nInitialIters", adjointIters_) : adjointIters_;
+            adjointResidualControl_ = ac.findDict("residualControl");
+            markResidualControl(adjointResidualControl_);
+            if (ac.findDict("averaging") && ac.subDict("averaging").getOrDefault<bool>("average", false))
+                io::refuse("averaging", "averaged adjoint fields");
+            (void)ac.getOrDefault<bool>("printMaxMags", false);
 
-        // Objectives.
-        const io::Dictionary& od = as.subDict("objectives");
-        if (od.get<std::string>("type") != "incompressible")
-            io::refuse("objectives", "objective type " + od.get<std::string>("type"));
-        const io::Dictionary& names = od.subDict("objectiveNames");
-        log_ << "\nConstructing objective functions \n\n";
-        for (const std::string& n : names.keys()) {
-            const io::Dictionary& o = names.subDict(n);
-            Objective obj;
-            obj.name = n;
-            obj.type = o.get<std::string>("type");
-            obj.weight = o.get<scalar>("weight");
-            if (o.getOrDefault<bool>("normalize", false)) io::refuse("normalize", "normalised objectives");
-            if (o.findEntry("integrationStartTime") || o.findEntry("integrationEndTime"))
-                io::refuse("integrationStartTime", "time-integrated objectives");
-            log_ << "Creating objective function : " << n << " of type " << obj.type << "\n";
-            if (obj.type == "PtLosses") {
-                if (o.findEntry("patches")) {
-                    obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), "PtLosses");
-                } else {
-                    // The patches with a mass flow (non-coupled patches whose
-                    // initial flux sums to more than SMALL).
-                    log_ << "\n--> FOAM Warning : No patches provided to PtLosses. Chossing them according to the "
-                            "patch mass flows\n\n";
-                    const std::vector<scalar> phiH = phi_->values().toHost();
-                    const auto& ps = ctx_->patches();
-                    for (label pi = 0; pi < static_cast<label>(ps.size()); ++pi) {
-                        if (ctx_->coupledPatch(pi) || ps[pi].type == "empty") continue;
-                        scalar mass = 0;
-                        for (label i = 0; i < ps[pi].size; ++i) mass += phiH[ps[pi].start + i];
-                        if (std::abs(parallel::sum(mass)) > scalar(1e-15)) obj.patches.push_back(pi);
+            // Objectives.
+            const io::Dictionary& od = as.subDict("objectives");
+            if (od.get<std::string>("type") != "incompressible")
+                io::refuse("objectives", "objective type " + od.get<std::string>("type"));
+            const io::Dictionary& names = od.subDict("objectiveNames");
+            log_ << "\nConstructing objective functions \n\n";
+            for (const std::string& n : names.keys()) {
+                const io::Dictionary& o = names.subDict(n);
+                Objective obj;
+                obj.name = n;
+                obj.type = o.get<std::string>("type");
+                obj.weight = o.get<scalar>("weight");
+                if (o.getOrDefault<bool>("normalize", false)) io::refuse("normalize", "normalised objectives");
+                if (o.findEntry("integrationStartTime") || o.findEntry("integrationEndTime"))
+                    io::refuse("integrationStartTime", "time-integrated objectives");
+                log_ << "Creating objective function : " << n << " of type " << obj.type << "\n";
+                if (obj.type == "PtLosses") {
+                    if (o.findEntry("patches")) {
+                        obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), "PtLosses");
+                    } else {
+                        // The patches with a mass flow (non-coupled patches whose
+                        // initial flux sums to more than SMALL).
+                        log_ << "\n--> FOAM Warning : No patches provided to PtLosses. Chossing them according to the "
+                                "patch mass flows\n\n";
+                        const std::vector<scalar> phiH = phi_->values().toHost();
+                        const auto& ps = ctx_->patches();
+                        for (label pi = 0; pi < static_cast<label>(ps.size()); ++pi) {
+                            if (ctx_->coupledPatch(pi) || ps[pi].type == "empty") continue;
+                            scalar mass = 0;
+                            for (label i = 0; i < ps[pi].size; ++i) mass += phiH[ps[pi].start + i];
+                            if (std::abs(parallel::sum(mass)) > scalar(1e-15)) obj.patches.push_back(pi);
+                        }
                     }
-                }
-                if (obj.patches.empty()) throw std::runtime_error("No valid patch name on which to minimize " + obj.type);
-                log_ << "Minimizing " << obj.type << " in patches:\n";
-                for (label p : obj.patches) log_ << "\t " << ctx_->patches()[p].name << "\n";
-            } else if (obj.type == "force" || obj.type == "moment") {
-                obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), obj.type);
-                if (obj.patches.empty()) throw std::runtime_error("No valid patch name on which to minimize " + obj.type);
-                obj.direction = o.get<Vec3>("direction");
-                const scalar Aref = o.get<scalar>("Aref");
-                obj.rhoInf = o.get<scalar>("rhoInf");
-                const scalar UInf = o.get<scalar>("UInf");
-                if (obj.type == "force") {
-                    // objectiveForce: no rhoInf in the coefficient.
-                    obj.denom = scalar(0.5) * UInf * UInf * Aref;
+                    if (obj.patches.empty())
+                        throw std::runtime_error("No valid patch name on which to minimize " + obj.type);
+                    log_ << "Minimizing " << obj.type << " in patches:\n";
+                    for (label p : obj.patches) log_ << "\t " << ctx_->patches()[p].name << "\n";
+                } else if (obj.type == "force" || obj.type == "moment") {
+                    obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), obj.type);
+                    if (obj.patches.empty())
+                        throw std::runtime_error("No valid patch name on which to minimize " + obj.type);
+                    obj.direction = o.get<Vec3>("direction");
+                    const scalar Aref = o.get<scalar>("Aref");
+                    obj.rhoInf = o.get<scalar>("rhoInf");
+                    const scalar UInf = o.get<scalar>("UInf");
+                    if (obj.type == "force") {
+                        // objectiveForce: no rhoInf in the coefficient.
+                        obj.denom = scalar(0.5) * UInf * UInf * Aref;
+                    } else {
+                        obj.centre = o.get<Vec3>("rotationCenter");
+                        const scalar lRef = o.get<scalar>("lRef");
+                        obj.invDenom = scalar(2.) / (obj.rhoInf * UInf * UInf * Aref * lRef);
+                    }
+                } else if (obj.type == "partialVolume") {
+                    // objectivePartialVolume: (V - V0)/V0 with V = -1/3 sum Sf.Cf
+                    // over the patches; V0 given or the initial volume.
+                    obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), obj.type);
+                    std::sort(obj.patches.begin(), obj.patches.end());
+                    if (o.findEntry("initialVolume")) {
+                        obj.initVol = o.get<scalar>("initialVolume");
+                    } else {
+                        obj.initVol = 0;
+                        for (label pi : obj.patches) obj.initVol -= scalar(1.0 / 3.0) * partialVolumePatchSum(pi);
+                    }
                 } else {
-                    obj.centre = o.get<Vec3>("rotationCenter");
-                    const scalar lRef = o.get<scalar>("lRef");
-                    obj.invDenom = scalar(2.) / (obj.rhoInf * UInf * UInf * Aref * lRef);
+                    io::refuse("objective " + obj.type,
+                               "objective " + n + " of type " + obj.type +
+                                   " (PtLosses, force, moment and partialVolume are supported)");
                 }
-            } else if (obj.type == "partialVolume") {
-                // objectivePartialVolume: (V - V0)/V0 with V = -1/3 sum Sf.Cf
-                // over the patches; V0 given or the initial volume.
-                obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), obj.type);
-                std::sort(obj.patches.begin(), obj.patches.end());
-                if (o.findEntry("initialVolume")) {
-                    obj.initVol = o.get<scalar>("initialVolume");
-                } else {
-                    obj.initVol = 0;
-                    for (label pi : obj.patches) obj.initVol -= scalar(1.0 / 3.0) * partialVolumePatchSum(pi);
-                }
-            } else {
-                io::refuse("objective " + obj.type, "objective " + n + " of type " + obj.type +
-                                                        " (PtLosses, force, moment and partialVolume are supported)");
+                objectives_.push_back(std::move(obj));
             }
-            objectives_.push_back(std::move(obj));
-        }
 
-        // ATC.
-        const io::Dictionary& atc = as.subDict("ATCModel");
-        atcModel_ = atc.get<std::string>("ATCModel");
-        adjointRASProperties_ = io::readDictionary(case_.dir() + "/constant/adjointRASProperties", po);
-        log_ << "Selecting adjointRAS turbulence model " << adjointRASProperties_.get<std::string>("adjointRASModel")
-             << "\n";
-        if (atcModel_ != "standard" && atcModel_ != "cancel")
-            io::refuse("ATCModel " + atcModel_, "ATCModel " + atcModel_ + " (standard and cancel are supported)");
-        log_ << "ATCModel type " << atcModel_ << "\n";
-        if (atc.getOrDefault<scalar>("extraConvection", 0) > 0 || atc.getOrDefault<scalar>("extraDiffusion", 0) > 0)
-            io::refuse("extraConvection", "ATC extraConvection/extraDiffusion");
-        if (atc.getOrDefault<bool>("reconstructGradients", false))
-            io::refuse("reconstructGradients", "ATC with reconstructed gradients");
-        atcLimiter_ = Array<scalar>(computeAtcLimiter(atc, nullptr));
-    }
+            // ATC.
+            const io::Dictionary& atc = as.subDict("ATCModel");
+            atcModel_ = atc.get<std::string>("ATCModel");
+            adjointRASProperties_ = io::readDictionary(case_.dir() + "/constant/adjointRASProperties", po);
+            log_ << "Selecting adjointRAS turbulence model "
+                 << adjointRASProperties_.get<std::string>("adjointRASModel") << "\n";
+            if (atcModel_ != "standard" && atcModel_ != "cancel")
+                io::refuse("ATCModel " + atcModel_, "ATCModel " + atcModel_ + " (standard and cancel are supported)");
+            log_ << "ATCModel type " << atcModel_ << "\n";
+            if (atc.getOrDefault<scalar>("extraConvection", 0) > 0 || atc.getOrDefault<scalar>("extraDiffusion", 0) > 0)
+                io::refuse("extraConvection", "ATC extraConvection/extraDiffusion");
+            if (atc.getOrDefault<bool>("reconstructGradients", false))
+                io::refuse("reconstructGradients", "ATC with reconstructed gradients");
+            atcLimiter_ = Array<scalar>(computeAtcLimiter(atc, nullptr));
+        }
+    }  // adjoint managers
     activateAdjoint(0);
 
     // Adjoint turbulence: adjointLaminar, or adjointSpalartAllmaras with
@@ -516,9 +667,18 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                 io::refuse("adjointOptimisation turbulence",
                            "adjointLaminar with a turbulent primal flow (frozen turbulence)");
         } else if (model == "adjointSpalartAllmaras") {
-            if (nAdjointSolvers() > 1)
-                io::refuse("adjointSpalartAllmaras", "adjointSpalartAllmaras with several adjoint solvers");
-            saRead(ar);
+            // One adjoint model per adjoint solver, on its primal solver's
+            // model. Several adjoint solvers on one primal solver are not
+            // validated yet.
+            std::vector<label> perPrimal(static_cast<std::size_t>(nPrimalSolvers()), 0);
+            for (label k = 0; k < nAdjointSolvers(); ++k) {
+                activateAdjoint(k);
+                if (++perPrimal[static_cast<std::size_t>(adjointPrimal_)] > 1)
+                    io::refuse("adjointSpalartAllmaras",
+                               "adjointSpalartAllmaras with several adjoint solvers on one primal solver");
+                saRead(ar);
+            }
+            activateAdjoint(0);
         } else {
             io::refuse("adjointRASModel " + model,
                        "adjointRASModel " + model + " (adjointLaminar and adjointSpalartAllmaras are supported)");
@@ -956,17 +1116,21 @@ void AdjointOptimisationSolver::readAdjointFields() {
             daCreated_ = true;
         }
         ctx_->registry().add(*da_);
+        daWritten_ = true;  // AUTO_WRITE from its creation
     }
     if (pa_->needReference())
         io::refuse("pa", "adjointOptimisationFoam with a pa that needs a reference level is not implemented");
     if (includeMeshMovement_) {
-        if (case_.hasField("ma" + fieldSuffix_, startTimeName_) || case_.hasField("ma", startTimeName_)) {
-            madata_ = readAdjoint("ma");
+        // adjointMeshMovementSolver names it ma whatever the adjoint solver
+        // (with several, the last solver's is written).
+        if (case_.hasField("ma", startTimeName_)) {
+            madata_ = case_.readField("ma", startTimeName_);
+            madata_.name = "ma";
             ma_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(ctx, madata_));
         } else {
             // variablesSet::autoCreateMeshMovementField: zero, fixedValue on
             // every non-constraint patch.
-            ma_ = std::make_unique<fv::volVectorField>(ctx, "ma" + fieldSuffix_, Vec3{}, "fixedValue");
+            ma_ = std::make_unique<fv::volVectorField>(ctx, "ma", Vec3{}, "fixedValue");
             maCreated_ = true;
         }
         ctx_->registry().add(*ma_);
@@ -1196,9 +1360,11 @@ void AdjointOptimisationSolver::adjointFarFieldPressureValue(label patchi, scala
 // ---- objectives ---------------------------------------------------------------
 
 void AdjointOptimisationSolver::allAdjointObjectives(double t) {
-    // The objectives of every adjoint solver after a primal iteration.
-    const label active = activeAdjoint_;
+    // The objectives of the adjoint solvers of the active primal solver
+    // after one of its iterations.
+    const label active = activeAdjoint_, primal = activePrimal_;
     for (label k = 0; k < nAdjointSolvers(); ++k) {
+        if ((k == activeAdjoint_ ? adjointPrimal_ : adjointStates_[k].primal) != primal) continue;
         activateAdjoint(k);
         computeObjectives(false);
         for (const Objective& o : objectives_) log_ << o.name << " : " << num(o.J) << "\n";
@@ -1215,6 +1381,7 @@ void AdjointOptimisationSolver::allAdjointObjectives(double t) {
         writeObjectiveInstant(t);
     }
     activateAdjoint(active);
+    activatePrimal(primal);
 }
 
 scalar AdjointOptimisationSolver::partialVolumePatchSum(label pi) const {
@@ -1484,7 +1651,7 @@ fv::fvVectorMatrix AdjointOptimisationSolver::adjointMomentum() {
     const label nc = ctx.nCells();
     fv::surfaceScalarField negPhi(ctx, "(-phi)");
     negate(ctx.nFaces(), phi_->values().data(), negPhi.values().data());
-    const fv::DivScheme ds = schemes_.div("div(-" + primalName("phi") + "," + Ua.name() + ")");
+    const fv::DivScheme ds = schemes_.div("div(-" + primalName(phip_->name()) + "," + Ua.name() + ")");
     const fv::GradScheme gUa = schemes_.grad("grad(" + Ua.name() + ")");
     const fv::GradScheme dg = ds.interp.gradName.empty() ? gUa : schemes_.grad(ds.interp.gradName);
     fv::fvVectorMatrix M = fv::fvm::div(negPhi, Ua, ds, dg);
@@ -1823,39 +1990,49 @@ int AdjointOptimisationSolver::run() {
     objectiveDir_ = case_.dir() + "/optimisation/objective/" + startTimeName_;
     if (parallel::master()) std::filesystem::create_directories(objectiveDir_);
 
-    // Primal.
-    double t0 = time_->value();
-    log_ << "Setting endTime to " << num(t0 + primalIters_) << "\n";
-    time_->setEndTime(t0 + primalIters_);
-    resetMean();
+    // Primal solvers, one after the other.
+    double t0 = 0;
     bool converged = false;
-    while (true) {
-        if (nIterations_ > 0 && criteriaSatisfied(primalResidualControl_)) {
-            log_ << "\n" << primalName_ << " solution converged in " << time_->timeName() << " iterations\n\n";
-            converged = true;
-            break;
+    for (label pi = 0; pi < nPrimalSolvers(); ++pi) {
+        activatePrimal(pi);
+        // simple::solve validates the model's fields first (the models of
+        // renamed primal solvers are made unvalidated).
+        if (!primalStates_.empty()) turbulence_->validate();
+        t0 = time_->value();
+        log_ << "Setting endTime to " << num(t0 + primalIters_) << "\n";
+        time_->setEndTime(t0 + primalIters_);
+        resetMean();
+        converged = false;
+        label nPrim = 0;
+        while (true) {
+            if (nPrim > 0 && criteriaSatisfied(primalResidualControl_)) {
+                log_ << "\n" << primalName_ << " solution converged in " << time_->timeName() << " iterations\n\n";
+                converged = true;
+                break;
+            }
+            if (!time_->running()) break;
+            storePrevIter();
+            time_->increment();
+            ctx_->registry().setTime(time_->value());
+            ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+            log_ << "Time = " << time_->timeName() << "\n\n";
+            ++mean_.iter;
+            iterate();
+            ++nIterations_;
+            ++nPrim;
+            if (time_->writeTime()) writeAll();
+            log_ << "\n";
+            allAdjointObjectives(time_->value());
+            accumulateMean();
+            logExecutionTime();
+            if (nIterations_ == 1) reportNotices(true);
         }
-        if (!time_->running()) break;
-        storePrevIter();
-        time_->increment();
-        ctx_->registry().setTime(time_->value());
-        ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
-        log_ << "Time = " << time_->timeName() << "\n\n";
-        ++mean_.iter;
-        iterate();
-        ++nIterations_;
-        if (time_->writeTime()) writeAll();
-        log_ << "\n";
-        allAdjointObjectives(time_->value());
-        accumulateMean();
-        logExecutionTime();
-        if (nIterations_ == 1) reportNotices(true);
-    }
-    if (!converged)
-        log_ << "\n" << primalName_ << " solution reached max. number of iterations " << primalIters_ << "\n\n";
-    if (converged) warnEarlyConvergence(mean_.iter + 1);
-    time_->forceWrite();
-    writeAll();
+        if (!converged)
+            log_ << "\n" << primalName_ << " solution reached max. number of iterations " << primalIters_ << "\n\n";
+        if (converged) warnEarlyConvergence(mean_.iter + 1);
+        time_->forceWrite();
+        writeAll();
+    }  // primal solvers
 
     for (label k = 0; k < nAdjointSolvers(); ++k) {
         activateAdjoint(k);
@@ -1929,6 +2106,7 @@ void AdjointOptimisationSolver::subCycledSolve(bool adjoint) {
     const double dts = dtc / static_cast<double>(n);
     double t = T - dtc;
     log_ << "Solving equations for solver " << name << "\n\n";
+    if (!adjoint && !primalStates_.empty()) turbulence_->validate();  // simple::solve
     if (!adjoint) resetMean();
     for (label k = 1;; ++k) {
         if (k > 1 && criteriaSatisfied(rc)) {
@@ -1995,8 +2173,15 @@ int AdjointOptimisationSolver::runOptimisation() {
         // every trial step itself (steadyOptimisation::lineSearchUpdate).
         const bool update = time_->timeIndex() != 1;
         if (update) updateDesign();
-        if (!update || lineSearchType_.empty()) subCycledSolve(false);
-        if (sa_) sa_->primalChanged = true;
+        if (!update || lineSearchType_.empty())
+            for (label pi = 0; pi < nPrimalSolvers(); ++pi) {
+                activatePrimal(pi);
+                subCycledSolve(false);
+            }
+        for (label k = 0; k < nAdjointSolvers(); ++k) {
+            activateAdjoint(k);
+            if (sa_) sa_->primalChanged = true;
+        }
         adjointPhase_ = true;
         for (label k = 0; k < nAdjointSolvers(); ++k) {
             activateAdjoint(k);
@@ -2465,6 +2650,8 @@ void AdjointOptimisationSolver::moveMesh(const std::vector<Vec3>& cpMovement) {
     mesh_->movePoints(pm, oldPoints);
     ctx_->meshMoved();
     if (turbulence_) turbulence_->meshMoved();
+    for (label k = 0; k < static_cast<label>(primalStates_.size()); ++k)
+        if (k != activePrimal_ && primalStates_[k].turbulence) primalStates_[k].turbulence->meshMoved();
     log_ << "Mesh movement took " << num(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count())
          << " seconds\n";
 }
@@ -2487,12 +2674,12 @@ scalar AdjointOptimisationSolver::objectiveAndConstraintValues() {
             }
             log_ << "Objective function manager\n    Weighted Lagrangian  : " << num(total) << "\n\n";
             if (pass == 0)
-                objective += total;
+                objective += operatingPointWeight_ * total;
             else
                 constraints.push_back(operatingPointWeight_ * total);
         }
     activateAdjoint(active);
-    objectiveValue_ = operatingPointWeight_ * objective;
+    objectiveValue_ = objective;
     constraintValues_ = constraints;
     return objectiveValue_;
 }
@@ -2667,7 +2854,10 @@ void AdjointOptimisationSolver::lineSearchUpdate(std::vector<scalar>& direction)
         std::vector<scalar> correction = direction;
         for (scalar& c : correction) c *= step_;
         applyCorrection(correction);
-        subCycledSolve(false);
+        for (label pi = 0; pi < nPrimalSolvers(); ++pi) {
+            activatePrimal(pi);
+            subCycledSolve(false);
+        }
         const scalar newMerit = meritFunction();
         // ArmijoConditions::converged.
         const scalar extrapolated = oldMerit + c1_ * step_ * dirDeriv;
@@ -3562,6 +3752,29 @@ std::string AdjointOptimisationSolver::volBSplinesDerivativeFile(const std::vect
 }
 
 void AdjointOptimisationSolver::extraWriteData(std::vector<io::FieldData>& data) const {
+    // The parked primal solvers' fields.
+    for (label k = 0; k < static_cast<label>(primalStates_.size()); ++k) {
+        if (k == activePrimal_) continue;
+        const PrimalState& ps = primalStates_[k];
+        data.push_back(toFieldData(*ps.U, ps.Udata));
+        data.push_back(toFieldData(*ps.p, ps.pdata));
+        data.push_back(toFieldData(*ps.phi, dimensions(0, 3, -1)));
+        for (auto& d : ps.turbulence->writeData()) data.push_back(std::move(d));
+    }
+    // incompressibleVars::write: zero, calculated fields under the model's
+    // base names (for continuation).
+    if (!primalStates_.empty() && !primalSuffix_.empty()) {
+        const fv::volScalarField zero(*ctx_, "zero", scalar(0), "calculated");
+        for (const io::FieldData& d : turbulence_->writeData()) {
+            const std::string& n = d.name;
+            if (n.size() <= primalSuffix_.size() ||
+                n.compare(n.size() - primalSuffix_.size(), primalSuffix_.size(), primalSuffix_) != 0)
+                continue;
+            io::FieldData z = toFieldData(zero, d.dimensions, "calculated");
+            z.name = n.substr(0, n.size() - primalSuffix_.size());
+            data.push_back(std::move(z));
+        }
+    }
     // Every adjoint solver's fields (the parked ones too).
     for (label k = 0; k < nAdjointSolvers(); ++k) {
         const bool act = k == activeAdjoint_;
@@ -3606,6 +3819,9 @@ void AdjointOptimisationSolver::extraWriteData(std::vector<io::FieldData>& data)
             addVector("faceSensNormalVec" + e.suffix, e.normalVec);
         }
     }
+    for (label k = 0; k < nAdjointSolvers(); ++k)
+        if (k != activeAdjoint_ && adjointStates_[k].nuaTilda)
+            data.push_back(toFieldData(*adjointStates_[k].nuaTilda, adjointStates_[k].nuaData));
     if (da_ && daWritten_) {
         if (daCreated_) {
             io::FieldData fd = toFieldData(*da_, dimensions(0, 2, -3), "fixedValue");

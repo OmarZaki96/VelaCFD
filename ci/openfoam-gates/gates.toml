@@ -475,7 +475,7 @@ name = "parallel"
 title = "Decomposed-run validation against OpenFOAM -parallel"
 shard = "heat-a"
 script = "tests/parallel/parallel_validation.sh"
-estimate = 790
+estimate = 1090
 
 [[gate]]
 name = "reactingParcel"
@@ -821,6 +821,13 @@ script = "tests/multiphase/vof_function_objects_openfoam_validation.sh"
 estimate = 40
 
 [[gate]]
+name = "porosityForces"
+title = "forces/forceCoeffs porosity, bins and fields, runTimeControl triggers validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/functionObjects/porosity_forces_validation.sh"
+estimate = 3
+
+[[gate]]
 name = "activeBaffle"
 title = "Active baffles (activeBaffleVelocity, activePressureForceBaffleVelocity) against OpenFOAM"
 shard = "solvers-2"
@@ -875,3 +882,10 @@ title = "acousticFoam (v2412) and acousticWaveTransmissive vs an independent imp
 shard = "solvers-2"
 script = "tests/solvers/acoustic_foam_validation.sh"
 estimate = 420
+
+[[gate]]
+name = "adjointMultiPoint"
+title = "adjointOptimisationFoam multi-point (two operating points: sensitivity maps and BFGS)"
+shard = "compressible-2"
+script = "tests/adjoint/adjoint_multipoint_validation.sh"
+estimate = 600

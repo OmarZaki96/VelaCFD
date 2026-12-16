@@ -227,6 +227,7 @@ setFunctions "$c" '
     szBox { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType faceZone; name fz3; operation sumMag; fields (phi); writeFields false; }
     ssAvg { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType sampledSurface; name cut1; sampledSurfaceDict { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate false; } operation areaAverage; fields (p U); writeFields false; }
     ssFlux { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType sampledSurface; name cut2; sampledSurfaceDict { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.2 0 0); normal (1 0.2 0); } interpolate false; regularise false; } operation areaNormalIntegrate; fields (U); writeFields false; }
+    ssFluxReg { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType sampledSurface; name cut3; sampledSurfaceDict { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.2 0.001 0.0003); normal (1 0.2 0.1); } interpolate false; } operation areaNormalIntegrate; fields (U); writeFields false; }
     probesOps { type probes; libs ("libsampling.so"); fields (mag(U) turbulenceProperties:I Ux V); probeLocations ((0.01 0 0) (0.1 0.01 0)); }
     pStatic { type pressure; libs ("libfieldFunctionObjects.so"); writeControl writeTime; mode static; rho rhoInf; rhoInf 1.2; result pStatic; }
     pTotal { type pressure; libs ("libfieldFunctionObjects.so"); writeControl writeTime; mode total; rho rhoInf; rhoInf 1.2; pRef 2; result pTot; }
@@ -309,6 +310,8 @@ setFunctions "$c" '
             cutXPts { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate true; }
             cutSlanted { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate false; regularise false; }
             cutSlantedPts { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate true; regularise false; }
+            cutSlantedReg { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate false; }
+            cutSlantedRegPts { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.0503 0.0021 0.0002); normal (1 0.31 0.27); } interpolate true; mergeTol 1e-5; }
             planeXPts { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate true; }
             planeSlantedPts { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate true; triangulate false; }
             cutY { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.2 0.003 0); normal (0.1 1 0); } interpolate false; regularise false; }
@@ -964,8 +967,11 @@ setFunctions "$pm" '    mom { type momentum; libs ("libfieldFunctionObjects.so")
     ens1 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U k UNear); }
     ens2 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U); format binary; patches (inlet outlet); }
     ens3 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields ("(k|epsilon|omega)" "UN.*"); format ascii; }
+    vtk4 { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (U p); format ascii; writeIds yes; interpolate yes;
+        selection { a { action use; source sphere; origin (0.05 0 0); radius 0.03; } b { action subtract; source box; box (0.04 -1 -1) (0.06 1 1); } c { action add; source cylinder; p1 (0.2 0 -1); p2 (0.2 0 1); radius 0.01; } d { action subset; source box; box (-1 -1 -1) (0.25 0.02 1); } } }
     ens4 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U k UNear); nodeValues true; format ascii; }
-    ens5 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U); nodeValues true; format binary; patches (inlet "(upper|lower)Wall"); }'
+    ens5 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U); nodeValues true; format binary; patches (inlet "(upper|lower)Wall"); }
+    ens6 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U); format ascii; consecutive true; overwrite true; }'
 rm -rf "${pm}_vela" && cp -r "$pm" "${pm}_vela"
 (cd "$pm" && of simpleFoam -postProcess -time '1:' > log.postProcess 2>&1) || { echo "pitzDailyMod: failed"; exit 1; }
 echo "== pitzDaily limitFields, reference, momentum, randomise, columnAverage, ensightWrite (-postProcess)"
@@ -976,7 +982,7 @@ if "$BUILD/vela" -strict -postProcess -time '1:' -case "${pm}_vela" > "${pm}_vel
     python3 "$HERE/../solvers/compare_fields.py" "${pm}_vela/10" "$pm/10" 1e-9 p U k 'reference(p)' 'reference(U)' pr \
         'reference(k)' UL U:Transformed p:Transformed processorID pa:P_A pa:L_P surfaceDistance 'blendingFactor(k)' bU UNear pNear kN \
         streamFunction URandom kRandom 'ca1:columnAverage(p)' 'ca1:columnAverage(U)' 'ca2:columnAverage(k)' || fail=1
-    for d in ens1 ens2 ens3 ens4 ens5; do
+    for d in ens1 ens2 ens3 ens4 ens5 ens6; do
         echo "  ensightWrite $d:"
         python3 "$HERE/compare_ensight.py" "${pm}_vela/postProcessing/$d" "$pm/postProcessing/$d" 1e-6 || fail=1
     done
@@ -1003,13 +1009,67 @@ EOF
             echo "  ensightWrite $d must-fail control: detected (as required)"
         fi
     done
-    for d in vtk1 vtk2 vtk3; do
+    for d in vtk1 vtk2 vtk3 vtk4; do
         echo "  vtkWrite $d:"
         python3 "$HERE/compare_vtk.py" "${pm}_vela/postProcessing/$d" "$pm/postProcessing/$d" 1e-6 pitzDailyMod_vela pitzDailyMod ||
             fail=1
     done
+    # selection control: the sphere radius 0.03 -> 0.031.
+    rm -rf "${pm}_selctl" && cp -r "${pm}_vela" "${pm}_selctl" && rm -rf "${pm}_selctl/postProcessing"
+    fd -entry functions/vtk4/selection/a/radius -set 0.031 "${pm}_selctl/system/controlDict"
+    "$BUILD/vela" -postProcess -time '1:' -case "${pm}_selctl" > "${pm}_selctl/log.vela" 2>&1 || true
+    if python3 "$HERE/compare_vtk.py" "${pm}_selctl/postProcessing/vtk4" "$pm/postProcessing/vtk4" 1e-6 pitzDailyMod_selctl \
+        pitzDailyMod > "${pm}_selctl/compare.txt" 2>&1; then
+        echo "  vtkWrite selection must-fail control: PASSED the comparison"; fail=1
+    else
+        echo "  vtkWrite selection must-fail control: detected (as required)"
+    fi
 else
     echo "  vela -postProcess failed"; tail "${pm}_vela/log.vela"; fail=1
+fi
+
+# --- cavity polyhedra with symmetry sides (-postProcess): the cavity mesh
+# with frontAndBack as a symmetry patch, turned into polyhedra by
+# polyDualMesh and rotated (transformPoints), U uniform (1 0.5 0.3).
+# vtkWrite writes the polyhedra as VTK face streams (faces, faceoffsets);
+# the point values (vtkWrite interpolate, ensightWrite nodeValues) carry
+# v1912's point constraints: symmetry points take the mean of the value and
+# its reflection in the point normal, points on patch edges the combined
+# constraint. Control: frontAndBack as a plain patch (no constraints).
+cp="$WORK/cavityPolySym"
+newCase "$TUT/incompressible/icoFoam/cavity/cavity" "$cp"
+sed -i 's/type *empty;/type symmetry;/' "$cp/system/blockMeshDict" "$cp/0/U" "$cp/0/p"
+fd -entry internalField -set 'uniform (1 0.5 0.3)' "$cp/0/U"
+(cd "$cp" && blockMesh > log.blockMesh 2>&1 && polyDualMesh 70 -overwrite > log.polyDualMesh 2>&1 &&
+    transformPoints -rollPitchYaw '(10 20 30)' > log.transformPoints 2>&1) ||
+    { echo "cavityPolySym: meshing failed"; exit 1; }
+grep -q 'symmetry' "$cp/constant/polyMesh/boundary" || { echo "cavityPolySym: no symmetry patch"; exit 1; }
+setFunctions "$cp" '    vtkA { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (U p); format ascii; writeIds yes; }
+    vtkB { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (U p); format binary; interpolate yes; }
+    ensA { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (U p); nodeValues true; format ascii; }'
+rm -rf "${cp}_vela" "${cp}_control" && cp -r "$cp" "${cp}_vela" && cp -r "$cp" "${cp}_control"
+sed -i 's/symmetry/patch/g' "${cp}_control/constant/polyMesh/boundary"
+sed -i 's/type *symmetry;/type zeroGradient;/' "${cp}_control/0/U" "${cp}_control/0/p"
+(cd "$cp" && of icoFoam -postProcess -time 0 > log.postProcess 2>&1) || { echo "cavityPolySym: failed"; exit 1; }
+echo "== cavity polyhedra, symmetry sides: vtkWrite, ensightWrite nodeValues (-postProcess)"
+for x in vela control; do
+    "$BUILD/vela" -strict -postProcess -time 0 -case "${cp}_$x" > "${cp}_$x/log.vela" 2>&1 ||
+        { echo "  vela -postProcess failed ($x)"; tail "${cp}_$x/log.vela"; fail=1; }
+done
+for d in vtkA vtkB; do
+    echo "  vtkWrite $d:"
+    python3 "$HERE/compare_vtk.py" "${cp}_vela/postProcessing/$d" "$cp/postProcessing/$d" 1e-6 cavityPolySym_vela cavityPolySym ||
+        fail=1
+done
+echo "  ensightWrite ensA:"
+python3 "$HERE/compare_ensight.py" "${cp}_vela/postProcessing/ensA" "$cp/postProcessing/ensA" 1e-6 || fail=1
+grep -q "faceoffsets" "$cp/postProcessing/vtkA/cavityPolySym_00000000/internal.vtu" ||
+    { echo "  OpenFOAM wrote no polyhedra"; fail=1; }
+if python3 "$HERE/compare_ensight.py" "${cp}_control/postProcessing/ensA" "$cp/postProcessing/ensA" 1e-6 \
+    > "${cp}_control/compare2.txt" 2>&1; then
+    echo "  must-fail control: PASSED the comparison"; fail=1
+else
+    echo "  must-fail control: detected (as required)"
 fi
 
 # Decomposed (4 processors, 2 x 2): nearWallFields tracks and columnAverage
@@ -1954,6 +2014,158 @@ refineFOCase cavityRefineFO2 '
                lineM { type midPoint; axis y; start (0.0731 0.001 0.0287); end (0.0731 0.099 0.0287); }
                cloud1 { type cloud; axis xyz; points ((0.0213 0.0891 0.0517) (0.0791 0.0211 0.0333)); } ); }' \
     "U p mag(U) Ux Uy Uz grad(p) zeroGradient(p) zeroGradient(U) pf Uf2 interpolate(U) Pe"
+
+# --- surfaceMountedCube initChannel (boundaryFoam): surfaces written as
+# boundaryData (the timeVaryingMappedFixedValue input of fullCase) on the
+# cyclic inlet, with U and turbulenceFields' L, nuTilda and the symmetric
+# tensor R (its values on the coupled faces are the evaluated coupled values).
+c="$WORK/initChannel"
+rm -rf "$c" && cp -r "$TUT/incompressible/pimpleFoam/LES/surfaceMountedCube/initChannel" "$c" && chmod -R u+w "$c"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "initChannel: blockMesh failed"; exit 1; }
+fd -entry endTime -set 3 "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+tight "$c" U '"(k|epsilon|R|nuTilda)"'
+rm -rf "${c}_vela" "${c}_control" && cp -r "$c" "${c}_vela" && cp -r "$c" "${c}_control"
+python3 "$HERE/../solvers/perturb_nu.py" "${c}_control" 1.001
+(cd "$c" && of boundaryFoam > log.boundaryFoam 2>&1) || { echo "initChannel: boundaryFoam failed"; tail "$c/log.boundaryFoam"; exit 1; }
+echo "== initChannel boundaryData surfaces"
+cat > "$c/compare_bd.py" <<'PY2'
+import os, re, sys
+a, b = sys.argv[1], sys.argv[2]
+num = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+def values(p):
+    t = open(p).read()
+    return [float(x) for x in num.findall(t[t.index("("):])]
+root = "postProcessing/surfaces/inlet"
+ok = True
+files = sorted(os.path.relpath(os.path.join(d, f), f"{b}/{root}") for d, _, fs in os.walk(f"{b}/{root}") for f in fs)
+mine = sorted(os.path.relpath(os.path.join(d, f), f"{a}/{root}") for d, _, fs in os.walk(f"{a}/{root}") for f in fs)
+if files != mine or len(files) != 13:
+    print("  file lists differ:", mine, files); ok = False
+for f in files:
+    if not os.path.exists(f"{a}/{root}/{f}"): continue
+    va, vb = values(f"{a}/{root}/{f}"), values(f"{b}/{root}/{f}")
+    la, lb = open(f"{a}/{root}/{f}").read().splitlines(), open(f"{b}/{root}/{f}").read().splitlines()
+    scale = max(abs(x) for x in vb) or 1
+    d = max(abs(x - y) for x, y in zip(va, vb)) / scale if len(va) == len(vb) else float("inf")
+    same = len(la) == len(lb) and all(len(x.split()) == len(y.split()) for x, y in zip(la, lb))
+    ok = ok and same and d < 1e-9
+    print(f"  {f}: layout {'OK' if same else 'FAILED'}, max difference {d:.1e}")
+print("  boundaryData:", "OK" if ok else "FAILED")
+sys.exit(0 if ok else 1)
+PY2
+if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
+    python3 "$c/compare_bd.py" "${c}_vela" "$c" || fail=1
+    "$BUILD/vela" -strict -case "${c}_control" > "${c}_control/log.vela" 2>&1 || true
+    if python3 "$c/compare_bd.py" "${c}_control" "$c" > "${c}_control/compare.txt" 2>&1; then
+        echo "  must-fail control (nu x 1.001): PASSED the comparison"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+else
+    echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
+fi
+
+# --- cavity: surfaces with surfaceFormat ensight (v1912 ensightSurfaceWriter):
+# collated ascii and binary (fieldsDict, case, geometry, data/<index>), face
+# and point values on patches and on a sampled plane (polygons in v1912's
+# walk order), and uncollated (<time>/<field>/<surface>.case). Ascii values
+# have 6 digits, so a last-digit flip is 1e-5 of the largest value: compared
+# at 2e-5 (the nu x 1.001 control differs by 1e-3).
+c="$WORK/cavityEnsight"
+newCase "$TUT/incompressible/icoFoam/cavity/cavity" "$c"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "cavityEnsight: blockMesh failed"; exit 1; }
+fd -entry endTime -set 0.015 "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+tight "$c" p pFinal U
+setFunctions "$c" '    surfEns { type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat ensight;
+        formatOptions { ensight { format ascii; } } interpolationScheme cellPoint; fields (p U);
+        surfaces ( lid { type patch; patches (movingWall); interpolate false; }
+                   wallPts { type patch; patches (fixedWalls); interpolate true; }
+                   planeX { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.0512 0 0); normal (1 0 0); } interpolate false; triangulate false; } ); }
+    surfEnsBin { type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat ensight;
+        formatOptions { ensight { format binary; collateTimes true; } } interpolationScheme cellPoint; fields (U p);
+        surfaces ( lid { type patch; patches (movingWall); interpolate true; }
+                   planeX { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.0512 0 0); normal (1 0 0); } interpolate true; triangulate false; } ); }
+    surfEnsUnc { type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat ensight;
+        formatOptions { ensight { collateTimes false; } } fields (p U);
+        surfaces ( lid { type patch; patches (movingWall); interpolate false; } ); }'
+rm -rf "${c}_vela" "${c}_control" && cp -r "$c" "${c}_vela" && cp -r "$c" "${c}_control"
+python3 "$HERE/../solvers/perturb_nu.py" "${c}_control" 1.001
+(cd "$c" && of icoFoam > log.icoFoam 2>&1) || { echo "cavityEnsight: icoFoam failed"; tail "$c/log.icoFoam"; exit 1; }
+echo "== cavity surfaces (surfaceFormat ensight)"
+ensDirs="surfEns/lid surfEns/wallPts surfEns/planeX surfEnsBin/lid surfEnsBin/planeX surfEnsUnc"
+if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
+    for d in $ensDirs; do
+        echo "  $d:"
+        python3 "$HERE/compare_ensight.py" "${c}_vela/postProcessing/$d" "$c/postProcessing/$d" 2e-5 || fail=1
+    done
+    "$BUILD/vela" -strict -case "${c}_control" > "${c}_control/log.vela" 2>&1 || true
+    if python3 "$HERE/compare_ensight.py" "${c}_control/postProcessing/surfEns/lid" "$c/postProcessing/surfEns/lid" 2e-5 \
+        > "${c}_control/compare.txt" 2>&1; then
+        echo "  must-fail control (nu x 1.001): PASSED the comparison"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+else
+    echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
+fi
+
+# --- 3-D cavity (walls all round): regularised cuttingPlane (v1912
+# isoSurface point algorithm: cell centres and interior mesh points snap to
+# the plane), face and point values, an unregularised cut of the same plane,
+# and isoSurface surfaces of p (cut anew at every write). Raw surfaces, the
+# points within 1e-12 (the iso surfaces move with p's round-off).
+c="$WORK/cavity3dCut"
+newCase "$TUT/incompressible/icoFoam/cavity/cavity" "$c"
+sed -i 's/(20 20 1)/(9 11 7)/; s/^convertToMeters.*/convertToMeters 0.1;/; s/type empty;/type wall;/' "$c/system/blockMeshDict"
+sed -i 's/type  *empty;/type noSlip;/' "$c/0/U"
+sed -i 's/type  *empty;/type zeroGradient;/' "$c/0/p"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "cavity3dCut: blockMesh failed"; exit 1; }
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+tight "$c" p pFinal U
+setFunctions "$c" '    cuts { type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat raw; interpolationScheme cellPoint; fields (p U);
+        surfaces ( slantF { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.0503 0.0497 0.00511); normal (1 0.37 0.21); } interpolate false; }
+                   slantP { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.0503 0.0497 0.00511); normal (1 0.37 0.21); } interpolate true; }
+                   yP { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.03 0.0612 0.004); normal (0.05 1 0.02); } interpolate true; }
+                   noReg { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.0503 0.0497 0.00511); normal (1 0.37 0.21); } interpolate true; regularise false; }
+                   isoP { type isoSurface; isoField p; isoValue 0.01; interpolate true; }
+                   isoPn { type isoSurface; isoField p; isoValue -0.013; interpolate true; regularise false; } ); }'
+rm -rf "${c}_vela" "${c}_control" && cp -r "$c" "${c}_vela" && cp -r "$c" "${c}_control"
+python3 "$HERE/../solvers/perturb_nu.py" "${c}_control" 1.001
+(cd "$c" && of icoFoam > log.icoFoam 2>&1) || { echo "cavity3dCut: icoFoam failed"; tail "$c/log.icoFoam"; exit 1; }
+echo "== 3-D cavity regularised cuttingPlane"
+cat > "$c/compare_cut.py" <<'PY2'
+import os, sys
+a, b, tol = sys.argv[1], sys.argv[2], float(sys.argv[3])
+def rows(p):
+    return [[float(x) for x in l.split()] for l in open(p) if not l.startswith("#")]
+ok, root = True, "postProcessing/cuts"
+for t in sorted(os.listdir(f"{b}/{root}")):
+    for f in sorted(os.listdir(f"{b}/{root}/{t}")):
+        ra, rb = rows(f"{a}/{root}/{t}/{f}"), rows(f"{b}/{root}/{t}/{f}")
+        if len(ra) != len(rb):
+            print(f"  {t}/{f}: {len(ra)} vs {len(rb)} rows  FAILED"); ok = False; continue
+        scale = max([abs(x) for r in rb for x in r[3:]] + [1e-30])
+        dx = max([abs(x - y) for r, s in zip(ra, rb) for x, y in zip(r[:3], s[:3])] + [0.0])
+        dv = max([abs(x - y) for r, s in zip(ra, rb) for x, y in zip(r[3:], s[3:])] + [0.0]) / scale
+        good = dx <= 1e-10 and dv <= tol
+        ok &= good
+        print(f"  {t}/{f}: {len(rb)} rows, points {dx:.1e}, values {dv:.1e}  {'OK' if good else 'FAILED'}")
+sys.exit(0 if ok else 1)
+PY2
+if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
+    python3 "$c/compare_cut.py" "${c}_vela" "$c" 1e-9 || fail=1
+    "$BUILD/vela" -strict -case "${c}_control" > "${c}_control/log.vela" 2>&1 || true
+    if python3 "$c/compare_cut.py" "${c}_control" "$c" 1e-9 > "${c}_control/compare.txt" 2>&1; then
+        echo "  must-fail control (nu x 1.001): PASSED the comparison"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+else
+    echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
+fi
 
 [ "$fail" = 0 ] && echo "All function-object comparisons passed." || echo "Some comparisons FAILED."
 exit "$fail"

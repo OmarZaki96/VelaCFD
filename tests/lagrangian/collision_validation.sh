@@ -23,6 +23,9 @@
 #                One run is one sample of a chaotic flow: single VelaCFD
 #                runs land anywhere in OpenFOAM's spread, and one of them
 #                can sit in its tail.
+#   emptying     the hopperEmptying tutorial: OpenFOAM's 0.05 s cloud mapped
+#                (mapFields) onto the opened hopper, every parcel after
+#                100 steps to 1e-9, with a pair-friction must-fail control
 #   restart      OpenFOAM continues VelaCFD's 0.02 s output (parcels and
 #                collision records) and must reproduce VelaCFD's own steps
 #                to 0.025 s to 1e-9
@@ -142,6 +145,37 @@ edit "$WORK/of_restart/system/controlDict" "re.sub(r'\nstartFrom\s+[^;]*;', '\ns
 edit "$WORK/of_restart/system/controlDict" "re.sub(r'\nendTime\s+[^;]*;', '\nendTime 0.025;', s)"
 (cd "$WORK/of_restart" && icoUncoupledKinematicParcelFoam > log.of 2>&1) || { echo "OpenFOAM restart failed"; tail "$WORK/of_restart/log.of"; exit 1; }
 python3 "$HERE/compare_cloud_log.py" "$WORK/vela/log.vela" "$WORK/of_restart/log.of" --min-steps 100 || fail=1
+
+echo "-- hopperEmptying: OpenFOAM's 0.05 s cloud mapped onto the opened hopper, 0.005 s"
+# The second half of the tutorial: mapFields carries the parcels and their
+# collision records onto the hopperEmptying mesh (outlet open), then both
+# codes run 100 steps (granular chaos breaks 1e-9 agreement by about 200).
+EMPTY="$(dirname "$TUT")/hopperEmptying"
+rm -rf "$WORK/empty"
+cp -r "$EMPTY" "$WORK/empty"
+chmod -R u+w "$WORK/empty"
+rm -rf "$WORK/empty/0" && cp -r "$WORK/empty/0.orig" "$WORK/empty/0"
+edit "$WORK/empty/system/controlDict" "re.sub(r'\nendTime\s+[^;]*;', '\nendTime 0.005;', s)"
+edit "$WORK/empty/system/controlDict" "re.sub(r'\nwriteInterval\s+[^;]*;', '\nwriteInterval 0.005;', s)"
+edit "$WORK/empty/system/controlDict" "re.sub(r'\nwritePrecision\s+[^;]*;', '\nwritePrecision 15;', s)"
+(cd "$WORK/empty" && blockMesh > log.blockMesh 2>&1 && mapFields "$WORK/of" -sourceTime 0.05 > log.mapFields 2>&1) ||
+    { echo "hopperEmptying set-up failed"; tail "$WORK/empty"/log.*; exit 1; }
+for c in empty_vela empty_control; do rm -rf "${WORK:?}/$c"; cp -r "$WORK/empty" "$WORK/$c"; done
+edit "$WORK/empty_control/constant/kinematicCloudProperties" "re.sub(r'(\n\s+mu\s+)0\.52;', r'\g<1>0.3;', s)"
+(cd "$WORK/empty" && icoUncoupledKinematicParcelFoam > log.of 2>&1) || { echo "OpenFOAM hopperEmptying failed"; tail "$WORK/empty/log.of"; exit 1; }
+for c in empty_vela empty_control; do
+    OMP_NUM_THREADS=1 "$BUILD/vela" -strict -case "$WORK/$c" > "$WORK/$c/log.vela" 2>&1 ||
+        { echo "vela $c failed"; tail "$WORK/$c/log.vela"; exit 1; }
+done
+python3 "$HERE/compare_cloud.py" "$WORK/empty/0.005/lagrangian/kinematicCloud" \
+    "$WORK/empty_vela/0.005/lagrangian/kinematicCloud" 1e-9 || fail=1
+python3 "$HERE/compare_cloud_log.py" "$WORK/empty/log.of" "$WORK/empty_vela/log.vela" --min-steps 90 || fail=1
+if python3 "$HERE/compare_cloud.py" "$WORK/empty/0.005/lagrangian/kinematicCloud" \
+    "$WORK/empty_control/0.005/lagrangian/kinematicCloud" 1e-9 > "$WORK/empty_control/compare.txt"; then
+    echo "  must-fail control (pair friction 0.3): PASSED the comparison"; fail=1
+else
+    echo "  must-fail control (pair friction 0.3): detected (as required)"
+fi
 
 clouds() {  # time case...
     local t=$1 c
