@@ -257,6 +257,9 @@ bool isFoundationCase(const std::string& caseDir) {
     std::istringstream is(text);
     std::string line;
     while (std::getline(is, line)) {
+        // Only top-level entries: a nested `solver` (an ODE solver inside a
+        // function object, say) says nothing about the dialect.
+        if (line.empty() || line[0] == ' ' || line[0] == '\t') continue;
         std::istringstream ls(line);
         std::string key, value;
         ls >> key >> value;
