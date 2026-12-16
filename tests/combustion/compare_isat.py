@@ -19,23 +19,32 @@
 import re
 import sys
 
-import numpy as np
-
 
 def read_internal(path):
+    """Cell values as a list of tuples (scalars: 1-tuples), or one tuple
+    for a uniform field (applies to every cell)."""
     s = open(path).read()
     i = s.index("internalField")
     m = re.compile(r"internalField\s+nonuniform\s+List<(scalar|vector)>\s*(\d+)\s*\(").search(s, i)
     if not m:
         u = re.compile(r"internalField\s+uniform\s+(\([^)]*\)|[^;]+);").search(s, i)
         v = u.group(1).strip()
-        return np.array([float(x) for x in v.strip("()").split()]) if v.startswith("(") else float(v)
+        return tuple(float(x) for x in v.strip("()").split())
     n = int(m.group(2))
     body = s[m.end():]
     if m.group(1) == "vector":
         rows = re.findall(r"\(([^()]*)\)", body)[:n]
-        return np.array([[float(x) for x in r.split()] for r in rows])
-    return np.array(body.split(")", 1)[0].split(), dtype=float)[:n]
+        return [tuple(float(x) for x in r.split()) for r in rows]
+    return [(float(x),) for x in body.split(")", 1)[0].split()[:n]]
+
+
+def cells(f, n):
+    return f if isinstance(f, list) else [f] * n
+
+
+def maxdiff(a, b):
+    n = max(len(a) if isinstance(a, list) else 1, len(b) if isinstance(b, list) else 1)
+    return max(abs(x - y) for p, q in zip(cells(a, n), cells(b, n)) for x, y in zip(p, q))
 
 
 def main():
@@ -48,16 +57,16 @@ def main():
         name, _, floor = spec.partition(":")
         floor = float(floor) if floor else 0.0
         V, R, E = (read_internal(f"{d}/{name}") for d in (vela, ref, exact))
-        ev = float(np.max(np.abs(np.asarray(V) - E)))
-        er = float(np.max(np.abs(np.asarray(R) - E)))
+        ev = maxdiff(V, E)
+        er = maxdiff(R, E)
         ok = ev <= factor * er + floor
         fail |= not ok
         print(f"  {name}: |vela - exact| = {ev:.3e}, |v1912 - exact| = {er:.3e}, limit {factor * er + floor:.3e}"
               + ("" if ok else "  FAILED"))
     for label, d in (("vela", vela), ("v1912", ref)):
-        t = np.atleast_1d(read_internal(f"{d}/TabulationResults"))
+        t = [c[0] for c in cells(read_internal(f"{d}/TabulationResults"), 1)]
         print(f"  TabulationResults {label}: " + ", ".join(
-            f"{k} {int(np.sum(t == v))}" for k, v in (("added", 0), ("grown", 1), ("retrieved", 2))))
+            f"{k} {sum(1 for x in t if x == v)}" for k, v in (("added", 0), ("grown", 1), ("retrieved", 2))))
     return 1 if fail else 0
 
 

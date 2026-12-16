@@ -90,8 +90,12 @@ if python3 "$HERE/compare_isat.py" "${c}_control/$T" "$c/$T" "${c}_exact/$T" 3 $
     echo "  must-fail control (ISAT tolerance 1e-2): PASSED the check, so the gate cannot see the change"
     cat "${c}_control/compare.txt"
     fail=1
-else
+elif grep -q "  FAILED$" "${c}_control/compare.txt"; then
     echo "  must-fail control (ISAT tolerance 1e-2): detected (as required)"
+else
+    echo "  must-fail control: the comparison did not run"
+    cat "${c}_control/compare.txt"
+    fail=1
 fi
 
 if [ "$fail" -ne 0 ]; then
