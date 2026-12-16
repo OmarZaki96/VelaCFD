@@ -982,6 +982,13 @@ script = "tests/solvers/acoustic_foam_validation.sh"
 estimate = 90
 
 [[gate]]
+name = "interfaceSurfactant"
+title = "contaminatedDroplet2D: closed free surface (normalMotionDir) with soluble surfactant"
+shard = "solvers-1"
+script = "tests/solvers/interface_surfactant_validation.sh"
+estimate = 120
+
+[[gate]]
 name = "adjointMultiPoint"
 title = "adjointOptimisationFoam multi-point (two operating points: sensitivity maps and BFGS)"
 shard = "compressible-2"
