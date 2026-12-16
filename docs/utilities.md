@@ -3759,14 +3759,19 @@ constant/geometry and, as OpenFOAM 13 does, test no inside or outside: a
 cell within the region's distance of the surface takes the level that gives
 `cellsAcrossSpan` cells across the closeness at the nearest surface point,
 with OpenFOAM's integer `log2` of the truncated ratio (the level can go
-down). `distance` regions, `outsidePoints`, named (zoned) surfaces, faceZones in the
+down) and the starting mesh's cell size. Feature-edge refinement follows the
+edges with OpenFOAM 13's particle tracking (its hit thresholds, locating
+from the cell centre through each tet, the remaining edge fraction scaling
+each track), which decides the cells passed where an edge runs along mesh
+faces. `distance` regions, `outsidePoints`, named (zoned) surfaces, faceZones in the
 background mesh and background cells that are not hexahedra (the DTC hull
 after refineMesh)
-are refused on OpenFOAM 13 cases for now. The flange tutorial and
-iglooWithFridges (castellation, snapping and layers) are identical (log and
-files); the `snappyHexMesh13` gate
+are refused on OpenFOAM 13 cases for now. The flange, pipe and
+iglooWithFridges tutorials (castellation, snapping and layers) are identical
+(log and files); the `snappyHexMesh13` gate
 (`tests/utilities/snappy_hex_mesh13_validation.sh`) compares eight synthetic
-cases (three castellated, one of them with span regions, three snapped,
+cases (three castellated, one of them with span regions after feature
+refinement along mesh faces, three snapped,
 two with layers) with stored
 OpenFOAM 13 output.
 

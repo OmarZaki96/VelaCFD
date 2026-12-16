@@ -189,7 +189,7 @@ def analytic_case(root, snap=False, layers=False):
 
 def span_case(root):
     """insideSpan and outsideSpan regions on closed surfaces with closeness
-    fields (castellation only)."""
+    fields, after feature refinement along mesh faces (castellation only)."""
     common(root, (-1, -0.9, -0.8), (1.2, 1, 0.9), (11, 10, 9))
     upper, lower, ring, top, bot = bipyramid()
     os.makedirs(f"{root}/constant/geometry", exist_ok=True)
@@ -213,6 +213,16 @@ def span_case(root):
               "dimensions      [0 1 0 0 0 0 0];\n\nvalue           nonuniform List<scalar> \n%d\n(\n" % len(vals)
               + "".join("%g\n" % v for v in vals) + ")\n;\n",
               cls="triSurfacePointScalarField", loc="constant/geometry")
+    # Feature edges on the domain's bottom plane and on an internal mesh
+    # plane (x = 0.2): the tracks run along mesh faces, where the cells they
+    # pass depend on the tracking's round-off and thresholds.
+    rim = [(0.1, 0.05, -0.8), (0.9, 0.62, -0.8), (-0.7, 0.81, -0.8), (-0.43, -0.77, -0.8), (0.2, -0.5, 0.3),
+           (0.2, 0.6, -0.3), (0.2, 0.33, 0.71)]
+    rim_edges = [(0, 1), (0, 2), (0, 3), (1, 2), (4, 5), (5, 6)]
+    write(f"{root}/constant/geometry/rim.eMesh",
+          "%d\n(\n" % len(rim) + "".join("(%.9g %.9g %.9g)\n" % p for p in rim) + ")\n\n"
+          "%d\n(\n" % len(rim_edges) + "".join("(%d %d)\n" % e for e in rim_edges) + ")\n",
+          cls="featureEdgeMesh", loc="constant/geometry")
     write(f"{root}/system/snappyHexMeshDict",
           "#includeEtc \"caseDicts/mesh/generation/snappyHexMeshDict.cfg\"\n\n"
           "castellatedMesh true;\nsnap            false;\naddLayers       false;\n\n"
@@ -220,7 +230,8 @@ def span_case(root):
           "    hull\n    {\n        type closedTriSurface;\n        file \"hull.stl\";\n    }\n"
           "    cage\n    {\n        type closedTriSurface;\n        file \"cage.stl\";\n    }\n};\n\n"
           "castellatedMeshControls\n{\n    maxLocalCells 100000;\n    maxGlobalCells 2000000;\n"
-          "    minRefinementCells 0;\n    nCellsBetweenLevels 1;\n\n    features\n    (\n    );\n\n"
+          "    minRefinementCells 0;\n    nCellsBetweenLevels 1;\n\n"
+          "    features\n    (\n        {\n            file \"rim.eMesh\";\n            level 1;\n        }\n    );\n\n"
           "    refinementSurfaces\n    {\n        body\n        {\n            level (1 1);\n        }\n    }\n\n"
           "    resolveFeatureAngle 30;\n\n"
           "    refinementRegions\n    {\n        hull\n        {\n            mode insideSpan;\n"

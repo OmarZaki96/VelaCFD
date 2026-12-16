@@ -57,6 +57,7 @@
 #include "mesh_quality.hpp"
 #include "primitive_patch.hpp"
 #include "topo_change.hpp"
+#include "tracking13.hpp"
 #include "tri_surface_io.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -4453,7 +4454,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                   << " s\n\n";
         if (!of13) std::cout << "Setting refinement level of surface to be consistent with shells.\n";
         // shellSurfaces::findHigherLevel: the highest shell level above `level`.
-        double spanLevel0Edge = -1;  // meshCutter level0EdgeLength, for span shells
+        // meshCutter level0EdgeLength (of the starting mesh), for span shells.
+        double spanLevel0Edge = -1;
+        for (const Shell& shl : shells)
+            if (shl.span && spanLevel0Edge < 0) spanLevel0Edge = double(HexRefinement(st.mesh, true).level0Edge());
         auto shellLevelAt = [&](const Vec3& p, label level) {
             for (const Shell& shl : shells) {
                 if (shl.span) {
@@ -4465,7 +4469,6 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     const Shape& gs = shapes[static_cast<std::size_t>(shl.geom)];
                     const LineHit h = nearestOnShape(gs, p, shl.spanDistance * shl.spanDistance);
                     if (!h.hit) continue;
-                    if (spanLevel0Edge < 0) spanLevel0Edge = double(HexRefinement(st.mesh, true).level0Edge());
                     const auto& f = gs.tf[static_cast<std::size_t>(h.index)];
                     const Vec3& a = gs.tp[static_cast<std::size_t>(f[0])];
                     const Vec3 v0 = gs.tp[static_cast<std::size_t>(f[1])] - a;
@@ -6043,11 +6046,43 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             lagrangian::TrackState st;
                             Vec3 start{}, end{};
                             label level = 0, i = 0, j = 0, k = -1;
+                            // OpenFOAM 13: progress counters and the
+                            // fraction of the edge still to go.
+                            double behind = 0, fraction = 1;
+                            label nBehind = 0;
                         };
                         std::vector<label> maxFeatureLevel(static_cast<std::size_t>(mesh.nCells), -1);
                         const auto& cl = hex.cellLevel();
-                        // trackedParticle::move: false when it stops on the boundary.
+                        // OpenFOAM 13 trackedParticle::move (tracking13.hpp): the
+                        // remaining fraction of the edge scales each track to a
+                        // face; false when it stops on the boundary.
+                        auto move13 = [&](Tp& p) {
+                            tracking13::Particle q{p.st, p.behind, p.nBehind};
+                            bool keep = true, ok = true;
+                            while (keep) {
+                                label& ml = maxFeatureLevel[static_cast<std::size_t>(q.st.cell)];
+                                ml = std::max(ml, p.level);
+                                const Vec3 sv = p.end - p.start;
+                                double r = 0;
+                                const bool onF = tracking13::toFace(
+                                    view, q, Vec3{p.fraction * sv.x, p.fraction * sv.y, p.fraction * sv.z}, 0, r, ok);
+                                if (!ok) io::refuse(kTool, "feature edges the particle tracking cannot follow");
+                                p.fraction *= r;
+                                if (!onF) break;
+                                if (q.st.face < view.nInternalFaces)
+                                    lagrangian::changeCell(view, q.st);
+                                else
+                                    keep = false;
+                            }
+                            p.st = q.st;
+                            p.behind = q.stepFractionBehind;
+                            p.nBehind = q.nTracksBehind;
+                            return keep;
+                        };
+                        // v1912 trackedParticle::move: false when it stops on the
+                        // boundary.
                         auto move = [&](Tp& p) {
+                            if (of13Mode()) return move13(p);
                             p.st.stepFraction = 0;
                             bool keep = true;
                             while (keep && p.st.stepFraction < 1) {
@@ -6075,8 +6110,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         for (const Vec3& location : locations) {
                             const label celli = tm.findCell(location);
                             if (celli != -1) {
-                                const lagrangian::TrackState st0 =
-                                    lagrangian::locateFromCellCentre(tm, view, location, celli);
+                                lagrangian::TrackState st0;
+                                if (of13Mode()) {
+                                    tracking13::Particle q;
+                                    q.st.stepFraction = 1;
+                                    bool ok = true;
+                                    tracking13::locate(tm, view, location, celli, q, ok);
+                                    if (!ok) io::refuse(kTool, "feature edges the particle tracking cannot follow");
+                                    st0 = q.st;
+                                } else {
+                                    st0 = lagrangian::locateFromCellCentre(tm, view, location, celli);
+                                }
                                 for (std::size_t fi = 0; fi < features.size(); ++fi) {
                                     const Feature& ft = features[fi];
                                     std::vector<label> edgeRegion(ft.edges.size(), -1);
@@ -6102,7 +6146,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     auto seed = [&](label pointi) {
                                         Tp p;
                                         p.st = st0;
-                                        p.start = lagrangian::position(view, p.st);
+                                        p.start = of13Mode() ? location : lagrangian::position(view, p.st);
                                         p.end = ft.pts[static_cast<std::size_t>(pointi)];
                                         p.level = ft.levels[0];
                                         p.i = static_cast<label>(fi);
@@ -6146,6 +6190,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 p.end = ft.pts[static_cast<std::size_t>(other)];
                                 p.j = other;
                                 p.k = e;
+                                p.fraction = 1;
                                 cloud.push_back(p);
                             }
                         }
@@ -6165,6 +6210,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     p.end = ft.pts[static_cast<std::size_t>(other)];
                                     p.j = other;
                                     p.k = e;
+                                    p.fraction = 1;
                                     keepP = true;
                                     break;
                                 }
