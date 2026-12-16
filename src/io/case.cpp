@@ -739,6 +739,20 @@ void Case::reloadSystem() {
         }
     }
     if (foundationDialect()) {
+        // OpenFOAM 13's mesh-flux correction after stitching non-conformal
+        // couples: VelaCFD runs those as cyclicAMI (approximated), so it has
+        // nothing to correct.
+        if (const Dictionary* a = fvSolution_.findDict("PIMPLE"))
+            if (const Entry* e = a->findEntry("correctMeshPhi")) e->markUsed();
+        // OpenFOAM Foundation's name for v1912's turbOnFinalIterOnly
+        // (OpenFOAM 13 reads either).
+        for (const char* algo : {"PIMPLE", "SIMPLE"}) {
+            Dictionary* a = fvSolution_.findDict(algo);
+            const Entry* tcf = a ? a->findEntry("transportCorrectionFinal") : nullptr;
+            if (!tcf || !tcf->isStream() || a->found("turbOnFinalIterOnly")) continue;
+            tcf->markUsed();
+            a->set("turbOnFinalIterOnly", tcf->stream());
+        }
         // compressibleVoF reads the Foundation alpha controls and
         // interfaceCompression scheme itself (its own MULES and compression).
         if (control_.dict.getOrDefault<std::string>("solver", "") != "compressibleVoF")

@@ -255,6 +255,29 @@ Other Foundation modules keep v1912's viscous stress form; with a variable
 turbulent viscosity OpenFOAM 13's form changes the velocity by up to a few
 per cent over a handful of steps.
 
+### shockFluid (OpenFOAM 13)
+
+A Foundation `shockFluid` case runs VelaCFD's rhoCentralFoam with OpenFOAM
+13's forms (checked to 1e-12 against OpenFOAM 13 on the obliqueShock,
+shockTube, forwardStep and LadenburgJet60psi tutorials):
+
+- `PIMPLE { nOuterCorrectors N; }`: each outer corrector rebuilds the
+  central fluxes from the latest fields and solves again from the old time
+  level (OpenFOAM 13's shockTube uses 2).
+- The time step from the Courant number of the fluxes built last (the
+  previous step's), growing by at most `deltaTFactor` (1.2) per step.
+- OpenFOAM 13 creates the old time of the kinetic energy K lazily, so the
+  first step of a run takes K_0 = the new K (v1912 uses the true K_0).
+- rho*U is rebuilt from rho and U for the fluxes (v1912 keeps the boundary
+  values of its rhoU solve); the viscous stress is interpolate(rho nuEff)
+  times interpolate(dev2(T(grad(U)))), with nu = mu/(psi p) and the density
+  of the continuity solve; alphat is set when the transport is predicted.
+- OpenFOAM 13 names the thermo fields `psi` and `mu` (waveTransmissive
+  and totalPressure defaults); `transportCorrectionFinal` is read as
+  v1912's `turbOnFinalIterOnly`; `Pr` under `sutherland` and `nut` in alphat
+  wall functions are read and unused, as in OpenFOAM 13.
+- With `VELA_V1912_FORMS=1` the v1912 rhoCentralFoam forms are kept.
+
 ### XiFluid (OpenFOAM 13)
 
 A Foundation `XiFluid` case runs OpenFOAM 13's rewritten b-Xi model, not

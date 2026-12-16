@@ -593,6 +593,10 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             p.transport = ThermoProperties::sutherland;
             p.As = static_cast<scalar>(tr.get<double>("As"));
             p.Ts = static_cast<scalar>(tr.get<double>("Ts"));
+            // OpenFOAM Foundation tutorials give a Pr that sutherland (its
+            // Eucken conductivity) does not read, in OpenFOAM 13 either.
+            if (io::foundationDialect())
+                if (const io::Entry* pr = tr.findEntry("Pr")) pr->markUsed();
         }
         p.energy = energy == "sensibleEnthalpy"   ? ThermoProperties::sensibleEnthalpy
                    : energy == "absoluteEnthalpy" ? ThermoProperties::absoluteEnthalpy

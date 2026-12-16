@@ -548,6 +548,13 @@ script = "tests/io/foundation_multiphase_euler_validation.sh"
 estimate = 2
 
 [[gate]]
+name = "foundationShockFluid"
+title = "OpenFOAM 13 shockFluid (outer correctors, OpenFOAM 13 time-step rule, first-step K, viscous stress forms) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_shock_fluid_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationXiFluid"
 title = "OpenFOAM 13 XiFluid (b-Xi premixed combustion, ignition fvModels, transported fu, RaviPetersen) against stored OpenFOAM 13 results"
 shard = "heat-b"

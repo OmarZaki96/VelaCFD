@@ -240,6 +240,12 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     ctx_->registry().add(thermo_->T());
     ctx_->registry().add(thermo_->psi());  // totalPressure with psi
     ctx_->registry().add(thermo_->mu());   // maxwellSlipU, smoluchowskiJumpT
+    // OpenFOAM Foundation names the thermo fields without the "thermo:"
+    // prefix (waveTransmissive's psi default is psi there too).
+    if (io::foundationDialect()) {
+        if (!ctx_->registry().scalarField("psi")) ctx_->registry().add("psi", thermo_->psi());
+        if (!ctx_->registry().scalarField("mu")) ctx_->registry().add("mu", thermo_->mu());
+    }
     ctx_->registry().setThermoDict(&thermo_->settings().dict);
     ctx_->registry().setBoundaryCp([this] { return thermo_->CpBoundary(); });
     ctx_->registry().setBoundaryKappaEff([this] { return thermo_->kappaEffBoundary(alphat_.get()); });
@@ -492,6 +498,10 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         std::vector<scalar> wallPrt(static_cast<std::size_t>(ctx.nBoundaryFaces()), 0);
         for (label i = 0; i < alphat_->nPatches(); ++i) {
             const io::PatchFieldData& pd = alphatData_.patches[static_cast<std::size_t>(i)];
+            // OpenFOAM Foundation tutorials name the nut field in alphat
+            // wall functions; OpenFOAM 13 does not read the entry either.
+            if (io::foundationDialect() && pd.type.rfind("compressible::alphat", 0) == 0)
+                if (const io::Entry* nut = pd.dict.findEntry("nut")) nut->markUsed();
             if (pd.type == "compressible::alphatWallFunction") {
                 const scalar prtw = static_cast<scalar>(pd.dict.getOrDefault<double>("Prt", 0.85));
                 const fv::PatchField<scalar>& pf = alphat_->patchField(i);
