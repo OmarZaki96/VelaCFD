@@ -1,0 +1,1 @@
+- OpenFOAM v1912 `liquidThermo` (`heRhoThermo`, `pureMixture`, `properties liquid`, `mixture { H2O; }`) in rhoSimpleFoam and rhoPimpleFoam, with v1912's energy (`h = h(T)`, `e = h - p/rho`): the squareBendLiq tutorials and externalCoupledSquareBendLiq now run, and match v1912.

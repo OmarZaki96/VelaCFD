@@ -420,7 +420,7 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
                                                       "pisoFoam"};
     const bool staticApp = staticMeshApps.count(application) > 0;
     if (const fs::path p = c / "constant" / "dynamicMeshDict"; fs::exists(p) && !staticApp) {
-        const Dictionary d = readDictionary(p.string(), po);
+        const Dictionary d = readDynamicMeshDict(p.string(), po);
         std::string type = "staticFvMesh";
         d.readIfPresent("dynamicFvMesh", type);
         // OpenFOAM.org 10+: "mover", "topoChanger", "distributor". A

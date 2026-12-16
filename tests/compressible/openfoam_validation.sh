@@ -116,6 +116,9 @@ declare -A restartFrom=()
 declare -A refined=()
 # Cases meshed by their own command instead of blockMesh.
 declare -A meshCmd=()
+# Cases whose must-fail control is another change than the viscosity (a
+# command run in the control copy's directory).
+declare -A controlCmd=()
 
 # Laminar compressible cavity (rhoPimpleFoam, PISO: 1 outer, 2 correctors).
 c="$WORK/cavity"
@@ -375,6 +378,35 @@ fd -entry endTime -set 20 "$c/system/controlDict"
 fd -entry writeInterval -set 10 "$c/system/controlDict"
 tight "$c" p '"(U|e|k|epsilon)"'
 cases+=("squareBendKEpsilon rhoSimpleFoam 20 U p T rho phi k epsilon nut alphat")
+
+# Water from v1912's liquidProperties (heRhoThermo, pureMixture,
+# `properties liquid`, `mixture { H2O; }`: NSRDS rho, Cp, h, mu and kappa of
+# T, psi 0, e = h - p/rho): rhoSimpleFoam/squareBendLiq (k-epsilon,
+# flowRateInletVelocity) coarsened, and rhoPimpleFoam/RAS/squareBendLiq
+# for a few time steps. The liquid has no viscosity entry to perturb: the
+# controls start 0.1% warmer (300.3 K), which moves rho, mu and kappa.
+c="$WORK/squareBendLiq"
+newCase "$TUT/compressible/rhoSimpleFoam/squareBendLiq" "$c"
+fd -entry functions -remove "$c/system/controlDict" || true
+sed -i 's/( 20 20 20)/(5 5 5)/; s/(200 20 20)/(40 5 5)/; s/( 30 20 20)/(8 5 5)/g' "$c/system/blockMeshDict"
+fd -entry SIMPLE/residualControl -remove "$c/system/fvSolution"
+fd -entry endTime -set 20 "$c/system/controlDict"
+fd -entry writeInterval -set 10 "$c/system/controlDict"
+tight "$c" p '"(U|e|k|epsilon)"'
+cases+=("squareBendLiq rhoSimpleFoam 20 U p T rho phi k epsilon nut alphat")
+tolerance[squareBendLiq]=1e-9
+controlCmd[squareBendLiq]="sed -i 's/^internalField   uniform 300;/internalField   uniform 300.3;/' 0/T"
+c="$WORK/squareBendLiqPimple"
+newCase "$TUT/compressible/rhoPimpleFoam/RAS/squareBendLiq" "$c"
+fd -entry functions -remove "$c/system/controlDict" || true
+sed -i 's/( 20 20 20)/(5 5 5)/; s/(200 20 20)/(40 5 5)/; s/( 30 20 20)/(8 5 5)/g' "$c/system/blockMeshDict"
+fd -entry PIMPLE/residualControl -remove "$c/system/fvSolution" || true
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 5 "$c/system/controlDict"
+tight "$c" '"p.*"' '"(U|e|k|epsilon).*"'
+cases+=("squareBendLiqPimple rhoPimpleFoam 0.01 U p T rho phi k epsilon nut alphat")
+tolerance[squareBendLiqPimple]=1e-9
+controlCmd[squareBendLiqPimple]=${controlCmd[squareBendLiq]}
 
 # The compressible cavity tutorial with its RAS model (k-omega SST,
 # omegaWallFunction), with the tutorial's limitedLinear for k and omega.
@@ -1108,10 +1140,15 @@ for entry in "${cases[@]}"; do
     else
         echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head || true; fail=1
     fi
-    python3 "$HERE/perturb_mu.py" "${v}_control" 1.001
+    if [ -n "${controlCmd[$name]:-}" ]; then
+        (cd "${v}_control" && eval "${controlCmd[$name]}")
+        echo "  control: ${controlCmd[$name]}"
+    else
+        python3 "$HERE/perturb_mu.py" "${v}_control" 1.001
+    fi
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
     if compare "${v}_control" > "${v}_control/compare.txt"; then
-        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% viscosity change"
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see the change"
         cat "${v}_control/compare.txt"; fail=1
     else
         echo "  must-fail control: detected (as required)"

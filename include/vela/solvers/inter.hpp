@@ -27,6 +27,7 @@
 #include <typeinfo>
 #include <vector>
 
+#include "vela/fv/function1.hpp"
 #include "vela/fv/mules.hpp"
 #include "vela/fv/overset.hpp"
 #include "vela/mesh/geometry.hpp"
@@ -179,6 +180,11 @@ protected:
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     const fv::volScalarField* ddtCorrDensity() const override { return rho_.get(); }
     const fv::volScalarField* forceDensityField() const override { return rho_.get(); }
+    // Plain interFoam only: the derived solvers' pressure, viscosity and
+    // turbulence differ.
+    const fv::volScalarField* mixtureForceDensityField() const override {
+        return typeid(*this) == typeid(InterSolver) ? rho_.get() : nullptr;
+    }
     // With ghost values (coupled faces read the neighbour's value).
     const scalar* localRDeltaT() const override { return lts_ ? rDeltaTField_->internal().data() : nullptr; }
 
@@ -229,6 +235,11 @@ protected:
 
     // Alpha controls (fvSolution/solvers/alpha.<phase1>).
     label nAlphaCorr_ = 1, nAlphaSubCycles_ = 1;
+    // OpenFOAM Foundation: sub-cycles as a function of the interface Courant
+    // number of the step's start (ceil of the value, at least 1).
+    std::unique_ptr<fv::Function1<scalar>> nAlphaSubCyclesFn_;
+    long long nAlphaSubCyclesIndex_ = -1;
+    void updateAlphaSubCycles();
     bool MULESCorr_ = false, alphaApplyPrevCorr_ = false;
     scalar cAlpha_ = 0, icAlpha_ = 0, scAlpha_ = 0;
     fv::mules::Controls mulesControls_;

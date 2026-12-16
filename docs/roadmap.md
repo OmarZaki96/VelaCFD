@@ -153,7 +153,7 @@ Still to do, roughly in the order they are planned:
 |---|---|---|
 | Lagrangian particles | uncoupledKinematicParcelFoam, simpleReactingParcelFoam, coalChemistryFoam, simpleCoalParcelFoam (reactingParcelFoam, sprayFoam done) | in progress |
 | Multiphase | MPPICInterFoam (cavitatingFoam, interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam, compressibleInterDyMFoam done) | in progress |
-| Optimisation | adjointOptimisationFoam (single-run sensitivity maps done: laminar and adjoint Spalart-Allmaras, PtLosses/force/moment, volumetric B-spline control-point sensitivities, the shape optimisation loop with steepest descent, conjugate gradient and the BFGS, DBFGS, LBFGS and SR1 quasi-Newton updates, with an optional Armijo line search, several adjoint solvers per run, partialVolume and the constrained SQP and constraintProjection updates; multi-point runs and Bezier parameterisations to come) | in progress |
+| Optimisation | adjointOptimisationFoam (single-run sensitivity maps done: laminar and adjoint Spalart-Allmaras, PtLosses/force/moment, volumetric B-spline and Bezier control-point sensitivities, the shape optimisation loop with steepest descent, conjugate gradient and the BFGS, DBFGS, LBFGS and SR1 quasi-Newton updates, with an optional Armijo line search, averaged primal fields, several adjoint solvers per run, partialVolume and the constrained SQP and constraintProjection updates; multi-point runs and Bezier shape optimisation to come) | in progress |
 
 Beyond the solvers themselves, full coverage also means the remaining
 boundary conditions, function objects and fvOptions of each family, and the

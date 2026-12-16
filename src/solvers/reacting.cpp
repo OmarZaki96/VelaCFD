@@ -50,6 +50,25 @@ ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bo
     // reactingFoam's own pEqn.H; rhoReactingFoam uses rhoPimpleFoam's
     // (reactingParcelFoam: correctPressurePRgh).
     legacyPressure_ = !rhoThermo && !buoyant;
+    if (!buoyant) setupRadiationOption();
+}
+
+// fvOptions type radiation (reactingFoam's way to radiation, e.g. the
+// SandiaD tutorials): the model of constant/radiationProperties, corrected
+// when the energy equation takes its sources (every outer corrector, the
+// solverFreq rule of radiationModel::correct) and adding Sh to it.
+void ReactingSolver::setupRadiationOption() {
+    std::vector<fv::RadiationOption*> opts;
+    for (const auto& o : fvOptions_->options())
+        if (auto* r = dynamic_cast<fv::RadiationOption*>(o.get())) opts.push_back(r);
+    if (opts.empty()) return;
+    if (opts.size() > 1) io::refuse("fvOptions", "more than one radiation option");
+    opts[0]->handled = true;
+    radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
+    if (!radiation_) return;
+    radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
+    radiation_->setHeatRelease(&Qdot());
+    radiationBeforeEnergy_ = true;
 }
 
 void ReactingSolver::addEnergySource(fv::fvScalarMatrix& E) {
