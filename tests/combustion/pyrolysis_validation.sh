@@ -23,6 +23,17 @@
 #     ODE solid chemistry (seulex), 20 steps of 0.01 s with
 #     the fire gate's settings (upwind scalars, solvers to 1e-13). The gas
 #     fields are compared too; the control changes the wood's conductivity;
+#   - oppositeBurningPanelsThermo: the same gas with pyrolysisModel thermo
+#     (heat conduction in a pure solid, compartmentFire's panel model:
+#     heSolidThermo pureMixture, opaqueSolid with no absorption/emission),
+#     the panels' outer faces losing heat to 350 K through
+#     externalWallHeatFluxTemperature (mode coefficient, emissivity 0.5),
+#     the gas walls on the panels noSlip with a lookup emissivity (thermo
+#     has no phiGas, which mappedFlowRate would need). The tutorial that
+#     uses thermo (compartmentFire) diverges in v1912 itself within three
+#     steps, serial and parallel, so it is not a gate case. The log has no
+#     pyrolysis lines to compare; the control changes the solid's
+#     conductivity;
 #   - woodChar: the panel with oppositeBurningPanels' wood/char solid
 #     (wood^4.86 = char + gas, two solid species, a species equation and the
 #     density equation, moveMesh false), 500 steps of 0.2 s. The explicit
@@ -184,10 +195,75 @@ fd -entry 'solvers/"rho.*"' -set '{ solver PCG; preconditioner DIC; tolerance 1e
 fd -entry 'solvers/"(U|Yi|k|h|omega)"' -set "$B" "$S"
 fd -entry 'solvers/"(U|Yi|k|h|omega)Final"' -set "$B" "$S"
 fd -entry solvers/Ii -set "$B" "$S"
-fd -entry 'divSchemes/div(phi,Yi_h)' -set 'Gauss upwind' "$c/system/fvSchemes"
+# div(phi,Yi_h) keeps the tutorial's multivariateSelection of linearUpwind
+# schemes: OpenFOAM takes only each scheme's limiter there (linearUpwind's
+# is upwind's), so the weights are upwind and nothing is corrected.
 fd -entry 'divSchemes/div(phi,k)' -set 'Gauss upwind' "$c/system/fvSchemes"
 fd -entry solvers/h -set '{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }' \
     "$c/system/panelRegion/fvSolution"
+# pyrolysisModel thermo on the same mesh: a pure solid panel (no species,
+# no chemistry), heat lost through the panels' outer faces.
+ct="$WORK/oppositeBurningPanelsThermo"
+rm -rf "${ct:?}"
+cp -r "$c" "$ct"
+python3 - "$ct" <<'PY'
+import re, sys
+c = sys.argv[1]
+def edit(path, f):
+    s = open(path).read()
+    t = f(s)
+    if t == s:
+        sys.exit(f"{path}: edit had no effect")
+    open(path, "w").write(t)
+edit(f"{c}/constant/pyrolysisZones", lambda s: s.replace("pyrolysisModel  reactingOneDim;", "pyrolysisModel  thermo;"))
+def thermo(s):
+    i = s.index("// * *")
+    return s[:i] + """// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+thermoType
+{
+    type            heSolidThermo;
+    mixture         pureMixture;
+    transport       constIso;
+    thermo          hConst;
+    energy          sensibleEnthalpy;
+    equationOfState rhoConst;
+    specie          specie;
+}
+
+mixture
+{
+    specie          { molWeight 100; }
+    transport       { kappa 0.5; }
+    thermodynamics  { Hf 0; Cp 900; }
+    equationOfState { rho 272; }
+}
+"""
+edit(f"{c}/constant/panelRegion/thermophysicalProperties", thermo)
+edit(f"{c}/constant/panelRegion/radiationProperties",
+     lambda s: re.sub(r"absorptionEmissionModel greyMeanSolidAbsorptionEmission;.*?\n}\n",
+                      "absorptionEmissionModel none;\n", s, flags=re.S))
+edit(f"{c}/constant/boundaryRadiationProperties",
+     lambda s: re.sub(r'"\(region0_to\.\*\)"\s*\{.*?\n\}\n',
+                      '"(region0_to.*)"\n{\n    type            lookup;\n    emissivity      0.8;\n'
+                      '    absorptivity    0.8;\n}\n', s, flags=re.S))
+edit(f"{c}/0/panelRegion/T", lambda s: s.replace('   "(region0_to.*)"', """    "f.*_zone_top"
+    {
+        type            externalWallHeatFluxTemperature;
+        mode            coefficient;
+        Ta              constant 350;
+        h               uniform 10;
+        emissivity      0.5;
+        kappaMethod     solidThermo;
+        value           uniform 298.15;
+    }
+""" + '   "(region0_to.*)"', 1))
+for f, new in (("U", "noSlip"), ("C3H8", "zeroGradient")):
+    edit(f"{c}/0/{f}", lambda s, new=new: re.sub(r'("\(region0_to\.\*\)"\s*\{).*?(\n\s*\})',
+                                                 r"\1\n        type            " + new + r";\2", s, count=1,
+                                                 flags=re.S))
+PY
+rm -f "$ct"/0/panelRegion/{wood,char,Y0Default,qr}
 GAS="U p p_rgh T@298.15 C3H8 O2 H2O CO2 N2 k nut alphat rho Qdot G ILambda_0_0 ILambda_40_0"
 GASFS="U p p_rgh T@298.15 C3H8 O2 H2O CO2 N2 k nut alphat rho Qdot G ILambda_0_0 ILambda_9_0"
 PANEL="T@298.15 wood char wood0 char0 rho chemistryQdot"
@@ -287,6 +363,53 @@ if [ -z "${VELA_CASES:-}" ] || [[ $name =~ $VELA_CASES ]]; then
         if ! vela "${v}_control" "${v}_control/log.vela"; then
             echo "$name: control run failed"; fail=1
         elif compareCoupled "${v}_control" "$c" > "${v}_control/compare.txt"; then
+            echo "  must-fail control: PASSED the comparison, so the gate cannot see the change"
+            cat "${v}_control/compare.txt"; fail=1
+        else
+            echo "  must-fail control: detected (as required)"
+        fi
+    else
+        echo "$name: vela failed"; tail "$v/log.vela"; fail=1
+    fi
+fi
+
+# The thermo panel.
+perturbSolidKappa() {  # case factor: the pure solid's conductivity
+    python3 - "$1/constant/panelRegion/thermophysicalProperties" "$2" <<'PY'
+import re, sys
+p, k = sys.argv[1], float(sys.argv[2])
+s = open(p).read()
+m = re.search(r"(kappa\s+)([-+0-9.eE]+)", s)
+old = float(m.group(2))
+open(p, "w").write(s[: m.start(2)] + repr(old * k) + s[m.end(2):])
+print(f"  control: solid kappa {old!r} -> {old * k!r}")
+PY
+}
+compareThermo() {  # vela-case of-case (exit status: 0 = all agree)
+    local rc=0 t
+    for t in 0.1 0.2; do
+        echo "  t = $t"
+        # shellcheck disable=SC2086
+        python3 "$COMPARE" "$1/$t" "$2/$t" 1e-9 $GAS || rc=1
+        python3 "$COMPARE" "$1/$t/panelRegion" "$2/$t/panelRegion" 1e-9 T@298.15 || rc=1
+    done
+    return $rc
+}
+name=oppositeBurningPanelsThermo
+if [ -z "${VELA_CASES:-}" ] || [[ $name =~ $VELA_CASES ]]; then
+    c="$WORK/$name"
+    v="$WORK/${name}_vela"
+    rm -rf "$v" "${v}_control"
+    cp -r "$c" "$v"
+    cp -r "$c" "${v}_control"
+    (cd "$c" && fireFoam > log.fireFoam 2>&1) || { echo "$name: fireFoam failed"; tail "$c/log.fireFoam"; exit 1; }
+    echo "== $name"
+    if vela "$v" "$v/log.vela"; then
+        compareThermo "$v" "$c" || fail=1
+        perturbSolidKappa "${v}_control" 1.001
+        if ! vela "${v}_control" "${v}_control/log.vela"; then
+            echo "$name: control run failed"; fail=1
+        elif compareThermo "${v}_control" "$c" > "${v}_control/compare.txt"; then
             echo "  must-fail control: PASSED the comparison, so the gate cannot see the change"
             cat "${v}_control/compare.txt"; fail=1
         else

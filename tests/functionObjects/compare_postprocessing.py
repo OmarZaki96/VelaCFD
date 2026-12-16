@@ -240,10 +240,13 @@ def read_vtp(path):
     data = {name: tuples for name, _, tuples in arrays}
     pts = data.get("Points", [])
     mag = [sum(v * v for v in p) ** 0.5 for p in pts]
+    # Ties in double precision (points at the same distance) can differ in
+    # the last bit of the Float32 coordinates written.
+    tie = 1e-6 if re.search(r"type='Float32' Name='Points'", text) else 1e-12
     order, i = [], 0
     while i < len(pts):
         j = i + 1
-        while j < len(pts) and abs(mag[j] - mag[i]) <= 1e-12 * max(mag[i], 1e-300):
+        while j < len(pts) and abs(mag[j] - mag[i]) <= tie * max(mag[i], 1e-300):
             j += 1
         order += sorted(range(i, j), key=lambda k: pts[k])
         i = j

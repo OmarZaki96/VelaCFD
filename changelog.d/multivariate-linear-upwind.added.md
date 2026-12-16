@@ -1,0 +1,1 @@
+- `multivariateSelection` accepts `linearUpwind` per field, which OpenFOAM v1912 treats as upwind there (only each scheme's limiter is used): the oppositeBurningPanels fireFoam tutorial runs with its own schemes.
