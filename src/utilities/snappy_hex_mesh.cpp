@@ -3995,7 +3995,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     asciiStl = !binary;
                     d = readStlSurface(raw, fileName, kTool);
                 } else if (ext == ".obj")
-                    d = readObjSurface(io::readFileContents(file.string()), fileName, kTool);
+                    d = readObjSurface(io::readFileContents(file.string()), fileName, kTool, !of13Mode());
                 else
                     io::refuse(kTool, "triSurfaceMesh files of type " + ext + " (" + fileName + ")");
                 for (const auto& q : d.points) s.tp.push_back(Vec3{q[0], q[1], q[2]});
