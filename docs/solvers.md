@@ -469,7 +469,9 @@ at `outerDistance` (a cosine of the distance), the rotation interpolated
 by quaternion slerp; points on `fixedValue` patches of `pointDisplacement`
 keep their values. With `moveMeshOuterCorrectors yes` each outer corrector
 solves the step again from its start, with the forces of the latest
-fields. The body state is written to `<time>/uniform/sixDoFRigidBodyMotionState`
+fields. `updateControl timeStep; updateInterval 1;` (v1912's controlled
+mesh update, the default: the body moves every step) is accepted; other
+update controls are refused. The body state is written to `<time>/uniform/sixDoFRigidBodyMotionState`
 (and `pointDisplacement` with the fields), and a restart reads it. interFoam
 takes `rho rho;` (the mixture density; p is the static pressure);
 rhoPimpleFoam takes the pressure in Pa and the compressible viscous stress

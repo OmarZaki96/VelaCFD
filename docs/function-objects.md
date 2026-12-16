@@ -325,7 +325,7 @@ the sample points (through single precision, as OpenFOAM v1912) and one
 
 ## surfaces
 
-`fields`, `surfaceFormat` (`raw`, `vtk` or `none`) and `surfaces ( <name> { type patch;
+`fields`, `surfaceFormat` (`raw`, `vtk`, `boundaryData` or `none`) and `surfaces ( <name> { type patch;
 patches (...); } )` (or the dictionary form `surfaces { <name> { ... } }` of
 the v1912 tutorials), written to
 `postProcessing/<name>/<time>/<field>_<surface>.raw` at write times: a
@@ -335,6 +335,17 @@ the file has `POINT_DATA`: the patch points, in the order the faces first
 use them, with their cellPoint point values. `triangulate true` on a
 patch surface is reported as ignored (the faces are written whole, as with
 v1912's default `triangulate false`).
+
+With `surfaceFormat boundaryData` (v1912's boundaryDataSurfaceWriter, the
+input of `timeVaryingMappedFixedValue`) each surface writes
+`postProcessing/<name>/<surface>/points` (the face centres, or the surface
+points with `interpolate true`) and `<surface>/<time>/<field>`, both as
+OpenFOAM lists. Symmetric-tensor fields of turbulenceFields (`R`,
+`devReff`) are sampled as face values in raw and boundaryData surfaces
+(serial runs); their values on cyclic and other coupled patches are the
+evaluated coupled values, as OpenFOAM's field algebra gives them. The
+surfaceMountedCube initChannel tutorial's inlet profile (U, R, L, nuTilda
+on a cyclic patch) matches v1912 to about 1e-12.
 
 On a moving mesh every surface is cut again on the moved mesh before it
 is written, as OpenFOAM's sampledSurfaces::movePoints does.
@@ -948,7 +959,9 @@ instead (the cell-to-point interpolation of cellPoint sampling, matching
 v1912's volPointInterpolation): each part holds one `coordinates` block,
 the internal part at every mesh point and each patch at its points, and the
 case file declares the variables `per node` (serial runs only). Cell
-zones (`selection`), face zones and `collateTimes false` are refused. Decomposed runs write the merged mesh as v1912: the
+zones (`selection`), face zones and `collateTimes false` are refused. `consecutive true` numbers the
+time directories 0, 1, 2, ... in write order instead of by time index, and `overwrite true` removes an
+existing output directory at the first write, as v1912's ensightCase. Decomposed runs write the merged mesh as v1912: the
 points of processor 0, then each next processor's new ones, and each
 element type in rank order.
 

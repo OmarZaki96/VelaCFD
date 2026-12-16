@@ -721,6 +721,11 @@ private:
     bool disabled_ = false;
     bool noFormat_ = false;  // surfaceFormat none: sampled, never written
     bool vtp_ = false;       // surfaceFormat vtk (XML PolyData), else raw
+    bool boundaryData_ = false;  // surfaceFormat boundaryData (timeVaryingMapped input)
+    void writeBoundaryData(const std::string& surface, const std::string& field, const std::vector<double>& rows,
+                           std::size_t width, int precision) const;
+    void writeSymmTensor(const std::string& field, const Host::HostSymmTensorField& t, const std::filesystem::path& dir,
+                         int precision) const;
     bool vtpAscii_ = false;  // formatOptions { vtk { format ascii; } }
 };
 
@@ -1687,6 +1692,7 @@ private:
     bool nodeValues_ = false;
     std::unique_ptr<CellPointInterpolation> cellPoint_;  // nodeValues
     int width_ = 8;
+    bool consecutive_ = false, overwrite_ = false, initialised_ = false;
     std::vector<Vec3> points_;                       // written points (merged in decomposed runs)
     std::vector<label> cells_[4];                    // tetra4, pyramid5, penta6, hexa8 (this processor's)
     std::vector<std::vector<label>> cellPoints_[4];  // the written elements' points (all processors')

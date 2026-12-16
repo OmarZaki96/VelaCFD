@@ -889,6 +889,16 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
                                        "surfaces: vtk files of parallel runs hold each processor's part in turn, "
                                        "with the points on processor boundaries repeated");
         }
+    } else if (format == "boundaryData") {
+        // v1912 boundaryDataSurfaceWriter: <surface>/points (face centres,
+        // or the surface points with interpolate) and <surface>/<time>/<field>,
+        // the input of timeVaryingMappedFixedValue.
+        boundaryData_ = true;
+        if (parallel::nRanks() > 1) {
+            io::notices().approximated(file, scope + "/surfaceFormat",
+                                       "surfaces: boundaryData files of parallel runs hold each processor's part in "
+                                       "turn, with the points on processor boundaries repeated");
+        }
     } else if (format == "none") {
         // Sampled (and kept for other function objects with store true),
         // never written.
@@ -1475,6 +1485,84 @@ std::vector<T> gatherInOrder(const std::vector<T>& mine, std::size_t width, std:
 
 }  // namespace
 
+// v1912 boundaryDataSurfaceWriter: the points (rows' x y z) and the values
+// as OpenFOAM lists, the values file after a blank line as Field's
+// operator<< writes it.
+void Surfaces::writeBoundaryData(const std::string& surface, const std::string& field, const std::vector<double>& rows,
+                                 std::size_t width, int precision) const {
+    const fs::path sdir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / surface;
+    fs::create_directories(sdir / host_.timeName());
+    const std::size_t m = rows.size() / width, nc = width - 3;
+    const auto list = [&](std::size_t first, std::size_t ncomp) {
+        std::string out = std::to_string(m);
+        const bool shortList = m <= 10;
+        out += shortList ? "(" : "\n(\n";
+        for (std::size_t i = 0; i < m; ++i) {
+            if (shortList && i) out += ' ';
+            if (ncomp > 1) out += '(';
+            for (std::size_t c = 0; c < ncomp; ++c) {
+                if (c) out += ' ';
+                out += fmtG(rows[i * width + first + c], precision);
+            }
+            if (ncomp > 1) out += ')';
+            if (!shortList) out += '\n';
+        }
+        out += ")\n";
+        return out;
+    };
+    std::ofstream(sdir / "points") << (m <= 10 ? "" : "\n") << list(0, 3);
+    std::ofstream(sdir / host_.timeName() / field) << (m <= 10 ? "" : "\n") << list(3, nc);
+    if (log_) host_.log() << "    writing " << (sdir / host_.timeName() / field).string() << "\n";
+}
+
+// Symmetric-tensor fields kept on the host (turbulenceFields R, devReff):
+// face values only, written raw (field_xx ... field_zz columns) or as
+// boundaryData.
+void Surfaces::writeSymmTensor(const std::string& field, const Host::HostSymmTensorField& t, const fs::path& dir,
+                               int precision) const {
+    const std::string scope = "functions/" + name_ + "/fields/" + field;
+    if (vtp_ || parallel::nRanks() > 1) {
+        io::notices().ignored(dict_.sourceName(), scope,
+                              "surfaces: symmetric-tensor fields are written in serial raw and boundaryData surfaces "
+                              "only");
+        return;
+    }
+    for (const Surface& s : surfaces_) {
+        if (s.interpolate) {
+            io::notices().ignored(
+                dict_.sourceName(), scope,
+                "surfaces: symmetric-tensor field on surface " + s.name + " with interpolate true (face values only)");
+            continue;
+        }
+        const std::size_t width = 9;
+        const std::vector<label> faces = s.faces.size() > 0 ? s.faces.toHost() : std::vector<label>{};
+        const std::vector<double>& src = s.onCells ? *t.internal : *t.boundary;
+        std::vector<double> rows(faces.size() * width, 0.0);
+        for (std::size_t k = 0; k < faces.size(); ++k) {
+            double* r = rows.data() + k * width;
+            r[0] = s.centres[k].x;
+            r[1] = s.centres[k].y;
+            r[2] = s.centres[k].z;
+            const std::size_t f = static_cast<std::size_t>(faces[k]) * 6;
+            for (std::size_t c = 0; c < 6; ++c) r[3 + c] = f + c < src.size() ? src[f + c] : 0.0;
+        }
+        if (boundaryData_) {
+            writeBoundaryData(s.name, field, rows, width, precision);
+            continue;
+        }
+        const fs::path path = dir / (field + "_" + s.name + ".raw");
+        std::ofstream os(path);
+        const std::size_t m = faces.size();
+        os << "# " << field << "  FACE_DATA " << m << "\n# x  y  z  ";
+        const char* comp[6] = {"xx", "xy", "xz", "yy", "yz", "zz"};
+        for (int c = 0; c < 6; ++c) os << field << "_" << comp[c] << (c < 5 ? "  " : "\n");
+        for (std::size_t i = 0; i < m; ++i)
+            for (std::size_t c = 0; c < width; ++c)
+                os << fmtG(rows[i * width + c], precision) << (c + 1 < width ? " " : "\n");
+        if (log_) host_.log() << "    writing " << path.string() << "\n";
+    }
+}
+
 void Surfaces::write() {
     if (host_.meshMoving() && builtAt_ != host_.timeIndex() && (!disabled_ || noFormat_)) {
         build();
@@ -1483,12 +1571,19 @@ void Surfaces::write() {
     if (disabled_) return;
     const int P = host_.caseRef().control().writePrecision;
     const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
-    if (parallel::master()) fs::create_directories(dir);
+    if (parallel::master() && !boundaryData_) fs::create_directories(dir);
     if (log_) host_.log() << "surfaces " << name_ << " write:\n";
     std::vector<std::vector<VtpArray>> vtpArrays(surfaces_.size());
     for (const auto& field : fields_) {
         const fv::volScalarField* sfld = scalarField(field);
         const fv::volVectorField* vfld = sfld ? nullptr : vectorField(field);
+        const auto st = host_.functionObjectSymmTensors.find(field);
+        const Host::HostSymmTensorField* tfld =
+            (sfld || vfld || st == host_.functionObjectSymmTensors.end()) ? nullptr : &st->second;
+        if (tfld) {
+            writeSymmTensor(field, *tfld, dir, P);
+            continue;
+        }
         if (!sfld && !vfld) {
             io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + field,
                                   "surfaces: field " + field + " not found");
@@ -1611,6 +1706,10 @@ void Surfaces::write() {
                 rows.assign(all.begin(), all.end());
             }
             if (!parallel::master()) continue;
+            if (boundaryData_) {
+                writeBoundaryData(s.name, field, rows, width, P);
+                continue;
+            }
             if (vtp_) {
                 VtpArray arr{field, nc, {}};
                 for (std::size_t i = 0; i < rows.size() / width; ++i) {

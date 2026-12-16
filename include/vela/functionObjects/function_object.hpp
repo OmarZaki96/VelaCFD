@@ -189,6 +189,13 @@ public:
     // FunctionObject::publish, emptied with the function-object list.
     std::map<std::string, const fv::volScalarField*> functionObjectScalars;
     std::map<std::string, const fv::volVectorField*> functionObjectVectors;
+    // Symmetric-tensor fields kept on the host (turbulenceFields R,
+    // devReff): internal and boundary values, 6 components (xx xy xz yy yz zz).
+    struct HostSymmTensorField {
+        const std::vector<double>* internal = nullptr;
+        const std::vector<double>* boundary = nullptr;
+    };
+    std::map<std::string, HostSymmTensorField> functionObjectSymmTensors;
     std::map<std::string, io::DimensionSet> functionObjectDimensions;
     // Clouds evolved by function objects (icoUncoupledKinematicCloud).
     std::vector<const lagrangian::KinematicCloud*> functionObjectClouds;

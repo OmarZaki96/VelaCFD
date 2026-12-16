@@ -954,7 +954,8 @@ setFunctions "$pm" '    mom { type momentum; libs ("libfieldFunctionObjects.so")
     ens2 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U); format binary; patches (inlet outlet); }
     ens3 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields ("(k|epsilon|omega)" "UN.*"); format ascii; }
     ens4 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U k UNear); nodeValues true; format ascii; }
-    ens5 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U); nodeValues true; format binary; patches (inlet "(upper|lower)Wall"); }'
+    ens5 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U); nodeValues true; format binary; patches (inlet "(upper|lower)Wall"); }
+    ens6 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U); format ascii; consecutive true; overwrite true; }'
 rm -rf "${pm}_vela" && cp -r "$pm" "${pm}_vela"
 (cd "$pm" && of simpleFoam -postProcess -time '1:' > log.postProcess 2>&1) || { echo "pitzDailyMod: failed"; exit 1; }
 echo "== pitzDaily limitFields, reference, momentum, randomise, columnAverage, ensightWrite (-postProcess)"
@@ -965,7 +966,7 @@ if "$BUILD/vela" -strict -postProcess -time '1:' -case "${pm}_vela" > "${pm}_vel
     python3 "$HERE/../solvers/compare_fields.py" "${pm}_vela/10" "$pm/10" 1e-9 p U k 'reference(p)' 'reference(U)' pr \
         'reference(k)' UL U:Transformed p:Transformed processorID pa:P_A pa:L_P surfaceDistance 'blendingFactor(k)' bU UNear pNear kN \
         streamFunction URandom kRandom 'ca1:columnAverage(p)' 'ca1:columnAverage(U)' 'ca2:columnAverage(k)' || fail=1
-    for d in ens1 ens2 ens3 ens4 ens5; do
+    for d in ens1 ens2 ens3 ens4 ens5 ens6; do
         echo "  ensightWrite $d:"
         python3 "$HERE/compare_ensight.py" "${pm}_vela/postProcessing/$d" "$pm/postProcessing/$d" 1e-6 || fail=1
     done
@@ -1943,6 +1944,57 @@ refineFOCase cavityRefineFO2 '
                lineM { type midPoint; axis y; start (0.0731 0.001 0.0287); end (0.0731 0.099 0.0287); }
                cloud1 { type cloud; axis xyz; points ((0.0213 0.0891 0.0517) (0.0791 0.0211 0.0333)); } ); }' \
     "U p mag(U) Ux Uy Uz grad(p) zeroGradient(p) zeroGradient(U) pf Uf2 interpolate(U) Pe"
+
+# --- surfaceMountedCube initChannel (boundaryFoam): surfaces written as
+# boundaryData (the timeVaryingMappedFixedValue input of fullCase) on the
+# cyclic inlet, with U and turbulenceFields' L, nuTilda and the symmetric
+# tensor R (its values on the coupled faces are the evaluated coupled values).
+c="$WORK/initChannel"
+rm -rf "$c" && cp -r "$TUT/incompressible/pimpleFoam/LES/surfaceMountedCube/initChannel" "$c" && chmod -R u+w "$c"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "initChannel: blockMesh failed"; exit 1; }
+fd -entry endTime -set 3 "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+tight "$c" U '"(k|epsilon|R|nuTilda)"'
+rm -rf "${c}_vela" "${c}_control" && cp -r "$c" "${c}_vela" && cp -r "$c" "${c}_control"
+python3 "$HERE/../solvers/perturb_nu.py" "${c}_control" 1.001
+(cd "$c" && of boundaryFoam > log.boundaryFoam 2>&1) || { echo "initChannel: boundaryFoam failed"; tail "$c/log.boundaryFoam"; exit 1; }
+echo "== initChannel boundaryData surfaces"
+cat > "$c/compare_bd.py" <<'PY2'
+import os, re, sys
+a, b = sys.argv[1], sys.argv[2]
+num = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+def values(p):
+    t = open(p).read()
+    return [float(x) for x in num.findall(t[t.index("("):])]
+root = "postProcessing/surfaces/inlet"
+ok = True
+files = sorted(os.path.relpath(os.path.join(d, f), f"{b}/{root}") for d, _, fs in os.walk(f"{b}/{root}") for f in fs)
+mine = sorted(os.path.relpath(os.path.join(d, f), f"{a}/{root}") for d, _, fs in os.walk(f"{a}/{root}") for f in fs)
+if files != mine or len(files) != 13:
+    print("  file lists differ:", mine, files); ok = False
+for f in files:
+    if not os.path.exists(f"{a}/{root}/{f}"): continue
+    va, vb = values(f"{a}/{root}/{f}"), values(f"{b}/{root}/{f}")
+    la, lb = open(f"{a}/{root}/{f}").read().splitlines(), open(f"{b}/{root}/{f}").read().splitlines()
+    scale = max(abs(x) for x in vb) or 1
+    d = max(abs(x - y) for x, y in zip(va, vb)) / scale if len(va) == len(vb) else float("inf")
+    same = len(la) == len(lb) and all(len(x.split()) == len(y.split()) for x, y in zip(la, lb))
+    ok = ok and same and d < 1e-9
+    print(f"  {f}: layout {'OK' if same else 'FAILED'}, max difference {d:.1e}")
+print("  boundaryData:", "OK" if ok else "FAILED")
+sys.exit(0 if ok else 1)
+PY2
+if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
+    python3 "$c/compare_bd.py" "${c}_vela" "$c" || fail=1
+    "$BUILD/vela" -strict -case "${c}_control" > "${c}_control/log.vela" 2>&1 || true
+    if python3 "$c/compare_bd.py" "${c}_control" "$c" > "${c}_control/compare.txt" 2>&1; then
+        echo "  must-fail control (nu x 1.001): PASSED the comparison"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+else
+    echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
+fi
 
 [ "$fail" = 0 ] && echo "All function-object comparisons passed." || echo "Some comparisons FAILED."
 exit "$fail"
