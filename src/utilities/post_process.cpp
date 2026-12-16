@@ -38,6 +38,7 @@
 #include "vela/fv/fv_context.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/mesh/fv_mesh.hpp"
@@ -446,12 +447,42 @@ std::vector<std::string> headedFiles(const fs::path& dir) {
             if (ext == "bak" || ext == "BAK" || ext == "old" || ext == "save") continue;
         }
         if (fieldClass(e.path().string()).empty()) continue;
-        if (name.size() > 3 && name.compare(name.size() - 3, 3, ".gz") == 0) name.resize(name.size() - 3);
+        // (OpenFOAM 13's readDir also takes the variants ".gz" and ".orig"
+        // off: p.orig is read as p.)
+        for (const char* v : {".gz", ".orig"}) {
+            const std::size_t n = std::char_traits<char>::length(v);
+            if (name.size() > n && name.compare(name.size() - n, n, v) == 0) {
+                name.resize(name.size() - n);
+                break;
+            }
+        }
         out.push_back(name);
     }
+    // readDir's names come from a HashSet filled in directory order (taken
+    // as sorted); the IOobjectList is then filled in its order.
     std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end()), out.end());
-    return out;
+    FoamHashOrder dirSet(128);
+    for (const std::string& n : out) dirSet.insert(n);
+    return dirSet.keys();
+}
+
+// OpenFOAM 13's polyBoundaryMesh::groupPatchIndices warning for each patch
+// whose name is also a patch group (constraint patches are in the group of
+// their type: a patch "empty" of type empty).
+void patchGroupClashWarnings(const io::Case& c) {
+    const std::vector<io::PatchInfo> patches = io::readBoundary(io::polyMeshDir(c.dir(), c.region()));
+    std::set<std::string> groups;
+    for (const io::PatchInfo& p : patches) groups.insert(p.groups.begin(), p.groups.end());
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        if (!groups.count(patches[i].name)) continue;
+        std::cout << "--> FOAM Warning : \n"
+                     "    From function const Foam::HashTable<Foam::List<int>, Foam::word>& "
+                     "Foam::polyBoundaryMesh::groupPatchIndices() const\n"
+                     "    in file meshes/polyMesh/polyBoundaryMesh/polyBoundaryMesh.C at line 506\n"
+                     "    Removing patchGroup '"
+                  << patches[i].name << "' which clashes with patch " << i << " of the same name.\n";
+    }
 }
 
 const std::vector<std::string>& classOrder() {
@@ -683,6 +714,7 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
         };
         checkNotices();
 
+        bool groupsChecked = false;
         for (std::size_t i = 0; i < times.size(); ++i) {
             const io::TimeDir& t = times[i];
             host.setTime(t, static_cast<long long>(i));
@@ -697,6 +729,13 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
                     cls = c;
                 }
                 std::cout << ' ' << name;
+                if (foundation && !groupsChecked) {
+                    // Reading the first field builds OpenFOAM 13's patch
+                    // group table, which drops (and warns about) a group
+                    // named as a patch.
+                    groupsChecked = true;
+                    patchGroupClashWarnings(host.caseRef());
+                }
                 host.load(name, c);
             }
             if (!cls.empty()) std::cout << "\n";
