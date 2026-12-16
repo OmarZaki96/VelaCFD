@@ -98,7 +98,8 @@ TriSurfaceData mergeStl(const std::vector<std::array<D3, 3>>& tris, std::vector<
 
 }  // namespace
 
-TriSurfaceData readObjSurface(const std::string& text, const std::string& file, const char* kTool) {
+TriSurfaceData readObjSurface(const std::string& text, const std::string& file, const char* kTool, bool longDouble,
+                              bool sortByRegion) {
     TriSurfaceData s;
     std::map<std::string, int> names;
     int cur = -1;
@@ -113,9 +114,8 @@ TriSurfaceData readObjSurface(const std::string& text, const std::string& file, 
             for (int k = 0; k < 3; ++k) {
                 const char* b = t[static_cast<std::size_t>(k) + 1].c_str();
                 char* end = nullptr;
-                const long double v = std::strtold(b, &end);
+                c[k] = longDouble ? static_cast<double>(std::strtold(b, &end)) : std::strtod(b, &end);
                 if (end == b || *end != '\0') io::refuse(kTool, file + ": cannot read vertex coordinate " + b);
-                c[k] = static_cast<double>(v);
             }
             s.points.push_back({c[0], c[1], c[2]});
         } else if (t[0] == "g") {
@@ -158,6 +158,7 @@ TriSurfaceData readObjSurface(const std::string& text, const std::string& file, 
             io::refuse(kTool, file + ": OBJ record '" + t[0] + "' is not supported");
         }
     }
+    if (!sortByRegion) return s;
     // Faces stably sorted by region.
     std::vector<std::size_t> order(s.faces.size());
     for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;

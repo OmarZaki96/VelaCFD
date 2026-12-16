@@ -595,6 +595,7 @@ void printHelp() {
               << "  refineMesh       split cells of a cellSet in chosen directions (system/refineMeshDict)\n"
               << "  setAlphaField    set a volume fraction from a plane, sphere, cylinder or sine wave\n"
               << "  surfaceFeatureExtract  feature edges of surfaces (system/surfaceFeatureExtractDict)\n"
+              << "  surfaceFeatures  feature edges of surfaces (OpenFOAM 13 system/surfaceFeaturesDict)\n"
               << "  surfaceRefineRedGreen  split every triangle of a surface into four\n"
               << "  surfaceTransformPoints translate, rotate and scale the points of a surface\n"
               << "  foamDictionary   print, query and change entries of a dictionary file\n"
@@ -1127,6 +1128,8 @@ int main(int argc, char** argv) {
         return utilities::runSplitBaffles(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceFeatureExtract")
         return utilities::runSurfaceFeatureExtract(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceFeatures")
+        return utilities::runSurfaceFeatures(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "setAlphaField")
         return utilities::runSetAlphaField(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "snappyRefineMesh")

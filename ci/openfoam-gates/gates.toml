@@ -303,6 +303,13 @@ script = "tests/utilities/create_zones_validation.sh"
 estimate = 2
 
 [[gate]]
+name = "surfaceFeatures"
+title = "surfaceFeatures (OpenFOAM 13) against stored OpenFOAM 13 feature edge files"
+shard = "utilities"
+script = "tests/utilities/surface_features_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "postprocessingUtilities"
 title = "Post-processing and miscellaneous utilities (profilingSummary, foamHelp, smapToFoam, engineCompRatio, noise, foamToTetDualMesh) validation against OpenFOAM"
 shard = "utilities"

@@ -50,6 +50,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -126,8 +127,8 @@ Surface fromData(TriSurfaceData d) {
     s.regionNames = std::move(d.regionNames);
     return s;
 }
-Surface readObj(const std::string& text, const std::string& file) {
-    return fromData(readObjSurface(text, file, kTool));
+Surface readObj(const std::string& text, const std::string& file, bool foundation = false) {
+    return fromData(readObjSurface(text, file, kTool, !foundation, !foundation));
 }
 Surface readStl(const std::string& raw, const std::string& file) { return fromData(readStlSurface(raw, file, kTool)); }
 
@@ -239,6 +240,12 @@ struct Options {
     double minLen = 0;
     std::vector<std::string> baffles;
     bool writeObj = false;
+    // Two-normal edges are flat when the normals' dot product is above
+    // this: cos(0.1 degrees) in v1912, cos(0.1) (radians) in OpenFOAM 13.
+    double cosFlat = std::cos(0.1 * kPi / 180.0);
+    // OpenFOAM 13: the feature edges in surface edge order before they are
+    // grouped by type (v1912: region, external, internal blocks).
+    bool edgeOrder = false;
 };
 
 D3 readVec(io::TokenStream& ts) {
@@ -389,7 +396,7 @@ void processSurface(const Surface& surf, const Options& opt, const std::string& 
         c[f] = (1.0 / 3.0) * (a + b + cc);
     }
     const double cosA = std::cos((180.0 - opt.includedAngle) * kPi / 180.0);
-    const double cosFlat = std::cos(0.1 * kPi / 180.0);
+    const double cosFlat = opt.cosFlat;
 
     std::vector<int> region, open, ext, inte;
     std::vector<int> typ(edges.size(), -1);
@@ -426,7 +433,9 @@ void processSurface(const Surface& surf, const Options& opt, const std::string& 
         }
         if (d < cosA) {
             (dd < 0 ? ext : inte).push_back(ie);
-            typ[e] = t;
+            // (A feature edge flatter than the tolerance is classified
+            // flat too: only reachable with includedAngle near 180.)
+            typ[e] = d > cosFlat ? kFlat : t;
         }
     }
     region.insert(region.end(), open.begin(), open.end());
@@ -576,6 +585,7 @@ void processSurface(const Surface& surf, const Options& opt, const std::string& 
             }
         }
     }
+    if (opt.edgeOrder) std::sort(init.begin(), init.end());
     std::vector<int> fin;
     for (int t = 0; t < 5; ++t)
         for (int e : init)
@@ -742,7 +752,39 @@ void processSurface(const Surface& surf, const Options& opt, const std::string& 
 
 // ---- writing -----------------------------------------------------------------
 
-void writeObjFiles(const fs::path& dir, const std::string& name, const Result& R, int prec) {
+// The data of an extendedFeatureEdgeMesh file (after its header).
+std::string extendedBody(const Result& R, const Fmt& fmt) {
+    std::string s;
+    const int nf = R.nConvex + R.nConcave + R.nMixed;
+    s += "\n// points\n" + pointList(R.points, fmt);
+    s += "\n// edges\n" + edgeList(R.edges, fmt);
+    s += "\n// concaveStart mixedStart nonFeatureStart\n" + std::to_string(R.nConvex) + " " +
+         std::to_string(R.nConvex + R.nConcave) + " " + std::to_string(nf);
+    int acc = R.nType[0];
+    s += "\n// internalStart flatStart openStart multipleStart\n" + std::to_string(acc);
+    for (int t = 1; t < 4; ++t) {
+        acc += R.nType[static_cast<std::size_t>(t)];
+        s += " " + std::to_string(acc);
+    }
+    s += "\n// normals\n" + pointList(R.normals, fmt);
+    s += "\n// normal volume types\n" + enumList(R.normalVolumeType);
+    s += "\n// normalDirections\n" + labelListList(R.normalDirections, fmt);
+    s += "\n// edgeNormals\n" + labelListList(R.edgeNormals, fmt);
+    s += "\n// featurePointNormals\n" + labelListList(R.featurePointNormals, fmt);
+    s += "\n// featurePointEdges\n" + labelListList(R.featurePointEdges, fmt);
+    s += "\n// regionEdges\n" + labelList(R.regionEdges, fmt);
+    return s;
+}
+
+// The data of a featureEdgeMesh (.eMesh) file, footer included.
+std::string eMeshBody(const Result& R, const Fmt& fmt) {
+    std::string s = "\n\n// points:\n" + pointList(R.points, fmt);
+    s += "\n\n// edges:\n" + edgeList(R.edges, fmt);
+    s += "\n// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //\n";
+    return s;
+}
+
+void writeObjFiles(const fs::path& dir, const std::string& name, const Result& R, int prec, bool all = true) {
     auto v = [&](D3 p) { return "v " + num(p.x, prec) + " " + num(p.y, prec) + " " + num(p.z, prec) + "\n"; };
     {
         std::string s = "# Wavefront OBJ file written " + isoNow() + "\no " + name + "_edgeMesh\n\n";
@@ -755,6 +797,7 @@ void writeObjFiles(const fs::path& dir, const std::string& name, const Result& R
         s += "# </edges>\n";
         writeText(dir / (name + "_edgeMesh.obj"), s);
     }
+    if (!all) return;  // OpenFOAM 13 without verboseObj: the edge mesh only
     auto pts = [&](const std::string& tag, int from, int to) {
         std::string s;
         for (int i = from; i < to; ++i) s += v(R.points[static_cast<std::size_t>(i)]);
@@ -959,24 +1002,7 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
             {
                 const std::string obj = name + ".extendedFeatureEdgeMesh";
                 std::string s = header("extendedFeatureEdgeMesh", "constant/extendedFeatureEdgeMesh", obj, wo);
-                const int nf = R.nConvex + R.nConcave + R.nMixed;
-                s += "\n// points\n" + pointList(R.points, fmt);
-                s += "\n// edges\n" + edgeList(R.edges, fmt);
-                s += "\n// concaveStart mixedStart nonFeatureStart\n" + std::to_string(R.nConvex) + " " +
-                     std::to_string(R.nConvex + R.nConcave) + " " + std::to_string(nf);
-                int acc = R.nType[0];
-                s += "\n// internalStart flatStart openStart multipleStart\n" + std::to_string(acc);
-                for (int t = 1; t < 4; ++t) {
-                    acc += R.nType[static_cast<std::size_t>(t)];
-                    s += " " + std::to_string(acc);
-                }
-                s += "\n// normals\n" + pointList(R.normals, fmt);
-                s += "\n// normal volume types\n" + enumList(R.normalVolumeType);
-                s += "\n// normalDirections\n" + labelListList(R.normalDirections, fmt);
-                s += "\n// edgeNormals\n" + labelListList(R.edgeNormals, fmt);
-                s += "\n// featurePointNormals\n" + labelListList(R.featurePointNormals, fmt);
-                s += "\n// featurePointEdges\n" + labelListList(R.featurePointEdges, fmt);
-                s += "\n// regionEdges\n" + labelList(R.regionEdges, fmt);
+                s += extendedBody(R, fmt);
                 s += "\n" + io::fileFooter();
                 std::cout << "Writing extendedFeatureEdgeMesh to \""
                           << fs::absolute(extDir / obj).lexically_normal().string() << "\"\n";
@@ -986,9 +1012,7 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
             {
                 const std::string obj = name + ".eMesh";
                 std::string s = header("featureEdgeMesh", "constant/triSurface", obj, wo);
-                s += "\n\n// points:\n" + pointList(R.points, fmt);
-                s += "\n\n// edges:\n" + edgeList(R.edges, fmt);
-                s += "\n// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //\n";
+                s += eMeshBody(R, fmt);
                 s += io::fileFooter();
                 const fs::path p = root / "constant" / "triSurface" / obj;
                 std::cout << "\nWriting featureEdgeMesh to \"" << fs::absolute(p).lexically_normal().string()
@@ -999,6 +1023,205 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
         std::cout << "End\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela surfaceFeatureExtract):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+    return 0;
+}
+
+// OpenFOAM 13's surfaceFeatures (system/surfaceFeaturesDict): the same
+// extraction as surfaceFeatureExtract with OpenFOAM 13's dictionary,
+// surface directory (constant/geometry), log, flat-edge tolerance
+// (cos(0.1) with 0.1 in radians) and writeObj output (the edge mesh only).
+int runSurfaceFeatures(const std::vector<std::string>& args) {
+    constexpr const char* kTool13 = "surfaceFeatures";
+    std::string caseDir = ".";
+    const auto cpu0 = std::clock();
+    const auto wall0 = std::chrono::steady_clock::now();
+    try {
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            const std::string& s = args[i];
+            const bool more = i + 1 < args.size();
+            if (s == "-case" && more) {
+                caseDir = args[++i];
+            } else if (s == "-help" || s == "-h" || s == "--help") {
+                std::cout << "Usage: vela surfaceFeatures [-case <dir>]\n"
+                             "Extract feature edges of the surfaces in system/surfaceFeaturesDict,\n"
+                             "as OpenFOAM 13's surfaceFeatures does.\n";
+                return 0;
+            } else if (!s.empty() && s[0] == '-') {
+                io::refuse(kTool13, s + " is not supported yet");
+            } else {
+                throw std::runtime_error("unexpected argument " + s + " (vela surfaceFeatures -help)");
+            }
+        }
+        const fs::path root(caseDir);
+        io::ControlDict control;
+        try {
+            control = io::readControlDict(caseDir);
+        } catch (const std::exception& e) {
+            io::refuse(kTool13, std::string("cannot read the controlDict as OpenFOAM does: ") + e.what());
+        }
+        const io::WriteOptions wo = control.writeOptions();
+        if (wo.compress) io::refuse(kTool13, "writeCompression on is not supported yet");
+        Fmt fmt;
+        fmt.binary = wo.binary;
+        fmt.precision = wo.precision > 0 ? wo.precision : 6;
+        // OpenFOAM 13's Info stream takes the writePrecision.
+        const int infoPrec = fmt.precision;
+        std::cout << "Create time\n\nReading \"surfaceFeaturesDict\"\n\n";
+        io::ParseOptions po;
+        po.caseDir = caseDir;
+        const io::Dictionary dict = io::readDictionary((root / "system" / "surfaceFeaturesDict").string(), po);
+
+        // One set of settings at the top level, or one per sub-dictionary.
+        std::vector<const io::Dictionary*> sets;
+        if (dict.found("surfaces")) {
+            sets.push_back(&dict);
+        } else {
+            for (const io::Entry* entry : dict.entries())
+                if (entry->isDict() && entry->keyword() != "FoamFile") sets.push_back(&entry->dict());
+        }
+        for (const io::Dictionary* dp : sets) {
+            const io::Dictionary& d = *dp;
+            Options opt;
+            opt.cosFlat = std::cos(0.1);
+            opt.includedAngle = d.get<double>("includedAngle");
+            if (d.getOrDefault<bool>("geometricTestOnly", false))
+                io::refuse(kTool13, "geometricTestOnly yes is not supported yet");
+            for (const char* k : {"closeness", "curvature", "featureProximity"})
+                if (d.found(k)) io::refuse(kTool13, std::string(k) + " is not supported yet");
+            for (const char* k : {"writeVTK", "verboseObj"})
+                if (d.getOrDefault<bool>(k, false)) io::refuse(kTool13, std::string(k) + " yes is not supported yet");
+            for (const char* k : {"addFeatures", "baffles", "scale", "files", "extractionMethod"})
+                if (d.found(k)) io::refuse(kTool13, std::string(k) + " is not supported yet");
+            if (const io::Dictionary* sub = d.findDict("subsetFeatures")) {
+                opt.nonManifoldEdges = sub->getOrDefault<bool>("nonManifoldEdges", true);
+                opt.openEdges = sub->getOrDefault<bool>("openEdges", true);
+                if (!opt.nonManifoldEdges || !opt.openEdges)
+                    io::refuse(kTool13, "subsetFeatures removing edges is not supported yet");
+                for (const char* k : {"insideBox", "outsideBox", "plane"})
+                    if (sub->found(k))
+                        io::refuse(kTool13, std::string("subsetFeatures ") + k + " is not supported yet");
+            }
+            const io::Dictionary* trim = d.findDict("trimFeatures");
+            if (trim) {
+                opt.minElem = trim->getOrDefault<std::int32_t>("minElem", 0);
+                opt.minLen = trim->getOrDefault<double>("minLen", 0.0);
+            }
+            opt.writeObj = d.getOrDefault<bool>("writeObj", false);
+
+            for (const std::string& key : d.get<std::vector<std::string>>("surfaces")) {
+                const std::size_t dot = key.rfind('.');
+                if (dot == std::string::npos || dot == 0)
+                    io::refuse(kTool13, key + ": surface name without a file extension");
+                const std::string ext = lower(key.substr(dot + 1));
+                if (ext != "stl" && ext != "obj")
+                    io::refuse(kTool13, key + ": surface format ." + ext + " is not supported yet");
+                const std::string name = key.substr(0, dot);
+                fs::path file = root / "constant" / "geometry" / key;
+                std::error_code ec;
+                if (!fs::exists(file, ec) && fs::exists(fs::path(file.string() + ".gz"), ec))
+                    file = fs::path(file.string() + ".gz");
+                if (!fs::exists(file, ec)) io::refuse(kTool13, "missing surface constant/geometry/" + key);
+                std::cout << "Surface            : \"" << key << "\"\n\n\n"
+                          << "Feature line extraction is only valid on closed manifold surfaces.\n";
+                const std::string raw = io::readFileContents(file.string());
+                const Surface surf = ext == "obj" ? readObj(raw, key, true) : readStl(raw, key);
+                auto bbox = [infoPrec](const std::vector<D3>& pts, const std::vector<char>* use) {
+                    D3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+                    for (std::size_t i = 0; i < pts.size(); ++i) {
+                        if (use && !(*use)[i]) continue;
+                        const D3& q = pts[i];
+                        lo = {std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z)};
+                        hi = {std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z)};
+                    }
+                    if (lo.x > hi.x) lo = hi = D3{};  // empty: OpenFOAM 13 prints zeros
+                    std::ostringstream st;
+                    st << std::setprecision(infoPrec) << "(" << lo.x << ' ' << lo.y << ' ' << lo.z << ") (" << hi.x
+                       << ' ' << hi.y << ' ' << hi.z << ")";
+                    return st.str();
+                };
+                {
+                    std::vector<char> used(surf.points.size(), 0);
+                    std::size_t nUsed = 0;
+                    for (const auto& f : surf.faces)
+                        for (int v : f)
+                            if (!used[static_cast<std::size_t>(v)]) {
+                                used[static_cast<std::size_t>(v)] = 1;
+                                ++nUsed;
+                            }
+                    std::cout << "Statistics:\nTriangles    : " << surf.faces.size() << "\nVertices     : " << nUsed
+                              << "\nBounding Box : " << bbox(surf.points, &used) << "\n\n\n";
+                }
+                {
+                    std::ostringstream st;
+                    st << std::setprecision(infoPrec) << "Constructing feature set from included angle "
+                       << opt.includedAngle * (kPi / 180.0)
+                       << "\nSelecting edges purely based on geometric tests: no\n";
+                    if (trim && (opt.minElem > 0 || opt.minLen > 0))
+                        st << "Removing features of length < "
+                           << (trim->found("minLen") ? opt.minLen : -1.0 / std::numeric_limits<double>::epsilon())
+                           << "\nRemoving features with number of edges < " << opt.minElem << "\n";
+                    std::cout << st.str();
+                }
+                Result R;
+                processSurface(surf, opt, key, R);
+                auto row = [](const char* label, long v) {
+                    std::ostringstream st;
+                    st << "    " << label << ":" << std::setw(9) << v << "\n";
+                    return st.str();
+                };
+                std::cout << "\nInitial feature set:\n    feature points : " << R.nInitPoints
+                          << "\n    feature edges  : " << R.nInitRegion + R.nInitExternal + R.nInitInternal
+                          << "\n    of which\n        region edges   : " << R.nInitRegion
+                          << "\n        external edges : " << R.nInitExternal
+                          << "\n        internal edges : " << R.nInitInternal
+                          << "\n\n\nFinal feature set:\npoints      : " << R.points.size()
+                          << "\nedges       : " << R.edges.size() << "\nboundingBox : " << bbox(R.points, nullptr)
+                          << "\npoint classification :\n"
+                          << row("convex feature points          ", R.nConvex)
+                          << row("concave feature points         ", R.nConcave)
+                          << row("mixed feature points           ", R.nMixed)
+                          << row("other (non-feature) points     ",
+                                 static_cast<long>(R.points.size()) - (R.nConvex + R.nConcave + R.nMixed))
+                          << "edge classification :\n"
+                          << row("external (convex angle) edges  ", R.nType[0])
+                          << row("internal (concave angle) edges ", R.nType[1])
+                          << row("flat region edges              ", R.nType[2])
+                          << row("open edges                     ", R.nType[3])
+                          << row("multiply connected edges       ", R.nType[4]) << "\n";
+
+                const fs::path extDir = root / "constant" / "extendedFeatureEdgeMesh";
+                fs::create_directories(extDir);
+                {
+                    const std::string obj = name + ".extendedFeatureEdgeMesh";
+                    std::string s = header("extendedFeatureEdgeMesh", "constant/extendedFeatureEdgeMesh", obj, wo);
+                    s += extendedBody(R, fmt);
+                    s += "\n" + io::fileFooter();
+                    std::cout << "Writing extendedFeatureEdgeMesh to \"constant/extendedFeatureEdgeMesh/" << obj
+                              << "\"\n\n";
+                    writeText(extDir / obj, s);
+                }
+                if (opt.writeObj) {
+                    std::cout << "Writing extendedEdgeMesh components to \""
+                              << fs::absolute(extDir / name).lexically_normal().string() << "\"\n\n";
+                    writeObjFiles(extDir, name, R, fmt.precision, false);
+                }
+                {
+                    const std::string obj = name + ".eMesh";
+                    std::string s = header("featureEdgeMesh", "constant/geometry", obj, wo);
+                    s += eMeshBody(R, fmt);
+                    s += io::fileFooter();
+                    std::cout << "Writing featureEdgeMesh to \"constant/geometry/" << obj << "\"\n\n";
+                    writeText(root / "constant" / "geometry" / obj, s);
+                }
+            }
+        }
+        const double cpu = static_cast<double>(std::clock() - cpu0) / CLOCKS_PER_SEC;
+        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
+        std::cout << "ExecutionTime = " << cpu << " s  ClockTime = " << std::llround(wall) << " s\n\nEnd\n\n";
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela surfaceFeatures):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
     }
     return 0;

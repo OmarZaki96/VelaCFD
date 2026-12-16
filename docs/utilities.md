@@ -40,6 +40,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela refineMesh` | refineMesh | done (global coordinates; not hexRef8 three-direction refinement) |
 | `vela setAlphaField` | setAlphaField | done (planar cut faces) |
 | `vela surfaceFeatureExtract` | surfaceFeatureExtract | done (extractFromSurface; triangulated STL and OBJ) |
+| `vela surfaceFeatures` | surfaceFeatures (OpenFOAM 13) | done (STL and OBJ; not geometricTestOnly, closeness, VTK) |
 | `vela surfaceRefineRedGreen` | surfaceRefineRedGreen | done (OBJ/STL in; OBJ, STL, STLB, VTK out) |
 | `vela foamListTimes` | foamListTimes | done (uncollated cases) |
 | `vela foamListRegions` | foamListRegions | done |
@@ -2762,6 +2763,46 @@ trimFeatures on flat grids), then replays every tutorial Allrun that calls
 surfaceFeatureExtract. The outputs must agree byte for byte after their
 headers (OBJ files after their date line). A must-fail control uses
 another included angle.
+
+## surfaceFeatures
+
+```bash
+vela surfaceFeatures [-case <dir>]
+```
+
+OpenFOAM 13's surfaceFeatures: the feature edges of the surfaces listed in
+`system/surfaceFeaturesDict` (`surfaces (...)` with its settings at the top
+level, or in each sub-dictionary; `#includeEtc` files are found through
+`FOAM_ETC` or `WM_PROJECT_DIR`). The extraction is surfaceFeatureExtract's
+(above), with OpenFOAM 13's differences:
+
+- surfaces are read from `constant/geometry`; OBJ coordinates are read
+  straight to double and the faces keep their file order (not grouped by
+  group);
+- an edge is flat when the dot product of its two normals is above
+  cos(0.1) (0.1 radians, about 5.7 degrees; v1912: 0.1 degrees), for
+  geometric features as well as region edges;
+- `writeObj` writes only `<name>_edgeMesh.obj`;
+- the `.eMesh` goes to `constant/geometry`; the log prints the included
+  angle in radians and the final set as OpenFOAM 13 does, with numbers at
+  writePrecision; the trimFeatures lines only when minElem or minLen is
+  above zero.
+
+Not supported yet: `geometricTestOnly`, `closeness`, `curvature`,
+`featureProximity`, `writeVTK`, `verboseObj`, subsets that remove edges
+(`openEdges no`, `nonManifoldEdges no`, boxes, plane), `baffles`, and
+surface formats other than STL and OBJ.
+
+### Validation
+
+`tests/utilities/surface_features_validation.sh` (gate `surfaceFeatures`)
+runs the synthetic cases of make_feature_surfaces.py in OpenFOAM 13 form
+(`--of13`, plus strips folded around the flat tolerance) and compares every
+output file and the log with stored OpenFOAM 13 output; a must-fail control
+changes a trim length. All eleven OpenFOAM 13 tutorials whose surfaces ship
+with OpenFOAM and whose options are supported give identical files and
+logs (motorBikeSteady and pipe are refused, planingHullW3's surface is not
+distributed).
 
 ## foamListTimes and foamListRegions
 
