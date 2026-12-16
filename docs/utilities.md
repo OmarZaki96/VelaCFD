@@ -3322,8 +3322,8 @@ with faceZones that have no master/slave patches (zones already in the mesh), or
 symmetryPlane, layers on coupled patches or with a shrinker other than
 the medial-axis one and `displacementMotionSolver` with `displacementLaplacian`
 (uniform, inverseDistance or quadratic diffusivity, PCG solver), meshes
-already refined, coupled patches other than rotational `cyclic`/`cyclicSlip` pairs, layers on meshes with
-cyclic patches and explicit feature snapping across them, refinement that reaches a cell that is not a hexahedron (OpenFOAM aborts there), leak paths in a
+already refined, coupled patches other than rotational `cyclic`/`cyclicSlip` pairs, layers on patches that
+touch cyclic patches, explicit feature snapping across cyclics, layers on faceZones of type baffle, refinement that reaches a cell that is not a hexahedron (OpenFOAM aborts there), leak paths in a
 `setFormat` other than `vtk` (the default) or `ensight`, and the debug flags.
 
 Rotational cyclic and cyclicSlip patch pairs are castellated as OpenFOAM
@@ -3334,7 +3334,9 @@ snapping or none) works across them too: the pair's points are
 synchronised as OpenFOAM's coupled point data (patch smoothing, nearest
 surface, feature attraction, displacement smoothing and the mesh
 quality checks with the partner cell across the pair), and cyclicSlip
-points slip along their patch. A `locationsOutsideMesh` point in a
+points slip along their patch. Layers work on such meshes when the
+layered patches stay away from the cyclic pair: the medial-axis walk,
+normal smoothing and mesh shrinking cross the pair as OpenFOAM's do. A `locationsOutsideMesh` point in a
 kept region stops the run as OpenFOAM does, after writing the
 shortestPathSet leak path (tracks; cells found with the
 cell-tetrahedra search) to
@@ -3402,7 +3404,8 @@ sphere's radius; iglooWithFridges (displacementMotionSolver shrinker) must be re
 turbineSiting runs as its Allrun calls it (serially, with
 `-decomposeParDict`). annularCombustorTurbine after its cyclic createPatch step castellates
 across the rotational cyclicSlip pair (snap off), runs the tutorial's
-own snapping identically (mesh and log; adding layers must be
+own snapping identically (mesh and log), also with its blade layers
+switched on (layers on walls, which touch the cyclics, must be
 refused), and motorBike_leakDetection (serial; ensight with and without
 `-overwrite`, and the default vtk) must stop with the same message and
 byte-identical leak path files.

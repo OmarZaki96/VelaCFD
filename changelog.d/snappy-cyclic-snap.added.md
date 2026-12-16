@@ -1,4 +1,6 @@
-- `vela snappyHexMesh`: snapping across rotational `cyclic` and
-  `cyclicSlip` patch pairs (implicit feature snapping), identical to
-  OpenFOAM v1912 on the XiDyMFoam annularCombustorTurbine tutorial.
-  Layers and explicit feature snapping on such meshes are still refused.
+- `vela snappyHexMesh`: snapping (implicit feature snapping) and layers
+  across rotational `cyclic` and `cyclicSlip` patch pairs, identical to
+  OpenFOAM v1912 on the XiDyMFoam annularCombustorTurbine tutorial (also
+  with its blade layers on). Layers on faceZones of type baffle are
+  accepted when neither side gets layers. Layers on patches that touch the
+  cyclics, and explicit feature snapping across them, are still refused.

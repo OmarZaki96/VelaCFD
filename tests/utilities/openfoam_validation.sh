@@ -11131,9 +11131,11 @@ PYEOF
         (cd "$S/annularct" && blockMesh >log.blockMesh 2>&1)
         shm_pair snappyHexMesh_annularExistingPatches "$S/annularct" -overwrite
         # Its real order: createPatch makes the rotational cyclicSlip pair
-        # first. Castellation across the cyclics (snap false), then the
-        # tutorial itself (implicit feature snapping across the cyclicSlip
-        # pair); layers across cyclics are still refused.
+        # first. Castellation across the cyclics (snap false), the tutorial
+        # itself (implicit feature snapping across the cyclicSlip pair), and
+        # with its blade layers switched on (medial-axis shrinking across the
+        # pair, rotating zone kept as baffles). Layers on walls, which touch
+        # the cyclics, must be refused.
         cp -r "$ACT" "$S/annularcyc" && chmod -R u+w "$S/annularcyc"
         (cd "$S/annularcyc" && blockMesh >log.blockMesh 2>&1 &&
             createPatch -dict system/createPatchDict.cyclic -overwrite >log.createPatch 2>&1)
@@ -11141,13 +11143,17 @@ PYEOF
         sed -i 's/^snap .*/snap false;/' "$S/annularcyc/system/snappyHexMeshDict"
         shm_pair snappyHexMesh_annularCyclic "$S/annularcyc" -overwrite
         cp -r "$S/annularcycsnap" "$S/annularcyclayers"
+        cp -r "$S/annularcycsnap" "$S/annularcycwalls"
         shm_pair snappyHexMesh_annularCyclicSnap "$S/annularcycsnap" -overwrite
-        sed -i 's/^addLayers .*/addLayers true;/' "$S/annularcyclayers/system/snappyHexMeshDict"
-        if (cd "$S/annularcyclayers" && "$BUILD/vela" snappyHexMesh -overwrite >log.shm 2>&1); then
+        sed -i 's/^addLayers .*/addLayers true;/' "$S/annularcyclayers/system/snappyHexMeshDict" \
+            "$S/annularcycwalls/system/snappyHexMeshDict"
+        shm_pair snappyHexMesh_annularCyclicLayers "$S/annularcyclayers" -overwrite
+        sed -i 's/^\(\s*\)"blade."$/\1"(blade.|walls)"/' "$S/annularcycwalls/system/snappyHexMeshDict"
+        if (cd "$S/annularcycwalls" && "$BUILD/vela" snappyHexMesh -overwrite >log.shm 2>&1); then
             echo "FAIL snappyHexMesh_cyclicLayersRefused: vela ran"; fail=1
-        elif grep -q "adding layers to meshes with cyclic patches" "$S/annularcyclayers/log.shm"; then
+        elif grep -q "layers on patches that touch cyclic patches" "$S/annularcycwalls/log.shm"; then
             echo "ok   snappyHexMesh_cyclicLayersRefused"
-        else echo "FAIL snappyHexMesh_cyclicLayersRefused: $(tail -1 "$S/annularcyclayers/log.shm")"; fail=1; fi
+        else echo "FAIL snappyHexMesh_cyclicLayersRefused: $(tail -1 "$S/annularcycwalls/log.shm")"; fail=1; fi
     fi
     # turbineSiting (simpleFoam) as its Allrun calls it, run serially:
     # -decomposeParDict is read only in parallel runs.

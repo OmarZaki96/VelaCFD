@@ -362,7 +362,16 @@ struct PointCoupling {
     // second halves are the slaves.
     std::unordered_map<std::uint64_t, std::uint64_t> edgePartner;
     std::unordered_map<std::uint64_t, char> edgeIsSlave;
+    // PointEdgeWave::handleCyclicPatches: per cyclic patch (index order)
+    // its points in patch-local order and its own forwardT (receiving the
+    // partner's info).
+    struct WavePatch {
+        std::vector<label> points;
+        std::array<double, 9> T;
+    };
+    std::vector<WavePatch> wave;
     bool empty() const { return pairs.empty(); }
+    bool isMasterPoint(label q) const { return !slave[static_cast<std::size_t>(q)]; }
     static std::uint64_t key(label a, label b) {
         if (a > b) std::swap(a, b);
         return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(a)) << 32) | static_cast<std::uint32_t>(b);
@@ -2661,6 +2670,13 @@ struct MeshEdges {
     std::vector<std::pair<label, label> > edges;
     std::vector<std::vector<label> > pointEdges;
     std::unordered_map<std::uint64_t, label> index;
+    // Rotational cyclic coupling of the mesh (null: none).
+    const PointCoupling* cpl = nullptr;
+    bool coupled() const { return cpl && !cpl->empty(); }
+    // syncTools::getMasterEdges: not the second half's copy of a coupled edge.
+    bool isMasterEdge(std::size_t e) const {
+        return !coupled() || !cpl->isSlaveEdge(edges[e].first, edges[e].second);
+    }
 };
 
 MeshEdges meshEdgesOf(const PolyMesh& m) {
@@ -3390,6 +3406,37 @@ label pointEdgeWave(const PolyMesh& m, const MeshEdges& me, const std::vector<la
             changedP.push_back(seeds[i]);
         }
     }
+    // handleCyclicPatches: the partner's changed points, origin moved
+    // across (leaveDomain, forwardT, enterDomain), vector data rotated.
+    auto handleCyclic = [&]() {
+        if (!me.coupled()) return;
+        for (const PointCoupling::WavePatch& wp : me.cpl->wave) {
+            std::vector<std::pair<label, PointDataInfo<D> > > recv;
+            for (const label x : wp.points) {
+                const label y = me.cpl->partner[static_cast<std::size_t>(x)];
+                if (y < 0 || !chP[static_cast<std::size_t>(y)]) continue;
+                PointDataInfo<D> info = pInfo[static_cast<std::size_t>(y)];
+                const Vec3& py = m.points[static_cast<std::size_t>(y)];
+                const Vec3& px = m.points[static_cast<std::size_t>(x)];
+                const Vec3 o1{info.o.x - py.x, info.o.y - py.y, info.o.z - py.z};
+                const Vec3 o2 = PointCoupling::mul(wp.T, o1);
+                info.o = Vec3{o2.x + px.x, o2.y + px.y, o2.z + px.z};
+                if constexpr (std::is_same_v<D, Vec3>) info.data = PointCoupling::mul(wp.T, info.data);
+                recv.emplace_back(x, info);
+            }
+            for (const auto& [x, info] : recv) {
+                PointDataInfo<D>& pi = pInfo[static_cast<std::size_t>(x)];
+                if (pi.same(info)) continue;
+                const bool wasValid = pi.valid();
+                if (pi.update(m.points[static_cast<std::size_t>(x)], info) && !chP[static_cast<std::size_t>(x)]) {
+                    chP[static_cast<std::size_t>(x)] = 1;
+                    changedP.push_back(x);
+                }
+                if (!wasValid && pi.valid()) --nUnvisited;
+            }
+        }
+    };
+    handleCyclic();
     for (label iter = 0; iter < maxIter; ++iter) {
         for (label q : changedP) {
             const PointDataInfo<D> info = pInfo[static_cast<std::size_t>(q)];
@@ -3423,6 +3470,7 @@ label pointEdgeWave(const PolyMesh& m, const MeshEdges& me, const std::vector<la
             chE[static_cast<std::size_t>(e)] = 0;
         }
         changedE.clear();
+        handleCyclic();
         if (changedP.empty()) break;
     }
     return nUnvisited;
@@ -3432,8 +3480,34 @@ label pointEdgeWave(const PolyMesh& m, const MeshEdges& me, const std::vector<la
 struct EdgeWeights {
     std::vector<double> w, invSum;
 };
+// `meshWide`: edges are mesh edges over all mesh points (master edges
+// only, coupled sums synchronised); otherwise patch edges of a patch that
+// does not touch the coupling.
+struct EdgeSum {
+    const MeshEdges* me = nullptr;  // mesh-wide with coupling
+};
+template <class T>
+std::vector<T> weightedSum(const std::vector<std::array<label, 2> >& edges, const std::vector<double>& w,
+                           const std::vector<T>& data, const EdgeSum& es = {}) {
+    std::vector<T> sum(data.size(), T{});
+    const bool coupled = es.me && es.me->coupled();
+    for (std::size_t e = 0; e < edges.size(); ++e) {
+        if (coupled && !es.me->isMasterEdge(e)) continue;
+        const std::size_t v0 = static_cast<std::size_t>(edges[e][0]), v1 = static_cast<std::size_t>(edges[e][1]);
+        sum[v0] += w[e] * data[v1];
+        sum[v1] += w[e] * data[v0];
+    }
+    if (coupled) {
+        auto plus = [](auto& x, const auto& y) { x += y; };
+        if constexpr (std::is_same_v<T, Vec3>)
+            es.me->cpl->syncVec(sum, plus);
+        else
+            es.me->cpl->sync(sum, plus);
+    }
+    return sum;
+}
 EdgeWeights calcEdgeWeights(const PolyMesh& m, const std::vector<label>& meshPoints,
-                            const std::vector<std::array<label, 2> >& edges) {
+                            const std::vector<std::array<label, 2> >& edges, const EdgeSum& es = {}) {
     EdgeWeights ew;
     ew.w.resize(edges.size());
     for (std::size_t e = 0; e < edges.size(); ++e) {
@@ -3441,25 +3515,10 @@ EdgeWeights calcEdgeWeights(const PolyMesh& m, const std::vector<label>& meshPoi
                        m.points[static_cast<std::size_t>(meshPoints[static_cast<std::size_t>(edges[e][0])])];
         ew.w[e] = 1.0 / std::max(1e-15, magV(d));
     }
-    ew.invSum.assign(meshPoints.size(), 0.0);
-    for (std::size_t e = 0; e < edges.size(); ++e) {
-        ew.invSum[static_cast<std::size_t>(edges[e][0])] += ew.w[e] * 1.0;
-        ew.invSum[static_cast<std::size_t>(edges[e][1])] += ew.w[e] * 1.0;
-    }
+    ew.invSum = weightedSum(edges, ew.w, std::vector<double>(meshPoints.size(), 1.0), es);
     for (double& v : ew.invSum)
         if (v > 0.0) v = 1.0 / v;
     return ew;
-}
-template <class T>
-std::vector<T> weightedSum(const std::vector<std::array<label, 2> >& edges, const std::vector<double>& w,
-                           const std::vector<T>& data) {
-    std::vector<T> sum(data.size(), T{});
-    for (std::size_t e = 0; e < edges.size(); ++e) {
-        const std::size_t v0 = static_cast<std::size_t>(edges[e][0]), v1 = static_cast<std::size_t>(edges[e][1]);
-        sum[v0] += w[e] * data[v1];
-        sum[v1] += w[e] * data[v0];
-    }
-    return sum;
 }
 std::vector<std::array<label, 2> > asEdgeArray(const MeshEdges& me) {
     std::vector<std::array<label, 2> > out(me.edges.size());
@@ -3470,15 +3529,22 @@ std::vector<std::array<label, 2> > asEdgeArray(const MeshEdges& me) {
 // fieldSmoother::smoothPatchNormals / smoothNormals (fixed points kept).
 void smoothNormalsOn(const PolyMesh& m, const std::vector<label>& meshPoints,
                      const std::vector<std::array<label, 2> >& edges, label nIter, const std::vector<char>* isFixed,
-                     std::vector<Vec3>& normals, const Out& out) {
-    const EdgeWeights ew = calcEdgeWeights(m, meshPoints, edges);
+                     std::vector<Vec3>& normals, const Out& out, const EdgeSum& es = {}) {
+    const EdgeWeights ew = calcEdgeWeights(m, meshPoints, edges, es);
+    const bool coupled = es.me && es.me->coupled();
     for (label iter = 0; iter < nIter; ++iter) {
-        std::vector<Vec3> average = weightedSum(edges, ew.w, normals);
+        std::vector<Vec3> average = weightedSum(edges, ew.w, normals, es);
         for (std::size_t i = 0; i < average.size(); ++i) average[i] = average[i] * ew.invSum[i];
         if (iter % 10 == 0) {
+            // meshRefinement::gAverage over the master points.
             double sum = 0;
-            for (std::size_t i = 0; i < normals.size(); ++i) sum += magV(normals[i] - average[i]);
-            std::cout << "    Iteration " << iter << "   residual " << out.num(sum / double(normals.size())) << "\n";
+            label n = 0;
+            for (std::size_t i = 0; i < normals.size(); ++i) {
+                if (coupled && !es.me->cpl->isMasterPoint(static_cast<label>(i))) continue;
+                sum += magV(normals[i] - average[i]);
+                ++n;
+            }
+            std::cout << "    Iteration " << iter << "   residual " << out.num(sum / double(n)) << "\n";
         }
         for (std::size_t i = 0; i < average.size(); ++i) {
             if (isFixed && (*isFixed)[i]) continue;
@@ -3649,9 +3715,10 @@ MedialAxis medialAxisUpdate(const PolyMesh& m, const MeshEdges& me, const LayerP
         std::cout << "fieldSmoother : Smoothing normals in interior ...\n";
         std::vector<char> isFixed(nP, 0);
         for (label q : pp.meshPoints) isFixed[static_cast<std::size_t>(q)] = 1;
+        if (me.coupled()) me.cpl->sync(isFixed, [](char& x, char y) { x = std::max(x, y); });
         std::vector<label> ident(nP);
         std::iota(ident.begin(), ident.end(), 0);
-        smoothNormalsOn(m, ident, asEdgeArray(me), nSmoothNormals, &isFixed, ma.dispVec, out);
+        smoothNormalsOn(m, ident, asEdgeArray(me), nSmoothNormals, &isFixed, ma.dispVec, out, EdgeSum{&me});
     }
     for (std::size_t q = 0; q < nP; ++q) {
         if (!pointWallDist[q].valid()) {
@@ -5021,9 +5088,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         const bool wantRefine = dict.get<bool>("castellatedMesh");
         const bool wantSnap = dict.get<bool>("snap");
         const bool wantLayers = dict.get<bool>("addLayers");
-        // Snapping across rotational cyclics is ported (implicit feature
-        // snapping only, checked in doSnap); layers are not.
-        if (hasCyclic && wantLayers) io::refuse(kTool, "adding layers to meshes with cyclic patches");
+        // Snapping (implicit feature snapping only, checked in doSnap) and
+        // layers (on patches away from the cyclics, checked in doLayers)
+        // across rotational cyclics are ported.
         // mergePatchFaces false: FaceMergeType NONE (castellation merges only
         // sets of 4 faces, without undo; nothing merged after snapping).
         const bool mergePatchFacesOn = dict.getOrDefault<bool>("mergePatchFaces", true);
@@ -5173,12 +5240,99 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             t.centre = ctr;
             return t;
         };
+        // The coupling of the rotational cyclic pairs of the current mesh,
+        // with the per-patch data PointEdgeWave's cyclic handling uses.
+        auto makeWaveCoupling = [&]() {
+            PointCoupling pc;
+            if (cyclicPairs(mesh).empty()) {
+                pc.partner.assign(static_cast<std::size_t>(mesh.nPoints()), -1);
+                pc.slave.assign(static_cast<std::size_t>(mesh.nPoints()), 0);
+                return pc;
+            }
+            const MeshGeometry g = computeGeometry(mesh);
+            auto fwd = [&](std::size_t pi) {
+                const CycTransform t = cyclicTransform(g, pi);
+                std::array<double, 9> a{};
+                std::copy(t.T, t.T + 9, a.begin());
+                return a;
+            };
+            pc = buildPointCoupling(mesh, fwd, kTool);
+            for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                const Patch& pt = mesh.patches[pi];
+                if ((pt.type != "cyclic" && pt.type != "cyclicSlip") || pt.size == 0) continue;
+                PointCoupling::WavePatch wp;
+                wp.T = fwd(pi);
+                std::unordered_set<label> seen;
+                for (label f = pt.start; f < pt.start + pt.size; ++f)
+                    for (label k = 0; k < mesh.faceSize(f); ++k)
+                        if (seen.insert(mesh.face(f)[k]).second) wp.points.push_back(mesh.face(f)[k]);
+                pc.wave.push_back(std::move(wp));
+            }
+            return pc;
+        };
         auto transformPosition = [](const CycTransform& t, const Vec3& x) {
             const Vec3 d{x.x - t.centre.x, x.y - t.centre.y, x.z - t.centre.z};
             return Vec3{t.T[0] * d.x + t.T[1] * d.y + t.T[2] * d.z + t.centre.x,
                         t.T[3] * d.x + t.T[4] * d.y + t.T[5] * d.z + t.centre.y,
                         t.T[6] * d.x + t.T[7] * d.y + t.T[8] * d.z + t.centre.z};
         };
+        // The reader keeps cyclicSlip patches as cyclic; their point
+        // patches slip (cyclicSlipPointPatchField), plain cyclic ones
+        // don't evaluate.
+        auto cyclicSlipFlags = [&]() {
+            std::vector<char> f(mesh.patches.size(), 0);
+            for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
+                f[pi] = mesh.patches[pi].type == "cyclicSlip" ||
+                        (pi < st.extras.patches.size() && st.extras.patches[pi].name == mesh.patches[pi].name &&
+                         st.extras.patches[pi].type == "cyclicSlip");
+            return f;
+        };
+        // polyMeshGeometry's view of the coupled faces: the cell across,
+        // moved by the face's own patch transform.
+        auto coupledFaces = [&](const MeshGeometry& g) {
+            quality::CoupledFaces cf;
+            const std::vector<std::pair<label, label> > cycPairs = cyclicPairs(mesh);
+            if (cycPairs.empty()) return cf;
+            const std::size_t nF = static_cast<std::size_t>(mesh.nFaces());
+            cf.coupled.assign(nF, 0);
+            cf.neiCc.assign(nF, Vec3{0, 0, 0});
+            cf.neiVol.assign(nF, 0.0);
+            for (const auto& [a, b] : cycPairs)
+                for (const label side : {a, b}) {
+                    const label other = side == a ? b : a;
+                    const Patch& ps = mesh.patches[static_cast<std::size_t>(side)];
+                    const Patch& po = mesh.patches[static_cast<std::size_t>(other)];
+                    const CycTransform t = cyclicTransform(g, static_cast<std::size_t>(side));
+                    for (label i = 0; i < ps.size; ++i) {
+                        const std::size_t f = static_cast<std::size_t>(ps.start + i);
+                        const label oc = mesh.owner[static_cast<std::size_t>(po.start + i)];
+                        cf.coupled[f] = 1;
+                        cf.neiCc[f] = transformPosition(t, g.cellCentres[static_cast<std::size_t>(oc)]);
+                        cf.neiVol[f] = g.cellVolumes[static_cast<std::size_t>(oc)];
+                    }
+                }
+            return cf;
+        };
+        // syncTools::syncFaceList(orEqOp) over the coupled faces.
+        auto syncFaceFlags = [&](std::vector<char>& flags) { syncCoupledFaceFlags(mesh, flags); };
+        auto plusEq = [](auto& x, const auto& y) { x += y; };
+        auto maxMagEq = [](Vec3& x, const Vec3& y) {
+            // motionSmootherAlgo::maxMagEqOp, per component.
+            auto one = [](double& a, double b) {
+                const double ma = std::abs(a), mb = std::abs(b);
+                if (ma < mb)
+                    a = b;
+                else if (ma == mb && b > a)
+                    a = b;
+            };
+            one(x.x, y.x);
+            one(x.y, y.y);
+            one(x.z, y.z);
+        };
+        auto minMagSqrEq = [](Vec3& x, const Vec3& y) {
+            if (dotV(y, y) < dotV(x, x)) x = y;
+        };
+
         // meshRefinement::calcNeighbourData: per boundary face the level and
         // centre of the cell across (meshed patches: extrapolated; coupled
         // patches: the partner face's cell, transformed).
@@ -9964,8 +10118,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                   << std::setw(10) << nBaffles[z] << "\n";
                     std::cout << "\n";
                     createBaffles(ownPatch, neiPatch);
-                    std::cout << "Created " << nTotal << " baffles in = " << timer.increment() << " s\n\n\n";
                 }
+                std::cout << "Created " << nTotal << " baffles in = " << timer.increment() << " s\n\n\n";
             }
         };
         auto doSnap = [&]() {
@@ -10115,58 +10269,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 cpl.slave.assign(static_cast<std::size_t>(mesh.nPoints()), 0);
             }
             auto isCoupledPatchType = [](const std::string& t) { return t == "cyclic" || t == "cyclicSlip"; };
-            // The reader keeps cyclicSlip patches as cyclic; their point
-            // patches slip (cyclicSlipPointPatchField), plain cyclic ones
-            // don't evaluate.
-            std::vector<char> isCyclicSlip(mesh.patches.size(), 0);
-            for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
-                isCyclicSlip[pi] = mesh.patches[pi].type == "cyclicSlip" ||
-                                   (pi < st.extras.patches.size() && st.extras.patches[pi].name == mesh.patches[pi].name &&
-                                    st.extras.patches[pi].type == "cyclicSlip");
-            // polyMeshGeometry's view of the coupled faces: the cell across,
-            // moved by the face's own patch transform.
-            auto coupledFaces = [&](const MeshGeometry& g) {
-                quality::CoupledFaces cf;
-                if (cycPairs.empty()) return cf;
-                const std::size_t nF = static_cast<std::size_t>(mesh.nFaces());
-                cf.coupled.assign(nF, 0);
-                cf.neiCc.assign(nF, Vec3{0, 0, 0});
-                cf.neiVol.assign(nF, 0.0);
-                for (const auto& [a, b] : cycPairs)
-                    for (const label side : {a, b}) {
-                        const label other = side == a ? b : a;
-                        const Patch& ps = mesh.patches[static_cast<std::size_t>(side)];
-                        const Patch& po = mesh.patches[static_cast<std::size_t>(other)];
-                        const CycTransform t = cyclicTransform(g, static_cast<std::size_t>(side));
-                        for (label i = 0; i < ps.size; ++i) {
-                            const std::size_t f = static_cast<std::size_t>(ps.start + i);
-                            const label oc = mesh.owner[static_cast<std::size_t>(po.start + i)];
-                            cf.coupled[f] = 1;
-                            cf.neiCc[f] = transformPosition(t, g.cellCentres[static_cast<std::size_t>(oc)]);
-                            cf.neiVol[f] = g.cellVolumes[static_cast<std::size_t>(oc)];
-                        }
-                    }
-                return cf;
-            };
-            // syncTools::syncFaceList(orEqOp) over the coupled faces.
-            auto syncFaceFlags = [&](std::vector<char>& flags) { syncCoupledFaceFlags(mesh, flags); };
-            auto plusEq = [](auto& x, const auto& y) { x += y; };
-            auto maxMagEq = [](Vec3& x, const Vec3& y) {
-                // motionSmootherAlgo::maxMagEqOp, per component.
-                auto one = [](double& a, double b) {
-                    const double ma = std::abs(a), mb = std::abs(b);
-                    if (ma < mb)
-                        a = b;
-                    else if (ma == mb && b > a)
-                        a = b;
-                };
-                one(x.x, y.x);
-                one(x.y, y.y);
-                one(x.z, y.z);
-            };
-            auto minMagSqrEq = [](Vec3& x, const Vec3& y) {
-                if (dotV(y, y) < dotV(x, x)) x = y;
-            };
+            const std::vector<char> isCyclicSlip = cyclicSlipFlags();
 
             // meshedPatches(): the surface patches (not constraint types).
             std::vector<label> adaptPatchIDs;
@@ -12124,7 +12227,6 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             // ---- snappyLayerDriver::doLayers (continued).
             for (const Patch& pt : mesh.patches) {
-                if (isCoupledPatchType(pt.type)) io::refuse(kTool, "layers on meshes with coupled patches");
                 if (pt.type == "wedge") io::refuse(kTool, "layers on meshes with " + pt.type + " patches");
             }
             const bool motionShrinker = lp.meshShrinker == "displacementMotionSolver";
@@ -12228,19 +12330,30 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     io::refuse(kTool, "layers on meshes with faceZones that have no patches (" +
                                           st.extras.faceZones[z].name + ")");
             zoneFaceType.resize(st.extras.faceZones.size(), "internal");
-            for (const std::string& t : zoneFaceType)
-                if (t != "internal") io::refuse(kTool, "layers on meshes with faceZones of type " + t);
+            // Type baffle stays two boundary patches (not merged back, not
+            // checked across); ported when neither side gets layers.
+            for (std::size_t z = 0; z < zoneFaceType.size(); ++z) {
+                const std::string& t = zoneFaceType[z];
+                const bool layered = numLayers[static_cast<std::size_t>(zoneMasterPatch[z])] > 0 ||
+                                     (zoneSlavePatch[z] >= 0 && numLayers[static_cast<std::size_t>(zoneSlavePatch[z])] > 0);
+                if (t != "internal" && !(t == "baffle" && !layered))
+                    io::refuse(kTool, "layers on meshes with faceZones of type " + t +
+                                          (t == "baffle" ? " that get layers" : ""));
+            }
             if (engineOn) {
                 fixedCellLevel = hexPtr->cellLevel();
                 fixedPointLevel = hexPtr->pointLevel();
                 engineOn = false;
             }
             createAllZoneBaffles();
-            // The baffle pairs (owner side face, other side face).
+            // The baffle pairs (owner side face, other side face) of the
+            // faceZones of type internal (type baffle stay baffles).
             std::vector<std::pair<label, label> > baffles;
             for (const auto& pr : duplicateFaces(mesh)) {
                 const label z0 = st.faceZone[static_cast<std::size_t>(pr.first)];
-                if (z0 != -1 && z0 == st.faceZone[static_cast<std::size_t>(pr.second)]) baffles.push_back(pr);
+                if (z0 != -1 && zoneFaceType[static_cast<std::size_t>(z0)] == "internal" &&
+                    z0 == st.faceZone[static_cast<std::size_t>(pr.second)])
+                    baffles.push_back(pr);
             }
             // dupNonManifoldBoundaryPoints (no faceZones of type boundary).
             std::cout << "Duplicating 0 points on faceZones of type boundary\n";
@@ -12284,11 +12397,21 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::vector<std::pair<label, label> > moverBaffles;
             for (const auto& pr : duplicateFaces(mesh)) {
                 const label z0 = st.faceZone[static_cast<std::size_t>(pr.first)];
-                if (z0 != -1 && z0 == st.faceZone[static_cast<std::size_t>(pr.second)]) moverBaffles.push_back(pr);
+                if (z0 != -1 && zoneFaceType[static_cast<std::size_t>(z0)] == "internal" &&
+                    z0 == st.faceZone[static_cast<std::size_t>(pr.second)])
+                    moverBaffles.push_back(pr);
             }
             MeshEdges me = meshEdgesOf(mesh);
+            // Rotational cyclic coupling of the mesh layers are added to.
+            PointCoupling layerCpl = makeWaveCoupling();
+            me.cpl = &layerCpl;
             LayerPatch pp = makeLayerPatch(mesh, patchFaces(), me);
             const std::size_t nPP = pp.nPoints();
+            // Layers on faces that reach a cyclic pair would extrude coupled
+            // points (addPatchCellLayer across the coupling): not ported.
+            for (label q : pp.meshPoints)
+                if (layerCpl.partner[static_cast<std::size_t>(q)] >= 0)
+                    io::refuse(kTool, "layers on patches that touch cyclic patches");
             // globalEdgeFaces (serial): the mesh faces of each patch edge.
             std::vector<std::vector<label> > edgeGlobalFaces(pp.edges.size());
             for (std::size_t e = 0; e < pp.edges.size(); ++e)
@@ -12535,7 +12658,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::vector<label> order;
                 for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
                     const SnapPatch& wp = wallPatches[pi];
-                    if (wp.faces.empty()) continue;
+                    // (coupled point patches are not constrained)
+                    if (wp.faces.empty() || isCoupledPatchType(mesh.patches[pi].type)) continue;
                     std::map<std::pair<label, label>, int> cnt;
                     for (label f : wp.faces)
                         for (label k = 0; k < mesh.faceSize(f); ++k) {
@@ -12640,6 +12764,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             auto avgScalar = [&](const std::vector<double>& fld, const std::vector<double>& w) {
                 std::vector<double> res(static_cast<std::size_t>(nP), 0.0), sumW(static_cast<std::size_t>(nP), 0.0);
                 for (std::size_t e = 0; e < allEdges.size(); ++e) {
+                    if (!me.isMasterEdge(e)) continue;
                     const std::size_t a = static_cast<std::size_t>(allEdges[e][0]),
                                       b = static_cast<std::size_t>(allEdges[e][1]);
                     res[a] += w[e] * fld[b];
@@ -12647,6 +12772,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     res[b] += w[e] * fld[a];
                     sumW[b] += w[e];
                 }
+                layerCpl.sync(res, plusEq);
+                layerCpl.sync(sumW, plusEq);
                 for (std::size_t q = 0; q < res.size(); ++q)
                     res[q] = std::abs(sumW[q]) < 1e-300 ? fld[q] : res[q] / sumW[q];
                 return res;
@@ -12654,12 +12781,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             TwoDCorrector twoDL;
             // motionSmootherAlgo::scaleMesh (smoothMesh true).
             auto scaleMesh = [&](std::vector<label>& checkFaces, label nAllowable) {
+                layerCpl.syncVec(disp, maxMagEq);
                 std::cout << "Moving mesh using displacement scaling : min:"
                           << out.num(*std::min_element(scale.begin(), scale.end()))
                           << "  max:" << out.num(*std::max_element(scale.begin(), scale.end())) << "\n";
                 std::vector<Vec3> total(static_cast<std::size_t>(nP));
                 for (std::size_t q = 0; q < total.size(); ++q) total[q] = scale[q] * disp[q];
                 slipOthers(total);
+                layerCpl.syncVec(total, maxMagEq);
                 {
                     std::vector<Vec3> newPts(total.size());
                     for (std::size_t q = 0; q < total.size(); ++q) newPts[q] = oldPoints[q] + total[q];
@@ -12670,9 +12799,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const auto cellsF = quality::cellFaces(mesh);
                 std::vector<char> wrong;
                 std::string log;
-                const label nWrong = quality::checkMesh(mesh, g, cellsF, qc, checkFaces, moverBaffles, wrong, log);
+                const quality::CoupledFaces cf = coupledFaces(g);
+                const label nWrong = quality::checkMesh(mesh, g, cellsF, qc, checkFaces, moverBaffles, wrong, log,
+                                                        nullptr, true, &cf);
                 std::cout << log;
                 if (nWrong <= nAllowable) return true;
+                syncFaceFlags(wrong);
                 if (std::abs(errorReduction) < 1e-15) {
                     std::vector<char> grown = wrong;
                     for (label f = 0; f < mesh.nFaces(); ++f) {
@@ -12685,12 +12817,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 grown[static_cast<std::size_t>(h)] = 1;
                     }
                     wrong = std::move(grown);
+                    syncFaceFlags(wrong);
                 }
                 std::vector<char> used(static_cast<std::size_t>(nP), 0);
                 for (label f = 0; f < mesh.nFaces(); ++f)
                     if (wrong[static_cast<std::size_t>(f)])
                         for (label k = 0; k < mesh.faceSize(f); ++k)
                             used[static_cast<std::size_t>(mesh.face(f)[k])] = 1;
+                layerCpl.sync(used, [](char& x, char y) { x = std::max(x, y); });
                 std::vector<char> affected(static_cast<std::size_t>(nP), 0);
                 std::vector<char> nbrFaces = wrong;
                 for (label it = 0; it < nSmoothScale; ++it) {
@@ -12704,6 +12838,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             for (label c : pointCellsL[static_cast<std::size_t>(q)])
                                 for (label h : cellsF[static_cast<std::size_t>(c)])
                                     nbrFaces[static_cast<std::size_t>(h)] = 1;
+                    syncFaceFlags(nbrFaces);
                     if (it == nSmoothScale - 2)
                         for (label f = 0; f < mesh.nFaces(); ++f)
                             if (nbrFaces[static_cast<std::size_t>(f)])
@@ -12743,6 +12878,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     0.5 * oldScale[static_cast<std::size_t>(q)] + 0.5 * a[static_cast<std::size_t>(q)]);
                     }
                 }
+                layerCpl.sync(scale, [](double& x, double y) { x = std::max(x, y); });
                 return false;
             };
 
@@ -12768,8 +12904,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     for (std::size_t i = 0; i < nPP; ++i) oldPatchPos[i] = pp.localPoint(mesh, static_cast<label>(i));
                     for (Vec3& d : patchDisp) d = -1.0 * d;
                     // motionSmootherAlgo::setDisplacement
+                    if (me.coupled()) {
+                        std::vector<char> isPP(static_cast<std::size_t>(nP), 0);
+                        for (label q : pp.meshPoints) isPP[static_cast<std::size_t>(q)] = 1;
+                        layerCpl.sync(isPP, [](char& x, char y) { x = std::max(x, y); });
+                        for (const auto& pr : layerCpl.pairs)
+                            for (label q : {pr.master, pr.slave})
+                                if (isPP[static_cast<std::size_t>(q)]) disp[static_cast<std::size_t>(q)] = Vec3{0, 0, 0};
+                    }
                     for (std::size_t i = 0; i < nPP; ++i)
                         disp[static_cast<std::size_t>(pp.meshPoints[i])] = patchDisp[i];
+                    layerCpl.syncVec(disp, maxMagEq);
                     slipOthers(disp);
                     for (std::size_t i = 0; i < nPP; ++i)
                         patchDisp[i] = disp[static_cast<std::size_t>(pp.meshPoints[i])];
