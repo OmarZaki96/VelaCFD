@@ -18,6 +18,9 @@
 #include "vela/utilities/renumber_mesh.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -26,13 +29,15 @@
 #include <set>
 #include <stdexcept>
 
+#include "field_files.hpp"
+#include "par_hooks.hpp"
+#include "vela/fv/function1.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
-#include "field_files.hpp"
 
 namespace vela::utilities {
 
@@ -41,6 +46,49 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr const char* kTool = "renumberMesh";
+
+// OpenFOAM's getBand: per cell the largest neighbour-owner difference of the
+// faces it is the neighbour of; band = their max, profile = their sum,
+// sumSqrIntersect = sum over cells of the squared number of bands crossing.
+struct Band {
+    label band = 0;
+    double profile = 0, sumSqrIntersect = 0;
+};
+Band getBand(label nCells, const std::vector<label>& owner, const std::vector<label>& neighbour, bool intersect) {
+    std::vector<label> cb(static_cast<std::size_t>(nCells), 0);
+    for (std::size_t f = 0; f < neighbour.size(); ++f) {
+        const label d = neighbour[f] - owner[f];
+        cb[static_cast<std::size_t>(neighbour[f])] = std::max(cb[static_cast<std::size_t>(neighbour[f])], d);
+    }
+    Band b;
+    for (label v : cb) {
+        b.band = std::max(b.band, v);
+        b.profile += 1.0 * v;
+    }
+    if (intersect) {
+        std::vector<double> n(static_cast<std::size_t>(nCells), 0.0);
+        for (label c = 0; c < nCells; ++c)
+            for (label k = c - cb[static_cast<std::size_t>(c)]; k <= c; ++k) n[static_cast<std::size_t>(k)] += 1.0;
+        for (double v : n) b.sumSqrIntersect += v * v;
+    }
+    return b;
+}
+
+std::string gNum(double v, int precision) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.*g", precision, v);
+    return buf;
+}
+
+void printBand(const char* title, const Band& b, label nCells, bool frontWidth, int precision) {
+    std::cout << title << " :\n"
+              << "    band           : " << b.band << "\n"
+              << "    profile        : " << gNum(b.profile, precision) << "\n";
+    if (frontWidth)
+        std::cout << "    rms frontwidth : "
+                  << gNum(std::sqrt(b.sumSqrIntersect / static_cast<double>(nCells)), precision) << "\n";
+    std::cout << "\n";
+}
 
 bool backupName(const std::string& name) {
     if (!name.empty() && name.back() == '~') return true;
@@ -54,7 +102,8 @@ bool backupName(const std::string& name) {
 
 int runRenumberMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".", dictPath, region;
-    bool overwrite = false;
+    bool overwrite = false, frontWidth = false, latestTime = false, withConstant = false;
+    std::string timeArg;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -66,8 +115,19 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                 region = argv[++i];
             } else if (s == "-overwrite") {
                 overwrite = true;
+            } else if (s == "-frontWidth") {
+                frontWidth = true;
+            } else if (s == "-latestTime") {
+                latestTime = true;
+            } else if (s == "-constant") {
+                withConstant = true;
+            } else if (s == "-noZero") {
+                // Accepted; renumberMesh's time choice does not use it.
+            } else if (s == "-time" && i + 1 < argv.size()) {
+                timeArg = argv[++i];
             } else if (s == "-help" || s == "-h" || s == "--help") {
                 std::cout << "Usage: vela renumberMesh [-case <dir>] [-dict <file>] [-region <name>] [-overwrite]\n"
+                             "       [-frontWidth] [-time <t>] [-latestTime] [-constant] [-noZero]\n"
                              "Renumber the cells to reduce the bandwidth (CuthillMcKee), as OpenFOAM's\n"
                              "renumberMesh does.\n";
                 return 0;
@@ -79,12 +139,14 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
         }
         const fs::path root(caseDir);
         const fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
-        // The method: only the default (CuthillMcKee, not reversed).
+        // The method: only the default (CuthillMcKee, not reversed). As in
+        // OpenFOAM, system/renumberMeshDict is read only with -dict.
         {
-            fs::path dp = dictPath.empty() ? root / "system" / regionPath / "renumberMeshDict" : fs::path(dictPath);
-            if (!dictPath.empty() && dp.is_relative()) dp = root / dp;
+            fs::path dp(dictPath);
+            if (dp.is_relative()) dp = root / dp;
             std::error_code ec;
-            if (!dictPath.empty() || fs::exists(dp, ec)) {
+            if (fs::is_directory(dp, ec)) dp /= "renumberMeshDict";
+            if (!dictPath.empty()) {
                 io::ParseOptions po;
                 po.caseDir = caseDir;
                 const io::Dictionary d = io::readDictionary(dp.string(), po);
@@ -92,13 +154,42 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                 if (method != "CuthillMcKee") io::refuse(kTool, "method " + method);
                 for (const char* k : {"sortCoupledFaceCells", "writeMaps", "orderPoints", "renumberPerZone"})
                     if (d.getOrDefault<bool>(k, false)) io::refuse(kTool, std::string(k) + " true");
+                if (d.getOrDefault<label>("blockSize", 0) > 0) io::refuse(kTool, "blockSize > 0");
+                if (!d.found("writeMaps"))
+                    throw std::runtime_error(dp.string() + ": keyword writeMaps is undefined (OpenFOAM stops too)");
                 if (const io::Dictionary* c = d.findDict("CuthillMcKeeCoeffs"))
                     if (c->getOrDefault<bool>("reverse", false)) io::refuse(kTool, "CuthillMcKee reverse true");
             }
         }
         const io::ControlDict control = io::readControlDict(caseDir);
         io::WriteOptions wo = control.writeOptions();
-        const std::string startName = io::timeName(control.startTime, control);
+        // OpenFOAM's addTimeOptions/checkTimeOptions (not controlDict
+        // startFrom): the times are constant then the time directories;
+        // the first time directory unless -constant (constant then, or when
+        // there is none), -time (the closest time directory) or -latestTime.
+        double startValue = 0;
+        std::string startName = "constant";
+        {
+            const auto times = io::listTimes(caseDir);
+            std::size_t pick = withConstant || times.empty() ? 0 : 1;  // index in [constant, times...]
+            if (!timeArg.empty()) {
+                char* end = nullptr;
+                const double t = std::strtod(timeArg.c_str(), &end);
+                if (end == timeArg.c_str() || *end) throw std::runtime_error("-time " + timeArg + " is not a number");
+                if (times.empty()) io::refuse(kTool, "-time without time directories (OpenFOAM crashes)");
+                double best = 1e300;
+                for (std::size_t k = 0; k < times.size(); ++k)
+                    if (std::abs(times[k].value - t) < best) {
+                        best = std::abs(times[k].value - t);
+                        pick = k + 1;
+                    }
+            }
+            if (latestTime) pick = times.size();
+            if (pick > 0) {
+                startValue = times[pick - 1].value;
+                startName = times[pick - 1].name;
+            }
+        }
         std::error_code ec;
         for (const auto& e : fs::directory_iterator(root, ec)) {
             if (!e.is_directory()) continue;
@@ -109,24 +200,52 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                 io::refuse(kTool, "a mesh in time directory " + n);
         }
 
-        std::cout << "Create time\n\nCreate mesh for time = " << startName << "\n\n";
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Create mesh for time = " << startName << "\n\n";
         const std::string pmDir = io::polyMeshDir(caseDir, region);
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
         for (const Patch& p : mesh.patches)
-            if (p.type == "processor" || p.type == "processorCyclic")
-                io::refuse(kTool, "processor patch " + p.name);
+            if (p.type == "processor" || p.type == "processorCyclic") io::refuse(kTool, "processor patch " + p.name);
         const label nCells = mesh.nCells;
         const label nI = mesh.nInternalFaces();
         std::cout << "Mesh size: " << nCells << "\n";
+        printBand("Before renumbering", getBand(nCells, mesh.owner, mesh.neighbour, frontWidth), nCells, frontWidth,
+                  control.writePrecision);
+        std::cout << (dictPath.empty() ? "Using default renumberMethod.\n\n"
+                                       : "Renumber according to renumberMeshDict\n\n");
+        std::cout << "Selecting renumberMethod CuthillMcKee\n\n";
 
-        // Cuthill-McKee over the internal faces.
+        // Cuthill-McKee (bandCompression) over the cell-cell graph of
+        // decompositionMethod::calcCellCells: internal faces in face order,
+        // then cyclic faces, duplicates and self-connections dropped. Each
+        // visited cell queues its unvisited neighbours in that order.
         std::vector<std::vector<label>> nbr(static_cast<std::size_t>(nCells));
         for (label f = 0; f < nI; ++f) {
-            nbr[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])].push_back(mesh.neighbour[static_cast<std::size_t>(f)]);
-            nbr[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])].push_back(mesh.owner[static_cast<std::size_t>(f)]);
+            nbr[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])].push_back(
+                mesh.neighbour[static_cast<std::size_t>(f)]);
+            nbr[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])].push_back(
+                mesh.owner[static_cast<std::size_t>(f)]);
         }
-        for (auto& v : nbr) std::sort(v.begin(), v.end());
+        for (const Patch& p : mesh.patches) {
+            if (p.type != "cyclic" && p.type != "cyclicSlip") continue;
+            const Patch* q = nullptr;
+            for (const Patch& r : mesh.patches)
+                if (r.name == p.coupling.neighbourPatch) q = &r;
+            if (!q || q->size != p.size)
+                io::refuse(kTool, "cyclic patch " + p.name + " without a matching neighbour patch");
+            for (label i = 0; i < p.size; ++i)
+                nbr[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(p.start + i)])].push_back(
+                    mesh.owner[static_cast<std::size_t>(q->start + i)]);
+        }
+        for (label c = 0; c < nCells; ++c) {
+            auto& v = nbr[static_cast<std::size_t>(c)];
+            std::vector<label> kept;
+            for (label n : v)
+                if (n != c && std::find(kept.begin(), kept.end(), n) == kept.end()) kept.push_back(n);
+            v.swap(kept);
+        }
         std::vector<label> order;  // new -> old
         order.reserve(static_cast<std::size_t>(nCells));
         std::vector<char> visited(static_cast<std::size_t>(nCells), 0);
@@ -135,24 +254,22 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             label start = -1;
             for (label c = 0; c < nCells; ++c)
                 if (!visited[static_cast<std::size_t>(c)] &&
-                    (start < 0 || nbr[static_cast<std::size_t>(c)].size() < nbr[static_cast<std::size_t>(start)].size()))
+                    (start < 0 ||
+                     nbr[static_cast<std::size_t>(c)].size() < nbr[static_cast<std::size_t>(start)].size()))
                     start = c;
-            visited[static_cast<std::size_t>(start)] = 1;
             queue.push_back(start);
             while (!queue.empty()) {
                 const label c = queue.front();
                 queue.pop_front();
+                if (visited[static_cast<std::size_t>(c)]) continue;
+                visited[static_cast<std::size_t>(c)] = 1;
                 order.push_back(c);
                 for (label n : nbr[static_cast<std::size_t>(c)])
-                    if (!visited[static_cast<std::size_t>(n)]) {
-                        visited[static_cast<std::size_t>(n)] = 1;
-                        queue.push_back(n);
-                    }
+                    if (!visited[static_cast<std::size_t>(n)]) queue.push_back(n);
             }
         }
         std::vector<label> newCell(static_cast<std::size_t>(nCells));
         for (label i = 0; i < nCells; ++i) newCell[static_cast<std::size_t>(order[static_cast<std::size_t>(i)])] = i;
-        std::cout << "Selecting renumberMethod CuthillMcKee\n";
 
         // Faces.
         struct IF {
@@ -223,25 +340,62 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
         }
 
         // Fields of the start time: all read before anything is written.
-        const std::string outTime = overwrite ? startName : io::timeName(control.startTime + control.deltaT, control);
+        const std::string outTime = overwrite ? startName : io::timeName(startValue + control.deltaT, control);
         const fs::path tdir = root / startName / regionPath;
         std::vector<std::pair<std::string, io::FieldData>> fields;
+        if (fs::is_directory(tdir, ec)) warnFilesWithoutHeader(kTool, tdir, startName);
+        // OpenFOAM's ReadFields log: per class (vol, surface, point; scalar to
+        // tensor) "Reading <class>: a b" with the names sorted, then the
+        // sets of polyMesh/sets, then a blank line.
+        {
+            auto group = [](const std::vector<std::pair<std::string, std::string>>& items,
+                            const std::vector<std::string>& classes) {
+                for (const std::string& c : classes) {
+                    std::string line;
+                    for (const auto& [name, cls] : items)
+                        if (cls == c) line += " " + name;
+                    if (!line.empty()) std::cout << "Reading " << c << ":" << line << "\n";
+                }
+            };
+            std::vector<std::pair<std::string, std::string>> items;
+            if (fs::is_directory(tdir, ec))
+                for (const auto& [name, cls] : fieldsIn(tdir, true))
+                    if (!backupName(name)) items.emplace_back(name, cls);
+            std::vector<std::string> classes;
+            for (const char* g : {"vol", "surface", "point"})
+                for (const char* t : {"Scalar", "Vector", "SphericalTensor", "SymmTensor", "Tensor"})
+                    classes.push_back(std::string(g) + t + "Field");
+            group(items, classes);
+            items.clear();
+            const fs::path sd = fs::path(pmDir) / "sets";
+            if (fs::is_directory(sd, ec))
+                for (const auto& e : fs::directory_iterator(sd, ec)) {
+                    if (!e.is_regular_file()) continue;
+                    std::string name = e.path().filename().string();
+                    if (name.size() > 3 && name.compare(name.size() - 3, 3, ".gz") == 0) name.resize(name.size() - 3);
+                    items.emplace_back(name, fieldClass((sd / name).string()));
+                }
+            std::sort(items.begin(), items.end());
+            group(items, {"cellSet", "faceSet", "pointSet"});
+            std::cout << "\n";
+        }
+        const std::vector<std::string> libNames =
+            controlDictLibs(root, caseDir) ? controlDictLibNames(root, caseDir) : std::vector<std::string>{};
         if (fs::is_directory(tdir, ec)) {
             std::vector<label> sizes;
             for (const Patch& p : mesh.patches) sizes.push_back(p.size);
             io::ParseOptions po;
             po.caseDir = caseDir;
-            for (const auto& [name, cls] : fieldsIn(tdir, false)) {
+            for (const auto& [name, cls] : fieldsIn(tdir, true)) {
                 if (backupName(name)) continue;
                 const FieldKind kind = kindOf(cls);
                 if (kind == FieldKind::other) continue;
                 const std::string path = (tdir / name).string();
                 if (cls.find("SphericalTensor") != std::string::npos)
                     io::refuse(kTool, path + ": " + cls + " fields are not supported yet");
-                std::cout << "Reading " << cls << ": " << name << "\n";
                 io::FieldData f;
                 try {
-                    f = kind == FieldKind::point ? io::readField(path, nullptr, nullptr, -1, po)
+                    f = kind == FieldKind::point ? io::readField(path, &extras.patches, nullptr, mesh.nPoints(), po)
                                                  : io::readField(path, &extras.patches, &sizes, -1, po);
                 } catch (const io::UnsupportedError&) {
                     throw;
@@ -250,40 +404,40 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                 }
                 const int nc = f.nComponents;
                 if (kind == FieldKind::point) {
-                    // Point patch fields: their type, and the value of the
-                    // types that keep one.
-                    io::Dictionary bf;
-                    for (const io::Entry* e : f.boundaryField.entries()) {
-                        if (!e->isDict()) io::refuse(kTool, path + ": boundaryField entry " + e->keyword());
-                        const io::Dictionary& pd = e->dict();
-                        const std::string type = pd.get<std::string>("type");
-                        static const std::set<std::string> plain = {"zeroGradient", "empty", "symmetryPlane", "symmetry",
-                                                                    "wedge", "slip", "cyclic"};
-                        io::Dictionary od;
-                        od.setText("type", type);
-                        if (type == "fixedValue" || type == "calculated") {
-                            const io::Entry* v = pd.findEntry("value", false, false);
-                            if (!v) io::refuse(kTool, path + ": point patch " + e->keyword() + " without a value");
-                            od.set("value", v->stream());
-                        } else if (!plain.count(type)) {
-                            io::refuse(kTool, path + ": point patch field type " + type);
-                        }
-                        bf.set(e->keyword(), od);
-                    }
-                    f.boundaryField = bf;
+                    pointPatchWrittenForms(f, cls, mesh, libNames, startValue, wo, path, kTool);
                 } else {
                     std::vector<double> cells;
-                    if (kind == FieldKind::vol) cells = f.internalValues(static_cast<std::size_t>(nCells));
+                    std::vector<char> libForm(f.patches.size(), 0);
+                    if (kind == FieldKind::vol) {
+                        cells = f.internalValues(static_cast<std::size_t>(nCells));
+                        // Constructor-time values (flowRateInletVelocity without
+                        // a value), then the controlDict libraries' patch types
+                        // in their own written form.
+                        evaluateUnsetPatchValues(f, cells, nc, mesh, wo, path, kTool);
+                        if (!libNames.empty()) {
+                            for (std::size_t p = 0; p < f.patches.size(); ++p) {
+                                const LibraryPatchType how = libraryPatchType(f.className, f.patches[p].type, libNames);
+                                if (how == LibraryPatchType::unknown)
+                                    io::refuse(kTool,
+                                               path + ": patch " + mesh.patches[p].name + ": " + f.patches[p].type +
+                                                   " with controlDict libs whose patch field types are not known");
+                                libForm[p] = how == LibraryPatchType::library;
+                            }
+                            decomposeLibraryForms(f, path, mesh, wo, libNames, kTool);
+                        }
+                    }
                     for (std::size_t p = 0; p < f.patches.size(); ++p) {
                         io::PatchFieldData& pd = f.patches[p];
                         const Patch& mp = mesh.patches[p];
                         if (kind == FieldKind::surface) {
                             io::Dictionary od;
                             od.setText("type", pd.type);
-                            if (const io::Entry* v = pd.dict.findEntry("value", false, false)) od.set("value", v->stream());
+                            if (const io::Entry* v = pd.dict.findEntry("value", false, false))
+                                od.set("value", v->stream());
                             pd.dict = std::move(od);
                             if (!pd.hasValue && mp.size > 0)
-                                io::refuse(kTool, path + ": patch " + mp.name + ": surface field patch without a value");
+                                io::refuse(kTool,
+                                           path + ": patch " + mp.name + ": surface field patch without a value");
                             pd.hasValue = true;
                         } else {
                             std::vector<double> pi;
@@ -297,7 +451,9 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                                     for (std::size_t q = 0; q < mesh.patches.size(); ++q)
                                         if (mesh.patches[q].name == e->stream()[0].text) owner = p < q;
                             try {
-                                writtenForm(pd, pi, nc, mp.size, owner, wo, path + ": patch " + mp.name, kTool, f.name);
+                                if (!libForm[p])
+                                    writtenForm(pd, pi, nc, mp.size, owner, wo, path + ": patch " + mp.name, kTool,
+                                                f.name);
                             } catch (const io::UnsupportedError&) {
                                 throw;
                             } catch (const std::exception& e) {
@@ -326,14 +482,16 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                         if (kind == FieldKind::vol) {
                             for (label c = 0; c < nCells; ++c)
                                 for (int k = 0; k < nc; ++k)
-                                    f.internal[static_cast<std::size_t>(newCell[static_cast<std::size_t>(c)] * nc + k)] =
-                                        old[static_cast<std::size_t>(c * nc + k)];
+                                    f.internal[static_cast<std::size_t>(newCell[static_cast<std::size_t>(c)] * nc +
+                                                                        k)] = old[static_cast<std::size_t>(c * nc + k)];
                         } else {
                             if (old.size() != static_cast<std::size_t>(nI * nc))
-                                throw std::runtime_error(path + ": internalField size is not the number of internal faces");
+                                throw std::runtime_error(path +
+                                                         ": internalField size is not the number of internal faces");
                             for (label fo = 0; fo < nI; ++fo)
                                 for (int k = 0; k < nc; ++k)
-                                    f.internal[static_cast<std::size_t>(newFace[static_cast<std::size_t>(fo)] * nc + k)] =
+                                    f.internal[static_cast<std::size_t>(newFace[static_cast<std::size_t>(fo)] * nc +
+                                                                        k)] =
                                         old[static_cast<std::size_t>(fo * nc + k)];
                         }
                     }
@@ -354,7 +512,45 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             outDir = root / outTime / regionPath / "polyMesh";
             location = (fs::path(outTime) / regionPath / "polyMesh").string();
         }
+        printBand("After renumbering", getBand(nCells, out.owner, out.neighbour, frontWidth), nCells, frontWidth,
+                  control.writePrecision);
         std::cout << "Writing mesh to \"" << (overwrite ? std::string("constant") : outTime) << "\"\n";
+        // hexRef8Data: read from the mesh's new instance (so only with
+        // -overwrite), each present file logged; cellLevel follows its cells,
+        // the rest is unchanged. Sizes that do not fit: nothing written.
+        if (overwrite) {
+            std::vector<label> cellLevel;
+            bool sizesFit = true;
+            for (const char* n : {"cellLevel", "pointLevel", "level0Edge", "refinementHistory"}) {
+                const fs::path f = fs::path(pmDir) / n;
+                if (!fs::exists(f, ec) && !fs::exists(f.string() + ".gz", ec)) continue;
+                const std::string cls = fieldClass(f.string());
+                const std::string want = std::strcmp(n, "level0Edge") == 0          ? "uniformDimensionedScalarField"
+                                         : std::strcmp(n, "refinementHistory") == 0 ? "refinementHistory"
+                                                                                    : "labelList";
+                if (cls != want) continue;
+                std::cout << "Reading hexRef8 data : " << n << "\n";
+                if (std::strcmp(n, "refinementHistory") == 0) io::refuse(kTool, "a refinementHistory file");
+                if (std::strcmp(n, "level0Edge") == 0) continue;
+                std::vector<label> v = io::readSetLabels(f.string());
+                if (std::strcmp(n, "cellLevel") == 0) {
+                    sizesFit = sizesFit && static_cast<label>(v.size()) == nCells;
+                    cellLevel = std::move(v);
+                } else {
+                    sizesFit = sizesFit && static_cast<label>(v.size()) == mesh.nPoints();
+                }
+            }
+            if (sizesFit && !cellLevel.empty()) {
+                std::vector<label> lv(cellLevel.size());
+                for (label c = 0; c < nCells; ++c)
+                    lv[static_cast<std::size_t>(newCell[static_cast<std::size_t>(c)])] =
+                        cellLevel[static_cast<std::size_t>(c)];
+                std::string text = io::fileHeader("labelList", location, "cellLevel", wo);
+                io::appendLabelList(text, lv.data(), lv.size(), wo);
+                text += io::fileFooter();
+                io::writeFileContents((fs::path(pmDir) / "cellLevel").string(), text, wo.compress);
+            }
+        }
         io::WriteOptions mo = wo;
         mo.pointsMinPrecision = 0;
         io::writePolyMesh(out, outDir.string(), mo, &ox, location);
@@ -364,19 +560,6 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             io::writeZones({}, (outDir / "faceZones").string(), "regIOobject", "faceLabels", mo, location);
         if (ox.pointZones.empty())
             io::writeZones({}, (outDir / "pointZones").string(), "regIOobject", "pointLabels", mo, location);
-        // snappyHexMesh's refinement levels per cell follow their cells.
-        if (fs::exists(fs::path(pmDir) / "cellLevel", ec)) {
-            const std::vector<label> old = io::readSetLabels((fs::path(pmDir) / "cellLevel").string());
-            if (static_cast<label>(old.size()) != nCells)
-                io::refuse(kTool, "cellLevel does not have one entry per cell");
-            std::vector<label> lv(old.size());
-            for (label c = 0; c < nCells; ++c)
-                lv[static_cast<std::size_t>(newCell[static_cast<std::size_t>(c)])] = old[static_cast<std::size_t>(c)];
-            std::string text = io::fileHeader("labelList", location, "cellLevel", mo);
-            io::appendLabelList(text, lv.data(), lv.size(), mo);
-            text += io::fileFooter();
-            io::writeFileContents((outDir / "cellLevel").string(), text, mo.compress);
-        }
         const std::string fieldLocation = (fs::path(outTime) / regionPath).string();
         for (const auto& [name, f] : fields)
             io::writeField((root / outTime / regionPath / name).string(), f, fieldLocation, wo);
@@ -394,13 +577,14 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             }
             std::sort(sets.begin(), sets.end());
             for (const auto& [name, cls] : sets) {
-                std::cout << "Reading " << cls << ": " << name << "\n";
                 std::vector<label> labels = io::readSetLabels((setsDir / name).string());
                 std::sort(labels.begin(), labels.end());
                 labels.erase(std::unique(labels.begin(), labels.end()), labels.end());
                 for (label& l : labels) {
-                    if (cls == "cellSet") l = newCell[static_cast<std::size_t>(l)];
-                    else if (cls == "faceSet") l = newFace[static_cast<std::size_t>(l)];
+                    if (cls == "cellSet")
+                        l = newCell[static_cast<std::size_t>(l)];
+                    else if (cls == "faceSet")
+                        l = newFace[static_cast<std::size_t>(l)];
                 }
                 const fs::path d = outDir / "sets";
                 fs::create_directories(d, ec);
@@ -412,7 +596,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                 io::writeFileContents((d / name).string(), text, wo.compress);
             }
         }
-        std::cout << "\nEnd\n";
+        std::cout << "End\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela renumberMesh):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

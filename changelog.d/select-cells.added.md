@@ -1,0 +1,1 @@
+- `vela selectCells`: OpenFOAM's selectCells (cellSets of cells cut by, inside or outside a surface, with the hanging-cell and connectivity clean-up), matching v1912's log and sets.

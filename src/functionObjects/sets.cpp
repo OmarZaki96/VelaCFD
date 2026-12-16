@@ -650,6 +650,13 @@ void Sets::buildSets() {
         set.deviceCells.assign(set.cells);
         sets_.push_back(std::move(set));
     }
+    // OpenFOAM v1912 (sampledSets::read) lists the sets once, and writes
+    // nothing per sample.
+    if (!sets_.empty()) {
+        host.log() << "Reading set description:\n";
+        for (const auto& s : sets_) host.log() << "    " << s.name << "\n";
+        host.log() << "\n";
+    }
 }
 
 void Sets::write() {
@@ -672,7 +679,6 @@ void Sets::write() {
     const int P = host_.caseRef().control().writePrecision;
     const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
     if (parallel::master()) fs::create_directories(dir);
-    if (log_) host_.log() << "sets " << name_ << " write:\n";
     // cellPoint: host copies of the cell and point values.
     std::vector<std::vector<scalar>> sCells, sPoints;
     std::vector<std::vector<Vec3>> vCells, vPoints;
@@ -802,7 +808,6 @@ void Sets::write() {
                     os << fmtG(cols[c], P) << (c + 1 < cols.size() ? " \t" : "\n");
                 }
             }
-            if (log_) host_.log() << "    writing " << (dir / fileName).string() << "\n";
         };
         if (vtk_) {
             // Legacy VTK, one file per field type as the raw files: the
@@ -830,7 +835,6 @@ void Sets::write() {
                     }
                     os << "\n";
                 }
-                if (log_) host_.log() << "    writing " << path.string() << "\n";
             };
             if (!sNames.empty()) writeVtk(sNames, 5, 1);
             if (!vNames.empty()) writeVtk(vNames, 5 + sNames.size(), 3);
@@ -847,7 +851,6 @@ void Sets::write() {
             writeFile(fn + ".xy", 5 + sNames.size(), 3 * vNames.size());
         }
     }
-    if (log_) host_.log() << "\n";
 }
 
 }  // namespace vela::functionObjects

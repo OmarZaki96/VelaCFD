@@ -928,7 +928,7 @@ int runReconstructParMesh(const std::vector<std::string>& argv) {
                 writeLabels(d / "boundaryProcAddressing", "boundaryProcAddressing", loc, patchAddr[up], wo0);
             }
         }
-        std::cout << "\nEnd\n";
+        std::cout << "\nEnd\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela reconstructParMesh):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

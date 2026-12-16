@@ -1,0 +1,1 @@
+- Binary-format meshes write `boundary` with a `format binary` header, as OpenFOAM v1912 does, so OpenFOAM can read the binary mappedWall `offsets` lists in it.
