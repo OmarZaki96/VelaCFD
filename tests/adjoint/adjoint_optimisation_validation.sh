@@ -198,6 +198,76 @@ sys.exit(0 if ok else 1)
 PY
 done
 
+# -- naca0012 shape-optimisation moment case: Bezier, BezierFI and surface ---
+# The tutorial's sensitivities (multiple: two Bezier, BezierFI and the
+# face-based surface type with the objective's point-based d(Sf)/dx term),
+# with its dxidXj_<i> parameterisation.
+sm="$WORK/naca.shapeMoment"
+rm -rf "$sm.base"
+cp -r "$TUT/shapeOptimisation/naca0012/moment/primalAdjoint" "$sm.base"
+chmod -R u+w "$sm.base"
+rm -f "$sm.base"/Allrun "$sm.base"/Allclean "$sm.base"/log.*
+cp "$TUT"/resources/param/naca0012/* "$sm.base/0/"
+cp -r "$TUT/resources/meshes/naca0012/polyMesh" "$sm.base/constant/"
+chmod -R u+w "$sm.base"
+edit "$sm.base/system/fvSolution" "re.sub(r'relTol\s+[^;]*;', 'relTol 0;', re.sub(r'tolerance\s+[^;]*;', 'tolerance 1e-14;', s)).replace('PBiCGStab;', 'PBiCGStab; maxIter 5000;').replace('PCG;', 'PCG; maxIter 5000;')"
+edit "$sm.base/system/optimisationDict" "re.sub(r'nIters\s+\d+;', 'nIters 40;', s)"
+edit "$sm.base/system/controlDict" "re.sub(r'writeCompression\s+[^;]*;', 'writeCompression off;', re.sub(r'writeInterval\s+[^;]*;', 'writeInterval 100000;', s))"
+for d in "$sm.of" "$sm.vela"; do rm -rf "$d"; cp -r "$sm.base" "$d"; done
+runOF "$sm.of"
+runVela "$sm.vela"
+echo "-- naca0012 shape moment: fields, face sensitivities and Bezier derivatives at $T"
+$FIELDS "$sm.of/$T" "$sm.vela/$T" $RTOL U p phi Ua pa phia ma dxidXj_3 || fail=1
+python3 - "$sm.of" "$sm.vela" $RTOL <<'PY' || fail=1
+import os, re, sys
+a, b, rtol = sys.argv[1], sys.argv[2], float(sys.argv[3])
+ok = True
+def patches(p):
+    s = open(p).read()
+    s = s[s.index("boundaryField"):]
+    out = {}
+    for m in re.finditer(r"\n    (\w+)\n    \{(.*?)\n    \}", s, re.S):
+        mm = re.search(r"value\s+nonuniform List<scalar>\s*(\d+)\s*\((.*?)\)\s*;", m.group(2), re.S)
+        if mm:
+            out[m.group(1)] = [float(x) for x in mm.group(2).split()]
+    return out
+for name in ("faceSensNormaladjS1ESI",):
+    pa, pb = patches(f"{a}/80/{name}"), patches(f"{b}/80/{name}")
+    if not pa or pa.keys() != pb.keys():
+        print(f"  {name}: patches differ  FAILED")
+        ok = False
+        continue
+    for k in sorted(pa):
+        scale = max(abs(x) for x in pa[k]) or 1.0
+        worst = max(abs(x - y) for x, y in zip(pa[k], pb[k])) / scale
+        good = len(pa[k]) == len(pb[k]) and worst <= rtol
+        ok = ok and good
+        print(f"  {name} {k}: {len(pa[k])} faces, largest difference {worst:.2e} of the patch maximum" + ("" if good else "  FAILED"))
+def rows(p):
+    r = {}
+    for l in open(p):
+        if l.strip() and not l.startswith("#"):
+            t = l.split()
+            r[int(t[0])] = [float(x) for x in t[1:]]
+    return r
+for d in sorted(x for x in os.listdir(f"{a}/optimisation") if x.endswith("Derivatives")):
+    for f in sorted(os.listdir(f"{a}/optimisation/{d}")):
+        ra = rows(f"{a}/optimisation/{d}/{f}")
+        rb = rows(f"{b}/optimisation/{d}/{f}") if os.path.exists(f"{b}/optimisation/{d}/{f}") else {}
+        if not ra or ra.keys() != rb.keys():
+            print(f"  {d}/{f}: design variables differ  FAILED")
+            ok = False
+            continue
+        worst = 0.0
+        for c in range(len(next(iter(ra.values())))):
+            scale = max(abs(r[c]) for r in ra.values()) or 1.0
+            worst = max(worst, max(abs(ra[k][c] - rb[k][c]) for k in ra) / scale)
+        good = worst <= rtol
+        ok = ok and good
+        print(f"  {d}/{f}: {len(ra)} design variables, largest difference {worst:.2e} of the column maximum" + ("" if good else "  FAILED"))
+sys.exit(0 if ok else 1)
+PY
+
 # -- turbulent (adjoint Spalart-Allmaras) ---------------------------------------
 # The primal Spalart-Allmaras with the advectionDiffusion wall distance, the
 # adjoint nuaTilda equation and its conditions, the adjoint eikonal equation

@@ -730,11 +730,11 @@ void AdjointOptimisationSolver::readSensitivitySpec(const io::Dictionary& d, con
     const bool bezier = s.type == "Bezier" || s.type == "BezierFI";
     const bool si = s.type == "volumetricBSplines" || s.type == "Bezier";
     const bool fi = s.type == "volumetricBSplinesFI" || s.type == "BezierFI";
-    if (s.type != "surfacePoints" && !si && !fi)
+    if (s.type != "surfacePoints" && s.type != "surface" && !si && !fi)
         io::refuse("sensitivities " + s.type,
                    "sensitivities of type " + s.type +
-                       " (surfacePoints, volumetricBSplines, volumetricBSplinesFI, Bezier, BezierFI and multiple are"
-                       " supported)");
+                       " (surface, surfacePoints, volumetricBSplines, volumetricBSplinesFI, Bezier, BezierFI and"
+                       " multiple are supported)");
     const io::Dictionary* sd = &d;
     if (si) {
         if (const io::Dictionary* sub = d.findDict("surfaceSensitivities")) sd = sub;
@@ -742,7 +742,9 @@ void AdjointOptimisationSolver::readSensitivitySpec(const io::Dictionary& d, con
     s.surfacePatches = sd != &d && sd->found("patches")
                            ? selectPatches(*ctx_, sd->get<std::vector<std::string>>("patches"), "sensitivities")
                            : s.patches;
-    s.includeSurfaceArea = sd->getOrDefault<bool>("includeSurfaceArea", si);
+    s.includeSurfaceArea = sd->getOrDefault<bool>("includeSurfaceArea", si || s.type == "surface");
+    if (s.type == "surface" && d.getOrDefault<bool>("writeGeometricInfo", false))
+        io::refuse("writeGeometricInfo", "surface sensitivities with writeGeometricInfo");
     s.includePressure = sd->getOrDefault<bool>("includePressure", true);
     s.includeGradStress = sd->getOrDefault<bool>("includeGradStressTerm", true);
     s.includeTransposeStresses = sd->getOrDefault<bool>("includeTransposeStresses", true);
@@ -2668,6 +2670,53 @@ void AdjointOptimisationSolver::computeSensitivities() {
         }
         const std::vector<Vec3> wallShape = sa_ ? saWallShapeSensitivities() : std::vector<Vec3>{};
         mem::synchronize();
+        // sensitivitySurface::addGeometricSens: the objectives' d(Sf)/dx
+        // terms summed at the patch points (over the point's faces of each
+        // patch, then over the patches) and averaged back to the faces.
+        std::vector<Vec3> geomFace;
+        if (sp.type == "surface" && sp.includeObjective) {
+            const PolyMesh& pm = *polyMesh_;
+            std::vector<Vec3> global(static_cast<std::size_t>(pm.nPoints()), Vec3{}), patchVal(global.size());
+            std::vector<char> touched(global.size(), 0);
+            for (label pi : sp.patches) {
+                std::vector<label> pts;
+                for (label i = 0; i < patches[pi].size; ++i) {
+                    const label f = patches[pi].start + i, b = f - nIF;
+                    Vec3 mult{};
+                    for (const Objective& o : objectives_)
+                        if (!o.dSdbMult.empty()) mult += o.weight * o.dSdbMult[b];
+                    const label* fv = pm.face(f);
+                    const label n = pm.faceSize(f);
+                    std::vector<Vec3> fp(n);
+                    for (label k = 0; k < n; ++k) fp[k] = pm.points[fv[k]];
+                    for (label k = 0; k < n; ++k) {
+                        if (!touched[fv[k]]) {
+                            touched[fv[k]] = 1;
+                            patchVal[fv[k]] = Vec3{};
+                            pts.push_back(fv[k]);
+                        }
+                        Tensor dCf, dSf, dnf;
+                        pointDerivatives(fp, static_cast<std::size_t>(k), dCf, dSf, dnf);
+                        patchVal[fv[k]] += dot(mult, dSf);
+                    }
+                }
+                for (label p : pts) {
+                    global[p] += patchVal[p];
+                    touched[p] = 0;
+                }
+            }
+            geomFace.assign(nb, Vec3{});
+            for (label pi : sp.patches)
+                for (label i = 0; i < patches[pi].size; ++i) {
+                    const label f = patches[pi].start + i;
+                    const label* fv = pm.face(f);
+                    const label n = pm.faceSize(f);
+                    Vec3 avg{};
+                    for (label k = 0; k < n; ++k) avg += global[fv[k]];
+                    avg /= scalar(n);
+                    geomFace[f - nIF] = avg / m.magSf[f];
+                }
+        }
         std::vector<Vec3> faceSens(nb, Vec3{});
         for (label pi : sp.surfacePatches) {
             for (label i = 0; i < patches[pi].size; ++i) {
@@ -2695,6 +2744,7 @@ void AdjointOptimisationSolver::computeSensitivities() {
                         if (!o.dxdbDirectMult.empty()) dxdbTot += o.weight * o.dxdbDirectMult[b];
                 const Vec3 adjointTM = wallShape.empty() ? Vec3{} : wallShape[b];
                 Vec3 fs = stressTerm + gradStressTerm + pressureTerm + adjointTM + dxdbTot;
+                if (!geomFace.empty()) fs += geomFace[b] + Vec3{};
                 if (sp.includeDistance) fs += distanceSens[b];
                 if (sp.includeMeshMovement) {
                     const Vec3 snMa = (ma_->boundary().data()[b] - ma_->internal().data()[c]) * dc;
@@ -3074,6 +3124,7 @@ void AdjointOptimisationSolver::computeSensitivities() {
     };
 
     derivativeFiles_.clear();
+    faceSensFields_.clear();
     std::vector<std::pair<std::string, std::string>> laterFiles;
     for (const SensitivitySpec& sp : sensSpecs_) {
         if (multipleSens_) log_ << "Computing sensitivities " << sp.name << "\n";
@@ -3137,6 +3188,29 @@ void AdjointOptimisationSolver::computeSensitivities() {
         }
         if (sp.type == "Bezier" || sp.type == "BezierFI") {
             bezierSensitivities(sp, laterFiles);
+            continue;
+        }
+        if (sp.type == "surface") {
+            const std::vector<Vec3> fs = surfaceFaceSens(sp);
+            FaceSensFields e;
+            e.suffix = adjointName_ + (sp.includeMeshMovement ? "ESI" : "SI");
+            e.patches = sp.patches;
+            e.normal.assign(nb, 0);
+            if (sp.writeAll) {
+                e.vec.assign(nb, Vec3{});
+                e.normalVec.assign(nb, Vec3{});
+            }
+            for (label pi : sp.patches)
+                for (label i = 0; i < patches[pi].size; ++i) {
+                    const label f = patches[pi].start + i, b = f - nIF;
+                    const Vec3 nf = unitNormal(m, f);
+                    e.normal[b] = dot(fs[b], nf);
+                    if (sp.writeAll) {
+                        e.vec[b] = fs[b];
+                        e.normalVec[b] = e.normal[b] * nf;
+                    }
+                }
+            faceSensFields_.push_back(std::move(e));
             continue;
         }
         // Volumetric B-splines: control-point sensitivities.
@@ -3220,6 +3294,35 @@ void AdjointOptimisationSolver::extraWriteData(std::vector<io::FieldData>& data)
         data.push_back(toFieldData(act ? *phia_ : *st.phia, dimensions(0, 3, -1)));
     }
     if (nuaTilda_) data.push_back(toFieldData(*nuaTilda_, nuaData_));
+    // shapeSensitivitiesBase::constructAndWriteSensitivityField: zero
+    // dimensionless fields with the sensitivities on their patches.
+    for (const FaceSensFields& e : faceSensFields_) {
+        const auto addScalar = [&](const std::string& name, const std::vector<scalar>& v) {
+            fv::volScalarField f(*ctx_, name, scalar(0), "calculated");
+            mem::synchronize();
+            for (label pi : e.patches)
+                for (label i = 0; i < ctx_->patches()[pi].size; ++i) {
+                    const label b = ctx_->patches()[pi].start + i - ctx_->view().m.nInternalFaces;
+                    f.boundary().data()[b] = v[b];
+                }
+            data.push_back(toFieldData(f, dimensions(0, 0, 0), "calculated"));
+        };
+        const auto addVector = [&](const std::string& name, const std::vector<Vec3>& v) {
+            fv::volVectorField f(*ctx_, name, Vec3{}, "calculated");
+            mem::synchronize();
+            for (label pi : e.patches)
+                for (label i = 0; i < ctx_->patches()[pi].size; ++i) {
+                    const label b = ctx_->patches()[pi].start + i - ctx_->view().m.nInternalFaces;
+                    f.boundary().data()[b] = v[b];
+                }
+            data.push_back(toFieldData(f, dimensions(0, 0, 0), "calculated"));
+        };
+        addScalar("faceSensNormal" + e.suffix, e.normal);
+        if (!e.vec.empty()) {
+            addVector("faceSensVec" + e.suffix, e.vec);
+            addVector("faceSensNormalVec" + e.suffix, e.normalVec);
+        }
+    }
     if (da_ && daWritten_) {
         if (daCreated_) {
             io::FieldData fd = toFieldData(*da_, dimensions(0, 2, -3), "fixedValue");

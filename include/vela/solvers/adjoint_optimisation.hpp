@@ -132,6 +132,15 @@ private:
     std::vector<scalar> pointSensNormal_;                  // per mesh point (written when set)
     std::vector<Vec3> pointSensVec_, pointSensNormalVec_;  // with writeAllSurfaceFiles
     std::string pointSensSuffix_;
+    // sensitivitySurface: faceSensNormal<suffix> (and with
+    // writeAllSurfaceFiles faceSensVec, faceSensNormalVec) per boundary face.
+    struct FaceSensFields {
+        std::string suffix;
+        std::vector<label> patches;
+        std::vector<scalar> normal;
+        std::vector<Vec3> vec, normalVec;
+    };
+    std::vector<FaceSensFields> faceSensFields_;
     bool writeAllSurfaceFiles_ = false;
     std::vector<std::pair<std::string, std::string>> derivativeFiles_;  // path, content
     scalar operatingPointWeight_ = 1;
