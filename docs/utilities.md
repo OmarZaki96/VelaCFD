@@ -3779,12 +3779,15 @@ gets OpenFOAM 13's warning and is left to the walk; faceZones of type
 13's per-surface counts). In the snap's face attraction the k-th face
 searched for a surface uses the k-th patch face's distance, as OpenFOAM 13
 passes the whole list with a subset of faces. OBJ surface coordinates are
-read straight to double (v1912 reads them as long double first). `distance` regions,
+read straight to double (v1912 reads them as long double first). Free-standing
+baffles count two surface hits as distinct when they are on different
+triangles (v1912: when the hit points are apart). `distance` regions,
 `outsidePoints`, layers on zone faces next to other layers,
 faceZones in the background mesh and background cells that are not
 hexahedra (the DTC hull after refineMesh) are refused on OpenFOAM 13 cases
 for now. The flange, pipe, cyclone, heatedDuct, annularThermalMixer,
-iglooWithFridges, propeller (both), rotorDisk, turbineSiting,
+iglooWithFridges, propeller (both), motorBike (3.8M points), rotorDisk,
+turbineSiting,
 windAroundBuildings, wingMotion, cavitatingBullet, mixerVessel, sloshingCylinder and membrane
 tutorials (castellation, snapping and layers) are identical (log and
 files); the `snappyHexMesh13` gate

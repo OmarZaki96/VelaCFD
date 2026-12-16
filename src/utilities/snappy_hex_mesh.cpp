@@ -8576,28 +8576,36 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 };
                 LineHit h1, h2;
                 Vec3 n1{}, n2{};
+                std::size_t s1 = 0, s2 = 0;
                 Vec3 nearest = end;
                 for (std::size_t si = 0; si < surfaces.size(); ++si) {
                     const LineHit h = lineAny(shapes[static_cast<std::size_t>(surfaces[si].geom)], start, nearest);
                     if (h.hit) {
                         h1 = h;
                         n1 = normalAt(si, h);
+                        s1 = si;
                         nearest = h.p;
                     }
                 }
                 h2 = h1;
                 n2 = n1;
+                s2 = s1;
                 nearest = h1.hit ? h1.p : end;
                 for (std::size_t si = 0; si < surfaces.size(); ++si) {
                     const LineHit h = lineAny(shapes[static_cast<std::size_t>(surfaces[si].geom)], end, nearest);
                     if (h.hit) {
                         h2 = h;
                         n2 = normalAt(si, h);
+                        s2 = si;
                         nearest = h.p;
                     }
                 }
+                // Two distinct hits: OpenFOAM 13 compares the surfaces and
+                // triangles hit, v1912 the hit points' distance.
                 const Vec3 dh = h1.p - h2.p;
-                if (h1.hit && h2.hit && std::sqrt(dh.x * dh.x + dh.y * dh.y + dh.z * dh.z) > mergeDist) {
+                const bool distinct = of13 ? (s1 != s2 || h1.index != h2.index)
+                                           : std::sqrt(dh.x * dh.x + dh.y * dh.y + dh.z * dh.z) > mergeDist;
+                if (h1.hit && h2.hit && distinct) {
                     if (n1.x * n2.x + n1.y * n2.y + n1.z * n2.z > planarCos) {
                         const Vec3 n = end - start;
                         if (std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z) > fk::vSmall()) planar.push_back(c);
