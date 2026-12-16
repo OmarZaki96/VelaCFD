@@ -629,6 +629,11 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         const std::clock_t cpu0 = std::clock();
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(a.caseDir, a.region), &extras);
+        // OpenFOAM 13 non-conformal couples: their processor interfaces and
+        // poly faces are not decomposed here yet.
+        for (const io::PatchInfo& pi : extras.patches)
+            if (pi.type.rfind("nonConformal", 0) == 0 || pi.nonConformalAsAMI)
+                io::refuse(tool, "OpenFOAM 13 non-conformal couples (patch " + pi.name + ")");
         io::WriteOptions opts = asciiOpts(control);
         // redistributePar raises the precision before writing.
         if (hooks && hooks->minPrecision > 0 && opts.precision > 0)
@@ -1441,10 +1446,16 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 }
             }
             mesh = io::readPolyMesh(io::polyMeshDir(a.caseDir, a.region), &extras);
+            for (const io::PatchInfo& pi : extras.patches)
+                if (pi.type.rfind("nonConformal", 0) == 0 || pi.nonConformalAsAMI)
+                    io::refuse(tool, "OpenFOAM 13 non-conformal couples (patch " + pi.name + ")");
             for (int p = 0; p < nProcs; ++p) {
                 const std::string d =
                     (root / ("processor" + std::to_string(p)) / "constant" / rdir / "polyMesh").string();
                 procs[p].mesh = io::readPolyMesh(d, &procs[p].extras, false);
+                for (const io::PatchInfo& pi : procs[p].extras.patches)
+                    if (pi.type.rfind("nonConformal", 0) == 0 || pi.nonConformalAsAMI)
+                        io::refuse(tool, "OpenFOAM 13 non-conformal couples (patch " + pi.name + ")");
                 procs[p].cellAddr = io::readSetLabels(d + "/cellProcAddressing");
                 procs[p].faceAddr = io::readSetLabels(d + "/faceProcAddressing");
                 procs[p].pointAddr = io::readSetLabels(d + "/pointProcAddressing");
