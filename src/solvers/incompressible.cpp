@@ -317,6 +317,11 @@ public:
     const fv::OptionsHost* optionsHost() const override { return s().optionsHost_.get(); }
     bool meshMoving() const override { return s().meshMoving(); }
     fv::FvOptions* caseOptions() const override { return s().fvOptions_.get(); }
+    std::vector<const fv::FvOption*> porosityModels() const override {
+        std::vector<const fv::FvOption*> out = functionObjects::Host::porosityModels();
+        for (const fv::FvOption* z : s().porosityZones()) out.push_back(z);
+        return out;
+    }
     const fv::volScalarField* mixtureNu() const override { return s().laminarViscosityField(); }
     const fv::volScalarField* mixtureForceDensity() const override { return s().mixtureForceDensityField(); }
     bool zeroFluxField(const std::string& name) const override { return s().zeroFluxField(name); }
@@ -454,6 +459,17 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     ctx_->registry().setTime(t0.value);
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
     ctx_->registry().setSchemes(&schemes_);
+    // fvSolution cache { grad(U); ... }: gradients reused while their field
+    // is unchanged (OpenFOAM solution::cache; "active false" turns it off).
+    if (case_.fvSolution().isDict("cache")) {
+        const io::Dictionary& cd = case_.fvSolution().subDict("cache");
+        if (!cd.found("active") || cd.get<bool>("active")) {
+            std::set<std::string> names;
+            for (const std::string& k : cd.keys())
+                if (k != "active") names.insert(k);
+            ctx_->registry().setCachedNames(std::move(names));
+        }
+    }
 
     if (!hasPressure()) {
         p_ = std::make_unique<fv::volScalarField>(*ctx_, "p", scalar(0), "calculated");
@@ -661,8 +677,8 @@ void IncompressibleSolver::createTurbulence(fv::volVectorField* Uturb, bool vali
     log_ << "Selecting momentum transport model type "
          << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
     const models::ModelContext mc{
-        Uturb ? *Uturb : *U_, turbulenceFlux(),      nu_,         schemes_, *services_, case_, startTimeName_,
-        *polyMesh_,           transportProps_.get(), setup_.phase};
+        Uturb ? *Uturb : *U_, turbulenceFlux(),      nu_,          schemes_,         *services_, case_, startTimeName_,
+        *polyMesh_,           transportProps_.get(), setup_.phase, turbulenceSuffix_};
     turbulence_ = models::makeMomentumTransport(turb, mc);
     log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
          << turbulence_->type() << "\n\n";
@@ -970,7 +986,7 @@ std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool 
     fv::volVectorField& U = *U_;
     if (!mrf_->empty()) mrf_->correctBoundaryVelocity(U);
     refreshMovingWallsCN(false);  // the fvMatrix constructor updates U's coefficients
-    const fv::DivScheme ds = schemes_.div("div(phi," + U.name() + ")");
+    const fv::DivScheme ds = schemes_.div("div(" + momentumPhiName_ + "," + U.name() + ")");
     const fv::GradScheme dg = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + U.name() + ")" : ds.interp.gradName);
     std::unique_ptr<fv::fvVectorMatrix> M;
     {
@@ -1926,6 +1942,8 @@ std::vector<io::FieldData> IncompressibleSolver::collectFieldData(bool snapshot)
     appendMeshMotionData(data);
     if (!setup_.passive)
         for (auto& d : turbulence_->writeData()) data.push_back(std::move(d));
+    // v1912 singlePhaseTransportModel: a non-Newtonian nu is AUTO_WRITE.
+    if (const fv::volScalarField* nu = turbulence_->writtenNu()) data.push_back(toFieldData(*nu, dimensions(0, 2, -1)));
     for (const fv::volVectorField* f : fvOptions_->outputFields())
         data.push_back(toFieldData(*f, dimensions(0, 1, -2)));
     extraWriteData(data);

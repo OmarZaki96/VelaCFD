@@ -142,7 +142,11 @@ static void testCaseSupport() {
     writeText(dir / "constant/dynamicMeshDict", hdr + "dynamicFvMesh staticFvMesh;\n");
     CHECK(refusalCode([&] { checkCaseSupport(c, control); }).empty());
     writeText(dir / "constant/dynamicMeshDict", hdr + "dynamicFvMesh dynamicMotionSolverFvMesh;\n");
-    CHECK(refusalCode([&] { checkCaseSupport(c, control); }) == "dynamicMesh");
+    // simpleFoam never reads dynamicMeshDict (lumpedPointMotion/building/steady).
+    CHECK(refusalCode([&] { checkCaseSupport(c, control); }).empty());
+    writeText(dir / "system/controlDict.pimple", hdr + "application pimpleFoam;\n");
+    const Dictionary pimple = readDictionary(dir / "system/controlDict.pimple");
+    CHECK(refusalCode([&] { checkCaseSupport(c, pimple); }) == "dynamicMesh");
     std::filesystem::remove(dir / "constant/dynamicMeshDict");
 
     std::filesystem::create_directories(dir / "processor0");

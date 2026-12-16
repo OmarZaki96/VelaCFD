@@ -1,0 +1,1 @@
+- The v1912 `pimpleFoam/LES/vortexShed` tutorial runs unchanged with `-strict` and matches v1912 (fields, forces, patchProbes, Curle and the EnSight cutting plane); new gate `vortexShed`.

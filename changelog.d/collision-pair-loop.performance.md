@@ -1,0 +1,1 @@
+- Colliding clouds (DPMFoam, pairCollision) work out each parcel's position, equivalent size, mass and angular velocity once per collision sub-cycle instead of once per neighbour, and check for collision-record overflow once per time step instead of after every sub-cycle.

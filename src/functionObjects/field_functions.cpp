@@ -1044,7 +1044,7 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
             io::notices().ignored(file, scope + "/name",
                                   "surfaceFieldValue: no stored surface " + regionName +
                                       " (a surfaces function object before this one, with store true, keeps it; "
-                                      "plane and cuttingPlane surfaces can be kept) and it is not run");
+                                      "plane, cuttingPlane, triSurfaceMesh and distanceSurface surfaces can be kept) and it is not run");
             disabled_ = true;
             for (const io::Entry* e : dict.entries()) e->markUsed();
             return;
@@ -1089,13 +1089,13 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
                                        "surfaceFieldValue: sampled surfaces use the cell value of each face "
                                        "(interpolate true is not implemented)");
         }
-        if (sd.getOrDefault<bool>("regularise", true)) {
+        const bool regularise = sd.getOrDefault<bool>("regularise", true);
+        if (regularise && parallel::nRanks() > 1) {
             io::notices().approximated(file, scope + "/sampledSurfaceDict/regularise",
-                                       "surfaceFieldValue: cuttingPlane is cut without OpenFOAM's regularisation (as "
-                                       "regularise false); the two agree where regularisation snaps nothing, e.g. "
-                                       "planes along straight mesh lines");
+                                       "surfaceFieldValue: cuttingPlane regularisation does not snap points on "
+                                       "processor boundaries, nor across them");
         }
-        for (const char* k : {"mergeTol", "bounds", "zone", "zones", "triangulate"}) {
+        for (const char* k : {"bounds", "zone", "zones", "triangulate"}) {
             io::notices().ignored(sd, k, "surfaceFieldValue: cuttingPlane uses the whole mesh, untrimmed");
         }
         const io::Dictionary& pn =
@@ -1103,7 +1103,8 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         Vec3 n = pn.get<Vec3>("normal");
         n = n / mag(n);
         const PolyMesh& pm = host.polyMesh();
-        const TetCut cut = tetCut(pm, cutGeometry(host), pn.get<Vec3>("point"), n);
+        const TetCut cut = tetCut(pm, cutGeometry(host), pn.get<Vec3>("point"), n, regularise,
+                                  sd.getOrDefault<double>("mergeTol", 1e-6));
         for (std::size_t t = 0; t < cut.triangles.size(); ++t) {
             const auto& tri = cut.triangles[t];
             const Vec3 a = cut.points[static_cast<std::size_t>(tri[0])],
@@ -2004,7 +2005,10 @@ DerivedField::DerivedField(Host& host, std::string name, const io::Dictionary& d
         io::notices().ignored(dict, "calcTotal", "pressure: use mode total");
         io::notices().ignored(dict, "calcCoeff", "pressure: use mode staticCoeff/totalCoeff");
     }
-    if (kind != Kind::CourantNo && UName_ != host.U().name())
+    // The static modes never read U (v1912 looks it up only for total and
+    // isentropic pressure), so any name passes there.
+    if (kind_ != Kind::CourantNo && UName_ != host.U().name() &&
+        (kind_ != Kind::pressure || total_ || isentropic_))
         throw std::runtime_error(dict.path() + ": " + UName_ + " is not the velocity here");
 }
 

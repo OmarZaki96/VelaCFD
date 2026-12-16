@@ -329,7 +329,7 @@ void Parser::parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDi
                 // (OpenFOAM's recursive substitution, e.g. "${/$LESModel}",
                 // "${_${FOAM_EXECUTABLE}}").
                 const std::string name = resolveName(lx, tok.text, dict);
-                const Entry* e = dict.findScoped(name);
+                const Entry* e = dict.findScoped(name, true, false);
                 if (!e) {
                     // As OpenFOAM: an unknown "$name;" entry is skipped.
                     warn(lx.sourceName() + ":" + std::to_string(tok.line) + ": ignoring undefined $" + tok.text);
@@ -338,10 +338,12 @@ void Parser::parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDi
                     break;
                 }
                 if (!e->isDict()) lx.error("$" + tok.text + " used as an entry must be a dictionary");
-                // The template itself is used; its entries share their used
-                // flags with the merged copies, so unread ones are still
-                // reported.
-                e->markUsed();
+                // The template is referenced, not read: its entries share
+                // their used flags with the merged copies, and what those do
+                // not read is reported at the template's own level (a
+                // "(cellDisplacement)" solver that only cellDisplacementFinal
+                // merges, in a case whose solver never moves the mesh).
+                e->markReferenced();
                 const Dictionary copy = e->dict();  // copy: `e` may live inside `dict`
                 dict.merge(copy, Dictionary::MergeMode::Merge);
                 Token semi;

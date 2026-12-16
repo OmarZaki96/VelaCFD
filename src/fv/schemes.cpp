@@ -41,6 +41,14 @@ scalar toScalar(const std::string& s, const std::string& entry) {
 InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const std::string& entry) {
     InterpScheme s;
     if (i >= t.size()) bad("interpolation", entry);
+    // skewCorrected <scheme>: OpenFOAM adds an explicit skewness correction
+    // to the inner scheme. Only one v1912 tutorial uses it
+    // (contaminatedDroplet2D); it is taken as the inner scheme alone.
+    if (t[i] == "skewCorrected") {
+        io::notices().approximated("system/fvSchemes", entry,
+                                   "skewCorrected is evaluated as its inner scheme (no skewness correction)");
+        if (++i >= t.size()) bad("interpolation", entry);
+    }
     std::string n = t[i];
     // Bounded variants of limited schemes (limitedLinear01 etc.).
     if (n.size() > 2 && n.compare(n.size() - 2, 2, "01") == 0) {
@@ -69,6 +77,16 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
         s.kind = Interp::Minmod;
     else if (n == "vanAlbada")
         s.kind = Interp::vanAlbada;
+    else if (n == "SuperBee")
+        s.kind = Interp::SuperBee;
+    else if (n == "UMIST")
+        s.kind = Interp::UMIST;
+    else if (n == "QUICK")
+        s.kind = Interp::QUICK;
+    else if (n == "SFCD")
+        s.kind = Interp::SFCD;
+    else if (n == "midPoint" && !s.vectorLimiter)
+        s.kind = Interp::midPoint;
     else if (n == "cubic" && !s.vectorLimiter)
         s.kind = Interp::cubic;
     else if (t[i] == "interfaceCompression")
@@ -76,7 +94,8 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
     else
         bad("interpolation", entry);
 
-    if (s.bounded01 && (!s.isTVD() || s.vectorLimiter || s.kind == Interp::vanAlbada))
+    if (s.bounded01 && (s.vectorLimiter || (s.kind != Interp::limitedLinear && s.kind != Interp::vanLeer &&
+                                            s.kind != Interp::MUSCL && s.kind != Interp::Minmod)))
         bad("interpolation (01 bounding applies to limitedLinear, vanLeer, MUSCL and Minmod)", entry);
     if (s.kind == Interp::limitedLinear) {
         if (i + 1 >= t.size()) bad("interpolation (limitedLinear needs a coefficient)", entry);

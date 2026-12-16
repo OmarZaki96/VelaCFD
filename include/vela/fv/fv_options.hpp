@@ -171,6 +171,17 @@ public:
     virtual void addResistance(const volVectorField& /*U*/, Array<SymmTensor>& /*AU*/) {
         throw std::logic_error(name_ + ": not a porosity zone");
     }
+    // OpenFOAM's porosityModel::force(U, rho, mu), as the forces function
+    // object's porosity uses it: the force of the zone on the fluid in each
+    // of its cells, V (Cd & U), in zone cell order. U, rho, mu and V are
+    // host values of all cells. False for options that are no porosity zone.
+    virtual bool porosityForce(const std::vector<Vec3>& /*U*/, const std::vector<scalar>& /*rho*/,
+                               const std::vector<scalar>& /*mu*/, const std::vector<scalar>& /*V*/,
+                               std::vector<label>& /*cells*/, std::vector<Vec3>& /*force*/) const {
+        return false;
+    }
+    // The cells of a porosity zone (zone order); false for other options.
+    virtual bool porosityZoneCells(std::vector<label>& /*cells*/) const { return false; }
     // Mass sources of the continuity and pressure equations (OpenFOAM 13
     // massSource): adds each cell's mass rate (kg/s) to the device array S;
     // false when the option has none.
@@ -278,6 +289,11 @@ public:
     // Sources of the equation of eqn.psi() (fvOptions(psi) on the right).
     void addSup(fvVectorMatrix& eqn);
     void addSup(fvScalarMatrix& eqn);
+    // fvOptions(rho) of reactingParcelFoam's rhoEqn (eqn on rho) and
+    // fvOptions(psi, p_rgh, rho.name()) of its pEqn (eqn on p_rgh): the
+    // sources of `field` added to eqn, unweighted (scalarSemiImplicitSource
+    // only). Returns whether any option names the field.
+    bool addSupNamed(fvScalarMatrix& eqn, const std::string& field);
     // The same without the density (fvOptions(psi) of an incompressible
     // equation in a solver whose momentum is density-weighted: the
     // turbulence equations of interFoam's mixture model).

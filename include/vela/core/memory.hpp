@@ -52,6 +52,38 @@ TransferCounters& transferCounters();
 // the step's allocations then get the same addresses every time, so its
 // launch sequences repeat exactly and replay as graphs (autoGraphEnabled()).
 void orderFreeBlocks();
+
+// Host execution of device code. Inside a HostScope, Array::data() returns
+// a host copy of the array (copied from the device at its first use in the
+// scope), the Array copies read and write those copies, and parallel_for
+// runs host-callable kernels (VELA_HD_LAMBDA) on the calling thread; at
+// the end of the outermost scope the copies taken for writing go back to
+// the device. Serial work that must run in order (one parcel after the
+// other) is far faster on a CPU core than on one GPU thread. CPU builds can
+// force it on (testing the bookkeeping) with VELA_HOST_SCOPE=1.
+extern thread_local int hostModeDepth;
+inline bool hostMode() { return hostModeDepth > 0; }
+void* hostView(void* dev, std::size_t bytes, bool write);
+void hostModeBegin();
+void hostModeEnd();
+// Whether HostScope(true) runs on the host in this build (CUDA builds, or
+// VELA_HOST_SCOPE=1; VELA_HOST_SCOPE=0 turns it off).
+bool hostScopeEnabled();
+class HostScope {
+public:
+    explicit HostScope(bool on) : on_(on && hostScopeEnabled()) {
+        if (on_) hostModeBegin();
+    }
+    ~HostScope() {
+        if (on_) hostModeEnd();
+    }
+    HostScope(const HostScope&) = delete;
+    HostScope& operator=(const HostScope&) = delete;
+    bool active() const { return on_; }
+
+private:
+    bool on_;
+};
 }  // namespace mem
 
 // Counts of work submitted from the host (for VELA_PROFILE): kernel
@@ -180,12 +212,14 @@ public:
     label size() const { return n_; }
     bool empty() const { return n_ == 0; }
     std::size_t bytes() const { return sizeof(T) * static_cast<std::size_t>(n_); }
-    T* data() { return ptr_; }
-    const T* data() const { return ptr_; }
+    T* data() { return ptr_ && mem::hostMode() ? static_cast<T*>(mem::hostView(ptr_, bytes(), true)) : ptr_; }
+    const T* data() const {
+        return ptr_ && mem::hostMode() ? static_cast<const T*>(mem::hostView(ptr_, bytes(), false)) : ptr_;
+    }
 
-    Span<T> span() { return {ptr_, n_}; }
-    Span<const T> span() const { return {ptr_, n_}; }
-    Span<const T> cspan() const { return {ptr_, n_}; }
+    Span<T> span() { return {data(), n_}; }
+    Span<const T> span() const { return {data(), n_}; }
+    Span<const T> cspan() const { return {data(), n_}; }
 
 private:
     void release() noexcept {

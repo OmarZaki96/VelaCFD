@@ -210,6 +210,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/engine_motion.cpp
   src/solvers/engine.cpp
   src/solvers/interface_tracking.cpp
+  src/solvers/interface_tracking_fa.cpp
   src/solvers/sixdof_motion.cpp
   src/solvers/body_motion.cpp
   src/solvers/rigid_body_motion.cpp
@@ -274,6 +275,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/dsmc.cpp
   src/solvers/md.cpp
   src/solvers/dpm.cpp
+  src/solvers/mppic_inter.cpp
   src/solvers/reacting_parcel.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
@@ -460,8 +462,10 @@ set(VELA_CUDA_SOURCES
   src/utilities/lumped_point_tools.cpp
   src/utilities/topo_set.cpp
   src/functionObjects/field_modifiers.cpp
+  src/functionObjects/iso_surface.cpp
   src/functionObjects/sets.cpp
   src/functionObjects/sets_of13.cpp
+  src/functionObjects/iso_surface_cell.cpp
   src/functionObjects/area_write.cpp
   src/functionObjects/vtk_write.cpp
   src/functionObjects/ensight_write.cpp

@@ -39,6 +39,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "interface_tracking_fa.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/mesh_motion.hpp"
 #include "vela/fv/vol_field.hpp"
@@ -127,11 +128,15 @@ InterfaceTracking::InterfaceTracking(const fv::MeshMotion& motion, const io::Cas
                                      std::ostream& log)
     : log_(log), caseDir_(c.dir()), nu_(nu) {
     const io::Dictionary& d = motion.meshDict();
+    motionDict_ = &d;
     const std::string fsName = d.get<std::string>("fsPatchName");
     d.readIfPresent("motionDir", motionDir_);
     motionDir_ = unit(motionDir_);
-    if (d.getOrDefault<bool>("normalMotionDir", false))
-        io::refuse("interfaceTracking", d.path() + "/normalMotionDir: only the fixed motionDir is supported yet");
+    const bool normalMotion = d.getOrDefault<bool>("normalMotionDir", false);
+    const bool pureFreeSurface = d.getOrDefault<bool>("pureFreeSurface", true);
+    for (const char* key : {"smoothing", "rigidFreeSurface", "correctContactLineNormals"})
+        if (d.getOrDefault<bool>(key, false))
+            io::refuse("interfaceTracking", d.path() + "/" + key + ": not supported yet");
     std::vector<std::string> normalsCorrection;
     if (const io::Entry* e = d.findEntry("pointNormalsCorrectionPatches"); e && e->isStream()) {
         for (const auto& tok : e->stream())
@@ -231,7 +236,10 @@ InterfaceTracking::InterfaceTracking(const fv::MeshMotion& motion, const io::Cas
                 startFace = f;
                 break;
             }
-    if (startFace < 0) io::refuse("interfaceTracking", "patch " + fsName + ": a closed free surface is not supported");
+    if (startFace < 0 || normalMotion || !pureFreeSurface) {
+        setupFiniteArea(c, transport, mesh, pp, fsName, faceLabels, normalsCorrection, startTime);
+        return;
+    }
     std::vector<label> chain;
     std::vector<std::pair<label, label>> cols{startEdge};
     for (label f = startFace; f >= 0;) {
@@ -354,6 +362,91 @@ InterfaceTracking::InterfaceTracking(const fv::MeshMotion& motion, const io::Cas
          << contactAngle_[0] << " and " << contactAngle_[1] << " deg\n";
 }
 
+InterfaceTracking::~InterfaceTracking() = default;
+
+void InterfaceTracking::setupFiniteArea(const io::Case& c, const io::Dictionary& transport, const PolyMesh& mesh,
+                                        const Patch& pp, const std::string& fsName,
+                                        const std::vector<label>& faceLabels,
+                                        const std::vector<std::string>& normalsCorrection,
+                                        const std::string& startTime) {
+    const io::Dictionary& d = *motionDict_;
+    if (!normalsCorrection.empty())
+        io::refuse("interfaceTracking", d.path() +
+                                            "/pointNormalsCorrectionPatches: only an empty list is supported "
+                                            "with normalMotionDir, a surfactant or a closed surface");
+    if (io::fileExists(c.dataDir() + "/" + startTime + "/contactAngle"))
+        io::refuse("interfaceTracking", "contact angles with normalMotionDir, a surfactant or a closed surface");
+    if (const io::Entry* e = d.findEntry("nonReflectingFreeSurfacePatches")) {
+        bool empty = true;
+        if (e->isStream())
+            for (const auto& tok : e->stream())
+                if (!(tok.isPunct('(') || tok.isPunct(')') || (tok.isNumber() && tok.number() == 0))) empty = false;
+        if (!empty) io::refuse("interfaceTracking", d.path() + "/nonReflectingFreeSurfacePatches: not supported yet");
+    }
+    // v1912 pairs the faMesh faces with the patch faces by index.
+    for (std::size_t k = 0; k < faceLabels.size(); ++k)
+        if (faceLabels[k] != pp.start + static_cast<label>(k))
+            io::refuse("interfaceTracking", "constant/faMesh/faceLabels: the finite-area faces must be the patch " +
+                                                fsName + "'s, in patch order");
+    hasContactAngle_ = false;
+    rho_ = fv::options_detail::readDimensionedScalar(transport, "rho");
+    sigma_ = fv::options_detail::readDimensionedScalar(transport, "sigma");
+    {
+        const std::string gf = c.dir() + "/constant/g";
+        if (!io::fileExists(gf)) throw std::runtime_error(gf + " not found (interfaceTrackingFvMesh reads g)");
+        io::ParseOptions po;
+        po.caseDir = c.dir();
+        static io::Dictionary gd;
+        gd = io::readDictionary(gf, po);
+        io::notices().watch(gd, gf, {{"dimensions", io::UnreadLevel::silent}});
+        g_ = gd.get<Vec3>("value");
+    }
+    std::vector<scalar> pa(static_cast<std::size_t>(pp.size), 0);
+    {
+        const std::string f = c.dataDir() + "/" + startTime + "/p";
+        const io::FieldData pf = io::readField(f);
+        const io::Dictionary* pd = pf.boundaryField.findDict(fsName);
+        if (!pd || !pd->found("pa"))
+            throw std::runtime_error(f + ": patch " + fsName + " needs freeSurfacePressure with pa");
+        const std::vector<double> v = io::readPatchEntry(*pd, "pa", 1, static_cast<std::size_t>(pp.size));
+        for (std::size_t k = 0; k < pa.size(); ++k) pa[k] = static_cast<scalar>(v[k]);
+    }
+    FaFreeSurface::Surfactant surf;
+    std::vector<double> Cs0{0.0};
+    if (!d.getOrDefault<bool>("pureFreeSurface", true)) {
+        const io::Dictionary* sd = d.findDict("surfactantProperties");
+        if (!sd) throw std::runtime_error(d.path() + "/surfactantProperties: needed with pureFreeSurface false");
+        surf.on = true;
+        surf.soluble = sd->get<bool>("soluble");
+        auto ds = [&](const char* k) { return fv::options_detail::readDimensionedScalar(*sd, k); };
+        surf.bulkConc = ds("bulkConc");
+        surf.saturatedConc = ds("saturatedConc");
+        surf.ka = ds("adsorptionCoeff");
+        surf.kb = ds("desorptionCoeff");
+        surf.bulkDiffusion = ds("bulkDiffusion");
+        surf.diffusion = ds("diffusion");
+        surf.T = ds("temperature");
+        const std::string f = c.dataDir() + "/" + startTime + "/Cs";
+        if (!io::fileExists(f)) throw std::runtime_error(f + " not found (the surfactant concentration)");
+        CsFile_ = io::readField(f);
+        Cs0 = CsFile_.internal;
+        if (!CsFile_.internalUniform && Cs0.size() != static_cast<std::size_t>(pp.size))
+            throw std::runtime_error(f + ": expected " + std::to_string(pp.size) + " values");
+    }
+    std::vector<label> polyFaces;
+    for (label k = 0; k < pp.size; ++k) polyFaces.push_back(pp.start + k);
+    fa_ = std::make_unique<FaFreeSurface>(mesh, polyFaces, d, surf, Cs0, sigma_ / rho_, rho_, g_, nu_, pa, log_);
+}
+
+bool InterfaceTracking::solubleSurfactant() const { return fa_ && fa_->surfactant().on && fa_->surfactant().soluble; }
+scalar InterfaceTracking::bulkConc() const { return fa_ ? fa_->surfactant().bulkConc : 0; }
+scalar InterfaceTracking::bulkDiffusion() const { return fa_ ? fa_->surfactant().bulkDiffusion : 0; }
+void InterfaceTracking::setBulkHooks(std::function<std::vector<scalar>()> patchValues,
+                                     std::function<std::vector<scalar>(const std::vector<scalar>&)> solve) {
+    bulkPatchValues_ = std::move(patchValues);
+    bulkSolve_ = std::move(solve);
+}
+
 InterfaceTracking::Geometry InterfaceTracking::geometry(const PolyMesh& mesh) const {
     Geometry g;
     const std::size_t n = faces_.size();
@@ -448,7 +541,15 @@ std::vector<Vec3> InterfaceTracking::velocityGradient(const Geometry& g, const s
 }
 
 void InterfaceTracking::setSurfaceMotion(const PolyMesh& mesh, const std::vector<scalar>& phiRel, double deltaT,
-                                         double ddtCoeff, LaplacianMotion& motion) {
+                                         double ddtCoeff, bool newStep, LaplacianMotion& motion) {
+    if (fa_) {
+        const Patch& pp = mesh.patches[static_cast<std::size_t>(patchi_)];
+        std::vector<scalar> pr(static_cast<std::size_t>(pp.size));
+        for (label k = 0; k < pp.size; ++k)
+            pr[static_cast<std::size_t>(k)] = phiRel[static_cast<std::size_t>(fvStart_ + k)];
+        fa_->setSurfaceMotion(mesh, pr, deltaT, ddtCoeff, newStep, patchi_, motion);
+        return;
+    }
     const Geometry g = geometry(mesh);
     const std::size_t n = faces_.size();
     const Vec3 d = motionDir_;
@@ -493,15 +594,33 @@ void InterfaceTracking::setSurfaceMotion(const PolyMesh& mesh, const std::vector
                                         "(velocityLaplacian, pointMotionU)");
 }
 
-void InterfaceTracking::meshMoved(const PolyMesh& mesh, fv::VolField<Vec3>& U, fv::VolField<scalar>& p) {
-    const Geometry g = geometry(mesh);
-    const std::size_t n = faces_.size();
+void InterfaceTracking::meshMoved(const PolyMesh& mesh, fv::VolField<Vec3>& U, fv::VolField<scalar>& p, double deltaT) {
     auto* up = dynamic_cast<fv::MixedPatchField<Vec3>*>(&U.patchField(patchi_));
     auto* pp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(patchi_));
     if (!up || up->type() != "freeSurfaceVelocity")
         io::refuse("interfaceTracking", "U on the free-surface patch must be freeSurfaceVelocity");
     if (!pp || pp->type() != "freeSurfacePressure")
         io::refuse("interfaceTracking", "p on the free-surface patch must be freeSurfacePressure");
+    if (fa_) {
+        const std::size_t b0 = static_cast<std::size_t>(up->boundaryStart());
+        const std::size_t ns = static_cast<std::size_t>(up->size());
+        auto evaluateU = [&](const std::vector<Vec3>& grad) {
+            up->refGrad().assign(grad);
+            up->evaluate(U.internal().data(), U.boundary().data());
+        };
+        auto UPatch = [&]() {
+            const std::vector<Vec3> b = U.boundary().toHost();
+            return std::vector<Vec3>(b.begin() + static_cast<std::ptrdiff_t>(b0),
+                                     b.begin() + static_cast<std::ptrdiff_t>(b0 + ns));
+        };
+        auto setU = [&](const std::vector<Vec3>& grad) { up->refGrad().assign(grad); };
+        auto setP = [&](const std::vector<scalar>& v) { pp->refValue().assign(v); };
+        FaFreeSurface::BulkHooks hooks{bulkPatchValues_, bulkSolve_};
+        fa_->meshMoved(mesh, deltaT, false, evaluateU, UPatch, setU, setP, bulkSolve_ ? &hooks : nullptr);
+        return;
+    }
+    const Geometry g = geometry(mesh);
+    const std::size_t n = faces_.size();
     const std::size_t ns = static_cast<std::size_t>(up->size());
     auto setGradient = [&](const std::vector<Vec3>& grad, bool evaluate) {
         std::vector<Vec3> gp(ns);
@@ -533,6 +652,7 @@ void InterfaceTracking::meshMoved(const PolyMesh& mesh, fv::VolField<Vec3>& U, f
 }
 
 std::vector<Vec3> InterfaceTracking::controlPointsFaOrder() const {
+    if (fa_) return fa_->controlPoints();
     std::vector<Vec3> out;
     if (!haveControlPoints_) return out;
     for (std::size_t k = 0; k < faces_.size(); ++k) out.push_back(controlPoints_[faOrder_[k]]);
@@ -541,12 +661,15 @@ std::vector<Vec3> InterfaceTracking::controlPointsFaOrder() const {
 
 void InterfaceTracking::write(const std::string& timeDir, const std::string& timeName,
                               const io::WriteOptions& opts) const {
-    const std::size_t n = faces_.size();
+    const bool fa = fa_ != nullptr;
+    const std::size_t n = fa ? fa_->Us().size() : faces_.size();
+    auto usAt = [&](std::size_t k) { return fa ? fa_->Us()[k] : Us_[faOrder_[k]]; };
+    auto phiAt = [&](std::size_t k) { return fa ? fa_->fsNetPhi()[k] : fsNetPhi_[faOrder_[k]]; };
     // controlPoints (faMesh face order)
-    if (haveControlPoints_) {
+    if (fa ? fa_->haveControlPoints() : haveControlPoints_) {
         std::vector<double> xyz;
         for (std::size_t k = 0; k < n; ++k) {
-            const Vec3& v = controlPoints_[faOrder_[k]];
+            const Vec3& v = fa ? fa_->controlPoints()[k] : controlPoints_[faOrder_[k]];
             xyz.insert(xyz.end(), {v.x, v.y, v.z});
         }
         std::string s = io::fileHeader("vectorField", timeName, "controlPoints", opts);
@@ -576,7 +699,7 @@ void InterfaceTracking::write(const std::string& timeDir, const std::string& tim
     {
         std::vector<double> v;
         for (std::size_t k = 0; k < n; ++k) {
-            const Vec3& u = Us_[faOrder_[k]];
+            const Vec3 u = usAt(k);
             v.insert(v.end(), {u.x, u.y, u.z});
         }
         io::writeField(timeDir + "/Us", areaField("Us", "areaVectorField", 3, dimensions(0, 1, -1), v, false, "slip"),
@@ -584,10 +707,17 @@ void InterfaceTracking::write(const std::string& timeDir, const std::string& tim
     }
     {
         std::vector<double> v;
-        for (std::size_t k = 0; k < n; ++k) v.push_back(fsNetPhi_[faOrder_[k]]);
+        for (std::size_t k = 0; k < n; ++k) v.push_back(phiAt(k));
         io::writeField(timeDir + "/fsNetPhi",
                        areaField("fsNetPhi", "areaScalarField", 1, dimensions(0, 3, -1), v, false, "calculated"),
                        timeName, opts);
+    }
+    if (fa && fa_->surfactant().on) {
+        io::DimensionSet dims;
+        dims.exponents = {0, -2, 0, 0, 1, 0, 0};
+        std::vector<double> v(fa_->Cs().begin(), fa_->Cs().end());
+        io::writeField(timeDir + "/Cs", areaField("Cs", "areaScalarField", 1, dims, v, false, "zeroGradient"), timeName,
+                       opts);
     }
     if (hasContactAngle_) {
         io::FieldData ca = areaField("contactAngle", "areaScalarField", 1, dimensions(0, 0, 0), {0.0}, true,

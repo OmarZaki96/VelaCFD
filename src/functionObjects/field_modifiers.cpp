@@ -1963,7 +1963,6 @@ Curle::Curle(Host& host, std::string name, const io::Dictionary& dict) : Functio
         F0_ = force();
         have0_ = true;
     }
-    publish(*field_, &dims_);
 }
 
 Vec3 Curle::force() const {
@@ -1986,6 +1985,12 @@ Vec3 Curle::force() const {
 }
 
 void Curle::compute() {
+    // As v1912, which registers the field at its first execute: a probes
+    // object built before then opens its file at that time.
+    if (!published_) {
+        publish(*field_, &dims_);
+        published_ = true;
+    }
     Vec3 dFdt{};
     const fv::DdtScheme s = host_.schemes().ddt("ddt(p)");
     if (!host_.postProcessing() && s.kind != fv::DdtScheme::Kind::steadyState) {
@@ -1998,9 +2003,12 @@ void Curle::compute() {
         if (!have00_) {
             F00_ = F0_;
             have00_ = true;
+            copied00_ = true;
         }
         const scalar rDt = scalar(1) / static_cast<scalar>(host_.deltaT());
-        if (s.kind == fv::DdtScheme::Kind::backward) {
+        // v1912 backward takes deltaT0 = GREAT while the old-old time is a
+        // copy of the old time: Euler, which is exactly zero on a copy.
+        if (s.kind == fv::DdtScheme::Kind::backward && !copied00_) {
             const scalar dt = static_cast<scalar>(host_.deltaT());
             const scalar dt0 = static_cast<scalar>(host_.deltaT0());
             const scalar a = 1 + dt / (dt + dt0);
@@ -2038,6 +2046,7 @@ void Curle::afterStep() {
     if (host_.postProcessing() || !have0_) return;
     F00_ = F0_;
     F0_ = force();
+    copied00_ = false;
 }
 
 }  // namespace vela::functionObjects

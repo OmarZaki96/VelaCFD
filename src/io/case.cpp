@@ -82,6 +82,9 @@ const std::vector<UnreadRule> fvSolutionRules = {
     {"PIMPLE/nAlphaCorr", L::quiet},
     {"PIMPLE/nAlphaSubCycles", L::quiet},
     {"PIMPLE/cAlpha", L::quiet},
+    // Only the compressible solvers read it; v1912's incompressible ones
+    // ignore it (pimpleFoam vortexShed keeps "transonic no").
+    {"PIMPLE/transonic", L::quiet},
 };
 const std::vector<UnreadRule> transportRules = {
     {"*Coeffs", L::quiet},

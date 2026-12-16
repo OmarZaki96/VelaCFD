@@ -523,9 +523,13 @@ void SymmetryPatchField<T>::valueInternalCoeffs(T* out) const {
 }
 
 template <class T>
-void SymmetryPatchField<T>::valueBoundaryCoeffs(const T* internal, const T*, T* out) const {
+void SymmetryPatchField<T>::valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const {
+    // transformFvPatchField: the stored boundary value (of the last
+    // evaluation; on a moving mesh it keeps the old face normals until the
+    // field is next corrected), minus the implicit part.
     const FvMeshView m = this->ctx_.mesh().view();
     const label start = this->start_;
+    const T* bv = boundary + this->bstart_;
     T* o = out + this->bstart_;
     parallel_for(
         this->size_, VELA_LAMBDA(label i) {
@@ -533,7 +537,7 @@ void SymmetryPatchField<T>::valueBoundaryCoeffs(const T* internal, const T*, T* 
             const Vec3 n = m.Sf[f] / m.magSf[f];
             const T iF = internal[m.owner[f]];
             const T vic = FieldTraits<T>::uniform(1) - transformDiag(n, T{});
-            o[i] = mirrorHalf(n, iF) - cmptMultiply(vic, iF);
+            o[i] = bv[i] - cmptMultiply(vic, iF);
         });
 }
 
@@ -744,6 +748,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "freestreamPressure",
             "prghPressure",
             "prghTotalPressure",
+            "prghEntrainmentPressure (OpenFOAM Foundation)",
             "advective",
             "waveTransmissive",
             "acousticWaveTransmissive",
@@ -1262,6 +1267,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "waveSurfacePressure") return std::make_unique<WaveSurfacePressurePatchField>(ctx, patchi, spec);
         if (t == "waveAlpha") return std::make_unique<WaveAlphaPatchField>(ctx, patchi, spec);
         if (t == "prghTotalPressure") return std::make_unique<PrghPressurePatchField>(ctx, patchi, spec, true);
+        if (t == "prghEntrainmentPressure")
+            return std::make_unique<PrghPressurePatchField>(ctx, patchi, spec, false, true);
         if (t == "totalTemperature") return std::make_unique<TotalTemperaturePatchField>(ctx, patchi, spec);
         if (t == "inletOutletTotalTemperature")
             return std::make_unique<InletOutletTotalTemperaturePatchField>(ctx, patchi, spec);
@@ -1309,7 +1316,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     } else {
         if (t == "totalPressure" || t == "fanPressure" || t == "outletMachNumberPressure" ||
             t == "phaseHydrostaticPressure" || t == "uniformTotalPressure" || t == "freestreamPressure" ||
-            t == "prghPressure" || t == "prghTotalPressure" || t == "prghTotalHydrostaticPressure" ||
+            t == "prghPressure" || t == "prghTotalPressure" || t == "prghEntrainmentPressure" ||
+            t == "prghTotalHydrostaticPressure" ||
             t == "totalTemperature" || t == "inletOutletTotalTemperature" || t == "uniformDensityHydrostaticPressure" ||
             t == "syringePressure" || t == "waveSurfacePressure" || t == "waveAlpha" || t == "smoluchowskiJumpT" ||
             t == "outletMappedUniformInletHeatAddition" || t == "wallHeatTransfer" || t == "copiedFixedValue" ||
