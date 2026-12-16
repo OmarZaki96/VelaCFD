@@ -139,6 +139,13 @@ script = "tests/combustion/reacting_validation.sh"
 estimate = 226
 
 [[gate]]
+name = "radiationFvOption"
+title = "radiation fvOption in reactingFoam (SandiaD, P1 greyMeanAbsorptionEmission) against OpenFOAM"
+shard = "heat-b"
+script = "tests/combustion/radiation_fvoption_validation.sh"
+estimate = 25
+
+[[gate]]
 name = "semiPermeableBaffle"
 title = "semiPermeableBaffleMassFraction/Velocity (reactingFoam membrane) against OpenFOAM"
 shard = "heat-b"
@@ -408,6 +415,13 @@ script = "tests/multiphase/multiphase_euler_openfoam_validation.sh"
 estimate = 24
 
 [[gate]]
+name = "coupledSolver"
+title = "Coupled vector solver (type coupled, PBiCCCG) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/coupled_solver_validation.sh"
+estimate = 3
+
+[[gate]]
 name = "stressAnalysis"
 title = "Stress-analysis validation against OpenFOAM"
 shard = "heat-a"
@@ -447,7 +461,7 @@ name = "parallel"
 title = "Decomposed-run validation against OpenFOAM -parallel"
 shard = "heat-a"
 script = "tests/parallel/parallel_validation.sh"
-estimate = 663
+estimate = 760
 
 [[gate]]
 name = "reactingParcel"
@@ -510,6 +524,20 @@ name = "foundationFluidRAS"
 title = "OpenFOAM 13 RAS (kEpsilon, kOmegaSST) in a compressible fluid case against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_fluid_ras_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationPrism"
+title = "OpenFOAM 13 compressible fluid with internal energy (supersonic prism, kEpsilon) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_prism_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationXiFluid"
+title = "OpenFOAM 13 XiFluid (b-Xi premixed combustion, ignition fvModels, transported fu, RaviPetersen) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_xifluid_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -640,10 +668,17 @@ estimate = 90
 
 [[gate]]
 name = "turbulentInflow"
-title = "Synthetic-turbulence inlets (turbulentDFSEMInlet, turbulentDigitalFilterInlet) against OpenFOAM"
+title = "Synthetic-turbulence inlets (turbulentDFSEMInlet, turbulentDigitalFilterInlet, turbulentInlet) against OpenFOAM"
 shard = "solvers-2"
 script = "tests/solvers/turbulent_inflow_validation.sh"
-estimate = 40
+estimate = 44
+
+[[gate]]
+name = "mappedInlet"
+title = "timeVaryingMappedFixedValue (boundaryData inlets) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/mapped_inlet_validation.sh"
+estimate = 60
 
 [[gate]]
 name = "bump2D"

@@ -97,6 +97,9 @@ struct FoundationOptions {
     // fvModels `compressible::VoFCavitation`: entry name, file. Only
     // OpenFOAM Foundation compressibleVoF applies them.
     std::vector<std::pair<std::string, std::string>> vofCavitation;
+    // fvModels bXiIgnited / constantbXiIgnition: entry name, file. Only
+    // OpenFOAM Foundation XiFluid applies them.
+    std::vector<std::pair<std::string, std::string>> bXiIgnition;
     std::vector<std::string> untranslated;
 };
 FoundationOptions foundationFvOptions(const std::string& caseDir, const std::string& region = "");

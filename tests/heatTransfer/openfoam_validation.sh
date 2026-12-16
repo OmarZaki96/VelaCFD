@@ -86,6 +86,8 @@
 #                        inlet temperature (40 steps; control: Q x 1.001)
 #   hotRoomWallHeatTransfer  hotRoomCompressible with a wallHeatTransfer
 #                        ceiling (control: alphaWall x 1.001)
+#   hotRoomLumpedMass    hotRoomCompressible with a lumpedMassWallTemperature
+#                        ceiling (control: mass x 1.001)
 # The radiation cases also compare the wall heat flux qr on every wall.
 #
 # Must-fail controls: each comparison is repeated with nu (mu for the
@@ -631,6 +633,19 @@ app[hotRoomWallHeatTransfer]=buoyantPimpleFoam
 fieldList[hotRoomWallHeatTransfer]=${fieldList[hotRoomCompressible]}
 tol[hotRoomWallHeatTransfer]=1e-6
 sedControl[hotRoomWallHeatTransfer]="0/T s/(alphaWall +uniform +)5;/\\15.005;/"
+
+# lumpedMassWallTemperature outside a multi-region case (the tutorial's
+# hotRoom ceiling) with a light wall (mass 0.5 kg, Cp 4100), so that its
+# temperature moves within 20 steps; updated once per step at the first
+# energy equation.
+c="$WORK/hotRoomLumpedMass"
+cp -r "$WORK/hotRoomCompressible" "$c"
+fd -entry boundaryField/ceiling -set "{ type lumpedMassWallTemperature; kappaMethod fluidThermo; kappa none; mass 0.5; Cp 4100; value uniform 300; }" "$c/0/T"
+cases+=("hotRoomLumpedMass 20")
+app[hotRoomLumpedMass]=buoyantPimpleFoam
+fieldList[hotRoomLumpedMass]=${fieldList[hotRoomCompressible]}
+tol[hotRoomLumpedMass]=1e-6
+sedControl[hotRoomLumpedMass]="0/T s/(mass +)0.5;/\\10.5005;/"
 
 for n in buoyantCavity hotRoomCompressible hotRoomCompressibleCN hotRoomCompressibleOuter hotRoomCompressibleRefined hotRoomBuoyantKEpsilon hotRoomBoussinesqEoS hotRadiationRoom radiationRoom \
     hotRadiationRoomFvDOM radiationRoomFvDOM thermocoupleFvDOM thermocouple2DFvDOM; do

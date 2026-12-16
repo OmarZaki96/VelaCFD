@@ -1,0 +1,2 @@
+- Fields written on overset meshes give overset patches `type overset` (motion fields: `cellMotion` with `patchType overset`), as OpenFOAM writes them; reconstructPar refused the zeroGradient/calculated entries.
+- overInterDyMFoam: the pressure reference value is read collectively, so a decomposed run with a reference cell no longer hangs.

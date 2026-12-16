@@ -1,0 +1,1 @@
+- `vela refineMesh` now writes OpenFOAM's log line for line: the mesh edge statistics before and after refinement, the global coordinate system, the controlDict switch reports, and OpenFOAM's set and cellMap paths. It also picks the refinement directions of 1-D meshes as OpenFOAM does, and honours `startFrom latestTime`/`firstTime`.

@@ -1,0 +1,3 @@
+- `vela foamToEnsight` and `vela foamDataToFluent` now write vector and tensor values on symmetryPlane, symmetry, slip and wedge patches (transformed as OpenFOAM evaluates them) instead of refusing.
+- `vela foamToEnsight`, `foamToEnsightParts` and `foamDataToFluent` export parallel cyclic patches (values interpolated with OpenFOAM's cyclic weights) and print OpenFOAM's warnings for files without a FoamFile header.
+- The same exporters evaluate fixedGradient values, flowRateInletVelocity inlets without a value, and patch types that controlDict libraries define, as OpenFOAM does.

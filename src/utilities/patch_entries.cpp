@@ -170,22 +170,43 @@ io::PatchInfo patchEntry(const std::string& name, const io::Dictionary& info, co
         }
     } else if (t == "mappedPatch" || t == "mappedWall") {
         copy("sampleMode");
+        // mappedPatchBase: without a coupleGroup an unset sampleRegion is
+        // the mesh's own region; with one, only the entries given.
+        const bool group = info.found("coupleGroup");
         if (info.found("sampleRegion"))
             copy("sampleRegion");
-        else
+        else if (!group)
             p.dict.setText("sampleRegion", "region0");
         copy("samplePatch");
+        copy("coupleGroup");
+        // mappedPatchBase::write: offsetMode and its one entry, unless
+        // collocated (uniform zero offset with a nearestPatchFace mode).
+        std::string mode;
         if (info.found("offsetMode"))
-            copy("offsetMode");
-        else if (info.found("offsets"))
-            p.dict.setText("offsetMode", "nonuniform");
-        else if (info.found("distance"))
-            p.dict.setText("offsetMode", "normal");
+            mode = info.get<std::string>("offsetMode");
         else if (info.found("offset"))
-            p.dict.setText("offsetMode", "uniform");
-        copy("offset");
-        copy("offsets");
-        copy("distance");
+            mode = "uniform";
+        else if (info.found("offsets"))
+            mode = "nonuniform";
+        const std::string sm = info.getOrDefault<std::string>("sampleMode", "");
+        bool zeroOffset = true;
+        if (info.found("offset")) {
+            const Vec3 o = info.get<Vec3>("offset");
+            zeroOffset = o.x == 0 && o.y == 0 && o.z == 0;
+        }
+        const bool collocated = (mode.empty() || mode == "uniform") && zeroOffset &&
+                                (sm == "nearestPatchFace" || sm == "nearestPatchFaceAMI");
+        if (!collocated) {
+            p.dict.setText("offsetMode", mode.empty() ? std::string("uniform") : mode);
+            if (mode == "nonuniform")
+                copy("offsets");
+            else if (mode == "normal")
+                copy("distance");
+            else if (info.found("offset"))
+                copy("offset");
+            else
+                p.dict.setText("offset", "(0 0 0)");
+        }
     }
     return p;
 }

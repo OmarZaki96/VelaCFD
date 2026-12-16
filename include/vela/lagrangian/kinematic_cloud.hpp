@@ -31,6 +31,7 @@
 #include "vela/lagrangian/random13.hpp"
 #include "vela/lagrangian/reacting_settings.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 namespace vela::lagrangian {
 
@@ -44,6 +45,7 @@ struct PatchRule {
     scalar e = 1, mu = 0;
     int wall = 0;        // wallPolyPatch
     int constraint = 0;  // symmetry, wedge, cyclic
+    int transfer = 0;    // 1: processor patch (the parcel moves to the neighbouring processor)
     int handled = 0;
     int group = -1;  // statistics entry of the interaction model
 };
@@ -93,7 +95,7 @@ struct HostParcels {
     // Spray parcels: nSpray (kSprayFields or 0) values per parcel.
     std::vector<scalar> spray;
     int nSpray = 0;
-    std::vector<label> origId, typeId, active;
+    std::vector<label> origId, origProc, typeId, active;
     // Collision records: kPairRecords / kWallRecords slots per parcel.
     std::vector<label> nPair, pairId, nWall;
     std::vector<Vec3> pairData, wallPRel, wallData;
@@ -111,7 +113,10 @@ struct ParcelArrays {
     int nY = 0;
     Array<scalar> spray;  // see HostParcels
     int nSpray = 0;
-    Array<label> origId, typeId, active, keep;
+    Array<label> origId, origProc, typeId, active, keep;
+    // Parcels of the last move that stopped on a processor face (they
+    // continue on the neighbouring processor).
+    Array<label> sw;
     // Patch interaction of the last move: 0 none, else 1 + 2*group + k with
     // k = 0 escape, 1 stick (interaction model statistics entry `group`);
     // sysEscape: hits of non-wall, non-constraint patches (OpenFOAM counts
@@ -234,6 +239,8 @@ public:
     // Reads the cloud of time directory `timeDir` (lagrangian/<name>/ and
     // uniform/lagrangian/<name>/), if it has one.
     void readRestart(const std::string& timeDir);
+    // The uniform/lagrangian state (particle count, sub-model state).
+    void readRestartState(const std::string& timeDir);
     // Writes lagrangian/<name>/ in time directory `dir`.
     void write(const std::string& dir, int precision) const;
     label size() const { return parcels_.size(); }
@@ -293,6 +300,11 @@ public:
     void inject(double time, double deltaT);
     void halfStep(scalar dt);
     void linearTrack(scalar dt, bool correct = false);
+    // Cloud::move in a decomposed run: the parcels that stopped on a
+    // processor face go to the neighbouring processor (appended there in
+    // neighbour order) and move on, until no parcel changes processor.
+    // Collective.
+    void transferParcels(scalar dt, bool correct);
     void accumulateSources(const ParcelArrays& p);
     // SprayCloud::penetration.
     double penetration(double fraction) const;
@@ -380,6 +392,16 @@ private:
     std::vector<std::string> groupNames_;
     mutable std::vector<WriteSum> stickMass_, escapeMass_;
     std::vector<label> stickN_, escapeN_;
+    // Decomposed runs: this processor's patch interaction counts since the
+    // last info() (summed over the processors there).
+    struct PendingFates {
+        label escapedParcels = 0;
+        double escapedMass = 0;
+        std::vector<label> escapeN, stickN;
+        std::vector<double> escapeMass, stickMass;
+    };
+    mutable PendingFates pendingFates_;
+    void reduceFates() const;
 
     // Injection models (InjectionModelList), in dictionary order.
     struct Injector {
@@ -431,6 +453,9 @@ private:
         std::vector<label> triPts, triToFace, cellOwners;
         std::vector<double> triCumulative;
         std::vector<Vec3> patchNormal;
+        // Decomposed runs: cumulative triangle areas of the processors
+        // (sumTriMagSf: 0, then up to and including each rank).
+        std::vector<double> sumTriProc;
     };
     void readInjector(const std::string& rel, const std::string& key, const io::Dictionary& d);
     void readFoundationCone(Injector& in, const std::string& rel, const io::Dictionary& d);
@@ -446,6 +471,14 @@ private:
     // The cloud's random numbers (KinematicCloud::rndGen, seed 0): the
     // injection and MPPIC isotropy models draw from it.
     CloudRandom rnd_;
+    // Random::globalSample01: drawn by the master, the same on all
+    // processors (collective in a decomposed run).
+    double globalSample01();
+    // InjectionModel::findCellAtPosition in a decomposed run: the highest
+    // rank that finds the cell owns the position (-1 on the others); the
+    // nearest-cell retry for positions no processor finds. Collective.
+    std::vector<label> findOwnedCells(std::vector<Vec3>& positions) const;
+    std::vector<parallel::ProcessorPatch> procPatches_;
     // solution cellValueSourceCorrection: the carrier velocity a parcel sees
     // includes the momentum the parcels before it gave the cell, so the
     // parcels move one after the other (in order, one device thread).

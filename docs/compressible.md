@@ -516,8 +516,10 @@ rho = rho0 + psi (p - p0) with `rho0`, `p0` and `psi` from
 
 Refused by name: time schemes other than Euler, non-orthogonal correctors
 (sonicLiquidFoam has no loop for them), the partialSlip, fixedNormalSlip,
-wedge and directionMixed velocity conditions, and decomposed runs or
-coupled patches. MRF zones, fvOptions and a momentum transport model are
+wedge and directionMixed velocity conditions. Decomposed runs and coupled
+patches work (the ddtCorr flux correction applies on processor and cyclic
+faces, not on cyclicAMI faces); the decomposed decompressionTank is in
+[`parallel/parallel_validation.sh`](../tests/parallel/parallel_validation.sh). MRF zones, fvOptions and a momentum transport model are
 not used by sonicLiquidFoam and are reported as ignored.
 
 ### Validation

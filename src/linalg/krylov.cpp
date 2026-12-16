@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <stdexcept>
 #include <type_traits>
 
 #include "detail.hpp"
@@ -1430,6 +1431,120 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
         perfs[d].nIterations = s.nIterations[d];
         perfs[d].converged = perfs[d].checkConvergence(controls_.tolerance, controls_.relTol);
     }
+}
+
+}  // namespace vela::linalg
+
+namespace vela::linalg {
+
+SolverPerformance PBiCCCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
+    return solveCoupled(A, {x}, {b}).at(0);
+}
+
+std::vector<SolverPerformance> PBiCCCG::solveComponents(LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                                                        const std::vector<Span<scalar>>& xs,
+                                                        const std::vector<Span<const scalar>>& bs) {
+    if (!diags.empty()) copy(A.diag(), diags[0]);
+    return solveCoupled(A, xs, bs);
+}
+
+// OpenFOAM PBiCCCG<Type, scalar, scalar>::solve with Type = vector: alpha
+// and beta are sums over cells and components; SolverPerformance<vector>
+// converges when every component does.
+std::vector<SolverPerformance> PBiCCCG::solveCoupled(const LduMatrix& A, const std::vector<Span<scalar>>& xs,
+                                                     const std::vector<Span<const scalar>>& bs) {
+    if (A.addressing().hasInterfaces()) {
+        throw std::runtime_error("PBiCCCG: coupled solves across interfaces (cyclic, processor) are not supported");
+    }
+    const std::size_t nc = xs.size();
+    if (nc > 3) throw std::logic_error("PBiCCCG: at most 3 components");
+    const label n = A.nCells();
+    std::vector<SolverPerformance> perfs(nc);
+    for (auto& p : perfs) p.solverName = controls_.preconditioner + "PBiCCCG";
+    const scalar* tol = controls_.cmptTolerance;
+    const scalar* rel = controls_.cmptRelTol;
+    auto converged = [&]() {
+        bool below = true, relBelow = true, relOn = true;
+        for (std::size_t d = 0; d < nc; ++d) {
+            below = below && perfs[d].finalResidual < tol[d];
+            relOn = relOn && rel[d] > detail::normSmall;
+            relBelow = relBelow && perfs[d].finalResidual < rel[d] * perfs[d].initialResidual;
+        }
+        return below || (relOn && relBelow);
+    };
+
+    std::vector<Array<scalar>> pA(nc), pT(nc), wA(nc), wT(nc), rA(nc), rT(nc);
+    Array<scalar> tmp(n);
+    std::vector<scalar> nf(nc);
+    for (std::size_t d = 0; d < nc; ++d) {
+        for (Array<scalar>* a : {&pA[d], &pT[d], &wA[d], &wT[d], &rA[d], &rT[d]}) *a = Array<scalar>(n);
+        fill(pT[d].span(), 0);
+        A.Amul(wA[d].span(), cspan(xs[d]));
+        A.Tmul(wT[d].span(), cspan(xs[d]));
+        copy(rA[d].span(), bs[d]);
+        axpy(rA[d].span(), -1, wA[d].cspan());
+        copy(rT[d].span(), bs[d]);
+        axpy(rT[d].span(), -1, wT[d].cspan());
+        nf[d] = normFactor(A, cspan(xs[d]), bs[d], wA[d].cspan(), tmp.span());
+        scalar s = sumMag(rA[d].cspan());
+        globalSumInPlace(&s);
+        perfs[d].initialResidual = perfs[d].finalResidual = s / nf[d];
+    }
+
+    label nIter = 0;
+    bool singular = false;
+    if (controls_.minIter > 0 || !converged()) {
+        if (!precon_) precon_ = makePreconditioner(controls_, A);
+        precon_->update(A);
+        scalar wArT = 1e15, wArTold = wArT;
+        do {
+            wArTold = wArT;
+            for (std::size_t d = 0; d < nc; ++d) {
+                precon_->precondition(wA[d].span(), rA[d].cspan());
+                precon_->preconditionT(wT[d].span(), rT[d].cspan());
+            }
+            wArT = 0;
+            for (std::size_t d = 0; d < nc; ++d) wArT += gdot(wA[d].cspan(), rT[d].cspan());
+            if (nIter == 0) {
+                for (std::size_t d = 0; d < nc; ++d) {
+                    copy(pA[d].span(), wA[d].cspan());
+                    copy(pT[d].span(), wT[d].cspan());
+                }
+            } else {
+                const scalar beta = wArT / wArTold;
+                for (std::size_t d = 0; d < nc; ++d) {
+                    xpby(pA[d].span(), wA[d].cspan(), beta);
+                    xpby(pT[d].span(), wT[d].cspan(), beta);
+                }
+            }
+            for (std::size_t d = 0; d < nc; ++d) {
+                A.Amul(wA[d].span(), pA[d].cspan());
+                A.Tmul(wT[d].span(), pT[d].cspan());
+            }
+            scalar wApT = 0;
+            for (std::size_t d = 0; d < nc; ++d) wApT += gdot(wA[d].cspan(), pT[d].cspan());
+            // Singular when every component is.
+            singular = true;
+            for (std::size_t d = 0; d < nc; ++d) singular = singular && std::abs(wApT) / nf[d] < detail::vSmall;
+            if (singular) break;
+            const scalar alpha = wArT / wApT;
+            for (std::size_t d = 0; d < nc; ++d) {
+                axpy(xs[d], alpha, pA[d].cspan());
+                axpy(rT[d].span(), -alpha, wT[d].cspan());
+                axpy(rA[d].span(), -alpha, wA[d].cspan());
+                scalar r = sumMag(rA[d].cspan());
+                globalSumInPlace(&r);
+                perfs[d].finalResidual = r / nf[d];
+            }
+        } while ((nIter++ < controls_.maxIter && !converged()) || nIter < controls_.minIter);
+    }
+    const bool conv = converged();
+    for (auto& p : perfs) {
+        p.nIterations = nIter;
+        p.converged = conv;
+        p.singular = singular;
+    }
+    return perfs;
 }
 
 }  // namespace vela::linalg

@@ -1,0 +1,1 @@
+- `vela attachMesh` re-attaches a detached interface from `polyMesh/meshModifiers` (attachDetach), matching OpenFOAM v1912's attachMesh.

@@ -1,0 +1,1 @@
+- `surfaces` samples triangulated STL/OBJ surfaces (`sampledTriSurfaceMesh`, `source cells` or `insideCells`) with OpenFOAM v1912's cell choice, `fluxSummary` accepts `mode functionObjectSurface`, and `fieldAverage` averages on stored surfaces (`subRegion`): the `rhoSimpleFoam/gasMixing/injectorPipe` tutorial's function objects now run.

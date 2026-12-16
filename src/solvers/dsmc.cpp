@@ -138,7 +138,7 @@ int DsmcInitialiseSolver::run() {
     log_ << "\nTotal number of molecules added: " << cloud_->size() << "\n\n";
     // mesh.write() with IOstream::defaultPrecision(15): the cloud and
     // dsmcSigmaTcRMax in the start time.
-    const std::string dir = case_.dir() + "/" + startTimeName_;
+    const std::string dir = case_.dataDir() + "/" + startTimeName_;
     io::WriteOptions opts;
     opts.precision = 15;
     for (const io::FieldData& f : cloud_->fieldData()) io::writeField(dir + "/" + f.name, f, startTimeName_, opts);
