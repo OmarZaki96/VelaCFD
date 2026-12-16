@@ -405,7 +405,8 @@ TetCut tetCut(const PolyMesh& mesh, const MeshGeometry& geo, const Vec3& p0, con
     // bounding-box diagonal (each to the first in this order) and drops the
     // triangles that collapse: cuts through mesh points that lie on the
     // plane up to round-off.
-    Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+    const scalar big = std::numeric_limits<scalar>::max();
+    Vec3 lo{big, big, big}, hi{-big, -big, -big};
     for (const Vec3& p : mesh.points) {
         lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
         hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
