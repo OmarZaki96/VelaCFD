@@ -3,17 +3,23 @@
 //
 // forces and forceCoeffs: pressure and viscous forces and moments on a set
 // of patches, integrated on the device in one reduction.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <ostream>
 #include <stdexcept>
+#include <vector>
 
 #include "types.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/fv/patch_fields.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/body_motion.hpp"
+#include "vela/solvers/case_fields.hpp"
 
 namespace vela::functionObjects {
 
@@ -261,18 +267,30 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
     }
     // Options that change what is integrated stop the run rather than give
     // different numbers.
-    if (dict.getOrDefault<bool>("porosity", false)) {
-        io::refuse("forcesPorosity", "functions/" + name_ + ": porosity forces are not supported yet");
+    porosity_ = dict.getOrDefault<bool>("porosity", false);
+    if (porosity_ && direct_) {
+        // v1912 adds no porous force with directForceDensity.
+        porosity_ = false;
     }
     if (const io::Dictionary* bd = dict.findDict("binData")) {
-        if (bd->getOrDefault<label>("nBin", 1) > 1) {
-            io::refuse("forcesBins", "functions/" + name_ + ": force bins (binData) are not supported yet");
+        nBin_ = bd->get<label>("nBin");
+        if (nBin_ < 0) throw std::runtime_error(bd->path() + "/nBin: must be zero or greater");
+        if (nBin_ == 0) nBin_ = 1;
+        if (nBin_ > 1) {
+            binMinSet_ = bd->readIfPresent("min", binMin_);
+            binMaxSet_ = bd->readIfPresent("max", binMax_);
+            binCumulative_ = bd->get<bool>("cumulative");
+            binDir_ = normalised(bd->get<Vec3>("direction"), bd->path() + "/direction");
+        } else {
+            markBinData(*bd);  // one bin: the keys are not read by v1912
         }
-        markBinData(*bd);
     }
-    if (dict.getOrDefault<bool>("writeFields", false)) {
-        io::notices().ignored(dict, "writeFields", "force and moment fields are not written");
+    writeFields_ = dict.getOrDefault<bool>("writeFields", false);
+    if (writeFields_ && parallel::nRanks() > 1) {
+        io::refuse("functionObjects", "functions/" + name_ + ": writeFields in decomposed runs");
     }
+    for (auto& v : force_) v.assign(static_cast<std::size_t>(nBin_), Vec3{});
+    for (auto& v : moment_) v.assign(static_cast<std::size_t>(nBin_), Vec3{});
 
     if (coeffs_) {
         magUInf_ = dict.get<scalar>("magUInf");
@@ -300,7 +318,19 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
             host.log() << "    Freestream density (rhoInf) set to " << host.num(rhoInf_) << "\n";
         if (pRef_ != 0) host.log() << "    Reference pressure (pRef) set to " << host.num(pRef_) << "\n";
     }
-    host.log() << "    Not including porosity effects\n\n";
+    host.log() << (porosity_ ? "    Including porosity effects\n" : "    Not including porosity effects\n");
+    if (dict.found("binData")) {
+        host.log() << "    Activated data bins\n";
+        if (nBin_ > 1) {
+            host.log() << "    Employing " << nBin_ << " bins\n";
+            if (binMinSet_) host.log() << "    - min         : " << host.num(binMin_) << "\n";
+            if (binMaxSet_) host.log() << "    - max         : " << host.num(binMax_) << "\n";
+            host.log() << "    - cumuluative : " << (binCumulative_ ? 1 : 0) << "\n";
+            host.log() << "    - direction   : " << vec(host, binDir_) << "\n";
+        }
+    }
+    if (writeFields_) host.log() << "    Fields will be written\n";
+    host.log() << "\n";
 }
 
 void Forces::setFaces() {
@@ -339,6 +369,7 @@ void Forces::calculate() {
         forceV_ = {s[3], s[4], s[5]};
         momentP_ = {s[6], s[7], s[8]};
         momentV_ = {s[9], s[10], s[11]};
+        distribute();
         return;
     }
     const fv::volVectorField& U = host_.U();
@@ -375,6 +406,172 @@ void Forces::calculate() {
     forceV_ = {s[3], s[4], s[5]};
     momentP_ = {s[6], s[7], s[8]};
     momentV_ = {s[9], s[10], s[11]};
+    distribute();
+    if (porosity_) addPorosity();
+}
+
+// Bins and fields of the patch contributions (v1912 applyBins and
+// addToFields): with one bin and no fields the device totals are used;
+// otherwise the per-face contributions are copied back and added face by
+// face in patch order.
+void Forces::distribute() {
+    std::vector<Vec3> zero(static_cast<std::size_t>(nBin_), Vec3{});
+    for (int k = 0; k < 3; ++k) {
+        force_[k] = zero;
+        moment_[k] = zero;
+    }
+    const auto& geo = host_.context().mesh().hostGeometry();
+    if (writeFields_) {
+        fieldForceCells_.assign(geo.cellCentres.size(), Vec3{});
+        fieldMomentCells_.assign(geo.cellCentres.size(), Vec3{});
+        fieldForceFaces_.assign(static_cast<std::size_t>(host_.context().nBoundaryFaces()), Vec3{});
+        fieldMomentFaces_ = fieldForceFaces_;
+    }
+    if (porosity_ && !binsReady_) {
+        // The bin extents include the porous cells (v1912 initialiseBins).
+        std::vector<Vec3> centres;
+        for (const fv::FvOption* m : host_.porosityModels()) {
+            std::vector<label> cells;
+            if (!m->porosityZoneCells(cells)) continue;
+            for (label c : cells) centres.push_back(geo.cellCentres[static_cast<std::size_t>(c)]);
+        }
+        initialiseBins(centres);
+    } else if (!binsReady_) {
+        initialiseBins({});
+    }
+    if (nBin_ == 1 && !writeFields_) {
+        force_[0][0] = forceP_;
+        force_[1][0] = forceV_;
+        moment_[0][0] = momentP_;
+        moment_[1][0] = momentV_;
+        return;
+    }
+    const std::size_t n = static_cast<std::size_t>(faces_.size());
+    std::vector<scalar> w = n ? work_.toHost() : std::vector<scalar>{};
+    const std::vector<label> faces = n ? faces_.toHost() : std::vector<label>{};
+    const label nInt = host_.context().nInternalFaces();
+    auto at = [&](int k, std::size_t i) {
+        return Vec3{w[static_cast<std::size_t>(3 * k) * n + i], w[static_cast<std::size_t>(3 * k + 1) * n + i],
+                    w[static_cast<std::size_t>(3 * k + 2) * n + i]};
+    };
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto f = static_cast<std::size_t>(faces[i]);
+        const Vec3 fN = at(0, i), fT = at(1, i);
+        if (writeFields_) {
+            const std::size_t b = f - static_cast<std::size_t>(nInt);
+            fieldForceFaces_[b] += fN + fT;  // + the porous part, zero on faces
+            fieldMomentFaces_[b] = cross(geo.faceCentres[f] - CofR_, fieldForceFaces_[b]);
+        }
+        if (nBin_ > 1) {
+            const auto b = static_cast<std::size_t>(bin(geo.faceCentres[f]));
+            force_[0][b] += fN;
+            force_[1][b] += fT;
+            moment_[0][b] += at(2, i);
+            moment_[1][b] += at(3, i);
+        }
+    }
+    if (nBin_ == 1) {
+        force_[0][0] = forceP_;
+        force_[1][0] = forceV_;
+        moment_[0][0] = momentP_;
+        moment_[1][0] = momentV_;
+    } else if (parallel::nRanks() > 1) {
+        for (int k = 0; k < 2; ++k) {
+            parallel::sum(&force_[k][0].x, static_cast<int>(3 * nBin_));
+            parallel::sum(&moment_[k][0].x, static_cast<int>(3 * nBin_));
+        }
+    }
+}
+
+void Forces::initialiseBins(const std::vector<Vec3>& porousCentres) {
+    binsReady_ = true;
+    if (nBin_ <= 1) return;
+    const auto& geo = host_.context().mesh().hostGeometry();
+    const std::vector<label> faces = faces_.size() ? faces_.toHost() : std::vector<label>{};
+    scalar gMin = std::numeric_limits<scalar>::max(), gMax = -std::numeric_limits<scalar>::max();
+    for (label f : faces) {
+        const scalar d = dot(geo.faceCentres[static_cast<std::size_t>(f)], binDir_);
+        gMin = std::min(gMin, d);
+        gMax = std::max(gMax, d);
+    }
+    for (const Vec3& c : porousCentres) {
+        const scalar d = dot(c, binDir_);
+        gMin = std::min(gMin, d);
+        gMax = std::max(gMax, d);
+    }
+    gMin = parallel::min(gMin);
+    gMax = parallel::max(gMax);
+    // Slightly beyond the last face, as v1912.
+    gMax = scalar(1.0001) * (gMax - gMin) + gMin;
+    if (!binMinSet_) binMin_ = gMin;
+    if (!binMaxSet_) binMax_ = gMax;
+    binDx_ = (binMax_ - binMin_) / static_cast<scalar>(nBin_);
+}
+
+label Forces::bin(const Vec3& d) const {
+    const scalar dd = dot(d, binDir_) - binMin_;
+    const scalar b = std::max(std::floor(dd / binDx_), scalar(0));
+    return std::min(static_cast<label>(b), nBin_ - 1);
+}
+
+// v1912 forces' porosity: each porosity model's force on the fluid in its
+// cells, with rho and mu as forces::rho() and forces::mu() give them.
+void Forces::addPorosity() {
+    const std::vector<const fv::FvOption*> models = host_.porosityModels();
+    const auto& geo = host_.context().mesh().hostGeometry();
+    const std::size_t nCells = geo.cellCentres.size();
+    const std::vector<Vec3> U = host_.U().internalToHost();
+    std::vector<scalar> rho, mu;
+    if (rhoField_) {
+        rho = host_.rho()->internalToHost();
+        mu = host_.mu()->internalToHost();
+    } else {
+        rho.assign(nCells, rhoInf_);
+        if (host_.nuIsField()) {
+            const fv::volScalarField* nu = host_.findScalarField("nu");
+            if (!nu) throw std::runtime_error("function object " + name_ + ": no laminar viscosity field nu");
+            mu = nu->internalToHost();
+            for (std::size_t c = 0; c < nCells; ++c) mu[c] = rho[c] * mu[c];
+        } else {
+            mu.assign(nCells, rhoInf_ * host_.nu());
+        }
+    }
+    bool any = false;
+    for (const fv::FvOption* m : models) {
+        std::vector<label> cells;
+        std::vector<Vec3> f;
+        if (!m->porosityForce(U, rho, mu, geo.cellVolumes, cells, f)) continue;
+        any = true;
+        Vec3 fSum{}, mSum{};
+        for (std::size_t i = 0; i < cells.size(); ++i) {
+            const auto c = static_cast<std::size_t>(cells[i]);
+            const Vec3 Md = geo.cellCentres[c] - CofR_;
+            if (writeFields_) {
+                fieldForceCells_[c] += f[i];
+                fieldMomentCells_[c] = cross(Md, fieldForceCells_[c]);
+            }
+            if (nBin_ == 1) {
+                fSum += f[i];
+                mSum += cross(Md, f[i]);
+            } else {
+                const auto b = static_cast<std::size_t>(bin(geo.cellCentres[c]));
+                force_[2][b] += f[i];
+                moment_[2][b] += cross(Md, f[i]);
+            }
+        }
+        if (nBin_ == 1) {
+            force_[2][0] += fSum;
+            moment_[2][0] += mSum;
+        }
+    }
+    if (!any && !warnedNoPorosity_) {
+        host_.log() << "--> FOAM Warning : Porosity effects requested, but no porosity models found in the database\n";
+        warnedNoPorosity_ = true;
+    }
+    if (parallel::nRanks() > 1) {
+        parallel::sum(&force_[2][0].x, static_cast<int>(3 * nBin_));
+        parallel::sum(&moment_[2][0].x, static_cast<int>(3 * nBin_));
+    }
 }
 
 // OpenFOAM v1912 writes the force and coefficient tables (and the log
@@ -389,22 +586,48 @@ void Forces::execute() {
     }
 }
 
+namespace {
+
+Vec3 sumOf(const std::vector<Vec3>& v) {
+    Vec3 s{};
+    for (const Vec3& x : v) s += x;
+    return s;
+}
+
+}  // namespace
+
 void Forces::writeForces() {
     std::ostream& log = host_.log();
-    const Vec3 F = forceP_ + forceV_, M = momentP_ + momentV_;
+    // v1912 sums the bins of each part, then adds the parts.
+    const Vec3 fp = sumOf(force_[0]), fv = sumOf(force_[1]), fo = sumOf(force_[2]);
+    const Vec3 mp = sumOf(moment_[0]), mv = sumOf(moment_[1]), mo = sumOf(moment_[2]);
+    const Vec3 F = fp + fv + fo, M = mp + mv + mo;
+    // v1912 results (runTimeControl average conditions read them).
+    const auto put = [&](const char* n, const Vec3& v) {
+        namedResults_[n] = {static_cast<double>(v.x), static_cast<double>(v.y), static_cast<double>(v.z)};
+    };
+    put("normalForce", fp);
+    put("tangentialForce", fv);
+    put("porousForce", fo);
+    put("normalMoment", mp);
+    put("tangentialMoment", mv);
+    put("porousMoment", mo);
     if (log_) {
         log << "forces " << name_ << " write:\n"
             << "    Sum of forces\n"
             << "        Total    : " << vec(host_, F) << "\n"
-            << "        Pressure : " << vec(host_, forceP_) << "\n"
-            << "        Viscous  : " << vec(host_, forceV_) << "\n"
-            << "    Sum of moments\n"
+            << "        Pressure : " << vec(host_, fp) << "\n"
+            << "        Viscous  : " << vec(host_, fv) << "\n";
+        if (porosity_) log << "        Porous   : " << vec(host_, fo) << "\n";
+        log << "    Sum of moments\n"
             << "        Total    : " << vec(host_, M) << "\n"
-            << "        Pressure : " << vec(host_, momentP_) << "\n"
-            << "        Viscous  : " << vec(host_, momentV_) << "\n\n\n";
+            << "        Pressure : " << vec(host_, mp) << "\n"
+            << "        Viscous  : " << vec(host_, mv) << "\n";
+        if (porosity_) log << "        Porous   : " << vec(host_, mo) << "\n";
+        log << "\n\n";
     }
     const char* names[2] = {"force", "moment"};
-    const Vec3* vals[2][3] = {{&F, &forceP_, &forceV_}, {&M, &momentP_, &momentV_}};
+    const Vec3 vals[2][4] = {{F, fp, fv, fo}, {M, mp, mv, mo}};
     for (int k = 0; k < 2; ++k) {
         DatFile& f = file(names[k]);
         if (!headerWritten_[k]) {
@@ -413,42 +636,131 @@ void Forces::writeForces() {
             f.os() << "#\n";
             f.os()
                 << "# " << std::string("Time") + std::string(static_cast<std::size_t>(f.width() - 6), ' ')
-                << "\t(total_x total_y total_z)\t(pressure_x pressure_y pressure_z)\t(viscous_x viscous_y viscous_z)\n";
+                << "\t(total_x total_y total_z)\t(pressure_x pressure_y pressure_z)\t(viscous_x viscous_y viscous_z)";
+            if (porosity_) f.os() << "\t(porous_x porous_y porous_z)";
+            f.os() << "\n";
             headerWritten_[k] = true;
         }
         f.time(host_.timeName());
-        f << *vals[k][0] << *vals[k][1] << *vals[k][2];
+        f << vals[k][0] << vals[k][1] << vals[k][2];
+        if (porosity_) f << vals[k][3];
+        f.endRow();
+    }
+    writeBins();
+}
+
+// The bin table header of v1912 (forces' and forceCoeffs' bin files).
+namespace {
+
+void binHeader(DatFile& f, const std::string& title, label nBin, scalar start, const scalar* end, scalar delta,
+               const Vec3& dir) {
+    f.header(title);
+    f.headerValue("bins", std::to_string(nBin));
+    f.headerValue("start", f.fmt(start));
+    if (end) f.headerValue("end", f.fmt(*end));
+    f.headerValue("delta", f.fmt(delta));
+    f.headerValue("direction", f.fmt(dir));
+    const char* axes[3] = {"x co-ords  :", "y co-ords  :", "z co-ords  :"};
+    for (int k = 0; k < 3; ++k) {
+        std::string a = axes[k];
+        a.resize(static_cast<std::size_t>(std::max(f.width() - 2, static_cast<int>(a.size()))), ' ');
+        f.os() << "# " << a;
+        for (label i = 0; i < nBin; ++i) {
+            const Vec3 p = (start + static_cast<scalar>(i + 1) * delta) * dir;
+            f.os() << "\t" << f.fmt(k == 0 ? p.x : k == 1 ? p.y : p.z);
+        }
+        f.os() << "\n";
+    }
+    f.os() << "#\n";
+}
+
+}  // namespace
+
+void Forces::writeBins() {
+    if (nBin_ <= 1) return;
+    const char* names[2] = {"forceBin", "momentBin"};
+    for (int k = 0; k < 2; ++k) {
+        DatFile& f = file(names[k]);
+        const std::vector<Vec3>* fm = k == 0 ? force_ : moment_;
+        std::vector<Vec3> c[3] = {fm[0], fm[1], fm[2]};
+        if (binCumulative_) {
+            for (std::size_t i = 1; i < c[0].size(); ++i)
+                for (auto& x : c) x[i] += x[i - 1];
+        }
+        if (!binHeaders_[k]) {
+            binHeader(f, k == 0 ? "Force bins" : "Moment bins", nBin_, binMin_, &binMax_, binDx_, binDir_);
+            std::vector<std::string> cols;
+            for (label j = 0; j < nBin_; ++j) {
+                const std::string jn = std::to_string(j) + ":";
+                cols.push_back(jn + "(total_x total_y total_z)");
+                cols.push_back(jn + "(pressure_x pressure_y pressure_z)");
+                cols.push_back(jn + "(viscous_x viscous_y viscous_z)");
+                if (porosity_) cols.push_back(jn + "(porous_x porous_y porous_z)");
+            }
+            f.columnsUnpadded(cols);
+            binHeaders_[k] = true;
+        }
+        f.time(host_.timeName());
+        for (label i = 0; i < nBin_; ++i) {
+            const auto b = static_cast<std::size_t>(i);
+            f << c[0][b] + c[1][b] + c[2][b] << c[0][b] << c[1][b];
+            if (porosity_) f << c[2][b];
+        }
         f.endRow();
     }
 }
 
 void Forces::writeCoefficients() {
     const scalar pDyn = scalar(0.5) * rhoInf_ * magUInf_ * magUInf_;
-    const scalar fScale = scalar(1) / (pDyn * Aref_);
-    const scalar mScale = fScale / lRef_;
+    // As v1912 in double precision (SMALL = 1e-15 avoids a division by zero
+    // in 2-D cases; a single-precision build keeps that value, a no-op there).
+    const scalar small = static_cast<scalar>(1e-15);
+    const scalar mScale = scalar(1) / (Aref_ * pDyn * lRef_ + small);
+    const scalar fScale = scalar(1) / (Aref_ * pDyn + small);
     const Vec3 axes[3] = {dragDir_, sideDir_, liftDir_};
-    // [total, pressure, viscous] for Cd, Cs, Cl, CmRoll, CmPitch, CmYaw.
-    scalar c[6][3];
-    for (int i = 0; i < 3; ++i) {
-        c[i][1] = dot(forceP_, axes[i]) * fScale;
-        c[i][2] = dot(forceV_, axes[i]) * fScale;
-        c[3 + i][1] = dot(momentP_, axes[i]) * mScale;
-        c[3 + i][2] = dot(momentV_, axes[i]) * mScale;
+    // coeff[q][part][bin], q = Cd, Cs, Cl, CmRoll, CmPitch, CmYaw; part =
+    // pressure, viscous, porous.
+    std::vector<scalar> coeff[6][3];
+    scalar tot[6] = {0, 0, 0, 0, 0, 0};
+    for (int part = 0; part < 3; ++part) {
+        for (int q = 0; q < 6; ++q) coeff[q][part].assign(static_cast<std::size_t>(nBin_), scalar(0));
+        for (label b = 0; b < nBin_; ++b) {
+            const auto i = static_cast<std::size_t>(b);
+            for (int a = 0; a < 3; ++a) {
+                coeff[a][part][i] = fScale * dot(force_[part][i], axes[a]);
+                coeff[3 + a][part][i] = mScale * dot(moment_[part][i], axes[a]);
+            }
+        }
+        for (int q = 0; q < 6; ++q) {
+            scalar s = 0;
+            for (scalar x : coeff[q][part]) s += x;
+            tot[q] += s;
+        }
     }
-    for (auto& r : c) r[0] = r[1] + r[2];
-    const scalar Cd = c[0][0], Cs = c[1][0], Cl = c[2][0];
-    const scalar CmRoll = c[3][0], CmPitch = c[4][0], CmYaw = c[5][0];
-    const scalar frontRear[6] = {Cd / 2 + CmRoll, Cd / 2 - CmRoll,  Cs / 2 + CmYaw,
-                                 Cs / 2 - CmYaw,  Cl / 2 + CmPitch, Cl / 2 - CmPitch};
+    const scalar Cd = tot[0], Cs = tot[1], Cl = tot[2];
+    const scalar CmRoll = tot[3], CmPitch = tot[4], CmYaw = tot[5];
+    const scalar frontRear[6] = {scalar(0.5) * Cd + CmRoll, scalar(0.5) * Cd - CmRoll,  scalar(0.5) * Cs + CmYaw,
+                                 scalar(0.5) * Cs - CmYaw,  scalar(0.5) * Cl + CmPitch, scalar(0.5) * Cl - CmPitch};
     static const char* names[6] = {"Cd", "Cs", "Cl", "CmRoll", "CmPitch", "CmYaw"};
     static const char* frNames[6] = {"Cd(f)", "Cd(r)", "Cs(f)", "Cs(r)", "Cl(f)", "Cl(r)"};
+    for (int i = 0; i < 6; ++i) {
+        namedResults_[names[i]] = {static_cast<double>(tot[i])};
+        namedResults_[frNames[i]] = {static_cast<double>(frontRear[i])};
+    }
 
     if (log_) {
         std::ostream& log = host_.log();
         log << "forceCoeffs " << name_ << " execute:\n    Coefficients\n";
         for (int i = 0; i < 6; ++i) {
-            log << "        " << names[i] << "       : " << host_.num(c[i][0]) << "\t(pressure: " << host_.num(c[i][1])
-                << "\tviscous: " << host_.num(c[i][2]) << ")\n";
+            scalar part[3];
+            for (int k = 0; k < 3; ++k) {
+                part[k] = 0;
+                for (scalar x : coeff[i][k]) part[k] += x;
+            }
+            log << "        " << names[i] << "       : " << host_.num(part[0] + part[1] + part[2])
+                << "\t(pressure: " << host_.num(part[0]) << "\tviscous: " << host_.num(part[1]);
+            if (porosity_) log << "\tporous: " << host_.num(part[2]);
+            log << ")\n";
         }
         for (int i = 0; i < 6; ++i) {
             std::string n = frNames[i];
@@ -477,9 +789,102 @@ void Forces::writeCoefficients() {
         headerWritten_[0] = true;
     }
     f.time(host_.timeName());
-    for (const auto& r : c) f << r[0];
+    for (scalar x : tot) f << x;
     for (scalar x : frontRear) f << x;
     f.endRow();
+
+    if (nBin_ > 1) {
+        static const char* binFiles[6] = {"CdBin", "CsBin", "ClBin", "CmRollBin", "CmPitchBin", "CmYawBin"};
+        static const char* binTitles[6] = {"Drag coefficient bins",   "Side coefficient bins",
+                                           "Lift coefficient bins",   "Roll moment coefficient bins",
+                                           "Moment coefficient bins", "Yaw moment coefficient bins"};
+        for (int q = 0; q < 6; ++q) {
+            if (binCumulative_) {
+                for (auto& part : coeff[q])
+                    for (std::size_t i = 1; i < part.size(); ++i) part[i] += part[i - 1];
+            }
+            DatFile& bf = file(binFiles[q]);
+            if (!coeffBinHeaders_[q]) {
+                binHeader(bf, binTitles[q], nBin_, binMin_, nullptr, binDx_, binDir_);
+                std::vector<std::string> cols;
+                for (label j = 0; j < nBin_; ++j) {
+                    const std::string jn = std::to_string(j) + ":";
+                    cols.push_back(jn + "total");
+                    cols.push_back(jn + "pressure");
+                    cols.push_back(jn + "viscous");
+                    if (porosity_) cols.push_back(jn + "porous");
+                }
+                bf.columns(cols);
+                coeffBinHeaders_[q] = true;
+            }
+            bf.time(host_.timeName());
+            for (std::size_t i = 0; i < static_cast<std::size_t>(nBin_); ++i) {
+                bf << coeff[q][0][i] + coeff[q][1][i] + coeff[q][2][i] << coeff[q][0][i] << coeff[q][1][i];
+                if (porosity_) bf << coeff[q][2][i];
+            }
+            bf.endRow();
+        }
+    }
+}
+
+io::FieldData Forces::vectorFieldData(const std::string& name, const std::vector<Vec3>& cells,
+                                      const std::vector<Vec3>& faces, const io::DimensionSet& dims) const {
+    const PolyMesh& pm = host_.polyMesh();
+    const auto& pl = host_.context().patches();
+    const label nInt = host_.context().nInternalFaces();
+    io::FieldData fd;
+    fd.name = name;
+    fd.className = "volVectorField";
+    fd.nComponents = 3;
+    fd.dimensions = dims;
+    fd.internalUniform = false;
+    for (const Vec3& c : cells) {
+        fd.internal.push_back(static_cast<double>(c.x));
+        fd.internal.push_back(static_cast<double>(c.y));
+        fd.internal.push_back(static_cast<double>(c.z));
+    }
+    for (std::size_t p = 0; p < pm.patches.size(); ++p) {
+        io::PatchFieldData pd;
+        pd.name = pm.patches[p].name;
+        pd.type = fv::isConstraintPatchType(pm.patches[p].type) ? pm.patches[p].type : "calculated";
+        pd.hasValue = !(pd.type == "empty" || pd.type == "symmetryPlane" || pd.type == "symmetry" ||
+                        pd.type == "wedge" || pd.type == "cyclic");
+        pd.valueUniform = false;
+        if (pd.hasValue) {
+            for (label f = 0; f < pl[p].size; ++f) {
+                const Vec3& v = faces[static_cast<std::size_t>(pl[p].start + f - nInt)];
+                pd.value.push_back(static_cast<double>(v.x));
+                pd.value.push_back(static_cast<double>(v.y));
+                pd.value.push_back(static_cast<double>(v.z));
+            }
+        }
+        fd.patches.push_back(std::move(pd));
+    }
+    return fd;
+}
+
+// writeFields: forces writes <name>:force and <name>:moment, forceCoeffs
+// (whose write replaces forces') <name>:forceCoeff and <name>:momentCoeff,
+// the force and moment over Aref pDyn and Aref lRef pDyn.
+void Forces::write() {
+    if (!writeFields_ || fieldForceCells_.empty()) return;
+    if (!coeffs_) {
+        writeField(
+            vectorFieldData(name_ + ":force", fieldForceCells_, fieldForceFaces_, solvers::dimensions(1, 1, -2)));
+        writeField(
+            vectorFieldData(name_ + ":moment", fieldMomentCells_, fieldMomentFaces_, solvers::dimensions(1, 2, -2)));
+        return;
+    }
+    const scalar pDyn = scalar(0.5) * rhoInf_ * magUInf_ * magUInf_;
+    const scalar f0 = Aref_ * pDyn, m0 = Aref_ * lRef_ * pDyn;
+    auto scaled = [](std::vector<Vec3> v, scalar d) {
+        for (Vec3& x : v) x = x / d;
+        return v;
+    };
+    writeField(vectorFieldData(name_ + ":forceCoeff", scaled(fieldForceCells_, f0), scaled(fieldForceFaces_, f0),
+                               solvers::dimensions(0, 0, 0)));
+    writeField(vectorFieldData(name_ + ":momentCoeff", scaled(fieldMomentCells_, m0), scaled(fieldMomentFaces_, m0),
+                               solvers::dimensions(0, 0, 0)));
 }
 
 // ------------------------------------------------------ sixDoFRigidBodyState

@@ -640,6 +640,8 @@ protected:
     // Further scalar fields for function objects and boundary conditions
     // (T, rho, alpha, ...).
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
+    // porousSimpleFoam's porosityProperties zones (forces' porosity).
+    virtual std::vector<const fv::FvOption*> porosityZones() const { return {}; }
     // Further face-flux fields for function objects (rhoPhi).
     virtual const fv::surfaceScalarField* findExtraSurfaceField(const std::string& /*name*/) const { return nullptr; }
     // The phaseForces function object's fields of one phase (reacting
@@ -972,6 +974,11 @@ public:
     PorousSimpleSolver(const std::string& caseDir, std::ostream& log);
     ~PorousSimpleSolver() override;
     void addMomentumResistance(fv::fvVectorMatrix& UEqn) override;
+    std::vector<const fv::FvOption*> porosityZones() const override {
+        std::vector<const fv::FvOption*> out;
+        for (const auto& z : zones_) out.push_back(z.get());
+        return out;
+    }
 
 private:
     std::vector<std::unique_ptr<io::Dictionary>> zoneDicts_;

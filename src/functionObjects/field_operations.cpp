@@ -701,6 +701,39 @@ void TurbulenceFields::execute() {
                     for (int c = 0; c < 6; ++c) out.push_back(((c == 0 || c == 3 || c == 5) ? iso : 0.0) - nu * t[c]);
                 }
             }
+            // Coupled patches: the field algebra's patch values there are
+            // OpenFOAM's evaluated coupled values (the interpolation of the
+            // cells on both sides), as for any field after evaluate().
+            bool anyCoupled = false;
+            for (label pi = 0; pi < static_cast<label>(ctx.patches().size()); ++pi)
+                anyCoupled = anyCoupled || ctx.coupledPatch(pi);
+            if (anyCoupled) {
+                const auto pack = [](const std::vector<double>& v) {
+                    std::vector<SymmTensor> t(v.size() / 6);
+                    for (std::size_t i = 0; i < t.size(); ++i)
+                        t[i] = SymmTensor(static_cast<scalar>(v[6 * i]), static_cast<scalar>(v[6 * i + 1]),
+                                          static_cast<scalar>(v[6 * i + 2]), static_cast<scalar>(v[6 * i + 3]),
+                                          static_cast<scalar>(v[6 * i + 4]), static_cast<scalar>(v[6 * i + 5]));
+                    return t;
+                };
+                fv::VolField<SymmTensor> tf(ctx, "turbulenceProperties:" + it.field, SymmTensor{}, "calculated");
+                tf.setInternal(pack(it.tensorInternal));
+                tf.boundary().assign(pack(it.tensorBoundary));
+                tf.evaluateCoupled();
+                const std::vector<SymmTensor> b = tf.boundary().toHost();
+                for (label pi = 0; pi < static_cast<label>(ctx.patches().size()); ++pi) {
+                    if (!ctx.coupledPatch(pi)) continue;
+                    const auto& p = ctx.patches()[static_cast<std::size_t>(pi)];
+                    for (label f = 0; f < p.size; ++f) {
+                        const std::size_t i = static_cast<std::size_t>(p.start - ctx.nInternalFaces() + f);
+                        const SymmTensor& v = b[i];
+                        const double vals[6] = {v.xx, v.xy, v.xz, v.yy, v.yz, v.zz};
+                        for (int c = 0; c < 6; ++c) it.tensorBoundary[6 * i + static_cast<std::size_t>(c)] = vals[c];
+                    }
+                }
+            }
+            host_.functionObjectSymmTensors["turbulenceProperties:" + it.field] = {&it.tensorInternal,
+                                                                                   &it.tensorBoundary};
             continue;
         }
         std::vector<double> out[2];

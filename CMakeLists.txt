@@ -449,6 +449,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/lumped_point_tools.cpp
   src/utilities/topo_set.cpp
   src/functionObjects/field_modifiers.cpp
+  src/functionObjects/iso_surface.cpp
   src/functionObjects/sets.cpp
   src/functionObjects/area_write.cpp
   src/functionObjects/vtk_write.cpp

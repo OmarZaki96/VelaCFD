@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <filesystem>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -24,6 +25,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -501,6 +503,18 @@ namespace vela::functionObjects {
 
 // ============================================================== runTimeControl
 
+namespace {
+
+// Whether the start time holds function-object state of `name` (a restart).
+bool hasRestartState(const Host& host, const std::string& name) {
+    const std::string state =
+        host.caseRef().dataDir() + "/" + host.startTimeName() + "/uniform/functionObjects/functionObjectProperties";
+    if (!std::filesystem::exists(state)) return false;
+    return io::readDictionary(state).isDict(name);
+}
+
+}  // namespace
+
 RunTimeControl::RunTimeControl(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     wall0_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -530,24 +544,141 @@ RunTimeControl::RunTimeControl(Host& host, std::string name, const io::Dictionar
             k.value = c.get<double>("duration");
         } else if (k.type == "minTimeStep") {
             k.value = c.get<double>("minValue");
+        } else if (k.type == "average") {
+            k.functionObject = c.get<std::string>("functionObject");
+            k.fields = c.get<std::vector<std::string>>("fields");
+            k.value = c.get<double>("tolerance");
+            k.window = c.getOrDefault<double>("window", -1);
+            if (k.window > 0) {
+                const std::string w = c.get<std::string>("windowType");
+                if (w == "none") {
+                    k.windowType = 0;
+                } else if (w == "approximate") {
+                    k.windowType = 1;
+                } else if (w == "exact") {
+                    k.windowType = 2;
+                } else {
+                    throw std::runtime_error(c.path() + "/windowType: " + w + " (none, approximate or exact)");
+                }
+            }
+            if (c.getOrDefault<bool>("resetOnRestart", false) == false && hasRestartState(host, name_)) {
+                io::refuse("functionObjects", c.path() +
+                                                  ": runTimeControl average condition continued from the "
+                                                  "state of a restart (start without the function object state)");
+            }
+            k.nIterStartUp = c.getOrDefault<label>("nIterStartUp", 10);
+            k.totalTime.assign(k.fields.size(), 0.0);
+            k.mean.assign(k.fields.size(), {});
+            k.windowTimes.assign(k.fields.size(), {});
+            k.windowValues.assign(k.fields.size(), {});
         } else {
             io::refuse("functionObjects", c.path() + ": runTimeControl condition " + k.type +
-                                              " (equationInitialResidual, equationMaxIter, maxDuration and "
-                                              "minTimeStep are supported)");
+                                              " (equationInitialResidual, equationMaxIter, maxDuration, "
+                                              "minTimeStep and average are supported)");
         }
         conditions_.push_back(std::move(k));
     }
+    const std::string action = dict.getOrDefault<std::string>("satisfiedAction", "end");
+    if (action == "setTrigger") {
+        setTrigger_ = true;
+        trigger_ = dict.get<label>("trigger");
+    } else if (action != "end") {
+        throw std::runtime_error(dict.path() + "/satisfiedAction: " + action + " (end or setTrigger)");
+    }
+    if (dict.getOrDefault<label>("nWriteStep", 0) > 0)
+        io::refuse("functionObjects", dict.path() + "/nWriteStep: runTimeControl write steps before stopping");
+}
+
+// v1912 averageCondition::apply: each field's mean over time (windowType
+// none: running mean; approximate: running mean over the window, totalTime
+// counted twice per step as v1912 does; exact: v1912's window sum), and
+// satisfied when every |mean - value| is within the tolerance after
+// nIterStartUp calls.
+bool RunTimeControl::applyAverage(Condition& c, std::string& detail) {
+    bool satisfied = c.iter > c.nIterStartUp;
+    ++c.iter;
+    const double dt = host_.deltaT();
+    detail += "    average: " + c.name + " averages:\n";
+    const auto fo = host_.functionObjectsByName.find(c.functionObject);
+    std::size_t unprocessed = 0;
+    std::string warn;
+    for (std::size_t i = 0; i < c.fields.size(); ++i) {
+        c.totalTime[i] += dt;
+        const std::vector<double>* found = nullptr;
+        if (fo != host_.functionObjectsByName.end()) {
+            const auto& res = fo->second->namedResults();
+            const auto r = res.find(c.fields[i]);
+            if (r != res.end() && (r->second.size() == 1 || r->second.size() == 3)) found = &r->second;
+        }
+        if (!found) {
+            ++unprocessed;
+            warn += "        " + c.fields[i] + "\n";
+            continue;
+        }
+        const std::vector<double>& cur = *found;
+        std::vector<double>& mean = c.mean[i];
+        if (mean.size() != cur.size()) mean.assign(cur.size(), 0.0);
+        if (c.windowType == 0 || c.window <= 0) {
+            const double Dt = c.totalTime[i];
+            const double alpha = (Dt - dt) / Dt, beta = dt / Dt;
+            for (std::size_t k = 0; k < cur.size(); ++k) mean[k] = alpha * mean[k] + beta * cur[k];
+        } else if (c.windowType == 1) {
+            const double Dt = c.totalTime[i];
+            double alpha = (Dt - dt) / Dt, beta = dt / Dt;
+            if (Dt - dt >= c.window) {
+                alpha = (c.window - dt) / c.window;
+                beta = dt / c.window;
+            } else {
+                satisfied = false;
+            }
+            for (std::size_t k = 0; k < cur.size(); ++k) mean[k] = alpha * mean[k] + beta * cur[k];
+            c.totalTime[i] += dt;
+        } else {
+            std::vector<double>& times = c.windowTimes[i];
+            std::vector<std::vector<double>>& values = c.windowValues[i];
+            for (double& t : times) t += dt;
+            while (!times.empty() && times.front() > c.window) {
+                times.erase(times.begin());
+                values.erase(values.begin());
+            }
+            times.push_back(dt);
+            values.push_back(cur);
+            std::vector<double> m(cur.size(), 0.0), old(cur.size(), 0.0);
+            for (std::size_t j = 0; j < times.size(); ++j) {
+                for (std::size_t k = 0; k < cur.size(); ++k) {
+                    m[k] += times[j] * values[j][k];
+                    if (j) m[k] -= times[j] * old[k];
+                }
+                old = values[j];
+            }
+            for (double& x : m) x /= times.front();
+            mean = m;
+        }
+        double delta = 0;
+        for (std::size_t k = 0; k < cur.size(); ++k) delta += (mean[k] - cur[k]) * (mean[k] - cur[k]);
+        delta = std::sqrt(delta);
+        std::string mv = host_.num(mean[0]);
+        if (mean.size() == 3) mv = "(" + host_.num(mean[0]) + " " + host_.num(mean[1]) + " " + host_.num(mean[2]) + ")";
+        detail += "        " + c.fields[i] + "Mean: " + mv + ", delta: " + host_.num(delta) + "\n";
+        if (delta > c.value) satisfied = false;
+    }
+    if (unprocessed) {
+        detail += "--> FOAM Warning : From function object: " + c.functionObject + "\nUnprocessed fields:\n" + warn;
+        if (unprocessed == c.fields.size()) satisfied = false;
+    }
+    detail += "\n";
+    return satisfied;
 }
 
 void RunTimeControl::execute() {
-    if (host_.postProcessing()) return;
+    if (host_.postProcessing() || !active_) return;
     std::ostream& log = host_.log();
     const long long index = host_.timeIndex();
     const auto& perf = host_.solverPerformance();
     std::string detail;
     std::map<int, bool> groups;
     std::vector<const Condition*> met;
-    for (const Condition& c : conditions_) {
+    for (Condition& c : conditions_) {
         bool ok = false;
         if (c.type == "equationInitialResidual" || c.type == "equationMaxIter") {
             // OpenFOAM v1912 checks residuals from the third time index and
@@ -590,6 +721,8 @@ void RunTimeControl::execute() {
                       host_.num(c.value) + "\n";
         } else if (c.type == "minTimeStep") {
             ok = host_.deltaT() < c.value;
+        } else if (c.type == "average") {
+            ok = applyAverage(c, detail);
         }
         auto g = groups.find(c.group);
         groups[c.group] = (g == groups.end() ? true : g->second) && ok;
@@ -603,10 +736,20 @@ void RunTimeControl::execute() {
             log << "    Conditions not met\n\n";
         } else {
             for (const Condition* c : met) log << "    " << c->type << ": " << c->name << " condition satisfied\n";
-            log << "    Stopping calculation\n    Writing fields\n\n";
+            if (setTrigger_)
+                log << "    Setting trigger " << trigger_ << "\n\n";
+            else
+                log << "    Stopping calculation\n    Writing fields\n\n";
         }
     }
-    if (stop) host_.requestStop();
+    if (!stop) return;
+    if (setTrigger_) {
+        // v1912: the trigger index only grows; the control then stops.
+        if (trigger_ > host_.triggerIndex) host_.triggerIndex = trigger_;
+        active_ = false;
+        return;
+    }
+    host_.requestStop();
 }
 
 }  // namespace vela::functionObjects
