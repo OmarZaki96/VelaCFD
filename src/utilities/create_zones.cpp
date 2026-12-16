@@ -30,8 +30,10 @@
 #include <numeric>
 #include <optional>
 #include <regex>
+#include <sstream>
 #include <stdexcept>
 
+#include "field_files.hpp"
 #include "tri_surface_io.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -899,9 +901,19 @@ int runCreateZones(const std::vector<std::string>& argv) {
         // a controlDict.orig): default write options then.
         std::string timeName = "constant";
         io::WriteOptions wo;
+        std::cout << "Create time\n\n";
+        if (fs::exists(fs::path(caseDir) / "system" / "controlDict")) printTimeDefaults(caseDir);
         if (fs::exists(fs::path(caseDir) / "system" / "controlDict")) {
             const io::ControlDict control = io::readControlDict(caseDir);
-            if (!io::listTimes(caseDir).empty()) timeName = io::startTimeDir(caseDir, control).name;
+            if (!io::listTimes(caseDir).empty()) {
+                timeName = io::startTimeDir(caseDir, control).name;
+            } else {
+                // No time directory: the start time (constant/ counts as
+                // time 0 for firstTime and latestTime).
+                std::ostringstream o;
+                o << (control.startFrom == "startTime" ? control.startTime : 0.0);
+                timeName = o.str();
+            }
             wo = control.writeOptions();
         } else if (!io::listTimes(caseDir).empty()) {
             timeName = io::listTimes(caseDir).front().name;
@@ -927,7 +939,7 @@ int runCreateZones(const std::vector<std::string>& argv) {
         if (!extras.faceZones.empty())
             io::writeZones(extras.faceZones, (pm / "faceZones").string(), "faceZoneList", "faceLabels", wo,
                            "constant/polyMesh", true);
-        std::cout << "End\n";
+        std::cout << "End\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela createZones):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
