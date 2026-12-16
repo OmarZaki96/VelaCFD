@@ -512,6 +512,8 @@ Vec3 closestOnTriangle(const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& 
 
 Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool patch)
     : FunctionObject(host, std::move(name), dict), patch_(patch) {
+    if (patch && io::foundationDialect())
+        io::refuse("functionObjects", dict.path() + ": patchProbes in the OpenFOAM 13 form is not supported");
     fields_ = dict.get<std::vector<std::string>>("fields");
     points_ = dict.get<std::vector<Vec3>>("probeLocations");
     const std::string file = dict.sourceName();
@@ -612,6 +614,16 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
         return;
     }
     locate(false);
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 prints no construction lines; a probe outside the mesh
+        // gets a warning there that Vela does not reproduce.
+        for (std::size_t k = 0; k < points_.size(); ++k) {
+            if (!found_[k])
+                io::refuse("functionObjects", dict.path() + ": probe " + std::to_string(k) +
+                                                  " is not inside the mesh (OpenFOAM 13 form not supported)");
+        }
+        return;
+    }
     if (log_) {
         host.log() << "probes " << name_ << ":\n";
         for (std::size_t k = 0; k < points_.size(); ++k) {
@@ -721,6 +733,29 @@ void Probes::write() {
         DatFile& file = this->file(f, "", laterFields_.count(f) ? host_.timeName() : std::string());
         std::ostream& os = file.os();
         if (!parallel::master()) continue;
+        if (io::foundationDialect()) {
+            // OpenFOAM 13: every column left-aligned to writePrecision + 7.
+            if (!headerWritten_[f]) {
+                for (std::size_t k = 0; k < n; ++k) {
+                    os << "# Probe " << k << " (" << fmtG(points_[k].x, P) << " " << fmtG(points_[k].y, P) << " "
+                       << fmtG(points_[k].z, P) << ")\n";
+                }
+                os << padRight("# Time", w);
+                for (std::size_t k = 0; k < n; ++k) os << " " << padRight(std::to_string(k), w);
+                os << "\n";
+                headerWritten_[f] = true;
+            }
+            if (mode == 2) continue;
+            os << padRight(fmtG(host_.time(), P), w);
+            for (std::size_t k = 0; k < n; ++k) {
+                const std::string txt =
+                    s ? fmtG(vals[3 * k], P)
+                      : "(" + fmtG(vals[3 * k], P) + " " + fmtG(vals[3 * k + 1], P) + " " + fmtG(vals[3 * k + 2], P) + ")";
+                os << " " << padRight(txt, w);
+            }
+            os << std::endl;
+            continue;
+        }
         if (!headerWritten_[f]) {
             // Locations at writePrecision as OpenFOAM, but with no more digits
             // than single precision holds (0.52 would print as 0.51999998).

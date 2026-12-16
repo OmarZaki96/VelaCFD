@@ -1602,6 +1602,9 @@ named after the call (`type(args)`), as OpenFOAM 13 does. Function files go
 under the first selected time. `surfaceFieldValue` with `patch <name>`
 writes OpenFOAM 13's log and file header (operations sum, sumMag, average,
 areaAverage, areaIntegrate, min and max; weight fields are refused).
+`probes` writes OpenFOAM 13's left-aligned file form and no construction
+log (a probe outside the mesh and `patchProbes` are refused). The
+OpenFOAM 13 `zeroInletOutlet` condition (inletOutlet towards zero) is read.
 
 The `sets` function object is OpenFOAM 13's: `lineUniform`, `lineFace`,
 `lineCell` and `lineCellFace` sets (the older names `uniform`, `face`,
@@ -1622,14 +1625,14 @@ patches, and decomposed cases.
 Validated by `tests/utilities/foam_post_process_validation.sh` (gate
 `foamPostProcess`): warped 3-D and 2-D synthetic meshes, scalar, vector and
 symmTensor fields at two times, every set type, axis and interpolation,
-lines starting on and outside the boundary and a missing field, against
+lines starting on and outside the boundary, a missing field and probes, against
 stored OpenFOAM 13 output (files and logs identical); a must-fail control
 changes a line's point count. OpenFOAM 13 tutorials give identical files
 and logs: plateHole (`-func graphUniform`, every time), shockTube
 (`-func sample`), buoyantCavity (`-func sample`, cellPointFace),
 wallBoilingIATE (`graphCell(...)`),
 diffuserIntake (`graphFace(...)`) and roomResidenceTime
-(`patchFlowRate(...)`).
+(`patchFlowRate(...)`, `probes1`, `probes2`).
 
 ## surfaceCheck
 

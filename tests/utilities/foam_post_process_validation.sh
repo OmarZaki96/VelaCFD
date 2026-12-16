@@ -35,7 +35,7 @@ REF="$HERE/data/foamPostProcess"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 CASES="box3d slab2d"
-FUNCS="setsCell setsCellPoint setsCellPointFace setsTensor setsMissing"
+FUNCS="setsCell setsCellPoint setsCellPointFace setsTensor setsMissing probesCell"
 rm -rf "$WORK/cases"
 python3 "$HERE/make_post_process_cases.py" "$WORK/cases"
 

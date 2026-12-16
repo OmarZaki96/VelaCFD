@@ -252,6 +252,11 @@ def make_case(out, name, two_d, prec):
     }
     for fn, (interp, fields, sets) in funcs.items():
         write(os.path.join(case, "system", fn), "dictionary", "system", fn, sets_dict(interp, fields, sets))
+    probes = [(0.13, 0.21, z), (1.71, 0.88, z), (0.97, 0.52, z), (1.999, 0.001, z), (0.5, 0.75, z)]
+    body = "\ntype            probes;\nlibs            (\"libsampling.so\");\n"
+    body += "fields          (T U Tb);\nprobeLocations\n(\n"
+    body += "".join("    %s\n" % vec(p) for p in probes) + ");\n"
+    write(os.path.join(case, "system", "probesCell"), "dictionary", "system", "probesCell", body)
 
 
 def main():
