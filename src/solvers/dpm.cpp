@@ -95,9 +95,7 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log, bool movingM
       }()) {
     const fv::FvContext& ctx = *ctx_;
     phase_ = setup_.phase;
-    if (parallel::active())
-        io::refuse("parallel", "DPMFoam cases in decomposed (-parallel) runs are not supported yet");
-    if (ctx.nGhosts() > 0)
+    if (ctx.nGhosts() > 0 && !parallel::active())
         io::refuse("coupledPatches", "DPMFoam cases with coupled (cyclic, AMI) patches are not supported yet");
     readGravity();
 
@@ -386,7 +384,8 @@ void IncompressibleSolver::mppicImplicitPacking(lagrangian::ImplicitPackingData&
         const Vec3* uf = Uf.values().data();
         const scalar* pg = phiGByA ? phiGByA->values().data() : nullptr;
         scalar* pc = d.phiCorrect.data();
-        const label nif = v.m.nInternalFaces;
+        // OpenFOAM limits the internal faces only (not processor faces).
+        const label nif = ctx.mesh().nPolyInternalFaces();
         if (pg) parallel_for(nf, VELA_LAMBDA(label f) { pc[f] -= pg[f]; });
         parallel_for(
             nif, VELA_LAMBDA(label f) {
@@ -409,6 +408,29 @@ void IncompressibleSolver::mppicImplicitPacking(lagrangian::ImplicitPackingData&
         const scalar* pc = d.phiCorrect.data();
         scalar* o = phiCorrect.values().data();
         parallel_for(nf, VELA_LAMBDA(label f) { o[f] = pc[f]; });
+    }
+    if (ctx.nGhosts() > 0) {
+        // The parcels look phiCorrect up by PolyMesh face: map from the
+        // FvMesh numbering (coupled patch faces from their coupled faces).
+        const FvMesh& fm = ctx.mesh();
+        const PolyMesh& pm = polyMeshRef();
+        const label npf = pm.nFaces(), npi = fm.nPolyInternalFaces(), ng = ctx.nGhosts();
+        std::vector<label> fvOf(static_cast<std::size_t>(npf));
+        for (label f = 0; f < npf; ++f) fvOf[static_cast<std::size_t>(f)] = f < npi ? f : f + ng;
+        for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
+            const label patchi = static_cast<label>(pi);
+            if (!fm.coupledPatch(patchi)) continue;
+            const Patch& pp = pm.patches[pi];
+            for (label i = 0; i < pp.size; ++i)
+                fvOf[static_cast<std::size_t>(pp.start + i)] = fm.coupledFace(patchi, i);
+        }
+        const Array<label> map(fvOf);
+        Array<scalar> polyPhi(npf);
+        const label* mp = map.data();
+        const scalar* src = d.phiCorrect.data();
+        scalar* dst = polyPhi.data();
+        parallel_for(npf, VELA_LAMBDA(label f) { dst[f] = src[mp[f]]; });
+        d.phiCorrect = std::move(polyPhi);
     }
     // The v1912 reference shows no aliasing here (VELA_EMULATE_V1912_ALIASING).
     const auto uCorrect = fv::fvc::reconstruct(phiCorrect, false, false);

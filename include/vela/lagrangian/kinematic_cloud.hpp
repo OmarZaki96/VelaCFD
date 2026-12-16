@@ -190,7 +190,9 @@ struct HostParcels {
     int nSpray = 0;
     std::vector<label> origId, origProc, typeId, active;
     // Collision records: kPairRecords / kWallRecords slots per parcel.
-    std::vector<label> nPair, pairId, nWall;
+    // pairId: the other parcel's (origProc << 32 | origId), see pairKey.
+    std::vector<label> nPair, nWall;
+    std::vector<long long> pairId;
     std::vector<Vec3> pairData, wallPRel, wallData;
     std::size_t size() const { return state.size(); }
     // Appends parcel k of `o`.
@@ -234,7 +236,8 @@ struct ParcelArrays {
     // relative position and tangential overlap).
     Array<Vec3> f, angularMomentum, torque;
     Array<Vec3> UCorrect;  // MPPICParcel velocity correction
-    Array<label> nPair, pairId, nWall;
+    Array<label> nPair, nWall;
+    Array<long long> pairId;
     Array<Vec3> pairData, wallPRel, wallData;
     label size() const { return state.size(); }
     HostParcels download() const;

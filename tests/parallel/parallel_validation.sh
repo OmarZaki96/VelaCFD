@@ -294,6 +294,47 @@ fd -entry writePrecision -set 17 "$c/system/controlDict"
 fd -entry endTime -set 2.5e-4 "$c/system/controlDict"
 fd -entry writeInterval -set 2.5e-4 "$c/system/controlDict"
 cases+=("aachenBombSpray sprayFoam 0.00025 2_2_1 4 U T p rho C7H16 k epsilon")
+# MPPIC: MPPICFoam column (dual averaging, implicit packing, stochastic
+# isotropy), 100 steps on two processors stacked along the column. The dual
+# (point) averages are summed over the processors sharing a point, the
+# packing flux is looked up by mesh face, and a parcel that changes
+# processor during the corrector move keeps its step fraction. OpenFOAM's
+# own serial run differs (random numbers per processor), so the reference
+# is its -parallel run.
+c="$WORK/mppicColumn"
+newCase "$TUT/lagrangian/MPPICFoam/column" "$c"
+sed -i -E 's/solver( +)GAMG;/solver PCG; preconditioner DIC; maxIter 2000;/; s/smoother +GaussSeidel;//;
+    s/tolerance( +)[^;]+;/tolerance 1e-14;/; s/relTol( +)[^;]+;/relTol 0;/' "$c/system/fvSolution"
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry writeInterval -set 0.02 "$c/system/controlDict"
+cases+=("mppicColumn MPPICFoam 0.02 1_1_2 2 U.air p alpha.air")
+# Pair collisions: DPMFoam Goldschmidt with 150 parcels packed 0.1 mm
+# closer than their diameter along y, on two processors split at y = 0, the
+# outer parcels touching the side walls: every parcel collides from the
+# first step, across the processor boundary too (referred parcels and wall
+# faces of the other processor, v1912 InteractionLists).
+c="$WORK/dpmCollide"
+newCase "$TUT/lagrangian/DPMFoam/Goldschmidt" "$c"
+sed -i -E 's/solver( +)GAMG;/solver PCG; preconditioner DIC; maxIter 2000;/; s/smoother +GaussSeidel;//;
+    s/tolerance( +)[^;]+;/tolerance 1e-14;/; s/relTol( +)[^;]+;/relTol 0;/' "$c/system/fvSolution"
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry deltaT -set 4e-6 "$c/system/controlDict"
+fd -entry endTime -set 0.0004 "$c/system/controlDict"
+fd -entry writeInterval -set 0.0004 "$c/system/controlDict"
+python3 - "$c/constant/kinematicCloudPositions" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+head = s[:s.index("\n(\n") + 1]
+pts = [(x, y, z) for z in (0.0015, 0.0039, 0.0063)
+       for y in sorted(sg * (0.0012 + 0.0024 * k) for k in range(5) for sg in (-1, 1))
+       for x in (-0.0064, -0.0032, 0.0, 0.0032, 0.0064)]
+open(p, "w").write(head + "(\n" + "\n".join("(%.4f %.4f %.4f)" % q for q in pts) + "\n)\n")
+PY
+cases+=("dpmCollide DPMFoam 0.0004 1_2_1 2 U.air p alpha.air")
 # Overset: overPimpleDyMFoam simpleRotor (a rotor mesh turning over a
 # background mesh, the inverseDistance stencil rebuilt every step), 10 fixed
 # steps. Every processor builds the stencil on the undecomposed mesh; donors
@@ -924,7 +965,7 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # wave visits them, which a processor boundary changes (OpenFOAM's damBreakLTS
 # on 4 processors differs from its serial run by 8e-3 in alpha after 30
 # steps).
-decompRef=" aachenBombSpray mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS "
+decompRef=" aachenBombSpray mppicColumn dpmCollide mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
@@ -989,7 +1030,12 @@ for entry in "${cases[@]}"; do
             vcl="$v/processor$r/$t/lagrangian/$cn"
             if [ -f "$ofc/positions" ] || [ -f "$vcl/positions" ]; then
                 echo "  cloud $cn, processor $r:"
-                python3 "$HERE/../lagrangian/compare_cloud.py" "$ofc" "$vcl" 1e-6 positions,U,d,T,nParticle,age |
+                # The fields the cloud has (no T in kinematic clouds).
+                cfs=""
+                for cf in positions U d T nParticle age; do
+                    [ -f "$ofc/$cf" ] && cfs="$cfs${cfs:+,}$cf"
+                done
+                python3 "$HERE/../lagrangian/compare_cloud.py" "$ofc" "$vcl" 1e-6 "${cfs:-positions}" |
                     sed 's/^/    /' || fail=1
             fi
         done
@@ -1054,6 +1100,9 @@ for entry in "${cases[@]}"; do
     elif [ -f "$vc/constant/thermophysicalProperties.water" ]; then
         sed -i 's/^\( *rho0  *\)1027;/\11028;/' "$vc/constant/thermophysicalProperties.water"
         grep -q "rho0  *1028;" "$vc/constant/thermophysicalProperties.water" || { echo "  control edit failed"; fail=1; }
+    elif [ -f "$vc/constant/kinematicCloudProperties" ]; then  # MPPIC/DPM: parcel rho0 + 0.1%
+        sed -i 's/^\( *rho0  *\)2526;/\12528.526;/' "$vc/constant/kinematicCloudProperties"
+        grep -q "rho0  *2528.526;" "$vc/constant/kinematicCloudProperties" || { echo "  control edit failed"; fail=1; }
     elif [ -f "$vc/constant/thermophysicalProperties.solids" ]; then
         sed -i 's/^\( *rho  *\)2480;/\12482.48;/' "$vc/constant/thermophysicalProperties.solids"
         grep -q "rho  *2482.48;" "$vc/constant/thermophysicalProperties.solids" || { echo "  control edit failed"; fail=1; }

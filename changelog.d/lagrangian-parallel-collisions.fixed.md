@@ -1,0 +1,1 @@
+- Decomposed clouds: parcels moving to another processor now carry their turbulent dispersion and combustion state (`UTurb`, `tTurb`, `canCombust`); the MPPIC summary's volume-fraction extremes and dense parcel count are those of the whole cloud.

@@ -135,10 +135,12 @@ A parcel injected at a point belongs to the highest-numbered processor
 that finds its cell. `cellPoint` interpolation adds the contributions of
 every processor to the points they share. The cloud summary and the
 spray penetration are those of the whole cloud. Pair collisions and MPPIC
-clouds are refused in decomposed runs for now, and so are
-`processorCyclic` patches. The gate case `aachenBombSpray` in
-`tests/parallel/parallel_validation.sh` compares a decomposed sprayFoam run
-parcel by parcel with OpenFOAM's on every processor.
+clouds run decomposed too (see their sections); `processorCyclic` patches
+are refused. The gate cases `aachenBombSpray` (sprayFoam), `mppicColumn`
+(MPPICFoam column) and `dpmCollide` (DPMFoam, parcels in contact across
+the processor boundary and with the walls next to it) in
+`tests/parallel/parallel_validation.sh` compare decomposed runs parcel by
+parcel with OpenFOAM's on every processor.
 
 `patchPostProcessing` cloud functions write, at each write time,
 `postProcessing/lagrangian/<cloud>/<name>/<time>/<patch>.post` for each of
@@ -275,10 +277,24 @@ cells near each cell (within `maxInteractionDistance`) and the wall faces
 near each cell are listed once at start-up. A parcel keeps at most 24
 pair and 12 wall contacts; more stops the run with a message.
 
+In decomposed runs a parcel also collides with the parcels and wall faces
+of other processors, as v1912's `InteractionLists` refers them: a cell
+(wall face) whose box overlaps another processor's box, extended by
+`maxInteractionDistance`, is offered to it once at start-up and kept if it
+reaches one of its cells. In every move-collide sub-cycle the parcels of
+the kept cells are sent over (by cell, in parcel order) with the wall
+velocity of the kept faces; a referred parcel is located in the first tet
+of the first nearby cell as v1912 does (its position goes through that
+tet's barycentric coordinates), and its contacts with real parcels follow
+their real-real contacts. Collision records hold the other parcel's
+`origProc` and `origId`. As in v1912 each processor counts its own
+sub-cycles; a run whose processors need different counts is refused
+(v1912 then pairs up exchanges of different sub-cycles).
+
 Refused: other pair and wall models, cohesion between parcels, a `U`
 field name other than the solver's carrier velocity (`U`, or `U.air` in
-DPMFoam), and meshes with cyclic or processor patches (no referred
-particles yet).
+DPMFoam), meshes with cyclic or `processorCyclic` patches and moving
+meshes in decomposed runs.
 
 ## DPMFoam cases
 
@@ -314,9 +330,9 @@ corrected after the pressure correctors of the final outer corrector and
 never validated (`nut` keeps its file values until the first correction).
 The cloud's drag still sees the laminar viscosity (`mu.air = rho.air nu`).
 
-Refused: time schemes other than Euler, `adjustTimeStep`,
-coupled (cyclic) patches and `-parallel`; MRF zones and `fvOptions` are
-ignored with a notice (DPMFoam has none).
+Refused: time schemes other than Euler, `adjustTimeStep` and coupled
+(cyclic) patches; MRF zones and `fvOptions` are ignored with a notice
+(DPMFoam has none). Decomposed runs (`-parallel`) are supported.
 
 ## MPPICFoam cases
 
@@ -347,6 +363,17 @@ them, as OpenFOAM v1912's `MPPICCloud::motion` does:
   doubles, drawn on the host in parcel order, so a VelaCFD run draws the
   same numbers as OpenFOAM's for the same parcels (restarts reseed it, as
   OpenFOAM does).
+
+Decomposed runs (`-parallel`) follow v1912: `dual` averages sum the point
+values of the processors sharing a point (point volumes once, every
+average when it is divided by its weight; the radius, a copy of the
+already summed volume average, is summed again and the collision
+frequency's weight is not, as in v1912); the implicit packing model's
+equation and flux see the processor faces (the mean-flux limiting
+leaves them alone), and a parcel that changes processor during a
+corrector move continues it with `(1 - stepFraction) UCorrect`. The
+stochastic isotropy model draws from each processor's own random numbers,
+so a decomposed run differs from a serial one exactly as OpenFOAM's does.
 
 Parcels write `UCorrect` and read it back on restart. Refused: the
 `Lun` and `exponential` particle stress models, the explicit packing model

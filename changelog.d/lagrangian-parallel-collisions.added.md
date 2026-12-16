@@ -1,0 +1,2 @@
+- Decomposed (`-parallel`) MPPICFoam runs: dual averages summed over the processors sharing a point, the implicit packing flux on processor faces, and corrector moves that continue on the next processor, as OpenFOAM v1912 does (the column tutorial matches OpenFOAM's decomposed run to 4e-15).
+- Decomposed DPMFoam runs with `pairCollision`: parcels collide with the parcels and wall faces of neighbouring processors (v1912 `InteractionLists` referred parcels and wall faces); collision records keep the other parcel's `origProc`.

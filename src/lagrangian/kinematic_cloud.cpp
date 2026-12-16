@@ -2569,10 +2569,6 @@ void KinematicCloud::readProperties() {
         // MPPIC cloud has no collision model.
         const std::string cm = sm.getOrDefault<std::string>("collisionModel", "none");
         if (cm == "pairCollision") {
-            if (parallel::active())
-                refuse("parallel", rel +
-                                       ": pairCollision in decomposed (-parallel) runs is not supported yet "
-                                       "(collisions with the parcels of neighbouring processors)");
             const io::Dictionary& cp = dict.subDict("constantProperties");
             collision_ = std::make_unique<PairCollision>(sm.subDict("pairCollisionCoeffs"), mesh_,
                                                          static_cast<scalar>(cp.get<double>("youngsModulus")),
@@ -2581,8 +2577,6 @@ void KinematicCloud::readProperties() {
             refuse("collisionModel", rel + ": collision model " + cm + " is not supported yet (none, pairCollision)");
         }
     }
-    if (mppicCloud_ && parallel::active())
-        refuse("parallel", rel + ": MPPIC clouds in decomposed (-parallel) runs are not supported yet");
     if (const io::Dictionary* cf = dict.findDict("cloudFunctions"); cf && !cf->keys().empty() && parallel::active())
         refuse("parallel", rel + ": cloud functions in decomposed (-parallel) runs are not supported yet");
     if (!transient_ && (collision_ || mppicCloud_))
@@ -2849,7 +2843,10 @@ void KinematicCloud::readProperties() {
     // numbers there).
     const io::Dictionary& inj = sm.subDict("injectionModels");
     for (const std::string& k : inj.keys()) readInjector(rel, k, inj.subDict(k));
-    if (mppicCloud_) mppic_ = std::make_unique<MPPIC>(dict, mesh_, rel, name_, g_, rnd_);
+    if (mppicCloud_) {
+        mppic_ = std::make_unique<MPPIC>(dict, mesh_, rel, name_, g_, rnd_);
+        if (parallel::active()) mppic_->setProcessorPatches(procPatches_);
+    }
 }
 
 bool KinematicCloud::exactSources() const {
@@ -3355,9 +3352,11 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                 TrackState s = st[i];
                 Vec3 Up = U[i];
                 // tpCorrectTrack: the parcel moves with (1 - stepFraction)
-                // UCorrect, the stepFraction being 0 here.
+                // UCorrect; the stepFraction is 0 here except for a parcel
+                // that has just changed processor.
                 const Vec3 U0 = Up;
-                if (correct) Up = UCorr[i];
+                const scalar f0 = s.stepFraction;
+                if (correct) Up = (scalar(1) - f0) * UCorr[i];
                 scalar d = dP[i], rhoP = rhoPcl[i];
                 scalar Tpar = thermoCloud ? Tp[i] : scalar(0), Cppar = thermoCloud ? Cpp[i] : scalar(0);
                 if (thermoCloud) pcMass[i] = 0;
@@ -3926,7 +3925,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                 }
                 if (ccP) ccP[i] = ccPar;
                 if (sprayCloud) nPcl[i] = npCur;
-                U[i] = correct ? U0 + s.stepFraction * UCorr[i] : Up;
+                U[i] = correct ? U0 + (s.stepFraction - f0) * UCorr[i] : Up;
                 active[i] = isActive ? 1 : 0;
                 keep[i] = keepP ? 1 : 0;
             }
@@ -6387,6 +6386,17 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
     } else {
         // CollidingCloud::motion: move-collide sub-cycles.
         const label nSub = collision_->nSubCycles(parcels_, deltaT);
+        if (parallel::active()) {
+            // v1912 sub-cycles each processor by its own parcels (no
+            // reduction); processors that disagree cannot exchange their
+            // referred parcels.
+            const auto all = parallel::allGather(static_cast<long long>(nSub));
+            if (std::any_of(all.begin(), all.end(), [&](long long x) { return x != all[0]; }))
+                refuse("parallel", "cloud " + name_ +
+                                       ": the processors need different numbers of move-collide sub-cycles "
+                                       "(OpenFOAM v1912 sub-cycles each processor on its own and then pairs up "
+                                       "exchanges of different sub-cycles); a smaller deltaT avoids it");
+        }
         if (nSub > 1) log_ << "    " << nSub << " move-collide subCycles\n";
         const scalar dt = static_cast<scalar>(nSub > 1 ? deltaT / static_cast<double>(nSub) : deltaT);
         // On a moving mesh each sub-cycle tracks through its part of the
@@ -6559,6 +6569,9 @@ void forEachParcelField(HostParcels& h, F&& f) {
     f(h.rho, 1);
     f(h.nParticle, 1);
     f(h.age, 1);
+    f(h.UTurb, 1);
+    f(h.tTurb, 1);
+    f(h.canCombust, 1);
     f(h.T, 1);
     f(h.Cp, 1);
     f(h.mass0, 1);
@@ -7057,12 +7070,17 @@ void KinematicCloud::info() const {
             aMin = std::min(aMin, th[c]);
             aMax = std::max(aMax, th[c]);
         }
+        if (parallel::active()) {  // gMin, gMax
+            aMin = parallel::min(aMin);
+            aMax = parallel::max(aMax);
+        }
         log_ << "    Min cell volume fraction        = " << num(aMin) << "\n"
              << "    Max cell volume fraction        = " << num(aMax) << "\n";
         if (aMax >= scalar(1e-15)) {
             scalar nMin = scalar(1e15);  // GREAT
             for (std::size_t c = 0; c < nc; ++c)
                 if (occ[c] > 0) nMin = std::min(nMin, occ[c] * aMax / th[c]);
+            if (parallel::active()) nMin = parallel::min(nMin);
             log_ << "    Min dense number of parcels     = " << num(nMin) << "\n";
         }
     }
@@ -8398,11 +8416,14 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
         auto zero = [](std::size_t) { return std::string("0"); };
         auto alwaysSame = [](std::size_t, std::size_t) { return true; };
         records("collisionRecordsPairAccessed", "labelFieldField", kPairRecords, h.nPair, zero, alwaysSame);
-        records("collisionRecordsPairOrigProcOfOther", "labelFieldField", kPairRecords, h.nPair, zero, alwaysSame);
+        records(
+            "collisionRecordsPairOrigProcOfOther", "labelFieldField", kPairRecords, h.nPair,
+            [&](std::size_t i) { return std::to_string(pairKeyProc(h.pairId[i])); },
+            [&](std::size_t a, std::size_t b) { return pairKeyProc(h.pairId[a]) == pairKeyProc(h.pairId[b]); });
         records(
             "collisionRecordsPairOrigIdOfOther", "labelFieldField", kPairRecords, h.nPair,
-            [&](std::size_t i) { return std::to_string(h.pairId[i]); },
-            [&](std::size_t a, std::size_t b) { return h.pairId[a] == h.pairId[b]; });
+            [&](std::size_t i) { return std::to_string(pairKeyId(h.pairId[i])); },
+            [&](std::size_t a, std::size_t b) { return pairKeyId(h.pairId[a]) == pairKeyId(h.pairId[b]); });
         records(
             "collisionRecordsPairData", "vectorFieldField", kPairRecords, h.nPair,
             [&](std::size_t i) { return vec(h.pairData[i]); },
@@ -8754,13 +8775,17 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
     if (mppic_ && has("UCorrect")) h.UCorrect = vectors("UCorrect");
     if (has("collisionRecordsPairOrigIdOfOther") && has("collisionRecordsPairData")) {
         const auto ids = readFieldField(dir + "/collisionRecordsPairOrigIdOfOther", n, 1);
+        const auto procs = has("collisionRecordsPairOrigProcOfOther")
+                               ? readFieldField(dir + "/collisionRecordsPairOrigProcOfOther", n, 1)
+                               : std::vector<std::vector<double>>{};
         const auto data = readFieldField(dir + "/collisionRecordsPairData", n, 3);
         for (std::size_t k = 0; k < ids.size(); ++k) {
             if (ids[k].size() > static_cast<std::size_t>(kPairRecords))
                 throw std::runtime_error(dir + ": a parcel has more pair collision records than VelaCFD keeps");
             h.nPair[k] = static_cast<label>(ids[k].size());
             for (std::size_t r = 0; r < ids[k].size(); ++r) {
-                h.pairId[k * kPairRecords + r] = static_cast<label>(ids[k][r]);
+                const label proc = k < procs.size() && r < procs[k].size() ? static_cast<label>(procs[k][r]) : 0;
+                h.pairId[k * kPairRecords + r] = pairKey(proc, static_cast<label>(ids[k][r]));
                 h.pairData[k * kPairRecords + r] =
                     Vec3{scalar(data[k][3 * r]), scalar(data[k][3 * r + 1]), scalar(data[k][3 * r + 2])};
             }
