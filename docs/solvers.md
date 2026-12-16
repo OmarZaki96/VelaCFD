@@ -1427,10 +1427,25 @@ and the distance sensitivities (0.41 and 9.8 fixed, as in v1912).
 
 A primal solver can have several laminar adjoint solvers (each with its
 own objectives; `useSolverNameForFields true` names their fields
-`Ua<solver>`, `pa<solver>`, `phia<solver>`, `ma<solver>`, read from that
-file if present and from `Ua`, `pa` otherwise). As in v1912 each adjoint
-solve continues the time count after the previous one, and each solver
-writes its own sensitivities. The `partialVolume` objective
+`Ua<solver>`, `pa<solver>`, `phia<solver>`, read from that
+file if present and from `Ua`, `pa` otherwise; `ma` keeps its name, and
+with several solvers the last one's is written, as in v1912). As in v1912
+each adjoint solve continues the time count after the previous one, and
+each solver writes its own sensitivities.
+
+Multi-point runs have several primal solvers, one per operating point,
+each with its adjoint manager (`primalSolver`, `operatingPointWeight`).
+With `useSolverNameForFields true` a primal solver's fields are
+`U<solver>`, `p<solver>`, `phi<solver>` and its model's `nuTilda<solver>`,
+`nut<solver>`, read from those files if present and from the base files
+otherwise (the tutorials give the second operating point its own
+`0/Up2`); zero `nuTilda` and `nut` files are written for continuation, as
+in v1912. The primal solvers run one after the other, then the adjoint
+solvers; each adjoint Spalart-Allmaras model works on its own primal
+solver's flow. The optimisation update uses the sensitivities summed over
+the managers with their `operatingPointWeight`. Checked against v1912 on
+both multiPoint tutorials (gate `adjointMultiPoint`); several adjoint
+Spalart-Allmaras solvers on one primal solver stay refused. The `partialVolume` objective
 (`(V - V0)/V0` with `V = -1/3 sum Sf.Cf` over its patches, `V0` from
 `initialVolume` or the starting mesh) has no flow dependence: its adjoint
 fields stay zero and only its geometric terms enter the sensitivities.
@@ -1445,8 +1460,7 @@ laminar primal, `adjointSpalartAllmaras` with a `SpalartAllmaras` primal
 `multiple` sensitivity types with `adjointMeshMovementSolver` (`ma` is
 created as zero with fixed-value patches when the case has no `0/ma`). Other
 objectives, sensitivity types (`Bezier`, `BezierFI`, `surface`),
-cylindrical morphing boxes, adjoint turbulence models, several
-primal solvers (multi-point runs), `adjointWallVelocityLowRe`,
+cylindrical morphing boxes, adjoint turbulence models, `adjointWallVelocityLowRe`,
 `adjointOutletVelocityFlux` and `adjointZeroInlet` are refused.
 
 `optimisationManager steadyOptimisation` runs the shape optimisation loop:
