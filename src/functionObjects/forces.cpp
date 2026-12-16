@@ -680,8 +680,9 @@ void Forces::writeBins() {
 
 void Forces::writeCoefficients() {
     const scalar pDyn = scalar(0.5) * rhoInf_ * magUInf_ * magUInf_;
-    // As v1912 (SMALL avoids a division by zero in 2-D cases).
-    const scalar small = std::numeric_limits<scalar>::epsilon() > 1e-10 ? scalar(1e-6) : scalar(1e-15);
+    // As v1912 in double precision (SMALL = 1e-15 avoids a division by zero
+    // in 2-D cases; a single-precision build keeps that value, a no-op there).
+    const scalar small = static_cast<scalar>(1e-15);
     const scalar mScale = scalar(1) / (Aref_ * pDyn * lRef_ + small);
     const scalar fScale = scalar(1) / (Aref_ * pDyn + small);
     const Vec3 axes[3] = {dragDir_, sideDir_, liftDir_};
