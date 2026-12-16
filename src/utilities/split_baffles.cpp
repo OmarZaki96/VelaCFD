@@ -41,7 +41,7 @@ bool coupledPatch(const std::string& t) {
 }  // namespace
 
 int runSplitBaffles(const std::vector<std::string>& argv) {
-    std::string caseDir = ".", region;
+    std::string caseDir = ".", region, meshName;
     bool overwrite = true;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
@@ -50,6 +50,8 @@ int runSplitBaffles(const std::vector<std::string>& argv) {
                 caseDir = argv[++i];
             } else if (s == "-region" && i + 1 < argv.size()) {
                 region = argv[++i];
+            } else if (s == "-mesh" && i + 1 < argv.size()) {
+                meshName = argv[++i];
             } else if (s == "-overwrite") {
                 // Deprecated in OpenFOAM 13: overwriting is the default.
             } else if (s == "-noOverwrite") {
@@ -66,7 +68,9 @@ int runSplitBaffles(const std::vector<std::string>& argv) {
             }
         }
         const fs::path root(caseDir);
-        const fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
+        // -mesh <name>: constant/meshes/<name>[/<region>]/polyMesh.
+        fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
+        if (!meshName.empty()) regionPath = fs::path("meshes") / meshName / regionPath;
         const io::ControlDict control = io::readControlDict(caseDir);
         io::WriteOptions wo = control.writeOptions();
         wo.pointsMinPrecision = 0;  // points at writePrecision
@@ -75,7 +79,7 @@ int runSplitBaffles(const std::vector<std::string>& argv) {
         std::cout << "Create mesh" << (region.empty() ? std::string() : " " + region) << " for time = " << start.name
                   << "\n\n";
 
-        const std::string pmDir = io::meshInstanceDir(caseDir, region, start.name);
+        const std::string pmDir = io::meshInstanceDir(caseDir, regionPath.string(), start.name);
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
         for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
@@ -104,6 +108,7 @@ int runSplitBaffles(const std::vector<std::string>& argv) {
             location = (fs::path(timeName) / regionPath / "polyMesh").string();
         }
         std::cout << "Writing mesh to time " << timeName << "\n";
+        extras.topoChangeNote = true;  // (always through polyTopoChange)
         io::writePolyMesh(out, outDir.string(), wo, &extras, location);
         // OpenFOAM 13's zone files; none for an empty list.
         const std::pair<const std::vector<io::Zone>*, std::array<const char*, 3>> zl[] = {

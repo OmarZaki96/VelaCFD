@@ -36,7 +36,6 @@
 #include <unordered_map>
 
 #include "field_files.hpp"
-#include "vela/utilities/create_zones.hpp"
 #include "vela/core/tensor.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -45,6 +44,7 @@
 #include "vela/io/writer.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/utilities/create_zones.hpp"
 #include "vela/utilities/patch_entries.hpp"
 
 namespace vela::utilities {
@@ -157,7 +157,6 @@ int runCreatePatch13(const std::vector<std::string>& argv) {
             throw std::runtime_error("unknown option " + s + " (vela createPatch -help)");
         }
     }
-    if (!meshName.empty()) io::refuse("createPatch", "-mesh is not supported yet");
     const fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
     // systemDict: a -dict naming a directory gets the dictionary name
     // appended; a bare name is read from system/[region].
@@ -179,9 +178,10 @@ int runCreatePatch13(const std::vector<std::string>& argv) {
     std::cout << "Create time\n\n";
     printTimeDefaults(caseDir);
     printOptimisationSwitches(control, "createPatch");
-    if (overwriteOpt)
-        std::cout << "Deprecated option 'overwrite' specified, this is now the default behaviour\n\n";
-    const std::string pmDir = io::meshInstanceDir(caseDir, region, s0.name);
+    if (overwriteOpt) std::cout << "Deprecated option 'overwrite' specified, this is now the default behaviour\n\n";
+    // -mesh <name>: constant/meshes/<name>[/<region>]/polyMesh.
+    const fs::path meshRegionPath = meshName.empty() ? regionPath : fs::path("meshes") / meshName / regionPath;
+    const std::string pmDir = io::meshInstanceDir(caseDir, meshRegionPath.string(), s0.name);
     io::MeshExtras extras;
     PolyMesh mesh = io::readPolyMesh(pmDir, &extras, false);
     std::cout << "Create mesh for time = " << s0.name << "\n\n";
@@ -231,7 +231,8 @@ int runCreatePatch13(const std::vector<std::string>& argv) {
     // 1. Add the new patches.
     for (const auto& [name, e] : entries) {
         if (findPatch(name) >= 0) {
-            std::cout << "Patch '" << name << "' already exists.  Only moving patch faces - type will remain the same\n";
+            std::cout << "Patch '" << name
+                      << "' already exists.  Only moving patch faces - type will remain the same\n";
             if (coupledType(patches[static_cast<std::size_t>(findPatch(name))].type))
                 io::refuse("createPatch", "moving faces into coupled patch " + name);
             continue;
@@ -240,7 +241,8 @@ int runCreatePatch13(const std::vector<std::string>& argv) {
         Patch np;
         np.name = name;
         np.type = info.get<std::string>("type");
-        if (coupledType(np.type)) io::refuse("createPatch", "new " + np.type + " patch " + name + " (OpenFOAM 13 ordering)");
+        if (coupledType(np.type))
+            io::refuse("createPatch", "new " + np.type + " patch " + name + " (OpenFOAM 13 ordering)");
         np.start = mesh.nFaces();
         infos.push_back(patchEntry(name, info, "createPatch", false, region.empty() ? "region0" : region));
         std::cout << "Adding new patch " << name << " as patch " << patches.size() << " from \n{\n";
@@ -266,7 +268,8 @@ int runCreatePatch13(const std::vector<std::string>& argv) {
                 const std::string& pn = mesh.patches[p].name;
                 bool hit = std::any_of(names.begin(), names.end(), [&](const NameMatcher& m) { return m.matches(pn); });
                 for (const std::string& g : extras.patches[p].groups)
-                    hit = hit || std::any_of(names.begin(), names.end(), [&](const NameMatcher& m) { return m.matches(g); });
+                    hit = hit ||
+                          std::any_of(names.begin(), names.end(), [&](const NameMatcher& m) { return m.matches(g); });
                 if (!hit) continue;
                 std::cout << "Moving faces from patch " << pn << " to patch " << dest << "\n";
                 for (label k = 0; k < mesh.patches[p].size; ++k)
@@ -366,24 +369,24 @@ int runCreatePatch13(const std::vector<std::string>& argv) {
     }
     out.patches = outPatches;
     extras.patches = outInfos;
-    for (io::Zone& z : extras.faceZones)
-        for (label& f : z.labels) f = newIndex[static_cast<std::size_t>(f)];
+    // (OpenFOAM 13 changes the mesh without mapping the zones: the face
+    // zones keep their old face labels)
     extras.topoChangeNote = true;
 
     // Write: over the mesh read (its instance) unless -noOverwrite.
     std::string timeName;
     fs::path outDir;
     std::string location;
-    const fs::path inst = fs::absolute(pmDir).lexically_normal().lexically_relative(
-        fs::absolute(caseDir).lexically_normal());
+    const fs::path inst =
+        fs::absolute(pmDir).lexically_normal().lexically_relative(fs::absolute(caseDir).lexically_normal());
     if (!noOverwrite) {
         timeName = s0.name;
         outDir = pmDir;
         location = inst.lexically_normal().string();
     } else {
         timeName = io::timeName(s0.value + control.deltaT, control);
-        outDir = fs::path(caseDir) / timeName / regionPath / "polyMesh";
-        location = (fs::path(timeName) / regionPath / "polyMesh").string();
+        outDir = fs::path(caseDir) / timeName / meshRegionPath / "polyMesh";
+        location = (fs::path(timeName) / meshRegionPath / "polyMesh").string();
     }
     std::cout << "Writing repatched mesh to " << timeName << "\n\n";
     io::writePolyMesh(out, outDir.string(), wo, &extras, location);

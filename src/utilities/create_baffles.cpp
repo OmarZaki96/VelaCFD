@@ -27,6 +27,7 @@
 #include <iostream>
 #include <map>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 
 #include "coupled_order13.hpp"
@@ -87,7 +88,7 @@ bool coupledType(const std::string& t) {
 }  // namespace
 
 int runCreateBaffles(const std::vector<std::string>& argv) {
-    std::string caseDir = ".", dictPath, region, dictArg;
+    std::string caseDir = ".", dictPath, region, dictArg, meshName;
     bool overwrite = false;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
@@ -99,6 +100,8 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 dictArg = dictPath;
             } else if (s == "-region" && i + 1 < argv.size()) {
                 region = argv[++i];
+            } else if (s == "-mesh" && i + 1 < argv.size()) {
+                meshName = argv[++i];
             } else if (s == "-overwrite") {
                 overwrite = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
@@ -113,11 +116,18 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             }
         }
         const fs::path root(caseDir);
-        const fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
+        fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
         if (dictPath.empty())
             dictPath = (root / "system" / regionPath / "createBafflesDict").string();
         else if (fs::path(dictPath).is_relative())
             dictPath = (root / dictPath).string();
+        // OpenFOAM 13 -mesh <name>: the mesh in constant/meshes/<name>[/<region>]
+        // (the dictionary stays system/[<region>/]).
+        if (!meshName.empty()) {
+            if (!io::isFoundationCase(caseDir)) io::refuse(kTool, "-mesh outside OpenFOAM 13 cases");
+            regionPath = fs::path("meshes") / meshName / regionPath;
+            region = regionPath.string();
+        }
         const io::ControlDict control = io::readControlDict(caseDir);
         io::WriteOptions wo = control.writeOptions();
         wo.pointsMinPrecision = 0;  // createBaffles writes points at writePrecision
@@ -139,7 +149,18 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
 
         io::ParseOptions po;
         po.caseDir = caseDir;
-        const io::Dictionary dict = io::readDictionary(dictPath, po);
+        // (what reading logs, OpenFOAM 13's #calc lines, follows the
+        // "Reading" line)
+        std::ostringstream readLog;
+        std::streambuf* const coutBuf = std::cout.rdbuf(readLog.rdbuf());
+        io::Dictionary dict;
+        try {
+            dict = io::readDictionary(dictPath, po);
+        } catch (...) {
+            std::cout.rdbuf(coutBuf);
+            throw;
+        }
+        std::cout.rdbuf(coutBuf);
         // OpenFOAM 13's dictionary: owner/neighbour patches (directly in the
         // baffle or in `patches`), `type surface`, `fields` (default off).
         bool foundation = false;
@@ -156,8 +177,10 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             std::cout << "Reading \"" << (dictArg.empty() ? std::string("createBafflesDict") : dictArg) << "\"\n\n";
         else
             std::cout << "Reading baffle criteria from createBafflesDict\n\n";
+        std::cout << readLog.str();
         if (foundation) overwrite = true;  // OpenFOAM 13 always overwrites
         const bool writeFields = !foundation || dict.getOrDefault<bool>("fields", false);
+        if (writeFields && !meshName.empty()) io::refuse(kTool, "fields with -mesh");
         const bool internalOnly = dict.getOrDefault<bool>("internalFacesOnly", false);
         if (internalOnly) std::cout << "Not converting faces on non-coupled patches.\n\n";
         // OpenFOAM 13 lists the fields as it reads them, before the baffles.

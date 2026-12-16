@@ -1120,3 +1120,10 @@ title = "adjointOptimisationFoam multi-point (two operating points: sensitivity 
 shard = "compressible-2"
 script = "tests/adjoint/adjoint_multipoint_validation.sh"
 estimate = 600
+
+[[gate]]
+name = "meshPath13"
+title = "OpenFOAM 13 -mesh pipeline (blockMesh, mirrorMesh, transformPoints, mergeMeshes, createBaffles, splitBaffles, createPatch, createNonConformalCouples) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/mesh_path13_validation.sh"
+estimate = 1

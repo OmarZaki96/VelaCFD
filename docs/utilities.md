@@ -667,7 +667,9 @@ cyclicSlip, extruded overset meshes) and a must-fail control.
 
 ### OpenFOAM 13 cases
 
-On an OpenFOAM Foundation case `vela createPatch` follows OpenFOAM 13: no
+On an OpenFOAM Foundation case `vela createPatch` follows OpenFOAM 13
+(`-mesh <name>` for `constant/meshes/<name>`; face zones keep their face
+labels, as OpenFOAM 13 does not map them): no
 `pointSync`, `patches` as a dictionary (or the older list), faces from
 patches (names, groups, regular expressions), a face set, a faceZone or a
 zone generator (`constructFrom zone` with a `zone` dictionary, run as a
@@ -737,7 +739,8 @@ merge passes, cell sizes per block, `verbose no`, the `Default:` lines of
 `writeOptionalEntries`, the defaultPatch warning, "Deleting polyMesh
 directory"), its arc construction (three-point and angle-axis `arc a b
 angle (axis)` forms), `-mesh <name>` (system/meshes/<name> to
-constant/meshes/<name>), `-noClean`, a bare `-dict` name looked up in
+constant/meshes/<name>; a `-dict` that is not a bare name is logged by its
+absolute path), `-noClean`, a bare `-dict` name looked up in
 system/, the `internal` and mapped patch types with their written entries,
 and OpenFOAM 13's cyclics: the transform is computed on the block topology,
 scaled, and written with matchTolerance, neighbourPatch and the rotational
@@ -1210,7 +1213,7 @@ internal faces with more than one master/slave pair, `-parallel`.
 
 A dictionary in OpenFOAM 13's form (a baffle with `owner`/`neighbour`,
 directly or under `patches`, or `type surface`) is run as OpenFOAM 13 runs
-it: the mesh is always overwritten, fields are only changed with `fields
+it (`-mesh <name>` for `constant/meshes/<name>`, without fields): the mesh is always overwritten, fields are only changed with `fields
 true` (a missing `<field>` is read from `<field>.orig`), a new cyclic is
 written with `transformType none`, its faces are ordered with OpenFOAM 13's
 coupled-patch walk (the neighbour's faces follow the owner's, from each
@@ -1346,7 +1349,7 @@ are replayed too.
 ## splitBaffles
 
 ```bash
-vela splitBaffles [-case <dir>] [-region <name>] [-noOverwrite]
+vela splitBaffles [-case <dir>] [-region <name>] [-mesh <name>] [-noOverwrite]
 ```
 
 OpenFOAM 13's splitBaffles: the points shared by the two sides of baffles
@@ -1384,8 +1387,12 @@ give identical meshes and logs.
 ## createNonConformalCouples
 
 ```bash
-vela createNonConformalCouples [-case <dir>] [-region <name>] [-noOverwrite] [-fields] [-dict <file>] [<patch1> <patch2>]
+vela createNonConformalCouples [-case <dir>] [-region <name>] [-mesh <name>] [-noOverwrite] [-fields] [-dict <file>] [<patch1> <patch2>]
 ```
+
+With `-mesh <name>` the patches are added to `constant/meshes/<name>` and,
+as OpenFOAM 13 does for meshes in a sub-directory, nothing is intersected
+or stitched (no polyFaces, no intersection log).
 
 OpenFOAM 13's createNonConformalCouples: for each couple a pair of
 `nonConformalCyclic` patches (and one `nonConformalError` patch per
@@ -2474,7 +2481,8 @@ Not supported yet: `sphericalTensor` fields with `-rotateFields`,
 
 ### OpenFOAM 13 cases
 
-On an OpenFOAM Foundation case `vela transformPoints` takes OpenFOAM 13's
+On an OpenFOAM Foundation case `vela transformPoints` (`-mesh <name>`
+for `constant/meshes/<name>`) takes OpenFOAM 13's
 single transformation string, for example
 `vela transformPoints "translate=(1 0 0), Rx=90, scale=(2 1 1)"`, with
 `translate`, `scale`, `Rx`/`Ry`/`Rz` and `Ra` (angles in degrees) applied in
@@ -2772,6 +2780,17 @@ their mirrors (a patch left empty is kept). Zones are dropped (empty zone
 files are written) and fields are not changed. Without `-overwrite` the
 mesh goes to the next time. Refuses hexRef8 refinement data.
 
+### OpenFOAM 13 cases
+
+In an OpenFOAM 13 case the mesh is overwritten unless `-noOverwrite`
+(`-overwrite` prints OpenFOAM 13's deprecation note), `-mesh <name>`
+mirrors `constant/meshes/<name>` and `-region` a region. The plane's
+entries may sit beside `planeType` instead of in its `<type>Dict`, and a
+plane equation's point is `-d n/|n|`. The log has no "Mirroring mesh at
+origin" line, patches left without faces are dropped and no empty zone
+files are written. Refused: zones, the old `basePoint`/`normalVector`
+keywords.
+
 ### Validation
 
 The `mirrorMesh` section of `tests/utilities/openfoam_validation.sh`
@@ -2860,6 +2879,26 @@ faces stay separate.
 
 Refused: meshes in time directories, coupled patches (cyclic, cyclicAMI,
 processor), `-parallel`.
+
+### OpenFOAM 13 cases
+
+```bash
+vela mergeMeshes [-mesh <name>] [-region <name>] [-noOverwrite] -addMeshes '(m1 m2)'
+                 [-addRegions ...] [-addMeshRegions '((m r) ...)'] [-addCases ...]
+                 [-addCaseMeshes ...] [-addCaseRegions ...] [-addCaseMeshRegions ...]
+```
+
+OpenFOAM 13's form merges meshes into the case's mesh (or
+`constant/meshes/<name>` with `-mesh`), overwriting it unless
+`-noOverwrite`; it is used whenever one of these options is given or the
+case is an OpenFOAM 13 case. Meshes are added in OpenFOAM 13's order
+(`-addMeshRegions`, `-addMeshes`, `-addRegions`, then the case lists). A
+patch is shared with the first one of the same name and type, else added
+(`<name>_<case name>` on a name clash). Internal faces come in
+polyTopoChange's upper-triangular order (per cell the faces it masters, by
+neighbour), boundary faces patch by patch; the owner file carries the
+topology-change note. Refused: zones, cyclic and processor patches, time
+options.
 
 ### Validation
 

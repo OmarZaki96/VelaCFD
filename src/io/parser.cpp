@@ -9,6 +9,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
+#include <optional>
 #include <regex>
 #include <sstream>
 
@@ -772,60 +774,88 @@ TokenList Parser::calcDirective(Lexer& lx, const Token& at, const Dictionary& ct
     // as text (scalars at the stream precision), as OpenFOAM substitutes
     // them into the code it compiles.
     const std::string& raw = t.text;
+    // OpenFOAM 13 logs each expansion, and substitutes the variables twice
+    // (a $<file>!<keyword> reads, and logs, that file each time).
+    const bool foundation = foundationDialect();
+    if (foundation)
+        std::cout << "Expanding #calc at line " << at.line << " in file \""
+                  << std::filesystem::absolute(lx.sourceName()).lexically_normal().string() << "\"\n";
     std::string expr;
-    for (std::size_t i = 0; i < raw.size();) {
-        if (raw[i] != '$') {
-            expr += raw[i++];
-            continue;
-        }
-        ++i;
-        std::string type;  // $<scalar>h is the value converted to that type
-        if (i < raw.size() && raw[i] == '<') {
-            const std::size_t e = raw.find('>', i);
-            if (e == std::string::npos) lx.error("#calc: unterminated $<type>");
-            type = raw.substr(i + 1, e - i - 1);
-            i = e + 1;
-        }
-        std::string name;
-        const bool braced = i < raw.size() && raw[i] == '{';
-        if (braced) {
-            const std::size_t e = raw.find('}', i);
-            if (e == std::string::npos) lx.error("#calc: unterminated ${");
-            name = raw.substr(i + 1, e - i - 1);
-            i = e + 1;
-        } else {
-            while (i < raw.size() && (std::isalnum(static_cast<unsigned char>(raw[i])) || raw[i] == '_' ||
-                                      raw[i] == '.' || raw[i] == ':' || raw[i] == '/' || raw[i] == '!'))
-                name += raw[i++];
-        }
-        const Entry* e = name.empty() ? nullptr : ctx.findScoped(name, false);
-        // "$h/2": the longest name that is an entry (scope separators may be
-        // operators of the expression).
-        while (!e && !braced) {
-            const std::size_t cut = name.find_last_of("./:!");
-            if (cut == std::string::npos || cut == 0) break;
-            i -= name.size() - cut;
-            name.resize(cut);
-            e = ctx.findScoped(name, false);
-        }
-        if (!e || e->isDict()) lx.error("#calc: $" + name + " is not a value entry");
-        e->markUsed();
-        expr += (type == "scalar" || type == "label") ? " " + type + "(" : " (";
-        for (const Token& v : e->stream()) {
-            if (v.isScalar()) {
-                char buf[64];
-                std::snprintf(buf, sizeof(buf), "%.*g", opts_.evalPrecision, v.scalarValue);
-                expr += buf;
-            } else if (v.isLabel()) {
-                expr += std::to_string(v.labelValue);
-            } else if (v.isPunct()) {
-                expr += v.punct;
-            } else {
-                expr += v.text;
+    const int passes = foundation && raw.find('!') != std::string::npos ? 2 : 1;
+    for (int pass = 0; pass < passes; ++pass) {
+        expr.clear();
+        for (std::size_t i = 0; i < raw.size();) {
+            if (raw[i] != '$') {
+                expr += raw[i++];
+                continue;
             }
-            expr += ' ';
+            ++i;
+            std::string type;  // $<scalar>h is the value converted to that type
+            if (i < raw.size() && raw[i] == '<') {
+                const std::size_t e = raw.find('>', i);
+                if (e == std::string::npos) lx.error("#calc: unterminated $<type>");
+                type = raw.substr(i + 1, e - i - 1);
+                i = e + 1;
+            }
+            std::string name;
+            const bool braced = i < raw.size() && raw[i] == '{';
+            if (braced) {
+                const std::size_t e = raw.find('}', i);
+                if (e == std::string::npos) lx.error("#calc: unterminated ${");
+                name = raw.substr(i + 1, e - i - 1);
+                i = e + 1;
+            } else {
+                while (i < raw.size() && (std::isalnum(static_cast<unsigned char>(raw[i])) || raw[i] == '_' ||
+                                          raw[i] == '.' || raw[i] == ':' || raw[i] == '/' || raw[i] == '!'))
+                    name += raw[i++];
+            }
+            const Entry* e = nullptr;
+            // $<file>!<keyword>: an entry of another dictionary file (OpenFOAM
+            // 13), relative to the directory of the dictionary being read.
+            std::optional<Dictionary> other;
+            if (const std::size_t mark = name.find('!'); mark != std::string::npos && mark > 0 && !braced) {
+                if (depth_ != 0) lx.error("#calc: $" + name + ": a file-scoped variable inside an included file");
+                std::filesystem::path file(name.substr(0, mark));
+                if (file.is_relative()) file = std::filesystem::path(lx.sourceName()).parent_path() / file;
+                if (std::filesystem::path(lx.sourceName()).lexically_normal() == file.lexically_normal())
+                    lx.error("Attempt to re-read current dictionary " + file.string() + " for keyword " + name);
+                ParseOptions sub = opts_;
+                other = readDictionary(file.string(), sub);
+                // (the whole name after '!' is the keyword: "$f!x/2" looks up "x/2")
+                const std::string local = name.substr(mark + 1);
+                e = other->findScoped(local, false);
+                if (!e) lx.error("keyword " + local + " is undefined in dictionary " + file.string());
+            } else {
+                e = name.empty() ? nullptr : ctx.findScoped(name, false);
+            }
+            // "$h/2": the longest name that is an entry (scope separators may be
+            // operators of the expression).
+            while (!e && !braced && !other) {
+                const std::size_t cut = name.find_last_of("./:!");
+                if (cut == std::string::npos || cut == 0) break;
+                i -= name.size() - cut;
+                name.resize(cut);
+                e = ctx.findScoped(name, false);
+            }
+            if (!e || e->isDict()) lx.error("#calc: $" + name + " is not a value entry");
+            e->markUsed();
+            expr += (type == "scalar" || type == "label") ? " " + type + "(" : " (";
+            for (const Token& v : e->stream()) {
+                if (v.isScalar()) {
+                    char buf[64];
+                    std::snprintf(buf, sizeof(buf), "%.*g", opts_.evalPrecision, v.scalarValue);
+                    expr += buf;
+                } else if (v.isLabel()) {
+                    expr += std::to_string(v.labelValue);
+                } else if (v.isPunct()) {
+                    expr += v.punct;
+                } else {
+                    expr += v.text;
+                }
+                expr += ' ';
+            }
+            expr += ") ";
         }
-        expr += ") ";
     }
     std::string value;
     try {

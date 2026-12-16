@@ -898,6 +898,10 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             const fs::path absDict = fs::absolute(dictPath).lexically_normal();
             std::string rel = absDict.lexically_relative(absCase).string();
             if (rel.empty() || rel.rfind("..", 0) == 0) rel = absDict.string();
+            // (OpenFOAM 13 names a -dict that is not a bare name by its
+            // path from the case's absolute path)
+            if (dictArg.find('/') != std::string::npos)
+                rel = dictArg[0] == '/' ? dictArg : (absCase / dictArg).string();
             std::cout << "Reading \"" << (dictArg.empty() ? std::string("blockMeshDict") : dictArg) << "\"\n\n"
                       << "Creating block mesh from\n    \"" << rel << "\"\n";
             dictRel = rel;

@@ -312,7 +312,7 @@ std::vector<double> numbers13(const std::string& what, const std::string& v) {
 
 // OpenFOAM 13's transformPoints "<transformations>" [-pointZone|-pointSet].
 int runTransformPoints13(const std::vector<std::string>& argv) {
-    std::string caseDir = ".", region, spec, pointZone, pointSet;
+    std::string caseDir = ".", region, spec, pointZone, pointSet, meshName;
     bool haveSpec = false;
     for (std::size_t i = 0; i < argv.size(); ++i) {
         const std::string& s = argv[i];
@@ -321,6 +321,8 @@ int runTransformPoints13(const std::vector<std::string>& argv) {
             caseDir = argv[++i];
         } else if (s == "-region" && more) {
             region = argv[++i];
+        } else if (s == "-mesh" && more) {
+            meshName = argv[++i];
         } else if (s == "-pointZone" && more) {
             pointZone = argv[++i];
         } else if (s == "-pointSet" && more) {
@@ -383,7 +385,9 @@ int runTransformPoints13(const std::vector<std::string>& argv) {
     printTimeDefaults(caseDir);
     printOptimisationSwitches(control, kTool);
     const fs::path root(caseDir);
-    const fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
+    // -mesh <name>: constant/meshes/<name>[/<region>]/polyMesh.
+    fs::path regionPath = meshName.empty() ? fs::path() : fs::path("meshes") / meshName;
+    if (!region.empty()) regionPath /= region;
     // runTime.findInstance(meshDir, "points").
     fs::path instance = "constant";
     for (const io::TimeDir& td : io::listTimes(caseDir))

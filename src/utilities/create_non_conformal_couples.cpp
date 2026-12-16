@@ -16,7 +16,6 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
-#include <limits>
 #include <map>
 #include <memory>
 #include <sstream>
@@ -824,7 +823,7 @@ void stitch(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<
 }  // namespace
 
 int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
-    std::string caseDir = ".", region, dictPath;
+    std::string caseDir = ".", region, dictPath, meshName;
     bool overwrite = true, fields = false;
     std::vector<std::string> args;
     // An OpenFOAM 13 utility: its file forms whatever the case looks like.
@@ -838,6 +837,8 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
                 region = argv[++i];
             } else if (s == "-dict" && i + 1 < argv.size()) {
                 dictPath = argv[++i];
+            } else if (s == "-mesh" && i + 1 < argv.size()) {
+                meshName = argv[++i];
             } else if (s == "-overwrite") {
             } else if (s == "-fields") {
                 fields = true;
@@ -857,6 +858,10 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
         }
         if (!args.empty() && args.size() != 2)
             throw std::runtime_error("expected two patch names (vela createNonConformalCouples -help)");
+        // -mesh <name>: the meshes in constant/meshes/<name>; OpenFOAM 13
+        // adds the patches but does not stitch meshes in a sub-directory (no
+        // intersections, no polyFaces).
+        if (!meshName.empty() && fields) io::refuse(kTool, "-fields with -mesh");
         const fs::path root(caseDir);
         const fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
         const std::string regionName = region.empty() ? std::string("region0") : region;
@@ -909,7 +914,8 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
                 if (regions[r]->name == name) return r;
             auto rg = std::make_unique<Region>();
             rg->name = name;
-            if (name != "region0") rg->path = name;
+            if (!meshName.empty()) rg->path = fs::path("meshes") / meshName;
+            if (name != "region0") rg->path /= name;
             rg->pmDir = io::meshInstanceDir(caseDir, rg->path.string(), start.name);
             for (const auto& [pn, d] : io::readNamedDictListFile((fs::path(rg->pmDir) / "boundary").string())) {
                 const std::string t = d.get<std::string>("type");
@@ -1059,47 +1065,49 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
                 std::cout << "    " << k << std::string(k.size() < 15 ? 16 - k.size() : 1, ' ') << v << ";\n";
             std::cout << "\n";
         }
-        // Per region: the intersections not done yet, in patch order, then
-        // the stitch.
-        auto shownName = [&](const NcCouple& c, std::size_t side) {
-            const std::string& rn = regions[c.region[side]]->name;
-            const std::string& pn = specs[static_cast<std::size_t>(&c - couples.data())].patches[side];
-            return c.mapped || rn != "region0" ? pn + " in region " + rn : pn;
-        };
-        for (auto& rgp : regions) {
-            Region& rg = *rgp;
-            // (OpenFOAM 13's Time sets the output precision to writePrecision)
-            rg.log.precision(wo.precision);
-            for (const auto& [k, side] : rg.ncPatches) {
-                NcCouple& cpl = couples[k];
-                if (cpl.intersected) continue;
-                cpl.intersected = true;
-                const Region& r0 = *regions[cpl.region[0]];
-                const Region& r1 = *regions[cpl.region[1]];
-                cpl.src = nc13::makePatch(faces(r0, cpl.patch[0]), r0.pts);
-                cpl.tgt = nc13::makePatch(faces(r1, cpl.patch[1]), r1.pts);
-                std::vector<V3> pn(cpl.src.localPoints.size());
-                for (std::size_t q = 0; q < pn.size(); ++q) pn[q] = r0.pointNormal.at(cpl.src.meshPoints[q]);
-                const nc13::Transformer tr = transformerOf(specs[k]);
-                const bool moves = tr.rotates || tr.translates;
-                cpl.ict.update(cpl.src, pn, cpl.tgt, shownName(cpl, 0), shownName(cpl, 1), rg.log, "",
-                               moves ? &tr : nullptr, transformStr(specs[k]));
+        if (meshName.empty()) {
+            // Per region: the intersections not done yet, in patch order, then
+            // the stitch.
+            auto shownName = [&](const NcCouple& c, std::size_t side) {
+                const std::string& rn = regions[c.region[side]]->name;
+                const std::string& pn = specs[static_cast<std::size_t>(&c - couples.data())].patches[side];
+                return c.mapped || rn != "region0" ? pn + " in region " + rn : pn;
+            };
+            for (auto& rgp : regions) {
+                Region& rg = *rgp;
+                // (OpenFOAM 13's Time sets the output precision to writePrecision)
+                rg.log.precision(wo.precision);
+                for (const auto& [k, side] : rg.ncPatches) {
+                    NcCouple& cpl = couples[k];
+                    if (cpl.intersected) continue;
+                    cpl.intersected = true;
+                    const Region& r0 = *regions[cpl.region[0]];
+                    const Region& r1 = *regions[cpl.region[1]];
+                    cpl.src = nc13::makePatch(faces(r0, cpl.patch[0]), r0.pts);
+                    cpl.tgt = nc13::makePatch(faces(r1, cpl.patch[1]), r1.pts);
+                    std::vector<V3> pn(cpl.src.localPoints.size());
+                    for (std::size_t q = 0; q < pn.size(); ++q) pn[q] = r0.pointNormal.at(cpl.src.meshPoints[q]);
+                    const nc13::Transformer tr = transformerOf(specs[k]);
+                    const bool moves = tr.rotates || tr.translates;
+                    cpl.ict.update(cpl.src, pn, cpl.tgt, shownName(cpl, 0), shownName(cpl, 1), rg.log, "",
+                                   moves ? &tr : nullptr, transformStr(specs[k]));
+                }
+                stitch(rg.mesh, rg.pts, rg.types, couples, rg.ncPatches, rg.ownerOrig, rg.allOrig, rg.cs, rg.log);
             }
-            stitch(rg.mesh, rg.pts, rg.types, couples, rg.ncPatches, rg.ownerOrig, rg.allOrig, rg.cs, rg.log);
-        }
-        if (regions.size() == 1) {
-            std::cout << regions[0]->log.str() << "\n";
-        } else {
-            // Each region's lines prefixed by its name, padded.
-            std::size_t width = 0;
-            for (const auto& rg : regions) width = std::max(width, rg->name.size());
-            ++width;
-            for (const auto& rg : regions) {
-                const std::string prefix = rg->name + std::string(width - rg->name.size(), ' ');
-                std::istringstream in(rg->log.str());
-                for (std::string line; std::getline(in, line);) std::cout << prefix << line << "\n";
+            if (regions.size() == 1) {
+                std::cout << regions[0]->log.str() << "\n";
+            } else {
+                // Each region's lines prefixed by its name, padded.
+                std::size_t width = 0;
+                for (const auto& rg : regions) width = std::max(width, rg->name.size());
+                ++width;
+                for (const auto& rg : regions) {
+                    const std::string prefix = rg->name + std::string(width - rg->name.size(), ' ');
+                    std::istringstream in(rg->log.str());
+                    for (std::string line; std::getline(in, line);) std::cout << prefix << line << "\n";
+                }
+                std::cout << std::string(width, ' ') << "\n";
             }
-            std::cout << std::string(width, ' ') << "\n";
         }
 
         std::string timeName = start.name;
@@ -1197,64 +1205,67 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
             for (const auto& [zs, n] : zl)
                 if (!zs->empty()) io::writeZones(*zs, (outDir / n[0]).string(), n[1], n[2], mwo, location, true);
 
-            // fvMesh/polyFaces: the poly faces of the non-conformal patches.
-            const fs::path fvDir = outDir.parent_path() / "fvMesh";
-            const std::string fvLocation = (fs::path(location).parent_path() / "fvMesh").string();
-            std::string text = io::fileHeader("surfaceLabelField", fvLocation, "polyFaces", mwo);
-            text += "dimensions      [];\n\ninternalField   uniform -1;\n\nboundaryField\n{\n";
-            auto labels = [&](const std::vector<label>& v) {
-                std::string out = "nonuniform List<label> ";
-                if (mwo.binary) {
-                    // (32-bit labels; an empty list has no parentheses.)
-                    out += "\n" + std::to_string(v.size()) + "\n";
-                    if (!v.empty()) {
-                        out += "(";
-                        for (label x : v) {
-                            const std::int32_t y = static_cast<std::int32_t>(x);
-                            out.append(reinterpret_cast<const char*>(&y), sizeof y);
+            if (meshName.empty()) {
+                // fvMesh/polyFaces: the poly faces of the non-conformal patches.
+                const fs::path fvDir = outDir.parent_path() / "fvMesh";
+                const std::string fvLocation = (fs::path(location).parent_path() / "fvMesh").string();
+                std::string text = io::fileHeader("surfaceLabelField", fvLocation, "polyFaces", mwo);
+                text += "dimensions      [];\n\ninternalField   uniform -1;\n\nboundaryField\n{\n";
+                auto labels = [&](const std::vector<label>& v) {
+                    std::string out = "nonuniform List<label> ";
+                    if (mwo.binary) {
+                        // (32-bit labels; an empty list has no parentheses.)
+                        out += "\n" + std::to_string(v.size()) + "\n";
+                        if (!v.empty()) {
+                            out += "(";
+                            for (label x : v) {
+                                const std::int32_t y = static_cast<std::int32_t>(x);
+                                out.append(reinterpret_cast<const char*>(&y), sizeof y);
+                            }
+                            out += ")";
                         }
-                        out += ")";
+                        return out + ";";
                     }
-                    return out + ";";
-                }
-                bool uniform = v.size() > 1;
-                for (label x : v) uniform = uniform && x == v[0];
-                if (uniform) return out + std::to_string(v.size()) + "{" + std::to_string(v[0]) + "};";
-                if (v.size() <= 10) {
-                    out += std::to_string(v.size()) + "(";
-                    for (std::size_t i = 0; i < v.size(); ++i) out += (i ? " " : "") + std::to_string(v[i]);
-                    return out + ");";
-                }
-                out += "\n" + std::to_string(v.size()) + "\n(\n";
-                for (label x : v) out += std::to_string(x) + "\n";
-                return out + ")\n;";
-            };
-            for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
-                const std::string& name = mesh.patches[p].name;
-                const std::string& type = extras.patches[p].type;
-                text += "    " + name + "\n    {\n";
-                if (type.rfind("nonConformal", 0) != 0) {
-                    // (label constraint types override: cyclic and processor
-                    // patches carry their patchType)
-                    text += "        type            polyFaces;\n";
-                    if (type == "cyclic" || type == "processor" || type == "processorCyclic")
-                        text += "        patchType       " + type + ";\n";
-                    text += "    }\n";
-                    continue;
-                }
-                const std::vector<label> none;
-                const std::vector<label>* v = &none;
-                if (auto it = ncOf.find(name); it != ncOf.end())
-                    v = &couples[it->second.first].faces[static_cast<std::size_t>(it->second.second)];
-                text += type == "nonConformalMappedWall"
+                    bool uniform = v.size() > 1;
+                    for (label x : v) uniform = uniform && x == v[0];
+                    if (uniform) return out + std::to_string(v.size()) + "{" + std::to_string(v[0]) + "};";
+                    if (v.size() <= 10) {
+                        out += std::to_string(v.size()) + "(";
+                        for (std::size_t i = 0; i < v.size(); ++i) out += (i ? " " : "") + std::to_string(v[i]);
+                        return out + ");";
+                    }
+                    out += "\n" + std::to_string(v.size()) + "\n(\n";
+                    for (label x : v) out += std::to_string(x) + "\n";
+                    return out + ")\n;";
+                };
+                for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+                    const std::string& name = mesh.patches[p].name;
+                    const std::string& type = extras.patches[p].type;
+                    text += "    " + name + "\n    {\n";
+                    if (type.rfind("nonConformal", 0) != 0) {
+                        // (label constraint types override: cyclic and processor
+                        // patches carry their patchType)
+                        text += "        type            polyFaces;\n";
+                        if (type == "cyclic" || type == "processor" || type == "processorCyclic")
+                            text += "        patchType       " + type + ";\n";
+                        text += "    }\n";
+                        continue;
+                    }
+                    const std::vector<label> none;
+                    const std::vector<label>* v = &none;
+                    if (auto it = ncOf.find(name); it != ncOf.end())
+                        v = &couples[it->second.first].faces[static_cast<std::size_t>(it->second.second)];
+                    text +=
+                        type == "nonConformalMappedWall"
                             ? std::string("        type            nonConformalMappedPolyFaces;\n")
                             : "        type            nonConformalPolyFaces;\n        patchType       " + type + ";\n";
-                text += "        size            " + std::to_string(v->size()) + ";\n        value           " +
-                        labels(*v) + "\n    }\n";
+                    text += "        size            " + std::to_string(v->size()) + ";\n        value           " +
+                            labels(*v) + "\n    }\n";
+                }
+                text += "}\n" + io::fileFooter();
+                fs::create_directories(fvDir);
+                io::writeFileContents((fvDir / "polyFaces").string(), text, mwo.compress);
             }
-            text += "}\n" + io::fileFooter();
-            fs::create_directories(fvDir);
-            io::writeFileContents((fvDir / "polyFaces").string(), text, mwo.compress);
 
             // -fields: every field rewritten (OpenFOAM 13's written forms),
             // the new patches with their constraint type or the couple's
