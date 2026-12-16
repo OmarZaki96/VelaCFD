@@ -1,0 +1,1 @@
+- TDAC tabulation `method ISAT`: VelaCFD's own in situ adaptive tabulation (Pope 1997, Contino et al. 2011), with a binary tree, ellipsoids of accuracy, growth, secondary retrieve and tree ageing and rebalancing. On counterFlowFlame2D_GRI_TDAC it retrieves 98% of the cells and its error against untabulated chemistry is at or below v1912's. New gate `isat`.

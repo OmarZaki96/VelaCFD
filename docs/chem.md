@@ -75,8 +75,8 @@ line each step, and `chemFoam.out` the time history (time, T, p) at the
 
 ## Not yet supported
 
-Refused: TDAC tabulation (ISAT; `ic8h18_TDAC` runs with tabulation
-off, see [combustion.md](combustion.md)), the chemistry solvers and reaction types reactingFoam does not
+TDAC tabulation (ISAT) is described in [combustion.md](combustion.md).
+Refused: the chemistry solvers and reaction types reactingFoam does not
 take, other thermophysical models, and `-postProcess`.
 
 ## Validation
