@@ -3745,13 +3745,22 @@ constraints next to multi-patch points with `multiRegionFeatureSnap`,
 string feature edges and avoid diagonal attraction always on, no face
 splitting), the mesh-quality checks against every face in each scaling
 iteration, and OpenFOAM 13's scalar limits (`small` = machine epsilon,
-`great` = 1/`small`, and so on). Layer addition, `insideSpan`/`outsideSpan`/
-`distance` regions, `outsidePoints`, named (zoned) surfaces and faceZones in
-the background mesh are refused on OpenFOAM 13 cases for now. The flange
-tutorial (castellation and snapping) and iglooWithFridges (castellation, and
-snapping with layers off) are identical (log and files); the
-`snappyHexMesh13` gate (`tests/utilities/snappy_hex_mesh13_validation.sh`)
-compares five synthetic cases (two castellated, three snapped) with stored
+`great` = 1/`small`, and so on).
+
+Layer addition follows OpenFOAM 13's layer driver: no point duplication,
+pinched patch points (`checkPointManifold`) not extruded, no
+non-string-connected or baffle-face tests, feature edges at the full
+`featureAngle`, the old `minMedianAxisAngle` name accepted, and its
+medial-axis mover (layer termination at half the feature angle, the
+displacement kept pointing out of the wall). `insideSpan`/`outsideSpan`/
+`distance` regions, `outsidePoints`, named (zoned) surfaces, faceZones in the
+background mesh and background cells that are not hexahedra (the DTC hull
+after refineMesh)
+are refused on OpenFOAM 13 cases for now. The flange tutorial and
+iglooWithFridges (castellation, snapping and layers) are identical (log and
+files); the `snappyHexMesh13` gate
+(`tests/utilities/snappy_hex_mesh13_validation.sh`) compares seven synthetic
+cases (two castellated, three snapped, two with layers) with stored
 OpenFOAM 13 output.
 
 ### Validation

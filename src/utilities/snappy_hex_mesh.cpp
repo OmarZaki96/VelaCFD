@@ -1493,12 +1493,12 @@ bool convexFace(double minConcaveCos, const std::vector<Vec3>& pts, const std::v
 
 // OpenFOAM 13 builds its search trees in the deterministic extend(1e-4)
 // box (v1912: a random one).
-bool& foundationTrees() {
+bool& of13Mode() {
     static bool on = false;
     return on;
 }
 octree::Box treeDomain(const std::vector<Vec3>& pts) {
-    return foundationTrees() ? octree::searchDomain13(pts) : octree::searchDomain(pts);
+    return of13Mode() ? octree::searchDomain13(pts) : octree::searchDomain(pts);
 }
 
 // ------------------------------------------------------------ snapping helpers
@@ -2745,6 +2745,26 @@ void handleNonStringConnected(const PolyMesh& m, const LayerPatch& pp, std::vect
     }
 }
 
+// PrimitivePatch::checkPointManifold for one patch point: the faces of the
+// point all connect through the point's edges.
+bool pointManifold(const LayerPatch& bp, std::size_t q) {
+    const auto& pf = bp.pointFaces[q];
+    if (pf.empty()) return true;
+    std::set<label> seen{pf[0]};
+    std::vector<label> stack{pf[0]};
+    while (!stack.empty()) {
+        const label f = stack.back();
+        stack.pop_back();
+        for (label e : bp.faceEdges[static_cast<std::size_t>(f)]) {
+            const auto& ed = bp.edges[static_cast<std::size_t>(e)];
+            if (ed[0] != static_cast<label>(q) && ed[1] != static_cast<label>(q)) continue;
+            for (label g : bp.edgeFaces[static_cast<std::size_t>(e)])
+                if (seen.insert(g).second) stack.push_back(g);
+        }
+    }
+    return seen.size() == pf.size();
+}
+
 // handleNonManifolds (serial: edgeGlobalFaces = mesh faces of the patch
 // edge's faces, so only the > 2 faces test and the baffle test act).
 void handleNonManifolds(const LayerPatch& pp, const std::vector<std::vector<label> >& edgeGlobalFaces,
@@ -2752,6 +2772,13 @@ void handleNonManifolds(const LayerPatch& pp, const std::vector<std::vector<labe
     std::cout << "\nHandling non-manifold points ...\n";
     std::cout << "\nChecking patch manifoldness ...\n";
     std::set<label> nonManifold;
+    const bool of13 = of13Mode();
+    if (of13) {
+        // OpenFOAM 13 checkManifold: also points pinched between faces
+        // (PrimitivePatch::checkPointManifold).
+        for (std::size_t q = 0; q < pp.nPoints(); ++q)
+            if (!pointManifold(pp, q)) nonManifold.insert(pp.meshPoints[q]);
+    }
     for (std::size_t e = 0; e < pp.edges.size(); ++e)
         if (pp.edgeFaces[e].size() > 2) {
             nonManifold.insert(pp.meshPoints[static_cast<std::size_t>(pp.edges[e][0])]);
@@ -2769,6 +2796,7 @@ void handleNonManifolds(const LayerPatch& pp, const std::vector<std::vector<labe
             if (nonManifold.count(pp.meshPoints[i]))
                 unmarkExtrusionPt(static_cast<label>(i), patchDisp, patchNLayers, status);
     std::cout << "Set displacement to zero for all " << nNonManif << " non-manifold points\n";
+    if (of13) return;  // no baffle-face test in OpenFOAM 13
     label nBaffleFaces = 0;
     for (std::size_t f = 0; f < pp.size(); ++f) {
         const auto& fEdges = pp.faceEdges[f];
@@ -2793,8 +2821,13 @@ void handleNonManifolds(const LayerPatch& pp, const std::vector<std::vector<labe
 void handleFeatureAngle(const LayerPatch& pp, double minAngle, const Out& out, std::vector<Vec3>& patchDisp,
                         std::vector<label>& patchNLayers, std::vector<int>& status) {
     const double minCos = std::cos(minAngle * 3.14159265358979323846 / 180.0);
-    std::cout << "\nHandling feature edges (angle < " << out.num(minAngle) << ") ...\n";
-    if (!(minCos < 1 - fk::small() && minCos > -1 + fk::small())) return;
+    if (of13Mode()) {
+        std::cout << "\nHandling feature edges ...\n";
+        if (!(minCos < 1 - fk::small())) return;
+    } else {
+        std::cout << "\nHandling feature edges (angle < " << out.num(minAngle) << ") ...\n";
+        if (!(minCos < 1 - fk::small() && minCos > -1 + fk::small())) return;
+    }
     label nFeats = 0;
     for (std::size_t e = 0; e < pp.edges.size(); ++e) {
         const auto& eFaces = pp.edgeFaces[e];
@@ -3264,9 +3297,13 @@ MedialAxis medialAxisUpdate(const PolyMesh& m, const MeshEdges& me, const LayerP
     std::cout << tn << " : Calculating distance to Medial Axis ...\n";
     const std::size_t nP = static_cast<std::size_t>(m.nPoints());
     const label nSmoothSurfaceNormals = coeffDict.get<label>("nSmoothSurfaceNormals");
-    if (!coeffDict.found("minMedialAxisAngle"))
+    const bool of13 = of13Mode();
+    // OpenFOAM 13 also reads the old name minMedianAxisAngle.
+    const char* medialKey =
+        of13 && !coeffDict.found("minMedialAxisAngle") ? "minMedianAxisAngle" : "minMedialAxisAngle";
+    if (!coeffDict.found(medialKey))
         io::refuse(kTool, "addLayersControls without minMedialAxisAngle (minMedianAxisAngle)");
-    const double minMedialAxisAngle = coeffDict.get<double>("minMedialAxisAngle");
+    const double minMedialAxisAngle = coeffDict.get<double>(medialKey);
     const double deg = 3.14159265358979323846 / 180.0;
     const double minMedialAxisAngleCos = std::cos(minMedialAxisAngle * deg);
     const double featureAngle = coeffDict.get<double>("featureAngle");
@@ -3278,7 +3315,7 @@ MedialAxis medialAxisUpdate(const PolyMesh& m, const MeshEdges& me, const LayerP
 
     std::vector<Vec3> pointNormals = layerPointNormals(pp);
     std::vector<std::array<label, 2> > ppEdges = pp.edges;
-    std::cout << "fieldSmoother : Smoothing normals ...\n";
+    std::cout << (of13 ? tn : std::string("fieldSmoother")) << " : Smoothing normals ...\n";
     smoothNormalsOn(m, pp.meshPoints, ppEdges, nSmoothSurfaceNormals, nullptr, pointNormals, out);
 
     std::vector<PointDataInfo<Vec3> > pointWallDist(nP);
@@ -3327,7 +3364,7 @@ MedialAxis medialAxisUpdate(const PolyMesh& m, const MeshEdges& me, const LayerP
             }
             // isMaxEdge
             bool isMax = true;
-            if (disableWallEdges) {
+            if (disableWallEdges || of13) {
                 if (magV(m.points[static_cast<std::size_t>(e0)] - w0.o) < fk::small() ||
                     magV(m.points[static_cast<std::size_t>(e1)] - w1.o) < fk::small())
                     isMax = false;
@@ -3347,13 +3384,13 @@ MedialAxis medialAxisUpdate(const PolyMesh& m, const MeshEdges& me, const LayerP
             Vec3 mp{};
             if (s <= dist0) {
                 const Vec3 d = p0 - w0.o;
-                if (dotV(d, d) > fk::small() * fk::small()) {
+                if (of13 || dotV(d, d) > fk::small() * fk::small()) {
                     mp = p0;
                     have = true;
                 }
             } else if (s >= dist0 + eMag) {
                 const Vec3 d = p1 - w1.o;
-                if (dotV(d, d) > fk::small() * fk::small()) {
+                if (of13 || dotV(d, d) > fk::small() * fk::small()) {
                     mp = p1;
                     have = true;
                 }
@@ -3408,7 +3445,7 @@ MedialAxis medialAxisUpdate(const PolyMesh& m, const MeshEdges& me, const LayerP
     for (std::size_t q = 0; q < nP; ++q)
         ma.dispVec[q] = pointWallDist[q].valid() ? pointWallDist[q].data : Vec3{1, 0, 0};
     {
-        std::cout << "fieldSmoother : Smoothing normals in interior ...\n";
+        std::cout << (of13 ? tn : std::string("fieldSmoother")) << " : Smoothing normals in interior ...\n";
         std::vector<char> isFixed(nP, 0);
         for (label q : pp.meshPoints) isFixed[static_cast<std::size_t>(q)] = 1;
         std::vector<label> ident(nP);
@@ -3443,7 +3480,10 @@ void medialAxisDisplacement(const PolyMesh& m, const MeshEdges& me, const LayerP
     if (nSmoothDisplacement > 0) io::refuse(kTool, "nSmoothDisplacement > 0");
     const double maxThicknessToMedialRatio = coeffDict.get<double>("maxThicknessToMedialRatio");
     const double featureAngle = coeffDict.get<double>("featureAngle");
-    const double layerTerminationAngle = coeffDict.getOrDefault<double>("layerTerminationAngle", 0.5 * featureAngle);
+    const bool of13 = of13Mode();
+    // OpenFOAM 13 has no layerTerminationAngle: half the feature angle.
+    const double layerTerminationAngle =
+        of13 ? 0.5 * featureAngle : coeffDict.getOrDefault<double>("layerTerminationAngle", 0.5 * featureAngle);
     const double deg = 3.14159265358979323846 / 180.0;
     const double minCosLayerTermination = std::cos(layerTerminationAngle * deg);
     const label nSmoothPatchThickness = coeffDict.get<label>("nSmoothThickness");
@@ -3469,7 +3509,9 @@ void medialAxisDisplacement(const PolyMesh& m, const MeshEdges& me, const LayerP
         const double mDist = ma.medialDist[q];
         double ratio = thickness[i] / (mDist + fk::vSmall());
         const Vec3 n = ofNormalised(patchDisp[i]);
-        const Vec3 mVec = ofNormalised(ma.medialVec[q] - m.points[q]);
+        // OpenFOAM 13 points the medial direction the other way.
+        const Vec3 mVec =
+            of13 ? ofNormalised(m.points[q] - ma.medialVec[q]) : ofNormalised(ma.medialVec[q] - m.points[q]);
         ratio *= dotV(n, mVec);
         if (ratio > maxThicknessToMedialRatio) {
             thickness[i] = 0.5 * (minThickness[i] + thickness[i]);
@@ -3482,10 +3524,14 @@ void medialAxisDisplacement(const PolyMesh& m, const MeshEdges& me, const LayerP
 
     // findIsolatedRegions
     {
-        std::cout << tn << " : Removing isolated regions ...\n- if partially extruded faces make angle < "
-                  << out.num(std::acos(minCosLayerTermination) * 180.0 / 3.14159265358979323846) << "\n";
-        std::cout << (detectExtrusionIsland ? "- if exclusively surrounded by non-extruded points\n"
-                                            : "- if exclusively surrounded by non-extruded faces\n");
+        if (of13) {
+            std::cout << tn << " : Removing isolated regions ...\n";
+        } else {
+            std::cout << tn << " : Removing isolated regions ...\n- if partially extruded faces make angle < "
+                      << out.num(std::acos(minCosLayerTermination) * 180.0 / 3.14159265358979323846) << "\n";
+            std::cout << (detectExtrusionIsland ? "- if exclusively surrounded by non-extruded points\n"
+                                                : "- if exclusively surrounded by non-extruded faces\n");
+        }
         label nPointCounter = 0;
         while (true) {
             if (minCosLayerTermination > -1) {
@@ -3594,7 +3640,7 @@ void medialAxisDisplacement(const PolyMesh& m, const MeshEdges& me, const LayerP
     // fieldSmoother::minSmoothField
     {
         const EdgeWeights ew = calcEdgeWeights(m, pp.meshPoints, pp.edges);
-        std::cout << "fieldSmoother : Smoothing field ...\n";
+        std::cout << (of13 ? tn : std::string("fieldSmoother")) << " : Smoothing field ...\n";
         for (label iter = 0; iter < nSmoothPatchThickness; ++iter) {
             std::vector<double> average = weightedSum(pp.edges, ew.w, thickness);
             for (std::size_t i = 0; i < average.size(); ++i) average[i] *= ew.invSum[i];
@@ -3672,7 +3718,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // OpenFOAM 13 face centres (round-off) for the snap displacements.
         if (of13) {
             io::setFoundationDialect(true);
-            foundationTrees() = true;
+            of13Mode() = true;
             fk::setFoundation(true);
         }
         const bool deprecatedOverwrite = of13 && overwrite;
@@ -4822,7 +4868,6 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         const bool wantSnap = dict.get<bool>("snap");
         const bool wantLayers = dict.get<bool>("addLayers");
         // OpenFOAM 13's layer driver differs from v1912's (not ported yet).
-        if (of13 && wantLayers) io::refuse(kTool, "layer addition on OpenFOAM 13 cases (addLayers true)");
         // mergePatchFaces false: FaceMergeType NONE (castellation merges only
         // sets of 4 faces, without undo; nothing merged after snapping).
         const bool mergePatchFacesOn = dict.getOrDefault<bool>("mergePatchFaces", true);
@@ -4837,7 +4882,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
 
         zonesToLists(st);
         PolyMesh& mesh = st.mesh;
-        auto hexPtr = std::make_unique<HexRefinement>(mesh);
+        auto hexPtr = std::make_unique<HexRefinement>(mesh, true);  // polyhedra refused below
         if (hexPtr->nProtected() > 0) io::refuse(kTool, "background meshes with cells that are not hexahedra");
 
         // ------------------------------------------------------------ surface intersections
@@ -11182,7 +11227,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::cout << "\nMerging all faces of a cell\n---------------------------\n"
                           << "    - which are on the same patch\n"
                           << "    - which make an angle < " << out.num(planarAngle)
-                          << " degrees (cos:" << out.num(minCos) << ")\n"
+                          << (of13 ? " degrees\n      (cos:" : " degrees (cos:") << out.num(minCos) << ")\n"
                           << "    - as long as the resulting face doesn't become concave by more than "
                           << out.num(lp.concaveAngle) << " degrees\n"
                           << "      (0=straight, 180=fully concave)\n\n";
@@ -11300,7 +11345,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (z0 != -1 && z0 == st.faceZone[static_cast<std::size_t>(pr.second)]) baffles.push_back(pr);
             }
             // dupNonManifoldBoundaryPoints (no faceZones of type boundary).
-            std::cout << "Duplicating 0 points on faceZones of type boundary\n";
+            if (!of13) std::cout << "Duplicating 0 points on faceZones of type boundary\n";
             // Layers on one side of a faceZone only freeze the other side.
             std::vector<char> nonDupZone(st.extras.faceZones.size(), 0);
             for (std::size_t z = 0; z < st.extras.faceZones.size(); ++z) {
@@ -11312,7 +11357,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             // Duplicate the layer patch points that are not manifold
             // (localPointRegion), remembering the copies to merge them back.
             std::vector<label> pointToMaster;
-            {
+            if (!of13) {  // OpenFOAM 13 duplicates no points
                 const MeshEdges me0 = meshEdgesOf(mesh);
                 const LayerPatch pp0 = makeLayerPatch(mesh, patchFaces(), me0);
                 std::vector<label> nl(pp0.nPoints(), 0);
@@ -11422,11 +11467,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::cout << "\nAdding in total 0 inter-processor patches to handle extrusion of non-manifold processor "
                          "boundaries.\n";
 
-            std::vector<Vec3> patchDisp(nPP, Vec3{1e15, 1e15, 1e15});
+            // OpenFOAM 13 starts from vector::one (v1912: GREAT).
+            std::vector<Vec3> patchDisp(nPP, of13 ? Vec3{1, 1, 1} : Vec3{1e15, 1e15, 1e15});
             std::vector<label> patchNLayers(nPP, 0);
             std::vector<int> status(nPP, EXTRUDE);
             const label nIdealTotAddedCells = setNumLayers(mesh, numLayers, patchIDs, pp, patchNLayers);
-            handleNonStringConnected(mesh, pp, patchDisp, patchNLayers, status);
+            if (!of13) handleNonStringConnected(mesh, pp, patchDisp, patchNLayers, status);
             handleNonManifolds(pp, edgeGlobalFaces, patchDisp, patchNLayers, status);
             handleFeatureAngle(pp, lp.featureAngle, out, patchDisp, patchNLayers, status);
             const double edge0Len = double(hexPtr->level0Edge());
@@ -11795,7 +11841,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 {
                     std::vector<Vec3> oldPatchPos(nPP);
                     for (std::size_t i = 0; i < nPP; ++i) oldPatchPos[i] = pp.localPoint(mesh, static_cast<label>(i));
-                    for (Vec3& d : patchDisp) d = -1.0 * d;
+                    if (!of13)  // OpenFOAM 13 keeps the outward patch displacement
+                        for (Vec3& d : patchDisp) d = -1.0 * d;
                     // motionSmootherAlgo::setDisplacement
                     for (std::size_t i = 0; i < nPP; ++i)
                         disp[static_cast<std::size_t>(pp.meshPoints[i])] = patchDisp[i];
@@ -12164,7 +12211,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             iterBaffles.emplace_back(n0, n1);
                     }
                 }
-                std::cout << "Detected " << iterBaffles.size() << " baffles across faceZones of type internal\n\n";
+                if (!of13)
+                    std::cout << "Detected " << iterBaffles.size() << " baffles across faceZones of type internal\n\n";
                 // checkAndUnmark
                 label nTotChanged = 0;
                 {

@@ -41,7 +41,7 @@ logBody() {  # log -> the log from "Create time" on, timings blanked
     sed -n '/^Create time/,$p' "$1" | sed -E 's/= [0-9.e+-]+ s/= T s/'
 }
 
-CASES="surface analytic surfaceSnap surfaceImplicit analyticSnap"
+CASES="surface analytic surfaceSnap surfaceImplicit analyticSnap surfaceLayers analyticLayers"
 steps() {  # cases dir, out dir
     local d=$1 o=$2 c
     mkdir -p "$o"
@@ -52,7 +52,7 @@ steps() {  # cases dir, out dir
     done
 }
 STEPS="surface surface.log analytic analytic.log surfaceSnap surfaceSnap.log surfaceImplicit surfaceImplicit.log\
-    analyticSnap analyticSnap.log"
+    analyticSnap analyticSnap.log surfaceLayers surfaceLayers.log analyticLayers analyticLayers.log"
 
 rm -rf "$WORK/cases"
 python3 "$HERE/make_snappy13_cases.py" "$WORK/cases"
