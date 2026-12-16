@@ -2878,12 +2878,17 @@ with the select0 warning) and the mesh is read at the first. The log reads
 the fields as OpenFOAM 13 does ("Reading geometric fields", one line per
 field in OpenFOAM 13's object order, the patch-group clash warning at the
 first), the mesh carries the topology change note, points are written at
-`writePrecision` and empty zone files are not written. Refused there:
-`-time`, sets, refinement data and processor addressing in the mesh. Gate
-`renumberMesh13` (`tests/utilities/renumber_mesh13_validation.sh`): a
-two-region case renumbered with fields, with `-noOverwrite` and with
-`-overwrite -noFields`, every file and log identical to OpenFOAM 13's, with
-a must-fail control.
+`writePrecision` and empty zone files are not written. snappyHexMesh's
+refinement data is carried when the mesh is overwritten: `cellLevel`
+follows its cells and `pointLevel` and `level0Edge` are written back in
+OpenFOAM 13's form (the `renumberMesh -noFields` after snappyHexMesh in the
+DTCHull and planingHull tutorials). Refused there: `-time`, sets,
+`refinementHistory`, refinement data with `-noOverwrite` and processor
+addressing in the mesh. Gate `renumberMesh13`
+(`tests/utilities/renumber_mesh13_validation.sh`): a two-region case
+renumbered with fields (the fluid mesh carrying varied synthetic levels),
+with `-noOverwrite` and with `-overwrite -noFields`, every file and log
+identical to OpenFOAM 13's, with a must-fail control.
 
 ### Validation
 

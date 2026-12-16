@@ -43,6 +43,8 @@ steps() {  # case dir, out dir
     mkdir -p "$o"
     (cd "$c" && "${V[@]}" blockMesh -region fluid > log.blockMesh.fluid 2>&1 &&
         "${V[@]}" blockMesh -region heater > log.blockMesh.heater 2>&1)
+    # hexRef8 data on the fluid mesh: cellLevel follows its cells.
+    python3 "$HERE/add_hex_levels.py" "$c/constant/fluid/polyMesh"
     (cd "$c" && "${V[@]}" renumberMesh -region fluid > log.fluid 2>&1)
     python3 "$HERE/case_bundle.py" "$c" "$o/fluid" .
     logBody "$c" log.fluid > "$o/fluid.log"

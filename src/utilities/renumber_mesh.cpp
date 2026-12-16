@@ -26,7 +26,9 @@
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 
 #include "field_files.hpp"
@@ -225,10 +227,16 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
         }
         if (of13)
             for (const char* f : {"cellLevel", "pointLevel", "level0Edge", "refinementHistory", "sets",
-                                  "cellProcAddressing", "faceProcAddressing", "pointProcAddressing"})
+                                  "cellProcAddressing", "faceProcAddressing", "pointProcAddressing"}) {
+                // (OpenFOAM 13 hexRef8Data: the levels follow their cells
+                // and points, written with the mesh; supported in place.)
+                const bool levels = std::strcmp(f, "cellLevel") == 0 || std::strcmp(f, "pointLevel") == 0 ||
+                                    std::strcmp(f, "level0Edge") == 0;
+                if (levels && overwrite) continue;
                 if (fs::exists(fs::path(io::polyMeshDir(caseDir, region)) / f) ||
                     fs::exists(fs::path(io::polyMeshDir(caseDir, region)) / (std::string(f) + ".gz")))
                     io::refuse(kTool, std::string(f) + " in the mesh of an OpenFOAM 13 case");
+            }
         std::error_code ec;
         for (const auto& e : fs::directory_iterator(root, ec)) {
             if (!e.is_directory()) continue;
@@ -595,7 +603,8 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
         // -overwrite), each present file logged; cellLevel follows its cells,
         // the rest is unchanged. Sizes that do not fit: nothing written.
         if (overwrite) {
-            std::vector<label> cellLevel;
+            std::vector<label> cellLevel, pointLevel;
+            std::optional<double> level0Edge;
             bool sizesFit = true;
             for (const char* n : {"cellLevel", "pointLevel", "level0Edge", "refinementHistory"}) {
                 const fs::path f = fs::path(pmDir) / n;
@@ -605,15 +614,19 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                                          : std::strcmp(n, "refinementHistory") == 0 ? "refinementHistory"
                                                                                     : "labelList";
                 if (cls != want) continue;
-                std::cout << "Reading hexRef8 data : " << n << "\n";
+                if (!of13) std::cout << "Reading hexRef8 data : " << n << "\n";
                 if (std::strcmp(n, "refinementHistory") == 0) io::refuse(kTool, "a refinementHistory file");
-                if (std::strcmp(n, "level0Edge") == 0) continue;
+                if (std::strcmp(n, "level0Edge") == 0) {
+                    level0Edge = io::readDictionary(f.string()).get<double>("value");
+                    continue;
+                }
                 std::vector<label> v = io::readSetLabels(f.string());
                 if (std::strcmp(n, "cellLevel") == 0) {
                     sizesFit = sizesFit && static_cast<label>(v.size()) == nCells;
                     cellLevel = std::move(v);
                 } else {
                     sizesFit = sizesFit && static_cast<label>(v.size()) == mesh.nPoints();
+                    pointLevel = std::move(v);
                 }
             }
             if (sizesFit && !cellLevel.empty()) {
@@ -622,9 +635,29 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                     lv[static_cast<std::size_t>(newCell[static_cast<std::size_t>(c)])] =
                         cellLevel[static_cast<std::size_t>(c)];
                 std::string text = io::fileHeader("labelList", location, "cellLevel", wo);
+                const std::size_t at = text.size();
                 io::appendLabelList(text, lv.data(), lv.size(), wo);
+                if (of13) io::foundationListGap(text, at, wo.binary);
                 text += io::fileFooter();
                 io::writeFileContents((fs::path(pmDir) / "cellLevel").string(), text, wo.compress);
+                // OpenFOAM 13 (hexRef8Data) writes all three back: points keep
+                // their order, so pointLevel and level0Edge only change form.
+                if (of13 && !pointLevel.empty()) {
+                    std::string pl = io::fileHeader("labelList", location, "pointLevel", wo);
+                    const std::size_t pat = pl.size();
+                    io::appendLabelList(pl, pointLevel.data(), pointLevel.size(), wo);
+                    io::foundationListGap(pl, pat, wo.binary);
+                    pl += io::fileFooter();
+                    io::writeFileContents((fs::path(pmDir) / "pointLevel").string(), pl, wo.compress);
+                }
+                if (of13 && level0Edge) {
+                    std::ostringstream ls;
+                    ls << io::fileHeader("uniformDimensionedScalarField", location, "level0Edge", wo);
+                    ls.precision(control.writePrecision);
+                    ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << *level0Edge << ";\n\n"
+                       << io::fileFooter();
+                    io::writeFileContents((fs::path(pmDir) / "level0Edge").string(), ls.str(), wo.compress);
+                }
             }
         }
         io::WriteOptions mo = wo;
