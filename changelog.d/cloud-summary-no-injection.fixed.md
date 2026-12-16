@@ -1,1 +1,0 @@
-- Clouds with no injection model print the empty injector entry of the cloud summary once, as OpenFOAM v1912 does (it was printed twice).
