@@ -392,9 +392,8 @@ fluids; `thermalInertia` in decomposed runs; `kappaMethod` other than the region
 (`solidThermo`, `fluidThermo`); non-cartesian coordinate systems of
 anisotropic solids; offsets between mapped
 patches; cyclic patches in regions; time schemes other than Euler (and
-`steadyState` in solids); the
-`energyCoupling` loops of `SIMPLE`/`PIMPLE` (used by the
-externalCoupledHeater tutorial); function objects other than
+`steadyState` in solids); `energyCoupling` loops with two-phase Euler
+fluid regions or in solidFoam; function objects other than
 `externalCoupled` and `scalarTransport` (in fluid regions, with
 `region`). Fluid
 regions support what the buoyant solvers do (see
@@ -442,7 +441,9 @@ OpenFOAM v1912 and `vela -strict` and compares T in every region:
 | heatExchanger (the tutorial on a coarser mesh without its porosity source, 1 iteration: MRF, polynomial thermo, constantHeatTransfer next to touching cells) | chtMultiRegionSimpleFoam | U 2e-12, T 3e-15 |
 | heatExchangerPorosity (the same with the tutorial's interRegionExplicitPorositySource) | chtMultiRegionSimpleFoam | U 2e-12, T 3e-15 |
 | fluidRoomPolynomial (fluidRoom with polynomial air) | chtMultiRegionFoam | 2e-8 |
-| externalCoupledHeater (the tutorial without `energyCoupling`, 9 iterations, 3 exchanges) | chtMultiRegionSimpleFoam | 2e-7; exchanged files 2e-8, geometry identical |
+| externalCoupledHeater (the tutorial, its `energyCoupling` loops from iteration 3 with `onLoop` firing externalCoupled every 4th pass, 9 iterations, 15 exchanges) | chtMultiRegionSimpleFoam | 2e-8; exchanged files 1e-8, geometry identical |
+| externalCoupledHeaterConverged (the same with `convergence { h 1; }`: each loop stops at once and fires `onConverged`) | chtMultiRegionSimpleFoam | 2e-8; exchanged files 4e-9 |
+| externalCoupledHeaterPimple (chtMultiRegionFoam's externalCoupledHeater with 2 outer correctors and 3 `energyCoupling` passes after the first) | chtMultiRegionFoam | exchanged files 6e-11 |
 | wallSolids (external walls in all three modes, layers and emissivity, contact layers between two solids) | chtMultiRegionSimpleFoam | 3e-12 |
 | wallSolidsInertia (multiRegionHeaterRadiation-like, `thermalInertia` on every coupled wall) | chtMultiRegionFoam | 3e-12 |
 | lumpedSolids (transientSolids with a `lumpedMassWallTemperature` wall starting 100 K above the solid) | chtMultiRegionFoam | 3e-12 |

@@ -46,6 +46,8 @@ public:
 
     // pyrolysisModelCollection::evolve over [t - deltaT, t].
     void evolve(double deltaT);
+    // The current time (time-dependent boundary values).
+    void setTime(double time);
     // solidRegionDiffNo (the diffusion number for adjustTimeStep) and the
     // controlDict maxDi it is limited by.
     double solidRegionDiffNo(double deltaT) const;

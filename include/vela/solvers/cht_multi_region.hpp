@@ -55,6 +55,8 @@ public:
     // Building blocks; public because nvcc does not allow device lambdas in
     // private member functions.
     void updateCoupledTemperature(Region& r, bool externalWalls = true);
+    // SIMPLE/PIMPLE energyCoupling: the extra energy-only loops of a step.
+    void energyCouplingLoops(const io::Dictionary& d, bool finalIter);
     void updateTwoPhaseCoupling(Region& r, Coupling& c);
     void updateBoundaryKappa(Region& r);
     const scalar* wallDensity(Region& r);

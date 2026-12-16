@@ -1365,15 +1365,18 @@ Array<scalar> multivariateWeights(const surfaceScalarField& phi, const std::vect
     for (std::size_t i = 0; i < fields.size(); ++i) {
         const volScalarField& vf = *fields[i];
         const InterpScheme& si = perField.empty() ? s : perField.at(i);
-        if (!si.isTVD() && si.kind != Interp::linear && si.kind != Interp::upwind)
+        if (!si.isTVD() && si.kind != Interp::linear && si.kind != Interp::upwind && si.kind != Interp::linearUpwind)
             throw std::runtime_error("multivariate convection: field " + vf.name() +
-                                     ": only linear, upwind and TVD-limited schemes are supported");
+                                     ": only linear, upwind, linearUpwind and TVD-limited schemes are supported");
         const Interp kind = si.kind;
         const scalar k = si.coeff;
         const bool b01 = si.bounded01;
-        // linear: limiter 1 (no effect on the minimum); upwind: 0.
+        // linear: limiter 1 (no effect on the minimum); upwind: 0. OpenFOAM's
+        // multivariateSelection takes only each scheme's limiter, and
+        // linearUpwind's is upwind's (0): its gradient correction is never
+        // applied there.
         if (kind == Interp::linear) continue;
-        if (kind == Interp::upwind) {
+        if (kind == Interp::upwind || kind == Interp::linearUpwind) {
             parallel_for(v.m.nInternalFaces, VELA_LAMBDA(label f) { pl[f] = 0; });
             continue;
         }

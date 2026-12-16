@@ -11,6 +11,7 @@
 #include "vela/io/case.hpp"
 #include "vela/solvers/compressible.hpp"
 
+#include <cstring>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -232,10 +233,18 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     {
         const thermo::ThermoSettings& s = thermo_->settings();
         const io::Dictionary& tt = s.dict.subDict("thermoType");
-        log_ << "Selecting thermodynamics package {" << s.type << ", " << tt.get<std::string>("mixture") << ", "
-             << tt.get<std::string>("transport") << ", " << tt.get<std::string>("thermo") << ", "
-             << tt.get<std::string>("equationOfState") << ", " << tt.get<std::string>("specie") << ", "
-             << tt.get<std::string>("energy") << "}\n\n";
+        if (tt.found("properties")) {
+            // (OpenFOAM prints the thermoType dictionary for liquidThermo)
+            log_ << "Selecting thermodynamics package \n{\n";
+            for (const char* k : {"type", "mixture", "properties", "energy"})
+                log_ << "    " << k << std::string(16 - std::strlen(k), ' ') << tt.get<std::string>(k) << ";\n";
+            log_ << "}\n\n";
+        } else {
+            log_ << "Selecting thermodynamics package {" << s.type << ", " << tt.get<std::string>("mixture") << ", "
+                 << tt.get<std::string>("transport") << ", " << tt.get<std::string>("thermo") << ", "
+                 << tt.get<std::string>("equationOfState") << ", " << tt.get<std::string>("specie") << ", "
+                 << tt.get<std::string>("energy") << "}\n\n";
+        }
     }
     ctx_->registry().add(thermo_->T());
     ctx_->registry().add(thermo_->psi());  // totalPressure with psi
@@ -403,8 +412,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     const io::Dictionary& d = algorithmDict();
     transonic_ = !buoyant_ && d.getOrDefault<bool>("transonic", false);
     if (transient_ || buoyant_) {
-        rhoMax_ = static_cast<scalar>(d.getOrDefault<double>("rhoMax", kGreat));
-        rhoMin_ = static_cast<scalar>(d.getOrDefault<double>("rhoMin", 0.0));
+        rhoMax_ = d.found("rhoMax") ? fv::options_detail::readDimensionedScalar(d, "rhoMax") : scalar(kGreat);
+        rhoMin_ = d.found("rhoMin") ? fv::options_detail::readDimensionedScalar(d, "rhoMin") : scalar(0);
     }
     if (transient_ || !buoyant_) {
         bool pLimits = false;
@@ -455,7 +464,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
                     throw std::runtime_error(where +
                                              ": 'rhoMax' given but the reference pressure or density cannot "
                                              "be evaluated from the boundary conditions; give pMax instead");
-                pMax_ = maxS(static_cast<scalar>(d.get<double>("rhoMax")) / rhoRefMax, scalar(1)) * pMax;
+                pMax_ = maxS(fv::options_detail::readDimensionedScalar(d, "rhoMax") / rhoRefMax, scalar(1)) * pMax;
                 limitMaxP_ = true;
             }
             if (d.readIfPresent("pMin", pMin_)) {
@@ -472,7 +481,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
                     throw std::runtime_error(where +
                                              ": 'rhoMin' given but the reference pressure or density cannot "
                                              "be evaluated from the boundary conditions; give pMin instead");
-                pMin_ = minS(static_cast<scalar>(d.get<double>("rhoMin")) / rhoRefMin, scalar(1)) * pMin;
+                pMin_ = minS(fv::options_detail::readDimensionedScalar(d, "rhoMin") / rhoRefMin, scalar(1)) * pMin;
                 limitMinP_ = true;
             }
         }
@@ -3008,6 +3017,10 @@ RhoSimpleSolver::RhoSimpleSolver(const std::string& caseDir, std::ostream& log, 
 
 void RhoSimpleSolver::iterate() {
     clearSolverRecords();
+    // The density's old level (used only by the models' time derivatives
+    // under a non-steadyState ddt scheme): the density as the previous
+    // iteration left it, once something has asked for it.
+    rho0_.advance(rho_->internal(), rho_->boundary());
     if (alphatAtPredict_ && alphat_) updateAlphat();
     const io::Dictionary& d = algorithmDict();
     auto UEqn = assembleMomentumRho(false);

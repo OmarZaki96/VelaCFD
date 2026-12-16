@@ -294,10 +294,16 @@ TetCut tetCut(const PolyMesh& mesh, const MeshGeometry& geo, const Vec3& p0, con
     TetCut out;
     std::map<std::pair<label, label>, label> index;
     auto cutPoint = [&](label a, label b) {
+        const double da = dist(a), db = dist(b);
+        // A node on the plane is the cut point of all its edges.
+        if (da == 0)
+            b = a;
+        else if (db == 0)
+            a = b;
         const std::pair<label, label> key{std::min(a, b), std::max(a, b)};
         const auto it = index.find(key);
         if (it != index.end()) return it->second;
-        const double da = dist(a), db = dist(b), t = da / (da - db);
+        const double t = a == b ? 0.0 : da / (da - db);
         const label i = static_cast<label>(out.points.size());
         out.points.push_back(pos(a) + static_cast<scalar>(t) * (pos(b) - pos(a)));
         out.edges.push_back({a, b, t});
@@ -395,7 +401,58 @@ TetCut tetCut(const PolyMesh& mesh, const MeshGeometry& geo, const Vec3& p0, con
     for (const auto& t : out.triangles)
         sorted.triangles.push_back({newIndex[sz(t[0])], newIndex[sz(t[1])], newIndex[sz(t[2])]});
     sorted.cells = std::move(out.cells);
-    return sorted;
+    // OpenFOAM merges the cut points closer than 1e-6 of the mesh's
+    // bounding-box diagonal (each to the first in this order) and drops the
+    // triangles that collapse: cuts through mesh points that lie on the
+    // plane up to round-off.
+    const scalar big = std::numeric_limits<scalar>::max();
+    Vec3 lo{big, big, big}, hi{-big, -big, -big};
+    for (const Vec3& p : mesh.points) {
+        lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+        hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+    }
+    scalar box[6] = {-lo.x, -lo.y, -lo.z, hi.x, hi.y, hi.z};
+    parallel::max(box, 6);
+    const scalar tol = scalar(1e-6) * mag(Vec3{box[3] + box[0], box[4] + box[1], box[5] + box[2]});
+    const std::size_t nCut = sorted.points.size();
+    std::vector<label> rep(nCut);
+    std::vector<scalar> r(nCut);
+    bool merged = false;
+    for (std::size_t i = 0; i < nCut; ++i) {
+        r[i] = mag(sorted.points[i]);
+        rep[i] = static_cast<label>(i);
+        for (std::size_t j = i; j-- > 0 && r[i] - r[j] <= tol;) {
+            if (rep[j] == static_cast<label>(j) && mag(sorted.points[i] - sorted.points[j]) <= tol) {
+                rep[i] = static_cast<label>(j);
+                merged = true;
+            }
+        }
+    }
+    if (!merged) return sorted;
+    TetCut out2;
+    std::vector<label> idx(nCut, -1);
+    for (std::size_t i = 0; i < nCut; ++i)
+        if (rep[i] == static_cast<label>(i)) {
+            idx[i] = static_cast<label>(out2.points.size());
+            out2.points.push_back(sorted.points[i]);
+            out2.edges.push_back(sorted.edges[i]);
+        }
+    // A merged point takes the coordinates of the last triangle corner
+    // merged into it (collapsing triangles included), as OpenFOAM does.
+    for (const auto& t : sorted.triangles)
+        for (label i : t) {
+            const std::size_t m = sz(idx[sz(rep[sz(i)])]);
+            out2.points[m] = sorted.points[sz(i)];
+            out2.edges[m] = sorted.edges[sz(i)];
+        }
+    for (std::size_t k = 0; k < sorted.triangles.size(); ++k) {
+        const auto& t = sorted.triangles[k];
+        const label a = idx[sz(rep[sz(t[0])])], b = idx[sz(rep[sz(t[1])])], c = idx[sz(rep[sz(t[2])])];
+        if (a == b || b == c || a == c) continue;
+        out2.triangles.push_back({a, b, c});
+        out2.cells.push_back(sorted.cells[k]);
+    }
+    return out2;
 }
 
 namespace {}  // namespace
@@ -884,10 +941,27 @@ void Surfaces::build() {
     cellPoint_.reset();
     const fv::FvContext& ctx = host.context();
     const MeshGeometry& geo = ctx.mesh().hostGeometry();
+    // `store` (default from the function object's own `store`) keeps a
+    // surface on the registry for other function objects; `surfMeshStore`
+    // is v1912's deprecated form. Neither changes what is written.
+    dict_.findEntry("store");
     for (const io::Entry* e : surfaces.entries()) {
         if (!e->isDict()) continue;
         e->markUsed();
         const io::Dictionary& d = e->dict();
+        // v1912 drops a surface with `enabled false`: not sampled, not
+        // written, not counted.
+        if (!d.getOrDefault<bool>("enabled", true)) {
+            const auto markAll = [](const io::Dictionary& x, const auto& self) -> void {
+                for (const io::Entry* y : x.entries()) {
+                    y->markUsed();
+                    if (y->isDict()) self(y->dict(), self);
+                }
+            };
+            markAll(d, markAll);
+            continue;
+        }
+        d.findEntry("surfMeshStore");
         const std::string type = d.get<std::string>("type");
         if (type == "plane" || type == "cuttingPlane") {
             const std::string key = scope + "/surfaces/" + e->keyword();
@@ -951,7 +1025,7 @@ void Surfaces::build() {
                                                "writes the cut points on processor boundaries once per processor "
                                                "(OpenFOAM merges them)");
                 }
-                if (d.getOrDefault<bool>("store", false)) {
+                if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false))) {
                     Host::StoredSurface st;
                     st.cells = cut.cells;
                     for (const auto& t : cut.triangles) {
@@ -1028,7 +1102,7 @@ void Surfaces::build() {
                 cutPoints = std::move(keptPoints);
                 edgePoints = std::move(keptEdges);
             }
-            if (d.getOrDefault<bool>("store", false)) {
+            if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false))) {
                 Host::StoredSurface st;
                 st.cells = cells;
                 long long nTri = 0;
@@ -1309,7 +1383,8 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
     st.cells = cells;
     st.nFaces = static_cast<long long>(cells.size());
     s.faces.assign(cells);
-    if (d.getOrDefault<bool>("store", false)) host.functionObjectSurfaces[name_ + "." + name] = std::move(st);
+    if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false)))
+        host.functionObjectSurfaces[name_ + "." + name] = std::move(st);
     surfaces_.push_back(std::move(s));
 }
 

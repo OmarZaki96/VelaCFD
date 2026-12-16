@@ -97,6 +97,22 @@ file(READ ${PROJECT_SOURCE_DIR}/src/fv/coded/vela_coded_api.H VELA_CODED_API_TEX
 file(READ ${PROJECT_SOURCE_DIR}/src/fv/coded/vela_coded_abi.h VELA_CODED_ABI_TEXT)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   ${PROJECT_SOURCE_DIR}/src/fv/coded/vela_coded_api.H ${PROJECT_SOURCE_DIR}/src/fv/coded/vela_coded_abi.h)
+# Each text becomes raw string literals of at most 30000 characters (a
+# single literal past 65536 characters is not portable: clang -Werror
+# refuses it).
+function(vela_raw_chunks text out)
+  string(LENGTH "${text}" n)
+  set(res "")
+  set(i 0)
+  while(i LESS n)
+    string(SUBSTRING "${text}" ${i} 30000 part)
+    string(APPEND res "    R\"VELACODED(${part})VELACODED\",\n")
+    math(EXPR i "${i} + 30000")
+  endwhile()
+  set(${out} "${res}" PARENT_SCOPE)
+endfunction()
+vela_raw_chunks("${VELA_CODED_API_TEXT}" VELA_CODED_API_CHUNKS)
+vela_raw_chunks("${VELA_CODED_ABI_TEXT}" VELA_CODED_ABI_CHUNKS)
 configure_file(src/fv/coded/coded_texts.cpp.in ${PROJECT_BINARY_DIR}/generated/coded_texts.cpp @ONLY)
 list(APPEND VELA_HOST_SOURCES ${PROJECT_BINARY_DIR}/generated/coded_texts.cpp)
 set(VELA_CUDA_SOURCES
