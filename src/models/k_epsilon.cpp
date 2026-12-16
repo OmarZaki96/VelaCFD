@@ -196,7 +196,14 @@ fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const
     // non-orthogonal laplacian correction share grad(psi).
     const fv::fvc::GradReuse reuse({&psi});
     fv::fvScalarMatrix M = fv::fvm::div(phi_, psi, ds, gs);
-    if (svc_.transient()) {
+    // Steady solvers (SIMPLE) still take the time derivative when the
+    // scheme is not steadyState (v1912's models always add fvm::ddt; with
+    // Euler it acts as a relaxation by deltaT). The old level is the field
+    // as the iteration found it, as OpenFOAM stores it at each time step.
+    const bool steadyDdt = !svc_.transient() && schemes_.ddt(rho ? "ddt(rho," + n + ")" : "ddt(" + n + ")").kind !=
+                                                    fv::DdtScheme::Kind::steadyState;
+    if (steadyDdt) psi.storeOldTime();
+    if (svc_.transient() || steadyDdt) {
         if (rho)
             svc_.addRhoDdt(M, psi);
         else
