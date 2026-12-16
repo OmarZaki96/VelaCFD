@@ -27,6 +27,8 @@
 #   throttleRestart     restarted from OpenFOAM's own 3e-9 s
 #   throttleLES         the LES tutorial (kEqn, smooth delta,
 #                       nutUSpaldingWallFunction, LUST)
+#   throttle3D          the 3-D LES tutorial (walls front and back, 3-D
+#                       refinement) on a 2-cell-deep, once-refined mesh
 # The uniform start fields make the tutorials' limited schemes (limitedLinear,
 # vanLeer) flip on round-off from the second step in OpenFOAM itself, so rho
 # and U are convected with linear (LUST kept in the LES case). The linear
@@ -90,16 +92,32 @@ chmod -R u+w "$MESH"
         done
 ) || { echo "mesh generation failed"; tail "$MESH"/log.*; exit 1; }
 
+# throttle3D: the 3-D LES tutorial's blocks with 2 cells (not 10) across
+# the depth and only its first refinement zone (the full mesh has ~2.4M
+# cells): 34k cells, walls front and back, 3-D refinement directions.
+MESH3D="$WORK/mesh3D"
+rm -rf "$MESH3D"
+cp -r "$TUT/LES/throttle3D" "$MESH3D"
+chmod -R u+w "$MESH3D"
+sed -i 's/ 10) simpleGrading/ 2) simpleGrading/' "$MESH3D/system/blockMeshDict"
+(
+    cd "$MESH3D" && of blockMesh > log.blockMesh 2>&1 &&
+        cp system/topoSetDict.1 system/topoSetDict &&
+        of topoSet > log.topoSet.1 2>&1 &&
+        of refineMesh -dict system/refineMeshDict -overwrite > log.refineMesh.1 2>&1
+) || { echo "throttle3D mesh generation failed"; tail "$MESH3D"/log.*; exit 1; }
+
 # makeCase dst tutorial endTime: the tutorial on the mesh, seeded, with the
 # solvers converged to round-off and fixed 1e-9 s steps.
-makeCase() {
+makeCase() {  # case tutorial endTime [mesh case, default $MESH]
     local c=$1
     rm -rf "$c"
     mkdir -p "$c"
-    cp -r "$TUT/$2/constant" "$TUT/$2/system" "$TUT/$2/0" "$c/"
+    cp -r "$TUT/$2/constant" "$TUT/$2/system" "$c/"
+    if [ -d "$TUT/$2/0" ]; then cp -r "$TUT/$2/0" "$c/"; else cp -r "$TUT/$2/0.orig" "$c/0"; fi
     chmod -R u+w "$c"
     rm -rf "$c/constant/polyMesh"
-    cp -r "$MESH/constant/polyMesh" "$c/constant/"
+    cp -r "${4:-$MESH}/constant/polyMesh" "$c/constant/"
     rm -f "$c"/system/topoSetDict* "$c/system/refineMeshDict"
     fd -entry endTime -set "$3" "$c/system/controlDict"
     fd -entry deltaT -set 1e-09 "$c/system/controlDict"
@@ -182,6 +200,10 @@ cases+=("throttleRestart 5e-09 RAS")
 c="$WORK/throttleLES"
 makeCase "$c" LES/throttle 3e-09
 cases+=("throttleLES 3e-09 LES")
+
+c="$WORK/throttle3D"
+makeCase "$c" LES/throttle3D 3e-09 "$MESH3D"
+cases+=("throttle3D 3e-09 LES")
 
 # --- run and compare -----------------------------------------------------------
 t=1e-9
