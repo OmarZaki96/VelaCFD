@@ -3,6 +3,7 @@
 #ifndef VELA_SINGLE_PRECISION
 #include "surface_cell_classification.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <set>
 #include <sstream>
@@ -179,11 +180,64 @@ std::vector<int> classifyCells(const ClassifierMesh& cm, const TriSurfaceData& s
         for (const auto& f : surf.faces) sf.push_back({f[0], f[1], f[2]});
         const PrimitivePatch spp(sf);
         const std::vector<char> cutByEdges = cutFace;
+        // The faces not cut yet binned by their (padded) bounding boxes, so
+        // that each surface edge is tested against the faces near it only,
+        // still in increasing face order.
+        Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+        for (const Vec3& p : mesh.points) {
+            lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+            hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+        }
+        const double span = std::max({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z, 1e-300});
+        const double pad = 1e-6 * span;
+        const int nb = std::max(1, std::min(128, static_cast<int>(std::cbrt(std::max<double>(nF, 1) / 2.0))));
+        auto bin = [&](double v, double l, double h) {
+            const double w = h - l;
+            if (w <= 0) return 0;
+            const int i = static_cast<int>((v - l) / w * nb);
+            return std::min(nb - 1, std::max(0, i));
+        };
+        std::vector<std::vector<label>> bins(static_cast<std::size_t>(nb) * nb * nb);
+        auto forBins = [&](const Vec3& a, const Vec3& b, const auto& fn) {
+            const int i0 = bin(a.x, lo.x, hi.x), i1 = bin(b.x, lo.x, hi.x);
+            const int j0 = bin(a.y, lo.y, hi.y), j1 = bin(b.y, lo.y, hi.y);
+            const int k0 = bin(a.z, lo.z, hi.z), k1 = bin(b.z, lo.z, hi.z);
+            for (int i = i0; i <= i1; ++i)
+                for (int j = j0; j <= j1; ++j)
+                    for (int k = k0; k <= k1; ++k)
+                        fn(bins[(static_cast<std::size_t>(i) * nb + static_cast<std::size_t>(j)) * nb +
+                                static_cast<std::size_t>(k)]);
+        };
+        for (label f = 0; f < nF; ++f) {
+            if (cutByEdges[static_cast<std::size_t>(f)]) continue;
+            Vec3 a{1e300, 1e300, 1e300}, b{-1e300, -1e300, -1e300};
+            for (label i = 0; i < mesh.faceSize(f); ++i) {
+                const Vec3 p = P(mesh.face(f)[i]);
+                a = Vec3{std::min(a.x, p.x), std::min(a.y, p.y), std::min(a.z, p.z)};
+                b = Vec3{std::max(b.x, p.x), std::max(b.y, p.y), std::max(b.z, p.z)};
+            }
+            forBins(a - Vec3{pad, pad, pad}, b + Vec3{pad, pad, pad},
+                    [&](std::vector<label>& v) { v.push_back(f); });
+        }
+        std::vector<label> stamp(static_cast<std::size_t>(nF), -1);
+        label edgeNo = 0;
         for (const auto& e : spp.edges) {
             const Vec3 s = tp[static_cast<std::size_t>(spp.meshPoints[static_cast<std::size_t>(e[0])])];
             const Vec3 t = tp[static_cast<std::size_t>(spp.meshPoints[static_cast<std::size_t>(e[1])])];
-            for (label f = 0; f < nF; ++f) {
-                if (cutByEdges[static_cast<std::size_t>(f)]) continue;
+            const Vec3 sa{std::min(s.x, t.x) - pad, std::min(s.y, t.y) - pad, std::min(s.z, t.z) - pad};
+            const Vec3 sb{std::max(s.x, t.x) + pad, std::max(s.y, t.y) + pad, std::max(s.z, t.z) + pad};
+            std::vector<label> near;
+            if (!(sb.x < lo.x || sb.y < lo.y || sb.z < lo.z || sa.x > hi.x || sa.y > hi.y || sa.z > hi.z))
+                forBins(sa, sb, [&](std::vector<label>& v) {
+                    for (label f : v)
+                        if (stamp[static_cast<std::size_t>(f)] != edgeNo) {
+                            stamp[static_cast<std::size_t>(f)] = edgeNo;
+                            near.push_back(f);
+                        }
+                });
+            ++edgeNo;
+            std::sort(near.begin(), near.end());
+            for (label f : near) {
                 const label n = mesh.faceSize(f);
                 const Vec3 ctr = cm.faceCentre[static_cast<std::size_t>(f)];
                 for (label i = 0; i < n; ++i) {

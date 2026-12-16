@@ -341,6 +341,13 @@
 #                 with moved points at some times (every time, -noZero,
 #                 -latestTime, -time), movingCone (wedge, binary) and a
 #                 multiRegionHeater region; control
+#   snappyRefineMesh  `vela snappyRefineMesh` against snappyRefineMesh: log,
+#                 mesh, cellSets and refinementLevel for spheres and an
+#                 ellipsoid in a box of walls (hexRef8 and cell-looper
+#                 rounds, no hex topology, graded and anisotropic cells, one
+#                 or two directions, splitLevel 3, cell limit, no round,
+#                 binary, a second run on the refined mesh); refusals; an
+#                 outside point outside the mesh stops both; control
 #   foamToGMV     `vela foamToGMV` against foamToGMV: log and every plotGMV
 #                 file byte for byte, for the solved cavity (startTime 0.2,
 #                 ascii and ieeei4r8), pitzDaily (wall-function types,
@@ -7887,6 +7894,128 @@ PY
     cdx wedgeBinary cone cone
     cdx region heater heater -region heater
     cdx control pitz pitzChanged
+    rm -rf "${S:?}"
+fi
+
+if selected snappyRefineMesh; then
+    S=$WORK/snappy-refine-cases
+    rm -rf "${S:?}" && mkdir -p "$S/base/system" "$S/base/constant/triSurface" "$S/base/0"
+    cp "$TUT/incompressible/icoFoam/cavity/cavity/system/"{controlDict,fvSchemes,fvSolution} "$S/base/system/"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }' 'scale 1;' \
+        'vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1));' \
+        'blocks (hex (0 1 2 3 4 5 6 7) (10 10 10) simpleGrading (1 1 1));' \
+        'boundary ( lid { type wall; faces ((3 7 6 2)); }' \
+        '  walls { type wall; faces ((0 4 7 3) (2 6 5 1) (1 5 4 0) (0 3 2 1) (4 5 6 7)); } );' \
+        >"$S/base/system/blockMeshDict"
+    # Icospheres (three subdivisions), one scaled into an ellipsoid.
+    python3 - "$S/base/constant/triSurface" <<'EOF'
+import sys, math
+d = sys.argv[1]
+def ico(name, c, r, s):
+    t = (1 + 5 ** 0.5) / 2
+    V = [(-1, t, 0), (1, t, 0), (-1, -t, 0), (1, -t, 0), (0, -1, t), (0, 1, t), (0, -1, -t), (0, 1, -t),
+         (t, 0, -1), (t, 0, 1), (-t, 0, -1), (-t, 0, 1)]
+    F = [(0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11), (1, 5, 9), (5, 11, 4), (11, 10, 2),
+         (10, 7, 6), (7, 1, 8), (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9), (4, 9, 5), (2, 4, 11),
+         (6, 2, 10), (8, 6, 7), (9, 8, 1)]
+    V = [tuple(x / math.sqrt(sum(y * y for y in v)) for x in v) for v in V]
+    for _ in range(3):
+        mid = {}; NF = []
+        def m(a, b):
+            k = (min(a, b), max(a, b))
+            if k not in mid:
+                p = [(V[a][i] + V[b][i]) / 2 for i in range(3)]; l = math.sqrt(sum(x * x for x in p))
+                V.append(tuple(x / l for x in p)); mid[k] = len(V) - 1
+            return mid[k]
+        for a, b, cc in F:
+            ab, bc, ca = m(a, b), m(b, cc), m(cc, a); NF += [(a, ab, ca), (b, bc, ab), (cc, ca, bc), (ab, bc, ca)]
+        F = NF
+    P = [tuple(c[i] + r * s[i] * v[i] for i in range(3)) for v in V]
+    with open(d + '/' + name, 'w') as f:
+        f.write('solid s\n')
+        for a, b, cc in F:
+            f.write(' facet normal 0 0 0\n  outer loop\n')
+            for k in (a, b, cc): f.write('   vertex %.9g %.9g %.9g\n' % P[k])
+            f.write('  endloop\n endfacet\n')
+        f.write('endsolid s\n')
+ico('ball.stl', (0.5, 0.5, 0.5), 0.3, (1, 1, 1))
+ico('off.stl', (0.471, 0.523, 0.552), 0.2713, (1, 1, 1))
+ico('ell.stl', (0.5, 0.45, 0.52), 0.3, (1.2, 0.8, 1.0))
+EOF
+    (cd "$S/base" && blockMesh >../blockMesh.log 2>&1) || { echo "FAIL snappyRefineMesh: blockMesh failed"; fail=1; }
+    srm_ok=0
+    # srm expect(pass|fail|refuse|control) name base 'dict sed' ['blockMeshDict sed'] ['controlDict sed']
+    srm() {
+        local expect=$1 n=$2 base=$3 ds=$4 bs=$5 cs=$6 rc=0 orc=0
+        rm -rf "${S:?}/of_$n" "${S:?}/vela_$n"
+        cp -r "$S/$base" "$S/of_$n"
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object snappyRefineMeshDict; }' \
+            'surface "constant/triSurface/ball.stl"; nCutLayers 0; cellLimit 200000; selectCut true;' \
+            'selectInside false; selectOutside false; selectHanging false; minEdgeLen 0.03; maxEdgeLen 0.2;' \
+            'curvature 0.9; curvatureDistance -1; outsidePoints ((0.05 0.05 0.05)); splitLevel 2;' \
+            'writeMesh false; coordinateSystem global; globalCoeffs { tan1 (1 0 0); tan2 (0 1 0); }' \
+            'directions (tan1 tan2 normal); useHexTopology yes; geometricCut no;' \
+            >"$S/of_$n/system/snappyRefineMeshDict"
+        [ -n "$ds" ] && sed -i "$ds" "$S/of_$n/system/snappyRefineMeshDict"
+        [ -n "$cs" ] && sed -i "$cs" "$S/of_$n/system/controlDict"
+        if [ -n "$bs" ]; then
+            sed -i "$bs" "$S/of_$n/system/blockMeshDict"
+            (cd "$S/of_$n" && blockMesh >../blockMesh.log 2>&1) || { echo "FAIL snappyRefineMesh_$n: blockMesh"; fail=1; }
+        fi
+        cp -r "$S/of_$n" "$S/vela_$n"
+        [ "$expect" = control ] && sed -i 's/minEdgeLen 0.03/minEdgeLen 0.06/' "$S/vela_$n/system/snappyRefineMeshDict"
+        (cd "$S/vela_$n" && "$BUILD/vela" snappyRefineMesh >../vela_$n.log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   snappyRefineMesh_$n (refused: $(tail -1 "$S/vela_$n.log"))"
+            else echo "FAIL snappyRefineMesh_$n: expected a refusal, got exit $rc"; fail=1; fi
+            return
+        fi
+        (cd "$S/of_$n" && snappyRefineMesh >../of_$n.log 2>&1) || orc=$?
+        if [ "$expect" = fail ]; then
+            if [ $orc != 0 ] && [ $rc = 1 ]; then echo "ok   snappyRefineMesh_$n (both stop)"
+            else echo "FAIL snappyRefineMesh_$n: expected both to stop, OpenFOAM $orc vela $rc"; fail=1; fi
+            return
+        fi
+        [ $orc = 0 ] || { echo "FAIL snappyRefineMesh_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc != 0 ]; then echo "FAIL snappyRefineMesh_$n: vela failed:"; tail -3 "$S/vela_$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Create time/,$p' "$S/of_$n.log" | sed "s|$S/of_$n|CASE|g") \
+            <(sed "s|$S/vela_$n|CASE|g" "$S/vela_$n.log") >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of_$n" "$S/vela_$n") || ok=0
+        if [ "$expect" = control ]; then
+            if [ $ok = 0 ]; then echo "ok   snappyRefineMesh_$n (must-fail control failed as it should)"
+            else echo "FAIL snappyRefineMesh_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then srm_ok=$((srm_ok + 1))
+        else echo "$res" | head -5; echo "FAIL snappyRefineMesh_$n differs"; fail=1; fi
+    }
+    srm pass ball base ''
+    srm pass noHex base 's/useHexTopology yes/useHexTopology no/'
+    srm pass off base 's|ball.stl|off.stl|'
+    srm pass ell base 's|ball.stl|ell.stl|'
+    srm pass split3 base 's/splitLevel 2/splitLevel 3/'
+    srm pass twoDir base 's/directions (tan1 tan2 normal)/directions (tan1 tan2)/'
+    srm pass tan2 base 's/directions (tan1 tan2 normal)/directions (tan2)/'
+    srm pass insideOutside base 's/selectInside false; selectOutside false/selectInside true; selectOutside true/'
+    srm pass oneRound base 's/minEdgeLen 0.03/minEdgeLen 0.06/'
+    srm pass noRound base 's/minEdgeLen 0.03/minEdgeLen 0.2/'
+    srm pass cellLimit base 's/cellLimit 200000/cellLimit 5000/'
+    srm pass cellLimit0 base 's/cellLimit 200000/cellLimit 2000/'
+    srm pass aniso base '' 's/(10 10 10)/(9 11 13)/'
+    srm pass graded base '' 's/simpleGrading (1 1 1)/simpleGrading (2 0.5 1.5)/'
+    srm pass binary base '' '' 's/^writeFormat .*/writeFormat binary;/'
+    srm pass precision base '' '' 's/^writePrecision .*/writePrecision 12;/'
+    # A second run on the refined mesh (mesh and refinementLevel in 0/).
+    if [ -d "$S/of_ball/0/polyMesh" ]; then
+        rm -rf "$S/again" && cp -r "$S/of_ball" "$S/again"
+        srm pass again again 's/minEdgeLen 0.03/minEdgeLen 0.02/;s/cellLimit 200000/cellLimit 2000000/'
+    fi
+    echo "ok   snappyRefineMesh: $srm_ok runs identical"
+    srm refuse cutLayers base 's/nCutLayers 0/nCutLayers 1/'
+    srm refuse hanging base 's/selectHanging false/selectHanging true/'
+    srm refuse geometric base 's/geometricCut no/geometricCut yes/'
+    srm refuse writeMesh base 's/writeMesh false/writeMesh true/'
+    srm fail pointOutside base 's/outsidePoints ((0.05 0.05 0.05))/outsidePoints ((1.5 0.5 0.5))/'
+    srm control control base ''
     rm -rf "${S:?}"
 fi
 

@@ -902,6 +902,29 @@ mesh points at `nearDistance` from the surface to round-off and
 `constant/motionProperties` are refused. Validated in the `selectCells`
 section of `tests/utilities/openfoam_validation.sh`.
 
+## snappyRefineMesh
+
+```bash
+vela snappyRefineMesh [-case <dir>]
+```
+
+Runs OpenFOAM's snappyRefineMesh on `system/snappyRefineMeshDict`. An
+empty patch `oldInternalFaces` is added first. While the shortest mesh
+edge is longer than `minEdgeLen`, the cells are classified against the
+surface as selectCells does (cellSets `inside`, `outside`, `cutCells` and
+`selected` written each round, in OpenFOAM's hash order), the cut cells
+and the neighbours the `splitLevel` rule adds are refined as
+multiDirRefinement does (hexahedra by hexRef8 when `useHexTopology` is on
+with three directions, other cells cut one direction after the other by
+the cell looper), and every cell keeps its refinement level. The mesh (if
+it changed) and `refinementLevel` are written to the start time, and an
+existing `refinementLevel` is read for a second run. Refused:
+`nCutLayers` > 0, curvature selection (`curvatureDistance` > 0),
+`selectHanging`, `writeMesh`, `geometricCut` for cells that are not
+hexahedra, `constant/motionProperties`, coupled patches, zones, and cuts
+OpenFOAM only completes in further iterations. Validated in the
+`snappyRefineMesh` section of `tests/utilities/openfoam_validation.sh`.
+
 ## modifyMesh
 
 ```bash

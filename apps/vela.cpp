@@ -130,6 +130,7 @@
 #include "vela/utilities/redistribute_par.hpp"
 #include "vela/utilities/refine_hex_mesh.hpp"
 #include "vela/utilities/refine_mesh.hpp"
+#include "vela/utilities/snappy_refine_mesh.hpp"
 #include "vela/utilities/refine_wall_layer.hpp"
 #include "vela/utilities/refinement_level.hpp"
 #include "vela/utilities/remove_faces.hpp"
@@ -516,6 +517,7 @@ void printHelp() {
               << "  surfaceHookUp    stitch surfaces along close open edges (surfaceHookUpDict)\n"
               << "  modifyMesh       move, split or collapse mesh elements (modifyMeshDict)\n"
               << "  selectCells      cellSets of cells cut by, inside or outside a surface (selectCellsDict)\n"
+              << "  snappyRefineMesh refine the cells cut by a surface until its edges are short (snappyRefineMeshDict)\n"
               << "  surfaceInflate   push a surface out along its point normals without self-intersection\n"
               << "  surfaceSplitNonManifolds  split edges with four faces by duplicating points\n"
               << "  surfaceCoarsen   reduce the vertices of a surface (progressive mesh)\n"
@@ -1123,6 +1125,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceFeatureExtract(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "setAlphaField")
         return utilities::runSetAlphaField(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "snappyRefineMesh")
+        return utilities::runSnappyRefineMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "refineMesh")
         return utilities::runRefineMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "renumberMesh")

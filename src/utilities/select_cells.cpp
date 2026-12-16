@@ -192,7 +192,7 @@ int runSelectCells(const std::vector<std::string>& argv) {
             os << "Writing \"" << msg << "\" (" << cells.size() << ") to cellSet \"" << setsLoc << '/' << name
                << "\"\n\n";
             fs::create_directories(setsDir);
-            writeCellSet(setsDir, name, labelHashSetOrder(cells, nC / 10), wo);
+            writeCellSet(setsDir, name, labelHashSetOrder(cells, nC / 10), wo, setsLoc);
         };
         auto flood = [&](std::vector<int>& info, const std::vector<label>& seedFaces, int type) {
             cm.flood(info, seedFaces, type);

@@ -1329,7 +1329,7 @@ std::vector<label> labelHashSetOrder(const std::vector<label>& inserted, label r
 }
 
 void writeCellSet(const std::filesystem::path& setsDir, const std::string& name, const std::vector<label>& keys,
-                  const io::WriteOptions& wo) {
+                  const io::WriteOptions& wo, const std::string& location) {
     std::string body;
     if (keys.size() <= 10) {
         body = std::to_string(keys.size()) + "(";
@@ -1344,7 +1344,7 @@ void writeCellSet(const std::filesystem::path& setsDir, const std::string& name,
     // The labels are text in binary files too (HashSet output); the header
     // says binary (with arch) as the write format does.
     io::writeFileContents((setsDir / name).string(),
-                          foamFileHeader("cellSet", "constant/polyMesh/sets", name, wo) + body + io::fileFooter(),
+                          foamFileHeader("cellSet", location, name, wo) + body + io::fileFooter(),
                           wo.compress);
 }
 

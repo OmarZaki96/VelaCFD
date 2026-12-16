@@ -196,7 +196,7 @@ std::vector<label> labelHashSetOrder(const std::vector<label>& inserted, label r
 // A cellSet file in <setsDir>/<name> (location constant/polyMesh/sets),
 // labels as text in the given order; header and compression as `wo` says.
 void writeCellSet(const std::filesystem::path& setsDir, const std::string& name, const std::vector<label>& keys,
-                  const io::WriteOptions& wo);
+                  const io::WriteOptions& wo, const std::string& location = "constant/polyMesh/sets");
 
 // OpenFOAM's graph output (makeGraph: title and y name `name`, x name "x")
 // in a controlDict graphFormat: raw (.xy), gnuplot (.gplt), xmgr (.agr) or
