@@ -188,25 +188,11 @@ void AdjointOptimisationSolver::saRead(const io::Dictionary& ar) {
     const bool limit = cd ? cd->getOrDefault<bool>("limitAdjointProduction", true) : true;
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells(), nb = ctx.view().nBoundaryFaces;
-    const FvMeshView m = ctx.view().m;
-    std::vector<scalar> cells(static_cast<std::size_t>(nc), 1);
-    if (limit && cd) {
-        if (cd->getOrDefault<label>("nSmooth", 0) > 0) io::refuse("nSmooth", "adjoint production mask smoothing");
-        if (cd->getOrDefault<std::string>("maskType", "faceCells") != "faceCells")
-            io::refuse("maskType", "adjoint production maskType " + cd->get<std::string>("maskType"));
-        if (cd->findEntry("zeroATCZones")) io::refuse("zeroATCZones", "adjoint production mask zones");
-        if (cd->findEntry("zeroATCPatchTypes")) {
-            const auto types = cd->get<std::vector<std::string>>("zeroATCPatchTypes");
-            mem::synchronize();
-            for (const auto& p : ctx.patches())
-                for (const std::string& t : types)
-                    if (p.type == t)
-                        for (label i = 0; i < p.size; ++i) cells[m.owner[p.start + i]] = 0;
-        }
-    }
+    std::vector<scalar> cells(static_cast<std::size_t>(nc), 1), bvals(static_cast<std::size_t>(nb), 1);
+    if (limit && cd) cells = computeAtcLimiter(*cd, &bvals);
     a.mask.assign(static_cast<std::size_t>(nc + nb), 1);
     for (label c = 0; c < nc; ++c) a.mask[c] = cells[c];
-    for (label b = 0; b < nb; ++b) a.mask[nc + b] = cells[m.owner[m.nInternalFaces + b]];
+    for (label b = 0; b < nb; ++b) a.mask[nc + b] = bvals[b];
     adjMomentumBCSource_.assign(static_cast<std::size_t>(nb), Vec3{});
 }
 
@@ -299,7 +285,7 @@ void AdjointOptimisationSolver::saUpdatePrimalRelatedFields() {
     const auto act = activeBoundary(ctx);
     const std::vector<Tensor> gU = gather(fv::fvc::grad(*Up_, schemes_.grad("gradUStilda")));
     const std::vector<Tensor> gUp = gather(fv::fvc::grad(*Up_, schemes_.grad("adjointProductionU")));
-    a.gradNuTilda = gather(fv::fvc::grad(primalSA_->nuTilda(), schemes_.grad("grad(nuTilda)")));
+    a.gradNuTilda = gather(fv::fvc::grad(primalSA_->nuTilda(), schemes_.grad("grad(" + primalName("nuTilda") + ")")));
     const std::vector<scalar> nt = saNuTilda(), y = saY();
     const scalar nu = turbulence_->nu();
     a.gradU.assign(n, Tensor{});
@@ -410,7 +396,7 @@ void AdjointOptimisationSolver::saCorrect() {
     for (auto& v : nuaV) v = scalar(2.0) * a.Cb2 * oneOverSigmaNut * v;
     const auto cField = scatter(ctx, "((2*Cb2)*oneOverSigmaNut*nuaTilda)", nuaV);
     const auto lapExpl = fv::fvc::laplacian(cField, nuTilda, schemes_.laplacian("laplacian(nuaTilda,nuTilda)"),
-                                            schemes_.grad("grad(nuTilda)"));
+                                            schemes_.grad("grad(" + primalName("nuTilda") + ")"));
     mem::synchronize();
     std::vector<scalar> gradNua(nc), rhsExpl(nc), destr(nc), cdn(nc);
     const scalar* yc = primalSA_->yCells().data();
@@ -429,7 +415,7 @@ void AdjointOptimisationSolver::saCorrect() {
         scalar* np = negPhi.values().data();
         for (label f = 0; f < ctx.nFaces(); ++f) np[f] = -ph[f];
     }
-    const fv::DivScheme ds = schemes_.div("div(-" + phip_->name() + "," + nua.name() + ")");
+    const fv::DivScheme ds = schemes_.div("div(-" + primalName(phip_->name()) + "," + nua.name() + ")");
     const fv::GradScheme gn = schemes_.grad("grad(nuaTilda)");
     const fv::GradScheme dg = ds.interp.gradName.empty() ? gn : schemes_.grad(ds.interp.gradName);
     fv::fvScalarMatrix M = fv::fvm::div(negPhi, nua, ds, dg);
@@ -458,8 +444,8 @@ std::vector<Tensor> AdjointOptimisationSolver::saFISensitivityTerm() const {
     const auto act = activeBoundary(ctx);
     const fv::volScalarField& nuTildaF = primalSA_->nuTilda();
     const fv::volScalarField& nuaF = *nuaTilda_;
-    const std::vector<Tensor> gU = gather(fv::fvc::grad(*Up_, schemes_.grad("grad(" + Up_->name() + ")")));
-    std::vector<Vec3> gN = gather(fv::fvc::grad(nuTildaF, schemes_.grad("grad(nuTilda)")));
+    const std::vector<Tensor> gU = gather(fv::fvc::grad(*Up_, schemes_.grad("grad(" + primalName(Up_->name()) + ")")));
+    std::vector<Vec3> gN = gather(fv::fvc::grad(nuTildaF, schemes_.grad("grad(" + primalName("nuTilda") + ")")));
     std::vector<Vec3> gNa = gather(fv::fvc::grad(nuaF, schemes_.grad("grad(nuaTilda)")));
     const std::vector<scalar> nt = saNuTilda(), nua = gather(nuaF), y = saY();
     const std::vector<Vec3> U = gather(*Up_);
