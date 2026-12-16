@@ -666,8 +666,8 @@ void IncompressibleSolver::createTurbulence(fv::volVectorField* Uturb, bool vali
     log_ << "Selecting momentum transport model type "
          << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
     const models::ModelContext mc{
-        Uturb ? *Uturb : *U_, turbulenceFlux(),      nu_,         schemes_, *services_, case_, startTimeName_,
-        *polyMesh_,           transportProps_.get(), setup_.phase};
+        Uturb ? *Uturb : *U_, turbulenceFlux(),      nu_,          schemes_,         *services_, case_, startTimeName_,
+        *polyMesh_,           transportProps_.get(), setup_.phase, turbulenceSuffix_};
     turbulence_ = models::makeMomentumTransport(turb, mc);
     log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
          << turbulence_->type() << "\n\n";
@@ -975,7 +975,7 @@ std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool 
     fv::volVectorField& U = *U_;
     if (!mrf_->empty()) mrf_->correctBoundaryVelocity(U);
     refreshMovingWallsCN(false);  // the fvMatrix constructor updates U's coefficients
-    const fv::DivScheme ds = schemes_.div("div(phi," + U.name() + ")");
+    const fv::DivScheme ds = schemes_.div("div(" + momentumPhiName_ + "," + U.name() + ")");
     const fv::GradScheme dg = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + U.name() + ")" : ds.interp.gradName);
     std::unique_ptr<fv::fvVectorMatrix> M;
     {
