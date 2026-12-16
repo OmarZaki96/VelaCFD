@@ -763,8 +763,8 @@ void cpFieldKernel(fv::volScalarField& Cp, const thermo::FluidThermo& th) {
     const scalar* Tb = th.T().boundary().data();
     scalar* oc = Cp.internal().data();
     scalar* ob = Cp.boundary().data();
-    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = mv.cell(c).Cp(pc[c], Tc[c]); });
-    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = mv.face(b).Cp(pb[b], Tb[b]); });
+    mv.forCells(nc, VELA_LAMBDA(label c, const thermo::ThermoProperties& tp) { oc[c] = tp.Cp(pc[c], Tc[c]); });
+    mv.forFaces(0, nb, VELA_LAMBDA(label b, const thermo::ThermoProperties& tp) { ob[b] = tp.Cp(pb[b], Tb[b]); });
 }
 
 // out[k*n + i] = values_k[faces[i]] for the three face fields.

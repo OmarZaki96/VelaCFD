@@ -1,0 +1,1 @@
+- GPU: thermo kernels of pure (single-component) mixtures read the thermophysical properties in place instead of copying them into every thread. The copy made every thermo kernel spill (255 registers and over 1 KB of local memory per thread); the pure-mixture kernels now use 50-80 registers and no local memory. Results are unchanged.
