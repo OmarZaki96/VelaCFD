@@ -54,6 +54,10 @@ const std::vector<UnreadRule> fvSolutionRules = {
     {"solvers/*", L::quiet},
     {"relaxationFactors", L::quiet},
     {"relaxationFactors/**", L::quiet},
+    // Variants kept for "relaxationFactors { $relaxationFactors-SIMPLE }"
+    // (rhoSimpleFoam gasMixing/injectorPipe).
+    {"relaxationFactors-*", L::quiet},
+    {"relaxationFactors-*/**", L::quiet},
     {"SIMPLE", L::quiet},
     {"PIMPLE", L::quiet},
     {"PISO", L::quiet},
