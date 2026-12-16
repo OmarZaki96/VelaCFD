@@ -2399,9 +2399,8 @@ void KinematicCloud::readProperties() {
     if (const io::Entry* t = dict.findEntry("type")) {
         t->markUsed();
         foundation_ = true;
-        if (parallel::active())
-            refuse("parallel", rel + ": OpenFOAM 13 clouds in decomposed (-parallel) runs are not supported yet");
         // MomentumCloud: rndGen_(0), stdNormal_(rndGen_.generator()).
+        Random13::setProcessor(parallel::myRank(), parallel::nRanks());
         rnd13_ = Random13(0);
         stdNormal13_ = rnd13_.generator();
     }
@@ -4679,6 +4678,16 @@ double KinematicCloud::globalSample01() {
     return v;
 }
 
+double KinematicCloud::globalScalar01_13() {
+    // OpenFOAM 13 injectionModel::globalScalar01: the master draws, the
+    // others take its value (their generators do not advance).
+    if (!parallel::active()) return rnd13_.scalar01();
+    double v = 0;
+    if (parallel::master()) v = rnd13_.scalar01();
+    parallel::broadcastBytes(&v, sizeof(v));
+    return v;
+}
+
 std::vector<label> KinematicCloud::findOwnedCells(std::vector<Vec3>& positions) const {
     const std::size_t n = positions.size();
     std::vector<label> cells(n, -1);
@@ -4866,10 +4875,12 @@ void KinematicCloud::readFoundationCone(Injector& in, const std::string& rel, co
         // which locates the point with a particle (an id each time).
         Vec3 p{static_cast<scalar>(in.position.x), static_cast<scalar>(in.position.y),
                static_cast<scalar>(in.position.z)};
-        in.injectorCell = findCellAtPosition(p);
-        if (in.injectorCell < 0) throw std::runtime_error(where + ": Cannot find parcel injection cell");
-        in.positions.assign(1, p);
-        (*origCounter_) += 2;
+        std::vector<Vec3> ps{p};
+        in.injectorCell = findOwnedCells(ps)[0];
+        if (in.injectorCell == -2) throw std::runtime_error(where + ": Cannot find parcel injection cell");
+        in.positions.assign(1, ps[0]);
+        // Only the processor that holds it constructs the particles.
+        if (in.injectorCell >= 0) (*origCounter_) += 2;
     }
 }
 
@@ -5109,7 +5120,10 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
         // OpenFOAM 13 locates each position with a particle constructed
         // for it, which takes a particle id: the injected parcels' origIds
         // start after them.
-        if (foundation_) (*origCounter_) += static_cast<label>(in.positions.size());
+        // (Decomposed: the processor holding a position constructs it.)
+        if (foundation_)
+            (*origCounter_) +=
+                static_cast<label>(std::count_if(in.cells.begin(), in.cells.end(), [](label c) { return c >= 0; }));
         // The constructor samples one diameter per position.
         double v = 0;
         for (std::size_t k = 0; k < in.positions.size(); ++k) {
@@ -5381,6 +5395,12 @@ void KinematicCloud::readFoundationPatchInjection(Injector& in, const std::strin
         in.sumFaceTriArea13.push_back(std::move(tri));
     }
     in.patchArea = patchArea;
+    // sumProcArea_: the cumulative patch areas of the processors.
+    in.sumProcArea13.assign(1, patchArea);
+    if (parallel::active()) {
+        in.sumProcArea13 = parallel::allGathervOf(std::vector<double>{patchArea});
+        for (std::size_t r = 1; r < in.sumProcArea13.size(); ++r) in.sumProcArea13[r] += in.sumProcArea13[r - 1];
+    }
 }
 
 TrackState KinematicCloud::foundationPatchPosition(const Injector& in) {
@@ -5394,9 +5414,12 @@ TrackState KinematicCloud::foundationPatchPosition(const Injector& in) {
             }
         return 0;
     };
-    double area = rnd13_.scalar01() * in.patchArea;
-    const std::vector<double> proc{in.patchArea};
-    findArea(proc, area);
+    double area = globalScalar01_13() * in.sumProcArea13.back();
+    TrackState st;
+    st.cell = -1;
+    if (in.sumFaceArea13.empty()) return st;
+    // The processor whose share of the patch area it falls in.
+    if (findArea(in.sumProcArea13, area) != parallel::myRank()) return st;
     const label f = findArea(in.sumFaceArea13, area);
     const label t = findArea(in.sumFaceTriArea13[static_cast<std::size_t>(f)], area);
     // barycentric2D01: s then t, reflected into the triangle.
@@ -5406,7 +5429,6 @@ TrackState KinematicCloud::foundationPatchPosition(const Injector& in) {
         a = 1 - a;
         c = 1 - c;
     }
-    TrackState st;
     const label gf = in.patchStart13 + f;
     st.cell = mesh_.mesh().owner[static_cast<std::size_t>(gf)];
     st.y = Bary{0, static_cast<scalar>(1 - a - c), static_cast<scalar>(a), static_cast<scalar>(c)};
@@ -5721,9 +5743,10 @@ void KinematicCloud::inject(double time, double deltaT) {
                     if (in.injectionMethod == 0) {
                         p = in.positions[0];
                         cell = in.injectorCell;
+                        if (cell < 0) continue;  // another processor's
                     } else {
-                        const double beta = 2 * pi * rnd13_.scalar01();
-                        const double frac = rnd13_.scalar01();
+                        const double beta = 2 * pi * globalScalar01_13();
+                        const double frac = globalScalar01_13();
                         const D3 n = coneNormalised(in.direction);
                         const D3 t1v = normalised13(perpendicular13(n));
                         const D3 t2v = normalised13(cross(n, t1v));
@@ -5732,8 +5755,10 @@ void KinematicCloud::inject(double time, double deltaT) {
                                                     frac * (in.outerDiameter * in.outerDiameter));
                         const D3 q = D3{in.position.x, in.position.y, in.position.z} + dd / 2 * tanCone;
                         p = Vec3{static_cast<scalar>(q.x), static_cast<scalar>(q.y), static_cast<scalar>(q.z)};
-                        cell = findCellAtPosition(p);
-                        if (cell < 0) continue;
+                        std::vector<Vec3> ps{p};
+                        cell = findOwnedCells(ps)[0];
+                        p = ps[0];
+                        if (cell < 0) continue;  // not found, or another processor's
                         // findCellAtPosition located it with a particle.
                         ++(*origCounter_);
                     }
@@ -5741,6 +5766,7 @@ void KinematicCloud::inject(double time, double deltaT) {
                     // On a patch face triangle: placed by its coordinates.
                     st13 = foundationPatchPosition(in);
                     cell = st13.cell;
+                    if (cell < 0) continue;  // another processor's
                     direct = true;
                 } else if (in.type == 0) {
                     p = in.positions[static_cast<std::size_t>(k)];
@@ -5941,6 +5967,12 @@ void KinematicCloud::inject(double time, double deltaT) {
                 if (in.parcelBasis != 2) {
                     double sum = 0;
                     for (std::size_t k = firstNew; k < hn.size(); ++k) sum += (double(hn.rho[k]) * vol(k)) / vol(k);
+                    if (parallel::active()) {
+                        // reduce(sumOp): the processors' sums, in double.
+                        const std::vector<double> all = parallel::allGathervOf(std::vector<double>{sum});
+                        sum = 0;
+                        for (const double v : all) sum += v;
+                    }
                     for (std::size_t k = firstNew; k < hn.size(); ++k)
                         hn.nParticle[k] = static_cast<scalar>(in.foundationMass / vol(k) / sum);
                 }

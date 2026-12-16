@@ -640,6 +640,7 @@ private:
         double massFlowRate13 = 0;
         label patchStart13 = 0;
         std::vector<double> sumFaceArea13;
+        std::vector<double> sumProcArea13;
         std::vector<std::vector<double>> sumFaceTriArea13;
         // sizeDistribution: 0 fixedValue, 2 uniform (min, max), 1 normal (expectation, variance
         // (the standard deviation, as OpenFOAM uses it), min, max), 3 RosinRammler (min, max, d, n)
@@ -737,6 +738,7 @@ private:
     // Random::globalSample01: drawn by the master, the same on all
     // processors (collective in a decomposed run).
     double globalSample01();
+    double globalScalar01_13();
     // InjectionModel::findCellAtPosition in a decomposed run: the highest
     // rank that finds the cell owns the position (-1 on the others); the
     // nearest-cell retry for positions no processor finds. Collective.

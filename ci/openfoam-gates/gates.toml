@@ -41,7 +41,7 @@ title = "Compatibility checks"
 shard = "heat-a"
 script = "tests/io/openfoam_compat.sh"
 env = { PYTHON = "${RUNNER_TEMP}/venv/bin/python" }
-estimate = 5
+estimate = 40
 
 [[gate]]
 name = "newerFormats"
@@ -62,7 +62,7 @@ name = "foundationFluid"
 title = "OpenFOAM Foundation multicomponentFluid cases against rhoReactingBuoyantFoam"
 shard = "heat-a"
 script = "tests/io/foundation_fluid_validation.sh"
-estimate = 5
+estimate = 40
 
 [[gate]]
 name = "foundationFvModels"
@@ -468,7 +468,7 @@ name = "foundationClouds"
 title = "OpenFOAM 13 multicomponentFluid with the clouds fvModel against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/lagrangian/foundation_clouds_validation.sh"
-estimate = 5
+estimate = 40
 
 [[gate]]
 name = "foundationInletProfile"

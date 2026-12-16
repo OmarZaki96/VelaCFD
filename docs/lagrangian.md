@@ -141,6 +141,16 @@ are refused. The gate cases `aachenBombSpray` (sprayFoam), `mppicColumn`
 the processor boundary and with the walls next to it) in
 `tests/parallel/parallel_validation.sh` compare decomposed runs parcel by
 parcel with OpenFOAM's on every processor.
+OpenFOAM 13 clouds (the `clouds` fvModel) run decomposed as OpenFOAM 13
+does: each processor's generators are seeded with
+(UINT64_MAX/nProcs)*myProcNo added, the patch area fraction and the disc
+positions of `coneInjection` are drawn on the master, the positions and
+sizes on the processor that injects, each processor counts its own particle
+ids, and the parcels' mass is summed over the processors for the particle
+numbers. The cases `patchPar` (2 processors, the inlet patch split) and
+`sprayPar` (4 processors, parcels crossing processor boundaries) of
+`tests/lagrangian/foundation_clouds_validation.sh` compare them with stored
+OpenFOAM 13 `-parallel` results.
 
 `patchPostProcessing` cloud functions write, at each write time,
 `postProcessing/lagrangian/<cloud>/<name>/<time>/<patch>.post` for each of

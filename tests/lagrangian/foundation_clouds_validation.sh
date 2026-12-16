@@ -42,6 +42,16 @@
 # 13's Sp(neg(S) S/psi, psi) + pos0(S) S mass source in the continuity and
 # pressure equations, and the enthalpy source with thermo.Cp() as the last
 # thermo.correct() left it (before the species solve).
+# Decomposed cases (mpirun -parallel; MPIRUN overrides the launcher):
+# patchPar, the patch case on 2 processors (1 2 1), the inlet patch split
+# between them, and sprayPar, the spray case on 4 (2 2 1). OpenFOAM 13
+# seeds each processor's generators with (UINT64_MAX/nProcs)*myProcNo added,
+# draws the patch's area fraction and the disc positions on the master
+# only (globalScalar01), samples positions and sizes on the processor that
+# injects, gives each processor its own particle ids and sums the parcels'
+# mass over the processors for the particle numbers. The gas fields
+# (reconstructed) and each processor's parcels are compared with stored
+# OpenFOAM 13 -parallel results.
 # Must-fail control: the drops case with the droplets' T0 350 -> 350.1.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
@@ -325,6 +335,18 @@ sources() {  # file massIn-condition massOut-condition
 }
 
 GAS="T U p H2O rho"
+# name:base-case:processors:simple n
+PAR_CASES=${VELA_FCLOUD_PAR_CASES:-patchPar:patch:2:1_2_1 sprayPar:spray:4:2_2_1}
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+
+decompDict() {  # dir processors n
+    { header dictionary decomposeParDict
+      printf 'numberOfSubdomains %s;\nmethod simple;\nsimpleCoeffs { n (%s); }\n' "$2" "${3//_/ }"
+    } > "$1/system/decomposeParDict"
+}
 # VELA_FCLOUD_CASES picks cases (MAKE_REFERENCE then rewrites only those).
 CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi}
 CLOUD_FIELDS="U,d,T,Cp,nParticle,age"
@@ -339,6 +361,25 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         for f in $GAS; do gzip -9 -c "$WORK/$k/$END/$f" > "$REF/$k/$f.gz"; done
         for f in positions $(echo "$CLOUD_FIELDS" | tr , ' ') origId; do
             gzip -9 -c "$WORK/$k/$END/lagrangian/cloud/$f" > "$REF/$k/lagrangian/cloud/$f.gz"
+        done
+    done
+    for e in $PAR_CASES; do
+        IFS=: read -r k base np n <<< "$e"
+        rm -rf "${REF:?}/$k"
+        setUp "$WORK/$k" 350 "$base"
+        decompDict "$WORK/$k" "$np" "$n"
+        (cd "$WORK/$k" && blockMesh > log.blockMesh 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+            $MPIRUN -np "$np" foamRun -parallel > log.foamRun 2>&1 < /dev/null &&
+            reconstructPar -latestTime > log.reconstructPar 2>&1) || { echo "OpenFOAM failed for $k"; exit 1; }
+        mkdir -p "$REF/$k"
+        for f in $GAS; do gzip -9 -c "$WORK/$k/$END/$f" > "$REF/$k/$f.gz"; done
+        for pd in "$WORK/$k"/processor*; do
+            c=$pd/$END/lagrangian/cloud
+            [ -f "$c/origId" ] || continue
+            mkdir -p "$REF/$k/$(basename "$pd")"
+            for f in positions $(echo "$CLOUD_FIELDS" | tr , ' ') origId origProcId; do
+                gzip -9 -c "$c/$f" > "$REF/$k/$(basename "$pd")/$f.gz"
+            done
         done
     done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
@@ -376,6 +417,38 @@ for k in $CASES; do
     else
         cat "$WORK/$k/compare.log"; echo "FAIL $k"; fail=1
     fi
+done
+
+for e in $PAR_CASES; do
+    IFS=: read -r k base np n <<< "$e"
+    setUp "$WORK/$k" 350 "$base"
+    decompDict "$WORK/$k" "$np" "$n"
+    (cd "$WORK/$k" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+        "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np "$np" "$BUILD/vela" -parallel -strict -case "$WORK/$k" > log.vela 2>&1 < /dev/null &&
+        "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { echo "vela failed for $k"; tail -20 "$WORK/$k/log.vela"; exit 1; }
+    ok=0
+    {
+        ref=$WORK/reference/$k/$END
+        rm -rf "${WORK:?}/reference/$k"; mkdir -p "$ref"
+        for f in "$REF/$k"/*.gz; do gunzip -c "$f" > "$ref/$(basename "$f" .gz)"; done
+        python3 "$FIELDS" "$WORK/$k/$END" "$ref" "$TOL" T p H2O rho || ok=1
+        python3 "$FIELDS" "$WORK/$k/$END" "$ref" "$U_TOL" U || ok=1
+        for pd in "$WORK/$k"/processor*; do
+            pn=$(basename "$pd")
+            if [ ! -d "$REF/$k/$pn" ]; then
+                [ -f "$pd/$END/lagrangian/cloud/origId" ] && { echo "$pn: parcels where OpenFOAM has none"; ok=1; }
+                continue
+            fi
+            mkdir -p "$ref/$pn"
+            for f in "$REF/$k/$pn"/*.gz; do gunzip -c "$f" > "$ref/$pn/$(basename "$f" .gz)"; done
+            echo "-- $pn"
+            python3 "$CLOUD" "$ref/$pn" "$pd/$END/lagrangian/cloud" "$CLOUD_TOL" "$CLOUD_FIELDS" || ok=1
+        done
+    } > "$WORK/$k/compare.log" 2>&1
+    cat "$WORK/$k/compare.log"
+    if [ "$ok" = 0 ]; then echo "PASS $k"; else echo "FAIL $k"; fail=1; fi
 done
 
 setUp "$WORK/control" 350.1
