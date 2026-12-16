@@ -276,6 +276,42 @@ def tangent_case(root):
           "mergeTolerance 1e-6;\n")
 
 
+def zones_case(root):
+    """Named closed surfaces: a cellZone found by an inside test (mode
+    inside) and one found by walking from a point (mode insidePoint), with
+    the zone faces baffled and merged again around the snap; layers asked on
+    the zone patches, which are empty again by then."""
+    common(root, (-1, -0.9, -0.8), (1.2, 1, 0.9), (11, 10, 9))
+    upper, lower, ring, top, bot = bipyramid()
+    scale = lambda tris, k, o: [tuple(tuple(k * p[i] + o[i] for i in range(3)) for p in t) for t in tris]
+    os.makedirs(f"{root}/constant/geometry", exist_ok=True)
+    with open(f"{root}/constant/geometry/body.stl", "w") as f:
+        f.write(stl([("cap", upper), ("base", lower)]))
+    with open(f"{root}/constant/geometry/pod.stl", "w") as f:
+        f.write(stl([("pod", scale(upper + lower, 0.3, (-0.65, 0.6, 0.45)))]))
+    write(f"{root}/system/snappyHexMeshDict",
+          "#includeEtc \"caseDicts/mesh/generation/snappyHexMeshDict.cfg\"\n\n"
+          "castellatedMesh true;\nsnap            true;\naddLayers       true;\n\n"
+          "geometry\n{\n    body\n    {\n        type triSurface;\n        file \"body.stl\";\n    }\n"
+          "    pod\n    {\n        type triSurface;\n        file \"pod.stl\";\n    }\n};\n\n"
+          "castellatedMeshControls\n{\n    maxLocalCells 100000;\n    maxGlobalCells 2000000;\n"
+          "    minRefinementCells 0;\n    nCellsBetweenLevels 1;\n\n    features\n    (\n    );\n\n"
+          "    refinementSurfaces\n    {\n        body\n        {\n            level (1 1);\n"
+          "            faceZone bodyFaces;\n            cellZone bodyCells;\n            mode inside;\n        }\n"
+          "        pod\n        {\n            level (2 2);\n            faceZone podFaces;\n"
+          "            cellZone podCells;\n            mode insidePoint;\n"
+          "            insidePoint (-0.64 0.59 0.46);\n        }\n    }\n\n"
+          "    resolveFeatureAngle 30;\n\n    refinementRegions\n    {\n    }\n\n"
+          "    insidePoint (-0.71 -0.62 -0.53);\n}\n\n"
+          "snapControls\n{\n    nSmoothPatch 3;\n    tolerance 2.0;\n    nSolveIter 30;\n    nRelaxIter 5;\n"
+          "    nFeatureSnapIter 5;\n    implicitFeatureSnap true;\n}\n\n"
+          "addLayersControls\n{\n    layers\n    {\n        \"body.*\"\n        {\n            nSurfaceLayers 2;\n"
+          "        }\n        pod\n        {\n            nSurfaceLayers 1;\n        }\n    }\n\n"
+          "    relativeSizes true;\n    expansionRatio 1.2;\n    finalLayerThickness 0.5;\n"
+          "    minThickness 1e-3;\n}\n\nmeshQualityControls\n{\n    #include \"meshQualityDict\"\n}\n\n"
+          "mergeTolerance 1e-6;\n")
+
+
 def main():
     out = sys.argv[1]
     control = len(sys.argv) > 2 and sys.argv[2] == "control"
@@ -289,6 +325,7 @@ def main():
         analytic_case(os.path.join(out, "analyticLayers"), snap=True, layers=True)
         span_case(os.path.join(out, "span"))
         tangent_case(os.path.join(out, "tangent"))
+        zones_case(os.path.join(out, "zones"))
 
 
 if __name__ == "__main__":

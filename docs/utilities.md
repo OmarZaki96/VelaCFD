@@ -3765,18 +3765,26 @@ from the cell centre through each tet, the remaining edge fraction scaling
 each track), which decides the cells passed where an edge runs along mesh
 faces. Surface intersection tests first reject segments beyond one side of
 a triangle's bounding box, as OpenFOAM 13's cached triangle boxes do.
-`distance` regions, `outsidePoints`, named (zoned) surfaces, faceZones in the
-background mesh and background cells that are not hexahedra (the DTC hull
-after refineMesh)
-are refused on OpenFOAM 13 cases for now. The flange, pipe, cyclone and
-iglooWithFridges tutorials (castellation, snapping and layers) are identical
-(log and files); the `snappyHexMesh13` gate
-(`tests/utilities/snappy_hex_mesh13_validation.sh`) compares nine synthetic
+Named surfaces (`faceZone`, `cellZone`, `mode inside|outside|insidePoint`,
+the older `cellZoneInside` keyword) follow OpenFOAM 13's older zoning: an
+inside test for closed surfaces, a walk from each surface's `insidePoint`,
+then a walk from the locations in the mesh where crossing a zone face
+changes the cellZone, no faceZones between regions that no named surface
+covers, and zone faces kept only between different cellZones. Their faces
+are baffled for the snap (each pair ordered by owner cell) and merged back
+after it; layers count the patch faces only, so layers asked on the zone
+patches alone add none. `distance` regions, `outsidePoints`, faceZones of
+type `baffle` or `boundary`, layers on zone faces next to other layers,
+faceZones in the background mesh and background cells that are not
+hexahedra (the DTC hull after refineMesh) are refused on OpenFOAM 13 cases
+for now. The flange, pipe, cyclone, heatedDuct and iglooWithFridges
+tutorials (castellation, snapping and layers) are identical (log and
+files); the `snappyHexMesh13` gate
+(`tests/utilities/snappy_hex_mesh13_validation.sh`) compares ten synthetic
 cases (four castellated, one of them with span regions after feature
 refinement along mesh faces and one with cell-centre lines grazing a
-cylinder, three snapped,
-two with layers) with stored
-OpenFOAM 13 output.
+cylinder, four snapped, one of them with two zoned surfaces, two with
+layers) with stored OpenFOAM 13 output.
 
 ### Validation
 
