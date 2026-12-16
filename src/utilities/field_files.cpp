@@ -1,6 +1,7 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "field_files.hpp"
+#include "vela/utilities/create_zones.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -1696,6 +1697,14 @@ std::vector<io::TimeDir> selectTimeRanges(const std::vector<io::TimeDir>& times,
 // Time::readDict: OptimisationSwitches in the controlDict are reported
 // entry by entry (simpleObjectRegistry::setValues), and an enabled
 // write-now signal says so. Prints nothing without them.
+void printTimeDefaults(const std::string& caseDir) {
+    if (!io::foundationDialect() || !writeOptionalEntries(caseDir)) return;
+    const io::Dictionary cd = io::readDictionary((std::filesystem::path(caseDir) / "system" / "controlDict").string());
+    // Time::setControls: startFrom, then adjustTimeStep.
+    if (!cd.found("startFrom")) std::cout << "Default: startFrom latestTime in \"system/controlDict\"\n";
+    if (!cd.found("adjustTimeStep")) std::cout << "Default: adjustTimeStep false in \"system/controlDict\"\n";
+}
+
 void printOptimisationSwitches(const io::ControlDict& control, const char* tool) {
     // DebugSwitches come first. Only switches known to be registered in
     // the cases' libraries are printed (an unregistered one reads

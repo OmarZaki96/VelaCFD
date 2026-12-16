@@ -148,6 +148,15 @@ exactly on them):
 Other sources (`surfaceToCell`, `regionToCell`, `shapeToCell`, ...) stop with
 an `unsupported [topoSet]` error.
 
+### OpenFOAM 13 form
+
+On an OpenFOAM Foundation case a setFieldsDict with `defaultValues` and
+`zones` is run as OpenFOAM 13 does: each zone is a zone generator (a cell
+zone unless `zoneType` says otherwise; every generator of `vela
+createZones`), face zones set boundary values (empty patches skipped,
+internal faces warned about), and the log is OpenFOAM 13's. Gate
+`setFields13` compares log and fields with stored OpenFOAM 13 output.
+
 ### Boundary values
 
 OpenFOAM's setFields also changes some boundary values; VelaCFD follows the

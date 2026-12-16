@@ -23,6 +23,7 @@
 //  - patch types that do not write a value (zeroGradient, fixedGradient,
 //    slip, cyclic, ...) are written without one.
 #include "vela/utilities/set_fields.hpp"
+#include "vela/utilities/create_zones.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -208,9 +209,30 @@ public:
             found = f.className == fv.className;
         }
         if (!found) {
-            std::cerr << "--> VelaCFD Warning: Field " << fv.name << " not found (as a " << fv.className << ")\n";
+            if (setVolFields_ && !case_.hasField(fv.name, where)) {
+                std::cout << "--> FOAM Warning : \n"
+                          << (faces ? "    From function void setPatchFields(const Foam::fvMesh&, const "
+                                      "Foam::dictionary&, const Foam::labelList&)\n    in file setVolFields.C at line 327\n"
+                                    : "    From function void setVolFields(const Foam::fvMesh&, const Foam::dictionary&, "
+                                      "const Foam::labelList&, const Foam::PtrDictionary<Foam::List<Foam::wordRe> >&)\n"
+                                      "    in file setVolFields.C at line 269\n")
+                          << "    Field " << fv.name << " not found\n";
+            } else {
+                std::cerr << "--> VelaCFD Warning: Field " << fv.name << " not found (as a " << fv.className << ")\n";
+            }
             return;
         }
+        // OpenFOAM 13 with writeOptionalEntries: the defaults the patch
+        // fields look up as the field is constructed.
+        const auto printDefaults = [&] {
+            if (!setVolFields_ || !optionalEntries_) return;
+            for (std::size_t p = 0; p < f.patches.size(); ++p) {
+                const auto& pd = f.patches[p];
+                if ((pd.type == "inletOutlet" || pd.type == "outletInlet") && !pd.dict.found("phi"))
+                    std::cout << "Default: phi phi in \"" << where << "/" << fv.name << "/" << mesh_.patches[p].name
+                              << "\"\n";
+            }
+        };
         const int nc = f.nComponents;
         const std::size_t nC = static_cast<std::size_t>(mesh_.nCells);
         f.internal = f.internalValues(nC);
@@ -218,7 +240,11 @@ public:
         for (std::size_t p = 0; p < f.patches.size(); ++p) onRead(f, p);
 
         if (!faces) {
-            std::cout << "    Setting internal values of " << fv.className << " " << fv.name << "\n";
+            if (setVolFields_)
+                std::cout << "    Setting " << fv.className << "::Internal " << fv.name << "\n";
+            else
+                std::cout << "    Setting internal values of " << fv.className << " " << fv.name << "\n";
+            printDefaults();
             for (std::size_t c = 0; c < nC; ++c)
                 if (!cells || (*cells)[c])
                     for (int k = 0; k < nc; ++k) f.internal[c * nc + k] = fv.value[k];
@@ -232,17 +258,38 @@ public:
                 }
             }
         } else {
-            std::cout << "    Setting patchField values of " << fv.className << " " << fv.name << "\n";
+            if (setVolFields_)
+                std::cout << "    Setting " << fv.className << "::Boundary " << fv.name << "\n";
+            else
+                std::cout << "    Setting patchField values of " << fv.className << " " << fv.name << "\n";
+            printDefaults();
             for (label face = 0; face < mesh_.nInternalFaces(); ++face) {
-                if ((*faces)[face]) {
+                if (!(*faces)[face]) continue;
+                if (setVolFields_) {
+                    // OpenFOAM 13's warning, in its place in the log.
+                    const std::string type = nc == 1   ? "double"
+                                             : nc == 3 ? "Foam::Vector<double>"
+                                             : nc == 6 ? "Foam::SymmTensor<double>"
+                                                       : "Foam::Tensor<double>";
+                    std::cout << "--> FOAM Warning : \n"
+                                 "    From function void setPatchField(const Foam::word&, const Foam::IOobject&, "
+                                 "const Foam::fvMesh&, const Foam::labelList&, Foam::Istream&) [with Type = "
+                              << type
+                              << "; Foam::labelList = Foam::List<int>]\n"
+                                 "    in file setVolFields.C at line 150\n"
+                                 "    Ignoring internal face "
+                              << face << ". Suppressing further warnings.\n";
+                } else {
                     std::cerr << "--> VelaCFD Warning: Ignoring internal face " << face
                               << ". Suppressing further warnings.\n";
-                    break;
                 }
+                break;
             }
             for (std::size_t p = 0; p < mesh_.patches.size(); ++p) {
                 const Patch& patch = mesh_.patches[p];
                 auto& pd = f.patches[p];
+                // OpenFOAM 13: empty patches have no fvPatch faces.
+                if (setVolFields_ && patch.type == "empty") continue;
                 label n = 0;
                 for (label i = 0; i < patch.size; ++i) {
                     if (!(*faces)[patch.start + i]) continue;
@@ -257,7 +304,16 @@ public:
         io::writeField(path, f, where, case_.control().writeOptions());
     }
 
+    // OpenFOAM 13's setVolFields/setPatchFields (defaultValues and zones)
+    // rather than setCellField (the deprecated entries).
+    void useSetVolFields(bool on, bool optionalEntries) {
+        setVolFields_ = on;
+        optionalEntries_ = optionalEntries;
+    }
+
 private:
+    bool setVolFields_ = false, optionalEntries_ = false;
+
     // What constructing the patch field does to its value.
     void onRead(io::FieldData& f, std::size_t p) {
         auto& pd = f.patches[p];
@@ -343,69 +399,39 @@ void printUsage() {
 // centres; lookup takes the cellZone (faceZone) of that name.
 void setFoundationZones(const io::Dictionary& dict, const io::Case& c, const PolyMesh& mesh, const MeshGeometry& geo,
                         SetFields& sf) {
-    std::cout << "Setting field default values\n";
-    if (const io::Dictionary* dv = dict.findDict("defaultValues"))
+    (void)geo;
+    sf.useSetVolFields(io::foundationDialect(), io::foundationDialect() && writeOptionalEntries(c.dir()));
+    if (const io::Dictionary* dv = dict.findDict("defaultValues")) {
+        std::cout << "Setting field default values\n";
         for (const auto& fv : readFoundationValues(*dv)) sf.apply(fv, nullptr, nullptr);
-    std::cout << "\nSetting field zone values\n";
+        std::cout << "\n";
+    }
     const io::Dictionary* zones = dict.findDict("zones");
     if (!zones) return;
+    std::cout << "Setting field zone values\n";
+    io::MeshExtras extras = c.meshExtras();
+    const bool optional = io::foundationDialect() && writeOptionalEntries(c.dir());
     for (const io::Entry* ze : zones->entries()) {
         if (!ze->isDict()) continue;
         ze->markUsed();
         const io::Dictionary& z = ze->dict();
-        const std::string type = z.get<std::string>("type");
-        const std::string zoneType = z.getOrDefault<std::string>("zoneType", "cell");
-        if (zoneType != "cell" && zoneType != "face")
-            io::refuse("setFields", z.path() + ": zoneType " + zoneType + " (cell and face are supported)");
-        const bool faces = zoneType == "face";
-        const label n = faces ? mesh.nFaces() : mesh.nCells;
-        const auto centre = [&](label i) { return faces ? geo.faceCentres[i] : geo.cellCentres[i]; };
-        std::vector<char> sel(static_cast<std::size_t>(n), 0);
-        if (type == "box") {
-            Vec3 lo, hi;
-            if (z.found("box")) {
-                io::TokenStream ts(z.lookupStream("box"), z.path() + "/box");
-                io::readValue(ts, lo);
-                io::readValue(ts, hi);
-            } else {
-                lo = z.get<Vec3>("min");
-                hi = z.get<Vec3>("max");
-            }
-            for (label i = 0; i < n; ++i) {
-                const Vec3 x = centre(i);
-                sel[i] = x.x >= lo.x && x.x <= hi.x && x.y >= lo.y && x.y <= hi.y && x.z >= lo.z && x.z <= hi.z;
-            }
-        } else if (type == "sphere") {
-            const Vec3 o = z.get<Vec3>("centre");
-            const double r = z.get<double>("radius");
-            for (label i = 0; i < n; ++i) sel[i] = magSqr(centre(i) - o) <= r * r;
-        } else if (type == "cylinder") {
-            const Vec3 p1 = z.get<Vec3>("point1"), p2 = z.get<Vec3>("point2");
-            const double r = z.get<double>("radius");
-            const Vec3 axis = p2 - p1;
-            const double L2 = magSqr(axis);
-            for (label i = 0; i < n; ++i) {
-                const Vec3 d = centre(i) - p1;
-                const double s = dot(d, axis);
-                sel[i] = s >= 0 && s <= L2 && magSqr(d) - s * s / L2 <= r * r;
-            }
-        } else if (type == "lookup") {
-            const auto& zl = faces ? c.meshExtras().faceZones : c.meshExtras().cellZones;
-            bool found = false;
-            for (const auto& mz : zl) {
-                if (mz.name != ze->keyword()) continue;
-                found = true;
-                for (label i : mz.labels) sel[i] = 1;
-            }
-            if (!found) throw std::runtime_error(z.path() + ": no " + zoneType + "Zone named " + ze->keyword());
-        } else {
-            io::refuse("setFields",
-                       z.path() + ": zone type " + type + " (box, sphere, cylinder, lookup are supported)");
-        }
-        std::cout << "    " << ze->keyword() << ": " << type << " " << zoneType << " zone\n";
+        std::cout << "Zone: " << ze->keyword() << "\n";
+        // zoneGenerator::New, as a cell zone unless zoneType is given.
+        const GeneratedZone g =
+            generateZone(mesh, extras, ze->keyword(), z, c.dir(), z.found("zoneType") ? nullptr : "cell",
+                         optional ? "system/setFieldsDict/" + ze->keyword() : std::string());
         const io::Dictionary* vals = z.findDict("values");
         if (!vals) throw std::runtime_error(z.path() + ": values expected");
-        for (const auto& fv : readFoundationValues(*vals)) sf.apply(fv, faces ? nullptr : &sel, faces ? &sel : nullptr);
+        if (g.hasCells) {
+            std::vector<char> sel(static_cast<std::size_t>(mesh.nCells), 0);
+            for (label i : g.cells) sel[static_cast<std::size_t>(i)] = 1;
+            for (const auto& fv : readFoundationValues(*vals)) sf.apply(fv, &sel, nullptr);
+        }
+        if (g.hasFaces) {
+            std::vector<char> sel(static_cast<std::size_t>(mesh.nFaces()), 0);
+            for (label i : g.faces) sel[static_cast<std::size_t>(i)] = 1;
+            for (const auto& fv : readFoundationValues(*vals)) sf.apply(fv, nullptr, &sel);
+        }
     }
 }
 
@@ -427,7 +453,9 @@ int runSetFields(const std::vector<std::string>& args) {
     try {
         io::Case c(caseDir);
         const io::TimeDir start = io::startTimeDir(caseDir, c.control());
-        std::cout << "Create time\n\nCreate mesh for time = " << start.name << "\n\n";
+        std::cout << "Create time\n\n";
+        printTimeDefaults(caseDir);
+        std::cout << "Create mesh for time = " << start.name << "\n\n";
         const PolyMesh& mesh = c.readMesh();
         const MeshGeometry geo = computeGeometry(mesh);
         if (dictPath.empty()) dictPath = c.dir() + "/system/setFieldsDict";

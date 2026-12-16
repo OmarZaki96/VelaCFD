@@ -779,8 +779,22 @@ void store(std::vector<io::Zone>& zones, io::Zone z) {
 
 }  // namespace
 
-std::vector<label> generateFaceZone(const PolyMesh& mesh, io::MeshExtras& extras, const io::Dictionary& dict,
-                                    const std::string& caseDir, std::string& type) {
+bool writeOptionalEntries(const std::string& caseDir) {
+    const fs::path cd = fs::path(caseDir) / "system" / "controlDict";
+    if (!fs::exists(cd)) return false;
+    const io::Dictionary d = io::readDictionary(cd.string());
+    const io::Dictionary* is = d.findDict("InfoSwitches");
+    return is && is->getOrDefault<double>("writeOptionalEntries", 0) != 0;
+}
+
+GeneratedZone generateZone(const PolyMesh& mesh, io::MeshExtras& extras, const std::string& name,
+                           const io::Dictionary& dict, const std::string& caseDir, const char* defaultZoneType,
+                           const std::string& defaultsName) {
+    if (!defaultsName.empty()) {
+        // zoneGenerator's constructor: name, then moveUpdate.
+        if (!dict.found("name")) std::cout << "Default: name " << name << " in \"" << defaultsName << "\"\n";
+        if (!dict.found("moveUpdate")) std::cout << "Default: moveUpdate false in \"" << defaultsName << "\"\n";
+    }
     const MeshGeometry geo = computeGeometry(mesh);
     Ctx c;
     c.mesh = &mesh;
@@ -794,11 +808,27 @@ std::vector<label> generateFaceZone(const PolyMesh& mesh, io::MeshExtras& extras
     }
     for (auto& cf : c.cellFaces) std::sort(cf.begin(), cf.end());
     io::Dictionary d(dict);
-    d.setText("zoneType", "face");
-    type = d.get<std::string>("type");
-    const ZoneSet zs = generate("zone", d, type, c);
-    if (!zs.faces) throw std::runtime_error(dict.path() + ": the zone generator made no face zone");
-    return *zs.faces;
+    if (defaultZoneType) d.setText("zoneType", defaultZoneType);
+    GeneratedZone g;
+    g.type = d.found("type") ? d.get<std::string>("type") : "lookup";
+    const ZoneSet zs = generate(name, d, g.type, c);
+    if (zs.cells) {
+        g.hasCells = true;
+        g.cells = *zs.cells;
+    }
+    if (zs.faces) {
+        g.hasFaces = true;
+        g.faces = *zs.faces;
+    }
+    return g;
+}
+
+std::vector<label> generateFaceZone(const PolyMesh& mesh, io::MeshExtras& extras, const io::Dictionary& dict,
+                                    const std::string& caseDir, std::string& type) {
+    GeneratedZone g = generateZone(mesh, extras, "zone", dict, caseDir, "face");
+    if (!g.hasFaces) throw std::runtime_error(dict.path() + ": the zone generator made no face zone");
+    type = g.type;
+    return g.faces;
 }
 
 void applyZoneGenerators(const PolyMesh& mesh, io::MeshExtras& extras, const io::Dictionary& dict,

@@ -177,6 +177,7 @@ int runCreatePatch13(const std::vector<std::string>& argv) {
     const io::WriteOptions wo = control.writeOptions();
     const StartTime s0 = startTimeOf(control, caseDir);
     std::cout << "Create time\n\n";
+    printTimeDefaults(caseDir);
     printOptimisationSwitches(control, "createPatch");
     if (overwriteOpt)
         std::cout << "Deprecated option 'overwrite' specified, this is now the default behaviour\n\n";

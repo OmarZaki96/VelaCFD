@@ -147,13 +147,16 @@ void appendScalarList(std::string& out, const double* v, std::size_t n, int nCom
         return;
     }
     appendLabel(out, static_cast<std::int64_t>(n));
-    const bool inlineList = n <= 10 && nComp == 1;
+    // OpenFOAM writes short ASCII lists on one line: v1912 scalars only,
+    // OpenFOAM 13 every contiguous type (vectors, tensors too).
+    const bool inlineList = n <= 10 && (nComp == 1 || foundationDialect());
     out += inlineList ? "(" : "\n(\n";
     for (std::size_t i = 0; i < n; ++i) {
         if (nComp == 1) {
             if (inlineList && i) out += ' ';
             appendScalar(out, v[i], opts.precision);
         } else {
+            if (inlineList && i) out += ' ';
             out += '(';
             for (std::size_t k = 0; k < nc; ++k) {
                 if (k) out += ' ';

@@ -345,6 +345,13 @@ script = "tests/utilities/create_patch13_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "setFields13"
+title = "setFields on OpenFOAM 13 cases (defaultValues, zone generators, face zones, optional-entry lines) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/set_fields13_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationParForms"
 title = "OpenFOAM 13 file forms, setFields, decomposePar and reconstructPar on a Foundation case against stored OpenFOAM 13 output"
 shard = "utilities"
