@@ -28,7 +28,11 @@ ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion, cons
     if (!combustion) return readChemistryProperties(c, s, phase);
     const io::Dictionary comb = io::readDictionary(cp, c.parseOptions());
     const std::string model = comb.getOrDefault<std::string>("combustionModel", "none");
-    if (model == "none" || !comb.getOrDefault<bool>("active", true)) return s;
+    if (model == "none") return s;
+    if (!comb.getOrDefault<bool>("active", true)) {
+        if (model == "PaSR" || model == "EDC") s.inactiveCombustionModel = model;
+        return s;
+    }
     if (model != "laminar" && model != "PaSR" && model != "EDC" && model != "diffusionMulticomponent")
         io::refuse("combustionModel", cp + ": combustionModel " + model +
                                           " is not supported yet (laminar, PaSR, EDC, diffusionMulticomponent)");

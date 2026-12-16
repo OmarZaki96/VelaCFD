@@ -136,6 +136,9 @@ public:
         // interfacial area concentration kappai transported, d = 6/kappai
         // limited to [dMin, dMax]).
         bool isothermal = false, iate = false, velocityGroup = false;
+        // OpenFOAM Foundation `diameterModel none`: never dispersed (its d
+        // is a placeholder no model reads).
+        bool noDiameter = false;
         // reactingEulerFoam: the isothermal diameter as fluid.correct() left
         // it (the pressure at the start of the outer corrector).
         std::unique_ptr<fv::volScalarField> dStored;
@@ -431,6 +434,7 @@ public:
     };
     const std::vector<MPair>& multiphasePairs() const { return mpairs_; }
     void readMultiphaseModels(const io::Dictionary& pp);
+    void foundationMultiphaseEulerNotices();
     // f1 weights "a in b" (b continuous), f2 "b in a".
     void pairBlending(int model, const MPair& pr, fv::volScalarField& f1, fv::volScalarField& f2) const;
     // phiF_i = sum over the pairs' blended lift and wall-lubrication forces

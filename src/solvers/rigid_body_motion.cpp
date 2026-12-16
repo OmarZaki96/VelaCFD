@@ -658,6 +658,8 @@ void RigidBodyMotion::updatePoints() {
             points[i] = toVec(mv(Rs, vsub(toV(points0[i]), vscale(s, t))));
         }
     }
+    // pointDisplacement's patch conditions are the same for every body.
+    if (!forceBodies_.empty()) bodies_[forceBodies_.front()].mesh.constrain(points);
 }
 
 void RigidBodyMotion::writeState(const std::string& timeDir, const std::string& location) const {

@@ -361,6 +361,46 @@ std::vector<std::pair<double, T>> readTable(io::TokenStream& ts) {
     return out;
 }
 
+// OpenFOAM Foundation's foam table file with `columns (x y)`: each row is
+// a tuple of items (a number or a parenthesised value); x is read from
+// item `x` and the value from item `y`.
+template <class T>
+std::vector<std::pair<double, T>> readTableColumns(io::TokenStream& ts, std::size_t cx, std::size_t cy,
+                                                   const std::string& ctx) {
+    if (!ts.eof() && ts.peek().isLabel()) ts.next();
+    ts.expectPunct('(');
+    std::vector<std::pair<double, T>> out;
+    while (!ts.peek().isPunct(')')) {
+        ts.expectPunct('(');
+        std::vector<io::TokenList> items;
+        while (!ts.peek().isPunct(')')) {
+            io::TokenList item;
+            int depth = 0;
+            do {
+                const io::Token& t = ts.next();
+                if (t.isPunct('(')) ++depth;
+                if (t.isPunct(')')) --depth;
+                item.push_back(t);
+            } while (depth > 0);
+            items.push_back(std::move(item));
+        }
+        ts.expectPunct(')');
+        if (cx >= items.size() || cy >= items.size()) {
+            throw std::runtime_error(ctx + ": table row has " + std::to_string(items.size()) +
+                                     " items, fewer than the columns entry needs");
+        }
+        io::TokenStream xs(items[cx], ctx);
+        double x = 0;
+        io::readValue(xs, x);
+        io::TokenStream ys(items[cy], ctx);
+        T y{};
+        readOne(ys, y);
+        out.emplace_back(x, y);
+    }
+    ts.expectPunct(')');
+    return out;
+}
+
 // OpenFOAM's csvFile: nHeaderLine lines skipped, then one point per line
 // (x from refColumn, the components from componentColumns), split at
 // `separator` (runs of it merged with mergeSeparators); reading stops at
@@ -577,6 +617,18 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
             const io::TokenList toks = io::tokenize(readTextFile(caseFile(coeffs.get<std::string>("file"), owner), ctx),
                                                     coeffs.get<std::string>("file"));
             io::TokenStream ts(toks, ctx);
+            if (coeffs.found("columns")) {
+                // OpenFOAM Foundation: the time and value columns of a tuple file.
+                io::TokenStream cs(coeffs.lookupStream("columns"), ctx);
+                cs.expectPunct('(');
+                std::int64_t cx = 0, cy = 0;
+                io::readValue(cs, cx);
+                io::readValue(cs, cy);
+                cs.expectPunct(')');
+                if (cx < 0 || cy < 0) fail(owner, key, "columns must not be negative");
+                return makeTable<T>(readTableColumns<T>(ts, static_cast<std::size_t>(cx), static_cast<std::size_t>(cy), ctx),
+                                    coeffs, ctx);
+            }
             return makeTable<T>(readTable<T>(ts), coeffs, ctx);
         }
         if (!coeffs.found("values")) fail(owner, key, "table needs a 'values' list");

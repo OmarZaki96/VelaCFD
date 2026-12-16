@@ -223,7 +223,11 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
         if (!(host.rho() && host.mu()))
             io::refuse("functionObjects", type() + " in this compressible solver: no density or viscosity field");
         rhoField_ = true;
-        if (coeffs_ || rhoName_ == "rhoInf") rhoInf_ = dict.get<scalar>("rhoInf");
+        if (coeffs_ || rhoName_ == "rhoInf") {
+            rhoInf_ = dict.get<scalar>("rhoInf");
+        } else if (const io::Entry* e = dict.findEntry("rhoInf")) {
+            e->markUsed();  // v1912 reads rhoInf only with rho rhoInf
+        }
     } else if (host.mixtureForceDensity()) {
         // OpenFOAM v1912 forces in interFoam: p is in Pa (rho(p) = 1), the
         // viscous stress is rho()*devReff of the incompressible mixture
@@ -232,7 +236,11 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
         if (rhoName_ != "rho" && rhoName_ != "rhoInf")
             throw std::runtime_error("function object " + name_ + ": rho " + rhoName_ +
                                      ": interFoam has no such density field (rho or rhoInf)");
-        if (coeffs_ || rhoName_ == "rhoInf") rhoInf_ = dict.get<scalar>("rhoInf");
+        if (coeffs_ || rhoName_ == "rhoInf") {
+            rhoInf_ = dict.get<scalar>("rhoInf");
+        } else if (const io::Entry* e = dict.findEntry("rhoInf")) {
+            e->markUsed();  // v1912 reads rhoInf only with rho rhoInf (DTCHull sets it anyway)
+        }
     } else {
         if (rhoName_ != "rhoInf") {
             throw std::runtime_error("function object " + name_ + ": rho " + rhoName_ +

@@ -3,12 +3,14 @@
 #include "vela/io/case.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <sstream>
 
@@ -413,6 +415,22 @@ TimeDir startTimeDir(const std::string& caseDir, const ControlDict& c) {
 const TokenList& schemeFor(const Dictionary& fvSchemes, const std::string& section, const std::string& term) {
     const Dictionary& s = fvSchemes.subDict(section);
     if (const Entry* e = s.findEntry(term); e && e->isStream()) return e->stream();
+    // OpenFOAM Foundation: then the name without its group (phase) names,
+    // div(alphaRhoPhi.air,U.air) -> div(alphaRhoPhi,U) (a '.' and the
+    // letters and digits after it are dropped).
+    if (foundationDialect() && term.find('.') != std::string::npos) {
+        std::string f;
+        bool group = false;
+        for (const char c : term) {
+            if (c == '.')
+                group = true;
+            else if (!group || !std::isalnum(static_cast<unsigned char>(c))) {
+                group = false;
+                f += c;
+            }
+        }
+        if (const Entry* e = s.findEntry(f); e && e->isStream()) return e->stream();
+    }
     if (const Entry* e = s.findEntry("default"); e && e->isStream()) {
         const TokenList& t = e->stream();
         if (!(t.size() == 1 && t[0].isWord("none"))) return t;
@@ -730,6 +748,20 @@ void Case::reloadSystem() {
         }
     }
     if (foundationDialect()) {
+        // OpenFOAM 13's mesh-flux correction after stitching non-conformal
+        // couples: VelaCFD runs those as cyclicAMI (approximated), so it has
+        // nothing to correct.
+        if (const Dictionary* a = fvSolution_.findDict("PIMPLE"))
+            if (const Entry* e = a->findEntry("correctMeshPhi")) e->markUsed();
+        // OpenFOAM Foundation's name for v1912's turbOnFinalIterOnly
+        // (OpenFOAM 13 reads either).
+        for (const char* algo : {"PIMPLE", "SIMPLE"}) {
+            Dictionary* a = fvSolution_.findDict(algo);
+            const Entry* tcf = a ? a->findEntry("transportCorrectionFinal") : nullptr;
+            if (!tcf || !tcf->isStream() || a->found("turbOnFinalIterOnly")) continue;
+            tcf->markUsed();
+            a->set("turbOnFinalIterOnly", tcf->stream());
+        }
         // compressibleVoF reads the Foundation alpha controls and
         // interfaceCompression scheme itself (its own MULES and compression).
         if (control_.dict.getOrDefault<std::string>("solver", "") != "compressibleVoF")
@@ -789,7 +821,27 @@ void Case::reloadSystem() {
     // ... and limit the pressure through an fvConstraint (limitPressure).
     if (foundationDialect()) {
         const FoundationOptions fo = foundationFvOptions(dir_, region_);
-        const char* algo = fvSolution_.findDict("SIMPLE") ? "SIMPLE" : "PIMPLE";
+        // The algorithm of the run: with both dictionaries (OpenFOAM 13
+        // tutorials keep a SIMPLE one in transient cases) a steadyState
+        // default ddt scheme picks SIMPLE.
+        const bool hasSimple = fvSolution_.found("SIMPLE"), hasPimple = fvSolution_.found("PIMPLE");
+        bool steady = hasSimple && !hasPimple;
+        if (hasSimple && hasPimple) {
+            const Dictionary* ddt = fvSchemes_.findDict("ddtSchemes");
+            const Entry* d = ddt ? ddt->findEntry("default", false, false) : nullptr;
+            steady = d && d->isStream() && !d->stream().empty() && d->stream()[0].isWord("steadyState");
+        }
+        const char* algo = steady ? "SIMPLE" : "PIMPLE";
+        // OpenFOAM 13 reads only the dictionary of its algorithm.
+        if (hasSimple && hasPimple) {
+            const std::function<void(const Dictionary&)> touch = [&](const Dictionary& d) {
+                for (const Entry* e : d.entries()) {
+                    e->markUsed();
+                    if (e->isDict()) touch(e->dict());
+                }
+            };
+            touch(fvSolution_.subDict(steady ? "PIMPLE" : "SIMPLE"));
+        }
         for (const auto& [k, v] : fo.pressureControls) fvSolution_.subDictOrAdd(algo).setText(k, v);
     }
     notices().watch(fvSchemes_, schemes, fvSchemesRules);

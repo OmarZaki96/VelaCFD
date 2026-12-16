@@ -299,7 +299,9 @@ io::FieldData surfaceFieldData(const fv::FvContext& ctx, const std::string& name
         const Patch& p = patches[i];
         io::PatchFieldData pd;
         pd.name = p.name;
-        pd.type = isConstraint(p.type) ? p.type : "calculated";
+        // v1912 has no cyclicPeriodicAMI face-field type: its patches take
+        // cyclicAMI (as the volume fields).
+        pd.type = p.type == "cyclicPeriodicAMI" ? "cyclicAMI" : isConstraint(p.type) ? p.type : "calculated";
         pd.hasValue = p.type != "empty";
         pd.valueUniform = false;
         if (pd.hasValue) {

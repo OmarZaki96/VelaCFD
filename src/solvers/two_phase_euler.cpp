@@ -133,6 +133,7 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
         return nullptr;
     });
     if (faceMomentum_) refuseFaceMomentum();
+    if (io::foundationDialect() && reacting_) foundationMultiphaseEulerNotices();
     if (lts_) {
         // createRDeltaT.H: rDeltaT (1, extrapolatedCalculated) registered for
         // the localEuler time derivatives.
@@ -209,11 +210,35 @@ TwoPhaseEulerSolver::~TwoPhaseEulerSolver() {
     if (pStatic_) ctx_->registry().remove("p");
 }
 
+void TwoPhaseEulerSolver::foundationMultiphaseEulerNotices() {
+    // OpenFOAM Foundation's multiphaseEuler module solves the phase momenta
+    // with its own implicit coupling (dragCorrection, VmDdtCorrection);
+    // VelaCFD runs v1912 reactingMultiphaseEulerFoam's algorithm.
+    const std::string fs = case_.fvSolution().sourceName();
+    io::notices().approximated(fs, algorithm_,
+                               "OpenFOAM Foundation multiphaseEuler runs as v1912 reactingMultiphaseEulerFoam (its "
+                               "pressure-velocity coupling, drag and virtual-mass treatment); results differ from "
+                               "OpenFOAM 13");
+    if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_))
+        for (const char* k : {"dragCorrection", "VmDdtCorrection"})
+            if (const io::Entry* e = d->findEntry(k)) e->markUsed();
+    // Unread in OpenFOAM 13 too: maxAlphaCo (multiphaseEuler adjusts the time
+    // step on the Courant number only) and the energy solvers of isothermal
+    // phases.
+    (void)case_.control().dict.findEntry("maxAlphaCo");
+    bool allIsothermal = true;
+    for (const Phase& ph : phases_) allIsothermal = allIsothermal && ph.isothermalPhase;
+    if (const io::Dictionary* sv = case_.fvSolution().findDict("solvers"); sv && allIsothermal)
+        for (const Phase& ph : phases_)
+            if (const io::Entry* e = sv->findEntry("e." + ph.name); e && e->isDict())
+                for (const io::Entry* x : e->dict().entries()) x->markUsed();
+}
+
 void TwoPhaseEulerSolver::readPhaseProperties() {
     const std::string file = case_.constantDir() + "/phaseProperties";
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
     static thread_local io::Dictionary pp;  // kept alive for the unread-keyword scan
-    pp = io::readDictionary(file, case_.parseOptions());
+    pp = io::readFoundationPhaseProperties(case_.constantDir(), case_.parseOptions());
     io::notices().watch(pp, file, {});
     // reactingTwoPhaseEulerFoam's phaseProperties name the phase system.
     if (pp.findEntry("type")) {
@@ -267,7 +292,20 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
     } else if (names.size() != 2) {
         throw std::runtime_error(file + ": phases must name two phases");
     }
-    pMin_ = entryValue(pp, "pMin");
+    if (io::foundationDialect() && !pp.found("pMin")) {
+        // OpenFOAM Foundation: a limitPressure fvConstraint (its `min`, in
+        // the PIMPLE controls after translation), else no lower limit.
+        pMin_ = -std::numeric_limits<scalar>::max();
+        if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_)) {
+            if (d->found("pMinFactor") || d->found("pMaxFactor") || d->found("pMax"))
+                io::refuse("foundationDialect", d->sourceName() +
+                                                    ": limitPressure in a multiphaseEuler case is supported with "
+                                                    "`min` only");
+            if (d->found("pMin")) pMin_ = static_cast<scalar>(d->get<double>("pMin"));
+        }
+    } else {
+        pMin_ = entryValue(pp, "pMin");
+    }
     for (std::size_t i = 0; i < names.size(); ++i) {
         phases_[i].name = names[i];
         const io::Dictionary* d = pp.findDict(names[i]);
@@ -515,7 +553,10 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
     ph.residualAlpha = entryValue(d, "residualAlpha");
     ph.alphaMax = d.findEntry("alphaMax") ? entryValue(d, "alphaMax") : scalar(1);
     const std::string dm = d.get<std::string>("diameterModel");
-    if (dm == "constant") {
+    if (dm == "none" && io::foundationDialect()) {
+        ph.noDiameter = true;
+        ph.d = 1;
+    } else if (dm == "constant") {
         const io::Dictionary* c = d.findDict("constantCoeffs");
         if (!c) throw std::runtime_error(d.sourceName() + ": " + ph.name + ": constantCoeffs not found");
         ph.d = entryValue(*c, "d");
@@ -1236,8 +1277,10 @@ void TwoPhaseEulerSolver::initFields() {
 void TwoPhaseEulerSolver::readAlphaSettings() {
     const std::string an = phases_[0].alpha->name();
     const io::Dictionary& ad = io::solverDict(case_.fvSolution(), an);
-    nAlphaSubCycles_ = ad.get<label>("nAlphaSubCycles");
-    nAlphaCorr_ = ad.get<label>("nAlphaCorr");
+    // OpenFOAM Foundation: both optional (1).
+    const bool foundation = io::foundationDialect();
+    nAlphaSubCycles_ = foundation ? ad.getOrDefault<label>("nAlphaSubCycles", 1) : ad.get<label>("nAlphaSubCycles");
+    nAlphaCorr_ = foundation ? ad.getOrDefault<label>("nAlphaCorr", 1) : ad.get<label>("nAlphaCorr");
     if (nAlphaSubCycles_ < 1) throw std::runtime_error(ad.sourceName() + ": nAlphaSubCycles must be at least 1");
     implicitPhasePressure_ = ad.getOrDefault<bool>("implicitPhasePressure", false);
     // reactingEulerFoam reads the switch from each phase's fraction solver
@@ -2799,7 +2842,9 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
     if (dynamic_cast<const models::KineticTheory*>(ph.turbulence.get())) {
         kineticTheoryStress(i, *M);
     } else if (!dynamic_cast<const models::PhasePressure*>(ph.turbulence.get())) {
-        const std::string gname = "((" + ph.alpha->name() + "*thermo:rho." + ph.name + ")*nuEff." + ph.name + ")";
+        // (OpenFOAM Foundation names the phase density rho.<phase>.)
+        const std::string gname = "((" + ph.alpha->name() + (io::foundationDialect() ? "*rho." : "*thermo:rho.") +
+                                  ph.name + ")*nuEff." + ph.name + ")";
         (void)schemes_.div("div((" + gname + "*dev2(T(grad(" + un + ")))))");
         fv::volScalarField gamma = calculated(ctx, gname);
         {

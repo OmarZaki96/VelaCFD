@@ -73,6 +73,11 @@ public:
     bool quoted() const { return quoted_ || isPattern(); }
     void setQuoted(bool q) { quoted_ = q; }
 
+    // Whether an #include directive of the file brought the entry in
+    // (unread such entries are usually variable sets for the file).
+    bool included() const { return included_; }
+    void setIncluded(bool i) { included_ = i; }
+
 private:
     friend class Dictionary;
     std::string keyword_;
@@ -81,6 +86,7 @@ private:
     std::unique_ptr<Dictionary> dict_;
     int line_ = 0;
     bool quoted_ = false;
+    bool included_ = false;
     std::shared_ptr<unsigned char> used_ = std::make_shared<unsigned char>(0);
 };
 
