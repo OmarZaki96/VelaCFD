@@ -9,6 +9,7 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
+#include "vela/io/case.hpp"
 
 namespace vela::solvers {
 
@@ -169,7 +170,8 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
         // Gradient set by the solver (fixedFluxPressure) is written back.
         if (pd.type == "fixedFluxPressure" || pd.type == "fixedFluxExtrapolatedPressure" ||
             pd.type == "constantAlphaContactAngle" || pd.type == "timeVaryingAlphaContactAngle" ||
-            pd.type == "dynamicAlphaContactAngle" || pd.type == "freeSurfaceVelocity") {
+            pd.type == "dynamicAlphaContactAngle" || pd.type == "freeSurfaceVelocity" ||
+            (pd.type == "contactAngle" && io::foundationDialect())) {
             if (const auto* m = dynamic_cast<const fv::MixedPatchField<T>*>(&pf)) {
                 const auto g = m->refGrad().toHost();
                 std::vector<double> gd;

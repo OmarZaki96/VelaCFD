@@ -8,6 +8,7 @@
 // for rho, and OpenFOAM's pressure limits. Every field operation is a device
 // kernel; the floating-point operations follow OpenFOAM's order so that
 // results agree to round-off.
+#include "vela/io/case.hpp"
 #include "vela/solvers/compressible.hpp"
 
 #include <algorithm>
@@ -2139,6 +2140,7 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
     scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
     const label nInt = mv.nInternalFaces;
     const scalar fixedCoeff = schemes_.ddt("ddt(rho,U)").ddtPhiCoeff;  // backward <coeff>
+    const scalar small = scalar(io::openfoamSmall());
     // No correction on cyclicAMI faces either (ddtCouplingCoeff).
     const scalar* gmask = ddtCorrGhostMask();
     const label nPolyIn = mesh_->nPolyInternalFaces();
@@ -2149,7 +2151,7 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
             const scalar phiCorr = p0[f] - dot(Sf, r0f[f]);
             scalar coeff = f >= nInt         ? scalar(0)
                            : fixedCoeff >= 0 ? fixedCoeff
-                                             : scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + kSmall), scalar(1));
+                                             : scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + small), scalar(1));
             if (gmask && f < nInt && f >= nPolyIn) coeff *= gmask[f - nPolyIn];
             scalar corr;
             if (cnPhi)
@@ -3911,14 +3913,17 @@ void RhoPimpleAdiabaticSolver::addDdtCorrPhiByRho(const fv::surfaceScalarField& 
         parallel_for(nc, VELA_LAMBDA(label c) { xc[c] = bw ? c0 * u0[c] - c00 * u00[c] : u0[c]; });
         parallel_for(nb, VELA_LAMBDA(label b) { xb[b] = bw ? c0 * u0b[b] - c00 * u00b[b] : u0b[b]; });
     }
-    // No coupling on the patches where U fixes the value.
+    // No coupling on the patches where U fixes the value (OpenFOAM 13: on
+    // every non-coupled patch).
+    const bool foundation = io::foundationDialect();
+    const scalar small = scalar(io::openfoamSmall());
     Array<scalar> fixMask(nb);
     {
         scalar* fm = fixMask.data();
         parallel_for(nb, VELA_LAMBDA(label b) { fm[b] = 1; });
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
-            if (!pf.fixesValue()) continue;
+            if (foundation ? pf.coupled() : !pf.fixesValue()) continue;
             const label b0 = pf.boundaryStart();
             parallel_for(pf.size(), VELA_LAMBDA(label q) { fm[b0 + q] = 0; });
         }
@@ -3951,7 +3956,7 @@ void RhoPimpleAdiabaticSolver::addDdtCorrPhiByRho(const fv::surfaceScalarField& 
             scalar coeff = fixedCoeff;
             if (coeff < 0) {
                 const scalar phiCorr = p0[f] - dot(Sf, u0f);
-                coeff = scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + kSmall), scalar(1));
+                coeff = scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + small), scalar(1));
             }
             if (f >= nInt) coeff = fm[f - nInt] > 0 ? coeff : scalar(0);
             const scalar d = bw ? (c0 * p0[f] - c00 * p00[f]) - dot(Sf, xf) : p0[f] - dot(Sf, xf);

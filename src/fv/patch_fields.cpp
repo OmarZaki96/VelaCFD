@@ -638,6 +638,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "calculated",
             "extrapolatedCalculated",
             "noSlip",
+            "MRFnoSlip (OpenFOAM Foundation)",
             "movingWallVelocity",
             "rotatingWallVelocity",
             "translatingWallVelocity",
@@ -764,6 +765,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "constantAlphaContactAngle",
             "timeVaryingAlphaContactAngle",
             "dynamicAlphaContactAngle",
+            "contactAngle (OpenFOAM Foundation, constant theta0)",
             "alphaContactAngle (multiphaseInterFoam)",
             "turbulentIntensityKineticEnergyInlet",
             "turbulentMixingLengthDissipationRateInlet",
@@ -985,7 +987,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             wrongRank<T>(t, p, "scalar or vector");
         }
     }
-    if (t == "noSlip") {
+    // OpenFOAM Foundation's MRFnoSlip: zero relative velocity, the MRF
+    // zone's rotation on its faces (as v1912's MRF correctBoundaryVelocity
+    // sets on fixed-value walls of the zone).
+    if (t == "noSlip" || (t == "MRFnoSlip" && io::foundationDialect())) {
         spec.value = {FieldTraits<T>::uniform(0)};
         return std::make_unique<M>(ctx, patchi, K::fixedValue, spec);
     }
@@ -1265,6 +1270,11 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "JohnsonJacksonParticleTheta")
             return std::make_unique<JohnsonJacksonParticleThetaPatchField>(ctx, patchi, spec);
         if (t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle")
+            return std::make_unique<AlphaContactAnglePatchField>(ctx, patchi, spec);
+        // OpenFOAM Foundation's contactAngle with an inline theta0 (its
+        // constant contactAngleModel) is v1912's constantAlphaContactAngle.
+        if (t == "contactAngle" && io::foundationDialect() && spec.dict && !spec.dict->isDict("contactAngle") &&
+            spec.dict->found("theta0"))
             return std::make_unique<AlphaContactAnglePatchField>(ctx, patchi, spec);
         // multiphaseInterFoam's alphaContactAngle: zero gradient for the
         // phase fraction; the angles (thetaProperties) turn the interface

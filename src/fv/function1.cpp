@@ -464,6 +464,16 @@ std::vector<std::pair<T, T>> readPolynomial(io::TokenStream& ts) {
     if (!ts.eof() && ts.peek().isLabel()) ts.next();
     ts.expectPunct('(');
     std::vector<std::pair<T, T>> out;
+    if (ts.peek().isNumber()) {
+        // OpenFOAM Foundation: the coefficients of x^0, x^1, ... (scalars).
+        for (int i = 0; !ts.peek().isPunct(')'); ++i) {
+            T c{};
+            readOne(ts, c);
+            out.emplace_back(c, FieldTraits<T>::uniform(static_cast<scalar>(i)));
+        }
+        ts.expectPunct(')');
+        return out;
+    }
     while (!ts.peek().isPunct(')')) {
         ts.expectPunct('(');
         T c{}, e{};
