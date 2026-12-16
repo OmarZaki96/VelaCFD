@@ -769,7 +769,7 @@ name = "propellerAMI"
 title = "cyclicAMI on a snapped mesh (pimpleFoam/RAS/propeller: AMIWeights, rotating steps) against OpenFOAM"
 shard = "compressible-2"
 script = "tests/solvers/propeller_ami_validation.sh"
-estimate = 120
+estimate = 40
 
 [[gate]]
 name = "internalValueBC"
