@@ -1594,6 +1594,15 @@ file, as foamPostProcess without `-solver` does. A field-expression
 function (`mag`, `components`, ...) whose field is missing at a time warns
 and fails there, as OpenFOAM 13 does.
 
+Functions are looked up as `system/<name>`, else as OpenFOAM 13's own
+configurations `graphUniform`, `graphCell`, `graphFace`, `graphCellFace`
+(arguments `start`, `end`, `axis`, `nPoints`, `fields`) and
+`patchFlowRate` (`patch`); `name=` names the function, otherwise it is
+named after the call (`type(args)`), as OpenFOAM 13 does. Function files go
+under the first selected time. `surfaceFieldValue` with `patch <name>`
+writes OpenFOAM 13's log and file header (operations sum, sumMag, average,
+areaAverage, areaIntegrate, min and max; weight fields are refused).
+
 The `sets` function object is OpenFOAM 13's: `lineUniform`, `lineFace`,
 `lineCell` and `lineCellFace` sets (the older names `uniform`, `face`,
 `midPoint` and `midPointAndFace` are errors in OpenFOAM 13), tracked through
@@ -1614,9 +1623,10 @@ Validated by `tests/utilities/foam_post_process_validation.sh` (gate
 symmTensor fields at two times, every set type, axis and interpolation,
 lines starting on and outside the boundary and a missing field, against
 stored OpenFOAM 13 output (files and logs identical); a must-fail control
-changes a line's point count. OpenFOAM 13's plateHole tutorial
-(`foamPostProcess -func graphUniform`) gives identical files and log at
-every time.
+changes a line's point count. OpenFOAM 13 tutorials give identical files
+and logs: plateHole (`-func graphUniform`, every time), shockTube
+(`-func sample`), diffuserIntake (`graphFace(...)`) and roomResidenceTime
+(`patchFlowRate(...)`).
 
 ## surfaceCheck
 

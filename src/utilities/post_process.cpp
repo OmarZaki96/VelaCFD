@@ -69,10 +69,21 @@ std::string stripSpace(const std::string& s) {
     return out;
 }
 
+std::string trimSpace(const std::string& s) {
+    const auto b = s.find_first_not_of(" \t\n");
+    if (b == std::string::npos) return "";
+    const auto e = s.find_last_not_of(" \t\n");
+    return s.substr(b, e - b + 1);
+}
+
 FuncCall parseFunc(const std::string& spec) {
     FuncCall f;
     f.spec = stripSpace(spec);
-    const std::string& s = f.spec;
+    // Arguments keep their inner spaces ("start=(0 0 0)").
+    std::string s;
+    for (char c : spec)
+        if (c != '"' && c != '\'') s += c;
+    s = trimSpace(s);
     f.name = s;
     int level = 0;
     std::size_t start = 0;
@@ -82,13 +93,13 @@ FuncCall parseFunc(const std::string& spec) {
         const char c = s[i];
         if (c == '(') {
             if (level == 0) {
-                f.name = s.substr(start, i - start);
+                f.name = stripSpace(s.substr(start, i - start));
                 start = i + 1;
             }
             ++level;
         } else if (c == ',' || c == ')') {
             if (level == 1) {
-                const std::string item = s.substr(start, i - start);
+                const std::string item = trimSpace(s.substr(start, i - start));
                 if (named) {
                     f.named.emplace_back(argName, item);
                     named = false;
@@ -101,14 +112,77 @@ FuncCall parseFunc(const std::string& spec) {
                 if (level == 1) break;
                 --level;
             }
-        } else if (c == '=') {
-            argName = s.substr(start, i - start);
+        } else if (c == '=' && level == 1) {
+            argName = stripSpace(s.substr(start, i - start));
             start = i + 1;
             named = true;
         }
     }
+    if (f.name == f.spec) f.name = stripSpace(s);
     if (f.name.empty()) throw std::runtime_error("-func: no function name in '" + spec + "'");
     return f;
+}
+
+// OpenFOAM 13's function configurations (etc/caseDicts/functions) that
+// foamPostProcess finds by name, as dictionaries with their arguments set
+// (`name`/`funcName` and the field arguments are handled by the caller).
+// Empty when the name is not one of them.
+std::string foundationFuncDictionary(const FuncCall& call) {
+    auto arg = [&](const std::string& key) -> std::string {
+        for (const auto& [k, v] : call.named)
+            if (k == key) return v;
+        return "";
+    };
+    auto need = [&](const std::string& key) {
+        const std::string v = arg(key);
+        if (v.empty()) io::refuse("foamPostProcess", "-func " + call.name + ": essential value for keyword '" + key +
+                                                       "' not set (OpenFOAM 13 stops there)");
+        return v;
+    };
+    static const std::map<std::string, std::string> graphs = {{"graphUniform", "lineUniform"},
+                                                              {"graphCell", "lineCell"},
+                                                              {"graphFace", "lineFace"},
+                                                              {"graphCellFace", "lineCellFace"}};
+    if (auto g = graphs.find(call.name); g != graphs.end()) {
+        std::string line = "type " + g->second + "; axis " + need("axis") + "; start " + need("start") +
+                           "; end " + need("end") + ";";
+        if (g->second == "lineUniform") line += " nPoints " + need("nPoints") + ";";
+        return "type sets; libs (\"libsampling.so\"); writeControl writeTime; interpolationScheme cellPoint; "
+               "setFormat raw; sets { line { " +
+               line + " } }";
+    }
+    if (call.name == "patchFlowRate") {
+        return "type surfaceFieldValue; libs (\"libfieldFunctionObjects.so\"); writeControl timeStep; "
+               "writeInterval 1; writeFields false; patch " +
+               need("patch") + "; fields (phi); operation sum;";
+    }
+    return "";
+}
+
+// OpenFOAM 13's entry name of a -func call: its `name`/`funcName`
+// argument, else "type(args,key=value,...)" without the characters a word
+// may not hold.
+std::string foundationEntryName(const FuncCall& call) {
+    for (const auto& [k, v] : call.named)
+        if (k == "name" || k == "funcName") return trimSpace(v);
+    if (call.args.empty() && call.named.empty() && call.spec.find('(') == std::string::npos) return call.name;
+    std::string e = call.name + "(";
+    bool first = true;
+    for (const std::string& a : call.args) {
+        e += (first ? "" : ",") + a;
+        first = false;
+    }
+    for (const auto& [k, v] : call.named) {
+        e += (first ? "" : ",") + k + "=" + v;
+        first = false;
+    }
+    e += ")";
+    std::string out;
+    for (char c : e)
+        if (!std::isspace(static_cast<unsigned char>(c)) && c != '"' && c != '\'' && c != ';' && c != '/' &&
+            c != '{' && c != '}')
+            out += c;
+    return out;
 }
 
 // "(a b "c(d)")" -> {a, b, c(d)}: words at parenthesis depth 1.
@@ -577,6 +651,8 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
             std::string fileStart = io::timeName(control.startTime, control);
             if (control.startFrom == "latestTime" && !all.empty()) fileStart = all.back().name;
             if (control.startFrom == "firstTime" && !all.empty()) fileStart = all.front().name;
+            // (OpenFOAM 13 makes the functions at the first selected time.)
+            if (foundation) fileStart = times.front().name;
             host.setStart(times.front().name, times.front().value, fileStart);
         }
 
@@ -596,6 +672,9 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
                 const io::Dictionary* sub = file.findDict(call.name);
                 fd.merge(sub ? *sub : file);
                 fd.remove("FoamFile");
+            } else if (const std::string text13 = foundation ? foundationFuncDictionary(call) : std::string();
+                       !text13.empty()) {
+                fd.merge(io::parseDictionary(text13, "-func " + call.name));
             } else {
                 const std::string text = functionObjects::funcSpecDictionary(spec);
                 io::Dictionary parsed = io::parseDictionary(text, "-func");
@@ -605,6 +684,12 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
                 if (call.args.empty()) {
                     for (const std::string& f : builtinFields(call.name)) required.push_back(makeFilter(f));
                 }
+            }
+            if (foundation) {
+                // OpenFOAM 13 sets the named arguments first (`fields=(...)`
+                // is a field argument too); `name` names the function.
+                for (const auto& [k, v] : call.named)
+                    if (k != "name" && k != "funcName") fd.setText(k, v);
             }
             if (call.args.size() == 1) {
                 fd.setText("field", call.args[0]);
@@ -623,7 +708,8 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
                 for (const std::string& f : fd.get<std::vector<std::string>>("fields"))
                     required.push_back(makeFilter(f));
             }
-            for (const auto& [k, v] : call.named) fd.setText(k, v);
+            if (!foundation)
+                for (const auto& [k, v] : call.named) fd.setText(k, v);
             if (!fd.found("type")) throw std::runtime_error("function " + call.spec + ": missing type");
             const std::string type = fd.get<std::string>("type");
             if (type == "ddt" || type == "ddt2")
@@ -631,8 +717,8 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
             if (std::find(known.begin(), known.end(), type) == known.end())
                 io::refuse(kTool, "function object type " + type + " (" + call.spec + ") is not implemented");
             singleType = type;
-            singleName = call.spec;
-            functions.set(call.spec, std::move(fd), io::Dictionary::MergeMode::Merge);
+            singleName = foundation ? foundationEntryName(call) : call.spec;
+            functions.set(singleName, std::move(fd), io::Dictionary::MergeMode::Merge);
         }
 
         // The selected fields of a time directory, by class in OpenFOAM's

@@ -372,6 +372,7 @@ private:
     bool disabled_ = false;
     label patch_ = -1;              // -1: faceZone or sampledSurface
     bool sampled_ = false;          // sampledSurface (cuttingPlane)
+    bool of13_ = false;             // OpenFOAM 13 form (`patch <name>`): its log and file header
     std::vector<label> cutCells_;   // sampledSurface: cell of each triangle
     std::string region_;            // "patch <name>", "faceZone <name>", ...
     std::vector<label> zoneFaces_;  // faceZone: FvMesh faces

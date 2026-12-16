@@ -967,6 +967,17 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
     if (regionType == "patch") {
         patch_ = selectPatches({regionName}).front();
         region_ = "patch " + host.context().patches()[static_cast<std::size_t>(patch_)].name;
+        of13_ = !foundationRegion.empty();
+        if (of13_) {
+            static const std::vector<std::string> ops13 = {"sum",     "sumMag", "average", "areaAverage",
+                                                           "areaIntegrate", "min", "max"};
+            if (std::find(ops13.begin(), ops13.end(), operation_) == ops13.end())
+                io::refuse("surfaceFieldValue",
+                           "OpenFOAM 13 operation " + operation_ +
+                               " (sum, sumMag, average, areaAverage, areaIntegrate, min and max are supported)");
+            for (const char* k : {"weightField", "weightFields", "scaleFactor"})
+                if (dict.found(k)) io::refuse("surfaceFieldValue", std::string("OpenFOAM 13 ") + k);
+        }
     } else {
         region_ = regionType + " " + regionName;
     }
@@ -1112,6 +1123,13 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         return;
     }
     setPatchFaces();
+    if (of13_) {
+        // OpenFOAM 13 reports the selection when it reads the dictionary.
+        host.log() << "surfaceFieldValue " << name_ << " read:\n    number of faces = " << nFaces_ << "\n";
+        if (nFaces_) host.log() << "    area = " << host.num(area_) << "\n";
+        host.log() << "    operation = " << operation_ << "\n\n";
+        return;
+    }
     if (log_) {
         host.log() << "surfaceFieldValue " << name_ << ":\n    operation     = " << operation_ << "\n";
         if (!weightField_.empty()) host.log() << "    weight field  = " << weightField_ << "\n";
@@ -1223,6 +1241,7 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
 
 void SurfaceFieldValue::write() {
     if (disabled_ || operation_ == "none") return;
+    if (of13_ && nFaces_ == 0) return;  // (OpenFOAM 13 writes nothing then)
     const std::size_t nf = magSf_.size();
     std::ostream& log = host_.log();
     DatFile& file = this->file("surfaceFieldValue");
@@ -1353,6 +1372,15 @@ void SurfaceFieldValue::write() {
         for (double& v : o.v) v *= scaleFactor_;
         outs.push_back(o);
     }
+    if (!headerWritten_ && of13_) {
+        file.headerValue("Selection", "patch(" + region_.substr(region_.find(' ') + 1) + ")");
+        file.headerValue("Faces", std::to_string(nFaces_));
+        file.headerValue("Area", file.fmt(area_));
+        std::vector<std::string> cols;
+        for (const auto& o : outs) cols.push_back(o.column);
+        file.columnsUnpadded(cols);
+        headerWritten_ = true;
+    }
     if (!headerWritten_) {
         // OpenFOAM v1912 indents the value by precision - 8 spaces (4 at the
         // default 12), whatever the region type.
@@ -1367,7 +1395,9 @@ void SurfaceFieldValue::write() {
         file.columnsUnpadded(cols);
         headerWritten_ = true;
     }
-    if (log_) {
+    if (of13_) {
+        log << "surfaceFieldValue " << name_ << " write:\n";
+    } else if (log_) {
         log << "surfaceFieldValue " << name_ << " write:\n    total faces   = " << nFaces_
             << "\n    total area    = " << host_.num(area_) << "\n\n";
     }
