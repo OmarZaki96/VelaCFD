@@ -161,20 +161,11 @@ the halo exchange). Volume fields store `nCells + nGhosts` values;
 `VolField::updateGhosts()` refreshes the ghosts and every fvc/fvm operator
 calls it first, so ghosts never lag the owned values.
 
-`cyclicAMI` weights are computed once on the host when the mesh is built,
-as OpenFOAM v1912's `faceAreaWeightAMI` does, with the owner patch (the
-lower index) as the source: both sides' faces are split into triangles as
-`face::triangles` splits them, each source triangle is clipped by the prism
-of each target triangle along the normalised sum of the two faces' normals
-(`faceAreaIntersect`, its 1e-6 plane tolerance included) and the clipped
-area is measured on the source triangle. The pairs are found by v1912's
-advancing front (its seeds, an edge neighbour joining the front only within
-89 degrees of the face it is reached from, and the restart of source faces
-covered less than half, which keeps their first partial overlaps too, so
-their sums can exceed 1); overlaps below 1e-6 of the source face (the sum
-of its triangles' areas) are dropped and the rest are normalised to sum to
-1 (conformal). The periodic and ACMI forms use the same face intersection
-with overlap candidates from a bounding-box search. The patch weights and
+`cyclicAMI` weights are computed once on the host when the mesh is built:
+each face is overlapped, in its own plane, with the transformed faces of
+the neighbour patch (convex polygon clipping of fan triangles), overlaps
+below 1e-6 of the face area are dropped and the rest are normalised to sum
+to 1 (OpenFOAM's `faceAreaWeightAMI`, conformal). The patch weights and
 delta then use the AMI-interpolated neighbour deltas (OpenFOAM
 `cyclicAMIFvPatch`). `lowWeightCorrection` is honoured; a face with no
 overlap at all stops the run.
