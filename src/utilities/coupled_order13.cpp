@@ -60,7 +60,7 @@ Vec3 faceArea13(const std::vector<Vec3>& pts, const std::vector<label>& f) {
     Vec3 avg{0, 0, 0};
     for (std::size_t i = 0; i < n; ++i) avg = avg + P(i);
     const double dn = static_cast<double>(n);
-    avg = Vec3{avg.x / dn, avg.y / dn, avg.z / dn};
+    avg = Vec3{static_cast<scalar>(avg.x / dn), static_cast<scalar>(avg.y / dn), static_cast<scalar>(avg.z / dn)};
     Vec3 sumA{0, 0, 0};
     for (std::size_t i = 0; i < n; ++i) sumA = sumA + cross(P((i + 1) % n) - P(i), avg - P(i));
     return (1.0 / 2.0) * sumA;
@@ -191,7 +191,8 @@ void order13(const std::vector<Vec3>& pts, const FaceVerts& own, const FaceVerts
                     const std::size_t src = (i + k - (p + 1) % k) % k;  // index into reversed list
                     const label v = f[k - 1 - src];
                     const Vec3& o = pts[static_cast<std::size_t>(of[i])];
-                    const Vec3 d = pts[static_cast<std::size_t>(v)] - (nbrTransform ? nbrTransform->transformPosition(o) : o);
+                    const Vec3 d =
+                        pts[static_cast<std::size_t>(v)] - (nbrTransform ? nbrTransform->transformPosition(o) : o);
                     sum += dot(d, d);
                 }
                 if (sum < best) {
@@ -205,7 +206,6 @@ void order13(const std::vector<Vec3>& pts, const FaceVerts& own, const FaceVerts
     }
 }
 
-
 // ------------------------------------------------------------ transforms
 
 namespace {
@@ -215,13 +215,16 @@ const double kRootSmall = std::sqrt(std::numeric_limits<double>::epsilon());
 
 Vec3 normalised(const Vec3& v) {
     const double m = mag(v);
-    return m > 0 ? Vec3{v.x / m, v.y / m, v.z / m} : Vec3{0, 0, 0};
+    return m > 0 ? Vec3{static_cast<scalar>(v.x / m), static_cast<scalar>(v.y / m), static_cast<scalar>(v.z / m)}
+                 : Vec3{0, 0, 0};
 }
 
 struct T3 {
     double xx, xy, xz, yx, yy, yz, zx, zy, zz;
     Vec3 dot(const Vec3& v) const {
-        return {xx * v.x + xy * v.y + xz * v.z, yx * v.x + yy * v.y + yz * v.z, zx * v.x + zy * v.y + zz * v.z};
+        return {static_cast<scalar>(xx * v.x + xy * v.y + xz * v.z),
+                static_cast<scalar>(yx * v.x + yy * v.y + yz * v.z),
+                static_cast<scalar>(zx * v.x + zy * v.y + zz * v.z)};
     }
 };
 
@@ -229,12 +232,12 @@ struct T3 {
 T3 rotationTensor(const Vec3& d, double theta) {
     const double w = std::cos(0.5 * theta);
     const double s = std::sin(0.5 * theta) / mag(d);
-    const Vec3 v{s * d.x, s * d.y, s * d.z};
+    const Vec3 v{static_cast<scalar>(s * d.x), static_cast<scalar>(s * d.y), static_cast<scalar>(s * d.z)};
     const double w2 = w * w, x2 = v.x * v.x, y2 = v.y * v.y, z2 = v.z * v.z;
-    const double txy = 2 * v.x * v.y, twz = 2 * w * v.z, txz = 2 * v.x * v.z, twy = 2 * w * v.y,
-                 tyz = 2 * v.y * v.z, twx = 2 * w * v.x;
-    return {w2 + x2 - y2 - z2, txy - twz, txz + twy, txy + twz, w2 - x2 + y2 - z2,
-            tyz - twx, txz - twy, tyz + twx, w2 - x2 - y2 + z2};
+    const double txy = 2 * v.x * v.y, twz = 2 * w * v.z, txz = 2 * v.x * v.z, twy = 2 * w * v.y, tyz = 2 * v.y * v.z,
+                 twx = 2 * w * v.x;
+    return {w2 + x2 - y2 - z2, txy - twz, txz + twy, txy + twz,        w2 - x2 + y2 - z2,
+            tyz - twx,         txz - twy, tyz + twx, w2 - x2 - y2 + z2};
 }
 
 std::string num16(double v) {
@@ -281,7 +284,8 @@ CyclicTransform13 CyclicTransform13::fromDict(const io::Dictionary& d, bool defa
 CyclicTransform13 CyclicTransform13::inverse() const {
     CyclicTransform13 t = *this;
     if (t.complete && t.type == Type::rotational) t.angle = -t.angle;
-    if (t.complete && t.type == Type::translational) t.separation = Vec3{-t.separation.x, -t.separation.y, -t.separation.z};
+    if (t.complete && t.type == Type::translational)
+        t.separation = Vec3{-t.separation.x, -t.separation.y, -t.separation.z};
     return t;
 }
 
@@ -301,7 +305,8 @@ CyclicTransform13 CyclicTransform13::scaled(double s) const {
     // (s I) & v, with OpenFOAM's zero off-diagonal products.
     auto T = [s](const Vec3& v) {
         const double z = 0;
-        return Vec3{s * v.x + z * v.y + z * v.z, z * v.x + s * v.y + z * v.z, z * v.x + z * v.y + s * v.z};
+        return Vec3{static_cast<scalar>(s * v.x + z * v.y + z * v.z), static_cast<scalar>(z * v.x + s * v.y + z * v.z),
+                    static_cast<scalar>(z * v.x + z * v.y + s * v.z)};
     };
     CyclicTransform13 c = *this;
     if (c.type == Type::rotational) {
@@ -392,23 +397,23 @@ CyclicTransform13 calcTransform13(const std::string& name, const std::vector<Vec
         const double dt = dot(normal, negNbrNormal);
         const Vec3 delta = ctr - nbrCtr;
         if (t.type == Type::unspecified)
-            t.type = dt < 1 - kRootSmall                      ? Type::rotational
+            t.type = dt < 1 - kRootSmall                     ? Type::rotational
                      : mag(delta) > lengthScale * kRootSmall ? Type::translational
-                                                              : Type::none;
+                                                             : Type::none;
         if (t.type == Type::rotational) {
             if (t.type != old) {
                 const Vec3 midNormal = normalised(normal + negNbrNormal);
-                const Vec3 axis = cross(ctr - nbrCtr, normal * dot(negNbrNormal, midNormal) -
-                                                          negNbrNormal * dot(normal, midNormal));
+                const Vec3 axis =
+                    cross(ctr - nbrCtr, normal * dot(negNbrNormal, midNormal) - negNbrNormal * dot(normal, midNormal));
                 const Vec3 axis180 = cross(ctr - nbrCtr, normal - negNbrNormal);
                 t.axis = normalised(mag(axis) > lengthScale * kRootSmall ? axis : axis180);
             }
             const Vec3& a = t.axis;
             const T3 perp{1 - a.x * a.x, -(a.x * a.y), -(a.x * a.z), -(a.y * a.x), 1 - a.y * a.y,
-                          -(a.y * a.z), -(a.z * a.x), -(a.z * a.y), 1 - a.z * a.z};
+                          -(a.y * a.z),  -(a.z * a.x), -(a.z * a.y), 1 - a.z * a.z};
             const Vec3 nP = normalised(perp.dot(normal));
             const Vec3 nnP = normalised(perp.dot(negNbrNormal));
-            const double theta = std::acos(std::min(std::max(dot(nP, nnP), -1.0), 1.0));
+            const double theta = std::acos(std::min(std::max(static_cast<double>(dot(nP, nnP)), -1.0), 1.0));
             t.angle = -(dot(cross(nP, nnP), a) >= 0 ? 1.0 : -1.0) * theta;
             if (t.type != old) {
                 const T3 R = rotationTensor(a, theta);
@@ -421,8 +426,8 @@ CyclicTransform13 calcTransform13(const std::string& name, const std::vector<Vec
                 double* rows[3] = {&A.xx, &A.yx, &A.zx};
                 for (int j = 0; j < 3; ++j) rows[i][j] = j == i ? 1 : 0;
                 (i == 0 ? b.x : i == 1 ? b.y : b.z) = 0;
-                const double det = A.xx * A.yy * A.zz + A.xy * A.yz * A.zx + A.xz * A.yx * A.zy -
-                                   A.xx * A.yz * A.zy - A.xy * A.yx * A.zz - A.xz * A.yy * A.zx;
+                const double det = A.xx * A.yy * A.zz + A.xy * A.yz * A.zx + A.xz * A.yx * A.zy - A.xx * A.yz * A.zy -
+                                   A.xy * A.yx * A.zz - A.xz * A.yy * A.zx;
                 const T3 inv{(A.yy * A.zz - A.zy * A.yz) / det, (A.xz * A.zy - A.xy * A.zz) / det,
                              (A.xy * A.yz - A.xz * A.yy) / det, (A.zx * A.yz - A.yx * A.zz) / det,
                              (A.xx * A.zz - A.xz * A.zx) / det, (A.yx * A.xz - A.xx * A.yz) / det,

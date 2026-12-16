@@ -46,8 +46,9 @@ int runZeroDimensionalMesh(const std::vector<std::string>& argv) {
         std::cout << "Create time\n\n";
         PolyMesh m;
         for (int k = 0; k < 8; ++k)
-            m.points.push_back(Vec3{(k == 1 || k == 2 || k == 5 || k == 6) ? 0.5 : -0.5,
-                                    (k == 2 || k == 3 || k == 6 || k == 7) ? 0.5 : -0.5, k >= 4 ? 0.5 : -0.5});
+            m.points.push_back(Vec3{static_cast<scalar>((k == 1 || k == 2 || k == 5 || k == 6) ? 0.5 : -0.5),
+                                    static_cast<scalar>((k == 2 || k == 3 || k == 6 || k == 7) ? 0.5 : -0.5),
+                                    static_cast<scalar>(k >= 4 ? 0.5 : -0.5)});
         const label faces[6][4] = {{0, 4, 7, 3}, {1, 2, 6, 5}, {0, 1, 5, 4}, {3, 7, 6, 2}, {0, 3, 2, 1}, {4, 5, 6, 7}};
         m.faceOffsets.push_back(0);
         for (const auto& f : faces) {

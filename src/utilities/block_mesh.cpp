@@ -46,6 +46,7 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include "coupled_order13.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
@@ -53,8 +54,6 @@
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/utilities/patch_entries.hpp"
-
-#include "coupled_order13.hpp"
 
 namespace vela::utilities {
 
@@ -217,7 +216,8 @@ struct Geometry {
         // Only the side of the cylinder (OpenFOAM also projects onto the
         // end caps, which is not matched).
         if (!(r > 0) || par <= 0 || par >= len || std::min(par, len - par) <= std::abs(radius - r))
-            io::refuse("blockMesh", "projection onto the end caps or axis of cylinder " + name + " is not supported yet");
+            io::refuse("blockMesh",
+                       "projection onto the end caps or axis of cylinder " + name + " is not supported yet");
         return p1 + par * u + (radius / r) * radial;
     }
 };
@@ -225,7 +225,7 @@ struct Geometry {
 struct Curve {
     enum class Kind { arc, polyLine, spline, projected } kind = Kind::polyLine;
     const Geometry* geom = nullptr;  // projected edges
-    std::vector<Vec3> pts;  // polyLine/spline: start, interior, end
+    std::vector<Vec3> pts;           // polyLine/spline: start, interior, end
     std::vector<double> knots;
     Vec3 centre{}, e1{}, e2{};
     double radius = 0, angle = 0;
@@ -347,15 +347,17 @@ Curve makeArc13(const Vec3& p0, const Vec3& pA, const Vec3& p1, const std::strin
     const Vec3 m0 = (p0 + pA) / scalar(2), m1 = (p1 + pA) / scalar(2), m2 = pA;
     const double xx = d0.x, xy = d0.y, xz = d0.z, yx = d1.x, yy = d1.y, yz = d1.z, zx = d2.x, zy = d2.y, zz = d2.z;
     const double det = xx * yy * zz + xy * yz * zx + xz * yx * zy - xx * yz * zy - xy * yx * zz - xz * yy * zx;
-    if (det < std::numeric_limits<double>::min()) throw std::runtime_error(where + ": arc point lies on the line of the edge");
+    if (det < std::numeric_limits<double>::min())
+        throw std::runtime_error(where + ": arc point lies on the line of the edge");
     const double i[9] = {(yy * zz - zy * yz) / det, (xz * zy - xy * zz) / det, (xy * yz - xz * yy) / det,
                          (zx * yz - yx * zz) / det, (xx * zz - xz * zx) / det, (yx * xz - xx * yz) / det,
                          (yx * zy - yy * zx) / det, (xy * zx - xx * zy) / det, (xx * yy - yx * xy) / det};
     const double b0 = d0.x * m0.x + d0.y * m0.y + d0.z * m0.z;
     const double b1 = d1.x * m1.x + d1.y * m1.y + d1.z * m1.z;
     const double b2 = d2.x * m2.x + d2.y * m2.y + d2.z * m2.z;
-    const Vec3 c{i[0] * b0 + i[1] * b1 + i[2] * b2, i[3] * b0 + i[4] * b1 + i[5] * b2,
-                 i[6] * b0 + i[7] * b1 + i[8] * b2};
+    const Vec3 c{static_cast<scalar>(i[0] * b0 + i[1] * b1 + i[2] * b2),
+                 static_cast<scalar>(i[3] * b0 + i[4] * b1 + i[5] * b2),
+                 static_cast<scalar>(i[6] * b0 + i[7] * b1 + i[8] * b2)};
     const Vec3 r0 = p0 - c, r1 = p1 - c;
     const double cosT = dot(r0, r1) / (mag(r0) * mag(r1));
     double t = std::acos(std::max(-1.0, std::min(cosT, 1.0)));
@@ -366,7 +368,9 @@ Curve makeArc13(const Vec3& p0, const Vec3& pA, const Vec3& p1, const std::strin
     cv.pts = {p0, p1};
     cv.centre = c;
     const double m = mag(d2);
-    cv.axis = m > 0 ? Vec3{-(d2.x / m), -(d2.y / m), -(d2.z / m)} : Vec3{};
+    cv.axis = m > 0 ? Vec3{static_cast<scalar>(-(d2.x / m)), static_cast<scalar>(-(d2.y / m)),
+                           static_cast<scalar>(-(d2.z / m))}
+                    : Vec3{};
     cv.angle = t;
     cv.length = 0;
     return cv;
@@ -378,7 +382,8 @@ Curve makeArcAngle13(const Vec3& p0, const Vec3& p1, double degrees, Vec3 axis, 
     if (0 >= theta || theta >= 360) throw std::runtime_error(where + ": arc angle must be between 0 and 360 degrees");
     auto normalised = [](const Vec3& v) {
         const double m = mag(v);
-        return m > 0 ? Vec3{v.x / m, v.y / m, v.z / m} : Vec3{};
+        return m > 0 ? Vec3{static_cast<scalar>(v.x / m), static_cast<scalar>(v.y / m), static_cast<scalar>(v.z / m)}
+                     : Vec3{};
     };
     axis = normalised(axis);
     const Vec3 dp = p1 - p0;
@@ -598,21 +603,21 @@ std::vector<std::array<label, 4>> blockSubFaces(const Block& b, int f) {
     if (f == 0 || f == 1) {
         for (int k = 0; k < nk; ++k)
             for (int j = 0; j < nj; ++j)
-                out.push_back(f == 0 ? std::array<label, 4>{P(0, j, k), P(0, j, k + 1), P(0, j + 1, k + 1), P(0, j + 1, k)}
-                                     : std::array<label, 4>{P(ni, j, k), P(ni, j + 1, k), P(ni, j + 1, k + 1),
-                                                            P(ni, j, k + 1)});
+                out.push_back(
+                    f == 0 ? std::array<label, 4>{P(0, j, k), P(0, j, k + 1), P(0, j + 1, k + 1), P(0, j + 1, k)}
+                           : std::array<label, 4>{P(ni, j, k), P(ni, j + 1, k), P(ni, j + 1, k + 1), P(ni, j, k + 1)});
     } else if (f == 2 || f == 3) {
         for (int i = 0; i < ni; ++i)
             for (int k = 0; k < nk; ++k)
-                out.push_back(f == 2 ? std::array<label, 4>{P(i, 0, k), P(i + 1, 0, k), P(i + 1, 0, k + 1), P(i, 0, k + 1)}
-                                     : std::array<label, 4>{P(i, nj, k), P(i, nj, k + 1), P(i + 1, nj, k + 1),
-                                                            P(i + 1, nj, k)});
+                out.push_back(
+                    f == 2 ? std::array<label, 4>{P(i, 0, k), P(i + 1, 0, k), P(i + 1, 0, k + 1), P(i, 0, k + 1)}
+                           : std::array<label, 4>{P(i, nj, k), P(i, nj, k + 1), P(i + 1, nj, k + 1), P(i + 1, nj, k)});
     } else {
         for (int i = 0; i < ni; ++i)
             for (int j = 0; j < nj; ++j)
-                out.push_back(f == 4 ? std::array<label, 4>{P(i, j, 0), P(i, j + 1, 0), P(i + 1, j + 1, 0), P(i + 1, j, 0)}
-                                     : std::array<label, 4>{P(i, j, nk), P(i + 1, j, nk), P(i + 1, j + 1, nk),
-                                                            P(i, j + 1, nk)});
+                out.push_back(
+                    f == 4 ? std::array<label, 4>{P(i, j, 0), P(i, j + 1, 0), P(i + 1, j + 1, 0), P(i + 1, j, 0)}
+                           : std::array<label, 4>{P(i, j, nk), P(i + 1, j, nk), P(i + 1, j + 1, nk), P(i, j + 1, nk)});
     }
     return out;
 }
@@ -721,7 +726,8 @@ int mergePasses13(const std::vector<Block>& blocks, const std::vector<Vec3>& ver
                     const double d = magSqr(PP[static_cast<std::size_t>(sf[static_cast<std::size_t>(a)])] -
                                             PP[static_cast<std::size_t>(sf[static_cast<std::size_t>(c)])]);
                     if (d < mergeSqrDist)
-                        merge(sf[static_cast<std::size_t>(a)] + BP.pointOffset, sf[static_cast<std::size_t>(c)] + BP.pointOffset);
+                        merge(sf[static_cast<std::size_t>(a)] + BP.pointOffset,
+                              sf[static_cast<std::size_t>(c)] + BP.pointOffset);
                     else
                         sqrMergeTol = std::min(sqrMergeTol, d);
                 }
@@ -742,8 +748,8 @@ int mergePasses13(const std::vector<Block>& blocks, const std::vector<Vec3>& ver
         std::map<std::array<long long, 3>, std::vector<std::size_t>> grid;  // entries s*4+c
         for (std::size_t s = 0; s < subN.size(); ++s)
             for (int c = 0; c < 4; ++c)
-                grid[cellOf(PN[static_cast<std::size_t>(subN[s][static_cast<std::size_t>(c)])])].push_back(4 * s +
-                                                                                                          static_cast<std::size_t>(c));
+                grid[cellOf(PN[static_cast<std::size_t>(subN[s][static_cast<std::size_t>(c)])])].push_back(
+                    4 * s + static_cast<std::size_t>(c));
         auto& cp = pairs[t];
         cp.assign(subP.size(), std::array<label, 4>{-1, -1, -1, -1});
         std::vector<std::size_t> cand;
@@ -841,7 +847,8 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         } else if (fs::path(dictPath).is_relative()) {
             dictPath = (fs::path(caseDir) / dictPath).string();
         }
-        if (of13 && !dictArg.empty() && fs::is_directory(dictPath)) dictPath = (fs::path(dictPath) / "blockMeshDict").string();
+        if (of13 && !dictArg.empty() && fs::is_directory(dictPath))
+            dictPath = (fs::path(dictPath) / "blockMeshDict").string();
         const io::ControlDict control = io::readControlDict(caseDir);
         const io::WriteOptions wo = control.writeOptions();
         const int prec = wo.precision > 0 ? wo.precision : 6;
@@ -863,9 +870,10 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             std::cout << "Create time\n\n";
             if (optionalEntries) {
                 // Time::setControls: startFrom, then adjustTimeStep.
-                for (const auto& [key, value] : {std::pair<const char*, const char*>{"startFrom", "latestTime"},
-                                                 {"adjustTimeStep", "false"}})
-                    if (!cd.found(key)) std::cout << "Default: " << key << " " << value << " in \"system/controlDict\"\n";
+                for (const auto& [key, value] :
+                     {std::pair<const char*, const char*>{"startFrom", "latestTime"}, {"adjustTimeStep", "false"}})
+                    if (!cd.found(key))
+                        std::cout << "Default: " << key << " " << value << " in \"system/controlDict\"\n";
             }
         }
         if (of13) {
@@ -876,7 +884,8 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             if (!noClean && fs::exists(outDir)) {
                 const std::string abs = fs::absolute(outDir).lexically_normal().string();
                 if (fs::exists(outDir / "blockMeshDict")) {
-                    std::cout << "Not deleting polyMesh directory \n    \"" << abs << "\"\n    because it contains blockMeshDict\n";
+                    std::cout << "Not deleting polyMesh directory \n    \"" << abs
+                              << "\"\n    because it contains blockMeshDict\n";
                 } else {
                     std::cout << "Deleting polyMesh directory\n    \"" << abs << "\"\n";
                     fs::remove_all(outDir);
@@ -892,7 +901,8 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                       << "Creating block mesh from\n    \"" << rel << "\"\n";
             dictRel = rel;
         } else {
-            std::cout << "Create time\n\nCreating block mesh from \"" << fs::relative(dictPath, caseDir).string() << "\"\n";
+            std::cout << "Create time\n\nCreating block mesh from \"" << fs::relative(dictPath, caseDir).string()
+                      << "\"\n";
         }
         io::ParseOptions popts;
         popts.evalPrecision = wo.precision > 0 ? wo.precision : 6;
@@ -986,8 +996,8 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     continue;
                 }
                 if (!c.peek().isPunct('('))
-                    io::refuse("blockMesh", "vertex '" + c.peek().toString() +
-                                                "': named vertices are not supported yet");
+                    io::refuse("blockMesh",
+                               "vertex '" + c.peek().toString() + "': named vertices are not supported yet");
                 verts.push_back(c.vec());
             }
         }
@@ -1155,8 +1165,9 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             }
         } else if (dict.found("patches")) {
             if (of13)
-                io::refuse("blockMesh", "the deprecated 'patches' entry is not supported for OpenFOAM 13 cases yet "
-                                        "(use 'boundary')");
+                io::refuse("blockMesh",
+                           "the deprecated 'patches' entry is not supported for OpenFOAM 13 cases yet "
+                           "(use 'boundary')");
             Cursor c{dict.lookupStream("patches"), 0, dictPath + "/patches"};
             c.open();
             while (!c.closeIf()) {
@@ -1396,13 +1407,15 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         if (of13) {
             const int passes = mergePasses13(blocks, verts, patchFaceLists);
             if (passes < 0)
-                io::refuse("blockMesh", "the block faces could not be matched point by point the way OpenFOAM 13 "
-                                        "matches them");
+                io::refuse("blockMesh",
+                           "the block faces could not be matched point by point the way OpenFOAM 13 "
+                           "matches them");
             if (verbose)
                 std::cout << "Creating block offsets\nCreating merge list "
                           << std::string(static_cast<std::size_t>(passes), '.') << "\n";
             std::cout << "\nCreating polyMesh from blockMesh\n";
-            if (verbose) std::cout << "Creating patches\nCreating cells\nCreating points with scale " << num(scale) << "\n";
+            if (verbose)
+                std::cout << "Creating patches\nCreating cells\nCreating points with scale " << num(scale) << "\n";
             // Per block the first and last cell sizes along the lines j,k =
             // 0,1 (i), i,k = 0,1 (j) and i,j = 0,1 (k).
             for (std::size_t bi = 0; verbose && bi < blocks.size(); ++bi) {
@@ -1415,11 +1428,14 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     for (int q = 0; q < 4; ++q) {
                         const int u = q % 2, v = q / 2;
                         if (d == 0)
-                            cs[static_cast<std::size_t>(q)] = {mag(P(1, u, v) - P(0, u, v)), mag(P(nd - 1, u, v) - P(nd, u, v))};
+                            cs[static_cast<std::size_t>(q)] = {mag(P(1, u, v) - P(0, u, v)),
+                                                               mag(P(nd - 1, u, v) - P(nd, u, v))};
                         else if (d == 1)
-                            cs[static_cast<std::size_t>(q)] = {mag(P(u, 0, v) - P(u, 1, v)), mag(P(u, nd - 1, v) - P(u, nd, v))};
+                            cs[static_cast<std::size_t>(q)] = {mag(P(u, 0, v) - P(u, 1, v)),
+                                                               mag(P(u, nd - 1, v) - P(u, nd, v))};
                         else
-                            cs[static_cast<std::size_t>(q)] = {mag(P(u, v, 0) - P(u, v, 1)), mag(P(u, v, nd - 1) - P(u, v, nd))};
+                            cs[static_cast<std::size_t>(q)] = {mag(P(u, v, 0) - P(u, v, 1)),
+                                                               mag(P(u, v, nd - 1) - P(u, v, nd))};
                     }
                     const double d0 =
                         std::max(std::max(cs[0].first, cs[0].second), std::numeric_limits<double>::epsilon());
@@ -1692,8 +1708,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                         // (The block's own face: OpenFOAM keeps the cell's face.)
                         const auto [bi, bf] = findBlockFace(f4, dictPath + "/boundary/" + ps.name);
                         std::vector<label> f;
-                        for (int k = 0; k < 4; ++k)
-                            f.push_back(blocks[bi].v[static_cast<std::size_t>(kFace[bf][k])]);
+                        for (int k = 0; k < 4; ++k) f.push_back(blocks[bi].v[static_cast<std::size_t>(kFace[bf][k])]);
                         c.push_back(faceCentre13(verts, f));
                         a.push_back(faceArea13(verts, f));
                     }
@@ -1737,7 +1752,8 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             }
             // New face f takes old face perm-inverse(f), rotated.
             std::vector<label> oldOf(static_cast<std::size_t>(mesh.nFaces()));
-            for (label f = 0; f < mesh.nFaces(); ++f) oldOf[static_cast<std::size_t>(perm[static_cast<std::size_t>(f)])] = f;
+            for (label f = 0; f < mesh.nFaces(); ++f)
+                oldOf[static_cast<std::size_t>(perm[static_cast<std::size_t>(f)])] = f;
             PolyMesh re = mesh;
             re.faceVertices.resize(
                 static_cast<std::size_t>(mesh.faceOffsets[static_cast<std::size_t>(mesh.nInternalFaces())]));

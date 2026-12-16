@@ -343,7 +343,8 @@ int runTransformPoints13(const std::vector<std::string>& argv) {
         Transformer13 x;
         const std::vector<double> v = numbers13(name, value);
         auto need = [&](std::size_t n) {
-            if (v.size() != n) throw std::runtime_error("transformation " + name + "=" + value + ": wrong number of values");
+            if (v.size() != n)
+                throw std::runtime_error("transformation " + name + "=" + value + ": wrong number of values");
         };
         auto rot = [&](const std::array<double, 9>& R) {
             x.T = R;
@@ -425,7 +426,9 @@ int runTransformPoints13(const std::vector<std::string>& argv) {
     if (po.precision > 0 && po.precision < po.pointsMinPrecision) po.precision = po.pointsMinPrecision;
     const std::string location = (instance / regionPath / "polyMesh").string();
     std::vector<Vec3> pts(nP);
-    for (std::size_t i = 0; i < nP; ++i) pts[i] = Vec3{xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]};
+    for (std::size_t i = 0; i < nP; ++i)
+        pts[i] = Vec3{static_cast<scalar>(xyz[3 * i]), static_cast<scalar>(xyz[3 * i + 1]),
+                      static_cast<scalar>(xyz[3 * i + 2])};
     io::writePoints(pts, pmDir.string(), location, wo);
     std::cout << "End\n\n";
     return 0;
