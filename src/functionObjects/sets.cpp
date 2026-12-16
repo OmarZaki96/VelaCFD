@@ -881,10 +881,27 @@ void Surfaces::build() {
     cellPoint_.reset();
     const fv::FvContext& ctx = host.context();
     const MeshGeometry& geo = ctx.mesh().hostGeometry();
+    // `store` (default from the function object's own `store`) keeps a
+    // surface on the registry for other function objects; `surfMeshStore`
+    // is v1912's deprecated form. Neither changes what is written.
+    dict_.findEntry("store");
     for (const io::Entry* e : surfaces.entries()) {
         if (!e->isDict()) continue;
         e->markUsed();
         const io::Dictionary& d = e->dict();
+        // v1912 drops a surface with `enabled false`: not sampled, not
+        // written, not counted.
+        if (!d.getOrDefault<bool>("enabled", true)) {
+            const auto markAll = [](const io::Dictionary& x, const auto& self) -> void {
+                for (const io::Entry* y : x.entries()) {
+                    y->markUsed();
+                    if (y->isDict()) self(y->dict(), self);
+                }
+            };
+            markAll(d, markAll);
+            continue;
+        }
+        d.findEntry("surfMeshStore");
         const std::string type = d.get<std::string>("type");
         if (type == "plane" || type == "cuttingPlane") {
             const std::string key = scope + "/surfaces/" + e->keyword();
@@ -948,7 +965,7 @@ void Surfaces::build() {
                                                "writes the cut points on processor boundaries once per processor "
                                                "(OpenFOAM merges them)");
                 }
-                if (d.getOrDefault<bool>("store", false)) {
+                if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false))) {
                     Host::StoredSurface st;
                     st.cells = cut.cells;
                     for (const auto& t : cut.triangles) {
@@ -1025,7 +1042,7 @@ void Surfaces::build() {
                 cutPoints = std::move(keptPoints);
                 edgePoints = std::move(keptEdges);
             }
-            if (d.getOrDefault<bool>("store", false)) {
+            if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false))) {
                 Host::StoredSurface st;
                 st.cells = cells;
                 long long nTri = 0;
@@ -1306,7 +1323,8 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
     st.cells = cells;
     st.nFaces = static_cast<long long>(cells.size());
     s.faces.assign(cells);
-    if (d.getOrDefault<bool>("store", false)) host.functionObjectSurfaces[name_ + "." + name] = std::move(st);
+    if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false)))
+        host.functionObjectSurfaces[name_ + "." + name] = std::move(st);
     surfaces_.push_back(std::move(s));
 }
 

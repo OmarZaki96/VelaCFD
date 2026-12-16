@@ -385,7 +385,9 @@ types and plane types, and formats other than `raw` and `vtk`, are reported
 as ignored. `surfaceFormat none` samples without writing: with `store
 true` a plane or cuttingPlane is kept for `surfaceFieldValue`
 (`regionType functionObjectSurface`, `fluxSummary` `mode
-functionObjectSurface`, `fieldAverage` `subRegion`). `sampledTriSurfaceMesh`
+functionObjectSurface`, `fieldAverage` `subRegion`); a `store` given
+beside `surfaces` is every surface's default. A surface with `enabled
+false` is skipped (not sampled, not written), as v1912. `sampledTriSurfaceMesh`
 (`surface <file>` in `constant/triSurface`, STL or OBJ, `source cells` or
 `insideCells`) samples a triangulated surface with the cell value of each
 triangle, faces sorted by region: with `source cells` the cell is, as in
