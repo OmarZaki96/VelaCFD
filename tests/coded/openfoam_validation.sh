@@ -36,6 +36,9 @@
 #             potentialFoam cylinder and rhoPimpleAdiabaticFoam
 #             rutlandVortex2D, unchanged; check_tutorial_code.py evaluates
 #             their formulas from OpenFOAM's cell centres
+#   angledDuct  rhoPorousSimpleFoam angledDuct/implicit, unchanged: a stored
+#             cellZoneID field sampled on a cutting plane; OpenFOAM reads the
+#             same field made by setFields
 #
 # Must-fail control: each case runs again with one constant in the code
 # changed by 0.1%, and that comparison must FAIL. A last check gives code
@@ -531,6 +534,68 @@ for entry in "cylinder|system/controlDict|s/pow((radius\/magCentres),2)/pow((1.0
         echo "  must-fail control: detected (as required)"
     fi
 done
+
+# --- angledDuct: the cellZoneID coded function object of rhoPorousSimpleFoam ---------
+# angledDuct/implicit, unchanged (to t = 10, written every 5): localCode
+# builds a stored zeroGradient field from mesh.cellZones() (cellZoneMesh,
+# cellZone::index(), UIndirectList, store(), correctBoundaryConditions) that
+# the cuttingPlane surfaces object samples. OpenFOAM gets the same field from
+# setFields (zoneToCell) through readFields, and the planes are compared.
+# Control: the zone value x1.001.
+a="$WORK/angledDuct_vela"
+src="$TUT/compressible/rhoPorousSimpleFoam/angledDuct"
+rm -rf "$a" && cp -r "$src/implicit" "$a" && chmod -R u+w "$a"
+rm -rf "$a/0" "$a/constant" && cp -r "$src/common/0.orig" "$a/0" && cp -r "$src/common/constant" "$a/constant"
+m4 "$src/common/blockMeshDict.m4" > "$a/system/blockMeshDict"
+# (sed: foamDictionary would expand the #include "sampling" into controlDict)
+sed -i -e 's/^endTime .*/endTime         10;/' -e 's/^writeInterval .*/writeInterval   5;/' "$a/system/controlDict"
+grep -q '^endTime         10;' "$a/system/controlDict" && grep -q '^writeInterval   5;' "$a/system/controlDict" ||
+    { echo "angledDuct: controlDict edit did not apply"; exit 1; }
+(cd "$a" && blockMesh > log.blockMesh 2>&1) || { echo "angledDuct: blockMesh failed"; tail "$a/log.blockMesh"; exit 1; }
+r="$WORK/angledDuct"
+rm -rf "$r" && cp -r "$a" "$r"
+cat > "$r/0/cellZoneID" <<'EOT'
+FoamFile { version 2.0; format ascii; class volScalarField; object cellZoneID; }
+dimensions [0 0 0 0 0 0 0];
+internalField uniform -1;
+boundaryField { ".*" { type zeroGradient; } }
+EOT
+cat > "$r/system/setFieldsDict" <<'EOT'
+FoamFile { version 2.0; format ascii; class dictionary; object setFieldsDict; }
+defaultFieldValues ( volScalarFieldValue cellZoneID -1 );
+regions
+(
+    zoneToCell { name inlet; fieldValues ( volScalarFieldValue cellZoneID 0 ); }
+    zoneToCell { name porosity; fieldValues ( volScalarFieldValue cellZoneID 1 ); }
+    zoneToCell { name outlet; fieldValues ( volScalarFieldValue cellZoneID 2 ); }
+);
+EOT
+python3 - "$r/system/sampling" <<'EOT'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+i, j = s.index("cellZoneID\n{"), s.index("plane\n{")
+s = s[:i] + ("cellZoneID\n{\n    type readFields;\n    libs (fieldFunctionObjects);\n"
+             "    fields (cellZoneID);\n    executeControl writeTime;\n}\n\n") + s[j:]
+open(p, "w").write(s)
+EOT
+(cd "$r" && setFields > log.setFields 2>&1 && for t in 5 10; do mkdir -p $t && cp 0/cellZoneID $t/; done &&
+    of rhoPorousSimpleFoam > log.rhoPorousSimpleFoam 2>&1) ||
+    { echo "angledDuct: OpenFOAM failed"; tail "$r/log.rhoPorousSimpleFoam"; exit 1; }
+rm -rf "${a}_control" && cp -r "$a" "${a}_control"
+sed -i 's/= scalar(zn.index());/= 1.001*scalar(zn.index());/' "${a}_control/system/sampling"
+if cmp -s "${a}_control/system/sampling" "$a/system/sampling"; then echo "  angledDuct control edit did not apply"; fail=1; fi
+for k in "$a" "${a}_control"; do
+    "$BUILD/vela" -strict -case "$k" > "$k/log.vela" 2>&1 || { echo "angledDuct: vela failed"; tail -30 "$k/log.vela"; fail=1; }
+done
+echo "== angledDuct (tutorial coded cellZoneID function object, sampled on the cutting plane)"
+python3 "$HERE/../functionObjects/compare_postprocessing.py" "$a" "$r" 1e-12 || fail=1
+if python3 "$HERE/../functionObjects/compare_postprocessing.py" "${a}_control" "$r" 1e-12 > "${a}_control/compare.txt"; then
+    echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change"
+    cat "${a}_control/compare.txt"; fail=1
+else
+    echo "  must-fail control: detected (as required)"
+fi
 
 # --- codeStream: #codeStream in dictionaries -----------------------------------------
 # The blockMeshDicts of the v1912 tutorials potentialFoam cylinder (vertices)

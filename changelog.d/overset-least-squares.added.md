@@ -1,0 +1,1 @@
+- Overset `oversetInterpolation { method leastSquares; }`: least-squares donor weights on the inverseDistance stencil, as in v1912 (overPotentialFoam cylinder tutorial matches to ~1e-11).

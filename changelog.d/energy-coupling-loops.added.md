@@ -1,0 +1,1 @@
+- chtMultiRegionSimpleFoam/chtMultiRegionFoam: the `energyCoupling` loops of `SIMPLE`/`PIMPLE` (OpenFOAM's loopControl: energy-only passes with frozen flow, `timeStart`/`timeEnd`, convergence on each field's first residual of the step, `onLoop`/`onConverged`/`onEnd` firing `externalCoupled`), so the externalCoupledHeater tutorial runs as written.

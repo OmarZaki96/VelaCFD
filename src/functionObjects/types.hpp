@@ -66,6 +66,7 @@ private:
     std::string rhoName_ = "rho";
     // Compressible: p in Pa, viscous stress from mu + rho nut.
     bool rhoField_ = false;
+    bool mixture_ = false;  // interFoam: p in Pa, rho*nuEff of the mixture
     Array<scalar> muEffB_;
     Vec3 CofR_{};
     scalar magUInf_ = 1, lRef_ = 1, Aref_ = 1;
@@ -1683,6 +1684,8 @@ private:
     void writeGeometry(const std::filesystem::path& file) const;
     std::vector<std::string> fields_;
     bool binary_ = false;
+    bool nodeValues_ = false;
+    std::unique_ptr<CellPointInterpolation> cellPoint_;  // nodeValues
     int width_ = 8;
     std::vector<Vec3> points_;                       // written points (merged in decomposed runs)
     std::vector<label> cells_[4];                    // tetra4, pyramid5, penta6, hexa8 (this processor's)
@@ -2064,6 +2067,10 @@ private:
     static void setDeltaTCb(void* host, double dt);
     static double userTimeCb(void* host, double t, int toUser);
     static const char* dictEntryCb(void* host, const char* key);
+    static int registerFieldCb(void* host, const char* name, int nc, const double* cells, const double* dims,
+                               const char* patchType);
+    int registerField(const char* name, int nc, const double* cells, const double* dims, const char* patchType);
+    void releaseMesh() override;
 
     fv::coded::EntryFunction entry_ = nullptr;
     void* instance_ = nullptr;
@@ -2074,6 +2081,12 @@ private:
     std::vector<double> C_, V_, Cf_, Sf_;
     std::vector<std::string> patchNames_, patchTypes_;
     std::vector<long> patchStart_, patchSize_;
+    std::vector<std::string> zoneNames_;
+    std::vector<long> zoneStart_, zoneCells_;
+    // Fields the code stored (OpenFOAM's store()), published for the
+    // function objects after this one.
+    std::map<std::string, std::unique_ptr<fv::volScalarField>> storedScalars_;
+    std::map<std::string, std::unique_ptr<fv::volVectorField>> storedVectors_;
 };
 
 }  // namespace vela::functionObjects
