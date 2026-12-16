@@ -108,6 +108,11 @@ EnsightWrite::EnsightWrite(Host& host, std::string name, const io::Dictionary& d
     }
     binary_ = format == "binary";
     width_ = dict.getOrDefault<int>("width", 8);
+    // ensightCase: consecutive numbers the times 0, 1, 2, ... (nextTime)
+    // instead of by time index; overwrite removes an existing output
+    // directory when the case is first written.
+    consecutive_ = dict.getOrDefault<bool>("consecutive", false);
+    overwrite_ = dict.getOrDefault<bool>("overwrite", false);
 
     const PolyMesh& mesh = host.polyMesh();
     std::vector<label> patches;
@@ -289,9 +294,14 @@ void EnsightWrite::write() {
     if (casePath.filename().empty()) casePath = casePath.parent_path();
     const std::string caseName = casePath.filename().string();
     char idx[32];
-    std::snprintf(idx, sizeof(idx), "%0*lld", width_, host_.timeIndex());
+    const bool newTime = times_.empty() || times_.back().second != host_.time();
+    const long long index = consecutive_ ? static_cast<long long>(times_.size()) - (newTime ? 0 : 1)
+                                         : static_cast<long long>(host_.timeIndex());
+    std::snprintf(idx, sizeof(idx), "%0*lld", width_, index);
     const std::string tdir = idx;
     const bool master = parallel::master();
+    if (master && overwrite_ && !initialised_ && fs::exists(dir)) fs::remove_all(dir);
+    initialised_ = true;
     if (master) fs::create_directories(dir / "data" / tdir);
 
     // Fields: scalars, then vectors, each sorted by name.
@@ -414,8 +424,7 @@ void EnsightWrite::write() {
     }
 
     // The case file, for every time written so far.
-    if (times_.empty() || times_.back().first != host_.timeIndex())
-        times_.emplace_back(host_.timeIndex(), host_.time());
+    if (newTime) times_.emplace_back(index, host_.time());
     for (const std::string& f : scalars) variables_[f] = 1;
     for (const std::string& f : vectors) variables_[f] = 3;
     std::ofstream os(dir / (caseName + ".case"));

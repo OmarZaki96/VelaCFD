@@ -440,6 +440,7 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
 FunctionObjectList::~FunctionObjectList() {
     host_.functionObjectScalars.clear();
     host_.functionObjectVectors.clear();
+    host_.functionObjectSymmTensors.clear();
     host_.functionObjectDimensions.clear();
     host_.functionObjectSurfaces.clear();
     host_.functionObjectsByName.clear();
@@ -515,6 +516,7 @@ void FunctionObjectList::releaseMesh() {
     // Fields the objects published are gone with the old mesh.
     host_.functionObjectScalars.clear();
     host_.functionObjectVectors.clear();
+    host_.functionObjectSymmTensors.clear();
 }
 
 void FunctionObjectList::attachMesh(const std::vector<io::FieldData>& mapped) {
