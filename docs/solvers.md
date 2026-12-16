@@ -76,6 +76,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `financialFoam` | Black-Scholes equation for the value `V` of a commodity; see [below](#laplacianfoam-and-financialfoam) | none |
 | `vela` | `overPimpleDyMFoam` | transient incompressible PIMPLE on overset meshes in motion (inverseDistance or cellVolumeWeight stencil); see [below](#overpimpledymfoam-overset-meshes) | `PIMPLE` |
 | `vela` | `overSimpleFoam` | steady incompressible SIMPLE on overset meshes (inverseDistance or cellVolumeWeight stencil); see [below](#oversimplefoam-overset-meshes) | `SIMPLE` |
+| `vela` | `surfactantFoam`, `sphereSurfactantFoam`, `liquidFilmFoam` | finite-area solvers on the area mesh of `constant/faMesh`: surfactant transport on a surface, a thin liquid film driven by gravity and surface tension; see [finite-area.md](finite-area.md) | `faSolution` |
 
 ```bash
 vela -case path/to/pitzDaily        # application simpleFoam -> SIMPLE
@@ -531,7 +532,12 @@ attachment point in the body frame) were matched to round-off against v1912
 on probe cases. The mesh points follow the body with the same
 inner/outer-distance weight as `sixDoFRigidBodyMotion`, the rotation
 interpolated by quaternion slerp; points on `fixedValue` patches of
-`pointDisplacement` keep their values. The joint state (`q`, `qDot`,
+`pointDisplacement` keep their values. `symmetryPlane` patches (both rigid
+body solvers, serial runs) take the mean of each point's displacement and
+its mirror image, patch by patch in patch order, and points on the edges of
+symmetry planes then get the combined constraint (sliding along the line
+where two planes meet, fixed where three do), as v1912's
+constrainDisplacement (DTCHullMoving). The joint state (`q`, `qDot`,
 `qDdot`) is written to `<time>/uniform/rigidBodyMotionState` and read on a
 restart.
 
@@ -1532,6 +1538,10 @@ damped update active) and `SR1` match to 1e-10, as do three cycles with
 an Armijo line search (bisection, and quadratic steps with rejected trials). With the sbend tutorial's own
 solver settings the converged sensitivity map agrees to 1.4e-5 (the linear
 solvers differ, see [Linear solvers](numerics.md#linear-solvers-fvsolution)).
+
+The library's utilities (`vela writeMorpherCPs`, `vela
+writeActiveDesignVariables`, `vela computeSensitivities`) are described in
+[utilities.md](utilities.md#adjoint-optimisation-utilities).
 
 ## nonNewtonianIcoFoam
 

@@ -57,6 +57,10 @@ struct PatchMapping {
     Vec3 offset{};
     std::vector<Vec3> offsets;
     scalar distance{0};
+    // OpenFOAM Foundation mapped patch without a transformType: the
+    // translation OpenFOAM computes from the two patches' area-weighted
+    // centroids (none when they coincide) becomes the uniform offset.
+    bool autoTransform{false};
     // One per face; -1 if sampled on another rank. A cell index for
     // nearestCell; a boundary-face index (polyMesh face - nInternalFaces)
     // for nearestPatchFace, which samples the boundary value of that face.

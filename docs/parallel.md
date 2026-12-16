@@ -164,6 +164,16 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   agglomeration, and the gathered coarsest solve expands it into one entry
   per donor (`HaloExchange::slotDonors`). Wall distance crosses split
   pairs by gathering the neighbour half's wall points.
+- `cyclicPeriodicAMI` pairs may be split too, and so may the cyclic that
+  repeats them (its faces on processorCyclic patches count as its own):
+  every process gathers the pair and both halves of the periodic cyclic
+  and searches the periodic images on the whole pair, keeping the stored
+  number of transforms as a serial run does. A pair whose periodic cyclic
+  is cut counts as split even when the pair itself is on one process.
+  Face fields on these patches are written as `cyclicAMI`, as v1912 does
+  (it has no `cyclicPeriodicAMI` face-field type). Split `cyclicACMI`
+  pairs are still refused: keep them on one processor with
+  `preservePatches`.
 - Wall distance (meshWave, for k-omega SST, Spalart-Allmaras, LES/DES)
   crosses processor patches like OpenFOAM's FaceCellWave, iterating until
   no process has changes left.
@@ -217,6 +227,10 @@ code by about 1e-5 and the serial run is not a reference.
 Each case has a must-fail control (nu changed by 0.1%), and a determinism
 gate requires identical bytes from two decomposed runs (and different bytes
 after a one-ULP change of nu).
+
+The finite-area solvers' decomposed runs (processor area patches) are
+gated in `tests/finiteArea/finite_area_validation.sh`; see
+docs/finite-area.md.
 
 For the k-epsilon and SST cases the reference is OpenFOAM's serial run:
 OpenFOAM's own decomposed runs differ from its serial run by up to 1e-3 to 1e-2 (k, nut),

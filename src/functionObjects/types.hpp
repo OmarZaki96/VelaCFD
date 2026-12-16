@@ -496,6 +496,9 @@ private:
 //                    field rho, else rhoRef U and rhoRef (p + 0.5 |U|^2)
 //  writeCellCentres  C, Cx, Cy, Cz (face centres on patches)
 //  writeCellVolumes  V (0 on patches)
+//  cylindrical       (OpenFOAM Foundation) a vector field in the local
+//                    (radial, tangential, axial) frame about origin/axis at
+//                    each cell and face centre, or back (toCartesian)
 class FieldOperation : public FunctionObject {
 public:
     enum class Kind {
@@ -512,7 +515,8 @@ public:
         flowType,
         lambVector,
         MachNo,
-        derivedFields
+        derivedFields,
+        cylindrical
     };
     FieldOperation(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
     std::string type() const override { return type_; }
@@ -539,6 +543,8 @@ private:
     std::vector<std::string> fields_;
     std::vector<Result> results_;
     double rhoRef_ = 1;  // derivedFields
+    Vec3 origin_{}, axis_{0, 0, 1};  // cylindrical
+    bool toCartesian_ = false;       // cylindrical
     bool done_ = false;  // results made and published
 };
 
@@ -731,9 +737,18 @@ private:
         std::vector<Vec3> cutPoints;           // their positions
         std::vector<Vec3> geomPoints;          // vtk: the surface's points
         std::vector<label> conn, offsets;      // vtk: its polygons
+        // patchInternalField with interpolate: per face, the cellPoint
+        // weights (cell, 3 points, 4 weights) at the sample point of the
+        // last face sampled in the same cell; per surface point, the faces
+        // around it with inverse-distance weights (faceToPointInterpolate).
+        std::vector<label> pifCell, pifP;
+        std::vector<scalar> pifW;
+        std::vector<label> pifPointOffsets, pifPointFaces;
+        std::vector<scalar> pifPointWeights;
     };
     std::vector<std::string> fields_;
     void build();
+    void samplePatchInternal(Surface& s, const std::vector<label>& faces, const io::Dictionary& d);
     void buildTriSurface(const std::string& name, const io::Dictionary& d);
     std::vector<Surface> surfaces_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;

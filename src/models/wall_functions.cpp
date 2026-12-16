@@ -286,7 +286,9 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                         x = cellInfo[mesh.owner[f]];
                     } else {
                         for (label k = sp->donorOffsets[q]; k < sp->donorOffsets[q + 1]; ++k)
-                            take(f, other[static_cast<std::size_t>(sp->donorFaces[k] - (isA ? nA : 0))], x);
+                            take(f, other[static_cast<std::size_t>(sp->donorFaces[k] - (isA ? nA : 0))], x,
+                                 sp->donorPointShift.empty() ? Vec3{0, 0, 0}
+                                                             : sp->donorPointShift[static_cast<std::size_t>(k)]);
                     }
                     if (x.valid()) received.emplace_back(f, x);
                 }

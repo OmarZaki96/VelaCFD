@@ -114,6 +114,11 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
 // constant/dynamicMeshDict, with an OpenFOAM Foundation `mover { type
 // motionSolver; ... }` in its v1912 dynamicMotionSolverFvMesh form.
 Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po);
+// constant/phaseProperties of a multiphase Euler case; in an OpenFOAM
+// Foundation case without a phase system `type`, the v1912
+// reactingMultiphaseEulerFoam form (basicMultiphaseSystem) of it and of
+// constant/momentumTransfer and constant/heatTransfer.
+Dictionary readFoundationPhaseProperties(const std::string& constantDir, const ParseOptions& po);
 // An in-memory start time that replaces the case's files for the solvers
 // built while it is set: adaptive mesh refinement rebuilds the solver on
 // the changed mesh from the mapped fields. startTimeDir returns its time,
