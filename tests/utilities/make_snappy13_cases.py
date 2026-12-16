@@ -44,7 +44,7 @@ def write(path, text, cls="dictionary", loc="system"):
         f.write(HEAD % (cls, loc, os.path.basename(path)) + text)
 
 
-def common(root, lo, hi, n):
+def common(root, lo, hi, n, ends="patch"):
     write(f"{root}/system/controlDict",
           "application     foamRun;\n\nsolver          fluid;\n\nstartFrom       startTime;\n\nstartTime       0;\n\n"
           "stopAt          endTime;\n\nendTime         1;\n\ndeltaT          1;\n\nwriteControl    timeStep;\n\n"
@@ -60,7 +60,7 @@ def common(root, lo, hi, n):
           "blocks\n(\n    hex (0 1 2 3 4 5 6 7) (%d %d %d) simpleGrading (1 1 1)\n);\n\n" % n +
           "boundary\n(\n    walls\n    {\n        type wall;\n        faces\n        (\n"
           "            (0 4 7 3) (2 6 5 1) (1 5 4 0) (3 7 6 2)\n        );\n    }\n"
-          "    ends\n    {\n        type patch;\n        faces ((0 3 2 1) (4 5 6 7));\n    }\n);\n")
+          "    ends\n    {\n        type %s;\n        faces ((0 3 2 1) (4 5 6 7));\n    }\n);\n" % ends)
 
 
 def rot(p):
@@ -106,8 +106,8 @@ def stl(solids, fmt="%.9g"):
     return s
 
 
-def surface_case(root, control, snap=False, layers=False):
-    common(root, (-1, -0.9, -0.8), (1.2, 1, 0.9), (11, 10, 9))
+def surface_case(root, control, snap=False, layers=False, ends="patch"):
+    common(root, (-1, -0.9, -0.8), (1.2, 1, 0.9), (11, 10, 9), ends)
     upper, lower, ring, top, bot = bipyramid()
     os.makedirs(f"{root}/constant/geometry", exist_ok=True)
     with gzip.open(f"{root}/constant/geometry/body.stl.gz", "wt") as f:
@@ -360,6 +360,7 @@ def main():
     if not control:
         surface_case(os.path.join(out, "surfaceSnap"), False, snap="explicit")
         surface_case(os.path.join(out, "surfaceImplicit"), False, snap="implicit")
+        surface_case(os.path.join(out, "symmetrySnap"), False, snap="implicit", ends="symmetry")
         analytic_case(os.path.join(out, "analyticSnap"), snap=True)
         surface_case(os.path.join(out, "surfaceLayers"), False, snap="implicit", layers=True)
         analytic_case(os.path.join(out, "analyticLayers"), snap=True, layers=True)

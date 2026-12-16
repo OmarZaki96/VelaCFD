@@ -10235,23 +10235,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 }
                 constrainCorners(fld);
             };
-            // motionSmootherAlgo::setDisplacement.
-            // OpenFOAM 13 zeroes the displacement of every point with a
-            // patch constraint (v1912 only of those that are also patch
-            // points, which then get their patch value anyway).
-            std::vector<label> constrainedPoints;
-            if (of13) {
-                std::vector<char> on(static_cast<std::size_t>(nP), 0);
-                for (const Patch& pt : mesh.patches)
-                    if (pt.type == "empty" || pt.type == "symmetry" || pt.type == "symmetryPlane" || pt.type == "wedge")
-                        for (label k = 0; k < pt.size; ++k)
-                            for (label q = 0; q < mesh.faceSize(pt.start + k); ++q)
-                                on[static_cast<std::size_t>(mesh.face(pt.start + k)[q])] = 1;
-                for (label q = 0; q < nP; ++q)
-                    if (on[static_cast<std::size_t>(q)]) constrainedPoints.push_back(q);
-            }
+            // motionSmootherAlgo::setDisplacement (serial: no coupled points
+            // to zero).
             auto setDisplacement = [&](std::vector<Vec3>& patchDisp) {
-                for (const label q : constrainedPoints) disp[static_cast<std::size_t>(q)] = Vec3{0, 0, 0};
                 for (std::size_t i = 0; i < nPP; ++i) disp[static_cast<std::size_t>(pp.meshPoints[i])] = patchDisp[i];
                 slipPatches(disp, false);
                 for (std::size_t i = 0; i < nPP; ++i) patchDisp[i] = disp[static_cast<std::size_t>(pp.meshPoints[i])];

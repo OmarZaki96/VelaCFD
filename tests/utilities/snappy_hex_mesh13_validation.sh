@@ -13,7 +13,9 @@
 # and box regions, scalarLevels fields) and "analytic" (sphere, cylinder,
 # collection, two insidePoints), and snapped: surfaceSnap (explicit
 # multi-region feature snapping), surfaceImplicit (implicit feature snapping
-# with near-surface gaps) and analyticSnap.
+# with near-surface gaps), symmetrySnap (surfaceImplicit with symmetry
+# ends, whose points keep their smoothed displacement between morph
+# iterations) and analyticSnap.
 #
 # After blockMesh and snappyHexMesh the mesh (constant/polyMesh) and 0/
 # files from their FoamFile line on, and the log from "Create time" on with
@@ -41,7 +43,7 @@ logBody() {  # log -> the log from "Create time" on, timings and the work dir bl
     sed -n '/^Create time/,$p' "$1" | sed -E 's/= [0-9.e+-]+ s/= T s/' | sed "s|$WORK/|WORK/|g"
 }
 
-CASES="surface analytic surfaceSnap surfaceImplicit analyticSnap surfaceLayers analyticLayers span tangent zones baffles boundaryPlate"
+CASES="surface analytic surfaceSnap surfaceImplicit symmetrySnap analyticSnap surfaceLayers analyticLayers span tangent zones baffles boundaryPlate"
 steps() {  # cases dir, out dir
     local d=$1 o=$2 c
     mkdir -p "$o"
@@ -51,7 +53,7 @@ steps() {  # cases dir, out dir
         logBody "$d/$c/log.snappyHexMesh" > "$o/$c.log"
     done
 }
-STEPS="surface surface.log analytic analytic.log surfaceSnap surfaceSnap.log surfaceImplicit surfaceImplicit.log\
+STEPS="surface surface.log analytic analytic.log surfaceSnap surfaceSnap.log surfaceImplicit surfaceImplicit.log symmetrySnap symmetrySnap.log\
     analyticSnap analyticSnap.log surfaceLayers surfaceLayers.log analyticLayers analyticLayers.log span span.log tangent tangent.log zones zones.log baffles baffles.log boundaryPlate boundaryPlate.log"
 
 rm -rf "$WORK/cases"

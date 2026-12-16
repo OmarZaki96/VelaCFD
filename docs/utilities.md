@@ -3782,14 +3782,15 @@ passes the whole list with a subset of faces. `distance` regions,
 `outsidePoints`, layers on zone faces next to other layers,
 faceZones in the background mesh and background cells that are not
 hexahedra (the DTC hull after refineMesh) are refused on OpenFOAM 13 cases
-for now. The flange, pipe, cyclone, heatedDuct, annularThermalMixer and
-iglooWithFridges
+for now. The flange, pipe, cyclone, heatedDuct, annularThermalMixer,
+iglooWithFridges, rotorDisk, turbineSiting, windAroundBuildings,
+wingMotion, cavitatingBullet, mixerVessel, sloshingCylinder and membrane
 tutorials (castellation, snapping and layers) are identical (log and
 files); the `snappyHexMesh13` gate
-(`tests/utilities/snappy_hex_mesh13_validation.sh`) compares twelve
+(`tests/utilities/snappy_hex_mesh13_validation.sh`) compares thirteen
 synthetic cases (four castellated, one of them with span regions after
 feature refinement along mesh faces and one with cell-centre lines grazing
-a cylinder, six snapped, one with two zoned surfaces and two with an open
+a cylinder, seven snapped, one of them with symmetry patches, one with two zoned surfaces and two with an open
 zoned surface, a baffle or boundary plate and shell steps grown by buffer
 layers, two with layers) with stored OpenFOAM 13 output.
 
