@@ -849,7 +849,7 @@ surfaceScalarField flux(const volVectorField& U) {
 }
 
 template <class T>
-VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
+VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
     vf.updateGhosts();
     const FvContext& ctx = vf.context();
     if (s.kind == GradScheme::Kind::leastSquares) ctx.leastSquares();
@@ -864,7 +864,7 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
         // linear gradient of the field (OpenFOAM's cubic::correction).
         if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
             refuseCubicOnCoupled(ctx, "Gauss cubic gradient of " + vf.name());
-            const auto g0 = grad(vf, GradScheme{});
+            const auto g0 = gradUncached(vf, GradScheme{});
             Array<T> corr(ctx.nFaces());
             cubicCorr<T>(v, vi, g0.internal().data(), corr.data());
             gaussGradKernel(v, vi, vb, g.internal().data(), corr.data());
@@ -953,6 +953,42 @@ std::shared_ptr<const void> GradReuse::find(const void* field, const GradScheme&
 }
 void GradReuse::add(const void* field, const GradScheme& s, std::shared_ptr<const void> g) {
     entries_.push_back({field, s, std::move(g)});
+}
+
+template <class T>
+VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
+    // fvSolution's cache dictionary (OpenFOAM gradScheme::grad with
+    // solution::cache): a listed gradient is stored and returned again while
+    // the field keeps the event number it was computed at, even if a
+    // coefficient update has since changed boundary values (as OpenFOAM's
+    // fvMatrix constructor does for pressureInletOutletVelocity). A moving
+    // mesh always recomputes.
+    const FvContext& ctx = vf.context();
+    FieldRegistry& reg = ctx.registry();
+    const std::string name = "grad(" + vf.name() + ")";
+    if (!reg.cached(name)) return gradUncached(vf, s);
+    auto& cache = reg.gradCache();
+    if (ctx.mesh().moving()) {
+        cache.erase(name);
+        return gradUncached(vf, s);
+    }
+    using G = VolField<GradType<T>>;
+    const int kind = static_cast<int>(s.kind);
+    const auto it = cache.find(name);
+    if (it != cache.end() && it->second.field == &vf && it->second.eventNo == vf.eventNo() &&
+        it->second.kind == kind && it->second.cellLimited == s.cellLimited && it->second.limitCoeff == s.limitCoeff) {
+        const G& c = *std::static_pointer_cast<const G>(it->second.grad);
+        auto g = derivedField<GradType<T>>(ctx, c.name());
+        g.internal() = c.internal().clone();
+        g.boundary() = c.boundary().clone();
+        return g;
+    }
+    auto stored = std::make_shared<G>(gradUncached(vf, s));
+    auto g = derivedField<GradType<T>>(ctx, stored->name());
+    g.internal() = stored->internal().clone();
+    g.boundary() = stored->boundary().clone();
+    cache[name] = {&vf, vf.eventNo(), kind, s.cellLimited, s.limitCoeff, std::shared_ptr<const void>(stored)};
+    return g;
 }
 
 template <class T>

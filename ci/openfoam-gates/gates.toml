@@ -867,7 +867,7 @@ name = "interFreeSurfaceBCs"
 title = "Free-surface inlet/outlet conditions (weirOverflow, DTCHull)"
 shard = "multiphase-a"
 script = "tests/multiphase/inter_free_surface_bcs_openfoam_validation.sh"
-estimate = 90
+estimate = 180
 
 [[gate]]
 name = "pointMotionBC"
