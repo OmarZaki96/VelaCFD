@@ -221,7 +221,10 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::DimensionSet& 
         io::PatchFieldData pd;
         pd.name = patches[i].name;
         const std::string ft = field.patchField(static_cast<label>(i)).type();
-        pd.type = isConstraint(patches[i].type) ? patches[i].type : (isConstraint(ft) ? ft : patchType);
+        // overset patches take overset conditions for every field (OpenFOAM
+        // refuses another type there, e.g. in reconstructPar).
+        pd.type = isConstraint(patches[i].type) || patches[i].type == "overset" ? patches[i].type
+                                                                                : (isConstraint(ft) ? ft : patchType);
         pd.hasValue = writesValue(pd.type);
         pd.valueUniform = false;
         if (pd.hasValue) {
