@@ -101,7 +101,7 @@ void PimpleSolver::step() {
         updateDerivedVelocity();
         if (!turbFinalOnly || final) {
             turbulence_->correctViscosity();
-            turbulence_->correct(finalU);
+            if (!turbulence_->frozen()) turbulence_->correct(finalU);
         }
         profileMark("turbulence");
     }

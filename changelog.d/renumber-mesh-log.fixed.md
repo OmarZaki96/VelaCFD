@@ -1,0 +1,1 @@
+- `vela renumberMesh` writes OpenFOAM v1912's log (band and profile before and after, the method lines, one "Reading <class>:" line per class, hexRef8 data, header warnings), reads renumberMeshDict only with `-dict` as OpenFOAM does, picks the time as OpenFOAM's time options do (`-time`, `-latestTime`, `-constant`) and supports `-frontWidth`.

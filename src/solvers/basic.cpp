@@ -318,10 +318,7 @@ int PotentialSolver::run() {
         overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
         const overset::CellCellStencil& st = overset_->stencil();
         log_ << overset_->method() << " : detected " << st.nZones << " mesh regions\n";
-        log_ << "Overset analysis : nCells : " << nc << "\n"
-             << "    calculated   : " << st.count(overset::calculated) << "\n"
-             << "    interpolated : " << st.count(overset::interpolated) << "\n"
-             << "    hole         : " << st.count(overset::hole) << "\n\n";
+        overset_->printAnalysis(log_);
         nCorr = dict().getOrDefault<label>("nCorrectors", 1);
     }
     if (pPot_->needReference()) adjustPhi(phi);

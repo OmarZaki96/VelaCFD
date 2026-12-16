@@ -1,0 +1,41 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Mesh points shared by several processors of a decomposed case: the points
+// of the processor patches, each identified across all its copies (also on
+// processors that share only an edge or a corner with this one). Point data
+// summed over the copies is what OpenFOAM's syncPointList with a plus
+// operation gives: every copy ends with the same total.
+
+#include <vector>
+
+#include "vela/core/config.hpp"
+#include "vela/mesh/poly_mesh.hpp"
+#include "vela/parallel/processor_patches.hpp"
+
+namespace vela::parallel {
+
+class SharedPoints {
+public:
+    SharedPoints() = default;
+    // Collective over all ranks. Refuses processorCyclic patches (their
+    // points are images of each other, not the same points).
+    SharedPoints(const PolyMesh& mesh, const std::vector<ProcessorPatch>& patches);
+    // Local indices of the shared points (ascending).
+    const std::vector<label>& points() const { return points_; }
+    bool shared(label point) const;
+    // values: nComp entries per mesh point (host). Each shared point gets
+    // the sum of its copies' values, added in rank order. Collective.
+    void sum(std::vector<double>& values, int nComp) const;
+    // flags: one per mesh point; each shared point gets the OR of its
+    // copies. Collective.
+    void orFlags(std::vector<char>& flags) const;
+
+private:
+    std::vector<label> points_;
+    std::vector<long long> gid_;  // global id of points_[k] (equal on all copies)
+    std::vector<char> isShared_;
+};
+
+}  // namespace vela::parallel

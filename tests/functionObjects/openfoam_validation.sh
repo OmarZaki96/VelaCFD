@@ -165,6 +165,7 @@ newCase "$s" "$c"
 rm -rf "$c/0" && cp -r "$s/3" "$c/0" && rm -rf "$c/0/uniform"
 cp "$TUT/incompressible/simpleFoam/pitzDaily/system/fvSchemes" "$c/system/fvSchemes"
 fd -entry "divSchemes/div(phi,s)" -add "bounded Gauss limitedLinear 1" "$c/system/fvSchemes"
+fd -entry "divSchemes/div(lambVector)" -add "Gauss linear" "$c/system/fvSchemes"
 fd -entry 'solvers/"(U|k|epsilon|omega|f|v2|s)"' -add '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
 fd -entry endTime -set 10 "$c/system/controlDict"
 fd -entry writeInterval -set 5 "$c/system/controlDict"
@@ -204,6 +205,9 @@ setFunctions "$c" '
     gradp { type grad; libs ("libfieldFunctionObjects.so"); field p; writeControl writeTime; }
     gradU { type grad; libs ("libfieldFunctionObjects.so"); field U; writeControl writeTime; }
     divphi { type div; libs ("libfieldFunctionObjects.so"); field phi; writeControl writeTime; }
+    lambv { type lambVector; libs ("libfieldFunctionObjects.so"); field U; writeControl writeTime; }
+    divLamb { type div; libs ("libfieldFunctionObjects.so"); field lambVector; writeControl writeTime; }
+    avgDivLamb { type fieldAverage; libs ("libfieldFunctionObjects.so"); writeControl writeTime; fields ( lambVector { mean on; prime2Mean off; base time; } div(lambVector) { mean on; prime2Mean off; base time; } ); }
     lambda2 { type Lambda2; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
     centres { type writeCellCentres; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
     volumes { type writeCellVolumes; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
@@ -372,7 +376,7 @@ python3 "$HERE/../solvers/compare_fields.py" "$WORK/pitzDaily_vela/10" "$WORK/pi
     pStatic pTot Cp "total(p)_coeff" "mag(U)" "magSqr(U)" Ux Uy "grad(p)" "grad(U)" C Cx Cy V "add(p,k)" pmk \
     turbulenceProperties:k turbulenceProperties:epsilon turbulenceProperties:omega turbulenceProperties:nuTilda \
     turbulenceProperties:nut turbulenceProperties:nuEff turbulenceProperties:R turbulenceProperties:devReff \
-    turbulenceProperties:L turbulenceProperties:I || fail=1
+    turbulenceProperties:L turbulenceProperties:I lambVector "div(lambVector)" lambVectorMean "div(lambVector)Mean" || fail=1
 # Lambda2 against OpenFOAM's grad(U) (the v1912 package's eigenvalue
 # solver is off in part of the cells); div(phi) is round-off on both sides.
 python3 "$HERE/check_field_ops.py" "$WORK/pitzDaily_vela/10" "$WORK/pitzDaily/10" || fail=1
@@ -904,7 +908,8 @@ fi
 # fieldCoordinateSystemTransform, processorField, removeRegisteredObject,
 # proudmanAcousticPower, fluxSummary (faceZone flip maps, directions),
 # surfaceDistance (two objects share one field), blendingFactor,
-# nearWallFields, streamFunction (point field), vtkWrite (ascii and binary),
+# nearWallFields, streamFunction (point field), vtkWrite (ascii and binary,
+# fields by regular expression),
 # valueAverage (of fieldMinMax and surfaceFieldValue results, with a window).
 pm="$WORK/pitzDailyMod"
 newCase "$WORK/pitzDaily" "$pm"
@@ -935,6 +940,7 @@ setFunctions "$pm" '    mom { type momentum; libs ("libfieldFunctionObjects.so")
     sf { type streamFunction; libs ("libfieldFunctionObjects.so"); }
     vtk1 { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (U p k); format ascii; interpolate yes; writeIds yes; }
     vtk2 { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (p UNear); internal false; patches (inlet "(upper|lower)Wall"); }
+    vtk3 { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (p "(k|epsilon|omega)" "nu[tT].*" "UN.*"); format ascii; boundary false; }
     vavg1 { type valueAverage; libs ("libfieldFunctionObjects.so"); functionObject mmv; fields (max(p) min(p) max(mag(U)) bogus); window 1; }
     mmv { type fieldMinMax; libs ("libfieldFunctionObjects.so"); fields (p U); }
     vavg2 { type valueAverage; libs ("libfieldFunctionObjects.so"); functionObject mmv; fields (max(p) min(p) max(mag(U))); }
@@ -945,7 +951,8 @@ setFunctions "$pm" '    mom { type momentum; libs ("libfieldFunctionObjects.so")
     ca1 { type columnAverage; libs ("libfieldFunctionObjects.so"); patches (inlet); fields (p U); }
     ca2 { type columnAverage; libs ("libfieldFunctionObjects.so"); patches (upperWall); fields (k); }
     ens1 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U k UNear); }
-    ens2 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U); format binary; patches (inlet outlet); }'
+    ens2 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U); format binary; patches (inlet outlet); }
+    ens3 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields ("(k|epsilon|omega)" "UN.*"); format ascii; }'
 rm -rf "${pm}_vela" && cp -r "$pm" "${pm}_vela"
 (cd "$pm" && of simpleFoam -postProcess -time '1:' > log.postProcess 2>&1) || { echo "pitzDailyMod: failed"; exit 1; }
 echo "== pitzDaily limitFields, reference, momentum, randomise, columnAverage, ensightWrite (-postProcess)"
@@ -956,11 +963,11 @@ if "$BUILD/vela" -strict -postProcess -time '1:' -case "${pm}_vela" > "${pm}_vel
     python3 "$HERE/../solvers/compare_fields.py" "${pm}_vela/10" "$pm/10" 1e-9 p U k 'reference(p)' 'reference(U)' pr \
         'reference(k)' UL U:Transformed p:Transformed processorID pa:P_A pa:L_P surfaceDistance 'blendingFactor(k)' bU UNear pNear kN \
         streamFunction URandom kRandom 'ca1:columnAverage(p)' 'ca1:columnAverage(U)' 'ca2:columnAverage(k)' || fail=1
-    for d in ens1 ens2; do
+    for d in ens1 ens2 ens3; do
         echo "  ensightWrite $d:"
         python3 "$HERE/compare_ensight.py" "${pm}_vela/postProcessing/$d" "$pm/postProcessing/$d" 1e-6 || fail=1
     done
-    for d in vtk1 vtk2; do
+    for d in vtk1 vtk2 vtk3; do
         echo "  vtkWrite $d:"
         python3 "$HERE/compare_vtk.py" "${pm}_vela/postProcessing/$d" "$pm/postProcessing/$d" 1e-6 pitzDailyMod_vela pitzDailyMod ||
             fail=1
@@ -1432,6 +1439,75 @@ PY
     else
         echo "  must-fail control: detected (as required)"
     fi
+    # The same beads with interpolationScheme cellPoint (the tutorial
+    # thermocoupleTestCase's setting): T, |U|, rho, kappa = Cp alpha, mu, Cp
+    # and G are all interpolated from cell and boundary values. The corner
+    # bead (0.003 0.003) uses wall values. Control: the bead Cp x 1.001.
+    k="$WORK/rhoCavityThermoCoupleCellPoint"
+    rm -rf "$k" "${k}_vela" "${k}_control" && mkdir "$k" && cp -r "$c"/{0,constant,system} "$k/"
+    sed -i 's/fields (T); radiationField G;/fields (T); interpolationScheme cellPoint; radiationField G;/' \
+        "$k/system/controlDict"
+    grep -q 'interpolationScheme cellPoint' "$k/system/controlDict" || { echo "cellPoint edit failed"; exit 1; }
+    cp -r "$k" "${k}_vela" && cp -r "$k" "${k}_control"
+    sed -i 's/Cp 100;/Cp 100.1;/' "${k}_control/system/controlDict"
+    (cd "$k" && of rhoPimpleFoam > log.rhoPimpleFoam 2>&1) ||
+        { echo "rhoCavityThermoCoupleCellPoint: rhoPimpleFoam failed"; tail "$k/log.rhoPimpleFoam"; exit 1; }
+    echo "== rhoCavityThermoCoupleCellPoint (vela -strict as rhoPimpleFoam): thermoCoupleProbes with cellPoint"
+    if "$BUILD/vela" -strict -case "${k}_vela" > "${k}_vela/log.vela" 2>&1; then
+        python3 "$HERE/compare_postprocessing.py" "${k}_vela" "$k" 1e-9 || fail=1
+        [ "$(grep Tc "${k}_vela/0.002/uniform/functionObjects/functionObjectProperties")" = \
+            "$(grep Tc "$k/0.002/uniform/functionObjects/functionObjectProperties")" ] ||
+            { echo "  stored bead temperatures differ at 0.002"; fail=1; }
+    else
+        echo "  vela failed"; tail "${k}_vela/log.vela"; fail=1
+    fi
+    if "$BUILD/vela" -strict -case "${k}_control" > "${k}_control/log.vela" 2>&1 &&
+        python3 "$HERE/compare_postprocessing.py" "${k}_control" "$k" 1e-9 > "${k}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in the bead Cp"
+        cat "${k}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+    # The thermocoupleTestCase tutorial itself (buoyantPimpleFoam, fvDOM:
+    # the bead reads the radiation model's G), on a 6x6x6 mesh with a second
+    # bead near the hot wall corner, the ODE solver tightened from the
+    # tutorial's rodas23 relTol 1e-8 (whose error shows at 1e-6) to RKCK45
+    # relTol 1e-12. Control: the bead epsilon x 1.001.
+    t="$WORK/thermocoupleTestCase"
+    rm -rf "$t" "${t}_vela" "${t}_control"
+    cp -r "$TUT/heatTransfer/buoyantPimpleFoam/thermocoupleTestCase" "$t" && chmod -R u+w "$t"
+    find "$t" -name '*.gz' -exec gunzip {} +
+    sed -i 's/(20 20 20)/(6 6 6)/' "$t/system/blockMeshDict"
+    (cd "$t" && blockMesh > log.blockMesh 2>&1) || { echo "thermocoupleTestCase: blockMesh failed"; exit 1; }
+    fd -entry endTime -set 0.3 "$t/system/controlDict"
+    fd -entry writeInterval -set 0.3 "$t/system/controlDict"
+    fd -entry writePrecision -set 12 "$t/system/controlDict"
+    fd -entry functions/probes/probeLocations -set "((0.5 0.5 0.5) (0.03 0.05 0.97))" "$t/system/controlDict"
+    fd -entry functions/probes/solver -set RKCK45 "$t/system/controlDict"
+    fd -entry functions/probes/relTol -set 1e-12 "$t/system/controlDict"
+    grep -q 'interpolationScheme cellPoint' "$t/system/controlDict" || { echo "thermocoupleTestCase: no cellPoint"; exit 1; }
+    for q in $(foamDictionary -entry solvers -keywords "$t/system/fvSolution"); do
+        fd -entry "solvers/$q/tolerance" -set 1e-13 "$t/system/fvSolution"
+        fd -entry "solvers/$q/relTol" -set 0 "$t/system/fvSolution"
+        fd -entry "solvers/$q/maxIter" -set 2000 "$t/system/fvSolution"
+    done
+    cp -r "$t" "${t}_vela" && cp -r "$t" "${t}_control"
+    fd -entry functions/probes/epsilon -set 0.85085 "${t}_control/system/controlDict"
+    (cd "$t" && of buoyantPimpleFoam > log.buoyantPimpleFoam 2>&1) ||
+        { echo "thermocoupleTestCase: buoyantPimpleFoam failed"; tail "$t/log.buoyantPimpleFoam"; exit 1; }
+    echo "== thermocoupleTestCase (vela -strict as buoyantPimpleFoam): thermoCoupleProbes with cellPoint and fvDOM G"
+    if "$BUILD/vela" -strict -case "${t}_vela" > "${t}_vela/log.vela" 2>&1; then
+        python3 "$HERE/compare_postprocessing.py" "${t}_vela" "$t" 1e-9 || fail=1
+    else
+        echo "  vela failed"; tail "${t}_vela/log.vela"; fail=1
+    fi
+    if "$BUILD/vela" -strict -case "${t}_control" > "${t}_control/log.vela" 2>&1 &&
+        python3 "$HERE/compare_postprocessing.py" "${t}_control" "$t" 1e-9 > "${t}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in the bead epsilon"
+        cat "${t}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
 else
     echo "== compressible cavity skipped (no rhoPimpleFoam)"
 fi
@@ -1688,8 +1764,10 @@ fi
 # wall, backward vtk tracks with the lid a plain patch (tracks stop there).
 # The tracks run edge to edge over the wall triangles, so a wrong lifeTime
 # cost or stopping rule changes the number of samples. Must-fail control:
-# lifeTime 99 instead of 100.
-for variant in wall patch; do
+# lifeTime 99 instead of 100. The subset variant seeds a random 100 of the
+# 240 faces (v1912 shuffles the faces with its Random(0)), with the set in
+# the old patchSeedCoeffs form beside an unused uniformCoeffs (motorBike).
+for variant in wall patch subset; do
     c="$WORK/cavityWallTracks_$variant"
     newCase "$TUT/incompressible/icoFoam/cavity/cavity" "$c"
     sed -i 's/(\([01]\) \([01]\) 0.1)/(\1 \2 0.4)/; s/(20 20 1) simpleGrading (1 1 1)/(12 10 6) simpleGrading (2 1 0.5)/' \
@@ -1717,6 +1795,11 @@ for variant in wall patch; do
         cloud wallTracks; interpolationScheme cellPoint;
         seedSampleSet { type patchSeed; patches (frontAndBack); axis xyz; maxPoints 1000; }
     }"
+    if [ "$variant" = subset ]; then
+        funcs=${funcs/'{ type patchSeed; patches (frontAndBack); axis xyz; maxPoints 1000; }'/'{ type patchSeed;
+            uniformCoeffs { axis x; start (0 0 0); end (1 1 1); nPoints 3; }
+            patchSeedCoeffs { patches (frontAndBack); axis xyz; maxPoints 100; } }'}
+    fi
     sed -i '/^functions/,$d' "$c/system/controlDict"
     printf 'functions\n{%s\n}\n' "$funcs" >> "$c/system/controlDict"
     rm -rf "${c}_vela" "${c}_control" && cp -r "$c" "${c}_vela" && cp -r "$c" "${c}_control"

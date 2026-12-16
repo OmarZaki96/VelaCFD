@@ -384,6 +384,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `symmetryPlane` |  |
 | `syringePressure` |  |
 | `timeVaryingAlphaContactAngle` |  |
+| `timeVaryingMappedFixedValue` |  |
 | `totalFlowRateAdvectiveDiffusive` | fireFoam |
 | `totalPressure` |  |
 | `totalTemperature` |  |

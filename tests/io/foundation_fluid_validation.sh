@@ -17,8 +17,9 @@
 # `Gauss multivariateIndependent { sludge linear; ".*" upwind; }` (the
 # tutorial's vanLeer flips on round-off where the mass fractions are
 # exactly uniform, as every TVD limiter, so the gate uses linear).
-# VelaCFD on the Foundation layout must give the same bits as VelaCFD on
-# the v1912 layout, and agree with OpenFOAM v1912 to 1e-9. Must-fail
+# VelaCFD on the Foundation layout must agree with VelaCFD on the v1912
+# layout to round-off (1e-10; the energy reference temperatures differ),
+# and with OpenFOAM v1912 to 1e-9. Must-fail
 # control: the sludge rho0 1000 -> 1001 in the Foundation copy.
 # radiationRoom: v1912's hotRadiationRoom (buoyantSimpleFoam, P1, 3
 # iterations) and the same case as a Foundation `solver fluid` case (steady
@@ -240,7 +241,10 @@ grep -q "solver module multicomponentFluid: running as rhoReactingBuoyantFoam" "
     { echo "  multicomponentFluid was not mapped to rhoReactingBuoyantFoam"; fail=1; }
 fields="U p_rgh p T sludge water phi"
 echo "== VelaCFD, Foundation layout vs v1912 layout"
-python3 "$COMPARE" "$f/0.5" "$v/0.5" 1e-15 $fields || fail=1
+# Not the same bits: OpenFOAM 13's eConst energy is Cv (T - Tref) with Tref
+# = Tstd (298.15 K) by default, v1912's Cv T, so the energy level differs
+# and the two runs agree to round-off.
+python3 "$COMPARE" "$f/0.5" "$v/0.5" 1e-10 $fields || fail=1
 echo "== VelaCFD vs OpenFOAM v1912"
 python3 "$COMPARE" "$v/0.5" "$c/0.5" 1e-9 $fields || fail=1
 if python3 "$COMPARE" "${f}_control/0.5" "$c/0.5" 1e-9 $fields > "${f}_control/compare.txt"; then

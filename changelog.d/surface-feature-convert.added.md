@@ -1,0 +1,1 @@
+- `vela surfaceFeatureConvert`: convert feature-edge files between .eMesh, .obj and .vtk with optional scaling, matching OpenFOAM v1912.

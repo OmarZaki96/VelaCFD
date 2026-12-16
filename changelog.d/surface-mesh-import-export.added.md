@@ -1,0 +1,1 @@
+- `vela surfaceMeshImport` and `vela surfaceMeshExport` move OBJ/STL surfaces into and out of `<time>/surfaces/<name>/surfMesh`, matching OpenFOAM v1912's log and files (including the export dropping the zones).

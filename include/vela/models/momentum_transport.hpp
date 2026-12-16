@@ -113,6 +113,11 @@ public:
     // corrector, as OpenFOAM turbulence->correct(). `finalIter` selects the
     // "<field>Final" solver and relaxation settings in PIMPLE.
     virtual void correct(bool /*finalIter*/) {}
+    // RAS `turbulence off` in an OpenFOAM Foundation case: the model's
+    // fields are not solved, nut keeps the value of validate() (OpenFOAM's
+    // correct() returns at once). Solvers skip correct() then.
+    bool frozen() const { return frozen_; }
+    void setFrozen(bool f) { frozen_ = f; }
     // Start of a new time step: store old-time levels.
     virtual void storeOldTimes() {}
     // Moving meshes: whether the model follows mesh motion, and the update
@@ -169,6 +174,9 @@ public:
     scalar nu() const { return nu_; }
     // Set by makeMomentumTransport when nuEff() is in the field registry.
     bool nuEffRegistered_ = false;
+
+private:
+    bool frozen_ = false;
 
 protected:
     fv::volVectorField& U_;

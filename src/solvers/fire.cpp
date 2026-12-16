@@ -814,7 +814,7 @@ void FireSolver::hydrostaticInitialisation() {
     // assignment and keep the file's value until they are next updated).
     {
         const io::FieldData out = toFieldData(ph, phRghData_);
-        io::writeField(case_.dir() + "/0/ph_rgh", out, "0", case_.control().writeOptions());
+        io::writeField(case_.dataDir() + "/0/ph_rgh", out, "0", case_.control().writeOptions());
     }
     mem::copyBackendToBackend(p_->internal().data(), ph.internal().data(), ph.internal().size() * sizeof(scalar));
     for (label i = 0; i < p_->nPatches(); ++i) {

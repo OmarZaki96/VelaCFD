@@ -875,6 +875,66 @@ void WallHeatTransferPatchField::updateCoeffs(const PatchUpdateArgs&) {
                            valueFraction().data());
 }
 
+// ---------------------------------------------- lumpedMassWallTemperature
+namespace {
+
+// Q = sum over the faces of kappaEff (refValue - T_P) deltaCoeffs magSf
+// (snGrad of the mixed condition with value fraction 1).
+scalar lumpedMassHeatKernel(const FvMeshView m, label n, label start, label bstart, const scalar* kappaEff,
+                            const scalar* cells, const scalar* refValue) {
+    return parallel_sum<scalar>(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            return (kappaEff[bstart + i] * ((refValue[i] - cells[m.owner[f]]) * m.deltaCoeffs[f])) * m.magSf[f];
+        });
+}
+
+void lumpedMassUpdateKernel(label n, scalar dT, const scalar* Tp, scalar* refValue, scalar* refGrad, scalar* vf) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            refValue[i] = Tp[i] + dT;
+            refGrad[i] = 0;
+            vf[i] = 1;
+        });
+}
+
+}  // namespace
+
+LumpedMassWallTemperaturePatchField::LumpedMassWallTemperaturePatchField(const FvContext& ctx, label patchi,
+                                                                         const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, spec, lumpedMassWallTemperatureType()) {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, lumpedMassWallTemperatureType());
+    Cp_ = static_cast<scalar>(d.get<double>("Cp"));
+    mass_ = static_cast<scalar>(d.get<double>("mass"));
+    const std::string km = d.getOrDefault<std::string>("kappaMethod", "fluidThermo");
+    if (km != "fluidThermo")
+        io::refuse("lumpedMassWallTemperature", "patch " + patchName(ctx, patchi) + ": kappaMethod " + km +
+                                                    " outside multi-region cases (fluidThermo is supported)");
+    // Not at the setup: the first update is in the first time step.
+    timeIndex_ = ctx.registry().timeIndex();
+}
+
+void LumpedMassWallTemperaturePatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    const FieldRegistry& reg = ctx_.registry();
+    if (timeIndex_ == reg.timeIndex()) return;
+    timeIndex_ = reg.timeIndex();
+    const auto& fn = reg.boundaryKappaEff();
+    if (!fn)
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                 ": lumpedMassWallTemperature needs a compressible thermophysical model");
+    if (!args.internal || !args.boundary)
+        throw std::logic_error("lumpedMassWallTemperature: updateCoeffs without the field values");
+    const Array<scalar> ke = fn();
+    const scalar* cells = static_cast<const scalar*>(args.internal);
+    const scalar* Tb = static_cast<const scalar*>(args.boundary) + bstart_;
+    const scalar Q = parallel::sum(size_ > 0 ? lumpedMassHeatKernel(ctx_.mesh().view(), size_, start_, bstart_,
+                                                                    ke.data(), cells, refValue().data())
+                                             : scalar(0));
+    const scalar dT = -(Q / mass_ / Cp_) * static_cast<scalar>(reg.deltaT());
+    if (size_ > 0)
+        lumpedMassUpdateKernel(size_, dT, Tb, refValue().data(), refGrad().data(), valueFraction().data());
+}
+
 // ---------------------------------------------- constantAlphaContactAngle
 namespace {
 

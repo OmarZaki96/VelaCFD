@@ -144,11 +144,11 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log)
     alphaPhic_ = std::make_unique<fv::surfaceScalarField>(ctx, "alphaPhi." + phase_, scalar(0));
 
     polyGeometry_ = computeGeometry(*polyMesh_);
-    trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_);
+    trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_, nullptr, &case_.meshExtras());
     log_ << "Constructing kinematicCloud " << cloudName() << "\n";
     cloud_ = std::make_unique<lagrangian::KinematicCloud>(cloudName(), case_, *trackMesh_, g_, log_, phase_, mppic());
     alphacMin_ = scalar(1) - cloud_->alphaMax();
-    cloud_->readRestart(case_.dir() + "/" + startTimeName_);
+    cloud_->readRestart(case_.dataDir() + "/" + startTimeName_);
     if (const std::string un = cloud_->collisionUName(); !un.empty() && un != U_->name())
         io::refuse("pairCollisionCoeffs", "constant/" + cloudName() + "Properties: pairCollisionCoeffs U " + un +
                                               " (this solver's carrier velocity is " + U_->name() + ")");
@@ -158,7 +158,7 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log)
     cloud_->setCarrier(&rhoc_->internal(), &U_->internal(), &muc_->internal(), &U_->boundary());
     cloud_->setAlphac(&alphac_->internal());
     if (cloud_->needsPointValues("rho") || cloud_->needsPointValues("U") || cloud_->needsPointValues("mu")) {
-        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
+        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_, &case_.meshExtras());
         if (cloud_->needsPointValues("U") && pointInterp_->hasConstraintPatches())
             io::refuse("interpolationSchemes", "cellPoint interpolation of " + U_->name() +
                                                    " on a mesh with wedge patches is not supported yet");
@@ -807,7 +807,7 @@ void DPMSolver::step() {
         // pimple.turbCorr(): the final outer corrector unless
         // turbOnFinalIterOnly is off.
         if (turbulent_ && (final || !d->getOrDefault<bool>("turbOnFinalIterOnly", true))) {
-            turbulence_->correct(final);
+            if (!turbulence_->frozen()) turbulence_->correct(final);
             profileMark("turbulence");
         }
     }

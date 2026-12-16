@@ -1,0 +1,1 @@
+- `vela foamFormatConvert` no longer refuses fields with `#include`/`#includeEtc`/`#remove` lines or `$var;` entries: like OpenFOAM v1912 (function entries disabled) it keeps them unexpanded, writing each directive line back verbatim and each `$var;` as a quoted keyword; binary-header files with ASCII bodies included. All 138 blockMesh tutorials now convert identically.

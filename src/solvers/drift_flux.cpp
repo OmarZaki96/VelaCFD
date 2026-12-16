@@ -323,7 +323,7 @@ void DriftFluxSolver::initDriftFields() {
     phir_ = std::make_unique<fv::surfaceScalarField>(ctx, "phir", scalar(0));
     driftPhir_ = phir_.get();
     if (case_.hasField("Udm", startTimeName_))
-        io::notices().approximated(case_.dir() + "/" + startTimeName_ + "/Udm", "Udm",
+        io::notices().approximated(case_.dataDir() + "/" + startTimeName_ + "/Udm", "Udm",
                                    "the stored relative velocity is not read; it is formed from the model "
                                    "at the first time step, as it is before it is used");
 
@@ -620,7 +620,7 @@ void DriftFluxSolver::step() {
         }
         if (!turbFinalOnly || final) {
             turbulence_->correctViscosity();
-            turbulence_->correct(final);
+            if (!turbulence_->frozen()) turbulence_->correct(final);
             profileMark("turbulence");
         }
     }
