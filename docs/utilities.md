@@ -25,6 +25,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela createZones` | createZones (OpenFOAM 13) | done (the generators the tutorials use) |
 | `vela mergeOrSplitBaffles` | mergeOrSplitBaffles | done (merge, `-detectOnly`, `-split`) |
 | `vela splitBaffles` | splitBaffles (OpenFOAM 13) | done |
+| `vela createNonConformalCouples` | createNonConformalCouples (OpenFOAM 13) | done (in-region cyclic couples without transformation; not `-fields`, mapped walls, transforms) |
 | `vela zeroDimensionalMesh` | zeroDimensionalMesh (OpenFOAM 13) | done |
 | `vela setWaves` | setWaves (OpenFOAM 13) | done (Airy, Stokes2, Stokes5, solitary waves) |
 | `vela snappyHexMeshConfig` | snappyHexMeshConfig (OpenFOAM 13) | done (VTK surfaces refused) |
@@ -1373,6 +1374,53 @@ splitBaffles (mixerVessel2D for incompressibleFluid and multiphaseEuler,
 mixerVesselHorizontal2D, mixerVesselHorizontal2DParticles,
 annularThermalMixer with its snappyHexMesh pointLevel, and notchedRoller)
 give identical meshes and logs.
+
+## createNonConformalCouples
+
+```bash
+vela createNonConformalCouples [-case <dir>] [-region <name>] [-noOverwrite] [-dict <file>] [<patch1> <patch2>]
+```
+
+OpenFOAM 13's createNonConformalCouples: for each couple a pair of
+`nonConformalCyclic` patches (and one `nonConformalError` patch per
+original patch) is added to the boundary, all without faces, and the
+stitched mesh's non-conformal faces are stored in
+`constant/fvMesh/polyFaces`, so that OpenFOAM 13 solvers start from it.
+
+- With two patch names, one couple named `nonConformalCyclic_on_<patch>`;
+  without, the couples of `system/[<region>/]createNonConformalCouplesDict`
+  (`nonConformalCouples` entries with `patches` or `owner`/`neighbour`
+  sub-dictionaries, `names`/`name`, `moveUpdate`), in order.
+- The original patches are intersected as OpenFOAM 13's intersection
+  patchToPatch does (triangulated faces projected along the owner side's
+  point normals, the face-edge and error parts), with the same log
+  (coverage, openness/error/depth/angle). The stitcher then subtracts the
+  couplings from the original faces, spreads the edge errors and checks
+  the cells: its openness and projected volume fraction lines are printed
+  as OpenFOAM 13 prints them; their round-off sized values agree because
+  the arithmetic follows OpenFOAM 13's order.
+- The whole mesh is written back (compact `nPoints:` note, points with at
+  least 10 digits), where it was read (default) or with `-noOverwrite` to
+  startTime + deltaT. Fields are not touched.
+
+Not supported: `-fields` (or `fields yes`, the non-conformal patch
+conditions), transformed couples, couples between regions
+(`nonConformalMappedWall`), `-parallel`, original patches that touch a
+cyclic patch, a projected volume fraction over 0.3 (OpenFOAM 13 warns).
+
+### Validation
+
+`tests/utilities/create_non_conformal_couples13_validation.sh` (gate
+`createNonConformalCouples13`) builds three synthetic cases with blockMesh
+(a curved 3-D interface with uncovered parts, a 2-D binary case with
+`-noOverwrite`, two couples from a dictionary along a split interface) and
+compares the mesh files, polyFaces and the log (cut at the intersection's
+cpu time) with stored OpenFOAM 13 output; a must-fail control shifts one
+side of the curved interface. The OpenFOAM 13 tutorials mixerVessel2D
+(incompressibleFluid and multiphaseEuler), oscillatingInlet, ballValve
+(incompressibleFluid and compressibleVoF), rotatingCube,
+mixerVesselHorizontal2D, mixerVesselHorizontal2DParticles and
+annularThermalMixer give identical meshes, polyFaces and logs.
 
 ## surfaceConvert
 

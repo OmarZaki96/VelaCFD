@@ -320,6 +320,8 @@ set(VELA_CUDA_SOURCES
   src/utilities/create_zones.cpp
   src/utilities/merge_or_split_baffles.cpp
   src/utilities/split_baffles.cpp
+  src/utilities/create_non_conformal_couples.cpp
+  src/utilities/non_conformal13.cpp
   src/utilities/set_waves.cpp
   src/utilities/snappy_hex_mesh_config.cpp
   src/utilities/zero_dimensional_mesh.cpp

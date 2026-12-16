@@ -1,0 +1,1 @@
+- `vela createNonConformalCouples`: OpenFOAM 13's createNonConformalCouples for in-region couples without transformation (two-patch and dictionary forms): the patch intersection and stitcher logs, the boundary and `constant/fvMesh/polyFaces` match OpenFOAM 13 on ten tutorials; gate `createNonConformalCouples13`.

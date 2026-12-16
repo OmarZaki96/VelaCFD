@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# OpenFOAM 13's createNonConformalCouples (the patch intersection log, the
+# stitcher's openness and projected volume fraction lines, the boundary
+# with the nonConformalCyclic and nonConformalError patches and
+# constant/fvMesh/polyFaces) against the files and logs OpenFOAM 13 wrote
+# for the same synthetic cases (stored gzipped in
+# tests/utilities/data/createNonConformalCouples13; CI has no OpenFOAM 13).
+# Cases from make_create_non_conformal_couples13_cases.py: a curved 3-D
+# interface with uncovered parts (two-patch form), a 2-D binary case
+# (-noOverwrite) and two couples from createNonConformalCouplesDict.
+#
+# After blockMesh and createNonConformalCouples the case's files (from
+# their FoamFile line on) and the log from "Create time" on (the line with
+# the intersection's cpu time cut to its count) must be identical.
+# Must-fail control: the curved case with the right side shifted 0.15
+# instead of 0.1 must FAIL. MAKE_REFERENCE=1 with OpenFOAM 13 sourced
+# rewrites the reference.
+#
+# Usage: tests/utilities/create_non_conformal_couples13_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "create_non_conformal_couples13_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: create_non_conformal_couples13_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/createNonConformalCouples13"
+CASES="curved slab2d dict"
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+
+V=("$BUILD/vela")
+[ "${MAKE_REFERENCE:-}" = 1 ] && V=()
+
+run() {  # case dir, out dir
+    local c=$1 o=$2 args=()
+    mkdir -p "$o"
+    while IFS= read -r -d '' a; do args+=("$a"); done < "$c/args"
+    (cd "$c" && "${V[@]}" blockMesh > log.blockMesh 2>&1 &&
+        "${V[@]}" createNonConformalCouples "${args[@]}" > log.createNonConformalCouples 2>&1)
+    python3 "$HERE/case_bundle.py" "$c" "$o/files" constant $(cd "$c" && ls -d 0.* 2>/dev/null)
+    sed -n '/^Create time/,$p' "$c/log.createNonConformalCouples" |
+        sed 's/ couplings calculated in .*/ couplings calculated/' > "$o/log"
+}
+
+rm -rf "$WORK/cases"
+python3 "$HERE/make_create_non_conformal_couples13_cases.py" "$WORK/cases"
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    command -v createNonConformalCouples >/dev/null || { echo "OpenFOAM 13 is not sourced"; exit 1; }
+    rm -rf "${REF:?}"
+    mkdir -p "$REF"
+    for k in $CASES; do
+        run "$WORK/cases/$k" "$WORK/out/$k"
+        gzip -9n -c "$WORK/out/$k/files" > "$REF/$k.files.gz"
+        gzip -9n -c "$WORK/out/$k/log" > "$REF/$k.log.gz"
+    done
+    echo "reference written to $REF"
+    exit 0
+fi
+
+compare() {  # out dir, case -> 0 when files and log match
+    local r=0 s
+    for s in files log; do
+        if cmp -s <(gunzip -c "$REF/$2.$s.gz") "$1/$s"; then
+            echo "  $2 $s identical"
+        else
+            echo "  $2 $s differs from OpenFOAM 13's"; r=1
+        fi
+    done
+    return $r
+}
+
+fail=0
+for k in $CASES; do
+    run "$WORK/cases/$k" "$WORK/out/$k" || { echo "vela failed on $k"; tail -n 5 "$WORK/cases/$k"/log.*; exit 1; }
+    if compare "$WORK/out/$k" "$k"; then echo "PASS $k"; else echo "FAIL $k"; fail=1; fi
+done
+
+echo "== must-fail control (curved case, right side shifted 0.15)"
+rm -rf "$WORK/control"
+python3 "$HERE/make_create_non_conformal_couples13_cases.py" "$WORK/control" 0.15
+run "$WORK/control/curved" "$WORK/out-control" > /dev/null 2>&1 || true
+if compare "$WORK/out-control" curved > "$WORK/control.log"; then
+    echo "must-fail control PASSED: the comparison cannot see the shift"; fail=1
+else
+    echo "PASS must-fail control"
+fi
+
+if [ "$fail" = 0 ]; then
+    echo "== createNonConformalCouples13 validation: PASS"
+else
+    echo "== createNonConformalCouples13 validation: FAIL"; exit 1
+fi

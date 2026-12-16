@@ -387,6 +387,13 @@ script = "tests/utilities/snappy_hex_mesh13_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "createNonConformalCouples13"
+title = "createNonConformalCouples (OpenFOAM 13 patch intersection, stitcher log, boundary and polyFaces) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/create_non_conformal_couples13_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "renumberMesh13"
 title = "renumberMesh on an OpenFOAM 13 case (overwrite default, -noOverwrite, -noFields) against stored OpenFOAM 13 output"
 shard = "utilities"

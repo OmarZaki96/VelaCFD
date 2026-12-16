@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+"""Synthetic cases for the OpenFOAM 13 createNonConformalCouples gate.
+
+Each case is a Foundation case with a blockMeshDict (built first by the
+gate) and a file `args` holding the createNonConformalCouples options, each
+ended by a NUL. Two block groups touch along an interface whose faces do
+not match: blockMesh leaves them as two patches.
+
+  curved  3-D, the interface curved (arc edges, so the two sides' faces
+          leave gaps and overlaps), the right side shifted along z (part
+          of each patch is uncovered), the two-patch form
+  slab2d  2-D (front and back empty), binary writeFormat, -noOverwrite
+  dict    createNonConformalCouplesDict with two couples along a split
+          interface (the owner patches share an edge): one `patches` entry
+          with moveUpdate detect, one owner/neighbour pair with a name
+
+Usage: make_create_non_conformal_couples13_cases.py <out> [z shift of curved]
+"""
+import os
+import sys
+
+CONTROL = """FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      controlDict;
+}
+
+application     foamRun;
+solver          incompressibleFluid;
+startFrom       startTime;
+startTime       0;
+stopAt          endTime;
+endTime         1;
+deltaT          0.25;
+writeControl    timeStep;
+writeInterval   1;
+writeFormat     %s;
+writePrecision  6;
+writeCompression off;
+timeFormat      general;
+timePrecision   6;
+"""
+
+HEADER = """FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      %s;
+}
+
+"""
+
+# Faces of hex (0 1 2 3 4 5 6 7), shifted by the block's first vertex.
+FACES = {
+    "x0": (0, 4, 7, 3),
+    "x1": (1, 2, 6, 5),
+    "y0": (0, 1, 5, 4),
+    "y1": (3, 7, 6, 2),
+    "z0": (0, 3, 2, 1),
+    "z1": (4, 5, 6, 7),
+}
+
+
+class Mesh:
+    def __init__(self):
+        self.vertices = []
+        self.blocks = []
+        self.edges = []
+        self.patches = {}  # name -> (type, [faces])
+
+    def block(self, x, y, z, cells, grading=(1, 1, 1)):
+        """A hexahedron over x = (x0, x1), ... with its own vertices."""
+        b = len(self.vertices)
+        for k in (0, 1):
+            for j, i in ((0, 0), (0, 1), (1, 1), (1, 0)):
+                self.vertices.append((x[i], y[j], z[k]))
+        self.blocks.append(([b + i for i in range(8)], cells, grading))
+        return len(self.blocks) - 1
+
+    def stack(self, below, y1, cells, grading=(1, 1, 1)):
+        """A hexahedron on top (in y) of block `below`, sharing its face."""
+        v = self.blocks[below][0]
+        top = []
+        for i in (3, 2, 6, 7):
+            x, _, z = self.vertices[v[i]]
+            top.append(len(self.vertices))
+            self.vertices.append((x, y1, z))
+        labels = [v[3], v[2], top[1], top[0], v[7], v[6], top[2], top[3]]
+        self.blocks.append((labels, cells, grading))
+        return len(self.blocks) - 1
+
+    def face(self, patch, ptype, b, side):
+        v = self.blocks[b][0]
+        self.patches.setdefault(patch, (ptype, []))[1].append(tuple(v[i] for i in FACES[side]))
+
+    def arc(self, b, i, j, mid):
+        v = self.blocks[b][0]
+        self.edges.append("    arc %d %d (%s)" % (v[i], v[j], " ".join(repr(c) for c in mid)))
+
+    def text(self):
+        out = [HEADER % "blockMeshDict", "convertToMeters 1;\n\nvertices\n(\n"]
+        for v in self.vertices:
+            out.append("    (%s)\n" % " ".join(repr(c) for c in v))
+        out.append(");\n\nblocks\n(\n")
+        for labels, cells, grading in self.blocks:
+            out.append("    hex (%s) (%d %d %d) simpleGrading (%s)\n"
+                       % (" ".join(str(i) for i in labels), *cells,
+                          " ".join(repr(g) for g in grading)))
+        out.append(");\n\nedges\n(\n%s\n);\n\nboundary\n(\n" % "\n".join(self.edges))
+        for name, (ptype, faces) in self.patches.items():
+            out.append("    %s\n    {\n        type %s;\n        faces\n        (\n" % (name, ptype))
+            for f in faces:
+                out.append("            (%s)\n" % " ".join(str(v) for v in f))
+            out.append("        );\n    }\n")
+        out.append(");\n")
+        return "".join(out)
+
+
+def walls(m, b, sides, name="walls", ptype="wall"):
+    for s in sides:
+        m.face(name, ptype, b, s)
+
+
+def curved(shift):
+    m = Mesh()
+    a = m.block((0, 1), (0, 1), (0, 0.4), (4, 5, 3), (1.3, 1, 1))
+    b = m.block((1, 2), (0, 1), (shift, 0.4 + shift), (3, 4, 4), (1, 0.6, 1.2))
+    # The interface bulges to x = 1.1 at y = 0.5 on both sides.
+    for blk, (z0, z1) in ((a, (0, 0.4)), (b, (shift, 0.4 + shift))):
+        i, j, k, l = (1, 2, 5, 6) if blk == a else (0, 3, 4, 7)
+        m.arc(blk, i, j, (1.1, 0.5, z0))
+        m.arc(blk, k, l, (1.1, 0.5, z1))
+    m.face("inlet", "patch", a, "x0")
+    m.face("outlet", "patch", b, "x1")
+    walls(m, a, ("y0", "y1", "z0", "z1"))
+    walls(m, b, ("y0", "y1", "z0", "z1"))
+    m.face("nonCouple1", "patch", a, "x1")
+    m.face("nonCouple2", "patch", b, "x0")
+    return m, "ascii", ["nonCouple1", "nonCouple2"], None
+
+
+def slab2d(shift):
+    m = Mesh()
+    a = m.block((0, 1), (0, 1), (0, 0.1), (4, 6, 1), (1, 1.4, 1))
+    b = m.block((1, 2), (0, 1), (0, 0.1), (5, 4, 1), (0.7, 1, 1))
+    m.arc(a, 1, 2, (1.05, 0.5, 0))
+    m.arc(a, 5, 6, (1.05, 0.5, 0.1))
+    m.arc(b, 0, 3, (1.05, 0.5, 0))
+    m.arc(b, 4, 7, (1.05, 0.5, 0.1))
+    m.face("inlet", "patch", a, "x0")
+    m.face("outlet", "patch", b, "x1")
+    walls(m, a, ("y0", "y1"))
+    walls(m, b, ("y0", "y1"))
+    for blk in (a, b):
+        m.face("front", "empty", blk, "z0")
+        m.face("back", "empty", blk, "z1")
+    m.face("left", "patch", a, "x1")
+    m.face("right", "patch", b, "x0")
+    return m, "binary", ["-noOverwrite", "left", "right"], None
+
+
+def dictCase(shift):
+    m = Mesh()
+    lo = m.block((0, 1), (0, 0.5), (0, 0.3), (3, 3, 2))
+    up = m.stack(lo, 1, (3, 4, 2))
+    rlo = m.block((1, 2), (shift / 2, 0.4), (0, 0.3), (2, 3, 3))
+    rup = m.stack(rlo, 1, (2, 5, 3), (1, 1.5, 1))
+    m.face("inlet", "patch", lo, "x0")
+    m.face("inlet", "patch", up, "x0")
+    m.face("outlet", "patch", rlo, "x1")
+    m.face("outlet", "patch", rup, "x1")
+    walls(m, lo, ("y0", "z0", "z1"))
+    walls(m, up, ("y1", "z0", "z1"))
+    walls(m, rlo, ("y0", "z0", "z1"))
+    walls(m, rup, ("y1", "z0", "z1"))
+    m.face("lowerA", "patch", lo, "x1")
+    m.face("upperA", "patch", up, "x1")
+    m.face("lowerB", "patch", rlo, "x0")
+    m.face("upperB", "patch", rup, "x0")
+    d = HEADER % "createNonConformalCouplesDict" + """fields no;
+
+nonConformalCouples
+{
+    lower
+    {
+        patches         (lowerA lowerB);
+        transform       none;
+        moveUpdate      detect;
+    }
+
+    upper
+    {
+        owner
+        {
+            patch       upperA;
+        }
+
+        neighbour
+        {
+            patch       upperB;
+            name        upperCouple;
+        }
+    }
+}
+"""
+    return m, "ascii", [], d
+
+
+CASES = {"curved": curved, "slab2d": slab2d, "dict": dictCase}
+
+
+def main():
+    out = sys.argv[1]
+    shift = float(sys.argv[2]) if len(sys.argv) > 2 else 0.1
+    for name, make in CASES.items():
+        m, fmt, args, ncDict = make(shift)
+        c = os.path.join(out, name)
+        os.makedirs(os.path.join(c, "system"), exist_ok=True)
+        os.makedirs(os.path.join(c, "constant"), exist_ok=True)
+        with open(os.path.join(c, "system", "controlDict"), "w") as f:
+            f.write(CONTROL % fmt)
+        with open(os.path.join(c, "system", "blockMeshDict"), "w") as f:
+            f.write(m.text())
+        if ncDict:
+            with open(os.path.join(c, "system", "createNonConformalCouplesDict"), "w") as f:
+                f.write(ncDict)
+        with open(os.path.join(c, "args"), "w") as f:
+            f.write("".join(a + "\0" for a in args))
+
+
+if __name__ == "__main__":
+    main()

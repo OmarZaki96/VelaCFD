@@ -115,6 +115,7 @@
 #include "vela/utilities/merge_meshes.hpp"
 #include "vela/utilities/merge_or_split_baffles.hpp"
 #include "vela/utilities/split_baffles.hpp"
+#include "vela/utilities/create_non_conformal_couples.hpp"
 #include "vela/utilities/set_waves.hpp"
 #include "vela/utilities/snappy_hex_mesh_config.hpp"
 #include "vela/utilities/zero_dimensional_mesh.hpp"
@@ -589,6 +590,7 @@ void printHelp() {
               << "  setsToZones      make zones from the sets of the same name (constant/polyMesh/sets)\n"
               << "  createZones      generate cell, face and point zones (OpenFOAM 13 system/createZonesDict)\n"
               << "  mergeOrSplitBaffles merge baffles (pairs of boundary faces) into internal faces\n"
+              << "  createNonConformalCouples  create non-conformal cyclic couples (OpenFOAM 13)\n"
               << "  splitBaffles     duplicate the points shared by the two sides of baffles (OpenFOAM 13)\n"
               << "  zeroDimensionalMesh  one-cell mesh of a zero-dimensional case (OpenFOAM 13)\n"
               << "  setWaves         set volume fraction and velocity from constant/waveProperties (OpenFOAM 13)\n"
@@ -1240,6 +1242,8 @@ int main(int argc, char** argv) {
         return utilities::runSetsToZones(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mergeOrSplitBaffles")
         return utilities::runMergeOrSplitBaffles(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "createNonConformalCouples")
+        return utilities::runCreateNonConformalCouples(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "splitBaffles")
         return utilities::runSplitBaffles(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "setWaves")
