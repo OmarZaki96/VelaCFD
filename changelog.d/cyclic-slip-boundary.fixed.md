@@ -1,0 +1,2 @@
+- Utilities that rewrite the mesh now write `cyclicSlip` patches back as `cyclicSlip` (they were written as `cyclic` with an extra group).
+- `vela mergeOrSplitBaffles` lists the fields it reads grouped by type, in OpenFOAM's order.

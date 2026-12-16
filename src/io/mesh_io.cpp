@@ -417,7 +417,10 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info) {
     // OpenFOAM's order: type, physicalType, inGroups, nFaces,
     // startFace, then the patch type's own entries. Scalars are
     // written the way an OpenFOAM stream does (6 significant digits).
-    d.setText("type", p.type);
+    // A cyclicSlip patch is read as cyclic (same fields): written back
+    // under its own type.
+    const std::string type = info && info->type == "cyclicSlip" && p.type == "cyclic" ? info->type : p.type;
+    d.setText("type", type);
     auto copy = [&](const Entry* e) {
         if (e->isDict()) {
             d.set(e->keyword(), e->dict());
@@ -452,17 +455,17 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info) {
             "wall",      "empty",          "symmetry",  "symmetryPlane", "wedge",
             "cyclic",    "cyclicSlip",     "cyclicAMI", "cyclicACMI",    "nonuniformTransformCyclic",
             "processor", "processorCyclic"};
-        const bool own = ownGroup.count(p.type) > 0;
-        if (own && (!g || plain) && std::find(groups.begin(), groups.end(), p.type) == groups.end()) {
-            groups.push_back(p.type);
+        const bool own = ownGroup.count(type) > 0;
+        if (own && (!g || plain) && std::find(groups.begin(), groups.end(), type) == groups.end()) {
+            groups.push_back(type);
             std::string text = std::to_string(groups.size()) + "(";
             for (std::size_t i = 0; i < groups.size(); ++i) text += (i ? " " : "") + groups[i];
             d.setText("inGroups", text + ")");
         } else if (g) {
             copy(g);
         }
-    } else if (p.type == "wall" || isConstraintPatchType(p.type)) {
-        d.setText("inGroups", "List<word> 1(" + p.type + ")");
+    } else if (type == "wall" || isConstraintPatchType(type)) {
+        d.setText("inGroups", "List<word> 1(" + type + ")");
     }
     d.setText("nFaces", std::to_string(p.size));
     d.setText("startFace", std::to_string(p.start));

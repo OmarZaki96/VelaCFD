@@ -23,7 +23,8 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela splitMeshRegions` | splitMeshRegions | done (`-cellZones`, `-cellZonesOnly` with `-overwrite`) |
 | `vela createBaffles` | createBaffles | done (faceZone and plate selections) |
 | `vela createZones` | createZones (OpenFOAM 13) | done (the generators the tutorials use) |
-| `vela mergeOrSplitBaffles` | mergeOrSplitBaffles | done (merge and `-detectOnly`; not `-split`) |
+| `vela mergeOrSplitBaffles` | mergeOrSplitBaffles | done (merge, `-detectOnly`, `-split`) |
+| `vela splitBaffles` | splitBaffles (OpenFOAM 13) | done |
 | `vela transformPoints` | transformPoints | done (no sphericalTensor fields) |
 | `vela extrudeMesh` | extrudeMesh | done (`constructFrom patch`; linearNormal, linearDirection, wedge) |
 | `vela extrudeToRegionMesh` | extrudeToRegionMesh | done (faceZones; linearNormal, linearDirection) |
@@ -1152,7 +1153,7 @@ notchedRoller (`#calc` of another dictionary) and trayedPipe
 ## mergeOrSplitBaffles
 
 ```bash
-vela mergeOrSplitBaffles [-case <dir>] [-region <name>] [-overwrite] [-detectOnly]
+vela mergeOrSplitBaffles [-case <dir>] [-region <name>] [-overwrite] [-detectOnly] [-split]
 ```
 
 Merges baffles back into internal faces as OpenFOAM's mergeOrSplitBaffles
@@ -1174,8 +1175,14 @@ does without `-split`:
   keeps the values of the faces left; an emptied patch's value is written
   `nonuniform 0()` (`nonuniform 0` in binary).
 
-Not supported yet: `-split` (duplicating the points of baffles; its point
-numbering is not decoded), duplicate faces on coupled patches, entries
+With `-split` the baffles are kept and the points their two sides share
+are duplicated instead (see splitBaffles below for the rules; here the
+points of every patch are candidates). Faces, cells, patches and zones keep
+their numbering; the mesh and fields are written as above, the sets and
+processor addressing of the mesh written are removed, and the old and new
+label of every duplicated point go to the pointSet `duplicatedPoints`.
+
+Not supported yet: duplicate faces on coupled patches, entries
 other than `value` with per-face data on a patch that loses faces,
 `-dict`, `-parallel`.
 
@@ -1188,7 +1195,49 @@ with nonuniform and uniform values) and runs both tools on it with and
 without `-overwrite`, with `-detectOnly`, and in binary, then replays the
 tutorial merges (sphereDrop's Allrun and Allrun-parallel). Every file of
 the case must hold the same tokens (the faceSet as an unordered set). A
-must-fail control merges another case; `-split` must be refused.
+must-fail control merges another case. `-split` runs on the same cases
+(with and without `-overwrite`, and on the case whose baffles use existing
+patches), with its own must-fail control, and the tutorial calls with
+`-split` (annularCombustorTurbine, annularThermalMixer, mixerVesselAMI)
+are replayed too.
+
+## splitBaffles
+
+```bash
+vela splitBaffles [-case <dir>] [-region <name>] [-noOverwrite]
+```
+
+OpenFOAM 13's splitBaffles: the points shared by the two sides of baffles
+(boundary faces of cells that are not connected around the point) are
+duplicated, so the two sides can move apart.
+
+- Candidates are the points of every patch that is not coupled. Around
+  each candidate point the cells are grouped into regions through the
+  faces that use the point; cyclic face pairs join the regions of their
+  cells. A point keeps its label for the first region met and gets a new
+  point for each other one, in OpenFOAM's hash orders (of the faces met
+  and of the points duplicated); the faces of those regions take the new
+  points.
+- Faces, cells, patches and zones keep their numbering. The mesh goes back
+  where it was read (default), or with `-noOverwrite` to startTime +
+  deltaT; points at writePrecision; zone files only for zones that exist.
+  snappyHexMesh's `pointLevel`, when present, is extended to the new
+  points (each takes its original's level). Fields are not touched.
+
+Not supported: `-fields`, `-parallel`, baffle points on processor or
+non-conformal patches.
+
+### Validation
+
+`tests/utilities/create_zones_validation.sh` (gate `createZones`) runs
+splitBaffles on its createBaffles case (a cyclic pair and a wall plate)
+and compares the mesh files and the log with stored OpenFOAM 13 output,
+also with `-noOverwrite`; a must-fail control compares the split mesh with
+the unsplit reference. The six OpenFOAM 13 tutorials that call
+splitBaffles (mixerVessel2D for incompressibleFluid and multiphaseEuler,
+mixerVesselHorizontal2D, mixerVesselHorizontal2DParticles,
+annularThermalMixer with its snappyHexMesh pointLevel, and notchedRoller)
+give identical meshes and logs.
 
 ## surfaceConvert
 

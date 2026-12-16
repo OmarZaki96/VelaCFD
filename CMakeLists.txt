@@ -314,6 +314,8 @@ set(VELA_CUDA_SOURCES
   src/utilities/create_baffles.cpp
   src/utilities/create_zones.cpp
   src/utilities/merge_or_split_baffles.cpp
+  src/utilities/split_baffles.cpp
+  src/utilities/duplicate_points.cpp
   src/utilities/sets_to_zones.cpp
   src/utilities/surface_convert.cpp
   src/utilities/surface_orient.cpp

@@ -26,6 +26,10 @@
 #               new cyclic faces by walking each of the two regions from a
 #               seed face) and a plate of wall baffles; the mesh files must
 #               hold the same tokens
+#   splitBaffles  OpenFOAM 13's splitBaffles on the baffles case (the points
+#               the two sides of the plate share are duplicated, the cyclic
+#               pair joins its cells); mesh files and log against stored
+#               ones, also with -noOverwrite (mesh in time 1)
 #
 # Must-fail control: the box of the first generator moved by 0.01 must
 # FAIL. MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the reference.
@@ -202,6 +206,13 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         [ -f "$WORK/baffles/constant/polyMesh/$f" ] || continue
         gzip -9 -c "$WORK/baffles/constant/polyMesh/$f" > "$REF/baffles/$f.gz"
     done
+    (cd "$WORK/baffles" && splitBaffles > log.splitBaffles 2>&1) || { echo "OpenFOAM splitBaffles failed"; exit 1; }
+    mkdir -p "$REF/splitBaffles"
+    for f in $MESH; do
+        [ -f "$WORK/baffles/constant/polyMesh/$f" ] || continue
+        gzip -9 -c "$WORK/baffles/constant/polyMesh/$f" > "$REF/splitBaffles/$f.gz"
+    done
+    sed -n '/^Create time/,$p' "$WORK/baffles/log.splitBaffles" | gzip -9 > "$REF/splitBaffles/log.gz"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -263,6 +274,43 @@ for f in $MESH; do
     fi
 done
 if [ "$bok" = 0 ]; then echo "PASS baffles"; else echo "FAIL baffles"; fail=1; fi
+
+meshSame() {  # reference dir, polyMesh dir -> prints and returns 1 on a difference
+    local f r=0
+    for f in $MESH; do
+        if [ ! -f "$1/$f.gz" ]; then
+            if [ -f "$2/$f" ]; then echo "  $f written (OpenFOAM 13 writes none)"; r=1; fi
+            continue
+        fi
+        if [ ! -f "$2/$f" ]; then echo "  $f missing"; r=1; continue; fi
+        if [ "$(gunzip -c "$1/$f.gz" | tokens)" = "$(tokens < "$2/$f")" ]; then
+            echo "  $f same tokens"
+        else
+            echo "  $f differs from OpenFOAM 13's"; r=1
+        fi
+    done
+    return $r
+}
+
+echo "== splitBaffles"
+cp -r "$WORK/baffles" "$WORK/baffles1"
+sok=0
+(cd "$WORK/baffles" && "$BUILD/vela" splitBaffles > log.splitBaffles 2>&1) || { echo "vela splitBaffles failed"; tail -3 "$WORK/baffles/log.splitBaffles"; exit 1; }
+meshSame "$REF/splitBaffles" "$WORK/baffles/constant/polyMesh" || sok=1
+if cmp -s <(gunzip -c "$REF/splitBaffles/log.gz") "$WORK/baffles/log.splitBaffles"; then echo "  log identical"; else
+    echo "  log differs:"; diff <(gunzip -c "$REF/splitBaffles/log.gz") "$WORK/baffles/log.splitBaffles" | head -5 || true; sok=1; fi
+(cd "$WORK/baffles1" && "$BUILD/vela" splitBaffles -noOverwrite > log.splitBaffles 2>&1) || { echo "vela splitBaffles -noOverwrite failed"; exit 1; }
+echo "  -noOverwrite:"
+meshSame "$REF/splitBaffles" "$WORK/baffles1/1/polyMesh" || sok=1
+grep -q "^Writing mesh to time 1$" "$WORK/baffles1/log.splitBaffles" || { echo "  -noOverwrite log has no 'Writing mesh to time 1'"; sok=1; }
+if [ "$sok" = 0 ]; then echo "PASS splitBaffles"; else echo "FAIL splitBaffles"; fail=1; fi
+
+echo "== must-fail control (splitBaffles output against createBaffles reference)"
+if meshSame "$REF/baffles" "$WORK/baffles/constant/polyMesh" > "$WORK/split-control.log"; then
+    echo "must-fail control PASSED: the comparison cannot see the duplicated points"; fail=1
+else
+    echo "PASS splitBaffles must-fail control"
+fi
 
 echo "== must-fail control (box moved by 0.01)"
 setUp "$WORK/control" ascii 0.21

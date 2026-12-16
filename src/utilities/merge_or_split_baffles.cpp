@@ -19,8 +19,11 @@
 //  - the mesh and the volume fields go to startTime + deltaT, or with
 //    -overwrite back into constant and the start time; a patch value on
 //    an emptied patch is written `nonuniform 0()` (binary: `nonuniform 0`).
-// -detectOnly writes only the faceSet. -split (duplicate the points of
-// baffles) is refused.
+// -detectOnly writes only the faceSet. -split duplicates the points the
+// two sides of baffles share (duplicate_points.hpp) over the points of all
+// patches, writes the mesh and fields as above, removes the sets and
+// processor addressing of the mesh written and writes the old and new
+// labels of every duplicated point to the pointSet duplicatedPoints there.
 #include "vela/utilities/merge_or_split_baffles.hpp"
 
 #include <algorithm>
@@ -30,6 +33,7 @@
 #include <set>
 #include <stdexcept>
 
+#include "duplicate_points.hpp"
 #include "field_files.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
@@ -79,7 +83,7 @@ bool coupledPatchType(const std::string& t) {
 
 int runMergeOrSplitBaffles(const std::vector<std::string>& argv) {
     std::string caseDir = ".", region;
-    bool overwrite = false, detectOnly = false;
+    bool overwrite = false, detectOnly = false, split = false;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -92,13 +96,13 @@ int runMergeOrSplitBaffles(const std::vector<std::string>& argv) {
             } else if (s == "-detectOnly") {
                 detectOnly = true;
             } else if (s == "-split") {
-                io::refuse(kTool, "-split (duplicating the points of baffles) is not supported yet");
+                split = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout
-                    << "Usage: vela mergeOrSplitBaffles [-case <dir>] [-region <name>] [-overwrite] [-detectOnly]\n"
-                       "Merge pairs of boundary faces with the same points (baffles) into internal faces,\n"
-                       "as OpenFOAM's mergeOrSplitBaffles does without -split (-detectOnly: only write the faceSet\n"
-                       "duplicateFaces).\n";
+                std::cout << "Usage: vela mergeOrSplitBaffles [-case <dir>] [-region <name>] [-overwrite] "
+                             "[-detectOnly] [-split]\n"
+                             "Merge pairs of boundary faces with the same points (baffles) into internal faces,\n"
+                             "as OpenFOAM's mergeOrSplitBaffles does (-detectOnly: only write the faceSet\n"
+                             "duplicateFaces; -split: duplicate the points the two sides of baffles share).\n";
                 return 0;
             } else if (!s.empty() && s[0] == '-') {
                 io::refuse(kTool, s + " is not supported yet");
@@ -144,141 +148,172 @@ int runMergeOrSplitBaffles(const std::vector<std::string>& argv) {
         for (const auto& patch : mesh.patches) sizes.push_back(patch.size);
         std::error_code ec;
         std::vector<std::pair<std::string, std::string>> fieldFiles;
-        if (!detectOnly && fs::is_directory(tdir, ec))
+        if (!detectOnly && fs::is_directory(tdir, ec)) {
             for (const auto& [name, cls] : fieldsIn(tdir)) {
                 if (kindOf(cls) != FieldKind::vol)
                     io::refuse(kTool, (tdir / name).string() + ": " + cls + " (only volume fields yet)");
                 fieldFiles.emplace_back(name, cls);
-                std::cout << "Reading " << cls << ": " << name << "\n";
             }
-
-        // Duplicate boundary faces: the same set of points.
-        if (!detectOnly) std::cout << "Merging duplicate faces\n\n";
-        std::map<std::vector<label>, std::vector<label>> byPoints;
-        for (label f = nInternal; f < nFaces; ++f) {
-            const label* v = mesh.face(f);
-            std::vector<label> key(v, v + mesh.faceSize(f));
-            std::sort(key.begin(), key.end());
-            byPoints[key].push_back(f);
+            // ReadFields: type by type (scalar, vector, sphericalTensor,
+            // symmTensor, tensor), names sorted within a type.
+            auto rank = [](const std::string& c) {
+                static const char* order[] = {"volScalarField", "volVectorField", "volSphericalTensorField",
+                                              "volSymmTensorField", "volTensorField"};
+                for (int i = 0; i < 5; ++i)
+                    if (c == order[i]) return i;
+                return 5;
+            };
+            std::stable_sort(fieldFiles.begin(), fieldFiles.end(),
+                             [&](const auto& a, const auto& b) { return rank(a.second) < rank(b.second); });
+            for (const auto& [name, cls] : fieldFiles) std::cout << "Reading " << cls << ": " << name << "\n";
         }
-        std::vector<label> patchOf(static_cast<std::size_t>(nFaces), -1);
-        for (std::size_t p = 0; p < mesh.patches.size(); ++p)
-            for (label k = 0; k < mesh.patches[p].size; ++k)
-                patchOf[static_cast<std::size_t>(mesh.patches[p].start + k)] = static_cast<label>(p);
-        std::vector<std::pair<label, label>> pairs;  // (lower face, higher face)
-        for (const auto& [key, fs_] : byPoints) {
-            if (fs_.size() < 2) continue;
-            if (fs_.size() > 2) io::refuse(kTool, "more than two boundary faces with the same points");
-            for (label f : fs_)
-                if (coupledPatchType(mesh.patches[static_cast<std::size_t>(patchOf[static_cast<std::size_t>(f)])].type))
-                    io::refuse(kTool, "duplicate faces on coupled patches");
-            if (mesh.owner[static_cast<std::size_t>(fs_[0])] == mesh.owner[static_cast<std::size_t>(fs_[1])])
-                io::refuse(kTool, "duplicate faces of the same cell");
-            pairs.emplace_back(std::min(fs_[0], fs_[1]), std::max(fs_[0], fs_[1]));
-        }
-        std::sort(pairs.begin(), pairs.end());
-
-        // The faceSet of the merged faces, beside the mesh read.
-        {
-            std::vector<label> ins;
-            for (const auto& [a, b] : pairs) {
-                ins.push_back(a);
-                ins.push_back(b);
-            }
-            std::sort(ins.begin(), ins.end());
-            const std::vector<label> order = hashSetOrder(ins, 1);
-            const fs::path setsDir = fs::path(pmDir) / "sets";
-            std::cout << "Writing " << order.size() << " duplicate faces to faceSet "
-                      << fs::absolute(setsDir / "duplicateFaces").lexically_normal() << "\n\n";
-            fs::create_directories(setsDir, ec);
-            const std::string loc = (fs::path("constant") / regionPath / "polyMesh" / "sets").string();
-            std::string s = io::fileHeader("faceSet", loc, "duplicateFaces", wo);
-            io::WriteOptions so = wo;
-            so.binary = false;  // OpenFOAM writes set labels as text
-            io::appendLabelList(s, order.data(), order.size(), so);
-            s += io::fileFooter();
-            io::writeFileContents((setsDir / "duplicateFaces").string(), s, wo.compress);
-        }
-        if (detectOnly) return 0;  // OpenFOAM stops here, without "End"
-
-        // The merged faces: owner-side (kept) and other-side faces.
-        std::vector<label> mergedWith(static_cast<std::size_t>(nFaces), -1);  // other face -> kept face
-        std::vector<char> kept(static_cast<std::size_t>(nFaces), 0);
-        struct IFace {
-            label owner, neighbour, src;  // src: the face whose vertices it takes
-        };
-        std::vector<IFace> internal;
-        for (label f = 0; f < nInternal; ++f)
-            internal.push_back(
-                {mesh.owner[static_cast<std::size_t>(f)], mesh.neighbour[static_cast<std::size_t>(f)], f});
-        for (const auto& [a, b] : pairs) {
-            const label ca = mesh.owner[static_cast<std::size_t>(a)], cb = mesh.owner[static_cast<std::size_t>(b)];
-            const label k = ca < cb ? a : b, o = ca < cb ? b : a;
-            kept[static_cast<std::size_t>(k)] = 1;
-            mergedWith[static_cast<std::size_t>(o)] = k;
-            internal.push_back({std::min(ca, cb), std::max(ca, cb), k});
-        }
-        std::sort(internal.begin(), internal.end(), [](const IFace& x, const IFace& y) {
-            return std::make_pair(x.owner, x.neighbour) < std::make_pair(y.owner, y.neighbour);
-        });
-        for (std::size_t i = 1; i < internal.size(); ++i)
-            if (internal[i].owner == internal[i - 1].owner && internal[i].neighbour == internal[i - 1].neighbour)
-                io::refuse(kTool, "two internal faces between the same cells");
 
         PolyMesh out;
-        out.points = mesh.points;
-        out.nCells = mesh.nCells;
-        out.faceOffsets.push_back(0);
-        std::vector<label> newFace(static_cast<std::size_t>(nFaces), -1);
-        auto pushFace = [&](label f) {
-            const label* v = mesh.face(f);
-            out.faceVertices.insert(out.faceVertices.end(), v, v + mesh.faceSize(f));
-            out.faceOffsets.push_back(static_cast<label>(out.faceVertices.size()));
-        };
-        for (const IFace& fc : internal) {
-            newFace[static_cast<std::size_t>(fc.src)] = static_cast<label>(out.owner.size());
-            pushFace(fc.src);
-            out.owner.push_back(fc.owner);
-            out.neighbour.push_back(fc.neighbour);
-        }
-        std::vector<std::vector<label>> keptFaces(mesh.patches.size());  // per patch, local indices kept
-        for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
-            Patch np = mesh.patches[p];
-            np.start = static_cast<label>(out.owner.size());
-            for (label k = 0; k < mesh.patches[p].size; ++k) {
-                const label f = mesh.patches[p].start + k;
-                if (kept[static_cast<std::size_t>(f)] || mergedWith[static_cast<std::size_t>(f)] >= 0) continue;
-                keptFaces[p].push_back(k);
-                newFace[static_cast<std::size_t>(f)] = static_cast<label>(out.owner.size());
-                pushFace(f);
-                out.owner.push_back(mesh.owner[static_cast<std::size_t>(f)]);
+        io::MeshExtras ox;
+        std::vector<std::vector<label>> keptFaces;  // per patch, local indices kept
+        std::vector<label> pointMap;                // -split: new -> old point
+        if (split) {
+            if (detectOnly) io::refuse(kTool, "-split with -detectOnly");
+            std::cout << "Topologically splitting duplicate surfaces, i.e. duplicating points internal to duplicate "
+                         "surfaces\n\n";
+            // Candidates: the points of every patch.
+            std::vector<char> cand(static_cast<std::size_t>(mesh.nPoints()), 0);
+            for (label f = nInternal; f < nFaces; ++f)
+                for (label i = 0; i < mesh.faceSize(f); ++i) cand[static_cast<std::size_t>(mesh.face(f)[i])] = 1;
+            out = duplicateBafflePoints(mesh, cand, pointMap, cyclicFacePairs(mesh, cand, kTool));
+            ox = extras;
+            keptFaces.assign(mesh.patches.size(), {});
+            for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+                for (label k = 0; k < mesh.patches[p].size; ++k) keptFaces[p].push_back(k);
+        } else {
+            // Duplicate boundary faces: the same set of points.
+            if (!detectOnly) std::cout << "Merging duplicate faces\n\n";
+            std::map<std::vector<label>, std::vector<label>> byPoints;
+            for (label f = nInternal; f < nFaces; ++f) {
+                const label* v = mesh.face(f);
+                std::vector<label> key(v, v + mesh.faceSize(f));
+                std::sort(key.begin(), key.end());
+                byPoints[key].push_back(f);
             }
-            np.size = static_cast<label>(out.owner.size()) - np.start;
-            out.patches.push_back(np);
-        }
+            std::vector<label> patchOf(static_cast<std::size_t>(nFaces), -1);
+            for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+                for (label k = 0; k < mesh.patches[p].size; ++k)
+                    patchOf[static_cast<std::size_t>(mesh.patches[p].start + k)] = static_cast<label>(p);
+            std::vector<std::pair<label, label>> pairs;  // (lower face, higher face)
+            for (const auto& [key, fs_] : byPoints) {
+                if (fs_.size() < 2) continue;
+                if (fs_.size() > 2) io::refuse(kTool, "more than two boundary faces with the same points");
+                for (label f : fs_)
+                    if (coupledPatchType(
+                            mesh.patches[static_cast<std::size_t>(patchOf[static_cast<std::size_t>(f)])].type))
+                        io::refuse(kTool, "duplicate faces on coupled patches");
+                if (mesh.owner[static_cast<std::size_t>(fs_[0])] == mesh.owner[static_cast<std::size_t>(fs_[1])])
+                    io::refuse(kTool, "duplicate faces of the same cell");
+                pairs.emplace_back(std::min(fs_[0], fs_[1]), std::max(fs_[0], fs_[1]));
+            }
+            std::sort(pairs.begin(), pairs.end());
 
-        io::MeshExtras ox = extras;
-        for (io::Zone& z : ox.faceZones) {
-            std::set<label> members(z.labels.begin(), z.labels.end());
-            std::vector<std::pair<label, bool>> v;
-            for (std::size_t i = 0; i < z.labels.size(); ++i) {
-                const label f = z.labels[i];
-                const label k = f >= 0 && f < nFaces ? mergedWith[static_cast<std::size_t>(f)] : -1;
-                if (k >= 0) {
-                    // The other side of a merged face: dropped, unless its
-                    // kept face is not in the zone.
-                    if (!members.count(k))
-                        io::refuse(kTool, "face zone " + z.name + " holds only one side of a baffle");
-                    continue;
+            // The faceSet of the merged faces, beside the mesh read.
+            {
+                std::vector<label> ins;
+                for (const auto& [a, b] : pairs) {
+                    ins.push_back(a);
+                    ins.push_back(b);
                 }
-                v.emplace_back(newFace[static_cast<std::size_t>(f)], i < z.flipMap.size() && z.flipMap[i]);
+                std::sort(ins.begin(), ins.end());
+                const std::vector<label> order = hashSetOrder(ins, 1);
+                const fs::path setsDir = fs::path(pmDir) / "sets";
+                std::cout << "Writing " << order.size() << " duplicate faces to faceSet "
+                          << fs::absolute(setsDir / "duplicateFaces").lexically_normal() << "\n\n";
+                fs::create_directories(setsDir, ec);
+                const std::string loc = (fs::path("constant") / regionPath / "polyMesh" / "sets").string();
+                std::string s = io::fileHeader("faceSet", loc, "duplicateFaces", wo);
+                io::WriteOptions so = wo;
+                so.binary = false;  // OpenFOAM writes set labels as text
+                io::appendLabelList(s, order.data(), order.size(), so);
+                s += io::fileFooter();
+                io::writeFileContents((setsDir / "duplicateFaces").string(), s, wo.compress);
             }
-            std::sort(v.begin(), v.end());
-            z.labels.clear();
-            z.flipMap.clear();
-            for (const auto& [f, flip] : v) {
-                z.labels.push_back(f);
-                z.flipMap.push_back(flip);
+            if (detectOnly) return 0;  // OpenFOAM stops here, without "End"
+
+            // The merged faces: owner-side (kept) and other-side faces.
+            std::vector<label> mergedWith(static_cast<std::size_t>(nFaces), -1);  // other face -> kept face
+            std::vector<char> kept(static_cast<std::size_t>(nFaces), 0);
+            struct IFace {
+                label owner, neighbour, src;  // src: the face whose vertices it takes
+            };
+            std::vector<IFace> internal;
+            for (label f = 0; f < nInternal; ++f)
+                internal.push_back(
+                    {mesh.owner[static_cast<std::size_t>(f)], mesh.neighbour[static_cast<std::size_t>(f)], f});
+            for (const auto& [a, b] : pairs) {
+                const label ca = mesh.owner[static_cast<std::size_t>(a)], cb = mesh.owner[static_cast<std::size_t>(b)];
+                const label k = ca < cb ? a : b, o = ca < cb ? b : a;
+                kept[static_cast<std::size_t>(k)] = 1;
+                mergedWith[static_cast<std::size_t>(o)] = k;
+                internal.push_back({std::min(ca, cb), std::max(ca, cb), k});
+            }
+            std::sort(internal.begin(), internal.end(), [](const IFace& x, const IFace& y) {
+                return std::make_pair(x.owner, x.neighbour) < std::make_pair(y.owner, y.neighbour);
+            });
+            for (std::size_t i = 1; i < internal.size(); ++i)
+                if (internal[i].owner == internal[i - 1].owner && internal[i].neighbour == internal[i - 1].neighbour)
+                    io::refuse(kTool, "two internal faces between the same cells");
+
+            out.points = mesh.points;
+            out.nCells = mesh.nCells;
+            out.faceOffsets.push_back(0);
+            std::vector<label> newFace(static_cast<std::size_t>(nFaces), -1);
+            auto pushFace = [&](label f) {
+                const label* v = mesh.face(f);
+                out.faceVertices.insert(out.faceVertices.end(), v, v + mesh.faceSize(f));
+                out.faceOffsets.push_back(static_cast<label>(out.faceVertices.size()));
+            };
+            for (const IFace& fc : internal) {
+                newFace[static_cast<std::size_t>(fc.src)] = static_cast<label>(out.owner.size());
+                pushFace(fc.src);
+                out.owner.push_back(fc.owner);
+                out.neighbour.push_back(fc.neighbour);
+            }
+            keptFaces.assign(mesh.patches.size(), {});  // per patch, local indices kept
+            for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+                Patch np = mesh.patches[p];
+                np.start = static_cast<label>(out.owner.size());
+                for (label k = 0; k < mesh.patches[p].size; ++k) {
+                    const label f = mesh.patches[p].start + k;
+                    if (kept[static_cast<std::size_t>(f)] || mergedWith[static_cast<std::size_t>(f)] >= 0) continue;
+                    keptFaces[p].push_back(k);
+                    newFace[static_cast<std::size_t>(f)] = static_cast<label>(out.owner.size());
+                    pushFace(f);
+                    out.owner.push_back(mesh.owner[static_cast<std::size_t>(f)]);
+                }
+                np.size = static_cast<label>(out.owner.size()) - np.start;
+                out.patches.push_back(np);
+            }
+
+            ox = extras;
+            for (io::Zone& z : ox.faceZones) {
+                std::set<label> members(z.labels.begin(), z.labels.end());
+                std::vector<std::pair<label, bool>> v;
+                for (std::size_t i = 0; i < z.labels.size(); ++i) {
+                    const label f = z.labels[i];
+                    const label k = f >= 0 && f < nFaces ? mergedWith[static_cast<std::size_t>(f)] : -1;
+                    if (k >= 0) {
+                        // The other side of a merged face: dropped, unless its
+                        // kept face is not in the zone.
+                        if (!members.count(k))
+                            io::refuse(kTool, "face zone " + z.name + " holds only one side of a baffle");
+                        continue;
+                    }
+                    v.emplace_back(newFace[static_cast<std::size_t>(f)], i < z.flipMap.size() && z.flipMap[i]);
+                }
+                std::sort(v.begin(), v.end());
+                z.labels.clear();
+                z.flipMap.clear();
+                for (const auto& [f, flip] : v) {
+                    z.labels.push_back(f);
+                    z.flipMap.push_back(flip);
+                }
             }
         }
 
@@ -369,6 +404,34 @@ int runMergeOrSplitBaffles(const std::vector<std::string>& argv) {
         fs::create_directories(fdir, ec);
         for (const auto& [name, fld] : fields)
             io::writeField((fdir / name).string(), fld, (fs::path(timeName) / regionPath).string(), wo);
+        if (split) {
+            // The sets and processor addressing of the mesh written are
+            // removed; the duplicated points (both labels) go to a pointSet.
+            fs::remove_all(outDir / "sets", ec);
+            for (const char* n :
+                 {"pointProcAddressing", "faceProcAddressing", "cellProcAddressing", "boundaryProcAddressing"}) {
+                fs::remove(outDir / n, ec);
+                fs::remove(outDir / (std::string(n) + ".gz"), ec);
+            }
+            std::vector<label> count(static_cast<std::size_t>(mesh.nPoints()), 0), ins;
+            for (std::size_t p = 0; p < pointMap.size(); ++p) {
+                const label o = pointMap[p];
+                if (++count[static_cast<std::size_t>(o)] > 1) {
+                    ins.push_back(o);
+                    ins.push_back(static_cast<label>(p));
+                }
+            }
+            const std::vector<label> order = foamLabelHashOrder(ins, 100);
+            std::cout << "Writing " << order.size() << " duplicated points to pointSet "
+                      << fs::absolute(outDir / "sets" / "duplicatedPoints").lexically_normal() << "\n\n";
+            fs::create_directories(outDir / "sets", ec);
+            std::string st = io::fileHeader("pointSet", location + "/sets", "duplicatedPoints", wo);
+            io::WriteOptions so = wo;
+            so.binary = false;  // OpenFOAM writes set labels as text
+            io::appendLabelList(st, order.data(), order.size(), so);
+            st += io::fileFooter();
+            io::writeFileContents((outDir / "sets" / "duplicatedPoints").string(), st, wo.compress);
+        }
         std::cout << "End\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela mergeOrSplitBaffles):\n" << e.what() << "\n";

@@ -3647,11 +3647,15 @@ DICT
     msb_pair mergeOrSplitBaffles_detectOnly "$S/part" . pass -detectOnly
     msb_pair mergeOrSplitBaffles_binary "$S/bin" . pass
     MSB_VELA_DIR=$S/sep msb_pair mergeOrSplitBaffles_control "$S/part" . fail -overwrite
-    rc=0; (cd "$S/sep" && "$BUILD/vela" mergeOrSplitBaffles -split -overwrite >log.split 2>&1) || rc=$?
-    if [ $rc = 2 ]; then echo "ok   mergeOrSplitBaffles -split refused"; else echo "FAIL mergeOrSplitBaffles -split exit code $rc"; fail=1; fi
+    # -split duplicates the points inside each baffle (the duplicatedPoints
+    # pointSet is written too); the part case splits only along the zones.
+    msb_pair mergeOrSplitBaffles_split "$S/sep" . pass -split -overwrite
+    msb_pair mergeOrSplitBaffles_splitNewTime "$S/sep" . pass -split
+    msb_pair mergeOrSplitBaffles_splitPartial "$S/part" . pass -split -overwrite
+    MSB_VELA_DIR=$S/sep msb_pair mergeOrSplitBaffles_splitControl "$S/part" . fail -split -overwrite
     rm -rf "${S:?}/base" "${S:?}/sep" "${S:?}/part" "${S:?}/bin"
-    # The tutorial merges (-split, refused, is left out).
-    replay_calls mergeOrSplitBaffles msb_pair "$S" 'mergeOrSplitBaffles( -overwrite)?[[:space:]]*$'
+    # The tutorial merges and splits.
+    replay_calls mergeOrSplitBaffles msb_pair "$S" 'mergeOrSplitBaffles( -split)?( -overwrite)?( -split)?[[:space:]]*$'
 fi
 
 # Runs both surfaceConvert on <input> into <output-name> in <name>.of /

@@ -297,7 +297,7 @@ estimate = 2
 
 [[gate]]
 name = "createZones"
-title = "createZones (OpenFOAM 13 zone generators) against stored OpenFOAM 13 zone files"
+title = "createZones (OpenFOAM 13 zone generators), createBaffles and splitBaffles against stored OpenFOAM 13 files"
 shard = "utilities"
 script = "tests/utilities/create_zones_validation.sh"
 estimate = 2
