@@ -432,6 +432,20 @@ its layout:
   `populationBalances`, `phaseTransfer` and other phase systems are
   refused.
 
+### isothermalFilm
+
+`solver isothermalFilm;` (OpenFOAM 13's film module) runs as its own Vela
+solver on a one-cell-thick film mesh. Each film cell needs one face on a
+`filmWall` patch; a `filmSurface` patch is optional. Read: `delta`, `U`, `T`
+(liquid `physicalProperties`, constant `sigma`, `deltaWet`), `constant/g`,
+`filmContactAngle` with the `gravitational` contact-angle model, `alphaOne`
+patches, and `maxCo`/`maxDeltaT` time-step control. `alpha` and
+`alphaRhoPhi` are written as OpenFOAM 13 writes them. Refused: turbulence
+models other than laminar Stokes, fvModels, coupled patches, other
+contact-angle models, and film regions coupled to a fluid region
+(`mappedFilmWall`, `foamMultiRun` film transfer). rivuletPanel runs; its
+`turbulentInlet` inlet uses other random numbers than OpenFOAM 13.
+
 ## v2412-only applications
 
 - **solidFoam** (energy transport in one solid region, the case root, with
