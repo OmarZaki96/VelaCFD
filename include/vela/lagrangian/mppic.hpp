@@ -21,6 +21,7 @@
 // host in parcel order with OpenFOAM's generator (random.hpp).
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,11 @@
 #include "vela/io/dictionary.hpp"
 #include "vela/lagrangian/random.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
+#include "vela/parallel/processor_patches.hpp"
+
+namespace vela::parallel {
+class SharedPoints;
+}
 
 namespace vela::lagrangian {
 
@@ -49,7 +55,7 @@ struct ImplicitPackingData {
     const Array<scalar>* alphaOld = nullptr;  // the last step's solution
     Array<scalar> rho, tauPrime;              // max(rhoAverage, rhoMin), dTaudTheta (cells)
     Array<Vec3> uAverage;                     // cells
-    Array<scalar> phiCorrect;                 // out: every face
+    Array<scalar> phiCorrect;                 // out: every PolyMesh face
     Array<Vec3> uCorrect;                     // out: cells
 };
 using ImplicitPackingSolver = std::function<void(ImplicitPackingData&)>;
@@ -67,6 +73,11 @@ public:
     // the cloud's random numbers.
     MPPIC(const io::Dictionary& cloudDict, const TrackMesh& mesh, const std::string& rel, const std::string& cloudName,
           const Vec3& g, CloudRandom& rnd);
+    ~MPPIC();
+
+    // Decomposed runs: the processor patches whose shared points the dual
+    // averages sum over (Dual's syncPointData). Collective.
+    void setProcessorPatches(const std::vector<parallel::ProcessorPatch>& patches);
 
     bool implicitPacking() const { return packing_ == 2; }
     void setImplicitPackingSolver(ImplicitPackingSolver s) { implicitSolver_ = std::move(s); }
@@ -88,8 +99,12 @@ public:
     void buildLists(const ParcelArrays& P);
     template <class T>
     void add(AvgField<T>& f, const Array<T>& value, const ParcelArrays& P) const;
+    // AveragingMethod::average: the dual sums of shared points summed over
+    // their processors, then divided by the weight (if any).
     template <class T>
     void average(AvgField<T>& f, const AvgField<scalar>* weight) const;
+    template <class T>
+    void syncDual(AvgField<T>& f) const;
     template <class T>
     void fill(AvgField<T>& f, T v) const;
     template <class T>
@@ -108,6 +123,7 @@ private:
     const TrackMesh& mesh_;
     int dual_ = 1;  // averagingMethod: 0 basic, 1 dual
     Array<scalar> V_, Vdual_;
+    std::unique_ptr<parallel::SharedPoints> shared_;
 
     // Parcels by cell and by point (dual), in parcel order.
     Array<label> tri_, cellOff_, cellList_, ptOff_, ptList_;

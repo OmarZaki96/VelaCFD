@@ -13,6 +13,7 @@
 
 #include "vela/io/dictionary.hpp"
 #include "vela/lagrangian/thermo_parcel.hpp"
+#include "vela/thermo/fluid_thermo.hpp"
 #include "vela/thermo/liquid_properties.hpp"
 
 namespace vela::lagrangian {
@@ -21,6 +22,46 @@ enum class CloudKind : int {
     kinematic = 0,
     reacting = 1,            // ReactingCloud (sprayFoam's parcels): one phase
     reactingMultiphase = 2,  // ReactingMultiphaseCloud (reactingParcelFoam)
+    thermo = 3,              // ThermoCloud (coalChemistryFoam's limestone)
+    heterogeneous = 4,       // ReactingHeterogeneousCloud (reactingHeterogenousParcelFoam)
+};
+
+// solidProperties of the carrier thermo's solids (SLGThermo): rho, Cp,
+// kappa, Hf, emissivity, W. Built-in defaults for C, ash and CaCO3; a
+// dictionary entry overrides them (v1912 reads "Hf_", so Hf keeps its
+// default).
+constexpr int kMaxSolids = 8;
+struct SolidProps {
+    double rho = 0, Cp = 0, kappa = 0, Hf = 0, emissivity = 0, W = 0;
+};
+
+// Devolatilisation (constantRateDevolatilisation) and surface reaction
+// (COxidationKineticDiffusionLimitedRate) of ReactingMultiphase parcels.
+constexpr int kMaxVolatiles = 8;
+struct CoalSettings {
+    int devol = 0;  // 0 none, 1 constantRate
+    double TDevol = 0, LDevol = 0, residualCoeff = 0;
+    int nVolatile = 0;
+    int volatileGas[kMaxVolatiles] = {};  // local gas component
+    double A0[kMaxVolatiles] = {}, YVolatile0[kMaxVolatiles] = {};
+    int surface = 0;  // 0 none, 1 COxidationKineticDiffusionLimitedRate
+    double hRetentionCoeff = 0, Sb = 0, C1 = 0, C2 = 0, E = 0;
+    int CsLocal = -1, O2 = -1, CO2 = -1;  // solid C; carrier O2, CO2
+    double WC = 0, WO2 = 0, HcCO2 = 0;      // set with the carrier species
+};
+
+// Heterogeneous reaction of ReactingHeterogeneous parcels
+// (MUCSheterogeneousRate): nuFuel fuel(s) + nuOx O2 -> nuProd product(s),
+// with nF progress variables per parcel.
+struct HeterogeneousSettings {
+    int model = 0;  // 0 none, 1 MUCSheterogeneousRate
+    int nF = 1;
+    double hRetentionCoeff = 0;
+    double D12 = 0, epsilon = 0, gamma = 0, sigma = 0, E = 0, A = 0, Aeff = 0, Ea = 0;
+    double nuFuel = 0, nuOx = 0, nuProd = 0;
+    int fuel = -1, prod = -1;  // local solid ids
+    int O2 = -1;               // carrier O2
+    double WO2 = 0;
 };
 
 // One phase of the composition model (phases list entry).
@@ -59,9 +100,40 @@ struct ReactingSettings {
     int breakup = 0;
     double y0 = 0, yDot0 = 0;
     double Cbag = 6, Cb = 0.785, Cstrip = 0.5, Cs = 10;
+    // TAB (breakup 2): the oscillation equation's constants (TABCoeffs
+    // Comega, Cmu, 2 WeCrit) and the SMD method (1 or 2).
+    double TABComega = 8, TABCmu = 5, TABtwoWeCrit = 12;
+    int smdMethod = 2;
+    // ETAB (breakup 3; the TAB equation with the constants above) and
+    // PilchErdman (breakup 4) coefficients; ETABAWe = (k2/k1 sqrt(WeT) - 1)/WeT^4.
+    double ETABk1 = 0.2, ETABk2 = 0.2, ETABWeTransition = 100, ETABAWe = 0;
+    double PEB1 = 0.375, PEB2 = 0.2274;
+    // ReitzKHRT (breakup 5; creates child parcels) coefficients.
+    double KHB0 = 0.61, KHB1 = 40, KHCtau = 1, KHCRT = 0.1, KHmsLimit = 0.03, KHWeberLimit = 6;
+    // SHF (breakup 6; creates child parcels): the SHFCoeffs entries in
+    // the order of kSHFKeys (reacting_settings.cpp), all required.
+    double SHF[29] = {};
+    // atomizationModel: none (0), blobsSheetAtomization (1: B, angle) or
+    // LISA (2: Cl, cTau, lisaExp, the normalised
+    // injectorDirection, SMD method 1 or 2). Parcels start with liquidCore 1.
+    int atomization = 0;
+    double BSB = 0, BSangle = 0;
+    double LISACl = 0, LISAcTau = 0, LISAExp = 0, LISADir[3] = {0, 0, 0};
+    int LISASmd = 2;
+    // Cloud radiation (subModels radiation on): constantProperties epsilon0
+    // and f0.
+    bool radiation = false;
+    double epsilon0 = 0, f0 = 0;
+    // The carrier thermo's solids (thermophysicalProperties solids, in
+    // their order; the solid phase is reordered to it).
+    std::vector<std::string> solidNames;
+    std::vector<SolidProps> solids;
+    CoalSettings coal;
+    HeterogeneousSettings hetero;
     // Per parcel mass fractions: reacting: the phase's components;
     // multiphase: 3 phase fractions, then the gas, liquid and solid
-    // components.
+    // components; heterogeneous: as multiphase, then the nF progress
+    // variables F.
     int nY() const;
     // Offsets into a parcel's Y of the components of phase k (multiphase).
     int phaseOffset(int k) const;
@@ -74,7 +146,10 @@ struct ReactingSettings {
 ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict, const io::Dictionary& thermoDict,
                                       const std::string& rel, bool spray = false);
 
-// Maps the composition and the active liquids onto the carrier species.
-void mapCarrierSpecies(ReactingSettings& s, const std::vector<std::string>& carrierSpecies, const std::string& rel);
+// Maps the composition and the active liquids onto the carrier species;
+// `props` (the carrier species' thermo) gives the surface reaction its
+// molecular weights and heat of formation.
+void mapCarrierSpecies(ReactingSettings& s, const std::vector<std::string>& carrierSpecies, const std::string& rel,
+                       const std::vector<thermo::ThermoProperties>* props = nullptr);
 
 }  // namespace vela::lagrangian

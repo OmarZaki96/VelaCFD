@@ -1,0 +1,3 @@
+- forces/forceCoeffs `writeFields`: `<name>:force` and `<name>:moment` can be sampled by later function objects (probes reported them as not found).
+- Curle: the first backward step uses Euler's coefficients while p's old-old value is a copy, and the field appears at the first execute, so probes write `probes/<first step>/Curle` as v1912.
+- `PIMPLE/transonic` is no longer reported as unread in incompressible cases.

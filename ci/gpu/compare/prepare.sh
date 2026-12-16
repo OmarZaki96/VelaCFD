@@ -131,13 +131,15 @@ for spec in ${MORE_CASES:-}; do
           # fixed deltaT (the tutorial's initial one), <steps> steps from the start time, clean exit.
           # Options after the steps, comma-separated: dt=<deltaT> sets deltaT; of=<app> also times
           # OpenFOAM v1912 <app> on one core of the build runner (log tail in this job's log);
+          # mech=dlr36|h2 swaps a reactingFoam GRI case's mechanism for DLR_A_LTS's 36-species
+          # reduced GRI or chemFoam h2's 10-species hydrogen one (CHEMKIN; the CH4 field becomes H2).
           # ref=<N> refines every 2-D block N x N in-plane and divides deltaT by N; keep writes the
           # final fields (ascii, 17 digits), which run.sh copies to results/fields/ with the
           # case's input, so a CPU run can be compared with the GPU one.
       name=${f%%=*}; rest=${f#*=}; rel=${rest%@*}; n=${rest##*@}; [ "$n" != "$rest" ] || n=30
-      setdt=""; ofapp=""; tref=1; keep=""; IFS=, read -ra topts <<< "$n"; n=${topts[0]}
+      setdt=""; ofapp=""; mech=""; tref=1; keep=""; IFS=, read -ra topts <<< "$n"; n=${topts[0]}
       for o in "${topts[@]:1}"; do
-        case $o in dt=*) setdt=${o#dt=} ;; of=*) ofapp=${o#of=} ;; ref=*) tref=${o#ref=} ;; keep) keep=1 ;; esac
+        case $o in dt=*) setdt=${o#dt=} ;; of=*) ofapp=${o#of=} ;; mech=*) mech=${o#mech=} ;; ref=*) tref=${o#ref=} ;; keep) keep=1 ;; esac
       done
       c="$OUT/$name"
       [ -d "$TUT/$rel" ] || { echo "WARNING: no tutorial $rel; $name skipped"; continue; }
@@ -145,6 +147,16 @@ for spec in ${MORE_CASES:-}; do
       sed -i '/#sinclude/d;/#include.*FOAM_CASE/d' "$c/system/controlDict"
       [ -d "$c/0" ] || { [ -d "$c/0.orig" ] && cp -r "$c/0.orig" "$c/0"; }
       for o in "$c"/0/*.orig; do [ -e "$o" ] && [ ! -e "${o%.orig}" ] && cp "$o" "${o%.orig}"; done
+      case $mech in
+        "") ;;
+        dlr36) cp "$TUT/combustion/reactingFoam/RAS/DLR_A_LTS/constant/"{reactionsGRI,thermo.compressibleGasGRI} "$c/constant/" ;;
+        h2)
+          cp -r "$TUT/combustion/chemFoam/h2/chemkin" "$c/"
+          # (perl: the image has no python3)
+          perl -0777 -pi -e 's/chemistryReader\s+\w+;/chemistryReader chemkinReader;\nCHEMKINFile "<case>\/chemkin\/chem.inp";\nCHEMKINThermoFile "<case>\/chemkin\/therm.dat";\nCHEMKINTransportFile "<case>\/chemkin\/transportProperties";/; s/\n\s*foamChemistry\w*\s+[^;]*;//g' "$c/constant/thermophysicalProperties"
+          mv "$c/0/CH4" "$c/0/H2"; sed -i 's/object *CH4;/object H2;/' "$c/0/H2" ;;
+        *) echo "unknown mech=$mech"; exit 1 ;;
+      esac
       st=$(foamDictionary -entry startTime -value "$c/system/controlDict")
       [ -z "$setdt" ] || fd -entry deltaT -set "$setdt" "$c/system/controlDict"
       dt=$(foamDictionary -entry deltaT -value "$c/system/controlDict")

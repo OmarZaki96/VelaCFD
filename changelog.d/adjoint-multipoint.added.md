@@ -1,0 +1,1 @@
+- `adjointOptimisationFoam` runs multi-point cases: several primal solvers (one per operating point) with `useSolverNameForFields`, one adjoint manager each with its `operatingPointWeight`, an adjoint Spalart-Allmaras model per adjoint solver, and shape optimisation on the weighted sensitivities. Both v1912 multiPoint sbend tutorials match (gate `adjointMultiPoint`).

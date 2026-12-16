@@ -64,7 +64,7 @@ void IncompressibleSolver::createMeshMotion(double t0) {
     }
     if (t0 != 0) {
         // A restart: the points written at the start time (as OpenFOAM
-        // reads them), else, for a solid-body motion, its points at t0.
+        // reads them), else, for a solid-body motion, constant/polyMesh's.
         const std::string f = case_.dataDir() + "/" + startTimeName_ + "/polyMesh/points";
         if (io::fileExists(f)) {
             movedMesh_->points = io::readPoints(f);
@@ -73,7 +73,8 @@ void IncompressibleSolver::createMeshMotion(double t0) {
                                          " points, the mesh has " + std::to_string(polyMesh_->points.size()));
             }
         } else if (motion_->solidBody()) {
-            movedMesh_->points = motion_->points(t0);
+            // v1912 reads the mesh of constant/polyMesh: the first move
+            // jumps to the motion's points at the first new time.
         } else if (setup_.engineMesh) {
             // An engine case starting at a non-zero (crank-angle) time from
             // the mesh in constant/polyMesh, as OpenFOAM reads it.
@@ -155,8 +156,13 @@ void IncompressibleSolver::setupMeshMotion() {
     }
     // fvc::meshPhi(U) follows ddt(U)'s scheme: Crank-Nicolson averages it.
     {
-        const fv::DdtScheme ds = schemes_.ddt("ddt(" + U_->name() + ")");
-        meshPhiPsi_ = ds.kind == fv::DdtScheme::Kind::CrankNicolson && crankNicolsonOnMovingMesh() ? ds.psi : scalar(-1);
+        // (Solvers that never solve U, uncoupledKinematicParcelDyMFoam,
+        // need no ddt(U) scheme.)
+        meshPhiPsi_ = -1;
+        if (crankNicolsonOnMovingMesh()) {
+            const fv::DdtScheme ds = schemes_.ddt("ddt(" + U_->name() + ")");
+            if (ds.kind == fv::DdtScheme::Kind::CrankNicolson) meshPhiPsi_ = ds.psi;
+        }
         meshPhiOld_ = meshPhi_.clone();
         meshPhiCNStart_ = meshPhiCNHold_ = -1;
         meshPhiCNExists_ = false;
@@ -174,8 +180,8 @@ void IncompressibleSolver::setupMeshMotion() {
     Uf_ = Array<Vec3>(ctx_->nFaces());
     if (momentumUf_) {
         // filled by the solver
-    } else if (case_.hasField("Uf", startTimeName_)) {
-        Uf_.assign(readSurfaceVectorValues(*ctx_, case_.readField("Uf", startTimeName_)));
+    } else if (case_.hasField(setup_.ufName, startTimeName_)) {
+        Uf_.assign(readSurfaceVectorValues(*ctx_, case_.readField(setup_.ufName, startTimeName_)));
     } else {
         const fv::FvView v = ctx_->view();
         const auto Ui = fv::fvc::interpolate(*U_);
@@ -420,9 +426,17 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         // fvc::meshPhi(U): the backward scheme combines this step's and the
         // previous step's swept volumes (the written meshPhi stays the
         // swept volume / deltaT).
-        const fv::DdtScheme ddtU = schemes_.ddt("ddt(U)");
-        meshPhiBackward_ = ddtU.kind == fv::DdtScheme::Kind::backward && U_->nOldTimes() >= 2 &&
-                           meshPhiPrev_.size() == meshPhi_.size();
+        // Solvers without a U equation (uncoupledKinematicParcelDyMFoam)
+        // may have no ddt(U) scheme: Euler then.
+        if (!ddtUKnown_) {
+            ddtUKnown_ = true;
+            try {
+                ddtUBackward_ = schemes_.ddt("ddt(U)").kind == fv::DdtScheme::Kind::backward;
+            } catch (const std::runtime_error&) {
+                ddtUBackward_ = false;
+            }
+        }
+        meshPhiBackward_ = ddtUBackward_ && U_->nOldTimes() >= 2 && meshPhiPrev_.size() == meshPhi_.size();
         if (meshPhiBackward_) {
             const double dt0 = time_->deltaT0();
             const scalar c = static_cast<scalar>(1.0 + dt / (dt + dt0));
@@ -582,7 +596,7 @@ void IncompressibleSolver::correctPhiAfterMotion() {
             parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { ph[f] -= b[f]; });
         }
     }
-    continuityErrors();
+    correctPhiContinuityErrors();
 }
 
 void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data) const {
@@ -592,7 +606,13 @@ void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data
         mp.values() = meshPhi_.clone();
         data.push_back(toFieldData(mp, dimensions(0, 3, -1)));
     }
-    const fv::DdtScheme::Kind ddtU = schemes_.ddt("ddt(" + U_->name() + ")").kind;
+    // Solvers without a U equation (uncoupledKinematicParcelDyMFoam) may
+    // have no ddt(U) scheme: Euler then.
+    fv::DdtScheme::Kind ddtU = fv::DdtScheme::Kind::Euler;
+    try {
+        ddtU = schemes_.ddt("ddt(" + U_->name() + ")").kind;
+    } catch (const std::runtime_error&) {
+    }
     if (meshMoving() && (ctx_->mesh().hasV00cn() || ddtU == fv::DdtScheme::Kind::backward)) {
         // fvMesh writes V0 once V00 exists (backward or Crank-Nicolson).
         io::FieldData v0;
@@ -612,12 +632,12 @@ void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data
     }
     if (writeFaceVelocity_ && momentumUf_)
         data.push_back(toFieldData(*ctx_, "rhoUf", Uf_, dimensions(1, -2, -1)));
-    else if (writeFaceVelocity_) {
-        data.push_back(toFieldData(*ctx_, "Uf", Uf_, dimensions(0, 1, -1)));
+    else if (writeFaceVelocity_ && setup_.writeUf) {
+        data.push_back(toFieldData(*ctx_, setup_.ufName, Uf_, dimensions(0, 1, -1)));
         // Uf_0 once Uf keeps an old-old level: backward from the first
         // step, Crank-Nicolson from the second.
         if ((ddtU == fv::DdtScheme::Kind::backward && nOldUf_ >= 1) || (crankNicolsonMeshPhi() && nOldUf_ >= 2))
-            data.push_back(toFieldData(*ctx_, "Uf_0", UfOld_, dimensions(0, 1, -1)));
+            data.push_back(toFieldData(*ctx_, setup_.ufName + "_0", UfOld_, dimensions(0, 1, -1)));
     }
     if (laplacianMotion_)
         for (auto& d : laplacianMotion_->writeData()) data.push_back(std::move(d));

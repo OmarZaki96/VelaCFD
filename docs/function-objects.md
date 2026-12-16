@@ -61,7 +61,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `energySpectrum` | `<name>/<time>/<name>.dat` | [details](#energyspectrum) |
 | `regionSizeDistribution` | `diameter_<quantity>.xy` per write time, `<field>_liquidCore` and `<field>_background` fields | [details](#regionsizedistribution) |
 | `stabilityBlendingFactor` | `stabilityBlendingFactor.dat`, `blendedIndicator<field>` at write times | [details](#stabilityblendingfactor) |
-| `AMIWeights` | `AMIWeights.dat` and a log table at each write | per `cyclicAMI` pair (owner side): min, max and average of the faces' AMI weight sums (overlap area over face area) and of their neighbour counts, on both sides. Counts match OpenFOAM v1912 exactly; the weight sums agree to about 1e-7 (v1912's own sums exceed 1 by up to 7e-7 from its face-intersection round-off). Decomposed runs give the statistics of the whole pair and add a `distributed` column (`true` when the pair is split between processors), as v1912. `writeFields yes`, cyclicACMI and cyclicPeriodicAMI patches are refused |
+| `AMIWeights` | `AMIWeights.dat` and a log table at each write | per `cyclicAMI` pair (owner side): min, max and average of the faces' AMI weight sums (overlap area over face area) and of their neighbour counts, on both sides. The weights come from v1912's own algorithm and face-area intersection, so counts and weight sums match OpenFOAM v1912 (the `.dat` is identical on the snapped pimpleFoam/RAS/propeller interface, where v1912 counts some overlaps twice). Decomposed runs give the statistics of the whole pair and add a `distributed` column (`true` when the pair is split between processors), as v1912. `writeFields yes`, cyclicACMI and cyclicPeriodicAMI patches are refused |
 | `mapFields` | `<time>/<mapRegion>/<field>` at write times | volume scalar and vector `fields` mapped onto the mesh in `constant/<mapRegion>/polyMesh`: each cell gets the overlap-volume-weighted average of the cells it overlaps, each patch face the overlap-area-weighted sum over the faces of the patch of the same name (OpenFOAM `mapMethod cellVolumeWeight`, `patchMapMethod faceAreaWeightAMI`, `consistent yes`); `correctedCellVolumeWeight` extrapolates each source value to the overlap centroid with its gradient (scheme `grad(<field>)`; for vectors `grad(U) & dx`, as v1912); patches are written as `calculated`. Needs `system/<mapRegion>/fvSchemes` and `fvSolution`, as v1912. With `consistent no`, `patchMap (<patch here> <region patch> ...)` pairs patches and the region's `cuttingPatches` take the values of their cells; a region patch in neither is refused (v1912 writes uninitialised memory there). Decomposed runs (the region decomposed with `decomposePar -region`, in any decomposition) map each processor's part of the region from the whole of this mesh, gathered on every processor; the region's processor patches take the mapped values of the cells across them, as v1912. Refused: other map methods (v1912's `mapNearest` crashes), coupled patches. Cells with warped faces are cut about their face centres, so they can differ from OpenFOAM by the warp |
 | `sixDoFRigidBodyState` | `sixDoFRigidBodyState.dat` at each write | the `sixDoFRigidBodyMotion` body's centre of rotation, centre of mass, orientation as XYZ Euler angles, velocity and angular velocity (`angleFormat` radians, the default, or degrees), as v1912's library of that name (`libs (sixDoFRigidBodyState)` is accepted). Matches v1912 to about 5e-13 on the sixDoFNewmark and sixDoFCrankNicolson gates (tests/solvers). Any other mesh motion stops the run with an error, as in OpenFOAM |
 | `thermoCoupleProbes` | `T` file of bead temperatures (other fields: header only) | compressible solvers: a bead (`rho`, `Cp`, `d`, `epsilon`) at each probe point heated by convection from the fluid (Whitaker sphere correlation) and by `radiationField`; heated over one time step in each step where the object executes or writes, as OpenFOAM v1912; the state is stored in `uniform/functionObjects/functionObjectProperties` for restarts. Vela integrates to 1e-13 whatever the `solver`, so results match OpenFOAM to its ODE tolerance; `Tinit` is ignored (as in v1912); in decomposed runs each processor integrates its beads and stores all of them in its own `functionObjectProperties`, as v1912; `interpolationScheme cellPoint` interpolates every sampled quantity (T, |U|, rho, kappa = Cp alpha, mu, Cp, G) from cell and boundary values, as v1912 |
@@ -148,6 +148,8 @@ end points) and cumulative sums when asked.
 (patch face values of the selected patches, porous cell values, zero
 elsewhere), forceCoeffs only `<name>:forceCoeff` and `<name>:momentCoeff`
 (the same over Aref pDyn and Aref lRef pDyn), at its write times as v1912.
+The force and moment fields exist from the start, so probes, patchProbes
+and surfaces can sample them every step (vortexShed probes `forces:force`).
 Refused in decomposed runs. Both objects set v1912's results (Cd, ...,
 `normalForce`, ...) for runTimeControl's average condition.
 
@@ -599,7 +601,8 @@ Fields written at write times, matching OpenFOAM v1912 to round-off:
   writes rhoInf p + pRef, `mode total` rhoInf (p + 0.5 |U|^2) + pRef,
   `staticCoeff` and `totalCoeff` divide (that - pInf) by 0.5 rhoInf |UInf|^2.
   Default names are `static(p)`, `total(p)`, `static(p)_coeff` and
-  `total(p)_coeff`, or `result`.
+  `total(p)_coeff`, or `result`. The static modes never read `U`, so its
+  name is not checked there (bump2D gives `U UInf`).
 
 In the compressible solvers (mass flux phi): `CourantNo` divides |phi| by
 rho; `pressure` writes p itself for `mode static` and p + 0.5 rho |U|^2 for
@@ -976,7 +979,10 @@ values from each processor's own faces.
   as v1912 (it has no near-field term). dF/dt uses the ddt scheme (Euler
   or backward) on old values of p that start when first asked for, so the
   first value is zero, and it is zero with `-postProcess` and in steady
-  runs, as v1912.
+  runs, as v1912. backward takes Euler's coefficients while the old-old
+  value is a copy, as v1912. The field exists from the first execute, so a
+  probes object asking for it opens its file in that time's directory
+  (`probes/<first step>/Curle`), as v1912.
 - `randomise` (`field`, `magPerturbation`): `<field>Random` (v1912 ignores
   `result`), the field plus `magPerturbation` times a random unit
   direction in each cell (a sign for scalars). The random numbers are
@@ -1019,14 +1025,15 @@ function object on other meshes and its FFT is wrong for other N), written
 at each write time to `postProcessing/<name>/<time>/<name>.dat` with the
 columns `kappa E(kappa)`, kappa = b 2 pi / L for bins b = 0 .. N-1. The
 3D FFT of each velocity component is normalised by N^3 and a mode adds
-half its energy, divided by 2 pi / L, to its bin. Along each axis FFT index
-m counts as m + 1 below N/2 and N - m from N/2 up; the bin is the length of
-that index vector rounded to the nearest integer (modes beyond the last bin
-are dropped). This is v1912's binning when its arithmetic is exact, which
-it is when the box size L is a power of two (identical then). v1912
-computes the indices from the cell centres in floating point, so for other
-sizes round-off moves some modes one bin up or down; VelaCFD keeps the
-exact binning and reports it as approximated. Refused in decomposed runs.
+half its energy to its bin, the sum divided by 2 pi / L (modes beyond the
+last bin are dropped). The binning is v1912's: the cells are gathered in
+I-J-K order from their centres (cellAddr = k + j N + i N^2), the FFT
+output is shifted so that slot m of each axis holds index (m + N/2) mod N,
+and slot a goes to bin round(|(i, j, k)|) with i = round((C - c0 -
+deltaC/2)/deltaC (N - 1)) of its cell centre, where c0 and deltaC are the
+minimum and the extent of the cell centres. These are evaluated in v1912's
+floating-point order, so the half-integer ties round as they do there for
+any box size (cubes of 0.125 and 0.1 match to 1e-12). Refused in decomposed runs.
 
 ## ensightWrite
 
@@ -1372,7 +1379,7 @@ and compares every output:
 | pitzDaily | surfaces and sets in vtk format (binary and ascii; patch, cuttingPlane, plane; cell and point data) | 1.9e-08 (single precision) |
 | pitzDaily | streamLine: the tutorial's streamlines (vtk), backward with lifeTime and a seed outside the mesh, trackLength (raw) | 6.9e-08 |
 | 3D cavity (-postProcess) | wallBoundedStreamLine of nearWallFields' UNear: forward raw with all walls, backward vtk with the lid a plain patch | 2e-13 (tracks identical) |
-| 16^3 box (L = 0.125) | energySpectrum at two write times of a pimpleFoam run | 1.5e-12 |
+| 16^3 box (L = 0.125 and 0.1) | energySpectrum at two write times of a pimpleFoam run | 1e-12 |
 | pitzDaily | cellPoint: sets (uniform, face, midPointAndFace, cloud), probes, interpolated patch surfaces | 5.4e-09 |
 | pitzDaily (-postProcess) | fluxSummary (faceZone with flipped faces, directions, tolerance, scaleFactor) | identical |
 | injectorPipe tutorial (-postProcess of v1912's fields after 4 iterations) | sampledTriSurfaceMesh planes (one on snapped mesh faces), fluxSummary functionObjectSurface of rhoU, fieldAverage subRegion means, surfaceFieldValue weightedAreaIntegrate on the surfaces | identical |
