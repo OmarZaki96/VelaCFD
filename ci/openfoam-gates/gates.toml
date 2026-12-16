@@ -115,7 +115,7 @@ name = "rhoCentral"
 title = "Density-based solver validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/compressible/rho_central_validation.sh"
-estimate = 116
+estimate = 170
 
 [[gate]]
 name = "sonic"
@@ -468,7 +468,7 @@ name = "parallel"
 title = "Decomposed-run validation against OpenFOAM -parallel"
 shard = "heat-a"
 script = "tests/parallel/parallel_validation.sh"
-estimate = 770
+estimate = 790
 
 [[gate]]
 name = "reactingParcel"
@@ -679,6 +679,20 @@ title = "Compressible overset solvers (overRhoPimpleDyMFoam, overRhoSimpleFoam) 
 shard = "multiphase-b"
 script = "tests/compressible/overset_validation.sh"
 estimate = 240
+
+[[gate]]
+name = "finiteArea"
+title = "Finite-area mesh tools and solvers (surfactantFoam, liquidFilmFoam) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/finiteArea/finite_area_validation.sh"
+estimate = 60
+
+[[gate]]
+name = "adjointUtilities"
+title = "Adjoint optimisation utilities (writeMorpherCPs, writeActiveDesignVariables, computeSensitivities) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/adjoint/adjoint_utilities_validation.sh"
+estimate = 90
 
 [[gate]]
 name = "pressureInlet"

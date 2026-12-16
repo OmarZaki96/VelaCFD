@@ -1,0 +1,1 @@
+- `forces` in interFoam and the compressible solvers ignore `rhoInf` when `rho` names a field, as v1912 does, so `-strict` runs the DTCHull tutorial as written.

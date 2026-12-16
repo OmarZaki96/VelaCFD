@@ -273,6 +273,7 @@ struct SixDoFMotion::Impl {
             const M Rs = s >= 1 ? R : partial(s);
             points[i] = toVec(vadd(vadd(cor0, vscale(s, dx)), mv(Rs, vsub(p0, cor0))));
         }
+        mesh.constrain(points);
     }
 };
 

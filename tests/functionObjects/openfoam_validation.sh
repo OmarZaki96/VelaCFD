@@ -279,6 +279,17 @@ setFunctions "$c" '
             endsPts { type patch; patches (inlet outlet); interpolate true; }
         );
     }
+    surfPif
+    {
+        type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat raw; interpolationScheme cellPoint; fields (p U);
+        surfaces
+        (
+            wallPif { type patchInternalField; patches (lowerWall); distance 1e-6; interpolate false; }
+            wallPifPts { type patchInternalField; patches (lowerWall); distance 1e-6; interpolate true; }
+            endsPifPts { type patchInternalField; patches (inlet outlet); distance 2e-4; interpolate true; }
+            wallPifUniform { type patchInternalField; patches (upperWall); offsetMode uniform; offset (0 -3e-4 0); interpolate true; }
+        );
+    }
     surf3
     {
         type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat raw; interpolationScheme cell; fields (p U);

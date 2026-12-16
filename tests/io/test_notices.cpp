@@ -98,6 +98,22 @@ static void testReadTracking() {
     notices().clear();
 }
 
+// A dictionary merged into others by "$name;" is a template: it is not
+// reported itself, but its entries that no copy reads still are.
+static void testTemplateDict() {
+    notices().clear();
+    Dictionary d = parseDictionary("tmpl { a 1; b 2; } use1 { $tmpl; c 3; }\n", "/case/system/fvSolution");
+    CHECK(d.subDict("use1").get<int>("a") == 1);
+    CHECK(d.subDict("use1").get<int>("c") == 3);
+    notices().setCaseDir("/case");
+    notices().watch(d, "/case/system/fvSolution", {});
+    notices().scanUnread();
+    CHECK(findNotice(NoticeKind::unread, "tmpl") == nullptr);
+    CHECK(findNotice(NoticeKind::unread, "tmpl/b") != nullptr);
+    CHECK(findNotice(NoticeKind::unread, "tmpl/a") == nullptr);
+    notices().clear();
+}
+
 static void testCaseSupport() {
     TempDir dir("notices");
     const std::string c = dir.str();
@@ -170,6 +186,7 @@ static void testSolverControls() {
 static void run() {
     testGlob();
     testReadTracking();
+    testTemplateDict();
     testCaseSupport();
     testSolverControls();
 }

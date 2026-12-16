@@ -11,6 +11,7 @@
 #pragma once
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "vela/io/dictionary.hpp"
@@ -69,7 +70,8 @@ void readFaces(const std::string& path, std::vector<label>& offsets, std::vector
 std::vector<label> readSetLabels(const std::string& path);
 
 // Read a file laid out as "N ( name { ... } name { ... } )" after its
-// header (boundary and zone files, constant/polyMesh/meshModifiers).
+// header (boundary and zone files, constant/polyMesh/meshModifiers,
+// faMesh/faBoundary).
 std::vector<std::pair<std::string, Dictionary>> readNamedDictListFile(const std::string& path);
 
 // Read only the boundary file.
