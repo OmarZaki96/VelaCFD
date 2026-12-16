@@ -765,11 +765,12 @@ struct RefSurface {
 // Iteration order of an OpenFOAM labelHashSet built with the given size and
 // filled in `inserted` order: identity hash, power-of-two capacity (at least
 // 8), new entries at the head of their bucket, doubled once size/capacity
-// exceeds 0.8 (rehashing walks the old buckets head first).
-std::vector<label> labelHashSetOrder(const std::vector<label>& inserted, label requested) {
-    auto canonical = [](label n) -> std::size_t {
+// exceeds 0.8 (rehashing walks the old buckets head first). `foundation`:
+// OpenFOAM 13's canonical size (any power of two, no minimum of 8).
+std::vector<label> labelHashSetOrder(const std::vector<label>& inserted, label requested, bool foundation = false) {
+    auto canonical = [foundation](label n) -> std::size_t {
         if (n < 1) return 0;
-        std::size_t c = 8;
+        std::size_t c = foundation ? 1 : 8;
         while (c < static_cast<std::size_t>(n)) c *= 2;
         return c;
     };
@@ -12996,50 +12997,54 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 surfaceIndex = std::move(si);
                 mesh = r.mesh;
                 updateIntersections({});
-                // printLayerData
-                std::size_t maxLen = 0;
-                for (label pi : patchIDs)
-                    maxLen = std::max(maxLen, mesh.patches[static_cast<std::size_t>(pi)].name.size());
-                auto padL = [](const std::string& s, std::size_t w) {
-                    return s.size() >= w ? s : s + std::string(w - s.size(), ' ');
-                };
-                auto num3 = [](double v) {
-                    std::ostringstream os;
-                    os.precision(3);
-                    os << v;
-                    return os.str();
-                };
                 std::vector<double> wanted(static_cast<std::size_t>(mesh.nFaces()), 0.0);
                 for (std::size_t f = 0; f < r.faceMap.size(); ++f)
                     wanted[f] = r.faceMap[f] >= 0 ? faceWantedThickness[static_cast<std::size_t>(r.faceMap[f])] : 0.0;
-                std::cout << "\n"
-                          << padL("patch", maxLen) << " faces    layers   overall thickness\n"
-                          << padL(" ", maxLen) << "                   [m]       [%]\n"
-                          << padL("-----", maxLen) << " -----    ------   ---       ---\n";
-                for (label pi : patchIDs) {
-                    const Patch& pt = mesh.patches[static_cast<std::size_t>(pi)];
-                    label sumNLayers = 0;
-                    double sumReal = 0, sumFraction = 0;
-                    for (label i = 0; i < pt.size; ++i) {
-                        const std::size_t f = static_cast<std::size_t>(pt.start + i);
-                        sumNLayers += saved.cellNLayers[static_cast<std::size_t>(mesh.owner[f])];
-                        sumReal += saved.faceRealThickness[f];
+                // printLayerData (v1912: here; OpenFOAM 13: from writeLayerData,
+                // after the layer sets and fields).
+                auto printLayerData = [&]() {
+                    std::size_t maxLen = 0;
+                    for (label pi : patchIDs)
+                        maxLen = std::max(maxLen, mesh.patches[static_cast<std::size_t>(pi)].name.size());
+                    auto padL = [](const std::string& s, std::size_t w) {
+                        return s.size() >= w ? s : s + std::string(w - s.size(), ' ');
+                    };
+                    auto num3 = [](double v) {
+                        std::ostringstream os;
+                        os.precision(3);
+                        os << v;
+                        return os.str();
+                    };
+                    std::cout << "\n"
+                              << padL("patch", maxLen) << " faces    layers   overall thickness\n"
+                              << padL(" ", maxLen) << "                   [m]       [%]\n"
+                              << padL("-----", maxLen) << " -----    ------   ---       ---\n";
+                    for (label pi : patchIDs) {
+                        const Patch& pt = mesh.patches[static_cast<std::size_t>(pi)];
+                        label sumNLayers = 0;
+                        double sumReal = 0, sumFraction = 0;
+                        for (label i = 0; i < pt.size; ++i) {
+                            const std::size_t f = static_cast<std::size_t>(pt.start + i);
+                            sumNLayers += saved.cellNLayers[static_cast<std::size_t>(mesh.owner[f])];
+                            sumReal += saved.faceRealThickness[f];
+                        }
+                        for (label i = 0; i < pt.size; ++i) {
+                            const std::size_t f = static_cast<std::size_t>(pt.start + i);
+                            if (wanted[f] > fk::vSmall()) sumFraction += saved.faceRealThickness[f] / wanted[f];
+                        }
+                        double avgLayers = 0, avgReal = 0, avgFraction = 0;
+                        if (pt.size > 0) {
+                            avgLayers = double(sumNLayers) / double(pt.size);
+                            avgReal = sumReal / double(pt.size);
+                            avgFraction = sumFraction / double(pt.size);
+                        }
+                        std::cout << padL(pt.name, maxLen) << " " << padL(std::to_string(pt.size), 8) << " "
+                                  << padL(num3(avgLayers), 8) << " " << padL(num3(avgReal), 8) << "  "
+                                  << padL(num3(100 * avgFraction), 8) << "\n";
                     }
-                    for (label i = 0; i < pt.size; ++i) {
-                        const std::size_t f = static_cast<std::size_t>(pt.start + i);
-                        if (wanted[f] > fk::vSmall()) sumFraction += saved.faceRealThickness[f] / wanted[f];
-                    }
-                    double avgLayers = 0, avgReal = 0, avgFraction = 0;
-                    if (pt.size > 0) {
-                        avgLayers = double(sumNLayers) / double(pt.size);
-                        avgReal = sumReal / double(pt.size);
-                        avgFraction = sumFraction / double(pt.size);
-                    }
-                    std::cout << padL(pt.name, maxLen) << " " << padL(std::to_string(pt.size), 8) << " "
-                              << padL(num3(avgLayers), 8) << " " << padL(num3(avgReal), 8) << "  "
-                              << padL(num3(100 * avgFraction), 8) << "\n";
-                }
-                std::cout << "\n";
+                    std::cout << "\n";
+                };
+                if (!of13) printLayerData();
                 // Merge the points duplicated for the faceZones back: the
                 // candidates are points of boundary faces from baffle faces
                 // whose layer master point was duplicated, grouped
@@ -13160,9 +13165,16 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     const io::WriteOptions wo = control.writeOptions();
                     auto writeSet = [&](const char* cls, const char* name, const std::vector<label>& members) {
                         // HashSet::writeKeys: never uniform, never binary.
-                        const std::vector<label> keys = labelHashSetOrder(members, static_cast<label>(members.size()));
+                        // OpenFOAM 13 writes the HashTable form: always a
+                        // block, each key followed by a space.
+                        const std::vector<label> keys =
+                            labelHashSetOrder(members, static_cast<label>(members.size()), of13);
                         std::string body;
-                        if (keys.size() <= 10) {
+                        if (of13) {
+                            body = "\n" + std::to_string(keys.size()) + "\n(\n";
+                            for (label k : keys) body += std::to_string(k) + " \n";
+                            body += ")";
+                        } else if (keys.size() <= 10) {
                             body = std::to_string(keys.size()) + "(";
                             for (std::size_t i = 0; i < keys.size(); ++i)
                                 body += (i ? " " : "") + std::to_string(keys[i]);
@@ -13210,6 +13222,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 saved.cellNLayers[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])]);
                         });
                         std::cout << "    nSurfaceLayers    : actual number of layers\n";
+                        // OpenFOAM 13 sets only the patch values.
+                        if (of13) std::fill(v.begin(), v.end(), 0.0);
                         writeScalarField(tdir, "volScalarField", "nSurfaceLayers", v, "fixedValue", &pv);
                     }
                     const std::vector<double> zero(static_cast<std::size_t>(mesh.nCells), 0.0);
@@ -13230,6 +13244,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     }
                     std::cout << "\n";
                 }
+                if (of13) printLayerData();
             }
         };
         if (wantSnap) {

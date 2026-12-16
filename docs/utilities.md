@@ -3782,12 +3782,16 @@ passes the whole list with a subset of faces. OBJ surface coordinates are
 read straight to double (v1912 reads them as long double first). Free-standing
 baffles count two surface hits as distinct when they are on different
 triangles (v1912: when the hit points are apart). `distance` refinement
-regions take the level of the distance band of the nearest surface point.
+regions take the level of the distance band of the nearest surface point. Layer
+sets are written in OpenFOAM 13's hash-table form (each label followed by
+a space), nSurfaceLayers keeps a zero internal field, and the layer table is
+printed after the layer sets and fields.
 `outsidePoints`, layers on zone faces next to other layers,
 faceZones in the background mesh and background cells that are not
 hexahedra (the DTC hull after refineMesh) are refused on OpenFOAM 13 cases
 for now. The flange, pipe, cyclone, heatedDuct, annularThermalMixer,
-iglooWithFridges, propeller (both), motorBike (3.8M points), rotorDisk,
+iglooWithFridges, propeller (both), motorBike (3.8M points),
+motorBikeSteady, rotorDisk,
 turbineSiting, windAroundBuildings, wingMotion, cavitatingBullet,
 mixerVessel, sloshingCylinder, membrane, stackPlume and
 aeratedStirredTankMRF tutorials (castellation, snapping and layers) are

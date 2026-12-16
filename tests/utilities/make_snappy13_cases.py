@@ -148,7 +148,8 @@ def surface_case(root, control, snap=False, layers=False, ends="patch", distance
              "        body_base\n        {\n            nSurfaceLayers 3;\n        }\n" if layers else "") +
           "    relativeSizes true;\n    expansionRatio 1.2;\n    finalLayerThickness 0.5;\n"
           "    minThickness 1e-3;\n}\n\nmeshQualityControls\n{\n    #include \"meshQualityDict\"\n}\n\n"
-          "writeFlags\n(\n    scalarLevels\n);\n\nmergeTolerance 1e-6;\n")
+          "writeFlags\n(\n    scalarLevels\n%s);\n\nmergeTolerance 1e-6;\n"
+          % ("    layerSets\n    layerFields\n" if layers else ""))
 
 
 def analytic_case(root, snap=False, layers=False):
