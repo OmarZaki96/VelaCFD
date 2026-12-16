@@ -43,6 +43,19 @@ echo "== OpenFOAM: $(command -v simpleFoam), tutorials: $TUT, work dir: $WORK"
 
 fd() { foamDictionary "$@" >/dev/null; }
 
+# The tutorial has a function object: Ubuntu's OpenFOAM v1912 aborts in
+# functionObjectList::read() (dictionary::digest() fails on its SHA1
+# stream), so simpleFoam preloads a library returning a fixed digest.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
+
 c="$WORK/bumpPhitF"
 v="${c}_vela"
 rm -rf "${c:?}" "${v:?}" "${v:?}_control"
@@ -66,7 +79,7 @@ cp -r "$c" "$v"
 cp -r "$c" "${v}_control"
 fd -entry boundaryField/bump/lowReCorrection -set off "${v}_control/0/epsilon"
 
-(cd "$c" && simpleFoam > log.simpleFoam 2>&1) || { echo "simpleFoam failed"; tail -40 "$c/log.simpleFoam"; exit 1; }
+(cd "$c" && LD_PRELOAD="$PRELOAD" simpleFoam > log.simpleFoam 2>&1) || { echo "simpleFoam failed"; tail -40 "$c/log.simpleFoam"; exit 1; }
 fields="U p k epsilon phit f nut Cp"
 fail=0
 "$BUILD/vela" -case "$v" > "$v/log.vela" 2>&1 || { echo "vela failed"; tail "$v/log.vela"; exit 1; }
