@@ -765,6 +765,13 @@ script = "tests/solvers/energy_jump_validation.sh"
 estimate = 2
 
 [[gate]]
+name = "propellerAMI"
+title = "cyclicAMI on a snapped mesh (pimpleFoam/RAS/propeller: AMIWeights, rotating steps) against OpenFOAM"
+shard = "compressible-2"
+script = "tests/solvers/propeller_ami_validation.sh"
+estimate = 120
+
+[[gate]]
 name = "internalValueBC"
 title = "fixedInternalValue and mapped(Pushed)InternalValue conditions against OpenFOAM"
 shard = "solvers-2"
