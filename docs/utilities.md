@@ -2408,6 +2408,22 @@ Refused: `constructFrom mesh` and `surface`, `mergeFaces`, other models
 collapses those edges), and face zones on edges shared by several
 source faces.
 
+### OpenFOAM 13 cases
+
+On an OpenFOAM Foundation case `vela extrudeMesh` follows OpenFOAM 13:
+`extrudeModel` may be a sub-dictionary holding `type`, the coefficients,
+`nLayers` and `expansionRatio`; `wedge` turns about `axisPt`/`axis` and
+`plane` (one layer, `thickness`) makes front and back `empty` patches;
+`-dict` takes a bare name in `system/`. Edges shorter than `mergeTol` of the
+bounding box (a wedge's points on its axis) are collapsed as OpenFOAM 13
+does: the faces on the axis go and the collapsed points come last. The log,
+the mesh and the `addedCells` set are OpenFOAM 13's. The `path`, `sector`
+and radial models, `constructFrom surface` and collapses other than lone
+boundary edges are refused. Gate `extrudeMesh13` compares log and mesh
+with stored OpenFOAM 13 output; the climbingRod, aerofoilNACA0012,
+flowWithOpenBoundary, forcedUpstreamWave, waterChannel, wave, wallBoiling
+and Grossetete tutorial runs are identical.
+
 ### Validation
 
 The `extrudeMesh` section of `tests/utilities/openfoam_validation.sh`

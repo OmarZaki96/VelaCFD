@@ -359,6 +359,13 @@ script = "tests/utilities/transform_points13_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "extrudeMesh13"
+title = "extrudeMesh on OpenFOAM 13 cases (model sub-dictionary, wedge edge collapse, plane, constructFrom mesh) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/extrude_mesh13_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationParForms"
 title = "OpenFOAM 13 file forms, setFields, decomposePar and reconstructPar on a Foundation case against stored OpenFOAM 13 output"
 shard = "utilities"

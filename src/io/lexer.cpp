@@ -68,6 +68,13 @@ bool parseScalar(std::string_view s, double& out) {
     auto res = std::from_chars(b, e, d, std::chars_format::general);
     const bool range = res.ec == std::errc::result_out_of_range;
     if (!(res.ec == std::errc() || range) || res.ptr != e) return false;
+    // OpenFOAM reads a number without '.', 'e' or 'E' as a label: "-0" is
+    // the label 0, so the scalar +0.
+    if (d == 0 && std::signbit(d) &&
+        std::all_of(b + (*b == '-' ? 1 : 0), e, [](char c) { return c >= '0' && c <= '9'; })) {
+        out = 0.0;
+        return true;
+    }
     // OpenFOAM v1912 reads through strtold, rounded again to double (a
     // last-bit difference now and then); OpenFOAM 13 through strtod, the
     // correctly rounded value from_chars gives too.
