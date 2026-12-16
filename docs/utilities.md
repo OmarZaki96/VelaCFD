@@ -611,6 +611,20 @@ pair whose neighbour faces need reordering and rotating, the
 createPatchDicts of 11 tutorials (binary meshes, zones, rotational
 cyclicSlip, extruded overset meshes) and a must-fail control.
 
+### OpenFOAM 13 cases
+
+On an OpenFOAM Foundation case `vela createPatch` follows OpenFOAM 13: no
+`pointSync`, `patches` as a dictionary (or the older list), faces from
+patches (names, groups, regular expressions), a face set, a faceZone or a
+zone generator (`constructFrom zone` with a `zone` dictionary, run as a
+face zone: box, sphere, cylinder, patch, normal, ...), zero-sized patches
+removed except constraint types, the mesh overwritten unless
+`-noOverwrite`, and OpenFOAM 13's log. Coupled patches cannot be created
+or changed yet. Gate `createPatch13` compares log and polyMesh with stored
+OpenFOAM 13 output on synthetic cases; the hotRoomComfort, smallPoolFire2D/3D,
+elipsekkLOmega and potentialFreeSurfaceMovingOscillatingBox tutorials give
+identical logs and meshes.
+
 ## blockMesh
 
 ```

@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "vela/core/config.hpp"
+
 namespace vela {
 struct PolyMesh;
 namespace io {
@@ -24,6 +26,12 @@ namespace vela::utilities {
 // (replacing zones of the same name and kind).
 void applyZoneGenerators(const PolyMesh& mesh, io::MeshExtras& extras, const io::Dictionary& dict,
                          const std::string& caseDir, const std::string& dictPath);
+
+// OpenFOAM 13's zoneGenerator::New(name, zoneTypes::face, ...): runs the
+// generator `dict` with zoneType face and returns its faces (generator
+// order) and its type name.
+std::vector<label> generateFaceZone(const PolyMesh& mesh, io::MeshExtras& extras, const io::Dictionary& dict,
+                                    const std::string& caseDir, std::string& type);
 
 // Arguments after "createZones". Returns the process exit code.
 int runCreateZones(const std::vector<std::string>& args);

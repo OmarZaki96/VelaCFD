@@ -29,6 +29,7 @@
 #include <map>
 #include <numeric>
 #include <optional>
+#include <regex>
 #include <stdexcept>
 
 #include "tri_surface_io.hpp"
@@ -702,6 +703,58 @@ ZoneSet generate(const std::string& name, const io::Dictionary& d, const std::st
         }
         return r;
     }
+    if (type == "patch") {
+        // polyBoundaryMesh::patchSet(dict): `patch` or `patches`, names,
+        // groups or quoted regular expressions; faces in face order.
+        const io::TokenList& ts = d.lookupStream(d.found("patch") ? "patch" : "patches");
+        std::vector<std::pair<bool, std::string>> names;  // (regex, text)
+        for (const io::Token& t : ts) {
+            if (t.type == io::Token::Type::String)
+                names.emplace_back(true, t.text);
+            else if (t.isWord())
+                names.emplace_back(false, t.text);
+        }
+        auto match = [&](const std::string& n) {
+            for (const auto& [re, text] : names)
+                if (re ? std::regex_match(n, std::regex(text)) : n == text) return true;
+            return false;
+        };
+        const PolyMesh& m = *c.mesh;
+        std::vector<char> sel(static_cast<std::size_t>(m.nFaces()), 0);
+        for (std::size_t p = 0; p < m.patches.size(); ++p) {
+            bool hit = match(m.patches[p].name);
+            if (c.extras && p < c.extras->patches.size())
+                for (const std::string& g : c.extras->patches[p].groups) hit = hit || match(g);
+            if (!hit) continue;
+            for (label k = 0; k < m.patches[p].size; ++k) sel[static_cast<std::size_t>(m.patches[p].start + k)] = 1;
+        }
+        ZoneSet r;
+        r.faces = indices(sel);
+        r.flip.assign(r.faces->size(), false);
+        r.oriented = true;
+        return r;
+    }
+    if (type == "normal") {
+        // Faces of the sub-generator whose unit normal is within `tol` of
+        // `normal` (|1 - n.normal| < tol).
+        const std::vector<Sub> subs = subGenerators(d);
+        if (subs.empty()) throw std::runtime_error(d.path() + ": normal needs a zone generator");
+        const ZoneSet sub = runSub(subs.front(), c);
+        if (!sub.faces) throw std::runtime_error(d.path() + ": zone " + subs.front().name + " is not a face zone");
+        Vec3 n = vec(d, "normal");
+        n = n / mag(n);
+        const double tol = d.get<double>("tol");
+        ZoneSet r;
+        r.faces.emplace();
+        for (label f : *sub.faces) {
+            const Vec3& a = c.geo->faceAreas[static_cast<std::size_t>(f)];
+            const Vec3 fn = a / mag(a);
+            if (std::abs(1 - dot(fn, n)) < tol) r.faces->push_back(f);
+        }
+        r.flip.assign(r.faces->size(), false);
+        r.oriented = true;
+        return r;
+    }
     if (type == "face") return faceGenerate(d, c);
     if (type == "plane") return planeGenerate(d, c);
     if (type == "point") return pointGenerate(d, c, zoneName);
@@ -709,7 +762,7 @@ ZoneSet generate(const std::string& name, const io::Dictionary& d, const std::st
     if (type == "difference") return unionGenerate(d, c, true);
     if (type == "surface") return surfaceGenerate(d, c);
     io::refuse(kTool, d.path() + ": zone generator " + type +
-                          " (box, sphere, cylinder, annulus, containsPoints, lookup, face, plane, point, union, "
+                          " (box, sphere, cylinder, annulus, containsPoints, lookup, face, patch, normal, plane, point, union, "
                           "difference and surface are supported)");
     return {};
 }
@@ -725,6 +778,28 @@ void store(std::vector<io::Zone>& zones, io::Zone z) {
 }
 
 }  // namespace
+
+std::vector<label> generateFaceZone(const PolyMesh& mesh, io::MeshExtras& extras, const io::Dictionary& dict,
+                                    const std::string& caseDir, std::string& type) {
+    const MeshGeometry geo = computeGeometry(mesh);
+    Ctx c;
+    c.mesh = &mesh;
+    c.geo = &geo;
+    c.extras = &extras;
+    c.caseDir = caseDir;
+    c.cellFaces.resize(static_cast<std::size_t>(mesh.nCells));
+    for (label f = 0; f < mesh.nFaces(); ++f) {
+        c.cellFaces[static_cast<std::size_t>(mesh.owner[f])].push_back(f);
+        if (f < mesh.nInternalFaces()) c.cellFaces[static_cast<std::size_t>(mesh.neighbour[f])].push_back(f);
+    }
+    for (auto& cf : c.cellFaces) std::sort(cf.begin(), cf.end());
+    io::Dictionary d(dict);
+    d.setText("zoneType", "face");
+    type = d.get<std::string>("type");
+    const ZoneSet zs = generate("zone", d, type, c);
+    if (!zs.faces) throw std::runtime_error(dict.path() + ": the zone generator made no face zone");
+    return *zs.faces;
+}
 
 void applyZoneGenerators(const PolyMesh& mesh, io::MeshExtras& extras, const io::Dictionary& dict,
                          const std::string& caseDir, const std::string& dictPath) {
