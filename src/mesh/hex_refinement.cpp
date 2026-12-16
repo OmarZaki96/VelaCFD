@@ -1051,11 +1051,51 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
         }
         for (const auto& [p, q, level] : extra) wantEdge(p, q, level);
     }
+    // Positions of the new points (synced across couplings when asked).
+    std::unordered_map<std::uint64_t, Vec3> edgePos;
     for (const auto& [e, level] : newEdges) {
         const label lo = std::get<1>(e), hi = std::get<2>(e);
-        edgeMid_[edgeKey(lo, hi)] = addPoint(scalar(0.5) * (mesh_.points[lo] + mesh_.points[hi]), level);
+        edgePos[edgeKey(lo, hi)] = scalar(0.5) * (mesh_.points[lo] + mesh_.points[hi]);
     }
-    for (const auto& [f, kl] : newFaces) faceMid_[kl.first] = addPoint(faceCentres[f], kl.second);
+    std::unordered_map<label, Vec3> facePos;
+    for (const auto& [f, kl] : newFaces) facePos[f] = faceCentres[f];
+    if (edgeSync_ && !coupledEdges.empty()) {
+        std::unordered_set<std::uint64_t> done;
+        std::vector<std::pair<std::array<label, 4>, std::pair<Vec3, Vec3>>> res;
+        for (const auto& e : coupledEdges) {
+            const std::uint64_t ka = edgeKey(e[0], e[1]), kb = edgeKey(e[2], e[3]);
+            if (!done.insert(std::min(ka, kb)).second) continue;
+            const auto ia = edgePos.find(ka), ib = edgePos.find(kb);
+            if (ia == edgePos.end() || ib == edgePos.end()) continue;  // split before
+            Vec3 a = ia->second, b = ib->second;
+            edgeSync_(e[0], e[1], e[2], e[3], a, b);
+            res.push_back({e, {a, b}});
+        }
+        for (const auto& [e, ab] : res) {
+            edgePos[edgeKey(e[0], e[1])] = ab.first;
+            edgePos[edgeKey(e[2], e[3])] = ab.second;
+        }
+    }
+    if (faceSync_ && !coupledSplit.empty()) {
+        std::unordered_set<label> done;
+        std::vector<std::tuple<label, label, Vec3, Vec3>> res;
+        for (const auto& [k, pk] : coupledSplit) {
+            const label fa = oldFace.at(k), fb = oldFace.at(pk);
+            if (!done.insert(std::min(fa, fb)).second) continue;
+            Vec3 a = facePos.at(fa), b = facePos.at(fb);
+            faceSync_(fa, fb, a, b);
+            res.emplace_back(fa, fb, a, b);
+        }
+        for (const auto& [fa, fb, a, b] : res) {
+            facePos[fa] = a;
+            facePos[fb] = b;
+        }
+    }
+    for (const auto& [e, level] : newEdges) {
+        const label lo = std::get<1>(e), hi = std::get<2>(e);
+        edgeMid_[edgeKey(lo, hi)] = addPoint(edgePos.at(edgeKey(lo, hi)), level);
+    }
+    for (const auto& [f, kl] : newFaces) faceMid_[kl.first] = addPoint(facePos.at(f), kl.second);
     // Link the edge midpoints and face centres of the two sides.
     for (const auto& e : coupledEdges) linkPoints(edgeMid_.at(edgeKey(e[0], e[1])), edgeMid_.at(edgeKey(e[2], e[3])));
     for (const auto& [k, pk] : coupledSplit) linkPoints(faceMid_.at(k), faceMid_.at(pk));

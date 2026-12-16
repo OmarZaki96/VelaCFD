@@ -30,6 +30,16 @@ Controls readControls(const io::Dictionary& dict);
 // faces, each ascending.
 std::vector<std::vector<label>> cellFaces(const PolyMesh& mesh);
 
+// Coupled (cyclic) boundary faces: checked like internal faces against the
+// transformed centre and the volume of the cell across
+// (syncTools::swapBoundaryCellPositions / swapBoundaryFaceList).
+struct CoupledFaces {
+    std::vector<char> coupled;  // per face
+    std::vector<Vec3> neiCc;    // per face (coupled faces only)
+    std::vector<double> neiVol;
+    bool is(label f) const { return !coupled.empty() && coupled[static_cast<std::size_t>(f)]; }
+};
+
 // The checks with their log lines ("Checking faces in error :" and one line
 // per active check); faces in error are flagged in `wrong` (size nFaces).
 // Returns the number of faces flagged. The thresholds are printed left
@@ -40,7 +50,8 @@ std::vector<std::vector<label>> cellFaces(const PolyMesh& mesh);
 label checkMesh(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector<std::vector<label>>& cells,
                 const Controls& c, const std::vector<label>& checkFaces,
                 const std::vector<std::pair<label, label>>& baffles, std::vector<char>& wrong, std::string& log,
-                std::vector<label>* insertOrder = nullptr, bool leftAligned = true);
+                std::vector<label>* insertOrder = nullptr, bool leftAligned = true,
+                const CoupledFaces* coupled = nullptr);
 
 // polyMeshTetDecomposition::findFaceBasePts with tolerance sqr(SMALL) on a
 // mesh without coupled patches (-1 where no base point gives valid tets).
