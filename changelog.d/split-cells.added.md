@@ -1,0 +1,1 @@
+- `vela splitCells`: OpenFOAM v1912's splitCells (cells whose faces meet at more than a feature angle split pass after pass: hexahedra into prisms or by the plane through the edge with `-geometry`, `-tol`, `-set`, `-overwrite`, zones kept), identical meshes and cutSets.

@@ -807,7 +807,7 @@ void DPMSolver::step() {
         // pimple.turbCorr(): the final outer corrector unless
         // turbOnFinalIterOnly is off.
         if (turbulent_ && (final || !d->getOrDefault<bool>("turbOnFinalIterOnly", true))) {
-            turbulence_->correct(final);
+            if (!turbulence_->frozen()) turbulence_->correct(final);
             profileMark("turbulence");
         }
     }

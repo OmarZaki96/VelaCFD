@@ -1139,7 +1139,7 @@ exp(-y/(y* Aplus))) y), Aplus 26, Cdelta 0.158, with y and the nearest wall's
 y* = nu/sqrt((nu + nut) |snGrad U|) from a wall-distance wave that stops at
 y+ = 500). vanDriest depends on the flow: it starts as the geometric delta
 and is recomputed on the host at the start of the model update every
-`calcInterval` time steps, as in OpenFOAM; it is refused for the DES models. As in OpenFOAM, delta is 0 on boundary faces, so nut is 0 there
+`calcInterval` time steps, as in OpenFOAM, for the LES and the DES/DDES models (IDDES needs IDDESDelta). As in OpenFOAM, delta is 0 on boundary faces, so nut is 0 there
 before the nut boundary conditions are evaluated.
 
 **DES** (`src/models/des.cpp`) follows OpenFOAM v1912 `SpalartAllmarasDES`/
@@ -1703,8 +1703,29 @@ updated unless its name is in `oversetInterpolationSuppressed`; the Courant
 number sums are interpolated at acceptors). Not supported yet, and refused
 by name: `trackingInverseDistance`,
 turbulence models other than `kEpsilon`, `correctPhi`, `massFluxInterpolation`,
-`moveMeshOuterCorrectors`, `oversetInterpolationRequired`, and coupled
-patches (cyclic, AMI, processor) on overset meshes.
+`moveMeshOuterCorrectors`, `oversetInterpolationRequired`, and cyclic
+and AMI patches on overset meshes.
+
+Decomposed runs (`-parallel`, after decomposePar) work with every overset
+solver. Each processor reads the undecomposed mesh next to the processor
+directories (`constant/polyMesh`) and decomposePar's `*ProcAddressing`
+files, gathers the moved points and builds the stencil on the whole mesh,
+so the cell types and weights are those of the serial run. Donors on other
+processors are exchanged before each interpolation, and they couple the
+matrix rows of their acceptors as one-sided processor interfaces (as
+OpenFOAM's stencil interfaces): a decomposed run matches the serial run to
+round-off, and the "Overset analysis" lines count the interpolated cells by
+where their donors are, as OpenFOAM's do. OpenFOAM v1912's own decomposed
+runs do not always match its serial ones: simpleRotor on 2 processors does
+(1e-11, and VelaCFD's matches it), but on 4 processors it leaves the serial
+run at the rotor angle where 8 interpolated cells first have all their
+donors on other processors (1e-5 in p), and its cellVolumeWeight cases
+(twoSimpleRotors, overLaplacianDyMFoam heatTransfer) differ by 1e-3.
+Overset patches are written with `type overset` for every field (a motion
+field's `cellMotion` names `patchType overset`), as reconstructPar
+requires. The tutorials' `0.orig` has no values on the overset patches,
+which decomposePar needs: copy it to `0` before subsetMesh, which writes
+them.
 
 With `kEpsilon`, k, epsilon and nut (and their old-time values) are
 interpolated with U and p at every mesh update, as OpenFOAM interpolates
@@ -1790,6 +1811,7 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, pimpleFoam, LRR | the LRR start with the pimpleFoam tutorial settings, upwind R; 11 steps | identical time steps; fields agree to about 1e-9 |
 | pitzDaily LES, pisoFoam | DeardorffDiffStress from the kEqn start (R = 2/3 k I, R = 0 on walls), limitedLinear R, cubeRootVol and vanDriest; 20 steps | identical time steps; fields agree to about 3e-10 |
 | pitzDaily LES, pisoFoam | SpalartAllmarasIDDES and kOmegaSSTIDDES with IDDESDelta; 20 steps from a 20-step DES start | identical time steps; fields agree to about 5e-10 |
+| pitzDaily LES, pisoFoam | SpalartAllmarasDDES and kOmegaSSTDES with vanDriest (calcInterval 1 and 2); 20 steps from a 20-step DES start | identical time steps; fields agree to about 6e-10 |
 | pitzDaily, simpleFoam, laminar | CrossPowerLaw (shear-thinning) fluid; 50 iterations | fields agree to about 1e-10 |
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |
 | pitzDaily, simpleFoam / pisoFoam | CrossPowerLaw fluid with kEpsilon, kOmegaSST, SpalartAllmaras (Spalding walls) and LES Smagorinsky with vanDriest | fields agree to about 2e-8 |

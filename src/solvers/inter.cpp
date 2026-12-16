@@ -136,8 +136,9 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
         overset_ = detail::createCaseOverset(case_, *ctx_, startTimeName_);
         ctx_->setOverset(overset_);
         const label n = ctx_->nCells();
-        cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
-        interpolatedCells_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
+        cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n + ctx_->nGhosts()), scalar(1)));
+        interpolatedCells_ =
+            Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n + ctx_->nGhosts()), scalar(1)));
     }
     startTimeIndex_ = time_->timeIndex();
     if (lts_) {
@@ -1646,7 +1647,7 @@ void InterSolver::step() {
         }
         if (!turbFinalOnly || final) {
             turbulence_->correctViscosity();
-            turbulence_->correct(final);
+            if (!turbulence_->frozen()) turbulence_->correct(final);
             profileMark("turbulence");
         }
     }

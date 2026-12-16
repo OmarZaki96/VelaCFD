@@ -1,0 +1,1 @@
+- `vela surfaceConvert`: converts triangulated surfaces between OBJ, STL, binary STL and VTK as OpenFOAM v1912 does (`-group`, `-scale`, `-precision`).

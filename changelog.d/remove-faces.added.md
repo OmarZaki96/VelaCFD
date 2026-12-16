@@ -1,0 +1,1 @@
+- `vela removeFaces` removes the faces of a faceSet by merging the cells on both sides, with mapped volume fields, matching OpenFOAM v1912's removeFaces.

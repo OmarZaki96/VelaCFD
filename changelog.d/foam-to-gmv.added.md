@@ -1,0 +1,1 @@
+- `vela foamToGMV` writes GMV input files, matching OpenFOAM v1912's foamToGMV log and plotGMV files byte for byte.
