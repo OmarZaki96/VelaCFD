@@ -84,9 +84,6 @@ IddesCoeffs readIddes(const io::Dictionary& c, IddesCoeffs d) {
 // The filter width, and hmax for IDDES (which needs the IDDESDelta).
 void desDeltas(const ModelContext& mc, const io::Dictionary& les, DesMode mode, const std::string& model,
                Array<scalar>& delta, Array<scalar>& hmax) {
-    if (les.get<std::string>("delta") == "vanDriest") {
-        io::refuse("LESdelta", model + ": delta vanDriest is not implemented for DES models");
-    }
     if (mode != DesMode::IDDES) {
         delta.assign(lesDelta(mc, les, model));
         return;
@@ -98,6 +95,8 @@ void desDeltas(const ModelContext& mc, const io::Dictionary& les, DesMode mode, 
     delta.assign(d.delta);
     hmax.assign(d.hmax);
 }
+
+bool isVanDriest(const io::Dictionary& les) { return les.get<std::string>("delta") == "vanDriest"; }
 
 const char* modeSuffix(DesMode m) { return m == DesMode::DES ? "DES" : m == DesMode::DDES ? "DDES" : "IDDES"; }
 
@@ -127,14 +126,21 @@ SpalartAllmarasDES::SpalartAllmarasDES(const ModelContext& mc, const io::Turbule
                                            "nutUSpaldingWallFunction or nutLowReWallFunction");
     les_ = props.dict.subDict("LES");
     desDeltas(mc, les_, mode, type(), delta_, hmax_);
+    if (isVanDriest(les_)) vanDriest_ = std::make_unique<VanDriestDelta>(mc, les_, type());
 }
+
+SpalartAllmarasDES::~SpalartAllmarasDES() = default;
 
 void SpalartAllmarasDES::meshMoved() {
     SpalartAllmaras::meshMoved();
     desDeltas(mc_, les_, mode_, type(), delta_, hmax_);
+    if (vanDriest_) vanDriest_ = std::make_unique<VanDriestDelta>(mc_, les_, type());
 }
 
 void SpalartAllmarasDES::correct(bool finalIter) {
+    // OpenFOAM LESModel::correct: the delta first.
+    if (vanDriest_ && svc_.timeIndex() % vanDriest_->calcInterval() == 0)
+        delta_.assign(vanDriest_->compute(U_, nut_, nu_, nuField()));
     const label nc = nuTilda_.context().nCells();
     const Coeffs c = c_;
     const DesCoeffs d = d_;
@@ -256,11 +262,21 @@ KOmegaSSTDES::KOmegaSSTDES(const ModelContext& mc, const io::TurbulencePropertie
     omegaMin_ = coeff(les, "omegaMin", omegaMin_);
     les_ = les;
     desDeltas(mc, les, mode, type(), delta_, hmax_);
+    if (isVanDriest(les_)) vanDriest_ = std::make_unique<VanDriestDelta>(mc, les_, type());
 }
+
+KOmegaSSTDES::~KOmegaSSTDES() = default;
 
 void KOmegaSSTDES::meshMoved() {
     KOmegaSST::meshMoved();
     desDeltas(mc_, les_, mode_, type(), delta_, hmax_);
+    if (vanDriest_) vanDriest_ = std::make_unique<VanDriestDelta>(mc_, les_, type());
+}
+
+void KOmegaSSTDES::correct(bool finalIter) {
+    if (vanDriest_ && svc_.timeIndex() % vanDriest_->calcInterval() == 0)
+        delta_.assign(vanDriest_->compute(U_, nut_, nu_, nuField()));
+    KOmegaSST::correct(finalIter);
 }
 
 void KOmegaSSTDES::epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const {
