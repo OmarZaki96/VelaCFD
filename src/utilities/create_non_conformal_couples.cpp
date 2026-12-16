@@ -24,6 +24,7 @@
 
 #include "field_files.hpp"
 #include "non_conformal13.hpp"
+#include "poly_faces.hpp"
 #include "primitive_patch.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -1242,60 +1243,14 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
                 // fvMesh/polyFaces: the poly faces of the non-conformal patches.
                 const fs::path fvDir = outDir.parent_path() / "fvMesh";
                 const std::string fvLocation = (fs::path(location).parent_path() / "fvMesh").string();
-                std::string text = io::fileHeader("surfaceLabelField", fvLocation, "polyFaces", mwo);
-                text += "dimensions      [];\n\ninternalField   uniform -1;\n\nboundaryField\n{\n";
-                auto labels = [&](const std::vector<label>& v) {
-                    std::string out = "nonuniform List<label> ";
-                    if (mwo.binary) {
-                        // (32-bit labels; an empty list has no parentheses.)
-                        out += "\n" + std::to_string(v.size()) + "\n";
-                        if (!v.empty()) {
-                            out += "(";
-                            for (label x : v) {
-                                const std::int32_t y = static_cast<std::int32_t>(x);
-                                out.append(reinterpret_cast<const char*>(&y), sizeof y);
-                            }
-                            out += ")";
-                        }
-                        return out + ";";
-                    }
-                    bool uniform = v.size() > 1;
-                    for (label x : v) uniform = uniform && x == v[0];
-                    if (uniform) return out + std::to_string(v.size()) + "{" + std::to_string(v[0]) + "};";
-                    if (v.size() <= 10) {
-                        out += std::to_string(v.size()) + "(";
-                        for (std::size_t i = 0; i < v.size(); ++i) out += (i ? " " : "") + std::to_string(v[i]);
-                        return out + ");";
-                    }
-                    out += "\n" + std::to_string(v.size()) + "\n(\n";
-                    for (label x : v) out += std::to_string(x) + "\n";
-                    return out + ")\n;";
-                };
+                std::vector<PolyFacesPatch> pf;
                 for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
-                    const std::string& name = mesh.patches[p].name;
-                    const std::string& type = extras.patches[p].type;
-                    text += "    " + name + "\n    {\n";
-                    if (type.rfind("nonConformal", 0) != 0) {
-                        // (label constraint types override: cyclic and processor
-                        // patches carry their patchType)
-                        text += "        type            polyFaces;\n";
-                        if (type == "cyclic" || type == "processor" || type == "processorCyclic")
-                            text += "        patchType       " + type + ";\n";
-                        text += "    }\n";
-                        continue;
-                    }
-                    const std::vector<label> none;
-                    const std::vector<label>* v = &none;
-                    if (auto it = ncOf.find(name); it != ncOf.end())
-                        v = &couples[it->second.first].faces[static_cast<std::size_t>(it->second.second)];
-                    text +=
-                        type == "nonConformalMappedWall"
-                            ? std::string("        type            nonConformalMappedPolyFaces;\n")
-                            : "        type            nonConformalPolyFaces;\n        patchType       " + type + ";\n";
-                    text += "        size            " + std::to_string(v->size()) + ";\n        value           " +
-                            labels(*v) + "\n    }\n";
+                    PolyFacesPatch e{mesh.patches[p].name, extras.patches[p].type, nullptr};
+                    if (auto it = ncOf.find(e.name); it != ncOf.end())
+                        e.faces = &couples[it->second.first].faces[static_cast<std::size_t>(it->second.second)];
+                    pf.push_back(e);
                 }
-                text += "}\n" + io::fileFooter();
+                const std::string text = polyFacesText(pf, fvLocation, mwo);
                 fs::create_directories(fvDir);
                 io::writeFileContents((fvDir / "polyFaces").string(), text, mwo.compress);
             }

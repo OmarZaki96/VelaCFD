@@ -273,6 +273,13 @@ std::string meshInstanceDir(const std::string& caseDir, const std::string& regio
     return polyMeshDir(caseDir, region);
 }
 
+namespace {
+thread_local bool tlNonConformalAsAMI = true;
+}
+
+void setNonConformalAsAMI(bool on) { tlNonConformalAsAMI = on; }
+bool nonConformalAsAMIEnabled() { return tlNonConformalAsAMI; }
+
 std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* patches) {
     FileHeader h;
     Lexer lx = openListFile((fs::path(dir) / "boundary").string(), h);
@@ -287,6 +294,7 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
     // face intersection.
     std::map<std::string, std::pair<std::string, const Dictionary*>> nonConformal;  // original -> (partner, ncc)
     for (const auto& [name, d] : entries) {
+        if (!tlNonConformalAsAMI) break;
         if (d.get<std::string>("type") != "nonConformalCyclic" || d.get<label>("nFaces") != 0) continue;
         const std::string orig = d.get<std::string>("originalPatch");
         const std::string nbr = d.get<std::string>("neighbourPatch");

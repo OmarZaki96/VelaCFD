@@ -307,7 +307,7 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
 }
 
 std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extras, const std::vector<label>& cellProc,
-                                int nProcs) {
+                                int nProcs, const std::vector<std::vector<label>>* ncPolyFaces) {
     const label nInt = mesh.nInternalFaces();
     const std::size_t nPatches = mesh.patches.size();
     std::vector<ProcMesh> out(static_cast<std::size_t>(nProcs));
@@ -370,6 +370,58 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
         }
     }
 
+    // OpenFOAM 13 non-conformal cyclics (domainDecomposition::
+    // processInterCyclics): every processor holding faces of a couple's
+    // original patch gets an interface to every processor holding faces of
+    // the partner's original patch, in four passes: owner couples then
+    // neighbour couples towards higher processors, neighbour couples then
+    // owner couples towards lower ones (the faces follow on stitching).
+    auto ncType = [&](std::size_t q) -> std::string {
+        return q < extras.patches.size() ? extras.patches[q].type : std::string();
+    };
+    auto ncEntry = [&](std::size_t q, const char* key) -> std::string {
+        if (q >= extras.patches.size() || !extras.patches[q].dict.found(key))
+            throw std::runtime_error("patch " + mesh.patches[q].name + ": no " + key);
+        return extras.patches[q].dict.get<std::string>(key);
+    };
+    std::vector<std::map<label, std::vector<label>>> ncSub(static_cast<std::size_t>(nProcs));
+    std::vector<label> ncPartner(nPatches, -1);
+    if (ncPolyFaces) {
+        std::vector<std::set<label>> procsOf(nPatches);
+        for (std::size_t q = 0; q < nPatches; ++q)
+            for (label i = 0; i < mesh.patches[q].size; ++i)
+                procsOf[q].insert(cellProc[mesh.owner[mesh.patches[q].start + i]]);
+        for (std::size_t q = 0; q < nPatches; ++q) {
+            const std::string t = ncType(q);
+            if (t == "nonConformalMappedWall")
+                io::refuse("decomposePar", "non-conformal mapped walls (patch " + mesh.patches[q].name + ")");
+            if (t != "nonConformalCyclic") continue;
+            ncPartner[q] = patchIndex(ncEntry(q, "neighbourPatch"));
+            if (ncPartner[q] < 0)
+                throw std::runtime_error("patch " + mesh.patches[q].name + ": unknown neighbourPatch");
+        }
+        for (const auto& [ownerPass, first] : {std::pair{true, true}, {false, true}, {false, false}, {true, false}}) {
+            for (std::size_t q = 0; q < nPatches; ++q) {
+                if (ncPartner[q] < 0 || (static_cast<label>(q) < ncPartner[q]) != ownerPass) continue;
+                const label orig = patchIndex(ncEntry(q, "originalPatch"));
+                const label nbrOrig = patchIndex(ncEntry(static_cast<std::size_t>(ncPartner[q]), "originalPatch"));
+                if (orig < 0 || nbrOrig < 0)
+                    throw std::runtime_error("patch " + mesh.patches[q].name + ": unknown originalPatch");
+                for (label a : procsOf[orig])
+                    for (label b : procsOf[nbrOrig]) {
+                        if (!((first && a < b) || (!first && a > b))) continue;
+                        auto& v = ncSub[a][b];
+                        if (v.empty() || v.back() != static_cast<label>(q)) v.push_back(static_cast<label>(q));
+                    }
+            }
+        }
+        for (int p = 0; p < nProcs; ++p)
+            if (!lists[p].procCyclic.empty())
+                io::refuse("decomposePar",
+                           "cyclic patches split between processors in a mesh with non-conformal "
+                           "couples");
+    }
+
     for (int p = 0; p < nProcs; ++p) {
         ProcMesh& pm = out[p];
         Lists& L = lists[p];
@@ -389,6 +441,7 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
         std::set<label> nbrs;
         for (const auto& [n, v] : L.proc) nbrs.insert(n);
         for (const auto& [k, v] : L.procCyclic) nbrs.insert(k.first);
+        for (const auto& [n, v] : ncSub[p]) nbrs.insert(n);
         struct NewPatch {
             std::string name, type;
             label nbr, refer;
@@ -405,6 +458,13 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                 newPatches.push_back(
                     {"procBoundary" + std::to_string(p) + "to" + std::to_string(n), "processor", n, -1});
             }
+            if (auto nit = ncSub[p].find(n); nit != ncSub[p].end())
+                for (label q : nit->second) {
+                    ranges.push_back({static_cast<label>(pm.faces.size()), 0});
+                    newPatches.push_back({"procBoundary" + std::to_string(p) + "to" + std::to_string(n) + "through" +
+                                              mesh.patches[q].name,
+                                          "nonConformalProcessorCyclic", n, q});
+                }
             for (auto& [k, v] : L.procCyclic) {
                 if (k.first != n) continue;
                 const label start = static_cast<label>(pm.faces.size());
@@ -468,7 +528,7 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                 if (io::foundationDialect()) {
                     // OpenFOAM 13 writes no transform for processor patches;
                     // its processorCyclic entries (tag) are not known here.
-                    if (np.refer >= 0)
+                    if (np.refer >= 0 && np.type == "processorCyclic")
                         io::refuse("decomposePar", "patch " + np.name +
                                                        ": processorCyclic patches of an OpenFOAM 13 case are not "
                                                        "supported yet");
@@ -482,6 +542,8 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                 info.dict.setText("myProcNo", std::to_string(p));
                 info.dict.setText("neighbProcNo", std::to_string(np.nbr));
                 if (np.refer >= 0) info.dict.setText("referPatch", mesh.patches[np.refer].name);
+                if (np.type == "nonConformalProcessorCyclic")
+                    info.dict.setText("originalPatch", ncEntry(static_cast<std::size_t>(np.refer), "originalPatch"));
             }
             patch.start = ranges[q].first;
             patch.size = ranges[q].second;
@@ -520,6 +582,65 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
             for (label q : z.labels)
                 if (newPoint[q] >= 0) nz.labels.push_back(newPoint[q]);
             pm.extras.pointZones.push_back(std::move(nz));
+        }
+    }
+    if (ncPolyFaces) {
+        // domainDecomposition::nonConformalProcFaceAddressingBf: the couple
+        // faces in the owner patch's order, each to the patch of the
+        // processor pair it joins on both sides; error faces to their
+        // processor.
+        std::vector<label> local(static_cast<std::size_t>(mesh.nFaces()), -1);
+        for (int p = 0; p < nProcs; ++p) {
+            ProcMesh& pm = out[p];
+            for (std::size_t i = 0; i < pm.faces.size(); ++i)
+                if (pm.faces[i].orig >= nInt && pm.patchAddr.size() && pm.faces[i].otherCell < 0)
+                    local[pm.faces[i].orig] = static_cast<label>(i);
+            pm.ncFaces.assign(pm.mesh.patches.size(), {});
+            pm.ncPolyFaces.assign(pm.mesh.patches.size(), {});
+            pm.ncAcross.assign(pm.mesh.patches.size(), {});
+        }
+        auto procPatch = [&](label p, label nbr, label q) -> label {
+            const ProcMesh& pm = out[p];
+            if (p == nbr) return q;
+            for (std::size_t k = nPatches; k < pm.mesh.patches.size(); ++k)
+                if (pm.referPatch[k] == q && pm.extras.patches[k].dict.get<label>("neighbProcNo") == nbr)
+                    return static_cast<label>(k);
+            throw std::runtime_error("no processor interface for patch " + mesh.patches[q].name);
+        };
+        auto faces = [&](std::size_t q) -> const std::vector<label>& {
+            if (q >= ncPolyFaces->size()) throw std::runtime_error("no poly faces for " + mesh.patches[q].name);
+            return (*ncPolyFaces)[q];
+        };
+        auto add = [&](label p, label patch, label k, label f, label across) {
+            ProcMesh& pm = out[p];
+            if (local[f] < 0) throw std::runtime_error("non-conformal poly face " + std::to_string(f) + " not found");
+            pm.ncFaces[patch].push_back(k);
+            pm.ncPolyFaces[patch].push_back(local[f]);
+            if (pm.referPatch[patch] >= 0) pm.ncAcross[patch].push_back(across);
+        };
+        for (std::size_t q = 0; q < nPatches; ++q) {
+            const std::string t = ncType(q);
+            if (t == "nonConformalCyclic") {
+                const label nq = ncPartner[q];
+                if (static_cast<label>(q) > nq) continue;
+                const auto& own = faces(q);
+                const auto& nbr = faces(static_cast<std::size_t>(nq));
+                if (own.size() != nbr.size())
+                    throw std::runtime_error("patches " + mesh.patches[q].name + " and " + mesh.patches[nq].name +
+                                             ": different numbers of poly faces");
+                for (std::size_t k = 0; k < own.size(); ++k) {
+                    const label f = own[k], g = nbr[k];
+                    const label a = cellProc[mesh.owner[f]], b = cellProc[mesh.owner[g]];
+                    add(a, procPatch(a, b, static_cast<label>(q)), static_cast<label>(k), f, mesh.owner[g]);
+                    add(b, procPatch(b, a, nq), static_cast<label>(k), g, mesh.owner[f]);
+                }
+            } else if (t == "nonConformalError") {
+                const auto& v = faces(q);
+                for (std::size_t k = 0; k < v.size(); ++k)
+                    add(cellProc[mesh.owner[v[k]]], static_cast<label>(q), static_cast<label>(k), v[k], -1);
+            } else if (t.rfind("nonConformal", 0) == 0) {
+                io::refuse("decomposePar", "non-conformal patch type " + t + " (patch " + mesh.patches[q].name + ")");
+            }
         }
     }
     return out;

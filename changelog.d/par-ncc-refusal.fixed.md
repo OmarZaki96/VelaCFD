@@ -1,1 +1,0 @@
-- `vela decomposePar` and `vela reconstructPar` refuse OpenFOAM 13 meshes with non-conformal couples instead of decomposing them as cyclicAMI pairs (OpenFOAM 13 adds non-conformal processor interfaces and splits the poly faces, which is not ported yet).

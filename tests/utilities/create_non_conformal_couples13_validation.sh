@@ -14,6 +14,9 @@
 # sector with a plain and a rotational couple, `fields yes` with a fan
 # couple, and three region meshes
 # with a cyclic couple and nonConformalMappedWall couples between them.
+# The curved case (with fields) and the dict case are then decomposed
+# (decomposePar, hierarchical): processor meshes with their
+# nonConformalProcessorCyclic patches, polyFaces and fields, and the log.
 #
 # After blockMesh and createNonConformalCouples the case's files (from
 # their FoamFile line on) and the log from "Create time" on (the line with
@@ -51,9 +54,13 @@ run() {  # case dir, out dir
         (cd "$c" && "${V[@]}" blockMesh > log.blockMesh 2>&1)
     fi
     (cd "$c" && "${V[@]}" createNonConformalCouples "${args[@]}" > log.createNonConformalCouples 2>&1)
-    python3 "$HERE/case_bundle.py" "$c" "$o/files" constant $(cd "$c" && ls -d 0 0.* 2>/dev/null)
+    [ -f "$c/decompose" ] && (cd "$c" && "${V[@]}" decomposePar > log.decomposePar 2>&1)
+    python3 "$HERE/case_bundle.py" "$c" "$o/files" constant $(cd "$c" && ls -d 0 0.* processor* 2>/dev/null)
     sed -n '/^Create time/,$p' "$c/log.createNonConformalCouples" |
         sed 's/ couplings calculated in .*/ couplings calculated/' > "$o/log"
+    if [ -f "$c/decompose" ]; then
+        sed -n '/^Create time/,$p' "$c/log.decomposePar" | grep -v '^Finished decomposition in ' >> "$o/log"
+    fi
 }
 
 rm -rf "$WORK/cases"

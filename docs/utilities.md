@@ -303,8 +303,27 @@ written (they may differ from a fresh split, as after a parallel
 extrudeToRegionMesh), which needs `constant/polyMesh/cellProc`. A patch
 whose name is also a patch group (a patch `wall` of type wall) gets OpenFOAM
 13's warning at the first field read (reconstructPar: once per processor
-mesh). Lagrangian clouds, processorCyclic patches and `-fields` with
-`-copyZero` are refused there for now. The same cases get
+mesh). With no time option decomposePar takes the start time, whether or
+not its directory exists. Lagrangian clouds, processorCyclic patches and `-fields` with
+`-copyZero` are refused there for now.
+
+decomposePar splits meshes with OpenFOAM 13 non-conformal couples
+(createNonConformalCouples) as OpenFOAM 13 does: every pair of processors
+holding faces of a couple's two original patches gets a
+`procBoundary<a>to<b>through<couple>` patch of type
+`nonConformalProcessorCyclic` (in OpenFOAM 13's order: towards a higher
+processor owner couples first, towards a lower one neighbour couples
+first), each processor gets its `constant/fvMesh/polyFaces` (the couple's
+faces in the owner patch's order, sent to the processor pair they join),
+and the fields' `nonConformalProcessorCyclic` values are the cells across
+the couple. `refinementHistory` constraints without a refinement history
+in the mesh are accepted (they constrain nothing). Refused there for now:
+`-fields` on such a decomposition, non-conformal mapped walls, surface
+fields, cyclics split between processors alongside couples, and
+reconstructPar of non-conformal processor meshes. Validated by the
+decomposed cases of `tests/utilities/create_non_conformal_couples13_validation.sh`;
+mixerVesselHorizontal2DParticles and rotatingCube (`-cellProc`) decompose
+identically to OpenFOAM 13. The same cases get
 OpenFOAM 13's file forms from every utility (headers without
 `version`/`arch`, `[]` for dimensionless, typed empty lists, `List<word>`
 groups). Validated by `tests/utilities/foundation_par_forms_validation.sh`

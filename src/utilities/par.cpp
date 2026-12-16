@@ -23,6 +23,7 @@
 #include "decomposition.hpp"
 #include "field_files.hpp"
 #include "par_hooks.hpp"
+#include "poly_faces.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
@@ -555,7 +556,17 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         if (nProcs < 1) throw std::runtime_error(dictPath + ": numberOfSubdomains must be at least 1");
         for (const char* k :
              {"constraints", "preservePatches", "preserveFaceZones", "preserveBaffles", "singleProcessorFaceSets"}) {
-            if (dict.found(k)) io::refuse(tool, std::string(k) + " in decomposeParDict");
+            if (!dict.found(k)) continue;
+            // OpenFOAM 13 refinementHistory constraints without a refinement
+            // history in the mesh constrain nothing.
+            if (std::string(k) == "constraints" && io::foundationDialect() && !hooks && dict.findDict(k)) {
+                bool none = true;
+                for (const io::Entry* e : dict.findDict(k)->entries())
+                    none =
+                        none && e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "refinementHistory";
+                if (none && !io::fileExists(io::polyMeshDir(a.caseDir, a.region) + "/refinementHistory")) continue;
+            }
+            io::refuse(tool, std::string(k) + " in decomposeParDict");
         }
         std::error_code ec;
         // OpenFOAM 13's decomposePar (log, options, time loop).
@@ -628,17 +639,38 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                : "Create mesh\n\nCalculating distribution of cells\n");
         const std::clock_t cpu0 = std::clock();
         io::MeshExtras extras;
+        // OpenFOAM 13 non-conformal couples are decomposed as written (their
+        // patches and poly faces), not as the solvers' cyclicAMI pairs.
+        struct AmiGuard {
+            bool old = io::nonConformalAsAMIEnabled();
+            ~AmiGuard() { io::setNonConformalAsAMI(old); }
+        } amiGuard;
+        if (of13) io::setNonConformalAsAMI(false);
         const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(a.caseDir, a.region), &extras);
-        // OpenFOAM 13 non-conformal couples: their processor interfaces and
-        // poly faces are not decomposed here yet.
+        bool nonConformal = false;
         for (const io::PatchInfo& pi : extras.patches)
-            if (pi.type.rfind("nonConformal", 0) == 0 || pi.nonConformalAsAMI)
-                io::refuse(tool, "OpenFOAM 13 non-conformal couples (patch " + pi.name + ")");
+            if (pi.type.rfind("nonConformal", 0) == 0 || pi.nonConformalAsAMI) {
+                if (!of13 || load)
+                    io::refuse(tool, std::string(load ? "-fields with " : "") +
+                                         "OpenFOAM 13 non-conformal couples (patch " + pi.name + ")");
+                nonConformal = true;
+            }
+        std::vector<std::vector<label>> ncPolyFaces;
+        if (nonConformal) {
+            const fs::path pf = fs::path(io::polyMeshDir(a.caseDir, a.region)).parent_path() / "fvMesh/polyFaces";
+            if (!io::fileExists(pf.string()))
+                throw std::runtime_error(pf.string() + ": missing (the non-conformal couples' poly faces)");
+            auto byName = readNonConformalPolyFaces(pf.string());
+            ncPolyFaces.resize(mesh.patches.size());
+            for (std::size_t q = 0; q < mesh.patches.size(); ++q)
+                if (auto it = byName.find(mesh.patches[q].name); it != byName.end()) ncPolyFaces[q] = it->second;
+        }
         io::WriteOptions opts = asciiOpts(control);
         // redistributePar raises the precision before writing.
         if (hooks && hooks->minPrecision > 0 && opts.precision > 0)
             opts.precision = std::max(opts.precision, hooks->minPrecision);
         std::vector<ProcMesh> procs;
+        bool groupsWarned = false;
         if (load) {
             const fs::path cellProcFile = fs::path(io::polyMeshDir(a.caseDir, a.region)) / "cellProc";
             if (!io::fileExists(cellProcFile.string()) ||
@@ -710,9 +742,24 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             }
             const std::vector<label> cellProc =
                 decomposeCells(dict, a.caseDir, mesh, geo, nProcs, method, hooks != nullptr);
-            if (of13)
+            if (of13) {
                 std::cout << "Selecting decomposer " << method << "\n";
-            else
+                if (const io::Dictionary* cd = dict.findDict("constraints")) {
+                    // (refinementHistory constraints only, none read: see above)
+                    for (const io::Entry* e : cd->entries()) {
+                        (void)e;
+                        std::cout << "Selecting decompositionConstraint refinementHistory\n"
+                                     "refinementHistory : setting constraints to preserve refinement history\n";
+                    }
+                    for (const char* stage : {"add", "apply"})
+                        for (const io::Entry* e : cd->entries()) {
+                            (void)e;
+                            std::cout << "refinementHistory " << stage
+                                      << " : reading refinementHistory from time \"constant\"\nrefinementHistory "
+                                      << stage << " : adding refinementHistory \n";
+                        }
+                }
+            } else
                 std::cout << "Selecting decompositionMethod " << method << " [" << nProcs << "]\n\n";
             if (method == "scotch") {
                 std::cout << "Note: approximated [method scotch]: the split is balanced and valid but not the cells "
@@ -726,7 +773,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             else
                 std::cout
                     << "Finished decomposition\n\nDistributing cells to processors\n\nConstructing processor meshes\n";
-            procs = splitMesh(mesh, extras, cellProc, nProcs);
+            procs = splitMesh(mesh, extras, cellProc, nProcs, nonConformal ? &ncPolyFaces : nullptr);
             if (a.cellDist) {
                 const io::WriteOptions o = asciiOpts(control);
                 const std::string t = io::startTimeDir(a.caseDir, control).name;
@@ -766,6 +813,16 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 std::vector<label> fpa;
                 for (const auto& f : pm.faces) fpa.push_back(f.flip ? -(f.orig + 1) : f.orig + 1);
                 writeLabelList(pmDir / "faceProcAddressing", "labelList", "faceProcAddressing", loc, fpa, opts);
+                if (nonConformal) {
+                    // fvMesh/polyFaces of the processor mesh.
+                    std::vector<PolyFacesPatch> pf;
+                    for (std::size_t q = 0; q < pm.mesh.patches.size(); ++q)
+                        pf.push_back({pm.mesh.patches[q].name, pm.extras.patches[q].type, &pm.ncPolyFaces[q]});
+                    const fs::path fvDir = dir / "constant" / rdir / "fvMesh";
+                    fs::create_directories(fvDir, ec);
+                    io::writeFileContents((fvDir / "polyFaces").string(),
+                                          polyFacesText(pf, "constant" + rsuf + "/fvMesh", opts), opts.compress);
+                }
                 // (OpenFOAM 13 writes no boundaryProcAddressing.)
                 if (!io::foundationDialect())
                     writeLabelList(pmDir / "boundaryProcAddressing", "labelList", "boundaryProcAddressing", loc,
@@ -804,8 +861,14 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                    << ")\nMax number of processor patches = " << maxProcPatches << " ("
                    << 100.0 * (double(maxProcPatches) - avgPatches) / avgPatches << "% above average " << avgPatches
                    << ")\nMax number of faces between processors = " << maxProcFaces << " ("
-                   << 100.0 * (double(maxProcFaces) - avgFaces) / avgFaces << "% above average " << avgFaces << ")\n\n";
+                   << 100.0 * (double(maxProcFaces) - avgFaces) / avgFaces << "% above average " << avgFaces << ")\n";
                 std::cout << os.str();
+                // (Writing cellProc makes the first patch-group lookup.)
+                if (a.cellProc && !groupsWarned) {
+                    groupsWarned = true;
+                    patchGroupWarnings(extras.patches);
+                }
+                std::cout << "\n";
                 if (a.cellProc) {
                     // writeDecomposition: cellProc as volScalarField::Internal.
                     const std::string t = io::startTimeDir(a.caseDir, control).name;
@@ -870,9 +933,13 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         }
 
         // Fields.
-        bool groupsWarned = false;
         const std::vector<std::string> libNames = controlDictLibNames(root, a.caseDir);
-        for (const std::string& t : selectTimes(a.caseDir, control, a.latest, a.noZero, a.time)) {
+        std::vector<std::string> times = selectTimes(a.caseDir, control, a.latest, a.noZero, a.time);
+        // OpenFOAM 13 (timeSelector::selectIfPresent): with no time option,
+        // the start time whether or not its directory exists.
+        if (of13 && !a.latest && !a.noZero && !a.constant && a.time.empty())
+            times = {startTimeOf(control, a.caseDir).name};
+        for (const std::string& t : times) {
             std::cout << (of13 ? "Time = " + t + (t == "constant" ? "" : "s") + "\n\n" : "\nTime = " + t + "\n\n");
             const fs::path tdir = a.region.empty() ? root / t : root / t / rdir;
             setFunction1Time(t == "constant" ? 0.0 : std::stod(t));
@@ -1127,7 +1194,18 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                         pd.name = pp.name;
                         pd.valueUniform = false;
                         const label orig = pm.patchAddr[q];
-                        if (orig >= 0) {
+                        if (orig >= 0 && pm.extras.patches[q].type.rfind("nonConformal", 0) == 0 &&
+                            kind != FieldKind::point) {
+                            // nonConformalCyclic/Error patch fields write their type only.
+                            const std::string& mt = pm.extras.patches[q].type;
+                            if (f.patches[orig].type != mt)
+                                io::refuse(tool, path + ": patch " + pp.name + " of type " + mt + " with field type " +
+                                                     f.patches[orig].type);
+                            if (kind == FieldKind::surface)
+                                io::refuse(tool, path + ": surface fields on non-conformal couples");
+                            pd.type = mt;
+                            pd.dict.setText("type", mt);
+                        } else if (orig >= 0) {
                             const io::PatchFieldData& src = f.patches[orig];
                             pd.type = src.type;
                             pd.dict = src.dict;
@@ -1298,6 +1376,18 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                                                          : emptyListText(lt, opts.binary));
                                 }
                                 if (hooks && hooks->procPatch) hooks->procPatch(pd, src, p, pp.size, opts);
+                            }
+                        } else if (pp.type == "nonConformalProcessorCyclic") {
+                            // processorCyclicFvPatchField: the cells across the
+                            // couple's finite volume faces.
+                            pd.type = pp.type;
+                            pd.dict.setText("type", pp.type);
+                            if (kind == FieldKind::surface)
+                                io::refuse(tool, path + ": surface fields on non-conformal couples");
+                            if (kind == FieldKind::vol) {
+                                pd.hasValue = true;
+                                for (label c : pm.ncAcross[q])
+                                    for (int k = 0; k < nc; ++k) pd.value.push_back(internal[c * nc + k]);
                             }
                         } else {
                             pd.type = pp.type;

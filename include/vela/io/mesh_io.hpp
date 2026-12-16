@@ -80,6 +80,13 @@ std::vector<label> readSetLabels(const std::string& path);
 // faMesh/faBoundary).
 std::vector<std::pair<std::string, Dictionary>> readNamedDictListFile(const std::string& path);
 
+// Whether readBoundary runs OpenFOAM 13 non-conformal couples as cyclicAMI
+// pairs of their original patches (the default, for the solvers). Utilities
+// that keep the couples as written (decomposePar) turn it off around their
+// reads; the setting is per thread.
+void setNonConformalAsAMI(bool on);
+bool nonConformalAsAMIEnabled();
+
 // Read only the boundary file.
 std::vector<PatchInfo> readBoundary(const std::string& polyMeshDirectory, std::vector<Patch>* patches = nullptr);
 

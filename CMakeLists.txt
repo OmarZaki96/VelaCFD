@@ -310,6 +310,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/topo_sources.cpp
   src/utilities/set_fields.cpp
   src/utilities/decomposition.cpp
+  src/utilities/poly_faces.cpp
   src/utilities/par.cpp
   src/utilities/field_files.cpp
   src/utilities/subset_mesh.cpp

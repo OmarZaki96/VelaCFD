@@ -161,7 +161,26 @@ def curved(shift):
     walls(m, b, ("y0", "y1", "z0", "z1"))
     m.face("nonCouple1", "patch", a, "x1")
     m.face("nonCouple2", "patch", b, "x0")
-    return m, "ascii", ["nonCouple1", "nonCouple2"], None
+    return m, "ascii", ["nonCouple1", "nonCouple2"], None, curvedFields()
+
+
+def curvedFields():
+    # Fields for decomposePar: the couple patches with their constraint
+    # types (as caseDicts/setConstraintTypes gives them).
+    nc = [("nonConformalCyclic_on_nonCouple1", ["type nonConformalCyclic"]),
+          ("nonConformalCyclic_on_nonCouple2", ["type nonConformalCyclic"]),
+          ("nonConformalError_on_nonCouple1", ["type nonConformalError"]),
+          ("nonConformalError_on_nonCouple2", ["type nonConformalError"])]
+    zg = ["type zeroGradient"]
+    return {
+        "p": fieldFile("volScalarField", "p", "[0 2 -2 0 0 0 0]", "nonuniform List<scalar> 108(%s)"
+                       % " ".join("%g" % (0.25 * i) for i in range(108)), [
+            ("inlet", zg), ("outlet", ["type fixedValue", "value uniform 0"]),
+            ("walls", zg), ("nonCouple1", zg), ("nonCouple2", zg)] + nc),
+        "U": fieldFile("volVectorField", "U", "[0 1 -1 0 0 0 0]", "uniform (1 0.5 0)", [
+            ("inlet", ["type fixedValue", "value uniform (1 0 0)"]),
+            ("outlet", zg), ("walls", ["type noSlip"]), ("nonCouple1", zg), ("nonCouple2", zg)] + nc),
+    }
 
 
 def slab2d(shift):
@@ -327,7 +346,7 @@ def fieldFile(cls, name, dims, internal, patches):
 
 
 def fieldsCase(shift):
-    m, _, _, _ = curved(0)
+    m, _, _, _, _ = curved(0)
     zg = ["type zeroGradient"]
     files = {
         "p": fieldFile("volScalarField", "p", "[0 2 -2 0 0 0 0]", "uniform 0", [
@@ -491,6 +510,9 @@ nonConformalCouples
     return {"fluid": fluid, "solid": solid, "rod": rod}, "ascii", [], d, files
 
 
+# decomposePar after createNonConformalCouples (hierarchical n).
+DECOMPOSE = {"curved": (2, 2, 1), "dict": (2, 2, 1)}
+
 CASES = {"curved": curved, "slab2d": slab2d, "dict": dictCase, "rotational": rotational,
          "fields": fieldsCase, "regions": regionsCase, "cyclicSector": cyclicSector}
 
@@ -531,6 +553,13 @@ def main():
                 f.write(text)
         with open(os.path.join(c, "args"), "w") as f:
             f.write("".join(a + "\0" for a in args))
+        if name in DECOMPOSE:
+            n = DECOMPOSE[name]
+            with open(os.path.join(c, "system", "decomposeParDict"), "w") as f:
+                f.write(HEADER % "decomposeParDict" + "numberOfSubdomains %d;\n\nmethod          hierarchical;\n\n"
+                        "hierarchicalCoeffs\n{\n    n               (%d %d %d);\n    order           xyz;\n}\n"
+                        % (n[0] * n[1] * n[2], n[0], n[1], n[2]))
+            open(os.path.join(c, "decompose"), "w").close()
 
 
 if __name__ == "__main__":

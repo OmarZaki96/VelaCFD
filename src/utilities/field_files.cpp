@@ -793,8 +793,10 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
     };
     // Scalar Function1 entries (the others have the field's type).
     auto f1Components = [&](const std::string& k) {
-        return k == "omega" || k == "flowRate" || k == "massFlowRate" || k == "volumetricFlowRate" || k == "p0" ? 1
-                                                                                                                : nc;
+        return k == "omega" || k == "flowRate" || k == "massFlowRate" || k == "volumetricFlowRate" || k == "p0" ||
+                       k == "UnMean"
+                   ? 1
+                   : nc;
     };
     auto applyForm = [&](const Form& form) {
         io::Dictionary out;
@@ -838,6 +840,12 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 }
                 out.set(k.key, c);
                 f1Value = v;
+                continue;
+            }
+            if (io::foundationDialect() && std::string(k.key) == "UnMean") {
+                // OpenFOAM 13 writes this Function1 with its units: the
+                // dictionary form.
+                writeFunction1Of13(d, k.key, 1, out, wo, tool, where);
                 continue;
             }
             if (k.how == Key::func1) {
@@ -990,7 +998,8 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         pd.valueInPlace = true;
         return;
     }
-    if (io::foundationDialect() && (t == "totalPressure" || t == "prghTotalPressure" || t == "entrainmentPressure")) {
+    if (io::foundationDialect() && (t == "totalPressure" || t == "prghTotalPressure" || t == "entrainmentPressure" ||
+                                    t == "prghEntrainmentPressure")) {
         // OpenFOAM 13 dynamicPressure::write: rho, psi, gamma (as read,
         // default 1), p0, value (p0 if none); totalPressure then writes U
         // and phi if different, and the Prgh form its rho once more.
@@ -1012,14 +1021,14 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         // (entrainmentPressure: phi only)
         for (const char* k : {"U", "phi"})
             if (const io::Entry* e = d.findEntry(k, false, false))
-                if (!(t == "entrainmentPressure" && std::string(k) == "U") &&
+                if (!((t == "entrainmentPressure" || t == "prghEntrainmentPressure") && std::string(k) == "U") &&
                     !(e->isStream() && e->stream().size() == 1 && e->stream()[0].isWord(k)))
                     after.set(k, e->stream());
         d = std::move(out);
         if (!v.empty()) setValue(v);
         for (const io::Entry* e : after.entries()) d.set(e->keyword(), e->stream());
         pd.valueInPlace = true;
-        if (t == "prghTotalPressure") pd.trailing.set("rho", rho);
+        if (t == "prghTotalPressure" || t == "prghEntrainmentPressure") pd.trailing.set("rho", rho);
         return;
     }
     for (const char* r : {"turbulentDFSEMInlet", "turbulentDigitalFilterInlet", "codedFixedValue", "codedMixed"})
@@ -1241,6 +1250,7 @@ const std::set<std::string>& finiteVolumeTypes() {
                                             "pressureInletVelocity",
                                             "pressureNormalInletOutletVelocity",
                                             "prghPressure",
+                                            "prghEntrainmentPressure",
                                             "prghTotalHydrostaticPressure",
                                             "prghTotalPressure",
                                             "prghUniformDensityHydrostaticPressure",
