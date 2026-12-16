@@ -964,6 +964,8 @@ setFunctions "$pm" '    mom { type momentum; libs ("libfieldFunctionObjects.so")
     ens1 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U k UNear); }
     ens2 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U); format binary; patches (inlet outlet); }
     ens3 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields ("(k|epsilon|omega)" "UN.*"); format ascii; }
+    vtk4 { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (U p); format ascii; writeIds yes; interpolate yes;
+        selection { a { action use; source sphere; origin (0.05 0 0); radius 0.03; } b { action subtract; source box; box (0.04 -1 -1) (0.06 1 1); } c { action add; source cylinder; p1 (0.2 0 -1); p2 (0.2 0 1); radius 0.01; } d { action subset; source box; box (-1 -1 -1) (0.25 0.02 1); } } }
     ens4 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U k UNear); nodeValues true; format ascii; }
     ens5 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U); nodeValues true; format binary; patches (inlet "(upper|lower)Wall"); }'
 rm -rf "${pm}_vela" && cp -r "$pm" "${pm}_vela"
@@ -1003,13 +1005,67 @@ EOF
             echo "  ensightWrite $d must-fail control: detected (as required)"
         fi
     done
-    for d in vtk1 vtk2 vtk3; do
+    for d in vtk1 vtk2 vtk3 vtk4; do
         echo "  vtkWrite $d:"
         python3 "$HERE/compare_vtk.py" "${pm}_vela/postProcessing/$d" "$pm/postProcessing/$d" 1e-6 pitzDailyMod_vela pitzDailyMod ||
             fail=1
     done
+    # selection control: the sphere radius 0.03 -> 0.031.
+    rm -rf "${pm}_selctl" && cp -r "${pm}_vela" "${pm}_selctl" && rm -rf "${pm}_selctl/postProcessing"
+    fd -entry functions/vtk4/selection/a/radius -set 0.031 "${pm}_selctl/system/controlDict"
+    "$BUILD/vela" -postProcess -time '1:' -case "${pm}_selctl" > "${pm}_selctl/log.vela" 2>&1 || true
+    if python3 "$HERE/compare_vtk.py" "${pm}_selctl/postProcessing/vtk4" "$pm/postProcessing/vtk4" 1e-6 pitzDailyMod_selctl \
+        pitzDailyMod > "${pm}_selctl/compare.txt" 2>&1; then
+        echo "  vtkWrite selection must-fail control: PASSED the comparison"; fail=1
+    else
+        echo "  vtkWrite selection must-fail control: detected (as required)"
+    fi
 else
     echo "  vela -postProcess failed"; tail "${pm}_vela/log.vela"; fail=1
+fi
+
+# --- cavity polyhedra with symmetry sides (-postProcess): the cavity mesh
+# with frontAndBack as a symmetry patch, turned into polyhedra by
+# polyDualMesh and rotated (transformPoints), U uniform (1 0.5 0.3).
+# vtkWrite writes the polyhedra as VTK face streams (faces, faceoffsets);
+# the point values (vtkWrite interpolate, ensightWrite nodeValues) carry
+# v1912's point constraints: symmetry points take the mean of the value and
+# its reflection in the point normal, points on patch edges the combined
+# constraint. Control: frontAndBack as a plain patch (no constraints).
+cp="$WORK/cavityPolySym"
+newCase "$TUT/incompressible/icoFoam/cavity/cavity" "$cp"
+sed -i 's/type *empty;/type symmetry;/' "$cp/system/blockMeshDict" "$cp/0/U" "$cp/0/p"
+fd -entry internalField -set 'uniform (1 0.5 0.3)' "$cp/0/U"
+(cd "$cp" && blockMesh > log.blockMesh 2>&1 && polyDualMesh 70 -overwrite > log.polyDualMesh 2>&1 &&
+    transformPoints -rollPitchYaw '(10 20 30)' > log.transformPoints 2>&1) ||
+    { echo "cavityPolySym: meshing failed"; exit 1; }
+grep -q 'symmetry' "$cp/constant/polyMesh/boundary" || { echo "cavityPolySym: no symmetry patch"; exit 1; }
+setFunctions "$cp" '    vtkA { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (U p); format ascii; writeIds yes; }
+    vtkB { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (U p); format binary; interpolate yes; }
+    ensA { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (U p); nodeValues true; format ascii; }'
+rm -rf "${cp}_vela" "${cp}_control" && cp -r "$cp" "${cp}_vela" && cp -r "$cp" "${cp}_control"
+sed -i 's/symmetry/patch/g' "${cp}_control/constant/polyMesh/boundary"
+sed -i 's/type *symmetry;/type zeroGradient;/' "${cp}_control/0/U" "${cp}_control/0/p"
+(cd "$cp" && of icoFoam -postProcess -time 0 > log.postProcess 2>&1) || { echo "cavityPolySym: failed"; exit 1; }
+echo "== cavity polyhedra, symmetry sides: vtkWrite, ensightWrite nodeValues (-postProcess)"
+for x in vela control; do
+    "$BUILD/vela" -strict -postProcess -time 0 -case "${cp}_$x" > "${cp}_$x/log.vela" 2>&1 ||
+        { echo "  vela -postProcess failed ($x)"; tail "${cp}_$x/log.vela"; fail=1; }
+done
+for d in vtkA vtkB; do
+    echo "  vtkWrite $d:"
+    python3 "$HERE/compare_vtk.py" "${cp}_vela/postProcessing/$d" "$cp/postProcessing/$d" 1e-6 cavityPolySym_vela cavityPolySym ||
+        fail=1
+done
+echo "  ensightWrite ensA:"
+python3 "$HERE/compare_ensight.py" "${cp}_vela/postProcessing/ensA" "$cp/postProcessing/ensA" 1e-6 || fail=1
+grep -q "faceoffsets" "$cp/postProcessing/vtkA/cavityPolySym_00000000/internal.vtu" ||
+    { echo "  OpenFOAM wrote no polyhedra"; fail=1; }
+if python3 "$HERE/compare_ensight.py" "${cp}_control/postProcessing/ensA" "$cp/postProcessing/ensA" 1e-6 \
+    > "${cp}_control/compare2.txt" 2>&1; then
+    echo "  must-fail control: PASSED the comparison"; fail=1
+else
+    echo "  must-fail control: detected (as required)"
 fi
 
 # Decomposed (4 processors, 2 x 2): nearWallFields tracks and columnAverage

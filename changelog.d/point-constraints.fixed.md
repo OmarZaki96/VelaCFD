@@ -1,0 +1,1 @@
+- Cell-to-point interpolation of vectors (cellPoint sampling, vtkWrite `interpolate`, ensightWrite `nodeValues`, isoAdvector point velocities) applies OpenFOAM's symmetry, symmetryPlane and wedge point constraints, as v1912's volPointInterpolation does.

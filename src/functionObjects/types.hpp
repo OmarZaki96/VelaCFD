@@ -26,6 +26,10 @@
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/external_coupled.hpp"
 
+namespace vela::utilities {
+struct MeshSubset;
+}  // namespace vela::utilities
+
 namespace vela::functionObjects {
 
 // forces / forceCoeffs (OpenFOAM forces and forceCoeffs, incompressible):
@@ -1535,6 +1539,7 @@ private:
 class VtkWrite : public FunctionObject {
 public:
     VtkWrite(Host& host, std::string name, const io::Dictionary& dict);
+    ~VtkWrite() override;
     std::string type() const override { return "vtkWrite"; }
     void execute() override {}
     void write() override;
@@ -1547,8 +1552,12 @@ private:
     // Cell shapes: VTK type and point list of each cell.
     std::vector<std::uint8_t> types_;
     std::vector<std::int32_t> conn_, offsets_;
+    std::vector<std::int32_t> faces_, faceOffsets_;  // polyhedra: face streams, end offsets (-1 other cells)
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     std::vector<std::pair<std::string, std::string>> series_;  // time, file
+    // `selection`: the written mesh is this subset of the cells.
+    std::unique_ptr<utilities::MeshSubset> sub_;
+    void makeSubset(const io::Dictionary& selection);
 };
 
 // setFlow, as OpenFOAM v1912. Modes:

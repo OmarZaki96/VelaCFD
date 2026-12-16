@@ -837,8 +837,24 @@ Int32 connectivity and ids (`cellID`, `patchID`), scalar fields before
 vector fields, each sorted by name. In `-postProcess` the time index is
 the one in `<time>/uniform/time`, else the position in the list of times.
 Hexahedra, prisms, pyramids and tetrahedra are written as VTK cells with
-the vertex order OpenFOAM uses; polyhedral cells and the legacy format are
-refused. `fields` may hold regular expressions, which select every volume
+the vertex order OpenFOAM uses; every other cell (including v1912's
+degenerate-hexahedron wedges) as a VTK polyhedron: its sorted unique
+points, and `faces` / `faceoffsets` face streams (each face as stored for
+the owner, reversed for the neighbour), as v1912 does without `decompose`
+(`decompose true` with polyhedra, polyhedra in decomposed runs and the
+legacy format are refused). `selection` writes a subset of the cells, as
+v1912: its entries apply topoSet cell sources (`source box`, `sphere`,
+`cylinder`, ... or the full `boxToCell` names, keys in the entry or in
+`sourceInfo`) in order with `action` use (clear, then add), add,
+subtract, subset (intersect) or invert; the output is the mesh subset
+(cells, used points and internal faces in original order, each cell's
+faces in its original order, every original patch with its kept faces,
+exposed faces left out), point values interpolated on the subset (serial
+runs only). Point values (here, in ensightWrite
+`nodeValues` and in cellPoint sampling) apply v1912's point constraints:
+on symmetry and symmetryPlane patches the mean of the value and its mirror
+image, on wedge patches the projection onto the wedge plane, and the
+combined constraint on the edges between patches. `fields` may hold regular expressions, which select every volume
 field of the run whose whole name matches; OpenFOAM's incompressible
 transport also registers a constant `nu`, which VelaCFD does not write
 (with a notice when a pattern matches `nu`). Decomposed runs write the same files as v1912:
