@@ -155,8 +155,13 @@ void IncompressibleSolver::setupMeshMotion() {
     }
     // fvc::meshPhi(U) follows ddt(U)'s scheme: Crank-Nicolson averages it.
     {
-        const fv::DdtScheme ds = schemes_.ddt("ddt(" + U_->name() + ")");
-        meshPhiPsi_ = ds.kind == fv::DdtScheme::Kind::CrankNicolson && crankNicolsonOnMovingMesh() ? ds.psi : scalar(-1);
+        // (Solvers that never solve U, uncoupledKinematicParcelDyMFoam,
+        // need no ddt(U) scheme.)
+        meshPhiPsi_ = -1;
+        if (crankNicolsonOnMovingMesh()) {
+            const fv::DdtScheme ds = schemes_.ddt("ddt(" + U_->name() + ")");
+            if (ds.kind == fv::DdtScheme::Kind::CrankNicolson) meshPhiPsi_ = ds.psi;
+        }
         meshPhiOld_ = meshPhi_.clone();
         meshPhiCNStart_ = meshPhiCNHold_ = -1;
         meshPhiCNExists_ = false;
@@ -586,7 +591,13 @@ void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data
         mp.values() = meshPhi_.clone();
         data.push_back(toFieldData(mp, dimensions(0, 3, -1)));
     }
-    const fv::DdtScheme::Kind ddtU = schemes_.ddt("ddt(" + U_->name() + ")").kind;
+    // Solvers without a U equation (uncoupledKinematicParcelDyMFoam) may
+    // have no ddt(U) scheme: Euler then.
+    fv::DdtScheme::Kind ddtU = fv::DdtScheme::Kind::Euler;
+    try {
+        ddtU = schemes_.ddt("ddt(" + U_->name() + ")").kind;
+    } catch (const std::runtime_error&) {
+    }
     if (meshMoving() && (ctx_->mesh().hasV00cn() || ddtU == fv::DdtScheme::Kind::backward)) {
         // fvMesh writes V0 once V00 exists (backward or Crank-Nicolson).
         io::FieldData v0;
