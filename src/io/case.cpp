@@ -3,6 +3,7 @@
 #include "vela/io/case.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
@@ -405,6 +406,22 @@ TimeDir startTimeDir(const std::string& caseDir, const ControlDict& c) {
 const TokenList& schemeFor(const Dictionary& fvSchemes, const std::string& section, const std::string& term) {
     const Dictionary& s = fvSchemes.subDict(section);
     if (const Entry* e = s.findEntry(term); e && e->isStream()) return e->stream();
+    // OpenFOAM Foundation: then the name without its group (phase) names,
+    // div(alphaRhoPhi.air,U.air) -> div(alphaRhoPhi,U) (a '.' and the
+    // letters and digits after it are dropped).
+    if (foundationDialect() && term.find('.') != std::string::npos) {
+        std::string f;
+        bool group = false;
+        for (const char c : term) {
+            if (c == '.')
+                group = true;
+            else if (!group || !std::isalnum(static_cast<unsigned char>(c))) {
+                group = false;
+                f += c;
+            }
+        }
+        if (const Entry* e = s.findEntry(f); e && e->isStream()) return e->stream();
+    }
     if (const Entry* e = s.findEntry("default"); e && e->isStream()) {
         const TokenList& t = e->stream();
         if (!(t.size() == 1 && t[0].isWord("none"))) return t;

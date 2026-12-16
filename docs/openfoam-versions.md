@@ -311,6 +311,36 @@ static tank with sub-cycled alpha and an MRF annulus):
   the contact line (VelaCFD agrees with v1912 there), and on translating
   meshes OpenFOAM 13's reworked MULES limiter moves alpha by ~1e-8.
 
+### multiphaseEuler (OpenFOAM 13)
+
+A Foundation `multiphaseEuler` case runs as v1912's
+reactingMultiphaseEulerFoam (`basicMultiphaseSystem`) on a translation of
+its layout:
+
+- `constant/momentumTransfer` (drag, virtualMass, lift, wallLubrication,
+  turbulentDispersion) and `constant/heatTransfer`, one dictionary of
+  interfaces per model: `a_dispersedIn_b` is `(a in b)`,
+  `a_segregatedWith_b` and `a_b` are `(a and b)`; `type none` entries are
+  no model. The aspect ratio given inside a drag or lift model (also the
+  lift of a `wallDamped` one) becomes v1912's aspectRatio table.
+- Named blending methods in phaseProperties (`blending segregated;` in a
+  model table, or an inline one): `continuous { phase c; }` is v1912's
+  `none` with that continuous phase; `segregated` keeps only the
+  segregated models.
+- `surfaceTension` and `interfaceCompression` as interface dictionaries,
+  `diameterModel none` (a phase that is never dispersed), SchillerNaumann,
+  WenYu and Gidaspow drag without `residualRe` (OpenFOAM 13 dropped it;
+  v1912's max(Re, residualRe) acts only above Re = 1000), the alpha
+  controls `nCorrectors`/`nSubCycles` (default 1), a `limitPressure`
+  fvConstraint's `min` (else no lower limit), and scheme names without
+  phase names (`div(alphaRhoPhi,U)` for `div(alphaRhoPhi.air,U.air)`,
+  OpenFOAM 13's rule, with `rho.<phase>` in the stress term).
+- The run is flagged approximated: OpenFOAM 13 couples the phase momenta
+  implicitly (`dragCorrection`, `VmDdtCorrection`), so its results differ
+  (mixerVessel2DMRF: p_rgh 40% apart after ten steps).
+  `populationBalances`, `phaseTransfer` and other phase systems are
+  refused.
+
 ## v2412-only applications
 
 - **solidFoam** (energy transport in one solid region, the case root, with

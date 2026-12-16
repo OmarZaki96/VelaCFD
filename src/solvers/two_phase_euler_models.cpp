@@ -17,6 +17,7 @@
 #include <type_traits>
 
 #include "euler_io.hpp"
+#include "vela/io/case.hpp"
 #include "euler_kernels.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
@@ -1593,7 +1594,12 @@ TwoPhaseEulerSolver::DragModel TwoPhaseEulerSolver::readDragModel(const std::str
         m.E1 = entryValue(d, "E1");
         m.E2 = entryValue(d, "E2");
     }
-    if (t == 0 || t == 2 || t == 3 || t == 4 || t == 9 || t == 11 || t == 12 || t == 13)
+    // OpenFOAM Foundation dropped residualRe from SchillerNaumann, WenYu,
+    // GidaspowErgunWenYu and GidaspowSchillerNaumann: v1912's max(Re,
+    // residualRe) acts only above Re = 1000, so 0 gives the same drag.
+    if ((t == 0 || t == 2 || t == 3 || t == 4) && io::foundationDialect() && !d.found("residualRe"))
+        m.residualRe = 0;
+    else if (t == 0 || t == 2 || t == 3 || t == 4 || t == 9 || t == 11 || t == 12 || t == 13)
         m.residualRe = entryValue(d, "residualRe");
     if (t == 9 || t == 11) m.residualEo = entryValue(d, "residualEo");
     if (t == 9) m.residualE = entryValue(d, "residualE");
