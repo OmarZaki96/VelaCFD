@@ -209,11 +209,18 @@ script = "tests/lagrangian/dsmc_validation.sh"
 estimate = 120
 
 [[gate]]
+name = "amiPropeller"
+title = "cyclicAMI weights on the snapped propeller mesh against OpenFOAM"
+shard = "heat-b"
+script = "tests/solvers/ami_propeller_validation.sh"
+estimate = 200
+
+[[gate]]
 name = "md"
 title = "Molecular dynamics (mdFoam) validation against OpenFOAM"
 shard = "heat-b"
 script = "tests/lagrangian/md_validation.sh"
-estimate = 138
+estimate = 200
 
 [[gate]]
 name = "cht"
