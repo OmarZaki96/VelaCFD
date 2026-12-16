@@ -6607,11 +6607,11 @@ void forEachParcelField(HostParcels& h, F&& f) {
     f(h.age, 1);
     f(h.UTurb, 1);
     f(h.tTurb, 1);
-    f(h.canCombust, 1);
     f(h.T, 1);
     f(h.Cp, 1);
     f(h.mass0, 1);
     f(h.Y, h.nY);
+    f(h.canCombust, 1);
     f(h.spray, h.nSpray);
     f(h.origId, 1);
     f(h.origProc, 1);
