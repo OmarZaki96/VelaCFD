@@ -154,6 +154,22 @@ emissivity from the panel's solid (`opaqueDiffusive` with
 v1912's reactingOneDim never updates: it stays zero) and
 `totalFlowRateAdvectiveDiffusive` on the fuel. A `mappedField` qr in the
 panel keeps its file value (v1912 only evaluates it with `qrHSource`).
+Each side pairs its faces with the other side's nearest face to its own
+face centre plus its `offset`/`offsets` (an internal panel extruded from a
+baffle has the panel's thickness as offset on its far side).
+
+`pyrolysisModel thermo` (fireFoam's compartmentFire) solves only the heat
+conduction of an inert solid: `heSolidThermo` with `pureMixture` (the
+`mixture` dictionary), `opaqueSolid` with `absorptionEmissionModel none`,
+the enthalpy equation with `nNonOrthCorr` correctors as v1912's thermo
+model, no species, chemistry or mesh motion. It reads `maxDi` but, as
+v1912's, does not limit the time step, and has no `phiGas` (the gas walls
+on the panel cannot use `mappedFlowRate`). The region writes `T` and `p`.
+In both models the panel's outer faces may use
+`externalWallHeatFluxTemperature` with `mode coefficient` (`h`, `Ta`,
+`thicknessLayers`/`kappaLayers`, `emissivity`, `relaxation`; `kappaMethod
+solidThermo`, `qr none`), which like v1912's does not fix the wall
+temperature (the wall takes it from the enthalpy after each solve).
 
 ## Surface film on the panel
 
@@ -197,7 +213,10 @@ OpenFOAM's 1000 s, and the panel with oppositeBurningPanels' wood/char
 solid (`moveMesh false`, 100 s), the same panel with the ODE chemistry
 starting at 600 K (10 s), and the oppositeBurningPanels tutorial on a
 coarser mesh with the panels coupled to the gas (20 steps, the tutorial's
-ODE chemistry), and the flameSpreadWaterSuppressionPanel tutorial (the
+ODE chemistry), the same case with `pyrolysisModel thermo` panels losing
+heat through `externalWallHeatFluxTemperature` (compartmentFire, the
+tutorial that uses thermo, diverges in v1912 itself within three steps,
+serial and parallel), and the flameSpreadWaterSuppressionPanel tutorial (the
 film on the panel, 0.75 s at a fixed step). The panel's, the film's and the gas's fields, the moved points and
 the log's pyrolysis lines agree to about 1e-12; the gate compares at
 1e-9, with must-fail controls (Arrhenius A +0.1%, the wood's conductivity
