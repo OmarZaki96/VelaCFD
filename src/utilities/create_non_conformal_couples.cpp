@@ -32,6 +32,19 @@
 
 namespace vela::utilities {
 
+#ifdef VELA_SINGLE_PRECISION
+
+// The patch intersection reproduces OpenFOAM 13's double-precision geometry
+// bit for bit; with a float scalar it cannot.
+int runCreateNonConformalCouples(const std::vector<std::string>&) {
+    std::cerr << "--> VelaCFD FATAL ERROR (vela createNonConformalCouples):\n"
+              << "createNonConformalCouples is not supported in single-precision builds (VELA_SINGLE_PRECISION); "
+                 "use a double-precision build\n";
+    return 2;
+}
+
+#else
+
 namespace fs = std::filesystem;
 
 namespace {
@@ -136,8 +149,8 @@ std::string vectorText(const V3& v, int precision) {
 
 // cyclicTransform::write entries (precision 16) for side `owner`, whose
 // transform is the couple's (owner) or its inverse.
-std::vector<std::pair<std::string, std::string>> transformEntries(const CoupleSpec& c, bool owner) {
-    std::vector<std::pair<std::string, std::string>> e = {{"transformType", c.transformType}};
+std::vector<std::pair<std::string, std::string> > transformEntries(const CoupleSpec& c, bool owner) {
+    std::vector<std::pair<std::string, std::string> > e = {{"transformType", c.transformType}};
     if (c.transformType == "rotational") {
         e.emplace_back("rotationAxis", vectorText(c.axis, 16));
         e.emplace_back("rotationCentre", vectorText(c.centre, 16));
@@ -322,11 +335,11 @@ struct CyclicSync {
         std::size_t transform;
         bool forward;
     };
-    std::vector<std::vector<Copy>> pointCopies, edgeCopies;
+    std::vector<std::vector<Copy> > pointCopies, edgeCopies;
     bool empty() const { return cpp.size() == 0; }
 
     template <class T, class Combine, class Transform>
-    void sync(std::vector<T>& vals, const std::vector<std::vector<Copy>>& copies, Combine cop, Transform top) const {
+    void sync(std::vector<T>& vals, const std::vector<std::vector<Copy> >& copies, Combine cop, Transform top) const {
         const std::vector<T> orig = vals;
         for (std::size_t i = 0; i < copies.size(); ++i) {
             if (copies[i].empty()) continue;
@@ -354,8 +367,8 @@ struct CyclicSync {
 CyclicSync cyclicSync(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<std::string>& types,
                       const std::vector<io::PatchInfo>& infos) {
     CyclicSync cs;
-    std::vector<std::vector<label>> faces;
-    std::vector<std::pair<label, label>> pairs;  // owner, neighbour patch
+    std::vector<std::vector<label> > faces;
+    std::vector<std::pair<label, label> > pairs;  // owner, neighbour patch
     for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
         if (types[p] == "processor" || types[p] == "processorCyclic" || types[p] == "cyclicAMI" ||
             types[p] == "cyclicACMI")
@@ -389,7 +402,7 @@ CyclicSync cyclicSync(const PolyMesh& mesh, const std::vector<V3>& pts, const st
         nc13::Transformer tr;
         if (tt == "rotational") {
             auto vec = [&](const char* k) {
-                const auto v = d.get<std::vector<double>>(k);
+                const auto v = d.get<std::vector<double> >(k);
                 return V3{v.at(0), v.at(1), v.at(2)};
             };
             const double ang = d.get<double>("rotationAngle") * kDegToRad;
@@ -494,7 +507,7 @@ void stitch(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<
     };
 
     // The boundary of the owner original patches.
-    std::vector<std::vector<label>> obFaces;
+    std::vector<std::vector<label> > obFaces;
     for (label p : ownerOrig) {
         const Patch& pp = mesh.patches[static_cast<std::size_t>(p)];
         for (label f = pp.start; f < pp.start + pp.size; ++f)
@@ -512,7 +525,7 @@ void stitch(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<
     };
     // Per owner original patch: its patch and edge parts.
     std::map<label, const nc13::Patch*> ownerPatch;
-    std::map<label, std::vector<Part>> patchEdgeParts;
+    std::map<label, std::vector<Part> > patchEdgeParts;
     for (const auto& [k, side] : ncPatches) {
         const NcCouple& c = couples[k];
         if (side != 0 || ownerPatch.count(c.patch[0])) continue;
@@ -536,7 +549,7 @@ void stitch(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<
             const bool owner = side == 0;
             const auto& faceOther = owner ? c.ict.srcLocalTgtFaces : c.ict.tgtLocalSrcFaces;
             const auto& cpls = owner ? c.ict.srcCouples : c.ict.tgtCouples;
-            std::vector<std::array<label, 3>> idx;
+            std::vector<std::array<label, 3> > idx;
             for (std::size_t f = 0; f < faceOther.size(); ++f)
                 for (std::size_t i = 0; i < faceOther[f].size(); ++i) {
                     std::array<label, 3> x{static_cast<label>(f), faceOther[f][i], static_cast<label>(i + 1)};
@@ -663,7 +676,7 @@ void stitch(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<
     {
         std::vector<char> isOwnerOrig(mesh.patches.size(), 0);
         for (label p : ownerOrig) isOwnerOrig[static_cast<std::size_t>(p)] = 1;
-        std::unordered_map<label, std::vector<label>> pointFaces;
+        std::unordered_map<label, std::vector<label> > pointFaces;
         for (label q : ob.meshPoints) pointFaces[q];
         for (label f = 0; f < nF; ++f)
             for (label i = 0; i < mesh.faceSize(f); ++i) {
@@ -675,7 +688,7 @@ void stitch(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<
             return isOwnerOrig[static_cast<std::size_t>(mesh.whichPatch(f))] != 0;
         };
         // Each edge's original faces, counted over its cyclic copies.
-        std::vector<std::vector<label>> obEdgeFaces(ob.edges.size());
+        std::vector<std::vector<label> > obEdgeFaces(ob.edges.size());
         std::vector<label> obNOrig(ob.edges.size(), 0);
         for (std::size_t e = 0; e < ob.edges.size(); ++e) {
             const auto me = obMeshEdge(static_cast<label>(e));
@@ -908,7 +921,7 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
             CyclicSync cs;  // the cyclics the original patches touch
             std::ostringstream log;
         };
-        std::vector<std::unique_ptr<Region>> regions;
+        std::vector<std::unique_ptr<Region> > regions;
         auto regionOf = [&](const std::string& name) {
             for (std::size_t r = 0; r < regions.size(); ++r)
                 if (regions[r]->name == name) return r;
@@ -984,7 +997,7 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
             if (touches) rg.cs = cyclicSync(rg.mesh, rg.pts, rg.types, rg.extras.patches);
         }
         auto faces = [&](const Region& rg, label p) {
-            std::vector<std::vector<label>> fs;
+            std::vector<std::vector<label> > fs;
             const auto& pp = rg.mesh.patches[static_cast<std::size_t>(p)];
             for (label f = pp.start; f < pp.start + pp.size; ++f)
                 fs.emplace_back(rg.mesh.face(f), rg.mesh.face(f) + rg.mesh.faceSize(f));
@@ -994,7 +1007,7 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
         // patches' boundary.
         for (auto& rgp : regions) {
             Region& rg = *rgp;
-            std::vector<std::vector<label>> obFaces;
+            std::vector<std::vector<label> > obFaces;
             for (label p : rg.ownerOrig)
                 for (auto& f : faces(rg, p)) obFaces.push_back(std::move(f));
             const nc13::Patch ob = nc13::makePatch(obFaces, rg.pts);
@@ -1118,7 +1131,7 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
             PolyMesh& mesh = rg.mesh;
             io::MeshExtras& extras = rg.extras;
             // -fields: the fields as read on the original patches.
-            std::vector<std::pair<std::string, io::FieldData>> fieldList;
+            std::vector<std::pair<std::string, io::FieldData> > fieldList;
             const std::size_t nOrigPatches = mesh.patches.size();
             const std::vector<io::PatchInfo> origInfos = extras.patches;
             if (fields) {
@@ -1136,7 +1149,7 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
             const label nF = mesh.nFaces();
             auto addPatch = [&](const std::string& name, const std::string& type,
                                 const std::vector<std::string>& groups, const std::string& groupsText,
-                                const std::vector<std::pair<std::string, std::string>>& entries) {
+                                const std::vector<std::pair<std::string, std::string> >& entries) {
                 Patch p;
                 p.name = name;
                 p.type = type;
@@ -1169,8 +1182,8 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
                               {"owner", side == 0 ? "true" : "false"}});
                     continue;
                 }
-                std::vector<std::pair<std::string, std::string>> e = {{"matchTolerance", "0.0001"},
-                                                                      {"neighbourPatch", c.names[1 - s]}};
+                std::vector<std::pair<std::string, std::string> > e = {{"matchTolerance", "0.0001"},
+                                                                       {"neighbourPatch", c.names[1 - s]}};
                 for (auto& kv : transformEntries(c, side == 0)) e.push_back(kv);
                 e.emplace_back("originalPatch", c.patches[s]);
                 if (c.moveUpdate != "always") e.emplace_back("moveUpdate", c.moveUpdate);
@@ -1198,7 +1211,7 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
             mwo.precision = std::max(10, wo.precision);
             mwo.pointsMinPrecision = 0;
             io::writePolyMesh(mesh, outDir.string(), mwo, &extras, location);
-            const std::pair<const std::vector<io::Zone>*, std::array<const char*, 3>> zl[] = {
+            const std::pair<const std::vector<io::Zone>*, std::array<const char*, 3> > zl[] = {
                 {&extras.cellZones, {"cellZones", "cellZoneList", "cellLabels"}},
                 {&extras.faceZones, {"faceZones", "faceZoneList", "faceLabels"}},
                 {&extras.pointZones, {"pointZones", "pointZoneList", "pointLabels"}}};
@@ -1345,5 +1358,7 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
     }
     return 0;
 }
+
+#endif  // VELA_SINGLE_PRECISION
 
 }  // namespace vela::utilities

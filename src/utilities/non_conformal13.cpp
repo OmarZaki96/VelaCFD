@@ -5,6 +5,9 @@
 // Every formula keeps OpenFOAM 13's operation order: the log reports
 // round-off sized openness and error figures, which only agree when the
 // arithmetic does.
+// OpenFOAM 13's intersection reproduces its double-precision geometry
+// (octree searches, triangle overlaps) bit for bit: double builds only.
+#ifndef VELA_SINGLE_PRECISION
 #include "non_conformal13.hpp"
 
 #include <algorithm>
@@ -1740,3 +1743,5 @@ void Intersection::update(const Patch& src, const std::vector<V3>& srcN, const P
 }
 
 }  // namespace vela::utilities::nc13
+
+#endif  // VELA_SINGLE_PRECISION
