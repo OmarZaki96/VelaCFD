@@ -151,7 +151,7 @@ else
     echo "  differs as expected"
 fi
 
-# -- naca0012 laminar: force (drag) and moment objectives ---------------------
+# -- naca0012 laminar: force (drag, lift) and moment objectives ---------------
 # The far-field adjoint conditions (adjointFarFieldVelocity/Pressure, which
 # switch between inflow and outflow with the primal flux), the adjoint wall
 # velocity from dJ/dp, the objectives' d(Sf)/dx multipliers and the
@@ -166,7 +166,7 @@ cp -r "$TUT/resources/meshes/naca0012/polyMesh" "$nbase/constant/"
 chmod -R u+w "$nbase"
 edit "$nbase/system/fvSolution" "re.sub(r'relTol\s+[^;]*;', 'relTol 0;', re.sub(r'tolerance\s+[^;]*;', 'tolerance 1e-14;', s)).replace('PBiCGStab;', 'PBiCGStab; maxIter 5000;').replace('PCG;', 'PCG; maxIter 5000;')"
 edit "$nbase/system/controlDict" "re.sub(r'writeCompression\s+[^;]*;', 'writeCompression off;', re.sub(r'writeInterval\s+[^;]*;', 'writeInterval 100000;', s))"
-for obj in drag moment; do
+for obj in drag moment lift; do
     cp "$NACA/$obj/system/optimisationDict" "$nbase/system/"
     chmod u+w "$nbase/system/optimisationDict"
     edit "$nbase/system/optimisationDict" "s.replace('nIters 3000;', 'nIters 40;')"
@@ -385,6 +385,12 @@ turbulent naca.lift "$TUT/sensitivityMaps/naca0012/turbulent/liftFullSetup" naca
 turbulent naca.liftAveraged "$TUT/sensitivityMaps/naca0012/turbulent/liftFullSetup" naca0012 adjS1ESI lift \
     "s.replace('solutionControls\n        {\n', 'solutionControls\n        {\n            averaging { average true; startIter 25; }\n', 1)" 1e-6
 
+# -- further v1912 tutorials, as they stand --------------------------------------
+turbulent sbend.highRe "$TUT/sensitivityMaps/sbend/turbulent/highRe" sbend "" losses
+turbulent sbend.lowReSinglePoint "$TUT/sensitivityMaps/sbend/turbulent/lowRe/singlePoint" sbend "" losses
+turbulent naca.liftMinimumSetup "$TUT/sensitivityMaps/naca0012/turbulent/liftMinimumSetup" naca0012 "" lift
+turbulent sbend.primalAdjointTurbulent "$TUT/shapeOptimisation/sbend/turbulent/primalAdjoint" sbend "" losses
+
 # -- several adjoint solvers (losses + partialVolume) ----------------------------
 # The constrained sbend tutorial as a singleRun: two adjoint solvers with
 # useSolverNameForFields (fields Uaas1, Uavol, ...), the partialVolume
@@ -451,6 +457,7 @@ PY
 #    15 iterations every time (tolerance 1e-12).
 optloop() {  # <name> <tutorial dir> <turbulent 0|1> [updateMethod block] [endTime] [mesh] [fields] [optimisationDict edit]
     local name=$1 src=$2 turb=$3 method=${4:-} endT=${5:-3} mesh=${6:-sbend} fieldsOverride=${7:-} optEdit=${8:-}
+    local rtol=${9:-$RTOL}
     local ob="$WORK/$name.base" oof="$WORK/$name.of" ovela="$WORK/$name.vela"
     rm -rf "$ob"
     cp -r "$src" "$ob"
@@ -475,9 +482,9 @@ optloop() {  # <name> <tutorial dir> <turbulent 0|1> [updateMethod block] [endTi
     [ "$turb" = 1 ] && fields="$fields nut nuTilda nuaTilda da"
     [ -n "$fieldsOverride" ] && fields=$fieldsOverride
     echo "-- $name: fields at $endT"
-    $FIELDS "$oof/$endT" "$ovela/$endT" $RTOL $fields || fail=1
+    $FIELDS "$oof/$endT" "$ovela/$endT" $rtol $fields || fail=1
     echo "-- $name: moved points, control points, corrections, sensitivities and objective of every cycle"
-    python3 - "$oof" "$ovela" $RTOL "$endT" <<'PY' || fail=1
+    python3 - "$oof" "$ovela" $rtol "$endT" <<'PY' || fail=1
 import os, re, sys
 a, b, rtol = sys.argv[1], sys.argv[2], float(sys.argv[3])
 moved = [str(t) for t in range(2, int(sys.argv[4]) + 1)]
@@ -595,6 +602,11 @@ optloop sbend.optLaminarArmijo "$TUT/shapeOptimisation/sbend/laminar/opt/unconst
 optloop sbend.optLaminarArmijoQuadratic "$TUT/shapeOptimisation/sbend/laminar/opt/unconstrained/BFGS" 0 \
     "method BFGS; BFGS { etaHessian 0.8; } lineSearch { type ArmijoConditions; stepUpdateType quadratic; maxIters 2; extrapolateInitialStep true; ArmijoConditionsCoeffs { c1 5; } }" 3
 optloop sbend.optTurbulent "$TUT/shapeOptimisation/sbend/turbulent/opt/BFGS/op1" 1
+# Operating point 2 (4.95 m/s) amplifies round-off: its adjoint SA
+# nuaTilda/da and late FI derivatives land at 1-3e-9 on the CI runners,
+# so it is judged at 1e-8 (as the multi-point gate judges point 2).
+optloop sbend.optTurbulentOp2 "$TUT/shapeOptimisation/sbend/turbulent/opt/BFGS/op2" 1 "" 3 sbend "" "" 1e-8
+optloop sbend.optLaminarSD "$TUT/shapeOptimisation/sbend/laminar/opt/unconstrained/SD" 0
 # Constrained optimisation: the losses objective with the partialVolume
 # solver as a constraint (isConstraint). SQP (the sbend tutorial, then with
 # an Armijo line search on its merit function J + mu |c|) and

@@ -250,6 +250,21 @@ compressibleInterFoam, and matches OpenFOAM 13 to 1e-9 or better:
   `maxDeltaT`, growth at most 1.2 per step) and its Avogadro number
   (6.02214e23; v1912 uses 6.0221417930e23, so gas constants differ by
   3e-7 in every Foundation case).
+- Moving meshes (`constant/dynamicMeshDict` with a `mover`): the
+  equations keep their static forms with the mesh's old volumes and the
+  mesh flux (`+ div(meshPhi) alpha` in each phase's compressibility, the
+  absolute flux in the energy equation). A rocking tank and the
+  sloshingTank2D tutorial match OpenFOAM 13 to 1e-9. `correctPhi` solves
+  OpenFOAM 13's compressible pcorr equation (`ddt(psiByRho, pcorr)`, the
+  previous step's `rAU`, the divergence of the step's start) but still
+  differs from OpenFOAM 13 by about 5e-9 per step, and a `noSlip` wall
+  that moves with the mesh (rather than `movingWallVelocity`) differs
+  more.
+- With turbulence, each phase's conductivity gains `rho Cp nut` (OpenFOAM
+  13's compressibleVoF transport model; there is no `alphat` field).
+- `prghEntrainmentPressure` (the entrainment total pressure under
+  `p_rgh`) and solid-body `rotatingMotion` with a `scale` omega whose scale
+  or value is constant (OpenFOAM 13 integrates those; v1912 cannot).
 
 Other Foundation modules keep v1912's viscous stress form; with a variable
 turbulent viscosity OpenFOAM 13's form changes the velocity by up to a few
@@ -504,6 +519,7 @@ to 1e-11.
 
 `tests/multiphase/foundation_compressible_vof_validation.sh` compares
 compressibleVoF cases (perfect fluid, `bound`, liquid water, adjustable
-time step, cavitating channels with total-pressure inlet and outlet) with results written by OpenFOAM 13 and stored in
+time step, cavitating channels with total-pressure inlet and outlet, a
+rocking tank) with results written by OpenFOAM 13 and stored in
 `tests/multiphase/data/foundationCompressibleVoF` (`MAKE_REFERENCE=1`
 with OpenFOAM 13 sourced writes them again).

@@ -1,6 +1,7 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/function1.hpp"
+#include "vela/io/case.hpp"
 
 #include <algorithm>
 #include <array>
@@ -232,6 +233,18 @@ public:
         : scale_(std::move(scale)), value_(std::move(value)) {}
     std::string type() const override { return "scale"; }
     T value(double t) const override { return scaleBy(value_->value(t), scale_->value(t)); }
+    bool isConstant() const override { return scale_->isConstant() && value_->isConstant(); }
+    // OpenFOAM 13 Scale::integral (no x-scaling here): with the scale or the
+    // value constant (v1912's Scale has no integral).
+    bool integrable() const override {
+        return io::foundationDialect() && ((scale_->isConstant() && value_->integrable()) ||
+                                           (value_->isConstant() && scale_->integrable()));
+    }
+    T integrate(double x1, double x2) const override {
+        if (scale_->isConstant() && value_->integrable()) return scaleBy(value_->integrate(x1, x2), scale_->value(0));
+        if (value_->isConstant() && scale_->integrable()) return scaleBy(value_->value(0), scale_->integrate(x1, x2));
+        return Function1<T>::integrate(x1, x2);
+    }
 
 private:
     std::unique_ptr<Function1<scalar>> scale_;

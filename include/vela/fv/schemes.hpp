@@ -35,7 +35,12 @@ enum class Interp {
     MUSCL,
     Minmod,
     vanAlbada,
-    cubic,  // linear weights + the explicit cubic correction
+    SuperBee,
+    UMIST,
+    QUICK,     // limiter reproducing the quadratic-upwind face value, in [0, 2]
+    SFCD,      // self-filtered central differencing (NVD)
+    midPoint,  // weight 0.5 on internal (and coupled) faces
+    cubic,     // linear weights + the explicit cubic correction
     // interfaceCompression (scalars): the quartic compression limiter of
     // the cell values, max(0, min(1, 1 - max((1 - 4 P(1-P))^2, (1 - 4 N(1-N))^2))),
     // blending linear and upwind (OpenFOAM v1912's PhiScheme).
@@ -54,7 +59,8 @@ struct InterpScheme {
     std::string gradName;  // linearUpwind/LUST gradient name, e.g. grad(U)
     bool isTVD() const {
         return kind == Interp::limitedLinear || kind == Interp::vanLeer || kind == Interp::MUSCL ||
-               kind == Interp::Minmod || kind == Interp::vanAlbada;
+               kind == Interp::Minmod || kind == Interp::vanAlbada || kind == Interp::SuperBee ||
+               kind == Interp::UMIST || kind == Interp::QUICK || kind == Interp::SFCD;
     }
     bool needsGrad() const { return kind == Interp::linearUpwind || kind == Interp::LUST || isTVD(); }
 };
