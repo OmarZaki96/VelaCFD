@@ -10,6 +10,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <sstream>
 
@@ -812,7 +813,27 @@ void Case::reloadSystem() {
     // ... and limit the pressure through an fvConstraint (limitPressure).
     if (foundationDialect()) {
         const FoundationOptions fo = foundationFvOptions(dir_, region_);
-        const char* algo = fvSolution_.findDict("SIMPLE") ? "SIMPLE" : "PIMPLE";
+        // The algorithm of the run: with both dictionaries (OpenFOAM 13
+        // tutorials keep a SIMPLE one in transient cases) a steadyState
+        // default ddt scheme picks SIMPLE.
+        const bool hasSimple = fvSolution_.found("SIMPLE"), hasPimple = fvSolution_.found("PIMPLE");
+        bool steady = hasSimple && !hasPimple;
+        if (hasSimple && hasPimple) {
+            const Dictionary* ddt = fvSchemes_.findDict("ddtSchemes");
+            const Entry* d = ddt ? ddt->findEntry("default", false, false) : nullptr;
+            steady = d && d->isStream() && !d->stream().empty() && d->stream()[0].isWord("steadyState");
+        }
+        const char* algo = steady ? "SIMPLE" : "PIMPLE";
+        // OpenFOAM 13 reads only the dictionary of its algorithm.
+        if (hasSimple && hasPimple) {
+            const std::function<void(const Dictionary&)> touch = [&](const Dictionary& d) {
+                for (const Entry* e : d.entries()) {
+                    e->markUsed();
+                    if (e->isDict()) touch(e->dict());
+                }
+            };
+            touch(fvSolution_.subDict(steady ? "PIMPLE" : "SIMPLE"));
+        }
         for (const auto& [k, v] : fo.pressureControls) fvSolution_.subDictOrAdd(algo).setText(k, v);
     }
     notices().watch(fvSchemes_, schemes, fvSchemesRules);

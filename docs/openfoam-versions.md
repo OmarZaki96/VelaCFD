@@ -350,6 +350,43 @@ when they coincide), as OpenFOAM computes it; `rotational` is refused.
 whether an `average` is given); `samePatch yes` takes another field's
 values on the same patch (e.g. `T.gas` from `T.liquid` on a wall).
 
+### Non-conformal couples (OpenFOAM 13)
+
+OpenFOAM 13's `createNonConformalCouples` writes zero-face
+`nonConformalCyclic` and `nonConformalError` patches and keeps the faces on
+their `originalPatch` patches. VelaCFD runs each pair of original patches as
+a `cyclicAMI` pair (with the couple's transform) and skips the zero-face
+patches; this is reported as approximated, since AMI weights are not
+OpenFOAM 13's stitched faces (mixerVessel2D runs within about 0.5 % of
+OpenFOAM 13 after one step). Also read for these cases:
+
+- `movingWallSlipVelocity`: slip on a moving wall, whose normal velocity is
+  the mesh flux velocity (or the normal part of the file value on a static
+  mesh).
+- The `cylindrical` function object (`origin`, `axis`, `field`,
+  `toCartesian`, `result`): writes `cylindrical(<field>)`, or with
+  `toCartesian` the Cartesian field back.
+- `#includeFunc fieldAverage(<field>, ...)` is expanded to a fieldAverage of
+  the mean at write times, as OpenFOAM 13's template; other `#includeFunc`
+  templates still only write post-processing output and are skipped with a
+  warning.
+
+### Dictionary directives (OpenFOAM Foundation)
+
+- `#calc "<expression>"` is evaluated without compiling code: numbers,
+  vectors and tensors with `+ - * / &`, `$name`, `${name}`, `$<type>name`,
+  and the functions OpenFOAM 13's tutorials use (sqrt, pow, sin, cos, atan,
+  ceil, round, degToRad, radToDeg, scalar, label, vector, cmptProduct,
+  cmptSqr, Rx/Ry/Rz, transform, ...). Integer arithmetic stays integer as in
+  C++, and the result is written at the stream precision (controlDict's
+  writePrecision), as OpenFOAM does. `#calcInclude` is skipped.
+- `#includeConstraint limitPressure(...)`, `limitLowPressure(...)` and
+  `limitTemperature(...)` expand with OpenFOAM 13's template defaults.
+- Entries that an `#include` brings into a file's top level and that nothing
+  reads (`#include "caseSettings"` variable sets) are not reported as unread.
+- With both a SIMPLE and a PIMPLE dictionary in fvSolution, only the one of
+  the run's algorithm is read (steadyState default ddt scheme: SIMPLE).
+
 ### multiphaseEuler (OpenFOAM 13)
 
 A Foundation `multiphaseEuler` case runs as v1912's

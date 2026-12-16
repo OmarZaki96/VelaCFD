@@ -82,6 +82,7 @@ Dictionary::Dictionary(const Dictionary& other) : name_(other.name_), source_(ot
         copy->pattern_ = e->pattern_;
         copy->line_ = e->line_;
         copy->quoted_ = e->quoted_;
+        copy->included_ = e->included_;
         copy->used_ = e->used_;
         adopt(*copy);
         entries_.push_back(std::move(copy));
@@ -378,6 +379,7 @@ void Dictionary::merge(const Dictionary& other, MergeMode mode) {
         copy->pattern_ = e->pattern_;
         copy->line_ = e->line_;
         copy->quoted_ = e->quoted_;
+        copy->included_ = e->included_;
         copy->used_ = e->used_;
         add(std::move(copy), mode);
     }

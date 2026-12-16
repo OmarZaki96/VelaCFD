@@ -25,6 +25,9 @@ struct PatchInfo {
     std::string type;
     std::vector<std::string> groups;  // inGroups, plus the type for constraint patches
     Dictionary dict;                  // full entry (neighbourPatch, transform, ...)
+    // An OpenFOAM 13 non-conformal couple's original patch run as cyclicAMI:
+    // its fields take the cyclicAMI condition whatever the field files give.
+    bool nonConformalAsAMI = false;
 };
 
 struct Zone {

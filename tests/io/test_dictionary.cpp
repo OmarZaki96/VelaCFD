@@ -236,7 +236,7 @@ boundaryField
     CHECK(m.subDict("a").get<int>("x") == 1 && m.subDict("a").get<int>("y") == 3 && m.subDict("a").get<int>("z") == 4);
 
     writeText(tmp / "case/system/calc", "a 1;\nb #calc \"$a*2\";\n");
-    CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/calc", po); }, "#calc is not supported"));
+    CHECK(readDictionary(tmp / "case/system/calc", po).get<int>("b") == 2);
     writeText(tmp / "case/system/recursive", "#include \"recursive\"\n");
     CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/recursive", po); }, "too deep"));
     writeText(tmp / "case/system/missingInclude", "#include \"nope\"\n");
@@ -267,6 +267,43 @@ static void testEval() {
     CHECK(throwsParseError([] { parseDictionary("a #eval{ foo(1) };", "e"); }, "unknown function foo()"));
     CHECK(throwsParseError([] { parseDictionary("a #eval{ 1 + };", "e"); }, "#eval"));
     CHECK(throwsParseError([] { parseDictionary("a #eval{ $nope };", "e"); }, "$nope"));
+}
+
+// #calc (OpenFOAM Foundation): C++ expressions of scalars, vectors and
+// tensors with typed $variables, written at the stream precision (values
+// checked against OpenFOAM 13's foamDictionary -expand); #calcInclude is
+// skipped. #includeFunc fieldAverage and #includeConstraint limit templates
+// expand to entries.
+static void testCalcAndTemplates() {
+    const Dictionary d = parseDictionary(
+        "angleOfAttack 5;\nspeed 250;\nh 3;\nL (0.3 0.2 0.5);\n"
+        "angle #calc \"-degToRad($angleOfAttack)\";\n"
+        "#calcInclude \"transform.H\"\n"
+        "dragDir #calc \"transform(Ry($angle), vector(1, 0, 0))\";\n"
+        "U #calc \"$speed*$<vector>dragDir\";\n"
+        "mass #calc \"500*cmptProduct($<vector>L)\";\n"
+        "half #calc \"$<scalar>{h}/2\";\nihalf #calc \"$h/2\";\n"
+        "lst ( (#calc \"$h-1\" 0.05) );\n"
+        "#includeFunc fieldAverage(cylindrical(U), p)\n"
+        "#includeConstraint limitTemperature(min=101, max=1000)\n"
+        "#includeConstraint limitPressure(minFactor=0.2)\n",
+        "calcDict");
+    CHECK(d.get<double>("angle") == -0.0872665);
+    const Vec3 U = d.get<Vec3>("U");
+    CHECK(U.x == 249.049 && U.y == 0 && U.z == 21.7889);
+    CHECK(d.get<double>("mass") == 15);
+    CHECK(d.get<double>("half") == 1.5);
+    CHECK(d.get<int>("ihalf") == 1);
+    CHECK(d.lookupStream("lst")[2].isLabel() && d.lookupStream("lst")[2].labelValue == 2);
+    const Dictionary& fa = d.subDict("fieldAverage(cylindrical(U),p)");
+    CHECK(fa.get<std::string>("type") == "fieldAverage");
+    CHECK(fa.lookupStream("fields").size() > 2);
+    const Dictionary& lt = d.subDict("limitTemperature");
+    CHECK(lt.get<double>("min") == 101 && lt.get<double>("max") == 1000);
+    const Dictionary& lp = d.subDict("limitPressure");
+    CHECK(lp.get<double>("minFactor") == 0.2 && lp.get<double>("maxFactor") == 1.5);
+    CHECK(throwsParseError([] { parseDictionary("a #calc \"foo(1)\";", "e"); }, "unknown function foo"));
+    CHECK(throwsParseError([] { parseDictionary("a #includeConstraint other(x=1)\n", "e"); }, "#includeConstraint"));
 }
 
 // keepVariables leaves $variables in values as written.
@@ -372,6 +409,7 @@ static void run() {
     testDirectives();
     testWriteRoundTrip();
     testEval();
+    testCalcAndTemplates();
     testKeepVariables();
     testEmptyNonuniformLists();
     testOpenFoamNumberReading();

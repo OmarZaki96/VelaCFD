@@ -277,6 +277,20 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
 // with the same motion solver and coefficients. A topoChanger, any other
 // mover and the v1912 form are returned as read (the case check refuses
 // what has no v1912 form).
+namespace {
+// The translated dictionary keeps the files that top-level sub-dictionaries
+// were #included from (unread ones there are variable sets).
+Dictionary keepIncludeSources(const Dictionary& from, Dictionary to) {
+    for (const Entry* e : to.entries()) {
+        if (!e->isDict()) continue;
+        for (const Entry* o : from.entries())
+            if (o->keyword() == e->keyword() && o->isDict() && o->dict().sourceName() != from.sourceName())
+                const_cast<Entry*>(e)->dict().setSourceName(o->dict().sourceName());  // no lookup: stays unread
+    }
+    return to;
+}
+}  // namespace
+
 Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po) {
     Dictionary d = readDictionary(file, po);
     if (!foundationDialect()) return d;
@@ -292,7 +306,7 @@ Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po) 
         for (const Entry* e : d.entries()) {
             if (e->keyword() != "topoChanger") text += entryText(*e);
         }
-        return parseDictionary(text, file, po);
+        return keepIncludeSources(d, parseDictionary(text, file, po));
     }
     const Dictionary* mover = d.findDict("mover");
     if (!mover) return d;
@@ -303,7 +317,7 @@ Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po) 
     for (const Entry* e : d.entries()) {
         if (e->keyword() != "mover") text += entryText(*e);
     }
-    return parseDictionary(text, file, po);
+    return keepIncludeSources(d, parseDictionary(text, file, po));
 }
 
 }  // namespace vela::io

@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
+#include <map>
 #include <set>
 #include <sstream>
 #include <type_traits>
@@ -274,8 +275,46 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
     Lexer lx = openListFile((fs::path(dir) / "boundary").string(), h);
     std::vector<PatchInfo> infos;
     if (patches) patches->clear();
-    for (auto& [name, d] : readNamedDictList(lx)) {
+    auto entries = readNamedDictList(lx);
+    // OpenFOAM 13 non-conformal couples (createNonConformalCouples): the
+    // nonConformalCyclic and nonConformalError patches hold no faces in the
+    // stored mesh (OpenFOAM cuts the original patches against each other
+    // when the mesh is stitched). VelaCFD couples the original patches as a
+    // cyclicAMI pair instead: an approximation of OpenFOAM 13's conservative
+    // face intersection.
+    std::map<std::string, std::pair<std::string, const Dictionary*>> nonConformal;  // original -> (partner, ncc)
+    for (const auto& [name, d] : entries) {
+        if (d.get<std::string>("type") != "nonConformalCyclic" || d.get<label>("nFaces") != 0) continue;
+        const std::string orig = d.get<std::string>("originalPatch");
+        const std::string nbr = d.get<std::string>("neighbourPatch");
+        for (const auto& [n2, d2] : entries)
+            if (n2 == nbr && d2.found("originalPatch")) nonConformal[orig] = {d2.get<std::string>("originalPatch"), &d};
+    }
+    if (!nonConformal.empty())
+        notices().approximated((fs::path(dir) / "boundary").string(), "nonConformalCyclic",
+                               "OpenFOAM 13 non-conformal couples run as cyclicAMI pairs of their original patches "
+                               "(AMI weights, not OpenFOAM 13's stitched faces): results differ from OpenFOAM 13");
+    for (auto& [name, d] : entries) {
+        const std::string type0 = d.get<std::string>("type");
+        if ((type0 == "nonConformalCyclic" || type0 == "nonConformalError") && d.get<label>("nFaces") == 0 &&
+            !nonConformal.empty()) {
+            for (const std::string& k : d.keys()) d.findEntry(k);
+            continue;
+        }
         PatchInfo info;
+        if (const auto it = nonConformal.find(name); it != nonConformal.end()) {
+            const Dictionary& ncc = *it->second.second;
+            d.setText("type", "cyclicAMI");
+            d.setText("neighbourPatch", it->second.first);
+            for (const char* k : {"transformType", "matchTolerance", "separationVector", "rotationAxis",
+                                  "rotationCentre", "rotationAngle"})
+                if (const Entry* e = ncc.findEntry(k); e && e->isStream()) d.set(k, e->stream());
+            // OpenFOAM 13 puts the uncovered parts of the original patches in
+            // the nonConformalError patches; here faces with little overlap
+            // fall back to their own values (AMI lowWeightCorrection).
+            if (!d.found("lowWeightCorrection")) d.setText("lowWeightCorrection", "0.2");
+            info.nonConformalAsAMI = true;
+        }
         info.name = name;
         info.type = d.get<std::string>("type");
         if (d.found("inGroups")) info.groups = d.get<std::vector<std::string>>("inGroups");

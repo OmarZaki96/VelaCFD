@@ -2380,7 +2380,8 @@ void CompressibleSolver::updateDpdt() {
             const scalar rdt = k.rDtCells ? k.rDtCells[mv.owner[mv.nInternalFaces + b]] : k.rDt;
             ob[b] = bw ? rdt * (k.c * pb[b] - k.c0 * pb0[b] + k.c00 * pb00[b]) : rdt * (pb[b] - pb0[b]);
         });
-    if (moving) {
+    // OpenFOAM 13's fluid module: dpdt = fvc::ddt(p), no mesh-flux term.
+    if (moving && !io::foundationCompressibleForms()) {
         // dpdt -= fvc::div(fvc::meshPhi(rho, U), p) (the div field's
         // boundary values are its cell values).
         fv::surfaceScalarField mp(*ctx_, "meshPhi", scalar(0));
@@ -2992,14 +2993,22 @@ void CompressibleSolver::correctRhoUf() {
 
 // ============================================================== rhoSimpleFoam
 
+// OpenFOAM 13 runs steady fluid cases through its PIMPLE loop: the
+// thermophysical transport's predict() sets alphat at the start of each
+// iteration (from the nut of the previous turbulence correction).
 RhoSimpleSolver::RhoSimpleSolver(const std::string& caseDir, std::ostream& log)
-    : CompressibleSolver(caseDir, log, "SIMPLE") {}
+    : CompressibleSolver(caseDir, log, "SIMPLE") {
+    alphatAtPredict_ = foundationStress_;
+}
 
 RhoSimpleSolver::RhoSimpleSolver(const std::string& caseDir, std::ostream& log, bool overset)
-    : CompressibleSolver(caseDir, log, "SIMPLE", false, "", true, overset, false, overset) {}
+    : CompressibleSolver(caseDir, log, "SIMPLE", false, "", true, overset, false, overset) {
+    alphatAtPredict_ = foundationStress_;
+}
 
 void RhoSimpleSolver::iterate() {
     clearSolverRecords();
+    if (alphatAtPredict_ && alphat_) updateAlphat();
     const io::Dictionary& d = algorithmDict();
     auto UEqn = assembleMomentumRho(false);
     // rhoSimpleFoam always solves the momentum predictor.

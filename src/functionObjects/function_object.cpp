@@ -569,6 +569,7 @@ std::vector<std::string> availableTypes() {
                                   "patchProbes",
                                   "mag",
                                   "magSqr",
+                                  "cylindrical",
                                   "momentum",
                                   "nearWallFields",
                                   "particleDistribution",
@@ -718,6 +719,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "Q") return std::make_unique<VelocityGradientField>(host, name, dict, true);
     using FO = FieldOperation::Kind;
     if (type == "mag") return std::make_unique<FieldOperation>(host, name, dict, FO::mag);
+    if (type == "cylindrical") return std::make_unique<FieldOperation>(host, name, dict, FO::cylindrical);
     if (type == "magSqr") return std::make_unique<FieldOperation>(host, name, dict, FO::magSqr);
     if (type == "components") return std::make_unique<FieldOperation>(host, name, dict, FO::components);
     if (type == "add") return std::make_unique<FieldOperation>(host, name, dict, FO::add);

@@ -640,6 +640,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "noSlip",
             "MRFnoSlip (OpenFOAM Foundation)",
             "movingWallVelocity",
+            "movingWallSlipVelocity (OpenFOAM Foundation)",
             "rotatingWallVelocity",
             "translatingWallVelocity",
             "fixedShearStress",
@@ -1318,6 +1319,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if constexpr (std::is_same_v<T, Vec3>) {
         if (t == "pressureInletOutletVelocity")
             return std::make_unique<PressureInletOutletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "movingWallSlipVelocity") return std::make_unique<MovingWallSlipVelocityPatchField>(ctx, patchi, spec);
         if (t == "rotatingPressureInletOutletVelocity")
             return std::make_unique<RotatingPressureInletOutletVelocityPatchField>(ctx, patchi, spec);
         {
@@ -1379,7 +1381,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<AtmBoundaryLayerInletPatchField<Vec3>>(
                 ctx, patchi, spec, AtmBoundaryLayerInletPatchField<Vec3>::Quantity::velocity);
     } else {
-        if (t == "pressureInletOutletVelocity" || t == "flowRateInletVelocity" || t == "surfaceNormalFixedValue" ||
+        if (t == "pressureInletOutletVelocity" || t == "movingWallSlipVelocity" || t == "flowRateInletVelocity" ||
+            t == "surfaceNormalFixedValue" ||
             t == "mappedFlowRate" || t == "freestreamVelocity" || t == "fluxCorrectedVelocity" ||
             t == "interstitialInletVelocity" || t == "freestreamVelocity" || t == "partialSlip" ||
             t == "maxwellSlipU" || t == "supersonicFreestream" || t == "SRFVelocity" || t == "SRFWallVelocity" ||
