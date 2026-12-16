@@ -37,7 +37,6 @@ namespace vela::solvers {
 
 namespace {
 
-constexpr scalar kSmall = 1e-15;  // OpenFOAM SMALL
 constexpr double kVSmall = 1e-300;
 
 VELA_HD inline scalar absS(scalar x) { return x < 0 ? -x : x; }
@@ -255,6 +254,9 @@ public:
     std::ostream& log() override { return s().log_; }
     std::string num(double x) const override { return s().num(x); }
     double time() const override { return s().time_->value(); }
+    // crankConRod engines: user time in crank-angle degrees.
+    double timeToUserTime(double t) const override { return t * s().time_->userTimeScale(); }
+    double userTimeToTime(double t) const override { return t / s().time_->userTimeScale(); }
     const std::string& timeName() const override { return s().time_->timeName(); }
     long long timeIndex() const override { return s().time_->timeIndex(); }
     const std::string& startTimeName() const override { return start_ ? startName_ : s().startTimeName_; }
@@ -316,6 +318,7 @@ public:
     bool meshMoving() const override { return s().meshMoving(); }
     fv::FvOptions* caseOptions() const override { return s().fvOptions_.get(); }
     const fv::volScalarField* mixtureNu() const override { return s().laminarViscosityField(); }
+    const fv::volScalarField* mixtureForceDensity() const override { return s().mixtureForceDensityField(); }
     bool zeroFluxField(const std::string& name) const override { return s().zeroFluxField(name); }
     std::string hydrostaticPressure(const functionObjects::HydrostaticPressureRequest& r) override {
         return s().hydrostaticPressure(r);
@@ -380,10 +383,21 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         userScale = engineUserTimeScale(io::readDictionary(eg, po));
         case_.setUserTimeScale(userScale);
         // Function objects keep their times in user time in OpenFOAM
-        // (timeStart, intervals, table time columns); not converted yet.
+        // (timeStart/timeEnd and runTime intervals are converted by the
+        // function object list; table time columns are written in user
+        // time). Checked so far: coded (setDeltaT, userTimeToTime) and
+        // momentum; the others may write seconds in their tables.
         const io::Dictionary* fos = control.dict.findDict("functions");
-        if (userScale != 1 && fos && !fos->empty())
-            io::refuse("functions", "function objects with a crank-angle engine time (engineType crankConRod)");
+        if (userScale != 1 && fos) {
+            for (const io::Entry* e : fos->entries()) {
+                if (!e->isDict() || !e->dict().getOrDefault<bool>("enabled", true)) continue;
+                const std::string type = e->dict().getOrDefault<std::string>("type", "");
+                if (type != "coded" && type != "momentum")
+                    io::refuse("functions", "function object " + e->keyword() + " (" + type +
+                                                ") with a crank-angle engine time (engineType crankConRod): "
+                                                "only coded and momentum are supported");
+            }
+        }
     }
     time_ = std::make_unique<RunTime>(control, t0.value, startIndex, userScale);
     // With adjustTimeStep, OpenFOAM continues from the written time step
@@ -1567,6 +1581,7 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
         const scalar* fm = fixMask.data();
         const scalar* gmask = ddtCorrGhostMask();
         const scalar fixedCoeff = ddtU.ddtPhiCoeff;  // backward <coeff> (negative: computed)
+        const scalar small = scalar(io::openfoamSmall());
         const label nPolyIn = mesh_->nPolyInternalFaces();
         // With MRF zones the correction is computed separately and zeroed
         // on the zone faces (MRF.zeroFilter) before it is added.
@@ -1580,7 +1595,7 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
                 // Coupling coefficient from the old-time flux mismatch.
                 const scalar corrOld = po[f] - a * dot(Sf, faceValue(v.m, uo, uob, f));
                 scalar coeff =
-                    fixedCoeff >= 0 ? fixedCoeff : scalar(1) - minS(absS(corrOld) / (absS(po[f]) + kSmall), scalar(1));
+                    fixedCoeff >= 0 ? fixedCoeff : scalar(1) - minS(absS(corrOld) / (absS(po[f]) + small), scalar(1));
                 if (f >= v.m.nInternalFaces)
                     coeff *= fm[f - v.m.nInternalFaces];
                 else if (gmask && f >= nPolyIn)

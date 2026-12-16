@@ -42,6 +42,7 @@
 #include "../utilities/decomposition.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/mesh/dynamic_refinement.hpp"
@@ -755,7 +756,7 @@ void IncompressibleSolver::createRefinement() {
     if (!io::fileExists(file)) return;
     io::ParseOptions po;
     po.caseDir = case_.dir();
-    auto dict = std::make_unique<io::Dictionary>(io::readDictionary(file, po));
+    auto dict = std::make_unique<io::Dictionary>(io::readDynamicMeshDict(file, po));
     std::string type = "staticFvMesh";
     if (const io::Entry* e = dict->findEntry("dynamicFvMesh"); e && e->isStream() && e->stream().size() == 1)
         type = e->stream()[0].text;

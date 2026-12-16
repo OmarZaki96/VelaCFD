@@ -14,6 +14,10 @@
 #              damped Coulomb with shiftedForce, gravity, walls and an
 #              outlet patch.
 #   nanoNozzle the mdFoam tutorial (110k water molecules), 2 steps.
+#   periodicCubeArgon / periodicCubeWater  the mdEquilibrationFoam
+#              tutorials: translational cyclic patches on all six sides, so
+#              molecules cross them and interact with the periodic images of
+#              the others (OpenFOAM's referred interaction lists).
 #
 # mdInitialise: OpenFOAM seeds the velocities and orientations from the
 # clock, so only the deterministic part is compared exactly (count,
@@ -29,9 +33,14 @@
 #   equil    mdBox with mdEquilibrationFoam (targetTemperature 250), 200 steps
 #   restart  mdBox restarted at step 100 by both codes from OpenFOAM's output
 #   nozzle   nanoNozzle, 2 steps
+#   periodic periodicCubeArgon, 200 steps; the same in a 1.3% smaller box
+#            with potentialEnergyLimit 2e-21, where the overlap removal
+#            drops a layer of molecules that overlap their periodic images,
+#            100 steps; periodicCubeWater, 50 steps
 #
-# Must-fail control: the mdBox run is repeated with the O-O Lennard-Jones
-# epsilon changed by 1e-6 relative in the VelaCFD copy, and it must FAIL.
+# Must-fail controls: the mdBox run is repeated with the O-O Lennard-Jones
+# epsilon changed by 1e-6 relative in the VelaCFD copy, and the
+# periodicCubeArgon run with the Ar-Ar epsilon so changed; both must FAIL.
 # Determinism: the mdBox run is repeated and must give the same files.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/lagrangian/md_validation.sh <build-dir> [work-dir]
@@ -201,6 +210,55 @@ copyCase "$of" "$vela" 0
 runOF "$of" mdFoam
 runVela "$vela"
 runCheck "mdFoam: nanoNozzle, 2 steps" "$of" "$vela"
+
+# -- periodic cubes (cyclic patches) -------------------------------------------------
+TUTE="${TUT%/mdFoam}/mdEquilibrationFoam"
+periodic() {  # <name> <tutorial> <endTime> [scale potentialEnergyLimit]
+    local of="$WORK/$1.of" init="$WORK/$1.init" vela="$WORK/$1.vela"
+    rm -rf "$of"
+    cp -r "$TUTE/$2" "$of"
+    chmod -R u+w "$of"
+    rm -rf "$of"/log.* "$of/constant/polyMesh"
+    setKey "$of/system/controlDict" endTime "$3"
+    setKey "$of/system/controlDict" writeInterval "$3"
+    setKey "$of/system/controlDict" writePrecision 17
+    if [ -n "${4:-}" ]; then
+        setKey "$of/system/blockMeshDict" scale "$4"
+        setKey "$of/system/potentialDict" potentialEnergyLimit "$5"
+    fi
+    (cd "$of" && blockMesh > log.blockMesh 2>&1) || { echo "blockMesh failed"; exit 1; }
+    rm -rf "$init"
+    cp -r "$of" "$init"
+    runOF "$of" mdInitialise
+    runVela "$init" mdInitialise
+    initCheck "$1" "$of" "$init"
+    copyCase "$of" "$vela" 0
+    copyCase "$of" "$WORK/$1.base" 0
+    runOF "$of" mdEquilibrationFoam
+    runVela "$vela"
+    runCheck "mdEquilibrationFoam: $1" "$of" "$vela"
+}
+periodic periodicArgon periodicCubeArgon 2e-12
+periodic periodicArgonOverlap periodicCubeArgon 1e-12 2.43e-9 2e-21
+for c in of vela; do
+    log="$WORK/periodicArgonOverlap.$c/log.mdEquilibrationFoam"
+    [ "$c" = vela ] && log="$WORK/periodicArgonOverlap.$c/log.vela"
+    grep -q "469 molecules removed" "$log" || { echo "  $c: expected 469 molecules removed across the periodic images  FAILED"; fail=1; }
+done
+periodic periodicWater periodicCubeWater 5e-14
+
+ctl="$WORK/periodicArgon.control"
+copyCase "$WORK/periodicArgon.base" "$ctl" 0
+edit "$ctl/system/potentialDict" "s.replace('1.990108438e-21', '1.990110428e-21', 1)"
+runVela "$ctl"
+echo "-- must-fail control (Ar-Ar epsilon changed by 1e-6)"
+if $MD cloud "$WORK/periodicArgon.of/2e-12/lagrangian/moleculeCloud" "$ctl/2e-12/lagrangian/moleculeCloud" $RTOL \
+    > "$ctl/compare.log"; then
+    echo "  the control matched OpenFOAM: the comparison cannot detect a change  FAILED"
+    fail=1
+else
+    echo "  differs as expected"
+fi
 
 if [ "$fail" -ne 0 ]; then
     echo "MD VALIDATION FAILED"

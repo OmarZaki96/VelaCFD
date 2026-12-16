@@ -24,7 +24,11 @@ selected from `application` in `system/controlDict`.
     `clearance`, `rpm`). The times of `system/controlDict` and the time
     directory names are crank angles, as in OpenFOAM; the ignition
     `start` and `duration` of `constant/combustionProperties` are crank
-    angles too.
+    angles too. Function objects work in crank angles as in OpenFOAM
+    (`timeStart`, `timeEnd`, runTime intervals, and a coded object's
+    `timeToUserTime`/`userTimeToTime`/`setDeltaT`, e.g. kivaTest's
+    `setDeltaT`); with crank-angle time only `coded` and `momentum` are
+    accepted so far.
 - `constant/thermophysicalProperties`: coldEngineFoam needs `hePsiThermo`,
   e.g. a `reactingMixture` with one inert specie as in the tutorial;
   XiEngineFoam needs `heheuPsiThermo` with the mixtures XiFoam supports; `constant/turbulenceProperties`: any RAS or LES model Vela

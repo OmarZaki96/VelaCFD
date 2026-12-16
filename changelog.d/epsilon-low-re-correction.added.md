@@ -1,3 +1,1 @@
-- `epsilonWallFunction` `lowReCorrection` (viscous-sublayer epsilon below
-  yPlusLam), for all epsilon-based RAS models. `simpleFoam/bump2D` now runs
-  with all three of its models; new gate `bump2D`.
+- `epsilonWallFunction` supports `lowReCorrection` (below yPlusLam: epsilon = 2 k nu/y^2 and no production), as in OpenFOAM v1912, so the simpleFoam bump2D tutorial is no longer refused. Gated against v1912 on pitzDaily k-epsilon.
