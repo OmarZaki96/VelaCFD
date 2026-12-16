@@ -48,8 +48,16 @@ public:
     // nHatfv(alpha_i, alpha_j) & Sf (with the contact-angle correction on
     // alpha_i's alphaContactAngle walls if asked), and the curvature -div of
     // the corrected one.
-    fv::surfaceScalarField nHatf(label i, label j, bool contactAngle = false) const;
-    fv::volScalarField curvature(label i, label j) const;
+    // interpolate(grad(alpha_k)) and interpolate(alpha_k) of every phase,
+    // computed once and shared by the pairs of one nHatf/curvature sweep
+    // (the alphas must not change in between).
+    struct AlphaFaces {
+        std::vector<fv::surfaceVectorField> gradf;
+        std::vector<fv::surfaceScalarField> af;
+    };
+    AlphaFaces alphaFaces() const;
+    fv::surfaceScalarField nHatf(label i, label j, bool contactAngle = false, const AlphaFaces* faces = nullptr) const;
+    fv::volScalarField curvature(label i, label j, const AlphaFaces* faces = nullptr) const;
     void updateRho() override;
     void correctMixture() override;
     void calcAlphas();
