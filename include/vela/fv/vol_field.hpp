@@ -13,6 +13,9 @@
 
 namespace vela::fv {
 
+// Next value of the global field event counter (VolField::eventNo).
+long long nextFieldEvent();
+
 // Cell-centred field (OpenFOAM GeometricField<T, fvPatchField, volMesh>):
 // internal values [nCells] plus boundary face values [nBoundaryFaces]
 // in device memory, and one boundary condition per patch.
@@ -59,6 +62,17 @@ public:
     void setInternal(const Array<T>& owned);
     Array<T>& boundary() { return boundary_; }
     const Array<T>& boundary() const { return boundary_; }
+
+    // OpenFOAM's event number: renewed when the field is set (setInternal)
+    // or its boundary evaluated (correctBoundaryConditions and the other
+    // evaluations; every change of a solved field ends with one, in
+    // OpenFOAM too), but not by the coefficient update of matrix assembly
+    // (updateCoeffs), which OpenFOAM's fvMatrix constructor makes with the
+    // event number kept. A gradient cached under fvSolution's cache
+    // dictionary is reused while the field keeps the event number it was
+    // computed at. touch() marks any other change.
+    long long eventNo() const { return eventNo_; }
+    void touch() { eventNo_ = nextFieldEvent(); }
 
     label nPatches() const { return static_cast<label>(patches_.size()); }
     PatchField<T>& patchField(label i) { return *patches_[i]; }
@@ -185,6 +199,7 @@ private:
     bool hasRestartOld_ = false;
     long long timeIndex_ = 0;
     CrankNicolson cn_;
+    long long eventNo_ = nextFieldEvent();
 };
 
 // Face field (OpenFOAM surfaceField): one value per face, internal faces

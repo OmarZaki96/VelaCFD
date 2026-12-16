@@ -865,7 +865,11 @@ void PecletNo::write() {
 VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     const std::string regionType = dict.getOrDefault<std::string>("regionType", "all");
-    if (regionType == "all") {
+    if (!dict.found("regionType") && dict.found("cellZone")) {
+        // OpenFOAM 13 fvCellSet: cellZone <name>, "all" for every cell.
+        selection_ = dict.get<std::string>("cellZone");
+        region_ = selection_ == "all" ? "all region0" : "cellZone " + selection_;
+    } else if (regionType == "all") {
         region_ = "all region0";
     } else if (regionType == "cellZone") {
         region_ = "cellZone " + dict.get<std::string>("name");
@@ -1006,7 +1010,10 @@ void VolFieldValue::write() {
     // and right-aligns the time.
     if (!headerWritten_ && nested_) headerWritten_ = true;
     if (!headerWritten_) {
-        file.headerValue("Region", region_);
+        if (selection_.empty())
+            file.headerValue("Region", region_);
+        else
+            file.headerValue("Selection", selection_);
         file.headerValue("Cells", std::to_string(nCells_));
         file.headerValue("Volume", file.fmt(volume_));
         if (!weightField_.empty()) file.headerValue("Weight field", weightField_);

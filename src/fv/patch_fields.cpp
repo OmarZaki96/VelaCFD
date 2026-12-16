@@ -747,6 +747,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "freestreamPressure",
             "prghPressure",
             "prghTotalPressure",
+            "prghEntrainmentPressure (OpenFOAM Foundation)",
             "advective",
             "waveTransmissive",
             "acousticWaveTransmissive",
@@ -1260,6 +1261,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "waveSurfacePressure") return std::make_unique<WaveSurfacePressurePatchField>(ctx, patchi, spec);
         if (t == "waveAlpha") return std::make_unique<WaveAlphaPatchField>(ctx, patchi, spec);
         if (t == "prghTotalPressure") return std::make_unique<PrghPressurePatchField>(ctx, patchi, spec, true);
+        if (t == "prghEntrainmentPressure")
+            return std::make_unique<PrghPressurePatchField>(ctx, patchi, spec, false, true);
         if (t == "totalTemperature") return std::make_unique<TotalTemperaturePatchField>(ctx, patchi, spec);
         if (t == "inletOutletTotalTemperature")
             return std::make_unique<InletOutletTotalTemperaturePatchField>(ctx, patchi, spec);
@@ -1307,7 +1310,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     } else {
         if (t == "totalPressure" || t == "fanPressure" || t == "outletMachNumberPressure" ||
             t == "phaseHydrostaticPressure" || t == "uniformTotalPressure" || t == "freestreamPressure" ||
-            t == "prghPressure" || t == "prghTotalPressure" || t == "prghTotalHydrostaticPressure" ||
+            t == "prghPressure" || t == "prghTotalPressure" || t == "prghEntrainmentPressure" ||
+            t == "prghTotalHydrostaticPressure" ||
             t == "totalTemperature" || t == "inletOutletTotalTemperature" || t == "uniformDensityHydrostaticPressure" ||
             t == "syringePressure" || t == "waveSurfacePressure" || t == "waveAlpha" || t == "smoluchowskiJumpT" ||
             t == "outletMappedUniformInletHeatAddition" || t == "wallHeatTransfer" || t == "copiedFixedValue" ||

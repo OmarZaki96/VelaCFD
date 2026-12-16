@@ -9,6 +9,8 @@
 # initialisation of p_rgh from ph_rgh, pRef and hRef):
 #   - smallPoolFire2D: the eddy dissipation model (EDM, explicit), no
 #     radiation, 20 steps of 1 ms;
+#   - smallPoolFire3D: the 3-D tutorial set up the same way, on a
+#     20 x 20 x 20 mesh;
 #   - smallPoolFire2DRadiation: the tutorial's fvDOM with
 #     greyMeanAbsorptionEmission, solved every 2 steps, 6 steps;
 #   - smallPoolFire2DSoot: as Radiation with the mixtureFractionSoot field;
@@ -63,9 +65,9 @@ TUT="$TUT/combustion/fireFoam/LES/smallPoolFire2D"
 echo "== OpenFOAM: $(command -v fireFoam), tutorial: $TUT, work dir: $WORK"
 
 fd() { foamDictionary "$@" >/dev/null; }
-newCase() {  # dst endTime
+newCase() {  # dst endTime [tutorial, default smallPoolFire2D]
     rm -rf "$1"
-    cp -r "$TUT" "$1"
+    cp -r "${3:-$TUT}" "$1"
     chmod -R u+w "$1"
     rm -rf "$1"/[1-9]* "$1"/0.[0-9]* "$1"/log.* "$1"/constant/polyMesh
     (cd "$1" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
@@ -112,6 +114,18 @@ FIELDS="U p p_rgh T CH4 O2 N2 CO2 H2O k nut alphat phi rho Qdot"
 c="$WORK/smallPoolFire2D"
 newCase "$c" 0.02
 cases+=("smallPoolFire2D 0.02 $FIELDS")
+
+# smallPoolFire3D: the 3-D tutorial (topoSet pool, createPatch) on a
+# 20 x 20 x 20 mesh instead of 60 x 60 x 60, set up as smallPoolFire2D.
+c="$WORK/smallPoolFire3D"
+TUT3D="$(dirname "$TUT")/smallPoolFire3D"
+rm -rf "$c" && cp -r "$TUT3D" "$c.src" && chmod -R u+w "$c.src"
+sed -i 's/(60 60 60)/(20 20 20)/' "$c.src/system/blockMeshDict"
+# v1912 prghTotalHydrostaticPressure never reads gamma (-strict refuses it).
+sed -i '/gamma *1;/d' "$c.src/0/p_rgh"
+newCase "$c" 0.02 "$c.src"
+rm -rf "$c.src"
+cases+=("smallPoolFire3D 0.02 $FIELDS")
 
 c="$WORK/smallPoolFire2DRadiation"
 newCase "$c" 0.006

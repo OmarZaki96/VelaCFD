@@ -6,7 +6,7 @@
 # compressible),
 # solverInfo, yPlus, wallShearStress, fieldMinMax, probes,
 # surfaceFieldValue, fieldAverage, vorticity, Q, sets, surfaces (raw and
-# vtk), streamLine, wallBoundedStreamLine, energySpectrum, CourantNo, enstrophy, pressure, writeObjects, -postProcess,
+# vtk; patch, plane, cuttingPlane, patchInternalField, distanceSurface), streamLine, wallBoundedStreamLine, energySpectrum, CourantNo, enstrophy, pressure, writeObjects, -postProcess,
 # also decomposed) against a real OpenFOAM
 # installation:
 # the same case runs in OpenFOAM and VelaCFD with tight linear-solver
@@ -174,6 +174,11 @@ scalarField "$c/0/s" 'inlet { type fixedValue; value uniform 1; }' \
     'upperWall { type zeroGradient; }' 'lowerWall { type zeroGradient; }' 'frontAndBack { type empty; }'
 (cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1)
 smoothScalar "$c" 40 60
+# A slanted rectangle across the channel (narrower than it, so distance 0
+# ignores the cells beyond its edges) for the distanceSurface samplers.
+mkdir -p "$c/constant/triSurface"
+printf '%s\n' 'o slant' 'v 0.108 -0.0142 -0.0116' 'v 0.096 0.0158 -0.0116' 'v 0.092 0.0142 0.0116' \
+    'v 0.104 -0.0158 0.0116' 'f 1 2 3' 'f 1 3 4' > "$c/constant/triSurface/slant.obj"
 setFunctions "$c" '
     forces1 { type forces; libs ("libforces.so"); patches (lowerWall); rho rhoInf; rhoInf 1.2; CofR (0.1 0 0); pRef 3; }
     coeffs1
@@ -290,6 +295,21 @@ setFunctions "$c" '
             wallPifUniform { type patchInternalField; patches (upperWall); offsetMode uniform; offset (0 -3e-4 0); interpolate true; }
         );
     }
+    surfDist
+    {
+        type surfaces; libs ("libsampling.so"); writeControl writeTime; executeControl timeStep; executeInterval 1; sampleOnExecute true;
+        surfaceFormat raw; interpolationScheme cell; fields (p U); store true;
+        surfaces
+        (
+            dist0 { type distanceSurface; distance 0; signed true; surfaceType triSurfaceMesh; surfaceName slant.obj; }
+            distPos { type distanceSurface; distance 0.01; signed true; surfaceType triSurfaceMesh; surfaceName slant.obj; }
+            distAbs { type distanceSurface; distance 0.004; signed false; surfaceType triSurfaceMesh; surfaceName slant.obj; }
+            distNoReg { type distanceSurface; distance 0; regularise false; surfaceType triSurfaceMesh; surfaceName slant.obj; }
+            distDiag { type distanceSurface; distance -0.003; regularise diagcell; isoAlgorithm cell; surfaceType triSurfaceMesh; surfaceName slant.obj; }
+        );
+    }
+    uniDist { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType functionObjectSurface; name surfDist.dist0; operation uniformity; fields (U p); writeFields false; }
+    normalDist { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType functionObjectSurface; name surfDist.distAbs; operation areaNormalIntegrate; fields (U); writeFields false; }
     surf3
     {
         type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat raw; interpolationScheme cell; fields (p U);
@@ -1405,8 +1425,8 @@ if command -v rhoPimpleFoam >/dev/null; then
     # stored planes trimmed by bounds, surfaceFieldValue on those planes
     # (regionType functionObjectSurface: areaNormalIntegrate, uniformity,
     # weighted operations with the scalar T and the vector rhoU as weights)
-    # and isentropic pressure. The tutorial's distanceSurface plane (plane3,
-    # UI3) is left out: distanceSurface is not implemented.
+    # and isentropic pressure, and the distanceSurface plane3 (angledPlane.obj)
+    # with its uniformity UI3.
     c="$WORK/squareBendSampling"
     newCase "$TUT/compressible/rhoSimpleFoam/squareBend" "$c"
     sed -i 's/( 20 20 20)/(5 5 5)/; s/(200 20 20)/(40 5 5)/; s/( 30 20 20)/(8 5 5)/g' "$c/system/blockMeshDict"
@@ -1415,15 +1435,6 @@ if command -v rhoPimpleFoam >/dev/null; then
     sed -i 's/^endTime .*/endTime 6;/; s/^writeInterval .*/writeInterval 3;/; s/^writePrecision .*/writePrecision 12;/' \
         "$c/system/controlDict"
     sed -i 's/writeControl    none;/writeControl    writeTime;/' "$c/system/derivedFields"
-    python3 - "$c/system/sampling" <<'PY'
-import re, sys
-f = sys.argv[1]
-s = open(f).read()
-s = re.sub(r"\n        // Angled plane.*?\n        }\n", "\n", s, flags=re.S)
-s = re.sub(r"\nUI3\n\{.*?\n\}\n", "\n", s, flags=re.S)
-assert "plane3" not in s, "squareBendSampling: plane3 left in system/sampling"
-open(f, "w").write(s)
-PY
     # (After the edits above: foamDictionary writes the included files
     # into controlDict.)
     tight "$c" p '"(U|e|k|epsilon)"'
@@ -1444,6 +1455,51 @@ PY
     if "$BUILD/vela" -strict -case "${v}_control" > "${v}_control/log.vela" 2>&1 &&
         python3 "$HERE/compare_postprocessing.py" "${v}_control" "$c" 1e-6 > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in mu"
+        cat "${v}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+    # The same with the incompressible tutorial (simpleFoam squareBend,
+    # k-epsilon): its sampling, derived fields and the distanceSurface plane3
+    # with UI3. From 3 OpenFOAM iterations with upwind U, k and epsilon: from
+    # the uniform start, limitedLinear's limiter is decided by the sign of
+    # round-off in the gradients (face values equal), which differs between
+    # the codes. The inlet p keeps zeroGradient without the tutorial's unread
+    # mixed-style entries.
+    s="$WORK/squareBendIncStart"
+    newCase "$TUT/incompressible/simpleFoam/squareBend" "$s"
+    sed -i 's/( 20 20 20)/(5 5 5)/; s/(200 20 20)/(40 5 5)/; s/( 30 20 20)/(8 5 5)/g' "$s/system/blockMeshDict"
+    fd -entry SIMPLE/residualControl -remove "$s/system/fvSolution" || true
+    fd -entry boundaryField/inlet -set "{ type zeroGradient; }" "$s/0/p"
+    fd -entry oversetInterpolation -remove "$s/system/fvSchemes"
+    sed -i 's/^endTime .*/endTime 6;/; s/^writeInterval .*/writeInterval 3;/; s/^writePrecision .*/writePrecision 12;/' \
+        "$s/system/controlDict"
+    sed -i 's/writeControl    none;/writeControl    writeTime;/' "$s/system/derivedFields"
+    tight "$s" p U k '"(epsilon|omega)"'
+    (cd "$s" && blockMesh > log.blockMesh 2>&1) || { echo "squareBendIncStart: blockMesh failed"; exit 1; }
+    c="$WORK/squareBendIncSampling"
+    rm -rf "$c" && cp -r "$s" "$c"
+    fd -entry functions -remove "$s/system/controlDict"
+    for k in U k epsilon; do fd -entry "divSchemes/div(phi,$k)" -set "bounded Gauss upwind" "$s/system/fvSchemes"; done
+    sed -i 's/^endTime .*/endTime 3;/' "$s/system/controlDict"
+    (cd "$s" && of simpleFoam > log.simpleFoam 2>&1) ||
+        { echo "squareBendIncStart: simpleFoam failed"; tail "$s/log.simpleFoam"; exit 1; }
+    rm -rf "$c/0" && cp -r "$s/3" "$c/0" && rm -rf "$c/0/uniform"
+    v="${c}_vela"
+    rm -rf "$v" "${v}_control" && cp -r "$c" "$v" && cp -r "$c" "${v}_control"
+    (cd "$c" && of simpleFoam > log.simpleFoam 2>&1) ||
+        { echo "squareBendIncSampling: simpleFoam failed"; tail "$c/log.simpleFoam"; exit 1; }
+    echo "== squareBendIncSampling (vela -strict as simpleFoam): the tutorial's sampling with distanceSurface"
+    if "$BUILD/vela" -strict -case "$v" > "$v/log.vela" 2>&1; then
+        python3 "$HERE/compare_postprocessing.py" "$v" "$c" 1e-6 --time 6 || fail=1
+        python3 "$HERE/../solvers/compare_fields.py" "$v/6" "$c/6" 1e-6 p U k epsilon rhoU pTotal || fail=1
+    else
+        echo "  vela failed"; tail "$v/log.vela"; fail=1
+    fi
+    python3 "$HERE/../solvers/perturb_nu.py" "${v}_control" 1.001
+    if "$BUILD/vela" -strict -case "${v}_control" > "${v}_control/log.vela" 2>&1 &&
+        python3 "$HERE/compare_postprocessing.py" "${v}_control" "$c" 1e-6 > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in nu"
         cat "${v}_control/compare.txt"; fail=1
     else
         echo "  must-fail control: detected (as required)"

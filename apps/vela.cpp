@@ -686,7 +686,16 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
         return steady ? "rhoSimpleFoam" : "rhoPimpleFoam";
     }
     if (module == "incompressibleVoF") return "interFoam";
-    if (module == "compressibleVoF") return "compressibleInterFoam";
+    if (module == "compressibleVoF") {
+        // A moving mesh (dynamicMeshDict mover): v1912's DyM variant.
+        bool moving = false;
+        try {
+            if (fs::exists(caseDir + "/constant/dynamicMeshDict"))
+                moving = io::readDictionary(caseDir + "/constant/dynamicMeshDict").found("mover");
+        } catch (const std::exception&) {
+        }
+        return moving ? "compressibleInterDyMFoam" : "compressibleInterFoam";
+    }
     if (module == "incompressibleMultiphaseVoF") return "multiphaseInterFoam";
     if (module == "compressibleMultiphaseVoF") return "compressibleMultiphaseInterFoam";
     if (module == "incompressibleDriftFlux") return "driftFluxFoam";
