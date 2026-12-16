@@ -27,6 +27,7 @@
 #include <typeinfo>
 #include <vector>
 
+#include "vela/fv/function1.hpp"
 #include "vela/fv/mules.hpp"
 #include "vela/fv/overset.hpp"
 #include "vela/mesh/geometry.hpp"
@@ -229,6 +230,11 @@ protected:
 
     // Alpha controls (fvSolution/solvers/alpha.<phase1>).
     label nAlphaCorr_ = 1, nAlphaSubCycles_ = 1;
+    // OpenFOAM Foundation: sub-cycles as a function of the interface Courant
+    // number of the step's start (ceil of the value, at least 1).
+    std::unique_ptr<fv::Function1<scalar>> nAlphaSubCyclesFn_;
+    long long nAlphaSubCyclesIndex_ = -1;
+    void updateAlphaSubCycles();
     bool MULESCorr_ = false, alphaApplyPrevCorr_ = false;
     scalar cAlpha_ = 0, icAlpha_ = 0, scAlpha_ = 0;
     fv::mules::Controls mulesControls_;

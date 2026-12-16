@@ -1,0 +1,1 @@
+- The DES and DDES models (Spalart-Allmaras and k-omega SST) accept `delta vanDriest`, recomputed from the wall y* before each turbulence correction as in OpenFOAM v1912; the `pimpleFoam/LES/vortexShed` tutorial now runs.

@@ -468,6 +468,7 @@ TimeInfo::TimeInfo(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     cpu0_ = cpuSeconds();
     wall0_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    perTimeStep_ = dict.getOrDefault<bool>("perTimeStep", false);
 }
 
 void TimeInfo::execute() {}
@@ -475,13 +476,22 @@ void TimeInfo::execute() {}
 void TimeInfo::write() {
     DatFile& f = file("timeInfo");
     if (!headerWritten_) {
-        f.columns({"cpuTime", "clockTime"});
+        if (perTimeStep_)
+            f.columns({"cpuTime", "clockTime", "cpu/step", "clock/step"});
+        else
+            f.columns({"cpuTime", "clockTime"});
         headerWritten_ = true;
     }
     const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     f.time(host_.timeName());
     // OpenFOAM's clockTime counts whole seconds.
-    f << cpuSeconds() - cpu0_ << std::floor(wall - wall0_);
+    const double cpu = cpuSeconds() - cpu0_, clock = std::floor(wall - wall0_);
+    f << cpu << clock;
+    if (perTimeStep_) {
+        f << cpu - cpuPrev_ << clock - clockPrev_;
+        cpuPrev_ = cpu;
+        clockPrev_ = clock;
+    }
     f.endRow();
 }
 

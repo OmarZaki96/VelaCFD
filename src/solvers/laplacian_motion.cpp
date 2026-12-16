@@ -1891,6 +1891,10 @@ std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
         } else if (pointPatches_[i].fixed()) {
             c.patches[i].type = "cellMotion";
             c.patches[i].dict.setText("type", "cellMotion");
+            // A condition other than overset on an overset patch names the
+            // patch type (OpenFOAM's reconstructPar needs it).
+            if (cellMotion_->context().patches()[i].type == "overset")
+                c.patches[i].dict.setText("patchType", "overset");
         } else if (pointPatches_[i].slipLike()) {
             c.patches[i].type = pointPatches_[i].type;
             c.patches[i].dict.setText("type", pointPatches_[i].type);

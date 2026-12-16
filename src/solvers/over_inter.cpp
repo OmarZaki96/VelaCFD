@@ -196,10 +196,7 @@ void OverInterSolver::updateOverset() {
     overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
     const overset::CellCellStencil& st = overset_->stencil();
     log_ << overset_->method() << " : detected " << st.nZones << " mesh regions\n";
-    log_ << "Overset analysis : nCells : " << nc << "\n"
-         << "    calculated   : " << st.count(overset::calculated) << "\n"
-         << "    interpolated : " << st.count(overset::interpolated) << "\n"
-         << "    hole         : " << st.count(overset::hole) << "\n\n";
+    overset_->printAnalysis(log_);
 
     // dynamicMotionSolverListFvMesh::update: U.correctBoundaryConditions()
     // (interpolates U), then interpolateFields(): the registered volume
@@ -231,8 +228,9 @@ void OverInterSolver::updateOverset() {
 
     // setCellMask.H / setInterpolatedCells.H; the old mask is the previous
     // step's (the current one at the first step).
-    Array<scalar> newMask(nc);
-    detail::oversetCellMask(nc, overset_->cellTypes().data(), newMask.data(), interpolatedCells_.data());
+    Array<scalar> newMask(nc + ctx_->nGhosts());
+    detail::oversetCellMask(nc + ctx_->nGhosts(), overset_->cellTypesWithGhosts().data(), newMask.data(),
+                            interpolatedCells_.data());
     cellMaskOld_ = masksSet_ ? std::move(cellMask_) : newMask.clone();
     cellMask_ = std::move(newMask);
     masksSet_ = true;
@@ -325,7 +323,7 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
         Array<scalar> fixMask(nb);
         fixMask.assign(h);
         const Array<scalar> fmo = faceMask(cellMaskOld_);
-        U.updateGhosts();
+        ctx.fillGhosts(U.oldTimeRef().data());  // processor neighbours of the interpolated old values
         ddtCorrKernelOI(v, UfOld_.data(), U.oldTime().data(), UoldB_.data(), rhoRAUf.values().data(), fmo.data(),
                         fixMask.data(), scalar(1) / static_cast<scalar>(time_->deltaT()), phiHbyA.values().data());
     }
@@ -359,7 +357,10 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
         fv::fvScalarMatrix pEqn = fv::fvm::laplacian(rAUf, p, lapS, gradP) == divPhiHbyA.internal();
-        if (p.needReference() && pRefCell_ >= 0) pEqn.setReference(pRefCell_, cellValue(p, pRefCell_));
+        if (p.needReference()) {
+            const scalar ref = cellValue(p, pRefCell_);  // collective
+            if (pRefCell_ >= 0) pEqn.setReference(pRefCell_, ref);
+        }
         // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
         const bool finalInner = o.finalCorrector && finalNonOrth;
         logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
@@ -392,8 +393,10 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
                 t.v[2] = v.m.V[c] * ce[c];
                 return t;
             });
+        scalar sums[3] = {r.v[0], r.v[1], r.v[2]};
+        parallel::sum(sums, 3);
         const scalar dt = static_cast<scalar>(time_->deltaT());
-        const scalar sl = dt * r.v[1] / r.v[0], gl = dt * r.v[2] / r.v[0];
+        const scalar sl = dt * sums[1] / sums[0], gl = dt * sums[2] / sums[0];
         cumulativeContErr_ += gl;
         log_ << "time step continuity errors : sum local = " << num(sl) << ", global = " << num(gl)
              << ", cumulative = " << num(cumulativeContErr_) << "\n";
@@ -522,6 +525,13 @@ void OverInterSolver::courantNumber(scalar& meanCo, scalar& maxCo) const {
         sumV += V[c];
         mx = std::max(mx, s[c] / V[c]);
     }
+    {
+        scalar sums[2] = {sumS, sumV};
+        parallel::sum(sums, 2);
+        sumS = sums[0];
+        sumV = sums[1];
+        mx = parallel::max(mx);
+    }
     const scalar dt = static_cast<scalar>(time_->deltaT());
     maxCo = scalar(0.5) * mx * dt;
     meanCo = scalar(0.5) * (sumS / sumV) * dt;
@@ -538,6 +548,13 @@ void OverInterSolver::alphaCourantNumber(scalar& meanCo, scalar& maxCo) const {
         sumS += near * s[c];
         sumV += V[c];
         mx = std::max(mx, near * s[c] / V[c]);
+    }
+    {
+        scalar sums[2] = {sumS, sumV};
+        parallel::sum(sums, 2);
+        sumS = sums[0];
+        sumV = sums[1];
+        mx = parallel::max(mx);
     }
     const scalar dt = static_cast<scalar>(time_->deltaT());
     maxCo = scalar(0.5) * mx * dt;

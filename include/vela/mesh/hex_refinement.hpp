@@ -27,6 +27,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "vela/mesh/flat_key_map.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 
 namespace vela {
@@ -78,6 +79,13 @@ public:
     HexRefinement(const PolyMesh& mesh, const std::vector<label>& cellLevel, const std::vector<label>& pointLevel);
 
     const PolyMesh& mesh() const { return mesh_; }
+    // Moves the mesh out (the engine is unusable afterwards).
+    PolyMesh takeMesh() { return std::move(mesh_); }
+    // One-shot mode, for a single refinement that maps no fields and is
+    // never undone: refine() leaves HexRefinementMap::cellSources and
+    // faceSources empty and keeps no split history (splitPoints and
+    // unrefinement are unavailable afterwards).
+    void setOneShot(bool on) { oneShot_ = on; }
     const std::vector<label>& cellLevel() const { return cellLevel_; }
     const std::vector<label>& pointLevel() const { return pointLevel_; }
     // The shortest edge of the starting (level-0) cells.
@@ -164,6 +172,12 @@ private:
     struct KeyHash {
         std::size_t operator()(const Key& k) const;
     };
+    struct EdgeHash {
+        std::size_t operator()(std::uint64_t k) const;
+    };
+    template <class V>
+    using KeyMap = FlatKeyMap<Key, V, KeyHash>;
+    using EdgeMap = FlatKeyMap<std::uint64_t, label, EdgeHash>;
     struct Split {
         label parent = -1;                // -1: a level-0 cell
         std::array<label, 8> anchors{};   // the split cell's anchors
@@ -205,22 +219,23 @@ private:
     std::vector<label> cellSplit_;  // per cell: its split entry (leaf node)
     std::vector<Split> splits_;
     std::vector<label> freeSplits_;
-    std::unordered_map<std::uint64_t, label> edgeMid_;
-    std::unordered_map<Key, label, KeyHash> faceMid_;
-    std::unordered_map<Key, Key, KeyHash> faceParent_;                   // sub-face -> split face
-    std::unordered_map<Key, std::array<Key, 4>, KeyHash> faceChildren_;  // split face -> sub-faces
-    std::unordered_map<Key, label, KeyHash> boundaryPatch_;              // boundary hex faces
+    EdgeMap edgeMid_;
+    KeyMap<label> faceMid_;
+    KeyMap<Key> faceParent_;                   // sub-face -> split face
+    KeyMap<std::array<Key, 4>> faceChildren_;  // split face -> sub-faces
+    KeyMap<label> boundaryPatch_;              // boundary hex faces
     // Order of the boundary faces within their patch (OpenFOAM's face
     // labels: a face keeps its place, the parts added by a split follow).
-    std::unordered_map<Key, label, KeyHash> boundaryRank_;
+    KeyMap<label> boundaryRank_;
     // The first corner of each face's point list (OpenFOAM keeps a face's
     // start; a part of a split face starts at its corner of the old face).
-    std::unordered_map<Key, label, KeyHash> firstCorner_;
-    void rankBoundaryFaces(const std::unordered_map<Key, label, KeyHash>& oldFace, label nOldInternal, label nOldFaces);
-    std::unordered_map<Key, label, KeyHash> meshFace_;  // current mesh face of a key
+    KeyMap<label> firstCorner_;
+    void rankBoundaryFaces(const KeyMap<label>& oldFace, label nOldInternal, label nOldFaces);
+    KeyMap<label> meshFace_;  // current mesh face of a key
     std::vector<std::string> patchNames_;
     bool refuseProtected_ = false;
     scalar level0Edge_ = 0;
+    bool oneShot_ = false;
 
     // Translational cyclic patches: face k of the first patch couples to
     // face k of the second. A split coupled face splits its partner too

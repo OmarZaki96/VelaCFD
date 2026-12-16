@@ -2259,6 +2259,20 @@ on 3 (1 3 1) processors against
 OpenFOAM v1912 `interIsoFoam -parallel` (agreement ~1e-12) and against
 VelaCFD's serial run.
 
+Cyclics split between processors (`processorCyclic` patches) work as in
+OpenFOAM v1912: the isoface volume through a processorCyclic face is
+computed by the side the interface leaves and sent to the other side, as
+on processor faces (an in-processor cyclic is not synchronised, so
+OpenFOAM's own serial and decomposed runs of such a case differ, by 0.3 in
+alpha in discInConstantFlowCyclicBCs), and the point values of alpha and U
+add the other side's values across each processorCyclic patch after the
+collocated copies are summed, as v1912's volPointInterpolation (a point on
+two processorCyclic patches adds both; then every copy takes the value of
+its copy on the lowest processor). The parallel gate case `discCyclicIso`
+(discInConstantFlowCyclicBCs to 1.9 s, hierarchical (2 2 1) split, the
+disc crossing the split cyclic) agrees with `interIsoFoam -parallel` to
+1e-13.
+
 ## icoReactingMultiphaseInterFoam cases
 
 A case whose `system/controlDict` names `application icoReactingMultiphaseInterFoam;`

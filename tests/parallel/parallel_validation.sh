@@ -86,14 +86,17 @@ newCase() {  # src dst
     chmod -R u+w "$2"
     rm -rf "$2"/[1-9]* "$2"/0.[0-9]* "$2"/log.* "$2"/processor*
 }
-decompDict() {  # case n "simpleCoeffs n"
+decompDict() {  # case n "n" [method: simple (default) or hierarchical]
+    local m=${4:-simple}
     cat > "$1/system/decomposeParDict" <<DICT
 FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
 numberOfSubdomains $2;
-method simple;
-simpleCoeffs { n ($3); delta 0.001; }
+method $m;
+${m}Coeffs { n ($3); delta 0.001; order xyz; }
 DICT
 }
+# Cases decomposed with method hierarchical instead of simple.
+declare -A decompMethod
 
 # --- cases: name ofSolver endTime "decomposition" n fields -------------------
 cases=()
@@ -294,6 +297,40 @@ fd -entry writePrecision -set 17 "$c/system/controlDict"
 fd -entry endTime -set 2.5e-4 "$c/system/controlDict"
 fd -entry writeInterval -set 2.5e-4 "$c/system/controlDict"
 cases+=("aachenBombSpray sprayFoam 0.00025 2_2_1 4 U T p rho C7H16 k epsilon")
+# Overset: overPimpleDyMFoam simpleRotor (a rotor mesh turning over a
+# background mesh, the inverseDistance stencil rebuilt every step), 10 fixed
+# steps. Every processor builds the stencil on the undecomposed mesh; donors
+# on other processors are exchanged and couple the pressure matrix like
+# processor faces (OpenFOAM's stencil interfaces).
+c="$WORK/simpleRotorOverset"
+newCase "$TUT/incompressible/overPimpleDyMFoam/simpleRotor" "$c"
+# The fields go through subsetMesh, which writes the overset patches'
+# values (decomposePar needs them; 0.orig has none).
+(cd "$c" && rm -rf 0 && cp -r 0.orig 0 && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+    subsetMesh box -patch hole -overwrite > log.subsetMesh 2>&1 && topoSet > log.topoSet.box 2>&1 &&
+    setFields > log.setFields 2>&1) ||
+    { echo "simpleRotorOverset: mesh preparation failed"; exit 1; }
+for k in p pFinal; do
+    fd -entry "solvers/$k" -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }" \
+        "$c/system/fvSolution"
+done
+# No momentum predictor and no correctPhi: U and pcorr are never solved.
+for k in pcorr pcorrFinal '"(U|k|epsilon)"' '"(U|k|epsilon)Final"'; do fd -entry "solvers/$k" -remove "$c/system/fvSolution"; done
+fd -entry libs -remove "$c/system/controlDict"  # OpenFOAM libraries (-strict reports them)
+fd -entry DT -remove "$c/constant/transportProperties"  # unused by the solver
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry deltaT -set 2.5e-4 "$c/system/controlDict"
+fd -entry endTime -set 0.0025 "$c/system/controlDict"
+fd -entry writeInterval -set 0.0025 "$c/system/controlDict"
+fd -entry writePrecision -set 12 "$c/system/controlDict"
+cases+=("simpleRotorOverset overPimpleDyMFoam 0.0025 2_1_1 2 U p phi cellTypes")
+# The same on 4 processors (interpolated cells whose donors are all on other
+# processors): OpenFOAM v1912's run on these 4 processors leaves its serial
+# run in the last step (1e-5 in p, at the rotor angle where it first has 8
+# such cells; on 2 processors it matches its serial run to 1e-11), so the
+# comparison is with OpenFOAM's serial run.
+cp -r "$c" "$WORK/simpleRotorOverset4"
+cases+=("simpleRotorOverset4 overPimpleDyMFoam 0.0025 2_2_1 4 U p phi cellTypes")
 # Local time stepping (as forwardStepLTS in
 # tests/compressible/rho_central_validation.sh): rDeltaT smoothed across
 # processor faces.
@@ -477,6 +514,33 @@ if [ -d "$ISO/damBreak" ]; then
     isoCase damBreak "$WORK/damBreakIsoGrad" 0.1 0.001
     fd -entry 'solvers/"alpha.water.*"/gradAlphaNormal' -set yes "$WORK/damBreakIsoGrad/system/fvSolution"
     cases+=("damBreakIsoGrad interIsoFoam 0.1 1_3_1 3 alpha.water U p_rgh p phi")
+fi
+# interIsoFoam across cyclics split between processors: the disc of the
+# discInConstantFlowCyclicBCs tutorial leaves through the left cyclic at
+# t ~ 1.7. v1912 exchanges the isoface fluxes on processorCyclic faces (an
+# in-processor cyclic is not synchronised, so OpenFOAM's own serial and
+# decomposed runs differ), and adds point values across processorCyclic
+# patches after the collocated sum (a point on two of them adds both). The
+# hierarchical split (2 2 1) of this one-cell-deep mesh cuts the two cyclic
+# sides at different heights, which puts such points where the disc crosses.
+if [ -d "$ISO/discInConstantFlowCyclicBCs" ]; then
+    c="$WORK/discCyclicIso"
+    newCase "$ISO/discInConstantFlowCyclicBCs" "$c"
+    rm -rf "$c/0" && cp -r "$c/0.orig" "$c/0"
+    (
+        cd "$c" && blockMesh > log.blockMesh 2>&1
+        setAlphaField > log.setAlphaField 2>&1
+    ) || { echo "$c: case generation failed"; exit 1; }
+    fd -entry endTime -set 1.9 "$c/system/controlDict"
+    fd -entry writeInterval -set 1.9 "$c/system/controlDict"
+    fd -entry writePrecision -set 12 "$c/system/controlDict"
+    # Frozen flow: no linear solvers or MULES settings are used.
+    for k in nAlphaCorr MULESCorr nLimiterIter solver smoother tolerance relTol; do
+        fd -entry "solvers/\"alpha.water.*\"/$k" -remove "$c/system/fvSolution"
+    done
+    for k in '"pcorr.*"' p_rgh p_rghFinal U; do fd -entry "solvers/$k" -remove "$c/system/fvSolution"; done
+    decompMethod[discCyclicIso]=hierarchical
+    cases+=("discCyclicIso interIsoFoam 1.9 2_2_1 4 alpha.water phi")
 fi
 
 # Euler-Euler cases: the laminar bubbleColumn tutorials of
@@ -867,7 +931,7 @@ cases+=("movingChannelCyclicVelocityP pimpleFoam 0.02 3_2_1 6 U p phi meshPhi ce
 # the cells next to the processor faces (its displacement solve reports a
 # "solution singularity" there, from the 1/SMALL wall diffusivity), while
 # VelaCFD's serial run matches OpenFOAM's serial run exactly.
-serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST channelCyclic ductCyclicKOmegaSST pipeCyclicAMIRefined pipeCyclicRotational movingChannel_inverseDistance "
+serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST channelCyclic ductCyclicKOmegaSST pipeCyclicAMIRefined pipeCyclicRotational movingChannel_inverseDistance simpleRotorOverset4 "
 # Next to a cyclicAMI, OpenFOAM v1912's wall distance moves wall points by
 # the face centres, which is wrong unless faces match one to one (see
 # docs/solvers.md); VelaCFD's differs on purpose, so the k-omega SST AMI pipe
@@ -890,7 +954,7 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # wave visits them, which a processor boundary changes (OpenFOAM's damBreakLTS
 # on 4 processors differs from its serial run by 8e-3 in alpha after 30
 # steps).
-decompRef=" aachenBombSpray mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS "
+decompRef=" discCyclicIso aachenBombSpray mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
@@ -905,7 +969,7 @@ meshIfNeeded() { [ -f "$1/constant/polyMesh/owner" ] || (cd "$1" && blockMesh > 
 decomposed() {  # src dst decomposition n
     newCase "$1" "$2"
     meshIfNeeded "$2"
-    decompDict "$2" "$4" "${3//_/ }"
+    decompDict "$2" "$4" "${3//_/ }" "${decompMethod[$(basename "$1")]:-}"
     (cd "$2" && decomposePar -force > log.decomposePar 2>&1) || { echo "decomposePar failed in $2"; exit 1; }
 }
 reconstruct() { (cd "$1" && reconstructPar -latestTime > log.reconstructPar 2>&1); }
@@ -1009,7 +1073,10 @@ for entry in "${cases[@]}"; do
         fail=1
     fi
     # Must-fail control.
-    if [ "$ofSolver" = interFoam ]; then
+    if [ "$name" = discCyclicIso ]; then  # frozen flow: the velocity + 0.1%
+        for r in "$vc"/processor*; do sed -i 's/uniform (-0.2 0 -0.05);/uniform (-0.2002 0 -0.05005);/' "$r/0/U"; done
+        grep -q -- "-0.2002" "$vc/processor0/0/U" || { echo "  control edit failed"; fail=1; }
+    elif [ "$ofSolver" = interFoam ]; then
         python3 "$HERE/../multiphase/perturb_phase.py" "$vc" water nu 1.001 > /dev/null
     elif [ -f "$vc/constant/sprayCloudProperties" ]; then  # spray: parcel T0 + 0.1%
         sed -i 's/^\( *T0  *\)320;/\1320.32;/' "$vc/constant/sprayCloudProperties"
