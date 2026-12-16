@@ -1,0 +1,1 @@
+- adjointOptimisationFoam: the `Bezier` and `BezierFI` sensitivity types (Bezier parameterisation from `optimisationDict/Bezier` and the `dxidXj_<i>` point fields; `BezierFI` with its dx/db Laplace solves), written to `optimisation/<type>Derivatives` as OpenFOAM v1912 writes them.

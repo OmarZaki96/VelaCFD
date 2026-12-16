@@ -727,12 +727,14 @@ void AdjointOptimisationSolver::readSensitivitySpec(const io::Dictionary& d, con
     s.patches = selectPatches(*ctx_, patchNames, "sensitivities");
     // The surface part: the dictionary itself (surfacePoints) or its
     // surfaceSensitivities (volumetricBSplines).
-    const bool si = s.type == "volumetricBSplines";
-    const bool fi = s.type == "volumetricBSplinesFI";
+    const bool bezier = s.type == "Bezier" || s.type == "BezierFI";
+    const bool si = s.type == "volumetricBSplines" || s.type == "Bezier";
+    const bool fi = s.type == "volumetricBSplinesFI" || s.type == "BezierFI";
     if (s.type != "surfacePoints" && !si && !fi)
         io::refuse("sensitivities " + s.type,
                    "sensitivities of type " + s.type +
-                       " (surfacePoints, volumetricBSplines, volumetricBSplinesFI and multiple are supported)");
+                       " (surfacePoints, volumetricBSplines, volumetricBSplinesFI, Bezier, BezierFI and multiple are"
+                       " supported)");
     const io::Dictionary* sd = &d;
     if (si) {
         if (const io::Dictionary* sub = d.findDict("surfaceSensitivities")) sd = sub;
@@ -772,9 +774,50 @@ void AdjointOptimisationSolver::readSensitivitySpec(const io::Dictionary& d, con
         if (s.cpObjective) s.includeObjective = false;
         if (s.includeObjective)
             io::refuse("includeObjectiveContribution",
-                       "volumetricBSplines with the objective terms in surfaceSensitivities only");
+                       s.type + " with the objective terms in surfaceSensitivities only");
     }
-    if (si || fi) readVolBSplines();
+    if (s.type == "BezierFI") {
+        if (const io::Dictionary* dd = d.findDict("dxdbSolver")) {
+            s.dxdbIters = dd->getOrDefault<label>("iters", 1000);
+            s.dxdbTolerance = dd->getOrDefault<scalar>("tolerance", 1e-7);
+        }
+    }
+    if (bezier)
+        readBezier();
+    else if (si || fi)
+        readVolBSplines();
+}
+
+// Bezier: nBezier, the confined directions and the dxidXj_<i> point tensor
+// fields of the start time (read once).
+void AdjointOptimisationSolver::readBezier() {
+    if (nBezier_ > 0) return;
+    const io::Dictionary& bd = optDict_.subDict("Bezier");
+    nBezier_ = bd.get<label>("nBezier");
+    bezierConfine_.assign(3, {});
+    const char* keys[3] = {"confineXmovement", "confineYmovement", "confineZmovement"};
+    for (int dir = 0; dir < 3; ++dir) {
+        const std::vector<bool> c = bd.get<std::vector<bool>>(keys[dir]);
+        if (static_cast<label>(c.size()) != nBezier_)
+            throw std::runtime_error("Bezier: confineMovement lists sizes are incompatible with nBezier " +
+                                     std::to_string(nBezier_));
+        bezierConfine_[dir].assign(c.begin(), c.end());
+    }
+    const std::size_t np = static_cast<std::size_t>(polyMesh_->nPoints());
+    dxidXj_.assign(static_cast<std::size_t>(nBezier_), {});
+    for (label cp = 0; cp < nBezier_; ++cp) {
+        const std::string f = case_.dataDir() + "/" + startTimeName_ + "/dxidXj_" + std::to_string(cp);
+        const bool plain = std::filesystem::exists(f);
+        if (!plain && !std::filesystem::exists(f + ".gz"))
+            throw std::runtime_error("Bezier: cannot find " + f);
+        const io::FieldData fd = io::readField(plain ? f : f + ".gz");
+        const std::vector<double> v = fd.internalValues(np);
+        if (v.size() != 9 * np) throw std::runtime_error("Bezier: " + f + " is not a point tensor field");
+        auto& t = dxidXj_[static_cast<std::size_t>(cp)];
+        t.resize(np);
+        for (std::size_t i = 0; i < np; ++i)
+            for (int k = 0; k < 9; ++k) t[i][k] = static_cast<scalar>(v[9 * i + k]);
+    }
 }
 
 // volBSplinesBase: the morphing boxes of constant/dynamicMeshDict
@@ -2848,6 +2891,189 @@ void AdjointOptimisationSolver::computeSensitivities() {
         if (multipleSens_) later.emplace_back(dir + sp.name + adjointName_ + time_->timeName(), content);
     };
 
+    // Bezier (sensitivityBezier, sensitivityBezierFI): dx/db of the
+    // control points comes from the dxidXj_<i> point fields; the design
+    // variables are cp + dir*nBezier.
+    const auto bezierFaceDerivatives = [&](label f, const auto& pointDeriv, Tensor& dCf, Tensor& dSf, Tensor& dnf) {
+        const label* fv = pmesh.face(f);
+        const label n = pmesh.faceSize(f);
+        std::vector<Vec3> pts(n);
+        std::vector<Tensor> pd(n);
+        for (label k = 0; k < n; ++k) {
+            pts[k] = pmesh.points[fv[k]];
+            pd[k] = pointDeriv(fv[k]);
+        }
+        adjoint::faceCentreAndAreaDerivatives(pts, pd, dCf, dSf, dnf);
+    };
+    const auto comp = [](const Vec3& v, int d) { return d == 0 ? v.x : d == 1 ? v.y : v.z; };
+    const auto vsum = [](Vec3 v) {
+        parallel::sum(&v.x, 3);
+        return v;
+    };
+    const auto ddotT = [](const Tensor& A, const Tensor& B) {
+        scalar r = 0;
+        for (int k = 0; k < 9; ++k) r += A[k] * B[k];
+        return r;
+    };
+    const auto bezierSensitivities = [&](const SensitivitySpec& sp,
+                                         std::vector<std::pair<std::string, std::string>>& later) {
+        const bool fi = sp.type == "BezierFI";
+        const label nB = nBezier_, nDV = 3 * nB;
+        const auto confined = [&](label iDV) { return bezierConfine_[iDV / nB][iDV % nB] != 0; };
+        std::vector<scalar> total(nDV, 0), flow(nDV, 0), dSdb(nDV, 0), dndb(nDV, 0), dxdb(nDV, 0), dVdb(nDV, 0),
+            dist(nDV, 0);
+        if (!fi) {
+            const std::vector<Vec3> faceSens = surfaceFaceSens(sp);
+            for (label cp = 0; cp < nB; ++cp) {
+                const std::vector<Tensor>& T = dxidXj_[cp];
+                const auto pointDeriv = [&](label p) { return T[p]; };
+                Vec3 fl{}, sS{}, sn{}, sx{};
+                for (label pi : sp.patches) {
+                    Vec3 pf{}, pS{}, px{};
+                    for (label i = 0; i < patches[pi].size; ++i) {
+                        const label f = patches[pi].start + i, b = f - nIF;
+                        Tensor dCf, dSf, dnf;
+                        bezierFaceDerivatives(f, pointDeriv, dCf, dSf, dnf);
+                        pf += dot(faceSens[b], dCf);
+                        if (sp.cpObjective) {
+                            pS += dot(dSfdbMultCP[b], dSf);
+                            px += dot(dxdbDirectMultCP[b], dCf);
+                        }
+                    }
+                    fl += vsum(pf);
+                    if (sp.cpObjective) {
+                        sS += vsum(pS);
+                        sx += vsum(px);
+                    }
+                }
+                const Vec3 sens = fl + sS + sn + sx;
+                for (int dir = 0; dir < 3; ++dir) {
+                    const label iDV = cp + dir * nB;
+                    if (confined(iDV)) continue;
+                    total[iDV] = comp(sens, dir);
+                    flow[iDV] = comp(fl, dir);
+                    dSdb[iDV] = comp(sS, dir);
+                    dndb[iDV] = comp(sn, dir);
+                    dxdb[iDV] = comp(sx, dir);
+                }
+            }
+        } else {
+            std::vector<Tensor> distanceFI;
+            if (sp.includeDistance) {
+                solveEikonal(sp);
+                distanceFI = eikonalFISensitivityTerm();
+            }
+            const fv::GradScheme gs = schemes_.grad("grad(dxdb)");
+            for (label iDV = 0; iDV < nDV; ++iDV) {
+                if (confined(iDV)) continue;
+                const label cp = iDV % nB, dir = iDV / nB;
+                // Row dir of dxidXj as the derivative vector (the vector
+                // overloads of Bezier::dxdbFace and dndbBasedSensitivities).
+                const std::vector<Tensor>& T = dxidXj_[cp];
+                const auto faceDerivs = [&](label f, Vec3& dCf, Vec3& dSf, Vec3& dnf) {
+                    const label* fv = pmesh.face(f);
+                    const label n = pmesh.faceSize(f);
+                    std::vector<Vec3> pts(n), pd(n);
+                    for (label k = 0; k < n; ++k) {
+                        pts[k] = pmesh.points[fv[k]];
+                        const Tensor& t = T[fv[k]];
+                        pd[k] = Vec3{t[3 * dir], t[3 * dir + 1], t[3 * dir + 2]};
+                    }
+                    adjoint::faceCentreAndAreaDerivatives(pts, pd, dCf, dSf, dnf);
+                };
+                // dx/db in the domain: laplacian(m) = 0, m = dx/db on the
+                // sensitivity patches and zero on the other patches.
+                fv::volVectorField mF(ctx, "m", Vec3{}, "fixedValue");
+                mem::synchronize();
+                for (label pi : sp.patches) {
+                    // operator== on the fixed-value patch.
+                    auto* mp = dynamic_cast<fv::MixedPatchField<Vec3>*>(&mF.patchField(pi));
+                    for (label i = 0; i < patches[pi].size; ++i) {
+                        const label f = patches[pi].start + i;
+                        Vec3 dCf, dSf, dnf;
+                        faceDerivs(f, dCf, dSf, dnf);
+                        mF.boundary().data()[f - nIF] = dCf;
+                        if (mp) mp->refValue().data()[i] = dCf;
+                    }
+                }
+                mF.updateGhosts();
+                for (label iter = 0; iter < sp.dxdbIters; ++iter) {
+                    log_ << "Mesh Movement Propagation(direction, CP), (" << dir << ", " << cp
+                         << "), Iteration : " << iter << "\n";
+                    fv::fvVectorMatrix mEqn = fv::fvm::laplacian(scalar(1), mF, schemes_.laplacian("laplacian(m)"),
+                                                                 schemes_.grad("grad(m)"));
+                    const auto perf = mEqn.solve(linearSolver("m"));
+                    logSolve(perf, false);
+                    scalar r2 = 0;
+                    for (const auto& sperf : perf) r2 += sperf.initialResidual * sperf.initialResidual;
+                    const scalar residual = std::sqrt(r2);
+                    mem::synchronize();
+                    scalar mx = 0;
+                    for (label c = 0; c < nc; ++c) mx = std::max(mx, mag(mF.internal().data()[c]));
+                    mx = parallel::max(mx);
+                    log_ << "Max dxdb " << num(mx) << "\n";
+                    logExecutionTime();
+                    if (residual < sp.dxdbTolerance) {
+                        log_ << "\n***Reached dxdb convergence limit, iteration " << iter << "***\n\n";
+                        break;
+                    }
+                }
+                const auto g = fv::fvc::grad(mF, gs);
+                mem::synchronize();
+                const Tensor* G = g.internal().data();
+                const Tensor* M = ft.internal().data();
+                scalar sf = 0, sd = 0;
+                for (label c = 0; c < nc; ++c) {
+                    sf += ddotT(G[c], M[c]) * m.V[c];
+                    if (!distanceFI.empty()) sd += ddotT(transpose(distanceFI[c]), G[c]) * m.V[c];
+                }
+                flow[iDV] = parallel::sum(sf);
+                for (label pi : sp.patches) {
+                    scalar pS = 0, px = 0;
+                    for (label i = 0; i < patches[pi].size; ++i) {
+                        const label f = patches[pi].start + i, b = f - nIF;
+                        Vec3 dCf, dSf, dnf;
+                        faceDerivs(f, dCf, dSf, dnf);
+                        pS += dot(dSfdbMultCP[b], dSf);
+                        px += dot(dxdbDirectMultCP[b], dCf);
+                    }
+                    dSdb[iDV] += parallel::sum(pS);
+                    dxdb[iDV] += parallel::sum(px);
+                }
+                // dVdb: the objectives' div(dx/db) multipliers are zero.
+                if (sp.includeDistance) dist[iDV] = parallel::sum(sd);
+            }
+            for (label iDV = 0; iDV < nDV; ++iDV)
+                total[iDV] = flow[iDV] + dSdb[iDV] + dndb[iDV] + dxdb[iDV] + dVdb[iDV] + dist[iDV] + scalar(0);
+        }
+        // sensitivityBezier(FI)::write: one row per free design variable.
+        const int widthDV = std::max(static_cast<int>(std::to_string(fi ? nDV : nB).size()), 3);
+        const int width = logPrecision() + 7;
+        std::vector<std::string> names{"total", "flow", "dSdb", "dndb", "dxdbDirect"};
+        std::vector<const std::vector<scalar>*> cols{&total, &flow, &dSdb, &dndb, &dxdb};
+        if (fi) {
+            names.insert(names.end(), {"dVdb", "distance"});
+            cols.insert(cols.end(), {&dVdb, &dist});
+        }
+        std::ostringstream o;
+        o << std::setw(widthDV) << "#dv";
+        for (const std::string& n : names) o << " " << std::setw(width) << n;
+        o << "\n";
+        label lastActive = -1;
+        for (label iDV = 0; iDV < nDV; ++iDV) {
+            if (confined(iDV)) continue;
+            if (iDV != lastActive + 1) o << "\n";
+            lastActive = iDV;
+            o << std::setw(widthDV) << iDV;
+            for (const auto* c : cols) o << " " << std::setw(width) << num((*c)[iDV]);
+            o << "\n";
+        }
+        const std::string dirName = case_.dir() + "/optimisation/" + sp.type + "Derivatives/";
+        log_ << "Writing control point sensitivities to file\n";
+        derivativeFiles_.emplace_back(dirName + sp.type + adjointName_ + time_->timeName(), o.str());
+        if (multipleSens_) later.emplace_back(dirName + sp.name + adjointName_ + time_->timeName(), o.str());
+    };
+
     derivativeFiles_.clear();
     std::vector<std::pair<std::string, std::string>> laterFiles;
     for (const SensitivitySpec& sp : sensSpecs_) {
@@ -2908,6 +3134,10 @@ void AdjointOptimisationSolver::computeSensitivities() {
                 }
             }
             pointSensSuffix_ = adjointName_ + (sp.includeMeshMovement ? "ESI" : "SI");
+            continue;
+        }
+        if (sp.type == "Bezier" || sp.type == "BezierFI") {
+            bezierSensitivities(sp, laterFiles);
             continue;
         }
         // Volumetric B-splines: control-point sensitivities.
@@ -3009,15 +3239,15 @@ const fv::volScalarField* AdjointOptimisationSolver::findExtraScalarField(const 
 }
 
 void AdjointOptimisationSolver::writeExtraFiles(const std::string& timeDir) const {
-    if (!parallel::master() || (pointSensNormal_.empty() && boxes_.empty())) return;
+    if (!parallel::master() || (pointSensNormal_.empty() && boxes_.empty() && dxidXj_.empty())) return;
     const io::WriteOptions o = case_.control().writeOptions();
     // sensitivitySurfacePoints writes point fields with the values in the
     // internal field and calculated (empty) boundaries.
     auto writePointField = [&](const std::string& name, const std::vector<double>& v, int nc) {
-        const bool vec = nc == 3;
-        std::string out = io::fileHeader(vec ? "pointVectorField" : "pointScalarField", time_->timeName(), name, o);
-        out += std::string("dimensions      [0 0 0 0 0 0 0];\n\n\ninternalField   nonuniform List<") +
-               (vec ? "vector" : "scalar") + "> \n";
+        const char* cls = nc == 9 ? "pointTensorField" : nc == 3 ? "pointVectorField" : "pointScalarField";
+        const char* elem = nc == 9 ? "tensor" : nc == 3 ? "vector" : "scalar";
+        std::string out = io::fileHeader(cls, time_->timeName(), name, o);
+        out += std::string("dimensions      [0 0 0 0 0 0 0];\n\n\ninternalField   nonuniform List<") + elem + "> \n";
         io::appendScalarList(out, v.data(), v.size() / static_cast<std::size_t>(nc), nc, o);
         out += ";\n\nboundaryField\n{\n";
         for (const auto& p : ctx_->patches()) {
@@ -3042,6 +3272,15 @@ void AdjointOptimisationSolver::writeExtraFiles(const std::string& timeDir) cons
         std::vector<Vec3> pc = box.parametricCoordinates();
         writePointField("parametricCoordinates" + box.name(), flatten(pc), 3);
     }
+    // The Bezier dxidXj_<i> point fields (AUTO_WRITE), unchanged.
+    if (timeDir != case_.dataDir() + "/" + startTimeName_)
+        for (std::size_t cp = 0; cp < dxidXj_.size(); ++cp) {
+            std::vector<double> v;
+            v.reserve(9 * dxidXj_[cp].size());
+            for (const Tensor& t : dxidXj_[cp])
+                for (int k = 0; k < 9; ++k) v.push_back(t[k]);
+            writePointField("dxidXj_" + std::to_string(cp), v, 9);
+        }
     if (pointSensNormal_.empty()) return;
     writePointField("pointSensNormal" + pointSensSuffix_,
                     std::vector<double>(pointSensNormal_.begin(), pointSensNormal_.end()), 1);

@@ -113,11 +113,20 @@ private:
         scalar meshMovementTolerance = 1e-6, eikonalTolerance = 1e-6, eikonalEpsilon = 0.1;
         // The objective terms of the parameterised types (SIBase/FIBase).
         bool cpObjective = true;
+        // BezierFI: the Laplace solves of dx/db (dxdbSolver).
+        label dxdbIters = 1000;
+        scalar dxdbTolerance = 1e-7;
     };
     std::vector<SensitivitySpec> sensSpecs_;
     bool multipleSens_ = false;
     // Volumetric B-splines morphing boxes (dynamicMeshDict).
     std::vector<adjoint::VolBSplinesBox> boxes_;
+    // Bezier parameterisation (optimisationDict/Bezier): dx/db of every
+    // control point at the mesh points (dxidXj_<i> point fields), and the
+    // confined directions per control point.
+    label nBezier_ = 0;
+    std::vector<std::vector<Tensor>> dxidXj_;
+    std::vector<std::vector<char>> bezierConfine_;  // [dir][cp]
     bool includeMeshMovement_ = false;                     // some sensitivity solves the adjoint mesh movement
     std::vector<label> sensPatches_;                       // the patches of the sensitivity being computed
     std::vector<scalar> pointSensNormal_;                  // per mesh point (written when set)
@@ -269,6 +278,7 @@ private:
     void readSensitivitySpec(const io::Dictionary& d, const std::string& name,
                              const std::vector<std::string>& parentPatches, SensitivitySpec& s);
     void readVolBSplines();
+    void readBezier();
     // Control-point sensitivities of a parameterised type into
     // derivativeFiles_ (written as the given base names).
     std::string volBSplinesDerivativeFile(const std::vector<std::vector<Vec3>>& columns,

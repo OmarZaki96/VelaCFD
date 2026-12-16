@@ -206,7 +206,9 @@ done
 #  - sbend primalAdjointFullSetup: PtLosses, walls resolved (no wall
 #    functions), the volumetric B-splines sensitivities (volumetricBSplinesFI,
 #    and volumetricBSplines with and without the adjoint mesh movement, all
-#    with the distance terms) of the morphing box of dynamicMeshDict;
+#    with the distance terms) of the morphing box of dynamicMeshDict, and
+#    the Bezier sensitivities (BezierFI with its dx/db Laplace solves, and
+#    Bezier with and without the adjoint mesh movement);
 #  - naca0012 liftFullSetup: the force objective with
 #    nutUSpaldingWallFunction walls (the adjoint wall-function terms) and
 #    writeAllSurfaceFiles (point sensitivity vectors as well).
@@ -222,29 +224,12 @@ turbulent() {  # <name> <tutorial dir> <mesh> <suffix> <objective file prefix>
     edit "$tb/system/fvSolution" "re.sub(r'relTol\s+[^;]*;', 'relTol 0;', re.sub(r'tolerance\s+[^;]*;', 'tolerance 1e-14;', s)).replace('PBiCGStab;', 'PBiCGStab; maxIter 5000;').replace('PCG;', 'PCG; maxIter 5000;')"
     edit "$tb/system/optimisationDict" "s.replace('nIters 3000;', 'nIters 40;')"
     edit "$tb/system/controlDict" "re.sub(r'writeCompression\s+[^;]*;', 'writeCompression off;', re.sub(r'writeInterval\s+[^;]*;', 'writeInterval 100000;', s))"
-    # The Bezier parameterisation is not supported: drop its sensitivity
-    # types and its dictionary.
-    python3 - "$tb/system/optimisationDict" <<'PY'
-import re, sys
-p = sys.argv[1]
-s = open(p).read()
-def block_end(s, i):
-    j = s.index("{", i)
-    depth = 0
-    for k in range(j, len(s)):
-        if s[k] == "{":
-            depth += 1
-        elif s[k] == "}":
-            depth -= 1
-            if depth == 0:
-                return k + 1
-while True:
-    m = re.search(r"\n\s*(FIBezier|ESIBezier|SIBezier|Bezier)\s*\n\s*\{", s)
-    if not m:
-        break
-    s = s[:m.start()] + s[block_end(s, m.start() + 1):]
-open(p, "w").write(s)
-PY
+    # The Bezier parameterisation (sensitivity types Bezier and BezierFI):
+    # its dxidXj_<i> point fields.
+    if grep -q Bezier "$tb/system/optimisationDict"; then
+        cp "$TUT/resources/param/$mesh"/* "$tb/0/"
+        chmod -R u+w "$tb/0"
+    fi
     for d in "$tof" "$tvela"; do rm -rf "$d"; cp -r "$tb" "$d"; done
     runOF "$tof"
     runVela "$tvela"
@@ -253,7 +238,7 @@ PY
     echo "-- $name: fields and sensitivities at $T"
     [ -n "$suf" ] && extra="pointSensNormal$suf $extra"
     $FIELDS "$tof/$T" "$tvela/$T" $RTOL U p phi nut nuTilda Ua pa phia nuaTilda da ma $extra || fail=1
-    if [ -d "$tof/optimisation/volumetricBSplinesDerivatives" ] || [ -d "$tof/optimisation/volumetricBSplinesFIDerivatives" ]; then
+    if ls -d "$tof"/optimisation/*Derivatives > /dev/null 2>&1; then
         echo "-- $name: morphing box (parametric coordinates, control points) and control-point sensitivities"
         $FIELDS "$tof/0" "$tvela/0" 0 parametricCoordinatesduct || fail=1
         $FIELDS "$tof/$T" "$tvela/$T" 0 parametricCoordinatesduct || fail=1
