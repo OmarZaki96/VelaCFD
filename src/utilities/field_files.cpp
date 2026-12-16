@@ -542,6 +542,14 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         d = std::move(out);
     };
     const std::string& t = pd.type;
+    if (t == "extrapolatedCalculated") {
+        // Its constructor evaluates: the patch internal values.
+        io::Dictionary out;
+        out.setText("type", t);
+        d = std::move(out);
+        setValue(pi);
+        return;
+    }
     // Types that write a fixed list of entries (probed): `keep` writes the
     // entry when present, `func1` a Function1 in its "constant X" form,
     // `ifDiff` only when it differs from the default, `always` with its
@@ -1002,6 +1010,7 @@ const std::set<std::string>& finiteVolumeTypes() {
                                             "calculated",
                                             "codedFixedValue",
                                             "codedMixed",
+                                            "extrapolatedCalculated",
                                             "cyclic",
                                             "cyclicACMI",
                                             "cyclicAMI",
@@ -1222,7 +1231,7 @@ std::vector<double> patchValueOnRead(const io::FieldData& f, std::size_t q, cons
         const std::vector<double> g = io::readPatchEntry(pd.dict, key, nc, size);
         return std::all_of(g.begin(), g.end(), [](double x) { return x == 0; });
     };
-    if (t == "zeroGradient") {
+    if (t == "zeroGradient" || t == "extrapolatedCalculated") {
         return pi;
     } else if (t == "noSlip") {
         return std::vector<double>(size * static_cast<std::size_t>(nc), 0.0);

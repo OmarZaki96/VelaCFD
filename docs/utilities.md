@@ -300,6 +300,26 @@ groups). Validated by `tests/utilities/foundation_par_forms_validation.sh`
 reconstructPar options on an ASCII and a binary case, every file and log
 identical to OpenFOAM 13's (stored), with a must-fail control.
 
+Regions: `-region <name>` works on `constant/<name>/polyMesh` and
+`<time>/<name>`; `-allRegions` takes the regions of `controlDict`'s
+`regionSolvers` in order and prints OpenFOAM 13's combined log (the header
+once, every region's mesh, then per time every region's fields, each region
+line prefixed by the region name padded to the longest name plus one, the
+other lines by as many spaces). With reconstructPar, `-latestTime` and
+`-time` drop `0/` unless `-withZero`, as OpenFOAM 13's time selector does
+(so a case with only `0/` reconstructs `constant`). `extrapolatedCalculated`
+patches take their cells' values on read (their constructor evaluates).
+Refused with regions: `-copyZero`, `-cellProc`, `-noFields` with
+`-allRegions`, uniform directories, reconstructPar `-newTimes` and `-rm`
+with `-allRegions`, and a missing complete region mesh (OpenFOAM 13
+reconstructs it). Gate `foundationParRegions`
+(`tests/utilities/foundation_par_regions_validation.sh`): a fluid and a
+solid region, decomposePar -allRegions, reconstructPar -allRegions (also
+with -latestTime) and decomposePar -region, every file and log identical to
+OpenFOAM 13's. The OpenFOAM 13 tutorials heatedDuct, wallBoiling and
+rivuletPanel give identical decomposePar/reconstructPar runs, except those
+decomposed with scotch.
+
 ## redistributePar
 
 ```
