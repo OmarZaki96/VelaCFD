@@ -25,7 +25,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela createZones` | createZones (OpenFOAM 13) | done (the generators the tutorials use) |
 | `vela mergeOrSplitBaffles` | mergeOrSplitBaffles | done (merge, `-detectOnly`, `-split`) |
 | `vela splitBaffles` | splitBaffles (OpenFOAM 13) | done |
-| `vela createNonConformalCouples` | createNonConformalCouples (OpenFOAM 13) | done (cyclic couples, rotational and translational too, and mapped walls between regions; not `-fields`, patches touching cyclics) |
+| `vela createNonConformalCouples` | createNonConformalCouples (OpenFOAM 13) | done (cyclic couples, rotational and translational too, mapped walls between regions, `-fields`; not patches touching cyclics) |
 | `vela zeroDimensionalMesh` | zeroDimensionalMesh (OpenFOAM 13) | done |
 | `vela setWaves` | setWaves (OpenFOAM 13) | done (Airy, Stokes2, Stokes5, solitary waves) |
 | `vela snappyHexMeshConfig` | snappyHexMeshConfig (OpenFOAM 13) | done (VTK surfaces refused) |
@@ -1378,7 +1378,7 @@ give identical meshes and logs.
 ## createNonConformalCouples
 
 ```bash
-vela createNonConformalCouples [-case <dir>] [-region <name>] [-noOverwrite] [-dict <file>] [<patch1> <patch2>]
+vela createNonConformalCouples [-case <dir>] [-region <name>] [-noOverwrite] [-fields] [-dict <file>] [<patch1> <patch2>]
 ```
 
 OpenFOAM 13's createNonConformalCouples: for each couple a pair of
@@ -1410,20 +1410,29 @@ stitched mesh's non-conformal faces are stored in
   the arithmetic follows OpenFOAM 13's order.
 - The whole mesh is written back (compact `nPoints:` note, points with at
   least 10 digits), where it was read (default) or with `-noOverwrite` to
-  startTime + deltaT. Fields are not touched.
+  startTime + deltaT.
+- With `-fields` (or `fields yes` in the dictionary) the volume fields of
+  the start time are listed as OpenFOAM 13 reads them and written back in
+  OpenFOAM 13's form (Function1 entries as dictionaries, values at the
+  mesh's precision): the new patches get `nonConformalCyclic` and
+  `nonConformalError`, or a side's `patchFields` entry (fanPressureJump:
+  the jump and its jumpTable or fanCurve on the owner side only). Without
+  it fields are not touched.
 
-Not supported: `-fields` (or `fields yes`, the non-conformal patch
-conditions), transformed mapped walls, `-parallel`, original patches that touch a cyclic patch (OpenFOAM 13
+Not supported: `-fields` with mapped walls or several regions, patch
+fields other than fanPressureJump in `patchFields`, surface and point
+fields, transformed mapped walls, `-parallel`, original patches that touch a cyclic patch (OpenFOAM 13
 synchronises the boundary edges across it; the impeller tutorial), angles
 with units, a projected volume fraction over 0.3 (OpenFOAM 13 warns).
 
 ### Validation
 
 `tests/utilities/create_non_conformal_couples13_validation.sh` (gate
-`createNonConformalCouples13`) builds five synthetic cases with blockMesh
+`createNonConformalCouples13`) builds six synthetic cases with blockMesh
 (a curved 3-D interface with uncovered parts, a 2-D binary case with
 `-noOverwrite`, two couples from a dictionary along a split interface, a
-30 degree sector with a plain and a rotational couple, three region
+30 degree sector with a plain and a rotational couple, `fields yes` with
+a fanPressureJump couple and a uniformTotalPressure table, three region
 meshes with a cyclic couple and mapped walls) and compares the
 mesh files, polyFaces and the log (cut at the intersection's cpu time)
 with stored OpenFOAM 13 output; a must-fail control shifts one side of
@@ -1431,7 +1440,8 @@ the curved interface. The OpenFOAM 13 tutorials mixerVessel2D
 (incompressibleFluid and multiphaseEuler), oscillatingInlet, ballValve
 (incompressibleFluid and compressibleVoF), rotatingCube,
 mixerVesselHorizontal2D, mixerVesselHorizontal2DParticles,
-annularThermalMixer and notchedRoller (three regions) give identical meshes, polyFaces and logs.
+annularThermalMixer, notchedRoller (three regions) and TJunctionFan
+(`fields yes`) give identical meshes, polyFaces and logs.
 
 ## surfaceConvert
 

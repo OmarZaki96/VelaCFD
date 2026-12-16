@@ -6,7 +6,7 @@
 // regions, nonConformalMappedWall) pair and the nonConformalError patches
 // for each couple, intersects the original patches (non_conformal13.cpp),
 // stitches each region's mesh to check it and writes the boundaries and
-// the polyFaces of the non-conformal patches.
+// the polyFaces of the non-conformal patches (and, with -fields, the fields).
 #include "vela/utilities/create_non_conformal_couples.hpp"
 
 #include <algorithm>
@@ -111,6 +111,8 @@ Stats stats(const std::vector<double>& v) {
 struct CoupleSpec {
     std::array<std::string, 2> regions, patches, names;
     bool mapped = false;  // nonConformalMappedWall
+    // Per side: the patch fields of the new patch (fields only).
+    std::array<io::Dictionary, 2> patchFields;
     std::string moveUpdate = "always";
     // cyclicTransform: none, rotational (axis normalised, angle in radians)
     // or translational.
@@ -199,16 +201,11 @@ std::array<std::string, 2> wordPair(const io::Dictionary& d, const std::string& 
 
 // createNonConformalCouplesDict: the nonConformalCouples sub-dictionary
 // (or the top level), one couple per dictionary entry, in order. Refuses
-// what is not ported: fields, transformed mapped walls, per-patch
-// settings beyond moveUpdate.
+// what is not ported: transformed mapped walls, per-patch settings beyond
+// moveUpdate. `fields`: the dictionary's fields switch.
 std::vector<CoupleSpec> readCoupleSpecs(const io::Dictionary& top, const std::string& path,
-                                        const std::string& regionName) {
-    if (const io::Entry* e = top.findEntry("fields"); e && e->isStream()) {
-        const io::TokenList& t = e->stream();
-        if (t.size() != 1 || !(t[0].isWord("no") || t[0].isWord("false") || t[0].isWord("off") || t[0].isWord("n") ||
-                               t[0].isWord("none") || (t[0].isLabel() && t[0].labelValue == 0)))
-            io::refuse(kTool, path + ": fields (the non-conformal patch conditions are not written yet)");
-    }
+                                        const std::string& regionName, bool& fields) {
+    fields = top.getOrDefault<bool>("fields", false);
     const io::Dictionary& couples = top.isDict("nonConformalCouples") ? *top.findDict("nonConformalCouples") : top;
     std::vector<CoupleSpec> specs;
     for (const io::Entry* e : couples.entries()) {
@@ -250,13 +247,14 @@ std::vector<CoupleSpec> readCoupleSpecs(const io::Dictionary& top, const std::st
                 const io::Dictionary* sd = d.findDict(side == 0 ? "owner" : "neighbour");
                 if (!sd)
                     throw std::runtime_error(where + ": no " + (side == 0 ? "owner" : "neighbour") + " dictionary");
-                // (patchFields only apply with fields, refused above)
                 for (const std::string& k : sd->keys())
                     if (k != "patch" && k != "name" && k != "region" && k != "patchFields")
                         io::refuse(kTool, where + ": the " + k + " entry of a couple side");
                 c.regions[static_cast<std::size_t>(side)] =
                     sd->found("region") ? wordOf(*sd, "region", where) : regionName;
                 c.patches[static_cast<std::size_t>(side)] = wordOf(*sd, "patch", where);
+                if (const io::Dictionary* pf = sd->findDict("patchFields"))
+                    c.patchFields[static_cast<std::size_t>(side)] = *pf;
             }
             for (int side = 0; side < 2; ++side) {
                 const io::Dictionary* sd = d.findDict(side == 0 ? "owner" : "neighbour");
@@ -613,11 +611,45 @@ void stitch(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<
     if (sp.max > 0.3) io::refuse(kTool, "the projected volume fraction warning");
 }
 
+// A patchFields entry of a nonConformalCyclic patch as OpenFOAM 13 writes
+// it (the patch has `size` stitched faces): fanPressureJump only.
+io::PatchFieldData ncPatchField(const io::Dictionary& d, const std::string& patch, int nc, std::size_t size, bool owner,
+                                const io::WriteOptions& wo, const std::string& where) {
+    io::PatchFieldData pd;
+    pd.name = patch;
+    pd.type = wordOf(d, "type", where);
+    if (pd.type != "fanPressureJump" || nc != 1) io::refuse(kTool, where + ": patch field type " + pd.type);
+    for (const std::string& k : d.keys())
+        if (k != "type" && k != "patchType" && k != "jump" && k != "value" && k != "jumpTable" && k != "fanCurve" &&
+            k != "phi" && k != "rho" && k != "reverse")
+            io::refuse(kTool, where + ": the " + k + " entry of fanPressureJump");
+    pd.dict.setText("type", pd.type);
+    if (d.found("patchType")) pd.dict.setText("patchType", wordOf(d, "patchType", where));
+    if (!owner) return pd;
+    // fixedJump: the jump field; then phi/rho when not the default, the
+    // jump table (a polynomial), reverse when set.
+    {
+        const io::Entry* e = d.findEntry("jump", false, false);
+        if (!e || !e->isStream()) throw std::runtime_error(where + ": keyword jump is undefined");
+        const io::TokenList& t = e->stream();
+        if (t.size() != 2 || !t[0].isWord("uniform") || !t[1].isNumber())
+            io::refuse(kTool, where + ": a jump other than uniform");
+        pd.dict.setText("jump", size > 0 ? "uniform " + numberText(t[1].number(), wo.precision)
+                                         : std::string("nonuniform List<scalar> 0()"));
+    }
+    for (const char* k : {"phi", "rho"})
+        if (d.found(k) && wordOf(d, k, where) != k) pd.dict.setText(k, wordOf(d, k, where));
+    // fanCurve when given, else jumpTable (OpenFOAM 13 Function1 form).
+    writeFunction1Of13(d, d.found("fanCurve") ? "fanCurve" : "jumpTable", 1, pd.dict, wo, kTool, where);
+    if (d.found("reverse") && d.getOrDefault<bool>("reverse", false)) pd.dict.setText("reverse", "true");
+    return pd;
+}
+
 }  // namespace
 
 int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
     std::string caseDir = ".", region, dictPath;
-    bool overwrite = true;
+    bool overwrite = true, fields = false;
     std::vector<std::string> args;
     // An OpenFOAM 13 utility: its file forms whatever the case looks like.
     io::setFoundationDialect(true);
@@ -631,11 +663,13 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
             } else if (s == "-dict" && i + 1 < argv.size()) {
                 dictPath = argv[++i];
             } else if (s == "-overwrite") {
+            } else if (s == "-fields") {
+                fields = true;
             } else if (s == "-noOverwrite") {
                 overwrite = false;
             } else if (s == "-help" || s == "-h" || s == "--help") {
                 std::cout << "Usage: vela createNonConformalCouples [-case <dir>] [-region <name>] [-noOverwrite]\n"
-                             "       [-dict <file>] [<patch1> <patch2>]\n"
+                             "       [-fields] [-dict <file>] [<patch1> <patch2>]\n"
                              "Create non-conformal cyclic couples between patches, as OpenFOAM 13's\n"
                              "createNonConformalCouples does.\n";
                 return 0;
@@ -674,7 +708,7 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
                                          ? (sp.is_absolute() ? sp : root / sp).string()
                                          : (root / "system" / regionPath / sp).string();
             std::cout << "Reading \"" << shown << "\"\n\n";
-            specs = readCoupleSpecs(io::readDictionary(path), path, regionName);
+            specs = readCoupleSpecs(io::readDictionary(path), path, regionName, fields);
         }
         if (specs.empty()) io::refuse(kTool, "a dictionary without couples");
 
@@ -788,6 +822,34 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
                 rg.pointNormal[ob.meshPoints[q]] = pn[q] / (nc13::mag(pn[q]) + nc13::kVSmall);
         }
 
+        // -fields: the volume fields of the start time, as OpenFOAM 13
+        // lists them while reading (IOobjectList order per class).
+        if (fields) {
+            if (regions.size() != 1) io::refuse(kTool, "fields with couples between regions");
+            for (const NcCouple& c : couples)
+                if (c.mapped) io::refuse(kTool, "fields with nonConformalMappedWall couples");
+            std::cout << "Reading geometric fields\n\n";
+            const fs::path tdir = root / start.name / regions[0]->path;
+            std::error_code ec;
+            if (fs::is_directory(tdir, ec)) {
+                const std::vector<std::string> objects = foamHeadedFiles(tdir);
+                const std::map<std::string, std::string> files = fieldsIn(tdir);
+                for (const auto& [name, cls] : files)
+                    if (kindOf(cls) != FieldKind::vol)
+                        io::refuse(kTool, (tdir / name).string() + ": " + cls + " (only volume fields yet)");
+                bool first = true;
+                for (const char* t : {"Scalar", "Vector", "SphericalTensor", "SymmTensor", "Tensor"}) {
+                    const std::string cls = std::string("vol") + t + "Field";
+                    for (const std::string& n : foamClassFieldOrder(objects, files, cls)) {
+                        std::cout << "Reading " << cls << " " << n << "\n";
+                        if (first) patchGroupWarnings(regions[0]->extras.patches);
+                        first = false;
+                    }
+                }
+            }
+            std::cout << "\n";
+        }
+
         for (const CoupleSpec& c : specs) {
             std::cout << "Adding " << (c.mapped ? "nonConformalMappedWall" : "nonConformalCyclic")
                       << " interfaces between patches: \n    (" << c.patches[0] << ' ' << c.patches[1]
@@ -845,6 +907,20 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
             Region& rg = *regions[ri];
             PolyMesh& mesh = rg.mesh;
             io::MeshExtras& extras = rg.extras;
+            // -fields: the fields as read on the original patches.
+            std::vector<std::pair<std::string, io::FieldData>> fieldList;
+            const std::size_t nOrigPatches = mesh.patches.size();
+            const std::vector<io::PatchInfo> origInfos = extras.patches;
+            if (fields) {
+                std::vector<label> sizes;
+                for (const auto& patch : mesh.patches) sizes.push_back(patch.size);
+                const fs::path tdir = root / start.name / rg.path;
+                std::error_code ec;
+                if (fs::is_directory(tdir, ec))
+                    for (const auto& [file, cls] : fieldsIn(tdir))
+                        fieldList.emplace_back(
+                            file, io::readField((tdir / file).string(), &extras.patches, &sizes, mesh.nCells));
+            }
             // The new patches: the couples' sides, then the error patches,
             // all empty.
             const label nF = mesh.nFaces();
@@ -972,6 +1048,57 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
             text += "}\n" + io::fileFooter();
             fs::create_directories(fvDir);
             io::writeFileContents((fvDir / "polyFaces").string(), text, mwo.compress);
+
+            // -fields: every field rewritten (OpenFOAM 13's written forms),
+            // the new patches with their constraint type or the couple's
+            // patchFields entry; at the mesh's precision (OpenFOAM 13 raises
+            // the default precision before writing the meshes).
+            if (fields) {
+                const fs::path fdir = root / timeName / rg.path;
+                const std::string flocation = rg.path.empty() ? timeName : (fs::path(timeName) / rg.path).string();
+                fs::create_directories(fdir);
+                for (auto& [name, f] : fieldList) {
+                    const int nc = f.nComponents;
+                    const std::string where = (root / start.name / rg.path / name).string();
+                    const std::vector<double> internal = f.internalValues(static_cast<std::size_t>(mesh.nCells));
+                    io::FieldData o = f;
+                    o.patches.clear();
+                    for (std::size_t p = 0; p < nOrigPatches; ++p) {
+                        const Patch& pp = mesh.patches[p];
+                        std::vector<double> pi;
+                        for (label i = 0; i < pp.size; ++i) {
+                            const label c = mesh.owner[static_cast<std::size_t>(pp.start + i)];
+                            for (int k = 0; k < nc; ++k) pi.push_back(internal[static_cast<std::size_t>(c * nc + k)]);
+                        }
+                        bool owner = true;
+                        if (const io::Entry* e = origInfos[p].dict.findEntry("neighbourPatch", false, false))
+                            if (e->isStream() && !e->stream().empty())
+                                for (std::size_t q = 0; q < nOrigPatches; ++q)
+                                    if (mesh.patches[q].name == e->stream()[0].text) owner = p < q;
+                        io::PatchFieldData pd = f.patches[p];
+                        writtenForm(pd, pi, nc, pp.size, owner, mwo, where + ": patch " + pp.name, kTool);
+                        o.patches.push_back(std::move(pd));
+                    }
+                    for (std::size_t p = nOrigPatches; p < mesh.patches.size(); ++p) {
+                        const std::string& pn = mesh.patches[p].name;
+                        const std::string& type = extras.patches[p].type;
+                        io::PatchFieldData pd;
+                        pd.name = pn;
+                        pd.type = type;
+                        pd.dict.setText("type", type);
+                        if (auto it = ncOf.find(pn); it != ncOf.end()) {
+                            const auto [k, side] = it->second;
+                            const io::Dictionary& pfs = specs[k].patchFields[static_cast<std::size_t>(side)];
+                            if (pfs.isDict(name))
+                                pd = ncPatchField(pfs.subDict(name), pn, nc,
+                                                  couples[k].faces[static_cast<std::size_t>(side)].size(), side == 0,
+                                                  mwo, where + ": patch " + pn);
+                        }
+                        o.patches.push_back(std::move(pd));
+                    }
+                    io::writeField((fdir / name).string(), o, flocation, mwo);
+                }
+            }
         }
         std::cout << "End\n\n";
     } catch (const std::exception& e) {

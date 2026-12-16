@@ -91,6 +91,11 @@ void setFunction1Time(double t);
 io::TokenList scalarTokensOf(const io::TokenList& t);
 void writeFunction1(const io::Dictionary& d, const std::string& key, int nc, io::Dictionary& out, const char* tool,
                     const std::string& where);
+// OpenFOAM 13's form of a Function1 entry (writeEntry: a dictionary with
+// its type, then the function's own entries) for constant, table,
+// polynomial, zero and one, read inline or as a dictionary.
+void writeFunction1Of13(const io::Dictionary& d, const std::string& key, int nc, io::Dictionary& out,
+                        const io::WriteOptions& wo, const char* tool, const std::string& where);
 std::vector<double> evaluateFunction1(const io::Dictionary& d, const std::string& key, int nc, const char* tool,
                                       const std::string& where);
 

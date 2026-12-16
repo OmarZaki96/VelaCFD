@@ -327,6 +327,127 @@ bool isValueTokens(const io::TokenList& t, std::size_t from, int nc) {
 
 void setFunction1Time(double t) { gFunction1Time = t; }
 
+void writeFunction1Of13(const io::Dictionary& d, const std::string& key, int nc, io::Dictionary& out,
+                        const io::WriteOptions& wo, const char* tool, const std::string& where) {
+    const std::string at = where + ": " + key;
+    const io::Entry* e = d.findEntry(key, false, false);
+    if (!e) io::refuse(tool, at + " missing");
+    auto num = [&](double v) {
+        std::string s;
+        io::appendScalar(s, v, wo.precision);
+        return s;
+    };
+    // A value: a number, or nc numbers in parentheses; i advanced past it.
+    auto value = [&](const io::TokenList& t, std::size_t& i, std::string& text) {
+        if (nc == 1) {
+            if (i >= t.size() || !t[i].isNumber()) return false;
+            text = num(t[i++].number());
+            return true;
+        }
+        if (i + static_cast<std::size_t>(nc) + 1 >= t.size() || !t[i].isPunct('(')) return false;
+        text = "(";
+        for (int k = 0; k < nc; ++k) {
+            if (!t[i + 1 + static_cast<std::size_t>(k)].isNumber()) return false;
+            text += (k ? " " : "") + num(t[i + 1 + static_cast<std::size_t>(k)].number());
+        }
+        if (!t[i + static_cast<std::size_t>(nc) + 1].isPunct(')')) return false;
+        i += static_cast<std::size_t>(nc) + 2;
+        text += ")";
+        return true;
+    };
+    io::Dictionary sub;
+    std::string type;
+    io::TokenList body;  // the inline arguments, or the dictionary's list
+    const io::Dictionary* C = nullptr;
+    if (e->isDict()) {
+        C = &e->dict();
+        if (!C->found("type")) io::refuse(tool, at + ": Function1 dictionary without a type");
+        type = C->get<std::string>("type");
+        for (const std::string& k : C->keys())
+            if (k != "type" && k != "values" && k != "value" && k != "coeffs" && k != "outOfBounds" &&
+                k != "interpolationScheme")
+                io::refuse(tool, at + ": the " + k + " entry of a Function1");
+        const char* lk = type == "table" ? "values" : type == "constant" ? "value" : "coeffs";
+        if (const io::Entry* le = C->findEntry(lk, false, false); le && le->isStream()) body = le->stream();
+    } else {
+        const io::TokenList& ts = e->stream();
+        if (ts.empty()) io::refuse(tool, at + ": empty Function1");
+        if (!ts[0].isWord()) {
+            type = "constant";
+            body = ts;
+        } else {
+            type = ts[0].text;
+            if (d.findDict(key + "Coeffs")) io::refuse(tool, at + ": a Function1 with a Coeffs dictionary");
+            body.assign(ts.begin() + 1, ts.end());
+        }
+    }
+    while (!body.empty() && body.back().isWord() && body.back().text.empty()) body.pop_back();
+    // Already in this form (a utility writing its written form again).
+    if (C && type == "table" && body.size() == 1 && body[0].isWord() && !body[0].text.empty() &&
+        body[0].text[0] == '\n') {
+        out.set(key, *C);
+        return;
+    }
+    sub.setText("type", type);
+    if (type == "zero" || type == "one") {
+        if (!body.empty()) io::refuse(tool, at + ": " + type + " with arguments");
+    } else if (type == "constant") {
+        std::size_t i = 0;
+        std::string v;
+        if (!value(body, i, v) || i != body.size()) io::refuse(tool, at + ": constant value of the wrong size");
+        sub.setText("value", v);
+    } else if (type == "table") {
+        if (C) {
+            const std::string ob = C->getOrDefault<std::string>("outOfBounds", "clamp");
+            if (ob != "clamp" && ob != "error" && ob != "warn" && ob != "repeat")
+                io::refuse(tool, at + ": outOfBounds " + ob);
+            if (ob != "clamp") sub.setText("outOfBounds", ob);
+            const std::string is = C->getOrDefault<std::string>("interpolationScheme", "linear");
+            if (is != "linear") io::refuse(tool, at + ": interpolationScheme " + is);
+        }
+        // List<Tuple2<scalar, Type>>: not contiguous, one entry per line.
+        std::size_t i = 0;
+        if (i < body.size() && body[i].isLabel()) ++i;
+        if (i >= body.size() || !body[i].isPunct('(')) io::refuse(tool, at + ": table values");
+        ++i;
+        std::vector<std::string> rows;
+        while (i < body.size() && !body[i].isPunct(')')) {
+            std::string x, v;
+            if (!body[i].isPunct('(') || i + 1 >= body.size() || !body[i + 1].isNumber())
+                io::refuse(tool, at + ": table values");
+            x = num(body[i + 1].number());
+            i += 2;
+            if (!value(body, i, v) || i >= body.size() || !body[i].isPunct(')'))
+                io::refuse(tool, at + ": table values");
+            ++i;
+            rows.push_back("(" + x + " " + v + ")");
+        }
+        if (i + 1 != body.size() || rows.empty()) io::refuse(tool, at + ": table values");
+        std::string text = "\n" + std::to_string(rows.size()) + "\n(\n";
+        for (const std::string& r : rows) text += r + "\n";
+        sub.set("values", io::TokenList{io::Token::makeWord(text + ")\n")});  // (verbatim)
+    } else if (type == "polynomial") {
+        if (nc != 1) io::refuse(tool, at + ": a polynomial of a non-scalar");
+        std::size_t i = 0;
+        if (i < body.size() && body[i].isLabel()) ++i;
+        if (i >= body.size() || !body[i].isPunct('(') || !body.back().isPunct(')'))
+            io::refuse(tool, at + ": polynomial coefficients");
+        std::vector<std::string> c;
+        for (++i; i + 1 < body.size(); ++i) {
+            if (!body[i].isNumber()) io::refuse(tool, at + ": polynomial coefficients other than scalars");
+            c.push_back(num(body[i].number()));
+        }
+        if (c.empty() || c.size() > 10)
+            io::refuse(tool, at + ": a polynomial of " + std::to_string(c.size()) + " coefficients");
+        std::string text = "List<scalar> " + std::to_string(c.size()) + "(";
+        for (std::size_t k = 0; k < c.size(); ++k) text += (k ? " " : "") + c[k];
+        sub.setText("coeffs", text + ")");
+    } else {
+        io::refuse(tool, at + ": Function1 type " + type + " (OpenFOAM 13 written form)");
+    }
+    out.set(key, sub);
+}
+
 io::TokenList scalarTokensOf(const io::TokenList& t) { return scalarTokens(t); }
 
 void writeFunction1(const io::Dictionary& d, const std::string& key, int nc, io::Dictionary& out, const char* tool,
@@ -919,9 +1040,16 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             out.set("gamma", io::TokenList{io::Token::makeLabel(1)});
         else
             out.set("gamma", scalarTokensOf(d.lookupStream("gamma")));
-        writeFunction1(d, "p0", 1, out, tool, where);
+        if (io::foundationDialect())
+            writeFunction1Of13(d, "p0", 1, out, wo, tool, where);
+        else
+            writeFunction1(d, "p0", 1, out, tool, where);
         std::vector<double> v;
-        if (!has("value")) v = fill(evaluateFunction1(d, "p0", 1, tool, where));
+        if (!has("value")) {
+            if (io::foundationDialect() && d.findEntry("p0", false, false)->isDict())
+                io::refuse(tool, where + ": a p0 dictionary and no value");
+            v = fill(evaluateFunction1(d, "p0", 1, tool, where));
+        }
         if (const io::Entry* e = d.findEntry("value", false, false)) out.set("value", e->stream());
         d = std::move(out);
         if (!v.empty()) setValue(v);

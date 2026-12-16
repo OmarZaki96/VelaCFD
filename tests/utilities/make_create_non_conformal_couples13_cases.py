@@ -17,6 +17,10 @@ not match: blockMesh leaves them as two patches.
           with moveUpdate detect, one owner/neighbour pair with a name
   rotational  a 30 degree sector in two unmatched halves: a plain couple
           between them and a rotational couple between its sides
+  fields  `fields yes`: the fields rewritten in OpenFOAM 13's form (a
+          uniformTotalPressure table, values at 10 digits), the fan couple
+          with a fanPressureJump on the pressure (owner patchFields, the
+          neighbour's by reference)
   regions three region meshes (blockMesh -region): a cyclic couple inside
           the fluid region, then nonConformalMappedWall couples between
           the regions, the rod's bottom patch coupled to two regions
@@ -273,6 +277,87 @@ def rotational(shift):
     return m, "ascii", [], d
 
 
+FIELD = """FoamFile
+{
+    format      ascii;
+    class       %s;
+    location    "0";
+    object      %s;
+}
+
+dimensions      %s;
+
+internalField   %s;
+
+boundaryField
+{
+%s}
+"""
+
+
+def fieldFile(cls, name, dims, internal, patches):
+    body = "".join("    %s\n    {\n%s    }\n" % (p, "".join("        %s;\n" % e for e in es))
+                   for p, es in patches)
+    return FIELD % (cls, name, dims, internal, body)
+
+
+def fieldsCase(shift):
+    m, _, _, _ = curved(0)
+    zg = ["type zeroGradient"]
+    files = {
+        "p": fieldFile("volScalarField", "p", "[0 2 -2 0 0 0 0]", "uniform 0", [
+            ("inlet", ["type uniformTotalPressure", "p0 table ((0 10) (1 40))"]),
+            ("outlet", ["type fixedValue", "value uniform 0"]),
+            ("walls", zg), ("nonCouple1", zg), ("nonCouple2", zg)]),
+        "U": fieldFile("volVectorField", "U", "[0 1 -1 0 0 0 0]", "uniform (0 0 0)", [
+            ("inlet", ["type fixedValue", "value uniform (1 0 0)"]),
+            ("outlet", zg), ("walls", ["type noSlip"]), ("nonCouple1", zg), ("nonCouple2", zg)]),
+        "k": fieldFile("volScalarField", "k", "[0 2 -2 0 0 0 0]", "uniform 0.1234567890123", [
+            ("inlet", ["type fixedValue", "value uniform 0.375"]),
+            ("outlet", ["type inletOutlet", "inletValue uniform 0.375", "value uniform 0.375"]),
+            ("walls", zg), ("nonCouple1", zg), ("nonCouple2", zg)]),
+        "nut": fieldFile("volScalarField", "nut", "[0 2 -1 0 0 0 0]", "uniform 0", [
+            ("inlet", ["type calculated", "value uniform 0"]), ("outlet", ["type calculated", "value uniform 0"]),
+            ("walls", ["type calculated", "value uniform 0"]), ("nonCouple1", zg), ("nonCouple2", zg)]),
+    }
+    d = HEADER % "createNonConformalCouplesDict" + """fields yes;
+
+nonConformalCouples
+{
+    fan
+    {
+        owner
+        {
+            patch       nonCouple1;
+
+            patchFields
+            {
+                p
+                {
+                    type        fanPressureJump;
+                    patchType   nonConformalCyclic;
+                    jump        uniform 0;
+                    value       uniform 0;
+                    jumpTable   polynomial (100 -2.5);
+                }
+            }
+        }
+
+        neighbour
+        {
+            patch       nonCouple2;
+
+            patchFields
+            {
+                $../../owner/patchFields;
+            }
+        }
+    }
+}
+"""
+    return m, "ascii", [], d, files
+
+
 def regionsCase(shift):
     # fluid: two unmatched blocks side by side; solid: a block to their
     # right; rod: a block over all of them (its bottom face meets the
@@ -340,14 +425,14 @@ nonConformalCouples
 
 
 CASES = {"curved": curved, "slab2d": slab2d, "dict": dictCase, "rotational": rotational,
-         "regions": regionsCase}
+         "fields": fieldsCase, "regions": regionsCase}
 
 
 def main():
     out = sys.argv[1]
     shift = float(sys.argv[2]) if len(sys.argv) > 2 else 0.1
     for name, make in CASES.items():
-        m, fmt, args, ncDict = make(shift)
+        m, fmt, args, ncDict, *rest = make(shift)
         c = os.path.join(out, name)
         os.makedirs(os.path.join(c, "system"), exist_ok=True)
         os.makedirs(os.path.join(c, "constant"), exist_ok=True)
@@ -367,6 +452,10 @@ def main():
         if ncDict:
             with open(os.path.join(c, "system", "createNonConformalCouplesDict"), "w") as f:
                 f.write(ncDict)
+        for name0, text in (rest[0] if rest else {}).items():
+            os.makedirs(os.path.join(c, "0"), exist_ok=True)
+            with open(os.path.join(c, "0", name0), "w") as f:
+                f.write(text)
         with open(os.path.join(c, "args"), "w") as f:
             f.write("".join(a + "\0" for a in args))
 
