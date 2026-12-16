@@ -1926,6 +1926,8 @@ std::vector<io::FieldData> IncompressibleSolver::collectFieldData(bool snapshot)
     appendMeshMotionData(data);
     if (!setup_.passive)
         for (auto& d : turbulence_->writeData()) data.push_back(std::move(d));
+    // v1912 singlePhaseTransportModel: a non-Newtonian nu is AUTO_WRITE.
+    if (const fv::volScalarField* nu = turbulence_->writtenNu()) data.push_back(toFieldData(*nu, dimensions(0, 2, -1)));
     for (const fv::volVectorField* f : fvOptions_->outputFields())
         data.push_back(toFieldData(*f, dimensions(0, 1, -2)));
     extraWriteData(data);

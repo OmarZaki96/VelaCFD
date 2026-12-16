@@ -150,6 +150,9 @@ public:
     bool compressible() const { return svc_.rho() != nullptr; }
     // The laminar viscosity field, or null for a constant nu().
     const fv::volScalarField* nuField() const { return nuField_.get(); }
+    // The generalised-Newtonian nu that OpenFOAM writes at write times
+    // (constant/transportProperties model other than Newtonian), else null.
+    const fv::volScalarField* writtenNu() const;
     // The solver's own laminar viscosity field when it has one (the
     // two-phase mixture's, current after each mixture update), else
     // nuField(); null for a constant nu().

@@ -1,0 +1,2 @@
+- Incompressible solvers write `nu` at write times for non-Newtonian viscosity models, as OpenFOAM v1912 does (TJunctionArrheniusBirdCarreauTransport tutorial now gated).
+- boundaryFoam prints v1912's per-step near-wall line (`Rey`, `uTau`, `nut+`, `y+`, `u+`, `k+`, `epsilon+`), which the boundaryWallFunctionsProfile tutorial reads; that tutorial is now gated at three Reynolds numbers.
