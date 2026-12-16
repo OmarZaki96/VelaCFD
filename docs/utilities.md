@@ -3773,18 +3773,25 @@ changes the cellZone, no faceZones between regions that no named surface
 covers, and zone faces kept only between different cellZones. Their faces
 are baffled for the snap (each pair ordered by owner cell) and merged back
 after it; layers count the patch faces only, so layers asked on the zone
-patches alone add none. `distance` regions, `outsidePoints`, faceZones of
-type `baffle` or `boundary`, layers on zone faces next to other layers,
+patches alone add none. An inside or outside test asked of an open surface
+gets OpenFOAM 13's warning and is left to the walk; faceZones of type
+`baffle` or `boundary` keep their baffles after the snap (with OpenFOAM
+13's per-surface counts). In the snap's face attraction the k-th face
+searched for a surface uses the k-th patch face's distance, as OpenFOAM 13
+passes the whole list with a subset of faces. `distance` regions,
+`outsidePoints`, layers on zone faces next to other layers,
 faceZones in the background mesh and background cells that are not
 hexahedra (the DTC hull after refineMesh) are refused on OpenFOAM 13 cases
-for now. The flange, pipe, cyclone, heatedDuct and iglooWithFridges
+for now. The flange, pipe, cyclone, heatedDuct, annularThermalMixer and
+iglooWithFridges
 tutorials (castellation, snapping and layers) are identical (log and
 files); the `snappyHexMesh13` gate
-(`tests/utilities/snappy_hex_mesh13_validation.sh`) compares ten synthetic
-cases (four castellated, one of them with span regions after feature
-refinement along mesh faces and one with cell-centre lines grazing a
-cylinder, four snapped, one of them with two zoned surfaces, two with
-layers) with stored OpenFOAM 13 output.
+(`tests/utilities/snappy_hex_mesh13_validation.sh`) compares twelve
+synthetic cases (four castellated, one of them with span regions after
+feature refinement along mesh faces and one with cell-centre lines grazing
+a cylinder, six snapped, one with two zoned surfaces and two with an open
+zoned surface, a baffle or boundary plate and shell steps grown by buffer
+layers, two with layers) with stored OpenFOAM 13 output.
 
 ### Validation
 

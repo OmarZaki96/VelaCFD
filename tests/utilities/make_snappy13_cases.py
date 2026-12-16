@@ -312,6 +312,46 @@ def zones_case(root):
           "mergeTolerance 1e-6;\n")
 
 
+def baffles_case(root, face_type="baffle"):
+    """An open named surface asked for an inside test (OpenFOAM 13 warns and
+    walks), a plate whose faceZone is of type baffle, feature refinement
+    then shell steps grown by buffer layers (which faces count as split
+    after each step), and snapping with features."""
+    common(root, (-1, -0.9, -0.8), (1.2, 1, 0.9), (11, 10, 9))
+    upper, lower, ring, top, bot = bipyramid()
+    os.makedirs(f"{root}/constant/geometry", exist_ok=True)
+    with open(f"{root}/constant/geometry/dome.stl", "w") as f:
+        f.write(stl([("dome", upper)]))
+    plate = [(-0.75, -0.6, -0.35), (0.85, -0.55, -0.42), (0.8, 0.7, -0.38), (-0.7, 0.65, -0.33)]
+    with open(f"{root}/constant/geometry/plate.stl", "w") as f:
+        f.write(stl([("plate", [(plate[0], plate[1], plate[2]), (plate[0], plate[2], plate[3])])]))
+    write(f"{root}/constant/geometry/rim.eMesh",
+          "4\n(\n" + "".join("(%g %g %g)\n" % p for p in plate) + ")\n\n4\n(\n(0 1)\n(1 2)\n(2 3)\n(3 0)\n)\n",
+          cls="featureEdgeMesh", loc="constant/geometry")
+    write(f"{root}/system/snappyHexMeshDict",
+          "#includeEtc \"caseDicts/mesh/generation/snappyHexMeshDict.cfg\"\n\n"
+          "castellatedMesh true;\nsnap            true;\naddLayers       false;\n\n"
+          "geometry\n{\n    dome\n    {\n        type triSurface;\n        file \"dome.stl\";\n    }\n"
+          "    plate\n    {\n        type triSurface;\n        file \"plate.stl\";\n    }\n"
+          "    ball\n    {\n        type sphere;\n        centre (0.3 -0.2 0.25);\n        radius 0.42;\n    }\n};\n\n"
+          "castellatedMeshControls\n{\n    maxLocalCells 100000;\n    maxGlobalCells 2000000;\n"
+          "    minRefinementCells 0;\n    nCellsBetweenLevels 2;\n\n"
+          "    features\n    (\n        {\n            file \"rim.eMesh\";\n            level 3;\n        }\n    );\n\n"
+          "    refinementSurfaces\n    {\n        dome\n        {\n            level (1 1);\n"
+          "            faceZone domeFaces;\n            cellZone domeCells;\n            mode inside;\n        }\n"
+          "        plate\n        {\n            level (2 2);\n            faceZone plateFaces;\n"
+          "            faceType %s;\n        }\n    }\n\n" % face_type +
+          "    resolveFeatureAngle 30;\n\n    refinementRegions\n    {\n        ball\n        {\n"
+          "            mode inside;\n            level 1;\n        }\n    }\n\n"
+          "    insidePoint (-0.71 -0.62 -0.53);\n}\n\n"
+          "snapControls\n{\n    nSmoothPatch 3;\n    tolerance 2.0;\n    nSolveIter 30;\n    nRelaxIter 5;\n"
+          "    nFeatureSnapIter 5;\n    implicitFeatureSnap true;\n}\n\n"
+          "addLayersControls\n{\n    layers\n    {\n    }\n\n"
+          "    relativeSizes true;\n    expansionRatio 1.2;\n    finalLayerThickness 0.5;\n"
+          "    minThickness 1e-3;\n}\n\nmeshQualityControls\n{\n    #include \"meshQualityDict\"\n}\n\n"
+          "mergeTolerance 1e-6;\n")
+
+
 def main():
     out = sys.argv[1]
     control = len(sys.argv) > 2 and sys.argv[2] == "control"
@@ -326,6 +366,8 @@ def main():
         span_case(os.path.join(out, "span"))
         tangent_case(os.path.join(out, "tangent"))
         zones_case(os.path.join(out, "zones"))
+        baffles_case(os.path.join(out, "baffles"))
+        baffles_case(os.path.join(out, "boundaryPlate"), "boundary")
 
 
 if __name__ == "__main__":

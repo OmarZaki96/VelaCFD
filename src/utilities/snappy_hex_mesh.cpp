@@ -748,6 +748,7 @@ struct RefSurface {
     ZoneInside zoneInside = ZoneInside::None;
     Vec3 insidePoint{};
     std::string faceType = "internal";
+    bool closed = true;                      // OpenFOAM 13: inside/outside on an open surface is ignored
     label cellZoneID = -1, faceZoneID = -1;  // in st.extras
 };
 
@@ -4211,8 +4212,21 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     if (d.found("cellZone")) {
                         rs.cellZone = d.get<std::string>("cellZone");
                         if ((rs.zoneInside == ZoneInside::Inside || rs.zoneInside == ZoneInside::Outside) &&
-                            !(shapes[g].type != "triSurface" || buildSideAddressing(shapes[g])))
-                            io::refuse(kTool, "cellZoneInside inside/outside on a surface that is not closed");
+                            !(shapes[g].type != "triSurface" || buildSideAddressing(shapes[g]))) {
+                            if (!of13)
+                                io::refuse(kTool, "cellZoneInside inside/outside on a surface that is not closed");
+                            // OpenFOAM 13 warns and leaves the surface to the walk.
+                            rs.closed = false;
+                            std::cerr << "--> FOAM Warning : \n";
+                            std::cout << "    From function Foam::surfaceZonesInfo::surfaceZonesInfo(const "
+                                         "Foam::searchableSurface&, const Foam::dictionary&)\n    in file "
+                                         "refinementSurfaces/surfaceZonesInfo.C at line 99\n    Reading \""
+                                      << fs::absolute(dictFile).lexically_normal().string() << "/" << rs.name << "\""
+                                      << (dictEndLine(d) >= 0 ? " at line " + std::to_string(dictEndLine(d)) : "")
+                                      << "\n    Illegal entry zoneInside "
+                                      << (rs.zoneInside == ZoneInside::Inside ? "inside" : "outside")
+                                      << " for faceZone " << rs.faceZone << " since surface is not closed.\n";
+                        }
                     } else if (hasSide)
                         io::refuse(kTool, "cellZoneInside without cellZone (v1912 warning)");
                     if (d.found("faceType")) {
@@ -5210,6 +5224,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 label idx = -1;
                 for (std::size_t p = 0; p < mesh.patches.size(); ++p)
                     if (mesh.patches[p].name == name) idx = static_cast<label>(p);
+                if (idx >= 0 && of13) {
+                    // OpenFOAM 13 addMeshedPatch: an existing patch is
+                    // reused as it is (its type and entries kept).
+                    if (std::find(meshedPatches.begin(), meshedPatches.end(), name) == meshedPatches.end())
+                        meshedPatches.push_back(name);
+                    std::cout << std::setw(6) << idx << std::setw(20)
+                              << mesh.patches[static_cast<std::size_t>(idx)].type << std::setw(30) << name << "\n";
+                    return idx;
+                }
                 if (idx >= 0) io::refuse(kTool, "surface patches that already exist (" + name + ")");
                 Patch np;
                 np.name = name;
@@ -5304,8 +5327,6 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         zoneFaceType.assign(st.extras.faceZones.size(), "internal");
         for (const RefSurface& rs : surfaces)
             if (rs.faceZoneID >= 0) {
-                if (of13 && !rs.faceType.empty() && rs.faceType != "internal")
-                    io::refuse(kTool, "OpenFOAM 13 faceZones of faceType " + rs.faceType);
                 zoneFaceType[static_cast<std::size_t>(rs.faceZoneID)] = rs.faceType;
                 zoneMasterPatch[static_cast<std::size_t>(rs.faceZoneID)] = rs.regions[0].patch;
                 zoneSlavePatch[static_cast<std::size_t>(rs.faceZoneID)] = rs.regions[0].slavePatch;
@@ -5508,6 +5529,109 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             if (!userFaceData.empty()) {
                 std::vector<label> refs(userFaceData.size(), 0), nd(static_cast<std::size_t>(nm.nFaces()), -1);
+                // OpenFOAM 13 hexRef8::createInternalFaces: each new face
+                // inside a refined cell takes as master the cell's (internal)
+                // face on which its edge midpoint's two anchors and two face
+                // midpoints became known, which then counts as referenced
+                // more than once (v1912 adds these faces without a master).
+                if (of13) {
+                    const auto oldCells = quality::cellFaces(mesh);
+                    const label nOldInternal = mesh.nInternalFaces();
+                    using Key = std::uint64_t;
+                    const auto edgeKey = [](label a, label b) {
+                        if (a > b) std::swap(a, b);
+                        return (Key{1} << 62) | (static_cast<Key>(a) << 31) | static_cast<Key>(b);
+                    };
+                    for (label c : cellsToRefine) {
+                        const label cLevel = oldCellLevel[static_cast<std::size_t>(c)];
+                        auto lev = [&](label p) { return oldPointLevel[static_cast<std::size_t>(p)]; };
+                        std::map<Key, std::pair<label, label> > anchorsOf;
+                        std::map<Key, std::pair<Key, Key> > midsOf;
+                        // primitiveMesh::calcCells order: the owned faces
+                        // ascending, then the neighboured ones.
+                        std::vector<label> cf = oldCells[static_cast<std::size_t>(c)];
+                        std::sort(cf.begin(), cf.end(), [&](label x, label y) {
+                            const bool ox = mesh.owner[static_cast<std::size_t>(x)] == c,
+                                       oy = mesh.owner[static_cast<std::size_t>(y)] == c;
+                            return ox != oy ? ox : x < y;
+                        });
+                        for (label facei : cf) {
+                            const label* fv = mesh.face(facei);
+                            const label n = mesh.faceSize(facei);
+                            auto findLevelAt = [&](label start, bool fwd) {
+                                label fp = start;
+                                for (label i = 0; i < n; ++i) {
+                                    if (lev(fv[fp]) == cLevel + 1) return fp;
+                                    fp = fwd ? (fp + 1) % n : (fp + n - 1) % n;
+                                }
+                                return label(-1);
+                            };
+                            label nAnchors = 0, anchorFp = -1;
+                            for (label k = 0; k < n; ++k)
+                                if (lev(fv[k]) <= cLevel) {
+                                    if (anchorFp < 0) anchorFp = k;
+                                    ++nAnchors;
+                                }
+                            Key faceMid;
+                            if (nAnchors == 1) {
+                                const label em = findLevelAt((anchorFp + 1) % n, true);
+                                const label fm = em < 0 ? -1 : findLevelAt((em + 1) % n, true);
+                                if (fm < 0) continue;
+                                faceMid = static_cast<Key>(fv[fm]);
+                            } else if (nAnchors == 4) {
+                                faceMid = (Key{1} << 61) | static_cast<Key>(facei);
+                            } else {
+                                continue;
+                            }
+                            auto store = [&](Key mid, label anchor) {
+                                bool changed = false;
+                                auto ai = anchorsOf.find(mid);
+                                bool twoAnchors = false, twoMids = false;
+                                if (ai == anchorsOf.end()) {
+                                    anchorsOf[mid] = {anchor, -1};
+                                } else {
+                                    auto& e = ai->second;
+                                    if (anchor != e.first && e.second == -1) {
+                                        e.second = anchor;
+                                        changed = true;
+                                    }
+                                    twoAnchors = e.first != -1 && e.second != -1;
+                                }
+                                auto mi = midsOf.find(mid);
+                                const Key none = ~Key{0};
+                                if (mi == midsOf.end()) {
+                                    midsOf[mid] = {faceMid, none};
+                                } else {
+                                    auto& e = mi->second;
+                                    if (faceMid != e.first && e.second == none) {
+                                        e.second = faceMid;
+                                        changed = true;
+                                    }
+                                    twoMids = e.second != none;
+                                }
+                                if (changed && twoAnchors && twoMids && facei < nOldInternal)
+                                    ++refs[static_cast<std::size_t>(facei)];
+                            };
+                            for (label fp0 = 0; fp0 < n; ++fp0) {
+                                if (lev(fv[fp0]) > cLevel) continue;
+                                const label fp1 = (fp0 + 1) % n;
+                                if (lev(fv[fp1]) <= cLevel)
+                                    store(edgeKey(fv[fp0], fv[fp1]), fv[fp0]);
+                                else {
+                                    const label em = findLevelAt(fp1, true);
+                                    if (em >= 0) store(static_cast<Key>(fv[em]), fv[fp0]);
+                                }
+                                const label fpm = (fp0 + n - 1) % n;
+                                if (lev(fv[fpm]) <= cLevel)
+                                    store(edgeKey(fv[fpm], fv[fp0]), fv[fp0]);
+                                else {
+                                    const label em = findLevelAt(fpm, false);
+                                    if (em >= 0) store(static_cast<Key>(fv[em]), fv[fp0]);
+                                }
+                            }
+                        }
+                    }
+                }
                 for (label f = 0; f < nm.nFaces(); ++f) {
                     const label o = map.faceMap[static_cast<std::size_t>(f)];
                     if (map.faceKind[static_cast<std::size_t>(f)] == HexRefinementMap::FaceKind::copy && o >= 0)
@@ -6930,7 +7054,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             for (label si : namedSurfaces) {
                 const RefSurface& rs = surfaces[static_cast<std::size_t>(si)];
                 if (!rs.cellZone.empty() &&
-                    (rs.zoneInside == ZoneInside::Inside || rs.zoneInside == ZoneInside::Outside))
+                    (rs.zoneInside == ZoneInside::Inside || rs.zoneInside == ZoneInside::Outside) && rs.closed)
                     closedNamed.push_back(si);
             }
             if (!closedNamed.empty()) {
@@ -9854,18 +9978,38 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 }
                 std::vector<char> cand(status.size(), 0);
                 label n = 0;
-                for (std::size_t p = 0; p < status.size(); ++p)
-                    if (status[p] == 1) {
-                        cand[p] = 1;
-                        ++n;
+                if (of13) {
+                    // OpenFOAM 13: per baffle/boundary surface its counts (both
+                    // running totals); every point of a boundary zone's faces
+                    // is a candidate.
+                    label nFilter = 0;
+                    for (const RefSurface& rs : surfaces) {
+                        if (rs.faceZoneID < 0 || rs.faceType == "internal") continue;
+                        for (label f = 0; f < mesh.nFaces(); ++f) {
+                            if (st.faceZone[static_cast<std::size_t>(f)] != rs.faceZoneID) continue;
+                            ++nFilter;
+                            if (rs.faceType != "boundary") continue;
+                            for (label k = 0; k < mesh.faceSize(f); ++k) {
+                                char& c = cand[static_cast<std::size_t>(mesh.face(f)[k])];
+                                if (!c) {
+                                    c = 1;
+                                    ++n;
+                                }
+                            }
+                        }
+                        std::cout << "Surface : " << rs.name << "\n    faces to become baffle : " << nFilter
+                                  << "\n    points to duplicate    : " << n << "\n";
                     }
-                // OpenFOAM 13 prints only an empty line (named surfaces, which
-                // would print their counts, are refused).
-                if (of13)
-                    std::cout << "\n";
-                else
+                } else {
+                    for (std::size_t p = 0; p < status.size(); ++p)
+                        if (status[p] == 1) {
+                            cand[p] = 1;
+                            ++n;
+                        }
                     std::cout << "Duplicating " << n << " points on faceZones of type boundary\n";
+                }
                 if (n > 0) dupNonManifoldPoints(&cand);
+                if (of13) std::cout << "\n";  // after the duplication's log
             }
             const std::vector<std::pair<label, label> > internalBaffles = zoneBaffles();
             if (doFeatures) std::cout << "Snapping to features in " << nFeatIter << " iterations ...\n";
@@ -10593,15 +10737,22 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         std::vector<label> facePatch(nF, -1);
                         // Zoned faces search their own surface (one pass per
                         // zoned surface), the rest the unzoned surfaces.
-                        auto nearestFace = [&](std::size_t f, const std::vector<label>& surfs, label& nWarnF) {
+                        // OpenFOAM 13 passes the whole per-face distance list
+                        // with the selected faces: the k-th selected face
+                        // searches within the k-th patch face's distance.
+                        auto nearestFace = [&](std::size_t f, const std::vector<label>& surfs, label& nWarnF,
+                                               std::size_t distFace) {
                             const label mf = pp.faces[f];
                             const label* fv = mesh.face(mf);
                             const label fn = mesh.faceSize(mf);
                             double fsd = -1e300;
-                            for (label k = 0; k < fn; ++k)
-                                fsd = std::max(
-                                    fsd,
-                                    snapDist[static_cast<std::size_t>(pp.pointMap[static_cast<std::size_t>(fv[k])])]);
+                            {
+                                const label df = pp.faces[distFace];
+                                const label* dv = mesh.face(df);
+                                for (label k = 0; k < mesh.faceSize(df); ++k)
+                                    fsd = std::max(fsd, snapDist[static_cast<std::size_t>(
+                                                            pp.pointMap[static_cast<std::size_t>(dv[k])])]);
+                            }
                             const Vec3 fc = ofFaceCentre(mesh.points, fv, fn);
                             fcs[f] = fc;
                             double minDistSqr = fsd * fsd;
@@ -10626,6 +10777,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 facePatch[f] = rs.regions[static_cast<std::size_t>(reg)].patch;
                             } else if (of13 || nWarnF < 100) {
                                 std::cerr << "--> FOAM Warning : \n";
+                                if (of13)
+                                    std::cout << "    From function void "
+                                                 "Foam::snappySnapDriver::calcNearestFace(Foam::label, "
+                                                 "const Foam::indirectPrimitivePatch&, const Foam::scalarField&, "
+                                                 "Foam::vectorField&, Foam::vectorField&, Foam::labelList&, "
+                                                 "Foam::vectorField&) const\n    in file "
+                                                 "snappyHexMeshDriver/snappySnapDriverFeature.C at line "
+                                              << (surfs.size() == 1 &&
+                                                          !surfaces[static_cast<std::size_t>(surfs[0])].faceZone.empty()
+                                                      ? 332
+                                                      : 396)
+                                              << "\n";
                                 std::cout << "    Did not find surface near face centre " << out.vec(fc) << "\n";
                                 if (++nWarnF == 100 && !of13) {
                                     std::cerr << "--> FOAM Warning : \n";
@@ -10637,14 +10800,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         std::vector<char> zoned(nF, 0);
                         for (const label si : zonedSurfaces) {
                             const label z = surfaces[static_cast<std::size_t>(si)].faceZoneID;
+                            std::size_t k = 0;
                             for (std::size_t f = 0; f < nF; ++f)
                                 if (st.faceZone[static_cast<std::size_t>(pp.faces[f])] == z) {
                                     zoned[f] = 1;
-                                    nearestFace(f, {si}, nWarnFaceCentreZone);
+                                    nearestFace(f, {si}, nWarnFaceCentreZone, of13 ? k++ : f);
                                 }
                         }
-                        for (std::size_t f = 0; f < nF; ++f)
-                            if (!zoned[f]) nearestFace(f, unzonedSurfaces, nWarnFaceCentre);
+                        {
+                            std::size_t k = 0;
+                            for (std::size_t f = 0; f < nF; ++f)
+                                if (!zoned[f]) nearestFace(f, unzonedSurfaces, nWarnFaceCentre, of13 ? k++ : f);
+                        }
                         // calcNearestFacePointProperties.
                         std::vector<std::vector<Vec3> > pfN(nPP), pfD(nPP), pfC(nPP);
                         std::vector<std::vector<label> > pfP(nPP);
@@ -11603,6 +11770,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::cout << "Moved mesh in = " << timer.increment() << " s\n\n\n";
                 if (!meshOk) {
                     std::cerr << "--> FOAM Warning : \n";
+                    if (of13)
+                        std::cout << "    From function void Foam::snappySnapDriver::doSnap(const Foam::dictionary&, "
+                                     "const Foam::dictionary&, Foam::scalar, Foam::scalar, const "
+                                     "Foam::snapParameters&)\n    in file snappyHexMeshDriver/snappySnapDriver.C at "
+                                     "line 2729\n";
                     std::cout << "    Did not successfully snap mesh. Continuing to snap to resolve easy\n"
                                  "    surfaces but the resulting mesh will not satisfy your quality constraints\n\n";
                 }
