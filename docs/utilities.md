@@ -29,6 +29,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela zeroDimensionalMesh` | zeroDimensionalMesh (OpenFOAM 13) | done |
 | `vela foamSetupCHT` | foamSetupCHT (OpenFOAM 13) | done |
 | `vela star3ToFoam` | star3ToFoam (OpenFOAM 13) | done (hex, prism, pyramid and tet cells; not SAMM cells, couples or collapsed faces) |
+| `vela setAtmBoundaryLayer` | setAtmBoundaryLayer (OpenFOAM 13) | done (inlet, wall-function, inletOutlet, freestream and stack-inlet patch types; not coupled patches) |
 | `vela setWaves` | setWaves (OpenFOAM 13) | done (Airy, Stokes2, Stokes5, solitary waves) |
 | `vela snappyHexMeshConfig` | snappyHexMeshConfig (OpenFOAM 13) | done (VTK surfaces refused) |
 | `vela transformPoints` | transformPoints | done (no sphericalTensor fields) |
@@ -3263,6 +3264,31 @@ nacaAirfoil tutorial matches OpenFOAM 13 (log and mesh); gate
 vertex and a gzipped cell file. Refused: SAMM cells, wedge and tet-wedge
 cells, cells whose faces collapse, couples (`.cpl`), CYCL patches and an
 existing `boundary` file.
+
+## setAtmBoundaryLayer
+
+```bash
+vela setAtmBoundaryLayer [-case <dir>] [-dict <file>] [-region <name>]
+```
+
+OpenFOAM 13's setAtmBoundaryLayer: the atmospheric boundary layer of
+`system/setAtmBoundaryLayerDict` (`flowDir`, `zDir`, `Uref`, `Zref`, `z0`,
+`zGround`, `kappa` 0.41, `Cmu` 0.09, optional `Ulower`, `kLower`,
+`epsilonLower`) is set in the cells of U and, when their files exist, k
+and epsilon (`<field>.orig` is read when `<field>` is missing), and on
+every patch: OpenFOAM 13's test that skips walls never holds, so wall
+patches take the profile too. The fields are written in OpenFOAM 13's
+form for the patch types the tutorials use (atmBoundaryLayerInlet*,
+noSlip, freestreamVelocity, flowRateInletVelocity with a constant
+`meanVelocity` or `volumetricFlowRate`, inletOutlet, kqRWallFunction,
+epsilonWallFunction, turbulentIntensityKineticEnergyInlet,
+turbulentMixingLengthDissipationRateInlet, and the basic and constraint
+types); others are refused. The stackPlume tutorial matches OpenFOAM 13;
+gate `setAtmBoundaryLayer13`.
+
+Include paths read `${...}` as OpenFOAM's stringOps does: nested `${`
+expand first, and an unclosed `${` keeps its expanded text (stackPlume's
+`"${${FOAM_CASE}/system/setAtmBoundaryLayerDict"`).
 
 ## setWaves
 

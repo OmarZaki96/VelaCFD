@@ -327,6 +327,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/zero_dimensional_mesh.cpp
   src/utilities/foam_setup_cht.cpp
   src/utilities/star3_to_foam.cpp
+  src/utilities/set_atm_boundary_layer.cpp
   src/utilities/duplicate_points.cpp
   src/utilities/sets_to_zones.cpp
   src/utilities/surface_convert.cpp

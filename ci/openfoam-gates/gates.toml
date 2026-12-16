@@ -345,6 +345,13 @@ script = "tests/utilities/star3_to_foam13_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "setAtmBoundaryLayer13"
+title = "setAtmBoundaryLayer (OpenFOAM 13) U, k and epsilon against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/set_atm_boundary_layer13_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "blockMesh13"
 title = "blockMesh on OpenFOAM 13 cases (log, gradings, arcs, cyclic transforms, mapped patches, -mesh) against stored OpenFOAM 13 output"
 shard = "utilities"

@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <optional>
 #include <regex>
@@ -1152,28 +1153,53 @@ std::string Parser::expandPath(Lexer& lx, const std::string& raw, const std::str
         p = home ? home : "";
         i = 1;
     }
+    // An environment variable (its leading name characters; the rest of
+    // `name` follows its value, as OpenFOAM's stringOps getVariable does).
+    auto variable = [&](const std::string& name) {
+        std::size_t e = 0;
+        while (e < name.size() && (std::isalnum(static_cast<unsigned char>(name[e])) || name[e] == '_')) ++e;
+        const std::string var = name.substr(0, e);
+        std::string value;
+        if (var == "FOAM_CASE")
+            value = caseDir();
+        else if (var == "FOAM_CASESYSTEM")
+            value = caseDir() + "/system";
+        else if (const char* env = std::getenv(var.c_str()))
+            value = env;
+        else
+            lx.error("undefined variable $" + var + " in path '" + raw + "'");
+        return value + name.substr(e);
+    };
+    // "${...}" as OpenFOAM's stringOps expand reads it: nested "${" expand
+    // first, a '}' closes the name, and an unclosed "${" yields its
+    // (expanded) text as it stands.
+    std::function<std::string(std::size_t&)> braced = [&](std::size_t& k) -> std::string {
+        std::string text;
+        while (k < raw.size()) {
+            if (raw[k] == '$' && k + 1 < raw.size() && raw[k + 1] == '{') {
+                k += 2;
+                text += braced(k);
+            } else if (raw[k] == '}') {
+                return variable(text);
+            } else {
+                text += raw[k];
+            }
+            ++k;
+        }
+        return text;
+    };
     while (i < raw.size()) {
         if (raw[i] == '$') {
             std::size_t j = i + 1;
-            std::string name;
             if (j < raw.size() && raw[j] == '{') {
-                const std::size_t close = raw.find('}', j);
-                if (close == std::string::npos) lx.error("bad variable in path '" + raw + "'");
-                name = raw.substr(j + 1, close - j - 1);
-                j = close + 1;
+                j += 1;
+                p += braced(j);
+                i = j + 1;
             } else {
                 while (j < raw.size() && (std::isalnum(static_cast<unsigned char>(raw[j])) || raw[j] == '_')) ++j;
-                name = raw.substr(i + 1, j - i - 1);
+                p += variable(raw.substr(i + 1, j - i - 1));
+                i = j;
             }
-            if (name == "FOAM_CASE")
-                p += caseDir();
-            else if (name == "FOAM_CASESYSTEM")
-                p += caseDir() + "/system";
-            else if (const char* env = std::getenv(name.c_str()))
-                p += env;
-            else
-                lx.error("undefined variable $" + name + " in path '" + raw + "'");
-            i = j;
         } else {
             p += raw[i++];
         }

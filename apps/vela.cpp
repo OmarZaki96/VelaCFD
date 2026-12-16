@@ -142,6 +142,7 @@
 #include "vela/utilities/renumber_mesh.hpp"
 #include "vela/utilities/select_cells.hpp"
 #include "vela/utilities/set_alpha_field.hpp"
+#include "vela/utilities/set_atm_boundary_layer.hpp"
 #include "vela/utilities/set_expr_fields.hpp"
 #include "vela/utilities/set_fields.hpp"
 #include "vela/utilities/set_set.hpp"
@@ -597,6 +598,7 @@ void printHelp() {
         << "  zeroDimensionalMesh  one-cell mesh of a zero-dimensional case (OpenFOAM 13)\n"
         << "  foamSetupCHT         multi-region case files from templates (OpenFOAM 13)\n"
         << "  star3ToFoam          pro-STAR v3 mesh to OpenFOAM (OpenFOAM 13)\n"
+        << "  setAtmBoundaryLayer  atmospheric boundary layer U, k, epsilon (OpenFOAM 13)\n"
         << "  setWaves         set volume fraction and velocity from constant/waveProperties (OpenFOAM 13)\n"
         << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
         << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
@@ -1254,6 +1256,8 @@ int main(int argc, char** argv) {
         return utilities::runSetWaves(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "snappyHexMeshConfig")
         return utilities::runSnappyHexMeshConfig(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "setAtmBoundaryLayer")
+        return utilities::runSetAtmBoundaryLayer(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "star3ToFoam")
         return utilities::runStar3ToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamSetupCHT")
