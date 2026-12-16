@@ -3791,7 +3791,11 @@ pointLevel kept), faces in several faceZones and faceZones of the mesh's
 own; as in OpenFOAM 13 every added face joins the zones of the face it is
 made from, faces are merged per patch as `mergeFaces` asks (OpenFOAM 13's
 per-patch layer setting), and baffles are converted back only when there
-are some. `outsidePoints`, layers on zone faces next to other layers,
+are some. Duplicate boundary faces follow OpenFOAM 13's test, which does
+not compare face sizes (a face whose points run backwards along a later
+face sharing its first point pairs with it, so their merge sets are kept
+apart), and the layer mover checks every face at each scaling iteration.
+`outsidePoints`, layers on zone faces next to other layers,
 layer side faces next to faceZone faces, faceZones in a background mesh
 that is castellated or snapped and background cells that are not
 hexahedra (the DTC hull after refineMesh) are refused on OpenFOAM 13 cases
@@ -3801,7 +3805,8 @@ motorBikeSteady, rotorDisk,
 turbineSiting, windAroundBuildings, wingMotion, cavitatingBullet,
 mixerVessel, sloshingCylinder, membrane, stackPlume and
 aeratedStirredTankMRF tutorials (castellation, snapping and layers) and
-the shellAndTubeHeatExchanger tutorial (both passes, run serially) are
+the shellAndTubeHeatExchanger tutorial (both passes, run serially) and
+drivaerFastback (small mesh) are
 identical (log and files); the `snappyHexMesh13` gate
 (`tests/utilities/snappy_hex_mesh13_validation.sh`) compares fifteen
 synthetic cases (five castellated, one with distance regions, one with span

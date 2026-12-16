@@ -1404,8 +1404,52 @@ label nonManifoldPoints(const PolyMesh& m, const std::vector<std::vector<label> 
 // localPointRegion::findDuplicateFacePairs: boundary faces on the same
 // points, by the lower face.
 std::vector<std::pair<label, label> > duplicateFaces(const PolyMesh& m) {
-    std::map<std::vector<label>, label> seen;
     std::vector<std::pair<label, label> > out;
+    if (of13Mode()) {
+        // OpenFOAM 13 localPointRegion::findDuplicateFaces: isDuplicate
+        // does not compare the sizes, so a boundary face whose points run
+        // backwards through a later boundary face sharing its first point
+        // (e.g. a triangle along a quad) also pairs with it.
+        const label nInt = m.nInternalFaces(), nF = m.nFaces();
+        std::vector<std::vector<label> > pointFaces(static_cast<std::size_t>(m.nPoints()));
+        for (label f = nInt; f < nF; ++f)
+            for (label k = 0; k < m.faceSize(f); ++k) {
+                auto& pf = pointFaces[static_cast<std::size_t>(m.face(f)[k])];
+                if (pf.empty() || pf.back() != f) pf.push_back(f);
+            }
+        auto isDuplicate = [&](label f0, label f1, bool forward) {
+            const label n0 = m.faceSize(f0), n1 = m.faceSize(f1);
+            const label* v0 = m.face(f0);
+            const label* v1 = m.face(f1);
+            label fp1 = -1;
+            for (label k = 0; k < n1 && fp1 == -1; ++k)
+                if (v1[k] == v0[0]) fp1 = k;
+            if (fp1 == -1) return false;
+            for (label fp0 = 0; fp0 < n0; ++fp0) {
+                if (v0[fp0] != v1[fp1]) return false;
+                fp1 = forward ? (fp1 + 1) % n1 : (fp1 + n1 - 1) % n1;
+            }
+            return true;
+        };
+        std::vector<label> dup(static_cast<std::size_t>(nF - nInt), -1);
+        for (label b = nInt; b < nF; ++b)
+            for (label o : pointFaces[static_cast<std::size_t>(m.face(b)[0])]) {
+                if (o <= b) continue;
+                if (isDuplicate(b, o, true)) io::refuse(kTool, "boundary faces with the same points in the same order");
+                if (isDuplicate(b, o, false)) {
+                    if (dup[static_cast<std::size_t>(b - nInt)] != -1 || dup[static_cast<std::size_t>(o - nInt)] != -1)
+                        io::refuse(kTool, "three or more boundary faces on the same points");
+                    dup[static_cast<std::size_t>(b - nInt)] = o;
+                    dup[static_cast<std::size_t>(o - nInt)] = b;
+                }
+            }
+        for (label b = nInt; b < nF; ++b) {
+            const label o = dup[static_cast<std::size_t>(b - nInt)];
+            if (o > b) out.emplace_back(b, o);
+        }
+        return out;
+    }
+    std::map<std::vector<label>, label> seen;
     for (label f = m.nInternalFaces(); f < m.nFaces(); ++f) {
         std::vector<label> k(m.face(f), m.face(f) + m.faceSize(f));
         std::sort(k.begin(), k.end());
@@ -12605,9 +12649,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 for (label k = 0; k < mesh.faceSize(f); ++k)
                                     affected[static_cast<std::size_t>(mesh.face(f)[k])] = 1;
                 }
-                checkFaces.clear();
-                for (label f = 0; f < mesh.nFaces(); ++f)
-                    if (nbrFaces[static_cast<std::size_t>(f)]) checkFaces.push_back(f);
+                if (!of13) {  // (OpenFOAM 13 checks the same faces every time)
+                    checkFaces.clear();
+                    for (label f = 0; f < mesh.nFaces(); ++f)
+                        if (nbrFaces[static_cast<std::size_t>(f)]) checkFaces.push_back(f);
+                }
                 for (label q : pp.meshPoints)
                     if (used[static_cast<std::size_t>(q)]) scale[static_cast<std::size_t>(q)] *= errorReduction;
                 for (label q = 0; q < nP; ++q)
