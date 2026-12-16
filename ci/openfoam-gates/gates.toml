@@ -429,6 +429,13 @@ script = "tests/solvers/coupled_solver_validation.sh"
 estimate = 3
 
 [[gate]]
+name = "tutorialVariants"
+title = "v1912 tutorial variants (icoFoam cavity family, elbow, porousBlockage, divergenceExample schemes) against OpenFOAM"
+shard = "solvers-1"
+script = "tests/solvers/tutorial_variants_validation.sh"
+estimate = 420
+
+[[gate]]
 name = "stressAnalysis"
 title = "Stress-analysis validation against OpenFOAM"
 shard = "heat-a"
