@@ -26,6 +26,7 @@
 #               new cyclic faces by walking each of the two regions from a
 #               seed face) and a plate of wall baffles; the mesh files must
 #               hold the same tokens
+#   zeroDimensionalMesh  OpenFOAM 13's one-cell mesh (files and log)
 #   splitBaffles  OpenFOAM 13's splitBaffles on the baffles case (the points
 #               the two sides of the plate share are duplicated, the cyclic
 #               pair joins its cells); mesh files and log against stored
@@ -213,6 +214,17 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         gzip -9 -c "$WORK/baffles/constant/polyMesh/$f" > "$REF/splitBaffles/$f.gz"
     done
     sed -n '/^Create time/,$p' "$WORK/baffles/log.splitBaffles" | gzip -9 > "$REF/splitBaffles/log.gz"
+    rm -rf "$WORK/zeroD" && mkdir -p "$WORK/zeroD/system"
+    { header dictionary controlDict
+      echo "application foamRun; startFrom startTime; startTime 0; stopAt endTime; endTime 1; deltaT 1;"
+      echo "writeControl timeStep; writeInterval 1; writeFormat ascii; writePrecision 6;"
+    } > "$WORK/zeroD/system/controlDict"
+    (cd "$WORK/zeroD" && zeroDimensionalMesh > log.zeroDimensionalMesh 2>&1) || { echo "OpenFOAM zeroDimensionalMesh failed"; exit 1; }
+    mkdir -p "$REF/zeroDimensionalMesh"
+    for f in boundary faces owner neighbour points; do
+        gzip -9 -c "$WORK/zeroD/constant/polyMesh/$f" > "$REF/zeroDimensionalMesh/$f.gz"
+    done
+    sed -n '/^Create time/,$p' "$WORK/zeroD/log.zeroDimensionalMesh" | gzip -9 > "$REF/zeroDimensionalMesh/log.gz"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -304,6 +316,24 @@ echo "  -noOverwrite:"
 meshSame "$REF/splitBaffles" "$WORK/baffles1/1/polyMesh" || sok=1
 grep -q "^Writing mesh to time 1$" "$WORK/baffles1/log.splitBaffles" || { echo "  -noOverwrite log has no 'Writing mesh to time 1'"; sok=1; }
 if [ "$sok" = 0 ]; then echo "PASS splitBaffles"; else echo "FAIL splitBaffles"; fail=1; fi
+
+echo "== zeroDimensionalMesh"
+rm -rf "$WORK/zeroD" && mkdir -p "$WORK/zeroD/system"
+{ header dictionary controlDict
+  echo "application foamRun; startFrom startTime; startTime 0; stopAt endTime; endTime 1; deltaT 1;"
+  echo "writeControl timeStep; writeInterval 1; writeFormat ascii; writePrecision 6;"
+} > "$WORK/zeroD/system/controlDict"
+(cd "$WORK/zeroD" && "$BUILD/vela" zeroDimensionalMesh > log.zeroDimensionalMesh 2>&1) || { echo "vela zeroDimensionalMesh failed"; exit 1; }
+zok=0
+for f in boundary faces owner neighbour points; do
+    if [ "$(gunzip -c "$REF/zeroDimensionalMesh/$f.gz" | tokens)" = "$(tokens < "$WORK/zeroD/constant/polyMesh/$f")" ]; then
+        echo "  $f same tokens"
+    else
+        echo "  $f differs from OpenFOAM 13's"; zok=1
+    fi
+done
+cmp -s <(gunzip -c "$REF/zeroDimensionalMesh/log.gz") "$WORK/zeroD/log.zeroDimensionalMesh" && echo "  log identical" || { echo "  log differs"; zok=1; }
+if [ "$zok" = 0 ]; then echo "PASS zeroDimensionalMesh"; else echo "FAIL zeroDimensionalMesh"; fail=1; fi
 
 echo "== must-fail control (splitBaffles output against createBaffles reference)"
 if meshSame "$REF/baffles" "$WORK/baffles/constant/polyMesh" > "$WORK/split-control.log"; then

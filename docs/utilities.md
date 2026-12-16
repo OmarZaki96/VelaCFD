@@ -25,6 +25,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela createZones` | createZones (OpenFOAM 13) | done (the generators the tutorials use) |
 | `vela mergeOrSplitBaffles` | mergeOrSplitBaffles | done (merge, `-detectOnly`, `-split`) |
 | `vela splitBaffles` | splitBaffles (OpenFOAM 13) | done |
+| `vela zeroDimensionalMesh` | zeroDimensionalMesh (OpenFOAM 13) | done |
 | `vela transformPoints` | transformPoints | done (no sphericalTensor fields) |
 | `vela extrudeMesh` | extrudeMesh | done (`constructFrom patch`; linearNormal, linearDirection, wedge) |
 | `vela extrudeToRegionMesh` | extrudeToRegionMesh | done (faceZones; linearNormal, linearDirection) |
@@ -2763,6 +2764,18 @@ trimFeatures on flat grids), then replays every tutorial Allrun that calls
 surfaceFeatureExtract. The outputs must agree byte for byte after their
 headers (OBJ files after their date line). A must-fail control uses
 another included angle.
+
+## zeroDimensionalMesh
+
+```bash
+vela zeroDimensionalMesh [-case <dir>]
+```
+
+OpenFOAM 13's zeroDimensionalMesh: the mesh of a zero-dimensional case
+(nc7h16): one unit cube cell centred at the origin whose six faces form the
+empty patch `boundary`, written to `constant/polyMesh` in the controlDict's
+writeFormat. Gate `createZones` compares the files and the log with stored
+OpenFOAM 13 output.
 
 ## surfaceFeatures
 

@@ -112,6 +112,7 @@
 #include "vela/utilities/merge_meshes.hpp"
 #include "vela/utilities/merge_or_split_baffles.hpp"
 #include "vela/utilities/split_baffles.hpp"
+#include "vela/utilities/zero_dimensional_mesh.hpp"
 #include "vela/utilities/mirror_mesh.hpp"
 #include "vela/utilities/modify_mesh.hpp"
 #include "vela/utilities/noise.hpp"
@@ -535,6 +536,7 @@ void printHelp() {
               << "  createZones      generate cell, face and point zones (OpenFOAM 13 system/createZonesDict)\n"
               << "  mergeOrSplitBaffles merge baffles (pairs of boundary faces) into internal faces\n"
               << "  splitBaffles     duplicate the points shared by the two sides of baffles (OpenFOAM 13)\n"
+              << "  zeroDimensionalMesh  one-cell mesh of a zero-dimensional case (OpenFOAM 13)\n"
               << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
               << "  extrude2DMesh    extrude a 2-D mesh or surface into a 3-D mesh (system/extrude2DMeshDict)\n"
@@ -1126,6 +1128,8 @@ int main(int argc, char** argv) {
         return utilities::runMergeOrSplitBaffles(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "splitBaffles")
         return utilities::runSplitBaffles(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "zeroDimensionalMesh")
+        return utilities::runZeroDimensionalMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceFeatureExtract")
         return utilities::runSurfaceFeatureExtract(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceFeatures")
