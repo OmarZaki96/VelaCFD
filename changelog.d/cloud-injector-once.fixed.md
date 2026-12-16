@@ -1,0 +1,1 @@
+- Cloud logs with no injection models print the empty `Injector :` block once, as OpenFOAM v1912 does (it was printed twice).
