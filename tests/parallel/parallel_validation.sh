@@ -751,6 +751,19 @@ fd -entry writeInterval -set 0.1 "$c30/system/controlDict"
 cases+=("mixerVesselAMI2D pimpleFoam 0.1 2_1_1 2 U p phi meshPhi")
 cases+=("mixerVesselAMI2D pimpleFoam 0.1 2_2_1 4 U p phi meshPhi")
 
+# cyclicPeriodicAMI split between processors: oscillatingInletPeriodicAMI2D
+# (k-epsilon, the moving block sliding past the inlet), the AMI pair and
+# the periodic cyclic that repeats it both cut. Every process gathers the
+# pair and both halves of the periodic cyclic (with their processorCyclic
+# faces) and searches the periodic images on the whole pair, after each
+# move.
+c32="$WORK/oscillatingInletPeriodicAMI2D"
+newCase "$TUT/incompressible/pimpleFoam/RAS/oscillatingInletPeriodicAMI2D" "$c32"
+tight "$c32" pcorr p pFinal '"(U|k|epsilon)"' '"(U|k|epsilon)Final"'
+fd -entry endTime -set 0.25 "$c32/system/controlDict"
+fd -entry writeInterval -set 0.25 "$c32/system/controlDict"
+cases+=("oscillatingInletPeriodicAMI2D pimpleFoam 0.25 2_2_1 4 U p k epsilon nut phi meshPhi")
+
 # movingCone translated as a solid body (the whole mesh, every processor
 # face moving), wedge geometry; p has fixed values, so the decomposed runs
 # must also match the serial one.
