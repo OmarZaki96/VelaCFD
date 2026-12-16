@@ -1684,6 +1684,8 @@ private:
     void writeGeometry(const std::filesystem::path& file) const;
     std::vector<std::string> fields_;
     bool binary_ = false;
+    bool nodeValues_ = false;
+    std::unique_ptr<CellPointInterpolation> cellPoint_;  // nodeValues
     int width_ = 8;
     std::vector<Vec3> points_;                       // written points (merged in decomposed runs)
     std::vector<label> cells_[4];                    // tetra4, pyramid5, penta6, hexa8 (this processor's)

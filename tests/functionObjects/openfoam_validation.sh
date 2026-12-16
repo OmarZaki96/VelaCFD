@@ -943,7 +943,9 @@ setFunctions "$pm" '    mom { type momentum; libs ("libfieldFunctionObjects.so")
     ca2 { type columnAverage; libs ("libfieldFunctionObjects.so"); patches (upperWall); fields (k); }
     ens1 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U k UNear); }
     ens2 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U); format binary; patches (inlet outlet); }
-    ens3 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields ("(k|epsilon|omega)" "UN.*"); format ascii; }'
+    ens3 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields ("(k|epsilon|omega)" "UN.*"); format ascii; }
+    ens4 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U k UNear); nodeValues true; format ascii; }
+    ens5 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U); nodeValues true; format binary; patches (inlet "(upper|lower)Wall"); }'
 rm -rf "${pm}_vela" && cp -r "$pm" "${pm}_vela"
 (cd "$pm" && of simpleFoam -postProcess -time '1:' > log.postProcess 2>&1) || { echo "pitzDailyMod: failed"; exit 1; }
 echo "== pitzDaily limitFields, reference, momentum, randomise, columnAverage, ensightWrite (-postProcess)"
@@ -954,9 +956,32 @@ if "$BUILD/vela" -strict -postProcess -time '1:' -case "${pm}_vela" > "${pm}_vel
     python3 "$HERE/../solvers/compare_fields.py" "${pm}_vela/10" "$pm/10" 1e-9 p U k 'reference(p)' 'reference(U)' pr \
         'reference(k)' UL U:Transformed p:Transformed processorID pa:P_A pa:L_P surfaceDistance 'blendingFactor(k)' bU UNear pNear kN \
         streamFunction URandom kRandom 'ca1:columnAverage(p)' 'ca1:columnAverage(U)' 'ca2:columnAverage(k)' || fail=1
-    for d in ens1 ens2 ens3; do
+    for d in ens1 ens2 ens3 ens4 ens5; do
         echo "  ensightWrite $d:"
         python3 "$HERE/compare_ensight.py" "${pm}_vela/postProcessing/$d" "$pm/postProcessing/$d" 1e-6 || fail=1
+    done
+    # nodeValues control: the last point value of the last patch part
+    # changed by 1e-4 (ascii and binary) must be detected.
+    for d in ens4 ens5; do
+        rm -rf "${pm}_ctl_$d" && cp -r "${pm}_vela/postProcessing/$d" "${pm}_ctl_$d"
+        python3 - "${pm}_ctl_$d/data/00000001/U" <<'EOF'
+import struct, sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+if b"\0" in data[:80]:
+    (x,) = struct.unpack("<f", data[-4:])
+    data[-4:] = struct.pack("<f", x * (1 + 1e-4) + 1e-4)
+    open(path, "wb").write(data)
+else:
+    lines = data.decode().splitlines()
+    lines[-1] = "%12.5e" % (float(lines[-1]) * (1 + 1e-4) + 1e-4)
+    open(path, "w").write("\n".join(lines) + "\n")
+EOF
+        if python3 "$HERE/compare_ensight.py" "${pm}_ctl_$d" "$pm/postProcessing/$d" 1e-6 > "${pm}_ctl_$d.txt" 2>&1; then
+            echo "  ensightWrite $d must-fail control: PASSED the comparison"; fail=1
+        else
+            echo "  ensightWrite $d must-fail control: detected (as required)"
+        fi
     done
     for d in vtk1 vtk2 vtk3; do
         echo "  vtkWrite $d:"
