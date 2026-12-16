@@ -651,7 +651,8 @@ void CompressibleSolver::snapshotExtraData(std::vector<io::FieldData>& data) con
     data.push_back(toFieldData(*K_, dimensions(0, 2, -2)));
     if (dpdt_) data.push_back(toFieldData(*dpdt_, dimensions(1, -1, -3)));
     if (alphat_) data.push_back(toFieldData(*alphat_, alphatData_));
-    for (label i = 0; i < thermo_->nSpecies(); ++i) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
+    for (label i = 0; i < thermo_->nSpecies(); ++i)
+        if (!chemistry_ || chemistry_->reducedActive(i)) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
     if (meshDynamic() && writeDivRhoU_ && algorithmDict().getOrDefault<bool>("correctPhi", true)) {
         auto& self = const_cast<CompressibleSolver&>(*this);
         self.storeDivRhoU();
@@ -2877,7 +2878,14 @@ void CompressibleSolver::writeFieldsRho() {
     if (lts_) data.push_back(toFieldData(*rDeltaTField_, dimensions(0, 0, -1)));
     if (dpdt_ && thermo_->dpdt() && meshDynamic()) data.push_back(toFieldData(*dpdt_, dimensions(1, -1, -3)));
     // Mass fractions of a multi-component mixture.
-    for (label i = 0; i < thermo_->nSpecies(); ++i) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
+    for (label i = 0; i < thermo_->nSpecies(); ++i)
+        if (!chemistry_ || chemistry_->reducedActive(i)) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
+    if (chemistry_ && chemistry_->tdac()) {
+        // TDAC's TabulationResults (calculated, boundary values 0).
+        fv::volScalarField tr(*ctx_, "TabulationResults", scalar(0), "calculated");
+        tr.internal().assign(chemistry_->tabulationResults());
+        data.push_back(toFieldData(tr, dimensions(0, 0, 0)));
+    }
     addWriteData(data);
     if (extraWrite_) extraWrite_(data);
     // Option fields (rotorDisk force per unit volume: [kg/m^2/s^2] here).
