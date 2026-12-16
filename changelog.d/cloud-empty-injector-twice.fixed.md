@@ -1,1 +1,0 @@
-- Clouds with an empty `injectionModels` dictionary printed the unnamed `Injector :` summary block twice per step (a leftover from two merged changes); OpenFOAM v1912 prints it once.
