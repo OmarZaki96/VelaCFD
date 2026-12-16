@@ -11,7 +11,7 @@
 # a coarse region), elbow (fluentMeshToFoam mesh), pisoFoam porousBlockage,
 # every scheme of the scalarTransportFoam divergenceExample, and the
 # damBreak fine-mesh variants (interFoam, multiphaseInterFoam,
-# multiphaseEulerFoam).
+# multiphaseEulerFoam) and the interFoam sloshing tanks on moving meshes.
 #
 # OpenFOAM prepares every start state (meshes, mapFields), then both codes
 # run the same steps with tight linear solvers and the written fields are
@@ -38,9 +38,10 @@ done
 echo "== OpenFOAM: $(command -v icoFoam), tutorials: $TUT, work dir: $WORK"
 
 fd() { foamDictionary "$@" >/dev/null; }
-tight() {  # case, solver dictionary keys...
+tight() {  # case, solver dictionary keys... (keys the case lacks are skipped)
     local c=$1; shift
     for k in "$@"; do
+        foamDictionary -entry solvers -keywords "$c/system/fvSolution" 2>/dev/null | grep -qxF -- "$k" || continue
         fd -entry "solvers/$k/tolerance" -set 1e-12 "$c/system/fvSolution"
         fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
         fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/fvSolution"
@@ -80,7 +81,7 @@ fi
 # "name application time fields...": run both codes from the prepared case
 # $WORK/<name>, compare <time>/fields.
 cases=()
-declare -A tolerance=() control=() extraCompare=() postCheck=() replay=()
+declare -A tolerance=() control=() extraCompare=() postCheck=() replay=() velaEnv=()
 
 ICO="$TUT/incompressible/icoFoam"
 # cavity itself (the source of the mapped starts), run by OpenFOAM only.
@@ -278,10 +279,42 @@ run "$c" setFields
 # nearly absent its velocity follows round-off (U.oil 1e-6 in 3 cells).
 cases+=("damBreak4phaseFineEuler multiphaseEulerFoam 0.02 alpha.water alpha.oil alpha.mercury alpha.air U.water*alpha.water U.oil*alpha.oil U.mercury*alpha.mercury U.air*alpha.air p_rgh p")
 
+# interFoam on moving meshes: the sloshing tanks (solidBody SDA, 2-D 3-DoF,
+# 3-D and 3-D 3-DoF) to 0.25 s with their adjustable time step. The tilted
+# cells make the Debian v1912 build's fvc::reconstruct defect (every even
+# cell here) matter, so Vela emulates it (VELA_EMULATE_V1912_ALIASING, as
+# tests/multiphase/openfoam_validation.sh); without it the runs differ by
+# about 30%, and the gate checks that they do. (sloshingCylinder is not
+# compared: v1912 itself diverges on it here, in GAMG after 1e-105 steps.)
+dynVof() {  # name tutorial mesher(blockMesh|snappy) end
+    local c="$WORK/$1"
+    newCase "$MP/interFoam/laminar/$2" "$c"
+    cp "$c/0/alpha.water.orig" "$c/0/alpha.water"
+    [ -f "$c/system/blockMeshDict.m4" ] && m4 "$c/system/blockMeshDict.m4" > "$c/system/blockMeshDict"
+    fd -entry endTime -set "$4" "$c/system/controlDict"
+    fd -entry writeControl -set adjustable "$c/system/controlDict"
+    fd -entry writeInterval -set "$4" "$c/system/controlDict"
+    fd -entry writeCompression -set off "$c/system/controlDict"
+    sed -i '/^functions/,$d' "$c/system/controlDict"
+    tight "$c" alpha.water '"alpha.water.*"' '"pcorr.*"' p_rgh p_rghFinal U
+    run "$c" blockMesh
+    [ "$3" = snappy ] && run "$c" snappyHexMesh -overwrite
+    run "$c" setFields
+}
+for t in sloshingTank2D3DoF sloshingTank3D sloshingTank3D3DoF; do
+    dynVof "$t" "$t" blockMesh 0.25
+    cases+=("$t interFoam 0.25 alpha.water p_rgh U phi")
+    velaEnv[$t]="VELA_EMULATE_V1912_ALIASING=even"
+    # The codes agree to 5e-11; water nu x 1.001 moves U by only 7e-8 in
+    # 0.25 s of sloshing.
+    tolerance[$t]=1e-8
+done
+
 # --- run and compare -----------------------------------------------------------
 fail=0
-vela() {  # case-dir log-file
-    "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+vela() {  # case-dir log-file (environment: $runEnv)
+    # shellcheck disable=SC2086
+    env ${runEnv:-} "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
 }
 startOf() {  # case: the time directory a run starts from
     local c=$1 t
@@ -354,6 +387,7 @@ for entry in "${cases[@]}"; do
     cp -r "$c" "${v}_control"
     from=$(startOf "$c")
     tol=${tolerance[$name]:-1e-6}
+    runEnv=${velaEnv[$name]:-}
     (cd "$c" && LD_PRELOAD="$PRELOAD" $app > "log.$app" 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
     if [ -n "${replay[$name]:-}" ]; then
         replayCase "$name" "$c" "$v" "$fields"
@@ -380,6 +414,19 @@ for entry in "${cases[@]}"; do
     else
         echo "  must-fail control: detected (as required)"
     fi
+    # A case run with an emulation of a v1912 defect must differ without it.
+    if [ -n "$runEnv" ]; then
+        rm -rf "${v}_exact" && cp -r "$c" "${v}_exact"
+        rm -rf "${v}_exact"/[1-9]* "${v}_exact"/0.[0-9]* "${v}_exact"/log.*
+        runEnv="" vela "${v}_exact" "${v}_exact/log.vela" || { echo "$name: run without $runEnv failed"; fail=1; continue; }
+        # shellcheck disable=SC2086
+        if cmpAll "${v}_exact" "$c" "$t" "$tol" $fields > "${v}_exact/compare.txt"; then
+            echo "  without $runEnv: PASSED the comparison, so the emulation is not needed"; fail=1
+        else
+            echo "  without $runEnv: differs from OpenFOAM (the v1912 defect, as expected)"
+        fi
+    fi
+    runEnv=""
 done
 
 if [ $fail -ne 0 ]; then echo "tutorial variants validation: FAILED"; exit 1; fi
