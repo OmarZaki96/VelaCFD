@@ -148,6 +148,8 @@ end points) and cumulative sums when asked.
 (patch face values of the selected patches, porous cell values, zero
 elsewhere), forceCoeffs only `<name>:forceCoeff` and `<name>:momentCoeff`
 (the same over Aref pDyn and Aref lRef pDyn), at its write times as v1912.
+The force and moment fields exist from the start, so probes, patchProbes
+and surfaces can sample them every step (vortexShed probes `forces:force`).
 Refused in decomposed runs. Both objects set v1912's results (Cd, ...,
 `normalForce`, ...) for runTimeControl's average condition.
 
@@ -976,7 +978,10 @@ values from each processor's own faces.
   as v1912 (it has no near-field term). dF/dt uses the ddt scheme (Euler
   or backward) on old values of p that start when first asked for, so the
   first value is zero, and it is zero with `-postProcess` and in steady
-  runs, as v1912.
+  runs, as v1912. backward takes Euler's coefficients while the old-old
+  value is a copy, as v1912. The field exists from the first execute, so a
+  probes object asking for it opens its file in that time's directory
+  (`probes/<first step>/Curle`), as v1912.
 - `randomise` (`field`, `magPerturbation`): `<field>Random` (v1912 ignores
   `result`), the field plus `magPerturbation` times a random unit
   direction in each cell (a sign for scalars). The random numbers are
