@@ -1781,8 +1781,7 @@ fi
 
 # --- energySpectrum on a 16^3 box of cubic cells (lid-driven, from a
 # smooth three-dimensional velocity field): the binned spectrum at each
-# write time. The box size is a power of two: with other sizes v1912's
-# binning depends on round-off (reported as approximated).
+# write time (box size a power of two, then 0.1).
 c="$WORK/boxEnergySpectrum"
 newCase "$WORK/cavity" "$c"
 cat > "$c/system/blockMeshDict" <<'EOF'
@@ -1852,6 +1851,30 @@ if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
     fi
 else
     echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
+fi
+# The same box at L = 0.1 (not a power of two): v1912 computes each mode's
+# bin from the cell centres in floating point, so half-integer ties round
+# by the centres' last bits; VelaCFD evaluates the same expressions.
+c2="$WORK/boxEnergySpectrumL01"
+rm -rf "${c2:?}" "${c2}_vela" "${c2}_control"
+cp -r "$c" "$c2"
+rm -rf "$c2"/0.0* "$c2/postProcessing" "$c2"/log.*
+sed -i 's/^scale 0.125;/scale 0.1;/' "$c2/system/blockMeshDict"
+(cd "$c2" && blockMesh > log.blockMesh 2>&1) || { echo "boxEnergySpectrumL01: blockMesh failed"; exit 1; }
+cp -r "$c2" "${c2}_vela" && cp -r "$c2" "${c2}_control"
+python3 "$HERE/../solvers/perturb_nu.py" "${c2}_control" 1.001
+(cd "$c2" && of pimpleFoam > log.pimpleFoam 2>&1) || { echo "boxEnergySpectrumL01: pimpleFoam failed"; exit 1; }
+echo "== box energySpectrum, L = 0.1"
+if "$BUILD/vela" -strict -case "${c2}_vela" > "${c2}_vela/log.vela" 2>&1; then
+    python3 "$c/compare_es.py" "${c2}_vela" "$c2" || fail=1
+    "$BUILD/vela" -strict -case "${c2}_control" > "${c2}_control/log.vela" 2>&1 || true
+    if python3 "$c/compare_es.py" "${c2}_control" "$c2" > "${c2}_control/compare.txt" 2>&1; then
+        echo "  must-fail control (nu x 1.001): PASSED the comparison"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+else
+    echo "  vela failed"; tail "${c2}_vela/log.vela"; fail=1
 fi
 
 # --- wallBoundedStreamLine on a 3D lid-driven cavity (all six sides walls,

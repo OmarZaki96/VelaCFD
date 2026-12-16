@@ -1008,6 +1008,26 @@ for bft in boundaryWallFunctions boundaryLaunderSharma; do
     fd -entry endTime -set 400 "$cb/system/controlDict"
     cases+=("$bft boundaryFoam vela 400 U k epsilon nut R")
 done
+# boundaryWallFunctionsProfile: the tutorial's Reynolds-number sweep (nu
+# from transportProperties.template) at nu = 1e-2, 1e-5 and 1e-8, all 1000
+# steps. U too runs a fixed 60 sweeps (a residual tolerance stops the two
+# codes' PCG at different iterations, which these runs amplify). The
+# per-step near-wall line (Rey, uTau, nut+, y+, u+, k+, epsilon+; the
+# tutorial plots y+ against u+ from it) is compared below. At nu = 1e-5
+# the solution alternates between two states and round-off grows to ~2e-8
+# by step 1000.
+for e in 2 5 8; do
+    cbp="$WORK/boundaryProfile$e"
+    newCase "$TUT/incompressible/boundaryFoam/boundaryWallFunctionsProfile" "$cbp"
+    sed "s/XXX/$e/g" "$cbp/constant/transportProperties.template" > "$cbp/constant/transportProperties"
+    tight "$cbp" U
+    fd -entry 'solvers/"(k|epsilon|omega|R|nuTilda)"/tolerance' -set 1e-30 "$cbp/system/fvSolution"
+    fd -entry 'solvers/"(k|epsilon|omega|R|nuTilda)"/maxIter' -set 100 "$cbp/system/fvSolution"
+    fd -entry solvers/U/tolerance -set 1e-30 "$cbp/system/fvSolution"
+    fd -entry solvers/U/maxIter -set 60 "$cbp/system/fvSolution"
+    fd -entry writeInterval -set 500 "$cbp/system/controlDict"
+    cases+=("boundaryProfile$e boundaryFoam vela 1000 U k epsilon nut R")
+done
 
 # laplacianFoam flange tutorial (ANSYS tetrahedral mesh, 2 non-orthogonal
 # correctors), 20 steps; DT from transportProperties. The write-time fields
@@ -1261,7 +1281,7 @@ controlNu[cavityHerschelBulkley]=1.01  # nu0 caps nu only where the strain rate 
 c="$WORK/cavityBirdCarreau"
 newCase "$WORK/cavity" "$c"
 nonNewtonian "$c" BirdCarreau "nu0 0.05; nuInf 0.01; k 0.5; n 0.5; a 2.5;"
-cases+=("cavityBirdCarreau pimpleFoam velaPimple 0.5 U p phi")
+cases+=("cavityBirdCarreau pimpleFoam velaPimple 0.5 U p phi nu")
 # Arrhenius temperature-dependent viscosity (nu *= exp(-alpha (T - Talpha)))
 # on the cavity: T from the TJunctionArrheniusBirdCarreauTransport
 # tutorial's energyTransport function object (Cp, kappa and rhoInf as
@@ -1298,6 +1318,23 @@ preload[cavityArrheniusBirdCarreau]=1  # energyTransport function object
 arrheniusCase cavityArrheniusNewtonian ArrheniusNewtonian "alpha=1e-4 Talpha=300 nu=0.01"
 cases+=("cavityArrheniusNewtonian pimpleFoam velaPimple 0.5 U p phi T")
 preload[cavityArrheniusNewtonian]=1
+# The TJunctionArrheniusBirdCarreauTransport tutorial itself at a fixed
+# time step (adjustTimeStep off), 2 steps: total-pressure inlet, T from the
+# energyTransport function object, and the written nu (v1912 writes a
+# non-Newtonian nu at write times). The case amplifies round-off about
+# 1000x per step (VelaCFD 1 vs 4 threads: 6e-14 after step 1, 1e-10 after
+# step 2; OpenFOAM vs VelaCFD 2e-9 after step 2, 1e-7 after step 3), hence
+# 2 steps at 1e-7 (nu x 1.001 moves U by ~1e-6).
+ctja="$WORK/TJunctionArrhenius"
+newCase "$TUT/incompressible/pimpleFoam/RAS/TJunctionArrheniusBirdCarreauTransport" "$ctja"
+tight "$ctja" p pFinal "(U|k|epsilon|T)" "(U|k|epsilon|T)Final"
+fd -entry writeControl -set timeStep "$ctja/system/controlDict"
+fd -entry adjustTimeStep -set no "$ctja/system/controlDict"
+fd -entry endTime -set 0.002 "$ctja/system/controlDict"
+fd -entry writeInterval -set 2 "$ctja/system/controlDict"
+cases+=("TJunctionArrhenius pimpleFoam velaPimple 0.002 U p phi k epsilon nut T nu")
+tolerance[TJunctionArrhenius]=1e-7
+preload[TJunctionArrhenius]=1  # energyTransport function object
 # Maxwell viscoelastic laminar model (sigma transport, vanAlbada on a
 # symmTensor, explicit div(nuM grad(U)) against the implicit laplacian of
 # nu + nuM): the planarContraction tutorial (100 steps) and the
@@ -3490,6 +3527,20 @@ print(f"  graph {'/'.join(sys.argv[2].split('/')[-3:])}: rel diff {dy:.2e}{'' if
 sys.exit(0 if ok else 1)
 EOF2
     done
+done
+
+# boundaryFoam near-wall lines (evaluateNearWall.H), step by step.
+for bft in boundaryProfile2 boundaryProfile5 boundaryProfile8; do
+    [ -f "$WORK/${bft}_vela/log.vela" ] || continue
+    python3 - "$WORK/$bft/log.boundaryFoam" "$WORK/${bft}_vela/log.vela" <<'EOF2' || fail=1
+import re, sys
+lines = [[l for l in open(f) if l.startswith("Rey = ")] for f in sys.argv[1:]]
+nums = lambda l: [float(x) for x in re.findall(r"= ([-+0-9.eE]+)", l)]
+assert lines[0] and len(lines[0]) == len(lines[1]), "near-wall line counts differ"
+d = max(abs(p - q) / max(abs(p), 1e-300) for a, b in zip(*lines) for p, q in zip(nums(a), nums(b)))
+print(f"  near-wall lines ({len(lines[0])}): max rel diff {d:.2e}{'' if d < 1e-6 else '  FAILED'}")
+sys.exit(0 if d < 1e-6 else 1)
+EOF2
 done
 
 # financialFoam graphs: the same cells and values (to the comparison

@@ -177,6 +177,14 @@ namespace isat {
 class Table;
 }
 
+// One term of a gathered sum (the warp-per-cell chemistry): + or - s times
+// entry idx of a buffer.
+struct ChemGatherItem {
+    int idx = 0;
+    int neg = 0;
+    scalar s = 0;
+};
+
 class Chemistry {
 public:
     Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const ChemistrySettings& settings);
@@ -226,6 +234,10 @@ public:
     // Public because it holds device lambdas (nvcc rejects extended
     // lambdas in private member functions).
     void solveImpl(scalar deltaT, const scalar* deltaTCells);
+    void startHostChemistry(const void* cellChem, const std::vector<label>& cells, const scalar* deltaTCells,
+                            label nScalar, label nInt);
+    void finishHostChemistry(const std::vector<label>& cells);
+    void scatterHostChemistry(label K, int hostFailed);
 
     // Whether TDAC's reduction has made specie i active so far (always true
     // without reduction). v1912 also counts the species read from a field
@@ -254,8 +266,25 @@ private:
     Array<scalar> work_;
     Array<int> iwork_;
     Array<int> failed_;
+    // The stiff cells solved on the host (solveImpl): the ODE work of each
+    // cell in the last solve, the cells the kernel skips, and the host
+    // copies the host cells are solved from.
+    Array<int> cost_;
+    std::vector<int> costHost_;
+    Array<unsigned char> skip_;
+    Array<scalar> hostVals_;
+    Array<int> hostInts_;
+    struct HostChem;
+    std::shared_ptr<HostChem> host_;
+    std::vector<label> hostChemistryCells(label nc) const;
     Array<scalar> RR_;
     Array<scalar> Hc_;
+    // Warp-per-cell integration (VELA_CHEM_WARP=1): the species rates and
+    // the jacobian entries as gathers (see TeamMech in chemistry.cpp).
+    Array<int> spStart_, termStart_, entryPos_, entryStart_;
+    Array<ChemGatherItem> spItems_, entryItems_;
+    int nTerms_ = 0;
+    void buildGathers(const Mechanism& mech);
     std::vector<ReactionData> hostReactions_;
     std::vector<scalar> W_;
     // TDAC

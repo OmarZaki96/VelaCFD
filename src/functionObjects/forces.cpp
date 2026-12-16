@@ -289,6 +289,7 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
     if (writeFields_ && parallel::nRanks() > 1) {
         io::refuse("functionObjects", "functions/" + name_ + ": writeFields in decomposed runs");
     }
+    createFields();
     for (auto& v : force_) v.assign(static_cast<std::size_t>(nBin_), Vec3{});
     for (auto& v : moment_) v.assign(static_cast<std::size_t>(nBin_), Vec3{});
 
@@ -352,7 +353,23 @@ void Forces::releaseMesh() {
     muEffB_ = Array<scalar>();
 }
 
-void Forces::attachMesh() { setFaces(); }
+void Forces::attachMesh() {
+    setFaces();
+    createFields();
+}
+
+// writeFields: <name>:force and <name>:moment are registered like OpenFOAM's
+// forces::createFields, so later function objects (probes, patchProbes,
+// surfaces) can sample them. Made again after a topology change.
+void Forces::createFields() {
+    if (!writeFields_) return;
+    forceField_ = std::make_unique<fv::volVectorField>(host_.context(), name_ + ":force", Vec3{}, "calculated");
+    momentField_ = std::make_unique<fv::volVectorField>(host_.context(), name_ + ":moment", Vec3{}, "calculated");
+    forceDims_ = solvers::dimensions(1, 1, -2);
+    momentDims_ = solvers::dimensions(1, 2, -2);
+    publish(*forceField_, &forceDims_);
+    publish(*momentField_, &momentDims_);
+}
 
 void Forces::calculate() {
     if (direct_) {
@@ -579,6 +596,12 @@ void Forces::addPorosity() {
 // affects field output, which these function objects do not have.
 void Forces::execute() {
     calculate();
+    if (forceField_ && !fieldForceCells_.empty()) {
+        forceField_->setInternal(fieldForceCells_);
+        forceField_->boundary().assign(fieldForceFaces_);
+        momentField_->setInternal(fieldMomentCells_);
+        momentField_->boundary().assign(fieldMomentFaces_);
+    }
     if (coeffs_) {
         writeCoefficients();
     } else {
