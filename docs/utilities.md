@@ -1216,9 +1216,15 @@ written with `transformType none`, its faces are ordered with OpenFOAM 13's
 coupled-patch walk (the neighbour's faces follow the owner's, from each
 region's largest face), every face zone keeps the faces made from its faces
 (flipped on reversed faces), and zone files are written in OpenFOAM 13's
-form. The `baffles` case of gate `createZones` (createZones then
-createBaffles with a cyclic and a wall plate) and the `filter` tutorial give
-the same mesh as OpenFOAM 13.
+form. The log is OpenFOAM 13's (the fields read, then the zones, the
+patches and the conversions in blocks), the owner file has its compact
+`nPoints:` note, and the fields are written in OpenFOAM 13's form
+(Function1 entries such as a uniformTotalPressure `p0` table as
+dictionaries; fanPressureJump with its jump and jumpTable on the owner
+half only). The `baffles` case of gate `createZones` (createZones then
+createBaffles with a cyclic and a wall plate; mesh and log) and the
+`filter` and TJunctionFan tutorials (both dictionaries, with fields) give
+the same files as OpenFOAM 13.
 
 ### Validation
 

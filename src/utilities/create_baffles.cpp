@@ -87,7 +87,7 @@ bool coupledType(const std::string& t) {
 }  // namespace
 
 int runCreateBaffles(const std::vector<std::string>& argv) {
-    std::string caseDir = ".", dictPath, region;
+    std::string caseDir = ".", dictPath, region, dictArg;
     bool overwrite = false;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
@@ -96,6 +96,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 caseDir = argv[++i];
             } else if (s == "-dict" && i + 1 < argv.size()) {
                 dictPath = argv[++i];
+                dictArg = dictPath;
             } else if (s == "-region" && i + 1 < argv.size()) {
                 region = argv[++i];
             } else if (s == "-overwrite") {
@@ -136,7 +137,6 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         const label nInternal = mesh.nInternalFaces();
         const bool overset = oversetLoaded(io::readDictionary((root / "system" / "controlDict").string()));
 
-        std::cout << "Reading baffle criteria from createBafflesDict\n\n";
         io::ParseOptions po;
         po.caseDir = caseDir;
         const io::Dictionary dict = io::readDictionary(dictPath, po);
@@ -152,10 +152,23 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                     bd.getOrDefault<std::string>("type", "") == "surface")
                     foundation = true;
             }
+        if (foundation)
+            std::cout << "Reading \"" << (dictArg.empty() ? std::string("createBafflesDict") : dictArg) << "\"\n\n";
+        else
+            std::cout << "Reading baffle criteria from createBafflesDict\n\n";
         if (foundation) overwrite = true;  // OpenFOAM 13 always overwrites
         const bool writeFields = !foundation || dict.getOrDefault<bool>("fields", false);
         const bool internalOnly = dict.getOrDefault<bool>("internalFacesOnly", false);
         if (internalOnly) std::cout << "Not converting faces on non-coupled patches.\n\n";
+        // OpenFOAM 13 lists the fields as it reads them, before the baffles.
+        if (foundation && writeFields) {
+            std::cout << "Reading geometric fields\n\n";
+            printFoundationFieldReads(root / start.name / regionPath, extras.patches);
+            std::cout << "\n";
+        }
+        // OpenFOAM 13's log comes in blocks: the zones, the patches, the
+        // conversions.
+        std::vector<std::string> zoneLines, patchLines;
         const MeshGeometry geo = computeGeometry(mesh);
 
         // Patches: the existing ones, then the new ones in creation order.
@@ -171,10 +184,18 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                             const std::string& baffle, bool pair, bool fieldGroup = false) -> label {
             const label existing = patchIndex(name);
             if (existing >= 0) {
-                std::cout << "Patch '" << name
-                          << "' already exists.  Only moving patch faces - type will remain the same\n";
+                if (foundation) {
+                    // (settings beyond the name and patchFields: OpenFOAM 13 warns)
+                    for (const std::string& k : info.keys())
+                        if (k != "name") io::refuse(kTool, "settings for the existing patch " + name);
+                    patchLines.push_back("Patch '" + name + "' already exists in the mesh");
+                } else {
+                    std::cout << "Patch '" << name
+                              << "' already exists.  Only moving patch faces - type will remain the same\n";
+                }
                 return existing;
             }
+            if (foundation) patchLines.push_back("Adding patch '" + name + "' to the mesh");
             patchNames.push_back(name);
             newPatches.push_back({name, info, fields, baffle, pair, fieldGroup});
             return static_cast<label>(patchNames.size()) - 1;
@@ -188,6 +209,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         };
         std::map<label, Baffle> baffled;
         std::vector<std::string> baffleNames;
+        std::vector<std::pair<label, label>> bafflePairs;  // first (owner, neighbour) patches per baffle
         const io::Dictionary& baffles = dict.subDict("baffles");
         for (const io::Entry* be : baffles.entries()) {
             if (!be->isDict()) continue;
@@ -195,12 +217,14 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             const io::Dictionary& bd = be->dict();
             const std::string type = bd.get<std::string>("type");
             std::vector<std::pair<label, bool>> sel;  // face, flip
+            std::size_t zoneCount = 0;                // OpenFOAM 13: the faces the selection puts in its zone
             if (type == "faceZone") {
                 const std::string zn = bd.get<std::string>("zoneName");
                 const io::Zone* zone = nullptr;
                 for (const io::Zone& z : extras.faceZones)
                     if (z.name == zn) zone = &z;
                 // A missing zone selects no faces, as in OpenFOAM.
+                zoneCount = zone ? zone->labels.size() : 0;
                 for (std::size_t i = 0; zone && i < zone->labels.size(); ++i) {
                     const label f = zone->labels[i];
                     if (f >= nInternal && internalOnly) continue;
@@ -356,8 +380,13 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                     io::refuse(kTool, "baffle " + bname + ": internal faces with more than one master/slave pair");
                 baffled[f] = {pairs, flip, baffleNames.size()};
             }
-            std::cout << "Created zone " << bname << " at index " << extras.faceZones.size() + baffleNames.size()
-                      << " with " << sel.size() << " faces\n";
+            if (type != "faceZone") zoneCount = sel.size();
+            if (foundation)
+                zoneLines.push_back("Created zone '" + bname + "' with " + std::to_string(zoneCount) + " faces");
+            else
+                std::cout << "Created zone " << bname << " at index " << extras.faceZones.size() + baffleNames.size()
+                          << " with " << sel.size() << " faces\n";
+            bafflePairs.push_back(pairs.empty() ? std::pair<label, label>{-1, -1} : pairs[0]);
             baffleNames.push_back(bname);
         }
 
@@ -438,7 +467,26 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 apply(nbr, nm, np);
             }
         }
-        std::cout << "Converted " << baffled.size() << " faces into boundary faces\n";
+        if (foundation) {
+            for (const std::string& l : zoneLines) std::cout << l << "\n";
+            std::cout << "\n";
+            for (const std::string& l : patchLines) std::cout << l << "\n";
+            std::cout << "\n";
+            std::vector<label> nConverted(baffleNames.size(), 0);
+            for (const auto& [f, b] : baffled) ++nConverted[b.baffle];
+            for (std::size_t b = 0; b < baffleNames.size(); ++b) {
+                const auto [m, n] = bafflePairs[b];
+                std::cout << "Converted " << nConverted[b] << " faces into boundary faces on ";
+                if (m == n)
+                    std::cout << "patch '" << patchNames[static_cast<std::size_t>(m)] << "'\n";
+                else
+                    std::cout << "patches '" << patchNames[static_cast<std::size_t>(m)] << "' and '"
+                              << patchNames[static_cast<std::size_t>(n)] << "'\n";
+            }
+            std::cout << "\n";
+        } else {
+            std::cout << "Converted " << baffled.size() << " faces into boundary faces\n";
+        }
 
         PolyMesh out;
         out.points = mesh.points;
@@ -606,7 +654,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                             refuseLibraryType(cls, nw.patchFields.subDict(name).getOrDefault<std::string>("type", ""),
                                               (tdir / file).string());
                 }
-                std::cout << "Reading " << cls << ": " << name << "\n";
+                if (!foundation) std::cout << "Reading " << cls << ": " << name << "\n";
                 const std::string path = (tdir / file).string();
                 const io::FieldData f = io::readField(path, &extras.patches, &sizes, mesh.nCells);
                 const int nc = f.nComponents;
@@ -758,6 +806,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             filter(out.patches);
             filter(ox.patches);
             for (auto& [name, f] : fields) filter(f.patches);
+            if (foundation) std::cout << "\n";
         }
 
         // Write.
@@ -773,6 +822,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             location = (fs::path(timeName) / regionPath / "polyMesh").string();
         }
         std::cout << "Writing mesh to " << timeName << "\n";
+        ox.topoChangeNote = foundation;  // (OpenFOAM 13's compact note)
         io::writePolyMesh(out, outDir.string(), wo, &ox, location);
         if (foundation) {
             // OpenFOAM 13's zone files; none for an empty list.
@@ -791,8 +841,11 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         if (overwrite) fs::remove_all(fs::path(pmDir) / "sets", ec);
         const fs::path fdir = root / timeName / regionPath;
         fs::create_directories(fdir, ec);
-        for (const auto& [name, f] : fields)
-            io::writeField((fdir / name).string(), f, (fs::path(timeName) / regionPath).string(), wo);
+        for (auto& [name, f] : fields) {
+            f.name = name;  // (read from <name>.orig)
+            io::writeField((fdir / name).string(), f,
+                           regionPath.empty() ? timeName : (fs::path(timeName) / regionPath).string(), wo);
+        }
         std::cout << "End\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela createBaffles):\n" << e.what() << "\n";

@@ -57,6 +57,13 @@ std::string dictFieldText(const std::vector<double>& v, int nc, const char* type
 // whose name is also a patch group (a patch "wall" of type wall), printed
 // at the mesh's first patch-group lookup (its first field read).
 void patchGroupWarnings(const std::vector<io::PatchInfo>& patches);
+// OpenFOAM 13's field objects of a time directory (IOobjectList): name ->
+// (file, class); <name>.orig stands for a missing <name>.
+std::map<std::string, std::pair<std::string, std::string>> foundationFields(const std::filesystem::path& dir);
+// OpenFOAM 13's ReadFields lines: "Reading <class> <name>", volume, surface
+// then point fields, each class in IOobjectList order; the first read warns
+// of patch-group clashes.
+void printFoundationFieldReads(const std::filesystem::path& dir, const std::vector<io::PatchInfo>& patches);
 
 // Patch entries other than `value` that are per-face lists.
 struct ListEntry {

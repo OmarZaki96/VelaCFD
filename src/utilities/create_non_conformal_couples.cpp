@@ -611,40 +611,6 @@ void stitch(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<
     if (sp.max > 0.3) io::refuse(kTool, "the projected volume fraction warning");
 }
 
-// A patchFields entry of a nonConformalCyclic patch as OpenFOAM 13 writes
-// it (the patch has `size` stitched faces): fanPressureJump only.
-io::PatchFieldData ncPatchField(const io::Dictionary& d, const std::string& patch, int nc, std::size_t size, bool owner,
-                                const io::WriteOptions& wo, const std::string& where) {
-    io::PatchFieldData pd;
-    pd.name = patch;
-    pd.type = wordOf(d, "type", where);
-    if (pd.type != "fanPressureJump" || nc != 1) io::refuse(kTool, where + ": patch field type " + pd.type);
-    for (const std::string& k : d.keys())
-        if (k != "type" && k != "patchType" && k != "jump" && k != "value" && k != "jumpTable" && k != "fanCurve" &&
-            k != "phi" && k != "rho" && k != "reverse")
-            io::refuse(kTool, where + ": the " + k + " entry of fanPressureJump");
-    pd.dict.setText("type", pd.type);
-    if (d.found("patchType")) pd.dict.setText("patchType", wordOf(d, "patchType", where));
-    if (!owner) return pd;
-    // fixedJump: the jump field; then phi/rho when not the default, the
-    // jump table (a polynomial), reverse when set.
-    {
-        const io::Entry* e = d.findEntry("jump", false, false);
-        if (!e || !e->isStream()) throw std::runtime_error(where + ": keyword jump is undefined");
-        const io::TokenList& t = e->stream();
-        if (t.size() != 2 || !t[0].isWord("uniform") || !t[1].isNumber())
-            io::refuse(kTool, where + ": a jump other than uniform");
-        pd.dict.setText("jump", size > 0 ? "uniform " + numberText(t[1].number(), wo.precision)
-                                         : std::string("nonuniform List<scalar> 0()"));
-    }
-    for (const char* k : {"phi", "rho"})
-        if (d.found(k) && wordOf(d, k, where) != k) pd.dict.setText(k, wordOf(d, k, where));
-    // fanCurve when given, else jumpTable (OpenFOAM 13 Function1 form).
-    writeFunction1Of13(d, d.found("fanCurve") ? "fanCurve" : "jumpTable", 1, pd.dict, wo, kTool, where);
-    if (d.found("reverse") && d.getOrDefault<bool>("reverse", false)) pd.dict.setText("reverse", "true");
-    return pd;
-}
-
 }  // namespace
 
 int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
@@ -830,23 +796,10 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
                 if (c.mapped) io::refuse(kTool, "fields with nonConformalMappedWall couples");
             std::cout << "Reading geometric fields\n\n";
             const fs::path tdir = root / start.name / regions[0]->path;
-            std::error_code ec;
-            if (fs::is_directory(tdir, ec)) {
-                const std::vector<std::string> objects = foamHeadedFiles(tdir);
-                const std::map<std::string, std::string> files = fieldsIn(tdir);
-                for (const auto& [name, cls] : files)
-                    if (kindOf(cls) != FieldKind::vol)
-                        io::refuse(kTool, (tdir / name).string() + ": " + cls + " (only volume fields yet)");
-                bool first = true;
-                for (const char* t : {"Scalar", "Vector", "SphericalTensor", "SymmTensor", "Tensor"}) {
-                    const std::string cls = std::string("vol") + t + "Field";
-                    for (const std::string& n : foamClassFieldOrder(objects, files, cls)) {
-                        std::cout << "Reading " << cls << " " << n << "\n";
-                        if (first) patchGroupWarnings(regions[0]->extras.patches);
-                        first = false;
-                    }
-                }
-            }
+            for (const auto& [name, fc] : foundationFields(tdir))
+                if (kindOf(fc.second) != FieldKind::vol)
+                    io::refuse(kTool, (tdir / fc.first).string() + ": " + fc.second + " (only volume fields yet)");
+            printFoundationFieldReads(tdir, regions[0]->extras.patches);
             std::cout << "\n";
         }
 
@@ -915,11 +868,11 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
                 std::vector<label> sizes;
                 for (const auto& patch : mesh.patches) sizes.push_back(patch.size);
                 const fs::path tdir = root / start.name / rg.path;
-                std::error_code ec;
-                if (fs::is_directory(tdir, ec))
-                    for (const auto& [file, cls] : fieldsIn(tdir))
-                        fieldList.emplace_back(
-                            file, io::readField((tdir / file).string(), &extras.patches, &sizes, mesh.nCells));
+                for (const auto& [fname, fc] : foundationFields(tdir)) {
+                    fieldList.emplace_back(
+                        fname, io::readField((tdir / fc.first).string(), &extras.patches, &sizes, mesh.nCells));
+                    fieldList.back().second.name = fname;
+                }
             }
             // The new patches: the couples' sides, then the error patches,
             // all empty.
@@ -1089,10 +1042,17 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
                         if (auto it = ncOf.find(pn); it != ncOf.end()) {
                             const auto [k, side] = it->second;
                             const io::Dictionary& pfs = specs[k].patchFields[static_cast<std::size_t>(side)];
-                            if (pfs.isDict(name))
-                                pd = ncPatchField(pfs.subDict(name), pn, nc,
-                                                  couples[k].faces[static_cast<std::size_t>(side)].size(), side == 0,
-                                                  mwo, where + ": patch " + pn);
+                            if (pfs.isDict(name)) {
+                                // fanPressureJump only (its OpenFOAM 13 form).
+                                pd.dict = pfs.subDict(name);
+                                pd.type = wordOf(pd.dict, "type", where + ": patch " + pn);
+                                if (pd.type != "fanPressureJump" || nc != 1)
+                                    io::refuse(kTool, where + ": patch " + pn + ": patch field type " + pd.type);
+                                const label n =
+                                    static_cast<label>(couples[k].faces[static_cast<std::size_t>(side)].size());
+                                writtenForm(pd, std::vector<double>(static_cast<std::size_t>(n), 0.0), nc, n, side == 0,
+                                            mwo, where + ": patch " + pn, kTool);
+                            }
                         }
                         o.patches.push_back(std::move(pd));
                     }

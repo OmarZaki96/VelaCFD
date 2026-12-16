@@ -1118,6 +1118,47 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         const io::TokenList& mv = d.lookupStream("meanValue");
         if (mv.size() == 1 && mv[0].isNumber())
             d.set("meanValue", io::TokenList{io::Token::makeWord("constant"), mv[0]});
+    } else if (t == "fanPressureJump" && io::foundationDialect()) {
+        // OpenFOAM 13: fixedJump writes the jump on the owner half only,
+        // then phi/rho when not the default, the fanCurve or jumpTable
+        // (Function1 form) and reverse when set; no value.
+        for (const io::Entry* e : d.entries())
+            if (const std::string& k = e->keyword(); k != "type" && k != "patchType" && k != "jump" && k != "value" &&
+                                                     k != "jumpTable" && k != "fanCurve" && k != "phi" && k != "rho" &&
+                                                     k != "reverse")
+                io::refuse(tool, where + ": the " + k + " entry of fanPressureJump");
+        io::Dictionary out;
+        out.setText("type", t);
+        if (has("patchType")) out.set("patchType", d.lookupStream("patchType"));
+        pd.hasValue = false;
+        if (cyclicOwner) {
+            if (!has("jump")) throw std::runtime_error(where + ": keyword jump is undefined");
+            const std::vector<double> j = entryValues("jump");
+            bool uniform = size > 0;
+            for (std::size_t i = 1; i < j.size(); ++i) uniform = uniform && j[i] == j[0];
+            if (uniform) {
+                std::string u = "uniform ";
+                io::appendScalar(u, j[0], wo.precision);
+                out.setText("jump", u);
+            } else {
+                out.setText("jump", std::string("nonuniform ") +
+                                        (size > 0 ? entryText(j, 1, "scalar", wo) : listText(j, 1, "scalar", wo)));
+            }
+            for (const char* k : {"phi", "rho"})
+                if (has(k)) {
+                    const io::TokenList& v = d.lookupStream(k);
+                    if (!(v.size() == 1 && v[0].isWord(k))) out.set(k, v);
+                }
+            writeFunction1Of13(d, has("fanCurve") ? "fanCurve" : "jumpTable", 1, out, wo, tool, where);
+            if (has("reverse")) {
+                const io::TokenList& v = d.lookupStream("reverse");
+                const bool on = v.size() == 1 && (v[0].isWord("true") || v[0].isWord("yes") || v[0].isWord("on") ||
+                                                  (v[0].isLabel() && v[0].labelValue != 0));
+                if (on) out.setText("reverse", "true");
+            }
+        }
+        d = std::move(out);
+        return;
     } else if (t == "fan") {
         // The owner half writes the jump; the neighbour half only its value.
         pd.valueInPlace = true;
@@ -2278,6 +2319,40 @@ std::vector<double> fixedGradientValues(const PolyMesh& mesh, const MeshGeometry
                           gradient[static_cast<std::size_t>(i) * nc + k] / dc);
     }
     return out;
+}
+
+std::map<std::string, std::pair<std::string, std::string>> foundationFields(const fs::path& dir) {
+    std::map<std::string, std::pair<std::string, std::string>> out;
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec)) return out;
+    const auto files = fieldsIn(dir, true);
+    for (const auto& [file, cls] : files) {
+        std::string name = file;
+        if (name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0) {
+            name.resize(name.size() - 5);
+            if (files.count(name)) continue;
+        }
+        out[name] = {file, cls};
+    }
+    return out;
+}
+
+void printFoundationFieldReads(const fs::path& dir, const std::vector<io::PatchInfo>& patches) {
+    const auto fields = foundationFields(dir);
+    if (fields.empty()) return;
+    const std::vector<std::string> objects = foamHeadedFiles(dir);
+    std::map<std::string, std::string> classes;
+    for (const auto& [name, fc] : fields) classes[name] = fc.second;
+    bool first = true;
+    for (const char* g : {"vol", "surface", "point"})
+        for (const char* t : {"Scalar", "Vector", "SphericalTensor", "SymmTensor", "Tensor"}) {
+            const std::string cls = std::string(g) + t + "Field";
+            for (const std::string& n : foamClassFieldOrder(objects, classes, cls)) {
+                std::cout << "Reading " << cls << " " << n << "\n";
+                if (first) patchGroupWarnings(patches);
+                first = false;
+            }
+        }
 }
 
 void patchGroupWarnings(const std::vector<io::PatchInfo>& patches) {

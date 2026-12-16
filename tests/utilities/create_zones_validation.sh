@@ -250,6 +250,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         [ -f "$WORK/baffles/constant/polyMesh/$f" ] || continue
         gzip -9 -c "$WORK/baffles/constant/polyMesh/$f" > "$REF/baffles/$f.gz"
     done
+    sed -n '/^Create time/,$p' "$WORK/baffles/log.createBaffles" | gzip -9n > "$REF/baffles/log.gz"
     (cd "$WORK/baffles" && splitBaffles > log.splitBaffles 2>&1) || { echo "OpenFOAM splitBaffles failed"; exit 1; }
     mkdir -p "$REF/splitBaffles"
     for f in $MESH; do
@@ -338,6 +339,11 @@ for f in $MESH; do
         echo "  $f differs from OpenFOAM 13's"; bok=1
     fi
 done
+if cmp -s <(gunzip -c "$REF/baffles/log.gz") <(sed -n '/^Create time/,$p' "$WORK/baffles/log.createBaffles"); then
+    echo "  log identical"
+else
+    echo "  log differs:"; diff <(gunzip -c "$REF/baffles/log.gz") <(sed -n '/^Create time/,$p' "$WORK/baffles/log.createBaffles") | head -5 || true; bok=1
+fi
 if [ "$bok" = 0 ]; then echo "PASS baffles"; else echo "FAIL baffles"; fail=1; fi
 
 meshSame() {  # reference dir, polyMesh dir -> prints and returns 1 on a difference
