@@ -1454,7 +1454,18 @@ variable (solver `m`, `dxdbSolver { iters; tolerance; }`, default 1000 and
 `faceSensNormal<solver>(E)SI` (and `faceSensVec`, `faceSensNormalVec` with
 `writeAllSurfaceFiles`), with the objectives' d(Sf)/dx term summed at the
 patch points and averaged back to the faces as v1912 does
-(`writeGeometricInfo` is refused). Other
+(`writeGeometricInfo` is refused). Primal field averaging
+(`solutionControls { averaging { average true; startIter N; } }`) keeps
+running means of `U`, `p`, `phi`, `nuTilda` and `nut` from iteration
+`startIter` of every primal solve (written as `<name>Mean`); the adjoint,
+the sensitivities and the printed objective (`<objective>Mean<solver>`
+file) use them, as in v1912, also in the optimisation loop, where the
+line-search merit is the mean objective. As in v1912 the scheme names then
+follow the mean field names (`div(-phiMean,Ua)`, `grad(UMean)`), so a
+case's `div(-phi,Ua)` entry no longer applies. The ATC limiter takes
+`maskType faceCells` or `pointCells` (every cell touching a point of a
+`zeroATCPatchTypes` patch) and `nSmooth` passes of v1912's localMin and
+average smoother. Other
 objectives, shape optimisation with Bezier,
 cylindrical morphing boxes, adjoint turbulence models, several
 primal solvers (multi-point runs), `adjointWallVelocityLowRe`,

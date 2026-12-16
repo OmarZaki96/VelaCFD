@@ -9,6 +9,7 @@
 // mesh movement equation).
 #include "vela/solvers/adjoint_optimisation.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -311,7 +312,7 @@ void AdjointOptimisationSolver::aggregateSensitivities() {
         if (isConstraint_) {
             constraintSens_.push_back(solverSens_);
             scalar v = 0;
-            for (const Objective& o : objectives_) v += o.weight * o.J;
+            for (const Objective& o : objectives_) v += o.weight * JCycle(o);
             constraintValues_.push_back(operatingPointWeight_ * v);
             continue;
         }
@@ -365,8 +366,13 @@ void AdjointOptimisationSolver::readOptimisationDict() {
     primalInitialIters_ = steadyOpt_ ? pc.getOrDefault<label>("nInitialIters", primalIters_) : primalIters_;
     primalResidualControl_ = pc.findDict("residualControl");
     markResidualControl(primalResidualControl_);
-    if (pc.findDict("averaging") && pc.subDict("averaging").getOrDefault<bool>("average", false))
-        io::refuse("averaging", "averaged primal fields");
+    if (const io::Dictionary* av = pc.findDict("averaging")) {
+        mean_.average = av->getOrDefault<bool>("average", false);
+        mean_.startIter = av->getOrDefault<label>("startIter", -1);
+    }
+    mean_.averageIter = p1.getOrDefault<label>("averageIter", 0);
+    if (mean_.average && mean_.averageIter > 0)
+        io::refuse("averageIter", "continuing an averaged primal run (averageIter > 0 in the primal solver dict)");
 
     // Adjoint manager and solver.
     const io::Dictionary& managers = d.subDict("adjointManagers");
@@ -491,31 +497,9 @@ void AdjointOptimisationSolver::readOptimisationDict() {
         log_ << "ATCModel type " << atcModel_ << "\n";
         if (atc.getOrDefault<scalar>("extraConvection", 0) > 0 || atc.getOrDefault<scalar>("extraDiffusion", 0) > 0)
             io::refuse("extraConvection", "ATC extraConvection/extraDiffusion");
-        if (atc.getOrDefault<label>("nSmooth", 0) > 0) io::refuse("nSmooth", "ATC limiter smoothing");
         if (atc.getOrDefault<bool>("reconstructGradients", false))
             io::refuse("reconstructGradients", "ATC with reconstructed gradients");
-        if (atc.getOrDefault<std::string>("maskType", "faceCells") != "faceCells")
-            io::refuse("maskType", "ATC maskType " + atc.get<std::string>("maskType"));
-        if (atc.findEntry("zeroATCZones")) io::refuse("zeroATCZones", "ATC zones");
-        {
-            const label nc = ctx_->nCells();
-            std::vector<scalar> lim(nc, 1);
-            label n = 0;
-            if (atc.findEntry("zeroATCPatchTypes")) {
-                const auto types = atc.get<std::vector<std::string>>("zeroATCPatchTypes");
-                const FvMeshView m = ctx_->view().m;
-                mem::synchronize();
-                for (const auto& p : ctx_->patches())
-                    for (const std::string& t : types)
-                        if (p.type == t)
-                            for (label i = 0; i < p.size; ++i) {
-                                lim[m.owner[p.start + i]] = 0;
-                                ++n;
-                            }
-            }
-            log_ << "Setting limiter on " << n << " cells\n\n";
-            atcLimiter_ = Array<scalar>(lim);
-        }
+        atcLimiter_ = Array<scalar>(computeAtcLimiter(atc, nullptr));
     }
     activateAdjoint(0);
 
@@ -1224,6 +1208,16 @@ void AdjointOptimisationSolver::allAdjointObjectives(double t) {
         activateAdjoint(k);
         computeObjectives(false);
         for (const Objective& o : objectives_) log_ << o.name << " : " << num(o.J) << "\n";
+        // objective::accumulateJMean.
+        if (mean_.average && mean_.iter >= mean_.startIter) {
+            const scalar avIter = static_cast<scalar>(mean_.averageIter);
+            const scalar oneOverItP1 = scalar(1.) / (avIter + 1);
+            const scalar mult = avIter * oneOverItP1;
+            for (Objective& o : objectives_) {
+                if (mean_.averageIter == 0) o.JMean = 0;
+                o.JMean = o.JMean * mult + o.J * oneOverItP1;
+            }
+        }
         writeObjectiveInstant(t);
     }
     activateAdjoint(active);
@@ -1251,7 +1245,7 @@ void AdjointOptimisationSolver::computeObjectives(bool updateDerivatives) {
     std::vector<Tensor> devReff;
     for (const Objective& o : objectives_) {
         if (o.type != "force" && o.type != "moment") continue;
-        const auto gradU = fv::fvc::grad(*U_, schemes_.grad("grad(" + U_->name() + ")"));
+        const auto gradU = fv::fvc::grad(*U_, schemes_.grad("grad(" + primalName(U_->name()) + ")"));
         mem::synchronize();
         const scalar* nub = turbulence_->nuEff().boundary().data();
         devReff.resize(nb);
@@ -1391,6 +1385,27 @@ void AdjointOptimisationSolver::forceObjective(Objective& o, const std::vector<T
     }
 }
 
+// The objectives after a primal solve: J from the instantaneous fields
+// (objective::J uses pInst/UInst), the boundary derivatives from the mean
+// fields when averaging has run (vars.U(), p()), which stay in place for
+// the adjoint and the sensitivities.
+void AdjointOptimisationSolver::meanObjectives() {
+    if (!useMean()) {
+        computeObjectives(true);
+        return;
+    }
+    swapMean(false);
+    computeObjectives(false);
+    std::vector<std::pair<scalar, std::vector<scalar>>> inst;
+    for (const Objective& o : objectives_) inst.emplace_back(o.J, o.patchValues);
+    swapMean(true);
+    computeObjectives(true);
+    for (std::size_t i = 0; i < objectives_.size(); ++i) {
+        objectives_[i].J = inst[i].first;
+        objectives_[i].patchValues = inst[i].second;
+    }
+}
+
 void AdjointOptimisationSolver::writeObjectiveInstant(double t) const {
     if (!parallel::master()) return;
     const int prec = logPrecision();
@@ -1405,6 +1420,12 @@ void AdjointOptimisationSolver::writeObjectiveFile(double t) const {
     if (!parallel::master()) return;
     const int prec = logPrecision();
     const int width = prec + 5;
+    // objective::writeMeanValue: <name>Mean<solver>, "time<tab>JMean".
+    if (mean_.average)
+        for (const Objective& o : objectives_) {
+            std::ofstream f(objectiveDir_ + "/" + o.name + "Mean" + adjointName_, std::ios::app);
+            f << fmtG(t, prec) << "\t" << fmtG(o.JMean, prec) << "\n";
+        }
     for (const Objective& o : objectives_) {
         const std::string path = objectiveDir_ + "/" + o.name + adjointName_;
         // One file per run: the header once, then a row per optimisation cycle.
@@ -1469,7 +1490,7 @@ fv::fvVectorMatrix AdjointOptimisationSolver::adjointMomentum() {
     const label nc = ctx.nCells();
     fv::surfaceScalarField negPhi(ctx, "(-phi)");
     negate(ctx.nFaces(), phi_->values().data(), negPhi.values().data());
-    const fv::DivScheme ds = schemes_.div("div(-phi," + Ua.name() + ")");
+    const fv::DivScheme ds = schemes_.div("div(-" + primalName("phi") + "," + Ua.name() + ")");
     const fv::GradScheme gUa = schemes_.grad("grad(" + Ua.name() + ")");
     const fv::GradScheme dg = ds.interp.gradName.empty() ? gUa : schemes_.grad(ds.interp.gradName);
     fv::fvVectorMatrix M = fv::fvm::div(negPhi, Ua, ds, dg);
@@ -1542,6 +1563,218 @@ void AdjointOptimisationSolver::adjointIterate() {
     if (sa_) saCorrect();
 }
 
+// ---- primal averaging ------------------------------------------------------------------
+
+namespace {
+// The turbulence fields that RASModelVariables averages (TMVar1, nut).
+fv::volScalarField* turbulenceMeanField(const models::IncompressibleMomentumTransport& t, const char* name) {
+    return const_cast<fv::volScalarField*>(t.findField(name));
+}
+}  // namespace
+
+// ATCModel::createLimiter / computeLimiter: 1, zero on the cells of the
+// zeroATCcells mask (faceCells: next to the zeroATCPatchTypes patches;
+// pointCells: using one of their points), then nSmooth passes of a localMin
+// face interpolation and fvc::average. The zeroGradient limiter keeps the
+// boundary values of the first correction (fvc::average copies the surface
+// field's boundary values), returned in *boundary when asked.
+std::vector<scalar> AdjointOptimisationSolver::computeAtcLimiter(const io::Dictionary& atc,
+                                                                 std::vector<scalar>* boundary) {
+    const std::string maskType = atc.getOrDefault<std::string>("maskType", "faceCells");
+    if (maskType != "faceCells" && maskType != "pointCells")
+        io::refuse("maskType", "ATC maskType " + maskType + " (faceCells and pointCells are supported)");
+    if (atc.findEntry("zeroATCZones")) io::refuse("zeroATCZones", "ATC zones");
+    const label nc = ctx_->nCells();
+    const label nSmooth = atc.getOrDefault<label>("nSmooth", 0);
+    std::vector<scalar> lim(static_cast<std::size_t>(nc), 1);
+    std::vector<std::string> types;
+    if (atc.findEntry("zeroATCPatchTypes")) types = atc.get<std::vector<std::string>>("zeroATCPatchTypes");
+    const FvMeshView m = ctx_->view().m;
+    mem::synchronize();
+    if (maskType == "faceCells") {
+        label n = 0;
+        for (const auto& p : ctx_->patches())
+            for (const std::string& t : types)
+                if (p.type == t)
+                    for (label i = 0; i < p.size; ++i) {
+                        lim[m.owner[p.start + i]] = 0;
+                        ++n;
+                    }
+        log_ << "Setting limiter on " << parallel::sum(static_cast<long long>(n)) << " cells\n\n";
+    } else {
+        const PolyMesh& pm = *polyMesh_;
+        std::vector<char> pointMasked(pm.points.size(), 0);
+        for (const auto& p : pm.patches)
+            if (std::find(types.begin(), types.end(), p.type) != types.end())
+                for (label f = p.start; f < p.start + p.size; ++f)
+                    for (label k = 0; k < pm.faceSize(f); ++k) pointMasked[pm.face(f)[k]] = 1;
+        std::vector<char> zeroed(static_cast<std::size_t>(nc), 0);
+        for (label f = 0; f < pm.nFaces(); ++f) {
+            bool any = false;
+            for (label k = 0; k < pm.faceSize(f) && !any; ++k) any = pointMasked[pm.face(f)[k]];
+            if (!any) continue;
+            zeroed[pm.owner[f]] = 1;
+            if (f < pm.nInternalFaces()) zeroed[pm.neighbour[f]] = 1;
+        }
+        label n = 0;
+        for (label c = 0; c < nc; ++c)
+            if (zeroed[c]) {
+                lim[c] = 0;
+                ++n;
+            }
+        log_ << "Zeroing ATC on " << parallel::sum(static_cast<long long>(n)) << " cells\n\n";
+    }
+    const label nIF = m.nInternalFaces, nB = ctx_->view().nBoundaryFaces;
+    std::vector<scalar> lb(static_cast<std::size_t>(nB), 0);
+    for (label b = 0; b < nB; ++b) lb[b] = lim[m.owner[nIF + b]];
+    if (nSmooth > 0) {
+        for (label f = 0; f < nIF; ++f)
+            if (m.neighbour[f] >= nc) io::refuse("nSmooth", "ATC limiter smoothing across coupled patches");
+        std::vector<scalar> num(static_cast<std::size_t>(nc)), den(static_cast<std::size_t>(nc));
+        for (label it = 0; it < nSmooth; ++it) {
+            std::fill(num.begin(), num.end(), 0);
+            std::fill(den.begin(), den.end(), 0);
+            for (label f = 0; f < nIF; ++f) {
+                const label o = m.owner[f], nb = m.neighbour[f];
+                const scalar v = m.magSf[f] * std::min(lim[o], lim[nb]);
+                num[o] += v;
+                num[nb] += v;
+                den[o] += m.magSf[f];
+                den[nb] += m.magSf[f];
+            }
+            for (const auto& p : ctx_->patches()) {
+                if (p.type == "empty") continue;
+                for (label i = 0; i < p.size; ++i) {
+                    const label f = p.start + i;
+                    num[m.owner[f]] += m.magSf[f] * lb[f - nIF];
+                    den[m.owner[f]] += m.magSf[f];
+                }
+            }
+            for (label c = 0; c < nc; ++c) lim[c] = num[c] / den[c];
+        }
+    }
+    if (boundary) *boundary = std::move(lb);
+    return lim;
+}
+
+// SIMPLEControl::checkMeanSolution: a primal solve that converged before
+// averaging started uses the instantaneous fields.
+// iter is the solver control's count at the convergence check (one more
+// than the iterations done).
+void AdjointOptimisationSolver::warnEarlyConvergence(label iter) {
+    if (mean_.average && iter < mean_.startIter)
+        log_ << "\n--> FOAM Warning : Solver " << primalName_
+             << " converged before averaging started\n\tUsing instantaneous fields ...\n\n";
+}
+
+// incompressibleVars::resetMeanFields (start of every primal solve).
+void AdjointOptimisationSolver::resetMean() {
+    if (!mean_.average) return;
+    swapMean(false);
+    log_ << "Reseting mean fields to zero\n";
+    log_ << "Reseting mean turbulent fields to zero\n";
+    mem::synchronize();
+    mean_.U.assign(U_->internal().size() + U_->boundary().size(), Vec3{});
+    mean_.p.assign(p_->internal().size() + p_->boundary().size(), 0);
+    mean_.phi.assign(phi_->values().size(), 0);
+    const fv::volScalarField* nt = turbulenceMeanField(*turbulence_, "nuTilda");
+    const fv::volScalarField* nu = turbulenceMeanField(*turbulence_, "nut");
+    mean_.nuTilda.assign(nt ? nt->internal().size() + nt->boundary().size() : 0, 0);
+    mean_.nut.assign(nu ? nu->internal().size() + nu->boundary().size() : 0, 0);
+    mean_.averageIter = 0;
+    mean_.iter = 0;
+}
+
+// incompressibleVars::computeMeanFields after a primal iteration (iteration
+// counted from 1 in the solve; averaging from averaging/startIter on).
+void AdjointOptimisationSolver::accumulateMean() {
+    if (!mean_.average || mean_.iter < mean_.startIter) return;
+    log_ << "Averaging fields\n";
+    const scalar avIter = static_cast<scalar>(mean_.averageIter);
+    const scalar oneOverItP1 = scalar(1.) / (avIter + 1);
+    const scalar mult = avIter * oneOverItP1;
+    mem::synchronize();
+    const auto acc = [&](auto& meanv, const auto* in, const auto* bn, std::size_t ni) {
+        for (std::size_t i = 0; i < meanv.size(); ++i) {
+            const auto v = i < ni ? in[i] : bn[i - ni];
+            meanv[i] = meanv[i] * mult + v * oneOverItP1;
+        }
+    };
+    acc(mean_.U, U_->internal().data(), U_->boundary().data(), U_->internal().size());
+    acc(mean_.p, p_->internal().data(), p_->boundary().data(), p_->internal().size());
+    acc(mean_.phi, phi_->values().data(), phi_->values().data(), phi_->values().size());
+    if (const fv::volScalarField* f = turbulenceMeanField(*turbulence_, "nuTilda"); f && !mean_.nuTilda.empty())
+        acc(mean_.nuTilda, f->internal().data(), f->boundary().data(), f->internal().size());
+    if (const fv::volScalarField* f = turbulenceMeanField(*turbulence_, "nut"); f && !mean_.nut.empty())
+        acc(mean_.nut, f->internal().data(), f->boundary().data(), f->internal().size());
+    ++mean_.averageIter;
+}
+
+// The mean fields in place of the instantaneous ones (vars.U(), p(), phi(),
+// TMVar1(), nutRef() once averaging has run), or back.
+void AdjointOptimisationSolver::swapMean(bool toMean) {
+    if (toMean == mean_.swapped) return;
+    if (toMean && !useMean()) return;
+    mem::synchronize();
+    const auto swapIn = [&](auto& meanv, auto& stash, auto* in, auto* bn, std::size_t ni) {
+        if (meanv.empty()) return;
+        if (toMean) {
+            stash.resize(meanv.size());
+            for (std::size_t i = 0; i < meanv.size(); ++i) stash[i] = i < ni ? in[i] : bn[i - ni];
+        }
+        const auto& src = toMean ? meanv : stash;
+        for (std::size_t i = 0; i < src.size(); ++i) (i < ni ? in[i] : bn[i - ni]) = src[i];
+    };
+    swapIn(mean_.U, mean_.Ust, U_->internal().data(), U_->boundary().data(), U_->internal().size());
+    swapIn(mean_.p, mean_.pst, p_->internal().data(), p_->boundary().data(), p_->internal().size());
+    swapIn(mean_.phi, mean_.phist, phi_->values().data(), phi_->values().data(), phi_->values().size());
+    fv::volScalarField* nt = turbulenceMeanField(*turbulence_, "nuTilda");
+    fv::volScalarField* nu = turbulenceMeanField(*turbulence_, "nut");
+    if (nt) swapIn(mean_.nuTilda, mean_.nuTildast, nt->internal().data(), nt->boundary().data(), nt->internal().size());
+    if (nu) swapIn(mean_.nut, mean_.nutst, nu->internal().data(), nu->boundary().data(), nu->internal().size());
+    U_->updateGhosts();
+    p_->updateGhosts();
+    if (nt) nt->updateGhosts();
+    if (nu) nu->updateGhosts();
+    // nuEff = nu + nutRef() (the adjoint models' nuEff).
+    if (auto* ev = dynamic_cast<models::EddyViscosity*>(turbulence_.get())) ev->updateNuEff();
+    mean_.swapped = toMean;
+}
+
+// Writes the fields with the instantaneous primal values, plus the mean
+// fields (<name>Mean, AUTO_WRITE copies of the instantaneous ones) when
+// averaging is on.
+void AdjointOptimisationSolver::writeAll() {
+    const bool was = mean_.swapped;
+    meanWriteData_.clear();
+    if (mean_.average && !mean_.U.empty()) {
+        // The mean values in the fields' own written form.
+        const bool any = mean_.averageIter > 0;
+        if (any) {
+            swapMean(false);
+            swapMean(true);
+        } else {
+            // Before averaging the mean fields are zero (resetMeanFields).
+            swapMean(false);
+        }
+        std::vector<io::FieldData> all = collectFieldData(false);
+        const std::set<std::string> names{U_->name(), p_->name(), phi_->name(), "nuTilda", "nut"};
+        for (io::FieldData& d : all)
+            if (names.count(d.name)) {
+                if (!any) {
+                    std::fill(d.internal.begin(), d.internal.end(), 0.0);
+                    for (auto& pf : d.patches) std::fill(pf.value.begin(), pf.value.end(), 0.0);
+                }
+                d.name += "Mean";
+                meanWriteData_.push_back(std::move(d));
+            }
+    }
+    swapMean(false);
+    writeFields();
+    meanWriteData_.clear();
+    swapMean(was);
+}
+
 // ---- run -------------------------------------------------------------------------------
 
 int AdjointOptimisationSolver::run() {
@@ -1554,6 +1787,7 @@ int AdjointOptimisationSolver::run() {
     double t0 = time_->value();
     log_ << "Setting endTime to " << num(t0 + primalIters_) << "\n";
     time_->setEndTime(t0 + primalIters_);
+    resetMean();
     bool converged = false;
     while (true) {
         if (nIterations_ > 0 && criteriaSatisfied(primalResidualControl_)) {
@@ -1567,28 +1801,32 @@ int AdjointOptimisationSolver::run() {
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
         log_ << "Time = " << time_->timeName() << "\n\n";
+        ++mean_.iter;
         iterate();
         ++nIterations_;
-        if (time_->writeTime()) writeFields();
+        if (time_->writeTime()) writeAll();
         log_ << "\n";
         allAdjointObjectives(time_->value());
+        accumulateMean();
         logExecutionTime();
         if (nIterations_ == 1) reportNotices(true);
     }
     if (!converged)
         log_ << "\n" << primalName_ << " solution reached max. number of iterations " << primalIters_ << "\n\n";
+    if (converged) warnEarlyConvergence(mean_.iter + 1);
     time_->forceWrite();
-    writeFields();
+    writeAll();
 
     for (label k = 0; k < nAdjointSolvers(); ++k) {
         activateAdjoint(k);
-        // Objectives and their boundary derivatives.
-        computeObjectives(true);
+        // Objectives and their boundary derivatives (the values from the
+        // instantaneous fields, the derivatives from the mean ones).
+        meanObjectives();
         {
             scalar total = 0;
             for (const Objective& o : objectives_) {
-                log_ << o.type << " : " << num(o.J) << "\n";
-                total += o.weight * o.J;
+                log_ << o.type << " : " << num(JCycle(o)) << "\n";
+                total += o.weight * JCycle(o);
             }
             log_ << "Objective function manager\n    Weighted Lagrangian  : " << num(total) << "\n\n";
             writeObjectiveFile(time_->value());
@@ -1614,13 +1852,13 @@ int AdjointOptimisationSolver::run() {
             log_ << "Time = " << time_->timeName() << "\n\n";
             adjointIterate();
             ++nAdj;
-            if (time_->writeTime()) writeFields();
+            if (time_->writeTime()) writeAll();
             logExecutionTime();
         }
         if (!converged)
             log_ << "\n" << adjointName_ << " solution reached max. number of iterations " << adjointIters_ << "\n\n";
         time_->forceWrite();
-        writeFields();
+        writeAll();
     }
     for (label k = 0; k < nAdjointSolvers(); ++k) {
         activateAdjoint(k);
@@ -1651,9 +1889,11 @@ void AdjointOptimisationSolver::subCycledSolve(bool adjoint) {
     const double dts = dtc / static_cast<double>(n);
     double t = T - dtc;
     log_ << "Solving equations for solver " << name << "\n\n";
+    if (!adjoint) resetMean();
     for (label k = 1;; ++k) {
         if (k > 1 && criteriaSatisfied(rc)) {
             log_ << "\n" << name << " solution converged in " << k << " iterations\n\n";
+            if (!adjoint) warnEarlyConvergence(k);
             break;
         }
         if (k > n) {
@@ -1669,10 +1909,12 @@ void AdjointOptimisationSolver::subCycledSolve(bool adjoint) {
         if (adjoint) {
             adjointIterate();
         } else {
+            mean_.iter = k;
             iterate();
             ++nIterations_;
             log_ << "\n";
             allAdjointObjectives(t);
+            accumulateMean();
         }
         logExecutionTime();
         if (!adjoint && nIterations_ == 1) reportNotices(true);
@@ -1680,15 +1922,15 @@ void AdjointOptimisationSolver::subCycledSolve(bool adjoint) {
     time_->setTime(T, Tname, Tindex);
     ctx_->registry().setTime(T);
     ctx_->registry().setTimeStep(dtc, dtc, Tindex, Tname);
-    if (time_->writeTime()) writeFields();
+    if (time_->writeTime()) writeAll();
 }
 
 void AdjointOptimisationSolver::primalObjectives() {
-    computeObjectives(true);
+    meanObjectives();
     scalar total = 0;
     for (const Objective& o : objectives_) {
-        log_ << o.type << " : " << num(o.J) << "\n";
-        total += o.weight * o.J;
+        log_ << o.type << " : " << num(JCycle(o)) << "\n";
+        total += o.weight * JCycle(o);
     }
     log_ << "Objective function manager\n    Weighted Lagrangian  : " << num(total) << "\n\n";
     writeObjectiveFile(time_->value());
@@ -2200,8 +2442,8 @@ scalar AdjointOptimisationSolver::objectiveAndConstraintValues() {
             if (isConstraint_ != (pass == 1)) continue;
             scalar total = 0;
             for (const Objective& o : objectives_) {
-                log_ << o.type << " : " << num(o.J) << "\n";
-                total += o.weight * o.J;
+                log_ << o.type << " : " << num(JCycle(o)) << "\n";
+                total += o.weight * JCycle(o);
             }
             log_ << "Objective function manager\n    Weighted Lagrangian  : " << num(total) << "\n\n";
             if (pass == 0)
@@ -2468,9 +2710,9 @@ void AdjointOptimisationSolver::computeSensitivities() {
     const fv::volVectorField& Ua = *Ua_;
     const fv::volScalarField& pa = *pa_;
 
-    auto gradU = fv::fvc::grad(U, schemes_.grad("grad(" + U.name() + ")"));
+    auto gradU = fv::fvc::grad(U, schemes_.grad("grad(" + primalName(U.name()) + ")"));
     auto gradUa = fv::fvc::grad(Ua, schemes_.grad("grad(" + Ua.name() + ")"));
-    auto gradp = fv::fvc::grad(*p_, schemes_.grad("grad(" + p_->name() + ")"));
+    auto gradp = fv::fvc::grad(*p_, schemes_.grad("grad(" + primalName(p_->name()) + ")"));
     mem::synchronize();
     const auto activePatch = [&](label pi) { return patches[pi].type != "empty" && patches[pi].size > 0; };
     // On walls grad(U) is nf*snGrad(U).
@@ -3248,7 +3490,7 @@ void AdjointOptimisationSolver::computeSensitivities() {
     // ma and the point sensitivities go into the final time directory (in
     // an optimisation, the cycle's write time).
     if (!steadyOpt_) time_->forceWrite();
-    if (time_->writeTime()) writeFields();
+    if (time_->writeTime()) writeAll();
 }
 
 std::string AdjointOptimisationSolver::volBSplinesDerivativeFile(const std::vector<std::vector<Vec3>>& columns,
@@ -3294,6 +3536,7 @@ void AdjointOptimisationSolver::extraWriteData(std::vector<io::FieldData>& data)
         data.push_back(toFieldData(act ? *phia_ : *st.phia, dimensions(0, 3, -1)));
     }
     if (nuaTilda_) data.push_back(toFieldData(*nuaTilda_, nuaData_));
+    for (const io::FieldData& d : meanWriteData_) data.push_back(d);
     // shapeSensitivitiesBase::constructAndWriteSensitivityField: zero
     // dimensionless fields with the sensitivities on their patches.
     for (const FaceSensFields& e : faceSensFields_) {

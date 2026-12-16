@@ -32,6 +32,7 @@ public:
         scalar weight = 1;
         std::vector<label> patches;
         scalar J = 0;
+        scalar JMean = 0;                 // with primal averaging (objective::accumulateJMean)
         std::vector<scalar> patchValues;  // PtLosses: |pt| per patch
         // Boundary derivatives, one value per boundary face (zero off the
         // objective's patches): dJ/dp, dJ/dv, dJ/dvn, dJ/dvt.
@@ -274,6 +275,32 @@ private:
     std::vector<Vec3> controlPointMovement(const std::vector<scalar>& correction) const;
     void moveMesh(const std::vector<Vec3>& cpMovement);
     void writeControlPoints(const adjoint::VolBSplinesBox& box, const std::string& timeName) const;
+    // Primal field averaging (solutionControls/averaging, v1912
+    // incompressibleVars/RASModelVariables mean fields): running means of
+    // U, p, phi and the turbulence fields, used by the objective
+    // derivatives, the adjoint and the sensitivities (swapped into the
+    // primal fields while those run) and written as <name>Mean.
+    struct MeanFields {
+        bool average = false;
+        label startIter = -1, averageIter = 0, iter = 0;
+        std::vector<Vec3> U, Ust;
+        std::vector<scalar> p, pst, phi, phist, nuTilda, nuTildast, nut, nutst;
+        bool swapped = false;
+    } mean_;
+    std::vector<io::FieldData> meanWriteData_;
+    void resetMean();
+    void accumulateMean();
+    void swapMean(bool toMean);
+    void writeAll();
+    void meanObjectives();
+    void warnEarlyConvergence(label iter);
+    std::vector<scalar> computeAtcLimiter(const io::Dictionary& atc, std::vector<scalar>* boundary);
+    bool useMean() const { return mean_.average && mean_.averageIter > 0; }
+    // The name of a primal field as v1912 sees it: the mean fields are
+    // named <name>Mean, and scheme names (div(-phiMean,Ua), grad(UMean))
+    // follow the field names.
+    std::string primalName(const std::string& n) const { return mean_.swapped ? n + "Mean" : n; }
+    scalar JCycle(const Objective& o) const { return mean_.average ? o.JMean : o.J; }
     void readAdjointFields();
     bool criteriaSatisfied(const io::Dictionary* rc) const;
     void computeObjectives(bool updateDerivatives);

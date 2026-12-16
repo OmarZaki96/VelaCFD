@@ -282,8 +282,8 @@ PY
 #  - naca0012 liftFullSetup: the force objective with
 #    nutUSpaldingWallFunction walls (the adjoint wall-function terms) and
 #    writeAllSurfaceFiles (point sensitivity vectors as well).
-turbulent() {  # <name> <tutorial dir> <mesh> <suffix> <objective file prefix>
-    local name=$1 src=$2 mesh=$3 suf=$4 obj=$5
+turbulent() {  # <name> <tutorial dir> <mesh> <suffix> <objective file prefix> [optimisationDict edit] [ma tolerance]
+    local name=$1 src=$2 mesh=$3 suf=$4 obj=$5 optEdit=${6:-} maTol=${7:-}
     local tb="$WORK/$name.base" tof="$WORK/$name.of" tvela="$WORK/$name.vela"
     rm -rf "$tb"
     cp -r "$src" "$tb"
@@ -293,6 +293,7 @@ turbulent() {  # <name> <tutorial dir> <mesh> <suffix> <objective file prefix>
     chmod -R u+w "$tb"
     edit "$tb/system/fvSolution" "re.sub(r'relTol\s+[^;]*;', 'relTol 0;', re.sub(r'tolerance\s+[^;]*;', 'tolerance 1e-14;', s)).replace('PBiCGStab;', 'PBiCGStab; maxIter 5000;').replace('PCG;', 'PCG; maxIter 5000;')"
     edit "$tb/system/optimisationDict" "s.replace('nIters 3000;', 'nIters 40;')"
+    [ -n "$optEdit" ] && edit "$tb/system/optimisationDict" "$optEdit"
     edit "$tb/system/controlDict" "re.sub(r'writeCompression\s+[^;]*;', 'writeCompression off;', re.sub(r'writeInterval\s+[^;]*;', 'writeInterval 100000;', s))"
     # The Bezier parameterisation (sensitivity types Bezier and BezierFI):
     # its dxidXj_<i> point fields.
@@ -307,7 +308,15 @@ turbulent() {  # <name> <tutorial dir> <mesh> <suffix> <objective file prefix>
     extra=$(cd "$tof/$T" && for f in pointSens*; do [ -e "$f" ] && [ "$f" != "pointSensNormal$suf" ] && printf '%s ' "$f"; done; true)
     echo "-- $name: fields and sensitivities at $T"
     [ -n "$suf" ] && extra="pointSensNormal$suf $extra"
-    $FIELDS "$tof/$T" "$tvela/$T" $RTOL U p phi nut nuTilda Ua pa phia nuaTilda da ma $extra || fail=1
+    # Averaged primal fields (<name>Mean), when the case averages.
+    local f
+    for f in UMean pMean phiMean nutMean nuTildaMean; do [ -e "$tof/$T/$f" ] && extra="$extra $f"; done
+    if [ -n "$maTol" ]; then
+        $FIELDS "$tof/$T" "$tvela/$T" $RTOL U p phi nut nuTilda Ua pa phia nuaTilda da $extra || fail=1
+        $FIELDS "$tof/$T" "$tvela/$T" "$maTol" ma || fail=1
+    else
+        $FIELDS "$tof/$T" "$tvela/$T" $RTOL U p phi nut nuTilda Ua pa phia nuaTilda da ma $extra || fail=1
+    fi
     if ls -d "$tof"/optimisation/*Derivatives > /dev/null 2>&1; then
         echo "-- $name: morphing box (parametric coordinates, control points) and control-point sensitivities"
         $FIELDS "$tof/0" "$tvela/0" 0 parametricCoordinatesduct || fail=1
@@ -367,6 +376,14 @@ PY
 }
 turbulent sbend.volBSplines "$TUT/shapeOptimisation/sbend/turbulent/primalAdjointFullSetup" sbend "" losses
 turbulent naca.lift "$TUT/sensitivityMaps/naca0012/turbulent/liftFullSetup" naca0012 adjS1ESI lift
+# The same with averaged primal fields (solutionControls averaging, as the
+# motorBike tutorials): the means of the last 16 primal iterations feed the
+# adjoint and the sensitivities, the objective prints its mean, and v1912's
+# scheme names follow the mean field names (div(-phiMean,Ua) falls back to
+# the default scheme). The adjoint mesh movement field ma is solved from a
+# 1e-7 initial residual there, so its linear-solver round-off shows at 1e-7.
+turbulent naca.liftAveraged "$TUT/sensitivityMaps/naca0012/turbulent/liftFullSetup" naca0012 adjS1ESI lift \
+    "s.replace('solutionControls\n        {\n', 'solutionControls\n        {\n            averaging { average true; startIter 25; }\n', 1)" 1e-6
 
 # -- several adjoint solvers (losses + partialVolume) ----------------------------
 # The constrained sbend tutorial as a singleRun: two adjoint solvers with
@@ -432,8 +449,8 @@ PY
 #    stopping test (tolerance 1e-6) is met at round-off level on the moved
 #    meshes, where both codes stop at different iterations; the gate uses
 #    15 iterations every time (tolerance 1e-12).
-optloop() {  # <name> <tutorial dir> <turbulent 0|1> [updateMethod block] [endTime] [mesh] [fields]
-    local name=$1 src=$2 turb=$3 method=${4:-} endT=${5:-3} mesh=${6:-sbend} fieldsOverride=${7:-}
+optloop() {  # <name> <tutorial dir> <turbulent 0|1> [updateMethod block] [endTime] [mesh] [fields] [optimisationDict edit]
+    local name=$1 src=$2 turb=$3 method=${4:-} endT=${5:-3} mesh=${6:-sbend} fieldsOverride=${7:-} optEdit=${8:-}
     local ob="$WORK/$name.base" oof="$WORK/$name.of" ovela="$WORK/$name.vela"
     rm -rf "$ob"
     cp -r "$src" "$ob"
@@ -449,6 +466,7 @@ optloop() {  # <name> <tutorial dir> <turbulent 0|1> [updateMethod block] [endTi
         edit "$ob/system/optimisationDict" "re.sub(r'method\s+(\w+);\s*\1\s*\{[^}]*\}', lambda m: '$method', s)"
         grep -q "$(echo "$method" | sed 's/;.*//')" "$ob/system/optimisationDict" || { echo "$name: updateMethod not replaced"; exit 1; }
     fi
+    [ -n "$optEdit" ] && edit "$ob/system/optimisationDict" "$optEdit"
     [ "$turb" = 1 ] && edit "$ob/system/fvSchemes" "re.sub(r'maxIter\s+\d+;', 'maxIter 15;', re.sub(r'tolerance\s+[^;]*;', 'tolerance 1e-12;', s))"
     for d in "$oof" "$ovela"; do rm -rf "$d"; cp -r "$ob" "$d"; done
     runOF "$oof"
@@ -585,6 +603,14 @@ MF="U p phi Uaas1 paas1 phiaas1 Uavol pavol phiavol"
 optloop sbend.optSQP "$TUT/shapeOptimisation/sbend/laminar/opt/constrained/SQP" 0 "" 4 sbend "$MF"
 optloop sbend.optSQPArmijo "$TUT/shapeOptimisation/sbend/laminar/opt/constrained/SQP" 0 \
     "method SQP; SQP { etaHessian 0.8; } lineSearch { type ArmijoConditions; }" 3 sbend "$MF"
+# Averaged primal fields in the optimisation loop with a line search (as the
+# motorBike shapeOptimisation tutorial): every primal solve resets and
+# re-accumulates the means, the merit is the mean objective; and the ATC
+# limiter zeroed on every cell touching a wall point (maskType pointCells),
+# smoothed once (nSmooth 1).
+optloop sbend.optLaminarAveraged "$TUT/shapeOptimisation/sbend/laminar/opt/unconstrained/BFGS" 0 \
+    "method conjugateGradient; lineSearch { type ArmijoConditions; }" 3 sbend "U p phi Ua pa phia UMean pMean phiMean" \
+    "s.replace('solutionControls\n        {\n', 'solutionControls\n        {\n            averaging { average true; startIter 25; }\n', 1).replace('ATCModel        standard;', 'ATCModel        standard;\n                    nSmooth 1;\n                    zeroATCPatchTypes (wall);\n                    maskType pointCells;', 1)"
 optloop naca.optConstraintProjection "$TUT/shapeOptimisation/naca0012/lift/opt/constraintProjection" 0 "" 4 \
     naca0012 "$MF"
 
