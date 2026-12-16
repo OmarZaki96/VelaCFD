@@ -373,6 +373,13 @@ script = "tests/utilities/foundation_par_regions_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationParRebuild"
+title = "reconstructPar rebuilding missing complete meshes from the processor meshes on an OpenFOAM 13 case against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/foundation_par_rebuild_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "refineMesh13"
 title = "refineMesh on OpenFOAM 13 cases (zone generators in sequence, coordinates e1/e2/e3, geometric fallback, cellSet, cellZone, hexRef8, -all) against stored OpenFOAM 13 output"
 shard = "utilities"

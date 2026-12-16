@@ -1,0 +1,1 @@
+- `vela reconstructPar` on OpenFOAM 13 cases rebuilds a missing or out-of-date complete mesh from the processor meshes (after parallel meshing), writing the mesh, `cellProc` and the processor addressing as OpenFOAM 13 does (gate `foundationParRebuild`).

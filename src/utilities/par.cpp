@@ -30,6 +30,7 @@
 #include "vela/io/values.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/utilities/decompose_par.hpp"
+#include "vela/utilities/reconstruct_par_mesh.hpp"
 
 namespace vela::utilities {
 
@@ -480,12 +481,14 @@ int runRegionPasses(const std::vector<std::string>& argv, const Args& a, bool de
         return L.size();
     };
     // (-fields: no mesh lines, the header ends at the first time.)
-    const std::size_t headerEnd =
-        decompose ? std::min(find(logs[0], "Calculating distribution of cells"), find(logs[0], "Time = "))
-                  : find(logs[0], "Time = ");
+    // (The header ends at the first region's mesh lines, or at the first
+    // time when no mesh is decomposed or reconstructed.)
+    const std::string meshHead = decompose ? "Calculating distribution of cells" : "Reconstructing meshes";
+    const std::size_t headerEnd = std::min(find(logs[0], meshHead), find(logs[0], "Time = "));
     for (std::size_t i = 0; i < headerEnd; ++i) std::cout << logs[0][i] << "\n";
     // Per region: [mesh lines], then the time segments up to End.
     std::vector<std::vector<std::vector<std::string>>> segs(names.size());
+    bool anyRebuilt = false;
     for (std::size_t r = 0; r < names.size(); ++r) {
         const auto& L = logs[r];
         const std::size_t first = find(L, "Time = ");
@@ -496,6 +499,18 @@ int runRegionPasses(const std::vector<std::string>& argv, const Args& a, bool de
                 throw std::runtime_error("unexpected decomposePar log of region " + names[r]);
             for (std::size_t i = m0; i + 1 < first; ++i) std::cout << pre(r) << L[i] << "\n";
             std::cout << glob << "\n";
+        } else if (!decompose) {
+            // Rebuilt meshes: a blank line after each but the last region,
+            // and one more when any region was rebuilt.
+            const std::size_t m0 = find(L, meshHead);
+            if (m0 < first) {
+                if (!L[first - 1].empty())
+                    throw std::runtime_error("unexpected reconstructPar log of region " + names[r]);
+                for (std::size_t i = m0; i + 1 < first; ++i) std::cout << pre(r) << L[i] << "\n";
+                if (r + 1 < names.size()) std::cout << glob << "\n";
+                anyRebuilt = true;
+            }
+            if (r + 1 == names.size() && anyRebuilt) std::cout << glob << "\n";
         }
         for (std::size_t i = first; i < end;) {
             std::size_t next = find(L, "Time = ", i + 1);
@@ -1384,32 +1399,85 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
         while (fs::is_directory(root / ("processor" + std::to_string(nProcs)), ec)) ++nProcs;
         if (nProcs == 0) throw std::runtime_error("No processor* directories found in " + a.caseDir);
         io::MeshExtras extras;
-        const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(a.caseDir, a.region), &extras);
+        PolyMesh mesh;
         struct Proc {
             PolyMesh mesh;
             io::MeshExtras extras;
             std::vector<label> cellAddr, pointAddr, faceAddr, patchAddr;
         };
         std::vector<Proc> procs(static_cast<std::size_t>(nProcs));
-        for (int p = 0; p < nProcs; ++p) {
-            const std::string d = (root / ("processor" + std::to_string(p)) / "constant" / rdir / "polyMesh").string();
-            procs[p].mesh = io::readPolyMesh(d, &procs[p].extras, false);
-            procs[p].cellAddr = io::readSetLabels(d + "/cellProcAddressing");
-            procs[p].faceAddr = io::readSetLabels(d + "/faceProcAddressing");
-            procs[p].pointAddr = io::readSetLabels(d + "/pointProcAddressing");
-            if (fs::exists(d + "/boundaryProcAddressing")) {
-                procs[p].patchAddr = io::readSetLabels(d + "/boundaryProcAddressing");
-            } else {
-                // OpenFOAM 13 writes no boundaryProcAddressing: a processor
-                // mesh has the original patches first, in their order.
-                for (std::size_t q = 0; q < procs[p].mesh.patches.size(); ++q) {
-                    const std::string& t = procs[p].mesh.patches[q].type;
-                    procs[p].patchAddr.push_back(t == "processor" || t == "processorCyclic" ? -1
-                                                                                            : static_cast<label>(q));
+        auto procMeshDir = [&](int p) {
+            return (root / ("processor" + std::to_string(p)) / "constant" / rdir / "polyMesh").string();
+        };
+        // OpenFOAM 13 rebuilds the complete mesh from the processor meshes
+        // when it is missing or the processors have no addressing
+        // (domainDecomposition::readReconstruct).
+        const bool rebuild = io::foundationDialect() && !hooks &&
+                             !(io::fileExists(io::polyMeshDir(a.caseDir, a.region) + "/faces") &&
+                               io::fileExists(procMeshDir(0) + "/cellProcAddressing"));
+        auto readMeshes = [&]() {
+            if (rebuild) {
+                const io::ControlDict ctl = io::readControlDict(a.caseDir);
+                for (int p = 0; p < nProcs; ++p) {
+                    const std::string d = procMeshDir(p);
+                    for (const char* f : {"cellLevel", "pointLevel", "level0Edge", "refinementHistory"})
+                        if (io::fileExists(d + "/" + f))
+                            io::refuse(tool, std::string("reconstructing a mesh with refinement data (") + f + ")");
+                    if (!a.noSets && fs::is_directory(d + "/sets", ec))
+                        io::refuse(tool, "reconstructing a mesh with sets (use -noSets)");
+                }
+                if (a.cellProc) io::refuse(tool, "-cellProc with a reconstructed mesh");
+                std::vector<std::string> dirs;
+                for (int p = 0; p < nProcs; ++p) dirs.push_back(procMeshDir(p));
+                std::cout << "Reconstructing meshes\n\n";
+                ReconstructedMesh R = reconstructProcessorMeshes13(dirs, std::cout, "    ");
+                std::cout << "\n";
+                // writeComplete + writeCompletePoints: the mesh (a topology
+                // change note), the decomposition and the processor addressing.
+                io::WriteOptions wo = ctl.writeOptions();
+                const std::string loc = "constant" + rsuf + "/polyMesh";
+                const std::string meshDir = io::polyMeshDir(a.caseDir, a.region);
+                fs::create_directories(meshDir, ec);
+                R.extras.topoChangeNote = true;
+                io::writePolyMesh(R.mesh, meshDir, wo, &R.extras, loc);
+                std::vector<label> cellProc(static_cast<std::size_t>(R.mesh.nCells), -1);
+                for (int p = 0; p < nProcs; ++p)
+                    for (label c : R.cellAddr[static_cast<std::size_t>(p)]) cellProc[static_cast<std::size_t>(c)] = p;
+                writeLabelList(fs::path(meshDir) / "cellProc", "labelList", "cellProc", loc, cellProc, wo);
+                for (int p = 0; p < nProcs; ++p) {
+                    const std::size_t up = static_cast<std::size_t>(p);
+                    const fs::path d = procMeshDir(p);
+                    writeLabelList(d / "pointProcAddressing", "labelList", "pointProcAddressing", loc, R.pointAddr[up],
+                                   wo);
+                    writeLabelList(d / "faceProcAddressing", "labelList", "faceProcAddressing", loc, R.faceAddr[up],
+                                   wo);
+                    writeLabelList(d / "cellProcAddressing", "labelList", "cellProcAddressing", loc, R.cellAddr[up],
+                                   wo);
                 }
             }
-        }
+            mesh = io::readPolyMesh(io::polyMeshDir(a.caseDir, a.region), &extras);
+            for (int p = 0; p < nProcs; ++p) {
+                const std::string d =
+                    (root / ("processor" + std::to_string(p)) / "constant" / rdir / "polyMesh").string();
+                procs[p].mesh = io::readPolyMesh(d, &procs[p].extras, false);
+                procs[p].cellAddr = io::readSetLabels(d + "/cellProcAddressing");
+                procs[p].faceAddr = io::readSetLabels(d + "/faceProcAddressing");
+                procs[p].pointAddr = io::readSetLabels(d + "/pointProcAddressing");
+                if (fs::exists(d + "/boundaryProcAddressing")) {
+                    procs[p].patchAddr = io::readSetLabels(d + "/boundaryProcAddressing");
+                } else {
+                    // OpenFOAM 13 writes no boundaryProcAddressing: a processor
+                    // mesh has the original patches first, in their order.
+                    for (std::size_t q = 0; q < procs[p].mesh.patches.size(); ++q) {
+                        const std::string& t = procs[p].mesh.patches[q].type;
+                        procs[p].patchAddr.push_back(
+                            t == "processor" || t == "processorCyclic" ? -1 : static_cast<label>(q));
+                    }
+                }
+            }
+        };
         const bool of13 = io::foundationDialect() && !hooks;
+        if (!of13) readMeshes();
         if (of13) {
             if (a.noFields) std::cout << "Skipping reconstructing fields\n\n";
             if (a.noLagrangian) std::cout << "Skipping reconstructing lagrangian positions and fields\n\n";
@@ -1468,6 +1536,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             }
             // (-cellProc writes the decomposition only with a reconstructed
             // mesh; the complete mesh exists here, so it writes nothing.)
+            readMeshes();
         }
         if (times.empty()) std::cout << "No times selected\n";
         bool groupsWarned = false;

@@ -317,9 +317,8 @@ other lines by as many spaces). With reconstructPar, `-latestTime` and
 `-time` drop `0/` unless `-withZero`, as OpenFOAM 13's time selector does
 (so a case with only `0/` reconstructs `constant`). `extrapolatedCalculated`
 patches take their cells' values on read (their constructor evaluates).
-Refused with regions: `-copyZero` and `-cellProc` with `-allRegions`, uniform directories, reconstructPar `-newTimes` and `-rm`
-with `-allRegions`, and a missing complete region mesh (OpenFOAM 13
-reconstructs it). Gate `foundationParRegions`
+Refused with regions: `-copyZero` and `-cellProc` with `-allRegions`, uniform directories, and reconstructPar `-newTimes`
+and `-rm` with `-allRegions`. Gate `foundationParRegions`
 (`tests/utilities/foundation_par_regions_validation.sh`): a fluid and a
 solid region, decomposePar -allRegions, reconstructPar -allRegions (also
 with -latestTime), decomposePar -region, and decomposePar -allRegions
@@ -327,6 +326,23 @@ with -latestTime), decomposePar -region, and decomposePar -allRegions
 OpenFOAM 13's. The OpenFOAM 13 tutorials heatedDuct, wallBoiling and
 rivuletPanel give identical decomposePar/reconstructPar runs, except those
 decomposed with scotch.
+
+Missing complete meshes: when the complete mesh (of the case or a region)
+is missing, or the processor meshes have no `cellProcAddressing` (after a
+parallel snappyHexMesh, extrudeToRegionMesh or splitMeshRegions),
+reconstructPar rebuilds the complete mesh as OpenFOAM 13 does: each
+processor mesh added to an empty mesh, then merged pairwise in a tree
+(`Merging mesh a with b`) through the faces of `procBoundary<a>to<b>`
+paired face by face, processor patches removed. It writes the complete mesh
+(points at 10 digits or more), `cellProc` and the processors' point, face
+and cell addressing, then reconstructs the fields. Refused: processorCyclic
+patches, refinement data, processor sets (use `-noSets`) and `-cellProc`.
+Gate `foundationParRebuild` (`tests/utilities/foundation_par_rebuild_validation.sh`):
+both regions of the two-region case rebuilt with `-allRegions` (one without
+its complete mesh, one without processor addressing) and one with `-region`,
+every file and log identical to OpenFOAM 13's, with a must-fail control; the
+rivuletPanel tutorial's reconstructPar of the film and panel meshes built by
+a parallel extrudeToRegionMesh is identical.
 
 ## redistributePar
 
