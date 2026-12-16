@@ -163,6 +163,12 @@ void readMapping(const Dictionary& d, label nFaces, PatchMapping& m) {
 
 }  // namespace
 
+std::vector<std::pair<std::string, Dictionary>> readNamedDictListFile(const std::string& path) {
+    FileHeader h;
+    Lexer lx = openListFile(path, h);
+    return readNamedDictList(lx);
+}
+
 std::vector<label> readSetLabels(const std::string& path) {
     FileHeader h;
     Lexer lx = openListFile(path, h);
@@ -236,12 +242,6 @@ std::string meshInstanceDir(const std::string& caseDir, const std::string& regio
         if (!bestDir.empty()) return bestDir;
     }
     return polyMeshDir(caseDir, region);
-}
-
-std::vector<std::pair<std::string, Dictionary>> readNamedDictListFile(const std::string& path) {
-    FileHeader h;
-    Lexer lx = openListFile(path, h);
-    return readNamedDictList(lx);
 }
 
 std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* patches) {

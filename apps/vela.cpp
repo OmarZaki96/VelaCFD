@@ -34,6 +34,7 @@
 #include "vela/solvers/dsmc.hpp"
 #include "vela/solvers/electromagnetics.hpp"
 #include "vela/solvers/engine.hpp"
+#include "vela/solvers/finite_area.hpp"
 #include "vela/solvers/fire.hpp"
 #include "vela/solvers/ico_reacting_multiphase_inter.hpp"
 #include "vela/solvers/incompressible.hpp"
@@ -57,6 +58,7 @@
 #include "vela/solvers/two_liquid_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
+#include "vela/utilities/adjoint_preprocessing.hpp"
 #include "vela/utilities/ansys_to_foam.hpp"
 #include "vela/utilities/apply_boundary_layer.hpp"
 #include "vela/utilities/attach_mesh.hpp"
@@ -82,6 +84,7 @@
 #include "vela/utilities/extrude_2d_mesh.hpp"
 #include "vela/utilities/extrude_mesh.hpp"
 #include "vela/utilities/extrude_to_region_mesh.hpp"
+#include "vela/utilities/fa_mesh_tools.hpp"
 #include "vela/utilities/face_agglomerate.hpp"
 #include "vela/utilities/fluent_3d_mesh_to_foam.hpp"
 #include "vela/utilities/fluent_mesh_to_foam.hpp"
@@ -179,6 +182,9 @@ using namespace vela;
 
 enum class Kind {
     chem,
+    surfactant,
+    sphereSurfactant,
+    liquidFilm,
     compressibleInter,
     compressibleInterDyM,
     compressibleMultiphaseInter,
@@ -358,6 +364,9 @@ const std::vector<Application> applications = {
     {"XiFoam", Kind::xi, "premixed turbulent combustion, b-Xi flame wrinkling model (heheuPsiThermo)"},
     {"XiDyMFoam", Kind::xiDyM, "XiFoam on a moving mesh (dynamicMeshDict)"},
     {"chemFoam", Kind::chem, "single-cell chemistry at constant pressure or volume (initialConditions)"},
+    {"surfactantFoam", Kind::surfactant, "finite-area passive scalar transport on a surface (constant/faMesh)"},
+    {"sphereSurfactantFoam", Kind::sphereSurfactant, "surfactantFoam on a sphere with a set flow (constant/faMesh)"},
+    {"liquidFilmFoam", Kind::liquidFilm, "finite-area thin liquid film driven by gravity and surface tension"},
     {"fireFoam", Kind::fire,
      "buoyant fires and diffusion flames: single-step combustion (EDM, infinitelyFastChemistry), radiation"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
@@ -806,6 +815,12 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::XiDyMSolver>(o, label.c_str(), out);
             case Kind::chem:
                 return apps::runSolver<solvers::ChemFoamSolver>(o, label.c_str(), out);
+            case Kind::surfactant:
+                return apps::runSolver<solvers::SurfactantSolver>(o, label.c_str(), out);
+            case Kind::sphereSurfactant:
+                return apps::runSolver<solvers::SphereSurfactantSolver>(o, label.c_str(), out);
+            case Kind::liquidFilm:
+                return apps::runSolver<solvers::LiquidFilmSolver>(o, label.c_str(), out);
             case Kind::fire:
                 return apps::runSolver<solvers::FireSolver>(o, label.c_str(), out);
             case Kind::inter:
@@ -1182,6 +1197,31 @@ int main(int argc, char** argv) {
         return utilities::runSetExprFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mapFieldsPar")
         return utilities::runMapFieldsPar(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "makeFaMesh")
+        return utilities::runMakeFaMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && (std::string(argv[1]) == "writeMorpherCPs" || std::string(argv[1]) == "writeActiveDesignVariables"))
+        return utilities::runAdjointPreProcessing(argv[1], std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "computeSensitivities") {
+        apps::Options o;
+        for (int i = 2; i < argc; ++i) {
+            const std::string a = argv[i];
+            if (a == "-case" && i + 1 < argc) {
+                o.caseDir = argv[++i];
+            } else if (a == "-strict") {
+                o.strict = true;
+            } else if (a == "-help" || a == "--help") {
+                std::cout << "Usage: vela computeSensitivities [-case dir] [-strict]\n";
+                return 0;
+            } else {
+                std::cerr << "--> VelaCFD FATAL ERROR (vela computeSensitivities):\nunsupported: option " << a << "\n";
+                return 2;
+            }
+        }
+        solvers::AdjointOptimisationSolver::setSensitivitiesOnly(true);
+        return apps::runSolver<solvers::AdjointOptimisationSolver>(o, "computeSensitivities");
+    }
+    if (argc > 1 && std::string(argv[1]) == "checkFaMesh")
+        return utilities::runCheckFaMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "writeMeshObj")
         return utilities::runWriteMeshObj(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "setExprBoundaryFields")
