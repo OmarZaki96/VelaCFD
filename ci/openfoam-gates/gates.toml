@@ -485,6 +485,13 @@ script = "tests/parallel/parallel_validation.sh"
 estimate = 1170
 
 [[gate]]
+name = "multiWorld"
+title = "Multi-world runs (v2412 -world, mappedMixedField) against stored OpenFOAM v2412 results"
+shard = "heat-a"
+script = "tests/parallel/multi_world_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "reactingParcel"
 title = "Reacting parcel cloud validation against OpenFOAM"
 shard = "heat-b"

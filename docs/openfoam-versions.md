@@ -485,6 +485,10 @@ contact-angle models, and film regions coupled to a fluid region
 
 ## v2412-only applications
 
+- **Multi-world runs** (`-world <name>` under `mpirun -app`, coupled by
+  `mappedMixedField` with `sampleWorld`): see
+  [parallel.md](parallel.md#multi-world-runs--world-openfoam-v2412).
+
 - **solidFoam** (energy transport in one solid region, the case root, with
   an `heSolidThermo`): `PIMPLE` solves the energy `nCorrectors` times per
   outer corrector with the time step on `maxDi` (no initial adjustment, as
