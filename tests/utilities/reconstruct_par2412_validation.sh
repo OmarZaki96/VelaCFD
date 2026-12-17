@@ -6,7 +6,8 @@
 # reconstructed time directory v2412's reconstructPar wrote, stored gzipped
 # in tests/utilities/data/reconstructPar2412 (CI has no v2412). The cases
 # are make_decompose_par2412_cases.py's "cyclic" (without its cloud and
-# finite-area mesh) and "region" (-region fluid, a uniform/ directory):
+# finite-area mesh), "region" (-region fluid, a uniform/ directory) and
+# "regions" (-allRegions over fluid and solid, uniform/ in both places):
 # meshed and decomposed (vela, or v2412 for the reference), each
 # processor's 0/ copied to 0.25/ (one value per processor changed), then
 # reconstructed with -time 0.25.
@@ -30,7 +31,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/reconstructPar2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="cyclic region"
+CASES="cyclic region regions"
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
 mkdir -p "$WORK/control"
@@ -66,13 +67,18 @@ EOF
 }
 
 run() {  # case dir, extra shift
-    local args=() blockArgs=()
+    local args=() blockArgs=() regions=() recArgs=()
     read -r -a args < "$1/args" || true
     [ -f "$1/blockArgs" ] && read -r -a blockArgs < "$1/blockArgs"
-    rm -f "$1/post.py" "$1/faMesh"
+    [ -f "$1/blockRegions" ] && read -r -a regions < "$1/blockRegions"
+    recArgs=("${blockArgs[@]}")
+    [ ${#regions[@]} -gt 0 ] && recArgs=(-allRegions)
+    # (cyclic's post.py adds a cloud.)
+    [ "$(basename "$1")" != cyclic ] || rm -f "$1/post.py"
+    rm -f "$1/faMesh"
     # (reconstructPar builds an fvMesh: it reads fvSchemes and fvSolution.)
     local d
-    for d in "$1/system" "$1/system/fluid"; do
+    for d in "$1/system" "$1/system/fluid" "$1/system/solid"; do
         [ -d "$d" ] || continue
         printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }' \
             'ddtSchemes { default Euler; }' 'gradSchemes { default Gauss linear; }' \
@@ -80,10 +86,14 @@ run() {  # case dir, extra shift
             'interpolationSchemes { default linear; }' 'snGradSchemes { default corrected; }' > "$d/fvSchemes"
         printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }' > "$d/fvSolution"
     done
-    (cd "$1" && "${BLOCK[@]}" "${blockArgs[@]}" > log.blockMesh 2>&1 &&
+    (cd "$1" && if [ ${#regions[@]} -gt 0 ]; then
+        for r in "${regions[@]}"; do "${BLOCK[@]}" -region "$r" >> log.blockMesh 2>&1 || exit 1; done
+    else
+        "${BLOCK[@]}" "${blockArgs[@]}" > log.blockMesh 2>&1
+    fi && { [ ! -f post.py ] || python3 post.py; } &&
         "${DECOMPOSE[@]}" "${args[@]}" > log.decomposePar 2>&1) || return 1
     later "$1" "$2"
-    (cd "$1" && "${RECONSTRUCT[@]}" -time 0.25 "${blockArgs[@]}" > log.reconstructPar 2>&1)
+    (cd "$1" && "${RECONSTRUCT[@]}" -time 0.25 "${recArgs[@]}" > log.reconstructPar 2>&1)
 }
 
 files() {  # case dir

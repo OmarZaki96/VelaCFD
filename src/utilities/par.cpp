@@ -336,7 +336,7 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
             a.regionOption = true;
         } else if (s == "-vela-region")
             a.region = value();
-        else if (s == "-allRegions" && (io::foundationDialect() || (decompose && io::esiVersion() >= 2412)))
+        else if (s == "-allRegions" && (io::foundationDialect() || io::esiVersion() >= 2412))
             a.allRegions = true;
         else if (s == "-vela-root-uniform")
             a.rootUniform = true;
@@ -1511,8 +1511,60 @@ int decomposeAllRegions(const std::vector<std::string>& argv, const Args& a) {
     return runRegionPasses(argv, a, true);
 }
 
+// OpenFOAM v2412 reconstructPar -allRegions: one run over the regions of
+// regionProperties; the processor Times once, each region's passes after.
+int reconstructAllRegions2412(const std::vector<std::string>& argv) {
+    std::string caseDir = ".";
+    for (std::size_t i = 0; i + 1 < argv.size(); ++i)
+        if (argv[i] == "-case") caseDir = argv[i + 1];
+    const std::vector<std::string> names = regionPropertiesNames(caseDir);
+    std::string header, body;
+    for (std::size_t r = 0; r < names.size(); ++r) {
+        std::vector<std::string> args;
+        for (const std::string& x : argv)
+            if (x != "-allRegions") args.push_back(x);
+        args.push_back("-vela-region");
+        args.push_back(names[r]);
+        if (r == 0) args.push_back("-vela-root-uniform");
+        std::ostringstream buf;
+        std::streambuf* old = std::cout.rdbuf(buf.rdbuf());
+        int rc = 0;
+        try {
+            rc = runReconstructParWith(args, nullptr);
+        } catch (...) {
+            std::cout.rdbuf(old);
+            throw;
+        }
+        std::cout.rdbuf(old);
+        const std::string out = buf.str();
+        if (rc != 0) {
+            std::cout << header << body << out;
+            return rc;
+        }
+        const std::string head = "\n\nReconstructing fields";
+        const std::string tail = "\nEnd\n\n";
+        const std::size_t h = out.find(head);
+        if (h == std::string::npos || out.size() < tail.size() ||
+            out.compare(out.size() - tail.size(), tail.size(), tail) != 0)
+            throw std::runtime_error("unexpected reconstructPar log of region " + names[r]);
+        if (r == 0) {
+            header = out.substr(0, h);
+            const std::string using1 = "Using region: " + names[r] + "\n\n";
+            const std::size_t u = header.find(using1);
+            if (u == std::string::npos) throw std::runtime_error("unexpected reconstructPar log header");
+            std::string all = "Using all regions: (";
+            for (std::size_t k = 0; k < names.size(); ++k) all += (k ? " " : "") + names[k];
+            header.replace(u, using1.size(), all + ")\n");
+        }
+        body += out.substr(h, out.size() - tail.size() - h);
+    }
+    std::cout << header << body << "\nEnd\n\n";
+    return 0;
+}
+
 int reconstructAllRegions(const std::vector<std::string>& argv, const Args& a) {
     if (a.newTimes || a.rm || a.noFields) io::refuse("reconstructPar", "-allRegions with -newTimes, -rm or -noFields");
+    if (!io::foundationDialect()) return reconstructAllRegions2412(argv);
     return runRegionPasses(argv, a, false);
 }
 
@@ -3762,7 +3814,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 std::cout << "No lagrangian fields\n\nNo FA fields\n\n";
                 // (The first region of a multi-region case also copies the
                 // time's own uniform directory.)
-                if (!a.region.empty() && fs::is_directory(p0 / t / "uniform", ec))
+                if ((a.regionOption || a.rootUniform) && fs::is_directory(p0 / t / "uniform", ec))
                     copyDir(p0 / t / "uniform", root / t / "uniform");
             }
             if (fs::is_directory(pt / "uniform", ec)) copyDir(pt / "uniform", tdir / "uniform");

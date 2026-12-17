@@ -447,7 +447,7 @@ scalar to tensor) and point fields class by class with sorted names, then
 `No lagrangian fields` and `No FA fields`. Patch fields keep the value where
 the processor fields wrote it, generic ones are written as primitiveEntry
 writes them. Refused for now: processor sets, refinement data, clouds,
-finite-area fields and `-allRegions`. Gate `reconstructPar2412`
+finite-area fields. `-allRegions` runs over the regionProperties regions as v2412 does (one header, the first region also copying the time's uniform/). Gate `reconstructPar2412`
 (`tests/utilities/reconstruct_par2412_validation.sh`).
 `-fileHandler collated` writes `processors<N>/` as v2412 does: one
 decomposedBlockData file per object (binary header with the processor
