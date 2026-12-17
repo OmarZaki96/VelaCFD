@@ -177,6 +177,8 @@ std::string entryText(const std::vector<double>& v, int nc, const char* type, co
 std::string emptyListText(const char* type, bool binary) {
     // OpenFOAM 13 keeps the list type: "nonuniform List<T> 0()".
     if (io::foundationDialect()) return std::string("nonuniform List<") + type + (binary ? "> \n0\n" : "> 0()");
+    // OpenFOAM v2412 too (binary "nonuniform List<T> 0").
+    if (io::esiVersion() >= 2412) return std::string("nonuniform List<") + type + (binary ? "> 0" : "> 0()");
     return binary ? "nonuniform 0" : "nonuniform 0()";
 }
 
@@ -722,6 +724,8 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         {"turbulentInlet",
          {{{"fluctuationScale", K::keep, ""}, {"referenceField", K::keep, ""}, {"alpha", K::always, "0.1"}}, nullptr}},
         {"pressureInletOutletVelocity", {{{"phi", K::ifDiff, "phi"}, {"tangentialVelocity", K::keep, ""}}, nullptr}},
+        // (freestream: inletOutlet-like; without a value, freestreamValue.)
+        {"freestream", {{{"phi", K::ifDiff, "phi"}, {"freestreamValue", K::keep, ""}}, "freestreamValue"}},
         {"freestreamVelocity", {{{"freestreamValue", K::keep, ""}}, "freestreamValue"}},
         {"freestreamPressure", {{{"freestreamValue", K::keep, ""}}, "freestreamValue"}},
         {"SRFVelocity", {{{"relative", K::keep, ""}, {"inletValue", K::keep, ""}}, nullptr}},
@@ -1050,6 +1054,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
     }
     for (const char* r : {"turbulentDFSEMInlet", "turbulentDigitalFilterInlet", "codedFixedValue", "codedMixed"})
         if (t == r) io::refuse(tool, where + ": " + t + " (not decoded yet)");
+    if (t == "freestream" && has("freestreamBC")) io::refuse(tool, where + ": freestream with a freestreamBC");
     if (const auto it = forms.find(t); it != forms.end()) {
         applyForm(it->second);
         return;
@@ -1919,7 +1924,8 @@ void printOptimisationSwitches(const io::ControlDict& control, const char* tool)
     // the cases' libraries are printed (an unregistered one reads
     // "<name> (unregistered)", which depends on what is loaded).
     if (const io::Dictionary* ds = control.dict.findDict("DebugSwitches"); ds && !ds->empty()) {
-        static const std::set<std::string> registered = {"overset", "dynamicOversetFvMesh", "cellVolumeWeight"};
+        static const std::set<std::string> registered = {"overset", "dynamicOversetFvMesh", "cellVolumeWeight",
+                                                         "GAMGAgglomeration"};
         std::cout << "Overriding DebugSwitches according to controlDict\n";
         for (const io::Entry* e : ds->entries()) {
             // Compressible turbulence/thermo types live in libraries a

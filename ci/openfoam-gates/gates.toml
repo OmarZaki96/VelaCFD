@@ -373,6 +373,13 @@ script = "tests/utilities/fa_mesh2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "decomposePar2412"
+title = "decomposePar on OpenFOAM v2412 cases (log, constraints, binary forms, regions) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/decompose_par2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "createPatch13"
 title = "createPatch on OpenFOAM 13 cases (zone generators, dictionary and list forms, -noOverwrite) against stored OpenFOAM 13 output"
 shard = "utilities"

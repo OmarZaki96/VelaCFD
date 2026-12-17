@@ -494,6 +494,16 @@ void appendIOLabelList(std::string& s, const std::int32_t* v, std::size_t n, con
 
 }  // namespace
 
+void appendLabelIOList(std::string& s, const std::int32_t* v, std::size_t n, const WriteOptions& opts) {
+    const std::size_t at = s.size();
+    if (n == 0)
+        s += opts.binary ? "\n0\n" : "0()";
+    else
+        appendIOLabelList(s, v, n, opts);
+    foundationListGap(s, at, opts.binary);
+    foundationInlineLabelEnd(s, at, opts.binary);
+}
+
 namespace {
 
 std::string meshNote(const PolyMesh& m, bool topoChange = false) {
@@ -799,7 +809,10 @@ void appendZoneList(std::string& s, const char* type, const std::vector<T>& v, c
     const std::size_t n = v.size();
     if (n == 0) {
         if (foundation)
-            s += std::string("List<") + type + "> " + (opts.binary ? "\n0\n" : "0()");
+            s += std::string("List<") + type + "> " +
+                 (!opts.binary                                     ? "0()"
+                  : (!foundationDialect() && esiVersion() >= 2412) ? "0"
+                                                                   : "\n0\n");
         else
             s += opts.binary ? "0" : "0()";
         return;
@@ -862,8 +875,35 @@ void writeZones(const std::vector<Zone>& zones, const std::string& path, const c
         k.resize(std::max<std::size_t>(k.size() + 1, 16), ' ');
         return k;
     };
+    // OpenFOAM v2412 (ZoneMesh): the zone names as header meta data, each
+    // zone right after the bracket, entries in keyword columns, empty lists
+    // typed.
+    const bool esi2412 = !foundation && esiVersion() >= 2412;
+    if (esi2412 && !zones.empty()) {
+        std::string meta = "    meta\n    {\n        names           " + std::to_string(zones.size()) + " (";
+        for (const Zone& z : zones) meta += " " + z.name;
+        meta += " );\n    }\n";
+        const std::size_t at = s.find("}\n// * * ");
+        if (at != std::string::npos) s.insert(at, meta);
+    }
     if (zones.empty()) {
         s += "0()";
+    } else if (esi2412) {
+        s += std::to_string(zones.size()) + "\n(";
+        for (const Zone& z : zones) {
+            s += z.name + "\n{\n    " + key("type") + z.type + ";\n    " + key(labelsKey);
+            appendZoneList(s, "label", z.labels, opts, putLabel, true);
+            s += ";\n";
+            if (z.type == "faceZone") {
+                std::vector<bool> flip = z.flipMap;
+                flip.resize(z.labels.size(), false);
+                s += "    " + key("flipMap");
+                appendZoneList(s, "bool", flip, opts, putBool, true);
+                s += ";\n";
+            }
+            s += "}\n";
+        }
+        s += ")";
     } else {
         s += std::to_string(zones.size()) + "\n(\n";
         for (std::size_t i = 0; i < zones.size(); ++i) {

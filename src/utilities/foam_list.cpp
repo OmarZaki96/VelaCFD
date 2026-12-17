@@ -38,6 +38,7 @@
 #include <stdexcept>
 
 #include "field_files.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -349,9 +350,26 @@ LibraryPatchType libraryPatchType(const std::string& cls, const std::string& typ
                                   const std::vector<std::string>& libs) {
     const int c = classIndex(cls);
     if (c < 0) return LibraryPatchType::unknown;
+    // OpenFOAM v2412's decomposePar constructs more types than v1912's
+    // tables (its own run-time tables, listed with generic patch fields
+    // disallowed): they are handled as library types (their written forms
+    // decoded, or refused).
+    if (!io::foundationDialect() && io::esiVersion() >= 2412) {
+        static const std::set<std::string> vol2412 = {"acousticWaveTransmissive",
+                                                      "electrostaticDeposition",
+                                                      "mappedMixed",
+                                                      "mappedMixedField",
+                                                      "prghPermeableAlphaTotalPressure",
+                                                      "turbulentDigitalFilterInlet",
+                                                      "uniformMixed",
+                                                      "permeableAlphaPressureInletOutletVelocity"};
+        static const std::set<std::string> point2412 = {"uniformFixedValue", "solidBodyMotionDisplacement"};
+        if ((cls.rfind("point", 0) == 0 ? point2412 : vol2412).count(type)) return LibraryPatchType::library;
+    }
     if (knownPatchFieldType(c, type, 0)) return LibraryPatchType::builtIn;
     // Libraries defining no patch fields.
-    static const std::set<std::string> none = {"sampling",
+    static const std::set<std::string> none = {"fusedFiniteVolume",
+                                               "sampling",
                                                "forces",
                                                "utilityFunctionObjects",
                                                "solverFunctionObjects",

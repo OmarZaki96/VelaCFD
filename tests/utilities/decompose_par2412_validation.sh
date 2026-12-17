@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# `vela decomposePar` on OpenFOAM v2412 cases against the log and processor
+# directories v2412's decomposePar wrote for the same synthetic cases,
+# stored gzipped in tests/utilities/data/decomposePar2412 (CI has no
+# v2412). The cases come from make_decompose_par2412_cases.py
+# (hierarchical with top-level coefficients, preservePatches on cyclics,
+# refinementHistory without a history, preserveFaceZones, simple, order
+# zyx, -cellDist, -region, a linked uniform/ directory, DebugSwitches,
+# ASCII and binary); the meshes are made by `vela blockMesh`.
+#
+# The log from "Create time" on (the decomposition time masked) and every
+# file under processor*/ (from the FoamFile line; links by their target)
+# must be identical, and -cellDist's 0/cellDist and
+# constant/cellDecomposition too.
+# Must-fail control: one vertex of "cyclic" moved by 0.01 must FAIL.
+# MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
+#
+# Usage: tests/utilities/decompose_par2412_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "decompose_par2412_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: decompose_par2412_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/decomposePar2412"
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+
+CASES="cyclic zones region"
+rm -rf "$WORK/cases" "$WORK/control"
+python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
+python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/control" 2.51
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    BLOCK=(blockMesh); DECOMPOSE=(decomposePar)
+else
+    BLOCK=("$BUILD/vela" blockMesh); DECOMPOSE=("$BUILD/vela" decomposePar)
+fi
+run() {  # case dir
+    local args blockArgs=()
+    read -r -a args < "$1/args" || true
+    [ -f "$1/blockArgs" ] && read -r -a blockArgs < "$1/blockArgs"
+    (cd "$1" && "${BLOCK[@]}" "${blockArgs[@]}" > log.blockMesh 2>&1 &&
+        { [ ! -f faceZones.extra ] || cp faceZones.extra constant/polyMesh/faceZones; } &&
+        "${DECOMPOSE[@]}" "${args[@]}" > log.decomposePar 2>&1)
+}
+
+# Every output file (sorted), as "=== path" and its body from the FoamFile
+# line; links as their target.
+files() {  # case dir
+    (cd "$1" && { find processor* 0/cellDist constant/cellDecomposition \( -type f -o -type l \) 2>/dev/null || true; } |
+        LC_ALL=C sort |
+        while read -r f; do
+            echo "=== $f"
+            if [ -L "$f" ]; then readlink "$f"; else sed -n '/^FoamFile/,$p' "$f"; fi
+        done)
+}
+# (Absolute paths of the case are written as <case>.)
+logBody() {  # case dir
+    sed -n '/^Create time/,$p' "$1/log.decomposePar" |
+        sed -e 's/^Finished decomposition in .* s$/Finished decomposition in T s/' -e "s|$1|<case>|g"
+}
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    command -v decomposePar >/dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
+    rm -rf "${REF:?}"
+    for c in $CASES; do
+        d="$WORK/cases/$c"
+        mkdir -p "$REF/$c"
+        run "$d" || { echo "OpenFOAM failed for $c"; tail -5 "$d"/log.*; exit 1; }
+        logBody "$d" | gzip -9n > "$REF/$c/log.gz"
+        files "$d" | gzip -9n > "$REF/$c/files.gz"
+    done
+    echo "reference written to $REF"
+    exit 0
+fi
+
+compare() {  # reference case, case dir -> 0 when the log and files match
+    local r=0
+    if ! cmp -s <(gunzip -c "$REF/$1/files.gz") <(files "$2"); then
+        echo "  processor files differ:"
+        diff <(gunzip -c "$REF/$1/files.gz" | grep -a '^===') <(files "$2" | grep -a '^===') | head -4 || true
+        diff -a <(gunzip -c "$REF/$1/files.gz") <(files "$2") | head -6 || true
+        r=1
+    fi
+    if ! cmp -s <(gunzip -c "$REF/$1/log.gz") <(logBody "$2"); then
+        echo "  log differs:"; diff <(gunzip -c "$REF/$1/log.gz") <(logBody "$2") | head -6 || true
+        r=1
+    fi
+    return $r
+}
+
+fail=0
+for c in $CASES; do
+    if run "$WORK/cases/$c" && compare "$c" "$WORK/cases/$c"; then
+        echo "PASS $c"
+    else
+        echo "FAIL $c"; tail -n 3 "$WORK/cases/$c"/log.*; fail=1
+    fi
+done
+
+if run "$WORK/control/cyclic" && compare cyclic "$WORK/control/cyclic" > /dev/null; then
+    echo "control (moved vertex) unexpectedly PASSED"; fail=1
+else
+    echo "control (moved vertex) FAILED as expected"
+fi
+
+if [ $fail = 0 ]; then echo "decomposePar2412 validation PASSED"; else echo "decomposePar2412 validation FAILED"; exit 1; fi

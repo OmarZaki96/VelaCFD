@@ -214,7 +214,12 @@ std::string renderTokens(const TokenList& tokens, const WriteOptions& opts) {
             // line and ends an ASCII one with a new line (as field values).
             std::size_t d = 0;
             while (d < list.size() && std::isdigit(static_cast<unsigned char>(list[d]))) ++d;
-            if (foundationDialect() && d > 0 && d < list.size() && list[d] == '\n') {
+            // (OpenFOAM v2412 too in ASCII; its empty lists are "0()".)
+            const bool esiEmpty = !foundationDialect() && esiVersion() >= 2412 && list.compare(0, d, "0") == 0;
+            if (esiEmpty && !opts.binary) {
+                out += "0()";
+            } else if ((foundationDialect() || (esiVersion() >= 2412 && !opts.binary)) && d > 0 && d < list.size() &&
+                       list[d] == '\n') {
                 // (An empty binary list has no brackets: "\n0\n".)
                 if (opts.binary && list.size() >= 2 && list.compare(list.size() - 2, 2, "()") == 0 &&
                     list.compare(0, d, "0") == 0)

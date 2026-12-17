@@ -93,10 +93,13 @@ std::string fieldValueText(const std::vector<double>& v, bool uniform, int nComp
     }
     // An empty list (a patch with no faces on this processor), as OpenFOAM
     // writes it at run time (binary streams drop the type and the brackets).
-    // OpenFOAM 13 keeps the type: "nonuniform List<T> 0()".
-    if (v.empty() && foundationDialect())
+    // OpenFOAM 13 and v2412 keep the type: "nonuniform List<T> 0()" (binary:
+    // OpenFOAM 13 "List<T> \n0\n", v2412 "List<T> 0").
+    if (v.empty() && (foundationDialect() || esiVersion() >= 2412))
         return "nonuniform List<" + std::string(elementTypeName(nComp, className)) +
-               (opts.binary ? "> \n0\n" : "> 0()");
+               (!opts.binary          ? "> 0()"
+                : foundationDialect() ? "> \n0\n"
+                                      : "> 0");
     if (v.empty()) return opts.binary ? "nonuniform 0" : "nonuniform 0()";
     s = "nonuniform List<";
     s += elementTypeName(nComp, className);
@@ -108,7 +111,8 @@ std::string fieldValueText(const std::vector<double>& v, bool uniform, int nComp
     // ends an ASCII one with a new line before the ';'.
     std::size_t i = 0;
     while (i < list.size() && std::isdigit(static_cast<unsigned char>(list[i]))) ++i;
-    if (foundationDialect() && i > 0 && i < list.size() && list[i] == '\n') {
+    // OpenFOAM v2412 too (UList::writeList: binary always "\nN\n").
+    if ((foundationDialect() || esiVersion() >= 2412) && i > 0 && i < list.size() && list[i] == '\n') {
         s += "\n" + list;
         if (!opts.binary) s += "\n";
         return s;

@@ -51,6 +51,10 @@ void appendLabelList(std::string& out, const std::int32_t* v, std::size_t n, con
 // from `at` on: one more blank line before its long form "N\n(...)", and a
 // binary list ends at its ")". No change in the v1912 dialect.
 void foundationListGap(std::string& s, std::size_t at, bool binary);
+// A labelIOList's whole body as OpenFOAM's UList::writeList lays it out in
+// every dialect: "N{v}" for two or more equal values, short lists inline
+// and ending at their bracket, a blank line before the long form.
+void appendLabelIOList(std::string& out, const std::int32_t* v, std::size_t n, const WriteOptions& opts);
 void appendScalarList(std::string& out, const double* v, std::size_t n, int nComponents, const WriteOptions& opts);
 
 // Render a primitive entry's tokens. List<T> compounds are written in the

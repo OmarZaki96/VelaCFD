@@ -385,6 +385,32 @@ every file and log identical to OpenFOAM 13's, with a must-fail control; the
 rivuletPanel tutorial's reconstructPar of the film and panel meshes built by
 a parallel extrudeToRegionMesh is identical.
 
+### OpenFOAM v2412 cases
+
+On a v2412 case (controlDict banner `Version: v2412` or later) decomposePar
+runs as v2412's: its log (`Decomposition method ... (region region0)`, the
+per-processor point counts, a zero-cell processor on one line, the summary
+at the case's write precision, `Processor p: field transfer`, debug switches
+printed again for every processor database), simple and hierarchical
+coefficients from `<method>Coeffs`, then `coeffs`, then the dictionary
+itself, v2412's coordinate rotation, typed empty field lists, long lists in
+the `\nN\n(` form (ASCII and binary) and zone files with v2412's `meta`
+names. `-region`, `-copyUniform` and `-no-sets` are accepted; a region
+reads `system/<region>/decomposeParDict`. Uniform directories are linked.
+The `constraints` dictionary is followed for `preservePatches` (cyclic
+patches), `preserveFaceZones` and `refinementHistory` (no history file):
+the constrained cells are grouped and the groups split by the weighted
+simple or hierarchical method, as v2412 does. Refused for now: other
+methods with constraints (scotch cannot be matched anyway), AMI patches in
+`preservePatches`, refinement data (`cellLevel`, `refinementHistory`),
+`-allRegions` and `-fileHandler`. Gate `decomposePar2412`
+(`tests/utilities/decompose_par2412_validation.sh`): a cyclic case with
+preservePatches and refinementHistory, a binary case with a preserved
+faceZone and `-cellDist`, and a region case, every processor file and log
+identical to stored v2412 output, with a must-fail control. The v2412
+pitzDaily, pitzDaily_fused, implicitAMI-nonblocking and
+discInConstantFlowCyclicBCs tutorials decompose identically.
+
 ## redistributePar
 
 ```

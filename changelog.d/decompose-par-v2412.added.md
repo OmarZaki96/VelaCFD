@@ -1,0 +1,1 @@
+- `vela decomposePar` on OpenFOAM v2412 cases runs as v2412's: its log, coefficient lookup, rotation, file forms, `-region`/`-copyUniform`/`-no-sets`, linked uniform directories, and `preservePatches`/`preserveFaceZones`/`refinementHistory` constraints with the simple and hierarchical methods (gate `decomposePar2412`).

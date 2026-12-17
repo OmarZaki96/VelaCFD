@@ -281,9 +281,7 @@ io::WriteOptions asciiOpts(const io::ControlDict& c) {
 void writeLabelList(const fs::path& path, const char* cls, const std::string& object, const std::string& location,
                     const std::vector<label>& v, const io::WriteOptions& opts) {
     std::string s = io::fileHeader(cls, location, object, opts);
-    const std::size_t at = s.size();
-    io::appendLabelList(s, v.data(), v.size(), opts);
-    io::foundationListGap(s, at, opts.binary);
+    io::appendLabelIOList(s, v.data(), v.size(), opts);
     s += io::fileFooter();
     io::writeFileContents(path.string(), s, opts.compress);
 }
@@ -320,7 +318,7 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
         };
         if (s == "-case")
             a.caseDir = value();
-        else if (s == "-region" && io::foundationDialect()) {
+        else if (s == "-region" && (io::foundationDialect() || io::esiVersion() >= 2412)) {
             a.region = value();
             a.regionOption = true;
         } else if (s == "-vela-region")
@@ -347,7 +345,7 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
             a.cellProc = true;
         else if (s == "-copyZero" && decompose && io::foundationDialect())
             a.copyZero = true;
-        else if (s == "-copyUniform" && decompose && io::foundationDialect())
+        else if (s == "-copyUniform" && decompose && (io::foundationDialect() || io::esiVersion() >= 2412))
             a.copyUniform = true;
         else if (s == "-noFields" && io::foundationDialect())
             a.noFields = true;
@@ -363,7 +361,7 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
             a.constant = true;
         else if (s == "-fields" && decompose && io::foundationDialect())
             a.fieldsOnly = true;
-        else if (s == "-noSets" && decompose)
+        else if ((s == "-noSets" || (s == "-no-sets" && io::esiVersion() >= 2412)) && decompose)
             a.noSets = true;
         else if (s == "-newTimes" && !decompose)
             a.newTimes = true;
@@ -550,13 +548,20 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         const fs::path rdir = a.region.empty() ? fs::path() : fs::path(a.region);
         const std::string rsuf = a.region.empty() ? std::string() : "/" + a.region;
         const io::ControlDict control = io::readControlDict(a.caseDir);
-        const std::string dictPath = a.dict.empty() ? (root / "system/decomposeParDict").string() : a.dict;
+        // (OpenFOAM v2412: a region's dictionary is system/<region>/decomposeParDict.)
+        const std::string dictPath =
+            !a.dict.empty() ? a.dict
+            : (!a.region.empty() && !io::foundationDialect() && !hooks && io::esiVersion() >= 2412)
+                ? (root / "system" / rdir / "decomposeParDict").string()
+                : (root / "system/decomposeParDict").string();
         const io::Dictionary dict = io::readDictionary(dictPath);
         const int nProcs = dict.get<int>("numberOfSubdomains");
         if (nProcs < 1) throw std::runtime_error(dictPath + ": numberOfSubdomains must be at least 1");
         for (const char* k :
              {"constraints", "preservePatches", "preserveFaceZones", "preserveBaffles", "singleProcessorFaceSets"}) {
             if (!dict.found(k)) continue;
+            // (v2412: read and applied by decomposeCells.)
+            if (!io::foundationDialect() && !hooks && io::esiVersion() >= 2412) continue;
             // OpenFOAM 13 refinementHistory constraints without a refinement
             // history in the mesh constrain nothing.
             if (std::string(k) == "constraints" && io::foundationDialect() && !hooks && dict.findDict(k)) {
@@ -571,6 +576,8 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         std::error_code ec;
         // OpenFOAM 13's decomposePar (log, options, time loop).
         const bool of13 = io::foundationDialect() && !hooks;
+        // OpenFOAM v2412's decomposePar (log, options).
+        const bool esi24 = !io::foundationDialect() && !hooks && io::esiVersion() >= 2412;
         if (of13) {
             if (a.noFields) {
                 std::cout << "Skipping decomposing fields\n\n";
@@ -617,6 +624,33 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 io::refuse(tool, "-copyZero and -cellProc with regions");
             if (fs::is_directory(fs::path(io::polyMeshDir(a.caseDir, a.region)).parent_path() / "lagrangian", ec))
                 io::refuse(tool, "lagrangian clouds in an OpenFOAM 13 case are not supported yet");
+        } else if (esi24) {
+            // OpenFOAM v2412 decomposePar: one pass per region.
+            std::cout << "Create time\n\n";
+            printOptimisationSwitches(control, tool);
+            if (!a.region.empty()) std::cout << "Using region: " << a.region << "\n\n";
+            std::cout << "\n\nDecomposing mesh" << (a.region.empty() ? "" : " " + a.region) << "\n\n";
+            // fileHandler().nProcs: the processor<N> directories (with the
+            // region's directory for a region).
+            int nOld = 0;
+            while (fs::is_directory(
+                root / ("processor" + std::to_string(nOld)) / (a.region.empty() ? "" : "constant") / rdir, ec))
+                ++nOld;
+            // A region (-region) decomposes over existing processor directories.
+            if (nOld && a.region.empty()) {
+                if (!a.force)
+                    throw std::runtime_error("Case is already decomposed with " + std::to_string(nOld) +
+                                             " domains, use the -force option or manually\nremove processor "
+                                             "directories before decomposing. e.g.,\n    rm -rf " +
+                                             fs::absolute(root).lexically_normal().string() + "/processor*");
+                std::cout << "Removing " << nOld << " existing processor directories\n";
+                for (const auto& e : fs::directory_iterator(root, ec)) {
+                    const std::string n = e.path().filename().string();
+                    if (n.rfind("processor", 0) == 0 && e.is_directory() && n.size() > 9 &&
+                        std::all_of(n.begin() + 9, n.end(), [](char ch) { return ch >= '0' && ch <= '9'; }))
+                        fs::remove_all(e.path(), ec);
+                }
+            }
         } else if (fs::exists(root / "processor0", ec)) {
             if (!a.force) {
                 throw std::runtime_error(
@@ -629,6 +663,12 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             }
         }
 
+        // (v2412 decomposes hexRef8 refinement data with the mesh.)
+        if (esi24)
+            for (const char* f : {"cellLevel", "pointLevel", "level0Edge", "refinementHistory"})
+                if (fs::exists(fs::path(io::polyMeshDir(a.caseDir, a.region)) / f, ec) ||
+                    fs::exists(fs::path(io::polyMeshDir(a.caseDir, a.region)) / (std::string(f) + ".gz"), ec))
+                    io::refuse(tool, std::string("mesh refinement data (") + f + ") is not decomposed yet");
         // OpenFOAM 13 -fields: the existing decomposition is read back
         // (domainDecomposition::readDecompose); nothing is printed or written
         // for the meshes.
@@ -743,8 +783,12 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 const std::string m = dict.get<std::string>(dict.found("decomposer") ? "decomposer" : "method");
                 if (m != "simple" && m != "hierarchical" && m != "manual") io::refuse(tool, "method " + m);
             }
+            // (v2412: the method line, then its constraints' selection lines.)
+            if (esi24)
+                std::cout << "Decomposition method " << dict.get<std::string>("method") << " [" << nProcs
+                          << "] (region " << (a.region.empty() ? "region0" : a.region) << ")\n";
             const std::vector<label> cellProc =
-                decomposeCells(dict, a.caseDir, mesh, geo, nProcs, method, hooks != nullptr);
+                decomposeCells(dict, a.caseDir, mesh, geo, nProcs, method, hooks != nullptr, &extras);
             if (of13) {
                 std::cout << "Selecting decomposer " << method << "\n";
                 if (const io::Dictionary* cd = dict.findDict("constraints")) {
@@ -762,13 +806,19 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                       << stage << " : adding refinementHistory \n";
                         }
                 }
-            } else
+            } else if (!esi24) {
                 std::cout << "Selecting decompositionMethod " << method << " [" << nProcs << "]\n\n";
+            }
             if (method == "scotch") {
                 std::cout << "Note: approximated [method scotch]: the split is balanced and valid but not the cells "
                              "OpenFOAM's scotch would choose\n\n";
             }
-            if (of13)
+            if (esi24)
+                std::cout << "\nFinished decomposition in " << double(std::clock() - cpu0) / CLOCKS_PER_SEC
+                          << " s\n\nCalculating original mesh data\n\nDistributing cells to processors\n\n"
+                             "Distributing faces to processors\n\nDistributing points to processors\n\n"
+                             "Constructing processor meshes\n";
+            else if (of13)
                 std::cout << "\nFinished decomposition in " << double(std::clock() - cpu0) / CLOCKS_PER_SEC
                           << " s\n\nCalculating original mesh data\n\nDistributing cells to processors\n\n"
                              "Distributing faces to processors\n\nDistributing points to processors\n\n"
@@ -777,6 +827,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 std::cout
                     << "Finished decomposition\n\nDistributing cells to processors\n\nConstructing processor meshes\n";
             procs = splitMesh(mesh, extras, cellProc, nProcs, nonConformal ? &ncPolyFaces : nullptr);
+            std::string cellDistLog;
             if (a.cellDist) {
                 const io::WriteOptions o = asciiOpts(control);
                 const std::string t = io::startTimeDir(a.caseDir, control).name;
@@ -796,11 +847,18 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 std::error_code e2;
                 fs::create_directories(root / t, e2);
                 io::writeField((root / t / "cellDist").string(), f, t, o);
-                std::cout << "\nWrote decomposition as volScalarField to cellDist for visualization.\n";
                 writeLabelList(root / "constant/cellDecomposition", "labelList", "cellDecomposition", "constant",
                                cellProc, o);
-                std::cout << "Wrote decomposition to \"" << (root / "constant/cellDecomposition").string()
-                          << "\" for use in manual decomposition.\n";
+                // (v2412 prints its messages after the summary.)
+                if (esi24)
+                    cellDistLog = "\nWrote decomposition to \"" + t +
+                                  "/cellDist\" (volScalarField) for visualization.\n\nWrote decomposition to "
+                                  "\"constant/cellDecomposition\" for use in manual decomposition.\n";
+                else
+                    std::cout << "\nWrote decomposition as volScalarField to cellDist for visualization.\nWrote "
+                                 "decomposition to \""
+                              << (root / "constant/cellDecomposition").string()
+                              << "\" for use in manual decomposition.\n";
             }
 
             const std::string loc = "constant" + rsuf + "/polyMesh";
@@ -830,8 +888,15 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 if (!io::foundationDialect())
                     writeLabelList(pmDir / "boundaryProcAddressing", "labelList", "boundaryProcAddressing", loc,
                                    pm.patchAddr, opts);
-                std::cout << (of13 ? "" : "\n") << "Processor " << p << "\n    Number of cells = " << pm.mesh.nCells
-                          << "\n";
+                // v2412 constructs each processor's Time (printing the
+                // switches again) before its statistics.
+                if (esi24) printOptimisationSwitches(control, tool);
+                if (esi24 && pm.mesh.nCells == 0)
+                    std::cout << "\nProcessor " << p << ": Number of cells = 0\n";
+                else
+                    std::cout << (of13 ? "" : "\n") << "Processor " << p << "\n    Number of cells = " << pm.mesh.nCells
+                              << "\n";
+                if (esi24 && pm.mesh.nCells) std::cout << "    Number of points = " << pm.mesh.nPoints() << "\n";
                 std::size_t nProcFaces = 0, nProcPatches = 0;
                 for (std::size_t q = 0; q < pm.mesh.patches.size(); ++q) {
                     if (pm.patchAddr[q] >= 0) continue;
@@ -841,10 +906,11 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     nProcFaces += static_cast<std::size_t>(pp.size);
                     ++nProcPatches;
                 }
-                std::cout << "    Number of processor patches = " << nProcPatches
-                          << "\n    Number of processor faces = " << nProcFaces
-                          << "\n    Number of boundary faces = " << pm.mesh.nBoundaryFaces() - nProcFaces << "\n"
-                          << (of13 ? "\n" : "");
+                if (!esi24 || (pm.mesh.nCells && pm.mesh.nBoundaryFaces()))
+                    std::cout << "    Number of processor patches = " << nProcPatches
+                              << "\n    Number of processor faces = " << nProcFaces
+                              << "\n    Number of boundary faces = " << pm.mesh.nBoundaryFaces() - nProcFaces << "\n"
+                              << (of13 ? "\n" : "");
                 totalProcFaces += nProcFaces;
                 totalProcPatches += nProcPatches;
                 maxProcPatches = std::max(maxProcPatches, nProcPatches);
@@ -886,6 +952,28 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     std::cout << "Wrote decomposition as volScalarField::Internal to cellProc for use in "
                                  "postprocessing\n\n";
                 }
+            } else if (esi24) {
+                // domainDecomposition::writeDecomposition: maxima against the
+                // averages, only when they differ (Info at writePrecision).
+                std::ostringstream os;
+                os.precision(control.writePrecision);
+                os << "\nNumber of processor faces = " << totalProcFaces / 2 << "\nMax number of cells = " << maxCells;
+                if (maxCells != static_cast<std::size_t>(mesh.nCells)) {
+                    const double avg = double(mesh.nCells) / nProcs;
+                    os << " (" << 100.0 * (double(maxCells) - avg) / avg << "% above average " << avg << ")";
+                }
+                os << "\nMax number of processor patches = " << maxProcPatches;
+                if (totalProcPatches) {
+                    const double avg = double(totalProcPatches) / nProcs;
+                    os << " (" << 100.0 * (double(maxProcPatches) - avg) / avg << "% above average " << avg << ")";
+                }
+                os << "\nMax number of faces between processors = " << maxProcFaces;
+                if (totalProcFaces) {
+                    const double avg = double(totalProcFaces) / nProcs;
+                    os << " (" << 100.0 * (double(maxProcFaces) - avg) / avg << "% above average " << avg << ")";
+                }
+                os << "\n\n" << cellDistLog;
+                std::cout << os.str();
             } else {
                 std::cout << "\nNumber of processor faces = " << totalProcFaces / 2
                           << "\nMax number of cells = " << maxCells << "\n";
@@ -940,10 +1028,13 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         std::vector<std::string> times = selectTimes(a.caseDir, control, a.latest, a.noZero, a.time);
         // OpenFOAM 13 (timeSelector::selectIfPresent): with no time option,
         // the start time whether or not its directory exists.
-        if (of13 && !a.latest && !a.noZero && !a.constant && a.time.empty())
+        // (v2412 timeSelector::selectIfPresent too.)
+        if ((of13 || esi24) && !a.latest && !a.noZero && !a.constant && a.time.empty())
             times = {startTimeOf(control, a.caseDir).name};
         for (const std::string& t : times) {
-            std::cout << (of13 ? "Time = " + t + (t == "constant" ? "" : "s") + "\n\n" : "\nTime = " + t + "\n\n");
+            std::cout << (of13    ? "Time = " + t + (t == "constant" ? "" : "s") + "\n\n"
+                          : esi24 ? "Time = " + t + "\n\n"
+                                  : "\nTime = " + t + "\n\n");
             const fs::path tdir = a.region.empty() ? root / t : root / t / rdir;
             setFunction1Time(t == "constant" ? 0.0 : std::stod(t));
             const auto fields = fieldsIn(tdir, true);
@@ -1341,11 +1432,11 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                              e->stream()[0].isWord("nonuniform")))
                                             keys.push_back(e->keyword());
                                     for (const std::string& k : keys) {
-                                        if (!io::foundationDialect()) {
+                                        if (!io::foundationDialect() && io::esiVersion() < 2412) {
                                             pd.dict.setText(k, empty);
                                             continue;
                                         }
-                                        // OpenFOAM 13 keeps the list type: the entry's
+                                        // OpenFOAM 13 and v2412 keep the list type: the entry's
                                         // own, else the field's (valueFraction: scalar).
                                         std::string lt = k == "valueFraction" ? "scalar"
                                                          : nc == 1            ? "scalar"
@@ -1450,12 +1541,38 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 }
                 continue;
             }
+            if (esi24) {
+                // Per processor: the field transfer, then decomposeUniform
+                // (copied with -copyUniform or a distributed case, else
+                // linked as ../../<time>/uniform).
+                const bool hasUniform = fs::is_directory(tdir / "uniform", ec);
+                const bool copy = a.copyUniform || dict.getOrDefault<bool>("distributed", false);
+                for (int p = 0; p < nProcs; ++p) {
+                    std::cout << "Processor " << p << ": field transfer\n";
+                    // (Each processor's Time, made at the first time, reads
+                    // the controlDict's switches again.)
+                    if (t == times.front()) printOptimisationSwitches(control, tool);
+                    if (!hasUniform) continue;
+                    std::cout << "Detected additional non-decomposed files in \""
+                              << (fs::absolute(root).lexically_normal() / t / rdir / "uniform").string() << "\"\n";
+                    const fs::path pt = root / ("processor" + std::to_string(p)) / t / rdir;
+                    fs::create_directories(pt, ec);
+                    if (fs::exists(pt / "uniform", ec)) continue;
+                    if (copy)
+                        copyDir(tdir / "uniform", pt / "uniform");
+                    else
+                        fs::create_directory_symlink(
+                            fs::path("../..") / (a.region.empty() ? "" : "..") / t / rdir / "uniform", pt / "uniform",
+                            ec);
+                }
+                continue;
+            }
             if (fs::is_directory(tdir / "uniform", ec))
                 for (int p = 0; p < nProcs; ++p)
                     copyDir(tdir / "uniform", root / ("processor" + std::to_string(p)) / t / "uniform");
             for (int p = 0; p < nProcs; ++p) std::cout << "Processor " << p << ": field transfer\n";
         }
-        std::cout << (of13 ? "End\n\n" : "\nEnd\n");
+        std::cout << (of13 ? "End\n\n" : esi24 ? "\nEnd\n\n" : "\nEnd\n");
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela " << tool << "):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
