@@ -734,6 +734,17 @@ void Case::reloadSystem() {
     const std::string schemes = (sys / "fvSchemes").string();
     const std::string solution = (sys / "fvSolution").string();
     fvSchemes_ = fileExists(schemes) ? readDictionary(schemes, parse_) : Dictionary();
+    // OpenFOAM v2412's fusedGauss grad, div and laplacian schemes are Gauss
+    // with the loops fused (libfusedFiniteVolume): the same discretisation.
+    for (const char* section : {"gradSchemes", "divSchemes", "laplacianSchemes"}) {
+        const Dictionary* d = fvSchemes_.findDict(section);
+        if (!d) continue;
+        for (const Entry* e : d->entries()) {
+            if (!e->isStream()) continue;
+            for (Token& t : const_cast<Entry*>(e)->stream())
+                if (t.isWord("fusedGauss")) t.text = "Gauss";
+        }
+    }
     fvSolution_ = fileExists(solution) ? readDictionary(solution, parse_) : Dictionary();
     // OpenFOAM Foundation's solver modules read PIMPLE for steady runs too;
     // the SIMPLE applications they map to read it as SIMPLE.
