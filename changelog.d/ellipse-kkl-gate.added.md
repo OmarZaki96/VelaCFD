@@ -1,0 +1,1 @@
+- Validation gate: pimpleFoam `ellipsekkLOmega` (kkLOmega on the mirrored tutorial mesh, 3 steps) matches OpenFOAM v1912 to ~1e-9.

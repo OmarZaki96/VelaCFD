@@ -12,6 +12,7 @@
 # simpleFoam pitzDaily with a frozen RAS model (turbulence off), both
 # rhoPimpleFoam helmholtzResonance plenum models, simpleFoam
 # windAroundBuildings and motorBike (snappyHexMesh meshes, coarsened),
+# pimpleFoam ellipsekkLOmega (mirrored mesh, kkLOmega),
 # every scheme of the scalarTransportFoam divergenceExample, and the
 # damBreak fine-mesh variants (interFoam, multiphaseInterFoam,
 # multiphaseEulerFoam) and the interFoam sloshing tanks on moving meshes.
@@ -390,6 +391,34 @@ fd -entry writeFormat -set ascii "$c/system/controlDict"
 tight "$c" p Phi U k omega
 run "$c" potentialFoam -writephi
 cases+=("motorBike simpleFoam 3 U p phi k omega nut")
+
+# pimpleFoam ellipsekkLOmega (kkLOmega, 50000 cells) as its Allrun.pre
+# meshes it, 3 steps of 1e-3 s (the tutorial adjusts its step; fixed here).
+# Tight PCG/PBiCGStab instead of GAMG/smoothSolver. kl stays at its 1e-15
+# floor in this start-up, where its solve cannot converge relative to the
+# floor, so kl itself is not compared (nut, which takes it, is). The
+# tutorial's stray `inlet` entry on the U outlet (unread by v1912) is removed
+# for -strict.
+c="$WORK/ellipsekkLOmega"
+newCase "$TUT/incompressible/pimpleFoam/RAS/ellipsekkLOmega" "$c"
+run "$c" blockMesh
+run "$c" transformPoints -scale '(1.6666 1 1)'
+(cd "$c" && mirrorMesh -dict system/mirrorMeshDict.X -overwrite > log.mirrorMesh.X 2>&1 &&
+    mirrorMesh -dict system/mirrorMeshDict.Y -overwrite > log.mirrorMesh.Y 2>&1) ||
+    { echo "ellipsekkLOmega: mirrorMesh failed"; exit 1; }
+rm -rf "${c:?}/0" && cp -r "$c/0.orig" "$c/0"
+run "$c" topoSet
+run "$c" createPatch -overwrite
+sed -i '/^ *inlet  *uniform (0 0 0);/d' "$c/0/U"
+sed -i -e 's/solver  *GAMG;/solver PCG; preconditioner DIC;/' \
+    -e 's/solver  *smoothSolver;/solver PBiCGStab; preconditioner DILU;/' "$c/system/fvSolution"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+sed -i '/^functions/,$d' "$c/system/controlDict"
+times "$c" 0.003 1
+tight "$c" p pFinal '"(U|kl|kt|omega)"' '"(U|kl|kt|omega)Final"'
+cases+=("ellipsekkLOmega pimpleFoam 0.003 U p phi kt omega nut")
 
 # --- run and compare -----------------------------------------------------------
 fail=0
