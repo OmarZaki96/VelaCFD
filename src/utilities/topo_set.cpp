@@ -175,6 +175,8 @@ int runTopoSet(const std::vector<std::string>& argv) {
                     std::cout << "Removing file \"" << fs::absolute(setsDir / name).lexically_normal().string()
                               << "\"\n";
                 if (st.zone && zoneIt != zones.end()) {
+                    if (io::esiVersion() >= 2412)
+                        std::cout << "Removing zone " << name << " at index " << (zoneIt - zones.begin()) << "\n";
                     zones.erase(zoneIt);
                     io::writeZones(zones, (fs::path(pmDir) / st.zonesFile).string(), "regIOobject", st.labelsKey, wo,
                                    pmLocation);
@@ -216,6 +218,7 @@ int runTopoSet(const std::vector<std::string>& argv) {
                     const std::vector<char> current = action == "new" ? std::vector<char>(n, 0) : in;
                     std::string line = applyZoneSource(source, sd, ctx, st.kind, action == "subtract", current, sel,
                                                        selFlip, &warnings);
+                    if (io::esiVersion() >= 2412) line = esi2412Message(line);
                     std::cout << "    " << line << "\n";
                     for (const auto& w : warnings) std::cout << "--> VelaCFD Warning:\n    " << w << "\n";
                 } else {
@@ -224,6 +227,7 @@ int runTopoSet(const std::vector<std::string>& argv) {
                         throw std::runtime_error(where + ": source " + source + " does not make a " + type);
                     std::string line = applyTopoSource(source, sd, ctx, sel);
                     if (action == "subtract") line = removingMessage(source, line);
+                    if (io::esiVersion() >= 2412) line = esi2412Message(line);
                     for (std::size_t pos = 0; (pos = line.find('\n', pos)) != std::string::npos; pos += 5)
                         line.replace(pos, 1, "\n    ");
                     std::cout << "    " << line << "\n";

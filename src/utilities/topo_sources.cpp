@@ -141,10 +141,10 @@ std::string boxesText(const std::vector<Box>& boxes) {
 void warn(const std::string& msg) { std::cerr << "--> VelaCFD Warning: " << msg << "\n"; }
 
 const std::vector<std::string>& cellSources() {
-    static const std::vector<std::string> v = {"boxToCell",    "rotatedBoxToCell", "sphereToCell",  "cylinderToCell",
-                                               "labelToCell",  "cellToCell",       "zoneToCell",    "nearestToCell",
-                                               "fieldToCell",  "nbrToCell",        "faceToCell",    "pointToCell",
-                                               "regionToCell", "regionsToCell",    "boundaryToCell"};
+    static const std::vector<std::string> v = {"boxToCell",    "rotatedBoxToCell", "sphereToCell",   "cylinderToCell",
+                                               "labelToCell",  "cellToCell",       "zoneToCell",     "nearestToCell",
+                                               "fieldToCell",  "nbrToCell",        "faceToCell",     "pointToCell",
+                                               "regionToCell", "regionsToCell",    "boundaryToCell", "patchToCell"};
     return v;
 }
 const std::vector<std::string>& faceSources() {
@@ -518,6 +518,27 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
         if (!any) warn("Cannot find any patch matching " + namesText(names));
         return s;
     }
+    if (type == "patchToCell") {
+        // The owner cells of the faces of the matching patches (names or groups).
+        const auto names = readNames(dict, firstKey(dict, {"patches", "patch", "name"}));
+        std::string s = "Adding cells associated with patches " + namesText(names) + " ...";
+        bool any = false;
+        for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+            const Patch& patch = mesh.patches[p];
+            bool hit = false;
+            for (const auto& n : names) {
+                hit = hit || n.matches(patch.name);
+                if (ctx.extras && p < ctx.extras->patches.size())
+                    for (const auto& g : ctx.extras->patches[p].groups) hit = hit || n.matches(g);
+            }
+            if (!hit) continue;
+            any = true;
+            for (label f = 0; f < patch.size; ++f) selected[static_cast<std::size_t>(mesh.owner[patch.start + f])] = 1;
+            s += "\nFound matching patch " + patch.name + " with " + std::to_string(patch.size) + " faces.";
+        }
+        if (!any) warn("Cannot find any patch matching " + namesText(names));
+        return s;
+    }
     if (type == "normalToFace") {
         Vec3 n = dict.get<Vec3>(std::string_view("normal"));
         const double tol = dict.get<double>("cos");
@@ -595,7 +616,47 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
             if (subset[c] && roots[find(c)]) selected[c] = 1;
         std::string s = "Adding all cells of connected region containing points " + std::to_string(pts.size()) + "(";
         for (std::size_t i = 0; i < pts.size(); ++i) s += (i ? " " : "") + formatVector(pts[i]);
-        return s + ")";
+        s += ")";
+        if (io::esiVersion() >= 2412 && type == "regionToCell") {
+            // v2412 also reports the regions (regionSplit: cells joined
+            // across faces whose two cells are both in or both out of the
+            // set, numbered in order of their first cell).
+            std::vector<label> rp(static_cast<std::size_t>(nCells));
+            for (label c = 0; c < nCells; ++c) rp[c] = c;
+            auto rfind = [&](label x) {
+                while (rp[x] != x) x = rp[x] = rp[rp[x]];
+                return x;
+            };
+            for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+                const label a = mesh.owner[f], b = mesh.neighbour[f];
+                if (subset[a] == subset[b]) rp[rfind(a)] = rfind(b);
+            }
+            std::vector<label> number(static_cast<std::size_t>(nCells), -1);
+            label nRegions = 0;
+            for (label c = 0; c < nCells; ++c) {
+                const label r = rfind(c);
+                if (number[r] < 0) number[r] = nRegions++;
+            }
+            s += " ...";
+            if (!setName.empty()) s += "\nLoading cellSet " + setName + " to delimit search region.";
+            for (const Vec3& p : pts) {
+                label best = -1;
+                double bestD = std::numeric_limits<double>::max();
+                for (label c = 0; c < nCells; ++c) {
+                    if (!subset[c]) continue;
+                    const double d = magSqr(geo.cellCentres[c] - p);
+                    if (d < bestD) {
+                        bestD = d;
+                        best = c;
+                    }
+                }
+                if (best < 0) continue;
+                s += "\nFound location " + formatVector(p) + " in cell " + std::to_string(best) +
+                     " on processor 0 in global region " + std::to_string(number[rfind(best)]) + " out of " +
+                     std::to_string(nRegions) + " regions.";
+            }
+        }
+        return s;
     }
     if (type == "pointToCell" || type == "pointToFace") {
         const auto names = readSetNames(dict);
@@ -650,6 +711,54 @@ std::string removingMessage(const std::string& type, std::string line) {
         if (pos != std::string::npos) line.replace(pos, 24, " mentioned dictionary");
     }
     return line;
+}
+
+std::string esi2412Message(std::string line) {
+    // OpenFOAM v2412 rewords most source messages: set and zone lists as
+    // "<kind> sets: (a b)", single names as "<kind> set: a", "Using zone",
+    // no period after "Found matching patch", "centres within cylinder".
+    static const std::vector<std::pair<std::regex, std::string>> rules = [] {
+        std::vector<std::pair<std::regex, std::string>> r;
+        auto add = [&](const char* a, const char* b) { r.emplace_back(std::regex(a), b); };
+        add(R"(^((?:Adding|Removing) all elements of )(cell|face|point)Set \d+\((.*)\)$)", "$1$2 sets: ($3)");
+        add(R"(^((?:Adding|Removing) (?:cells|faces) according to )(cell|face|point)Set \d+\((.*)\)$)",
+            "$1$2 sets: ($3)");
+        add(R"(^((?:Adding|Removing) points in )cellSet \d+\((.*)\)$)", "$1cell sets: ($2)");
+        add(R"(^(Adding|Removing) points from face in faceSet \d+\((.*)\)$)", "$1 face points in face sets: ($2)");
+        add(R"(^((?:Adding|Removing) all (?:cells|faces|points) of (?:cell|face|point) zones) \d+\((.*)\) \.\.\.$)",
+            "$1: ($2) ...");
+        add(R"(^Found matching zone (.*) with (\d+) (cells|faces|points)\.$)", "Using zone $1 with $2 $3");
+        add(R"(^((?:Adding|Removing) all faces of patches) \d+\((.*)\) \.\.\.$)", "$1: ($2) ...");
+        add(R"(^((?:Adding|Removing) cells associated with patches) \d+\((.*)\) \.\.\.$)", "$1: ($2) ...");
+        add(R"(^(Found matching patch .* with \d+ faces)\.$)", "$1");
+        add(R"(^((?:Adding|Removing) all (?:cells|faces|points) from )(cell|face|point)Set (\S+)(.*)$)",
+            "$1$2 set: $3$4");
+        add(R"(^(.*orientation pointing (?:away from|into) )cellSet (\S+) \.\.\.$)", "$1cell set: $2 ...");
+        add(R"(^((?:Adding|Removing) all faces from )faceZone (\S+) \.\.\.$)", "$1face zone: $2 ...");
+        add(R"(^((?:Adding|Removing) cells) with centre within cylinder, with p1 = (.*), p2 = (.*), radius = (\S+?)(?:, innerRadius = (.*))?$)",
+            "$1 with centres within cylinder, with point1 = $2, point2 = $3, radius = $4");
+        return r;
+    }();
+    std::string out;
+    std::size_t at = 0;
+    while (at <= line.size()) {
+        const std::size_t nl = line.find('\n', at);
+        std::string one = line.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+        std::smatch m;
+        std::string inner;
+        // The cylinder's inner radius keeps its value under a new name.
+        if (std::regex_search(one, m, std::regex(R"(, innerRadius = (.*)$)")) &&
+            one.find("within cylinder") != std::string::npos)
+            inner = ", inner radius = " + m[1].str();
+        for (const auto& [re, fmt] : rules) {
+            if (std::regex_search(one, re)) one = std::regex_replace(one, re, fmt);
+        }
+        out += one + inner;
+        if (nl == std::string::npos) break;
+        out += '\n';
+        at = nl + 1;
+    }
+    return out;
 }
 
 bool isZoneSource(const std::string& type) {

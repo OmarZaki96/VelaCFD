@@ -745,7 +745,8 @@ it back, so later actions see the earlier results.
   labelToPoint, pointToPoint, zoneToPoint, nearestToPoint, cellToPoint,
   faceToPoint. Zone sources: setToCellZone, setToFaceZone, setsToFaceZone
   (faces oriented away from `cellSet`, `flip` reverses), faceZoneToFaceZone,
-  setAndNormalToFaceZone (new faces oriented along `normal`), v2412's
+  setAndNormalToFaceZone (new faces oriented along `normal`), patchToCell
+  (owner cells of the patches' faces), v2412's
   planeToFaceZone (faces between cells on either side of the plane,
   `option all|closest`; refused on meshes with coupled patches),
   setToPointZone. A `sourceInfo` sub-dictionary is accepted too, and an
@@ -768,9 +769,13 @@ compare_topo_set.py): two pitzDaily dictionaries with every action and
 every source kind, the topoSetDicts of 12 tutorials (fire, multi-region,
 overset regionsToCell, baffles, porous zones, binary cases, empty zones)
 and a must-fail control. `tests/utilities/topo_set2412_validation.sh`
-(gate `topoSet2412`) compares planeToFaceZone (all, closest, a subtract)
-and setAndNormalToFaceZone with stored v2412 output; the squareBend
-tutorials and sphereDrop give the same sets and zones as v2412.
+(gate `topoSet2412`) compares planeToFaceZone (all, closest, a subtract),
+setAndNormalToFaceZone and a dictionary with most sources and actions
+with stored v2412 output, log included: in a v2412 case the messages take
+v2412's wording ("cell sets: (c1)", "Using zone", "centres within
+cylinder", regionToCell's region report, "Removing zone"). The squareBend
+tutorials and sphereDrop give the same sets, zones and log as v2412;
+setsToFaceZone orientation warnings still come in face order.
 
 ## createPatch
 

@@ -46,6 +46,8 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
 // The log line of a source applied with action subtract ("Adding ..." ->
 // "Removing ...", with OpenFOAM's wording quirks).
 std::string removingMessage(const std::string& type, std::string line);
+// The OpenFOAM v2412 wording of a source message (one or more lines).
+std::string esi2412Message(std::string line);
 
 // Zone-set sources: setToCellZone, setToFaceZone, setsToFaceZone,
 // faceZoneToFaceZone and setToPointZone (dictionary keys as topoSetDict
