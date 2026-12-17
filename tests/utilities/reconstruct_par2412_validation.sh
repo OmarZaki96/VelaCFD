@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# `vela reconstructPar` on OpenFOAM v2412 cases against the log and the
+# reconstructed time directory v2412's reconstructPar wrote, stored gzipped
+# in tests/utilities/data/reconstructPar2412 (CI has no v2412). The cases
+# are make_decompose_par2412_cases.py's "cyclic" (without its cloud and
+# finite-area mesh) and "region" (-region fluid, a uniform/ directory):
+# meshed and decomposed (vela, or v2412 for the reference), each
+# processor's 0/ copied to 0.25/ (one value per processor changed), then
+# reconstructed with -time 0.25.
+#
+# The log from "Create time" on (the case path masked) and every file under
+# 0.25/ (from the FoamFile line) must be identical.
+# Must-fail control: "cyclic" with one more value changed on processor1
+# must FAIL.
+# MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
+#
+# Usage: tests/utilities/reconstruct_par2412_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "reconstruct_par2412_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: reconstruct_par2412_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/reconstructPar2412"
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+
+CASES="cyclic region"
+rm -rf "$WORK/cases" "$WORK/control"
+python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
+mkdir -p "$WORK/control"
+cp -r "$WORK/cases/cyclic" "$WORK/control/cyclic"
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    BLOCK=(blockMesh); DECOMPOSE=(decomposePar); RECONSTRUCT=(reconstructPar)
+else
+    BLOCK=("$BUILD/vela" blockMesh); DECOMPOSE=("$BUILD/vela" decomposePar); RECONSTRUCT=("$BUILD/vela" reconstructPar)
+fi
+
+# Each processor's 0/ as 0.25/, its first internal value of p (the
+# processor number added to it) changed, so that the reconstruction is
+# seen to put every processor's values in place.
+later() {  # case dir, extra shift
+    local p
+    for p in "$1"/processor*; do
+        local n=${p##*processor}
+        cp -r "$p/0" "$p/0.25"
+        local f
+        f=$(find "$p/0.25" -name p -type f | head -1)
+        python3 - "$f" "$n" "$2" << 'EOF'
+import re, sys
+path, n, extra = sys.argv[1], int(sys.argv[2]), float(sys.argv[3] or 0)
+text = open(path).read()
+m = re.search(r"internalField\s+nonuniform List<scalar>\s*\n(\d+)\n\(\n([^\n]+)\n", text)
+if m:
+    v = float(m.group(2)) + n + 0.5 + (extra if n == 1 else 0)
+    text = text[:m.start(2)] + repr(v) + text[m.end(2):]
+    open(path, "w").write(text)
+EOF
+    done
+}
+
+run() {  # case dir, extra shift
+    local args=() blockArgs=()
+    read -r -a args < "$1/args" || true
+    [ -f "$1/blockArgs" ] && read -r -a blockArgs < "$1/blockArgs"
+    rm -f "$1/post.py" "$1/faMesh"
+    # (reconstructPar builds an fvMesh: it reads fvSchemes and fvSolution.)
+    local d
+    for d in "$1/system" "$1/system/fluid"; do
+        [ -d "$d" ] || continue
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }' \
+            'ddtSchemes { default Euler; }' 'gradSchemes { default Gauss linear; }' \
+            'divSchemes { default none; }' 'laplacianSchemes { default Gauss linear corrected; }' \
+            'interpolationSchemes { default linear; }' 'snGradSchemes { default corrected; }' > "$d/fvSchemes"
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }' > "$d/fvSolution"
+    done
+    (cd "$1" && "${BLOCK[@]}" "${blockArgs[@]}" > log.blockMesh 2>&1 &&
+        "${DECOMPOSE[@]}" "${args[@]}" > log.decomposePar 2>&1) || return 1
+    later "$1" "$2"
+    (cd "$1" && "${RECONSTRUCT[@]}" -time 0.25 "${blockArgs[@]}" > log.reconstructPar 2>&1)
+}
+
+files() {  # case dir
+    (cd "$1" && find 0.25 \( -type f -o -type l \) | LC_ALL=C sort | while read -r f; do
+        echo "=== $f"
+        if [ -L "$f" ]; then readlink "$f"; else sed -n '/^FoamFile/,$p' "$f"; fi
+    done)
+}
+logBody() {  # case dir
+    sed -n '/^Create time/,$p' "$1/log.reconstructPar" | sed -e "s|$1|<case>|g"
+}
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    command -v reconstructPar >/dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
+    rm -rf "${REF:?}"
+    for c in $CASES; do
+        d="$WORK/cases/$c"
+        mkdir -p "$REF/$c"
+        run "$d" 0 || { echo "OpenFOAM failed for $c"; tail -5 "$d"/log.*; exit 1; }
+        logBody "$d" | gzip -9n > "$REF/$c/log.gz"
+        files "$d" | gzip -9n > "$REF/$c/files.gz"
+    done
+    echo "reference written to $REF"
+    exit 0
+fi
+
+compare() {  # reference case, case dir -> 0 when the log and files match
+    local r=0
+    if ! cmp -s <(gunzip -c "$REF/$1/files.gz") <(files "$2"); then
+        echo "  reconstructed files differ:"
+        diff -a <(gunzip -c "$REF/$1/files.gz") <(files "$2") | head -6 || true
+        r=1
+    fi
+    if ! cmp -s <(gunzip -c "$REF/$1/log.gz") <(logBody "$2"); then
+        echo "  log differs:"; diff <(gunzip -c "$REF/$1/log.gz") <(logBody "$2") | head -6 || true
+        r=1
+    fi
+    return $r
+}
+
+fail=0
+for c in $CASES; do
+    if run "$WORK/cases/$c" 0 && compare "$c" "$WORK/cases/$c"; then
+        echo "PASS $c"
+    else
+        echo "FAIL $c"; tail -n 3 "$WORK/cases/$c"/log.*; fail=1
+    fi
+done
+
+if run "$WORK/control/cyclic" 0.125 && compare cyclic "$WORK/control/cyclic" > /dev/null; then
+    echo "control (changed value) unexpectedly PASSED"; fail=1
+else
+    echo "control (changed value) FAILED as expected"
+fi
+
+if [ $fail = 0 ]; then echo "reconstructPar2412 validation PASSED"; else echo "reconstructPar2412 validation FAILED"; exit 1; fi

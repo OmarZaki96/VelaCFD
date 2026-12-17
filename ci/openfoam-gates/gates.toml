@@ -380,6 +380,13 @@ script = "tests/utilities/decompose_par2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "reconstructPar2412"
+title = "reconstructPar on OpenFOAM v2412 cases (log sections, region, library patch forms) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/reconstruct_par2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "createPatch13"
 title = "createPatch on OpenFOAM 13 cases (zone generators, dictionary and list forms, -noOverwrite) against stored OpenFOAM 13 output"
 shard = "utilities"

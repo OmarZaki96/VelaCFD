@@ -3079,16 +3079,28 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             }
         };
         const bool of13 = io::foundationDialect() && !hooks;
+        // OpenFOAM v2412's reconstructPar (log, sections, field order).
+        const bool esi24r = !io::foundationDialect() && io::esiVersion() >= 2412 && !hooks;
         if (!of13) readMeshes();
         if (of13) {
             if (a.noFields) std::cout << "Skipping reconstructing fields\n\n";
             if (a.noLagrangian) std::cout << "Skipping reconstructing lagrangian positions and fields\n\n";
             if (a.noSets) std::cout << "Skipping reconstructing cellSets, faceSets and pointSets\n\n";
             std::cout << "Create time\n\n";
-        } else {
-            std::cout << "Reconstructing fields for mesh region0\n";
         }
         const io::ControlDict control = io::readControlDict(a.caseDir);
+        const std::vector<std::string> libNames =
+            esi24r ? controlDictLibNames(root, a.caseDir) : std::vector<std::string>();
+        if (esi24r) {
+            // (The case's Time, then one per processor, each reading the
+            // controlDict: Time::readDict's reports.)
+            std::cout << "Create time\n\n";
+            printOptimisationSwitches(control, tool);
+            if (!a.region.empty()) std::cout << "Using region: " << a.region << "\n\n";
+            for (int p = 0; p < nProcs; ++p) printOptimisationSwitches(control, tool);
+        } else if (!of13) {
+            std::cout << "Reconstructing fields for mesh region0\n";
+        }
         io::WriteOptions opts = control.writeOptions();
         // OpenFOAM 13 writes the complete mesh (domainDecomposition::
         // writeComplete) at each time before the fields, raising the
@@ -3144,7 +3156,18 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             // mesh; the complete mesh exists here, so it writes nothing.)
             readMeshes();
         }
-        if (times.empty()) std::cout << "No times selected\n";
+        if (esi24r) {
+            if (times.empty()) io::refuse(tool, "no times selected (OpenFOAM v2412 warns and stops)");
+            std::cout << "\n\nReconstructing fields\nregion=" << (a.region.empty() ? "region0" : a.region) << "\n\n";
+            if (a.newTimes && a.region.empty() && std::all_of(times.begin(), times.end(), [&](const std::string& t) {
+                    return fs::is_directory(root / t, ec);
+                })) {
+                std::cout << "Skipping region region0 since already have all times\n\n\nEnd\n\n";
+                return 0;
+            }
+        } else if (times.empty()) {
+            std::cout << "No times selected\n";
+        }
         bool groupsWarned = false;
         if (ncMesh) {
             // (The processor meshes' stitchers look the patch groups up as
@@ -3259,8 +3282,13 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             }
         };
         for (const std::string& t : times) {
-            if (a.newTimes && fs::is_directory(root / t, ec)) continue;
-            std::cout << (of13 ? "Time = " + t + (t == "constant" ? "" : "s") + "\n\n" : "\nTime = " + t + "\n\n");
+            if (a.newTimes && fs::is_directory(root / t, ec)) {
+                if (esi24r) std::cout << "Skipping time " << t << "\n\n";
+                continue;
+            }
+            std::cout << (of13     ? "Time = " + t + (t == "constant" ? "" : "s") + "\n\n"
+                          : esi24r ? "Time = " + t + "\n\n"
+                                   : "\nTime = " + t + "\n\n");
             const fs::path tdir = a.region.empty() ? root / t : root / t / rdir;
             const fs::path pt = a.region.empty() ? p0 / t : p0 / t / rdir;
             setFunction1Time(t == "constant" ? 0.0 : std::stod(t));
@@ -3348,7 +3376,79 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                          "pointTensorField"});
                 }
             }
+            std::size_t esiFv = 0, esiPoint = 0;
+            if (esi24r) {
+                // What v2412 reconstructs that is not done here.
+                for (int p = 0; p < nProcs; ++p) {
+                    const fs::path pm = root / ("processor" + std::to_string(p)) / t / rdir / "polyMesh";
+                    if (fs::is_directory(pm / "sets", ec)) io::refuse(tool, "processor sets at time " + t);
+                    for (const char* h : {"cellLevel", "pointLevel", "level0Edge", "refinementHistory"})
+                        if (fs::exists(pm / h, ec) || fs::exists(pm / (std::string(h) + ".gz"), ec))
+                            io::refuse(tool, std::string("processor refinement data (") + h + ") at time " + t);
+                    const fs::path lag = root / ("processor" + std::to_string(p)) / t / rdir / "lagrangian";
+                    if (fs::is_directory(lag, ec))
+                        for (const auto& e : fs::directory_iterator(lag, ec))
+                            if (e.is_directory(ec)) io::refuse(tool, "lagrangian clouds at time " + t);
+                }
+                if (fs::is_directory(pt / "finite-area", ec) && !fieldsIn(pt / "finite-area", true).empty())
+                    io::refuse(tool, "finite-area fields at time " + t);
+                if (fs::is_directory(pt / "finite-area", ec))
+                    for (const auto& e : fs::directory_iterator(pt / "finite-area", ec))
+                        if (e.is_regular_file(ec) && !fieldClass(e.path().string()).empty())
+                            io::refuse(tool, "finite-area fields at time " + t);
+                // Class by class (Internal, vol, surface; then point), names sorted.
+                std::map<std::string, std::string> all(procFields.begin(), procFields.end());
+                for (const auto& e : fs::directory_iterator(pt, ec)) {
+                    if (!e.is_regular_file(ec)) continue;
+                    std::string n = e.path().filename().string();
+                    if (n.size() > 3 && n.compare(n.size() - 3, 3, ".gz") == 0) n.resize(n.size() - 3);
+                    const std::string c = fieldClass(e.path().string());
+                    if (c.size() > 10 && c.compare(c.size() - 10, 10, "::Internal") == 0) all[n] = c;
+                }
+                static const char* classes[] = {"volScalarField::Internal",
+                                                "volVectorField::Internal",
+                                                "volSphericalTensorField::Internal",
+                                                "volSymmTensorField::Internal",
+                                                "volTensorField::Internal",
+                                                "volScalarField",
+                                                "volVectorField",
+                                                "volSphericalTensorField",
+                                                "volSymmTensorField",
+                                                "volTensorField",
+                                                "surfaceScalarField",
+                                                "surfaceVectorField",
+                                                "surfaceSphericalTensorField",
+                                                "surfaceSymmTensorField",
+                                                "surfaceTensorField",
+                                                "pointScalarField",
+                                                "pointVectorField",
+                                                "pointSymmTensorField",
+                                                "pointSphericalTensorField",
+                                                "pointTensorField"};
+                ordered.clear();
+                for (const char* c : classes)
+                    for (const auto& [n, cl] : all)
+                        if (cl == c &&
+                            (a.fields.empty() || std::find(a.fields.begin(), a.fields.end(), n) != a.fields.end()))
+                            ordered.emplace_back(n, cl);
+                std::cout << "Reconstructing FV fields\n\n";
+            }
             for (const auto& [name, cls] : ordered) {
+                if (esi24r) {
+                    const bool isPoint = cls.rfind("point", 0) == 0;
+                    if (cls != lastClass) {
+                        if (!lastClass.empty()) std::cout << "\n";
+                        if (isPoint && !pointHeader) {
+                            if (esiFv == 0) std::cout << "No FV fields\n\n";
+                            std::cout << "Reconstructing point fields\n\n";
+                            pointHeader = true;
+                        }
+                        lastClass = cls;
+                        std::cout << "    Reconstructing " << cls << "s\n\n";
+                    }
+                    std::cout << "        " << name << "\n";
+                    ++(isPoint ? esiPoint : esiFv);
+                }
                 if (of13 && cls != lastClass) {
                     if (kindOf(cls) == FieldKind::point && !pointHeader) {
                         std::cout << "\nReconstructing point fields\n";
@@ -3567,8 +3667,9 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 }
                 for (std::size_t q = 0; q < nPatches; ++q) {
                     // uniformFixedValue's constant uniformValue (a PatchFunction1
-                    // ConstantField) read on a patch without faces is Zero.
-                    if (firstSize[q] == 0 && pds[q].type == "uniformFixedValue")
+                    // ConstantField) read on a patch without faces is Zero (v1912;
+                    // v2412 keeps it).
+                    if (!esi24r && firstSize[q] == 0 && pds[q].type == "uniformFixedValue")
                         if (const io::Entry* e = pds[q].dict.findEntry("uniformValue", false, false);
                             e && e->isStream() && !e->stream().empty() && e->stream()[0].isWord("constant")) {
                             io::TokenList z = e->stream();
@@ -3578,6 +3679,42 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         }
                     for (std::size_t e = 0; e < le[q].size(); ++e)
                         setListEntry(pds[q].dict, le[q][e].key, lv[q][e], le[q][e].nc, le[q][e].type, opts);
+                    // (v2412 genericPatchField: entries as primitiveEntry
+                    // writes them; point ones the value too, where it stands.)
+                    if (esi24r && !pds[q].type.empty() &&
+                        libraryPatchType(cls, pds[q].type, libNames) == LibraryPatchType::generic) {
+                        if (kind == FieldKind::point) {
+                            std::vector<std::string> keys;
+                            for (const io::Entry* ce : pds[q].dict.entries()) keys.push_back(ce->keyword());
+                            for (const std::string& k : keys) {
+                                io::Entry* e = pds[q].dict.findEntry(k, false, false);
+                                if (!e || e->isDict() || k == "type" || e->stream().empty() ||
+                                    e->stream()[0].isWord("nonuniform"))
+                                    continue;
+                                e->stream() = primitiveEntryText(e->stream(), opts);
+                                if (k == "value") pds[q].valueInPlace = true;
+                            }
+                        } else {
+                            spaceGenericEntries(pds[q], opts);
+                        }
+                    }
+                    // (v2412: the patch field writes as its processor
+                    // fields did, the value where they had it; point patch
+                    // fields keep the first processor's value entry.)
+                    if (esi24r && kind == FieldKind::point && pds[q].dict.findEntry("value", false, false) &&
+                        pds[q].dict.entries().back()->keyword() != "value")
+                        pds[q].valueInPlace = true;
+                    if (esi24r && kind != FieldKind::point && pds[q].hasValue && !pds[q].value.empty() &&
+                        pds[q].dict.findEntry("value", false, false) && !pds[q].dict.entries().empty() &&
+                        pds[q].dict.entries().back()->keyword() != "value") {
+                        const std::string vt = cls.find("SphericalTensor") != std::string::npos ? "sphericalTensor"
+                                               : nc == 1                                        ? "scalar"
+                                               : nc == 3                                        ? "vector"
+                                               : nc == 6                                        ? "symmTensor"
+                                                                                                : "tensor";
+                        pds[q].dict.setText("value", dictFieldText(pds[q].value, nc, vt.c_str(), opts));
+                        pds[q].valueInPlace = true;
+                    }
                     if (pds[q].type.empty()) {
                         pds[q].type = mesh.patches[q].type == "empty" ? "empty" : "calculated";
                         pds[q].dict.setText("type", pds[q].type);
@@ -3588,7 +3725,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 }
                 out.patches = std::move(pds);
                 if (hooks && hooks->field) hooks->field(out, kind, (tdir / name).string(), mesh, extras);
-                if (!of13) std::cout << "    Reconstructing " << cls << " " << name << "\n";
+                if (!of13 && !esi24r) std::cout << "    Reconstructing " << cls << " " << name << "\n";
                 fs::create_directories(tdir, ec);
                 io::writeField((tdir / name).string(), out, t + rsuf, opts);
             }
@@ -3615,9 +3752,22 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 }
                 continue;
             }
+            if (esi24r) {
+                if (!lastClass.empty()) std::cout << "\n";
+                if (!pointHeader) {
+                    if (esiFv == 0) std::cout << "No FV fields\n\n";
+                    std::cout << "Reconstructing point fields\n\n";
+                }
+                if (esiPoint == 0) std::cout << "No point fields\n\n";
+                std::cout << "No lagrangian fields\n\nNo FA fields\n\n";
+                // (The first region of a multi-region case also copies the
+                // time's own uniform directory.)
+                if (!a.region.empty() && fs::is_directory(p0 / t / "uniform", ec))
+                    copyDir(p0 / t / "uniform", root / t / "uniform");
+            }
             if (fs::is_directory(pt / "uniform", ec)) copyDir(pt / "uniform", tdir / "uniform");
         }
-        std::cout << (of13 ? "End\n\n" : "\nEnd\n");
+        std::cout << (of13 ? "End\n\n" : esi24r ? "\nEnd\n\n" : "\nEnd\n");
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela " << tool << "):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
