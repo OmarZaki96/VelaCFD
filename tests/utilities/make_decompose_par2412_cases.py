@@ -10,7 +10,9 @@ with a cyclic pair left/right, walls top/bottom and patches front/back:
            constrained, weighted split) and a refinementHistory constraint
            without a history; DebugSwitches in the controlDict; fields with
            a nonuniform internal field, freestream without a value,
-           inletOutlet (empty lists on processors without the patch).
+           inletOutlet (empty lists on processors without the patch); a
+           lagrangian cloud (post.py: coordinates on owned and neighbour
+           faces, label/scalar/vector fields).
   "zones"  (binary, writePrecision 8): simple with simpleCoeffs, a
            faceZone (written here from the block structure) kept on one
            processor by preserveFaceZones, -cellDist; hexRef8 data
@@ -369,6 +371,72 @@ def refinement_data(d):
               len(few), " ".join(map(str, few))))
 
 
+CLOUD_POST = r'''"""A lagrangian cloud in 0/lagrangian/sprays, made from the mesh blockMesh
+wrote: particles in every third cell (two in some, in file order out of
+cell order), each on an owned or a neighbour face of its cell, with label,
+scalar and vector fields."""
+import os
+import re
+
+
+def body(path):
+    text = open(path).read()
+    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+    text = re.sub(r"//[^\n]*", " ", text)
+    return text[text.index("}", text.index("FoamFile")) + 1:]
+
+
+def labels(path):
+    t = body(path)
+    n = int(t.split("(")[0].split()[-1])
+    return [int(x) for x in t[t.index("(") + 1:t.rindex(")")].split()][:n]
+
+
+faces = []
+t = body("constant/polyMesh/faces")
+for m in re.finditer(r"(\d+)\(([\d ]+)\)", t[t.index("(") + 1:]):
+    faces.append(int(m.group(1)))
+owner = labels("constant/polyMesh/owner")
+neighbour = labels("constant/polyMesh/neighbour")
+ncells = max(owner) + 1
+cellFaces = [[] for _ in range(ncells)]
+for f, c in enumerate(owner):
+    cellFaces[c].append(f)
+for f, c in enumerate(neighbour):
+    cellFaces[c].append(f)
+parts = []
+for c in range(0, ncells, 3):
+    for j in range(1 + (c % 2)):
+        fs = sorted(cellFaces[c])
+        f = fs[(c + j) % len(fs)]
+        pt = 1 + (c + j) % (faces[f] - 2)
+        a = 0.1 + 0.01 * (c % 7)
+        b = 0.2 + 0.005 * j
+        cc = 0.3 - 0.002 * (c % 5)
+        parts.append(((a, b, cc, 1 - a - b - cc), c, f, pt))
+parts = parts[1::2] + parts[0::2]  # not in cell order
+d = "0/lagrangian/sprays"
+os.makedirs(d, exist_ok=True)
+head = open("system/controlDict").read()
+banner = head[:head.index("FoamFile")]
+
+
+def write(name, cls, items):
+    with open(os.path.join(d, name), "w") as f:
+        f.write(banner + "FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       %s;\n"
+                "    location    \"0/lagrangian/sprays\";\n    object      %s;\n}\n\n%d\n(\n%s\n)\n"
+                % (cls, name, len(items), "\n".join(items)))
+
+
+write("coordinates", "Cloud<passiveParticle>",
+      ["(%.15g %.15g %.15g %.15g) %d %d %d" % (y + (c, f, pt)) for y, c, f, pt in parts])
+write("origId", "labelField", [str(i) for i in range(len(parts))])
+write("origProcId", "labelField", ["0" for _ in parts])
+write("d", "scalarField", ["%.12g" % (1e-4 * (1 + 0.37 * i)) for i in range(len(parts))])
+write("U", "vectorField", ["(%.9g %.9g 0)" % (0.5 + 0.01 * i, -0.25 * (i % 3)) for i in range(len(parts))])
+'''
+
+
 def main():
     global X1
     out = sys.argv[1]
@@ -377,6 +445,7 @@ def main():
     d = os.path.join(out, "cyclic")
     system(d, "ascii", 6, True, CYCLIC_DECOMP)
     fields(os.path.join(d, "0"))
+    write(os.path.join(d, "post.py"), CLOUD_POST)
     write(os.path.join(d, "args"), "\n")
 
     d = os.path.join(out, "zones")

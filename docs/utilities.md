@@ -412,6 +412,14 @@ through the addressing, `level0Edge` as it is, and `refinementHistory` as
 v2412 clones it per processor (split entries whose 8 cells all go there,
 then the processor's visible cells) and compacts it on writing, in ASCII or
 binary.
+Lagrangian clouds in the decomposed time are split by the cell of each
+particle (in the processor's cell order), the tet face moved to the
+processor's face, and `Cloud<passiveParticle>` coordinates and the labelled,
+scalar and vector fields written in ASCII as v2412 writes them. Refused: more
+than one cloud, binary or compact cloud files, and processors that get no
+particles. Cyclic AMI/ACMI patches are refused (v2412 logs their AMI
+coverage while reading the mesh). On v1912 cases clouds are refused instead
+of being skipped.
 The `constraints` dictionary is followed for `preservePatches` (cyclic
 patches), `preserveFaceZones` and `refinementHistory` (no history file):
 the constrained cells are grouped and the groups split by the weighted

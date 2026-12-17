@@ -31,6 +31,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/lagrangian/cloud_files.hpp"
 #include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/reconstruct_par_mesh.hpp"
 
@@ -982,6 +983,132 @@ void acmiCreationLog2412(const PolyMesh& mesh) {
     }
 }
 
+// v2412 decomposePar's lagrangian clouds (lagrangianFieldDecomposer): the
+// particles of each processor cell in cell order (file order within a
+// cell), their tet face renumbered to the first processor face of the
+// same original face and the tet point mirrored when the face's owner
+// side differs (particle::procTetPt), written in coordinates form; every
+// IOField of the cloud picked in the same order. ASCII clouds only.
+void decomposeCloud2412(const fs::path& cloudDir, const std::string& cloud, const PolyMesh& mesh,
+                        const std::vector<ProcMesh>& procs, const fs::path& root, const fs::path& rel,
+                        const io::WriteOptions& opts, const char* tool) {
+    const auto asciiHeader = [&](const fs::path& f) {
+        const std::string head = io::readFileContents(f.string()).substr(0, 4096);
+        return !std::regex_search(head, std::regex(R"(format\s+binary)"));
+    };
+    const fs::path coords = cloudDir / "coordinates";
+    if (!fs::exists(coords)) io::refuse(tool, cloudDir.string() + ": a cloud without coordinates (positions only)");
+    if (!asciiHeader(coords)) io::refuse(tool, "binary cloud files (" + coords.string() + ")");
+    const auto tok = lagrangian::cloudListTokens(coords.string());
+    if (tok.empty()) throw std::runtime_error(coords.string() + ": no particle list");
+    const auto n = static_cast<std::size_t>(std::stoll(tok.at(0)));
+    const std::vector<double> co = lagrangian::readCloudNumbers(coords.string(), n, 7);
+    std::vector<std::vector<std::size_t>> inCell(static_cast<std::size_t>(mesh.nCells));
+    for (std::size_t k = 0; k < n; ++k) {
+        const double c = co[7 * k + 4];
+        if (c < 0 || c >= double(mesh.nCells))
+            throw std::runtime_error(coords.string() + ": illegal cell number for particle " + std::to_string(k));
+        inCell[static_cast<std::size_t>(c)].push_back(k);
+    }
+    // The cloud's fields: IOField classes and their component counts.
+    static const std::map<std::string, int> fieldClasses = {{"labelField", 1},      {"scalarField", 1},
+                                                            {"vectorField", 3},     {"sphericalTensorField", 1},
+                                                            {"symmTensorField", 6}, {"tensorField", 9}};
+    struct CloudField {
+        std::string name, cls;
+        int nc = 1;
+        std::vector<double> v;
+    };
+    std::vector<CloudField> cloudFields;
+    for (const auto& e : fs::directory_iterator(cloudDir)) {
+        const std::string name = e.path().filename().string();
+        if (!e.is_regular_file() || name == "coordinates" || name == "positions") continue;
+        const std::string text = io::readFileContents(e.path().string()).substr(0, 4096);
+        std::smatch m;
+        if (!std::regex_search(text, m, std::regex(R"(class\s+([^;\s]+)\s*;)"))) continue;
+        const std::string cls = m[1].str();
+        const auto it = fieldClasses.find(cls);
+        if (it == fieldClasses.end()) {
+            if (cls.rfind("Cloud<", 0) == 0) continue;
+            io::refuse(tool, e.path().string() + ": cloud field class " + cls);
+        }
+        if (!asciiHeader(e.path())) io::refuse(tool, "binary cloud files (" + e.path().string() + ")");
+        const auto ft = lagrangian::cloudListTokens(e.path().string());
+        if (ft.empty() || std::stoll(ft.at(0)) != static_cast<long long>(n))
+            throw std::runtime_error(e.path().string() + ": not one value per particle");
+        cloudFields.push_back({name, cls, it->second, lagrangian::readCloudNumbers(e.path().string(), n, it->second)});
+    }
+    const auto num = [&](double x) {
+        std::string s;
+        io::appendScalar(s, x, opts.precision);
+        return s;
+    };
+    const auto item = [&](const CloudField& f, std::size_t k) {
+        if (f.cls == "labelField") return std::to_string(static_cast<long long>(f.v[k]));
+        if (f.nc == 1) return num(f.v[k]);
+        std::string s = "(";
+        for (int j = 0; j < f.nc; ++j) s += (j ? " " : "") + num(f.v[k * static_cast<std::size_t>(f.nc) + j]);
+        return s + ")";
+    };
+    // UList::writeList: N{v} for equal items, short lists on one line.
+    const auto listText = [](const std::vector<std::string>& items) {
+        const std::size_t m = items.size();
+        bool uniform = m > 1;
+        for (std::size_t k = 1; uniform && k < m; ++k) uniform = items[k] == items[0];
+        if (uniform) return std::to_string(m) + "{" + items[0] + "}";
+        if (m <= 10) {
+            std::string s = std::to_string(m) + "(";
+            for (std::size_t k = 0; k < m; ++k) s += (k ? " " : "") + items[k];
+            return s + ")";
+        }
+        std::string s = "\n" + std::to_string(m) + "\n(\n";
+        for (const std::string& x : items) s += x + "\n";
+        return s + ")\n";
+    };
+    const std::string loc = (rel / "lagrangian" / cloud).generic_string();
+    for (std::size_t p = 0; p < procs.size(); ++p) {
+        const ProcMesh& pm = procs[p];
+        std::map<label, label> firstFace;
+        for (std::size_t i = 0; i < pm.faces.size(); ++i) firstFace.emplace(pm.faces[i].orig, static_cast<label>(i));
+        std::vector<std::size_t> picked;
+        std::string body;
+        for (std::size_t pc = 0; pc < pm.cellAddr.size(); ++pc) {
+            const label c = pm.cellAddr[pc];
+            for (std::size_t k : inCell[static_cast<std::size_t>(c)]) {
+                const label f = static_cast<label>(co[7 * k + 5]);
+                label tp = static_cast<label>(co[7 * k + 6]);
+                const auto it = firstFace.find(f);
+                if (it == firstFace.end())
+                    throw std::runtime_error("Face lookup failure for particle " + std::to_string(k));
+                const label pf = it->second;
+                const bool own = mesh.owner[static_cast<std::size_t>(f)] == c;
+                const bool procOwn = pm.mesh.owner[static_cast<std::size_t>(pf)] == static_cast<label>(pc);
+                if (own != procOwn) tp = pm.mesh.faceSize(pf) - 1 - tp;
+                body += "(" + num(co[7 * k]) + " " + num(co[7 * k + 1]) + " " + num(co[7 * k + 2]) + " " +
+                        num(co[7 * k + 3]) + ") " + std::to_string(pc) + " " + std::to_string(pf) + " " +
+                        std::to_string(tp) + "\n";
+                picked.push_back(k);
+            }
+        }
+        // (What v2412 writes for a processor without particles is not known.)
+        if (picked.empty())
+            io::refuse(tool, "cloud " + cloud + ": processor " + std::to_string(p) + " gets no particles");
+        const fs::path out = root / ("processor" + std::to_string(p)) / rel / "lagrangian" / cloud;
+        fs::create_directories(out);
+        std::string s = io::fileHeader("Cloud<passiveParticle>", loc, "coordinates", opts);
+        s += std::to_string(picked.size()) + "\n(\n" + body + ")\n" + io::fileFooter();
+        io::writeFileContents((out / "coordinates").string(), s, false);
+        for (const CloudField& f : cloudFields) {
+            std::vector<std::string> items;
+            items.reserve(picked.size());
+            for (std::size_t k : picked) items.push_back(item(f, k));
+            std::string t = io::fileHeader(f.cls, loc, f.name, opts);
+            t += listText(items) + io::fileFooter();
+            io::writeFileContents((out / f.name).string(), t, false);
+        }
+    }
+}
+
 int decomposeAllRegions(const std::vector<std::string>& argv, const Args& a) {
     if (a.copyZero || a.cellProc) io::refuse("decomposePar", "-allRegions with -copyZero or -cellProc");
     if (!io::foundationDialect()) return decomposeAllRegions2412(argv);
@@ -1606,9 +1733,28 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             times = {startTimeOf(control, a.caseDir).name};
         for (const std::string& t : times) {
             std::cout << (of13    ? "Time = " + t + (t == "constant" ? "" : "s") + "\n\n"
-                          : esi24 ? "Time = " + t + "\n\n"
+                          : esi24 ? "Time = " + t + "\n"
                                   : "\nTime = " + t + "\n\n");
             const fs::path tdir = a.region.empty() ? root / t : root / t / rdir;
+            if (fs::is_directory(tdir / "lagrangian", ec)) {
+                // Clouds: the directories holding coordinates or positions.
+                std::vector<std::string> clouds;
+                for (const auto& e : fs::directory_iterator(tdir / "lagrangian", ec))
+                    if (e.is_directory() &&
+                        (fs::exists(e.path() / "coordinates", ec) || fs::exists(e.path() / "positions", ec)))
+                        clouds.push_back(e.path().filename().string());
+                if (!clouds.empty() && !esi24 && !of13)
+                    io::refuse(tool, "lagrangian clouds (" + (tdir / "lagrangian").string() + ") are not decomposed");
+                // (v2412 takes them in readdir order.)
+                if (clouds.size() > 1) io::refuse(tool, "more than one lagrangian cloud");
+                if (esi24)
+                    for (const std::string& c : clouds) {
+                        std::cout << "Identified lagrangian data set: \"" << c << "\"\n";
+                        decomposeCloud2412(tdir / "lagrangian" / c, c, mesh, procs, root,
+                                           a.region.empty() ? fs::path(t) : fs::path(t) / rdir, opts, tool);
+                    }
+            }
+            if (esi24) std::cout << "\n";
             setFunction1Time(t == "constant" ? 0.0 : std::stod(t));
             const auto fields = fieldsIn(tdir, true);
             // The fields in the order the decomposer takes them: v1912 as
