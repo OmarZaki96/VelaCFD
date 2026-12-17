@@ -36,9 +36,12 @@ Cases with region meshes also get a file `regions` with the regions'
 names, one per line, each built by blockMesh -region.
 
 Usage: make_create_non_conformal_couples13_cases.py <out> [z shift of curved]
+       make_create_non_conformal_couples13_cases.py time1 <decomposed case>
 """
 import math
 import os
+import re
+import shutil
 import sys
 
 CONTROL = """FoamFile
@@ -513,11 +516,54 @@ nonConformalCouples
 # decomposePar after createNonConformalCouples (hierarchical n).
 DECOMPOSE = {"curved": (2, 2, 1), "dict": (2, 2, 1)}
 
+# Then reconstructPar of a time 1 written into the processor directories
+# (see time1).
+RECONSTRUCT = {"curved"}
+
+# Surface field types that are the patch's own (constraint) type.
+CONSTRAINT = {"processor", "cyclic", "empty", "symmetryPlane", "wedge", "internal", "nonConformalCyclic",
+              "nonConformalError", "nonConformalProcessorCyclic"}
+
+
+def patchTypes(boundary):
+    """(name, type) of each patch of an ASCII polyMesh/boundary file."""
+    text = open(boundary).read()
+    body = text[text.index("(", text.index("}")) + 1:text.rindex(")")]
+    return re.findall(r"(\w+)\s*\{[^}]*?\btype\s+(\w+);", body)
+
+
+def time1(case):
+    """Time 1 in each processor directory: the time 0 fields, the mesh's
+    points and polyFaces (a moving mesh's time) and a flux phi, uniform
+    processor number + 1 everywhere, so the reconstruction shows which
+    processor's value each face keeps and the neighbour side's sign flip."""
+    procs = sorted(d for d in os.listdir(case) if d.startswith("processor"))
+    for d in procs:
+        pdir = os.path.join(case, d)
+        t1 = os.path.join(pdir, "1")
+        shutil.copytree(os.path.join(pdir, "0"), t1)
+        for sub, f in (("polyMesh", "points"), ("fvMesh", "polyFaces")):
+            os.makedirs(os.path.join(t1, sub), exist_ok=True)
+            shutil.copy(os.path.join(pdir, "constant", sub, f), os.path.join(t1, sub, f))
+        v = int(d[len("processor"):]) + 1
+        bf = ""
+        for name, t in patchTypes(os.path.join(pdir, "constant", "polyMesh", "boundary")):
+            pt = t if t in CONSTRAINT else "calculated"
+            value = "" if pt == "empty" else "        value           uniform %d;\n" % v
+            bf += "    %s\n    {\n        type            %s;\n%s    }\n" % (name, pt, value)
+        with open(os.path.join(t1, "phi"), "w") as f:
+            f.write("FoamFile\n{\n    format      ascii;\n    class       surfaceScalarField;\n"
+                    "    location    \"1\";\n    object      phi;\n}\n\ndimensions      [0 3 -1 0 0 0 0];\n\n"
+                    "internalField   uniform %d;\n\nboundaryField\n{\n%s}\n" % (v, bf))
+
 CASES = {"curved": curved, "slab2d": slab2d, "dict": dictCase, "rotational": rotational,
          "fields": fieldsCase, "regions": regionsCase, "cyclicSector": cyclicSector}
 
 
 def main():
+    if sys.argv[1] == "time1":
+        time1(sys.argv[2])
+        return
     out = sys.argv[1]
     shift = float(sys.argv[2]) if len(sys.argv) > 2 else 0.1
     for name, make in CASES.items():
@@ -560,6 +606,8 @@ def main():
                         "hierarchicalCoeffs\n{\n    n               (%d %d %d);\n    order           xyz;\n}\n"
                         % (n[0] * n[1] * n[2], n[0], n[1], n[2]))
             open(os.path.join(c, "decompose"), "w").close()
+        if name in RECONSTRUCT:
+            open(os.path.join(c, "reconstruct"), "w").close()
 
 
 if __name__ == "__main__":

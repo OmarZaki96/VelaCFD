@@ -115,6 +115,23 @@ std::string listText(const std::vector<double>& v, int nc, const char* type, con
     return s + list;
 }
 
+void setListEntry(io::Dictionary& d, const std::string& key, const std::vector<double>& v, int nc, const char* type,
+                  const io::WriteOptions& opts) {
+    if (!opts.binary || v.empty()) {
+        d.setText(key, listText(v, nc, type, opts));
+        return;
+    }
+    auto c = std::make_shared<io::CompoundList>();
+    c->typeName = "List<" + std::string(type) + ">";
+    c->elementType = type;
+    c->nComponents = nc;
+    c->data = v;
+    io::Token t;
+    t.type = io::Token::Type::Compound;
+    t.compound = c;
+    d.set(key, io::TokenList{io::Token::makeWord("nonuniform"), t});
+}
+
 std::vector<ListEntry> listEntries(const io::Dictionary& d, const char* tool) {
     std::vector<ListEntry> out;
     for (const io::Entry* e : d.entries()) {

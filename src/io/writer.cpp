@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/io/writer.hpp"
 
+#include <cctype>
 #include <charconv>
 #include <cstdio>
 #include <cstring>
@@ -203,7 +204,21 @@ std::string renderTokens(const TokenList& tokens, const WriteOptions& opts) {
                 appendScalarList(list, c.data.data(), c.size(), c.nComponents, opts);
             }
             if (!list.empty() && list.back() == '\n') list.pop_back();
-            out += list;
+            // OpenFOAM 13 starts a long-form list ("N\n(...)") on its own
+            // line and ends an ASCII one with a new line (as field values).
+            std::size_t d = 0;
+            while (d < list.size() && std::isdigit(static_cast<unsigned char>(list[d]))) ++d;
+            if (foundationDialect() && d > 0 && d < list.size() && list[d] == '\n') {
+                // (An empty binary list has no brackets: "\n0\n".)
+                if (opts.binary && list.size() >= 2 && list.compare(list.size() - 2, 2, "()") == 0 &&
+                    list.compare(0, d, "0") == 0)
+                    list.erase(list.size() - 2);
+                if (!out.empty() && out.back() == ' ') out.pop_back();
+                out += " \n" + list;
+                if (!opts.binary) out += "\n";
+            } else {
+                out += list;
+            }
         } else if (t.isScalar()) {
             appendScalar(out, t.scalarValue, opts.precision);
         } else {

@@ -227,6 +227,7 @@ bool isConstraintPatchType(const std::string& t) {
                                   "nonuniformTransformCyclic",
                                   "nonConformalCyclic",
                                   "nonConformalError",
+                                  "nonConformalProcessorCyclic",
                                   "processor",
                                   "processorCyclic",
                                   "symmetryPlane",

@@ -16,7 +16,10 @@
 # with a cyclic couple and nonConformalMappedWall couples between them.
 # The curved case (with fields) and the dict case are then decomposed
 # (decomposePar, hierarchical): processor meshes with their
-# nonConformalProcessorCyclic patches, polyFaces and fields, and the log.
+# nonConformalProcessorCyclic patches, polyFaces and fields, and the log;
+# the curved case then gets a time 1 in each processor directory (moved
+# points, polyFaces, its fields and a flux phi) and is reconstructed
+# (reconstructPar: the addressing merge, the neighbour side's flux flip).
 #
 # After blockMesh and createNonConformalCouples the case's files (from
 # their FoamFile line on) and the log from "Create time" on (the line with
@@ -55,11 +58,18 @@ run() {  # case dir, out dir
     fi
     (cd "$c" && "${V[@]}" createNonConformalCouples "${args[@]}" > log.createNonConformalCouples 2>&1)
     [ -f "$c/decompose" ] && (cd "$c" && "${V[@]}" decomposePar > log.decomposePar 2>&1)
-    python3 "$HERE/case_bundle.py" "$c" "$o/files" constant $(cd "$c" && ls -d 0 0.* processor* 2>/dev/null)
+    if [ -f "$c/reconstruct" ]; then
+        python3 "$HERE/make_create_non_conformal_couples13_cases.py" time1 "$c"
+        (cd "$c" && "${V[@]}" reconstructPar > log.reconstructPar 2>&1)
+    fi
+    python3 "$HERE/case_bundle.py" "$c" "$o/files" constant $(cd "$c" && ls -d 0 0.* 1 processor* 2>/dev/null)
     sed -n '/^Create time/,$p' "$c/log.createNonConformalCouples" |
         sed 's/ couplings calculated in .*/ couplings calculated/' > "$o/log"
     if [ -f "$c/decompose" ]; then
         sed -n '/^Create time/,$p' "$c/log.decomposePar" | grep -v '^Finished decomposition in ' >> "$o/log"
+    fi
+    if [ -f "$c/reconstruct" ]; then
+        sed -n '/^Create time/,$p' "$c/log.reconstructPar" >> "$o/log"
     fi
 }
 

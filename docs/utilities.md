@@ -319,11 +319,18 @@ and the fields' `nonConformalProcessorCyclic` values are the cells across
 the couple. `refinementHistory` constraints without a refinement history
 in the mesh are accepted (they constrain nothing). Refused there for now:
 `-fields` on such a decomposition, non-conformal mapped walls, surface
-fields, cyclics split between processors alongside couples, and
-reconstructPar of non-conformal processor meshes. Validated by the
-decomposed cases of `tests/utilities/create_non_conformal_couples13_validation.sh`;
+fields, and cyclics split between processors alongside couples.
+reconstructPar joins such processor meshes back: each time's moved
+points and `fvMesh/polyFaces` (the couple faces merged processor pair by
+processor pair, smallest complete owner and neighbour face first), the
+couple patches' values, and surface fields from both sides of every
+processor face (later processors last, fluxes from the neighbour side
+negated), as OpenFOAM 13 does; topology changes are refused. Validated by
+the decomposed and reconstructed cases of
+`tests/utilities/create_non_conformal_couples13_validation.sh`;
 mixerVesselHorizontal2DParticles and rotatingCube (`-cellProc`) decompose
-identically to OpenFOAM 13. The same cases get
+identically to OpenFOAM 13, and rotatingCube reconstructs identically
+after three parallel foamRun steps. The same cases get
 OpenFOAM 13's file forms from every utility (headers without
 `version`/`arch`, `[]` for dimensionless, typed empty lists, `List<word>`
 groups). Validated by `tests/utilities/foundation_par_forms_validation.sh`

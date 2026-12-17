@@ -1321,7 +1321,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                     std::vector<double> v;
                                     for (label i : local)
                                         for (int k = 0; k < enc; ++k) v.push_back(lv[orig][e][i * enc + k]);
-                                    pd.dict.setText(le[orig][e].key, listText(v, enc, le[orig][e].type, opts));
+                                    setListEntry(pd.dict, le[orig][e].key, v, enc, le[orig][e].type, opts);
                                 }
                                 if (pp.size == 0) {
                                     // Field entries of a patch without faces on this
@@ -1487,7 +1487,19 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             PolyMesh mesh;
             io::MeshExtras extras;
             std::vector<label> cellAddr, pointAddr, faceAddr, patchAddr;
+            // nonConformalProcessorCyclic patches: the complete
+            // non-conformal cyclic they refer to (else -1).
+            std::vector<label> refer;
         };
+        // OpenFOAM 13 non-conformal couples are read as written (not as the
+        // solvers' cyclicAMI pairs).
+        struct AmiGuard {
+            bool old = io::nonConformalAsAMIEnabled();
+            ~AmiGuard() { io::setNonConformalAsAMI(old); }
+        } amiGuard;
+        const bool f13 = io::foundationDialect() && !hooks;
+        if (f13) io::setNonConformalAsAMI(false);
+        bool ncMesh = false;
         std::vector<Proc> procs(static_cast<std::size_t>(nProcs));
         auto procMeshDir = [&](int p) {
             return (root / ("processor" + std::to_string(p)) / "constant" / rdir / "polyMesh").string();
@@ -1503,6 +1515,10 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 const io::ControlDict ctl = io::readControlDict(a.caseDir);
                 for (int p = 0; p < nProcs; ++p) {
                     const std::string d = procMeshDir(p);
+                    for (const io::PatchInfo& pi : io::readBoundary(d))
+                        if (pi.type.rfind("nonConformal", 0) == 0)
+                            io::refuse(tool,
+                                       "reconstructing a mesh with non-conformal couples (patch " + pi.name + ")");
                     for (const char* f : {"cellLevel", "pointLevel", "level0Edge", "refinementHistory"})
                         if (io::fileExists(d + "/" + f))
                             io::refuse(tool, std::string("reconstructing a mesh with refinement data (") + f + ")");
@@ -1540,15 +1556,28 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             }
             mesh = io::readPolyMesh(io::polyMeshDir(a.caseDir, a.region), &extras);
             for (const io::PatchInfo& pi : extras.patches)
-                if (pi.type.rfind("nonConformal", 0) == 0 || pi.nonConformalAsAMI)
-                    io::refuse(tool, "OpenFOAM 13 non-conformal couples (patch " + pi.name + ")");
+                if (pi.type.rfind("nonConformal", 0) == 0 || pi.nonConformalAsAMI) {
+                    if (!f13 || pi.type == "nonConformalMappedWall")
+                        io::refuse(tool, "OpenFOAM 13 non-conformal couples (patch " + pi.name + ")");
+                    ncMesh = true;
+                }
             for (int p = 0; p < nProcs; ++p) {
                 const std::string d =
                     (root / ("processor" + std::to_string(p)) / "constant" / rdir / "polyMesh").string();
                 procs[p].mesh = io::readPolyMesh(d, &procs[p].extras, false);
                 for (const io::PatchInfo& pi : procs[p].extras.patches)
-                    if (pi.type.rfind("nonConformal", 0) == 0 || pi.nonConformalAsAMI)
+                    if ((pi.type.rfind("nonConformal", 0) == 0 || pi.nonConformalAsAMI) && !ncMesh)
                         io::refuse(tool, "OpenFOAM 13 non-conformal couples (patch " + pi.name + ")");
+                for (const io::PatchInfo& pi : procs[p].extras.patches) {
+                    label r = -1;
+                    if (pi.type == "nonConformalProcessorCyclic") {
+                        const std::string rn = pi.dict.get<std::string>("referPatch");
+                        for (std::size_t k = 0; k < mesh.patches.size(); ++k)
+                            if (mesh.patches[k].name == rn) r = static_cast<label>(k);
+                        if (r < 0) throw std::runtime_error(d + ": unknown referPatch " + rn);
+                    }
+                    procs[p].refer.push_back(r);
+                }
                 procs[p].cellAddr = io::readSetLabels(d + "/cellProcAddressing");
                 procs[p].faceAddr = io::readSetLabels(d + "/faceProcAddressing");
                 procs[p].pointAddr = io::readSetLabels(d + "/pointProcAddressing");
@@ -1559,8 +1588,11 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     // mesh has the original patches first, in their order.
                     for (std::size_t q = 0; q < procs[p].mesh.patches.size(); ++q) {
                         const std::string& t = procs[p].mesh.patches[q].type;
-                        procs[p].patchAddr.push_back(
-                            t == "processor" || t == "processorCyclic" ? -1 : static_cast<label>(q));
+                        const std::string& pt = procs[p].extras.patches[q].type;
+                        procs[p].patchAddr.push_back(t == "processor" || t == "processorCyclic" ||
+                                                             pt == "nonConformalProcessorCyclic"
+                                                         ? -1
+                                                         : static_cast<label>(q));
                     }
                 }
             }
@@ -1633,12 +1665,158 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
         }
         if (times.empty()) std::cout << "No times selected\n";
         bool groupsWarned = false;
+        if (ncMesh) {
+            // (The processor meshes' stitchers look the patch groups up as
+            // the meshes are read.)
+            groupsWarned = true;
+            for (const auto& pr : procs) patchGroupWarnings(pr.extras.patches);
+        }
+        // Non-conformal finite volume faces at a time: per processor patch
+        // the complete patch face of each (domainDecomposition::
+        // reconstructNonConformal*Addressing), and the complete poly faces.
+        std::vector<std::vector<std::vector<label>>> ncAddr;
+        std::vector<std::vector<label>> ncComplete;
+        auto ncSetUp = [&](const std::string& t) {
+            ncAddr.assign(static_cast<std::size_t>(nProcs), {});
+            ncComplete.assign(mesh.patches.size(), {});
+            std::vector<std::vector<std::vector<label>>> pf(static_cast<std::size_t>(nProcs));
+            for (int p = 0; p < nProcs; ++p) {
+                const fs::path pdir = root / ("processor" + std::to_string(p));
+                fs::path file = pdir / t / rdir / "fvMesh/polyFaces";
+                if (!io::fileExists(file.string())) {
+                    // The latest earlier instance.
+                    file = pdir / "constant" / rdir / "fvMesh/polyFaces";
+                    for (const auto& ti : io::listTimes(pdir.string()))
+                        if (ti.value < std::stod(t) &&
+                            io::fileExists((pdir / ti.name / rdir / "fvMesh/polyFaces").string()))
+                            file = pdir / ti.name / rdir / "fvMesh/polyFaces";
+                }
+                if (!io::fileExists(file.string())) throw std::runtime_error("missing " + file.string());
+                const auto byName = readNonConformalPolyFaces(file.string());
+                const Proc& pr = procs[p];
+                pf[p].resize(pr.mesh.patches.size());
+                ncAddr[p].resize(pr.mesh.patches.size());
+                for (std::size_t q = 0; q < pr.mesh.patches.size(); ++q)
+                    if (auto it = byName.find(pr.mesh.patches[q].name); it != byName.end()) pf[p][q] = it->second;
+            }
+            auto complete = [&](int p, label procFace) {
+                const label g = procs[p].faceAddr[static_cast<std::size_t>(procFace)];
+                return (g < 0 ? -g : g) - 1;
+            };
+            for (std::size_t c = 0; c < mesh.patches.size(); ++c) {
+                const std::string& ct = extras.patches[c].type;
+                if (ct == "nonConformalCyclic") {
+                    label nbr = -1;
+                    const std::string nn = extras.patches[c].dict.get<std::string>("neighbourPatch");
+                    for (std::size_t k = 0; k < mesh.patches.size(); ++k)
+                        if (mesh.patches[k].name == nn) nbr = static_cast<label>(k);
+                    if (nbr < 0) throw std::runtime_error("patch " + mesh.patches[c].name + ": unknown neighbourPatch");
+                    if (static_cast<label>(c) > nbr) continue;
+                    // Processor pairs and their patches on both sides.
+                    std::map<std::pair<int, int>, std::pair<label, label>> pairs;
+                    auto patchOf = [&](int p, int other, label cp) -> label {
+                        const Proc& pr = procs[p];
+                        for (std::size_t q = 0; q < pr.mesh.patches.size(); ++q) {
+                            if (p == other && pr.patchAddr[q] == cp && pr.refer[q] < 0) return static_cast<label>(q);
+                            if (p != other && pr.refer[q] == cp &&
+                                pr.extras.patches[q].dict.get<int>("neighbProcNo") == other)
+                                return static_cast<label>(q);
+                        }
+                        return -1;
+                    };
+                    for (int a2 = 0; a2 < nProcs; ++a2)
+                        for (int b2 = 0; b2 < nProcs; ++b2) {
+                            const label qa = patchOf(a2, b2, static_cast<label>(c));
+                            if (qa < 0) continue;
+                            const label qb = patchOf(b2, a2, nbr);
+                            if (qb < 0) throw std::runtime_error("no partner interface for " + mesh.patches[c].name);
+                            pairs[{a2, b2}] = {qa, qb};
+                        }
+                    std::map<std::pair<int, int>, std::size_t> counter;
+                    for (const auto& [k, v] : pairs) counter[k] = 0;
+                    for (label n = 0;; ++n) {
+                        std::pair<label, label> best{std::numeric_limits<label>::max(),
+                                                     std::numeric_limits<label>::max()};
+                        std::pair<int, int> bestPair{-1, -1};
+                        for (const auto& [k, v] : pairs) {
+                            const std::size_t i = counter[k];
+                            const auto& la = pf[k.first][v.first];
+                            const auto& lb = pf[k.second][v.second];
+                            if (i >= la.size()) continue;
+                            if (i >= lb.size()) throw std::runtime_error("non-conformal faces of different sizes");
+                            const std::pair<label, label> fp{complete(k.first, la[i]), complete(k.second, lb[i])};
+                            if (fp < best) {
+                                best = fp;
+                                bestPair = k;
+                            }
+                        }
+                        if (bestPair.first < 0) break;
+                        const auto& v = pairs[bestPair];
+                        ncAddr[bestPair.first][v.first].push_back(n);
+                        ncAddr[bestPair.second][v.second].push_back(n);
+                        ncComplete[c].push_back(best.first);
+                        ncComplete[nbr].push_back(best.second);
+                        ++counter[bestPair];
+                    }
+                } else if (ct == "nonConformalError") {
+                    std::vector<std::size_t> counter(static_cast<std::size_t>(nProcs), 0);
+                    for (label n = 0;; ++n) {
+                        label best = std::numeric_limits<label>::max();
+                        int bp = -1;
+                        for (int p = 0; p < nProcs; ++p) {
+                            const auto& l = pf[p][c];
+                            if (counter[p] >= l.size()) continue;
+                            const label f = complete(p, l[counter[p]]);
+                            if (f < best) best = f, bp = p;
+                        }
+                        if (bp < 0) break;
+                        ncAddr[bp][c].push_back(n);
+                        ncComplete[c].push_back(best);
+                        ++counter[bp];
+                    }
+                }
+            }
+        };
         for (const std::string& t : times) {
             if (a.newTimes && fs::is_directory(root / t, ec)) continue;
             std::cout << (of13 ? "Time = " + t + (t == "constant" ? "" : "s") + "\n\n" : "\nTime = " + t + "\n\n");
             const fs::path tdir = a.region.empty() ? root / t : root / t / rdir;
             const fs::path pt = a.region.empty() ? p0 / t : p0 / t / rdir;
             setFunction1Time(t == "constant" ? 0.0 : std::stod(t));
+            if (of13 && t != "constant") {
+                // A moving mesh: the processors' points at this time
+                // (domainDecomposition::reconstructPoints, writeComplete).
+                bool moved = true;
+                for (int p = 0; p < nProcs && moved; ++p)
+                    moved = io::fileExists(
+                        (root / ("processor" + std::to_string(p)) / t / rdir / "polyMesh/points").string());
+                if (io::fileExists((pt / "polyMesh/faces").string()))
+                    io::refuse(tool, "processor meshes with a changed topology at time " + t);
+                if (moved) {
+                    std::vector<Vec3> pts(static_cast<std::size_t>(mesh.nPoints()));
+                    for (int p = 0; p < nProcs; ++p) {
+                        const auto pp = io::readPoints(
+                            (root / ("processor" + std::to_string(p)) / t / rdir / "polyMesh/points").string());
+                        if (pp.size() != procs[p].pointAddr.size())
+                            throw std::runtime_error("processor" + std::to_string(p) + "/" + t +
+                                                     "/polyMesh/points: wrong number of points");
+                        for (std::size_t i = 0; i < pp.size(); ++i) pts[procs[p].pointAddr[i]] = pp[i];
+                    }
+                    io::WriteOptions po = opts;
+                    io::writePoints(pts, (tdir / "polyMesh").string(), t + rsuf + "/polyMesh", po);
+                }
+            }
+            if (ncMesh) {
+                ncSetUp(t);
+                if (io::fileExists((pt / "fvMesh/polyFaces").string())) {
+                    std::vector<PolyFacesPatch> pfp;
+                    for (std::size_t c = 0; c < mesh.patches.size(); ++c)
+                        pfp.push_back({mesh.patches[c].name, extras.patches[c].type, &ncComplete[c]});
+                    fs::create_directories(tdir / "fvMesh", ec);
+                    io::writeFileContents((tdir / "fvMesh/polyFaces").string(),
+                                          polyFacesText(pfp, t + rsuf + "/fvMesh", opts), opts.compress);
+                }
+            }
             // (OpenFOAM 13 makes the time directory with its first field.)
             if (!of13) fs::create_directories(tdir, ec);
             const auto procFields = fieldsIn(pt, true);
@@ -1756,6 +1934,11 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     const Proc& pr = procs[p];
                     std::vector<label> sizes;
                     for (const auto& patch : pr.mesh.patches) sizes.push_back(patch.size);
+                    // (Non-conformal patches: their finite volume faces.)
+                    if (ncMesh)
+                        for (std::size_t q = 0; q < sizes.size(); ++q)
+                            if (pr.extras.patches[q].type.rfind("nonConformal", 0) == 0)
+                                sizes[q] = static_cast<label>(ncAddr[p][q].size());
                     const std::string path = (root / ("processor" + std::to_string(p)) / t / rdir / name).string();
                     if (!io::fileExists(path)) throw std::runtime_error("missing " + path);
                     const long long nv = kind == FieldKind::vol       ? pr.mesh.nCells
@@ -1787,14 +1970,53 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         const Patch& pp = pr.mesh.patches[q];
                         const label orig = q < pr.patchAddr.size() ? pr.patchAddr[q] : -1;
                         const io::PatchFieldData& src = f.patches[q];
+                        if (ncMesh && pr.extras.patches[q].type.rfind("nonConformal", 0) == 0) {
+                            // fvFieldReconstructor: the complete patch field cloned
+                            // from a processor's, then each processor's values
+                            // (nonConformalProcessorCyclic too) mapped in.
+                            if (kind == FieldKind::point) continue;
+                            const bool through = pr.refer[q] >= 0;
+                            const label c = through ? pr.refer[q] : orig;
+                            const auto& addr = ncAddr[p][q];
+                            auto& dst = pds[c];
+                            const std::size_t n = ncComplete[c].size();
+                            if (!through && !haveDict[c] && (!addr.empty() || p == nProcs - 1)) {
+                                haveDict[c] = true;
+                                const bool hadValue = !dst.value.empty();
+                                std::vector<double> keep = dst.value;
+                                dst.type = src.type;
+                                dst.dict = src.dict;
+                                if (!listEntries(src.dict, tool).empty())
+                                    io::refuse(tool,
+                                               path + ": patch " + pp.name + ": list entries on a non-conformal patch");
+                                dst.hasValue = src.hasValue || hadValue;
+                                dst.value = hadValue ? keep : std::vector<double>(dst.hasValue ? n * nc : 0, 0.0);
+                            }
+                            // (Coupled volume patch fields write no value.)
+                            if (through && kind == FieldKind::vol) continue;
+                            if (!src.hasValue || addr.empty()) continue;
+                            const auto v = f.patchValues(q, addr.size());
+                            if (dst.value.size() < n * nc) dst.value.resize(n * nc, 0.0), dst.hasValue = true;
+                            for (std::size_t i = 0; i < addr.size(); ++i)
+                                for (int k = 0; k < nc; ++k) dst.value[addr[i] * nc + k] = v[i * nc + k];
+                            continue;
+                        }
                         if (orig < 0) {
                             // Surface fields: the owner side holds the internal face value.
                             if (kind == FieldKind::surface && pp.type == "processor") {
                                 const auto v = f.patchValues(q, static_cast<std::size_t>(pp.size));
+                                // OpenFOAM 13 maps both sides, later processors winning, flipping
+                                // fluxes (volumetric or mass) seen from the neighbour side.
+                                const auto& e = f.dimensions.exponents;
+                                const bool flux = nc == 1 && e[2] == -1 && e[3] == 0 && e[4] == 0 && e[5] == 0 &&
+                                                  e[6] == 0 && ((e[0] == 0 && e[1] == 3) || (e[0] == 1 && e[1] == 0));
                                 for (label i = 0; i < pp.size; ++i) {
                                     const label g = pr.faceAddr[pp.start + i];
                                     if (g > 0)
                                         for (int k = 0; k < nc; ++k) out.internal[(g - 1) * nc + k] = v[i * nc + k];
+                                    else if (f13 && g < 0)
+                                        for (int k = 0; k < nc; ++k)
+                                            out.internal[(-g - 1) * nc + k] = flux ? -v[i * nc + k] : v[i * nc + k];
                                 }
                             } else if (kind == FieldKind::surface && pp.type == "processorCyclic") {
                                 const auto v = f.patchValues(q, static_cast<std::size_t>(pp.size));
@@ -1822,9 +2044,10 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                             std::vector<double> keep = dst.value;
                             dst.type = src.type;
                             dst.dict = src.dict;
-                            // OpenFOAM 13 prghTotalPressure writes its rho again
+                            // OpenFOAM 13 prghTotalPressure and prghEntrainmentPressure write their rho again
                             // after the value (the file's two entries read as one).
-                            if (io::foundationDialect() && src.type == "prghTotalPressure" &&
+                            if (io::foundationDialect() &&
+                                (src.type == "prghTotalPressure" || src.type == "prghEntrainmentPressure") &&
                                 src.dict.findEntry("rho", false, false))
                                 dst.trailing.set("rho", src.dict.lookupStream("rho"));
                             dst.hasValue = src.hasValue || hadValue;
@@ -1873,12 +2096,14 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                             pds[q].dict.set("uniformValue", z);
                         }
                     for (std::size_t e = 0; e < le[q].size(); ++e)
-                        pds[q].dict.setText(le[q][e].key, listText(lv[q][e], le[q][e].nc, le[q][e].type, opts));
+                        setListEntry(pds[q].dict, le[q][e].key, lv[q][e], le[q][e].nc, le[q][e].type, opts);
                     if (pds[q].type.empty()) {
                         pds[q].type = mesh.patches[q].type == "empty" ? "empty" : "calculated";
                         pds[q].dict.setText("type", pds[q].type);
                     }
-                    if (pds[q].type != "empty") pds[q].hasValue = pds[q].hasValue && !pds[q].value.empty();
+                    // (OpenFOAM 13 surface fields write a value on patches without faces too.)
+                    if (pds[q].type != "empty" && !(f13 && kind == FieldKind::surface))
+                        pds[q].hasValue = pds[q].hasValue && !pds[q].value.empty();
                 }
                 out.patches = std::move(pds);
                 if (hooks && hooks->field) hooks->field(out, kind, (tdir / name).string(), mesh, extras);
