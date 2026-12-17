@@ -214,6 +214,7 @@ public:
     void add(const VolField<Vec3>& f);
     void add(const SurfaceField<scalar>& f);
     void add(const VolField<Tensor>& f);
+    void add(const VolField<SymmTensor>& f);
     void remove(const std::string& name);
 
     // Null if no field of that name and type is registered.
@@ -221,6 +222,7 @@ public:
     const VolField<Vec3>* vectorField(const std::string& name) const;
     const SurfaceField<scalar>* surfaceScalar(const std::string& name) const;
     const VolField<Tensor>* tensorField(const std::string& name) const;
+    const VolField<SymmTensor>* symmTensorField(const std::string& name) const;
     // Every registered field, by registered name (aliases included).
     const std::map<std::string, const VolField<scalar>*>& scalarFields() const { return scalars_; }
     const std::map<std::string, const VolField<Vec3>*>& vectorFields() const { return vectors_; }
@@ -310,6 +312,7 @@ private:
     std::map<std::string, const VolField<Vec3>*> vectors_;
     std::map<std::string, const SurfaceField<scalar>*> surfaces_;
     std::map<std::string, const VolField<Tensor>*> tensors_;
+    std::map<std::string, const VolField<SymmTensor>*> symmTensors_;
 };
 
 // Everything fv operators need beyond the raw mesh: LDU matrix addressing,

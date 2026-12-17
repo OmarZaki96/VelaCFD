@@ -8,11 +8,13 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "foam_constants.hpp"
+#include "vela/mesh/geometry.hpp"
+
 namespace vela::utilities::quality {
 
 namespace {
 
-constexpr double kSmall = 1e-15, kVSmall = 1e-300, kRootVSmall = 1e-150, kGreat = 1e15, kVGreat = 1e300;
 constexpr double kPi = 3.14159265358979323846;
 
 double degToRad(double d) { return d * (kPi / 180.0); }
@@ -30,7 +32,7 @@ V cross(V a, V b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * 
 double mag(V a) { return std::sqrt(dot(a, a)); }
 V normalised(V a) {
     const double s = mag(a);
-    return s < kRootVSmall ? V{0, 0, 0} : a / s;
+    return s < fk::rootVSmall() ? V{0, 0, 0} : a / s;
 }
 
 // triangle (a, b, c): area normal and centre as OpenFOAM's triangle class.
@@ -45,12 +47,15 @@ double tetCircumRadius(V a0, V b0, V c0, V d0) {
     const V ba = cross(b, a), ca = cross(c, a);
     const V num = lambda * ba - mu * ca;
     const double denom = dot(c, ba);
-    if (std::abs(denom) < kRootVSmall) return kGreat;
+    if (std::abs(denom) < fk::rootVSmall()) return fk::great();
     return mag(0.5 * (a + num / denom));
 }
 double tetQuality(V a, V b, V c, V d) {
-    const double r = std::min(tetCircumRadius(a, b, c, d), kGreat);
-    return tetMag(a, b, c, d) / (8.0 / (9.0 * std::sqrt(3.0)) * (r * r * r) + kRootVSmall);
+    const double r = std::min(tetCircumRadius(a, b, c, d), fk::great());
+    // OpenFOAM 13 writes the normalisation as (8/27)*sqrt(3) (round-off).
+    if (foundationGeometry())
+        return tetMag(a, b, c, d) / ((8.0 / 27.0) * std::sqrt(3.0) * (r * r * r) + fk::rootVSmall());
+    return tetMag(a, b, c, d) / (8.0 / (9.0 * std::sqrt(3.0)) * (r * r * r) + fk::rootVSmall());
 }
 
 // face::centre / face::areaNormal (the pyramid check uses these, not the
@@ -63,6 +68,22 @@ V faceCentre(const PolyMesh& m, label f) {
     V cp{0, 0, 0};
     for (label i = 0; i < n; ++i) cp = cp + p(i);
     cp = cp / static_cast<double>(n);
+    if (foundationGeometry()) {
+        // OpenFOAM 13 face::areaAndCentre.
+        V sA{0, 0, 0};
+        for (label i = 0; i < n; ++i) sA = sA + cross(p((i + 1) % n) - p(i), cp - p(i));
+        const double mA = mag(sA);
+        const V hat = mA > 0 ? sA / mA : V{0, 0, 0};
+        double sumAn = 0;
+        V sumAnc{0, 0, 0};
+        for (label i = 0; i < n; ++i) {
+            const V next = p((i + 1) % n);
+            const double an = dot(cross(next - p(i), cp - p(i)), hat);
+            sumAn += an;
+            sumAnc = sumAnc + an * (p(i) + next + cp);
+        }
+        return sumAn > fk::vSmall() ? (1.0 / 3.0) * sumAnc / sumAn : cp;
+    }
     double sumA = 0;
     V sumAc{0, 0, 0};
     for (label i = 0; i < n; ++i) {
@@ -72,7 +93,7 @@ V faceCentre(const PolyMesh& m, label f) {
         sumA += ta;
         sumAc = sumAc + ta * ttc;
     }
-    return sumA > kVSmall ? sumAc / (3.0 * sumA) : cp;
+    return sumA > fk::vSmall() ? sumAc / (3.0 * sumA) : cp;
 }
 V faceAreaNormal(const PolyMesh& m, label f) {
     const label n = m.faceSize(f);
@@ -83,6 +104,11 @@ V faceAreaNormal(const PolyMesh& m, label f) {
     for (label i = 0; i < n; ++i) cp = cp + p(i);
     cp = cp / static_cast<double>(n);
     V s{0, 0, 0};
+    if (foundationGeometry()) {
+        // OpenFOAM 13 face::area: halved after summing.
+        for (label i = 0; i < n; ++i) s = s + cross(p(i < n - 1 ? i + 1 : 0) - p(i), cp - p(i));
+        return 0.5 * s;
+    }
     for (label i = 0; i < n; ++i) s = s + triAreaNormal(p(i), p(i < n - 1 ? i + 1 : 0), cp);
     return s;
 }
@@ -96,7 +122,7 @@ double minQualityTets(const PolyMesh& m, V cC, label f, bool isOwner, label base
     const label* v = m.face(f);
     auto p = [&](label i) { return v3(m.points[static_cast<std::size_t>(v[i])]); };
     const V basePt = p(base);
-    double q = kVGreat;
+    double q = fk::vGreat();
     for (label t = 1; t < n - 1; ++t) {
         const label a = (t + base) % n, b = (a + 1) % n;
         const V pA = isOwner ? p(a) : p(b), pB = isOwner ? p(b) : p(a);
@@ -137,9 +163,9 @@ double faceSkewness(const PolyMesh& m, const MeshGeometry& g, label f, V ownCc, 
     const V fc = v3(g.faceCentres[static_cast<std::size_t>(f)]), fa = v3(g.faceAreas[static_cast<std::size_t>(f)]);
     const V Cpf = fc - ownCc;
     const V d = neiCc - ownCc;
-    const V sv = Cpf - (dot(fa, Cpf) / (dot(fa, d) + kRootVSmall)) * d;
-    const V svHat = sv / (mag(sv) + kRootVSmall);
-    double fd = 0.2 * mag(d) + kRootVSmall;
+    const V sv = Cpf - (dot(fa, Cpf) / (dot(fa, d) + fk::rootVSmall())) * d;
+    const V svHat = sv / (mag(sv) + fk::rootVSmall());
+    double fd = 0.2 * mag(d) + fk::rootVSmall();
     for (label i = 0; i < m.faceSize(f); ++i)
         fd = std::max(fd, std::abs(dot(svHat, v3(m.points[static_cast<std::size_t>(m.face(f)[i])]) - fc)));
     return mag(sv) / fd;
@@ -149,9 +175,9 @@ double boundaryFaceSkewness(const PolyMesh& m, const MeshGeometry& g, label f, V
     const V Cpf = fc - ownCc;
     const V normal = normalised(fa);
     const V d = dot(normal, Cpf) * normal;
-    const V sv = Cpf - (dot(fa, Cpf) / (dot(fa, d) + kRootVSmall)) * d;
-    const V svHat = sv / (mag(sv) + kRootVSmall);
-    double fd = 0.4 * mag(d) + kRootVSmall;
+    const V sv = Cpf - (dot(fa, Cpf) / (dot(fa, d) + fk::rootVSmall())) * d;
+    const V svHat = sv / (mag(sv) + fk::rootVSmall());
+    double fd = 0.4 * mag(d) + fk::rootVSmall();
     for (label i = 0; i < m.faceSize(f); ++i)
         fd = std::max(fd, std::abs(dot(svHat, v3(m.points[static_cast<std::size_t>(m.face(f)[i])]) - fc)));
     return mag(sv) / fd;
@@ -159,7 +185,7 @@ double boundaryFaceSkewness(const PolyMesh& m, const MeshGeometry& g, label f, V
 
 }  // namespace
 
-Controls readControls(const io::Dictionary& dict) {
+Controls readControls(const io::Dictionary& dict, bool of13) {
     Controls c;
     // Looked up here, then in the parent dictionaries.
     auto find = [&](const char* k) -> const io::Dictionary* {
@@ -176,13 +202,13 @@ Controls readControls(const io::Dictionary& dict) {
     c.minVol = get("minVol");
     c.minTetQuality = get("minTetQuality");
     c.maxConcave = get("maxConcave");
-    c.minArea = get("minArea");
+    c.minArea = of13 ? -1 : get("minArea");
     c.maxIntSkew = get("maxInternalSkewness");
     c.maxBounSkew = get("maxBoundarySkewness");
     c.minWeight = get("minFaceWeight");
     c.minVolRatio = get("minVolRatio");
     c.minTwist = get("minTwist");
-    c.minTriangleTwist = get("minTriangleTwist");
+    c.minTriangleTwist = of13 ? -1 : get("minTriangleTwist");
     c.minFaceFlatness = find("minFaceFlatness") ? get("minFaceFlatness") : -1;
     c.minDet = get("minDeterminant");
     return c;
@@ -190,7 +216,8 @@ Controls readControls(const io::Dictionary& dict) {
 
 std::vector<std::vector<label>> cellFaces(const PolyMesh& mesh) {
     std::vector<std::vector<label>> cells(static_cast<std::size_t>(mesh.nCells));
-    for (label f = 0; f < mesh.nFaces(); ++f) cells[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])].push_back(f);
+    for (label f = 0; f < mesh.nFaces(); ++f)
+        cells[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])].push_back(f);
     for (label f = 0; f < mesh.nInternalFaces(); ++f)
         cells[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])].push_back(f);
     return cells;
@@ -232,10 +259,10 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
         nReported = nWrong;
     };
 
-    if (c.maxNonOrtho < 180.0 - kSmall) {
+    if (c.maxNonOrtho < 180.0 - fk::small()) {
         const double thr = std::cos(degToRad(c.maxNonOrtho));
         auto check = [&](label f, V s, V d) {
-            const double dDotS = dot(d, s) / (mag(d) * mag(s) + kVSmall);
+            const double dDotS = dot(d, s) / (mag(d) * mag(s) + fk::vSmall());
             if (dDotS < thr) insert(f);
         };
         for (label f : checkFaces)
@@ -243,7 +270,7 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
         for (const auto& [f0, f1] : baffles) check(f0, fa(f0), cc(own(f1)) - cc(own(f0)));
         report("    non-orthogonality > " + num(c.maxNonOrtho, 3), " degrees                        : ");
     }
-    if (c.minVol > -kGreat) {
+    if (c.minVol > -fk::great()) {
         for (label f : checkFaces) {
             if (pyramidMag(m, f, cc(own(f))) > -c.minVol) insert(f);
             if (f < nInt && pyramidMag(m, f, cc(nei(f))) < c.minVol) insert(f);
@@ -254,7 +281,7 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
         }
         report("    faces with face pyramid volume < " + num(c.minVol, 5), "                 : ");
     }
-    if (c.minTetQuality > -kGreat) {
+    if (c.minTetQuality > -fk::great()) {
         for (label f : checkFaces) {
             // OpenFOAM passes the owner centre as the "face centre" here.
             if (faceTetBad(m, c.minTetQuality, f, cc(own(f)), fcen(f))) insert(f);
@@ -272,7 +299,7 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
         }
         report("    faces with face-decomposition tet quality < " + num(c.minTetQuality, 5), "      : ");
     }
-    if (c.maxConcave < 180.0 - kSmall) {
+    if (c.maxConcave < 180.0 - fk::small()) {
         const double maxSin = std::sin(degToRad(c.maxConcave));
         for (label f : checkFaces) {
             const label n = m.faceSize(f);
@@ -280,17 +307,17 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
             const V faceNormal = normalised(fa(f));
             V ePrev = pt(v[0]) - pt(v[n - 1]);
             double magEPrev = mag(ePrev);
-            ePrev = ePrev / (magEPrev + kVSmall);
+            ePrev = ePrev / (magEPrev + fk::vSmall());
             for (label i = 0; i < n; ++i) {
                 V e10 = pt(v[(i + 1) % n]) - pt(v[i]);
                 const double magE10 = mag(e10);
-                e10 = e10 / (magE10 + kVSmall);
-                if (magEPrev > kSmall && magE10 > kSmall) {
+                e10 = e10 / (magE10 + fk::vSmall());
+                if (magEPrev > fk::small() && magE10 > fk::small()) {
                     V edgeNormal = cross(ePrev, e10);
                     const double magEdgeNormal = mag(edgeNormal);
                     if (!(magEdgeNormal < maxSin)) {
                         edgeNormal = edgeNormal / magEdgeNormal;
-                        if (dot(edgeNormal, faceNormal) < kSmall) insert(f);
+                        if (dot(edgeNormal, faceNormal) < fk::small()) insert(f);
                     }
                 }
                 ePrev = e10;
@@ -299,7 +326,7 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
         }
         report("    faces with concavity > " + num(c.maxConcave, 3), " degrees                     : ");
     }
-    if (c.minArea > -kSmall) {
+    if (c.minArea > -fk::small()) {
         for (label f : checkFaces)
             if (mag(fa(f)) < c.minArea) insert(f);
         report("    faces with area < " + num(c.minArea, 5), " m^2                            : ");
@@ -323,7 +350,7 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
             const V fc = fcen(f), a = fa(f);
             const double dOwn = std::abs(dot(a, fc - ownC));
             const double dNei = std::abs(dot(a, neiC - fc));
-            const double w = std::min(dNei, dOwn) / (dNei + dOwn + kVSmall);
+            const double w = std::min(dNei, dOwn) / (dNei + dOwn + fk::vSmall());
             if (w < c.minWeight) insert(f);
         };
         for (label f : checkFaces)
@@ -334,7 +361,7 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
     if (c.minVolRatio >= 0) {
         auto vol = [&](label cell) { return std::abs(g.cellVolumes[static_cast<std::size_t>(cell)]); };
         auto check = [&](label f, double a, double b) {
-            const double r = std::min(a, b) / (std::max(a, b) + kVSmall);
+            const double r = std::min(a, b) / (std::max(a, b) + fk::vSmall());
             if (r < c.minVolRatio) insert(f);
         };
         for (label f : checkFaces)
@@ -352,7 +379,7 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
             for (label i = 0; i < n; ++i) {
                 const V tri = triAreaNormal(pt(v[i]), pt(v[(i + 1) % n]), fcen(f));
                 const double magTri = mag(tri);
-                if (magTri > kVSmall && dot(nf, tri / magTri) < c.minTwist) {
+                if (magTri > fk::vSmall() && dot(nf, tri / magTri) < c.minTwist) {
                     insert(f);
                     break;
                 }
@@ -371,7 +398,7 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
             for (label i = 0; i < n; ++i) {
                 prevN = triAreaNormal(pt(v[i]), pt(v[(i + 1) % n]), fc);
                 const double magTri = mag(prevN);
-                if (magTri > kVSmall) {
+                if (magTri > fk::vSmall()) {
                     start = i;
                     prevN = prevN / magTri;
                     break;
@@ -383,7 +410,7 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
                 i = (i + 1) % n;
                 V triN = triAreaNormal(pt(v[i]), pt(v[(i + 1) % n]), fc);
                 const double magTri = mag(triN);
-                if (magTri > kVSmall) {
+                if (magTri > fk::vSmall()) {
                     triN = triN / magTri;
                     if (dot(prevN, triN) < c.minTriangleTwist) {
                         insert(f);
@@ -398,7 +425,7 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
         }
         report("    faces with triangle twist < " + num(c.minTriangleTwist, 5), "                      : ");
     }
-    if (c.minFaceFlatness > -kSmall) {
+    if (c.minFaceFlatness > -fk::small()) {
         for (label f : checkFaces) {
             const label n = m.faceSize(f);
             if (n <= 3) continue;
@@ -423,12 +450,12 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
                 const V a = fa(f);
                 const double magArea = mag(a);
                 magAreaSum += magArea;
-                const V b = a / (magArea + kVSmall);
+                const V b = a / (magArea + fk::vSmall());
                 const double av[3] = {a.x, a.y, a.z}, bv[3] = {b.x, b.y, b.z};
                 for (int i = 0; i < 3; ++i)
                     for (int j = 0; j < 3; ++j) t[3 * i + j] += av[i] * bv[j];
             }
-            for (double& x : t) x /= (magAreaSum + kVSmall);
+            for (double& x : t) x /= (magAreaSum + fk::vSmall());
             const double det = t[0] * t[4] * t[8] + t[1] * t[5] * t[6] + t[2] * t[3] * t[7] - t[0] * t[5] * t[7] -
                                t[1] * t[3] * t[8] - t[2] * t[4] * t[6];
             const double scaledDet = det / 0.037037037037037;
@@ -442,12 +469,14 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
 }
 
 std::vector<label> faceBasePoints(const PolyMesh& m, const MeshGeometry& g) {
-    const double tol = kSmall * kSmall;
+    const double tol = fk::small() * fk::small();
     std::vector<label> base(static_cast<std::size_t>(m.nFaces()), -1);
     for (label f = 0; f < m.nFaces(); ++f)
         base[static_cast<std::size_t>(f)] =
             f < m.nInternalFaces()
-                ? findSharedBasePoint(m, g, f, v3(g.cellCentres[static_cast<std::size_t>(m.neighbour[static_cast<std::size_t>(f)])]), tol)
+                ? findSharedBasePoint(
+                      m, g, f, v3(g.cellCentres[static_cast<std::size_t>(m.neighbour[static_cast<std::size_t>(f)])]),
+                      tol)
                 : findBasePoint(m, g, f, tol);
     return base;
 }

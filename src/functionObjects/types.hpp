@@ -398,6 +398,7 @@ private:
     bool disabled_ = false;
     label patch_ = -1;              // -1: faceZone or sampledSurface
     bool sampled_ = false;          // sampledSurface (cuttingPlane)
+    bool of13_ = false;             // OpenFOAM 13 form (`patch <name>`): its log and file header
     std::vector<label> cutCells_;   // sampledSurface: cell of each triangle
     std::string region_;            // "patch <name>", "faceZone <name>", ...
     std::vector<label> zoneFaces_;  // faceZone: FvMesh faces
@@ -745,6 +746,27 @@ private:
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     bool disabled_ = false;
     bool vtk_ = false;  // setFormat vtk (else raw)
+};
+
+// sets in OpenFOAM 13's form (sets_of13.cpp): particle-tracked line sets,
+// one raw <set>.xy file per set with a header.
+class SetsOF13 : public FunctionObject {
+public:
+    SetsOF13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "sets"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    struct Set {
+        std::string name, type, axis;
+        Vec3 start{}, end{};
+        label nPoints = 0;
+    };
+    std::shared_ptr<io::Dictionary> setsDict_;
+    std::vector<std::string> fields_;
+    std::string interp_;
+    std::vector<Set> sets_;
 };
 
 // surfaces: patch values of fields on `type patch` surfaces, written in

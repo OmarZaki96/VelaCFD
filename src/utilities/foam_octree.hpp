@@ -12,6 +12,7 @@
 #include <cmath>
 #include <vector>
 
+#include "foam_constants.hpp"
 #include "vela/core/vector.hpp"
 #include "vela/lagrangian/random.hpp"
 
@@ -112,7 +113,7 @@ struct Box {
                 ptOnFaces = faceBits(pt);
                 return false;
             }
-            constexpr double vSmall = 1e-300;
+            const double vSmall = fk::vSmall();
             if (ptBits & 1) {
                 if (std::abs(oVec.x) > vSmall) {
                     const double s = (min.x - oStart.x) / oVec.x;
@@ -161,7 +162,7 @@ struct Box {
     }
     // indexedOctree::pushPoint(bb, pt, pushInside)
     Vec3 pushPoint(const Vec3& pt, bool inside, double tol) const {
-        const double rootVSmall = 1e-150;
+        const double rootVSmall = fk::rootVSmall();
         const double mn[3] = {min.x, min.y, min.z}, mx[3] = {max.x, max.y, max.z};
         const double pv[3] = {tol * (max.x - min.x), tol * (max.y - min.y), tol * (max.z - min.z)};
         double p[3] = {pt.x, pt.y, pt.z};
@@ -176,7 +177,7 @@ struct Box {
     }
     // indexedOctree::pushPoint(bb, faceID, pt, pushInside)
     Vec3 pushPointFace(int faceID, const Vec3& pt, bool inside, double tol) const {
-        const double rootVSmall = 1e-150;
+        const double rootVSmall = fk::rootVSmall();
         const double mn[3] = {min.x, min.y, min.z}, mx[3] = {max.x, max.y, max.z};
         const double pv[3] = {tol * (max.x - min.x), tol * (max.y - min.y), tol * (max.z - min.z)};
         double p[3] = {pt.x, pt.y, pt.z};
@@ -321,9 +322,29 @@ inline Box searchDomain(const std::vector<Vec3>& pts, std::uint32_t seed = 65431
     r2.z = rnd.sample01();
     r2 = s * r2;
     bb.max = bb.max + Vec3{r2.x * span.x, r2.y * span.y, r2.z * span.z};
-    const double rootVSmall = 1e-150;
+    const double rootVSmall = fk::rootVSmall();
     bb.min = bb.min - Vec3{rootVSmall, rootVSmall, rootVSmall};
     bb.max = bb.max + Vec3{rootVSmall, rootVSmall, rootVSmall};
+    return bb;
+}
+
+// OpenFOAM 13: treeBoundBox(points).extend(1e-4), the asymmetric growth by
+// s*|span| (no random numbers).
+inline Box searchDomain13(const std::vector<Vec3>& pts) {
+    Box bb{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};
+    for (const Vec3& p : pts) {
+        bb.min = Vec3{std::min(bb.min.x, p.x), std::min(bb.min.y, p.y), std::min(bb.min.z, p.z)};
+        bb.max = Vec3{std::max(bb.max.x, p.x), std::max(bb.max.y, p.y), std::max(bb.max.z, p.z)};
+    }
+    const Vec3 a{(std::sqrt(5.0) + 1) / 2, std::sqrt(2.0), (std::sqrt(13.0) - 1) / 2};
+    const Vec3 b{a.y, a.z, a.x};
+    const Vec3 sp = bb.max - bb.min;
+    const double delta = 1e-4 * std::sqrt(sp.x * sp.x + sp.y * sp.y + sp.z * sp.z);
+    const double rvs = fk::rootVSmall();
+    bb.min = Vec3{bb.min.x - std::max(delta * a.x, rvs), bb.min.y - std::max(delta * a.y, rvs),
+                  bb.min.z - std::max(delta * a.z, rvs)};
+    bb.max = Vec3{bb.max.x + std::max(delta * b.x, rvs), bb.max.y + std::max(delta * b.y, rvs),
+                  bb.max.z + std::max(delta * b.z, rvs)};
     return bb;
 }
 
@@ -362,6 +383,21 @@ public:
         }
     }
     bool empty() const { return nodes_.empty(); }
+
+    // indexedOctree::findInside: the first shape of the leaf holding p (in
+    // content order) that contains it; -1 if none.
+    template <class Contains>
+    label findInside(const Vec3& p, Contains contains) const {
+        if (nodes_.empty()) return -1;
+        label nodeI = 0;
+        int octant = 0;
+        findNode(0, p, nodeI, octant);
+        const Sub s = nodes_[static_cast<std::size_t>(nodeI)].sub[static_cast<std::size_t>(octant)];
+        if (s.kind != kContent) return -1;
+        for (label shapeI : contents_[static_cast<std::size_t>(s.index)])
+            if (contains(shapeI)) return shapeI;
+        return -1;
+    }
 
     // findNearest(sample, startDistSqr): op(indices, sample, distSqr&,
     // index&) tests the shapes of a leaf in order (strictly nearer wins).

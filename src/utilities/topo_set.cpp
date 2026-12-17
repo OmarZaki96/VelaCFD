@@ -55,13 +55,18 @@ SetType setType(const std::string& type, const std::string& where) {
                              " (cellSet, faceSet, pointSet, cellZoneSet, faceZoneSet or pointZoneSet)");
 }
 
-void writeSetFile(const fs::path& dir, const char* cls, const std::string& name, const std::vector<label>& labels,
-                  io::WriteOptions o) {
+void writeSetFile(const fs::path& dir, const std::string& location, const char* cls, const std::string& name,
+                  const std::vector<label>& labels, io::WriteOptions o) {
     o.binary = false;  // OpenFOAM writes set labels as text in binary cases too
     std::error_code ec;
     fs::create_directories(dir, ec);
-    std::string s = io::fileHeader(cls, "constant/polyMesh/sets", name, o);
+    std::string s = io::fileHeader(cls, location, name, o);
+    const std::size_t at = s.size();
     io::appendLabelList(s, labels.data(), labels.size(), o);
+    // UList::writeList: a long list after a blank line, a short one ended
+    // at its bracket.
+    io::foundationListGap(s, at, false);
+    if (labels.size() <= 10 && s.back() == '\n') s.pop_back();
     s += io::fileFooter();
     io::writeFileContents((dir / name).string(), s, false);
 }
@@ -69,7 +74,7 @@ void writeSetFile(const fs::path& dir, const char* cls, const std::string& name,
 }  // namespace
 
 int runTopoSet(const std::vector<std::string>& argv) {
-    std::string caseDir = ".", dictPath;
+    std::string caseDir = ".", dictPath, region;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -77,29 +82,40 @@ int runTopoSet(const std::vector<std::string>& argv) {
                 caseDir = argv[++i];
             } else if (s == "-dict" && i + 1 < argv.size()) {
                 dictPath = argv[++i];
+            } else if (s == "-region" && i + 1 < argv.size()) {
+                region = argv[++i];
             } else if (s == "-constant" || s == "-noZero") {
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela topoSet [-case <dir>] [-dict <file>]\n"
+                std::cout << "Usage: vela topoSet [-case <dir>] [-dict <file>] [-region <name>]\n"
                              "Apply the actions of system/topoSetDict to cell, face and point sets and zones,\n"
                              "as OpenFOAM's topoSet does.\n";
                 return 0;
-            } else if (s == "-region" || s == "-time" || s == "-latestTime" || s == "-parallel" || s == "-noSync") {
+            } else if (s == "-time" || s == "-latestTime" || s == "-parallel" || s == "-noSync") {
                 io::refuse("topoSet", s + " is not supported yet");
             } else {
                 throw std::runtime_error("unknown option " + s + " (vela topoSet -help)");
             }
         }
         if (dictPath.empty())
-            dictPath = (fs::path(caseDir) / "system" / "topoSetDict").string();
-        else if (fs::path(dictPath).is_relative())
-            dictPath = (fs::path(caseDir) / dictPath).string();
+            dictPath = (fs::path(caseDir) / "system" / region / "topoSetDict").string();
+        else if (fs::path(dictPath).is_relative()) {
+            // OpenFOAM reads -dict <dir>/<name> of a region from
+            // <dir>/<region>/<name> (the IOobject's instance, the region's
+            // directory, the name).
+            fs::path d = fs::path(caseDir) / dictPath;
+            if (fs::is_directory(d)) d /= "topoSetDict";
+            dictPath = (d.parent_path() / region / d.filename()).string();
+        }
         const io::ControlDict control = io::readControlDict(caseDir);
         std::string timeName = "constant";
         if (!io::listTimes(caseDir).empty()) timeName = io::startTimeDir(caseDir, control).name;
         const io::WriteOptions wo = control.writeOptions();
         const io::Dictionary dict = io::readDictionary(dictPath);
 
-        const std::string pmDir = io::polyMeshDir(caseDir);
+        // -region: constant/<region>/polyMesh, fields in <time>/<region>.
+        const std::string pmDir = io::polyMeshDir(caseDir, region);
+        const std::string pmLocation = (fs::path("constant") / region / "polyMesh").generic_string();
+        const std::string setsLocation = pmLocation + "/sets";
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
         const MeshGeometry geo = computeGeometry(mesh);
@@ -108,7 +124,7 @@ int runTopoSet(const std::vector<std::string>& argv) {
         ctx.extras = &extras;
         ctx.geometry = &geo;
         ctx.polyMeshDir = pmDir;
-        ctx.timeDir = (fs::path(caseDir) / timeName).string();
+        ctx.timeDir = (fs::path(caseDir) / timeName / region).string();
         const fs::path setsDir = fs::path(pmDir) / "sets";
 
         std::cout << "Time = " << timeName << "\n    mesh not changed.\n";
@@ -121,6 +137,8 @@ int runTopoSet(const std::vector<std::string>& argv) {
             if (i >= toks.size() || !toks[i].isPunct('('))
                 throw std::runtime_error(dictPath + ": actions must be a list of dictionaries");
             for (++i; i < toks.size() && !toks[i].isPunct(')');) {
+                // (v2412 also reads a named dictionary, "heater { ... }".)
+                if (toks[i].isWord() && i + 1 < toks.size() && toks[i + 1].isPunct('{')) ++i;
                 if (!toks[i].isPunct('{')) throw std::runtime_error(dictPath + ": actions: expected '{'");
                 std::string body;
                 int depth = 0;
@@ -158,7 +176,8 @@ int runTopoSet(const std::vector<std::string>& argv) {
                               << "\"\n";
                 if (st.zone && zoneIt != zones.end()) {
                     zones.erase(zoneIt);
-                    io::writeZones(zones, (fs::path(pmDir) / st.zonesFile).string(), "regIOobject", st.labelsKey, wo);
+                    io::writeZones(zones, (fs::path(pmDir) / st.zonesFile).string(), "regIOobject", st.labelsKey, wo,
+                                   pmLocation);
                 }
                 continue;
             }
@@ -239,7 +258,7 @@ int runTopoSet(const std::vector<std::string>& argv) {
                 flipMap.push_back(flip[i] != 0);
             }
             std::cout << "    " << type << " " << name << " now size " << labels.size() << "\n";
-            writeSetFile(setsDir, st.setClass, name, labels, wo);
+            writeSetFile(setsDir, setsLocation, st.setClass, name, labels, wo);
             if (st.zone) {
                 io::Zone z;
                 z.name = name;
@@ -250,7 +269,8 @@ int runTopoSet(const std::vector<std::string>& argv) {
                     *zoneIt = std::move(z);
                 else
                     zones.push_back(std::move(z));
-                io::writeZones(zones, (fs::path(pmDir) / st.zonesFile).string(), "regIOobject", st.labelsKey, wo);
+                io::writeZones(zones, (fs::path(pmDir) / st.zonesFile).string(), "regIOobject", st.labelsKey, wo,
+                               pmLocation);
             }
         }
         std::cout << "\nEnd\n";

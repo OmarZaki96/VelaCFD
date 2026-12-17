@@ -12,6 +12,7 @@
 #include <stdexcept>
 
 #include "vela/core/tensor.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/mesh/coupling.hpp"
 
@@ -38,7 +39,97 @@ bool knownType(const std::string& t) {
                                                 "processor",
                                                 "processorCyclic",
                                                 "nonuniformTransformCyclic"};
-    return known.count(t) > 0;
+    // (OpenFOAM 13's internal patch type, group "internal".)
+    static const std::set<std::string> known13 = {"internal", "mapped", "mappedWall", "mappedInternal",
+                                                  "mappedExtrudedWall"};
+    return known.count(t) > 0 || (io::foundationDialect() && known13.count(t) > 0);
+}
+
+std::vector<std::string> readWords(const io::Dictionary& d, const std::string& key);
+
+// OpenFOAM 13's mapped patches (mappedPatchBaseBase/mappedPatchBase/
+// mappedInternalPatchBase/mappedExtrudedPatchBase::write).
+io::PatchInfo mappedEntry13(const std::string& name, const io::Dictionary& info, const char* utility,
+                            const std::string& meshName) {
+    io::PatchInfo p;
+    p.name = name;
+    p.type = info.get<std::string>("type");
+    const std::string& t = p.type;
+    auto copy = [&](const char* k) {
+        if (const io::Entry* e = info.findEntry(k)) p.dict.set(k, e->stream());
+    };
+    auto either = [&](const char* a, const char* b) -> const io::Entry* {
+        if (const io::Entry* e = info.findEntry(a)) return e;
+        return info.findEntry(b);
+    };
+    std::vector<std::string> groups = readWords(info, "inGroups");
+    auto addGroup = [&](const std::string& g) {
+        if (std::find(groups.begin(), groups.end(), g) == groups.end()) groups.push_back(g);
+    };
+    if (t == "mappedInternal") {
+        addGroup("mappedInternal");
+    } else {
+        if (t != "mapped") addGroup("wall");
+        addGroup("mapped");
+    }
+    std::string g = "List<word> " + std::to_string(groups.size()) + "(";
+    for (std::size_t i = 0; i < groups.size(); ++i) g += (i ? " " : "") + groups[i];
+    p.dict.setText("inGroups", g + ")");
+    if (t == "mappedInternal") {
+        if (const io::Entry* e = either("neighbourRegion", "sampleRegion")) {
+            const std::string r = e->stream().empty() ? std::string() : e->stream().front().text;
+            if (r != meshName) p.dict.set("neighbourRegion", e->stream());
+        }
+        std::string mode;
+        if (info.found("offsetMode"))
+            mode = info.get<std::string>("offsetMode");
+        else if (info.found("distance") != info.found("offset"))
+            mode = info.found("distance") ? "normal" : "direction";
+        else
+            io::refuse(utility, "patch " + name + ": mappedInternal needs offsetMode (or one of distance/offset)");
+        p.dict.setText("offsetMode", mode);
+        if (mode == "normal")
+            copy("distance");
+        else if (mode == "direction")
+            copy("offset");
+        return p;
+    }
+    if (info.found("coupleGroup") || info.found("samePatch") || info.found("reMapAfterMove") ||
+        info.found("sampleMode"))
+        io::refuse(utility, "patch " + name +
+                                ": coupleGroup/samePatch/reMapAfterMove/sampleMode entries of OpenFOAM 13 " + t +
+                                " patches are not supported yet");
+    if (const io::Entry* e = either("neighbourRegion", "sampleRegion"))
+        p.dict.set("neighbourRegion", e->stream());
+    else
+        p.dict.setText("neighbourRegion", meshName);
+    if (const io::Entry* e = either("neighbourPatch", "samplePatch")) p.dict.set("neighbourPatch", e->stream());
+    const std::string tt = info.getOrDefault<std::string>(
+        "transformType", info.getOrDefault<std::string>("transform", t == "mapped" ? "" : "none"));
+    if (!tt.empty()) {
+        if (tt != "none")
+            io::refuse(utility, "patch " + name + ": transformed OpenFOAM 13 mapped patches are not supported yet");
+        p.dict.setText("transformType", "none");
+    }
+    // mappedPatchBaseBase: moveUpdate when not "always"; mappedPatchBase:
+    // the patchToPatch method when given.
+    if (info.found("moveUpdate")) {
+        const std::string mu = info.get<std::string>("moveUpdate");
+        if (mu != "always" && mu != "detect" && mu != "never")
+            throw std::runtime_error("patch " + name + ": unknown moveUpdate " + mu);
+        if (mu != "always") p.dict.setText("moveUpdate", mu);
+    }
+    if (info.found("method")) {
+        const std::string m = info.get<std::string>("method");
+        if (m != "intersection" && m != "inverseDistance" && m != "matching" && m != "nearby" && m != "nearest" &&
+            m != "rays")
+            throw std::runtime_error("patch " + name + ": unknown patchToPatch method " + m);
+        p.dict.setText("method", m);
+    }
+    if (info.found("matchTolerance") && info.get<double>("matchTolerance") != 1e-4) copy("matchTolerance");
+    if (t == "mappedExtrudedWall")
+        p.dict.setText("isExtrudedRegion", info.get<bool>("isExtrudedRegion") ? "true" : "false");
+    return p;
 }
 bool cyclicType(const std::string& t) { return t == "cyclic" || t == "cyclicSlip" || t == "nonuniformTransformCyclic"; }
 bool amiType(const std::string& t) { return t == "cyclicAMI" || t == "cyclicACMI" || t == "cyclicPeriodicAMI"; }
@@ -47,7 +138,7 @@ std::vector<std::string> readWords(const io::Dictionary& d, const std::string& k
     std::vector<std::string> out;
     if (!d.found(key)) return out;
     for (const io::Token& t : d.lookupStream(key))
-        if (t.isWord() || t.type == io::Token::Type::String) out.push_back(t.text);
+        if ((t.isWord() && t.text != "List<word>") || t.type == io::Token::Type::String) out.push_back(t.text);
     return out;
 }
 
@@ -86,7 +177,13 @@ struct PatchGeometry {
 
 // The boundary entry of a new patch from its patchInfo (everything except
 // type, nFaces and startFace, in the order OpenFOAM writes it).
-io::PatchInfo patchEntry(const std::string& name, const io::Dictionary& info, const char* utility, bool overset) {
+io::PatchInfo patchEntry(const std::string& name, const io::Dictionary& info, const char* utility, bool overset,
+                         const std::string& meshName) {
+    if (io::foundationDialect()) {
+        const std::string t = info.get<std::string>("type");
+        if (t == "mapped" || t == "mappedWall" || t == "mappedInternal" || t == "mappedExtrudedWall")
+            return mappedEntry13(name, info, utility, meshName);
+    }
     io::PatchInfo p;
     p.name = name;
     p.type = info.get<std::string>("type");
@@ -134,7 +231,8 @@ io::PatchInfo patchEntry(const std::string& name, const io::Dictionary& info, co
     for (const std::string& g : extra)
         if (std::find(groups.begin(), groups.end(), g) == groups.end()) groups.push_back(g);
     if (!groups.empty()) {
-        std::string s = std::to_string(groups.size()) + "(";
+        // (OpenFOAM 13 writes the word list with its type.)
+        std::string s = (io::foundationDialect() ? "List<word> " : "") + std::to_string(groups.size()) + "(";
         for (std::size_t i = 0; i < groups.size(); ++i) s += (i ? " " : "") + groups[i];
         p.dict.setText("inGroups", s + ")");
     }

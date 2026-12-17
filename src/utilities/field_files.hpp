@@ -35,6 +35,10 @@ int listComponents(const io::Token& t);
 const char* listType(int nc, const io::Token& t);
 // "nonuniform List<T> N(...)" for v (nc components per entry).
 std::string listText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& opts);
+// Set `key` to a nonuniform list: listText's text, or in a binary stream
+// the list itself (binary data cannot pass through the text tokenizer).
+void setListEntry(io::Dictionary& d, const std::string& key, const std::vector<double>& v, int nc, const char* type,
+                  const io::WriteOptions& opts);
 
 // Whether all nc-component tuples of v are equal.
 bool allSame(const std::vector<double>& v, int nc);
@@ -44,7 +48,26 @@ std::string entryText(const std::vector<double>& v, int nc, const char* type, co
 // lists without their type ("nonuniform 0()", binary "nonuniform 0"), and
 // in binary mode lists as ASCII at 17 digits (the writer renders the
 // List<T> compound in binary, with the values unchanged).
+// An empty field list entry ("nonuniform 0()"; OpenFOAM 13 keeps the type).
+std::string emptyListText(const char* type, bool binary);
+// OpenFOAM 13's object names of a time directory (Foam::readDir order;
+// ".gz"/".orig" taken off) and, of those, a class's fields in the order
+// IOobjectList::lookupClass lists them.
+std::vector<std::string> foamHeadedFiles(const std::filesystem::path& dir);
+std::vector<std::string> foamClassFieldOrder(const std::vector<std::string>& objects,
+                                             const std::map<std::string, std::string>& files, const std::string& cls);
 std::string dictFieldText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& opts);
+// OpenFOAM 13's polyBoundaryMesh::groupPatchIndices warning for each patch
+// whose name is also a patch group (a patch "wall" of type wall), printed
+// at the mesh's first patch-group lookup (its first field read).
+void patchGroupWarnings(const std::vector<io::PatchInfo>& patches);
+// OpenFOAM 13's field objects of a time directory (IOobjectList): name ->
+// (file, class); <name>.orig stands for a missing <name>.
+std::map<std::string, std::pair<std::string, std::string>> foundationFields(const std::filesystem::path& dir);
+// OpenFOAM 13's ReadFields lines: "Reading <class> <name>", volume, surface
+// then point fields, each class in IOobjectList order; the first read warns
+// of patch-group clashes.
+void printFoundationFieldReads(const std::filesystem::path& dir, const std::vector<io::PatchInfo>& patches);
 
 // Patch entries other than `value` that are per-face lists.
 struct ListEntry {
@@ -77,8 +100,14 @@ std::vector<double> constantOf(const io::TokenList& t, int nc);
 void setFunction1Time(double t);
 // The tokens with every number as a scalar (written at the stream precision).
 io::TokenList scalarTokensOf(const io::TokenList& t);
+// `wo` (numbers at its precision) is needed for OpenFOAM v2412's forms.
 void writeFunction1(const io::Dictionary& d, const std::string& key, int nc, io::Dictionary& out, const char* tool,
-                    const std::string& where);
+                    const std::string& where, const io::WriteOptions* wo = nullptr);
+// OpenFOAM 13's form of a Function1 entry (writeEntry: a dictionary with
+// its type, then the function's own entries) for constant, table,
+// polynomial, zero and one, read inline or as a dictionary.
+void writeFunction1Of13(const io::Dictionary& d, const std::string& key, int nc, io::Dictionary& out,
+                        const io::WriteOptions& wo, const char* tool, const std::string& where);
 std::vector<double> evaluateFunction1(const io::Dictionary& d, const std::string& key, int nc, const char* tool,
                                       const std::string& where);
 
@@ -122,6 +151,9 @@ bool controlDictLibs(const std::filesystem::path& root, const std::string& caseD
 // volScalarField) in a utility linking finiteVolume, meshTools and
 // genericPatchFields with the controlDict `libs` loaded: built in, defined
 // by one of those libraries, generic, or unknown (an unlisted library).
+// primitiveEntry::write (v2412): tokens separated by single spaces, as one word.
+io::TokenList primitiveEntryText(const io::TokenList& t, const io::WriteOptions& wo);
+
 enum class LibraryPatchType { builtIn, library, generic, unknown };
 LibraryPatchType libraryPatchType(const std::string& cls, const std::string& type,
                                   const std::vector<std::string>& libs);
@@ -196,7 +228,7 @@ std::vector<label> labelHashSetOrder(const std::vector<label>& inserted, label r
 // A cellSet file in <setsDir>/<name> (location constant/polyMesh/sets),
 // labels as text in the given order; header and compression as `wo` says.
 void writeCellSet(const std::filesystem::path& setsDir, const std::string& name, const std::vector<label>& keys,
-                  const io::WriteOptions& wo);
+                  const io::WriteOptions& wo, const std::string& location = "constant/polyMesh/sets");
 
 // OpenFOAM's graph output (makeGraph: title and y name `name`, x name "x")
 // in a controlDict graphFormat: raw (.xy), gnuplot (.gplt), xmgr (.agr) or
@@ -214,6 +246,10 @@ void writeGraph(const std::filesystem::path& dir, const std::string& name, const
 // "Overriding OptimisationSwitches according to controlDict" and its
 // entries, as OpenFOAM's Time prints them after "Create time".
 void printOptimisationSwitches(const io::ControlDict& control, const char* tool);
+
+// OpenFOAM 13 with InfoSwitches/writeOptionalEntries: the "Default:" lines
+// Time prints for the controlDict entries it defaults (after "Create time").
+void printTimeDefaults(const std::string& caseDir);
 
 // IOobject::readHeader on a file of a time directory: true if it starts
 // with a FoamFile header, else prints OpenFOAM's warning (location: the

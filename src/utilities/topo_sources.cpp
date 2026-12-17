@@ -16,6 +16,7 @@
 #include <regex>
 #include <stdexcept>
 
+#include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/values.hpp"
@@ -138,15 +139,16 @@ std::string boxesText(const std::vector<Box>& boxes) {
 void warn(const std::string& msg) { std::cerr << "--> VelaCFD Warning: " << msg << "\n"; }
 
 const std::vector<std::string>& cellSources() {
-    static const std::vector<std::string> v = {"boxToCell",    "rotatedBoxToCell", "sphereToCell", "cylinderToCell",
-                                               "labelToCell",  "cellToCell",       "zoneToCell",   "nearestToCell",
-                                               "fieldToCell",  "nbrToCell",        "faceToCell",   "pointToCell",
-                                               "regionToCell", "regionsToCell"};
+    static const std::vector<std::string> v = {"boxToCell",    "rotatedBoxToCell", "sphereToCell",  "cylinderToCell",
+                                               "labelToCell",  "cellToCell",       "zoneToCell",    "nearestToCell",
+                                               "fieldToCell",  "nbrToCell",        "faceToCell",    "pointToCell",
+                                               "regionToCell", "regionsToCell",    "boundaryToCell"};
     return v;
 }
 const std::vector<std::string>& faceSources() {
-    static const std::vector<std::string> v = {"boxToFace",  "patchToFace",  "labelToFace", "faceToFace",
-                                               "zoneToFace", "normalToFace", "cellToFace",  "pointToFace"};
+    static const std::vector<std::string> v = {"boxToFace",  "patchToFace", "labelToFace",
+                                               "faceToFace", "zoneToFace",  "normalToFace",
+                                               "cellToFace", "pointToFace", "boundaryToFace"};
     return v;
 }
 
@@ -289,7 +291,10 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
                     selected[i] = 1;
                     break;
                 }
-        return std::string("Adding ") + (kind == SetKind::cell ? "cells" : "faces") + " with centre within boxes " +
+        // (OpenFOAM 13's boxToCell says "center", its boxToFace "centre".)
+        return std::string("Adding ") + (kind == SetKind::cell ? "cells" : "faces") +
+               (kind == SetKind::cell && io::foundationDialect() ? " with center within boxes "
+                                                                 : " with centre within boxes ") +
                boxesText(boxes);
     }
     if (type == "rotatedBoxToCell") {
@@ -445,6 +450,14 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
             }
         }
         return "Adding cells according to faceSet " + listText(names);
+    }
+    if (type == "boundaryToFace") {
+        for (label f = mesh.nInternalFaces(); f < nFaces; ++f) selected[f] = 1;
+        return "Adding all boundary faces ...";
+    }
+    if (type == "boundaryToCell") {
+        for (label f = mesh.nInternalFaces(); f < nFaces; ++f) selected[mesh.owner[f]] = 1;
+        return "Adding all boundary cells ...";
     }
     if (type == "patchToFace") {
         const auto names = readNames(dict, firstKey(dict, {"patches", "patch", "name"}));

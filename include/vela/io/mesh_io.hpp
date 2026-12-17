@@ -48,6 +48,9 @@ struct MeshExtras {
     std::vector<Zone> faceZones;
     std::vector<Zone> pointZones;
     bool binary = false;  // format of the points file
+    // OpenFOAM 13 writes the compact "nPoints:N  nCells:N" note after a
+    // polyTopoChange (e.g. blockMesh ordering cyclic faces).
+    bool topoChangeNote = false;
 };
 
 // Path of the polyMesh directory: <case>/constant[/<region>]/polyMesh.
@@ -77,6 +80,13 @@ std::vector<label> readSetLabels(const std::string& path);
 // faMesh/faBoundary).
 std::vector<std::pair<std::string, Dictionary>> readNamedDictListFile(const std::string& path);
 
+// Whether readBoundary runs OpenFOAM 13 non-conformal couples as cyclicAMI
+// pairs of their original patches (the default, for the solvers). Utilities
+// that keep the couples as written (decomposePar) turn it off around their
+// reads; the setting is per thread.
+void setNonConformalAsAMI(bool on);
+bool nonConformalAsAMIEnabled();
+
 // Read only the boundary file.
 std::vector<PatchInfo> readBoundary(const std::string& polyMeshDirectory, std::vector<Patch>* patches = nullptr);
 
@@ -86,7 +96,7 @@ std::vector<PatchInfo> readBoundary(const std::string& polyMeshDirectory, std::v
 // `location` goes into the file headers (e.g. "1/polyMesh" for a mesh
 // written into a time directory).
 // A patch's boundary-file entry (without its name) as OpenFOAM writes it.
-Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info);
+Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision = 6);
 
 void writePolyMesh(const PolyMesh& mesh, const std::string& polyMeshDirectory, const WriteOptions& opts = {},
                    const MeshExtras* extras = nullptr, const std::string& location = "constant/polyMesh");

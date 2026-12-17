@@ -23,10 +23,18 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela splitMeshRegions` | splitMeshRegions | done (`-cellZones`, `-cellZonesOnly` with `-overwrite`) |
 | `vela createBaffles` | createBaffles | done (faceZone and plate selections) |
 | `vela createZones` | createZones (OpenFOAM 13) | done (the generators the tutorials use) |
-| `vela mergeOrSplitBaffles` | mergeOrSplitBaffles | done (merge and `-detectOnly`; not `-split`) |
+| `vela mergeOrSplitBaffles` | mergeOrSplitBaffles | done (merge, `-detectOnly`, `-split`) |
+| `vela splitBaffles` | splitBaffles (OpenFOAM 13) | done |
+| `vela createNonConformalCouples` | createNonConformalCouples (OpenFOAM 13) | done (cyclic couples, rotational and translational too, mapped walls between regions, `-fields`, patches touching rotational cyclics) |
+| `vela zeroDimensionalMesh` | zeroDimensionalMesh (OpenFOAM 13) | done |
+| `vela foamSetupCHT` | foamSetupCHT (OpenFOAM 13) | done |
+| `vela star3ToFoam` | star3ToFoam (OpenFOAM 13) | done (hex, prism, pyramid and tet cells; not SAMM cells, couples or collapsed faces) |
+| `vela setAtmBoundaryLayer` | setAtmBoundaryLayer (OpenFOAM 13) | done (inlet, wall-function, inletOutlet, freestream and stack-inlet patch types; not coupled patches) |
+| `vela setWaves` | setWaves (OpenFOAM 13) | done (Airy, Stokes2, Stokes5, solitary waves) |
+| `vela snappyHexMeshConfig` | snappyHexMeshConfig (OpenFOAM 13) | done (VTK surfaces refused) |
 | `vela transformPoints` | transformPoints | done (no sphericalTensor fields) |
 | `vela extrudeMesh` | extrudeMesh | done (`constructFrom patch`; linearNormal, linearDirection, wedge) |
-| `vela extrudeToRegionMesh` | extrudeToRegionMesh | done (faceZones; linearNormal, linearDirection) |
+| `vela extrudeToRegionMesh` | extrudeToRegionMesh | done (faceZones, OpenFOAM 13 patches; linearNormal, linearDirection) |
 | `vela createExternalCoupledPatchGeometry` | createExternalCoupledPatchGeometry | done |
 | `vela faceAgglomerate` | faceAgglomerate | done |
 | `vela viewFactorsGen` | viewFactorsGen | done |
@@ -36,9 +44,11 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela mergeMeshes` | mergeMeshes | done (no coupled patches) |
 | `vela reconstructParMesh` | reconstructParMesh | done (no processorCyclic patches) |
 | `vela renumberMesh` | renumberMesh | done (default CuthillMcKee method, serial) |
-| `vela refineMesh` | refineMesh | done (global coordinates; not hexRef8 three-direction refinement) |
+| `vela refineMesh` | refineMesh | done (global coordinates; OpenFOAM 13 zones and fieldBased; not cuts through vertices) |
 | `vela setAlphaField` | setAlphaField | done (planar cut faces) |
 | `vela surfaceFeatureExtract` | surfaceFeatureExtract | done (extractFromSurface; triangulated STL and OBJ) |
+| `vela surfaceFeatures` | surfaceFeatures (OpenFOAM 13) | done (STL and OBJ; not geometricTestOnly, closeness, VTK) |
+| `vela foamPostProcess` | foamPostProcess (OpenFOAM 13) | done (function objects as `vela postProcess`; OpenFOAM 13 `sets` with line sets, cell/cellPoint, raw) |
 | `vela surfaceRefineRedGreen` | surfaceRefineRedGreen | done (OBJ/STL in; OBJ, STL, STLB, VTK out) |
 | `vela foamListTimes` | foamListTimes | done (uncollated cases) |
 | `vela foamListRegions` | foamListRegions | done |
@@ -143,6 +153,26 @@ exactly on them):
 
 Other sources (`surfaceToCell`, `regionToCell`, `shapeToCell`, ...) stop with
 an `unsupported [topoSet]` error.
+
+### OpenFOAM 13 form
+
+On an OpenFOAM Foundation case a setFieldsDict with `defaultValues` and
+`zones` is run as OpenFOAM 13 does: each zone is a zone generator (a cell
+zone unless `zoneType` says otherwise; every generator of `vela
+createZones`), face zones set boundary values (empty patches skipped,
+internal faces warned about), and the log is OpenFOAM 13's.
+`extrapolatePatches { <patch or regex> (<fields or quoted regexes>); }`
+sets those patches' values from their cells whatever their condition
+(a fixedValue too). On a mesh with non-conformal cyclic couples
+(createNonConformalCouples) the log carries OpenFOAM 13's stitcher lines
+(each couple's intersection, the cells' openness and projected volume
+fraction), and the couples' fields keep their own types. Gate
+`setFields13` compares log and fields with stored OpenFOAM 13 output;
+the rotational case of `createNonConformalCouples13` runs setFields on
+a stitched mesh.
+
+Every utility on an OpenFOAM 13 case reads non-conformal couples as they
+are; only the solvers read them as cyclicAMI pairs.
 
 ### Boundary values
 
@@ -265,6 +295,203 @@ cavity and pitzDaily split 6 ways, no processor holds more than 5% over
 the average, a second run gives the same files, OpenFOAM's reconstructPar
 gives back the original fields and OpenFOAM's icoFoam runs the decomposed
 cavity.
+
+### OpenFOAM Foundation cases
+
+On a Foundation case (the Foundation banner, `application foamRun` or
+`foamMultiRun`, or a `solver` entry in `controlDict`) both tools run as
+OpenFOAM 13's: its log (fields listed class by class in OpenFOAM's hash
+order), processor patches without `transform`, no `boundaryProcAddressing`
+(reconstructPar rebuilds it from the patch order), `constant/polyMesh/cellProc`,
+`volScalarField::Internal` fields, `prghTotalPressure`/`totalPressure` in
+OpenFOAM 13's written form, `.orig` fields decomposed under their plain name,
+and a linked `uniform/` directory (copied with `-copyUniform`). decomposePar
+also takes `-cellProc`, `-copyZero`, `-copyUniform`, `-noFields` and
+`-force`; reconstructPar `-rm`, `-noFields`, `-noLagrangian`, `-noSets` and
+`-cellProc`. `decomposePar -fields` decomposes the fields onto the existing
+decomposition: the processor meshes and their addressing are read back as
+written (they may differ from a fresh split, as after a parallel
+extrudeToRegionMesh), which needs `constant/polyMesh/cellProc`. A patch
+whose name is also a patch group (a patch `wall` of type wall) gets OpenFOAM
+13's warning at the first field read (reconstructPar: once per processor
+mesh). With no time option decomposePar takes the start time, whether or
+not its directory exists. Lagrangian clouds, processorCyclic patches and `-fields` with
+`-copyZero` are refused there for now.
+
+decomposePar splits meshes with OpenFOAM 13 non-conformal couples
+(createNonConformalCouples) as OpenFOAM 13 does: every pair of processors
+holding faces of a couple's two original patches gets a
+`procBoundary<a>to<b>through<couple>` patch of type
+`nonConformalProcessorCyclic` (in OpenFOAM 13's order: towards a higher
+processor owner couples first, towards a lower one neighbour couples
+first), each processor gets its `constant/fvMesh/polyFaces` (the couple's
+faces in the owner patch's order, sent to the processor pair they join),
+and the fields' `nonConformalProcessorCyclic` values are the cells across
+the couple. `refinementHistory` constraints without a refinement history
+in the mesh are accepted (they constrain nothing). Refused there for now:
+`-fields` on such a decomposition, non-conformal mapped walls, surface
+fields, and cyclics split between processors alongside couples.
+reconstructPar joins such processor meshes back: each time's moved
+points and `fvMesh/polyFaces` (the couple faces merged processor pair by
+processor pair, smallest complete owner and neighbour face first), the
+couple patches' values, and surface fields from both sides of every
+processor face (later processors last, fluxes from the neighbour side
+negated), as OpenFOAM 13 does; topology changes are refused. Validated by
+the decomposed and reconstructed cases of
+`tests/utilities/create_non_conformal_couples13_validation.sh`;
+mixerVesselHorizontal2DParticles and rotatingCube (`-cellProc`) decompose
+identically to OpenFOAM 13, and rotatingCube reconstructs identically
+after three parallel foamRun steps. The same cases get
+OpenFOAM 13's file forms from every utility (headers without
+`version`/`arch`, `[]` for dimensionless, typed empty lists, `List<word>`
+groups). Validated by `tests/utilities/foundation_par_forms_validation.sh`
+(gate `foundationParForms`): blockMesh, setFields and the decomposePar and
+reconstructPar options on an ASCII and a binary case, every file and log
+identical to OpenFOAM 13's (stored), with a must-fail control.
+
+Regions: `-region <name>` works on `constant/<name>/polyMesh` and
+`<time>/<name>`; `-allRegions` takes the regions of `controlDict`'s
+`regionSolvers` in order and prints OpenFOAM 13's combined log (the header
+once, every region's mesh, then per time every region's fields, each region
+line prefixed by the region name padded to the longest name plus one, the
+other lines by as many spaces). With reconstructPar, `-latestTime` and
+`-time` drop `0/` unless `-withZero`, as OpenFOAM 13's time selector does
+(so a case with only `0/` reconstructs `constant`). `extrapolatedCalculated`
+patches take their cells' values on read (their constructor evaluates).
+Refused with regions: `-copyZero` and `-cellProc` with `-allRegions`, uniform directories, and reconstructPar `-newTimes`
+and `-rm` with `-allRegions`. Gate `foundationParRegions`
+(`tests/utilities/foundation_par_regions_validation.sh`): a fluid and a
+solid region, decomposePar -allRegions, reconstructPar -allRegions (also
+with -latestTime), decomposePar -region, and decomposePar -allRegions
+-noFields then -fields -allRegions, every file and log identical to
+OpenFOAM 13's. The OpenFOAM 13 tutorials heatedDuct, wallBoiling and
+rivuletPanel give identical decomposePar/reconstructPar runs, except those
+decomposed with scotch.
+
+Missing complete meshes: when the complete mesh (of the case or a region)
+is missing, or the processor meshes have no `cellProcAddressing` (after a
+parallel snappyHexMesh, extrudeToRegionMesh or splitMeshRegions),
+reconstructPar rebuilds the complete mesh as OpenFOAM 13 does: each
+processor mesh added to an empty mesh, then merged pairwise in a tree
+(`Merging mesh a with b`) through the faces of `procBoundary<a>to<b>`
+paired face by face, processor patches removed. It writes the complete mesh
+(points at 10 digits or more), `cellProc` and the processors' point, face
+and cell addressing, then reconstructs the fields. Refused: processorCyclic
+patches, refinement data, processor sets (use `-noSets`) and `-cellProc`.
+Gate `foundationParRebuild` (`tests/utilities/foundation_par_rebuild_validation.sh`):
+both regions of the two-region case rebuilt with `-allRegions` (one without
+its complete mesh, one without processor addressing) and one with `-region`,
+every file and log identical to OpenFOAM 13's, with a must-fail control; the
+rivuletPanel tutorial's reconstructPar of the film and panel meshes built by
+a parallel extrudeToRegionMesh is identical.
+
+### OpenFOAM v2412 cases
+
+On a v2412 case (controlDict banner `Version: v2412` or later) decomposePar
+runs as v2412's: its log (`Decomposition method ... (region region0)`, the
+per-processor point counts, a zero-cell processor on one line, the summary
+at the case's write precision, `Processor p: field transfer`, debug switches
+printed again for every processor database), simple and hierarchical
+coefficients from `<method>Coeffs`, then `coeffs`, then the dictionary
+itself, v2412's coordinate rotation, typed empty field lists, long lists in
+the `\nN\n(` form (ASCII and binary) and zone files with v2412's `meta`
+names. `-region`, `-allRegions`, `-copyUniform` and `-no-sets` are
+accepted; a region reads `system/<region>/decomposeParDict`, where an entry
+for it under `regions` sets its method, coefficients and the number of
+domains its method splits into (the mesh still gets every processor).
+`-allRegions` takes the regions of `constant/regionProperties` (region
+types in sorted order) one after the other, as v2412 does. Uniform
+directories are linked. Sets are written as v2412 writes a HashSet: in hash
+table order and always in ASCII. Generic patch fields (types from libraries
+decomposePar does not load) write their entries token by token, sub-dictionaries
+included, and so do the boundary entries of patch types it does not load
+(overset). A binary case asking for compression is written uncompressed
+with v2412's warning, at every point v2412 reads the controlDict. hexRef8
+refinement data is split with the mesh: `cellLevel` and `pointLevel`
+through the addressing, `level0Edge` as it is, and `refinementHistory` as
+v2412 clones it per processor (split entries whose 8 cells all go there,
+then the processor's visible cells) and compacts it on writing, in ASCII or
+binary.
+Lagrangian clouds in the decomposed time are split by the cell of each
+particle (in the processor's cell order), the tet face moved to the
+processor's face, and `Cloud<passiveParticle>` coordinates and the labelled,
+scalar and vector fields written in ASCII as v2412 writes them. Refused: more
+than one cloud, binary or compact cloud files, and processors that get no
+particles. Cyclic AMI/ACMI patches are refused (v2412 logs their AMI
+coverage while reading the mesh). On v1912 cases clouds are refused instead
+of being skipped.
+A finite-area mesh (`constant/finite-area/faMesh`) is split with the
+volume mesh as v2412's faMeshDecomposition splits it (each area face with
+its volume face; the processor's internal edges, then each patch's, then
+the edges shared with each other processor), with its log, processor
+`faBoundary`/`faceLabels` and addressing files, and the area fields of
+the time (`fixedValue`, `calculated`, `zeroGradient`, `slip`,
+`inletOutlet`, `symmetry`, `empty` conditions; processor patches take the
+face across). `-no-finite-area` skips it. Refused: edge fields, other
+area patch types, finite-area meshes of a region, and finite-area meshes in
+v1912 cases.
+A mesh whose points moved (points in a time directory up to the start
+time, faces in constant) is split on the moved points; each processor gets
+the constant points in `constant/polyMesh` and the moved ones at that time.
+A changed topology is refused, and moved points in v1912 and OpenFOAM 13
+cases too.
+With `libs (atmosphericModels)` the atmBoundaryLayerInlet velocity, k,
+epsilon and omega conditions are evaluated as v2412 constructs them (the
+log-law profile at the face centres unless `initABL` is off; uniform `z0`
+and `d` only) and written in v2412's form; other atmospheric types are
+refused.
+reconstructPar on a v2412 case writes v2412's log and forms: `Create
+time` and the controlDict reports of each processor's Time, `Reconstructing
+fields` with `region=`, per time the FV fields (internal, volume, surface;
+scalar to tensor) and point fields class by class with sorted names, then
+the lagrangian cloud (or `No lagrangian fields`) and the finite-area
+fields (or `No FA fields`). Patch
+fields keep the value where the processor fields wrote it, generic ones are
+written as primitiveEntry writes them. A cloud (one, ASCII, on an unmoved
+mesh) is reconstructed as lagrangianReconstructor does: processors in order,
+cell and tet face mapped, tet point mirrored where the face's owner side
+differs, coordinates plus positions computed in the complete mesh's tets,
+IOFields by type with sorted names. Area fields are put in place by each
+processor's face and edge addressing (patch types fixedValue, calculated,
+zeroGradient, slip, inletOutlet, empty, symmetry). A collated case
+(`processors<N>/`, decomposedBlockData files) is read as v2412 reads it:
+each processor's block, with processor 0's FoamFile header, as if it were
+its own `processor<p>/` (written while reconstructPar runs, then removed).
+Coded patch fields
+(codedFixedValue, and coded Function1s in uniformFixedValue and the flow
+rate inlets) print v2412's `Using dynamicCode for ...` line once per
+processor and library, and need the library already compiled in
+`dynamicCode/` (v2412 would compile it and print wmake's output);
+codedFixedValue is written as v2412 writes it (type, value, name, code
+entries), coded and expression Function1s as primitive entries. Refused for
+now: codedMixed, processor sets, refinement data, more than one cloud,
+finite-area edge fields and finite-area fields of a region. `-allRegions` runs over the regionProperties regions as v2412 does (one header, the first region also copying the time's uniform/). Gate `reconstructPar2412`
+(`tests/utilities/reconstruct_par2412_validation.sh`).
+`-fileHandler collated` writes `processors<N>/` as v2412 does: one
+decomposedBlockData file per object (binary header with the processor
+files' `data.format` and `data.class`), holding each processor's file
+without banner and footer, the header on processor 0 only. Refused with
+`-region`/`-allRegions`, over existing processor directories, with
+compressed files or files that not every processor has (clouds).
+codedFixedValue patch fields are decomposed (v2412's `Using dynamicCode
+for ...` line while the field is read, written as type, value, name and the
+code entries) when their library is already compiled in `dynamicCode/`;
+coded Function1s are refused, since decomposePar runs their code.
+The `constraints` dictionary is followed for `preservePatches` (cyclic
+patches), `preserveFaceZones` and `refinementHistory` (no history file):
+the constrained cells are grouped and the groups split by the weighted
+simple or hierarchical method, as v2412 does. Refused for now: other
+methods with constraints (scotch cannot be matched anyway), AMI patches in
+`preservePatches`, a `refinementHistory` constraint with a history file
+and file handlers other than uncollated and collated. Gate `decomposePar2412`
+(`tests/utilities/decompose_par2412_validation.sh`): a cyclic case with
+preservePatches and refinementHistory, a binary case with a preserved
+faceZone, `-cellDist` and hexRef8 data (a two-level refinementHistory), a region case and a two-region `-allRegions` case
+(mapped wall, regions entry, generic patch type), a `-fileHandler collated` case, every processor file and log
+identical to stored v2412 output, with a must-fail control. The v2412
+pitzDaily, pitzDaily_fused, implicitAMI-nonblocking and
+discInConstantFlowCyclicBCs tutorials decompose identically, and so do the
+five adjoint 3DBox topology tutorials (binary refinementHistory).
 
 ## redistributePar
 
@@ -494,7 +721,7 @@ without point data).
 ## topoSet
 
 ```
-vela topoSet [-case <dir>] [-dict <file>]
+vela topoSet [-case <dir>] [-dict <file>] [-region <name>]
 ```
 
 Applies the `actions` of system/topoSetDict (or `-dict`) in order, as
@@ -511,18 +738,24 @@ it back, so later actions see the earlier results.
   sphereToCell, cylinderToCell, labelToCell, cellToCell, zoneToCell,
   nearestToCell, fieldToCell, nbrToCell, faceToCell) plus pointToCell
   (any, edge) and regionToCell / regionsToCell (connected regions holding
-  `insidePoints`, within `set` when given). Face sources: boxToFace,
+  `insidePoints`, within `set` when given) and v2412's boundaryToCell
+  (owners of the boundary faces). Face sources: boxToFace, boundaryToFace,
   patchToFace, labelToFace, faceToFace, zoneToFace, normalToFace,
   cellToFace, pointToFace (any, all, edge). Point sources: boxToPoint,
   labelToPoint, pointToPoint, zoneToPoint, nearestToPoint, cellToPoint,
   faceToPoint. Zone sources: setToCellZone, setToFaceZone, setsToFaceZone
   (faces oriented away from `cellSet`, `flip` reverses), faceZoneToFaceZone,
-  setToPointZone. A `sourceInfo` sub-dictionary is accepted too.
+  setToPointZone. A `sourceInfo` sub-dictionary is accepted too, and an
+  action may be named (`heater { ... }`, as v2412 reads it).
+- `-region <name>`: the mesh and sets in constant/<name>/polyMesh, fields
+  in <time>/<name>, and the dictionary `-dict <dir>/<file>` read from
+  <dir>/<name>/<file> (system/<name>/topoSetDict by default), as OpenFOAM
+  resolves it.
 
 Set files are written sorted (OpenFOAM writes them in hash order; both
 read either). Not supported yet (stop with `unsupported`): other sources
 (surfaceToCell, searchableSurfaceToFace, ...), regionToCell `nErode`,
-`-region`, `-time` and decomposed cases.
+`-time` and decomposed cases.
 
 ### Validation
 
@@ -586,6 +819,22 @@ pair whose neighbour faces need reordering and rotating, the
 createPatchDicts of 11 tutorials (binary meshes, zones, rotational
 cyclicSlip, extruded overset meshes) and a must-fail control.
 
+### OpenFOAM 13 cases
+
+On an OpenFOAM Foundation case `vela createPatch` follows OpenFOAM 13
+(`-mesh <name>` for `constant/meshes/<name>`; face zones keep their face
+labels, as OpenFOAM 13 does not map them): no
+`pointSync`, `patches` as a dictionary (or the older list), faces from
+patches (names, groups, regular expressions), a face set, a faceZone or a
+zone generator (`constructFrom zone` with a `zone` dictionary, run as a
+face zone: box, sphere, cylinder, patch, normal, ...), zero-sized patches
+removed except constraint types, the mesh overwritten unless
+`-noOverwrite`, and OpenFOAM 13's log. Coupled patches cannot be created
+or changed yet. Gate `createPatch13` compares log and polyMesh with stored
+OpenFOAM 13 output on synthetic cases; the hotRoomComfort, smallPoolFire2D/3D,
+elipsekkLOmega and potentialFreeSurfaceMovingOscillatingBox tutorials give
+identical logs and meshes.
+
 ## blockMesh
 
 ```
@@ -601,8 +850,8 @@ does, point for point:
   `edgeGrading`, each ratio a number or a list of (length fraction, cell
   fraction, expansion ratio) segments; collapsed vertices give wedge,
   prism and pyramid cells.
-- `edges`: `arc` (three-point form), `polyLine`, `spline` (Catmull-Rom)
-  and `line`.
+- `edges`: `arc` (three-point form, and v2412's `origin` form),
+  `polyLine`, `spline` (Catmull-Rom) and `line`.
 - `boundary` (or the older `patches` list) with any patch type, and
   `defaultPatch` for the faces in no patch. Cyclic halves are ordered face
   by face as OpenFOAM orders them.
@@ -636,6 +885,56 @@ every tutorial blockMeshDict, and compares the whole polyMesh (points to
 matches all 281 tutorials OpenFOAM can build here; 9 use the unsupported
 features above. A must-fail control changes one grading ratio.
 
+### OpenFOAM 13 cases
+
+On an OpenFOAM Foundation case (`foamRun` or a `solver` entry), `vela
+blockMesh` follows OpenFOAM 13's blockMesh: its log (edge and face lines,
+merge passes, cell sizes per block, `verbose no`, the `Default:` lines of
+`writeOptionalEntries`, the defaultPatch warning, "Deleting polyMesh
+directory"), its arc construction (three-point and angle-axis `arc a b
+angle (axis)` forms), `-mesh <name>` (system/meshes/<name> to
+constant/meshes/<name>; a `-dict` that is not a bare name is logged by its
+absolute path), `-noClean`, a bare `-dict` name looked up in
+system/, the `internal` and mapped patch types with their written entries,
+and OpenFOAM 13's cyclics: the transform is computed on the block topology,
+scaled, and written with matchTolerance, neighbourPatch and the rotational
+or translational entries; the cyclic faces are reordered as OpenFOAM 13
+orders them.
+
+Validation: `tests/utilities/block_mesh13_validation.sh` (gate
+`blockMesh13`) compares the log and every polyMesh file with stored
+OpenFOAM 13 output for 9 synthetic cases (gradings, curved edges, the
+defaultPatch warning, translational and rotational cyclics, mapped
+patches with `-region`, `-mesh`, `-dict`) and a second run. All 159
+OpenFOAM 13 tutorial blockMeshDicts that run here give identical logs and
+meshes. A must-fail control moves one vertex by 1e-6.
+
+### OpenFOAM v2412 cases
+
+A case whose controlDict banner says `Version: v2412` (or later) is meshed
+as v2412's blockMesh meshes it, point for point: arcs about an origin
+(`arc a b origin [rMultiplier] (x y z)`: the mean radius, the centre moved
+along the chord's bisector when the ends are not equidistant or a
+multiplier is given), v2412's own three-point arc (a cylindrical
+coordinate system at the circumcentre), reversed curved edges divided with
+the inverse grading, the end points of straight edges taken as they are,
+and points written with at least 10 digits. The grading may follow any
+keyword (`grading`, `simpleGrading`, `edgeGrading`) or none, with 1, 3 or
+12 entries. Without that banner, the v1912 forms apply (the origin form is
+read the same way).
+
+Validation: `tests/utilities/block_mesh2412_validation.sh` (gate
+`blockMesh2412`) compares every polyMesh file with stored v2412 output for
+two synthetic cases (all arc forms and gradings in binary, and an ASCII
+wedge built from `#eval` values). The arc-origin tutorials that run here
+(cylinder, mixer, rotatingCylinders, offsetCylinder, plateHole,
+chargedWire, oscillatingCylinder, squareBend and squareBendLiq,
+pipeCyclic, the two cylinder cases of reactingParcelFoam and
+liquidFilmFoam, refineFieldDirs) give the same points, faces, owner and
+neighbour. The log is still v1912's, and cyclicAMI patches are written
+without v2412's `AMIMethod` entries. A must-fail control moves one vertex
+by about 2e-5.
+
 ## subsetMesh
 
 ```bash
@@ -667,6 +966,18 @@ volume fields of the start time on them, as OpenFOAM's subsetMesh does:
 
 Not supported yet: `-region`, `-zone`, `-patches`, `-time`, surface and
 point fields.
+
+### OpenFOAM 13 cases
+
+On an OpenFOAM Foundation case `vela subsetMesh` takes OpenFOAM 13's
+options: the cells come from `-cellZone`, `-cellSet` or
+`system/subsetMeshDict` (`zone` a zone generator or a zone name, and an
+optional `patch` for the exposed faces); the mesh is overwritten unless
+`-noOverwrite`; the exposed faces go to an `internal` patch
+oldInternalFaces. Only `-noFields` runs are supported yet. Gate
+`subsetMesh13` compares log and mesh with stored OpenFOAM 13 output; the
+damBreak3D, floatingObject and both potentialFreeSurface oscillating box
+tutorial runs are identical.
 
 ### Validation
 
@@ -904,6 +1215,29 @@ mesh points at `nearDistance` from the surface to round-off and
 `constant/motionProperties` are refused. Validated in the `selectCells`
 section of `tests/utilities/openfoam_validation.sh`.
 
+## snappyRefineMesh
+
+```bash
+vela snappyRefineMesh [-case <dir>]
+```
+
+Runs OpenFOAM's snappyRefineMesh on `system/snappyRefineMeshDict`. An
+empty patch `oldInternalFaces` is added first. While the shortest mesh
+edge is longer than `minEdgeLen`, the cells are classified against the
+surface as selectCells does (cellSets `inside`, `outside`, `cutCells` and
+`selected` written each round, in OpenFOAM's hash order), the cut cells
+and the neighbours the `splitLevel` rule adds are refined as
+multiDirRefinement does (hexahedra by hexRef8 when `useHexTopology` is on
+with three directions, other cells cut one direction after the other by
+the cell looper), and every cell keeps its refinement level. The mesh (if
+it changed) and `refinementLevel` are written to the start time, and an
+existing `refinementLevel` is read for a second run. Refused:
+`nCutLayers` > 0, curvature selection (`curvatureDistance` > 0),
+`selectHanging`, `writeMesh`, `geometricCut` for cells that are not
+hexahedra, `constant/motionProperties`, coupled patches, zones, and cuts
+OpenFOAM only completes in further iterations. Validated in the
+`snappyRefineMesh` section of `tests/utilities/openfoam_validation.sh`.
+
 ## modifyMesh
 
 ```bash
@@ -1059,15 +1393,21 @@ internal faces with more than one master/slave pair, `-parallel`.
 
 A dictionary in OpenFOAM 13's form (a baffle with `owner`/`neighbour`,
 directly or under `patches`, or `type surface`) is run as OpenFOAM 13 runs
-it: the mesh is always overwritten, fields are only changed with `fields
+it (`-mesh <name>` for `constant/meshes/<name>`, without fields): the mesh is always overwritten, fields are only changed with `fields
 true` (a missing `<field>` is read from `<field>.orig`), a new cyclic is
 written with `transformType none`, its faces are ordered with OpenFOAM 13's
 coupled-patch walk (the neighbour's faces follow the owner's, from each
 region's largest face), every face zone keeps the faces made from its faces
 (flipped on reversed faces), and zone files are written in OpenFOAM 13's
-form. The `baffles` case of gate `createZones` (createZones then
-createBaffles with a cyclic and a wall plate) and the `filter` tutorial give
-the same mesh as OpenFOAM 13.
+form. The log is OpenFOAM 13's (the fields read, then the zones, the
+patches and the conversions in blocks), the owner file has its compact
+`nPoints:` note, and the fields are written in OpenFOAM 13's form
+(Function1 entries such as a uniformTotalPressure `p0` table as
+dictionaries; fanPressureJump with its jump and jumpTable on the owner
+half only). The `baffles` case of gate `createZones` (createZones then
+createBaffles with a cyclic and a wall plate; mesh and log) and the
+`filter` and TJunctionFan tutorials (both dictionaries, with fields) give
+the same files as OpenFOAM 13.
 
 ### Validation
 
@@ -1084,12 +1424,13 @@ must-fail control compares against a cyclic baffle.
 ## createZones
 
 ```bash
-vela createZones [-case <dir>] [-dict <file>] [-clear]
+vela createZones [-case <dir>] [-region <name>] [-dict <file>] [-clear]
 ```
 
 OpenFOAM 13's createZones: the zone generators of
-`system/createZonesDict` make cell, face and point zones, written to
-`constant/polyMesh` in OpenFOAM 13's form (no `type` entry, bools as
+`system/[<region>/]createZonesDict` (or `-dict`: a bare name is read from
+there, a path from the case) make cell, face and point zones, written to
+`constant/[<region>/]polyMesh` in OpenFOAM 13's form (no `type` entry, bools as
 `true`/`false`, no flipMap on a face zone without orientation).
 
 - Each top-level entry generates a zone named by its `name` (default: the
@@ -1105,25 +1446,31 @@ OpenFOAM 13's createZones: the zone generators of
   outerInternal, oriented), `plane` (faces between cells either side of the
   plane, flipped when the owner is above it; `include closest` keeps the
   edge-connected region whose centre is nearest the point), `point`,
-  `union`, `difference` and `surface` (`triSurface` OBJ/STL from
-  `constant/geometry`, or `plate`: faces whose cell-centre segment crosses
-  the surface, oriented by its normal).
+  `union`, `difference`, `intersection` (elements every sub-generator
+  selects), `remove` (deletes named zones) and `surface` (`triSurface`
+  OBJ/STL from `constant/geometry`, `plate`, `disk` or `cylinder`: faces
+  whose cell-centre segment crosses the surface, oriented by its normal;
+  OpenFOAM's disk tests the segment's start against the radius).
 
-Not supported yet: `intersection`, `invert`, `remove`, `set`, `clear`,
+Not supported yet: `invert`, `set`, `clear`,
 `hemisphere`, `truncatedCone`, `insideSurface`, `periodic`, `normal`,
 `orient`, `flip`, `moveUpdate`, the oriented face generators on meshes with
-coupled patches, `-region`, `-fvMesh`, `-zonesGenerator`, `-parallel`.
+coupled patches, `-fvMesh`, `-zonesGenerator`, `-parallel`.
 
 ### Validation
 
 `tests/utilities/create_zones_validation.sh` (gate `createZones`) compares
 the zone files with the ones OpenFOAM 13 wrote for the same two-block mesh
 and a dictionary using every supported generator and option (ASCII and
-binary, and a second run over the written zones); they must be identical.
-CI has no OpenFOAM 13, so the references are stored. A must-fail control
-moves a box. The createZones calls of the OpenFOAM 13 tutorials (filter,
+binary, and a second run over the written zones), and a `-region` case
+with `-dict`, intersections, `remove`, disk and cylinder surfaces and a
+`$file!keyword` value; zone files (and that case's log) must be identical.
+CI has no OpenFOAM 13, so the references are stored. Must-fail controls
+move a box and widen the disk. The createZones calls of the OpenFOAM 13 tutorials (filter,
 roomHeating, injectionChannel, TJunction, TJunctionFan, porousBlockage,
-turbineSiting, venturiTube, parshallFlume, boilingBed, bubblePipe) give the
+turbineSiting, venturiTube, parshallFlume, boilingBed, bubblePipe,
+simpleRushtonMRF, coolingSphere, circuitBoardCooling, heatExchanger's two
+calls) give the
 same zone files as OpenFOAM 13 on OpenFOAM 13's blockMesh mesh;
 notchedRoller (`#calc` of another dictionary) and trayedPipe
 (`#codeStream`) are refused.
@@ -1131,7 +1478,7 @@ notchedRoller (`#calc` of another dictionary) and trayedPipe
 ## mergeOrSplitBaffles
 
 ```bash
-vela mergeOrSplitBaffles [-case <dir>] [-region <name>] [-overwrite] [-detectOnly]
+vela mergeOrSplitBaffles [-case <dir>] [-region <name>] [-overwrite] [-detectOnly] [-split]
 ```
 
 Merges baffles back into internal faces as OpenFOAM's mergeOrSplitBaffles
@@ -1153,8 +1500,14 @@ does without `-split`:
   keeps the values of the faces left; an emptied patch's value is written
   `nonuniform 0()` (`nonuniform 0` in binary).
 
-Not supported yet: `-split` (duplicating the points of baffles; its point
-numbering is not decoded), duplicate faces on coupled patches, entries
+With `-split` the baffles are kept and the points their two sides share
+are duplicated instead (see splitBaffles below for the rules; here the
+points of every patch are candidates). Faces, cells, patches and zones keep
+their numbering; the mesh and fields are written as above, the sets and
+processor addressing of the mesh written are removed, and the old and new
+label of every duplicated point go to the pointSet `duplicatedPoints`.
+
+Not supported yet: duplicate faces on coupled patches, entries
 other than `value` with per-face data on a patch that loses faces,
 `-dict`, `-parallel`.
 
@@ -1167,7 +1520,141 @@ with nonuniform and uniform values) and runs both tools on it with and
 without `-overwrite`, with `-detectOnly`, and in binary, then replays the
 tutorial merges (sphereDrop's Allrun and Allrun-parallel). Every file of
 the case must hold the same tokens (the faceSet as an unordered set). A
-must-fail control merges another case; `-split` must be refused.
+must-fail control merges another case. `-split` runs on the same cases
+(with and without `-overwrite`, and on the case whose baffles use existing
+patches), with its own must-fail control, and the tutorial calls with
+`-split` (annularCombustorTurbine, annularThermalMixer, mixerVesselAMI)
+are replayed too.
+
+## splitBaffles
+
+```bash
+vela splitBaffles [-case <dir>] [-region <name>] [-mesh <name>] [-noOverwrite]
+```
+
+OpenFOAM 13's splitBaffles: the points shared by the two sides of baffles
+(boundary faces of cells that are not connected around the point) are
+duplicated, so the two sides can move apart.
+
+- Candidates are the points of every patch that is not coupled. Around
+  each candidate point the cells are grouped into regions through the
+  faces that use the point; cyclic face pairs join the regions of their
+  cells. A point keeps its label for the first region met and gets a new
+  point for each other one, in OpenFOAM's hash orders (of the faces met
+  and of the points duplicated); the faces of those regions take the new
+  points.
+- Faces, cells, patches and zones keep their numbering. The mesh goes back
+  where it was read (default), or with `-noOverwrite` to startTime +
+  deltaT; points at writePrecision; zone files only for zones that exist.
+  snappyHexMesh's `pointLevel`, when present, is extended to the new
+  points (each takes its original's level). Fields are not touched.
+
+Not supported: `-fields`, `-parallel`, baffle points on processor or
+non-conformal patches.
+
+### Validation
+
+`tests/utilities/create_zones_validation.sh` (gate `createZones`) runs
+splitBaffles on its createBaffles case (a cyclic pair and a wall plate)
+and compares the mesh files and the log with stored OpenFOAM 13 output,
+also with `-noOverwrite`; a must-fail control compares the split mesh with
+the unsplit reference. The six OpenFOAM 13 tutorials that call
+splitBaffles (mixerVessel2D for incompressibleFluid and multiphaseEuler,
+mixerVesselHorizontal2D, mixerVesselHorizontal2DParticles,
+annularThermalMixer with its snappyHexMesh pointLevel, and notchedRoller)
+give identical meshes and logs.
+
+## createNonConformalCouples
+
+```bash
+vela createNonConformalCouples [-case <dir>] [-region <name>] [-mesh <name>] [-noOverwrite] [-fields] [-dict <file>] [<patch1> <patch2>]
+```
+
+With `-mesh <name>` the patches are added to `constant/meshes/<name>` and,
+as OpenFOAM 13 does for meshes in a sub-directory, nothing is intersected
+or stitched (no polyFaces, no intersection log). Regions without a mesh
+under `constant/meshes/<name>` are skipped, as OpenFOAM 13 does: their
+sides of the couples and their error patches are not added, and with no
+region found at all the run only prints "Nothing to be done". The
+multiRegion CHT engine2Valve2D `Allmesh serial` (blockMesh with mappedWall
+`method` and `moveUpdate` entries, createBaffles and splitBaffles with
+`-region`, createNonConformalCouples on every mesh) matches OpenFOAM 13 file
+for file.
+
+OpenFOAM 13's createNonConformalCouples: for each couple a pair of
+`nonConformalCyclic` patches (and one `nonConformalError` patch per
+original patch) is added to the boundary, all without faces, and the
+stitched mesh's non-conformal faces are stored in
+`constant/fvMesh/polyFaces`, so that OpenFOAM 13 solvers start from it.
+
+- With two patch names, one couple named `nonConformalCyclic_on_<patch>`;
+  without, the couples of `system/[<region>/]createNonConformalCouplesDict`
+  (`nonConformalCouples` entries with `patches` or `owner`/`neighbour`
+  sub-dictionaries, `names`/`name`, `moveUpdate`, a rotational or
+  translational `transform`, `region` or `regions` and per-side
+  `region`), in order. A transformed couple intersects
+  the owner patch with the neighbour patch moved onto it (OpenFOAM 13's
+  quaternion rotation), the neighbour side gets the inverse transform.
+- A couple between two regions (or with `type nonConformalMappedWall`)
+  adds a pair of `nonConformalMappedWall` patches (`neighbourRegion`,
+  `owner true|false`). The regions are read in order of first appearance;
+  each one intersects the couples it meets first and is stitched in turn,
+  its log lines prefixed with its padded name as OpenFOAM 13 does.
+- The original patches are intersected as OpenFOAM 13's intersection
+  patchToPatch does (triangulated faces projected along the owner side's
+  point normals, the face-edge and error parts), with the same log
+  (coverage, openness/error/depth/angle). The stitcher then subtracts the
+  couplings from the original faces, spreads the edge errors and checks
+  the cells: its openness and projected volume fraction lines are printed
+  as OpenFOAM 13 prints them; their round-off sized values agree because
+  the arithmetic follows OpenFOAM 13's order.
+- The whole mesh is written back (compact `nPoints:` note, points with at
+  least 10 digits), where it was read (default) or with `-noOverwrite` to
+  startTime + deltaT.
+- With `-fields` (or `fields yes` in the dictionary) the volume fields of
+  the start time are listed as OpenFOAM 13 reads them and written back in
+  OpenFOAM 13's form (Function1 entries as dictionaries, values at the
+  mesh's precision): the new patches get `nonConformalCyclic` and
+  `nonConformalError`, or a side's `patchFields` entry written as
+  OpenFOAM 13 constructs it on the stitched faces (fanPressureJump: the
+  jump and its jumpTable or fanCurve on the owner side only); a mapped wall
+  needs an entry for every field. With several regions each region's
+  fields are listed under its name. Without it fields are not touched.
+- The log's numbers follow writePrecision, as OpenFOAM 13's Time sets the
+  output precision.
+- Original patches that touch a rotational cyclic (the impeller tutorial):
+  the boundary's point order, point normals and edge parts are combined
+  across the cyclic as OpenFOAM 13's syncTools does in serial (the copy
+  with the lowest coupled-patch index combines the others' values brought
+  into its frame, and hands the result back).
+
+Not supported: a mapped wall without a `patchFields` entry for a field
+(with `-fields`), surface and point fields, transformed mapped walls,
+`-parallel`, original patches that touch a translational cyclic, an AMI
+or processor patch, or a point with several cyclic images, angles
+with units, a projected volume fraction over 0.3 (OpenFOAM 13 warns).
+
+### Validation
+
+`tests/utilities/create_non_conformal_couples13_validation.sh` (gate
+`createNonConformalCouples13`) builds seven synthetic cases with blockMesh
+(a curved 3-D interface with uncovered parts, a 2-D binary case with
+`-noOverwrite`, two couples from a dictionary along a split interface, a
+30 degree sector with a plain and a rotational couple, `fields yes` with
+a fanPressureJump couple and a uniformTotalPressure table, three region
+meshes with a cyclic couple, mapped walls, fields and writePrecision 8,
+a sector whose rings meet at an unmatched interface touching its
+rotational cyclic sides) and compares the
+mesh files, polyFaces and the log (cut at the intersection's cpu time)
+with stored OpenFOAM 13 output; a must-fail control shifts one side of
+the curved interface. The OpenFOAM 13 tutorials mixerVessel2D
+(incompressibleFluid and multiphaseEuler), oscillatingInlet, ballValve
+(incompressibleFluid and compressibleVoF), rotatingCube,
+mixerVesselHorizontal2D, mixerVesselHorizontal2DParticles,
+annularThermalMixer, notchedRoller (three regions), TJunctionFan and
+misalignedDuct (`fields yes`, the latter with two regions) and impeller
+(couple patches touching a rotational cyclic) give identical meshes,
+polyFaces and logs.
 
 ## surfaceConvert
 
@@ -1504,6 +1991,63 @@ aliasing defect, so its output differs from VelaCFD's (which is exact).
 Validated in the `postProcess` section of
 `tests/utilities/openfoam_validation.sh`.
 
+## foamPostProcess
+
+```bash
+vela foamPostProcess [-case <dir>] -func '<name>(<args>)' | -funcs '(<name> ...)'
+                     [-time <ranges>] [-latestTime] [-noZero]
+```
+
+OpenFOAM 13's foamPostProcess: postProcess (above) on an OpenFOAM 13 case,
+with its log forms ("Time = <t>s", plural class names, the "Reading
+fields:" lists in the order of OpenFOAM 13's object hash table), numbers
+read as OpenFOAM 13 reads them, and OpenFOAM 13's face centres.
+volSymmTensorFields are read too. Boundary conditions that only a solver
+module defines (for example `tractionDisplacement`) keep the value in the
+file, as foamPostProcess without `-solver` does. A field-expression
+function (`mag`, `components`, ...) whose field is missing at a time warns
+and fails there, as OpenFOAM 13 does.
+
+Functions are looked up as `system/<name>`, else as OpenFOAM 13's own
+configurations `graphUniform`, `graphCell`, `graphFace`, `graphCellFace`
+(arguments `start`, `end`, `axis`, `nPoints`, `fields`) and
+`patchFlowRate` (`patch`); `name=` names the function, otherwise it is
+named after the call (`type(args)`), as OpenFOAM 13 does. Function files go
+under the first selected time. `surfaceFieldValue` with `patch <name>`
+writes OpenFOAM 13's log and file header (operations sum, sumMag, average,
+areaAverage, areaIntegrate, min and max; weight fields are refused).
+`probes` writes OpenFOAM 13's left-aligned file form and no construction
+log (a probe outside the mesh and `patchProbes` are refused). The
+OpenFOAM 13 `zeroInletOutlet` condition (inletOutlet towards zero) is read.
+
+The `sets` function object is OpenFOAM 13's: `lineUniform`, `lineFace`,
+`lineCell` and `lineCellFace` sets (the older names `uniform`, `face`,
+`midPoint` and `midPointAndFace` are errors in OpenFOAM 13), tracked through
+the cells' tetrahedra as OpenFOAM 13's sampledSetParticle does (segments
+where a line leaves and re-enters the mesh); `axis` x, y, z, xyz, distance
+or default (distance and x y z); `interpolationScheme` cell, cellPoint
+(OpenFOAM 13's point weights and point constraints on symmetryPlane
+patches) or cellPointFace; `setFormat raw` (one `<set>.xy` file per set and time, columns
+in the order of `fields`). A missing field is warned about and left out.
+
+Refused: other set types and formats, tensor fields, uniform
+dimensioned fields,
+symmTensor fields with cellPoint next to constrained patches, vector
+fields with cellPoint next to symmetry, wedge, cyclic or processor
+patches, and decomposed cases.
+
+Validated by `tests/utilities/foam_post_process_validation.sh` (gate
+`foamPostProcess`): warped 3-D and 2-D synthetic meshes, scalar, vector and
+symmTensor fields at two times, every set type, axis and interpolation,
+lines starting on and outside the boundary, a missing field and probes, against
+stored OpenFOAM 13 output (files and logs identical); a must-fail control
+changes a line's point count. OpenFOAM 13 tutorials give identical files
+and logs: plateHole (`-func graphUniform`, every time), shockTube
+(`-func sample`), buoyantCavity (`-func sample`, cellPointFace),
+wallBoilingIATE (`graphCell(...)`),
+diffuserIntake (`graphFace(...)`) and roomResidenceTime
+(`patchFlowRate(...)`, `probes1`, `probes2`).
+
 ## surfaceCheck
 
 ```bash
@@ -1716,6 +2260,41 @@ time is written (the mesh is static). Output is OBJ or ASCII STL; other
 formats and moving meshes are refused. The log and the file match
 OpenFOAM's. Validated in the `surfaceMeshExtract` section of
 `tests/utilities/openfoam_validation.sh`.
+
+## foamToSurface
+
+```bash
+vela foamToSurface [-case <dir>] [-scale <factor>] [-tri] [-time <ranges>]
+                   [-latestTime] [-noZero] <output.obj|output.stl>
+```
+
+Writes every boundary face of the mesh as one surface, as OpenFOAM's
+foamToSurface does. Each patch that has faces becomes a zone, points come in
+order of first use, and coordinates are written at the controlDict
+writePrecision. `-scale` multiplies the points (factors > 0 other than 1),
+and `-tri` splits polygons into triangles after scaling. The output path is
+relative to the working directory, not the case. Each selected time is
+listed with its `uniform/time` index, and the static mesh is written once.
+Output is OBJ or ASCII STL. Other formats and moving meshes are refused.
+The log and the file match OpenFOAM's. Validated in the `foamToSurface`
+section of `tests/utilities/openfoam_validation.sh`.
+
+## cumulativeDisplacement
+
+```bash
+vela cumulativeDisplacement [-case <dir>] [-region <name>] [-time <ranges>]
+                            [-latestTime] [-noZero]
+```
+
+For each selected time, writes the point fields `displacement` (the mesh
+points minus `constant/polyMesh/points`) and `normalDisplacement`, as
+OpenFOAM's cumulativeDisplacement does after an adjoint shape optimisation.
+`normalDisplacement` is the displacement along the unit point normals of
+the mesh at the first selected time, on boundary points only. A time uses
+the points of the latest time up to it that has `polyMesh/points`. Coupled
+patches (cyclic, AMI, processor) and topology changes are refused. The log
+and the fields match OpenFOAM's. Validated in the `cumulativeDisplacement`
+section of `tests/utilities/openfoam_validation.sh`.
 
 ## foamToGMV
 
@@ -2087,6 +2666,18 @@ transformPoints does:
 Not supported yet: `sphericalTensor` fields with `-rotateFields`,
 `-parallel`.
 
+### OpenFOAM 13 cases
+
+On an OpenFOAM Foundation case `vela transformPoints` (`-mesh <name>`
+for `constant/meshes/<name>`) takes OpenFOAM 13's
+single transformation string, for example
+`vela transformPoints "translate=(1 0 0), Rx=90, scale=(2 1 1)"`, with
+`translate`, `scale`, `Rx`/`Ry`/`Rz` and `Ra` (angles in degrees) applied in
+the order given, and `-pointZone`/`-pointSet` to move only some points. The
+log and the written points are OpenFOAM 13's. Other OpenFOAM 13 options are
+refused. Gate `transformPoints13` compares log and points with stored
+OpenFOAM 13 output, with a must-fail control.
+
 ### Validation
 
 The `transformPoints` section of `tests/utilities/openfoam_validation.sh`
@@ -2163,6 +2754,26 @@ Refused: `constructFrom mesh` and `surface`, `mergeFaces`, other models
 collapses those edges), and face zones on edges shared by several
 source faces.
 
+### OpenFOAM 13 cases
+
+On an OpenFOAM Foundation case `vela extrudeMesh` follows OpenFOAM 13:
+`extrudeModel` may be a sub-dictionary holding `type`, the coefficients,
+`nLayers` and `expansionRatio`; `wedge` turns about `axisPt`/`axis` and
+`plane` (one layer, `thickness`) makes front and back `empty` patches;
+`-dict` takes a bare name in `system/`. Edges shorter than `mergeTol` of the
+bounding box (a wedge's points on its axis) are collapsed as OpenFOAM 13
+does: the faces on the axis go and the collapsed points come last. The
+`path` model follows a polyline read with OpenFOAM 13's OBJ edge-mesh rules
+(`path` names the file, gzipped or not; only vertices on `l` lines count)
+and first moves the source patch onto the plane through the path's start,
+as OpenFOAM 13 does. The log, the mesh and the `addedCells` set are
+OpenFOAM 13's. The `sector` and radial models, other `path` file formats,
+`constructFrom surface` and collapses other than lone boundary edges are
+refused. Gate `extrudeMesh13` compares log and mesh with stored OpenFOAM 13
+output; the climbingRod, aerofoilNACA0012, flowWithOpenBoundary,
+forcedUpstreamWave, waterChannel, wave, wallBoiling, Grossetete and
+spiralPipe tutorial runs are identical.
+
 ### Validation
 
 The `extrudeMesh` section of `tests/utilities/openfoam_validation.sh`
@@ -2213,6 +2824,30 @@ Refused: `faceSets`, `faceZonesShadow`, `oneDPolyPatchType wedge` (OpenFOAM
 v1912 rejects such wedges), other extrude models, decomposed meshes, zones
 on or next to coupled patches, flipped boundary faces with `adaptMesh` and
 `patchFaceCentres` files.
+
+### OpenFOAM 13 cases
+
+On an OpenFOAM Foundation case `vela extrudeToRegionMesh` follows OpenFOAM
+13: faces come from `faceZones` and/or `patches`; `extrudeModel` may be a
+sub-dictionary (`type`, coefficients, `nLayers`, `expansionRatio`);
+`intrude yes` extrudes into the domain; `patchNames`/`patchTypes`,
+`regionPatchNames`/`regionPatchTypes` and `regionOppositePatchNames`/
+`regionOppositePatchTypes` name and type the coupling patches, which are
+`mappedWall`/`mappedExtrudedWall` by default and generic (written back as
+given) for types the plain utility does not know, such as `filmWall`.
+Faces on edges shared by two zones stay internal (no inter-zone patches),
+point normals take OpenFOAM 13's small face-centre term, the meshes are
+written without offsets, addressing files or dummy fv files, and an
+adapted mesh keeps its face zones with OpenFOAM 13's flips. The mesh is
+written in place unless `-noOverwrite` is given. Refused: `faceSets`,
+`oppositeFaceZones`/`oppositePatches`, extrude models other than
+linearNormal and linearDirection, `-mesh`. Gate `extrudeToRegionMesh13`
+compares log and meshes with stored OpenFOAM 13 output (a film extruded
+into the domain, an internal plane zone with `adaptMesh`, a wall patch with
+default names and `-noOverwrite`, 1-D columns; must-fail control: the film
+5% thicker). The 8 OpenFOAM 13 tutorial calls (cylinder, cylinderDripping,
+cylinderVoF, VoFToFilm, splashPanel, rivuletBox's two, circuitBoardCooling)
+are identical.
 
 ### Validation
 
@@ -2332,6 +2967,17 @@ their mirrors (a patch left empty is kept). Zones are dropped (empty zone
 files are written) and fields are not changed. Without `-overwrite` the
 mesh goes to the next time. Refuses hexRef8 refinement data.
 
+### OpenFOAM 13 cases
+
+In an OpenFOAM 13 case the mesh is overwritten unless `-noOverwrite`
+(`-overwrite` prints OpenFOAM 13's deprecation note), `-mesh <name>`
+mirrors `constant/meshes/<name>` and `-region` a region. The plane's
+entries may sit beside `planeType` instead of in its `<type>Dict`, and a
+plane equation's point is `-d n/|n|`. The log has no "Mirroring mesh at
+origin" line, patches left without faces are dropped and no empty zone
+files are written. Refused: zones, the old `basePoint`/`normalVector`
+keywords.
+
 ### Validation
 
 The `mirrorMesh` section of `tests/utilities/openfoam_validation.sh`
@@ -2421,6 +3067,26 @@ faces stay separate.
 Refused: meshes in time directories, coupled patches (cyclic, cyclicAMI,
 processor), `-parallel`.
 
+### OpenFOAM 13 cases
+
+```bash
+vela mergeMeshes [-mesh <name>] [-region <name>] [-noOverwrite] -addMeshes '(m1 m2)'
+                 [-addRegions ...] [-addMeshRegions '((m r) ...)'] [-addCases ...]
+                 [-addCaseMeshes ...] [-addCaseRegions ...] [-addCaseMeshRegions ...]
+```
+
+OpenFOAM 13's form merges meshes into the case's mesh (or
+`constant/meshes/<name>` with `-mesh`), overwriting it unless
+`-noOverwrite`; it is used whenever one of these options is given or the
+case is an OpenFOAM 13 case. Meshes are added in OpenFOAM 13's order
+(`-addMeshRegions`, `-addMeshes`, `-addRegions`, then the case lists). A
+patch is shared with the first one of the same name and type, else added
+(`<name>_<case name>` on a name clash). Internal faces come in
+polyTopoChange's upper-triangular order (per cell the faces it masters, by
+neighbour), boundary faces patch by patch; the owner file carries the
+topology-change note. Refused: zones, cyclic and processor patches, time
+options.
+
 ### Validation
 
 The `mergeMeshes` section of `tests/utilities/openfoam_validation.sh`
@@ -2495,6 +3161,7 @@ be refused.
 
 ```bash
 vela renumberMesh [-case <dir>] [-dict <file>] [-region <name>] [-overwrite]
+                  [-noOverwrite] [-noFields]   (OpenFOAM 13 cases)
 ```
 
 Renumbers the cells to reduce the bandwidth, as OpenFOAM's renumberMesh
@@ -2515,6 +3182,27 @@ does with its default `CuthillMcKee` method:
 Refused: other methods and dictionary options (`random`, `reverse`,
 `sortCoupledFaceCells`, ...), time options, `-parallel`, processor
 patches.
+
+OpenFOAM 13 cases: the mesh is overwritten by default (`-noOverwrite`
+writes it to the first selected time plus deltaT; `-overwrite` prints
+OpenFOAM 13's deprecation note), `-noFields` leaves the fields alone, the
+times are OpenFOAM 13's (every time directory, `0/` included unless
+`-noZero`, `constant/` with `-constant`, `-latestTime`; none: `constant/`
+with the select0 warning) and the mesh is read at the first. The log reads
+the fields as OpenFOAM 13 does ("Reading geometric fields", one line per
+field in OpenFOAM 13's object order, the patch-group clash warning at the
+first), the mesh carries the topology change note, points are written at
+`writePrecision` and empty zone files are not written. snappyHexMesh's
+refinement data is carried when the mesh is overwritten: `cellLevel`
+follows its cells and `pointLevel` and `level0Edge` are written back in
+OpenFOAM 13's form (the `renumberMesh -noFields` after snappyHexMesh in the
+DTCHull and planingHull tutorials). Refused there: `-time`, sets,
+`refinementHistory`, refinement data with `-noOverwrite` and processor
+addressing in the mesh. Gate `renumberMesh13`
+(`tests/utilities/renumber_mesh13_validation.sh`): a two-region case
+renumbered with fields (the fluid mesh carrying varied synthetic levels),
+with `-noOverwrite` and with `-overwrite -noFields`, every file and log
+identical to OpenFOAM 13's, with a must-fail control.
 
 ### Validation
 
@@ -2556,12 +3244,16 @@ global`, `globalCoeffs`, `directions`, `useHexTopology`, `geometricCut`):
   OpenFOAM, it takes every cell and point as level 0, so meshes refined
   before (with hanging points) are refined again the same way.
 
+Topological cuts take cells that are not hexahedra (next to cells split
+before) through the geometric cut, as OpenFOAM's hexCellLooper does. A
+shared edge takes the cut of the last cell in OpenFOAM's visiting order.
+
 Refused: cells that are not hexahedra in a hexRef8 refinement (OpenFOAM
 cuts them with the cell loopers), `patchLocal` and
-`fieldBased` coordinate systems, `writeMesh true`, non-hexahedral cells
-for topological cuts, cuts OpenFOAM resolves in further iterations
-(neighbouring cells cutting a shared edge at different places, planes
-passing close to a vertex), coupled and wedge patches, `-parallel`.
+`fieldBased` coordinate systems, `writeMesh true`, cuts OpenFOAM resolves
+in further iterations (a cell cutting a shared edge more than 0.1 times the
+edge length, as a weight, from an earlier cut; planes passing close to a
+vertex), coupled and wedge patches, `-parallel`.
 
 ### Validation
 
@@ -2572,10 +3264,50 @@ rotated coordinate system, a new time, 17-digit points, `-all` and no
 dictionary; hexRef8 refinements of 3-D cavities (shuffled, graded, with
 zones, `tan3` and `geometricCut true`), the same again on the refined mesh,
 no dictionary and `-all` on 3-D, and a refused set with non-hexahedra; then replays every tutorial Allrun that calls refineMesh
-(34 calls identical, including DTCHull, boatAndPropeller, the throttles
+(42 calls identical, including DTCHull, boatAndPropeller, the throttles
 discInReversedVortexFlow and the three hexRef8 calls of throttle3D; the
-fieldBased, wedge and near-vertex calls are refused). Every file of the case must hold the same
+wedge calls of nozzleFlow2D and one near-vertex call of boatAndPropeller
+are refused). Every file of the case must hold the same
 tokens. A must-fail control refines another cellSet.
+
+### OpenFOAM 13 cases
+
+```bash
+vela refineMesh [-case <dir>] [-dict <file>] [-all] [-noOverwrite]
+```
+
+On a Foundation case refineMesh follows OpenFOAM 13: the mesh is
+overwritten unless `-noOverwrite` (`-overwrite` prints the deprecation
+note), and `system/refineMeshDict` selects the cells with `set`, `zone` (a
+zone generator dictionary or a cellZone name) or `zones` (zone generators
+refined one after the other, each on the mesh the previous one left). The
+coordinates come from the zone's own `coordinates` dictionary, else the
+top-level one (`type global` with `e1`, `e2` and `directions` among `e1
+e2 e3`, e3 = e1 x e2 normalised, applied in the order e3, e1, e2; or `type
+fieldBased` with vectorIOFields of the start time). `useHexTopology` and
+`geometricCut` default to false. The log is OpenFOAM 13's (Read mesh
+counts, edge statistics with only the directions that have edges, the
+cells refined per zone, the global coordinate system, the cell count
+before and after); no refinedCells set or cellMap is written, and a cell
+zone keeps only the cells that kept their label (OpenFOAM 13 maps zones
+through the cell map, where added cells have no master). Cell centres for
+geometric cuts use OpenFOAM 13's face centres (triangles weighted by their
+projected area); split faces are queued per loop as OpenFOAM 13's loop
+map orders them.
+
+Refused besides the above: `hexRef8 yes` (refinement level files),
+existing refinement level files, non-empty face and point zones,
+`-region` and `-mesh`.
+
+The `refineMesh13` gate (`tests/utilities/refine_mesh13_validation.sh`)
+compares the log and mesh files with stored OpenFOAM 13 output for zone
+generators in sequence (the second cutting cells next to split ones),
+a geometricCut zone with `-noOverwrite`, a cellSet with a tilted e1 and
+`-overwrite`, a blockMesh cellZone, hexRef8 and `-all` on 3-D and 2-D
+meshes; a must-fail control lengthens the first box. Every OpenFOAM 13
+tutorial call matches (throttle, wave, wave3D, floatingObjectWaves,
+DTCHull, the first sector step); the later sector steps need cuts through
+existing vertices and are refused.
 
 ## setAlphaField
 
@@ -2657,6 +3389,195 @@ trimFeatures on flat grids), then replays every tutorial Allrun that calls
 surfaceFeatureExtract. The outputs must agree byte for byte after their
 headers (OBJ files after their date line). A must-fail control uses
 another included angle.
+
+## zeroDimensionalMesh
+
+```bash
+vela zeroDimensionalMesh [-case <dir>]
+```
+
+OpenFOAM 13's zeroDimensionalMesh: the mesh of a zero-dimensional case
+(nc7h16): one unit cube cell centred at the origin whose six faces form the
+empty patch `boundary`, written to `constant/polyMesh` in the controlDict's
+writeFormat. Gate `createZones` compares the files and the log with stored
+OpenFOAM 13 output.
+
+## foamSetupCHT
+
+```bash
+vela foamSetupCHT [-case <dir>] [-nonConformalCouples]
+```
+
+OpenFOAM 13's foamSetupCHT: `constant/materialProperties` gives each region
+mesh (which must exist as `constant/<region>/polyMesh`) a solver module and
+a material. For each region, in the file's order, the files of
+`templates/0/<solver>`, `templates/constant/<solver>`,
+`templates/materials/<material>` and `templates/system/<solver>` are copied
+into `0/<region>`, `constant/<region>` and `system/<region>` (a missing
+template directory gives an empty region directory), then
+`system/regionSolvers` is written. `-nonConformalCouples` also writes a
+template `system/createNonConformalCouplesDict` that couples each solid
+region with the regions before it, stopping at the first pair of two
+non-solid regions, as OpenFOAM 13 does. The coolingSphere tutorial matches
+OpenFOAM 13; gate `foamSetupCHT13` compares the log, the written files and
+the copied tree with stored OpenFOAM 13 output.
+
+## star3ToFoam
+
+```bash
+vela star3ToFoam [-case <dir>] [-scale <factor>] <pro-STAR prefix>
+```
+
+OpenFOAM 13's star3ToFoam: a pro-STAR v3 mesh (`<prefix>.vrt`, `.cel`,
+`.bnd`, each possibly gzipped) to `constant/polyMesh`. Vertices are read in
+fixed columns; 8-vertex cells become tetrahedra, pyramids, prisms or hexes
+by their repeated vertices; each STAR boundary region becomes a patch named
+`<type><region>` (SYMP symmetry, WALL wall, others patch), every boundary
+face is replaced by the matching cell face, points closer than 1/100 of a
+cell's shortest edge are merged and unused points dropped, and faces in no
+region go to the empty `defaultFaces` patch, all as OpenFOAM 13 does. The
+nacaAirfoil tutorial matches OpenFOAM 13 (log and mesh); gate
+`star3ToFoam13` checks a synthetic mesh with prisms, label gaps, an unused
+vertex and a gzipped cell file. Refused: SAMM cells, wedge and tet-wedge
+cells, cells whose faces collapse, couples (`.cpl`), CYCL patches and an
+existing `boundary` file.
+
+## setAtmBoundaryLayer
+
+```bash
+vela setAtmBoundaryLayer [-case <dir>] [-dict <file>] [-region <name>]
+```
+
+OpenFOAM 13's setAtmBoundaryLayer: the atmospheric boundary layer of
+`system/setAtmBoundaryLayerDict` (`flowDir`, `zDir`, `Uref`, `Zref`, `z0`,
+`zGround`, `kappa` 0.41, `Cmu` 0.09, optional `Ulower`, `kLower`,
+`epsilonLower`) is set in the cells of U and, when their files exist, k
+and epsilon (`<field>.orig` is read when `<field>` is missing), and on
+every patch: OpenFOAM 13's test that skips walls never holds, so wall
+patches take the profile too. The fields are written in OpenFOAM 13's
+form for the patch types the tutorials use (atmBoundaryLayerInlet*,
+noSlip, freestreamVelocity, flowRateInletVelocity with a constant
+`meanVelocity` or `volumetricFlowRate`, inletOutlet, kqRWallFunction,
+epsilonWallFunction, turbulentIntensityKineticEnergyInlet,
+turbulentMixingLengthDissipationRateInlet, and the basic and constraint
+types); others are refused. The stackPlume tutorial matches OpenFOAM 13;
+gate `setAtmBoundaryLayer13`.
+
+Include paths read `${...}` as OpenFOAM's stringOps does: nested `${`
+expand first, and an unclosed `${` keeps its expanded text (stackPlume's
+`"${${FOAM_CASE}/system/setAtmBoundaryLayerDict"`).
+
+## setWaves
+
+```bash
+vela setWaves [-case <dir>]
+```
+
+OpenFOAM 13's setWaves: the volume fraction and velocity fields of the
+start time from the waves of `constant/waveProperties` (`origin`,
+`direction`, `waves`, `UMean`, `scale`, `crossScale`, `heightAboveWave`)
+and gravity `constant/g`. `system/setWavesDict` names the fields (`alpha`,
+default `alpha`; `U`, default `U`) and whether `alpha` is the liquid
+(`liquid`, default true); a field missing at the start time is read from
+`<field>.orig`. The height above the wave surface is evaluated at cell
+centres, points and boundary face centres; each cell's tets (face
+triangles with the cell centre on OpenFOAM 13's tet base points) and each
+boundary face's triangles about its centre are cut by that level set,
+giving the liquid fraction and the volume (area) average of the liquid and
+gas velocities. Non-wall patches and wave patches take those values; fixed
+conditions on walls keep theirs. Fields are written in OpenFOAM 13's form
+(Function1 entries as sub-dictionaries, `libs` lists, short lists on one
+line).
+
+Wave models: `Airy`, `Stokes2`, `Stokes5` (length or period, finite or
+deep water; amplitude constant or a table of time) and `solitary`.
+Function1 entries: constants and inline tables (clamped). Boundary
+conditions: waveAlpha, waveVelocity, inletOutlet, outletPhaseMeanVelocity,
+pressureInletOutletVelocity, noSlip, movingWallVelocity, fixedValue,
+calculated, zeroGradient and the constraint types. Refused: `irregular`
+waves, other Function1 types and conditions, coupled patches, decomposed
+cases, time options.
+
+Validated by `tests/utilities/set_waves_validation.sh` (gate `setWaves`):
+warped 2-D and 3-D meshes cut by Airy, Stokes2 (length from the period),
+Stokes5 and solitary waves, superposed and oblique, with a drift at
+t = 0.37, scale and crossScale tables, heightAboveWave, the gas fraction,
+ASCII and binary output, against stored OpenFOAM 13 output (fields and log
+identical); a must-fail control changes the amplitude. The OpenFOAM 13
+tutorials wave, wave3D, floatingObjectWaves and waveSubSurface give
+identical fields and logs.
+
+## snappyHexMeshConfig
+
+```bash
+vela snappyHexMeshConfig [options]
+```
+
+OpenFOAM 13's snappyHexMeshConfig, with the same options: writes
+`system/blockMeshDict`, `system/snappyHexMeshDict`, `system/meshQualityDict`
+and, with `-explicitFeatures`, `system/surfaceFeaturesDict` (under
+`system/<region>` with `-region`) for the OBJ and STL surfaces in
+`constant/geometry` (or the `-surface` file). As in OpenFOAM 13, a closed
+one-part surface with several regions (or with `-closedDomain`) whose box
+contains all others is the external boundary (an external flow when
+`-bounds` is more than 1.5 times larger); regions named `inlet*`/`outlet*`
+become patches; a closed surface whose box contains another becomes a cell
+zone; `-cellZones`, `-rotatingZones` and `-baffles` set the others. The
+Cartesian background box is rounded and sized as OpenFOAM 13 does
+(`-nCells`, `-minDimCells`, `-refineBackground`, patch options), or
+`-cylindricalBackground` writes the projected cylindrical block mesh.
+Refinement levels, regions, boxes, distances, layers, insidePoint(s) and
+`-rm` follow OpenFOAM 13; files and log have the same text (numbers at
+writePrecision). Refused: VTK surfaces, surfaces with near-coincident
+points, degenerate or duplicate triangles.
+
+Validated by `tests/utilities/snappy_hex_mesh_config_validation.sh` (gate
+`snappyHexMeshConfig`): seven synthetic cases (external and internal flows,
+automatic and explicit zones, OBJ, gzipped OBJ, ASCII and binary STL,
+Cartesian and cylindrical backgrounds, most options, then `-rm`) against
+stored OpenFOAM 13 output, dictionaries and logs identical; a must-fail
+control widens a surface. The OpenFOAM 13 tutorials stackPlume and
+aeratedStirredTankMRF give identical dictionaries and logs.
+
+## surfaceFeatures
+
+```bash
+vela surfaceFeatures [-case <dir>]
+```
+
+OpenFOAM 13's surfaceFeatures: the feature edges of the surfaces listed in
+`system/surfaceFeaturesDict` (`surfaces (...)` with its settings at the top
+level, or in each sub-dictionary; `#includeEtc` files are found through
+`FOAM_ETC` or `WM_PROJECT_DIR`). The extraction is surfaceFeatureExtract's
+(above), with OpenFOAM 13's differences:
+
+- surfaces are read from `constant/geometry`; OBJ coordinates are read
+  straight to double and the faces keep their file order (not grouped by
+  group);
+- an edge is flat when the dot product of its two normals is above
+  cos(0.1) (0.1 radians, about 5.7 degrees; v1912: 0.1 degrees), for
+  geometric features as well as region edges;
+- `writeObj` writes only `<name>_edgeMesh.obj`;
+- the `.eMesh` goes to `constant/geometry`; the log prints the included
+  angle in radians and the final set as OpenFOAM 13 does, with numbers at
+  writePrecision; the trimFeatures lines only when minElem or minLen is
+  above zero.
+
+Not supported yet: `geometricTestOnly`, `closeness`, `curvature`,
+`featureProximity`, `writeVTK`, `verboseObj`, subsets that remove edges
+(`openEdges no`, `nonManifoldEdges no`, boxes, plane), `baffles`, and
+surface formats other than STL and OBJ.
+
+### Validation
+
+`tests/utilities/surface_features_validation.sh` (gate `surfaceFeatures`)
+runs the synthetic cases of make_feature_surfaces.py in OpenFOAM 13 form
+(`--of13`, plus strips folded around the flat tolerance) and compares every
+output file and the log with stored OpenFOAM 13 output; a must-fail control
+changes a trim length. All eleven OpenFOAM 13 tutorials whose surfaces ship
+with OpenFOAM and whose options are supported give identical files and
+logs (motorBikeSteady and pipe are refused, planingHullW3's surface is not
+distributed).
 
 ## foamListTimes and foamListRegions
 
@@ -3027,7 +3948,7 @@ identical. A must-fail control refines another level.
 ## snappyHexMesh
 
 ```bash
-vela snappyHexMesh [-case <dir>] [-dict <file>] [-overwrite]
+vela snappyHexMesh [-case <dir>] [-dict <file>] [-overwrite] [-noOverwrite]
 ```
 
 Castellated, snapped and layered meshes (all three stages of
@@ -3180,6 +4101,110 @@ already refined, coupled patches, non-hexahedral cells, `locationsOutsideMesh` t
 and the debug flags. `maxLocalCells` only switches the order of
 refinement and balancing, which is the same in serial. `writeFlags`
 (`noRefinement`, `layerSets`, ...) and surfaces given as `.gz` are read.
+
+### OpenFOAM 13 cases
+
+On an OpenFOAM 13 case (its banner or a top-level `solver` in
+`controlDict`) castellation follows OpenFOAM 13: the mesh is overwritten
+unless `-noOverwrite` is given (`-overwrite` prints the deprecation note);
+geometry types `triSurface`, `closedTriSurface` and `collection` (its
+`coordinateSystem cartesian` printed as a dictionary) read from
+`constant/geometry` when it exists; `insidePoint`, `insidePoints` or
+`locationInMesh`; `refinementRegions` (optional) with `mode inside|outside`
+and `level`; surfaces with more than one region take per-triangle levels
+raised by the regions around them (`extendedRefinementSpan`, default on),
+other surfaces their region 0 level, with no shell test at the hit;
+OpenFOAM 13's cell removal (regions split at faces hit from both ends),
+baffle and free-standing baffle steps, its quality checks (no area or
+triangle-twist checks), `meshSearch` cell lookup, zero-sized patch
+report, `[]` dimensions and calculated `cellLevel` patches, and no empty
+zone files. Without an OpenFOAM installation, `#includeEtc` of
+`caseDicts/mesh/generation/{meshQualityDict,meshQualityDict.cfg,snappyHexMeshDict.cfg}`
+uses built-in copies of OpenFOAM 13's defaults.
+
+Snapping follows OpenFOAM 13's snap driver: patch smoothing with relative
+point averages, OpenFOAM 13 face centres and areas, its implicit and
+explicit feature attraction (baffle edges past 91 degrees, release of
+constraints next to multi-patch points with `multiRegionFeatureSnap`,
+string feature edges and avoid diagonal attraction always on, no face
+splitting), the mesh-quality checks against every face in each scaling
+iteration, and OpenFOAM 13's scalar limits (`small` = machine epsilon,
+`great` = 1/`small`, and so on).
+
+Layer addition follows OpenFOAM 13's layer driver: no point duplication,
+pinched patch points (`checkPointManifold`) not extruded, no
+non-string-connected or baffle-face tests, feature edges at the full
+`featureAngle`, the old `minMedianAxisAngle` name accepted, and its
+medial-axis mover (layer termination at half the feature angle, the
+displacement kept pointing out of the wall). `insideSpan` and
+`outsideSpan` regions read the surface's
+`<name>.closeness.{internal,external}PointCloseness` field from
+constant/geometry and, as OpenFOAM 13 does, test no inside or outside: a
+cell within the region's distance of the surface takes the level that gives
+`cellsAcrossSpan` cells across the closeness at the nearest surface point,
+with OpenFOAM's integer `log2` of the truncated ratio (the level can go
+down) and the starting mesh's cell size. Feature-edge refinement follows the
+edges with OpenFOAM 13's particle tracking (its hit thresholds, locating
+from the cell centre through each tet, the remaining edge fraction scaling
+each track), which decides the cells passed where an edge runs along mesh
+faces. Surface intersection tests first reject segments beyond one side of
+a triangle's bounding box, as OpenFOAM 13's cached triangle boxes do.
+Named surfaces (`faceZone`, `cellZone`, `mode inside|outside|insidePoint`,
+the older `cellZoneInside` keyword) follow OpenFOAM 13's older zoning: an
+inside test for closed surfaces, a walk from each surface's `insidePoint`,
+then a walk from the locations in the mesh where crossing a zone face
+changes the cellZone, no faceZones between regions that no named surface
+covers, and zone faces kept only between different cellZones. Their faces
+are baffled for the snap (each pair ordered by owner cell) and merged back
+after it; layers count the patch faces only, so layers asked on the zone
+patches alone add none. An inside or outside test asked of an open surface
+gets OpenFOAM 13's warning and is left to the walk; faceZones of type
+`baffle` or `boundary` keep their baffles after the snap (with OpenFOAM
+13's per-surface counts). In the snap's face attraction the k-th face
+searched for a surface uses the k-th patch face's distance, as OpenFOAM 13
+passes the whole list with a subset of faces. OBJ surface coordinates are
+read straight to double (v1912 reads them as long double first). Free-standing
+baffles count two surface hits as distinct when they are on different
+triangles (v1912: when the hit points are apart). `distance` refinement
+regions take the level of the distance band of the nearest surface point. Layer
+sets are written in OpenFOAM 13's hash-table form (each label followed by
+a space), nSurfaceLayers keeps a zero internal field, and the layer table is
+printed after the layer sets and fields. A layers-only run (castellation
+and snapping off) also takes an already refined mesh (its cellLevel and
+pointLevel kept), faces in several faceZones and faceZones of the mesh's
+own; as in OpenFOAM 13 every added face joins the zones of the face it is
+made from, faces are merged per patch as `mergeFaces` asks (OpenFOAM 13's
+per-patch layer setting), and baffles are converted back only when there
+are some. Duplicate boundary faces follow OpenFOAM 13's test, which does
+not compare face sizes (a face whose points run backwards along a later
+face sharing its first point pairs with it, so their merge sets are kept
+apart), and the layer mover checks every face at each scaling iteration.
+`outsidePoints`, layers on zone faces next to other layers,
+layer side faces next to faceZone faces and faceZones in a background mesh
+that is castellated or snapped are refused on OpenFOAM 13 cases for now.
+Background cells that are not hexahedra (split by refineMesh) are kept
+unrefined; refining one is refused, as OpenFOAM 13's hexRef8 stops there.
+A mesh written while OpenFOAM 13 still holds the tet base points that
+splitMeshRegions computed (no topology change since) also gets
+`tetBasePtIs`. The flange, pipe, cyclone, heatedDuct, annularThermalMixer,
+iglooWithFridges, propeller (both), motorBike (3.8M points),
+motorBikeSteady, rotorDisk,
+turbineSiting, windAroundBuildings, wingMotion, cavitatingBullet,
+mixerVessel, sloshingCylinder, membrane, stackPlume and
+aeratedStirredTankMRF tutorials (castellation, snapping and layers) and
+the shellAndTubeHeatExchanger tutorial (both passes, run serially) and
+drivaerFastback (small and default meshes), DTCHull, DTCHullMoving,
+DTCHullWave and planingHullW3 (both meshes) are
+identical (log and files); the `snappyHexMesh13` gate
+(`tests/utilities/snappy_hex_mesh13_validation.sh`) compares sixteen
+synthetic cases (five castellated, one with distance regions, one with span
+regions after feature refinement along mesh faces and one with cell-centre
+lines grazing a cylinder, seven snapped, one of them with symmetry patches,
+one with two zoned surfaces and two with an open zoned surface, a baffle or
+boundary plate and shell steps grown by buffer layers, two with layers,
+a layers-only run on a patch whose faces are in two faceZones, and a
+background refined by refineMesh in a box) with
+stored OpenFOAM 13 output.
 
 ### Validation
 
