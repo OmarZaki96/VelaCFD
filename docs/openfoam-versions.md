@@ -485,6 +485,15 @@ contact-angle models, and film regions coupled to a fluid region
 
 ## v2412-only applications
 
+- **compressibleInterIsoFoam** (compressibleInterFoam with isoAdvector
+  advection, `reconstructionScheme` `isoAlpha` or `gradAlpha` or `plicRDF`):
+  v2412's compressibility sources in the advection, the face velocity `Uf`
+  in the ddt correction (written for restarts), the mixture viscosity and
+  interface curvature kept from the previous temperature equation. Matches
+  v2412 to about 1e-10 on the depthCharge2D/3D tutorials. interIsoFoam
+  cases with a `reconstructionScheme` run in the v2412 dialect; see
+  [multiphase.md](multiphase.md#openfoam-v2412-interisofoam-reconstructionscheme).
+
 - **solidFoam** (energy transport in one solid region, the case root, with
   an `heSolidThermo`): `PIMPLE` solves the energy `nCorrectors` times per
   outer corrector with the time step on `maxDi` (no initial adjustment, as

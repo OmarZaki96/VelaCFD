@@ -60,10 +60,17 @@ private:
     bool writeIsoFields_ = false;  // v2412 writeFields
 };
 
-// v2412 reconstructionSchemes with writeFields: interfaceNormal.<phase>
-// (area vectors) and interfaceCentre.<phase> of the last reconstruction,
-// calculated fields with zero patch values.
+// v2412 reconstructionSchemes output: with writeFields interfaceNormal.<phase>
+// (area vectors) and interfaceCentre.<phase> of the last reconstruction
+// (calculated fields with zero patch values); with plicRDF always RDF.
 void appendIsoInterfaceFields(const fv::FvContext& ctx, const fv::IsoAdvection& iso, const std::string& phase,
-                              std::vector<io::FieldData>& data);
+                              bool writeFields, std::vector<io::FieldData>& data);
+
+// v2412 `reconstructionScheme` (isoAlpha, gradAlpha, plicRDF and the
+// plicRDF controls) of the alpha solver dictionary into controls; refuses
+// the others. plicRDF on contact-angle walls is refused by
+// refuseIsoContactAngle once the alpha field exists.
+void readIsoReconstructionScheme(const io::Dictionary& alphaDict, fv::IsoAdvection::Controls& controls);
+void refuseIsoContactAngle(const fv::IsoAdvection::Controls& controls, const fv::volScalarField& alpha);
 
 }  // namespace vela::solvers

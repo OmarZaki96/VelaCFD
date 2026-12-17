@@ -17,6 +17,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/compressible_inter.hpp"
+#include "vela/solvers/inter_iso.hpp"
 
 namespace vela::solvers {
 
@@ -37,13 +38,7 @@ void CompressibleInterSolver::readIsoAlphaControls() {
     isoControls_.surfCellTol = ad.getOrDefault<scalar>("surfCellTol", scalar(1e-8));
     isoControls_.snapTol = ad.getOrDefault<scalar>("snapTol", 0);
     isoControls_.clip = ad.getOrDefault<bool>("clip", true);
-    const std::string scheme = ad.getOrDefault<std::string>("reconstructionScheme", "isoAlpha");
-    if (scheme == "gradAlpha") {
-        isoControls_.plicGradAlpha = true;
-    } else if (scheme != "isoAlpha") {
-        io::refuse("isoAdvectionReconstruction", ad.sourceName() + ": reconstructionScheme " + scheme +
-                                                     " is not implemented yet (isoAlpha, gradAlpha)");
-    }
+    readIsoReconstructionScheme(ad, isoControls_);
     writeIsoFields_ = ad.getOrDefault<bool>("writeFields", false);
     for (const char* k : {"writeIsoFaces", "writeSurfCells", "writeBoundedCells"}) {
         if (ad.getOrDefault<bool>(k, false))

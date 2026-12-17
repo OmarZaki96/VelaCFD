@@ -218,6 +218,7 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
         for (const auto& o : fvOptions_->options()) fv::bindVoFSolidificationMelting(*o, b);
     }
     if (isoAdvector) {
+        refuseIsoContactAngle(isoControls_, *alpha1_);
         isoAdv_ = std::make_unique<fv::IsoAdvection>(polyMeshRef(), isoControls_);
         // createUf.H: Uf (read if present, else interpolate(U)), kept and
         // written on the static mesh for ddtCorr(U, Uf).
@@ -445,7 +446,7 @@ const fv::volScalarField* CompressibleInterSolver::findExtraScalarField(const st
 
 void CompressibleInterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     InterSolver::extraWriteData(data);
-    if (isoAdv_ && writeIsoFields_) appendIsoInterfaceFields(*ctx_, *isoAdv_, phase1_, data);
+    if (isoAdv_) appendIsoInterfaceFields(*ctx_, *isoAdv_, phase1_, writeIsoFields_, data);
     data.push_back(toFieldData(*T_, Tdata_));
     if (alphat_) data.push_back(toFieldData(*alphat_, alphatData_));
     data.push_back(thermo1_->TwriteData());

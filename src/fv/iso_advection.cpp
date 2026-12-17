@@ -880,6 +880,11 @@ IsoAdvection::IsoAdvection(const PolyMesh& mesh, const Controls& controls)
         if (p.type != "empty" && p.size > 0) continue;
         for (label f = p.start; f < p.start + p.size; ++f) faceEmpty_[sz(f - nInternal_)] = 1;
     }
+    rdfMirror_.assign(sz(nFaces - nInternal_), 0);
+    for (const Patch& p : mesh.patches) {
+        if (p.type != "symmetry" && p.type != "symmetryPlane" && p.type != "wedge") continue;
+        for (label f = p.start; f < p.start + p.size; ++f) rdfMirror_[sz(f - nInternal_)] = 1;
+    }
 
     // Cell faces: owned faces in order, then neighbour faces in order.
     cellFaceOffsets_.assign(sz(nCells) + 1, 0);
@@ -931,7 +936,7 @@ IsoAdvection::IsoAdvection(const PolyMesh& mesh, const Controls& controls)
     interp_ = std::make_unique<functionObjects::CellPointInterpolation>(mesh);
     cutter_ = std::make_unique<Cutter>(mesh_, geo_, cellFaceOffsets_, cellFaces_, cellPointOffsets_, cellPoints_);
     cutter_->v2412 = controls_.v2412;
-    cutter_->plic = controls_.plicGradAlpha;
+    cutter_->plic = controls_.plicGradAlpha || controls_.plicRDF;
 }
 
 IsoAdvection::~IsoAdvection() = default;
@@ -979,7 +984,7 @@ void IsoAdvection::meshMoved() {
                   : std::make_unique<functionObjects::CellPointInterpolation>(mesh_);
     cutter_ = std::make_unique<Cutter>(mesh_, geo_, cellFaceOffsets_, cellFaces_, cellPointOffsets_, cellPoints_);
     cutter_->v2412 = controls_.v2412;
-    cutter_->plic = controls_.plicGradAlpha;
+    cutter_->plic = controls_.plicGradAlpha || controls_.plicRDF;
 }
 
 std::vector<scalar> IsoAdvection::surfaceIntegrate(const std::vector<scalar>& s) const {
@@ -1041,7 +1046,13 @@ label IsoAdvection::timeIntegratedFlux(const std::vector<scalar>& alpha, const s
             ++nSurfaceCells;
             checkBounding[sz(c)] = 1;
         }
-        if (controls_.plicGradAlpha) {
+        if (controls_.plicRDF) {
+            // The planes of the reconstruction (the cut is not redone).
+            if (mag(rdfNormal_[sz(c)]) == 0) continue;
+            cut.isoArea = scalar(-1) * rdfNormal_[sz(c)];
+            cut.isoCentre = rdfCentre_[sz(c)];
+            cut.isoValue = 0;
+        } else if (controls_.plicGradAlpha) {
             // A plane normal to the least-squares gradient: the point
             // values are the distances (x_point - C) . n.
             Vec3 n = lsGradient(c, alpha, alphaB);
@@ -1064,11 +1075,11 @@ label IsoAdvection::timeIntegratedFlux(const std::vector<scalar>& alpha, const s
                 cut.ap[sz(pt)] = dot(mesh_.points[sz(pt)] - C, n);
             }
         }
-        if (cut.vofCutCell(c, alpha[sz(c)], controls_.isoFaceTol, maxIter) != 0) continue;
+        if (!controls_.plicRDF && cut.vofCutCell(c, alpha[sz(c)], controls_.isoFaceTol, maxIter) != 0) continue;
         if (v2412) {
             ++nSurfaceCells;
             surfCells->push_back(c);
-            interfaceNormal_[sz(c)] = -cut.isoArea;
+            interfaceNormal_[sz(c)] = scalar(-1) * cut.isoArea;
             interfaceCentre_[sz(c)] = cut.isoCentre;
         }
         const scalar f0 = cut.isoValue;
@@ -1407,6 +1418,209 @@ Vec3 IsoAdvection::lsGradient(label c, const std::vector<scalar>& alpha, const s
     return g;
 }
 
+void IsoAdvection::plicPlane(label c, scalar a1, Vec3 n, Vec3& area, Vec3& centre) {
+    Cutter& cut = *cutter_;
+    area = centre = Vec3{};
+    const scalar mn = mag(n);
+    if (mn == 0) return;
+    n = n / mn;
+    cut.plicN = n;
+    const Vec3 C = geo_.cellCentres[sz(c)];
+    for (label k = cellPointOffsets_[sz(c)]; k < cellPointOffsets_[sz(c) + 1]; ++k) {
+        const label pt = cellPoints_[sz(k)];
+        cut.ap[sz(pt)] = dot(mesh_.points[sz(pt)] - C, n);
+    }
+    if (cut.vofCutCell(c, a1, controls_.isoFaceTol, 100) != 0) return;
+    if (mag(cut.isoArea) == 0) return;
+    area = scalar(-1) * cut.isoArea;
+    centre = cut.isoCentre;
+}
+
+void IsoAdvection::constructRdf(const std::vector<char>& next) {
+    const label nCells = mesh_.nCells, nFaces = mesh_.nFaces();
+    // The distance of x to the planes of the stencil cells of cell c,
+    // weighted by the squared cosine between the plane normal and the
+    // direction to the plane centre; false when no stencil cell has one.
+    const auto average = [&](label c, const Vec3& x, scalar& out) {
+        scalar sumD = 0, sumW = 0;
+        for (label k = stencilOffsets_[sz(c)]; k < stencilOffsets_[sz(c) + 1]; ++k) {
+            const label e = stencil_[sz(k)];
+            if (e >= nCells) continue;  // boundary planes are zero
+            Vec3 n = scalar(-1) * rdfNormal_[sz(e)];
+            const scalar mn = mag(n);
+            if (mn == 0) continue;
+            n = n / mn;
+            Vec3 d = rdfCentre_[sz(e)] - x;
+            const scalar dist = dot(d, n);
+            scalar w;
+            const scalar md = mag(d);
+            if (md != 0) {
+                d = d / md;
+                const scalar dn = std::abs(dot(d, n));
+                w = dn * dn;
+            } else {
+                w = 1;
+            }
+            sumD += dist * w;
+            sumW += w;
+        }
+        if (sumW == 0) return false;
+        out = sumD / sumW;
+        return true;
+    };
+    for (label c = 0; c < nCells; ++c) {
+        if (!next[sz(c)]) {
+            rdf_[sz(c)] = 0;
+        } else if (mag(rdfNormal_[sz(c)]) != 0) {
+            const Vec3 n = scalar(-1) * rdfNormal_[sz(c)] / mag(rdfNormal_[sz(c)]);
+            rdf_[sz(c)] = dot(rdfCentre_[sz(c)] - geo_.cellCentres[sz(c)], n);
+        } else {
+            // A cell without a value keeps its last one (as OpenFOAM's
+            // persistent RDF field).
+            average(c, geo_.cellCentres[sz(c)], rdf_[sz(c)]);
+        }
+    }
+    for (label f = nInternal_; f < nFaces; ++f) {
+        const std::size_t b = sz(f - nInternal_);
+        if (faceEmpty_[b] || faceCoupled_[b]) continue;
+        const label o = mesh_.owner[sz(f)];
+        if (rdfMirror_[b]) {
+            rdfB_[b] = rdf_[sz(o)];
+        } else {
+            scalar v = 0;
+            if (next[sz(o)] && !average(o, geo_.faceCentres[sz(f)], v)) v = 0;
+            rdfB_[b] = v;
+        }
+    }
+}
+
+void IsoAdvection::reconstructPlicRdf(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
+                                      const std::vector<Vec3>& U, scalar dt) {
+    if (stencilOffsets_.empty()) buildStencil();
+    const label nCells = mesh_.nCells;
+    const scalar tol = controls_.surfCellTol;
+    std::vector<label> cells;
+    for (label c = 0; c < nCells; ++c)
+        if (tol < alpha[sz(c)] && alpha[sz(c)] < 1 - tol) cells.push_back(c);
+    const std::size_t nI = cells.size();
+    // The interface cells and the cells sharing a point with one.
+    std::vector<char> next(sz(nCells), 0);
+    for (label c : cells)
+        for (label k = stencilOffsets_[sz(c)]; k < stencilOffsets_[sz(c) + 1]; ++k)
+            if (stencil_[sz(k)] < nCells) next[sz(stencil_[sz(k)])] = 1;
+    std::vector<Vec3> guess(nI);
+    if (!rdfReady_) {
+        // The first planes (OpenFOAM's constructor): normal to grad(alpha).
+        rdfNormal_.assign(sz(nCells), Vec3{});
+        rdfCentre_.assign(sz(nCells), Vec3{});
+        rdf_.assign(sz(nCells), scalar(0));
+        rdfB_.assign(sz(mesh_.nFaces() - nInternal_), scalar(0));
+        for (std::size_t i = 0; i < nI; ++i) {
+            const label c = cells[i];
+            plicPlane(c, alpha[sz(c)], lsGradient(c, alpha, alphaB), rdfNormal_[sz(c)], rdfCentre_[sz(c)]);
+        }
+        rdfReady_ = true;
+    }
+    for (std::size_t i = 0; i < nI; ++i) {
+        const label c = cells[i];
+        if (!controls_.rdfInterpolateNormal) {
+            guess[i] = lsGradient(c, alpha, alphaB);
+            continue;
+        }
+        // The last planes of the neighbourhood, weighted by the inverse
+        // distance of C - U dt from each plane (within it).
+        const Vec3 p = geo_.cellCentres[sz(c)] - U[sz(c)] * dt;
+        Vec3 est{};
+        scalar weight = 0;
+        std::vector<Vec3> found;
+        for (label k = stencilOffsets_[sz(c)]; k < stencilOffsets_[sz(c) + 1]; ++k) {
+            const label e = stencil_[sz(k)];
+            if (e >= nCells) continue;
+            Vec3 n = rdfNormal_[sz(e)];
+            const scalar mn = mag(n);
+            if (mn == 0) continue;
+            n = n / mn;
+            const Vec3 v = p - rdfCentre_[sz(e)];
+            // (I - n n) & v, row by row.
+            const Vec3 inPlane{(1 - n.x * n.x) * v.x + (-n.x * n.y) * v.y + (-n.x * n.z) * v.z,
+                               (-n.y * n.x) * v.x + (1 - n.y * n.y) * v.y + (-n.y * n.z) * v.z,
+                               (-n.z * n.x) * v.x + (-n.z * n.y) * v.y + (1 - n.z * n.z) * v.z};
+            const scalar d = std::max(mag(inPlane), kSmall);
+            est = est + n / d;
+            weight += 1 / d;
+            found.push_back(n);
+        }
+        if (weight != 0 && mag(est) != 0) {
+            est = est / weight;
+            est = est / mag(est);
+        }
+        // Too coarse: a neighbour's normal more than ~10 degrees off.
+        bool tooCoarse = true;
+        if (found.size() > 1 && mag(est) != 0) {
+            tooCoarse = false;
+            for (const Vec3& n : found)
+                if (dot(est, n) <= scalar(0.98)) tooCoarse = true;
+        }
+        guess[i] = mag(est) != 0 && !tooCoarse ? est : lsGradient(c, alpha, alphaB);
+    }
+
+    std::fill(rdfNormal_.begin(), rdfNormal_.end(), Vec3{});
+    std::fill(rdfCentre_.begin(), rdfCentre_.end(), Vec3{});
+    std::vector<char> tooCoarse(sz(nCells), 0);
+    std::vector<scalar> normalRes(nI), avgAngle(nI);
+    for (label iter = 0; iter < controls_.rdfIterations; ++iter) {
+        for (std::size_t i = 0; i < nI; ++i) {
+            const label c = cells[i];
+            if (mag(guess[i]) == 0 || tooCoarse[sz(c)]) continue;
+            plicPlane(c, alpha[sz(c)], guess[i], rdfNormal_[sz(c)], rdfCentre_[sz(c)]);
+        }
+        constructRdf(next);
+        for (std::size_t i = 0; i < nI; ++i) guess[i] = lsGradient(cells[i], rdf_, rdfB_);
+        // Residuals: the change of each normal and the mean angle to the
+        // neighbouring normals (weighted by their areas).
+        for (std::size_t i = 0; i < nI; ++i) {
+            const label c = cells[i];
+            normalRes[i] = avgAngle[i] = 0;
+            if (mag(rdfNormal_[sz(c)]) == 0 || mag(guess[i]) == 0) continue;
+            const Vec3 cn = rdfNormal_[sz(c)] / mag(rdfNormal_[sz(c)]);
+            scalar avg = 0, w = 0;
+            for (label k = stencilOffsets_[sz(c)] + 1; k < stencilOffsets_[sz(c) + 1]; ++k) {
+                const label e = stencil_[sz(k)];
+                if (e >= nCells) continue;
+                const Vec3& ne = rdfNormal_[sz(e)];
+                const scalar m = mag(ne);
+                if (m == 0) continue;
+                const scalar cosA = std::min(scalar(1), std::max(scalar(-1), dot(cn, ne / m)));
+                avg += std::acos(cosA) * m;
+                w += m;
+            }
+            avgAngle[i] = w != 0 ? avg / w : scalar(0);
+            normalRes[i] = 1 - dot(cn, guess[i] / mag(guess[i]));
+        }
+        label count = 0;
+        scalar avgRes = 0, avgNormRes = 0;
+        for (std::size_t i = 0; i < nI; ++i) {
+            if (avgAngle[i] > scalar(0.26) && iter > 0) {  // 15 degrees
+                tooCoarse[sz(cells[i])] = 1;
+                continue;
+            }
+            avgRes += normalRes[i];
+            const scalar discreteError = scalar(0.01) * avgAngle[i] * avgAngle[i];
+            avgNormRes += discreteError != 0 ? normalRes[i] / std::max(discreteError, controls_.rdfTol)
+                                             : normalRes[i] / controls_.rdfTol;
+            ++count;
+        }
+        if (count == 0) {
+            count = 1;
+            avgRes = avgNormRes = 0;
+        }
+        const scalar n = static_cast<scalar>(count);
+        if (((avgNormRes / n < controls_.rdfRelTol || avgRes / n < controls_.rdfTol) && iter >= 1) ||
+            iter + 1 == controls_.rdfIterations)
+            break;
+    }
+}
+
 void IsoAdvection::limitFluxesV2412(std::vector<scalar>& alpha, const std::vector<scalar>& alphaOld,
                                     const std::vector<scalar>& Sp, const std::vector<scalar>& Su,
                                     const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf,
@@ -1523,8 +1737,9 @@ IsoAdvection::Stats IsoAdvection::advectV2412(std::vector<scalar>& alpha, const 
     const label nCells = mesh_.nCells;
     Stats stats;
     upwindVolumes(alpha, alphaB, phi, dt, dVf);
-    if (controls_.plicGradAlpha) {
+    if (controls_.plicGradAlpha || controls_.plicRDF) {
         cutter_->ap.resize(mesh_.points.size(), scalar(0));
+        if (controls_.plicRDF) reconstructPlicRdf(alpha, alphaB, U, dt);
     } else {
         cutter_->ap = interp_->pointValues(alpha, alphaB);
     }
