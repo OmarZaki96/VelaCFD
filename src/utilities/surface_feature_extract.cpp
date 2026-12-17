@@ -43,8 +43,7 @@
 //
 // Refused: options whose output has not been matched (geometric-only
 // tests, boxes, intersections, curvature/closeness/proximity, VTK output,
-// extraction from feature files), nonManifoldEdges no with an edge of more
-// than two faces, polygons, and trimFeatures cases whose result depends on
+// extraction from feature files), polygons, and trimFeatures cases whose result depends on
 // an unmatched rule.
 #include "vela/utilities/surface_feature_extract.hpp"
 
@@ -414,9 +413,67 @@ void processSurface(const Surface& surf, const Options& opt, const std::string& 
             continue;
         }
         if (fs.size() > 2) {
-            if (!opt.nonManifoldEdges)
+            // nonManifoldEdges no: surfaceFeatures::checkFlatRegionEdge
+            // (tol 1e-5) on an edge of an even number of faces: the face
+            // normals binned (|n.m| > 1 - tol; a third normal keeps the
+            // edge); one bin drops it; two bins keep it if two faces make
+            // the feature angle, or if a face of the second bin has no face
+            // of the first bin with the same region and the opposite
+            // direction along the edge; else it is dropped.
+            if (!opt.nonManifoldEdges && io::foundationDialect())
                 io::refuse(kTool,
                            name + ": nonManifoldEdges no with edges of more than two faces is not supported yet");
+            if (!opt.nonManifoldEdges && fs.size() % 2 == 0) {
+                std::vector<D3> normals;
+                std::vector<std::vector<std::size_t>> bins;
+                bool keep = false;
+                for (std::size_t k = 0; !keep && k < fs.size(); ++k) {
+                    const D3& nk = n[static_cast<std::size_t>(fs[k])];
+                    int at = -1;
+                    for (std::size_t b = 0; at < 0 && b < normals.size(); ++b)
+                        if (std::abs(dot(nk, normals[b])) > 1 - 1e-5) at = static_cast<int>(b);
+                    if (at >= 0) {
+                        bins[static_cast<std::size_t>(at)].push_back(k);
+                    } else if (normals.size() >= 2) {
+                        keep = true;
+                    } else {
+                        normals.push_back(nk);
+                        bins.push_back({k});
+                    }
+                }
+                if (!keep && bins.size() == 2) {
+                    if (opt.includedAngle >= 0) {
+                        const double minCos = std::cos((180.0 - opt.includedAngle) * kPi / 180.0);
+                        for (std::size_t i = 0; !keep && i < fs.size(); ++i)
+                            for (std::size_t j = i + 1; !keep && j < fs.size(); ++j)
+                                keep = std::abs(dot(n[static_cast<std::size_t>(fs[i])],
+                                                    n[static_cast<std::size_t>(fs[j])])) < minCos;
+                    }
+                    // labelledTri::edgeDirection times (region + 1).
+                    const auto regionAndNormal = [&](std::size_t k) {
+                        const auto f = static_cast<std::size_t>(fs[k]);
+                        const auto& tri = lf[f];
+                        const int sz = static_cast<int>(tri.size());
+                        int dir = 0;
+                        for (int q = 0; q < sz; ++q)
+                            if (tri[static_cast<std::size_t>(q)] == edges[e][0]) {
+                                if (tri[static_cast<std::size_t>((q + 1) % sz)] == edges[e][1]) dir = 1;
+                                if (tri[static_cast<std::size_t>((q + sz - 1) % sz)] == edges[e][1]) dir = -1;
+                            }
+                        if (dir == 0) throw std::runtime_error(name + ": edge not on its face");
+                        return dir * (reg[f] + 1);
+                    };
+                    std::vector<int> first;
+                    for (std::size_t k : bins[0]) first.push_back(regionAndNormal(k));
+                    for (std::size_t k : bins[1])
+                        if (!keep && std::find(first.begin(), first.end(), -regionAndNormal(k)) == first.end())
+                            keep = true;
+                }
+                if (!keep) {
+                    ++droppedBySubset;
+                    continue;
+                }
+            }
             region.push_back(ie);
             typ[e] = kMultiple;
             continue;
@@ -629,33 +686,43 @@ void processSurface(const Surface& surf, const Options& opt, const std::string& 
         ++R.nType[static_cast<std::size_t>(typ[static_cast<std::size_t>(e)])];
     }
 
-    // Faces of an edge, more than two in angular order about the edge.
+    // Faces of an edge, more than two in angular order about the edge
+    // (PatchTools::sortedEdgeFaces: each face's direction from the edge
+    // start to its vertex most normal to the edge, pseudoAngle from the
+    // first face's, stable sort).
     auto sortedEF = [&](int e) {
         const auto& fs = ef[static_cast<std::size_t>(e)];
         if (fs.size() <= 2) return fs;
         const auto& q = edges[static_cast<std::size_t>(e)];
         const D3 pa = P[static_cast<std::size_t>(q[0])];
-        const D3 ev = unitv(P[static_cast<std::size_t>(q[1])] - pa);
-        auto perp = [&](int f) {
-            D3 d = c[static_cast<std::size_t>(f)] - pa;
-            d = d - dot(d, ev) * ev;
-            return unitv(d);
-        };
-        const D3 r0 = perp(fs[0]);
-        std::vector<std::pair<double, int>> a;
-        for (int f : fs) {
-            if (f == fs[0]) {
-                a.push_back({-1.0, f});
-                continue;
+        const D3 e2 = unitv(P[static_cast<std::size_t>(q[1])] - pa);
+        auto maxDir = [&](int f) {
+            double maxAngle = 1e300;
+            D3 dir{1e300, 1e300, 1e300};
+            for (int v : lf[static_cast<std::size_t>(f)]) {
+                if (v == q[0]) continue;
+                const D3 d = unitv(P[static_cast<std::size_t>(v)] - pa);
+                const double angle = dot(e2, d);
+                if (std::abs(angle) < maxAngle) {
+                    maxAngle = angle;
+                    dir = d;
+                }
             }
-            const D3 r = perp(f);
-            double ang = std::atan2(dot(ev, cross(r0, r)), dot(r0, r));
-            if (ang < 0) ang += 2 * kPi;
-            a.push_back({ang, f});
+            return dir;
+        };
+        const D3 e0 = unitv(cross(e2, maxDir(fs[0])));
+        const D3 e1 = cross(e2, e0);
+        std::vector<double> ang(fs.size(), 0.0);
+        for (std::size_t i = 1; i < fs.size(); ++i) {
+            const D3 v = unitv(cross(e2, maxDir(fs[i])));
+            const double cs = dot(v, e0), sn = dot(v, e1);
+            ang[i] = sn < -1e-15 ? (3.0 + cs) * kPi / 2 : (1.0 - cs) * kPi / 2;
         }
-        std::sort(a.begin(), a.end());
+        std::vector<std::size_t> idx(fs.size());
+        for (std::size_t i = 0; i < idx.size(); ++i) idx[i] = i;
+        std::stable_sort(idx.begin(), idx.end(), [&](std::size_t x, std::size_t y) { return ang[x] < ang[y]; });
         std::vector<int> out;
-        for (const auto& x : a) out.push_back(x.second);
+        for (std::size_t i : idx) out.push_back(fs[i]);
         return out;
     };
 
@@ -850,6 +917,8 @@ void writeObjFiles(const fs::path& dir, const std::string& name, const Result& R
 }  // namespace
 
 int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
+    const auto cpu0 = std::clock();
+    const auto wall0 = std::chrono::steady_clock::now();
     std::string caseDir = ".";
     try {
         for (std::size_t i = 0; i < args.size(); ++i) {
@@ -1008,17 +1077,47 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
                           << fs::absolute(extDir / obj).lexically_normal().string() << "\"\n";
                 writeText(extDir / obj, s);
             }
-            if (opt.writeObj) writeObjFiles(extDir, name, R, fmt.precision);
+            if (opt.writeObj) {
+                writeObjFiles(extDir, name, R, fmt.precision);
+                // (extendedEdgeMesh::writeObj reports each file.)
+                {
+                    const std::string pre = fs::absolute(extDir / name).lexically_normal().string();
+                    auto count = [&](int t) { return std::count(R.edgeType.begin(), R.edgeType.end(), t); };
+                    std::cout << "\nWriting extendedEdgeMesh components to \"" << pre << "\"\n"
+                              << "Writing " << R.nConvex << " convex feature points to \"" << pre
+                              << "_convexFeaturePts.obj\"\n"
+                              << "Writing " << R.nConcave << " concave feature points to \"" << pre
+                              << "_concaveFeaturePts.obj\"\n"
+                              << "Writing " << R.nMixed << " mixed feature points to \"" << pre
+                              << "_mixedFeaturePts.obj\"\n"
+                              << "Writing " << R.nMixed << " mixed feature point structure to \"" << pre
+                              << "_mixedFeaturePtsStructure.obj\"\n"
+                              << "Writing " << count(0) << " external edges to \"" << pre << "_externalEdges.obj\"\n"
+                              << "Writing " << count(1) << " internal edges to \"" << pre << "_internalEdges.obj\"\n"
+                              << "Writing " << count(2) << " flat edges to \"" << pre << "_flatEdges.obj\"\n"
+                              << "Writing " << count(3) << " open edges to \"" << pre << "_openEdges.obj\"\n"
+                              << "Writing " << count(4) << " multiple edges to \"" << pre << "_multipleEdges.obj\"\n"
+                              << "Writing " << R.regionEdges.size() << " region edges to \"" << pre
+                              << "_regionEdges.obj\"\n"
+                              << "Writing " << R.edges.size() << " edge directions to \"" << pre
+                              << "_edgeDirections.obj\"\n";
+                }
+            }
             {
                 const std::string obj = name + ".eMesh";
                 std::string s = header("featureEdgeMesh", "constant/triSurface", obj, wo);
                 s += eMeshBody(R, fmt);
                 s += io::fileFooter();
                 const fs::path p = root / "constant" / "triSurface" / obj;
-                std::cout << "\nWriting featureEdgeMesh to \"" << fs::absolute(p).lexically_normal().string()
-                          << "\"\n\n";
+                std::cout << "\nWriting featureEdgeMesh to \"" << fs::absolute(p).lexically_normal().string() << "\"\n";
                 writeText(p, s);
             }
+        }
+        // (The run's times before End.)
+        {
+            const double cpu = static_cast<double>(std::clock() - cpu0) / CLOCKS_PER_SEC;
+            const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
+            std::cout << "ExecutionTime = " << cpu << " s  ClockTime = " << std::llround(wall) << " s\n\n";
         }
         std::cout << "End\n\n";
     } catch (const std::exception& e) {

@@ -3372,8 +3372,9 @@ extractFromSurface`, `includedAngle` (also in `extractFromSurfaceCoeffs`),
 
 Refused: other extraction methods, `geometricTestOnly yes`, `insideBox` and
 `outsideBox` subsets, intersections, `closeness`/`curvature`/
-`featureProximity`/`writeVTK`, `nonManifoldEdges no` on a surface with
-edges of more than two faces, polygon faces, binary STL facet attributes,
+`featureProximity`/`writeVTK`, `nonManifoldEdges no` on edges of more
+than two faces in Foundation cases (ESI cases keep OpenFOAM's flat-region
+test, matched on motorBike), polygon faces, binary STL facet attributes,
 `trimFeatures` together with a subset that removes edges, and trimming
 decisions on feature lines made only of sharp corners where OpenFOAM's
 rule is not known; options other than `-case`.

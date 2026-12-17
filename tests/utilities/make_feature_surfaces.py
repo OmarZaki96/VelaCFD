@@ -257,6 +257,24 @@ if not of13:
     p, t, g = fold([0.07, 0.2, 0.08], False)
     write_obj(os.path.join(ts, 'fold.obj'), p, t, g)
 
+if not of13:
+    # nonManifoldEdges no on edges of more than two faces: duplicated faces
+    # (one normal bin: dropped; flipped copies in the same region: dropped;
+    # copies in another region: kept), a fin across a plate (two bins at a
+    # feature angle: kept) and odd counts (kept).
+    nm = ['includedAngle 150;', 'subsetFeatures { nonManifoldEdges no; }'] + on
+    ts = case('nonmanifold', [(n, nm) for n in ('dupcube.obj', 'fin.obj', 'dupfold.obj', 'dupfold2.obj')],
+              prec=17)
+    p, t = cube()
+    write_obj(os.path.join(ts, 'dupcube.obj'), p, t + [(a, c, b) for (a, b, c) in t[2:4]] + [t[6]])
+    fp = [(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0), (1, 0, 0), (1, 2, 0), (1, 0, 1), (1, 2, 1), (1, 0, -1),
+          (1, 2, -1)]
+    ft = [(0, 4, 5), (0, 5, 3), (4, 1, 2), (4, 2, 5), (4, 5, 7), (4, 7, 6), (4, 9, 5), (4, 8, 9)]
+    write_obj(os.path.join(ts, 'fin.obj'), fp, ft, ['plate'] * 4 + ['fin'] * 4)
+    p, t, g = fold([10, 12], False)
+    write_obj(os.path.join(ts, 'dupfold.obj'), p, t + [(a, c, b) for (a, b, c) in t], g + g)
+    write_obj(os.path.join(ts, 'dupfold2.obj'), p, t + [(a, c, b) for (a, b, c) in t], g + ['q'] * len(t))
+
 if of13:
     angles = [1, 3, 5, 5.7, 5.73, 10, 20, 25, 29, 31, 35, 45]
     ts = case('folds', [
