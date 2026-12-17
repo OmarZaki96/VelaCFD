@@ -12,6 +12,9 @@
 # simpleFoam pitzDaily with a frozen RAS model (turbulence off), both
 # rhoPimpleFoam helmholtzResonance plenum models, simpleFoam
 # windAroundBuildings and motorBike (snappyHexMesh meshes, coarsened),
+# pimpleFoam ellipsekkLOmega (mirrored mesh, kkLOmega) and decayIsoTurb
+# (createBoxTurb start, energySpectrum), createZeroDirectory motorBike,
+# chtMultiRegionFoam snappyMultiRegionHeater (first step, aliasing emulated),
 # every scheme of the scalarTransportFoam divergenceExample, and the
 # damBreak fine-mesh variants (interFoam, multiphaseInterFoam,
 # multiphaseEulerFoam) and the interFoam sloshing tanks on moving meshes.
@@ -390,6 +393,112 @@ fd -entry writeFormat -set ascii "$c/system/controlDict"
 tight "$c" p Phi U k omega
 run "$c" potentialFoam -writephi
 cases+=("motorBike simpleFoam 3 U p phi k omega nut")
+
+# pimpleFoam ellipsekkLOmega (kkLOmega, 50000 cells) as its Allrun.pre
+# meshes it, 3 steps of 1e-3 s (the tutorial adjusts its step; fixed here).
+# Tight PCG/PBiCGStab instead of GAMG/smoothSolver. kl stays at its 1e-15
+# floor in this start-up, where its solve cannot converge relative to the
+# floor, so kl itself is not compared (nut, which takes it, is). The
+# tutorial's stray `inlet` entry on the U outlet (unread by v1912) is removed
+# for -strict.
+c="$WORK/ellipsekkLOmega"
+newCase "$TUT/incompressible/pimpleFoam/RAS/ellipsekkLOmega" "$c"
+run "$c" blockMesh
+run "$c" transformPoints -scale '(1.6666 1 1)'
+(cd "$c" && mirrorMesh -dict system/mirrorMeshDict.X -overwrite > log.mirrorMesh.X 2>&1 &&
+    mirrorMesh -dict system/mirrorMeshDict.Y -overwrite > log.mirrorMesh.Y 2>&1) ||
+    { echo "ellipsekkLOmega: mirrorMesh failed"; exit 1; }
+rm -rf "${c:?}/0" && cp -r "$c/0.orig" "$c/0"
+run "$c" topoSet
+run "$c" createPatch -overwrite
+sed -i '/^ *inlet  *uniform (0 0 0);/d' "$c/0/U"
+sed -i -e 's/solver  *GAMG;/solver PCG; preconditioner DIC;/' \
+    -e 's/solver  *smoothSolver;/solver PBiCGStab; preconditioner DILU;/' "$c/system/fvSolution"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+sed -i '/^functions/,$d' "$c/system/controlDict"
+times "$c" 0.003 1
+tight "$c" p pFinal '"(U|kl|kt|omega)"' '"(U|kl|kt|omega)Final"'
+cases+=("ellipsekkLOmega pimpleFoam 0.003 U p phi kt omega nut")
+
+# pimpleFoam decayIsoTurb (kEqn LES) from OpenFOAM's createBoxTurb on a
+# 32^3 box with 1000 modes (64^3, 5000 in the tutorial; serial rather than
+# the Allrun's decomposed createBoxTurb), 5 steps with the tutorial's
+# energySpectrum function object (compared too).
+c="$WORK/decayIsoTurb"
+newCase "$TUT/incompressible/pimpleFoam/LES/decayIsoTurb" "$c"
+rm -rf "${c:?}/0" && cp -r "$c/0.orig" "$c/0"
+sed -i -e 's/(64 64 64)/(32 32 32)/' -e 's/nModes      5000/nModes      1000/' "$c/constant/createBoxTurbDict"
+grep -q "(32 32 32)" "$c/constant/createBoxTurbDict" || { echo "decayIsoTurb: box size not found"; exit 1; }
+run "$c" createBoxTurb -createBlockMesh
+run "$c" createBoxTurb
+rm -f "$c/0/div(U)"
+times "$c" 0.005 1
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+tight "$c" p pFinal '"(U|k|nuTilda)"' '"(U|k|nuTilda)Final"'
+cases+=("decayIsoTurb pimpleFoam 0.005 U p phi k nut")
+postCheck[decayIsoTurb]=1
+
+# preProcessing/createZeroDirectory motorBike: the motorBike mesh as above,
+# 0/ from OpenFOAM's createZeroDirectory (caseProperties templates), then
+# the Allrun's potentialFoam -noFunctionObjects -writephi and simpleFoam with
+# the tutorial's `stopAt writeNow` (one iteration, written).
+c="$WORK/czdMotorBike"
+newCase "$TUT/preProcessing/createZeroDirectory/motorBike" "$c"
+cp "$TUT/resources/geometry/motorBike.obj.gz" "$c/constant/triSurface/"
+sed -i -e 's/level 6;/level 4;/' -e 's/level (5 6);/level (3 4);/' \
+    -e 's/levels ((1E15 4));/levels ((1E15 3));/' "$c/system/snappyHexMeshDict"
+fd -entry functions -remove "$c/system/controlDict" 2>/dev/null || true
+(cd "$c" && LD_PRELOAD="$PRELOAD" surfaceFeatureExtract > log.surfaceFeatureExtract 2>&1) \
+    || { echo "czdMotorBike: surfaceFeatureExtract failed"; exit 1; }
+run "$c" blockMesh
+(cd "$c" && LD_PRELOAD="$PRELOAD" snappyHexMesh -overwrite > log.snappyHexMesh 2>&1) \
+    || { echo "czdMotorBike: snappyHexMesh failed"; tail "$c/log.snappyHexMesh"; exit 1; }
+rm -rf "${c:?}/0"
+run "$c" createZeroDirectory
+times "$c" 3 1
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+tight "$c" p Phi U k omega
+run "$c" potentialFoam -noFunctionObjects -writephi
+grep -q "^stopAt *writeNow;" "$c/system/controlDict" || { echo "czdMotorBike: stopAt writeNow expected"; exit 1; }
+cases+=("czdMotorBike simpleFoam 1 U p phi k omega nut")
+
+# chtMultiRegionFoam snappyMultiRegionHeater, serial, as its Allrun meshes
+# it (snappyHexMesh, splitMeshRegions -cellZones, changeDictionary per
+# region; 9972 cells). On this mesh the Debian v1912 build's reconstruct
+# defect (3-D form) drives bottomAir unstable from the first step (v1912
+# aborts with a negative temperature in step 3; without the defect the
+# flow stays calm), so the gate compares the first step with Vela
+# emulating the defect, and checks that without it the step differs.
+c="$WORK/snappyMultiRegionHeater"
+newCase "$TUT/heatTransfer/chtMultiRegionFoam/snappyMultiRegionHeater" "$c"
+rm -rf "${c:?}/constant/polyMesh/sets"
+run "$c" blockMesh
+(cd "$c" && LD_PRELOAD="$PRELOAD" surfaceFeatureExtract > log.surfaceFeatureExtract 2>&1 &&
+    LD_PRELOAD="$PRELOAD" snappyHexMesh -overwrite > log.snappyHexMesh 2>&1) ||
+    { echo "snappyMultiRegionHeater: meshing failed"; exit 1; }
+rm -rf "${c:?}/0" && cp -r "$c/0.orig" "$c/0"
+(cd "$c" && LD_PRELOAD="$PRELOAD" splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1) ||
+    { echo "snappyMultiRegionHeater: splitMeshRegions failed"; exit 1; }
+for r in heater leftSolid rightSolid; do rm -f "$c/0/$r"/{nut,alphat,epsilon,k,U,p_rgh}; done
+for r in bottomAir topAir heater leftSolid rightSolid; do
+    (cd "$c" && LD_PRELOAD="$PRELOAD" changeDictionary -region "$r" > "log.changeDictionary.$r" 2>&1) ||
+        { echo "snappyMultiRegionHeater: changeDictionary $r failed"; exit 1; }
+    for k in $(foamDictionary -entry solvers -keywords "$c/system/$r/fvSolution"); do
+        case $k in *rho*) continue ;; esac
+        fd -entry "solvers/$k/tolerance" -set 1e-12 "$c/system/$r/fvSolution"
+        fd -entry "solvers/$k/relTol" -set 0 "$c/system/$r/fvSolution"
+        fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/$r/fvSolution"
+    done
+done
+times "$c" 0.0012 1
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+fd -entry writePrecision -set 12 "$c/system/controlDict"
+cases+=("snappyMultiRegionHeater chtMultiRegionFoam 0.0012 bottomAir/U bottomAir/p_rgh bottomAir/phi bottomAir/T topAir/U topAir/p_rgh topAir/phi heater/T leftSolid/T")
+velaEnv[snappyMultiRegionHeater]="VELA_EMULATE_V1912_ALIASING=3d"
+control[snappyMultiRegionHeater]="sed -i 's/mu              1.8e-05;/mu              1.8018e-05;/' constant/bottomAir/thermophysicalProperties"
+tolerance[snappyMultiRegionHeater]=1e-7
 
 # --- run and compare -----------------------------------------------------------
 fail=0
