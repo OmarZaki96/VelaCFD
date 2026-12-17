@@ -1,0 +1,247 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of interIsoFoam in the OpenFOAM v2412 dialect (the
+# geometricVoF library: `reconstructionScheme` isoAlpha, gradAlpha or
+# plicRDF, writeFields, the RDF field). OpenFOAM v1912, which CI installs,
+# has no reconstructionScheme, so the cases are compared with results that
+# OpenFOAM v2412's interIsoFoam computed for the same cases, stored in
+# tests/multiphase/data/interIsoV2412/<case> (17 digits).
+#
+# Cases (2-D, 1 x 1 m closed box, water nu 1e-6 rho 1000, air nu 1.48e-5
+# rho 1, sigma 0.07, g = -9.81 y, fixed time steps of 2e-4 s):
+#   isoSlosh    32 x 32 cells, a tilted water layer (plane through
+#               (0 0.35), normal (0.25 1)) and a drop of radius 0.12 at
+#               (0.6 0.7), isoAlpha with writeFields, 20 steps
+#   gradSlosh   the same with gradAlpha (PLIC), 20 steps
+#   rdfSlosh    the same with plicRDF and writeFields, 20 steps
+#   rdfDisc     40 x 40 cells, frozen uniform flow (-0.3 -0.2 0) carrying a
+#               disc of radius 0.25 at (0.12 0.2) out through the walls,
+#               plicRDF, 40 steps (RDF values on the boundary faces)
+# alpha.water, U, p_rgh, interfaceNormal/interfaceCentre and RDF must agree
+# within 1e-8 of their largest reference value; they agree to ~1e-12.
+# Must-fail controls: rdfSlosh with the water viscosity changed by 1%, and
+# rdfDisc with plicRDF limited to 1 iteration, must FAIL against the
+# references.
+#
+# MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
+#
+# Usage: tests/multiphase/inter_iso_v2412_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "inter_iso_v2412_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: inter_iso_v2412_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/interIsoV2412"
+FIELDS="$HERE/../solvers/compare_fields.py"
+TOL=${VELA_IIV_TOL:-1e-8}
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+
+header() {
+    printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
+}
+
+# makeCase dir kind(slosh|disc) reconstructionScheme writeFields endTime
+makeCase() {
+    local c=$1 kind=$2 scheme=$3 wf=$4 tEnd=$5
+    mkdir -p "$c/0" "$c/constant" "$c/system"
+    local n=32 frozen=no U0="(0 0 0)" Ubc="noSlip"
+    if [ "$kind" = disc ]; then n=40 frozen=yes U0="(-0.3 -0.2 0)" Ubc="zeroGradient"; fi
+    { header dictionary blockMeshDict
+      cat <<EOF
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.02) (1 0 0.02) (1 1 0.02) (0 1 0.02));
+blocks (hex (0 1 2 3 4 5 6 7) ($n $n 1) simpleGrading (1 1 1));
+patches (
+    wall walls ((3 7 6 2) (0 4 7 3) (2 6 5 1) (1 5 4 0))
+    empty frontAndBack ((0 3 2 1) (4 5 6 7))
+);
+EOF
+    } > "$c/system/blockMeshDict"
+    { header dictionary controlDict
+      cat <<EOF
+application interIsoFoam;
+startFrom latestTime; startTime 0; stopAt endTime; endTime $tEnd; deltaT 0.0002;
+writeControl timeStep; writeInterval 10; writeFormat ascii; writePrecision 17;
+timeFormat general; timePrecision 8; adjustTimeStep no; maxCo 1; maxAlphaCo 1;
+EOF
+    } > "$c/system/controlDict"
+    { header dictionary fvSchemes
+      cat <<'EOF'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes { div(rhoPhi,U) Gauss linearUpwind grad(U); div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<EOF
+solvers
+{
+    "alpha.water.*"
+    {
+        reconstructionScheme $scheme;
+        writeFields $wf;
+        isoFaceTol 1e-8;
+        surfCellTol 1e-8;
+        nAlphaBounds 3;
+        snapTol 1e-12;
+        clip true;
+        nAlphaSubCycles 1;
+        cAlpha 1;
+    }
+    "pcorr.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }
+    "p_rgh.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }
+    "U.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }
+}
+PIMPLE
+{
+    frozenFlow $frozen;
+    momentumPredictor yes;
+    nOuterCorrectors 1;
+    nCorrectors 3;
+    nNonOrthogonalCorrectors 0;
+    pRefCell 0;
+    pRefValue 0;
+}
+EOF
+    } > "$c/system/fvSolution"
+    if [ "$kind" = disc ]; then
+        { header dictionary setAlphaFieldDict
+          echo "field alpha.water; type cylinder; radius 0.25; direction (0 0 1); origin (0.12 0.2 0);"
+        } > "$c/system/setAlphaFieldDict"
+    else
+        { header dictionary setAlphaFieldDict
+          echo "field alpha.water; type plane; origin (0 0.35 0); direction (0.25 1 0);"
+        } > "$c/system/setAlphaFieldDict"
+        { header dictionary setAlphaFieldDict.drop
+          echo "field alpha.water; type cylinder; radius 0.12; direction (0 0 1); origin (0.6 0.7 0);"
+        } > "$c/system/setAlphaFieldDict.drop"
+    fi
+    { header volVectorField U
+      echo "dimensions [0 1 -1 0 0 0 0]; internalField uniform $U0;"
+      echo "boundaryField { walls { type $Ubc; } frontAndBack { type empty; } }"
+    } > "$c/0/U"
+    { header volScalarField alpha.water
+      echo "dimensions [0 0 0 0 0 0 0]; internalField uniform 0;"
+      echo "boundaryField { walls { type zeroGradient; } frontAndBack { type empty; } }"
+    } > "$c/0/alpha.water"
+    { header volScalarField p_rgh
+      echo "dimensions [1 -1 -2 0 0 0 0]; internalField uniform 0;"
+      echo "boundaryField { walls { type fixedFluxPressure; value uniform 0; } frontAndBack { type empty; } }"
+    } > "$c/0/p_rgh"
+    { header volScalarField p
+      echo "dimensions [1 -1 -2 0 0 0 0]; internalField uniform 0;"
+      echo "boundaryField { walls { type calculated; value uniform 0; } frontAndBack { type empty; } }"
+    } > "$c/0/p"
+    { header dictionary transportProperties
+      cat <<'EOF'
+phases (water air);
+water { transportModel Newtonian; nu 1e-06; rho 1000; }
+air { transportModel Newtonian; nu 1.48e-05; rho 1; }
+sigma 0.07;
+EOF
+    } > "$c/constant/transportProperties"
+    { header uniformDimensionedVectorField g
+      echo "dimensions [0 1 -2 0 0 0 0]; value (0 -9.81 0);"
+    } > "$c/constant/g"
+    { header dictionary turbulenceProperties
+      echo "simulationType laminar;"
+    } > "$c/constant/turbulenceProperties"
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+        "$BUILD/vela" setAlphaField > log.setAlphaField 2>&1 &&
+        { [ "$kind" = disc ] || { mv system/setAlphaFieldDict system/setAlphaFieldDict.layer &&
+            mv system/setAlphaFieldDict.drop system/setAlphaFieldDict &&
+            "$BUILD/vela" setAlphaField > log.setAlphaField.drop 2>&1; }; }) ||
+        { echo "$c: case generation failed"; exit 1; }
+}
+
+# name kind scheme writeFields endTime
+cases=(
+    "isoSlosh slosh isoAlpha true 0.004"
+    "gradSlosh slosh gradAlpha false 0.004"
+    "rdfSlosh slosh plicRDF true 0.004"
+    "rdfDisc disc plicRDF false 0.008"
+)
+for entry in "${cases[@]}"; do
+    read -r name kind scheme wf tEnd <<<"$entry"
+    rm -rf "${WORK:?}/$name"
+    makeCase "$WORK/$name" "$kind" "$scheme" "$wf" "$tEnd"
+done
+
+fieldsOf() {  # scheme writeFields
+    local f="alpha.water U p_rgh"
+    [ "$2" = true ] && f="$f interfaceNormal.water interfaceCentre.water"
+    [ "$1" = plicRDF ] && f="$f RDF"
+    echo "$f"
+}
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    command -v interIsoFoam >/dev/null || { echo "source OpenFOAM v2412 first"; exit 1; }
+    rm -rf "${REF:?}"
+    for entry in "${cases[@]}"; do
+        read -r name kind scheme wf tEnd <<<"$entry"
+        of="$WORK/${name}_v2412"
+        rm -rf "${of:?}"; cp -r "$WORK/$name" "$of"
+        (cd "$of" && interIsoFoam > log.interIsoFoam 2>&1)
+        mkdir -p "$REF/$name"
+        for f in $(fieldsOf "$scheme" "$wf"); do cp "$of/$tEnd/$f" "$REF/$name/"; done
+    done
+    echo "reference written to $REF ($WM_PROJECT_VERSION)"
+    exit 0
+fi
+
+fail=0
+vela() {  # case-dir
+    (cd "$1" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "$1: vela failed"; tail -20 "$1/log.vela"; return 1; }
+    grep -q "^VelaCFD .* vela (interIsoFoam)" "$1/log.vela" || { echo "$1: vela did not run interIsoFoam"; return 1; }
+}
+compare() {  # label time-dir ref-dir fields...
+    local label=$1 dir=$2 ref=$3
+    shift 3
+    echo "-- $label"
+    if python3 "$FIELDS" "$dir" "$ref" "$TOL" "$@"; then
+        echo "$label: PASS"
+    else
+        echo "$label: FAIL"; return 1
+    fi
+}
+
+for entry in "${cases[@]}"; do
+    read -r name kind scheme wf tEnd <<<"$entry"
+    vela "$WORK/$name" || { fail=1; continue; }
+    # shellcheck disable=SC2046
+    compare "$name" "$WORK/$name/$tEnd" "$REF/$name" $(fieldsOf "$scheme" "$wf") || fail=1
+done
+
+# must-fail controls: name sed-expression file label
+control() {
+    local name=$1 expr=$2 file=$3 label=$4 tEnd=$5 scheme=$6 wf=$7
+    local ctl=$WORK/${name}_control
+    rm -rf "${ctl:?}"; mkdir -p "$ctl"
+    cp -r "$WORK/$name/constant" "$WORK/$name/system" "$WORK/$name/0" "$ctl/"
+    cp "$ctl/$file" "$ctl/$file.orig"
+    sed -i "$expr" "$ctl/$file"
+    if cmp -s "$ctl/$file" "$ctl/$file.orig"; then
+        echo "must-fail control ($label): the perturbation did not apply"; fail=1; return
+    fi
+    rm -f "$ctl/$file.orig"
+    vela "$ctl" || { fail=1; return; }
+    # shellcheck disable=SC2046
+    if compare "control ($label)" "$ctl/$tEnd" "$REF/$name" $(fieldsOf "$scheme" "$wf") > "$ctl/compare.log" 2>&1; then
+        cat "$ctl/compare.log"; echo "must-fail control ($label) PASSED: the comparison cannot see it"; fail=1
+    else
+        echo "must-fail control ($label): FAIL as required"
+    fi
+}
+control rdfSlosh 's/nu 1e-06; rho 1000;/nu 1.01e-06; rho 1000;/' constant/transportProperties "water nu x 1.01" \
+    0.004 plicRDF true
+control rdfDisc 's/clip true;/clip true; iterations 1;/' system/fvSolution "plicRDF 1 iteration" 0.008 plicRDF false
+
+[ $fail = 0 ] && echo "interIsoFoam (v2412) validation: PASS" || { echo "interIsoFoam (v2412) validation: FAIL"; exit 1; }

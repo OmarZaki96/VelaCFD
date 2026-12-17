@@ -1302,7 +1302,7 @@ void IncompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) c
 
 void IncompressibleSolver::storeOldTimes() {
     U_->storeOldTime();
-    if (meshDynamic()) {
+    if (meshDynamic() || staticUf_) {
         if (nOldUf_ >= 1) UfOldOld_ = std::move(UfOld_);
         UfOld_ = Uf_.clone();
         nOldUf_ = std::min(nOldUf_ + 1, 2);
