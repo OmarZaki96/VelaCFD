@@ -443,11 +443,11 @@ script = "tests/solvers/tutorial_variants_validation.sh"
 estimate = 420
 
 [[gate]]
-name = "periodicHill"
-title = "v1912 periodicHill steadyState and transient (IDDES, DEShybrid) against OpenFOAM"
+name = "lesTutorials"
+title = "v1912 LES tutorials periodicHill and surfaceMountedCube (IDDES, DEShybrid) against OpenFOAM"
 shard = "solvers-1"
-script = "tests/solvers/periodic_hill_validation.sh"
-estimate = 60
+script = "tests/solvers/les_tutorials_validation.sh"
+estimate = 150
 
 [[gate]]
 name = "stressAnalysis"

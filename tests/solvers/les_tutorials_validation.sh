@@ -2,8 +2,10 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# Validation gate for the v1912 incompressible/pimpleFoam/LES/periodicHill
-# tutorials on a coarser mesh (40 x 32 x 16 blocks instead of 200 x 160 x 80):
+# Validation gate for v1912 incompressible/pimpleFoam/LES tutorials that use
+# SpalartAllmarasIDDES and the DEShybrid scheme, on coarser meshes.
+#
+# periodicHill (40 x 32 x 16 blocks instead of 200 x 160 x 80):
 #   steadyState  simpleFoam, Spalart-Allmaras RAS, meanVelocityForce on a
 #                topoSet cellZone, cyclic in x and z, 3 iterations;
 #   transient    pimpleFoam, SpalartAllmarasIDDES (IDDESDelta with hmax
@@ -16,17 +18,27 @@
 # transient also runs with CDES 0.02, where sigma varies between 0 and 1 and
 # the result differs by about 1e-2 from both pure schemes.
 #
-# The blockMeshDict computes its edges with #codeStream, which OpenFOAM
+# Its blockMeshDict computes the edges with #codeStream, which OpenFOAM
 # cannot compile here: Vela's blockMesh writes the mesh both codes use.
+#
+# surfaceMountedCube fullCase (19800 cells instead of 1.6M): OpenFOAM's
+# initChannel (boundaryFoam, 2000 iterations) writes the inlet boundaryData
+# as the Allrun does; then 5 pimpleFoam steps of the tutorial
+# (turbulentDFSEMInlet U, timeVaryingMappedFixedValue nuTilda, leastSquares
+# gradients, IDDES with DEShybrid). The tutorial's `nCOrrectors` typo
+# (v1912 ignores it, so nCorrectors is 1) is removed for -strict. The inlet
+# nuTilda starts from its `value` entry until the first update of its
+# boundary coefficients, which v1912 makes before grad(nuTilda) and the
+# diffusivity (the right-hand side of the equation is built first).
 # Linear solvers are tightened (1e-12, relTol 0); each comparison has a
 # must-fail control (viscosity x 1.001).
 #
-# Usage: source <OpenFOAM>/etc/bashrc; tests/solvers/periodic_hill_validation.sh <build-dir> [work-dir]
+# Usage: source <OpenFOAM>/etc/bashrc; tests/solvers/les_tutorials_validation.sh <build-dir> [work-dir]
 
 set -eo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-BUILD=$(cd "${1:?usage: periodic_hill_validation.sh <build-dir> [work-dir]}" && pwd)
+BUILD=$(cd "${1:?usage: les_tutorials_validation.sh <build-dir> [work-dir]}" && pwd)
 WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
@@ -40,6 +52,19 @@ done
 [ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
 PH="$TUT/incompressible/pimpleFoam/LES/periodicHill"
 echo "== OpenFOAM: $(command -v pimpleFoam), tutorials: $TUT, work dir: $WORK"
+
+# Ubuntu's OpenFOAM v1912 aborts in functionObjectList::read() on its SHA1
+# stream: initChannel's surfaces function object needs a library returning
+# a fixed digest.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
 
 fd() { foamDictionary "$@" >/dev/null; }
 tight() {  # case: every solver dictionary
@@ -137,5 +162,28 @@ compareCase transient pimpleFoam 3.0005 U p phi nuTilda nut
 transient transientBlended 0.02
 compareCase transientBlended pimpleFoam 3.0005 U p phi nuTilda nut
 
-if [ $fail -ne 0 ]; then echo "periodicHill validation: FAILED"; exit 1; fi
-echo "periodicHill validation: all cases match OpenFOAM"
+# --- surfaceMountedCube --------------------------------------------------------
+SMC="$TUT/incompressible/pimpleFoam/LES/surfaceMountedCube"
+ch="$WORK/initChannel"
+newCase "$SMC/initChannel" "$ch"
+(cd "$ch" && blockMesh > log.blockMesh 2>&1 && LD_PRELOAD="$PRELOAD" boundaryFoam > log.boundaryFoam 2>&1) ||
+    { echo "initChannel failed"; tail "$ch/log.boundaryFoam"; exit 1; }
+c="$WORK/surfaceMountedCube"
+newCase "$SMC/fullCase" "$c"
+d="$ch/postProcessing/surfaces/inlet"
+tc=$(foamListTimes -case "$ch" -latestTime)
+mkdir -p "$c/constant/boundaryData/inlet/0"
+cp "$d/points" "$c/constant/boundaryData/inlet/"
+for f in turbulenceProperties:R turbulenceProperties:L turbulenceProperties:nuTilda U; do
+    cp "$d/$tc/$f" "$c/constant/boundaryData/inlet/0/${f#turbulenceProperties:}"
+done
+sed -i -e 's/^nx1 .*/nx1         10;/' -e 's/^nx2 .*/nx2         10;/' -e 's/^nx3 .*/nx3         20;/' \
+    -e 's/^ny1 .*/ny1         8;/' -e 's/^nz2 .*/nz2         10;/' "$c/system/blockMeshDict"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "surfaceMountedCube: blockMesh failed"; exit 1; }
+grep -q nCOrrectors "$c/system/fvSolution" && sed -i '/nCOrrectors/d' "$c/system/fvSolution"
+times "$c" 0 0.01
+tight "$c"
+compareCase surfaceMountedCube pimpleFoam 0.01 U p phi nuTilda nut
+
+if [ $fail -ne 0 ]; then echo "LES tutorials validation: FAILED"; exit 1; fi
+echo "LES tutorials validation: all cases match OpenFOAM"
