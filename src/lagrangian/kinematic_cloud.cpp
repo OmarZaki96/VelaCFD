@@ -16,6 +16,7 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
@@ -7854,10 +7855,6 @@ void KinematicCloud::readFacePostProcessing(const std::string& name, const io::D
     if (f.surfaceFormat != "none" && f.surfaceFormat != "vtk")
         refuse("cloudFunctions", "cloud " + name_ + ": " + name + ": surfaceFormat " + f.surfaceFormat +
                                      " is not supported yet (vtk, none)");
-    if (f.surfaceFormat != "none" && parallel::active())
-        refuse("parallel", "cloud " + name_ + ": " + name + ": facePostProcessing surfaces (surfaceFormat " +
-                               f.surfaceFormat +
-                               ") in decomposed (-parallel) runs are not supported yet (surfaceFormat none)");
     if (const io::Dictionary* fo = fd.findDict("formatOptions"))
         if (const io::Dictionary* v = fo->findDict("vtk")) {
             f.ascii = v->getOrDefault<std::string>("format", "binary") == "ascii";
@@ -8005,6 +8002,64 @@ void writeSurfaceVtp(const std::string& path, const std::string& comment, const 
         os << "        </DataArray>\n";
     }
     os << "      </CellData>\n    </Piece>\n  </PolyData>\n</VTKFile>\n";
+}
+
+// FacePostProcessing::write in a decomposed run: the zone surface merged on
+// the master (globalMeshData::mergePoints of the zone patch). Each processor
+// contributes its zone points in local order; copies of one point on several
+// processors (bit-identical coordinates) become one point, kept by the copy
+// with the lowest (processor, local point) label. The points are numbered
+// processor by processor in local order, skipping the non-kept copies, and
+// the faces and per-face values follow in processor order.
+struct MergedZone {
+    std::vector<Vec3> points;
+    std::vector<label> conn, offsets;
+    std::vector<double> massTotal, massFlowRate;
+};
+
+MergedZone mergeZoneAcrossProcessors(const FacePostProcessingFn::Zone& z) {
+    std::vector<double> xyz;
+    xyz.reserve(3 * z.points.size());
+    for (const Vec3& p : z.points) {
+        xyz.push_back(double(p.x));
+        xyz.push_back(double(p.y));
+        xyz.push_back(double(p.z));
+    }
+    std::vector<int> nPts, nFaces;
+    const std::vector<double> allXyz = parallel::allGathervOf(xyz, &nPts);
+    const std::vector<label> allConn = parallel::allGathervOf(z.conn);
+    const std::vector<label> allOffsets = parallel::allGathervOf(z.offsets, &nFaces);
+    MergedZone m;
+    m.massTotal = parallel::allGathervOf(z.massTotal);
+    m.massFlowRate = parallel::allGathervOf(z.massFlowRate);
+    if (!parallel::master()) return m;
+    const std::size_t nAll = allXyz.size() / 3;
+    // Keeper of each point: the first copy in (processor, local) order.
+    std::map<std::array<double, 3>, std::size_t> first;
+    std::vector<std::size_t> keeper(nAll);
+    for (std::size_t g = 0; g < nAll; ++g) {
+        const std::array<double, 3> key{allXyz[3 * g], allXyz[3 * g + 1], allXyz[3 * g + 2]};
+        keeper[g] = first.emplace(key, g).first->second;
+    }
+    std::vector<label> compact(nAll, -1);
+    for (std::size_t g = 0; g < nAll; ++g)
+        if (keeper[g] == g) {
+            compact[g] = static_cast<label>(m.points.size());
+            m.points.push_back(Vec3{scalar(allXyz[3 * g]), scalar(allXyz[3 * g + 1]), scalar(allXyz[3 * g + 2])});
+        }
+    std::size_t pointOffset = 0, faceAt = 0, connAt = 0;
+    for (std::size_t r = 0; r < nFaces.size(); ++r) {
+        label start = 0;
+        for (int f = 0; f < nFaces[r]; ++f, ++faceAt) {
+            const label end = allOffsets[faceAt];
+            for (label q = start; q < end; ++q, ++connAt)
+                m.conn.push_back(compact[keeper[pointOffset + static_cast<std::size_t>(allConn[connAt])]]);
+            m.offsets.push_back(static_cast<label>(m.conn.size()));
+            start = end;
+        }
+        pointOffset += static_cast<std::size_t>(nPts[r]) / 3;
+    }
+    return m;
 }
 
 }  // namespace
@@ -8463,9 +8518,19 @@ void KinematicCloud::writeFaceFns(double time) {
         if (f.surfaceFormat == "vtk") {
             const std::string dir = case_.dir() + "/postProcessing/lagrangian/" + name_ + "/" + f.name + "/" + tn;
             std::filesystem::create_directories(dir);
-            for (auto& z : f.zones)
-                writeSurfaceVtp(dir + "/" + z.name + ".vtp", z.name, z.points, z.conn, z.offsets,
-                                {{"massTotal", &z.massTotal}, {"massFlowRate", &z.massFlowRate}}, f.ascii, f.precision);
+            for (auto& z : f.zones) {
+                if (!parallel::active()) {
+                    writeSurfaceVtp(dir + "/" + z.name + ".vtp", z.name, z.points, z.conn, z.offsets,
+                                    {{"massTotal", &z.massTotal}, {"massFlowRate", &z.massFlowRate}}, f.ascii,
+                                    f.precision);
+                    continue;
+                }
+                MergedZone m = mergeZoneAcrossProcessors(z);
+                if (parallel::master())
+                    writeSurfaceVtp(dir + "/" + z.name + ".vtp", z.name, m.points, m.conn, m.offsets,
+                                    {{"massTotal", &m.massTotal}, {"massFlowRate", &m.massFlowRate}}, f.ascii,
+                                    f.precision);
+            }
         }
         if (f.resetOnWrite) {
             for (auto& z : f.zones) std::fill(z.massFlowRate.begin(), z.massFlowRate.end(), 0.0);
