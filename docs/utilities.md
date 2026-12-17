@@ -920,13 +920,20 @@ coordinate system at the circumcentre), reversed curved edges divided with
 the inverse grading, the end points of straight edges taken as they are,
 and points written with at least 10 digits. The grading may follow any
 keyword (`grading`, `simpleGrading`, `edgeGrading`) or none, with 1, 3 or
-12 entries. Without that banner, the v1912 forms apply (the origin form is
-read the same way).
+12 entries. Cell counts and other integers may be integral floating-point
+values (within 1e-4, as `#eval round(...)` gives), a patch face may be
+named `(<block> <face>)` by its block and hex face index, and the
+optional `prescale`, `transform` (a cartesian system with an `origin` and
+an `axisAngle` rotation; other rotations are refused) and `scale` are
+applied to the points in v2412's order. Without that banner, the v1912
+forms apply (the origin form is read the same way).
 
 Validation: `tests/utilities/block_mesh2412_validation.sh` (gate
 `blockMesh2412`) compares every polyMesh file with stored v2412 output for
-two synthetic cases (all arc forms and gradings in binary, and an ASCII
-wedge built from `#eval` values). The arc-origin tutorials that run here
+three synthetic cases (all arc forms and gradings in binary, an ASCII
+wedge built from `#eval` values, and a transformed two-block case with
+`(block face)` patch faces). The angledDuct tutorials and the
+moveDynamicMesh badMove and faceZoneBlock meshes are identical too. The arc-origin tutorials that run here
 (cylinder, mixer, rotatingCylinders, offsetCylinder, plateHole,
 chargedWire, oscillatingCylinder, squareBend and squareBendLiq,
 pipeCyclic, the two cylinder cases of reactingParcelFoam and

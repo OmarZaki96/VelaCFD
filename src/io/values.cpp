@@ -102,6 +102,11 @@ void readValue(TokenStream& ts, std::int64_t& v) {
         v = static_cast<std::int64_t>(t.scalarValue);
         return;
     }
+    // v2412 also accepts values within 1e-4 of an integer (rounded).
+    if (t.isScalar() && esiVersion() >= 2412 && std::abs(t.scalarValue - std::round(t.scalarValue)) <= 1e-4) {
+        v = static_cast<std::int64_t>(std::round(t.scalarValue));
+        return;
+    }
     ts.error("expected an integer, found '" + t.toString() + "'");
 }
 

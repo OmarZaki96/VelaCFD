@@ -11,6 +11,9 @@ bisector that the arc's centre moves from), the three-point form, a
 "${FLAG:-true}". Written in binary (the points' exact bits).
 "wedge": ASCII at writePrecision 6, vertices from nested #eval, a graded
 wedge with arcs merged by points.
+"transform": binary, two blocks whose cell counts come from #eval round(),
+patch faces named by (block face) pairs and by vertices, `prescale`,
+a `transform` with an origin and an axisAngle rotation, and `scale`.
 
 Usage: make_block_mesh2412_cases.py <out> [vertex shift]
 """
@@ -188,7 +191,70 @@ boundary
 mergeType points;
 """
 
-CASES = {"arcs": (CONTROL, ARCS), "wedge": (CONTROL.replace("binary;", "ascii;"), WEDGE)}
+TRANSFORM = HEADER % "blockMeshDict" + """prescale 2;
+scale   0.001;
+
+transform
+{
+    origin (10 -5 3);
+    rotation axisAngle;
+    axis   (1 1 1);
+    angle  30;
+}
+
+len     70;
+cellWidth 5;
+nLen    #eval #{ round($len / $cellWidth) #};
+nHigh   #eval #{ round(0.3 * $len / $cellWidth) #};
+
+vertices
+(
+    (0 0 0) (70 0 0) (70 20 0) (0 20 0)
+    (0 0 10) (70 0 10) (70 20 10) (0 20 10)
+    (100 0 0) (100 20 0) (100 0 10) (100 20 10)
+);
+
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) ($nLen $nHigh 3) simpleGrading (1 1.2 1)
+    hex (1 8 9 2 5 10 11 6) (5 $nHigh 3) simpleGrading (1 1.2 1)
+);
+
+edges
+(
+);
+
+boundary
+(
+    inlet
+    {
+        type patch;
+        faces ( (0 0) );
+    }
+    outlet
+    {
+        type patch;
+        faces ( (1 1) );
+    }
+    lower
+    {
+        type wall;
+        faces ( (0 2) (1 8 10 5) );
+    }
+);
+
+defaultPatch
+{
+    type wall;
+    name walls;
+}
+"""
+
+CASES = {
+    "arcs": (CONTROL, ARCS),
+    "wedge": (CONTROL.replace("binary;", "ascii;"), WEDGE),
+    "transform": (CONTROL, TRANSFORM),
+}
 
 
 def main():

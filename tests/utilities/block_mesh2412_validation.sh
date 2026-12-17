@@ -10,7 +10,9 @@
 # three-point arc, the `grading` keyword with 1 and 3 entries, "-$var",
 # "${{ expr }}", #eval, #if / #elif / #else, "${FLAG:-true}", and an ASCII
 # wedge whose points v2412 writes with at least 10 digits from #eval
-# values expanded at 16.
+# values expanded at 16; and a "transform" case (prescale, an axisAngle
+# transform with an origin, scale, #eval cell counts and (block face)
+# patch faces).
 #
 # Every polyMesh file from its FoamFile line on must be identical (binary
 # points to the bit). The log is not compared (Vela prints v1912's).
@@ -30,7 +32,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/blockMesh2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="arcs wedge"
+CASES="arcs wedge transform"
 FILES="points faces owner neighbour boundary"
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_block_mesh2412_cases.py" "$WORK/cases"

@@ -94,8 +94,14 @@ struct Cursor {
     }
     long long label() {
         const io::Token& x = next();
-        if (!x.isLabel()) throw std::runtime_error(where + ": expected an integer, found '" + x.toString() + "'");
-        return x.labelValue;
+        if (x.isLabel()) return x.labelValue;
+        // v2412 reads an integral floating-point value (within 1e-4, rounded)
+        // where a label is expected, e.g. from #eval round(...).
+        if (x.isScalar() && io::esiVersion() >= 2412) {
+            const double r = std::round(x.scalarValue);
+            if (std::abs(x.scalarValue - r) <= 1e-4) return static_cast<long long>(r);
+        }
+        throw std::runtime_error(where + ": expected an integer, found '" + x.toString() + "'");
     }
     std::string word() {
         const io::Token& x = next();
@@ -1095,6 +1101,79 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             scale = dict.get<double>("convertToMeters");
         if (!geometry.empty() && scale != 1)
             io::refuse("blockMesh", "projection onto geometry with scale != 1 is not supported yet");
+        // v2412 point transforms, applied to the final points in OpenFOAM's
+        // order: prescale, rotate (R p), translate (origin), scale.
+        double prescale = 1;
+        std::array<double, 9> xR{1, 0, 0, 0, 1, 0, 0, 0, 1};
+        Vec3 xOrigin{0, 0, 0};
+        bool xRotate = false, xTranslate = false;
+        if (g_esi2412) {
+            if (dict.found("prescale")) prescale = dict.get<double>("prescale");
+            if (dict.found("transform")) {
+                if (!dict.isDict("transform")) io::refuse("blockMesh", "'transform' must be a dictionary");
+                const io::Dictionary& td = dict.subDict("transform");
+                const std::string ttype = td.getOrDefault<std::string>("type", "cartesian");
+                if (ttype != "cartesian" && ttype != "coordinateSystem")
+                    io::refuse("blockMesh", "transform type '" + ttype + "' is not supported yet");
+                if (td.found("origin")) {
+                    const auto o = td.get<std::vector<double>>("origin");
+                    if (o.size() != 3) throw std::runtime_error(dictPath + "/transform/origin: expected a vector");
+                    xOrigin = Vec3{o[0], o[1], o[2]};
+                }
+                const io::Dictionary* rd = nullptr;
+                std::string rtype;
+                if (td.isDict("rotation")) {
+                    rd = &td.subDict("rotation");
+                    rtype = rd->get<std::string>("type");
+                } else if (td.found("rotation")) {
+                    rd = &td;
+                    rtype = td.get<std::string>("rotation");
+                } else if (td.found("coordinateRotation") || td.found("e1") || td.found("e2") || td.found("e3")) {
+                    io::refuse("blockMesh", "transform rotations other than axisAngle are not supported yet");
+                }
+                if (rd) {
+                    if (rtype == "axisAngle") {
+                        const auto ax = rd->get<std::vector<double>>("axis");
+                        if (ax.size() != 3) throw std::runtime_error(dictPath + "/transform/axis: expected a vector");
+                        double ang = rd->get<double>("angle");
+                        const bool degrees = rd->getOrDefault<bool>("degrees", true);
+                        const double m = std::sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+                        if (std::abs(ang) >= 1e-300 && m >= 1e-15) {
+                            if (degrees) ang = ang * (3.14159265358979323846 / 180.0);
+                            const double h = 0.5 * ang, sh = std::sin(h);
+                            const double w = std::cos(h), x = sh * (ax[0] / m), y = sh * (ax[1] / m),
+                                         z = sh * (ax[2] / m);
+                            const double w2 = w * w, x2 = x * x, y2 = y * y, z2 = z * z;
+                            const double txy = 2 * x * y, twz = 2 * w * z, txz = 2 * x * z, twy = 2 * w * y,
+                                         tyz = 2 * y * z, twx = 2 * w * x;
+                            xR = {w2 + x2 - y2 - z2, txy - twz, txz + twy, txy + twz,        w2 - x2 + y2 - z2,
+                                  tyz - twx,         txz - twy, tyz + twx, w2 - x2 - y2 + z2};
+                        }
+                    } else if (rtype != "none" && rtype != "identity") {
+                        io::refuse("blockMesh", "transform rotation '" + rtype + "' is not supported yet");
+                    }
+                }
+                // OpenFOAM tests the rotation against identity at ROOTVSMALL.
+                const std::array<double, 9> I{1, 0, 0, 0, 1, 0, 0, 0, 1};
+                for (int q = 0; q < 9; ++q)
+                    if (std::abs(xR[static_cast<std::size_t>(q)] - I[static_cast<std::size_t>(q)]) > 1e-18)
+                        xRotate = true;
+                xTranslate = xOrigin.x * xOrigin.x + xOrigin.y * xOrigin.y + xOrigin.z * xOrigin.z > 1e-18;
+            }
+            if ((xRotate || xTranslate || prescale != 1) && !geometry.empty())
+                io::refuse("blockMesh", "projection onto geometry with a point transform is not supported yet");
+        }
+        auto finalPoint = [&](Vec3 p) {
+            if (prescale != 1) p = prescale * p;
+            if (xRotate) {
+                const Vec3 r{xR[0] * p.x + xR[1] * p.y + xR[2] * p.z, xR[3] * p.x + xR[4] * p.y + xR[5] * p.z,
+                             xR[6] * p.x + xR[7] * p.y + xR[8] * p.z};
+                p = xTranslate ? Vec3{r.x + xOrigin.x, r.y + xOrigin.y, r.z + xOrigin.z} : r;
+            } else if (xTranslate) {
+                p = Vec3{p.x + xOrigin.x, p.y + xOrigin.y, p.z + xOrigin.z};
+            }
+            return scale * p;
+        };
 
         // Vertices.
         std::vector<Vec3> verts;
@@ -1265,9 +1344,27 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             c.open();
             while (!c.closeIf()) {
                 c.open();
+                std::vector<long long> in;
+                while (!c.closeIf()) in.push_back(c.label());
                 std::array<label, 4> f{};
-                for (int k = 0; k < 4; ++k) f[static_cast<std::size_t>(k)] = checkVertex(c.label(), c.where);
-                c.expect(')');
+                if (in.size() == 2 && g_esi2412) {
+                    // v2412: (<block> <face>) names a face of a block's hex.
+                    const long long bi = in[0], fi = in[1];
+                    if (bi < 0 || bi >= static_cast<long long>(blocks.size()))
+                        throw std::runtime_error(c.where + ": block index " + std::to_string(bi) + " out of range");
+                    if (fi < 0 || fi >= 6)
+                        throw std::runtime_error(c.where + ": block face index " + std::to_string(fi) +
+                                                 " out of range");
+                    for (int k = 0; k < 4; ++k)
+                        f[static_cast<std::size_t>(k)] =
+                            blocks[static_cast<std::size_t>(bi)].v[static_cast<std::size_t>(kFace[fi][k])];
+                } else {
+                    if (in.size() != 4)
+                        throw std::runtime_error(c.where + ": expected a face of 4 vertices, found " +
+                                                 std::to_string(in.size()));
+                    for (int k = 0; k < 4; ++k)
+                        f[static_cast<std::size_t>(k)] = checkVertex(in[static_cast<std::size_t>(k)], c.where);
+                }
                 p.faces.push_back(f);
             }
         };
@@ -1612,7 +1709,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         for (const Block& b : blocks)
             for (label q = 0; q < b.nPoints(); ++q)
                 mesh.points[static_cast<std::size_t>(globalPoint[static_cast<std::size_t>(b.pointOffset + q)])] =
-                    scale * b.points[static_cast<std::size_t>(q)];
+                    finalPoint(b.points[static_cast<std::size_t>(q)]);
         mesh.nCells = nCells;
 
         // Cells and their faces.
