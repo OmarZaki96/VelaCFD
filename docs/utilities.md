@@ -420,6 +420,16 @@ than one cloud, binary or compact cloud files, and processors that get no
 particles. Cyclic AMI/ACMI patches are refused (v2412 logs their AMI
 coverage while reading the mesh). On v1912 cases clouds are refused instead
 of being skipped.
+A finite-area mesh (`constant/finite-area/faMesh`) is split with the
+volume mesh as v2412's faMeshDecomposition splits it (each area face with
+its volume face; the processor's internal edges, then each patch's, then
+the edges shared with each other processor), with its log, processor
+`faBoundary`/`faceLabels` and addressing files, and the area fields of
+the time (`fixedValue`, `calculated`, `zeroGradient`, `slip`,
+`inletOutlet`, `symmetry`, `empty` conditions; processor patches take the
+face across). `-no-finite-area` skips it. Refused: edge fields, other
+area patch types, finite-area meshes of a region, and finite-area meshes in
+v1912 cases.
 The `constraints` dictionary is followed for `preservePatches` (cyclic
 patches), `preserveFaceZones` and `refinementHistory` (no history file):
 the constrained cells are grouped and the groups split by the weighted

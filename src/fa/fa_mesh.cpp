@@ -509,6 +509,9 @@ void writeFaMeshFiles(const std::string& faMeshDir, const std::vector<label>& fa
             appendLabels(fb, p.edgeLabels);
         fb += ";\n";
         if (!v2412) fb += "        ngbPolyPatchIndex " + std::to_string(p.ngbPolyPatchIndex) + ";\n";
+        if (p.processor())
+            fb += "        myProcNo        " + std::to_string(p.myProcNo) + ";\n        neighbProcNo    " +
+                  std::to_string(p.neighbProcNo) + ";\n";
         fb += "    }\n";
     }
     fb += ")\n\n// ************************************************************************* //\n";

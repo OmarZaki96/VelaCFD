@@ -11,20 +11,25 @@
 // <time>/uniform/ is copied.
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <unordered_map>
 
 #include "decomposition.hpp"
 #include "field_files.hpp"
 #include "par_hooks.hpp"
 #include "poly_faces.hpp"
+#include "primitive_patch.hpp"
+#include "vela/fa/fa_mesh.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
@@ -311,6 +316,8 @@ struct Args {
     bool regionOption = false, allRegions = false, regionPass = false;
     // OpenFOAM v2412 -allRegions: also link <time>/uniform (first region).
     bool rootUniform = false;
+    // OpenFOAM v2412 -no-finite-area.
+    bool noFiniteArea = false;
 };
 
 bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, bool decompose) {
@@ -367,6 +374,8 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
             a.constant = true;
         else if (s == "-fields" && decompose && io::foundationDialect())
             a.fieldsOnly = true;
+        else if (s == "-no-finite-area" && decompose && !io::foundationDialect() && io::esiVersion() >= 2412)
+            a.noFiniteArea = true;
         else if ((s == "-noSets" || (s == "-no-sets" && io::esiVersion() >= 2412)) && decompose)
             a.noSets = true;
         else if (s == "-newTimes" && !decompose)
@@ -1109,6 +1118,390 @@ void decomposeCloud2412(const fs::path& cloudDir, const std::string& cloud, cons
     }
 }
 
+// v2412 decomposePar's finite-area mesh and fields (faMeshDecomposition,
+// faFieldDecomposer), at every decomposed time: an area face goes with the
+// processor of its volume face; each processor's area mesh is the
+// primitive patch of its faces, its edges the processor's internal edges,
+// then each original patch's edges (by the face next to them), then the
+// edges shared with each other processor (in the order of the complete
+// mesh's internal edges, processors in order of first meeting).
+void decomposeFaMesh2412(const fs::path& root, const PolyMesh& mesh, const std::vector<ProcMesh>& procs,
+                         const std::string& t, bool doFields, const io::WriteOptions& opts, int logPrecision,
+                         const std::function<void()>& procTime, const char* tool) {
+    const fs::path faDir = root / "constant" / "finite-area" / "faMesh";
+    const std::vector<label> faceLabels = fa::readFaceLabels((faDir / "faceLabels").string());
+    const std::vector<fa::FaPatch> gPatches = fa::readFaBoundary((faDir / "faBoundary").string());
+    const int nProcs = static_cast<int>(procs.size());
+    const auto nF = faceLabels.size();
+    for (const fa::FaPatch& p : gPatches)
+        if (p.type != "patch" && p.type != "empty" && p.type != "symmetry")
+            io::refuse(tool, "finite-area patch " + p.name + " of type " + p.type);
+    std::vector<std::vector<label>> gFaces;
+    gFaces.reserve(nF);
+    for (label f : faceLabels) {
+        if (f < mesh.nInternalFaces() || f >= mesh.nFaces())
+            throw std::runtime_error((faDir / "faceLabels").string() + ": face " + std::to_string(f) +
+                                     " is not a boundary face");
+        gFaces.emplace_back(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
+    }
+    const PrimitivePatch gpp(gFaces);
+    for (const auto& ef : gpp.edgeFaces)
+        if (ef.size() > 2) io::refuse(tool, "finite-area edges shared by more than two faces");
+    // The area mesh's edges: internal, then each patch's.
+    const label nInt = gpp.nInternalEdges;
+    std::vector<label> gEdgePP;
+    for (label e = 0; e < nInt; ++e) gEdgePP.push_back(e);
+    std::vector<label> gStart;
+    for (const fa::FaPatch& p : gPatches) {
+        gStart.push_back(static_cast<label>(gEdgePP.size()));
+        gEdgePP.insert(gEdgePP.end(), p.edgeLabels.begin(), p.edgeLabels.end());
+    }
+    if (gEdgePP.size() != gpp.edges.size())
+        throw std::runtime_error((faDir / "faBoundary").string() + ": the patches do not hold every boundary edge");
+    const auto nE = gEdgePP.size();
+    auto key = [](label a, label b) {
+        if (a > b) std::swap(a, b);
+        return (static_cast<std::uint64_t>(a) << 32) | static_cast<std::uint64_t>(static_cast<std::uint32_t>(b));
+    };
+    std::unordered_map<std::uint64_t, label> edgeIndex;
+    std::vector<label> eOwn(nE), eNbr(nE, -1);
+    for (std::size_t ge = 0; ge < nE; ++ge) {
+        const auto pe = static_cast<std::size_t>(gEdgePP[ge]);
+        const auto& ed = gpp.edges[pe];
+        edgeIndex.emplace(
+            key(gpp.meshPoints[static_cast<std::size_t>(ed[0])], gpp.meshPoints[static_cast<std::size_t>(ed[1])]),
+            static_cast<label>(ge));
+        eOwn[ge] = gpp.edgeFaces[pe][0];
+        if (gpp.edgeFaces[pe].size() > 1) eNbr[ge] = gpp.edgeFaces[pe][1];
+    }
+    std::unordered_map<label, label> gLocalPoint;
+    for (std::size_t i = 0; i < gpp.meshPoints.size(); ++i) gLocalPoint[gpp.meshPoints[i]] = static_cast<label>(i);
+
+    // faceToProc: the processor holding the volume face.
+    std::vector<int> cellProc(static_cast<std::size_t>(mesh.nCells), -1);
+    std::vector<label> procFaceOf(static_cast<std::size_t>(mesh.nFaces()), -1);
+    for (int p = 0; p < nProcs; ++p) {
+        const ProcMesh& pm = procs[static_cast<std::size_t>(p)];
+        for (label c : pm.cellAddr) cellProc[static_cast<std::size_t>(c)] = p;
+        for (std::size_t i = static_cast<std::size_t>(pm.mesh.nInternalFaces()); i < pm.faces.size(); ++i)
+            if (pm.faces[i].orig >= mesh.nInternalFaces())
+                procFaceOf[static_cast<std::size_t>(pm.faces[i].orig)] = static_cast<label>(i);
+    }
+    std::vector<int> faceToProc(nF);
+    std::vector<std::vector<label>> procFaceAddr(static_cast<std::size_t>(nProcs));
+    for (std::size_t f = 0; f < nF; ++f) {
+        faceToProc[f] = cellProc[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(faceLabels[f])])];
+        procFaceAddr[static_cast<std::size_t>(faceToProc[f])].push_back(static_cast<label>(f));
+    }
+    // (Every processor Time made reads the controlDict's switches again.)
+    auto procTimes = [&] {
+        for (int p = 0; p < nProcs; ++p) procTime();
+    };
+    std::cout << "\nFinite area mesh decomposition\n\nCalculating distribution of finiteArea faces\n";
+    procTimes();
+    std::cout << "\nFinished decomposition in 0 s\n\nDistributing faces to processors\n";
+    procTimes();
+
+    struct ProcFa {
+        std::vector<label> faceLabels, pointAddr, patchEdgeAddr, edgeAddr, boundaryAddr, edgeFace;
+        std::unordered_map<label, label> edgeMap;  // complete area-mesh edge -> processor primitive-patch edge
+        label nInt = 0, nPoints = 0, nPpEdges = 0;
+        std::vector<label> patchStart, patchSize;
+        std::vector<int> nbrProcs;
+        std::vector<std::vector<label>> nbrEdges;
+    };
+    std::vector<ProcFa> pf(static_cast<std::size_t>(nProcs));
+    for (int p = 0; p < nProcs; ++p) {
+        const ProcMesh& pm = procs[static_cast<std::size_t>(p)];
+        ProcFa& P = pf[static_cast<std::size_t>(p)];
+        std::vector<std::vector<label>> faces;
+        for (label f : procFaceAddr[static_cast<std::size_t>(p)]) {
+            const label pfc = procFaceOf[static_cast<std::size_t>(faceLabels[static_cast<std::size_t>(f)])];
+            P.faceLabels.push_back(pfc);
+            faces.emplace_back(pm.mesh.face(pfc), pm.mesh.face(pfc) + pm.mesh.faceSize(pfc));
+        }
+        const PrimitivePatch ppp(faces);
+        P.nInt = ppp.nInternalEdges;
+        P.nPoints = static_cast<label>(ppp.meshPoints.size());
+        P.nPpEdges = static_cast<label>(ppp.edges.size());
+        for (label mp : ppp.meshPoints)
+            P.pointAddr.push_back(gLocalPoint.at(pm.pointAddr[static_cast<std::size_t>(mp)]));
+        for (std::size_t e = 0; e < ppp.edges.size(); ++e) {
+            const auto& ed = ppp.edges[e];
+            const label a = pm.pointAddr[static_cast<std::size_t>(ppp.meshPoints[static_cast<std::size_t>(ed[0])])];
+            const label b = pm.pointAddr[static_cast<std::size_t>(ppp.meshPoints[static_cast<std::size_t>(ed[1])])];
+            const auto it = edgeIndex.find(key(a, b));
+            if (it == edgeIndex.end()) throw std::runtime_error("finite-area decomposition: processor edge not found");
+            P.patchEdgeAddr.push_back(it->second);
+            P.edgeMap[it->second] = static_cast<label>(e);
+            P.edgeFace.push_back(ppp.edgeFaces[e][0]);
+        }
+    }
+    std::cout << "\nDistributing edges to processors\n";
+    std::vector<std::vector<label>> edgeList(static_cast<std::size_t>(nProcs));
+    for (int p = 0; p < nProcs; ++p) {
+        const ProcFa& P = pf[static_cast<std::size_t>(p)];
+        edgeList[static_cast<std::size_t>(p)].assign(P.patchEdgeAddr.begin(), P.patchEdgeAddr.begin() + P.nInt);
+    }
+    for (label ge = 0; ge < nInt; ++ge) {
+        const int o = faceToProc[static_cast<std::size_t>(eOwn[static_cast<std::size_t>(ge)])];
+        const int n = faceToProc[static_cast<std::size_t>(eNbr[static_cast<std::size_t>(ge)])];
+        if (o == n) continue;
+        for (const auto& [a, b] : {std::pair<int, int>{o, n}, std::pair<int, int>{n, o}}) {
+            ProcFa& A = pf[static_cast<std::size_t>(a)];
+            auto it = std::find(A.nbrProcs.begin(), A.nbrProcs.end(), b);
+            if (it == A.nbrProcs.end()) {
+                A.nbrProcs.push_back(b);
+                A.nbrEdges.emplace_back();
+                it = A.nbrProcs.end() - 1;
+            }
+            A.nbrEdges[static_cast<std::size_t>(it - A.nbrProcs.begin())].push_back(ge);
+        }
+    }
+    for (std::size_t pi = 0; pi < gPatches.size(); ++pi) {
+        for (int p = 0; p < nProcs; ++p) {
+            pf[static_cast<std::size_t>(p)].patchStart.push_back(
+                static_cast<label>(edgeList[static_cast<std::size_t>(p)].size()));
+            pf[static_cast<std::size_t>(p)].patchSize.push_back(0);
+        }
+        for (label i = 0; i < gPatches[pi].size(); ++i) {
+            const label ge = gStart[pi] + i;
+            const int p = faceToProc[static_cast<std::size_t>(eOwn[static_cast<std::size_t>(ge)])];
+            edgeList[static_cast<std::size_t>(p)].push_back(ge);
+            ++pf[static_cast<std::size_t>(p)].patchSize[pi];
+        }
+    }
+    for (int p = 0; p < nProcs; ++p) {
+        ProcFa& P = pf[static_cast<std::size_t>(p)];
+        P.edgeAddr = edgeList[static_cast<std::size_t>(p)];
+        for (const auto& es : P.nbrEdges) P.edgeAddr.insert(P.edgeAddr.end(), es.begin(), es.end());
+        if (static_cast<label>(P.edgeAddr.size()) != P.nPpEdges)
+            throw std::runtime_error("finite-area decomposition: processor " + std::to_string(p) +
+                                     " edges do not add up");
+        for (std::size_t pi = 0; pi < gPatches.size(); ++pi) P.boundaryAddr.push_back(static_cast<label>(pi));
+        for (std::size_t k = 0; k < P.nbrProcs.size(); ++k) P.boundaryAddr.push_back(-1);
+    }
+    std::cout << "\nCalculating processor boundary addressing\n";
+    procTimes();
+    std::cout << "\nConstructing processor FA meshes\n";
+
+    // The processor meshes.
+    std::vector<std::vector<fa::FaPatch>> procPatches(static_cast<std::size_t>(nProcs));
+    std::size_t maxFaces = 0, totFaces = 0, maxEdges = 0, totEdges = 0, maxPatches = 0, totPatches = 0;
+    std::ostringstream os;
+    os.precision(logPrecision);
+    for (int p = 0; p < nProcs; ++p) {
+        const ProcMesh& pm = procs[static_cast<std::size_t>(p)];
+        ProcFa& P = pf[static_cast<std::size_t>(p)];
+        std::vector<fa::FaPatch>& out = procPatches[static_cast<std::size_t>(p)];
+        for (std::size_t pi = 0; pi < gPatches.size(); ++pi) {
+            fa::FaPatch q;
+            q.name = gPatches[pi].name;
+            q.type = gPatches[pi].type;
+            // (labelList::find in the processor's boundaryProcAddressing.)
+            const auto it = std::find(pm.patchAddr.begin(), pm.patchAddr.end(), gPatches[pi].ngbPolyPatchIndex);
+            q.ngbPolyPatchIndex = it == pm.patchAddr.end() ? -1 : static_cast<label>(it - pm.patchAddr.begin());
+            for (label i = P.patchStart[pi]; i < P.patchStart[pi] + P.patchSize[pi]; ++i)
+                q.edgeLabels.push_back(P.edgeMap.at(P.edgeAddr[static_cast<std::size_t>(i)]));
+            out.push_back(std::move(q));
+        }
+        std::size_t nProcEdges = 0, nBoundaryEdges = 0;
+        for (std::size_t k = 0; k < P.nbrProcs.size(); ++k) {
+            fa::FaPatch q;
+            q.name = "procBoundary" + std::to_string(p) + "to" + std::to_string(P.nbrProcs[k]);
+            q.type = "processor";
+            q.myProcNo = p;
+            q.neighbProcNo = P.nbrProcs[k];
+            for (label ge : P.nbrEdges[k]) q.edgeLabels.push_back(P.edgeMap.at(ge));
+            out.push_back(std::move(q));
+        }
+        const fs::path pdir = root / ("processor" + std::to_string(p)) / "constant" / "finite-area" / "faMesh";
+        const std::string loc = "constant/finite-area/faMesh";
+        fa::writeFaMeshFiles(pdir.string(), P.faceLabels, out, loc, true, opts);
+        const std::size_t nFaces = procFaceAddr[static_cast<std::size_t>(p)].size();
+        procTime();
+        std::cout << "\nProcessor " << p << (nFaces ? "\n    " : ": ") << "Number of faces = " << nFaces << "\n";
+        if (nFaces) std::cout << "    Number of points = " << P.nPoints << "\n";
+        for (const fa::FaPatch& q : out) {
+            if (q.processor()) {
+                std::cout << "    Number of edges shared with processor " << q.neighbProcNo << " = " << q.size()
+                          << "\n";
+                nProcEdges += static_cast<std::size_t>(q.size());
+            } else {
+                nBoundaryEdges += static_cast<std::size_t>(q.size());
+            }
+        }
+        if (nFaces && (nBoundaryEdges || nProcEdges))
+            std::cout << "    Number of processor patches = " << P.nbrProcs.size()
+                      << "\n    Number of processor edges = " << nProcEdges
+                      << "\n    Number of boundary edges = " << nBoundaryEdges << "\n";
+        totFaces += nFaces;
+        maxFaces = std::max(maxFaces, nFaces);
+        totEdges += nProcEdges;
+        maxEdges = std::max(maxEdges, nProcEdges);
+        totPatches += P.nbrProcs.size();
+        maxPatches = std::max(maxPatches, P.nbrProcs.size());
+        writeLabelList(pdir / "pointProcAddressing", "labelList", "pointProcAddressing", loc, P.pointAddr, opts);
+        writeLabelList(pdir / "edgeProcAddressing", "labelList", "edgeProcAddressing", loc, P.edgeAddr, opts);
+        writeLabelList(pdir / "faceProcAddressing", "labelList", "faceProcAddressing", loc,
+                       procFaceAddr[static_cast<std::size_t>(p)], opts);
+        writeLabelList(pdir / "boundaryProcAddressing", "labelList", "boundaryProcAddressing", loc, P.boundaryAddr,
+                       opts);
+    }
+    os << "\nNumber of processor edges = " << totEdges / 2 << "\nMax number of faces = " << maxFaces;
+    if (maxFaces != totFaces) {
+        const double avg = double(totFaces) / nProcs;
+        os << " (" << 100.0 * (double(maxFaces) - avg) / avg << "% above average " << avg << ')';
+    }
+    os << "\nMax number of processor patches = " << maxPatches;
+    if (totPatches) {
+        const double avg = double(totPatches) / nProcs;
+        os << " (" << 100.0 * (double(maxPatches) - avg) / avg << "% above average " << avg << ')';
+    }
+    os << "\nMax number of edges between processors = " << maxEdges;
+    if (totEdges) {
+        const double avg = double(totEdges) / nProcs;
+        os << " (" << 100.0 * (double(maxEdges) - avg) / avg << "% above average " << avg << ')';
+    }
+    os << "\n\n";
+    std::cout << os.str();
+
+    // Area fields.
+    std::vector<std::pair<std::string, std::string>> fields;
+    const fs::path fdir = root / t / "finite-area";
+    std::error_code ec;
+    if (doFields && fs::is_directory(fdir, ec)) {
+        std::vector<std::string> names;
+        for (const auto& e : fs::directory_iterator(fdir, ec))
+            if (e.is_regular_file(ec)) names.push_back(e.path().filename().string());
+        std::sort(names.begin(), names.end());
+        for (const std::string& n : names) {
+            if (n.size() > 3 && n.compare(n.size() - 3, 3, ".gz") == 0)
+                io::refuse(tool, (fdir / n).string() + ": compressed finite-area fields");
+            const std::string cls = fieldClass((fdir / n).string());
+            if (cls.rfind("edge", 0) == 0 && io::fieldComponents(cls))
+                io::refuse(tool, (fdir / n).string() + ": finite-area edge fields (" + cls + ")");
+            if (cls.rfind("area", 0) == 0 && io::fieldComponents(cls)) fields.emplace_back(n, cls);
+        }
+    }
+    std::cout << "\nFinite area field transfer: " << fields.size() << " fields\n";
+    if (fields.empty()) return;
+    std::vector<io::PatchInfo> infos;
+    std::vector<label> sizes;
+    for (const fa::FaPatch& p : gPatches) {
+        io::PatchInfo pi;
+        pi.name = p.name;
+        pi.type = p.type;
+        if (p.type != "patch") pi.groups.push_back(p.type);
+        infos.push_back(std::move(pi));
+        sizes.push_back(p.type == "empty" ? 0 : p.size());
+    }
+    struct Read {
+        io::FieldData f;
+        std::vector<double> internal;
+        std::vector<std::vector<double>> value, inletValue;
+    };
+    std::vector<Read> read;
+    for (const auto& [name, cls] : fields) {
+        const std::string path = (fdir / name).string();
+        Read r;
+        r.f = io::readField(path, &infos, &sizes, static_cast<long long>(nF));
+        const int nc = r.f.nComponents;
+        r.internal = r.f.internalValues(nF);
+        for (std::size_t q = 0; q < gPatches.size(); ++q) {
+            const io::PatchFieldData& pd = r.f.patches[q];
+            const std::string& ty = pd.type;
+            const std::string where = path + ": patch " + pd.name;
+            const auto n = static_cast<std::size_t>(sizes[q]);
+            if (pd.dict.found("patchType")) io::refuse(tool, where + ": patchType");
+            const bool constraint = gPatches[q].type != "patch";
+            if (constraint ? ty != gPatches[q].type
+                           : !(ty == "fixedValue" || ty == "calculated" || ty == "zeroGradient" || ty == "slip" ||
+                               ty == "inletOutlet"))
+                io::refuse(tool, where + ": finite-area patch field type " + ty);
+            std::vector<double> v, iv;
+            if (ty == "fixedValue" || ty == "calculated" || ty == "inletOutlet") {
+                if (!pd.hasValue) io::refuse(tool, where + ": " + ty + " without a value");
+                v = r.f.patchValues(q, n);
+            }
+            if (ty == "inletOutlet") iv = io::readPatchEntry(pd.dict, "inletValue", nc, n);
+            r.value.push_back(std::move(v));
+            r.inletValue.push_back(std::move(iv));
+        }
+        read.push_back(std::move(r));
+    }
+    for (int p = 0; p < nProcs; ++p) {
+        std::cout << "    Processor " << p << "\n";
+        procTime();
+        const ProcFa& P = pf[static_cast<std::size_t>(p)];
+        const auto& fAddr = procFaceAddr[static_cast<std::size_t>(p)];
+        const auto& patches = procPatches[static_cast<std::size_t>(p)];
+        const fs::path out = root / ("processor" + std::to_string(p)) / t / "finite-area";
+        fs::create_directories(out, ec);
+        for (const Read& r : read) {
+            const int nc = r.f.nComponents;
+            auto take = [&](const std::vector<double>& from, label i, std::vector<double>& to) {
+                for (int k = 0; k < nc; ++k) to.push_back(from[static_cast<std::size_t>(i * nc + k)]);
+            };
+            io::FieldData o;
+            o.name = r.f.name;
+            o.className = r.f.className;
+            o.nComponents = nc;
+            o.dimensions = r.f.dimensions;
+            o.internalUniform = false;
+            for (label f : fAddr) take(r.internal, f, o.internal);
+            const char* lt = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
+            if (r.f.className.find("SphericalTensor") != std::string::npos) lt = "sphericalTensor";
+            for (std::size_t q = 0; q < patches.size(); ++q) {
+                const fa::FaPatch& fp = patches[q];
+                io::PatchFieldData pd;
+                pd.name = fp.name;
+                pd.valueUniform = false;
+                std::vector<double> v, iv;
+                if (q < gPatches.size()) {
+                    const io::PatchFieldData& src = r.f.patches[q];
+                    pd.type = src.type;
+                    pd.dict.setText("type", src.type);
+                    for (label i = 0; i < fp.size(); ++i) {
+                        const label ge = P.edgeAddr[static_cast<std::size_t>(P.patchStart[q] + i)];
+                        const label li = ge - gStart[q];
+                        if (!r.value[q].empty()) take(r.value[q], li, v);
+                        if (!r.inletValue[q].empty()) take(r.inletValue[q], li, iv);
+                    }
+                    if (src.type == "inletOutlet") {
+                        std::string phi = "phi";
+                        src.dict.readIfPresent("phi", phi);
+                        if (phi != "phi") pd.dict.setText("phi", phi);
+                        pd.dict.setText("inletValue", dictFieldText(iv, nc, lt, opts));
+                    }
+                    if (!r.value[q].empty() || src.type == "fixedValue" || src.type == "calculated") {
+                        pd.hasValue = true;
+                        pd.value = v;
+                    }
+                } else {
+                    // processorFaPatchField: the face across.
+                    pd.type = "processor";
+                    pd.dict.setText("type", "processor");
+                    for (label i = 0; i < fp.size(); ++i) {
+                        const label ge =
+                            P.patchEdgeAddr[static_cast<std::size_t>(fp.edgeLabels[static_cast<std::size_t>(i)])];
+                        const label own = fAddr[static_cast<std::size_t>(
+                            P.edgeFace[static_cast<std::size_t>(fp.edgeLabels[static_cast<std::size_t>(i)])])];
+                        const label across = eOwn[static_cast<std::size_t>(ge)] == own
+                                                 ? eNbr[static_cast<std::size_t>(ge)]
+                                                 : eOwn[static_cast<std::size_t>(ge)];
+                        take(r.internal, across, v);
+                    }
+                    pd.hasValue = true;
+                    pd.value = v;
+                }
+                o.patches.push_back(std::move(pd));
+            }
+            io::writeField((out / r.f.name).string(), o, t + "/finite-area", opts);
+        }
+    }
+}
+
 int decomposeAllRegions(const std::vector<std::string>& argv, const Args& a) {
     if (a.copyZero || a.cellProc) io::refuse("decomposePar", "-allRegions with -copyZero or -cellProc");
     if (!io::foundationDialect()) return decomposeAllRegions2412(argv);
@@ -1731,6 +2124,13 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         // (v2412 timeSelector::selectIfPresent too.)
         if ((of13 || esi24) && !a.latest && !a.noZero && !a.constant && a.time.empty())
             times = {startTimeOf(control, a.caseDir).name};
+        if (!a.noFiniteArea && !hooks &&
+            (fs::exists(root / "constant" / rdir / "finite-area" / "faMesh" / "faBoundary", ec) ||
+             fs::exists(root / "constant" / rdir / "faMesh" / "faBoundary", ec)) &&
+            (!esi24 || !a.region.empty()))
+            io::refuse(tool,
+                       "a finite-area mesh (decomposed only for OpenFOAM v2412 cases, single region; "
+                       "v2412's -no-finite-area skips it)");
         for (const std::string& t : times) {
             std::cout << (of13    ? "Time = " + t + (t == "constant" ? "" : "s") + "\n\n"
                           : esi24 ? "Time = " + t + "\n"
@@ -2323,6 +2723,12 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                         uniformTo(tdir / "uniform", fs::path(t) / rdir, proc / t / rdir, a.region.empty() ? 2 : 3);
                     if (rootUniform) uniformTo(root / t / "uniform", fs::path(t), proc / t, 2);
                 }
+                // (faMeshDecomposition: the area mesh, when constant/finite-area/faMesh/faBoundary exists.)
+                if (!a.noFiniteArea && a.region.empty() &&
+                    fs::exists(root / "constant/finite-area/faMesh/faBoundary", ec))
+                    decomposeFaMesh2412(
+                        root, mesh, procs, t, true, opts, control.writePrecision,
+                        [&] { printOptimisationSwitches(control, tool); }, tool);
                 continue;
             }
             if (fs::is_directory(tdir / "uniform", ec))

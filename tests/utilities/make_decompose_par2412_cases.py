@@ -437,6 +437,43 @@ write("U", "vectorField", ["(%.9g %.9g 0)" % (0.5 + 0.01 * i, -0.25 * (i % 3)) f
 '''
 
 
+N_AREA = (NX[0] + NX[1]) * NZ
+
+FA_DEFINITION = """polyMeshPatches (bottom);
+boundary
+{
+    inlet { type patch; neighbourPolyPatch left; }
+    outlet { type patch; neighbourPolyPatch right; }
+    sides { type patch; neighbourPolyPatch front; }
+    far { type symmetry; neighbourPolyPatch back; }
+}
+"""
+
+
+def finite_area(d):
+    """A finite-area mesh on the bottom wall (made by makeFaMesh) and its
+    area fields."""
+    write(os.path.join(d, "system/finite-area/faMeshDefinition"), header("faMeshDefinition") + FA_DEFINITION)
+    write(os.path.join(d, "system/finite-area/faSchemes"), header("faSchemes") + "".join(
+        "%s\n{\n    default         none;\n}\n" % k for k in (
+            "ddtSchemes", "gradSchemes", "divSchemes", "laplacianSchemes", "interpolationSchemes",
+            "snGradSchemes")))
+    write(os.path.join(d, "system/finite-area/faSolution"), header("faSolution") + "\n")
+    loc = "0/finite-area"
+    cs = nonuniform_scalars(N_AREA, lambda i: 1.0 + 0.5 * math.cos(0.61 * i))
+    write(os.path.join(d, loc, "Cs"), field("Cs", "areaScalarField", cs, """    inlet { type fixedValue; value uniform 1; }
+    outlet { type inletOutlet; phi phis; inletValue uniform 0; value uniform 0.5; }
+    sides { type zeroGradient; }
+    far { type symmetry; }
+""", loc))
+    write(os.path.join(d, loc, "Us"), field("Us", "areaVectorField", "uniform (0.1 0 0.02)", """    inlet { type fixedValue; value uniform (0.1 0 0); }
+    outlet { type calculated; value uniform (0.2 0 0); }
+    sides { type slip; }
+    far { type symmetry; }
+""", loc))
+    write(os.path.join(d, "faMesh"), "\n")
+
+
 def main():
     global X1
     out = sys.argv[1]
@@ -446,6 +483,7 @@ def main():
     system(d, "ascii", 6, True, CYCLIC_DECOMP)
     fields(os.path.join(d, "0"))
     write(os.path.join(d, "post.py"), CLOUD_POST)
+    finite_area(d)
     write(os.path.join(d, "args"), "\n")
 
     d = os.path.join(out, "zones")
@@ -453,6 +491,7 @@ def main():
     fields(os.path.join(d, "0"))
     face_zone(d, NX)
     refinement_data(d)
+    finite_area(d)
     write(os.path.join(d, "args"), "-cellDist\n")
 
     d = os.path.join(out, "region")

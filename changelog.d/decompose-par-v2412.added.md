@@ -2,3 +2,4 @@
 - `vela decomposePar -allRegions` on OpenFOAM v2412 cases (regions of `constant/regionProperties`, per-region `regions` entries), sets in v2412's hash-table order, and generic patch fields written token by token as v2412 writes them.
 - `vela decomposePar` on OpenFOAM v2412 cases splits a `refinementHistory` per processor as v2412 does (clone and compaction, ASCII and binary).
 - `vela decomposePar` on OpenFOAM v2412 cases splits a Lagrangian cloud of the decomposed time per processor as v2412 does (ASCII coordinates and fields).
+- `vela decomposePar` on OpenFOAM v2412 cases splits the finite-area mesh and its area fields as v2412 does (`-no-finite-area` skips it); planeTransport, pitzDailyWithSprinklers and drippingChair decompose identically.

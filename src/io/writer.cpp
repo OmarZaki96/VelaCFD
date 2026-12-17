@@ -250,13 +250,11 @@ void writeDictionary(std::string& out, const Dictionary& dict, int indent, const
             writeDictionary(out, e->dict(), indent + 4, opts);
             out += pad + "}\n";
         } else {
+            // (Ostream::writeKeyword pads the keyword even with no value.)
             out += pad + kw;
-            const std::string value = renderTokens(e->stream(), opts);
-            if (!value.empty()) {
-                const int n = std::max(1, 16 - static_cast<int>(kw.size()));
-                out.append(static_cast<std::size_t>(n), ' ');
-                out += value;
-            }
+            const int n = std::max(1, 16 - static_cast<int>(kw.size()));
+            out.append(static_cast<std::size_t>(n), ' ');
+            out += renderTokens(e->stream(), opts);
             out += ";\n";
         }
     }

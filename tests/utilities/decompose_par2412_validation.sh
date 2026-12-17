@@ -9,7 +9,9 @@
 # (hierarchical with top-level coefficients, preservePatches on cyclics,
 # refinementHistory without a history, preserveFaceZones, simple, order
 # zyx, -cellDist, -region, a linked uniform/ directory, DebugSwitches,
-# ASCII and binary); the meshes are made by `vela blockMesh`.
+# ASCII and binary, a lagrangian cloud, a finite-area mesh on a wall with
+# area fields); the meshes are made by `vela blockMesh` (and `vela
+# makeFaMesh`).
 #
 # The log from "Create time" on (the decomposition time masked) and every
 # file under processor*/ (from the FoamFile line; links by their target)
@@ -37,9 +39,9 @@ python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/control" 2.51
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    BLOCK=(blockMesh); DECOMPOSE=(decomposePar)
+    BLOCK=(blockMesh); DECOMPOSE=(decomposePar); FAMESH=(makeFaMesh)
 else
-    BLOCK=("$BUILD/vela" blockMesh); DECOMPOSE=("$BUILD/vela" decomposePar)
+    BLOCK=("$BUILD/vela" blockMesh); DECOMPOSE=("$BUILD/vela" decomposePar); FAMESH=("$BUILD/vela" makeFaMesh)
 fi
 run() {  # case dir
     local args blockArgs=()
@@ -53,6 +55,7 @@ run() {  # case dir
         "${BLOCK[@]}" "${blockArgs[@]}" > log.blockMesh 2>&1
     fi &&
         { [ ! -d extra ] || cp -r extra/. constant/polyMesh/; } &&
+        { [ ! -f faMesh ] || "${FAMESH[@]}" > log.makeFaMesh 2>&1; } &&
         { [ ! -f post.py ] || python3 post.py; } &&
         "${DECOMPOSE[@]}" "${args[@]}" > log.decomposePar 2>&1)
 }
