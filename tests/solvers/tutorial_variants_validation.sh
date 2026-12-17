@@ -9,6 +9,8 @@
 # cavityClipped from mapFields with a mapFieldsDict, cavityHighRe continues
 # cavity at nu = 1e-3), cavityMappingTest (mapFields function object onto
 # a coarse region), elbow (fluentMeshToFoam mesh), pisoFoam porousBlockage,
+# simpleFoam pitzDaily with a frozen RAS model (turbulence off), both
+# rhoPimpleFoam helmholtzResonance plenum models,
 # every scheme of the scalarTransportFoam divergenceExample, and the
 # damBreak fine-mesh variants (interFoam, multiphaseInterFoam,
 # multiphaseEulerFoam) and the interFoam sloshing tanks on moving meshes.
@@ -190,6 +192,41 @@ tight "$c" p pFinal '"(U|k|epsilon|omega|R|nuTilda)"'
 run "$c" blockMesh
 run "$c" topoSet
 cases+=("porousBlockage pisoFoam 1 U p phi")
+
+# turbulence off: OpenFOAM keeps the RAS model (nut from validate() on the
+# initial k and epsilon, never corrected), not a laminar run; pitzDaily
+# simpleFoam with kEpsilon frozen, 20 iterations.
+c="$WORK/pitzDailyFrozen"
+newCase "$TUT/incompressible/simpleFoam/pitzDaily" "$c"
+times "$c" 20 20
+fd -entry RAS/turbulence -set off "$c/constant/turbulenceProperties"
+fd -entry functions -remove "$c/system/controlDict"
+tight "$c" p '"(U|k|epsilon|omega|f|v2)"'
+run "$c" blockMesh
+cases+=("pitzDailyFrozen simpleFoam 20 U p phi nut")
+
+# helmholtzResonance (rhoPimpleFoam): the Allrun's two sub-cases, the
+# resolved plenum and the modelled one (plenumPressure outlet), 10 steps
+# of 1e-4 s with the probes function object. The modelled case starts from
+# uniform fields, so its limitedLinear limiters take their branch from
+# round-off once air flows in through the plenum (T apart by 1e-6 after one
+# step in any two codes); it runs with linear convection instead.
+for v in resolved modelled; do
+    name="helmholtz_$v"
+    c="$WORK/$name"
+    newCase "$TUT/compressible/rhoPimpleFoam/laminar/helmholtzResonance" "$c"
+    (cd "$c/system" && rm -f blockMeshDict.caseBlocks blockMeshDict.caseBoundary &&
+        cp "blockMeshDict.${v}Blocks" blockMeshDict.caseBlocks &&
+        cp "blockMeshDict.${v}Boundary" blockMeshDict.caseBoundary)
+    times "$c" 0.001 10
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    if [ "$v" = modelled ]; then sed -i 's/Gauss limitedLinearV\? 1;/Gauss linear;/' "$c/system/fvSchemes"; fi
+    tight "$c" '"(p|rho)"' '"(p|rho)Final"' '"(U|e|k|nuTilda)"' '"(U|e|k|nuTilda)Final"'
+    run "$c" blockMesh
+    cases+=("$name rhoPimpleFoam 0.001 p U T rho phi")
+    postCheck[$name]=1
+    control[$name]="sed -i 's/mu  *1.8e-05;/mu 1.8018e-05;/' constant/thermophysicalProperties"
+done
 
 # divergenceExample: scalarTransportFoam advecting a step in T across the
 # diagonal with every scheme of the tutorial's schemesToTest (DT = 0, so
