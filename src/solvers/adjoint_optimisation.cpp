@@ -3139,8 +3139,7 @@ void AdjointOptimisationSolver::computeSensitivities() {
         // and the flow term has zeroGradient patches.
         fv::volVectorField w2(ctx, "(Ua&stress)", Vec3{}, "calculated");
         mem::synchronize();
-        for (label c = 0; c < nc; ++c)
-            w2.internal().data()[c] = dot(Uai[c], nui[c] * (gUi[c] + transpose(gUi[c])));
+        for (label c = 0; c < nc; ++c) w2.internal().data()[c] = dot(Uai[c], nui[c] * (gUi[c] + transpose(gUi[c])));
         for (label pi = 0; pi < static_cast<label>(patches.size()); ++pi) {
             if (!activePatch(pi)) continue;
             for (label i = 0; i < patches[pi].size; ++i) {
@@ -3812,8 +3811,7 @@ void AdjointOptimisationSolver::computeSensitivities() {
                     const label f = patches[pi].start + i, b = f - nIF, c = m.owner[f];
                     Vec3 fs = dot(m.Sf[f], ft.boundary().data()[b]);
                     if (sp.includeMeshMovement)
-                        fs += -(ma_->boundary().data()[b] - ma_->internal().data()[c]) * m.deltaCoeffs[f] *
-                              m.magSf[f];
+                        fs += -(ma_->boundary().data()[b] - ma_->internal().data()[c]) * m.deltaCoeffs[f] * m.magSf[f];
                     Vec3 dS{};
                     for (const Objective& o : objectives_) {
                         if (!o.dxdbDirectMult.empty()) fs += o.weight * o.dxdbDirectMult[b] * m.magSf[f];
