@@ -14,7 +14,8 @@ with a cyclic pair left/right, walls top/bottom and patches front/back:
   "zones"  (binary, writePrecision 8): simple with simpleCoeffs, a
            faceZone (written here from the block structure) kept on one
            processor by preserveFaceZones, -cellDist; hexRef8 data
-           (cellLevel, pointLevel, level0Edge) and two cellSets.
+           (cellLevel, pointLevel, level0Edge, a refinementHistory) and
+           two cellSets.
   "region" (ASCII): the mesh in constant/fluid, -region fluid with
            system/fluid/decomposeParDict, hierarchical with coeffs and
            order zyx, a uniform/ directory linked into the processors.
@@ -321,6 +322,31 @@ def regions_case(d):
 N_POINTS = (NX[0] + 1 + NX[1]) * (NY + 1) * (NZ + 1)
 
 
+def refinement_history():
+    """A two-level history over the first 192 cells (24 splits of 8 cells,
+    16 of them under 2 parent splits), entries out of order and one
+    recombined (unused) entry: decomposePar clones and compacts it."""
+    n_leaf, n_split = 192, 24
+    # Entry indices: leaves at 3 + c, splits at 3 + n_leaf + g, parents at 0 and 2,
+    # the recombined entry at 1.
+    leaf = lambda c: 3 + c
+    split = lambda g: 3 + n_leaf + g
+    top = [0, 2]
+    entries = {1: (-1, [])}
+    for j in range(2):
+        entries[top[j]] = (-1, [split(8 * j + k) for k in range(8)])
+    for g in range(n_split):
+        entries[split(g)] = (top[g // 8] if g < 16 else -1, [leaf(8 * g + k) for k in range(8)])
+    for c in range(n_leaf):
+        entries[leaf(c)] = (split(c // 8), [])
+    lines = ["%d %s" % (p, "%d(%s)" % (len(a), " ".join(map(str, a)))) for p, a in
+             (entries[i] for i in range(len(entries)))]
+    visible = [leaf(c) if c < n_leaf else -1 for c in range(N_CELLS)]
+    return (header("refinementHistory", "refinementHistory", "constant/polyMesh") +
+            "// splitCells\n\n%d\n(\n%s\n)\n\n// visibleCells\n\n%d\n(\n%s\n)\n" % (
+                len(lines), "\n".join(lines), len(visible), "\n".join(map(str, visible))))
+
+
 def refinement_data(d):
     """hexRef8 data (cellLevel, pointLevel, level0Edge) and a cellSet of more
     than ten cells, copied into constant/polyMesh after blockMesh."""
@@ -332,6 +358,7 @@ def refinement_data(d):
     write(os.path.join(d, "extra/level0Edge"),
           header("level0Edge", "uniformDimensionedScalarField", "constant/polyMesh") +
           "dimensions      [0 1 0 0 0 0 0];\nvalue           0.0123456789012345;\n")
+    write(os.path.join(d, "extra/refinementHistory"), refinement_history())
     cells = [c for c in range(N_CELLS) if (c * 37) % 11 < 4]
     write(os.path.join(d, "extra/sets/someCells"),
           header("someCells", "cellSet", "constant/polyMesh/sets") + "%d\n(\n%s\n)\n" % (

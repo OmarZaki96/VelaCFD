@@ -1058,6 +1058,18 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         if (t == "prghTotalPressure" || t == "prghEntrainmentPressure") pd.trailing.set("rho", rho);
         return;
     }
+    if (t == "surfaceNormalFixedValue" && !io::foundationDialect() && io::esiVersion() >= 2412) {
+        // v2412 writes refValue (and ramp), never a value.
+        if (has("ramp")) io::refuse(tool, where + ": surfaceNormalFixedValue with a ramp");
+        io::Dictionary out;
+        out.setText("type", t);
+        if (const io::Entry* e = d.findEntry("patchType", false, false); e && e->isStream())
+            out.set("patchType", e->stream());
+        out.set("refValue", d.lookupStream("refValue"));
+        d = std::move(out);
+        pd.hasValue = false;
+        return;
+    }
     for (const char* r : {"turbulentDFSEMInlet", "turbulentDigitalFilterInlet", "codedFixedValue", "codedMixed"})
         if (t == r) io::refuse(tool, where + ": " + t + " (not decoded yet)");
     if (t == "freestream" && has("freestreamBC")) io::refuse(tool, where + ": freestream with a freestreamBC");

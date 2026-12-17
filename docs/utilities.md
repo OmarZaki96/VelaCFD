@@ -403,21 +403,27 @@ domains its method splits into (the mesh still gets every processor).
 types in sorted order) one after the other, as v2412 does. Uniform
 directories are linked. Sets are written as v2412 writes a HashSet: in hash
 table order and always in ASCII. Generic patch fields (types from libraries
-decomposePar does not load) write their entries token by token.
+decomposePar does not load) write their entries token by token. hexRef8
+refinement data is split with the mesh: `cellLevel` and `pointLevel`
+through the addressing, `level0Edge` as it is, and `refinementHistory` as
+v2412 clones it per processor (split entries whose 8 cells all go there,
+then the processor's visible cells) and compacts it on writing, in ASCII or
+binary.
 The `constraints` dictionary is followed for `preservePatches` (cyclic
 patches), `preserveFaceZones` and `refinementHistory` (no history file):
 the constrained cells are grouped and the groups split by the weighted
 simple or hierarchical method, as v2412 does. Refused for now: other
 methods with constraints (scotch cannot be matched anyway), AMI patches in
-`preservePatches`, refinement data (`cellLevel`, `refinementHistory`) and
-`-fileHandler`. Gate `decomposePar2412`
+`preservePatches`, a `refinementHistory` constraint with a history file
+and `-fileHandler`. Gate `decomposePar2412`
 (`tests/utilities/decompose_par2412_validation.sh`): a cyclic case with
 preservePatches and refinementHistory, a binary case with a preserved
-faceZone and `-cellDist`, a region case and a two-region `-allRegions` case
+faceZone, `-cellDist` and hexRef8 data (a two-level refinementHistory), a region case and a two-region `-allRegions` case
 (mapped wall, regions entry, generic patch type), every processor file and log
 identical to stored v2412 output, with a must-fail control. The v2412
 pitzDaily, pitzDaily_fused, implicitAMI-nonblocking and
-discInConstantFlowCyclicBCs tutorials decompose identically.
+discInConstantFlowCyclicBCs tutorials decompose identically, and so do the
+five adjoint 3DBox topology tutorials (binary refinementHistory).
 
 ## redistributePar
 
