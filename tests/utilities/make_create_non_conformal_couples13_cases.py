@@ -303,7 +303,38 @@ def rotational(shift):
     }
 }
 """
-    return m, "ascii", [], d
+    # setFields afterwards (a mesh with rotational non-conformal couples:
+    # the stitcher's log), with extrapolatePatches forcing a fixedValue.
+    zg = ["type zeroGradient"]
+    files = {
+        "alpha.water": fieldFile("volScalarField", "alpha.water", "[]", "uniform 0", [
+            ("walls", ["type fixedValue", "value uniform 0"]),
+            ('"side.*"', ["type calculated", "value uniform 0"]), ("midA", zg), ("midB", zg),
+            ("nonConformalCyclic", ["type nonConformalCyclic"]), ("nonConformalError", ["type nonConformalError"])]),
+        "system/setFieldsDict": HEADER % "setFieldsDict" + """defaultValues
+{
+    alpha.water 0;
+}
+
+zones
+{
+    lower
+    {
+        type        box;
+        box         (-10 -10 -10) (10 10 0.15);
+        values
+        {
+            alpha.water 1;
+        }
+    }
+}
+
+extrapolatePatches
+{
+    "wal.*"     ("alpha\\..*");
+}
+"""}
+    return m, "ascii", [], d, files
 
 
 def cyclicSector(shift):
@@ -593,6 +624,10 @@ def main():
                 for fname, ftext in text.items():
                     with open(os.path.join(c, "0", name0, fname), "w") as f:
                         f.write(ftext)
+                continue
+            if name0.startswith("system/"):  # a dictionary for a utility run afterwards
+                with open(os.path.join(c, name0), "w") as f:
+                    f.write(text)
                 continue
             os.makedirs(os.path.join(c, "0"), exist_ok=True)
             with open(os.path.join(c, "0", name0), "w") as f:

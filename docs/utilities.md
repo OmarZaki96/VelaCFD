@@ -160,8 +160,19 @@ On an OpenFOAM Foundation case a setFieldsDict with `defaultValues` and
 `zones` is run as OpenFOAM 13 does: each zone is a zone generator (a cell
 zone unless `zoneType` says otherwise; every generator of `vela
 createZones`), face zones set boundary values (empty patches skipped,
-internal faces warned about), and the log is OpenFOAM 13's. Gate
-`setFields13` compares log and fields with stored OpenFOAM 13 output.
+internal faces warned about), and the log is OpenFOAM 13's.
+`extrapolatePatches { <patch or regex> (<fields or quoted regexes>); }`
+sets those patches' values from their cells whatever their condition
+(a fixedValue too). On a mesh with non-conformal cyclic couples
+(createNonConformalCouples) the log carries OpenFOAM 13's stitcher lines
+(each couple's intersection, the cells' openness and projected volume
+fraction), and the couples' fields keep their own types. Gate
+`setFields13` compares log and fields with stored OpenFOAM 13 output;
+the rotational case of `createNonConformalCouples13` runs setFields on
+a stitched mesh.
+
+Every utility on an OpenFOAM 13 case reads non-conformal couples as they
+are; only the solvers read them as cyclicAMI pairs.
 
 ### Boundary values
 

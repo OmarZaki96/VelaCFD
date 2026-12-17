@@ -23,10 +23,10 @@
 //  - patch types that do not write a value (zeroGradient, fixedGradient,
 //    slip, cyclic, ...) are written without one.
 #include "vela/utilities/set_fields.hpp"
-#include "vela/utilities/create_zones.hpp"
 
 #include <algorithm>
 #include <iostream>
+#include <regex>
 #include <set>
 #include <stdexcept>
 
@@ -37,6 +37,8 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/utilities/create_non_conformal_couples.hpp"
+#include "vela/utilities/create_zones.hpp"
 #include "vela/utilities/topo_sources.hpp"
 
 namespace vela::utilities {
@@ -210,13 +212,14 @@ public:
         }
         if (!found) {
             if (setVolFields_ && !case_.hasField(fv.name, where)) {
-                std::cout << "--> FOAM Warning : \n"
-                          << (faces ? "    From function void setPatchFields(const Foam::fvMesh&, const "
-                                      "Foam::dictionary&, const Foam::labelList&)\n    in file setVolFields.C at line 327\n"
-                                    : "    From function void setVolFields(const Foam::fvMesh&, const Foam::dictionary&, "
-                                      "const Foam::labelList&, const Foam::PtrDictionary<Foam::List<Foam::wordRe> >&)\n"
-                                      "    in file setVolFields.C at line 269\n")
-                          << "    Field " << fv.name << " not found\n";
+                std::cout
+                    << "--> FOAM Warning : \n"
+                    << (faces ? "    From function void setPatchFields(const Foam::fvMesh&, const "
+                                "Foam::dictionary&, const Foam::labelList&)\n    in file setVolFields.C at line 327\n"
+                              : "    From function void setVolFields(const Foam::fvMesh&, const Foam::dictionary&, "
+                                "const Foam::labelList&, const Foam::PtrDictionary<Foam::List<Foam::wordRe> >&)\n"
+                                "    in file setVolFields.C at line 269\n")
+                    << "    Field " << fv.name << " not found\n";
             } else {
                 std::cerr << "--> VelaCFD Warning: Field " << fv.name << " not found (as a " << fv.className << ")\n";
             }
@@ -250,7 +253,8 @@ public:
                     for (int k = 0; k < nc; ++k) f.internal[c * nc + k] = fv.value[k];
             for (std::size_t p = 0; p < f.patches.size(); ++p) {
                 auto& pd = f.patches[p];
-                if (!pd.hasValue || keepValueTypes().count(pd.type)) continue;
+                // (extrapolatePatches: forced, whatever the condition.)
+                if (!pd.hasValue || (keepValueTypes().count(pd.type) && !extrapolates(p, fv.name))) continue;
                 const Patch& patch = mesh_.patches[p];
                 for (label i = 0; i < patch.size; ++i) {
                     const label o = mesh_.owner[patch.start + i];
@@ -304,6 +308,20 @@ public:
         io::writeField(path, f, where, case_.control().writeOptions());
     }
 
+    // OpenFOAM 13's extrapolatePatches { <patch or regex> (<field names
+    // or quoted regexes>); }: the patches whose values setVolFields sets
+    // from their cells whatever their condition.
+    void setExtrapolatePatches(const io::Dictionary& d) {
+        extrapolate_.assign(mesh_.patches.size(), {});
+        for (std::size_t p = 0; p < mesh_.patches.size(); ++p) {
+            const io::Entry* e = d.findEntry(mesh_.patches[p].name);
+            if (!e) continue;
+            if (e->isDict()) throw std::runtime_error(d.path() + ": " + e->keyword() + ": a list of fields expected");
+            for (const io::Token& t : e->stream())
+                if (t.isStringOrWord()) extrapolate_[p].push_back(t);
+        }
+    }
+
     // OpenFOAM 13's setVolFields/setPatchFields (defaultValues and zones)
     // rather than setCellField (the deprecated entries).
     void useSetVolFields(bool on, bool optionalEntries) {
@@ -313,6 +331,16 @@ public:
 
 private:
     bool setVolFields_ = false, optionalEntries_ = false;
+    std::vector<std::vector<io::Token>> extrapolate_;
+
+    // wordReListMatcher: a word matches literally, a quoted string as a
+    // regular expression.
+    bool extrapolates(std::size_t p, const std::string& field) const {
+        if (p >= extrapolate_.size()) return false;
+        for (const io::Token& t : extrapolate_[p])
+            if (t.isWord() ? t.text == field : std::regex_match(field, std::regex(t.text))) return true;
+        return false;
+    }
 
     // What constructing the patch field does to its value.
     void onRead(io::FieldData& f, std::size_t p) {
@@ -320,7 +348,9 @@ private:
         const Patch& patch = mesh_.patches[p];
         const int nc = f.nComponents;
         const std::size_t n = static_cast<std::size_t>(patch.size);
-        if (noValuePatchTypes().count(pd.type) || patch.type == "empty") {
+        // (OpenFOAM 13's non-conformal cyclics are coupled: no value either.)
+        if (noValuePatchTypes().count(pd.type) || patch.type == "empty" || pd.type == "nonConformalCyclic" ||
+            pd.type == "nonConformalProcessorCyclic") {
             pd.hasValue = false;
             pd.value.clear();
             return;
@@ -401,6 +431,7 @@ void setFoundationZones(const io::Dictionary& dict, const io::Case& c, const Pol
                         SetFields& sf) {
     (void)geo;
     sf.useSetVolFields(io::foundationDialect(), io::foundationDialect() && writeOptionalEntries(c.dir()));
+    if (const io::Dictionary* ep = dict.findDict("extrapolatePatches")) sf.setExtrapolatePatches(*ep);
     if (const io::Dictionary* dv = dict.findDict("defaultValues")) {
         std::cout << "Setting field default values\n";
         for (const auto& fv : readFoundationValues(*dv)) sf.apply(fv, nullptr, nullptr);
@@ -457,6 +488,14 @@ int runSetFields(const std::vector<std::string>& args) {
         printTimeDefaults(caseDir);
         std::cout << "Create mesh for time = " << start.name << "\n\n";
         const PolyMesh& mesh = c.readMesh();
+        // OpenFOAM 13 stitches non-conformal couples while loading the mesh.
+        // (Its patch-group lookups warn about a patch named like a group first.)
+        if (io::foundationDialect()) {
+            const std::string stitch =
+                nonConformalStitchLog13(caseDir, "", start.name, c.control().writeOptions().precision, "setFields");
+            if (!stitch.empty()) patchGroupWarnings(c.meshExtras().patches);
+            std::cout << stitch;
+        }
         const MeshGeometry geo = computeGeometry(mesh);
         if (dictPath.empty()) dictPath = c.dir() + "/system/setFieldsDict";
         const bool of13 = io::foundationDialect();

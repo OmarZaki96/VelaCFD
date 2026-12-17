@@ -44,6 +44,15 @@ int runCreateNonConformalCouples(const std::vector<std::string>&) {
     return 2;
 }
 
+std::string nonConformalStitchLog13(const std::string& caseDir, const std::string& regionPath,
+                                    const std::string& timeName, int, const std::string& tool) {
+    const std::string pmDir = io::meshInstanceDir(caseDir, regionPath, timeName);
+    for (const auto& [pn, d] : io::readNamedDictListFile(pmDir + "/boundary"))
+        if (d.get<std::string>("type").rfind("nonConformal", 0) == 0)
+            io::refuse(tool, "non-conformal couples in single-precision builds (VELA_SINGLE_PRECISION)");
+    return {};
+}
+
 #else
 
 namespace fs = std::filesystem;
@@ -834,6 +843,92 @@ void stitch(const PolyMesh& mesh, const std::vector<V3>& pts, const std::vector<
     if (sp.max > 0.3) io::refuse(kTool, "the projected volume fraction warning");
 }
 
+// A region taking part in the couples.
+struct Region {
+    std::string name;
+    fs::path path;  // empty for region0
+    std::string pmDir;
+    PolyMesh mesh;
+    io::MeshExtras extras;
+    std::vector<V3> pts;
+    std::vector<std::string> types;
+    std::vector<NcPatch> ncPatches;
+    std::vector<label> ownerOrig, allOrig;
+    std::unordered_map<label, V3> pointNormal;
+    CyclicSync cs;  // the cyclics the original patches touch
+    std::ostringstream log;
+};
+
+// The faces of a region's patch p.
+std::vector<std::vector<label> > patchFaces(const Region& rg, label p) {
+    std::vector<std::vector<label> > fs;
+    const auto& pp = rg.mesh.patches[static_cast<std::size_t>(p)];
+    for (label f = pp.start; f < pp.start + pp.size; ++f)
+        fs.emplace_back(rg.mesh.face(f), rg.mesh.face(f) + rg.mesh.faceSize(f));
+    return fs;
+}
+
+// A region's original patches (the owner ones: cyclic couples first, then
+// mapped walls, each patch once) and the cyclics they touch.
+void prepareRegion(Region& rg, const std::vector<NcCouple>& couples) {
+    auto addOnce = [](std::vector<label>& v, label p) {
+        if (std::find(v.begin(), v.end(), p) == v.end()) v.push_back(p);
+    };
+    for (bool mapped : {false, true})
+        for (const auto& [k, side] : rg.ncPatches)
+            if (side == 0 && couples[k].mapped == mapped) addOnce(rg.ownerOrig, couples[k].patch[0]);
+    for (const auto& [k, side] : rg.ncPatches) addOnce(rg.allOrig, couples[k].patch[static_cast<std::size_t>(side)]);
+    // Edges the original patches share with cyclic patches are
+    // synchronised across them.
+    std::vector<char> onOrig(static_cast<std::size_t>(rg.mesh.nPoints()), 0);
+    for (label p : rg.allOrig) {
+        const Patch& pp = rg.mesh.patches[static_cast<std::size_t>(p)];
+        for (label f = pp.start; f < pp.start + pp.size; ++f)
+            for (label i = 0; i < rg.mesh.faceSize(f); ++i) onOrig[static_cast<std::size_t>(rg.mesh.face(f)[i])] = 1;
+    }
+    bool touches = false;
+    for (std::size_t p = 0; p < rg.mesh.patches.size(); ++p) {
+        if (rg.types[p].find("yclic") == std::string::npos && rg.types[p].find("rocessor") == std::string::npos)
+            continue;
+        const Patch& pp = rg.mesh.patches[p];
+        for (label f = pp.start; f < pp.start + pp.size; ++f)
+            for (label i = 0; i < rg.mesh.faceSize(f); ++i)
+                if (onOrig[static_cast<std::size_t>(rg.mesh.face(f)[i])]) touches = true;
+    }
+    if (touches) rg.cs = cyclicSync(rg.mesh, rg.pts, rg.types, rg.extras.patches);
+}
+
+// nonConformalBoundary: point normals of the owner original patches'
+// boundary.
+void pointNormals(Region& rg) {
+    std::vector<std::vector<label> > obFaces;
+    for (label p : rg.ownerOrig)
+        for (auto& f : patchFaces(rg, p)) obFaces.push_back(std::move(f));
+    const nc13::Patch ob = nc13::makePatch(obFaces, rg.pts);
+    std::vector<V3> pn(ob.localPoints.size());
+    for (std::size_t f = 0; f < ob.size(); ++f) {
+        const V3 n = nc13::normalised(ob.faceAreas[f]);
+        for (label q : ob.localFaces[f]) pn[static_cast<std::size_t>(q)] += n;
+    }
+    if (!rg.cs.empty()) {
+        const CyclicSync& cs = rg.cs;
+        std::vector<V3> cppN(cs.cpp.meshPoints.size());
+        for (std::size_t q = 0; q < pn.size(); ++q)
+            if (auto it = cs.cppPointOf.find(ob.meshPoints[q]); it != cs.cppPointOf.end())
+                cppN[static_cast<std::size_t>(it->second)] = pn[q];
+        cs.sync(
+            cppN, cs.pointCopies, [](V3& a, const V3& b) { a += b; },
+            [](V3& v, const nc13::Transformer& t, bool forward) {
+                v = forward ? (t.rotates ? t.dotT(v) : v) : t.invTransform(v);
+            });
+        for (std::size_t q = 0; q < pn.size(); ++q)
+            if (auto it = cs.cppPointOf.find(ob.meshPoints[q]); it != cs.cppPointOf.end())
+                pn[q] = cppN[static_cast<std::size_t>(it->second)];
+    }
+    for (std::size_t q = 0; q < pn.size(); ++q)
+        rg.pointNormal[ob.meshPoints[q]] = pn[q] / (nc13::mag(pn[q]) + nc13::kVSmall);
+}
+
 }  // namespace
 
 int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
@@ -908,20 +1003,6 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
         if (specs.empty()) io::refuse(kTool, "a dictionary without couples");
 
         // The regions, in order of first appearance in the couples.
-        struct Region {
-            std::string name;
-            fs::path path;  // empty for region0
-            std::string pmDir;
-            PolyMesh mesh;
-            io::MeshExtras extras;
-            std::vector<V3> pts;
-            std::vector<std::string> types;
-            std::vector<NcPatch> ncPatches;
-            std::vector<label> ownerOrig, allOrig;
-            std::unordered_map<label, V3> pointNormal;
-            CyclicSync cs;  // the cyclics the original patches touch
-            std::ostringstream log;
-        };
         std::vector<std::unique_ptr<Region> > regions;
         // Under -mesh, regions without a mesh there are skipped (their
         // couples are not stitched, so OpenFOAM 13 loads them optionally).
@@ -987,74 +1068,8 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
             for (int side = 0; side < 2; ++side)
                 if (const std::size_t r = couples[k].region[static_cast<std::size_t>(side)]; r != kMissing)
                     regions[r]->ncPatches.emplace_back(k, side);
-        for (auto& rgp : regions) {
-            Region& rg = *rgp;
-            auto addOnce = [](std::vector<label>& v, label p) {
-                if (std::find(v.begin(), v.end(), p) == v.end()) v.push_back(p);
-            };
-            for (bool mapped : {false, true})
-                for (const auto& [k, side] : rg.ncPatches)
-                    if (side == 0 && couples[k].mapped == mapped) addOnce(rg.ownerOrig, couples[k].patch[0]);
-            for (const auto& [k, side] : rg.ncPatches)
-                addOnce(rg.allOrig, couples[k].patch[static_cast<std::size_t>(side)]);
-            // Edges the original patches share with cyclic patches are
-            // synchronised across them.
-            std::vector<char> onOrig(static_cast<std::size_t>(rg.mesh.nPoints()), 0);
-            for (label p : rg.allOrig) {
-                const Patch& pp = rg.mesh.patches[static_cast<std::size_t>(p)];
-                for (label f = pp.start; f < pp.start + pp.size; ++f)
-                    for (label i = 0; i < rg.mesh.faceSize(f); ++i)
-                        onOrig[static_cast<std::size_t>(rg.mesh.face(f)[i])] = 1;
-            }
-            bool touches = false;
-            for (std::size_t p = 0; p < rg.mesh.patches.size(); ++p) {
-                if (rg.types[p].find("yclic") == std::string::npos && rg.types[p].find("rocessor") == std::string::npos)
-                    continue;
-                const Patch& pp = rg.mesh.patches[p];
-                for (label f = pp.start; f < pp.start + pp.size; ++f)
-                    for (label i = 0; i < rg.mesh.faceSize(f); ++i)
-                        if (onOrig[static_cast<std::size_t>(rg.mesh.face(f)[i])]) touches = true;
-            }
-            if (touches) rg.cs = cyclicSync(rg.mesh, rg.pts, rg.types, rg.extras.patches);
-        }
-        auto faces = [&](const Region& rg, label p) {
-            std::vector<std::vector<label> > fs;
-            const auto& pp = rg.mesh.patches[static_cast<std::size_t>(p)];
-            for (label f = pp.start; f < pp.start + pp.size; ++f)
-                fs.emplace_back(rg.mesh.face(f), rg.mesh.face(f) + rg.mesh.faceSize(f));
-            return fs;
-        };
-        // nonConformalBoundary: point normals of the owner original
-        // patches' boundary.
-        for (auto& rgp : regions) {
-            Region& rg = *rgp;
-            std::vector<std::vector<label> > obFaces;
-            for (label p : rg.ownerOrig)
-                for (auto& f : faces(rg, p)) obFaces.push_back(std::move(f));
-            const nc13::Patch ob = nc13::makePatch(obFaces, rg.pts);
-            std::vector<V3> pn(ob.localPoints.size());
-            for (std::size_t f = 0; f < ob.size(); ++f) {
-                const V3 n = nc13::normalised(ob.faceAreas[f]);
-                for (label q : ob.localFaces[f]) pn[static_cast<std::size_t>(q)] += n;
-            }
-            if (!rg.cs.empty()) {
-                const CyclicSync& cs = rg.cs;
-                std::vector<V3> cppN(cs.cpp.meshPoints.size());
-                for (std::size_t q = 0; q < pn.size(); ++q)
-                    if (auto it = cs.cppPointOf.find(ob.meshPoints[q]); it != cs.cppPointOf.end())
-                        cppN[static_cast<std::size_t>(it->second)] = pn[q];
-                cs.sync(
-                    cppN, cs.pointCopies, [](V3& a, const V3& b) { a += b; },
-                    [](V3& v, const nc13::Transformer& t, bool forward) {
-                        v = forward ? (t.rotates ? t.dotT(v) : v) : t.invTransform(v);
-                    });
-                for (std::size_t q = 0; q < pn.size(); ++q)
-                    if (auto it = cs.cppPointOf.find(ob.meshPoints[q]); it != cs.cppPointOf.end())
-                        pn[q] = cppN[static_cast<std::size_t>(it->second)];
-            }
-            for (std::size_t q = 0; q < pn.size(); ++q)
-                rg.pointNormal[ob.meshPoints[q]] = pn[q] / (nc13::mag(pn[q]) + nc13::kVSmall);
-        }
+        for (auto& rgp : regions) prepareRegion(*rgp, couples);
+        for (auto& rgp : regions) pointNormals(*rgp);
 
         // -fields: the volume fields of the start time, as OpenFOAM 13
         // lists them while reading (IOobjectList order per class).
@@ -1117,8 +1132,8 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
                     cpl.intersected = true;
                     const Region& r0 = *regions[cpl.region[0]];
                     const Region& r1 = *regions[cpl.region[1]];
-                    cpl.src = nc13::makePatch(faces(r0, cpl.patch[0]), r0.pts);
-                    cpl.tgt = nc13::makePatch(faces(r1, cpl.patch[1]), r1.pts);
+                    cpl.src = nc13::makePatch(patchFaces(r0, cpl.patch[0]), r0.pts);
+                    cpl.tgt = nc13::makePatch(patchFaces(r1, cpl.patch[1]), r1.pts);
                     std::vector<V3> pn(cpl.src.localPoints.size());
                     for (std::size_t q = 0; q < pn.size(); ++q) pn[q] = r0.pointNormal.at(cpl.src.meshPoints[q]);
                     const nc13::Transformer tr = transformerOf(specs[k]);
@@ -1332,6 +1347,91 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
     }
     return 0;
+}
+
+std::string nonConformalStitchLog13(const std::string& caseDir, const std::string& regionPath,
+                                    const std::string& timeName, int precision, const std::string& tool) {
+    const std::string pmDir = io::meshInstanceDir(caseDir, regionPath, timeName);
+    const auto boundary = io::readNamedDictListFile((fs::path(pmDir) / "boundary").string());
+    std::vector<std::string> names;
+    for (const auto& [pn, d] : boundary) names.push_back(pn);
+    auto indexOf = [&](const std::string& n) {
+        for (std::size_t p = 0; p < names.size(); ++p)
+            if (names[p] == n) return static_cast<label>(p);
+        throw std::runtime_error(pmDir + "/boundary: no patch " + n);
+    };
+    bool any = false;
+    for (const auto& [pn, d] : boundary) {
+        const std::string t = d.get<std::string>("type");
+        if (t.rfind("nonConformal", 0) != 0) continue;
+        any = true;
+        if (t != "nonConformalCyclic" && t != "nonConformalError")
+            io::refuse(tool, "a mesh with " + t + " patches (only nonConformalCyclic couples are stitched yet)");
+    }
+    if (!any) return {};
+    // The couples: per owner nonConformalCyclic patch (the lower index of
+    // the pair), in patch order; the stitcher's patches in patch order.
+    Region rg;
+    rg.name = "region0";
+    rg.pmDir = pmDir;
+    std::vector<NcCouple> couples;
+    std::vector<CoupleSpec> specs;
+    std::vector<std::pair<label, std::size_t> > coupleOf;  // owner NC patch -> couple
+    for (std::size_t p = 0; p < boundary.size(); ++p) {
+        const io::Dictionary& d = boundary[p].second;
+        if (d.get<std::string>("type") != "nonConformalCyclic") continue;
+        const label nbr = indexOf(d.get<std::string>("neighbourPatch"));
+        if (nbr < static_cast<label>(p)) continue;
+        const io::Dictionary& nd = boundary[static_cast<std::size_t>(nbr)].second;
+        NcCouple c;
+        c.patch = {indexOf(d.get<std::string>("originalPatch")), indexOf(nd.get<std::string>("originalPatch"))};
+        CoupleSpec sp;
+        sp.patches = {names[static_cast<std::size_t>(c.patch[0])], names[static_cast<std::size_t>(c.patch[1])]};
+        const std::string where = pmDir + "/boundary: " + names[p];
+        sp.transformType = d.getOrDefault<std::string>("transformType", "none");
+        if (sp.transformType == "rotational") {
+            sp.axis = vectorOf(d, "rotationAxis", where);
+            sp.centre = vectorOf(d, "rotationCentre", where);
+            sp.angle = scalarOf(d, "rotationAngle", where) * kDegToRad;
+        } else if (sp.transformType == "translational") {
+            sp.separation = vectorOf(d, "separation", where);
+        } else if (sp.transformType != "none") {
+            io::refuse(tool, where + ": transformType " + sp.transformType);
+        }
+        coupleOf.emplace_back(static_cast<label>(p), couples.size());
+        coupleOf.emplace_back(nbr, couples.size());
+        couples.push_back(std::move(c));
+        specs.push_back(std::move(sp));
+    }
+    for (std::size_t p = 0; p < boundary.size(); ++p)
+        for (std::size_t j = 0; j < coupleOf.size(); ++j)
+            if (coupleOf[j].first == static_cast<label>(p))
+                rg.ncPatches.emplace_back(coupleOf[j].second, static_cast<int>(j % 2));
+    rg.mesh = io::readPolyMesh(pmDir, &rg.extras);
+    const std::vector<PPoint> ptsD = readMeshPointsDouble(pmDir);
+    rg.pts.resize(ptsD.size());
+    for (std::size_t i = 0; i < ptsD.size(); ++i) rg.pts[i] = V3{ptsD[i][0], ptsD[i][1], ptsD[i][2]};
+    rg.types.resize(rg.mesh.patches.size());
+    for (std::size_t p = 0; p < rg.mesh.patches.size(); ++p)
+        rg.types[p] = p < rg.extras.patches.size() ? rg.extras.patches[p].type : rg.mesh.patches[p].type;
+    prepareRegion(rg, couples);
+    pointNormals(rg);
+    rg.log.precision(precision);
+    for (const auto& [k, side] : rg.ncPatches) {
+        NcCouple& cpl = couples[k];
+        if (cpl.intersected) continue;
+        cpl.intersected = true;
+        cpl.src = nc13::makePatch(patchFaces(rg, cpl.patch[0]), rg.pts);
+        cpl.tgt = nc13::makePatch(patchFaces(rg, cpl.patch[1]), rg.pts);
+        std::vector<V3> pn(cpl.src.localPoints.size());
+        for (std::size_t q = 0; q < pn.size(); ++q) pn[q] = rg.pointNormal.at(cpl.src.meshPoints[q]);
+        const nc13::Transformer tr = transformerOf(specs[k]);
+        const bool moves = tr.rotates || tr.translates;
+        cpl.ict.update(cpl.src, pn, cpl.tgt, specs[k].patches[0], specs[k].patches[1], rg.log, "",
+                       moves ? &tr : nullptr, transformStr(specs[k]));
+    }
+    stitch(rg.mesh, rg.pts, rg.types, couples, rg.ncPatches, rg.ownerOrig, rg.allOrig, rg.cs, rg.log);
+    return rg.log.str();
 }
 
 #endif  // VELA_SINGLE_PRECISION

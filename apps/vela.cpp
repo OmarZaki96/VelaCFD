@@ -15,6 +15,7 @@
 #include "vela/fv/patch_fields.hpp"
 #include "vela/fv/schemes.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/models/momentum_transport.hpp"
 #include "vela/solvers/adjoint_optimisation.hpp"
@@ -1094,10 +1095,17 @@ int main(int argc, char** argv) {
         std::string caseDir = ".";
         for (int i = 2; i + 1 < argc; ++i)
             if (std::string(argv[i]) == "-case") caseDir = argv[i + 1];
-        if (io::isFoundationCase(caseDir)) io::setFoundationDialect(true);
+        if (io::isFoundationCase(caseDir)) {
+            io::setFoundationDialect(true);
+            // Utilities keep OpenFOAM 13 non-conformal couples as they are
+            // (solvers below read them as cyclicAMI pairs).
+            io::setNonConformalAsAMI(false);
+        }
     }
-    if (argc > 1 && std::string(argv[1]) == "ensemble")
+    if (argc > 1 && std::string(argv[1]) == "ensemble") {
+        io::setNonConformalAsAMI(true);
         return apps::runEnsemble(std::vector<std::string>(argv + 2, argv + argc), runCase);
+    }
     if (argc > 1 && std::string(argv[1]) == "setFields")
         return utilities::runSetFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "decomposePar")
@@ -1463,5 +1471,6 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (!apps::startParallel(argc, argv, "vela", o)) return 2;
+    io::setNonConformalAsAMI(true);
     return runCase(o, std::cout);
 }

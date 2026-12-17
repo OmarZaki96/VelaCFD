@@ -20,6 +20,8 @@
 # the curved case then gets a time 1 in each processor directory (moved
 # points, polyFaces, its fields and a flux phi) and is reconstructed
 # (reconstructPar: the addressing merge, the neighbour side's flux flip).
+# The rotational case runs setFields afterwards (the stitcher's log as
+# OpenFOAM 13 loads the mesh, extrapolatePatches).
 #
 # After blockMesh and createNonConformalCouples the case's files (from
 # their FoamFile line on) and the log from "Create time" on (the line with
@@ -58,6 +60,7 @@ run() {  # case dir, out dir
     fi
     (cd "$c" && "${V[@]}" createNonConformalCouples "${args[@]}" > log.createNonConformalCouples 2>&1)
     [ -f "$c/decompose" ] && (cd "$c" && "${V[@]}" decomposePar > log.decomposePar 2>&1)
+    [ -f "$c/system/setFieldsDict" ] && (cd "$c" && "${V[@]}" setFields > log.setFields 2>&1)
     if [ -f "$c/reconstruct" ]; then
         python3 "$HERE/make_create_non_conformal_couples13_cases.py" time1 "$c"
         (cd "$c" && "${V[@]}" reconstructPar > log.reconstructPar 2>&1)
@@ -70,6 +73,9 @@ run() {  # case dir, out dir
     fi
     if [ -f "$c/reconstruct" ]; then
         sed -n '/^Create time/,$p' "$c/log.reconstructPar" >> "$o/log"
+    fi
+    if [ -f "$c/system/setFieldsDict" ]; then
+        sed -n '/^Create time/,$p' "$c/log.setFields" | sed 's/ couplings calculated in .*/ couplings calculated/' >> "$o/log"
     fi
 }
 
