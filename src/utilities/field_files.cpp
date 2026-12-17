@@ -1805,6 +1805,23 @@ void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& origi
             pd.valueUniform = false;
             pd.hasValue = true;
         }
+        if (pd.type == "cyclicACMI" && mp.type == "cyclicACMI" && mp.size > 0 &&
+            !pd.dict.findEntry("value", false, false)) {
+            // Without a value the constructor evaluates the coupled patch,
+            // blended with the non-overlap patch: exact here only for a
+            // field that is zero everywhere.
+            for (double x : original)
+                if (x != 0)
+                    io::refuse(tool, path + ": patch " + mp.name +
+                                         ": cyclicACMI without a value on a nonzero field (OpenFOAM interpolates it "
+                                         "across the couple)");
+            std::vector<double> v(static_cast<std::size_t>(mp.size) * nc, 0.0);
+            static const char* names[10] = {"", "scalar", "", "vector", "", "", "symmTensor", "", "", "tensor"};
+            pd.dict.setText("value", entryText(v, nc, names[nc], wo));
+            pd.value = v;
+            pd.valueUniform = false;
+            pd.hasValue = true;
+        }
     }
 }
 
@@ -1833,7 +1850,8 @@ void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original,
         }
         writtenForm(pd, pi, nc, mp.size, true, wo, path + ": patch " + mp.name, tool, fieldName,
                     dc.empty() ? nullptr : &dc);
-        if (pd.type != "cyclicAMI" && noValuePatchTypes().count(pd.type)) pd.hasValue = false;
+        if (pd.type != "cyclicAMI" && pd.type != "cyclicACMI" && noValuePatchTypes().count(pd.type))
+            pd.hasValue = false;
         if (mp.size == 0) {
             static const char* names[10] = {"", "scalar", "", "vector", "", "", "symmTensor", "", "", "tensor"};
             const std::string empty = emptyListText(names[nc], wo.binary);

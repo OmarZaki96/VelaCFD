@@ -961,6 +961,27 @@ std::string refinementHistoryText(const RefinementHistory& h, bool binary) {
     return s;
 }
 
+// Constructing a v2412 mesh with cyclicACMI patches builds their AMIs
+// (cyclicAMIPolyPatch::resetAMI, owner side) and logs the face-area weight
+// sums and the coverage. Only a couple without source faces (which logs
+// its creation line alone) is matched: Vela's overlap areas give v2412's
+// source sums, but its target sums differ on partly covered faces
+// (oscillatingInletACMI2D: two faces at 0.2 where the overlaps cover them).
+void acmiCreationLog2412(const PolyMesh& mesh) {
+    for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+        const Patch& src = mesh.patches[i];
+        if (src.type != "cyclicACMI") continue;
+        const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
+                                     [&](const Patch& q) { return q.name == src.coupling.neighbourPatch; });
+        if (it == mesh.patches.end()) continue;
+        if (static_cast<std::size_t>(it - mesh.patches.begin()) < i) continue;  // the owner side builds it
+        if (src.size > 0)
+            io::refuse("decomposePar",
+                       "cyclicACMI patch " + src.name + ": OpenFOAM v2412's AMI coverage log is not matched yet");
+        std::cout << "AMI: Creating AMI for source:" << src.name << " and target:" << it->name << "\n";
+    }
+}
+
 int decomposeAllRegions(const std::vector<std::string>& argv, const Args& a) {
     if (a.copyZero || a.cellProc) io::refuse("decomposePar", "-allRegions with -copyZero or -cellProc");
     if (!io::foundationDialect()) return decomposeAllRegions2412(argv);
@@ -1157,9 +1178,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         // for the meshes.
         const bool load = of13 && a.fieldsOnly;
         if (load && a.copyZero) io::refuse(tool, "-fields with -copyZero");
-        if (!load)
+        if (!load && !esi24)
             std::cout << (of13 ? "Calculating distribution of cells\n\n"
                                : "Create mesh\n\nCalculating distribution of cells\n");
+        if (esi24) std::cout << "Create mesh\n";
         const std::clock_t cpu0 = std::clock();
         io::MeshExtras extras;
         // OpenFOAM 13 non-conformal couples are decomposed as written (their
@@ -1170,6 +1192,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         } amiGuard;
         if (of13) io::setNonConformalAsAMI(false);
         const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(a.caseDir, a.region), &extras);
+        if (esi24) {
+            acmiCreationLog2412(mesh);
+            std::cout << "\nCalculating distribution of cells\n";
+        }
         bool nonConformal = false;
         for (const io::PatchInfo& pi : extras.patches)
             if (pi.type.rfind("nonConformal", 0) == 0 || pi.nonConformalAsAMI) {

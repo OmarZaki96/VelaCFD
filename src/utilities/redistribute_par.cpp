@@ -236,6 +236,9 @@ const std::map<std::string, LibForm>& libraryForms2412() {
           V}},
         {"omegaWallFunction",
          {T, blending, sd("beta1", "0.075"), sd("Cmu", "0.09"), sd("kappa", "0.41"), sd("E", "9.8"), V}},
+        // (thermoTools: Prt, kappa, E only when they differ.)
+        {"compressible::alphatWallFunction", {T, sd("Prt", "0.85"), V}},
+        {"compressible::alphatJayatillekeWallFunction", {T, sd("Prt", "0.85"), sd("kappa", "0.41"), sd("E", "9.8"), V}},
     };
     return forms;
 }
