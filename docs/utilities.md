@@ -745,6 +745,9 @@ it back, so later actions see the earlier results.
   labelToPoint, pointToPoint, zoneToPoint, nearestToPoint, cellToPoint,
   faceToPoint. Zone sources: setToCellZone, setToFaceZone, setsToFaceZone
   (faces oriented away from `cellSet`, `flip` reverses), faceZoneToFaceZone,
+  setAndNormalToFaceZone (new faces oriented along `normal`), v2412's
+  planeToFaceZone (faces between cells on either side of the plane,
+  `option all|closest`; refused on meshes with coupled patches),
   setToPointZone. A `sourceInfo` sub-dictionary is accepted too, and an
   action may be named (`heater { ... }`, as v2412 reads it).
 - `-region <name>`: the mesh and sets in constant/<name>/polyMesh, fields
@@ -764,7 +767,10 @@ compares every set and zone both tools write (labels, face flips;
 compare_topo_set.py): two pitzDaily dictionaries with every action and
 every source kind, the topoSetDicts of 12 tutorials (fire, multi-region,
 overset regionsToCell, baffles, porous zones, binary cases, empty zones)
-and a must-fail control.
+and a must-fail control. `tests/utilities/topo_set2412_validation.sh`
+(gate `topoSet2412`) compares planeToFaceZone (all, closest, a subtract)
+and setAndNormalToFaceZone with stored v2412 output; the squareBend
+tutorials and sphereDrop give the same sets and zones as v2412.
 
 ## createPatch
 

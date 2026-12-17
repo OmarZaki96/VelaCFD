@@ -198,8 +198,8 @@ int runTopoSet(const std::vector<std::string>& argv) {
                     throw std::runtime_error(where + ": " + type + " " + name + " does not exist (action " + action +
                                              ")");
                 }
-                std::cout << "Read set " << type << " " << name << " with size " << std::count(in.begin(), in.end(), 1)
-                          << "\n";
+                std::cout << "Read set " << type << " " << name << (io::esiVersion() >= 2412 ? " size:" : " with size ")
+                          << std::count(in.begin(), in.end(), 1) << "\n";
             } else {
                 std::cout << "Created " << type << " " << name << "\n";
                 if (action == "clear") std::cout << "    Clearing " << type << "\n";
@@ -234,6 +234,7 @@ int runTopoSet(const std::vector<std::string>& argv) {
                         in[i] = in[i] && sel[i];
                     } else if (action == "subtract") {
                         if (sel[i]) in[i] = 0;
+                        if (source == "planeToFaceZone") flip[i] = selFlip[i];  // re-oriented
                     } else if (sel[i]) {
                         if (!in[i]) flip[i] = selFlip[i];  // zone faces keep their orientation
                         in[i] = 1;

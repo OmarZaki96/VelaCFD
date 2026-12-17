@@ -492,6 +492,7 @@ void doCommand(State& S, const std::string& setTypeName, const SetType& st, cons
                 in[i] = in[i] && sel[i];
             } else if (action == "subtract") {
                 if (sel[i]) in[i] = 0;
+                if (source == "planeToFaceZone") flip[i] = selFlip[i];  // re-oriented
             } else if (sel[i]) {
                 if (!in[i]) flip[i] = selFlip[i];
                 in[i] = 1;

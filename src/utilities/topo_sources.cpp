@@ -13,7 +13,9 @@
 #include <cstdio>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <regex>
+#include <sstream>
 #include <stdexcept>
 
 #include "vela/io/case.hpp"
@@ -163,6 +165,43 @@ std::string formatNumber(double v) {
 
 std::string formatVector(const Vec3& v) {
     return "(" + formatNumber(v.x) + " " + formatNumber(v.y) + " " + formatNumber(v.z) + ")";
+}
+
+// OpenFOAM's face::areaNormal: direct for a triangle, else the sum of the
+// triangles to the vertex average.
+Vec3 faceAreaNormal(const PolyMesh& mesh, label f) {
+    const label b = mesh.faceOffsets[f], e = mesh.faceOffsets[f + 1], np = e - b;
+    auto P = [&](label q) { return mesh.points[static_cast<std::size_t>(mesh.faceVertices[q])]; };
+    if (np == 3) return 0.5 * cross(P(b + 1) - P(b), P(b + 2) - P(b));
+    Vec3 c{0, 0, 0};
+    for (label q = b; q < e; ++q) c = c + P(q);
+    c = (1.0 / static_cast<double>(np)) * c;
+    Vec3 n{0, 0, 0};
+    for (label q = b; q < e; ++q) {
+        const Vec3 a = P(q), nx = P(q + 1 < e ? q + 1 : b);
+        n = n + 0.5 * cross(nx - a, c - a);
+    }
+    return n;
+}
+
+// A labelList as OpenFOAM's Info prints it.
+std::string labelListText(const std::vector<label>& v) {
+    std::ostringstream os;
+    const std::size_t n = v.size();
+    bool uniform = n > 1;
+    for (std::size_t i = 1; i < n && uniform; ++i) uniform = v[i] == v[0];
+    if (uniform) {
+        os << n << "{" << v[0] << "}";
+    } else if (n <= 10) {
+        os << n << "(";
+        for (std::size_t i = 0; i < n; ++i) os << (i ? " " : "") << v[i];
+        os << ")";
+    } else {
+        os << "\n" << n << "\n(\n";
+        for (label x : v) os << x << "\n";
+        os << ")";
+    }
+    return os.str();
 }
 
 const std::vector<std::string>& pointSources() {
@@ -615,7 +654,8 @@ std::string removingMessage(const std::string& type, std::string line) {
 
 bool isZoneSource(const std::string& type) {
     return type == "setToCellZone" || type == "setToFaceZone" || type == "setsToFaceZone" ||
-           type == "faceZoneToFaceZone" || type == "setToPointZone";
+           type == "faceZoneToFaceZone" || type == "setToPointZone" || type == "planeToFaceZone" ||
+           type == "setAndNormalToFaceZone";
 }
 
 std::string applyZoneSource(const std::string& type, const io::Dictionary& dict, const TopoContext& ctx, SetKind kind,
@@ -680,6 +720,114 @@ std::string applyZoneSource(const std::string& type, const io::Dictionary& dict,
             if (k < it->flipMap.size() && it->flipMap[k]) flip[static_cast<std::size_t>(it->labels[k])] = 1;
         }
         return verb + " all faces from faceZone " + zn + " ...";
+    }
+    if (type == "setAndNormalToFaceZone" && kind == SetKind::face) {
+        // New faces are oriented along `normal` (face::areaNormal); faces
+        // already in the zone keep their orientation.
+        const std::string faceSet = dict.get<std::string>("faceSet");
+        const Vec3 normal = dict.get<Vec3>(std::string_view("normal"));
+        for (label f : readSet(ctx, faceSet)) {
+            if (f < 0 || static_cast<std::size_t>(f) >= n)
+                throw std::runtime_error("face label " + std::to_string(f) + " out of range");
+            selected[static_cast<std::size_t>(f)] = 1;
+            flip[static_cast<std::size_t>(f)] = dot(faceAreaNormal(mesh, f), normal) > 0 ? 0 : 1;
+        }
+        return verb + " all faces from face set: " + faceSet + " ...";
+    }
+    if (type == "planeToFaceZone" && kind == SetKind::face) {
+        // OpenFOAM v2412: the faces between cells whose centres lie on
+        // either side of the plane, oriented away from the side above it
+        // (flip = owner above). A subtract re-orients the faces it keeps
+        // the same way (flip holds every face's value).
+        const Vec3 point = dict.get<Vec3>(std::string_view("point"));
+        const Vec3 normal = dict.get<Vec3>(std::string_view("normal"));
+        const std::string option = dict.getOrDefault<std::string>("option", "all");
+        if (option != "all" && option != "closest")
+            throw std::runtime_error("planeToFaceZone: unknown option " + option + " (all, closest)");
+        for (const Patch& p : mesh.patches)
+            if (p.size > 0 &&
+                (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "cyclicACMI" || p.type == "cyclicSlip" ||
+                 p.type == "processor" || p.type == "processorCyclic" || p.type == "nonConformalCyclic"))
+                io::refuse("topoSet", "planeToFaceZone on a mesh with coupled patches");
+        const MeshGeometry& geo = *ctx.geometry;
+        const std::vector<Vec3>& centres = ctx.cellCentres ? *ctx.cellCentres : geo.cellCentres;
+        std::vector<char> above(static_cast<std::size_t>(mesh.nCells), 0);
+        for (label c = 0; c < mesh.nCells; ++c)
+            above[static_cast<std::size_t>(c)] = dot(centres[static_cast<std::size_t>(c)] - point, normal) > 0;
+        std::vector<label> faces;
+        for (label f = 0; f < mesh.nInternalFaces(); ++f)
+            if (above[static_cast<std::size_t>(mesh.owner[f])] != above[static_cast<std::size_t>(mesh.neighbour[f])])
+                faces.push_back(f);
+        std::string line =
+            verb + " faces that form a plane at " + formatVector(point) + " with normal " + formatVector(normal);
+        if (option == "closest") {
+            // Edge-connected regions numbered in face order (PatchTools::markZones).
+            std::map<std::pair<label, label>, std::vector<std::size_t>> edgeFaces;
+            for (std::size_t k = 0; k < faces.size(); ++k) {
+                const label f = faces[k];
+                const label b = mesh.faceOffsets[f], e = mesh.faceOffsets[f + 1];
+                for (label q = b; q < e; ++q) {
+                    const label a = mesh.faceVertices[q], c = mesh.faceVertices[q + 1 < e ? q + 1 : b];
+                    edgeFaces[{std::min(a, c), std::max(a, c)}].push_back(k);
+                }
+            }
+            std::vector<label> region(faces.size(), -1);
+            label nRegions = 0;
+            for (std::size_t s0 = 0; s0 < faces.size(); ++s0) {
+                if (region[s0] >= 0) continue;
+                std::vector<std::size_t> stack{s0};
+                region[s0] = nRegions;
+                while (!stack.empty()) {
+                    const std::size_t k = stack.back();
+                    stack.pop_back();
+                    const label f = faces[k];
+                    const label b = mesh.faceOffsets[f], e = mesh.faceOffsets[f + 1];
+                    for (label q = b; q < e; ++q) {
+                        const label a = mesh.faceVertices[q], c = mesh.faceVertices[q + 1 < e ? q + 1 : b];
+                        for (std::size_t o : edgeFaces[{std::min(a, c), std::max(a, c)}])
+                            if (region[o] < 0) {
+                                region[o] = nRegions;
+                                stack.push_back(o);
+                            }
+                    }
+                }
+                ++nRegions;
+            }
+            std::vector<label> nFacesOf(static_cast<std::size_t>(nRegions), 0);
+            std::vector<double> w(static_cast<std::size_t>(nRegions), 0);
+            std::vector<Vec3> wc(static_cast<std::size_t>(nRegions), Vec3{0, 0, 0});
+            for (std::size_t k = 0; k < faces.size(); ++k) {
+                const std::size_t r = static_cast<std::size_t>(region[k]);
+                ++nFacesOf[r];
+                const double a = std::sqrt(magSqr(geo.faceAreas[static_cast<std::size_t>(faces[k])]));
+                w[r] += a;
+                wc[r] = wc[r] + a * geo.faceCentres[static_cast<std::size_t>(faces[k])];
+            }
+            std::ostringstream os;
+            os << "\n    Found " << nRegions << " contiguous regions with " << labelListText(nFacesOf) << " faces";
+            label best = -1;
+            double bestD = 0;
+            for (label r = 0; r < nRegions; ++r) {
+                const Vec3 c = (1.0 / w[static_cast<std::size_t>(r)]) * wc[static_cast<std::size_t>(r)];
+                const double d = std::sqrt(magSqr(c - point));
+                if (best < 0 || d < bestD) {
+                    best = r;
+                    bestD = d;
+                }
+            }
+            if (best < 0) io::refuse("topoSet", "planeToFaceZone option closest with no faces on the plane");
+            os << "\n    Selecting region " << best << " with " << nFacesOf[static_cast<std::size_t>(best)]
+               << " faces as the closest to point " << formatVector(point);
+            line += os.str();
+            std::vector<label> kept;
+            for (std::size_t k = 0; k < faces.size(); ++k)
+                if (region[k] == best) kept.push_back(faces[k]);
+            faces.swap(kept);
+        }
+        for (label f : faces) selected[static_cast<std::size_t>(f)] = 1;
+        for (label f = 0; f < mesh.nFaces(); ++f)
+            flip[static_cast<std::size_t>(f)] = above[static_cast<std::size_t>(mesh.owner[f])];
+        return line;
     }
     io::refuse("topoSet", "source " + type + " for a " + what + " zone");
 }
