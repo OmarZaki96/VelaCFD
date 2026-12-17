@@ -444,10 +444,14 @@ reconstructPar on a v2412 case writes v2412's log and forms: `Create
 time` and the controlDict reports of each processor's Time, `Reconstructing
 fields` with `region=`, per time the FV fields (internal, volume, surface;
 scalar to tensor) and point fields class by class with sorted names, then
-`No lagrangian fields` and `No FA fields`. Patch fields keep the value where
-the processor fields wrote it, generic ones are written as primitiveEntry
-writes them. Refused for now: processor sets, refinement data, clouds,
-finite-area fields. `-allRegions` runs over the regionProperties regions as v2412 does (one header, the first region also copying the time's uniform/). Gate `reconstructPar2412`
+the lagrangian cloud (or `No lagrangian fields`) and `No FA fields`. Patch
+fields keep the value where the processor fields wrote it, generic ones are
+written as primitiveEntry writes them. A cloud (one, ASCII, on an unmoved
+mesh) is reconstructed as lagrangianReconstructor does: processors in order,
+cell and tet face mapped, tet point mirrored where the face's owner side
+differs, coordinates plus positions computed in the complete mesh's tets,
+IOFields by type with sorted names. Refused for now: processor sets,
+refinement data, more than one cloud, finite-area fields. `-allRegions` runs over the regionProperties regions as v2412 does (one header, the first region also copying the time's uniform/). Gate `reconstructPar2412`
 (`tests/utilities/reconstruct_par2412_validation.sh`).
 `-fileHandler collated` writes `processors<N>/` as v2412 does: one
 decomposedBlockData file per object (binary header with the processor

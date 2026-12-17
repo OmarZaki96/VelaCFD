@@ -5,8 +5,8 @@
 # `vela reconstructPar` on OpenFOAM v2412 cases against the log and the
 # reconstructed time directory v2412's reconstructPar wrote, stored gzipped
 # in tests/utilities/data/reconstructPar2412 (CI has no v2412). The cases
-# are make_decompose_par2412_cases.py's "cyclic" (without its cloud and
-# finite-area mesh), "region" (-region fluid, a uniform/ directory) and
+# are make_decompose_par2412_cases.py's "cyclic" (with its cloud, without
+# its finite-area mesh), "region" (-region fluid, a uniform/ directory) and
 # "regions" (-allRegions over fluid and solid, uniform/ in both places):
 # meshed and decomposed (vela, or v2412 for the reference), each
 # processor's 0/ copied to 0.25/ (one value per processor changed), then
@@ -73,8 +73,6 @@ run() {  # case dir, extra shift
     [ -f "$1/blockRegions" ] && read -r -a regions < "$1/blockRegions"
     recArgs=("${blockArgs[@]}")
     [ ${#regions[@]} -gt 0 ] && recArgs=(-allRegions)
-    # (cyclic's post.py adds a cloud.)
-    [ "$(basename "$1")" != cyclic ] || rm -f "$1/post.py"
     rm -f "$1/faMesh"
     # (reconstructPar builds an fvMesh: it reads fvSchemes and fvSolution.)
     local d
