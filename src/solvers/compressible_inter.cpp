@@ -87,6 +87,12 @@ Array<scalar> faceValues(const fv::volScalarField& f) {
     return std::move(fi.values());
 }
 
+// dst = src on the active faces, zero elsewhere (a free function: CUDA
+// cannot take a device lambda inside a constructor).
+void copyActiveFaces(const fv::FvView v, const Vec3* src, Vec3* dst) {
+    parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { dst[f] = v.active(f) != 0 ? src[f] : Vec3{}; });
+}
+
 }  // namespace
 
 // ============================================================== set-up
@@ -227,11 +233,8 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
         if (case_.hasField("Uf", startTimeName_)) {
             Uf_.assign(readSurfaceVectorValues(*ctx_, case_.readField("Uf", startTimeName_)));
         } else {
-            const fv::FvView v = ctx_->view();
             const auto Ui = fv::fvc::interpolate(*U_);
-            const Vec3* ui = Ui.values().data();
-            Vec3* uf = Uf_.data();
-            parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { uf[f] = v.active(f) != 0 ? ui[f] : Vec3{}; });
+            copyActiveFaces(ctx_->view(), Ui.values().data(), Uf_.data());
         }
         UfOld_ = Uf_.clone();
         // The mixture mu of the start (twoPhaseMixtureThermo constructor).
