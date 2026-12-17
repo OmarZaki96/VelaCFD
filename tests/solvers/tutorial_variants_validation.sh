@@ -11,7 +11,7 @@
 # a coarse region), elbow (fluentMeshToFoam mesh), pisoFoam porousBlockage,
 # simpleFoam pitzDaily with a frozen RAS model (turbulence off), both
 # rhoPimpleFoam helmholtzResonance plenum models, simpleFoam
-# windAroundBuildings (snappyHexMesh mesh, coarser background blocks),
+# windAroundBuildings and motorBike (snappyHexMesh meshes, coarsened),
 # every scheme of the scalarTransportFoam divergenceExample, and the
 # damBreak fine-mesh variants (interFoam, multiphaseInterFoam,
 # multiphaseEulerFoam) and the interFoam sloshing tanks on moving meshes.
@@ -363,12 +363,33 @@ fd -entry functions -remove "$c/system/controlDict"
 run "$c" blockMesh
 (cd "$c" && LD_PRELOAD="$PRELOAD" snappyHexMesh -overwrite > log.snappyHexMesh 2>&1) \
     || { echo "windAroundBuildings: snappyHexMesh failed"; tail "$c/log.snappyHexMesh"; exit 1; }
-mv "$c/0.orig" "$c/0"
+rm -rf "${c:?}/0" && mv "$c/0.orig" "$c/0"  # snappyHexMesh may write level fields to 0
 sed -i 's/bounded Gauss limitedLinear 1;/bounded Gauss upwind;/' "$c/system/fvSchemes"
 times "$c" 3 1
 fd -entry writeFormat -set ascii "$c/system/controlDict"
 tight "$c" p '"(U|k|omega|epsilon)"'
 cases+=("windAroundBuildings simpleFoam 3 U p phi k epsilon nut")
+
+# simpleFoam motorBike, serial, on a coarser snappyHexMesh mesh (refinement
+# levels 3-4 instead of 5-6: 32k cells, layers kept) from the potentialFoam
+# start the Allrun makes, 3 iterations.
+c="$WORK/motorBike"
+newCase "$TUT/incompressible/simpleFoam/motorBike" "$c"
+cp "$TUT/resources/geometry/motorBike.obj.gz" "$c/constant/triSurface/"
+sed -i -e 's/level 6;/level 4;/' -e 's/level (5 6);/level (3 4);/' \
+    -e 's/levels ((1E15 4));/levels ((1E15 3));/' "$c/system/snappyHexMeshDict"
+fd -entry functions -remove "$c/system/controlDict"
+(cd "$c" && LD_PRELOAD="$PRELOAD" surfaceFeatureExtract > log.surfaceFeatureExtract 2>&1) \
+    || { echo "motorBike: surfaceFeatureExtract failed"; exit 1; }
+run "$c" blockMesh
+(cd "$c" && LD_PRELOAD="$PRELOAD" snappyHexMesh -overwrite > log.snappyHexMesh 2>&1) \
+    || { echo "motorBike: snappyHexMesh failed"; tail "$c/log.snappyHexMesh"; exit 1; }
+rm -rf "${c:?}/0" && mv "$c/0.orig" "$c/0"  # snappyHexMesh may write level fields to 0
+times "$c" 3 1
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+tight "$c" p Phi U k omega
+run "$c" potentialFoam -writephi
+cases+=("motorBike simpleFoam 3 U p phi k omega nut")
 
 # --- run and compare -----------------------------------------------------------
 fail=0

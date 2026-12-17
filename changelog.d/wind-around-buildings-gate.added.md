@@ -1,1 +1,1 @@
-- Validation gate: simpleFoam `windAroundBuildings` (snappyHexMesh mesh with coarser background blocks, 3 iterations) matches OpenFOAM v1912 to ~1e-11.
+- Validation gates: simpleFoam `windAroundBuildings` and `motorBike` (serial, potentialFoam start), each on a coarsened snappyHexMesh mesh for 3 iterations, match OpenFOAM v1912 to ~1e-9 or better.
