@@ -3,6 +3,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 namespace vela::io {
 
@@ -12,5 +13,9 @@ namespace vela::io {
 // log log10 pow mag abs sign floor ceil round min max hypot degToRad radToDeg
 // pi()). Throws std::runtime_error on a syntax error or an unknown name.
 double evaluateExpression(const std::string& text);
+// The same with vectors: vector(x, y, z), vector sums, scalar products and
+// quotients, & (dot), ^ between vectors (cross) and mag/magSqr of a vector.
+// One value for a scalar result, three for a vector.
+std::vector<double> evaluateExpressionValue(const std::string& text);
 
 }  // namespace vela::io
