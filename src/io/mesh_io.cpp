@@ -456,12 +456,12 @@ PolyMesh readPolyMesh(const std::string& dir, MeshExtras* extras, bool validate)
 
 // ---- writing ----------------------------------------------------------------------------
 
-// OpenFOAM 13 writes one more blank line before a list in its long form
-// ("N\n(...)", the form of lists over 10 entries and of binary lists) than
-// v1912 does: insert it when the body from `at` starts that way.
-// It also ends a binary list at its ")", where v1912 adds a new line.
+// OpenFOAM (v1912, v2412 and 13 alike) starts a list in its long form
+// ("N\n(...)", the form of lists over 10 entries and of binary lists) with
+// a new line (UList::writeList), one blank line more than the bodies built
+// here: insert it when the body from `at` starts that way. A binary list
+// ends at its ")".
 void foundationListGap(std::string& s, std::size_t at, bool binary) {
-    if (!foundationDialect()) return;
     std::size_t i = at;
     while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
     if (i > at && i < s.size() && s[i] == '\n') {
@@ -472,13 +472,24 @@ void foundationListGap(std::string& s, std::size_t at, bool binary) {
 
 namespace {
 
-// OpenFOAM 13 ends a short ASCII label list written on one line
-// ("N(a b ...)") at its ")".
+// OpenFOAM ends a short ASCII list written on one line ("N(a b ...)",
+// "N{v}") at its last bracket.
 void foundationInlineLabelEnd(std::string& s, std::size_t at, bool binary) {
-    if (!foundationDialect() || binary) return;
+    if (binary) return;
     std::size_t i = at;
     while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
-    if (i > at && i < s.size() && s[i] == '(' && s.size() >= 2 && s.compare(s.size() - 2, 2, ")\n") == 0) s.pop_back();
+    if (i > at && i < s.size() && (s[i] == '(' || s[i] == '{') && s.size() >= 2 && s.back() == '\n') s.pop_back();
+}
+
+// An ASCII labelIOList as UList::writeList lays it out: two or more equal
+// values as "N{v}" (else appendLabelList's forms).
+void appendIOLabelList(std::string& s, const std::int32_t* v, std::size_t n, const WriteOptions& opts) {
+    bool uniform = !opts.binary && n > 1;
+    for (std::size_t i = 1; i < n && uniform; ++i) uniform = v[i] == v[0];
+    if (uniform)
+        s += std::to_string(n) + "{" + std::to_string(v[0]) + "}\n";
+    else
+        appendLabelList(s, v, n, opts);
 }
 
 }  // namespace
@@ -511,7 +522,30 @@ void writePoints(const std::vector<Vec3>& points, const std::string& dir, const 
     if (popts.precision > 0 && popts.precision < opts.pointsMinPrecision) popts.precision = opts.pointsMinPrecision;
     std::string s = fileHeader("vectorField", location, object, popts);
     const std::size_t at = s.size();
-    appendScalarList(s, xyz.data(), points.size(), 3, popts);
+    const std::size_t n = points.size();
+    bool uniform = !popts.binary && n > 1;
+    for (std::size_t i = 1; i < n && uniform; ++i)
+        uniform = points[i].x == points[0].x && points[i].y == points[0].y && points[i].z == points[0].z;
+    auto vec = [&](std::size_t i) {
+        s += '(';
+        for (int k = 0; k < 3; ++k) {
+            if (k) s += ' ';
+            appendScalar(s, xyz[3 * i + static_cast<std::size_t>(k)], popts.precision);
+        }
+        s += ')';
+    };
+    if (uniform || (!popts.binary && n <= 10)) {
+        // UList::writeList: "N{(x y z)}" for equal points, a short list on
+        // one line, ended at its bracket.
+        s += std::to_string(n) + (uniform ? "{" : "(");
+        for (std::size_t i = 0; i < (uniform ? 1 : n); ++i) {
+            if (i) s += ' ';
+            vec(i);
+        }
+        s += uniform ? "}" : ")";
+    } else {
+        appendScalarList(s, xyz.data(), n, 3, popts);
+    }
     foundationListGap(s, at, popts.binary);
     s += fileFooter();
     writeFileContents((fs::path(dir) / object).string(), s, opts.compress);
@@ -644,7 +678,7 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
         foundationListGap(s, at, opts.binary);
         s += "\n";
         appendLabelList(s, mesh.faceVertices.data(), mesh.faceVertices.size(), opts);
-        if (foundationDialect() && s.back() == '\n') s.pop_back();  // OpenFOAM 13 ends a binary list at ")"
+        if (s.back() == '\n') s.pop_back();  // OpenFOAM ends a binary list at ")"
         s += fileFooter();
         writeFileContents((base / "faces").string(), s, opts.compress);
     } else {
@@ -652,7 +686,7 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
         // (e.g. ParaView's built-in one) only accept faceCompactList in binary.
         std::string s = fileHeader("faceList", loc, "faces", opts);
         s.reserve(s.size() + mesh.faceVertices.size() * 8 + mesh.owner.size() * 4);
-        if (foundationDialect()) s += "\n";
+        s += "\n";
         s += std::to_string(mesh.nFaces()) + "\n(\n";
         for (label f = 0; f < mesh.nFaces(); ++f) {
             const label n = mesh.faceSize(f);
@@ -672,7 +706,7 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
     {
         std::string s = fileHeader("labelList", loc, "owner", opts, note);
         const std::size_t at = s.size();
-        appendLabelList(s, mesh.owner.data(), mesh.owner.size(), opts);
+        appendIOLabelList(s, mesh.owner.data(), mesh.owner.size(), opts);
         foundationListGap(s, at, opts.binary);
         foundationInlineLabelEnd(s, at, opts.binary);
         s += fileFooter();
@@ -681,12 +715,10 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
     {
         std::string s = fileHeader("labelList", loc, "neighbour", opts, note);
         const std::size_t at = s.size();
-        if (mesh.neighbour.empty() && foundationDialect())
-            s += opts.binary ? "\n0\n" : "0()";  // OpenFOAM 13: an empty List
-        else if (mesh.neighbour.empty())
-            s += "0\n";  // OpenFOAM writes the empty neighbour list as its size alone
+        if (mesh.neighbour.empty())
+            s += opts.binary ? "\n0\n" : "0()";  // an empty List
         else
-            appendLabelList(s, mesh.neighbour.data(), mesh.neighbour.size(), opts);
+            appendIOLabelList(s, mesh.neighbour.data(), mesh.neighbour.size(), opts);
         foundationListGap(s, at, opts.binary);
         foundationInlineLabelEnd(s, at, opts.binary);
         s += fileFooter();
@@ -737,8 +769,8 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
             }
             s += "    }\n";
         }
-        // (OpenFOAM 13 ends the list without a new line.)
-        s += foundationDialect() ? ")" : ")\n";
+        // (OpenFOAM ends the list without a new line.)
+        s += ")";
         s += fileFooter();
         writeFileContents((base / "boundary").string(), s, false);
     }

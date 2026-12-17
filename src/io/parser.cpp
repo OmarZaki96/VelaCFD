@@ -32,6 +32,15 @@ namespace vela::io {
 
 namespace {
 
+// Digits of a scalar variable expanded into #eval / #calc text: v1912 the
+// stream precision; v2412 16 (ITstream::toString).
+int expansionPrecision(int streamPrecision) { return esiVersion() >= 2412 ? 16 : streamPrecision; }
+
+// "${{ ... }}": the lexer keeps the inner braces in the variable's text.
+bool isExpressionVariable(const std::string& text) {
+    return text.size() >= 2 && text.front() == '{' && text.back() == '}';
+}
+
 bool endsWith(const std::string& s, const std::string& suffix) {
     return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
@@ -303,6 +312,15 @@ private:
     const ParseOptions& opts_;
     int depth_;
     Dictionary::MergeMode mode_ = Dictionary::MergeMode::Merge;
+    // OpenFOAM v2412 conditionals: the #if/#ifeq branches being read.
+    int conditions_ = 0;
+    // #if <rest of line> (variables expanded; Switch of the first token).
+    bool ifCondition(Lexer& lx, const Dictionary& dict);
+    // #ifeq <token> <token>.
+    bool ifeqCondition(Lexer& lx, const Dictionary& dict);
+    // Skip to the branch to read (true: #else or a true #elif, when
+    // `branches`) or past the matching #endif (false).
+    bool skipBranch(Lexer& lx, const Dictionary& dict, bool branches);
 };
 
 void Parser::parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDir, char closing) {
@@ -381,8 +399,8 @@ void Parser::parseKeywordEntry(Lexer& lx, Dictionary& dict, std::string key, boo
         return;
     }
 
-    // "key $dictVar;" copies a dictionary.
-    if (t.isVariable() && !opts_.keepVariables) {
+    // "key $dictVar;" copies a dictionary (not "${{ expression }}").
+    if (t.isVariable() && !opts_.keepVariables && !isExpressionVariable(t.text)) {
         Token after;
         const bool haveAfter = lx.next(after);
         if (haveAfter && after.isPunct(';')) {
@@ -689,6 +707,12 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
                 out.push_back(std::move(t));
                 continue;
             }
+            // "${{ <expression> }}" (OpenFOAM v2412): the expression's value,
+            // as #eval gives it.
+            if (isExpressionVariable(t.text)) {
+                out.push_back(evalText(lx, t.text.substr(1, t.text.size() - 2), t, ctx));
+                continue;
+            }
             // A dictionary inside a value's braces (a list of dictionaries,
             // "( { a 1; $defaults; } )"): its entries are merged there, as
             // OpenFOAM does when that dictionary is read.
@@ -699,7 +723,18 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
                 appendDictTokens(e->dict(), t.line, out);
                 continue;
             }
+            const std::size_t at = out.size();
             expandVariable(lx, t, ctx, out);
+            // "-$var": OpenFOAM v2412 reads a separate '-' before a number
+            // as its sign.
+            if (at > 0 && at < out.size() && (out[at - 1].isPunct('-') || out[at - 1].isWord("-")) &&
+                out[at].isNumber()) {
+                Token n = out[at].type == Token::Type::Label ? Token::makeLabel(-out[at].labelValue, t.line)
+                                                             : Token::makeScalar(-out[at].scalarValue, t.line);
+                out.erase(out.begin() + static_cast<std::ptrdiff_t>(at) - 1,
+                          out.begin() + static_cast<std::ptrdiff_t>(at) + 1);
+                out.insert(out.begin() + static_cast<std::ptrdiff_t>(at) - 1, std::move(n));
+            }
             continue;
         }
         if (t.isDirective() && t.text == "eval") {
@@ -844,7 +879,7 @@ TokenList Parser::calcDirective(Lexer& lx, const Token& at, const Dictionary& ct
             for (const Token& v : e->stream()) {
                 if (v.isScalar()) {
                     char buf[64];
-                    std::snprintf(buf, sizeof(buf), "%.*g", opts_.evalPrecision, v.scalarValue);
+                    std::snprintf(buf, sizeof(buf), "%.*g", expansionPrecision(opts_.evalPrecision), v.scalarValue);
                     expr += buf;
                 } else if (v.isLabel()) {
                     expr += std::to_string(v.labelValue);
@@ -897,8 +932,10 @@ Token Parser::evalText(Lexer& lx, const std::string& raw, const Token& at, const
             name = raw.substr(i + 1, e - i - 1);
             i = e + 1;
         } else {
+            // (stringOps validVariableChar: alphanumerics, '.', ':', '_';
+            // "$r/sqrt(3)" is $r divided.)
             while (i < raw.size() && (std::isalnum(static_cast<unsigned char>(raw[i])) || raw[i] == '_' ||
-                                      raw[i] == '.' || raw[i] == ':' || raw[i] == '/'))
+                                      raw[i] == '.' || raw[i] == ':'))
                 ++i, name += raw[i - 1];
         }
         const Entry* e = ctx.findScoped(name, false);
@@ -908,7 +945,7 @@ Token Parser::evalText(Lexer& lx, const std::string& raw, const Token& at, const
         for (const Token& v : e->stream()) {
             if (v.isScalar()) {
                 char buf[64];
-                std::snprintf(buf, sizeof(buf), "%.*g", opts_.evalPrecision, v.scalarValue);
+                std::snprintf(buf, sizeof(buf), "%.*g", expansionPrecision(opts_.evalPrecision), v.scalarValue);
                 expr += buf;
             } else if (v.isLabel())
                 expr += std::to_string(v.labelValue);
@@ -1080,6 +1117,37 @@ std::string Parser::resolveName(Lexer& lx, const std::string& name, const Dictio
 }
 
 void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, TokenList& out) {
+    // "${name:-default}" / "${name:+alternative}" (OpenFOAM v2412): the
+    // default when name is undefined or empty, the alternative when it is
+    // set; name looked up as an entry, then in the environment.
+    if (const std::size_t alt = var.text.find(':'); alt != std::string::npos && alt > 0 && alt + 1 < var.text.size() &&
+                                                    (var.text[alt + 1] == '-' || var.text[alt + 1] == '+')) {
+        const std::string key = var.text.substr(0, alt), text = var.text.substr(alt + 2);
+        TokenList value;
+        if (const Entry* e = ctx.findScoped(key, false); e && !e->isDict()) {
+            e->markUsed();
+            value = e->stream();
+        } else if (const char* env = std::getenv(key.c_str()); env && *env) {
+            value.push_back(Token::makeWord(env, var.line));
+        }
+        const bool set = !value.empty();
+        if (var.text[alt + 1] == '-' ? set : !set) {
+            for (Token t : value) {
+                t.line = var.line;
+                out.push_back(std::move(t));
+            }
+            return;
+        }
+        Lexer sub(text, lx.sourceName());
+        for (Token t; sub.next(t);) {
+            t.line = var.line;
+            if (t.isVariable())
+                expandVariable(lx, t, ctx, out);
+            else
+                out.push_back(std::move(t));
+        }
+        return;
+    }
     const std::string& name = var.text;
     if (const Entry* e = ctx.findScoped(name, false)) {
         if (e->isDict()) {
@@ -1238,6 +1306,65 @@ void Parser::includeFile(Lexer& lx, Dictionary& dict, const std::string& path, b
     }
 }
 
+bool Parser::ifCondition(Lexer& lx, const Dictionary& dict) {
+    Lexer line(lx.readLine() + ";", lx.sourceName());
+    TokenList toks;
+    readPrimitive(line, dict, toks);
+    if (toks.empty()) lx.error("#if: a condition expected");
+    const Token& t = toks.front();
+    // Switch: a scalar is true above 0.5 in magnitude, a label when not 0.
+    if (t.type == Token::Type::Scalar) return std::abs(t.scalarValue) > 0.5;
+    if (t.isLabel()) return t.labelValue != 0;
+    bool b = false;
+    if (!t.isStringOrWord() || !parseSwitch(t.text, b)) lx.error("#if: '" + t.toString() + "' is not a switch");
+    return b;
+}
+
+bool Parser::ifeqCondition(Lexer& lx, const Dictionary& dict) {
+    auto operand = [&] {
+        Token t;
+        if (!lx.next(t)) lx.error("#ifeq: two values expected");
+        if (!t.isVariable()) return t;
+        TokenList v;
+        expandVariable(lx, t, dict, v);
+        if (v.empty()) lx.error("#ifeq: $" + t.text + " is empty");
+        return v.front();
+    };
+    const Token a = operand(), b = operand();
+    if (a.isNumber() && b.isNumber()) return a.number() == b.number();
+    if (a.isStringOrWord() && b.isStringOrWord()) {
+        if (a.isWord() && b.isWord()) return a.text == b.text;
+        // A quoted string matches as a regular expression when it looks
+        // like one (wordRe::DETECT), else literally.
+        auto matches = [](const Token& re, const std::string& w) {
+            if (re.text.find_first_of(".*+?[](){}|^$\\") == std::string::npos) return re.text == w;
+            return std::regex_match(w, std::regex(re.text));
+        };
+        if (a.isString() && b.isString()) return matches(a, b.text) || matches(b, a.text);
+        return a.isString() ? matches(a, b.text) : matches(b, a.text);
+    }
+    return a.isPunct() && b.isPunct() && a.punct == b.punct;
+}
+
+bool Parser::skipBranch(Lexer& lx, const Dictionary& dict, bool branches) {
+    int depth = 0;
+    for (Token t; lx.next(t);) {
+        if (!t.isDirective()) continue;
+        if (t.text == "if" || t.text == "ifeq") {
+            ++depth;
+        } else if (t.text == "endif") {
+            if (depth == 0) return false;
+            --depth;
+        } else if (depth == 0 && branches && t.text == "else") {
+            return true;
+        } else if (depth == 0 && branches && t.text == "elif") {
+            if (ifCondition(lx, dict)) return true;
+        }
+    }
+    lx.error("did not find the matching #endif");
+    return false;
+}
+
 void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std::string& fileDir) {
     const std::string& d = tok.text;
     auto nextWord = [&](const char* what) {
@@ -1346,6 +1473,23 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
         const std::string text = codeStream(lx, dict, tok, fileDir);
         Lexer olx(text, lx.sourceName() + " (#codeStream output)");
         parseEntries(olx, dict, fileDir, 0);
+        return;
+    }
+    if (d == "if" || d == "ifeq") {
+        const bool c = d == "if" ? ifCondition(lx, dict) : ifeqCondition(lx, dict);
+        if (c || skipBranch(lx, dict, true)) ++conditions_;
+        return;
+    }
+    if (d == "else" || d == "elif") {
+        if (conditions_ <= 0) lx.error("#" + d + " without #if");
+        if (d == "elif") lx.readLine();
+        skipBranch(lx, dict, false);
+        --conditions_;
+        return;
+    }
+    if (d == "endif") {
+        if (conditions_ <= 0) lx.error("#endif without #if");
+        --conditions_;
         return;
     }
     if (d == "calcInclude") {

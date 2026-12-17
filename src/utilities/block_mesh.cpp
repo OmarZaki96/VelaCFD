@@ -62,6 +62,9 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+// The case carries an OpenFOAM v2412 (or later) banner: its arcs and edge
+// end points (round-off level differences from v1912).
+bool g_esi2412 = false;
 
 // ---------------------------------------------------------------- tokens
 
@@ -234,6 +237,9 @@ struct Curve {
     bool of13 = false;
     Vec3 axis{};
     double length = 0;
+    // OpenFOAM v2412's arc about an origin: a cylindrical coordinate
+    // system (e1, e2, e3 the rotation's columns) at the centre.
+    bool esi = false;
 
     Vec3 segment13(long i, double lambda) const;
     Vec3 spline13(double lambda) const;
@@ -244,6 +250,15 @@ struct Curve {
             return centre + r1 * std::cos(a) + r2 * std::sin(a) + axis * length * t;
         }
         if (kind == Kind::spline && of13) return spline13(t);
+        if (kind == Kind::arc && esi) {
+            constexpr double kSmall = 1e-15;
+            if (t < kSmall) return pts.front();
+            if (t >= 1 - kSmall) return pts.back();
+            const double th = t * angle, lx = radius * std::cos(th), ly = radius * std::sin(th), lz = 0;
+            return {static_cast<scalar>(e1.x * lx + e2.x * ly + axis.x * lz + centre.x),
+                    static_cast<scalar>(e1.y * lx + e2.y * ly + axis.y * lz + centre.y),
+                    static_cast<scalar>(e1.z * lx + e2.z * ly + axis.z * lz + centre.z)};
+        }
         if (t <= 0) return pts.front();
         if (t >= 1) return pts.back();
         if (kind == Kind::arc) {
@@ -338,6 +353,93 @@ Curve makeArc(const Vec3& a, const Vec3& m, const Vec3& b, const std::string& wh
     (void)n;
     cv.angle = ang;
     return cv;
+}
+
+// OpenFOAM v2412's arc in a cylindrical coordinate system at the centre:
+// coordinateRotations::axes(arcAxis, r1) in order E3_E1 (columns r1 less
+// its axial part, axis^r1, axis), points at (radius, lambda*angle, 0).
+Curve esiArc(const Vec3& p1, const Vec3& p3, const Vec3& centre, double radius, double angle, const Vec3& arcAxis,
+             const Vec3& r1, const std::string& where) {
+    const double ma = mag(arcAxis);
+    if (ma < 1e-150) throw std::runtime_error(where + ": arc end points and origin are collinear");
+    const Vec3 ax1 = arcAxis / ma;
+    Vec3 ax2 = r1;
+    ax2 -= dot(ax2, ax1) * ax1;
+    const double m2 = mag(ax2);
+    if (m2 < 1e-15) throw std::runtime_error(where + ": arc end points and origin are collinear");
+    ax2 /= m2;
+    Curve cv;
+    cv.kind = Curve::Kind::arc;
+    cv.esi = true;
+    cv.pts = {p1, p3};
+    cv.centre = centre;
+    cv.radius = radius;
+    cv.angle = angle;
+    cv.e1 = ax2;
+    cv.e2 = cross(ax1, ax2);
+    cv.axis = ax1;
+    return cv;
+}
+
+// OpenFOAM v2412's arc through a point (arcEdge::calcFromMidPoint): the
+// circumcentre from the chords a = p2 - p1, b = p3 - p1; radius |r3|; the
+// long way round when p2 is beyond p1; the axis r1^r3 (r1^r2 for a nearly
+// straight arc, reversed beyond 180 degrees).
+Curve makeArcMid2412(const Vec3& p1, const Vec3& p3, const Vec3& p2, const std::string& where) {
+    const Vec3 a = p2 - p1, b = p3 - p1;
+    const double asqr = dot(a, a), bsqr = dot(b, b), adotb = dot(a, b);
+    const double denom = asqr * bsqr - adotb * adotb;
+    if (std::abs(denom) < 1e-150) throw std::runtime_error(where + ": arc points are collinear");
+    const double fact = 0.5 * (bsqr - adotb) / denom;
+    const Vec3 centre = p1 + 0.5 * a + fact * cross(cross(a, b), a);
+    const Vec3 r1 = p1 - centre, r2 = p2 - centre, r3 = p3 - centre;
+    const double mag1 = mag(r1), mag3 = mag(r3);
+    Vec3 arcAxis = cross(r1, r3);
+    const double radius = mag3;
+    double angle = std::acos(dot(r1, r3) / (mag1 * mag3));
+    constexpr double kTwoPi = 2 * 3.14159265358979323846;
+    if (dot(cross(r1, r2), cross(r1, r3)) < 0.0) angle = kTwoPi - angle;
+    if (angle <= kPi) {
+        if (mag(arcAxis) / (mag1 * mag3) < 0.001) arcAxis = cross(r1, r2);
+    } else {
+        arcAxis = -1.0 * arcAxis;
+    }
+    return esiArc(p1, p3, centre, radius, angle, arcAxis, r1, where);
+}
+
+// OpenFOAM v2412's arc about an origin ("arc a b origin [rMultiplier]
+// (x y z)", arcEdge::calcFromCentre): the mean radius; when the origin is
+// not equidistant from the ends (or a radius multiplier is given) the
+// centre moves along the chord's bisector to that radius, then the
+// cylindrical coordinate system (axis r1^r3, direction r1).
+Curve makeArcOrigin(const Vec3& p1, const Vec3& p3, const Vec3& centre, bool adjust, double rMultiplier,
+                    const std::string& where) {
+    const Vec3 r1 = p1 - centre, r3 = p3 - centre;
+    const double mag1 = mag(r1), mag3 = mag(r3);
+    const Vec3 chord = p3 - p1;
+    const Vec3 arcAxis = cross(r1, r3);
+    double radius = 0.5 * (mag1 + mag3);
+    const double angle = std::acos(dot(r1, r3) / (mag1 * mag3));
+    bool needsAdjust = false;
+    if (adjust) {
+        constexpr double kVSmall = 1e-300;
+        needsAdjust = !(std::abs(mag1 - mag3) <= kVSmall);
+        if (!(std::abs(rMultiplier - 1) <= kVSmall)) {
+            needsAdjust = true;
+            radius *= rMultiplier;
+            radius = std::max(radius, 1.001 * 0.5 * double(mag(chord)));
+        }
+    }
+    if (needsAdjust) {
+        const Vec3 n = cross(arcAxis, chord);
+        const double mn = mag(n);
+        constexpr double kRootVSmall = 1e-150;
+        const Vec3 dir = mn < kRootVSmall ? Vec3{} : n / mn;
+        const Vec3 mid = 0.5 * (p3 + p1);
+        const double d = std::sqrt(radius * radius - 0.25 * magSqr(chord));
+        return makeArcOrigin(p1, p3, mid + d * dir, false, 1, where);
+    }
+    return esiArc(p1, p3, centre, radius, angle, arcAxis, r1, where);
 }
 
 // OpenFOAM 13's arc through a point: the circumcentre from the 3x3 system
@@ -462,7 +564,7 @@ void createBlockPoints(Block& b, const std::vector<Vec3>& verts,
         // OpenFOAM 13 divides a curved edge given the other way round with
         // the inverse grading, and reverses the points and parameters.
         std::vector<double> rev;
-        if (cv && reversed && cv->kind != Curve::Kind::projected && io::foundationDialect()) {
+        if (cv && reversed && cv->kind != Curve::Kind::projected && (io::foundationDialect() || g_esi2412)) {
             Grading inv;
             const Grading& g = b.grading[static_cast<std::size_t>(e)];
             for (auto it = g.rbegin(); it != g.rend(); ++it) inv.push_back({it->length, it->cells, 1.0 / it->ratio});
@@ -479,7 +581,13 @@ void createBlockPoints(Block& b, const std::vector<Vec3>& verts,
                 curved[e].push_back(cv->pos(rev[q]));
                 continue;
             }
-            if (!cv || cv->kind != Curve::Kind::projected)
+            // OpenFOAM v2412's straight edge (blockEdge::linearPosition)
+            // gives the end points themselves at its ends.
+            if (!cv && g_esi2412 && t < 1e-15)
+                curved[e].push_back(pa);
+            else if (!cv && g_esi2412 && t >= 1 - 1e-15)
+                curved[e].push_back(pc);
+            else if (!cv || cv->kind != Curve::Kind::projected)
                 curved[e].push_back(cv ? cv->pos(reversed ? 1 - t : t) : pa + t * (pc - pa));
         }
         if (cv && cv->kind == Curve::Kind::projected) {
@@ -831,6 +939,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             }
         }
         const bool of13 = io::foundationDialect();
+        g_esi2412 = !of13 && io::esiVersion() >= 2412;
         std::string dictRel;
         const fs::path meshPath = meshName.empty() ? fs::path() : fs::path("meshes") / meshName;
         const fs::path regionPath = meshPath / (region.empty() ? fs::path() : fs::path(region));
@@ -1033,13 +1142,25 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                         const double deg = c.number();
                         cv = std::make_unique<Curve>(makeArcAngle13(pa, pb, deg, c.vec(), c.where));
                     }
+                } else if (kind == "arc" && c.peek().isWord("origin")) {
+                    // OpenFOAM v2412: "arc a b origin [rMultiplier] (x y z)".
+                    c.word();
+                    double rMult = 1;
+                    if (!c.peek().isPunct('(')) rMult = c.number();
+                    const Vec3 o = c.vec();
+                    cv = std::make_unique<Curve>(makeArcOrigin(verts[static_cast<std::size_t>(a)],
+                                                               verts[static_cast<std::size_t>(b)], o, true, rMult,
+                                                               c.where));
                 } else if (kind == "arc") {
                     if (!c.peek().isPunct('('))
                         io::refuse("blockMesh", "arc " + std::to_string(a) + " " + std::to_string(b) +
-                                                    ": only the "
-                                                    "three-point form is supported (OpenFOAM v1912)");
-                    cv = std::make_unique<Curve>(makeArc(verts[static_cast<std::size_t>(a)], c.vec(),
-                                                         verts[static_cast<std::size_t>(b)], c.where));
+                                                    ": only the three-point and origin forms are supported");
+                    const Vec3 m = c.vec();
+                    cv = std::make_unique<Curve>(g_esi2412
+                                                     ? makeArcMid2412(verts[static_cast<std::size_t>(a)],
+                                                                      verts[static_cast<std::size_t>(b)], m, c.where)
+                                                     : makeArc(verts[static_cast<std::size_t>(a)], m,
+                                                               verts[static_cast<std::size_t>(b)], c.where));
                 } else if (kind == "polyLine" || kind == "spline") {
                     std::vector<Vec3> pts{verts[static_cast<std::size_t>(a)]};
                     c.open();
@@ -1097,21 +1218,27 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                 c.expect(')');
                 Grading one{{1, 1, 1}};
                 b.grading.fill(one);
-                if (!c.end() && c.peek().isWord()) {
-                    const std::string gk = c.word();
-                    if (gk == "simpleGrading") {
-                        c.open();
-                        for (int d = 0; d < 3; ++d) {
-                            const Grading g = readGrading(c);
-                            for (int e = 0; e < 4; ++e) b.grading[static_cast<std::size_t>(4 * d + e)] = g;
-                        }
-                        c.expect(')');
-                    } else if (gk == "edgeGrading") {
-                        c.open();
-                        for (int e = 0; e < 12; ++e) b.grading[static_cast<std::size_t>(e)] = readGrading(c);
-                        c.expect(')');
-                    } else {
-                        throw std::runtime_error(c.where + ": expected simpleGrading or edgeGrading, found " + gk);
+                // blockDescriptor: an optional word (simpleGrading,
+                // edgeGrading, grading, ...: any word) then a list of 1, 3 or
+                // 12 expansion ratios.
+                if (!c.end() && ((c.peek().isWord() && c.peek().text != "hex") || c.peek().isPunct('('))) {
+                    std::string gk = "grading";
+                    if (c.peek().isWord()) gk = c.word();
+                    std::vector<Grading> gs;
+                    c.open();
+                    while (!c.closeIf()) gs.push_back(readGrading(c));
+                    if (gs.size() == 1) {
+                        b.grading.fill(gs[0]);
+                    } else if (gs.size() == 3) {
+                        for (int d = 0; d < 3; ++d)
+                            for (int e = 0; e < 4; ++e)
+                                b.grading[static_cast<std::size_t>(4 * d + e)] = gs[static_cast<std::size_t>(d)];
+                    } else if (gs.size() == 12) {
+                        for (int e = 0; e < 12; ++e)
+                            b.grading[static_cast<std::size_t>(e)] = gs[static_cast<std::size_t>(e)];
+                    } else if (!gs.empty()) {
+                        throw std::runtime_error(c.where + ": " + gk + ": unknown definition of expansion ratios (" +
+                                                 std::to_string(gs.size()) + " entries; 1, 3 or 12 expected)");
                     }
                 }
                 {
@@ -1825,7 +1952,11 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         else
             std::cout << "Writing polyMesh with " << extras.cellZones.size() << " cellZones\n";
         const std::string location = (fs::path("constant") / regionPath / "polyMesh").string();
-        io::writePolyMesh(mesh, outDir.string(), wo, &extras, location);
+        // OpenFOAM v2412's blockMesh raises the precision to at least 10
+        // digits (IOstream::minPrecision(10)).
+        io::WriteOptions mwo = wo;
+        if (g_esi2412) mwo.precision = std::max(10, wo.precision > 0 ? wo.precision : 6);
+        io::writePolyMesh(mesh, outDir.string(), mwo, &extras, location);
         if (ordered && !of13) {
             // The topology change writes every zone file.
             if (extras.cellZones.empty())

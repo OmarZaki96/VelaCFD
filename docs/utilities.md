@@ -736,8 +736,8 @@ does, point for point:
   `edgeGrading`, each ratio a number or a list of (length fraction, cell
   fraction, expansion ratio) segments; collapsed vertices give wedge,
   prism and pyramid cells.
-- `edges`: `arc` (three-point form), `polyLine`, `spline` (Catmull-Rom)
-  and `line`.
+- `edges`: `arc` (three-point form, and v2412's `origin` form),
+  `polyLine`, `spline` (Catmull-Rom) and `line`.
 - `boundary` (or the older `patches` list) with any patch type, and
   `defaultPatch` for the faces in no patch. Cyclic halves are ordered face
   by face as OpenFOAM orders them.
@@ -794,6 +794,32 @@ defaultPatch warning, translational and rotational cyclics, mapped
 patches with `-region`, `-mesh`, `-dict`) and a second run. All 159
 OpenFOAM 13 tutorial blockMeshDicts that run here give identical logs and
 meshes. A must-fail control moves one vertex by 1e-6.
+
+### OpenFOAM v2412 cases
+
+A case whose controlDict banner says `Version: v2412` (or later) is meshed
+as v2412's blockMesh meshes it, point for point: arcs about an origin
+(`arc a b origin [rMultiplier] (x y z)`: the mean radius, the centre moved
+along the chord's bisector when the ends are not equidistant or a
+multiplier is given), v2412's own three-point arc (a cylindrical
+coordinate system at the circumcentre), reversed curved edges divided with
+the inverse grading, the end points of straight edges taken as they are,
+and points written with at least 10 digits. The grading may follow any
+keyword (`grading`, `simpleGrading`, `edgeGrading`) or none, with 1, 3 or
+12 entries. Without that banner, the v1912 forms apply (the origin form is
+read the same way).
+
+Validation: `tests/utilities/block_mesh2412_validation.sh` (gate
+`blockMesh2412`) compares every polyMesh file with stored v2412 output for
+two synthetic cases (all arc forms and gradings in binary, and an ASCII
+wedge built from `#eval` values). The arc-origin tutorials that run here
+(cylinder, mixer, rotatingCylinders, offsetCylinder, plateHole,
+chargedWire, oscillatingCylinder, squareBend and squareBendLiq,
+pipeCyclic, the two cylinder cases of reactingParcelFoam and
+liquidFilmFoam, refineFieldDirs) give the same points, faces, owner and
+neighbour. The log is still v1912's, and cyclicAMI patches are written
+without v2412's `AMIMethod` entries. A must-fail control moves one vertex
+by about 2e-5.
 
 ## subsetMesh
 

@@ -31,13 +31,19 @@ std::string fileHeader(const std::string& className, const std::string& location
     h += "  (OpenFOAM-compatible case file)\n";
     h += "\\*---------------------------------------------------------------------------*/\n";
     h += "FoamFile\n{\n";
-    // OpenFOAM 13 headers carry no version or arch entries.
+    // OpenFOAM 13 headers carry no version or arch entries; v1912 writes
+    // the class, then arch for binary files only (IOobject::writeHeader);
+    // v2412 arch always, and the note before the class.
     const bool foundation = foundationDialect();
+    const bool esi2412 = !foundation && esiVersion() >= 2412;
+    const std::string arch = "    arch        \"LSB;label=32;scalar=64\";\n";
+    const std::string noteLine = note.empty() ? std::string() : "    note        \"" + note + "\";\n";
     if (!foundation) h += "    version     2.0;\n";
     h += opts.binary ? "    format      binary;\n" : "    format      ascii;\n";
-    if (!foundation) h += "    arch        \"LSB;label=32;scalar=64\";\n";
+    if (esi2412) h += arch + noteLine;
     h += "    class       " + className + ";\n";
-    if (!note.empty()) h += "    note        \"" + note + "\";\n";
+    if (!foundation && !esi2412 && opts.binary) h += arch;
+    if (!esi2412) h += noteLine;
     if (!location.empty()) h += "    location    \"" + location + "\";\n";
     h += "    object      " + object + ";\n";
     h += "}\n";

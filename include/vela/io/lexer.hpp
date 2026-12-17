@@ -56,6 +56,8 @@ public:
     void putBack(Token tok) { pushback_.push_back(std::move(tok)); }
     // Raw text up to the end of the line (or an unbalanced '}' or ';').
     std::string readRestOfLine();
+    // The raw text up to the end of the line (the new line not read).
+    std::string readLine();
     // Raw text of a "{ ... }" group (braces balanced, comments kept out),
     // after skipping whitespace; the braces themselves are not returned.
     std::string readRawBraced();

@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# `vela blockMesh` on OpenFOAM v2412 cases against the polyMesh v2412's
+# blockMesh wrote for the same synthetic cases, stored gzipped in
+# tests/utilities/data/blockMesh2412 (CI has no v2412). The cases come from
+# make_block_mesh2412_cases.py and carry v2412's banner: arcs about an
+# origin (with a radius multiplier and an off-bisector origin), v2412's
+# three-point arc, the `grading` keyword with 1 and 3 entries, "-$var",
+# "${{ expr }}", #eval, #if / #elif / #else, "${FLAG:-true}", and an ASCII
+# wedge whose points v2412 writes with at least 10 digits from #eval
+# values expanded at 16.
+#
+# Every polyMesh file from its FoamFile line on must be identical (binary
+# points to the bit). The log is not compared (Vela prints v1912's).
+# Must-fail control: one vertex of "arcs" moved by about 2e-5 must FAIL.
+# MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
+#
+# Usage: tests/utilities/block_mesh2412_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "block_mesh2412_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: block_mesh2412_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/blockMesh2412"
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+
+CASES="arcs wedge"
+FILES="points faces owner neighbour boundary"
+rm -rf "$WORK/cases" "$WORK/control"
+python3 "$HERE/make_block_mesh2412_cases.py" "$WORK/cases"
+python3 "$HERE/make_block_mesh2412_cases.py" "$WORK/control" 0.8839
+
+body() { sed -n '/^FoamFile/,$p'; }
+
+CMD=("$BUILD/vela" blockMesh)
+[ "${MAKE_REFERENCE:-}" = 1 ] && CMD=(blockMesh)
+run() { (cd "$1" && "${CMD[@]}" > log.blockMesh 2>&1); }
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    command -v blockMesh >/dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
+    rm -rf "${REF:?}"
+    for c in $CASES; do
+        d="$WORK/cases/$c"
+        mkdir -p "$REF/$c"
+        run "$d" || { echo "OpenFOAM failed for $c"; tail -5 "$d/log.blockMesh"; exit 1; }
+        for f in $FILES; do body < "$d/constant/polyMesh/$f" | gzip -9n > "$REF/$c/$f.gz"; done
+    done
+    echo "reference written to $REF"
+    exit 0
+fi
+
+compare() {  # reference case, case dir -> 0 when the polyMesh files match
+    local r=0 f
+    for f in $FILES; do
+        if [ ! -f "$2/constant/polyMesh/$f" ]; then echo "  $f missing"; r=1; continue; fi
+        if ! cmp -s <(gunzip -c "$REF/$1/$f.gz") <(body < "$2/constant/polyMesh/$f"); then
+            echo "  $f differs"; r=1
+        fi
+    done
+    return $r
+}
+
+fail=0
+for c in $CASES; do
+    if run "$WORK/cases/$c" && compare "$c" "$WORK/cases/$c"; then
+        echo "PASS $c"
+    else
+        echo "FAIL $c"; tail -5 "$WORK/cases/$c/log.blockMesh"; fail=1
+    fi
+done
+
+if run "$WORK/control/arcs" && compare arcs "$WORK/control/arcs" > /dev/null; then
+    echo "control (moved vertex) unexpectedly PASSED"; fail=1
+else
+    echo "control (moved vertex) FAILED as expected"
+fi
+
+if [ $fail = 0 ]; then echo "blockMesh2412 validation PASSED"; else echo "blockMesh2412 validation FAILED"; exit 1; fi

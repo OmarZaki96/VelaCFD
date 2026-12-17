@@ -315,6 +315,13 @@ std::string Lexer::readRestOfLine() {
     return s;
 }
 
+std::string Lexer::readLine() {
+    if (!pushback_.empty()) error("internal: raw read with pending tokens");
+    const std::size_t start = pos_;
+    while (pos_ < buf_.size() && buf_[pos_] != '\n') ++pos_;
+    return buf_.substr(start, pos_ - start);
+}
+
 bool Lexer::atEnd() {
     if (!pushback_.empty()) return false;
     skipWhitespaceAndComments();

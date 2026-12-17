@@ -71,7 +71,13 @@ c.writeParaViewStub();                        // <case>.foam for ParaView
   pi()`. As in OpenFOAM, a `$var` holding a scalar enters the expression
   written at the stream precision (controlDict's `writePrecision` for
   `vela blockMesh`, 6 elsewhere), so `#eval{ -1*$y }` can differ from `-$y`
-  in the seventh digit. Vector and field expressions are not supported.
+  in the seventh digit; in a case with a v2412 banner, at 16 digits as v2412
+  does. Vector and field expressions are not supported.
+- OpenFOAM v2412 forms: `${{ expr }}` (an inline `#eval`), `${name:-word}`
+  and `${name:+word}` (a default or alternative value), `-$var` (the
+  negated number), and `#if`, `#ifeq a b`, `#elif`, `#else`, `#endif` (a
+  number is true above 0.5 in magnitude, a label when not 0, a word by
+  OpenFOAM's switch names).
 - Gzip-compressed files: `points.gz` is read when `points` is absent
   (needs zlib at build time, which CMake picks up automatically).
 - Dimensions as exponents (`[0 2 -1 0 0 0 0]`) or units (`[m^2/s]`).
@@ -109,7 +115,13 @@ for example `readPatchEntry(bc.dict, "inletValue", 3, patchSize)`.
 `WriteOptions{binary, precision, compress}` mirrors `writeFormat`,
 `writePrecision` and `writeCompression`; `ControlDict::writeOptions()` builds
 it from the case. Precision 0 writes the shortest decimal that reads back
-bit-exactly. Binary files are written as `label=32;scalar=64`. ASCII meshes
+bit-exactly. Binary files are written as `label=32;scalar=64`. The
+FoamFile header follows the case's OpenFOAM: v1912 writes `arch` only in
+binary files, after `class`; v2412 (a case whose controlDict banner says
+v2412) always, with the `note` before `class`; OpenFOAM 13 neither
+`version` nor `arch`. Mesh lists are laid out as `UList::writeList` lays
+them out (two or more equal values as `N{v}`, up to 10 on one line, longer
+and binary lists after a blank line). ASCII meshes
 use `faceList` and binary meshes `faceCompactList`, like OpenFOAM (ParaView's
 reader only accepts `faceCompactList` in binary). Each time directory also
 gets `uniform/time` so OpenFOAM and VelaCFD can restart from it.

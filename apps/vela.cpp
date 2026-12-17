@@ -1100,6 +1100,9 @@ int main(int argc, char** argv) {
             // Utilities keep OpenFOAM 13 non-conformal couples as they are
             // (solvers below read them as cyclicAMI pairs).
             io::setNonConformalAsAMI(false);
+        } else {
+            // An ESI case's banner release (v2412 forms).
+            io::setEsiVersion(io::esiBannerVersion(caseDir));
         }
     }
     if (argc > 1 && std::string(argv[1]) == "ensemble") {

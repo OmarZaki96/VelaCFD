@@ -248,6 +248,14 @@ void setFoundationDialect(bool on) {
     setStrtodScalars(on);
 }
 bool foundationDialect() { return foundationFlag(); }
+namespace {
+int& esiVersionFlag() {
+    static int v = 0;
+    return v;
+}
+}  // namespace
+void setEsiVersion(int version) { esiVersionFlag() = version; }
+int esiVersion() { return esiVersionFlag(); }
 
 bool isFoundationCase(const std::string& caseDir) {
     std::string text;
@@ -273,6 +281,25 @@ bool isFoundationCase(const std::string& caseDir) {
         if (key == "solver" && !value.empty()) return true;
     }
     return false;
+}
+int esiBannerVersion(const std::string& caseDir) {
+    std::string text;
+    try {
+        text = readFileContents(caseDir + "/system/controlDict");
+    } catch (const std::exception&) {
+        return 0;
+    }
+    // Only the banner comment before FoamFile.
+    const std::size_t end = text.find("FoamFile");
+    const std::size_t v = text.find("Version:");
+    if (v == std::string::npos || (end != std::string::npos && v > end)) return 0;
+    std::size_t i = v + 8;
+    while (i < text.size() && text[i] == ' ') ++i;
+    if (i >= text.size() || text[i] != 'v') return 0;
+    int n = 0, digits = 0;
+    for (++i; i < text.size() && std::isdigit(static_cast<unsigned char>(text[i])) && digits < 6; ++i, ++digits)
+        n = 10 * n + (text[i] - '0');
+    return digits == 4 ? n : 0;
 }
 bool foundationCompressibleForms() {
     static const bool v1912 = std::getenv("VELA_V1912_FORMS") != nullptr;
