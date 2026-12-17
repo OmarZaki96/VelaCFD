@@ -1713,7 +1713,45 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             ~AmiGuard() { io::setNonConformalAsAMI(old); }
         } amiGuard;
         if (of13) io::setNonConformalAsAMI(false);
-        const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(a.caseDir, a.region), &extras);
+        // The mesh at the start time (fvMesh's pointsInstance): points from
+        // the latest time up to it with polyMesh/points, faces from constant.
+        // (v2412: the cells are split on those points; the processors get
+        // the constant points in constant and these at their time.)
+        std::string pointsInstance;
+        std::vector<Vec3> constantPoints;
+        if (!load && !hooks) {
+            const StartTime st = startTimeOf(control, a.caseDir);
+            double best = -1e300;
+            for (const auto& e : fs::directory_iterator(root, ec)) {
+                if (!e.is_directory()) continue;
+                const std::string n = e.path().filename().string();
+                char* end = nullptr;
+                const double v = std::strtod(n.c_str(), &end);
+                if (n.empty() || *end || v > st.value || v <= best) continue;
+                if (!fs::exists(root / n / rdir / "polyMesh" / "points", ec)) continue;
+                best = v;
+                pointsInstance = n;
+            }
+            if (!pointsInstance.empty()) {
+                if (!esi24)
+                    io::refuse(tool, "a mesh with points at time " + pointsInstance +
+                                         " (moved points are decomposed only for OpenFOAM v2412 cases)");
+                if (fs::exists(root / pointsInstance / rdir / "polyMesh" / "faces", ec))
+                    io::refuse(tool, "a mesh with a changed topology at time " + pointsInstance);
+            }
+        }
+        const PolyMesh mesh = [&] {
+            PolyMesh m = io::readPolyMesh(io::polyMeshDir(a.caseDir, a.region), &extras);
+            if (!pointsInstance.empty()) {
+                std::vector<Vec3> moved =
+                    io::readPoints((root / pointsInstance / rdir / "polyMesh" / "points").string());
+                if (moved.size() != m.points.size())
+                    throw std::runtime_error(pointsInstance + "/polyMesh/points: wrong number of points");
+                constantPoints = std::move(m.points);
+                m.points = std::move(moved);
+            }
+            return m;
+        }();
         if (esi24) {
             acmiCreationLog2412(mesh);
             std::cout << "\nCalculating distribution of cells\n";
@@ -1919,7 +1957,19 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 const ProcMesh& pm = procs[p];
                 const fs::path dir = root / ("processor" + std::to_string(p));
                 const fs::path pmDir = dir / "constant" / rdir / "polyMesh";
-                io::writePolyMesh(pm.mesh, pmDir.string(), opts, &pm.extras, loc);
+                if (pointsInstance.empty()) {
+                    io::writePolyMesh(pm.mesh, pmDir.string(), opts, &pm.extras, loc);
+                } else {
+                    // The faces instance's points in constant, the moved
+                    // points at their time.
+                    PolyMesh cm = pm.mesh;
+                    for (std::size_t i = 0; i < cm.points.size(); ++i)
+                        cm.points[i] = constantPoints[static_cast<std::size_t>(pm.pointAddr[i])];
+                    io::writePolyMesh(cm, pmDir.string(), opts, &pm.extras, loc);
+                    const fs::path mdir = dir / pointsInstance / rdir / "polyMesh";
+                    fs::create_directories(mdir, ec);
+                    io::writePoints(pm.mesh.points, mdir.string(), pointsInstance + rsuf + "/polyMesh", opts);
+                }
                 writeLabelList(pmDir / "cellProcAddressing", "labelList", "cellProcAddressing", loc, pm.cellAddr, opts);
                 if (hasCellLevel || hasPointLevel) {
                     auto pick = [&](const std::vector<label>& all, const std::vector<label>& addr, const char* what) {
@@ -2402,6 +2452,18 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                              (f.patches[q].hasValue && !f.patches[q].valueUniform)))
                             io::refuse(tool, path + ": point field with per-point patch values");
                 }
+                // Surface values seen from the neighbour side are negated only
+                // for oriented fields (OpenFOAM 13: fluxes, m3/s or kg/s).
+                bool flipFlux = false;
+                if (kind == FieldKind::surface) {
+                    if (io::foundationDialect()) {
+                        const std::array<double, 7> vol{0, 3, -1, 0, 0, 0, 0}, mass{1, 0, -1, 0, 0, 0, 0};
+                        flipFlux = nc == 1 && (f.dimensions.exponents == vol || f.dimensions.exponents == mass);
+                    } else if (const io::Entry* e = f.extra.findEntry("oriented", false, false);
+                               e && e->isStream() && e->stream().size() == 1) {
+                        flipFlux = e->stream()[0].isWord("oriented");
+                    }
+                }
                 for (int p = 0; p < nProcs; ++p) {
                     const ProcMesh& pm = procs[p];
                     io::FieldData out = f;
@@ -2650,7 +2712,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                                             : mesh.owner[pf.orig];
                                         for (int k = 0; k < nc; ++k) pd.value.push_back(internal[c * nc + k]);
                                     } else if (pp.type == "processor") {
-                                        const double s = pf.flip ? -1.0 : 1.0;
+                                        const double s = pf.flip && flipFlux ? -1.0 : 1.0;
                                         for (int k = 0; k < nc; ++k) pd.value.push_back(s * internal[pf.orig * nc + k]);
                                     } else {
                                         // processorCyclic: the cyclic face's own value.

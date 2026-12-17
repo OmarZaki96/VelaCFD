@@ -430,6 +430,11 @@ the time (`fixedValue`, `calculated`, `zeroGradient`, `slip`,
 face across). `-no-finite-area` skips it. Refused: edge fields, other
 area patch types, finite-area meshes of a region, and finite-area meshes in
 v1912 cases.
+A mesh whose points moved (points in a time directory up to the start
+time, faces in constant) is split on the moved points; each processor gets
+the constant points in `constant/polyMesh` and the moved ones at that time.
+A changed topology is refused, and moved points in v1912 and OpenFOAM 13
+cases too.
 The `constraints` dictionary is followed for `preservePatches` (cyclic
 patches), `preserveFaceZones` and `refinementHistory` (no history file):
 the constrained cells are grouped and the groups split by the weighted

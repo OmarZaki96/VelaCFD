@@ -6,3 +6,5 @@
 - decomposePar writes the value of `cyclicACMI` patch fields (all dialects; without one in the file, an all-zero field gives zeros and others are refused), and v2412's thermoTools `compressible::alphatWallFunction`/`alphatJayatillekeWallFunction` write Prt, kappa and E only when they differ from the defaults. v2412 meshes with a non-empty cyclicACMI couple are refused (its AMI coverage log is not matched yet).
 - `vela decomposePar` refuses Lagrangian clouds in v1912 cases instead of skipping them, and cloud files read `-0` as the label 0, as OpenFOAM does.
 - Dictionary entries without a value (`thermo { H2O; }`) are written with the keyword padded, as OpenFOAM writes them.
+- `vela decomposePar` negates surface-field values on processor faces seen from the neighbour side only for oriented fields (OpenFOAM 13: fluxes in m3/s or kg/s), as OpenFOAM does; it used to negate every surface field (face velocities `Uf` too).
+- OpenFOAM v2412 cases write ASCII lists of up to 10 vectors or tensors on one line, as v2412 does.
