@@ -1743,11 +1743,51 @@ void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& origi
                     v.push_back(avgU * double(n.y));
                     v.push_back(avgU * double(n.z));
                 }
-                pd.dict.setText("value", entryText(v, 3, "vector", wo));
+                pd.dict.setText("value", dictFieldText(v, 3, "vector", wo));
                 pd.value = v;
                 pd.valueUniform = false;
                 pd.hasValue = true;
             }
+        }
+        if (pd.type == "flowRateOutletVelocity" && nc == 3 && !pd.dict.findEntry("value", false, false)) {
+            // Without a value the constructor evaluates it: the patch-internal
+            // velocity with its outward normal part scaled (or shifted) to the
+            // flow rate Q(t) (volumetric, or rho none; else refused).
+            const io::Dictionary& d = pd.dict;
+            const bool volumetric = d.findEntry("volumetricFlowRate", false, false) != nullptr;
+            const std::string where = path + ": patch " + mp.name;
+            if (!volumetric && d.getOrDefault<std::string>("rho", "rho") != "none")
+                io::refuse(tool, where + ": flowRateOutletVelocity with a mass flow rate and no value");
+            const double q =
+                evaluateFunction1(d, volumetric ? "volumetricFlowRate" : "massFlowRate", 1, tool, where)[0];
+            if (!geo) geo = std::make_unique<MeshGeometry>(computeGeometry(mesh));
+            const auto n = static_cast<std::size_t>(mp.size);
+            std::vector<double> nx(n * 3), up(pi), nup(n), magSf(n);
+            double est = 0, sumSf = 0;
+            for (std::size_t i = 0; i < n; ++i) {
+                const Vec3 a = geo->faceAreas[mp.start + static_cast<label>(i)];
+                const double m = double(mag(a));
+                magSf[i] = m;
+                const double nn[3] = {double(a.x) / m, double(a.y) / m, double(a.z) / m};
+                for (int k = 0; k < 3; ++k) nx[i * 3 + k] = nn[k];
+                const double* u = &up[i * 3];
+                double s = nn[0] * u[0] + nn[1] * u[1] + nn[2] * u[2];
+                for (int k = 0; k < 3; ++k) up[i * 3 + k] -= s * nn[k];
+                nup[i] = std::max(s, 0.0);
+                est += m * nup[i];
+                sumSf += m;
+            }
+            for (std::size_t i = 0; i < n; ++i) {
+                if (est > 0.5 * q)
+                    nup[i] *= std::abs(q) / std::abs(est);
+                else
+                    nup[i] += (q - est) / sumSf;
+                for (int k = 0; k < 3; ++k) up[i * 3 + k] += nup[i] * nx[i * 3 + k];
+            }
+            pd.dict.setText("value", dictFieldText(up, 3, "vector", wo));
+            pd.value = up;
+            pd.valueUniform = false;
+            pd.hasValue = true;
         }
         if ((pd.type == "cyclicAMI" || pd.type == "cyclicPeriodicAMI") &&
             (mp.type == "cyclicAMI" || mp.type == "cyclicPeriodicAMI") && mp.size > 0 &&
@@ -1800,7 +1840,7 @@ void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& origi
                         w * pi[static_cast<std::size_t>(i) * nc + j] + (1.0 - w) * s[j];
             }
             static const char* names[10] = {"", "scalar", "", "vector", "", "", "symmTensor", "", "", "tensor"};
-            pd.dict.setText("value", entryText(v, nc, names[nc], wo));
+            pd.dict.setText("value", dictFieldText(v, nc, names[nc], wo));
             pd.value = v;
             pd.valueUniform = false;
             pd.hasValue = true;
@@ -1817,7 +1857,7 @@ void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& origi
                                          "across the couple)");
             std::vector<double> v(static_cast<std::size_t>(mp.size) * nc, 0.0);
             static const char* names[10] = {"", "scalar", "", "vector", "", "", "symmTensor", "", "", "tensor"};
-            pd.dict.setText("value", entryText(v, nc, names[nc], wo));
+            pd.dict.setText("value", dictFieldText(v, nc, names[nc], wo));
             pd.value = v;
             pd.valueUniform = false;
             pd.hasValue = true;

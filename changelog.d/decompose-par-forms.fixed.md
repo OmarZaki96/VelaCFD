@@ -8,3 +8,4 @@
 - Dictionary entries without a value (`thermo { H2O; }`) are written with the keyword padded, as OpenFOAM writes them.
 - `vela decomposePar` negates surface-field values on processor faces seen from the neighbour side only for oriented fields (OpenFOAM 13: fluxes in m3/s or kg/s), as OpenFOAM does; it used to negate every surface field (face velocities `Uf` too).
 - OpenFOAM v2412 cases write ASCII lists of up to 10 vectors or tensors on one line, as v2412 does.
+- `vela decomposePar` writes the value a `flowRateOutletVelocity` condition without one evaluates (as OpenFOAM's constructor does), writes evaluated values of binary cases correctly (a binary `flowRateInletVelocity` case failed to parse), and refuses a stale `pointLevel`/`cellLevel` shorter than the mesh (OpenFOAM reads past its end).

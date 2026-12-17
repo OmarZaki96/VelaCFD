@@ -1977,7 +1977,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                         v.reserve(addr.size());
                         for (label i : addr) {
                             if (i < 0 || static_cast<std::size_t>(i) >= all.size())
-                                throw std::runtime_error(std::string(what) + ": fewer entries than the mesh");
+                                // (OpenFOAM indexes past the end of the list: whatever
+                                // memory follows it.)
+                                io::refuse(tool, std::string(what) +
+                                                     " with fewer entries than the mesh (a stale hexRef8 file)");
                             v.push_back(all[static_cast<std::size_t>(i)]);
                         }
                         return v;
