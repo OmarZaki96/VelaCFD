@@ -643,6 +643,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "extrapolatedCalculated",
             "noSlip",
             "MRFnoSlip (OpenFOAM Foundation)",
+            "filmContactAngle (OpenFOAM Foundation isothermalFilm)",
+            "alphaOne (OpenFOAM Foundation isothermalFilm)",
             "movingWallVelocity",
             "movingWallSlipVelocity (OpenFOAM Foundation)",
             "rotatingWallVelocity",
@@ -1005,6 +1007,15 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     }
     if (t == "zeroGradient" || t == "kqRWallFunction") {
         return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
+    }
+    // OpenFOAM 13 film conditions: filmContactAngle (delta) is zero gradient,
+    // its contactAngle dictionary is read by the isothermalFilm solver;
+    // alphaOne (the film's alpha on its wall and surface) is 1.
+    if (io::foundationDialect() && t == "filmContactAngle" && std::is_same_v<T, scalar>)
+        return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec, t);
+    if (io::foundationDialect() && t == "alphaOne" && std::is_same_v<T, scalar>) {
+        spec.value = {FieldTraits<T>::uniform(1)};
+        return std::make_unique<M>(ctx, patchi, K::fixedValue, spec, t);
     }
     // OpenFOAM 13's internal patch (faces inside the mesh, usually none).
     if (t == "internal" && p.type == "internal") return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec, t);
