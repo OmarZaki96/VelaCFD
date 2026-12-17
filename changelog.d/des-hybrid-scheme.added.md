@@ -1,0 +1,1 @@
+- `DEShybrid` convection scheme (OpenFOAM v1912) for incompressible solvers with a turbulence model, and `maxDeltaxyzCubeRoot` as the `hmax` delta of `IDDESDelta`; the v1912 periodicHill tutorials (steadyState and transient) are gated against OpenFOAM.
