@@ -7,3 +7,4 @@
 - decomposePar decomposes v2412's `permeableAlphaPressureInletOutletVelocity` and `prghPermeableAlphaTotalPressure` fields (damBreakPermeable decomposes identical to OpenFOAM v2412).
 - `vela decomposePar -fileHandler collated` on v2412 cases writes `processors<N>/` decomposedBlockData files as v2412 does (iglooWithFridgesDirectionalRefinement identical); `-fileHandler uncollated` is accepted.
 - decomposePar evaluates and writes v2412's atmosphericModels inlet conditions (atmBoundaryLayerInletVelocity/K/Epsilon/Omega; turbineSiting identical).
+- Utilities write csvFile Function1 entries on v2412 cases (chokedNozzle decomposes identical).

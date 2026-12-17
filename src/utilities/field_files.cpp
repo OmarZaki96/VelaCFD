@@ -592,8 +592,16 @@ void writeFunction1Esi2412(const io::Dictionary& d, const std::string& key, int 
 void writeFunction1(const io::Dictionary& d, const std::string& key, int nc, io::Dictionary& out, const char* tool,
                     const std::string& where, const io::WriteOptions* wo) {
     if (!io::foundationDialect() && io::esiVersion() >= 2412) {
-        writeFunction1Esi2412(d, key, nc, out, tool, where, wo ? wo->precision : 6);
-        return;
+        // (csvFile: v2412 writes the v1912 form, "csvFile" and its Coeffs.)
+        const io::Entry* fe = d.findEntry(key, false, false);
+        const std::string ft = !fe            ? ""
+                               : fe->isDict() ? fe->dict().getOrDefault<std::string>("type", "")
+                               : !fe->stream().empty() && fe->stream()[0].isWord() ? fe->stream()[0].text
+                                                                                   : "";
+        if (ft != "csvFile") {
+            writeFunction1Esi2412(d, key, nc, out, tool, where, wo ? wo->precision : 6);
+            return;
+        }
     }
     const std::string at = where + ": " + key;
     const io::Entry* e = d.findEntry(key, false, false);

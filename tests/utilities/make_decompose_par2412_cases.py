@@ -29,7 +29,8 @@ with a cyclic pair left/right, walls top/bottom and patches front/back:
            generic patch type with list entries; uniform/ in 0/ and 0/fluid.
   "collated" (binary): the cyclic mesh and fields decomposed with
            -fileHandler collated (processors4/ decomposedBlockData files);
-           atmosphericModels boundary-layer inlets (U, T) evaluated on read.
+           atmosphericModels boundary-layer inlets (U, T) evaluated on read;
+           a csvFile uniformValue (T back).
 
 Usage: make_decompose_par2412_cases.py <out> [x-shift of vertex 1 for a control]
 """
@@ -519,10 +520,14 @@ def main():
            "z0 uniform 0.1; d 0.05; kappa 0.4; C1 0.5; C2 1.5;")
     with open(os.path.join(d, "system/controlDict"), "a") as f:
         f.write("\nlibs (atmosphericModels);\n")
+    write(os.path.join(d, "constant/inlet.csv"), "time,T\n-1,290.25\n1,310.5\n")
     for name, old, new in (
             ("U", "front { type fixedValue; value uniform (1 0 0); }",
              "front { type atmBoundaryLayerInletVelocity; " + abl + " }"),
-            ("T", "front { type zeroGradient; }", "front { type atmBoundaryLayerInletK; " + abl + " }")):
+            ("T", "front { type zeroGradient; }", "front { type atmBoundaryLayerInletK; " + abl + " }"),
+            ("T", "back { type zeroGradient; }",
+             "back { type uniformFixedValue; uniformValue { type csvFile; nHeaderLine 1; refColumn 0; "
+             "componentColumns (1); separator \",\"; mergeSeparators no; file \"<constant>/inlet.csv\"; } }")):
         path = os.path.join(d, "0", name)
         text = open(path).read()
         assert old in text
