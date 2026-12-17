@@ -130,13 +130,13 @@ def fields(d, location="0"):
         f.write(field("p", "volScalarField", p, CYCLIC_BCS + """    bottom { type zeroGradient; }
     top { type fixedValue; value uniform 0; }
     front { type zeroGradient; }
-    back { type zeroGradient; }
+    back { type prghPermeableAlphaTotalPressure; alpha alpha.water; alphaMin 0.01; p uniform 0; value uniform 0; }
 """, location))
     with open(os.path.join(d, "U"), "w") as f:
         f.write(field("U", "volVectorField", "uniform (1 0 0)", CYCLIC_BCS + """    bottom { type noSlip; }
     top { type freestream; freestreamValue uniform (2 0.5 0); }
     front { type fixedValue; value uniform (1 0 0); }
-    back { type slip; }
+    back { type permeableAlphaPressureInletOutletVelocity; alpha alpha.water; alphaMin 0.01; value uniform (0 0 0); }
 """, location))
     with open(os.path.join(d, "T"), "w") as f:
         f.write(field("T", "volScalarField", "uniform 300", CYCLIC_BCS + """    bottom { type fixedValue; value uniform 310; }

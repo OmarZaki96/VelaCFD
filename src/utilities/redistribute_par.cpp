@@ -239,6 +239,34 @@ const std::map<std::string, LibForm>& libraryForms2412() {
         // (thermoTools: Prt, kappa, E only when they differ.)
         {"compressible::alphatWallFunction", {T, sd("Prt", "0.85"), V}},
         {"compressible::alphatJayatillekeWallFunction", {T, sd("Prt", "0.85"), sd("kappa", "0.41"), sd("E", "9.8"), V}},
+        // Read: refValue 0, refGradient 0, valueFraction 1; mixed::write
+        // (its source 0 too), then the names and alphaMin if different.
+        {"permeableAlphaPressureInletOutletVelocity",
+         {T,
+          {"refValue", "@zero", true},
+          {"refGradient", "@zero", true},
+          {"valueFraction", "@one", true},
+          {"source", "@zero", true},
+          V,
+          {"phi", "phi", false, false, true},
+          {"rho", "rho", false, false, true},
+          {"alpha", "none", false, false, true},
+          sd("alphaMin", "1")}},
+        // Read: refValue 1, refGradient 0, valueFraction 0; then the p
+        // PatchFunction1 ("uniform v" written "constant v").
+        {"prghPermeableAlphaTotalPressure",
+         {T,
+          {"refValue", "@one", true},
+          {"refGradient", "@zero", true},
+          {"valueFraction", "@zero", true},
+          {"source", "@zero", true},
+          V,
+          {"phi", "phi", false, false, true},
+          {"rho", "rho", false, false, true},
+          {"U", "U", false, false, true},
+          {"alpha", "none", false, false, true},
+          sd("alphaMin", "1"),
+          {"p", "@patchFunction1"}}},
     };
     return forms;
 }
@@ -306,6 +334,17 @@ void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<d
             continue;
         }
         const io::Entry* e = pd.dict.findEntry(key, false, false);
+        if (k.def && std::string(k.def) == "@patchFunction1") {
+            // A uniform PatchFunction1 (ConstantField): "constant v".
+            const io::TokenList* ts = e && e->isStream() ? &e->stream() : nullptr;
+            if (!ts || ts->empty() || !((*ts)[0].isWord("uniform") || (*ts)[0].isWord("constant")) || ts->size() != 2 ||
+                !(*ts)[1].isNumber())
+                io::refuse(tool, where + ": " + pd.type + " " + key + " other than a uniform scalar");
+            std::string t = "constant ";
+            io::appendScalar(t, (*ts)[1].number(), wo.precision);
+            out.setText(key, t);
+            continue;
+        }
         if (!e) {
             if (k.def && !k.ifDifferent) out.setText(key, k.def);
             continue;

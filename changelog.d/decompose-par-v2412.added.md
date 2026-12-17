@@ -4,3 +4,4 @@
 - `vela decomposePar` on OpenFOAM v2412 cases splits a Lagrangian cloud of the decomposed time per processor as v2412 does (ASCII coordinates and fields).
 - `vela decomposePar` on OpenFOAM v2412 cases splits the finite-area mesh and its area fields as v2412 does (`-no-finite-area` skips it); planeTransport, pitzDailyWithSprinklers and drippingChair decompose identically.
 - `vela decomposePar` on OpenFOAM v2412 cases splits a moved mesh as v2412 does: points from the latest time up to the start time, the constant points in each processor's constant and the moved ones at their time (twoSimpleRotors from its latest time decomposes identically).
+- decomposePar decomposes v2412's `permeableAlphaPressureInletOutletVelocity` and `prghPermeableAlphaTotalPressure` fields (damBreakPermeable decomposes identical to OpenFOAM v2412).
