@@ -1,0 +1,60 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2412                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    arch        "LSB;label=32;scalar=64";
+    class       volScalarField;
+    location    "5";
+    object      T;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [0 0 0 1 0 0 0];
+
+internalField   nonuniform List<scalar> 9(0.79531982553382452 0.58823769051854014 0.51656626036615383 0.79531982553382463 0.58823769051854025 0.51656626036615405 0.79531982553382474 0.5882376905185398 0.51656626036615383);
+
+boundaryField
+{
+    hot
+    {
+        type            fixedValue;
+        value           uniform 1;
+    }
+    coupled
+    {
+        sampleMode      nearestPatchFaceAMI;
+        sampleWorld     right;
+        sampleRegion    region0;
+        samplePatch     coupled;
+        AMIMethod       faceAreaWeightAMI;
+        restartUncoveredSourceFace 1;
+        type            mappedMixedField;
+        refValue        nonuniform List<scalar> 3(0.47141654046614984 0.47141654046614978 0.47141654046614972);
+        refGradient     uniform 0;
+        valueFraction   nonuniform List<scalar> 3(0.3999999999999998 0.40000000000000013 0.3999999999999998);
+        source          uniform 0;
+        value           nonuniform List<scalar> 3(0.49850637240615225 0.49850637240615236 0.49850637240615214);
+    }
+    bottom
+    {
+        type            zeroGradient;
+    }
+    top
+    {
+        type            zeroGradient;
+    }
+    frontAndBack
+    {
+        type            empty;
+    }
+}
+
+
+// ************************************************************************* //
