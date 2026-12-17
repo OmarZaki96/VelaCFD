@@ -695,6 +695,13 @@ script = "tests/io/foundation_vof_damping_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationIsothermalFilm"
+title = "OpenFOAM 13 isothermalFilm solver (film panel and incline, gravitational contact angle) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_isothermal_film_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationBlockedChannel"
 title = "OpenFOAM 13 fluid discretisation, compressible volumeBlockage and solidThermalEquilibrium against stored OpenFOAM 13 results"
 shard = "heat-b"

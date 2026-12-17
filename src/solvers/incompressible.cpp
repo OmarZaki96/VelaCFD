@@ -1584,9 +1584,25 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
                     nf, VELA_LAMBDA(label f) { p00[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf00[f]) : scalar(0); });
             }
         }
-        const scalar* po = meshDynamic() ? phiUf0.data() : phiOld_.data();
+        // OpenFOAM 13 with MRF zones: ddtCorr(U, phi, Uf) with the face
+        // velocity Uf, whose flux is the absolute flux (fvc::correctUf), on
+        // every face (no MRF.zeroFilter). Uf starts as interpolate(U), so the
+        // first step of a run has no correction.
+        const bool foundationMrf = io::foundationDialect() && !mrf_->empty() && !meshDynamic();
+        if (foundationMrf) {
+            if (mrfUfStart_ < 0) mrfUfStart_ = time_->timeIndex();
+            if (time_->timeIndex() == mrfUfStart_) return;
+            phiUf0 = phiOld_.clone();
+            mrf_->makeAbsolute(phiUf0);
+            if (backward && nOldPhi_ >= 2) {
+                phiUf00 = phiOldOld_.clone();
+                mrf_->makeAbsolute(phiUf00);
+            }
+        }
+        const scalar* po = meshDynamic() || foundationMrf ? phiUf0.data() : phiOld_.data();
         const scalar* poo = !backward       ? po
                             : meshDynamic() ? (nOldUf_ >= 2 ? phiUf00.data() : po)
+                            : foundationMrf ? (nOldPhi_ >= 2 ? phiUf00.data() : po)
                             : nOldPhi_ >= 2 ? phiOldOld_.data()
                                             : po;
         const scalar* ri = rAU.internal().data();
@@ -1602,7 +1618,7 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
         // With MRF zones the correction is computed separately and zeroed
         // on the zone faces (MRF.zeroFilter) before it is added.
         std::unique_ptr<fv::surfaceScalarField> ddtCorr;
-        if (!mrf_->empty()) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
+        if (!mrf_->empty() && !foundationMrf) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
         scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
         parallel_for(
             nf, VELA_LAMBDA(label f) {

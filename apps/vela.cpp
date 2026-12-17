@@ -23,6 +23,7 @@
 #include "vela/solvers/boundary.hpp"
 #include "vela/solvers/boussinesq.hpp"
 #include "vela/solvers/buoyant.hpp"
+#include "vela/solvers/isothermal_film.hpp"
 #include "vela/solvers/cavitating.hpp"
 #include "vela/solvers/chem.hpp"
 #include "vela/solvers/cht_multi_region.hpp"
@@ -273,6 +274,7 @@ enum class Kind {
     chtTwoPhaseEuler,
     solid,
     acoustic,
+    isothermalFilm,
     scalarTransport,
     solidDisplacement,
     solidEquilibriumDisplacement,
@@ -493,6 +495,8 @@ const std::vector<Application> applications = {
      "transient multi-region conjugate heat transfer with reacting two-phase Euler fluid regions (wall boiling)"},
     {"acousticFoam", Kind::acoustic,
      "acoustic pressure wave equation, d2dt2(pa) = c0^2 laplacian(pa) (OpenFOAM v2412)"},
+    {"isothermalFilm", Kind::isothermalFilm,
+     "transient isothermal liquid film on a film mesh one cell thick (OpenFOAM 13 isothermalFilm module)"},
     {"solidFoam", Kind::solid, "energy transport in a solid (heSolidThermo), PIMPLE or SIMPLE (OpenFOAM v2412)"},
 };
 
@@ -748,6 +752,7 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
         return hasG ? "rhoReactingBuoyantFoam" : "rhoReactingFoam";
     }
     if (module == "XiFluid") return "XiFoam";
+    if (module == "isothermalFilm") return "isothermalFilm";
     if (module == "shockFluid") return "rhoCentralFoam";
     if (module == "multiphaseEuler") return "reactingMultiphaseEulerFoam";
     if (module == "incompressibleDenseParticleFluid") return "DPMFoam";
@@ -967,6 +972,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::ChtMultiRegionTwoPhaseEulerSolver>(o, label.c_str(), out);
             case Kind::acoustic:
                 return apps::runSolver<solvers::AcousticSolver>(o, label.c_str(), out);
+            case Kind::isothermalFilm:
+                return apps::runSolver<solvers::IsothermalFilmSolver>(o, label.c_str(), out);
             case Kind::solid:
                 return apps::runSolver<solvers::SolidFoamSolver>(o, label.c_str(), out);
             case Kind::scalarTransport:
