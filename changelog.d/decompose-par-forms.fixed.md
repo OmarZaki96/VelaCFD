@@ -9,3 +9,5 @@
 - `vela decomposePar` negates surface-field values on processor faces seen from the neighbour side only for oriented fields (OpenFOAM 13: fluxes in m3/s or kg/s), as OpenFOAM does; it used to negate every surface field (face velocities `Uf` too).
 - OpenFOAM v2412 cases write ASCII lists of up to 10 vectors or tensors on one line, as v2412 does.
 - `vela decomposePar` writes the value a `flowRateOutletVelocity` condition without one evaluates (as OpenFOAM's constructor does), writes evaluated values of binary cases correctly (a binary `flowRateInletVelocity` case failed to parse), and refuses a stale `pointLevel`/`cellLevel` shorter than the mesh (OpenFOAM reads past its end).
+- decomposePar writes processor zones in the processor's own cell, face and point order (a face in several zones goes to each), as OpenFOAM does.
+- Utilities write v2412 Function1 entries in the v2412 form (`constant v`, `table` plus a `<key>Coeffs` dictionary) on v2412 cases.

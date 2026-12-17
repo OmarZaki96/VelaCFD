@@ -469,8 +469,131 @@ void writeFunction1Of13(const io::Dictionary& d, const std::string& key, int nc,
 
 io::TokenList scalarTokensOf(const io::TokenList& t) { return scalarTokens(t); }
 
+namespace {
+
+// OpenFOAM v2412's written form of a Function1 (Function1::writeData):
+// constant/uniform "key type value;", zero/one "key type;", table and
+// tableFile "key type;" then a keyCoeffs dictionary (outOfBounds and
+// interpolationScheme when not the defaults, then the values or the file).
+void writeFunction1Esi2412(const io::Dictionary& d, const std::string& key, int nc, io::Dictionary& out,
+                           const char* tool, const std::string& where, int precision) {
+    const std::string at = where + ": " + key;
+    const io::Entry* e = d.findEntry(key, false, false);
+    if (!e) io::refuse(tool, at + " missing");
+    auto num = [&](double v) {
+        std::string s;
+        io::appendScalar(s, v, precision);
+        return s;
+    };
+    auto value = [&](const io::TokenList& t, std::size_t& i, std::string& text) {
+        if (nc == 1) {
+            if (i >= t.size() || !t[i].isNumber()) return false;
+            text = num(t[i++].number());
+            return true;
+        }
+        if (i + static_cast<std::size_t>(nc) + 1 >= t.size() || !t[i].isPunct('(')) return false;
+        text = "(";
+        for (int k = 0; k < nc; ++k) {
+            if (!t[i + 1 + static_cast<std::size_t>(k)].isNumber()) return false;
+            text += (k ? " " : "") + num(t[i + 1 + static_cast<std::size_t>(k)].number());
+        }
+        if (!t[i + static_cast<std::size_t>(nc) + 1].isPunct(')')) return false;
+        i += static_cast<std::size_t>(nc) + 2;
+        text += ")";
+        return true;
+    };
+    std::string type;
+    io::TokenList body;
+    const io::Dictionary* C = nullptr;  // the coefficients
+    if (e->isDict()) {
+        C = &e->dict();
+        if (!C->found("type")) io::refuse(tool, at + ": Function1 dictionary without a type");
+        type = C->get<std::string>("type");
+        if (const io::Entry* le = C->findEntry(type == "table" ? "values" : "value", false, false);
+            le && le->isStream())
+            body = le->stream();
+    } else {
+        const io::TokenList& ts = e->stream();
+        if (ts.empty()) io::refuse(tool, at + ": empty Function1");
+        if (!ts[0].isWord()) {
+            type = "constant";
+            body = ts;
+        } else {
+            type = ts[0].text;
+            body.assign(ts.begin() + 1, ts.end());
+            C = d.findDict(key + "Coeffs");
+            if (!C) C = &d;
+            if (body.empty() && type == "table")
+                if (const io::Entry* le = C->findEntry("values", false, false); le && le->isStream())
+                    body = le->stream();
+        }
+    }
+    if (type == "constant" || type == "uniform") {
+        std::size_t i = 0;
+        std::string v;
+        if (!value(body, i, v) || i != body.size()) io::refuse(tool, at + ": " + type + " value of the wrong size");
+        out.setText(key, type + " " + v);
+        return;
+    }
+    if (type == "zero" || type == "one") {
+        if (!body.empty()) io::refuse(tool, at + ": " + type + " with arguments");
+        out.setText(key, type);
+        return;
+    }
+    if (type != "table" && type != "tableFile") io::refuse(tool, at + ": Function1 type " + type + " (v2412 form)");
+    io::Dictionary sub;
+    const std::string ob = C ? C->getOrDefault<std::string>("outOfBounds", "clamp") : "clamp";
+    if (ob != "clamp" && ob != "error" && ob != "warn" && ob != "repeat") io::refuse(tool, at + ": outOfBounds " + ob);
+    if (ob != "clamp") sub.setText("outOfBounds", ob);
+    const std::string is = C ? C->getOrDefault<std::string>("interpolationScheme", "linear") : "linear";
+    if (is != "linear") io::refuse(tool, at + ": interpolationScheme " + is);
+    const io::Entry* fe = C ? C->findEntry("file", false, false) : nullptr;
+    if (type == "tableFile" || (fe && body.empty())) {
+        if (!fe || !fe->isStream() || fe->stream().size() != 1 || !fe->stream()[0].isStringOrWord())
+            io::refuse(tool, at + ": " + type + " without a file name");
+        sub.set("file", io::TokenList{io::Token::makeString(fe->stream()[0].text)});
+    } else {
+        // List<Tuple2<scalar, Type>>: not contiguous, one entry per line
+        // (a single entry on one line).
+        std::size_t i = 0;
+        if (i < body.size() && body[i].isLabel()) ++i;
+        if (i >= body.size() || !body[i].isPunct('(')) io::refuse(tool, at + ": table values");
+        ++i;
+        std::vector<std::string> rows;
+        while (i < body.size() && !body[i].isPunct(')')) {
+            std::string v;
+            if (!body[i].isPunct('(') || i + 1 >= body.size() || !body[i + 1].isNumber())
+                io::refuse(tool, at + ": table values");
+            const std::string x = num(body[i + 1].number());
+            i += 2;
+            if (!value(body, i, v) || i >= body.size() || !body[i].isPunct(')'))
+                io::refuse(tool, at + ": table values");
+            ++i;
+            rows.push_back("(" + x + " " + v + ")");
+        }
+        if (i + 1 != body.size() || rows.empty()) io::refuse(tool, at + ": table values");
+        std::string text;
+        if (rows.size() == 1) {
+            text = "1(" + rows[0] + ")";
+        } else {
+            text = "\n" + std::to_string(rows.size()) + "\n(\n";
+            for (const std::string& r : rows) text += r + "\n";
+            text += ")\n";
+        }
+        sub.set("values", io::TokenList{io::Token::makeWord(text)});  // (verbatim)
+    }
+    out.setText(key, type);
+    out.set(key + "Coeffs", sub);
+}
+
+}  // namespace
+
 void writeFunction1(const io::Dictionary& d, const std::string& key, int nc, io::Dictionary& out, const char* tool,
-                    const std::string& where) {
+                    const std::string& where, const io::WriteOptions* wo) {
+    if (!io::foundationDialect() && io::esiVersion() >= 2412) {
+        writeFunction1Esi2412(d, key, nc, out, tool, where, wo ? wo->precision : 6);
+        return;
+    }
     const std::string at = where + ": " + key;
     const io::Entry* e = d.findEntry(key, false, false);
     if (!e) io::refuse(tool, at + " missing");
@@ -876,7 +999,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 continue;
             }
             if (k.how == Key::func1) {
-                writeFunction1(d, k.key, f1Components(k.key), out, tool, where);
+                writeFunction1(d, k.key, f1Components(k.key), out, tool, where, &wo);
                 if (form.valueFrom && std::string(form.valueFrom) == k.key &&
                     (!has("value") || t == "uniformFixedValue"))
                     f1Value = evaluateFunction1(d, k.key, f1Components(k.key), tool, where);
@@ -1095,7 +1218,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         if (io::foundationDialect())
             writeFunction1Of13(d, "p0", 1, out, wo, tool, where);
         else
-            writeFunction1(d, "p0", 1, out, tool, where);
+            writeFunction1(d, "p0", 1, out, tool, where, &wo);
         std::vector<double> v;
         if (!has("value")) {
             if (io::foundationDialect() && d.findEntry("p0", false, false)->isDict())
@@ -2325,7 +2448,7 @@ void pointPatchWrittenForms(io::FieldData& f, const std::string& cls, const Poly
                 od.setText("type", pd.type);
                 if (pte) od.set("patchType", pte->stream());
                 od.setText("value", dictFieldText(val, nc, lt, wo));
-                writeFunction1(pd.dict, "uniformValue", nc, od, kTool, where);
+                writeFunction1(pd.dict, "uniformValue", nc, od, kTool, where, &wo);
             } else {
                 io::refuse(kTool, where + ": point patch field type " + pd.type +
                                       " (a controlDict library defines it; its written form is not decoded)");

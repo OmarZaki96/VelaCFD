@@ -100,8 +100,9 @@ std::vector<double> constantOf(const io::TokenList& t, int nc);
 void setFunction1Time(double t);
 // The tokens with every number as a scalar (written at the stream precision).
 io::TokenList scalarTokensOf(const io::TokenList& t);
+// `wo` (numbers at its precision) is needed for OpenFOAM v2412's forms.
 void writeFunction1(const io::Dictionary& d, const std::string& key, int nc, io::Dictionary& out, const char* tool,
-                    const std::string& where);
+                    const std::string& where, const io::WriteOptions* wo = nullptr);
 // OpenFOAM 13's form of a Function1 entry (writeEntry: a dictionary with
 // its type, then the function's own entries) for constant, table,
 // polynomial, zero and one, read inline or as a dictionary.

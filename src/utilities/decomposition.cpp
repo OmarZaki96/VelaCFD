@@ -863,38 +863,52 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
             m.patches.push_back(patch);
             pm.extras.patches.push_back(info);
         }
-        // Zones: members on this processor, in zone order.
-        std::vector<label> newFace(static_cast<std::size_t>(mesh.nFaces()), -1);
-        std::vector<char> faceFlip(static_cast<std::size_t>(mesh.nFaces()), 0);
-        for (std::size_t i = 0; i < pm.faces.size(); ++i) {
-            // A processor face appears once per processor; keep the first.
-            if (newFace[pm.faces[i].orig] < 0) {
-                newFace[pm.faces[i].orig] = static_cast<label>(i);
-                faceFlip[pm.faces[i].orig] = pm.faces[i].flip;
+        // Zones: members on this processor in the processor's own order
+        // (decomposePar walks the processor's cells, faces and points; one
+        // in several zones goes to each, in zone order).
+        auto memberships = [](const std::vector<io::Zone>& zones, std::size_t n) {
+            std::vector<std::vector<std::pair<label, label>>> m(n);
+            for (std::size_t z = 0; z < zones.size(); ++z)
+                for (std::size_t i = 0; i < zones[z].labels.size(); ++i)
+                    m[static_cast<std::size_t>(zones[z].labels[i])].emplace_back(static_cast<label>(z),
+                                                                                 static_cast<label>(i));
+            return m;
+        };
+        {
+            const auto in = memberships(extras.cellZones, static_cast<std::size_t>(mesh.nCells));
+            for (const auto& z : extras.cellZones) pm.extras.cellZones.push_back({z.name, z.type, {}, {}});
+            for (std::size_t i = 0; i < pm.cellAddr.size(); ++i)
+                for (const auto& [z, k] : in[static_cast<std::size_t>(pm.cellAddr[i])]) {
+                    (void)k;
+                    pm.extras.cellZones[static_cast<std::size_t>(z)].labels.push_back(static_cast<label>(i));
+                }
+        }
+        {
+            const auto in = memberships(extras.faceZones, static_cast<std::size_t>(mesh.nFaces()));
+            for (const auto& z : extras.faceZones) pm.extras.faceZones.push_back({z.name, z.type, {}, {}});
+            std::vector<char> seen(static_cast<std::size_t>(mesh.nFaces()), 0);
+            for (std::size_t i = 0; i < pm.faces.size(); ++i) {
+                const label f = pm.faces[i].orig;
+                // (A face appears once per processor; keep the first.)
+                if (seen[static_cast<std::size_t>(f)]++) continue;
+                for (const auto& [z, k] : in[static_cast<std::size_t>(f)]) {
+                    const io::Zone& oz = extras.faceZones[static_cast<std::size_t>(z)];
+                    io::Zone& nz = pm.extras.faceZones[static_cast<std::size_t>(z)];
+                    const bool fl =
+                        static_cast<std::size_t>(k) < oz.flipMap.size() && oz.flipMap[static_cast<std::size_t>(k)];
+                    nz.labels.push_back(static_cast<label>(i));
+                    nz.flipMap.push_back(pm.faces[i].flip ? !fl : fl);
+                }
             }
         }
-        for (const auto& z : extras.cellZones) {
-            io::Zone nz{z.name, z.type, {}, {}};
-            for (label c : z.labels)
-                if (cellProc[c] == p) nz.labels.push_back(newCell[c]);
-            pm.extras.cellZones.push_back(std::move(nz));
-        }
-        for (const auto& z : extras.faceZones) {
-            io::Zone nz{z.name, z.type, {}, {}};
-            for (std::size_t i = 0; i < z.labels.size(); ++i) {
-                const label f = z.labels[i];
-                if (newFace[f] < 0) continue;
-                nz.labels.push_back(newFace[f]);
-                const bool fl = i < z.flipMap.size() && z.flipMap[i];
-                nz.flipMap.push_back(faceFlip[f] ? !fl : fl);
-            }
-            pm.extras.faceZones.push_back(std::move(nz));
-        }
-        for (const auto& z : extras.pointZones) {
-            io::Zone nz{z.name, z.type, {}, {}};
-            for (label q : z.labels)
-                if (newPoint[q] >= 0) nz.labels.push_back(newPoint[q]);
-            pm.extras.pointZones.push_back(std::move(nz));
+        {
+            const auto in = memberships(extras.pointZones, static_cast<std::size_t>(mesh.nPoints()));
+            for (const auto& z : extras.pointZones) pm.extras.pointZones.push_back({z.name, z.type, {}, {}});
+            for (std::size_t i = 0; i < pm.pointAddr.size(); ++i)
+                for (const auto& [z, k] : in[static_cast<std::size_t>(pm.pointAddr[i])]) {
+                    (void)k;
+                    pm.extras.pointZones[static_cast<std::size_t>(z)].labels.push_back(static_cast<label>(i));
+                }
         }
     }
     if (ncPolyFaces) {

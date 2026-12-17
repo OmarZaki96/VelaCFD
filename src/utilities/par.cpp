@@ -2530,7 +2530,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                                                : "tensor";
                                     out.setText("value",
                                                 dictFieldText(pp.size > 0 ? v : std::vector<double>{}, nc, lt, opts));
-                                    writeFunction1(src.dict, "uniformValue", nc, out, tool, where);
+                                    writeFunction1(src.dict, "uniformValue", nc, out, tool, where, &opts);
                                     pd.dict = std::move(out);
                                     pd.hasValue = true;
                                     pd.valueInPlace = true;
