@@ -28,7 +28,8 @@ with a cyclic pair left/right, walls top/bottom and patches front/back:
            offset (post.py, after blockMesh); flowRateInletVelocity and a
            generic patch type with list entries; uniform/ in 0/ and 0/fluid.
   "collated" (binary): the cyclic mesh and fields decomposed with
-           -fileHandler collated (processors4/ decomposedBlockData files).
+           -fileHandler collated (processors4/ decomposedBlockData files);
+           atmosphericModels boundary-layer inlets (U, T) evaluated on read.
 
 Usage: make_decompose_par2412_cases.py <out> [x-shift of vertex 1 for a control]
 """
@@ -510,6 +511,19 @@ def main():
     system(d, "binary", 6, False, CYCLIC_DECOMP)
     fields(os.path.join(d, "0"))
     write(os.path.join(d, "args"), "-fileHandler collated\n")
+    # atmosphericModels inlets on front (y varies there): evaluated profiles.
+    abl = ("initABL true; flowDir (0 0 1); zDir (0 1 0); Uref 10.0; Zref 20; "
+           "z0 uniform 0.1; d 0.05; kappa 0.4; C1 0.5; C2 1.5;")
+    with open(os.path.join(d, "system/controlDict"), "a") as f:
+        f.write("\nlibs (atmosphericModels);\n")
+    for name, old, new in (
+            ("U", "front { type fixedValue; value uniform (1 0 0); }",
+             "front { type atmBoundaryLayerInletVelocity; " + abl + " }"),
+            ("T", "front { type zeroGradient; }", "front { type atmBoundaryLayerInletK; " + abl + " }")):
+        path = os.path.join(d, "0", name)
+        text = open(path).read()
+        assert old in text
+        open(path, "w").write(text.replace(old, new))
 
 
 if __name__ == "__main__":

@@ -268,7 +268,31 @@ const std::map<std::string, LibForm>& libraryForms2412() {
           sd("alphaMin", "1"),
           {"p", "@patchFunction1"}}},
     };
-    return forms;
+    static const std::map<std::string, LibForm> withAbl = [] {
+        // atmBoundaryLayer::write: initABL (off once evaluated), kappa, Cmu,
+        // C1, C2, the Function1s flowDir, zDir, Uref, Zref and the
+        // PatchFunction1s z0, d; after phi (if not phi), before the value.
+        std::map<std::string, LibForm> m = forms;
+        const LibForm abl = {T,
+                             {"phi", "phi", false, false, true},
+                             {"initABL", "0", true},
+                             {"kappa", "0.41", false, false, false, true},
+                             {"Cmu", "0.09", false, false, false, true},
+                             {"C1", "0", false, false, false, true},
+                             {"C2", "1", false, false, false, true},
+                             {"flowDir", "@function1:3"},
+                             {"zDir", "@function1:3"},
+                             {"Uref", "@function1:1"},
+                             {"Zref", "@function1:1"},
+                             {"z0", "@patchFunction1"},
+                             {"d", "@patchFunction1"},
+                             V};
+        for (const char* t : {"atmBoundaryLayerInletVelocity", "atmBoundaryLayerInletK", "atmBoundaryLayerInletEpsilon",
+                              "atmBoundaryLayerInletOmega"})
+            m[t] = abl;
+        return m;
+    }();
+    return withAbl;
 }
 
 void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<double>& full,
@@ -334,14 +358,19 @@ void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<d
             continue;
         }
         const io::Entry* e = pd.dict.findEntry(key, false, false);
+        if (k.def && std::string(k.def).rfind("@function1:", 0) == 0) {
+            writeFunction1(pd.dict, key, std::string(k.def).back() - '0', out, tool, where, &wo);
+            continue;
+        }
         if (k.def && std::string(k.def) == "@patchFunction1") {
             // A uniform PatchFunction1 (ConstantField): "constant v".
             const io::TokenList* ts = e && e->isStream() ? &e->stream() : nullptr;
-            if (!ts || ts->empty() || !((*ts)[0].isWord("uniform") || (*ts)[0].isWord("constant")) || ts->size() != 2 ||
-                !(*ts)[1].isNumber())
+            const bool plain = ts && ts->size() == 1 && (*ts)[0].isNumber();
+            if (!plain && (!ts || ts->size() != 2 || !((*ts)[0].isWord("uniform") || (*ts)[0].isWord("constant")) ||
+                           !(*ts)[1].isNumber()))
                 io::refuse(tool, where + ": " + pd.type + " " + key + " other than a uniform scalar");
             std::string t = "constant ";
-            io::appendScalar(t, (*ts)[1].number(), wo.precision);
+            io::appendScalar(t, (*ts)[plain ? 0 : 1].number(), wo.precision);
             out.setText(key, t);
             continue;
         }

@@ -365,6 +365,33 @@ LibraryPatchType libraryPatchType(const std::string& cls, const std::string& typ
                                                       "permeableAlphaPressureInletOutletVelocity"};
         static const std::set<std::string> point2412 = {"uniformFixedValue", "solidBodyMotionDisplacement"};
         if ((cls.rfind("point", 0) == 0 ? point2412 : vol2412).count(type)) return LibraryPatchType::library;
+        // atmosphericModels: its own types, and the turbulence libraries it
+        // links; any other type it may bring (thermo, radiation) is unknown.
+        const bool atm = std::any_of(libs.begin(), libs.end(), [](const std::string& l) {
+            return l == "atmosphericModels" || l == "libatmosphericModels" || l == "libatmosphericModels.so";
+        });
+        if (atm) {
+            static const std::set<std::string> atmTypes = {"atmAlphatkWallFunction",
+                                                           "atmBoundaryLayerInletEpsilon",
+                                                           "atmBoundaryLayerInletK",
+                                                           "atmBoundaryLayerInletOmega",
+                                                           "atmBoundaryLayerInletVelocity",
+                                                           "atmEpsilonWallFunction",
+                                                           "atmNutUWallFunction",
+                                                           "atmNutWallFunction",
+                                                           "atmNutkWallFunction",
+                                                           "atmOmegaWallFunction",
+                                                           "atmTurbulentHeatFluxTemperature"};
+            if (cls.rfind("point", 0) != 0 && atmTypes.count(type)) return LibraryPatchType::library;
+            std::vector<std::string> rest;
+            for (const std::string& l : libs)
+                if (l != "atmosphericModels" && l != "libatmosphericModels" && l != "libatmosphericModels.so")
+                    rest.push_back(l);
+            for (const char* l : {"turbulenceModels", "incompressibleTurbulenceModels", "compressibleTurbulenceModels"})
+                rest.emplace_back(l);
+            const LibraryPatchType r = libraryPatchType(cls, type, rest);
+            return r == LibraryPatchType::generic ? LibraryPatchType::unknown : r;
+        }
     }
     if (knownPatchFieldType(c, type, 0)) return LibraryPatchType::builtIn;
     // Libraries defining no patch fields.

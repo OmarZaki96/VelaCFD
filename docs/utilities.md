@@ -435,6 +435,11 @@ time, faces in constant) is split on the moved points; each processor gets
 the constant points in `constant/polyMesh` and the moved ones at that time.
 A changed topology is refused, and moved points in v1912 and OpenFOAM 13
 cases too.
+With `libs (atmosphericModels)` the atmBoundaryLayerInlet velocity, k,
+epsilon and omega conditions are evaluated as v2412 constructs them (the
+log-law profile at the face centres unless `initABL` is off; uniform `z0`
+and `d` only) and written in v2412's form; other atmospheric types are
+refused.
 `-fileHandler collated` writes `processors<N>/` as v2412 does: one
 decomposedBlockData file per object (binary header with the processor
 files' `data.format` and `data.class`), holding each processor's file

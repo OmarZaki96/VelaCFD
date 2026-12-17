@@ -3,6 +3,7 @@
 #include "field_files.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <fstream>
@@ -1867,6 +1868,84 @@ void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& origi
                     v.push_back(avgU * double(n.z));
                 }
                 pd.dict.setText("value", dictFieldText(v, 3, "vector", wo));
+                pd.value = v;
+                pd.valueUniform = false;
+                pd.hasValue = true;
+            }
+        }
+        if (!io::foundationDialect() && io::esiVersion() >= 2412 &&
+            (pd.type == "atmBoundaryLayerInletVelocity" || pd.type == "atmBoundaryLayerInletK" ||
+             pd.type == "atmBoundaryLayerInletEpsilon" || pd.type == "atmBoundaryLayerInletOmega")) {
+            // v2412 atmBoundaryLayer: with initABL (default on) the constructor
+            // sets the value to the profile at the face centres (and initABL
+            // off); otherwise the value must be in the file.
+            const io::Dictionary& d = pd.dict;
+            const std::string where = path + ": patch " + mp.name;
+            const std::string init = d.getOrDefault<std::string>("initABL", "true");
+            const bool on = init == "true" || init == "on" || init == "yes" || init == "y" || init == "1";
+            if (on) {
+                auto scalarOr = [&](const char* k, double def) {
+                    const io::Entry* e = d.findEntry(k, false, false);
+                    if (!e) return def;
+                    if (!e->isStream() || e->stream().size() != 1 || !e->stream()[0].isNumber())
+                        io::refuse(tool, where + ": " + k + " is not a number");
+                    return e->stream()[0].number();
+                };
+                // z0, d: uniform PatchFunction1 (ConstantField) only.
+                auto patchConstant = [&](const char* k) {
+                    const io::Entry* e = d.findEntry(k, false, false);
+                    const io::TokenList* t = e && e->isStream() ? &e->stream() : nullptr;
+                    if (t && t->size() == 1 && (*t)[0].isNumber()) return (*t)[0].number();
+                    if (t && t->size() == 2 && ((*t)[0].isWord("uniform") || (*t)[0].isWord("constant")) &&
+                        (*t)[1].isNumber())
+                        return (*t)[1].number();
+                    io::refuse(tool, where + ": " + pd.type + " " + k + " other than a uniform value");
+                };
+                const double kappa = scalarOr("kappa", 0.41), Cmu = scalarOr("Cmu", 0.09);
+                const double C1 = scalarOr("C1", 0.0), C2 = scalarOr("C2", 1.0);
+                auto unit = [&](const char* k) {
+                    const std::vector<double> v = evaluateFunction1(d, k, 3, tool, where);
+                    const double m = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                    if (m < 1e-15) io::refuse(tool, where + ": " + k + " of zero magnitude");
+                    return std::array<double, 3>{v[0] / m, v[1] / m, v[2] / m};
+                };
+                const auto flowDir = unit("flowDir"), zDir = unit("zDir");
+                const double Uref = evaluateFunction1(d, "Uref", 1, tool, where)[0];
+                const double Zref = evaluateFunction1(d, "Zref", 1, tool, where)[0];
+                const double z0 = std::max(patchConstant("z0"), 1e-150), dd = patchConstant("d");
+                if (!geo) geo = std::make_unique<MeshGeometry>(computeGeometry(mesh));
+                // boundBox(localPoints).min()
+                double pmin[3] = {1e300, 1e300, 1e300};
+                for (label i = 0; i < mp.size; ++i)
+                    for (label k = 0; k < mesh.faceSize(mp.start + i); ++k) {
+                        const Vec3 x = mesh.points[static_cast<std::size_t>(mesh.face(mp.start + i)[k])];
+                        pmin[0] = std::min(pmin[0], double(x.x));
+                        pmin[1] = std::min(pmin[1], double(x.y));
+                        pmin[2] = std::min(pmin[2], double(x.z));
+                    }
+                const double groundMin = zDir[0] * pmin[0] + zDir[1] * pmin[1] + zDir[2] * pmin[2];
+                const double Ustar = kappa * Uref / std::log((Zref + z0) / z0);
+                std::vector<double> v;
+                for (label i = 0; i < mp.size; ++i) {
+                    const Vec3 c = geo->faceCentres[mp.start + i];
+                    const double zc = zDir[0] * double(c.x) + zDir[1] * double(c.y) + zDir[2] * double(c.z);
+                    const double z = zc - groundMin - dd + z0;
+                    const double lg = std::log(z / z0);
+                    if (pd.type == "atmBoundaryLayerInletVelocity") {
+                        const double un = (Ustar / kappa) * lg;
+                        for (int k = 0; k < 3; ++k) v.push_back(flowDir[static_cast<std::size_t>(k)] * un);
+                    } else if (pd.type == "atmBoundaryLayerInletK") {
+                        v.push_back(Ustar * Ustar / std::sqrt(Cmu) * std::sqrt(C1 * lg + C2));
+                    } else if (pd.type == "atmBoundaryLayerInletEpsilon") {
+                        v.push_back(Ustar * (Ustar * Ustar) / (kappa * z) *
+                                    std::sqrt(C1 * lg + C2));  // (pow3 = s*sqr(s))
+                    } else {
+                        v.push_back(Ustar / (kappa * std::sqrt(Cmu) * z));
+                    }
+                }
+                if (static_cast<int>(v.size()) != mp.size * nc) io::refuse(tool, where + ": " + pd.type);
+                pd.dict.setText("initABL", "0");
+                pd.dict.setText("value", dictFieldText(v, nc, nc == 1 ? "scalar" : "vector", wo));
                 pd.value = v;
                 pd.valueUniform = false;
                 pd.hasValue = true;
