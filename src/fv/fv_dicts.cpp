@@ -28,6 +28,7 @@ DdtScheme FvSchemes::ddt(const std::string& term) const { return parseDdtScheme(
 linalg::SolverControls solverControls(const io::Dictionary& d) {
     linalg::SolverControls c;
     c.solver = d.get<std::string>("solver");
+    c.dictSolver = c.solver;
     // OpenFOAM's default preconditioner depends on the solver; "none" is
     // what an absent entry means for the Krylov solvers.
     c.preconditioner = "none";

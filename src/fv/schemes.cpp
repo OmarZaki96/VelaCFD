@@ -51,7 +51,8 @@ InterpScheme parseDesHybrid(const std::vector<std::string>& t, std::size_t i, co
     j += n;
     d->scheme2 = parseInterp(t, j, entry, &n);
     j += n;
-    if (d->scheme1.kind == Interp::DEShybrid || d->scheme2.kind == Interp::DEShybrid)
+    if (d->scheme1.kind == Interp::DEShybrid || d->scheme2.kind == Interp::DEShybrid ||
+        d->scheme1.kind == Interp::localBlended || d->scheme2.kind == Interp::localBlended)
         bad("interpolation (nested DEShybrid)", entry);
     if (j + 7 > t.size()) bad("interpolation (DEShybrid needs delta CDES U0 L0 sigmaMin sigmaMax OmegaLim)", entry);
     d->deltaName = t[j];
@@ -80,13 +81,32 @@ InterpScheme parseDesHybrid(const std::vector<std::string>& t, std::size_t i, co
     return s;
 }
 
+// localBlended <scheme1> <scheme2> (t[i] is localBlended).
+InterpScheme parseLocalBlended(const std::vector<std::string>& t, std::size_t i, const std::string& entry) {
+    auto d = std::make_shared<LocalBlendedScheme>();
+    std::size_t n = 0;
+    std::size_t j = i + 1;
+    d->scheme1 = parseInterp(t, j, entry, &n);
+    j += n;
+    d->scheme2 = parseInterp(t, j, entry, &n);
+    const std::string& g1 = d->scheme1.gradName;
+    const std::string& g2 = d->scheme2.gradName;
+    if (d->scheme1.needsGrad() && d->scheme2.needsGrad() && g1 != g2)
+        bad("interpolation (localBlended with two schemes on different gradients)", entry);
+    InterpScheme s;
+    s.kind = Interp::localBlended;
+    s.gradName = d->scheme1.needsGrad() ? g1 : g2;
+    s.local = std::move(d);
+    return s;
+}
+
 InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const std::string& entry,
                          std::size_t* used) {
     InterpScheme s;
     if (i >= t.size()) bad("interpolation", entry);
-    if (t[i] == "DEShybrid") {
-        if (used) bad("interpolation (nested DEShybrid)", entry);
-        return parseDesHybrid(t, i, entry);
+    if (t[i] == "DEShybrid" || t[i] == "localBlended") {
+        if (used) bad("interpolation (nested " + t[i] + ")", entry);
+        return t[i] == "DEShybrid" ? parseDesHybrid(t, i, entry) : parseLocalBlended(t, i, entry);
     }
     const std::size_t first = i;
     // skewCorrected <scheme>: OpenFOAM adds an explicit skewness correction

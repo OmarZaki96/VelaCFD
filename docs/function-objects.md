@@ -205,6 +205,16 @@ OpenFOAM orders the fields by its hash table; VelaCFD sorts them, which
 gives the same order for the common `(p U)` but can differ for other sets,
 so read the columns by name.
 
+`writeResidualFields true` makes, at the object's first execution, the
+field `initialResidual:<f>` of each listed scalar field (zero, as v1912's)
+and writes it (zeroGradient) at write times. As in v1912 it takes b - A x of
+the start vector of the field's GAMG or PBiCGStab solves (the solvers that
+hand it over) while the solution control's first-iteration flag is set:
+in the SIMPLE incompressible solvers (simpleFoam and the steady solvers
+sharing its pressure loop) the first non-orthogonal corrector of each pressure solve and all other
+solves. Other solvers keep a notice that the fields are not written; vector
+fields are refused.
+
 ## yPlus and wallShearStress
 
 `yPlus` works on all wall patches. Where `nut` has a wall function it uses
@@ -1107,21 +1117,35 @@ patterns and cyclic patches are refused.
 `stabilityBlendingFactor` (`field`, the switches `switchNonOrtho`,
 `switchGradCc`, `switchFaceWeight`, `switchSkewness`, `switchResiduals` and
 `switchCo` (all required), their `min...`/`max...` limits with v1912's
-defaults, `tolerance` 0.001) follows OpenFOAM v1912. Each criterion gives a
-cell indicator from 0 to 1, linear between its limits: `nonOrthoAngle` and
-`skewness` (checkMesh `-writeFields` fields, loaded with `readFields`
-before the object) are 1 at `min...` and above, `faceWeight` is 1 at
-`minFaceWeight` and below, and the cell-centre gradient (the sum over x, y
-and z of the magnitude of the Gauss gradient of the cell-centre component,
-zeroGradient on the patches) is 1 at `minGradCc` and above. The indicator is
-the largest of them. Each step `stabilityBlendingFactor.dat` gets the
-number of cells within `tolerance` of 1 (scheme 1), of 0 (scheme 2) and in
-between, and `blendedIndicator<field>` is written with the solver fields at
-write times (not with `-postProcess`, as in v1912). A quality field that is
-not loaded when the object is made leaves it unused, with v1912's warning.
-Counts and field are identical to v1912's. The face field `result`, which
-only localBlended schemes read, is not made; `switchResiduals`,
-`switchCo` are refused. Decomposed runs count over all processors.
+defaults, `tolerance` 0.001, `writeToFile`) follows OpenFOAM v1912. Each
+criterion gives a cell indicator from 0 to 1, linear between its limits:
+`nonOrthoAngle` and `skewness` (checkMesh `-writeFields` fields: loaded
+with `readFields`, else read from `constant/` as `checkMesh -constant`
+writes them; missing is an error) are 1 at `min...` and above,
+`faceWeight` is 1 at `minFaceWeight` and below, and the cell-centre
+gradient (the sum over x, y and z of the magnitude of the Gauss gradient of
+the cell-centre component, zeroGradient on the patches) is 1 at
+`minGradCc` and above. As in v1912 the indicator is kept from one
+execution to the next and raised to each criterion.
+
+`switchResiduals` (`residual`, default `initialResidual:p`; `P`, `I`, `D`,
+`maxResidual`) reads the residual field of a `solverInfo` object with
+`writeResidualFields true` (see solverInfo). Once that field exists (after
+the first iteration; before, v1912's warning is printed), the indicator is
+first set to a PID response: per cell e = |mean|r| - |r||, its trapezoidal
+integral and its change, f = P e + I int(e) + D de, indicator =
+clamp(|f - mean|r||/(maxResidual mean|r|), 0, 1), mean|r| including v1912's
+1e-300. It needs the residual fields, which only the SIMPLE incompressible
+solvers make; elsewhere it is refused.
+
+The face field `result` (default `stabilityBlendingFactor(<field>)`) is
+the linear interpolate of the indicator, made when the object is created
+and updated at each execution: the `localBlended` schemes read it (see
+numerics). Each step `stabilityBlendingFactor.dat` gets the number of cells
+within `tolerance` of 1 (scheme 1), of 0 (scheme 2) and in between, and
+`blendedIndicator<field>` is written with the solver fields at write times
+(not with `-postProcess`, as in v1912). Counts and fields are identical to
+v1912's. `switchCo` is refused. Decomposed runs count over all processors.
 
 ## writeObjects
 

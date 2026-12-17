@@ -546,6 +546,48 @@ void desHybridScheme(const surfaceScalarField& phi, const VolField<T>& vf, const
         });
 }
 
+// localBlended: f scheme1 + (1 - f) scheme2 in weights and explicit
+// corrections, f the registered face field <field>BlendingFactor (OpenFOAM
+// v1912 looks it up at every use and fails when it is missing).
+template <class T>
+void localBlendedScheme(const surfaceScalarField& phi, const VolField<T>& vf, const InterpScheme& s,
+                        const GradScheme& gs, Array<scalar>& w, std::unique_ptr<Array<T>>& corr) {
+    const LocalBlendedScheme& d = *s.local;
+    const FvContext& ctx = vf.context();
+    const std::string bfName = vf.name() + "BlendingFactor";
+    const SurfaceField<scalar>* bf = ctx.registry().surfaceScalar(bfName);
+    if (!bf)
+        throw std::runtime_error("localBlended scheme for " + vf.name() + ": face field " + bfName +
+                                 " not found (it is made by a stabilityBlendingFactor function object with result " +
+                                 bfName + ")");
+    Array<scalar> w1, w2;
+    std::unique_ptr<Array<T>> c1, c2;
+    convectionScheme(phi, vf, d.scheme1, gs, w1, c1);
+    convectionScheme(phi, vf, d.scheme2, gs, w2, c2);
+    const FvView v = ctx.view();
+    w = Array<scalar>(ctx.nFaces());
+    scalar* pw = w.data();
+    const scalar* pb = bf->values().data();
+    const scalar* pw1 = w1.data();
+    const scalar* pw2 = w2.data();
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) { pw[f] = pb[f] * pw1[f] + (scalar(1) - pb[f]) * pw2[f]; });
+    if (!c1 && !c2) return;
+    corr = std::make_unique<Array<T>>(ctx.nFaces());
+    T* pc = corr->data();
+    const T* pc1 = c1 ? c1->data() : nullptr;
+    const T* pc2 = c2 ? c2->data() : nullptr;
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            if (pc1 && pc2)
+                pc[f] = pb[f] * pc1[f] + (scalar(1) - pb[f]) * pc2[f];
+            else if (pc1)
+                pc[f] = pb[f] * pc1[f];
+            else
+                pc[f] = (scalar(1) - pb[f]) * pc2[f];
+        });
+}
+
 // Weights (and optional explicit correction) of a convection scheme.
 template <class T>
 void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, const InterpScheme& s, const GradScheme& gs,
@@ -553,6 +595,10 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
     const FvContext& ctx = vf.context();
     if (s.kind == Interp::DEShybrid) {
         desHybridScheme(phi, vf, s, gs, w, corr);
+        return;
+    }
+    if (s.kind == Interp::localBlended) {
+        localBlendedScheme(phi, vf, s, gs, w, corr);
         return;
     }
     const FvView v = ctx.view();

@@ -15,6 +15,7 @@ namespace vela::linalg {
 // Mirrors the per-field entries of OpenFOAM system/fvSolution.
 struct SolverControls {
     std::string solver = "PCG";            // PCG | PBiCGStab | GAMG | smoothSolver | AmgX
+    std::string dictSolver;                // the fvSolution `solver` entry, before any substitution
     std::string preconditioner = "DIC";    // none | diagonal | DIC | DILU | GAMG
     std::string smoother = "GaussSeidel";  // mapped to GPU-parallel smoothers
     scalar tolerance = 1e-6;

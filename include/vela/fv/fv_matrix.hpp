@@ -104,6 +104,8 @@ public:
 
 private:
     std::vector<linalg::SolverPerformance> solveImpl(linalg::LinearSolver& solver, const Array<T>* su);
+    void storeInitialResidual(const linalg::LinearSolver& solver, const Array<scalar>& x,
+                              const Array<scalar>& b) const;
     // The solve of a field with an overset patch (vela/fv/overset.hpp).
     std::vector<linalg::SolverPerformance> solveOverset(linalg::LinearSolver& solver, const Array<T>* su,
                                                         const Overset& ov);

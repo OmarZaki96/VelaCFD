@@ -523,6 +523,17 @@ find "$c" -iname '*level*' -type f -delete
 rm -rf "${c:?}/0" && cp -r "$c/0.orig" "$c/0"
 run "$c" potentialFoam -initialiseUBCs -writephi
 run "$c" checkMesh -writeFields '(nonOrthoAngle)' -constant
+# The steady stage itself (SpalartAllmaras, localBlended U from the
+# stabilityBlendingFactor object: non-orthogonality read from constant/,
+# PID response to the GAMG p residual field of solverInfo) is compared too.
+s="$WORK/motorBikeSteady"
+newCase "$c" "$s"
+times "$s" 3 1
+fd -entry writeFormat -set ascii "$s/system/controlDict"
+fd -entry writeCompression -set off "$s/system/controlDict"
+tight "$s" p Phi '"(U|nuTilda)"'
+cases+=("motorBikeSteady simpleFoam 3 U p phi nuTilda nut blendedIndicatorU initialResidual:p")
+tolerance[motorBikeSteady]=1e-8
 times "$c" 3 3
 (cd "$c" && LD_PRELOAD="$PRELOAD" simpleFoam > log.simpleFoam 2>&1) \
     || { echo "motorBikeLES: simpleFoam failed"; tail "$c/log.simpleFoam"; exit 1; }
