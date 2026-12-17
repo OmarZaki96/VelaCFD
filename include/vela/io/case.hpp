@@ -42,7 +42,8 @@ struct ControlDict {
     bool adjustTimeStep = false;
     double maxCo = 1;
     double maxDeltaT = 1e300;
-    Dictionary dict;  // everything, including function objects
+    Dictionary dict;   // everything, including function objects
+    std::string file;  // the controlDict read
 
     // Write options matching writeFormat / writePrecision / writeCompression.
     WriteOptions writeOptions() const;

@@ -2007,6 +2007,64 @@ void printOptimisationSwitches(const io::ControlDict& control, const char* tool)
             if (e->keyword() == "fileHandler" && v != "uncollated") io::refuse(tool, "fileHandler " + v);
         }
     }
+    if (const io::Entry* wc = control.dict.findEntry("writeCompression", false, false);
+        wc && wc->isStream() && wc->stream().size() == 1 && wc->stream()[0].isWord() && !io::foundationDialect() &&
+        io::esiVersion() >= 2412) {
+        // IOstreamOption::compressionEnum (v2412): Switch names only.
+        static const std::set<std::string> switches = {"false", "true", "no", "yes", "off", "on", "none",
+                                                       "any",   "0",    "1",  "f",   "t",   "n",  "y"};
+        const std::string w = wc->stream()[0].text;
+        if (!switches.count(w))
+            std::cout << "--> FOAM Warning : \n    From static Foam::IOstreamOption::compressionType "
+                         "Foam::IOstreamOption::compressionEnum(const Foam::word&, compressionType)\n    in file "
+                         "db/options/IOstreamOption.C at line 189\n    Unknown compression specifier '"
+                      << w << "' using compression off\n";
+    }
+    if (control.writeCompression && control.writeFormat == "binary" && !io::foundationDialect() &&
+        io::esiVersion() >= 2412 && !control.file.empty()) {
+        // Time::readDict (v2412) warns and turns compression off, naming the
+        // lines of the controlDict's entries (after its FoamFile header).
+        const std::string text = io::readFileContents(control.file);
+        std::size_t i = 0, line = 1, first = 0, last = 0;
+        int depth = 0;
+        bool inHeader = false;
+        while (i < text.size()) {
+            const char c = text[i];
+            if (c == '\n') {
+                ++line, ++i;
+            } else if (std::isspace(static_cast<unsigned char>(c))) {
+                ++i;
+            } else if (text.compare(i, 2, "//") == 0) {
+                while (i < text.size() && text[i] != '\n') ++i;
+            } else if (text.compare(i, 2, "/*") == 0) {
+                const std::size_t e = text.find("*/", i + 2);
+                const std::size_t stop = e == std::string::npos ? text.size() : e + 2;
+                line += static_cast<std::size_t>(std::count(text.begin() + static_cast<std::ptrdiff_t>(i),
+                                                            text.begin() + static_cast<std::ptrdiff_t>(stop), '\n'));
+                i = stop;
+            } else {
+                std::size_t j = i;
+                while (j < text.size() && !std::isspace(static_cast<unsigned char>(text[j])) &&
+                       text.compare(j, 2, "//") != 0 && text.compare(j, 2, "/*") != 0)
+                    ++j;
+                const std::string word = text.substr(i, j - i);
+                if (first == 0 && depth == 0 && word == "FoamFile") {
+                    inHeader = true;
+                } else if (inHeader) {
+                    for (char ch : word) depth += ch == '{' ? 1 : ch == '}' ? -1 : 0;
+                    if (depth == 0 && word.find('}') != std::string::npos) inHeader = false;
+                } else {
+                    if (first == 0) first = line;
+                    last = line;
+                }
+                i = j;
+            }
+        }
+        std::cout << "--> FOAM Warning : \n    From virtual void Foam::Time::readDict()\n    in file "
+                     "db/Time/TimeIO.C at line 403\n    Reading \"system/controlDict\" at line "
+                  << first << " to " << last
+                  << "\n    Disabled output compression for non-ascii format (inefficient/ineffective)\n";
+    }
 }
 
 // The absolute path OpenFOAM names a file by (from $PWD, like its cwd()).

@@ -114,6 +114,9 @@ WriteOptions ControlDict::writeOptions() const {
     o.binary = writeFormat == "binary";
     o.precision = writePrecision;
     o.compress = writeCompression;
+    // OpenFOAM v2412 Time::readDict: compression is disabled (with a
+    // warning) for binary output.
+    if (o.binary && !foundationDialect() && esiVersion() >= 2412) o.compress = false;
     return o;
 }
 
@@ -126,7 +129,8 @@ ControlDict readControlDict(const std::string& caseDir) {
     ParseOptions po;
     po.caseDir = caseDir;
     ControlDict c;
-    c.dict = readDictionary((fs::path(caseDir) / "system" / "controlDict").string(), po);
+    c.file = (fs::path(caseDir) / "system" / "controlDict").string();
+    c.dict = readDictionary(c.file, po);
     if (!functionsDictFile().empty() || !functionsOverride().empty()) {
         // As OpenFOAM's postProcess: -dict replaces controlDict's functions
         // with the file's, -func/-funcs add theirs.
@@ -172,8 +176,9 @@ ControlDict readControlDict(const std::string& caseDir) {
     if (d.found("writeCompression")) {
         // "on"/"off" or the older "compressed"/"uncompressed"
         const TokenList& t = d.lookupStream("writeCompression");
+        // (v2412 knows only switches: the others are off, with a warning.)
         if (t.size() == 1 && t[0].isWord("compressed"))
-            c.writeCompression = true;
+            c.writeCompression = foundationDialect() || esiVersion() < 2412;
         else if (t.size() == 1 && t[0].isWord("uncompressed"))
             c.writeCompression = false;
         else

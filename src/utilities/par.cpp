@@ -402,13 +402,25 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
 
 // primitiveEntry::write: a generic patch field's entries other than type,
 // value and nonuniform fields, every token separated by a space.
-void spaceGenericEntries(io::PatchFieldData& pd, const io::WriteOptions& opts) {
-    for (const io::Entry* ce : pd.dict.entries()) {
-        if (ce->isDict() || ce->keyword() == "type" || ce->keyword() == "value") continue;
-        io::Entry* e = pd.dict.findEntry(ce->keyword(), false, false);
-        if (!e || e->stream().empty() || e->stream()[0].isWord("nonuniform")) continue;
+// Sub-dictionaries write their entries the same way (all of them).
+void spaceDictEntries(io::Dictionary& d, const io::WriteOptions& opts, bool top) {
+    std::vector<std::string> keys;
+    for (const io::Entry* ce : d.entries()) keys.push_back(ce->keyword());
+    for (const std::string& k : keys) {
+        io::Entry* e = d.findEntry(k, false, false);
+        if (!e) continue;
+        if (e->isDict()) {
+            spaceDictEntries(e->dict(), opts, false);
+            continue;
+        }
+        if (top && (k == "type" || k == "value")) continue;
+        if (e->stream().empty() || e->stream()[0].isWord("nonuniform")) continue;
         e->stream() = primitiveEntryText(e->stream(), opts);
     }
+}
+
+void spaceGenericEntries(io::PatchFieldData& pd, const io::WriteOptions& opts) {
+    spaceDictEntries(pd.dict, opts, true);
 }
 
 // The iteration order of an OpenFOAM v2412 HashSet<label> (identity hash,

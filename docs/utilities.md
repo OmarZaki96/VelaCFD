@@ -403,7 +403,10 @@ domains its method splits into (the mesh still gets every processor).
 types in sorted order) one after the other, as v2412 does. Uniform
 directories are linked. Sets are written as v2412 writes a HashSet: in hash
 table order and always in ASCII. Generic patch fields (types from libraries
-decomposePar does not load) write their entries token by token. hexRef8
+decomposePar does not load) write their entries token by token, sub-dictionaries
+included, and so do the boundary entries of patch types it does not load
+(overset). A binary case asking for compression is written uncompressed
+with v2412's warning, at every point v2412 reads the controlDict. hexRef8
 refinement data is split with the mesh: `cellLevel` and `pointLevel`
 through the addressing, `level0Edge` as it is, and `refinementHistory` as
 v2412 clones it per processor (split entries whose 8 cells all go there,

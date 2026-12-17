@@ -516,6 +516,22 @@ std::string meshNote(const PolyMesh& m, bool topoChange = false) {
 
 }  // namespace
 
+namespace {
+// An empty binary List is written "\n0\n" (no brackets) by every OpenFOAM
+// release: applied to a mesh file's text before its footer.
+void emptyBinaryListEnd(std::string& s, bool binary) {
+    if (!binary) return;
+    for (const char* tail : {"\n0\n()\n", "\n0\n()"}) {
+        const std::size_t n = std::char_traits<char>::length(tail);
+        if (s.size() >= n && s.compare(s.size() - n, n, tail) == 0) {
+            s.resize(s.size() - n);
+            s += "\n0\n";
+            return;
+        }
+    }
+}
+}  // namespace
+
 void writePoints(const std::vector<Vec3>& points, const std::string& dir, const std::string& location,
                  const WriteOptions& opts, const std::string& object) {
     std::error_code ec;
@@ -557,6 +573,7 @@ void writePoints(const std::vector<Vec3>& points, const std::string& dir, const 
         appendScalarList(s, xyz.data(), n, 3, popts);
     }
     foundationListGap(s, at, popts.binary);
+    emptyBinaryListEnd(s, popts.binary);
     s += fileFooter();
     writeFileContents((fs::path(dir) / object).string(), s, opts.compress);
 }
@@ -671,11 +688,41 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
         }
         return d;
     }
+    // v2412: a patch type decomposePar's libraries do not define (overset,
+    // ...) is a genericPolyPatch, writing its other entries as
+    // primitiveEntry does: every token separated by a space.
+    static const std::set<std::string> builtin = {"patch",
+                                                  "wall",
+                                                  "empty",
+                                                  "symmetry",
+                                                  "symmetryPlane",
+                                                  "wedge",
+                                                  "cyclic",
+                                                  "cyclicSlip",
+                                                  "nonuniformTransformCyclic",
+                                                  "processor",
+                                                  "processorCyclic",
+                                                  "cyclicAMI",
+                                                  "cyclicACMI",
+                                                  "cyclicPeriodicAMI",
+                                                  "cyclicRepeatAMI",
+                                                  "mappedPatch",
+                                                  "mappedWall",
+                                                  "mappedVariableThicknessWall",
+                                                  "regionCoupled",
+                                                  "regionCoupledWall"};
+    const bool generic = !foundationDialect() && esiVersion() >= 2412 && !builtin.count(type);
     if (info) {
         for (const Entry* e : info->dict.entries()) {
             const std::string& k = e->keyword();
             if (k == "type" || k == "nFaces" || k == "startFace" || k == "physicalType" || k == "inGroups") continue;
             copy(e);
+            if (!generic || e->isDict()) continue;
+            Entry* w = d.findEntry(k, false, false);
+            if (!w || w->stream().size() < 2) continue;
+            std::string text;
+            for (const Token& t : w->stream()) text += (text.empty() ? "" : " ") + t.toString();
+            w->stream() = TokenList{Token::makeWord(text)};
         }
     }
     return d;
@@ -737,6 +784,7 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
         s += "\n";
         appendLabelList(s, mesh.faceVertices.data(), mesh.faceVertices.size(), opts);
         if (s.back() == '\n') s.pop_back();  // OpenFOAM ends a binary list at ")"
+        emptyBinaryListEnd(s, true);
         s += fileFooter();
         writeFileContents((base / "faces").string(), s, opts.compress);
     } else {
@@ -770,6 +818,7 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
         appendIOLabelList(s, mesh.owner.data(), mesh.owner.size(), opts);
         foundationListGap(s, at, opts.binary);
         foundationInlineLabelEnd(s, at, opts.binary);
+        emptyBinaryListEnd(s, opts.binary);
         s += fileFooter();
         writeFileContents((base / "owner").string(), s, opts.compress);
     }
