@@ -8,7 +8,8 @@
 # are make_decompose_par2412_cases.py's "cyclic" (with its cloud and its
 # finite-area mesh and fields), "region" (-region fluid, a uniform/ directory),
 # "regions" (-allRegions over fluid and solid, uniform/ in both places) and
-# "collated" (decomposed with -fileHandler collated: read from processors4/):
+# "collated" (decomposed with -fileHandler collated: read from processors4/)
+# and "coded" ("region" with coded and expression patch fields, see coded()):
 # meshed and decomposed (vela, or v2412 for the reference), each
 # processor's 0/ copied to 0.25/ (one value per processor changed), then
 # reconstructed with -time 0.25.
@@ -32,11 +33,12 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/reconstructPar2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="cyclic region regions collated"
+CASES="cyclic region regions collated coded"
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
 mkdir -p "$WORK/control"
 cp -r "$WORK/cases/cyclic" "$WORK/control/cyclic"
+cp -r "$WORK/cases/region" "$WORK/cases/coded"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     BLOCK=(blockMesh); DECOMPOSE=(decomposePar); RECONSTRUCT=(reconstructPar); FAMESH=(makeFaMesh)
@@ -98,7 +100,40 @@ run() {  # case dir, extra shift
         { [ ! -f faMesh ] || "${FAMESH[@]}" > log.makeFaMesh 2>&1; } &&
         "${DECOMPOSE[@]}" "${args[@]}" > log.decomposePar 2>&1) || return 1
     later "$1" "$2"
+    if [ "$(basename "$1")" = coded ]; then
+        coded "$1"
+        if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+            # (The first run compiles the library and says so.)
+            (cd "$1" && "${RECONSTRUCT[@]}" -time 0.25 "${recArgs[@]}" > log.compile 2>&1) || return 1
+            rm -rf "$1/0.25"
+        else
+            mkdir -p "$1/dynamicCode/platforms/linux64GccDPInt32Opt/lib"
+            : > "$1/dynamicCode/platforms/linux64GccDPInt32Opt/lib/libfrontU_0.so"
+        fi
+    fi
     (cd "$1" && "${RECONSTRUCT[@]}" -time 0.25 "${recArgs[@]}" > log.reconstructPar 2>&1)
+}
+
+# "coded": U's front patch a codedFixedValue, T's bottom patch a
+# uniformFixedValue of an expression PatchFunction1, in every processor's
+# 0.25/fluid.
+coded() {  # case dir
+    python3 - "$1"/processor*/0.25/fluid << 'EOF'
+import re, sys
+for d in sys.argv[1:]:
+    # (The same line numbers whichever decomposePar wrote the file.)
+    u = "// reconstructPar2412 gate\n" * 7 + "FoamFile" + open(d + "/U").read().split("FoamFile", 1)[1]
+    u = re.sub(r"(    front\n    \{\n)        type            fixedValue;\n",
+               "\\1        type            codedFixedValue;\n        name            frontU;\n"
+               "        code            #{\n            operator==(vector(1, 0, 0));\n        #};\n", u)
+    open(d + "/U", "w").write(u)
+    t = open(d + "/T").read()
+    t = re.sub(r"(    bottom\n    \{\n)        type            fixedValue;\n",
+               "\\1        type            uniformFixedValue;\n        uniformValue\n        {\n"
+               "            type            expression;\n            variables       ( \"a = 300\" );\n"
+               "            expression      #{ a + 10 #};\n        }\n", t)
+    open(d + "/T", "w").write(t)
+EOF
 }
 
 files() {  # case dir

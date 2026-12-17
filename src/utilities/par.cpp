@@ -3481,6 +3481,77 @@ int uncollateProcessors(const fs::path& root, const char* tool) {
     return nProcs;
 }
 
+// The line a dictionary starts on as OpenFOAM counts it
+// (dictionary::startLineNumber: its first entry's, a sub-dictionary's
+// first entry's for a dictionary entry), entries in `skip` left out.
+int dictStartLine(const io::Dictionary& d, const std::set<std::string>& skip = {}) {
+    for (const io::Entry* e : d.entries()) {
+        if (skip.count(e->keyword())) continue;
+        if (e->isDict() && !e->dict().empty()) return dictStartLine(e->dict());
+        return e->line();
+    }
+    return -1;
+}
+
+// codedBase::updateLibrary's report when a processor's Time first loads a
+// coded library: a coded patch field (codedFixedValue, codedMixed; its
+// dictionary without type and value, named <file>/boundaryField/<patch>)
+// or a coded Function1 inside one (the whole sub-dictionary, named
+// .../<patch>/<keyword>; "CodedField" for uniformFixedValue's
+// PatchFunction1, "CodedFunction1" for the flow rates' Function1).
+// (Without a compiled library in <case>/dynamicCode, v2412 compiles it
+// there, reporting wmake's output: refused.)
+void codedPatchLog2412(const io::FieldData& f, const std::string& path, int proc,
+                       std::map<int, std::set<std::string>>& seen, const fs::path& root, const char* tool) {
+    const std::string file = fs::absolute(path).lexically_normal().string();
+    const auto compiled = [&](const std::string& name) {
+        std::error_code ec;
+        const fs::path plat = root / "dynamicCode" / "platforms";
+        if (!fs::is_directory(plat, ec)) return false;
+        for (const auto& pe : fs::directory_iterator(plat, ec)) {
+            if (!fs::is_directory(pe.path() / "lib", ec)) continue;
+            for (const auto& le : fs::directory_iterator(pe.path() / "lib", ec)) {
+                const std::string n = le.path().filename().string();
+                if (n.rfind("lib" + name + "_", 0) == 0 && n.size() > 3 && n.compare(n.size() - 3, 3, ".so") == 0)
+                    return true;
+            }
+        }
+        return false;
+    };
+    for (const io::PatchFieldData& pd : f.patches) {
+        const std::string where = file + "/boundaryField/" + pd.name;
+        if (pd.type == "codedFixedValue" || pd.type == "codedMixed") {
+            std::string name;
+            if (!pd.dict.readIfPresent("name", name)) pd.dict.readIfPresent("redirectType", name);
+            io::Dictionary code = pd.dict;
+            code.remove("type");
+            code.remove("value");
+            if (!seen[proc].insert(name + "\n" + code.toString()).second) continue;
+            if (!compiled(name)) io::refuse(tool, where + ": coded library " + name + " not compiled in dynamicCode/");
+            std::cout << "Using dynamicCode for patch " << pd.name << " on field " << f.name << " at line "
+                      << dictStartLine(pd.dict, {"type", "value"}) << " in \"" << where << "\"\n";
+            continue;
+        }
+        for (const io::Entry* e : pd.dict.entries()) {
+            if (!e->isDict()) continue;
+            std::string type;
+            if (!e->dict().readIfPresent("type", type) || type != "coded") continue;
+            const char* what = nullptr;
+            if (pd.type == "uniformFixedValue" && e->keyword() == "uniformValue") what = "CodedField";
+            if ((pd.type == "flowRateInletVelocity" || pd.type == "flowRateOutletVelocity") &&
+                (e->keyword() == "massFlowRate" || e->keyword() == "volumetricFlowRate"))
+                what = "CodedFunction1";
+            if (!what) io::refuse(tool, where + ": a coded " + e->keyword() + " in " + pd.type);
+            std::string name;
+            e->dict().readIfPresent("name", name);
+            if (!seen[proc].insert(std::string(what) + name + "\n" + e->dict().toString()).second) continue;
+            if (!compiled(name)) io::refuse(tool, where + ": coded library " + name + " not compiled in dynamicCode/");
+            std::cout << "Using dynamicCode for " << what << " " << name << " at line " << dictStartLine(e->dict())
+                      << " in \"" << where << "/" << e->keyword() << "\"\n";
+        }
+    }
+}
+
 int runReconstructPar(const std::vector<std::string>& argv) { return runReconstructParWith(argv, nullptr); }
 
 int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* hooks) {
@@ -3621,6 +3692,8 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
         const bool of13 = io::foundationDialect() && !hooks;
         // OpenFOAM v2412's reconstructPar (log, sections, field order).
         const bool esi24r = !io::foundationDialect() && io::esiVersion() >= 2412 && !hooks;
+        // Coded patch field libraries each processor's Time has loaded.
+        std::map<int, std::set<std::string>> codedSeen;
         if (!of13) readMeshes();
         if (of13) {
             if (a.noFields) std::cout << "Skipping reconstructing fields\n\n";
@@ -4123,6 +4196,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                                                                       : pr.mesh.nPoints();
                     const io::FieldData f =
                         io::readField(path, &pr.extras.patches, kind == FieldKind::point ? nullptr : &sizes, nv);
+                    if (esi24r) codedPatchLog2412(f, path, p, codedSeen, root, tool);
                     if (p == 0) {
                         out.name = f.name;
                         out.className = f.className;
@@ -4297,6 +4371,19 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     if (esi24r)
                         rewriteTableFunction1s2412(pds[q].dict, opts, tool,
                                                    (tdir / name).string() + ": patch " + pds[q].name);
+                    // (v2412's coded and expression Function1s keep their
+                    // dictionary as read: written as primitive entries.)
+                    if (esi24r) {
+                        std::vector<std::string> keys;
+                        for (const io::Entry* ce : pds[q].dict.entries())
+                            if (ce->isDict()) keys.push_back(ce->keyword());
+                        for (const std::string& k : keys) {
+                            io::Dictionary* sd = pds[q].dict.findDict(k);
+                            std::string ty;
+                            if (sd && sd->readIfPresent("type", ty) && (ty == "coded" || ty == "expression"))
+                                spaceDictEntries(*sd, opts, false);
+                        }
+                    }
                     // (v2412: the patch field writes as its processor
                     // fields did, the value where they had it; point patch
                     // fields keep the first processor's value entry.)
@@ -4313,6 +4400,31 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                                                                                                 : "tensor";
                         pds[q].dict.setText("value", dictFieldText(pds[q].value, nc, vt.c_str(), opts));
                         pds[q].valueInPlace = true;
+                    }
+                    // (codedFixedValue::write: type, value, name, then the
+                    // code entries in codedBase::writeCodeDict's order.)
+                    if (esi24r && (pds[q].type == "codedFixedValue" || pds[q].type == "codedMixed")) {
+                        if (pds[q].type == "codedMixed" || kind == FieldKind::point)
+                            io::refuse(tool, (tdir / name).string() + ": patch " + pds[q].name + ": " + pds[q].type +
+                                                 (kind == FieldKind::point ? " point field" : ""));
+                        const io::Dictionary d = pds[q].dict;
+                        io::Dictionary rest;
+                        const auto copy = [&](const std::string& from, const std::string& to) {
+                            const io::Entry* e = d.findEntry(from, false, false);
+                            if (!e) return;
+                            if (e->isDict())
+                                rest.set(to, e->dict());
+                            else
+                                rest.set(to, e->stream());
+                        };
+                        copy(d.findEntry("name", false, false) ? "name" : "redirectType", "name");
+                        for (const char* k :
+                             {"codeContext", "codeInclude", "localCode", "code", "codeOptions", "codeLibs"})
+                            copy(k, k);
+                        pds[q].dict = io::Dictionary();
+                        pds[q].dict.setText("type", pds[q].type);
+                        pds[q].valueInPlace = false;
+                        pds[q].trailing = rest;
                     }
                     if (pds[q].type.empty()) {
                         pds[q].type = mesh.patches[q].type == "empty" ? "empty" : "calculated";

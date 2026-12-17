@@ -457,7 +457,14 @@ zeroGradient, slip, inletOutlet, empty, symmetry). A collated case
 (`processors<N>/`, decomposedBlockData files) is read as v2412 reads it:
 each processor's block, with processor 0's FoamFile header, as if it were
 its own `processor<p>/` (written while reconstructPar runs, then removed).
-Refused for now: processor sets, refinement data, more than one cloud,
+Coded patch fields
+(codedFixedValue, and coded Function1s in uniformFixedValue and the flow
+rate inlets) print v2412's `Using dynamicCode for ...` line once per
+processor and library, and need the library already compiled in
+`dynamicCode/` (v2412 would compile it and print wmake's output);
+codedFixedValue is written as v2412 writes it (type, value, name, code
+entries), coded and expression Function1s as primitive entries. Refused for
+now: codedMixed, processor sets, refinement data, more than one cloud,
 finite-area edge fields and finite-area fields of a region. `-allRegions` runs over the regionProperties regions as v2412 does (one header, the first region also copying the time's uniform/). Gate `reconstructPar2412`
 (`tests/utilities/reconstruct_par2412_validation.sh`).
 `-fileHandler collated` writes `processors<N>/` as v2412 does: one
