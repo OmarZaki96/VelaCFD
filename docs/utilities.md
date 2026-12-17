@@ -613,7 +613,7 @@ without point data).
 ## topoSet
 
 ```
-vela topoSet [-case <dir>] [-dict <file>]
+vela topoSet [-case <dir>] [-dict <file>] [-region <name>]
 ```
 
 Applies the `actions` of system/topoSetDict (or `-dict`) in order, as
@@ -630,18 +630,24 @@ it back, so later actions see the earlier results.
   sphereToCell, cylinderToCell, labelToCell, cellToCell, zoneToCell,
   nearestToCell, fieldToCell, nbrToCell, faceToCell) plus pointToCell
   (any, edge) and regionToCell / regionsToCell (connected regions holding
-  `insidePoints`, within `set` when given). Face sources: boxToFace,
+  `insidePoints`, within `set` when given) and v2412's boundaryToCell
+  (owners of the boundary faces). Face sources: boxToFace, boundaryToFace,
   patchToFace, labelToFace, faceToFace, zoneToFace, normalToFace,
   cellToFace, pointToFace (any, all, edge). Point sources: boxToPoint,
   labelToPoint, pointToPoint, zoneToPoint, nearestToPoint, cellToPoint,
   faceToPoint. Zone sources: setToCellZone, setToFaceZone, setsToFaceZone
   (faces oriented away from `cellSet`, `flip` reverses), faceZoneToFaceZone,
-  setToPointZone. A `sourceInfo` sub-dictionary is accepted too.
+  setToPointZone. A `sourceInfo` sub-dictionary is accepted too, and an
+  action may be named (`heater { ... }`, as v2412 reads it).
+- `-region <name>`: the mesh and sets in constant/<name>/polyMesh, fields
+  in <time>/<name>, and the dictionary `-dict <dir>/<file>` read from
+  <dir>/<name>/<file> (system/<name>/topoSetDict by default), as OpenFOAM
+  resolves it.
 
 Set files are written sorted (OpenFOAM writes them in hash order; both
 read either). Not supported yet (stop with `unsupported`): other sources
 (surfaceToCell, searchableSurfaceToFace, ...), regionToCell `nErode`,
-`-region`, `-time` and decomposed cases.
+`-time` and decomposed cases.
 
 ### Validation
 

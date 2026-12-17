@@ -1401,22 +1401,23 @@ fi
 # dictionary; every set and zone must hold the same labels and flips
 # (tests/utilities/compare_topo_set.py). With expect = fail, the VelaCFD
 # copy of the dictionary has 0.1 changed to 0.099.
-topo_pair() {  # name dir expect dict
-    local name=$1 dir=$2 expect=$3 dict=$4
+topo_pair() {  # name dir expect dict [region]
+    local name=$1 dir=$2 expect=$3 dict=$4 region=${5:-}
+    local ropt=() pm=constant/polyMesh
+    [ -n "$region" ] && ropt=(-region "$region") && pm=constant/$region/polyMesh
     rm -rf "$WORK/$name.of" "$WORK/$name.vela"
     cp -r "$dir" "$WORK/$name.of"
     cp -r "$dir" "$WORK/$name.vela"
     [ "$expect" = pass ] || sed -i 's/0\.1 /0.099 /g' "$WORK/$name.vela/$dict"
-    (cd "$WORK/$name.of" && topoSet -dict "$dict" >log.topoSet 2>&1) || {
+    (cd "$WORK/$name.of" && topoSet "${ropt[@]}" -dict "$dict" >log.topoSet 2>&1) || {
         echo "FAIL $name: OpenFOAM topoSet failed"; fail=1; return; }
-    (cd "$WORK/$name.vela" && "$BUILD/vela" topoSet -dict "$dict" >log.topoSet 2>&1) || {
+    (cd "$WORK/$name.vela" && "$BUILD/vela" topoSet "${ropt[@]}" -dict "$dict" >log.topoSet 2>&1) || {
         echo "FAIL $name: vela topoSet failed:"; tail -3 "$WORK/$name.vela/log.topoSet"; fail=1; return; }
     local out ok=1
-    out=$(python3 "$HERE/compare_topo_set.py" "$WORK/$name.of/constant/polyMesh" \
-        "$WORK/$name.vela/constant/polyMesh") || ok=0
+    out=$(python3 "$HERE/compare_topo_set.py" "$WORK/$name.of/$pm" "$WORK/$name.vela/$pm") || ok=0
     if [ "$expect" = pass ]; then
         if [ $ok = 1 ]; then
-            echo "ok   $name ($(find "$WORK/$name.of/constant/polyMesh/sets" -type f 2>/dev/null | wc -l) sets)"
+            echo "ok   $name ($(find "$WORK/$name.of/$pm/sets" -type f 2>/dev/null | wc -l) sets)"
         else
             echo "$out" | head -5; echo "FAIL $name"; fail=1
         fi
@@ -1485,6 +1486,25 @@ actions
 );
 DICT
     topo_pair topoSet_pitzDailyZones "$S/pitzDaily2" pass system/topoSetDict2
+
+    # -region: the mesh in constant/fluid, the dictionary in system/fluid.
+    cp -r "$S/pitzDaily" "$S/pitzDailyRegion"
+    mkdir -p "$S/pitzDailyRegion/constant/fluid" "$S/pitzDailyRegion/system/fluid"
+    mv "$S/pitzDailyRegion/constant/polyMesh" "$S/pitzDailyRegion/constant/fluid/"
+    rm -rf "$S/pitzDailyRegion/constant/fluid/polyMesh/sets"
+    cp "$S/pitzDaily/system/fvSchemes" "$S/pitzDaily/system/fvSolution" "$S/pitzDailyRegion/system/fluid/"
+    cat >"$S/pitzDailyRegion/system/fluid/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name c1; type cellSet; action new; source boxToCell; box (0 -0.01 -1) (0.1 0.01 1); }
+    { name b1; type faceSet; action new; source boundaryToFace; }
+    { name z1; type cellZoneSet; action new; source setToCellZone; set c1; }
+    { name s1; type cellSet; action new; source labelToCell; value (3 1 2); }
+);
+DICT
+    # (-dict system/topoSetDict of region fluid is system/fluid/topoSetDict.)
+    topo_pair topoSet_region "$S/pitzDailyRegion" pass system/topoSetDict fluid
 
     # Tutorial dictionaries (meshes from blockMesh): zones in binary cases,
     # empty zones, regionToCell on overset meshes, faceZones for baffles.
