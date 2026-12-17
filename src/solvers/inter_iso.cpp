@@ -13,6 +13,7 @@
 #include "../functionObjects/point_interpolation.hpp"
 #include "euler_kernels.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
@@ -94,6 +95,10 @@ InterIsoSolver::InterIsoSolver(const std::string& caseDir, std::ostream& log)
     startTimeIndex_ = time_->timeIndex();
     createTurbulence();
     setupCorrectPhiAndMotion();
+    if (isoControls_.v2412 && (meshDynamic() || parallel::nRanks() > 1))
+        io::refuse("isoAdvectionV2412", "the v2412 isoAdvection (reconstructionScheme) on moving, refining or "
+                                        "decomposed meshes is not implemented yet");
+    refuseIsoContactAngle(isoControls_, *alpha1_);
     iso_ = std::make_unique<fv::IsoAdvection>(polyMeshRef(), isoControls_);
     if (parallel::nRanks() > 1)
         iso_->setProcessorPatches(parallel::processorPatches(polyMeshRef(), case_.meshExtras()));
@@ -137,6 +142,25 @@ void InterIsoSolver::readAlphaControls() {
         if (ad.getOrDefault<bool>(k, false))
             io::refuse("isoAdvectionWrite", ad.sourceName() + ": " + k + " is not implemented yet");
     }
+    // OpenFOAM v2412 (geometricVoF library): `reconstructionScheme` names
+    // the interface reconstruction, which v1912 does not have. Its
+    // interIsoFoam is v1912's with the v2412 isoAdvection::advect(Sp, Su)
+    // (zero sources here) and an optional porosity.
+    if (ad.findEntry("reconstructionScheme")) {
+        isoControls_.v2412 = true;
+        readIsoReconstructionScheme(ad, isoControls_);
+        if (isoControls_.gradAlphaNormal)
+            io::refuse("isoAdvectionReconstruction",
+                       ad.sourceName() + ": gradAlphaNormal (v1912) with reconstructionScheme (v2412)");
+        writeIsoFields_ = ad.getOrDefault<bool>("writeFields", false);
+        if (ad.findEntry("porosityEnabled") && ad.get<bool>("porosityEnabled"))
+            io::refuse("isoAdvectionPorosity", ad.sourceName() + ": porosityEnabled is not implemented yet");
+        for (const Patch& p : polyMeshRef().patches)
+            if (p.type == "cyclic" || p.type == "processorCyclic")
+                io::refuse("isoAdvectionV2412", ad.sourceName() +
+                                                    ": the v2412 isoAdvection (reconstructionScheme) with cyclic "
+                                                    "patches is not implemented yet");
+    }
     // isoAdvection evaluates grad(alpha1) every step (used only with
     // gradAlphaNormal): its scheme must exist.
     (void)schemes_.grad("grad(" + alphaName + ")");
@@ -147,6 +171,27 @@ void InterIsoSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     data.push_back(toFieldData(*pStatic_, dimensions(1, -1, -2), "calculated"));
     // initCorrectPhi.H: rAU is written (and read on a restart).
     if (motionRAU_) data.push_back(toFieldData(*motionRAU_, dimensions(-1, 3, 1), "calculated"));
+    appendIsoInterfaceFields(*ctx_, *iso_, phase1_, writeIsoFields_, data);
+}
+
+void appendIsoInterfaceFields(const fv::FvContext& ctx, const fv::IsoAdvection& iso, const std::string& phase,
+                              bool writeFields, std::vector<io::FieldData>& data) {
+    const std::size_t nc = static_cast<std::size_t>(ctx.nCells());
+    if (iso.controls().plicRDF) {
+        std::vector<scalar> cells = iso.rdf(), boundary = iso.rdfBoundary();
+        cells.resize(nc, scalar(0));
+        data.push_back(cellFieldData(ctx, "RDF", dimensions(0, 1, 0), cells, boundary));
+    }
+    if (!writeFields) return;
+    auto add = [&](const std::string& name, const std::vector<Vec3>& values, const io::DimensionSet& dims) {
+        fv::volVectorField f(ctx, name + "." + phase, Vec3{}, "calculated");
+        std::vector<Vec3> v = values;
+        v.resize(nc, Vec3{});
+        f.setInternal(v);
+        data.push_back(toFieldData(f, dims, "calculated"));
+    };
+    add("interfaceNormal", iso.interfaceNormal(), dimensions(0, 2, 0));
+    add("interfaceCentre", iso.interfaceCentre(), dimensions(0, 1, 0));
 }
 
 // ============================================================== alpha
@@ -228,7 +273,17 @@ void InterIsoSolver::isoAlphaEqn(scalar dt, const std::vector<scalar>* Vsc0, con
     }
 
     std::vector<scalar> dVfPoly;
-    const fv::IsoAdvection::Stats st = iso_->advect(alpha, alphaB, U, UB, phi, dt, dVfPoly, Vsc0, Vsc);
+    fv::IsoAdvection::Stats st;
+    if (isoControls_.v2412) {
+        // advect(Sp, Su) with interFoam's alphaSuSp.H (zero fields).
+        alpha.resize(static_cast<std::size_t>(nCells));
+        U.resize(static_cast<std::size_t>(nCells));
+        const std::vector<scalar> alphaOld = alpha;
+        const std::vector<scalar> zero(alpha.size(), scalar(0));
+        st = iso_->advectV2412(alpha, alphaOld, alphaB, U, UB, phi, dt, zero, zero, dVfPoly);
+    } else {
+        st = iso_->advect(alpha, alphaB, U, UB, phi, dt, dVfPoly, Vsc0, Vsc);
+    }
     if (moving) {
         // U += fvc::reconstruct(mesh.phi()): U - r + r, as OpenFOAM.
         for (std::size_t c = 0; c < U.size(); ++c) U[c] = U[c] + rU[c];
@@ -386,6 +441,31 @@ void InterIsoSolver::step() {
         }
     }
     topoChanged_ = false;
+}
+
+void readIsoReconstructionScheme(const io::Dictionary& ad, fv::IsoAdvection::Controls& controls) {
+    const std::string scheme = ad.getOrDefault<std::string>("reconstructionScheme", "isoAlpha");
+    if (scheme == "gradAlpha") {
+        controls.plicGradAlpha = true;
+    } else if (scheme == "plicRDF") {
+        // plicRDF reads its controls from the same dictionary.
+        controls.plicRDF = true;
+        controls.rdfTol = ad.getOrDefault<scalar>("tol", scalar(1e-6));
+        controls.rdfRelTol = ad.getOrDefault<scalar>("relTol", scalar(0.1));
+        controls.rdfIterations = ad.getOrDefault<label>("iterations", 5);
+        controls.rdfInterpolateNormal = ad.getOrDefault<bool>("interpolateNormal", true);
+    } else if (scheme != "isoAlpha") {
+        io::refuse("isoAdvectionReconstruction", ad.sourceName() + ": reconstructionScheme " + scheme +
+                                                     " is not implemented yet (isoAlpha, gradAlpha, plicRDF)");
+    }
+}
+
+void refuseIsoContactAngle(const fv::IsoAdvection::Controls& controls, const fv::volScalarField& alpha) {
+    if (!controls.plicRDF) return;
+    for (label pi = 0; pi < alpha.nPatches(); ++pi)
+        if (dynamic_cast<const fv::AlphaContactAnglePatchField*>(&alpha.patchField(pi)))
+            io::refuse("isoAdvectionReconstruction", "reconstructionScheme plicRDF with a contact-angle wall (" +
+                                                         alpha.name() + ") is not implemented yet");
 }
 
 }  // namespace vela::solvers

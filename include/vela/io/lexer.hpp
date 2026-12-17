@@ -31,6 +31,10 @@ struct StreamFormat {
     void applyArch(const std::string& arch);
 };
 
+// Directive text the lexer gives an inline ${{ expr }} (the expression
+// follows the prefix).
+inline constexpr const char* kInlineEvalPrefix = "${{";
+
 class Lexer {
 public:
     Lexer(std::string content, std::string sourceName);

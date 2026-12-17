@@ -252,7 +252,9 @@ static void testEval() {
         "m #eval{ -1*$y };\n"
         "p #eval \"2^3 + max(1, 2) - pi()/pi()\";\n"
         "v #eval #{ (1 + 2) * ${r} #};\n"
-        "vec ( 0 #eval{ 2*$r } 3 );\n",
+        "vec ( 0 #eval{ 2*$r } 3 );\n"
+        "w constant ${{ 2.1 * (2*pi()) }};  // inline form (v2012+)\n"
+        "n ( ${{ -$r }} ${{sqrt(1.0/3.0) * $h}} );\n",
         "evalDict");
     const double y = 0.5 * std::sin(45 * (3.14159265358979323846 / 180.0));
     CHECK(std::abs(d.get<double>("y") - y) < 1e-15);
@@ -260,6 +262,10 @@ static void testEval() {
     CHECK(d.get<double>("p") == 9.0);
     CHECK(d.get<double>("v") == 1.5);
     CHECK(d.get<Vec3>("vec").y == 1.0);
+    const TokenList& w = d.lookupStream("w");
+    CHECK(w.size() == 2 && w[1].isScalar() && std::abs(w[1].scalarValue - 4.2 * 3.14159265358979323846) < 1e-14);
+    CHECK(d.get<std::vector<double>>("n").size() == 2 && d.get<std::vector<double>>("n")[0] == -0.5);
+    CHECK(std::abs(d.get<std::vector<double>>("n")[1] - std::sqrt(1.0 / 3.0) * 45) < 1e-13);
     ParseOptions po;
     po.evalPrecision = 12;
     CHECK(std::abs(parseDictionary("y 0.123456789123456;\nz #eval{ $y };\n", "p", po).get<double>("z") -
@@ -267,6 +273,7 @@ static void testEval() {
     CHECK(throwsParseError([] { parseDictionary("a #eval{ foo(1) };", "e"); }, "unknown function foo()"));
     CHECK(throwsParseError([] { parseDictionary("a #eval{ 1 + };", "e"); }, "#eval"));
     CHECK(throwsParseError([] { parseDictionary("a #eval{ $nope };", "e"); }, "$nope"));
+    CHECK(throwsParseError([] { parseDictionary("a ${{ 1 + 2 ;", "e"); }, "unterminated ${{"));
 }
 
 // #calc (OpenFOAM Foundation): C++ expressions of scalars, vectors and

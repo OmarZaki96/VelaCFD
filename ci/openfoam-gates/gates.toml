@@ -877,6 +877,20 @@ script = "tests/multiphase/inter_iso_openfoam_validation.sh"
 estimate = 420
 
 [[gate]]
+name = "compressibleInterIso"
+title = "Compressible geometric VOF (compressibleInterIsoFoam, OpenFOAM v2412)"
+shard = "compressible-2"
+script = "tests/multiphase/compressible_inter_iso_validation.sh"
+estimate = 10
+
+[[gate]]
+name = "interIsoV2412"
+title = "Geometric VOF reconstruction schemes (interIsoFoam, OpenFOAM v2412)"
+shard = "multiphase-b"
+script = "tests/multiphase/inter_iso_v2412_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "icoReactingMultiphase"
 title = "N-phase VOF with heat and mass transfer (icoReactingMultiphaseInterFoam)"
 shard = "multiphase-a"
