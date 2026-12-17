@@ -4944,7 +4944,7 @@ void KinematicCloud::attachFilm(const std::string& patchName) {
 
 void KinematicCloud::setFilmState(const std::vector<scalar>& delta, const std::vector<Vec3>& Uw) {
     if (film_.patch < 0) throw std::logic_error("cloud " + name_ + ": setFilmState before attachFilm");
-    if (delta.size() != filmNf_.size() || Uw.size() != filmNf_.size())
+    if (delta.size() != static_cast<std::size_t>(filmNf_.size()) || Uw.size() != static_cast<std::size_t>(filmNf_.size()))
         throw std::logic_error("cloud " + name_ + ": setFilmState: wrong patch size");
     filmDelta_.assign(delta);
     filmUw_.assign(Uw);
