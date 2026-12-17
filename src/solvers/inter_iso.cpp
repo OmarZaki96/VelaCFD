@@ -94,6 +94,9 @@ InterIsoSolver::InterIsoSolver(const std::string& caseDir, std::ostream& log)
     startTimeIndex_ = time_->timeIndex();
     createTurbulence();
     setupCorrectPhiAndMotion();
+    if (isoControls_.v2412 && (meshDynamic() || parallel::nRanks() > 1))
+        io::refuse("isoAdvectionV2412", "the v2412 isoAdvection (reconstructionScheme) on moving, refining or "
+                                        "decomposed meshes is not implemented yet");
     iso_ = std::make_unique<fv::IsoAdvection>(polyMeshRef(), isoControls_);
     if (parallel::nRanks() > 1)
         iso_->setProcessorPatches(parallel::processorPatches(polyMeshRef(), case_.meshExtras()));
@@ -137,6 +140,31 @@ void InterIsoSolver::readAlphaControls() {
         if (ad.getOrDefault<bool>(k, false))
             io::refuse("isoAdvectionWrite", ad.sourceName() + ": " + k + " is not implemented yet");
     }
+    // OpenFOAM v2412 (geometricVoF library): `reconstructionScheme` names
+    // the interface reconstruction, which v1912 does not have. Its
+    // interIsoFoam is v1912's with the v2412 isoAdvection::advect(Sp, Su)
+    // (zero sources here) and an optional porosity.
+    if (ad.findEntry("reconstructionScheme")) {
+        const std::string scheme = ad.get<std::string>("reconstructionScheme");
+        isoControls_.v2412 = true;
+        if (scheme == "gradAlpha") {
+            isoControls_.plicGradAlpha = true;
+        } else if (scheme != "isoAlpha") {
+            io::refuse("isoAdvectionReconstruction", ad.sourceName() + ": reconstructionScheme " + scheme +
+                                                         " is not implemented yet (isoAlpha, gradAlpha)");
+        }
+        if (isoControls_.gradAlphaNormal)
+            io::refuse("isoAdvectionReconstruction",
+                       ad.sourceName() + ": gradAlphaNormal (v1912) with reconstructionScheme (v2412)");
+        writeIsoFields_ = ad.getOrDefault<bool>("writeFields", false);
+        if (ad.findEntry("porosityEnabled") && ad.get<bool>("porosityEnabled"))
+            io::refuse("isoAdvectionPorosity", ad.sourceName() + ": porosityEnabled is not implemented yet");
+        for (const Patch& p : polyMeshRef().patches)
+            if (p.type == "cyclic" || p.type == "processorCyclic")
+                io::refuse("isoAdvectionV2412", ad.sourceName() +
+                                                    ": the v2412 isoAdvection (reconstructionScheme) with cyclic "
+                                                    "patches is not implemented yet");
+    }
     // isoAdvection evaluates grad(alpha1) every step (used only with
     // gradAlphaNormal): its scheme must exist.
     (void)schemes_.grad("grad(" + alphaName + ")");
@@ -147,6 +175,21 @@ void InterIsoSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     data.push_back(toFieldData(*pStatic_, dimensions(1, -1, -2), "calculated"));
     // initCorrectPhi.H: rAU is written (and read on a restart).
     if (motionRAU_) data.push_back(toFieldData(*motionRAU_, dimensions(-1, 3, 1), "calculated"));
+    if (writeIsoFields_) appendIsoInterfaceFields(*ctx_, *iso_, phase1_, data);
+}
+
+void appendIsoInterfaceFields(const fv::FvContext& ctx, const fv::IsoAdvection& iso, const std::string& phase,
+                              std::vector<io::FieldData>& data) {
+    const std::size_t nc = static_cast<std::size_t>(ctx.nCells());
+    auto add = [&](const std::string& name, const std::vector<Vec3>& values, const io::DimensionSet& dims) {
+        fv::volVectorField f(ctx, name + "." + phase, Vec3{}, "calculated");
+        std::vector<Vec3> v = values;
+        v.resize(nc, Vec3{});
+        f.setInternal(v);
+        data.push_back(toFieldData(f, dims, "calculated"));
+    };
+    add("interfaceNormal", iso.interfaceNormal(), dimensions(0, 2, 0));
+    add("interfaceCentre", iso.interfaceCentre(), dimensions(0, 1, 0));
 }
 
 // ============================================================== alpha
@@ -228,7 +271,17 @@ void InterIsoSolver::isoAlphaEqn(scalar dt, const std::vector<scalar>* Vsc0, con
     }
 
     std::vector<scalar> dVfPoly;
-    const fv::IsoAdvection::Stats st = iso_->advect(alpha, alphaB, U, UB, phi, dt, dVfPoly, Vsc0, Vsc);
+    fv::IsoAdvection::Stats st;
+    if (isoControls_.v2412) {
+        // advect(Sp, Su) with interFoam's alphaSuSp.H (zero fields).
+        alpha.resize(static_cast<std::size_t>(nCells));
+        U.resize(static_cast<std::size_t>(nCells));
+        const std::vector<scalar> alphaOld = alpha;
+        const std::vector<scalar> zero(alpha.size(), scalar(0));
+        st = iso_->advectV2412(alpha, alphaOld, alphaB, U, UB, phi, dt, zero, zero, dVfPoly);
+    } else {
+        st = iso_->advect(alpha, alphaB, U, UB, phi, dt, dVfPoly, Vsc0, Vsc);
+    }
     if (moving) {
         // U += fvc::reconstruct(mesh.phi()): U - r + r, as OpenFOAM.
         for (std::size_t c = 0; c < U.size(); ++c) U[c] = U[c] + rU[c];

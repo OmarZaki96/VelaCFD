@@ -57,6 +57,13 @@ private:
     Array<Vec3> UPrev_, UPrevB_;
     // Cell volumes at the start of the time step (moving mesh: V0).
     std::vector<scalar> isoV0_;
+    bool writeIsoFields_ = false;  // v2412 writeFields
 };
+
+// v2412 reconstructionSchemes with writeFields: interfaceNormal.<phase>
+// (area vectors) and interfaceCentre.<phase> of the last reconstruction,
+// calculated fields with zero patch values.
+void appendIsoInterfaceFields(const fv::FvContext& ctx, const fv::IsoAdvection& iso, const std::string& phase,
+                              std::vector<io::FieldData>& data);
 
 }  // namespace vela::solvers

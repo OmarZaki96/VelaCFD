@@ -13,6 +13,7 @@
 #include <ostream>
 #include <stdexcept>
 
+#include "../functionObjects/point_interpolation.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
 #include "vela/fv/fv_options.hpp"
@@ -24,6 +25,7 @@
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/inter_iso.hpp"
 
 namespace vela::solvers {
 
@@ -89,7 +91,8 @@ Array<scalar> faceValues(const fv::volScalarField& f) {
 
 // ============================================================== set-up
 
-CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std::ostream& log, bool movingMesh)
+CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std::ostream& log, bool movingMesh,
+                                                 bool isoAdvector)
     : InterSolver(caseDir, log,
                   [&] {
                       DeferSetup d;
@@ -134,6 +137,19 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
             io::refuse("compressibleInterFoamTransonic",
                        "PIMPLE transonic yes in compressibleInterFoam cases is not implemented yet");
     }
+    if (isoAdvector) {
+        if (movingMesh || meshDynamic())
+            io::refuse("compressibleInterIsoFoamDynamic",
+                       "compressibleInterIsoFoam on a moving or refining mesh is not implemented yet");
+        if (parallel::nRanks() > 1)
+            io::refuse("compressibleInterIsoFoamParallel", "decomposed compressibleInterIsoFoam runs are not "
+                                                           "implemented yet");
+        for (const Patch& p : polyMeshRef().patches) {
+            if (functionObjects::isCoupledPatchType(p.type))
+                io::refuse("compressibleInterIsoFoamCoupled",
+                           "compressibleInterIsoFoam with " + p.type + " patches is not implemented yet");
+        }
+    }
     readThermo();
     if (foundation_ && (filmApp || vofMelting_ || twoPhaseTransport))
         io::refuse("compressibleVoF",
@@ -148,7 +164,10 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
     // compressibleInterDyMFoam formulation is its own.
     fdym_ = dym_ && foundation_;
     dym_ = dym_ && !foundation_;
-    readAlphaControls();
+    if (isoAdvector)
+        readIsoAlphaControls();
+    else
+        readAlphaControls();
     trackAlphaPhiMean_ = true;
     initCompressibleFields();
     if (foundation_) storeFoundationThermoFields();
@@ -197,6 +216,25 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
         b.rhoOld = [this]() -> const scalar* { return rho0_.data(); };
         b.schemes = &schemes_;
         for (const auto& o : fvOptions_->options()) fv::bindVoFSolidificationMelting(*o, b);
+    }
+    if (isoAdvector) {
+        isoAdv_ = std::make_unique<fv::IsoAdvection>(polyMeshRef(), isoControls_);
+        // createUf.H: Uf (read if present, else interpolate(U)), kept and
+        // written on the static mesh for ddtCorr(U, Uf).
+        staticUf_ = true;
+        Uf_ = Array<Vec3>(ctx_->nFaces());
+        if (case_.hasField("Uf", startTimeName_)) {
+            Uf_.assign(readSurfaceVectorValues(*ctx_, case_.readField("Uf", startTimeName_)));
+        } else {
+            const fv::FvView v = ctx_->view();
+            const auto Ui = fv::fvc::interpolate(*U_);
+            const Vec3* ui = Ui.values().data();
+            Vec3* uf = Uf_.data();
+            parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { uf[f] = v.active(f) != 0 ? ui[f] : Vec3{}; });
+        }
+        UfOld_ = Uf_.clone();
+        // The mixture mu of the start (twoPhaseMixtureThermo constructor).
+        updateViscosity();
     }
     if (dym_ || fdym_) {
         if (!meshMoving())
@@ -407,11 +445,13 @@ const fv::volScalarField* CompressibleInterSolver::findExtraScalarField(const st
 
 void CompressibleInterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     InterSolver::extraWriteData(data);
+    if (isoAdv_ && writeIsoFields_) appendIsoInterfaceFields(*ctx_, *isoAdv_, phase1_, data);
     data.push_back(toFieldData(*T_, Tdata_));
     if (alphat_) data.push_back(toFieldData(*alphat_, alphatData_));
     data.push_back(thermo1_->TwriteData());
     data.push_back(thermo2_->TwriteData());
     data.push_back(toFieldData(*rho_, dimensions(1, -3, 0), "calculated"));
+    if (staticUf_) data.push_back(toFieldData(*ctx_, "Uf", Uf_, dimensions(0, 1, -1)));
     phaseTransportWriteData(data);
     if (vofMelting_)
         for (auto& f : fvOptions_->writeData()) data.push_back(std::move(f));
@@ -459,16 +499,24 @@ void CompressibleInterSolver::updateViscosity() {
     scalar* mb = mu_->boundary().data();
     scalar* ni = nu_->internal().data();
     scalar* nbv = nu_->boundary().data();
-    parallel_for(
-        nc, VELA_LAMBDA(label i) {
-            mi[i] = a1[i] * m1i[i] + a2[i] * m2i[i];
-            ni[i] = mi[i] / ri[i];
-        });
-    parallel_for(
-        nb, VELA_LAMBDA(label i) {
-            mb[i] = a1b[i] * m1b[i] + a2b[i] * m2b[i];
-            nbv[i] = mb[i] / rb[i];
-        });
+    // compressibleInterIsoFoam: alpha is advected without mixture.correct(),
+    // so the mixture mu stays that of the last temperature equation (or of
+    // the start) while nu = mu/rho takes the current density.
+    if (isoAdv_ && muMixI_.size() == nc) {
+        const scalar* si = muMixI_.data();
+        const scalar* sb = muMixB_.data();
+        parallel_for(nc, VELA_LAMBDA(label i) { mi[i] = si[i]; });
+        parallel_for(nb, VELA_LAMBDA(label i) { mb[i] = sb[i]; });
+    } else {
+        parallel_for(nc, VELA_LAMBDA(label i) { mi[i] = a1[i] * m1i[i] + a2[i] * m2i[i]; });
+        parallel_for(nb, VELA_LAMBDA(label i) { mb[i] = a1b[i] * m1b[i] + a2b[i] * m2b[i]; });
+        if (isoAdv_) {
+            muMixI_ = mu_->internal().clone();
+            muMixB_ = mu_->boundary().clone();
+        }
+    }
+    parallel_for(nc, VELA_LAMBDA(label i) { ni[i] = mi[i] / ri[i]; });
+    parallel_for(nb, VELA_LAMBDA(label i) { nbv[i] = mb[i] / rb[i]; });
     if (ctx_->nGhosts() > 0) nu_->updateGhosts();
 }
 
@@ -744,6 +792,7 @@ void CompressibleInterSolver::solveTemperature(bool finalIter) {
         scalar* S = M.source().data();
         const scalar* du = divUp.data();
         const bool moving = meshMoving();
+        const bool noContErrP = isoAdv_ != nullptr;
         const scalar* ce = contErr_.data();
         const scalar* r = rho_->internal().data();
         const scalar* r0 = rho0_.data();
@@ -760,7 +809,9 @@ void CompressibleInterSolver::solveTemperature(bool finalIter) {
                 nc, VELA_LAMBDA(label c) {
                     const scalar ddtK = moving ? rDt * (r[c] * k[c] - r0[c] * k0[c] * v.m.V0[c] / v.m.V[c])
                                                : rDt * (r[c] * k[c] - r0[c] * k0[c]);
-                    const scalar x = ((du[c] - ce[c] / r[c] * p[c]) + (ddtK + dk[c])) - ce[c] * k[c];
+                    // v2412 (compressibleInterIsoFoam) drops - contErr/rho p.
+                    const scalar x = noContErrP ? (du[c] + (ddtK + dk[c])) - ce[c] * k[c]
+                                                : ((du[c] - ce[c] / r[c] * p[c]) + (ddtK + dk[c])) - ce[c] * k[c];
                     S[c] -= v.m.V[c] * (x * (a1[c] / c1[c] + a2[c] / c2[c]));
                 });
         } else {
@@ -1179,6 +1230,8 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
         const scalar* m = meshPhi_.data();
         parallel_for(nf, VELA_LAMBDA(label f) { ab[f] = ph[f] + m[f]; });
         correctUf(&abs);
+    } else if (staticUf_) {
+        correctUf(nullptr);
     }
 
     // The phases' density follows the pressure change: rho += psi (p_rgh -
@@ -1318,7 +1371,10 @@ void CompressibleInterSolver::step() {
             profileMark("mesh motion");
         }
         storePrevIter();
-        solveAlpha(final);
+        if (isoAdv_)
+            solveIsoAlpha(outer == 1, nOuter > 1);
+        else
+            solveAlpha(final);
         if (!phaseTransport_.empty()) correctPhasePhi();
         // OpenFOAM keeps the old density, temperature, kinetic energy and
         // the phases' densities from where they are first asked for: in the
@@ -1357,6 +1413,13 @@ void CompressibleInterSolver::step() {
             solveTemperatureFoundation(final);
         else
             solveTemperature(final);
+        if (isoAdv_) {
+            // TEqn.H's mixture.correct(): mu and the interface from the
+            // advected alpha.
+            muMixI_ = Array<scalar>();
+            updateViscosity();
+            correctInterface();
+        }
         if (first && outer == 1 && !foundation_) {
             rho1Old_ = thermo1_->rhoField()->internal().clone();
             rho2Old_ = thermo2_->rhoField()->internal().clone();
