@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <regex>
 #include <stdexcept>
 
 #include "primitive_patch.hpp"
@@ -78,11 +79,233 @@ bool parseCaseArgs(const std::vector<std::string>& argv, const char* tool, std::
     return true;
 }
 
+// OpenFOAM v2412's makeFaMesh (faMesh::createPatchList): the definition
+// from system/finite-area/faMeshDefinition (or system/faMeshDefinition when
+// system/faMesh/faMeshDefinition exists, or -dict); each boundary edge of the
+// area mesh connects the poly patch of its area face (owner) with that of
+// the other boundary face on the edge (neighbour) and goes to the first
+// definition matching both, else the first matching the neighbour, else the
+// default patch. Every defined patch is written (also without edges), then
+// the -empty-patch / emptyPatch placeholder, then the default patch when
+// used. Written to constant/finite-area/faMesh with v2412's log.
+int makeFaMesh2412(const std::string& caseDir, const std::string& dictArg, const std::string& emptyArg) {
+    const std::string polyDir = io::polyMeshDir(caseDir);
+    const PolyMesh mesh = io::readPolyMesh(polyDir, nullptr, false);
+    const io::ControlDict control = io::readControlDict(caseDir);
+    const std::string timeName = io::timeName(control.startTime, control.timeFormat, control.timePrecision);
+    fs::path dictRel;
+    if (!dictArg.empty()) {
+        dictRel = dictArg;
+        if (fs::is_directory(fs::path(caseDir) / dictRel)) dictRel /= "faMeshDefinition";
+    } else if (fs::exists(fs::path(caseDir) / "system" / "faMesh" / "faMeshDefinition")) {
+        dictRel = fs::path("system") / "faMeshDefinition";
+    } else {
+        dictRel = fs::path("system") / "finite-area" / "faMeshDefinition";
+    }
+    const fs::path dictPath = dictRel.is_absolute() ? dictRel : fs::path(caseDir) / dictRel;
+    if (!fs::exists(dictPath)) throw std::runtime_error("cannot find file " + dictPath.string());
+    std::cout << "Create time\n\nCreate polyMesh for time = " << timeName << "\n\n";
+    std::cout << "Creating faMesh from definition: \"" << dictRel.generic_string() << "\"\n";
+    const io::Dictionary def = io::readDictionary(dictPath.string());
+
+    // polyMeshPatches (wordRes): names, or regular expressions.
+    std::vector<label> patchIDs;
+    for (const std::string& n : def.get<std::vector<std::string>>("polyMeshPatches")) {
+        const bool rx = n.find_first_of("*[]()|+?^$\\") != std::string::npos;
+        for (std::size_t i = 0; i < mesh.patches.size(); ++i)
+            if (rx ? std::regex_match(mesh.patches[i].name, std::regex(n)) : mesh.patches[i].name == n)
+                patchIDs.push_back(static_cast<label>(i));
+    }
+    std::sort(patchIDs.begin(), patchIDs.end());
+    patchIDs.erase(std::unique(patchIDs.begin(), patchIDs.end()), patchIDs.end());
+    std::vector<label> faceLabels;
+    std::vector<label> facePatch(static_cast<std::size_t>(mesh.nFaces()), -1);
+    for (label id : patchIDs) {
+        const Patch& p = mesh.patches[static_cast<std::size_t>(id)];
+        for (label i = 0; i < p.size; ++i) {
+            faceLabels.push_back(p.start + i);
+            facePatch[static_cast<std::size_t>(p.start + i)] = id;
+        }
+    }
+
+    std::vector<FaPatchDef> defs;
+    const io::Dictionary& bnd = def.subDict("boundary");
+    for (const std::string& name : bnd.keys()) {
+        if (!bnd.isDict(name)) continue;
+        const io::Dictionary& d = bnd.subDict(name);
+        FaPatchDef p;
+        p.name = name;
+        p.type = d.get<std::string>("type");
+        if (d.found("ownerPolyPatch")) {
+            const auto own = d.get<std::string>("ownerPolyPatch");
+            p.own = findPolyPatch(mesh, own);
+            if (p.own < 0) throw std::runtime_error("ownerPolyPatch " + own + " not found");
+        }
+        const auto ngb = d.get<std::string>("neighbourPolyPatch");
+        p.ngb = findPolyPatch(mesh, ngb);
+        if (p.ngb < 0) throw std::runtime_error("neighbourPolyPatch " + ngb + " not found");
+        static const char* known[] = {"patch", "empty", "symmetry", "wedge", "cyclic", "processor"};
+        if (std::find_if(std::begin(known), std::end(known), [&](const char* k) { return p.type == k; }) ==
+            std::end(known))
+            throw std::runtime_error("Unknown faPatch type " + p.type);
+        defs.push_back(std::move(p));
+    }
+    std::string emptyName = emptyArg.empty() && def.found("emptyPatch") ? def.get<std::string>("emptyPatch") : emptyArg;
+    if (!emptyName.empty()) defs.push_back({emptyName, "empty", -1, -1, {}});
+    FaPatchDef undef{"undefined", "patch", -1, -1, {}};
+    bool undefNamed = false;
+    if (const io::Dictionary* dp = def.findDict("defaultPatch")) {
+        if (dp->found("name")) {
+            undef.name = dp->get<std::string>("name");
+            undefNamed = true;
+        }
+        if (dp->found("type")) undef.type = dp->get<std::string>("type");
+    }
+
+    std::cout << "Create areaMesh for polyMesh at time = " << timeName << "\n";
+    std::vector<std::vector<label>> faces;
+    for (label f : faceLabels) faces.emplace_back(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
+    const PrimitivePatch pp(faces);
+    // The boundary faces on each mesh edge of the area mesh's boundary.
+    auto key = [](label a, label b) { return a < b ? std::make_pair(a, b) : std::make_pair(b, a); };
+    std::map<std::pair<label, label>, std::vector<label>> edgeFaces;
+    for (label e = pp.nInternalEdges; e < static_cast<label>(pp.edges.size()); ++e) {
+        const auto& ed = pp.edges[static_cast<std::size_t>(e)];
+        edgeFaces[key(pp.meshPoints[static_cast<std::size_t>(ed[0])], pp.meshPoints[static_cast<std::size_t>(ed[1])])];
+    }
+    for (label f = mesh.nInternalFaces(); f < mesh.nFaces(); ++f) {
+        const label n = mesh.faceSize(f);
+        const label* v = mesh.face(f);
+        for (label i = 0; i < n; ++i) {
+            auto it = edgeFaces.find(key(v[i], v[(i + 1) % n]));
+            if (it != edgeFaces.end()) it->second.push_back(f);
+        }
+    }
+    std::vector<label> undefEdges;
+    for (label e = pp.nInternalEdges; e < static_cast<label>(pp.edges.size()); ++e) {
+        const auto& ed = pp.edges[static_cast<std::size_t>(e)];
+        const auto& fs2 = edgeFaces[key(pp.meshPoints[static_cast<std::size_t>(ed[0])],
+                                        pp.meshPoints[static_cast<std::size_t>(ed[1])])];
+        const label areaFace = faceLabels[static_cast<std::size_t>(pp.edgeFaces[static_cast<std::size_t>(e)][0])];
+        std::vector<label> others;
+        for (label f : fs2)
+            if (f != areaFace) others.push_back(f);
+        if (others.size() != 1 || facePatch[static_cast<std::size_t>(others[0])] >= 0)
+            io::refuse("makeFaMesh",
+                       "an area-mesh boundary edge without exactly one other boundary face "
+                       "(non-manifold patch geometry)");
+        const label first = facePatch[static_cast<std::size_t>(areaFace)];
+        const label second = mesh.whichPatch(others[0]);
+        label best = -1;
+        for (std::size_t d = 0; d < defs.size(); ++d) {
+            const int match =
+                (first >= 0 && first == defs[d].own ? 1 : 0) | (second >= 0 && second == defs[d].ngb ? 2 : 0);
+            if (match == 3) {
+                best = static_cast<label>(d);
+                break;
+            }
+            if (match == 2 && best < 0) best = static_cast<label>(d);
+        }
+        if (best < 0)
+            undefEdges.push_back(e);
+        else
+            defs[static_cast<std::size_t>(best)].edgeLabels.push_back(e);
+    }
+    std::vector<fa::FaPatch> out;
+    for (const FaPatchDef& d : defs) {
+        if (!d.edgeLabels.empty() && (d.type == "processor" || d.type == "cyclic" || d.type == "wedge"))
+            io::refuse("makeFaMesh", "faPatch type " + d.type + " (patch " + d.name + ")");
+        out.push_back({d.name, d.type, d.edgeLabels, d.ngb, 0});
+    }
+    if (!undefEdges.empty()) {
+        // (Unnamed, v2412 also reports the first edges and writes them as VTK.)
+        if (!undefNamed)
+            io::refuse("makeFaMesh",
+                       "boundary edges matching no faMeshDefinition patch without a "
+                       "defaultPatch name");
+        std::cout << "\nHad " << undefEdges.size() << "/"
+                  << (pp.edges.size() - static_cast<std::size_t>(pp.nInternalEdges))
+                  << " undefined edge connections, added to defaultPatch: " << undef.name
+                  << "\n\n==> Could indicate a non-manifold patch geometry\n\n";
+        out.push_back({undef.name, undef.type, undefEdges, -1, 0});
+    }
+
+    // faMeshTools::printMeshChecks.
+    const auto all = readMeshPointsDouble(polyDir);
+    const std::vector<fa::P3> pts(all.begin(), all.end());
+    std::vector<fa::FaPatch> geoPatches = out;
+    const fa::FaMesh am(pts, faces, faceLabels, geoPatches, true);
+    double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+    for (const fa::P3& q : am.points)
+        for (int d = 0; d < 3; ++d) {
+            lo[d] = std::min(lo[d], q[static_cast<std::size_t>(d)]);
+            hi[d] = std::max(hi[d], q[static_cast<std::size_t>(d)]);
+        }
+    // (Info at the case's writePrecision, which Time sets.)
+    const int prec = control.writePrecision > 0 ? control.writePrecision : 6;
+    std::cout << "----------------\nMesh Information\n----------------\n"
+              << "  boundingBox: (" << fmt(lo[0], prec) << " " << fmt(lo[1], prec) << " " << fmt(lo[2], prec) << ") ("
+              << fmt(hi[0], prec) << " " << fmt(hi[1], prec) << " " << fmt(hi[2], prec) << ")\n"
+              << "  Number of faces: " << am.nFaces() << "\n"
+              << "  Number of points: " << am.nPoints() << "\n"
+              << "  Number of edges: " << am.nEdges() << "\n"
+              << "  Number of internal edges: " << am.nInternalEdges() << "\n"
+              << "  Number of boundary edges: " << am.nBoundaryEdges() << "\n"
+              << "----------------\nPatches\n----------------\n";
+    for (std::size_t i = 0; i < out.size(); ++i)
+        std::cout << "  patch " << i << " (size: " << out[i].edgeLabels.size() << ") name: " << out[i].name << "\n";
+    // (faMesh::whichPolyPatches: the patches of the area faces.)
+    std::string used;
+    for (label id : patchIDs)
+        if (mesh.patches[static_cast<std::size_t>(id)].size > 0) used += (used.empty() ? "" : " ") + std::to_string(id);
+    std::cout << "----------------\nUsed polyPatches: (" << used << ")\n\n";
+    auto minMax = [](const std::vector<double>& v, std::size_t b, std::size_t e, double& mn, double& mx) {
+        for (std::size_t i = b; i < e; ++i) {
+            mn = std::min(mn, v[i]);
+            mx = std::max(mx, v[i]);
+        }
+    };
+    double sMin = 1e300, sMax = -1e300, eMin = 1e300, eMax = -1e300;
+    minMax(am.S, 0, am.S.size(), sMin, sMax);
+    minMax(am.magLe, 0, static_cast<std::size_t>(am.nInternalEdges()), eMin, eMax);
+    std::cout << "Face area:\n    min = " << fmt(sMin, prec) << " max = " << fmt(sMax, prec) << "\n"
+              << "Edge length (internal):\n    min = " << fmt(eMin, prec) << " max = " << fmt(eMax, prec) << "\n";
+    for (const fa::FaPatch& p : am.patches) {
+        if (p.type == "empty") continue;  // (an empty patch field holds no values)
+        minMax(am.magLe, static_cast<std::size_t>(p.start), static_cast<std::size_t>(p.start + p.size()), eMin, eMax);
+    }
+    std::cout << "Edge length:\n    min = " << fmt(eMin, prec) << " max = " << fmt(eMax, prec) << "\n";
+    std::cout << "\nWrite finite area mesh.\n\n";
+    fa::writeFaMeshFiles((fs::path(caseDir) / "constant" / "finite-area" / "faMesh").string(), faceLabels, out,
+                         "constant/finite-area/faMesh", true, control.writeOptions());
+    std::cout << "\nEnd\n\n";
+    return 0;
+}
+
 }  // namespace
 
 int runMakeFaMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".", emptyPatch;
     try {
+        if (io::esiVersion() >= 2412) {
+            // v2412: -dict, -empty-patch.
+            std::string dict;
+            for (std::size_t i = 0; i < argv.size(); ++i) {
+                const std::string& s = argv[i];
+                if (s == "-case" && i + 1 < argv.size())
+                    caseDir = argv[++i];
+                else if (s == "-dict" && i + 1 < argv.size())
+                    dict = argv[++i];
+                else if (s == "-empty-patch" && i + 1 < argv.size())
+                    emptyPatch = argv[++i];
+                else if (s == "-help" || s == "--help") {
+                    std::cout << "Usage: vela makeFaMesh [-case dir] [-dict file] [-empty-patch name]\n";
+                    return 0;
+                } else
+                    io::refuse("makeFaMesh", "option " + s);
+            }
+            return makeFaMesh2412(caseDir, dict, emptyPatch);
+        }
         if (!parseCaseArgs(argv, "makeFaMesh", caseDir, &emptyPatch)) return 0;
         const std::string polyDir = io::polyMeshDir(caseDir);
         const PolyMesh mesh = io::readPolyMesh(polyDir, nullptr, false);
@@ -180,7 +403,7 @@ int runMakeFaMesh(const std::vector<std::string>& argv) {
         if (!emptyPatch.empty()) out.push_back({emptyPatch, "empty", {}, -1, 0});
         std::cout << "Add faPatches ... Done\n";
         std::cout << "Write finite area mesh ... \n";
-        fa::writeFaMeshFiles(faDir.string(), faceLabels, out);
+        fa::writeFaMeshFiles(faDir.string(), faceLabels, out, "constant/faMesh", false);
         std::cout << "\nEnd\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela makeFaMesh):\n" << e.what() << "\n";

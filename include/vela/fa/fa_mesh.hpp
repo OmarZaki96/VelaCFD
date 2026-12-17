@@ -26,6 +26,7 @@
 
 #include "vela/core/config.hpp"
 #include "vela/fa/fa_math.hpp"
+#include "vela/io/writer.hpp"
 
 namespace vela::fa {
 
@@ -51,8 +52,8 @@ public:
     FaMesh(const std::vector<P3>& meshPointCoords, const std::vector<std::vector<label>>& areaFaces,
            std::vector<label> faceLabels, std::vector<FaPatch> patches, bool emptyEdges = false,
            const std::vector<char>* polySharedPoints = nullptr);
-    // Reads <case>/constant/faMesh/{faceLabels,faBoundary} for the mesh in
-    // <case>/constant/polyMesh.
+    // Reads <case>/constant/faMesh/{faceLabels,faBoundary} (v2412 cases:
+    // constant/finite-area/faMesh) for the mesh in <case>/constant/polyMesh.
     static FaMesh read(const std::string& caseDir, bool emptyEdges = false);
 
     label nFaces() const { return static_cast<label>(faces.size()); }
@@ -124,9 +125,12 @@ private:
 std::vector<label> readFaceLabels(const std::string& path);
 // Reads constant/faMesh/faBoundary (start offsets left 0).
 std::vector<FaPatch> readFaBoundary(const std::string& path);
-// Writes faceLabels and faBoundary as OpenFOAM v1912's faMesh::write does.
+// Writes faceLabels and faBoundary as OpenFOAM's faMesh::write does
+// (`location` in the headers): v1912's patch entries, or v2412's (`v2412`:
+// inGroups of the constraint types, ngbPolyPatchIndex before edgeLabels).
 void writeFaMeshFiles(const std::string& faMeshDir, const std::vector<label>& faceLabels,
-                      const std::vector<FaPatch>& patches);
+                      const std::vector<FaPatch>& patches, const std::string& location = "constant/faMesh",
+                      bool v2412 = false, const io::WriteOptions& opts = {});
 
 // Reductions over the processes of a decomposed run, in double precision
 // whatever vela::scalar is (rank-order sums, so the result is
