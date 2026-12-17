@@ -23,6 +23,9 @@ struct WriteOptions {
     // with at least 10 digits from most utilities (blockMesh, createPatch,
     // decomposePar) but at writePrecision from subsetMesh.
     int pointsMinPrecision = 10;
+    // Significant digits of scalars in polyMesh boundary entries (offsets,
+    // transforms); 0 = an OpenFOAM stream's default 6.
+    int boundaryPrecision = 0;
 };
 
 // "FoamFile { ... }" header with a short banner. `location` may be empty.

@@ -1,2 +1,3 @@
 - `vela decomposePar` writes finiteVolume patch types in OpenFOAM's written form, skips backup files but decomposes `.orig` fields, breaks geometric ties with OpenFOAM's exact rotation tensor, and writes empty binary patch lists as `nonuniform 0`.
 - decomposePar: hierarchical decomposition applies the order's multipliers in sequence (as every OpenFOAM release does), label lists use OpenFOAM's `N{v}` and short inline forms, and `freestream` patches always write a `value`.
+- OpenFOAM v2412 cases: mappedPatch/mappedWall boundary entries are written in mappedPatchBase's order with their `mappedPatch`/`wall` groups and group lists always sized; every ESI case writes face lists of at most one face on one line.

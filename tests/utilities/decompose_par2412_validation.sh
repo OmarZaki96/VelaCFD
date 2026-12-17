@@ -31,7 +31,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/decomposePar2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="cyclic zones region"
+CASES="cyclic zones region regions"
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/control" 2.51
@@ -45,8 +45,15 @@ run() {  # case dir
     local args blockArgs=()
     read -r -a args < "$1/args" || true
     [ -f "$1/blockArgs" ] && read -r -a blockArgs < "$1/blockArgs"
-    (cd "$1" && "${BLOCK[@]}" "${blockArgs[@]}" > log.blockMesh 2>&1 &&
-        { [ ! -f faceZones.extra ] || cp faceZones.extra constant/polyMesh/faceZones; } &&
+    local regions=()
+    [ -f "$1/blockRegions" ] && read -r -a regions < "$1/blockRegions"
+    (cd "$1" && if [ ${#regions[@]} -gt 0 ]; then
+        for r in "${regions[@]}"; do "${BLOCK[@]}" -region "$r" >> log.blockMesh 2>&1 || exit 1; done
+    else
+        "${BLOCK[@]}" "${blockArgs[@]}" > log.blockMesh 2>&1
+    fi &&
+        { [ ! -d extra ] || cp -r extra/. constant/polyMesh/; } &&
+        { [ ! -f post.py ] || python3 post.py; } &&
         "${DECOMPOSE[@]}" "${args[@]}" > log.decomposePar 2>&1)
 }
 

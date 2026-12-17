@@ -13,10 +13,17 @@ with a cyclic pair left/right, walls top/bottom and patches front/back:
            inletOutlet (empty lists on processors without the patch).
   "zones"  (binary, writePrecision 8): simple with simpleCoeffs, a
            faceZone (written here from the block structure) kept on one
-           processor by preserveFaceZones, -cellDist.
+           processor by preserveFaceZones, -cellDist; hexRef8 data
+           (cellLevel, pointLevel, level0Edge) and two cellSets.
   "region" (ASCII): the mesh in constant/fluid, -region fluid with
            system/fluid/decomposeParDict, hierarchical with coeffs and
            order zyx, a uniform/ directory linked into the processors.
+  "regions" (ASCII, writePrecision 12): -allRegions over the regions of
+           constant/regionProperties (fluid, solid); the solid's entry under
+           `regions` splits it into 2 of the 4 processors; the solid's top
+           becomes a mappedWall with an unsized group list and a tiny
+           offset (post.py, after blockMesh); flowRateInletVelocity and a
+           generic patch type with list entries; uniform/ in 0/ and 0/fluid.
 
 Usage: make_decompose_par2412_cases.py <out> [x-shift of vertex 1 for a control]
 """
@@ -240,7 +247,99 @@ def face_zone(d, nx):
     text = header("faceZones", "regIOobject", "constant/polyMesh") + "1\n(\ncut\n{\n    type faceZone;\n" + \
         "faceLabels      List<label> %d(%s);\nflipMap         List<bool> %d{0};\n}\n)\n" % (
             len(labels), " ".join(map(str, labels)), len(labels))
-    write(os.path.join(d, "faceZones.extra"), text)
+    write(os.path.join(d, "extra/faceZones"), text)
+
+
+REGIONS_FLUID_DECOMP = """numberOfSubdomains 4;
+method          hierarchical;
+n               (2 2 1);
+"""
+
+REGIONS_SOLID_DECOMP = """numberOfSubdomains 4;
+method          hierarchical;
+n               (2 2 1);
+regions
+{
+    solid
+    {
+        numberOfSubdomains 2;
+        method          simple;
+        coeffs
+        {
+            n               (2 1 1);
+        }
+    }
+}
+"""
+
+POST = r"""import re
+p = "constant/solid/polyMesh/boundary"
+s = open(p).read()
+
+
+def top(m):
+    body = m.group(1)
+    body = body.replace("type            wall;", "type            mappedWall;")
+    body = body.replace("inGroups        1(wall);", "inGroups        ( coupleGroup );")
+    return ("    top\n    {\n" + body + "        sampleMode      nearestPatchFace;\n"
+            "        sampleRegion    fluid;\n        samplePatch     top;\n"
+            "        offset          ( 1.23456789012e-17 0 -2.5e-19 );\n    }\n")
+
+
+s = re.sub(r"    top\n    \{\n(.*?)    \}\n", top, s, count=1, flags=re.S)
+open(p, "w").write(s)
+"""
+
+
+def regions_case(d):
+    write(os.path.join(d, "system/controlDict"), control("ascii", 12, False))
+    for r, decomp in (("fluid", REGIONS_FLUID_DECOMP), ("solid", REGIONS_SOLID_DECOMP)):
+        write(os.path.join(d, "system", r, "decomposeParDict"), header("decomposeParDict") + decomp)
+        write(os.path.join(d, "system", r, "blockMeshDict"), block_mesh(X1))
+    write(os.path.join(d, "constant/regionProperties"),
+          header("regionProperties", "dictionary", "constant") + "regions\n(\n    solid (solid)\n    fluid (fluid)\n);\n")
+    fields(os.path.join(d, "0", "fluid"), "0/fluid")
+    with open(os.path.join(d, "0/fluid/U"), "w") as f:
+        f.write(field("U", "volVectorField", "uniform (1 0 0)", CYCLIC_BCS + """    bottom { type noSlip; }
+    top { type noSlip; }
+    front { type flowRateInletVelocity; volumetricFlowRate constant 0.25; extrapolateProfile false; value uniform (0 0 0); }
+    back { type zeroGradient; }
+""", "0/fluid"))
+    write(os.path.join(d, "0/solid/T"), field("T", "volScalarField", "uniform 300", CYCLIC_BCS + """    bottom { type fixedValue; value uniform 310; }
+    top { type compressible::turbulentTemperatureRadCoupledMixed; Tnbr T; kappaMethod solidThermo;
+          thicknessLayers (0.001); kappaLayers (0.0005); value uniform 300; }
+    front { type zeroGradient; }
+    back { type zeroGradient; }
+""", "0/solid"))
+    write(os.path.join(d, "0/uniform/time"), header("time", "dictionary", "0/uniform") + "value 0;\n")
+    write(os.path.join(d, "0/fluid/uniform/time"), header("time", "dictionary", "0/fluid/uniform") + "value 0;\n")
+    write(os.path.join(d, "post.py"), POST)
+    write(os.path.join(d, "blockRegions"), "fluid solid\n")
+    write(os.path.join(d, "args"), "-allRegions\n")
+
+
+N_POINTS = (NX[0] + 1 + NX[1]) * (NY + 1) * (NZ + 1)
+
+
+def refinement_data(d):
+    """hexRef8 data (cellLevel, pointLevel, level0Edge) and a cellSet of more
+    than ten cells, copied into constant/polyMesh after blockMesh."""
+    def labels(obj, values):
+        return header(obj, "labelList", "constant/polyMesh") + "%d\n(\n%s\n)\n" % (
+            len(values), "\n".join(map(str, values)))
+    write(os.path.join(d, "extra/cellLevel"), labels("cellLevel", [(i * 7) % 3 for i in range(N_CELLS)]))
+    write(os.path.join(d, "extra/pointLevel"), labels("pointLevel", [(i * 5) % 4 for i in range(N_POINTS)]))
+    write(os.path.join(d, "extra/level0Edge"),
+          header("level0Edge", "uniformDimensionedScalarField", "constant/polyMesh") +
+          "dimensions      [0 1 0 0 0 0 0];\nvalue           0.0123456789012345;\n")
+    cells = [c for c in range(N_CELLS) if (c * 37) % 11 < 4]
+    write(os.path.join(d, "extra/sets/someCells"),
+          header("someCells", "cellSet", "constant/polyMesh/sets") + "%d\n(\n%s\n)\n" % (
+              len(cells), "\n".join(map(str, cells))))
+    few = cells[:7]
+    write(os.path.join(d, "extra/sets/fewCells"),
+          header("fewCells", "cellSet", "constant/polyMesh/sets") + "%d(%s)\n" % (
+              len(few), " ".join(map(str, few))))
 
 
 def main():
@@ -257,6 +356,7 @@ def main():
     system(d, "binary", 8, False, ZONES_DECOMP)
     fields(os.path.join(d, "0"))
     face_zone(d, NX)
+    refinement_data(d)
     write(os.path.join(d, "args"), "-cellDist\n")
 
     d = os.path.join(out, "region")
@@ -265,6 +365,8 @@ def main():
     write(os.path.join(d, "0/fluid/uniform/time"), header("time", "dictionary", "0/fluid/uniform") + "value 0;\n")
     write(os.path.join(d, "args"), "-region fluid\n")
     write(os.path.join(d, "blockArgs"), "-region fluid\n")
+
+    regions_case(os.path.join(out, "regions"))
 
 
 if __name__ == "__main__":

@@ -395,18 +395,26 @@ printed again for every processor database), simple and hierarchical
 coefficients from `<method>Coeffs`, then `coeffs`, then the dictionary
 itself, v2412's coordinate rotation, typed empty field lists, long lists in
 the `\nN\n(` form (ASCII and binary) and zone files with v2412's `meta`
-names. `-region`, `-copyUniform` and `-no-sets` are accepted; a region
-reads `system/<region>/decomposeParDict`. Uniform directories are linked.
+names. `-region`, `-allRegions`, `-copyUniform` and `-no-sets` are
+accepted; a region reads `system/<region>/decomposeParDict`, where an entry
+for it under `regions` sets its method, coefficients and the number of
+domains its method splits into (the mesh still gets every processor).
+`-allRegions` takes the regions of `constant/regionProperties` (region
+types in sorted order) one after the other, as v2412 does. Uniform
+directories are linked. Sets are written as v2412 writes a HashSet: in hash
+table order and always in ASCII. Generic patch fields (types from libraries
+decomposePar does not load) write their entries token by token.
 The `constraints` dictionary is followed for `preservePatches` (cyclic
 patches), `preserveFaceZones` and `refinementHistory` (no history file):
 the constrained cells are grouped and the groups split by the weighted
 simple or hierarchical method, as v2412 does. Refused for now: other
 methods with constraints (scotch cannot be matched anyway), AMI patches in
-`preservePatches`, refinement data (`cellLevel`, `refinementHistory`),
-`-allRegions` and `-fileHandler`. Gate `decomposePar2412`
+`preservePatches`, refinement data (`cellLevel`, `refinementHistory`) and
+`-fileHandler`. Gate `decomposePar2412`
 (`tests/utilities/decompose_par2412_validation.sh`): a cyclic case with
 preservePatches and refinementHistory, a binary case with a preserved
-faceZone and `-cellDist`, and a region case, every processor file and log
+faceZone and `-cellDist`, a region case and a two-region `-allRegions` case
+(mapped wall, regions entry, generic patch type), every processor file and log
 identical to stored v2412 output, with a must-fail control. The v2412
 pitzDaily, pitzDaily_fused, implicitAMI-nonblocking and
 discInConstantFlowCyclicBCs tutorials decompose identically.

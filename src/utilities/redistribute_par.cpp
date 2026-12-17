@@ -217,9 +217,39 @@ const std::map<std::string, LibForm>& libraryForms() {
     return forms;
 }
 
+// OpenFOAM v2412's written forms where they differ from v1912's: the
+// wall functions write their blending and their coefficients only when they
+// differ from the defaults (wallFunctionCoefficients, wallFunctionBlenders).
+const std::map<std::string, LibForm>& libraryForms2412() {
+    static const LibKey T{"type"}, V{"value"};
+    const auto sd = [](const char* key, const char* def) { return LibKey{key, def, false, false, true, true}; };
+    static const LibKey blending{"blending", "stepwise"};
+    static const std::map<std::string, LibForm> forms = {
+        {"nutkWallFunction", {T, {"U"}, sd("Cmu", "0.09"), sd("kappa", "0.41"), sd("E", "9.8"), blending, V}},
+        {"epsilonWallFunction",
+         {T,
+          blending,
+          {"lowReCorrection", "0", false, true, true},
+          sd("Cmu", "0.09"),
+          sd("kappa", "0.41"),
+          sd("E", "9.8"),
+          V}},
+        {"omegaWallFunction",
+         {T, blending, sd("beta1", "0.075"), sd("Cmu", "0.09"), sd("kappa", "0.41"), sd("E", "9.8"), V}},
+    };
+    return forms;
+}
+
 void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<double>& full,
                  const io::WriteOptions& wo, const std::string& where, const char* tool = kTool) {
-    const auto& forms = libraryForms();
+    const bool esi24 = !io::foundationDialect() && io::esiVersion() >= 2412;
+    const auto& forms = esi24 && libraryForms2412().count(pd.type) ? libraryForms2412() : libraryForms();
+    if (esi24 && libraryForms2412().count(pd.type)) {
+        // (wallFunctionBlenders: n only with binomial blending.)
+        const std::string b = pd.dict.getOrDefault<std::string>("blending", "stepwise");
+        if (b != "stepwise" && b != "max" && b != "exponential" && b != "tanh")
+            io::refuse(tool, where + ": " + pd.type + " blending " + b);
+    }
     std::string formName = pd.type;
     if (pd.type == "MarshakRadiation" || pd.type == "greyDiffusiveRadiation") {
         // writeEntryIfDifferent("T") comes after the value.
@@ -278,6 +308,16 @@ void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<d
             continue;
         }
         if (k.ifDifferent && e->isStream() && e->stream().size() == 1 && e->stream()[0].text == k.def) continue;
+        // (writeEntryIfDifferent compares values: numbers and switches.)
+        if (k.ifDifferent && k.scalar && e->isStream() && e->stream().size() == 1 && e->stream()[0].isNumber() &&
+            e->stream()[0].number() == std::stod(k.def))
+            continue;
+        if (k.ifDifferent && k.boolean && e->isStream() && e->stream().size() == 1) {
+            const std::string w =
+                e->stream()[0].isNumber() ? (e->stream()[0].number() != 0 ? "1" : "0") : e->stream()[0].text;
+            const bool on = w == "true" || w == "on" || w == "yes" || w == "y" || w == "1";
+            if ((on ? "1" : "0") == std::string(k.def)) continue;
+        }
         if (k.scalar) {
             const io::TokenList& ts = e->stream();
             if (ts.size() != 1 || !ts[0].isNumber()) io::refuse(tool, where + ": " + key + " is not a number");

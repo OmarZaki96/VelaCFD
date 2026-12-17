@@ -216,10 +216,10 @@ std::string renderTokens(const TokenList& tokens, const WriteOptions& opts) {
             while (d < list.size() && std::isdigit(static_cast<unsigned char>(list[d]))) ++d;
             // (OpenFOAM v2412 too in ASCII; its empty lists are "0()".)
             const bool esiEmpty = !foundationDialect() && esiVersion() >= 2412 && list.compare(0, d, "0") == 0;
-            if (esiEmpty && !opts.binary) {
-                out += "0()";
-            } else if ((foundationDialect() || (esiVersion() >= 2412 && !opts.binary)) && d > 0 && d < list.size() &&
-                       list[d] == '\n') {
+            // (Binary: an empty list is its size only; others "\nN\n(...)".)
+            if (esiEmpty) {
+                out += opts.binary ? "0" : "0()";
+            } else if ((foundationDialect() || esiVersion() >= 2412) && d > 0 && d < list.size() && list[d] == '\n') {
                 // (An empty binary list has no brackets: "\n0\n".)
                 if (opts.binary && list.size() >= 2 && list.compare(list.size() - 2, 2, "()") == 0 &&
                     list.compare(0, d, "0") == 0)

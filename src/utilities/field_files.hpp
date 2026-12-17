@@ -150,6 +150,9 @@ bool controlDictLibs(const std::filesystem::path& root, const std::string& caseD
 // volScalarField) in a utility linking finiteVolume, meshTools and
 // genericPatchFields with the controlDict `libs` loaded: built in, defined
 // by one of those libraries, generic, or unknown (an unlisted library).
+// primitiveEntry::write (v2412): tokens separated by single spaces, as one word.
+io::TokenList primitiveEntryText(const io::TokenList& t, const io::WriteOptions& wo);
+
 enum class LibraryPatchType { builtIn, library, generic, unknown };
 LibraryPatchType libraryPatchType(const std::string& cls, const std::string& type,
                                   const std::vector<std::string>& libs);

@@ -96,7 +96,7 @@ std::vector<PatchInfo> readBoundary(const std::string& polyMeshDirectory, std::v
 // `location` goes into the file headers (e.g. "1/polyMesh" for a mesh
 // written into a time directory).
 // A patch's boundary-file entry (without its name) as OpenFOAM writes it.
-Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info);
+Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision = 6);
 
 void writePolyMesh(const PolyMesh& mesh, const std::string& polyMeshDirectory, const WriteOptions& opts = {},
                    const MeshExtras* extras = nullptr, const std::string& location = "constant/polyMesh");

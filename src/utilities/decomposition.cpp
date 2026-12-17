@@ -711,7 +711,9 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
             if (ncPartner[q] < 0)
                 throw std::runtime_error("patch " + mesh.patches[q].name + ": unknown neighbourPatch");
         }
-        for (const auto& [ownerPass, first] : {std::pair{true, true}, {false, true}, {false, false}, {true, false}}) {
+        // (An explicit list: nvcc cannot deduce a braced list of pairs.)
+        static const std::pair<bool, bool> passes[] = {{true, true}, {false, true}, {false, false}, {true, false}};
+        for (const auto& [ownerPass, first] : passes) {
             for (std::size_t q = 0; q < nPatches; ++q) {
                 if (ncPartner[q] < 0 || (static_cast<label>(q) < ncPartner[q]) != ownerPass) continue;
                 const label orig = patchIndex(ncEntry(q, "originalPatch"));

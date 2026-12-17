@@ -828,6 +828,12 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         std::vector<double> f1Value;  // the valueFrom Function1, evaluated on the entries as read
         for (const Key& k : form.keys) {
             const io::Entry* e = d.findEntry(k.key, false, false);
+            // (v2412 flowRateInletVelocity writes extrapolateProfile only when on.)
+            if (t == "flowRateInletVelocity" && std::string(k.key) == "extrapolateProfile" &&
+                !io::foundationDialect() && io::esiVersion() >= 2412) {
+                if (e && d.get<bool>(k.key)) out.setText(k.key, "true");
+                continue;
+            }
             if (k.how == Key::always && !e) {
                 out.setText(k.key, k.def);
                 continue;
@@ -1405,6 +1411,21 @@ std::string geometricFieldHeader(const char* cls, const std::string& time, const
     s += dims;
     s += ";\n\n\n";
     return s;
+}
+
+// primitiveEntry::write (v2412): the tokens separated by single spaces,
+// kept as one word so the writer leaves them as they are.
+io::TokenList primitiveEntryText(const io::TokenList& t, const io::WriteOptions& wo) {
+    for (const io::Token& k : t)
+        if (k.isCompound()) return t;
+    if (t.size() < 2) return t;
+    std::string text;
+    for (std::size_t i = 0; i < t.size(); ++i) {
+        if (i) text += ' ';
+        text += t[i].type == io::Token::Type::Punctuation ? std::string(1, t[i].punct)
+                                                          : io::renderTokens(io::TokenList{t[i]}, wo);
+    }
+    return io::TokenList{io::Token::makeWord(text)};
 }
 
 std::vector<double> patchValueOnRead(const io::FieldData& f, std::size_t q, const Patch& mp,
@@ -2150,6 +2171,8 @@ void pointPatchWrittenForms(io::FieldData& f, const std::string& cls, const Poly
                     } else {
                         if (e->isDict())
                             od.set(e->keyword(), e->dict());
+                        else if (!io::foundationDialect() && io::esiVersion() >= 2412)
+                            od.set(e->keyword(), primitiveEntryText(e->stream(), wo));
                         else
                             od.set(e->keyword(), e->stream());
                     }
