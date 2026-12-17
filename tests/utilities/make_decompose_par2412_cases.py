@@ -27,6 +27,8 @@ with a cyclic pair left/right, walls top/bottom and patches front/back:
            becomes a mappedWall with an unsized group list and a tiny
            offset (post.py, after blockMesh); flowRateInletVelocity and a
            generic patch type with list entries; uniform/ in 0/ and 0/fluid.
+  "collated" (binary): the cyclic mesh and fields decomposed with
+           -fileHandler collated (processors4/ decomposedBlockData files).
 
 Usage: make_decompose_par2412_cases.py <out> [x-shift of vertex 1 for a control]
 """
@@ -502,6 +504,12 @@ def main():
     write(os.path.join(d, "blockArgs"), "-region fluid\n")
 
     regions_case(os.path.join(out, "regions"))
+
+    # -fileHandler collated: processors4/ decomposedBlockData files.
+    d = os.path.join(out, "collated")
+    system(d, "binary", 6, False, CYCLIC_DECOMP)
+    fields(os.path.join(d, "0"))
+    write(os.path.join(d, "args"), "-fileHandler collated\n")
 
 
 if __name__ == "__main__":

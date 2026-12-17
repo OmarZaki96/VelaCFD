@@ -16,6 +16,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -1519,7 +1520,139 @@ int reconstructAllRegions(const std::vector<std::string>& argv, const Args& a) {
 
 // ------------------------------------------------------------- decomposePar
 
-int runDecomposePar(const std::vector<std::string>& argv) { return runDecomposeParWith(argv, nullptr); }
+namespace {
+
+// OpenFOAM v2412 `-fileHandler collated`: processors<N>/ holds one
+// decomposedBlockData file per object: a binary header (data.format and
+// data.class of the processor files), then per processor
+// "\n// processor<p>\n<bytes>\n(<block>)\n", where a block is the
+// uncollated processor file without banner, separator line and footer,
+// the FoamFile header kept on processor 0 only.
+void collateProcessors(const fs::path& root, int nProcs) {
+    const char* tool = "decomposePar";
+    std::error_code ec;
+    const fs::path out = root / ("processors" + std::to_string(nProcs));
+    std::vector<std::string> rels;
+    const fs::path p0 = root / "processor0";
+    for (auto it = fs::recursive_directory_iterator(p0, ec); it != fs::recursive_directory_iterator(); ++it) {
+        if (it->is_symlink(ec)) io::refuse(tool, "-fileHandler collated with linked files");
+        if (it->is_regular_file(ec)) rels.push_back(fs::relative(it->path(), p0).generic_string());
+    }
+    std::sort(rels.begin(), rels.end());
+    for (int p = 1; p < nProcs; ++p) {
+        std::vector<std::string> other;
+        const fs::path pp = root / ("processor" + std::to_string(p));
+        for (auto it = fs::recursive_directory_iterator(pp, ec); it != fs::recursive_directory_iterator(); ++it)
+            if (it->is_regular_file(ec)) other.push_back(fs::relative(it->path(), pp).generic_string());
+        std::sort(other.begin(), other.end());
+        if (other != rels) io::refuse(tool, "-fileHandler collated with files that not every processor has");
+    }
+    static const std::string footer = io::fileFooter();
+    for (const std::string& rel : rels) {
+        if (rel.size() > 3 && rel.compare(rel.size() - 3, 3, ".gz") == 0)
+            io::refuse(tool, "-fileHandler collated with compressed files");
+        std::string blocks, header;
+        for (int p = 0; p < nProcs; ++p) {
+            std::ifstream in(root / ("processor" + std::to_string(p)) / rel, std::ios::binary);
+            std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            const std::size_t h = text.find("FoamFile");
+            const std::size_t sep = text.find("// * * *");
+            const std::size_t body = sep == std::string::npos ? sep : text.find('\n', sep);
+            if (h == std::string::npos || body == std::string::npos || text.size() < footer.size() ||
+                text.compare(text.size() - footer.size(), footer.size(), footer) != 0)
+                io::refuse(tool, "-fileHandler collated: " + rel + " is not a headed OpenFOAM file");
+            std::string block = text.substr(body + 1, text.size() - footer.size() - body - 1);
+            if (!block.empty() && block[0] == '\n') block.erase(0, 1);
+            if (p == 0) {
+                header = text.substr(h, sep - h);
+                block = header + block;
+            }
+            blocks +=
+                "\n// processor" + std::to_string(p) + "\n" + std::to_string(block.size()) + "\n(" + block + ")\n";
+        }
+        auto entry = [&](const char* key) {
+            const std::string k = std::string("\n    ") + key + " ";
+            const std::size_t at = header.find(k);
+            if (at == std::string::npos) io::refuse(tool, "-fileHandler collated: " + rel + " has no " + key);
+            std::size_t b = at + k.size();
+            while (b < header.size() && header[b] == ' ') ++b;
+            const std::size_t e = header.find(';', b);
+            std::string v = header.substr(b, e - b);
+            if (v.size() >= 2 && v.front() == '"') v = v.substr(1, v.size() - 2);
+            return v;
+        };
+        // The processor 0 header, binary, class decomposedBlockData, with
+        // data.format and data.class after the object (note, meta kept).
+        std::string outer = header;
+        auto replaceLine = [&](const char* key, const std::string& value) {
+            const std::string k = std::string("\n    ") + key + " ";
+            const std::size_t at = outer.find(k);
+            const std::size_t e = outer.find('\n', at + 1);
+            outer.replace(at + 1, e - at - 1,
+                          std::string("    ") + key + std::string(12 - std::strlen(key), ' ') + value + ";");
+        };
+        const std::string format = entry("format"), cls = entry("class");
+        replaceLine("format", "binary");
+        replaceLine("class", "decomposedBlockData");
+        const std::size_t obj = outer.find("\n    object ");
+        outer.insert(outer.find('\n', obj + 1) + 1, "    data.format " + format + ";\n    data.class  " + cls + ";\n");
+        io::WriteOptions bin;
+        bin.binary = true;
+        const std::string banner = io::fileHeader("decomposedBlockData", "", "x", bin, "");
+        std::string text = banner.substr(0, banner.find("FoamFile")) + outer + banner.substr(banner.rfind("// * * *"));
+        io::writeFileContents((out / rel).string(), text + blocks, false);
+    }
+    for (int p = 0; p < nProcs; ++p) fs::remove_all(root / ("processor" + std::to_string(p)), ec);
+}
+
+}  // namespace
+
+int runDecomposePar(const std::vector<std::string>& argv) {
+    // -fileHandler: uncollated (the default) or, with OpenFOAM v2412,
+    // collated (the uncollated decomposition, then gathered).
+    std::vector<std::string> args;
+    std::string handler = "uncollated";
+    std::string caseDir = ".";
+    for (std::size_t i = 0; i < argv.size(); ++i) {
+        if (argv[i] == "-fileHandler" && i + 1 < argv.size()) {
+            handler = argv[++i];
+            continue;
+        }
+        if (argv[i] == "-case" && i + 1 < argv.size()) caseDir = argv[i + 1];
+        args.push_back(argv[i]);
+    }
+    if (handler == "uncollated") return runDecomposeParWith(args, nullptr);
+    try {
+        if (handler != "collated" || io::foundationDialect() || io::esiVersion() < 2412)
+            io::refuse("decomposePar", "-fileHandler " + handler);
+        for (const std::string& s : args)
+            if (s == "-region" || s == "-allRegions" || s == "-dry-run")
+                io::refuse("decomposePar", "-fileHandler collated with " + s);
+        const fs::path root(caseDir);
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(root, ec)) {
+            const std::string n = e.path().filename().string();
+            if (n.rfind("processor", 0) == 0) io::refuse("decomposePar", "-fileHandler collated over existing " + n);
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela decomposePar):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+    const int rc = runDecomposeParWith(args, nullptr);
+    if (rc != 0) return rc;
+    try {
+        const fs::path root(caseDir);
+        std::error_code ec;
+        int n = 0;
+        while (fs::is_directory(root / ("processor" + std::to_string(n)), ec)) ++n;
+        if (n == 0) io::refuse("decomposePar", "-fileHandler collated: no processor directories written");
+        collateProcessors(root, n);
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela decomposePar):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+    return 0;
+}
 
 int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* hooks) {
     Args a;

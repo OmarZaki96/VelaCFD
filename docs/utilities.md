@@ -435,17 +435,23 @@ time, faces in constant) is split on the moved points; each processor gets
 the constant points in `constant/polyMesh` and the moved ones at that time.
 A changed topology is refused, and moved points in v1912 and OpenFOAM 13
 cases too.
+`-fileHandler collated` writes `processors<N>/` as v2412 does: one
+decomposedBlockData file per object (binary header with the processor
+files' `data.format` and `data.class`), holding each processor's file
+without banner and footer, the header on processor 0 only. Refused with
+`-region`/`-allRegions`, over existing processor directories, with
+compressed files or files that not every processor has (clouds).
 The `constraints` dictionary is followed for `preservePatches` (cyclic
 patches), `preserveFaceZones` and `refinementHistory` (no history file):
 the constrained cells are grouped and the groups split by the weighted
 simple or hierarchical method, as v2412 does. Refused for now: other
 methods with constraints (scotch cannot be matched anyway), AMI patches in
 `preservePatches`, a `refinementHistory` constraint with a history file
-and `-fileHandler`. Gate `decomposePar2412`
+and file handlers other than uncollated and collated. Gate `decomposePar2412`
 (`tests/utilities/decompose_par2412_validation.sh`): a cyclic case with
 preservePatches and refinementHistory, a binary case with a preserved
 faceZone, `-cellDist` and hexRef8 data (a two-level refinementHistory), a region case and a two-region `-allRegions` case
-(mapped wall, regions entry, generic patch type), every processor file and log
+(mapped wall, regions entry, generic patch type), a `-fileHandler collated` case, every processor file and log
 identical to stored v2412 output, with a must-fail control. The v2412
 pitzDaily, pitzDaily_fused, implicitAMI-nonblocking and
 discInConstantFlowCyclicBCs tutorials decompose identically, and so do the
