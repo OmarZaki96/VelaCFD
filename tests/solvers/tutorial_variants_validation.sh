@@ -15,6 +15,7 @@
 # pimpleFoam ellipsekkLOmega (mirrored mesh, kkLOmega) and decayIsoTurb
 # (createBoxTurb start, energySpectrum), createZeroDirectory motorBike,
 # chtMultiRegionFoam snappyMultiRegionHeater (first step, aliasing emulated),
+# pisoFoam LES motorBike (DDES restart from three simpleFoam iterations),
 # every scheme of the scalarTransportFoam divergenceExample, and the
 # damBreak fine-mesh variants (interFoam, multiphaseInterFoam,
 # multiphaseEulerFoam) and the interFoam sloshing tanks on moving meshes.
@@ -499,6 +500,50 @@ cases+=("snappyMultiRegionHeater chtMultiRegionFoam 0.0012 bottomAir/U bottomAir
 velaEnv[snappyMultiRegionHeater]="VELA_EMULATE_V1912_ALIASING=3d"
 control[snappyMultiRegionHeater]="sed -i 's/mu              1.8e-05;/mu              1.8018e-05;/' constant/bottomAir/thermophysicalProperties"
 tolerance[snappyMultiRegionHeater]=1e-7
+
+# pisoFoam LES motorBike: its steady motorBike case (snappy levels 3-4,
+# refinement box level 2; 13.6k cells, serial) runs three OpenFOAM
+# simpleFoam iterations from potentialFoam -initialiseUBCs (with the
+# tutorial's stabilizationSchemes function objects, which its localBlended
+# U scheme needs); then, as lesFiles/Allrun, the LES files replace the
+# steady ones and SpalartAllmarasDDES pisoFoam restarts from that state
+# (LUST unlimitedGrad U, limitedLinear nuTilda), three steps, compared.
+c="$WORK/motorBikeLES"
+L="$TUT/incompressible/pisoFoam/LES/motorBike"
+newCase "$L/motorBike" "$c"
+cp "$TUT/resources/geometry/motorBike.obj.gz" "$c/constant/triSurface/"
+sed -i -e 's/level (6 8);/level (3 4);/' -e 's/levels ((1E15 5));/levels ((1E15 2));/' "$c/system/snappyHexMeshDict"
+fd -entry functions -remove "$c/system/controlDict"
+printf 'functions\n{\n    #include "stabilizationSchemes"\n}\n' >> "$c/system/controlDict"
+mkdir -p "$c/0"
+run "$c" blockMesh
+(cd "$c" && LD_PRELOAD="$PRELOAD" snappyHexMesh -overwrite > log.snappyHexMesh 2>&1) \
+    || { echo "motorBikeLES: snappyHexMesh failed"; tail "$c/log.snappyHexMesh"; exit 1; }
+find "$c" -iname '*level*' -type f -delete
+rm -rf "${c:?}/0" && cp -r "$c/0.orig" "$c/0"
+run "$c" potentialFoam -initialiseUBCs -writephi
+run "$c" checkMesh -writeFields '(nonOrthoAngle)' -constant
+times "$c" 3 3
+(cd "$c" && LD_PRELOAD="$PRELOAD" simpleFoam > log.simpleFoam 2>&1) \
+    || { echo "motorBikeLES: simpleFoam failed"; tail "$c/log.simpleFoam"; exit 1; }
+rm -rf "${c:?}/0" "${c:?}/postProcessing" && mv "$c/3" "$c/0"
+rm -rf "${c:?}/0/uniform" "$c"/0/blendedIndicator* "$c"/0/initialResidual*
+cp "$L"/lesFiles/fvS* "$L/lesFiles/controlDict" "$c/system/"
+cp "$L/lesFiles/turbulenceProperties" "$c/constant/"
+chmod -R u+w "$c"
+fd -entry functions -remove "$c/system/controlDict"
+times "$c" 0.0003 1
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+fd -entry 'solvers/p' -remove "$c/system/fvSolution"
+fd -entry 'solvers/pFinal' -remove "$c/system/fvSolution"
+fd -entry 'solvers/"(p|pFinal)"' -set '{ solver PCG; preconditioner DIC; }' "$c/system/fvSolution"
+fd -entry 'solvers/"(U|k|B|nuTilda)"' -set '{ solver PBiCGStab; preconditioner DILU; }' "$c/system/fvSolution"
+tight "$c" '"(p|pFinal)"' '"(U|k|B|nuTilda)"'
+cases+=("motorBikeLES pisoFoam 0.0003 U p phi nuTilda nut")
+tolerance[motorBikeLES]=1e-7
+# The start state is far from converged (U up to ~1e3 near the bike), where
+# nu x 1.001 moves the fields by only ~1e-7: the control uses nu x 1.1.
+control[motorBikeLES]="sed -i 's/^nu              1.5e-05;/nu              1.65e-05;/' constant/transportProperties"
 
 # --- run and compare -----------------------------------------------------------
 fail=0
