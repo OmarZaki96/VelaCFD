@@ -541,6 +541,20 @@ script = "tests/io/foundation_film_panel_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationFilmBox"
+title = "OpenFOAM 13 film between a solid panel and an air region (foamMultiRun, mappedFilmSurface, buoyant fluid) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_film_box_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationBuoyantFluid"
+title = "OpenFOAM 13 buoyant transient fluid (coarse hotRoom, kEpsilon) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_buoyant_fluid_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationBlockedChannel"
 title = "OpenFOAM 13 fluid discretisation, compressible volumeBlockage and solidThermalEquilibrium against stored OpenFOAM 13 results"
 shard = "heat-b"

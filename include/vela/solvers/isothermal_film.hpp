@@ -51,6 +51,11 @@ public:
     bool adjustTimeStep() const { return adjustTimeStep_; }
     // Called before the energy equation is assembled (coupled walls).
     void setBeforeEnergy(std::function<void()> f) { beforeEnergy_ = std::move(f); }
+    // Called whenever the film takes the external pressure (OpenFOAM pe()):
+    // mappedFilmPressure surfaces map the fluid's pressure here.
+    void setBeforePe(std::function<void()> f) { beforePe_ = std::move(f); }
+    fv::volScalarField& pressureField() { return *p_; }
+    const fv::volScalarField& density() const { return *rho_; }
     // Called after each thermo correction.
     void setAfterThermo(std::function<void()> f) { afterThermo_ = std::move(f); }
     thermo::FluidThermo& thermo() { return *thermo_; }
@@ -121,7 +126,7 @@ private:
     bool adjustTimeStep_ = false;
     double cumulativeContErr_ = 0;
     bool thermal_ = false;
-    std::function<void()> beforeEnergy_, afterThermo_;
+    std::function<void()> beforeEnergy_, afterThermo_, beforePe_;
 };
 
 // OpenFOAM 13's film module (`solver film;`): the thermal film.

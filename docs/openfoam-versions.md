@@ -442,8 +442,8 @@ solver on a one-cell-thick film mesh. Each film cell needs one face on a
 patches, and `maxCo`/`maxDeltaT` time-step control. `alpha` and
 `alphaRhoPhi` are written as OpenFOAM 13 writes them. Refused: turbulence
 models other than laminar Stokes, fvModels, coupled patches, other
-contact-angle models, and film regions coupled to a fluid region
-(`foamMultiRun` film transfer). rivuletPanel runs; its `turbulentInlet`
+contact-angle models, and film transfer fvModels to and from fluid or VoF
+regions. rivuletPanel runs; its `turbulentInlet`
 inlet uses other random numbers than OpenFOAM 13.
 
 `solver film;` adds the film energy equation (laminar `unityLewisFourier`,
@@ -455,9 +455,29 @@ corrector runs OpenFOAM 13's module stages over the regions in
 then the film's alpha corrector), with OpenFOAM 13's time-step control
 (the regions' smallest maxDeltaT, growth at most 1.2). The film side of the
 coupling uses the conductivity of the film's last thermo update, as OpenFOAM
-13. Film regions next to fluid or VoF regions (transfer fvModels) are
-refused, and `vela extrudeToRegionMesh` does not read OpenFOAM 13's film
-extrusion dictionary yet (make the film mesh with OpenFOAM 13).
+13.
+
+A film region can also face a `fluid` region (multiRegion/film/rivuletBox):
+the film's `mappedFilmSurface` and the fluid's `mappedExtrudedWall` couple
+through `filmSurfaceVelocity` (film U: the fluid's tangential velocity with
+`Cs` drag, or the fluid's laminar viscous stress when `Cs` is 0),
+`mappedValue` (fluid U: the film surface velocity), `mappedFilmPressure`
+(film p: the fluid's pressure, written into the film cells after the other
+film patches are evaluated, as OpenFOAM 13) and `coupledTemperature`. The
+fluid region runs OpenFOAM 13's buoyant transient `fluid` forms
+(`interpolate(rho)*flux(HbyA)`, the stored and relaxed net force, the
+pressure and density update at the end of each corrector, no pressure
+reference for a compressible gas, alphat predicted at the start of the time
+step, and dpdt starting at zero: p's old time is made by the first
+`fvc::ddt(p)`) and the PIMPLE `hydrostaticInitialisation` start (`ph_rgh` from `0`,
+`nHydrostaticCorrectors`, written back into `0`), which the
+`prghTotalHydrostaticPressure` inlet/outlet uses. Validated against OpenFOAM
+13 to 4e-11 (gate `foundationFilmBox`); the tutorial itself (with a fixed
+film inlet instead of its random `turbulentInlet`) matches in the film and
+panel to 1e-10 and in the air to its loose solver tolerances. Not ported
+yet: film transfer fvModels to fluid or VoF regions (refused), and
+`vela extrudeToRegionMesh` does not read OpenFOAM 13's film extrusion
+dictionary yet (make the film mesh with OpenFOAM 13).
 
 ## v2412-only applications
 
