@@ -6,8 +6,9 @@
 # reconstructed time directory v2412's reconstructPar wrote, stored gzipped
 # in tests/utilities/data/reconstructPar2412 (CI has no v2412). The cases
 # are make_decompose_par2412_cases.py's "cyclic" (with its cloud and its
-# finite-area mesh and fields), "region" (-region fluid, a uniform/ directory) and
-# "regions" (-allRegions over fluid and solid, uniform/ in both places):
+# finite-area mesh and fields), "region" (-region fluid, a uniform/ directory),
+# "regions" (-allRegions over fluid and solid, uniform/ in both places) and
+# "collated" (decomposed with -fileHandler collated: read from processors4/):
 # meshed and decomposed (vela, or v2412 for the reference), each
 # processor's 0/ copied to 0.25/ (one value per processor changed), then
 # reconstructed with -time 0.25.
@@ -31,7 +32,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/reconstructPar2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="cyclic region regions"
+CASES="cyclic region regions collated"
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
 mkdir -p "$WORK/control"
@@ -49,7 +50,12 @@ fi
 # seen to put every processor's values in place.
 later() {  # case dir, extra shift
     local p
-    for p in "$1"/processor*; do
+    # (A collated case's blocks are copied as they are.)
+    for p in "$1"/processors*; do
+        [ -d "$p" ] && cp -r "$p/0" "$p/0.25"
+    done
+    for p in "$1"/processor[0-9]*; do
+        [ -d "$p" ] || continue
         local n=${p##*processor}
         cp -r "$p/0" "$p/0.25"
         local f

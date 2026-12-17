@@ -453,9 +453,12 @@ cell and tet face mapped, tet point mirrored where the face's owner side
 differs, coordinates plus positions computed in the complete mesh's tets,
 IOFields by type with sorted names. Area fields are put in place by each
 processor's face and edge addressing (patch types fixedValue, calculated,
-zeroGradient, slip, inletOutlet, empty, symmetry). Refused for now:
-processor sets, refinement data, more than one cloud, finite-area edge
-fields and finite-area fields of a region. `-allRegions` runs over the regionProperties regions as v2412 does (one header, the first region also copying the time's uniform/). Gate `reconstructPar2412`
+zeroGradient, slip, inletOutlet, empty, symmetry). A collated case
+(`processors<N>/`, decomposedBlockData files) is read as v2412 reads it:
+each processor's block, with processor 0's FoamFile header, as if it were
+its own `processor<p>/` (written while reconstructPar runs, then removed).
+Refused for now: processor sets, refinement data, more than one cloud,
+finite-area edge fields and finite-area fields of a region. `-allRegions` runs over the regionProperties regions as v2412 does (one header, the first region also copying the time's uniform/). Gate `reconstructPar2412`
 (`tests/utilities/reconstruct_par2412_validation.sh`).
 `-fileHandler collated` writes `processors<N>/` as v2412 does: one
 decomposedBlockData file per object (binary header with the processor

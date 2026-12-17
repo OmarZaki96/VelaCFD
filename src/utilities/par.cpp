@@ -13,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -3393,6 +3394,93 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
 
 // ------------------------------------------------------------ reconstructPar
 
+// The processor directories uncollated from a processors<N>/ directory
+// (removed again when reconstructPar ends, also on a refusal's exit).
+std::vector<fs::path>& uncollatedDirs() {
+    static std::vector<fs::path> dirs;
+    return dirs;
+}
+void removeUncollated() {
+    std::error_code ec;
+    for (const fs::path& d : uncollatedDirs()) fs::remove_all(d, ec);
+    uncollatedDirs().clear();
+}
+
+// v2412 reads a collated case's processors<N>/ (decomposedBlockData files:
+// one "// processor<p>\n<n>\n(<n bytes>)" block per processor, the
+// FoamFile header in processor 0's block only) as if each processor had
+// its own directory: written out here as processor<p>/ with processor 0's
+// header in front of every other block. Returns the number of processors
+// (0 when there is no processors<N>/).
+int uncollateProcessors(const fs::path& root, const char* tool) {
+    std::error_code ec;
+    std::vector<std::pair<int, fs::path>> found;
+    for (const auto& e : fs::directory_iterator(root, ec)) {
+        const std::string n = e.path().filename().string();
+        if (!e.is_directory(ec) || n.rfind("processors", 0) != 0 || n.size() == 10) continue;
+        const std::string num = n.substr(10);
+        if (num.find_first_not_of("0123456789") != std::string::npos)
+            io::refuse(tool, "collated processor directory " + n + " (ranks or ranges)");
+        found.emplace_back(std::stoi(num), e.path());
+    }
+    if (found.empty()) return 0;
+    if (found.size() > 1) io::refuse(tool, "more than one processors<N> directory");
+    const int nProcs = found[0].first;
+    const fs::path src = found[0].second;
+    for (int p = 0; p < nProcs; ++p) {
+        const fs::path d = root / ("processor" + std::to_string(p));
+        uncollatedDirs().push_back(d);
+    }
+    static bool registered = false;
+    if (!registered) {
+        std::atexit(removeUncollated);
+        registered = true;
+    }
+    for (auto it = fs::recursive_directory_iterator(src, ec); it != fs::recursive_directory_iterator(); ++it) {
+        const fs::path rel = fs::relative(it->path(), src);
+        if (it->is_symlink(ec)) io::refuse(tool, it->path().string() + ": a symlink in a collated directory");
+        if (it->is_directory(ec)) {
+            for (int p = 0; p < nProcs; ++p) fs::create_directories(root / ("processor" + std::to_string(p)) / rel);
+            continue;
+        }
+        const std::string text = io::readFileContents(it->path().string());
+        const std::string where = it->path().string();
+        if (!std::regex_search(text.substr(0, 4096), std::regex(R"(class\s+decomposedBlockData\s*;)")))
+            io::refuse(tool, where + ": not a decomposedBlockData file");
+        const std::size_t sep = text.find("// * * * *");
+        if (sep == std::string::npos) throw std::runtime_error(where + ": no header separator");
+        std::size_t at = text.find('\n', sep);
+        std::string header0;
+        for (int p = 0; p < nProcs; ++p) {
+            const std::string tag = "// processor" + std::to_string(p) + "\n";
+            const std::size_t k = text.find(tag, at);
+            if (k == std::string::npos)
+                throw std::runtime_error(where + ": no block for processor " + std::to_string(p));
+            std::size_t q = k + tag.size();
+            const std::size_t nl = text.find('\n', q);
+            if (nl == std::string::npos) throw std::runtime_error(where + ": truncated block");
+            const auto n = static_cast<std::size_t>(std::stoull(text.substr(q, nl - q)));
+            q = nl + 1;
+            if (q + n + 1 > text.size() || text[q] != '(' || text[q + 1 + n] != ')')
+                throw std::runtime_error(where + ": malformed block of processor " + std::to_string(p));
+            const std::string block = text.substr(q + 1, n);
+            at = q + n + 2;
+            std::string out;
+            if (p == 0) {
+                const std::size_t h = block.find("FoamFile");
+                const std::size_t close = h == std::string::npos ? h : block.find("\n}", h);
+                if (close == std::string::npos) throw std::runtime_error(where + ": no FoamFile header");
+                header0 = block.substr(0, close + 2) + "\n";
+                out = block;
+            } else {
+                out = header0 + block;
+            }
+            io::writeFileContents((root / ("processor" + std::to_string(p)) / rel).string(), out, false);
+        }
+    }
+    return nProcs;
+}
+
 int runReconstructPar(const std::vector<std::string>& argv) { return runReconstructParWith(argv, nullptr); }
 
 int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* hooks) {
@@ -3408,6 +3496,11 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
         std::error_code ec;
         int nProcs = 0;
         while (fs::is_directory(root / ("processor" + std::to_string(nProcs)), ec)) ++nProcs;
+        struct Uncollated {
+            ~Uncollated() { removeUncollated(); }
+        } uncollated;
+        if (nProcs == 0 && !io::foundationDialect() && io::esiVersion() >= 2412 && !hooks)
+            nProcs = uncollateProcessors(root, tool);
         if (nProcs == 0) throw std::runtime_error("No processor* directories found in " + a.caseDir);
         io::MeshExtras extras;
         PolyMesh mesh;
