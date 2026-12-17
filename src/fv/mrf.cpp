@@ -13,6 +13,7 @@
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
@@ -109,6 +110,15 @@ bool matchesAny(const std::vector<std::string>& pats, const std::string& name) {
 
 }  // namespace
 
+namespace {
+const MRFZoneList*& activeMrfStore() {
+    static thread_local const MRFZoneList* a = nullptr;
+    return a;
+}
+}  // namespace
+
+const MRFZoneList* activeMrfZones() { return activeMrfStore(); }
+
 MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
     if (!read) return;
     const fs::path file = fs::path(host.dir("constant")) / "MRFProperties";
@@ -155,6 +165,14 @@ MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
         const io::Zone* cz = nullptr;
         for (const auto& c : host.extras.cellZones)
             if (c.name == zn) cz = &c;
+        // OpenFOAM 13 fvCellSet: `cellZone all` selects every cell.
+        io::Zone allCells;
+        if (!cz && zn == "all" && io::foundationDialect()) {
+            allCells.name = "all";
+            allCells.labels.resize(static_cast<std::size_t>(pm.nCells));
+            for (label c = 0; c < pm.nCells; ++c) allCells.labels[static_cast<std::size_t>(c)] = c;
+            cz = &allCells;
+        }
         if (!cz) throw std::runtime_error(d.path() + "/cellZone: cannot find MRF cellZone " + zn);
         std::vector<bool> inZone(pm.nCells, false);
         for (label c : cz->labels) inZone[c] = true;
@@ -182,6 +200,40 @@ MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
                 otherSide = zf.internal().toHost();
             }
         }
+        // OpenFOAM 13 (MRFZone::makeRelative): every boundary face of the
+        // zone gets the relative flux; walls rotate through their MRFnoSlip
+        // condition, which the included faces reproduce (zero relative
+        // flux, U = Omega x r). Other patches are excluded faces.
+        std::vector<bool> foundationRotating;
+        // OpenFOAM 13 MRFnoSlip sets Omega x r on every face of its patch
+        // (MRFPatchField::makeAbsolute), in the zone named by MRFZoneName or
+        // the only zone, also on faces whose cells are outside the zone.
+        std::vector<bool> foundationAllFaces;
+        if (io::foundationDialect()) {
+            label nZones = 0;
+            for (const io::Entry* ze : dict_.entries())
+                if (ze->isDict()) ++nZones;
+            foundationAllFaces.assign(pm.patches.size(), false);
+            foundationRotating.assign(pm.patches.size(), false);
+            const fs::path ufile = fs::path(host.caseDir) / host.startTime / "U";
+            io::ParseOptions po;
+            po.caseDir = host.caseDir;
+            const io::Dictionary ud = io::readDictionary(ufile.string(), po);
+            if (const io::Dictionary* bf = ud.findDict("boundaryField")) {
+                const std::vector<std::string> keys = bf->keys();
+                for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
+                    const std::string& pn = pm.patches[pi].name;
+                    const io::Dictionary* pd = bf->findDict(pn);
+                    for (std::size_t k = 0; !pd && k < keys.size(); ++k)
+                        if (matchesAny({keys[k]}, pn)) pd = bf->findDict(keys[k]);
+                    foundationRotating[pi] = pd && pd->getOrDefault<std::string>("type", "") == "MRFnoSlip";
+                    if (foundationRotating[pi]) {
+                        const std::string zname = pd->getOrDefault<std::string>("MRFZoneName", "");
+                        foundationAllFaces[pi] = zname.empty() ? nZones == 1 : zname == z->name;
+                    }
+                }
+            }
+        }
         std::vector<label> internal, included, excluded;
         for (label f = 0; f < pm.nInternalFaces(); ++f)
             if (inZone[pm.owner[f]] || inZone[pm.neighbour[f]]) internal.push_back(f);
@@ -201,12 +253,17 @@ MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
                 }
                 continue;
             }
-            const bool exclude = matchesAny(nonRot, p.name);
+            const bool exclude = matchesAny(nonRot, p.name) ||
+                                 (!foundationRotating.empty() && !foundationRotating[static_cast<std::size_t>(pi)]);
             const label fvStart = fm.patches()[static_cast<std::size_t>(pi)].start;
             std::vector<label> local;
+            const bool allFaces = !foundationAllFaces.empty() && foundationAllFaces[static_cast<std::size_t>(pi)];
             for (label k = 0; k < p.size; ++k) {
                 const label f = p.start + k;
-                if (!inZone[pm.owner[f]]) continue;
+                if (!inZone[pm.owner[f]]) {
+                    if (allFaces) local.push_back(k);  // wall velocity only
+                    continue;
+                }
                 if (exclude) {
                     excluded.push_back(fvStart + k);
                 } else {
@@ -226,9 +283,27 @@ MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
         zones_.push_back(std::move(z));
     }
     host_.log << "\n";
+    if (!zones_.empty()) activeMrfStore() = this;
 }
 
-MRFZoneList::~MRFZoneList() = default;
+MRFZoneList::~MRFZoneList() {
+    if (activeMrfStore() == this) activeMrfStore() = nullptr;
+}
+
+bool MRFZoneList::zoneOmega(const std::string& name, double t, Vec3& Omega) const {
+    if (name.empty()) {
+        if (zones_.size() != 1) return false;
+        Omega = zones_.front()->Omega(t);
+        return true;
+    }
+    for (const auto& z : zones_) {
+        if (z->name == name) {
+            Omega = z->Omega(t);
+            return true;
+        }
+    }
+    return false;
+}
 
 void MRFZoneList::correctBoundaryVelocity(volVectorField& U) {
     const double t = host_.time();

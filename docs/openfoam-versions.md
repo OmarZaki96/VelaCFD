@@ -353,6 +353,43 @@ static tank with sub-cycled alpha and an MRF annulus):
   the contact line (VelaCFD agrees with v1912 there), and on translating
   meshes OpenFOAM 13's reworked MULES limiter moves alpha by ~1e-8.
 
+### MRF and SRF tutorials (OpenFOAM 13)
+
+Foundation MRF cases follow OpenFOAM 13 (checked to 1e-9 against OpenFOAM
+13 on an MRF annulus and on the rotor2DSRF form; the tutorials rotor2DSRF
+and mixerSRF match to 5e-11):
+
+- Every boundary face of an MRF zone takes the relative flux; walls turn
+  with the zone through their `MRFnoSlip` velocity (v1912 splits the faces
+  into included and excluded patches instead). `cellZone all` selects every
+  cell.
+- `MRFFreestreamVelocity`: a `freestreamVelocity` whose free stream
+  `freestreamValue0` turns with the zone the other way,
+  cos(theta) U0 - sin(theta) (axis x U0) with theta = |Omega| t
+  (`MRFZoneName`, or the only zone).
+- OpenFOAM 13's `freestreamVelocity` blends by the mean of the face and
+  cell velocities; its normal gradient (in every version) comes from the
+  mixed coefficients, not from the stored face value.
+- `MRFnoSlip` sets Omega x r on every face of its patch (zone named by
+  `MRFZoneName`, or the only zone), also where the patch leaves the
+  zone's cells.
+- `entrainmentPressure`: a fixed value p0 + 0.5 negPart(Un) |Un| (times
+  the face density for a pressure in Pa; the `psi` high-speed form is
+  refused).
+- The flux correction ddtCorr uses OpenFOAM 13's face velocity Uf (rhoUf
+  in `fluid`), whose flux is the absolute flux, on every face (v1912
+  zeroes it on the zone faces), and none on a run's first step; this
+  applies to incompressibleFluid, incompressibleVoF and fluid (Euler
+  ddt only there). incompressibleVoF/mixerVessel2DMRF matches to 4e-13.
+- Not matched yet: OpenFOAM 13 evaluates the velocity conditions once at
+  the start of an MRF run, which changes a free stream whose file value
+  differs from its cells (not the tutorials' case); the kEpsilon
+  mixerVessel2DMRF tutorials differ in epsilon at four wall cells
+  (incompressibleFluid 7e-5, fluid 8e-4 after one step); simpleRushtonMRF
+  runs (steady PIMPLE with several correctors is run as SIMPLE) and one
+  velocity component differs at 240 cells next to the stirrer even with
+  single correctors.
+
 ### Mapped patches (OpenFOAM Foundation)
 
 Foundation `mapped`/`mappedWall` patches give `neighbourRegion` and
