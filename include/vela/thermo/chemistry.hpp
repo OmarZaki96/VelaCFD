@@ -146,6 +146,15 @@ struct ChemistrySettings {
     bool reductionLog = false;
     scalar reductionTol = scalar(1e-4);
     std::vector<std::string> initialSet;
+    // tabulation ISAT (clean-room, Pope 1997 / Contino et al. 2011)
+    bool tabulation = false;
+    double isatTolerance = 1e-4;
+    double scaleOther = 1, scaleT = 2500, scaleP = 1e15, scaleDeltaT = 1;
+    std::vector<std::pair<std::string, double>> scaleSpecies;
+    long maxNLeafs = 5000, chPMaxLifeTime = 100, checkEntireTreeInterval = 1, minBalanceThreshold = 30;
+    int maxGrowth = 10, maxNumNewDim = 0;
+    double maxDepthFactor = 2;
+    bool growPoints = true;
 };
 
 // Reads constant/chemistryProperties and combustionProperties; refuses
@@ -164,6 +173,10 @@ ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s
 Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<std::string>& species,
                         const std::vector<ThermoProperties>& thermo);
 
+namespace isat {
+class Table;
+}
+
 // One term of a gathered sum (the warp-per-cell chemistry): + or - s times
 // entry idx of a buffer.
 struct ChemGatherItem {
@@ -175,6 +188,12 @@ struct ChemGatherItem {
 class Chemistry {
 public:
     Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const ChemistrySettings& settings);
+    ~Chemistry();
+    Chemistry(const Chemistry&) = delete;
+    Chemistry& operator=(const Chemistry&) = delete;
+    // TDAC tabulation: the time step is a composition variable when it may
+    // change (v1912: adjustTimeStep or local time stepping).
+    void setVariableTimeStep(bool v) { variableTimeStep_ = v; }
 
     // Integrates the chemistry over deltaT in every cell (OpenFOAM
     // StandardChemistryModel::solve): rho = psi p, T, p and Y from the
@@ -276,6 +295,8 @@ private:
     std::vector<char> active_;
     std::vector<scalar> tabulationResults_;
     label timeSteps_ = 0;
+    std::unique_ptr<isat::Table> table_;
+    bool variableTimeStep_ = false;
 };
 
 }  // namespace vela::thermo
