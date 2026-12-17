@@ -473,6 +473,10 @@ files' `data.format` and `data.class`), holding each processor's file
 without banner and footer, the header on processor 0 only. Refused with
 `-region`/`-allRegions`, over existing processor directories, with
 compressed files or files that not every processor has (clouds).
+codedFixedValue patch fields are decomposed (v2412's `Using dynamicCode
+for ...` line while the field is read, written as type, value, name and the
+code entries) when their library is already compiled in `dynamicCode/`;
+coded Function1s are refused, since decomposePar runs their code.
 The `constraints` dictionary is followed for `preservePatches` (cyclic
 patches), `preserveFaceZones` and `refinementHistory` (no history file):
 the constrained cells are grouped and the groups split by the weighted

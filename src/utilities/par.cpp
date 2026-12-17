@@ -1037,6 +1037,80 @@ void acmiCreationLog2412(const PolyMesh& mesh) {
     }
 }
 
+// The line a dictionary starts on as OpenFOAM counts it
+// (dictionary::startLineNumber: its first entry's, a sub-dictionary's
+// first entry's for a dictionary entry), entries in `skip` left out.
+int dictStartLine(const io::Dictionary& d, const std::set<std::string>& skip = {}) {
+    for (const io::Entry* e : d.entries()) {
+        if (skip.count(e->keyword())) continue;
+        if (e->isDict() && !e->dict().empty()) return dictStartLine(e->dict());
+        return e->line();
+    }
+    return -1;
+}
+
+// codedBase::updateLibrary's report when a processor's Time first loads a
+// coded library: a coded patch field (codedFixedValue, codedMixed; its
+// dictionary without type and value, named <file>/boundaryField/<patch>)
+// or a coded Function1 inside one (the whole sub-dictionary, named
+// .../<patch>/<keyword>; "CodedField" for uniformFixedValue's
+// PatchFunction1, "CodedFunction1" for the flow rates' Function1).
+// proc -1: decomposePar's single Time.
+// (Without a compiled library in <case>/dynamicCode, v2412 compiles it
+// there, reporting wmake's output: refused.)
+void codedPatchLog2412(const io::FieldData& f, const std::string& path, int proc,
+                       std::map<int, std::set<std::string>>& seen, const fs::path& root, const char* tool) {
+    const std::string file = fs::absolute(path).lexically_normal().string();
+    const auto compiled = [&](const std::string& name) {
+        std::error_code ec;
+        const fs::path plat = root / "dynamicCode" / "platforms";
+        if (!fs::is_directory(plat, ec)) return false;
+        for (const auto& pe : fs::directory_iterator(plat, ec)) {
+            if (!fs::is_directory(pe.path() / "lib", ec)) continue;
+            for (const auto& le : fs::directory_iterator(pe.path() / "lib", ec)) {
+                const std::string n = le.path().filename().string();
+                if (n.rfind("lib" + name + "_", 0) == 0 && n.size() > 3 && n.compare(n.size() - 3, 3, ".so") == 0)
+                    return true;
+            }
+        }
+        return false;
+    };
+    for (const io::PatchFieldData& pd : f.patches) {
+        const std::string where = file + "/boundaryField/" + pd.name;
+        if (pd.type == "codedFixedValue" || pd.type == "codedMixed") {
+            std::string name;
+            if (!pd.dict.readIfPresent("name", name)) pd.dict.readIfPresent("redirectType", name);
+            io::Dictionary code = pd.dict;
+            code.remove("type");
+            code.remove("value");
+            if (!seen[proc].insert(name + "\n" + code.toString()).second) continue;
+            if (!compiled(name)) io::refuse(tool, where + ": coded library " + name + " not compiled in dynamicCode/");
+            std::cout << "Using dynamicCode for patch " << pd.name << " on field " << f.name << " at line "
+                      << dictStartLine(pd.dict, {"type", "value"}) << " in \"" << where << "\"\n";
+            continue;
+        }
+        for (const io::Entry* e : pd.dict.entries()) {
+            if (!e->isDict()) continue;
+            std::string type;
+            if (!e->dict().readIfPresent("type", type) || type != "coded") continue;
+            const char* what = nullptr;
+            if (pd.type == "uniformFixedValue" && e->keyword() == "uniformValue") what = "CodedField";
+            if ((pd.type == "flowRateInletVelocity" || pd.type == "flowRateOutletVelocity") &&
+                (e->keyword() == "massFlowRate" || e->keyword() == "volumetricFlowRate"))
+                what = "CodedFunction1";
+            if (!what) io::refuse(tool, where + ": a coded " + e->keyword() + " in " + pd.type);
+            // (decomposePar evaluates them: the user's code runs.)
+            if (proc < 0) io::refuse(tool, where + ": a coded " + e->keyword() + " (decomposePar runs its code)");
+            std::string name;
+            e->dict().readIfPresent("name", name);
+            if (!seen[proc].insert(std::string(what) + name + "\n" + e->dict().toString()).second) continue;
+            if (!compiled(name)) io::refuse(tool, where + ": coded library " + name + " not compiled in dynamicCode/");
+            std::cout << "Using dynamicCode for " << what << " " << name << " at line " << dictStartLine(e->dict())
+                      << " in \"" << where << "/" << e->keyword() << "\"\n";
+        }
+    }
+}
+
 // UList::writeList of a cloud IOField: N{v} for equal items, short lists on
 // one line.
 std::string cloudListText(const std::vector<std::string>& items) {
@@ -2168,6 +2242,8 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         const bool of13 = io::foundationDialect() && !hooks;
         // OpenFOAM v2412's decomposePar (log, options).
         const bool esi24 = !io::foundationDialect() && !hooks && io::esiVersion() >= 2412;
+        // Coded patch field libraries the case's Time has loaded.
+        std::map<int, std::set<std::string>> codedSeen;
         if (of13) {
             if (a.noFields) {
                 std::cout << "Skipping decomposing fields\n\n";
@@ -2790,7 +2866,6 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                            a.region.empty() ? fs::path(t) : fs::path(t) / rdir, opts, tool);
                     }
             }
-            if (esi24) std::cout << "\n";
             setFunction1Time(t == "constant" ? 0.0 : std::stod(t));
             const auto fields = fieldsIn(tdir, true);
             // The fields in the order the decomposer takes them: v1912 as
@@ -2904,6 +2979,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 po.caseDir = a.caseDir;
                 io::FieldData f =
                     io::readField(path, &extras.patches, kind == FieldKind::point ? nullptr : &sizes, nValues, po);
+                if (esi24 && !hooks) codedPatchLog2412(f, path, -1, codedSeen, root, tool);
                 if (internalCls) {
                     // A DimensionedField: its cells' values per processor.
                     if (kind != FieldKind::vol || !of13) io::refuse(tool, path + ": class " + cls);
@@ -3339,6 +3415,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 }
                 continue;
             }
+            // (The blank line after the fields were read: coded patch
+            // fields report while being read.)
+            if (esi24) std::cout << "\n";
             if (esi24) {
                 // Per processor: the field transfer, then decomposeUniform
                 // (copied with -copyUniform or a distributed case, else
@@ -3479,77 +3558,6 @@ int uncollateProcessors(const fs::path& root, const char* tool) {
         }
     }
     return nProcs;
-}
-
-// The line a dictionary starts on as OpenFOAM counts it
-// (dictionary::startLineNumber: its first entry's, a sub-dictionary's
-// first entry's for a dictionary entry), entries in `skip` left out.
-int dictStartLine(const io::Dictionary& d, const std::set<std::string>& skip = {}) {
-    for (const io::Entry* e : d.entries()) {
-        if (skip.count(e->keyword())) continue;
-        if (e->isDict() && !e->dict().empty()) return dictStartLine(e->dict());
-        return e->line();
-    }
-    return -1;
-}
-
-// codedBase::updateLibrary's report when a processor's Time first loads a
-// coded library: a coded patch field (codedFixedValue, codedMixed; its
-// dictionary without type and value, named <file>/boundaryField/<patch>)
-// or a coded Function1 inside one (the whole sub-dictionary, named
-// .../<patch>/<keyword>; "CodedField" for uniformFixedValue's
-// PatchFunction1, "CodedFunction1" for the flow rates' Function1).
-// (Without a compiled library in <case>/dynamicCode, v2412 compiles it
-// there, reporting wmake's output: refused.)
-void codedPatchLog2412(const io::FieldData& f, const std::string& path, int proc,
-                       std::map<int, std::set<std::string>>& seen, const fs::path& root, const char* tool) {
-    const std::string file = fs::absolute(path).lexically_normal().string();
-    const auto compiled = [&](const std::string& name) {
-        std::error_code ec;
-        const fs::path plat = root / "dynamicCode" / "platforms";
-        if (!fs::is_directory(plat, ec)) return false;
-        for (const auto& pe : fs::directory_iterator(plat, ec)) {
-            if (!fs::is_directory(pe.path() / "lib", ec)) continue;
-            for (const auto& le : fs::directory_iterator(pe.path() / "lib", ec)) {
-                const std::string n = le.path().filename().string();
-                if (n.rfind("lib" + name + "_", 0) == 0 && n.size() > 3 && n.compare(n.size() - 3, 3, ".so") == 0)
-                    return true;
-            }
-        }
-        return false;
-    };
-    for (const io::PatchFieldData& pd : f.patches) {
-        const std::string where = file + "/boundaryField/" + pd.name;
-        if (pd.type == "codedFixedValue" || pd.type == "codedMixed") {
-            std::string name;
-            if (!pd.dict.readIfPresent("name", name)) pd.dict.readIfPresent("redirectType", name);
-            io::Dictionary code = pd.dict;
-            code.remove("type");
-            code.remove("value");
-            if (!seen[proc].insert(name + "\n" + code.toString()).second) continue;
-            if (!compiled(name)) io::refuse(tool, where + ": coded library " + name + " not compiled in dynamicCode/");
-            std::cout << "Using dynamicCode for patch " << pd.name << " on field " << f.name << " at line "
-                      << dictStartLine(pd.dict, {"type", "value"}) << " in \"" << where << "\"\n";
-            continue;
-        }
-        for (const io::Entry* e : pd.dict.entries()) {
-            if (!e->isDict()) continue;
-            std::string type;
-            if (!e->dict().readIfPresent("type", type) || type != "coded") continue;
-            const char* what = nullptr;
-            if (pd.type == "uniformFixedValue" && e->keyword() == "uniformValue") what = "CodedField";
-            if ((pd.type == "flowRateInletVelocity" || pd.type == "flowRateOutletVelocity") &&
-                (e->keyword() == "massFlowRate" || e->keyword() == "volumetricFlowRate"))
-                what = "CodedFunction1";
-            if (!what) io::refuse(tool, where + ": a coded " + e->keyword() + " in " + pd.type);
-            std::string name;
-            e->dict().readIfPresent("name", name);
-            if (!seen[proc].insert(std::string(what) + name + "\n" + e->dict().toString()).second) continue;
-            if (!compiled(name)) io::refuse(tool, where + ": coded library " + name + " not compiled in dynamicCode/");
-            std::cout << "Using dynamicCode for " << what << " " << name << " at line " << dictStartLine(e->dict())
-                      << " in \"" << where << "/" << e->keyword() << "\"\n";
-        }
-    }
 }
 
 int runReconstructPar(const std::vector<std::string>& argv) { return runReconstructParWith(argv, nullptr); }

@@ -8,3 +8,4 @@
 - `vela decomposePar -fileHandler collated` on v2412 cases writes `processors<N>/` decomposedBlockData files as v2412 does (iglooWithFridgesDirectionalRefinement identical); `-fileHandler uncollated` is accepted.
 - decomposePar evaluates and writes v2412's atmosphericModels inlet conditions (atmBoundaryLayerInletVelocity/K/Epsilon/Omega; turbineSiting identical).
 - Utilities write csvFile Function1 entries on v2412 cases (chokedNozzle decomposes identical).
+- `vela decomposePar` on v2412 cases decomposes codedFixedValue patch fields (v2412's `Using dynamicCode for ...` line, the written form type, value, name, code entries); the library must already be compiled in `dynamicCode/`. Coded Function1s are refused (decomposePar runs their code).

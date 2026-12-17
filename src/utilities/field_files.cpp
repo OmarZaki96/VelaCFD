@@ -1202,6 +1202,27 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         pd.hasValue = false;
         return;
     }
+    if (t == "codedFixedValue" && !io::foundationDialect() && io::esiVersion() >= 2412) {
+        // codedFixedValue::write: type, value, name, then the code entries
+        // in codedBase::writeCodeDict's order (others dropped).
+        if (!has("value")) io::refuse(tool, where + ": codedFixedValue without a value");
+        io::Dictionary out, rest;
+        out.setText("type", t);
+        out.set("value", d.lookupStream("value"));
+        const auto copy = [&](const std::string& from, const std::string& to) {
+            const io::Entry* e = d.findEntry(from, false, false);
+            if (!e) return;
+            if (e->isDict())
+                rest.set(to, e->dict());
+            else
+                rest.set(to, e->stream());
+        };
+        copy(has("name") ? "name" : "redirectType", "name");
+        for (const char* k : {"codeContext", "codeInclude", "localCode", "code", "codeOptions", "codeLibs"}) copy(k, k);
+        d = std::move(out);
+        pd.trailing = std::move(rest);
+        return;
+    }
     for (const char* r : {"turbulentDFSEMInlet", "turbulentDigitalFilterInlet", "codedFixedValue", "codedMixed"})
         if (t == r) io::refuse(tool, where + ": " + t + " (not decoded yet)");
     if (t == "freestream" && has("freestreamBC")) io::refuse(tool, where + ": freestream with a freestreamBC");

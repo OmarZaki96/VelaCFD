@@ -33,16 +33,37 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/decomposePar2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="cyclic zones region regions collated"
+CASES="cyclic zones region regions collated coded"
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/control" 2.51
+# "coded": "region" with U's front patch a codedFixedValue.
+cp -r "$WORK/cases/region" "$WORK/cases/coded"
+python3 - "$WORK/cases/coded/0/fluid/U" << 'EOF'
+import re, sys
+u = open(sys.argv[1]).read()
+u, n = re.subn(r"    front \{ type fixedValue; value uniform \(1 0 0\); \}\n",
+               "    front\n    {\n        type codedFixedValue;\n        value uniform (1 0 0);\n"
+               "        name frontU;\n        code #{ operator==(vector(1, 0, 0)); #};\n    }\n", u)
+assert n == 1
+open(sys.argv[1], "w").write(u)
+EOF
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     BLOCK=(blockMesh); DECOMPOSE=(decomposePar); FAMESH=(makeFaMesh)
 else
     BLOCK=("$BUILD/vela" blockMesh); DECOMPOSE=("$BUILD/vela" decomposePar); FAMESH=("$BUILD/vela" makeFaMesh)
 fi
+# The coded library compiled (v2412: by a first run, which says so) or,
+# for Vela, there.
+codedLib() {  # args...
+    if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+        "${DECOMPOSE[@]}" "$@" > log.compile 2>&1 && rm -rf processor*
+    else
+        mkdir -p dynamicCode/platforms/linux64GccDPInt32Opt/lib &&
+            : > dynamicCode/platforms/linux64GccDPInt32Opt/lib/libfrontU_0.so
+    fi
+}
 run() {  # case dir
     local args blockArgs=()
     read -r -a args < "$1/args" || true
@@ -57,6 +78,7 @@ run() {  # case dir
         { [ ! -d extra ] || cp -r extra/. constant/polyMesh/; } &&
         { [ ! -f faMesh ] || "${FAMESH[@]}" > log.makeFaMesh 2>&1; } &&
         { [ ! -f post.py ] || python3 post.py; } &&
+        { [ "$(basename "$PWD")" != coded ] || codedLib "${args[@]}"; } &&
         "${DECOMPOSE[@]}" "${args[@]}" > log.decomposePar 2>&1)
 }
 
