@@ -18,6 +18,7 @@
 #include "vela/utilities/set_atm_boundary_layer.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
@@ -324,7 +325,8 @@ int runSetAtmBoundaryLayer(const std::vector<std::string>& argv) {
         const io::FieldData U = readOne(UName, Up, "volVectorField");
         std::vector<io::FieldData> scalars;
         std::vector<int> which;  // 1 k, 2 epsilon
-        for (const auto& [name, w] : {std::pair<std::string, int>{kName, 1}, {epsName, 2}}) {
+        const std::array<std::pair<std::string, int>, 2> kEps = {{{kName, 1}, {epsName, 2}}};
+        for (const auto& [name, w] : kEps) {
             const fs::path p = fileOf(name);
             if (p.empty()) continue;
             scalars.push_back(readOne(name, p, "volScalarField"));

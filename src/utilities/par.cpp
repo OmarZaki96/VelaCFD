@@ -10,6 +10,7 @@
 // face by face, sets and zones keep the members on each processor, and
 // <time>/uniform/ is copied.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -1247,7 +1248,8 @@ void decomposeFaMesh2412(const fs::path& root, const PolyMesh& mesh, const std::
         const int o = faceToProc[static_cast<std::size_t>(eOwn[static_cast<std::size_t>(ge)])];
         const int n = faceToProc[static_cast<std::size_t>(eNbr[static_cast<std::size_t>(ge)])];
         if (o == n) continue;
-        for (const auto& [a, b] : {std::pair<int, int>{o, n}, std::pair<int, int>{n, o}}) {
+        const std::array<std::pair<int, int>, 2> sides = {{{o, n}, {n, o}}};
+        for (const auto& [a, b] : sides) {
             ProcFa& A = pf[static_cast<std::size_t>(a)];
             auto it = std::find(A.nbrProcs.begin(), A.nbrProcs.end(), b);
             if (it == A.nbrProcs.end()) {
