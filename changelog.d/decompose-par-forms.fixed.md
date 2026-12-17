@@ -11,3 +11,4 @@
 - `vela decomposePar` writes the value a `flowRateOutletVelocity` condition without one evaluates (as OpenFOAM's constructor does), writes evaluated values of binary cases correctly (a binary `flowRateInletVelocity` case failed to parse), and refuses a stale `pointLevel`/`cellLevel` shorter than the mesh (OpenFOAM reads past its end).
 - decomposePar writes processor zones in the processor's own cell, face and point order (a face in several zones goes to each), as OpenFOAM does.
 - Utilities write v2412 Function1 entries in the v2412 form (`constant v`, `table` plus a `<key>Coeffs` dictionary) on v2412 cases.
+- decomposePar on v2412 cases keeps thermoTools patch types (coupled temperature, alphat wall functions, ...) generic unless a library that loads thermoTools is in `libs`, as v2412 does (`libs (fieldFunctionObjects)` no longer makes them refused).

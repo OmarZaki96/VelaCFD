@@ -365,6 +365,51 @@ LibraryPatchType libraryPatchType(const std::string& cls, const std::string& typ
                                                       "permeableAlphaPressureInletOutletVelocity"};
         static const std::set<std::string> point2412 = {"uniformFixedValue", "solidBodyMotionDisplacement"};
         if ((cls.rfind("point", 0) == 0 ? point2412 : vol2412).count(type)) return LibraryPatchType::library;
+        // v2412's thermoTools types: constructed only when a library that
+        // is or links thermoTools is loaded; otherwise generic (v1912 had
+        // them in the turbulence libraries that fieldFunctionObjects links).
+        static const std::set<std::string> thermoTools = {"compressible::alphatJayatillekeWallFunction",
+                                                          "compressible::alphatWallFunction",
+                                                          "compressible::thermalBaffle1D",
+                                                          "compressible::turbulentTemperatureCoupledBaffleMixed",
+                                                          "compressible::turbulentTemperatureRadCoupledMixed",
+                                                          "convectiveHeatTransfer",
+                                                          "externalWallHeatFluxTemperature",
+                                                          "fixedIncidentRadiation",
+                                                          "humidityTemperatureCoupledMixed",
+                                                          "lumpedMassWallTemperature",
+                                                          "outletMachNumberPressure",
+                                                          "outletMappedUniformInletHeatAddition",
+                                                          "semiPermeableBaffleMassFraction",
+                                                          "semiPermeableBaffleVelocity",
+                                                          "sorptionWallFunction",
+                                                          "totalFlowRateAdvectiveDiffusive",
+                                                          "wallHeatTransfer"};
+        if (cls.rfind("point", 0) != 0 && thermoTools.count(type)) {
+            static const std::set<std::string> loaders = {"thermoTools",
+                                                          "VoFphaseCompressibleTurbulenceModels",
+                                                          "compressibleTwoPhaseMixtureTurbulenceModels",
+                                                          "faOptions",
+                                                          "helpTypes",
+                                                          "mixing",
+                                                          "pbePhaseModels",
+                                                          "pbeTurbulenceModels",
+                                                          "pdEulerianInterfacialModels",
+                                                          "pdTurbulenceModels",
+                                                          "populationBalance",
+                                                          "quadratureApproximation",
+                                                          "regionCoupling",
+                                                          "thermalBaffleModels"};
+            bool loaded = false;
+            for (std::string lib : libs) {
+                if (lib.rfind("lib", 0) == 0) lib = lib.substr(3);
+                if (lib.size() > 3 && lib.compare(lib.size() - 3, 3, ".so") == 0) lib.resize(lib.size() - 3);
+                loaded = loaded || loaders.count(lib) > 0;
+            }
+            if (loaded) return LibraryPatchType::library;
+            const LibraryPatchType r = libraryPatchType(cls, "vela-no-such-type", libs);
+            return r == LibraryPatchType::unknown ? r : LibraryPatchType::generic;
+        }
         // atmosphericModels: its own types, and the turbulence libraries it
         // links; any other type it may bring (thermo, radiation) is unknown.
         const bool atm = std::any_of(libs.begin(), libs.end(), [](const std::string& l) {

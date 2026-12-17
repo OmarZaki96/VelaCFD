@@ -298,7 +298,10 @@ open(p, "w").write(s)
 
 
 def regions_case(d):
-    write(os.path.join(d, "system/controlDict"), control("ascii", 12, False))
+    # (fieldFunctionObjects does not bring v2412's thermoTools types: the
+    # coupled temperature stays a generic patch field.)
+    write(os.path.join(d, "system/controlDict"),
+          control("ascii", 12, False) + "\nlibs (fieldFunctionObjects);\n")
     for r, decomp in (("fluid", REGIONS_FLUID_DECOMP), ("solid", REGIONS_SOLID_DECOMP)):
         write(os.path.join(d, "system", r, "decomposeParDict"), header("decomposeParDict") + decomp)
         write(os.path.join(d, "system", r, "blockMeshDict"), block_mesh(X1))
