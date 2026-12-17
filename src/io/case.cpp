@@ -246,6 +246,14 @@ void setFoundationDialect(bool on) {
     setFoundationGeometry(on);
 }
 bool foundationDialect() { return foundationFlag(); }
+namespace {
+bool& v2412Flag() {
+    static bool on = false;
+    return on;
+}
+}  // namespace
+void setV2412Dialect(bool on) { v2412Flag() = on; }
+bool v2412Dialect() { return v2412Flag(); }
 bool foundationCompressibleForms() {
     static const bool v1912 = std::getenv("VELA_V1912_FORMS") != nullptr;
     return foundationFlag() && !v1912;
