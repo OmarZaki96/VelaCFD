@@ -1708,6 +1708,198 @@ void decomposeFaMesh2412(const fs::path& root, const PolyMesh& mesh, const std::
     }
 }
 
+// v2412 reconstructPar's finite-area fields (faFieldReconstructor), area
+// fields named in processor0's <t>/finite-area: the internal values put in
+// place by each processor's faceProcAddressing, each original patch's
+// values by its edgeProcAddressing (the patch field's type and entries from
+// the first processor), empty patches empty. Returns false when there are
+// no area fields. Edge fields are refused.
+bool reconstructFa2412(const fs::path& root, int nProcs, const std::string& t, const io::WriteOptions& opts,
+                       const char* tool) {
+    std::error_code ec;
+    const fs::path fdir0 = root / "processor0" / t / "finite-area";
+    std::vector<std::pair<std::string, std::string>> fields;  // name, class
+    if (fs::is_directory(fdir0, ec))
+        for (const auto& e : fs::directory_iterator(fdir0, ec)) {
+            if (!e.is_regular_file(ec)) continue;
+            const std::string n = e.path().filename().string();
+            if (n.size() > 3 && n.compare(n.size() - 3, 3, ".gz") == 0)
+                io::refuse(tool, e.path().string() + ": compressed finite-area fields");
+            const std::string cls = fieldClass(e.path().string());
+            if (cls.rfind("edge", 0) == 0 && io::fieldComponents(cls))
+                io::refuse(tool, e.path().string() + ": finite-area edge fields (" + cls + ")");
+            if (cls.rfind("area", 0) == 0 && io::fieldComponents(cls)) fields.emplace_back(n, cls);
+        }
+    if (fields.empty()) return false;
+    std::cout << "Reconstructing FA fields\n\n";
+    const fs::path gDir = root / "constant" / "finite-area" / "faMesh";
+    const std::size_t nF = fa::readFaceLabels((gDir / "faceLabels").string()).size();
+    const std::vector<fa::FaPatch> gPatches = fa::readFaBoundary((gDir / "faBoundary").string());
+    struct ProcFaR {
+        std::vector<fa::FaPatch> patches;
+        std::vector<label> faceAddr, edgeAddr, bAddr;
+        std::vector<io::PatchInfo> infos;
+        std::vector<label> sizes;
+        label nInternal = 0;
+    };
+    std::vector<ProcFaR> P(static_cast<std::size_t>(nProcs));
+    label nEdges = 0;
+    for (int p = 0; p < nProcs; ++p) {
+        ProcFaR& R = P[static_cast<std::size_t>(p)];
+        const fs::path d = root / ("processor" + std::to_string(p)) / "constant" / "finite-area" / "faMesh";
+        R.patches = fa::readFaBoundary((d / "faBoundary").string());
+        R.faceAddr = io::readSetLabels((d / "faceProcAddressing").string());
+        R.edgeAddr = io::readSetLabels((d / "edgeProcAddressing").string());
+        R.bAddr = io::readSetLabels((d / "boundaryProcAddressing").string());
+        if (R.bAddr.size() != R.patches.size())
+            throw std::runtime_error(d.string() + ": boundaryProcAddressing size differs from faBoundary");
+        label nb = 0;
+        for (const fa::FaPatch& fp : R.patches) {
+            io::PatchInfo pi;
+            pi.name = fp.name;
+            pi.type = fp.type;
+            if (fp.type != "patch") pi.groups.push_back(fp.type);
+            R.infos.push_back(std::move(pi));
+            R.sizes.push_back(fp.type == "empty" ? 0 : fp.size());
+            nb += fp.size();
+        }
+        R.nInternal = static_cast<label>(R.edgeAddr.size()) - nb;
+        for (label e : R.edgeAddr) nEdges = std::max(nEdges, e + 1);
+    }
+    std::vector<label> gStart(gPatches.size(), 0);
+    label gb = 0;
+    for (const fa::FaPatch& gp : gPatches) gb += gp.size();
+    for (std::size_t q = 0; q < gPatches.size(); ++q)
+        gStart[q] = q == 0 ? nEdges - gb : gStart[q - 1] + gPatches[q - 1].size();
+    for (const fa::FaPatch& gp : gPatches)
+        if (gp.type != "patch" && gp.type != "empty" && gp.type != "symmetry")
+            io::refuse(tool, "finite-area patch " + gp.name + " of type " + gp.type);
+    // Field order: area scalar, vector, sphericalTensor, symmTensor, tensor;
+    // names sorted.
+    const std::vector<std::string> order = {"areaScalarField", "areaVectorField", "areaSphericalTensorField",
+                                            "areaSymmTensorField", "areaTensorField"};
+    const fs::path out = root / t / "finite-area";
+    fs::create_directories(out, ec);
+    for (const std::string& cls : order) {
+        std::vector<std::string> names;
+        for (const auto& [n, c] : fields)
+            if (c == cls) names.push_back(n);
+        if (names.empty()) continue;
+        std::sort(names.begin(), names.end());
+        std::cout << "    Reconstructing " << cls << "s\n\n";
+        for (const std::string& name : names) {
+            std::cout << "        " << name << "\n";
+            io::FieldData o;
+            std::vector<double> internal;
+            std::vector<std::vector<double>> value(gPatches.size()), inletValue(gPatches.size());
+            std::vector<int> firstProc(gPatches.size(), -1);
+            std::vector<io::PatchFieldData> first(gPatches.size());
+            int nc = 1;
+            for (int p = 0; p < nProcs; ++p) {
+                const ProcFaR& R = P[static_cast<std::size_t>(p)];
+                const std::string path = (root / ("processor" + std::to_string(p)) / t / "finite-area" / name).string();
+                io::FieldData f = io::readField(path, &R.infos, &R.sizes, static_cast<long long>(R.faceAddr.size()));
+                nc = f.nComponents;
+                if (p == 0) {
+                    o.name = f.name;
+                    o.className = f.className;
+                    o.nComponents = nc;
+                    o.dimensions = f.dimensions;
+                    internal.assign(nF * static_cast<std::size_t>(nc), 0.0);
+                    for (std::size_t q = 0; q < gPatches.size(); ++q) {
+                        value[q].assign(static_cast<std::size_t>(gPatches[q].size() * nc), 0.0);
+                        inletValue[q] = value[q];
+                    }
+                }
+                const std::vector<double> iv = f.internalValues(R.faceAddr.size());
+                for (std::size_t i = 0; i < R.faceAddr.size(); ++i)
+                    for (int k = 0; k < nc; ++k)
+                        internal[static_cast<std::size_t>(R.faceAddr[i] * nc + k)] = iv[i * nc + k];
+                label start = R.nInternal;
+                for (std::size_t q = 0; q < R.patches.size(); ++q) {
+                    const label n = R.patches[q].size();
+                    const label gq = R.bAddr[q];
+                    const io::PatchFieldData& pd = f.patches[q];
+                    const std::string where = path + ": patch " + pd.name;
+                    if (gq < 0) {
+                        const label firstBoundary = gStart.empty() ? nEdges : gStart[0];
+                        for (label i = 0; i < n; ++i)
+                            if (R.edgeAddr[static_cast<std::size_t>(start + i)] >= firstBoundary)
+                                io::refuse(tool, where + ": a processor edge on an original patch");
+                        start += n;
+                        continue;
+                    }
+                    const auto ugq = static_cast<std::size_t>(gq);
+                    const std::string& ty = pd.type;
+                    if (pd.dict.found("patchType")) io::refuse(tool, where + ": patchType");
+                    const bool constraint = gPatches[ugq].type != "patch";
+                    if (constraint ? ty != gPatches[ugq].type
+                                   : !(ty == "fixedValue" || ty == "calculated" || ty == "zeroGradient" ||
+                                       ty == "slip" || ty == "inletOutlet"))
+                        io::refuse(tool, where + ": finite-area patch field type " + ty);
+                    if (firstProc[ugq] < 0) {
+                        firstProc[ugq] = p;
+                        first[ugq] = pd;
+                    } else if (ty != first[ugq].type) {
+                        io::refuse(tool, where + ": patch field type differs between processors");
+                    }
+                    const bool hasV = ty == "fixedValue" || ty == "calculated" || ty == "inletOutlet";
+                    if (hasV && !pd.hasValue) io::refuse(tool, where + ": " + ty + " without a value");
+                    const auto un = static_cast<std::size_t>(ty == "empty" ? 0 : n);
+                    const std::vector<double> v = hasV ? f.patchValues(q, un) : std::vector<double>();
+                    const std::vector<double> inl =
+                        ty == "inletOutlet" ? io::readPatchEntry(pd.dict, "inletValue", nc, un) : std::vector<double>();
+                    for (std::size_t i = 0; i < un; ++i) {
+                        const label li = R.edgeAddr[static_cast<std::size_t>(start) + i] - gStart[ugq];
+                        if (li < 0 || li >= gPatches[ugq].size())
+                            throw std::runtime_error(where + ": edge outside its original patch");
+                        for (int k = 0; k < nc; ++k) {
+                            const auto at = static_cast<std::size_t>(li * nc + k);
+                            if (!v.empty()) value[ugq][at] = v[i * static_cast<std::size_t>(nc) + k];
+                            if (!inl.empty()) inletValue[ugq][at] = inl[i * static_cast<std::size_t>(nc) + k];
+                        }
+                    }
+                    start += n;
+                }
+            }
+            o.internalUniform = false;
+            o.internal = internal;
+            const char* lt = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
+            if (o.className.find("SphericalTensor") != std::string::npos) lt = "sphericalTensor";
+            for (std::size_t q = 0; q < gPatches.size(); ++q) {
+                io::PatchFieldData pd;
+                pd.name = gPatches[q].name;
+                pd.valueUniform = false;
+                if (firstProc[q] < 0) {
+                    if (gPatches[q].type != "empty")
+                        io::refuse(tool, "finite-area patch " + gPatches[q].name + " on no processor");
+                    pd.type = "empty";
+                    pd.dict.setText("type", "empty");
+                    o.patches.push_back(std::move(pd));
+                    continue;
+                }
+                const io::PatchFieldData& src = first[q];
+                pd.type = src.type;
+                pd.dict.setText("type", src.type);
+                if (src.type == "inletOutlet") {
+                    std::string phi = "phi";
+                    src.dict.readIfPresent("phi", phi);
+                    if (phi != "phi") pd.dict.setText("phi", phi);
+                    pd.dict.setText("inletValue", dictFieldText(inletValue[q], nc, lt, opts));
+                }
+                if (src.type == "fixedValue" || src.type == "calculated" || src.type == "inletOutlet") {
+                    pd.hasValue = true;
+                    pd.value = value[q];
+                }
+                o.patches.push_back(std::move(pd));
+            }
+            io::writeField((out / name).string(), o, t + "/finite-area", opts);
+        }
+        std::cout << "\n";
+    }
+    return true;
+}
+
 int decomposeAllRegions(const std::vector<std::string>& argv, const Args& a) {
     if (a.copyZero || a.cellProc) io::refuse("decomposePar", "-allRegions with -copyZero or -cellProc");
     if (!io::foundationDialect()) return decomposeAllRegions2412(argv);
@@ -3703,12 +3895,10 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                             }
                 }
                 if (esiClouds.size() > 1) io::refuse(tool, "more than one lagrangian cloud at time " + t);
-                if (fs::is_directory(pt / "finite-area", ec) && !fieldsIn(pt / "finite-area", true).empty())
-                    io::refuse(tool, "finite-area fields at time " + t);
-                if (fs::is_directory(pt / "finite-area", ec))
+                if (!rdir.empty() && fs::is_directory(pt / "finite-area", ec))
                     for (const auto& e : fs::directory_iterator(pt / "finite-area", ec))
                         if (e.is_regular_file(ec) && !fieldClass(e.path().string()).empty())
-                            io::refuse(tool, "finite-area fields at time " + t);
+                            io::refuse(tool, "finite-area fields of a region at time " + t);
                 // Class by class (Internal, vol, surface; then point), names sorted.
                 std::map<std::string, std::string> all(procFields.begin(), procFields.end());
                 for (const auto& e : fs::directory_iterator(pt, ec)) {
@@ -4092,7 +4282,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                                              (fs::path(t) / rdir / "lagrangian" / c).generic_string(), opts, tool);
                 }
                 if (!a.noLagrangian && !cloudDone) std::cout << "No lagrangian fields\n\n";
-                std::cout << "No FA fields\n\n";
+                if (!rdir.empty() || !reconstructFa2412(root, nProcs, t, opts, tool)) std::cout << "No FA fields\n\n";
                 // (The first region of a multi-region case also copies the
                 // time's own uniform directory.)
                 if ((a.regionOption || a.rootUniform) && fs::is_directory(p0 / t / "uniform", ec))

@@ -5,8 +5,8 @@
 # `vela reconstructPar` on OpenFOAM v2412 cases against the log and the
 # reconstructed time directory v2412's reconstructPar wrote, stored gzipped
 # in tests/utilities/data/reconstructPar2412 (CI has no v2412). The cases
-# are make_decompose_par2412_cases.py's "cyclic" (with its cloud, without
-# its finite-area mesh), "region" (-region fluid, a uniform/ directory) and
+# are make_decompose_par2412_cases.py's "cyclic" (with its cloud and its
+# finite-area mesh and fields), "region" (-region fluid, a uniform/ directory) and
 # "regions" (-allRegions over fluid and solid, uniform/ in both places):
 # meshed and decomposed (vela, or v2412 for the reference), each
 # processor's 0/ copied to 0.25/ (one value per processor changed), then
@@ -38,9 +38,10 @@ mkdir -p "$WORK/control"
 cp -r "$WORK/cases/cyclic" "$WORK/control/cyclic"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    BLOCK=(blockMesh); DECOMPOSE=(decomposePar); RECONSTRUCT=(reconstructPar)
+    BLOCK=(blockMesh); DECOMPOSE=(decomposePar); RECONSTRUCT=(reconstructPar); FAMESH=(makeFaMesh)
 else
     BLOCK=("$BUILD/vela" blockMesh); DECOMPOSE=("$BUILD/vela" decomposePar); RECONSTRUCT=("$BUILD/vela" reconstructPar)
+    FAMESH=("$BUILD/vela" makeFaMesh)
 fi
 
 # Each processor's 0/ as 0.25/, its first internal value of p (the
@@ -73,7 +74,6 @@ run() {  # case dir, extra shift
     [ -f "$1/blockRegions" ] && read -r -a regions < "$1/blockRegions"
     recArgs=("${blockArgs[@]}")
     [ ${#regions[@]} -gt 0 ] && recArgs=(-allRegions)
-    rm -f "$1/faMesh"
     # (reconstructPar builds an fvMesh: it reads fvSchemes and fvSolution.)
     local d
     for d in "$1/system" "$1/system/fluid" "$1/system/solid"; do
@@ -89,6 +89,7 @@ run() {  # case dir, extra shift
     else
         "${BLOCK[@]}" "${blockArgs[@]}" > log.blockMesh 2>&1
     fi && { [ ! -f post.py ] || python3 post.py; } &&
+        { [ ! -f faMesh ] || "${FAMESH[@]}" > log.makeFaMesh 2>&1; } &&
         "${DECOMPOSE[@]}" "${args[@]}" > log.decomposePar 2>&1) || return 1
     later "$1" "$2"
     (cd "$1" && "${RECONSTRUCT[@]}" -time 0.25 "${recArgs[@]}" > log.reconstructPar 2>&1)
