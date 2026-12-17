@@ -1,0 +1,1 @@
+- OpenFOAM 13 `film` module: the film energy equation (`solver film;`) and `film` regions coupled to `solid` regions in `foamMultiRun` cases (`mappedFilmWall`, `coupledTemperature`, OpenFOAM 13 stage order and time-step control); validated against OpenFOAM 13 to 2e-13 (gate `foundationFilmPanel`).
