@@ -440,10 +440,99 @@ void AdjointOptimisationSolver::aggregateSensitivities() {
     activateAdjoint(active);
 }
 
+namespace {
+
+// v1912 sensitivity type of a v2412 (parameterisation, sensitivity) pair.
+std::string v1912SensitivityType(const std::string& shapeType, const std::string& sensType) {
+    if (sensType == "surfacePoints" || sensType == "surface") return sensType;
+    if (sensType == "shapeESI" || sensType == "shapeFI") {
+        const bool fi = sensType == "shapeFI";
+        if (shapeType == "volumetricBSplines") return fi ? "volumetricBSplinesFI" : "volumetricBSplines";
+        if (shapeType == "Bezier") return fi ? "BezierFI" : "Bezier";
+        io::refuse("designVariables shapeType " + shapeType,
+                   "optimisationDict: shapeType " + shapeType + " (volumetricBSplines and Bezier are supported)");
+    }
+    io::refuse("sensitivityType " + sensType,
+               "optimisationDict: sensitivityType " + sensType +
+                   " (surfacePoints, surface, shapeESI, shapeFI and multiple are supported)");
+    return {};
+}
+
+// One v2412 sensitivity dictionary (sensitivityType + options) as a v1912
+// one (type + options).
+io::Dictionary v1912SensitivityDict(const io::Dictionary& src, const std::string& shapeType) {
+    io::Dictionary out(src);
+    const std::string st = src.get<std::string>("sensitivityType");
+    out.remove("sensitivityType");
+    out.setText("type", v1912SensitivityType(shapeType, st));
+    return out;
+}
+
+}  // namespace
+
+// OpenFOAM v2412 moved the sensitivities into optimisation/designVariables
+// (sensitivityType, with the parameterisation as `type shape; shapeType
+// <morpher>`). Rewrite such a dictionary into the v1912 layout this solver
+// reads (optimisation/sensitivities, optimisation/optimisationType). Returns
+// whether the dictionary had the v2412 layout.
+void AdjointOptimisationSolver::detectV2412Layout(const std::string& caseDir) {
+    try {
+        io::ParseOptions po;
+        po.caseDir = caseDir;
+        const io::Dictionary d = io::readDictionary(caseDir + "/system/optimisationDict", po);
+        const io::Dictionary* opt = d.findDict("optimisation");
+        if (opt && opt->findDict("designVariables") && !opt->findDict("sensitivities")) io::setV2412Dialect(true);
+    } catch (const std::exception&) {
+        // A missing or unreadable dictionary is reported by the solver.
+    }
+}
+
+bool AdjointOptimisationSolver::translateV2412OptimisationDict(io::Dictionary& d) {
+    io::Dictionary* opt = d.findDict("optimisation");
+    if (!opt) return false;
+    const io::Dictionary* dvp = opt->findDict("designVariables");
+    if (!dvp || opt->findDict("sensitivities")) return false;
+    const io::Dictionary dv(*dvp);
+    std::string shapeType;
+    if (const io::Entry* t = dv.findEntry("type")) {
+        (void)t;
+        const std::string type = dv.get<std::string>("type");
+        if (type != "shape")
+            io::refuse("designVariables type " + type,
+                       "optimisationDict: designVariables type " + type + " (only shape)");
+        shapeType = dv.get<std::string>("shapeType");
+    }
+    io::Dictionary sens;
+    const std::string st = dv.get<std::string>("sensitivityType");
+    if (st == "multiple") {
+        sens.setText("type", "multiple");
+        if (const io::Entry* p = dv.findEntry("patches")) sens.set("patches", p->stream());
+        io::Dictionary types;
+        for (const std::string& k : dv.get<std::vector<std::string>>("sensitivityTypes"))
+            types.set(k, v1912SensitivityDict(dv.subDict(k), shapeType));
+        sens.set("sensTypes", std::move(types));
+    } else {
+        sens = v1912SensitivityDict(dv, shapeType);
+        for (const char* k : {"shapeType", "maxInitChange"}) sens.remove(k);
+    }
+    // The rest of the case follows v2412 too (e.g. its wall distance).
+    io::setV2412Dialect(true);
+    opt->remove("designVariables");
+    opt->set("sensitivities", std::move(sens));
+    if (!shapeType.empty() && d.get<std::string>("optimisationManager") == "steadyOptimisation") {
+        io::Dictionary ot;
+        ot.setText("type", "shapeOptimisation");
+        if (const io::Entry* m = dv.findEntry("maxInitChange")) ot.set("maxInitChange", m->stream());
+        opt->set("optimisationType", std::move(ot));
+    }
+    return true;
+}
+
 void AdjointOptimisationSolver::readOptimisationDict() {
     io::ParseOptions po;
     po.caseDir = case_.dir();
     optDict_ = io::readDictionary(case_.dir() + "/system/optimisationDict", po);
+    v2412Layout_ = translateV2412OptimisationDict(optDict_);
     io::notices().watch(optDict_, "system/optimisationDict", {});
     const io::Dictionary& d = optDict_;
     const std::string manager = d.get<std::string>("optimisationManager");
@@ -3043,6 +3132,41 @@ void AdjointOptimisationSolver::computeSensitivities() {
             ft.boundary().data()[b] = transpose(total);
         }
     }
+    if (v2412Layout_) {
+        // v2412 (incompressibleAdjointSolver::accumulateGradDxDbMultiplier):
+        // term 4 is grad(Ua & stress) - (grad(Ua) & stress) in every cell,
+        // stress = nuEff*twoSymm(grad(U)) with the wall-corrected grad(U),
+        // and the flow term has zeroGradient patches.
+        fv::volVectorField w2(ctx, "(Ua&stress)", Vec3{}, "calculated");
+        mem::synchronize();
+        for (label c = 0; c < nc; ++c)
+            w2.internal().data()[c] = dot(Uai[c], nui[c] * (gUi[c] + transpose(gUi[c])));
+        for (label pi = 0; pi < static_cast<label>(patches.size()); ++pi) {
+            if (!activePatch(pi)) continue;
+            for (label i = 0; i < patches[pi].size; ++i) {
+                const label b = patches[pi].start + i - nIF;
+                w2.boundary().data()[b] = dot(Uab[b], nub[b] * (gUb[b] + transpose(gUb[b])));
+            }
+        }
+        w2.updateGhosts();
+        auto gW2 = fv::fvc::grad(w2, schemes_.grad("grad(" + w2.name() + ")"));
+        mem::synchronize();
+        for (label c = 0; c < nc; ++c) {
+            auto [t, t5] = flow(gUi[c], gUai[c], Ui[c], Uai[c], gpi[c], nui[c], pai[c], lim[c]);
+            const Tensor stress = nui[c] * (gUi[c] + transpose(gUi[c]));
+            const Tensor term4 = gW2.internal().data()[c] - innerTT(gUai[c], stress);
+            Tensor total = t + term4 + t5;
+            if (sa_) total = total + transpose(turbTerm[c]);
+            ft.internal().data()[c] = transpose(total);
+        }
+        for (label pi = 0; pi < static_cast<label>(patches.size()); ++pi) {
+            if (!activePatch(pi)) continue;
+            for (label i = 0; i < patches[pi].size; ++i) {
+                const label f = patches[pi].start + i;
+                ft.boundary().data()[f - nIF] = ft.internal().data()[m.owner[f]];
+            }
+        }
+    }
     ft.updateGhosts();
 
     // The initial ma and da: every sensitivity type solves them afresh.
@@ -3089,11 +3213,50 @@ void AdjointOptimisationSolver::computeSensitivities() {
         }
         if (sp.includeMeshMovement) {
             resetMa();
-            auto divFt = fv::fvc::div(ft);
-            mem::synchronize();
             Array<Vec3> source(nc);
-            for (label c = 0; c < nc; ++c) source.data()[c] = -divFt.internal().data()[c];
-            if (sp.includeDistance) {
+            if (v2412Layout_ && sp.includeDistance) {
+                // v2412 adds the adjoint eikonal FI term to gradDxDbMult
+                // itself (zeroGradient patches), so the face multipliers
+                // see it too.
+                const std::vector<Tensor> e = eikonalFISensitivityTerm();
+                mem::synchronize();
+                for (label c = 0; c < nc; ++c) ft.internal().data()[c] = ft.internal().data()[c] + transpose(e[c]);
+                for (label pi = 0; pi < static_cast<label>(patches.size()); ++pi) {
+                    if (!activePatch(pi)) continue;
+                    for (label i = 0; i < patches[pi].size; ++i) {
+                        const label f = patches[pi].start + i;
+                        ft.boundary().data()[f - nIF] = ft.internal().data()[m.owner[f]];
+                    }
+                }
+                ft.updateGhosts();
+            }
+            if (v2412Layout_) {
+                // v2412: -div(Sf & reverseLinear(gradDxDbMult)).
+                mem::synchronize();
+                std::vector<Vec3> acc(static_cast<std::size_t>(nc), Vec3{});
+                const Tensor* fi = ft.internal().data();
+                const Tensor* fb = ft.boundary().data();
+                for (label f = 0; f < nIF; ++f) {
+                    const scalar w = m.weights[f];
+                    const Tensor tf = (1 - w) * fi[m.owner[f]] + w * fi[m.neighbour[f]];
+                    const Vec3 flux = dot(m.Sf[f], tf);
+                    acc[static_cast<std::size_t>(m.owner[f])] += flux;
+                    acc[static_cast<std::size_t>(m.neighbour[f])] -= flux;
+                }
+                for (label pi = 0; pi < static_cast<label>(patches.size()); ++pi) {
+                    if (!activePatch(pi)) continue;
+                    for (label i = 0; i < patches[pi].size; ++i) {
+                        const label f = patches[pi].start + i;
+                        acc[static_cast<std::size_t>(m.owner[f])] += dot(m.Sf[f], fb[f - nIF]);
+                    }
+                }
+                for (label c = 0; c < nc; ++c) source.data()[c] = -acc[static_cast<std::size_t>(c)] / m.V[c];
+            } else {
+                auto divFt = fv::fvc::div(ft);
+                mem::synchronize();
+                for (label c = 0; c < nc; ++c) source.data()[c] = -divFt.internal().data()[c];
+            }
+            if (sp.includeDistance && !v2412Layout_) {
                 // source -= div(adjointEikonalSolver::getFISensitivityTerm().T()).
                 const std::vector<Tensor> e = eikonalFISensitivityTerm();
                 fv::volTensorField eT(ctx, "distanceSensFI.T()", Tensor{}, "calculated");
@@ -3600,6 +3763,108 @@ void AdjointOptimisationSolver::computeSensitivities() {
     std::vector<std::pair<std::string, std::string>> laterFiles;
     for (const SensitivitySpec& sp : sensSpecs_) {
         if (multipleSens_) log_ << "Computing sensitivities " << sp.name << "\n";
+        if (sp.type == "surfacePoints" && v2412Layout_) {
+            // v2412 sensitivitySurfacePoints (an E-SI form): face multipliers
+            // -snGrad(ma)|Sf| + Sf & gradDxDbMult (zeroGradient patches) and
+            // the objectives' direct terms on every non-coupled,
+            // non-empty, non-symmetry patch, taken to the points through
+            // d(Cf)/dx (d(Sf)/dx for the objectives' area terms).
+            SensitivitySpec spa = sp;
+            spa.includeSurfaceArea = true;
+            (void)surfaceFaceSens(spa);  // solves the adjoint mesh movement
+            mem::synchronize();
+            const PolyMesh& pm = *polyMesh_;
+            const label np = pm.nPoints();
+            const auto symmetryType = [](const std::string& t) { return t == "symmetry" || t == "symmetryPlane"; };
+            std::vector<char> extended(patches.size(), 0);
+            for (label pi = 0; pi < static_cast<label>(patches.size()); ++pi) {
+                const std::string& t = patches[pi].type;
+                extended[pi] = t != "empty" && !symmetryType(t) && t != "cyclic" && t != "cyclicAMI" &&
+                               t != "processor" && t != "processorCyclic" && t != "cyclicSlip" &&
+                               t != "cyclicPeriodicAMI" && t != "cyclicACMI" && t != "wedge";
+            }
+            // Symmetry points: point normal of the symmetry patch (area
+            // weighted face normals, as PrimitivePatch::pointNormals).
+            std::vector<char> symm(static_cast<std::size_t>(np), 0);
+            std::vector<Vec3> symmN(static_cast<std::size_t>(np), Vec3{});
+            for (label pi = 0; pi < static_cast<label>(patches.size()); ++pi) {
+                if (!symmetryType(patches[pi].type)) continue;
+                std::vector<Vec3> acc(static_cast<std::size_t>(np), Vec3{});
+                std::vector<label> pts;
+                for (label i = 0; i < patches[pi].size; ++i) {
+                    const label f = patches[pi].start + i;
+                    const label* fv = pm.face(f);
+                    for (label k = 0; k < pm.faceSize(f); ++k) {
+                        if (!symm[fv[k]]) pts.push_back(fv[k]);
+                        symm[fv[k]] = 1;
+                        acc[fv[k]] += unitNormal(m, f);
+                    }
+                }
+                for (label p : pts) symmN[p] = acc[p] / (mag(acc[p]) + vSmall);
+            }
+            const Tensor I{1, 0, 0, 0, 1, 0, 0, 0, 1};
+            std::vector<Vec3> pointSens(static_cast<std::size_t>(np), Vec3{}),
+                pointNormals(static_cast<std::size_t>(np), Vec3{});
+            std::vector<scalar> pointMagSf(static_cast<std::size_t>(np), 0);
+            for (label pi = 0; pi < static_cast<label>(patches.size()); ++pi) {
+                if (!extended[pi]) continue;
+                for (label i = 0; i < patches[pi].size; ++i) {
+                    const label f = patches[pi].start + i, b = f - nIF, c = m.owner[f];
+                    Vec3 fs = dot(m.Sf[f], ft.boundary().data()[b]);
+                    if (sp.includeMeshMovement)
+                        fs += -(ma_->boundary().data()[b] - ma_->internal().data()[c]) * m.deltaCoeffs[f] *
+                              m.magSf[f];
+                    Vec3 dS{};
+                    for (const Objective& o : objectives_) {
+                        if (!o.dxdbDirectMult.empty()) fs += o.weight * o.dxdbDirectMult[b] * m.magSf[f];
+                        if (!o.dSdbMult.empty()) dS += o.weight * o.dSdbMult[b];
+                    }
+                    const label* fv = pm.face(f);
+                    const label n = pm.faceSize(f);
+                    std::vector<Vec3> pts(n);
+                    for (label k = 0; k < n; ++k) pts[k] = pm.points[fv[k]];
+                    const Vec3 nf = unitNormal(m, f);
+                    for (label k = 0; k < n; ++k) {
+                        Tensor dCf, dSf, dnf;
+                        pointDerivatives(pts, static_cast<std::size_t>(k), dCf, dSf, dnf);
+                        if (symm[fv[k]]) {
+                            const Vec3 sn = symmN[fv[k]];
+                            const Tensor R = I - 2 * outer(sn, sn);
+                            dCf = dCf + innerTT(innerTT(R, dCf), transpose(R));
+                            dSf = dSf + innerTT(innerTT(R, dSf), transpose(R));
+                        }
+                        pointSens[fv[k]] += dot(fs, dCf) + dot(dS, dSf);
+                        pointNormals[fv[k]] += nf;
+                        pointMagSf[fv[k]] += m.magSf[f];
+                    }
+                }
+            }
+            std::vector<char> onPatch(static_cast<std::size_t>(np), 0);
+            for (label pi : sp.patches)
+                for (label i = 0; i < patches[pi].size; ++i) {
+                    const label f = patches[pi].start + i;
+                    const label* fv = pm.face(f);
+                    for (label k = 0; k < pm.faceSize(f); ++k) onPatch[fv[k]] = 1;
+                }
+            pointSensNormal_.assign(np, 0);
+            if (writeAllSurfaceFiles_) {
+                pointSensVec_.assign(np, Vec3{});
+                pointSensNormalVec_.assign(np, Vec3{});
+            }
+            for (label pt = 0; pt < np; ++pt) {
+                if (!onPatch[pt]) continue;
+                const Vec3 n = pointNormals[pt] / (mag(pointNormals[pt]) + vSmall);
+                Vec3 sv = pointSens[pt];
+                if (!sp.includeSurfaceArea) sv = sv / pointMagSf[pt];
+                pointSensNormal_[pt] = dot(sv, n);
+                if (writeAllSurfaceFiles_) {
+                    pointSensVec_[pt] = sv;
+                    pointSensNormalVec_[pt] = pointSensNormal_[pt] * n;
+                }
+            }
+            pointSensSuffix_ = adjointName_ + (sp.includeMeshMovement ? "ESI" : "SI");
+            continue;
+        }
         if (sp.type == "surfacePoints") {
             SensitivitySpec spa = sp;
             spa.includeSurfaceArea = true;
@@ -3720,7 +3985,24 @@ void AdjointOptimisationSolver::computeSensitivities() {
     // ma and the point sensitivities go into the final time directory (in
     // an optimisation, the cycle's write time).
     if (!steadyOpt_) time_->forceWrite();
-    if (time_->writeTime()) writeAll();
+    if (time_->writeTime()) {
+        // v2412 writes da with the time's fields, before the sensitivities
+        // solve it (the solved da is written only in debug mode).
+        std::vector<scalar> daSolved;
+        if (v2412Layout_ && da_ && !daInit.empty()) {
+            mem::synchronize();
+            daSolved.assign(da_->internal().data(), da_->internal().data() + nc);
+            daSolved.insert(daSolved.end(), da_->boundary().data(), da_->boundary().data() + nb);
+            std::copy(daInit.begin(), daInit.begin() + nc, da_->internal().data());
+            std::copy(daInit.begin() + nc, daInit.end(), da_->boundary().data());
+        }
+        writeAll();
+        if (!daSolved.empty()) {
+            std::copy(daSolved.begin(), daSolved.begin() + nc, da_->internal().data());
+            std::copy(daSolved.begin() + nc, daSolved.end(), da_->boundary().data());
+            da_->updateGhosts();
+        }
+    }
 }
 
 std::string AdjointOptimisationSolver::volBSplinesDerivativeFile(const std::vector<std::vector<Vec3>>& columns,

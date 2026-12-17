@@ -1032,7 +1032,10 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
         if (p.type == "empty") continue;
         for (label i = 0; i < p.size; ++i) {
             const label b = p.start - nIF + i;
-            y.boundary().data()[b] = wd.boundary[b];
+            // v2412's meshWave ends with y.correctBoundaryConditions(): the
+            // zeroGradient patches take their cells' values.
+            const bool zg = io::v2412Dialect() && !isWallPatchType(p.type);
+            y.boundary().data()[b] = zg ? wd.cells[m.owner[p.start + i]] : wd.boundary[b];
         }
     }
     y.updateGhosts();
@@ -1074,7 +1077,15 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
         }
         const auto divPhi = fv::fvc::div(yPhi);
         fv::fvScalarMatrix eqn = fv::fvm::div(yPhi, y, ds, dg);
-        eqn -= fv::fvm::Sp(divPhi.internal(), y);
+        if (io::v2412Dialect()) {
+            // v2412: + SuSp(-div(yPhi), y) (explicit where div(yPhi) > 0).
+            Array<scalar> negDiv(divPhi.internal().clone());
+            mem::synchronize();
+            for (label c = 0; c < nc; ++c) negDiv.data()[c] = -negDiv.data()[c];
+            eqn += fv::fvm::SuSp(negDiv, y);
+        } else {
+            eqn -= fv::fvm::Sp(divPhi.internal(), y);
+        }
         // epsilon*y*laplacian(y): every row scaled by epsilon*y of its cell.
         fv::fvScalarMatrix lap = fv::fvm::laplacian(scalar(1), y, ls, gy);
         {
