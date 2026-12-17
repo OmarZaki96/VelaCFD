@@ -14,6 +14,7 @@
 # windAroundBuildings and motorBike (snappyHexMesh meshes, coarsened),
 # pimpleFoam ellipsekkLOmega (mirrored mesh, kkLOmega) and decayIsoTurb
 # (createBoxTurb start, energySpectrum), createZeroDirectory motorBike,
+# chtMultiRegionFoam snappyMultiRegionHeater (first step, aliasing emulated),
 # every scheme of the scalarTransportFoam divergenceExample, and the
 # damBreak fine-mesh variants (interFoam, multiphaseInterFoam,
 # multiphaseEulerFoam) and the interFoam sloshing tanks on moving meshes.
@@ -462,6 +463,42 @@ tight "$c" p Phi U k omega
 run "$c" potentialFoam -noFunctionObjects -writephi
 grep -q "^stopAt *writeNow;" "$c/system/controlDict" || { echo "czdMotorBike: stopAt writeNow expected"; exit 1; }
 cases+=("czdMotorBike simpleFoam 1 U p phi k omega nut")
+
+# chtMultiRegionFoam snappyMultiRegionHeater, serial, as its Allrun meshes
+# it (snappyHexMesh, splitMeshRegions -cellZones, changeDictionary per
+# region; 9972 cells). On this mesh the Debian v1912 build's reconstruct
+# defect (3-D form) drives bottomAir unstable from the first step (v1912
+# aborts with a negative temperature in step 3; without the defect the
+# flow stays calm), so the gate compares the first step with Vela
+# emulating the defect, and checks that without it the step differs.
+c="$WORK/snappyMultiRegionHeater"
+newCase "$TUT/heatTransfer/chtMultiRegionFoam/snappyMultiRegionHeater" "$c"
+rm -rf "${c:?}/constant/polyMesh/sets"
+run "$c" blockMesh
+(cd "$c" && LD_PRELOAD="$PRELOAD" surfaceFeatureExtract > log.surfaceFeatureExtract 2>&1 &&
+    LD_PRELOAD="$PRELOAD" snappyHexMesh -overwrite > log.snappyHexMesh 2>&1) ||
+    { echo "snappyMultiRegionHeater: meshing failed"; exit 1; }
+rm -rf "${c:?}/0" && cp -r "$c/0.orig" "$c/0"
+(cd "$c" && LD_PRELOAD="$PRELOAD" splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1) ||
+    { echo "snappyMultiRegionHeater: splitMeshRegions failed"; exit 1; }
+for r in heater leftSolid rightSolid; do rm -f "$c/0/$r"/{nut,alphat,epsilon,k,U,p_rgh}; done
+for r in bottomAir topAir heater leftSolid rightSolid; do
+    (cd "$c" && LD_PRELOAD="$PRELOAD" changeDictionary -region "$r" > "log.changeDictionary.$r" 2>&1) ||
+        { echo "snappyMultiRegionHeater: changeDictionary $r failed"; exit 1; }
+    for k in $(foamDictionary -entry solvers -keywords "$c/system/$r/fvSolution"); do
+        case $k in *rho*) continue ;; esac
+        fd -entry "solvers/$k/tolerance" -set 1e-12 "$c/system/$r/fvSolution"
+        fd -entry "solvers/$k/relTol" -set 0 "$c/system/$r/fvSolution"
+        fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/$r/fvSolution"
+    done
+done
+times "$c" 0.0012 1
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+fd -entry writePrecision -set 12 "$c/system/controlDict"
+cases+=("snappyMultiRegionHeater chtMultiRegionFoam 0.0012 bottomAir/U bottomAir/p_rgh bottomAir/phi bottomAir/T topAir/U topAir/p_rgh topAir/phi heater/T leftSolid/T")
+velaEnv[snappyMultiRegionHeater]="VELA_EMULATE_V1912_ALIASING=3d"
+control[snappyMultiRegionHeater]="sed -i 's/mu              1.8e-05;/mu              1.8018e-05;/' constant/bottomAir/thermophysicalProperties"
+tolerance[snappyMultiRegionHeater]=1e-7
 
 # --- run and compare -----------------------------------------------------------
 fail=0
