@@ -435,6 +435,43 @@ void spaceGenericEntries(io::PatchFieldData& pd, const io::WriteOptions& opts) {
     spaceDictEntries(pd.dict, opts, true);
 }
 
+// A v2412 processor field's table Function1s ("<key> table;" and its
+// <key>Coeffs values) written again in v2412's form (the list layout is
+// lost on reading): the values' component count from the first row.
+void rewriteTableFunction1s2412(io::Dictionary& d, const io::WriteOptions& opts, const char* tool,
+                                const std::string& where) {
+    std::vector<std::string> keys;
+    for (const io::Entry* e : d.entries())
+        if (e->isStream() && e->stream().size() == 1 && e->stream()[0].isWord("table") &&
+            d.findDict(e->keyword() + "Coeffs"))
+            keys.push_back(e->keyword());
+    for (const std::string& k : keys) {
+        const io::Dictionary* C = d.findDict(k + "Coeffs");
+        const io::Entry* ve = C->findEntry("values", false, false);
+        if (!ve || !ve->isStream()) continue;
+        const io::TokenList& t = ve->stream();
+        std::size_t i = 0;
+        if (i < t.size() && t[i].isLabel()) ++i;
+        int nc = 0;
+        if (i + 3 < t.size() && t[i].isPunct('(') && t[i + 1].isPunct('(') && t[i + 2].isNumber()) {
+            if (t[i + 3].isNumber()) {
+                nc = 1;
+            } else if (t[i + 3].isPunct('(')) {
+                for (std::size_t j = i + 4; j < t.size() && t[j].isNumber(); ++j) ++nc;
+            }
+        }
+        if (nc == 0) io::refuse(tool, where + ": " + k + " table values");
+        io::Dictionary out;
+        writeFunction1(d, k, nc, out, tool, where, &opts);
+        for (const io::Entry* e : out.entries()) {
+            if (e->isDict())
+                d.set(e->keyword(), e->dict());
+            else
+                d.set(e->keyword(), e->stream());
+        }
+    }
+}
+
 // The iteration order of an OpenFOAM v2412 HashSet<label> (identity hash,
 // power-of-two capacity, new keys at the head of their bucket, doubled past
 // a 0.8 load factor and rehashed bucket by bucket) after inserting `keys` in
@@ -3220,6 +3257,41 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
         } else if (times.empty()) {
             std::cout << "No times selected\n";
         }
+        // (v2412 readUpdate: the points and faces instances of a mesh, from
+        // the start time on; 0 unchanged, 1 points moved, 2 topology.)
+        using MeshInst = std::pair<std::string, std::string>;
+        auto instanceAt = [&](const fs::path& dir, const char* file, double tv) {
+            std::string best = "constant";
+            double bv = -1e300;
+            for (const auto& e : fs::directory_iterator(dir, ec)) {
+                if (!e.is_directory(ec)) continue;
+                const std::string n = e.path().filename().string();
+                char* end = nullptr;
+                const double v = std::strtod(n.c_str(), &end);
+                if (n.empty() || *end || v > tv + 1e-12 * std::max(1.0, std::abs(tv)) || v <= bv) continue;
+                const fs::path f = dir / n / rdir / "polyMesh" / file;
+                if (!fs::exists(f, ec) && !fs::exists(f.string() + ".gz", ec)) continue;
+                bv = v;
+                best = n;
+            }
+            return best;
+        };
+        auto readUpdate = [&](const fs::path& dir, MeshInst& cur, double tv) {
+            const MeshInst now{instanceAt(dir, "points", tv), instanceAt(dir, "faces", tv)};
+            const int st = now.second != cur.second ? 2 : now.first != cur.first ? 1 : 0;
+            cur = now;
+            return st;
+        };
+        MeshInst rootInst;
+        std::vector<MeshInst> procInst(static_cast<std::size_t>(nProcs));
+        if (esi24r) {
+            const double t0 = startTimeOf(control, a.caseDir).value;
+            rootInst = {instanceAt(root, "points", t0), instanceAt(root, "faces", t0)};
+            for (int p = 0; p < nProcs; ++p) {
+                const fs::path pd = root / ("processor" + std::to_string(p));
+                procInst[static_cast<std::size_t>(p)] = {instanceAt(pd, "points", t0), instanceAt(pd, "faces", t0)};
+            }
+        }
         bool groupsWarned = false;
         if (ncMesh) {
             // (The processor meshes' stitchers look the patch groups up as
@@ -3344,7 +3416,24 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             const fs::path tdir = a.region.empty() ? root / t : root / t / rdir;
             const fs::path pt = a.region.empty() ? p0 / t : p0 / t / rdir;
             setFunction1Time(t == "constant" ? 0.0 : std::stod(t));
-            if (of13 && t != "constant") {
+            if (esi24r) {
+                // polyMesh::readUpdate of the case's mesh and of the processor
+                // meshes (points/faces instance changes); v2412 warns when
+                // they differ and the processors' points did not move.
+                const double tv = std::stod(t);
+                const int meshStat = readUpdate(root, rootInst, tv);
+                int procStat = 0;
+                for (int p = 0; p < nProcs; ++p)
+                    procStat = std::max(procStat, readUpdate(root / ("processor" + std::to_string(p)),
+                                                             procInst[static_cast<std::size_t>(p)], tv));
+                if (procStat != 1 && meshStat != procStat)
+                    std::cout << "--> FOAM Warning : \n    From int main(int, char**)\n    in file reconstructPar.C at "
+                                 "line 369\n    readUpdate for the reconstructed mesh:"
+                              << meshStat << "\nreadUpdate for the processor meshes  :" << procStat
+                              << "\nThese should be equal or your addressing might be incorrect. Please check your "
+                                 "time directories for any mesh directories.\n";
+            }
+            if ((of13 || esi24r) && t != "constant") {
                 // A moving mesh: the processors' points at this time
                 // (domainDecomposition::reconstructPoints, writeComplete).
                 bool moved = true;
@@ -3750,6 +3839,9 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                             spaceGenericEntries(pds[q], opts);
                         }
                     }
+                    if (esi24r)
+                        rewriteTableFunction1s2412(pds[q].dict, opts, tool,
+                                                   (tdir / name).string() + ": patch " + pds[q].name);
                     // (v2412: the patch field writes as its processor
                     // fields did, the value where they had it; point patch
                     // fields keep the first processor's value entry.)
