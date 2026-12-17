@@ -198,7 +198,9 @@ Pressure (`pEqn.H`), Rhie-Chow through the HbyA flux:
 
 Controls honoured: `nNonOrthogonalCorrectors`, `consistent`,
 `momentumPredictor`, `residualControl` (SIMPLE; first initial residual of
-each field, largest component for vectors), `nOuterCorrectors`,
+each field, largest component for vectors; PIMPLE in PDRFoam and
+rhoPimpleFoam: `tolerance`/`relTol` per field from the second outer
+iteration, as v1912 pimpleControl), `nOuterCorrectors`,
 `nCorrectors`, `turbOnFinalIterOnly`; solver dictionaries `<field>` and
 `<field>Final` (final outer iteration; for PISO cases only `pFinal`);
 controlDict `deltaT`, `endTime`, `writeControl` (`timeStep`, `runTime`,

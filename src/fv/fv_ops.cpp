@@ -11,11 +11,13 @@
 #include <stdexcept>
 #include <type_traits>
 
+#include "vela/core/distributed.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/overset.hpp"
+#include "../functionObjects/point_interpolation.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
@@ -1070,6 +1072,72 @@ surfaceScalarField flux(const volVectorField& U) {
     return phi;
 }
 
+
+// OpenFOAM v1912 pointLinear::correction on internal faces: the face is
+// fanned into triangles (the linear-interpolation point between the two
+// cell centres, and each edge); the face value is the area-weighted mean of
+// the triangle averages (linear face value + the two point values, from
+// volPointInterpolation), and the correction is that mean minus the linear
+// face value. Boundary faces get none (coupled patches are refused). Host
+// work: the cell-to-point interpolation is the sampling one.
+class PointLinearData : public RegistryObject {
+public:
+    explicit PointLinearData(const FvContext& ctx) : interp(*ctx.registry().polyMesh()) {
+        const label nf = ctx.nFaces();
+        Array<scalar> w(nf);
+        linalg::copy(w.span(), Span<const scalar>(ctx.view().m.weights, nf));
+        weights = w.toHost();
+    }
+    functionObjects::CellPointInterpolation interp;
+    std::vector<scalar> weights;
+};
+
+template <class T>
+Array<T> pointLinearCorrection(const VolField<T>& vf) {
+    const FvContext& ctx = vf.context();
+    const PolyMesh* pm = ctx.registry().polyMesh();
+    if (!pm || ctx.mesh().couplings().nGhosts > 0 || dist::active() || ctx.overset())
+        io::refuse("gradSchemes", "Gauss pointLinear gradient of " + vf.name() +
+                                      " on a mesh with coupled or processor patches (supported on uncoupled meshes)");
+    FieldRegistry& reg = ctx.registry();
+    auto data = std::dynamic_pointer_cast<PointLinearData>(reg.object("fv:pointLinear"));
+    if (!data) {
+        data = std::make_shared<PointLinearData>(ctx);
+        reg.storeObject("fv:pointLinear", data);
+    }
+    const std::vector<T> cv = vf.internalToHost();
+    const std::vector<T> pv = data->interp.pointValues(cv, vf.boundaryToHost());
+    const std::vector<Vec3>& C = ctx.mesh().hostGeometry().cellCentres;
+    const std::vector<label>& polyFace = ctx.mesh().polyFaces();
+    const label nf = ctx.nFaces(), nInt = ctx.nInternalFaces();
+    std::vector<T> corr(static_cast<std::size_t>(nf), T{});
+    const auto triMag = [](const Vec3& a, const Vec3& b, const Vec3& c) {
+        const Vec3 x = cross(b - a, c - a);
+        return scalar(0.5) * std::sqrt(x.x * x.x + x.y * x.y + x.z * x.z);
+    };
+    for (label f = 0; f < nInt; ++f) {
+        const label pf = polyFace[static_cast<std::size_t>(f)];
+        const label o = pm->owner[static_cast<std::size_t>(pf)], n = pm->neighbour[static_cast<std::size_t>(pf)];
+        const scalar w = data->weights[static_cast<std::size_t>(f)];
+        const Vec3 pi = w * C[static_cast<std::size_t>(o)] + (scalar(1) - w) * C[static_cast<std::size_t>(n)];
+        const T sf = w * cv[static_cast<std::size_t>(o)] + (scalar(1) - w) * cv[static_cast<std::size_t>(n)];
+        const label* v = pm->face(pf);
+        const label nv = pm->faceSize(pf);
+        const auto P = [&](label k) { return pm->points[static_cast<std::size_t>(v[k])]; };
+        const auto V = [&](label k) { return pv[static_cast<std::size_t>(v[k])]; };
+        scalar at = triMag(pi, P(0), P(nv - 1));
+        scalar sumAt = at;
+        T sumPsip = at * (scalar(1) / scalar(3)) * (sf + V(0) + V(nv - 1));
+        for (label k = 1; k < nv; ++k) {
+            at = triMag(pi, P(k), P(k - 1));
+            sumAt += at;
+            sumPsip = sumPsip + at * (scalar(1) / scalar(3)) * (sf + V(k) + V(k - 1));
+        }
+        corr[static_cast<std::size_t>(f)] = sumPsip / sumAt - sf;
+    }
+    return Array<T>(corr);
+}
+
 template <class T>
 VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
     vf.updateGhosts();
@@ -1092,6 +1160,13 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
             gaussGradKernel(v, vi, vb, g.internal().data(), corr.data());
         } else {
             io::refuse("gradSchemes", "Gauss cubic gradient of " + vf.name() + " (scalars and vectors are supported)");
+        }
+    } else if (s.pointLinear) {
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            const Array<T> corr = pointLinearCorrection(vf);
+            gaussGradKernel(v, vi, vb, g.internal().data(), corr.data());
+        } else {
+            io::refuse("gradSchemes", "Gauss pointLinear gradient of " + vf.name() + " (scalars and vectors are supported)");
         }
     } else {
         gaussGradKernel(v, vi, vb, g.internal().data());
@@ -1155,7 +1230,8 @@ namespace {
 thread_local GradReuse* innermostReuse = nullptr;
 
 bool sameScheme(const GradScheme& a, const GradScheme& b) {
-    return a.kind == b.kind && a.cellLimited == b.cellLimited && a.limitCoeff == b.limitCoeff;
+    return a.kind == b.kind && a.cellLimited == b.cellLimited && a.limitCoeff == b.limitCoeff &&
+           a.pointLinear == b.pointLinear;
 }
 }  // namespace
 

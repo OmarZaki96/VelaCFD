@@ -204,8 +204,7 @@ GradScheme parseGradScheme(const std::string& entry) {
             g.kind = GradScheme::Kind::gaussCubic;
             ++i;
         } else if (i < t.size() && (t[i] == "linear" || t[i] == "pointLinear")) {
-            if (t[i] == "pointLinear")
-                io::notices().approximated("system/fvSchemes", entry, "Gauss pointLinear is evaluated as Gauss linear");
+            g.pointLinear = t[i] == "pointLinear";
             ++i;
         } else if (i < t.size() && !g.cellLimited)
             bad("grad", entry);
@@ -301,7 +300,7 @@ std::vector<std::string> supportedSchemes() {
     return {
         "ddtSchemes: steadyState, Euler, backward [ddtPhiCoeff], CrankNicolson <psi>, localEuler (interFoam, "
         "rhoPimpleFoam)",
-        "gradSchemes: Gauss linear, Gauss pointLinear (as linear), leastSquares, cellLimited/cellMDLimited <grad> <k>",
+        "gradSchemes: Gauss linear, Gauss pointLinear, leastSquares, cellLimited/cellMDLimited <grad> <k>",
         "divSchemes: [bounded] Gauss <interpolation>, interpolation = linear, upwind, linearUpwind <grad>, "
         "linearUpwindV <grad>, LUST <grad>, cubic, interfaceCompression, limitedLinear <k>, vanLeer, vanAlbada, MUSCL, "
         "Minmod (and their V "

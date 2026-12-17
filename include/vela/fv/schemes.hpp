@@ -21,6 +21,9 @@ struct GradScheme {
     // cellLimited <base> k  (Barth-Jespersen style minmod limiter, k in [0,1]).
     bool cellLimited = false;
     scalar limitCoeff = 1;
+    // Gauss pointLinear: linear face values plus OpenFOAM's pointLinear
+    // correction from the cell-to-point interpolated values.
+    bool pointLinear = false;
 };
 // "Gauss linear", "leastSquares", "cellLimited Gauss linear 1", ...
 GradScheme parseGradScheme(const std::string& entry);
