@@ -12,7 +12,8 @@
 # simpleFoam pitzDaily with a frozen RAS model (turbulence off), both
 # rhoPimpleFoam helmholtzResonance plenum models, simpleFoam
 # windAroundBuildings and motorBike (snappyHexMesh meshes, coarsened),
-# pimpleFoam ellipsekkLOmega (mirrored mesh, kkLOmega),
+# pimpleFoam ellipsekkLOmega (mirrored mesh, kkLOmega) and decayIsoTurb
+# (createBoxTurb start, energySpectrum),
 # every scheme of the scalarTransportFoam divergenceExample, and the
 # damBreak fine-mesh variants (interFoam, multiphaseInterFoam,
 # multiphaseEulerFoam) and the interFoam sloshing tanks on moving meshes.
@@ -419,6 +420,24 @@ sed -i '/^functions/,$d' "$c/system/controlDict"
 times "$c" 0.003 1
 tight "$c" p pFinal '"(U|kl|kt|omega)"' '"(U|kl|kt|omega)Final"'
 cases+=("ellipsekkLOmega pimpleFoam 0.003 U p phi kt omega nut")
+
+# pimpleFoam decayIsoTurb (kEqn LES) from OpenFOAM's createBoxTurb on a
+# 32^3 box with 1000 modes (64^3, 5000 in the tutorial; serial rather than
+# the Allrun's decomposed createBoxTurb), 5 steps with the tutorial's
+# energySpectrum function object (compared too).
+c="$WORK/decayIsoTurb"
+newCase "$TUT/incompressible/pimpleFoam/LES/decayIsoTurb" "$c"
+rm -rf "${c:?}/0" && cp -r "$c/0.orig" "$c/0"
+sed -i -e 's/(64 64 64)/(32 32 32)/' -e 's/nModes      5000/nModes      1000/' "$c/constant/createBoxTurbDict"
+grep -q "(32 32 32)" "$c/constant/createBoxTurbDict" || { echo "decayIsoTurb: box size not found"; exit 1; }
+run "$c" createBoxTurb -createBlockMesh
+run "$c" createBoxTurb
+rm -f "$c/0/div(U)"
+times "$c" 0.005 1
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+tight "$c" p pFinal '"(U|k|nuTilda)"' '"(U|k|nuTilda)Final"'
+cases+=("decayIsoTurb pimpleFoam 0.005 U p phi k nut")
+postCheck[decayIsoTurb]=1
 
 # --- run and compare -----------------------------------------------------------
 fail=0
