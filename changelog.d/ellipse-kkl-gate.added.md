@@ -1,1 +1,1 @@
-- Validation gates: pimpleFoam `ellipsekkLOmega` (kkLOmega on the mirrored tutorial mesh, 3 steps) and `decayIsoTurb` (kEqn LES from createBoxTurb on 32^3, 5 steps, energySpectrum compared) match OpenFOAM v1912 to ~1e-9.
+- Validation gates: pimpleFoam `ellipsekkLOmega` (kkLOmega on the mirrored tutorial mesh, 3 steps), `decayIsoTurb` (kEqn LES from createBoxTurb on 32^3, 5 steps, energySpectrum compared) and the createZeroDirectory `motorBike` simpleFoam run match OpenFOAM v1912 to ~1e-9.

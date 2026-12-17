@@ -13,7 +13,7 @@
 # rhoPimpleFoam helmholtzResonance plenum models, simpleFoam
 # windAroundBuildings and motorBike (snappyHexMesh meshes, coarsened),
 # pimpleFoam ellipsekkLOmega (mirrored mesh, kkLOmega) and decayIsoTurb
-# (createBoxTurb start, energySpectrum),
+# (createBoxTurb start, energySpectrum), createZeroDirectory motorBike,
 # every scheme of the scalarTransportFoam divergenceExample, and the
 # damBreak fine-mesh variants (interFoam, multiphaseInterFoam,
 # multiphaseEulerFoam) and the interFoam sloshing tanks on moving meshes.
@@ -438,6 +438,30 @@ fd -entry writeFormat -set ascii "$c/system/controlDict"
 tight "$c" p pFinal '"(U|k|nuTilda)"' '"(U|k|nuTilda)Final"'
 cases+=("decayIsoTurb pimpleFoam 0.005 U p phi k nut")
 postCheck[decayIsoTurb]=1
+
+# preProcessing/createZeroDirectory motorBike: the motorBike mesh as above,
+# 0/ from OpenFOAM's createZeroDirectory (caseProperties templates), then
+# the Allrun's potentialFoam -noFunctionObjects -writephi and simpleFoam with
+# the tutorial's `stopAt writeNow` (one iteration, written).
+c="$WORK/czdMotorBike"
+newCase "$TUT/preProcessing/createZeroDirectory/motorBike" "$c"
+cp "$TUT/resources/geometry/motorBike.obj.gz" "$c/constant/triSurface/"
+sed -i -e 's/level 6;/level 4;/' -e 's/level (5 6);/level (3 4);/' \
+    -e 's/levels ((1E15 4));/levels ((1E15 3));/' "$c/system/snappyHexMeshDict"
+fd -entry functions -remove "$c/system/controlDict" 2>/dev/null || true
+(cd "$c" && LD_PRELOAD="$PRELOAD" surfaceFeatureExtract > log.surfaceFeatureExtract 2>&1) \
+    || { echo "czdMotorBike: surfaceFeatureExtract failed"; exit 1; }
+run "$c" blockMesh
+(cd "$c" && LD_PRELOAD="$PRELOAD" snappyHexMesh -overwrite > log.snappyHexMesh 2>&1) \
+    || { echo "czdMotorBike: snappyHexMesh failed"; tail "$c/log.snappyHexMesh"; exit 1; }
+rm -rf "${c:?}/0"
+run "$c" createZeroDirectory
+times "$c" 3 1
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+tight "$c" p Phi U k omega
+run "$c" potentialFoam -noFunctionObjects -writephi
+grep -q "^stopAt *writeNow;" "$c/system/controlDict" || { echo "czdMotorBike: stopAt writeNow expected"; exit 1; }
+cases+=("czdMotorBike simpleFoam 1 U p phi k omega nut")
 
 # --- run and compare -----------------------------------------------------------
 fail=0
