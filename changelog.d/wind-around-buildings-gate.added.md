@@ -1,0 +1,1 @@
+- Validation gate: simpleFoam `windAroundBuildings` (snappyHexMesh mesh with coarser background blocks, 3 iterations) matches OpenFOAM v1912 to ~1e-11.
