@@ -1036,3 +1036,10 @@ title = "adjointOptimisationFoam multi-point (two operating points: sensitivity 
 shard = "compressible-2"
 script = "tests/adjoint/adjoint_multipoint_validation.sh"
 estimate = 600
+
+[[gate]]
+name = "filmShell"
+title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch) vs stored v2412 references"
+shard = "solvers-2"
+script = "tests/finiteArea/film_shell_validation.sh"
+estimate = 60
