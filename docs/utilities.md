@@ -2769,6 +2769,24 @@ log and the written points are OpenFOAM 13's. Other OpenFOAM 13 options are
 refused. Gate `transformPoints13` compares log and points with stored
 OpenFOAM 13 output, with a must-fail control.
 
+### OpenFOAM v2412 cases
+
+On a case whose files carry the v2412 banner, `vela transformPoints` follows
+v2412: `-recentre` (bounding-box centre to the origin), `-translate`, then
+about `-centre <point>` or `-auto-centre` (the old `-origin`/`-auto-origin`
+are accepted) one rotation (`-rotate`, `-rotate-angle`, `-rotate-x`,
+`-rotate-y`, `-rotate-z`, `-rollPitchYaw`, `-yawPitchRoll`), then `-scale`
+(a vector of equal components counts as one), then
+`-cylToCart '((origin) (axis) (direction))'` (radius, angle in radians,
+height to Cartesian). `-time constant` reads constant; points read from an
+earlier time directory are written into the current time, as v2412 does.
+`-rotateFields` rewrites the volume and surface fields of the time in v2412's
+forms. `-allRegions` and `-regions` are refused. Gate `transformPoints2412`
+compares log, points and fields with stored v2412 output (9 runs, with a
+must-fail control); both v2412 tutorial calls (`-rotate-y -90` on
+electrostaticDeposition, `-cylToCart` on axialTurbine_rotating_oneBlade)
+are identical.
+
 ### Validation
 
 The `transformPoints` section of `tests/utilities/openfoam_validation.sh`
