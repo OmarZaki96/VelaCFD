@@ -148,6 +148,7 @@ void InterIsoSolver::readAlphaControls() {
     // (zero sources here) and an optional porosity.
     if (ad.findEntry("reconstructionScheme")) {
         isoControls_.v2412 = true;
+        io::setV2412Dialect(true);
         readIsoReconstructionScheme(ad, isoControls_);
         if (isoControls_.gradAlphaNormal)
             io::refuse("isoAdvectionReconstruction",

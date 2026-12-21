@@ -189,37 +189,53 @@ private:
     std::vector<std::pair<T, T>> terms_;
 };
 
-// amplitude(t) * wave(frequency (t - t0)) * scale(t) + level(t)
+// amplitude(t) * wave(frequency (t - t0)) * scale(t) + level(t). v2412
+// adds `cosine` and `period` (instead of frequency), its cycle counted as
+// (t - t0) frequency or (t - t0)/(period + VSMALL).
 template <class T>
 class WaveF : public Function1<T> {
 public:
-    WaveF(bool square, std::unique_ptr<Function1<scalar>> amplitude, std::unique_ptr<Function1<scalar>> frequency,
-          double t0, double markSpace, std::unique_ptr<Function1<T>> scale, std::unique_ptr<Function1<T>> level)
-        : square_(square),
+    enum class Kind { sine, square, cosine };
+    WaveF(Kind kind, std::unique_ptr<Function1<scalar>> amplitude, std::unique_ptr<Function1<scalar>> frequency,
+          std::unique_ptr<Function1<scalar>> period, double t0, double markSpace, std::unique_ptr<Function1<T>> scale,
+          std::unique_ptr<Function1<T>> level)
+        : kind_(kind),
           amplitude_(std::move(amplitude)),
           frequency_(std::move(frequency)),
+          period_(std::move(period)),
           t0_(t0),
           markSpace_(markSpace),
           scale_(std::move(scale)),
           level_(std::move(level)) {}
-    std::string type() const override { return square_ ? "square" : "sine"; }
+    std::string type() const override {
+        return kind_ == Kind::square ? "square" : kind_ == Kind::cosine ? "cosine" : "sine";
+    }
     T value(double t) const override {
-        const double f = frequency_->value(t);
         double w;
-        if (square_) {
-            const double cycles = f * (t - t0_);
-            const double phase = cycles - std::floor(cycles);
-            w = phase < markSpace_ / (1 + markSpace_) ? 1.0 : -1.0;
+        if (period_ || kind_ == Kind::cosine) {
+            const double cycle = period_ ? (t - t0_) / (period_->value(t) + 1e-300) : (t - t0_) * frequency_->value(t);
+            if (kind_ == Kind::square)
+                w = cycle - std::floor(cycle) < markSpace_ / (1 + markSpace_) ? 1.0 : -1.0;
+            else
+                w = kind_ == Kind::cosine ? std::cos(2 * pi * cycle) : std::sin(2 * pi * cycle);
         } else {
-            w = std::sin(2 * pi * f * (t - t0_));
+            const double f = frequency_->value(t);
+            if (kind_ == Kind::square) {
+                const double cycles = f * (t - t0_);
+                const double phase = cycles - std::floor(cycles);
+                w = phase < markSpace_ / (1 + markSpace_) ? 1.0 : -1.0;
+            } else {
+                w = std::sin(2 * pi * f * (t - t0_));
+            }
         }
         const scalar a = amplitude_->value(t) * static_cast<scalar>(w);
         return mulCmpt(scale_->value(t), FieldTraits<T>::uniform(a)) + level_->value(t);
     }
 
 private:
-    bool square_;
-    std::unique_ptr<Function1<scalar>> amplitude_, frequency_;  // frequency: a Function1 of time (v1912)
+    Kind kind_;
+    // frequency or period: Function1s of time
+    std::unique_ptr<Function1<scalar>> amplitude_, frequency_, period_;
     double t0_, markSpace_;
     std::unique_ptr<Function1<T>> scale_, level_;
 };
@@ -660,15 +676,19 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
         io::TokenStream ts(coeffs.lookupStream("coeffs"), ctx);
         return std::make_unique<PolynomialF<T>>(readPolynomial<T>(ts));
     }
-    if (type == "sine" || type == "square") {
-        if (!coeffs.found("frequency")) fail(owner, key, type + " needs 'frequency'");
+    if (type == "sine" || type == "square" || type == "cosine") {
+        // v2412: `period` replaces `frequency` when present.
+        const bool byPeriod = coeffs.found("period");
+        if (!byPeriod && !coeffs.found("frequency")) fail(owner, key, type + " needs 'frequency' or 'period'");
         auto amplitude = Function1<scalar>::NewOrDefault("amplitude", coeffs, scalar(1));
         auto scale = Function1<T>::NewOrDefault("scale", coeffs, FieldTraits<T>::uniform(1));
         auto level = Function1<T>::NewOrDefault("level", coeffs, zero<T>());
+        using K = typename WaveF<T>::Kind;
+        const K kind = type == "square" ? K::square : type == "cosine" ? K::cosine : K::sine;
         return std::make_unique<WaveF<T>>(
-            type == "square", std::move(amplitude), Function1<scalar>::New("frequency", coeffs),
-            coeffs.getOrDefault<double>("t0", 0.0), coeffs.getOrDefault<double>("markSpace", 1.0), std::move(scale),
-            std::move(level));
+            kind, std::move(amplitude), byPeriod ? nullptr : Function1<scalar>::New("frequency", coeffs),
+            byPeriod ? Function1<scalar>::New("period", coeffs) : nullptr, coeffs.getOrDefault<double>("t0", 0.0),
+            coeffs.getOrDefault<double>("markSpace", 1.0), std::move(scale), std::move(level));
     }
     if (type == "scale") {
         if (!coeffs.found("scale") || !coeffs.found("value")) fail(owner, key, "scale needs 'scale' and 'value'");
@@ -711,6 +731,7 @@ std::vector<std::string> supportedFunction1Types() {
             "tableFile",
             "polynomial",
             "sine",
+            "cosine",
             "square",
             "scale",
             "linearRamp",

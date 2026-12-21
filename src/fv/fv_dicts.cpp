@@ -67,6 +67,13 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     }
     d.readIfPresent("maxIter", c.maxIter);
     d.readIfPresent("minIter", c.minIter);
+    // v2412 residual normalisation: default and L1_scaled are OpenFOAM's
+    // usual normFactor (the only one v1912 has).
+    if (d.found("norm")) {
+        const std::string norm = d.get<std::string>("norm");
+        if (norm != "default" && norm != "L1_scaled")
+            io::refuse("fvSolution", d.path() + ": norm " + norm + " is not supported (default, L1_scaled)");
+    }
     d.readIfPresent("nSweeps", c.nSweeps);
     // GAMG settings sit at the top level for "solver GAMG", and inside the
     // preconditioner sub-dictionary for "preconditioner { preconditioner GAMG; ... }".
@@ -187,6 +194,9 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
             if (g->found("mergeLevels") && g->get<label>("mergeLevels") != 1)
                 n.ignored(*g, "mergeLevels", "only one agglomeration pass per level is used (mergeLevels 1)");
             g->findEntry("cacheAgglomeration");  // agglomeration is always cached
+            // v2412: how often a moving mesh re-agglomerates (-1 never);
+            // only the iteration path depends on the agglomeration.
+            g->findEntry("updateInterval");
         }
     }
     if (c.smoother == "DICGaussSeidel" || c.smoother == "GaussSeidel" || c.smoother == "symGaussSeidel" ||
