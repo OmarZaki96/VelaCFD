@@ -106,7 +106,7 @@ VolBSplinesBox::VolBSplinesBox(const std::string& name, const io::Dictionary& d,
 
     const std::string def = d.get<std::string>("controlPointsDefinition");
     cps_.assign(static_cast<std::size_t>(nU * nV * nW), Vec3{});
-    if (def == "axisAligned") {
+    if (def == "axisAligned" || def == "transformBox") {
         const Vec3 lo = d.get<Vec3>("lowerCpBounds"), hi = d.get<Vec3>("upperCpBounds");
         for (label k = 0; k < nW; ++k)
             for (label j = 0; j < nV; ++j)
@@ -114,6 +114,33 @@ VolBSplinesBox::VolBSplinesBox(const std::string& name, const io::Dictionary& d,
                     cps_[cpId(i, j, k)] = (lo.x + scalar(i) / scalar(nU - 1) * (hi.x - lo.x)) * Vec3{1, 0, 0} +
                                           (lo.y + scalar(j) / scalar(nV - 1) * (hi.y - lo.y)) * Vec3{0, 1, 0} +
                                           (lo.z + scalar(k) / scalar(nW - 1) * (hi.z - lo.z)) * Vec3{0, 0, 1};
+        if (def == "transformBox") {
+            // v2412 transformBox: the axis-aligned lattice scaled per
+            // component, rotated by Rz.Rx.Ry (angles in degrees), then
+            // translated.
+            const Vec3 position = d.get<Vec3>("translation");
+            const Vec3 rot = d.get<Vec3>("rotation") * scalar(M_PI / 180.0);
+            const Vec3 scale = d.get<Vec3>("scale");
+            using M3 = std::array<std::array<scalar, 3>, 3>;
+            const auto mul = [](const M3& a, const M3& b) {
+                M3 c{};
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j) c[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+                return c;
+            };
+            const scalar cx = std::cos(rot.x), sx = std::sin(rot.x), cy = std::cos(rot.y), sy = std::sin(rot.y),
+                         cz = std::cos(rot.z), sz = std::sin(rot.z);
+            const M3 Rx{{{1, 0, 0}, {0, cx, -sx}, {0, sx, cx}}};
+            const M3 Ry{{{cy, 0, sy}, {0, 1, 0}, {-sy, 0, cy}}};
+            const M3 Rz{{{cz, -sz, 0}, {sz, cz, 0}, {0, 0, 1}}};
+            const M3 R = mul(mul(Rz, Rx), Ry);
+            for (Vec3& c : cps_) {
+                const Vec3 v{c.x * scale.x, c.y * scale.y, c.z * scale.z};
+                c = Vec3{R[0][0] * v.x + R[0][1] * v.y + R[0][2] * v.z, R[1][0] * v.x + R[1][1] * v.y + R[1][2] * v.z,
+                         R[2][0] * v.x + R[2][1] * v.y + R[2][2] * v.z} +
+                    position;
+            }
+        }
     } else if (def == "fromFile") {
         const std::string path = cpsFileDir + "/" + name + "cpsBsplines" + timeName;
         const io::Dictionary f = io::readDictionary(path);
@@ -122,7 +149,7 @@ VolBSplinesBox::VolBSplinesBox(const std::string& name, const io::Dictionary& d,
             throw std::runtime_error(path + ": number of control points does not agree with nCPsU*nCPsV*nCPsW");
         cps_ = c;
     } else {
-        throw std::runtime_error("unknown controlPointsDefinition " + def + " (valid: axisAligned, fromFile)");
+        throw std::runtime_error("unknown controlPointsDefinition " + def + " (valid: axisAligned, fromFile, transformBox)");
     }
 
     // Active design variables: boundary control points, continuity slices,

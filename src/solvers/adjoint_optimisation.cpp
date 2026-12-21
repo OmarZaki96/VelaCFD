@@ -283,6 +283,7 @@ void AdjointOptimisationSolver::swapAdjointState(AdjointState& s) {
     std::swap(adjointName_, s.name);
     std::swap(fieldSuffix_, s.fieldSuffix);
     std::swap(isConstraint_, s.isConstraint);
+    std::swap(isNullAdjoint_, s.isNull);
     std::swap(adjointIters_, s.iters);
     std::swap(adjointInitialIters_, s.initialIters);
     std::swap(adjointResidualControl_, s.residualControl);
@@ -650,9 +651,14 @@ void AdjointOptimisationSolver::readOptimisationDict() {
     const io::Dictionary& managers = d.subDict("adjointManagers");
     const auto mk = managers.keys();
     if (mk.empty()) throw std::runtime_error("optimisationDict: no adjoint manager");
-    label nAdj = 0;
-    for (const std::string& mn : mk)
-        nAdj += static_cast<label>(managers.subDict(mn).subDict("adjointSolvers").keys().size());
+    label nAdj = 0, nNonNullAdj = 0;
+    for (const std::string& mn : mk) {
+        const io::Dictionary& sd = managers.subDict(mn).subDict("adjointSolvers");
+        for (const std::string& an : sd.keys()) {
+            ++nAdj;
+            if (!(v2412Layout_ && sd.subDict(an).getOrDefault<std::string>("type", "") == "null")) ++nNonNullAdj;
+        }
+    }
     adjointStates_.resize(static_cast<std::size_t>(nAdj));
     label k = 0;
     for (const std::string& mn : mk) {
@@ -680,31 +686,43 @@ void AdjointOptimisationSolver::readOptimisationDict() {
             adjointName_ = an;
             const io::Dictionary& as = adjs.subDict(adjointName_);
             if (!as.getOrDefault<bool>("active", true)) io::refuse("adjointSolvers", "an inactive adjoint solver");
-            if (as.get<std::string>("type") != "incompressible")
+            // v2412 adjointNull: no adjoint equations; its objectives (geometric
+            // constraints) are evaluated with the primal and differentiated
+            // with zero adjoint fields.
+            isNullAdjoint_ = v2412Layout_ && as.get<std::string>("type") == "null";
+            if (!isNullAdjoint_ && as.get<std::string>("type") != "incompressible")
                 io::refuse("adjointSolvers", "adjoint solver type " + as.get<std::string>("type"));
-            if (as.get<std::string>("solver") != "adjointSimple")
+            if (!isNullAdjoint_ && as.get<std::string>("solver") != "adjointSimple")
                 io::refuse("adjointSolvers",
                            "adjoint solver " + as.get<std::string>("solver") + " (only adjointSimple)");
             // useSolverNameForFields: the fields are <base><solver name> (read
-            // from that file if present, else from the base file).
-            fieldSuffix_ = as.getOrDefault<bool>("useSolverNameForFields", false) ? adjointName_ : std::string();
-            if (nAdj > 1 && fieldSuffix_.empty())
+            // from that file if present, else from the base file). A null
+            // solver's (zero, never written) fields always carry its name.
+            fieldSuffix_ = isNullAdjoint_ || as.getOrDefault<bool>("useSolverNameForFields", false) ? adjointName_
+                                                                                                    : std::string();
+            if (nNonNullAdj > 1 && fieldSuffix_.empty())
                 throw std::runtime_error("optimisationDict: adjoint solver " + adjointName_ +
                                          " shares its field names with another solver (set useSolverNameForFields)");
             isConstraint_ = as.getOrDefault<bool>("isConstraint", false);
             (void)as.getOrDefault<bool>("computeSensitivities", true);
-            const io::Dictionary& ac = as.subDict("solutionControls");
-            adjointIters_ = ac.get<label>("nIters");
-            adjointInitialIters_ = steadyOpt_ ? ac.getOrDefault<label>("nInitialIters", adjointIters_) : adjointIters_;
-            adjointResidualControl_ = ac.findDict("residualControl");
-            markResidualControl(adjointResidualControl_);
-            if (ac.findDict("averaging") && ac.subDict("averaging").getOrDefault<bool>("average", false))
-                io::refuse("averaging", "averaged adjoint fields");
-            (void)ac.getOrDefault<bool>("printMaxMags", false);
+            if (isNullAdjoint_) {
+                adjointIters_ = adjointInitialIters_ = 0;
+                adjointResidualControl_ = nullptr;
+                atcModel_ = "cancel";
+            } else {
+                const io::Dictionary& ac = as.subDict("solutionControls");
+                adjointIters_ = ac.get<label>("nIters");
+                adjointInitialIters_ = steadyOpt_ ? ac.getOrDefault<label>("nInitialIters", adjointIters_) : adjointIters_;
+                adjointResidualControl_ = ac.findDict("residualControl");
+                markResidualControl(adjointResidualControl_);
+                if (ac.findDict("averaging") && ac.subDict("averaging").getOrDefault<bool>("average", false))
+                    io::refuse("averaging", "averaged adjoint fields");
+                (void)ac.getOrDefault<bool>("printMaxMags", false);
+            }
 
             // Objectives.
             const io::Dictionary& od = as.subDict("objectives");
-            if (od.get<std::string>("type") != "incompressible")
+            if (od.get<std::string>("type") != (isNullAdjoint_ ? "geometric" : "incompressible"))
                 io::refuse("objectives", "objective type " + od.get<std::string>("type"));
             const io::Dictionary& names = od.subDict("objectiveNames");
             log_ << "\nConstructing objective functions \n\n";
@@ -774,20 +792,22 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                 objectives_.push_back(std::move(obj));
             }
 
-            // ATC.
-            const io::Dictionary& atc = as.subDict("ATCModel");
-            atcModel_ = atc.get<std::string>("ATCModel");
-            adjointRASProperties_ = io::readDictionary(case_.dir() + "/constant/adjointRASProperties", po);
-            log_ << "Selecting adjointRAS turbulence model "
-                 << adjointRASProperties_.get<std::string>("adjointRASModel") << "\n";
-            if (atcModel_ != "standard" && atcModel_ != "cancel")
-                io::refuse("ATCModel " + atcModel_, "ATCModel " + atcModel_ + " (standard and cancel are supported)");
-            log_ << "ATCModel type " << atcModel_ << "\n";
-            if (atc.getOrDefault<scalar>("extraConvection", 0) > 0 || atc.getOrDefault<scalar>("extraDiffusion", 0) > 0)
-                io::refuse("extraConvection", "ATC extraConvection/extraDiffusion");
-            if (atc.getOrDefault<bool>("reconstructGradients", false))
-                io::refuse("reconstructGradients", "ATC with reconstructed gradients");
-            atcLimiter_ = Array<scalar>(computeAtcLimiter(atc, nullptr));
+            if (!isNullAdjoint_) {
+                // ATC.
+                const io::Dictionary& atc = as.subDict("ATCModel");
+                atcModel_ = atc.get<std::string>("ATCModel");
+                adjointRASProperties_ = io::readDictionary(case_.dir() + "/constant/adjointRASProperties", po);
+                log_ << "Selecting adjointRAS turbulence model "
+                     << adjointRASProperties_.get<std::string>("adjointRASModel") << "\n";
+                if (atcModel_ != "standard" && atcModel_ != "cancel")
+                    io::refuse("ATCModel " + atcModel_, "ATCModel " + atcModel_ + " (standard and cancel are supported)");
+                log_ << "ATCModel type " << atcModel_ << "\n";
+                if (atc.getOrDefault<scalar>("extraConvection", 0) > 0 || atc.getOrDefault<scalar>("extraDiffusion", 0) > 0)
+                    io::refuse("extraConvection", "ATC extraConvection/extraDiffusion");
+                if (atc.getOrDefault<bool>("reconstructGradients", false))
+                    io::refuse("reconstructGradients", "ATC with reconstructed gradients");
+                atcLimiter_ = Array<scalar>(computeAtcLimiter(atc, nullptr));
+            }
         }
     }  // adjoint managers
     activateAdjoint(0);
@@ -1257,6 +1277,16 @@ void AdjointOptimisationSolver::readAdjointFields() {
         phia_ = std::make_unique<fv::surfaceScalarField>(ctx, "phia" + fieldSuffix_);
         phia_->values() = fv::fvc::flux(*Ua_).values().clone();
     }
+    if (isNullAdjoint_) {
+        // adjointNull: zero adjoint fields (never solved or written).
+        const std::size_t nc = static_cast<std::size_t>(ctx.nCells());
+        pa_->setInternal(std::vector<scalar>(nc, 0));
+        Ua_->setInternal(std::vector<Vec3>(nc, Vec3{}));
+        pa_->boundary().assign(std::vector<scalar>(pa_->boundary().size(), 0));
+        Ua_->boundary().assign(std::vector<Vec3>(Ua_->boundary().size(), Vec3{}));
+        phia_->values().assign(std::vector<scalar>(phia_->values().size(), 0));
+        atcLimiter_ = Array<scalar>(std::vector<scalar>(nc, 1));
+    }
     ctx_->registry().add(*pa_);
     ctx_->registry().add(*Ua_);
     ctx_->registry().add(*phia_);
@@ -1289,7 +1319,7 @@ void AdjointOptimisationSolver::readAdjointFields() {
             daCreated_ = true;
         }
         ctx_->registry().add(*da_);
-        daWritten_ = true;  // AUTO_WRITE from its creation
+        daWritten_ = !isNullAdjoint_;  // AUTO_WRITE from its creation
     }
     if (pa_->needReference())
         io::refuse("pa", "adjointOptimisationFoam with a pa that needs a reference level is not implemented");
@@ -2228,7 +2258,8 @@ void AdjointOptimisationSolver::writeUniformV2412() const {
     for (label k = 0; k < nAdjointSolvers(); ++k) {
         const AdjointState& st = adjointStates_[static_cast<std::size_t>(k)];
         const std::string& sname = k == activeAdjoint_ ? adjointName_ : st.name;
-        std::string body = entry("averageIter") + "0;\n";
+        const bool isNull = k == activeAdjoint_ ? isNullAdjoint_ : st.isNull;
+        std::string body = isNull ? std::string() : entry("averageIter") + "0;\n";
         if (k < static_cast<label>(v2412DerivativesSet_.size()) && v2412DerivativesSet_[k]) {
             const std::vector<scalar>& dv = v2412Derivatives_[static_cast<std::size_t>(k)];
             body += entry("sensitivities") + "nonuniform List<scalar> \n" + std::to_string(dv.size()) + "\n(\n";
@@ -2237,7 +2268,9 @@ void AdjointOptimisationSolver::writeUniformV2412() const {
         }
         io::writeFileContents(
             base + "/solvers/" + sname,
-            io::fileHeader("adjointSimple", tn + "/uniform/solvers", sname, o) + body + io::fileFooter(), o.compress);
+            io::fileHeader(isNull ? "null" : "adjointSimple", tn + "/uniform/solvers", sname, o) + body +
+                io::fileFooter(),
+            o.compress);
         const std::vector<Objective>& objs = k == activeAdjoint_ ? objectives_ : st.objectives;
         const std::string odir = base + "/objectives/" + sname;
         std::filesystem::create_directories(odir);
@@ -2319,8 +2352,13 @@ void AdjointOptimisationSolver::writeShapeUniformV2412() const {
     const label counter = quasiNewton || updateMethod_ == "LBFGS" ? bfgsCounter_ : 0;
     um += entry("counter") + std::to_string(counter) + ";\n" + entry("correction") + scalarList(correction) + ";\n";
     if (updateMethod_ == "SQP") {  // SQPBase::addToFile
-        for (std::size_t c = 0; c < constraintSensOld_.size(); ++c)
-            um += entry("constraintDerivativesOld" + std::to_string(c)) + scalarList(constraintSensOld_[c]) + ";\n";
+        label nConstraints = 0;
+        for (label k = 0; k < nAdjointSolvers(); ++k)
+            if (k == activeAdjoint_ ? isConstraint_ : adjointStates_[static_cast<std::size_t>(k)].isConstraint)
+                ++nConstraints;
+        for (std::size_t c = 0; c < static_cast<std::size_t>(nConstraints); ++c)
+            um += entry("constraintDerivativesOld" + std::to_string(c)) +
+                  scalarList(c < constraintSensOld_.size() ? constraintSensOld_[c] : std::vector<scalar>()) + ";\n";
         um += entry("lamdas") + scalarList(lamdas_) + ";\n";
     }
     io::writeFileContents(base + "/updateMethodDict",
@@ -2588,7 +2626,10 @@ int AdjointOptimisationSolver::runOptimisation() {
         for (label k = 0; k < nAdjointSolvers(); ++k) {
             activateAdjoint(k);
             primalObjectives();
-            subCycledSolve(true);
+            if (!isNullAdjoint_)
+                subCycledSolve(true);
+            else if (time_->writeTime())
+                writeAll();  // (adjointNull::solve does nothing)
         }
         for (label k = 0; k < nAdjointSolvers(); ++k) {
             activateAdjoint(k);
@@ -3112,7 +3153,10 @@ void AdjointOptimisationSolver::writeCpuCostRow(label lineSearchIters, bool head
     // loop starts and one row per design update. The totals start at one
     // cycle's solutions (the initial primal and adjoint solves).
     const label perPrimal = nPrimalSolvers();
-    const label perAdjoint = nAdjointSolvers();
+    // (adjointNull solvers solve nothing and are not counted.)
+    label perAdjoint = 0;
+    for (label k = 0; k < nAdjointSolvers(); ++k)
+        if (!(k == activeAdjoint_ ? isNullAdjoint_ : adjointStates_[static_cast<std::size_t>(k)].isNull)) ++perAdjoint;
     if (header) {
         cpuCostPrimalTotal_ = perPrimal;
         cpuCostAdjointTotal_ = perAdjoint;
@@ -3265,8 +3309,9 @@ void AdjointOptimisationSolver::writeMeritFunction() {
     for (scalar l : lamdas_) f << std::setw(width) << fmtG(l, prec) << " ";
     f << std::setw(3) << ")(";
     for (scalar c : constraintValues_) f << std::setw(width) << fmtG(c, prec) << " ";
+    // (v2412 writes the constraint contribution mu*sum|c|; v1912 sum|c|.)
     f << std::setw(2) << ") " << std::setw(width) << fmtG(mu_, prec) << " " << std::setw(width)
-      << fmtG(constraintPart, prec) << "\n";
+      << fmtG(v2412Layout_ ? mu_ * constraintPart : constraintPart, prec) << "\n";
     meritFileStarted_ = true;
 }
 
@@ -4521,6 +4566,7 @@ void AdjointOptimisationSolver::extraWriteData(std::vector<io::FieldData>& data)
         if (maW)
             data.push_back((act ? maCreated_ : st.maCreated) ? toFieldData(*ma, dimensions(0, 3, -3), "fixedValue")
                                                              : toFieldData(*ma, act ? madata_ : st.madata));
+        if (act ? isNullAdjoint_ : st.isNull) continue;  // adjointNull has no fields
         data.push_back(toFieldData(act ? *pa_ : *st.pa, act ? padata_ : st.padata));
         data.push_back(toFieldData(act ? *Ua_ : *st.Ua, act ? Uadata_ : st.Uadata));
         data.push_back(toFieldData(act ? *phia_ : *st.phia, dimensions(0, 3, -1)));
@@ -4563,7 +4609,11 @@ void AdjointOptimisationSolver::extraWriteData(std::vector<io::FieldData>& data)
         if (created) {
             io::FieldData fd = toFieldData(da, dimensions(0, 2, -3), "fixedValue");
             for (std::size_t i = 0; i < fd.patches.size() && i < ctx_->patches().size(); ++i)
-                if (isWallPatchType(ctx_->patches()[i].type)) fd.patches[i].type = "zeroGradient";
+                if (isWallPatchType(ctx_->patches()[i].type)) {
+                    fd.patches[i].type = "zeroGradient";  // (writes no value)
+                    fd.patches[i].hasValue = false;
+                    fd.patches[i].value.clear();
+                }
             data.push_back(std::move(fd));
         } else {
             data.push_back(toFieldData(da, daData));

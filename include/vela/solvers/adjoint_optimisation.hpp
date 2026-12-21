@@ -230,7 +230,7 @@ private:
     // active one; the others wait in adjointStates_ (swapped in and out).
     struct AdjointState {
         std::string name, fieldSuffix;
-        bool isConstraint = false;
+        bool isConstraint = false, isNull = false;
         label iters = 0, initialIters = 0;
         const io::Dictionary* residualControl = nullptr;
         std::vector<Objective> objectives;
@@ -262,6 +262,7 @@ private:
     void aggregateSensitivities();
     std::string fieldSuffix_;    // the active solver's field suffix (useSolverNameForFields)
     bool isConstraint_ = false;  // the active solver is a constraint
+    bool isNullAdjoint_ = false;  // the active solver is a v2412 adjointNull
     void swapAdjointState(AdjointState& s);
     void activateAdjoint(label i);
     label nAdjointSolvers() const { return static_cast<label>(adjointStates_.size()); }
