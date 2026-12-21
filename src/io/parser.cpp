@@ -616,7 +616,8 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             continue;
         }
         if (t.isDirective() && t.text.rfind(kInlineEvalPrefix, 0) == 0) {
-            out.push_back(evalText(lx, t.text.substr(std::char_traits<char>::length(kInlineEvalPrefix)), t, ctx));
+            for (Token& v : evalText(lx, t.text.substr(std::char_traits<char>::length(kInlineEvalPrefix)), t, ctx))
+                out.push_back(std::move(v));
             continue;
         }
         if (t.isDirective() && t.text == "codeStream") {
