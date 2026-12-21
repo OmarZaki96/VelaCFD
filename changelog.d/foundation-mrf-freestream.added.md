@@ -1,0 +1,3 @@
+- OpenFOAM 13 MRF cases: relative flux on every boundary face of the zone, `cellZone all`, and the `MRFFreestreamVelocity` condition (rotor2DSRF, mixerSRF match OpenFOAM 13).
+- OpenFOAM 13 MRF runs correct the face flux with the absolute face velocity (Uf / rhoUf) on every face instead of zeroing it in the zones (incompressibleFluid, incompressibleVoF, fluid).
+- OpenFOAM 13 `entrainmentPressure` (p0 + 0.5 negPart(Un)|Un|, times rho for a pressure in Pa); `MRFnoSlip` turns every face of its patch, also outside the zone's cells.

@@ -174,6 +174,13 @@ script = "tests/combustion/pyrolysis_validation.sh"
 estimate = 90
 
 [[gate]]
+name = "isat"
+title = "TDAC tabulation (ISAT) accuracy against OpenFOAM"
+shard = "heat-a"
+script = "tests/combustion/isat_validation.sh"
+estimate = 600
+
+[[gate]]
 name = "chem"
 title = "Single-cell chemistry (chemFoam) validation against OpenFOAM"
 shard = "heat-a"
@@ -429,6 +436,20 @@ script = "tests/solvers/coupled_solver_validation.sh"
 estimate = 3
 
 [[gate]]
+name = "tutorialVariants"
+title = "v1912 tutorial variants (icoFoam cavity family, elbow, porousBlockage, divergenceExample schemes) against OpenFOAM"
+shard = "solvers-1"
+script = "tests/solvers/tutorial_variants_validation.sh"
+estimate = 420
+
+[[gate]]
+name = "lesTutorials"
+title = "v1912 LES tutorials periodicHill and surfaceMountedCube (IDDES, DEShybrid) against OpenFOAM"
+shard = "solvers-1"
+script = "tests/solvers/les_tutorials_validation.sh"
+estimate = 150
+
+[[gate]]
 name = "stressAnalysis"
 title = "Stress-analysis validation against OpenFOAM"
 shard = "heat-a"
@@ -520,6 +541,13 @@ script = "tests/io/foundation_vof_damping_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationIsothermalFilm"
+title = "OpenFOAM 13 isothermalFilm solver (film panel and incline, gravitational contact angle) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_isothermal_film_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationBlockedChannel"
 title = "OpenFOAM 13 fluid discretisation, compressible volumeBlockage and solidThermalEquilibrium against stored OpenFOAM 13 results"
 shard = "heat-b"
@@ -602,6 +630,13 @@ title = "injectedParticleDistributionInjection (sprayFoam, vofToLagrangian) agai
 shard = "heat-b"
 script = "tests/lagrangian/injected_particle_distribution_validation.sh"
 estimate = 10
+
+[[gate]]
+name = "surfaceFilmCloud"
+title = "Parcel-film coupling (reactingParcelFoam splashPanel) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/film/film_cloud_validation.sh"
+estimate = 400
 
 [[gate]]
 name = "spray"
@@ -849,6 +884,20 @@ script = "tests/multiphase/inter_iso_openfoam_validation.sh"
 estimate = 420
 
 [[gate]]
+name = "compressibleInterIso"
+title = "Compressible geometric VOF (compressibleInterIsoFoam, OpenFOAM v2412)"
+shard = "compressible-2"
+script = "tests/multiphase/compressible_inter_iso_validation.sh"
+estimate = 10
+
+[[gate]]
+name = "interIsoV2412"
+title = "Geometric VOF reconstruction schemes (interIsoFoam, OpenFOAM v2412)"
+shard = "multiphase-b"
+script = "tests/multiphase/inter_iso_v2412_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "icoReactingMultiphase"
 title = "N-phase VOF with heat and mass transfer (icoReactingMultiphaseInterFoam)"
 shard = "multiphase-a"
@@ -867,7 +916,7 @@ name = "interFreeSurfaceBCs"
 title = "Free-surface inlet/outlet conditions (weirOverflow, DTCHull)"
 shard = "multiphase-a"
 script = "tests/multiphase/inter_free_surface_bcs_openfoam_validation.sh"
-estimate = 90
+estimate = 180
 
 [[gate]]
 name = "pointMotionBC"
@@ -973,6 +1022,13 @@ title = "acousticFoam (v2412) and acousticWaveTransmissive vs an independent imp
 shard = "solvers-2"
 script = "tests/solvers/acoustic_foam_validation.sh"
 estimate = 90
+
+[[gate]]
+name = "interfaceSurfactant"
+title = "contaminatedDroplet2D: closed free surface (normalMotionDir) with soluble surfactant"
+shard = "solvers-1"
+script = "tests/solvers/interface_surfactant_validation.sh"
+estimate = 120
 
 [[gate]]
 name = "adjointMultiPoint"

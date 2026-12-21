@@ -83,8 +83,22 @@ std::vector<scalar> geometricDelta(const ModelContext& mc, const io::Dictionary&
     const MeshGeometry geom = polyNumberedGeometry(mc.U.context().mesh(), mc.polyMesh);
     if (type == "cubeRootVol") return cubeRootVolDelta(mc.polyMesh, geom, coeff(c, "deltaCoeff", 1));
     if (type == "maxDeltaxyz") return maxDeltaxyzDelta(mc.polyMesh, geom, coeff(c, "deltaCoeff", 2));
+    if (type == "maxDeltaxyzCubeRoot") {
+        // max(maxDeltaxyz, cubeRootVol), both read from the (required)
+        // maxDeltaxyzCubeRootCoeffs dictionary, also as IDDESDelta's hmax.
+        if (!dict.findDict("maxDeltaxyzCubeRootCoeffs"))
+            throw std::runtime_error(model +
+                                     ": delta maxDeltaxyzCubeRoot needs a maxDeltaxyzCubeRootCoeffs dictionary");
+        std::vector<scalar> d =
+            maxDeltaxyzDelta(mc.polyMesh, geom, coeff(coeffsOf(c, "maxDeltaxyz"), "deltaCoeff", scalar(2)));
+        const std::vector<scalar> r =
+            cubeRootVolDelta(mc.polyMesh, geom, coeff(coeffsOf(c, "cubeRootVol"), "deltaCoeff", scalar(1)));
+        for (std::size_t i = 0; i < d.size(); ++i) d[i] = std::max(d[i], r[i]);
+        return d;
+    }
     io::refuse("LESdelta", model + ": delta " + type +
-                               " is not implemented (available: cubeRootVol, maxDeltaxyz, Prandtl, IDDESDelta)");
+                               " is not implemented (available: cubeRootVol, maxDeltaxyz, maxDeltaxyzCubeRoot, "
+                               "Prandtl, IDDESDelta, vanDriest, smooth)");
 }
 
 // A copy of d whose `delta` entry is the delta named by `key` (IDDESDelta's
@@ -220,19 +234,6 @@ std::vector<scalar> lesDelta(const ModelContext& mc, const io::Dictionary& lesDi
         if (!c) throw std::runtime_error(model + ": delta smooth needs a smoothCoeffs dictionary");
         const scalar ratio = c->get<scalar>("maxDeltaRatio");
         return smoothDelta(mc.polyMesh, mc.U.context().mesh().nGhosts() > 0, lesDelta(mc, *c, model), ratio, model);
-    }
-    if (type == "maxDeltaxyzCubeRoot") {
-        const io::Dictionary* c = lesDict.findDict("maxDeltaxyzCubeRootCoeffs");
-        if (!c)
-            throw std::runtime_error(model +
-                                     ": delta maxDeltaxyzCubeRoot needs a maxDeltaxyzCubeRootCoeffs dictionary");
-        const MeshGeometry geom = polyNumberedGeometry(mc.U.context().mesh(), mc.polyMesh);
-        std::vector<scalar> d =
-            maxDeltaxyzDelta(mc.polyMesh, geom, coeff(coeffsOf(*c, "maxDeltaxyz"), "deltaCoeff", scalar(2)));
-        const std::vector<scalar> r =
-            cubeRootVolDelta(mc.polyMesh, geom, coeff(coeffsOf(*c, "cubeRootVol"), "deltaCoeff", scalar(1)));
-        for (std::size_t i = 0; i < d.size(); ++i) d[i] = std::max(d[i], r[i]);
-        return d;
     }
     return geometricDelta(mc, lesDict, model);
 }
