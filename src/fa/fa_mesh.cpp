@@ -469,20 +469,25 @@ void writeFaMeshFiles(const std::string& faMeshDir, const std::vector<label>& fa
                       const std::vector<FaPatch>& patches) {
     fs::create_directories(faMeshDir);
     const io::WriteOptions opts;
-    std::string fl = io::fileHeader("labelList", "constant/faMesh", "faceLabels", opts);
+    // v2412 keeps the area mesh under constant/finite-area/faMesh.
+    const bool v2412 = fs::path(faMeshDir).parent_path().filename() == "finite-area";
+    const std::string location = v2412 ? "constant/finite-area/faMesh" : "constant/faMesh";
+    std::string fl = io::fileHeader("labelList", location, "faceLabels", opts);
     appendLabels(fl, faceLabels);
     fl += "\n\n// ************************************************************************* //\n";
     io::writeFileContents((fs::path(faMeshDir) / "faceLabels").string(), fl, false);
 
-    std::string fb = io::fileHeader("faBoundaryMesh", "constant/faMesh", "faBoundary", opts);
+    std::string fb = io::fileHeader("faBoundaryMesh", location, "faBoundary", opts);
     fb += std::to_string(patches.size()) + "\n(\n";
     for (const FaPatch& p : patches) {
         fb += "    " + p.name + "\n    {\n";
         fb += "        type            " + p.type + ";\n";
+        const std::string ngb = "        ngbPolyPatchIndex " + std::to_string(p.ngbPolyPatchIndex) + ";\n";
+        if (v2412) fb += ngb;  // v2412 writes it first
         fb += "        edgeLabels      List<label> ";
         appendLabels(fb, p.edgeLabels);
         fb += ";\n";
-        fb += "        ngbPolyPatchIndex " + std::to_string(p.ngbPolyPatchIndex) + ";\n";
+        if (!v2412) fb += ngb;
         fb += "    }\n";
     }
     fb += ")\n\n// ************************************************************************* //\n";
@@ -515,7 +520,10 @@ FaMesh FaMesh::read(const std::string& caseDir, bool emptyEdges) {
         }
     }
     const auto pts = utilities::readMeshPointsDouble(polyDir);
-    const fs::path faDir = fs::path(caseDir) / "constant" / "faMesh";
+    fs::path faDir = fs::path(caseDir) / "constant" / "faMesh";
+    // OpenFOAM v2412 layout.
+    if (!fs::exists(faDir / "faceLabels") && fs::exists(fs::path(caseDir) / "constant" / "finite-area" / "faMesh"))
+        faDir = fs::path(caseDir) / "constant" / "finite-area" / "faMesh";
     if (!fs::exists(faDir / "faceLabels"))
         throw std::runtime_error("finiteArea: " + (faDir / "faceLabels").string() + " not found (run makeFaMesh)");
     std::vector<label> labels = readFaceLabels((faDir / "faceLabels").string());

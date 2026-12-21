@@ -1,0 +1,3 @@
+- `velocityFilmShell` (OpenFOAM v2412): a wall patch carrying a `kinematicThinFilm` on a finite-area mesh (inclinedPlaneFilm, filmPanel0 tutorials), with the v2412 wall-friction models, gas friction and `dynamicContactAngle` force. Matches v2412 to round-off (gate `filmShell`).
+- `makeFaMesh` reads and writes the v2412 `finite-area/` layout (`system/finite-area/faMeshDefinition`, `constant/finite-area/faMesh`); finite-area `limited` lnGrad schemes.
+- `#eval` accepts vectors (`vector(x,y,z)`, `+`, `-`, scalar products, `&`, `^`, `mag`, `magSqr`), as v2412 tutorials use them.
