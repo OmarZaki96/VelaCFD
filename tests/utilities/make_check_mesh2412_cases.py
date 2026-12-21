@@ -11,7 +11,8 @@ fvSolution with an old-style solver entry (v2412 prints it rewritten).
 volumes, non-orthogonality errors, wrong pyramids, skew faces), with
 writePrecision 8. "plane": a 2-D mesh (empty front and back) with one back
 point lifted, so edges leave the plane (edge alignment check) and the
-empty faces no longer divide by the cells.
+empty faces no longer divide by the cells. "ami": two blocks coupled by a
+partly covering cyclicAMI (-allGeometry writes its weight sums).
 
 Usage: make_check_mesh2412_cases.py <out> [control]
 "control" moves one point of "zones" a little (must-fail control).
@@ -138,6 +139,32 @@ boundary
 """
 
 
+# Two blocks meeting at x = 1 through a cyclicAMI couple; the right one is
+# shifted up by 0.33 and finer, so part of each side is uncovered (weight
+# sums below 1, reported against lowWeightCorrection).
+AMI = """scale 1;
+vertices
+(
+    (0 0 0) (1 0 0) (1 1 0) (0 1 0)
+    (0 0 1) (1 0 1) (1 1 1) (0 1 1)
+    (1 0.33 0) (2 0.33 0) (2 1.33 0) (1 1.33 0)
+    (1 0.33 1) (2 0.33 1) (2 1.33 1) (1 1.33 1)
+);
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (4 4 2) simpleGrading (1 1 1)
+    hex (8 9 10 11 12 13 14 15) (3 5 3) simpleGrading (1 1 1)
+);
+boundary
+(
+    amiA { type cyclicAMI; neighbourPatch amiB; lowWeightCorrection 0.5; faces ((1 2 6 5)); }
+    amiB { type cyclicAMI; neighbourPatch amiA; lowWeightCorrection 0.5; faces ((8 12 15 11)); }
+    walls { type wall; faces ((0 4 7 3) (0 1 5 4) (3 7 6 2) (0 3 2 1) (4 5 6 7)
+        (9 10 14 13) (8 9 13 12) (11 15 14 10) (8 11 10 9) (12 13 14 15)); }
+);
+"""
+
+
 def zone_file(kind, zones, flips=False):
     key = {"cellZones": "cellLabels", "faceZones": "faceLabels", "pointZones": "pointLabels"}[kind]
     zt = kind[:-1]
@@ -198,6 +225,7 @@ def main():
     case(out, "zones", two_blocks(corner, "(1.4 1.15 0.5)"), 6, "on", SOLUTION_OLD)
     case(out, "broken", two_blocks("(1 1 0.8)", "(1.5 1.15 0.35)"), 8, "off", SOLUTION_NEW)
     case(out, "plane", PLANE, 6, "off", SOLUTION_NEW)
+    case(out, "ami", AMI, 6, "off", SOLUTION_NEW)
 
 
 if __name__ == "__main__":

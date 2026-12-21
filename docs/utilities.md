@@ -670,8 +670,14 @@ flatness, cell-determinant, concave-cell, face-weight and volume-ratio
 checks with their sets (lowQualityTetFaces, shortEdges, nearPoints,
 concaveFaces, warpedFaces, underdeterminedCells, concaveCells,
 lowWeightFaces, lowVolRatioFaces). Cyclic faces count with the cell
-across, as in OpenFOAM; `-allGeometry` with other coupled patches (AMI,
-ACMI, processor) and any check of a mesh with cyclicACMI faces are
+across, as in OpenFOAM; cyclicAMI faces count as boundary faces (they
+couple fields, not geometry). For each cyclicAMI couple `-allGeometry`
+logs the AMI construction (face counts, weight sums, faces below
+lowWeightCorrection, v2412's bounding-box warning) and writes the
+face-area weight sums of both sides to postProcessing/checkMesh as vtk
+surfaces (`<patch>-src_<time>.vtp` and `<patch>-tgt_<time>.vtp` for v2412,
+`patch<i>-src_`/`-tgt_` for v1912). `-allGeometry` with cyclicPeriodicAMI
+or processor patches and any check of a mesh with cyclicACMI faces are
 refused for now.
 
 On an OpenFOAM v2412 case (controlDict banner) the report follows v2412:
@@ -694,7 +700,7 @@ digits than OpenFOAM's.
 
 The `checkMesh` section of `tests/utilities/openfoam_validation.sh`
 compares the whole report (numbers to 1e-5, round-off-sized ones below
-1e-10) and every set written on 15 tutorial meshes: pitzDaily, elbow
+1e-10) and every set written on 16 tutorial meshes: pitzDaily, elbow
 (Fluent), airFoil2D, tank3D and sphereTransport (shipped meshes),
 channel395 (zones, cyclics), the SRF mixer (rotational cyclics),
 backwardFacingStep2D (high aspect ratio, severely non-orthogonal faces),
@@ -702,15 +708,16 @@ twoSimpleRotors (three regions, empty patches), DLR_A_LTS (wedges),
 squareBend and TJunctionArrheniusBirdCarreauTransport (controlDict
 variables), nanoNozzle (nanometre cells, cellZones) and
 windshieldDefrost (writePrecision 10), iglooWithFridges (snappyHexMesh,
-polyhedra), plus a must-fail control (the
+polyhedra), pipeCyclic (cyclicAMI; the weight-sum files are compared byte
+for byte), plus a must-fail control (the
 mesh scaled by 1.001 for VelaCFD only). All of them are checked again with `-allGeometry -allTopology`, together with
 two synthetic two-block meshes with a pulled-in corner (one with negative
 volumes, one still valid), and a must-fail control. The `checkMesh2412` gate
 (`tests/utilities/check_mesh2412_validation.sh`) compares the report and
 sets against stored v2412 output for three synthetic cases (overlapping
 zones with gzipped sets and an old-style solver entry, a mesh with
-negative volumes, a 2-D mesh with edges out of plane), with all checks and
-with the default ones.
+negative volumes, a 2-D mesh with edges out of plane, two blocks joined by
+a partly covering cyclicAMI), with all checks and with the default ones.
 
 ## foamToVTK
 

@@ -381,7 +381,7 @@ estimate = 1
 
 [[gate]]
 name = "checkMesh2412"
-title = "checkMesh on OpenFOAM v2412 cases (all checks and default, zones, broken and 2-D meshes, set order) against stored v2412 output"
+title = "checkMesh on OpenFOAM v2412 cases (all checks and default, zones, broken, 2-D and cyclicAMI meshes, set order) against stored v2412 output"
 shard = "utilities"
 script = "tests/utilities/check_mesh2412_validation.sh"
 estimate = 2

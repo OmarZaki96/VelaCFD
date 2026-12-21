@@ -1238,10 +1238,13 @@ check_pair() {  # name dir expect [checkMesh args...]
     local name=$1 dir=$2 expect=$3
     shift 3
     local sets="$dir/constant/polyMesh/sets"
-    rm -rf "$sets" "$WORK/$name.sets.of" "$WORK/$name.sets.vela"
+    local pp="$dir/postProcessing/checkMesh"
+    rm -rf "$sets" "$WORK/$name.sets.of" "$WORK/$name.sets.vela" "$pp" "$WORK/$name.pp.of"
     (cd "$dir" && checkMesh "$@" >log.checkMesh.of 2>&1) || {
         echo "FAIL $name: OpenFOAM checkMesh failed"; fail=1; return; }
     [ -d "$sets" ] && mv "$sets" "$WORK/$name.sets.of"
+    # -allGeometry: AMI weight sums (vtk surfaces), compared byte for byte.
+    [ -d "$pp" ] && mv "$pp" "$WORK/$name.pp.of"
     if [ "$expect" = fail ]; then
         # Must-fail control: VelaCFD checks the mesh scaled by 1.001.
         (cd "$dir" && transformPoints -scale '(1.001 1.001 1.001)' >log.transformPoints 2>&1)
@@ -1252,6 +1255,10 @@ check_pair() {  # name dir expect [checkMesh args...]
     local out ok=1
     out=$(python3 "$HERE/compare_check_mesh.py" "$dir/log.checkMesh.of" "$dir/log.checkMesh.vela" \
         "$WORK/$name.sets.of" "$WORK/$name.sets.vela") || ok=0
+    if [ -d "$WORK/$name.pp.of" ] || [ -d "$pp" ]; then
+        diff -r "$WORK/$name.pp.of" "$pp" >/dev/null 2>&1 || { ok=0; out="$out
+postProcessing/checkMesh files differ"; }
+    fi
     if [ "$expect" = pass ]; then
         if [ $ok = 1 ]; then echo "ok   $name"; else echo "$out" | head -6; echo "FAIL $name"; fail=1; fi
     else
@@ -1291,6 +1298,7 @@ TJunctionArrhenius|incompressible/pimpleFoam/RAS/TJunctionArrheniusBirdCarreauTr
 nanoNozzle|discreteMethods/molecularDynamics/mdFoam/nanoNozzle
 windshieldDefrost|heatTransfer/chtMultiRegionFoam/windshieldDefrost
 iglooWithFridges|heatTransfer/buoyantBoussinesqSimpleFoam/iglooWithFridges
+pipeCyclic|incompressible/simpleFoam/pipeCyclic
 CASES
     # Start time instead of -constant.
     (cd "$C/pitzDaily" && cp -r 0.orig 0 2>/dev/null || true)

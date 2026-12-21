@@ -7,7 +7,9 @@
 # has no v2412). The cases come from make_check_mesh2412_cases.py: "zones"
 # (overlapping cell, face and point zones, gzipped sets, an old-style
 # fvSolution solver entry), "broken" (negative volumes and the errors that
-# follow) and "plane" (a 2-D mesh with edges out of plane). Each runs twice:
+# follow), "plane" (a 2-D mesh with edges out of plane) and "ami" (a partly
+# covering cyclicAMI couple: -allGeometry logs and writes its weight sums,
+# postProcessing/checkMesh/*.vtp, compared byte for byte). Each runs twice:
 # with -allGeometry -allTopology and with the default checks.
 #
 # The log must match from "Create mesh" on (compare_check_mesh.py: numbers to
@@ -27,7 +29,7 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REFS="$HERE/data/checkMesh2412"
-CASES="zones broken plane"
+CASES="zones broken plane ami"
 MAKE="$HERE/make_check_mesh2412_cases.py"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
@@ -42,9 +44,10 @@ opts() { [ "$1" = all ] && echo "-allGeometry -allTopology" || true; }
 # to <case>/sets.<m> and their file names to <case>/list.<m>.
 check() {  # command case mode
     local d=$2 m=$3 f
-    rm -rf "$d/constant/polyMesh/sets" "$d/sets.$m" "$d/list.$m"
+    rm -rf "$d/constant/polyMesh/sets" "$d/sets.$m" "$d/list.$m" "$d/postProcessing" "$d/pp.$m"
     # shellcheck disable=SC2046
     (cd "$d" && $1 -constant $(opts "$m") > "log.$m" 2>&1)
+    if [ -d "$d/postProcessing/checkMesh" ]; then mv "$d/postProcessing/checkMesh" "$d/pp.$m"; fi
     mkdir -p "$d/sets.$m"
     : > "$d/list.$m"
     for f in "$d"/constant/polyMesh/sets/*; do
@@ -75,6 +78,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
             sed -n '/^Create mesh/,$p' "$d/log.$m" > "$REFS/$c/$m/log"
             cp "$d/list.$m" "$REFS/$c/$m/list"
             cp "$d/sets.$m"/* "$REFS/$c/$m/" 2>/dev/null || true
+            if [ -d "$d/pp.$m" ]; then cp -r "$d/pp.$m" "$REFS/$c/$m/pp"; fi
         done
     done
     echo "reference written to $REFS"
@@ -91,6 +95,9 @@ compare() {  # reference case, case dir -> 0 when every mode matches
         find "$ref" -maxdepth 1 -type f ! -name log ! -name list -exec cp {} "$2/ref.$m/" \;
         python3 "$HERE/compare_check_mesh.py" "$ref/log" "$2/log.$m" "$2/ref.$m" "$2/sets.$m" > "$2/cmp.$m" ||
             { echo "  $m: report or sets differ:"; head -6 "$2/cmp.$m"; r=1; }
+        if [ -d "$ref/pp" ] || [ -d "$2/pp.$m" ]; then
+            diff -r "$ref/pp" "$2/pp.$m" > /dev/null 2>&1 || { echo "  $m: AMI weight files differ"; r=1; }
+        fi
     done
     return $r
 }

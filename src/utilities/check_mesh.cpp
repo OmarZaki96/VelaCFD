@@ -28,6 +28,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -37,6 +38,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "../functionObjects/vtk_xml.hpp"
 #include "field_files.hpp"
 #include "mesh_quality.hpp"
 #include "vela/io/case.hpp"
@@ -70,6 +72,11 @@ bool rightAligned = false;
 bool isCoupledType(const std::string& t) {
     return t == "cyclic" || t == "cyclicAMI" || t == "cyclicACMI" || t == "cyclicSlip" || t == "processor" ||
            t == "processorCyclic" || t == "nonConformalCyclic" || t == "cyclicPeriodicAMI";
+}
+
+// polyPatch::coupled(): AMI patches couple fields, not geometry (false).
+bool isGeometricallyCoupled(const std::string& t) {
+    return isCoupledType(t) && t != "cyclicAMI" && t != "cyclicACMI" && t != "cyclicPeriodicAMI";
 }
 
 std::string pad(const std::string& s, std::size_t w) {
@@ -285,6 +292,154 @@ std::string surfaceTopology(const PolyMesh& mesh, const std::vector<label>& face
 // OpenFOAM v2412's checkMesh builds an fvMesh, whose fvSolution read
 // rewrites old-style solver entries ("U  PCG { ... };") and prints each one
 // in the new form.
+// -allGeometry: the face-area weight sums of each cyclicAMI couple, logged
+// as the AMI constructor does and written (vtk surface writer) to
+// postProcessing/checkMesh as <name>-src_<time>.vtp (owner patch) and
+// <name>-tgt_<time>.vtp (neighbour patch); v1912 names both files after the
+// owner patch's index (patch<i>-src_, patch<i>-tgt_). AMI patches are not
+// coupled() in the geometry checks themselves.
+void writeAmiSurface(const fs::path& file, const std::string& title, const PolyMesh& mesh, const Patch& p,
+                     const std::vector<double>& weights) {
+    std::vector<label> map(static_cast<std::size_t>(mesh.nPoints()), -1);
+    std::vector<float> pts;
+    std::vector<std::int32_t> conn, offs;
+    for (label i = 0; i < p.size; ++i) {
+        const label f = p.start + i;
+        const label n = mesh.faceSize(f);
+        const label* v = mesh.face(f);
+        for (label k = 0; k < n; ++k) {
+            label& m = map[static_cast<std::size_t>(v[k])];
+            if (m < 0) {
+                m = static_cast<label>(pts.size() / 3);
+                const Vec3& x = mesh.points[v[k]];
+                pts.push_back(static_cast<float>(x.x));
+                pts.push_back(static_cast<float>(x.y));
+                pts.push_back(static_cast<float>(x.z));
+            }
+            conn.push_back(static_cast<std::int32_t>(m));
+        }
+        offs.push_back(static_cast<std::int32_t>(conn.size()));
+    }
+    std::vector<float> w(weights.begin(), weights.end());
+    fs::create_directories(file.parent_path());
+    std::ofstream os(file, std::ios::binary);
+    if (!os) throw std::runtime_error("cannot write " + file.string());
+    os << "<?xml version='1.0'?>\n<!-- " << title << " -->\n"
+       << "<VTKFile type='PolyData' version='0.1' byte_order='LittleEndian' header_type='UInt64'>\n"
+       << "  <PolyData>\n    <Piece NumberOfPoints='" << pts.size() / 3 << "' NumberOfPolys='" << p.size
+       << "'>\n      <Points>\n        <DataArray type='Float32' Name='Points' NumberOfComponents='3' "
+          "format='binary'>\n";
+    functionObjects::vtkxml::writeData(os, pts, false, 6);
+    // The connectivity block's byte count is four times too large in
+    // OpenFOAM's surface writer (the data itself is right).
+    os << "        </DataArray>\n      </Points>\n      <Polys>\n"
+       << "        <DataArray type='Int32' Name='connectivity' format='binary'>\n";
+    functionObjects::vtkxml::writeData(os, conn, false, 6, 4);
+    os << "        </DataArray>\n        <DataArray type='Int32' Name='offsets' format='binary'>\n";
+    functionObjects::vtkxml::writeData(os, offs, false, 6);
+    os << "        </DataArray>\n      </Polys>\n      <CellData>\n"
+       << "        <DataArray type='Float32' Name='weightsSum' format='binary'>\n";
+    functionObjects::vtkxml::writeData(os, w, false, 6);
+    os << "        </DataArray>\n      </CellData>\n    </Piece>\n  </PolyData>\n</VTKFile>\n";
+}
+
+void writeAmiWeights(const PolyMesh& mesh, const MeshGeometry& geo, const std::string& caseDir,
+                     const std::string& timeName, bool esi24) {
+    const fs::path dir = fs::path(caseDir) / "postProcessing" / "checkMesh";
+    for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+        const Patch& p = mesh.patches[i];
+        if (p.type != "cyclicAMI") continue;
+        const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
+                                     [&](const Patch& q) { return q.name == p.coupling.neighbourPatch; });
+        if (it == mesh.patches.end()) throw std::runtime_error("patch " + p.name + ": neighbourPatch not found");
+        const std::size_t j = static_cast<std::size_t>(it - mesh.patches.begin());
+        if (j < i) continue;  // the owner side reports the couple
+        const Patch& nb = *it;
+        if (!p.coupling.periodicPatch.empty())
+            io::refuse("checkMesh", "-allGeometry with cyclicPeriodicAMI patch " + p.name);
+        std::cout << "Calculating AMI weights between owner patch: " << p.name << " and neighbour patch: " << nb.name
+                  << "\n";
+        std::vector<double> src, tgt;
+        if (p.size > 0) {
+            if (esi24) {
+                std::cout << "AMI: Creating AMI for source:" << p.name << " and target:" << nb.name << "\n"
+                          << "AMI: Patch source faces: " << p.size << "\nAMI: Patch target faces: " << nb.size << "\n";
+            } else {
+                std::cout << "AMI: Creating addressing and weights between " << p.size << " source faces and "
+                          << nb.size << " target faces\n";
+            }
+            // advancingFrontAMI::checkPatches (requireMatch): the target
+            // patch's box, inflated by 0.05 of its diagonal, must hold the
+            // source patch's box.
+            if (p.coupling.AMIRequireMatch) {
+                const auto box = [&](const Patch& q, Vec3& lo, Vec3& hi) {
+                    lo = Vec3{1e300, 1e300, 1e300};
+                    hi = Vec3{-1e300, -1e300, -1e300};
+                    for (label f = q.start; f < q.start + q.size; ++f)
+                        for (label k = 0; k < mesh.faceSize(f); ++k) {
+                            const Vec3& x = mesh.points[mesh.face(f)[k]];
+                            lo = Vec3{std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z)};
+                            hi = Vec3{std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z)};
+                        }
+                };
+                Vec3 sLo, sHi, tLo, tHi;
+                box(p, sLo, sHi);
+                box(nb, tLo, tHi);
+                const double ext = 0.05 * mag(tHi - tLo);
+                const Vec3 iLo = tLo - Vec3{ext, ext, ext}, iHi = tHi + Vec3{ext, ext, ext};
+                const bool inside = sLo.x >= iLo.x && sLo.y >= iLo.y && sLo.z >= iLo.z && sHi.x <= iHi.x &&
+                                    sHi.y <= iHi.y && sHi.z <= iHi.z;
+                if (!inside) {
+                    if (!esi24)
+                        io::refuse("checkMesh", "-allGeometry: AMI patches " + p.name + " and " + nb.name +
+                                                    " with dissimilar bounding boxes (v1912 warning)");
+                    std::cout << "--> FOAM Warning : \n    From void Foam::advancingFrontAMI::checkPatches() const\n"
+                              << "    in file AMIInterpolation/AMIInterpolation/advancingFrontAMI/advancingFrontAMI.C"
+                                 " at line 107\n    Source and target patch bounding boxes are not similar\n"
+                              << "    source box span     : " << vecText(sHi - sLo)
+                              << "\n    target box span     : " << vecText(tHi - tLo)
+                              << "\n    source box          : " << vecText(sLo) << ' ' << vecText(sHi)
+                              << "\n    target box          : " << vecText(tLo) << ' ' << vecText(tHi)
+                              << "\n    inflated target box : " << vecText(iLo) << ' ' << vecText(iHi) << "\n";
+                }
+            }
+            const AmiFaceStats srcStats = amiFaceStats(mesh, geo, static_cast<label>(i));
+            const AmiFaceStats tgtStats = amiFaceStats(mesh, geo, static_cast<label>(j));
+            src = srcStats.weightSum;
+            tgt = tgtStats.weightSum;
+            const double tol = p.coupling.lowWeightCorrection;
+            // Faces without any overlap (sum 0) are not counted as low.
+            const auto report = [&](const char* side, const AmiFaceStats& st) {
+                const std::vector<double>& w = st.weightSum;
+                if (w.empty()) return;
+                double mn = 1e300, mx = -1e300, sum = 0;
+                label nLow = 0;
+                for (std::size_t k = 0; k < w.size(); ++k) {
+                    const double x = w[k];
+                    mn = std::min(mn, x);
+                    mx = std::max(mx, x);
+                    sum += x;
+                    if (st.nNeighbours[k] > 0 && x < tol) ++nLow;
+                }
+                std::cout << "AMI: Patch " << side << " sum(weights) min:" << mn << " max:" << mx
+                          << " average:" << sum / static_cast<double>(w.size()) << "\n";
+                if (nLow > 0)
+                    std::cout << "AMI: Patch " << side << " identified " << nLow << " faces with weights less than "
+                              << tol << "\n";
+            };
+            report("source", srcStats);
+            report("target", tgtStats);
+        } else {
+            tgt.assign(static_cast<std::size_t>(nb.size), 0.0);
+        }
+        const std::string tn = "_" + timeName;
+        const std::string srcName = esi24 ? p.name + "-src" + tn : "patch" + std::to_string(i) + "-src" + tn;
+        const std::string tgtName = esi24 ? nb.name + "-tgt" + tn : "patch" + std::to_string(i) + "-tgt" + tn;
+        writeAmiSurface(dir / (srcName + ".vtp"), srcName, mesh, p, src);
+        writeAmiSurface(dir / (tgtName + ".vtp"), tgtName, mesh, nb, tgt);
+    }
+}
+
 void printSolverSyntaxUpgrades(const std::string& caseDir) {
     const fs::path file = fs::path(caseDir) / "system" / "fvSolution";
     if (!fs::exists(file)) return;
@@ -729,7 +884,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 ++nIntFaces[mesh.neighbour[f]];
             }
             for (const Patch& p : mesh.patches)
-                if (isCoupledType(p.type))
+                if (isGeometricallyCoupled(p.type))
                     for (label i = 0; i < p.size; ++i) ++nIntFaces[mesh.owner[p.start + i]];
             std::set<label> one, two;
             for (label c = 0; c < nCells; ++c) {
@@ -1371,7 +1526,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
 
         if (allGeometry) {
             for (const Patch& p : mesh.patches)
-                if (p.size > 0 && isCoupledType(p.type) && p.type != "cyclic")
+                if (p.size > 0 && isCoupledType(p.type) && p.type != "cyclic" && p.type != "cyclicAMI")
                     io::refuse("checkMesh", "-allGeometry on a mesh with " + p.type + " patch " + p.name);
             constexpr double kSmall = 1e-15, kVSmall = 1e-300, kRootVSmall = 1e-150;
             // Face tets (polyMeshTetDecomposition::checkFaceTets, tol sqr(SMALL)).
@@ -1709,6 +1864,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     std::cout << "    Face volume ratio check OK.\n";
                 }
             }
+            writeAmiWeights(mesh, geo, caseDir, t, esi24);
         }
 
         if (failed == 0) {
