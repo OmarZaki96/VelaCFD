@@ -230,9 +230,10 @@ KinematicCloud::KinematicCloud(const std::string& name, const io::Case& c, const
                 nTotal = taggedParcelsToInject(in, 0.0, in.duration - in.SOI);
             else if (0.0 < in.duration) {
                 // PatchInjection::parcelsToInject(0, duration) (steady: (0,
-                // 1)): draws the cloud's first random number.
+                // 1)): draws the cloud's first random number (globalPosition:
+                // the master's).
                 const double nParcels = (transient_ ? in.duration : 1.0) * in.parcelsPerSecond;
-                const double rndPos = 0.0 + rnd_.sample01() * (1.0 - 0.0);
+                const double rndPos = 0.0 + globalSample01() * (1.0 - 0.0);
                 nTotal = static_cast<label>(std::floor(nParcels));
                 if (nTotal > 0 && nParcels - double(nTotal) > rndPos) ++nTotal;
             }
@@ -3427,6 +3428,13 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                 sysEsc[i] = 0;
                 swp[i] = 0;
                 if (fFace) fFace[i] = -1;
+                // The sub-model masses of this move (none for a parcel
+                // removed before it).
+                if (pcMass) pcMass[i] = 0;
+                if (dvMass) {
+                    dvMass[i] = 0;
+                    srMass[i] = 0;
+                }
                 if (!keep[i]) continue;
                 TrackState s = st[i];
                 Vec3 Up = U[i];
@@ -4222,17 +4230,20 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         const auto h = c.toHost();
         return static_cast<long long>(*std::max_element(h.begin(), h.begin() + n));
     };
+    bool wallOver = false, collectOver = false;
     if (whN && maxCount(whN_) > kWallHits)
-        throw SlotOverflow("cloud " + name_ + ": a parcel hit the boundary more than " + std::to_string(kWallHits) +
-                               " times in one move (particleErosion/patchCollisionDensity; not supported)",
-                           2, maxCount(whN_));
+        wallOver = slotOverflow(SlotOverflow("cloud " + name_ + ": a parcel hit the boundary more than " +
+                                                 std::to_string(kWallHits) +
+                                                 " times in one move (particleErosion/patchCollisionDensity; not "
+                                                 "supported)",
+                                             2, maxCount(whN_)));
     if (vfN) accumulateTheta(n);
     if (pcN && maxCount(pcN_) > kCollectHits)
-        throw SlotOverflow("cloud " + name_ + ": a parcel crossed particleCollector planes more than " +
-                               std::to_string(kCollectHits) + " times in one move (not supported)",
-                           3, maxCount(pcN_));
-    if (whN) collectWallHits(n);
-    if (pcN) collectCollectorHits(n);
+        collectOver = slotOverflow(SlotOverflow("cloud " + name_ + ": a parcel crossed particleCollector planes more than " +
+                                                    std::to_string(kCollectHits) + " times in one move (not supported)",
+                                                3, maxCount(pcN_)));
+    if (whN && !wallOver) collectWallHits(n);
+    if (pcN && !collectOver) collectCollectorHits(n);
     if (rndK) rnd_ = rndDevice_.toHost()[0];
     if (failCode)
         throw std::runtime_error("cloud " + name_ +
@@ -4316,11 +4327,12 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
             const std::vector<scalar> m0 = P.mass0.size() == n ? P.mass0.toHost() : std::vector<scalar>(n, 0);
             for (label k = 0; k < n; ++k) {
                 const label c = nh[static_cast<std::size_t>(k)];
-                if (c > kTrackHits)
-                    throw SlotOverflow("cloud " + name_ + ": particleTracks sampled a parcel more than " +
-                                           std::to_string(kTrackHits) +
-                                           " times in one move (not supported; raise trackInterval)",
-                                       1, *std::max_element(nh.begin(), nh.begin() + n));
+                if (c > kTrackHits &&
+                    slotOverflow(SlotOverflow("cloud " + name_ + ": particleTracks sampled a parcel more than " +
+                                                  std::to_string(kTrackHits) +
+                                                  " times in one move (not supported; raise trackInterval)",
+                                              1, *std::max_element(nh.begin(), nh.begin() + n))))
+                    break;
                 for (label h = 0; h < c; ++h) {
                     tracksFn_->samples.push_back(
                         rec[static_cast<std::size_t>(k) * kTrackHits + static_cast<std::size_t>(h)]);
@@ -6883,7 +6895,8 @@ void KinematicCloud::injectSteady(double time) {
             newParcels = static_cast<label>(in.positions.size());
         } else if (0.0 < in.duration) {
             const double nParcels = 1.0 * in.parcelsPerSecond;
-            const double rndPos = 0.0 + rnd_.sample01() * (1.0 - 0.0);
+            // rndGen().globalPosition: the master's draw.
+            const double rndPos = 0.0 + globalSample01() * (1.0 - 0.0);
             newParcels = static_cast<label>(std::floor(nParcels));
             if (newParcels > 0 && nParcels - double(newParcels) > rndPos) ++newParcels;
         }
@@ -6958,7 +6971,16 @@ void KinematicCloud::injectSteady(double time) {
             ++added;
             massAdded += double(npS) * (rhoP * vp);
         }
-        // postInjectCheck
+        // postInjectCheck: the totals of all processors.
+        if (parallel::active()) {
+            const std::vector<double> all = parallel::allGathervOf(std::vector<double>{massAdded, double(added)});
+            massAdded = 0;
+            added = 0;
+            for (std::size_t r = 0; r + 1 < all.size(); r += 2) {
+                massAdded += all[r];
+                added += static_cast<label>(all[r + 1]);
+            }
+        }
         if (added > 0)
             log_ << "\nCloud: " << name_ << " injector: " << in.name << "\n    Added " << added << " new parcels\n\n";
         in.parcelsAddedTotal += added;
@@ -7007,7 +7029,7 @@ void KinematicCloud::steadyEvolve(double time) {
     // Pstream::myProcNo()), so every evolve after the first starts from the
     // seed; the first one continues the constructor's draws (a spray
     // cloud's averageParcelMass).
-    c.rnd = CloudRandom(0);
+    c.rnd = CloudRandom(parallel::active() ? static_cast<std::uint32_t>(parallel::myRank()) : 0u);
     c.injectors = injectors_;
     c.stickMass = stickMass_;
     c.escapeMass = escapeMass_;
@@ -7058,7 +7080,26 @@ void KinematicCloud::steadyEvolve(double time) {
             if (voidFraction_) theta_.assign(std::vector<scalar>(mesh_.mesh().nCells, 0));  // preEvolve
             if (coupled_) resetSources();
             injectSteady(time);
+            deferOverflow_ = parallel::active();
+            overflowNeed_.fill(0);
             linearTrack(static_cast<scalar>(maxTrackTime_));
+            deferOverflow_ = false;
+            if (parallel::active()) {
+                // A slot overflow on any processor: all start again.
+                double need[4];
+                for (int k = 0; k < 4; ++k) need[k] = double(overflowNeed_[static_cast<std::size_t>(k)]);
+                parallel::max(need, 4);
+                int kind = -1;
+                for (int k = 3; k >= 0; --k)
+                    if (need[k] > 0) kind = k;
+                if (kind >= 0) {
+                    int* slots[] = {&postSlots_, &trackSlots_, &wallSlots_, &collectSlots_};
+                    for (int k = 0; k < 4; ++k)
+                        if (k != kind && need[k] > 0)
+                            *slots[k] = static_cast<int>(std::max<long long>(2LL * *slots[k], (long long)need[k] * 3 / 2));
+                    throw SlotOverflow("cloud " + name_ + ": parcel hit slots overflowed", kind, (long long)need[kind]);
+                }
+            }
             if (coupled_) relaxSources();
             info();
             if (voidFraction_) finishTheta();
@@ -7066,6 +7107,7 @@ void KinematicCloud::steadyEvolve(double time) {
             log_ << evolveLog.str();
             break;
         } catch (const SlotOverflow& e) {
+            deferOverflow_ = false;
             log_.rdbuf(logBuf);
             int* slots[] = {&postSlots_, &trackSlots_, &wallSlots_, &collectSlots_};
             int& cap = *slots[e.kind];
@@ -8061,6 +8103,15 @@ std::string KinematicCloud::postRecord(const PatchPostProcessingFn& f, const Pos
     return o;
 }
 
+bool KinematicCloud::slotOverflow(const SlotOverflow& e) {
+    // Decomposed steady evolves: every processor must start the evolve
+    // again together, so the overflow waits for steadyEvolve's check.
+    if (!deferOverflow_) throw e;
+    long long& need = overflowNeed_[static_cast<std::size_t>(e.kind)];
+    need = std::max(need, e.need);
+    return true;
+}
+
 void KinematicCloud::collectPostHits(const ParcelArrays& P) {
     const int kPostHits = postSlots_;
     // CloudFunctionObjectList::postPatch in OpenFOAM's order: the parcels in
@@ -8084,10 +8135,11 @@ void KinematicCloud::collectPostHits(const ParcelArrays& P) {
     const std::vector<scalar> m0 = P.mass0.size() == n ? P.mass0.toHost() : std::vector<scalar>(n, 0);
     for (label i = 0; i < n; ++i) {
         const label c = cnt[static_cast<std::size_t>(i)];
-        if (c > kPostHits)
-            throw SlotOverflow("cloud " + name_ + ": a parcel hit the patchPostProcessing patches more than " +
-                                   std::to_string(kPostHits) + " times in one move (not supported)",
-                               0, *std::max_element(cnt.begin(), cnt.begin() + n));
+        if (c > kPostHits &&
+            slotOverflow(SlotOverflow("cloud " + name_ + ": a parcel hit the patchPostProcessing patches more than " +
+                                          std::to_string(kPostHits) + " times in one move (not supported)",
+                                      0, *std::max_element(cnt.begin(), cnt.begin() + n))))
+            return;
         for (label k = 0; k < c; ++k) {
             const std::size_t slot = static_cast<std::size_t>(i) * kPostHits + static_cast<std::size_t>(k);
             const PostHit& h = rec[slot];

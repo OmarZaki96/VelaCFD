@@ -178,7 +178,8 @@ void EddyViscosity::updateBoundaryCoeffs(fv::volScalarField& psi) const {
     psi.updateCoeffs(args);
 }
 
-fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D0) const {
+fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D0,
+                                                  const Array<label>* procFaces, const Array<scalar>* procD) const {
     const std::string n = psi.name();
     // Compressible: fvm::ddt(rho, psi) and laplacian(rho*D, psi).
     const fv::volScalarField* rho = svc_.rho();
@@ -217,8 +218,29 @@ fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const
             M += fv::fvm::ddt(psi, static_cast<scalar>(svc_.deltaT()), schemes_.ddt("ddt(" + n + ")"),
                               static_cast<scalar>(svc_.deltaT0()));
     }
-    M -= fv::fvm::laplacian(D, psi, schemes_.laplacian("laplacian(" + D.name() + "," + n + ")"),
-                            schemes_.grad("grad(" + n + ")"));
+    const fv::LaplacianScheme ls = schemes_.laplacian("laplacian(" + D.name() + "," + n + ")");
+    if (procFaces && procD && procFaces->size() > 0) {
+        // The face value w D_P + (1 - w) D_patch on the processor faces
+        // (rho: times the neighbour cell's density, its patch value).
+        fv::surfaceScalarField gf = fv::fvc::interpolate(D);
+        if (rho) const_cast<fv::volScalarField*>(rho)->updateGhosts();
+        const FvMeshView mv = D.context().mesh().view();
+        const label* pf = procFaces->data();
+        const scalar* pd = procD->data();
+        const scalar* dc = D.internal().data();
+        const scalar* rc = rho ? rho->internal().data() : nullptr;
+        scalar* v = gf.values().data();
+        parallel_for(
+            procFaces->size(), VELA_LAMBDA(label k) {
+                const label fi = pf[k];
+                const scalar w = mv.weights[fi];
+                const scalar dn = rc ? rc[mv.neighbour[fi]] * pd[k] : pd[k];
+                v[fi] = w * dc[mv.owner[fi]] + (scalar(1) - w) * dn;
+            });
+        M -= fv::fvm::laplacian(gf, psi, ls, schemes_.grad("grad(" + n + ")"));
+        return M;
+    }
+    M -= fv::fvm::laplacian(D, psi, ls, schemes_.grad("grad(" + n + ")"));
     return M;
 }
 

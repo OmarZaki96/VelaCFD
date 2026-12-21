@@ -262,12 +262,25 @@ processors (3), meeting the processor faces (2), and both (6).
 Results agree
 with OpenFOAM's parallel run and with VelaCFD's serial run to about 1e-10.
 Where OpenFOAM's own decomposed run differs from its serial one (k-epsilon
-and SST wall functions, split cyclics, the AMI pipe split along its axis)
-the reference is OpenFOAM's serial run; the SST AMI pipe is compared with
-VelaCFD's serial run, since its wall distance next to an AMI deliberately
-differs from OpenFOAM's (docs/solvers.md), and so is the SST rotational
-pipe, which amplifies round-off so strongly that the two serial runs end
-1e-6 apart after agreeing to round-off in the first iteration. The mixer
+wall functions, split cyclics, the AMI pipe split along its axis) the
+reference is OpenFOAM's serial run. k-omega SST is the exception: VelaCFD
+reproduces v1912's decomposed forms, so its SST cases (pitzDaily, the
+duct) are compared with OpenFOAM's decomposed run. In v1912 F1's value on
+a processor patch takes the processor face's own wall distance (meshWave's
+patch distance) rather than the neighbour cell's, and omega's processor
+patch values are those its last solve left: the wall function then changes
+omega in the wall cells, and grad(omega) (in CDkOmega and in the omega
+equation's non-orthogonal correction) and F1 on the processor faces still
+see the old values. The diffusivities DkEff and DomegaEff on processor
+faces are interpolated with those patch values. OpenFOAM's pitzDaily SST
+on 4 processors ends 7e-3 in k from its serial run; VelaCFD's decomposed
+run is 1e-7 from OpenFOAM's. `VELA_SST_PROCESSOR_V1912=0` keeps the
+serial forms on processor faces (validation only): the SST AMI pipe is
+compared that way with VelaCFD's serial run, since its wall distance next
+to an AMI deliberately differs from OpenFOAM's (docs/solvers.md), and so
+is the SST rotational pipe, which amplifies round-off so strongly that the
+two serial runs end 1e-6 apart after agreeing to round-off in the first
+iteration. The mixer
 matches OpenFOAM's decomposed run to 1e-11, but no serial run: its walls
 leave p without a fixed level, pRefCell 0 is a different cell on processor
 0, and on a moving mesh the reference cell is not a mere constant
@@ -293,14 +306,15 @@ The finite-area solvers' decomposed runs (processor area patches) are
 gated in `tests/finiteArea/finite_area_validation.sh`; see
 docs/finite-area.md.
 
-For the k-epsilon and SST cases the reference is OpenFOAM's serial run:
+For the k-epsilon cases the reference is OpenFOAM's serial run:
 OpenFOAM's own decomposed runs differ from its serial run by up to 1e-3 to 1e-2 (k, nut),
 starting in the wall-function cells next to processor boundaries, while
 VelaCFD's decomposed run reproduces the serial solution. The same holds
-for the periodic channel and the SST duct once a cyclic is split between
-processors: OpenFOAM's decomposed channel differs from its serial run by up
-to 3e-3 in U from the first time step (cut in y, without processorCyclic
-patches, it matches to 1e-11), and its SST duct by 1e-4 in k.
+for the periodic channel once a cyclic is split between processors:
+OpenFOAM's decomposed channel differs from its serial run by up to 3e-3 in
+U from the first time step (cut in y, without processorCyclic patches, it
+matches to 1e-11). Its SST duct (1e-4 in k from the serial run) is matched
+as described above.
 
 Limited convection schemes (`limitedLinear`, `vanLeer`, ...) on a uniform
 or nearly uniform field are sensitive to round-off, in VelaCFD as in

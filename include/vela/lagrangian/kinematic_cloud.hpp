@@ -19,6 +19,7 @@
 // Everything that would change the result and is not implemented is refused
 // by name.
 
+#include <array>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -871,6 +872,11 @@ private:
     SteadyFnState storeSteadyFns() const;
     void restoreSteadyFns(const SteadyFnState& c);
     void writeFnsAtWrite(double time);
+    // A cloud-function hit-slot overflow: thrown, or (deferOverflow_) noted
+    // in overflowNeed_ and true returned (the caller skips the records).
+    bool slotOverflow(const SlotOverflow& e);
+    bool deferOverflow_ = false;
+    std::array<long long, 4> overflowNeed_{};
     void collectPostHits(const ParcelArrays& P);
     std::string postRecord(const PatchPostProcessingFn& f, const PostHit& h, const scalar* Y, int nY, label origId,
                            label typeId, scalar mass0, label origProc = 0) const;

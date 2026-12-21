@@ -489,7 +489,7 @@ name = "parallel"
 title = "Decomposed-run validation against OpenFOAM -parallel"
 shard = "heat-a"
 script = "tests/parallel/parallel_validation.sh"
-estimate = 1170
+estimate = 1210
 
 [[gate]]
 name = "multiWorld"
@@ -699,7 +699,7 @@ name = "simpleReactingParcel"
 title = "Steady reacting and spray clouds (simpleReactingParcelFoam, simpleSprayFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/lagrangian/simple_reacting_validation.sh"
-estimate = 90
+estimate = 110
 
 [[gate]]
 name = "coal"
@@ -713,7 +713,7 @@ name = "simpleCoal"
 title = "Steady coal cloud (simpleCoalParcelFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/lagrangian/simple_coal_validation.sh"
-estimate = 150
+estimate = 190
 
 [[gate]]
 name = "mppicInter"

@@ -1098,11 +1098,13 @@ cases+=("movingChannelCyclicVelocityP pimpleFoam 0.02 3_2_1 6 U p phi meshPhi ce
 # the cells next to the processor faces (its displacement solve reports a
 # "solution singularity" there, from the 1/SMALL wall diffusivity), while
 # VelaCFD's serial run matches OpenFOAM's serial run exactly.
-serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST channelCyclic ductCyclicKOmegaSST pipeCyclicAMIRefined pipeCyclicRotational movingChannel_inverseDistance simpleRotorOverset4 filmEvap "
+serialRef=" pitzDailyKEpsilon channelCyclic pipeCyclicAMIRefined pipeCyclicRotational movingChannel_inverseDistance simpleRotorOverset4 filmEvap "
 # Next to a cyclicAMI, OpenFOAM v1912's wall distance moves wall points by
 # the face centres, which is wrong unless faces match one to one (see
 # docs/solvers.md); VelaCFD's differs on purpose, so the k-omega SST AMI pipe
-# is compared with VelaCFD's serial run (OpenFOAM's printed for information).
+# is compared with VelaCFD's serial run (OpenFOAM's printed for information),
+# with the serial forms of k-omega SST on the processor faces
+# (VELA_SST_PROCESSOR_V1912=0, see decompRef).
 # So is the k-omega SST rotational pipe: its first iteration agrees with
 # OpenFOAM's serial run to round-off (4e-11 in nut, in the cells next to the
 # axis), but this case amplifies round-off strongly (OpenFOAM's own
@@ -1120,8 +1122,14 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # equidistant faces tie: which one wins depends on the order the face-cell
 # wave visits them, which a processor boundary changes (OpenFOAM's damBreakLTS
 # on 4 processors differs from its serial run by 8e-3 in alpha after 30
-# steps).
-decompRef=" discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS "
+# steps). k-omega SST in v1912's decomposed runs: F1's processor-patch value
+# takes the processor face's own wall distance (meshWave patchDistance),
+# not the neighbour cell's, and omega's processor-patch values are those
+# the last solve left, while the wall function has since changed omega in
+# the wall cells (grad(omega) and CDkOmega use them); VelaCFD reproduces
+# both, so its decomposed SST runs follow OpenFOAM's decomposed runs (the
+# pitzDaily SST case's 7e-3 in k from the serial run, the SST duct's 1e-4).
+decompRef=" discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
@@ -1129,7 +1137,11 @@ velaSerial() { "$BUILD/vela" -strict -case "$1" > "$1/log.vela" 2>&1; }
 velaParallel() {  # case n
     # stdout and stderr apart: mpirun forwards the two streams separately and
     # can splice a notice (stderr) into the middle of a log line (stdout).
-    (cd "$1" && $MPIRUN -np "$2" "$BUILD/vela" -parallel -strict > log.vela 2> log.vela.err)
+    # The cases compared with VelaCFD's serial run take the serial forms on
+    # the processor faces (VELA_SST_PROCESSOR_V1912=0).
+    local sst=1
+    [[ $velaRef == *" ${name:-} "* ]] && sst=0
+    (cd "$1" && VELA_SST_PROCESSOR_V1912=$sst $MPIRUN -np "$2" "$BUILD/vela" -parallel -strict > log.vela 2> log.vela.err)
 }
 # blockMesh, unless the case brings its own (refined) mesh.
 meshIfNeeded() { [ -f "$1/constant/polyMesh/owner" ] || (cd "$1" && blockMesh > log.blockMesh 2>&1); }

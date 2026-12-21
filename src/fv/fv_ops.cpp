@@ -1292,6 +1292,10 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
 template <class T>
 std::shared_ptr<const VolField<GradType<T>>> gradShared(const VolField<T>& vf, const GradScheme& s) {
     using G = VolField<GradType<T>>;
+    // A gradient an enclosing scope already holds (one given with add()).
+    for (GradReuse* r = GradReuse::innermost(); r; r = r->outer())
+        if (r->lists(&vf))
+            if (auto g = r->find(&vf, s)) return std::static_pointer_cast<const G>(g);
     for (GradReuse* r = GradReuse::innermost(); r; r = r->outer()) {
         if (!r->lists(&vf)) continue;
         if (auto g = r->find(&vf, s)) return std::static_pointer_cast<const G>(g);

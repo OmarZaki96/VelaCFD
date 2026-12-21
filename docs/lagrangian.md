@@ -140,10 +140,24 @@ share become one, kept by the lowest-numbered processor, and the faces
 and their values follow in processor order. Pair collisions and MPPIC
 clouds run decomposed too (see their sections); `processorCyclic` patches
 are refused. The gate cases `aachenBombSpray` (sprayFoam), `mppicColumn`
-(MPPICFoam column) and `dpmCollide` (DPMFoam, parcels in contact across
-the processor boundary and with the walls next to it) in
-`tests/parallel/parallel_validation.sh` compare decomposed runs parcel by
-parcel with OpenFOAM's on every processor.
+(MPPICFoam column), `dpmCollide` (DPMFoam, parcels in contact across
+the processor boundary and with the walls next to it) and `coalSiwek`
+(coalChemistryFoam) in `tests/parallel/parallel_validation.sh` compare
+decomposed runs parcel by parcel with OpenFOAM's on every processor.
+coalChemistryFoam's `cellSet` fvOptions read each processor's own sets,
+and its P1 radiation takes v1912's processor-face gammaRad: the clouds'
+absorption has zero values on processor patches, so the face value there
+is not the neighbour cell's. The cloud summaries (temperature range,
+transferred masses, particles per parcel) are those of all processors.
+Steady clouds (simpleReactingParcelFoam, simpleSprayFoam,
+simpleCoalParcelFoam) run decomposed as well: the steady injection's
+parcel count and the spray's average parcel mass come from the master's
+draw, the restored cloud's generator is reseeded with the processor
+number (v1912 `Random(rnd, true)`), and when a cloud function's per-parcel
+hit slots overflow every processor starts the evolve again together. The
+`parallel`, `parallelSpray` (simple_reacting_validation.sh) and `parallel`
+(simple_coal_validation.sh) cases compare them with OpenFOAM `-parallel`,
+the channel split across its central inlet.
 OpenFOAM 13 clouds (the `clouds` fvModel) run decomposed as OpenFOAM 13
 does: each processor's generators are seeded with
 (UINT64_MAX/nProcs)*myProcNo added, the patch area fraction and the disc
