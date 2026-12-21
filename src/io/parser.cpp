@@ -1561,7 +1561,22 @@ void foundationRadiationNames(Dictionary& d) {
 Dictionary readDictionary(const std::string& path, const ParseOptions& opts, FileHeader* header) {
     std::string resolved;
     std::string text = readFileContents(path, &resolved);
-    Dictionary d = parseDictionary(std::move(text), resolved, opts, header);
+    // A case file read without a case directory (system/..., constant/...):
+    // its case is the directory above, for <case>/<system>/<constant> tags.
+    ParseOptions o = opts;
+    if (o.caseDir.empty()) {
+        std::filesystem::path p = std::filesystem::path(path).parent_path();
+        for (int up = 0; up < 3 && !p.empty(); ++up, p = p.parent_path()) {
+            const std::string n = p.filename().string();
+            if (n == "system" || n == "constant") {
+                std::error_code ec;
+                const std::filesystem::path c = p.parent_path().empty() ? std::filesystem::path(".") : p.parent_path();
+                if (std::filesystem::is_directory(c / "system", ec)) o.caseDir = c.string();
+                break;
+            }
+        }
+    }
+    Dictionary d = parseDictionary(std::move(text), resolved, o, header);
     if (foundationDialect() && std::filesystem::path(path).filename() == "radiationProperties")
         foundationRadiationNames(d);
     return d;
