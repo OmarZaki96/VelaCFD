@@ -710,7 +710,7 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             // "${{ <expression> }}" (OpenFOAM v2412): the expression's value,
             // as #eval gives it.
             if (isExpressionVariable(t.text)) {
-                out.push_back(evalText(lx, t.text.substr(1, t.text.size() - 2), t, ctx));
+                for (Token& v : evalText(lx, t.text.substr(1, t.text.size() - 2), t, ctx)) out.push_back(std::move(v));
                 continue;
             }
             // A dictionary inside a value's braces (a list of dictionaries,
