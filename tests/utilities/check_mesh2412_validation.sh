@@ -10,7 +10,9 @@
 # follow), "plane" (a 2-D mesh with edges out of plane) and "ami" (a partly
 # covering cyclicAMI couple: -allGeometry logs and writes its weight sums,
 # postProcessing/checkMesh/*.vtp, compared byte for byte). Each runs twice:
-# with -allGeometry -allTopology and with the default checks.
+# with -allGeometry -allTopology and with the default checks, and once
+# more with -writeFields '(nonOrthoAngle)' (the field compared without its
+# banner).
 #
 # The log must match from "Create mesh" on (compare_check_mesh.py: numbers to
 # 1e-5, round-off-sized ones below 1e-10), the sets must hold the same labels
@@ -37,17 +39,33 @@ rm -rf "$WORK/cases" "$WORK/control"
 python3 "$MAKE" "$WORK/cases"
 python3 "$MAKE" "$WORK/control" control
 
-opts() { [ "$1" = all ] && echo "-allGeometry -allTopology" || true; }
+# The modes each case runs in ("ami": -writeFields on cyclicAMI patches is
+# refused for now).
+modes() { if [ "$1" = ami ]; then echo "all default"; else echo "all default fields"; fi; }
+
+opts() {
+    case $1 in
+        all) echo "-allGeometry -allTopology" ;;
+        fields) echo "-writeFields (nonOrthoAngle)" ;;
+    esac
+}
 
 # Runs checkMesh (OpenFOAM's or VelaCFD's) on <case> in mode <m>; the log
 # goes to <case>/log.<m>, the sets (gunzipped, ".gz" kept out of the name)
 # to <case>/sets.<m> and their file names to <case>/list.<m>.
 check() {  # command case mode
     local d=$2 m=$3 f
-    rm -rf "$d/constant/polyMesh/sets" "$d/sets.$m" "$d/list.$m" "$d/postProcessing" "$d/pp.$m"
+    rm -rf "$d/constant/polyMesh/sets" "$d/sets.$m" "$d/list.$m" "$d/postProcessing" "$d/pp.$m" "$d/field.$m"
+    rm -f "$d/constant/nonOrthoAngle" "$d/constant/nonOrthoAngle.gz"
     # shellcheck disable=SC2046
     (cd "$d" && $1 -constant $(opts "$m") > "log.$m" 2>&1)
     if [ -d "$d/postProcessing/checkMesh" ]; then mv "$d/postProcessing/checkMesh" "$d/pp.$m"; fi
+    # -writeFields: the field without its banner (up to the line starting \*-).
+    for f in "$d/constant/nonOrthoAngle" "$d/constant/nonOrthoAngle.gz"; do
+        [ -e "$f" ] || continue
+        mkdir -p "$d/field.$m"
+        case $f in *.gz) gunzip -c "$f" ;; *) cat "$f" ;; esac | sed '1,/^\\\*-/d' > "$d/field.$m/nonOrthoAngle"
+    done
     mkdir -p "$d/sets.$m"
     : > "$d/list.$m"
     for f in "$d"/constant/polyMesh/sets/*; do
@@ -72,13 +90,14 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for c in $CASES; do
         d="$WORK/cases/$c"
         mesh blockMesh "$d"
-        for m in all default; do
+        for m in $(modes "$c"); do
             check checkMesh "$d" "$m"
             mkdir -p "$REFS/$c/$m"
             sed -n '/^Create mesh/,$p' "$d/log.$m" > "$REFS/$c/$m/log"
             cp "$d/list.$m" "$REFS/$c/$m/list"
             cp "$d/sets.$m"/* "$REFS/$c/$m/" 2>/dev/null || true
             if [ -d "$d/pp.$m" ]; then cp -r "$d/pp.$m" "$REFS/$c/$m/pp"; fi
+            if [ -d "$d/field.$m" ]; then cp -r "$d/field.$m" "$REFS/$c/$m/field"; fi
         done
     done
     echo "reference written to $REFS"
@@ -87,7 +106,7 @@ fi
 
 compare() {  # reference case, case dir -> 0 when every mode matches
     local r=0 m ref
-    for m in all default; do
+    for m in $(modes "$1"); do
         ref="$REFS/$1/$m"
         check "$BUILD/vela checkMesh" "$2" "$m"
         cmp -s "$ref/list" "$2/list.$m" || { echo "  $m: set files differ"; r=1; }
@@ -97,6 +116,9 @@ compare() {  # reference case, case dir -> 0 when every mode matches
             { echo "  $m: report or sets differ:"; head -6 "$2/cmp.$m"; r=1; }
         if [ -d "$ref/pp" ] || [ -d "$2/pp.$m" ]; then
             diff -r "$ref/pp" "$2/pp.$m" > /dev/null 2>&1 || { echo "  $m: AMI weight files differ"; r=1; }
+        fi
+        if [ -d "$ref/field" ] || [ -d "$2/field.$m" ]; then
+            diff -r "$ref/field" "$2/field.$m" > /dev/null 2>&1 || { echo "  $m: written fields differ"; r=1; }
         fi
     done
     return $r

@@ -1303,6 +1303,25 @@ CASES
     # Start time instead of -constant.
     (cd "$C/pitzDaily" && cp -r 0.orig 0 2>/dev/null || true)
     check_pair checkMesh_pitzDailyStartTime "$C/pitzDaily" pass
+    # -writeFields '(nonOrthoAngle)': the log, then the field written to 0/
+    # (without its banner).
+    nf=$C/pitzDaily/0/nonOrthoAngle
+    rm -f "$nf"
+    check_pair checkMesh_writeFields "$C/pitzDaily" pass -writeFields '(nonOrthoAngle)'
+    if [ -f "$nf" ]; then
+        # check_pair ran OpenFOAM first: rerun it alone for its field.
+        mv "$nf" "$WORK/nonOrthoAngle.vela"
+        (cd "$C/pitzDaily" && checkMesh -writeFields '(nonOrthoAngle)' >log.checkMesh.of 2>&1)
+        rm -rf "$C/pitzDaily/constant/polyMesh/sets"
+        if cmp -s <(sed '1,/^\\\*-/d' "$nf") <(sed '1,/^\\\*-/d' "$WORK/nonOrthoAngle.vela"); then
+            echo "ok   checkMesh_writeFieldsFile"
+        else
+            echo "FAIL checkMesh_writeFieldsFile: 0/nonOrthoAngle differs"; fail=1
+        fi
+        rm -f "$nf"
+    else
+        echo "FAIL checkMesh_writeFieldsFile: no 0/nonOrthoAngle"; fail=1
+    fi
     check_pair checkMesh_control "$C/pitzDaily" fail -constant
     # Two blocks with a pulled-in corner: negative volumes, non-orthogonality
     # errors, wrong pyramids, skew/warped/concave faces and every set; the

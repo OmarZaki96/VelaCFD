@@ -643,7 +643,7 @@ must-fail control and the refusal of non-consistent mapping.
 ## checkMesh
 
 ```
-vela checkMesh [-case <dir>] [-constant] [-allGeometry] [-allTopology]
+vela checkMesh [-case <dir>] [-constant] [-allGeometry] [-allTopology] [-writeFields '(nonOrthoAngle)']
 ```
 
 Prints the same report as OpenFOAM v1912's checkMesh with its default
@@ -691,7 +691,14 @@ edge-alignment check (nonAlignedEdges), the sets are gzipped with
 writeCompression on, and their labels are in the order of OpenFOAM's hash
 table.
 
-Not supported yet (stop with `unsupported`): `-writeFields`, `-writeSets`, `-meshQuality`, `-region`,
+`-writeFields '(nonOrthoAngle)'` writes the largest non-orthogonality angle
+of each cell's faces (degrees) as the volScalarField nonOrthoAngle in the
+checked time directory, as OpenFOAM does (constraint patches keep their
+type, the others are calculated with the face angles). Other fields,
+`-writeAllFields`, and `-writeFields` on meshes with AMI, ACMI, processor
+or overset patches are refused.
+
+Not supported yet (stop with `unsupported`): `-writeAllFields`, `-writeSets`, `-meshQuality`, `-region`,
 `-time` and `-latestTime`. Quantities that are pure round-off (openness,
 skewness of perfectly regular meshes, around 1e-16 to 1e-13) print other
 digits than OpenFOAM's.
@@ -717,7 +724,9 @@ volumes, one still valid), and a must-fail control. The `checkMesh2412` gate
 sets against stored v2412 output for three synthetic cases (overlapping
 zones with gzipped sets and an old-style solver entry, a mesh with
 negative volumes, a 2-D mesh with edges out of plane, two blocks joined by
-a partly covering cyclicAMI), with all checks and with the default ones.
+a partly covering cyclicAMI), with all checks, with the default ones and
+with `-writeFields '(nonOrthoAngle)'` (field compared without its banner);
+the v1912 section checks the same option on pitzDaily.
 
 ## foamToVTK
 

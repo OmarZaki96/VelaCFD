@@ -1,0 +1,96 @@
+Create mesh for time = constant
+// using new solver syntax:
+"U|k"
+{
+    solver          smoothSolver;
+    smoother        GaussSeidel;
+    tolerance       1e-09;
+    nSweeps         2;
+    relTol          0.1;
+}
+
+
+Check mesh...
+    Writing mesh quality as fields (nonOrthoAngle)
+
+Time = constant
+
+Mesh stats 
+    points:           160
+    faces:            313
+    internal faces:   191
+    cells:            84
+    faces per cell:   6
+    boundary patches: 3
+    point zones:      2
+    face zones:       3
+    cell zones:       2
+
+Overall number of cells of each type:
+    hexahedra:     84
+    prisms:        0
+    wedges:        0
+    pyramids:      0
+    tet wedges:    0
+    tetrahedra:    0
+    polyhedra:     0
+
+Checking topology...
+    Boundary definition OK.
+    Cell to face addressing OK.
+    Point usage OK.
+    Upper triangular ordering OK.
+    Face vertices OK.
+    Number of regions: 1 (OK).
+
+Checking patch topology for multiply connected surfaces...
+    Patch               Faces    Points     Surface topology
+    inlet               12       20       ok (non-closed singly connected)  
+    outlet              12       20       ok (non-closed singly connected)  
+    walls               98       112      ok (non-closed singly connected)  
+    ".*"                122      124      ok (closed singly connected)      
+
+
+Checking faceZone topology for multiply connected surfaces...
+    FaceZone            Faces    Points   Surface topology                  
+    firstFaces          6        11       multiply connected (shared edge)  
+    overlap             4        10       ok (non-closed singly connected)  
+    ring                4        12       ok (non-closed singly connected)  
+  <<Writing 3 conflicting points to set nonManifoldPoints
+
+Checking basic cellZone addressing...
+    CellZone            Cells        Points       Volume       BoundingBox
+    lower               12           40           0.199375     (0 0 0) (1.1 0.7875 0.508333)
+    middle              12           50           0.175208     (0 0 0) (1.13333 1.05 0.666667)
+
+Checking basic pointZone addressing...
+    PointZone           Points  BoundingBox
+    corner              5       (0 0 0) (1 0 0)
+    more                5       (0 0 0) (1 0.751206 0.338964)
+
+Checking geometry...
+    Overall domain bounding box (0 0 0) (2.2 1.15 1.1)
+    Mesh has 3 geometric (non-empty/wedge) directions (1 1 1)
+    Mesh has 3 solution (non-empty) directions (1 1 1)
+    Boundary openness (-3.88749e-18 1.11141e-16 -8.11011e-18) OK.
+    Max cell openness = 1.91937e-16 OK.
+    Max aspect ratio = 26.1409 OK.
+    Minimum face area = 0.00106207. Maximum face area = 0.309873.  Face area magnitudes OK.
+    Min volume = 0.000342279. Max volume = 0.0756128.  Total volume = 1.55017.  Cell volumes OK.
+    Mesh non-orthogonality Max: 90.2424 average: 15.9535
+   *Number of severely non-orthogonal (> 70 degrees) faces: 2.
+ ***Number of non-orthogonality errors: 1.
+  <<Writing 3 non-orthogonal faces to set nonOrthoFaces
+ ***Error in face pyramids: 2 faces are incorrectly oriented.
+  <<Writing 2 faces with incorrect orientation to set wrongOrientedFaces
+ ***Max skewness = 184.138, 2 highly skew faces detected which may impair the quality of the results
+  <<Writing 2 skew faces to set skewFaces
+    Coupled point location match (average 0) OK.
+
+Failed 3 mesh checks.
+
+Writing fields with mesh quality parameters
+    Writing non-orthogonality (angle) to nonOrthoAngle
+
+End
+

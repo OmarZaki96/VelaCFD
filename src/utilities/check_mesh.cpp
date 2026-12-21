@@ -440,6 +440,47 @@ void writeAmiWeights(const PolyMesh& mesh, const MeshGeometry& geo, const std::s
     }
 }
 
+// -writeFields nonOrthoAngle: the largest angle of each cell's faces as a
+// volScalarField in <time>/ (writeFields.C maxFaceToCell). Constraint
+// patches keep their type without a value; the others are calculated with
+// the face angles (0 on uncoupled faces).
+void writeQualityFields(const PolyMesh& mesh, const std::string& caseDir, const std::string& timeName,
+                        const std::vector<double>& faceAngle, const io::WriteOptions& wo, bool esi24) {
+    std::cout << "\nWriting fields with mesh quality parameters\n";
+    static const std::set<std::string> typeOnly = {"empty", "symmetry", "symmetryPlane",
+                                                   "wedge", "cyclic",   "cyclicSlip"};
+    for (const Patch& p : mesh.patches)
+        if ((!typeOnly.count(p.type) && isCoupledType(p.type)) || p.type == "overset")
+            io::refuse("checkMesh", "-writeFields on a mesh with " + p.type + " patch " + p.name);
+    std::vector<double> cells(static_cast<std::size_t>(mesh.nCells), -1e300);
+    for (label f = 0; f < mesh.nFaces(); ++f) {
+        const double a = faceAngle[static_cast<std::size_t>(f)];
+        double& o = cells[static_cast<std::size_t>(mesh.owner[f])];
+        o = std::max(o, a);
+        if (f < mesh.nInternalFaces()) {
+            double& n = cells[static_cast<std::size_t>(mesh.neighbour[f])];
+            n = std::max(n, a);
+        }
+    }
+    std::string s = io::fileHeader("volScalarField", timeName, "nonOrthoAngle", wo);
+    s += esi24 ? "dimensions      [0 0 0 0 0 0 0];\n\n" : "dimensions      [0 0 0 0 0 0 0];\n\n\n";
+    s += "internalField   " + geometricValueText(cells, 1, "scalar", wo) + "\nboundaryField\n{\n";
+    for (const Patch& p : mesh.patches) {
+        s += "    " + p.name + "\n    {\n";
+        if (typeOnly.count(p.type)) {
+            s += "        type            " + p.type + ";\n";
+        } else {
+            std::vector<double> v(faceAngle.begin() + p.start, faceAngle.begin() + p.start + p.size);
+            s += "        type            calculated;\n        value           " +
+                 geometricValueText(v, 1, "scalar", wo);
+        }
+        s += "    }\n";
+    }
+    s += "}\n" + io::fileFooter();
+    io::writeFileContents((fs::path(caseDir) / timeName / "nonOrthoAngle").string(), s, wo.compress);
+    std::cout << "    Writing non-orthogonality (angle) to nonOrthoAngle\n";
+}
+
 void printSolverSyntaxUpgrades(const std::string& caseDir) {
     const fs::path file = fs::path(caseDir) / "system" / "fvSolution";
     if (!fs::exists(file)) return;
@@ -492,6 +533,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
     bool constantTime = false;
     bool allGeometry = false, allTopology = false;
+    // -writeFields: the cell fields to write, sorted (as v2412 lists them).
+    std::set<std::string> fields;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -508,8 +551,19 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 allGeometry = true;
             } else if (s == "-allTopology") {
                 allTopology = true;
+            } else if (s == "-writeFields" && i + 1 < argv.size()) {
+                std::string list = argv[++i];
+                for (char& c : list)
+                    if (c == '(' || c == ')' || c == ',') c = ' ';
+                std::istringstream is(list);
+                for (std::string w; is >> w;) {
+                    if (w != "nonOrthoAngle")
+                        io::refuse("checkMesh", "-writeFields " + w + " (only nonOrthoAngle is supported yet)");
+                    fields.insert(w);
+                }
             } else if (s == "-noTopology" || s == "-writeSets" || s == "-writeFields" || s == "-meshQuality" ||
-                       s == "-region" || s == "-time" || s == "-latestTime") {
+                       s == "-region" || s == "-time" || s == "-latestTime" || s == "-writeAllFields" ||
+                       s == "-writeAllSurfaceFields") {
                 io::refuse("checkMesh", s + " is not supported yet");
             } else {
                 throw std::runtime_error("unknown option " + s + " (vela checkMesh -help)");
@@ -534,10 +588,21 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             std::cout << "Check mesh...\n";
             if (allTopology) std::cout << "    Enabling all (cell, face, edge, point) topology checks.\n";
             if (allGeometry) std::cout << "    Enabling all geometry checks.\n";
+            if (!fields.empty()) {
+                std::cout << "    Writing mesh quality as fields (";
+                const char* sep = "";
+                for (const std::string& f : fields) {
+                    std::cout << sep << f;
+                    sep = " ";
+                }
+                std::cout << ")\n";
+            }
             std::cout << "\n";
         } else {
             if (allTopology) std::cout << "Enabling all (cell, face, edge, point) topology checks.\n\n";
             if (allGeometry) std::cout << "Enabling all geometry checks.\n\n";
+            // wordHashSet output (one field supported).
+            if (!fields.empty()) std::cout << "Writing mesh quality as fields 1(" << *fields.begin() << ")\n\n";
         }
         std::cout << "Time = " << t << "\n\n";
         io::MeshExtras extras;
@@ -1348,9 +1413,14 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         double minDDotS = 1e300, sumCos = 0;
         label nSummed = 0, severe = 0, errors = 0;
         std::set<label> nonOrthoFaces;
+        // -writeFields nonOrthoAngle: per face, radToDeg(acos(ortho)) (0 on
+        // uncoupled boundary faces).
+        std::vector<double> faceAngle(static_cast<std::size_t>(nFaces), 0.0);
         auto orthoFace = [&](label f, const Vec3& d, bool master) {
             const Vec3& s = geo.faceAreas[f];
             const double o = dot(d, s) / (mag(d) * mag(s) + 1e-150);
+            faceAngle[static_cast<std::size_t>(f)] =
+                std::acos(esi24 ? std::min(1.0, std::max(-1.0, o)) : std::min(1.0, o)) * 180.0 / M_PI;
             if (o < cosSevere) {
                 nonOrthoFaces.insert(f);
                 if (o > 1e-15)
@@ -1872,6 +1942,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         } else {
             std::cout << "\nFailed " << failed << " mesh checks.\n";
         }
+        if (!fields.empty()) writeQualityFields(mesh, caseDir, t, faceAngle, control.writeOptions(), esi24);
         std::cout << (esi24 ? "\nEnd\n\n" : "\nEnd\n");
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela checkMesh):\n" << e.what() << "\n";
