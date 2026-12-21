@@ -26,6 +26,7 @@
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/inter_iso.hpp"
+#include "vela/thermo/thermo_kernels.hpp"
 
 namespace vela::solvers {
 
@@ -1495,8 +1496,10 @@ void CompressibleInterSolver::storeFoundationThermoFields() {
         const scalar* Tb = th.T().boundary().data();
         scalar* ko = k.data();
         scalar* kbo = kB.data();
-        parallel_for(nc, VELA_LAMBDA(label c) { ko[c] = mv.cell(c).kappa(pc[c], Tc[c]); });
-        parallel_for(nb, VELA_LAMBDA(label b) { kbo[b] = mv.face(b).kappa(pb[b], Tb[b]); });
+        thermo::forThermoCells(
+            mv, nc, VELA_LAMBDA(label c, const thermo::ThermoProperties& tp) { ko[c] = tp.kappa(pc[c], Tc[c]); });
+        thermo::forThermoFaces(
+            mv, 0, nb, VELA_LAMBDA(label b, const thermo::ThermoProperties& tp) { kbo[b] = tp.kappa(pb[b], Tb[b]); });
     };
     one(*thermo1_, cv1_, cv1B_, kappa1_, kappa1B_, cp1_, cp1B_);
     one(*thermo2_, cv2_, cv2B_, kappa2_, kappa2B_, cp2_, cp2B_);

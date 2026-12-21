@@ -23,6 +23,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/thermo/thermo_kernels.hpp"
 #include "vela/utilities/chemkin_to_foam.hpp"
 
 namespace vela::thermo {
@@ -853,6 +854,8 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::
         YcPtr_.assign(pc);
         YbPtr_.assign(pb);
         speciesDev_.assign(settings_.speciesProps);
+    } else {
+        pureDev_.assign(std::vector<ThermoProperties>{settings_.props});
     }
     const label nc = ctx.nCells();
     psi_ = std::make_unique<fv::volScalarField>(ctx, "thermo:psi", scalar(0), "calculated");
@@ -951,10 +954,9 @@ std::vector<double> FluidThermo::patchProperty(label patchi, const std::string& 
     const scalar* Tb = T_->boundary().data();
     Array<scalar> cp(static_cast<std::size_t>(n));
     scalar* c = cp.data();
-    parallel_for(
-        n, VELA_LAMBDA(label k) {
-            const label b = b0 + k;
-            c[k] = gamma ? mv.face(b).gamma(pb[b], Tb[b]) : mv.face(b).Cp(pb[b], Tb[b]);
+    forThermoFaces(
+        mv, b0, n, VELA_LAMBDA(label b, const ThermoProperties& tp) {
+            c[b - b0] = gamma ? tp.gamma(pb[b], Tb[b]) : tp.Cp(pb[b], Tb[b]);
         });
     const std::vector<scalar> h = cp.toHost();
     return std::vector<double>(h.begin(), h.end());
@@ -970,6 +972,8 @@ FluidThermo::MixtureView FluidThermo::mixtureView() const {
         v.Yb = YbPtr_.data();
         v.premixed = settings_.premixed;
         v.stoic = settings_.stoicRatio;
+    } else {
+        v.pureDev = pureDev_.data();
     }
     return v;
 }
@@ -992,8 +996,8 @@ void FluidThermo::initEnergy() {
     const scalar* Tb = T_->boundary().data();
     scalar* hc = he_->internal().data();
     scalar* hb = he_->boundary().data();
-    parallel_for(nc, VELA_LAMBDA(label c) { hc[c] = mv.cell(c).HE(pc[c], Tc[c]); });
-    parallel_for(nb, VELA_LAMBDA(label b) { hb[b] = mv.face(b).HE(pb[b], Tb[b]); });
+    forThermoCells(mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) { hc[c] = tp.HE(pc[c], Tc[c]); });
+    forThermoFaces(mv, 0, nb, VELA_LAMBDA(label b, const ThermoProperties& tp) { hb[b] = tp.HE(pb[b], Tb[b]); });
     updateEnergyJumps();
     he_->updateGhosts();
     const FvMeshView m = ctx_.mesh().view();
@@ -1020,7 +1024,9 @@ void FluidThermo::initEnergy() {
             mem::copyBackendToBackend(mp.valueFraction().data(), Tm.valueFraction().data(), mp.size() * sizeof(scalar));
             scalar* rv = mp.refValue().data();
             const scalar* Trv = Tm.refValue().data();
-            parallel_for(mp.size(), VELA_LAMBDA(label k) { rv[k] = mv.face(b0 + k).HE(pb[b0 + k], Trv[k]); });
+            forThermoFaces(
+                mv, b0, mp.size(),
+                VELA_LAMBDA(label b, const ThermoProperties& tp) { rv[b - b0] = tp.HE(pb[b], Trv[b - b0]); });
         }
     }
     (void)nInt;
@@ -1043,11 +1049,10 @@ void FluidThermo::calculate(bool updateCellT) {
     // heheuPsiThermo: Tu from heu with the unburnt gas.
     const scalar* huc = heu_ ? heu_->internal().data() : nullptr;
     scalar* Tuc = Tu_ ? Tu_->internal().data() : nullptr;
-    parallel_for(
-        nc, VELA_LAMBDA(label c) {
+    forThermoCells(
+        mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) {
             const scalar p = pc[c];
             scalar T = Tc[c];
-            const ThermoProperties tp = mv.cell(c);
             if (cellT) {
                 T = tp.THE(hc[c], p, T);
                 if (T < 0) fail[0] = 1;
@@ -1057,12 +1062,14 @@ void FluidThermo::calculate(bool updateCellT) {
             if (rhoc) rhoc[c] = tp.rho(p, T);
             muc[c] = tp.mu(p, T);
             alc[c] = tp.alphah(p, T);
-            if (Tuc) {
-                const scalar Tu = mv.reactantsCell(c).THE(huc[c], p, Tuc[c]);
+        });
+    if (Tuc)
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar Tu = mv.reactantsCell(c).THE(huc[c], pc[c], Tuc[c]);
                 if (Tu < 0) fail[0] = 1;
                 Tuc[c] = Tu;
-            }
-        });
+            });
     // Boundary faces: patches where T fixes the value give he; the others
     // take T from he.
     const scalar* pb = p_.boundary().data();
@@ -1081,30 +1088,31 @@ void FluidThermo::calculate(bool updateCellT) {
         if (pf.size() == 0 || pf.isEmpty()) continue;
         const label b0 = pf.boundaryStart();
         const bool fixes = pf.fixesValue();
-        parallel_for(
-            pf.size(), VELA_LAMBDA(label k) {
-                const label b = b0 + k;
+        forThermoFaces(
+            mv, b0, pf.size(), VELA_LAMBDA(label b, const ThermoProperties& tp) {
                 const scalar p = pb[b];
                 scalar T = Tb[b];
-                const ThermoProperties tp = mv.face(b);
                 if (fixes) {
                     hb[b] = tp.HE(p, T);
                 } else {
                     T = tp.THE(hb[b], p, T);
                     if (T < 0) fail[0] = 1;
                     Tb[b] = T;
-                    // heheuPsiThermo updates Tu only where T is not fixed.
-                    if (Tub) {
-                        const scalar Tu = mv.reactantsFace(b).THE(hub[b], p, Tub[b]);
-                        if (Tu < 0) fail[0] = 1;
-                        Tub[b] = Tu;
-                    }
                 }
                 psib[b] = tp.psi(p, T);
                 if (rhob) rhob[b] = tp.rho(p, T);
                 mub[b] = tp.mu(p, T);
                 alb[b] = tp.alphah(p, T);
             });
+        // heheuPsiThermo updates Tu only where T is not fixed.
+        if (Tub && !fixes)
+            parallel_for(
+                pf.size(), VELA_LAMBDA(label k) {
+                    const label b = b0 + k;
+                    const scalar Tu = mv.reactantsFace(b).THE(hub[b], pb[b], Tub[b]);
+                    if (Tu < 0) fail[0] = 1;
+                    Tub[b] = Tu;
+                });
     }
     (void)nb;
     if (failed.toHost()[0])
@@ -1261,8 +1269,8 @@ void FluidThermo::setEnergyFrom(const fv::volScalarField& T) {
     const scalar* Tb = T.boundary().data();
     scalar* hc = he_->internal().data();
     scalar* hb = he_->boundary().data();
-    parallel_for(nc, VELA_LAMBDA(label c) { hc[c] = mv.cell(c).HE(pc[c], Tc[c]); });
-    parallel_for(nb, VELA_LAMBDA(label b) { hb[b] = mv.face(b).HE(pb[b], Tb[b]); });
+    forThermoCells(mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) { hc[c] = tp.HE(pc[c], Tc[c]); });
+    forThermoFaces(mv, 0, nb, VELA_LAMBDA(label b, const ThermoProperties& tp) { hb[b] = tp.HE(pb[b], Tb[b]); });
     he_->updateGhosts();
 }
 
@@ -1277,8 +1285,8 @@ void FluidThermo::Cv(Array<scalar>& cells, Array<scalar>& boundary) const {
     const scalar* Tb = T_->boundary().data();
     scalar* oc = cells.data();
     scalar* ob = boundary.data();
-    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = mv.cell(c).Cv(pc[c], Tc[c]); });
-    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = mv.face(b).Cv(pb[b], Tb[b]); });
+    forThermoCells(mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) { oc[c] = tp.Cv(pc[c], Tc[c]); });
+    forThermoFaces(mv, 0, nb, VELA_LAMBDA(label b, const ThermoProperties& tp) { ob[b] = tp.Cv(pb[b], Tb[b]); });
 }
 
 void FluidThermo::Cp(Array<scalar>& cells, Array<scalar>& boundary) const {
@@ -1292,8 +1300,8 @@ void FluidThermo::Cp(Array<scalar>& cells, Array<scalar>& boundary) const {
     const scalar* Tb = T_->boundary().data();
     scalar* oc = cells.data();
     scalar* ob = boundary.data();
-    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = mv.cell(c).Cp(pc[c], Tc[c]); });
-    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = mv.face(b).Cp(pb[b], Tb[b]); });
+    forThermoCells(mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) { oc[c] = tp.Cp(pc[c], Tc[c]); });
+    forThermoFaces(mv, 0, nb, VELA_LAMBDA(label b, const ThermoProperties& tp) { ob[b] = tp.Cp(pb[b], Tb[b]); });
 }
 
 void FluidThermo::rho(fv::volScalarField& rho) const {
@@ -1328,19 +1336,16 @@ void FluidThermo::rhoAt(const Array<scalar>& pCells, const Array<scalar>& pBound
     scalar* rb = rhoBoundary.data();
     parallel_for(nb, VELA_LAMBDA(label b) { rb[b] = 0; });
     const bool psiRho = !rho_;
-    parallel_for(
-        nc, VELA_LAMBDA(label c) {
-            const ThermoProperties tp = mv.cell(c);
+    forThermoCells(
+        mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) {
             rc[c] = psiRho ? tp.psi(pc[c], Tc[c]) * pc[c] : tp.rho(pc[c], Tc[c]);
         });
     for (label i = 0; i < T_->nPatches(); ++i) {
         const fv::PatchField<scalar>& pf = T_->patchField(i);
         if (pf.size() == 0 || pf.isEmpty()) continue;
         const label b0 = pf.boundaryStart();
-        parallel_for(
-            pf.size(), VELA_LAMBDA(label k) {
-                const label b = b0 + k;
-                const ThermoProperties tp = mv.face(b);
+        forThermoFaces(
+            mv, b0, pf.size(), VELA_LAMBDA(label b, const ThermoProperties& tp) {
                 rb[b] = psiRho ? tp.psi(pb[b], Tb[b]) * pb[b] : tp.rho(pb[b], Tb[b]);
             });
     }
@@ -1407,11 +1412,11 @@ void FluidThermo::updateEnergyBoundaries() {
         if (kind == heFixed) {
             // operator==(he(pw, Tw)): coefficients and face values.
             scalar* rv = mp.refValue().data();
-            parallel_for(
-                mp.size(), VELA_LAMBDA(label k) {
-                    const scalar h = mv.face(b0 + k).HE(pb[b0 + k], Tb[b0 + k]);
-                    rv[k] = h;
-                    hb[b0 + k] = h;
+            forThermoFaces(
+                mv, b0, mp.size(), VELA_LAMBDA(label b, const ThermoProperties& tp) {
+                    const scalar h = tp.HE(pb[b], Tb[b]);
+                    rv[b - b0] = h;
+                    hb[b] = h;
                 });
             continue;
         }
@@ -1426,22 +1431,26 @@ void FluidThermo::updateEnergyBoundaries() {
         const FvMeshView m = ctx_.mesh().view();
         const label s0 = mp.start();
         const bool multi = mv.n > 0;
-        parallel_for(
-            mp.size(), VELA_LAMBDA(label k) {
-                const label b = b0 + k;
-                const ThermoProperties tf = mv.face(b);
-                scalar g = tf.Cpv(pb[b], Tb[b]) * Trg[k];
-                if (multi) {
-                    const label f = s0 + k;
+        if (multi)
+            parallel_for(
+                mp.size(), VELA_LAMBDA(label k) {
+                    const label b = b0 + k, f = s0 + k;
+                    const ThermoProperties tf = mv.face(b);
+                    scalar g = tf.Cpv(pb[b], Tb[b]) * Trg[k];
                     g += m.deltaCoeffs[f] * (tf.HE(pb[b], Tb[b]) - mv.cell(m.owner[f]).HE(pb[b], Tb[b]));
-                }
-                rg[k] = g;
-            });
+                    rg[k] = g;
+                });
+        else
+            forThermoFaces(
+                mv, b0, mp.size(),
+                VELA_LAMBDA(label b, const ThermoProperties& tf) { rg[b - b0] = tf.Cpv(pb[b], Tb[b]) * Trg[b - b0]; });
         if (mixed) {
             mem::copyBackendToBackend(mp.valueFraction().data(), Tp.valueFraction().data(), mp.size() * sizeof(scalar));
             scalar* rv = mp.refValue().data();
             const scalar* Trv = Tp.refValue().data();
-            parallel_for(mp.size(), VELA_LAMBDA(label k) { rv[k] = mv.face(b0 + k).HE(pb[b0 + k], Trv[k]); });
+            forThermoFaces(
+                mv, b0, mp.size(),
+                VELA_LAMBDA(label b, const ThermoProperties& tp) { rv[b - b0] = tp.HE(pb[b], Trv[b - b0]); });
         }
     }
 }
@@ -1458,8 +1467,10 @@ fv::volScalarField FluidThermo::alphahe() const {
     const scalar* ab = alpha_->boundary().data();
     scalar* oc = a.internal().data();
     scalar* ob = a.boundary().data();
-    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = mv.cell(c).CpByCpv(pc[c], Tc[c]) * ac[c]; });
-    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = mv.face(b).CpByCpv(pb[b], Tb[b]) * ab[b]; });
+    forThermoCells(
+        mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) { oc[c] = tp.CpByCpv(pc[c], Tc[c]) * ac[c]; });
+    forThermoFaces(
+        mv, 0, nb, VELA_LAMBDA(label b, const ThermoProperties& tp) { ob[b] = tp.CpByCpv(pb[b], Tb[b]) * ab[b]; });
     a.updateGhosts();
     return a;
 }
@@ -1479,11 +1490,19 @@ fv::volScalarField FluidThermo::alphaEff(const fv::volScalarField& alphat) const
     scalar* oc = a.internal().data();
     scalar* ob = a.boundary().data();
     if (unscaledAlphat_) {
-        parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = mv.cell(c).CpByCpv(pc[c], Tc[c]) * ac[c] + tc[c]; });
-        parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = mv.face(b).CpByCpv(pb[b], Tb[b]) * ab[b] + tb[b]; });
+        forThermoCells(
+            mv, nc,
+            VELA_LAMBDA(label c, const ThermoProperties& tp) { oc[c] = tp.CpByCpv(pc[c], Tc[c]) * ac[c] + tc[c]; });
+        forThermoFaces(
+            mv, 0, nb,
+            VELA_LAMBDA(label b, const ThermoProperties& tp) { ob[b] = tp.CpByCpv(pb[b], Tb[b]) * ab[b] + tb[b]; });
     } else {
-        parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = mv.cell(c).CpByCpv(pc[c], Tc[c]) * (ac[c] + tc[c]); });
-        parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = mv.face(b).CpByCpv(pb[b], Tb[b]) * (ab[b] + tb[b]); });
+        forThermoCells(
+            mv, nc,
+            VELA_LAMBDA(label c, const ThermoProperties& tp) { oc[c] = tp.CpByCpv(pc[c], Tc[c]) * (ac[c] + tc[c]); });
+        forThermoFaces(
+            mv, 0, nb,
+            VELA_LAMBDA(label b, const ThermoProperties& tp) { ob[b] = tp.CpByCpv(pb[b], Tb[b]) * (ab[b] + tb[b]); });
     }
     a.updateGhosts();
     return a;
@@ -1496,7 +1515,7 @@ Array<scalar> FluidThermo::CpCells() const {
     scalar* o = out.data();
     const scalar* pc = p_.internal().data();
     const scalar* Tc = T_->internal().data();
-    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = mv.cell(c).Cp(pc[c], Tc[c]); });
+    forThermoCells(mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) { o[c] = tp.Cp(pc[c], Tc[c]); });
     return out;
 }
 
@@ -1507,7 +1526,7 @@ Array<scalar> FluidThermo::CpBoundary() const {
     scalar* o = out.data();
     const scalar* pb = p_.boundary().data();
     const scalar* Tb = T_->boundary().data();
-    parallel_for(nb, VELA_LAMBDA(label b) { o[b] = mv.face(b).Cp(pb[b], Tb[b]); });
+    forThermoFaces(mv, 0, nb, VELA_LAMBDA(label b, const ThermoProperties& tp) { o[b] = tp.Cp(pb[b], Tb[b]); });
     return out;
 }
 
