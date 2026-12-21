@@ -781,6 +781,9 @@ protected:
     // by the solver once rho exists, written as rhoUf).
     bool momentumUf_ = false;
     bool ddtUKnown_ = false, ddtUBackward_ = false;  // ddt(U) scheme (moving meshes); none: Euler
+    // A face velocity Uf kept on a static mesh too (v2412
+    // compressibleInterIsoFoam: createUf.H, ddtCorr(U, Uf), written).
+    bool staticUf_ = false;
     bool writeFaceVelocity_ = true;  // Uf/rhoUf written (not by rhoCentralDyMFoam)
     Array<scalar> meshPhi_;  // swept volume / deltaT per face
     // fvc::meshPhi(U) with a Crank-Nicolson ddt(U) (OpenFOAM's

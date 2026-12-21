@@ -149,6 +149,9 @@ void SpalartAllmarasDES::correct(bool finalIter) {
     const scalar* vf = nuFaces();
 
     Array<scalar> sp(nc), su(nc);
+    // OpenFOAM's right-hand side (fvOptions, fvm::Sp) is built first: grad(nuTilda)
+    // and DnuTildaEff see the updated boundary values.
+    updateBoundaryCoeffs(nuTilda_);
     {
         const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
         const auto gradNt = fv::fvc::grad(nuTilda_, schemes_.grad("grad(" + nuTilda_.name() + ")"));

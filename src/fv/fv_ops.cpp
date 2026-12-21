@@ -12,6 +12,7 @@
 #include <type_traits>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/overset.hpp"
@@ -435,11 +436,125 @@ void magSqrField(const VolField<T>& U, volScalarField& out) {
     parallel_for(U.boundary().size(), VELA_LAMBDA(label i) { ob[i] = limitFunc(ub[i]); });
 }
 
+template <class T>
+void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, const InterpScheme& s, const GradScheme& gs,
+                      Array<scalar>& w, std::unique_ptr<Array<T>>& corr);
+
+// OpenFOAM's skew(t): (t - t^T)/2.
+VELA_HD inline Tensor skewOf(const Tensor& t) {
+    return Tensor{0,
+                  scalar(0.5) * (t.xy - t.yx),
+                  scalar(0.5) * (t.xz - t.zx),
+                  scalar(0.5) * (t.yx - t.xy),
+                  0,
+                  scalar(0.5) * (t.yz - t.zy),
+                  scalar(0.5) * (t.zx - t.xz),
+                  scalar(0.5) * (t.zy - t.yz),
+                  0};
+}
+
+// DEShybrid blending factor sigma on the faces (Travin et al. 2000, the
+// form of OpenFOAM v1912): per cell, from S = sqrt(2)|symm(grad U)| and
+// Omega = sqrt(2)|skew(grad U)|,
+//   B = 2 Omega max(S, Omega) / max((S^2 + Omega^2)/2, (OmegaLim/tau0)^2),
+//   K = max(sqrt((S^2 + Omega^2)/2), 0.1/tau0),  tau0 = L0/U0,
+//   lTurb = sqrt(max(nuEff/(0.09^1.5 K), 0)),  g = tanh(B^4),
+//   A = max(0, CDES delta/max(lTurb g, 1e-15 L0) - 0.5),
+//   sigma = max(sigmaMax tanh(A^3), sigmaMin),
+// recomputed at every use from the current U and nuEff, then linearly
+// interpolated to the faces (coupled faces from both sides).
+SurfaceField<scalar> desHybridFactor(const FvContext& ctx, const DesHybridScheme& d) {
+    const FieldRegistry& reg = ctx.registry();
+    const VolField<Vec3>* U = reg.vectorField("U");
+    // The momentum transport model's nuEff (models' kNuEffRegistryName).
+    const VolField<scalar>* nuEff = reg.scalarField("turbulence:nuEff");
+    if (!U || !nuEff)
+        throw std::runtime_error("DEShybrid scheme requires a turbulence model (velocity U and nuEff); not "
+                                 "available in this solver");
+    const Array<scalar>* delta = reg.lesDelta(d.deltaName);
+    if (!delta)
+        throw std::runtime_error("DEShybrid scheme: the turbulence model has no LES delta field '" + d.deltaName +
+                                 "' (available: delta, and hmax with IDDESDelta)");
+    const GradScheme gsU = reg.schemes() ? reg.schemes()->grad("grad(" + U->name() + ")") : GradScheme{};
+    const auto gU = fvc::gradShared(*U, gsU);
+    auto factor = derivedField<scalar>(ctx, "DEShybrid:Factor");
+    const Tensor* g = gU->internal().data();
+    const scalar* nu = nuEff->internal().data();
+    const scalar* dl = delta->data();
+    scalar* fc = factor.internal().data();
+    const scalar tau0 = d.L0 / d.U0;
+    const scalar omegaLim = d.OmegaLim / tau0;
+    const scalar omegaLimSqr = omegaLim * omegaLim;
+    const scalar kMin = scalar(0.1) / tau0;
+    const scalar c09 = std::pow(scalar(0.09), scalar(1.5));
+    const scalar lMin = scalar(1.0e-15) * d.L0;
+    const scalar CDES = d.CDES, sMin = d.sigmaMin, sMax = d.sigmaMax;
+    const scalar CH1 = 3, CH2 = 1, CH3 = 2;
+    const scalar sqrt2 = std::sqrt(scalar(2));
+    parallel_for(
+        ctx.nCells(), VELA_LAMBDA(label c) {
+            const scalar S = sqrt2 * std::sqrt(magSqr(symm(g[c])));
+            const scalar Om = sqrt2 * std::sqrt(magSqr(skewOf(g[c])));
+            const scalar S2O2 = scalar(0.5) * (S * S + Om * Om);
+            const scalar B = CH3 * Om * maxS(S, Om) / maxS(S2O2, omegaLimSqr);
+            const scalar K = maxS(std::sqrt(S2O2), kMin);
+            const scalar lTurb = std::sqrt(maxS(nu[c] / (c09 * K), scalar(0)));
+            const scalar B2 = B * B;
+            const scalar gB = std::tanh(B2 * B2);
+            const scalar A = CH2 * maxS(scalar(0), CDES * dl[c] / maxS(lTurb * gB, lMin) - scalar(0.5));
+            fc[c] = maxS(sMax * std::tanh(std::pow(A, CH1)), sMin);
+        });
+    // Boundary values only feed boundary faces, where both schemes take the
+    // boundary value; coupled faces read the neighbour cells.
+    factor.correctBoundaryConditions();
+    return fvc::interpolate(factor);
+}
+
+// DEShybrid: (1 - sigma) scheme1 + sigma scheme2 in weights and explicit
+// corrections.
+template <class T>
+void desHybridScheme(const surfaceScalarField& phi, const VolField<T>& vf, const InterpScheme& s, const GradScheme& gs,
+                     Array<scalar>& w, std::unique_ptr<Array<T>>& corr) {
+    const DesHybridScheme& d = *s.des;
+    const FvContext& ctx = vf.context();
+    const SurfaceField<scalar> bf = desHybridFactor(ctx, d);
+    Array<scalar> w1, w2;
+    std::unique_ptr<Array<T>> c1, c2;
+    convectionScheme(phi, vf, d.scheme1, gs, w1, c1);
+    convectionScheme(phi, vf, d.scheme2, gs, w2, c2);
+    const FvView v = ctx.view();
+    w = Array<scalar>(ctx.nFaces());
+    scalar* pw = w.data();
+    const scalar* pb = bf.values().data();
+    const scalar* pw1 = w1.data();
+    const scalar* pw2 = w2.data();
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) { pw[f] = (scalar(1) - pb[f]) * pw1[f] + pb[f] * pw2[f]; });
+    if (!c1 && !c2) return;
+    corr = std::make_unique<Array<T>>(ctx.nFaces());
+    T* pc = corr->data();
+    const T* pc1 = c1 ? c1->data() : nullptr;
+    const T* pc2 = c2 ? c2->data() : nullptr;
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            if (pc1 && pc2)
+                pc[f] = (scalar(1) - pb[f]) * pc1[f] + pb[f] * pc2[f];
+            else if (pc1)
+                pc[f] = (scalar(1) - pb[f]) * pc1[f];
+            else
+                pc[f] = pb[f] * pc2[f];
+        });
+}
+
 // Weights (and optional explicit correction) of a convection scheme.
 template <class T>
 void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, const InterpScheme& s, const GradScheme& gs,
                       Array<scalar>& w, std::unique_ptr<Array<T>>& corr) {
     const FvContext& ctx = vf.context();
+    if (s.kind == Interp::DEShybrid) {
+        desHybridScheme(phi, vf, s, gs, w, corr);
+        return;
+    }
     const FvView v = ctx.view();
     w = Array<scalar>(ctx.nFaces());
     const scalar* pphi = phi.values().data();

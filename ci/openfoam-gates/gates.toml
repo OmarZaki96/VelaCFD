@@ -443,6 +443,13 @@ script = "tests/solvers/tutorial_variants_validation.sh"
 estimate = 420
 
 [[gate]]
+name = "lesTutorials"
+title = "v1912 LES tutorials periodicHill and surfaceMountedCube (IDDES, DEShybrid) against OpenFOAM"
+shard = "solvers-1"
+script = "tests/solvers/les_tutorials_validation.sh"
+estimate = 150
+
+[[gate]]
 name = "stressAnalysis"
 title = "Stress-analysis validation against OpenFOAM"
 shard = "heat-a"
@@ -882,6 +889,20 @@ title = "Geometric VOF (interIsoFoam)"
 shard = "multiphase-b"
 script = "tests/multiphase/inter_iso_openfoam_validation.sh"
 estimate = 420
+
+[[gate]]
+name = "compressibleInterIso"
+title = "Compressible geometric VOF (compressibleInterIsoFoam, OpenFOAM v2412)"
+shard = "compressible-2"
+script = "tests/multiphase/compressible_inter_iso_validation.sh"
+estimate = 10
+
+[[gate]]
+name = "interIsoV2412"
+title = "Geometric VOF reconstruction schemes (interIsoFoam, OpenFOAM v2412)"
+shard = "multiphase-b"
+script = "tests/multiphase/inter_iso_v2412_validation.sh"
+estimate = 2
 
 [[gate]]
 name = "icoReactingMultiphase"

@@ -90,6 +90,10 @@ RunTime::RunTime(const io::ControlDict& control, double startTime, long long sta
     initDt_ = writtenDt0_ = dt_;
     name_ = io::timeName(t_ * userScale_, control_);
     fv::setRelaxationTime(t_ * userScale_);
+    const std::string& sa = control_.stopAt;
+    if (sa != "endTime" && sa != "writeNow" && sa != "noWriteNow" && sa != "nextWrite")
+        throw std::runtime_error("controlDict: stopAt " + sa +
+                                 " is not valid (endTime, writeNow, noWriteNow, nextWrite)");
 }
 
 bool RunTime::running() const { return t_ < control_.endTime - 0.5 * dt_; }
@@ -155,6 +159,20 @@ void RunTime::increment() {
         }
     } else {
         throw std::runtime_error("controlDict: writeControl " + wc + " is not supported");
+    }
+    // OpenFOAM Time::operator++: controlDict stopAt other than endTime ends
+    // the run at this step (writeNow also writes it; nextWrite at the next
+    // write time).
+    if (!(t_ > control_.endTime + 0.5 * dt_)) {
+        const std::string& sa = control_.stopAt;
+        if (sa == "noWriteNow") {
+            control_.endTime = t_;
+        } else if (sa == "writeNow") {
+            control_.endTime = t_;
+            writeTime_ = true;
+        } else if (sa == "nextWrite" && writeTime_) {
+            control_.endTime = t_;
+        }
     }
     // OpenFOAM Time::operator++: at a write time, raise timePrecision until
     // the name read back differs from the previous time by deltaT (within
@@ -1284,7 +1302,7 @@ void IncompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) c
 
 void IncompressibleSolver::storeOldTimes() {
     U_->storeOldTime();
-    if (meshDynamic()) {
+    if (meshDynamic() || staticUf_) {
         if (nOldUf_ >= 1) UfOldOld_ = std::move(UfOld_);
         UfOld_ = Uf_.clone();
         nOldUf_ = std::min(nOldUf_ + 1, 2);
