@@ -21,6 +21,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/fv/mesh_motion.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/utilities/topo_sources.hpp"
@@ -28,6 +29,14 @@
 namespace fs = std::filesystem;
 
 namespace vela::fv {
+
+namespace {
+// The directory holding this rank's mesh and fields: <case>/processorN in
+// decomposed runs.
+std::string processorCaseDir(const std::string& caseDir) {
+    return parallel::active() ? caseDir + "/processor" + std::to_string(parallel::myRank()) : caseDir;
+}
+}  // namespace
 
 namespace {
 
@@ -174,7 +183,8 @@ void CellSelection::read(const io::Dictionary& dict, const OptionsHost& host) {
     } else if (mode == "cellSet") {
         const std::string sn = dict.get<std::string>("cellSet");
         host.log << "    - selecting cells using cellSet " << sn << "\n";
-        const fs::path p = fs::path(io::meshInstanceDir(host.caseDir, host.region, host.startTime)) / "sets" / sn;
+        const fs::path p =
+            fs::path(io::meshInstanceDir(processorCaseDir(host.caseDir), host.region, host.startTime)) / "sets" / sn;
         if (!fs::exists(p) && !fs::exists(p.string() + ".gz"))
             throw std::runtime_error(dict.path() + ": cellSet file " + p.string() + " not found");
         cells = io::readSetLabels(p.string());
@@ -259,8 +269,10 @@ void CellSelection::selectGeometric(const OptionsHost& host) {
     tc.mesh = &host.polyMesh;
     tc.extras = &host.extras;
     tc.geometry = &g.geometry;
-    tc.polyMeshDir = io::meshInstanceDir(host.caseDir, host.region, host.startTime);
-    tc.timeDir = host.dir(host.startTime);
+    // (decomposed runs: the processor's mesh and fields)
+    const std::string pdir = processorCaseDir(host.caseDir);
+    tc.polyMeshDir = io::meshInstanceDir(pdir, host.region, host.startTime);
+    tc.timeDir = host.region.empty() ? pdir + "/" + host.startTime : pdir + "/" + host.startTime + "/" + host.region;
     const double t = host.time ? host.time() : 0.0;
     std::vector<Vec3> moved;
     for (const Geometric::Step& st : g.steps) {

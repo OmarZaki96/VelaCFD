@@ -11,6 +11,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_options.hpp"
+#include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/patch_fields.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -374,6 +375,10 @@ private:
     Array<scalar> W_;
     scalar Ehrr_ = 0;
     mutable Array<scalar> aSh_, EC_;
+    // Decomposed runs with dispersed absorption: the processor-patch faces
+    // (FvMesh numbering), see calculate().
+    Array<label> procFaces_;
+    bool procFacesSet_ = false;
     io::FieldData Gdata_;
     std::unique_ptr<fv::volScalarField> G_, qr_, aField_, gammaField_;
     std::vector<Wall> walls_;
@@ -566,8 +571,41 @@ void P1::calculate(bool finalIter) {
     const scalar* ED = EDisp_ ? EDisp_->data() : nullptr;
     if (aD)
         dispersedAbsorptionKernel(ctx_.nCells(), a_, aD, aField_->internal().data(), gammaField_->internal().data());
+    if (aD && parallel::active() && !procFacesSet_) {
+        procFacesSet_ = true;
+        const Couplings& cp = ctx_.mesh().couplings();
+        std::vector<label> f;
+        for (std::size_t p = 0; p < cp.patchNeighbProc.size(); ++p)
+            if (cp.patchNeighbProc[p] >= 0)
+                for (label i = 0; i < ctx_.mesh().patches()[p].size; ++i)
+                    f.push_back(ctx_.mesh().coupledFace(static_cast<label>(p), i));
+        if (!f.empty()) procFaces_.assign(f);
+    }
     fv::fvScalarMatrix GEqn =
-        fv::fvm::laplacian(*gammaField_, *G_, schemes.laplacian("laplacian(gammaRad,G)"), schemes.grad("grad(G)"));
+        aD && procFaces_.size() > 0
+            ? [&] {
+                  // v1912: the clouds' ap() has zero processor-patch values
+                  // and gammaRad is built from a without evaluating its
+                  // boundary, so a processor face interpolates this side's
+                  // gammaRad with 1/(3 aCont + sigmaEff + a0) (the patch
+                  // value), not with the neighbour cell's.
+                  fv::surfaceScalarField gf = fv::fvc::interpolate(*gammaField_);
+                  const FvMeshView mv = ctx_.mesh().view();
+                  const label* pf = procFaces_.data();
+                  const scalar* g = gammaField_->internal().data();
+                  scalar* v = gf.values().data();
+                  const scalar gc = gamma_;
+                  parallel_for(
+                      procFaces_.size(), VELA_LAMBDA(label k) {
+                          const label fi = pf[k];
+                          const scalar w = mv.weights[fi];
+                          v[fi] = w * g[mv.owner[fi]] + (scalar(1) - w) * gc;
+                      });
+                  return fv::fvm::laplacian(gf, *G_, schemes.laplacian("laplacian(gammaRad,G)"),
+                                            schemes.grad("grad(G)"));
+              }()
+            : fv::fvm::laplacian(*gammaField_, *G_, schemes.laplacian("laplacian(gammaRad,G)"),
+                                 schemes.grad("grad(G)"));
     GEqn.negate();
     if (greyMean_)
         gSourceCellKernel(GEqn, T.internal().data(), aField_->internal().data(), emission(), sigma_);

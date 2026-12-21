@@ -56,10 +56,19 @@ struct PatchRule {
 // write (or restart) plus the part accumulated since, folded at writes.
 struct WriteSum {
     double base = 0, cur = 0;
-    double total() const { return base + cur; }
+    // Decomposed runs: base + the sum of every processor's cur, set by
+    // reduce() (v1912 returnReduce(dMass_) in the sub-model's info).
+    double global = 0;
+    bool reduced = false;
+    double total() const { return reduced ? global : base + cur; }
+    void reduce(double curSum) {
+        global = base + curSum;
+        reduced = true;
+    }
     void fold() {
         base = total();
         cur = 0;
+        reduced = false;
     }
 };
 

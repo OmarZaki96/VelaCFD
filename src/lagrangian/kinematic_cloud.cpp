@@ -7756,7 +7756,7 @@ void KinematicCloud::info() const {
          << "    Linear momentum                 = " << vec(mom) << "\n"
          << "   |Linear momentum|                = " << num(magMom) << "\n"
          << "    Linear kinetic energy           = " << num(ke) << "\n"
-         << "    Average particle per parcel     = " << num(nP.empty() ? 0.0 : nSum / double(nP.size())) << "\n";
+         << "    Average particle per parcel     = " << num(nParcels == 0 ? 0.0 : nSum / double(nParcels)) << "\n";
     for (const Injector& in : injectors_)
         log_ << "    Injector " << in.name << ":\n"
              << "      - parcels added               = " << in.parcelsAddedTotal << "\n"
@@ -7824,6 +7824,18 @@ void KinematicCloud::info() const {
         if (!T.empty()) {
             Tmin = *std::min_element(T.begin(), T.end());
             Tmax = *std::max_element(T.begin(), T.end());
+        }
+        if (parallel::active()) {
+            // The extremes over every processor holding parcels.
+            const bool any = parallel::sum((long long)(T.empty() ? 0 : 1)) > 0;
+            const double lo = parallel::min(T.empty() ? 1e300 : Tmin);
+            const double hi = parallel::max(T.empty() ? -1e300 : Tmax);
+            Tmin = any ? lo : 0.0;
+            Tmax = any ? hi : 0.0;
+            // Sub-model masses: the stored value plus every processor's
+            // accumulation since the last write.
+            for (WriteSum* w : {&phaseChangeMass_, &devolatilisationMass_, &surfaceReactionMass_})
+                w->reduce(parallel::sum(w->cur));
         }
         log_ << "    Temperature min/max             = " << num(Tmin) << ", " << num(Tmax) << "\n";
         if (reacting_.kind != CloudKind::thermo)

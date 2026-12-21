@@ -341,6 +341,44 @@ pts = [(x, y, z) for z in (0.0015, 0.0039, 0.0063)
 open(p, "w").write(head + "(\n" + "\n".join("(%.4f %.4f %.4f)" % q for q in pts) + "\n)\n")
 PY
 cases+=("dpmCollide DPMFoam 0.0004 1_2_1 2 U.air p alpha.air")
+# Coal combustion: coalChemistryFoam simplifiedSiwek (coal and limestone
+# clouds, devolatilisation, surface reaction, P1 radiation, the fvOptions
+# cellSet source) on two processors split along x. The cellSet is read from
+# each processor's own sets; P1's gammaRad has zero boundary values on the
+# processor patches as in v1912 (ThermoCloud::ap() built without them), so
+# the face value there is not the neighbour cell's. The split along y puts
+# the methane source into one cell on one side, where PBiCGStab's first
+# residual vanishes in that cell and the solve stops on a round-off tie.
+c="$WORK/coalSiwek"
+newCase "$TUT/lagrangian/coalChemistryFoam/simplifiedSiwek" "$c"
+rm -rf "$c/constant/polyMesh"
+[ -d "$c/0.orig" ] && { rm -rf "${c:?}/0"; cp -r "$c/0.orig" "$c/0"; }
+python3 - "$c" <<'PY'
+import re, sys
+c = sys.argv[1]
+def edit(p, pat, rep, flags=0):
+    s = open(p).read()
+    s2 = re.sub(pat, rep, s, flags=flags)
+    if s2 == s:
+        sys.exit("edit had no effect on " + p + ": " + pat)
+    open(p, "w").write(s2)
+cd = c + "/system/controlDict"
+for k, v in (("endTime", "0.003"), ("deltaT", "2e-5"), ("writeControl", "timeStep"), ("writeInterval", "150"),
+             ("writePrecision", "17"), ("adjustTimeStep", "no")):
+    edit(cd, r"\n" + k + r"\s+[^;]*;", "\n%s %s;" % (k, v))
+edit(cd, r"\nfunctions\s*\{.*", "\n", re.S)
+for cl in ("coalCloud1", "limestoneCloud1"):
+    edit(c + "/constant/%sProperties" % cl, r"\ncloudFunctions\s*\{.*", "\ncloudFunctions\n{\n}\n", re.S)
+fs = c + "/system/fvSolution"
+edit(fs, r"solver\s+(GAMG|smoothSolver);", "solver PBiCGStab; preconditioner DILU;")
+edit(fs, r"smoother\s+\w+;", "")
+edit(fs, r"tolerance\s+[^;]+;", "tolerance 1e-14;")
+edit(fs, r"relTol\s+[^;]+;", "relTol 0;")
+edit(c + "/constant/fvOptions", r"(\n\s*timeStart\s+)0\.1;", r"\g<1>0;")
+PY
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1) ||
+    { echo "coalSiwek mesh/topoSet failed"; exit 1; }
+cases+=("coalSiwek coalChemistryFoam 0.003 2_1_1 2 U T p G CH4 O2 CO2 H2O")
 # Surface film: reactingParcelFoam rivuletPanel (cloud inactive), the gas
 # and the film region decomposed separately (gas 2 2 1, film 4 1 1: a film
 # cell's gas face is often on another processor). filmPanel: the tutorial's
@@ -1083,7 +1121,7 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # wave visits them, which a processor boundary changes (OpenFOAM's damBreakLTS
 # on 4 processors differs from its serial run by 8e-3 in alpha after 30
 # steps).
-decompRef=" discCyclicIso aachenBombSpray mppicColumn dpmCollide filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS "
+decompRef=" discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
@@ -1247,6 +1285,9 @@ for entry in "${cases[@]}"; do
     elif [ -f "$vc/constant/thermophysicalProperties.water" ]; then
         sed -i 's/^\( *rho0  *\)1027;/\11028;/' "$vc/constant/thermophysicalProperties.water"
         grep -q "rho0  *1028;" "$vc/constant/thermophysicalProperties.water" || { echo "  control edit failed"; fail=1; }
+    elif [ -f "$vc/constant/coalCloud1Properties" ]; then  # coal: parcel rho0 + 0.1%
+        sed -i 's/^\( *rho0  *\)1000;/\11001;/' "$vc/constant/coalCloud1Properties"
+        grep -q "rho0  *1001;" "$vc/constant/coalCloud1Properties" || { echo "  control edit failed"; fail=1; }
     elif [ -f "$vc/constant/kinematicCloudProperties" ]; then  # MPPIC/DPM: parcel rho0 + 0.1%
         sed -i 's/^\( *rho0  *\)2526;/\12528.526;/' "$vc/constant/kinematicCloudProperties"
         grep -q "rho0  *2528.526;" "$vc/constant/kinematicCloudProperties" || { echo "  control edit failed"; fail=1; }
