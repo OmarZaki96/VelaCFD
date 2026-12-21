@@ -8,7 +8,9 @@
 # disconnected blocks and v2412's planeToFaceZone (all faces, the closest
 # region, a subtract that re-orients the faces it keeps) plus
 # setAndNormalToFaceZone; and "sources": most cell, face, point and zone
-# sources and actions on one block, for v2412's wording of every message.
+# sources and actions on one block, for v2412's wording of every message;
+# "more": the block with cyclic ends and writePrecision 12 for the sources
+# added later (haloToCell, targetVolumeToCell, cellToFaceZone, ...).
 #
 # The faceZones file (and cellZones / pointZones) must be identical from its FoamFile line on; the sets
 # are compared with compare_topo_set.py (OpenFOAM writes them in hash
@@ -28,7 +30,7 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REFS="$HERE/data/topoSet2412"
-CASES="planes sources"
+CASES="planes sources more"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 rm -rf "$WORK/cases" "$WORK/control"
@@ -38,7 +40,11 @@ python3 "$HERE/make_topo_set2412_cases.py" "$WORK/control" 0.33
 body() { sed -n '/^FoamFile/,$p'; }
 
 ZONES="cellZones faceZones pointZones"
-actions() { sed -n '/mesh not changed\./,$p' | grep -v '^End$' | grep -v '^Removing file' | sed -e '/^$/d'; }
+# Warnings: OpenFOAM's "From"/"in file" lines dropped, the header unified.
+actions() {
+    sed -n '/mesh not changed\./,$p' | grep -v '^End$' | grep -v '^Removing file' |
+        grep -v '^    From \|^    in file ' | sed -e '/^$/d' -e 's/^--> FOAM Warning : *$/--> VelaCFD Warning:/'
+}
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v topoSet >/dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }

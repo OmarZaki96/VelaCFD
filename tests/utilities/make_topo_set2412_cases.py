@@ -6,7 +6,11 @@ blocks crossing the plane z = 0.13, and a topoSetDict with planeToFaceZone
 (all faces, the closest region, a subtract that re-orients the faces it
 keeps) and setAndNormalToFaceZone. "sources": one graded block with
 named patches and a topoSetDict using most cell, face, point and zone
-sources and actions, for v2412's wording of every message.
+sources and actions, for v2412's wording of every message. "more": the
+same block with inlet/outlet cyclic and writePrecision 12, for haloToCell,
+the sphere/cylinder face and point sources, shapeToCell,
+targetVolumeToCell, faceZoneToCell, regionToFace, cellToFaceZone,
+cellToFace outside, a cell source on a faceSet and a missing patch.
 
 Usage: make_topo_set2412_cases.py <out> [z of the planes]
 """
@@ -194,6 +198,44 @@ SOURCES = HEADER % "topoSetDict" + """actions
 """
 
 
+MORE_MESH = SOURCES_MESH.replace("inlet { type patch; faces ((0 4 7 3)); }",
+                                 "inlet { type cyclic; neighbourPatch outlet; faces ((0 4 7 3)); }").replace(
+    "outlet { type patch; faces ((1 2 6 5)); }", "outlet { type cyclic; neighbourPatch inlet; faces ((1 2 6 5)); }")
+
+MORE = HEADER % "topoSetDict" + """actions
+(
+    { name c1; type cellSet; action new; source boxToCell; box (0 0 0) (%(x)s 0.5 1); }
+    { name c1; type cellSet; action add; source haloToCell; steps 2; }
+    { name c2; type cellSet; action new; source boxToCell; box (-1 0 0) (0.3 1 1); }
+    { name c2; type cellSet; action subtract; source haloToCell; steps 1; }
+    { name c3; type cellSet; action new; source haloToCell; }
+    { name f1; type faceSet; action new; source cellToFace; set c1; option outside; }
+    { name f2; type faceSet; action new; source cellToFace; set c2; option both; }
+    { name f3; type faceSet; action new; source sphereToFace; origin (1 0.5 0.25); radius 0.4; innerRadius 0.1; }
+    { name f4; type faceSet; action new; source cylinderToFace; point1 (0 0.5 0.25); point2 (2 0.5 0.25); radius 0.2; }
+    { name p1; type pointSet; action new; source sphereToPoint; centre (1 0.5 0.25); radius 0.3; }
+    { name p2; type pointSet; action new; source cylinderToPoint; point1 (1 0 0.25); point2 (1 1 0.25); radius 0.4; innerRadius 0.15; }
+    { name c4; type cellSet; action new; source shapeToCell; shape hex; }
+    { name c4; type cellSet; action subtract; source shapeToCell; shape hex; }
+    { name c5; type cellSet; action new; source targetVolumeToCell; volume 0.3; normal (1 0.2 0); }
+    { name c6; type cellSet; action new; source targetVolumeToCell; volume 0.1; normal (0 1 0); set c1; }
+    { name fz1; type faceZoneSet; action new; source cellToFaceZone; set c1; flip true; }
+    { name fz2; type faceZoneSet; action new; source cellToFaceZone; sets (c2 c5); }
+    { name c7; type cellSet; action new; source faceZoneToCell; option front; zone fz1; }
+    { name c8; type cellSet; action new; source faceZoneToCell; option back; zones (fz1 fz2); }
+    { name c9; type cellSet; action new; source faceZoneToCell; option both; zone fz2; }
+    { name f5; type faceSet; action new; source regionToFace; set f1; nearPoint (0 0 0); }
+    { name f6; type faceSet; action new; source boundaryToFace; }
+    { name f6; type faceSet; action subtract; source regionToFace; set f1; nearPoint (2 1 0.5); }
+    { name f7; type faceSet; action new; source faceToCell; set f1; option owner; }
+    { name f8; type faceSet; action new; source patchToFace; patches (walls missing); }
+    { name f9; type faceSet; action new; source patchToFace; patch nothere; }
+    { name c10; type cellSet; action new; source regionToCell; set c1; insidePoints ((0.07 0.07 0.07)); }
+    { name c11; type cellSet; action new; source regionToCell; set c2; insidePoints ((1.93 0.93 0.43)); }
+);
+"""
+
+
 def main():
     out = sys.argv[1]
     z = sys.argv[2] if len(sys.argv) > 2 else "0.13"
@@ -208,6 +250,16 @@ def main():
     os.makedirs(os.path.join(c, "constant"), exist_ok=True)
     x = "0.8" if len(sys.argv) <= 2 else "0.9"
     for name, text in (("controlDict", CONTROL), ("blockMeshDict", SOURCES_MESH), ("topoSetDict", SOURCES % {"x": x})):
+        with open(os.path.join(c, "system", name), "w") as f:
+            f.write(text)
+    c = os.path.join(out, "more")
+    os.makedirs(os.path.join(c, "system"), exist_ok=True)
+    os.makedirs(os.path.join(c, "constant"), exist_ok=True)
+    for name, text in (
+        ("controlDict", CONTROL.replace("writePrecision  6;", "writePrecision  12;")),
+        ("blockMeshDict", MORE_MESH),
+        ("topoSetDict", MORE % {"x": x}),
+    ):
         with open(os.path.join(c, "system", name), "w") as f:
             f.write(text)
 

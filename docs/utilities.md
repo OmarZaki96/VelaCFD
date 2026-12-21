@@ -749,15 +749,25 @@ it back, so later actions see the earlier results.
   (owner cells of the patches' faces), v2412's
   planeToFaceZone (faces between cells on either side of the plane,
   `option all|closest`; refused on meshes with coupled patches),
-  setToPointZone. A `sourceInfo` sub-dictionary is accepted too, and an
-  action may be named (`heater { ... }`, as v2412 reads it).
+  setToPointZone. Also haloToCell (grow or shrink by `steps`),
+  shapeToCell (`shape hex`), targetVolumeToCell (`volume`, `normal`,
+  `set`), regionToFace (`set`/`zone`, `nearPoint`), sphereToFace,
+  sphereToPoint, cylinderToFace, cylinderToPoint and, in v2412 cases,
+  faceZoneToCell (`option front|back|both`), cellToFaceZone (`set`/`sets`/
+  `zone`, `flip`) and cellToFace `option outside`. A source of another
+  kind adds its labels as they are (a cell source on a faceSet, as
+  OpenFOAM does). Face and point sets are synchronised across cyclic
+  patches after each action. A `sourceInfo` sub-dictionary is accepted
+  too, and an action may be named (`heater { ... }`, as v2412 reads it).
 - `-region <name>`: the mesh and sets in constant/<name>/polyMesh, fields
   in <time>/<name>, and the dictionary `-dict <dir>/<file>` read from
   <dir>/<name>/<file> (system/<name>/topoSetDict by default), as OpenFOAM
   resolves it.
 
 Set files are written sorted (OpenFOAM writes them in hash order; both
-read either). Not supported yet (stop with `unsupported`): other sources
+read either), gzipped with writeCompression on. regionToCell finds its
+points as OpenFOAM's polyMesh::findCell does (the cell octree with its
+random bounds), and log numbers use the controlDict writePrecision. Not supported yet (stop with `unsupported`): other sources
 (surfaceToCell, searchableSurfaceToFace, ...), regionToCell `nErode`,
 `-time` and decomposed cases.
 
@@ -775,7 +785,10 @@ with stored v2412 output, log included: in a v2412 case the messages take
 v2412's wording ("cell sets: (c1)", "Using zone", "centres within
 cylinder", regionToCell's region report, "Removing zone"). The squareBend
 tutorials and sphereDrop give the same sets, zones and log as v2412;
-setsToFaceZone orientation warnings still come in face order.
+setsToFaceZone orientation warnings still come in face order. A third
+case ("more": cyclic ends, writePrecision 12) covers haloToCell,
+targetVolumeToCell, cellToFaceZone, faceZoneToCell, regionToFace, the
+sphere/cylinder face and point sources and missing-patch warnings.
 
 ## createPatch
 
