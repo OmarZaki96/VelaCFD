@@ -1172,7 +1172,7 @@ centre to the plane of one of its faces) and `Prandtl` (min of a geometric
 delta and kappa/Cdelta y) and `IDDESDelta` (min(max(Cw y, Cw hmax,
 the largest distance between two of the cell's face centres along the
 nearest wall's normal), hmax), Cw 0.15, hmax a geometric delta given by
-`hmax`, maxDeltaxyz by default), `maxDeltaxyzCubeRoot` (the larger of
+`hmax`, maxDeltaxyz by default; maxDeltaxyzCubeRoot too), `maxDeltaxyzCubeRoot` (the larger of
 maxDeltaxyz and cubeRootVol), `smooth` (the geometric delta of
 `smoothCoeffs`, raised by OpenFOAM's face-cell wave so that neighbouring
 cells differ by at most `maxDeltaRatio`; refused on meshes with cyclic or
@@ -1905,6 +1905,8 @@ in solver iteration paths do not hide discretisation differences:
 | 5° wedge pipe, simpleFoam, laminar | wedge patches, fixedMean outlet pressure; 30 iterations | fields agree to about 1e-11 |
 | T3A flat plate, simpleFoam, kOmegaSSTLM | tutorial, 10 iterations, PCG p at 1e-15 | fields (with ReThetat and gammaInt) agree to about 4e-9 |
 | pitzDaily LES, pisoFoam | Smagorinsky and kEqn with vanDriest, WALE with smooth, Smagorinsky with maxDeltaxyzCubeRoot; 20 steps from the kEqn start | identical time steps; fields agree to about 6e-10 |
+| periodicHill (40x32x16), simpleFoam and pimpleFoam | steadyState (SpalartAllmaras, meanVelocityForce, upwind nuTilda) 3 iterations; transient (SpalartAllmarasIDDES, hmax maxDeltaxyzCubeRoot, DEShybrid for U, with the tutorial's CDES and with CDES 0.02 so that sigma varies) 5 steps from it (tests/solvers/les_tutorials_validation.sh) | identical time steps; fields agree to about 1e-10 |
+| surfaceMountedCube fullCase (19800 cells), pimpleFoam | inlet boundaryData from OpenFOAM's initChannel; turbulentDFSEMInlet, timeVaryingMappedFixedValue nuTilda, SpalartAllmarasIDDES, DEShybrid, leastSquares; 5 steps (tests/solvers/les_tutorials_validation.sh) | identical time steps; fields agree to about 1e-9 |
 | pitzDaily LES, pisoFoam | dynamicKEqn (the tutorial's model, simple filter) with cubeRootVol, Prandtl and vanDriest; 20 steps from the kEqn start | identical time steps; fields agree to about 3e-10 |
 | pitzDaily LES, pisoFoam | laplace test filter (widthCoeff 24): dynamicKEqn 20 steps, dynamicLagrangian 1 step | identical time steps; fields agree to about 1e-10 |
 | pitzDaily LES, pisoFoam | dynamicLagrangian from a 20-step dynamicLagrangian start: 1 step (all fields) and 20 steps (U, p, phi) | 1 step: about 1e-8 (nut), 1e-11 (others); 20 steps: about 1e-6 (round-off in flm near 0 is amplified by (flm fmm)^(1/8)) |

@@ -443,6 +443,13 @@ script = "tests/solvers/tutorial_variants_validation.sh"
 estimate = 420
 
 [[gate]]
+name = "lesTutorials"
+title = "v1912 LES tutorials periodicHill and surfaceMountedCube (IDDES, DEShybrid) against OpenFOAM"
+shard = "solvers-1"
+script = "tests/solvers/les_tutorials_validation.sh"
+estimate = 150
+
+[[gate]]
 name = "stressAnalysis"
 title = "Stress-analysis validation against OpenFOAM"
 shard = "heat-a"

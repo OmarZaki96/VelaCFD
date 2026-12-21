@@ -1,0 +1,1 @@
+- controlDict `stopAt writeNow`, `noWriteNow` and `nextWrite` now end the run as in v1912 (after the first step, writing it for writeNow; at the next write time for nextWrite). Before, the solvers ran to endTime; an invalid stopAt is now an error.

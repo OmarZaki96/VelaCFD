@@ -64,6 +64,7 @@ IncompressibleMomentumTransport::~IncompressibleMomentumTransport() {
     if (nuEffRegistered_) {
         U_.context().registry().remove(kNuEffRegistryName);
         U_.context().registry().clearTurbulenceNu();
+        U_.context().registry().setLesDelta(nullptr);
     }
 }
 
@@ -377,6 +378,9 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
         mc.U.context().registry().add(kNuEffRegistryName, m->nuEff());
         // The laminar viscosity (porousBafflePressure's turbulence nu).
         mc.U.context().registry().setTurbulenceNu(m->laminarNuSource(), static_cast<double>(m->nu()));
+        // The LES deltas (DEShybrid's delta field).
+        const IncompressibleMomentumTransport* model = m.get();
+        mc.U.context().registry().setLesDelta([model](const std::string& n) { return model->lesDeltaField(n); });
         m->nuEffRegistered_ = true;
     }
     return m;
