@@ -615,6 +615,10 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             for (Token& v : evalDirective(lx, t, ctx)) out.push_back(std::move(v));
             continue;
         }
+        if (t.isDirective() && t.text.rfind(kInlineEvalPrefix, 0) == 0) {
+            out.push_back(evalText(lx, t.text.substr(std::char_traits<char>::length(kInlineEvalPrefix)), t, ctx));
+            continue;
+        }
         if (t.isDirective() && t.text == "codeStream") {
             // The output replaces the directive, read up to its first ';'
             // (OpenFOAM reads the entry from the code's stream).

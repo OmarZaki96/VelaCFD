@@ -35,6 +35,7 @@ there).
 | `libs` naming newer library names (`utilityFunctionObjects`, `overset`, `rigidBodyMeshMotion`, `atmosphericModels`, ...) | accepted quietly. |
 | Solar load `sunDirectionModel constant \| tracking`, `sunLoadModel constant \| fairWeather \| theoreticalMaximum` | read as v1912's `sunDirConstant`, `sunDirTracking`, `sunLoadConstant`, ... |
 | `multiphaseEuler::alphaContactAngle` | read as `alphaContactAngle`. |
+| `cosine` Function1; `period` instead of `frequency` for `sine`/`square`/`cosine`; fvSolution `norm default \| L1_scaled`, GAMG `updateInterval`; `fusedGauss` grad/div/laplacian schemes, `libs (fusedFiniteVolume)` | read; `fusedGauss` is `Gauss` with fused loops, so it runs as `Gauss`. Other `norm` values are refused. |
 | Entries OpenFOAM itself never reads that v2412 tutorials carry: probes `name`, scalarTransport `write`, `enabled` in a function object's fvOptions (fv options read `active`), `fixedLocations` in `sets`, alpha controls left in `PIMPLE` | listed with `-notices all` only, so `-strict` accepts them. |
 | probes `fixedLocations false` | the probes keep their cells and sample the cell value whatever the `interpolationScheme` (as v1912, which ignores the scheme then). With the default `true`, OpenFOAM finds the cells again after each mesh motion; VelaCFD keeps the initial cells and says so in a notice. |
 
@@ -484,6 +485,15 @@ contact-angle models, and film regions coupled to a fluid region
 `turbulentInlet` inlet uses other random numbers than OpenFOAM 13.
 
 ## v2412-only applications
+
+- **compressibleInterIsoFoam** (compressibleInterFoam with isoAdvector
+  advection, `reconstructionScheme` `isoAlpha` or `gradAlpha` or `plicRDF`):
+  v2412's compressibility sources in the advection, the face velocity `Uf`
+  in the ddt correction (written for restarts), the mixture viscosity and
+  interface curvature kept from the previous temperature equation. Matches
+  v2412 to about 1e-10 on the depthCharge2D/3D tutorials. interIsoFoam
+  cases with a `reconstructionScheme` run in the v2412 dialect; see
+  [multiphase.md](multiphase.md#openfoam-v2412-interisofoam-reconstructionscheme).
 
 - **solidFoam** (energy transport in one solid region, the case root, with
   an `heSolidThermo`): `PIMPLE` solves the energy `nCorrectors` times per
