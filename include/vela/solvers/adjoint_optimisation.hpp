@@ -355,6 +355,12 @@ private:
     void forceObjective(Objective& o, const std::vector<Tensor>& devReff, bool updateDerivatives);
     void writeObjectiveInstant(double t) const;
     void writeObjectiveFile(double t) const;
+    void writeObjectiveFileV2412(double t) const;
+    void writeUniformV2412() const;
+    void writeInstantSeparatorV2412(label primal) const;
+    std::vector<label> primalAverageIter_;
+    std::vector<std::vector<scalar>> v2412Derivatives_;  // per adjoint solver (sensitivitySurfacePoints)
+    std::vector<char> v2412DerivativesSet_;
     fv::fvVectorMatrix adjointMomentum();
     void computeSensitivities();
     int runSensitivitiesOnly();
