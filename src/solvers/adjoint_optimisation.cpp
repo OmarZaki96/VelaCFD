@@ -784,7 +784,8 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                         obj.initVol = 0;
                         for (label pi : obj.patches) obj.initVol -= scalar(1.0 / 3.0) * partialVolumePatchSum(pi);
                     }
-                } else if (obj.type == "uniformityCellZone" && v2412Layout_) {
+                } else if ((obj.type == "uniformityCellZone" || obj.type == "nutSqr" || obj.type == "powerDissipation") &&
+                           v2412Layout_) {
                     // objectiveUniformityCellZone: half the volume-weighted
                     // variance of U in each zone (zones in zone order).
                     const auto names = o.get<std::vector<std::string>>("zones");
@@ -802,6 +803,8 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                     for (const auto& zc : obj.zoneCells) nZoneCells += static_cast<label>(zc.size());
                     if (parallel::sum(static_cast<long long>(nZoneCells)) == 0)
                         throw std::runtime_error("objective " + n + ": the cellZones given contain no cells");
+                    if (obj.type == "nutSqr" && turbulence_->findField("nuTilda") == nullptr)
+                        io::refuse("objective nutSqr", "objective nutSqr without the Spalart-Allmaras model");
                     obj.zoneUMean.assign(obj.zoneCells.size(), Vec3{});
                     obj.zoneUVar.assign(obj.zoneCells.size(), 0);
                     obj.zoneVol.assign(obj.zoneCells.size(), 0);
@@ -1677,6 +1680,101 @@ void AdjointOptimisationSolver::computeObjectives(bool updateDerivatives) {
             }
             continue;
         }
+        if (o.type == "powerDissipation") {
+            // objectivePowerDissipation: 0.5 sum nuEff |twoSymm(grad(U))|^2 V
+            // over the zones.
+            const auto twoSymm = [](const Tensor& g) {
+                return SymmTensor{2 * g.xx, g.xy + g.yx, g.xz + g.zx, 2 * g.yy, g.yz + g.zy, 2 * g.zz};
+            };
+            const auto gradU = fv::fvc::grad(*U_, schemes_.grad("grad(" + primalName(U_->name()) + ")"));
+            const fv::volScalarField& nuEffF = turbulence_->nuEff();
+            mem::synchronize();
+            const Tensor* gU = gradU.internal().data();
+            const scalar* nuEff = nuEffF.internal().data();
+            o.J = 0;
+            for (const auto& zc : o.zoneCells) {
+                scalar sz = 0;
+                for (label c : zc) sz += nuEff[c] * magSqr(twoSymm(gU[c])) * m.V[c];
+                o.J += scalar(0.5) * parallel::sum(sz);
+            }
+            if (!updateDerivatives) continue;
+            o.dJdp.assign(nb, Vec3{});
+            o.dJdv.assign(nb, Vec3{});
+            o.dJdvt.assign(nb, Vec3{});
+            o.dJdvn.assign(nb, 0);
+            const label nc = ctx.nCells();
+            // dJ/dv = -2 div(nuEff twoSymm(grad(U))) in the zones.
+            fv::volTensorField stress(ctx, "(nuEff*twoSymm(grad(U)))", Tensor{}, "calculated");
+            mem::synchronize();
+            const auto full = [&](const SymmTensor& t) {
+                return Tensor{t.xx, t.xy, t.xz, t.xy, t.yy, t.yz, t.xz, t.yz, t.zz};
+            };
+            for (label c = 0; c < nc; ++c) stress.internal().data()[c] = full(nuEff[c] * twoSymm(gU[c]));
+            for (label b = 0; b < ctx.view().nActiveBoundaryFaces; ++b)
+                stress.boundary().data()[b] =
+                    full(nuEffF.boundary().data()[b] * twoSymm(gradU.boundary().data()[b]));
+            stress.updateGhosts();
+            const auto divStress = fv::fvc::div(stress);
+            mem::synchronize();
+            const scalar pow3Cv1 = sa_ ? sa_->Cv1 * (sa_->Cv1 * sa_->Cv1) : scalar(0);
+            const fv::volScalarField* ntF = sa_ ? turbulence_->findField("nuTilda") : nullptr;
+            const scalar nu = turbulence_->nu();
+            o.dJdvCell.assign(static_cast<std::size_t>(nc), Vec3{});
+            o.divDxDbMult.assign(static_cast<std::size_t>(nc), 0);
+            o.gradDxDbMultCell.assign(static_cast<std::size_t>(nc), Tensor{});
+            if (ntF) o.dJdTMvar1Cell.assign(static_cast<std::size_t>(nc), 0);
+            for (const auto& zc : o.zoneCells)
+                for (label c : zc) {
+                    const SymmTensor S = twoSymm(gU[c]);
+                    o.dJdvCell[c] = scalar(-2.0) * divStress.internal().data()[c];
+                    o.divDxDbMult[c] = scalar(0.5) * nuEff[c] * magSqr(S);
+                    o.gradDxDbMultCell[c] = scalar(-2.0) * nuEff[c] * innerTT(gU[c], full(S));
+                    if (ntF) {
+                        // 0.5 |S|^2 dnut/dnuTilda (Spalart-Allmaras)
+                        const scalar nt = ntF->internal().data()[c];
+                        const scalar chi = nt / nu, chi3 = chi * (chi * chi);
+                        const scalar fv1 = chi3 / (chi3 + pow3Cv1);
+                        const scalar q = chi / (chi3 + pow3Cv1);
+                        const scalar dFv1dChi = scalar(3.0) * pow3Cv1 * (q * q);
+                        o.dJdTMvar1Cell[c] = scalar(0.5) * magSqr(S) * (dFv1dChi * nt / nu + fv1);
+                    }
+                }
+            continue;
+        }
+        if (o.type == "nutSqr") {
+            // objectiveNutSqr: sum of nut^2 V over the zones; d/dnuTilda
+            // through the Spalart-Allmaras nut = nuTilda fv1(chi).
+            const auto sq = [](scalar x) { return x * x; };
+            const auto cube = [&](scalar x) { return x * sq(x); };
+            const fv::volScalarField& nutF = *turbulence_->findField("nut");
+            const fv::volScalarField& ntF = *turbulence_->findField("nuTilda");
+            mem::synchronize();
+            const scalar* nut = nutF.internal().data();
+            const scalar* nt = ntF.internal().data();
+            o.J = 0;
+            for (const auto& zc : o.zoneCells)
+                for (label c : zc) o.J += sq(nut[c]) * m.V[c];
+            o.J = parallel::sum(o.J);
+            if (!updateDerivatives) continue;
+            o.dJdp.assign(nb, Vec3{});
+            o.dJdv.assign(nb, Vec3{});
+            o.dJdvt.assign(nb, Vec3{});
+            o.dJdvn.assign(nb, 0);
+            const label nc = ctx.nCells();
+            o.dJdTMvar1Cell.assign(static_cast<std::size_t>(nc), 0);
+            o.divDxDbMult.assign(static_cast<std::size_t>(nc), 0);
+            const scalar nu = turbulence_->nu();
+            const scalar pow3Cv1 = cube(sa_ ? sa_->Cv1 : scalar(7.1));
+            for (const auto& zc : o.zoneCells)
+                for (label c : zc) {
+                    const scalar chi = nt[c] / nu, chi3 = cube(chi);
+                    const scalar fv1 = chi3 / (chi3 + pow3Cv1);
+                    const scalar dFv1dChi = scalar(3.0) * pow3Cv1 * sq(chi / (chi3 + pow3Cv1));
+                    o.dJdTMvar1Cell[c] = scalar(2) * nut[c] * (dFv1dChi * nt[c] / nu + fv1);
+                    o.divDxDbMult[c] = sq(nut[c]);
+                }
+            continue;
+        }
         if (o.type == "uniformityCellZone") {
             const Vec3* Ui = U_->internal().data();
             o.J = 0;
@@ -1917,8 +2015,9 @@ void AdjointOptimisationSolver::writeObjectiveFileV2412(double t) const {
             f << std::setw(4) << "#" << " " << std::setw(width) << "J" << " " << std::setw(width) << "JCycle" << " ";
             if (losses)
                 for (label p : o.patches) f << std::setw(width) << ctx_->patches()[p].name << " ";
-            for (const std::string& z : o.zoneNames)
-                for (const char* c : {"-UMean", "-UVar", "-UStd", "-Vol"}) f << std::setw(width) << z + c << " ";
+            if (o.type == "uniformityCellZone")
+                for (const std::string& z : o.zoneNames)
+                    for (const char* c : {"-UMean", "-UVar", "-UStd", "-Vol"}) f << std::setw(width) << z + c << " ";
             f << "\n";
         }
         const scalar jCycle = o.weight * (mean_.average ? o.JMean : o.J);
@@ -1926,7 +2025,7 @@ void AdjointOptimisationSolver::writeObjectiveFileV2412(double t) const {
           << fmtG(jCycle, prec) << " ";
         if (losses)
             for (scalar v : o.patchValues) f << std::setw(width) << fmtG(v, prec) << " ";
-        for (std::size_t z = 0; z < o.zoneNames.size(); ++z)
+        for (std::size_t z = 0; z < (o.type == "uniformityCellZone" ? o.zoneNames.size() : 0); ++z)
             for (scalar v : {mag(o.zoneUMean[z]), o.zoneUVar[z], std::sqrt(o.zoneUVar[z]), o.zoneVol[z]})
                 f << std::setw(width) << fmtG(v, prec) << " ";
         f << "\n";
@@ -3633,6 +3732,9 @@ void AdjointOptimisationSolver::computeSensitivities() {
             const Tensor term4 = gW2.internal().data()[c] - innerTT(gUai[c], stress);
             Tensor total = t + term4 + t5;
             if (sa_) total = total + transpose(turbTerm[c]);
+            // Term 7: the objectives' gradDxDbMultiplier.
+            for (const Objective& o : objectives_)
+                if (!o.gradDxDbMultCell.empty()) total = total + o.weight * o.gradDxDbMultCell[c];
             ft.internal().data()[c] = transpose(total);
         }
         for (label pi = 0; pi < static_cast<label>(patches.size()); ++pi) {

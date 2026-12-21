@@ -63,6 +63,8 @@ public:
         std::vector<scalar> zoneUVar, zoneVol;
         std::vector<Vec3> dJdvCell;
         std::vector<scalar> divDxDbMult;
+        std::vector<scalar> dJdTMvar1Cell;  // source of the first adjoint turbulence equation
+        std::vector<Tensor> gradDxDbMultCell;  // added to the flow term (powerDissipation)
     };
 
     // Building blocks of the adjoint boundary conditions (public: they are
