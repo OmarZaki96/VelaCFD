@@ -47,7 +47,7 @@ Vec3 faceCentre(const PolyMesh& mesh, label f) {
     const label n = mesh.faceSize(f);
     const label* fv = mesh.face(f);
     const auto& P = mesh.points;
-    if (n == 3) return (P[fv[0]] + P[fv[1]] + P[fv[2]]) / scalar(3);
+    if (n == 3) return (scalar(1) / scalar(3)) * (P[fv[0]] + P[fv[1]] + P[fv[2]]);
     Vec3 cp{0, 0, 0};
     for (label i = 0; i < n; ++i) cp += P[fv[i]];
     cp /= static_cast<scalar>(n);
@@ -57,7 +57,8 @@ Vec3 faceCentre(const PolyMesh& mesh, label f) {
         const Vec3& a = P[fv[i]];
         const Vec3& b = P[fv[(i + 1) % n]];
         const Vec3 c = a + b + cp;
-        const scalar area = mag(cross(b - a, cp - a));
+        // 2 * triangle area as OpenFOAM rounds it: (a - centre) ^ (b - centre).
+        const scalar area = mag(cross(a - cp, b - cp));
         sumA += area;
         sumAc += area * c;
     }

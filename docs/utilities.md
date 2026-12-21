@@ -643,7 +643,8 @@ must-fail control and the refusal of non-consistent mapping.
 ## checkMesh
 
 ```
-vela checkMesh [-case <dir>] [-constant] [-allGeometry] [-allTopology] [-writeFields '(nonOrthoAngle)']
+vela checkMesh [-case <dir>] [-constant] [-time <t>] [-latestTime] [-allGeometry] [-allTopology]
+               [-writeFields '(<fields>)'] [-writeAllFields]
 ```
 
 Prints the same report as OpenFOAM v1912's checkMesh with its default
@@ -691,15 +692,24 @@ edge-alignment check (nonAlignedEdges), the sets are gzipped with
 writeCompression on, and their labels are in the order of OpenFOAM's hash
 table.
 
-`-writeFields '(nonOrthoAngle)'` writes the largest non-orthogonality angle
-of each cell's faces (degrees) as the volScalarField nonOrthoAngle in the
-checked time directory, as OpenFOAM does (constraint patches keep their
-type, the others are calculated with the face angles). Other fields,
-`-writeAllFields`, and `-writeFields` on meshes with AMI, ACMI, processor
-or overset patches are refused.
+`-writeFields '(<fields>)'` and `-writeAllFields` write the mesh-quality
+fields of OpenFOAM v2412 in the checked time directory, with its patch
+types and log lines: nonOrthoAngle, faceWeight, skewness,
+cellDeterminant, aspectRatio, cellAspectRatio, cellShapes, cellVolume,
+cellVolumeRatio, minTetVolume, minPyrVolume, cellRegion, wallDistance
+(meshWave, written only when fvSchemes has a wallDist method), cellZone
+and faceZone (a surfaceScalarField). On OpenFOAM v1912 cases only
+nonOrthoAngle is matched. Meshes with AMI, ACMI, processor or overset
+patches, other wallDist methods and `-writeAllSurfaceFields` are refused.
 
-Not supported yet (stop with `unsupported`): `-writeAllFields`, `-writeSets`, `-meshQuality`, `-region`,
-`-time` and `-latestTime`. Quantities that are pure round-off (openness,
+Times are picked as OpenFOAM's timeSelector does: constant with
+`-constant`, then every time directory (or those of `-time` /
+`-latestTime`); the report is for the first, read at its mesh instance
+(including points moved by moveDynamicMesh). Selections whose mesh
+changes from one time to the next are refused for now.
+
+Not supported yet (stop with `unsupported`): `-writeSets`, `-meshQuality`, `-region` and `-noTopology`.
+Quantities that are pure round-off (openness,
 skewness of perfectly regular meshes, around 1e-16 to 1e-13) print other
 digits than OpenFOAM's.
 
@@ -725,8 +735,9 @@ sets against stored v2412 output for three synthetic cases (overlapping
 zones with gzipped sets and an old-style solver entry, a mesh with
 negative volumes, a 2-D mesh with edges out of plane, two blocks joined by
 a partly covering cyclicAMI), with all checks, with the default ones and
-with `-writeFields '(nonOrthoAngle)'` (field compared without its banner);
-the v1912 section checks the same option on pitzDaily.
+with `-writeAllFields` (every field compared without its banner), and the
+zones case with `-latestTime` on a time holding moved points; the v1912
+section checks `-writeFields '(nonOrthoAngle)'` on pitzDaily.
 
 ## foamToVTK
 

@@ -16,6 +16,8 @@ partly covering cyclicAMI (-allGeometry writes its weight sums).
 
 Usage: make_check_mesh2412_cases.py <out> [control]
 "control" moves one point of "zones" a little (must-fail control).
+make_check_mesh2412_cases.py <case> zones|moved adds the zone files / a
+time 2 with moved points to a meshed case.
 """
 import os
 import sys
@@ -58,6 +60,7 @@ divSchemes { default none; }
 laplacianSchemes { default Gauss linear corrected; }
 interpolationSchemes { default linear; }
 snGradSchemes { default corrected; }
+wallDist { method meshWave; }
 """
 
 SOLUTION_NEW = """solvers
@@ -228,8 +231,35 @@ def main():
     case(out, "ami", AMI, 6, "off", SOLUTION_NEW)
 
 
+def add_moved_points(case_dir):
+    """Time 2 with moved points only (as moveDynamicMesh writes them)."""
+    import gzip
+    import re
+
+    src = os.path.join(case_dir, "constant", "polyMesh", "points")
+    if os.path.exists(src):
+        with open(src) as f:
+            text = f.read()
+    else:
+        with gzip.open(src + ".gz", "rt") as f:
+            text = f.read()
+    head, body = text.split("\n(", 1)
+
+    def move(m):
+        x, y, z = map(float, m.group(1).split())
+        return "(%.10g %.10g %.10g)" % (x * 1.01 + 0.02 * y, y, z * 0.98)
+
+    body = re.sub(r"\(([-0-9.e ]+)\)", move, body)
+    out = os.path.join(case_dir, "2", "polyMesh")
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, "points"), "w") as f:
+        f.write((head + "\n(" + body).replace('"constant/polyMesh"', '"2/polyMesh"'))
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[2] == "zones":
         add_zones(sys.argv[1])
+    elif len(sys.argv) > 2 and sys.argv[2] == "moved":
+        add_moved_points(sys.argv[1])
     else:
         main()

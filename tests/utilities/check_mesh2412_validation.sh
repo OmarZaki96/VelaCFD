@@ -9,10 +9,10 @@
 # fvSolution solver entry), "broken" (negative volumes and the errors that
 # follow), "plane" (a 2-D mesh with edges out of plane) and "ami" (a partly
 # covering cyclicAMI couple: -allGeometry logs and writes its weight sums,
-# postProcessing/checkMesh/*.vtp, compared byte for byte). Each runs twice:
-# with -allGeometry -allTopology and with the default checks, and once
-# more with -writeFields '(nonOrthoAngle)' (the field compared without its
-# banner).
+# postProcessing/checkMesh/*.vtp, compared byte for byte). Each runs with
+# -allGeometry -allTopology, with the default checks and (but "ami") with
+# -writeAllFields (every field written, compared without its banner);
+# "zones" also with -latestTime on a time 2 holding moved points only.
 #
 # The log must match from "Create mesh" on (compare_check_mesh.py: numbers to
 # 1e-5, round-off-sized ones below 1e-10), the sets must hold the same labels
@@ -41,34 +41,57 @@ python3 "$MAKE" "$WORK/control" control
 
 # The modes each case runs in ("ami": -writeFields on cyclicAMI patches is
 # refused for now).
-modes() { if [ "$1" = ami ]; then echo "all default"; else echo "all default fields"; fi; }
+modes() {
+    case $1 in
+        ami) echo "all default" ;;
+        zones) echo "all default fields latest" ;;
+        *) echo "all default fields" ;;
+    esac
+}
+
+# The fields -writeAllFields may write.
+FIELDS="nonOrthoAngle faceWeight skewness cellDeterminant aspectRatio cellAspectRatio cellShapes cellVolume
+cellVolumeRatio minTetVolume minPyrVolume cellRegion wallDistance cellZone faceZone"
 
 opts() {
     case $1 in
-        all) echo "-allGeometry -allTopology" ;;
-        fields) echo "-writeFields (nonOrthoAngle)" ;;
+        all) echo "-constant -allGeometry -allTopology" ;;
+        default) echo "-constant" ;;
+        fields) echo "-constant -writeAllFields" ;;
+        latest) echo "-latestTime -writeAllFields -allGeometry -allTopology" ;;
     esac
 }
+# Where mode <m> reads the mesh and writes fields and sets ("latest": the
+# moved points of time 2).
+tdir() { if [ "$1" = latest ]; then echo 2; else echo constant; fi; }
 
 # Runs checkMesh (OpenFOAM's or VelaCFD's) on <case> in mode <m>; the log
 # goes to <case>/log.<m>, the sets (gunzipped, ".gz" kept out of the name)
 # to <case>/sets.<m> and their file names to <case>/list.<m>.
 check() {  # command case mode
-    local d=$2 m=$3 f
-    rm -rf "$d/constant/polyMesh/sets" "$d/sets.$m" "$d/list.$m" "$d/postProcessing" "$d/pp.$m" "$d/field.$m"
-    rm -f "$d/constant/nonOrthoAngle" "$d/constant/nonOrthoAngle.gz"
+    local d=$2 m=$3 f n t
+    t=$(tdir "$m")
+    # "latest": time 2 exists for this mode only (with it, the other modes
+    # would check two times).
+    if [ "$m" = latest ]; then python3 "$MAKE" "$d" moved; fi
+    rm -rf "$d/$t/polyMesh/sets" "$d/sets.$m" "$d/list.$m" "$d/postProcessing" "$d/pp.$m" "$d/field.$m"
+    for n in $FIELDS; do rm -f "$d/$t/$n" "$d/$t/$n.gz"; done
     # shellcheck disable=SC2046
-    (cd "$d" && $1 -constant $(opts "$m") > "log.$m" 2>&1)
+    (cd "$d" && $1 $(opts "$m") > "log.$m" 2>&1)
     if [ -d "$d/postProcessing/checkMesh" ]; then mv "$d/postProcessing/checkMesh" "$d/pp.$m"; fi
-    # -writeFields: the field without its banner (up to the line starting \*-).
-    for f in "$d/constant/nonOrthoAngle" "$d/constant/nonOrthoAngle.gz"; do
-        [ -e "$f" ] || continue
-        mkdir -p "$d/field.$m"
-        case $f in *.gz) gunzip -c "$f" ;; *) cat "$f" ;; esac | sed '1,/^\\\*-/d' > "$d/field.$m/nonOrthoAngle"
+    # -writeAllFields: the fields without their banner (up to the line
+    # starting \*-).
+    for n in $FIELDS; do
+        for f in "$d/$t/$n" "$d/$t/$n.gz"; do
+            [ -e "$f" ] || continue
+            mkdir -p "$d/field.$m"
+            case $f in *.gz) gunzip -c "$f" ;; *) cat "$f" ;; esac | sed '1,/^\\\*-/d' > "$d/field.$m/$n"
+            rm -f "$f"
+        done
     done
     mkdir -p "$d/sets.$m"
     : > "$d/list.$m"
-    for f in "$d"/constant/polyMesh/sets/*; do
+    for f in "$d/$t"/polyMesh/sets/*; do
         [ -e "$f" ] || continue
         basename "$f" >> "$d/list.$m"
         case $f in
@@ -76,6 +99,7 @@ check() {  # command case mode
             *) cp "$f" "$d/sets.$m/" ;;
         esac
     done
+    if [ "$m" = latest ]; then rm -rf "$d/2"; fi
 }
 
 mesh() {  # blockMesh command, case

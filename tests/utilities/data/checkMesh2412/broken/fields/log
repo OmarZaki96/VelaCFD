@@ -1,7 +1,7 @@
 Create mesh for time = constant
 
 Check mesh...
-    Writing mesh quality as fields (nonOrthoAngle)
+    Writing mesh quality as fields (aspectRatio cellAspectRatio cellDeterminant cellRegion cellShapes cellVolume cellVolumeRatio cellZone faceWeight faceZone minPyrVolume minTetVolume nonOrthoAngle skewness wallDistance)
 
 Time = constant
 
@@ -76,6 +76,21 @@ Failed 5 mesh checks.
 
 Writing fields with mesh quality parameters
     Writing non-orthogonality (angle) to nonOrthoAngle
+    Writing face interpolation weights (0..0.5) to faceWeight
+    Writing face skewness to skewness
+    Writing cell determinant to cellDeterminant
+    Writing aspect ratio to aspectRatio
+    Writing approximate aspect ratio to cellAspectRatio
+    Writing cell shape (hex, tet etc.) to cellShapes
+    Writing cell volume to cellVolume
+    Writing cell volume ratio to cellVolumeRatio
+    Writing minTetVolume to minTetVolume
+    Writing minPyrVolume to minPyrVolume
+    Writing cell region to cellRegion
+Selecting patchDistMethod meshWave
+    Writing wall distance to wallDistance
+    Writing cell zoning to cellZone
+    Writing face zoning to faceZone
 
 End
 

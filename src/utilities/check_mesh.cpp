@@ -33,6 +33,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <memory>
 #include <numeric>
 #include <set>
 #include <sstream>
@@ -48,6 +49,7 @@
 #include "vela/io/writer.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/models/ras.hpp"
 
 namespace vela::utilities {
 
@@ -440,45 +442,368 @@ void writeAmiWeights(const PolyMesh& mesh, const MeshGeometry& geo, const std::s
     }
 }
 
-// -writeFields nonOrthoAngle: the largest angle of each cell's faces as a
-// volScalarField in <time>/ (writeFields.C maxFaceToCell). Constraint
-// patches keep their type without a value; the others are calculated with
-// the face angles (0 on uncoupled faces).
-void writeQualityFields(const PolyMesh& mesh, const std::string& caseDir, const std::string& timeName,
-                        const std::vector<double>& faceAngle, const io::WriteOptions& wo, bool esi24) {
+// What the checks computed that -writeFields needs (writeFields.C).
+struct QualityData {
+    std::vector<double> faceAngle;   // per face: non-orthogonality (degrees)
+    std::vector<double> faceSkew;    // per face: skewness
+    std::vector<double> cellAspect;  // per cell: cellClosedness aspect ratio
+    std::vector<int> cellKind;       // per cell: hex prism wedge pyramid tetWedge tet poly (0..6)
+    std::vector<char> coupled;       // per boundary face: cyclic
+    std::vector<Vec3> nbrDelta;      // per boundary face: to the cell across (cyclic)
+    std::vector<label> nbrCell;      // per boundary face: the cell across (cyclic)
+    std::array<int, 3> geomD{1, 1, 1};
+};
+
+// The fields -writeFields can write, in the order OpenFOAM v2412 writes them.
+const std::vector<std::string>& qualityFieldNames() {
+    static const std::vector<std::string> names = {
+        "nonOrthoAngle",   "faceWeight", "skewness",     "cellDeterminant", "aspectRatio",
+        "cellAspectRatio", "cellShapes", "cellVolume",   "cellVolumeRatio", "minTetVolume",
+        "minPyrVolume",    "cellRegion", "wallDistance", "cellZone",        "faceZone"};
+    return names;
+}
+
+// -writeFields: each selected field as OpenFOAM's writeFields() writes it in
+// the checked time directory. Cell values from face values take the largest
+// (nonOrthoAngle, skewness) or smallest (faceWeight, cellVolumeRatio) of the
+// cell's faces. Constraint patches keep their type without a value; the
+// others are calculated (value: the face values, or the field's initial
+// value) or zeroGradient (type only).
+void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io::MeshExtras& extras,
+                        const std::string& caseDir, const std::string& timeName, const std::set<std::string>& fields,
+                        const QualityData& q, const io::WriteOptions& wo, bool esi24) {
     std::cout << "\nWriting fields with mesh quality parameters\n";
     static const std::set<std::string> typeOnly = {"empty", "symmetry", "symmetryPlane",
                                                    "wedge", "cyclic",   "cyclicSlip"};
     for (const Patch& p : mesh.patches)
         if ((!typeOnly.count(p.type) && isCoupledType(p.type)) || p.type == "overset")
             io::refuse("checkMesh", "-writeFields on a mesh with " + p.type + " patch " + p.name);
-    std::vector<double> cells(static_cast<std::size_t>(mesh.nCells), -1e300);
-    for (label f = 0; f < mesh.nFaces(); ++f) {
-        const double a = faceAngle[static_cast<std::size_t>(f)];
-        double& o = cells[static_cast<std::size_t>(mesh.owner[f])];
-        o = std::max(o, a);
-        if (f < mesh.nInternalFaces()) {
-            double& n = cells[static_cast<std::size_t>(mesh.neighbour[f])];
-            n = std::max(n, a);
+    const label nCells = mesh.nCells, nFaces = mesh.nFaces(), nInt = mesh.nInternalFaces();
+    const auto cellsOf = [&]() {
+        // primitiveMesh::cells(): owned faces, then neighboured ones.
+        std::vector<std::vector<label>> c(static_cast<std::size_t>(nCells));
+        for (label f = 0; f < nFaces; ++f) c[mesh.owner[f]].push_back(f);
+        for (label f = 0; f < nInt; ++f) c[mesh.neighbour[f]].push_back(f);
+        return c;
+    };
+    const std::vector<std::vector<label>> cells = cellsOf();
+    const auto isCpl = [&](label f) { return f >= nInt && q.coupled[static_cast<std::size_t>(f - nInt)]; };
+
+    // Patch forms: calculatedFaces / calculatedValue: calculated with the
+    // face values / one value, constraint patches type only; patchTypeFaces
+    // (faceWeight: calculated everywhere, constraint patches with their
+    // patchType, empty ones without faces); surfaceFaces (faceZone: a
+    // surface field, constraint patches with their values, empty ones type
+    // only); zeroGradient.
+    enum class Bnd { calculatedFaces, calculatedValue, patchTypeFaces, surfaceFaces, zeroGradient };
+    // Field::writeEntry: v2412 writes ASCII lists of up to 10 on one line.
+    const auto valueText = [&](const std::vector<double>& v) {
+        if (!esi24 || wo.binary || v.empty() || v.size() > 10 || allSame(v, 1))
+            return geometricValueText(v, 1, "scalar", wo);
+        std::string t = "nonuniform List<scalar> " + std::to_string(v.size()) + "(";
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            if (i) t += ' ';
+            io::appendScalar(t, v[i], wo.precision);
+        }
+        return t + ");\n";
+    };
+    const auto write = [&](const char* cls, const std::string& name, const char* dims,
+                           const std::vector<double>& internal, Bnd bnd, const std::vector<double>& faces, double value,
+                           const char* message) {
+        std::string s = io::fileHeader(cls, timeName, name, wo);
+        s += std::string("dimensions      ") + dims + (esi24 ? ";\n\n" : ";\n\n\n");
+        s += "internalField   " + valueText(internal) + "\nboundaryField\n{\n";
+        for (const Patch& p : mesh.patches) {
+            s += "    " + p.name + "\n    {\n";
+            const bool constraint = typeOnly.count(p.type) > 0;
+            const auto slice = [&]() {
+                if (p.type == "empty") return std::vector<double>{};
+                return std::vector<double>(faces.begin() + p.start, faces.begin() + p.start + p.size);
+            };
+            if (bnd == Bnd::patchTypeFaces) {
+                s += "        type            calculated;\n";
+                if (constraint) s += "        patchType       " + p.type + ";\n";
+                s += "        value           " + valueText(slice());
+            } else if (bnd == Bnd::surfaceFaces && p.type != "empty") {
+                s += "        type            " + (constraint ? p.type : std::string("calculated")) +
+                     ";\n        value           " + valueText(slice());
+            } else if (constraint) {
+                s += "        type            " + p.type + ";\n";
+            } else if (bnd == Bnd::zeroGradient) {
+                s += "        type            zeroGradient;\n";
+            } else {
+                std::vector<double> v(static_cast<std::size_t>(p.size), value);
+                if (bnd == Bnd::calculatedFaces || bnd == Bnd::surfaceFaces) v = slice();
+                s += "        type            calculated;\n        value           " + valueText(v);
+            }
+            s += "    }\n";
+        }
+        s += "}\n" + io::fileFooter();
+        io::writeFileContents((fs::path(caseDir) / timeName / name).string(), s, wo.compress);
+        std::cout << "    " << message << name << "\n";
+    };
+    const auto maxOver = [&](const std::vector<double>& faces) {
+        std::vector<double> c(static_cast<std::size_t>(nCells), -1e15);
+        for (label ci = 0; ci < nCells; ++ci)
+            for (label f : cells[ci]) c[ci] = std::max(c[ci], faces[static_cast<std::size_t>(f)]);
+        return c;
+    };
+    const auto minOver = [&](const std::vector<double>& faces) {
+        std::vector<double> c(static_cast<std::size_t>(nCells), 1e15);
+        for (label ci = 0; ci < nCells; ++ci)
+            for (label f : cells[ci]) c[ci] = std::min(c[ci], faces[static_cast<std::size_t>(f)]);
+        return c;
+    };
+    const std::string dimless = "[0 0 0 0 0 0 0]";
+    constexpr double kRootVSmall = 1e-150, kVSmall = 1e-300, kGreat = 1e15;
+
+    for (const std::string& name : qualityFieldNames()) {
+        if (!fields.count(name)) continue;
+        if (name == "nonOrthoAngle") {
+            write("volScalarField", name, dimless.c_str(), maxOver(q.faceAngle), Bnd::calculatedFaces, q.faceAngle, 0,
+                  "Writing non-orthogonality (angle) to ");
+        } else if (name == "faceWeight") {
+            // surfaceInterpolation::makeWeights; 1 on uncoupled boundary faces.
+            std::vector<double> w(static_cast<std::size_t>(nFaces), 1.0);
+            for (label f = 0; f < nFaces; ++f) {
+                if (f >= nInt && !isCpl(f)) continue;
+                const Vec3& sf = geo.faceAreas[f];
+                const Vec3& cf = geo.faceCentres[f];
+                const Vec3& co = geo.cellCentres[mesh.owner[f]];
+                const Vec3 cn =
+                    f < nInt ? geo.cellCentres[mesh.neighbour[f]] : co + q.nbrDelta[static_cast<std::size_t>(f - nInt)];
+                const double dOwn = std::abs(dot(sf, cf - co)), dNei = std::abs(dot(sf, cn - cf));
+                w[static_cast<std::size_t>(f)] = dNei / (dOwn + dNei);
+            }
+            // minFaceToCell (surface field): internal faces, then patch faces.
+            std::vector<double> c(static_cast<std::size_t>(nCells), kGreat);
+            for (label f = 0; f < nFaces; ++f) {
+                c[mesh.owner[f]] = std::min(c[mesh.owner[f]], w[static_cast<std::size_t>(f)]);
+                if (f < nInt) c[mesh.neighbour[f]] = std::min(c[mesh.neighbour[f]], w[static_cast<std::size_t>(f)]);
+            }
+            write("volScalarField", name, dimless.c_str(), c, Bnd::patchTypeFaces, w, 0,
+                  "Writing face interpolation weights (0..0.5) to ");
+        } else if (name == "skewness") {
+            write("volScalarField", name, dimless.c_str(), maxOver(q.faceSkew), Bnd::calculatedFaces, q.faceSkew, 0,
+                  "Writing face skewness to ");
+        } else if (name == "cellDeterminant") {
+            // primitiveMeshTools::cellDeterminant over internal and coupled faces.
+            int nDims = 0, twoD = -1;
+            for (int k = 0; k < 3; ++k) {
+                if (q.geomD[k] == 1)
+                    ++nDims;
+                else
+                    twoD = k;
+            }
+            std::vector<double> det(static_cast<std::size_t>(nCells), 1.0);
+            if (nDims != 1) {
+                for (label c = 0; c < nCells; ++c) {
+                    double avgArea = 0;
+                    label nIntF = 0;
+                    for (label f : cells[c])
+                        if (f < nInt || isCpl(f)) {
+                            avgArea += mag(geo.faceAreas[f]);
+                            ++nIntF;
+                        }
+                    if (nIntF == 0 || avgArea < kRootVSmall) {
+                        det[c] = 0;
+                        continue;
+                    }
+                    avgArea /= nIntF;
+                    double xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;
+                    for (label f : cells[c])
+                        if (f < nInt || isCpl(f)) {
+                            const Vec3 a = geo.faceAreas[f] / avgArea;
+                            xx += a.x * a.x;
+                            xy += a.x * a.y;
+                            xz += a.x * a.z;
+                            yy += a.y * a.y;
+                            yz += a.y * a.z;
+                            zz += a.z * a.z;
+                        }
+                    if (nDims == 2) {
+                        if (twoD == 0) xx = 1;
+                        if (twoD == 1) yy = 1;
+                        if (twoD == 2) zz = 1;
+                    }
+                    const double d =
+                        xx * yy * zz + xy * yz * xz + xz * xy * yz - xx * yz * yz - xy * xy * zz - xz * yy * xz;
+                    det[c] = std::abs(d) / 8.0;
+                }
+            }
+            write("volScalarField", name, dimless.c_str(), det, Bnd::zeroGradient, {}, 0,
+                  "Writing cell determinant to ");
+        } else if (name == "aspectRatio") {
+            write("volScalarField", name, dimless.c_str(), q.cellAspect, Bnd::zeroGradient, {}, 0,
+                  "Writing aspect ratio to ");
+        } else if (name == "cellAspectRatio") {
+            // cellAspectRatio: 2 max|Cf - C| / (V / mean |Sf|).
+            std::vector<double> ar(static_cast<std::size_t>(nCells), 1.0);
+            for (label c = 0; c < nCells; ++c) {
+                double sumA = 0, maxMag = 0;
+                for (label f : cells[c]) {
+                    sumA += mag(geo.faceAreas[f]);
+                    const Vec3 d = geo.faceCentres[f] - geo.cellCentres[c];
+                    maxMag = std::max(maxMag, dot(d, d));
+                }
+                sumA /= static_cast<double>(cells[c].size());
+                if (sumA > kRootVSmall) {
+                    const double length = geo.cellVolumes[c] / sumA;
+                    if (length > kRootVSmall) ar[c] = 2.0 * std::sqrt(maxMag) / length;
+                }
+            }
+            write("volScalarField", name, dimless.c_str(), ar, Bnd::zeroGradient, {}, 0,
+                  "Writing approximate aspect ratio to ");
+        } else if (name == "cellShapes") {
+            static const double model[7] = {3, 5, 4, 6, 9, 7, 0};  // cellModel indices
+            std::vector<double> v(static_cast<std::size_t>(nCells));
+            for (label c = 0; c < nCells; ++c) v[c] = model[q.cellKind[c]];
+            write("volScalarField", name, dimless.c_str(), v, Bnd::zeroGradient, {}, 0,
+                  "Writing cell shape (hex, tet etc.) to ");
+        } else if (name == "cellVolume") {
+            std::vector<double> v(geo.cellVolumes.begin(), geo.cellVolumes.end());
+            write("volScalarField", name, "[0 3 0 0 0 0 0]", v, Bnd::calculatedValue, {}, 0, "Writing cell volume to ");
+        } else if (name == "cellVolumeRatio") {
+            std::vector<double> r(static_cast<std::size_t>(nFaces), 1.0);
+            for (label f = 0; f < nFaces; ++f) {
+                if (f >= nInt && !isCpl(f)) continue;
+                const double vo = geo.cellVolumes[mesh.owner[f]];
+                const label nc = f < nInt ? mesh.neighbour[f] : q.nbrCell[static_cast<std::size_t>(f - nInt)];
+                if (nc < 0) io::refuse("checkMesh", "-writeFields cellVolumeRatio: coupled face without a cell across");
+                const double vn = geo.cellVolumes[nc];
+                r[static_cast<std::size_t>(f)] = std::min(vo, vn) / (std::max(vo, vn) + kVSmall);
+            }
+            write("volScalarField", name, dimless.c_str(), minOver(r), Bnd::calculatedFaces, r, 0,
+                  "Writing cell volume ratio to ");
+        } else if (name == "minTetVolume") {
+            std::vector<double> v(static_cast<std::size_t>(nCells), kGreat);
+            for (label f = 0; f < nFaces; ++f) {
+                const label n = mesh.faceSize(f);
+                const label* fv = mesh.face(f);
+                const Vec3& fc = geo.faceCentres[f];
+                double& o = v[mesh.owner[f]];
+                for (label k = 0; k < n; ++k)
+                    o = std::min(o, quality::tetQualityOf(mesh.points[fv[k]], mesh.points[fv[(k + 1) % n]],
+                                                          geo.cellCentres[mesh.owner[f]], fc));
+                if (f < nInt) {
+                    double& ne = v[mesh.neighbour[f]];
+                    for (label k = 0; k < n; ++k)
+                        ne = std::min(ne, quality::tetQualityOf(mesh.points[fv[k]], mesh.points[fv[(k + 1) % n]], fc,
+                                                                geo.cellCentres[mesh.neighbour[f]]));
+                }
+            }
+            write("volScalarField", name, dimless.c_str(), v, Bnd::zeroGradient, {}, 0, "Writing minTetVolume to ");
+        } else if (name == "minPyrVolume") {
+            // Pyramid volumes A.(Cf - C)/3; on patches OpenFOAM takes the
+            // owner pyramid of each patch's first face for all its cells.
+            // (face::areaNormal and face::centre of the face's points,
+            // which round differently from the mesh's face geometry.)
+            const auto pyr = [&](label f, const Vec3& apex) {
+                const label n = mesh.faceSize(f);
+                const label* fv = mesh.face(f);
+                const auto P = [&](label k) { return mesh.points[fv[k % n]]; };
+                Vec3 area{}, centre{};
+                if (n == 3) {
+                    area = 0.5 * cross(P(1) - P(0), P(2) - P(0));
+                    centre = (1.0 / 3.0) * (P(0) + P(1) + P(2));
+                } else {
+                    Vec3 c{};
+                    for (label k = 0; k < n; ++k) c += P(k);
+                    c /= static_cast<double>(n);
+                    double sumA = 0;
+                    Vec3 sumAc{};
+                    for (label k = 0; k < n; ++k) {
+                        area += 0.5 * cross(P(k + 1) - P(k), c - P(k));
+                        const Vec3 ttc = P(k) + P(k + 1) + c;
+                        const double ta = mag(cross(P(k) - c, P(k + 1) - c));
+                        sumA += ta;
+                        sumAc += ta * ttc;
+                    }
+                    centre = sumA > kVSmall ? sumAc / (3.0 * sumA) : c;
+                }
+                return -((1.0 / 3.0) * dot(area, apex - centre));
+            };
+            std::vector<double> v(static_cast<std::size_t>(nCells), kGreat);
+            for (label f = 0; f < nInt; ++f) {
+                v[mesh.owner[f]] = std::min(v[mesh.owner[f]], pyr(f, geo.cellCentres[mesh.owner[f]]));
+                v[mesh.neighbour[f]] = std::min(v[mesh.neighbour[f]], -pyr(f, geo.cellCentres[mesh.neighbour[f]]));
+            }
+            for (const Patch& p : mesh.patches) {
+                if (p.type == "empty") continue;  // emptyFvPatch has no faces
+                for (label i = 0; i < p.size; ++i) {
+                    const label c = mesh.owner[p.start + i];
+                    v[c] = std::min(v[c], pyr(p.start, geo.cellCentres[mesh.owner[p.start]]));
+                }
+            }
+            write("volScalarField", name, dimless.c_str(), v, Bnd::zeroGradient, {}, 0, "Writing minPyrVolume to ");
+        } else if (name == "cellRegion") {
+            std::vector<label> parent(static_cast<std::size_t>(nCells));
+            std::iota(parent.begin(), parent.end(), 0);
+            const auto find = [&](label x) {
+                while (parent[x] != x) x = parent[x] = parent[parent[x]];
+                return x;
+            };
+            for (label f = 0; f < nInt; ++f) parent[find(mesh.owner[f])] = find(mesh.neighbour[f]);
+            for (label f = nInt; f < nFaces; ++f)
+                if (isCpl(f)) parent[find(mesh.owner[f])] = find(q.nbrCell[static_cast<std::size_t>(f - nInt)]);
+            std::map<label, label> regionOf;
+            std::vector<double> v(static_cast<std::size_t>(nCells));
+            for (label c = 0; c < nCells; ++c)
+                v[c] =
+                    static_cast<double>(regionOf.emplace(find(c), static_cast<label>(regionOf.size())).first->second);
+            write("volScalarField", name, dimless.c_str(), v, Bnd::calculatedValue, {}, 0, "Writing cell region to ");
+        } else if (name == "wallDistance") {
+            // Written only when fvSchemes has wallDist { method ...; }:
+            // wallDist::New(mesh).y(), fixedValue on walls, zeroGradient on
+            // the other patches.
+            const fs::path schemes = fs::path(caseDir) / "system" / "fvSchemes";
+            io::ParseOptions po;
+            po.caseDir = caseDir;
+            const io::Dictionary d = io::readDictionary(schemes.string(), po);
+            if (!d.isDict("wallDist") || !d.subDict("wallDist").found("method")) continue;
+            const io::Dictionary& wdd = d.subDict("wallDist");
+            const std::string method = wdd.get<std::string>("method");
+            if (method != "meshWave") io::refuse("checkMesh", "-writeFields wallDistance: wallDist method " + method);
+            std::cout << "Selecting patchDistMethod meshWave\n";
+            std::unique_ptr<Couplings> cpl;
+            for (const Patch& p : mesh.patches)
+                if (p.type == "cyclic" && !cpl) cpl = std::make_unique<Couplings>(buildCouplings(mesh, geo));
+            const models::WallDistance wd =
+                models::meshWaveWallDistance(mesh, geo, wdd.getOrDefault<bool>("correctWalls", true), cpl.get());
+            std::vector<double> y(wd.cells.begin(), wd.cells.end());
+            std::vector<double> bf(static_cast<std::size_t>(nFaces), 0.0);
+            for (label f = nInt; f < nFaces; ++f) bf[static_cast<std::size_t>(f)] = wd.boundary[f - nInt];
+            std::string s = io::fileHeader("volScalarField", timeName, "wallDistance", wo);
+            s += esi24 ? "dimensions      [0 1 0 0 0 0 0];\n\n" : "dimensions      [0 1 0 0 0 0 0];\n\n\n";
+            s += "internalField   " + valueText(y) + "\nboundaryField\n{\n";
+            for (const Patch& p : mesh.patches) {
+                s += "    " + p.name + "\n    {\n";
+                if (typeOnly.count(p.type)) {
+                    s += "        type            " + p.type + ";\n";
+                } else if (p.type == "wall") {
+                    s += "        type            fixedValue;\n        value           " +
+                         valueText(std::vector<double>(bf.begin() + p.start, bf.begin() + p.start + p.size));
+                } else {
+                    s += "        type            zeroGradient;\n";
+                }
+                s += "    }\n";
+            }
+            s += "}\n" + io::fileFooter();
+            io::writeFileContents((fs::path(caseDir) / timeName / "wallDistance").string(), s, wo.compress);
+            std::cout << "    Writing wall distance to wallDistance\n";
+        } else if (name == "cellZone") {
+            std::vector<double> v(static_cast<std::size_t>(nCells), -1.0);
+            for (std::size_t z = 0; z < extras.cellZones.size(); ++z)
+                for (label c : extras.cellZones[z].labels) v[static_cast<std::size_t>(c)] = static_cast<double>(z);
+            write("volScalarField", name, dimless.c_str(), v, Bnd::calculatedValue, {}, -1, "Writing cell zoning to ");
+        } else if (name == "faceZone") {
+            std::vector<double> id(static_cast<std::size_t>(nFaces), -1.0);
+            for (std::size_t z = 0; z < extras.faceZones.size(); ++z)
+                for (label f : extras.faceZones[z].labels) id[static_cast<std::size_t>(f)] = static_cast<double>(z);
+            write("surfaceScalarField", name, dimless.c_str(), std::vector<double>(id.begin(), id.begin() + nInt),
+                  Bnd::surfaceFaces, id, 0, "Writing face zoning to ");
         }
     }
-    std::string s = io::fileHeader("volScalarField", timeName, "nonOrthoAngle", wo);
-    s += esi24 ? "dimensions      [0 0 0 0 0 0 0];\n\n" : "dimensions      [0 0 0 0 0 0 0];\n\n\n";
-    s += "internalField   " + geometricValueText(cells, 1, "scalar", wo) + "\nboundaryField\n{\n";
-    for (const Patch& p : mesh.patches) {
-        s += "    " + p.name + "\n    {\n";
-        if (typeOnly.count(p.type)) {
-            s += "        type            " + p.type + ";\n";
-        } else {
-            std::vector<double> v(faceAngle.begin() + p.start, faceAngle.begin() + p.start + p.size);
-            s += "        type            calculated;\n        value           " +
-                 geometricValueText(v, 1, "scalar", wo);
-        }
-        s += "    }\n";
-    }
-    s += "}\n" + io::fileFooter();
-    io::writeFileContents((fs::path(caseDir) / timeName / "nonOrthoAngle").string(), s, wo.compress);
-    std::cout << "    Writing non-orthogonality (angle) to nonOrthoAngle\n";
 }
 
 void printSolverSyntaxUpgrades(const std::string& caseDir) {
@@ -535,6 +860,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
     bool allGeometry = false, allTopology = false;
     // -writeFields: the cell fields to write, sorted (as v2412 lists them).
     std::set<std::string> fields;
+    bool writeAll = false, latestTime = false;
+    std::string timeArg;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -557,13 +884,19 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     if (c == '(' || c == ')' || c == ',') c = ' ';
                 std::istringstream is(list);
                 for (std::string w; is >> w;) {
-                    if (w != "nonOrthoAngle")
-                        io::refuse("checkMesh", "-writeFields " + w + " (only nonOrthoAngle is supported yet)");
+                    const auto& all = qualityFieldNames();
+                    if (std::find(all.begin(), all.end(), w) == all.end())
+                        io::refuse("checkMesh", "-writeFields " + w + " (not a checkMesh field)");
                     fields.insert(w);
                 }
+            } else if (s == "-writeAllFields") {
+                writeAll = true;
+            } else if (s == "-time" && i + 1 < argv.size()) {
+                timeArg = argv[++i];
+            } else if (s == "-latestTime") {
+                latestTime = true;
             } else if (s == "-noTopology" || s == "-writeSets" || s == "-writeFields" || s == "-meshQuality" ||
-                       s == "-region" || s == "-time" || s == "-latestTime" || s == "-writeAllFields" ||
-                       s == "-writeAllSurfaceFields") {
+                       s == "-region" || s == "-writeAllSurfaceFields") {
                 io::refuse("checkMesh", s + " is not supported yet");
             } else {
                 throw std::runtime_error("unknown option " + s + " (vela checkMesh -help)");
@@ -577,10 +910,55 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         } guard;
         std::cout.precision(control.writePrecision);
         g_setOptions = control.writeOptions();
-        const std::string t = constantTime ? std::string("constant") : io::startTimeDir(caseDir, control).name;
+        // The mesh directories OpenFOAM reads at time `tn`: the faces
+        // instance and the points instance (moveDynamicMesh writes points
+        // only).
+        const auto instancesAt = [&](const std::string& tn) {
+            const std::string facesDir =
+                tn == "constant" ? io::polyMeshDir(caseDir) : io::meshInstanceDir(caseDir, "", tn);
+            std::string pointsDir = facesDir;
+            if (tn == "constant") return std::make_pair(facesDir, pointsDir);
+            const double tv = std::strtod(tn.c_str(), nullptr);
+            const double facesT =
+                facesDir == io::polyMeshDir(caseDir)
+                    ? -1e300
+                    : std::strtod(fs::path(facesDir).parent_path().filename().string().c_str(), nullptr);
+            double best = facesT;
+            for (const io::TimeDir& td : io::listTimes(caseDir)) {
+                if (td.value > tv + 1e-12 * std::max(1.0, std::abs(tv)) || td.value <= best) continue;
+                const fs::path d = fs::path(caseDir) / td.name / "polyMesh";
+                if (fs::exists(d / "points") || fs::exists(d / "points.gz")) {
+                    best = td.value;
+                    pointsDir = d.string();
+                }
+            }
+            return std::make_pair(facesDir, pointsDir);
+        };
+        // timeSelector::select0: constant (with -constant), then the
+        // selected times (all of them without -time / -latestTime); constant
+        // when none. checkMesh reports the first; later times are checked
+        // again only if their mesh changed (refused for now).
+        std::vector<std::string> times;
+        if (constantTime) times.push_back("constant");
+        if (latestTime || !timeArg.empty()) {
+            for (const std::string& x : selectTimes(caseDir, control, latestTime, false, timeArg)) times.push_back(x);
+        } else {
+            for (const io::TimeDir& td : io::listTimes(caseDir)) times.push_back(td.name);
+        }
+        if (times.empty()) times.push_back("constant");
+        const std::string t = times.front();
+        for (std::size_t k = 1; k < times.size(); ++k)
+            if (instancesAt(times[k]) != instancesAt(t))
+                io::refuse("checkMesh", "the mesh changes between the selected times (" + t + " and " + times[k] + ")");
         // OpenFOAM v2412 lists the options under "Check mesh...".
         const bool esi24 = io::esiVersion() >= 2412;
         g_esi24 = esi24;
+        if (writeAll && fields.empty())
+            for (const std::string& f : qualityFieldNames()) fields.insert(f);
+        // v1912 writes other fields in other forms and lists them in hash
+        // order: only nonOrthoAngle is matched there.
+        if (!esi24 && (fields.size() > 1 || (!fields.empty() && !fields.count("nonOrthoAngle"))))
+            io::refuse("checkMesh", "-writeFields/-writeAllFields other than nonOrthoAngle on an OpenFOAM v1912 case");
         std::cout << "Create mesh for time = " << t << "\n";
         if (esi24) printSolverSyntaxUpgrades(caseDir);
         std::cout << "\n";
@@ -606,9 +984,17 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         }
         std::cout << "Time = " << t << "\n\n";
         io::MeshExtras extras;
-        const std::string pmDir = io::polyMeshDir(caseDir);
-        const PolyMesh mesh = io::readPolyMesh(pmDir, &extras, false);
-        const fs::path setsDir = fs::path(pmDir) / "sets";
+        const auto [pmDir, pointsDir] = instancesAt(t);
+        PolyMesh mesh = io::readPolyMesh(pmDir, &extras, false);
+        if (pointsDir != pmDir) {
+            const fs::path pf = fs::exists(fs::path(pointsDir) / "points") ? fs::path(pointsDir) / "points"
+                                                                           : fs::path(pointsDir) / "points.gz";
+            std::vector<Vec3> pts = io::readPoints(pf.string());
+            if (pts.size() != mesh.points.size())
+                throw std::runtime_error("checkMesh: " + pf.string() + " has another number of points");
+            mesh.points = std::move(pts);
+        }
+        const fs::path setsDir = fs::path(pointsDir) / "sets";
         const label nCells = mesh.nCells, nFaces = mesh.nFaces(), nInt = mesh.nInternalFaces(),
                     nPoints = mesh.nPoints();
         // OpenFOAM builds the ACMI interpolation (and logs it) and scales the
@@ -678,6 +1064,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             cellFaces[mesh.owner[f]].push_back(f);
             if (f < nInt) cellFaces[mesh.neighbour[f]].push_back(f);
         }
+        QualityData qd;  // for -writeFields
+        qd.cellKind.assign(static_cast<std::size_t>(nCells), 6);
         std::array<label, 7> types{};            // hex prism wedge pyramid tetWedge tet poly
         std::map<std::size_t, label> polyFaces;  // polyhedra by number of faces
         rightAligned = false;
@@ -706,6 +1094,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     kind = 5;
             }
             ++types[kind];
+            qd.cellKind[static_cast<std::size_t>(c)] = kind;
             if (kind == 6) ++polyFaces[cellFaces[c].size()];
         }
         std::cout << "Overall number of cells of each type:\n    hexahedra:     " << types[0]
@@ -1328,6 +1717,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 smc[mesh.neighbour[f]] += Vec3{std::abs(a.x), std::abs(a.y), std::abs(a.z)};
             }
             maxOpen = -1e300;
+            qd.cellAspect.assign(static_cast<std::size_t>(nCells), 0.0);
             for (label c = 0; c < nCells; ++c) {
                 const Vec3& s = sc[c];
                 const Vec3& sm = smc[c];
@@ -1344,6 +1734,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     const double v = std::max<double>(kRootVSmallC, geo.cellVolumes[c]);
                     ar = std::max(ar, 1.0 / 6.0 * (sm.x + sm.y + sm.z) / std::pow(v, 2.0 / 3.0));
                 }
+                qd.cellAspect[static_cast<std::size_t>(c)] = ar;
                 maxOpen = std::max(maxOpen, op);
                 maxAspect = std::max(maxAspect, ar);
                 if (op > 1e-6) openCells.insert(c);
@@ -1415,7 +1806,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         std::set<label> nonOrthoFaces;
         // -writeFields nonOrthoAngle: per face, radToDeg(acos(ortho)) (0 on
         // uncoupled boundary faces).
-        std::vector<double> faceAngle(static_cast<std::size_t>(nFaces), 0.0);
+        std::vector<double>& faceAngle = qd.faceAngle;
+        faceAngle.assign(static_cast<std::size_t>(nFaces), 0.0);
         auto orthoFace = [&](label f, const Vec3& d, bool master) {
             const Vec3& s = geo.faceAreas[f];
             const double o = dot(d, s) / (mag(d) * mag(s) + 1e-150);
@@ -1534,6 +1926,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         // mirrored cell; only master faces count towards the warning.
         double maxSkew = 0;
         label nSkew = 0;
+        qd.faceSkew.assign(static_cast<std::size_t>(nFaces), 0.0);
         std::set<label> skewFaces;
         {
             constexpr double kRootVSmallS = 1e-150;
@@ -1558,6 +1951,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     fd = std::max<double>(fd, std::abs(dot(svHat, mesh.points[mesh.face(f)[k]] - geo.faceCentres[f])));
                 const double sk = mag(sv) / fd;
                 maxSkew = std::max(maxSkew, sk);
+                qd.faceSkew[static_cast<std::size_t>(f)] = sk;
                 if (sk > 4) {
                     skewFaces.insert(f);
                     if (f < nInt || !slave[f - nInt]) ++nSkew;
@@ -1942,7 +2336,13 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         } else {
             std::cout << "\nFailed " << failed << " mesh checks.\n";
         }
-        if (!fields.empty()) writeQualityFields(mesh, caseDir, t, faceAngle, control.writeOptions(), esi24);
+        if (!fields.empty()) {
+            qd.coupled = coupled;
+            qd.nbrDelta = nbrDelta;
+            qd.nbrCell = nbrCell;
+            qd.geomD = geomD;
+            writeQualityFields(mesh, geo, extras, caseDir, t, fields, qd, control.writeOptions(), esi24);
+        }
         std::cout << (esi24 ? "\nEnd\n\n" : "\nEnd\n");
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela checkMesh):\n" << e.what() << "\n";
