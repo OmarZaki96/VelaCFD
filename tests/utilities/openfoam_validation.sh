@@ -9733,6 +9733,29 @@ if selected createZeroDirectory; then
     cp -r "$CZ/cavity" "$Z/cavity"
     (cd "$Z/cavity" && PWD=$Z/cavity blockMesh >/dev/null 2>&1)
     cz_pair createZeroDirectory_cavity "$Z/cavity"
+    # The tutorial's icoFoam run on the written case: OpenFOAM on its own
+    # createZeroDirectory output, vela on vela's, 20 steps, tight solvers.
+    for k in of vela; do
+        sed -i -e 's/^endTime .*/endTime 0.1;/' -e 's/^writeInterval .*/writeInterval 20;/' \
+            -e 's/^writePrecision .*/writePrecision 17;/' "$Z/cavity.$k/system/controlDict"
+        sed -i -e 's/tolerance  *[0-9.e-]*;/tolerance 1e-15;/' -e 's/relTol  *[0-9.e-]*;/relTol 0;/' \
+            "$Z/cavity.$k/system/fvSolution"
+    done
+    if (cd "$Z/cavity.of" && icoFoam > log.icoFoam 2>&1) &&
+        "$BUILD/vela" -strict -case "$Z/cavity.vela" > "$Z/cavity.vela/log.vela" 2>&1 &&
+        python3 "$HERE/../solvers/compare_fields.py" "$Z/cavity.vela/0.1" "$Z/cavity.of/0.1" 1e-9 U p phi \
+            > "$Z/cavity.compare" 2>&1; then
+        echo "ok   createZeroDirectory_cavity icoFoam (20 steps)"
+        # Must-fail control: nu 0.01 -> 0.01001.
+        rm -rf "$Z/cavity.ctl" && cp -r "$Z/cavity.vela" "$Z/cavity.ctl" && rm -rf "$Z/cavity.ctl/0.1"
+        sed -i 's/0\.01;/0.01001;/' "$Z/cavity.ctl/constant/transportProperties"
+        if "$BUILD/vela" -strict -case "$Z/cavity.ctl" > "$Z/cavity.ctl/log.vela" 2>&1 &&
+            python3 "$HERE/../solvers/compare_fields.py" "$Z/cavity.ctl/0.1" "$Z/cavity.of/0.1" 1e-9 U p phi > /dev/null 2>&1; then
+            echo "FAIL createZeroDirectory_cavity icoFoam control (nu x 1.001) matched"; fail=1
+        fi
+    else
+        echo "FAIL createZeroDirectory_cavity icoFoam run"; cat "$Z/cavity.compare" 2>/dev/null; fail=1
+    fi
     # motorBike (simpleFoam, kOmegaSST, binary boundary): the blockMesh
     # patches plus motorbike parts in motorBikeGroup and a zero-face patch.
     cp -r "$CZ/motorBike" "$Z/motorBike"
@@ -11136,7 +11159,32 @@ if selected snappyHexMesh; then
     if [ -d "$AZ" ]; then
         cp -r "$AZ" "$S/alfz" && chmod -R u+w "$S/alfz"
         (cd "$S/alfz" && blockMesh >log.blockMesh 2>&1 && topoSet >log.topoSet 2>&1)
-        shm_pair snappyHexMesh_addLayersToFaceZone "$S/alfz" -overwrite
+        keep=${VELA_KEEP:-}
+        VELA_KEEP=1 shm_pair snappyHexMesh_addLayersToFaceZone "$S/alfz" -overwrite
+        # The tutorial's simpleFoam run (100 iterations, tight solvers):
+        # OpenFOAM on its own mesh, vela on the mesh vela wrote.
+        for k in of vela; do
+            sed -i -e 's/tolerance  *[0-9.e-]*;/tolerance 1e-15;/' -e 's/relTol  *[0-9.e-]*;/relTol 0;/' \
+                "$S/alfz.$k/system/fvSolution"
+            sed -i -e 's/^writeInterval .*/writeInterval 100;/' -e 's/^writePrecision .*/writePrecision 17;/' \
+                -e 's/^writeFormat .*/writeFormat ascii;/' "$S/alfz.$k/system/controlDict"
+        done
+        cp -r "$S/alfz.vela" "$S/alfz.ctl"
+        sed -i "s/^nu .*/nu 1.5015e-05;/" "$S/alfz.ctl/constant/transportProperties"
+        grep -q "1.5015e-05" "$S/alfz.ctl/constant/transportProperties" || echo "addLayersToFaceZone: control did not apply"
+        if (cd "$S/alfz.of" && simpleFoam > log.simpleFoam 2>&1) &&
+            "$BUILD/vela" -strict -case "$S/alfz.vela" > "$S/alfz.vela/log.vela" 2>&1 &&
+            "$BUILD/vela" -strict -case "$S/alfz.ctl" > "$S/alfz.ctl/log.vela" 2>&1 &&
+            python3 "$HERE/../solvers/compare_fields.py" "$S/alfz.vela/100" "$S/alfz.of/100" 1e-9 U p phi > "$S/alfz.compare" 2>&1; then
+            if python3 "$HERE/../solvers/compare_fields.py" "$S/alfz.ctl/100" "$S/alfz.of/100" 1e-9 U p phi > /dev/null 2>&1; then
+                echo "FAIL snappyHexMesh_addLayersToFaceZone simpleFoam: control (nu x 1.001) matched"; fail=1
+            else
+                echo "ok   snappyHexMesh_addLayersToFaceZone simpleFoam (100 iterations)"
+            fi
+        else
+            echo "FAIL snappyHexMesh_addLayersToFaceZone simpleFoam run"; cat "$S/alfz.compare" 2>/dev/null; fail=1
+        fi
+        [ -n "$keep" ] || rm -rf "${S:?}/alfz.of" "${S:?}/alfz.vela" "${S:?}/alfz.ctl"
     fi
     # flange: gzipped STL with multi-region explicit feature snapping;
     # layers switched on (one layer on the flange_.* patches).

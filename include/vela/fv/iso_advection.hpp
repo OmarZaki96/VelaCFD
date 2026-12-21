@@ -49,6 +49,27 @@ public:
         // Interface normals from grad(alpha) (normalised and smoothed
         // through the points) instead of point-interpolated alpha.
         bool gradAlphaNormal = false;
+        // OpenFOAM v2412's isoAdvection (geometricVoF library), used by
+        // advectV2412(): surface cells whose cut fails are left out, faces
+        // with a zero flux count as downwind, the stationary-isoface and
+        // arrival-time tolerances of its cutFaceAdvect.
+        bool v2412 = false;
+        // v2412 reconstructionScheme gradAlpha (PLIC): in each surface cell
+        // a plane normal to the least-squares gradient of alpha over the
+        // cells (and boundary faces) sharing a point with it, placed to cut
+        // the cell's fluid volume. Needs v2412.
+        bool plicGradAlpha = false;
+        // v2412 reconstructionScheme plicRDF: PLIC normals iterated from
+        // the gradient of the reconstructed distance function (signed
+        // distances of the cells near the interface to the neighbouring
+        // PLIC planes); the first guess comes from the last step's planes
+        // seen from C - U dt (interpolateNormal) or from grad(alpha). The
+        // planes persist between steps. Needs v2412.
+        bool plicRDF = false;
+        scalar rdfTol = scalar(1e-6);
+        scalar rdfRelTol = scalar(0.1);
+        label rdfIterations = 5;
+        bool rdfInterpolateNormal = true;
     };
 
     IsoAdvection(const PolyMesh& mesh, const Controls& controls);
@@ -69,6 +90,18 @@ public:
                  const std::vector<Vec3>& UB, const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf,
                  const std::vector<scalar>* Vsc0 = nullptr, const std::vector<scalar>* Vsc = nullptr);
 
+    // OpenFOAM v2412's isoAdvection::advect(Sp, Su) on a static mesh:
+    // alpha holds the phase fraction the fluxes are reconstructed from (in
+    // and out), alphaOld the old-time value of the step (or sub-cycle) of
+    // length dt; per cell, alpha = (alphaOld/dt + Su - div(dVf)/dt)/(1/dt -
+    // Sp), then the v2412 conservative bounding (surface cells and their
+    // face neighbours, overshoots and undershoots in one pass) and the
+    // snapping and clipping. Serial, no coupled patches.
+    Stats advectV2412(std::vector<scalar>& alpha, const std::vector<scalar>& alphaOld,
+                      const std::vector<scalar>& alphaB, const std::vector<Vec3>& U, const std::vector<Vec3>& UB,
+                      const std::vector<scalar>& phi, scalar dt, const std::vector<scalar>& Sp,
+                      const std::vector<scalar>& Su, std::vector<scalar>& dVf);
+
     // The mesh points moved (same topology): the geometry, the point
     // interpolation and the cutter follow. On a moving mesh advect() takes
     // the cell volumes Vsc0 and Vsc of fvMesh (V0 and V, or within
@@ -87,6 +120,18 @@ public:
     // decomposed runs.
     void setGradAlpha(const std::vector<Vec3>& cellGrad, const std::vector<Vec3>& boundaryGrad);
     const std::vector<scalar>& cellVolumes() const { return geo_.cellVolumes; }
+    // v2412: the interface of the last reconstruction (the start of the
+    // last advect), per cell: the isoface (or PLIC face) area vector and
+    // centre of each cut surface cell, zero elsewhere (OpenFOAM's
+    // interfaceNormal/interfaceCentre fields, written with writeFields).
+    const std::vector<Vec3>& interfaceNormal() const { return interfaceNormal_; }
+    const std::vector<Vec3>& interfaceCentre() const { return interfaceCentre_; }
+    // plicRDF: the reconstructed distance function of the last
+    // reconstruction (cells; boundary faces, index f - nInternalFaces),
+    // OpenFOAM's RDF field (written at every write time). Empty before.
+    const std::vector<scalar>& rdf() const { return rdf_; }
+    const std::vector<scalar>& rdfBoundary() const { return rdfB_; }
+    const Controls& controls() const { return controls_; }
 
     // Decomposed runs: the processor patches. As OpenFOAM's
     // syncProcPatches, the volume through a processor face computed by one
@@ -102,10 +147,30 @@ public:
 
 private:
     struct Cutter;
+    std::vector<Vec3> interfaceNormal_, interfaceCentre_;
 
-    label timeIntegratedFlux(const std::vector<scalar>& alpha, const std::vector<Vec3>& U, const std::vector<Vec3>& UB,
-                             const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf,
-                             std::vector<char>& checkBounding);
+    label timeIntegratedFlux(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
+                             const std::vector<Vec3>& U, const std::vector<Vec3>& UB, const std::vector<scalar>& phi,
+                             scalar dt, std::vector<scalar>& dVf, std::vector<char>& checkBounding,
+                             std::vector<label>* surfCells = nullptr);
+    void upwindVolumes(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
+                       const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf) const;
+    // v2412 limitFluxes/boundFlux with the alpha sources.
+    void limitFluxesV2412(std::vector<scalar>& alpha, const std::vector<scalar>& alphaOld,
+                          const std::vector<scalar>& Sp, const std::vector<scalar>& Su, const std::vector<scalar>& phi,
+                          scalar dt, std::vector<scalar>& dVf, const std::vector<label>& surfCells) const;
+    // plicGradAlpha: the least-squares gradient of alpha at cell c (zoneCPC
+    // stencil, polyDegree1 fit in the geometric directions).
+    Vec3 lsGradient(label c, const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB);
+    void buildStencil();
+    // A PLIC plane with normal n (any length) cutting cell c into the
+    // volume fraction a1: its area vector (pointing into the fluid, as
+    // OpenFOAM's normal_) and centre, zero when the cell is not cut.
+    void plicPlane(label c, scalar a1, Vec3 n, Vec3& area, Vec3& centre);
+    // plicRDF: rebuild rdfNormal_/rdfCentre_ from alpha (start of advect).
+    void reconstructPlicRdf(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
+                            const std::vector<Vec3>& U, scalar dt);
+    void constructRdf(const std::vector<char>& nextToInterface);
     void limitFluxes(const std::vector<scalar>& alpha, const std::vector<scalar>& phi, scalar dt,
                      std::vector<scalar>& dVf, const std::vector<char>& checkBounding, Stats& stats) const;
     void boundFromAbove(const std::vector<scalar>& a, const std::vector<scalar>& phi, scalar dt,
@@ -128,6 +193,17 @@ private:
     std::unique_ptr<Cutter> cutter_;
     const std::vector<scalar>* vsc_ = nullptr;
     std::vector<Vec3> cellN_;  // gradAlphaNormal: smoothed cell normals
+    // plicGradAlpha: per cell the stencil (cells, then nCells + boundary
+    // face index), the geometric directions.
+    std::vector<label> stencilOffsets_, stencil_;
+    bool geomD_[3] = {true, true, true};
+    // plicRDF state: per cell the plane (area into the fluid, centre), the
+    // distance function and its boundary values (calculated patches; the
+    // mirror patches take the cell value), kept between reconstructions.
+    std::vector<Vec3> rdfNormal_, rdfCentre_;
+    std::vector<scalar> rdf_, rdfB_;
+    std::vector<char> rdfMirror_;  // per boundary face: symmetry/wedge
+    bool rdfReady_ = false;
     std::vector<parallel::ProcessorPatch> procPatches_;
     std::vector<char> procFace_;          // per boundary face
     mutable std::vector<char> procMark_;  // per boundary face: send at the next sync

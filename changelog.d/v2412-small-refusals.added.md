@@ -1,0 +1,1 @@
+- OpenFOAM v2412 forms seen in its tutorials: `cosine` Function1 and `period` for `sine`/`square`/`cosine`; `setFlow` `vortex2D` with v2412's face flux; fvSolution `norm default|L1_scaled` and GAMG `updateInterval`; `maxAlphaCo` in interCondensatingEvaporatingFoam; `fusedGauss` schemes (run as `Gauss`) and the `fusedFiniteVolume` library.

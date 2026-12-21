@@ -306,6 +306,14 @@ int esiBannerVersion(const std::string& caseDir) {
         n = 10 * n + (text[i] - '0');
     return digits == 4 ? n : 0;
 }
+namespace {
+bool& v2412Flag() {
+    static bool on = false;
+    return on;
+}
+}  // namespace
+void setV2412Dialect(bool on) { v2412Flag() = on; }
+bool v2412Dialect() { return v2412Flag(); }
 bool foundationCompressibleForms() {
     static const bool v1912 = std::getenv("VELA_V1912_FORMS") != nullptr;
     return foundationFlag() && !v1912;
@@ -786,6 +794,17 @@ void Case::reloadSystem() {
     const std::string schemes = (sys / "fvSchemes").string();
     const std::string solution = (sys / "fvSolution").string();
     fvSchemes_ = fileExists(schemes) ? readDictionary(schemes, parse_) : Dictionary();
+    // OpenFOAM v2412's fusedGauss grad, div and laplacian schemes are Gauss
+    // with the loops fused (libfusedFiniteVolume): the same discretisation.
+    for (const char* section : {"gradSchemes", "divSchemes", "laplacianSchemes"}) {
+        const Dictionary* d = fvSchemes_.findDict(section);
+        if (!d) continue;
+        for (const Entry* e : d->entries()) {
+            if (!e->isStream()) continue;
+            for (Token& t : const_cast<Entry*>(e)->stream())
+                if (t.isWord("fusedGauss")) t.text = "Gauss";
+        }
+    }
     fvSolution_ = fileExists(solution) ? readDictionary(solution, parse_) : Dictionary();
     // OpenFOAM Foundation's solver modules read PIMPLE for steady runs too;
     // the SIMPLE applications they map to read it as SIMPLE.

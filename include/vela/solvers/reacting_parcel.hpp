@@ -132,6 +132,7 @@ private:
     bool pointConstraintsMade_ = false;
     // Surface film (constant/surfaceFilmProperties), null without one.
     std::unique_ptr<SurfaceFilm> film_;
+    bool filmAttached_ = false;
 };
 
 // sprayFoam (OpenFOAM v1912): transient compressible reacting flow

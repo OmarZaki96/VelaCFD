@@ -203,6 +203,12 @@ public:
     // scheme (advective, waveTransmissive). Null until a solver sets it.
     void setSchemes(const FvSchemes* s) { schemes_ = s; }
     const FvSchemes* schemes() const { return schemes_; }
+    // Cell values of the turbulence model's LES deltas by OpenFOAM field
+    // name ("delta", "hmax"), which the DEShybrid scheme looks up. Set by
+    // the model; null for a name the model does not have.
+    using LesDeltaFn = std::function<const Array<scalar>*(const std::string& name)>;
+    void setLesDelta(LesDeltaFn f) { lesDelta_ = std::move(f); }
+    const Array<scalar>* lesDelta(const std::string& name) const { return lesDelta_ ? lesDelta_(name) : nullptr; }
     // Flux fields that are mass fluxes (kg/s; OpenFOAM tells them by their
     // dimensions): conditions divide them by the boundary density.
     void setMassFlux(const std::string& phiName) { massFluxes_.insert(phiName); }
@@ -305,6 +311,7 @@ private:
     double ghRef_ = 0;
     bool hasGravity_ = false;
     const FvSchemes* schemes_ = nullptr;
+    LesDeltaFn lesDelta_;
     std::set<std::string> massFluxes_;
     long long timeIndex_ = 0;
     std::string timeName_ = "0";

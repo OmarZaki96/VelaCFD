@@ -1768,6 +1768,17 @@ void SetFlow::execute() {
         std::vector<scalar> f(static_cast<std::size_t>(ctx.nFaces()), scalar(0));
         if (mode_ == Mode::rotation) {
             f = fv::fvc::flux(U).values().toHost();
+        } else if (mode_ == Mode::vortex2D && io::v2412Dialect()) {
+            // v2412: the field at the face centres, relative to origin on
+            // the internal faces only (as vortex3D); R is not applied.
+            const label nif = ctx.nInternalFaces();
+            for (std::size_t k = 0; k < f.size(); ++k) {
+                const Vec3 cf = geo.faceCentres[k];
+                const Vec3 d = static_cast<label>(k) < nif ? cf - origin_ : cf;
+                const scalar sx = std::sin(pi * d.x), sz = std::sin(pi * d.z);
+                const Vec3 u{-std::sin(2 * pi * d.z) * (sx * sx), scalar(0), std::sin(2 * pi * d.x) * (sz * sz)};
+                f[k] = dot(u, geo.faceAreas[k]);
+            }
         } else if (mode_ == Mode::vortex2D) {
             // Stream function at the points; R is not applied (as v1912).
             const PolyMesh& pm = host_.polyMesh();

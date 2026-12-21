@@ -35,6 +35,9 @@ struct StreamFormat {
 // instead of v1912's strtold rounded again to double. Set with the
 // Foundation dialect.
 void setStrtodScalars(bool on);
+// Directive text the lexer gives an inline ${{ expr }} (the expression
+// follows the prefix).
+inline constexpr const char* kInlineEvalPrefix = "${{";
 
 class Lexer {
 public:

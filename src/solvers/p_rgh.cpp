@@ -356,8 +356,11 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
         // Moving mesh (fvcDdtUfCorr): the old flux is that of the old
         // mesh-face velocity through the current faces.
         Array<scalar> phiUf0;
-        if (meshDynamic()) {
-            if (backward) io::refuse("dynamicMesh", "ddt(U): backward is not supported on a moving mesh so far");
+        if (meshDynamic() || staticUf_) {
+            if (backward && meshDynamic())
+                io::refuse("dynamicMesh", "ddt(U): backward is not supported on a moving mesh so far");
+            if (backward)
+                io::refuse("ddtSchemes", "ddt(U): backward with the face velocity Uf (compressibleInterIsoFoam) is not supported yet");
             phiUf0 = Array<scalar>(nf);
             const Vec3* uf0 = UfOld_.data();
             scalar* p0 = phiUf0.data();
@@ -379,7 +382,7 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                 mrf_->makeAbsolute(phiUf00);
             }
         }
-        const scalar* po = meshDynamic() || foundationMrf ? phiUf0.data() : phiOld_.data();
+        const scalar* po = meshDynamic() || staticUf_ || foundationMrf ? phiUf0.data() : phiOld_.data();
         const scalar* poo = backward && nOldPhi_ >= 2 && !meshDynamic() ? (foundationMrf ? phiUf00.data() : phiOldOld_.data()) : po;
         const scalar* rf = rhoRAUf.values().data();
         const scalar* fm = fixMask.data();

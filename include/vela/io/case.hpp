@@ -87,6 +87,12 @@ int esiBannerVersion(const std::string& caseDir);
 // starts; 0: v1912's).
 void setEsiVersion(int version);
 int esiVersion();
+// The case uses a keyword only OpenFOAM v2412 (ESI) has (interIsoFoam's
+// reconstructionScheme, ...): where v2412 computes something differently
+// from v1912 and nothing else tells them apart (setFlow vortex2D's flux),
+// v2412's rules apply.
+void setV2412Dialect(bool on);
+bool v2412Dialect();
 // OpenFOAM 13's own discretisation of a Foundation case (its viscous stress
 // form, its pressure work div(phi, p/rho), SMALL, the VoF interface
 // correction after mesh motion): on unless the

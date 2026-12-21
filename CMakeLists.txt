@@ -43,6 +43,7 @@ endif()
 # Add new files to the matching list.
 # ---------------------------------------------------------------------------
 set(VELA_HOST_SOURCES
+  src/thermo/chemistry_isat.cpp
   src/core/profile.cpp
   src/core/host_parallel.cpp
   src/mesh/poly_mesh.cpp
@@ -225,6 +226,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
   src/solvers/compressible_vof_cavitation.cpp
+  src/solvers/compressible_inter_iso.cpp
   src/solvers/cavitating.cpp
   src/solvers/compressible_inter_phase_transport.cpp
   src/solvers/compressible_multiphase_inter.cpp

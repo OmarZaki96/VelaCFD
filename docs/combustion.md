@@ -200,14 +200,34 @@ integrates only the species and reactions the DAC search from the
 in the start time starts inactive: it is neither solved in the species
 equations nor written until the reduction of some cell first uses it, and
 stays active from then on. `TabulationResults` is written at every write
-time. Tabulation (ISAT) and `automaticSIS on` are refused for now, and the
-`log` files under `TDAC/` are not written (a notice says so).
+time (0 added, 1 grown, 2 retrieved). `automaticSIS on` is refused for
+now, and the `log` files under `TDAC/` are not written (a notice says so).
+
+`tabulation { method ISAT; active on; }` uses VelaCFD's own in situ
+adaptive tabulation, written from the published method (S.B. Pope,
+Combust. Theory Modelling 1, 1997; F. Contino et al., Combust. Theory
+Modelling 15, 2011), not ported from OpenFOAM. The composition is the mass
+fractions, T, p and, with `adjustTimeStep` or local time stepping, the time
+step, each divided by its `scaleFactor` (`otherSpecies`, `Temperature`,
+`Pressure`, `deltaT`, or a specie by name) and the `tolerance`. Each record
+holds the mapping over one step, its gradient A = (I - dt J)^-1 at the end
+state and an ellipsoid of accuracy (from the singular values of the scaled
+A, at most twice the tolerance wide); a query descends a binary tree of
+cutting planes, then tries up to ten neighbouring records; a miss is
+integrated and either grows the record (Pope's minimal centred ellipsoid,
+at most `maxGrowth` times and `maxNumNewDim` newly active species) or adds
+one. `chPMaxLifeTime`, `checkEntireTreeInterval`, `maxDepthFactor`,
+`minBalanceThreshold` and `maxNLeafs` age, rebalance and cap the tree;
+`MRURetrieve on` is refused. The tables differ from v1912's, so results
+agree with v1912 to about the tolerance, not to round-off: the gate
+`tests/combustion/isat_validation.sh` requires VelaCFD's error against
+untabulated chemistry to stay within 3x v1912's own.
 
 ## Not yet supported
 
 Refused by name until implemented: other reaction rates (SRI fall-off,
 chemically activated, Landau-Teller, Janev, ...), the other ODE solvers
-(rodas23, Rosenbrock23, SIBS, ...), TDAC tabulation (ISAT), the other combustion models
+(rodas23, Rosenbrock23, SIBS, ...), the other combustion models
 (infinitelyFastChemistry, diffusion, FSD, ...), `transonic`, `consistent`, and
 `ddt(psi,p)` schemes other than Euler.
 
