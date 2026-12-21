@@ -87,6 +87,40 @@ std::vector<double> facLaplacian(const AreaField<double>& f, bool corrected) {
     return divEdge(m, s);
 }
 
+EdgeField<double> lnGradLimited(const AreaField<double>& f, double coeff) {
+    if (coeff >= 1) return lnGrad(f, true);
+    EdgeField<double> r = lnGrad(f, false);
+    if (coeff <= 0 || f.mesh->orthogonal()) return r;
+    const EdgeField<double> c = lnGradCorrection(f);
+    for (std::size_t e = 0; e < r.size(); ++e) {
+        const double lim = std::min(coeff * std::fabs(r[e]) / ((1 - coeff) * std::fabs(c[e]) + kSmall), 1.0);
+        r[e] += lim * c[e];
+    }
+    return r;
+}
+
+std::vector<double> facLaplacianLimited(const AreaField<double>& f, double coeff) {
+    const FaMesh& m = *f.mesh;
+    EdgeField<double> s = lnGradLimited(f, coeff);
+    for (std::size_t e = 0; e < s.size(); ++e) s[e] = s[e] * m.magLe[e];
+    return divEdge(m, s);
+}
+
+double lnGradLimitCoeff(const std::string& scheme) {
+    std::istringstream is(scheme);
+    std::vector<std::string> w;
+    for (std::string t; is >> t;) w.push_back(t);
+    if (w.size() == 1 && w[0] == "corrected") return 1;
+    if (w.size() == 1 && w[0] == "uncorrected") return 0;
+    if (w.empty() || w[0] != "limited") return -1;
+    if (w.size() == 3 && w[1] != "corrected") return -1;
+    if (w.size() != 2 && w.size() != 3) return -1;
+    char* end = nullptr;
+    const double c = std::strtod(w.back().c_str(), &end);
+    if (!end || *end || c < 0 || c > 1) return -1;
+    return c;
+}
+
 std::vector<double> facAverage(const AreaField<double>& f) {
     const FaMesh& m = *f.mesh;
     const EdgeField<double> fe = interpolate(f);

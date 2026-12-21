@@ -14,10 +14,12 @@
 #   basin the same tank at rest with `nSubCycles polynomial (1 40)` (alpha
 #         sub-cycles from the interface Courant number), 6 steps;
 #   mrf   incompressibleFluid in a 2-D annulus with an MRF zone from
-#         constant/zonesGenerator (cylinder) and an `MRFnoSlip` rotor, 4 steps.
+#         constant/zonesGenerator (cylinder) and an `MRFnoSlip` rotor, 4 steps;
+#   srf   the annulus with `cellZone all` and an `MRFFreestreamVelocity` /
+#         `freestreamPressure` outer boundary (rotor2DSRF form), 4 steps.
 # Laminar, tight linear solvers, stored OpenFOAM 13 blockMesh points.
 # Must-fail controls: theta0 60 -> 61 (tank, basin), heave 1 mm -> 2 mm
-# (tank6dof), omega 20 -> 20.2 (mrf).
+# (tank6dof), omega 20 -> 20.2 (mrf, srf).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -36,12 +38,12 @@ FIELDS="$HERE/../solvers/compare_fields.py"
 # The basin's air next to the interface amplifies round-off over 6 steps
 # (7e-9 in U; the theta0 control moves U by 5e-4).
 tol() { if [ "$1" = basin ]; then echo "${VELA_TUTORIAL_FORMS_TOL:-1e-7}"; else echo "${VELA_TUTORIAL_FORMS_TOL:-1e-9}"; fi; }
-CASES=${VELA_TUTORIAL_FORMS_CASES:-tank tank6dof basin mrf}
+CASES=${VELA_TUTORIAL_FORMS_CASES:-tank tank6dof basin mrf srf}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
-endTime() { case $1 in mrf) echo 0.004 ;; tank|tank6dof) echo 0.0001 ;; *) echo 0.0003 ;; esac; }
-names() { [ "$1" = mrf ] && echo "U p phi" || echo "U p_rgh p alpha.water phi"; }
+endTime() { case $1 in mrf|srf) echo 0.004 ;; tank|tank6dof) echo 0.0001 ;; *) echo 0.0003 ;; esac; }
+names() { [ "$1" = mrf ] || [ "$1" = srf ] && echo "U p phi" || echo "U p_rgh p alpha.water phi"; }
 
 header() {
     printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
@@ -261,9 +263,28 @@ EOF2
     field "$c/0/p" volScalarField '[0 2 -2 0 0 0 0]' 'uniform 0' '"(rotor|stator)" { type zeroGradient; }'
 }
 
+setUpSrf() {  # dir omega
+    local c=$1
+    # The mrf annulus as in incompressibleFluid/rotor2DSRF: every cell
+    # rotates (`cellZone all`), the stator is a freestream whose velocity
+    # turns with the frame (MRFFreestreamVelocity), so its faces take the
+    # relative flux.
+    setUpMrf "$c" "$2"
+    { header dictionary MRFProperties
+      printf 'MRF\n{\n    cellZone all;\n    origin (0 0 0);\n    axis (0 0 1);\n    omega %s;\n}\n' "$2"
+    } > "$c/constant/MRFProperties"
+    rm -f "$c/constant/zonesGenerator"
+    sed -i 's/div(phi,U) Gauss linear/div(phi,U) Gauss linearUpwind grad(U)/' "$c/system/fvSchemes"
+    field "$c/0/U" volVectorField '[0 1 -1 0 0 0 0]' 'uniform (1 0 0)' 'rotor { type MRFnoSlip; }' \
+        'stator { type MRFFreestreamVelocity; freestreamValue0 (1 0 0); freestreamValue uniform (1 0 0); }'
+    field "$c/0/p" volScalarField '[0 2 -2 0 0 0 0]' 'uniform 0' 'rotor { type zeroGradient; }' \
+        'stator { type freestreamPressure; freestreamValue uniform 0; }'
+}
+
 setUp() {  # dir case control
     rm -rf "$1"; mkdir -p "$1/0" "$1/constant" "$1/system"
-    if [ "$2" = mrf ]; then setUpMrf "$1" "${3:-20}"; else setUpTank "$1" "${3:-60}" "$2"; fi
+    if [ "$2" = mrf ]; then setUpMrf "$1" "${3:-20}"
+    elif [ "$2" = srf ]; then setUpSrf "$1" "${3:-20}"; else setUpTank "$1" "${3:-60}" "$2"; fi
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
@@ -299,7 +320,7 @@ for k in $CASES; do
     else
         echo "FAIL $k"; fail=1
     fi
-    if [ "$k" = mrf ]; then ctl=20.2; else ctl=61; fi  # tank6dof: heave 2 mm
+    if [ "$k" = mrf ] || [ "$k" = srf ]; then ctl=20.2; else ctl=61; fi  # tank6dof: heave 2 mm
     setUp "$WORK/control-$k" "$k" "$ctl"
     runVela "$WORK/control-$k" "$k"
     # shellcheck disable=SC2046

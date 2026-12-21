@@ -43,6 +43,7 @@ endif()
 # Add new files to the matching list.
 # ---------------------------------------------------------------------------
 set(VELA_HOST_SOURCES
+  src/thermo/chemistry_isat.cpp
   src/core/profile.cpp
   src/core/host_parallel.cpp
   src/mesh/poly_mesh.cpp
@@ -129,6 +130,7 @@ set(VELA_CUDA_SOURCES
   src/linalg/gathered.cpp
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
+  src/fv/velocity_film_shell_patch_field.cpp
   src/fv/derived_patch_fields.cpp
   src/fv/turbulent_inlet_patch_fields.cpp
   src/fv/boundary_data.cpp
@@ -224,6 +226,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
   src/solvers/compressible_vof_cavitation.cpp
+  src/solvers/compressible_inter_iso.cpp
   src/solvers/cavitating.cpp
   src/solvers/compressible_inter_phase_transport.cpp
   src/solvers/compressible_multiphase_inter.cpp
@@ -337,6 +340,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/fa_mesh_tools.cpp
   src/fa/fa_mesh.cpp
   src/fa/fa_operators.cpp
+  src/fa/kinematic_thin_film.cpp
   src/fa/fa_io.cpp
   src/solvers/finite_area.cpp
   src/utilities/box_turb.cpp

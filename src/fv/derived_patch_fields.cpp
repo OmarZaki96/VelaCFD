@@ -22,6 +22,7 @@
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/fv/mrf.hpp"
 #include "vela/fv/srf.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/case.hpp"
@@ -682,6 +683,40 @@ PatchFieldSpec<scalar> needValueSpec(const FvContext& ctx, label patchi, PatchFi
     return s;
 }
 }  // namespace
+
+EntrainmentPressurePatchField::EntrainmentPressurePatchField(const FvContext& ctx, label patchi,
+                                                             const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, needValueSpec(ctx, patchi, spec, "entrainmentPressure"),
+                              "entrainmentPressure") {
+    const io::Dictionary& d = *spec.dict;
+    toDevice(p0_, readPatchValues<scalar>(d, "p0", size_), size_);
+    rhoName_ = word(d, "rho", "rho");
+    phiName_ = word(d, "phi", "phi");
+    if (d.found("psi") && word(d, "psi", "none") != "none")
+        throw std::runtime_error("patch " + patchName(ctx, patchi) +
+                                 ": entrainmentPressure with psi (high-speed form) is not implemented yet");
+    if (const io::Entry* e = d.findEntry("gamma")) e->markUsed();
+}
+
+void EntrainmentPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0) return;
+    const FieldRegistry& r = ctx_.registry();
+    const bool mass = r.massFlux(phiName_);
+    const scalar* rho = r.scalarField(rhoName_) ? patchValues(rhoName_) : nullptr;
+    if (mass && !rho) return;  // keeps its value until the density is registered
+    const scalar* phi = patchFlux(args, phiName_);
+    const FvMeshView m = ctx_.mesh().view();
+    const label s0 = start_;
+    const scalar* p0 = p0_.data();
+    scalar* out = refValue().data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            scalar un = phi[i] / m.magSf[s0 + i];
+            if (mass) un /= rho[i];
+            const scalar k = scalar(0.5) * (un < 0 ? un : scalar(0)) * (un < 0 ? -un : un);
+            out[i] = p0[i] + (rho ? rho[i] : scalar(1)) * k;
+        });
+}
 
 CopiedFixedValuePatchField::CopiedFixedValuePatchField(const FvContext& ctx, label patchi,
                                                        const PatchFieldSpec<scalar>& spec)
@@ -3069,16 +3104,58 @@ void FluxCorrectedVelocityPatchField::evaluate(const Vec3* internal, Vec3* bound
 }
 
 FreestreamVelocityPatchField::FreestreamVelocityPatchField(const FvContext& ctx, label patchi,
-                                                           const PatchFieldSpec<Vec3>& spec)
-    : MixedPatchField<Vec3>(ctx, patchi, Kind::mixed, freestreamVelocitySpec(ctx, patchi, spec), "freestreamVelocity") {
+                                                           const PatchFieldSpec<Vec3>& spec, const char* type)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::mixed, freestreamVelocitySpec(ctx, patchi, spec), type) {
     if (const io::Entry* e = spec.dict->findEntry("freestreamValue")) e->markUsed();
 }
 
 void FreestreamVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
     // Blend by the direction of the adjacent cell velocity.
     if (size_ == 0 || !args.internal) return;
+    if (io::foundationDialect()) {
+        // OpenFOAM 13: by the mean of the face and its cell's velocity.
+        const FvMeshView m = ctx_.mesh().view();
+        const label s0 = start_;
+        const Vec3* ub = static_cast<const Vec3*>(args.boundary) + bstart_;
+        const Vec3* ui = static_cast<const Vec3*>(args.internal);
+        scalar* vf = valueFraction().data();
+        parallel_for(
+            size_, VELA_LAMBDA(label i) {
+                const label f = s0 + i;
+                const Vec3 u = scalar(0.5) * (ui[m.owner[f]] + ub[i]);
+                const scalar mu = mag(u);
+                vf[i] = mu > scalar(0) ? scalar(0.5) - scalar(0.5) * dot(u, m.Sf[f]) / (mu * m.magSf[f])
+                                             : scalar(0.5);
+            });
+        return;
+    }
     freestreamFractionKernel(ctx_.mesh().view(), start_, size_, static_cast<const Vec3*>(args.boundary) + bstart_,
                              scalar(-1), valueFraction().data());
+}
+
+MrfFreestreamVelocityPatchField::MrfFreestreamVelocityPatchField(const FvContext& ctx, label patchi,
+                                                                 const PatchFieldSpec<Vec3>& spec)
+    : FreestreamVelocityPatchField(ctx, patchi, spec, "MRFFreestreamVelocity") {
+    const io::Dictionary& d = *spec.dict;
+    if (!d.found("freestreamValue0"))
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": MRFFreestreamVelocity needs freestreamValue0");
+    U0_ = d.get<Vec3>("freestreamValue0");
+    zone_ = d.getOrDefault<std::string>("MRFZoneName", "");
+}
+
+void MrfFreestreamVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0) return;
+    const MRFZoneList* mrf = activeMrfZones();
+    Vec3 Omega{};
+    if (!mrf || !mrf->zoneOmega(zone_, ctx_.registry().time(), Omega))
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": MRFFreestreamVelocity needs " +
+                                 (zone_.empty() ? std::string("a single MRF zone") : "the MRF zone " + zone_));
+    const double omega = static_cast<double>(mag(Omega));
+    const Vec3 axis = Omega / static_cast<scalar>(omega);
+    const double theta = ctx_.registry().time() * omega;
+    const Vec3 r = static_cast<scalar>(std::cos(theta)) * U0_ - static_cast<scalar>(std::sin(theta)) * cross(axis, U0_);
+    fillArray(refValue(), size_, r);
+    FreestreamVelocityPatchField::updateCoeffs(args);
 }
 
 // ------------------------------------------------------------- SRF

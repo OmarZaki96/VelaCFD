@@ -50,6 +50,13 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   limiter is computed on `magSqr(U)`, as OpenFOAM does. `linearUpwindV`
   limits the explicit correction so the face value stays inside the range
   set by the upwind cell in the direction of the cell difference.
+  `DEShybrid <scheme1> <scheme2> <delta> CDES U0 L0 sigmaMin sigmaMax
+  OmegaLim` (OpenFOAM v1912, Travin et al. 2000) blends the weights and
+  corrections of two of these schemes face by face, (1 - sigma) scheme1 +
+  sigma scheme2, with sigma from the velocity gradient, nuEff and the
+  turbulence model's LES delta field (`delta`, or `hmax` of IDDESDelta),
+  recomputed at every use and linearly interpolated to the faces. It needs
+  an incompressible solver with a turbulence model.
 - **laplacianSchemes**: `Gauss linear corrected | uncorrected | orthogonal |
   limited [corrected] <c>`. The non-orthogonal correction is explicit and
   stored as `faceFluxCorrection`, so `fvMatrix::flux()` includes it.
