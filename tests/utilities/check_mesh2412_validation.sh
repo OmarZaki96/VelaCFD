@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# `vela checkMesh` on OpenFOAM v2412 cases against the logs and sets v2412's
+# checkMesh wrote for them, stored in tests/utilities/data/checkMesh2412 (CI
+# has no v2412). The cases come from make_check_mesh2412_cases.py: "zones"
+# (overlapping cell, face and point zones, gzipped sets, an old-style
+# fvSolution solver entry), "broken" (negative volumes and the errors that
+# follow) and "plane" (a 2-D mesh with edges out of plane). Each runs twice:
+# with -allGeometry -allTopology and with the default checks.
+#
+# The log must match from "Create mesh" on (compare_check_mesh.py: numbers to
+# 1e-5, round-off-sized ones below 1e-10), the sets must hold the same labels
+# in the same order, and the gzipped ones must be gzipped. Must-fail control:
+# "zones" with one corner moved from z = 0.6 to 0.61 must FAIL.
+# MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
+#
+# Usage: tests/utilities/check_mesh2412_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "check_mesh2412_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: check_mesh2412_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REFS="$HERE/data/checkMesh2412"
+CASES="zones broken plane"
+MAKE="$HERE/make_check_mesh2412_cases.py"
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+
+rm -rf "$WORK/cases" "$WORK/control"
+python3 "$MAKE" "$WORK/cases"
+python3 "$MAKE" "$WORK/control" control
+
+opts() { [ "$1" = all ] && echo "-allGeometry -allTopology" || true; }
+
+# Runs checkMesh (OpenFOAM's or VelaCFD's) on <case> in mode <m>; the log
+# goes to <case>/log.<m>, the sets (gunzipped, ".gz" kept out of the name)
+# to <case>/sets.<m> and their file names to <case>/list.<m>.
+check() {  # command case mode
+    local d=$2 m=$3 f
+    rm -rf "$d/constant/polyMesh/sets" "$d/sets.$m" "$d/list.$m"
+    # shellcheck disable=SC2046
+    (cd "$d" && $1 -constant $(opts "$m") > "log.$m" 2>&1)
+    mkdir -p "$d/sets.$m"
+    : > "$d/list.$m"
+    for f in "$d"/constant/polyMesh/sets/*; do
+        [ -e "$f" ] || continue
+        basename "$f" >> "$d/list.$m"
+        case $f in
+            *.gz) gunzip -c "$f" > "$d/sets.$m/$(basename "$f" .gz)" ;;
+            *) cp "$f" "$d/sets.$m/" ;;
+        esac
+    done
+}
+
+mesh() {  # blockMesh command, case
+    (cd "$2" && $1 > log.blockMesh 2>&1)
+    [ "$(basename "$2")" = zones ] && python3 "$MAKE" "$2" zones
+    return 0
+}
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    command -v checkMesh >/dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
+    rm -rf "${REFS:?}"
+    for c in $CASES; do
+        d="$WORK/cases/$c"
+        mesh blockMesh "$d"
+        for m in all default; do
+            check checkMesh "$d" "$m"
+            mkdir -p "$REFS/$c/$m"
+            sed -n '/^Create mesh/,$p' "$d/log.$m" > "$REFS/$c/$m/log"
+            cp "$d/list.$m" "$REFS/$c/$m/list"
+            cp "$d/sets.$m"/* "$REFS/$c/$m/" 2>/dev/null || true
+        done
+    done
+    echo "reference written to $REFS"
+    exit 0
+fi
+
+compare() {  # reference case, case dir -> 0 when every mode matches
+    local r=0 m ref
+    for m in all default; do
+        ref="$REFS/$1/$m"
+        check "$BUILD/vela checkMesh" "$2" "$m"
+        cmp -s "$ref/list" "$2/list.$m" || { echo "  $m: set files differ"; r=1; }
+        rm -rf "$2/ref.$m" && mkdir -p "$2/ref.$m"
+        find "$ref" -maxdepth 1 -type f ! -name log ! -name list -exec cp {} "$2/ref.$m/" \;
+        python3 "$HERE/compare_check_mesh.py" "$ref/log" "$2/log.$m" "$2/ref.$m" "$2/sets.$m" > "$2/cmp.$m" ||
+            { echo "  $m: report or sets differ:"; head -6 "$2/cmp.$m"; r=1; }
+    done
+    return $r
+}
+
+fail=0
+for c in $CASES; do
+    mesh "$BUILD/vela blockMesh" "$WORK/cases/$c"
+    if compare "$c" "$WORK/cases/$c"; then echo "ok   checkMesh2412_$c"; else echo "FAIL checkMesh2412_$c"; fail=1; fi
+done
+mesh "$BUILD/vela blockMesh" "$WORK/control/zones"
+if compare zones "$WORK/control/zones" > /dev/null; then
+    echo "FAIL checkMesh2412_control: must-fail control passed"
+    fail=1
+else
+    echo "ok   checkMesh2412_control (must-fail control failed as it should)"
+fi
+exit $fail

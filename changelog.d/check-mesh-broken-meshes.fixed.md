@@ -1,1 +1,2 @@
 - `vela checkMesh` now reports broken meshes as OpenFOAM v1912 does: negative cell volumes and zero face areas, non-orthogonality errors (failing the check), open cells, and the zeroVolumeCells, zeroAreaFaces, nonClosedCells, wrongOrientedFaces and skewFaces sets.
+- `vela checkMesh` finds empty and wedge directions as OpenFOAM does (summed patch normals), checks edge alignment on 2-D meshes, gzips its sets with writeCompression on and lists their labels in OpenFOAM's hash-table order; cellZone rows and skewness of coupled faces now match too.

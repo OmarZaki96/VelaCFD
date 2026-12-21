@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
@@ -36,10 +37,12 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "field_files.hpp"
 #include "mesh_quality.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
@@ -74,25 +77,148 @@ std::string pad(const std::string& s, std::size_t w) {
     return rightAligned ? std::string(w - s.size(), ' ') + s : s + std::string(w - s.size(), ' ');
 }
 
-// The volume column of the cellZone table: an overlong value is followed by
-// a space.
-std::string padVolume(const std::string& s, std::size_t w) { return s.size() >= w ? s + " " : pad(s, w); }
+// The case's write options for sets: text labels, gzipped with
+// writeCompression on.
+io::WriteOptions g_setOptions;
+
+// Mesh sizes for the hash-table sizes OpenFOAM's checkMesh gives its sets.
+label g_nCells = 0, g_nFaces = 0, g_nPoints = 0;
+
+// The size checkMesh constructs set <name> with (its file lists the labels
+// in that hash table's order).
+label setTableSize(const std::string& name) {
+    static const std::map<std::string, std::pair<char, int>> sizes = {
+        {"illegalCells", {'c', 0}},
+        {"zipUpCells", {'c', 0}},
+        {"oneInternalFaceCells", {'c', 0}},
+        {"twoInternalFacesCells", {'c', 0}},
+        {"underdeterminedCells", {'c', 0}},
+        {"concaveCells", {'c', 0}},
+        {"multiZoneCells", {'c', 0}},
+        {"nonClosedCells", {'c', 1}},
+        {"highAspectRatioCells", {'c', 1}},
+        {"zeroVolumeCells", {'c', 1}},
+        {"upperTriangularFace", {'f', 0}},
+        {"edgeFaces", {'f', 0}},
+        {"lowWeightFaces", {'f', 0}},
+        {"lowVolRatioFaces", {'f', 0}},
+        {"multiZoneFaces", {'f', 0}},
+        {"zeroAreaFaces", {'f', 1}},
+        {"nonOrthoFaces", {'f', 1}},
+        {"wrongOrientedFaces", {'f', 1}},
+        {"skewFaces", {'f', 1}},
+        {"lowQualityTetFaces", {'f', 1}},
+        {"concaveFaces", {'f', 1}},
+        {"warpedFaces", {'f', 1}},
+        {"multiRegionPoints", {'P', 0}},
+        {"nonManifoldPoints", {'P', 0}},
+        {"multiZonePoints", {'p', 0}},
+    };
+    const auto it = sizes.find(name);
+    if (it == sizes.end()) return g_nCells / 100;  // region<i>
+    const int extra = it->second.second;
+    switch (it->second.first) {
+        case 'c':
+            return g_nCells / 100 + extra;
+        case 'f':
+            return g_nFaces / 100 + extra;
+        case 'p':
+            return g_nPoints / 100 + extra;
+        default:
+            return g_nPoints / 1000 + extra;
+    }
+}
+
+void writeSetInOrder(const fs::path& dir, const std::string& cls, const std::string& name, const std::vector<label>& v);
+
+// Bob Jenkins' lookup3 hashword of one word (public domain), as OpenFOAM's
+// Hasher of a label.
+std::uint32_t hashWord(std::uint32_t k, std::uint32_t seed) {
+    auto rot = [](std::uint32_t x, int r) { return (x << r) | (x >> (32 - r)); };
+    std::uint32_t a = 0xdeadbeefu + (1u << 2) + seed, b = a, c = a;
+    a += k;
+    c ^= b;
+    c -= rot(b, 14);
+    a ^= c;
+    a -= rot(c, 11);
+    b ^= a;
+    b -= rot(a, 25);
+    c ^= b;
+    c -= rot(b, 16);
+    a ^= c;
+    a -= rot(c, 4);
+    b ^= a;
+    b -= rot(a, 14);
+    c ^= b;
+    c -= rot(b, 24);
+    return c;
+}
+
+// Iteration order of an EdgeMap (128 buckets at the first insertion, edge
+// hash = Hash(max, Hash(min)), newest first in a bucket, doubled past a 0.8
+// load) filled with distinct edges in the given order.
+std::vector<std::pair<label, label>> edgeMapOrder(const std::vector<std::pair<label, label>>& inserted) {
+    using E = std::pair<label, label>;
+    auto bucketOf = [](const E& e, std::size_t cap) {
+        const label lo = std::min(e.first, e.second), hi = std::max(e.first, e.second);
+        return hashWord(static_cast<std::uint32_t>(hi), hashWord(static_cast<std::uint32_t>(lo), 0)) & (cap - 1);
+    };
+    std::size_t cap = 128;
+    std::vector<std::vector<E>> table(cap);
+    std::size_t size = 0;
+    for (const E& e : inserted) {
+        auto& b = table[bucketOf(e, cap)];
+        b.insert(b.begin(), e);
+        if (0.8 * static_cast<double>(cap) < static_cast<double>(++size)) {
+            const std::size_t nc = 2 * cap;
+            std::vector<std::vector<E>> nt(nc);
+            for (const auto& bucket : table)
+                for (const E& x : bucket) {
+                    auto& nb = nt[bucketOf(x, nc)];
+                    nb.insert(nb.begin(), x);
+                }
+            table.swap(nt);
+            cap = nc;
+        }
+    }
+    std::vector<E> out;
+    for (const auto& bucket : table) out.insert(out.end(), bucket.begin(), bucket.end());
+    return out;
+}
+
+// OpenFOAM v2412 gives a table constructed with size 0 a capacity of 128 on
+// its first insertion (v1912: 8).
+bool g_esi24 = false;
+std::vector<label> setOrder(const std::vector<label>& inserted, label requested) {
+    return labelHashSetOrder(inserted, g_esi24 && requested < 1 ? 128 : requested);
+}
 
 void writeSet(const fs::path& dir, const std::string& cls, const std::string& name, const std::set<label>& members) {
+    writeSetInOrder(dir, cls, name, setOrder(std::vector<label>(members.begin(), members.end()), setTableSize(name)));
+}
+
+// Writes the labels in the given (hash-table) order.
+void writeSetInOrder(const fs::path& dir, const std::string& cls, const std::string& name,
+                     const std::vector<label>& v) {
     std::error_code ec;
     fs::create_directories(dir, ec);
-    io::WriteOptions o;
+    // A binary case's header, with the labels as text.
+    io::WriteOptions o = g_setOptions;
     std::string s = io::fileHeader(cls, "constant/polyMesh/sets", name, o);
-    std::vector<label> v(members.begin(), members.end());
+    o.binary = false;
+    const std::size_t at = s.size();
     io::appendLabelList(s, v.data(), v.size(), o);
+    io::foundationListGap(s, at, false);
+    if (v.size() <= 10 && s.back() == '\n') s.pop_back();
     s += io::fileFooter();
-    io::writeFileContents((dir / name).string(), s, false);
+    io::writeFileContents((dir / name).string(), s, o.compress);
 }
 
 // Topology of a set of faces as a surface: "ok (closed|non-closed singly
 // connected)", or "multiply connected (shared edge|shared point)" with the
 // points concerned.
-std::string surfaceTopology(const PolyMesh& mesh, const std::vector<label>& faces, std::set<label>& badPoints) {
+std::string surfaceTopology(const PolyMesh& mesh, const std::vector<label>& faces, std::set<label>& badPoints,
+                            label* nBadEdges = nullptr) {
     if (faces.empty()) return "ok (empty)";
     std::map<std::pair<label, label>, int> edges;
     for (label f : faces) {
@@ -109,10 +235,13 @@ std::string surfaceTopology(const PolyMesh& mesh, const std::vector<label>& face
         if (c > 2) {
             badPoints.insert(e.first);
             badPoints.insert(e.second);
+            if (nBadEdges) ++*nBadEdges;
         }
         if (c == 1) open = true;
     }
     if (!badPoints.empty()) return "multiply connected (shared edge)";
+    // OpenFOAM checks points only on a closed surface.
+    if (open) return "ok (non-closed singly connected)";
     // Each point's faces must form one fan joined by edges.
     std::map<label, std::vector<label>> pointFaces;
     for (std::size_t i = 0; i < faces.size(); ++i) {
@@ -148,8 +277,58 @@ std::string surfaceTopology(const PolyMesh& mesh, const std::vector<label>& face
         for (std::size_t j = 0; j < fl.size(); ++j) roots.insert(find(static_cast<label>(j)));
         if (roots.size() > 1) badPoints.insert(p);
     }
-    if (!badPoints.empty()) return "multiply connected (shared point)";
+    // OpenFOAM reports each such point with its faces.
+    if (!badPoints.empty()) io::refuse("checkMesh", "a closed patch or faceZone joined at a single point");
     return open ? "ok (non-closed singly connected)" : "ok (closed singly connected)";
+}
+
+// OpenFOAM v2412's checkMesh builds an fvMesh, whose fvSolution read
+// rewrites old-style solver entries ("U  PCG { ... };") and prints each one
+// in the new form.
+void printSolverSyntaxUpgrades(const std::string& caseDir) {
+    const fs::path file = fs::path(caseDir) / "system" / "fvSolution";
+    if (!fs::exists(file)) return;
+    io::ParseOptions po;
+    po.caseDir = caseDir;
+    const io::Dictionary dict = io::readDictionary(file.string(), po);
+    if (!dict.isDict("solvers")) return;
+    for (const io::Entry* e : dict.subDict("solvers").entries()) {
+        if (!e->isStream()) continue;
+        const io::TokenList& tk = e->stream();
+        const auto bad = [&]() {
+            io::refuse("checkMesh", "old-style solver entry " + e->keyword() + " in system/fvSolution");
+        };
+        if (tk.size() < 3 || tk[0].type != io::Token::Type::Word || tk[1].type != io::Token::Type::Punctuation ||
+            tk[1].punct != '{' || tk.back().type != io::Token::Type::Punctuation || tk.back().punct != '}')
+            bad();
+        std::string out = "// using new solver syntax:\n";
+        out += e->isPattern() ? "\"" + e->keyword() + "\"" : e->keyword();
+        out += "\n{\n";
+        auto line = [&](const std::string& k, const std::string& v) {
+            out += "    " + k + std::string(k.size() < 16 ? 16 - k.size() : 1, ' ') + v + ";\n";
+        };
+        line("solver", tk[0].text);
+        // Flat "keyword value;" entries only.
+        for (std::size_t i = 2; i + 1 < tk.size();) {
+            if (i + 2 >= tk.size() || tk[i].type != io::Token::Type::Word ||
+                tk[i + 2].type != io::Token::Type::Punctuation || tk[i + 2].punct != ';')
+                bad();
+            const io::Token& v = tk[i + 1];
+            std::ostringstream os;
+            os.precision(std::cout.precision());
+            if (v.type == io::Token::Type::Word)
+                os << v.text;
+            else if (v.type == io::Token::Type::Label)
+                os << v.labelValue;
+            else if (v.type == io::Token::Type::Scalar)
+                os << v.scalarValue;
+            else
+                bad();
+            line(tk[i].text, os.str());
+            i += 3;
+        }
+        std::cout << out << "}\n\n";
+    }
 }
 
 }  // namespace
@@ -188,10 +367,23 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             ~PrecisionGuard() { std::cout.precision(old); }
         } guard;
         std::cout.precision(control.writePrecision);
+        g_setOptions = control.writeOptions();
         const std::string t = constantTime ? std::string("constant") : io::startTimeDir(caseDir, control).name;
-        std::cout << "Create mesh for time = " << t << "\n\n";
-        if (allTopology) std::cout << "Enabling all (cell, face, edge, point) topology checks.\n\n";
-        if (allGeometry) std::cout << "Enabling all geometry checks.\n\n";
+        // OpenFOAM v2412 lists the options under "Check mesh...".
+        const bool esi24 = io::esiVersion() >= 2412;
+        g_esi24 = esi24;
+        std::cout << "Create mesh for time = " << t << "\n";
+        if (esi24) printSolverSyntaxUpgrades(caseDir);
+        std::cout << "\n";
+        if (esi24) {
+            std::cout << "Check mesh...\n";
+            if (allTopology) std::cout << "    Enabling all (cell, face, edge, point) topology checks.\n";
+            if (allGeometry) std::cout << "    Enabling all geometry checks.\n";
+            std::cout << "\n";
+        } else {
+            if (allTopology) std::cout << "Enabling all (cell, face, edge, point) topology checks.\n\n";
+            if (allGeometry) std::cout << "Enabling all geometry checks.\n\n";
+        }
         std::cout << "Time = " << t << "\n\n";
         io::MeshExtras extras;
         const std::string pmDir = io::polyMeshDir(caseDir);
@@ -199,6 +391,9 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         const fs::path setsDir = fs::path(pmDir) / "sets";
         const label nCells = mesh.nCells, nFaces = mesh.nFaces(), nInt = mesh.nInternalFaces(),
                     nPoints = mesh.nPoints();
+        g_nCells = nCells;
+        g_nFaces = nFaces;
+        g_nPoints = nPoints;
 
         // ---------------------------------------------------------- stats
         std::vector<char> onBoundary(static_cast<std::size_t>(nPoints), 0);
@@ -217,7 +412,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             if (type == "face") return extras.faceZones.size();
             return extras.cellZones.size();
         };
-        std::cout << "Mesh stats\n    points:           " << nPoints << "\n";
+        std::cout << (esi24 ? "Mesh stats \n" : "Mesh stats\n") << "    points:           " << nPoints << "\n";
         if (ordered) std::cout << "    internal points:  " << nInternalPoints << "\n";
         if (allTopology && ordered) {
             // primitiveMesh edges: the boundary faces' edges first; the
@@ -318,11 +513,26 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             }
         }
         {
-            bool ok = true;
+            // A warning only: empty patches must cover the cells' sides.
+            label nEmpty = 0;
+            for (const Patch& p : mesh.patches)
+                if (p.type == "empty") nEmpty += p.size;
+            if (nCells > 0 && nEmpty % nCells != 0)
+                std::cout << " ***Total number of faces on empty patches is not divisible by the number of cells in "
+                             "the mesh. Hence this mesh is not 1D or 2D.\n";
+        }
+        {
+            std::set<label> illegal;
             for (label c = 0; c < nCells; ++c)
-                if (cellFaces[c].size() < 4) ok = false;
-            if (ok) {
+                if (cellFaces[c].size() < 4) illegal.insert(c);
+            if (illegal.empty()) {
                 std::cout << "    Cell to face addressing OK.\n";
+            } else if (esi24) {
+                std::cout << "    Illegal cells (less than 4 faces or out of range faces) found,  number of cells: "
+                          << illegal.size() << "\n  <<Writing " << illegal.size()
+                          << " illegal cells to set illegalCells\n";
+                writeSet(setsDir, "cellSet", "illegalCells", illegal);
+                ++failed;
             } else {
                 std::cout << " ***Cells with fewer than 4 faces found.\n";
                 ++failed;
@@ -600,9 +810,29 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             }
         }
 
+        // v2412 -allTopology: elements in more than one zone (checkZones).
+        auto writeMultiZone = [&](const std::vector<io::Zone>& zones, const char* cls, const char* name,
+                                  const char* what) {
+            std::map<label, std::size_t> zoneOf;
+            std::set<label> multi;
+            for (std::size_t z = 0; z < zones.size(); ++z)
+                for (label e : zones[z].labels) {
+                    auto it = zoneOf.find(e);
+                    if (it != zoneOf.end() && it->second != z) multi.insert(e);
+                    zoneOf[e] = z;
+                }
+            if (multi.empty()) return;
+            std::cout << "  <<Writing " << multi.size() << ' ' << what << " that are in multiple zones to set " << name
+                      << "\n";
+            writeSet(setsDir, cls, name, multi);
+        };
         std::cout << "\nChecking patch topology for multiply connected surfaces...\n";
-        std::cout << "    " << pad("Patch", 20) << pad("Faces", 9) << pad("Points", 9) << pad("Surface topology", 34)
-                  << (allGeometry ? " Bounding box" : "") << "\n";
+        if (esi24)
+            std::cout << "    " << pad("Patch", 20) << pad("Faces", 9) << pad("Points", 9) << "  Surface topology"
+                      << (allGeometry ? "  Bounding box" : "") << "\n";
+        else
+            std::cout << "    " << pad("Patch", 20) << pad("Faces", 9) << pad("Points", 9)
+                      << pad("Surface topology", 34) << (allGeometry ? " Bounding box" : "") << "\n";
         // -allGeometry: the bounding box of the patch's points.
         auto bbText = [&](const std::set<label>& pts) {
             if (!allGeometry || pts.empty()) return std::string();
@@ -626,7 +856,20 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             std::cout << "    " << pad(p.name, 20) << pad(std::to_string(p.size), 9)
                       << pad(std::to_string(pts.size()), 9) << pad(topo, 34) << bbText(pts) << "\n";
         }
-        if (!nonManifold.empty()) {
+        if (esi24) {
+            // v2412: all boundary faces as one surface, "\".*\"".
+            std::vector<label> faces(static_cast<std::size_t>(nFaces - nInt));
+            std::iota(faces.begin(), faces.end(), nInt);
+            std::set<label> pts, bad;
+            for (label f : faces)
+                for (label k = 0; k < mesh.faceSize(f); ++k) pts.insert(mesh.face(f)[k]);
+            label nBadEdges = 0;
+            const std::string topo = surfaceTopology(mesh, faces, bad, &nBadEdges);
+            std::cout << "    " << pad("\".*\"", 20) << pad(std::to_string(faces.size()), 9)
+                      << pad(std::to_string(pts.size()), 9) << pad(topo, 34) << bbText(pts) << "\n\n";
+            if (nBadEdges > 0)
+                std::cout << "Detected " << nBadEdges << " bad edges (possibly relevant for finite-area)\n";
+        } else if (!nonManifold.empty()) {
             std::cout << "  <<Writing " << nonManifold.size() << " conflicting points to set nonManifoldPoints\n";
             writeSet(setsDir, "pointSet", "nonManifoldPoints", nonManifold);
         }
@@ -647,10 +890,17 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 std::cout << "    " << pad(z.name, 20) << pad(std::to_string(z.labels.size()), 9)
                           << pad(std::to_string(pts.size()), 9) << pad(topo, 34) << bbText(pts) << "\n";
             }
-            if (!allBad.empty()) {
+            if (esi24) {
+                nonManifold.insert(allBad.begin(), allBad.end());
+                if (allTopology) writeMultiZone(extras.faceZones, "faceSet", "multiZoneFaces", "faces");
+            } else if (!allBad.empty()) {
                 std::cout << "  <<Writing " << allBad.size() << " conflicting points to set nonManifoldPoints\n";
                 writeSet(setsDir, "pointSet", "nonManifoldPoints", allBad);
             }
+        }
+        if (esi24 && !nonManifold.empty()) {
+            std::cout << "  <<Writing " << nonManifold.size() << " conflicting points to set nonManifoldPoints\n";
+            writeSet(setsDir, "pointSet", "nonManifoldPoints", nonManifold);
         }
 
         const MeshGeometry geo = computeGeometry(mesh);
@@ -677,9 +927,31 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 std::ostringstream v;
                 v.precision(std::cout.precision());
                 v << vol;
-                std::cout << "    " << pad(z.name, 20) << pad(std::to_string(z.labels.size()), 13)
-                          << pad(std::to_string(pts.size()), 13) << padVolume(v.str(), 13) << vecText(lo) << ' '
+                std::cout << "    " << pad(z.name, 19) << ' ' << pad(std::to_string(z.labels.size()), 12) << ' '
+                          << pad(std::to_string(pts.size()), 12) << ' ' << pad(v.str(), 12) << ' ' << vecText(lo) << ' '
                           << vecText(hi) << "\n";
+            }
+            if (esi24 && allTopology) writeMultiZone(extras.cellZones, "cellSet", "multiZoneCells", "cells");
+        }
+        if (esi24) {
+            std::cout << "\nChecking basic pointZone addressing...\n";
+            if (extras.pointZones.empty()) {
+                std::cout << "    No pointZones found.\n";
+            } else {
+                std::cout << "    " << pad("PointZone", 20) << pad("Points", 8) << "BoundingBox\n";
+                for (const auto& z : extras.pointZones) {
+                    if (z.labels.empty())
+                        io::refuse("checkMesh", "empty pointZone " + z.name + " (OpenFOAM prints an invalid box)");
+                    Vec3 lo{bigScalar, bigScalar, bigScalar}, hi{-bigScalar, -bigScalar, -bigScalar};
+                    for (label q : z.labels) {
+                        const Vec3& x = mesh.points[q];
+                        lo = {std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z)};
+                        hi = {std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z)};
+                    }
+                    std::cout << "    " << pad(z.name, 20) << pad(std::to_string(z.labels.size()), 8) << vecText(lo)
+                              << ' ' << vecText(hi) << "\n";
+                }
+                if (allTopology) writeMultiZone(extras.pointZones, "pointSet", "multiZonePoints", "points");
             }
         }
 
@@ -691,43 +963,112 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             hi = {std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z)};
         }
         std::cout << "    Overall domain bounding box " << vecText(lo) << ' ' << vecText(hi) << "\n";
-        // Empty and wedge directions from the patch normals.
-        std::array<int, 3> emptyDir{0, 0, 0}, wedgeDir{0, 0, 0};
+        // polyMesh::calcDirections: empty directions from the summed
+        // component magnitudes of all empty patch face areas, wedge
+        // directions from the wedges' centre normals.
+        auto unitOrZero = [](Vec3 v) {
+            const double m = mag(v);
+            return m > 1e-150 ? v / m : Vec3{};
+        };
+        std::array<int, 3> geomD{1, 1, 1}, solD{1, 1, 1};
+        bool anyEmpty = false, anyWedge = false;
+        Vec3 emptyVec{}, wedgeVec{};
+        struct WedgeInfo {
+            std::string name;
+            double cosAngle;
+        };
+        std::vector<WedgeInfo> wedges;
         for (const Patch& p : mesh.patches) {
-            if (p.type != "empty" && p.type != "wedge") continue;
-            Vec3 s{};
-            for (label i = 0; i < p.size; ++i) {
-                const Vec3& a = geo.faceAreas[p.start + i];
-                s += Vec3{std::abs(a.x), std::abs(a.y), std::abs(a.z)};
+            if (p.size == 0) continue;
+            if (p.type == "empty") {
+                anyEmpty = true;
+                for (label i = 0; i < p.size; ++i) {
+                    const Vec3& fa = geo.faceAreas[p.start + i];
+                    emptyVec += Vec3{std::abs(fa.x), std::abs(fa.y), std::abs(fa.z)};
+                }
+            } else if (p.type == "wedge") {
+                anyWedge = true;
+                Vec3 n{};
+                for (label i = 0; i < p.size; ++i) n += unitOrZero(geo.faceAreas[p.start + i]);
+                n = n / static_cast<double>(p.size);
+                auto c = [](double x) { return (x >= 0 ? 1.0 : -1.0) * (std::max(std::abs(x), 0.5) - 0.5); };
+                const Vec3 cn = unitOrZero(Vec3{c(n.x), c(n.y), c(n.z)});
+                wedgeVec += Vec3{std::abs(cn.x), std::abs(cn.y), std::abs(cn.z)};
+                wedges.push_back({p.name, dot(cn, n)});
             }
-            const double m = std::max({s.x, s.y, s.z});
-            if (m <= 0) continue;
-            auto& dir = p.type == "empty" ? emptyDir : wedgeDir;
-            if (s.x > 0.5 * m) dir[0] = 1;
-            if (s.y > 0.5 * m) dir[1] = 1;
-            if (s.z > 0.5 * m) dir[2] = 1;
         }
-        std::array<int, 3> geomD{}, solD{};
-        for (int k = 0; k < 3; ++k) {
-            solD[k] = emptyDir[k] ? 0 : 1;
-            geomD[k] = (emptyDir[k] || wedgeDir[k]) ? 0 : 1;
+        if (anyEmpty) {
+            const Vec3 e = unitOrZero(emptyVec);
+            const double ec[3] = {e.x, e.y, e.z};
+            for (int k = 0; k < 3; ++k) solD[k] = ec[k] > 1e-6 ? 0 : 1;
+        }
+        geomD = solD;
+        if (anyWedge) {
+            const Vec3 w = unitOrZero(wedgeVec);
+            const double wc[3] = {w.x, w.y, w.z};
+            for (int k = 0; k < 3; ++k) geomD[k] = wc[k] > 1e-6 ? 0 : 1;
         }
         const int nGeom = geomD[0] + geomD[1] + geomD[2], nSol = solD[0] + solD[1] + solD[2];
         std::cout << "    Mesh has " << nGeom << " geometric (non-empty/wedge) directions (" << geomD[0] << ' '
                   << geomD[1] << ' ' << geomD[2] << ")\n";
         std::cout << "    Mesh has " << nSol << " solution (non-empty) directions (" << solD[0] << ' ' << solD[1] << ' '
                   << solD[2] << ")\n";
-        for (const Patch& p : mesh.patches) {
-            if (p.type != "wedge" || p.size == 0) continue;
-            Vec3 n{};
-            for (label i = 0; i < p.size; ++i) n += geo.faceAreas[p.start + i] / mag(geo.faceAreas[p.start + i]);
-            n = n / mag(n);
-            const double nk[3] = {std::abs(n.x), std::abs(n.y), std::abs(n.z)};
-            const int k = static_cast<int>(std::max_element(nk, nk + 3) - nk);
-            std::cout << "    Wedge " << p.name << " with angle " << std::acos(std::min(1.0, nk[k])) * 180.0 / M_PI
-                      << " degrees\n";
+        if (nGeom < 3 && geomD != solD)
+            for (const WedgeInfo& w : wedges)
+                std::cout << "    Wedge " << w.name << " with angle "
+                          << std::acos(std::clamp(w.cosAngle, -1.0, 1.0)) * 180.0 / M_PI << " degrees\n";
+        if (nGeom < 3 && geomD == solD) {
+            // polyMesh::checkEdgeAlignment: edges (p0 < p1, face order) with
+            // a component in an empty direction and in another direction.
+            std::vector<std::pair<label, label>> bad;
+            std::set<std::pair<label, label>> seen;
+            for (label f = 0; f < nFaces; ++f) {
+                const label n = mesh.faceSize(f);
+                const label* v = mesh.face(f);
+                for (label k = 0; k < n; ++k) {
+                    const label p0 = v[k], p1 = v[(k + 1) % n];
+                    if (p0 >= p1) continue;
+                    Vec3 d = mesh.points[p1] - mesh.points[p0];
+                    const double magD = mag(d);
+                    if (magD <= 1e-150) continue;
+                    d = d / magD;
+                    const double dc[3] = {d.x, d.y, d.z};
+                    int nEmptyDirs = 0, nNonEmptyDirs = 0;
+                    for (int c = 0; c < 3; ++c)
+                        if (std::abs(dc[c]) > 1e-6) (geomD[c] == 0 ? nEmptyDirs : nNonEmptyDirs)++;
+                    if ((nEmptyDirs == 1 && nNonEmptyDirs > 0) || nEmptyDirs > 1)
+                        if (seen.insert({p0, p1}).second) bad.push_back({p0, p1});
+                }
+            }
+            if (bad.empty()) {
+                std::cout << "    All edges aligned with or perpendicular to non-empty directions.\n";
+            } else {
+                std::cout << " ***Number of edges not aligned with or perpendicular to non-empty directions: "
+                          << bad.size() << "\n";
+                // The set takes the points in the EdgeMap's order; it was
+                // resized for them (v2412: reserved, never shrunk).
+                std::vector<label> ins;
+                for (const auto& [p0, p1] : edgeMapOrder(bad)) {
+                    ins.push_back(p0);
+                    ins.push_back(p1);
+                }
+                label cap = static_cast<label>(2 * bad.size());
+                if (esi24) {
+                    label cap0 = 0;
+                    if (nPoints / 100 > 0) {
+                        cap0 = 8;
+                        while (cap0 < nPoints / 100) cap0 *= 2;
+                    }
+                    cap = std::max<label>(cap0, static_cast<label>(4 * bad.size()));
+                }
+                const std::vector<label> order = labelHashSetOrder(ins, cap);
+                std::cout << "  <<Writing " << order.size() << " points on non-aligned edges to set nonAlignedEdges\n";
+                writeSetInOrder(setsDir, "pointSet", "nonAlignedEdges", order);
+                ++failed;
+            }
+        } else if (nGeom < 3) {
+            std::cout << "    All edges aligned with or perpendicular to non-empty directions.\n";
         }
-        if (nGeom < 3) std::cout << "    All edges aligned with or perpendicular to non-empty directions.\n";
 
         // Boundary and cell openness.
         // primitiveMesh::checkClosedBoundary: sum(S)/(sum|S| + VSMALL).
@@ -930,38 +1271,58 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             }
         }
 
-        // Skewness.
+        // Skewness (polyMeshTools::faceSkewness): internal and coupled
+        // faces against the cell across, other boundary faces against a
+        // mirrored cell; only master faces count towards the warning.
         double maxSkew = 0;
         label nSkew = 0;
         std::set<label> skewFaces;
-        for (label f = 0; f < nFaces; ++f) {
-            const Vec3& cf = geo.faceCentres[f];
-            const Vec3 n = geo.faceAreas[f] / mag(geo.faceAreas[f]);
-            const Vec3& co = geo.cellCentres[mesh.owner[f]];
-            Vec3 xi;
-            double dlen;
-            if (f < nInt) {
-                const Vec3 d = geo.cellCentres[mesh.neighbour[f]] - co;
-                const double t = dot(cf - co, n) / dot(d, n);
-                xi = co + d * t;
-                dlen = mag(d);
-            } else {
-                const double dn = dot(cf - co, n);
-                xi = co + n * dn;
-                dlen = 2 * std::abs(dn);
+        {
+            constexpr double kRootVSmallS = 1e-150;
+            std::vector<Vec3> nbrDelta(static_cast<std::size_t>(nFaces - nInt));
+            std::vector<char> coupled(static_cast<std::size_t>(nFaces - nInt), 0), slave(coupled);
+            bool anyCyclic = false;
+            for (const Patch& p : mesh.patches) anyCyclic = anyCyclic || p.type == "cyclic";
+            if (anyCyclic) {
+                const Couplings cpl = buildCouplings(mesh, geo);
+                for (label g = 0; g < cpl.nGhosts; ++g) {
+                    const label f = cpl.ghostFace[g];
+                    const label pi = mesh.whichPatch(f);
+                    const Patch& pp = mesh.patches[static_cast<std::size_t>(pi)];
+                    if (pp.type != "cyclic") continue;
+                    label nb = -1;
+                    for (std::size_t q = 0; q < mesh.patches.size(); ++q)
+                        if (mesh.patches[q].name == pp.coupling.neighbourPatch) nb = static_cast<label>(q);
+                    coupled[f - nInt] = 1;
+                    slave[f - nInt] = nb < pi;
+                    nbrDelta[f - nInt] = cpl.delta[g];
+                }
             }
-            const Vec3 sv = cf - xi;
-            const double m = mag(sv);
-            if (m <= 0) continue;
-            const Vec3 e = sv / m;
-            double ext = 0;
-            for (label k = 0; k < mesh.faceSize(f); ++k)
-                ext = std::max<double>(ext, std::abs(dot(mesh.points[mesh.face(f)[k]] - cf, e)));
-            const double sk = m / std::max(ext, 0.2 * dlen);
-            maxSkew = std::max(maxSkew, sk);
-            if (sk > 4) {
-                ++nSkew;
-                skewFaces.insert(f);
+            for (label f = 0; f < nFaces; ++f) {
+                const Vec3& fA = geo.faceAreas[f];
+                const Vec3 Cpf = geo.faceCentres[f] - geo.cellCentres[mesh.owner[f]];
+                Vec3 d;
+                double fd;
+                if (f < nInt || coupled[f - nInt]) {
+                    d = f < nInt ? geo.cellCentres[mesh.neighbour[f]] - geo.cellCentres[mesh.owner[f]]
+                                 : nbrDelta[f - nInt];
+                    fd = 0.2 * mag(d) + kRootVSmallS;
+                } else {
+                    const double m = mag(fA);
+                    const Vec3 normal = m > kRootVSmallS ? fA / m : Vec3{};
+                    d = normal * dot(normal, Cpf);
+                    fd = 0.4 * mag(d) + kRootVSmallS;
+                }
+                const Vec3 sv = Cpf - (dot(fA, Cpf) / (dot(fA, d) + kRootVSmallS)) * d;
+                const Vec3 svHat = sv / (mag(sv) + kRootVSmallS);
+                for (label k = 0; k < mesh.faceSize(f); ++k)
+                    fd = std::max<double>(fd, std::abs(dot(svHat, mesh.points[mesh.face(f)[k]] - geo.faceCentres[f])));
+                const double sk = mag(sv) / fd;
+                maxSkew = std::max(maxSkew, sk);
+                if (sk > 4) {
+                    skewFaces.insert(f);
+                    if (f < nInt || !slave[f - nInt]) ++nSkew;
+                }
             }
         }
         if (nSkew == 0) {
@@ -1046,7 +1407,10 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 const Vec3 span = hi - lo;
                 const double minDistSqr = magSqr(1e-6 * span);
                 double minL = 1e30, maxL = -1e30;  // sqr(GREAT)
+                // OpenFOAM's set: a table sized nPoints/100, filled edge by
+                // edge, then by the nearness walk; nearPoints is its copy.
                 std::set<label> shortPts;
+                std::vector<label> shortIns;
                 for (label f = 0; f < nFaces; ++f) {
                     const label n = mesh.faceSize(f);
                     for (label k = 0; k < n; ++k) {
@@ -1055,6 +1419,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                         if (l2 < minDistSqr) {
                             shortPts.insert(a);
                             shortPts.insert(b);
+                            shortIns.push_back(a);
+                            shortIns.push_back(b);
                         }
                         minL = std::min(minL, l2);
                         maxL = std::max(maxL, l2);
@@ -1064,7 +1430,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     std::cout << "   *Edges too small, min/max edge length = " << std::sqrt(minL) << " "
                               << std::sqrt(maxL) << ", number too small: " << shortPts.size() << "\n"
                               << "  <<Writing " << shortPts.size() << " points on short edges to set shortEdges\n";
-                    writeSet(setsDir, "pointSet", "shortEdges", shortPts);
+                    writeSetInOrder(setsDir, "pointSet", "shortEdges", setOrder(shortIns, nPoints / 100));
                 } else {
                     std::cout << "    Min/max edge length = " << std::sqrt(minL) << " " << std::sqrt(maxL) << " OK.\n";
                 }
@@ -1078,11 +1444,20 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                         if (magSqr(mesh.points[sorted[i].second] - mesh.points[sorted[j].second]) < minDistSqr) {
                             shortPts.insert(sorted[i].second);
                             shortPts.insert(sorted[j].second);
+                            shortIns.push_back(sorted[i].second);
+                            shortIns.push_back(sorted[j].second);
                         }
                 if (shortPts.size() > nEdgeClose) {
                     std::cout << "  <<Writing " << shortPts.size() << " near (closer than " << std::sqrt(minDistSqr)
                               << " apart) points to set nearPoints\n";
-                    writeSet(setsDir, "pointSet", "nearPoints", shortPts);
+                    // The copy keeps the table's (grown) capacity (v2412: twice its size).
+                    std::size_t cap = 8;
+                    while (cap < static_cast<std::size_t>(nPoints / 100)) cap *= 2;
+                    while (static_cast<double>(shortPts.size()) / static_cast<double>(cap) > 0.8) cap *= 2;
+                    writeSetInOrder(
+                        setsDir, "pointSet", "nearPoints",
+                        labelHashSetOrder(setOrder(shortIns, nPoints / 100),
+                                          esi24 ? static_cast<label>(2 * shortPts.size()) : static_cast<label>(cap)));
                 }
             }
             // Face angles (concavity, 10 degrees).
@@ -1315,7 +1690,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         } else {
             std::cout << "\nFailed " << failed << " mesh checks.\n";
         }
-        std::cout << "\nEnd\n";
+        std::cout << (esi24 ? "\nEnd\n\n" : "\nEnd\n");
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela checkMesh):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

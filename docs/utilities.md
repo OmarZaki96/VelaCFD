@@ -672,6 +672,17 @@ concaveFaces, warpedFaces, underdeterminedCells, concaveCells,
 lowWeightFaces, lowVolRatioFaces). `-allGeometry` on a mesh with coupled
 patches is refused for now.
 
+On an OpenFOAM v2412 case (controlDict banner) the report follows v2412:
+the options listed under "Check mesh...", a `".*"` row for the whole
+boundary, the pointZone table, the multiZoneFaces / multiZoneCells /
+multiZonePoints sets with `-allTopology`, "Illegal cells" wording, and
+old-style fvSolution solver entries printed in the new form, as v2412's
+fvMesh does when it reads them. In both dialects the empty and wedge
+directions come from the summed patch normals, 2-D meshes get the
+edge-alignment check (nonAlignedEdges), the sets are gzipped with
+writeCompression on, and their labels are in the order of OpenFOAM's hash
+table.
+
 Not supported yet (stop with `unsupported`): `-writeFields`, `-writeSets`, `-meshQuality`, `-region`,
 `-time` and `-latestTime`. Quantities that are pure round-off (openness,
 skewness of perfectly regular meshes, around 1e-16 to 1e-13) print other
@@ -693,7 +704,12 @@ polyhedra), plus a must-fail control (the
 mesh scaled by 1.001 for VelaCFD only). The meshes without coupled
 patches are checked again with `-allGeometry -allTopology`, together with
 two synthetic two-block meshes with a pulled-in corner (one with negative
-volumes, one still valid), and a must-fail control.
+volumes, one still valid), and a must-fail control. The `checkMesh2412` gate
+(`tests/utilities/check_mesh2412_validation.sh`) compares the report and
+sets against stored v2412 output for three synthetic cases (overlapping
+zones with gzipped sets and an old-style solver entry, a mesh with
+negative volumes, a 2-D mesh with edges out of plane), with all checks and
+with the default ones.
 
 ## foamToVTK
 
