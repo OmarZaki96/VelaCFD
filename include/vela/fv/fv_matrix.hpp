@@ -102,10 +102,15 @@ public:
     // faceFluxCorrection.
     SurfaceField<T> flux() const;
 
-private:
-    std::vector<linalg::SolverPerformance> solveImpl(linalg::LinearSolver& solver, const Array<T>* su);
+    // solverInfo writeResidualFields: stores b - A x (the initial residual
+    // of a GAMG or PBiCGStab solve) in the registry's residual field.
+    // Public: nvcc's extended __device__ lambdas need a public enclosing
+    // function.
     void storeInitialResidual(const linalg::LinearSolver& solver, const Array<scalar>& x,
                               const Array<scalar>& b) const;
+
+private:
+    std::vector<linalg::SolverPerformance> solveImpl(linalg::LinearSolver& solver, const Array<T>* su);
     // The solve of a field with an overset patch (vela/fv/overset.hpp).
     std::vector<linalg::SolverPerformance> solveOverset(linalg::LinearSolver& solver, const Array<T>* su,
                                                         const Overset& ov);
