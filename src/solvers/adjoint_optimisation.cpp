@@ -784,6 +784,27 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                         obj.initVol = 0;
                         for (label pi : obj.patches) obj.initVol -= scalar(1.0 / 3.0) * partialVolumePatchSum(pi);
                     }
+                } else if (obj.type == "uniformityCellZone" && v2412Layout_) {
+                    // objectiveUniformityCellZone: half the volume-weighted
+                    // variance of U in each zone (zones in zone order).
+                    const auto names = o.get<std::vector<std::string>>("zones");
+                    for (const io::Zone& z : case_.meshExtras().cellZones) {
+                        bool match = false;
+                        for (const std::string& zn : names) {
+                            const bool pattern = zn.find_first_of(".*+?[]()|^$\\") != std::string::npos;
+                            match = match || (pattern ? std::regex_match(z.name, std::regex(zn)) : z.name == zn);
+                        }
+                        if (!match) continue;
+                        obj.zoneNames.push_back(z.name);
+                        obj.zoneCells.push_back(z.labels);
+                    }
+                    label nZoneCells = 0;
+                    for (const auto& zc : obj.zoneCells) nZoneCells += static_cast<label>(zc.size());
+                    if (parallel::sum(static_cast<long long>(nZoneCells)) == 0)
+                        throw std::runtime_error("objective " + n + ": the cellZones given contain no cells");
+                    obj.zoneUMean.assign(obj.zoneCells.size(), Vec3{});
+                    obj.zoneUVar.assign(obj.zoneCells.size(), 0);
+                    obj.zoneVol.assign(obj.zoneCells.size(), 0);
                 } else {
                     io::refuse("objective " + obj.type,
                                "objective " + n + " of type " + obj.type +
@@ -1656,6 +1677,42 @@ void AdjointOptimisationSolver::computeObjectives(bool updateDerivatives) {
             }
             continue;
         }
+        if (o.type == "uniformityCellZone") {
+            const Vec3* Ui = U_->internal().data();
+            o.J = 0;
+            for (std::size_t z = 0; z < o.zoneCells.size(); ++z) {
+                scalar vol = 0;
+                Vec3 uv{};
+                for (label c : o.zoneCells[z]) vol += m.V[c];
+                for (label c : o.zoneCells[z]) uv += Ui[c] * m.V[c];
+                vol = parallel::sum(vol);
+                scalar uvs[3] = {uv.x, uv.y, uv.z};
+                parallel::sum(uvs, 3);
+                uv = Vec3{uvs[0], uvs[1], uvs[2]};
+                const Vec3 mean = uv / vol;
+                scalar var = 0;
+                for (label c : o.zoneCells[z]) var += magSqr(Ui[c] - mean) * m.V[c];
+                var = parallel::sum(var) / vol;
+                o.zoneVol[z] = vol;
+                o.zoneUMean[z] = mean;
+                o.zoneUVar[z] = var;
+                o.J += scalar(0.5) * var;
+            }
+            if (!updateDerivatives) continue;
+            o.dJdp.assign(nb, Vec3{});
+            o.dJdv.assign(nb, Vec3{});
+            o.dJdvt.assign(nb, Vec3{});
+            o.dJdvn.assign(nb, 0);
+            const label nc = ctx.nCells();
+            o.dJdvCell.assign(static_cast<std::size_t>(nc), Vec3{});
+            o.divDxDbMult.assign(static_cast<std::size_t>(nc), 0);
+            for (std::size_t z = 0; z < o.zoneCells.size(); ++z)
+                for (label c : o.zoneCells[z]) {
+                    o.dJdvCell[c] = (Ui[c] - o.zoneUMean[z]) / o.zoneVol[z];
+                    o.divDxDbMult[c] = scalar(0.5) * (magSqr(Ui[c] - o.zoneUMean[z]) - o.zoneUVar[z]) / o.zoneVol[z];
+                }
+            continue;
+        }
         // PtLosses.
         o.J = 0;
         o.patchValues.assign(o.patches.size(), 0);
@@ -1860,6 +1917,8 @@ void AdjointOptimisationSolver::writeObjectiveFileV2412(double t) const {
             f << std::setw(4) << "#" << " " << std::setw(width) << "J" << " " << std::setw(width) << "JCycle" << " ";
             if (losses)
                 for (label p : o.patches) f << std::setw(width) << ctx_->patches()[p].name << " ";
+            for (const std::string& z : o.zoneNames)
+                for (const char* c : {"-UMean", "-UVar", "-UStd", "-Vol"}) f << std::setw(width) << z + c << " ";
             f << "\n";
         }
         const scalar jCycle = o.weight * (mean_.average ? o.JMean : o.J);
@@ -1867,6 +1926,9 @@ void AdjointOptimisationSolver::writeObjectiveFileV2412(double t) const {
           << fmtG(jCycle, prec) << " ";
         if (losses)
             for (scalar v : o.patchValues) f << std::setw(width) << fmtG(v, prec) << " ";
+        for (std::size_t z = 0; z < o.zoneNames.size(); ++z)
+            for (scalar v : {mag(o.zoneUMean[z]), o.zoneUVar[z], std::sqrt(o.zoneUVar[z]), o.zoneVol[z]})
+                f << std::setw(width) << fmtG(v, prec) << " ";
         f << "\n";
     }
     objectiveFileStarted_ = true;
@@ -1930,6 +1992,14 @@ fv::fvVectorMatrix AdjointOptimisationSolver::adjointMomentum() {
     // adjointWallVelocity::manipulateMatrix (nutUSpaldingWallFunction walls).
     if (sa_) saWallFunctionMomentumSource(M);
 
+    // Volume-based objectives: matrix += weight*dJdv (objectiveManager::addSource).
+    for (const Objective& o : objectives_) {
+        if (o.dJdvCell.empty()) continue;
+        Array<Vec3> src(nc);
+        mem::synchronize();
+        for (label c = 0; c < nc; ++c) src.data()[c] = o.weight * o.dJdvCell[c];
+        M.addSource(src, -1);
+    }
     // ATC (standard): + fvm::Su(limiter*(grad(U) & Ua)).
     if (atcModel_ == "standard") {
         const auto gradU = fv::fvc::grad(*U_, schemes_.grad("gradUATC"));
@@ -3859,6 +3929,15 @@ void AdjointOptimisationSolver::computeSensitivities() {
     // faces take the mean of their points).
     std::vector<std::vector<label>> cellPoints;
     std::vector<std::vector<scalar>> cellWeights;
+    // Volume-based objectives: sum of weight * divDxDbMultiplier per cell
+    // (shapeDesignVariables: dVdb = sum(divDxDbMult * div(dx/db) V)).
+    std::vector<scalar> divDxDbMult;
+    for (const Objective& o : objectives_) {
+        if (o.divDxDbMult.empty()) continue;
+        if (divDxDbMult.empty()) divDxDbMult.assign(static_cast<std::size_t>(nc), 0);
+        for (label c = 0; c < nc; ++c) divDxDbMult[c] += o.weight * o.divDxDbMult[c];
+    }
+    std::vector<Vec3> dVdbSens;
     const auto fiSensitivities = [&](const fv::volTensorField& gradDxDbMult, const std::vector<Tensor>& distanceFI,
                                      std::vector<Vec3>& flowSens, std::vector<Vec3>& distSens) {
         if (cellPoints.empty()) {
@@ -3885,6 +3964,7 @@ void AdjointOptimisationSolver::computeSensitivities() {
         }
         flowSens.assign(static_cast<std::size_t>(nCPs), Vec3{});
         distSens.assign(static_cast<std::size_t>(nCPs), Vec3{});
+        if (!divDxDbMult.empty()) dVdbSens.assign(static_cast<std::size_t>(nCPs), Vec3{});
         mem::synchronize();
         const Tensor* M = gradDxDbMult.internal().data();
         const fv::GradScheme gs = schemes_.grad("grad(dxdb)");
@@ -3924,9 +4004,9 @@ void AdjointOptimisationSolver::computeSensitivities() {
                     for (int k = 0; k < 9; ++k) r += A[k] * B[k];
                     return r;
                 };
-                Vec3 fl{}, di{};
+                Vec3 fl{}, di{}, dv{};
                 for (int dir = 0; dir < 3; ++dir) {
-                    scalar sf = 0, sd = 0;
+                    scalar sf = 0, sd = 0, sv = 0;
                     for (label c = 0; c < nc; ++c) {
                         Tensor G{};
                         G[0 * 3 + dir] = gc[c].x;
@@ -3934,15 +4014,20 @@ void AdjointOptimisationSolver::computeSensitivities() {
                         G[2 * 3 + dir] = gc[c].z;
                         sf += ddot(M[c], G) * m.V[c];
                         if (!distanceFI.empty()) sd += ddot(transpose(distanceFI[c]), G) * m.V[c];
+                        // div(dx/db e_dir) = d(dx/db)/dx_dir
+                        if (!divDxDbMult.empty()) sv += divDxDbMult[c] * (dir == 0 ? gc[c].x : dir == 1 ? gc[c].y : gc[c].z) * m.V[c];
                     }
                     (dir == 0 ? fl.x : dir == 1 ? fl.y : fl.z) = parallel::sum(sf);
                     (dir == 0 ? di.x : dir == 1 ? di.y : di.z) = parallel::sum(sd);
+                    (dir == 0 ? dv.x : dir == 1 ? dv.y : dv.z) = parallel::sum(sv);
                 }
                 flowSens[passed + cp] = fl;
                 distSens[passed + cp] = di;
+                if (!dVdbSens.empty()) dVdbSens[passed + cp] = dv;
             }
             box.boundMovement(flowSens.data() + passed);
             box.boundMovement(distSens.data() + passed);
+            if (!dVdbSens.empty()) box.boundMovement(dVdbSens.data() + passed);
             passed += box.nCPs();
         }
     };
@@ -3959,13 +4044,13 @@ void AdjointOptimisationSolver::computeSensitivities() {
         if (fi) names.insert(names.end(), {"dVdb", "distance", "options"});
         std::vector<Vec3> total(static_cast<std::size_t>(nCPs));
         for (label i = 0; i < nCPs; ++i)
-            total[i] = fi ? at(flow, i) + at(dSdb, i) + at(dndb, i) + Vec3{} + at(dist, i) + at(dxdb, i) + Vec3{}
+            total[i] = fi ? at(flow, i) + at(dSdb, i) + at(dndb, i) + at(dVdbSens, i) + at(dist, i) + at(dxdb, i) + Vec3{}
                           : at(flow, i) + at(dSdb, i) + at(dndb, i) + at(dxdb, i);
         const auto full = [&](const std::vector<Vec3>& v) {
             return v.empty() ? std::vector<Vec3>(static_cast<std::size_t>(nCPs), Vec3{}) : v;
         };
         cols = {total, full(flow), full(dSdb), full(dndb), full(dxdb)};
-        if (fi) cols.insert(cols.end(), {full({}), full(dist), full({})});
+        if (fi) cols.insert(cols.end(), {full(dVdbSens), full(dist), full({})});
         if (v2412Layout_) {
             // shapeDesignVariables::writeSensitivities (active design
             // variables, the flow term under dxdbVol for FI and dxdbSurf for
@@ -3991,7 +4076,8 @@ void AdjointOptimisationSolver::computeSensitivities() {
                     const scalar fl = g(at(flow, cp), k);
                     d << std::setw(widthDV) << var;
                     for (scalar v : {g(total[cp], k), fi ? fl : scalar(0), fi ? scalar(0) : fl, g(at(dSdb, cp), k),
-                                     g(at(dndb, cp), k), g(at(dxdb, cp), k), scalar(0), g(at(dist, cp), k), scalar(0),
+                                     g(at(dndb, cp), k), g(at(dxdb, cp), k), g(at(dVdbSens, cp), k), g(at(dist, cp), k),
+                                     scalar(0),
                                      scalar(0)})
                         d << " " << std::setw(width) << num(v);
                     d << " \n";

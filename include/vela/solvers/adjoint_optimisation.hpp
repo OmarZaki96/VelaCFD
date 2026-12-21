@@ -54,6 +54,15 @@ public:
         // Multipliers of d(Sf)/db and of dx/db taken directly (moment), one
         // per boundary face.
         std::vector<Vec3> dSdbMult, dxdbDirectMult;
+        // Volume-based objectives (v2412 uniformityCellZone): the cells of
+        // each zone and its statistics; the adjoint momentum source dJ/dv
+        // and the multiplier of div(dx/db) per cell (empty when unused).
+        std::vector<std::string> zoneNames;
+        std::vector<std::vector<label>> zoneCells;
+        std::vector<Vec3> zoneUMean;
+        std::vector<scalar> zoneUVar, zoneVol;
+        std::vector<Vec3> dJdvCell;
+        std::vector<scalar> divDxDbMult;
     };
 
     // Building blocks of the adjoint boundary conditions (public: they are
