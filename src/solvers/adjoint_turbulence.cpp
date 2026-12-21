@@ -203,6 +203,7 @@ void AdjointOptimisationSolver::saReadFields() {
     nuaData_ = case_.readField(!fieldSuffix_.empty() && case_.hasField(nuaName, startTimeName_) ? nuaName : "nuaTilda",
                                startTimeName_);
     nuaData_.name = nuaName;
+    tagAdjointSolverName(nuaData_);
     io::FieldData conv = nuaData_;
     for (auto& pd : conv.patches)
         if (pd.type == "adjointInletNuaTilda" || pd.type == "adjointOutletNuaTilda" ||

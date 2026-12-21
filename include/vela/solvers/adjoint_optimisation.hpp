@@ -320,7 +320,8 @@ private:
     // point of all boxes).
     std::vector<Vec3> controlPointMovement(const std::vector<scalar>& correction) const;
     void moveMesh(const std::vector<Vec3>& cpMovement);
-    void writeControlPoints(const adjoint::VolBSplinesBox& box, const std::string& timeName) const;
+    void writeControlPoints(const adjoint::VolBSplinesBox& box, const std::string& timeName,
+                            bool initial = false) const;
     // Primal field averaging (solutionControls/averaging, v1912
     // incompressibleVars/RASModelVariables mean fields): running means of
     // U, p, phi and the turbulence fields, used by the objective
@@ -357,6 +358,12 @@ private:
     void writeObjectiveFile(double t) const;
     void writeObjectiveFileV2412(double t) const;
     void writeUniformV2412() const;
+    void writeShapeUniformV2412() const;
+    bool meshMoved_ = false;
+    void writeCpuCostRow(label lineSearchIters, bool header);
+    void tagAdjointSolverName(io::FieldData& fd) const;
+    label cpuCostPrimalTotal_ = 0, cpuCostAdjointTotal_ = 0;
+    scalar cpuCostLast_ = 0;
     void writeInstantSeparatorV2412(label primal) const;
     std::vector<label> primalAverageIter_;
     std::vector<std::vector<scalar>> v2412Derivatives_;  // per adjoint solver (sensitivitySurfacePoints)

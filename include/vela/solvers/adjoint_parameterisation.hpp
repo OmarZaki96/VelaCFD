@@ -80,7 +80,9 @@ public:
     scalar cpDerivative(const Vec3& u, label cp) const;
 
     // CSV of the control points (optimisation/controlPoints/<file>.csv).
-    std::string cpsCsv(const NumberFormat& num) const;
+    // activeFlags false writes 0 in the active columns (v2412 writes the
+    // csv before it determines the active design variables).
+    std::string cpsCsv(const NumberFormat& num, bool activeFlags = true) const;
 
 private:
     label cpId(label i, label j, label k) const { return k * bu_.nCPs() * bv_.nCPs() + j * bu_.nCPs() + i; }
@@ -100,7 +102,8 @@ private:
 // Writes a box's control points as optimisation/controlPoints/<box>cpsBsplines
 // <time>.csv and constant/controlPoints/<box>cpsBsplines<time> (master only).
 void writeControlPoints(const std::string& caseDir, const VolBSplinesBox& box, const std::string& timeName,
-                        const NumberFormat& num, const io::WriteOptions& o);
+                        const NumberFormat& num, const io::WriteOptions& o,
+                        bool initial = false);
 
 // Writes a point field (pointScalarField with nComponents 1, else
 // pointVectorField) as the adjoint library does: the values in the internal
