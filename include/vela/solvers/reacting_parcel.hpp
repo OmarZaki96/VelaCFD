@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "vela/functionObjects/function_object.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/lagrangian/point_interpolation.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
@@ -133,6 +134,9 @@ private:
     // Surface film (constant/surfaceFilmProperties), null without one.
     std::unique_ptr<SurfaceFilm> film_;
     bool filmAttached_ = false;
+    std::unique_ptr<functionObjects::RegionHost> filmHost_;
+    functionObjects::Host* regionFunctionObjectHost(functionObjects::Host& primary,
+                                                    const std::string& region) override;
 };
 
 // sprayFoam (OpenFOAM v1912): transient compressible reacting flow

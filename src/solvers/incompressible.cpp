@@ -310,6 +310,9 @@ public:
         return v;
     }
     bool postProcessing() const override { return s().postProcessing_; }
+    functionObjects::Host* regionHost(const std::string& region) override {
+        return s().regionFunctionObjectHost(*this, region);
+    }
     void setDeltaTFunction(std::function<double(double)> f) override { s().time_->setDeltaTFunction(std::move(f)); }
     bool setDeltaT(double dt) override {
         s().time_->setDeltaT(dt, true);
