@@ -65,6 +65,15 @@ public:
         std::vector<scalar> divDxDbMult;
         std::vector<scalar> dJdTMvar1Cell;  // source of the first adjoint turbulence equation
         std::vector<Tensor> gradDxDbMultCell;  // added to the flow term (powerDissipation)
+        // v2412 normalisation: J and every derivative divided by normFactor
+        // (the first JCycle/weight unless given).
+        bool normalise = false, hasNormFactor = false;
+        scalar normFactor = 1;
+        // flowRatePartition: inlet patches, target fractions, the outlet
+        // fractions (patchValues) and their differences to the targets.
+        std::vector<label> inletPatches;
+        std::vector<scalar> targetFractions, flowRateDiff;
+        scalar inletFlowRate = 0;
     };
 
     // Building blocks of the adjoint boundary conditions (public: they are
@@ -359,10 +368,14 @@ private:
     // named <name>Mean, and scheme names (div(-phiMean,Ua), grad(UMean))
     // follow the field names.
     std::string primalName(const std::string& n) const { return mean_.swapped ? n + "Mean" : n; }
-    scalar JCycle(const Objective& o) const { return mean_.average ? o.JMean : o.J; }
+    scalar JCycle(const Objective& o) const {
+        const scalar j = mean_.average ? o.JMean : o.J;
+        return o.hasNormFactor ? j / o.normFactor : j;
+    }
     void readAdjointFields();
     bool criteriaSatisfied(const io::Dictionary* rc) const;
     void computeObjectives(bool updateDerivatives);
+    void normaliseObjectives();
     scalar partialVolumePatchSum(label patchi) const;
     void allAdjointObjectives(double t);
     void forceObjective(Objective& o, const std::vector<Tensor>& devReff, bool updateDerivatives);

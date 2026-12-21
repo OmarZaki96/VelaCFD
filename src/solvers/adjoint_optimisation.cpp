@@ -732,7 +732,12 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                 obj.name = n;
                 obj.type = o.get<std::string>("type");
                 obj.weight = o.get<scalar>("weight");
-                if (o.getOrDefault<bool>("normalize", false)) io::refuse("normalize", "normalised objectives");
+                obj.normalise = o.getOrDefault<bool>("normalize", false) || o.getOrDefault<bool>("normalise", false);
+                if (obj.normalise && !v2412Layout_) io::refuse("normalize", "normalised objectives");
+                if (obj.normalise && o.findEntry("normFactor")) {
+                    obj.normFactor = o.get<scalar>("normFactor");
+                    obj.hasNormFactor = true;
+                }
                 if (o.findEntry("integrationStartTime") || o.findEntry("integrationEndTime"))
                     io::refuse("integrationStartTime", "time-integrated objectives");
                 log_ << "Creating objective function : " << n << " of type " << obj.type << "\n";
@@ -784,6 +789,46 @@ void AdjointOptimisationSolver::readOptimisationDict() {
                         obj.initVol = 0;
                         for (label pi : obj.patches) obj.initVol -= scalar(1.0 / 3.0) * partialVolumePatchSum(pi);
                     }
+                } else if ((obj.type == "flowRate" || obj.type == "uniformityPatch") && v2412Layout_) {
+                    // objectiveFlowRate / objectiveUniformityPatch: patches in
+                    // patch order (patchSet sortedToc).
+                    if (o.findEntry("patches")) {
+                        obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), obj.type);
+                        std::sort(obj.patches.begin(), obj.patches.end());
+                    } else if (obj.type == "uniformityPatch") {
+                        log_ << "\n--> FOAM Warning : No patches provided to uniformityPatch. Choosing them according "
+                                "to the patch mass flows\n\n";
+                        const std::vector<scalar> phiH = phi_->values().toHost();
+                        const auto& ps = ctx_->patches();
+                        for (label pi = 0; pi < static_cast<label>(ps.size()); ++pi) {
+                            if (ctx_->coupledPatch(pi)) continue;
+                            scalar mass = 0;
+                            for (label i = 0; i < ps[pi].size; ++i) mass += phiH[ps[pi].start + i];
+                            if (parallel::sum(mass) > scalar(1e-15)) obj.patches.push_back(pi);
+                        }
+                    } else {
+                        o.get<std::vector<std::string>>("patches");  // the missing-entry error
+                    }
+                    if (obj.patches.empty())
+                        throw std::runtime_error("No valid patch name on which to minimize " + obj.type);
+                    obj.zoneUMean.assign(obj.patches.size(), Vec3{});
+                    obj.zoneUVar.assign(obj.patches.size(), 0);
+                    obj.patchValues.assign(obj.patches.size(), 0);
+                } else if (obj.type == "flowRatePartition" && v2412Layout_) {
+                    obj.inletPatches =
+                        selectPatches(*ctx_, o.get<std::vector<std::string>>("inletPatches"), obj.type);
+                    std::sort(obj.inletPatches.begin(), obj.inletPatches.end());
+                    obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("outletPatches"), obj.type);
+                    std::sort(obj.patches.begin(), obj.patches.end());
+                    const char* key = o.findEntry("targetFractions") ? "targetFractions" : "targetPercentages";
+                    if (o.findEntry(key))
+                        obj.targetFractions = o.get<std::vector<scalar>>(key);
+                    else
+                        obj.targetFractions.assign(obj.patches.size(), scalar(1.) / static_cast<scalar>(obj.patches.size()));
+                    if (obj.targetFractions.size() != obj.patches.size())
+                        throw std::runtime_error("Inconsistent sizes for targetFractions and outletPatches");
+                    obj.patchValues.assign(obj.patches.size(), 0);
+                    obj.flowRateDiff.assign(obj.patches.size(), 0);
                 } else if ((obj.type == "uniformityCellZone" || obj.type == "nutSqr" || obj.type == "powerDissipation") &&
                            v2412Layout_) {
                     // objectiveUniformityCellZone: half the volume-weighted
@@ -1811,6 +1856,92 @@ void AdjointOptimisationSolver::computeObjectives(bool updateDerivatives) {
                 }
             continue;
         }
+        if (o.type == "flowRate" || o.type == "flowRatePartition") {
+            // Sum of phi over each patch (gSum).
+            const scalar* phiv = phi_->values().data();
+            const auto patchFlow = [&](label pi) {
+                const auto& pt = ctx.patches()[pi];
+                scalar s = 0;
+                for (label i = 0; i < pt.size; ++i) s += phiv[pt.start + i];
+                return parallel::sum(s);
+            };
+            o.J = 0;
+            if (o.type == "flowRate") {
+                for (std::size_t k = 0; k < o.patches.size(); ++k) {
+                    o.patchValues[k] = patchFlow(o.patches[k]);
+                    o.J += o.patchValues[k];
+                }
+            } else {
+                o.inletFlowRate = 0;
+                for (label pi : o.inletPatches) o.inletFlowRate += patchFlow(pi);
+                for (std::size_t k = 0; k < o.patches.size(); ++k) {
+                    o.patchValues[k] = -patchFlow(o.patches[k]) / o.inletFlowRate;
+                    o.flowRateDiff[k] = o.targetFractions[k] - o.patchValues[k];
+                    o.J += scalar(0.5) * o.flowRateDiff[k] * o.flowRateDiff[k];
+                }
+            }
+            if (!updateDerivatives) continue;
+            o.dJdp.assign(nb, Vec3{});
+            o.dJdv.assign(nb, Vec3{});
+            o.dJdvt.assign(nb, Vec3{});
+            o.dJdvn.assign(nb, 0);
+            for (std::size_t k = 0; k < o.patches.size(); ++k) {
+                const auto& pt = ctx.patches()[o.patches[k]];
+                const scalar mult = o.type == "flowRate" ? scalar(1) : o.flowRateDiff[k] / o.inletFlowRate;
+                for (label i = 0; i < pt.size; ++i) {
+                    const label f = pt.start + i, b = f - m.nInternalFaces;
+                    o.dJdv[b] = unitNormal(m, f) * mult;
+                    o.dJdvn[b] = mult;
+                }
+            }
+            continue;
+        }
+        if (o.type == "uniformityPatch") {
+            o.J = 0;
+            for (std::size_t k = 0; k < o.patches.size(); ++k) {
+                const auto& pt = ctx.patches()[o.patches[k]];
+                scalar sumMagSf = 0, uvs[3] = {0, 0, 0};
+                for (label i = 0; i < pt.size; ++i) {
+                    const label f = pt.start + i;
+                    const scalar a = mag(m.Sf[f]);
+                    const Vec3 u = Ub[f - m.nInternalFaces] * a;
+                    sumMagSf += a;
+                    uvs[0] += u.x;
+                    uvs[1] += u.y;
+                    uvs[2] += u.z;
+                }
+                sumMagSf = parallel::sum(sumMagSf);
+                parallel::sum(uvs, 3);
+                const Vec3 mean = Vec3{uvs[0], uvs[1], uvs[2]} / sumMagSf;
+                scalar var = 0;
+                for (label i = 0; i < pt.size; ++i) {
+                    const label f = pt.start + i;
+                    var += magSqr(Ub[f - m.nInternalFaces] - mean) * mag(m.Sf[f]);
+                }
+                o.zoneUMean[k] = mean;
+                o.zoneUVar[k] = parallel::sum(var) / sumMagSf;
+                o.patchValues[k] = sumMagSf;
+                o.J += scalar(0.5) * o.zoneUVar[k];
+            }
+            if (!updateDerivatives) continue;
+            o.dJdp.assign(nb, Vec3{});
+            o.dJdv.assign(nb, Vec3{});
+            o.dJdvt.assign(nb, Vec3{});
+            o.dJdvn.assign(nb, 0);
+            for (std::size_t k = 0; k < o.patches.size(); ++k) {
+                const auto& pt = ctx.patches()[o.patches[k]];
+                const scalar sumMagSf = o.patchValues[k];
+                for (label i = 0; i < pt.size; ++i) {
+                    const label f = pt.start + i, b = f - m.nInternalFaces;
+                    const Vec3 nf = unitNormal(m, f);
+                    const Vec3 d = Ub[b] - o.zoneUMean[k];
+                    o.dJdv[b] = d / sumMagSf;
+                    o.dJdvn[b] = dot(d, nf) / sumMagSf;
+                    o.dJdvt[b] = (d - dot(d, nf) * nf) / sumMagSf;
+                }
+            }
+            continue;
+        }
         // PtLosses.
         o.J = 0;
         o.patchValues.assign(o.patches.size(), 0);
@@ -1844,6 +1975,26 @@ void AdjointOptimisationSolver::computeObjectives(bool updateDerivatives) {
                 o.dJdvt[b] = -Un * (U - Un * nf);
             }
         }
+    }
+    if (updateDerivatives) normaliseObjectives();
+}
+
+// v2412 objectiveManager::updateNormalizationFactor (the first update sets
+// normFactor = JCycle/weight) and objective::doNormalization (every
+// derivative divided by it).
+void AdjointOptimisationSolver::normaliseObjectives() {
+    for (Objective& o : objectives_) {
+        if (!o.normalise) continue;
+        if (!o.hasNormFactor) {
+            o.normFactor = mean_.average ? o.JMean : o.J;
+            o.hasNormFactor = true;
+        }
+        const scalar r = scalar(1.) / o.normFactor;
+        for (auto* v : {&o.dJdp, &o.dJdv, &o.dJdvt, &o.dSdbMult, &o.dxdbDirectMult, &o.dJdvCell})
+            for (Vec3& x : *v) x = x * r;
+        for (auto* v : {&o.dJdvn, &o.divDxDbMult, &o.dJdTMvar1Cell})
+            for (scalar& x : *v) x *= r;
+        for (Tensor& x : o.gradDxDbMultCell) x = x * r;
     }
 }
 
@@ -2002,13 +2153,27 @@ void AdjointOptimisationSolver::writeInstantSeparatorV2412(label primal) const {
 
 void AdjointOptimisationSolver::writeObjectiveFileV2412(double t) const {
     const int prec = logPrecision();
-    const int width = prec + 5;
+    const int width0 = prec + 5;
     for (const Objective& o : objectives_) {
         const std::string path = objectiveDir_ + "/" + o.name + adjointName_;
         std::ofstream f(path, objectiveFileStarted_ ? std::ios::app : std::ios::trunc);
         f.setf(std::ios_base::left);
         const bool losses = o.type == "PtLosses";
+        const bool partition = o.type == "flowRatePartition";
+        int width = width0;
+        if (partition)
+            for (label p : o.patches)
+                width = std::max(width, static_cast<int>(ctx_->patches()[p].name.size() + 5));
         if (!objectiveFileStarted_) {
+            if (o.normalise)
+                f << std::setw(width) << "#normFactor " << " " << std::setw(width) << fmtG(o.normFactor, prec) << "\n";
+            if (partition) {  // objectiveFlowRatePartition::addHeaderInfo
+                f << std::setw(width) << "#inletFlowRate" << " " << std::setw(width) << fmtG(-o.inletFlowRate, prec)
+                  << "\n";
+                for (std::size_t k = 0; k < o.patches.size(); ++k)
+                    f << std::setw(width) << "#" + ctx_->patches()[o.patches[k]].name + "Tar" << " "
+                      << std::setw(width) << fmtG(o.targetFractions[k], prec) << "\n";
+            }
             if (o.type == "partialVolume")
                 f << std::setw(4) << "#" << " " << std::setw(width) << "VInit" << " " << std::setw(width)
                   << fmtG(o.initVol, prec) << "\n";
@@ -2018,15 +2183,27 @@ void AdjointOptimisationSolver::writeObjectiveFileV2412(double t) const {
             if (o.type == "uniformityCellZone")
                 for (const std::string& z : o.zoneNames)
                     for (const char* c : {"-UMean", "-UVar", "-UStd", "-Vol"}) f << std::setw(width) << z + c << " ";
+            for (label p : o.patches) {
+                const std::string& pn = ctx_->patches()[p].name;
+                if (o.type == "flowRate") f << std::setw(width) << pn + "FlowRate" << " ";
+                if (partition) f << std::setw(width) << pn + "Ratio" << " ";
+                if (o.type == "uniformityPatch")
+                    for (const char* c : {"-UMean", "-UVar", "-UStd"}) f << std::setw(width) << pn + c << " ";
+            }
             f << "\n";
         }
-        const scalar jCycle = o.weight * (mean_.average ? o.JMean : o.J);
+        const scalar jCycle = o.weight * JCycle(o);
         f << std::setw(4) << fmtG(t, prec) << " " << std::setw(width) << fmtG(o.J, prec) << " " << std::setw(width)
           << fmtG(jCycle, prec) << " ";
         if (losses)
             for (scalar v : o.patchValues) f << std::setw(width) << fmtG(v, prec) << " ";
         for (std::size_t z = 0; z < (o.type == "uniformityCellZone" ? o.zoneNames.size() : 0); ++z)
             for (scalar v : {mag(o.zoneUMean[z]), o.zoneUVar[z], std::sqrt(o.zoneUVar[z]), o.zoneVol[z]})
+                f << std::setw(width) << fmtG(v, prec) << " ";
+        if (o.type == "flowRate" || partition)
+            for (scalar v : o.patchValues) f << std::setw(width) << fmtG(v, prec) << " ";
+        for (std::size_t k = 0; k < (o.type == "uniformityPatch" ? o.patches.size() : 0); ++k)
+            for (scalar v : {mag(o.zoneUMean[k]), o.zoneUVar[k], std::sqrt(o.zoneUVar[k])})
                 f << std::setw(width) << fmtG(v, prec) << " ";
         f << "\n";
     }
@@ -2447,7 +2624,9 @@ void AdjointOptimisationSolver::writeUniformV2412() const {
             const std::string name = sname + "_" + obj.name;
             std::string b;
             if (obj.type == "partialVolume") b += entry("initialVolume") + num(obj.initVol) + ";\n";
-            b += entry("JMean") + num(obj.JMean) + ";\n" + entry("weight") + num(obj.weight) + ";\n";
+            b += entry("JMean") + num(obj.JMean) + ";\n";
+            if (obj.hasNormFactor) b += entry("normFactor") + num(obj.normFactor) + ";\n";
+            b += entry("weight") + num(obj.weight) + ";\n";
             io::writeFileContents(
                 odir + "/" + name,
                 io::fileHeader(obj.type, tn + "/uniform/objectives/" + sname, name, o) + b + io::fileFooter(),
@@ -2513,12 +2692,17 @@ void AdjointOptimisationSolver::writeShapeUniformV2412() const {
         um += entry("derivativesOld") + scalarList(orZero(derivativesOld_)) + ";\n";
         um += entry("correctionOld") + scalarList(orZero(correctionOld_)) + ";\n";
     }
+    if (updateMethod_ == "conjugateGradient") {  // conjugateGradient::writeData
+        um += entry("dxOld") + scalarList(dxOld_) + ";\n";
+        um += entry("sOld") + scalarList(sOld_) + ";\n";
+    }
     if (etaSet_) {
         um += entry("eta");
         io::appendScalar(um, eta_, o.precision);
         um += ";\n";
     }
-    const label counter = quasiNewton || updateMethod_ == "LBFGS" ? bfgsCounter_ : 0;
+    const label counter =
+        quasiNewton || updateMethod_ == "LBFGS" || updateMethod_ == "conjugateGradient" ? bfgsCounter_ : 0;
     um += entry("counter") + std::to_string(counter) + ";\n" + entry("correction") + scalarList(correction) + ";\n";
     if (updateMethod_ == "SQP") {  // SQPBase::addToFile
         label nConstraints = 0;

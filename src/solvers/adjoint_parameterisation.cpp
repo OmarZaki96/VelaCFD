@@ -247,15 +247,18 @@ scalar VolBSplinesBox::cpDerivative(const Vec3& u, label cp) const {
 }
 
 namespace {
-// NURBS3DVolume::bound: clips to [0, 1]; true when clipped.
+// NURBS3DVolume::bound: values below 0 become 1e-7 and values above 1
+// become 0.999999 (not 0 and 1: a point on the box's face keeps being
+// clipped, so it is dropped after nMaxBoundIterations); true when clipped.
 bool boundParametric(Vec3& v) {
+    constexpr scalar lo = scalar(1e-7), hi = scalar(0.999999);
     bool b = false;
-    if (v.x < 0) v.x = 0, b = true;
-    if (v.y < 0) v.y = 0, b = true;
-    if (v.z < 0) v.z = 0, b = true;
-    if (v.x > 1) v.x = 1, b = true;
-    if (v.y > 1) v.y = 1, b = true;
-    if (v.z > 1) v.z = 1, b = true;
+    if (v.x < 0) v.x = lo, b = true;
+    if (v.y < 0) v.y = lo, b = true;
+    if (v.z < 0) v.z = lo, b = true;
+    if (v.x > 1) v.x = hi, b = true;
+    if (v.y > 1) v.y = hi, b = true;
+    if (v.z > 1) v.z = hi, b = true;
     return b;
 }
 }  // namespace
