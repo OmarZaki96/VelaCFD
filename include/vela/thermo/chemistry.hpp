@@ -146,6 +146,15 @@ struct ChemistrySettings {
     bool reductionLog = false;
     scalar reductionTol = scalar(1e-4);
     std::vector<std::string> initialSet;
+    // tabulation ISAT (clean-room, Pope 1997 / Contino et al. 2011)
+    bool tabulation = false;
+    double isatTolerance = 1e-4;
+    double scaleOther = 1, scaleT = 2500, scaleP = 1e15, scaleDeltaT = 1;
+    std::vector<std::pair<std::string, double>> scaleSpecies;
+    long maxNLeafs = 5000, chPMaxLifeTime = 100, checkEntireTreeInterval = 1, minBalanceThreshold = 30;
+    int maxGrowth = 10, maxNumNewDim = 0;
+    double maxDepthFactor = 2;
+    bool growPoints = true;
 };
 
 // Reads constant/chemistryProperties and combustionProperties; refuses
@@ -153,7 +162,9 @@ struct ChemistrySettings {
 // combustion model is none or inactive. With a phase name the files are
 // combustionProperties.<phase> and chemistryProperties.<phase> (the
 // reactingEulerFoam phase models).
-ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion = true, const std::string& phase = "");
+// TDAC is refused unless allowTdac (the solvers that skip inactive species).
+ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion = true, const std::string& phase = "",
+                                        bool allowTdac = false);
 // constant/chemistryProperties alone (chemFoam: no combustion model), into s.
 ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s, const std::string& phase = "");
 
@@ -161,6 +172,10 @@ ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s
 // against the species and their thermo; refuses unsupported reaction types.
 Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<std::string>& species,
                         const std::vector<ThermoProperties>& thermo);
+
+namespace isat {
+class Table;
+}
 
 // One term of a gathered sum (the warp-per-cell chemistry): + or - s times
 // entry idx of a buffer.
@@ -173,6 +188,12 @@ struct ChemGatherItem {
 class Chemistry {
 public:
     Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const ChemistrySettings& settings);
+    ~Chemistry();
+    Chemistry(const Chemistry&) = delete;
+    Chemistry& operator=(const Chemistry&) = delete;
+    // TDAC tabulation: the time step is a composition variable when it may
+    // change (v1912: adjustTimeStep or local time stepping).
+    void setVariableTimeStep(bool v) { variableTimeStep_ = v; }
 
     // Integrates the chemistry over deltaT in every cell (OpenFOAM
     // StandardChemistryModel::solve): rho = psi p, T, p and Y from the
@@ -222,6 +243,11 @@ public:
     // without reduction). v1912 also counts the species read from a field
     // file as active, and writes and solves only active species.
     bool reducedActive(label i) const { return active_.empty() || active_[static_cast<std::size_t>(i)]; }
+    // v1912 TDAC with reduction: a specie read from its own field file
+    // starts active (the others start inactive and unwritten).
+    void setActive(label i) {
+        if (!active_.empty()) active_[static_cast<std::size_t>(i)] = 1;
+    }
     // TDAC's TabulationResults field (written at every write time): 0 at
     // the start, then per cell 0 (added to the table), 1 (grown) or 2
     // (retrieved, and every cell without tabulation).
@@ -269,6 +295,8 @@ private:
     std::vector<char> active_;
     std::vector<scalar> tabulationResults_;
     label timeSteps_ = 0;
+    std::unique_ptr<isat::Table> table_;
+    bool variableTimeStep_ = false;
 };
 
 }  // namespace vela::thermo

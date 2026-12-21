@@ -4,6 +4,7 @@
 
 // Discretisation schemes, parsed from OpenFOAM fvSchemes entry strings.
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -35,12 +36,23 @@ enum class Interp {
     MUSCL,
     Minmod,
     vanAlbada,
-    cubic,  // linear weights + the explicit cubic correction
+    SuperBee,
+    UMIST,
+    QUICK,     // limiter reproducing the quadratic-upwind face value, in [0, 2]
+    SFCD,      // self-filtered central differencing (NVD)
+    midPoint,  // weight 0.5 on internal (and coupled) faces
+    cubic,     // linear weights + the explicit cubic correction
     // interfaceCompression (scalars): the quartic compression limiter of
     // the cell values, max(0, min(1, 1 - max((1 - 4 P(1-P))^2, (1 - 4 N(1-N))^2))),
     // blending linear and upwind (OpenFOAM v1912's PhiScheme).
     interfaceCompression,
+    // DEShybrid <scheme1> <scheme2> <delta> CDES U0 L0 sigmaMin sigmaMax
+    // OmegaLim (Travin et al. 2000): (1 - sigma) scheme1 + sigma scheme2 per
+    // face, sigma from the velocity gradient, nuEff and the named LES delta.
+    DEShybrid,
 };
+
+struct DesHybridScheme;
 
 struct InterpScheme {
     Interp kind = Interp::linear;
@@ -52,12 +64,25 @@ struct InterpScheme {
     // upwind on faces whose upwind/downwind values leave [0, 1].
     bool bounded01 = false;
     std::string gradName;  // linearUpwind/LUST gradient name, e.g. grad(U)
+    std::shared_ptr<const DesHybridScheme> des;  // DEShybrid: its schemes and coefficients
     bool isTVD() const {
         return kind == Interp::limitedLinear || kind == Interp::vanLeer || kind == Interp::MUSCL ||
-               kind == Interp::Minmod || kind == Interp::vanAlbada;
+               kind == Interp::Minmod || kind == Interp::vanAlbada || kind == Interp::SuperBee ||
+               kind == Interp::UMIST || kind == Interp::QUICK || kind == Interp::SFCD;
     }
-    bool needsGrad() const { return kind == Interp::linearUpwind || kind == Interp::LUST || isTVD(); }
+    bool needsGrad() const;
 };
+
+struct DesHybridScheme {
+    InterpScheme scheme1, scheme2;
+    std::string deltaName;  // registered LES delta ("delta", "hmax")
+    scalar CDES = 0.65, U0 = 1, L0 = 1, sigmaMin = 0, sigmaMax = 1, OmegaLim = 1e-3;
+};
+
+inline bool InterpScheme::needsGrad() const {
+    if (kind == Interp::DEShybrid) return des && (des->scheme1.needsGrad() || des->scheme2.needsGrad());
+    return kind == Interp::linearUpwind || kind == Interp::LUST || isTVD();
+}
 
 // ---------------------------------------------------------------- div
 struct DivScheme {

@@ -139,6 +139,9 @@ public:
     // LES region and 0 elsewhere, as OpenFOAM's LESRegion(); false for
     // other models.
     virtual bool lesRegion(scalar* /*out*/) const { return false; }
+    // An LES delta (cell values) by OpenFOAM field name ("delta", and
+    // "hmax" of IDDESDelta), or null (read by the DEShybrid scheme).
+    virtual const Array<scalar>* lesDeltaField(const std::string& /*name*/) const { return nullptr; }
     // A model field by name (nut, k, epsilon, omega, nuEff), or null.
     virtual const fv::volScalarField* findField(const std::string& name) const {
         if (name == "nu" && nuField_) return nuField_.get();

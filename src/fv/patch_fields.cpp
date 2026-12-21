@@ -643,6 +643,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "extrapolatedCalculated",
             "noSlip",
             "MRFnoSlip (OpenFOAM Foundation)",
+            "filmContactAngle (OpenFOAM Foundation isothermalFilm)",
+            "alphaOne (OpenFOAM Foundation isothermalFilm)",
             "movingWallVelocity",
             "movingWallSlipVelocity (OpenFOAM Foundation)",
             "rotatingWallVelocity",
@@ -744,6 +746,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "codedMixed",
             "freestream",
             "freestreamVelocity",
+            "MRFFreestreamVelocity (OpenFOAM Foundation)",
             "freestreamPressure",
             "prghPressure",
             "prghTotalPressure",
@@ -1006,6 +1009,15 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if (t == "zeroGradient" || t == "kqRWallFunction") {
         return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
     }
+    // OpenFOAM 13 film conditions: filmContactAngle (delta) is zero gradient,
+    // its contactAngle dictionary is read by the isothermalFilm solver;
+    // alphaOne (the film's alpha on its wall and surface) is 1.
+    if (io::foundationDialect() && t == "filmContactAngle" && std::is_same_v<T, scalar>)
+        return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec, t);
+    if (io::foundationDialect() && t == "alphaOne" && std::is_same_v<T, scalar>) {
+        spec.value = {FieldTraits<T>::uniform(1)};
+        return std::make_unique<M>(ctx, patchi, K::fixedValue, spec, t);
+    }
     // OpenFOAM 13's internal patch (faces inside the mesh, usually none).
     if (t == "internal" && p.type == "internal") return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec, t);
     // fixedInternalValue: zero gradient; the turbulence models that
@@ -1263,6 +1275,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "prghTotalPressure") return std::make_unique<PrghPressurePatchField>(ctx, patchi, spec, true);
         if (t == "prghEntrainmentPressure")
             return std::make_unique<PrghPressurePatchField>(ctx, patchi, spec, false, true);
+        if (t == "entrainmentPressure") return std::make_unique<EntrainmentPressurePatchField>(ctx, patchi, spec);
         if (t == "totalTemperature") return std::make_unique<TotalTemperaturePatchField>(ctx, patchi, spec);
         if (t == "inletOutletTotalTemperature")
             return std::make_unique<InletOutletTotalTemperaturePatchField>(ctx, patchi, spec);
@@ -1310,7 +1323,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     } else {
         if (t == "totalPressure" || t == "fanPressure" || t == "outletMachNumberPressure" ||
             t == "phaseHydrostaticPressure" || t == "uniformTotalPressure" || t == "freestreamPressure" ||
-            t == "prghPressure" || t == "prghTotalPressure" || t == "prghEntrainmentPressure" ||
+            t == "prghPressure" || t == "prghTotalPressure" || t == "prghEntrainmentPressure" || t == "entrainmentPressure" ||
             t == "prghTotalHydrostaticPressure" ||
             t == "totalTemperature" || t == "inletOutletTotalTemperature" || t == "uniformDensityHydrostaticPressure" ||
             t == "syringePressure" || t == "waveSurfacePressure" || t == "waveAlpha" || t == "smoluchowskiJumpT" ||
@@ -1363,6 +1376,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "turbulentDigitalFilterInlet")
             return std::make_unique<TurbulentDigitalFilterInletPatchField>(ctx, patchi, spec);
         if (t == "freestreamVelocity") return std::make_unique<FreestreamVelocityPatchField>(ctx, patchi, spec);
+        if (t == "MRFFreestreamVelocity" && io::foundationDialect())
+            return std::make_unique<MrfFreestreamVelocityPatchField>(ctx, patchi, spec);
         if (t == "fluxCorrectedVelocity") return std::make_unique<FluxCorrectedVelocityPatchField>(ctx, patchi, spec);
         if (t == "partialSlip") return std::make_unique<PartialSlipPatchField>(ctx, patchi, spec);
         if (t == "pressureInletOutletParSlipVelocity")

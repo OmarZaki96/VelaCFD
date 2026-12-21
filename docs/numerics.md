@@ -42,13 +42,21 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   component; the correction is zero on boundary faces, and meshes with
   cyclic or processor patches are refused.
 - **divSchemes**: `Gauss` with `upwind`, `linear`, `linearUpwind grad(...)`,
-  `LUST grad(...)`, `cubic` (scalar and vector fields), `limitedLinear <k>`, `vanLeer`, `vanAlbada`, `MUSCL`, `Minmod`, the `V`
-  variants (`limitedLinearV`, `linearUpwindV`), the `01` variants (treated as
+  `LUST grad(...)`, `cubic` (scalar and vector fields), `midPoint`, `limitedLinear <k>`, `vanLeer`, `vanAlbada`, `MUSCL`, `Minmod`,
+  `SuperBee`, `UMIST`, `QUICK`, `SFCD`, the `V`
+  variants (`limitedLinearV`, `linearUpwindV`, `QUICKV`, ...), the `01` variants (treated as
   their parent), and the `bounded` prefix. TVD limiters use OpenFOAM's
   `NVDTVD` / `NVDVTVDV` gradient ratio; for vectors without the `V` suffix the
   limiter is computed on `magSqr(U)`, as OpenFOAM does. `linearUpwindV`
   limits the explicit correction so the face value stays inside the range
   set by the upwind cell in the direction of the cell difference.
+  `DEShybrid <scheme1> <scheme2> <delta> CDES U0 L0 sigmaMin sigmaMax
+  OmegaLim` (OpenFOAM v1912, Travin et al. 2000) blends the weights and
+  corrections of two of these schemes face by face, (1 - sigma) scheme1 +
+  sigma scheme2, with sigma from the velocity gradient, nuEff and the
+  turbulence model's LES delta field (`delta`, or `hmax` of IDDESDelta),
+  recomputed at every use and linearly interpolated to the faces. It needs
+  an incompressible solver with a turbulence model.
 - **laplacianSchemes**: `Gauss linear corrected | uncorrected | orthogonal |
   limited [corrected] <c>`. The non-orthogonal correction is explicit and
   stored as `faceFluxCorrection`, so `fvMatrix::flux()` includes it.
@@ -471,6 +479,23 @@ x component of the boundary's diagonal coefficients for every component
 (different from a segregated solve on walls such as `slip`), and empty
 directions are solved too. Other coupled solvers (`PBiCICG`, smoothers),
 scalar fields, and meshes with cyclic or processor patches are refused.
+
+### Cached gradients (`cache`)
+
+fvSolution's `cache { grad(U); }` (OpenFOAM `solution::cache`) is honoured
+for gradients in the single-region solvers: `fvc::grad` of a listed field
+stores its result and returns it again while the field keeps the event
+number it was computed at, as v1912's `gradScheme::grad` does. A field's
+event number changes when it is set or its boundary evaluated
+(`correctBoundaryConditions`, `setInternal`), but not in the coefficient
+update of matrix assembly, which v1912's `fvMatrix` constructor makes with
+the event number kept. This matters where a condition changes its values in
+that update: `pressureInletOutletVelocity` evaluates there, so in the
+DTCHull tutorial the momentum equation's `grad(U)` is the one the turbulence
+model cached in `validate()`, with the atmosphere's file values. Moving
+meshes always recompute (v1912 deletes the cached field while the mesh
+changes); `active false` turns caching off. Multi-region solvers still
+recompute every gradient.
 
 ## GPU-motivated differences from OpenFOAM
 

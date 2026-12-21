@@ -651,7 +651,8 @@ void CompressibleSolver::snapshotExtraData(std::vector<io::FieldData>& data) con
     data.push_back(toFieldData(*K_, dimensions(0, 2, -2)));
     if (dpdt_) data.push_back(toFieldData(*dpdt_, dimensions(1, -1, -3)));
     if (alphat_) data.push_back(toFieldData(*alphat_, alphatData_));
-    for (label i = 0; i < thermo_->nSpecies(); ++i) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
+    for (label i = 0; i < thermo_->nSpecies(); ++i)
+        if (!chemistry_ || chemistry_->reducedActive(i)) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
     if (meshDynamic() && writeDivRhoU_ && algorithmDict().getOrDefault<bool>("correctPhi", true)) {
         auto& self = const_cast<CompressibleSolver&>(*this);
         self.storeDivRhoU();
@@ -2226,11 +2227,48 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
         p0 = phiUf0.data();
     }
     const scalar* p00 = k.backward ? phi00_.data() : p0;
+    // OpenFOAM 13 with MRF zones: ddtCorr(rho, U, phi, rhoUf), rhoUf's flux
+    // being the absolute mass flux phi + interpolate(rho)*(Omega x r).Sf
+    // (fvc::correctRhoUf), on every face (no MRF.zeroFilter); none on the
+    // run's first step (rhoUf starts as interpolate(rho*U)).
+    const bool foundationMrf = io::foundationDialect() && !mrf_->empty() && !meshDynamic();
+    Array<scalar> phiAbs0, phiAbs00;
+    scalar firstStep = 1;
+    if (foundationMrf) {
+        if (k.backward || cnPhi) io::refuse("MRF", "OpenFOAM 13 MRF: only Euler ddt(rho,U) so far");
+        if (mrfUfStart_ < 0) mrfUfStart_ = time_->timeIndex();
+        if (time_->timeIndex() == mrfUfStart_) firstStep = 0;
+        // The frame flux (Omega x r).Sf on the zone faces, times the old
+        // density interpolated to the faces.
+        Array<scalar> frame(nf);
+        {
+            scalar* fr = frame.data();
+            parallel_for(nf, VELA_LAMBDA(label f) { fr[f] = 0; });
+        }
+        mrf_->makeAbsolute(frame);
+        fv::volScalarField rho0v(ctx, "rho0", scalar(0), "calculated");
+        {
+            const scalar* r0 = rho0_.c0.data();
+            const scalar* r0b = rho0_.b0.data();
+            scalar* rc = rho0v.internal().data();
+            scalar* rb = rho0v.boundary().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { rc[c] = r0[c]; });
+            parallel_for(nb, VELA_LAMBDA(label b) { rb[b] = r0b[b]; });
+        }
+        const fv::surfaceScalarField rho0f = fv::fvc::interpolate(rho0v);
+        phiAbs0 = Array<scalar>(nf);
+        const scalar* fr = frame.data();
+        const scalar* rf = rho0f.values().data();
+        const scalar* src = p0;
+        scalar* o = phiAbs0.data();
+        parallel_for(nf, VELA_LAMBDA(label f) { o[f] = src[f] + rf[f] * fr[f]; });
+        p0 = phiAbs0.data();
+    }
     const scalar* rr = rhorAUf.values().data();
     // With MRF zones the correction is zeroed on the zone faces
     // (MRF.zeroFilter) before it is added.
     std::unique_ptr<fv::surfaceScalarField> ddtCorr;
-    if (!mrf_->empty()) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
+    if (!mrf_->empty() && !foundationMrf) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
     scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
     const label nInt = mv.nInternalFaces;
     const scalar fixedCoeff = schemes_.ddt("ddt(rho,U)").ddtPhiCoeff;  // backward <coeff>
@@ -2254,6 +2292,7 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
                 corr = (coeff * k.face(f)) * ((a0 * p0[f] - a00 * p00[f]) - dot(Sf, xf[f]));
             else
                 corr = (coeff * k.face(f)) * phiCorr;
+            corr *= firstStep;
             ph[f] += faceMask ? faceMask[f] * (rr[f] * corr) : rr[f] * corr;
         });
     if (ddtCorr) {
@@ -2877,7 +2916,14 @@ void CompressibleSolver::writeFieldsRho() {
     if (lts_) data.push_back(toFieldData(*rDeltaTField_, dimensions(0, 0, -1)));
     if (dpdt_ && thermo_->dpdt() && meshDynamic()) data.push_back(toFieldData(*dpdt_, dimensions(1, -1, -3)));
     // Mass fractions of a multi-component mixture.
-    for (label i = 0; i < thermo_->nSpecies(); ++i) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
+    for (label i = 0; i < thermo_->nSpecies(); ++i)
+        if (!chemistry_ || chemistry_->reducedActive(i)) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
+    if (chemistry_ && chemistry_->tdac()) {
+        // TDAC's TabulationResults (calculated, boundary values 0).
+        fv::volScalarField tr(*ctx_, "TabulationResults", scalar(0), "calculated");
+        tr.internal().assign(chemistry_->tabulationResults());
+        data.push_back(toFieldData(tr, dimensions(0, 0, 0)));
+    }
     addWriteData(data);
     if (extraWrite_) extraWrite_(data);
     // Option fields (rotorDisk force per unit volume: [kg/m^2/s^2] here).

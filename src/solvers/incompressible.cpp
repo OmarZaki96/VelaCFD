@@ -90,6 +90,10 @@ RunTime::RunTime(const io::ControlDict& control, double startTime, long long sta
     initDt_ = writtenDt0_ = dt_;
     name_ = io::timeName(t_ * userScale_, control_);
     fv::setRelaxationTime(t_ * userScale_);
+    const std::string& sa = control_.stopAt;
+    if (sa != "endTime" && sa != "writeNow" && sa != "noWriteNow" && sa != "nextWrite")
+        throw std::runtime_error("controlDict: stopAt " + sa +
+                                 " is not valid (endTime, writeNow, noWriteNow, nextWrite)");
 }
 
 bool RunTime::running() const { return t_ < control_.endTime - 0.5 * dt_; }
@@ -155,6 +159,20 @@ void RunTime::increment() {
         }
     } else {
         throw std::runtime_error("controlDict: writeControl " + wc + " is not supported");
+    }
+    // OpenFOAM Time::operator++: controlDict stopAt other than endTime ends
+    // the run at this step (writeNow also writes it; nextWrite at the next
+    // write time).
+    if (!(t_ > control_.endTime + 0.5 * dt_)) {
+        const std::string& sa = control_.stopAt;
+        if (sa == "noWriteNow") {
+            control_.endTime = t_;
+        } else if (sa == "writeNow") {
+            control_.endTime = t_;
+            writeTime_ = true;
+        } else if (sa == "nextWrite" && writeTime_) {
+            control_.endTime = t_;
+        }
     }
     // OpenFOAM Time::operator++: at a write time, raise timePrecision until
     // the name read back differs from the previous time by deltaT (within
@@ -459,6 +477,17 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     ctx_->registry().setTime(t0.value);
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
     ctx_->registry().setSchemes(&schemes_);
+    // fvSolution cache { grad(U); ... }: gradients reused while their field
+    // is unchanged (OpenFOAM solution::cache; "active false" turns it off).
+    if (case_.fvSolution().isDict("cache")) {
+        const io::Dictionary& cd = case_.fvSolution().subDict("cache");
+        if (!cd.found("active") || cd.get<bool>("active")) {
+            std::set<std::string> names;
+            for (const std::string& k : cd.keys())
+                if (k != "active") names.insert(k);
+            ctx_->registry().setCachedNames(std::move(names));
+        }
+    }
 
     if (!hasPressure()) {
         p_ = std::make_unique<fv::volScalarField>(*ctx_, "p", scalar(0), "calculated");
@@ -1273,7 +1302,7 @@ void IncompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) c
 
 void IncompressibleSolver::storeOldTimes() {
     U_->storeOldTime();
-    if (meshDynamic()) {
+    if (meshDynamic() || staticUf_) {
         if (nOldUf_ >= 1) UfOldOld_ = std::move(UfOld_);
         UfOld_ = Uf_.clone();
         nOldUf_ = std::min(nOldUf_ + 1, 2);
@@ -1573,9 +1602,25 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
                     nf, VELA_LAMBDA(label f) { p00[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf00[f]) : scalar(0); });
             }
         }
-        const scalar* po = meshDynamic() ? phiUf0.data() : phiOld_.data();
+        // OpenFOAM 13 with MRF zones: ddtCorr(U, phi, Uf) with the face
+        // velocity Uf, whose flux is the absolute flux (fvc::correctUf), on
+        // every face (no MRF.zeroFilter). Uf starts as interpolate(U), so the
+        // first step of a run has no correction.
+        const bool foundationMrf = io::foundationDialect() && !mrf_->empty() && !meshDynamic();
+        if (foundationMrf) {
+            if (mrfUfStart_ < 0) mrfUfStart_ = time_->timeIndex();
+            if (time_->timeIndex() == mrfUfStart_) return;
+            phiUf0 = phiOld_.clone();
+            mrf_->makeAbsolute(phiUf0);
+            if (backward && nOldPhi_ >= 2) {
+                phiUf00 = phiOldOld_.clone();
+                mrf_->makeAbsolute(phiUf00);
+            }
+        }
+        const scalar* po = meshDynamic() || foundationMrf ? phiUf0.data() : phiOld_.data();
         const scalar* poo = !backward       ? po
                             : meshDynamic() ? (nOldUf_ >= 2 ? phiUf00.data() : po)
+                            : foundationMrf ? (nOldPhi_ >= 2 ? phiUf00.data() : po)
                             : nOldPhi_ >= 2 ? phiOldOld_.data()
                                             : po;
         const scalar* ri = rAU.internal().data();
@@ -1591,7 +1636,7 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
         // With MRF zones the correction is computed separately and zeroed
         // on the zone faces (MRF.zeroFilter) before it is added.
         std::unique_ptr<fv::surfaceScalarField> ddtCorr;
-        if (!mrf_->empty()) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
+        if (!mrf_->empty() && !foundationMrf) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
         scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
         parallel_for(
             nf, VELA_LAMBDA(label f) {
