@@ -1,0 +1,1 @@
+- `vela checkMesh -allGeometry -allTopology` (OpenFOAM v1912): edge statistics, zip-up, face-face and internal-face cell checks, face tets, edge lengths, point nearness, face angles, flatness, cell determinant, concave cells, face weights and volume ratio, with the same sets as OpenFOAM.

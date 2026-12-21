@@ -569,4 +569,8 @@ label findCell(const PolyMesh& m, const MeshGeometry& g, const std::vector<std::
     return -1;
 }
 
+double tetQualityOf(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d) {
+    return tetQuality(v3(a), v3(b), v3(c), v3(d));
+}
+
 }  // namespace vela::utilities::quality

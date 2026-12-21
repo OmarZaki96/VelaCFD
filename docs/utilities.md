@@ -12,7 +12,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela mapFields` | mapFields | done (`-consistent`) |
 | `vela mapFieldsPar` | mapFieldsPar | done (`-consistent`, cellVolumeWeight) |
 | `vela PDRsetFields` | PDRsetFields | done (dictionary obstacle files) |
-| `vela checkMesh` | checkMesh | done (default checks) |
+| `vela checkMesh` | checkMesh | done (default, -allGeometry, -allTopology) |
 | `vela foamToVTK` | foamToVTK | done (VTK XML) |
 | `vela lumpedPointZones`, `vela lumpedPointForces`, `vela lumpedPointMovement` | lumpedPointZones, lumpedPointForces, lumpedPointMovement | done (serial) |
 | `vela topoSet` | topoSet | done |
@@ -643,7 +643,7 @@ must-fail control and the refusal of non-consistent mapping.
 ## checkMesh
 
 ```
-vela checkMesh [-case <dir>] [-constant]
+vela checkMesh [-case <dir>] [-constant] [-allGeometry] [-allTopology]
 ```
 
 Prints the same report as OpenFOAM v1912's checkMesh with its default
@@ -656,10 +656,23 @@ Numbers are printed with the case's writePrecision, as OpenFOAM does. It
 writes the same sets to constant/polyMesh/sets (upperTriangularFace,
 nonOrthoFaces, highAspectRatioCells, nonManifoldPoints, region<i>) and
 constant/cellToRegion for a mesh in several regions, and exits 0 even when
-checks fail, like OpenFOAM.
+checks fail, like OpenFOAM. Broken meshes get OpenFOAM's error lines and
+sets too: zeroAreaFaces, zeroVolumeCells, nonClosedCells,
+wrongOrientedFaces, skewFaces, and non-orthogonality errors (faces at 90
+degrees or more fail the check).
 
-Not supported yet (stop with `unsupported`): `-allGeometry`,
-`-allTopology`, `-writeFields`, `-writeSets`, `-meshQuality`, `-region`,
+`-allTopology` adds the edge statistics, the zip-up check (zipUpCells),
+face-face connectivity (edgeFaces), cells with one or two internal faces
+(oneInternalFaceCells, twoInternalFacesCells) and the region
+connectivity notes. `-allGeometry` adds the bounding-box column of the
+patch table and the face-tet, edge-length, point-nearness, face-angle,
+flatness, cell-determinant, concave-cell, face-weight and volume-ratio
+checks with their sets (lowQualityTetFaces, shortEdges, nearPoints,
+concaveFaces, warpedFaces, underdeterminedCells, concaveCells,
+lowWeightFaces, lowVolRatioFaces). `-allGeometry` on a mesh with coupled
+patches is refused for now.
+
+Not supported yet (stop with `unsupported`): `-writeFields`, `-writeSets`, `-meshQuality`, `-region`,
 `-time` and `-latestTime`. Quantities that are pure round-off (openness,
 skewness of perfectly regular meshes, around 1e-16 to 1e-13) print other
 digits than OpenFOAM's.
@@ -677,7 +690,10 @@ squareBend and TJunctionArrheniusBirdCarreauTransport (controlDict
 variables), nanoNozzle (nanometre cells, cellZones) and
 windshieldDefrost (writePrecision 10), iglooWithFridges (snappyHexMesh,
 polyhedra), plus a must-fail control (the
-mesh scaled by 1.001 for VelaCFD only).
+mesh scaled by 1.001 for VelaCFD only). The meshes without coupled
+patches are checked again with `-allGeometry -allTopology`, together with
+two synthetic two-block meshes with a pulled-in corner (one with negative
+volumes, one still valid), and a must-fail control.
 
 ## foamToVTK
 

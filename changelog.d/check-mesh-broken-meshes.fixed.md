@@ -1,0 +1,1 @@
+- `vela checkMesh` now reports broken meshes as OpenFOAM v1912 does: negative cell volumes and zero face areas, non-orthogonality errors (failing the check), open cells, and the zeroVolumeCells, zeroAreaFaces, nonClosedCells, wrongOrientedFaces and skewFaces sets.

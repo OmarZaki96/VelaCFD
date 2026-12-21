@@ -36,6 +36,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "mesh_quality.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
@@ -62,6 +63,11 @@ std::string vecText(const Vec3& v) {
 // polyhedra breakdown has been printed: from then on its stream is
 // right-aligned.
 bool rightAligned = false;
+
+bool isCoupledType(const std::string& t) {
+    return t == "cyclic" || t == "cyclicAMI" || t == "cyclicACMI" || t == "cyclicSlip" || t == "processor" ||
+           t == "processorCyclic" || t == "nonConformalCyclic" || t == "cyclicPeriodicAMI";
+}
 
 std::string pad(const std::string& s, std::size_t w) {
     if (s.size() >= w) return s;
@@ -151,6 +157,7 @@ std::string surfaceTopology(const PolyMesh& mesh, const std::vector<label>& face
 int runCheckMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
     bool constantTime = false;
+    bool allGeometry = false, allTopology = false;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -159,12 +166,16 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             } else if (s == "-constant") {
                 constantTime = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela checkMesh [-case <dir>] [-constant]\n"
+                std::cout << "Usage: vela checkMesh [-case <dir>] [-constant] [-allGeometry] [-allTopology]\n"
                              "Check the mesh topology and geometry and report its quality, as OpenFOAM's\n"
                              "checkMesh does.\n";
                 return 0;
-            } else if (s == "-allGeometry" || s == "-allTopology" || s == "-writeSets" || s == "-writeFields" ||
-                       s == "-meshQuality" || s == "-region" || s == "-time" || s == "-latestTime") {
+            } else if (s == "-allGeometry") {
+                allGeometry = true;
+            } else if (s == "-allTopology") {
+                allTopology = true;
+            } else if (s == "-noTopology" || s == "-writeSets" || s == "-writeFields" || s == "-meshQuality" ||
+                       s == "-region" || s == "-time" || s == "-latestTime") {
                 io::refuse("checkMesh", s + " is not supported yet");
             } else {
                 throw std::runtime_error("unknown option " + s + " (vela checkMesh -help)");
@@ -178,7 +189,10 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         } guard;
         std::cout.precision(control.writePrecision);
         const std::string t = constantTime ? std::string("constant") : io::startTimeDir(caseDir, control).name;
-        std::cout << "Create mesh for time = " << t << "\n\nTime = " << t << "\n\n";
+        std::cout << "Create mesh for time = " << t << "\n\n";
+        if (allTopology) std::cout << "Enabling all (cell, face, edge, point) topology checks.\n\n";
+        if (allGeometry) std::cout << "Enabling all geometry checks.\n\n";
+        std::cout << "Time = " << t << "\n\n";
         io::MeshExtras extras;
         const std::string pmDir = io::polyMeshDir(caseDir);
         const PolyMesh mesh = io::readPolyMesh(pmDir, &extras, false);
@@ -205,6 +219,32 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         };
         std::cout << "Mesh stats\n    points:           " << nPoints << "\n";
         if (ordered) std::cout << "    internal points:  " << nInternalPoints << "\n";
+        if (allTopology && ordered) {
+            // primitiveMesh edges: the boundary faces' edges first; the
+            // others by how many of their points are internal.
+            std::set<std::pair<label, label>> edges;
+            label nExt = 0, nInt0 = 0, nInt1 = 0;
+            auto add = [&](label f, bool boundary) {
+                const label n = mesh.faceSize(f);
+                for (label k = 0; k < n; ++k) {
+                    const label a = mesh.face(f)[k], b = mesh.face(f)[(k + 1) % n];
+                    if (!edges.insert({std::min(a, b), std::max(a, b)}).second) continue;
+                    if (boundary) {
+                        ++nExt;
+                    } else {
+                        const int nIn = (a < nInternalPoints) + (b < nInternalPoints);
+                        if (nIn == 2) ++nInt0;
+                        if (nIn == 1) ++nInt1;
+                    }
+                }
+            };
+            for (label f = nInt; f < nFaces; ++f) add(f, true);
+            for (label f = 0; f < nInt; ++f) add(f, false);
+            const label nE = static_cast<label>(edges.size()), nIntE = nE - nExt;
+            std::cout << "    edges:            " << nE << "\n    internal edges:   " << nIntE
+                      << "\n    internal edges using one boundary point:   " << nInt1
+                      << "\n    internal edges using two boundary points:  " << nIntE - nInt0 - nInt1 << "\n";
+        }
         std::cout << "    faces:            " << nFaces << "\n    internal faces:   " << nInt
                   << "\n    cells:            " << nCells << "\n    faces per cell:   "
                   << static_cast<double>(2 * nInt + (nFaces - nInt)) / std::max<label>(nCells, 1)
@@ -338,6 +378,160 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 ++failed;
             }
         }
+        if (allTopology) {
+            // checkCellsZipUp: every edge of a cell used by exactly two of
+            // its faces (cells with over-used edges join the set too).
+            std::set<label> zipUp;
+            label nOpen = 0;
+            for (label c = 0; c < nCells; ++c) {
+                std::map<std::pair<label, label>, int> usage;
+                for (label f : cellFaces[c]) {
+                    const label n = mesh.faceSize(f);
+                    for (label k = 0; k < n; ++k) {
+                        const label a = mesh.face(f)[k], b = mesh.face(f)[(k + 1) % n];
+                        ++usage[{std::min(a, b), std::max(a, b)}];
+                    }
+                }
+                bool single = false;
+                for (const auto& [e, u] : usage) {
+                    if (u == 1) single = true;
+                    if (u != 1 && u != 2) zipUp.insert(c);
+                }
+                if (single) {
+                    zipUp.insert(c);
+                    ++nOpen;
+                }
+            }
+            if (nOpen > 0) {
+                std::cout << " ***Open cells found, number of cells: " << nOpen
+                          << ". This problem may be fixable using the zipUpMesh utility.\n"
+                          << "  <<Writing " << zipUp.size() << " cells with over used edges to set zipUpCells\n";
+                writeSet(setsDir, "cellSet", "zipUpCells", zipUp);
+                ++failed;
+            } else {
+                std::cout << "    Topological cell zip-up check OK.\n";
+            }
+
+            // checkFaceFaces: faces sharing points share them consecutively;
+            // faces sharing all points are duplicates (baffles if the same size).
+            std::vector<std::vector<label>> pointFaces(static_cast<std::size_t>(nPoints));
+            for (label f = 0; f < nFaces; ++f)
+                for (label k = 0; k < mesh.faceSize(f); ++k) pointFaces[mesh.face(f)[k]].push_back(f);
+            std::set<label> edgeFaces;
+            label nBaffle = 0, nDup = 0, nOrder = 0;
+            for (label f = 0; f < nFaces; ++f) {
+                std::map<label, label> common;
+                const label nf = mesh.faceSize(f);
+                const label* cf = mesh.face(f);
+                for (label k = 0; k < nf; ++k)
+                    for (label g : pointFaces[cf[k]])
+                        if (f < g) ++common[g];
+                bool dup = false, order = false;
+                for (const auto& [g, nc] : common) {
+                    const label ng = mesh.faceSize(g);
+                    const label* gf = mesh.face(g);
+                    if (nc == ng || nc == nf) {
+                        if (ng != nf)
+                            dup = true;
+                        else
+                            ++nBaffle;
+                        edgeFaces.insert(f);
+                        edgeFaces.insert(g);
+                    }
+                    if (nc < 2 || nc == ng || nc == nf) continue;
+                    // checkCommonOrder: walk the shared run from one end.
+                    for (label fp = 0; fp < nf; ++fp) {
+                        label nb = -1;
+                        for (label q = 0; q < ng; ++q)
+                            if (gf[q] == cf[fp]) nb = q;
+                        if (nb < 0) continue;
+                        auto fc = [](label i, label n) { return i + 1 == n ? 0 : i + 1; };
+                        auto rc = [](label i, label n) { return i == 0 ? n - 1 : i - 1; };
+                        label curInc, nbInc;
+                        if (gf[fc(nb, ng)] == cf[fc(fp, nf)]) {
+                            curInc = 1;
+                            nbInc = 1;
+                        } else if (gf[fc(nb, ng)] == cf[rc(fp, nf)]) {
+                            curInc = -1;
+                            nbInc = 1;
+                        } else if (gf[rc(nb, ng)] == cf[rc(fp, nf)]) {
+                            curInc = -1;
+                            nbInc = -1;
+                        } else {
+                            curInc = 1;
+                            nbInc = -1;
+                        }
+                        auto step = [](label i, label inc, label n) {
+                            i += inc;
+                            if (i >= n) return label(0);
+                            if (i < 0) return n - 1;
+                            return i;
+                        };
+                        label curNb = nb, curFp = fp;
+                        do {
+                            curFp = step(curFp, curInc, nf);
+                            curNb = step(curNb, nbInc, ng);
+                        } while (cf[curFp] == gf[curNb]);
+                        curInc = -curInc;
+                        nbInc = -nbInc;
+                        for (label i = 0; i < nc; ++i) {
+                            curFp = step(curFp, curInc, nf);
+                            curNb = step(curNb, nbInc, ng);
+                            if (cf[curFp] != gf[curNb]) {
+                                edgeFaces.insert(f);
+                                edgeFaces.insert(g);
+                                order = true;
+                                break;
+                            }
+                        }
+                        break;
+                    }
+                }
+                nDup += dup;
+                nOrder += order;
+            }
+            if (nBaffle) std::cout << "    Number of identical duplicate faces (baffle faces): " << nBaffle << "\n";
+            if (nDup > 0 || nOrder > 0) {
+                if (nDup > 0)
+                    std::cout << "  <<Number of duplicate (not baffle) faces found: " << nDup
+                              << ". This might indicate a problem.\n";
+                if (nOrder > 0)
+                    std::cout << "  <<Number of faces with non-consecutive shared points: " << nOrder
+                              << ". This might indicate a problem.\n";
+            } else {
+                std::cout << "    Face-face connectivity OK.\n";
+            }
+            if (!edgeFaces.empty()) {
+                std::cout << "  <<Writing " << edgeFaces.size()
+                          << " faces with non-standard edge connectivity to set edgeFaces\n";
+                writeSet(setsDir, "faceSet", "edgeFaces", edgeFaces);
+            }
+
+            // Cells with zero, one or two internal (or coupled) faces.
+            std::vector<label> nIntFaces(static_cast<std::size_t>(nCells), 0);
+            for (label f = 0; f < nInt; ++f) {
+                ++nIntFaces[mesh.owner[f]];
+                ++nIntFaces[mesh.neighbour[f]];
+            }
+            for (const Patch& p : mesh.patches)
+                if (isCoupledType(p.type))
+                    for (label i = 0; i < p.size; ++i) ++nIntFaces[mesh.owner[p.start + i]];
+            std::set<label> one, two;
+            for (label c = 0; c < nCells; ++c) {
+                if (nIntFaces[c] <= 1) one.insert(c);
+                if (nIntFaces[c] == 2) two.insert(c);
+            }
+            if (!one.empty()) {
+                std::cout << "  <<Writing " << one.size()
+                          << " cells with zero or one non-boundary face to set oneInternalFaceCells\n";
+                writeSet(setsDir, "cellSet", "oneInternalFaceCells", one);
+            }
+            if (!two.empty()) {
+                std::cout << "  <<Writing " << two.size()
+                          << " cells with two non-boundary faces to set twoInternalFacesCells\n";
+                writeSet(setsDir, "cellSet", "twoInternalFacesCells", two);
+            }
+        }
         {
             std::vector<label> parent(static_cast<std::size_t>(nCells));
             std::iota(parent.begin(), parent.end(), 0);
@@ -369,17 +563,57 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 io::appendLabelList(txt, cellRegion.data(), cellRegion.size(), o);
                 txt += io::fileFooter();
                 io::writeFileContents((fs::path(caseDir) / "constant" / "cellToRegion").string(), txt, false);
+                // -allTopology: regions sharing a boundary point are
+                // "point connected" (those points go to multiRegionPoints).
+                std::vector<char> disconnected(members.size(), 1);
+                std::set<label> multiPoints;
+                if (allTopology) {
+                    std::vector<label> pointRegion(static_cast<std::size_t>(nPoints), -1);
+                    for (label f = nInt; f < nFaces; ++f) {
+                        const label r = cellRegion[mesh.owner[f]];
+                        for (label k = 0; k < mesh.faceSize(f); ++k) {
+                            label& pr = pointRegion[mesh.face(f)[k]];
+                            if (pr == -1) {
+                                pr = r;
+                            } else if (pr == -2) {
+                                disconnected[r] = 0;
+                            } else if (pr != r) {
+                                disconnected[r] = 0;
+                                disconnected[pr] = 0;
+                                pr = -2;
+                                multiPoints.insert(mesh.face(f)[k]);
+                            }
+                        }
+                    }
+                }
                 for (std::size_t r = 0; r < members.size(); ++r) {
-                    std::cout << "  <<Writing region " << r << " with " << members[r].size()
-                              << " cells to cellSet region" << r << "\n";
+                    std::cout << "  <<Writing region " << r;
+                    if (allTopology) std::cout << (disconnected[r] ? " (fully disconnected)" : " (point connected)");
+                    std::cout << " with " << members[r].size() << " cells to cellSet region" << r << "\n";
                     writeSet(setsDir, "cellSet", "region" + std::to_string(r), members[r]);
+                }
+                if (!multiPoints.empty()) {
+                    std::cout << "  <<Writing " << multiPoints.size()
+                              << " points that are in multiple regions to set multiRegionPoints\n";
+                    writeSet(setsDir, "pointSet", "multiRegionPoints", multiPoints);
                 }
             }
         }
 
         std::cout << "\nChecking patch topology for multiply connected surfaces...\n";
         std::cout << "    " << pad("Patch", 20) << pad("Faces", 9) << pad("Points", 9) << pad("Surface topology", 34)
-                  << "\n";
+                  << (allGeometry ? " Bounding box" : "") << "\n";
+        // -allGeometry: the bounding box of the patch's points.
+        auto bbText = [&](const std::set<label>& pts) {
+            if (!allGeometry || pts.empty()) return std::string();
+            Vec3 lo{bigScalar, bigScalar, bigScalar}, hi{-bigScalar, -bigScalar, -bigScalar};
+            for (label q : pts) {
+                const Vec3& x = mesh.points[q];
+                lo = {std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z)};
+                hi = {std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z)};
+            }
+            return " " + vecText(lo) + " " + vecText(hi);
+        };
         std::set<label> nonManifold;
         for (const Patch& p : mesh.patches) {
             std::vector<label> faces(static_cast<std::size_t>(p.size));
@@ -390,7 +624,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             const std::string topo = surfaceTopology(mesh, faces, bad);
             nonManifold.insert(bad.begin(), bad.end());
             std::cout << "    " << pad(p.name, 20) << pad(std::to_string(p.size), 9)
-                      << pad(std::to_string(pts.size()), 9) << pad(topo, 34) << "\n";
+                      << pad(std::to_string(pts.size()), 9) << pad(topo, 34) << bbText(pts) << "\n";
         }
         if (!nonManifold.empty()) {
             std::cout << "  <<Writing " << nonManifold.size() << " conflicting points to set nonManifoldPoints\n";
@@ -402,7 +636,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             std::cout << "    No faceZones found.\n";
         } else {
             std::cout << "    " << pad("FaceZone", 20) << pad("Faces", 9) << pad("Points", 9)
-                      << pad("Surface topology", 34) << "\n";
+                      << pad("Surface topology", 34) << (allGeometry ? " Bounding box" : "") << "\n";
             std::set<label> allBad;
             for (const auto& z : extras.faceZones) {
                 std::set<label> pts, bad;
@@ -411,7 +645,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 const std::string topo = surfaceTopology(mesh, z.labels, bad);
                 allBad.insert(bad.begin(), bad.end());
                 std::cout << "    " << pad(z.name, 20) << pad(std::to_string(z.labels.size()), 9)
-                          << pad(std::to_string(pts.size()), 9) << pad(topo, 34) << "\n";
+                          << pad(std::to_string(pts.size()), 9) << pad(topo, 34) << bbText(pts) << "\n";
             }
             if (!allBad.empty()) {
                 std::cout << "  <<Writing " << allBad.size() << " conflicting points to set nonManifoldPoints\n";
@@ -496,107 +730,141 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         if (nGeom < 3) std::cout << "    All edges aligned with or perpendicular to non-empty directions.\n";
 
         // Boundary and cell openness.
-        Vec3 sumS{}, sumMagS{};
+        // primitiveMesh::checkClosedBoundary: sum(S)/(sum|S| + VSMALL).
+        Vec3 sumS{};
+        double sumMagS = 0;
         for (label f = nInt; f < nFaces; ++f) {
             const Vec3& a = geo.faceAreas[f];
             sumS += a;
-            sumMagS += Vec3{std::abs(a.x), std::abs(a.y), std::abs(a.z)};
+            sumMagS += mag(a);
         }
-        const Vec3 openness{sumMagS.x > 0 ? sumS.x / sumMagS.x : 0, sumMagS.y > 0 ? sumS.y / sumMagS.y : 0,
-                            sumMagS.z > 0 ? sumS.z / sumMagS.z : 0};
+        const Vec3 openness = sumS / (sumMagS + 1e-300);
         const bool openOk = std::abs(openness.x) < 1e-6 && std::abs(openness.y) < 1e-6 && std::abs(openness.z) < 1e-6;
         std::cout << "    Boundary openness " << vecText(openness) << (openOk ? " OK.\n" : "\n");
         if (!openOk) {
             std::cout << " ***Open boundary\n";
             ++failed;
         }
-        double maxOpen = 0, maxAspect = 0;
-        std::set<label> highAspect;
-        for (label c = 0; c < nCells; ++c) {
-            Vec3 s{}, sm{};
-            for (label f : cellFaces[c]) {
-                const Vec3 a = mesh.owner[f] == c ? geo.faceAreas[f] : -geo.faceAreas[f];
-                s += a;
-                sm += Vec3{std::abs(a.x), std::abs(a.y), std::abs(a.z)};
+        // primitiveMeshTools::cellClosedness: owner sums, then neighbour.
+        constexpr double kRootVSmallC = 1e-150;
+        double maxOpen = 0, maxAspect = -1e300;
+        std::set<label> highAspect, openCells;
+        {
+            std::vector<Vec3> sc(static_cast<std::size_t>(nCells)), smc(static_cast<std::size_t>(nCells));
+            for (label f = 0; f < nFaces; ++f) {
+                const Vec3& a = geo.faceAreas[f];
+                sc[mesh.owner[f]] += a;
+                smc[mesh.owner[f]] += Vec3{std::abs(a.x), std::abs(a.y), std::abs(a.z)};
             }
-            const double so[3] = {s.x, s.y, s.z}, smo[3] = {sm.x, sm.y, sm.z};
-            double op = 0, mx = 0, mn = 1e300;
-            for (int k = 0; k < 3; ++k) {
-                if (smo[k] > 0) op = std::max(op, std::abs(so[k]) / smo[k]);
-                if (!geomD[k]) continue;
-                mx = std::max(mx, smo[k]);
-                mn = std::min(mn, smo[k]);
+            for (label f = 0; f < nInt; ++f) {
+                const Vec3& a = geo.faceAreas[f];
+                sc[mesh.neighbour[f]] -= a;
+                smc[mesh.neighbour[f]] += Vec3{std::abs(a.x), std::abs(a.y), std::abs(a.z)};
             }
-            maxOpen = std::max(maxOpen, op);
-            const double a1 = nGeom < 3 ? 0.0 : (sm.x + sm.y + sm.z) / 6.0 / std::pow(geo.cellVolumes[c], 2.0 / 3.0);
-            const double a2 = mn > 0 ? mx / mn : 0;
-            maxAspect = std::max({maxAspect, a1, a2});
-            if (std::max(a1, a2) > 1000) highAspect.insert(c);
+            maxOpen = -1e300;
+            for (label c = 0; c < nCells; ++c) {
+                const Vec3& s = sc[c];
+                const Vec3& sm = smc[c];
+                const double so[3] = {s.x, s.y, s.z}, smo[3] = {sm.x, sm.y, sm.z};
+                double op = 0, mx = -1e300, mn = 1e300;
+                for (int k = 0; k < 3; ++k) {
+                    op = std::max(op, std::abs(so[k]) / (smo[k] + kRootVSmallC));
+                    if (!geomD[k]) continue;
+                    mx = std::max(mx, smo[k]);
+                    mn = std::min(mn, smo[k]);
+                }
+                double ar = mx / (mn + kRootVSmallC);
+                if (nGeom == 3) {
+                    const double v = std::max<double>(kRootVSmallC, geo.cellVolumes[c]);
+                    ar = std::max(ar, 1.0 / 6.0 * (sm.x + sm.y + sm.z) / std::pow(v, 2.0 / 3.0));
+                }
+                maxOpen = std::max(maxOpen, op);
+                maxAspect = std::max(maxAspect, ar);
+                if (op > 1e-6) openCells.insert(c);
+                if (ar > 1000) highAspect.insert(c);
+            }
         }
-        // Like OpenFOAM, the openness line is left out when only the aspect
-        // ratio check fails.
-        if (maxOpen < 1e-6 && highAspect.empty()) std::cout << "    Max cell openness = " << maxOpen << " OK.\n";
-        if (maxOpen >= 1e-6) {
-            std::cout << "    Max cell openness = " << maxOpen << "\n";
-            std::cout << "   *There are cells that are not closed.\n";
+        if (!openCells.empty()) {
+            std::cout << " ***Open cells found, max cell openness: " << maxOpen << ", number of open cells "
+                      << openCells.size() << "\n  <<Writing " << openCells.size()
+                      << " non closed cells to set nonClosedCells\n";
+            writeSet(setsDir, "cellSet", "nonClosedCells", openCells);
             ++failed;
-        }
-        if (highAspect.empty()) {
-            std::cout << "    Max aspect ratio = " << maxAspect << " OK.\n";
-        } else {
+        } else if (!highAspect.empty()) {
             std::cout << " ***High aspect ratio cells found, Max aspect ratio: " << maxAspect << ", number of cells "
-                      << highAspect.size() << "\n  <<Writing " << highAspect.size()
+                      << highAspect.size() << "\n";
+            ++failed;
+        } else {
+            std::cout << "    Max cell openness = " << maxOpen << " OK.\n"
+                      << "    Max aspect ratio = " << maxAspect << " OK.\n";
+        }
+        if (!highAspect.empty()) {
+            std::cout << "  <<Writing " << highAspect.size()
                       << " cells with high aspect ratio to set highAspectRatioCells\n";
             writeSet(setsDir, "cellSet", "highAspectRatioCells", highAspect);
-            ++failed;
         }
 
-        double minA = 1e300, maxA = 0;
+        double minA = 1e300, maxA = -1e300;
+        std::set<label> zeroAreaFaces;
         for (label f = 0; f < nFaces; ++f) {
             const double a = mag(geo.faceAreas[f]);
+            if (a < 1e-300) zeroAreaFaces.insert(f);
             minA = std::min(minA, a);
             maxA = std::max(maxA, a);
         }
-        std::cout << "    Minimum face area = " << minA << ". Maximum face area = " << maxA << ". ";
         if (minA >= 1e-300) {
-            std::cout << " Face area magnitudes OK.\n";
+            std::cout << "    Minimum face area = " << minA << ". Maximum face area = " << maxA
+                      << ".  Face area magnitudes OK.\n";
         } else {
-            std::cout << "\n ***Zero or negative face area detected.\n";
+            std::cout << " ***Zero or negative face area detected.  Minimum area: " << minA << "\n  <<Writing "
+                      << zeroAreaFaces.size() << " zero area faces to set zeroAreaFaces\n";
+            writeSet(setsDir, "faceSet", "zeroAreaFaces", zeroAreaFaces);
             ++failed;
         }
         double minV = 1e300, maxV = -1e300, totV = 0;
+        std::set<label> zeroVolCells;
         for (label c = 0; c < nCells; ++c) {
+            if (geo.cellVolumes[c] < 1e-300) zeroVolCells.insert(c);
             minV = std::min<double>(minV, geo.cellVolumes[c]);
             maxV = std::max<double>(maxV, geo.cellVolumes[c]);
             totV += geo.cellVolumes[c];
         }
-        std::cout << "    Min volume = " << minV << ". Max volume = " << maxV << ".  Total volume = " << totV << ". ";
         if (minV >= 1e-300) {
-            std::cout << " Cell volumes OK.\n";
+            std::cout << "    Min volume = " << minV << ". Max volume = " << maxV << ".  Total volume = " << totV
+                      << ".  Cell volumes OK.\n";
         } else {
-            std::cout << "\n ***Zero or negative cell volume detected.\n";
+            std::cout << " ***Zero or negative cell volume detected.  Minimum negative volume: " << minV
+                      << ", Number of negative volume cells: " << zeroVolCells.size() << "\n  <<Writing "
+                      << zeroVolCells.size() << " zero volume cells to set zeroVolumeCells\n";
+            writeSet(setsDir, "cellSet", "zeroVolumeCells", zeroVolCells);
             ++failed;
         }
 
-        // Non-orthogonality.
-        double maxAngle = 0, sumCos = 0;
-        label severe = 0;
-        std::set<label> severeFaces;
-        for (label f = 0; f < nInt; ++f) {
-            const Vec3 d = geo.cellCentres[mesh.neighbour[f]] - geo.cellCentres[mesh.owner[f]];
+        // Non-orthogonality (polyMesh::checkFaceOrthogonality): every
+        // internal and coupled face counts towards the set, the statistics
+        // take internal faces and the master side of coupled ones.
+        const double cosSevere = std::cos(70.0 * M_PI / 180.0);
+        double minDDotS = 1e300, sumCos = 0;
+        label nSummed = 0, severe = 0, errors = 0;
+        std::set<label> nonOrthoFaces;
+        auto orthoFace = [&](label f, const Vec3& d, bool master) {
             const Vec3& s = geo.faceAreas[f];
-            const double c = std::clamp<double>(dot(d, s) / (mag(d) * mag(s)), -1.0, 1.0);
-            sumCos += c;
-            const double ang = std::acos(c) * 180.0 / M_PI;
-            maxAngle = std::max(maxAngle, ang);
-            if (ang > 70) {
-                ++severe;
-                severeFaces.insert(f);
+            const double o = dot(d, s) / (mag(d) * mag(s) + 1e-150);
+            if (o < cosSevere) {
+                nonOrthoFaces.insert(f);
+                if (o > 1e-15)
+                    ++severe;
+                else
+                    ++errors;
             }
-        }
-        // Faces of cyclic patches count too, from each side, with the delta
-        // to the cell across the coupling.
-        label nOrthoFaces = nInt;
+            if (master) {
+                minDDotS = std::min(minDDotS, o);
+                sumCos += o;
+                ++nSummed;
+            }
+        };
+        for (label f = 0; f < nInt; ++f)
+            orthoFace(f, geo.cellCentres[mesh.neighbour[f]] - geo.cellCentres[mesh.owner[f]], true);
         {
             bool anyCyclic = false;
             for (const Patch& p : mesh.patches) anyCyclic = anyCyclic || p.type == "cyclic";
@@ -611,47 +879,53 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     const label f = cpl.ghostFace[g];
                     const label pi = mesh.whichPatch(f);
                     const Patch& pp = mesh.patches[static_cast<std::size_t>(pi)];
-                    if (pp.type != "cyclic" || nbrIndex(pp) < pi) continue;
-                    const Vec3& d = cpl.delta[g];
-                    const Vec3& s = geo.faceAreas[f];
-                    const double c = std::clamp<double>(dot(d, s) / (mag(d) * mag(s)), -1.0, 1.0);
-                    sumCos += c;
-                    ++nOrthoFaces;
-                    const double ang = std::acos(c) * 180.0 / M_PI;
-                    maxAngle = std::max(maxAngle, ang);
-                    if (ang > 70) {
-                        ++severe;
-                        severeFaces.insert(f);
-                    }
+                    if (pp.type != "cyclic") continue;
+                    orthoFace(f, cpl.delta[g], nbrIndex(pp) >= pi);
                 }
             }
         }
-        const double avgAngle =
-            nOrthoFaces > 0 ? std::acos(std::clamp(sumCos / nOrthoFaces, -1.0, 1.0)) * 180.0 / M_PI : 0;
-        std::cout << "    Mesh non-orthogonality Max: " << maxAngle << " average: " << avgAngle << "\n";
-        if (severe == 0) {
-            std::cout << "    Non-orthogonality check OK.\n";
+        if (nSummed > 0) {
+            auto deg = [](double c) { return std::acos(std::clamp(c, -1.0, 1.0)) * 180.0 / M_PI; };
+            std::cout << "    Mesh non-orthogonality Max: " << deg(minDDotS) << " average: " << deg(sumCos / nSummed)
+                      << "\n";
+        }
+        if (severe > 0) std::cout << "   *Number of severely non-orthogonal (> 70 degrees) faces: " << severe << ".\n";
+        if (errors > 0) {
+            std::cout << " ***Number of non-orthogonality errors: " << errors << ".\n";
+            ++failed;
         } else {
-            std::cout << "   *Number of severely non-orthogonal (> 70 degrees) faces: " << severe << ".\n"
-                      << "    Non-orthogonality check OK.\n"
-                      << "  <<Writing " << severe << " non-orthogonal faces to set nonOrthoFaces\n";
-            writeSet(setsDir, "faceSet", "nonOrthoFaces", severeFaces);
+            std::cout << "    Non-orthogonality check OK.\n";
+        }
+        if (!nonOrthoFaces.empty()) {
+            std::cout << "  <<Writing " << nonOrthoFaces.size() << " non-orthogonal faces to set nonOrthoFaces\n";
+            writeSet(setsDir, "faceSet", "nonOrthoFaces", nonOrthoFaces);
         }
 
         // Face pyramids: each face with its owner (and neighbour) centre
         // must make a positive volume.
         {
+            // primitiveMesh::checkFacePyramids with minPyrVol -SMALL.
             label bad = 0;
+            std::set<label> wrong;
             for (label f = 0; f < nFaces; ++f) {
                 const Vec3& cf = geo.faceCentres[f];
                 const Vec3& s = geo.faceAreas[f];
-                if (dot(s, cf - geo.cellCentres[mesh.owner[f]]) <= 0) ++bad;
-                if (f < nInt && dot(s, geo.cellCentres[mesh.neighbour[f]] - cf) <= 0) ++bad;
+                if (dot(s, cf - geo.cellCentres[mesh.owner[f]]) / 3.0 < -1e-15) {
+                    ++bad;
+                    wrong.insert(f);
+                }
+                if (f < nInt && dot(s, geo.cellCentres[mesh.neighbour[f]] - cf) / 3.0 < -1e-15) {
+                    ++bad;
+                    wrong.insert(f);
+                }
             }
             if (bad == 0) {
                 std::cout << "    Face pyramids OK.\n";
             } else {
-                std::cout << " ***Error in face pyramids: " << bad << " faces are incorrectly oriented.\n";
+                std::cout << " ***Error in face pyramids: " << bad << " faces are incorrectly oriented.\n"
+                          << "  <<Writing " << wrong.size()
+                          << " faces with incorrect orientation to set wrongOrientedFaces\n";
+                writeSet(setsDir, "faceSet", "wrongOrientedFaces", wrong);
                 ++failed;
             }
         }
@@ -659,6 +933,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         // Skewness.
         double maxSkew = 0;
         label nSkew = 0;
+        std::set<label> skewFaces;
         for (label f = 0; f < nFaces; ++f) {
             const Vec3& cf = geo.faceCentres[f];
             const Vec3 n = geo.faceAreas[f] / mag(geo.faceAreas[f]);
@@ -684,13 +959,18 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 ext = std::max<double>(ext, std::abs(dot(mesh.points[mesh.face(f)[k]] - cf, e)));
             const double sk = m / std::max(ext, 0.2 * dlen);
             maxSkew = std::max(maxSkew, sk);
-            if (sk > 4) ++nSkew;
+            if (sk > 4) {
+                ++nSkew;
+                skewFaces.insert(f);
+            }
         }
         if (nSkew == 0) {
             std::cout << "    Max skewness = " << maxSkew << " OK.\n";
         } else {
             std::cout << " ***Max skewness = " << maxSkew << ", " << nSkew
-                      << " highly skew faces detected which may impair the quality of the results\n";
+                      << " highly skew faces detected which may impair the quality of the results\n"
+                      << "  <<Writing " << skewFaces.size() << " skew faces to set skewFaces\n";
+            writeSet(setsDir, "faceSet", "skewFaces", skewFaces);
             ++failed;
         }
 
@@ -712,6 +992,322 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             }
             (void)sum;
             std::cout << "    Coupled point location match (average " << (count ? 0.0 : 0.0) << ") OK.\n";
+        }
+
+        if (allGeometry) {
+            for (const Patch& p : mesh.patches)
+                if (p.size > 0 && isCoupledType(p.type))
+                    io::refuse("checkMesh", "-allGeometry on a mesh with coupled patch " + p.name);
+            constexpr double kSmall = 1e-15, kVSmall = 1e-300, kRootVSmall = 1e-150;
+            // Face tets (polyMeshTetDecomposition::checkFaceTets, tol sqr(SMALL)).
+            {
+                const double tol = kSmall * kSmall;
+                const auto base = quality::faceBasePoints(mesh, geo);
+                std::set<label> bad;
+                label nErr = 0;
+                for (label f = 0; f < nFaces; ++f) {
+                    const label n = mesh.faceSize(f);
+                    const label* v = mesh.face(f);
+                    const Vec3& fc = geo.faceCentres[f];
+                    for (label k = 0; k < n; ++k)
+                        if (quality::tetQualityOf(mesh.points[v[k]], mesh.points[v[(k + 1) % n]], fc,
+                                                  geo.cellCentres[mesh.owner[f]]) > -tol) {
+                            bad.insert(f);
+                            ++nErr;
+                            break;
+                        }
+                    if (f < nInt)
+                        for (label k = 0; k < n; ++k)
+                            if (quality::tetQualityOf(mesh.points[v[k]], mesh.points[v[(k + 1) % n]], fc,
+                                                      geo.cellCentres[mesh.neighbour[f]]) < tol) {
+                                bad.insert(f);
+                                ++nErr;
+                                break;
+                            }
+                    if (base[f] < 0) {  // findSharedBasePoint / findBasePoint fail
+                        bad.insert(f);
+                        ++nErr;
+                    }
+                }
+                if (nErr > 0) {
+                    std::cout << " ***Error in face tets: " << nErr
+                              << " faces with low quality or negative volume decomposition tets.\n"
+                              << "  <<Writing " << bad.size()
+                              << " faces with low quality or negative volume decomposition tets to set "
+                                 "lowQualityTetFaces\n";
+                    writeSet(setsDir, "faceSet", "lowQualityTetFaces", bad);
+                    ++failed;
+                } else {
+                    std::cout << "    Face tets OK.\n";
+                }
+            }
+            // Edge lengths and near points (1e-6 of the bounding box).
+            {
+                const Vec3 span = hi - lo;
+                const double minDistSqr = magSqr(1e-6 * span);
+                double minL = 1e30, maxL = -1e30;  // sqr(GREAT)
+                std::set<label> shortPts;
+                for (label f = 0; f < nFaces; ++f) {
+                    const label n = mesh.faceSize(f);
+                    for (label k = 0; k < n; ++k) {
+                        const label a = mesh.face(f)[k], b = mesh.face(f)[(k + 1) % n];
+                        const double l2 = magSqr(mesh.points[a] - mesh.points[b]);
+                        if (l2 < minDistSqr) {
+                            shortPts.insert(a);
+                            shortPts.insert(b);
+                        }
+                        minL = std::min(minL, l2);
+                        maxL = std::max(maxL, l2);
+                    }
+                }
+                if (!shortPts.empty()) {
+                    std::cout << "   *Edges too small, min/max edge length = " << std::sqrt(minL) << " "
+                              << std::sqrt(maxL) << ", number too small: " << shortPts.size() << "\n"
+                              << "  <<Writing " << shortPts.size() << " points on short edges to set shortEdges\n";
+                    writeSet(setsDir, "pointSet", "shortEdges", shortPts);
+                } else {
+                    std::cout << "    Min/max edge length = " << std::sqrt(minL) << " " << std::sqrt(maxL) << " OK.\n";
+                }
+                const std::size_t nEdgeClose = shortPts.size();
+                std::vector<std::pair<double, label>> sorted;
+                for (label q = 0; q < nPoints; ++q) sorted.push_back({magSqr(mesh.points[q]), q});
+                std::stable_sort(sorted.begin(), sorted.end(),
+                                 [](const auto& a, const auto& b) { return a.first < b.first; });
+                for (std::size_t i = 1; i < sorted.size(); ++i)
+                    for (std::size_t j = i; j-- > 0 && sorted[j].first > sorted[i].first - minDistSqr;)
+                        if (magSqr(mesh.points[sorted[i].second] - mesh.points[sorted[j].second]) < minDistSqr) {
+                            shortPts.insert(sorted[i].second);
+                            shortPts.insert(sorted[j].second);
+                        }
+                if (shortPts.size() > nEdgeClose) {
+                    std::cout << "  <<Writing " << shortPts.size() << " near (closer than " << std::sqrt(minDistSqr)
+                              << " apart) points to set nearPoints\n";
+                    writeSet(setsDir, "pointSet", "nearPoints", shortPts);
+                }
+            }
+            // Face angles (concavity, 10 degrees).
+            {
+                const double maxSin = std::sin(10.0 * M_PI / 180.0);
+                std::set<label> bad;
+                double maxEdgeSinAll = 0;
+                for (label f = 0; f < nFaces; ++f) {
+                    const label n = mesh.faceSize(f);
+                    const label* v = mesh.face(f);
+                    Vec3 fn = geo.faceAreas[f];
+                    fn = fn / (mag(fn) + kRootVSmall);
+                    Vec3 ePrev = mesh.points[v[0]] - mesh.points[v[n - 1]];
+                    double magEPrev = mag(ePrev);
+                    ePrev = ePrev / (magEPrev + kRootVSmall);
+                    double maxEdgeSin = 0;
+                    for (label k = 0; k < n; ++k) {
+                        Vec3 e10 = mesh.points[v[(k + 1) % n]] - mesh.points[v[k]];
+                        const double magE10 = mag(e10);
+                        e10 = e10 / (magE10 + kRootVSmall);
+                        if (magEPrev > kSmall && magE10 > kSmall) {
+                            Vec3 en = cross(ePrev, e10);
+                            const double m = mag(en);
+                            if (m >= maxSin) {
+                                en = en / m;
+                                if (dot(en, fn) < kSmall) maxEdgeSin = std::max(maxEdgeSin, m);
+                            }
+                        }
+                        ePrev = e10;
+                        magEPrev = magE10;
+                    }
+                    if (maxEdgeSin > kSmall) bad.insert(f);
+                    maxEdgeSinAll = std::max(maxEdgeSinAll, maxEdgeSin);
+                }
+                if (!bad.empty()) {
+                    std::cout << "   *There are " << bad.size()
+                              << " faces with concave angles between consecutive edges. Max concave angle = "
+                              << std::asin(std::min(1.0, maxEdgeSinAll)) * 180.0 / M_PI << " degrees.\n"
+                              << "  <<Writing " << bad.size() << " faces with concave angles to set concaveFaces\n";
+                    writeSet(setsDir, "faceSet", "concaveFaces", bad);
+                } else {
+                    std::cout << "    All angles in faces OK.\n";
+                }
+            }
+            // Face flatness (0.8).
+            {
+                double minFlat = 1e300, sumFlat = 0;
+                label nSummed = 0;
+                std::set<label> bad;
+                for (label f = 0; f < nFaces; ++f) {
+                    const label n = mesh.faceSize(f);
+                    const double magA = mag(geo.faceAreas[f]);
+                    double flat = 1.0;
+                    if (n > 3 && magA > kRootVSmall) {
+                        const Vec3& fc = geo.faceCentres[f];
+                        double sumA = 0;
+                        for (label k = 0; k < n; ++k) {
+                            const Vec3& a = mesh.points[mesh.face(f)[k]];
+                            const Vec3& b = mesh.points[mesh.face(f)[(k + 1) % n]];
+                            sumA += mag(0.5 * cross(b - a, fc - a));
+                        }
+                        flat = magA / (sumA + kRootVSmall);
+                    }
+                    if (n > 3 && magA > kVSmall) {
+                        sumFlat += flat;
+                        ++nSummed;
+                        minFlat = std::min(minFlat, flat);
+                        if (flat < 0.8) bad.insert(f);
+                    }
+                }
+                if (nSummed > 0)
+                    std::cout << "    Face flatness (1 = flat, 0 = butterfly) : min = " << minFlat
+                              << "  average = " << sumFlat / nSummed << "\n";
+                if (!bad.empty()) {
+                    std::cout << "   *There are " << bad.size()
+                              << " faces with ratio between projected and actual area < 0.8\n"
+                              << "    Minimum ratio (minimum flatness, maximum warpage) = " << minFlat << "\n"
+                              << "  <<Writing " << bad.size() << " warped faces to set warpedFaces\n";
+                    writeSet(setsDir, "faceSet", "warpedFaces", bad);
+                } else {
+                    std::cout << "    All face flatness OK.\n";
+                }
+            }
+            // Cell determinant (internal faces; geometric directions).
+            {
+                int nDims = 0, twoD = -1;
+                for (int k = 0; k < 3; ++k) {
+                    if (geomD[k] == 1)
+                        ++nDims;
+                    else
+                        twoD = k;
+                }
+                std::vector<double> det(static_cast<std::size_t>(nCells), 1.0);
+                if (nDims != 1) {
+                    for (label c = 0; c < nCells; ++c) {
+                        double avgArea = 0;
+                        label nIntF = 0;
+                        for (label f : cellFaces[c])
+                            if (f < nInt) {
+                                avgArea += mag(geo.faceAreas[f]);
+                                ++nIntF;
+                            }
+                        if (nIntF == 0 || avgArea < kRootVSmall) {
+                            det[c] = 0;
+                            continue;
+                        }
+                        avgArea /= nIntF;
+                        double xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;
+                        for (label f : cellFaces[c])
+                            if (f < nInt) {
+                                const Vec3 a = geo.faceAreas[f] / avgArea;
+                                xx += a.x * a.x;
+                                xy += a.x * a.y;
+                                xz += a.x * a.z;
+                                yy += a.y * a.y;
+                                yz += a.y * a.z;
+                                zz += a.z * a.z;
+                            }
+                        if (nDims == 2) {
+                            if (twoD == 0) xx = 1;
+                            if (twoD == 1) yy = 1;
+                            if (twoD == 2) zz = 1;
+                        }
+                        // symmTensor det: xx*yy*zz + xy*yz*xz + xz*xy*yz - xx*yz*yz - xy*xy*zz - xz*yy*xz
+                        const double d =
+                            xx * yy * zz + xy * yz * xz + xz * xy * yz - xx * yz * yz - xy * xy * zz - xz * yy * xz;
+                        det[c] = std::abs(d) / 8.0;
+                    }
+                }
+                double minDet = 1e300, sumDet = 0;
+                std::set<label> bad;
+                for (label c = 0; c < nCells; ++c) {
+                    minDet = std::min(minDet, det[c]);
+                    sumDet += det[c];
+                    if (det[c] < 1e-3) bad.insert(c);
+                }
+                if (nCells > 0)
+                    std::cout << "    Cell determinant (wellposedness) : minimum: " << minDet
+                              << " average: " << sumDet / nCells << "\n";
+                if (!bad.empty()) {
+                    std::cout << " ***Cells with small determinant (< 0.001) found, number of cells: " << bad.size()
+                              << "\n  <<Writing " << bad.size()
+                              << " under-determined cells to set underdeterminedCells\n";
+                    writeSet(setsDir, "cellSet", "underdeterminedCells", bad);
+                    ++failed;
+                } else {
+                    std::cout << "    Cell determinant check OK.\n";
+                }
+            }
+            // Concave cells (face planes; planarCosAngle 1e-6).
+            {
+                std::set<label> bad;
+                for (label c = 0; c < nCells && true; ++c) {
+                    const auto& cf = cellFaces[c];
+                    bool concave = false;
+                    for (std::size_t i = 0; i < cf.size() && !concave; ++i) {
+                        const label fi = cf[i];
+                        Vec3 fN = geo.faceAreas[fi];
+                        fN = fN / std::max(mag(fN), kVSmall);
+                        if (mesh.owner[fi] != c) fN = -1.0 * fN;
+                        for (std::size_t j = 0; j < cf.size(); ++j) {
+                            if (j == i) continue;
+                            Vec3 pC = geo.faceCentres[cf[j]] - geo.faceCentres[fi];
+                            pC = pC / std::max(mag(pC), kVSmall);
+                            if (dot(pC, fN) > -1e-6) {
+                                concave = true;
+                                bad.insert(c);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!bad.empty()) {
+                    std::cout << " ***Concave cells (using face planes) found, number of cells: " << bad.size()
+                              << "\n  <<Writing " << bad.size() << " concave cells to set concaveCells\n";
+                    writeSet(setsDir, "cellSet", "concaveCells", bad);
+                    ++failed;
+                } else {
+                    std::cout << "    Concave cell check OK.\n";
+                }
+            }
+            // Face interpolation weights (0.05) and volume ratios (0.01):
+            // statistics over internal faces, boundary faces 1.
+            {
+                double minW = 1e300, sumW = 0, minR = 1e300, sumR = 0;
+                std::set<label> badW, badR;
+                for (label f = 0; f < nInt; ++f) {
+                    const Vec3& fc = geo.faceCentres[f];
+                    const Vec3& fa = geo.faceAreas[f];
+                    const double dOwn = std::abs(dot(fa, fc - geo.cellCentres[mesh.owner[f]]));
+                    const double dNei = std::abs(dot(fa, geo.cellCentres[mesh.neighbour[f]] - fc));
+                    const double w = std::min(dNei, dOwn) / (dNei + dOwn + kVSmall);
+                    const double vo = geo.cellVolumes[mesh.owner[f]], vn = geo.cellVolumes[mesh.neighbour[f]];
+                    const double r = std::min(vo, vn) / (std::max(vo, vn) + kVSmall);
+                    if (w < 0.05) badW.insert(f);
+                    if (r < 0.01) badR.insert(f);
+                    minW = std::min(minW, w);
+                    sumW += w;
+                    minR = std::min(minR, r);
+                    sumR += r;
+                }
+                if (nInt > 0)
+                    std::cout << "    Face interpolation weight : minimum: " << minW << " average: " << sumW / nInt
+                              << "\n";
+                if (!badW.empty()) {
+                    std::cout << " ***Faces with small interpolation weight (< 0.05) found, number of faces: "
+                              << badW.size() << "\n  <<Writing " << badW.size()
+                              << " faces with low interpolation weights to set lowWeightFaces\n";
+                    writeSet(setsDir, "faceSet", "lowWeightFaces", badW);
+                    ++failed;
+                } else {
+                    std::cout << "    Face interpolation weight check OK.\n";
+                }
+                if (nInt > 0)
+                    std::cout << "    Face volume ratio : minimum: " << minR << " average: " << sumR / nInt << "\n";
+                if (!badR.empty()) {
+                    std::cout << " ***Faces with small volume ratio (< 0.01) found, number of faces: " << badR.size()
+                              << "\n  <<Writing " << badR.size()
+                              << " faces with low volume ratio cells to set lowVolRatioFaces\n";
+                    writeSet(setsDir, "faceSet", "lowVolRatioFaces", badR);
+                    ++failed;
+                } else {
+                    std::cout << "    Face volume ratio check OK.\n";
+                }
+            }
         }
 
         if (failed == 0) {

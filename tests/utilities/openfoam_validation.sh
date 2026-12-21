@@ -1273,6 +1273,10 @@ if selected checkMesh; then
             if [ -f system/snappyHexMeshDict ]; then snappyHexMesh -overwrite >log.snappyHexMesh 2>&1; fi
         )
         check_pair "checkMesh_$name" "$C/$name" pass -constant
+        # Every topology and geometry check (refused with coupled patches).
+        case $name in channel395 | mixer) ;; *)
+            check_pair "checkMeshAll_$name" "$C/$name" pass -constant -allGeometry -allTopology ;;
+        esac
     done <<'CASES'
 pitzDaily|incompressible/simpleFoam/pitzDaily
 elbow|incompressible/icoFoam/elbow
@@ -1294,6 +1298,38 @@ CASES
     (cd "$C/pitzDaily" && cp -r 0.orig 0 2>/dev/null || true)
     check_pair checkMesh_pitzDailyStartTime "$C/pitzDaily" pass
     check_pair checkMesh_control "$C/pitzDaily" fail -constant
+    # Two blocks with a pulled-in corner: negative volumes, non-orthogonality
+    # errors, wrong pyramids, skew/warped/concave faces and every set; the
+    # second, milder twist keeps all volumes positive.
+    k=0
+    for twist in '(1 1 0.8)|(1.5 1.15 0.35)' '(1 1 0.6)|(1.4 1.15 0.5)'; do
+        k=$((k + 1))
+        w=$C/warp$k
+        rm -rf "$w" && mkdir -p "$w/constant" && cp -r "$C/pitzDaily/system" "$w/system"
+        cat >"$w/system/blockMeshDict" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 1;
+vertices
+(
+    (0 0 0) (1 0 0) ${twist%|*} (0 1 0)
+    (0 0 1) (1 0 1) ${twist#*|} (0 1 1)
+    (2 0 0) (2 1 0) (2 0 1) (2.2 1 1.1)
+);
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (4 4 3) simpleGrading (20 1 1)
+    hex (1 8 9 2 5 10 11 6) (3 4 3) simpleGrading (0.005 1 1)
+);
+boundary
+(
+    walls { type wall; faces ((0 4 7 3) (8 9 11 10) (0 1 5 4) (1 8 10 5) (3 7 6 2)
+        (2 6 11 9) (0 3 2 1) (1 2 9 8) (4 5 6 7) (5 10 11 6)); }
+);
+EOF
+        (cd "$w" && blockMesh >log.blockMesh 2>&1)
+        check_pair "checkMeshAll_warp$k" "$w" pass -constant -allGeometry -allTopology
+    done
+    check_pair checkMeshAll_control "$w" fail -constant -allGeometry -allTopology
 fi
 
 # ---------------------------------------------------------------- foamToVTK
