@@ -24,6 +24,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -228,6 +229,81 @@ public:
     // fields: one entry per solve holding the solved components).
     virtual const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>& solverPerformance()
         const = 0;
+
+    // Function objects with `region <name>` (not region0): the host of that
+    // region, or null when the solver has no such region (refused).
+    virtual Host* regionHost(const std::string& /*region*/) { return nullptr; }
+    // Where postProcessing tables go: <case>/postProcessing, and
+    // <case>/postProcessing/<region> for another region (v1912 writeFile).
+    virtual std::string postProcessingDir() const;
+};
+
+// A region's view for function objects (v1912 `region <name>`): the
+// region's mesh, schemes and fields with the primary's time, log and
+// controls. Fields the region does not have are not found; the primary
+// flow fields (U, p, phi, the turbulence model) are not available.
+class RegionHost final : public Host {
+public:
+    struct Region {
+        std::string name;
+        const PolyMesh* mesh = nullptr;
+        const fv::FvContext* context = nullptr;
+        const fv::FvSchemes* schemes = nullptr;
+        std::function<const fv::volScalarField*(const std::string&)> scalar;
+        std::function<const fv::volVectorField*(const std::string&)> vector;
+    };
+    RegionHost(Host& primary, Region r) : p_(primary), r_(std::move(r)) {}
+    // Function object types that only read the region's fields and write
+    // tables (the others still refuse a region).
+    static bool supports(const std::string& type);
+
+    const io::Case& caseRef() const override { return p_.caseRef(); }
+    const fv::FvContext& context() const override { return *r_.context; }
+    const PolyMesh& polyMesh() const override { return *r_.mesh; }
+    const fv::FvSchemes& schemes() const override { return *r_.schemes; }
+    std::ostream& log() override { return p_.log(); }
+    std::string num(double x) const override { return p_.num(x); }
+    double time() const override { return p_.time(); }
+    double timeToUserTime(double t) const override { return p_.timeToUserTime(t); }
+    double userTimeToTime(double t) const override { return p_.userTimeToTime(t); }
+    const std::string& timeName() const override { return p_.timeName(); }
+    long long timeIndex() const override { return p_.timeIndex(); }
+    const std::string& startTimeName() const override { return p_.startTimeName(); }
+    const std::string& fileStartTimeName() const override { return p_.fileStartTimeName(); }
+    double startTime() const override { return p_.startTime(); }
+    bool writeTime() const override { return p_.writeTime(); }
+    double deltaT() const override { return p_.deltaT(); }
+    double deltaT0() const override { return p_.deltaT0(); }
+    bool transient() const override { return p_.transient(); }
+    double endTime() const override { return p_.endTime(); }
+    bool hasU() const override { return false; }
+    const fv::volVectorField& U() const override { throw unavailable("U"); }
+    const fv::volScalarField& p() const override { throw unavailable("p"); }
+    const fv::surfaceScalarField& phi() const override { throw unavailable("phi"); }
+    const models::IncompressibleMomentumTransport& turbulence() const override { throw unavailable("turbulence"); }
+    scalar nu() const override { throw unavailable("nu"); }
+    const fv::volScalarField* findScalarField(const std::string& name) const override {
+        if (const fv::volScalarField* f = r_.scalar ? r_.scalar(name) : nullptr) return f;
+        if (const auto it = functionObjectScalars.find(name); it != functionObjectScalars.end()) return it->second;
+        return nullptr;
+    }
+    const fv::volVectorField* findRegionVectorField(const std::string& name) const {
+        return r_.vector ? r_.vector(name) : nullptr;
+    }
+    linalg::LinearSolver& linearSolver(const std::string& name) override { throw unavailable("solver " + name); }
+    void logSolve(const std::vector<linalg::SolverPerformance>& perf) override { p_.logSolve(perf); }
+    const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>& solverPerformance()
+        const override {
+        return p_.solverPerformance();
+    }
+    std::string postProcessingDir() const override { return p_.postProcessingDir() + "/" + r_.name; }
+
+private:
+    std::runtime_error unavailable(const std::string& what) const {
+        return std::runtime_error("function object in region " + r_.name + ": " + what + " is not available there");
+    }
+    Host& p_;
+    Region r_;
 };
 
 // OpenFOAM timeControl: when a function object executes or writes.

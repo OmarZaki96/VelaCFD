@@ -35,6 +35,14 @@
 #             flight, the injectors', counters' and film's added mass
 #             state), compared the same way
 #
+# rivuletPanel (the tutorial as it is: a kinematicSingleLayer film fed at
+# the top of a vertical panel, distributionContactAngle and
+# thermocapillary forces, no parcels), with every linear solver to 1e-14,
+# 0 -> 0.03 s: the film fields to 1e-10, the gas fields, the time steps
+# and the tutorial's fieldExtents function object in region
+# wallFilmRegion (postProcessing/wallFilmRegion/fieldExtents) byte for
+# byte. Must-fail control: the film viscosity mu0 x1.001.
+#
 # Agreement is ~1e-10 (the parcels as written, the film fields; the
 # round-off of the gas solution) except for the nearly still gas's velocity
 # (~1e-4 of its 4e-5 m/s).
@@ -81,9 +89,23 @@ open(p, "w").write(s2)
 PY
 }
 
+# Ubuntu's OpenFOAM v1912 aborts in functionObjectList::read() on its SHA1
+# stream: the case with a function object (rivuletPanel) preloads a library
+# returning a fixed digest.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
+
 fail=0
 runOF() {
-    (cd "$1" && reactingParcelFoam > log.of 2>&1) || { echo "OpenFOAM failed in $1"; tail "$1/log.of"; exit 1; }
+    (cd "$1" && LD_PRELOAD="${2:-}" reactingParcelFoam > log.of 2>&1) ||
+        { echo "OpenFOAM failed in $1"; tail "$1/log.of"; exit 1; }
 }
 runVela() {
     "$BUILD/vela" -case "$1" > "$1/log.vela" 2>&1 || { echo "vela failed in $1"; tail -20 "$1/log.vela"; exit 1; }
@@ -274,5 +296,69 @@ for c in cf adry; do
         echo "control $c: detected"
     fi
 done
+
+# rivuletPanel: the film alone, with a function object in its region.
+riv="$WORK/rivulet"
+rm -rf "$riv" "$riv"_vela "$riv"_mu
+cp -r "$TUT/lagrangian/reactingParcelFoam/rivuletPanel" "$riv"
+chmod -R u+w "$riv"
+rm -rf "$riv"/log.* "$riv/0"
+cp -r "$riv/0.orig" "$riv/0"
+(cd "$riv" && blockMesh > log.blockMesh 2>&1 && topoSet -dict system/wallFilmRegion.topoSet > log.topoSet 2>&1 &&
+    extrudeToRegionMesh -overwrite > log.extrude 2>&1) || { echo "rivuletPanel mesh preparation failed"; exit 1; }
+python3 - "$riv" <<'PY'
+import re, sys
+c = sys.argv[1]
+def rewrite(p, f):
+    s = open(p).read()
+    s2 = f(s)
+    assert s2 != s, p
+    open(p, "w").write(s2)
+def tight(s):
+    s = re.sub(r"solver\s+GAMG;", "solver PCG; preconditioner DIC;", s)
+    s = re.sub(r"solver\s+smoothSolver;", "solver PBiCGStab; preconditioner DILU;", s)
+    s = re.sub(r"smoother\s+\w+;", "", s)
+    s = re.sub(r"tolerance\s+[^;]+;", "tolerance 1e-14;", s)
+    s = re.sub(r"relTol\s+[^;]+;", "relTol 0;", s)
+    return re.sub(r"maxIter\s+[^;]+;", "maxIter 5000;", s)
+rewrite(c + "/system/fvSolution", tight)
+rewrite(c + "/system/wallFilmRegion/fvSolution", tight)
+rewrite(c + "/system/controlDict", lambda s: re.sub(r"\nendTime\s+[^;]*;", "\nendTime 0.03;",
+        re.sub(r"\nwriteInterval\s+[^;]*;", "\nwriteInterval 0.03;", re.sub(r"\nwritePrecision\s+[^;]*;", "\nwritePrecision 17;", s))))
+PY
+cp -r "$riv" "$riv"_vela
+cp -r "$riv" "$riv"_mu
+edit "$riv"_mu/constant/surfaceFilmProperties "re.sub(r'(\n\s*mu0\s+)1e-3;', r'\g<1>1.001e-3;', s)"
+runOF "$riv" "$PRELOAD"
+runVela "$riv"_vela
+runVela "$riv"_mu
+compareRivulet() {  # vela-case
+    local ok=1 ext=postProcessing/wallFilmRegion/fieldExtents/0/fieldExtents.dat
+    python3 "$FIELDS" "$1/0.03/wallFilmRegion" "$riv/0.03/wallFilmRegion" 1e-10 Uf deltaf phi alpha || ok=0
+    python3 "$FIELDS" "$1/0.03" "$riv/0.03" 1e-10 U p p_rgh T rho || ok=0
+    if cmp -s "$riv/$ext" "$1/$ext"; then echo "  fieldExtents (region wallFilmRegion): identical"; else
+        echo "  fieldExtents (region wallFilmRegion): differs  FAILED"
+        ok=0
+    fi
+    local d1 d2
+    d1=$(grep "^deltaT = " "$riv/log.of" | md5sum)
+    d2=$(grep "^deltaT = " "$1/log.vela" | md5sum)
+    [ "$d1" = "$d2" ] && echo "  time steps: identical" || { echo "  time steps differ  FAILED"; ok=0; }
+    [ $ok = 1 ]
+}
+echo "== rivuletPanel (0 -> 0.03 s)"
+if compareRivulet "$riv"_vela; then echo "rivuletPanel: PASS"; else
+    echo "rivuletPanel: FAIL"
+    fail=1
+fi
+echo "== must-fail control: rivuletPanel mu0 x1.001"
+if compareRivulet "$riv"_mu > "$WORK/rivulet_mu.compare" 2>&1; then
+    cat "$WORK/rivulet_mu.compare"
+    echo "control mu0: the comparison passed (it must fail)  FAIL"
+    fail=1
+else
+    grep FAILED "$WORK/rivulet_mu.compare" | head -5
+    echo "control mu0: detected"
+fi
 
 [ $fail = 0 ] && echo "film cloud validation: PASS" || { echo "film cloud validation: FAIL"; exit 1; }
