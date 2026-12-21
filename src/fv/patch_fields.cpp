@@ -12,6 +12,7 @@
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/time_varying_mapped_patch_field.hpp"
 #include "vela/fv/turbulent_inlet_patch_fields.hpp"
+#include "vela/fv/velocity_film_shell_patch_field.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
@@ -742,6 +743,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "mappedFixedInternalValue",
             "mappedFixedPushedInternalValue",
             "mappedVelocityFlux",
+            "velocityFilmShell (OpenFOAM v2412 kinematicThinFilm)",
             "pressurePIDControlInletVelocity",
             "codedFixedValue",
             "codedMixed",
@@ -916,6 +918,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             wrongRank<T>(t, p, "vector");
         } else {
             return std::make_unique<PressurePIDControlInletVelocityPatchField>(ctx, patchi, spec);
+        }
+    }
+    if (t == "velocityFilmShell") {
+        if constexpr (!std::is_same_v<T, Vec3>) {
+            wrongRank<T>(t, p, "vector");
+        } else {
+            return std::make_unique<VelocityFilmShellPatchField>(ctx, patchi, spec);
         }
     }
     if (t == "mappedVelocityFlux") {

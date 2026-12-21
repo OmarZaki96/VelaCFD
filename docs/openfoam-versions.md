@@ -528,6 +528,30 @@ contact-angle models, and film regions coupled to a fluid region
   mesh and with a surface film. Matches v2412 to 1e-13 (carrier and
   parcels), also after a restart.
 
+- **velocityFilmShell** (a gas wall patch carrying a v2412
+  `kinematicThinFilm` on its finite-area mesh, as the inclinedPlaneFilm and
+  filmPanel0 tutorials): the film is evolved once per time step from the
+  gas shear (`-snGrad(U)`), its velocity becomes the patch value and the
+  condition then returns `refValue` 0 (`zeroWallVelocity true`, default) or
+  the film velocity. The film solves `Uf` and `hf` with the v2412 PIMPLE
+  layout (`nOuterCorr`, `nCorr`, `nFilmCorr`, `momentumPredictor`) from
+  `system/finite-area/faSchemes|faSolution`, with liquid thermo at `pRef`
+  and `T0`, gravity, surface tension, `Cf` gas friction, the
+  ManningStrickler/quadraticProfile/linearProfile/DarcyWeisbach wall
+  friction and the `dynamicContactAngle` force (`Utheta` or `Ttheta`, a
+  normal distribution from OpenFOAM's `Random(0)` sequence). Written as
+  v2412 does under `<time>/finite-area/`. `makeFaMesh` reads
+  `system/finite-area/faMeshDefinition` and writes
+  `constant/finite-area/faMesh`; finite-area `limited` lnGrad schemes and
+  `#eval` with vectors (`vector()`, `&`, `^`, `mag`) are read. v2412's
+  finite-area `inletOutlet` uses `valueFraction = neg(phi)` (v1912
+  `1 - pos(phi)`); fixedValue and mixed finite-area patches keep their
+  values when the film bounds `h`, as v2412. Refused: turbulent films,
+  injection models, the plain `contactAngle` force, film pressure input
+  `p` and decomposed runs. The tutorials match v2412 to round-off
+  (filmPanel0's inletOutlet side patch picks its branch from the sign of
+  v2412's round-off noise in `h`, so `pf` differs there by up to 6e-4).
+
 ## Where newer releases compute something else
 
 These differences between OpenFOAM v2412 and v1912 were found by running

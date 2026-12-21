@@ -294,14 +294,14 @@ private:
     std::string resolveName(Lexer& lx, const std::string& name, const Dictionary& ctx);
     // The entries of d as tokens ("key value;" and "key { ... }").
     void appendDictTokens(const Dictionary& d, int line, TokenList& out);
-    Token evalDirective(Lexer& lx, const Token& at, const Dictionary& ctx);
+    std::vector<Token> evalDirective(Lexer& lx, const Token& at, const Dictionary& ctx);
     // #calc "<C++ expression>": the tokens OpenFOAM writes for its value.
     TokenList calcDirective(Lexer& lx, const Token& at, const Dictionary& ctx);
     // #codeStream { code ...; }: parses the dictionary (inside `parent`, so
     // $variables resolve outwards), runs the code and returns its output.
     std::string codeStream(Lexer& lx, Dictionary& parent, const Token& at, const std::string& fileDir);
     std::string expandCodeVariables(Lexer& lx, const std::string& raw, const Dictionary& ctx) const;
-    Token evalText(Lexer& lx, const std::string& raw, const Token& at, const Dictionary& ctx);
+    std::vector<Token> evalText(Lexer& lx, const std::string& raw, const Token& at, const Dictionary& ctx);
     void directive(Lexer& lx, Dictionary& dict, const Token& tok, const std::string& fileDir);
     void includeFile(Lexer& lx, Dictionary& dict, const std::string& path, bool optional);
     std::string expandPath(Lexer& lx, const std::string& raw, const std::string& fileDir) const;
@@ -738,11 +738,12 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             continue;
         }
         if (t.isDirective() && t.text == "eval") {
-            out.push_back(evalDirective(lx, t, ctx));
+            for (Token& v : evalDirective(lx, t, ctx)) out.push_back(std::move(v));
             continue;
         }
         if (t.isDirective() && t.text.rfind(kInlineEvalPrefix, 0) == 0) {
-            out.push_back(evalText(lx, t.text.substr(std::char_traits<char>::length(kInlineEvalPrefix)), t, ctx));
+            for (Token& v : evalText(lx, t.text.substr(std::char_traits<char>::length(kInlineEvalPrefix)), t, ctx))
+                out.push_back(std::move(v));
             continue;
         }
         if (t.isDirective() && t.text == "codeStream") {
@@ -912,7 +913,7 @@ TokenList Parser::calcDirective(Lexer& lx, const Token& at, const Dictionary& ct
     return out;
 }
 
-Token Parser::evalDirective(Lexer& lx, const Token& at, const Dictionary& ctx) {
+std::vector<Token> Parser::evalDirective(Lexer& lx, const Token& at, const Dictionary& ctx) {
     if (lx.peekChar() == '{') return evalText(lx, lx.readRawBraced(), at, ctx);
     Token t;
     if (!lx.next(t) || !(t.isString() || t.type == Token::Type::Verbatim))
@@ -920,7 +921,7 @@ Token Parser::evalDirective(Lexer& lx, const Token& at, const Dictionary& ctx) {
     return evalText(lx, t.text, at, ctx);
 }
 
-Token Parser::evalText(Lexer& lx, const std::string& raw, const Token& at, const Dictionary& ctx) {
+std::vector<Token> Parser::evalText(Lexer& lx, const std::string& raw, const Token& at, const Dictionary& ctx) {
     // Substitute $name / ${name} with the entry's tokens, as text.
     std::string expr;
     for (std::size_t i = 0; i < raw.size();) {
@@ -961,13 +962,17 @@ Token Parser::evalText(Lexer& lx, const std::string& raw, const Token& at, const
         }
         expr += ") ";
     }
-    double v = 0;
+    std::vector<double> v;
     try {
-        v = evaluateExpression(expr);
+        v = evaluateExpressionValue(expr);
     } catch (const std::exception& ex) {
         lx.error(ex.what());
     }
-    return Token::makeScalar(v, at.line);
+    if (v.size() == 1) return {Token::makeScalar(v[0], at.line)};
+    std::vector<Token> r{Token::makePunct('(', at.line)};
+    for (double x : v) r.push_back(Token::makeScalar(x, at.line));
+    r.push_back(Token::makePunct(')', at.line));
+    return r;
 }
 
 std::string Parser::expandCodeVariables(Lexer& lx, const std::string& raw, const Dictionary& ctx) const {

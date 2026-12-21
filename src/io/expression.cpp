@@ -6,18 +6,34 @@
 #include <cmath>
 #include <cstdlib>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace vela::io {
 
 namespace {
 
+// A scalar or a vector (OpenFOAM's #eval expressions build vectors with
+// vector(x, y, z)).
+struct Val {
+    bool vec = false;
+    double x[3] = {0, 0, 0};
+    Val() = default;
+    Val(double s) { x[0] = s; }  // NOLINT(google-explicit-constructor)
+    static Val vector(double a, double b, double c) {
+        Val v;
+        v.vec = true;
+        v.x[0] = a, v.x[1] = b, v.x[2] = c;
+        return v;
+    }
+};
+
 class ExprParser {
 public:
     explicit ExprParser(const std::string& s) : s_(s) {}
 
-    double parse() {
-        const double v = sum();
+    Val parse() {
+        const Val v = sum();
         skip();
         if (p_ != s_.size()) fail("unexpected '" + std::string(1, s_[p_]) + "'");
         return v;
@@ -45,42 +61,70 @@ private:
         if (!accept(c)) fail(std::string("expected '") + c + "'");
     }
 
-    double sum() {
-        double v = product();
+    Val add(const Val& a, const Val& b, double sign) {
+        if (a.vec != b.vec) fail("adding a scalar and a vector");
+        Val r = a;
+        for (int k = 0; k < (a.vec ? 3 : 1); ++k) r.x[k] = a.x[k] + sign * b.x[k];
+        return r;
+    }
+    Val mul(const Val& a, const Val& b) {
+        if (a.vec && b.vec) fail("product of two vectors (use & for the dot product)");
+        if (a.vec) return Val::vector(a.x[0] * b.x[0], a.x[1] * b.x[0], a.x[2] * b.x[0]);
+        if (b.vec) return Val::vector(a.x[0] * b.x[0], a.x[0] * b.x[1], a.x[0] * b.x[2]);
+        return a.x[0] * b.x[0];
+    }
+    double scalarOf(const Val& v, const char* what) {
+        if (v.vec) fail(std::string("vector operand of ") + what);
+        return v.x[0];
+    }
+    Val sum() {
+        Val v = product();
         for (;;) {
             if (accept('+'))
-                v += product();
+                v = add(v, product(), 1);
             else if (accept('-'))
-                v -= product();
+                v = add(v, product(), -1);
             else
                 return v;
         }
     }
-    double product() {
-        double v = unary();
+    Val product() {
+        Val v = unary();
         for (;;) {
-            if (accept('*'))
-                v *= unary();
-            else if (accept('/'))
-                v /= unary();
-            else if (accept('%'))
-                v = std::fmod(v, unary());
-            else
+            if (accept('*')) {
+                v = mul(v, unary());
+            } else if (accept('/')) {
+                const double d = scalarOf(unary(), "/");
+                for (int k = 0; k < (v.vec ? 3 : 1); ++k) v.x[k] /= d;
+            } else if (accept('%')) {
+                v = std::fmod(scalarOf(v, "%"), scalarOf(unary(), "%"));
+            } else if (accept('&')) {
+                const Val b = unary();
+                if (!v.vec || !b.vec) fail("& needs two vectors");
+                v = v.x[0] * b.x[0] + v.x[1] * b.x[1] + v.x[2] * b.x[2];
+            } else {
                 return v;
+            }
         }
     }
-    double unary() {
-        if (accept('-')) return -unary();
+    Val unary() {
+        if (accept('-')) return mul(-1.0, unary());
         if (accept('+')) return unary();
         return power();
     }
-    double power() {
-        const double b = primary();
-        if (accept('^')) return std::pow(b, unary());
+    Val power() {
+        const Val b = primary();
+        if (accept('^')) {
+            const Val e = unary();
+            if (b.vec && e.vec)
+                return Val::vector(b.x[1] * e.x[2] - b.x[2] * e.x[1], b.x[2] * e.x[0] - b.x[0] * e.x[2],
+                                   b.x[0] * e.x[1] - b.x[1] * e.x[0]);
+            return std::pow(scalarOf(b, "^"), scalarOf(e, "^"));
+        }
         return b;
     }
-    std::vector<double> args() {
-        std::vector<double> a;
+    std::vector<Val> args() {
+        std::vector<Val> a;
         expect('(');
         if (accept(')')) return a;
         do a.push_back(sum());
@@ -88,13 +132,13 @@ private:
         expect(')');
         return a;
     }
-    double primary() {
+    Val primary() {
         skip();
         if (p_ >= s_.size()) fail("unexpected end");
         const char c = s_[p_];
         if (c == '(') {
             ++p_;
-            const double v = sum();
+            const Val v = sum();
             expect(')');
             return v;
         }
@@ -113,11 +157,21 @@ private:
         }
         fail("unexpected '" + std::string(1, c) + "'");
     }
-    double call(const std::string& f) {
-        const std::vector<double> a = args();
+    Val call(const std::string& f) {
+        const std::vector<Val> va = args();
         auto need = [&](std::size_t n) {
-            if (a.size() != n) fail(f + "() takes " + std::to_string(n) + " argument(s)");
+            if (va.size() != n) fail(f + "() takes " + std::to_string(n) + " argument(s)");
         };
+        if (f == "vector") {
+            need(3);
+            return Val::vector(scalarOf(va[0], "vector()"), scalarOf(va[1], "vector()"), scalarOf(va[2], "vector()"));
+        }
+        if ((f == "mag" || f == "magSqr") && va.size() == 1 && va[0].vec) {
+            const double m2 = va[0].x[0] * va[0].x[0] + va[0].x[1] * va[0].x[1] + va[0].x[2] * va[0].x[2];
+            return f == "mag" ? std::sqrt(m2) : m2;
+        }
+        std::vector<double> a;
+        for (const Val& v : va) a.push_back(scalarOf(v, (f + "()").c_str()));
         const double pi = 3.14159265358979323846;
         if (f == "pi") return need(0), pi;
         if (f == "sin") return need(1), std::sin(a[0]);
@@ -152,6 +206,15 @@ private:
 
 }  // namespace
 
-double evaluateExpression(const std::string& text) { return ExprParser(text).parse(); }
+double evaluateExpression(const std::string& text) {
+    const Val v = ExprParser(text).parse();
+    if (v.vec) throw std::runtime_error("#eval: vector result where a scalar is expected in \"" + text + "\"");
+    return v.x[0];
+}
+
+std::vector<double> evaluateExpressionValue(const std::string& text) {
+    const Val v = ExprParser(text).parse();
+    return v.vec ? std::vector<double>{v.x[0], v.x[1], v.x[2]} : std::vector<double>{v.x[0]};
+}
 
 }  // namespace vela::io
