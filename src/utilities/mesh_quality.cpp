@@ -481,6 +481,17 @@ std::vector<label> faceBasePoints(const PolyMesh& m, const MeshGeometry& g) {
     return base;
 }
 
+std::vector<label> faceBasePoints(const PolyMesh& m, const MeshGeometry& g, const std::vector<char>& coupled,
+                                  const std::vector<Vec3>& nbrCc) {
+    const double tol = fk::small() * fk::small();
+    std::vector<label> base = faceBasePoints(m, g);
+    for (label f = m.nInternalFaces(); f < m.nFaces(); ++f) {
+        const std::size_t b = static_cast<std::size_t>(f - m.nInternalFaces());
+        if (coupled[b]) base[static_cast<std::size_t>(f)] = findSharedBasePoint(m, g, f, v3(nbrCc[b]), tol);
+    }
+    return base;
+}
+
 bool pointInCell(const PolyMesh& m, const std::vector<std::vector<label>>& cells, const std::vector<label>& basePts,
                  label cell, const Vec3& p0) {
     const V p = v3(p0);

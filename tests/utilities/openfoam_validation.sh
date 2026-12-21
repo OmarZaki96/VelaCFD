@@ -1273,10 +1273,8 @@ if selected checkMesh; then
             if [ -f system/snappyHexMeshDict ]; then snappyHexMesh -overwrite >log.snappyHexMesh 2>&1; fi
         )
         check_pair "checkMesh_$name" "$C/$name" pass -constant
-        # Every topology and geometry check (refused with coupled patches).
-        case $name in channel395 | mixer) ;; *)
-            check_pair "checkMeshAll_$name" "$C/$name" pass -constant -allGeometry -allTopology ;;
-        esac
+        # Every topology and geometry check.
+        check_pair "checkMeshAll_$name" "$C/$name" pass -constant -allGeometry -allTopology
     done <<'CASES'
 pitzDaily|incompressible/simpleFoam/pitzDaily
 elbow|incompressible/icoFoam/elbow

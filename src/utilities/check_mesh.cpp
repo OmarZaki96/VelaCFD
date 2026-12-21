@@ -391,6 +391,11 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         const fs::path setsDir = fs::path(pmDir) / "sets";
         const label nCells = mesh.nCells, nFaces = mesh.nFaces(), nInt = mesh.nInternalFaces(),
                     nPoints = mesh.nPoints();
+        // OpenFOAM builds the ACMI interpolation (and logs it) and scales the
+        // coupled face areas by their coverage.
+        for (const Patch& p : mesh.patches)
+            if (p.type == "cyclicACMI" && p.size > 0)
+                io::refuse("checkMesh", "cyclicACMI patch " + p.name + " (OpenFOAM scales its face areas)");
         g_nCells = nCells;
         g_nFaces = nFaces;
         g_nPoints = nPoints;
@@ -1271,16 +1276,13 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             }
         }
 
-        // Skewness (polyMeshTools::faceSkewness): internal and coupled
-        // faces against the cell across, other boundary faces against a
-        // mirrored cell; only master faces count towards the warning.
-        double maxSkew = 0;
-        label nSkew = 0;
-        std::set<label> skewFaces;
+        // Cyclic boundary faces: the cell across (transformed to this side)
+        // and whether the face is on the slave side (higher patch index).
+        const std::size_t nBnd = static_cast<std::size_t>(nFaces - nInt);
+        std::vector<Vec3> nbrDelta(nBnd);
+        std::vector<char> coupled(nBnd, 0), slave(nBnd, 0);
+        std::vector<label> nbrCell(nBnd, -1);
         {
-            constexpr double kRootVSmallS = 1e-150;
-            std::vector<Vec3> nbrDelta(static_cast<std::size_t>(nFaces - nInt));
-            std::vector<char> coupled(static_cast<std::size_t>(nFaces - nInt), 0), slave(coupled);
             bool anyCyclic = false;
             for (const Patch& p : mesh.patches) anyCyclic = anyCyclic || p.type == "cyclic";
             if (anyCyclic) {
@@ -1296,8 +1298,20 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     coupled[f - nInt] = 1;
                     slave[f - nInt] = nb < pi;
                     nbrDelta[f - nInt] = cpl.delta[g];
+                    if (cpl.donorOffsets[g + 1] - cpl.donorOffsets[g] == 1)
+                        nbrCell[f - nInt] = cpl.donorCells[cpl.donorOffsets[g]];
                 }
             }
+        }
+
+        // Skewness (polyMeshTools::faceSkewness): internal and coupled
+        // faces against the cell across, other boundary faces against a
+        // mirrored cell; only master faces count towards the warning.
+        double maxSkew = 0;
+        label nSkew = 0;
+        std::set<label> skewFaces;
+        {
+            constexpr double kRootVSmallS = 1e-150;
             for (label f = 0; f < nFaces; ++f) {
                 const Vec3& fA = geo.faceAreas[f];
                 const Vec3 Cpf = geo.faceCentres[f] - geo.cellCentres[mesh.owner[f]];
@@ -1357,13 +1371,16 @@ int runCheckMesh(const std::vector<std::string>& argv) {
 
         if (allGeometry) {
             for (const Patch& p : mesh.patches)
-                if (p.size > 0 && isCoupledType(p.type))
-                    io::refuse("checkMesh", "-allGeometry on a mesh with coupled patch " + p.name);
+                if (p.size > 0 && isCoupledType(p.type) && p.type != "cyclic")
+                    io::refuse("checkMesh", "-allGeometry on a mesh with " + p.type + " patch " + p.name);
             constexpr double kSmall = 1e-15, kVSmall = 1e-300, kRootVSmall = 1e-150;
             // Face tets (polyMeshTetDecomposition::checkFaceTets, tol sqr(SMALL)).
             {
                 const double tol = kSmall * kSmall;
-                const auto base = quality::faceBasePoints(mesh, geo);
+                std::vector<Vec3> nbrCc(nBnd);
+                for (std::size_t b = 0; b < nBnd; ++b)
+                    if (coupled[b]) nbrCc[b] = geo.cellCentres[mesh.owner[nInt + static_cast<label>(b)]] + nbrDelta[b];
+                const auto base = quality::faceBasePoints(mesh, geo, coupled, nbrCc);
                 std::set<label> bad;
                 label nErr = 0;
                 for (label f = 0; f < nFaces; ++f) {
@@ -1556,7 +1573,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                         double avgArea = 0;
                         label nIntF = 0;
                         for (label f : cellFaces[c])
-                            if (f < nInt) {
+                            if (f < nInt || coupled[f - nInt]) {
                                 avgArea += mag(geo.faceAreas[f]);
                                 ++nIntF;
                             }
@@ -1567,7 +1584,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                         avgArea /= nIntF;
                         double xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;
                         for (label f : cellFaces[c])
-                            if (f < nInt) {
+                            if (f < nInt || coupled[f - nInt]) {
                                 const Vec3 a = geo.faceAreas[f] / avgArea;
                                 xx += a.x * a.x;
                                 xy += a.x * a.y;
@@ -1643,24 +1660,33 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             // statistics over internal faces, boundary faces 1.
             {
                 double minW = 1e300, sumW = 0, minR = 1e300, sumR = 0;
+                label nSummed = 0;
                 std::set<label> badW, badR;
-                for (label f = 0; f < nInt; ++f) {
+                for (label f = 0; f < nFaces; ++f) {
+                    const bool cpl = f >= nInt && coupled[f - nInt];
+                    if (f >= nInt && !cpl) continue;  // weight and ratio 1
                     const Vec3& fc = geo.faceCentres[f];
                     const Vec3& fa = geo.faceAreas[f];
-                    const double dOwn = std::abs(dot(fa, fc - geo.cellCentres[mesh.owner[f]]));
-                    const double dNei = std::abs(dot(fa, geo.cellCentres[mesh.neighbour[f]] - fc));
+                    const label o = mesh.owner[f];
+                    const Vec3 nCc = cpl ? geo.cellCentres[o] + nbrDelta[f - nInt] : geo.cellCentres[mesh.neighbour[f]];
+                    const label nc = cpl ? nbrCell[f - nInt] : mesh.neighbour[f];
+                    if (nc < 0) io::refuse("checkMesh", "-allGeometry: coupled face without a single cell across");
+                    const double dOwn = std::abs(dot(fa, fc - geo.cellCentres[o]));
+                    const double dNei = std::abs(dot(fa, nCc - fc));
                     const double w = std::min(dNei, dOwn) / (dNei + dOwn + kVSmall);
-                    const double vo = geo.cellVolumes[mesh.owner[f]], vn = geo.cellVolumes[mesh.neighbour[f]];
+                    const double vo = geo.cellVolumes[o], vn = geo.cellVolumes[nc];
                     const double r = std::min(vo, vn) / (std::max(vo, vn) + kVSmall);
                     if (w < 0.05) badW.insert(f);
                     if (r < 0.01) badR.insert(f);
+                    if (cpl && slave[f - nInt]) continue;  // statistics: internal and master faces
                     minW = std::min(minW, w);
                     sumW += w;
                     minR = std::min(minR, r);
                     sumR += r;
+                    ++nSummed;
                 }
-                if (nInt > 0)
-                    std::cout << "    Face interpolation weight : minimum: " << minW << " average: " << sumW / nInt
+                if (nSummed > 0)
+                    std::cout << "    Face interpolation weight : minimum: " << minW << " average: " << sumW / nSummed
                               << "\n";
                 if (!badW.empty()) {
                     std::cout << " ***Faces with small interpolation weight (< 0.05) found, number of faces: "
@@ -1671,8 +1697,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 } else {
                     std::cout << "    Face interpolation weight check OK.\n";
                 }
-                if (nInt > 0)
-                    std::cout << "    Face volume ratio : minimum: " << minR << " average: " << sumR / nInt << "\n";
+                if (nSummed > 0)
+                    std::cout << "    Face volume ratio : minimum: " << minR << " average: " << sumR / nSummed << "\n";
                 if (!badR.empty()) {
                     std::cout << " ***Faces with small volume ratio (< 0.01) found, number of faces: " << badR.size()
                               << "\n  <<Writing " << badR.size()

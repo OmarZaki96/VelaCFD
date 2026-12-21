@@ -44,6 +44,10 @@ label checkMesh(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector
 // polyMeshTetDecomposition::findFaceBasePts with tolerance sqr(SMALL) on a
 // mesh without coupled patches (-1 where no base point gives valid tets).
 std::vector<label> faceBasePoints(const PolyMesh& mesh, const MeshGeometry& geo);
+// The same with coupled boundary faces (flagged per boundary face) taking
+// their shared base point with the cell centre across (nbrCc).
+std::vector<label> faceBasePoints(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector<char>& coupled,
+                                  const std::vector<Vec3>& nbrCc);
 
 // tetrahedron::quality() of (a, b, c, d).
 double tetQualityOf(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d);

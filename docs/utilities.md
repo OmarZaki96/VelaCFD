@@ -669,8 +669,10 @@ patch table and the face-tet, edge-length, point-nearness, face-angle,
 flatness, cell-determinant, concave-cell, face-weight and volume-ratio
 checks with their sets (lowQualityTetFaces, shortEdges, nearPoints,
 concaveFaces, warpedFaces, underdeterminedCells, concaveCells,
-lowWeightFaces, lowVolRatioFaces). `-allGeometry` on a mesh with coupled
-patches is refused for now.
+lowWeightFaces, lowVolRatioFaces). Cyclic faces count with the cell
+across, as in OpenFOAM; `-allGeometry` with other coupled patches (AMI,
+ACMI, processor) and any check of a mesh with cyclicACMI faces are
+refused for now.
 
 On an OpenFOAM v2412 case (controlDict banner) the report follows v2412:
 the options listed under "Check mesh...", a `".*"` row for the whole
@@ -701,8 +703,7 @@ squareBend and TJunctionArrheniusBirdCarreauTransport (controlDict
 variables), nanoNozzle (nanometre cells, cellZones) and
 windshieldDefrost (writePrecision 10), iglooWithFridges (snappyHexMesh,
 polyhedra), plus a must-fail control (the
-mesh scaled by 1.001 for VelaCFD only). The meshes without coupled
-patches are checked again with `-allGeometry -allTopology`, together with
+mesh scaled by 1.001 for VelaCFD only). All of them are checked again with `-allGeometry -allTopology`, together with
 two synthetic two-block meshes with a pulled-in corner (one with negative
 volumes, one still valid), and a must-fail control. The `checkMesh2412` gate
 (`tests/utilities/check_mesh2412_validation.sh`) compares the report and
