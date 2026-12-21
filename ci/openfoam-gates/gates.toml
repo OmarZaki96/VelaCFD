@@ -1036,3 +1036,10 @@ title = "adjointOptimisationFoam multi-point (two operating points: sensitivity 
 shard = "compressible-2"
 script = "tests/adjoint/adjoint_multipoint_validation.sh"
 estimate = 600
+
+[[gate]]
+name = "adjointV2412"
+title = "adjointOptimisationFoam v2412 sensitivity maps (sbend, multi-point, NACA0012) vs stored v2412 references"
+shard = "compressible-1"
+script = "tests/adjoint/adjoint_v2412_validation.sh"
+estimate = 240

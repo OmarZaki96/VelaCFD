@@ -507,7 +507,18 @@ bool AdjointOptimisationSolver::translateV2412OptimisationDict(io::Dictionary& d
             io::refuse("designVariables type " + type,
                        "optimisationDict: designVariables type " + type + " (only shape)");
         shapeType = dv.get<std::string>("shapeType");
+        // v2412's shape parameterisations (control-point derivatives in
+        // optimisation/derivatives, uniform/volumetricBSplines) are not
+        // ported yet.
+        io::refuse("v2412 shape design variables",
+                   "optimisationDict: designVariables type shape (" + shapeType + "), v2412 sensitivity maps only");
     }
+    // v2412 optimisation loops (designVariables moved by an update method,
+    // v2412's mesh movement and line search) are not ported yet.
+    if (d.getOrDefault<std::string>("optimisationManager", "singleRun") != "singleRun")
+        io::refuse("v2412 optimisation loop", "optimisationDict: optimisationManager " +
+                                                  d.get<std::string>("optimisationManager") +
+                                                  " with v2412 designVariables (v2412 sensitivity maps only)");
     io::Dictionary sens;
     const std::string st = dv.get<std::string>("sensitivityType");
     if (st == "multiple") {
