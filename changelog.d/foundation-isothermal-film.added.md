@@ -1,0 +1,1 @@
+- OpenFOAM 13 `isothermalFilm` solver module (`solver isothermalFilm;`): one-cell-thick liquid film on a `filmWall` patch with delta/alpha transport, surface tension, gravity, wall shear and the `filmContactAngle` gravitational contact-angle force; validated against OpenFOAM 13 to 1e-14 (gate `foundationIsothermalFilm`).

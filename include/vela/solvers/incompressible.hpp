@@ -781,6 +781,9 @@ protected:
     // by the solver once rho exists, written as rhoUf).
     bool momentumUf_ = false;
     bool ddtUKnown_ = false, ddtUBackward_ = false;  // ddt(U) scheme (moving meshes); none: Euler
+    // A face velocity Uf kept on a static mesh too (v2412
+    // compressibleInterIsoFoam: createUf.H, ddtCorr(U, Uf), written).
+    bool staticUf_ = false;
     bool writeFaceVelocity_ = true;  // Uf/rhoUf written (not by rhoCentralDyMFoam)
     Array<scalar> meshPhi_;  // swept volume / deltaT per face
     // fvc::meshPhi(U) with a Crank-Nicolson ddt(U) (OpenFOAM's
@@ -904,6 +907,9 @@ protected:
     // which VolField's old-time storage does not keep).
     Array<Vec3> UoldB_, UoldOldB_;
     Array<scalar> phiOld_, phiOldOld_;
+    // OpenFOAM 13 MRF runs: time index of the run's first step (Uf starts as
+    // interpolate(U): no ddtCorr then).
+    long long mrfUfStart_ = -1;
     // Per ghost: 0 on cyclicAMI faces, which get no ddtCorr
     // (OpenFOAM's ddtCouplingCoeff), else 1; empty without such ghosts.
     Array<scalar> ddtCorrGhostMask_;

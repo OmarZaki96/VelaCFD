@@ -28,9 +28,15 @@ void CompressibleSolver::setupSpecies(bool rhoThermo, bool fire) {
         throw std::runtime_error("inertSpecie '" + thermo_->settings().inertSpecie + "' not found in the species");
     setupQdot();
     if (fire) return;
-    chem_ = thermo::readChemistrySettings(case_);
+    chem_ = thermo::readChemistrySettings(case_, true, "", true);
     const thermo::ChemistrySettings& chem = chem_;
     if (chem.on) chemistry_ = std::make_unique<thermo::Chemistry>(*ctx_, *thermo_, chem);
+    // v1912 TDAC tabulation: the time step is a composition variable with
+    // adjustTimeStep or local time stepping.
+    if (chemistry_) chemistry_->setVariableTimeStep(case_.control().adjustTimeStep || lts_);
+    if (chemistry_ && chemistry_->tdac())
+        for (label i = 0; i < thermo_->nSpecies(); ++i)
+            if (case_.hasField(thermo_->Y(i).name(), startTimeName_)) chemistry_->setActive(i);
     if (chem.combustionModel == "diffusionMulticomponent") {
         // v1912 sets the rates with the chemistry off too, but its Qdot is
         // then 0.
@@ -219,7 +225,8 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
         parallel_for(nb, VELA_LAMBDA(label b) { sb[b] = 0; });
     }
     for (label i = 0; i < n; ++i) {
-        if (i == inert_) continue;
+        // (v1912: composition.active(i), false for TDAC's inactive species)
+        if (i == inert_ || (chemistry_ && !chemistry_->reducedActive(i))) continue;
         fv::volScalarField& Yi = thermo_->Y(i);
         const std::string yn = Yi.name();
         // ddt(rho, Yi) + div(phi, Yi) - laplacian(muEff, Yi) == R(Yi) + fvOptions(rho, Yi)

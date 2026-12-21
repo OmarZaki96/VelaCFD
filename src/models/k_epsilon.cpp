@@ -171,6 +171,13 @@ fv::volScalarField EddyViscosity::divU() const {
     return fv::fvc::div(phiv);
 }
 
+void EddyViscosity::updateBoundaryCoeffs(fv::volScalarField& psi) const {
+    fv::PatchUpdateArgs args;
+    args.phiBoundary = phi_.boundaryData();
+    args.phiName = phi_.name().c_str();
+    psi.updateCoeffs(args);
+}
+
 fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D0) const {
     const std::string n = psi.name();
     // Compressible: fvm::ddt(rho, psi) and laplacian(rho*D, psi).
