@@ -135,6 +135,7 @@ set(VELA_CUDA_SOURCES
   src/fv/turbulent_inlet_patch_fields.cpp
   src/fv/boundary_data.cpp
   src/fv/time_varying_mapped_patch_field.cpp
+  src/fv/mapped_mixed_field_patch_field.cpp
   src/fv/expr_patch_fields.cpp
   src/fv/free_surface_patch_fields.cpp
   src/fv/wave_models.cpp
