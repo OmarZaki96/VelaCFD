@@ -3,6 +3,8 @@
 
 #include "vela/thermo/chemistry.hpp"
 
+#include "chemistry_isat.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -25,7 +27,7 @@ namespace vela::thermo {
 
 // ============================================================== settings
 
-ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion, const std::string& phase) {
+ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion, const std::string& phase, bool allowTdac) {
     ChemistrySettings s;
     const std::string sfx = phase.empty() ? std::string() : "." + phase;
     const std::string cp = c.constantDir() + "/combustionProperties" + sfx;
@@ -89,11 +91,11 @@ ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion, cons
         s.exp2 = static_cast<scalar>(coeffs.getOrDefault<double>("exp2", e2[s.edcVersion]));
     }
     s = readChemistryProperties(c, s, phase);
-    // (the flow solvers would also need v1912's inactive species, which
-    // are neither solved nor written, and the TabulationResults field)
-    if (s.tdac)
+    // (a flow solver also has to skip v1912's inactive species, which are
+    // neither solved nor written, and write the TabulationResults field)
+    if (s.tdac && !allowTdac)
         io::refuse("chemistryType", c.constantDir() + "/chemistryProperties" + sfx +
-                                        ": chemistry method TDAC outside chemFoam is not supported yet");
+                                        ": chemistry method TDAC is not supported by this solver yet");
     return s;
 }
 
@@ -140,8 +142,43 @@ ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s
         }
         const io::Dictionary& tab = d.subDict("tabulation");
         const std::string tm = tab.get<std::string>("method");
-        if (tm != "none" && tab.getOrDefault<bool>("active", false))
-            io::refuse("tabulation", ch + ": tabulation method " + tm + " is not supported yet (none)");
+        if (tm != "none" && tm != "ISAT")
+            io::refuse("tabulation", ch + ": tabulation method " + tm + " is not supported (none, ISAT)");
+        s.tabulation = tm == "ISAT" && tab.getOrDefault<bool>("active", false);
+        if (s.tabulation) {
+            // VelaCFD's own ISAT (Pope 1997, Contino et al. 2011): the same
+            // settings, its own tree and growth rules, so results agree
+            // with v1912 to about the tolerance, not to round-off.
+            s.isatTolerance = tab.getOrDefault<double>("tolerance", 1e-4);
+            if (tab.found("scaleFactor")) {
+                const io::Dictionary& sf = tab.subDict("scaleFactor");
+                for (const std::string& k : sf.keys()) {
+                    const double v = sf.get<double>(k);
+                    if (k == "otherSpecies")
+                        s.scaleOther = v;
+                    else if (k == "Temperature")
+                        s.scaleT = v;
+                    else if (k == "Pressure")
+                        s.scaleP = v;
+                    else if (k == "deltaT")
+                        s.scaleDeltaT = v;
+                    else
+                        s.scaleSpecies.emplace_back(k, v);
+                }
+            }
+            s.maxNLeafs = tab.getOrDefault<label>("maxNLeafs", 5000);
+            s.chPMaxLifeTime = tab.getOrDefault<label>("chPMaxLifeTime", 100);
+            s.maxGrowth = tab.getOrDefault<label>("maxGrowth", 10);
+            s.checkEntireTreeInterval = tab.getOrDefault<label>("checkEntireTreeInterval", 1);
+            s.maxDepthFactor = tab.getOrDefault<double>("maxDepthFactor", 2);
+            s.minBalanceThreshold = tab.getOrDefault<label>("minBalanceThreshold", 30);
+            s.growPoints = tab.getOrDefault<bool>("growPoints", true);
+            s.maxNumNewDim = tab.getOrDefault<label>("maxNumNewDim", 0);
+            if (tab.getOrDefault<bool>("MRURetrieve", false))
+                io::refuse("tabulation", ch + ": ISAT MRURetrieve on is not supported (set MRURetrieve false)");
+            if (tab.getOrDefault<bool>("log", false))
+                io::notices().ignored(tab, "log", "the TDAC/ ISAT statistics files are not written");
+        }
         markAllUsed(tab);
         if (d.found("importantSpecies")) markAllUsed(d.subDict("importantSpecies"));  // (unread in v1912)
     }
@@ -1810,6 +1847,8 @@ void fillArray(Array<scalar>& a, scalar v) {
 
 }  // namespace
 
+Chemistry::~Chemistry() = default;
+
 Chemistry::Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const ChemistrySettings& settings)
     : thermo_(thermo), settings_(settings) {
     const ThermoSettings& ts = thermo.settings();
@@ -2421,6 +2460,35 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
     TdacMaps mp;
     Dac reducer(n, initialSet_, s.reductionTol);
     std::fill(tabulationResults_.begin(), tabulationResults_.end(), scalar(2));
+    // ISAT: the composition (Y, T, p and, when it may vary, the time step)
+    const int nd = n + 2 + (variableTimeStep_ ? 1 : 0);
+    if (s.tabulation && !table_) {
+        isat::Settings is;
+        is.tolerance = s.isatTolerance;
+        is.scale.assign(static_cast<std::size_t>(nd), s.scaleOther);
+        const std::vector<std::string>& names = thermo_.settings().species;
+        for (const auto& [name, v] : s.scaleSpecies) {
+            const auto it = std::find(names.begin(), names.end(), name);
+            if (it == names.end())
+                throw std::runtime_error("chemistryProperties: tabulation/scaleFactor " + name +
+                                         " is neither a specie nor otherSpecies, Temperature, Pressure, deltaT");
+            is.scale[static_cast<std::size_t>(it - names.begin())] = v;
+        }
+        is.scale[n] = s.scaleT;
+        is.scale[n + 1] = s.scaleP;
+        if (variableTimeStep_) is.scale[n + 2] = s.scaleDeltaT;
+        is.maxLeafs = s.maxNLeafs;
+        is.maxLifeTime = s.chPMaxLifeTime;
+        is.maxGrowth = s.maxGrowth;
+        is.checkInterval = s.checkEntireTreeInterval;
+        is.maxDepthFactor = s.maxDepthFactor;
+        is.minBalanceThreshold = s.minBalanceThreshold;
+        is.growPoints = s.growPoints;
+        is.maxNumNewDim = s.maxNumNewDim;
+        table_ = std::make_unique<isat::Table>(nd, is);
+    }
+    std::vector<double> phiq(static_cast<std::size_t>(nd)), Rphiq(static_cast<std::size_t>(nd)), Amap;
+    std::vector<char> activeDims(static_cast<std::size_t>(nd), 1);
     for (label cell = 0; cell < nc; ++cell) {
         const scalar rhoi = rho.empty() ? psi[cell] * p[cell] : rho[cell];
         const scalar pi = p[cell];
@@ -2428,6 +2496,19 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
         for (int i = 0; i < n; ++i) {
             c[i] = rhoi * Y[i][cell] / m.sp[i].W;
             c0[i] = c[i];
+        }
+        if (table_) {
+            for (int i = 0; i < n; ++i) phiq[i] = Y[i][cell];
+            phiq[n] = Ti;
+            phiq[n + 1] = pi;
+            if (variableTimeStep_) phiq[n + 2] = dt[cell];
+            if (table_->retrieve(phiq.data(), Rphiq.data())) {
+                for (int i = 0; i < n; ++i) {
+                    c[i] = rhoi * static_cast<scalar>(Rphiq[i]) / m.sp[i].W;
+                    RR[static_cast<std::size_t>(i) * nc + cell] = (c[i] - c0[i]) * m.sp[i].W / dt[cell];
+                }
+                continue;  // TabulationResults 2 (retrieved)
+            }
         }
         if (s.reduction) {
             reducer.reduce(m, c, Ti, mp, active_);
@@ -2498,10 +2579,76 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
             Ti = sc[ns];
             timeLeft -= dti;
         }
+        if (table_) {
+            // The mapping and its gradient for the table: A = (I - dt J)^-1
+            // of the (reduced) system at the end state (Contino et al.),
+            // in mass fractions.
+            const int ns = mp.ns, Ns = ns + 2;
+            if (mp.reduced) mp.completeC.assign(c.p, c.p + n);
+            const TdacOde ode{m,           ns,          mp.reduced,          mp.disabled.data(), mp.s2c.data(),
+                              mp.c2s.data(), mp.completeC.data(), cc, dcdt2};
+            std::vector<scalar> x(static_cast<std::size_t>(Ns)), f0(static_cast<std::size_t>(Ns)),
+                f1(static_cast<std::size_t>(Ns));
+            double ctot = 0;
+            for (int i = 0; i < ns; ++i) {
+                x[i] = c[mp.reduced ? mp.s2c[i] : i];
+                ctot += x[i];
+            }
+            x[ns] = Ti;
+            x[ns + 1] = pi;
+            ode.derivatives(SV{x.data(), 1}, SV{f0.data(), 1});
+            std::vector<double> M(static_cast<std::size_t>(Ns) * Ns, 0);
+            for (int j = 0; j < ns + 1; ++j) {
+                const scalar xj = x[j];
+                const scalar h = j < ns ? scalar(1e-7) * std::max<scalar>(std::fabs(xj), scalar(1e-6) * ctot + scalar(1e-30))
+                                        : scalar(1e-7) * std::max<scalar>(std::fabs(xj), 1);
+                x[j] = xj + h;
+                ode.derivatives(SV{x.data(), 1}, SV{f1.data(), 1});
+                x[j] = xj;
+                for (int i = 0; i < Ns; ++i) M[i * Ns + j] = -dt[cell] * (f1[i] - f0[i]) / h;
+            }
+            for (int i = 0; i < Ns; ++i) M[i * Ns + i] += 1;
+            if (!isat::invert(Ns, M)) {
+                M.assign(static_cast<std::size_t>(Ns) * Ns, 0);
+                for (int i = 0; i < Ns; ++i) M[i * Ns + i] = 1;
+            }
+            Amap.assign(static_cast<std::size_t>(nd) * nd, 0);
+            const auto full = [&](int i) { return i < ns ? (mp.reduced ? mp.s2c[i] : i) : n + (i - ns); };
+            const auto wOf = [&](int k) { return k < n ? static_cast<double>(m.sp[k].W) : 0.0; };
+            for (int i = 0; i < nd; ++i) Amap[i * nd + i] = 1;  // inactive species, p, deltaT
+            for (int i = 0; i < ns + 1; ++i) {
+                const int fi = full(i);
+                for (int j = 0; j < ns + 1; ++j) {
+                    const int fj = full(j);
+                    double a = M[i * Ns + j];
+                    // dY_i/dY_j = (W_i/rho) dc_i/dc_j (rho/W_j); T rows/columns without the factor
+                    if (fi < n) a *= wOf(fi) / rhoi;
+                    if (fj < n) a *= rhoi / wOf(fj);
+                    Amap[fi * nd + fj] = a;
+                }
+            }
+            if (variableTimeStep_) {
+                // dR/d(deltaT): the rates at the end state
+                for (int i = 0; i < ns + 1; ++i) {
+                    const int fi = full(i);
+                    Amap[fi * nd + n + 2] = fi < n ? f0[i] * wOf(fi) / rhoi : f0[i];
+                }
+            }
+            for (int i = 0; i < n; ++i) {
+                Rphiq[i] = c[i] * m.sp[i].W / rhoi;
+                activeDims[i] = mp.reduced ? static_cast<char>(mp.c2s[i] >= 0) : 1;
+            }
+            Rphiq[n] = Ti;
+            Rphiq[n + 1] = pi;
+            if (variableTimeStep_) Rphiq[n + 2] = dt[cell];
+            const int grown = table_->add(phiq.data(), Rphiq.data(), Amap.data(), activeDims.data());
+            tabulationResults_[cell] = grown ? 1 : 0;
+        }
         dtMin[cell] = sub;
         dtChem[cell] = minS(sub, s.deltaTChemMax);
         for (int i = 0; i < n; ++i) RR[static_cast<std::size_t>(i) * nc + cell] = (c[i] - c0[i]) * m.sp[i].W / dt[cell];
     }
+    if (table_) table_->update();
     deltaTChem_.assign(dtChem);
     dtMin_.assign(dtMin);
     RR_.assign(RR);

@@ -214,6 +214,15 @@ void FvMesh::setFaceAreas(const std::vector<std::pair<label, Vec3>>& faces) {
     magSf_.assign(magSf);
 }
 
+void FvMesh::setFaceDeltaCoeffs(label start, const Array<scalar>& values) {
+    const label n = values.size();
+    if (n == 0) return;
+    if (start < 0 || start + n > nFaces_) throw std::out_of_range("FvMesh::setFaceDeltaCoeffs: faces out of range");
+    mem::copyBackendToBackend(deltaCoeffs_.data() + start, values.data(), sizeof(scalar) * static_cast<std::size_t>(n));
+    mem::copyBackendToBackend(nonOrthDeltaCoeffs_.data() + start, values.data(),
+                              sizeof(scalar) * static_cast<std::size_t>(n));
+}
+
 void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, bool newTimeStep,
                         const Couplings* couplings) {
     for (const Patch& p : moved.patches) {

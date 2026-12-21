@@ -57,6 +57,20 @@ private:
     Array<Vec3> UPrev_, UPrevB_;
     // Cell volumes at the start of the time step (moving mesh: V0).
     std::vector<scalar> isoV0_;
+    bool writeIsoFields_ = false;  // v2412 writeFields
 };
+
+// v2412 reconstructionSchemes output: with writeFields interfaceNormal.<phase>
+// (area vectors) and interfaceCentre.<phase> of the last reconstruction
+// (calculated fields with zero patch values); with plicRDF always RDF.
+void appendIsoInterfaceFields(const fv::FvContext& ctx, const fv::IsoAdvection& iso, const std::string& phase,
+                              bool writeFields, std::vector<io::FieldData>& data);
+
+// v2412 `reconstructionScheme` (isoAlpha, gradAlpha, plicRDF and the
+// plicRDF controls) of the alpha solver dictionary into controls; refuses
+// the others. plicRDF on contact-angle walls is refused by
+// refuseIsoContactAngle once the alpha field exists.
+void readIsoReconstructionScheme(const io::Dictionary& alphaDict, fv::IsoAdvection::Controls& controls);
+void refuseIsoContactAngle(const fv::IsoAdvection::Controls& controls, const fv::volScalarField& alpha);
 
 }  // namespace vela::solvers

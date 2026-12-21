@@ -12,6 +12,7 @@
 #include <type_traits>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/overset.hpp"
@@ -179,6 +180,7 @@ void gradBoundaryKernel(const FvView v, const T* vi, const T* vb, const GradType
 }
 
 // ------------------------------------------------- convection weights
+// Limiter functions of OpenFOAM's limited schemes, of the TVD ratio r.
 VELA_HD inline scalar tvdLimiter(Interp kind, scalar r, scalar k) {
     switch (kind) {
         case Interp::limitedLinear: {
@@ -194,27 +196,78 @@ VELA_HD inline scalar tvdLimiter(Interp kind, scalar r, scalar k) {
         case Interp::vanAlbada:
             // van Albada: (r^2 + r)/(r^2 + 1), not clipped at r < 0 (as OpenFOAM).
             return r * (r + 1) / (r * r + 1);
+        case Interp::SuperBee:
+            return maxS(maxS(minS(2 * r, 1), minS(r, 2)), 0);
+        case Interp::UMIST:
+            return maxS(minS(minS(minS(2 * r, scalar(0.75) * r + scalar(0.25)), scalar(0.25) * r + scalar(0.75)), 2),
+                        0);
         default:
             return 1;
     }
 }
 
-// OpenFOAM NVDTVD::r
-VELA_HD inline scalar tvdR(scalar flux, scalar pP, scalar pN, const Vec3& gP, const Vec3& gN, const Vec3& d) {
-    const scalar gradf = pN - pP;
-    const scalar gradcf = flux > 0 ? dot(d, gP) : dot(d, gN);
+// The TVD ratio r and the NVD normalised upwind value phict from the face
+// difference gradf and the upwind-cell gradient along d, gradcf (OpenFOAM's
+// NVDTVD / NVDVTVDV: both switch to a +-1000 cap when gradcf or gradf is
+// tiny next to the other).
+VELA_HD inline scalar tvdR(scalar gradf, scalar gradcf) {
     if (absS(gradcf) >= 1000 * absS(gradf)) return 2 * 1000 * signOf(gradcf) * signOf(gradf) - 1;
     return 2 * (gradcf / gradf) - 1;
 }
+VELA_HD inline scalar nvdPhict(scalar gradf, scalar gradcf) {
+    if (absS(gradf) >= 1000 * absS(gradcf)) return 1 - scalar(0.5) * 1000 * signOf(gradcf) * signOf(gradf);
+    return 1 - scalar(0.5) * gradf / gradcf;
+}
+// OpenFOAM stabilise(s, tol): s moved away from zero by tol.
+VELA_HD inline scalar stabiliseS(scalar s, scalar tol) { return s >= 0 ? s + tol : s - tol; }
 
-// OpenFOAM NVDVTVDV::r
-VELA_HD inline scalar tvdRV(scalar flux, const Vec3& pP, const Vec3& pN, const Tensor& gP, const Tensor& gN,
-                            const Vec3& d) {
+// QUICK: the limiter that makes limiter*linear + (1 - limiter)*upwind equal
+// the quadratic-upwind face value (phiCD central value, phiU upwind value,
+// phif the QUICK value from the upwind gradient), kept in [0, 2]. The
+// scalar and V forms share this once the values are projected.
+VELA_HD inline scalar quickLimiter(scalar phiCD, scalar phiU, scalar phif) {
+    const scalar q = (phif - phiU) / stabiliseS(phiCD - phiU, smallNum);
+    return maxS(minS(q, 2), 0);
+}
+// SFCD: from phict clipped to [0, 0.5].
+VELA_HD inline scalar sfcdLimiter(scalar phict) {
+    const scalar l = minS(maxS(phict, 0), scalar(0.5));
+    return l / (1 - l);
+}
+
+// Limiter of a scalar face: w the linear (owner) weight, dgP/dgN the cell
+// gradients projected on d = C_N - C_P.
+VELA_HD inline scalar faceLimiter(Interp kind, scalar k, scalar w, scalar flux, scalar pP, scalar pN, scalar dgP,
+                                  scalar dgN) {
+    const scalar gradf = pN - pP;
+    const scalar gradcf = flux > 0 ? dgP : dgN;
+    if (kind == Interp::QUICK) {
+        const scalar phiCD = w * pP + (1 - w) * pN;
+        if (flux > 0) return quickLimiter(phiCD, pP, scalar(0.5) * (phiCD + pP + (1 - w) * dgP));
+        return quickLimiter(phiCD, pN, scalar(0.5) * (phiCD + pN - w * dgN));
+    }
+    if (kind == Interp::SFCD) return sfcdLimiter(nvdPhict(gradf, gradcf));
+    return tvdLimiter(kind, tvdR(gradf, gradcf), k);
+}
+
+// Limiter of a vector face with a V scheme (direction of steepest change):
+// values projected on gradfV = N - P (OpenFOAM's NVDVTVDV and QUICKV).
+VELA_HD inline scalar faceLimiterV(Interp kind, scalar k, scalar w, scalar flux, const Vec3& pP, const Vec3& pN,
+                                   const Tensor& gP, const Tensor& gN, const Vec3& d) {
     const Vec3 gradfV = pN - pP;
+    if (kind == Interp::QUICK) {
+        const scalar phiCD = dot(gradfV, w * pP + (1 - w) * pN);
+        if (flux > 0) {
+            const scalar phiU = dot(gradfV, pP);
+            return quickLimiter(phiCD, phiU, scalar(0.5) * (phiCD + phiU + (1 - w) * dot(gradfV, dot(d, gP))));
+        }
+        const scalar phiU = dot(gradfV, pN);
+        return quickLimiter(phiCD, phiU, scalar(0.5) * (phiCD + phiU - w * dot(gradfV, dot(d, gN))));
+    }
     const scalar gradf = dot(gradfV, gradfV);
     const scalar gradcf = flux > 0 ? dot(gradfV, dot(d, gP)) : dot(gradfV, dot(d, gN));
-    if (absS(gradcf) >= 1000 * absS(gradf)) return 2 * 1000 * signOf(gradcf) * signOf(gradf) - 1;
-    return 2 * (gradcf / gradf) - 1;
+    if (kind == Interp::SFCD) return sfcdLimiter(nvdPhict(gradf, gradcf));
+    return tvdLimiter(kind, tvdR(gradf, gradcf), k);
 }
 
 // OpenFOAM's Limited01Limiter: upwind (limiter 0) where the upwind or
@@ -232,8 +285,11 @@ void tvdWeightsScalar(const FvView v, const scalar* phi, const scalar* vi, const
                 return;
             }
             const label o = v.m.owner[f], n = v.m.neighbour[f];
-            const scalar r = tvdR(phi[f], vi[o], vi[n], g[o], g[n], v.m.C[n] - v.m.C[o]);
-            const scalar lim = b01 && outside01(phi[f], vi[o], vi[n]) ? scalar(0) : tvdLimiter(kind, r, k);
+            const Vec3 d = v.m.C[n] - v.m.C[o];
+            const scalar lim =
+                b01 && outside01(phi[f], vi[o], vi[n])
+                    ? scalar(0)
+                    : faceLimiter(kind, k, v.m.weights[f], phi[f], vi[o], vi[n], dot(d, g[o]), dot(d, g[n]));
             w[f] = lim * v.m.weights[f] + (1 - lim) * pos0(phi[f]);
         });
 }
@@ -247,8 +303,8 @@ void tvdWeightsVector(const FvView v, const scalar* phi, const Vec3* vi, const T
                 return;
             }
             const label o = v.m.owner[f], n = v.m.neighbour[f];
-            const scalar r = tvdRV(phi[f], vi[o], vi[n], g[o], g[n], v.m.C[n] - v.m.C[o]);
-            const scalar lim = tvdLimiter(kind, r, k);
+            const scalar lim =
+                faceLimiterV(kind, k, v.m.weights[f], phi[f], vi[o], vi[n], g[o], g[n], v.m.C[n] - v.m.C[o]);
             w[f] = lim * v.m.weights[f] + (1 - lim) * pos0(phi[f]);
         });
 }
@@ -380,11 +436,125 @@ void magSqrField(const VolField<T>& U, volScalarField& out) {
     parallel_for(U.boundary().size(), VELA_LAMBDA(label i) { ob[i] = limitFunc(ub[i]); });
 }
 
+template <class T>
+void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, const InterpScheme& s, const GradScheme& gs,
+                      Array<scalar>& w, std::unique_ptr<Array<T>>& corr);
+
+// OpenFOAM's skew(t): (t - t^T)/2.
+VELA_HD inline Tensor skewOf(const Tensor& t) {
+    return Tensor{0,
+                  scalar(0.5) * (t.xy - t.yx),
+                  scalar(0.5) * (t.xz - t.zx),
+                  scalar(0.5) * (t.yx - t.xy),
+                  0,
+                  scalar(0.5) * (t.yz - t.zy),
+                  scalar(0.5) * (t.zx - t.xz),
+                  scalar(0.5) * (t.zy - t.yz),
+                  0};
+}
+
+// DEShybrid blending factor sigma on the faces (Travin et al. 2000, the
+// form of OpenFOAM v1912): per cell, from S = sqrt(2)|symm(grad U)| and
+// Omega = sqrt(2)|skew(grad U)|,
+//   B = 2 Omega max(S, Omega) / max((S^2 + Omega^2)/2, (OmegaLim/tau0)^2),
+//   K = max(sqrt((S^2 + Omega^2)/2), 0.1/tau0),  tau0 = L0/U0,
+//   lTurb = sqrt(max(nuEff/(0.09^1.5 K), 0)),  g = tanh(B^4),
+//   A = max(0, CDES delta/max(lTurb g, 1e-15 L0) - 0.5),
+//   sigma = max(sigmaMax tanh(A^3), sigmaMin),
+// recomputed at every use from the current U and nuEff, then linearly
+// interpolated to the faces (coupled faces from both sides).
+SurfaceField<scalar> desHybridFactor(const FvContext& ctx, const DesHybridScheme& d) {
+    const FieldRegistry& reg = ctx.registry();
+    const VolField<Vec3>* U = reg.vectorField("U");
+    // The momentum transport model's nuEff (models' kNuEffRegistryName).
+    const VolField<scalar>* nuEff = reg.scalarField("turbulence:nuEff");
+    if (!U || !nuEff)
+        throw std::runtime_error("DEShybrid scheme requires a turbulence model (velocity U and nuEff); not "
+                                 "available in this solver");
+    const Array<scalar>* delta = reg.lesDelta(d.deltaName);
+    if (!delta)
+        throw std::runtime_error("DEShybrid scheme: the turbulence model has no LES delta field '" + d.deltaName +
+                                 "' (available: delta, and hmax with IDDESDelta)");
+    const GradScheme gsU = reg.schemes() ? reg.schemes()->grad("grad(" + U->name() + ")") : GradScheme{};
+    const auto gU = fvc::gradShared(*U, gsU);
+    auto factor = derivedField<scalar>(ctx, "DEShybrid:Factor");
+    const Tensor* g = gU->internal().data();
+    const scalar* nu = nuEff->internal().data();
+    const scalar* dl = delta->data();
+    scalar* fc = factor.internal().data();
+    const scalar tau0 = d.L0 / d.U0;
+    const scalar omegaLim = d.OmegaLim / tau0;
+    const scalar omegaLimSqr = omegaLim * omegaLim;
+    const scalar kMin = scalar(0.1) / tau0;
+    const scalar c09 = std::pow(scalar(0.09), scalar(1.5));
+    const scalar lMin = scalar(1.0e-15) * d.L0;
+    const scalar CDES = d.CDES, sMin = d.sigmaMin, sMax = d.sigmaMax;
+    const scalar CH1 = 3, CH2 = 1, CH3 = 2;
+    const scalar sqrt2 = std::sqrt(scalar(2));
+    parallel_for(
+        ctx.nCells(), VELA_LAMBDA(label c) {
+            const scalar S = sqrt2 * std::sqrt(magSqr(symm(g[c])));
+            const scalar Om = sqrt2 * std::sqrt(magSqr(skewOf(g[c])));
+            const scalar S2O2 = scalar(0.5) * (S * S + Om * Om);
+            const scalar B = CH3 * Om * maxS(S, Om) / maxS(S2O2, omegaLimSqr);
+            const scalar K = maxS(std::sqrt(S2O2), kMin);
+            const scalar lTurb = std::sqrt(maxS(nu[c] / (c09 * K), scalar(0)));
+            const scalar B2 = B * B;
+            const scalar gB = std::tanh(B2 * B2);
+            const scalar A = CH2 * maxS(scalar(0), CDES * dl[c] / maxS(lTurb * gB, lMin) - scalar(0.5));
+            fc[c] = maxS(sMax * std::tanh(std::pow(A, CH1)), sMin);
+        });
+    // Boundary values only feed boundary faces, where both schemes take the
+    // boundary value; coupled faces read the neighbour cells.
+    factor.correctBoundaryConditions();
+    return fvc::interpolate(factor);
+}
+
+// DEShybrid: (1 - sigma) scheme1 + sigma scheme2 in weights and explicit
+// corrections.
+template <class T>
+void desHybridScheme(const surfaceScalarField& phi, const VolField<T>& vf, const InterpScheme& s, const GradScheme& gs,
+                     Array<scalar>& w, std::unique_ptr<Array<T>>& corr) {
+    const DesHybridScheme& d = *s.des;
+    const FvContext& ctx = vf.context();
+    const SurfaceField<scalar> bf = desHybridFactor(ctx, d);
+    Array<scalar> w1, w2;
+    std::unique_ptr<Array<T>> c1, c2;
+    convectionScheme(phi, vf, d.scheme1, gs, w1, c1);
+    convectionScheme(phi, vf, d.scheme2, gs, w2, c2);
+    const FvView v = ctx.view();
+    w = Array<scalar>(ctx.nFaces());
+    scalar* pw = w.data();
+    const scalar* pb = bf.values().data();
+    const scalar* pw1 = w1.data();
+    const scalar* pw2 = w2.data();
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) { pw[f] = (scalar(1) - pb[f]) * pw1[f] + pb[f] * pw2[f]; });
+    if (!c1 && !c2) return;
+    corr = std::make_unique<Array<T>>(ctx.nFaces());
+    T* pc = corr->data();
+    const T* pc1 = c1 ? c1->data() : nullptr;
+    const T* pc2 = c2 ? c2->data() : nullptr;
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            if (pc1 && pc2)
+                pc[f] = (scalar(1) - pb[f]) * pc1[f] + pb[f] * pc2[f];
+            else if (pc1)
+                pc[f] = (scalar(1) - pb[f]) * pc1[f];
+            else
+                pc[f] = pb[f] * pc2[f];
+        });
+}
+
 // Weights (and optional explicit correction) of a convection scheme.
 template <class T>
 void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, const InterpScheme& s, const GradScheme& gs,
                       Array<scalar>& w, std::unique_ptr<Array<T>>& corr) {
     const FvContext& ctx = vf.context();
+    if (s.kind == Interp::DEShybrid) {
+        desHybridScheme(phi, vf, s, gs, w, corr);
+        return;
+    }
     const FvView v = ctx.view();
     w = Array<scalar>(ctx.nFaces());
     const scalar* pphi = phi.values().data();
@@ -395,6 +565,12 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         case Interp::upwind:
             simpleWeights(v, pphi, 0, w.data());
             return;
+        case Interp::midPoint: {
+            scalar* pw = w.data();
+            const label nInt = v.m.nInternalFaces;
+            parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { pw[f] = f < nInt ? scalar(0.5) : scalar(1); });
+            return;
+        }
         case Interp::interfaceCompression:
             if constexpr (std::is_same_v<T, scalar>) {
                 interfaceCompressionWeights(v, pphi, vf.internal().data(), w.data());
@@ -849,7 +1025,7 @@ surfaceScalarField flux(const volVectorField& U) {
 }
 
 template <class T>
-VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
+VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
     vf.updateGhosts();
     const FvContext& ctx = vf.context();
     if (s.kind == GradScheme::Kind::leastSquares) ctx.leastSquares();
@@ -864,7 +1040,7 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
         // linear gradient of the field (OpenFOAM's cubic::correction).
         if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
             refuseCubicOnCoupled(ctx, "Gauss cubic gradient of " + vf.name());
-            const auto g0 = grad(vf, GradScheme{});
+            const auto g0 = gradUncached(vf, GradScheme{});
             Array<T> corr(ctx.nFaces());
             cubicCorr<T>(v, vi, g0.internal().data(), corr.data());
             gaussGradKernel(v, vi, vb, g.internal().data(), corr.data());
@@ -953,6 +1129,42 @@ std::shared_ptr<const void> GradReuse::find(const void* field, const GradScheme&
 }
 void GradReuse::add(const void* field, const GradScheme& s, std::shared_ptr<const void> g) {
     entries_.push_back({field, s, std::move(g)});
+}
+
+template <class T>
+VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
+    // fvSolution's cache dictionary (OpenFOAM gradScheme::grad with
+    // solution::cache): a listed gradient is stored and returned again while
+    // the field keeps the event number it was computed at, even if a
+    // coefficient update has since changed boundary values (as OpenFOAM's
+    // fvMatrix constructor does for pressureInletOutletVelocity). A moving
+    // mesh always recomputes.
+    const FvContext& ctx = vf.context();
+    FieldRegistry& reg = ctx.registry();
+    const std::string name = "grad(" + vf.name() + ")";
+    if (!reg.cached(name)) return gradUncached(vf, s);
+    auto& cache = reg.gradCache();
+    if (ctx.mesh().moving()) {
+        cache.erase(name);
+        return gradUncached(vf, s);
+    }
+    using G = VolField<GradType<T>>;
+    const int kind = static_cast<int>(s.kind);
+    const auto it = cache.find(name);
+    if (it != cache.end() && it->second.field == &vf && it->second.eventNo == vf.eventNo() &&
+        it->second.kind == kind && it->second.cellLimited == s.cellLimited && it->second.limitCoeff == s.limitCoeff) {
+        const G& c = *std::static_pointer_cast<const G>(it->second.grad);
+        auto g = derivedField<GradType<T>>(ctx, c.name());
+        g.internal() = c.internal().clone();
+        g.boundary() = c.boundary().clone();
+        return g;
+    }
+    auto stored = std::make_shared<G>(gradUncached(vf, s));
+    auto g = derivedField<GradType<T>>(ctx, stored->name());
+    g.internal() = stored->internal().clone();
+    g.boundary() = stored->boundary().clone();
+    cache[name] = {&vf, vf.eventNo(), kind, s.cellLimited, s.limitCoeff, std::shared_ptr<const void>(stored)};
+    return g;
 }
 
 template <class T>
@@ -1386,8 +1598,11 @@ Array<scalar> multivariateWeights(const surfaceScalarField& phi, const std::vect
         parallel_for(
             v.m.nInternalFaces, VELA_LAMBDA(label f) {
                 const label o = v.m.owner[f], n = v.m.neighbour[f];
-                const scalar r = tvdR(pphi[f], vi[o], vi[n], g[o], g[n], v.m.C[n] - v.m.C[o]);
-                const scalar l = b01 && outside01(pphi[f], vi[o], vi[n]) ? scalar(0) : tvdLimiter(kind, r, k);
+                const Vec3 d = v.m.C[n] - v.m.C[o];
+                const scalar l =
+                    b01 && outside01(pphi[f], vi[o], vi[n])
+                        ? scalar(0)
+                        : faceLimiter(kind, k, v.m.weights[f], pphi[f], vi[o], vi[n], dot(d, g[o]), dot(d, g[n]));
                 pl[f] = l < pl[f] ? l : pl[f];
             });
     }

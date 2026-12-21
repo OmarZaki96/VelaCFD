@@ -619,10 +619,27 @@ wall's normal out of the end points' normals. OpenFOAM
 starts the two end control points about 6e-12 off the face centres for
 reasons not matched, which is the 1e-8.
 
-Only two-dimensional surfaces with uniform spacing, `motionDir` (not
-`normalMotionDir`), empty `fixedFreeSurfacePatches`, laminar Newtonian
-flow and the
-velocityLaplacian motion solver; other set-ups are refused with
+Closed surfaces and `normalMotionDir` (the `contaminatedDroplet2D`
+tutorial) use OpenFOAM's finite-area geometry: point and edge normals,
+curvature, least-squares surface gradients (made once, as in v1912, and not
+updated when the surface moves), control points that move along the face
+normals and start from a volume-conserving offset, and points placed by a
+least-squares plane fit through the neighbouring control points. With
+`surfactantProperties` the surface concentration `Cs` is solved on the
+surface and, for a soluble surfactant, the bulk concentration `C` in the
+liquid (fixed gradient on the surface from adsorption and desorption); the
+surface tension follows `Cs`. Run the tutorial's `makePerturbation` step
+with OpenFOAM, or `tests/solvers/droplet_perturbation.py` and one
+`moveDynamicMesh` step. The tutorial's `skewCorrected linear`
+interpolation and convection are taken as `linear` (with notices). Checked against v1912
+over 25 steps (about 1e-12, gate interfaceSurfactant), with and without
+surfactant; v1912 itself goes unstable on this tutorial at about 1.4 ms,
+and VelaCFD diverges at the same step.
+
+Only two-dimensional surfaces, empty `fixedFreeSurfacePatches`, laminar
+Newtonian flow and the velocityLaplacian motion solver; on the finite-area
+path also no `smoothing`, `rigidFreeSurface`, contact-angle file or
+non-reflecting patches; other set-ups are refused with
 `[interfaceTracking]`. A restart continues as OpenFOAM's does: the
 surface velocity `Us` and the control points start afresh (OpenFOAM does
 not read them back), and with `backward` the previous levels `U_0`, `Uf_0`
@@ -1155,7 +1172,7 @@ centre to the plane of one of its faces) and `Prandtl` (min of a geometric
 delta and kappa/Cdelta y) and `IDDESDelta` (min(max(Cw y, Cw hmax,
 the largest distance between two of the cell's face centres along the
 nearest wall's normal), hmax), Cw 0.15, hmax a geometric delta given by
-`hmax`, maxDeltaxyz by default), `maxDeltaxyzCubeRoot` (the larger of
+`hmax`, maxDeltaxyz by default; maxDeltaxyzCubeRoot too), `maxDeltaxyzCubeRoot` (the larger of
 maxDeltaxyz and cubeRootVol), `smooth` (the geometric delta of
 `smoothCoeffs`, raised by OpenFOAM's face-cell wave so that neighbouring
 cells differ by at most `maxDeltaRatio`; refused on meshes with cyclic or
@@ -1867,6 +1884,12 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, simpleFoam, kEpsilon | kLowReWallFunction for k on both walls (default and custom coefficients); fixedShearStress (tau = -0.05 along x) on the upper wall; 10 iterations from the non-uniform start | fields agree to about 1e-9 |
 | TJunctionFan, pimpleFoam, kEpsilon | the tutorial's fan cyclic (jumpTable polynomial), wall baffles and fanPressure inlet from createBaffles; linearUpwind U (limitedLinearV follows round-off even without the fan); adjustable step, 19 steps to 0.02 s | identical time steps; fields agree to about 1e-9 (k, nut 7e-9) |
 | TJunctionSwirlFan, pimpleFoam, kEpsilon | TJunctionFan with a `swirlFanVelocity` U on the fan (rpm 200000, rEff 0.005: about 1 m/s of swirl against 12 m/s through-flow) | identical time steps; fields agree to about 1e-10 (nut 3e-9) |
+| cavityFine, cavityGrade, cavityHighRe, cavityClipped, icoFoam | the tutorial Allrun chain: mapFields (-consistent, or the mapFieldsDict) from the previous case's state, then 10 to 20 steps (`tests/solvers/tutorial_variants_validation.sh`) | identical time steps; fields agree to about 1e-12 |
+| cavityMappingTest, elbow, icoFoam; porousBlockage, pisoFoam | mapFields function object onto the coarseMesh region; the fluentMeshToFoam elbow mesh; explicitPorositySource on a topoSet zone | fields (and the mapped coarse U) agree to about 1e-11 |
+| divergenceExample, scalarTransportFoam | all 14 schemes of the tutorial's schemesToTest, 100 steps with the line sample; MUSCL, QUICK, SuperBee, UMIST and limitedLinear 0.2 one step at a time from OpenFOAM's states (their limiters follow round-off-level values ahead of the front, so whole runs drift apart in any two codes) | T and the sample agree to about 4e-10 |
+| cavity, icoFoam, QUICKV, SFCDV, SuperBeeV, UMISTV, QUICK, SFCD for U | 10 steps from the developed flow at 0.5 | fields agree to about 1e-12 |
+| damBreakFine (interFoam laminar and RAS), damBreak4phaseFine (multiphaseInterFoam and multiphaseEulerFoam) | the tutorials' fine meshes, serial, 0.02 s with the adjustable time step | identical time steps; fields agree to about 1e-7 (MULES), Euler phase velocities weighted by their phase fraction |
+| sloshingTank2D3DoF, sloshingTank3D, sloshingTank3D3DoF, interFoam (solidBody SDA) | 0.25 s with the adjustable time step; Vela emulates the Debian v1912 build's reconstruct defect on even cells (`VELA_EMULATE_V1912_ALIASING=even`), and the gate checks that the runs differ without it | identical time steps; fields agree to about 5e-11 |
 | atmBoundaryLayer and atmBoundaryLayerRestart, simpleFoam, kEpsilon | the turbineSiting tutorial's conditions on a block mesh: `atmBoundaryLayerInletVelocity`/`K`/`Epsilon` inlet, `nutkAtmRoughWallFunction` (z0 0.1) on the rough floor; 20 iterations, then a restart from OpenFOAM's time 10 (its written `z0 constant 0.1` form) | fields agree to about 1e-10 |
 | pipeSwirlInlet and pipeScaledInlet, simpleFoam, realizableKE | the pipe sector with cyclic sides and a `swirlInletVelocity` inlet (tangential velocity tabulated against the radius), then the same as the `refValue` of a `scaledFixedValue` scaled 0.5 to 1.5 over the iterations; the tutorial's `cache { grad(U); }` is removed (v1912 reuses the grad(U) the turbulence model cached before the inlet first updated) | fields agree to about 1e-11 |
 | planarContraction and planarPoiseuille, pimpleFoam, Maxwell | tutorial schemes (vanAlbada sigma), 100 and 400 steps, solver tolerance 1e-14; must-fail control scales nuM by 1.001 | identical time steps; U, p and sigma agree to about 1e-11 |
@@ -1882,6 +1905,8 @@ in solver iteration paths do not hide discretisation differences:
 | 5° wedge pipe, simpleFoam, laminar | wedge patches, fixedMean outlet pressure; 30 iterations | fields agree to about 1e-11 |
 | T3A flat plate, simpleFoam, kOmegaSSTLM | tutorial, 10 iterations, PCG p at 1e-15 | fields (with ReThetat and gammaInt) agree to about 4e-9 |
 | pitzDaily LES, pisoFoam | Smagorinsky and kEqn with vanDriest, WALE with smooth, Smagorinsky with maxDeltaxyzCubeRoot; 20 steps from the kEqn start | identical time steps; fields agree to about 6e-10 |
+| periodicHill (40x32x16), simpleFoam and pimpleFoam | steadyState (SpalartAllmaras, meanVelocityForce, upwind nuTilda) 3 iterations; transient (SpalartAllmarasIDDES, hmax maxDeltaxyzCubeRoot, DEShybrid for U, with the tutorial's CDES and with CDES 0.02 so that sigma varies) 5 steps from it (tests/solvers/les_tutorials_validation.sh) | identical time steps; fields agree to about 1e-10 |
+| surfaceMountedCube fullCase (19800 cells), pimpleFoam | inlet boundaryData from OpenFOAM's initChannel; turbulentDFSEMInlet, timeVaryingMappedFixedValue nuTilda, SpalartAllmarasIDDES, DEShybrid, leastSquares; 5 steps (tests/solvers/les_tutorials_validation.sh) | identical time steps; fields agree to about 1e-9 |
 | pitzDaily LES, pisoFoam | dynamicKEqn (the tutorial's model, simple filter) with cubeRootVol, Prandtl and vanDriest; 20 steps from the kEqn start | identical time steps; fields agree to about 3e-10 |
 | pitzDaily LES, pisoFoam | laplace test filter (widthCoeff 24): dynamicKEqn 20 steps, dynamicLagrangian 1 step | identical time steps; fields agree to about 1e-10 |
 | pitzDaily LES, pisoFoam | dynamicLagrangian from a 20-step dynamicLagrangian start: 1 step (all fields) and 20 steps (U, p, phi) | 1 step: about 1e-8 (nut), 1e-11 (others); 20 steps: about 1e-6 (round-off in flm near 0 is amplified by (flm fmm)^(1/8)) |

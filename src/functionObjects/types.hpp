@@ -800,6 +800,7 @@ private:
     void build();
     void samplePatchInternal(Surface& s, const std::vector<label>& faces, const io::Dictionary& d);
     void buildTriSurface(const std::string& name, const io::Dictionary& d);
+    void buildDistanceSurface(const std::string& name, const io::Dictionary& d);
     void cutIso(Surface& s);
     long long isoCuts_ = 0;
     std::vector<Surface> surfaces_;
