@@ -1,0 +1,9 @@
+Reading surf from "bump.stl" ...
+Writing surf to "out.obj" ...
+Translating points by (0 0 5)
+Set centre of rotation to (0 0 5)
+Rotating points about x-axis: 45
+Rotating points by (1 0 0 0 0.707107 -0.707107 0 0.707107 0.707107)
+Unset centre of rotation from (0 0 5)
+End
+

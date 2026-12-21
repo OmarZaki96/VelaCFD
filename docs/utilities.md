@@ -4009,6 +4009,22 @@ line):
 Refused: output formats other than OBJ, input formats other than OBJ and
 STL, relative (negative) OBJ face indices.
 
+### OpenFOAM v2412 cases
+
+Run in a case directory whose files carry the v2412 banner,
+`vela surfaceTransformPoints` follows v2412: `-read-scale` first, then
+`-recentre`, `-translate`, about `-centre`/`-auto-centre` one rotation
+(`-rotate`, `-rotate-angle`, `-rotate-x/-y/-z`, `-rollPitchYaw`,
+`-yawPitchRoll`), `-write-scale` (alias `-scale`) and `-cylToCart`, with
+v2412's log. STL vertices merge as v2412's mergePoints does (unique points
+in order of first occurrence) and OBJ coordinates are read as v2412 reads
+them (long double, then rounded); this applies to every utility reading
+surfaces through the same reader on v2412 cases. `-read-format` and
+`-write-format` take `obj`/`stl` in and `obj` out. Gate
+`surfaceTransformPoints2412` compares log and OBJ output with stored v2412
+output (8 runs, with a must-fail control); all four v2412 tutorial calls
+(geometric, squareBend, distributedTriSurfaceMesh x2) are identical.
+
 ### Validation
 
 The `surfaceTransformPoints` section of

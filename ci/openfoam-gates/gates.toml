@@ -436,6 +436,13 @@ script = "tests/utilities/transform_points2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "surfaceTransformPoints2412"
+title = "surfaceTransformPoints in an OpenFOAM v2412 case (OBJ/STL in, every option, v2412 point merging and number reading) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/surface_transform_points2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "extrudeMesh13"
 title = "extrudeMesh on OpenFOAM 13 cases (model sub-dictionary, wedge edge collapse, plane, constructFrom mesh) against stored OpenFOAM 13 output"
 shard = "utilities"

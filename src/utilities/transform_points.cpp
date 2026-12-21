@@ -19,6 +19,7 @@
 //  - points are written with at least 10 significant digits.
 #include "vela/utilities/transform_points.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cmath>
@@ -571,54 +572,8 @@ int runTransformPoints2412(const std::vector<std::string>& argv) {
         return V{v[0], v[1], v[2]};
     };
     auto scalar1 = [&](const char* o) { return numbers(std::string("-") + o, opt.at(o), {1})[0]; };
-    constexpr double kDeg = M_PI / 180.0;  // degToRad(): M_PI/180.0
-    // Unit vector as Vector::normalise / Foam::normalised (each component / mag).
-    auto norm = [](V a) {
-        const double m = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
-        if (m < 1e-150) return V{0, 0, 0};
-        return V{a[0] / m, a[1] / m, a[2] / m};
-    };
-    // axisAngle::rotation(axis, degrees): identity for |angle| < VSMALL or
-    // |axis| < SMALL, else quaternion(axis, angle).R().
-    auto axisAngle2412 = [&](V axis, double deg) -> T33 {
-        const double am = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
-        if (std::abs(deg) < 1e-300 || am < 1e-15) return {1, 0, 0, 0, 1, 0, 0, 0, 1};
-        const double th = deg * M_PI / 180.0;
-        const double w = std::cos(0.5 * th), sh = std::sin(0.5 * th);
-        const V d = norm(axis);
-        const double x = sh * d[0], y = sh * d[1], z = sh * d[2];
-        const double w2 = w * w, x2 = x * x, y2 = y * y, z2 = z * z;
-        const double txy = 2 * x * y, twz = 2 * w * z, txz = 2 * x * z, twy = 2 * w * y, tyz = 2 * y * z,
-                     twx = 2 * w * x;
-        return {w2 + x2 - y2 - z2, txy - twz, txz + twy, txy + twz,        w2 - x2 + y2 - z2,
-                tyz - twx,         txz - twy, tyz + twx, w2 - x2 - y2 + z2};
-    };
-    // euler::rotation, degrees: XYZ (rollPitchYaw) or ZYX (yawPitchRoll).
-    auto euler2412 = [&](V a, bool xyz) -> T33 {
-        const double a1 = a[0] * kDeg, a2 = a[1] * kDeg, a3 = a[2] * kDeg;
-        const double c1 = std::cos(a1), s1 = std::sin(a1), c2 = std::cos(a2), s2 = std::sin(a2), c3 = std::cos(a3),
-                     s3 = std::sin(a3);
-        if (xyz)
-            return {c2 * c3,
-                    -c2 * s3,
-                    s2,
-                    c1 * s3 + c3 * s1 * s2,
-                    c1 * c3 - s1 * s2 * s3,
-                    -c2 * s1,
-                    s1 * s3 - c1 * c3 * s2,
-                    c3 * s1 + c1 * s2 * s3,
-                    c1 * c2};
-        return {c1 * c2,
-                c1 * s2 * s3 - c3 * s1,
-                s1 * s3 + c1 * c3 * s2,
-                c2 * s1,
-                c1 * c3 + s1 * s2 * s3,
-                c3 * s1 * s2 - c1 * s3,
-                -s2,
-                c2 * s3,
-                c2 * c3};
-    };
-
+    using rotations::axisAngle2412;
+    using rotations::euler2412;
     // Parse everything before touching any file.
     std::optional<T33> rot;
     if (opt.count("rotate")) {
@@ -636,10 +591,12 @@ int runTransformPoints2412(const std::vector<std::string>& argv) {
             scaling.resize(1);
         if (scaling.size() == 1 && std::abs(scaling[0] - 1) <= 1e-300) scaling.clear();
     }
-    std::optional<std::array<V, 3>> cyl;
+    std::optional<rotations::CylToCart2412> cyl;
     if (opt.count("cylToCart")) {
         const auto v = numbers("-cylToCart", opt["cylToCart"], {9});
-        cyl = std::array<V, 3>{V{v[0], v[1], v[2]}, norm({v[3], v[4], v[5]}), norm({v[6], v[7], v[8]})};
+        std::array<double, 9> a{};
+        std::copy(v.begin(), v.end(), a.begin());
+        cyl.emplace(a);
     }
 
     const fs::path root(caseDir);
@@ -791,28 +748,11 @@ int runTransformPoints2412(const std::vector<std::string>& argv) {
             for (int k = 0; k < 3; ++k) p[k] *= scaling[static_cast<std::size_t>(k)];
         });
     }
-    if (cyl) {
-        // coordinateRotations::axes(axis, dirn) in E3_E1 order: columns
-        // (e1 = dirn without its axis part, e3 x e1 ... ) = (ax2, ax1^ax2, ax1).
-        const V& o = (*cyl)[0];
-        const V a1 = (*cyl)[1];
-        const double m1 = std::sqrt(a1[0] * a1[0] + a1[1] * a1[1] + a1[2] * a1[2]);
-        if (m1 < 1e-150) io::refuse(kTool, "-cylToCart: zero-length axis");
-        const V ax1{a1[0] / m1, a1[1] / m1, a1[2] / m1};
-        V ax2 = (*cyl)[2];
-        const double d = ax2[0] * ax1[0] + ax2[1] * ax1[1] + ax2[2] * ax1[2];
-        for (int k = 0; k < 3; ++k) ax2[k] -= d * ax1[k];
-        const double m2 = std::sqrt(ax2[0] * ax2[0] + ax2[1] * ax2[1] + ax2[2] * ax2[2]);
-        if (m2 < 1e-15) io::refuse(kTool, "-cylToCart: axis and direction are co-linear");
-        for (int k = 0; k < 3; ++k) ax2[k] /= m2;
-        const V ax3{ax1[1] * ax2[2] - ax1[2] * ax2[1], ax1[2] * ax2[0] - ax1[0] * ax2[2],
-                    ax1[0] * ax2[1] - ax1[1] * ax2[0]};
-        const T33 R{ax2[0], ax3[0], ax1[0], ax2[1], ax3[1], ax1[1], ax2[2], ax3[2], ax1[2]};
+    if (cyl)
         apply([&](double* p) {
-            const double l0 = p[0] * std::cos(p[1]), l1 = p[0] * std::sin(p[1]), l2 = p[2];
-            for (int k = 0; k < 3; ++k) p[k] = (R[3 * k] * l0 + R[3 * k + 1] * l1 + R[3 * k + 2] * l2) + o[k];
+            const V q = (*cyl)({p[0], p[1], p[2]});
+            for (int k = 0; k < 3; ++k) p[k] = q[static_cast<std::size_t>(k)];
         });
-    }
     // The log names the instance read; regIOobject::writeObject moves a
     // time instance other than the current one to the current time.
     std::cout << "Writing points into directory \"" << (instance / regionPath / "polyMesh").string()
