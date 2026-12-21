@@ -174,6 +174,12 @@ public:
     // ddt(psi) + div(phi, psi) - laplacian(D, psi) with the case schemes
     // (ddt only for transient runs).
     fv::fvScalarMatrix transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D) const;
+    // psi's boundary coefficients updated as OpenFOAM's fvMatrix
+    // constructor does (once per time level). v1912's equations build their
+    // right-hand-side matrices (fvOptions, fvm::Sp) first, so the explicit
+    // terms of the left-hand side (fvc::grad(psi), the diffusivity's
+    // boundary values) see the updated boundary values.
+    void updateBoundaryCoeffs(fv::volScalarField& psi) const;
     // kLowReWallFunction patches of k: the wall k from the cell k (log law
     // above yPlusLam, the low-Re fit below), evaluated when the k equation
     // is assembled (OpenFOAM's fvMatrix constructor updates the patch

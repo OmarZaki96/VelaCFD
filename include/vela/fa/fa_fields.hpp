@@ -37,6 +37,9 @@ struct PatchField {
     std::string phiName = "phi";
     io::Dictionary writeDict;  // entries written between type and value
     bool updated = false;
+    // v2412 inletOutlet: valueFraction = neg(phi) (zero flux takes the
+    // patch-internal value; v1912: 1 - pos(phi) takes inletValue).
+    bool negFlux = false;
 };
 
 // Looks up an edge scalar field (nEdges values) by name, e.g. the flux of
@@ -92,7 +95,10 @@ public:
         if (pf.kind == BcKind::InletOutlet) {
             const std::vector<double>* phi = lookup ? lookup(pf.phiName) : nullptr;
             if (!phi) throw std::runtime_error("field " + name + ": inletOutlet flux " + pf.phiName + " not found");
-            for (std::size_t i = 0; i < pf.value.size(); ++i) pf.valueFraction[i] = 1.0 - pos((*phi)[edgeOf(p, i)]);
+            for (std::size_t i = 0; i < pf.value.size(); ++i) {
+                const double f = (*phi)[edgeOf(p, i)];
+                pf.valueFraction[i] = pf.negFlux ? (f < 0 ? 1.0 : 0.0) : 1.0 - pos(f);
+            }
         }
         pf.updated = true;
     }

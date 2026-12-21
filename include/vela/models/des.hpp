@@ -39,6 +39,10 @@ public:
     void meshMoved() override;
     void correct(bool finalIter) override;
     bool lesRegion(scalar* out) const override;
+    const Array<scalar>* lesDeltaField(const std::string& name) const override {
+        if (name == "delta") return &delta_;
+        return name == "hmax" && hmax_.size() > 0 ? &hmax_ : nullptr;
+    }
 
     struct DesCoeffs {
         scalar CDES, ck, Ct3, Ct4, fwStar, Cd1, Cd2;
@@ -70,6 +74,10 @@ public:
     // The wall distance (kOmegaSST) and the LES deltas follow the mesh.
     void meshMoved() override;
     void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const override;
+    const Array<scalar>* lesDeltaField(const std::string& name) const override {
+        if (name == "delta") return &delta_;
+        return name == "hmax" && hmax_.size() > 0 ? &hmax_ : nullptr;
+    }
 
 private:
     DesMode mode_;

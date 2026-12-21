@@ -13,6 +13,12 @@
 // polyMesh patches of the boundary faces on that edge. Unmatched edges go to
 // a patch "undefined" of type patch; patches with no edges are left out.
 // Writes constant/faMesh/faceLabels and faBoundary.
+//
+// OpenFOAM v2412 layout: system/finite-area/faMeshDefinition (no
+// constant/faMesh/faMeshDefinition), written to
+// constant/finite-area/faMesh; ownerPolyPatch is optional there (an edge
+// matches on its neighbour polyMesh patch, the one that is not an area-mesh
+// patch).
 #include "vela/utilities/fa_mesh_tools.hpp"
 
 #include <algorithm>
@@ -86,8 +92,15 @@ int runMakeFaMesh(const std::vector<std::string>& argv) {
         if (!parseCaseArgs(argv, "makeFaMesh", caseDir, &emptyPatch)) return 0;
         const std::string polyDir = io::polyMeshDir(caseDir);
         const PolyMesh mesh = io::readPolyMesh(polyDir, nullptr, false);
-        const fs::path faDir = fs::path(caseDir) / "constant" / "faMesh";
-        const io::Dictionary def = io::readDictionary((faDir / "faMeshDefinition").string());
+        fs::path faDir = fs::path(caseDir) / "constant" / "faMesh";
+        fs::path defFile = faDir / "faMeshDefinition";
+        const fs::path defV2412 = fs::path(caseDir) / "system" / "finite-area" / "faMeshDefinition";
+        const bool v2412 = !fs::exists(defFile) && fs::exists(defV2412);
+        if (v2412) {
+            defFile = defV2412;
+            faDir = fs::path(caseDir) / "constant" / "finite-area" / "faMesh";
+        }
+        const io::Dictionary def = io::readDictionary(defFile.string());
         const auto polyMeshPatches = def.get<std::vector<std::string>>("polyMeshPatches");
         const io::Dictionary& bnd = def.subDict("boundary");
         std::vector<FaPatchDef> defs;
@@ -96,9 +109,11 @@ int runMakeFaMesh(const std::vector<std::string>& argv) {
             FaPatchDef p;
             p.name = name;
             p.type = d.get<std::string>("type");
-            const auto own = d.get<std::string>("ownerPolyPatch");
-            p.own = findPolyPatch(mesh, own);
-            if (p.own < 0) throw std::runtime_error("neighbourPolyPatch " + own + " does not exist");
+            if (!v2412 || d.found("ownerPolyPatch")) {
+                const auto own = d.get<std::string>("ownerPolyPatch");
+                p.own = findPolyPatch(mesh, own);
+                if (p.own < 0) throw std::runtime_error("ownerPolyPatch " + own + " does not exist");
+            }
             const auto ngb = d.get<std::string>("neighbourPolyPatch");
             p.ngb = findPolyPatch(mesh, ngb);
             if (p.ngb < 0) throw std::runtime_error("neighbourPolyPatch " + ngb + " does not exist");
@@ -154,6 +169,18 @@ int runMakeFaMesh(const std::vector<std::string>& argv) {
             const label a = ids.size() > 0 ? ids[0] : -1, b = ids.size() > 1 ? ids[1] : -1;
             label found = -1;
             for (std::size_t p = 0; p < defs.size(); ++p) {
+                if (defs[p].own < 0) {
+                    // v2412 without ownerPolyPatch: the edge's patch that is
+                    // not an area-mesh patch.
+                    const bool aArea = std::binary_search(patchIDs.begin(), patchIDs.end(), a);
+                    const bool bArea = std::binary_search(patchIDs.begin(), patchIDs.end(), b);
+                    const label other = aArea && !bArea ? b : (bArea && !aArea ? a : -1);
+                    if (other >= 0 && other == defs[p].ngb) {
+                        found = static_cast<label>(p);
+                        break;
+                    }
+                    continue;
+                }
                 if ((a == defs[p].own && b == defs[p].ngb) || (b == defs[p].own && a == defs[p].ngb)) {
                     found = static_cast<label>(p);
                     break;

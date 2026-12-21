@@ -174,6 +174,13 @@ script = "tests/combustion/pyrolysis_validation.sh"
 estimate = 90
 
 [[gate]]
+name = "isat"
+title = "TDAC tabulation (ISAT) accuracy against OpenFOAM"
+shard = "heat-a"
+script = "tests/combustion/isat_validation.sh"
+estimate = 600
+
+[[gate]]
 name = "chem"
 title = "Single-cell chemistry (chemFoam) validation against OpenFOAM"
 shard = "heat-a"
@@ -436,6 +443,13 @@ script = "tests/solvers/tutorial_variants_validation.sh"
 estimate = 420
 
 [[gate]]
+name = "lesTutorials"
+title = "v1912 LES tutorials periodicHill and surfaceMountedCube (IDDES, DEShybrid) against OpenFOAM"
+shard = "solvers-1"
+script = "tests/solvers/les_tutorials_validation.sh"
+estimate = 150
+
+[[gate]]
 name = "stressAnalysis"
 title = "Stress-analysis validation against OpenFOAM"
 shard = "heat-a"
@@ -637,6 +651,13 @@ title = "injectedParticleDistributionInjection (sprayFoam, vofToLagrangian) agai
 shard = "heat-b"
 script = "tests/lagrangian/injected_particle_distribution_validation.sh"
 estimate = 10
+
+[[gate]]
+name = "surfaceFilmCloud"
+title = "Parcel-film coupling (reactingParcelFoam splashPanel) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/film/film_cloud_validation.sh"
+estimate = 400
 
 [[gate]]
 name = "spray"
@@ -884,6 +905,20 @@ script = "tests/multiphase/inter_iso_openfoam_validation.sh"
 estimate = 420
 
 [[gate]]
+name = "compressibleInterIso"
+title = "Compressible geometric VOF (compressibleInterIsoFoam, OpenFOAM v2412)"
+shard = "compressible-2"
+script = "tests/multiphase/compressible_inter_iso_validation.sh"
+estimate = 10
+
+[[gate]]
+name = "interIsoV2412"
+title = "Geometric VOF reconstruction schemes (interIsoFoam, OpenFOAM v2412)"
+shard = "multiphase-b"
+script = "tests/multiphase/inter_iso_v2412_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "icoReactingMultiphase"
 title = "N-phase VOF with heat and mass transfer (icoReactingMultiphaseInterFoam)"
 shard = "multiphase-a"
@@ -1022,3 +1057,10 @@ title = "adjointOptimisationFoam multi-point (two operating points: sensitivity 
 shard = "compressible-2"
 script = "tests/adjoint/adjoint_multipoint_validation.sh"
 estimate = 600
+
+[[gate]]
+name = "filmShell"
+title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch) vs stored v2412 references"
+shard = "solvers-2"
+script = "tests/finiteArea/film_shell_validation.sh"
+estimate = 60

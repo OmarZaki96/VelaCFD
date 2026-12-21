@@ -202,6 +202,7 @@ enum class Kind {
     liquidFilm,
     compressibleInter,
     compressibleInterDyM,
+    compressibleInterIso,
     compressibleMultiphaseInter,
     icoReactingMultiphaseInter,
     fire,
@@ -449,6 +450,8 @@ const std::vector<Application> applications = {
      "two compressible non-isothermal immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
     {"compressibleInterFilmFoam", Kind::compressibleInter,
      "compressibleInterFoam with a surface film region (thermoSingleLayer, VoFPatchTransfer)"},
+    {"compressibleInterIsoFoam", Kind::compressibleInterIso,
+     "compressibleInterFoam with isoAdvector phase-fraction advection (OpenFOAM v2412)"},
     {"compressibleInterDyMFoam", Kind::compressibleInterDyM,
      "compressibleInterFoam on a moving mesh (dynamicMeshDict), with its own pressure equation"},
     {"compressibleMultiphaseInterFoam", Kind::compressibleMultiphaseInter,
@@ -911,6 +914,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::CompressibleInterSolver>(o, label.c_str(), out);
             case Kind::compressibleInterDyM:
                 return apps::runSolver<solvers::CompressibleInterDyMSolver>(o, label.c_str(), out);
+            case Kind::compressibleInterIso:
+                return apps::runSolver<solvers::CompressibleInterIsoSolver>(o, label.c_str(), out);
             case Kind::compressibleMultiphaseInter:
                 return apps::runSolver<solvers::CompressibleMultiphaseInterSolver>(o, label.c_str(), out);
             case Kind::icoReactingMultiphaseInter:

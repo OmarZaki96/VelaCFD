@@ -2227,11 +2227,48 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
         p0 = phiUf0.data();
     }
     const scalar* p00 = k.backward ? phi00_.data() : p0;
+    // OpenFOAM 13 with MRF zones: ddtCorr(rho, U, phi, rhoUf), rhoUf's flux
+    // being the absolute mass flux phi + interpolate(rho)*(Omega x r).Sf
+    // (fvc::correctRhoUf), on every face (no MRF.zeroFilter); none on the
+    // run's first step (rhoUf starts as interpolate(rho*U)).
+    const bool foundationMrf = io::foundationDialect() && !mrf_->empty() && !meshDynamic();
+    Array<scalar> phiAbs0, phiAbs00;
+    scalar firstStep = 1;
+    if (foundationMrf) {
+        if (k.backward || cnPhi) io::refuse("MRF", "OpenFOAM 13 MRF: only Euler ddt(rho,U) so far");
+        if (mrfUfStart_ < 0) mrfUfStart_ = time_->timeIndex();
+        if (time_->timeIndex() == mrfUfStart_) firstStep = 0;
+        // The frame flux (Omega x r).Sf on the zone faces, times the old
+        // density interpolated to the faces.
+        Array<scalar> frame(nf);
+        {
+            scalar* fr = frame.data();
+            parallel_for(nf, VELA_LAMBDA(label f) { fr[f] = 0; });
+        }
+        mrf_->makeAbsolute(frame);
+        fv::volScalarField rho0v(ctx, "rho0", scalar(0), "calculated");
+        {
+            const scalar* r0 = rho0_.c0.data();
+            const scalar* r0b = rho0_.b0.data();
+            scalar* rc = rho0v.internal().data();
+            scalar* rb = rho0v.boundary().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { rc[c] = r0[c]; });
+            parallel_for(nb, VELA_LAMBDA(label b) { rb[b] = r0b[b]; });
+        }
+        const fv::surfaceScalarField rho0f = fv::fvc::interpolate(rho0v);
+        phiAbs0 = Array<scalar>(nf);
+        const scalar* fr = frame.data();
+        const scalar* rf = rho0f.values().data();
+        const scalar* src = p0;
+        scalar* o = phiAbs0.data();
+        parallel_for(nf, VELA_LAMBDA(label f) { o[f] = src[f] + rf[f] * fr[f]; });
+        p0 = phiAbs0.data();
+    }
     const scalar* rr = rhorAUf.values().data();
     // With MRF zones the correction is zeroed on the zone faces
     // (MRF.zeroFilter) before it is added.
     std::unique_ptr<fv::surfaceScalarField> ddtCorr;
-    if (!mrf_->empty()) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
+    if (!mrf_->empty() && !foundationMrf) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
     scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
     const label nInt = mv.nInternalFaces;
     const scalar fixedCoeff = schemes_.ddt("ddt(rho,U)").ddtPhiCoeff;  // backward <coeff>
@@ -2255,6 +2292,7 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
                 corr = (coeff * k.face(f)) * ((a0 * p0[f] - a00 * p00[f]) - dot(Sf, xf[f]));
             else
                 corr = (coeff * k.face(f)) * phiCorr;
+            corr *= firstStep;
             ph[f] += faceMask ? faceMask[f] * (rr[f] * corr) : rr[f] * corr;
         });
     if (ddtCorr) {

@@ -293,7 +293,9 @@ python3 "$HERE/compare_post.py" "$WORK/restart" "$WORK/restart_vela" 0 2 || fail
 
 # Decomposed: the laminar case (all its cloud functions) plus two
 # facePostProcessing objects on faceZones (a plane the beads fall through
-# and the faces between the processors), on 2 processors (simple 2 1 1)
+# and the faces between the processors; faces1 also writes the zone
+# surfaces, merged across the processors on the master), on 2 processors
+# (simple 2 1 1)
 # against OpenFOAM -parallel: each processor's parcels and tracks, the
 # reconstructed fields and cloud-function fields, and the post-processing
 # files the master gathers (patchPostProcessing, particleCollector,
@@ -305,7 +307,7 @@ fi
 copyCase laminar parallel
 edit "$WORK/parallel/constant/kinematicCloudProperties" "s.replace('cloudFunctions\n{', '''cloudFunctions
 {
-    faces1 { type facePostProcessing; surfaceFormat none; resetOnWrite no; log yes; faceZones (plane split); }
+    faces1 { type facePostProcessing; surfaceFormat vtk; resetOnWrite no; log yes; faceZones (plane split); }
     faces2 { type facePostProcessing; surfaceFormat none; resetOnWrite yes; log yes; faceZones (split); }''', 1)"
 printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); delta 0.001; }\n' \
     > "$WORK/parallel/system/decomposeParDict"

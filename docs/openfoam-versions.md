@@ -35,6 +35,7 @@ there).
 | `libs` naming newer library names (`utilityFunctionObjects`, `overset`, `rigidBodyMeshMotion`, `atmosphericModels`, ...) | accepted quietly. |
 | Solar load `sunDirectionModel constant \| tracking`, `sunLoadModel constant \| fairWeather \| theoreticalMaximum` | read as v1912's `sunDirConstant`, `sunDirTracking`, `sunLoadConstant`, ... |
 | `multiphaseEuler::alphaContactAngle` | read as `alphaContactAngle`. |
+| `cosine` Function1; `period` instead of `frequency` for `sine`/`square`/`cosine`; fvSolution `norm default \| L1_scaled`, GAMG `updateInterval`; `fusedGauss` grad/div/laplacian schemes, `libs (fusedFiniteVolume)` | read; `fusedGauss` is `Gauss` with fused loops, so it runs as `Gauss`. Other `norm` values are refused. |
 | Entries OpenFOAM itself never reads that v2412 tutorials carry: probes `name`, scalarTransport `write`, `enabled` in a function object's fvOptions (fv options read `active`), `fixedLocations` in `sets`, alpha controls left in `PIMPLE` | listed with `-notices all` only, so `-strict` accepts them. |
 | probes `fixedLocations false` | the probes keep their cells and sample the cell value whatever the `interpolationScheme` (as v1912, which ignores the scheme then). With the default `true`, OpenFOAM finds the cells again after each mesh motion; VelaCFD keeps the initial cells and says so in a notice. |
 
@@ -321,7 +322,7 @@ switches on round-off and the runs agree to ~1e-6):
   298.15 K by default in every Foundation case.
 - `turbulence off` in a RAS model keeps the model with its initial
   viscosity (OpenFOAM's behaviour) instead of switching to laminar, in
-  every Foundation case.
+  every case (Foundation and v1912 alike).
 - alphat is predicted on the first PIMPLE outer iteration only
   (`transportPredictionFirst`, default on).
 
@@ -352,6 +353,43 @@ static tank with sub-cycled alpha and an MRF annulus):
 - Not matched yet: a rotating tank differs from OpenFOAM 13 by ~1e-5 at
   the contact line (VelaCFD agrees with v1912 there), and on translating
   meshes OpenFOAM 13's reworked MULES limiter moves alpha by ~1e-8.
+
+### MRF and SRF tutorials (OpenFOAM 13)
+
+Foundation MRF cases follow OpenFOAM 13 (checked to 1e-9 against OpenFOAM
+13 on an MRF annulus and on the rotor2DSRF form; the tutorials rotor2DSRF
+and mixerSRF match to 5e-11):
+
+- Every boundary face of an MRF zone takes the relative flux; walls turn
+  with the zone through their `MRFnoSlip` velocity (v1912 splits the faces
+  into included and excluded patches instead). `cellZone all` selects every
+  cell.
+- `MRFFreestreamVelocity`: a `freestreamVelocity` whose free stream
+  `freestreamValue0` turns with the zone the other way,
+  cos(theta) U0 - sin(theta) (axis x U0) with theta = |Omega| t
+  (`MRFZoneName`, or the only zone).
+- OpenFOAM 13's `freestreamVelocity` blends by the mean of the face and
+  cell velocities; its normal gradient (in every version) comes from the
+  mixed coefficients, not from the stored face value.
+- `MRFnoSlip` sets Omega x r on every face of its patch (zone named by
+  `MRFZoneName`, or the only zone), also where the patch leaves the
+  zone's cells.
+- `entrainmentPressure`: a fixed value p0 + 0.5 negPart(Un) |Un| (times
+  the face density for a pressure in Pa; the `psi` high-speed form is
+  refused).
+- The flux correction ddtCorr uses OpenFOAM 13's face velocity Uf (rhoUf
+  in `fluid`), whose flux is the absolute flux, on every face (v1912
+  zeroes it on the zone faces), and none on a run's first step; this
+  applies to incompressibleFluid, incompressibleVoF and fluid (Euler
+  ddt only there). incompressibleVoF/mixerVessel2DMRF matches to 4e-13.
+- Not matched yet: OpenFOAM 13 evaluates the velocity conditions once at
+  the start of an MRF run, which changes a free stream whose file value
+  differs from its cells (not the tutorials' case); the kEpsilon
+  mixerVessel2DMRF tutorials differ in epsilon at four wall cells
+  (incompressibleFluid 7e-5, fluid 8e-4 after one step); simpleRushtonMRF
+  runs (steady PIMPLE with several correctors is run as SIMPLE) and one
+  velocity component differs at 240 cells next to the stirrer even with
+  single correctors.
 
 ### Mapped patches (OpenFOAM Foundation)
 
@@ -481,6 +519,15 @@ dictionary yet (make the film mesh with OpenFOAM 13).
 
 ## v2412-only applications
 
+- **compressibleInterIsoFoam** (compressibleInterFoam with isoAdvector
+  advection, `reconstructionScheme` `isoAlpha` or `gradAlpha` or `plicRDF`):
+  v2412's compressibility sources in the advection, the face velocity `Uf`
+  in the ddt correction (written for restarts), the mixture viscosity and
+  interface curvature kept from the previous temperature equation. Matches
+  v2412 to about 1e-10 on the depthCharge2D/3D tutorials. interIsoFoam
+  cases with a `reconstructionScheme` run in the v2412 dialect; see
+  [multiphase.md](multiphase.md#openfoam-v2412-interisofoam-reconstructionscheme).
+
 - **solidFoam** (energy transport in one solid region, the case root, with
   an `heSolidThermo`): `PIMPLE` solves the energy `nCorrectors` times per
   outer corrector with the time step on `maxDi` (no initial adjustment, as
@@ -513,6 +560,30 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   v2412's. A Newtonian viscosity only; refused in parallel, on a moving
   mesh and with a surface film. Matches v2412 to 1e-13 (carrier and
   parcels), also after a restart.
+
+- **velocityFilmShell** (a gas wall patch carrying a v2412
+  `kinematicThinFilm` on its finite-area mesh, as the inclinedPlaneFilm and
+  filmPanel0 tutorials): the film is evolved once per time step from the
+  gas shear (`-snGrad(U)`), its velocity becomes the patch value and the
+  condition then returns `refValue` 0 (`zeroWallVelocity true`, default) or
+  the film velocity. The film solves `Uf` and `hf` with the v2412 PIMPLE
+  layout (`nOuterCorr`, `nCorr`, `nFilmCorr`, `momentumPredictor`) from
+  `system/finite-area/faSchemes|faSolution`, with liquid thermo at `pRef`
+  and `T0`, gravity, surface tension, `Cf` gas friction, the
+  ManningStrickler/quadraticProfile/linearProfile/DarcyWeisbach wall
+  friction and the `dynamicContactAngle` force (`Utheta` or `Ttheta`, a
+  normal distribution from OpenFOAM's `Random(0)` sequence). Written as
+  v2412 does under `<time>/finite-area/`. `makeFaMesh` reads
+  `system/finite-area/faMeshDefinition` and writes
+  `constant/finite-area/faMesh`; finite-area `limited` lnGrad schemes and
+  `#eval` with vectors (`vector()`, `&`, `^`, `mag`) are read. v2412's
+  finite-area `inletOutlet` uses `valueFraction = neg(phi)` (v1912
+  `1 - pos(phi)`); fixedValue and mixed finite-area patches keep their
+  values when the film bounds `h`, as v2412. Refused: turbulent films,
+  injection models, the plain `contactAngle` force, film pressure input
+  `p` and decomposed runs. The tutorials match v2412 to round-off
+  (filmPanel0's inletOutlet side patch picks its branch from the sign of
+  v2412's round-off noise in `h`, so `pf` differs there by up to 6e-4).
 
 ## Where newer releases compute something else
 
