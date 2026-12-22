@@ -619,6 +619,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- CI: the required "OpenFOAM case compatibility" check now also waits on the adjointOptimisationFoam, particle collision and DPMFoam/MPPICFoam validation jobs, so a failing gate in any of them blocks a merge. `run_gates.py --check` fails when a gate job is left out.
 - `solverSelection auto` (the default) now also runs PCG entries with a GAMG preconditioner on systems of at least 500000 cells (`VELA_AUTO_PCG_GAMG_MIN_CELLS`, 0 turns it off). On an A100, buoyantPimpleFoam hotRoom at 1M cells runs 2.4x faster per step and interFoam damBreak at 1M 1.3x faster. Smaller systems and `solverSelection exact` keep OpenFOAM's preconditioner.
 - CI: the particle collision gate compares ensembles (three VelaCFD runs
   against seven OpenFOAM runs, each with the particle density perturbed by
