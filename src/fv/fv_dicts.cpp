@@ -28,6 +28,7 @@ DdtScheme FvSchemes::ddt(const std::string& term) const { return parseDdtScheme(
 linalg::SolverControls solverControls(const io::Dictionary& d) {
     linalg::SolverControls c;
     c.solver = d.get<std::string>("solver");
+    c.dictSolver = c.solver;
     // OpenFOAM's default preconditioner depends on the solver; "none" is
     // what an absent entry means for the Krylov solvers.
     c.preconditioner = "none";
@@ -122,10 +123,15 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     // GAMG preconditioner (one V-cycle unless nVcycles is set) instead of
     // their own, which converges in far fewer iterations on large pressure
     // systems. Same tolerances, different iteration path.
+    std::string selection = linalg::kDefaultSolverSelection;
+    if (const char* env = std::getenv("VELA_SOLVER_SELECTION"); env && *env) selection = env;
+    d.readIfPresent("solverSelection", selection);
+    if (selection != "exact" && selection != "auto")
+        throw std::runtime_error(d.path() + ": solverSelection " + selection + " (exact or auto)");
     const bool pcgFamily = c.solver == "PCG" || c.solver == "PPCG" || c.solver == "PPCR";
     std::string swappedFrom;
-    if (const char* env = std::getenv("VELA_PCG_GAMG");
-        env && *env && std::string(env) != "0" && pcgFamily && c.preconditioner != "GAMG") {
+    const char* envPcgGamg = std::getenv("VELA_PCG_GAMG");
+    if (envPcgGamg && *envPcgGamg && std::string(envPcgGamg) != "0" && pcgFamily && c.preconditioner != "GAMG") {
         swappedFrom = c.preconditioner;
         c.preconditioner = "GAMG";
         if (!d.found("nVcycles") && !(pd && pd->found("nVcycles"))) c.nVcycles = 1;
@@ -135,14 +141,27 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
         c.gamgMinCells = 20000;
         if (const char* m = std::getenv("VELA_PCG_GAMG_MIN_CELLS"); m && *m) c.gamgMinCells = std::atol(m);
     }
+    // solverSelection auto: the same swap from kAutoPcgGamgMinCells cells
+    // (VELA_AUTO_PCG_GAMG_MIN_CELLS, 0: never; VELA_PCG_GAMG set to any
+    // value decides instead). The notice comes when a system is large
+    // enough to use it.
+    if (selection == "auto" && swappedFrom.empty() && !(envPcgGamg && *envPcgGamg) && pcgFamily &&
+        c.preconditioner != "GAMG") {
+        const char* m = std::getenv("VELA_AUTO_PCG_GAMG_MIN_CELLS");
+        const label minCells = m && *m ? static_cast<label>(std::atol(m)) : linalg::kAutoPcgGamgMinCells;
+        if (minCells > 0) {
+            c.smallMeshPreconditioner = c.preconditioner;
+            c.preconditioner = "GAMG";
+            if (!d.found("nVcycles") && !(pd && pd->found("nVcycles"))) c.nVcycles = 1;
+            c.gamgMinCells = minCells;
+            c.autoPcgGamg = true;
+            c.autoNoticeFile = d.sourceName();
+            c.autoNoticeKey = d.path().empty() ? "preconditioner" : d.path() + "/preconditioner";
+        }
+    }
 
     // solverSelection auto: the fast GAMG variants on large systems
     // (linalg::autoSelectedControls), for what the entry leaves unset.
-    std::string selection = linalg::kDefaultSolverSelection;
-    if (const char* env = std::getenv("VELA_SOLVER_SELECTION"); env && *env) selection = env;
-    d.readIfPresent("solverSelection", selection);
-    if (selection != "exact" && selection != "auto")
-        throw std::runtime_error(d.path() + ": solverSelection " + selection + " (exact or auto)");
     if (selection == "auto" && c.solver == "GAMG") {
         const auto envLabel = [](const char* name, label def) {
             const char* e = std::getenv(name);

@@ -2711,7 +2711,9 @@ int ChtMultiRegionSolver::run() {
             log_ << "deltaT = " << num(time_->deltaT()) << "\n";
         }
     }
+    long long nSteps = 0;
     while (time_->running()) {
+        ++nSteps;
         if (transient_) {
             const double CoNum = anyFluid ? courant() : 0;
             const double DiNum = solidDiffusionNumber();
@@ -2778,6 +2780,12 @@ int ChtMultiRegionSolver::run() {
             }
         }
         if (lastStep) break;
+    }
+    // VELA_PROFILE=2 or 3: per-kernel timing over all regions.
+    if (prof::kernelTiming()) {
+        mem::synchronize();
+        prof::report(log_, nSteps > 0 ? static_cast<double>(nSteps) : 1.0, transient_ ? "step" : "iteration");
+        log_ << "\n";
     }
     for (auto& rp : regions_)
         if (rp->fluid) rp->fluid->endFunctionObjects();

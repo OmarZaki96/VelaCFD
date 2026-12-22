@@ -675,6 +675,12 @@ protected:
     // Further scalar fields for function objects and boundary conditions
     // (T, rho, alpha, ...).
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
+    // Function objects with `region <name>`: the host of a region this
+    // solver owns (a surface film), made on first use; null if none.
+    virtual functionObjects::Host* regionFunctionObjectHost(functionObjects::Host& /*primary*/,
+                                                            const std::string& /*region*/) {
+        return nullptr;
+    }
     // porousSimpleFoam's porosityProperties zones (forces' porosity).
     virtual std::vector<const fv::FvOption*> porosityZones() const { return {}; }
     // Further face-flux fields for function objects (rhoPhi).

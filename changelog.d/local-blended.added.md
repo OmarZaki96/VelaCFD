@@ -1,0 +1,4 @@
+- `localBlended` interpolation scheme (OpenFOAM v1912): two schemes blended face by face by the `<field>BlendingFactor` face field.
+- `stabilityBlendingFactor` makes its `result` face field, reads `nonOrthoAngle`/`skewness`/`faceWeight` from `constant/` when they are not loaded, supports `switchResiduals` (v1912's PID response to the pressure residual field) and `writeToFile`, and keeps its indicator between executions as v1912.
+- `solverInfo` `writeResidualFields` in the SIMPLE incompressible solvers: `initialResidual:<field>` (b - A x of the first GAMG/PBiCGStab solve, as v1912) is made and written.
+- Validation gates: the pisoFoam LES `motorBike` tutorial's steady simpleFoam stage (localBlended U with residual-driven blending) and its SpalartAllmarasDDES pisoFoam restart match OpenFOAM v1912 to ~1e-10 and ~3e-8.

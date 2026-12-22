@@ -519,6 +519,9 @@ dictionary yet (make the film mesh with OpenFOAM 13).
 
 ## v2412-only applications
 
+- **Multi-world runs** (`-world <name>` under `mpirun -app`, coupled by
+  `mappedMixedField` with `sampleWorld`): see
+  [parallel.md](parallel.md#multi-world-runs--world-openfoam-v2412).
 - **compressibleInterIsoFoam** (compressibleInterFoam with isoAdvector
   advection, `reconstructionScheme` `isoAlpha` or `gradAlpha` or `plicRDF`):
   v2412's compressibility sources in the advection, the face velocity `Uf`
