@@ -863,6 +863,13 @@ script = "tests/solvers/dfsem2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "dfm2412"
+title = "OpenFOAM v2412 turbulentDigitalFilterInlet (DFM/FSM, vector U and scalar T, AMI mapping) against stored fixed-seed v2412 results"
+shard = "heat-a"
+script = "tests/solvers/dfm2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "multiWorld"
 title = "Multi-world runs (v2412 -world, mappedMixedField) against stored OpenFOAM v2412 results"
 shard = "heat-a"
