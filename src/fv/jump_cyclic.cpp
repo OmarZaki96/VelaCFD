@@ -206,15 +206,14 @@ void JumpCyclicPatchField::updatePrghJump() {
     if (!phiHbyA || !rAUf || !ghf) return;
     const VolField<scalar>* rho = reg.scalarField(rhoName_);
     if (!rho) {
-        throw std::runtime_error("patch " + ctx_.patches()[patchi_].name + " (prghCyclicPressure): field '" +
-                                 rhoName_ + "' is not available");
+        throw std::runtime_error("patch " + ctx_.patches()[patchi_].name + " (prghCyclicPressure): field '" + rhoName_ +
+                                 "' is not available");
     }
     if (size_ == 0) return;
     // OpenFOAM's snGrad scheme delta coefficients: nonOrthDeltaCoeffs
     // except for `orthogonal`.
     bool orthogonal = false;
-    if (const FvSchemes* sc = reg.schemes())
-        orthogonal = sc->snGrad(fieldName_).kind == SnGradScheme::Kind::orthogonal;
+    if (const FvSchemes* sc = reg.schemes()) orthogonal = sc->snGrad(fieldName_).kind == SnGradScheme::Kind::orthogonal;
     const FvMeshView m = ctx_.mesh().view();
     const label cs = coupledStart(), ncs = nbrCstart_;
     const label b0 = bstart_, nb0 = rho->patchField(nbrPatch_).boundaryStart();
@@ -471,7 +470,8 @@ JumpCyclicVectorPatchField::JumpCyclicVectorPatchField(const FvContext& ctx, lab
     if (p.type != "cyclic")
         io::refuse("jumpCyclic", where + ": jump conditions are implemented on cyclic patches only, not " + p.type);
     if (parallel::active())
-        io::refuse("parallel", where + ": jump cyclics are not supported in decomposed runs yet; run the case serially");
+        io::refuse("parallel",
+                   where + ": jump cyclics are not supported in decomposed runs yet; run the case serially");
     const auto& patches = ctx.patches();
     for (label i = 0; i < static_cast<label>(patches.size()); ++i)
         if (patches[i].name == p.coupling.neighbourPatch) nbrPatch_ = i;

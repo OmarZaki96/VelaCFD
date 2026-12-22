@@ -11,9 +11,9 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/fv_options.hpp"
+#include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
-#include "vela/fv/fvc.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -125,11 +125,13 @@ void setAmiCrossing(const PolyMesh& pm, const FvMesh& fm, lagrangian::TrackMesh&
         if (pm.patches[static_cast<std::size_t>(patch)].type != "cyclicAMI") continue;
         if (cp.ghostTransform[static_cast<std::size_t>(g)] >= 0 ||
             (!cp.patchPointShift.empty() && mag(cp.patchPointShift[static_cast<std::size_t>(patch)]) != 0))
-            io::refuse("patches", "particle tracking across transformed (rotational or translational) cyclicAMI "
-                                  "patches is not supported yet");
+            io::refuse("patches",
+                       "particle tracking across transformed (rotational or translational) cyclicAMI "
+                       "patches is not supported yet");
         const label k = cp.donorOffsets[static_cast<std::size_t>(g)];
         const label k1 = cp.donorOffsets[static_cast<std::size_t>(g) + 1];
-        recv[static_cast<std::size_t>(f - pm.nInternalFaces())] = k < k1 ? cp.donorFaces[static_cast<std::size_t>(k)] : -1;
+        recv[static_cast<std::size_t>(f - pm.nInternalFaces())] =
+            k < k1 ? cp.donorFaces[static_cast<std::size_t>(k)] : -1;
     }
     tm.setAmiReceive(recv);
 }
@@ -388,8 +390,7 @@ void UncoupledKinematicParcelSolver::computeCarrier() {
     const fv::FvView v = ctx_->view();
     const Vec3* uf = rUf.values().data();
     scalar* ph = massFlux_->values().data();
-    parallel_for(ctx_->nFaces(),
-                 VELA_LAMBDA(label f) { ph[f] = v.active(f) > 0 ? dot(uf[f], v.m.Sf[f]) : scalar(0); });
+    parallel_for(ctx_->nFaces(), VELA_LAMBDA(label f) { ph[f] = v.active(f) > 0 ? dot(uf[f], v.m.Sf[f]) : scalar(0); });
 }
 
 void UncoupledKinematicParcelSolver::readTurbulenceFields(const io::Dictionary& td) {

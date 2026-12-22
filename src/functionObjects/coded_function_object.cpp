@@ -173,8 +173,8 @@ const char* CodedFunctionObject::dictEntryCb(void* host, const char* key) {
     return s.buffers_->dictTexts.back().c_str();
 }
 
-int CodedFunctionObject::registerFieldCb(void* host, const char* name, int nc, const double* cells,
-                                         const double* dims, const char* patchType) {
+int CodedFunctionObject::registerFieldCb(void* host, const char* name, int nc, const double* cells, const double* dims,
+                                         const char* patchType) {
     return self(host)->registerField(name, nc, cells, dims, patchType);
 }
 

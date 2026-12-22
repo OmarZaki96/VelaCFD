@@ -571,10 +571,10 @@ private:
     std::string type_, resultName_;
     std::vector<std::string> fields_;
     std::vector<Result> results_;
-    double rhoRef_ = 1;  // derivedFields
+    double rhoRef_ = 1;              // derivedFields
     Vec3 origin_{}, axis_{0, 0, 1};  // cylindrical
     bool toCartesian_ = false;       // cylindrical
-    bool done_ = false;  // results made and published
+    bool done_ = false;              // results made and published
 };
 
 // turbulenceFields (OpenFOAM v1912): turbulenceProperties:<field> for k,
@@ -788,9 +788,9 @@ private:
         std::string isoField;
         double isoValue = 0, isoMergeTol = 1e-6;
         bool isoRegularise = true;
-        long long generation = 0;              // iso geometry version (ensight series)
-        std::vector<Vec3> geomPoints;          // vtk: the surface's points
-        std::vector<label> conn, offsets;      // vtk: its polygons
+        long long generation = 0;          // iso geometry version (ensight series)
+        std::vector<Vec3> geomPoints;      // vtk: the surface's points
+        std::vector<label> conn, offsets;  // vtk: its polygons
         // patchInternalField with interpolate: per face, the cellPoint
         // weights (cell, 3 points, 4 weights) at the sample point of the
         // last face sampled in the same cell; per surface point, the faces
@@ -813,8 +813,8 @@ private:
     std::string scheme_;
     long long builtAt_ = -1;
     bool disabled_ = false;
-    bool noFormat_ = false;  // surfaceFormat none: sampled, never written
-    bool vtp_ = false;       // surfaceFormat vtk (XML PolyData), else raw
+    bool noFormat_ = false;      // surfaceFormat none: sampled, never written
+    bool vtp_ = false;           // surfaceFormat vtk (XML PolyData), else raw
     bool boundaryData_ = false;  // surfaceFormat boundaryData (timeVaryingMapped input)
     void writeBoundaryData(const std::string& surface, const std::string& field, const std::vector<double>& rows,
                            std::size_t width, int precision) const;

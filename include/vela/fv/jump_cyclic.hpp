@@ -41,7 +41,15 @@ public:
     //          + (phiHbyA_P/rAUf_P/|Sf_P| + phiHbyA_N/rAUf_N/|Sf_N|) w_P/deltaCoeffs_P
     // with rho, rhoInf of the owner patch and the p_rgh snGrad scheme's
     // delta coefficients. The owner object handles both sides.
-    enum class Kind { fixedJump, uniformJump, fan, porousBafflePressure, energyJump, fanPressureJump, prghCyclicPressure };
+    enum class Kind {
+        fixedJump,
+        uniformJump,
+        fan,
+        porousBafflePressure,
+        energyJump,
+        fanPressureJump,
+        prghCyclicPressure
+    };
     // ami: fixedJumpAMI / uniformJumpAMI on a cyclicAMI pair (fixedJump or
     // uniformJump kinds): the neighbour side's jump is the owner's jump
     // interpolated with the AMI weights.
@@ -101,8 +109,8 @@ private:
     std::unique_ptr<Function1<scalar>> table_;  // jumpTable (uniformJump, fan)
     std::unique_ptr<Function1<scalar>> D_, I_;  // porousBafflePressure
     double length_ = 0;
-    double rhoInf_ = 0;                // prghCyclicPressure (owner)
-    std::vector<scalar> fileJump_;     // prghCyclicPressure: the file's `jump` (neighbour side)
+    double rhoInf_ = 0;             // prghCyclicPressure (owner)
+    std::vector<scalar> fileJump_;  // prghCyclicPressure: the file's `jump` (neighbour side)
     std::string fieldName_;
     std::string phiName_ = "phi", rhoName_ = "rho";
     bool uniformJump_ = false, nonDimensional_ = false;
@@ -140,8 +148,8 @@ private:
     label nbrPatch_ = -1;
     label nbrCstart_ = 0;
     Array<Vec3> jump_;
-    std::unique_ptr<Function1<Vec3>> table_;   // uniformJump
-    std::unique_ptr<Function1<scalar>> rpm_;   // swirlFanVelocity
+    std::unique_ptr<Function1<Vec3>> table_;  // uniformJump
+    std::unique_ptr<Function1<scalar>> rpm_;  // swirlFanVelocity
     std::string phiName_ = "phi", pName_ = "p", rhoName_ = "rho";
     Vec3 origin_{};
     double rEff_ = 0, fanEff_ = 1, rInner_ = 0, rOuter_ = 0;

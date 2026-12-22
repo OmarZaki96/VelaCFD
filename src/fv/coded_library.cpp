@@ -130,7 +130,8 @@ std::string generateSource(const Source& src) {
            << "}\n"
            << "}  // namespace\n\n"
            << "extern \"C\" int vela_coded_entry(VelaCodedContext* c) {\n"
-           << "    return velaCodedFunction1Run<" << T << ">(c, [](Foam::scalar x) { return velaCodedFunction1Value(x); });\n"
+           << "    return velaCodedFunction1Run<" << T
+           << ">(c, [](Foam::scalar x) { return velaCodedFunction1Value(x); });\n"
            << "}\n";
         return os.str();
     }

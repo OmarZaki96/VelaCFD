@@ -996,10 +996,11 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         // <function object>.<surface>; the cell value on each face.
         const auto it = host.functionObjectSurfaces.find(regionName);
         if (it == host.functionObjectSurfaces.end()) {
-            io::notices().ignored(file, scope + "/name",
-                                  "surfaceFieldValue: no stored surface " + regionName +
-                                      " (a surfaces function object before this one, with store true, keeps it; "
-                                      "plane, cuttingPlane, triSurfaceMesh and distanceSurface surfaces can be kept) and it is not run");
+            io::notices().ignored(
+                file, scope + "/name",
+                "surfaceFieldValue: no stored surface " + regionName +
+                    " (a surfaces function object before this one, with store true, keeps it; "
+                    "plane, cuttingPlane, triSurfaceMesh and distanceSurface surfaces can be kept) and it is not run");
             disabled_ = true;
             for (const io::Entry* e : dict.entries()) e->markUsed();
             return;
@@ -1970,8 +1971,7 @@ DerivedField::DerivedField(Host& host, std::string name, const io::Dictionary& d
     }
     // The static modes never read U (v1912 looks it up only for total and
     // isentropic pressure), so any name passes there.
-    if (kind_ != Kind::CourantNo && UName_ != host.U().name() &&
-        (kind_ != Kind::pressure || total_ || isentropic_))
+    if (kind_ != Kind::CourantNo && UName_ != host.U().name() && (kind_ != Kind::pressure || total_ || isentropic_))
         throw std::runtime_error(dict.path() + ": " + UName_ + " is not the velocity here");
 }
 

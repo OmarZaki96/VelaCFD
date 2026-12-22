@@ -328,9 +328,8 @@ Vec3 faceAreaNormalOF(const label* f, label n, const std::vector<Vec3>& p) {
 
 Vec3 faceCentreOF(const label* f, label n, const std::vector<Vec3>& p) {
     if (n == 3) {
-        return scalar(1.0 / 3.0) *
-               ((p[static_cast<std::size_t>(f[0])] + p[static_cast<std::size_t>(f[1])]) +
-                p[static_cast<std::size_t>(f[2])]);
+        return scalar(1.0 / 3.0) * ((p[static_cast<std::size_t>(f[0])] + p[static_cast<std::size_t>(f[1])]) +
+                                    p[static_cast<std::size_t>(f[2])]);
     }
     Vec3 cp{};
     for (label i = 0; i < n; ++i) cp = cp + p[static_cast<std::size_t>(f[i])];
@@ -352,7 +351,8 @@ Vec3 faceCentreOF(const label* f, label n, const std::vector<Vec3>& p) {
 }  // namespace
 
 Vec3 TrackMesh::cellCentreOF(label c, const std::vector<Vec3>& p) const {
-    const label k0 = cellOffsetsHost_[static_cast<std::size_t>(c)], k1 = cellOffsetsHost_[static_cast<std::size_t>(c) + 1];
+    const label k0 = cellOffsetsHost_[static_cast<std::size_t>(c)],
+                k1 = cellOffsetsHost_[static_cast<std::size_t>(c) + 1];
     Vec3 cEst{};
     scalar sumArea = 0;
     for (label k = k0; k < k1; ++k) {

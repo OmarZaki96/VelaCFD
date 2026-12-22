@@ -17,8 +17,8 @@
 #include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/lagrangian/point_interpolation.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
-#include "vela/thermo/fluid_thermo.hpp"
 #include "vela/solvers/incompressible.hpp"
+#include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::solvers {
 

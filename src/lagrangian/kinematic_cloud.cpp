@@ -3497,7 +3497,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                     const scalar vol = kPi / 6 * (d * d * d);
                     const scalar sg = (m.owner[s.face] == s.cell) == isPre ? scalar(1) : scalar(-1);
                     for (int q = 0; q < nFlx; ++q) {
-                        const scalar dPhi = flxKind[q] == 0 ? npCur : flxKind[q] == 1 ? npCur * vol : npCur * (rhoP * vol);
+                        const scalar dPhi = flxKind[q] == 0   ? npCur
+                                            : flxKind[q] == 1 ? npCur * vol
+                                                              : npCur * (rhoP * vol);
                         flx[static_cast<std::size_t>(q) * nPolyF + s.face] += sg * dPhi / dtFlx;
                     }
                 };
@@ -5739,10 +5741,11 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
     else if (type == "injectedParticleDistributionInjection" && !foundation_)
         in.type = 5;
     else
-        refuse("injectionModels", rel + ": injection model " + type +
-                                      " is not supported yet (manualInjection, patchInjection, coneInjection, "
-                                      "coneNozzleInjection, injectedParticleInjection, injectedParticleDistributionInjection, "
-                                      "<kind>LookupTableInjection)");
+        refuse("injectionModels",
+               rel + ": injection model " + type +
+                   " is not supported yet (manualInjection, patchInjection, coneInjection, "
+                   "coneNozzleInjection, injectedParticleInjection, injectedParticleDistributionInjection, "
+                   "<kind>LookupTableInjection)");
     if (foundation_ && in.type == 2)
         refuse("injectionModels", rel + ": OpenFOAM Foundation injection model " + type +
                                       " is not supported yet (manualInjection, patchInjection, coneInjection)");
@@ -6663,8 +6666,8 @@ void KinematicCloud::inject(double time, double deltaT) {
                 // t1)/volumeTotal) less the parcels injected so far.
                 if (t0 >= 0.0 && t0 < in.duration) {
                     const double frac = in.flowRateProfile.integrate(0.0, t1) / in.volumeTotal;
-                    const auto target = static_cast<label>(
-                        std::ceil(double(in.conePos.size()) * in.parcelsPerInjector * frac));
+                    const auto target =
+                        static_cast<label>(std::ceil(double(in.conePos.size()) * in.parcelsPerInjector * frac));
                     newParcels = target - in.parcelsAddedTotal;
                     volume = in.flowRateProfile.integrate(t0, t1);
                 }
@@ -9710,7 +9713,7 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
             for (std::size_t q = 0; q < fluxFns_.size(); ++q) {
                 if (!fluxFns_[q].write || acc.size() < (q + 1) * nF) continue;
                 const int k = fluxFns_[q].kind;
-                const std::array<double, 7> dims = k == 0 ? std::array<double, 7>{0, 0, -1, 0, 0, 0, 0}
+                const std::array<double, 7> dims = k == 0   ? std::array<double, 7>{0, 0, -1, 0, 0, 0, 0}
                                                    : k == 1 ? std::array<double, 7>{0, 3, -1, 0, 0, 0, 0}
                                                             : std::array<double, 7>{1, 0, -1, 0, 0, 0, 0};
                 std::vector<double> v(acc.begin() + std::ptrdiff_t(q * nF), acc.begin() + std::ptrdiff_t((q + 1) * nF));
@@ -9918,8 +9921,7 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
 
     // The collated file handler writes a block for every processor, so a
     // processor without parcels writes empty lists.
-    const bool collated =
-        parallel::active() && io::fileHandler::settings().kind == io::fileHandler::Kind::collated;
+    const bool collated = parallel::active() && io::fileHandler::settings().kind == io::fileHandler::Kind::collated;
     if (binary) binaryCloudFiles(out, loc);
     if (collision_ && collated) {
         // PairCollision's InteractionLists hold the referred parcels in a

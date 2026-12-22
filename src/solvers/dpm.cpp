@@ -354,10 +354,10 @@ void IncompressibleSolver::mppicImplicitPacking(lagrangian::ImplicitPackingData&
             nf, VELA_LAMBDA(label f) { pg[f] = v.active(f) != 0 ? (fdt * dot(g, v.m.Sf[f])) * pg[f] : scalar(0); });
     }
     // tauPrimeByRhoAf = interpolate(deltaT tauPrime/rho)
-    fv::volScalarField Y(ctx,
-                         of13 ? "(" + tauPrime.name() + "|" + rho.name() + ")"
-                              : "((deltaT*" + tauPrime.name() + ")|" + rho.name() + ")",
-                         scalar(0), "calculated");
+    fv::volScalarField Y(
+        ctx,
+        of13 ? "(" + tauPrime.name() + "|" + rho.name() + ")" : "((deltaT*" + tauPrime.name() + ")|" + rho.name() + ")",
+        scalar(0), "calculated");
     {
         const scalar* ti = tauPrime.internal().data();
         const scalar* tb = tauPrime.boundary().data();
@@ -394,8 +394,7 @@ void IncompressibleSolver::mppicImplicitPacking(lagrangian::ImplicitPackingData&
     if (of13) {
         const scalar* a = alpha.internal().data();
         scalar* S = M.source().data();
-        parallel_for(
-            nc, VELA_LAMBDA(label c) { S[c] = rDeltaT2 * v.m.V[c] * (coefft0 * a[c] - coefft00 * a[c]); });
+        parallel_for(nc, VELA_LAMBDA(label c) { S[c] = rDeltaT2 * v.m.V[c] * (coefft0 * a[c] - coefft00 * a[c]); });
     } else {
         const scalar* a = alpha.internal().data();
         const scalar* a0 = d.alphaOld->data();
@@ -1145,8 +1144,8 @@ void DPMSolver::correctPressure13(fv::fvVectorMatrix& UcEqn, bool finalInner) {
                 ap[f] = af[f] * ph[f];
             });
     }
-    const Array<scalar> rhs = ddtPlusDiv(alphac_->internal(), alphacOld_, rDt, fv::fvc::div(aPhi),
-                                         meshMoving() ? v.m.V : nullptr, v.m.V0);
+    const Array<scalar> rhs =
+        ddtPlusDiv(alphac_->internal(), alphacOld_, rDt, fv::fvc::div(aPhi), meshMoving() ? v.m.V : nullptr, v.m.V0);
     const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian((alphacf*Dp)," + pName + ")");
     const io::Dictionary* pd = case_.fvSolution().findDict("PIMPLE");
     const label nNonOrth = pd ? pd->getOrDefault<label>("nNonOrthogonalCorrectors", 0) : 0;

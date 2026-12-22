@@ -1,7 +1,6 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/function1.hpp"
-#include "vela/io/case.hpp"
 
 #include <algorithm>
 #include <array>
@@ -15,6 +14,7 @@
 #include <utility>
 
 #include "coded/coded_library.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -139,8 +139,8 @@ public:
         const double x0 = pts_.front().first, x1 = pts_.back().first;
         if (a < x0 || a > x1 || b < x0 || b > x1)
             throw std::runtime_error(ctx_ + ": integrating outside the table " + std::to_string(x0) + ".." +
-                                     std::to_string(x1) + " (from " + std::to_string(a) + " to " +
-                                     std::to_string(b) + ") is not possible (OpenFOAM v1912 stops too)");
+                                     std::to_string(x1) + " (from " + std::to_string(a) + " to " + std::to_string(b) +
+                                     ") is not possible (OpenFOAM v1912 stops too)");
         if (b < a) return integrate(b, a) * scalar(-1);
         T s = zero<T>();
         for (std::size_t i = 0; i + 1 < pts_.size(); ++i) {
@@ -177,9 +177,8 @@ public:
             for (int d = 0; d < FieldTraits<T>::nComponents; ++d) {
                 using Tr = FieldTraits<T>;
                 const double ed = static_cast<double>(Tr::cmpt(e, d));
-                const double v = std::abs(ed + 1) < 1e-15
-                                     ? std::log(x2 / x1)
-                                     : (std::pow(x2, ed + 1) - std::pow(x1, ed + 1)) / (ed + 1);
+                const double v = std::abs(ed + 1) < 1e-15 ? std::log(x2 / x1)
+                                                          : (std::pow(x2, ed + 1) - std::pow(x1, ed + 1)) / (ed + 1);
                 Tr::setCmpt(t, d, Tr::cmpt(c, d) * static_cast<scalar>(v));
             }
             s = s + t;
@@ -271,7 +270,8 @@ public:
     bool integrable() const override { return !square_ && amplitude_->isConstant() && level_->integrable(); }
     T integrate(double x1, double x2) const override {
         const double phi1 = 2 * pi * frequency_ * (x1 - start_), phi2 = 2 * pi * frequency_ * (x2 - start_);
-        return scaleBy(amplitude_->value(0), static_cast<scalar>(-(std::cos(phi2) - std::cos(phi1)) / (2 * pi * frequency_))) +
+        return scaleBy(amplitude_->value(0),
+                       static_cast<scalar>(-(std::cos(phi2) - std::cos(phi1)) / (2 * pi * frequency_))) +
                level_->integrate(x1, x2);
     }
 
@@ -295,8 +295,8 @@ public:
     // OpenFOAM 13 Scale::integral (no x-scaling here): with the scale or the
     // value constant (v1912's Scale has no integral).
     bool integrable() const override {
-        return io::foundationDialect() && ((scale_->isConstant() && value_->integrable()) ||
-                                           (value_->isConstant() && scale_->integrable()));
+        return io::foundationDialect() &&
+               ((scale_->isConstant() && value_->integrable()) || (value_->isConstant() && scale_->integrable()));
     }
     T integrate(double x1, double x2) const override {
         if (scale_->isConstant() && value_->integrable()) return scaleBy(value_->integrate(x1, x2), scale_->value(0));
@@ -688,7 +688,8 @@ public:
         c.value = out;
         coded::run(entry_, c, what_, t, 0, 0, 0, "");
         T v{};
-        for (int k = 0; k < FieldTraits<T>::nComponents; ++k) FieldTraits<T>::setCmpt(v, k, static_cast<scalar>(out[k]));
+        for (int k = 0; k < FieldTraits<T>::nComponents; ++k)
+            FieldTraits<T>::setCmpt(v, k, static_cast<scalar>(out[k]));
         return v;
     }
 
@@ -756,8 +757,9 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
                 io::readValue(cs, cy);
                 cs.expectPunct(')');
                 if (cx < 0 || cy < 0) fail(owner, key, "columns must not be negative");
-                return makeTable<T>(readTableColumns<T>(ts, static_cast<std::size_t>(cx), static_cast<std::size_t>(cy), ctx),
-                                    coeffs, ctx);
+                return makeTable<T>(
+                    readTableColumns<T>(ts, static_cast<std::size_t>(cx), static_cast<std::size_t>(cy), ctx), coeffs,
+                    ctx);
             }
             return makeTable<T>(readTable<T>(ts), coeffs, ctx);
         }

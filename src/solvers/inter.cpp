@@ -169,13 +169,14 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
 }
 
 InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup d)
-    : IncompressibleSolver(caseDir, log, "PIMPLE", [&] {
-          Setup s{d.pressureName, true, d.compressible};
-          s.pressureReference = d.pressureReference;
-          s.movingMesh = d.movingMesh;
-          s.refiningMesh = d.refiningMesh;
-          return s;
-      }()),
+    : IncompressibleSolver(caseDir, log, "PIMPLE",
+                           [&] {
+                               Setup s{d.pressureName, true, d.compressible};
+                               s.pressureReference = d.pressureReference;
+                               s.movingMesh = d.movingMesh;
+                               s.refiningMesh = d.refiningMesh;
+                               return s;
+                           }()),
       mrfUse_(d.mrf) {
     checkSupport();
 }
@@ -196,9 +197,10 @@ void InterSolver::setupCorrectPhiAndMotion(bool initialCorrectPhi) {
             if (std::filesystem::exists(std::filesystem::path(case_.dataDir()) / startTimeName_ / "phi")) {
                 const std::vector<scalar> ph = phi_->values().toHost();
                 if (std::any_of(ph.begin(), ph.end(), [](scalar f) { return f != 0; }))
-                    io::refuse("overset", "overInterDyMFoam: starting from a time with a written nonzero flux phi "
-                                          "(a restart) is not supported yet; its initial flux correction does not "
-                                          "match OpenFOAM v1912");
+                    io::refuse("overset",
+                               "overInterDyMFoam: starting from a time with a written nonzero flux phi "
+                               "(a restart) is not supported yet; its initial flux correction does not "
+                               "match OpenFOAM v1912");
             }
             ctx_->setOverset(nullptr);
         }
@@ -215,9 +217,11 @@ void InterSolver::setupCorrectPhiAndMotion(bool initialCorrectPhi) {
             const fv::DdtScheme::Kind k = schemes_.ddt(term).kind;
             if (k != fv::DdtScheme::Kind::Euler &&
                 (k != fv::DdtScheme::Kind::CrankNicolson || !meshMoving() || !crankNicolsonOnMovingMesh())) {
-                io::refuse("dynamicMesh", std::string("ddtSchemes ") + term +
-                                              ": only Euler (or CrankNicolson in interFoam, interIsoFoam and multiphaseInterFoam without "
-                                              "refinement) is supported on a moving mesh so far");
+                io::refuse(
+                    "dynamicMesh",
+                    std::string("ddtSchemes ") + term +
+                        ": only Euler (or CrankNicolson in interFoam, interIsoFoam and multiphaseInterFoam without "
+                        "refinement) is supported on a moving mesh so far");
             }
         }
         const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
@@ -357,8 +361,7 @@ void InterSolver::readAlphaControls() {
         nAlphaSubCyclesFn_ = fv::Function1<scalar>::New("nAlphaSubCycles", ad);
         nAlphaSubCycles_ = 1;
     } else {
-        nAlphaSubCycles_ =
-            foundation ? ad.getOrDefault<label>("nAlphaSubCycles", 1) : ad.get<label>("nAlphaSubCycles");
+        nAlphaSubCycles_ = foundation ? ad.getOrDefault<label>("nAlphaSubCycles", 1) : ad.get<label>("nAlphaSubCycles");
     }
     if ((nAlphaSubCycles_ > 1 || nAlphaSubCyclesFn_) &&
         schemes_.ddt("ddt(alpha)").kind == fv::DdtScheme::Kind::CrankNicolson)
@@ -386,11 +389,12 @@ void InterSolver::readFoundationAlphaControls(const io::Dictionary& ad) {
     // OpenFOAM Foundation's twoPhaseSolver::read and twoPhaseVoFSolver.
     const std::string src = case_.fvSolution().sourceName() + ": solvers/alpha." + phase1_;
     if (ad.found("cAlpha"))
-        throw std::runtime_error(src + ": cAlpha is not used by OpenFOAM Foundation (13) solvers; give the "
-                                       "compression in divSchemes div(phi,alpha) Gauss interfaceCompression "
-                                       "<scheme> <cAlpha>");
+        throw std::runtime_error(src +
+                                 ": cAlpha is not used by OpenFOAM Foundation (13) solvers; give the "
+                                 "compression in divSchemes div(phi,alpha) Gauss interfaceCompression "
+                                 "<scheme> <cAlpha>");
     nAlphaCorr_ = ad.found("nCorrectors") || !ad.found("nAlphaCorr") ? ad.getOrDefault<label>("nCorrectors", 1)
-                                                                      : ad.get<label>("nAlphaCorr");
+                                                                     : ad.get<label>("nAlphaCorr");
     const char* subKey = ad.found("nAlphaSubCycles") ? "nAlphaSubCycles" : "nSubCycles";
     if (const io::Entry* e = ad.findEntry(subKey);
         e && e->isStream() && !(e->stream().size() == 1 && e->stream()[0].isNumber())) {
@@ -421,14 +425,15 @@ void InterSolver::readFoundationAlphaControls(const io::Dictionary& ad) {
         for (std::string w; is >> w;) t.push_back(w);
     }
     if (t.size() < 2 || t[0] != "Gauss")
-        throw std::runtime_error(case_.fvSchemes().sourceName() + ": divSchemes div(phi,alpha) must be Gauss <scheme> (" +
-                                 text + ")");
+        throw std::runtime_error(case_.fvSchemes().sourceName() +
+                                 ": divSchemes div(phi,alpha) must be Gauss <scheme> (" + text + ")");
     std::string scheme = "Gauss";
     cAlpha_ = 0;
     if (t[1] == "interfaceCompression") {
         if (t.size() < 4)
             throw std::runtime_error(case_.fvSchemes().sourceName() +
-                                     ": div(phi,alpha) Gauss interfaceCompression needs <scheme> <cAlpha> (" + text + ")");
+                                     ": div(phi,alpha) Gauss interfaceCompression needs <scheme> <cAlpha> (" + text +
+                                     ")");
         cAlpha_ = std::stod(t.back());
         for (std::size_t i = 2; i + 1 < t.size(); ++i) scheme += " " + t[i];
     } else if (t[1] == "noInterfaceCompression") {
@@ -951,8 +956,8 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         if (alphaApplyPrevCorr_ && hasAlphaPhiCorr0_) {
             log_ << "Applying the previous iteration compression flux\n";
             log_ << "MULES: Correcting " << aName << "\n";
-            fv::mules::correct(alpha1, rDt, *alphaPhi10_, *alphaPhiCorr0_, alphaMax_, 0, mulesControls_,
-                               alphaRDeltaT(), nullptr, nullptr, mRho);
+            fv::mules::correct(alpha1, rDt, *alphaPhi10_, *alphaPhiCorr0_, alphaMax_, 0, mulesControls_, alphaRDeltaT(),
+                               nullptr, nullptr, mRho);
             scalar* ap = alphaPhi10_->values().data();
             const scalar* c0 = alphaPhiCorr0_->values().data();
             parallel_for(nf, VELA_LAMBDA(label f) { ap[f] += c0[f]; });
@@ -1108,8 +1113,8 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, alphaMax_, 0, mulesControls_, alphaRDeltaT(),
                                    Sp.data(), SuC.data(), mRho);
             } else {
-                fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, alphaMax_, 0, mulesControls_, alphaRDeltaT(),
-                                   nullptr, nullptr, mRho);
+                fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, alphaMax_, 0, mulesControls_, alphaRDeltaT(), nullptr,
+                                   nullptr, mRho);
             }
             scalar* ap = alphaPhi10_->values().data();
             const scalar* c = corr.values().data();
@@ -1710,8 +1715,7 @@ void InterSolver::step() {
             // OpenFOAM Foundation's twoPhaseSolver::prePredictor: the
             // mixture's rho and nu after the alpha solve, which corrected
             // the interface (contact angles) once.
-            mixtureNu(ctx_->nCells(), alpha1_->internal().data(), rho1_, rho2_, nu1_, nu2_,
-                      nu_->internal().data());
+            mixtureNu(ctx_->nCells(), alpha1_->internal().data(), rho1_, rho2_, nu1_, nu2_, nu_->internal().data());
             mixtureNu(ctx_->nBoundaryFaces(), alpha1_->boundary().data(), rho1_, rho2_, nu1_, nu2_,
                       nu_->boundary().data());
             updateRho();

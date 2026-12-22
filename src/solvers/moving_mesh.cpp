@@ -118,8 +118,9 @@ void IncompressibleSolver::setupMeshMotion() {
             }
             if (motion_->interfaceTracking()) {
                 if (!laplacianMotion_ || motion_->solver() != "velocityLaplacian")
-                    io::refuse("interfaceTracking", "interfaceTrackingFvMesh: only the velocityLaplacian motion "
-                                                    "solver is supported yet");
+                    io::refuse("interfaceTracking",
+                               "interfaceTrackingFvMesh: only the velocityLaplacian motion "
+                               "solver is supported yet");
                 if (turbulenceProps_ && turbulenceProps_->simulationType != "laminar")
                     io::refuse("interfaceTracking", "interfaceTrackingFvMesh: only laminar flow is supported yet");
                 if (nuIsField_)
@@ -332,17 +333,17 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     services.log = [this](const std::vector<linalg::SolverPerformance>& perf) { logSolve(perf, false); };
     services.host = &functionObjectHost();
     services.deltaT0 = time_->deltaT0();
-    services.patchForce = [this](label patch, const std::string& rhoName, double rhoInf, const Vec3& cofR,
-                                 Vec3& F, Vec3& M) {
+    services.patchForce = [this](label patch, const std::string& rhoName, double rhoInf, const Vec3& cofR, Vec3& F,
+                                 Vec3& M) {
         std::unique_ptr<functionObjects::PatchForces>& pf = bcForces_[patch];
         if (!pf) {
             if (!compressible_ && rhoName != "rhoInf" && !forceDensityField()) {
                 throw std::runtime_error("sixDoFRigidBodyDisplacement rho " + rhoName +
                                          ": this solver has no density field; set \"rho rhoInf;\" and rhoInf");
             }
-            pf = std::make_unique<functionObjects::PatchForces>(functionObjectHost(), std::vector<label>{patch},
-                                                                rhoName, static_cast<scalar>(rhoInf),
-                                                                forceDensityField());
+            pf =
+                std::make_unique<functionObjects::PatchForces>(functionObjectHost(), std::vector<label>{patch}, rhoName,
+                                                               static_cast<scalar>(rhoInf), forceDensityField());
         }
         pf->compute(cofR, F, M);
     };
@@ -392,9 +393,8 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
             // The free-surface points follow the flux through the surface.
             const fv::DdtScheme ddtU = schemes_.ddt("ddt(U)");
             const double dt0 = time_->deltaT0();
-            const double c = ddtU.kind == fv::DdtScheme::Kind::backward && U_->nOldTimes() >= 2
-                                 ? 1.0 + dt / (dt + dt0)
-                                 : 1.0;
+            const double c =
+                ddtU.kind == fv::DdtScheme::Kind::backward && U_->nOldTimes() >= 2 ? 1.0 + dt / (dt + dt0) : 1.0;
             interfaceTracking_->setSurfaceMotion(*movedMesh_, phi_->values().toHost(), dt, c, newStep,
                                                  *laplacianMotion_);
         }
@@ -542,8 +542,8 @@ void IncompressibleSolver::moveBodies(bool firstIter) { movedMesh_->points = bod
 
 std::vector<Vec3> IncompressibleSolver::bodyPoints(const fv::MeshMotion& motion, bool firstIter) {
     if (!bodyMotion_) {
-        bodyMotion_ = BodyMotion::New(motion.solver(), motion.topDict(), motion.coeffs(), *movedMesh_,
-                                      meshPoints0_, case_, startTimeName_, gravityRead_ ? &g_ : nullptr);
+        bodyMotion_ = BodyMotion::New(motion.solver(), motion.topDict(), motion.coeffs(), *movedMesh_, meshPoints0_,
+                                      case_, startTimeName_, gravityRead_ ? &g_ : nullptr);
         log_ << "Mesh motion: " << bodyMotion_->description() << "\n\n";
         if (!compressible_ && bodyMotion_->rhoName() != "rhoInf" && !forceDensityField()) {
             throw std::runtime_error(motion.coeffs().path() + "/rho: " + bodyMotion_->rhoName() +

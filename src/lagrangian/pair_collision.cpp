@@ -92,8 +92,7 @@ Vec3 faceCentre13(const PolyMesh& m, label f) {
 }
 
 // triangle::nearestPointClassify (distance and nearest point only).
-VELA_HD inline void nearestOnTri(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& p, Vec3& near,
-                                 scalar& dist) {
+VELA_HD inline void nearestOnTri(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& p, Vec3& near, scalar& dist) {
     const Vec3 ab = b - a, ac = c - a, ap = p - a;
     const scalar d1 = dotOF(ab, ap), d2 = dotOF(ac, ap);
     if (d1 <= 0 && d2 <= 0) {
@@ -283,7 +282,8 @@ oct::Box procBoxRndExt(const PolyMesh& pm) {
     const double s = 1e-4;
     Vec3 span = root.max - root.min;
     const double minSpan = s * std::sqrt(span.x * span.x + span.y * span.y + span.z * span.z);
-    span = Vec3{std::max(span.x, scalar(minSpan)), std::max(span.y, scalar(minSpan)), std::max(span.z, scalar(minSpan))};
+    span =
+        Vec3{std::max(span.x, scalar(minSpan)), std::max(span.y, scalar(minSpan)), std::max(span.z, scalar(minSpan))};
     Vec3 r1;
     r1.x = rnd.sample01();
     r1.y = rnd.sample01();
@@ -425,8 +425,8 @@ PairCollision::PairCollision(const io::Dictionary& coeffs, const TrackMesh& mesh
         if (t == "processor" && parallel::active()) continue;  // referred parcels (InteractionLists)
         if (t == "cyclic" || t == "cyclicAMI" || t == "cyclicACMI" || t == "processor" || t == "processorCyclic" ||
             t == "cyclicSlip")
-            refuse("pairCollision", file + ": pair collisions across coupled patches (" + p.name +
-                                        ") are not supported yet");
+            refuse("pairCollision",
+                   file + ": pair collisions across coupled patches (" + p.name + ") are not supported yet");
     }
     maxInteractionDistance_ = coeffs.get<scalar>("maxInteractionDistance");
     (void)coeffs.getOrDefault<bool>("writeReferredParticleCloud", false);
@@ -448,8 +448,9 @@ PairCollision::PairCollision(const io::Dictionary& coeffs, const TrackMesh& mesh
     Gstar_ = G / (scalar(2) * (scalar(2) - nu));
     cohesion_ = std::abs(cohesionEnergyDensity_) > kVSmall;
     if (cohesion_)
-        refuse("cohesionEnergyDensity", file + ": cohesion between parcels (pairSpringSliderDashpot "
-                                               "cohesionEnergyDensity) is not supported yet");
+        refuse("cohesionEnergyDensity", file +
+                                            ": cohesion between parcels (pairSpringSliderDashpot "
+                                            "cohesionEnergyDensity) is not supported yet");
 
     const std::string wallModel = coeffs.get<std::string>("wallModel");
     if (wallModel != "wallLocalSpringSliderDashpot" && wallModel != "wallSpringSliderDashpot")
@@ -532,8 +533,8 @@ void PairCollision::buildInteractionLists() {
     }
     int nb[3];
     scalar h[3];
-    const scalar lo[3] = {all.lo.x, all.lo.y, all.lo.z}, span[3] = {all.hi.x - all.lo.x, all.hi.y - all.lo.y,
-                                                                    all.hi.z - all.lo.z};
+    const scalar lo[3] = {all.lo.x, all.lo.y, all.lo.z},
+                 span[3] = {all.hi.x - all.lo.x, all.hi.y - all.lo.y, all.hi.z - all.lo.z};
     const scalar ms[3] = {maxSize.x, maxSize.y, maxSize.z};
     for (int d = 0; d < 3; ++d) {
         h[d] = std::max(ms[d] + 2 * maxInteractionDistance_, span[d] / 256 + scalar(1e-300));
@@ -1110,8 +1111,8 @@ label PairCollision::nSubCycles(const ParcelArrays& P, double deltaT) const {
         props(eqW, vfW, rMin, rhoMax, UMagMax);
         rMin /= scalar(2);
         const scalar Estar = wallPropsHost_[static_cast<std::size_t>(maxEstarIndex_)].Estar;
-        const double minDt =
-            5.429675 * rMin * std::pow(rhoMax / (Estar * std::sqrt(UMagMax) + kVSmall), 0.4) / wallCollisionResolutionSteps_;
+        const double minDt = 5.429675 * rMin * std::pow(rhoMax / (Estar * std::sqrt(UMagMax) + kVSmall), 0.4) /
+                             wallCollisionResolutionSteps_;
         nSub = std::max(nSub, static_cast<label>(std::ceil(deltaT / minDt)));
     }
     return nSub;
@@ -1299,7 +1300,8 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
                 fN *= forceCoeff;
                 F += fN;
                 const Vec3 omegaO = om[o];
-                const Vec3 USlip = UAB - dotOF(UAB, rHat) * rHat - crossOF(dEffMe / 2 * omegaMe + dEffO / 2 * omegaO, rHat);
+                const Vec3 USlip =
+                    UAB - dotOF(UAB, rHat) * rHat - crossOF(dEffMe / 2 * omegaMe + dEffO / 2 * omegaO, rHat);
                 const int rec = R.matchPair(AK[o]);
                 if (rec < 0) return;
                 Vec3& tO = R.pData[rec];

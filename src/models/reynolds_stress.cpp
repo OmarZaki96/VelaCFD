@@ -332,8 +332,8 @@ fv::fvVectorMatrix ReynoldsStress::divDevTau13(fv::volVectorField& U, const fv::
             dev2T.zz -= t3;
             // cf nut + nu interpolated as one field.
             const scalar cfNutNu = cf * nutf + nuF;
-            const Vec3 r = (dot(Sf, Rf) + cf * dot(Sf, nutGradUf)) - (cfNutNu * v.m.magSf[f]) * sg[f] -
-                           nuF * dot(Sf, dev2T);
+            const Vec3 r =
+                (dot(Sf, Rf) + cf * dot(Sf, nutGradUf)) - (cfNutNu * v.m.magSf[f]) * sg[f] - nuF * dot(Sf, dev2T);
             fl[f] = v.active(f) * (rhof * r);
         });
     const Array<Vec3> sum = fv::fvc::surfaceIntegrate(F);

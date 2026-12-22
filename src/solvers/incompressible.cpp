@@ -4,9 +4,9 @@
 // Shared parts of the incompressible SIMPLE and PIMPLE solvers: case set-up,
 // momentum assembly, and the Rhie-Chow pressure corrector (simpleFoam and
 // pimpleFoam pEqn.H). Every field operation is a device kernel.
-#include <cfloat>
 #include "vela/solvers/incompressible.hpp"
 
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -807,7 +807,8 @@ bool IncompressibleSolver::outerCorrectorConverged(const io::Dictionary* control
     }
     for (const auto& [name, solves] : solverPerf_) solveIndex[name] = solves.size();
     const bool converged = checked && achieved;
-    if (converged) log_ << algorithm_ << ": Converged \n" << std::string(algorithm_.size(), ' ') << "  Doing final iteration\n";
+    if (converged)
+        log_ << algorithm_ << ": Converged \n" << std::string(algorithm_.size(), ' ') << "  Doing final iteration\n";
     return converged;
 }
 
@@ -1699,7 +1700,8 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
         // With MRF zones the correction is computed separately and zeroed
         // on the zone faces (MRF.zeroFilter) before it is added.
         std::unique_ptr<fv::surfaceScalarField> ddtCorr;
-        if (!mrf_->empty() && !foundationMrf) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
+        if (!mrf_->empty() && !foundationMrf)
+            ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
         scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
         parallel_for(
             nf, VELA_LAMBDA(label f) {

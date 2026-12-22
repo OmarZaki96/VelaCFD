@@ -232,12 +232,13 @@ VELA_HD inline scalar trackToStationaryTri(const TrackMeshView& m, TrackState& s
     constexpr scalar kVSmall13 = std::numeric_limits<scalar>::min();
     constexpr scalar kVGreat13 = std::numeric_limits<scalar>::max() / 10;
     constexpr scalar kSmall13 = std::numeric_limits<scalar>::epsilon();
-    scalar muH = m.of13                                ? (detA > kVSmall13 ? scalar(1) / detA : kVGreat13)
+    scalar muH = m.of13                               ? (detA > kVSmall13 ? scalar(1) / detA : kVGreat13)
                  : (std::isnormal(detA) && detA <= 0) ? kTrackVGreat
-                                                       : scalar(1) / detA;
+                                                      : scalar(1) / detA;
     for (int i = 0; i < 4; ++i) {
         const scalar t = Tx1[i];
-        const bool hit = m.of13 ? t < -kVSmall13 && t < -(detA < 0 ? -detA : detA) * kSmall13 : std::isnormal(t) && t < 0;
+        const bool hit =
+            m.of13 ? t < -kVSmall13 && t < -(detA < 0 ? -detA : detA) * kSmall13 : std::isnormal(t) && t < 0;
         if (hit) {
             const scalar mu = -y0[i] / t;
             if (0 <= mu && mu < muH) {
@@ -472,7 +473,8 @@ VELA_HD inline scalar trackToMovingTri(const TrackMeshView& m, TrackState& s, co
 
 VELA_HD inline scalar trackToTri(const TrackMeshView& m, TrackState& s, const Vec3& x1, scalar fraction, int& tetTri,
                                  bool& ok) {
-    return m.moving ? trackToMovingTri(m, s, x1, fraction, tetTri, ok) : trackToStationaryTri(m, s, x1, fraction, tetTri);
+    return m.moving ? trackToMovingTri(m, s, x1, fraction, tetTri, ok)
+                    : trackToStationaryTri(m, s, x1, fraction, tetTri);
 }
 
 // particle::currentTimeFraction.

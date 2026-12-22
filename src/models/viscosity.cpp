@@ -141,12 +141,11 @@ ViscosityModel::ViscosityModel(const io::TransportProperties& tp) : type_(tp.mod
 ViscosityModel::ViscosityModel(const io::Dictionary& laminar, scalar nu0, const std::string& file)
     : type_(laminar.get<std::string>("viscosityModel")) {
     if (type_ != "CrossPowerLaw")
-        io::refuse("laminarModel", file + ": generalisedNewtonian viscosityModel " + type_ +
-                                       " is not implemented (CrossPowerLaw)");
+        io::refuse("laminarModel",
+                   file + ": generalisedNewtonian viscosityModel " + type_ + " is not implemented (CrossPowerLaw)");
     const io::Dictionary* cd = laminar.findDict(type_ + "Coeffs");
     const io::Dictionary& d = cd ? *cd : laminar;
-    if (d.found("tauStar"))
-        io::refuse("laminarModel", file + ": CrossPowerLaw tauStar is not implemented (give m)");
+    if (d.found("tauStar")) io::refuse("laminarModel", file + ": CrossPowerLaw tauStar is not implemented (give m)");
     c_.kind = Kind::CrossPowerLaw;
     c_.nu0 = nu0;
     c_.nuInf = required(d, "nuInf", type_);

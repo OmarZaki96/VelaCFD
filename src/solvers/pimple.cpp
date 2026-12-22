@@ -84,8 +84,9 @@ void PimpleSolver::step() {
     // predictions here (generalisedNewtonian nu) equal the last correction
     // of the step before, so only "off" with outer correctors differs.
     if (io::foundationDialect() && !d.getOrDefault<bool>("transportPredictionFirst", true) && nOuter > 1)
-        io::refuse("PIMPLE", "PIMPLE/transportPredictionFirst off (transport prediction in every outer corrector) "
-                             "is not implemented");
+        io::refuse("PIMPLE",
+                   "PIMPLE/transportPredictionFirst off (transport prediction in every outer corrector) "
+                   "is not implemented");
     PressureCorrectorOptions o;
     o.transient = true;
     o.consistent = d.getOrDefault<bool>("consistent", false);

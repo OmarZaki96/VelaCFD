@@ -765,7 +765,7 @@ protected:
 
     // ---- moving mesh (see the public methods) ----
     std::unique_ptr<fv::MeshMotion> motion_;
-    std::unique_ptr<LaplacianMotion> laplacianMotion_;  // Laplacian motion solvers
+    std::unique_ptr<LaplacianMotion> laplacianMotion_;      // Laplacian motion solvers
     std::unique_ptr<InterfaceTracking> interfaceTracking_;  // interfaceTrackingFvMesh
     // Its bulk surfactant concentration C (a soluble surfactant), solved in
     // the mesh update.
@@ -807,7 +807,7 @@ protected:
     // compressibleInterIsoFoam: createUf.H, ddtCorr(U, Uf), written).
     bool staticUf_ = false;
     bool writeFaceVelocity_ = true;  // Uf/rhoUf written (not by rhoCentralDyMFoam)
-    Array<scalar> meshPhi_;  // swept volume / deltaT per face
+    Array<scalar> meshPhi_;          // swept volume / deltaT per face
     // fvc::meshPhi(U) with a Crank-Nicolson ddt(U) (OpenFOAM's
     // CrankNicolsonDdtScheme::meshPhi): the mesh flux of the previous step,
     // its running average meshPhiCN_0 (created at the first use, advanced on
@@ -819,7 +819,7 @@ protected:
     long long meshPhiCNHold_ = -1;
     bool meshPhiCNExists_ = false;
     bool movingWallsCNUpdated_ = false, movingWallsCNAny_ = false;
-    scalar meshPhiPsi_ = -1;         // ocCoeff of ddt(U); < 0: not Crank-Nicolson
+    scalar meshPhiPsi_ = -1;  // ocCoeff of ddt(U); < 0: not Crank-Nicolson
     // fvc::meshPhi(U) with a backward ddt(U): c meshPhi - c00 (previous
     // step's meshPhi); empty when it equals meshPhi_ (Euler).
     Array<scalar> meshPhiPrev_;

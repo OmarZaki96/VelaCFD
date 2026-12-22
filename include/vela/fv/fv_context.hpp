@@ -20,7 +20,7 @@
 namespace vela::io {
 class Dictionary;
 struct Zone;
-}
+}  // namespace vela::io
 
 namespace vela::parallel {
 class ProcessorHalo;

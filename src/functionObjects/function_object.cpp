@@ -464,11 +464,11 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
             if (region != "region0") {
                 Host* rh = RegionHost::supports(type) ? host.regionHost(region) : nullptr;
                 if (!rh)
-                    io::refuse("functionObjectRegion", "functions/" + name + ": region " + region + " (" +
-                                                           (RegionHost::supports(type)
-                                                                ? std::string("this case has no such region")
-                                                                : "a " + type + " function object in another region") +
-                                                           " is not supported)");
+                    io::refuse("functionObjectRegion",
+                               "functions/" + name + ": region " + region + " (" +
+                                   (RegionHost::supports(type) ? std::string("this case has no such region")
+                                                               : "a " + type + " function object in another region") +
+                                   " is not supported)");
                 foHost = rh;
             }
         }

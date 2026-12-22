@@ -631,8 +631,11 @@ PrghPressurePatchField::PrghPressurePatchField(const FvContext& ctx, label patch
                                                bool total, bool entrainment)
     : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue,
                               prghPressureSpec(ctx, patchi, spec, total || entrainment, entrainment),
-                              entrainment ? "prghEntrainmentPressure" : total ? "prghTotalPressure" : "prghPressure"),
-      total_(total), entrainment_(entrainment) {
+                              entrainment ? "prghEntrainmentPressure"
+                              : total     ? "prghTotalPressure"
+                                          : "prghPressure"),
+      total_(total),
+      entrainment_(entrainment) {
     toDevice(p_, readPatchValues<scalar>(*spec.dict, total || entrainment ? "p0" : "p", size_), size_);
     rhoName_ = word(*spec.dict, "rho", "rho");
     if (entrainment) {
@@ -1009,8 +1012,7 @@ void LumpedMassWallTemperaturePatchField::updateCoeffs(const PatchUpdateArgs& ar
                                                                     ke.data(), cells, refValue().data())
                                              : scalar(0));
     const scalar dT = -(Q / mass_ / Cp_) * static_cast<scalar>(reg.deltaT());
-    if (size_ > 0)
-        lumpedMassUpdateKernel(size_, dT, Tb, refValue().data(), refGrad().data(), valueFraction().data());
+    if (size_ > 0) lumpedMassUpdateKernel(size_, dT, Tb, refValue().data(), refGrad().data(), valueFraction().data());
 }
 
 // ---------------------------------------------- constantAlphaContactAngle
@@ -3158,8 +3160,7 @@ void FreestreamVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
                 const label f = s0 + i;
                 const Vec3 u = scalar(0.5) * (ui[m.owner[f]] + ub[i]);
                 const scalar mu = mag(u);
-                vf[i] = mu > scalar(0) ? scalar(0.5) - scalar(0.5) * dot(u, m.Sf[f]) / (mu * m.magSf[f])
-                                             : scalar(0.5);
+                vf[i] = mu > scalar(0) ? scalar(0.5) - scalar(0.5) * dot(u, m.Sf[f]) / (mu * m.magSf[f]) : scalar(0.5);
             });
         return;
     }
@@ -3403,8 +3404,8 @@ void copyKernel(label n, const T* src, T* dst) {
 // boundary of rDeltaT).
 template <class T>
 void advectiveKernel(const FvMeshView m, label start, label n, const scalar* phi, const scalar* rho, const scalar* psi,
-                     scalar gamma, scalar constSpeed, int scheme, scalar dt, const scalar* rDeltaT, scalar lInf, T fieldInf, const T* old,
-                     const T* oldOld, T* rv, scalar* vf) {
+                     scalar gamma, scalar constSpeed, int scheme, scalar dt, const scalar* rDeltaT, scalar lInf,
+                     T fieldInf, const T* old, const T* oldOld, T* rv, scalar* vf) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const label f = start + i;
@@ -3441,7 +3442,9 @@ template <class T>
 AdvectivePatchField<T>::AdvectivePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec,
                                             bool waveTransmissive, bool acoustic)
     : MixedPatchField<T>(ctx, patchi, MixedPatchField<T>::Kind::mixed, advectiveSpec(spec, ctx.patches()[patchi].size),
-                         acoustic ? "acousticWaveTransmissive" : waveTransmissive ? "waveTransmissive" : "advective"),
+                         acoustic           ? "acousticWaveTransmissive"
+                         : waveTransmissive ? "waveTransmissive"
+                                            : "advective"),
       wave_(waveTransmissive),
       valueGiven_(!spec.value.empty()),
       fieldName_(spec.fieldName),
@@ -4173,8 +4176,7 @@ std::string fieldGroup(const std::string& name) {
     return dot == std::string::npos ? std::string() : name.substr(dot + 1);
 }
 
-scalar unitCoefficient(const FvContext& ctx, label patchi, const io::Dictionary& d, const char* key,
-                       const char* type) {
+scalar unitCoefficient(const FvContext& ctx, label patchi, const io::Dictionary& d, const char* key, const char* type) {
     if (!d.found(key)) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs " + key);
     const scalar x = static_cast<scalar>(d.get<double>(key));
     if (x < 0 || x > 1)
@@ -4194,8 +4196,8 @@ void jjSlipKernel(const FvMeshView m, label start, label n, scalar spec, scalar 
 }
 
 void jjThetaKernel(const FvMeshView m, label start, label n, scalar e, scalar spec, scalar alphaMax,
-                   const scalar* internal, const scalar* alpha, const Vec3* U, const scalar* gs0,
-                   const scalar* kappa, scalar* rv, scalar* rg, scalar* vf) {
+                   const scalar* internal, const scalar* alpha, const Vec3* U, const scalar* gs0, const scalar* kappa,
+                   scalar* rv, scalar* rg, scalar* vf) {
     const bool elastic = e == scalar(1.0);
     const scalar e2 = scalar(1) - e * e;
     parallel_for(
@@ -4259,8 +4261,7 @@ void JohnsonJacksonParticleSlipPatchField::updateCoeffs(const PatchUpdateArgs&) 
 
 JohnsonJacksonParticleThetaPatchField::JohnsonJacksonParticleThetaPatchField(const FvContext& ctx, label patchi,
                                                                              const PatchFieldSpec<scalar>& spec)
-    : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, jjThetaSpec(ctx, patchi, spec),
-                              "JohnsonJacksonParticleTheta") {
+    : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, jjThetaSpec(ctx, patchi, spec), "JohnsonJacksonParticleTheta") {
     const io::Dictionary& d = *spec.dict;
     restitution_ = unitCoefficient(ctx, patchi, d, "restitutionCoefficient", "JohnsonJacksonParticleTheta");
     specularity_ = unitCoefficient(ctx, patchi, d, "specularityCoefficient", "JohnsonJacksonParticleTheta");
