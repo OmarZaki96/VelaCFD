@@ -6,6 +6,7 @@
 // field work runs in device kernels.
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <initializer_list>
 #include <memory>
 #include <stdexcept>
@@ -178,7 +179,8 @@ void EddyViscosity::updateBoundaryCoeffs(fv::volScalarField& psi) const {
     psi.updateCoeffs(args);
 }
 
-fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D0) const {
+fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D0,
+                                                  const Array<label>* procFaces, const Array<scalar>* procD) const {
     const std::string n = psi.name();
     // Compressible: fvm::ddt(rho, psi) and laplacian(rho*D, psi).
     const fv::volScalarField* rho = svc_.rho();
@@ -217,8 +219,29 @@ fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const
             M += fv::fvm::ddt(psi, static_cast<scalar>(svc_.deltaT()), schemes_.ddt("ddt(" + n + ")"),
                               static_cast<scalar>(svc_.deltaT0()));
     }
-    M -= fv::fvm::laplacian(D, psi, schemes_.laplacian("laplacian(" + D.name() + "," + n + ")"),
-                            schemes_.grad("grad(" + n + ")"));
+    const fv::LaplacianScheme ls = schemes_.laplacian("laplacian(" + D.name() + "," + n + ")");
+    if (procFaces && procD && procFaces->size() > 0) {
+        // The face value w D_P + (1 - w) D_patch on the processor faces
+        // (rho: times the neighbour cell's density, its patch value).
+        fv::surfaceScalarField gf = fv::fvc::interpolate(D);
+        if (rho) const_cast<fv::volScalarField*>(rho)->updateGhosts();
+        const FvMeshView mv = D.context().mesh().view();
+        const label* pf = procFaces->data();
+        const scalar* pd = procD->data();
+        const scalar* dc = D.internal().data();
+        const scalar* rc = rho ? rho->internal().data() : nullptr;
+        scalar* v = gf.values().data();
+        parallel_for(
+            procFaces->size(), VELA_LAMBDA(label k) {
+                const label fi = pf[k];
+                const scalar w = mv.weights[fi];
+                const scalar dn = rc ? rc[mv.neighbour[fi]] * pd[k] : pd[k];
+                v[fi] = w * dc[mv.owner[fi]] + (scalar(1) - w) * dn;
+            });
+        M -= fv::fvm::laplacian(gf, psi, ls, schemes_.grad("grad(" + n + ")"));
+        return M;
+    }
+    M -= fv::fvm::laplacian(D, psi, ls, schemes_.grad("grad(" + n + ")"));
     return M;
 }
 
@@ -297,6 +320,7 @@ void EddyViscosity::relax(fv::fvScalarMatrix& eqn, bool finalIter) const {
 }
 
 void EddyViscosity::solve(fv::fvScalarMatrix& eqn, bool finalIter) {
+    eqn.psi().thawGhosts();  // see KEpsilon::epsilonWallFunction
     const std::string& n = eqn.psi().name();
     svc_.logSolve(eqn.solve(svc_.linearSolver(finalIter ? n + "Final" : n)));
     svc_.correctField(eqn.psi());
@@ -311,6 +335,27 @@ void EddyViscosity::patchInternalStart(fv::volScalarField& psi, const std::vecto
         const label nIn = v.m.nInternalFaces;
         parallel_for(n, VELA_LAMBDA(label j) { pb[bs + j] = pi[v.m.owner[nIn + bs + j]]; });
     }
+}
+
+Array<label> EddyViscosity::processorGhostSlots() const {
+    if (!parallel::active()) return Array<label>();
+    if (const char* e = std::getenv("VELA_PROCESSOR_V1912"); e && std::string(e) == "0") return Array<label>();
+    const FvMesh& fm = nut_.context().mesh();
+    const Couplings& cp = fm.couplings();
+    std::vector<label> faces;
+    for (std::size_t p = 0; p < cp.patchNeighbProc.size(); ++p) {
+        if (cp.patchNeighbProc[p] < 0) continue;
+        const label n = polyMesh_.patches[p].size;
+        for (label i = 0; i < n; ++i) faces.push_back(fm.coupledFace(static_cast<label>(p), i));
+    }
+    Array<label> slots(static_cast<label>(faces.size()));
+    if (faces.empty()) return slots;
+    const Array<label> fD(faces);
+    const label* f = fD.data();
+    label* o = slots.data();
+    const fv::FvView v = nut_.context().view();
+    parallel_for(slots.size(), VELA_LAMBDA(label j) { o[j] = v.m.neighbour[f[j]]; });
+    return slots;
 }
 
 void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
@@ -1454,8 +1499,8 @@ KineticTheory::KineticTheory(const ModelContext& mc, const io::Dictionary& coeff
             list += (k ? ", " : "") + std::string(n);
             ++k;
         }
-        io::refuse("kineticTheory " + std::string(key) + " " + m, std::string(key) + " " + m +
-                                                                       " is not implemented yet (" + list + " are)");
+        io::refuse("kineticTheory " + std::string(key) + " " + m,
+                   std::string(key) + " " + m + " is not implemented yet (" + list + " are)");
         return 0;
     };
     equilibrium = coeffs.get<bool>("equilibrium");
@@ -1655,6 +1700,14 @@ void KEpsilon::correctNutPlus(const fv::volScalarField* extra) {
 }
 
 void KEpsilon::epsilonWallFunction(Array<scalar>& G) {
+    // Decomposed runs (v1912): epsilon's processor values stay those of its
+    // last evaluation while the wall function changes the wall cells, so
+    // the epsilon equation (convection limiter, gradients) sees the old
+    // ones; solve() thaws them.
+    if (!foundation_ && !epsWallPatches_.empty()) {
+        const Array<label> slots = processorGhostSlots();
+        if (slots.size() > 0) epsilon_.freezeGhosts(slots);
+    }
     if (foundation_) {
         models::foundationEpsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
         return;

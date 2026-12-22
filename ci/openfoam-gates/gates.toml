@@ -471,6 +471,13 @@ script = "tests/heatTransfer/solar_validation.sh"
 estimate = 79
 
 [[gate]]
+name = "laserDTRM"
+title = "laserDTRM radiation validation against OpenFOAM"
+shard = "heat-b"
+script = "tests/heatTransfer/laser_dtrm_validation.sh"
+estimate = 10
+
+[[gate]]
 name = "thermo"
 title = "Frozen-flow energy (thermoFoam) validation against OpenFOAM"
 shard = "heat-a"
@@ -489,7 +496,7 @@ name = "parallel"
 title = "Decomposed-run validation against OpenFOAM -parallel"
 shard = "heat-a"
 script = "tests/parallel/parallel_validation.sh"
-estimate = 1170
+estimate = 1210
 
 [[gate]]
 name = "fileHandler"
@@ -755,7 +762,7 @@ name = "simpleReactingParcel"
 title = "Steady reacting and spray clouds (simpleReactingParcelFoam, simpleSprayFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/lagrangian/simple_reacting_validation.sh"
-estimate = 90
+estimate = 110
 
 [[gate]]
 name = "coal"
@@ -769,14 +776,14 @@ name = "simpleCoal"
 title = "Steady coal cloud (simpleCoalParcelFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/lagrangian/simple_coal_validation.sh"
-estimate = 150
+estimate = 190
 
 [[gate]]
 name = "mppicInter"
 title = "VOF with an MPPIC cloud (MPPICInterFoam) validation against OpenFOAM"
 shard = "solvers-2"
 script = "tests/lagrangian/mppic_inter_validation.sh"
-estimate = 200
+estimate = 260
 
 [[gate]]
 name = "uncoupledKinematic"
@@ -804,14 +811,14 @@ name = "sprayDyM"
 title = "sprayDyMFoam (sprayFoam on a moving mesh) validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/lagrangian/spray_dym_validation.sh"
-estimate = 160
+estimate = 230
 
 [[gate]]
 name = "sprayEngine"
 title = "engineFoam (sprayFoam on a layered engine mesh, crank-angle time) validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/lagrangian/engine_validation.sh"
-estimate = 60
+estimate = 80
 
 [[gate]]
 name = "filter"
@@ -924,6 +931,13 @@ title = "timeVaryingMappedFixedValue (boundaryData inlets) against OpenFOAM"
 shard = "solvers-2"
 script = "tests/solvers/mapped_inlet_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "turbulentFlatPlate"
+title = "simpleFoam turbulentFlatPlate (kOmegaSST, kEpsilon, yPlus, wallShearStress) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/turbulent_flat_plate_validation.sh"
+estimate = 20
 
 [[gate]]
 name = "bump2D"
@@ -1120,6 +1134,13 @@ title = "adjointOptimisationFoam v2412 shape optimisation (BFGS, restart, SQP, C
 shard = "compressible-2"
 script = "tests/adjoint/adjoint_v2412_shape_validation.sh"
 estimate = 240
+
+[[gate]]
+name = "adjointTopologyV2412"
+title = "adjointOptimisationFoam v2412 porosity-based topology optimisation (nullSpace, Darcy, BorrvallPetersson, 3-D interface surfaces) vs stored v2412 references"
+shard = "compressible-2"
+script = "tests/adjoint/adjoint_v2412_topology_validation.sh"
+estimate = 120
 
 [[gate]]
 name = "filmShell"

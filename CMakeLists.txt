@@ -88,7 +88,6 @@ set(VELA_HOST_SOURCES
 set(VELA_HOST_SOURCES ${VELA_HOST_SOURCES}
   src/linalg/ldu_addressing.cpp
   src/fv/schemes.cpp
-  src/fv/vol_field.cpp
   src/fv/fv_dicts.cpp
   src/models/wall_functions.cpp
   src/fv/coded_library.cpp
@@ -122,6 +121,7 @@ set(VELA_CUDA_SOURCES
   src/core/fill.cpp
   src/core/deferred.cpp
   src/mesh/fv_mesh.cpp
+  src/mesh/device_geometry.cpp
   src/linalg/vector_ops.cpp
   src/linalg/ldu_matrix.cpp
   src/linalg/solver.cpp
@@ -130,6 +130,7 @@ set(VELA_CUDA_SOURCES
   src/linalg/gamg.cpp
   src/linalg/gathered.cpp
   src/fv/fv_context.cpp
+  src/fv/vol_field.cpp
   src/fv/patch_fields.cpp
   src/fv/velocity_film_shell_patch_field.cpp
   src/fv/derived_patch_fields.cpp
@@ -154,6 +155,7 @@ set(VELA_CUDA_SOURCES
   src/fv/iso_advection.cpp
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
+  src/fv/fv_option_topo.cpp
   src/fv/fv_option_mass_source.cpp
   src/fv/fv_option_volume_blockage.cpp
   src/fv/fv_option_ou_force.cpp
@@ -196,6 +198,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/adjoint_turbulence.cpp
   src/solvers/adjoint_parameterisation.cpp
   src/solvers/adjoint_shape.cpp
+  src/solvers/adjoint_topology.cpp
+  src/solvers/adjoint_topology_iso.cpp
   src/solvers/basic.cpp
   src/solvers/boundary.cpp
   src/solvers/basic_more.cpp
@@ -262,6 +266,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/boussinesq.cpp
   src/solvers/buoyant.cpp
   src/solvers/radiation.cpp
+  src/solvers/laser_dtrm.cpp
   src/solvers/surface_film.cpp
   src/solvers/thermal_baffle.cpp
   src/solvers/external_coupled.cpp
@@ -479,6 +484,9 @@ function(vela_cuda_sources)
   endif()
 endfunction()
 vela_cuda_sources(${VELA_CUDA_SOURCES})
+# The moving-mesh geometry on the device must match the host's bit for bit:
+# no fused multiply-adds there.
+set_source_files_properties(src/mesh/device_geometry.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 
 add_library(vela STATIC ${VELA_HOST_SOURCES} ${VELA_CUDA_SOURCES})
 add_library(Vela::vela ALIAS vela)

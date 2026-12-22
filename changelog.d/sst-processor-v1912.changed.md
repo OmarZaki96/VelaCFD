@@ -1,0 +1,1 @@
+- Decomposed k-omega SST runs now reproduce OpenFOAM v1912's decomposed forms on processor faces (F1 from the face's wall distance, omega's patch values from the last solve), so they follow OpenFOAM's `-parallel` runs instead of its serial run; `VELA_SST_PROCESSOR_V1912=0` keeps the serial forms.

@@ -1016,7 +1016,10 @@ protected:
     bool porous_ = false;
     // Called at the start of each SIMPLE iteration.
     virtual void beginIteration() {}
+    // The SIMPLE controls: fvSolution SIMPLE, or (adjointOptimisationFoam)
+    // the active primal solver's solutionControls when set.
     const io::Dictionary& dict() const;
+    const io::Dictionary* solutionControls_ = nullptr;
     // Pressure-implicit porosity: trTU (set by the momentum assembly) and
     // the number of U = trTU & (H - grad(p)) updates replacing the solve.
     std::unique_ptr<fv::VolField<SymmTensor>> trTU_;

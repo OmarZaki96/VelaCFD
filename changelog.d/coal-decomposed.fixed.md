@@ -1,0 +1,3 @@
+- Decomposed runs: `cellSet` and geometric fvOptions selections now read each processor's own sets and fields instead of the undecomposed case's.
+- Decomposed runs: P1 radiation with clouds uses v1912's processor-face value of gammaRad (the cloud absorption has zero values on processor patches).
+- Decomposed cloud summaries: average particles per parcel, temperature min/max and the sub-model transferred masses are reduced over all processors.

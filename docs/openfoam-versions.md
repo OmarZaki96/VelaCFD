@@ -632,8 +632,32 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   Bezier sbend) agree with v2412 to round-off over three cycles at tight
   solver tolerances; Spalart-Allmaras runs drift apart from round-off
   after about three cycles, amplified by the wall-distance iteration.
-  Refused: line searches, ISQP, Bezier optimisation loops, adjoint
-  kOmegaSST, and topology optimisation.
+  Refused: line searches, ISQP, Bezier optimisation loops and adjoint
+  kOmegaSST.
+
+- **adjointOptimisationFoam, v2412 topology optimisation**
+  (`designVariables` of `type topO`, `updateMethod nullSpace`, a
+  `topOSource` in `fvOptions`): porosity-based, laminar. The design is one
+  value per cell, Helmholtz-filtered (`radius` or `meanRadiusMult`,
+  `growFromWalls`) and projected with any of v2412's interpolation
+  functions (linear, tanh, sinh, SIMP, exp, BorrvallPetersson, invBP);
+  `betaMax` is given or Darcy-based (`DarcyCoeffs`, the inlet's width in
+  2-D, its hydraulic diameter in 3-D). nullSpace honours
+  `strictMaxDVChange` and reads its keys from `updateMethod` itself or
+  its `nullSpace` sub-dictionary; fixed porous zones, `IOcells` and
+  `adjointPorousZones` are applied; a start-time `alpha` field sets the
+  initial design. Each primal and adjoint solver takes its SIMPLE
+  controls (`consistent`, `momentumPredictor`,
+  `nNonOrthogonalCorrectors`) from its own `solutionControls`, as v1912
+  and v2412 do; objectives may carry a `target`; outlets may use
+  `adjointOutletVelocityFlux`. Written as v2412 writes them:
+  `uniform/topOVars`, `uniform/updateMethodDict`, `alpha`, `alphaTilda`,
+  `beta`, and the fluid-solid interface after each design update in
+  `optimisation/topOIsoSurfaces` (VTP and STL; serial runs). R_05x,
+  R_10x, R_20x_massConstr, Dual_Bottleneck 30-70 and the 3DBox `losses`
+  cases on a coarser mesh agree with v2412 to round-off over three
+  cycles at tight solver tolerances. Refused: ISQP, MMA, level-set
+  designs, turbulent porosity, and restarts of a topology run.
 
 - **velocityFilmShell** (a gas wall patch carrying a v2412
   `kinematicThinFilm` on its finite-area mesh, as the inclinedPlaneFilm and
