@@ -14,6 +14,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
@@ -81,15 +82,22 @@ VolBSplinesBox::VolBSplinesBox(const std::string& name, const io::Dictionary& d,
     maxIter_ = d.getOrDefault<label>("maxIterations", 10);
     tolerance_ = d.getOrDefault<scalar>("tolerance", 1e-10);
     nMaxBound_ = d.getOrDefault<scalar>("nMaxBoundIterations", 4);
-    const bool cX1 = d.getOrDefault<bool>("confineX1movement", false);
-    const bool cX2 = d.getOrDefault<bool>("confineX2movement", false);
-    const bool cX3 = d.getOrDefault<bool>("confineX3movement", false);
+    // OpenFOAM v2412 names (confineUMovement, confineUMinCPs, ...) with the
+    // v1912 ones still read.
+    const auto flag = [&](const char* key, const char* old) {
+        return d.found(key) ? d.get<bool>(key) : d.getOrDefault<bool>(old, false);
+    };
+    const bool cX1 = flag("confineUMovement", "confineX1movement");
+    const bool cX2 = flag("confineVMovement", "confineX2movement");
+    const bool cX3 = flag("confineWMovement", "confineX3movement");
     const bool confineBoundary = d.getOrDefault<bool>("confineBoundaryControlPoints", true);
     using Slices = std::vector<std::array<bool, 3>>;
-    const auto slices = [&](const char* key) { return d.found(key) ? d.get<Slices>(key) : Slices{}; };
-    const Slices uMin = slices("boundUMinCPs"), uMax = slices("boundUMaxCPs");
-    const Slices vMin = slices("boundVMinCPs"), vMax = slices("boundVMaxCPs");
-    const Slices wMin = slices("boundWMinCPs"), wMax = slices("boundWMaxCPs");
+    const auto slices = [&](const char* key, const char* old) {
+        return d.found(key) ? d.get<Slices>(key) : d.found(old) ? d.get<Slices>(old) : Slices{};
+    };
+    const Slices uMin = slices("confineUMinCPs", "boundUMinCPs"), uMax = slices("confineUMaxCPs", "boundUMaxCPs");
+    const Slices vMin = slices("confineVMinCPs", "boundVMinCPs"), vMax = slices("confineVMaxCPs", "boundVMaxCPs");
+    const Slices wMin = slices("confineWMinCPs", "boundWMinCPs"), wMax = slices("confineWMaxCPs", "boundWMaxCPs");
     (void)d.getOrDefault<bool>("readStoredData", true);
     const label nU = bu_.nCPs(), nV = bv_.nCPs(), nW = bw_.nCPs();
     if (static_cast<label>(uMin.size() + uMax.size()) >= nU || static_cast<label>(vMin.size() + vMax.size()) >= nV ||
@@ -98,7 +106,7 @@ VolBSplinesBox::VolBSplinesBox(const std::string& name, const io::Dictionary& d,
 
     const std::string def = d.get<std::string>("controlPointsDefinition");
     cps_.assign(static_cast<std::size_t>(nU * nV * nW), Vec3{});
-    if (def == "axisAligned") {
+    if (def == "axisAligned" || def == "transformBox") {
         const Vec3 lo = d.get<Vec3>("lowerCpBounds"), hi = d.get<Vec3>("upperCpBounds");
         for (label k = 0; k < nW; ++k)
             for (label j = 0; j < nV; ++j)
@@ -106,6 +114,33 @@ VolBSplinesBox::VolBSplinesBox(const std::string& name, const io::Dictionary& d,
                     cps_[cpId(i, j, k)] = (lo.x + scalar(i) / scalar(nU - 1) * (hi.x - lo.x)) * Vec3{1, 0, 0} +
                                           (lo.y + scalar(j) / scalar(nV - 1) * (hi.y - lo.y)) * Vec3{0, 1, 0} +
                                           (lo.z + scalar(k) / scalar(nW - 1) * (hi.z - lo.z)) * Vec3{0, 0, 1};
+        if (def == "transformBox") {
+            // v2412 transformBox: the axis-aligned lattice scaled per
+            // component, rotated by Rz.Rx.Ry (angles in degrees), then
+            // translated.
+            const Vec3 position = d.get<Vec3>("translation");
+            const Vec3 rot = d.get<Vec3>("rotation") * scalar(M_PI / 180.0);
+            const Vec3 scale = d.get<Vec3>("scale");
+            using M3 = std::array<std::array<scalar, 3>, 3>;
+            const auto mul = [](const M3& a, const M3& b) {
+                M3 c{};
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j) c[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+                return c;
+            };
+            const scalar cx = std::cos(rot.x), sx = std::sin(rot.x), cy = std::cos(rot.y), sy = std::sin(rot.y),
+                         cz = std::cos(rot.z), sz = std::sin(rot.z);
+            const M3 Rx{{{1, 0, 0}, {0, cx, -sx}, {0, sx, cx}}};
+            const M3 Ry{{{cy, 0, sy}, {0, 1, 0}, {-sy, 0, cy}}};
+            const M3 Rz{{{cz, -sz, 0}, {sz, cz, 0}, {0, 0, 1}}};
+            const M3 R = mul(mul(Rz, Rx), Ry);
+            for (Vec3& c : cps_) {
+                const Vec3 v{c.x * scale.x, c.y * scale.y, c.z * scale.z};
+                c = Vec3{R[0][0] * v.x + R[0][1] * v.y + R[0][2] * v.z, R[1][0] * v.x + R[1][1] * v.y + R[1][2] * v.z,
+                         R[2][0] * v.x + R[2][1] * v.y + R[2][2] * v.z} +
+                    position;
+            }
+        }
     } else if (def == "fromFile") {
         const std::string path = cpsFileDir + "/" + name + "cpsBsplines" + timeName;
         const io::Dictionary f = io::readDictionary(path);
@@ -114,7 +149,8 @@ VolBSplinesBox::VolBSplinesBox(const std::string& name, const io::Dictionary& d,
             throw std::runtime_error(path + ": number of control points does not agree with nCPsU*nCPsV*nCPsW");
         cps_ = c;
     } else {
-        throw std::runtime_error("unknown controlPointsDefinition " + def + " (valid: axisAligned, fromFile)");
+        throw std::runtime_error("unknown controlPointsDefinition " + def +
+                                 " (valid: axisAligned, fromFile, transformBox)");
     }
 
     // Active design variables: boundary control points, continuity slices,
@@ -172,34 +208,40 @@ void VolBSplinesBox::boundMovement(Vec3* mv) const {
     }
 }
 
+// NURBS3DVolume::coordinates and volumeDerivativeU/V/W, with OpenFOAM's
+// product order (cp * basisU * (basisW * basisV)) so that the Newton
+// mapping onto the box rounds the same way.
 Vec3 VolBSplinesBox::coordinates(const Vec3& u) const {
     Vec3 x{};
-    for (label k = 0; k < bw_.nCPs(); ++k)
-        for (label j = 0; j < bv_.nCPs(); ++j)
-            for (label i = 0; i < bu_.nCPs(); ++i)
-                x += cps_[cpId(i, j, k)] * bu_.value(i, bu_.degree(), u.x) * bv_.value(j, bv_.degree(), u.y) *
-                     bw_.value(k, bw_.degree(), u.z);
+    for (label k = 0; k < bw_.nCPs(); ++k) {
+        const scalar bw = bw_.value(k, bw_.degree(), u.z);
+        for (label j = 0; j < bv_.nCPs(); ++j) {
+            const scalar bvw = bw * bv_.value(j, bv_.degree(), u.y);
+            for (label i = 0; i < bu_.nCPs(); ++i) x += cps_[cpId(i, j, k)] * bu_.value(i, bu_.degree(), u.x) * bvw;
+        }
+    }
     return x;
 }
 
 Tensor VolBSplinesBox::jacobian(const Vec3& u) const {
     Vec3 du{}, dv{}, dw{};
     const label nU = bu_.nCPs(), nV = bv_.nCPs(), nW = bw_.nCPs();
-    for (label k = 0; k < nW; ++k)
-        for (label j = 0; j < nV; ++j)
-            for (label i = 0; i < nU; ++i)
-                du += cps_[cpId(i, j, k)] * bu_.derivative(i, bu_.degree(), u.x) * bv_.value(j, bv_.degree(), u.y) *
-                      bw_.value(k, bw_.degree(), u.z);
-    for (label k = 0; k < nW; ++k)
-        for (label j = 0; j < nV; ++j)
-            for (label i = 0; i < nU; ++i)
-                dv += cps_[cpId(i, j, k)] * bu_.value(i, bu_.degree(), u.x) * bv_.derivative(j, bv_.degree(), u.y) *
-                      bw_.value(k, bw_.degree(), u.z);
-    for (label k = 0; k < nW; ++k)
-        for (label j = 0; j < nV; ++j)
-            for (label i = 0; i < nU; ++i)
-                dw += cps_[cpId(i, j, k)] * bu_.value(i, bu_.degree(), u.x) * bv_.value(j, bv_.degree(), u.y) *
-                      bw_.derivative(k, bw_.degree(), u.z);
+    const label pU = bu_.degree(), pV = bv_.degree(), pW = bw_.degree();
+    for (label k = 0; k < nW; ++k) {
+        const scalar bw = bw_.value(k, pW, u.z), dbw = bw_.derivative(k, pW, u.z);
+        for (label j = 0; j < nV; ++j) {
+            const scalar bvw = bw * bv_.value(j, pV, u.y);
+            const scalar dvw = bw * bv_.derivative(j, pV, u.y);
+            const scalar wvd = dbw * bv_.value(j, pV, u.y);
+            for (label i = 0; i < nU; ++i) {
+                const Vec3& c = cps_[cpId(i, j, k)];
+                const scalar bu = bu_.value(i, pU, u.x);
+                du += c * bu_.derivative(i, pU, u.x) * bvw;
+                dv += c * bu * dvw;
+                dw += c * bu * wvd;
+            }
+        }
+    }
     return Tensor{du.x, dv.x, dw.x, du.y, dv.y, dw.y, du.z, dv.z, dw.z};
 }
 
@@ -212,15 +254,18 @@ scalar VolBSplinesBox::cpDerivative(const Vec3& u, label cp) const {
 }
 
 namespace {
-// NURBS3DVolume::bound: clips to [0, 1]; true when clipped.
+// NURBS3DVolume::bound: values below 0 become 1e-7 and values above 1
+// become 0.999999 (not 0 and 1: a point on the box's face keeps being
+// clipped, so it is dropped after nMaxBoundIterations); true when clipped.
 bool boundParametric(Vec3& v) {
+    constexpr scalar lo = scalar(1e-7), hi = scalar(0.999999);
     bool b = false;
-    if (v.x < 0) v.x = 0, b = true;
-    if (v.y < 0) v.y = 0, b = true;
-    if (v.z < 0) v.z = 0, b = true;
-    if (v.x > 1) v.x = 1, b = true;
-    if (v.y > 1) v.y = 1, b = true;
-    if (v.z > 1) v.z = 1, b = true;
+    if (v.x < 0) v.x = lo, b = true;
+    if (v.y < 0) v.y = lo, b = true;
+    if (v.z < 0) v.z = lo, b = true;
+    if (v.x > 1) v.x = hi, b = true;
+    if (v.y > 1) v.y = hi, b = true;
+    if (v.z > 1) v.z = hi, b = true;
     return b;
 }
 }  // namespace
@@ -324,7 +369,7 @@ void VolBSplinesBox::computeParametricCoordinates(const std::vector<Vec3>& point
     log << "\tMax difference between original mesh points and parameterized ones " << num(maxDiff) << "\n";
 }
 
-std::string VolBSplinesBox::cpsCsv(const NumberFormat& num) const {
+std::string VolBSplinesBox::cpsCsv(const NumberFormat& num, bool activeFlags) const {
     std::ostringstream s;
     s << "\"Points : 0\", \"Points : 1\", \"Points : 2\",\"u\", \"v\", \"w\",\"active : 0\", \"active : 1\", "
          "\"active : 2\"\n";
@@ -334,8 +379,8 @@ std::string VolBSplinesBox::cpsCsv(const NumberFormat& num) const {
         const label j = (cp - k * nU * nV) / nU;
         const label i = cp - k * nU * nV - j * nU;
         s << num(cps_[cp].x) << ", " << num(cps_[cp].y) << ", " << num(cps_[cp].z) << ", " << i << ", " << j << ", "
-          << k << ", " << int(activeDV_[3 * cp]) << ", " << int(activeDV_[3 * cp + 1]) << ", "
-          << int(activeDV_[3 * cp + 2]) << "\n";
+          << k << ", " << int(activeFlags && activeDV_[3 * cp]) << ", " << int(activeFlags && activeDV_[3 * cp + 1])
+          << ", " << int(activeFlags && activeDV_[3 * cp + 2]) << "\n";
     }
     return s.str();
 }
@@ -407,13 +452,25 @@ void faceCentreAndAreaDerivatives(const std::vector<Vec3>& p, const std::vector<
 // ---- output files -----------------------------------------------------------
 
 void writeControlPoints(const std::string& caseDir, const VolBSplinesBox& box, const std::string& timeName,
-                        const NumberFormat& num, const io::WriteOptions& o) {
+                        const NumberFormat& num, const io::WriteOptions& o, bool initial) {
     if (!parallel::master()) return;
     const std::string cpsDir = caseDir + "/constant/controlPoints";
     std::filesystem::create_directories(caseDir + "/optimisation/controlPoints");
-    std::filesystem::create_directories(cpsDir);
     const std::string file = box.name() + "cpsBsplines" + timeName;
-    io::writeFileContents(caseDir + "/optimisation/controlPoints/" + file + ".csv", box.cpsCsv(num), false);
+    // v2412 writes the initial csv before it determines the active
+    // design variables: zeros in the active columns.
+    std::string csv = box.cpsCsv(num, !(initial && io::v2412Dialect()));
+    if (io::v2412Dialect()) {
+        // v2412: i, j, k columns; the control points go to
+        // <time>/uniform/volumetricBSplines with each time directory.
+        const std::string uvw = "\"u\", \"v\", \"w\"";
+        const std::size_t at = csv.find(uvw);
+        if (at != std::string::npos) csv.replace(at, uvw.size(), "\"i\", \"j\", \"k\"");
+        io::writeFileContents(caseDir + "/optimisation/controlPoints/" + file + ".csv", csv, false);
+        return;
+    }
+    io::writeFileContents(caseDir + "/optimisation/controlPoints/" + file + ".csv", csv, false);
+    std::filesystem::create_directories(cpsDir);
     std::string out = io::fileHeader("dictionary", "constant/controlPoints", file, o);
     out += "controlPoints   " + std::to_string(box.nCPs()) + " (";
     for (const Vec3& c : box.controlPoints()) out += " ( " + num(c.x) + " " + num(c.y) + " " + num(c.z) + " )";

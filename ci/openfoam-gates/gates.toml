@@ -1073,6 +1073,13 @@ script = "tests/adjoint/adjoint_v2412_validation.sh"
 estimate = 240
 
 [[gate]]
+name = "adjointShapeV2412"
+title = "adjointOptimisationFoam v2412 shape optimisation (BFGS, restart, SQP, CG with normalisation, Bezier) vs stored v2412 references"
+shard = "compressible-2"
+script = "tests/adjoint/adjoint_v2412_shape_validation.sh"
+estimate = 240
+
+[[gate]]
 name = "filmShell"
 title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch) vs stored v2412 references"
 shard = "solvers-2"

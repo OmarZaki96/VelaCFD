@@ -579,8 +579,34 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   written right after its solution. Objective files, `uniform/solvers` and
   `uniform/objectives` are written in v2412's layout. Nine of v2412's
   sensitivityMaps tutorials (all but motorBike) agree with v2412 to about
-  1e-10 at tight solver tolerances; shape and topology optimisation with
-  v2412 design variables are refused.
+  1e-10 at tight solver tolerances.
+
+- **adjointOptimisationFoam, v2412 shape optimisation** (`designVariables`
+  of `type shape`, `optimisationManager steadyOptimisation`): volumetric
+  B-spline boxes moved by steepestDescent, conjugateGradient, BFGS, DBFGS,
+  SR1, SQP or constraintProjection with a fixed step (`maxInitChange` sets
+  the first step). The update methods act on the boxes' active control
+  point directions; v2412 skips BFGS's first-Hessian scaling when y.s is
+  not positive and weights SQP's merit term by mu. Written as v2412 writes
+  them: `uniform/updateMethodDict` (method state, counter, correction),
+  `uniform/volumetricBSplines`, `uniform/volumetricBSplinesDesignVariables`,
+  `<time>/polyMesh/points`, `optimisation/derivatives`,
+  `morphingBoxConstraintDerivatives`, `CPUcost` and the weighted-objective
+  file. v2412 `null` adjoint solvers (geometric objectives),
+  `transformBox` control points and the objectives `uniformityCellZone`,
+  `uniformityPatch`, `flowRate`, `flowRatePartition`, `nutSqr` and
+  `powerDissipation` with `normalise` are read. A run restarts from its
+  last time (continuation): the method's state, the control points, the
+  moved mesh, the normalisation factors and the stored sensitivities are
+  read back and the first cycle updates the design, as v2412. Bezier
+  parameterisations compute v2412's E-SI, SI and FI derivatives. The 16
+  v2412 shape-optimisation tutorials checked (sbend laminar and
+  Spalart-Allmaras, fork-uneven, NACA0012 constraintProjection, the laminar
+  Bezier sbend) agree with v2412 to round-off over three cycles at tight
+  solver tolerances; Spalart-Allmaras runs drift apart from round-off
+  after about three cycles, amplified by the wall-distance iteration.
+  Refused: line searches, ISQP, Bezier optimisation loops, adjoint
+  kOmegaSST, and topology optimisation.
 
 - **velocityFilmShell** (a gas wall patch carrying a v2412
   `kinematicThinFilm` on its finite-area mesh, as the inclinedPlaneFilm and
