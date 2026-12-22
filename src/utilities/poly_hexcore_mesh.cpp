@@ -855,29 +855,26 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         bool sheet = false;  // a wall on a thin sheet
     };
     std::vector<std::vector<CellFace>> cellFaces;
-    std::unordered_map<RunKey, std::vector<label>, RunKeyHash> runCells;  // up to 2 cells
+    std::unordered_map<RunKey, std::array<label, 2>, RunKeyHash> runCells;  // up to 2 cells (-1: none)
     auto pieceKey = [](std::size_t l, const mesher::Octree::Piece& pc) {
         if (pc.nbr < 0) return std::pair<long, long>{static_cast<long>(l), -1 - pc.boxFace};
         return std::pair<long, long>{std::min(static_cast<long>(l), pc.nbr), std::max(static_cast<long>(l), pc.nbr)};
     };
-    auto addCell = [&](std::vector<CellFace> faces) {
-        const label c = static_cast<label>(cellFaces.size());
-        for (const CellFace& f : faces)
-            if (!f.wall) runCells[f.key].push_back(c);
-        cellFaces.push_back(std::move(faces));
-        return c;
-    };
     std::vector<label> cellLeaf;
+    std::vector<label> cellOfLeaf(nLeaves, -1);  // uncut leaves
+    // Runs of uncut cells next to cut leaves: those of cell c are
+    // uncutRuns[runBegin[c] .. runBegin[c + 1]).
+    std::vector<RunKey> uncutRuns;
+    std::vector<std::size_t> runBegin;
     std::vector<mesher::Octree::Piece> pcs;
-    for (std::size_t l = 0; l < nLeaves; ++l) {
-        if (!cut[l] && !keep[l]) continue;
-        const std::vector<mesher::Octree::Piece>* lp = &pieces[l];
-        if (!cut[l]) {
+    // The polygons of a leaf's pieces (runs of fluid and on points).
+    auto leafPolys = [&](std::size_t l, std::vector<CellFace>& polys) {
+        polys.clear();
+        const std::vector<mesher::Octree::Piece>* lp = &pcs;
+        if (cut[l])
+            lp = &pieces[l];
+        else
             tree.facePieces(l, pcs);
-            lp = &pcs;
-        }
-        // Runs of each piece.
-        std::vector<CellFace> polys;
         for (const auto& pc : *lp) {
             const auto [ka, kb] = pieceKey(l, pc);
             const std::size_t m = pc.v.size();
@@ -931,10 +928,56 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     {std::move(r), {ka, kb, mn}, pc.nbr < 0 ? pc.boxFace : -1, false, partial, anyFluid, l});
             }
         }
+    };
+    // Uncut leaves keep no polygons (they are rebuilt when needed); only
+    // their runs next to cut leaves are registered for matching.
+    auto registerRun = [&](const RunKey& k, label c) {
+        auto& rc = runCells.try_emplace(k, std::array<label, 2>{-1, -1}).first->second;
+        if (rc[0] < 0)
+            rc[0] = c;
+        else if (rc[1] < 0)
+            rc[1] = c;
+    };
+    auto addCell = [&](std::vector<CellFace> faces) {
+        const label c = static_cast<label>(cellFaces.size());
+        for (const CellFace& f : faces)
+            if (!f.wall) registerRun(f.key, c);
+        cellFaces.push_back(std::move(faces));
+        return c;
+    };
+    auto otherLeaf = [](const RunKey& k, long l) { return k.b < 0 ? -1L : (k.a == l ? k.b : k.a); };
+    for (std::size_t l = 0; l < nLeaves; ++l) {
+        if (!cut[l] && !keep[l]) continue;
+        if (!cut[l]) {
+            // An uncut cube with no cut neighbour registers nothing.
+            tree.facePieces(l, pcs);
+            bool nextToCut = false;
+            for (const auto& pc : pcs) nextToCut = nextToCut || (pc.nbr >= 0 && cut[static_cast<std::size_t>(pc.nbr)]);
+            if (!nextToCut) {
+                const label c = static_cast<label>(cellFaces.size());
+                cellLeaf.push_back(static_cast<label>(l));
+                cellOfLeaf[l] = c;
+                cellFaces.emplace_back();
+                runBegin.resize(static_cast<std::size_t>(c) + 1, uncutRuns.size());
+                continue;
+            }
+        }
+        std::vector<CellFace> polys;
+        leafPolys(l, polys);
         if (polys.empty()) continue;
         if (!cut[l]) {
+            const label c = static_cast<label>(cellFaces.size());
             cellLeaf.push_back(static_cast<label>(l));
-            addCell(std::move(polys));
+            cellOfLeaf[l] = c;
+            cellFaces.emplace_back();
+            runBegin.resize(static_cast<std::size_t>(c) + 1, uncutRuns.size());
+            for (const CellFace& f : polys) {
+                const long o = otherLeaf(f.key, static_cast<long>(l));
+                if (!f.wall && f.boxFace < 0 && o >= 0 && cut[static_cast<std::size_t>(o)]) {
+                    registerRun(f.key, c);
+                    uncutRuns.push_back(f.key);
+                }
+            }
             continue;
         }
         ++stats.cutCubes;
@@ -1123,6 +1166,8 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         }
     }
 
+    std::vector<std::vector<mesher::Octree::Piece>>().swap(pieces);
+    runBegin.resize(cellFaces.size() + 1, uncutRuns.size());
     // Cells connected to the seed's cell.
     const label nAll = static_cast<label>(cellFaces.size());
     label seedCell = -1;
@@ -1131,11 +1176,22 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     if (seedCell < 0) throw std::runtime_error("cut cells: no cell at locationInMesh");
     auto otherCell = [&](const CellFace& f, label c) -> label {
         if (f.wall || f.boxFace >= 0) return -1;
+        const long l = cellLeaf[static_cast<std::size_t>(c)];
+        const long o = otherLeaf(f.key, l);
+        if (o >= 0 && !cut[static_cast<std::size_t>(l)] && !cut[static_cast<std::size_t>(o)])
+            return cellOfLeaf[static_cast<std::size_t>(o)];
         const auto it = runCells.find(f.key);
         if (it == runCells.end()) return -1;
         for (label o : it->second)
-            if (o != c) return o;
+            if (o >= 0 && o != c) return o;
         return -1;
+    };
+    std::vector<CellFace> tmpFaces;
+    auto facesOf = [&](label c) -> std::vector<CellFace>& {
+        const auto l = static_cast<std::size_t>(cellLeaf[static_cast<std::size_t>(c)]);
+        if (cut[l]) return cellFaces[static_cast<std::size_t>(c)];
+        leafPolys(l, tmpFaces);
+        return tmpFaces;
     };
     std::vector<label> newCell(static_cast<std::size_t>(nAll), -1);
     {
@@ -1145,12 +1201,29 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         while (!stack.empty()) {
             const label c = stack.back();
             stack.pop_back();
-            for (const CellFace& f : cellFaces[static_cast<std::size_t>(c)]) {
-                const label o = otherCell(f, c);
+            auto visit = [&](label o) {
                 if (o >= 0 && !reached[static_cast<std::size_t>(o)]) {
                     reached[static_cast<std::size_t>(o)] = 1;
                     stack.push_back(o);
                 }
+            };
+            const auto l = static_cast<std::size_t>(cellLeaf[static_cast<std::size_t>(c)]);
+            if (cut[l]) {
+                for (const CellFace& f : cellFaces[static_cast<std::size_t>(c)]) visit(otherCell(f, c));
+                continue;
+            }
+            // An uncut cell: uncut neighbours from the octree, cut ones
+            // through its registered runs.
+            tree.facePieces(l, pcs);
+            for (const auto& pc : pcs)
+                if (pc.nbr >= 0 && !cut[static_cast<std::size_t>(pc.nbr)])
+                    visit(cellOfLeaf[static_cast<std::size_t>(pc.nbr)]);
+            for (std::size_t k = runBegin[static_cast<std::size_t>(c)]; k < runBegin[static_cast<std::size_t>(c) + 1];
+                 ++k) {
+                const auto it = runCells.find(uncutRuns[k]);
+                if (it == runCells.end()) continue;
+                for (label o : it->second)
+                    if (o != c) visit(o);
             }
         }
         label n = 0;
@@ -1218,14 +1291,15 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     for (label c = 0; c < nAll; ++c) {
         const label nc = newCell[static_cast<std::size_t>(c)];
         if (nc < 0) continue;
-        for (const CellFace& f : cellFaces[static_cast<std::size_t>(c)]) {
+        for (CellFace& f : facesOf(c)) {
             if (f.wall) {
-                out.push_back({f.v, nc, -1, f.sheet ? sheetPatch(f.v, f.leaf) : wallPatch(f.v, f.leaf)});
+                const label wp = f.sheet ? sheetPatch(f.v, f.leaf) : wallPatch(f.v, f.leaf);
+                out.push_back({std::move(f.v), nc, -1, wp});
                 ++stats.wallFaces;
                 continue;
             }
             if (f.boxFace >= 0) {
-                out.push_back({f.v, nc, -1, f.boxFace});
+                out.push_back({std::move(f.v), nc, -1, f.boxFace});
                 continue;
             }
             const label o = otherCell(f, c);
@@ -1233,15 +1307,19 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             if (no < 0) {
                 // A piece wholly on the surface next to a removed cube is a
                 // wall; anything else unmatched is a fault of the cut.
-                out.push_back({f.v, nc, -1, wallPatch(f.v, f.leaf)});
                 bool on = true;
                 for (label q : f.v) on = on && pointOn[static_cast<std::size_t>(q)];
+                const label wp = wallPatch(f.v, f.leaf);
+                out.push_back({std::move(f.v), nc, -1, wp});
                 ++(on ? stats.wallFaces : stats.unmatched);
                 continue;
             }
-            if (nc < no) out.push_back({f.v, nc, no, -1});
+            if (nc < no) out.push_back({std::move(f.v), nc, no, -1});
         }
+        std::vector<CellFace>().swap(cellFaces[static_cast<std::size_t>(c)]);
     }
+    decltype(cellFaces)().swap(cellFaces);
+    decltype(runCells)().swap(runCells);
     // Agglomeration. Per cell: whether it is a cut piece, and the volume of
     // a whole cube of its level.
     label nCellsOut = 0;
@@ -1273,22 +1351,23 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             cut2[r] = cut2[r] || isCut[static_cast<std::size_t>(c)];
             ref2[r] = std::max(ref2[r], refVol[static_cast<std::size_t>(c)]);
         }
-        std::vector<OutFace> kept;
-        for (OutFace& f : out) {
+        std::size_t w = 0;
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            OutFace& f = out[i];
             const label o = renum[static_cast<std::size_t>(find(f.own))];
-            if (f.nei < 0) {
+            if (f.nei >= 0) {
+                const label q = renum[static_cast<std::size_t>(find(f.nei))];
+                if (o == q) continue;  // now inside a merged cell
+                if (o > q) std::reverse(f.v.begin() + 1, f.v.end());
+                f.own = std::min(o, q);
+                f.nei = std::max(o, q);
+            } else {
                 f.own = o;
-                kept.push_back(std::move(f));
-                continue;
             }
-            const label q = renum[static_cast<std::size_t>(find(f.nei))];
-            if (o == q) continue;  // now inside a merged cell
-            if (o > q) std::reverse(f.v.begin() + 1, f.v.end());
-            f.own = std::min(o, q);
-            f.nei = std::max(o, q);
-            kept.push_back(std::move(f));
+            if (w != i) out[w] = std::move(f);
+            ++w;
         }
-        out.swap(kept);
+        out.resize(w);
         isCut.swap(cut2);
         refVol.swap(ref2);
         nCellsOut = n;
@@ -1304,39 +1383,61 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         std::vector<label> rep(static_cast<std::size_t>(nCellsOut));
         for (label c = 0; c < nCellsOut; ++c) rep[static_cast<std::size_t>(c)] = c;
         std::size_t nMerge = 0;
+        // Only faces of cut cells take part (two uncut cubes share one
+        // face, and an uncut cell is a whole cube).
+        auto active = [&](const OutFace& f) {
+            return isCut[static_cast<std::size_t>(f.own)] || (f.nei >= 0 && isCut[static_cast<std::size_t>(f.nei)]);
+        };
         // Cells sharing more than one face: faces joined into one polygon
         // where they form one (they share edges and their outline is a
         // single loop), else the cells merge (a saddle split one piece into
         // two runs between the same cells).
         {
-            std::map<std::pair<label, label>, std::vector<std::size_t>> pairs;
+            std::vector<std::pair<std::uint64_t, std::size_t>> keys;
             for (std::size_t i = 0; i < out.size(); ++i)
-                if (out[i].nei >= 0) pairs[{out[i].own, out[i].nei}].push_back(i);
+                if (out[i].nei >= 0 && active(out[i]))
+                    keys.emplace_back((static_cast<std::uint64_t>(out[i].own) << 32) |
+                                          static_cast<std::uint64_t>(static_cast<std::uint32_t>(out[i].nei)),
+                                      i);
+            std::sort(keys.begin(), keys.end());
             std::vector<char> drop(out.size(), 0);
-            for (const auto& [pr, idx] : pairs) {
+            std::vector<std::size_t> idx;
+            for (std::size_t j = 0; j < keys.size();) {
+                std::size_t k = j;
+                idx.clear();
+                while (k < keys.size() && keys[k].first == keys[j].first) idx.push_back(keys[k++].second);
+                j = k;
                 if (idx.size() < 2) continue;
+                const label pa = out[idx[0]].own, pb = out[idx[0]].nei;
                 std::vector<label> joined;
                 if (joinFaces(out, idx, joined)) {
                     out[idx[0]].v = std::move(joined);
-                    for (std::size_t k = 1; k < idx.size(); ++k) drop[idx[k]] = 1;
+                    for (std::size_t q = 1; q < idx.size(); ++q) drop[idx[q]] = 1;
                     ++stats.joined;
-                } else if (unite(rep, pr.first, pr.second)) {
+                } else if (unite(rep, pa, pb)) {
                     ++nMerge;
                     ++stats.merged;
                 }
             }
-            std::vector<OutFace> kept;
+            std::size_t w = 0;
             for (std::size_t i = 0; i < out.size(); ++i)
-                if (!drop[i]) kept.push_back(std::move(out[i]));
-            out.swap(kept);
+                if (!drop[i]) {
+                    if (w != i) out[w] = std::move(out[i]);
+                    ++w;
+                }
+            out.resize(w);
         }
         // Small or inverted cut pieces merge into the neighbour they share
         // the largest face with.
-        std::vector<D3> fc(out.size()), fa(out.size());
+        std::vector<std::size_t> act;
+        for (std::size_t i = 0; i < out.size(); ++i)
+            if (active(out[i])) act.push_back(i);
+        std::vector<D3> fc(act.size()), fa(act.size());
         std::vector<D3> cEst(static_cast<std::size_t>(nCellsOut), D3{0, 0, 0});
         std::vector<int> nf(static_cast<std::size_t>(nCellsOut), 0);
-        for (std::size_t i = 0; i < out.size(); ++i) {
-            const auto& v = out[i].v;
+        for (std::size_t j = 0; j < act.size(); ++j) {
+            const OutFace& f = out[act[j]];
+            const auto& v = f.v;
             D3 avg{0, 0, 0};
             for (label q : v) avg = add(avg, points[static_cast<std::size_t>(q)]);
             avg = mul(1.0 / static_cast<double>(v.size()), avg);
@@ -1346,16 +1447,16 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 const D3& p0 = points[static_cast<std::size_t>(v[k])];
                 const D3& p1 = points[static_cast<std::size_t>(v[(k + 1) % v.size()])];
                 const D3 n = cross(sub(p0, avg), sub(p1, avg));
-                const double w = std::sqrt(dot(n, n));
+                const double wt = std::sqrt(dot(n, n));
                 area = add(area, mul(0.5, n));
-                cen = add(cen, mul(w, mul(1.0 / 3.0, add(add(p0, p1), avg))));
-                wsum += w;
+                cen = add(cen, mul(wt, mul(1.0 / 3.0, add(add(p0, p1), avg))));
+                wsum += wt;
             }
-            fc[i] = wsum > 0 ? mul(1.0 / wsum, cen) : avg;
-            fa[i] = area;
-            for (label c : {out[i].own, out[i].nei})
+            fc[j] = wsum > 0 ? mul(1.0 / wsum, cen) : avg;
+            fa[j] = area;
+            for (label c : {f.own, f.nei})
                 if (c >= 0) {
-                    cEst[static_cast<std::size_t>(c)] = add(cEst[static_cast<std::size_t>(c)], fc[i]);
+                    cEst[static_cast<std::size_t>(c)] = add(cEst[static_cast<std::size_t>(c)], fc[j]);
                     ++nf[static_cast<std::size_t>(c)];
                 }
         }
@@ -1363,43 +1464,50 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             cEst[static_cast<std::size_t>(c)] =
                 mul(1.0 / std::max(1, nf[static_cast<std::size_t>(c)]), cEst[static_cast<std::size_t>(c)]);
         // Volume-weighted centres, as checkMesh's: the face pyramids are
-        // tested from them.
+        // tested from them (cut cells only: all their faces are active).
         {
             std::vector<D3> cc(static_cast<std::size_t>(nCellsOut), D3{0, 0, 0});
             std::vector<double> cv(static_cast<std::size_t>(nCellsOut), 0.0);
-            for (std::size_t i = 0; i < out.size(); ++i)
+            for (std::size_t j = 0; j < act.size(); ++j) {
+                const OutFace& f = out[act[j]];
                 for (int side = 0; side < 2; ++side) {
-                    const label c = side ? out[i].nei : out[i].own;
-                    if (c < 0) continue;
+                    const label c = side ? f.nei : f.own;
+                    if (c < 0 || !isCut[static_cast<std::size_t>(c)]) continue;
                     const auto k = static_cast<std::size_t>(c);
-                    const double pv = (side ? -1.0 : 1.0) * dot(fa[i], sub(fc[i], cEst[k])) / 3.0;
+                    const double pv = (side ? -1.0 : 1.0) * dot(fa[j], sub(fc[j], cEst[k])) / 3.0;
                     cv[k] += pv;
-                    cc[k] = add(cc[k], mul(pv, add(mul(0.75, fc[i]), mul(0.25, cEst[k]))));
+                    cc[k] = add(cc[k], mul(pv, add(mul(0.75, fc[j]), mul(0.25, cEst[k]))));
                 }
+            }
             for (std::size_t k = 0; k < cc.size(); ++k)
                 if (cv[k] > 0) cEst[k] = mul(1.0 / cv[k], cc[k]);
         }
+        // Uncut cells are whole cubes.
         std::vector<double> vol(static_cast<std::size_t>(nCellsOut), 0.0);
+        for (label c = 0; c < nCellsOut; ++c)
+            if (!isCut[static_cast<std::size_t>(c)])
+                vol[static_cast<std::size_t>(c)] = refVol[static_cast<std::size_t>(c)];
         std::vector<char> inverted(static_cast<std::size_t>(nCellsOut), 0);
-        for (std::size_t i = 0; i < out.size(); ++i) {
-            const double pv = dot(fa[i], sub(fc[i], cEst[static_cast<std::size_t>(out[i].own)])) / 3.0;
-            vol[static_cast<std::size_t>(out[i].own)] += pv;
-            if (pv <= 0) inverted[static_cast<std::size_t>(out[i].own)] = 1;
-            if (out[i].nei >= 0) {
-                const double nv = -dot(fa[i], sub(fc[i], cEst[static_cast<std::size_t>(out[i].nei)])) / 3.0;
-                vol[static_cast<std::size_t>(out[i].nei)] += nv;
-                if (nv <= 0) inverted[static_cast<std::size_t>(out[i].nei)] = 1;
+        for (std::size_t j = 0; j < act.size(); ++j) {
+            const OutFace& f = out[act[j]];
+            for (int side = 0; side < 2; ++side) {
+                const label c = side ? f.nei : f.own;
+                if (c < 0 || !isCut[static_cast<std::size_t>(c)]) continue;
+                const double pv = (side ? -1.0 : 1.0) * dot(fa[j], sub(fc[j], cEst[static_cast<std::size_t>(c)])) / 3.0;
+                vol[static_cast<std::size_t>(c)] += pv;
+                if (pv <= 0) inverted[static_cast<std::size_t>(c)] = 1;
             }
         }
         std::vector<label> bestNbr(static_cast<std::size_t>(nCellsOut), -1);
         std::vector<double> bestArea(static_cast<std::size_t>(nCellsOut), -1.0);
-        for (std::size_t i = 0; i < out.size(); ++i) {
-            if (out[i].nei < 0) continue;
-            const double a = std::sqrt(dot(fa[i], fa[i]));
+        for (std::size_t j = 0; j < act.size(); ++j) {
+            const OutFace& f = out[act[j]];
+            if (f.nei < 0) continue;
+            const double ar = std::sqrt(dot(fa[j], fa[j]));
             for (int side = 0; side < 2; ++side) {
-                const label c = side ? out[i].nei : out[i].own, o = side ? out[i].own : out[i].nei;
-                if (a > bestArea[static_cast<std::size_t>(c)]) {
-                    bestArea[static_cast<std::size_t>(c)] = a;
+                const label c = side ? f.nei : f.own, o = side ? f.own : f.nei;
+                if (ar > bestArea[static_cast<std::size_t>(c)]) {
+                    bestArea[static_cast<std::size_t>(c)] = ar;
                     bestNbr[static_cast<std::size_t>(c)] = o;
                 }
             }
