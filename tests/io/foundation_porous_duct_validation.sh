@@ -200,8 +200,8 @@ EOF2
 }
 
 # The outer iterations of the converged time steps ("PIMPLE: Converged in N
-# iterations"), in order.
-converged() { grep -o 'Converged in [0-9]* iterations' "$1" || true; }
+# iterations", any case), in order.
+converged() { grep -oiE 'converged in [0-9]+ iterations' "$1" | tr '[:upper:]' '[:lower:]' || true; }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"

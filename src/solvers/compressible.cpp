@@ -9,6 +9,7 @@
 // kernel; the floating-point operations follow OpenFOAM's order so that
 // results agree to round-off.
 #include "vela/io/case.hpp"
+#include "vela/solvers/pimple_residual_control.hpp"
 #include "vela/solvers/compressible.hpp"
 
 #include <cstring>
@@ -3329,14 +3330,26 @@ void RhoPimpleSolver::step() {
     const bool correctPhi = meshDynamic() && d.getOrDefault<bool>("correctPhi", true);
     const bool moveMeshOuter = meshMoving() && d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
     if (meshDynamic()) d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
+    // pimpleControl::loop (v1912), with the PIMPLE residualControl; OpenFOAM
+    // Foundation cases: the outerCorrectorResidualControl.
+    PimpleResidualControl rc(d, nOuter);
     const io::Dictionary* outerControl = io::foundationDialect() ? d.findDict("outerCorrectorResidualControl") : nullptr;
     std::map<std::string, std::size_t> solveIndex;
     bool converged = false;
-    for (label outer = 1; outer <= nOuter; ++outer) {
+    for (label outer = 1;; ++outer) {
+        if (outer == nOuter + 1) {
+            if (rc.active() && nOuter != 1) log_ << "PIMPLE: not converged within " << nOuter << " iterations\n";
+            break;
+        }
+        if (converged) {
+            log_ << "PIMPLE: converged in " << outer - 1 << " iterations\n";
+            break;
+        }
+        converged = rc.satisfied(outer, solverPerformance());
         if (outer > 1 && outerCorrectorConverged(outerControl, solveIndex)) converged = true;
         // With refinement the first line comes before the mesh update (run).
         if (outer > 1 || !refinement_) log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter || converged;
+        const bool final = converged || outer == nOuter;
         if (meshMoving() && (outer == 1 || moveMeshOuter)) {
             moveMesh(correctPhi, final);
             profileMark("mesh motion");
@@ -3364,10 +3377,6 @@ void RhoPimpleSolver::step() {
         }
         if (!turbFinalOnly || final) correctTurbulence(final);
         profileMark("turbulence");
-        if (converged) {
-            log_ << "PIMPLE: Converged in " << outer << " iterations\n";
-            break;
-        }
     }
     rhoFromThermo();
     topoChanged_ = false;

@@ -21,6 +21,9 @@ struct GradScheme {
     // cellLimited <base> k  (Barth-Jespersen style minmod limiter, k in [0,1]).
     bool cellLimited = false;
     scalar limitCoeff = 1;
+    // Gauss pointLinear: linear face values plus OpenFOAM's pointLinear
+    // correction from the cell-to-point interpolated values.
+    bool pointLinear = false;
 };
 // "Gauss linear", "leastSquares", "cellLimited Gauss linear 1", ...
 GradScheme parseGradScheme(const std::string& entry);
@@ -50,9 +53,14 @@ enum class Interp {
     // OmegaLim (Travin et al. 2000): (1 - sigma) scheme1 + sigma scheme2 per
     // face, sigma from the velocity gradient, nuEff and the named LES delta.
     DEShybrid,
+    // localBlended <scheme1> <scheme2>: f scheme1 + (1 - f) scheme2 per face,
+    // f the registered face field <field>BlendingFactor (written by the
+    // stabilityBlendingFactor function object).
+    localBlended,
 };
 
 struct DesHybridScheme;
+struct LocalBlendedScheme;
 
 struct InterpScheme {
     Interp kind = Interp::linear;
@@ -65,6 +73,7 @@ struct InterpScheme {
     bool bounded01 = false;
     std::string gradName;  // linearUpwind/LUST gradient name, e.g. grad(U)
     std::shared_ptr<const DesHybridScheme> des;  // DEShybrid: its schemes and coefficients
+    std::shared_ptr<const LocalBlendedScheme> local;  // localBlended: its two schemes
     bool isTVD() const {
         return kind == Interp::limitedLinear || kind == Interp::vanLeer || kind == Interp::MUSCL ||
                kind == Interp::Minmod || kind == Interp::vanAlbada || kind == Interp::SuperBee ||
@@ -79,8 +88,13 @@ struct DesHybridScheme {
     scalar CDES = 0.65, U0 = 1, L0 = 1, sigmaMin = 0, sigmaMax = 1, OmegaLim = 1e-3;
 };
 
+struct LocalBlendedScheme {
+    InterpScheme scheme1, scheme2;
+};
+
 inline bool InterpScheme::needsGrad() const {
     if (kind == Interp::DEShybrid) return des && (des->scheme1.needsGrad() || des->scheme2.needsGrad());
+    if (kind == Interp::localBlended) return local && (local->scheme1.needsGrad() || local->scheme2.needsGrad());
     return kind == Interp::linearUpwind || kind == Interp::LUST || isTVD();
 }
 

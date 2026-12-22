@@ -491,8 +491,21 @@ patches, and `maxCo`/`maxDeltaT` time-step control. `alpha` and
 `alphaRhoPhi` are written as OpenFOAM 13 writes them. Refused: turbulence
 models other than laminar Stokes, fvModels, coupled patches, other
 contact-angle models, and film regions coupled to a fluid region
-(`mappedFilmWall`, `foamMultiRun` film transfer). rivuletPanel runs; its
-`turbulentInlet` inlet uses other random numbers than OpenFOAM 13.
+(`foamMultiRun` film transfer). rivuletPanel runs; its `turbulentInlet`
+inlet uses other random numbers than OpenFOAM 13.
+
+`solver film;` adds the film energy equation (laminar `unityLewisFourier`,
+the default). In `foamMultiRun` cases, `film` regions run beside `solid`
+regions (multiRegion/film/rivuletPanel): the film's `mappedFilmWall` and the
+solid's `mappedWall` couple through `coupledTemperature`, and each outer
+corrector runs OpenFOAM 13's module stages over the regions in
+`regionSolvers` order (film continuity, momentum, film and solid energy,
+then the film's alpha corrector), with OpenFOAM 13's time-step control
+(the regions' smallest maxDeltaT, growth at most 1.2). The film side of the
+coupling uses the conductivity of the film's last thermo update, as OpenFOAM
+13. Film regions next to fluid or VoF regions (transfer fvModels) are
+refused, and `vela extrudeToRegionMesh` does not read OpenFOAM 13's film
+extrusion dictionary yet (make the film mesh with OpenFOAM 13).
 
 ## v2412-only applications
 

@@ -1,3 +1,3 @@
-Converged in 10 iterations
-Converged in 11 iterations
-Converged in 8 iterations
+converged in 10 iterations
+converged in 11 iterations
+converged in 8 iterations

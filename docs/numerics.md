@@ -57,6 +57,11 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   turbulence model's LES delta field (`delta`, or `hmax` of IDDESDelta),
   recomputed at every use and linearly interpolated to the faces. It needs
   an incompressible solver with a turbulence model.
+  `localBlended <scheme1> <scheme2>` (OpenFOAM v1912) blends them face by
+  face as f scheme1 + (1 - f) scheme2, f the face field
+  `<field>BlendingFactor` that a `stabilityBlendingFactor` function object
+  makes (`result UBlendingFactor` for U); without that field the run stops,
+  as in v1912.
 - **laplacianSchemes**: `Gauss linear corrected | uncorrected | orthogonal |
   limited [corrected] <c>`. The non-orthogonal correction is explicit and
   stored as `faceFluxCorrection`, so `fvMatrix::flux()` includes it.

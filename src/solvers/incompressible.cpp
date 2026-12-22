@@ -310,6 +310,9 @@ public:
         return v;
     }
     bool postProcessing() const override { return s().postProcessing_; }
+    functionObjects::Host* regionHost(const std::string& region) override {
+        return s().regionFunctionObjectHost(*this, region);
+    }
     void setDeltaTFunction(std::function<double(double)> f) override { s().time_->setDeltaTFunction(std::move(f)); }
     bool setDeltaT(double dt) override {
         s().time_->setDeltaT(dt, true);
@@ -1886,8 +1889,14 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         parallel_for(nc, VELA_LAMBDA(label c) { z[c] = 0; });
         if (!fvOptions_->addMassSource(volSrc.data())) volSrc = Array<scalar>();
     }
+    // v1912 simpleControl: the firstIteration flag (solverInfo residual
+    // fields) is set for the first non-orthogonal corrector only, and again
+    // after the loop. Only this SIMPLE pressure loop keeps it.
+    fv::FieldRegistry& reg = ctx_->registry();
+    if (!o.transient) reg.setFirstIterationTracked(true);
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
+        if (!o.transient) reg.setFirstIteration(nonOrth == 0);
         fv::fvScalarMatrix pEqn = (o.trTU ? fv::fvm::laplacian(*o.trTU, p, lapS, gradP)
                                           : fv::fvm::laplacian(*rAtU, p, lapS, gradP)) == divPhiHbyA.internal();
         if (volSrc.size()) {
@@ -1910,6 +1919,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             parallel_for(nf, VELA_LAMBDA(label f) { out[f] = a[f] - b[f]; });
         }
     }
+    if (!o.transient) reg.setFirstIteration(true);
 
     // Continuity errors (continuityErrs.H).
     {
