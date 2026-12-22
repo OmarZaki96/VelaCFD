@@ -159,7 +159,10 @@ void IcoUncoupledKinematicParcelSolver::updateWallVelocity() { setCloudWallVeloc
 void IcoUncoupledKinematicParcelSolver::moveMeshAndCloudGeometry() {
     const std::vector<Vec3> oldPoints = polyMesh_->points;
     moveMesh(false, true);
-    U_->correctBoundaryConditions();
+    // OpenFOAM 13's functions module only moves the mesh: the velocity's
+    // boundary values stay as read (a movingWallVelocity wall keeps its
+    // file value).
+    if (!functionsModule_) U_->correctBoundaryConditions();
     polyGeometry_ = computeGeometry(*polyMesh_);
     trackMesh_->movePoints(oldPoints);
     updateAmiCrossing();

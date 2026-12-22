@@ -95,7 +95,9 @@ supported; `subSolverTime` must be the start time. For these cases:
   manualInjection positions are located once in the mesh of the cloud's
   construction (and then move with it), tets move between the mesh's old
   and current cell centres and the last sub-cycle's collisions use
-  positions in the current mesh.
+  positions in the current mesh. The velocity keeps the boundary values it
+  was read with (a movingWallVelocity wall is not updated as the mesh
+  moves), as OpenFOAM 13's module only moves the mesh.
 
 `foamMultiRun` cases (no `application`, `regionSolvers { <region> fluid |
 solid; }` in controlDict) run as `chtMultiRegionFoam`, or

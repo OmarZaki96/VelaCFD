@@ -464,7 +464,11 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
 
     // dynamicMotionSolverFvMesh::update: U.correctBoundaryConditions().
     fv::volVectorField& U = *U_;
-    const bool walls = crankNicolsonMeshPhi() ? refreshMovingWallsCN(true) : updateMovingWallVelocity();
+    // (OpenFOAM 13's functions module only moves the mesh: U keeps the
+    // boundary values it was read with.)
+    const bool walls = functionsModule_         ? false
+                       : crankNicolsonMeshPhi() ? refreshMovingWallsCN(true)
+                                                : updateMovingWallVelocity();
     // correctUphiBCs: the patches that fix U are evaluated on the moved mesh
     // (the others when U is next corrected).
     if (walls && !correctPhi) U.correctFixedValueBoundaries();
