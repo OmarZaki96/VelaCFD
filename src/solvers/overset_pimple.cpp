@@ -14,11 +14,10 @@
 //  - PISO/PIMPLE as pimpleFoam with: rAU interpolated in the interpolated
 //    cells, the ddtCorr flux correction masked by the old face mask, the
 //    pressure equation solved with the overset rows (vela/fv/overset.hpp),
-//    U = cellMask (HbyA - rAU grad p) followed by its interpolation, and
+//    U = cellMask (HbyA - rAU grad p) (v2412: reconstruct(pEqn.flux()/rAUf)) followed by its interpolation, and
 //    phi masked after each corrector.
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <ostream>
 #include <stdexcept>
 
@@ -147,6 +146,20 @@ void correctUKernel(const fv::FvView v, const scalar* cm, const Vec3* hb, const 
         VELA_LAMBDA(label b) { rhs[b] = cm[v.m.owner[v.m.nInternalFaces + b]] * (hbb[b] - rb[b] * gb[b]); });
 }
 
+// v2412 overPimpleDyMFoam pEqn: reconstruct(pEqn.flux()/rAUf), rAUf =
+// interpolate(rAU) (its boundary values on the boundary faces).
+fv::volVectorField reconstructPressureFlux(const fv::volScalarField& rAU, const Array<scalar>& pFlux) {
+    const fv::FvContext& ctx = rAU.context();
+    const fv::FvView v = ctx.view();
+    const auto rAUf = fv::fvc::interpolate(rAU);
+    fv::surfaceScalarField q(ctx, "pFlux/rAUf");
+    scalar* qo = q.values().data();
+    const scalar* fl = pFlux.data();
+    const scalar* ra = rAUf.values().data();
+    parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { qo[f] = fl[f] / ra[f]; });
+    return fv::fvc::reconstruct(q);
+}
+
 void negScaleKernel(label n, const scalar* m, Vec3* g) {
     parallel_for(n, VELA_LAMBDA(label c) { g[c] = -m[c] * g[c]; });
 }
@@ -180,8 +193,8 @@ overset::InverseDistanceSettings readOversetSettings(const io::Dictionary& schem
         s.hasSearchBoxDivisions = true;
         s.searchBoxDivisions = {static_cast<label>(n.x), static_cast<label>(n.y), static_cast<label>(n.z)};
     }
-    d->findEntry("holeLayers");
-    d->findEntry("useLayer");
+    s.holeLayers = d->getOrDefault<label>("holeLayers", 0);
+    s.useLayer = d->getOrDefault<label>("useLayer", 1);
     return s;
 }
 
@@ -197,6 +210,13 @@ std::shared_ptr<fv::Overset> createCaseOverset(const io::Case& c, fv::FvContext&
         io::refuse("overset", "system/fvSchemes/oversetInterpolationRequired is not supported yet");
     }
     const overset::InverseDistanceSettings settings = readOversetSettings(schemes);
+    // OpenFOAM v2412's overset (holeLayers/useLayer exist only there; else
+    // the controlDict banner): HbyA interpolated, no ddtCorr, its Courant mask.
+    if (schemes.findDict("oversetInterpolation")->found("holeLayers") ||
+        schemes.findDict("oversetInterpolation")->found("useLayer") ||
+        io::bannerVersion(c.dir() + "/system/controlDict") >= 2412) {
+        io::setV2412Dialect(true);
+    }
     const io::FieldData z = c.readField("zoneID", startTime);
     const std::vector<double> zv = z.internalValues(static_cast<std::size_t>(ctx.nCells()));
     std::vector<label> zoneID(zv.size());
@@ -394,6 +414,15 @@ void OversetPimpleSolver::updateOverset() {
     const Array<scalar> fmo = faceMask(cellMaskOld_);
     const Array<scalar> fm = faceMask(cellMask_);
     courantMask_ = fm.clone();
+    if (io::v2412Dialect()) {
+        // v2412 CourantNo.H: localMin(cellMask + interpolatedCells) with the
+        // acceptors counted like calculated cells (2 everywhere, 1 at holes).
+        Array<scalar> w(nc + ctx_->nGhosts());
+        const scalar* cm = cellMask_.data();
+        scalar* wp = w.data();
+        parallel_for(nc + ctx_->nGhosts(), VELA_LAMBDA(label c) { wp[c] = cm[c] + scalar(1); });
+        courantMask_ = faceMask(w);
+    }
     const auto Ui = fv::fvc::interpolate(*U_);
     blendUfKernel(v, fmo.data(), fm.data(), Ui.values().data(), Uf_.data(), phi_->values().data());
     makeRelative(*phi_);
@@ -445,6 +474,8 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
         }
         hbyaKernel(v, rAU.internal().data(), rAU.boundary().data(), H.data(), HbyA.internal().data(),
                    HbyA.boundary().data());
+        // v2412: HbyA is not suppressed, so the acceptors take donor values.
+        if (io::v2412Dialect()) overset_->interpolate(HbyA.internal().data());
         const Vec3* ub = U.boundary().data();
         Vec3* hbb = HbyA.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
@@ -463,7 +494,8 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
         lastHbyA_->setInternal(HbyA.internal());
         lastHbyA_->boundary().assign(HbyA.boundary().toHost());
     }
-    if (ddtCorr) {
+    // v2412's overPimpleDyMFoam has no ddtCorr term.
+    if (ddtCorr && !io::v2412Dialect()) {
         const fv::DdtScheme ddtU = schemes_.ddt("ddt(" + U.name() + ")");
         if (ddtU.kind != fv::DdtScheme::Kind::Euler) {
             io::refuse("overset", "overPimpleDyMFoam: ddtCorr is implemented for ddt(U) Euler only");
@@ -497,6 +529,7 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
         makeRelative(phiHbyA, -1);
     }
 
+    Array<scalar> pFlux;  // v2412: pEqn.flux() for the velocity correction
     fv::volScalarField rAUf(ctx, "rAUf", scalar(0), "zeroGradient");
     linalg::copy(rAUf.internal().span(), rAU.internal().cspan());
     linalg::copy(rAUf.boundary().span(), rAU.boundary().cspan());
@@ -510,6 +543,7 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
         if (finalNonOrth) {
             const auto fl = pEqn.flux();
             phiMinusKernel(nf, phiHbyA.values().data(), fl.values().data(), phi_->values().data());
+            if (io::v2412Dialect()) pFlux = fl.values().clone();
         }
     }
 
@@ -547,7 +581,9 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
     // U = cellMask (HbyA - rAU grad p), then its boundary conditions (which
     // interpolate the interpolated cells).
     {
-        const auto gp = fv::fvc::grad(p, gradS);
+        // v1912: grad(p); v2412: reconstruct(pEqn.flux()/rAUf), rAUf the
+        // linear interpolate of rAU.
+        const auto gp = io::v2412Dialect() ? reconstructPressureFlux(rAU, pFlux) : fv::fvc::grad(p, gradS);
         Array<Vec3> rhs(nb);
         correctUKernel(v, cellMask_.data(), HbyA.internal().data(), rAU.internal().data(), gp.internal().data(),
                        U.internal().data(), HbyA.boundary().data(), rAU.boundary().data(), gp.boundary().data(),

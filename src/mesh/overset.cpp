@@ -781,6 +781,17 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
         }
     }
 
+    // 5b. v2412 holeLayers/useLayer: grow the holes by useLayer - 1 layers.
+    for (label layer = 1; layer < s.useLayer; ++layer) {
+        std::vector<char> grow(static_cast<std::size_t>(nc), 0);
+        for (label f = 0; f < ni; ++f) {
+            const label o = m.owner[f], n = m.neighbour[f];
+            if ((cellTypes[o] == hole) != (cellTypes[n] == hole)) grow[cellTypes[o] == hole ? n : o] = 1;
+        }
+        for (label c = 0; c < nc; ++c)
+            if (grow[c]) cellTypes[c] = hole;
+    }
+
     // 6. walkFront.
     std::vector<scalar> weight(static_cast<std::size_t>(nc), 0);
     {

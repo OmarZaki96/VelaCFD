@@ -36,6 +36,10 @@ struct InverseDistanceSettings {
     Vec3 searchBoxMax{};
     bool hasSearchBoxDivisions{false};
     std::array<label, 3> searchBoxDivisions{1, 1, 1};
+    // OpenFOAM v2412 holeLayers/useLayer: the holes grow by useLayer - 1
+    // face-neighbour layers before the fringe is placed (1 = no growth).
+    label holeLayers{0};
+    label useLayer{1};
 };
 
 // The result of a stencil update.
