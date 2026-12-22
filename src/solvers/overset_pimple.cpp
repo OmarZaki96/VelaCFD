@@ -473,6 +473,8 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
         Array<scalar> A = UEqn.A();
         overset_->interpolate(A.data());
         reciprocalKernel(nc, A.data(), rAU.internal().data());
+        // v2412: rAU itself takes donor values in the interpolated cells.
+        if (io::v2412Dialect()) overset_->interpolate(rAU.internal().data());
         rAU.evaluateBoundaries();
         // mesh.interpolate(rAU): interpolate, then correctBoundaryConditions
         // (which interpolates again, rAU having overset patches).
@@ -828,12 +830,14 @@ void OversetSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
 
     // rAU = 1/A, A(U) interpolated by its boundary evaluation; the boundary
     // values are 1/A of the owner (extrapolated A). No further interpolation
-    // (overSimpleFoam has no mesh.interpolate(rAU)).
+    // (v1912's overSimpleFoam has no mesh.interpolate(rAU)).
     fv::volScalarField rAU(ctx, "rAU", scalar(0), "zeroGradient");
     {
         Array<scalar> A = UEqn.A();
         overset_->interpolate(A.data());
         reciprocalKernel(nc, A.data(), rAU.internal().data());
+        // v2412: rAU itself takes donor values in the interpolated cells.
+        if (io::v2412Dialect()) overset_->interpolate(rAU.internal().data());
         rAU.evaluateBoundaries();
     }
     fv::surfaceScalarField rAUf(ctx, "rAUf");
@@ -846,6 +850,8 @@ void OversetSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
         overset_->interpolate(H.data());
         maskedHbyAKernel(v, cellMask_.data(), rAU.internal().data(), rAU.boundary().data(), H.data(),
                          HbyA.internal().data(), HbyA.boundary().data());
+        // v2412: HbyA is interpolated too (as in its overPimpleDyMFoam).
+        if (io::v2412Dialect()) overset_->interpolate(HbyA.internal().data());
         const Vec3* ub = U.boundary().data();
         Vec3* hbb = HbyA.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
