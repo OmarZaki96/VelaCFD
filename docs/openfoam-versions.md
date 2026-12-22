@@ -84,9 +84,24 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   Spalart-Allmaras base, where the ft2 trip term is the switch `ft2`
   (default off; v1912 always has it), and `turbulenceFields` can write the
   DES fields `fd` (the DDES shielding function) and `LESRegion`
-  (SpalartAllmarasDES and DDES). `useSigma`, `shielding ZDES2020` and
-  IDDES `fe false` are refused. Gate `des2412`; the vortexShed tutorial
-  matches v2412 to 2e-9.
+  (SpalartAllmarasDES and DDES; `LESRegion` also kOmegaSSTDES and DDES).
+  `useSigma` (all but kOmegaSSTIDDES) replaces the strain by the sigma
+  strain (`Ctrans`) where the model is in LES mode, and the DDES models
+  then read `Cd1Sigma` instead of `Cd1`; SpalartAllmarasIDDES takes
+  `fe false` (Gritskevich et al. 2011). `shielding ZDES2020` is refused.
+  Gates `des2412` and `les2412`; the vortexShed tutorial matches v2412 to
+  2e-9.
+- **LES deltas `DeltaOmegaTilde` and `SLADelta`** (DES models): the largest
+  vorticity-normal extent of the cell, recomputed at every turbulence
+  correction; SLADelta scales it by the shear-layer function of the
+  neighbour-averaged vortex tilting measure (refused on meshes with cyclic
+  or processor patches). Gate `les2412`.
+- **Wall distance on non-wall patches** (meshWave): the cell's distance
+  (v2412 ends with `y.correctBoundaryConditions()`), which kOmegaSST's F2,
+  and so nut on inlets and outlets, uses. wingMotion2D_simpleFoam matches
+  v2412 to 9e-10. Gate `les2412`.
+- **yPlus `writeFields`** (default true) and `useWallFunction` (`false` is
+  refused).
 - **interfaceTrackingFvMesh**: the v2412 finite-area layout
   (`constant/finite-area/faMesh`, area fields in `<time>/finite-area`).
 

@@ -1170,6 +1170,38 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
 
 }  // namespace
 
+namespace {
+
+// OpenFOAM v2412 meshWave ends with y.correctBoundaryConditions() (v1912
+// does not): the wave's face distances stay on wall patches (fixedValue),
+// coupled patches evaluate, and every other patch is zeroGradient, so it
+// takes the distance of its cell. The wall normals n likewise.
+void v2412WallDistBoundary(const ModelContext& mc, WallDistance& out) {
+    const fv::FvContext& ctx = mc.U.context();
+    fv::volScalarField yf(ctx, "y", scalar(0), "calculated");
+    yf.setInternal(out.cells);
+    yf.boundary().assign(out.boundary);
+    yf.evaluateCoupled();
+    const std::vector<scalar> b = yf.boundary().toHost();
+    const auto& ps = ctx.patches();
+    const label nIn = ctx.nInternalFaces();
+    const PolyMesh& pm = mc.polyMesh;
+    for (label pi = 0; pi < static_cast<label>(ps.size()); ++pi) {
+        const auto& p = ps[static_cast<std::size_t>(pi)];
+        if (p.type == "empty" || isWallPatchType(p.type)) continue;
+        const bool coupled = ctx.coupledPatch(pi);
+        for (label f = 0; f < p.size; ++f) {
+            const std::size_t i = static_cast<std::size_t>(p.start - nIn + f);
+            const auto c = static_cast<std::size_t>(pm.owner[pm.patches[static_cast<std::size_t>(pi)].start + f]);
+            out.boundary[i] = coupled ? b[i] : out.cells[c];
+            if (!coupled && !out.boundaryNormals.empty() && !out.normals.empty())
+                out.boundaryNormals[i] = out.normals[c];
+        }
+    }
+}
+
+}  // namespace
+
 WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, bool withNormals,
                               const WallDistance* previous) {
     bool correctWalls = true;
@@ -1249,6 +1281,7 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
     WallDistance out = meshWaveWallDistance(pm, pg, correctWalls && nCorrectors13 < 0, &fvm.couplings(), withNormals);
     if (nCorrectors13 >= 0) foundationCorrectWallDistance(pm, pg, nCorrectors13, out);
     if (adCoeffs) advectionDiffusionWallDistance(mc, *adCoeffs, out, withNormals);
+    else if (io::v2412Dialect() && !io::foundationDialect()) v2412WallDistBoundary(mc, out);
     return out;
 }
 

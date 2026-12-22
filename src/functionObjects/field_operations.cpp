@@ -641,9 +641,11 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
         if ((f == "fd" || f == "LESRegion") && io::v2412Dialect()) {
             const bool sa =
                 model.type().rfind("SpalartAllmaras", 0) == 0 && model.type().find("DES") != std::string::npos;
-            if (!sa || model.type() == "SpalartAllmarasIDDES")
+            const bool sst = f == "LESRegion" && (model.type() == "kOmegaSSTDES" || model.type() == "kOmegaSSTDDES");
+            if (!sst && (!sa || model.type() == "SpalartAllmarasIDDES"))
                 io::refuse("functionObjects", dict.path() + ": turbulenceFields " + f + " of the " + model.type() +
-                                                  " model is not implemented (SpalartAllmarasDES and DDES only)");
+                                                  " model is not implemented (SpalartAllmarasDES and DDES; "
+                                                  "LESRegion also kOmegaSSTDES and DDES)");
             Item it;
             it.field = f;
             it.dims.exponents = {0, 0, 0, 0, 0, 0, 0};
@@ -788,6 +790,7 @@ void TurbulenceFields::execute() {
                 it.s->boundary().assign(std::vector<scalar>(nuEff[1].size(), b));
             } else {
                 model.lesRegion(it.s->internal().data());
+                if (model.lesRegionBoundary(it.s->boundary().data())) continue;
                 std::vector<scalar> bv(nuEff[1].size(), scalar(1));
                 for (std::size_t pi = 0; pi < ctx.patches().size(); ++pi) {
                     const auto& p = ctx.patches()[pi];

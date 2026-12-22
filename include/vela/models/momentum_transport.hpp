@@ -139,6 +139,9 @@ public:
     // LES region and 0 elsewhere, as OpenFOAM's LESRegion(); false for
     // other models.
     virtual bool lesRegion(scalar* /*out*/) const { return false; }
+    // Its boundary values (device, nBoundaryFaces) where the model computes
+    // them; false: 0 on walls and 1 elsewhere (the Spalart-Allmaras models).
+    virtual bool lesRegionBoundary(scalar* /*boundary*/) const { return false; }
     // DES models (OpenFOAM v2412 DESModel::fd(), the turbulenceFields field
     // fd): writes the shielding function to out[c] (device, nCells) and
     // its boundary value to *boundary; false for other models. Models

@@ -798,7 +798,7 @@ DESModelRegions::DESModelRegions(Host& host, std::string name, const io::Diction
     if (host.compressible()) io::refuse("functionObjects", "DESModelRegions in compressible solvers");
     field_ = std::make_unique<fv::volScalarField>(host.context(), result_, scalar(0), "calculated");
     if (!host.turbulence().lesRegion(field_->internal().data())) {
-        throw std::runtime_error(dict.path() + ": DESModelRegions needs a SpalartAllmaras DES model (found " +
+        throw std::runtime_error(dict.path() + ": DESModelRegions needs a DES model (found " +
                                  host.turbulence().type() + ")");
     }
     // Wall faces (boundary-face flags) for the boundary values.
@@ -817,7 +817,8 @@ DESModelRegions::DESModelRegions(Host& host, std::string name, const io::Diction
 void DESModelRegions::execute() {
     // As OpenFOAM v1912: the LES cells' share of the volume, in per cent.
     host_.turbulence().lesRegion(field_->internal().data());
-    regionBoundary(field_->boundary().size(), wall_.data(), field_->boundary().data());
+    if (!host_.turbulence().lesRegionBoundary(field_->boundary().data()))
+        regionBoundary(field_->boundary().size(), wall_.data(), field_->boundary().data());
     const std::vector<scalar> r = field_->internalToHost();
     double les = 0, total = 0;
     for (std::size_t c = 0; c < r.size(); ++c) {

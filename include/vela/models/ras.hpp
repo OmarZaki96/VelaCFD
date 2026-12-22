@@ -640,6 +640,10 @@ public:
     virtual void Pk(const Array<scalar>& G, Array<scalar>& out) const;
     // Dissipation of k divided by k: betaStar omega.
     virtual void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const;
+    // OpenFOAM v2412 kOmegaSSTDES/DDES useSigma: S2 (cells and boundary
+    // faces) replaced by the sigma strain where the model is in LES mode;
+    // true when it did, and GbyNu0 is then S2 itself.
+    virtual bool sigmaS2(const fv::volTensorField& /*gradU*/, fv::volScalarField& /*S2*/) const { return false; }
     // Extra explicit omega source on cells (OpenFOAM kOmegaSSTBase::Qsas);
     // returns false when there is none.
     virtual bool omegaExtraSource(const fv::volScalarField& /*S2*/, const fv::volScalarField& /*F1*/,

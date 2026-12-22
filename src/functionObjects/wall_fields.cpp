@@ -10,6 +10,7 @@
 #include "types.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
@@ -138,6 +139,12 @@ WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::D
     makeFields();
     if (kind_ == Kind::yPlus) {
         host.log() << "yPlus " << name_ << ":\n    processing all wall patches\n\n";
+        if (io::v2412Dialect()) {
+            // v2412 yPlus: writeFields (default true) and useWallFunction.
+            writeFields_ = dict.getOrDefault<bool>("writeFields", true);
+            if (!dict.getOrDefault<bool>("useWallFunction", true))
+                io::refuse("functionObjects", "yPlus " + name_ + ": useWallFunction false is not implemented");
+        }
     } else if (kind_ == Kind::wallHeatFlux) {
         host.log() << "wallHeatFlux " << name_ << ":\n    processing "
                    << (dict.found("patches") ? "selected" : "all wall") << " patches\n\n";
@@ -280,7 +287,7 @@ void WallFunctionObject::write() {
     std::ostream& log = host_.log();
     if (kind_ == Kind::yPlus) {
         computeYPlus();
-        writeField(solvers::toFieldData(*yPlus_, solvers::dimensions(0, 0, 0)));
+        if (writeFields_) writeField(solvers::toFieldData(*yPlus_, solvers::dimensions(0, 0, 0)));
         const std::vector<scalar> yb = yPlus_->boundaryToHost();
         DatFile& f = file("yPlus");
         if (!headerWritten_) {
@@ -288,7 +295,7 @@ void WallFunctionObject::write() {
             f.columns({"patch", "min", "max", "average"});
             headerWritten_ = true;
         }
-        if (log_) log << "yPlus " << name_ << " write:\n    writing field yPlus\n";
+        if (log_) log << "yPlus " << name_ << " write:\n" << (writeFields_ ? "    writing field yPlus\n" : "");
         for (label i : patches_) {
             const long long size = parallel::sum(static_cast<long long>(pl[i].size));
             if (size == 0) continue;

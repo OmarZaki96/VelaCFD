@@ -12,6 +12,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 #include "ras_util.hpp"
 #include "vela/core/exec.hpp"
@@ -126,6 +127,20 @@ VELA_HD inline scalar waleK(const Tensor& g, scalar delta, scalar Ck, scalar Cw)
     return sqr(sqr(Cw) * delta / Ck) * magSqrSd * magSqrSd * magSqrSd / (sqr(den) + detail::kSmall);
 }
 
+// 2 |nVort x (Cf - C)|, the largest over the cell's faces; nVort the unit
+// curl of U (2 *skew(grad U)).
+VELA_HD inline scalar vorticityDeltaMax(const Tensor& t, const label* fo, const Vec3* rel, label i) {
+    constexpr scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+    const Vec3 w{t.yz - t.zy, -(t.xz - t.zx), t.xy - t.yx};
+    const Vec3 nv = w / maxS(std::sqrt(magSqr(w)), small);
+    scalar m = 0;
+    for (label k = fo[i]; k < fo[i + 1]; ++k) {
+        const scalar v = scalar(2.0) * std::sqrt(magSqr(cross(nv, rel[k])));
+        if (v > m) m = v;
+    }
+    return m;
+}
+
 }  // namespace
 
 std::vector<scalar> cubeRootVolDelta(const PolyMesh& mesh, const MeshGeometry& geom, scalar deltaCoeff) {
@@ -207,6 +222,144 @@ IDDESDeltaFields iddesDelta(const ModelContext& mc, const io::Dictionary& lesDic
         out.delta[i] = std::min(std::max(std::max(Cw * wd.cells[i], Cw * h), faceToFace), h);
     }
     return out;
+}
+
+VorticityDelta::VorticityDelta(const ModelContext& mc, const io::Dictionary& lesDict, const std::string& model) {
+    const std::string type = lesDict.get<std::string>("delta");
+    sla_ = type == "SLADelta";
+    const io::Dictionary& c = coeffsOf(lesDict, type);
+    deltaCoeff_ = coeff(c, "deltaCoeff", scalar(1.035));
+    c.getOrDefault<bool>("requireUpdate", true);
+    if (sla_) {
+        shielding_ = c.getOrDefault<bool>("shielding", true);
+        FKHmin_ = coeff(c, "FKHmin", FKHmin_);
+        FKHmax_ = coeff(c, "FKHmax", FKHmax_);
+        a1_ = coeff(c, "a1", a1_);
+        a2_ = coeff(c, "a2", a2_);
+        epsilon_ = coeff(c, "epsilon", epsilon_);
+        kappa_ = coeff(c, "kappa", kappa_);
+        Cd1_ = coeff(c, "Cd1", Cd1_);
+        Cd2_ = coeff(c, "Cd2", Cd2_);
+        if (std::abs(a2_ - a1_) < detail::kSmall)
+            throw std::runtime_error(model + ": SLADelta coefficients a1 = a2 cannot be equal");
+        for (const Patch& p : mc.polyMesh.patches) {
+            if (p.type != "cyclic" && (p.type.find("cyclic") != std::string::npos ||
+                                       p.type.find("processor") != std::string::npos))
+                io::refuse("LESdelta", model + ": delta SLADelta with " + p.type + " patches (only cyclic)");
+        }
+    }
+    // hmax (a delta of its own, maxDeltaxyz by default) is built by
+    // OpenFOAM but never used by these deltas: only its entries are read.
+    if (c.found("hmax")) (void)c.get<std::string>("hmax");
+    if (const io::Dictionary* h = lesDict.findDict("hmaxCoeffs")) (void)coeff(*h, "deltaCoeff", scalar(2));
+    const PolyMesh& pm = mc.polyMesh;
+    const MeshGeometry g = polyNumberedGeometry(mc.U.context().mesh(), pm);
+    const label nC = pm.nCells, nF = pm.nFaces(), nIn = pm.nInternalFaces();
+    nCells_ = nC;
+    std::vector<label> off(static_cast<std::size_t>(nC) + 1, 0);
+    for (label f = 0; f < nF; ++f) ++off[pm.owner[f] + 1];
+    for (label f = 0; f < nIn; ++f) ++off[pm.neighbour[f] + 1];
+    for (label i = 0; i < nC; ++i) off[i + 1] += off[i];
+    std::vector<Vec3> rel(static_cast<std::size_t>(off[nC]));
+    {
+        std::vector<label> fill(off.begin(), off.end() - 1);
+        for (label f = 0; f < nF; ++f) {
+            const label o = pm.owner[f];
+            rel[fill[o]++] = g.faceCentres[f] - g.cellCentres[o];
+            if (f < nIn) {
+                const label n = pm.neighbour[f];
+                rel[fill[n]++] = g.faceCentres[f] - g.cellCentres[n];
+            }
+        }
+    }
+    faceOff_.assign(off);
+    rel_.assign(rel);
+    if (sla_) {
+        // OpenFOAM sumNeighbours: internal faces in order, each adding the
+        // other cell to both of its cells.
+        std::vector<label> noff(static_cast<std::size_t>(nC) + 1, 0);
+        // Then the coupled (cyclic) faces, patch by patch: the cell across.
+        std::vector<std::pair<label, label>> cyc;
+        for (const Patch& p : pm.patches) {
+            if (p.type != "cyclic") continue;
+            const Patch* q = nullptr;
+            for (const Patch& o : pm.patches)
+                if (o.name == p.coupling.neighbourPatch) q = &o;
+            if (!q || q->size != p.size) throw std::runtime_error(model + ": cyclic " + p.name + " has no partner");
+            for (label i = 0; i < p.size; ++i) cyc.emplace_back(pm.owner[p.start + i], pm.owner[q->start + i]);
+        }
+        for (label f = 0; f < nIn; ++f) {
+            ++noff[pm.owner[f] + 1];
+            ++noff[pm.neighbour[f] + 1];
+        }
+        for (const auto& cn : cyc) ++noff[cn.first + 1];
+        for (label i = 0; i < nC; ++i) noff[i + 1] += noff[i];
+        std::vector<label> nbr(static_cast<std::size_t>(noff[nC]));
+        std::vector<label> fill(noff.begin(), noff.end() - 1);
+        for (label f = 0; f < nIn; ++f) {
+            nbr[fill[pm.owner[f]]++] = pm.neighbour[f];
+            nbr[fill[pm.neighbour[f]]++] = pm.owner[f];
+        }
+        for (const auto& cn : cyc) nbr[fill[cn.first]++] = cn.second;
+        nbrOff_.assign(noff);
+        nbr_.assign(nbr);
+    }
+}
+
+void VorticityDelta::compute(const fv::volTensorField& gradCurl, const fv::volTensorField& gradU, const scalar* nut,
+                             scalar nu0, const scalar* nuCells, const scalar* y, Array<scalar>& delta) const {
+    const label nC = nCells_;
+    if (delta.size() != static_cast<std::size_t>(nC)) delta.assign(std::vector<scalar>(static_cast<std::size_t>(nC)));
+    constexpr scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+    constexpr scalar rootSmall = sizeof(scalar) == 4 ? scalar(1e-3) : scalar(3.1622776601683794e-08);
+    const Tensor* gc = gradCurl.internal().data();
+    const Tensor* gu = gradU.internal().data();
+    const label* fo = faceOff_.data();
+    const Vec3* rel = rel_.data();
+    const scalar dc = deltaCoeff_;
+    scalar* d = delta.data();
+    if (!sla_) {
+        parallel_for(nC, VELA_LAMBDA(label i) { d[i] = dc * vorticityDeltaMax(gc[i], fo, rel, i); });
+        return;
+    }
+    // Vortex tilting measure.
+    Array<scalar> vtm(static_cast<std::size_t>(nC));
+    scalar* vt = vtm.data();
+    parallel_for(
+        nC, VELA_LAMBDA(label i) {
+            const scalar nu = nuCells ? nuCells[i] : nu0;
+            const Tensor& t = gc[i];
+            const Vec3 w{t.yz - t.zy, -(t.xz - t.zx), t.xy - t.yx};
+            const SymmTensor S = symm(gu[i]);
+            const Vec3 Sw{S.xx * w.x + S.xy * w.y + S.xz * w.z, S.xy * w.x + S.yy * w.y + S.yz * w.z,
+                          S.xz * w.x + S.yz * w.y + S.zz * w.z};
+            const scalar trS = tr(S);
+            const scalar den = maxS(magSqr(w) * std::sqrt(3 * magSqr(S) - trS * trS), small);
+            vt[i] = maxS(scalar(1), scalar(0.2) * nu / maxS(nut[i], small)) * std::sqrt(scalar(6.0)) *
+                    std::sqrt(magSqr(cross(Sw, w))) / den;
+        });
+    const label* no = nbrOff_.data();
+    const label* nb = nbr_.data();
+    const scalar FKHmin = FKHmin_, FKHmax = FKHmax_, a1 = a1_, a2 = a2_, eps = epsilon_, kappa = kappa_, Cd1 = Cd1_,
+                 Cd2 = Cd2_;
+    const bool shielding = shielding_;
+    parallel_for(
+        nC, VELA_LAMBDA(label i) {
+            scalar sum = 0, w = 0;
+            for (label k = no[i]; k < no[i + 1]; ++k) {
+                sum += vt[nb[k]];
+                w = w + 1;
+            }
+            const scalar ave = (sum + vt[i]) / (w + 1);
+            const scalar nu = nuCells ? nuCells[i] : nu0;
+            const scalar rd = minS((nut[i] + nu) / (maxS(std::sqrt(magSqr(gu[i])), small) * sqr(kappa * y[i]) +
+                                                    rootSmall),
+                                   scalar(10));
+            const scalar fd = scalar(1.0) - std::tanh(std::pow(Cd1 * rd, Cd2));
+            scalar FKH = maxS(FKHmin, minS(FKHmax, FKHmin + (FKHmax - FKHmin) * (ave - a1) / (a2 - a1)));
+            if (shielding && fd < scalar(1.0) - eps) FKH = 1;
+            d[i] = dc * vorticityDeltaMax(gc[i], fo, rel, i) * FKH;
+        });
 }
 
 std::vector<scalar> lesDelta(const ModelContext& mc, const io::Dictionary& lesDict, const std::string& model) {

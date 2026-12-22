@@ -821,6 +821,13 @@ script = "tests/solvers/des2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "les2412"
+title = "OpenFOAM v2412 wall distance on non-wall patches, DeltaOmegaTilde/SLADelta, useSigma and IDDES fe (v2412 banner) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/les2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "multiWorld"
 title = "Multi-world runs (v2412 -world, mappedMixedField) against stored OpenFOAM v2412 results"
 shard = "heat-a"

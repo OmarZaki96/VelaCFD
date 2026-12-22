@@ -44,6 +44,12 @@ VELA_HD inline scalar iddesLength(scalar lRAS, scalar lLES, scalar psi, scalar y
     const scalar alpha = maxS(scalar(0.25) - y / hmax, scalar(-5));
     const scalar expTerm = std::exp(sqr(alpha));
     const scalar fB = minS(2 * std::pow(expTerm, scalar(-9.0)), scalar(1));
+    if (!c.fe) {
+        const scalar l2 = maxS(magGradU, small) * sqr(kappa * y);
+        const scalar fdt = 1 - std::tanh(std::pow(c.Cdt1 * minS(nut / l2, scalar(10)), c.Cdt2));
+        const scalar t = maxS(1 - fdt, fB);
+        return maxS((scalar(1) - t) * lLES + t * lRAS, small);
+    }
     const scalar fe1 = 2 * (alpha >= 0 ? std::pow(expTerm, scalar(-11.09)) : std::pow(expTerm, scalar(-9.0)));
     const scalar l2 = maxS(magGradU, small) * sqr(kappa * y);
     const scalar rdt = minS(nut / l2, scalar(10));
@@ -57,17 +63,54 @@ VELA_HD inline scalar iddesLength(scalar lRAS, scalar lLES, scalar psi, scalar y
     return maxS(fdTilda * (1 + fe) * lRAS + (1 - fdTilda) * lLES, small);
 }
 
+// SpalartAllmarasDES low-Reynolds-number correction psi of the LES length
+// scale.
+VELA_HD inline scalar saPsi(const SpalartAllmaras::Coeffs& c, const SpalartAllmarasDES::DesCoeffs& d, scalar f1,
+                            scalar f2, scalar ft2) {
+    if (!d.lowReCorrection) return 1;
+    return std::sqrt(minS(scalar(100), (1 - c.Cb1 / (c.Cw1 * sqr(c.kappa) * d.fwStar) * (ft2 + (1 - ft2) * f2)) /
+                                           maxS(detail::kSmall, f1 * maxS(scalar(1e-10), 1 - ft2))));
+}
+
+// OpenFOAM v2412 DESModel::Ssigma: coeff sigma3 (sigma1 - sigma2)
+// (sigma2 - sigma3)/sigma1^2 with sigma_i the singular values of grad(U)
+// (the square roots of the eigenvalues of G = grad(U)^T & grad(U), from its
+// invariants), in OpenFOAM's operation order.
+VELA_HD inline scalar sigmaStrain(const Tensor& T, scalar coeff) {
+    constexpr scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+    constexpr scalar great = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
+    const Tensor G{T.xx * T.xx + T.yx * T.yx + T.zx * T.zx, T.xx * T.xy + T.yx * T.yy + T.zx * T.zy,
+                   T.xx * T.xz + T.yx * T.yz + T.zx * T.zz, T.xy * T.xx + T.yy * T.yx + T.zy * T.zx,
+                   T.xy * T.xy + T.yy * T.yy + T.zy * T.zy, T.xy * T.xz + T.yy * T.yz + T.zy * T.zz,
+                   T.xz * T.xx + T.yz * T.yx + T.zz * T.zx, T.xz * T.xy + T.yz * T.yy + T.zz * T.zy,
+                   T.xz * T.xz + T.yz * T.yz + T.zz * T.zz};
+    const scalar I1 = G.xx + G.yy + G.zz;
+    const scalar trGG = (G.xx * G.xx + G.xy * G.yx + G.xz * G.zx) + (G.yx * G.xy + G.yy * G.yy + G.yz * G.zy) +
+                        (G.zx * G.xz + G.zy * G.yz + G.zz * G.zz);
+    const scalar I2 = scalar(0.5) * (I1 * I1 - trGG);
+    const scalar I3 = G.xx * G.yy * G.zz + G.xy * G.yz * G.zx + G.xz * G.yx * G.zy - G.xx * G.yz * G.zy -
+                      G.xy * G.yx * G.zz - G.xz * G.yy * G.zx;
+    const scalar alpha1 = maxS(I1 * I1 / scalar(9.0) - I2 / scalar(3.0), small);
+    const scalar m = minS(I1, great);
+    const scalar alpha2 = m * (m * m) / scalar(27.0) - I1 * I2 / scalar(6.0) + scalar(0.5) * I3;
+    const scalar alpha3 =
+        (scalar(1.0) / scalar(3.0)) *
+        std::acos(maxS(scalar(-1) + small, minS(scalar(1) - small, alpha2 / std::pow(alpha1, scalar(3.0) / scalar(2.0)))));
+    const scalar piBy3 = scalar(3.14159265358979323846) / scalar(3.0);
+    const scalar r1 = scalar(2.0) * std::sqrt(alpha1);
+    const scalar s1 = std::sqrt(maxS(I1 / scalar(3.0) + r1 * std::cos(alpha3), small));
+    const scalar s2 = std::sqrt(maxS(I1 / scalar(3.0) - r1 * std::cos(piBy3 + alpha3), small));
+    const scalar s3 = std::sqrt(maxS(I1 / scalar(3.0) - r1 * std::cos(piBy3 - alpha3), small));
+    return coeff * s3 * (s1 - s2) * (s2 - s3) / maxS(s1 * s1, small);
+}
+
 // SpalartAllmaras DES length scale dTilda (y where RAS) for one cell.
 VELA_HD inline scalar saDTilda(const SpalartAllmaras::Coeffs& c, const SpalartAllmarasDES::DesCoeffs& d, scalar nu,
                                scalar f1, scalar f2, scalar ft2, scalar y, scalar delta, scalar hmax, scalar nut,
                                scalar magGradU, scalar nuEff) {
     const scalar small = detail::kSmall;
     // Low-Reynolds-number correction of the LES length scale.
-    scalar psi = 1;
-    if (d.lowReCorrection) {
-        psi = std::sqrt(minS(scalar(100), (1 - c.Cb1 / (c.Cw1 * sqr(c.kappa) * d.fwStar) * (ft2 + (1 - ft2) * f2)) /
-                                              maxS(small, f1 * maxS(scalar(1e-10), 1 - ft2))));
-    }
+    const scalar psi = saPsi(c, d, f1, f2, ft2);
     const scalar lLES = psi * d.CDES * delta;
     if (d.mode == DesMode::IDDES) return iddesLength(y, lLES, psi, y, hmax, nut, nu, magGradU, c.kappa, d.iddes);
     if (d.mode == DesMode::DDES) {
@@ -85,6 +128,12 @@ IddesCoeffs readIddes(const io::Dictionary& c, IddesCoeffs d) {
 void desDeltas(const ModelContext& mc, const io::Dictionary& les, DesMode mode, const std::string& model,
                Array<scalar>& delta, Array<scalar>& hmax) {
     if (mode != DesMode::IDDES) {
+        if (VorticityDelta::handles(les.get<std::string>("delta")) && io::v2412Dialect()) {
+            // Computed by the model (VorticityDelta); OpenFOAM's initial
+            // delta is SMALL.
+            delta.assign(std::vector<scalar>(static_cast<std::size_t>(mc.polyMesh.nCells), detail::kSmall));
+            return;
+        }
         delta.assign(lesDelta(mc, les, model));
         return;
     }
@@ -116,7 +165,9 @@ SpalartAllmarasDES::SpalartAllmarasDES(const ModelContext& mc, const io::Turbule
     d_.Ct3 = coeff(c, "Ct3", scalar(1.2));
     d_.Ct4 = coeff(c, "Ct4", scalar(0.5));
     d_.fwStar = coeff(c, "fwStar", scalar(0.424));
-    d_.Cd1 = delayed ? coeff(c, "Cd1", scalar(8)) : scalar(8);
+    // v2412 DDES with useSigma reads Cd1 from Cd1Sigma (default 10).
+    const bool sigma2412 = io::v2412Dialect() && c.getOrDefault<bool>("useSigma", false);
+    d_.Cd1 = delayed ? (sigma2412 ? coeff(c, "Cd1Sigma", scalar(10)) : coeff(c, "Cd1", scalar(8))) : scalar(8);
     d_.Cd2 = delayed ? coeff(c, "Cd2", scalar(3)) : scalar(3);
     d_.mode = mode;
     if (mode == DesMode::IDDES) d_.iddes = readIddes(c, {8, 3, 3.55, 1.63});
@@ -125,12 +176,9 @@ SpalartAllmarasDES::SpalartAllmarasDES(const ModelContext& mc, const io::Turbule
         // default; the sigma form of Stilda and the ZDES shielding are
         // v2412 options VelaCFD does not have.
         d_.ft2 = c.getOrDefault<bool>("ft2", false);
-        if (c.getOrDefault<bool>("useSigma", false))
-            io::refuse("LESModel", type() + ": useSigma (the sigma form of Stilda) is not implemented");
-        if (mode == DesMode::IDDES && !c.getOrDefault<bool>("fe", true))
-            io::refuse("LESModel", type() +
-                                       ": fe false (the Gritskevich form without the elevating function) is not "
-                                       "implemented");
+        d_.useSigma = c.getOrDefault<bool>("useSigma", false);
+        d_.Ctrans = coeff(c, "Ctrans", scalar(67.7));
+        if (mode == DesMode::IDDES) d_.iddes.fe = c.getOrDefault<bool>("fe", true);
         if (delayed) {
             const std::string shielding = c.getOrDefault<std::string>("shielding", "standard");
             if (shielding != "standard")
@@ -146,20 +194,35 @@ SpalartAllmarasDES::SpalartAllmarasDES(const ModelContext& mc, const io::Turbule
     les_ = props.dict.subDict("LES");
     desDeltas(mc, les_, mode, type(), delta_, hmax_);
     if (isVanDriest(les_)) vanDriest_ = std::make_unique<VanDriestDelta>(mc, les_, type());
+    if (mode != DesMode::IDDES && io::v2412Dialect() && VorticityDelta::handles(les_.get<std::string>("delta"))) {
+        vortDelta_ = std::make_unique<VorticityDelta>(mc, les_, type());
+        if (vortDelta_->computedAtConstruction()) updateVorticityDelta();
+    }
 }
 
 SpalartAllmarasDES::~SpalartAllmarasDES() = default;
+
+void SpalartAllmarasDES::updateVorticityDelta() {
+    const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
+    const auto gradC = fv::fvc::grad(U_, schemes_.grad("curl(" + U_.name() + ")"));
+    vortDelta_->compute(gradC, gradU, nut_.internal().data(), nu_, nuCells(), y_.data(), delta_);
+}
 
 void SpalartAllmarasDES::meshMoved() {
     SpalartAllmaras::meshMoved();
     desDeltas(mc_, les_, mode_, type(), delta_, hmax_);
     if (vanDriest_) vanDriest_ = std::make_unique<VanDriestDelta>(mc_, les_, type());
+    if (vortDelta_) {
+        vortDelta_ = std::make_unique<VorticityDelta>(mc_, les_, type());
+        updateVorticityDelta();
+    }
 }
 
 void SpalartAllmarasDES::correct(bool finalIter) {
     // OpenFOAM LESModel::correct: the delta first.
     if (vanDriest_ && svc_.timeIndex() % vanDriest_->calcInterval() == 0)
         delta_.assign(vanDriest_->compute(U_, nut_, nu_, nuField()));
+    if (vortDelta_) updateVorticityDelta();
     const label nc = nuTilda_.context().nCells();
     const Coeffs c = c_;
     const DesCoeffs d = d_;
@@ -198,7 +261,20 @@ void SpalartAllmarasDES::correct(bool finalIter) {
                 const scalar dTilda = saDTilda(c, d, nu, f1, f2, ft2, y[i], dl[i], hm ? hm[i] : scalar(0), nt0[i],
                                                std::sqrt(magSqr(gu[i])), ne[i]);
                 const scalar kd2 = sqr(c.kappa * dTilda);
-                const scalar Stilda = maxS(Omega + f2 * nt / kd2, c.Cs * Omega);
+                scalar Sdes = Omega;
+                if (d.useSigma) {
+                    // v2412: the sigma strain where the model is in LES mode.
+                    const scalar Ss = sigmaStrain(gu[i], d.Ctrans);
+                    if (d.mode == DesMode::DDES) {
+                        const scalar lLES = saPsi(c, d, f1, f2, ft2) * d.CDES * dl[i];
+                        const scalar fd = shieldFd(ne[i], std::sqrt(magSqr(gu[i])), c.kappa, y[i], d.Cd1, d.Cd2);
+                        Sdes = Omega - fd * (y[i] - lLES > 0 ? scalar(1) : scalar(0)) * (Omega - Ss);
+                    } else {
+                        const scalar p = dTilda - y[i] > 0 ? scalar(1) : scalar(0);
+                        Sdes = p * Omega + (scalar(1) - p) * Ss;
+                    }
+                }
+                const scalar Stilda = maxS(Sdes + f2 * nt / kd2, c.Cs * Sdes);
                 const scalar r = minS(nt / (maxS(Stilda, small) * kd2), scalar(10));
                 const scalar g = r + c.Cw2 * (pow6(r) - r);
                 const scalar fw = g * std::pow((1 + pow6(c.Cw3)) / (pow6(g) + pow6(c.Cw3)), scalar(1.0) / scalar(6.0));
@@ -297,8 +373,15 @@ KOmegaSSTDES::KOmegaSSTDES(const ModelContext& mc, const io::TurbulencePropertie
     kappa_ = coeff(c, "kappa", kappa_);
     CDESkom_ = coeff(c, "CDESkom", CDESkom_);
     CDESkeps_ = coeff(c, "CDESkeps", CDESkeps_);
+    if (io::v2412Dialect()) {
+        useSigma_ = c.getOrDefault<bool>("useSigma", false);
+        Ctrans_ = coeff(c, "Ctrans", Ctrans_);
+        if (useSigma_ && mode == DesMode::IDDES)
+            io::refuse("LESModel", "kOmegaSSTIDDES: useSigma (the sigma strain) is not implemented");
+    }
     if (delayed) {
-        Cd1_ = coeff(c, "Cd1", Cd1_);
+        // v2412 with useSigma: Cd1 from Cd1Sigma (default 22).
+        Cd1_ = useSigma_ ? coeff(c, "Cd1Sigma", scalar(22)) : coeff(c, "Cd1", Cd1_);
         Cd2_ = coeff(c, "Cd2", Cd2_);
     }
     if (mode == DesMode::IDDES) iddes_ = readIddes(c, iddes_);
@@ -309,23 +392,172 @@ KOmegaSSTDES::KOmegaSSTDES(const ModelContext& mc, const io::TurbulencePropertie
     les_ = les;
     desDeltas(mc, les, mode, type(), delta_, hmax_);
     if (isVanDriest(les_)) vanDriest_ = std::make_unique<VanDriestDelta>(mc, les_, type());
+    if (mode != DesMode::IDDES && io::v2412Dialect() && VorticityDelta::handles(les_.get<std::string>("delta"))) {
+        vortDelta_ = std::make_unique<VorticityDelta>(mc, les_, type());
+        if (vortDelta_->computedAtConstruction()) updateVorticityDelta();
+    }
 }
 
 KOmegaSSTDES::~KOmegaSSTDES() = default;
+
+void KOmegaSSTDES::updateVorticityDelta() {
+    const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
+    const auto gradC = fv::fvc::grad(U_, schemes_.grad("curl(" + U_.name() + ")"));
+    vortDelta_->compute(gradC, gradU, nut_.internal().data(), nu_, nuCells(), yCells_.data(), delta_);
+}
 
 void KOmegaSSTDES::meshMoved() {
     KOmegaSST::meshMoved();
     desDeltas(mc_, les_, mode_, type(), delta_, hmax_);
     if (vanDriest_) vanDriest_ = std::make_unique<VanDriestDelta>(mc_, les_, type());
+    if (vortDelta_) {
+        vortDelta_ = std::make_unique<VorticityDelta>(mc_, les_, type());
+        updateVorticityDelta();
+    }
 }
 
 void KOmegaSSTDES::correct(bool finalIter) {
     if (vanDriest_ && svc_.timeIndex() % vanDriest_->calcInterval() == 0)
         delta_.assign(vanDriest_->compute(U_, nut_, nu_, nuField()));
+    if (vortDelta_) updateVorticityDelta();
     KOmegaSST::correct(finalIter);
 }
 
+void KOmegaSSTDES::currentF1(fv::volScalarField& F1f) const {
+    const fv::FvContext& ctx = k_.context();
+    const fv::FvView v = ctx.view();
+    const label nc = v.m.nCells;
+    fv::volScalarField CDkOmega(ctx, "CDkOmega", scalar(0), "calculated");
+    {
+        const auto gk = fv::fvc::grad(k_, schemes_.grad("grad(" + k_.name() + ")"));
+        const auto gw = fv::fvc::grad(omega_, schemes_.grad("grad(" + omega_.name() + ")"));
+        const scalar ao2 = 2 * alphaOmega2_;
+        const Vec3* gki = gk.internal().data();
+        const Vec3* gkb = gk.boundary().data();
+        const Vec3* gwi = gw.internal().data();
+        const Vec3* gwb = gw.boundary().data();
+        const scalar* wi = omega_.internal().data();
+        const scalar* wb = omega_.boundary().data();
+        scalar* ci = CDkOmega.internal().data();
+        scalar* cb = CDkOmega.boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { ci[c] = ao2 * dot(gki[c], gwi[c]) / wi[c]; });
+        parallel_for(
+            v.nBoundaryFaces,
+            VELA_LAMBDA(label b) { cb[b] = v.boundaryActive[b] != 0 ? ao2 * dot(gkb[b], gwb[b]) / wb[b] : scalar(0); });
+    }
+    F1(CDkOmega, F1f);
+}
+
+bool KOmegaSSTDES::sigmaS2(const fv::volTensorField& gradU, fv::volScalarField& S2) const {
+    if (!useSigma_) return false;
+    // OpenFOAM v2412 kOmegaSSTDES/DDES::S2: F1 (hence CDES) from the k and
+    // omega of the start of correct(); the boundary values follow the
+    // volScalarField algebra (delta and the shielding r are SMALL and 0
+    // there).
+    const fv::FvContext& ctx = k_.context();
+    const fv::FvView v = ctx.view();
+    const label nc = v.m.nCells;
+    fv::volScalarField F1f(ctx, "F1", scalar(0), "calculated");
+    currentF1(F1f);
+    const bool delayed = mode_ == DesMode::DDES;
+    const scalar bs = betaStar_, ck = CDESkom_, ce = CDESkeps_, kappa = kappa_, Cd1 = Cd1_, Cd2 = Cd2_, Ct = Ctrans_;
+    const scalar small = detail::kSmall;
+    const Tensor* gu = gradU.internal().data();
+    const Tensor* gub = gradU.boundary().data();
+    const scalar* ki = k_.internal().data();
+    const scalar* kb = k_.boundary().data();
+    const scalar* wi = omega_.internal().data();
+    const scalar* wb = omega_.boundary().data();
+    const scalar* f1 = F1f.internal().data();
+    const scalar* f1b = F1f.boundary().data();
+    const scalar* dl = delta_.data();
+    const scalar* y = yCells_.data();
+    const scalar* ne = nuEff_.internal().data();
+    scalar* si = S2.internal().data();
+    scalar* sb = S2.boundary().data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar lRAS = std::sqrt(ki[c]) / (bs * wi[c]);
+            const scalar lLES = (f1[c] * (ck - ce) + ce) * dl[c];
+            const scalar Ss = sigmaStrain(gu[c], Ct);
+            if (delayed) {
+                const scalar magGradU = std::sqrt(magSqr(gu[c]));
+                const scalar r = minS(ne[c] / (maxS(magGradU, small) * sqr(kappa * y[c])), scalar(10));
+                const scalar fd = 1 - std::tanh(std::pow(Cd1 * r, Cd2));
+                si[c] -= fd * (lRAS - lLES > 0 ? scalar(1) : scalar(0)) * (si[c] - Ss * Ss);
+            } else {
+                const scalar p = minS(lLES, lRAS) - lRAS > 0 ? scalar(1) : scalar(0);
+                si[c] = p * si[c] + (scalar(1) - p) * (Ss * Ss);
+            }
+        });
+    parallel_for(
+        v.nBoundaryFaces, VELA_LAMBDA(label b) {
+            if (v.boundaryActive[b] == 0) return;
+            const scalar lRAS = std::sqrt(kb[b]) / (bs * wb[b]);
+            const scalar lLES = (f1b[b] * (ck - ce) + ce) * small;
+            const scalar Ss = sigmaStrain(gub[b], Ct);
+            if (delayed) {
+                sb[b] -= scalar(1) * (lRAS - lLES > 0 ? scalar(1) : scalar(0)) * (sb[b] - Ss * Ss);
+            } else {
+                const scalar p = minS(lLES, lRAS) - lRAS > 0 ? scalar(1) : scalar(0);
+                sb[b] = p * sb[b] + (scalar(1) - p) * (Ss * Ss);
+            }
+        });
+    return true;
+}
+
+bool KOmegaSSTDES::lesRegion(scalar* out) const {
+    // OpenFOAM v2412 kOmegaSSTDES::LESRegion: neg(dTilda - lRAS), with F1
+    // (CDES) of the current k and omega.
+    if (!io::v2412Dialect()) return false;
+    const fv::FvContext& ctx = k_.context();
+    fv::volScalarField F1f(ctx, "F1", scalar(0), "calculated");
+    currentF1(F1f);
+    const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
+    Array<scalar> eps(static_cast<std::size_t>(ctx.nCells()));
+    dTildaCells(F1f, gradU, eps, true);
+    const scalar* e = eps.data();
+    parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { out[c] = e[c]; });
+    return true;
+}
+
+bool KOmegaSSTDES::lesRegionBoundary(scalar* boundary) const {
+    if (!io::v2412Dialect()) return false;
+    // The boundary values of the same algebra: delta is SMALL and the
+    // shielding r 0 (fd 1) on every patch.
+    if (mode_ == DesMode::IDDES)
+        io::refuse("functionObjects", "the LES region boundary values of " + type() + " are not implemented");
+    const fv::FvContext& ctx = k_.context();
+    const fv::FvView v = ctx.view();
+    fv::volScalarField F1f(ctx, "F1", scalar(0), "calculated");
+    currentF1(F1f);
+    const bool delayed = mode_ == DesMode::DDES;
+    const scalar bs = betaStar_, ck = CDESkom_, ce = CDESkeps_;
+    const scalar small = detail::kSmall;
+    const scalar* kb = k_.boundary().data();
+    const scalar* wb = omega_.boundary().data();
+    const scalar* f1b = F1f.boundary().data();
+    parallel_for(
+        v.nBoundaryFaces, VELA_LAMBDA(label b) {
+            if (v.boundaryActive[b] == 0) {
+                boundary[b] = 0;
+                return;
+            }
+            const scalar lRAS = std::sqrt(kb[b]) / (bs * wb[b]);
+            const scalar lLES = (f1b[b] * (ck - ce) + ce) * small;
+            const scalar dTilda =
+                delayed ? maxS(lRAS - scalar(1) * maxS(lRAS - lLES, scalar(0)), small) : minS(lLES, lRAS);
+            boundary[b] = dTilda - lRAS < 0 ? scalar(1) : scalar(0);
+        });
+    return true;
+}
+
 void KOmegaSSTDES::epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const {
+    dTildaCells(F1, gradU, out, false);
+}
+
+void KOmegaSSTDES::dTildaCells(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out,
+                               bool region) const {
     const scalar bs = betaStar_, ck = CDESkom_, ce = CDESkeps_, kappa = kappa_, Cd1 = Cd1_, Cd2 = Cd2_;
     const DesMode mode = mode_;
     const IddesCoeffs ic = iddes_;
@@ -357,7 +589,7 @@ void KOmegaSSTDES::epsilonByk(const fv::volScalarField& F1, const fv::volTensorF
             } else {
                 dTilda = minS(lLES, lRAS);
             }
-            o[c] = std::sqrt(ki[c]) / dTilda;
+            o[c] = region ? (dTilda - lRAS < 0 ? scalar(1) : scalar(0)) : std::sqrt(ki[c]) / dTilda;
         });
 }
 
