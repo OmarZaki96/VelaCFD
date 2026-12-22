@@ -576,6 +576,13 @@ script = "tests/io/foundation_multicomponent_region_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationFilmClouds"
+title = "OpenFOAM 13 clouds fvModel in a multicomponentFluid region with cloud/film transfer (absorb) in foamMultiRun against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_film_clouds_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationBuoyantFluid"
 title = "OpenFOAM 13 buoyant transient fluid (coarse hotRoom, kEpsilon) against stored OpenFOAM 13 results"
 shard = "heat-b"

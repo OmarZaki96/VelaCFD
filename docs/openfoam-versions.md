@@ -72,8 +72,19 @@ A transient `multicomponentFluid` region is a fluid region that also
 solves its species as OpenFOAM 13 does (one `div(phi,Yi_h)` scheme for the
 species and the energy, unity-Lewis diffusion with kappa/Cp, the `Yi`
 solver settings; gate foundationMulticomponentRegion, next to a film and a
-solid, 1e-11). Clouds in such a region (the multiRegion/film tutorials'
-`clouds` fvModel and cloud/film transfer) are not supported yet.
+solid, 1e-11). Such a region in a case with film regions may hold the
+`clouds` fvModel: an uncoupled (`coupled no`) `reactingCloud` that
+evolves once per time step before the predictors, as OpenFOAM 13's
+`clouds::correct`. Its `surfaceFilmModel cloudFilmTransfer` with the film
+region's `filmCloudTransfer` fvModel puts the parcels that hit the film
+patch into the film (interactionType `absorb` or `bounce`): mass,
+momentum relative to the wall velocity (its film-normal part enters the
+film pressure) and the liquid's sensible enthalpy, per face over the face
+area, VbyA and the time step, in the alpha, U and he equations of the
+film. `reactingLookupTableInjection` follows OpenFOAM 13's injection
+(`randomise` draws the injector from the cloud's generator). Gate
+foundationFilmClouds, 1e-11. Coupled clouds, `splashBai` and the film's
+`ejection` models are not supported yet.
 Other region modules are refused. In such a case:
 
 - A solid's `constant/<region>/physicalProperties` with `thermoType

@@ -52,7 +52,19 @@ public:
     // Returns false when the dictionary does not ask for it.
     bool foundationHydrostaticInitialisation();
 
+    // OpenFOAM 13 clouds fvModel in a multicomponentFluid region: the cloud
+    // "cloud" of constant/<region>/cloudProperties (one-way: the carrier
+    // takes none of its sources). setUp once; evolve is clouds::correct (once
+    // per time step, before the predictors); write into <time>/<region>.
+    void setUpFoundationCloud();
+    lagrangian::KinematicCloud* foundationCloud();
+    void evolveFoundationCloud();
+    void writeFoundationCloud(const std::string& regionTimeDir) const;
+
 protected:
+    std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override;
+    struct RegionCloud;
+    std::shared_ptr<RegionCloud> regionCloud_;
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     bool reacting_ = false;
     // An OpenFOAM 13 multicomponentFluid region (foamMultiRun).

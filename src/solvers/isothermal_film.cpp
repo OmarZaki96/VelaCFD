@@ -152,6 +152,25 @@ IsothermalFilmSolver::IsothermalFilmSolver(const std::string& caseDir, std::ostr
                                      "not supported yet");
     if (!fvOptions_->empty())
         io::refuse("isothermalFilm", "fvModels/fvConstraints in isothermalFilm cases are not supported yet");
+    {
+        // filmCloudTransfer (the translation of fvModels leaves it out): the
+        // film side of a cloud's film transfer.
+        const std::string fm = case_.constantDir() + "/fvModels";
+        if (io::fileExists(fm)) {
+            const io::Dictionary d = io::readDictionary(fm, case_.parseOptions());
+            for (const io::Entry* e : d.entries()) {
+                if (!e->isDict() || e->dict().getOrDefault<std::string>("type", "") != "filmCloudTransfer") continue;
+                if (!region.empty() && thermal_) {
+                    if (e->dict().found("ejection"))
+                        io::refuse("filmCloudTransfer", "constant/" + region + "/fvModels: " + e->keyword() +
+                                                            ": film ejection is not supported yet");
+                    cloudTransfer_ = true;
+                } else {
+                    io::refuse("filmCloudTransfer", "filmCloudTransfer outside a film region of a foamMultiRun case");
+                }
+            }
+        }
+    }
     ctx_->registry().setMassFlux("alphaRhoPhi");
     log_ << "Selecting thermodynamics package \n";
     thermo_ = std::make_unique<thermo::FluidThermo>(ctx, case_, startTimeName_, *p_);
@@ -643,6 +662,8 @@ void IsothermalFilmSolver::correctContinuityError() {
     const scalar* a = alpha_->internal().data();
     const scalar* a0 = alpha0_.data();
     const scalar* arp = alphaRhoPhi_->values().data();
+    const scalar* cs = cloudTransferred_ ? cloudAlpha_.data() : nullptr;
+    const scalar dtC = static_cast<scalar>(time_->deltaT());
     scalar* ce = contErr_.data();
     parallel_for(
         ctx.nCells(), VELA_LAMBDA(label c) {
@@ -657,6 +678,8 @@ void IsothermalFilmSolver::correctContinuityError() {
                 }
             }
             ce[c] = rDt * (r[c] * a[c] - r0[c] * a0[c]) + d / m.V[c];
+            // - (fvModels.source(rho, alpha) & alpha)
+            if (cs) ce[c] -= cs[c] / dtC;
         });
 }
 
@@ -684,6 +707,8 @@ void IsothermalFilmSolver::continuityPredictor() {
         const scalar* r0 = rho0_.data();
         const scalar* a0 = alpha0_.data();
         const scalar* arp = alphaRhoPhi_->values().data();
+        const scalar* cs = cloudTransferred_ ? cloudAlpha_.data() : nullptr;
+        const scalar dtS = static_cast<scalar>(time_->deltaT());
         scalar* a = alpha_->internal().data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
@@ -698,7 +723,8 @@ void IsothermalFilmSolver::continuityPredictor() {
                         d += arp[f] * m.faceSign(c, f);
                     }
                 }
-                const scalar src = rDt * r0[c] * a0[c] * V - (d / V) * V;
+                scalar src = rDt * r0[c] * a0[c] * V - (d / V) * V;
+                if (cs) src += (cs[c] / dtS) * V;
                 a[c] = src / (rDt * r[c] * V);
             });
     }
@@ -753,6 +779,19 @@ void IsothermalFilmSolver::momentumPredictor(bool final) {
         const Array<Vec3> F = contactForce();
         eqn->addSource(F, 1);
     }
+    if (cloudTransferred_) {
+        // + the cloud's momentum source without its film-normal part.
+        const Vec3* cu = cloudU_.data();
+        const Vec3* n = nHat_.data();
+        const scalar dtC = static_cast<scalar>(time_->deltaT());
+        Vec3* S = eqn->source().data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                Vec3 s = (cu[c] / dtC) * m.V[c];
+                s = s - n[c] * dotV(n[c], s);
+                S[c] += s;
+            });
+    }
     const double rf = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), final);
     if (rf > 0) eqn->relax(static_cast<scalar>(rf));
 
@@ -796,6 +835,7 @@ IsothermalFilmSolver::FaceTerms IsothermalFilmSolver::faceTerms() {
     // cell, after the other patches took their (previous) cell values.
     p_->correctBoundaryConditions();
     if (beforePe_) beforePe_();
+    addCloudPressure();
     fv::volScalarField sig(ctx, "sigma", sigma_, "calculated");
     fv::volScalarField lap = fv::fvc::laplacian(sig, *delta_, schemes_.laplacian("laplacian(sigma,delta)"));
     Array<scalar> q(nc), xs(nc);
@@ -1034,12 +1074,15 @@ void IsothermalFilmSolver::correctAlpha(bool final, label nCorr) {
                 const scalar* r = rho_->internal().data();
                 const scalar* r0 = rho0_.data();
                 const scalar* a0 = alpha0_.data();
+                const scalar* cs = cloudTransferred_ ? cloudAlpha_.data() : nullptr;
+                const scalar dtC = static_cast<scalar>(time_->deltaT());
                 scalar* D = eqn.ldu().diag().data();
                 scalar* S = eqn.source().data();
                 parallel_for(
                     nc, VELA_LAMBDA(label c) {
                         D[c] += rDt * r[c] * m.V[c];
                         S[c] += rDt * r0[c] * a0[c] * m.V[c];
+                        if (cs) S[c] += (cs[c] / dtC) * m.V[c];
                     });
             }
             const bool finalIter = finalCorr && no == nNonOrth;
@@ -1178,6 +1221,8 @@ void IsothermalFilmSolver::solveEnergy(bool final) {
         const scalar* r0 = rho0_.data();
         const scalar* h0 = he0_.data();
         const scalar* ce = contErr_.data();
+        const scalar* cs = cloudTransferred_ ? cloudHe_.data() : nullptr;
+        const scalar dtC = static_cast<scalar>(time_->deltaT());
         scalar* D = eqn.ldu().diag().data();
         scalar* S = eqn.source().data();
         parallel_for(
@@ -1186,11 +1231,52 @@ void IsothermalFilmSolver::solveEnergy(bool final) {
                 D[c] += rDt * a[c] * r[c] * V;
                 S[c] += rDt * a0[c] * r0[c] * h0[c] * V;
                 D[c] -= ce[c] * V;
+                if (cs) S[c] += (cs[c] / dtC) * V;
             });
     }
     const double rf = fv::relaxFactor(case_.fvSolution(), "equations", hn, final);
     if (rf > 0) eqn.relax(static_cast<scalar>(rf));
     logSolve(eqn.solve(linearSolver(final ? hn + "Final" : hn)));
+}
+
+void IsothermalFilmSolver::setCloudTransfer(const std::vector<scalar>& massByArea,
+                                            const std::vector<Vec3>& momentumByArea,
+                                            const std::vector<scalar>& energyByArea) {
+    // filmCloudTransfer::CloudToFilmTransferRate: the face values in the
+    // surface faces' cells, over VbyA (deltaT when used).
+    const label nc = ctx_->nCells();
+    const Patch& sp = ctx_->patches()[static_cast<std::size_t>(surfacePatch_)];
+    if (static_cast<label>(massByArea.size()) != sp.size || static_cast<label>(momentumByArea.size()) != sp.size ||
+        static_cast<label>(energyByArea.size()) != sp.size)
+        throw std::logic_error("setCloudTransfer: wrong surface patch size");
+    const std::vector<label>& owner = polyMeshRef().owner;
+    const std::vector<scalar> vbya = VbyA_.toHost();
+    std::vector<scalar> a(static_cast<std::size_t>(nc), scalar(0)), e(a);
+    std::vector<Vec3> u(static_cast<std::size_t>(nc), Vec3{});
+    for (label k = 0; k < sp.size; ++k) {
+        const auto c = static_cast<std::size_t>(owner[static_cast<std::size_t>(sp.start + k)]);
+        const auto j = static_cast<std::size_t>(k);
+        a[c] = massByArea[j] / vbya[c];
+        u[c] = momentumByArea[j] / vbya[c];
+        e[c] = energyByArea[j] / vbya[c];
+    }
+    cloudAlpha_.assign(a);
+    cloudU_.assign(u);
+    cloudHe_.assign(e);
+    cloudTransferred_ = true;
+}
+
+void IsothermalFilmSolver::addCloudPressure() {
+    // pe(): p.internalField() += VbyA (nHat & fvModels.source(alpha, rho, U) & U).
+    if (!cloudTransferred_) return;
+    const scalar dt = static_cast<scalar>(time_->deltaT());
+    const Vec3* cu = cloudU_.data();
+    const Vec3* n = nHat_.data();
+    const scalar* vb = VbyA_.data();
+    scalar* p = p_->internal().data();
+    parallel_for(
+        ctx_->nCells(), VELA_LAMBDA(label c) { p[c] += vb[c] * dotV(n[c], cu[c] / dt); });
+    p_->touch();
 }
 
 double IsothermalFilmSolver::maxDeltaT(scalar co) const {

@@ -1,0 +1,1 @@
+- OpenFOAM 13 `foamMultiRun` film cases with clouds: the `clouds` fvModel in a `multicomponentFluid` region (uncoupled `reactingCloud`) and the cloud/film transfer (`cloudFilmTransfer` absorb or bounce, film `filmCloudTransfer` sources in alpha, U, he and the film pressure). OpenFOAM 13 `reactingLookupTableInjection`. Gate `foundationFilmClouds`.

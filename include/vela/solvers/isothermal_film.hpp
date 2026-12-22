@@ -89,6 +89,20 @@ public:
     const fv::volScalarField& delta() const { return *delta_; }
     const fv::volScalarField& alpha() const { return *alpha_; }
 
+    // OpenFOAM 13 filmCloudTransfer fvModel (constant/<region>/fvModels):
+    // the parcels a cloud of the neighbouring fluid region gives the film.
+    bool cloudTransfer() const { return cloudTransfer_; }
+    label surfacePatch() const { return surfacePatch_; }
+    // resetFromCloudFields + parcelFromCloud after a cloud evolve: per face
+    // of the surface patch, the mass, momentum and energy the cloud put on
+    // its neighbour face, each divided by that face's area. The film's
+    // sources are then these over VbyA and deltaT, in the surface faces'
+    // cells (alpha, U and he; the normal momentum goes into pe).
+    void setCloudTransfer(const std::vector<scalar>& massByArea, const std::vector<Vec3>& momentumByArea,
+                          const std::vector<scalar>& energyByArea);
+    // The film's p internal field += VbyA (nHat & the momentum source).
+    void addCloudPressure();
+
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
@@ -127,6 +141,10 @@ private:
     double cumulativeContErr_ = 0;
     bool thermal_ = false;
     std::function<void()> beforeEnergy_, afterThermo_, beforePe_;
+    bool cloudTransfer_ = false, cloudTransferred_ = false;
+    // Per cell: the cloud's sources over VbyA (to be divided by deltaT).
+    Array<scalar> cloudAlpha_, cloudHe_;
+    Array<Vec3> cloudU_;
 };
 
 // OpenFOAM 13's film module (`solver film;`): the thermal film.
