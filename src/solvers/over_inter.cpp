@@ -893,11 +893,8 @@ void OverInterSolver::correctMixture() {
     parallel_for(nc, VELA_LAMBDA(label c) { nu[c] = p2[c] / rp[c]; });
     ov.interpolate(nu);
     if (ctx_->nGhosts() > 0) nu_->updateGhosts();
-    // Curvature: K = -div(nHatf) and sigma*K are field results (two passes;
-    // sigma is uniform).
-    ov.interpolate(K_->internal().data());
-    ov.interpolate(K_->internal().data());
-    if (ctx_->nGhosts() > 0) K_->updateGhosts();
+    // Curvature: K = -div(nHatf) is not interpolated at the acceptors
+    // (surfaceIntegrate's result is not); sigma*K is (pRghFaceForce).
 }
 
 bool OverInterSolver::addPhaseStresses(fv::fvVectorMatrix& UEqn, const fv::volTensorField& gradU) {

@@ -1228,6 +1228,8 @@ fv::surfaceScalarField InterSolver::pRghFaceForce() const {
             parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = sbv[i] * kb[i]; });
         }
     }
+    // v2412 overset: sigma*K is a field result, interpolated at the acceptors.
+    if (overset_ && io::v2412Dialect() && !overset_->solving()) overset_->interpolate(sigmaK.internal().data());
     const auto sigmaKf = fv::fvc::interpolate(sigmaK);
     const std::string aName = alpha1_->name();
     const auto snA =
