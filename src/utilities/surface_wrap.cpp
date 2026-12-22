@@ -474,6 +474,29 @@ int runSurfaceWrap(const std::vector<std::string>& args) {
             return cross(sub(X[static_cast<std::size_t>(q[static_cast<std::size_t>((v + 1) % 4)])], p),
                          sub(X[static_cast<std::size_t>(q[static_cast<std::size_t>((v + 3) % 4)])], p));
         };
+        // Quads across each quad edge.
+        std::vector<std::array<int, 4>> quadNbr(quads.size(), {-1, -1, -1, -1});
+        {
+            std::unordered_map<std::uint64_t, std::pair<int, int>> edgeQuad;
+            for (std::size_t q = 0; q < quads.size(); ++q)
+                for (int v = 0; v < 4; ++v) {
+                    int a = quads[q][static_cast<std::size_t>(v)], b = quads[q][static_cast<std::size_t>((v + 1) % 4)];
+                    if (a > b) std::swap(a, b);
+                    const std::uint64_t key = (static_cast<std::uint64_t>(a) << 32) | static_cast<std::uint32_t>(b);
+                    auto [it, isNew] = edgeQuad.emplace(key, std::make_pair(static_cast<int>(q), v));
+                    if (!isNew) {
+                        quadNbr[q][static_cast<std::size_t>(v)] = it->second.first;
+                        quadNbr[static_cast<std::size_t>(it->second.first)]
+                               [static_cast<std::size_t>(it->second.second)] = static_cast<int>(q);
+                    }
+                }
+        }
+        auto quadUnitNormal = [&](const std::vector<D3>& X, std::size_t q) {
+            D3 n{0, 0, 0};
+            for (int v = 0; v < 4; ++v) n = add(n, corner(X, quads[q], v));
+            const double m = mag(n);
+            return m > 0 ? mul(1 / m, n) : n;
+        };
         auto quadOk = [&](const std::vector<D3>& X, std::size_t q) {
             D3 c[4];
             for (int v = 0; v < 4; ++v) {
@@ -481,7 +504,8 @@ int runSurfaceWrap(const std::vector<std::string>& args) {
                 const double m = mag(c[v]);
                 if (m <= 1e-6 * h * h || dot(c[v], quadNormal[q]) < -0.17 * m) return false;
             }
-            return dot(c[0], c[2]) > 0 && dot(c[1], c[3]) > 0;
+            if (dot(c[0], c[2]) <= 0 || dot(c[1], c[3]) <= 0) return false;
+            return true;
         };
 
         // Feature edges of the input: edges whose triangles' normals are
@@ -671,6 +695,47 @@ int runSurfaceWrap(const std::vector<std::string>& args) {
             }
         }
 
+        // Spikes: where the wrap folds back sharper than 60 degrees across
+        // a quad edge (points of one quad pulled apart by different
+        // targets), the quads' points move to the mean of their neighbours,
+        // where their quads stay acceptable.
+        std::size_t nSpikes = 0;
+        for (int round = 0; round < 10; ++round) {
+            std::vector<char> mv(nP, 0);
+            bool any = false;
+            for (std::size_t q = 0; q < quads.size(); ++q) {
+                const D3 n = quadUnitNormal(P, q);
+                for (int r : quadNbr[q])
+                    if (r >= 0 && dot(n, quadUnitNormal(P, static_cast<std::size_t>(r))) < -0.5) {
+                        for (int v : quads[q]) mv[static_cast<std::size_t>(v)] = 1;
+                        any = true;
+                        break;
+                    }
+            }
+            if (!any) break;
+            const std::vector<D3> old = P;
+            for (std::size_t v = 0; v < nP; ++v) {
+                if (!mv[v] || nbr[v].empty()) continue;
+                D3 m{0, 0, 0};
+                for (int u : nbr[v]) m = add(m, old[static_cast<std::size_t>(u)]);
+                P[v] = mul(1.0 / static_cast<double>(nbr[v].size()), m);
+                ++nSpikes;
+            }
+            for (int r2 = 0; r2 < 50; ++r2) {
+                std::size_t nBad = 0;
+                for (std::size_t q = 0; q < quads.size(); ++q) {
+                    if (quadOk(P, q)) continue;
+                    for (int v : quads[q])
+                        if (P[static_cast<std::size_t>(v)] != old[static_cast<std::size_t>(v)]) {
+                            P[static_cast<std::size_t>(v)] = old[static_cast<std::size_t>(v)];
+                            ++nBad;
+                        }
+                }
+                if (nBad == 0) break;
+            }
+        }
+        if (std::getenv("VELA_WRAP_DEBUG")) std::cerr << "spike points moved " << nSpikes << "\n";
+
         // Triangles: each quad split along its shorter diagonal (the other
         // where that one folds).
         auto split = [&] {
@@ -763,6 +828,147 @@ int runSurfaceWrap(const std::vector<std::string>& args) {
                 if (nBad == 0) break;
             }
         }
+        // Short edges: thin strips of triangles where the wrap turns round
+        // a feature edge give meshers needle cells. Edges shorter than a
+        // quarter cube collapse (shortest first) where the surface stays
+        // manifold (the two points share exactly two neighbours) and no
+        // triangle around turns more than 30 degrees or becomes a sliver;
+        // the point goes to whichever of the two ends or the middle turns
+        // triangles least. If that makes triangles cross, all collapses are
+        // undone.
+        std::size_t nCollapsed = 0;
+        if (nCross == 0) {
+            const std::vector<D3> keepP = P;
+            const std::vector<std::array<int, 3>> keepOut = out;
+            std::vector<std::vector<int>> vtri(P.size());
+            for (std::size_t t = 0; t < out.size(); ++t)
+                for (int v : out[t]) vtri[static_cast<std::size_t>(v)].push_back(static_cast<int>(t));
+            std::vector<char> triAlive(out.size(), 1);
+            auto unitNormal = [&](const D3& a, const D3& b, const D3& c) {
+                D3 n = cross(sub(b, a), sub(c, a));
+                const double m = mag(n);
+                return m > 0 ? mul(1 / m, n) : n;
+            };
+            auto minAngle = [](const D3& a, const D3& b, const D3& c) {
+                auto ang = [](const D3& p, const D3& q, const D3& r) {
+                    const D3 u = sub(q, p), w = sub(r, p);
+                    const double l = mag(u) * mag(w);
+                    return l > 0 ? std::acos(std::clamp(dot(u, w) / l, -1.0, 1.0)) * 180 / M_PI : 0.0;
+                };
+                return std::min({ang(a, b, c), ang(b, c, a), ang(c, a, b)});
+            };
+            for (int pass = 0; pass < 5; ++pass) {
+                std::vector<std::pair<double, std::array<int, 2>>> edges;
+                for (std::size_t t = 0; t < out.size(); ++t) {
+                    if (!triAlive[t]) continue;
+                    for (int k = 0; k < 3; ++k) {
+                        const int a = out[t][static_cast<std::size_t>(k)],
+                                  b = out[t][static_cast<std::size_t>((k + 1) % 3)];
+                        if (a > b) continue;
+                        const double l = mag(sub(P[static_cast<std::size_t>(a)], P[static_cast<std::size_t>(b)]));
+                        if (l < 0.25 * h) edges.push_back({l, {a, b}});
+                    }
+                }
+                std::sort(edges.begin(), edges.end());
+                std::size_t nPass = 0;
+                for (const auto& [len, e] : edges) {
+                    const int a = e[0], b = e[1];
+                    std::vector<int> shared, others;
+                    for (int t : vtri[static_cast<std::size_t>(a)]) {
+                        if (!triAlive[static_cast<std::size_t>(t)]) continue;
+                        const auto& f = out[static_cast<std::size_t>(t)];
+                        if (std::find(f.begin(), f.end(), b) != f.end())
+                            shared.push_back(t);
+                        else
+                            others.push_back(t);
+                    }
+                    if (shared.size() != 2) continue;
+                    for (int t : vtri[static_cast<std::size_t>(b)])
+                        if (triAlive[static_cast<std::size_t>(t)] &&
+                            std::find(shared.begin(), shared.end(), t) == shared.end())
+                            others.push_back(t);
+                    // Link condition: a and b have exactly two common neighbours.
+                    std::vector<int> na, nb;
+                    for (int t : vtri[static_cast<std::size_t>(a)])
+                        if (triAlive[static_cast<std::size_t>(t)])
+                            for (int v : out[static_cast<std::size_t>(t)])
+                                if (v != a) na.push_back(v);
+                    for (int t : vtri[static_cast<std::size_t>(b)])
+                        if (triAlive[static_cast<std::size_t>(t)])
+                            for (int v : out[static_cast<std::size_t>(t)])
+                                if (v != b) nb.push_back(v);
+                    std::sort(na.begin(), na.end());
+                    na.erase(std::unique(na.begin(), na.end()), na.end());
+                    std::sort(nb.begin(), nb.end());
+                    nb.erase(std::unique(nb.begin(), nb.end()), nb.end());
+                    std::vector<int> common;
+                    std::set_intersection(na.begin(), na.end(), nb.begin(), nb.end(), std::back_inserter(common));
+                    if (common.size() != 2) continue;
+                    const D3 pa = P[static_cast<std::size_t>(a)], pb = P[static_cast<std::size_t>(b)];
+                    const D3 cands[3] = {pa, pb, mul(0.5, add(pa, pb))};
+                    double bestTurn = -2;
+                    int best = -1;
+                    for (int c = 0; c < 3; ++c) {
+                        double worst = 1;
+                        for (int t : others) {
+                            const auto& f = out[static_cast<std::size_t>(t)];
+                            D3 x[3], y[3];
+                            for (int k = 0; k < 3; ++k) {
+                                const int v = f[static_cast<std::size_t>(k)];
+                                x[k] = P[static_cast<std::size_t>(v)];
+                                y[k] = (v == a || v == b) ? cands[c] : x[k];
+                            }
+                            const double turn = dot(unitNormal(x[0], x[1], x[2]), unitNormal(y[0], y[1], y[2]));
+                            if (minAngle(y[0], y[1], y[2]) < 5) worst = -2;
+                            worst = std::min(worst, turn);
+                        }
+                        if (worst > bestTurn) {
+                            bestTurn = worst;
+                            best = c;
+                        }
+                    }
+                    if (best < 0 || bestTurn < std::cos(30 * M_PI / 180)) continue;
+                    P[static_cast<std::size_t>(a)] = cands[best];
+                    for (int t : shared) triAlive[static_cast<std::size_t>(t)] = 0;
+                    for (int t : vtri[static_cast<std::size_t>(b)]) {
+                        if (!triAlive[static_cast<std::size_t>(t)]) continue;
+                        for (int& v : out[static_cast<std::size_t>(t)])
+                            if (v == b) v = a;
+                        vtri[static_cast<std::size_t>(a)].push_back(t);
+                    }
+                    vtri[static_cast<std::size_t>(b)].clear();
+                    ++nPass;
+                }
+                nCollapsed += nPass;
+                if (nPass == 0) break;
+            }
+            // Drop the collapsed triangles and the points no longer used.
+            std::vector<int> newIndex(P.size(), -1);
+            std::vector<D3> P2;
+            std::vector<std::array<int, 3>> out2;
+            for (std::size_t t = 0; t < out.size(); ++t) {
+                if (!triAlive[t]) continue;
+                std::array<int, 3> f = out[t];
+                for (int& v : f) {
+                    int& ni = newIndex[static_cast<std::size_t>(v)];
+                    if (ni < 0) {
+                        ni = static_cast<int>(P2.size());
+                        P2.push_back(P[static_cast<std::size_t>(v)]);
+                    }
+                    v = ni;
+                }
+                out2.push_back(f);
+            }
+            P.swap(P2);
+            out.swap(out2);
+            const std::vector<char> hitT = crossing(out);
+            if (std::count(hitT.begin(), hitT.end(), 1) > 0) {
+                P = keepP;
+                out = keepOut;
+                nCollapsed = 0;
+            }
+        }
+        if (std::getenv("VELA_WRAP_DEBUG")) std::cerr << "short edges collapsed " << nCollapsed << "\n";
         if (std::getenv("VELA_WRAP_DEBUG")) {
             const std::vector<char> hitT = crossing(out);
             for (std::size_t t = 0; t < out.size(); ++t)
@@ -876,7 +1082,7 @@ int runSurfaceWrap(const std::vector<std::string>& args) {
         }
         std::cout << nThin << " points of sheets wrapped from both sides kept " << minThickness
                   << " (minThickness) apart\n";
-        std::cout << "Output " << op.string() << ": " << out.size() << " triangles, " << nP << " points, "
+        std::cout << "Output " << op.string() << ": " << out.size() << " triangles, " << P.size() << " points, "
                   << outNames.size() << " regions\n";
         std::cout << "  closed and manifold: " << (nNonManifold == 0 && nWrongOrient == 0 ? "yes" : "NO") << " ("
                   << nNonManifold << " edges not shared by exactly two triangles, " << nWrongOrient

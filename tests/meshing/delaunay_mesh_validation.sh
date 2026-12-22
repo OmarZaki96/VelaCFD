@@ -7,7 +7,7 @@
 # inside it (data/delaunay_mesh/shapes.py), cell size 0.25:
 #   - checkMesh passes, every cell is a tetrahedron, both patches are
 #     closed and the mesh volume is the box's minus the sphere's to 1e-9;
-#   - no tetrahedron has a dihedral angle below 0.5 degrees;
+#   - no tetrahedron has a dihedral angle below 3 degrees;
 #   - two runs write identical meshes;
 #   - must-fail controls: a sphere with a missing triangle (not closed) is
 #     refused (exit 1) and an unknown dictionary entry too (exit 2).
@@ -66,7 +66,7 @@ mvol=$(sed -n 's/.*Total volume = \([^ ]*\)\..*/\1/p' "$d/log.checkMesh")
 awk -v a="$mvol" -v b="$vol" 'BEGIN { r = (a - b) / b; if (r < 0) r = -r; exit !(r < 1e-9) }' \
     && ok "volume $mvol (expected $vol)" || bad "volume $mvol, expected $vol"
 dmin=$(sed -n 's/.*minimum dihedral angle \([^ ]*\) degrees.*/\1/p' "$d/log")
-awk -v x="$dmin" 'BEGIN { exit !(x > 0.5) }' && ok "minimum dihedral angle $dmin degrees" || bad "minimum dihedral angle $dmin"
+awk -v x="$dmin" 'BEGIN { exit !(x > 3) }' && ok "minimum dihedral angle $dmin degrees" || bad "minimum dihedral angle $dmin"
 cp -r "$d/constant/polyMesh" "$WORK/first"
 "$VELA" delaunayMesh -case "$d" > /dev/null 2>&1
 same=1

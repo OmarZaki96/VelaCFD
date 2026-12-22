@@ -48,11 +48,20 @@ tests and closest-point queries, so none of those defects can break it.
 7. **Untangle.** Quads are split into triangles along the shorter
    diagonal. Where triangles still cross each other, their points (and
    neighbours) move halfway back to the cube surface, which never crosses
-   itself, repeated up to five times, then all the way.
-8. **Regions.** Each output triangle takes the region (patch) of the
+   itself, repeated up to five times, then all the way. Before that,
+   where the wrap folds back sharper than 60 degrees across a quad edge
+   (a spike: points of one quad pulled to different input edges), the
+   quads' points move to the mean of their neighbours.
+8. **Short edges.** Where the wrap turns round a feature edge it leaves
+   thin strips of triangles, which give a mesher needle cells. Edges
+   shorter than a quarter cube collapse, shortest first, where the
+   surface stays manifold and no triangle around turns more than 30
+   degrees or gets an angle below 5 degrees (if that makes triangles
+   cross, the collapses are undone).
+9. **Regions.** Each output triangle takes the region (patch) of the
    nearest input triangle; lone triangles take their neighbours' region;
    triangles with no input near them (sealed gaps) form the region `wrap`.
-9. **Output and report.** The surface (OBJ, STL or another triSurface
+10. **Output and report.** The surface (OBJ, STL or another triSurface
    format by the extension of `output`) with one group or solid per
    region, triangles facing the fluid. The report says whether it is
    closed and manifold, how many triangles cross another, the largest and
@@ -90,6 +99,10 @@ With more than one file, regions are named `<file stem>_<region>`.
   1 cm: 381k triangles, closed and manifold, no self-crossings, mean
   distance 1 mm, 55 s and 0.2 GB on one core. `vela polyHexcoreMesh`
   meshes it (459k cells).
+- The gate's parts (minThickness 4 cm) in a 3.8 x 3.5 x 2 m box: no fold
+  sharper than 56 degrees and no triangle angle below 10 degrees (845
+  before short edges collapsed); `vela delaunayMesh` meshes the space
+  between them with cells of 8 cm (806k tetrahedra, checkMesh passes).
 
 ## Limits of this first version
 

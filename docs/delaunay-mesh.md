@@ -13,13 +13,15 @@ closed: wrap messy CAD with `vela surfaceWrap` first.
    edge in exactly two triangles) and refined by splitting its longest
    edges until none is longer than `cellSize` (longest-edge bisection
    keeps triangle shapes bounded). Surface regions become patches.
-2. **Interior points.** A layer of points off every surface point, on
-   both sides along its normal, at 0.8 of the local edge length (left out
-   where it would come within 0.6 of that of a surface or of another
-   such point), so the tetrahedra on the surfaces are well shaped. Then a
+2. **Interior points.** Layers of points off every surface point, on
+   both sides along its normal: the first at 0.8 of the local edge
+   length, each next one spaced `grading` (default 1.3) times wider, up
+   to the cell size, so cells grow smoothly from the surface triangles'
+   size to `cellSize`. A point is left out within 0.6 of its distance of
+   a surface or within 0.7 of its spacing of an earlier point. Then a
    body-centred cubic lattice of spacing `cellSize` (its Delaunay
    tetrahedra are all alike and well shaped) fills the surfaces' bounding
-   box, except within 1.3 `cellSize` of a surface or 0.7 of a layer
+   box, except within one `cellSize` of a surface or 0.7 of a layer
    point.
 3. **Conforming Delaunay.** The surface and interior points are
    tetrahedralised. Each surface triangle must be a face of the
@@ -36,13 +38,25 @@ closed: wrap messy CAD with `vela surfaceWrap` first.
    number of surfaces are kept (inside a domain box and outside a body in
    it, inside a pipe, ...).
 5. **Slivers.** Tetrahedra with four points nearly on a sphere can be
-   almost flat. The interior points of kept tetrahedra with a dihedral
-   angle below `minDihedral` (default 10 degrees) move by up to 0.15
-   cells in a fixed pseudo-random direction (not closer than a third of a
-   cell to a surface), and the tetrahedralisation is redone, five times
-   at most. Moving them away from the sliver's plane instead, or
-   jittering all points, gave more slivers.
-6. **Output.** `constant/polyMesh` with one cell per tetrahedron, a patch
+   almost flat. Of each kept tetrahedron with a dihedral angle below
+   `minDihedral` (default 10 degrees), the interior point added last is
+   removed and the tetrahedralisation is redone, while that removes fewer
+   points each time (ten times at most). Moving such points at random, or
+   away from the sliver, gave more slivers than it removed.
+6. **Flips and smoothing.** The kept tetrahedra are then improved
+   without changing the boundary: an interior edge shared by 3 to 7
+   tetrahedra is removed (its ring triangulated by dynamic programming
+   for the best smallest angle), or two tetrahedra on a face become three
+   round the edge between their apexes, wherever that raises the smallest
+   dihedral angle (and the new tetrahedra fill exactly the same space);
+   free points of poor tetrahedra move (to the mean of their neighbours,
+   or away from a poor tetrahedron's opposite face) where that raises the
+   smallest angle around them. Up to eight rounds of each.
+7. **Flat caps.** A tetrahedron of four surface points that is still
+   nearly flat and has two or more faces on the boundary lies flat on
+   the surface (two triangles of a nearly flat quad and the other
+   diagonal); it is left out, and its other faces become boundary faces.
+8. **Output.** `constant/polyMesh` with one cell per tetrahedron, a patch
    per surface region (type wall; change with createPatch or
    changeDictionary), and a report of cell counts and dihedral angles.
 
@@ -54,6 +68,7 @@ closed: wrap messy CAD with `vela surfaceWrap` first.
 geometry (domain.stl wrapped.obj);   // in constant/triSurface
 cellSize 0.05;
 minDihedral 10;                      // degrees (default 10)
+grading 1.3;                         // growth of the point layers (default 1.3)
 ```
 
 With more than one file, patches are named `<file stem>_<region>`.
@@ -62,17 +77,22 @@ With more than one file, patches are named `<file stem>_<region>`.
 
 - Gate `delaunayMesh` (`tests/meshing/delaunay_mesh_validation.sh`): the
   space between a 2 m box and a sphere of radius 0.4 (320 triangles),
-  cell size 0.25: 10,940 tetrahedra, checkMesh passes, volume exact to
-  1e-9, smallest dihedral angle 1 degree.
-- A 5 x 3 x 3 box around a sphere of radius 0.5, cell size 0.1: 586k
-  tetrahedra in 64 s on one core, checkMesh passes (13 faces above 70
-  degrees non-orthogonality, most 83), volume exact, 52 tetrahedra with a
-  dihedral angle below 5 degrees (smallest 0.5).
+  cell size 0.25: checkMesh passes, volume exact to 1e-9, smallest
+  dihedral angle 4.4 degrees.
+- A 5 x 3 x 3 box around a sphere of radius 0.5, cell size 0.1: 553k
+  tetrahedra in 60 s on one core, checkMesh passes (most 69 degrees
+  non-orthogonality, skewness 3.4), volume exact, smallest dihedral angle
+  8.2 degrees (52 tetrahedra below 5 degrees before flips and smoothing).
+- The `surfaceWrap` gate's messy parts, wrapped at 4 cm, in a 3.8 x 3.5 x
+  2 m box, cell size 8 cm: 806k tetrahedra in 185 s, checkMesh passes
+  (most 78 degrees non-orthogonality, skewness 3.25), volume equal to the
+  box less the wrap to 1e-5; 32 tetrahedra below 5 degrees (smallest
+  4.2), all where the box's faces meet.
 
 ## First version limits
 
-One cell size everywhere (no grading away from the surfaces, no
-refinement regions); surfaces finer than `cellSize` are kept as they are,
+One cell size away from the surfaces (no refinement regions yet);
+surfaces finer than `cellSize` are kept as they are,
 so very fine surfaces give small cells near them; no prism layers.
 Surfaces that come closer than about a cell to each other (or to
 themselves) need cells that small, and the mesher refuses rather than

@@ -1,1 +1,1 @@
-- `vela surfaceWrap`: wrap points that are not neighbours no longer land on the same stretch of a CAD edge, which left overlapping wrap edges there.
+- `vela surfaceWrap`: wrap points that are not neighbours no longer land on the same stretch of a CAD edge, which left overlapping wrap edges there; spikes where the wrap folded back sharper than 60 degrees are smoothed out, and thin strips of triangles along feature edges collapse, so meshers get no needle cells there.
