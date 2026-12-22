@@ -297,10 +297,25 @@ is no `Treact` and no `equilibriumRateLimiter` (both ignored with a
 notice), the chemistry is integrated once per time step, the chemical
 time scale of PaSR is OpenFOAM 13's (rate-weighted over the forward and
 reverse rates), PaSR's nuEff takes the thermo's density, the kappa field is
-written as `PaSR:kappa` and Qdot is not written. Supported yet: the
-`EulerImplicit` solver (`ode` and the TDAC method are refused),
-(ir)reversible and nonEquilibriumReversible Arrhenius reactions, perfect
-gas species. Cases that need v1912's chemistry set `VELA_V1912_FORMS`.
+written as `PaSR:kappa` and Qdot is not written. The jacobian is OpenFOAM
+13's full one, over the mass fractions, the temperature and the pressure,
+with the derivatives of every rate constant in temperature and, for
+third-body rates, in the concentrations (the fall-off and chemically
+activated rates differentiate only their k0 or kInf factor, as OpenFOAM 13
+does). The rates are evaluated at the temperature clipped to each
+reaction's `Tlow`/`Thigh` (default: the reactions file's `Tlow` 0 and
+`Thigh` 1/DBL_EPSILON); the jacobian uses the unclipped temperature, as
+OpenFOAM 13 does. Chemically activated rates read `k0`, `kInf`, `F` and
+`thirdBodyEfficiencies` sub-dictionaries. Supported yet: the
+`EulerImplicit` solver and `ode` with `seulex` (absTol default
+DBL_EPSILON; the TDAC method is refused), every rate form but
+LangmuirHinshelwood, perfect gas species (gate foundationChemistry13).
+EulerImplicit's step follows the fastest-consumed specie, often one near
+1e-16, so after a few steps results can differ from OpenFOAM 13 by
+round-off amplified to about 1e-7, and seulex's step and order choices
+can flip after a few steps, moving the radicals by about its tolerance;
+OpenFOAM 13 itself does the same under a 1e-14 perturbation. Cases that
+need v1912's chemistry set `VELA_V1912_FORMS`.
 Other region modules are refused. In such a case:
 
 - A solid's `constant/<region>/physicalProperties` with `thermoType
