@@ -20,6 +20,7 @@
 // round as OpenFOAM's sequential loops do; the random draws run on the
 // host in parcel order with OpenFOAM's generator (random.hpp).
 
+#include "vela/lagrangian/mppic_kernels.hpp"
 #include <functional>
 #include <memory>
 #include <string>
@@ -115,6 +116,15 @@ public:
     // The implicit packing model's velocity corrections (public: device
     // lambdas, nvcc).
     void implicitCorrection(ParcelArrays& P, scalar deltaT);
+    // OpenFOAM v2412 (the MPPIC models inside the kinematic cloud): at the
+    // start of the step, before the injection, the averages and the damping
+    // and packing models' fields (KinematicCloud::preEvolve); the parcels
+    // then take mppicCorrection (mppic_kernels.hpp) inside each tracking
+    // step.
+    void prepareV2412(const ParcelArrays& P, scalar deltaT);
+    MppicCorrView view2412() const;
+    // The implicit model's volume-fraction solve (cacheFields).
+    void implicitCacheFields(const ParcelArrays& P, scalar deltaT);
 
 private:
     template <class T>
@@ -130,6 +140,8 @@ private:
 
     AvgField<scalar> volume_, radius_, rhoAvg_, uSqr_, frequency_, mass_, weight_, work_, work2_;
     AvgField<Vec3> u_, uTilde_;
+    // v2412: the damping 1/tau and the explicit packing stress of the step.
+    AvgField<scalar> dampTau_, stress_;
 
     // packingModel: 0 none, 1 explicit, 2 implicit
     int packing_ = 0;

@@ -3149,6 +3149,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const bool coupled = coupled_;
     if (correct && P.UCorrect.size() != n) throw std::logic_error("KinematicCloud::move: no velocity corrections");
     const Vec3* UCorr = correct ? P.UCorrect.data() : nullptr;
+    // OpenFOAM v2412: the MPPIC damping and packing corrections inside each
+    // tracking step (KinematicParcel::calcUCorrection), from the fields of
+    // the step's start (prepareV2412).
+    const MppicCorrView mpc = (!correct && mppicV2412()) ? mppic_->view2412() : MppicCorrView{};
     if (coupled && P.srcN.size() != n) {
         P.srcN.resize(n);
         P.srcCell.resize(n * kSourceSlots);
@@ -3710,6 +3714,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                 isActive = false;
                             }
                         } else {
+                            // calcUCorrection (v2412), with the velocity
+                            // before calc.
+                            const Vec3 UCv = mpc.on() ? mppicCorrection(mpc, m, s, tri, Up, rhoP, dt) : Vec3{};
                             // calc: calcVelocity
                             const scalar mass = rhoP * (kPi / scalar(6) * (d * d * d));
                             Vec3 gA{};
@@ -3729,6 +3736,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                             if (gd0 == -1 && nGD < 3) Up.x = 0;
                             if (gd1 == -1 && nGD < 3) Up.y = 0;
                             if (gd2 == -1 && nGD < 3) Up.z = 0;
+                            if (mpc.on()) Up = Up + UCv;
                             if (coupled) {
                                 // Momentum transfer to the carrier (calc).
                                 const Vec3 deltaUcp = deltaU - ancp * dt;
@@ -6250,6 +6258,26 @@ double KinematicCloud::sampleSize(const Injector& in) {
     }
     // distributionModels::uniform::sample: Random::position(min, max).
     if (in.sizeDist == 2) return in.minValue + rnd_.sample01() * (in.maxValue - in.minValue);
+    if (!foundation_ && io::v2412Dialect()) {
+        // OpenFOAM v2412 distributionModels::normal::sample: the standard
+        // normal CDF between the bounds, inverted with Math::erfInv
+        // (a = 0.147); mu and sigma are the mean and standard deviation.
+        const double mu = in.expectation, sigma = in.variance;
+        const double a = (in.minValue - mu) / sigma;
+        const double b = (in.maxValue - mu) / sigma;
+        const double aPhi = 0.5 * (1.0 + std::erf(a / std::sqrt(2.0)));
+        const double bPhi = 0.5 * (1.0 + std::erf(b / std::sqrt(2.0)));
+        const double u = rnd_.sample01();
+        const double p = u * (bPhi - aPhi) + aPhi;
+        const double y = 2.0 * p - 1.0;
+        constexpr double ka = 0.147;
+        const double k = 2.0 / (ka * 3.14159265358979323846) + 0.5 * std::log(1.0 - y * y);
+        const double h = std::log(1.0 - y * y) / ka;
+        double e = std::sqrt(-k + std::sqrt(k * k - h));
+        if (y < 0) e = -e;
+        const double x = mu + sigma * std::sqrt(2.0) * e;
+        return std::min(std::max(x, in.minValue), in.maxValue);
+    }
     // distributionModels::normal::sample: a truncated normal through an
     // approximate inverse error function (a = 0.147).
     const double a = std::erf((in.minValue - in.expectation) / in.variance);
@@ -6290,10 +6318,16 @@ bool KinematicCloud::patchInjectionPosition(const Injector& in, Vec3& p, label& 
     const D3 A = d3(pm.points[static_cast<std::size_t>(in.triPts[3 * tri])]);
     const D3 B = d3(pm.points[static_cast<std::size_t>(in.triPts[3 * tri + 1])]);
     const D3 C = d3(pm.points[static_cast<std::size_t>(in.triPts[3 * tri + 2])]);
-    // barycentric2D01(sample01(), sample01()): GCC evaluates
-    // the arguments right to left.
-    double t = rnd_.sample01();
-    double s = rnd_.sample01();
+    // barycentric2D01: v1912 passes (sample01(), sample01()) as arguments,
+    // which GCC evaluates right to left (t first); v2412 draws s first.
+    double s = 0, t = 0;
+    if (!foundation_ && io::v2412Dialect()) {
+        s = rnd_.sample01();
+        t = rnd_.sample01();
+    } else {
+        t = rnd_.sample01();
+        s = rnd_.sample01();
+    }
     if (s + t > 1) {
         s = 1 - s;
         t = 1 - t;
@@ -7358,11 +7392,22 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
     }
     if (film_.interaction >= 0 && film_.patch < 0)
         throw std::logic_error("cloud " + name_ + ": thermoSurfaceFilm without a surface film region");
+    // OpenFOAM v2412 KinematicCloud::preEvolve: the MPPIC averages and the
+    // damping and packing fields from the parcels before the injection.
+    if (mppicV2412()) mppic_->prepareV2412(parcels_, static_cast<scalar>(deltaT));
     inject(time, deltaT);
     if (!collision_) {
         // KinematicCloud::motion: Cloud::move over the whole step.
         linearTrack(static_cast<scalar>(deltaT));
-        if (mppic_) mppicMotion(static_cast<scalar>(deltaT));
+        if (mppicV2412()) {
+            // v2412: only the isotropy model acts after the move.
+            if (mppic_->isotropyActive()) {
+                mppic_->updateAverages(parcels_);
+                mppic_->isotropy(parcels_, static_cast<scalar>(deltaT));
+            }
+        } else if (mppic_) {
+            mppicMotion(static_cast<scalar>(deltaT));
+        }
     } else {
         // CollidingCloud::motion: move-collide sub-cycles.
         // PairCollision::nSubCycles: the pair and wall models' counts are
@@ -7504,6 +7549,12 @@ void KinematicCloud::halfStep(scalar dt) {
             U[i] += scalar(0.5) * dt * f[i] / mass;
             L[i] += scalar(0.5) * dt * T[i];
         });
+}
+
+bool KinematicCloud::mppicV2412() const {
+    // OpenFOAM v2412 folds MPPICCloud into KinematicCloud (the corrections
+    // act inside the move); a thermo cloud keeps v1912's MPPIC motion.
+    return mppic_ && !foundation_ && !collision_ && reacting_.kind == CloudKind::kinematic && io::v2412Dialect();
 }
 
 void KinematicCloud::mppicMotion(scalar dt) {

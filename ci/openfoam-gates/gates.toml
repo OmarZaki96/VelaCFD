@@ -223,6 +223,13 @@ script = "tests/lagrangian/v2412_tracking_validation.sh"
 estimate = 5
 
 [[gate]]
+name = "v2412MPPIC"
+title = "OpenFOAM v2412 MPPIC (MPPICFoam column and injectionChannel) against stored v2412 references"
+shard = "compressible-2"
+script = "tests/lagrangian/v2412_mppic_validation.sh"
+estimate = 5
+
+[[gate]]
 name = "dsmc"
 title = "DSMC (dsmcFoam) validation against OpenFOAM"
 shard = "heat-b"

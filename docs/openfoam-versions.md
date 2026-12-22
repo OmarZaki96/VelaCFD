@@ -24,7 +24,10 @@ the volumetric B-spline product order of adjoint shape optimisation;
 particle tracking (a new particle is located from its cell's centre
 starting in the tet a trial track goes furthest in, tet faces are hit only
 below `-detA*SMALL`, and a particle that tracks backwards through 10 tets
-stops); and
+stops); MPPIC damping and packing corrections applied inside each tracking
+step from fields built before the injection, the normal size distribution
+(`mu`, `sigma`) sampled through the normal CDF, and the patch-injection
+point's random draws in v2412's order; and
 the wall-distance and wall-function details listed with the adjoint and
 interIsoFoam sections below.
 
