@@ -373,6 +373,13 @@ script = "tests/multiphase/foundation_two_phase_transport_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationMultiphaseVoF"
+title = "OpenFOAM 13 incompressibleMultiphaseVoF (Courant-dependent sub-cycles, MULES limiter) against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/multiphase/foundation_multiphase_vof_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "phaseChange"
 title = "Cavitation (interPhaseChangeFoam) validation against OpenFOAM"
 shard = "multiphase-a"
