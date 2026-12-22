@@ -1,0 +1,1 @@
+- Validation gate for the simpleFoam turbulentFlatPlate tutorial (kOmegaSST and kEpsilon on its level-3 mesh, with yPlus and wallShearStress) against OpenFOAM v1912.

@@ -8,6 +8,7 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/vol_field.hpp"
+#include "vela/mesh/device_geometry.hpp"
 #include "vela/parallel/ami_halo.hpp"
 #include "vela/parallel/processor_patches.hpp"
 
@@ -46,10 +47,17 @@ void FvContext::buildAddressing() {
     {
         const FvMeshView v = mesh.view();
         const label nPI = mesh.nPolyInternalFaces();
-        Array<label> tmpO(v.nInternalFaces), tmpN(v.nInternalFaces);
-        mem::copyBackendToBackend(tmpO.data(), v.owner, sizeof(label) * v.nInternalFaces);
-        mem::copyBackendToBackend(tmpN.data(), v.neighbour, sizeof(label) * v.nInternalFaces);
-        std::vector<label> o = tmpO.toHost(), n = tmpN.toHost();
+        // The owners and neighbours change only with the face addressing.
+        if (hostAddressingVersion_ != mesh.topologyVersion() ||
+            hostOwner_.size() != static_cast<std::size_t>(v.nInternalFaces)) {
+            Array<label> tmpO(v.nInternalFaces), tmpN(v.nInternalFaces);
+            mem::copyBackendToBackend(tmpO.data(), v.owner, sizeof(label) * v.nInternalFaces);
+            mem::copyBackendToBackend(tmpN.data(), v.neighbour, sizeof(label) * v.nInternalFaces);
+            hostOwner_ = tmpO.toHost();
+            hostNeighbour_ = tmpN.toHost();
+            hostAddressingVersion_ = mesh.topologyVersion();
+        }
+        const std::vector<label>& o = hostOwner_;
         const Couplings& cp = mesh.couplings();
         linalg::InterfaceAddressing ifc;
         ifc.nCoeffs = cp.nGhosts;
@@ -75,17 +83,29 @@ void FvContext::buildAddressing() {
                     ifc.diagShare.push_back(uncovered[static_cast<std::size_t>(g)] ? scalar(1) : cp.donorWeights[k]);
             }
         }
-        o.resize(nPI);
-        n.resize(nPI);
+        const auto faces = [&](std::vector<label>& lo, std::vector<label>& up) {
+            lo.assign(hostOwner_.begin(), hostOwner_.begin() + nPI);
+            up.assign(hostNeighbour_.begin(), hostNeighbour_.begin() + nPI);
+        };
+        std::vector<label> lo, up;
         if (ifc.empty()) {
-            linalg::LduAddressing a(mesh.nCells(), o, n);
+            faces(lo, up);
+            linalg::LduAddressing a(mesh.nCells(), lo, up);
             if (ldu_) {
                 *ldu_ = std::move(a);
             } else {
                 ldu_ = std::make_unique<linalg::LduAddressing>(std::move(a));
             }
         } else {
-            linalg::LduAddressing a(mesh.nCells(), o, n, std::move(ifc));
+            // A moved mesh with the same faces: only the interface entries
+            // change; they are added to the faces' addressing kept from
+            // before (the same as building it from the faces again).
+            if (!faceAddressing_ || faceAddressingVersion_ != mesh.topologyVersion()) {
+                faces(lo, up);
+                faceAddressing_ = std::make_unique<linalg::LduAddressing>(mesh.nCells(), lo, up);
+                faceAddressingVersion_ = mesh.topologyVersion();
+            }
+            linalg::LduAddressing a = linalg::LduAddressing::withInterfaces(*faceAddressing_, std::move(ifc));
             if (ldu_) {
                 *ldu_ = std::move(a);
             } else {
@@ -99,18 +119,12 @@ void FvContext::buildAddressing() {
         // the face order decides, and on uniform block meshes the
         // aggregates come out shaped differently from OpenFOAM's (worse
         // coarse corrections; squareBend's epsilon went negative).
-        const auto& Sf = mesh.hostGeometry().faceAreas;
         // (faceAreaWeights magnitude: the plain areas, as VelaCFD used
-        // before; fewer V-cycles on some meshes, e.g. pitzDaily.)
-        std::vector<scalar> a(v.nInternalFaces), am(v.nInternalFaces);
-        for (label f = 0; f < v.nInternalFaces; ++f) {
-            const Vec3 s = Sf[f];
-            const scalar m = mag(s);
-            const scalar r = m > 0 ? 1 / std::sqrt(m) : scalar(0);
-            a[f] = mag(Vec3{s.x * r, s.y * r * scalar(1.01), s.z * r * scalar(1.02)});
-            am[f] = m;
-        }
-        ldu_->setFaceAreas(std::move(a), std::move(am));
+        // before; fewer V-cycles on some meshes, e.g. pitzDaily.) Computed
+        // on the device, where a moving mesh's geometry is.
+        Array<scalar> a(v.nInternalFaces), am(v.nInternalFaces);
+        if (v.nInternalFaces > 0) gamgFaceAreaWeights(v.Sf, v.nInternalFaces, a.data(), am.data());
+        ldu_->setFaceAreas(a.toHost(), am.toHost());
     }
 }
 

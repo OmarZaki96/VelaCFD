@@ -334,9 +334,7 @@ done
 for p in 0 1; do
     python3 "$HERE/compare_post.py" "$WORK/parallel/processor$p" "$WORK/parallel_vela/processor$p" 0 1 || ok=0
 done
-# reconstructPar gathers OpenFOAM's tracks clouds into the case (vela's
-# leaves them in the processor directories, compared above).
-rm -rf "$WORK/parallel"/0.*/lagrangian/kinematicCloudTracks
+# reconstructPar gathers the tracks clouds into the case too (both codes).
 python3 "$HERE/compare_post.py" "$WORK/parallel" "$WORK/parallel_vela" 0 100 || ok=0
 python3 "$HERE/compare_cloud_fn_fields.py" "$WORK/parallel" "$WORK/parallel_vela" 1e-12 8 || ok=0
 for f in faces1/0/facePostProcessing_plane.dat faces1/0/facePostProcessing_split.dat \

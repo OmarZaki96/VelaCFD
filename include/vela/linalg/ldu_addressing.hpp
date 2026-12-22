@@ -194,6 +194,10 @@ public:
 
     // Build from a mesh's internal faces (owner = lower, neighbour = upper).
     static LduAddressing fromMesh(const PolyMesh& mesh);
+    // `base` (faces only) with the given interface entries added: the same
+    // as constructing from base's faces and `interfaces`, without
+    // regrouping the faces.
+    static LduAddressing withInterfaces(const LduAddressing& base, InterfaceAddressing interfaces);
 
     label nCells() const { return nCells_; }
     label nFaces() const { return nFaces_; }
@@ -262,6 +266,8 @@ public:
 
 private:
     void build();
+    void checkInterfaces() const;
+    void upload();
     void mergeInterfaceEntries();
 
     label nCells_ = 0;

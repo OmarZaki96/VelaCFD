@@ -1087,6 +1087,13 @@ int runCase(const apps::Options& o, std::ostream& out) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // -fileHandler, -ioRanks and -roots (any application or utility).
+    try {
+        io::fileHandler::takeOptions(argc, argv);
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela):\n" << e.what() << "\n";
+        return 1;
+    }
     // OpenFOAM's argList sets FOAM_EXECUTABLE to the application name unless
     // it is already set; a utility runs as its OpenFOAM name.
     if (argc > 1 && argv[1][0] != '-') setenv("FOAM_EXECUTABLE", argv[1], 0);

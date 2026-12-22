@@ -385,8 +385,17 @@ static tank with sub-cycled alpha and an MRF annulus):
   function `sixDoFMotion` (CofG, `translation` and `rotation` Function1s,
   rotation in degrees, x then y then z) moves the mesh like v1912's
   `tabulated6DoFMotion` but with OpenFOAM 13's linear table interpolation;
-  its tables can read one tuple file through `columns (0 1)`. Other movers (rigid bodies,
-  `multiSolidBodyMotionSolver` lists) and topology changers are refused.
+  its tables can read one tuple file through `columns (0 1)`.
+  `motionSolver motionSolverList; solvers { ... }` moves the mesh with
+  each listed solver (solidBody, or one sixDoFRigidBodyMotion body) and
+  adds up their displacements, as OpenFOAM 13 does, so a point that two
+  zones share moves by both (gate foundationMotionSolverList, exact
+  points, flow to 1e-13). Point fields take OpenFOAM 13's `internal`
+  constraint patches (movingCone's mover alone matches OpenFOAM 13).
+  Rigid-body movers, a mover together with a topology changer (the
+  `refiner` of rotatingCube, sloshingTank3D3DoF and floatingObject, the
+  `meshToMesh` mesh sequence of movingCone) and other topology changers
+  are refused.
 - `nAlphaSubCycles` as a Function1 of the interface Courant number (a
   `polynomial` list), `contactAngle` walls (OpenFOAM 13's name for
   `constantAlphaContactAngle`, `limit gradient`) and `MRFnoSlip` walls.
@@ -653,8 +662,32 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   Bezier sbend) agree with v2412 to round-off over three cycles at tight
   solver tolerances; Spalart-Allmaras runs drift apart from round-off
   after about three cycles, amplified by the wall-distance iteration.
-  Refused: line searches, ISQP, Bezier optimisation loops, adjoint
-  kOmegaSST, and topology optimisation.
+  Refused: line searches, ISQP, Bezier optimisation loops and adjoint
+  kOmegaSST.
+
+- **adjointOptimisationFoam, v2412 topology optimisation**
+  (`designVariables` of `type topO`, `updateMethod nullSpace`, a
+  `topOSource` in `fvOptions`): porosity-based, laminar. The design is one
+  value per cell, Helmholtz-filtered (`radius` or `meanRadiusMult`,
+  `growFromWalls`) and projected with any of v2412's interpolation
+  functions (linear, tanh, sinh, SIMP, exp, BorrvallPetersson, invBP);
+  `betaMax` is given or Darcy-based (`DarcyCoeffs`, the inlet's width in
+  2-D, its hydraulic diameter in 3-D). nullSpace honours
+  `strictMaxDVChange` and reads its keys from `updateMethod` itself or
+  its `nullSpace` sub-dictionary; fixed porous zones, `IOcells` and
+  `adjointPorousZones` are applied; a start-time `alpha` field sets the
+  initial design. Each primal and adjoint solver takes its SIMPLE
+  controls (`consistent`, `momentumPredictor`,
+  `nNonOrthogonalCorrectors`) from its own `solutionControls`, as v1912
+  and v2412 do; objectives may carry a `target`; outlets may use
+  `adjointOutletVelocityFlux`. Written as v2412 writes them:
+  `uniform/topOVars`, `uniform/updateMethodDict`, `alpha`, `alphaTilda`,
+  `beta`, and the fluid-solid interface after each design update in
+  `optimisation/topOIsoSurfaces` (VTP and STL; serial runs). R_05x,
+  R_10x, R_20x_massConstr, Dual_Bottleneck 30-70 and the 3DBox `losses`
+  cases on a coarser mesh agree with v2412 to round-off over three
+  cycles at tight solver tolerances. Refused: ISQP, MMA, level-set
+  designs, turbulent porosity, and restarts of a topology run.
 
 - **velocityFilmShell** (a gas wall patch carrying a v2412
   `kinematicThinFilm` on its finite-area mesh, as the inclinedPlaneFilm and
