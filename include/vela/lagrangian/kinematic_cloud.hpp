@@ -183,6 +183,15 @@ struct CollectHit {
     label typeId;
 };
 
+// A tracking sub-step that ends in a particleZoneInfo cellZone (bit k of
+// mask: the k-th particleZoneInfo function's zone).
+struct ZoneHit {
+    Vec3 position;
+    scalar dt, d, mass;
+    label origId, origProc;
+    unsigned mask;
+};
+
 // Parcel data on the host (for injection, compaction, I/O).
 struct HostParcels {
     std::vector<TrackState> state;
@@ -975,6 +984,28 @@ private:
         std::vector<std::vector<double>> d, np, cumulative;
     };
     std::vector<ParticleHistogramFn> histFns_;
+    // v2412 particleZoneInfo: every parcel that moved in a cellZone, per
+    // (origProc, origId): its first time, diameter and mass there, its
+    // latest position, diameter and mass, and the time it spent there.
+    struct ParticleZoneInfoFn {
+        struct Rec {
+            label origId = -1, origProc = 0;
+            Vec3 position{};
+            double time0 = 0, age = 0, d0 = 0, d = 0, mass0 = 0, mass = 0;
+        };
+        std::string name, zone;
+        std::vector<Rec> data;
+        std::unordered_map<long long, std::size_t> index;
+        std::vector<label> maxIDs;
+        bool hasProps = false;
+    };
+    std::vector<ParticleZoneInfoFn> zoneFns_;
+    Array<unsigned> zoneMask_;  // per cell: bit k for zoneFns_[k]'s zone
+    Array<label> zN_;
+    Array<ZoneHit> zHit_;
+    double zoneTime_ = 0;  // OpenFOAM's time value during the move
+    void collectZoneHits(label n);
+    void writeZoneFns(double time);
     bool postHitsOn() const { return !postFns_.empty() || !pifFns_.empty() || !histFns_.empty(); }
     void writeHistograms(double time);
     bool erosionOn_ = false, collisionDensityOn_ = false, cdReady_ = false;

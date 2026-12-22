@@ -2830,6 +2830,27 @@ void KinematicCloud::readProperties() {
                 if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
                 continue;
             }
+            if (type == "particleZoneInfo") {
+                if (!transient_)
+                    refuse("cloudFunctions", rel + ": particleZoneInfo on a steady cloud is not supported yet");
+                if (parallel::active())
+                    refuse("cloudFunctions", rel + ": particleZoneInfo in a decomposed run is not supported yet");
+                const std::string writer = fd->get<std::string>("writer");
+                if (writer != "vtk")
+                    refuse("cloudFunctions",
+                           rel + ": particleZoneInfo writer " + writer + " is not supported yet (vtk)");
+                if (fd->found("formatOptions"))
+                    refuse("cloudFunctions", rel + ": particleZoneInfo formatOptions are not supported yet");
+                if (zoneFns_.size() >= 32)
+                    refuse("cloudFunctions", rel + ": more than 32 particleZoneInfo functions are not supported");
+                ParticleZoneInfoFn f;
+                f.name = name;
+                f.zone = fd->get<std::string>("cellZone");
+                f.maxIDs.assign(1, 0);
+                zoneFns_.push_back(std::move(f));
+                if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
+                continue;
+            }
             static const char* const kOutputOnly[] = {"patchPostProcessing",  "particleTracks",  "facePostProcessing",
                                                       "particleCollector",    "particleErosion", "voidFraction",
                                                       "patchCollisionDensity"};
@@ -2861,6 +2882,34 @@ void KinematicCloud::readProperties() {
             postSel_.assign(sel);
             postAny_.assign(std::vector<label>{0});
         }
+    }
+    if (!zoneFns_.empty()) {
+        // ParticleZoneInfo: the cells of each function's cellZone.
+        const std::string zf = io::polyMeshDir(case_.dataDir(), case_.region()) + "/cellZones";
+        std::vector<std::pair<std::string, io::Dictionary>> zones;
+        if (std::filesystem::exists(zf)) zones = io::readNamedDictListFile(zf);
+        std::vector<unsigned> mask(static_cast<std::size_t>(pm.nCells), 0u);
+        for (std::size_t k = 0; k < zoneFns_.size(); ++k) {
+            const std::string& zn = zoneFns_[k].zone;
+            const auto it = std::find_if(zones.begin(), zones.end(), [&](const auto& z) { return z.first == zn; });
+            if (it == zones.end()) {
+                std::string names;
+                for (const auto& z : zones) names += (names.empty() ? "" : " ") + z.first;
+                throw std::runtime_error("cloud " + name_ + ": " + zoneFns_[k].name + ": unable to find cellZone " +
+                                         zn + " (cellZones: " + names + ")");
+            }
+            const io::TokenList& ts = it->second.lookupStream("cellLabels");
+            const bool empty = ts.size() == 1 && ts[0].isLabel() && ts[0].labelValue == 0;
+            if (!empty)
+                for (std::int64_t c : it->second.get<std::vector<std::int64_t>>("cellLabels")) {
+                    if (c < 0 || c >= pm.nCells)
+                        throw std::runtime_error("cloud " + name_ + ": cellZone " + zn + " has cell " +
+                                                 std::to_string(c) + " outside the mesh");
+                    mask[static_cast<std::size_t>(c)] |= 1u << k;
+                }
+            log_ << "        Processing cellZone" << zn << " with id " << (it - zones.begin()) << "\n";
+        }
+        zoneMask_.assign(mask);
     }
     rulesHost_.assign(np, PatchRule{});
     groupNames_.clear();
@@ -3513,6 +3562,18 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const Vec3* pcPP = pcRec ? pcPlaneP_.data() : nullptr;
     const Vec3* pcPN = pcRec ? pcPlaneN_.data() : nullptr;
     const label* tidP = pcRec ? P.typeId.data() : nullptr;
+    // particleZoneInfo (postMove): the sub-steps ending in a zone cell,
+    // kSourceSlots slots per parcel.
+    const bool zRec = !zoneFns_.empty() && !correct;
+    if (zRec && (zN_.size() < n || zHit_.size() < n * kSourceSlots)) {
+        zN_.resize(n);
+        zHit_.resize(n * kSourceSlots);
+    }
+    label* zN = zRec ? zN_.data() : nullptr;
+    ZoneHit* zH = zRec ? zHit_.data() : nullptr;
+    const unsigned* zMask = zRec ? zoneMask_.data() : nullptr;
+    const label* zOid = zRec ? P.origId.data() : nullptr;
+    const label* zOpr = zRec ? P.origProc.data() : nullptr;
     label* trC = trRec ? trCount_.data() : nullptr;
     label* trNp = trRec ? trN_.data() : nullptr;
     PostHit* trR = trRec ? trRec_.data() : nullptr;
@@ -3527,6 +3588,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                 if (trNp) trNp[i] = 0;
                 if (fhN) fhN[i] = 0;
                 if (vfN) vfN[i] = 0;
+                if (zN) zN[i] = 0;
                 if (whN) whN[i] = 0;
                 if (pcN) pcN[i] = 0;
                 fate[i] = 0;
@@ -3939,6 +4001,21 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                             }
                         }
                     }
+                    if (zN && zMask[s.cell]) {
+                        // CloudFunctionObjectList::postMove (ParticleZoneInfo):
+                        // the sub-step's end, in the cell it tracked in.
+                        const label h = zN[i]++;
+                        if (h < kSourceSlots) {
+                            ZoneHit& rec = zH[i * kSourceSlots + h];
+                            rec.position = position(m, s);
+                            rec.dt = dt;
+                            rec.d = d;
+                            rec.mass = rhoP * (kPi / scalar(6.0) * (d * d * d));
+                            rec.origId = zOid[i];
+                            rec.origProc = zOpr[i];
+                            rec.mask = zMask[s.cell];
+                        }
+                    }
                     if (pcN) {
                         // CloudFunctionObjectList::postMove (ParticleCollector):
                         // keep the sub-step if it may cross a collector plane
@@ -4307,6 +4384,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                 if (vfN && vfN[i] > kSourceSlots) failed[0] = 4;
                 if (whN && whN[i] > kWallHits) failed[0] = 5;
                 if (pcN && pcN[i] > kCollectHits) failed[0] = 6;
+                if (zN && zN[i] > kSourceSlots) failed[0] = 7;
                 sysEsc[i] = nSysEsc;
                 st[i] = s;
                 dP[i] = d;
@@ -4354,6 +4432,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         throw std::runtime_error("cloud " + name_ + ": a parcel made more than " + std::to_string(kSourceSlots) +
                                  " tracking sub-steps in one move (VelaCFD keeps that many voidFraction entries per "
                                  "parcel); reduce the time step or maxCo");
+    if (failCode == 7)
+        throw std::runtime_error("cloud " + name_ + ": a parcel made more than " + std::to_string(kSourceSlots) +
+                                 " tracking sub-steps in a particleZoneInfo zone in one move (not supported); "
+                                 "reduce the time step or maxCo");
     if (coupled && !live) accumulateSources(P);
     const auto maxCount = [n](const Array<label>& c) {
         const auto h = c.toHost();
@@ -4374,6 +4456,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                       3, maxCount(pcN_)));
     if (whN && !wallOver) collectWallHits(n);
     if (pcN && !collectOver) collectCollectorHits(n);
+    if (zN) collectZoneHits(n);
     if (rndK) rnd_ = rndDevice_.toHost()[0];
     if (failCode)
         throw std::runtime_error("cloud " + name_ +
@@ -7554,6 +7637,7 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
     }
     if (film_.interaction >= 0 && film_.patch < 0)
         throw std::logic_error("cloud " + name_ + ": thermoSurfaceFilm without a surface film region");
+    zoneTime_ = time;
     inject(time, deltaT);
     if (!collision_) {
         // KinematicCloud::motion: Cloud::move over the whole step.
@@ -7574,6 +7658,8 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
         const bool spans = nSub > 1 && mesh_.moving();
         const double meshDt0 = meshDeltaT_;
         double tSub = time - deltaT;
+        // The time value the sub-cycles' moves see (Time::subCycle).
+        double tZone = time - deltaT;
         if (mesh_.moving()) collision_->meshMoved();
         collision_->resetStatus();
         for (label k = 0; k < nSub; ++k) {
@@ -7584,6 +7670,8 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
                                           static_cast<scalar>(dts / deltaT));
                 meshDeltaT_ = dts;
             }
+            if (nSub > 1) tZone = tZone + deltaT / static_cast<double>(nSub);
+            zoneTime_ = nSub > 1 ? tZone : time;
             halfStep(dt);
             linearTrack(dt);
             collision_->collide(parcels_, dt, *Ub_);
@@ -7797,6 +7885,7 @@ void KinematicCloud::writeFnsAtWrite(double time) {
         f.ready = true;
     }
     if (!histFns_.empty()) writeHistograms(time);
+    if (!zoneFns_.empty()) writeZoneFns(time);
     if (tracksFn_) writeTracks(time);
     if (!faceFns_.empty()) writeFaceFns(time);
     if (!collectors_.empty()) writeCollectors(time);
@@ -8715,6 +8804,120 @@ void KinematicCloud::writeHistograms(double time) {
             for (std::size_t j = 0; j < n.size(); ++j)
                 os << sci(edges[j]) << '\t' << sci(edges[j + 1]) << '\t' << sci(n[j]) << '\t' << sci(cum[j]) << "\n";
         }
+    }
+}
+
+void KinematicCloud::collectZoneHits(label n) {
+    // ParticleZoneInfo::postMove records, combined as its postEvolve
+    // combines them (parcel and sub-step order): a new parcel starts with
+    // time0 = the time value + dt, age dt, d0 and mass0; later records add
+    // their dt to the age and replace the position, d and mass.
+    const auto cnt = zN_.toHost();
+    if (std::none_of(cnt.begin(), cnt.begin() + n, [](label c) { return c > 0; })) return;
+    const auto hits = zHit_.toHost();
+    for (label k = 0; k < n; ++k)
+        for (label h = 0; h < cnt[static_cast<std::size_t>(k)]; ++h) {
+            const ZoneHit& r = hits[static_cast<std::size_t>(k) * kSourceSlots + static_cast<std::size_t>(h)];
+            for (std::size_t fi = 0; fi < zoneFns_.size(); ++fi) {
+                if (!(r.mask & (1u << fi))) continue;
+                ParticleZoneInfoFn& f = zoneFns_[fi];
+                const long long key = pairKey(r.origProc, r.origId);
+                const auto it = f.index.find(key);
+                if (it == f.index.end()) {
+                    ParticleZoneInfoFn::Rec q;
+                    q.origId = r.origId;
+                    q.origProc = r.origProc;
+                    q.position = r.position;
+                    q.time0 = zoneTime_ + double(r.dt);
+                    q.age = double(r.dt);
+                    q.d0 = q.d = double(r.d);
+                    q.mass0 = q.mass = double(r.mass);
+                    f.index.emplace(key, f.data.size());
+                    f.data.push_back(q);
+                    if (r.origProc >= static_cast<label>(f.maxIDs.size()))
+                        f.maxIDs.resize(static_cast<std::size_t>(r.origProc) + 1, 0);
+                    label& mx = f.maxIDs[static_cast<std::size_t>(r.origProc)];
+                    mx = std::max(mx, r.origId);
+                } else {
+                    ParticleZoneInfoFn::Rec& q = f.data[it->second];
+                    q.age += double(r.dt);
+                    q.position = r.position;
+                    q.d = double(r.d);
+                    q.mass = double(r.mass);
+                }
+            }
+        }
+}
+
+void KinematicCloud::writeZoneFns(double time) {
+    // ParticleZoneInfo::write: <time>/zoneParticles.vtp (the vtk coordSet
+    // writer: the positions as points, the values as point data, binary)
+    // and <time>/particles.dat (writeFile layout), every parcel recorded so
+    // far in the order they first entered the zone.
+    const int prec = case_.control().writePrecision;
+    const std::size_t cw = static_cast<std::size_t>(prec + 8);
+    auto sci = [prec](double v) {
+        char b[64];
+        std::snprintf(b, sizeof b, "%.*e", prec, v);
+        return std::string(b);
+    };
+    auto pad = [](std::string t, std::size_t w) {
+        if (t.size() < w) t.resize(w, ' ');
+        return t;
+    };
+    const std::string tn = io::timeName(time, case_.control());
+    for (ParticleZoneInfoFn& f : zoneFns_) {
+        f.hasProps = true;
+        const std::string dir = case_.dir() + "/postProcessing/lagrangian/" + name_ + "/" + f.name + "/" + tn;
+        std::filesystem::create_directories(dir);
+        std::string path = dir + "/particles.dat";
+        if (std::filesystem::exists(path)) path = dir + "/particles_" + tn + ".dat";
+        std::ofstream os(path);
+        {
+            std::ofstream vs(dir + "/zoneParticles.vtp");
+            const bool A = false;
+            vs << "<?xml version='1.0'?>\n<!-- time='" << tn
+               << "' -->\n<VTKFile type='PolyData' version='0.1' byte_order='LittleEndian' header_type='UInt64'>\n"
+                  "  <PolyData>\n";
+            functionObjects::vtkxml::writeTimeValue(vs, "    ", time, A, prec);
+            vs << "    <Piece NumberOfPoints='" << f.data.size() << "'>\n";
+            std::vector<Vec3> pts;
+            for (const auto& q : f.data) pts.push_back(q.position);
+            functionObjects::vtkxml::writePoints(vs, pts, A, prec);
+            vs << "      <PointData>\n";
+            auto ints = [&](const char* nm, auto get) {
+                std::vector<std::int32_t> v;
+                for (const auto& q : f.data) v.push_back(static_cast<std::int32_t>(get(q)));
+                functionObjects::vtkxml::openArray(vs, "Int32", nm, 1, A);
+                functionObjects::vtkxml::writeData(vs, v, A, prec);
+                vs << "        </DataArray>\n";
+            };
+            auto floats = [&](const char* nm, auto get) {
+                std::vector<float> v;
+                for (const auto& q : f.data) v.push_back(static_cast<float>(get(q)));
+                functionObjects::vtkxml::openArray(vs, "Float32", nm, 1, A);
+                functionObjects::vtkxml::writeData(vs, v, A, prec);
+                vs << "        </DataArray>\n";
+            };
+            using R = ParticleZoneInfoFn::Rec;
+            ints("origID", [](const R& q) { return q.origId; });
+            ints("origProc", [](const R& q) { return q.origProc; });
+            floats("time0", [](const R& q) { return q.time0; });
+            floats("age", [](const R& q) { return q.age; });
+            floats("d0", [](const R& q) { return q.d0; });
+            floats("d", [](const R& q) { return q.d; });
+            floats("mass0", [](const R& q) { return q.mass0; });
+            floats("mass", [](const R& q) { return q.mass; });
+            vs << "      </PointData>\n    </Piece>\n  </PolyData>\n</VTKFile>\n";
+        }
+        os << "# " << pad("cellZone", cw - 2) << ": " << f.zone << "\n";
+        os << "# " << pad("time", cw - 2) << ": " << sci(time) << "\n";
+        os << "#\n";
+        os << "# " << pad("origID", cw - 2) << "\torigProc\t(x y z)\ttime0\tage\td0\td\tmass0\tmass\n";
+        for (const auto& q : f.data)
+            os << q.origId << ' ' << q.origProc << " (" << sci(q.position.x) << ' ' << sci(q.position.y) << ' '
+               << sci(q.position.z) << ") " << sci(q.time0) << ' ' << sci(q.age) << ' ' << sci(q.d0) << ' ' << sci(q.d)
+               << ' ' << sci(q.mass0) << ' ' << sci(q.mass) << "\n";
     }
 }
 
@@ -10252,7 +10455,10 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
             // ParticleCollector's model properties (set at its writes). The
             // cloud functions keep the real cloud as their owner, so steady
             // clouds keep these too.
-            if (std::any_of(collectors_.begin(), collectors_.end(), [](const auto& c) { return c.hasProps; })) {
+            const bool zoneProps =
+                std::any_of(zoneFns_.begin(), zoneFns_.end(), [](const auto& z) { return z.hasProps; });
+            if (zoneProps ||
+                std::any_of(collectors_.begin(), collectors_.end(), [](const auto& c) { return c.hasProps; })) {
                 os << "cloudFunctionObject\n{\n";
                 const auto list = [&](const std::vector<double>& v) {
                     std::string t = std::to_string(v.size());
@@ -10267,6 +10473,31 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                     if (c.hasProps)
                         os << "    " << c.name << "\n    {\n        massTotal       " << list(c.propTotal)
                            << ";\n        massFlowRate    " << list(c.propRate) << ";\n    }\n";
+                // ParticleZoneInfo: data (the particleInfo list) and maxIDs,
+                // as dictionary entries made from lists (tokens one space
+                // apart; a list of particleInfo is never uniform).
+                for (const ParticleZoneInfoFn& z : zoneFns_) {
+                    if (!z.hasProps) continue;
+                    auto vec = [&](const Vec3& v) {
+                        return "( " + fmt(v.x, prec) + " " + fmt(v.y, prec) + " " + fmt(v.z, prec) + " )";
+                    };
+                    os << "    " << z.name << "\n    {\n        data            " << z.data.size() << " (";
+                    for (const auto& q : z.data)
+                        os << " " << q.origId << " " << q.origProc << " " << vec(q.position) << " "
+                           << fmt(q.time0, prec) << " " << fmt(q.age, prec) << " " << fmt(q.d0, prec) << " "
+                           << fmt(q.d, prec) << " " << fmt(q.mass0, prec) << " " << fmt(q.mass, prec);
+                    os << " );\n        maxIDs          " << z.maxIDs.size();
+                    const bool uniform = z.maxIDs.size() > 1 && std::all_of(z.maxIDs.begin(), z.maxIDs.end(),
+                                                                            [&](label x) { return x == z.maxIDs[0]; });
+                    if (uniform) {
+                        os << " { " << z.maxIDs[0] << " }";
+                    } else {
+                        os << " (";
+                        for (label x : z.maxIDs) os << " " << x;
+                        os << " )";
+                    }
+                    os << ";\n    }\n";
+                }
                 os << "}\n\n";
             }
         }
@@ -10642,6 +10873,64 @@ void KinematicCloud::readRestartUniform(const std::string& timeDir) {
                 lists("massStick", stickMass_);
             }
         }
+        if (const io::Dictionary* cfo = op.findDict("cloudFunctionObject"))
+            for (ParticleZoneInfoFn& z : zoneFns_)
+                if (const io::Dictionary* d = cfo->findDict(z.name)) {
+                    // ParticleZoneInfo: restarts with the stored particles
+                    // when maxIDs has one entry per processor.
+                    const io::Entry* me = d->findEntry("maxIDs");
+                    const io::Entry* de = d->findEntry("data");
+                    if (!me || !de) continue;
+                    std::size_t i = 0;
+                    const NumTree mt = parseNumTree(me->stream(), i, z.name + ": maxIDs");
+                    if (mt.items.size() != 1) {
+                        log_ << "--> FOAM Warning : " << z.name
+                             << ": case restarted with a different number of processors. Restarting particle "
+                                "statistics.\n";
+                        continue;
+                    }
+                    z.maxIDs.assign(1, static_cast<label>(mt.items[0].value));
+                    // data: N ( origID origProc ( x y z ) time0 age d0 d mass0
+                    // mass ... ), read token by token (a label before a "("
+                    // is not a list size here).
+                    const io::TokenList& ts = de->stream();
+                    std::size_t k = 0;
+                    const std::string where = z.name + ": data";
+                    auto number = [&]() {
+                        if (k >= ts.size() ||
+                            (ts[k].type != io::Token::Type::Label && ts[k].type != io::Token::Type::Scalar))
+                            throw std::runtime_error(where + ": number expected");
+                        return ts[k++].number();
+                    };
+                    auto punct = [&](char c) {
+                        if (k >= ts.size() || !ts[k].isPunct(c))
+                            throw std::runtime_error(where + ": '" + std::string(1, c) + "' expected");
+                        ++k;
+                    };
+                    const auto count = static_cast<std::size_t>(number());
+                    punct('(');
+                    z.data.clear();
+                    z.index.clear();
+                    for (std::size_t p = 0; p < count; ++p) {
+                        ParticleZoneInfoFn::Rec q;
+                        q.origId = static_cast<label>(number());
+                        q.origProc = static_cast<label>(number());
+                        punct('(');
+                        const double x = number(), y = number(), zc = number();
+                        punct(')');
+                        q.position = Vec3{static_cast<scalar>(x), static_cast<scalar>(y), static_cast<scalar>(zc)};
+                        q.time0 = number();
+                        q.age = number();
+                        q.d0 = number();
+                        q.d = number();
+                        q.mass0 = number();
+                        q.mass = number();
+                        z.index.emplace(pairKey(q.origProc, q.origId), z.data.size());
+                        z.data.push_back(q);
+                    }
+                    punct(')');
+                    z.hasProps = true;
+                }
         if (const io::Dictionary* cfo = op.findDict("cloudFunctionObject"))
             for (ParticleCollectorFn& c : collectors_)
                 if (const io::Dictionary* d = cfo->findDict(c.name)) {

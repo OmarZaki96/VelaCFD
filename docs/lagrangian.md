@@ -214,7 +214,15 @@ the hits accumulate in every mode. `particleHistogram` (on `patches`; its
 `faceZones` form is refused) bins the diameters of the first
 `maxStoredParcels` parcels hitting each patch between writes into `nBins`
 bins of [`min`, `max`], weighted by `nParticle`, with a running total, in
-`postProcessing/lagrangian/<cloud>/<name>/<time>/<patch>.dat`. `tests/lagrangian/cloud_functions_v2412_validation.sh`
+`postProcessing/lagrangian/<cloud>/<name>/<time>/<patch>.dat`.
+`particleZoneInfo` (`writer vtk`) records every parcel that moves in its
+`cellZone`: as in v2412, the first sub-step there sets `time0` (the time
+value plus the sub-step), `d0` and `mass0`, and every later one adds its
+time to `age` and replaces the position, `d` and `mass`. At write times it
+writes `particles.dat` and `zoneParticles.vtp` in
+`postProcessing/lagrangian/<cloud>/<name>/<time>/` and keeps the list in
+the cloud's OutputProperties, from which a restart continues. Steady
+clouds, decomposed runs, other writers and `formatOptions` are refused. `tests/lagrangian/cloud_functions_v2412_validation.sh`
 compares both, and `particlePostProcessing`, with stored v2412 results.
 
 In decomposed runs the cloud functions behave as OpenFOAM v1912's: the
