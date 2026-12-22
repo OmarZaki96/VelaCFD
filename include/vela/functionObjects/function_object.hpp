@@ -338,8 +338,11 @@ public:
     // `extension` is ".dat" for tables; probes write one file per field
     // with no extension.
     // timeDir: the time directory, if not the start time.
+    // precision: the digits of the numbers (-1: the controlDict
+    // writePrecision); write false: nothing is written (writeToFile false).
     DatFile(const Host& host, const std::string& foName, const std::string& fileName,
-            const std::string& extension = ".dat", const std::string& timeDir = "");
+            const std::string& extension = ".dat", const std::string& timeDir = "", int precision = -1,
+            bool write = true);
     std::ostream& os() { return os_; }
     int precision() const { return precision_; }
     int width() const { return precision_ + 8; }
@@ -394,6 +397,10 @@ public:
     // after the objects have run (as v1912's state dictionary); empty if
     // none.
     virtual std::string stateEntry() const { return {}; }
+    // This object's part of the state dictionary's results (v2412's
+    // setResult): "    <name>\n    {\n        scalar ..." entries, which
+    // the list gathers under the one hashed "results" key; empty if none.
+    virtual std::string resultsEntry() const { return {}; }
     // Adaptive refinement rebuilds the solver on each new mesh and carries
     // the function objects over (their files, counters and averages):
     // releaseMesh() drops what was built on the old mesh, while the old
@@ -454,6 +461,11 @@ protected:
     std::map<std::string, std::vector<double>> namedResults_;
 
 private:
+    // OpenFOAM's writeFile options of the object (writePrecision,
+    // writeToFile, useUserTime), read when its first table is made.
+    void readWriteFileOptions();
+    bool writeFileRead_ = false, writeToFile_ = true;
+    int writePrecision_ = -1;
     std::map<std::string, std::unique_ptr<DatFile>> files_;
 };
 

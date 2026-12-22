@@ -878,6 +878,41 @@ script = "tests/solvers/les2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "zdes2412"
+title = "OpenFOAM v2412 SpalartAllmarasDDES ZDES2020 shielding, exactDistance wall normals (nRequired) and the DEShybrid nut limiter against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/zdes2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "propellerInfo2412"
+title = "OpenFOAM v2412 propellerInfo function object (performance, wake tables, disk surface, results) against stored v2412 output"
+shard = "heat-a"
+script = "tests/solvers/propeller_info_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "dfsem2412"
+title = "OpenFOAM v2412 turbulentDFSEMInlet (mappedFile inputs, Uref/Lref/scale/m) and vanDriest LES delta against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/dfsem2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "dfm2412"
+title = "OpenFOAM v2412 turbulentDigitalFilterInlet (DFM/FSM, vector U and scalar T, AMI mapping) against stored fixed-seed v2412 results"
+shard = "heat-a"
+script = "tests/solvers/dfm2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "omegaBlending2412"
+title = "OpenFOAM v2412 omegaWallFunction blending (stepwise, binomial n, max, exponential, tanh) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/omega_blending2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "multiWorld"
 title = "Multi-world runs (v2412 -world, mappedMixedField) against stored OpenFOAM v2412 results"
 shard = "heat-a"

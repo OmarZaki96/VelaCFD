@@ -182,7 +182,7 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
 
 WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
                                   const Couplings* couplings, bool withNormals, const std::vector<scalar>* wallData,
-                                  scalar yPlusCutOff) {
+                                  scalar yPlusCutOff, bool addressingData) {
     const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
     const auto& C = geom.cellCentres;
     const auto& Cf = geom.faceCentres;
@@ -533,19 +533,24 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                 for (label j : pointFaces[mesh.face(f)[k]]) nbrs.push_back(j);
             const label c = mesh.owner[f];
             scalar dist = kGreat;
-            label nearest = -1;
+            label nearest = -1, nearestJ = -1;
             for (label j : nbrs) {
                 const scalar dj = faceDistance(mesh, faces[j], ctr[j], C[c]);
                 if (dj < dist) {
                     dist = dj;
                     nearest = faces[j];
+                    nearestJ = j;
                 }
             }
             d.cells[c] = dist;
             // The normal comes from the cell's first wall face (OpenFOAM
             // keeps the first nearest face it records for a cell).
             if (withNormals && !found[c]) d.normals[c] = faceInfo[nearest].normal;
-            if (wallData && !found[c]) d.data[c] = faceInfo[nearest].data;
+            if (wallData && !found[c]) {
+                const label from = addressingData ? i + nearestJ : nearest;
+                if (from >= nF) throw std::runtime_error("wall distance: wall data index out of range");
+                d.data[c] = faceInfo[from].data;
+            }
             found[c] = 1;
         }
     }
@@ -809,7 +814,7 @@ std::vector<scalar> foundationNearWallDistance(const PolyMesh& mesh, const std::
 }
 
 #ifndef VELA_SINGLE_PRECISION
-WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres) {
+WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres, bool withNormals) {
     // patchDistMethods::exact (serial): the wall patches' faces triangulated
     // by face::triangles (patches in index order), the locally numbered
     // surface searched through triSurfaceSearch's octree for each cell
@@ -845,6 +850,7 @@ WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& ce
     WallDistance d;
     const std::size_t nC = cellCentres.size();
     d.cells.assign(nC, scalar(0));
+    if (withNormals) d.normals.assign(nC, Vec3{});
     if (!lt.empty()) {
         ut::octree::Tree tree;
         tree.build(
@@ -878,12 +884,40 @@ WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& ce
                 });
             // (point::dist: mag(cc - nearest))
             if (idx >= 0) d.cells[c] = mag(best - cc);
+            if (withNormals && idx >= 0) {
+                // The nearest triangle's unit normal: half the cross
+                // product of its edges, divided by its magnitude (zero
+                // below ROOTVSMALL), as triangle::unitNormal.
+                const auto& f = lt[static_cast<std::size_t>(idx)];
+                const Vec3 a = lp[static_cast<std::size_t>(f[0])];
+                const Vec3 an = scalar(0.5) * cross(lp[static_cast<std::size_t>(f[1])] - a,
+                                                    lp[static_cast<std::size_t>(f[2])] - a);
+                const scalar m = mag(an);
+                d.normals[c] = m < scalar(1e-150) ? Vec3{} : Vec3{an.x / m, an.y / m, an.z / m};
+            }
         }
     }
     d.boundary.assign(static_cast<std::size_t>(nF - nIn), scalar(0));
     for (label f = nIn; f < nF; ++f)
         d.boundary[static_cast<std::size_t>(f - nIn)] =
             isWallFace[static_cast<std::size_t>(f)] ? scalar(1e-15) : d.cells[static_cast<std::size_t>(mesh.owner[f])];
+    if (withNormals) {
+        // wallDist n: the wall faces' unit normals (fixedValue), the cell
+        // value elsewhere (zeroGradient).
+        d.boundaryNormals.assign(static_cast<std::size_t>(nF - nIn), Vec3{});
+        for (label f = nIn; f < nF; ++f) {
+            Vec3 n;
+            if (isWallFace[static_cast<std::size_t>(f)]) {
+                Vec3 fc, fa;
+                faceCentreAndArea(mesh, f, fc, fa);
+                const scalar m = mag(fa);
+                n = Vec3{fa.x / m, fa.y / m, fa.z / m};
+            } else {
+                n = d.normals[static_cast<std::size_t>(mesh.owner[f])];
+            }
+            d.boundaryNormals[static_cast<std::size_t>(f - nIn)] = n;
+        }
+    }
     return d;
 }
 #endif

@@ -63,6 +63,7 @@ IncompressibleMomentumTransport::IncompressibleMomentumTransport(const ModelCont
 IncompressibleMomentumTransport::~IncompressibleMomentumTransport() {
     if (nuEffRegistered_) {
         U_.context().registry().remove(kNuEffRegistryName);
+        U_.context().registry().remove("turbulence:nut");
         U_.context().registry().clearTurbulenceNu();
         U_.context().registry().setLesDelta(nullptr);
     }
@@ -376,6 +377,9 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     // (fixedShearStress: OpenFOAM's turbulenceModel::nuEff(patchi)).
     if (mc.group.empty()) {
         mc.U.context().registry().add(kNuEffRegistryName, m->nuEff());
+        // The eddy viscosity (the v2412 DEShybrid nut limiter).
+        if (const auto* ev = dynamic_cast<const EddyViscosity*>(m.get()))
+            mc.U.context().registry().add("turbulence:nut", ev->nut());
         // The laminar viscosity (porousBafflePressure's turbulence nu).
         mc.U.context().registry().setTurbulenceNu(m->laminarNuSource(), static_cast<double>(m->nu()));
         // The LES deltas (DEShybrid's delta field).

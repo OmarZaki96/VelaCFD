@@ -1,0 +1,1 @@
+- OpenFOAM v2412 `omegaWallFunction` `blending` (stepwise, binomial with exponent `n`, max, exponential, tanh) for v2412 cases; before, the entries were ignored and the v1912 blended form used. Gate `omegaBlending2412`.

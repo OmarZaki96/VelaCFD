@@ -1306,10 +1306,9 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
             io::refuse(model, "wallDist method exactDistance in single-precision builds (VELA_SINGLE_PRECISION)");
 #else
             if (parallel::active()) io::refuse(model, "wallDist method exactDistance in a decomposed run");
-            if (withNormals) io::refuse(model, "wallDist method exactDistance with wall normals (nRequired)");
             if (io::foundationDialect()) io::refuse(model, "wallDist method exactDistance in OpenFOAM 13 cases");
             const FvMesh& fvm = mc.U.context().mesh();
-            WallDistance out = exactWallDistance(mc.polyMesh, fvm.hostGeometry().cellCentres);
+            WallDistance out = exactWallDistance(mc.polyMesh, fvm.hostGeometry().cellCentres, withNormals);
             // Coupled patches evaluate (zeroGradient elsewhere): the field's
             // coupled values.
             fv::volScalarField yf(mc.U.context(), "y", scalar(0), "calculated");

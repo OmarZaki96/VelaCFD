@@ -472,6 +472,13 @@ SurfaceField<scalar> desHybridFactor(const FvContext& ctx, const DesHybridScheme
     if (!delta)
         throw std::runtime_error("DEShybrid scheme: the turbulence model has no LES delta field '" + d.deltaName +
                                  "' (available: delta, and hmax with IDDESDelta)");
+    // v2412 nut limiter: nut and the laminar nu separately.
+    const bool gam = d.nutLim != 1;
+    const VolField<scalar>* nutF = gam ? reg.scalarField("turbulence:nut") : nullptr;
+    if (gam && !nutF)
+        throw std::runtime_error("DEShybrid scheme: the nut limiter needs an eddy-viscosity turbulence model");
+    const VolField<scalar>* nuLamF = gam ? reg.turbulenceNuField() : nullptr;
+    const scalar nuLam0 = gam ? static_cast<scalar>(reg.turbulenceNu()) : scalar(0);
     const GradScheme gsU = reg.schemes() ? reg.schemes()->grad("grad(" + U->name() + ")") : GradScheme{};
     const auto gU = fvc::gradShared(*U, gsU);
     auto factor = derivedField<scalar>(ctx, "DEShybrid:Factor");
@@ -487,6 +494,9 @@ SurfaceField<scalar> desHybridFactor(const FvContext& ctx, const DesHybridScheme
     const scalar lMin = scalar(1.0e-15) * d.L0;
     const scalar CDES = d.CDES, sMin = d.sigmaMin, sMax = d.sigmaMax;
     const scalar CH1 = 3, CH2 = 1, CH3 = 2;
+    const scalar Cs = scalar(0.18), nutLim = d.nutLim;
+    const scalar* nt = nutF ? nutF->internal().data() : nullptr;
+    const scalar* nl = nuLamF ? nuLamF->internal().data() : nullptr;
     const scalar sqrt2 = std::sqrt(scalar(2));
     parallel_for(
         ctx.nCells(), VELA_LAMBDA(label c) {
@@ -495,7 +505,12 @@ SurfaceField<scalar> desHybridFactor(const FvContext& ctx, const DesHybridScheme
             const scalar S2O2 = scalar(0.5) * (S * S + Om * Om);
             const scalar B = CH3 * Om * maxS(S, Om) / maxS(S2O2, omegaLimSqr);
             const scalar K = maxS(std::sqrt(S2O2), kMin);
-            const scalar lTurb = std::sqrt(maxS(nu[c] / (c09 * K), scalar(0)));
+            scalar nuT = nu[c];
+            if (nt) {
+                const scalar csd = Cs * dl[c];
+                nuT = maxS(nt[c], minS(csd * csd * S, nutLim * nt[c])) + (nl ? nl[c] : nuLam0);
+            }
+            const scalar lTurb = std::sqrt(maxS(nuT / (c09 * K), scalar(0)));
             const scalar B2 = B * B;
             const scalar gB = std::tanh(B2 * B2);
             const scalar A = CH2 * maxS(scalar(0), CDES * dl[c] / maxS(lTurb * gB, lMin) - scalar(0.5));

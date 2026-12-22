@@ -107,10 +107,10 @@ std::string Host::postProcessingDir() const { return (fs::path(caseRef().dir()) 
 bool RegionHost::supports(const std::string& type) { return type == "fieldExtents" || type == "fieldMinMax"; }
 
 DatFile::DatFile(const Host& host, const std::string& foName, const std::string& fileName, const std::string& extension,
-                 const std::string& timeDir)
-    : precision_(std::max(1, host.caseRef().control().writePrecision)) {
+                 const std::string& timeDir, int precision, bool write)
+    : precision_(precision >= 0 ? precision : std::max(1, host.caseRef().control().writePrecision)) {
     // Decomposed runs: processor 0 writes the (globally reduced) tables.
-    if (!parallel::master()) return;
+    if (!parallel::master() || !write) return;
     // Probes (files without extension) start at the time they are made,
     // other tables at the controlDict start time (the same in a normal run).
     const fs::path dir = fs::path(host.postProcessingDir()) / foName /
@@ -257,10 +257,29 @@ void FunctionObject::writeField(const io::FieldData& data) const {
     io::writeField((dir / data.name).string(), data, host_.timeName(), c.control().writeOptions());
 }
 
+// OpenFOAM's writeFile::read: writePrecision (default the controlDict's),
+// writeToFile (default true) and useUserTime (default true) of the objects
+// that write tables. Probes (files without extension) do not read them.
+void FunctionObject::readWriteFileOptions() {
+    if (writeFileRead_) return;
+    writeFileRead_ = true;
+    if (dict_.findEntry("writePrecision")) {
+        writePrecision_ = dict_.get<int>("writePrecision");
+        if (writePrecision_ < 0)
+            throw std::runtime_error("functions/" + name_ + "/writePrecision: must not be negative");
+    }
+    writeToFile_ = dict_.getOrDefault<bool>("writeToFile", true);
+    if (!dict_.getOrDefault<bool>("useUserTime", true) && host_.timeToUserTime(1.0) != 1.0)
+        io::refuse("functionObjects", "functions/" + name_ + ": useUserTime false with a user time (engine) case");
+}
+
 DatFile& FunctionObject::file(const std::string& fileName, const std::string& extension, const std::string& timeDir) {
     auto it = files_.find(fileName + extension);
     if (it != files_.end()) return *it->second;
-    auto f = std::make_unique<DatFile>(host_, name_, fileName, extension, timeDir);
+    if (!extension.empty()) readWriteFileOptions();
+    auto f = extension.empty() ? std::make_unique<DatFile>(host_, name_, fileName, extension, timeDir)
+                               : std::make_unique<DatFile>(host_, name_, fileName, extension, timeDir,
+                                                           writePrecision_, writeToFile_);
     auto& ref = *f;
     files_.emplace(fileName + extension, std::move(f));
     return ref;
@@ -541,12 +560,26 @@ void FunctionObjectList::writeState() const {
     std::string body;
     if (host_.triggerIndex != std::numeric_limits<int>::min())
         body = "triggerIndex    " + std::to_string(host_.triggerIndex) + ";\n";
+    // v2412 keeps every object's results in one dictionary, under the sha1
+    // of "results", placed where the first object with results is.
+    std::string results;
+    std::size_t resultsAt = std::string::npos;
     for (const auto& it : items_) {
+        const std::string r = it->fo->resultsEntry();
+        if (!r.empty()) {
+            if (resultsAt == std::string::npos) {
+                if (!body.empty()) body += "\n";
+                resultsAt = body.size();
+            }
+            results += r;
+        }
         const std::string e = it->fo->stateEntry();
         if (e.empty()) continue;
         if (!body.empty()) body += "\n";
         body += e;
     }
+    if (resultsAt != std::string::npos)
+        body.insert(resultsAt, "cdf7e925f5746741c316f5fbcf39ad0dfca90775\n{\n" + results + "}\n");
     if (body.empty() || !parallel::master()) return;
     const std::string& tn = host_.timeName();
     io::WriteOptions opts;
@@ -650,6 +683,7 @@ std::vector<std::string> availableTypes() {
                                   "flowType",
                                   "forceCoeffs",
                                   "forces",
+                                  "propellerInfo",
                                   "grad",
                                   "heatTransferCoeff",
                                   "histogram",
@@ -784,6 +818,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "sizeDistribution") return std::make_unique<SizeDistribution>(host, name, dict);
     if (type == "phaseForces") return std::make_unique<PhaseForces>(host, name, dict);
     if (type == "forces") return std::make_unique<Forces>(host, name, dict, false);
+    if (type == "propellerInfo") return newPropellerInfo(host, name, dict);
     if (type == "sixDoFRigidBodyState") return std::make_unique<SixDoFRigidBodyState>(host, name, dict);
     if (type == "forceCoeffs") return std::make_unique<Forces>(host, name, dict, true);
     if (type == "scalarTransport") return std::make_unique<ScalarTransport>(host, name, dict);

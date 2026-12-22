@@ -1037,6 +1037,11 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<OutletMappedUniformInletPatchField<T>>(ctx, patchi, spec);
         }
     }
+    // v2412's turbulentDigitalFilterInlet also takes scalar fields.
+    if constexpr (std::is_same_v<T, scalar>) {
+        if (t == "turbulentDigitalFilterInlet" && io::v2412Dialect())
+            return std::make_unique<DigitalFilterInlet2412PatchField<scalar>>(ctx, patchi, spec);
+    }
     if (t == "turbulentInlet") {
         if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
             return std::make_unique<RandomTurbulentInletPatchField<T>>(ctx, patchi, spec);
@@ -1423,8 +1428,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "matchedFlowRateOutletVelocity")
             return std::make_unique<MatchedFlowRateOutletVelocityPatchField>(ctx, patchi, spec);
         if (t == "turbulentDFSEMInlet") return std::make_unique<TurbulentDfsemInletPatchField>(ctx, patchi, spec);
-        if (t == "turbulentDigitalFilterInlet")
+        if (t == "turbulentDigitalFilterInlet") {
+            if (io::v2412Dialect()) return std::make_unique<DigitalFilterInlet2412PatchField<Vec3>>(ctx, patchi, spec);
             return std::make_unique<TurbulentDigitalFilterInletPatchField>(ctx, patchi, spec);
+        }
         if (t == "freestreamVelocity") return std::make_unique<FreestreamVelocityPatchField>(ctx, patchi, spec);
         if (t == "MRFFreestreamVelocity" && io::foundationDialect())
             return std::make_unique<MrfFreestreamVelocityPatchField>(ctx, patchi, spec);

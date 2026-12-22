@@ -63,6 +63,39 @@ private:
 
 namespace vela::fv {
 
+// turbulentDigitalFilterInlet in OpenFOAM v2412's form (cases with a v2412
+// banner; scalar and vector fields): `mean` and `R` are PatchFunction1
+// entries evaluated each step, the random numbers live on a virtual
+// n.x x n.y grid spanning the patch's bounding box in local axes (e1 the
+// inward patch normal), and the filtered numbers reach the patch faces by
+// faceAreaWeightAMI (overlap areas, normalised) or nearestFaceAMI. `fsm`
+// correlates each step with the last one (C1 = exp(-pi/4/L), C2 =
+// sqrt(1 - exp(-pi/2/L)), L the time scale in steps). A vector field is
+// rescaled to the flow rate of its mean. v2412 seeds its random generator
+// with the wall-clock time, so no two runs agree; VELA_DIGITAL_FILTER_SEED
+// fixes the seed (for comparisons with an OpenFOAM build seeded the same).
+template <class T>
+class DigitalFilterInlet2412PatchField : public MixedPatchField<T> {
+public:
+    DigitalFilterInlet2412PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
+    ~DigitalFilterInlet2412PatchField() override;
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    struct State;
+
+private:
+    void initialise();
+    std::unique_ptr<State> s_;
+    label curTimeIndex_ = -1;
+};
+
+extern template class DigitalFilterInlet2412PatchField<scalar>;
+extern template class DigitalFilterInlet2412PatchField<Vec3>;
+
+}  // namespace vela::fv
+
+namespace vela::fv {
+
 // turbulentInlet: once per time step every face value relaxes towards
 // referenceField plus a uniform random fluctuation,
 //   v = (1 - alpha) v + alpha (ref + rmsCorr cmptMultiply(r - 0.5, scale) |ref|),
