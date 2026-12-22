@@ -260,7 +260,37 @@ io::PatchInfo patchEntry(const std::string& name, const io::Dictionary& info, co
         } else if (tr == "translational") {
             copy("separationVector");
         }
-        if (amiType(t)) {
+        if ((t == "cyclicAMI" || t == "cyclicACMI") && !io::foundationDialect() && io::esiVersion() >= 2412) {
+            // v2412 cyclicAMIPolyPatch::write: the AMI's entries
+            // (AMIInterpolation, advancingFrontAMI, faceAreaWeightAMI).
+            const std::string method = info.getOrDefault<std::string>(
+                "AMIMethod", info.getOrDefault<std::string>("method", "faceAreaWeightAMI"));
+            if (method != "faceAreaWeightAMI")
+                io::refuse(utility, "patch " + name + ": AMIMethod " + method + " (its v2412 written form)");
+            for (const char* k : {"periodicPatch", "maxDistance2", "minCosAngle", "triMode", "areaNormalisationMode",
+                                  "surface", "createAMIFaces", "scale"})
+                if (info.found(k))
+                    io::refuse(utility, "patch " + name + ": cyclicAMI " + k + " (its v2412 written form)");
+            // (A coupleGroup is written after the neighbour patch.)
+            if (info.found("coupleGroup") && !info.found("neighbourPatch"))
+                io::refuse(utility, "patch " + name +
+                                        ": coupleGroup without neighbourPatch (v2412 finds the "
+                                        "neighbour in the group)");
+            copy("coupleGroup");
+            p.dict.setText("AMIMethod", method);
+            // (cyclicACMI never requires a match.)
+            if (t == "cyclicACMI" || !info.getOrDefault<bool>("requireMatch", true))
+                p.dict.setText("requireMatch", "0");
+            if (info.getOrDefault<bool>("reverseTarget", false)) p.dict.setText("reverseTarget", "1");
+            if (info.getOrDefault<double>("lowWeightCorrection", -1) > 0) copy("lowWeightCorrection");
+            if (info.getOrDefault<bool>("restartUncoveredSourceFace", true))
+                p.dict.setText("restartUncoveredSourceFace", "1");
+            // (cyclicAMIPolyPatch writes a non-zero fraction last.)
+            if (info.getOrDefault<double>("fraction", 0) != 0) copy("fraction");
+            if (t == "cyclicACMI") copy("nonOverlapPatch");
+        } else if (amiType(t)) {
+            if (!io::foundationDialect() && io::esiVersion() >= 2412)
+                io::refuse(utility, "patch " + name + ": " + t + " (its v2412 written form)");
             copy("periodicPatch");
             copy("nonOverlapPatch");
             copy("method");
@@ -271,11 +301,19 @@ io::PatchInfo patchEntry(const std::string& name, const io::Dictionary& info, co
         // mappedPatchBase: without a coupleGroup an unset sampleRegion is
         // the mesh's own region; with one, only the entries given.
         const bool group = info.found("coupleGroup");
+        const bool esi24 = !io::foundationDialect() && io::esiVersion() >= 2412;
+        // (v2412: sampleWorld when not empty.)
+        if (esi24 && !info.getOrDefault<std::string>("sampleWorld", "").empty()) copy("sampleWorld");
         if (info.found("sampleRegion"))
             copy("sampleRegion");
         else if (!group)
             p.dict.setText("sampleRegion", "region0");
         copy("samplePatch");
+        if (esi24 && info.getOrDefault<bool>("sampleDatabase", false)) {
+            if (info.found("sampleDatabasePath"))
+                io::refuse(utility, "patch " + name + ": sampleDatabasePath (its v2412 written form)");
+            p.dict.setText("sampleDatabase", "true");
+        }
         copy("coupleGroup");
         // mappedPatchBase::write: offsetMode and its one entry, unless
         // collocated (uniform zero offset with a nearestPatchFace mode).

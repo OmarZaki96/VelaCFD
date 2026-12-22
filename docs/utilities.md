@@ -1045,9 +1045,25 @@ moveDynamicMesh badMove and faceZoneBlock meshes are identical too. The arc-orig
 chargedWire, oscillatingCylinder, squareBend and squareBendLiq,
 pipeCyclic, the two cylinder cases of reactingParcelFoam and
 liquidFilmFoam, refineFieldDirs) give the same points, faces, owner and
-neighbour. The log is still v1912's, and cyclicAMI patches are written
-without v2412's `AMIMethod` entries. A must-fail control moves one vertex
-by about 2e-5.
+neighbour. The log is v2412's, compared by the gate too: the topology
+statistics (with the "undefined faces" warnings when faces are left to the
+default patch), the merge passes (topological, or geometric with
+`mergeType points` or collapsed blocks), each block's first and last cell
+sizes and the mesh summary with its bounding box; `verbose false` drops the
+topology lines as v2412 does. Negative grading ratios stand for their
+inverse (1/-r). cyclicAMI and cyclicACMI patches are written with v2412's
+AMI entries (`AMIMethod`, `requireMatch`, `restartUncoveredSourceFace`, `fraction`),
+mapped patches with `sampleWorld` and `sampleDatabase`. A `#message`
+directive at the top level of the dictionary prints its expanded text with
+the file and line (on stderr, as v2412 does), a controlDict `profiling`
+dictionary prints "profiling initialized", and `DebugSwitches` of
+lagrangian types are listed as unregistered. Refused on v2412
+cases: cyclicACMI patches in blockMesh (v2412 logs their AMI), a
+`coupleGroup` without `neighbourPatch`, and cyclicPeriodicAMI written forms.
+Of the 438 v2412 tutorial blockMeshDicts, the ones that run give the same
+mesh and log, but for 4 meshes whose graded points differ in the last bit
+and those that need `#codeStream` compiled by OpenFOAM. A must-fail
+control moves one vertex by about 2e-5.
 
 ## subsetMesh
 

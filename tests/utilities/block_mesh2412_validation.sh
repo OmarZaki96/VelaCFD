@@ -15,7 +15,9 @@
 # patch faces).
 #
 # Every polyMesh file from its FoamFile line on must be identical (binary
-# points to the bit). The log is not compared (Vela prints v1912's).
+# points to the bit), and so must the log from "Create time" on (v2412's
+# verbose blockMesh log: topology statistics, merge passes, block cell
+# sizes, mesh summary).
 # Must-fail control: one vertex of "arcs" moved by about 2e-5 must FAIL.
 # MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
 #
@@ -52,6 +54,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         mkdir -p "$REF/$c"
         run "$d" || { echo "OpenFOAM failed for $c"; tail -5 "$d/log.blockMesh"; exit 1; }
         for f in $FILES; do body < "$d/constant/polyMesh/$f" | gzip -9n > "$REF/$c/$f.gz"; done
+        sed -n '/^Create time/,$p' "$d/log.blockMesh" | gzip -9n > "$REF/$c/log.gz"
     done
     echo "reference written to $REF"
     exit 0
@@ -65,6 +68,9 @@ compare() {  # reference case, case dir -> 0 when the polyMesh files match
             echo "  $f differs"; r=1
         fi
     done
+    if ! diff <(gunzip -c "$REF/$1/log.gz") <(sed -n '/^Create time/,$p' "$2/log.blockMesh") > "$2/log.diff"; then
+        echo "  log differs"; head -10 "$2/log.diff"; r=1
+    fi
     return $r
 }
 

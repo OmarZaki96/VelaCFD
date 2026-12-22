@@ -1510,6 +1510,84 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
                  " is not supported (it requires run-time code compilation or expression "
                  "evaluation); replace it with a literal value");
     }
+    if (d == "message" && !foundationDialect() && esiVersion() >= 2412) {
+        // messageDirective (v2412): the string (or bare word) expanded with
+        // the dictionary's entries and the environment, trimmed, written to
+        // stderr with the file and line.
+        Token t;
+        if (!lx.next(t) || !t.isStringOrWord()) lx.error("#message: only a string or word is supported");
+        if (dict.parent() || depth_ > 0) lx.error("#message in a sub-dictionary or included file is not supported");
+        const std::string& raw = t.text;
+        std::string out;
+        auto value = [&](const std::string& name, bool& found) {
+            found = false;
+            if (const Entry* e = dict.findScoped(name, false)) {
+                if (e->isDict()) lx.error("#message: $" + name + " is a dictionary");
+                std::string v;
+                for (const Token& x : e->stream()) {
+                    if (x.isScalar() || x.isPunct()) lx.error("#message: $" + name + " is not a word");
+                    v += (v.empty() ? "" : " ") + (x.isLabel() ? std::to_string(x.labelValue) : x.text);
+                }
+                found = true;
+                return v;
+            }
+            if (const char* env = std::getenv(name.c_str())) {
+                found = true;
+                return std::string(env);
+            }
+            return std::string();
+        };
+        for (std::size_t i = 0; i < raw.size();) {
+            if (raw[i] != '$') {
+                out += raw[i++];
+                continue;
+            }
+            std::size_t j = i + 1;
+            std::string name, alt;
+            char mode = 0;
+            if (j < raw.size() && raw[j] == '{') {
+                const std::size_t e = raw.find('}', j);
+                if (e == std::string::npos) lx.error("#message: unterminated ${");
+                name = raw.substr(j + 1, e - j - 1);
+                if (name.find('$') != std::string::npos) lx.error("#message: nested ${...} is not supported");
+                const std::size_t c = name.find(":-") != std::string::npos ? name.find(":-") : name.find(":+");
+                if (c != std::string::npos) {
+                    mode = name[c + 1];
+                    alt = name.substr(c + 2);
+                    name = name.substr(0, c);
+                }
+                j = e + 1;
+            } else {
+                while (j < raw.size() && (std::isalnum(static_cast<unsigned char>(raw[j])) || raw[j] == '_')) ++j;
+                name = raw.substr(i + 1, j - i - 1);
+            }
+            bool found = false;
+            const std::string v = value(name, found);
+            if (mode == '-')
+                out += found && !v.empty() ? v : alt;
+            else if (mode == '+')
+                out += found && !v.empty() ? alt : "";
+            else if (found)
+                out += v;
+            else
+                lx.error("#message: unknown variable $" + name);
+            i = j;
+        }
+        const std::size_t b = out.find_first_not_of(" \t\n\r"), e = out.find_last_not_of(" \t\n\r");
+        out = b == std::string::npos ? "" : out.substr(b, e - b + 1);
+        if (!out.empty()) {
+            std::string src = lx.sourceName();
+            for (const char* sub : {"/system/", "/constant/"})
+                if (const std::size_t k = src.rfind(sub); k != std::string::npos) {
+                    src = src.substr(k + 1);
+                    break;
+                }
+            if (src.rfind("./", 0) == 0) src = src.substr(2);
+            std::cout << std::flush;
+            std::cerr << out << " (file: \"" << src << "\" line: " << t.line << ")\n" << std::flush;
+        }
+        return;
+    }
     lx.error("unsupported directive #" + d);
 }
 

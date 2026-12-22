@@ -47,6 +47,7 @@
 #include <unordered_map>
 
 #include "coupled_order13.hpp"
+#include "field_files.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
@@ -139,10 +140,13 @@ struct Segment {
 using Grading = std::vector<Segment>;
 
 // One edge's grading: a ratio or a list of (length cells ratio) segments.
+// (gradingDescriptor::correct: a negative ratio r stands for 1/-r.)
+double correctedRatio(double r) { return r < 0 ? 1.0 / (-r) : r; }
+
 Grading readGrading(Cursor& c) {
     Grading g;
     if (c.peek().isNumber()) {
-        g.push_back({1, 1, c.number()});
+        g.push_back({1, 1, correctedRatio(c.number())});
         return g;
     }
     c.open();
@@ -151,7 +155,7 @@ Grading readGrading(Cursor& c) {
         Segment s;
         s.length = c.number();
         s.cells = c.number();
-        s.ratio = c.number();
+        s.ratio = correctedRatio(c.number());
         c.expect(')');
         g.push_back(s);
     }
@@ -1021,8 +1025,9 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                       << "Creating block mesh from\n    \"" << rel << "\"\n";
             dictRel = rel;
         } else {
-            std::cout << "Create time\n\nCreating block mesh from \"" << fs::relative(dictPath, caseDir).string()
-                      << "\"\n";
+            std::cout << "Create time\n\n";
+            if (g_esi2412) printOptimisationSwitches(control, "blockMesh");
+            std::cout << "Creating block mesh from \"" << fs::relative(dictPath, caseDir).string() << "\"\n";
         }
         io::ParseOptions popts;
         popts.evalPrecision = wo.precision > 0 ? wo.precision : 6;
@@ -1268,12 +1273,13 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         defaulted("checkFaceCorrespondence", "true");
         defaulted("checkBlockFaceOrientation", "true");
         // OpenFOAM 13's `verbose no` drops the progress lines.
-        const bool verbose = !of13 || dict.getOrDefault<bool>("verbose", true);
-        if (of13 && verbose)
+        const bool esiLog = g_esi2412 && !of13;
+        const bool verbose = !(of13 || esiLog) || dict.getOrDefault<bool>("verbose", true);
+        if ((of13 || esiLog) && verbose)
             std::cout << (dict.found("edges") ? "Creating block edges\n" : "No non-linear block edges defined\n")
                       << (dict.found("faces") ? "Creating block faces\n" : "No non-planar block faces defined\n")
                       << "Creating topology blocks\n";
-        else if (!of13)
+        else if (!of13 && !esiLog)
             std::cout << (curveStore.empty() ? "No non-linear block edges defined\n" : "Creating block edges\n");
 
         // Blocks.
@@ -1416,6 +1422,50 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         }
         std::vector<std::vector<std::array<label, 4>>> patchFaceLists;
         for (const PatchSpec& p : patches) patchFaceLists.push_back(p.faces);
+        if (esiLog) {
+            // OpenFOAM v2412: blockMesh topology and check (blockMeshCheck.C).
+            // (cyclicACMI: v2412 builds the AMI and logs it while checking.)
+            for (const PatchSpec& p : patches)
+                if (p.dict.getOrDefault<std::string>("type", "patch") == "cyclicACMI")
+                    io::refuse("blockMesh", "cyclicACMI patch " + p.name + " (OpenFOAM v2412's log of it)");
+            if (verbose) {
+                std::cout << "\nCreating topology patches - "
+                          << (dict.found("patches") ? "from patches section\n\nReading physicalType from existing "
+                                                      "boundary file\n\nDefault patch type set to " +
+                                                          defaultType + "\n"
+                              : dict.found("boundary") ? "from boundary section\n"
+                                                       : "with default boundary only!!\n")
+                          << "\nCreating block mesh topology"
+                          << (prescale != 1 || scale != 1 || xRotate || xTranslate
+                                  ? " - scaling/transform applied later"
+                                  : "")
+                          << "\n";
+            }
+            long nInt = 0, nDef = 0;
+            if (mergePasses13(blocks, verts, patchFaceLists, &nInt, &nDef) < 0)
+                io::refuse("blockMesh",
+                           "the block faces could not be matched point by point the way OpenFOAM "
+                           "v2412 matches them");
+            if (nDef > 0) {
+                const std::string from =
+                    "--> FOAM Warning : \n    From Foam::polyMesh::polyMesh(const Foam::IOobject&, "
+                    "Foam::pointField&&, const Foam::cellShapeList&, const Foam::faceListList&, const "
+                    "Foam::wordList&, const Foam::PtrList<Foam::dictionary>&, const Foam::word&, const "
+                    "Foam::word&, bool)\n    in file meshes/polyMesh/polyMeshFromShapeMesh.C at line ";
+                std::cout << from << "915\n    Found " << nDef << " undefined faces in mesh; adding to default patch "
+                          << defaultName << "\n";
+                for (std::size_t p = 0; p < patches.size(); ++p)
+                    if (patches[p].name == defaultName)
+                        std::cout << from << "934\n    Reusing existing patch " << p << " for undefined faces.\n";
+            }
+            const long nBoundary = 6 * static_cast<long>(blocks.size()) - 2 * nInt;
+            std::cout << "\nCheck topology\n";
+            if (verbose)
+                std::cout << "\n\tBasic statistics\n\t\tNumber of internal faces : " << nInt
+                          << "\n\t\tNumber of boundary faces : " << nBoundary
+                          << "\n\t\tNumber of defined boundary faces : " << nBoundary
+                          << "\n\t\tNumber of undefined boundary faces : 0\n\tChecking patch -> block consistency\n\n";
+        }
         if (of13) {
             std::cout << (verbose ? "Creating topology patches\n" : "") << "\nCreating block mesh topology\n";
             long nInt = 0, nDef = 0;
@@ -1632,6 +1682,53 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     }
                 }
             }
+        }
+        if (esiLog) {
+            // (blockMesh::verbose(true) before mesh(): these always print.)
+            const int passes = mergePasses13(blocks, verts, patchFaceLists);
+            // checkDegenerate: a hex block with a collapsed edge (same vertex
+            // at both ends) is merged by point positions.
+            bool geometric = dict.getOrDefault<std::string>("mergeType", "") == "points";
+            if (!geometric && !dict.found("mergeType")) {
+                static const int hexEdges[12][2] = {{0, 1}, {3, 2}, {7, 6}, {4, 5}, {0, 3}, {1, 2},
+                                                    {5, 6}, {4, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+                for (const Block& b : blocks)
+                    for (const auto& e : hexEdges)
+                        if (b.v[static_cast<std::size_t>(e[0])] == b.v[static_cast<std::size_t>(e[1])])
+                            geometric = true;
+                if (geometric)
+                    std::cout << "\nDetected collapsed blocks - using merge points instead of merge topology\n\n";
+            }
+            // (The merge runs while blockMesh is built, with the
+            // dictionary's verbosity.)
+            if (verbose)
+                std::cout << "Creating block offsets\nCreating merge list ("
+                          << (geometric ? "geometric" : "topological") << " search).."
+                          << std::string(static_cast<std::size_t>(std::max(passes, 0)), '.') << "\n";
+            std::cout << "\nCreating polyMesh from blockMesh\nCreating patches\nCreating cells\nCreating points with "
+                         "scale ("
+                      << num(prescale * scale) << ' ' << num(prescale * scale) << ' ' << num(prescale * scale) << ")\n";
+            const double st = prescale * scale;
+            for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
+                const Block& b = blocks[bi];
+                auto P = [&](int i, int j, int k) { return b.points[static_cast<std::size_t>(b.pointIndex(i, j, k))]; };
+                const int nx = b.n[0], ny = b.n[1], nz = b.n[2];
+                std::cout << "    Block " << bi << " cell size :\n"
+                          << "        i : " << num(mag(P(1, 0, 0) - P(0, 0, 0)) * st) << " .. "
+                          << num(mag(P(nx, 0, 0) - P(nx - 1, 0, 0)) * st) << "\n"
+                          << "        j : " << num(mag(P(0, 1, 0) - P(0, 0, 0)) * st) << " .. "
+                          << num(mag(P(0, ny, 0) - P(0, ny - 1, 0)) * st) << "\n"
+                          << "        k : " << num(mag(P(0, 0, 1) - P(0, 0, 0)) * st) << " .. "
+                          << num(mag(P(0, 0, nz) - P(0, 0, nz - 1)) * st) << "\n\n";
+            }
+            std::vector<std::string> zn;
+            for (const Block& b : blocks)
+                if (!b.zone.empty() && std::find(zn.begin(), zn.end(), b.zone) == zn.end()) zn.push_back(b.zone);
+            if (!zn.empty()) {
+                std::cout << "Adding cell zones\n";
+                for (std::size_t z = 0; z < zn.size(); ++z) std::cout << "    " << z << '\t' << zn[z] << "\n";
+            }
+            std::cout << "No patch pairs to merge\n";
         }
         if (of13) {
             const int passes = mergePasses13(blocks, verts, patchFaceLists);
@@ -1998,7 +2095,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             }
             mesh = std::move(re);
         } else if (ordered) {
-            std::cout << "Detected cyclic patches; ordering boundary faces\n";
+            std::cout << (g_esi2412 ? "\n" : "") << "Detected cyclic patches; ordering boundary faces\n";
             const MeshGeometry geo = computeGeometry(mesh);
             std::vector<std::vector<label>> pf(mesh.patches.size());
             for (std::size_t p = 0; p < mesh.patches.size(); ++p)
@@ -2047,7 +2144,8 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         if (of13)
             std::cout << "\nWriting polyMesh\n";
         else
-            std::cout << "Writing polyMesh with " << extras.cellZones.size() << " cellZones\n";
+            std::cout << (g_esi2412 ? "\n" : "") << "Writing polyMesh with " << extras.cellZones.size()
+                      << " cellZones\n";
         const std::string location = (fs::path("constant") / regionPath / "polyMesh").string();
         // OpenFOAM v2412's blockMesh raises the precision to at least 10
         // digits (IOstream::minPrecision(10)).
@@ -2062,22 +2160,34 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             io::writeZones({}, (outDir / "pointZones").string(), "regIOobject", "pointLabels", wo, location);
         }
         std::cout << "----------------\nMesh Information\n----------------\n";
-        if (of13) {
+        if (of13 || g_esi2412) {
             Vec3 lo = mesh.points.empty() ? Vec3{} : mesh.points[0], hi = lo;
             for (const Vec3& q : mesh.points) {
                 lo = Vec3{std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z)};
                 hi = Vec3{std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z)};
             }
-            std::cout << "  boundingBox: (" << num(lo.x) << " " << num(lo.y) << " " << num(lo.z) << ") (" << num(hi.x)
-                      << " " << num(hi.y) << " " << num(hi.z) << ")\n";
+            auto bnum = [&](double v) {
+                std::ostringstream o;
+                o.precision(prec);
+                o << v;
+                return o.str();
+            };
+            std::cout << "  boundingBox: (" << bnum(lo.x) << " " << bnum(lo.y) << " " << bnum(lo.z) << ") ("
+                      << bnum(hi.x) << " " << bnum(hi.y) << " " << bnum(hi.z) << ")\n";
         }
         std::cout << "  nPoints: " << mesh.nPoints() << "\n  nCells: " << mesh.nCells << "\n  nFaces: " << mesh.nFaces()
-                  << "\n  nInternalFaces: " << mesh.nInternalFaces()
-                  << "\n----------------\nPatches\n----------------\n";
+                  << "\n  nInternalFaces: " << mesh.nInternalFaces() << "\n";
+        if (g_esi2412 && !extras.cellZones.empty()) {
+            std::cout << "----------------\nCell Zones\n----------------\n";
+            for (std::size_t z = 0; z < extras.cellZones.size(); ++z)
+                std::cout << "  zone " << z << " (size: " << extras.cellZones[z].labels.size()
+                          << ") name: " << extras.cellZones[z].name << "\n";
+        }
+        std::cout << "----------------\nPatches\n----------------\n";
         for (std::size_t p = 0; p < mesh.patches.size(); ++p)
             std::cout << "  patch " << p << " (start: " << mesh.patches[p].start << " size: " << mesh.patches[p].size
                       << ") name: " << mesh.patches[p].name << "\n";
-        std::cout << (of13 ? "\nEnd\n\n" : "\nEnd\n");
+        std::cout << (of13 || g_esi2412 ? "\nEnd\n\n" : "\nEnd\n");
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela blockMesh):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

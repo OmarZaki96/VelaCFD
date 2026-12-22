@@ -661,14 +661,23 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
     if (info && !foundationDialect() && esiVersion() >= 2412 && (type == "mappedPatch" || type == "mappedWall") &&
         !mode.empty() && mode != "nearestPatchFaceAMI") {
         const Dictionary& in = info->dict;
-        for (const char* k : {"sampleMode", "sampleWorld", "sampleRegion", "samplePatch", "coupleGroup"})
+        for (const char* k :
+             {"sampleMode", "sampleWorld", "sampleRegion", "samplePatch", "sampleDatabase", "coupleGroup"}) {
+            // (sampleDatabase: "true" when set, else not written.)
+            if (std::string(k) == "sampleDatabase") {
+                if (in.getOrDefault<bool>("sampleDatabase", false)) {
+                    if (in.found("sampleDatabasePath")) refuse("mappedPatch", in.path() + ": sampleDatabasePath");
+                    d.setText("sampleDatabase", "true");
+                }
+                continue;
+            }
             if (const Entry* e = in.findEntry(k, false, false)) {
                 if (e->isStream() && e->stream().size() == 1 && e->stream()[0].isStringOrWord() &&
                     e->stream()[0].text.empty())
                     continue;
                 copy(e);
             }
-        if (in.found("sampleDatabase")) refuse("mappedPatch", in.path() + ": sampleDatabase");
+        }
         std::string om;
         if (!in.readIfPresent("offsetMode", om))
             om = in.found("offsets") ? "nonuniform" : in.found("distance") ? "normal" : "uniform";

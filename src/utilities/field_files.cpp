@@ -2280,7 +2280,17 @@ void printOptimisationSwitches(const io::ControlDict& control, const char* tool)
                 std::cout << "    " << e->keyword() << " (unregistered)\n";
                 continue;
             }
-            if (e->isDict() || !registered.count(e->keyword()))
+            // Lagrangian types live in libraries no utility links.
+            static const std::set<std::string> lagrangian = {"particle", "MUCSheterogeneousRate"};
+            if (!e->isDict() && lagrangian.count(e->keyword()) && !control.dict.findEntry("libs")) {
+                std::cout << "    " << e->keyword() << " (unregistered)\n";
+                continue;
+            }
+            // pointBoundaryMesh is in libOpenFOAM; drivenLinearMotion in
+            // meshTools, which blockMesh links.
+            const bool known = registered.count(e->keyword()) || e->keyword() == "pointBoundaryMesh" ||
+                               (e->keyword() == "drivenLinearMotion" && std::string(tool) == "blockMesh");
+            if (e->isDict() || !known)
                 io::refuse(tool,
                            "DebugSwitches entry " + e->keyword() + " (whether OpenFOAM registers it is not known)");
             std::string v;
@@ -2377,6 +2387,11 @@ void printOptimisationSwitches(const io::ControlDict& control, const char* tool)
                   << first << " to " << last
                   << "\n    Disabled output compression for non-ascii format (inefficient/ineffective)\n";
     }
+    // Time::setMonitoring (v2412), after readDict: a controlDict
+    // `profiling` dictionary (unless `active false`) starts profiling.
+    if (!io::foundationDialect() && io::esiVersion() >= 2412)
+        if (const io::Dictionary* pd = control.dict.findDict("profiling"); pd && pd->getOrDefault<bool>("active", true))
+            std::cout << "profiling initialized\n";
 }
 
 // The absolute path OpenFOAM names a file by (from $PWD, like its cwd()).
