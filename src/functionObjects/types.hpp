@@ -2217,7 +2217,7 @@ private:
     void call(int kind);
     void updateGeometry();
     int lookup(const char* name, int* nc, const double** cells, const double** boundary, const double** dims);
-    int write(const char* name, int nc, const double* cells, const double* boundary, const double* dims, bool runField);
+    int write(const char* name, int nc, const double* cells, const double* boundary, const double* dims, int mode);
     static int lookupField(void* host, const char* name, int* nc, const double** cells, const double** boundary,
                            const double** dims);
     static int writeFieldCb(void* host, const char* name, int nc, const double* cells, const double* boundary,

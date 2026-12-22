@@ -133,6 +133,12 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                                   const Couplings* couplings = nullptr, bool withNormals = false,
                                   const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0);
 
+// OpenFOAM v2412's exactDistance wall distance (serial): each cell centre's
+// distance to the nearest point of the triangulated wall faces (cells);
+// wall faces SMALL, other boundary faces their cell's value (coupled faces
+// are left for the caller to evaluate). Not in single-precision builds.
+WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres);
+
 // OpenFOAM 13's meshWave wall distance correction (fvPatchDistWave::
 // correct): a second face-cell wave carrying the nearest wall-face polygon
 // for nCorrections layers (wall faces -> cells -> faces -> cells for 2),
@@ -306,8 +312,9 @@ protected:
     const scalar* wallMass_ = nullptr;
     mutable bool kLowReRead_ = false;
     mutable std::vector<KLowRe> kLowRePatches_;
-    Array<scalar> nutBlendN_;  // nutUBlendedWallFunction exponent per boundary face
-    Array<label> nutMaxIter_;  // nutUSpaldingWallFunction maxIter per boundary face
+    Array<scalar> nutBlendN_;       // nutUBlendedWallFunction exponent per boundary face
+    Array<label> nutMaxIter_;       // nutUSpaldingWallFunction maxIter per boundary face
+    Array<scalar> nutSpaldingTol_;  // nutUSpaldingWallFunction tolerance per boundary face
 };
 
 // Wall distance of the cells and boundary faces with the fvSchemes wallDist

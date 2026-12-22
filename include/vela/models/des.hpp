@@ -39,6 +39,7 @@ public:
     void meshMoved() override;
     void correct(bool finalIter) override;
     bool lesRegion(scalar* out) const override;
+    bool desFd(scalar* out, scalar* boundary) const override;
     const Array<scalar>* lesDeltaField(const std::string& name) const override {
         if (name == "delta") return &delta_;
         return name == "hmax" && hmax_.size() > 0 ? &hmax_ : nullptr;
@@ -47,6 +48,9 @@ public:
     struct DesCoeffs {
         scalar CDES, ck, Ct3, Ct4, fwStar, Cd1, Cd2;
         bool lowReCorrection;
+        // OpenFOAM v2412 builds the DES models on SpalartAllmarasBase: the
+        // ft2 trip term only with `ft2 true` (v1912 always has it).
+        bool ft2 = true;
         DesMode mode;
         IddesCoeffs iddes;
     };

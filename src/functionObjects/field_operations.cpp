@@ -18,7 +18,9 @@
 #include "vela/core/exec.hpp"
 #include "vela/core/foam_eigen.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/mesh/poly_mesh.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
@@ -631,6 +633,19 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
     const bool hasK = model.findField("k") != nullptr;
     const bool hasEps = model.findField("epsilon") != nullptr, hasOmega = model.findField("omega") != nullptr;
     for (const std::string& f : dict.get<std::vector<std::string>>("fields")) {
+        // v2412 adds the DES fields fd and LESRegion.
+        if ((f == "fd" || f == "LESRegion") && io::v2412Dialect()) {
+            const bool sa =
+                model.type().rfind("SpalartAllmaras", 0) == 0 && model.type().find("DES") != std::string::npos;
+            if (!sa || model.type() == "SpalartAllmarasIDDES")
+                io::refuse("functionObjects", dict.path() + ": turbulenceFields " + f + " of the " + model.type() +
+                                                  " model is not implemented (SpalartAllmarasDES and DDES only)");
+            Item it;
+            it.field = f;
+            it.dims.exponents = {0, 0, 0, 0, 0, 0, 0};
+            items_.push_back(std::move(it));
+            continue;
+        }
         const auto d = dims.find(f);
         if (d == dims.end()) throw std::runtime_error(dict.path() + ": turbulenceFields field " + f + " is not known");
         const bool needsK = f != "nut" && f != "nuEff" && f != "devReff";
@@ -751,6 +766,33 @@ void TurbulenceFields::execute() {
             }
             host_.functionObjectSymmTensors["turbulenceProperties:" + it.field] = {&it.tensorInternal,
                                                                                    &it.tensorBoundary};
+            continue;
+        }
+        if (it.field == "fd" || it.field == "LESRegion") {
+            // v2412 DESModel fd() / LESRegion(). fd: r is set to 0 on every
+            // patch (boundary 1 - tanh(0)). LESRegion = neg(dTilda - y): on
+            // the patches the LES delta keeps its initial SMALL, so dTilda
+            // is below y except on walls, where y is 0.
+            if (!it.s) {
+                it.s = std::make_unique<fv::volScalarField>(ctx, "turbulenceProperties:" + it.field, scalar(0),
+                                                            "calculated");
+                publish(*it.s, &it.dims);
+            }
+            scalar b = 0;
+            if (it.field == "fd") {
+                model.desFd(it.s->internal().data(), &b);
+                it.s->boundary().assign(std::vector<scalar>(nuEff[1].size(), b));
+            } else {
+                model.lesRegion(it.s->internal().data());
+                std::vector<scalar> bv(nuEff[1].size(), scalar(1));
+                for (std::size_t pi = 0; pi < ctx.patches().size(); ++pi) {
+                    const auto& p = ctx.patches()[pi];
+                    if (!isWallPatchType(p.type)) continue;
+                    for (label f = 0; f < p.size; ++f)
+                        bv[static_cast<std::size_t>(p.start - ctx.nInternalFaces() + f)] = 0;
+                }
+                it.s->boundary().assign(bv);
+            }
             continue;
         }
         std::vector<double> out[2];

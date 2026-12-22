@@ -17,6 +17,12 @@
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 
+#ifndef VELA_SINGLE_PRECISION
+#include "../utilities/foam_octree.hpp"
+#include "../utilities/foam_tri_geometry.hpp"
+#include "../utilities/primitive_patch.hpp"
+#endif
+
 namespace vela::models {
 
 namespace {
@@ -128,21 +134,36 @@ scalar WallFunctionCoeffs::yPlusLam() const {
 std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres) {
     const label nIn = mesh.nInternalFaces();
     std::vector<scalar> y(static_cast<std::size_t>(mesh.nBoundaryFaces()), 0);
+    // OpenFOAM v2412 (cellDistFuncs::useCombinedWallPatch, on by default)
+    // takes all wall patches as one: a face's neighbours may lie on another
+    // wall patch. v1912 looks within each patch.
+    const bool combined = io::v2412Dialect();
+    std::vector<std::vector<const Patch*>> groups;
     for (const Patch& patch : mesh.patches) {
         if (!isWallPatchType(patch.type) || patch.size == 0) continue;
-        // Faces of the patch around each point (OpenFOAM
-        // cellDistFuncs::getPointNeighbours: the face and every patch face
-        // sharing a point with it).
+        if (combined && !groups.empty())
+            groups.front().push_back(&patch);
+        else
+            groups.push_back({&patch});
+    }
+    for (const std::vector<const Patch*>& group : groups) {
+        // Wall faces of the group around each point (OpenFOAM
+        // cellDistFuncs::getPointNeighbours: the face and every face of the
+        // group sharing a point with it).
+        std::vector<label> faces;
+        for (const Patch* patch : group)
+            for (label i = 0; i < patch->size; ++i) faces.push_back(patch->start + i);
+        const label n = static_cast<label>(faces.size());
         std::vector<std::vector<label>> pointFaces(static_cast<std::size_t>(mesh.nPoints()));
-        std::vector<Vec3> ctr(static_cast<std::size_t>(patch.size));
-        for (label i = 0; i < patch.size; ++i) {
-            const label f = patch.start + i;
-            ctr[i] = faceCentre(mesh, f);
+        std::vector<Vec3> ctr(static_cast<std::size_t>(n));
+        for (label i = 0; i < n; ++i) {
+            const label f = faces[static_cast<std::size_t>(i)];
+            ctr[static_cast<std::size_t>(i)] = faceCentre(mesh, f);
             for (label k = 0; k < mesh.faceSize(f); ++k) pointFaces[mesh.face(f)[k]].push_back(i);
         }
         std::vector<label> nbrs;
-        for (label i = 0; i < patch.size; ++i) {
-            const label f = patch.start + i;
+        for (label i = 0; i < n; ++i) {
+            const label f = faces[static_cast<std::size_t>(i)];
             nbrs.assign(1, i);
             for (label k = 0; k < mesh.faceSize(f); ++k)
                 for (label j : pointFaces[mesh.face(f)[k]]) nbrs.push_back(j);
@@ -150,7 +171,9 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
             nbrs.erase(std::unique(nbrs.begin(), nbrs.end()), nbrs.end());
             const Vec3& c = cellCentres[mesh.owner[f]];
             scalar d = 1e300;
-            for (label j : nbrs) d = std::min(d, faceDistance(mesh, patch.start + j, ctr[j], c));
+            for (label j : nbrs)
+                d = std::min(
+                    d, faceDistance(mesh, faces[static_cast<std::size_t>(j)], ctr[static_cast<std::size_t>(j)], c));
             y[f - nIn] = d;
         }
     }
@@ -784,5 +807,85 @@ std::vector<scalar> foundationNearWallDistance(const PolyMesh& mesh, const std::
     }
     return y;
 }
+
+#ifndef VELA_SINGLE_PRECISION
+WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres) {
+    // patchDistMethods::exact (serial): the wall patches' faces triangulated
+    // by face::triangles (patches in index order), the locally numbered
+    // surface searched through triSurfaceSearch's octree for each cell
+    // centre's nearest point; y = its distance. Wall faces keep SMALL
+    // (fixedValue), other boundary faces their cell's value (zeroGradient).
+    namespace ut = vela::utilities;
+    const label nIn = mesh.nInternalFaces(), nF = mesh.nFaces();
+    std::vector<ut::PPoint> pp(mesh.points.size());
+    for (std::size_t i = 0; i < pp.size(); ++i) pp[i] = {mesh.points[i].x, mesh.points[i].y, mesh.points[i].z};
+    std::vector<std::array<label, 3>> tris;
+    std::vector<char> isWallFace(static_cast<std::size_t>(nF), 0);
+    for (const Patch& p : mesh.patches) {
+        if (!isWallPatchType(p.type)) continue;
+        for (label f = p.start; f < p.start + p.size; ++f) {
+            isWallFace[static_cast<std::size_t>(f)] = 1;
+            const label* v = mesh.face(f);
+            ut::faceTriangles(std::vector<label>(v, v + mesh.faceSize(f)), pp, tris);
+        }
+    }
+    // Local point numbering (first use in triangle order).
+    std::vector<label> local(mesh.points.size(), -1);
+    std::vector<Vec3> lp;
+    std::vector<std::array<label, 3>> lt(tris.size());
+    for (std::size_t t = 0; t < tris.size(); ++t)
+        for (int k = 0; k < 3; ++k) {
+            label& l = local[static_cast<std::size_t>(tris[t][static_cast<std::size_t>(k)])];
+            if (l < 0) {
+                l = static_cast<label>(lp.size());
+                lp.push_back(mesh.points[static_cast<std::size_t>(tris[t][static_cast<std::size_t>(k)])]);
+            }
+            lt[t][static_cast<std::size_t>(k)] = l;
+        }
+    WallDistance d;
+    const std::size_t nC = cellCentres.size();
+    d.cells.assign(nC, scalar(0));
+    if (!lt.empty()) {
+        ut::octree::Tree tree;
+        tree.build(
+            ut::octree::searchDomain(lp), static_cast<label>(lt.size()),
+            [&](label t, const ut::octree::Box& b) {
+                const auto& f = lt[static_cast<std::size_t>(t)];
+                return ut::trigeom::triOverlapsBox(lp[static_cast<std::size_t>(f[0])],
+                                                   lp[static_cast<std::size_t>(f[1])],
+                                                   lp[static_cast<std::size_t>(f[2])], b);
+            },
+            10);
+        const double great = 1e15;
+        for (std::size_t c = 0; c < nC; ++c) {
+            Vec3 best{};
+            const Vec3 cc = cellCentres[c];
+            const label idx = tree.findNearest(
+                cc, great * great, [&](const std::vector<label>& ids, const Vec3& smp, double& bestD, label& bi) {
+                    for (label ti : ids) {
+                        const auto& f = lt[static_cast<std::size_t>(ti)];
+                        const Vec3 np = ut::trigeom::triNearest(lp[static_cast<std::size_t>(f[0])],
+                                                                lp[static_cast<std::size_t>(f[1])],
+                                                                lp[static_cast<std::size_t>(f[2])], smp);
+                        const double dist = mag(np - smp);
+                        const double d2 = dist * dist;
+                        if (d2 < bestD) {
+                            bestD = d2;
+                            bi = ti;
+                            best = np;
+                        }
+                    }
+                });
+            // (point::dist: mag(cc - nearest))
+            if (idx >= 0) d.cells[c] = mag(best - cc);
+        }
+    }
+    d.boundary.assign(static_cast<std::size_t>(nF - nIn), scalar(0));
+    for (label f = nIn; f < nF; ++f)
+        d.boundary[static_cast<std::size_t>(f - nIn)] =
+            isWallFace[static_cast<std::size_t>(f)] ? scalar(1e-15) : d.cells[static_cast<std::size_t>(mesh.owner[f])];
+    return d;
+}
+#endif
 
 }  // namespace vela::models

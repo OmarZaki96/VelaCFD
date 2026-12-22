@@ -807,6 +807,20 @@ script = "tests/io/file_handler_validation.sh"
 estimate = 60
 
 [[gate]]
+name = "ami2412"
+title = "OpenFOAM v2412 cyclicAMI weights and combined-wall near-wall distance (v2412 banner) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/ami2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "des2412"
+title = "OpenFOAM v2412 SpalartAllmarasDDES (ft2 switch) and turbulenceFields fd/LESRegion (v2412 banner) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/des2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "multiWorld"
 title = "Multi-world runs (v2412 -world, mappedMixedField) against stored OpenFOAM v2412 results"
 shard = "heat-a"

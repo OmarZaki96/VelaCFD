@@ -56,6 +56,41 @@ interIsoFoam sections below.
 | Entries OpenFOAM itself never reads that v2412 tutorials carry: probes `name`, scalarTransport `write`, `enabled` in a function object's fvOptions (fv options read `active`), `fixedLocations` in `sets`, alpha controls left in `PIMPLE` | listed with `-notices all` only, so `-strict` accepts them. |
 | probes `fixedLocations false` | the probes keep their cells and sample the cell value whatever the `interpolationScheme` (as v1912, which ignores the scheme then). With the default `true`, OpenFOAM finds the cells again after each mesh motion; VelaCFD keeps the initial cells and says so in a notice. |
 
+## v2412 computations selected by the case's banner
+
+A case whose `system/controlDict` banner names an ESI release of 2412 or
+later (`Version:  v2412` in the comment before `FoamFile`) runs with the
+v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
+
+- **cyclicAMI weights**: v2412's advancing-front walk. Face areas are the
+  face triangles' area vectors projected on the face normal; the search for
+  a target face starts at the source face's bounding-box centre (radius:
+  half the box diagonal), else takes the nearest face anywhere; a stalled
+  front skips the targets the last face visited; source faces covered less
+  than 95% are walked again from the nearest target of each of their
+  vertices, keeping the overlaps already found. The `AMIWeights` sums of
+  the rotatingFanInRoom tutorial are identical to v2412's.
+- **Near-wall distance** (wall functions, `wallDist` corrections): all wall
+  patches are taken as one patch, so a cell in a corner between two wall
+  patches measures to the nearest face of either (v2412
+  `useCombinedWallPatch`).
+- **nutUSpaldingWallFunction `tolerance`** other than 0.01, and
+  **`wallDist { method exactDistance; }`** (the exact distance to the wall
+  faces' triangles), which v1912 does not have.
+- **SpalartAllmarasDES / DDES / IDDES**: v2412 builds them on its
+  Spalart-Allmaras base, where the ft2 trip term is the switch `ft2`
+  (default off; v1912 always has it), and `turbulenceFields` can write the
+  DES fields `fd` (the DDES shielding function) and `LESRegion`
+  (SpalartAllmarasDES and DDES). `useSigma`, `shielding ZDES2020` and
+  IDDES `fe false` are refused. Gate `des2412`; the vortexShed tutorial
+  matches v2412 to 2e-9.
+- **interfaceTrackingFvMesh**: the v2412 finite-area layout
+  (`constant/finite-area/faMesh`, area fields in `<time>/finite-area`).
+
+Gate `ami2412` (stored v2412 results of an annular-sector case with a
+curved non-conformal AMI and corner wall cells) checks the first two; the
+same case with a v1912 banner fails it.
+
 ## OpenFOAM Foundation (v11+) cases
 
 A Foundation case has no `application` entry; `solver <module>` in

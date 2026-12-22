@@ -120,6 +120,25 @@ SpalartAllmarasDES::SpalartAllmarasDES(const ModelContext& mc, const io::Turbule
     d_.Cd2 = delayed ? coeff(c, "Cd2", scalar(3)) : scalar(3);
     d_.mode = mode;
     if (mode == DesMode::IDDES) d_.iddes = readIddes(c, {8, 3, 3.55, 1.63});
+    if (io::v2412Dialect()) {
+        // v2412 (SpalartAllmarasBase): the trip term is a switch, off by
+        // default; the sigma form of Stilda and the ZDES shielding are
+        // v2412 options VelaCFD does not have.
+        d_.ft2 = c.getOrDefault<bool>("ft2", false);
+        if (c.getOrDefault<bool>("useSigma", false))
+            io::refuse("LESModel", type() + ": useSigma (the sigma form of Stilda) is not implemented");
+        if (mode == DesMode::IDDES && !c.getOrDefault<bool>("fe", true))
+            io::refuse("LESModel", type() +
+                                       ": fe false (the Gritskevich form without the elevating function) is not "
+                                       "implemented");
+        if (delayed) {
+            const std::string shielding = c.getOrDefault<std::string>("shielding", "standard");
+            if (shielding != "standard")
+                io::refuse("LESModel", type() + ": shielding " + shielding + " is not implemented");
+            for (const char* k : {"Cd3", "Cd4", "betaZDES"}) coeff(c, k, scalar(0));
+            c.getOrDefault<bool>("usefP2", false);
+        }
+    }
     if (!nutkPatches_.empty())
         io::refuse("nutkWallFunction", type() +
                                            ": nutkWallFunction (with the DES k) is not implemented; use "
@@ -174,7 +193,7 @@ void SpalartAllmarasDES::correct(bool finalIter) {
                 const scalar chi3 = pow3(chi);
                 const scalar f1 = chi3 / (chi3 + pow3(c.Cv1));
                 const scalar f2 = 1 - chi / (1 + chi * f1);
-                const scalar ft2 = d.Ct3 * std::exp(-d.Ct4 * sqr(chi));
+                const scalar ft2 = d.ft2 ? d.Ct3 * std::exp(-d.Ct4 * sqr(chi)) : scalar(0);
                 const scalar Omega = std::sqrt(scalar(2)) * std::sqrt(magSqr(detail::skew(gu[i])));
                 const scalar dTilda = saDTilda(c, d, nu, f1, f2, ft2, y[i], dl[i], hm ? hm[i] : scalar(0), nt0[i],
                                                std::sqrt(magSqr(gu[i])), ne[i]);
@@ -235,11 +254,35 @@ bool SpalartAllmarasDES::lesRegion(scalar* out) const {
             const scalar chi3 = pow3(chi);
             const scalar f1 = chi3 / (chi3 + pow3(c.Cv1));
             const scalar f2 = 1 - chi / (1 + chi * f1);
-            const scalar ft2 = d.Ct3 * std::exp(-d.Ct4 * sqr(chi));
+            const scalar ft2 = d.ft2 ? d.Ct3 * std::exp(-d.Ct4 * sqr(chi)) : scalar(0);
             const scalar dTilda = saDTilda(c, d, nu, f1, f2, ft2, y[i], dl[i], hm ? hm[i] : scalar(0), nt0[i],
                                            std::sqrt(magSqr(gu[i])), ne[i]);
             out[i] = dTilda < y[i] ? scalar(1) : scalar(0);
         });
+    return true;
+}
+
+bool SpalartAllmarasDES::desFd(scalar* out, scalar* boundary) const {
+    // v2412 SpalartAllmarasDDES::fd(): the standard shielding function of
+    // the current nuEff and |grad(U)|; r is set to 0 on every patch, so the
+    // boundary value is 1 - tanh(0) = 1. DES has no fd (0 everywhere);
+    // the IDDES fd is not implemented.
+    if (mode_ == DesMode::IDDES)
+        io::refuse("functionObjects", "turbulenceFields fd of " + type() + " is not implemented");
+    const label nc = nuTilda_.context().nCells();
+    if (mode_ == DesMode::DES) {
+        parallel_for(nc, VELA_LAMBDA(label i) { out[i] = 0; });
+        *boundary = 0;
+        return true;
+    }
+    const scalar kappa = c_.kappa, Cd1 = d_.Cd1, Cd2 = d_.Cd2;
+    const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
+    const Tensor* gu = gradU.internal().data();
+    const scalar* ne = nuEff_.internal().data();
+    const scalar* y = y_.data();
+    parallel_for(
+        nc, VELA_LAMBDA(label i) { out[i] = shieldFd(ne[i], std::sqrt(magSqr(gu[i])), kappa, y[i], Cd1, Cd2); });
+    *boundary = 1;
     return true;
 }
 
