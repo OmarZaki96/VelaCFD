@@ -25,8 +25,10 @@
 #include "point_interpolation.hpp"
 #include "types.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/lagrangian/track_mesh.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/utilities/foam_hash.hpp"
 #include "vtk_xml.hpp"
@@ -810,71 +812,16 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
     const std::string file = dict.sourceName();
     const std::string scope = "functions/" + name_;
     fields_ = dict.get<std::vector<std::string>>("fields");
-    const std::string format = dict.get<std::string>("surfaceFormat");
-    if (format == "vtk") {
-        vtp_ = true;
-        if (const io::Dictionary* fo = dict.findDict("formatOptions")) {
-            if (const io::Dictionary* vo = fo->findDict("vtk")) {
-                const std::string f = vo->getOrDefault<std::string>("format", "binary");
-                if (f != "ascii" && f != "binary") {
-                    throw std::runtime_error(vo->path() + ": format " + f + " (ascii or binary)");
-                }
-                vtpAscii_ = f == "ascii";
-                if (vo->getOrDefault<bool>("legacy", false)) {
-                    io::notices().approximated(file, scope + "/formatOptions/vtk/legacy",
-                                               "surfaces: vtk surfaces are written as XML (.vtp), not legacy .vtk");
-                }
-                for (const io::Entry* x : vo->entries()) x->markUsed();
+    topFormat_ = dict.get<std::string>("surfaceFormat");
+    if (const io::Dictionary* fo = dict.findDict("formatOptions")) {
+        // Read per surface (readFormat); options of other formats are unused.
+        const auto markAll = [](const io::Dictionary& x, const auto& self) -> void {
+            for (const io::Entry* y : x.entries()) {
+                y->markUsed();
+                if (y->isDict()) self(y->dict(), self);
             }
-            for (const io::Entry* x : fo->entries()) x->markUsed();
-        }
-        if (parallel::nRanks() > 1) {
-            io::notices().approximated(file, scope + "/surfaceFormat",
-                                       "surfaces: vtk files of parallel runs hold each processor's part in turn, "
-                                       "with the points on processor boundaries repeated");
-        }
-    } else if (format == "boundaryData") {
-        // v1912 boundaryDataSurfaceWriter: <surface>/points (face centres,
-        // or the surface points with interpolate) and <surface>/<time>/<field>,
-        // the input of timeVaryingMappedFixedValue.
-        boundaryData_ = true;
-        if (parallel::nRanks() > 1) {
-            io::notices().approximated(file, scope + "/surfaceFormat",
-                                       "surfaces: boundaryData files of parallel runs hold each processor's part in "
-                                       "turn, with the points on processor boundaries repeated");
-        }
-    } else if (format == "ensight") {
-        // v1912 ensightSurfaceWriter: EnSight Gold, collated by default
-        // (<surface>/<surface>.case, data/<index>/geometry and fields).
-        ensight_ = true;
-        if (const io::Dictionary* fo = dict.findDict("formatOptions")) {
-            if (const io::Dictionary* eo = fo->findDict("ensight")) {
-                const std::string f = eo->getOrDefault<std::string>("format", "ascii");
-                if (f != "ascii" && f != "binary") {
-                    throw std::runtime_error(eo->path() + ": format " + f + " (ascii or binary)");
-                }
-                ensightBinary_ = f == "binary";
-                ensightCollate_ = eo->getOrDefault<bool>("collateTimes", true);
-                for (const io::Entry* x : eo->entries()) x->markUsed();
-            }
-            for (const io::Entry* x : fo->entries()) x->markUsed();
-        }
-        if (parallel::nRanks() > 1) {
-            io::notices().approximated(file, scope + "/surfaceFormat",
-                                       "surfaces: ensight files of parallel runs hold each processor's part in turn, "
-                                       "with the points on processor boundaries repeated");
-        }
-    } else if (format == "none") {
-        // Sampled (and kept for other function objects with store true),
-        // never written.
-        disabled_ = true;
-        noFormat_ = true;
-    } else if (format != "raw") {
-        io::notices().ignored(file, scope + "/surfaceFormat",
-                              "surfaces: surfaceFormat " + format +
-                                  " is not implemented (raw, vtk, ensight and boundaryData are) and the surfaces "
-                                  "are not written");
-        disabled_ = true;
+        };
+        markAll(*fo, markAll);
     }
     // Face values are the patch values; point values (interpolate true) are
     // cellPoint's.
@@ -902,6 +849,198 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
     surfacesDict_ = se->isDict() ? se->dict() : parsed;
     scheme_ = scheme;
     build();
+}
+
+// The writer of one surface (sampledSurfaces::newWriter): its own
+// surfaceFormat, else the function object's; the options are the
+// formatOptions sub-dictionaries of that format, the function object's then
+// the surface's merged (v2412: their `default` sub-dictionaries first).
+Surfaces::Format Surfaces::readFormat(const io::Dictionary& d, const std::string& key) const {
+    const std::string file = dict_.sourceName();
+    const bool own = d.found("surfaceFormat");
+    const std::string format = own ? d.get<std::string>("surfaceFormat") : topFormat_;
+    const std::string where = own ? key + "/surfaceFormat" : "functions/" + name_ + "/surfaceFormat";
+    io::Dictionary opts;
+    const io::Dictionary* levels[2] = {dict_.findDict("formatOptions"), d.findDict("formatOptions")};
+    if (levels[1]) {
+        for (const io::Entry* y : levels[1]->entries()) y->markUsed();
+    }
+    const auto mergeLevel = [&](const std::string& sub) {
+        for (const io::Dictionary* fo : levels)
+            if (fo)
+                if (const io::Dictionary* x = fo->findDict(sub)) opts.merge(*x, io::Dictionary::MergeMode::Overwrite);
+    };
+    if (io::v2412Dialect()) mergeLevel("default");
+    mergeLevel(format);
+    for (const io::Entry* y : opts.entries()) y->markUsed();
+    Format f;
+    const auto parallelNote = [&](const char* what) {
+        if (parallel::nRanks() > 1) {
+            io::notices().approximated(file, where,
+                                       std::string("surfaces: ") + what +
+                                           " files of parallel runs hold each processor's part in turn, with the "
+                                           "points on processor boundaries repeated");
+        }
+    };
+    if (format == "vtk") {
+        f.kind = Format::Vtk;
+        const std::string fmt = opts.getOrDefault<std::string>("format", "binary");
+        if (fmt != "ascii" && fmt != "binary")
+            throw std::runtime_error(where + ": vtk format " + fmt + " (ascii or binary)");
+        f.vtpAscii = fmt == "ascii";
+        if (opts.getOrDefault<bool>("legacy", false)) {
+            io::notices().approximated(file, where + "/formatOptions/vtk/legacy",
+                                       "surfaces: vtk surfaces are written as XML (.vtp), not legacy .vtk");
+        }
+        parallelNote("vtk");
+    } else if (format == "boundaryData") {
+        // v1912 boundaryDataSurfaceWriter: <surface>/points (face centres,
+        // or the surface points with interpolate) and <surface>/<time>/<field>,
+        // the input of timeVaryingMappedFixedValue.
+        f.kind = Format::BoundaryData;
+        parallelNote("boundaryData");
+    } else if (format == "ensight") {
+        // v1912 ensightSurfaceWriter: EnSight Gold, collated by default
+        // (<surface>/<surface>.case, data/<index>/geometry and fields).
+        f.kind = Format::Ensight;
+        const std::string fmt = opts.getOrDefault<std::string>("format", "ascii");
+        if (fmt != "ascii" && fmt != "binary") {
+            throw std::runtime_error(where + ": ensight format " + fmt + " (ascii or binary)");
+        }
+        f.ensightBinary = fmt == "binary";
+        f.ensightCollate = opts.getOrDefault<bool>("collateTimes", true);
+        parallelNote("ensight");
+    } else if (format == "none") {
+        // Sampled (and kept for other function objects with store true),
+        // never written.
+        f.kind = Format::None;
+    } else if (format != "raw") {
+        io::notices().ignored(file, where,
+                              "surfaces: surfaceFormat " + format +
+                                  " is not implemented (raw, vtk, ensight and boundaryData are) and the surface "
+                                  "is not written");
+        f.kind = Format::Unknown;
+    }
+    return f;
+}
+
+// cellPointWeight::findTriangle on boundary face `face` (mesh face index):
+// the first of the face's triangles (polyMeshTetDecomposition::
+// faceTetIndices from the tet base point) holding x's barycentric
+// coordinates within SMALL, else the triangle nearest to x; the weights are
+// x's barycentric coordinates in it (the cell centre gets none).
+void Surfaces::faceTriangleWeights(label face, const Vec3& x, label tri[3], double w[3]) {
+    const PolyMesh& mesh = host_.polyMesh();
+    const MeshGeometry& geo = host_.context().mesh().hostGeometry();
+    if (tetBasePtIs_.empty()) tetBasePtIs_ = lagrangian::TrackMesh(mesh, geo).tetBasePtIs();
+    const label* f = mesh.face(face);
+    const label nv = mesh.faceSize(face);
+    label base = tetBasePtIs_[static_cast<std::size_t>(face)];
+    if (base < 0) base = 0;
+    const auto corner = [&](label t, label out[3]) {
+        const label a = (t + base) % nv;
+        out[0] = f[base];
+        out[1] = f[a];
+        out[2] = f[(a + 1) % nv];
+    };
+    const auto P = [&](label i) {
+        const Vec3& p = mesh.points[static_cast<std::size_t>(i)];
+        return std::array<double, 3>{static_cast<double>(p.x), static_cast<double>(p.y), static_cast<double>(p.z)};
+    };
+    using D3 = std::array<double, 3>;
+    const auto sub = [](const D3& a, const D3& b) { return D3{a[0] - b[0], a[1] - b[1], a[2] - b[2]}; };
+    const auto dot = [](const D3& a, const D3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+    const D3 X{static_cast<double>(x.x), static_cast<double>(x.y), static_cast<double>(x.z)};
+    constexpr double kSmallD = 1e-15;
+    constexpr double kRootVSmall = 1e-150;
+    // triangle::pointToBarycentric (1/3 each on a degenerate triangle).
+    const auto bary = [&](const D3& a, const D3& b, const D3& c, double out[3]) {
+        const D3 v0 = sub(b, a), v1 = sub(c, a), v2 = sub(X, a);
+        const double d00 = dot(v0, v0), d01 = dot(v0, v1), d11 = dot(v1, v1), d20 = dot(v2, v0), d21 = dot(v2, v1);
+        const double denom = d00 * d11 - d01 * d01;
+        if (std::abs(denom) < kSmallD) {
+            out[0] = out[1] = out[2] = 1.0 / 3.0;
+            return denom;
+        }
+        out[1] = (d11 * d20 - d01 * d21) / denom;
+        out[2] = (d00 * d21 - d01 * d20) / denom;
+        out[0] = 1.0 - out[1] - out[2];
+        return denom;
+    };
+    const Vec3 Sf = geo.faceAreas[static_cast<std::size_t>(face)];
+    const double faceAreaSqr =
+        static_cast<double>(Sf.x) * Sf.x + static_cast<double>(Sf.y) * Sf.y + static_cast<double>(Sf.z) * Sf.z;
+    for (label t = 1; t < nv - 1; ++t) {
+        label c[3];
+        corner(t, c);
+        double b[3];
+        const double det = bary(P(c[0]), P(c[1]), P(c[2]), b);
+        if (0.25 * std::abs(det) / faceAreaSqr > kSmallD && b[0] + kSmallD > 0 && b[1] + kSmallD > 0 &&
+            b[0] + b[1] < 1 + kSmallD) {
+            for (int i = 0; i < 3; ++i) {
+                tri[i] = c[i];
+                w[i] = b[i];
+            }
+            return;
+        }
+    }
+    // triangle::nearestPointClassify: the distance to the nearest point.
+    const auto nearest = [&](const D3& a, const D3& b, const D3& c) {
+        const auto dist = [&](const D3& p) { return std::sqrt(dot(sub(p, X), sub(p, X))); };
+        const auto lerp = [](const D3& p, const D3& e, double s) {
+            return D3{p[0] + s * e[0], p[1] + s * e[1], p[2] + s * e[2]};
+        };
+        const D3 ab = sub(b, a), ac = sub(c, a), ap = sub(X, a);
+        const double d1 = dot(ab, ap), d2 = dot(ac, ap);
+        if (d1 <= 0.0 && d2 <= 0.0) return dist(a);
+        const D3 bp = sub(X, b);
+        const double d3 = dot(ab, bp), d4 = dot(ac, bp);
+        if (d3 >= 0.0 && d4 <= d3) return dist(b);
+        const double vc = d1 * d4 - d3 * d2;
+        if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+            if ((d1 - d3) < kRootVSmall) return dist(a);
+            return dist(lerp(a, ab, d1 / (d1 - d3)));
+        }
+        const D3 cp = sub(X, c);
+        const double d5 = dot(ab, cp), d6 = dot(ac, cp);
+        if (d6 >= 0.0 && d5 <= d6) return dist(c);
+        const double vb = d5 * d2 - d1 * d6;
+        if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+            if ((d2 - d6) < kRootVSmall) return dist(a);
+            return dist(lerp(a, ac, d2 / (d2 - d6)));
+        }
+        const double va = d3 * d6 - d5 * d4;
+        if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
+            if (((d4 - d3) + (d5 - d6)) < kRootVSmall) return dist(b);
+            return dist(lerp(b, sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6))));
+        }
+        if ((va + vb + vc) < kRootVSmall) {
+            return dist(D3{(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0, (a[2] + b[2] + c[2]) / 3.0});
+        }
+        const double denom = 1.0 / (va + vb + vc);
+        const D3 q{a[0] + ab[0] * vb * denom + ac[0] * vc * denom, a[1] + ab[1] * vb * denom + ac[1] * vc * denom,
+                   a[2] + ab[2] * vb * denom + ac[2] * vc * denom};
+        return dist(q);
+    };
+    double best = 1e300;
+    label bestT = 1;
+    for (label t = 1; t < nv - 1; ++t) {
+        label c[3];
+        corner(t, c);
+        const double dd = nearest(P(c[0]), P(c[1]), P(c[2]));
+        if (dd < best) {
+            best = dd;
+            bestT = t;
+        }
+    }
+    label c[3];
+    corner(bestT, c);
+    double b[3];
+    bary(P(c[0]), P(c[1]), P(c[2]), b);
+    for (int i = 0; i < 3; ++i) {
+        tri[i] = c[i];
+        w[i] = b[i];
+    }
 }
 
 // Cuts the surfaces on the current mesh (again after the mesh moved: v1912
@@ -1114,13 +1253,15 @@ void Surfaces::build() {
             }
             s.faces.assign(cells);
             s.geomPoints = cutPoints;
-            if (!noFormat_ && (vtp_ || ensight_) && d.getOrDefault<bool>("triangulate", true)) {
+            const Format fmt = readFormat(d, key);
+            if (fmt.kind != Format::None && fmt.polyData() && d.getOrDefault<bool>("triangulate", true)) {
                 io::notices().approximated(file, key + "/triangulate",
                                            "surfaces: vtk and ensight files hold the cut polygons whole (as "
                                            "triangulate false)");
             }
             const bool triangulate = d.getOrDefault<bool>("triangulate", true);
-            if (!noFormat_ && triangulate && !vtp_ && !d.getOrDefault<bool>("interpolate", false)) {
+            if (fmt.kind != Format::None && triangulate && fmt.kind != Format::Vtk &&
+                !d.getOrDefault<bool>("interpolate", false)) {
                 // (Point data is the same either way.)
                 io::notices().approximated(file, key + "/triangulate",
                                            "surfaces: the cut polygons are written whole (as triangulate false)");
@@ -1238,6 +1379,7 @@ void Surfaces::build() {
                     if (l < 0) {
                         l = static_cast<label>(s.points.size());
                         s.points.push_back(v[i]);
+                        s.pointFace.push_back(f);
                         s.geomPoints.push_back(mesh.points[static_cast<std::size_t>(v[i])]);
                     }
                     s.conn.push_back(l);
@@ -1250,6 +1392,19 @@ void Surfaces::build() {
         else
             s.faces.assign(faces);
         surfaces_.push_back(std::move(s));
+    }
+    // Each surface's writer and invariant switch.
+    const Format top = readFormat(io::Dictionary(), scope);
+    disabled_ = !surfaces_.empty() || !top.written();
+    noFormat_ = top.kind == Format::None;
+    for (Surface& s : surfaces_) {
+        const io::Dictionary& d = surfaces.subDict(s.name);
+        s.type = d.get<std::string>("type");
+        s.fmt = readFormat(d, scope + "/surfaces/" + s.name);
+        s.invariant = d.getOrDefault<bool>("invariant", false);
+        s.builtGen = builds_;
+        if (s.fmt.written()) disabled_ = false;
+        if (s.fmt.kind == Format::None) noFormat_ = true;
     }
 }
 
@@ -2129,7 +2284,10 @@ void Surfaces::writeBoundaryData(const std::string& surface, const std::string& 
 void Surfaces::writeSymmTensor(const std::string& field, const Host::HostSymmTensorField& t, const fs::path& dir,
                                int precision) const {
     const std::string scope = "functions/" + name_ + "/fields/" + field;
-    if (vtp_ || ensight_ || parallel::nRanks() > 1) {
+    bool polyData = false;
+    for (const Surface& s : surfaces_)
+        if (s.fmt.polyData()) polyData = true;
+    if (polyData || parallel::nRanks() > 1) {
         io::notices().ignored(dict_.sourceName(), scope,
                               "surfaces: symmetric-tensor fields are written in serial raw and boundaryData surfaces "
                               "only");
@@ -2154,7 +2312,8 @@ void Surfaces::writeSymmTensor(const std::string& field, const Host::HostSymmTen
             const std::size_t f = static_cast<std::size_t>(faces[k]) * 6;
             for (std::size_t c = 0; c < 6; ++c) r[3 + c] = f + c < src.size() ? src[f + c] : 0.0;
         }
-        if (boundaryData_) {
+        if (!s.fmt.written()) continue;
+        if (s.fmt.kind == Format::BoundaryData) {
             writeBoundaryData(s.name, field, rows, width, precision);
             continue;
         }
@@ -2173,15 +2332,41 @@ void Surfaces::writeSymmTensor(const std::string& field, const Host::HostSymmTen
 
 void Surfaces::write() {
     if (host_.meshMoving() && builtAt_ != host_.timeIndex() && (!disabled_ || noFormat_)) {
+        // invariant surfaces (sampledSurface::invariant) keep the geometry
+        // of the write they were first cut at: sampledSurfaces::expire skips
+        // them when the mesh moves.
+        std::vector<Surface> kept;
+        for (Surface& s : surfaces_)
+            if (s.fixed) kept.push_back(std::move(s));
         build();
+        for (Surface& k : kept) {
+            for (Surface& s : surfaces_) {
+                if (s.name != k.name) continue;
+                if (k.interpolate && k.type != "patch" && k.type != "plane" && k.type != "cuttingPlane") {
+                    io::refuse("surfacesInvariant", "functions/" + name_ + "/surfaces/" + k.name + ": invariant " +
+                                                        k.type + " surface with interpolate true on a moving mesh");
+                }
+                if (k.iso) break;  // cut anew from the field at every write
+                const Format fmt = s.fmt;
+                s = std::move(k);
+                s.fmt = fmt;
+                s.kept = true;
+                break;
+            }
+        }
         builtAt_ = host_.timeIndex();
     }
+    for (Surface& s : surfaces_)
+        if (s.invariant) s.fixed = true;
     if (disabled_) return;
     for (Surface& s : surfaces_)
         if (s.iso) cutIso(s);
     const int P = host_.caseRef().control().writePrecision;
     const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
-    if (parallel::master() && !boundaryData_ && !ensight_) fs::create_directories(dir);
+    bool rawDir = surfaces_.empty();
+    for (const Surface& s : surfaces_)
+        if (s.fmt.kind == Format::Raw || s.fmt.kind == Format::Vtk) rawDir = true;
+    if (parallel::master() && rawDir) fs::create_directories(dir);
     if (log_) host_.log() << "surfaces " << name_ << " write:\n";
     std::vector<std::vector<VtpArray>> vtpArrays(surfaces_.size());
     for (const auto& field : fields_) {
@@ -2207,6 +2392,7 @@ void Surfaces::write() {
             if (vfld) vPts = cellPoint_->pointValues(*vfld);
         }
         for (const Surface& s : surfaces_) {
+            if (!s.fmt.written()) continue;
             if (s.iso && s.offsets.empty() && parallel::nRanks() == 1) continue;  // v1912 skips empty surfaces
             const std::size_t width = 3 + nc;
             const label n = s.interpolate
@@ -2309,14 +2495,40 @@ void Surfaces::write() {
                         for (std::size_t c = 0; c < nc; ++c) r[3 + c] += wq * fv[f * nc + c];
                     }
                 }
+            } else if (s.interpolate && s.kept && s.type == "patch") {
+                // A kept patch surface on a moved mesh: its points, where
+                // they were, interpolated on the first face using each
+                // (sampledPatch::sampleOnPoints with cellPointWeight::
+                // findTriangle on that face's current triangles).
+                for (label k = 0; k < n; ++k) {
+                    const Vec3 x = s.geomPoints[static_cast<std::size_t>(k)];
+                    double* r = rows.data() + static_cast<std::size_t>(k) * width;
+                    r[0] = x.x;
+                    r[1] = x.y;
+                    r[2] = x.z;
+                    label tri[3];
+                    double w[3];
+                    faceTriangleWeights(s.pointFace[static_cast<std::size_t>(k)], x, tri, w);
+                    for (int i = 0; i < 3; ++i) {
+                        const std::size_t q = static_cast<std::size_t>(tri[i]);
+                        if (sfld) {
+                            r[3] += w[i] * static_cast<double>(sPts[q]);
+                        } else {
+                            r[3] += w[i] * static_cast<double>(vPts[q].x);
+                            r[4] += w[i] * static_cast<double>(vPts[q].y);
+                            r[5] += w[i] * static_cast<double>(vPts[q].z);
+                        }
+                    }
+                }
             } else if (s.interpolate) {
                 const PolyMesh& mesh = host_.polyMesh();
                 for (label k = 0; k < n; ++k) {
                     const std::size_t p = static_cast<std::size_t>(s.points[static_cast<std::size_t>(k)]);
                     double* r = rows.data() + static_cast<std::size_t>(k) * width;
-                    r[0] = mesh.points[p].x;
-                    r[1] = mesh.points[p].y;
-                    r[2] = mesh.points[p].z;
+                    const Vec3 x = s.kept ? s.geomPoints[static_cast<std::size_t>(k)] : mesh.points[p];
+                    r[0] = x.x;
+                    r[1] = x.y;
+                    r[2] = x.z;
                     if (sfld) {
                         r[3] = sPts[p];
                     } else {
@@ -2369,11 +2581,11 @@ void Surfaces::write() {
                 rows.assign(all.begin(), all.end());
             }
             if (!parallel::master()) continue;
-            if (boundaryData_) {
+            if (s.fmt.kind == Format::BoundaryData) {
                 writeBoundaryData(s.name, field, rows, width, P);
                 continue;
             }
-            if (vtp_ || ensight_) {
+            if (s.fmt.polyData()) {
                 VtpArray arr{field, nc, {}};
                 for (std::size_t i = 0; i < rows.size() / width; ++i) {
                     for (std::size_t c = 0; c < nc; ++c) arr.values.push_back(rows[i * width + 3 + c]);
@@ -2397,9 +2609,10 @@ void Surfaces::write() {
             if (log_) host_.log() << "    writing " << path.string() << "\n";
         }
     }
-    if (vtp_ || ensight_) {
+    {
         for (std::size_t i = 0; i < surfaces_.size(); ++i) {
             const Surface& s = surfaces_[i];
+            if (!s.fmt.polyData()) continue;
             std::vector<Vec3> points = s.geomPoints;
             std::vector<label> conn = s.conn, offsets = s.offsets;
             if (parallel::nRanks() > 1) {
@@ -2427,20 +2640,22 @@ void Surfaces::write() {
                 return a.nc != b.nc ? a.nc < b.nc : a.name < b.name;
             });
             if (s.iso && s.offsets.empty() && parallel::nRanks() == 1) continue;
-            if (ensight_) {
+            if (s.fmt.kind == Format::Ensight) {
                 if (s.offsets.empty()) continue;  // v1912 writes no empty surface
                 EnsightSurfaceSeries& series = ensightSeries_[s.name];
-                const long long generation = s.iso ? s.generation : builds_;
+                const long long generation = s.iso ? s.generation : s.builtGen;
                 const bool meshChanged = series.geometryOf != generation;
                 series.geometryOf = generation;
                 const fs::path foDir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_;
-                writeEnsightSurface(foDir, s.name, host_.timeName(), host_.time(), P, ensightBinary_, ensightCollate_,
-                                    s.interpolate, meshChanged, series, points, conn, offsets, arrays);
+                writeEnsightSurface(foDir, s.name, host_.timeName(), host_.time(), P, s.fmt.ensightBinary,
+                                    s.fmt.ensightCollate, s.interpolate, meshChanged, series, points, conn, offsets,
+                                    arrays);
                 if (log_) host_.log() << "    writing " << (foDir / s.name).string() << "\n";
                 continue;
             }
             const fs::path path = dir / (s.name + ".vtp");
-            writeVtp(path, host_.timeName(), host_.time(), P, vtpAscii_, points, conn, offsets, s.interpolate, arrays);
+            writeVtp(path, host_.timeName(), host_.time(), P, s.fmt.vtpAscii, points, conn, offsets, s.interpolate,
+                     arrays);
             if (log_) host_.log() << "    writing " << path.string() << "\n";
         }
     }

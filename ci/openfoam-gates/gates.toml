@@ -1354,7 +1354,7 @@ estimate = 3
 
 [[gate]]
 name = "movingSampling"
-title = "probes and surfaces on a moving mesh validation against OpenFOAM"
+title = "probes and surfaces on a moving mesh (invariant surfaces, per-surface surfaceFormat) validation against OpenFOAM"
 shard = "solvers-2"
 script = "tests/functionObjects/moving_sampling_openfoam_validation.sh"
 estimate = 20

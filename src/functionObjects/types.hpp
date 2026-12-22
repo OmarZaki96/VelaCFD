@@ -814,8 +814,26 @@ public:
     void write() override;
 
 private:
+    // A surface's writer: the function object's surfaceFormat, or the
+    // surface's own, with formatOptions of both levels merged.
+    struct Format {
+        enum Kind { Raw, Vtk, Ensight, BoundaryData, None, Unknown };
+        Kind kind = Raw;
+        bool vtpAscii = false;       // vtk { format ascii; }
+        bool ensightBinary = false;  // ensight { format binary; }
+        bool ensightCollate = true;  // ensight { collateTimes; }
+        bool written() const { return kind != None && kind != Unknown; }
+        bool polyData() const { return kind == Vtk || kind == Ensight; }
+    };
     struct Surface {
         std::string name;
+        std::string type;
+        Format fmt;
+        // invariant true: once cut at a write, not cut again when the mesh
+        // moves (kept: cut at an earlier write and kept since).
+        bool invariant = false, fixed = false, kept = false;
+        long long builtGen = 0;        // build the geometry comes from (ensight)
+        std::vector<label> pointFace;  // patch: per surface point, the first face using it
         Array<label> faces;    // boundary-face indices, or cells (onCells)
         bool onCells = false;  // plane: one face per cut cell
         std::vector<Vec3> centres;
@@ -855,18 +873,15 @@ private:
     std::string scheme_;
     long long builtAt_ = -1;
     bool disabled_ = false;
-    bool noFormat_ = false;  // surfaceFormat none: sampled, never written
-    bool vtp_ = false;       // surfaceFormat vtk (XML PolyData), else raw
-    bool boundaryData_ = false;  // surfaceFormat boundaryData (timeVaryingMapped input)
+    bool noFormat_ = false;  // a surface with surfaceFormat none: sampled, never written
+    std::string topFormat_;  // the function object's surfaceFormat
+    Format readFormat(const io::Dictionary& surfDict, const std::string& key) const;
+    std::vector<label> tetBasePtIs_;  // polyMesh::tetBasePtIs, found once (kept surfaces)
+    void faceTriangleWeights(label face, const Vec3& x, label tri[3], double w[3]);
     void writeBoundaryData(const std::string& surface, const std::string& field, const std::vector<double>& rows,
                            std::size_t width, int precision) const;
     void writeSymmTensor(const std::string& field, const Host::HostSymmTensorField& t, const std::filesystem::path& dir,
                          int precision) const;
-    bool vtpAscii_ = false;  // formatOptions { vtk { format ascii; } }
-    // surfaceFormat ensight: formatOptions { ensight { format; collateTimes; } }
-    bool ensight_ = false;
-    bool ensightBinary_ = false;
-    bool ensightCollate_ = true;
     std::map<std::string, EnsightSurfaceSeries> ensightSeries_;
     long long builds_ = 0;  // times the surfaces were cut
 };
