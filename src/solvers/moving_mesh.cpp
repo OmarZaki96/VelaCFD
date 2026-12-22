@@ -62,8 +62,9 @@ void IncompressibleSolver::createMeshMotion(double t0) {
             return;
         }
     }
-    if (t0 != 0) {
-        // A restart: the points written at the start time (as OpenFOAM
+    if (t0 != 0 && !io::caseOverlay()) {
+        // A restart (not a solver rebuilt after a refinement, which starts
+        // from the current points): the points written at the start time (as OpenFOAM
         // reads them), else, for a solid-body motion, constant/polyMesh's.
         const std::string f = case_.dataDir() + "/" + startTimeName_ + "/polyMesh/points";
         if (io::fileExists(f)) {

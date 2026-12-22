@@ -664,6 +664,9 @@ protected:
         bool overset = false;
         // The solver refines meshes (a dynamicRefineFvMesh).
         bool refiningMesh = false;
+        // ... also a moving mesh (an OpenFOAM Foundation mover with the
+        // refiner topology changer; validated: incompressibleVoF).
+        bool movingRefinement = false;
         // The solver adds and removes cell layers
         // (dynamicMotionSolverTopoFvMesh; pimpleFoam).
         bool layerChanges = false;

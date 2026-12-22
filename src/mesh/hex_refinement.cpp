@@ -1835,4 +1835,11 @@ std::vector<std::vector<label>> HexRefinement::pointCells() const {
     return out;
 }
 
+void HexRefinement::setPoints(std::vector<Vec3> points) {
+    if (points.size() != mesh_.points.size())
+        throw std::logic_error("HexRefinement::setPoints: " + std::to_string(points.size()) + " points, the mesh has " +
+                               std::to_string(mesh_.points.size()));
+    mesh_.points = std::move(points);
+}
+
 }  // namespace vela

@@ -68,6 +68,10 @@ struct MeshRefinement {
     // Values OpenFOAM computes once on the starting mesh (interfaceProperties'
     // deltaN), kept for the rebuilt solvers.
     std::map<std::string, scalar> startValues;
+    // An OpenFOAM Foundation mover with the refiner: the motion's initial
+    // points of the current mesh, for the rebuilt solver (empty before the
+    // first change).
+    std::vector<Vec3> points0;
     // A decomposed run: every processor holds the whole (undecomposed) mesh
     // in the engine and refines it as v1912's synchronised hexRef8 does
     // (children stay on their parent's processor); this processor's mesh is
@@ -850,6 +854,12 @@ void assembleDecomposed(const PolyMesh& m, const io::MeshExtras& ex, const std::
 void IncompressibleSolver::createRefinement() {
     if (io::caseOverlay()) {
         refinement_ = carriedRefinement();
+        if (motion_ && refinement_ && !refinement_->points0.empty()) {
+            // Rebuilt after a refinement of a moving mesh: the motion goes on
+            // from the initial points of the new mesh.
+            motion_->setPoints0(refinement_->points0);
+            meshPoints0_ = refinement_->points0;
+        }
         return;
     }
     const std::string file = case_.dir() + "/constant/dynamicMeshDict";
@@ -860,11 +870,34 @@ void IncompressibleSolver::createRefinement() {
     std::string type = "staticFvMesh";
     if (const io::Entry* e = dict->findEntry("dynamicFvMesh"); e && e->isStream() && e->stream().size() == 1)
         type = e->stream()[0].text;
-    if (type != "dynamicRefineFvMesh") return;
+    // OpenFOAM Foundation: a mover with `topoChanger { type refiner; }`
+    // (the motion read by fv::MeshMotion, the refiner here).
+    const bool moving = motion_ && motion_->refiner();
+    if (type != "dynamicRefineFvMesh" && !moving) return;
     io::notices().watch(*dict, "constant/dynamicMeshDict");
     dict->findEntry("dynamicFvMesh");
+    if (moving) {
+        if (!setup_.movingRefinement)
+            io::refuse("dynamicMesh", "a mover with the refiner topology changer works in incompressibleVoF only "
+                                      "so far");
+        if (!motion_->solidBody() || motion_->nMovingPoints() != polyMesh_->points.size())
+            io::refuse("dynamicMesh", "a mover with the refiner topology changer: only the solidBody motion solver "
+                                      "moving the whole mesh (cellZone all) is supported so far");
+        if (parallel::active())
+            io::refuse("dynamicMesh", "a mover with the refiner topology changer in a decomposed run is not "
+                                      "supported yet");
+        if (startTimeValue_ != 0 || io::fileExists(case_.dataDir() + "/" + startTimeName_ + "/polyMesh/faces"))
+            io::refuse("dynamicMesh", "restarting a run with a mover and the refiner topology changer is not "
+                                      "supported yet");
+        for (const io::Entry* e : dict->entries())
+            if (e->keyword() != "topoChanger") io::markAllUsed(*e);
+    }
     auto r = std::make_shared<MeshRefinement>();
-    const io::Dictionary* sub = dict->findDict("dynamicRefineFvMeshCoeffs");
+    const io::Dictionary* sub = moving ? dict->findDict("topoChanger") : dict->findDict("dynamicRefineFvMeshCoeffs");
+    if (moving) {
+        sub->findEntry("type");
+        sub->findEntry("libs");
+    }
     const io::Dictionary& d = sub ? *sub : *dict;
     DynamicRefinementControls& c = r->controls;
     c.refineInterval = d.get<label>("refineInterval");
@@ -1163,6 +1196,8 @@ bool IncompressibleSolver::refineMesh() {
     std::vector<std::unique_ptr<PolyMesh>> meshes;
     std::vector<HexRefinementMap> maps;
     std::vector<std::vector<scalar>> oldVolumes;
+    // A moving mesh is refined at its current points.
+    if (motion_) refinement_->engine->hex().setPoints(movedMesh_->points);
     meshes.push_back(std::make_unique<PolyMesh>(refinement_->engine->hex().mesh()));
     const auto geometry = [](const PolyMesh& m, std::vector<Vec3>& cc, std::vector<Vec3>& fc) {
         MeshGeometry g = computeGeometry(m);
@@ -1178,6 +1213,23 @@ bool IncompressibleSolver::refineMesh() {
         },
         log_, dist ? &candidates : nullptr);
     if (!changed) return false;
+    if (motion_) {
+        // OpenFOAM's solidBodyMotionSolver::topoChange: a kept point keeps
+        // its initial position, a new one takes the inverse of the last
+        // motion's transformation (the previous time's) of its position.
+        const fv::RigidTransform tr = motion_->transformation(time_->value() - time_->deltaT());
+        std::vector<Vec3> p0 = meshPoints0_;
+        for (std::size_t i = 0; i < maps.size(); ++i) {
+            const std::vector<Vec3>& np = meshes[i + 1]->points;
+            std::vector<Vec3> q(np.size());
+            for (std::size_t k = 0; k < q.size(); ++k) {
+                const label o = maps[i].pointMap[k];
+                q[k] = o >= 0 ? p0[static_cast<std::size_t>(o)] : tr.invApply(np[k]);
+            }
+            p0 = std::move(q);
+        }
+        refinement_->points0 = std::move(p0);
+    }
     io::MeshExtras localExtras;
     if (dist) {
         // The zones follow the undecomposed mesh; each processor takes its part.
@@ -1411,7 +1463,8 @@ void IncompressibleSolver::writeRefinedMesh() const {
     };
     const std::vector<label> cellLevel = local(hex.cellLevel(), dist ? &dist->cellAddr : nullptr);
     if (!refinement_->meshWritten) {
-        io::writePolyMesh(dist ? *polyMesh_ : hex.mesh(), tdir + "/polyMesh", opts, &case_.meshExtras(),
+        // (A moving mesh: at its current points.)
+        io::writePolyMesh(dist || motion_ ? *polyMesh_ : hex.mesh(), tdir + "/polyMesh", opts, &case_.meshExtras(),
                           tname + "/polyMesh");
         writeLabelList(tdir + "/polyMesh/cellLevel", tname + "/polyMesh", "cellLevel", cellLevel, opts);
         writeLabelList(tdir + "/polyMesh/pointLevel", tname + "/polyMesh", "pointLevel",

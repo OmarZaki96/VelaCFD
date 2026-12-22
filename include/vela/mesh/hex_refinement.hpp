@@ -84,6 +84,9 @@ public:
     HexRefinement(const PolyMesh& mesh, const std::vector<label>& cellLevel, const std::vector<label>& pointLevel);
 
     const PolyMesh& mesh() const { return mesh_; }
+    // A moving mesh: the current positions of mesh().points (the next
+    // refinement places its new points from them).
+    void setPoints(std::vector<Vec3> points);
     // Moves the mesh out (the engine is unusable afterwards).
     PolyMesh takeMesh() { return std::move(mesh_); }
     // One-shot mode, for a single refinement that maps no fields and is

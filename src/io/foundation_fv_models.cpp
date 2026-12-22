@@ -276,9 +276,10 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
 
 // OpenFOAM Foundation (v10+) dynamicMeshDict: `mover { type motionSolver;
 // motionSolver <solver>; <coefficients> }` is v1912's dynamicMotionSolverFvMesh
-// with the same motion solver and coefficients. A topoChanger, any other
-// mover and the v1912 form are returned as read (the case check refuses
-// what has no v1912 form).
+// with the same motion solver and coefficients; a refiner topoChanger with
+// such a mover stays (MeshMotion and the solver read it). Any other
+// topoChanger or mover and the v1912 form are returned as read (the case
+// check refuses what has no v1912 form).
 namespace {
 // The translated dictionary keeps the files that top-level sub-dictionaries
 // were #included from (unread ones there are variable sets).
@@ -301,7 +302,20 @@ Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po) 
         // v1912's dynamicRefineFvMesh with the same coefficients.
         std::string type, inner = "none";
         topo->readIfPresent("mover", inner);
-        if (!topo->readIfPresent("type", type) || type != "refiner" || inner != "none" || d.found("mover")) return d;
+        if (!topo->readIfPresent("type", type) || type != "refiner" || inner != "none") return d;
+        if (const Dictionary* mover = d.findDict("mover")) {
+            // A mover too: its motion as below, the refiner's coefficients
+            // kept in topoChanger (read by the solver).
+            std::string mtype;
+            if (!mover->readIfPresent("type", mtype) || mtype != "motionSolver" || !mover->found("motionSolver"))
+                return d;
+            macroNames.clear();
+            std::string text = "dynamicFvMesh dynamicMotionSolverFvMesh;\n" + copyExcept(*mover, {"type", "libs"});
+            for (const Entry* e : d.entries()) {
+                if (e->keyword() != "mover") text += entryText(*e);
+            }
+            return keepIncludeSources(d, parseDictionary(text, file, po));
+        }
         macroNames.clear();
         std::string text = "dynamicFvMesh dynamicRefineFvMesh;\ndynamicRefineFvMeshCoeffs\n{\n" +
                            copyExcept(*topo, {"type", "libs", "mover"}) + "}\n";

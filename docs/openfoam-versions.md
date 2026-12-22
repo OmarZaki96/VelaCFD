@@ -384,7 +384,9 @@ static tank with sub-cycled alpha and an MRF annulus):
 - `dynamicMeshDict` in OpenFOAM 13's layout: `mover { type motionSolver;
   motionSolver <solver>; ... }` (v1912's dynamicMotionSolverFvMesh, e.g.
   the tanks' `solidBody` SDA motion) and `topoChanger { type refiner; }`
-  without a mover, with OpenFOAM 13's rules (below). The Foundation solid-body
+  with OpenFOAM 13's rules (below), alone or with a `solidBody` mover that
+  moves the whole mesh (`cellZone all`; sloshingTank3D3DoF matches OpenFOAM
+  13 to 2e-10 over 10 steps of refinement and unrefinement). The Foundation solid-body
   function `sixDoFMotion` (CofG, `translation` and `rotation` Function1s,
   rotation in degrees, x then y then z) moves the mesh like v1912's
   `tabulated6DoFMotion` but with OpenFOAM 13's linear table interpolation;
@@ -402,8 +404,14 @@ static tank with sub-cycled alpha and an MRF annulus):
   (new faces, split faces and the faces hexRef8 takes the new internal
   faces from; on unrefinement the faces that used a removed point next to
   a removed split point), then phi = Sf.Uf, correctPhi and the interface
-  correction. A 3-D dam break with refinement and unrefinement matches
-  OpenFOAM 13 to 1e-11 (gate `foundationRefiner`).
+  correction. With a mover the mesh is refined at its moved points before
+  the motion of the step, a new point's initial position is the inverse
+  of the last motion's transformation of its position, and the pressure
+  keeps its reference level (OpenFOAM 13 does not set it again after a
+  change; the reference cell keeps its label). A 3-D dam break with
+  refinement and unrefinement matches OpenFOAM 13 to 1e-11, also in a
+  closed turning box (gate `foundationRefiner`). Restarts and decomposed
+  runs with a mover and the refiner, and other movers with it, are refused.
 - `nAlphaSubCycles` as a Function1 of the interface Courant number (a
   `polynomial` list), `contactAngle` walls (OpenFOAM 13's name for
   `constantAlphaContactAngle`, `limit gradient`) and `MRFnoSlip` walls.

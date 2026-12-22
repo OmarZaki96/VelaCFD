@@ -796,7 +796,8 @@ void Case::reloadSystem() {
         // controls and interfaceCompression scheme themselves
         // (twoPhaseSolver's MULES and interfaceCompressionNew).
         const std::string module = control_.dict.getOrDefault<std::string>("solver", "");
-        if (module != "compressibleVoF" && module != "incompressibleVoF")
+        // (VELA_V1912_FORMS keeps v1912's compression for incompressibleVoF.)
+        if (module != "compressibleVoF" && (module != "incompressibleVoF" || !foundationCompressibleForms()))
             translateFoundationVoF(fvSchemes_, fvSolution_);
         // Foundation solids solve the internal energy e, the v1912 solids
         // (as VelaCFD's) the enthalpy h: the same equation with a constant

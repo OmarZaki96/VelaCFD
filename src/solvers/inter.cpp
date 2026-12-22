@@ -124,12 +124,15 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
           Setup s{"p_rgh", true};
           s.movingMesh = true;
           s.refiningMesh = !overset;
+          s.movingRefinement = !overset;  // InterSolver itself (not its derived solvers)
           s.overset = overset;
           return s;
       }()) {
     // OpenFOAM 13 incompressibleVoF: twoPhaseSolver's alpha predictor and
-    // interface compression (interfaceCompressionNew), as compressibleVoF.
-    foundationVoF_ = io::foundationDialect();
+    // interface compression (interfaceCompressionNew), as compressibleVoF
+    // (not with VELA_V1912_FORMS, nor in the other VoF modules).
+    foundationVoF_ = io::foundationCompressibleForms() &&
+                     case_.control().dict.getOrDefault<std::string>("solver", "") == "incompressibleVoF";
     checkSupport();
     readProperties();
     initFields();
@@ -507,9 +510,11 @@ void InterSolver::initFields() {
             if (auto* tp = dynamic_cast<fv::TotalPressurePatchField*>(&p_->patchField(i))) tp->useDensity();
     }
 
-    // p = p_rgh + rho gh, with the reference level when p_rgh has none.
+    // p = p_rgh + rho gh, with the reference level when p_rgh has none
+    // (OpenFOAM 13 sets it once: not again on a solver rebuilt after a
+    // refinement, whose p_rgh is the mapped one).
     pStatic_ = std::make_unique<fv::volScalarField>(calcField(ctx, "p"));
-    updateStaticPressure(true);
+    updateStaticPressure(!(io::caseOverlay() && io::foundationDialect()));
     ctx_->registry().add(*pStatic_);
 
     // alphaPhi0.<phase1>: read on a restart, else phi interpolate(alpha1).
