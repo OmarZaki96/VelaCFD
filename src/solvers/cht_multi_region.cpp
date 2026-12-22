@@ -1364,6 +1364,19 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             rs && io::foundationDialect())
             rs->readIfPresent(r.name, module);
         const bool multicomponent = module == "multicomponentFluid";
+        // The clouds fvModel: Lagrangian clouds in a region are not
+        // supported yet (the translation leaves them to the solver).
+        if (io::foundationDialect()) {
+            const std::string fm = caseDir + "/constant/" + r.name + "/fvModels";
+            if (io::fileExists(fm)) {
+                const io::Dictionary d = io::readDictionary(fm, case_->parseOptions());
+                for (const io::Entry* e : d.entries())
+                    if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "clouds")
+                        io::refuse("fvModels", "region " + r.name + ": " + fm +
+                                                   ": the clouds fvModel in a region of a multi-region case is not "
+                                                   "supported yet");
+            }
+        }
         if (multicomponent && !transient_)
             io::refuse("foundationDialect", "region " + r.name + ": steady multicomponentFluid regions are not supported yet");
         if (transient_) {
