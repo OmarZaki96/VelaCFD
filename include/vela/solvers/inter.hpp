@@ -114,6 +114,10 @@ public:
     // Called at the start of each alpha equation (each sub-cycle), before
     // the first alphaSources call.
     virtual void alphaEqnStart(const fv::surfaceScalarField& /*phiCN*/) {}
+    // v2412 overset solvers: a field result's acceptor pass (interpolation
+    // at the interpolated cells); none elsewhere.
+    virtual bool acceptorPasses() const { return false; }
+    virtual void acceptorPass(scalar* /*x*/) const {}
     // Further explicit momentum terms, before the stress (driftFluxFoam's
     // fvc::div(tauDm)).
     virtual void addMomentumTerms(fv::fvVectorMatrix& /*UEqn*/) {}
@@ -337,6 +341,11 @@ public:
     // Whether U's patch i is an overset mesh patch (its condition may be
     // another type with patchType overset).
     bool oversetMeshPatch(label i) const;
+    void phaseChangeStaticPressure();
+    bool acceptorPasses() const override { return v24_ && overset_ && !overset_->solving(); }
+    void acceptorPass(scalar* x) const override {
+        if (acceptorPasses()) overset_->interpolate(x);
+    }
     Array<scalar> faceMask(const Array<scalar>& cellMask) const;
     bool alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
                       Array<scalar>& divU) override;
@@ -359,10 +368,13 @@ public:
 
 protected:
     void extraWriteData(std::vector<io::FieldData>& data) const override;
-
-private:
+    // overInterPhaseChangeDyMFoam's pressure corrector (HbyA built directly,
+    // adjustPhi, the mass transfer terms, the reference level on p).
+    bool phaseChange_ = false;
     bool v24_ = false;
     bool adjustFringe_ = false;
+
+private:
     label adjustZone_ = -1;
     Array<scalar> divRhoPhi_;
     bool firstOversetUpdate_ = true;

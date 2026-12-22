@@ -22,7 +22,6 @@
 #include "vela/solvers/boundary.hpp"
 #include "vela/solvers/boussinesq.hpp"
 #include "vela/solvers/buoyant.hpp"
-#include "vela/solvers/isothermal_film.hpp"
 #include "vela/solvers/cavitating.hpp"
 #include "vela/solvers/chem.hpp"
 #include "vela/solvers/cht_multi_region.hpp"
@@ -44,10 +43,13 @@
 #include "vela/solvers/inter_iso.hpp"
 #include "vela/solvers/inter_mixing.hpp"
 #include "vela/solvers/inter_phase_change.hpp"
+#include "vela/solvers/isothermal_film.hpp"
 #include "vela/solvers/lagrangian.hpp"
 #include "vela/solvers/md.hpp"
+#include "vela/solvers/mppic_inter.hpp"
 #include "vela/solvers/multiphase_euler.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
+#include "vela/solvers/over_inter_phase_change.hpp"
 #include "vela/solvers/pdr.hpp"
 #include "vela/solvers/potential_free_surface.hpp"
 #include "vela/solvers/reacting.hpp"
@@ -172,7 +174,6 @@
 #include "vela/utilities/topo_set.hpp"
 #include "vela/utilities/transform_points.hpp"
 #include "vela/utilities/view_factors_gen.hpp"
-#include "vela/solvers/mppic_inter.hpp"
 #include "vela/utilities/vtk_unstructured_to_foam.hpp"
 #include "vela/utilities/wall_function_table.hpp"
 #include "vela/utilities/write_mesh_obj.hpp"
@@ -225,6 +226,7 @@ enum class Kind {
     overPimple,
     overBuoyantPimple,
     overInter,
+    overInterPhaseChange,
     overRhoPimple,
     overRhoSimple,
     rhoCentralDyM,
@@ -417,6 +419,8 @@ const std::vector<Application> applications = {
      "buoyant fires and diffusion flames: single-step combustion (EDM, infinitelyFastChemistry), radiation"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
     {"overInterDyMFoam", Kind::overInter, "interFoam on moving overset meshes (cellVolumeWeight, inverseDistance)"},
+    {"overInterPhaseChangeDyMFoam", Kind::overInterPhaseChange,
+     "interPhaseChangeFoam (cavitation) on moving overset meshes (OpenFOAM v2412)"},
     {"interPhaseChangeFoam", Kind::interPhaseChange,
      "two incompressible phases with cavitation (Kunz, Merkle, SchnerrSauer), VOF with MULES"},
     {"interPhaseChangeDyMFoam", Kind::interPhaseChange,
@@ -935,6 +939,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::OverBuoyantPimpleSolver>(o, label.c_str(), out);
             case Kind::overInter:
                 return apps::runSolver<solvers::OverInterSolver>(o, label.c_str(), out);
+            case Kind::overInterPhaseChange:
+                return apps::runSolver<solvers::OverInterPhaseChangeSolver>(o, label.c_str(), out);
             case Kind::overRhoPimple:
                 return apps::runSolver<solvers::OverRhoPimpleSolver>(o, label.c_str(), out);
             case Kind::overRhoSimple:

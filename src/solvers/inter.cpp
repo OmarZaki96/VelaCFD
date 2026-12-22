@@ -1094,7 +1094,24 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 scalar* o = SuC.data();
                 const scalar* sp = Sp.data();
                 const scalar* ai = alpha1.internal().data();
-                if (phaseChangeForm) {
+                if (phaseChangeForm && acceptorPasses()) {
+                    // v2412 overset: alpha10 - alpha100, divU*(...),
+                    // vDotvmcAlphal*alpha10 and the difference are field
+                    // results (one acceptor pass each).
+                    const scalar* du = divU.data();
+                    const scalar* a100 = alpha10Prev.data();
+                    Array<scalar> w(nc);
+                    scalar* wp = w.data();
+                    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = ai[c] - a100[c]; });
+                    acceptorPass(o);
+                    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = du[c] * o[c]; });
+                    acceptorPass(o);
+                    parallel_for(nc, VELA_LAMBDA(label c) { wp[c] = sp[c] * ai[c]; });
+                    acceptorPass(wp);
+                    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = o[c] - wp[c]; });
+                    acceptorPass(o);
+                    alpha10Prev = alpha1.internal().clone();
+                } else if (phaseChangeForm) {
                     const scalar* du = divU.data();
                     const scalar* a100 = alpha10Prev.data();
                     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = du[c] * (ai[c] - a100[c]) - sp[c] * ai[c]; });

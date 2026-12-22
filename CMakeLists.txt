@@ -221,6 +221,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/overset_pimple.cpp
   src/solvers/over_buoyant.cpp
   src/solvers/over_inter.cpp
+  src/solvers/over_inter_phase_change.cpp
   src/solvers/over_rho_pimple.cpp
   src/solvers/over_rho_simple.cpp
   src/solvers/mesh_refinement.cpp

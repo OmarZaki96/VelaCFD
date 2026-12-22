@@ -392,8 +392,8 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
         // v2412 overInterDyMFoam: HbyA starts as a copy of U and the
         // constrained rAU*H is assigned to it, so U's own conditions take
         // the assignment (inletOutlet keeps its inlet value where the flux
-        // enters).
-        if (v24_) {
+        // enters). overInterPhaseChangeDyMFoam constructs it directly.
+        if (v24_ && !phaseChange_) {
             for (label i = 0; i < U.nPatches(); ++i) {
                 const fv::PatchField<Vec3>& pf = U.patchField(i);
                 if (!pf.assignable() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
@@ -439,7 +439,8 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
         ddtCorrKernelOI(v, UfOld_.data(), U.oldTime().data(), UoldB_.data(), rhoRAUf.values().data(), fmo.data(),
                         fixMask.data(), scalar(1) / static_cast<scalar>(time_->deltaT()), phiHbyA.values().data());
     }
-    if (p.needReference() && !v24_) {
+    // v2412: overInterPhaseChangeDyMFoam keeps adjustPhi.
+    if (p.needReference() && (!v24_ || phaseChange_)) {
         makeRelative(phiHbyA);
         adjustPhi(phiHbyA);
         makeRelative(phiHbyA, -1);
@@ -479,6 +480,8 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
         fv::fvScalarMatrix pEqn = fv::fvm::laplacian(rAUf, p, lapS, gradP) == divPhiHbyA.internal();
+        // overInterPhaseChangeDyMFoam: the mass transfer terms.
+        if (phaseChange_) addPRghSources(pEqn, nonOrth == 0);
         if (p.needReference()) {
             const scalar ref = cellValue(p, pRefCell_);  // collective
             if (pRefCell_ >= 0) pEqn.setReference(pRefCell_, ref);
@@ -556,6 +559,15 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
     }
     // v1912 overInterDyMFoam sets the reference level on p_rgh, not on p:
     // p_rgh = pRefValue in the reference cell, p = p_rgh + rho gh.
+    // overInterPhaseChangeDyMFoam sets it on p (p_rgh = p - rho gh).
+    if (phaseChange_) {
+        if (v24_) {
+            phaseChangeStaticPressure();
+            return;
+        }
+        updateStaticPressure(true);
+        return;
+    }
     if (p_->needReference()) {
         const scalar shift = pRefValue_ - cellValue(*p_, pRefCell_);
         shiftKernelOI(ctx_->nCells(), shift, p_->internal().data());
@@ -563,6 +575,42 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
         if (ctx_->nGhosts() > 0) p_->updateGhosts();
     }
     updateStaticPressure(false);
+}
+
+// v2412 overInterPhaseChangeDyMFoam: p == p_rgh + rho*gh; if needReference
+// { p += pRef - p[refCell]; p_rgh = p - rho*gh; }. rho*gh and the sum or
+// difference are field results (one acceptor pass each).
+void OverInterSolver::phaseChangeStaticPressure() {
+    const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
+    const fv::Overset& ov = *overset_;
+    scalar* pi = pStatic_->internal().data();
+    scalar* pb = pStatic_->boundary().data();
+    scalar* qi = p_->internal().data();
+    scalar* qb = p_->boundary().data();
+    const fv::volScalarField& rho = pRghDensity();
+    const scalar* ri = rho.internal().data();
+    const scalar* rb = rho.boundary().data();
+    const scalar* gi = gh_->internal().data();
+    const scalar* gb = gh_->boundary().data();
+    Array<scalar> t(nc);
+    scalar* tp = t.data();
+    parallel_for(nc, VELA_LAMBDA(label i) { tp[i] = ri[i] * gi[i]; });
+    ov.interpolate(tp);
+    parallel_for(nc, VELA_LAMBDA(label i) { pi[i] = qi[i] + tp[i]; });
+    ov.interpolate(pi);
+    parallel_for(nb, VELA_LAMBDA(label i) { pb[i] = qb[i] + rb[i] * gb[i]; });
+    if (p_->needReference()) {
+        const scalar shift = pRefValue_ - cellValue(*pStatic_, pRefCell_);
+        parallel_for(nc, VELA_LAMBDA(label i) { pi[i] += shift; });
+        parallel_for(nb, VELA_LAMBDA(label i) { pb[i] += shift; });
+        parallel_for(nc, VELA_LAMBDA(label i) { tp[i] = ri[i] * gi[i]; });
+        ov.interpolate(tp);
+        parallel_for(nc, VELA_LAMBDA(label i) { qi[i] = pi[i] - tp[i]; });
+        ov.interpolate(qi);
+        parallel_for(nb, VELA_LAMBDA(label i) { qb[i] = pb[i] - rb[i] * gb[i]; });
+        if (ctx_->nGhosts() > 0) p_->updateGhosts();
+    }
+    if (ctx_->nGhosts() > 0) pStatic_->updateGhosts();
 }
 
 void OverInterSolver::step() {
