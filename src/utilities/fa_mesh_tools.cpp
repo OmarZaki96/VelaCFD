@@ -25,6 +25,7 @@
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <regex>
 #include <stdexcept>
 
 #include "primitive_patch.hpp"
@@ -126,10 +127,25 @@ int runMakeFaMesh(const std::vector<std::string>& argv) {
         std::vector<label> patchIDs;
         for (const std::string& n : polyMeshPatches) {
             const label id = findPolyPatch(mesh, n);
-            if (id < 0) throw std::runtime_error("Patch " + n + " does not exist");
-            patchIDs.push_back(id);
+            if (id >= 0) {
+                patchIDs.push_back(id);
+                continue;
+            }
+            // v2412 reads polyMeshPatches as wordRes: a quoted entry is a
+            // regular expression matched against the whole patch name.
+            bool any = false;
+            if (v2412) {
+                const std::regex re(n);
+                for (std::size_t i = 0; i < mesh.patches.size(); ++i)
+                    if (std::regex_match(mesh.patches[i].name, re)) {
+                        patchIDs.push_back(static_cast<label>(i));
+                        any = true;
+                    }
+            }
+            if (!any) throw std::runtime_error("Patch " + n + " does not exist");
         }
         std::sort(patchIDs.begin(), patchIDs.end());
+        patchIDs.erase(std::unique(patchIDs.begin(), patchIDs.end()), patchIDs.end());
         std::vector<label> faceLabels;
         for (label id : patchIDs) {
             const Patch& p = mesh.patches[static_cast<std::size_t>(id)];

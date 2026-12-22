@@ -65,8 +65,14 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
       reacting_(reacting) {
     // createRadiationModel.H.
     radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
-    if (radiation_)
+    if (radiation_) {
         radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
+        // qr for wall conditions that read it (thermalShell).
+        if (!ctx_->registry().scalarField("qr")) {
+            ctx_->registry().add("qr", radiation_->qr());
+            qrRegistered_ = true;
+        }
+    }
     // A fluid region of chtMultiRegionFoam (transient) carries the
     // species of a multi-component mixture and a combustion model
     // (YEqn.H); buoyantPimpleFoam and chtMultiRegionSimpleFoam keep the
@@ -135,7 +141,9 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
     mem::synchronize();
 }
 
-BuoyantSolver::~BuoyantSolver() = default;
+BuoyantSolver::~BuoyantSolver() {
+    if (qrRegistered_) ctx_->registry().remove("qr");
+}
 
 void CompressibleSolver::pRghFromP() {
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();

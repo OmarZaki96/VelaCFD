@@ -55,6 +55,7 @@ public:
 protected:
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     bool reacting_ = false;
+    bool qrRegistered_ = false;  // qr added to the field registry
     // An OpenFOAM 13 multicomponentFluid region (foamMultiRun).
     bool foundationMulticomponent_ = false;
     io::FieldData phRghData_;
