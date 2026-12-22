@@ -24,7 +24,8 @@
 # A second run tilts gravity so that the film hangs under the panel and
 # starts at 6e-4 m, above the dripping ejection's deltaStable 5e-4: the film
 # drips into the cloud (film and box fields, and the number of dripped
-# parcels, compared with OpenFOAM 13's). A third run splashes the drops
+# parcels, compared with OpenFOAM 13's; this run's film takes the plain
+# Gauss gradient instead of filmGauss). A third run splashes the drops
 # (interactionType splashBai: OpenFOAM 13's draws from the cloud generator
 # and its tangent directions; the splash parcels' count compared).
 # A fourth run couples the cloud both ways (coupled yes,
@@ -366,6 +367,11 @@ interpolationSchemes { default linear; }
 snGradSchemes { default orthogonal; }
 EOF2
     } > "$c/system/film/fvSchemes"
+    # The dripping run takes the plain Gauss gradient (as the cylinder
+    # tutorials): the film patches then add Sf*value, not filmGauss's form.
+    if [ "${3:-}" = drip ]; then
+        sed -i 's/default filmGauss linear;/default Gauss linear;/' "$c/system/film/fvSchemes"
+    fi
     { header dictionary fvSolution
       printf 'solvers\n{\n'; solvers "alpha.*" "(U|e).*"
       cat <<'EOF2'

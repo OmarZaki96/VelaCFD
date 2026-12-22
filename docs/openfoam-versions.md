@@ -96,12 +96,14 @@ in the next time step (same gate, a hanging film). interactionType
 generator (the one that picks the injectors), its tangent directions from
 the face normal alone, and the step's parcels are all injected before they
 move (same gate). The other ejection models are not supported yet.
-multiRegion/film hotBoxes and splashPanel match OpenFOAM 13 with tight
-solver tolerances (splashPanel's injector sits on cell edges, where the
+multiRegion/film hotBoxes, splashPanel, cylinder and cylinderDripping match
+OpenFOAM 13 with tight solver tolerances (splashPanel's injector sits on cell edges, where the
 tracking's ties leave its parcels 1e-6 apart; moved off them they agree to
 1e-12). A film's symmetry planes take OpenFOAM 13's constraint: zero snGrad
 of p, rho and alpha, and `rAU*H()` without its normal part. OpenFOAM 13's
-`mappedExtrudedWall` is a wall (wall functions, wall distance).
+`mappedExtrudedWall` is a wall (wall functions, wall distance). The film's
+gradients take the selected scheme: `filmGauss` or plain `Gauss` (as the
+cylinder tutorials).
 Other region modules are refused. In such a case:
 
 - A solid's `constant/<region>/physicalProperties` with `thermoType

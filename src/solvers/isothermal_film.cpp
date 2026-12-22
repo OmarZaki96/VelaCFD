@@ -451,7 +451,13 @@ fv::VolField<GradType<T>> IsothermalFilmSolver::filmGrad(const fv::VolField<T>& 
     faceValuesKernel<T>(v.m, nf, vf.internal().data(), boundaryValues.data(), fvals.data());
     fv::VolField<GradType<T>> g(ctx, "grad(" + vf.name() + ")", typename fv::VolField<GradType<T>>::Unset{},
                                 "calculated");
-    filmGaussKernel<T>(v.m, v.boundaryActive, filmFace_.data(), nc, fvals.data(), g.internal().data());
+    // filmGauss (the film patches contribute V*deltaCoeffs/2 along their
+    // normals) only where the case selects it; plain Gauss otherwise.
+    const std::string sch = schemes_.entry("gradSchemes", "grad(" + vf.name() + ")");
+    const bool filmGauss = sch.compare(0, 9, "filmGauss") == 0;
+    const Array<scalar> noFilm(std::vector<scalar>(static_cast<std::size_t>(filmGauss ? 0 : nb), scalar(0)));
+    filmGaussKernel<T>(v.m, v.boundaryActive, filmGauss ? filmFace_.data() : noFilm.data(), nc, fvals.data(),
+                       g.internal().data());
     // snGrad of the field's patches from their coefficients.
     Array<T> gic(nb), gbc(nb), sn(nb);
     vf.gradientInternalCoeffs(gic);
@@ -934,7 +940,9 @@ IsothermalFilmSolver::FaceTerms IsothermalFilmSolver::faceTerms() {
            *sr = t.snGradRho.data(), *sa = t.snGradAlpha.data(), *af = t.alphaf.data();
     parallel_for(
         nf, VELA_LAMBDA(label f) {
-            const scalar dc = m.deltaCoeffs[f];
+            // OpenFOAM's uncorrected snGrad: nonOrthDeltaCoeffs inside
+            // (1/max(n.d, 0.05|d|): differs from 1/|d| where the film bends).
+            const scalar dc = f < m.nInternalFaces ? m.nonOrthDeltaCoeffs[f] : m.deltaCoeffs[f];
             gs[f] = dotV(g, m.Sf[f]);
             if (f < m.nInternalFaces) {
                 const label o = m.owner[f], n = m.neighbour[f];
