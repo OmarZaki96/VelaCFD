@@ -83,6 +83,8 @@
 #include "vela/utilities/engine_comp_ratio.hpp"
 #include "vela/utilities/engine_swirl.hpp"
 #include "vela/utilities/extrude_2d_mesh.hpp"
+#include "vela/utilities/foamy_hex_mesh.hpp"
+#include "vela/utilities/foamy_quad_mesh.hpp"
 #include "vela/utilities/extrude_mesh.hpp"
 #include "vela/utilities/extrude_to_region_mesh.hpp"
 #include "vela/utilities/fa_mesh_tools.hpp"
@@ -591,6 +593,8 @@ void printHelp() {
               << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
               << "  extrude2DMesh    extrude a 2-D mesh or surface into a 3-D mesh (system/extrude2DMeshDict)\n"
+              << "  foamyHexMesh     3-D conformal Voronoi mesher (system/foamyHexMeshDict), Vela's own algorithm\n"
+              << "  foamyQuadMesh    2-D conformal Voronoi mesher (system/foamyQuadMeshDict), Vela's own algorithm\n"
               << "  stitchMesh       couple patch pairs into internal faces (perfect, integral, partial)\n"
               << "  removeFaces      remove the faces of a faceSet by merging the cells on both sides\n"
               << "  attachMesh       re-attach a detached interface from polyMesh/meshModifiers\n"
@@ -1419,6 +1423,10 @@ int main(int argc, char** argv) {
         return utilities::runSplitMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "particleTracks")
         return utilities::runParticleTracks(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamyHexMesh")
+        return utilities::runFoamyHexMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamyQuadMesh")
+        return utilities::runFoamyQuadMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "extrude2DMesh")
         return utilities::runExtrude2DMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "extrudeMesh")
