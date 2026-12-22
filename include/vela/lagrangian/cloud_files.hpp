@@ -38,6 +38,10 @@ std::vector<std::string> cloudListTokens(const std::string& path);
 double readOfScalar(const std::string& token);
 // n items of `width` numbers each; "N{item}" is expanded. A missing file is
 // an empty list when n is 0.
+// True when a positions file holds barycentric coordinates (OpenFOAM 13:
+// class IOPosition), false for the pre-v1706 Cartesian form.
+bool positionsAreBarycentric(const std::string& path);
+
 std::vector<double> readCloudNumbers(const std::string& path, std::size_t n, int width);
 // particle(mesh, position, celli): tracks from the centre of `cell` to the
 // position (v1912 particle::locate, including the boundary-face fallback

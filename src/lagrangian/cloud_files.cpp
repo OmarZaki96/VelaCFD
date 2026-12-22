@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -138,6 +139,14 @@ std::vector<std::string> cloudListTokens(const std::string& path) {
 
 double readOfScalar(const std::string& t) {
     std::size_t used = 0;
+    // OpenFOAM 13 reads with strtod (v1912: strtold, then rounded to
+    // double, which can differ in the last bit).
+    if (io::foundationDialect()) {
+        char* end = nullptr;
+        const double d = std::strtod(t.c_str(), &end);
+        if (t.empty() || end != t.c_str() + t.size()) throw std::runtime_error("bad number '" + t + "'");
+        return d;
+    }
     const long double v = std::stold(t, &used);
     if (used != t.size()) throw std::runtime_error("bad number '" + t + "'");
     return static_cast<double>(v);
@@ -302,6 +311,21 @@ void writeCloudProperties(const std::string& timeDir, const std::string& cloud, 
     writeFoamHeader(os, "dictionary", time + "/uniform/lagrangian/" + cloud, "cloudProperties");
     os << "geometry        coordinates;\n\nprocessor0\n{\n    particleCount   " << particleCount
        << ";\n}\n\n\n// ************************************************************************* //\n";
+}
+
+bool positionsAreBarycentric(const std::string& path) {
+    std::ifstream in(path);
+    std::string head(2048, '\0');
+    in.read(head.data(), static_cast<std::streamsize>(head.size()));
+    head.resize(static_cast<std::size_t>(in.gcount()));
+    const auto f = head.find("FoamFile");
+    const auto e = head.find('}', f == std::string::npos ? 0 : f);
+    if (f == std::string::npos || e == std::string::npos) return false;
+    std::istringstream hs(head.substr(f, e - f));
+    std::string w;
+    while (hs >> w)
+        if (w == "class") return (hs >> w) && w == "IOPosition;";
+    return false;
 }
 
 }  // namespace vela::lagrangian

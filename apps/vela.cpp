@@ -831,7 +831,15 @@ std::string applicationOf(const std::string& caseDir) {
 int runCase(const apps::Options& o, std::ostream& out) {
     std::string app = o.solver;
     try {
-        if (app.empty()) app = applicationOf(o.caseDir);
+        if (app.empty()) {
+            app = applicationOf(o.caseDir);
+        } else if (app == "dsmcFoam" || app == "dsmcInitialise") {
+            // OpenFOAM 13 keeps these as legacy applications whose
+            // controlDicts name no application (v1912's always do).
+            setenv("FOAM_EXECUTABLE", app.c_str(), 0);
+            const io::ControlDict c = io::readControlDict(o.caseDir);
+            if (c.application.empty() && !c.dict.findEntry("solver")) io::setFoundationDialect(true);
+        }
         // As OpenFOAM's argList (no-op when already set, e.g. under
         // `vela ensemble`, whose threads must not change the environment).
         setenv("FOAM_EXECUTABLE", app.c_str(), 0);

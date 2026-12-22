@@ -423,6 +423,7 @@ TrackMeshView TrackMesh::view() const {
     v.tetBasePt = tetBase_.data();
     v.cellCentres = cellCentres_.data();
     v.facePatch = facePatch_.data();
+    v.of13 = foundationGeometry();
     v.nInternalFaces = mesh_.nInternalFaces();
     v.nFaces = mesh_.nFaces();
     if (moving_) {
@@ -449,6 +450,7 @@ TrackMeshView TrackMesh::hostView() const {
     v.tetBasePt = tetBaseHost_.data();
     v.cellCentres = geometry_.cellCentres.data();
     v.facePatch = facePatchHost_.data();
+    v.of13 = foundationGeometry();
     v.nInternalFaces = mesh_.nInternalFaces();
     v.nFaces = mesh_.nFaces();
     if (moving_) {

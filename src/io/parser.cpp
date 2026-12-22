@@ -112,6 +112,14 @@ overset { type overset; }
 internal { type internal; }
 )";
     }
+    if (name == "caseDicts/functions/fields/fieldAverage.cfg") {
+        // OpenFOAM 13: a fieldAverage function object written at write times.
+        return R"(
+type fieldAverage;
+libs ("libfieldFunctionObjects.so");
+writeControl writeTime;
+)";
+    }
     if (name == "caseDicts/surface/surfaceFeatureExtractDict.cfg") {
         // Defaults of surfaceFeatureExtract entries.
         return R"(

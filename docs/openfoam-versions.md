@@ -99,6 +99,24 @@ supported; `subSolverTime` must be the start time. For these cases:
   was read with (a movingWallVelocity wall is not updated as the mesh
   moves), as OpenFOAM 13's module only moves the mesh.
 
+OpenFOAM 13's legacy applications (`legacy/lagrangian` tutorials) have no
+`application` entry; run them with `vela -solver dsmcFoam` (or
+`dsmcInitialise`), which then reads the case as OpenFOAM 13 (the molecular
+dynamics applications still run as v1912's). dsmcFoam and dsmcInitialise match
+OpenFOAM 13 parcel for parcel (all four dsmcFoam tutorials in serial; gate
+foundationDsmc): its random generator and seeds, the standard normal
+distribution on a child generator, `sample() % n` collision candidates,
+barycentric points drawn in argument order, new parcels located tet by tet
+from the cell centre, numbers read with strtod, track hits below |det A|
+machine epsilon skipped, vSmall the smallest normal double, and the
+barycentric coordinates written as `positions` (read back too). A
+`fieldAverage` function object takes OpenFOAM 13's bare field list
+(`fields (rhoN rhoM ...);` with the object's `mean`, `prime2Mean` and
+`base`), and `#includeEtc "caseDicts/functions/fields/fieldAverage.cfg"`
+needs no OpenFOAM installation. DSMC clouds in decomposed runs are still
+refused (the tutorials' Allrun for supersonicCorner and wedge15Ma5 runs on
+4 processors).
+
 `foamMultiRun` cases (no `application`, `regionSolvers { <region> fluid |
 solid; }` in controlDict) run as `chtMultiRegionFoam`, or
 `chtMultiRegionSimpleFoam` when a fluid region's ddtSchemes default is
