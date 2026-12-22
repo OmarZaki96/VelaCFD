@@ -234,13 +234,11 @@ void OverInterSolver::updateOverset() {
     // (interpolates U), then interpolateFields(): the registered volume
     // fields (values only).
     U_->correctBoundaryConditions();
-    const fv::Overset& ov = *overset_;
-    ov.interpolate(U_->internal().data());
-    if (U_->oldTimeRef().size() == nc) ov.interpolate(U_->oldTimeRef().data());
     if (v24_) {
-        // U's correctBoundaryConditions() after its interpolation: the
-        // overset patches take the interpolated cell values (a
-        // fixedFluxPressure gradient there reads them).
+        // That correctBoundaryConditions() leaves the once-interpolated
+        // cell values on the overset patches; interpolateFields() changes
+        // the cells only (a fixedFluxPressure gradient on the zone sides
+        // reads these patch values).
         std::vector<Vec3> ub = U_->boundary().toHost();
         const std::vector<Vec3> uih = U_->internal().toHost();
         const std::vector<label>& owner = polyMesh_->owner;
@@ -255,6 +253,9 @@ void OverInterSolver::updateOverset() {
         }
         if (any) U_->boundary().assign(ub);
     }
+    const fv::Overset& ov = *overset_;
+    ov.interpolate(U_->internal().data());
+    if (U_->oldTimeRef().size() == nc) ov.interpolate(U_->oldTimeRef().data());
     ov.interpolate(p_->internal().data());
     ov.interpolate(pStatic_->internal().data());
     ov.interpolate(alpha1_->internal().data());
@@ -379,6 +380,19 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
                 const fv::PatchField<Vec3>& pf = U.patchField(i);
                 if (!pf.assignable() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
                 pf.assign(hbb, hbb);
+            }
+            // The overset patches (coupled, weights 1) carry the rAU*H
+            // result's interpolated cell values.
+            const Vec3* hi = HbyA.internal().data();
+            for (label i = 0; i < U.nPatches(); ++i) {
+                const fv::PatchField<Vec3>& pf = U.patchField(i);
+                if (pf.size() == 0 || pf.type() != "overset") continue;
+                const label start = pf.start();
+                parallel_for(
+                    pf.size(), VELA_LAMBDA(label j) {
+                        const label f = start + j;
+                        hbb[f - v.m.nInternalFaces] = hi[v.m.owner[f]];
+                    });
             }
         }
     }
