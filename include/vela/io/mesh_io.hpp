@@ -63,6 +63,9 @@ std::string polyMeshDir(const std::string& caseDir, const std::string& region = 
 // (PDRMesh -overwrite and other utilities write the mesh there), else
 // constant/[region]/polyMesh. An empty startTime gives the latter.
 std::string meshInstanceDir(const std::string& caseDir, const std::string& region, const std::string& startTime);
+// The instance (time name or "constant") of a polyMesh directory found by
+// meshInstanceDir.
+std::string meshInstanceName(const std::string& caseDir, const std::string& meshDir);
 
 // Read a polyMesh directory. Validates the topology (PolyMesh::validate)
 // unless `validate` is false.

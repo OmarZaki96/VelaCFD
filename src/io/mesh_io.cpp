@@ -275,6 +275,11 @@ std::string meshInstanceDir(const std::string& caseDir, const std::string& regio
     return polyMeshDir(caseDir, region);
 }
 
+std::string meshInstanceName(const std::string& caseDir, const std::string& meshDir) {
+    const fs::path rel = fs::path(meshDir).lexically_relative(fs::path(caseDir));
+    return rel.empty() || rel.begin() == rel.end() ? std::string("constant") : rel.begin()->string();
+}
+
 namespace {
 thread_local bool tlNonConformalAsAMI = true;
 }

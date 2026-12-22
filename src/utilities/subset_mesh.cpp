@@ -254,6 +254,8 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
             std::cout << "Deprecated option 'overwrite' specified, this is now the default behaviour\n\n";
 
         const std::string pmDir = io::polyMeshDir(caseDir);
+        if (io::meshInstanceDir(caseDir, "", start.name) != pmDir)
+            io::refuse("subsetMesh", "a mesh stored in a time directory");
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
         const label nCells = mesh.nCells, nInternal = mesh.nInternalFaces();

@@ -229,8 +229,11 @@ int runTopoSet(const std::vector<std::string>& argv) {
         const io::Dictionary dict = io::readDictionary(dictPath);
 
         // -region: constant/<region>/polyMesh, fields in <time>/<region>.
-        const std::string pmDir = io::polyMeshDir(caseDir, region);
-        const std::string pmLocation = (fs::path("constant") / region / "polyMesh").generic_string();
+        // The mesh instance: the latest time up to this one holding
+        // polyMesh/faces, else constant.
+        const std::string pmDir = io::meshInstanceDir(caseDir, region, timeName == "constant" ? "" : timeName);
+        const std::string pmLocation =
+            (fs::path(io::meshInstanceName(caseDir, pmDir)) / region / "polyMesh").generic_string();
         const std::string setsLocation = pmLocation + "/sets";
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(pmDir, &extras);

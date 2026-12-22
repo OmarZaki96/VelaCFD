@@ -449,7 +449,10 @@ int runCreatePatch(const std::vector<std::string>& argv) {
 
         std::cout << "Create time\n\n";
         printOptimisationSwitches(control, "createPatch");
-        const std::string pmDir = io::polyMeshDir(caseDir, region);
+        // The mesh instance: the latest time up to the start time holding
+        // polyMesh/faces, else constant.
+        const std::string pmDir = io::meshInstanceDir(caseDir, region, start.name);
+        const std::string meshInstance = io::meshInstanceName(caseDir, pmDir);
         io::MeshExtras extras;
         // Not validated: meshes from extrudeMesh may not be upper-triangular
         // yet (the topology change below orders them).
@@ -567,7 +570,11 @@ int runCreatePatch(const std::vector<std::string>& argv) {
                 // (nFaces and startFace set to 0: in place, else appended.)
                 for (const char* k : {"nFaces", "startFace"}) info.setText(k, "0");
             }
-            std::string body = info.toString();
+            // (Info writes the scalars at the stream precision.)
+            // (and every primitive entry token by token, space separated).
+            spaceDictEntries(info, wo, false);
+            std::string body;
+            io::writeDictionary(body, info, 0, wo);
             for (std::size_t pos = 0; pos < body.size();) {
                 const std::size_t nl = body.find('\n', pos);
                 const std::size_t end = nl == std::string::npos ? body.size() : nl;
@@ -786,7 +793,7 @@ int runCreatePatch(const std::vector<std::string>& argv) {
         if (overwrite) {
             outDir = pmDir;
             timeName = start.name;
-            location = (fs::path("constant") / regionPath / "polyMesh").string();
+            location = (fs::path(meshInstance) / regionPath / "polyMesh").string();
         } else {
             timeName = io::timeName(start.value + control.deltaT, control);
             outDir = fs::path(caseDir) / timeName / regionPath / "polyMesh";

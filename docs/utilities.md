@@ -929,8 +929,11 @@ constant/polyMesh/sets; every face must be a boundary face).
 - Internal faces are put in upper-triangular order (meshes from
   extrudeMesh may not be).
 - Patches left without faces are removed.
-- The mesh goes to <start time + deltaT>/polyMesh, or replaces
-  constant/polyMesh with `-overwrite`, which also deletes
+- The mesh is read from the latest time directory up to the start time
+  that holds polyMesh/faces (else constant), as OpenFOAM finds it (`vela
+  topoSet` does the same; `vela subsetMesh` refuses such a mesh).
+- The mesh goes to <start time + deltaT>/polyMesh, or replaces the mesh
+  it read with `-overwrite`, which also deletes
   constant/polyMesh/sets (set labels no longer apply). Empty cellZones,
   faceZones and pointZones files are written as OpenFOAM does. Fields are
   not changed.
