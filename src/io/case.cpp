@@ -357,8 +357,9 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                     for (const char* k : {"type", "libs"})
                         if (o.found(k)) o.lookupStream(k);
                     r.bounds.emplace_back(o.get<std::string>("field"), o.get<double>("min"));
-                } else if (type == "compressible::VoFCavitation") {
+                } else if (type == "compressible::VoFCavitation" || type == "VoFCavitation") {
                     r.vofCavitation.emplace_back(n, p.string());
+                    r.vofCavitationTypes.push_back(type);
                 } else if (type == "bXiIgnited" || type == "constantbXiIgnition") {
                     r.bXiIgnition.emplace_back(n, p.string());
                 } else if (type == "radiation" &&

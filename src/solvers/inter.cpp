@@ -135,6 +135,25 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
                      case_.control().dict.getOrDefault<std::string>("solver", "") == "incompressibleVoF";
     checkSupport();
     readProperties();
+    lazyRho0_ = foundationVoF_ && !io::caseOverlay();
+    if (foundationVoF_) {
+        // OpenFOAM 13 VoFCavitation: a divergent flow (alpha, p_rgh and
+        // momentum sources).
+        readVoFCavitation(io::foundationFvOptions(case_.dir()).vofCavitation, vofCavitation_);
+        if (vofCavitation_.model >= 0) {
+            if (meshMoving() || overset)
+                io::refuse("VoFCavitation", "VoFCavitation on a moving mesh is not implemented yet");
+            if (lts_) io::refuse("VoFCavitation", "VoFCavitation with local time stepping is not implemented yet");
+            for (const char* term : {"ddt(alpha)", "ddt(rho,U)"})
+                if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
+                    io::refuse("VoFCavitation",
+                               case_.fvSchemes().sourceName() + ": ddtSchemes " + term +
+                                   " must be Euler with VoFCavitation (others are not implemented yet)");
+            momentumSp_ = &vofCavContErr_;
+        }
+    } else if (io::foundationDialect() && !io::foundationFvOptions(case_.dir()).vofCavitation.empty()) {
+        io::refuse("VoFCavitation", "VoFCavitation needs OpenFOAM 13's incompressibleVoF forms (not VELA_V1912_FORMS)");
+    }
     initFields();
     if (overset) {
         if (!meshMoving())
@@ -1191,8 +1210,15 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
     logPhaseFraction();
 }
 
-bool InterSolver::alphaSources(const fv::surfaceScalarField&, Array<scalar>&, Array<scalar>&, Array<scalar>&) {
-    return false;
+bool InterSolver::alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
+                               Array<scalar>& divU) {
+    if (vofCavitation_.model < 0) return false;
+    // OpenFOAM 13 incompressibleVoF::alphaSuSp and divU = fvc::div(phiCN)
+    // (static mesh).
+    vofCavitationAlphaSuSp(Su, Sp);
+    const auto d = fv::fvc::div(phiCN);
+    divU = d.internal().clone();
+    return true;
 }
 
 void InterSolver::rhoPhiFromAlphaFlux(const fv::surfaceScalarField& phiRho) {
@@ -1253,6 +1279,12 @@ bool InterSolver::crankNicolsonOnMovingMesh() const {
 
 std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
     fv::volVectorField& U = *U_;
+    // OpenFOAM 13 incompressibleVoF keeps no old level of rho until the
+    // momentum equation asks for one: on the run's first time step the old
+    // rho is the rho after the alpha predictor (ddt(rho) = 0).
+    if (lazyRho0_ && time_->timeIndex() == startTimeIndex_ + 1) rho0_ = rho_->internal().clone();
+    // VoFCavitation's momentum source fvm::Sp(fvc::ddt(rho) + fvc::div(rhoPhi), U).
+    if (vofCavitation_.model >= 0) vofCavitationContinuity();
     refreshMovingWallsCN(false);  // the fvMatrix constructor updates U's coefficients
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();

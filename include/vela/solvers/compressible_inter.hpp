@@ -196,11 +196,7 @@ public:
     // refuses them in private member functions and on private types).
     // OpenFOAM 13 compressible::VoFCavitation fvModel: the cavitation
     // model's constants (by value, for device kernels).
-    struct Cavitation {
-        int model = -1;        // 0 Kunz, 1 Merkle, 2 SchnerrSauer; -1: none
-        bool liquid2 = false;  // the liquid is phase 2
-        scalar pSat = 0, Cc = 0, Cv = 0, UInf = 0, tInf = 0, n = 0, alphaNuc = 0, mcMerkle = 0;
-    };
+    using Cavitation = VoFCavitation;
     Cavitation cavitation_;
     void readCavitation(const std::vector<std::pair<std::string, std::string>>& models);
     // mDot12Alpha (m1A2, m2A1) or mDot12P (m1P, m2P), per cell, from the

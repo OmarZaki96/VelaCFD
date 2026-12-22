@@ -113,6 +113,36 @@ public:
     // the mixture's divDevRhoReff when this returns true.
     virtual bool addPhaseStresses(fv::fvVectorMatrix& /*UEqn*/, const fv::volTensorField& /*gradU*/) { return false; }
 
+    // OpenFOAM 13 VoFCavitation fvModels (incompressibleVoF's VoFCavitation
+    // and compressibleVoF's compressible::VoFCavitation): the cavitation
+    // model's constants, by value for device kernels. Public only because
+    // the functions below hold extended __device__ lambdas.
+    struct VoFCavitation {
+        int model = -1;        // 0 Kunz, 1 Merkle, 2 SchnerrSauer; -1: none
+        bool liquid2 = false;  // the liquid is phase 2
+        // Kunz: UInf holds sqr(UInf); Merkle: UInf holds 0.5 sqr(UInf) tInf
+        // and mcMerkle Cc/UInf; SchnerrSauer: n holds (4 pi n)/3 and
+        // alphaNuc 1 + alphaNuc.
+        scalar pSat = 0, Cc = 0, Cv = 0, UInf = 0, tInf = 0, n = 0, alphaNuc = 0, mcMerkle = 0;
+    };
+    // Reads the (single) VoFCavitation fvModel of `models` (entry name,
+    // file) into `cav`; leaves it unset when there is none.
+    void readVoFCavitation(const std::vector<std::pair<std::string, std::string>>& models, VoFCavitation& cav);
+    // incompressibleVoF's VoFCavitation: the model, read at start-up.
+    VoFCavitation vofCavitation_;
+    // incompressibleVoF: mDot12Alpha (pressure false) or mDot12P per cell,
+    // from the current p and alphas and the constant phase densities.
+    void vofCavitationRates(bool pressure, Array<scalar>& m1, Array<scalar>& m2) const;
+    // incompressibleVoF alphaSuSp: Su and Sp of the alpha1 equation.
+    void vofCavitationAlphaSuSp(Array<scalar>& Su, Array<scalar>& Sp) const;
+    // sourceProxy(alpha1, p_rgh) + sourceProxy(alpha2, p_rgh): per cell
+    // diagonal and source coefficients.
+    void vofCavitationPressureSource(Array<scalar>& diag, Array<scalar>& source) const;
+    // fvc::ddt(rho) + fvc::div(rhoPhi), the momentum equation's Sp.
+    void vofCavitationContinuity();
+    void addPRghSources(fv::fvScalarMatrix& pEqn, bool firstNonOrth) override;
+    Array<scalar> vofCavPDiag_, vofCavPSrc_, vofCavContErr_;
+
 protected:
     // rhoPhi for the function objects (surfaceFieldValue of rhoPhi).
     void registerFunctionObjectFields() override {
@@ -262,6 +292,7 @@ protected:
     // readAlphaControls; Foundation incompressibleVoF cases still go through
     // the v1912 translation).
     bool foundationVoF_ = false;
+    bool lazyRho0_ = false;  // incompressibleVoF: rho's old level made on the first step's momentum equation
     bool foundationCompression_ = false;
     fv::DivScheme foundationAlphaScheme_;
     scalar deltaN_ = 0;

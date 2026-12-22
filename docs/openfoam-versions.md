@@ -437,6 +437,19 @@ static tank with sub-cycled alpha and an MRF annulus):
   with `adjustTimeStep`, and SMALL = DBL_EPSILON (2.2e-16) in the ddtCorr
   coupling coefficient (v1912: 1e-15), with no coupling on any
   non-coupled patch. `VELA_V1912_FORMS=1` keeps v1912's forms.
+- fvModels `VoFCavitation` (the cavitatingBullet tutorial's form) with the
+  `Kunz`, `Merkle` and `SchnerrSauer` models (constant `pSat`, `liquid`
+  either phase) and OpenFOAM 13's divergent-flow terms: the phase-fraction
+  sources and the flux divergence in the MULES alpha predictor, the
+  sources of both phases in the p_rgh equation and fvm::Sp(ddt(rho) +
+  div(rhoPhi)) in the momentum equation. Static meshes and Euler time
+  steps only. Matches OpenFOAM 13 to round-off over 20 steps of a
+  vaporising channel; with interface compression on a nearly uniform
+  vapour fraction OpenFOAM 13 itself amplifies round-off to ~1e-8 per
+  step. On the first time step of a run the old density is the density
+  after the alpha predictor (OpenFOAM 13 makes rho's old level only when
+  the momentum equation asks for it), which matters whenever the initial
+  velocity is not zero.
 - Not matched yet: a rotating tank differs from OpenFOAM 13 by ~1e-5 at
   the contact line (VelaCFD agrees with v1912 there), and on translating
   meshes OpenFOAM 13's reworked MULES limiter moves alpha by ~1e-8.

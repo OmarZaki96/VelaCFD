@@ -359,6 +359,13 @@ script = "tests/multiphase/foundation_compressible_vof_validation.sh"
 estimate = 10
 
 [[gate]]
+name = "foundationVoFCavitation"
+title = "OpenFOAM 13 incompressibleVoF VoFCavitation cases against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/multiphase/foundation_vof_cavitation_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "phaseChange"
 title = "Cavitation (interPhaseChangeFoam) validation against OpenFOAM"
 shard = "multiphase-a"
