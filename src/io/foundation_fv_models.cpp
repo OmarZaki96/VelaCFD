@@ -276,10 +276,10 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
 
 // OpenFOAM Foundation (v10+) dynamicMeshDict: `mover { type motionSolver;
 // motionSolver <solver>; <coefficients> }` is v1912's dynamicMotionSolverFvMesh
-// with the same motion solver and coefficients; a refiner topoChanger with
-// such a mover stays (MeshMotion and the solver read it). Any other
-// topoChanger or mover and the v1912 form are returned as read (the case
-// check refuses what has no v1912 form).
+// with the same motion solver and coefficients; a refiner or meshToMesh
+// topoChanger with such a mover stays (MeshMotion and the solver read it).
+// Any other topoChanger or mover and the v1912 form are returned as read
+// (the case check refuses what has no v1912 form).
 namespace {
 // The translated dictionary keeps the files that top-level sub-dictionaries
 // were #included from (unread ones there are variable sets).
@@ -302,7 +302,11 @@ Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po) 
         // v1912's dynamicRefineFvMesh with the same coefficients.
         std::string type, inner = "none";
         topo->readIfPresent("mover", inner);
-        if (!topo->readIfPresent("type", type) || type != "refiner" || inner != "none") return d;
+        if (!topo->readIfPresent("type", type)) return d;
+        // `topoChanger { type meshToMesh; }` (swaps to prepared meshes) is
+        // kept with a motionSolver mover, as the refiner is.
+        if (type == "meshToMesh" && !d.findDict("mover")) return d;
+        if ((type != "refiner" || inner != "none") && type != "meshToMesh") return d;
         if (const Dictionary* mover = d.findDict("mover")) {
             // A mover too: its motion as below, the refiner's coefficients
             // kept in topoChanger (read by the solver).

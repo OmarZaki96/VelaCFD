@@ -5,6 +5,7 @@
 // nOuterCorrectors 1 it is the PISO algorithm of pisoFoam/icoFoam).
 #include <algorithm>
 #include <cstdio>
+#include <limits>
 #include <map>
 #include <ostream>
 
@@ -23,6 +24,7 @@ PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, bool m
           s.refiningMesh = movingMesh;
           s.interfaceTracking = movingMesh;
           s.layerChanges = movingMesh;
+          s.meshToMesh = movingMesh;
           return s;
       }()) {}
 
@@ -50,6 +52,21 @@ void PimpleSolver::setDeltaT(bool initial, scalar co) {
     const double maxCo = c.dict.getOrDefault<double>("maxCo", 1.0);
     const double maxDeltaT = c.dict.getOrDefault<double>("maxDeltaT", 1e300);
     const double dt = time_->deltaT();
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 foamRun (setDeltaT/adjustDeltaT): the step limited by
+        // maxDeltaT and the Courant number, growing by at most deltaTFactor;
+        // unchanged (not even landed on a write time) without a limit.
+        double lim = maxDeltaT;
+        if (co > std::numeric_limits<double>::epsilon()) lim = std::min(lim, maxCo / co * dt);
+        if (!(lim < 1e150)) return;
+        if (initial) {
+            if (time_->timeIndex() == 0) time_->setDeltaT(std::min(dt, lim));
+            return;
+        }
+        time_->setDeltaT(std::min(c.dict.getOrDefault<double>("deltaTFactor", 1.2) * dt, lim));
+        log_ << "deltaT = " << num(time_->deltaT()) << "\n";
+        return;
+    }
     if (initial) {
         if (co > 1e-15) time_->setDeltaT(std::min(maxCo * dt / co, std::min(dt, maxDeltaT)));
         return;
@@ -141,7 +158,7 @@ int PimpleSolver::run() {
             ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
             log_ << "Time = " << time_->timeName() << "\n\n";
             if (algorithm_ == "PIMPLE") log_ << "PIMPLE: iteration 1\n";
-            if (refineMesh() || changeLayerTopology()) return 0;  // rebuilt on the new mesh
+            if (refineMesh() || changeLayerTopology() || changeMeshToMesh()) return 0;  // rebuilt on the new mesh
         }
         profileMark("other (logging, time control)");
         mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)

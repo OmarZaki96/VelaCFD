@@ -123,6 +123,10 @@ struct LayerTopology {
     }
 };
 
+// The meshToMesh topology changer a solver built from an overlay continues
+// with (mesh_to_mesh_change.cpp).
+std::shared_ptr<MeshToMeshChanger>& carriedMeshToMesh();
+
 namespace {
 
 // The refinement a solver built from an overlay continues with.
@@ -1360,10 +1364,12 @@ std::unique_ptr<ResumeState> IncompressibleSolver::takeResumeState() {
         io::setCaseOverlay(resumeOut_->overlay);
         carriedRefinement() = resumeOut_->refinement;
         carriedLayers() = resumeOut_->layers;
+        carriedMeshToMesh() = resumeOut_->meshToMesh;
     } else {
         io::setCaseOverlay(nullptr);
         carriedRefinement().reset();
         carriedLayers().reset();
+        carriedMeshToMesh().reset();
     }
     return std::move(resumeOut_);
 }
@@ -1473,6 +1479,16 @@ void IncompressibleSolver::resume(std::unique_ptr<ResumeState> st) {
         }
     }
     restoreOldTimeLevels(st->oldTimeLevels);
+    if (st->meshToMesh) {
+        // OpenFOAM 13's meshToMesh: Uf is the interpolate of the mapped U
+        // (its mapped boundary values).
+        const fv::FvView v = ctx_->view();
+        const auto Ui = fv::fvc::interpolate(*U_);
+        const Vec3* ui = Ui.values().data();
+        Vec3* uf = Uf_.data();
+        parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { uf[f] = v.active(f) != 0 ? ui[f] : Vec3{}; });
+        UfOld_ = Uf_.clone();
+    }
 }
 
 void IncompressibleSolver::correctPhiTopoChange() {

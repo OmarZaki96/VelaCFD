@@ -441,6 +441,33 @@ static tank with sub-cycled alpha and an MRF annulus):
   the contact line (VelaCFD agrees with v1912 there), and on translating
   meshes OpenFOAM 13's reworked MULES limiter moves alpha by ~1e-8.
 
+### Mesh swaps: the meshToMesh topology changer (OpenFOAM 13)
+
+`topoChanger { type meshToMesh; times (...); timeDelta ...; }` with a
+`velocityLaplacian` or `velocityComponentLaplacian` mover runs in
+`incompressibleFluid` (serial, from time 0), as OpenFOAM 13's movingCone
+tutorial:
+
+- The mesh is swapped for `constant/meshes/<time>/polyMesh` when the mesh
+  time (the run time, or with `repeat` / `cycle` the time folded back and
+  forth) rounds to a listed time; the time step lands on the next swap.
+- The volume fields are mapped by cell-volume intersection (the overlaps
+  OpenFOAM 13's advancing front reaches; an uncovered cell takes the value of
+  the nearest mapped one) and the patch fields by face-area intersection
+  (patches paired by name; constraint patches such as wedges re-evaluated).
+  Surface and point fields are not mapped: Uf is interpolated from the
+  mapped U, the point velocity starts at zero and the old time levels are
+  dropped. The first write after a swap writes the whole mesh.
+- The time step follows OpenFOAM 13's foamRun: limited by `maxCo` and
+  `maxDeltaT`, growing by at most `deltaTFactor` (1.2) a step.
+
+movingCone matches OpenFOAM 13 through its six swaps (tight linear solvers):
+to 1e-8 between swaps and 4e-6 at the end. OpenFOAM 13's face intersection
+projects along point normals and so couples a little of the faces next to
+the cone's corners; VelaCFD leaves those slivers out, which changes the wall
+pressure there before the first corrector of the step after a swap. Gate
+`foundationMeshToMesh`.
+
 ### MRF and SRF tutorials (OpenFOAM 13)
 
 Foundation MRF cases follow OpenFOAM 13 (checked to 1e-9 against OpenFOAM

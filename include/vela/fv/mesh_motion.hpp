@@ -115,6 +115,9 @@ public:
     // OpenFOAM Foundation `mover` with a `topoChanger { type refiner; }`:
     // the motion is this one's, the solver refines (dictionary topoChanger).
     bool refiner() const { return refiner_; }
+    // ... with `topoChanger { type meshToMesh; }`: the solver swaps to the
+    // meshes of constant/meshes/<time> (dictionary topoChanger).
+    bool meshToMesh() const { return meshToMesh_; }
     // Laplacian motion solvers (velocityComponentLaplacian,
     // displacementLaplacian): solved by the flow solver on its mesh
     // (solvers::LaplacianMotion), with these settings.
@@ -180,6 +183,7 @@ private:
     std::string caseDir_;
     bool topoChanger_ = false;
     bool refiner_ = false;
+    bool meshToMesh_ = false;
     std::string description_;
     std::string solver_ = "solidBody";
     int component_ = -1;

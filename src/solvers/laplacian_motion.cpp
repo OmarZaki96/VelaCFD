@@ -155,7 +155,7 @@ std::vector<label> patchPoints(const PolyMesh& mesh, const Patch& p) {
 Vec3 unit(const Vec3& v) { return v / mag(v); }
 
 bool isConstraintType(const std::string& t) {
-    return t == "empty" || t == "wedge" || t == "symmetryPlane" || t == "symmetry";
+    return t == "empty" || t == "wedge" || t == "symmetryPlane" || t == "symmetry" || t == "internal";
 }
 
 // Values of point and cell fields: scalars, or vectors.

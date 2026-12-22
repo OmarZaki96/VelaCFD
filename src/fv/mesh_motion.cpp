@@ -566,10 +566,13 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
         // read by the solver.
         m->topoChanger_ = true;
     } else if (type == "dynamicMotionSolverFvMesh" && io::foundationDialect() && dict.found("topoChanger")) {
-        // OpenFOAM Foundation's mover with the refiner topology changer
-        // (io::readDynamicMeshDict keeps topoChanger): read by the solver.
+        // OpenFOAM Foundation's mover with the refiner or meshToMesh
+        // topology changer (io::readDynamicMeshDict keeps topoChanger): read
+        // by the solver.
+        std::string topo;
+        dict.findDict("topoChanger")->readIfPresent("type", topo);
         io::markAllUsed(*dict.findEntry("topoChanger"));
-        m->refiner_ = true;
+        (topo == "meshToMesh" ? m->meshToMesh_ : m->refiner_) = true;
     } else if (type != "dynamicMotionSolverFvMesh") {
         io::refuse("dynamicMesh", "constant/dynamicMeshDict: dynamicFvMesh " + type +
                                       " is not supported yet (staticFvMesh, dynamicMotionSolverFvMesh, "

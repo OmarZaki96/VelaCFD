@@ -555,6 +555,13 @@ script = "tests/io/foundation_refiner_validation.sh"
 estimate = 3
 
 [[gate]]
+name = "foundationMeshToMesh"
+title = "OpenFOAM 13 meshToMesh topology changer (moving cone, forward and backward mesh swaps, intersection mapping) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_mesh_to_mesh_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationIsothermalFilm"
 title = "OpenFOAM 13 isothermalFilm solver (film panel and incline, gravitational contact angle) against stored OpenFOAM 13 results"
 shard = "heat-b"
