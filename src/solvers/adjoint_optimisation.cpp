@@ -8,7 +8,6 @@
 // ATC), then the surface-point shape sensitivities (E-SI, with the adjoint
 // mesh movement equation).
 #include "vela/solvers/adjoint_optimisation.hpp"
-#include "vela/solvers/adjoint_isqp.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -34,6 +33,7 @@
 #include "vela/io/writer.hpp"
 #include "vela/models/momentum_transport.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/solvers/adjoint_isqp.hpp"
 #include "vela/solvers/adjoint_topology.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -2414,8 +2414,7 @@ void AdjointOptimisationSolver::writeObjectiveFileV2412(double t) const {
             if (o.hasTarget)
                 f << std::setw(width) << "#target" << " " << std::setw(width) << fmtG(o.target, prec) << "\n";
             if (o.hasTargetLeft)
-                f << std::setw(width) << "#targetLeft" << " " << std::setw(width) << fmtG(o.targetLeft, prec)
-                  << "\n";
+                f << std::setw(width) << "#targetLeft" << " " << std::setw(width) << fmtG(o.targetLeft, prec) << "\n";
             if (o.normalise)
                 f << std::setw(width) << "#normFactor " << " " << std::setw(width) << fmtG(o.normFactor, prec) << "\n";
             if (partition) {  // objectiveFlowRatePartition::addHeaderInfo

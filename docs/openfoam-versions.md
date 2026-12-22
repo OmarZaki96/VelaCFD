@@ -605,8 +605,24 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   Bezier sbend) agree with v2412 to round-off over three cycles at tight
   solver tolerances; Spalart-Allmaras runs drift apart from round-off
   after about three cycles, amplified by the wall-distance iteration.
-  Refused: line searches, ISQP, Bezier optimisation loops and adjoint
-  kOmegaSST.
+  `updateMethod ISQP` updates volumetric B-spline shapes too, with v2412's
+  line searches (`ArmijoConditions`, `stepUpdateType` bisection or
+  quadratic, `minRatio`, `c1`, `maxIters`; written to
+  `uniform/lineSearch`), double-sided constraints
+  (`isDoubleSidedConstraint` with the objective's `target` and
+  `targetLeft`), control-point bounds (`lowerBounds`/`upperBounds`,
+  `lowerBound`/`upperBound`, `lowerCPBounds`/`upperCPBounds` or
+  `nonOverlappingCPs`, moved with the design by `updateBounds`; written to
+  `volumetricBSplinesDesignVariables` and
+  `optimisation/controlPoints/<box>lowerBounds<time>.csv`) and the
+  `optimisation/convergence` criteria (`designVariables`, `objective`,
+  `feasibilityThreshold`). The SQP sbend with ISQP, an Armijo search, a
+  double-sided volume constraint and `nonOverlappingCPs` agrees with v2412
+  over four cycles; its step scale `eta` to 2e-7, as the interior point
+  amplifies round-off. The solver-level `consistent` key, which v2412
+  ignores, is ignored. Line searches with the other update methods run
+  but are not yet checked against v2412. Refused: Bezier optimisation
+  loops and adjoint kOmegaSST.
 
 - **adjointOptimisationFoam, v2412 topology optimisation**
   (`designVariables` of `type topO`, `updateMethod nullSpace`, a
@@ -637,7 +653,7 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   agrees exactly over three cycles, and the 3DBox SQP cases to the
   round-off of their adjoint solutions, which the interior-point
   iterations amplify about a millionfold in OpenFOAM as in VelaCFD.
-  Refused: ISQP for shape designs, line searches, MMA, level-set designs,
+  Refused: line searches for topology designs, MMA, level-set designs,
   turbulent porosity, and restarts of a topology run.
 
 - **velocityFilmShell** (a gas wall patch carrying a v2412
