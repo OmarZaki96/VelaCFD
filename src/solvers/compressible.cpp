@@ -506,6 +506,11 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         double prt = 1.0;
         turbulenceProps_->coeffs.readIfPresent("Prt", prt);
         Prt_ = static_cast<scalar>(prt);
+        Sct_ = static_cast<scalar>(turbulenceProps_->Sct);
+        // OpenFOAM 13 thermo Cp is a stored field, set by thermo.correct():
+        // nonUnityLewisEddyDiffusivity's kappaEff uses it with the mass fractions
+        // of the last correct, not those of the species solve before the energy.
+        if (Sct_ > 0) thermo_->Cp(thermoCpCells_, thermoCpBoundary_);
         std::vector<scalar> wallPrt(static_cast<std::size_t>(ctx.nBoundaryFaces()), 0);
         for (label i = 0; i < alphat_->nPatches(); ++i) {
             const io::PatchFieldData& pd = alphatData_.patches[static_cast<std::size_t>(i)];
@@ -1136,11 +1141,15 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     if (baffleRegion_)
         baffleRegion_->evolve(alphat_.get(), time_->deltaT(), time_->timeIndex(),
                               std::max(1, case_.control().writePrecision));
-    // (Radiation corrected before the energy equation: the coupled wall
-    // conditions updated with the equation see its new qr.)
-    if (radiation_ && radiationBeforeEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
+    // OpenFOAM 13 builds the energy equation's left side first: its
+    // fvm::ddt updates the energy conditions, which evaluate the (coupled)
+    // temperature conditions; the radiation fvModel's source, which solves G
+    // with those wall temperatures, comes after.
     if (beforeEnergy_) beforeEnergy_();
     thermo_->updateEnergyBoundaries();
+    const bool nonUnityLewis = energyDiffusion_ && alphat_ && Sct_ > 0;
+    const Array<scalar> lapKappaEffT = nonUnityLewis ? nonUnityLewisLaplacianT() : Array<scalar>();
+    if (radiation_ && radiationBeforeEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
     fv::volScalarField& he = thermo_->he();
     const std::string hn = he.name();
     const bool isE = hn == "e";
@@ -1330,8 +1339,11 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
         E.addSource(divf.internal(), -1);
     }
     // - fvm::laplacian(alphaEff, he); laminar alphaEff = thermo.alphahe(),
-    // RAS thermo.alphaEff(alphat).
-    if (energyDiffusion_) {
+    // RAS thermo.alphaEff(alphat). OpenFOAM 13's nonUnityLewisEddyDiffusivity
+    // has its own heat flux.
+    if (nonUnityLewis) {
+        addNonUnityLewisHeatFlux(E, lapKappaEffT);
+    } else if (energyDiffusion_) {
         const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
         E -= fv::fvm::laplacian(alphaEff, he, schemes_.laplacian("laplacian(" + alphaEff.name() + "," + hn + ")"),
                                 schemes_.grad("grad(" + hn + ")"));
@@ -1346,6 +1358,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     logSolve(E.solve(linearSolver(transient_ && finalIter ? hn + "Final" : hn)));
     fvOptions_->correct(he);
     thermo_->correct();
+    if (keepsThermoCp()) thermo_->Cp(thermoCpCells_, thermoCpBoundary_);
     if (radiation_ && !radiationBeforeEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
     profileMark("energy solve");
     (void)nb;

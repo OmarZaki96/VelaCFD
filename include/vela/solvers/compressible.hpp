@@ -298,6 +298,25 @@ public:
     void updateInert(const Array<scalar>& sumYc, const Array<scalar>& sumYb);
     // Effective dynamic viscosity mu + rho*nut (laminar: mu), cells and faces.
     fv::volScalarField muEff() const;
+    // The species diffusivity: alphaEff, or OpenFOAM 13
+    // nonUnityLewisEddyDiffusivity's kappa/Cp + (Prt/Sct) alphat (Sct_ > 0).
+    fv::volScalarField speciesDiffusivity() const;
+    // OpenFOAM 13 keeps Cp as a thermo field set when the thermo is
+    // corrected: from now on, store it at every energy correct (kappaEff of
+    // coupled walls and nonUnityLewisEddyDiffusivity use it).
+    void keepThermoCp() {
+        keepThermoCp_ = true;
+        thermo_->Cp(thermoCpCells_, thermoCpBoundary_);
+    }
+    bool keepsThermoCp() const { return keepThermoCp_ || Sct_ > 0; }
+    const Array<scalar>& thermoCpBoundary() const { return thermoCpBoundary_; }
+    // OpenFOAM 13 nonUnityLewisEddyDiffusivity::divq(he), added to E:
+    // -fvc::laplacian(kappaEff, T) - fvm::laplacianCorrection(alphaEff, he)
+    // - fvc::div(interpolate(kappa/Cp + (Prt/Sct) alphat) hGradY magSf),
+    // hGradY = sum_i interpolate(hs_i) snGrad(Y_i).
+    // lapKappaEffT: fvc::laplacian(kappaEff, T) (nonUnityLewisLaplacianT).
+    void addNonUnityLewisHeatFlux(fv::fvScalarMatrix& E, const Array<scalar>& lapKappaEffT);
+    Array<scalar> nonUnityLewisLaplacianT() const;
     // Its boundary values (the registry's boundaryMuEff).
     Array<scalar> muEffBoundary() const;
     // eqn == rate (per cell): source += V*rate (times kappa when given).
@@ -480,6 +499,11 @@ protected:
     // The thermalBaffle region model on T (null when there is none).
     std::unique_ptr<ThermalBaffleRegion> baffleRegion_;
     scalar Prt_ = 1;
+    // OpenFOAM 13 nonUnityLewisEddyDiffusivity's Sct (0: unity Lewis).
+    scalar Sct_ = 0;
+    // Cp at the last thermo correct (nonUnityLewisEddyDiffusivity).
+    Array<scalar> thermoCpCells_, thermoCpBoundary_;
+    bool keepThermoCp_ = false;
     Array<scalar> alphatWallPrt_;
     // compressible::alphatJayatillekeWallFunction patches and their
     // coefficients; near-wall distance of the boundary faces.

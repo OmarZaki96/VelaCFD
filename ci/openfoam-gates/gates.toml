@@ -576,6 +576,13 @@ script = "tests/io/foundation_multicomponent_region_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationReverseBurner"
+title = "OpenFOAM 13 multi-region burner (coarse reverseBurner: nonUnityLewisEddyDiffusivity, P1 radiation, externalTemperature, ignition fraction) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_reverse_burner_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationBuoyantFluid"
 title = "OpenFOAM 13 buoyant transient fluid (coarse hotRoom, kEpsilon) against stored OpenFOAM 13 results"
 shard = "heat-b"
