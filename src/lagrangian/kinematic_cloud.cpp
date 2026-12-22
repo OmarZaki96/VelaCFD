@@ -3153,6 +3153,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     // tracking step (KinematicParcel::calcUCorrection), from the fields of
     // the step's start (prepareV2412).
     const MppicCorrView mpc = (!correct && mppicV2412()) ? mppic_->view2412() : MppicCorrView{};
+    // v2412 keeps each parcel's last correction (KinematicParcel::UCorrect_,
+    // written with the parcels).
+    if (mpc.on() && P.UCorrect.size() != n) P.UCorrect.resize(n);
+    Vec3* UCw = mpc.on() ? P.UCorrect.data() : nullptr;
     if (coupled && P.srcN.size() != n) {
         P.srcN.resize(n);
         P.srcCell.resize(n * kSourceSlots);
@@ -3717,6 +3721,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                             // calcUCorrection (v2412), with the velocity
                             // before calc.
                             const Vec3 UCv = mpc.on() ? mppicCorrection(mpc, m, s, tri, Up, rhoP, dt) : Vec3{};
+                            if (UCw) UCw[i] = UCv;
                             // calc: calcVelocity
                             const scalar mass = rhoP * (kPi / scalar(6) * (d * d * d));
                             Vec3 gA{};
