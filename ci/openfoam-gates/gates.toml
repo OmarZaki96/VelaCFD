@@ -1088,6 +1088,13 @@ script = "tests/io/foundation_single_step_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationMembrane"
+title = "OpenFOAM 13 specieTransfer membrane conditions (semiPermeableBaffleMassFraction, specieTransferVelocity, specieTransferTemperature) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_membrane_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationLts"
 title = "OpenFOAM 13 incompressibleFluid with local time stepping (localEuler, smoothed and damped rDeltaT) against stored OpenFOAM 13 results"
 shard = "heat-b"

@@ -160,6 +160,76 @@ private:
     Array<scalar> sum_, part_;
 };
 
+// OpenFOAM 13's specieTransfer conditions (multicomponentFluid membrane):
+// semiPermeableBaffleMassFraction sets mixed coefficients so that
+// convection and diffusion together carry the specie flux phiYp through
+// the face, phiYp = magSf/(1/c + 1/(DEff deltaCoeffs) + 1/(DEff
+// deltaCoeffs)_nbr) (Yc - Yc_nbr) (mass fractions; computed once per time
+// step); specieTransferVelocity is a fixed value whose normal component
+// carries sum_i phiYp_i (inflow: fixed value, outflow: fixed gradient in
+// convection), and specieTransferTemperature (calculated temperature) sets
+// the energy's mixed coefficients from sum_i phiYp_i hei.
+class SpecieTransferMassFraction13PatchField : public MixedPatchField<scalar> {
+public:
+    SpecieTransferMassFraction13PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    // OpenFOAM's mixed snGrad: always from the coefficients (the inert
+    // specie, never solved, keeps its constructed ones: zero).
+    bool snGradFromValue() const override { return false; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    // The specie mass flux through each face (device, patch size), from
+    // the cell values Y of its field; computed at the first call of a time
+    // step.
+    const Array<scalar>& phiYp(const scalar* Y) const;
+
+private:
+    scalar c_ = 0;
+    std::string phiName_ = "phi", UName_ = "U";
+    Array<label> nbrFaces_;  // mesh face of the neighbour patch, per face
+    mutable Array<scalar> phiYp_;
+    mutable double phiYpTime_ = 0;
+    mutable bool phiYpSet_ = false;
+};
+
+class SpecieTransferVelocity13PatchField : public MixedPatchField<Vec3> {
+public:
+    SpecieTransferVelocity13PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    void valueInternalCoeffs(Vec3* out) const override;
+    void valueBoundaryCoeffs(const Vec3* internal, const Vec3* boundary, Vec3* out) const override;
+    // sum_i phiYp_i (device, patch size).
+    Array<scalar> phip() const;
+
+private:
+    const scalar* flux() const;
+    std::string phiName_ = "phi", rhoName_ = "rho";
+};
+
+class SpecieTransferTemperature13PatchField : public MixedPatchField<scalar> {
+public:
+    SpecieTransferTemperature13PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    // Calculated: the thermo sets the values from the energy.
+    bool fixesValue() const override { return false; }
+    bool assignable() const override { return true; }
+    // calculated: snGrad = (value - cell) deltaCoeffs.
+    bool snGradFromValue() const override { return true; }
+    bool snGradZero() const override { return false; }
+    void assign(const scalar* values, scalar* boundary) const override;
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    void evaluate(const scalar* internal, scalar* boundary) const override;
+    // The energy's mixed coefficients (device, patch size), set by
+    // updateCoeffs.
+    const Array<scalar>& heValueFraction() const { return heVf_; }
+    const Array<scalar>& heRefValue() const { return heRv_; }
+    const Array<scalar>& heRefGrad() const { return heRg_; }
+
+private:
+    std::string phiName_ = "phi", UName_ = "U";
+    Array<scalar> heVf_, heRv_, heRg_;
+};
+
 // mappedFlowRate: the velocity of the flux nbrPhi of a coupled region on
 // the sampled patch, U = -nf*nbrPhi/magSf (divided by the face density
 // when phi is a mass flux). The coupled region's solver provides the flux

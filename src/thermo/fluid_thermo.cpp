@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/patch_fields.hpp"
 #include "vela/io/case.hpp"
@@ -1528,6 +1529,15 @@ void FluidThermo::updateEnergyBoundaries() {
         auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(he_->patchField(i));
         if (mp.size() == 0) continue;
         const label b0 = mp.boundaryStart();
+        // OpenFOAM 13 mixedEnergyCalculatedTemperature (specieTransfer):
+        // the temperature condition gives the energy's coefficients.
+        if (const auto* st = dynamic_cast<const fv::SpecieTransferTemperature13PatchField*>(&T_->patchField(i))) {
+            const std::size_t bytes = static_cast<std::size_t>(mp.size()) * sizeof(scalar);
+            mem::copyBackendToBackend(mp.valueFraction().data(), st->heValueFraction().data(), bytes);
+            mem::copyBackendToBackend(mp.refValue().data(), st->heRefValue().data(), bytes);
+            mem::copyBackendToBackend(mp.refGrad().data(), st->heRefGrad().data(), bytes);
+            continue;
+        }
         if (kind == heFixed) {
             // operator==(he(pw, Tw)): coefficients and face values.
             scalar* rv = mp.refValue().data();

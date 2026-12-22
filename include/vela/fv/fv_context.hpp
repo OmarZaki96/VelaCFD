@@ -302,6 +302,17 @@ public:
     using SpeciesFieldsFn = std::function<std::vector<const VolField<scalar>*>()>;
     void setSpeciesFields(SpeciesFieldsFn f) { speciesFields_ = std::move(f); }
     const SpeciesFieldsFn& speciesFields() const { return speciesFields_; }
+    // Named boundary arrays (all boundary faces) of the solver's
+    // thermophysical transport, for OpenFOAM 13's specieTransfer conditions:
+    // "DEff" (specie diffusivity), "alphaEff", "kappaEff", and "hei"/"hsi"
+    // (arg = specie index: the specie's energy and sensible enthalpy at the
+    // boundary p and T). Null if the solver does not provide the name.
+    using BoundaryArrayFn = std::function<Array<scalar>(label arg)>;
+    void setBoundaryArray(const std::string& name, BoundaryArrayFn f) { boundaryArrays_[name] = std::move(f); }
+    const BoundaryArrayFn* boundaryArray(const std::string& name) const {
+        const auto it = boundaryArrays_.find(name);
+        return it == boundaryArrays_.end() ? nullptr : &it->second;
+    }
 
     // Shared objects by name (null if absent).
     std::shared_ptr<RegistryObject> object(const std::string& name) const {
@@ -337,6 +348,7 @@ private:
     const io::Dictionary* thermoDict_ = nullptr;
     std::function<Array<scalar>()> boundaryCp_, boundaryKappaEff_, boundaryMuEff_;
     SpeciesFieldsFn speciesFields_;
+    std::map<std::string, BoundaryArrayFn> boundaryArrays_;
     double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
     double turbulenceCmu_ = 0.09;
     const VolField<scalar>* turbulenceNuField_ = nullptr;

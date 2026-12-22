@@ -695,6 +695,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "fixedIncidentRadiation (pyrolysis regions of fireFoam)",
             "totalFlowRateAdvectiveDiffusive (fireFoam)",
             "semiPermeableBaffleMassFraction, semiPermeableBaffleVelocity (reactingFoam)",
+            "specieTransferVelocity, specieTransferTemperature (OpenFOAM 13 multicomponentFluid)",
             "mappedFlowRate (fireFoam with a pyrolysis region)",
             "filmPyrolysisVelocityCoupled (fireFoam with a surface film over a pyrolysis region)",
             "totalPressure",
@@ -1354,6 +1355,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<PhaseHydrostaticPressurePatchField>(ctx, patchi, spec);
         if (t == "totalFlowRateAdvectiveDiffusive")
             return std::make_unique<TotalFlowRateAdvectiveDiffusivePatchField>(ctx, patchi, spec);
+        // OpenFOAM 13's specieTransfer forms (mapped neighbour, flux limited
+        // by the diffusion on both sides).
+        if (t == "semiPermeableBaffleMassFraction" && io::foundationDialect())
+            return std::make_unique<SpecieTransferMassFraction13PatchField>(ctx, patchi, spec);
+        if (t == "specieTransferTemperature" && io::foundationDialect())
+            return std::make_unique<SpecieTransferTemperature13PatchField>(ctx, patchi, spec);
         if (t == "semiPermeableBaffleMassFraction")
             return std::make_unique<SemiPermeableBaffleMassFractionPatchField>(ctx, patchi, spec);
         if (t == "outletMachNumberPressure")
@@ -1455,6 +1462,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         }
         if (t == "flowRateInletVelocity") return std::make_unique<FlowRateInletVelocityPatchField>(ctx, patchi, spec);
         if (t == "flowRateOutletVelocity") return std::make_unique<FlowRateOutletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "specieTransferVelocity" && io::foundationDialect())
+            return std::make_unique<SpecieTransferVelocity13PatchField>(ctx, patchi, spec);
         if (t == "semiPermeableBaffleVelocity")
             return std::make_unique<SemiPermeableBaffleVelocityPatchField>(ctx, patchi, spec);
         if (t == "mappedFlowRate") return std::make_unique<MappedFlowRatePatchField>(ctx, patchi, spec);

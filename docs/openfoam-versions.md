@@ -290,6 +290,17 @@ Other region modules are refused. In such a case:
   (`Prt` and `Sct`: the species diffuse with kappa/Cp + (Prt/Sct) alphat
   and the heat flux carries their enthalpies) and the laminar
   `Fourier`/`unityLewisFourier`; other models are refused.
+- OpenFOAM 13's membrane conditions (multicomponentFluid `membrane`):
+  `semiPermeableBaffleMassFraction` on a `mappedWall` baffle pair
+  (`neighbourPatch`; `c` and `property massFraction`, other properties are
+  refused) carries the specie flux
+  magSf/(1/c + 1/(DEff deltaCoeffs) + 1/(DEff deltaCoeffs)_nbr)
+  (Yc - Yc_nbr), computed once per step; `specieTransferVelocity` gives the
+  summed flux to the normal velocity, and `specieTransferTemperature` sets
+  the energy's coefficients from the specie enthalpy fluxes and the
+  `nonUnityLewisEddyDiffusivity` heat flux (other models are refused). As
+  OpenFOAM 13, the conditions of the species that are not solved (the
+  inert one) are evaluated every step.
 - `externalTemperature` walls (`h` and `Ta`, `q`, `Q`, `emissivity`,
   `thicknessLayers`/`kappaLayers`, `relaxation`, `qr`/`qrRelaxation`)
   with OpenFOAM 13's coefficients; the mixed coefficients are not written.

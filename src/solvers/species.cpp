@@ -333,7 +333,12 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
     }
     for (label i = 0; i < n; ++i) {
         // (v1912: composition.active(i), false for TDAC's inactive species)
-        if (i == inert_ || (chemistry_ && !chemistry_->reducedActive(i))) continue;
+        if (i == inert_ || (chemistry_ && !chemistry_->reducedActive(i))) {
+            // OpenFOAM 13 evaluates the conditions of the species it does
+            // not solve (Yi.correctBoundaryConditions(), in specie order).
+            if (io::foundationDialect()) thermo_->Y(i).correctBoundaryConditions();
+            continue;
+        }
         fv::volScalarField& Yi = thermo_->Y(i);
         const std::string yn = Yi.name();
         // ddt(rho, Yi) + div(phi, Yi) - laplacian(muEff, Yi) == R(Yi) + fvOptions(rho, Yi)
