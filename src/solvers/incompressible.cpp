@@ -439,7 +439,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // A moving mesh: the solver and its models see the moved points
     // (movedMesh_), at the start time's positions on a restart.
     if (setup_.movingMesh) createMeshMotion(time_->value());
-    if (setup_.refiningMesh && !motion_) createRefinement();
+    if (setup_.refiningMesh && (!motion_ || motion_->refining())) createRefinement();
     const PolyMesh& pm = *polyMesh_;
     // Decomposed runs: processor patches become coupled faces to ghost
     // cells filled from the neighbouring processors.

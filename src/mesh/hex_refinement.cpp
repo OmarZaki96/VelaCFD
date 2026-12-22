@@ -991,6 +991,13 @@ void HexRefinement::removeCells(const PolyMesh& m, const std::vector<label>& cel
     (void)faceOf;
 }
 
+void HexRefinement::setPoints(const std::vector<Vec3>& points) {
+    if (points.size() != mesh_.points.size())
+        throw std::runtime_error("hex refinement: " + std::to_string(points.size()) + " points for a mesh of " +
+                                 std::to_string(mesh_.points.size()));
+    mesh_.points = points;
+}
+
 void HexRefinement::consistentRefinement(std::vector<char>& refine) const {
     const label nInt = mesh_.nInternalFaces();
     for (std::size_t c = 0; c < refine.size(); ++c) {
@@ -1045,11 +1052,21 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
     const label nOldInternal = mesh_.nInternalFaces();
     const label nOldPoints = static_cast<label>(mesh_.points.size());
 
-    const auto addPoint = [&](const Vec3& x, label level) {
+    // Per new point, OpenFOAM's master point (polyAddPoint): a cell centre's
+    // is the first point of the cell's lowest-numbered face, an edge
+    // midpoint's the edge's lower point, a face centre's the face's first.
+    std::vector<label> master;
+    const auto addPoint = [&](const Vec3& x, label level, label masterPoint) {
         mesh_.points.push_back(x);
         pointLevel_.push_back(level);
+        master.push_back(masterPoint);
         return static_cast<label>(mesh_.points.size()) - 1;
     };
+    std::vector<label> firstFace(static_cast<std::size_t>(mesh_.nCells), -1);
+    for (label f = mesh_.nFaces() - 1; f >= 0; --f) {
+        firstFace[static_cast<std::size_t>(mesh_.owner[f])] = f;
+        if (f < mesh_.nInternalFaces()) firstFace[static_cast<std::size_t>(mesh_.neighbour[f])] = f;
+    }
     // New points, numbered as OpenFOAM v1912 numbers them: cell centres
     // (by cell), then edge midpoints (in OpenFOAM's edge order, below),
     // then face centres (by face). Coupled faces of the
@@ -1057,7 +1074,8 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
     // edge midpoints and face centre.
     std::vector<label> centre(cells.size());
     for (std::size_t i = 0; i < cells.size(); ++i) {
-        centre[i] = addPoint(cellCentres[cells[i]], cellLevel_[cells[i]] + 1);
+        centre[i] = addPoint(cellCentres[cells[i]], cellLevel_[cells[i]] + 1,
+                             mesh_.face(firstFace[static_cast<std::size_t>(cells[i])])[0]);
     }
     // OpenFOAM's edge numbering (primitiveMesh::calcEdges): sorted by lower
     // then higher point, but when the points are ordered internal-first
@@ -1140,9 +1158,10 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
     }
     for (const auto& [e, level] : newEdges) {
         const label lo = std::get<1>(e), hi = std::get<2>(e);
-        edgeMid_[edgeKey(lo, hi)] = addPoint(scalar(0.5) * (mesh_.points[lo] + mesh_.points[hi]), level);
+        edgeMid_[edgeKey(lo, hi)] =
+            addPoint(scalar(0.5) * (mesh_.points[lo] + mesh_.points[hi]), level, std::min(lo, hi));
     }
-    for (const auto& [f, kl] : newFaces) faceMid_[kl.first] = addPoint(faceCentres[f], kl.second);
+    for (const auto& [f, kl] : newFaces) faceMid_[kl.first] = addPoint(faceCentres[f], kl.second, mesh_.face(f)[0]);
     // Link the edge midpoints and face centres of the two sides.
     for (const auto& e : coupledEdges) linkPoints(edgeMid_.at(edgeKey(e[0], e[1])), edgeMid_.at(edgeKey(e[2], e[3])));
     for (const auto& [k, pk] : coupledSplit) linkPoints(faceMid_.at(k), faceMid_.at(pk));
@@ -1300,6 +1319,8 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
     (void)nOldFaces;
     map.pointMap.assign(mesh_.points.size(), -1);
     for (label p = 0; p < nOldPoints; ++p) map.pointMap[p] = p;
+    map.pointMaster.assign(static_cast<std::size_t>(nOldPoints), label(-1));
+    map.pointMaster.insert(map.pointMaster.end(), master.begin(), master.end());
     if (oneShot_) return map;
     // New internal faces: the copied faces of their two cells.
     std::vector<std::vector<label>> cellFaces(static_cast<std::size_t>(mesh_.nCells));

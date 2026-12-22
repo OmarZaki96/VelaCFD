@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <map>
 #include <optional>
@@ -81,6 +82,9 @@ struct MeshRefinement {
         std::vector<char> faceFlip;    // ... seen from the engine face's neighbour side
     };
     std::unique_ptr<Distribution> dist;
+    // OpenFOAM v2412 refinement of a moving mesh: the motion's initial
+    // points, mapped through the refinements (empty: no motion).
+    std::vector<Vec3> points0;
     MeshRefinement() = default;
     MeshRefinement(const MeshRefinement&) = delete;
     MeshRefinement& operator=(const MeshRefinement&) = delete;
@@ -748,8 +752,15 @@ void assembleDecomposed(const PolyMesh& m, const io::MeshExtras& ex, const std::
 // ---- set-up -------------------------------------------------------------------------
 
 void IncompressibleSolver::createRefinement() {
+    const bool moving = motion_ && motion_->refining();
     if (io::caseOverlay()) {
         refinement_ = carriedRefinement();
+        if (moving && refinement_) {
+            // The motion continues from the initial points the refinements
+            // mapped (the overlay mesh is at the current points).
+            meshPoints0_ = refinement_->points0;
+            motion_->setPoints0(meshPoints0_);
+        }
         return;
     }
     const std::string file = case_.dir() + "/constant/dynamicMeshDict";
@@ -764,6 +775,19 @@ void IncompressibleSolver::createRefinement() {
     io::notices().watch(*dict, "constant/dynamicMeshDict");
     dict->findEntry("dynamicFvMesh");
     auto r = std::make_shared<MeshRefinement>();
+    if (moving) {
+        // The motion solvers read (and check) their own copy.
+        const std::function<void(const io::Dictionary&)> touch = [&](const io::Dictionary& d) {
+            for (const io::Entry* e : d.entries()) {
+                d.findEntry(e->keyword());
+                if (e->isDict()) touch(*d.findDict(e->keyword()));
+            }
+        };
+        touch(*dict->findDict("solvers"));
+        if (parallel::active())
+            io::refuse("dynamicMesh", "dynamicRefineFvMesh with mesh motion in a decomposed run is not supported yet");
+        r->points0 = meshPoints0_;
+    }
     const io::Dictionary* sub = dict->findDict("dynamicRefineFvMeshCoeffs");
     const io::Dictionary& d = sub ? *sub : *dict;
     DynamicRefinementControls& c = r->controls;
@@ -798,6 +822,8 @@ void IncompressibleSolver::createRefinement() {
     const bool distributed = parallel::active();
     const std::string timeMesh = case_.dataDir() + "/" + startTimeName_ + "/polyMesh";
     const bool restart = io::fileExists(timeMesh + "/faces");
+    if (restart && moving)
+        io::refuse("dynamicMesh", "restarting a dynamicRefineFvMesh run with mesh motion is not supported yet");
     // The engine starts from constant/polyMesh and replays a restart's
     // refinement onto it, although the case itself reads the mesh of the
     // start time (its faces instance).
@@ -1054,6 +1080,10 @@ bool IncompressibleSolver::refineMesh() {
     std::vector<std::unique_ptr<PolyMesh>> meshes;
     std::vector<HexRefinementMap> maps;
     std::vector<std::vector<scalar>> oldVolumes;
+    const bool moving = !refinement_->points0.empty();
+    // A moving mesh is refined at its current points (v2412: before the
+    // motion of this time step).
+    if (moving) refinement_->engine->hex().setPoints(polyMesh_->points);
     meshes.push_back(std::make_unique<PolyMesh>(refinement_->engine->hex().mesh()));
     const auto geometry = [](const PolyMesh& m, std::vector<Vec3>& cc, std::vector<Vec3>& fc) {
         MeshGeometry g = computeGeometry(m);
@@ -1069,6 +1099,46 @@ bool IncompressibleSolver::refineMesh() {
         },
         log_, dist ? &candidates : nullptr);
     if (!changed) return false;
+    if (moving) {
+        // points0MotionSolver::updateMesh, per change: a kept point keeps
+        // its initial point; a new one is its master's initial point plus
+        // its offset from the master, scaled by the bounding-box spans of
+        // the initial and current points.
+        std::vector<Vec3> p0 = std::move(refinement_->points0);
+        for (std::size_t i = 0; i < maps.size(); ++i) {
+            const HexRefinementMap& m = maps[i];
+            const std::vector<Vec3>& pts = meshes[i + 1]->points;
+            const auto span = [](const std::vector<Vec3>& p) {
+                Vec3 lo{std::numeric_limits<scalar>::max(), std::numeric_limits<scalar>::max(),
+                        std::numeric_limits<scalar>::max()};
+                Vec3 hi{-lo.x, -lo.y, -lo.z};
+                for (const Vec3& x : p) {
+                    lo = Vec3{std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z)};
+                    hi = Vec3{std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z)};
+                }
+                return hi - lo;
+            };
+            const Vec3 s0 = span(p0), s1 = span(pts);
+            const Vec3 scale{s0.x / s1.x, s0.y / s1.y, s0.z / s1.z};
+            std::vector<label> reverse(p0.size(), -1);
+            for (std::size_t q = 0; q < m.pointMap.size(); ++q)
+                if (m.pointMap[q] >= 0 && reverse[static_cast<std::size_t>(m.pointMap[q])] < 0)
+                    reverse[static_cast<std::size_t>(m.pointMap[q])] = static_cast<label>(q);
+            std::vector<Vec3> n(pts.size());
+            for (std::size_t q = 0; q < n.size(); ++q) {
+                if (m.pointMap[q] >= 0) {
+                    n[q] = p0[static_cast<std::size_t>(m.pointMap[q])];
+                    continue;
+                }
+                const label old = q < m.pointMaster.size() ? m.pointMaster[q] : label(-1);
+                if (old < 0) throw std::runtime_error("dynamicRefineFvMesh: a new point without a master point");
+                const Vec3 d = pts[q] - pts[static_cast<std::size_t>(reverse[static_cast<std::size_t>(old)])];
+                n[q] = p0[static_cast<std::size_t>(old)] + Vec3{scale.x * d.x, scale.y * d.y, scale.z * d.z};
+            }
+            p0 = std::move(n);
+        }
+        refinement_->points0 = std::move(p0);
+    }
     io::MeshExtras localExtras;
     if (dist) {
         // The zones follow the undecomposed mesh; each processor takes its part.
@@ -1294,8 +1364,10 @@ void IncompressibleSolver::writeRefinedMesh() const {
     };
     const std::vector<label> cellLevel = local(hex.cellLevel(), dist ? &dist->cellAddr : nullptr);
     if (!refinement_->meshWritten) {
-        io::writePolyMesh(dist ? *polyMesh_ : hex.mesh(), tdir + "/polyMesh", opts, &case_.meshExtras(),
-                          tname + "/polyMesh");
+        // A moving mesh: at its moved points (the engine's are those of the
+        // last refinement).
+        io::writePolyMesh(dist || !refinement_->points0.empty() ? *polyMesh_ : hex.mesh(), tdir + "/polyMesh", opts,
+                          &case_.meshExtras(), tname + "/polyMesh");
         writeLabelList(tdir + "/polyMesh/cellLevel", tname + "/polyMesh", "cellLevel", cellLevel, opts);
         writeLabelList(tdir + "/polyMesh/pointLevel", tname + "/polyMesh", "pointLevel",
                        local(hex.pointLevel(), dist ? &dist->pointAddr : nullptr), opts);
@@ -1328,6 +1400,10 @@ void IncompressibleSolver::writeRefinedMesh() const {
         }
         refinement_->meshWritten = true;
     }
+    // The motion's initial points, mapped through the refinements (v2412
+    // writes them with the mesh).
+    if (!refinement_->points0.empty())
+        io::writePoints(refinement_->points0, tdir + "/polyMesh", tname + "/polyMesh", opts, "points0");
     if (refinement_->controls.dumpLevel) {
         // dumpLevel: the refinement level as a cell field.
         fv::volScalarField level(*ctx_, "cellLevel", scalar(0), "calculated");

@@ -57,6 +57,9 @@ struct HexRefinementMap {
     std::vector<char> addedCell;
     // New point -> old point (-1 for a new point).
     std::vector<label> pointMap;
+    // Refinement: per new point, OpenFOAM's master point (an old point; -1
+    // for the old points). Empty for unrefinement, which adds none.
+    std::vector<label> pointMaster;
 };
 
 class HexRefinement {
@@ -79,6 +82,8 @@ public:
     HexRefinement(const PolyMesh& mesh, const std::vector<label>& cellLevel, const std::vector<label>& pointLevel);
 
     const PolyMesh& mesh() const { return mesh_; }
+    // Moves the points (a moving mesh refined at its current positions).
+    void setPoints(const std::vector<Vec3>& points);
     // Moves the mesh out (the engine is unusable afterwards).
     PolyMesh takeMesh() { return std::move(mesh_); }
     // One-shot mode, for a single refinement that maps no fields and is

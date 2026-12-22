@@ -527,9 +527,21 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
         return m;
     }
     // Adaptive refinement: no motion (the solver reads the dictionary).
+    // OpenFOAM v2412's dynamicRefineFvMesh is a dynamicMotionSolverListFvMesh
+    // too: the solvers of an optional `solvers` dictionary move the refined
+    // mesh (v1912 ignores the dictionary).
     if (const io::Entry* e = dict.findEntry("dynamicFvMesh");
-        e && e->isStream() && e->stream().size() == 1 && e->stream()[0].isWord("dynamicRefineFvMesh"))
-        return nullptr;
+        e && e->isStream() && e->stream().size() == 1 && e->stream()[0].isWord("dynamicRefineFvMesh")) {
+        if (io::foundationDialect() || !io::v2412Dialect() || !dict.found("solvers")) return nullptr;
+        io::notices().watch(dict, "constant/dynamicMeshDict");
+        // The refinement's keywords: read by the solver's own copy.
+        for (const io::Entry* k : dict.entries())
+            if (k->keyword() != "solvers") dict.findEntry(k->keyword());
+        m->caseDir_ = caseDir;
+        m->refining_ = true;
+        m->parseList(*dict.findDict("solvers"), mesh, extras);
+        return m;
+    }
     io::notices().watch(dict, "constant/dynamicMeshDict");
     dict.findEntry("dynamicFvMeshLibs");  // libraries: nothing to load
     const std::string type = dict.getOrDefault<std::string>("dynamicFvMesh", "staticFvMesh");
@@ -808,6 +820,11 @@ std::unique_ptr<MeshMotion> MeshMotion::Engine(const std::string& caseDir) {
     return m;
 }
 MeshMotion::~MeshMotion() = default;
+
+void MeshMotion::setPoints0(const std::vector<Vec3>& points0) {
+    if (!points0_.empty()) points0_ = points0;
+    for (auto& part : parts_) part->setPoints0(points0);
+}
 
 std::vector<Vec3> MeshMotion::points(double t) const {
     std::vector<Vec3> p = points0_;

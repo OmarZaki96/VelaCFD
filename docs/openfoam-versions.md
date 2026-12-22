@@ -44,7 +44,14 @@ time and the optional `phaseShift` and `verticalShift`, `amplitude
 sin(omega (t + phaseShift)) + verticalShift`; scalarTransport with a
 `phase` in interFoam convecting with the last unlimited alpha flux
 (`alphaPhiUn`, zero in v1912), writing its field itself after executing
-and stopping its correctors below `tolerance` (default 1); and the
+and stopping its correctors below `tolerance` (default 1);
+`dynamicRefineFvMesh` with a `solvers` dictionary of motion solvers
+(v2412's is a dynamicMotionSolverListFvMesh): each mesh update refines at
+the current points, then moves the mesh, the motion's initial points
+(`points0`, written with the mesh) mapped through each refinement, a new
+point's from its master point's plus its offset scaled by the
+bounding-box spans (serial runs started at time 0; v1912 ignores the
+dictionary); and the
 wall-distance and wall-function details listed with the adjoint and
 interIsoFoam sections below.
 

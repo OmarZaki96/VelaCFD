@@ -62,6 +62,13 @@ void IncompressibleSolver::createMeshMotion(double t0) {
             return;
         }
     }
+    if (io::caseOverlay() && motion_->refining()) {
+        // Rebuilt after a refinement: the overlay mesh is at the current
+        // points; createRefinement() sets the initial points.
+        polyMesh_ = movedMesh_.get();
+        if (ctx_) ctx_->registry().setPolyMesh(polyMesh_);
+        return;
+    }
     if (t0 != 0) {
         // A restart: the points written at the start time (as OpenFOAM
         // reads them), else, for a solid-body motion, constant/polyMesh's.

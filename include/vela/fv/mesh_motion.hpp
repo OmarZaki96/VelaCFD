@@ -118,6 +118,12 @@ public:
     // plus the topology changers of constant/polyMesh/meshModifiers
     // (vela/mesh/layer_addition_removal.hpp).
     bool topoChanger() const { return topoChanger_; }
+    // OpenFOAM v2412 dynamicRefineFvMesh with a `solvers` list: the mesh is
+    // refined (the solver's dynamicRefineFvMesh) and then moved.
+    bool refining() const { return refining_; }
+    // Replaces the initial points of the solid-body motions (and of the
+    // listed parts): the points0 a topology change mapped.
+    void setPoints0(const std::vector<Vec3>& points0);
     // sixDoFRigidBodyMotion or rigidBodyMotion: bodies moved by the flow
     // (solvers::BodyMotion); topDict() is the dictionary holding motionSolver.
     bool bodyMotion() const { return solver_ == "sixDoFRigidBodyMotion" || solver_ == "rigidBodyMotion"; }
@@ -164,6 +170,7 @@ private:
     bool list_ = false;
     std::string caseDir_;
     bool topoChanger_ = false;
+    bool refining_ = false;
     std::string description_;
     std::string solver_ = "solidBody";
     int component_ = -1;
