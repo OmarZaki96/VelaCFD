@@ -43,6 +43,24 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// source += V S psi where S > 0, diag -= V S where S < 0 (a free function:
+// CUDA rejects device lambdas in private member functions).
+template <class T>
+void addSuSpSource(const scalar* V, const scalar* s, FvMatrix<T>& eqn) {
+    const label nc = eqn.psi().context().nCells();
+    const T* psi = eqn.psi().internal().data();
+    T* src = eqn.source().data();
+    scalar* diag = eqn.ldu().diag().data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar m = V[c] * s[c];
+            if (m > 0)
+                src[c] += m * psi[c];
+            else
+                diag[c] -= m;
+        });
+}
+
 // One field's source condition.
 struct FieldSource {
     std::string type;
@@ -484,20 +502,7 @@ private:
     template <class T>
     void add(FvMatrix<T>& eqn) {
         if (!exists_) return;
-        const label nc = host_.ctx.nCells();
-        const scalar* V = host_.ctx.mesh().view().V;
-        const scalar* s = S_.data();
-        const T* psi = eqn.psi().internal().data();
-        T* src = eqn.source().data();
-        scalar* diag = eqn.ldu().diag().data();
-        parallel_for(
-            nc, VELA_LAMBDA(label c) {
-                const scalar m = V[c] * s[c];
-                if (m > 0)
-                    src[c] += m * psi[c];
-                else
-                    diag[c] -= m;
-            });
+        addSuSpSource(host_.ctx.mesh().view().V, S_.data(), eqn);
     }
 };
 
