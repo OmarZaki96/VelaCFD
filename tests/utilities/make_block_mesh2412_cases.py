@@ -14,6 +14,12 @@ wedge with arcs merged by points.
 "transform": binary, two blocks whose cell counts come from #eval round(),
 patch faces named by (block face) pairs and by vertices, `prescale`,
 a `transform` with an origin and an axisAngle rotation, and `scale`.
+"project": binary, a cube in a sphere (seven blocks) whose outer edges are
+projected onto the sphere (some given against the blocks' direction, with
+a graded radial direction) and whose outer faces are projected by
+(block face) pairs and by vertices.
+"cylinder": binary, a quarter-annulus block whose outer face and edges
+are projected onto a cylinder, one edge reversed.
 
 Usage: make_block_mesh2412_cases.py <out> [vertex shift]
 """
@@ -250,10 +256,129 @@ defaultPatch
 }
 """
 
+PROJECT = HEADER % "blockMeshDict" + """geometry
+{
+    ball
+    {
+        type   sphere;
+        origin (0 0 0);
+        radius 1;
+    }
+}
+
+vo   #eval{ 1/sqrt(3) };
+vi   #eval{ 0.45*$vo };
+
+vertices
+(
+    (-$vi -$vi -$vi) ( $vi -$vi -$vi) ( $vi  $vi -$vi) (-$vi  $vi -$vi)
+    (-$vi -$vi  $vi) ( $vi -$vi  $vi) ( $vi  $vi  $vi) (-$vi  $vi  $vi)
+    (-$vo -$vo -$vo) ( $vo -$vo -$vo) ( $vo  $vo -$vo) (-$vo  $vo -$vo)
+    (-$vo -$vo  $vo) ( $vo -$vo  $vo) ( $vo  $vo  $vo) (-$vo  $vo  $vo)
+);
+
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (5 6 4) grading (1 1 1)
+    hex ( 8  0  3 11 12  4  7 15) (4 6 4) grading (0.4 1 1)
+    hex ( 1  9 10  2  5 13 14  6) (4 6 4) grading (2.5 1 1)
+    hex ( 8  9  1  0 12 13  5  4) (5 4 4) grading (1 0.4 1)
+    hex ( 3  2 10 11  7  6 14 15) (5 4 4) grading (1 2.5 1)
+    hex ( 8  9 10 11  0  1  2  3) (5 6 4) grading (1 1 0.4)
+    hex ( 4  5  6  7 12 13 14 15) (5 6 4) grading (1 1 2.5)
+);
+
+edges
+(
+    project  8  9 (ball)
+    project 11 10 (ball)
+    project 14 15 (ball)
+    project 12 13 (ball)
+    project  8 11 (ball)
+    project 10  9 (ball)
+    project 13 14 (ball)
+    project 12 15 (ball)
+    project  8 12 (ball)
+    project  9 13 (ball)
+    project 14 10 (ball)
+    project 11 15 (ball)
+    arc 0 1 origin 1.2 (0 0 0)
+    arc 2 3 origin 1.2 (0 0 0)
+    arc 6 7 origin 1.2 (0 0 0)
+    arc 4 5 origin 1.2 (0 0 0)
+);
+
+faces
+(
+    project (1 0) ball
+    project (2 1) ball
+    project (9 13 12 8) ball
+    project (3 2) ball
+    project (11 10 9 8) ball
+    project (6 5) ball
+);
+
+boundary
+(
+    walls
+    {
+        type wall;
+        faces ( (1 0) (2 1) (3 2) (4 3) (5 4) (6 5) );
+    }
+);
+"""
+
+CYLINDER = HEADER % "blockMeshDict" + """geometry
+{
+    cyl
+    {
+        type   cylinder;
+        point1 (0 0 -1);
+        point2 (0 0 2);
+        radius 1;
+    }
+}
+
+c45  #eval{ sqrt(0.5) };
+
+vertices
+(
+    (0.4 0 0) (1 0 0) ($c45 $c45 0) (0.3 0.3 0)
+    (0.4 0 0.5) (1 0 0.5) ($c45 $c45 0.5) (0.3 0.3 0.5)
+);
+
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (6 7 3) grading (0.5 1 1)
+);
+
+edges
+(
+    project 1 2 (cyl)
+    project 6 5 (cyl)
+);
+
+faces
+(
+    project (1 2 6 5) cyl
+);
+
+boundary
+(
+    outer
+    {
+        type wall;
+        faces ( (1 2 6 5) );
+    }
+);
+"""
+
 CASES = {
     "arcs": (CONTROL, ARCS),
     "wedge": (CONTROL.replace("binary;", "ascii;"), WEDGE),
     "transform": (CONTROL, TRANSFORM),
+    "project": (CONTROL, PROJECT),
+    "cylinder": (CONTROL, CYLINDER),
 }
 
 

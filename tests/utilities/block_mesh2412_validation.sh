@@ -12,7 +12,9 @@
 # wedge whose points v2412 writes with at least 10 digits from #eval
 # values expanded at 16; and a "transform" case (prescale, an axisAngle
 # transform with an origin, scale, #eval cell counts and (block face)
-# patch faces).
+# patch faces); "project" (a cube in a sphere: projected edges, some
+# reversed and graded, and faces projected by (block face) and by vertices)
+# and "cylinder" (a face and edges projected onto a cylinder).
 #
 # Every polyMesh file from its FoamFile line on must be identical (binary
 # points to the bit), and so must the log from "Create time" on (v2412's
@@ -34,7 +36,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/blockMesh2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="arcs wedge transform"
+CASES="arcs wedge transform project cylinder"
 FILES="points faces owner neighbour boundary"
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_block_mesh2412_cases.py" "$WORK/cases"
