@@ -11,6 +11,9 @@
 # the cells only, with the previous step's K as its old level (v1912
 # rebuilds K at every use). twoPhaseEulerFoam: the second phase's internal
 # energy carries p ddt(alpha2) (v1912: p ddt(alpha1) in both phases).
+# multiphaseEulerFoam: the phase pairs follow v2412's pair hash, which sets
+# which drag coefficient the pressure equation pairs with which phase pair
+# (damBreak4phase, 2 steps: every phase velocity and p_rgh, at TOL).
 #
 # The cases are the reactingTwoPhaseEulerFoam laminar bubbleColumn tutorial
 # and the twoPhaseEulerFoam laminar bubbleColumnIATE tutorial, 2 steps
@@ -53,10 +56,13 @@ for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/sh
 done
 [ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
 
+CASES="bubbleColumn bubbleColumnIATE damBreak4phase"
 declare -A SRC=([bubbleColumn]=multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumn
-                [bubbleColumnIATE]=multiphase/twoPhaseEulerFoam/laminar/bubbleColumnIATE)
-declare -A STEPS=([bubbleColumn]=2 [bubbleColumnIATE]=2)
-declare -A CMP=([bubbleColumn]="alpha.air p_rgh" [bubbleColumnIATE]="alpha.air p_rgh T.water")
+                [bubbleColumnIATE]=multiphase/twoPhaseEulerFoam/laminar/bubbleColumnIATE
+                [damBreak4phase]=multiphase/multiphaseEulerFoam/damBreak4phase)
+declare -A STEPS=([bubbleColumn]=2 [bubbleColumnIATE]=2 [damBreak4phase]=2)
+declare -A CMP=([bubbleColumn]="alpha.air p_rgh" [bubbleColumnIATE]="alpha.air p_rgh T.water"
+                [damBreak4phase]="U.air U.water U.oil U.mercury p_rgh")
 
 # makeCase <name> <dir> <release>: copies the tutorial, sets the banner, the
 # run length, ascii output and converged solvers, and meshes it with the
@@ -67,6 +73,10 @@ makeCase() {
     cp -r "$TUT/${SRC[$name]}" "$c"
     chmod -R u+w "$c"
     rm -rf "$c"/log.* "$c/constant/polyMesh"
+    [ -d "$c/0" ] || cp -r "$c/0.orig" "$c/0"
+    # v2412 names the multiphaseEulerFoam contact-angle condition
+    # multiphaseEuler::alphaContactAngle (VelaCFD reads either name).
+    sed -i 's/type\( *\)alphaContactAngle;/type\1multiphaseEuler::alphaContactAngle;/' "$c"/0/alpha.*
     python3 - "$c" "$name" "$3" "${STEPS[$name]}" <<'PY'
 import re, sys
 c, name, release, steps = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
@@ -109,7 +119,7 @@ endTime() {  # <case dir>: the last time directory
 
 if [ -n "$MAKE_REFERENCE" ]; then
     rm -rf "${REF:?}"
-    for n in bubbleColumn bubbleColumnIATE; do
+    for n in $CASES; do
         c="$WORK/$n.of"
         makeCase "$n" "$c" v2412
         app=$(sed -n 's/^ *application *\([A-Za-z0-9_]*\);.*/\1/p' "$c/system/controlDict")
@@ -123,7 +133,7 @@ if [ -n "$MAKE_REFERENCE" ]; then
 fi
 
 fail=0
-for n in bubbleColumn bubbleColumnIATE; do
+for n in $CASES; do
     ref="$WORK/$n.ref"
     rm -rf "${ref:?}"
     mkdir -p "$ref"
@@ -146,4 +156,4 @@ for n in bubbleColumn bubbleColumnIATE; do
     done
 done
 
-[ $fail -eq 0 ] && echo "v2412 reactingEulerFoam and twoPhaseEulerFoam forms: match OpenFOAM v2412" || { echo "v2412 reactingEulerFoam and twoPhaseEulerFoam forms: FAILED"; exit 1; }
+[ $fail -eq 0 ] && echo "v2412 reactingEulerFoam, twoPhaseEulerFoam and multiphaseEulerFoam forms: match OpenFOAM v2412" || { echo "v2412 reactingEulerFoam, twoPhaseEulerFoam and multiphaseEulerFoam forms: FAILED"; exit 1; }

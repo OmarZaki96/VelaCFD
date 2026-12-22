@@ -51,7 +51,10 @@ the current points, then moves the mesh, the motion's initial points
 (`points0`, written with the mesh) mapped through each refinement, a new
 point's from its master point's plus its offset scaled by the
 bounding-box spans (serial runs started at time 0; v1912 ignores the
-dictionary); and the
+dictionary); multiphaseEulerFoam's phase-pair hash (`h(greater name,
+seed h(lesser name))`, v1912 `h(a) + h(b)`), which sets the order its
+drag models and their coefficients are visited in, and so which
+coefficient goes with which phase pair in the pressure equation; and the
 wall-distance and wall-function details listed with the adjoint and
 interIsoFoam sections below.
 
