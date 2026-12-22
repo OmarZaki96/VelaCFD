@@ -181,7 +181,11 @@ bool oldLevelInterpolated(const std::string& name) {
 
 }  // namespace
 
-bool detail::oversetOldLevelInterpolated(const std::string& name) { return oldLevelInterpolated(name); }
+// v2412 interpolates the registered fields in name order (csorted), so a
+// field always comes before its old level and the old level is interpolated.
+bool detail::oversetOldLevelInterpolated(const std::string& name) {
+    return io::v2412Dialect() || oldLevelInterpolated(name);
+}
 
 OverBuoyantPimpleSolver::OverBuoyantPimpleSolver(const std::string& caseDir, std::ostream& log)
     : BuoyantPimpleSolver(caseDir, log, "", allowOverset(true), true) {

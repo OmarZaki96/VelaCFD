@@ -701,6 +701,7 @@ public:
     void Cp(Array<scalar>& cells, Array<scalar>& boundary) const;
     // heRhoThermo's density (null for hePsiThermo).
     const fv::volScalarField* rhoField() const { return rho_.get(); }
+    fv::volScalarField* rhoField() { return rho_.get(); }
 
     // Thermodynamic density: psi*p (hePsiThermo) or the stored rho
     // (heRhoThermo), cells and boundary faces, written into `rho`.
