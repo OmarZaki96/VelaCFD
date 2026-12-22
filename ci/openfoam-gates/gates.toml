@@ -933,6 +933,13 @@ script = "tests/solvers/mapped_inlet_validation.sh"
 estimate = 60
 
 [[gate]]
+name = "turbulentFlatPlate"
+title = "simpleFoam turbulentFlatPlate (kOmegaSST, kEpsilon, yPlus, wallShearStress) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/turbulent_flat_plate_validation.sh"
+estimate = 20
+
+[[gate]]
 name = "bump2D"
 title = "simpleFoam bump2D (kEpsilonPhitF, epsilonWallFunction lowReCorrection, pressure coefficient) against OpenFOAM"
 shard = "solvers-2"
