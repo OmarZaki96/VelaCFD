@@ -1084,9 +1084,10 @@ void AdjointOptimisationSolver::readOptimisationLoop() {
     // <time>/uniform/updateMethodDict.
     const std::string umd = case_.dataDir() + "/" + startTimeName_ + "/uniform/updateMethodDict";
     if (io::fileExists(umd)) {
-        if (!v2412Layout_)
-            io::refuse("updateMethodDict",
-                       "restarting a shape optimisation (" + startTimeName_ + "/uniform/updateMethodDict)");
+        if (!v2412Layout_ && updateMethod_ != "steepestDescent" && updateMethod_ != "conjugateGradient" &&
+            updateMethod_ != "BFGS" && updateMethod_ != "DBFGS" && updateMethod_ != "SR1")
+            io::refuse("updateMethodDict", "restarting a shape optimisation with " + updateMethod_ + " (" +
+                                               startTimeName_ + "/uniform/updateMethodDict)");
         if (updateMethod_ == "LBFGS" || !lineSearchType_.empty())
             io::refuse("updateMethodDict", "restarting a shape optimisation with " +
                                                (lineSearchType_.empty() ? updateMethod_ : "a line search"));
@@ -1213,7 +1214,7 @@ void AdjointOptimisationSolver::readBezier() {
 // (volumetricBSplinesMotionSolverCoeffs), built once.
 void AdjointOptimisationSolver::readVolBSplines() {
     if (!boxes_.empty()) return;
-    if (v2412Layout_) applyRestartPoints();
+    applyRestartPoints();  // (both: the mesh of the start time)
     const io::Dictionary dm = io::readDictionary(case_.dir() + "/constant/dynamicMeshDict");
     const io::Dictionary& coeffs = dm.subDict("volumetricBSplinesMotionSolverCoeffs");
     const auto numf = [this](double x) { return num(x); };
@@ -1490,10 +1491,11 @@ std::vector<Tensor> AdjointOptimisationSolver::patchGradUa(label patchi) const {
     const fv::FvContext& ctx = *ctx_;
     const FvMeshView m = ctx.view().m;
     const auto& pt = ctx.patches()[patchi];
-    // interpolate(Ua) with the interpolation scheme (linear).
-    const fv::SurfaceField<Vec3> Uaf = fv::fvc::interpolate(*Uap_);
+    // interpolate(Ua) with the interpolation scheme (linear), on the faces
+    // of the patch's cells only. No ghost exchange here: the patch is
+    // evaluated on the processors that hold its faces, and the callers
+    // (Ua/pa correctBoundaryConditions) have the ghosts filled.
     mem::synchronize();
-    const Vec3* uf = Uaf.values().data();
     const Vec3* ub = Uap_->boundary().data();
     const Vec3* ui = Uap_->internal().data();
     std::vector<Tensor> g(pt.size);
@@ -1504,7 +1506,8 @@ std::vector<Tensor> AdjointOptimisationSolver::patchGradUa(label patchi) const {
         for (label k = m.cellFaceOffsets[c]; k < m.cellFaceOffsets[c + 1]; ++k) {
             const label f = m.cellFaces[k];
             if (f < m.nInternalFaces) {
-                const Tensor flux = outer(m.Sf[f], uf[f]);
+                const Vec3 uf = m.weights[f] * (ui[m.owner[f]] - ui[m.neighbour[f]]) + ui[m.neighbour[f]];
+                const Tensor flux = outer(m.Sf[f], uf);
                 if (m.owner[f] == c)
                     r += flux;
                 else
@@ -2336,6 +2339,21 @@ fv::fvVectorMatrix AdjointOptimisationSolver::adjointMomentum() {
     return M;
 }
 
+// FvMesh::movePoints + FvContext::meshMoved; decomposed runs pass the
+// processor couplings of the moved mesh.
+void AdjointOptimisationSolver::moveDecomposable(const PolyMesh& pm, const std::vector<Vec3>& oldPoints) {
+    if (decomposedCouplings_) {
+        std::shared_ptr<const parallel::AmiHalo> amiHalo;
+        label haloOffset = 0;
+        const Couplings cp = decomposedCouplings_(pm, &amiHalo, &haloOffset);
+        mesh_->movePoints(pm, oldPoints, true, &cp);
+        ctx_->meshMoved(amiHalo);
+    } else {
+        mesh_->movePoints(pm, oldPoints);
+        ctx_->meshMoved();
+    }
+}
+
 void AdjointOptimisationSolver::adjointIterate() {
     clearSolverRecords();
     paPrevIter_ = pa_->internal().clone();
@@ -3019,10 +3037,13 @@ void AdjointOptimisationSolver::applyRestartPoints() {
     if (pts.size() != pm.points.size())
         throw std::runtime_error(f + ": " + std::to_string(pts.size()) + " points, the mesh has " +
                                  std::to_string(pm.points.size()));
+    // (the solver read a static mesh's points from the start time already)
+    if (std::equal(pts.begin(), pts.end(), pm.points.begin(),
+                   [](const Vec3& a, const Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }))
+        return;
     const std::vector<Vec3> oldPoints = pm.points;
     pm.points = std::move(pts);
-    mesh_->movePoints(pm, oldPoints);
-    ctx_->meshMoved();
+    moveDecomposable(pm, oldPoints);
     if (turbulence_) turbulence_->meshMoved();
     for (label k = 0; k < static_cast<label>(primalStates_.size()); ++k)
         if (k != activePrimal_ && primalStates_[k].turbulence) primalStates_[k].turbulence->meshMoved();
@@ -3034,6 +3055,10 @@ void AdjointOptimisationSolver::applyRestartPoints() {
 // adjoint solver's sensitivities (<time>/uniform/solvers), which the
 // restart's first cycle uses to update the design.
 void AdjointOptimisationSolver::readRestartState() {
+    if (!v2412Layout_) {
+        readRestartStateV1912();
+        return;
+    }
     const std::string base = case_.dataDir() + "/" + startTimeName_ + "/uniform";
     const io::Dictionary um = io::readDictionary(base + "/updateMethodDict");
     label nCPs = 0;
@@ -3113,6 +3138,105 @@ void AdjointOptimisationSolver::readRestartState() {
     aggregateSensitivities();
 }
 
+// A v1912 restart (continuation): the update method reads its state from
+// <time>/uniform/updateMethodDict (updateMethod's eta, then the method's
+// readFromDict; the correction itself starts from zero), and the first
+// cycle's update takes the objectives and sensitivities of the fields read
+// (adjointSolver::getObjectiveSensitivities computes them on demand: no
+// adjoint solve).
+void AdjointOptimisationSolver::readRestartStateV1912() {
+    const std::string f = case_.dataDir() + "/" + startTimeName_ + "/uniform/updateMethodDict";
+    const io::Dictionary um = io::readDictionary(f);
+    label nCPs = 0;
+    for (const auto& box : boxes_) nCPs += box.nCPs();
+    const std::size_t nVars = static_cast<std::size_t>(3 * nCPs);
+    // (every design variable unless the method lists the active ones, as
+    // the first cycle's allocation would)
+    if (updateMethod_ != "steepestDescent" && activeDesignVars_.empty())
+        for (std::size_t i = 0; i < nVars; ++i) activeDesignVars_.push_back(static_cast<label>(i));
+    const std::size_t na = activeDesignVars_.size();
+    // The numbers of an entry ("n ( a b ... )", "n n ( ( ... ) ... )"),
+    // sizes included.
+    const auto numbers = [&](const std::string& key) {
+        if (!um.findEntry(key)) throw std::runtime_error(f + ": no " + key);
+        std::vector<double> nums;
+        bool negate = false;
+        for (const io::Token& tk : um.lookupStream(key)) {
+            if (tk.type == io::Token::Type::Punctuation && tk.punct == '-') {
+                negate = true;
+                continue;
+            }
+            if (tk.type == io::Token::Type::Compound && tk.compound && !tk.compound->isLabel) {
+                nums.insert(nums.end(), tk.compound->data.begin(), tk.compound->data.end());
+            } else if (tk.type == io::Token::Type::Label || tk.type == io::Token::Type::Scalar) {
+                const double v =
+                    tk.type == io::Token::Type::Label ? static_cast<double>(tk.labelValue) : tk.scalarValue;
+                nums.push_back(negate ? -v : v);
+            }
+            negate = false;
+        }
+        return nums;
+    };
+    const auto list = [&](const std::string& key, std::size_t n) {
+        const std::vector<double> v = numbers(key);
+        if (v.size() != n + 1 || static_cast<std::size_t>(v[0]) != n)
+            throw std::runtime_error(f + ": " + key + " is not a list of " + std::to_string(n) + " values");
+        return std::vector<scalar>(v.begin() + 1, v.end());
+    };
+    if (!etaSet_ && um.findEntry("eta")) {
+        eta_ = um.get<scalar>("eta");
+        etaSet_ = true;
+    }
+    if (updateMethod_ == "steepestDescent") {
+        // (no state of its own)
+    } else if (updateMethod_ == "conjugateGradient") {
+        dxOld_ = list("dxOld", na);
+        sOld_ = list("sOld", na);
+        bfgsCounter_ = um.get<label>("counter");
+        eta_ = um.get<scalar>("eta");
+        etaSet_ = true;
+    } else {
+        // BFGS/SR1: HessianInvOld; DBFGS: HessianOld (the Hessian itself).
+        const std::string hk = updateMethod_ == "DBFGS" ? "HessianOld" : "HessianInvOld";
+        const std::vector<double> nums = numbers(hk);
+        if (nums.size() != 2 + na * na || static_cast<std::size_t>(nums[0]) != na ||
+            static_cast<std::size_t>(nums[1]) != na)
+            throw std::runtime_error(f + ": " + hk + " is not a " + std::to_string(na) + " x " + std::to_string(na) +
+                                     " matrix");
+        const std::vector<scalar> h(nums.begin() + 2, nums.end());
+        hessianInvOld_ = h;
+        hessianInv_ = h;
+        derivativesOld_ = list("derivativesOld", nVars);
+        correctionOld_ = list("correctionOld", nVars);
+        bfgsCounter_ = um.get<label>("counter");
+        eta_ = um.get<scalar>("eta");
+        etaSet_ = true;
+    }
+    restartSensitivitiesPending_ = true;
+}
+
+// The restart's first update asks the adjoint solvers for their
+// sensitivities: they compute them from the fields read (in the first
+// cycle's time, which names the derivative files they write).
+void AdjointOptimisationSolver::restartSensitivitiesV1912() {
+    restartSensitivitiesPending_ = false;
+    const label active = activeAdjoint_;
+    for (label k = 0; k < nAdjointSolvers(); ++k) {
+        activateAdjoint(k);
+        meanObjectives();
+        if (isNullAdjoint_) continue;
+        // (the adjoint turbulence model's primal-based fields, which its
+        // construction computes from the fields read)
+        if (sa_) {
+            sa_->primalChanged = true;
+            saUpdatePrimalRelatedFields();
+        }
+        computeSensitivities();
+    }
+    activateAdjoint(active);
+    aggregateSensitivities();
+}
+
 int AdjointOptimisationSolver::runOptimisation() {
     log_ << "\nStarting time loop\n\n" << std::flush;
     objectiveDir_ = case_.dir() + "/optimisation/objective/" + startTimeName_;
@@ -3136,6 +3260,7 @@ int AdjointOptimisationSolver::runOptimisation() {
         // With a line search, the update solves the primal equations of
         // every trial step itself (steadyOptimisation::lineSearchUpdate).
         const bool update = time_->timeIndex() != 1;
+        if (update && restartSensitivitiesPending_) restartSensitivitiesV1912();
         if (update) updateDesign();
         if (!update || lineSearchType_.empty())
             for (label pi = 0; pi < nPrimalSolvers(); ++pi) {
@@ -3620,8 +3745,7 @@ void AdjointOptimisationSolver::moveMesh(const std::vector<Vec3>& cpMovement) {
     for (std::size_t i = 0; i < newPoints.size(); ++i) maxMove = std::max(maxMove, mag(newPoints[i] - oldPoints[i]));
     log_ << "Max mesh movement magnitude " << num(parallel::max(maxMove)) << "\n";
     pm.points = std::move(newPoints);
-    mesh_->movePoints(pm, oldPoints);
-    ctx_->meshMoved();
+    moveDecomposable(pm, oldPoints);
     if (turbulence_) turbulence_->meshMoved();
     for (label k = 0; k < static_cast<label>(primalStates_.size()); ++k)
         if (k != activePrimal_ && primalStates_[k].turbulence) primalStates_[k].turbulence->meshMoved();
@@ -3734,8 +3858,8 @@ void AdjointOptimisationSolver::computeEta(std::vector<scalar>& direction) {
             for (label pi : optPatches_)
                 for (label i = 0; i < patches[pi].size; ++i) {
                     const label f = patches[pi].start + i;
-                    const label* fv = polyMesh_->face(f);
-                    for (label k = 0; k < polyMesh_->faceSize(f); ++k) {
+                    const label* fv = polyMesh_->face(polyFaceOf(f));
+                    for (label k = 0; k < polyMesh_->faceSize(polyFaceOf(f)); ++k) {
                         const label p = fv[k];
                         if (!box.parameterised(p)) continue;
                         maxDisp = std::max(maxDisp, mag(moved.coordinates(u[p]) - polyMesh_->points[p]));
@@ -3776,16 +3900,45 @@ void AdjointOptimisationSolver::writeUpdate(const std::vector<scalar>& direction
     } else if (updateMethod_ != "steepestDescent") {
         correctionOld_ = direction;
     }
+    if (!v2412Layout_) {
+        // v1912 <time>/uniform/updateMethodDict, on every processor: the
+        // method's own entries (its write()), then eta (when set) and the
+        // correction (updateMethod::write). The entries are dictionary
+        // tokens: one line each, negative zeros written as 0.
+        const std::string tn = time_->timeName();
+        const io::WriteOptions o = case_.control().writeOptions();
+        const auto token = [this](scalar c) { return c == 0 ? std::string("0") : num(c); };
+        const auto key = [](const std::string& k) { return k + std::string(k.size() < 16 ? 16 - k.size() : 1, ' '); };
+        const auto list = [&](const std::vector<scalar>& v) {
+            std::string r = std::to_string(v.size()) + " (";
+            for (scalar c : v) r += " " + token(c);
+            return r + " )";
+        };
+        std::string out = io::fileHeader("dictionary", tn + "/uniform", "updateMethodDict", o);
+        const std::size_t na = activeDesignVars_.size();
+        if (updateMethod_ == "BFGS" || updateMethod_ == "SR1" || updateMethod_ == "DBFGS") {
+            out += key(updateMethod_ == "DBFGS" ? "HessianOld" : "HessianInvOld") + std::to_string(na) + " " +
+                   std::to_string(na) + " (";
+            for (std::size_t r = 0; r < na; ++r) {
+                out += " (";
+                for (std::size_t c = 0; c < na; ++c)
+                    out += " " + token(hessianInvOld_.size() == na * na ? hessianInvOld_[r * na + c] : scalar(r == c));
+                out += " )";
+            }
+            out += " );\n\n" + key("derivativesOld") + list(derivativesOld_) + ";\n\n" + key("correctionOld") +
+                   list(correctionOld_) + ";\n\n" + key("counter") + std::to_string(bfgsCounter_) + ";\n\n";
+        } else if (updateMethod_ == "conjugateGradient") {
+            out += key("dxOld") + list(dxOld_) + ";\n\n" + key("sOld") + list(sOld_) + ";\n\n" + key("counter") +
+                   std::to_string(bfgsCounter_) + ";\n\n" + key("nDVs") + std::to_string(correction_.size()) + ";\n\n";
+        }
+        if (etaSet_) out += key("eta") + token(eta_) + ";\n\n";
+        out += key("correction") + list(correction_) + ";\n\n\n" + io::fileFooter();
+        std::filesystem::create_directories(case_.dataDir() + "/" + tn + "/uniform");
+        io::writeFileContents(case_.dataDir() + "/" + tn + "/uniform/updateMethodDict", out, o.compress);
+    }
     if (parallel::master() && !v2412Layout_) {
         const std::string tn = time_->timeName();
         const io::WriteOptions o = case_.control().writeOptions();
-        std::string out = io::fileHeader("dictionary", tn + "/uniform", "updateMethodDict", o);
-        out += "eta             " + num(eta_) + ";\n\ncorrection      " + std::to_string(correction_.size()) + " (";
-        // (the dictionary writes negative zeros as 0, unlike the correction files)
-        for (scalar c : correction_) out += " " + (c == 0 ? std::string("0") : num(c));
-        out += " );\n\n\n" + io::fileFooter();
-        std::filesystem::create_directories(case_.dir() + "/" + tn + "/uniform");
-        io::writeFileContents(case_.dataDir() + "/" + tn + "/uniform/updateMethodDict", out, o.compress);
         if (cumulativeCorrection_.empty()) cumulativeCorrection_.assign(correction_.size(), 0);
         std::string cf, ccf;
         for (std::size_t i = 0; i < correction_.size(); ++i) {
@@ -3904,7 +4057,7 @@ void AdjointOptimisationSolver::lineSearchUpdate(std::vector<scalar>& direction)
                 std::string out = io::fileHeader("dictionary", tn + "/uniform", "lineSearch", o);
                 out += "prevMeritDeriv  " + num(prevMeritDeriv_) + ";\n\niter            " +
                        std::to_string(lineSearchIter_) + ";\n\n\n" + io::fileFooter();
-                std::filesystem::create_directories(case_.dir() + "/" + tn + "/uniform");
+                std::filesystem::create_directories(case_.dataDir() + "/" + tn + "/uniform");
                 io::writeFileContents(case_.dataDir() + "/" + tn + "/uniform/lineSearch", out, false);
             }
             break;
@@ -3915,8 +4068,7 @@ void AdjointOptimisationSolver::lineSearchUpdate(std::vector<scalar>& direction)
             PolyMesh& pm = const_cast<PolyMesh&>(*polyMesh_);
             const std::vector<Vec3> movedPoints = pm.points;
             pm.points = pointsInit;
-            mesh_->movePoints(pm, movedPoints);
-            ctx_->meshMoved();
+            moveDecomposable(pm, movedPoints);
             if (turbulence_) turbulence_->meshMoved();
         }
         for (std::size_t b = 0; b < boxes_.size(); ++b) boxes_[b].setControlPoints(cpsInit[b]);
@@ -4253,8 +4405,8 @@ void AdjointOptimisationSolver::computeSensitivities() {
                     Vec3 mult{};
                     for (const Objective& o : objectives_)
                         if (!o.dSdbMult.empty()) mult += o.weight * o.dSdbMult[b];
-                    const label* fv = pm.face(f);
-                    const label n = pm.faceSize(f);
+                    const label* fv = pm.face(polyFaceOf(f));
+                    const label n = pm.faceSize(polyFaceOf(f));
                     std::vector<Vec3> fp(n);
                     for (label k = 0; k < n; ++k) fp[k] = pm.points[fv[k]];
                     for (label k = 0; k < n; ++k) {
@@ -4277,8 +4429,8 @@ void AdjointOptimisationSolver::computeSensitivities() {
             for (label pi : sp.patches)
                 for (label i = 0; i < patches[pi].size; ++i) {
                     const label f = patches[pi].start + i;
-                    const label* fv = pm.face(f);
-                    const label n = pm.faceSize(f);
+                    const label* fv = pm.face(polyFaceOf(f));
+                    const label n = pm.faceSize(polyFaceOf(f));
                     Vec3 avg{};
                     for (label k = 0; k < n; ++k) avg += global[fv[k]];
                     avg /= scalar(n);
@@ -4355,8 +4507,8 @@ void AdjointOptimisationSolver::computeSensitivities() {
                 for (label pi : sensPatches)
                     for (label i = 0; i < patches[pi].size; ++i) {
                         const label f = patches[pi].start + i, b = f - nIF;
-                        const label* fv = pmesh.face(f);
-                        const label n = pmesh.faceSize(f);
+                        const label* fv = pmesh.face(polyFaceOf(f));
+                        const label n = pmesh.faceSize(polyFaceOf(f));
                         std::vector<Vec3> pts(n);
                         std::vector<Tensor> pd(n, Tensor{});
                         bool any = false;
@@ -4444,8 +4596,8 @@ void AdjointOptimisationSolver::computeSensitivities() {
                     if (!activePatch(pi)) continue;
                     for (label i = 0; i < patches[pi].size; ++i) {
                         const label f = patches[pi].start + i;
-                        const label* fv = pmesh.face(f);
-                        const label n = pmesh.faceSize(f);
+                        const label* fv = pmesh.face(polyFaceOf(f));
+                        const label n = pmesh.faceSize(polyFaceOf(f));
                         scalar v = 0;
                         for (label k = 0; k < n; ++k) v += pb[fv[k]];
                         s.boundary().data()[f - nIF] = v / scalar(n);
@@ -4584,8 +4736,8 @@ void AdjointOptimisationSolver::computeSensitivities() {
     // control points comes from the dxidXj_<i> point fields; the design
     // variables are cp + dir*nBezier.
     const auto bezierFaceDerivatives = [&](label f, const auto& pointDeriv, Tensor& dCf, Tensor& dSf, Tensor& dnf) {
-        const label* fv = pmesh.face(f);
-        const label n = pmesh.faceSize(f);
+        const label* fv = pmesh.face(polyFaceOf(f));
+        const label n = pmesh.faceSize(polyFaceOf(f));
         std::vector<Vec3> pts(n);
         std::vector<Tensor> pd(n);
         for (label k = 0; k < n; ++k) {
@@ -4615,8 +4767,8 @@ void AdjointOptimisationSolver::computeSensitivities() {
         // at the face's points (Bezier::dxdbFace / dndbBasedSensitivities).
         const auto dirFaceDerivs = [&](label cp, label dir, label f, Vec3& dCf, Vec3& dSf, Vec3& dnf) {
             const std::vector<Tensor>& T = dxidXj_[cp];
-            const label* fv = pmesh.face(f);
-            const label n = pmesh.faceSize(f);
+            const label* fv = pmesh.face(polyFaceOf(f));
+            const label n = pmesh.faceSize(polyFaceOf(f));
             std::vector<Vec3> pts(n), pd(n);
             for (label k = 0; k < n; ++k) {
                 pts[k] = pmesh.points[fv[k]];
@@ -4710,8 +4862,8 @@ void AdjointOptimisationSolver::computeSensitivities() {
                 // overloads of Bezier::dxdbFace and dndbBasedSensitivities).
                 const std::vector<Tensor>& T = dxidXj_[cp];
                 const auto faceDerivs = [&](label f, Vec3& dCf, Vec3& dSf, Vec3& dnf) {
-                    const label* fv = pmesh.face(f);
-                    const label n = pmesh.faceSize(f);
+                    const label* fv = pmesh.face(polyFaceOf(f));
+                    const label n = pmesh.faceSize(polyFaceOf(f));
                     std::vector<Vec3> pts(n), pd(n);
                     for (label k = 0; k < n; ++k) {
                         pts[k] = pmesh.points[fv[k]];
@@ -4880,8 +5032,8 @@ void AdjointOptimisationSolver::computeSensitivities() {
                 std::vector<label> pts;
                 for (label i = 0; i < patches[pi].size; ++i) {
                     const label f = patches[pi].start + i;
-                    const label* fv = pm.face(f);
-                    for (label k = 0; k < pm.faceSize(f); ++k) {
+                    const label* fv = pm.face(polyFaceOf(f));
+                    for (label k = 0; k < pm.faceSize(polyFaceOf(f)); ++k) {
                         if (!symm[fv[k]]) pts.push_back(fv[k]);
                         symm[fv[k]] = 1;
                         acc[fv[k]] += unitNormal(m, f);
@@ -4905,8 +5057,8 @@ void AdjointOptimisationSolver::computeSensitivities() {
                         if (!o.dxdbDirectMult.empty()) fs += o.weight * o.dxdbDirectMult[b] * m.magSf[f];
                         if (!o.dSdbMult.empty()) dS += o.weight * o.dSdbMult[b];
                     }
-                    const label* fv = pm.face(f);
-                    const label n = pm.faceSize(f);
+                    const label* fv = pm.face(polyFaceOf(f));
+                    const label n = pm.faceSize(polyFaceOf(f));
                     std::vector<Vec3> pts(n);
                     for (label k = 0; k < n; ++k) pts[k] = pm.points[fv[k]];
                     const Vec3 nf = unitNormal(m, f);
@@ -4929,8 +5081,8 @@ void AdjointOptimisationSolver::computeSensitivities() {
             for (label pi : sp.patches)
                 for (label i = 0; i < patches[pi].size; ++i) {
                     const label f = patches[pi].start + i;
-                    const label* fv = pm.face(f);
-                    for (label k = 0; k < pm.faceSize(f); ++k) onPatch[fv[k]] = 1;
+                    const label* fv = pm.face(polyFaceOf(f));
+                    for (label k = 0; k < pm.faceSize(polyFaceOf(f)); ++k) onPatch[fv[k]] = 1;
                 }
             pointSensNormal_.assign(np, 0);
             if (writeAllSurfaceFiles_) {
@@ -4961,8 +5113,8 @@ void AdjointOptimisationSolver::computeSensitivities() {
                 for (label pi : ids) {
                     for (label i = 0; i < patches[pi].size; ++i) {
                         const label f = patches[pi].start + i;
-                        const label* fv = pm.face(f);
-                        for (label k = 0; k < pm.faceSize(f); ++k) {
+                        const label* fv = pm.face(polyFaceOf(f));
+                        for (label k = 0; k < pm.faceSize(polyFaceOf(f)); ++k) {
                             if (seen[fv[k]] == pi) continue;
                             seen[fv[k]] = pi;
                             Vec3 sv = pointSens[fv[k]];
@@ -5001,8 +5153,8 @@ void AdjointOptimisationSolver::computeSensitivities() {
             for (label pi : sp.patches) {
                 for (label i = 0; i < patches[pi].size; ++i) {
                     const label f = patches[pi].start + i, b = f - nIF;
-                    const label* fv = pm.face(f);
-                    const label n = pm.faceSize(f);
+                    const label* fv = pm.face(polyFaceOf(f));
+                    const label n = pm.faceSize(polyFaceOf(f));
                     std::vector<Vec3> pts(n);
                     for (label k = 0; k < n; ++k) pts[k] = pm.points[fv[k]];
                     const Vec3 nf = unitNormal(m, f);
@@ -5260,7 +5412,9 @@ const fv::volScalarField* AdjointOptimisationSolver::findExtraScalarField(const 
 }
 
 void AdjointOptimisationSolver::writeExtraFiles(const std::string& timeDir) const {
-    if (!parallel::master() || (pointSensNormal_.empty() && boxes_.empty() && dxidXj_.empty())) return;
+    // Point fields of the processor's own mesh: every processor writes its
+    // own in a decomposed run.
+    if (pointSensNormal_.empty() && boxes_.empty() && dxidXj_.empty()) return;
     const io::WriteOptions o = case_.control().writeOptions();
     // sensitivitySurfacePoints writes point fields with the values in the
     // internal field and calculated (empty) boundaries.
@@ -5273,7 +5427,7 @@ void AdjointOptimisationSolver::writeExtraFiles(const std::string& timeDir) cons
         out += ";\n\nboundaryField\n{\n";
         for (const auto& p : ctx_->patches()) {
             out += "    " + p.name + "\n    {\n        type            " +
-                   std::string(p.type == "empty" ? "empty" : "calculated") + ";\n    }\n";
+                   std::string(p.type == "empty" || p.type == "processor" ? p.type : "calculated") + ";\n    }\n";
         }
         out += "}\n\n\n" + io::fileFooter();
         io::writeFileContents(timeDir + "/" + name, out, o.compress);

@@ -1011,7 +1011,7 @@ namespace {
 // yPhi = Sf & interpolate(ny), ny = grad(y)/|grad(y)| (-nf on the walls),
 // until the initial residual drops below `tolerance` (maxIter at most).
 void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary& coeffs, WallDistance& wd,
-                                    bool withNormals) {
+                                    bool withNormals, bool fromWave) {
     constexpr scalar small = 1e-15;  // OpenFOAM SMALL
     const scalar epsilon = coeffs.getOrDefault<scalar>("epsilon", 0.1);
     const scalar tolerance = coeffs.getOrDefault<scalar>("tolerance", 1e-3);
@@ -1046,6 +1046,33 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
         }
     }
     y.updateGhosts();
+    // v1912 decomposed runs: meshWave leaves the processor patches of y
+    // holding the wave's face distances (v2412 corrects the boundary
+    // conditions), and OpenFOAM's processor patch values stand in for the
+    // neighbour cells, so the first pass's explicit terms (grad(y), the
+    // laplacian's correction) see them until the solve updates y.
+    bool pinned = false;
+    if (fromWave && !io::v2412Dialect() && ctx.nGhosts() > 0) {
+        const FvMesh& fvm = ctx.mesh();
+        const PolyMesh& pm = mc.polyMesh;
+        const label nG = ctx.nGhosts(), nPolyIF = fvm.nPolyInternalFaces();
+        const std::vector<label>& polyFace = fvm.polyFaces();
+        std::vector<scalar> ghosts = y.internal().toHost();
+        ghosts.erase(ghosts.begin(), ghosts.begin() + nc);
+        ghosts.resize(static_cast<std::size_t>(nG));
+        for (label g = 0; g < nG; ++g) {
+            const label pf = polyFace[static_cast<std::size_t>(nPolyIF + g)];
+            for (const Patch& pp : pm.patches)
+                if (pf >= pp.start && pf < pp.start + pp.size) {
+                    if (pp.type == "processor")
+                        ghosts[static_cast<std::size_t>(g)] = wd.boundary[pf - pm.nInternalFaces()];
+                    break;
+                }
+        }
+        ctx.pinGhosts(y.internal().data(), 0, ghosts);
+        y.updateGhosts();
+        pinned = true;
+    }
 
     const io::Dictionary& fvSol = mc.services.fvSolution();
     const fv::DivScheme ds = mc.schemes.div("div(yPhi,yWall)");
@@ -1102,9 +1129,13 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
             linalg::LduMatrix& A = lap.ldu();
             auto lo = A.lower();  // the matrix becomes asymmetric (lower starts as a copy of upper)
             auto up = A.upper();
+            // Coupled faces (decomposed runs: internal faces whose neighbour
+            // is a ghost) are scaled by their own cell, as OpenFOAM scales a
+            // processor patch's coefficients by the patch-internal field.
             for (label f = 0; f < nIF; ++f) {
-                up[f] *= sc[m.owner[f]];
-                lo[f] *= sc[m.neighbour[f]];
+                const scalar so = sc[m.owner[f]];
+                up[f] *= so;
+                lo[f] *= m.neighbour[f] < nc ? sc[m.neighbour[f]] : so;
             }
             auto d = A.diag();
             for (label c = 0; c < nc; ++c) d[c] *= sc[c];
@@ -1125,6 +1156,11 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
         const auto perf = eqn.solve(mc.services.linearSolver("yWall"));
         mc.services.logSolve(perf);
         initialResidual = perf.empty() ? 0 : perf[0].initialResidual;
+        if (pinned) {
+            ctx.unpinGhosts(y.internal().data());
+            y.updateGhosts();
+            pinned = false;
+        }
     } while (initialResidual > tolerance && ++iter < maxIter);
 
     // y.max(SMALL), cells and boundary faces.
@@ -1180,7 +1216,7 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
     const MeshGeometry& geom = fvm.hostGeometry();
     if (adCoeffs && previous && !withNormals) {
         WallDistance out = *previous;
-        advectionDiffusionWallDistance(mc, *adCoeffs, out, false);
+        advectionDiffusionWallDistance(mc, *adCoeffs, out, false, false);
         return out;
     }
     const PolyMesh& pm = mc.polyMesh;
@@ -1196,7 +1232,7 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
     }
     WallDistance out = meshWaveWallDistance(pm, pg, correctWalls && nCorrectors13 < 0, &fvm.couplings(), withNormals);
     if (nCorrectors13 >= 0) foundationCorrectWallDistance(pm, pg, nCorrectors13, out);
-    if (adCoeffs) advectionDiffusionWallDistance(mc, *adCoeffs, out, withNormals);
+    if (adCoeffs) advectionDiffusionWallDistance(mc, *adCoeffs, out, withNormals, true);
     return out;
 }
 
