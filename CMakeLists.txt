@@ -122,6 +122,7 @@ set(VELA_CUDA_SOURCES
   src/core/fill.cpp
   src/core/deferred.cpp
   src/mesh/fv_mesh.cpp
+  src/mesh/device_geometry.cpp
   src/linalg/vector_ops.cpp
   src/linalg/ldu_matrix.cpp
   src/linalg/solver.cpp
@@ -483,6 +484,9 @@ function(vela_cuda_sources)
   endif()
 endfunction()
 vela_cuda_sources(${VELA_CUDA_SOURCES})
+# The moving-mesh geometry on the device must match the host's bit for bit:
+# no fused multiply-adds there.
+set_source_files_properties(src/mesh/device_geometry.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 
 add_library(vela STATIC ${VELA_HOST_SOURCES} ${VELA_CUDA_SOURCES})
 add_library(Vela::vela ALIAS vela)
