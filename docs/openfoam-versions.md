@@ -240,10 +240,14 @@ Foundation files that are read:
   `incompressibleDriftFlux`): `constant/phaseProperties` (`phases`,
   `sigma`/`sigmas`, drift-flux models) with one
   `constant/physicalProperties.<phase>` per phase, in place of
-  `transportProperties`. `div(phi,alpha) Gauss interfaceCompression
-  <scheme> <c>` runs as v1912's `<scheme>` flux plus its compression flux
-  with `cAlpha <c>` (`div(phirb,alpha) Gauss linear`), reported as an
-  approximation; a plain scheme or `noInterfaceCompression` is `cAlpha 0`.
+  `transportProperties`. In `incompressibleVoF`, `div(phi,alpha) Gauss
+  interfaceCompression <scheme> <c>` is OpenFOAM 13's scheme (the
+  `<scheme>` face value plus `c` sign(phi) a (1 - a) nHatf/|Sf|, bounded to
+  [0, 1]) with OpenFOAM 13's MULES, as compressibleVoF below
+  (`VELA_V1912_FORMS=1` keeps v1912's forms). The other VoF modules run it
+  as v1912's `<scheme>` flux plus its compression flux with `cAlpha <c>`
+  (`div(phirb,alpha) Gauss linear`), reported as an approximation; a plain
+  scheme or `noInterfaceCompression` is `cAlpha 0`.
   The alpha controls `nCorrectors`, `nSubCycles` (default 1) and `MULES {
   nIter; extremaCoeff; }` are v1912's `nAlphaCorr`, `nAlphaSubCycles`,
   `nLimiterIter` and `extremaCoeff`; MULES `tolerance` is not used (a
@@ -426,6 +430,26 @@ isothermalFluid;`, a `waveSurfacePressure` p_rgh and a
 Checked against OpenFOAM 13 with tight solvers: both tutorials (static 2 s,
 moving 3 s) 1e-12; gate foundationPotentialFreeSurface (the same geometry,
 shortened, built by blockMesh) to round-off.
+
+### Rigid bodies in incompressibleVoF (OpenFOAM 13)
+
+A floating body (`rigidBodyMotion` motion solver in
+`constant/dynamicMeshDict`) in an `incompressibleVoF` case moves its mesh
+points as OpenFOAM 13 does: with one body, a point at weight w moves by the
+septernion interpolation of the body's transformation, translation scaled
+by w and rotation `pow(q, w)` (the quaternion's angle from `acos`, whose
+round-off at small angles OpenFOAM 13's points carry); weights within
+machine epsilon of 0 or 1 stay fixed or move rigidly. The
+`rigidBodyForces` function object (`body <name>;`) writes OpenFOAM 13's
+format, and so does `forces` in Foundation cases:
+`postProcessing/<name>/<startTime>/<type>.dat` with the
+`# Time ... forces(pressure viscous) moments(pressure viscous)` header
+(`rigidBodyForces` rows also give the body origin, its centre of
+rotation), computed when written.
+
+Checked against OpenFOAM 13 with tight solvers: gate
+foundationRigidBodyVoF (a 2-D floating box with Pz and Ry joints, 10 steps
+with three moving outer correctors) to round-off.
 
 ### XiFluid (OpenFOAM 13)
 

@@ -796,7 +796,9 @@ void Case::reloadSystem() {
         }
         // compressibleVoF reads the Foundation alpha controls and
         // interfaceCompression scheme itself (its own MULES and compression).
-        if (control_.dict.getOrDefault<std::string>("solver", "") != "compressibleVoF")
+        // So does incompressibleVoF, unless VELA_V1912_FORMS asks for v1912's.
+        if (const std::string m = control_.dict.getOrDefault<std::string>("solver", "");
+            m != "compressibleVoF" && (m != "incompressibleVoF" || std::getenv("VELA_V1912_FORMS")))
             translateFoundationVoF(fvSchemes_, fvSolution_);
         // Foundation solids solve the internal energy e, the v1912 solids
         // (as VelaCFD's) the enthalpy h: the same equation with a constant

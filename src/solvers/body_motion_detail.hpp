@@ -127,6 +127,46 @@ inline std::array<double, 4> slerpFromIdentity(const std::array<double, 4>& q, d
     return {a + b * q[0], b * q[1], b * q[2], b * q[3]};
 }
 
+// OpenFOAM 13 form: slerp(I, q, t) = pow(q, t) = |q|^t exp(t acos(w/|q|) v/|v|),
+// and the point transform q (p - t) q*. The acos near 1 loses digits for
+// small angles, so this differs from slerpFromIdentity by round-off of the
+// angle (relative 1e-5 at 1e-6 rad), which mesh-point comparisons see.
+inline std::array<double, 4> powQuaternion13(const std::array<double, 4>& q, double t) {
+    const double magQ = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    const double magV = std::sqrt(q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    std::array<double, 3> v{q[1], q[2], q[3]};
+    if (magV != 0 && magQ != 0) {
+        const double a = t * std::acos(q[0] / magQ);
+        for (double& c : v) {
+            c /= magV;
+            c *= a;
+        }
+    }
+    const double m = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    std::array<double, 4> e{1, 0, 0, 0};
+    if (m != 0) {
+        const double sm = std::sin(m);
+        e = {std::cos(m), sm * v[0] / m, sm * v[1] / m, sm * v[2] / m};
+    }
+    const double scale = std::pow(magQ, t);
+    for (double& c : e) c *= scale;
+    return e;
+}
+// q u q* as OpenFOAM's quaternion::transform: (q * (0, u)) * conjugate(q).
+inline V quaternionTransform13(const std::array<double, 4>& q, const V& u) {
+    const double w = q[0];
+    const V qv{q[1], q[2], q[3]};
+    // mulq0v(u) = (-(v.u), w u + v x u)
+    const double aw = -(qv[0] * u[0] + qv[1] * u[1] + qv[2] * u[2]);
+    const V av{w * u[0] + (qv[1] * u[2] - qv[2] * u[1]), w * u[1] + (qv[2] * u[0] - qv[0] * u[2]),
+               w * u[2] + (qv[0] * u[1] - qv[1] * u[0])};
+    // (aw, av) * (w, -qv): vector part = aw (-qv) + w av + av x (-qv)
+    const V b{-qv[0], -qv[1], -qv[2]};
+    return {aw * b[0] + w * av[0] + (av[1] * b[2] - av[2] * b[1]),
+            aw * b[1] + w * av[1] + (av[2] * b[0] - av[0] * b[2]),
+            aw * b[2] + w * av[2] + (av[0] * b[1] - av[1] * b[0])};
+}
+
 inline V readV(const io::Dictionary& d, const std::string& key, const V& def) {
     if (!d.found(key)) return def;
     return toV(d.get<Vec3>(key));

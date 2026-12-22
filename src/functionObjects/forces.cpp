@@ -196,8 +196,14 @@ void PatchForces::compute(const Vec3& CofR, Vec3& force, Vec3& moment) {
 
 // ============================================================== Forces
 
-Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs)
-    : FunctionObject(host, std::move(name), dict), coeffs_(coeffs) {
+Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs, bool rigidBody)
+    : FunctionObject(host, std::move(name), dict), coeffs_(coeffs), rigidBody_(rigidBody) {
+    of13_ = !coeffs_ && (rigidBody_ || io::foundationDialect());
+    if (rigidBody_) {
+        if (!io::foundationDialect())
+            io::refuse("functionObjects", "functions/" + name_ + ": rigidBodyForces outside OpenFOAM Foundation cases");
+        body_ = dict.get<std::string>("body");
+    }
     patches_ = selectPatches(dict.get<std::vector<std::string>>("patches"));
     direct_ = dict.getOrDefault<bool>("directForceDensity", false);
     if (direct_ && coeffs_) {
@@ -256,7 +262,9 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
         rhoInf_ = dict.get<scalar>("rhoInf");
     }
     if (!direct_) pRef_ = dict.getOrDefault<scalar>("pRef", 0);
-    if (dict.found("CofR")) {
+    if (rigidBody_) {
+        // The centre of rotation is the body's origin at each write.
+    } else if (dict.found("CofR")) {
         CofR_ = dict.get<Vec3>("CofR");
     } else if (dict.found("origin")) {
         CofR_ = dict.get<Vec3>("origin");
@@ -310,6 +318,12 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
 
     setFaces();
 
+    if (of13_) {
+        // OpenFOAM 13 forcesBase::read.
+        host.log() << type() << " " << name_ << ":\n"
+                   << (porosity_ ? "    Including porosity effects\n" : "    Not including porosity effects\n");
+        return;
+    }
     host.log() << type() << " " << name_ << ":\n";
     if (direct_) {
         if (dict.found("fD")) host.log() << "    fD: " << fDName_ << "\n";
@@ -595,6 +609,7 @@ void Forces::addPorosity() {
 // summary) every time the function object executes; the write control only
 // affects field output, which these function objects do not have.
 void Forces::execute() {
+    if (of13_) return;  // OpenFOAM 13: all in write()
     calculate();
     if (forceField_ && !fieldForceCells_.empty()) {
         forceField_->setInternal(fieldForceCells_);
@@ -889,7 +904,63 @@ io::FieldData Forces::vectorFieldData(const std::string& name, const std::vector
 // writeFields: forces writes <name>:force and <name>:moment, forceCoeffs
 // (whose write replaces forces') <name>:forceCoeff and <name>:momentCoeff,
 // the force and moment over Aref pDyn and Aref lRef pDyn.
+Vec3 Forces::currentCofR() const {
+    if (!rigidBody_) return CofR_;
+    const solvers::BodyMotion* b = host_.bodyMotion();
+    Vec3 o{};
+    if (!b || !b->bodyOrigin(body_, o)) {
+        throw std::runtime_error("function object " + name_ + " (rigidBodyForces): body " + body_ +
+                                 " is not a body of the mesh's rigidBodyMotion");
+    }
+    return o;
+}
+
+// OpenFOAM 13 forcesBase::writeForces: the log's sums (porous always), and
+// one row per write, time [CofR] ((pressure viscous) (pressure viscous)).
+void Forces::writeForces13() {
+    std::ostream& log = host_.log();
+    const Vec3 fp = sumOf(force_[0]), fv = sumOf(force_[1]), fo = sumOf(force_[2]);
+    const Vec3 mp = sumOf(moment_[0]), mv = sumOf(moment_[1]), mo = sumOf(moment_[2]);
+    if (log_) {
+        log << type() << " " << name_ << " write:\n"
+            << "    sum of forces:\n"
+            << "        pressure : " << vec(host_, fp) << "\n"
+            << "        viscous  : " << vec(host_, fv) << "\n"
+            << "        porous   : " << vec(host_, fo) << "\n"
+            << "    sum of moments:\n"
+            << "        pressure : " << vec(host_, mp) << "\n"
+            << "        viscous  : " << vec(host_, mv) << "\n"
+            << "        porous   : " << vec(host_, mo) << "\n\n";
+    }
+    DatFile& f = file(type());
+    if (!headerWritten_[0]) {
+        f.header("Forces");
+        if (!rigidBody_) f.headerValue("CofR", f.fmt(CofR_));
+        std::string t = "Time";
+        t.resize(static_cast<std::size_t>(std::max(f.width() - 2, 4)), ' ');
+        const char* parts = porosity_ ? "(pressure viscous porous)" : "(pressure viscous)";
+        f.os() << "# " << t << (rigidBody_ ? "CofR\t" : "") << "forces" << parts << "\tmoments" << parts << "\n";
+        headerWritten_[0] = true;
+    }
+    std::string tn = host_.timeName();
+    tn.resize(std::max<std::size_t>(tn.size(), static_cast<std::size_t>(f.width())), ' ');
+    f.os() << tn;
+    if (rigidBody_) f.os() << f.fmt(CofR_);
+    f.os() << "\t((" << f.fmt(fp).substr(1, f.fmt(fp).size() - 2) << ") (" << f.fmt(fv).substr(1, f.fmt(fv).size() - 2);
+    if (porosity_) f.os() << ") (" << f.fmt(fo).substr(1, f.fmt(fo).size() - 2);
+    f.os() << ")) ((" << f.fmt(mp).substr(1, f.fmt(mp).size() - 2) << ") ("
+           << f.fmt(mv).substr(1, f.fmt(mv).size() - 2);
+    if (porosity_) f.os() << ") (" << f.fmt(mo).substr(1, f.fmt(mo).size() - 2);
+    f.os() << "))\n";
+    f.os().flush();
+}
+
 void Forces::write() {
+    if (of13_) {
+        CofR_ = currentCofR();
+        calculate();
+        writeForces13();
+    }
     if (!writeFields_ || fieldForceCells_.empty()) return;
     if (!coeffs_) {
         writeField(

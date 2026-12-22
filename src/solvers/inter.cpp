@@ -316,6 +316,11 @@ void InterSolver::readProperties() {
     readPhase(phase2_, rho2_, nu2_);
     readSigma(tp, tpFile);
     readGravity();
+    // OpenFOAM 13's incompressibleVoF shares twoPhaseSolver's alpha
+    // controls, interfaceCompression scheme and MULES with compressibleVoF.
+    if (io::foundationCompressibleForms() && typeid(*this) == typeid(InterSolver) &&
+        case_.control().dict.getOrDefault<std::string>("solver", "") == "incompressibleVoF")
+        foundationVoF_ = true;
     readAlphaControls();
 }
 
@@ -1653,8 +1658,12 @@ void InterSolver::step() {
     const bool frozenFlow = d->getOrDefault<bool>("frozenFlow", false);
     const bool turbFinalOnly = d->getOrDefault<bool>("turbOnFinalIterOnly", true);
     // readDyMControls.H: correctPhi defaults to on for a moving mesh.
-    // OpenFOAM 13's VoFSolver reads it on static meshes too.
-    if (io::foundationDialect()) d->findEntry("correctPhi");
+    // OpenFOAM 13's VoFSolver reads it on static meshes too, and
+    // pimpleNoLoopControl reads moveMeshOuterCorrectors.
+    if (io::foundationDialect()) {
+        d->findEntry("correctPhi");
+        d->findEntry("moveMeshOuterCorrectors");
+    }
     const bool correctPhi = meshDynamic() && d->getOrDefault<bool>("correctPhi", true);
     const bool moveMeshOuter = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
     if (meshDynamic()) d->findEntry("checkMeshCourantNo");  // only prints the mesh Courant number

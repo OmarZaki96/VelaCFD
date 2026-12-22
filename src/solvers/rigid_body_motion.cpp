@@ -27,11 +27,13 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 
 #include "body_motion_detail.hpp"
 #include "vela/fv/function1.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
@@ -181,6 +183,12 @@ public:
     }
     Vec3 forceMomentPoint(std::size_t b) const override {
         return toVec(kin(q_, qd_)[forceBodies_.at(b)].o);
+    }
+    bool bodyOrigin(const std::string& body, Vec3& out) const override {
+        const int b = bodyIndex(body);
+        if (b < 0) return false;
+        out = toVec(kin(q_, qd_)[static_cast<std::size_t>(b)].o);
+        return true;
     }
     std::vector<Vec3> newPoints(double deltaT, double deltaT0, const Vec3& fluidForce, const Vec3& fluidMoment,
                                 bool firstIter) override {
@@ -646,6 +654,10 @@ void RigidBodyMotion::updatePoints() {
         const M Rrel = mm(k[b].R, mT(frames0_[b].R));
         const V t = vsub(frames0_[b].o, mv(mT(Rrel), k[b].o));
         const auto qr = quaternionOf(Rrel);
+        // OpenFOAM 13 moves a single body's points by the septernion slerp
+        // (translation scaled by w, rotation pow(q, w)), thresholds small.
+        const bool of13 = io::foundationDialect() && forceBodies_.size() == 1;
+        const double eps = std::numeric_limits<double>::epsilon();
         for (std::size_t i = 0; i < points0.size(); ++i) {
             if (m.fixedPoint[i]) {
                 points[i] = points0[i] + m.fixedValue[i];
@@ -653,6 +665,16 @@ void RigidBodyMotion::updatePoints() {
                 continue;
             }
             const double s = m.scale[i];
+            if (of13) {
+                if (s <= eps) continue;
+                const V p0 = toV(points0[i]);
+                const bool rigid = s > 1 - eps;
+                const auto q = rigid ? qr : powQuaternion13(qr, s);
+                const double f = rigid ? 1.0 : s;
+                const V d = vsub(quaternionTransform13(q, vsub(p0, vscale(f, t))), p0);
+                points[i] = points0[i] + toVec(d);
+                continue;
+            }
             if (s <= 0 || done[i]) continue;
             const M Rs = s >= 1 ? Rrel : matrixOf(slerpFromIdentity(qr, s));
             points[i] = toVec(mv(Rs, vsub(toV(points0[i]), vscale(s, t))));

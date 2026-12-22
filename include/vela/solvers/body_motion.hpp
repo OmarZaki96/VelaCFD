@@ -79,6 +79,10 @@ public:
         std::array<double, 9> orientation{};
     };
     virtual bool sixDoFState(SixDoFState& /*out*/) const { return false; }
+    // rigidBodyMotion: the current origin of the named body's frame
+    // (OpenFOAM's rigidBodyMotion::X0(body).r()); false for other motions or
+    // an unknown body.
+    virtual bool bodyOrigin(const std::string& /*body*/, Vec3& /*out*/) const { return false; }
 };
 
 }  // namespace vela::solvers

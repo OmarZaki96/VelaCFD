@@ -374,6 +374,13 @@ script = "tests/multiphase/foundation_potential_free_surface_validation.sh"
 estimate = 5
 
 [[gate]]
+name = "foundationRigidBodyVoF"
+title = "OpenFOAM 13 floating box (incompressibleVoF, rigidBodyMotion, rigidBodyForces) against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/multiphase/foundation_rigid_body_vof_validation.sh"
+estimate = 3
+
+[[gate]]
 name = "phaseChange"
 title = "Cavitation (interPhaseChangeFoam) validation against OpenFOAM"
 shard = "multiphase-a"
