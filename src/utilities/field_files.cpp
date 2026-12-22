@@ -1274,7 +1274,43 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             d.setText("gamma", "1");
         if (!has("value")) setValue(entryValues("p0"));
         std::vector<std::string> last;
-        if (t == "fanPressure") {
+        if (t == "fanPressure" && !io::foundationDialect() && io::esiVersion() >= 2412) {
+            // v2412: the fan curve as TableFile writes it ("fanCurve table;"
+            // and fanCurveCoeffs with its outOfBounds/interpolationScheme
+            // when not the defaults, then file), then direction.
+            if (has("nonDimensional")) io::refuse(tool, where + ": fanPressure nonDimensional");
+            io::Dictionary src;
+            if (const io::Dictionary* fc = d.findDict("fanCurve")) {
+                src = *fc;
+            } else if (const io::Dictionary* cc = d.findDict("fanCurveCoeffs")) {
+                src = *cc;
+                const io::TokenList& ft = d.lookupStream("fanCurve");
+                if (ft.size() == 1 && ft[0].isWord()) src.setText("type", ft[0].text);
+            } else {
+                io::refuse(tool, where + ": fanPressure fanCurve other than a table file");
+            }
+            if (src.getOrDefault<std::string>("type", "") != "table" || !src.found("file"))
+                io::refuse(tool, where + ": fanPressure fanCurve other than a table file");
+            io::Dictionary coeffs;
+            if (const io::Entry* e = src.findEntry("outOfBounds", false, false))
+                if (!(e->stream().size() == 1 && e->stream()[0].isWord("clamp")))
+                    coeffs.set("outOfBounds", e->stream());
+            if (const io::Entry* e = src.findEntry("interpolationScheme", false, false))
+                if (!(e->stream().size() == 1 && e->stream()[0].isWord("linear")))
+                    coeffs.set("interpolationScheme", e->stream());
+            coeffs.set("file", src.lookupStream("file"));
+            for (const io::Entry* e : src.entries())
+                if (e->keyword() != "type" && e->keyword() != "file" && e->keyword() != "outOfBounds" &&
+                    e->keyword() != "interpolationScheme")
+                    io::refuse(tool, where + ": fanPressure fanCurve entry " + e->keyword());
+            d.remove("fanCurve");
+            d.remove("fanCurveCoeffs");
+            d.setText("fanCurve", "table");
+            d.set("fanCurveCoeffs", coeffs);
+            if (!has("direction")) io::refuse(tool, where + ": fanPressure without a direction");
+            last = {"fanCurve", "fanCurveCoeffs", "direction"};
+            pd.valueInPlace = true;
+        } else if (t == "fanPressure") {
             last = {"file", "outOfBounds", "direction"};
             pd.valueInPlace = true;
         }
@@ -1364,6 +1400,48 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         }
         d = std::move(out);
         return;
+    } else if (t == "fan" && !io::foundationDialect() && io::esiVersion() >= 2412) {
+        // v2412: uniformJump (owner: jump, value, jumpTable; neighbour:
+        // value), phi/rho when not the defaults, then mode. A polynomial
+        // jumpTable writes its coefficients on the next line.
+        pd.valueInPlace = true;
+        const std::string mode = d.getOrDefault<std::string>("mode", "velocity");
+        if (mode != "velocity" && mode != "uniformVelocity") io::refuse(tool, where + ": fan mode " + mode);
+        for (const char* k : {"phi", "rho"})
+            if (has(k)) {
+                const io::TokenList& v = d.lookupStream(k);
+                if (v.size() == 1 && v[0].isWord(k)) d.remove(k);
+            }
+        if (cyclicOwner && has("jumpTable")) {
+            const io::TokenList jt = d.lookupStream("jumpTable");
+            if (jt.empty() || !jt[0].isWord()) io::refuse(tool, where + ": fan jumpTable form");
+            if (jt[0].isWord("polynomial")) {
+                std::vector<io::Token> nums;
+                for (std::size_t i = 1; i < jt.size(); ++i)
+                    if (jt[i].isNumber()) nums.push_back(jt[i]);
+                // (an optional leading count)
+                if (nums.size() % 2 == 1) nums.erase(nums.begin());
+                if (nums.empty() || nums.size() > 20) io::refuse(tool, where + ": fan jumpTable polynomial size");
+                io::WriteOptions o = wo;
+                o.binary = false;
+                // (one coefficient pair inline, more as a long list)
+                const bool one = nums.size() == 2;
+                std::string text = "polynomial\n        " + std::string(one ? "" : "\n") +
+                                   std::to_string(nums.size() / 2) + (one ? "(" : "\n(\n");
+                for (std::size_t i = 0; i < nums.size(); i += 2)
+                    text += "(" + io::renderTokens(io::TokenList{nums[i]}, o) + " " +
+                            io::renderTokens(io::TokenList{nums[i + 1]}, o) + (one ? ")" : ")\n");
+                text += one ? ")" : ")\n";
+                d.set("jumpTable", io::TokenList{io::Token::makeWord(text)});
+            } else {
+                io::refuse(tool, where + ": fan jumpTable " + jt[0].text);
+            }
+        }
+        d.setText("mode", mode);
+        if (cyclicOwner)
+            reorder({"type", "patchType", "jump", "value", "jumpTable", "phi", "rho", "mode"}, {}, {});
+        else
+            reorder({"type", "patchType", "value", "phi", "rho", "mode"}, {}, {"jump", "jumpTable"});
     } else if (t == "fan") {
         // The owner half writes the jump; the neighbour half only its value.
         pd.valueInPlace = true;

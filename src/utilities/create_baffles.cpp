@@ -185,6 +185,36 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         if (writeFields && !meshName.empty()) io::refuse(kTool, "fields with -mesh");
         const bool internalOnly = dict.getOrDefault<bool>("internalFacesOnly", false);
         if (internalOnly) std::cout << "Not converting faces on non-coupled patches.\n\n";
+        const bool esi2412 = !foundation && !io::foundationDialect() && io::esiVersion() >= 2412;
+        // v2412: the fields per class (ReadFields, names sorted), then the
+        // zones, then the patches.
+        if (esi2412) {
+            std::cout << "Reading geometric fields\n\n";
+            if (writeFields) {
+                std::error_code fec;
+                const fs::path fdir = root / start.name / regionPath;
+                if (fs::is_directory(fdir, fec)) {
+                    const auto present = fieldsIn(fdir, false);
+                    for (const char* cls :
+                         {"volScalarField", "volVectorField", "volSphericalTensorField", "volSymmTensorField",
+                          "volTensorField", "surfaceScalarField", "surfaceVectorField", "surfaceSphericalTensorField",
+                          "surfaceSymmTensorField", "surfaceTensorField"}) {
+                        std::set<std::string> names;
+                        for (const auto& [file, c] : present)
+                            if (c == cls)
+                                names.insert(file.size() > 3 && file.compare(file.size() - 3, 3, ".gz") == 0
+                                                 ? file.substr(0, file.size() - 3)
+                                                 : file);
+                        if (names.empty()) continue;
+                        std::cout << "Reading " << cls << ":";
+                        for (const std::string& n : names) std::cout << " " << n;
+                        std::cout << "\n";
+                    }
+                }
+            }
+        }
+        std::vector<std::string> zoneNames2412;
+        for (const io::Zone& z : extras.faceZones) zoneNames2412.push_back(z.name);
         // OpenFOAM 13 lists the fields as it reads them, before the baffles.
         if (foundation && writeFields) {
             std::cout << "Reading geometric fields\n\n";
@@ -214,6 +244,9 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                     for (const std::string& k : info.keys())
                         if (k != "name") io::refuse(kTool, "settings for the existing patch " + name);
                     patchLines.push_back("Patch '" + name + "' already exists in the mesh");
+                } else if (esi2412) {
+                    patchLines.push_back("Patch '" + name +
+                                         "' already exists.  Only moving patch faces - type will remain the same");
                 } else {
                     std::cout << "Patch '" << name
                               << "' already exists.  Only moving patch faces - type will remain the same\n";
@@ -408,7 +441,14 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             if (type != "faceZone") zoneCount = sel.size();
             if (foundation)
                 zoneLines.push_back("Created zone '" + bname + "' with " + std::to_string(zoneCount) + " faces");
-            else
+            else if (esi2412) {
+                // (an existing zone of the baffle's name, else a new one)
+                std::size_t zi = 0;
+                while (zi < zoneNames2412.size() && zoneNames2412[zi] != bname) ++zi;
+                if (zi == zoneNames2412.size()) zoneNames2412.push_back(bname);
+                zoneLines.push_back("Created zone " + bname + " at index " + std::to_string(zi) + " with " +
+                                    std::to_string(sel.size()) + " faces");
+            } else
                 std::cout << "Created zone " << bname << " at index " << extras.faceZones.size() + baffleNames.size()
                           << " with " << sel.size() << " faces\n";
             bafflePairs.push_back(pairs.empty() ? std::pair<label, label>{-1, -1} : pairs[0]);
@@ -509,6 +549,31 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                               << patchNames[static_cast<std::size_t>(n)] << "'\n";
             }
             std::cout << "\n";
+        } else if (esi2412) {
+            for (const std::string& l : zoneLines) std::cout << l << "\n";
+            for (const std::string& l : patchLines) std::cout << l << "\n";
+            // The baffle patches (sorted), and whether any was empty before.
+            std::set<std::string> bp;
+            bool anyEmpty = false;
+            for (const auto& [f, b] : baffled)
+                for (const auto& [m, n] : b.pairs)
+                    for (label q : {m, n}) {
+                        bp.insert(patchNames[static_cast<std::size_t>(q)]);
+                        if (static_cast<std::size_t>(q) >= mesh.patches.size() ||
+                            mesh.patches[static_cast<std::size_t>(q)].size == 0)
+                            anyEmpty = true;
+                    }
+            std::cout << "Converted " << baffled.size() << " faces into boundary faces in patches " << bp.size() << "(";
+            bool first = true;
+            for (const std::string& n : bp) {
+                std::cout << (first ? "" : " ") << n;
+                first = false;
+            }
+            std::cout << ")\n\n";
+            if (anyEmpty)
+                std::cout
+                    << "--> FOAM Warning : \n    From int main(int, char**)\n    in file createBaffles.C at line "
+                       "861\n    Setting field on boundary faces to zero.\nYou might have to edit these fields.\n";
         } else {
             std::cout << "Converted " << baffled.size() << " faces into boundary faces\n";
         }
@@ -651,6 +716,10 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         const std::vector<std::string> libNames =
             controlDictLibs(root, caseDir) ? controlDictLibNames(root, caseDir) : std::vector<std::string>{};
         auto refuseLibraryType = [&](const std::string& cls, const std::string& type, const std::string& where) {
+            // (v2412 builds its own library types, e.g. the permeable
+            // pressure/velocity ones, with their own written forms.)
+            if (esi2412 && libraryPatchType(cls, type, libNames) == LibraryPatchType::library)
+                io::refuse(kTool, where + ": patch type " + type + " (OpenFOAM v2412's own written form)");
             if (libNames.empty()) return;
             const LibraryPatchType how = libraryPatchType(cls, type, libNames);
             if (how == LibraryPatchType::library || how == LibraryPatchType::unknown)
@@ -669,6 +738,32 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 }
                 if (kindOf(cls) != FieldKind::vol)
                     io::refuse(kTool, (tdir / file).string() + ": " + cls + " (only volume fields yet)");
+                if (esi2412) {
+                    // v2412 maps a patch's other field entries onto faces
+                    // moved into it (as lists): refused for patches that
+                    // already had faces.
+                    const io::FieldData lf =
+                        io::readField((tdir / file).string(), &extras.patches, &sizes, mesh.nCells);
+                    std::set<label> grown;
+                    for (const auto& [f, b] : baffled)
+                        for (const auto& [m, n] : b.pairs)
+                            for (label q : {m, n})
+                                if (static_cast<std::size_t>(q) < mesh.patches.size() &&
+                                    mesh.patches[static_cast<std::size_t>(q)].size > 0)
+                                    grown.insert(q);
+                    for (label q : grown) {
+                        const io::PatchFieldData& pp = lf.patches[static_cast<std::size_t>(q)];
+                        for (const io::Entry* e : pp.dict.entries())
+                            if (e->keyword() != "value" && e->isStream() && !e->stream().empty() &&
+                                (e->stream()[0].isWord("uniform") || e->stream()[0].isWord("nonuniform")))
+                                io::refuse(kTool, (tdir / file).string() + ": patch " +
+                                                      mesh.patches[static_cast<std::size_t>(q)].name + ": entry " +
+                                                      e->keyword() + " mapped onto the faces moved into it (v2412)");
+                    }
+                    if (libNames.empty())
+                        for (const io::PatchFieldData& pp : lf.patches)
+                            refuseLibraryType(cls, pp.type, (tdir / file).string());
+                }
                 if (!libNames.empty()) {
                     const io::FieldData lf =
                         io::readField((tdir / file).string(), &extras.patches, &sizes, mesh.nCells);
@@ -679,7 +774,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                             refuseLibraryType(cls, nw.patchFields.subDict(name).getOrDefault<std::string>("type", ""),
                                               (tdir / file).string());
                 }
-                if (!foundation) std::cout << "Reading " << cls << ": " << name << "\n";
+                if (!foundation && !esi2412) std::cout << "Reading " << cls << ": " << name << "\n";
                 const std::string path = (tdir / file).string();
                 const io::FieldData f = io::readField(path, &extras.patches, &sizes, mesh.nCells);
                 const int nc = f.nComponents;

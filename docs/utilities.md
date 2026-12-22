@@ -1610,6 +1610,21 @@ circuitBoardCooling's STL baffles are refused, and foamyHexMesh's mixer
 cannot run here). Every file of the case must hold the same tokens. A
 must-fail control compares against a cyclic baffle.
 
+In the OpenFOAM v2412 dialect the log is v2412's (the fields per class,
+zone indices that reuse an existing zone of the baffle's name, the
+"already exists" lines after the zones, the baffle patches sorted and the
+warning when one of them was empty), and `fan` and `fanPressure` patch
+fields are written in v2412's form (`mode`, a polynomial `jumpTable` on its
+own line, `fanCurve table` with `fanCurveCoeffs`). Refused in v2412: the
+patch types v2412 builds itself with their own written form (such as the
+permeable pressure and velocity conditions), and moving faces into an
+existing non-empty patch whose fields have other per-face entries (v2412
+maps them as lists). The `createBaffles2412` gate
+(`tests/utilities/create_baffles2412_validation.sh`) compares files and
+logs with stored v2412 output for wall and cyclic/fan pairs and baffles
+into existing patches; all 8 createBaffles calls of the v2412 tutorials
+that run are identical.
+
 ## createZones
 
 ```bash

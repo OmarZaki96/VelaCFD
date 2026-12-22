@@ -527,6 +527,13 @@ script = "tests/utilities/extrude_mesh2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "createBaffles2412"
+title = "createBaffles on an OpenFOAM v2412 case (v2412 log, zone indices, fan and fanPressure written forms, existing patches) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/create_baffles2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "splitMeshRegions2412"
 title = "splitMeshRegions on OpenFOAM v2412 cases (-cellZones, -cellZonesOnly; v2412 log, mapped patches, region files, refusal) against stored v2412 output"
 shard = "utilities"
