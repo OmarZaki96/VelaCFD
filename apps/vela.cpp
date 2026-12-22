@@ -802,6 +802,18 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
                     return "reactingParcelFoam";
         } catch (const std::exception&) {
         }
+        // The single-step combustion models (infinitelyFastChemistry, ...)
+        // with buoyancy (0/p_rgh, OpenFOAM 13's buoyancy::New rule) and
+        // hePsiThermo: fireFoam's solver (FireSolver, in its Foundation form).
+        if (type == "hePsiThermo" && !steady && fs::exists(caseDir + "/0/p_rgh")) {
+            try {
+                const io::Dictionary cp = io::readDictionary(caseDir + "/constant/combustionProperties");
+                const std::string m = cp.getOrDefault<std::string>("combustionModel", "none");
+                if (m == "infinitelyFastChemistry" || m == "EDM" || m == "FSD" || m == "diffusion")
+                    return "fireFoam";
+            } catch (const std::exception&) {
+            }
+        }
         if (type != "heRhoThermo" || steady) return "reactingFoam";
         return hasG ? "rhoReactingBuoyantFoam" : "rhoReactingFoam";
     }

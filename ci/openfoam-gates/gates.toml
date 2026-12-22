@@ -1074,6 +1074,13 @@ script = "tests/io/foundation_wilke_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationSingleStep"
+title = "OpenFOAM 13 multicomponentFluid with infinitelyFastChemistry, buoyancy, fvDOM radiation and mixtureFraction soot against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_single_step_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationOUForce"
 title = "OpenFOAM 13 OUForce fvModel (incompressibleFluid boxTurb16 forcing, Ek spectrum) against stored OpenFOAM 13 results"
 shard = "heat-b"

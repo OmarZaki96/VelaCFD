@@ -292,6 +292,26 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                 }
             }
         }
+        // The single-step combustion models (OpenFOAM 13 singleStepCombustion)
+        // read their one reaction from combustionProperties' `reaction` and the
+        // fuel from this file: v1912's singleStepReactingMixture. The rate is
+        // never used (a zero Arrhenius rate stands for it).
+        const std::filesystem::path cbf = std::filesystem::path(source).parent_path() / "combustionProperties";
+        if (!foundationReacting && cp && std::filesystem::is_regular_file(cbf, ec)) {
+            const io::Dictionary cb = io::readDictionary(cbf.string(), cp->parseOptions());
+            const std::string m = cb.getOrDefault<std::string>("combustionModel", "none");
+            const io::Dictionary* rd = cb.findDict("reaction");
+            if (rd && (m == "infinitelyFastChemistry" || m == "EDM" || m == "FSD" || m == "diffusion")) {
+                mixture = "singleStepReactingMixture";
+                foundationReacting = true;
+                foundationChem = io::parseDictionary(
+                    "reactions { singleStep { type irreversibleArrheniusReaction; reaction \"" +
+                        rd->get<std::string>("reaction") + "\"; A 0; beta 0; Ta 0; } }",
+                    cbf.string(), cp->parseOptions());
+                if (!s.dict.found("fuel")) throw std::runtime_error(s.file + ": keyword fuel is undefined");
+                s.fuel = s.dict.get<std::string>("fuel");
+            }
+        }
     }
     const auto refuseModel = [&](const std::string& what, const std::string& name, const std::string& supported) {
         io::refuse("thermophysicalProperties",
@@ -1180,6 +1200,11 @@ void FluidThermo::calculate(bool updateCellT) {
             "iterations); the energy field is unphysical");
     T_->updateGhosts();
     if (Tu_) Tu_->updateGhosts();
+    if (cellT && io::foundationDialect()) {
+        if (storedCpv_.size() != static_cast<std::size_t>(nc)) storedCpv_ = Array<scalar>(nc);
+        scalar* o = storedCpv_.data();
+        forThermoCells(mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) { o[c] = tp.Cpv(pc[c], Tc[c]); });
+    }
 }
 
 void FluidThermo::correct() { calculate(true); }

@@ -231,6 +231,7 @@ SingleStepReaction singleStepReaction(const thermo::ThermoSettings& ts) {
         qFuel -= hc(k) * static_cast<double>(r.rhs[i].stoich) / Wu;
         s.specieProd[static_cast<std::size_t>(k)] = -1;
         s.rhs.push_back(k);
+        s.rhsMolar.push_back(static_cast<double>(r.rhs[i].stoich));
     }
     // massAndAirStoichRatios.
     const auto F = static_cast<std::size_t>(s.fuel);
@@ -447,15 +448,20 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
             // with nuSoot added to the reaction's right side. As v1912 the
             // products' coefficients are the mixture's specieStoichCoeffs,
             // which are mass-normalised (per kg of fuel) by then, while
-            // nuSoot is used as given.
+            // nuSoot is used as given. OpenFOAM 13 takes the reaction's own
+            // (molar) coefficients.
             const SingleStepReaction& r = reaction_;
+            const bool molar = io::foundationDialect();
+            const auto nuOf = [&](std::size_t i) {
+                return std::abs(molar ? r.rhsMolar[i] : static_cast<double>(r.stoich[static_cast<std::size_t>(r.rhs[i])]));
+            };
             double totalMol = 0;
-            for (label k : r.rhs) totalMol += std::abs(static_cast<double>(r.stoich[static_cast<std::size_t>(k)]));
+            for (std::size_t i = 0; i < r.rhs.size(); ++i) totalMol += nuOf(i);
             totalMol += soot->nuSoot;
             double Wm = 0;
-            for (label k : r.rhs) {
-                const double X = std::abs(static_cast<double>(r.stoich[static_cast<std::size_t>(k)])) / totalMol;
-                Wm += X * r.W[static_cast<std::size_t>(k)];
+            for (std::size_t i = 0; i < r.rhs.size(); ++i) {
+                const double X = nuOf(i) / totalMol;
+                Wm += X * r.W[static_cast<std::size_t>(r.rhs[i])];
             }
             const double Xsoot = soot->nuSoot / totalMol;
             Wm += Xsoot * soot->Wsoot;
@@ -486,6 +492,7 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
             const io::Dictionary* pd = readConstantDict(case_, "pRef", keep);
             io::notices().watch(*pd, f, {{"dimensions", io::UnreadLevel::silent}});
             pRef_ = static_cast<scalar>(pd->get<double>("value"));
+            foundationPRef_ = pRef_;  // OpenFOAM 13's buoyant corrector (correctPressurePRgh)
         }
     }
     hydrostaticInitialisation();
@@ -533,7 +540,12 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
     // hydrostatic initialisation changed rho): alphat = rho nut/Prt.
     if (alphat_) updateAlphat();
     // createDpdt.H: fvc::ddt(p) creates p's old level.
-    pt0_.ensure0(pt_->internal(), pt_->boundary());
+    // (OpenFOAM 13's fluid module: created by the first fvc::ddt(p), in the
+    // first pressure corrector, so dpdt starts at zero.)
+    if (!io::foundationDialect()) pt0_.ensure0(pt_->internal(), pt_->boundary());
+    // OpenFOAM 13 isothermalFluid: netForce from the initial fields (lagged
+    // in the momentum predictor, updated by the pressure corrector).
+    if (io::foundationCompressibleForms()) netForce_ = std::make_unique<fv::volVectorField>(pRghForce());
     reportNotices(false);
     mem::synchronize();
 }
@@ -797,7 +809,9 @@ void FireSolver::thermoPressureFromPRgh(const fv::volScalarField& pRgh) {
 void FireSolver::hydrostaticInitialisation() {
     const fv::FvContext& ctx = *ctx_;
     const io::Dictionary& d = algorithmDict();
-    if (!d.getOrDefault<bool>("hydrostaticInitialization", false)) return;
+    // OpenFOAM 13's fluid modules spell it hydrostaticInitialisation.
+    const char* key = io::foundationDialect() ? "hydrostaticInitialisation" : "hydrostaticInitialization";
+    if (!d.getOrDefault<bool>(key, false)) return;
     const label nCorr = d.getOrDefault<label>("nHydrostaticCorrectors", 5);
     // ph_rgh from the time directory "0".
     phRghData_ = case_.readField("ph_rgh", "0");
@@ -1128,6 +1142,8 @@ void FireSolver::addEnergySource(fv::fvScalarMatrix& E) {
     // == Qdot (+ surfaceFilm.Sh())
     addCellSource(E, Qdot().internal().data());
     if (filmSh_.size()) addFilmSource(E, filmSh_);
+    // OpenFOAM 13's multicomponentFluid with buoyancy: + rho*(U & g).
+    if (io::foundationDialect()) addBuoyancyEnergySource(E);
 }
 
 void FireSolver::correctPressureFire(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
@@ -1307,6 +1323,8 @@ void FireSolver::step() {
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
+        if (alphatAtPredict_ && alphat_ && (outer == 1 || !d.getOrDefault<bool>("transportPredictionFirst", true)))
+            updateAlphat();
         storePrevIterRho();
         auto UEqn = assembleMomentumRho(final);
         if (momentumPredictor) {
@@ -1327,7 +1345,12 @@ void FireSolver::step() {
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {
             o.finalCorrector = corr == nCorr;
-            correctPressureFire(*UEqn, o);
+            // OpenFOAM 13's multicomponentFluid: the fluid module's buoyant
+            // pressure corrector.
+            if (io::foundationDialect())
+                correctPressurePRgh(*UEqn, o);
+            else
+                correctPressureFire(*UEqn, o);
             profileMark("pressure correction");
         }
         if (!turbFinalOnly || final) correctTurbulence(final);
