@@ -489,7 +489,8 @@ int runFoamFormatConvert(const std::vector<std::string>& argv) {
                             pos.nLabel = 1;
                             for (std::size_t k = 0; k < np; ++k) {
                                 lagrangian::TrackState st;
-                                st.y = {co.s[4 * k], co.s[4 * k + 1], co.s[4 * k + 2], co.s[4 * k + 3]};
+                                st.y = {static_cast<scalar>(co.s[4 * k]), static_cast<scalar>(co.s[4 * k + 1]),
+                                        static_cast<scalar>(co.s[4 * k + 2]), static_cast<scalar>(co.s[4 * k + 3])};
                                 st.cell = static_cast<label>(co.l[3 * k]);
                                 st.tetFace = static_cast<label>(co.l[3 * k + 1]);
                                 st.tetPt = static_cast<label>(co.l[3 * k + 2]);

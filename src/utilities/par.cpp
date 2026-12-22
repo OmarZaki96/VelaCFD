@@ -1301,7 +1301,8 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     pos.nLabel = 1;
                     for (std::size_t k = 0; k < coords.size(); ++k) {
                         lagrangian::TrackState st;
-                        st.y = {coords.s[4 * k], coords.s[4 * k + 1], coords.s[4 * k + 2], coords.s[4 * k + 3]};
+                        st.y = {static_cast<scalar>(coords.s[4 * k]), static_cast<scalar>(coords.s[4 * k + 1]),
+                                static_cast<scalar>(coords.s[4 * k + 2]), static_cast<scalar>(coords.s[4 * k + 3])};
                         st.cell = static_cast<label>(coords.l[3 * k]);
                         st.tetFace = static_cast<label>(coords.l[3 * k + 1]);
                         st.tetPt = static_cast<label>(coords.l[3 * k + 2]);

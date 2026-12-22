@@ -19,7 +19,9 @@
 
 namespace vela::lagrangian {
 
+#ifndef VELA_SINGLE_PRECISION
 namespace oct = utilities::octree;
+#endif
 
 namespace {
 
@@ -238,6 +240,7 @@ std::vector<label> hashToc(const std::vector<label>& keys, label sizeHint) {
     return t.empty() ? -1 : t.front();
 }
 
+#ifndef VELA_SINGLE_PRECISION
 // InteractionLists' procBbRndExt: treeBoundBox(points) extended by
 // Random(419715) (treeBoundBox::extend(rndGen, 1e-4)).
 oct::Box procBoxRndExt(const PolyMesh& pm) {
@@ -266,6 +269,7 @@ oct::Box procBoxRndExt(const PolyMesh& pm) {
     root.max = root.max + Vec3{r2.x * span.x, r2.y * span.y, r2.z * span.z};
     return root;
 }
+#endif
 
 // Byte buffers to and from the given ranks (sizes first).
 std::vector<std::vector<unsigned char>> exchangeBytes(const std::vector<std::vector<unsigned char>>& out,
@@ -523,6 +527,10 @@ void PairCollision::buildInteractionLists() {
     // (indexedOctree<treeDataCell> over all cells, findBox: a labelHashSet
     // sized for nCells/100, listed in hash-table order). The pairs, and so
     // the order of the collision records, follow it.
+    std::vector<label> dOff(static_cast<sz>(nc) + 1, 0), dl;
+    std::vector<std::vector<label>> rd(static_cast<sz>(nc));
+    std::vector<label> found;
+#ifndef VELA_SINGLE_PRECISION
     const oct::Box root = procBoxRndExt(pm);
     auto cellOverlaps = [&](label shape, const oct::Box& box) {
         const BBox& b = bb[static_cast<sz>(shape)];
@@ -530,9 +538,6 @@ void PairCollision::buildInteractionLists() {
     };
     oct::Tree tree;
     tree.build(root, nc, cellOverlaps, 8, 10, 100.0);
-    std::vector<label> dOff(static_cast<sz>(nc) + 1, 0), dl;
-    std::vector<std::vector<label>> rd(static_cast<sz>(nc));
-    std::vector<label> found;
     for (label c = 0; c < nc; ++c) {
         const BBox& b = bb[static_cast<sz>(c)];
         tree.findBox(oct::Box{b.lo - ext, b.hi + ext}, cellOverlaps, found);
@@ -543,6 +548,29 @@ void PairCollision::buildInteractionLists() {
         }
         dOff[static_cast<sz>(c) + 1] = static_cast<label>(dl.size());
     }
+#else
+    // Without the (double-precision) octree: ascending cell order.
+    for (label c = 0; c < nc; ++c) {
+        const BBox& b = bb[static_cast<sz>(c)];
+        const BBox e{b.lo - ext, b.hi + ext};
+        // Candidate centres lie within half the largest box of e.
+        const int i0 = binOf(e.lo.x - ms[0] / 2, 0), i1 = binOf(e.hi.x + ms[0] / 2, 0);
+        const int j0 = binOf(e.lo.y - ms[1] / 2, 1), j1 = binOf(e.hi.y + ms[1] / 2, 1);
+        const int k0 = binOf(e.lo.z - ms[2] / 2, 2), k1 = binOf(e.hi.z + ms[2] / 2, 2);
+        found.clear();
+        for (int k = k0; k <= k1; ++k)
+            for (int j = j0; j <= j1; ++j)
+                for (int i = i0; i <= i1; ++i)
+                    for (label o : bins[binIndex(i, j, k)])
+                        if (o > c && overlaps(e, bb[static_cast<sz>(o)])) found.push_back(o);
+        std::sort(found.begin(), found.end());
+        for (label o : found) {
+            dl.push_back(o);
+            rd[static_cast<sz>(o)].push_back(c);
+        }
+        dOff[static_cast<sz>(c) + 1] = static_cast<label>(dl.size());
+    }
+#endif
     std::vector<label> rOff(static_cast<sz>(nc) + 1, 0), rl;
     for (label c = 0; c < nc; ++c) {
         auto& r = rd[static_cast<sz>(c)];
