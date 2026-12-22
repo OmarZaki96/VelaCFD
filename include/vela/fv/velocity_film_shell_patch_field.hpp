@@ -13,8 +13,13 @@
 // 0, valueFraction 1. The film fields are written with the gas fields.
 
 #include <memory>
+#include <vector>
 
 #include "vela/fv/patch_fields.hpp"
+
+namespace vela::fa {
+class KinematicThinFilm;
+}
 
 namespace vela::fv {
 
@@ -27,6 +32,10 @@ public:
     // (the patch values hold the film velocity between update and
     // evaluation).
     bool snGradFromValue() const override { return false; }
+    // The film (built at first use) and, per area face, its face in this
+    // patch: a cloud's surface film model couples to the film through them.
+    fa::KinematicThinFilm& film();
+    const std::vector<label>& areaPatchFaces();
 
     struct State;
 

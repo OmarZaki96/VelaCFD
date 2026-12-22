@@ -677,11 +677,27 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   `#eval` with vectors (`vector()`, `&`, `^`, `mag`) are read. v2412's
   finite-area `inletOutlet` uses `valueFraction = neg(phi)` (v1912
   `1 - pos(phi)`); fixedValue and mixed finite-area patches keep their
-  values when the film bounds `h`, as v2412. Refused: turbulent films,
-  injection models, the plain `contactAngle` force, film pressure input
-  `p` and decomposed runs. The tutorials match v2412 to round-off
-  (filmPanel0's inletOutlet side patch picks its branch from the sign of
-  v2412's round-off noise in `h`, so `pf` differs there by up to 6e-4).
+  values when the film bounds `h`, as v2412. The `filmSeparation`
+  injection model (`OwenRyley`, film curvature from the gradient of the
+  face normals, `definedPatchRadii`, `minInvR1`, `deltaByR1Min`) and the
+  `limitHeight` finite-area option (`system/faOptions`, `selectionMode
+  all`) are read. With kinematicParcelFoam, a `kinematicSurfaceFilm` cloud
+  model couples the parcels to the film (drippingChair,
+  pitzDailyWithSprinklers): `absorb` adds the parcels' mass, momentum and
+  impact pressure to the film sources, `bounce` reflects them, and
+  separated film mass is injected as parcels `injectionOffset` x
+  max(d, h) off the wall (`minDiameter` drops small ones). v2412's
+  `coneInjection` shuffles its injector order with the cloud's random
+  numbers before each parcel; the v2412 cloud does the same. Refused:
+  turbulent films, the `BrunDrippingInjection` and `curvatureSeparation`
+  injection models, `splashBai` and `parcelTypes` on area films, the plain
+  `contactAngle` force, film pressure input `p` and decomposed runs. The
+  tutorials match v2412 to round-off (filmPanel0's inletOutlet side patch
+  picks its branch from the sign of v2412's round-off noise in `h`, so
+  `pf` differs there by up to 6e-4). Finite-area convection of a vector
+  (`fam::div`) removes the normal component of the convected flux, as
+  OpenFOAM (v1912 and v2412) does; this matters on curved or bent films
+  and also changes liquidFilmFoam results on such meshes.
 
 ## Where newer releases compute something else
 

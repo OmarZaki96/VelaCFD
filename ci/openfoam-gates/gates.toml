@@ -1162,3 +1162,10 @@ title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch) vs stored v
 shard = "solvers-2"
 script = "tests/finiteArea/film_shell_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "filmCloudV2412"
+title = "v2412 cloud-film coupling (kinematicSurfaceFilm on a velocityFilmShell film, filmSeparation, limitHeight) vs stored v2412 references"
+shard = "solvers-2"
+script = "tests/finiteArea/film_cloud_v2412_validation.sh"
+estimate = 30

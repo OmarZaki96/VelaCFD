@@ -79,6 +79,16 @@ void VelocityFilmShellPatchField::construct() {
     const_cast<FieldRegistry&>(reg).storeObject("velocityFilmShell:" + ctx_.patches()[patchi_].name, s_);
 }
 
+fa::KinematicThinFilm& VelocityFilmShellPatchField::film() {
+    if (!s_->film) construct();
+    return *s_->film;
+}
+
+const std::vector<label>& VelocityFilmShellPatchField::areaPatchFaces() {
+    if (!s_->film) construct();
+    return s_->local;
+}
+
 void VelocityFilmShellPatchField::updateCoeffs(const PatchUpdateArgs& args) {
     const FieldRegistry& reg = ctx_.registry();
     if (s_->curTimeIndex == reg.timeIndex()) return;
