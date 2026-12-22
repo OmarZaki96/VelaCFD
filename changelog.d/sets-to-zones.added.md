@@ -1,1 +1,0 @@
-- `vela setsToZones`: makes point, face and cell zones from the sets of the same name (flip maps from `<set>SlaveCells`, `-noFlipMap`), matching OpenFOAM v1912 including its set order and log.

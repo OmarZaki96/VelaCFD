@@ -1,1 +1,0 @@
-- `vela surfaceMeshInfo`: points, faces and area of an OBJ or STL surface (`-areas`, `-xml`, `-scale`), matching OpenFOAM v1912.

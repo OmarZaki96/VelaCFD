@@ -455,14 +455,24 @@ Diffusivity parseDiffusivity(const io::TokenList& t, std::size_t& i, const std::
         d.direction = Vec3{static_cast<scalar>(v[0]), static_cast<scalar>(v[1]), static_cast<scalar>(v[2])};
     } else if (d.type == "inverseDistance" || d.type == "inverseFaceDistance" || d.type == "inversePointDistance" ||
                d.type == "inverseVolume") {
+        // polyBoundaryMesh::patchSet: words are names, quoted strings
+        // regular expressions; kept in patch order.
+        std::vector<char> take(patches.size(), 0);
         for (const io::Token& k : list()) {
-            if (k.type == io::Token::Type::Word || k.type == io::Token::Type::String) d.patches.push_back(k.text);
-        }
-        for (const std::string& n : d.patches) {
+            if (k.type != io::Token::Type::Word && k.type != io::Token::Type::String) continue;
             bool found = false;
-            for (const Patch& p : patches) found = found || p.name == n;
-            if (!found) throw std::runtime_error(where + ": no patch " + n);
+            if (k.type == io::Token::Type::String) {
+                const std::regex re(k.text, std::regex::extended);
+                for (std::size_t pi = 0; pi < patches.size(); ++pi)
+                    if (std::regex_match(patches[pi].name, re)) take[pi] = 1, found = true;
+            } else {
+                for (std::size_t pi = 0; pi < patches.size(); ++pi)
+                    if (patches[pi].name == k.text) take[pi] = 1, found = true;
+            }
+            if (!found) throw std::runtime_error(where + ": no patch " + k.text);
         }
+        for (std::size_t pi = 0; pi < patches.size(); ++pi)
+            if (take[pi]) d.patches.push_back(patches[pi].name);
     } else if (d.type == "file") {
         if (i >= t.size() || (t[i].type != io::Token::Type::Word && t[i].type != io::Token::Type::String)) {
             throw std::runtime_error(where + ": file needs a field name, e.g. file faceDiffusivity");
@@ -568,7 +578,14 @@ class LaplacianMotionImpl : public LaplacianMotion {
 public:
     LaplacianMotionImpl(const fv::FvContext& ctx, const PolyMesh& mesh, const std::vector<Vec3>& points0,
                         const io::Case& c, const std::string& startTime, const io::Dictionary& coeffs, int component,
-                        bool displacement, bool layered = false);
+                        bool displacement, bool layered = false, const io::FieldData* presetPointData = nullptr);
+    const std::vector<Vec3>* pointDisplacement() const override {
+        if constexpr (kVector) {
+            return displacement_ ? &pointValues_ : nullptr;
+        } else {
+            return nullptr;
+        }
+    }
     std::vector<Vec3> newPoints(const PolyMesh& mesh, double t, double deltaT, const fv::FvSchemes& schemes,
                                 bool finalIter, const MotionSolveServices& services) override;
     std::vector<io::FieldData> writeData() const override;
@@ -790,7 +807,7 @@ template <class T>
 LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const PolyMesh& mesh,
                                             const std::vector<Vec3>& points0, const io::Case& c,
                                             const std::string& startTime, const io::Dictionary& coeffs, int component,
-                                            bool displacement, bool layered)
+                                            bool displacement, bool layered, const io::FieldData* presetPointData)
     : displacement_(displacement), ctx_(ctx), cmpt_(component), twoD_(mesh) {
     layeredMode_ = layered;
     const std::string cmptName = kVector ? std::string() : std::string(kCmptNames[cmpt_]);
@@ -900,7 +917,9 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
     const std::string path = overlay && overlay->time.name == startTime
                                  ? overlay->fieldDir + "/" + pointName_
                                  : c.dataDir() + "/" + startTime + "/" + pointName_;
-    pointData_ = io::readField(path, &c.meshExtras().patches, &sizes, mesh.nPoints(), c.parseOptions());
+    pointData_ = presetPointData
+                     ? *presetPointData
+                     : io::readField(path, &c.meshExtras().patches, &sizes, mesh.nPoints(), c.parseOptions());
     if (pointData_.nComponents != (kVector ? 3 : 1)) {
         throw std::runtime_error(path + (kVector ? ": expected a pointVectorField" : ": expected a pointScalarField"));
     }
@@ -2671,6 +2690,71 @@ std::unique_ptr<LaplacianMotion> newLaplacianMotion(const fv::FvContext& ctx, co
                                                     const std::string& startTime, const fv::MeshMotion& motion);
 
 }  // namespace
+
+namespace {
+
+// A displacementLaplacian solver on its own copy of a mesh (snappyHexMesh's
+// displacementMotionSolver).
+class OwnMeshLaplacianMotion final : public LaplacianMotion {
+public:
+    OwnMeshLaplacianMotion(const PolyMesh& mesh, const io::Case& c, const std::string& timeName,
+                           const io::Dictionary& coeffs, const std::vector<std::string>& types)
+        : poly_(mesh) {
+        fvMesh_ = std::make_unique<FvMesh>(poly_);
+        ctx_ = std::make_unique<fv::FvContext>(*fvMesh_);
+        io::FieldData pd;
+        pd.name = "pointDisplacement";
+        pd.className = "pointVectorField";
+        pd.nComponents = 3;
+        pd.internal = {0, 0, 0};
+        for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+            io::PatchFieldData p;
+            p.name = mesh.patches[i].name;
+            p.type = types.at(i);
+            if (p.type == "fixedValue") {
+                p.hasValue = true;
+                p.value = {0, 0, 0};
+            }
+            pd.patches.push_back(std::move(p));
+        }
+        inner_ = std::make_unique<LaplacianMotionImpl<Vec3>>(*ctx_, poly_, mesh.points, c, timeName, coeffs, -1, true, false,
+                                                             &pd);
+    }
+    std::vector<Vec3> newPoints(const PolyMesh& mesh, double t, double deltaT, const fv::FvSchemes& schemes,
+                                bool finalIter, const MotionSolveServices& services) override {
+        const bool moved = !std::equal(mesh.points.begin(), mesh.points.end(), poly_.points.begin(),
+                                       [](const Vec3& a, const Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; });
+        if (moved) {
+            const std::vector<Vec3> old = poly_.points;
+            poly_.points = mesh.points;
+            fvMesh_->movePoints(poly_, old);
+            ctx_->meshMoved();
+        }
+        return inner_->newPoints(poly_, t, deltaT, schemes, finalIter, services);
+    }
+    bool setFixedPointValues(label patchi, const std::vector<label>& points,
+                             const std::vector<Vec3>& values) override {
+        return inner_->setFixedPointValues(patchi, points, values);
+    }
+    const std::vector<Vec3>* pointDisplacement() const override { return inner_->pointDisplacement(); }
+    std::vector<io::FieldData> writeData() const override { return inner_->writeData(); }
+    std::string description() const override { return inner_->description(); }
+
+private:
+    PolyMesh poly_;
+    std::unique_ptr<FvMesh> fvMesh_;
+    std::unique_ptr<fv::FvContext> ctx_;
+    std::unique_ptr<LaplacianMotion> inner_;
+};
+
+}  // namespace
+
+std::unique_ptr<LaplacianMotion> LaplacianMotion::NewOwnMesh(const PolyMesh& mesh, const io::Case& c,
+                                                             const std::string& timeName,
+                                                             const io::Dictionary& coeffs,
+                                                             const std::vector<std::string>& pointPatchTypes) {
+    return std::make_unique<OwnMeshLaplacianMotion>(mesh, c, timeName, coeffs, pointPatchTypes);
+}
 
 std::unique_ptr<LaplacianMotion> LaplacianMotion::New(const fv::FvContext& ctx, const PolyMesh& mesh,
                                                       const std::vector<Vec3>& points0, const io::Case& c,
