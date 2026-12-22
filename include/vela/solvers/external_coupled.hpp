@@ -90,6 +90,7 @@ private:
     void readData();
     void removeLock();
     void waitForLock();
+    void waitForLockHere();
     void removeFiles(const char* ext, const char* who);
     std::string lockFile() const;
 

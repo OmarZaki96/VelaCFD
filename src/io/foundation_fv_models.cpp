@@ -240,8 +240,9 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
         r.text += n + "\n{\ntype foundationSolidThermalEquilibrium;\n" + copyExcept(c, {"type", "libs"}) + "}\n";
         return true;
     }
-    if (type == "VoFTurbulenceDamping") {
-        // OpenFOAM 13 interface turbulence damping (incompressibleVoF).
+    if (type == "VoFTurbulenceDamping" || type == "compressible::VoFTurbulenceDamping") {
+        // OpenFOAM 13 interface turbulence damping (incompressibleVoF,
+        // compressibleVoF).
         const Dictionary& c = coeffsOf(o, type);
         r.text += n + "\n{\ntype foundationVoFTurbulenceDamping;\n" + copyExcept(c, {"type", "libs"}) + "}\n";
         return true;

@@ -1,0 +1,1 @@
+- `vela blockMesh` supports `mergePatchPairs` (integral sliding-interface coupling of non-matching block faces), identical to OpenFOAM v1912 on the LBend and iobasin tutorials.

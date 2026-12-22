@@ -264,6 +264,44 @@ sootModel       none;
   theoretical-maximum load leaves the sun's altitude out of the
   ground-reflected part. The gas itself absorbs nothing. Serial runs only.
 
+- **laserDTRM** (a laser beam as discrete transfer rays, the model of
+  v1912's icoReactingMultiphaseInterFoam; other solvers load it with
+  `libs (laserDTRM)`, which VelaCFD accepts quietly). Its settings sit at
+  the top level of `radiationProperties`: `focalLaserPosition`,
+  `laserDirection` and `laserPower` (Function1s of time),
+  `focalLaserRadius`, `nr` rings of `nTheta` sectors and the power
+  distribution `mode` (`Gaussian` with `sigma`, `GaussianPeak` with `I0`
+  and `sigma`, or `uniform`). Each sector seeds one ray at its centre
+  radius, aimed down the beam; a ray is tracked cell by cell to the first
+  boundary, and over each segment `ds` its intensity becomes
+  `(I + ds (e sigma T^4/pi + E))/(1 + ds a)` with the cell's absorption
+  `a`, emission `e` and `E` (`constantAbsorptionEmission`; `none` lets
+  the beam through). The cell gains the lost intensity times the sector
+  area, and the gains per cell volume, `Q` (W/m^3, written), heat the
+  gas. As in v1912 the rays are seeded when the run starts and again
+  after every calculation, at the time of that moment, so a calculation
+  moves the rays seeded at the previous one, and a ray below 1% of its
+  initial intensity stops. The seeded rays are written as the
+  `DTRMCloud` cloud (positions, coordinates, origId). Rays seeded outside
+  the mesh are dropped and reported. `localDensityAbsorptionEmission`
+  takes `a`, `e` and `E` as the sum over `alphaNames` of `max(alpha, 0)`
+  times `aCoeff`, `eCoeff`, `ECoeff`; the phase fractions are looked up by
+  name (in buoyantPimpleFoam a `readFields` function object provides
+  them, as in v1912). `reflectionModel ((from to to) { type ...; })`
+  (or `(a and b)`, one pair): cells of the `to` phase (`alpha.to` above
+  `alphaCut`, default 0.5) at the interface (unit normal
+  `(alpha.to grad(alpha.from) - alpha.from grad(alpha.to))/(|...| + 1e-7/cbrt(mean V))`
+  longer than 0.99, `grad(alpha.from) . grad(alpha.to) < 0`) reflect: a
+  ray entering one from another zone spawns a reflected ray (specular
+  about the normal interpolated cell-to-point onto the face the ray
+  leaves by, intensity `rho I`, started `0.1 cbrt(V)` back) that moves in
+  the same pass, and continues with `(1 - rho) I`. `rho` comes from
+  `FresnelLaser` (`epsilon`), `Fresnel` (`FresnelCoeffs { nk1; nk2; }`;
+  as v1912 it is given the cosine of the incidence angle as the angle)
+  or `noReflection`, clipped to [0, 0.98]. 3-D meshes with wall and patch
+  boundaries, serial runs; the `manual` mode and more than one reflecting
+  phase pair are refused.
+
 solarLoad in multi-region cases other than inside viewFactor
 (`useSolarLoad`), non-zero `qro`, fvDOM's
 `useSolarLoad` and `cacheDiv`, the sun beam in decomposed runs, 2-D meshes
@@ -405,7 +443,7 @@ fluidThermo only.
 
 ## Not supported yet
 
-- Radiation models other than P1, fvDOM, viewFactor and solarLoad (see
+- Radiation models other than P1, fvDOM, viewFactor, solarLoad and laserDTRM (see
   [above](#radiation)).
 - Non-Newtonian `transportModel`s in the Boussinesq solvers (refused).
 
@@ -430,10 +468,20 @@ walls, emission and at most 3 sweeps, the thermocoupleTestCase tutorial
 their files) and the same on a 2-D mesh; they agree to about 1e-11 (rays
 1e-15 after one step). circuitBoardBaffle1D runs the circuitBoardCooling
 tutorial with its 1D baffle for 20 iterations (T to ~1e-10, the other
-fields ~1e-9); its control scales the baffle's conductivity by 0.1%.
+fields ~1e-9); its control scales the baffle's conductivity by 0.1% (the liquid's absorption coefficient in the two-phase setups).
 circuitBoardCooling runs the whole tutorial (1D baffle and 3D baffle
 region) for 10 iterations and also compares the region's T (~1e-9); its
-control scales the region's heat source by 0.1%.
+control scales the region's heat source by 0.1% (the liquid's absorption coefficient in the two-phase setups).
+
+`tests/heatTransfer/laser_dtrm_validation.sh` runs buoyantPimpleFoam hotRoom
+(coarsened, laminar) with a laserDTRM beam in five setups (Gaussian; a
+uniform beam whose focus moves and whose power rises, with emission and
+`solverFreq 2`; GaussianPeak with rays absorbed below 1%; a liquid pool
+and a liquid ball read with readFields, with localDensityAbsorptionEmission
+and FresnelLaser or Fresnel reflection): the fields and
+`Q` agree to ~1e-9 (Q ~1e-13) and the written `DTRMCloud` files and the
+logged ray counts are identical. The control scales the absorptivity by
+0.1% (the liquid's absorption coefficient in the two-phase setups).
 
 movingBox runs the overBuoyantPimpleDyMFoam tutorial (a box oscillating
 through a background mesh, laminar air heated from the box) for 10 fixed
@@ -453,7 +501,7 @@ fields agree to ~1e-11 and the inlet temperature (304.07 K at the end) to
 limitedLinear on their nearly uniform fields amplifies round-off.
 hotRoomWallHeatTransfer is hotRoomCompressible with a `wallHeatTransfer`
 ceiling (Tinf 280 K, alphaWall 5): all fields agree to ~2e-8 of their
-largest value; its control scales alphaWall by 0.1%.
+largest value; its control scales alphaWall by 0.1% (the liquid's absorption coefficient in the two-phase setups).
 
 `tests/heatTransfer/thermo_validation.sh <build-dir>` runs thermoFoam in
 both codes on the flow of buoyantSimpleFoam's hotRadiationRoom (coarsened,
@@ -474,7 +522,7 @@ v1912 build's reconstruct aliasing is reproduced with
 tutorial's block mesh with three corners moved (warped faces) under sun
 tracking over 800 s and under the theoretical-maximum load, a fin whose
 shadow edge sits within the rays' start distance, and a block topped by
-one warped quad. Each control scales every absorptivity by 0.1%.
+one warped quad. Each control scales every absorptivity by 0.1% (the liquid's absorption coefficient in the two-phase setups).
 
 The compressible solvers solve for p_rgh around 1e5 Pa, so a converged
 pressure solve is only defined to ~1e-9 Pa (VelaCFD's DIC is a multicolour

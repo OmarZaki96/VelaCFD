@@ -1,1 +1,0 @@
-- Laplacian mesh motion across `cyclicAMI` patches and motion fields that override a coupled patch with a plain condition (`patchType cyclicAMI; type fixedValue;`), the `solidBodyMotionDisplacement` point condition and `uniformFixedValue` cell-motion conditions: the relativeMotion (box2D) tutorial runs and matches OpenFOAM v1912.

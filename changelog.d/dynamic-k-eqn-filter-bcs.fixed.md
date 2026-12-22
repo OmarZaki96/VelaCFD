@@ -1,1 +1,0 @@
-- dynamicKEqn: the test filter of U now updates U's boundary conditions, as OpenFOAM v1912's LES filters do (including once while the model is set up), so time-dependent inlet conditions see the same number of updates.

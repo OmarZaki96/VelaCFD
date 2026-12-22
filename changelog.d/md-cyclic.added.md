@@ -1,1 +1,0 @@
-- mdFoam / mdEquilibrationFoam on meshes with translational cyclic patches (the periodicCubeArgon and periodicCubeWater tutorials): molecules cross the patches and interact with the periodic images of the others, and the start-up overlap removal works across them, as OpenFOAM v1912's referred interaction lists. Gate cases in the md gate.

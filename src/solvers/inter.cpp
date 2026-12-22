@@ -500,16 +500,22 @@ void InterSolver::plicCorrect(const fv::volScalarField& alpha, const fv::surface
     const fv::FvContext& ctx = *ctx_;
     if (ctx.nGhosts() > 0 || parallel::nRanks() > 1)
         io::refuse("divSchemes", "div(phi,alpha) MPLIC/PLIC runs serially only so far");
-    if (meshMoving()) io::refuse("divSchemes", "div(phi,alpha) MPLIC/PLIC on a moving mesh is not supported yet");
     const PolyMesh& pm = polyMeshRef();
     for (const auto& patch : pm.patches)
         if (patch.type == "cyclic" || patch.type == "cyclicAMI" || patch.type == "cyclicACMI" ||
             patch.type == "cyclicSlip" || patch.type == "nonConformalCyclic")
             io::refuse("divSchemes", "div(phi,alpha) MPLIC/PLIC with the " + patch.type + " patch " + patch.name +
                                          " is not supported yet");
-    // Built for the mesh at hand (a refined mesh rebuilds the solver).
-    if (!plicCutter_ || plicMesh_ != &pm) {
+    // Built for the mesh at hand (a refined mesh rebuilds the solver), and
+    // again after the points moved: OpenFOAM 13 cuts the cells of the
+    // current geometry, with the point interpolation weights of it.
+    const auto same = [](const Vec3& a, const Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+    const bool moved =
+        meshMoving() && plicCutter_ && plicMesh_ == &pm &&
+        !std::equal(plicMeshPoints_.begin(), plicMeshPoints_.end(), pm.points.begin(), pm.points.end(), same);
+    if (!plicCutter_ || plicMesh_ != &pm || moved) {
         plicMesh_ = &pm;
+        if (meshMoving()) plicMeshPoints_ = pm.points;
         plicPoints_ = std::make_unique<functionObjects::CellPointInterpolation>(pm);
         plicCutter_ = std::make_unique<fv::Mplic>(pm, plicPoints_->geometry());
     }

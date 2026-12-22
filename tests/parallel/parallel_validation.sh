@@ -12,7 +12,7 @@
 #      (so the processor directories VelaCFD writes are read by OpenFOAM).
 #   3. The reconstructed VelaCFD fields must match OpenFOAM's parallel run and
 #      VelaCFD's serial run (tight linear-solver tolerances, 1e-6 relative).
-#      (pitzDailyKEpsilon: OpenFOAM's serial run, see the case below.)
+#      (some cases: OpenFOAM's serial run or VelaCFD's, see the lists below.)
 #   4. Must-fail control: nu (compressible: mu) changed by 0.1% in the VelaCFD copy must FAIL
 #      the comparison with OpenFOAM.
 # A determinism gate runs one decomposed case twice with binary output and
@@ -341,6 +341,44 @@ pts = [(x, y, z) for z in (0.0015, 0.0039, 0.0063)
 open(p, "w").write(head + "(\n" + "\n".join("(%.4f %.4f %.4f)" % q for q in pts) + "\n)\n")
 PY
 cases+=("dpmCollide DPMFoam 0.0004 1_2_1 2 U.air p alpha.air")
+# Coal combustion: coalChemistryFoam simplifiedSiwek (coal and limestone
+# clouds, devolatilisation, surface reaction, P1 radiation, the fvOptions
+# cellSet source) on two processors split along x. The cellSet is read from
+# each processor's own sets; P1's gammaRad has zero boundary values on the
+# processor patches as in v1912 (ThermoCloud::ap() built without them), so
+# the face value there is not the neighbour cell's. The split along y puts
+# the methane source into one cell on one side, where PBiCGStab's first
+# residual vanishes in that cell and the solve stops on a round-off tie.
+c="$WORK/coalSiwek"
+newCase "$TUT/lagrangian/coalChemistryFoam/simplifiedSiwek" "$c"
+rm -rf "$c/constant/polyMesh"
+[ -d "$c/0.orig" ] && { rm -rf "${c:?}/0"; cp -r "$c/0.orig" "$c/0"; }
+python3 - "$c" <<'PY'
+import re, sys
+c = sys.argv[1]
+def edit(p, pat, rep, flags=0):
+    s = open(p).read()
+    s2 = re.sub(pat, rep, s, flags=flags)
+    if s2 == s:
+        sys.exit("edit had no effect on " + p + ": " + pat)
+    open(p, "w").write(s2)
+cd = c + "/system/controlDict"
+for k, v in (("endTime", "0.003"), ("deltaT", "2e-5"), ("writeControl", "timeStep"), ("writeInterval", "150"),
+             ("writePrecision", "17"), ("adjustTimeStep", "no")):
+    edit(cd, r"\n" + k + r"\s+[^;]*;", "\n%s %s;" % (k, v))
+edit(cd, r"\nfunctions\s*\{.*", "\n", re.S)
+for cl in ("coalCloud1", "limestoneCloud1"):
+    edit(c + "/constant/%sProperties" % cl, r"\ncloudFunctions\s*\{.*", "\ncloudFunctions\n{\n}\n", re.S)
+fs = c + "/system/fvSolution"
+edit(fs, r"solver\s+(GAMG|smoothSolver);", "solver PBiCGStab; preconditioner DILU;")
+edit(fs, r"smoother\s+\w+;", "")
+edit(fs, r"tolerance\s+[^;]+;", "tolerance 1e-14;")
+edit(fs, r"relTol\s+[^;]+;", "relTol 0;")
+edit(c + "/constant/fvOptions", r"(\n\s*timeStart\s+)0\.1;", r"\g<1>0;")
+PY
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1) ||
+    { echo "coalSiwek mesh/topoSet failed"; exit 1; }
+cases+=("coalSiwek coalChemistryFoam 0.003 2_1_1 2 U T p G CH4 O2 CO2 H2O")
 # Surface film: reactingParcelFoam rivuletPanel (cloud inactive), the gas
 # and the film region decomposed separately (gas 2 2 1, film 4 1 1: a film
 # cell's gas face is often on another processor). filmPanel: the tutorial's
@@ -1037,21 +1075,23 @@ cases+=("movingChannelCyclicP pimpleFoam 0.02 1_2_1 2 U p phi meshPhi cellDispla
 cases+=("movingChannelCyclicVelocityP pimpleFoam 0.02 3_2_1 6 U p phi meshPhi cellMotionUy pointMotionUy")
 
 # OpenFOAM v1912's own decomposed k-epsilon (and SST) runs are not decomposition
-# invariant: it differs from its serial run by up to 1e-3 (k, nut), starting
-# in the wall-function cells next to processor boundaries (1e-6 after the
-# first iteration, amplified by the SIMPLE iterations). VelaCFD's decomposed
-# run reproduces the serial solution, so for this case the reference is
-# OpenFOAM's serial run; the difference of OpenFOAM's parallel run is
-# printed for information.
+# invariant: pitzDaily k-epsilon differs from its serial run by up to 1e-3
+# (k, nut), starting in the wall-function cells next to processor
+# boundaries: epsilon's processor values stay those of its last solve while
+# the wall function changes the wall cells, so the epsilon equation's
+# convection limiter and gradients see the old ones. VelaCFD reproduces
+# that (VolField::freezeGhosts), so the case is compared with OpenFOAM's
+# decomposed run (decompRef, 2e-9).
 #
-# The same holds for OpenFOAM v1912 runs where a cyclic is split between
+# OpenFOAM's decomposed runs also differ from its serial ones for OpenFOAM v1912 runs where a cyclic is split between
 # processors (processorCyclic) in the periodic channel (pimpleFoam, from the
 # first time step, by up to 3e-3 in U; cut in y instead, without
 # processorCyclic patches, it matches its serial run to 1e-11) and in the
 # k-omega SST duct (1e-4 in k). Its k-epsilon duct does match, so that case
 # is compared with OpenFOAM's decomposed run. Its refined AMI pipe split
 # along the pipe (1_1_3) differs from its serial run by up to 3e-4
-# (epsilon); VelaCFD's decomposed runs match the serial ones to 1e-11. With
+# (epsilon), from the same stale processor epsilon, so it is compared with
+# OpenFOAM's decomposed run too. With
 # the rotational cyclic pipe split between processors its k-omega SST run
 # differs by 1e-4 (k) and its k-epsilon run on 4 processors by 2e-9.
 #
@@ -1060,11 +1100,13 @@ cases+=("movingChannelCyclicVelocityP pimpleFoam 0.02 3_2_1 6 U p phi meshPhi ce
 # the cells next to the processor faces (its displacement solve reports a
 # "solution singularity" there, from the 1/SMALL wall diffusivity), while
 # VelaCFD's serial run matches OpenFOAM's serial run exactly.
-serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST channelCyclic ductCyclicKOmegaSST pipeCyclicAMIRefined pipeCyclicRotational movingChannel_inverseDistance simpleRotorOverset4 filmEvap "
+serialRef=" channelCyclic pipeCyclicRotational movingChannel_inverseDistance simpleRotorOverset4 filmEvap "
 # Next to a cyclicAMI, OpenFOAM v1912's wall distance moves wall points by
 # the face centres, which is wrong unless faces match one to one (see
 # docs/solvers.md); VelaCFD's differs on purpose, so the k-omega SST AMI pipe
-# is compared with VelaCFD's serial run (OpenFOAM's printed for information).
+# is compared with VelaCFD's serial run (OpenFOAM's printed for information),
+# with the serial forms of k-omega SST on the processor faces
+# (VELA_SST_PROCESSOR_V1912=0, see decompRef).
 # So is the k-omega SST rotational pipe: its first iteration agrees with
 # OpenFOAM's serial run to round-off (4e-11 in nut, in the cells next to the
 # axis), but this case amplifies round-off strongly (OpenFOAM's own
@@ -1082,8 +1124,14 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # equidistant faces tie: which one wins depends on the order the face-cell
 # wave visits them, which a processor boundary changes (OpenFOAM's damBreakLTS
 # on 4 processors differs from its serial run by 8e-3 in alpha after 30
-# steps).
-decompRef=" discCyclicIso aachenBombSpray mppicColumn dpmCollide filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS "
+# steps). k-omega SST in v1912's decomposed runs: F1's processor-patch value
+# takes the processor face's own wall distance (meshWave patchDistance),
+# not the neighbour cell's, and omega's processor-patch values are those
+# the last solve left, while the wall function has since changed omega in
+# the wall cells (grad(omega) and CDkOmega use them); VelaCFD reproduces
+# both, so its decomposed SST runs follow OpenFOAM's decomposed runs (the
+# pitzDaily SST case's 7e-3 in k from the serial run, the SST duct's 1e-4).
+decompRef=" pitzDailyKEpsilon pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
@@ -1091,7 +1139,11 @@ velaSerial() { "$BUILD/vela" -strict -case "$1" > "$1/log.vela" 2>&1; }
 velaParallel() {  # case n
     # stdout and stderr apart: mpirun forwards the two streams separately and
     # can splice a notice (stderr) into the middle of a log line (stdout).
-    (cd "$1" && $MPIRUN -np "$2" "$BUILD/vela" -parallel -strict > log.vela 2> log.vela.err)
+    # The cases compared with VelaCFD's serial run take the serial forms on
+    # the processor faces (VELA_SST_PROCESSOR_V1912=0).
+    local sst=1
+    [[ $velaRef == *" ${name:-} "* ]] && sst=0
+    (cd "$1" && VELA_SST_PROCESSOR_V1912=$sst $MPIRUN -np "$2" "$BUILD/vela" -parallel -strict > log.vela 2> log.vela.err)
 }
 # blockMesh, unless the case brings its own (refined) mesh.
 meshIfNeeded() { [ -f "$1/constant/polyMesh/owner" ] || (cd "$1" && blockMesh > log.blockMesh 2>&1); }
@@ -1247,6 +1299,9 @@ for entry in "${cases[@]}"; do
     elif [ -f "$vc/constant/thermophysicalProperties.water" ]; then
         sed -i 's/^\( *rho0  *\)1027;/\11028;/' "$vc/constant/thermophysicalProperties.water"
         grep -q "rho0  *1028;" "$vc/constant/thermophysicalProperties.water" || { echo "  control edit failed"; fail=1; }
+    elif [ -f "$vc/constant/coalCloud1Properties" ]; then  # coal: parcel rho0 + 0.1%
+        sed -i 's/^\( *rho0  *\)1000;/\11001;/' "$vc/constant/coalCloud1Properties"
+        grep -q "rho0  *1001;" "$vc/constant/coalCloud1Properties" || { echo "  control edit failed"; fail=1; }
     elif [ -f "$vc/constant/kinematicCloudProperties" ]; then  # MPPIC/DPM: parcel rho0 + 0.1%
         sed -i 's/^\( *rho0  *\)2526;/\12528.526;/' "$vc/constant/kinematicCloudProperties"
         grep -q "rho0  *2528.526;" "$vc/constant/kinematicCloudProperties" || { echo "  control edit failed"; fail=1; }

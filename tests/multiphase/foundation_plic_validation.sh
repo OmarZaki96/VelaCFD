@@ -18,6 +18,9 @@
 #   mplic3d  6 cells deep, MPLIC, 10 steps
 #   plic3d   6 cells deep, PLIC interfaceCompression vanLeer 1, 10 steps
 #   plic2d   2-D, PLIC vanLeer, 10 steps
+#   mplicRotating  2-D, MPLIC, the box rotating about its centre (solid
+#            body, 20 rad/s, gravity fixed), 5 steps: the cells are cut in
+#            the moved geometry
 # Must-fail control: mplic2d with upwind face values must not match.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, setFields, foamRun)
@@ -37,18 +40,19 @@ REF="$HERE/data/foundationPlic"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_PLIC_TOL:-1e-10}
 COMPARED="U p_rgh alpha.water"
-# name:scheme:cells deep:end time
+# name:scheme:cells deep:end time[:rotating]
 CASES='mplic2d:MPLIC:1:0.02
 mplic3d:MPLIC:6:0.01
 plic3d:PLIC interfaceCompression vanLeer 1:6:0.01
-plic2d:PLIC vanLeer:1:0.01'
+plic2d:PLIC vanLeer:1:0.01
+mplicRotating:MPLIC:1:0.005:rotating'
 
 header() {  # class object
     echo "FoamFile { format ascii; class $1; object $2; }"
 }
 
-makeCase() {  # dir scheme nz endTime
-    local c=$1 scheme=$2 nz=$3 end=$4
+makeCase() {  # dir scheme nz endTime [rotating]
+    local c=$1 scheme=$2 nz=$3 end=$4 motion=${5:-}
     mkdir -p "$c/0" "$c/constant" "$c/system"
     local walls="leftWall rightWall lowerWall lid" fbPatch fbField=''
     if [ "$nz" = 1 ]; then
@@ -145,6 +149,24 @@ EOF
       for w in $walls; do echo "$w { type noSlip; }"; done
       echo "$fbField }"
     } > "$c/0/U"
+    if [ "$motion" = rotating ]; then
+        { header dictionary dynamicMeshDict
+          cat <<'EOF'
+mover
+{
+    type motionSolver;
+    libs ("libfvMotionSolvers.so");
+    motionSolver solidBody;
+    cellZone all;
+    solidBodyMotionFunction rotatingMotion;
+    origin (0.12 0.12 0);
+    axis (0 0 1);
+    omega 20;
+}
+EOF
+        } > "$c/constant/dynamicMeshDict"
+        sed -i 's/{ type noSlip; }/{ type movingWallVelocity; value uniform (0 0 0); }/' "$c/0/U"
+    fi
     local f
     for f in p_rgh p; do
         { header volScalarField $f
@@ -159,9 +181,9 @@ EOF
 }
 
 fail=0
-while IFS=: read -r name scheme nz end; do
+while IFS=: read -r name scheme nz end motion; do
     c=$WORK/$name
-    rm -rf "${c:?}"; makeCase "$c" "$scheme" "$nz" "$end"
+    rm -rf "${c:?}"; makeCase "$c" "$scheme" "$nz" "$end" "$motion"
     if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         (cd "$c" && blockMesh > log.blockMesh 2>&1 && setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1) ||
             { echo "OpenFOAM failed for $name"; exit 1; }
