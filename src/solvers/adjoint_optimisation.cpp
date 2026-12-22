@@ -310,6 +310,8 @@ void AdjointOptimisationSolver::swapAdjointState(AdjointState& s) {
     std::swap(isConstraint_, s.isConstraint);
     std::swap(isDoubleSided_, s.isDoubleSided);
     std::swap(isNullAdjoint_, s.isNull);
+    std::swap(adjointInactive_, s.inactive);
+    std::swap(noSensitivities_, s.noSens);
     std::swap(adjointIters_, s.iters);
     std::swap(adjointInitialIters_, s.initialIters);
     std::swap(adjointResidualControl_, s.residualControl);
@@ -665,6 +667,9 @@ void AdjointOptimisationSolver::readOptimisationDict() {
     po.caseDir = case_.dir();
     optDict_ = io::readDictionary(case_.dir() + "/system/optimisationDict", po);
     v2412Layout_ = translateV2412OptimisationDict(optDict_);
+    // A v2412 run without design variables (reEval: primal and objectives
+    // only) is recognised by the case's v2412 dialect.
+    if (!v2412Layout_ && !optDict_.findDict("optimisation") && io::v2412Dialect()) v2412Layout_ = true;
     io::notices().watch(optDict_, "system/optimisationDict", {});
     const io::Dictionary& d = optDict_;
     const std::string manager = d.get<std::string>("optimisationManager");
@@ -768,7 +773,7 @@ void AdjointOptimisationSolver::readOptimisationDict() {
             ++k;
             adjointName_ = an;
             const io::Dictionary& as = adjs.subDict(adjointName_);
-            if (!as.getOrDefault<bool>("active", true)) io::refuse("adjointSolvers", "an inactive adjoint solver");
+            adjointInactive_ = !as.getOrDefault<bool>("active", true);
             // v2412 adjointNull: no adjoint equations; its objectives (geometric
             // constraints) are evaluated with the primal and differentiated
             // with zero adjoint fields.
@@ -790,7 +795,13 @@ void AdjointOptimisationSolver::readOptimisationDict() {
             // v2412: a double-sided constraint is not a (single-sided) one.
             isDoubleSided_ = v2412Layout_ && as.getOrDefault<bool>("isDoubleSidedConstraint", false);
             if (isDoubleSided_) isConstraint_ = false;
-            (void)as.getOrDefault<bool>("computeSensitivities", true);
+            noSensitivities_ = !as.getOrDefault<bool>("computeSensitivities", true);
+            if ((adjointInactive_ || noSensitivities_) && (!v2412Layout_ || steadyOpt_ || sensitivitiesOnly_))
+                io::refuse("adjointSolvers", adjointInactive_ ? "an inactive adjoint solver outside a v2412 singleRun"
+                                                              : "computeSensitivities false outside a v2412 singleRun");
+            if (!noSensitivities_ && !optDict_.findDict("optimisation"))
+                throw std::runtime_error("optimisationDict: adjoint solver " + adjointName_ +
+                                         " computes sensitivities but there is no optimisation dictionary");
             if (isNullAdjoint_) {
                 adjointIters_ = adjointInitialIters_ = 0;
                 adjointResidualControl_ = nullptr;
@@ -1027,7 +1038,11 @@ void AdjointOptimisationSolver::readOptimisationDict() {
         }
     }
 
-    // Sensitivities.
+    // Sensitivities (a v2412 case without design variables computes none).
+    if (!d.findDict("optimisation")) {
+        log_ << "Found 0 adjoint solvers acting as constraints\n";
+        return;
+    }
     const io::Dictionary& sens = d.subDict("optimisation").subDict("sensitivities");
     const std::string sensType = sens.get<std::string>("type");
     log_ << "\nadjointSensitivity type : " << sensType << "\n";
@@ -2892,8 +2907,17 @@ int AdjointOptimisationSolver::runSensitivitiesOnly() {
 // averageIter, and an adjoint solver's design-variable sensitivities once
 // computed) and <time>/uniform/objectives/<adjoint>/<adjoint>_<objective>
 // (objective::writeData), written with every time directory.
-void AdjointOptimisationSolver::writeUniformV2412() const {
-    writeShapeUniformV2412();
+// computeSensitivities false: v2412 keeps an empty sensitivities list,
+// written with the solver's dictionary.
+void AdjointOptimisationSolver::markNoSensitivities(label k) {
+    const auto i = static_cast<std::size_t>(k);
+    if (i >= v2412Derivatives_.size()) return;
+    v2412Derivatives_[i].clear();
+    v2412DerivativesSet_[i] = 1;
+}
+
+void AdjointOptimisationSolver::writeUniformV2412(bool solverDictsOnly) const {
+    if (!solverDictsOnly) writeShapeUniformV2412();
     if (!parallel::master()) return;
     const std::string tn = time_->timeName();
     const std::string base = case_.dataDir() + "/" + tn + "/uniform";
@@ -2909,7 +2933,7 @@ void AdjointOptimisationSolver::writeUniformV2412() const {
         return out;
     };
     std::filesystem::create_directories(base + "/solvers");
-    for (label pi = 0; pi < nPrimalSolvers(); ++pi) {
+    for (label pi = 0; pi < (solverDictsOnly ? 0 : nPrimalSolvers()); ++pi) {
         const std::string name = primalStates_.empty() || pi == activePrimal_ ? primalName_ : primalStates_[pi].name;
         const label avg = pi < static_cast<label>(primalAverageIter_.size()) ? primalAverageIter_[pi] : 0;
         io::writeFileContents(base + "/solvers/" + name,
@@ -2930,6 +2954,7 @@ void AdjointOptimisationSolver::writeUniformV2412() const {
                               io::fileHeader(isNull ? "null" : "adjointSimple", tn + "/uniform/solvers", sname, o) +
                                   body + io::fileFooter(),
                               o.compress);
+        if (solverDictsOnly) continue;
         const std::vector<Objective>& objs = k == activeAdjoint_ ? objectives_ : st.objectives;
         const std::string odir = base + "/objectives/" + sname;
         std::filesystem::create_directories(odir);
@@ -3192,8 +3217,16 @@ int AdjointOptimisationSolver::run() {
             writeObjectiveFile(time_->value());
         }
 
-        // Adjoint.
+        // Adjoint (v2412 adjointSimple::solve does nothing when inactive).
         adjointPhase_ = true;
+        if (adjointInactive_) {
+            // adjointSolver::computeObjectiveSensitivities, then the solver's
+            // dictionary (only) at a write time.
+            if (!noSensitivities_) computeSensitivities();
+            else markNoSensitivities(k);
+            if (time_->writeTime()) writeUniformV2412(true);
+            continue;
+        }
         t0 = time_->value();
         log_ << "Setting endTime to " << num(t0 + adjointIters_) << "\n";
         time_->setEndTime(t0 + adjointIters_);
@@ -3222,7 +3255,8 @@ int AdjointOptimisationSolver::run() {
         // v2412 computes each adjoint solver's sensitivities right after
         // its solution (written at that time).
         if (v2412Layout_) {
-            computeSensitivities();
+            if (!noSensitivities_) computeSensitivities();
+            else markNoSensitivities(k);
             writeUniformV2412();
         }
     }

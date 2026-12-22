@@ -1,0 +1,1 @@
+- adjointOptimisationFoam runs the v2412 topology tutorials' `reEval` cases: a `singleRun` without design variables whose adjoint solver is `active false` and `computeSensitivities false` (primal and objectives only, as v2412).

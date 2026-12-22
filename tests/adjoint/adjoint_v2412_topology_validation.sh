@@ -36,6 +36,10 @@
 #                Helmholtz-filtered aTilda, signed distances from its zero
 #                iso-surface, sigmoidalHeaviside) updated by MMA, with a
 #                stepRamp volume target
+#   reEval2D     nullSpace2D's flow re-evaluated without design variables
+#                (the reEval tutorials' singleRun: an inactive adjoint
+#                solver with computeSensitivities false, a v2412 controlDict
+#                banner); compares p, phi, the unsolved pa and the objectives
 # Further: serial, 3 optimisation cycles, linear solvers tightened to
 # tolerance 1e-15, relTol 0 (maxIter 5000).
 # Compared within 1e-8 of each file's largest value: the objective files, the
@@ -47,8 +51,8 @@
 # number layout must match.
 # Must-fail controls: nullSpace2D with maxInitChange 1e-3 relative larger,
 # isqp2D with the penalty c 1% larger, sa2D without the porosity term of
-# the adjoint eikonal equation, and levelSet2D with a 1% wider Heaviside
-# band, must FAIL.
+# the adjoint eikonal equation, levelSet2D with a 1% wider Heaviside
+# band, and reEval2D with its adjoint solver active, must FAIL.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference
 # (the meshes are still made by the given VelaCFD build).
@@ -79,9 +83,12 @@ update = name in isqp
 sa = name in ('sa2D', 'saMass2D')
 # A level-set design updated by MMA.
 ls = name == 'levelSet2D'
+# reEval: the flow through a final design (no design variables) with an
+# inactive adjoint solver that computes no sensitivities.
+reev = name == 'reEval2D'
 # Two adjoint solvers on one primal: the losses and a flow-split constraint.
 mass = isqp.get(name, name) in ('darcyBP2D', 'saMass2D')
-name = isqp.get(name, 'nullSpace2D' if sa or ls else name)
+name = isqp.get(name, 'nullSpace2D' if sa or ls or reev else name)
 threeD = name == 'box3D'
 
 def header(cls, obj, loc=None):
@@ -299,6 +306,19 @@ for pa in pas:
         ('inlet', ['type zeroGradient;']),
         ('"outlet.*"', ['type adjointOutletPressure;', 'value uniform 0;']),
         ('walls', ['type zeroGradient;'])]), '0')
+if reev:
+    os.remove(os.path.join(case, 'system/fvOptions'))
+    put('system/optimisationDict', 'dictionary',
+        'optimisationManager singleRun;\n\nprimalSolvers\n{\n    op1\n    {\n        active true;\n'
+        '        type incompressible;\n        solver simple;\n' +
+        indent(controls('p').replace('"p.*" 1e-12;', '"p.*" 1e-12; "U.*" 1e-12;'), 8) + '    }\n}\n\n'
+        'adjointManagers\n{\n    adjManager1\n    {\n        primalSolver op1;\n        adjointSolvers\n        {\n' +
+        indent(adjointSolver('as1', losses).replace('active true;', 'active false;\n    computeSensitivities false;'),
+               12) + '        }\n    }\n}\n')
+    # A v2412 case is told by its controlDict banner.
+    p = os.path.join(case, 'system/controlDict')
+    t = open(p).read().replace('endTime 3;', 'endTime 60;').replace('writeInterval 1;', 'writeInterval 60;')
+    open(p, 'w').write('/*---*\\\n| Version:  v2412 |\n\\*---*/\n' + t)
 PY
 }
 
@@ -350,18 +370,25 @@ od = os.path.join(case, 'optimisation', 'objective', '0')
 for f in sorted(os.listdir(od)):
     shutil.copy(os.path.join(od, f), os.path.join(out, 'objective_' + f))
 u = os.path.join(case, last, 'uniform')
-open(os.path.join(out, 'topOVars'), 'w').write('\n'.join(lists(os.path.join(u, 'topOVars'))) + '\n')
-um = raw(os.path.join(u, 'updateMethodDict')).decode('latin-1')
-um = um.split('// * * *', 1)[-1]
-keep = [m.group(0) for m in re.finditer(r'^\s*(\w+)\s+[-0-9.eE+]+;', um, re.M)]
-open(os.path.join(out, 'updateMethod'), 'w').write('\n'.join(k.strip() for k in keep) + '\n')
+design = os.path.exists(os.path.join(u, 'topOVars'))
+if design:
+    open(os.path.join(out, 'topOVars'), 'w').write('\n'.join(lists(os.path.join(u, 'topOVars'))) + '\n')
+    um = raw(os.path.join(u, 'updateMethodDict')).decode('latin-1')
+    um = um.split('// * * *', 1)[-1]
+    keep = [m.group(0) for m in re.finditer(r'^\s*(\w+)\s+[-0-9.eE+]+;', um, re.M)]
+    open(os.path.join(out, 'updateMethod'), 'w').write('\n'.join(k.strip() for k in keep) + '\n')
+else:
+    # No design: the flow and the (unsolved) adjoint pressure.
+    for f in ('p', 'phi', 'pa'):
+        open(os.path.join(out, f), 'w').write('\n'.join(lists(os.path.join(case, last, f))) + '\n')
 sd = os.path.join(u, 'solvers')
 for f in sorted(x.removesuffix('.gz') for x in os.listdir(sd)):
     s = [l for l in lists(os.path.join(sd, f)) if l.startswith('sensitivities')]
     if s:
         open(os.path.join(out, 'solver_' + f), 'w').write(s[0] + '\n')
-beta = lists(os.path.join(case, last, 'beta'))
-open(os.path.join(out, 'beta'), 'w').write(beta[0] + '\n')
+if design:
+    beta = lists(os.path.join(case, last, 'beta'))
+    open(os.path.join(out, 'beta'), 'w').write(beta[0] + '\n')
 iso = os.path.join(case, 'optimisation', 'topOIsoSurfaces', 'topOIsoSurface' + last)
 if os.path.exists(iso + '.vtp'):
     # Each face as its points, starting from its smallest point: where a
@@ -433,7 +460,7 @@ sys.exit(0 if ok else 1)
 PY
 }
 
-CASES=${VELA_TOPO_CASES:-"nullSpace2D darcyBP2D box3D isqp2D isqpBP2D sa2D saMass2D levelSet2D"}
+CASES=${VELA_TOPO_CASES:-"nullSpace2D darcyBP2D box3D isqp2D isqpBP2D sa2D saMass2D levelSet2D reEval2D"}
 
 if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
     command -v adjointOptimisationFoam >/dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
@@ -500,5 +527,14 @@ PY
 (cd "$c" && vela > log.run 2>&1) || { echo "vela failed in $c"; exit 1; }
 extract "$c" "$c.out"
 if compare "$DATA/levelSet2D" "$c.out" 1e-8; then echo "control PASSED (must FAIL)"; fail=1; else echo "control FAILS as required"; fi
+
+echo "== must-fail control: reEval2D with its adjoint solver active"
+c="$WORK/control_active"
+prepare reEval2D "$c"
+sed -i 's/active false;/active true;/' "$c/system/optimisationDict"
+grep -q "active true;" "$c/system/optimisationDict"
+(cd "$c" && vela > log.run 2>&1) || { echo "vela failed in $c"; exit 1; }
+extract "$c" "$c.out"
+if compare "$DATA/reEval2D" "$c.out" 1e-8; then echo "control PASSED (must FAIL)"; fail=1; else echo "control FAILS as required"; fi
 
 [ $fail = 0 ] && echo "adjoint_v2412_topology_validation: PASS" || { echo "adjoint_v2412_topology_validation: FAIL"; exit 1; }

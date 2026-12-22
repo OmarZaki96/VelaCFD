@@ -334,7 +334,7 @@ private:
     // active one; the others wait in adjointStates_ (swapped in and out).
     struct AdjointState {
         std::string name, fieldSuffix;
-        bool isConstraint = false, isDoubleSided = false, isNull = false;
+        bool isConstraint = false, isDoubleSided = false, isNull = false, inactive = false, noSens = false;
         label iters = 0, initialIters = 0;
         const io::Dictionary* residualControl = nullptr;
         const io::Dictionary* controls = nullptr;
@@ -372,6 +372,9 @@ private:
     bool isConstraint_ = false;  // the active solver is a constraint
     bool isDoubleSided_ = false;  // ... a v2412 double-sided constraint (isConstraint_ false)
     bool isNullAdjoint_ = false;  // the active solver is a v2412 adjointNull
+    // v2412 `active false`: fields and objectives exist, the equations are
+    // never solved; `computeSensitivities false`: no sensitivities.
+    bool adjointInactive_ = false, noSensitivities_ = false;
     void swapAdjointState(AdjointState& s);
     void activateAdjoint(label i);
     label nAdjointSolvers() const { return static_cast<label>(adjointStates_.size()); }
@@ -510,7 +513,10 @@ private:
     void writeObjectiveInstant(double t) const;
     void writeObjectiveFile(double t) const;
     void writeObjectiveFileV2412(double t) const;
-    void writeUniformV2412() const;
+    // solverDictsOnly: only the adjoint solvers' dictionaries (v2412
+    // adjointSolverManager forcing the solver's own write).
+    void writeUniformV2412(bool solverDictsOnly = false) const;
+    void markNoSensitivities(label k);
     void writeShapeUniformV2412() const;
     bool meshMoved_ = false;
     void writeCpuCostRow(label lineSearchIters, bool header);

@@ -719,6 +719,14 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   constraint uses the `stepRamp` Function1, which is now read everywhere.
   Laminar R_05x_NB_01x agrees with v2412 to 3e-13 and turbulent
   R_05x_NB_01 to 2e-11 over two cycles.
+  The tutorials' `reEval` runs (a `singleRun` without an `optimisation`
+  dictionary, its adjoint solver `active false` with
+  `computeSensitivities false`) run in cases whose controlDict banner says
+  v2412: the primal is solved and the objectives evaluated, the adjoint
+  fields are created but never solved, and the solver dictionary carries
+  an empty `sensitivities` list, as v2412 writes them. The R_10x reEval on
+  a mesh made by v2412's cfMesh from the optimised shape agrees with v2412
+  to 7e-14; VelaCFD does not yet run cfMesh itself.
   Refused: line searches for topology designs, MMA with
   `dynamicRhoInitialisation`, level-set designs in parallel runs, and
   restarts of a topology run.
