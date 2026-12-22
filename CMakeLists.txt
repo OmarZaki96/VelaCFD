@@ -153,6 +153,7 @@ set(VELA_CUDA_SOURCES
   src/fv/iso_advection.cpp
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
+  src/fv/fv_option_topo.cpp
   src/fv/fv_option_mass_source.cpp
   src/fv/fv_option_volume_blockage.cpp
   src/fv/fv_option_ou_force.cpp
@@ -195,6 +196,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/adjoint_turbulence.cpp
   src/solvers/adjoint_parameterisation.cpp
   src/solvers/adjoint_shape.cpp
+  src/solvers/adjoint_topology.cpp
   src/solvers/basic.cpp
   src/solvers/boundary.cpp
   src/solvers/basic_more.cpp

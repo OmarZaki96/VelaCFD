@@ -185,6 +185,9 @@ ControlDict readControlDict(const std::string& caseDir) {
     d.readIfPresent("adjustTimeStep", c.adjustTimeStep);
     d.readIfPresent("maxCo", c.maxCo);
     d.readIfPresent("maxDeltaT", c.maxDeltaT);
+    // Time::readDict (v1912 and v2412): compression is turned off for
+    // binary output.
+    if (c.writeFormat == "binary") c.writeCompression = false;
     notices().watch(c.dict, c.dict.sourceName(), controlDictRules);
     if (c.writeFormat != "ascii" && c.writeFormat != "binary")
         throw ParseError(caseDir + "/system/controlDict: unknown writeFormat '" + c.writeFormat + "'");

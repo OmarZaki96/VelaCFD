@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: LicenseRef-VelaCFD
+//
+// State of adjointOptimisationFoam's porosity-based topology optimisation
+// (OpenFOAM v2412 designVariables type topO): the design (one porosity
+// value alpha per cell), its regularised (alphaTilda) and projected (beta)
+// fields, and the nullSpace update method.
+#pragma once
+
+#include <array>
+#include <memory>
+#include <vector>
+
+#include "vela/fv/function1.hpp"
+#include "vela/fv/topo_interpolation.hpp"
+#include "vela/solvers/adjoint_optimisation.hpp"
+
+namespace vela::solvers {
+
+struct AdjointOptimisationSolver::TopO {
+    // topOZones: cells of fixedPorousZones (with their values),
+    // fixedZeroPorousZones and adjointPorousZones, and the cells next to
+    // patches of type patch (IOcells).
+    std::vector<std::vector<label>> fixedPorous, fixedZero, adjointPorous;
+    std::vector<scalar> fixedPorousValues;
+    std::vector<label> ioCells;
+    // fieldRegularisation: Helmholtz filter (radius already divided by
+    // 2 sqrt(3)) and the projection (sharpening) function.
+    bool regularise = false, project = false, growFromWalls = false;
+    scalar radius = 0, wallValue = 1, tolerance = scalar(1e-6);
+    label iters = 500;
+    fv::TopOInterpolationFunction interp;
+    scalar betaMax = 0, maxInitChange = 0;
+    bool maxInitChangeSet = false;
+    // The design variables and the active ones.
+    std::vector<scalar> alpha;
+    std::vector<label> active;
+    std::unique_ptr<fv::volScalarField> alphaTilda, beta;
+    // nullSpace.
+    bool solveDual = true, adaptiveStep = true, strictMaxDVChange = false;
+    label maxNewtonIters = 6000, maxLineSearchIters = 10, lastAcceleratedCycle = 20, counter = 0;
+    scalar dualTolerance = scalar(1e-12), epsConstr = scalar(1e-3), epsPerturb = scalar(1e-2);
+    scalar aJ = 1, aC = 1, maxDVChange = 0, targetConstraintReduction = scalar(0.5), bcMult = scalar(0.5), eps = 1;
+    bool maxDVChangeSet = false;
+    std::vector<scalar> mu, dualMu, l, dualL, u, dualU;
+    std::vector<scalar> dMu, dDualMu, dL, dDualL, dU, dDualU;
+    // Index subsets (flow constraints, lower bounds, upper bounds).
+    std::array<std::vector<label>, 3> iTilda, iTildaEps, iHat, iRange;
+    std::vector<scalar> correction;  // one value per cell
+};
+
+}  // namespace vela::solvers
