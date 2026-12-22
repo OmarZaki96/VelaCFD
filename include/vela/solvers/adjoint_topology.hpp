@@ -27,6 +27,11 @@ struct AdjointOptimisationSolver::TopO {
     // fieldRegularisation: Helmholtz filter (radius already divided by
     // 2 sqrt(3)) and the projection (sharpening) function.
     bool regularise = false, project = false, growFromWalls = false;
+    // sensitivityTopO with an adjoint turbulence model: the adjoint
+    // eikonal equation (includeDistance) and its controls.
+    bool includeDistance = false;
+    label eikonalIters = 1000;
+    scalar eikonalTolerance = scalar(1e-6), eikonalEpsilon = scalar(0.1);
     scalar radius = 0, wallValue = 1, tolerance = scalar(1e-6);
     label iters = 500;
     fv::TopOInterpolationFunction interp;

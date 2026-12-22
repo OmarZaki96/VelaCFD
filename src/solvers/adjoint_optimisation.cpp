@@ -1002,6 +1002,7 @@ void AdjointOptimisationSolver::readOptimisationDict() {
             std::vector<label> perPrimal(static_cast<std::size_t>(nPrimalSolvers()), 0);
             for (label k = 0; k < nAdjointSolvers(); ++k) {
                 activateAdjoint(k);
+                if (isNullAdjoint_) continue;  // no adjoint fields, no adjoint model
                 if (++perPrimal[static_cast<std::size_t>(adjointPrimal_)] > 1)
                     io::refuse("adjointSpalartAllmaras",
                                "adjointSpalartAllmaras with several adjoint solvers on one primal solver");

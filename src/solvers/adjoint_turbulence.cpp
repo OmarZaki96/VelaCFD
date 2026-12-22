@@ -88,10 +88,11 @@ fv::VolField<T> scatter(const fv::FvContext& ctx, const std::string& name, const
     return f;
 }
 
-// adjointInletNuaTilda, adjointOutletNuaTilda and adjointFarFieldNuaTilda.
+// adjointInletNuaTilda, adjointOutletNuaTilda, adjointFarFieldNuaTilda and
+// v2412's adjointOutletNuaTildaFlux.
 class AdjointNuaTildaPatchField : public fv::MixedPatchField<scalar> {
 public:
-    enum class Kind { inlet, outlet, farField };
+    enum class Kind { inlet, outlet, farField, outletFlux };
     AdjointNuaTildaPatchField(const fv::FvContext& ctx, label patchi, const fv::PatchFieldSpec<scalar>& spec,
                               const AdjointOptimisationSolver& s, Kind kind, std::string typeName)
         : fv::MixedPatchField<scalar>(ctx, patchi, fv::MixedPatchField<scalar>::Kind::fixedValue, spec,
@@ -102,7 +103,7 @@ public:
         if (size_ == 0) return;
         Array<scalar>& rv = refValue();
         mem::synchronize();
-        if (kind_ == Kind::inlet)
+        if (kind_ == Kind::inlet || kind_ == Kind::outletFlux)
             for (label i = 0; i < size_; ++i) rv.data()[i] = 0;
         else
             s_.adjointOutletNuaTildaValue(patchi_, kind_ == Kind::farField, rv.data());
@@ -110,7 +111,12 @@ public:
     bool batchableEvaluate() const override { return false; }
     // adjointInletNuaTilda: valueInternalCoeffs one, valueBoundaryCoeffs zero;
     // adjointFarFieldNuaTilda: the same where the primal flow enters.
+    // adjointOutletNuaTildaFlux: value zero and every coefficient zero.
     void valueInternalCoeffs(scalar* out) const override {
+        if (kind_ == Kind::outletFlux) {
+            for (label i = 0; i < size_; ++i) out[bstart_ + i] = 0;
+            return;
+        }
         if (kind_ == Kind::outlet) return fv::MixedPatchField<scalar>::valueInternalCoeffs(out);
         mem::synchronize();
         const scalar* phi = s_.primalFlux() + start_;
@@ -118,11 +124,24 @@ public:
             out[bstart_ + i] = (kind_ == Kind::inlet || phi[i] < 0) ? scalar(1) : scalar(0);
     }
     void valueBoundaryCoeffs(const scalar* internal, const scalar* boundary, scalar* out) const override {
+        if (kind_ == Kind::outletFlux) {
+            for (label i = 0; i < size_; ++i) out[bstart_ + i] = 0;
+            return;
+        }
         if (kind_ == Kind::outlet) return fv::MixedPatchField<scalar>::valueBoundaryCoeffs(internal, boundary, out);
         mem::synchronize();
         const scalar* phi = s_.primalFlux() + start_;
         for (label i = 0; i < size_; ++i)
             out[bstart_ + i] = (kind_ == Kind::inlet || phi[i] < 0) ? scalar(0) : boundary[bstart_ + i];
+    }
+    void gradientInternalCoeffs(scalar* out) const override {
+        if (kind_ != Kind::outletFlux) return fv::MixedPatchField<scalar>::gradientInternalCoeffs(out);
+        for (label i = 0; i < size_; ++i) out[bstart_ + i] = 0;
+    }
+    void gradientBoundaryCoeffs(const scalar* internal, const scalar* boundary, scalar* out) const override {
+        if (kind_ != Kind::outletFlux)
+            return fv::MixedPatchField<scalar>::gradientBoundaryCoeffs(internal, boundary, out);
+        for (label i = 0; i < size_; ++i) out[bstart_ + i] = 0;
     }
 
 private:
@@ -207,13 +226,13 @@ void AdjointOptimisationSolver::saReadFields() {
     io::FieldData conv = nuaData_;
     for (auto& pd : conv.patches)
         if (pd.type == "adjointInletNuaTilda" || pd.type == "adjointOutletNuaTilda" ||
-            pd.type == "adjointFarFieldNuaTilda")
+            pd.type == "adjointFarFieldNuaTilda" || pd.type == "adjointOutletNuaTildaFlux")
             pd.type = "fixedValue";
     nuaTilda_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, conv));
     for (std::size_t i = 0; i < nuaData_.patches.size(); ++i) {
         const auto& pd = nuaData_.patches[i];
         const label pi = static_cast<label>(i);
-        if (pd.type == "adjointOutletNuaTildaFlux" || pd.type == "adjointOutletFlux")
+        if (pd.type == "adjointOutletFlux")
             io::refuse(pd.type, "patch " + pd.name + ": nuaTilda condition " + pd.type + " is not implemented yet");
         AdjointNuaTildaPatchField::Kind k;
         if (pd.type == "adjointInletNuaTilda")
@@ -222,6 +241,8 @@ void AdjointOptimisationSolver::saReadFields() {
             k = AdjointNuaTildaPatchField::Kind::outlet;
         else if (pd.type == "adjointFarFieldNuaTilda")
             k = AdjointNuaTildaPatchField::Kind::farField;
+        else if (pd.type == "adjointOutletNuaTildaFlux")
+            k = AdjointNuaTildaPatchField::Kind::outletFlux;
         else
             continue;
         fv::PatchFieldSpec<scalar> spec;
@@ -435,8 +456,11 @@ void AdjointOptimisationSolver::saCorrect() {
         for (label c = 0; c < nc; ++c) src[c] = o.weight * o.dJdTMvar1Cell[c];
         M.addSource(Array<scalar>(src), -1);
     }
+    // + fvOptions(nuaTilda) (v2412 topOSource), constrained after relaxing.
+    fvOptions_->addSupKinematic(M);
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", nua.name(), false);
     if (alpha > 0) M.relax(static_cast<scalar>(alpha));
+    fvOptions_->constrain(M);
     logSolve(M.solve(linearSolver(nua.name())));
     nua.correctBoundaryConditions();
 }
@@ -555,8 +579,15 @@ std::vector<scalar> AdjointOptimisationSolver::saDistanceSensitivities() const {
                 spaldingFaces(m, p.start, p.size, Up_->internal().data(), Up_->boundary().data(),
                               turbulence_->nuEff().boundary().data(), primalSA_->wallData().y.data(), nu, 0.41, 9.8);
             const std::vector<Vec3> nsrc = normalVelocitySource(patchi);
+            // Ua's boundary values: adjointWallVelocity's, or what another
+            // condition holds (a fixedValue wall: its value).
             std::vector<Vec3> uap(static_cast<std::size_t>(p.size));
-            adjointWallVelocityValue(patchi, uap.data());
+            if (Uadata_.patches[patchi].type == "adjointWallVelocity") {
+                adjointWallVelocityValue(patchi, uap.data());
+            } else {
+                const Vec3* ub = Uap_->boundary().data() + (p.start - m.nInternalFaces);
+                for (label i = 0; i < p.size; ++i) uap[i] = ub[i];
+            }
             for (label i = 0; i < p.size; ++i) {
                 const SpaldingFace& f = w[i];
                 const scalar Cwf_d = sqrS(f.vtau) / nu / (f.yPlus + f.uPlus * (1 + f.auxA));
@@ -643,10 +674,14 @@ void AdjointOptimisationSolver::solveAdjointEikonal(const std::vector<scalar>& s
         L.scale(eikonalEpsilon_);
         M -= L;
         M.addSource(srcA, -1);
+        // == fvOptions(scaleDims, da) (v2412 topOSource; scaleDims 1).
+        fvOptions_->addSupKinematic(M);
         const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", daName, false);
         if (alpha > 0) M.relax(static_cast<scalar>(alpha));
+        fvOptions_->constrain(M);
         const auto perf = M.solve(linearSolver(daName));
         logSolve(perf, false);
+        fvOptions_->correct(da);
         const scalar residual = perf.empty() ? 0 : perf[0].initialResidual;
         mem::synchronize();
         scalar mx = 0;
