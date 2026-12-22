@@ -388,6 +388,63 @@ SPHEROID = (
     .replace("vi   #eval{ 0.45*$vo };", "vi   #eval{ 0.45*$vo };\nxo   #eval{ 1.2*$vo };\nzo   #eval{ 0.8*$vo };")
 )
 
+# "trisurf": the "project" cube projected onto a triangulated ball (an
+# octahedron split three times, in constant/geometry, ASCII STL) by
+# v2412's triSurfaceMesh, with one vertex projected too.
+TRISURF = (
+    PROJECT.replace(
+        """        type   sphere;
+        origin (0 0 0);
+        radius 1;""",
+        """        type   triSurfaceMesh;
+        file   "ball.stl";""",
+    ).replace("    (-$vo -$vo -$vo) ( $vo", "    project (-$vo -$vo -$vo) (ball) ( $vo")
+)
+
+
+def ball_stl():
+    import math
+
+    tris = []
+    v = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
+    for a in (0, 1):
+        for b in (2, 3):
+            for c in (4, 5):
+                t = [v[a], v[b], v[c]]
+                # outward orientation
+                n = (
+                    (t[1][1] - t[0][1]) * (t[2][2] - t[0][2]) - (t[1][2] - t[0][2]) * (t[2][1] - t[0][1]),
+                    (t[1][2] - t[0][2]) * (t[2][0] - t[0][0]) - (t[1][0] - t[0][0]) * (t[2][2] - t[0][2]),
+                    (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0]),
+                )
+                if sum(n[k] * (t[0][k] + t[1][k] + t[2][k]) for k in range(3)) < 0:
+                    t = [t[0], t[2], t[1]]
+                tris.append(t)
+
+    def unit(p):
+        m = math.sqrt(sum(x * x for x in p))
+        return tuple(x / m for x in p)
+
+    for _ in range(3):
+        nxt = []
+        for a, b, c in tris:
+            ab = unit(tuple((x + y) / 2 for x, y in zip(a, b)))
+            bc = unit(tuple((x + y) / 2 for x, y in zip(b, c)))
+            ca = unit(tuple((x + y) / 2 for x, y in zip(c, a)))
+            nxt += [(a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca)]
+        tris = nxt
+    out = ["solid ball"]
+    for t in tris:
+        out.append("  facet normal 0 0 0")
+        out.append("    outer loop")
+        for p in t:
+            out.append("      vertex %.7e %.7e %.7e" % p)
+        out.append("    endloop")
+        out.append("  endfacet")
+    out.append("endsolid ball")
+    return "\n".join(out) + "\n"
+
+
 CASES = {
     "arcs": (CONTROL, ARCS),
     "wedge": (CONTROL.replace("binary;", "ascii;"), WEDGE),
@@ -395,6 +452,7 @@ CASES = {
     "project": (CONTROL, PROJECT),
     "cylinder": (CONTROL, CYLINDER),
     "spheroid": (CONTROL, SPHEROID),
+    "trisurf": (CONTROL, TRISURF),
 }
 
 
@@ -409,6 +467,10 @@ def main():
             f.write(control)
         with open(os.path.join(c, "system", "blockMeshDict"), "w") as f:
             f.write(text % {"shift": shift})
+        if name == "trisurf":
+            os.makedirs(os.path.join(c, "constant", "geometry"), exist_ok=True)
+            with open(os.path.join(c, "constant", "geometry", "ball.stl"), "w") as f:
+                f.write(ball_stl())
 
 
 if __name__ == "__main__":

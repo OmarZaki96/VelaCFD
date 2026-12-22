@@ -1053,7 +1053,8 @@ does, point for point:
   both versions.
 
 Not supported yet (stop with `unsupported`): other geometry types (such as
-`triSurfaceMesh`, `extrudedCircle`; spheroids on v1912 cases), projected faces on
+`extrudedCircle`, `plate`; spheroids and `triSurfaceMesh` on v1912
+cases), vertices and edges projected onto more than one surface, projected faces on
 OpenFOAM 13 cases, projection with `scale` other than 1, `mergePatchPairs`,
 and the `-blockTopology`, `-noClean` and `-sets` options.
 
@@ -1115,7 +1116,12 @@ its nearest point as v2412 finds it (the 2-D ellipse root for oblate and
 prolate shapes, the 3-D ellipsoid root otherwise), so the
 spheroidProjected and spheroid7Projected tutorials are identical; and
 `#eval` reads `$[(vector) scoped/name]` (and `(scalar)` / `(label)`
-casts) as v2412 does. Without that banner, the v1912 forms apply (the
+casts) as v2412 does. A `triSurfaceMesh` geometry (STL or OBJ, read from
+constant/geometry, else constant/triSurface, gzipped or not) is searched
+through v2412's triSurfaceSearch octree for the nearest triangle; a
+vertex projected onto it is searched within the surface's bounding-box
+span and stays where it is when further away. The NACA4412 and both
+aerofoilNACA0012 blockMesh meshes are identical. Without that banner, the v1912 forms apply (the
 origin form is read the same way).
 
 Validation: `tests/utilities/block_mesh2412_validation.sh` (gate
@@ -1124,7 +1130,8 @@ three synthetic cases (all arc forms and gradings in binary, an ASCII
 wedge built from `#eval` values, and a transformed two-block case with
 `(block face)` patch faces) and two projection cases (a cube in a sphere
 with projected edges and faces, the same cube in an ellipsoid with three
-different radii taken through `$[(vector) ...]`, and a face and edges
+different radii taken through `$[(vector) ...]`, the cube projected onto a
+triangulated ball (STL) with one projected vertex, and a face and edges
 projected onto a cylinder). The angledDuct tutorials and the
 moveDynamicMesh badMove and faceZoneBlock meshes are identical too. The arc-origin tutorials that run here
 (cylinder, mixer, rotatingCylinders, offsetCylinder, plateHole,

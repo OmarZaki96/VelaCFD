@@ -48,6 +48,11 @@
 
 #include "coupled_order13.hpp"
 #include "field_files.hpp"
+#ifndef VELA_SINGLE_PRECISION
+#include "foam_octree.hpp"
+#include "foam_tri_geometry.hpp"
+#include "tri_surface_io.hpp"
+#endif
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
@@ -376,8 +381,25 @@ double ellipsoid(double e0, double e1, double e2, double y0, double y1, double y
 }
 }  // namespace spheroid
 
+#ifndef VELA_SINGLE_PRECISION
+// triSurfaceMesh: the triangles and triSurfaceSearch's octree (its visiting
+// order breaks ties between equally near triangles).
+struct TriSurf {
+    std::vector<Vec3> p;
+    std::vector<std::array<label, 3>> f;
+    utilities::octree::Tree tree;
+    double spanSqr = 0;  // magSqr of the used points' bounding-box span
+};
+
+#else
+struct TriSurf {
+    double spanSqr = 0;
+};
+#endif
+
 struct Geometry {
-    enum class Kind { cylinder, sphere } kind = Kind::sphere;
+    enum class Kind { cylinder, sphere, triSurface } kind = Kind::sphere;
+    std::shared_ptr<const TriSurf> surf;
     std::string name;
     Vec3 p1{}, p2{};  // cylinder axis ends; sphere centre in p1
     double radius = 0;
@@ -393,6 +415,33 @@ struct Geometry {
         auto V = [](double x, double y, double z) {
             return Vec3{static_cast<scalar>(x), static_cast<scalar>(y), static_cast<scalar>(z)};
         };
+#ifndef VELA_SINGLE_PRECISION
+        if (kind == Kind::triSurface) {
+            // triSurfaceMesh::findNearest: the octree's nearest triangle
+            // (treeDataPrimitivePatch::findNearestOp, strictly nearer wins).
+            const TriSurf& ts = *surf;
+            Vec3 best{};
+            const label idx = ts.tree.findNearest(
+                sample, distSqr, [&](const std::vector<label>& ids, const Vec3& smp, double& bestD, label& bi) {
+                    for (label ti : ids) {
+                        const auto& t = ts.f[static_cast<std::size_t>(ti)];
+                        const Vec3 np = utilities::trigeom::triNearest(ts.p[static_cast<std::size_t>(t[0])],
+                                                                       ts.p[static_cast<std::size_t>(t[1])],
+                                                                       ts.p[static_cast<std::size_t>(t[2])], smp);
+                        const double dist = mag(np - smp);
+                        const double d2 = dist * dist;
+                        if (d2 < bestD) {
+                            bestD = d2;
+                            bi = ti;
+                            best = np;
+                        }
+                    }
+                });
+            if (idx == -1) return false;
+            hit = best;
+            return true;
+        }
+#endif
         if (kind == Kind::sphere && spheroid) {
             using spheroid::sqr;
             const int ma = order[0], me = order[1], mi = order[2];
@@ -480,8 +529,11 @@ struct Geometry {
     }
     // projectVertex: the nearest point (searched within the surface's
     // bounds, which holds every vertex given).
+    // A triangulated surface is searched within magSqr of its bounding
+    // box's span; a vertex further away stays where it is.
     Vec3 nearest(const Vec3& p) const {
         Vec3 h;
+        if (kind == Kind::triSurface) return nearestHit(p, surf->spanSqr, h) ? h : p;
         nearestHit(p, std::numeric_limits<double>::max(), h);
         return h;
     }
@@ -1587,9 +1639,59 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     } else {
                         G.radius = g.get<double>("radius");
                     }
+                } else if (g_esi2412 && (type == "triSurfaceMesh" || type == "closedTriSurfaceMesh")) {
+#ifdef VELA_SINGLE_PRECISION
+                    io::refuse("blockMesh",
+                               "triSurfaceMesh geometry in single-precision builds (VELA_SINGLE_PRECISION)");
+#else
+                    // v2412 reads constant/geometry/<file> (else constant/triSurface),
+                    // a ".gz" copy when the file itself is missing.
+                    for (const io::Entry* k : g.entries())
+                        if (k->keyword() != "type" && k->keyword() != "file")
+                            io::refuse("blockMesh", "geometry '" + G.name + "': triSurfaceMesh entry " + k->keyword());
+                    const std::string fileName = g.found("file") ? g.get<std::string>("file") : G.name;
+                    std::string path;
+                    for (const char* dir : {"geometry", "triSurface"})
+                        for (const char* gz : {"", ".gz"}) {
+                            const fs::path c = fs::path(caseDir) / "constant" / dir / (fileName + gz);
+                            if (path.empty() && fs::exists(c)) path = c.string();
+                        }
+                    if (path.empty()) throw std::runtime_error("Cannot find triSurfaceMesh file " + fileName);
+                    const utilities::TriSurfaceData d = utilities::readTriSurface(path, "blockMesh");
+                    auto ts = std::make_shared<TriSurf>();
+                    for (const auto& q : d.points) ts->p.push_back(Vec3{q[0], q[1], q[2]});
+                    for (const auto& t : d.faces) ts->f.push_back({t[0], t[1], t[2]});
+                    if (ts->f.empty()) io::refuse("blockMesh", "geometry '" + G.name + "': an empty surface");
+                    std::vector<char> used(ts->p.size(), 0);
+                    for (const auto& t : ts->f)
+                        for (label v : t) used[static_cast<std::size_t>(v)] = 1;
+                    std::vector<Vec3> upts;
+                    for (std::size_t i = 0; i < ts->p.size(); ++i)
+                        if (used[i]) upts.push_back(ts->p[i]);
+                    {
+                        Vec3 lo = upts[0], hi = upts[0];
+                        for (const Vec3& q : upts) {
+                            lo = Vec3{std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z)};
+                            hi = Vec3{std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z)};
+                        }
+                        ts->spanSqr = magSqr(hi - lo);
+                    }
+                    TriSurf& tr = *ts;
+                    tr.tree.build(
+                        utilities::octree::searchDomain(upts), static_cast<label>(tr.f.size()),
+                        [&tr](label t, const utilities::octree::Box& b) {
+                            const auto& f = tr.f[static_cast<std::size_t>(t)];
+                            return utilities::trigeom::triOverlapsBox(tr.p[static_cast<std::size_t>(f[0])],
+                                                                      tr.p[static_cast<std::size_t>(f[1])],
+                                                                      tr.p[static_cast<std::size_t>(f[2])], b);
+                        },
+                        10);
+                    G.kind = Geometry::Kind::triSurface;
+                    G.surf = ts;
+#endif
                 } else {
                     io::refuse("blockMesh", "geometry '" + G.name + "' of type " + type +
-                                                " is not supported yet (cylinder, sphere)");
+                                                " is not supported yet (cylinder, sphere, v2412 triSurfaceMesh)");
                 }
                 geometry[G.name] = G;
             }
