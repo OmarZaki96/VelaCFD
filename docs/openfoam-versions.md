@@ -38,8 +38,10 @@ twoPhaseEulerFoam's second-phase pressure work `p ddt(alpha2)`;
 interCondensatingEvaporatingFoam's phase change from the current
 temperature with the mixture's implicit latent-heat source, `rhoCpPhi =
 rhoPhi (Cp1 - Cp2) + phi rho2 Cp2`, rho kept as the phase-fraction mixture
-and the interface curvature corrected after the phase fraction; and
-the wall-distance and wall-function details listed with the adjoint and
+and the interface curvature corrected after the phase fraction;
+`oscillatingLinearMotion` with `omega` and `amplitude` as Function1s of
+time and the optional `phaseShift` and `verticalShift`, `amplitude
+sin(omega (t + phaseShift)) + verticalShift`; and the wall-distance and wall-function details listed with the adjoint and
 interIsoFoam sections below.
 
 ## OpenFOAM v2412 (ESI) syntax

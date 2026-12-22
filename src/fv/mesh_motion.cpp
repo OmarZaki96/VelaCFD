@@ -119,13 +119,35 @@ private:
     Vec3 velocity_{};
 };
 
-// oscillatingLinearMotion: translation by amplitude * sin(omega t).
+// oscillatingLinearMotion: translation by amplitude * sin(omega t). OpenFOAM
+// v2412 reads omega and amplitude as Function1s of time and adds the optional
+// phaseShift (time) and verticalShift (vector) Function1s:
+// amplitude sin(omega (t + phaseShift)) + verticalShift; v1912 reads
+// constants and has neither shift.
 class OscillatingLinearMotion : public SolidBodyMotionFunction {
 public:
-    explicit OscillatingLinearMotion(const io::Dictionary& d)
-        : amplitude_(d.get<Vec3>("amplitude")), omega_(d.get<scalar>("omega")) {}
+    explicit OscillatingLinearMotion(const io::Dictionary& d) {
+        if (!io::foundationDialect() && io::v2412Dialect()) {
+            omegaFn_ = Function1<scalar>::New("omega", d);
+            amplitudeFn_ = Function1<Vec3>::New("amplitude", d);
+            if (d.found("phaseShift")) phaseShift_ = Function1<scalar>::New("phaseShift", d);
+            if (d.found("verticalShift")) verticalShift_ = Function1<Vec3>::New("verticalShift", d);
+        } else {
+            amplitude_ = d.get<Vec3>("amplitude");
+            omega_ = d.get<scalar>("omega");
+        }
+    }
     RigidTransform transformation(double t) const override {
         RigidTransform r;
+        if (omegaFn_) {
+            const scalar ts = static_cast<scalar>(t);
+            const Vec3 amplitude = amplitudeFn_->value(t);
+            const scalar omega = omegaFn_->value(t);
+            const scalar shift = phaseShift_ ? phaseShift_->value(t) : scalar(0);
+            const Vec3 vshift = verticalShift_ ? verticalShift_->value(t) : Vec3{};
+            r.t = -(amplitude * std::sin(omega * (ts + shift)) + vshift);
+            return r;
+        }
         r.t = -(amplitude_ * std::sin(omega_ * static_cast<scalar>(t)));
         return r;
     }
@@ -133,6 +155,8 @@ public:
 private:
     Vec3 amplitude_{};
     scalar omega_ = 0;
+    std::unique_ptr<Function1<scalar>> omegaFn_, phaseShift_;
+    std::unique_ptr<Function1<Vec3>> amplitudeFn_, verticalShift_;
 };
 
 // The rotation tensor of the quaternion (cos(angle/2), sin(angle/2) a) for

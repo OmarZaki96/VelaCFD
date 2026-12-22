@@ -244,6 +244,13 @@ script = "tests/multiphase/v2412_condensating_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412Motion"
+title = "OpenFOAM v2412 oscillatingLinearMotion (Function1 omega/amplitude, phaseShift, verticalShift) on a moving interFoam damBreak against a stored v2412 reference"
+shard = "multiphase-a"
+script = "tests/multiphase/v2412_motion_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412Euler"
 title = "OpenFOAM v2412 reactingEulerFoam forms (alpha clamp, e pressure work, persistent K) and twoPhaseEulerFoam phase-2 pressure work against a stored v2412 reference"
 shard = "compressible-2"
