@@ -8940,6 +8940,43 @@ std::string KinematicCloud::postRecord(const PatchPostProcessingFn& f, const Pos
         }
         pos = vec(x);
     }
+    if (foundation_ && !reacting_.spray && (reacting_.kind != CloudKind::kinematic || !colliding_)) {
+        // OpenFOAM 13: the parcel's own output (operator<<) after the
+        // parcel type's fixed property list; no field selection.
+        if (names) {
+            o = "(coordinatesa coordinatesb coordinatesc coordinatesd) celli tetFacei tetPti facei stepFraction "
+                "behind nBehind origProc origId moving typeId nParticle d dTarget  (Ux Uy Uz) rho age tTurb "
+                "(UTurbx UTurby UTurbz)";
+            if (reacting_.kind != CloudKind::kinematic) o += " T Cp";
+            if (reacting_.kind == CloudKind::reacting || reacting_.kind == CloudKind::reactingMultiphase)
+                o += " nPhases(Y1..YN)";
+            if (reacting_.kind == CloudKind::reactingMultiphase)
+                o += " mass0 nGas(Y1..YN) nLiquid(Y1..YN) nSolid(Y1..YN)";
+            return o;
+        }
+        o = "(" + num(s.y.a) + " " + num(s.y.b) + " " + num(s.y.c) + " " + num(s.y.d) + ") " + std::to_string(s.cell) +
+            " " + std::to_string(s.tetFace) + " " + std::to_string(s.tetPt) + " " + std::to_string(s.face) + " " +
+            num(s.stepFraction) + " 0 0 " + std::to_string(origProc) + " " + std::to_string(origId) + " " +
+            (h.active ? "true" : "false") + " " + std::to_string(typeId) + " " + num(h.nParticle) + " " + num(h.d) +
+            " " + num(0) + " " + vec(h.U) + " " + num(h.rho) + " " + num(h.age) + " " + num(h.tTurb) + " " +
+            vec(h.UTurb);
+        if (reacting_.kind == CloudKind::kinematic) return o;
+        o += " " + num(h.T) + " " + num(h.Cp);
+        if (reacting_.kind == CloudKind::thermo) return o;
+        if (reacting_.kind != CloudKind::reactingMultiphase) {
+            const int n = static_cast<int>(reacting_.phases.empty() ? 0 : reacting_.phases[0].names.size());
+            o += " " + foamScalarList(Y, n, prec);
+            return o;
+        }
+        o += " " + foamScalarList(Y, 3, prec) + " " + num(mass0);
+        const int ids[3] = {reacting_.idGas, reacting_.idLiquid, reacting_.idSolid};
+        for (int k = 0; k < 3; ++k) {
+            const int ph = ids[k];
+            const int cnt = static_cast<int>(reacting_.phases[static_cast<std::size_t>(ph)].names.size());
+            o += " " + foamScalarList(Y + reacting_.phaseOffset(ph), cnt, prec);
+        }
+        return o;
+    }
     prop("coordinates", names ? "" : "(" + num(s.y.a) + " " + num(s.y.b) + " " + num(s.y.c) + " " + num(s.y.d) + ")",
          4);
     prop("position", pos, 3);
