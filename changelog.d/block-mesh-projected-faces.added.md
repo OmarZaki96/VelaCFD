@@ -1,0 +1,1 @@
+- `vela blockMesh` projects block faces onto sphere and cylinder geometry (and vertices onto cylinder end caps), with OpenFOAM v1912's iterative edge and face projection; the sphere, sphere7 and sphere7ProjectedEdges tutorials are bit-identical.

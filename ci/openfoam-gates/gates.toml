@@ -285,8 +285,16 @@ name = "utilities-3"
 title = "Pre-processing utilities validation against OpenFOAM (part 3)"
 shard = "utilities"
 script = "tests/utilities/openfoam_validation.sh"
-env = { VELA_SKIP_CASES = "^(tutorials|patchTypes|sources|decompose|map|checkMesh|foamToVTK|topoSet|createPatch|blockMesh|subsetMesh|changeDictionary|splitMeshRegions|createBaffles|transformPoints|extrudeMesh|refineMesh)$" }
-estimate = 1370
+env = { VELA_SKIP_CASES = "^(tutorials|patchTypes|sources|decompose|map|checkMesh|foamToVTK|topoSet|createPatch|blockMesh|subsetMesh|changeDictionary|splitMeshRegions|createBaffles|transformPoints|extrudeMesh|refineMesh|foamyHexMesh)$" }
+estimate = 1720
+
+[[gate]]
+name = "utilities-4"
+title = "Pre-processing utilities validation against OpenFOAM (part 4: foamyHexMesh)"
+shard = "utilities"
+script = "tests/utilities/openfoam_validation.sh"
+env = { VELA_CASES = "^(foamyHexMesh)$" }
+estimate = 700
 
 [[gate]]
 name = "meshConversion"
@@ -457,6 +465,13 @@ script = "tests/stressAnalysis/openfoam_validation.sh"
 estimate = 6
 
 [[gate]]
+name = "foundationSolidDisplacement"
+title = "OpenFOAM 13 solidDisplacement module validation"
+shard = "heat-a"
+script = "tests/stressAnalysis/foundation_solid_displacement_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "heatTransfer"
 title = "Buoyant heat-transfer validation against OpenFOAM"
 shard = "heat-b"
@@ -588,6 +603,13 @@ title = "OpenFOAM 13 multicomponentFluid region next to a film and a solid in fo
 shard = "heat-b"
 script = "tests/io/foundation_multicomponent_region_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "foundationFilmClouds"
+title = "OpenFOAM 13 clouds fvModel in a multicomponentFluid region with cloud/film transfer (absorb, splashBai) and film dripping in foamMultiRun against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_film_clouds_validation.sh"
+estimate = 2
 
 [[gate]]
 name = "foundationBuoyantFluid"
@@ -1120,6 +1142,13 @@ title = "adjointOptimisationFoam multi-point (two operating points: sensitivity 
 shard = "compressible-2"
 script = "tests/adjoint/adjoint_multipoint_validation.sh"
 estimate = 600
+
+[[gate]]
+name = "adjointParallel"
+title = "adjointOptimisationFoam decomposed on 4 processors and continued from a BFGS state (sbend BFGS-continuation)"
+shard = "solvers-1"
+script = "tests/adjoint/adjoint_parallel_validation.sh"
+estimate = 700
 
 [[gate]]
 name = "adjointV2412"
