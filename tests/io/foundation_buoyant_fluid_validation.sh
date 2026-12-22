@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of OpenFOAM 13's buoyant transient `solver fluid` (p_rgh,
+# heRhoThermo perfect gas, enthalpy h) against stored OpenFOAM 13 results:
+# a coarse fluid/hotRoom (closed 10 x 5 x 10 m room, 10 x 5 x 10 cells, a
+# 600 K heater block of 4 cells on the floor, fixedFluxPressure walls,
+# kEpsilon with wall functions, constant/pRef), 10 steps of 2 s with the
+# tutorial's schemes and tight linear solvers. This checks OpenFOAM 13's
+# buoyant pressure corrector (interpolate(rho)*flux(HbyA), the stored and
+# relaxed net force, no pressure reference for a compressible gas, the p and
+# rho update after each corrector), dpdt starting at zero (p's old time is
+# created by the first fvc::ddt(p)) and alphat predicted at the start of
+# the time step. Vela and OpenFOAM 13 agree to about 1e-11; tolerance 1e-8.
+# Must-fail control: kEpsilon C1 1.44 -> 1.45.
+#
+# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
+#
+# Usage: tests/io/foundation_buoyant_fluid_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "foundation_buoyant_fluid_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: foundation_buoyant_fluid_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/foundationBuoyantFluid"
+FIELDS="$HERE/../solvers/compare_fields.py"
+TOL=${VELA_BUOYANT_FLUID_TOL:-1e-8}
+END=20
+NAMES="U p_rgh p T@300 phi k epsilon nut alphat"
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+unset VELA_V1912_FORMS
+
+header() {
+    printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
+}
+
+field() {  # file class dims internal floor ceiling walls
+    { header "$2" "$(basename "$1")"
+      printf 'dimensions %s;\ninternalField %s;\nboundaryField\n{\n' "$3" "$4"
+      printf '    floor { %s }\n    ceiling { %s }\n    fixedWalls { %s }\n}\n' "$5" "$6" "$7"
+    } > "$1"
+}
+
+heaterT() {  # 10 x 5 x 10 cells (x fastest), the heater cells at 600 K
+    printf 'nonuniform List<scalar> 500\n(\n'
+    for k in 0 1 2 3 4 5 6 7 8 9; do
+        for j in 0 1 2 3 4; do
+            for i in 0 1 2 3 4 5 6 7 8 9; do
+                if [ "$j" = 0 ] && { [ "$i" = 4 ] || [ "$i" = 5 ]; } && { [ "$k" = 4 ] || [ "$k" = 5 ]; }; then
+                    echo 600
+                else
+                    echo 300
+                fi
+            done
+        done
+    done
+    printf ')\n'
+}
+
+setUp() {  # dir C1
+    local c=$1
+    rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
+    { header dictionary blockMeshDict
+      cat <<'EOF2'
+vertices ( (0 0 0) (10 0 0) (10 5 0) (0 5 0) (0 0 10) (10 0 10) (10 5 10) (0 5 10) );
+blocks ( hex (0 1 2 3 4 5 6 7) (10 5 10) simpleGrading (1 1 1) );
+boundary
+(
+    floor { type wall; faces ((1 5 4 0)); }
+    ceiling { type wall; faces ((3 7 6 2)); }
+    fixedWalls { type wall; faces ((0 4 7 3) (2 6 5 1) (0 3 2 1) (4 5 6 7)); }
+);
+EOF2
+    } > "$c/system/blockMeshDict"
+    { header dictionary controlDict
+      cat <<EOF2
+solver fluid;
+startFrom startTime; startTime 0; stopAt endTime; endTime $END; deltaT 2;
+writeControl timeStep; writeInterval 10; purgeWrite 0;
+writeFormat ascii; writePrecision 17; writeCompression off;
+timeFormat general; timePrecision 6; runTimeModifiable false; adjustTimeStep no;
+EOF2
+    } > "$c/system/controlDict"
+    { header dictionary fvSchemes
+      cat <<'EOF2'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    default none;
+    div(phi,U) Gauss upwind; div(phi,h) Gauss upwind; div(phi,k) Gauss upwind;
+    div(phi,epsilon) Gauss upwind; div(phi,K) Gauss linear;
+    div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF2
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF2'
+solvers
+{
+    "rho.*" { solver diagonal; }
+    "p_rgh.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }
+    "(U|h|k|epsilon).*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+}
+PIMPLE { momentumPredictor yes; nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
+EOF2
+    } > "$c/system/fvSolution"
+    { header dictionary physicalProperties
+      cat <<'EOF2'
+thermoType
+{
+    type heRhoThermo; mixture pureMixture; transport const; thermo hConst;
+    equationOfState perfectGas; specie specie; energy sensibleEnthalpy;
+}
+mixture
+{
+    specie { molWeight 28.9; }
+    thermodynamics { Cp 1000; hf 0; }
+    transport { mu 1.8e-05; Pr 0.7; }
+}
+EOF2
+    } > "$c/constant/physicalProperties"
+    { header dictionary momentumTransport
+      printf 'simulationType RAS;\nRAS { model kEpsilon; turbulence on; printCoeffs off; kEpsilonCoeffs { C1 %s; } }\n' "$2"
+    } > "$c/constant/momentumTransport"
+    { header uniformDimensionedVectorField g; printf 'dimensions [0 1 -2 0 0 0 0];\nvalue (0 -9.81 0);\n'; } \
+        > "$c/constant/g"
+    { header uniformDimensionedScalarField pRef; printf 'dimensions [1 -1 -2 0 0 0 0];\nvalue 1e5;\n'; } \
+        > "$c/constant/pRef"
+    field "$c/0/U" volVectorField '[0 1 -1 0 0 0 0]' 'uniform (0 0 0)' 'type noSlip;' 'type noSlip;' 'type noSlip;'
+    field "$c/0/T" volScalarField '[0 0 0 1 0 0 0]' "$(heaterT)" 'type fixedValue; value uniform 300;' \
+        'type fixedValue; value uniform 300;' 'type zeroGradient;'
+    field "$c/0/p" volScalarField '[1 -1 -2 0 0 0 0]' 'uniform 1e5' 'type calculated; value uniform 1e5;' \
+        'type calculated; value uniform 1e5;' 'type calculated; value uniform 1e5;'
+    local ffp='type fixedFluxPressure; value uniform 0;'
+    field "$c/0/p_rgh" volScalarField '[1 -1 -2 0 0 0 0]' 'uniform 0' "$ffp" "$ffp" "$ffp"
+    local kw='type kqRWallFunction; value uniform 0.1;' ew='type epsilonWallFunction; value uniform 0.01;'
+    field "$c/0/k" volScalarField '[0 2 -2 0 0 0 0]' 'uniform 0.1' "$kw" "$kw" "$kw"
+    field "$c/0/epsilon" volScalarField '[0 2 -3 0 0 0 0]' 'uniform 0.01' "$ew" "$ew" "$ew"
+    local nw='type nutkWallFunction; value uniform 0;' aw='type compressible::alphatWallFunction; value uniform 0;'
+    field "$c/0/nut" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 0' "$nw" "$nw" "$nw"
+    field "$c/0/alphat" volScalarField '[1 -1 -1 0 0 0 0]' 'uniform 0' "$aw" "$aw" "$aw"
+}
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    rm -rf "${REF:?}"; mkdir -p "$REF"
+    setUp "$WORK/ref" 1.44
+    (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        { tail -20 "$WORK"/ref/log.*; echo "OpenFOAM failed"; exit 1; }
+    for f in $NAMES; do f=${f%@*}; gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
+    gzip -9 -n -c "$WORK/ref/constant/polyMesh/points" > "$REF/points.gz"
+    echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
+    exit 0
+fi
+
+runVela() {  # dir
+    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+        gunzip -c "$REF/points.gz" > constant/polyMesh/points && "$BUILD/vela" -strict > log.vela 2>&1) ||
+        { tail -n 20 "$1"/log.*; exit 1; }
+}
+
+r="$WORK/reference/$END"
+rm -rf "$WORK/reference"; mkdir -p "$r"
+for f in $NAMES; do f=${f%@*}; gunzip -c "$REF/$f.gz" > "$r/$f"; done
+fail=0
+setUp "$WORK/case" 1.44
+runVela "$WORK/case"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/case/$END" "$r" "$TOL" $NAMES; then
+    echo "PASS hot room (buoyant fluid)"
+else
+    echo "FAIL hot room (buoyant fluid)"; fail=1
+fi
+setUp "$WORK/control" 1.45
+runVela "$WORK/control"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/control/$END" "$r" "$TOL" $NAMES > "$WORK/control/compare.log" 2>&1; then
+    cat "$WORK/control/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see C1"; fail=1
+else
+    echo "PASS must-fail control (kEpsilon C1 1.44 -> 1.45)"
+fi
+[ "$fail" = 0 ] && echo "== foundation buoyant fluid validation: PASS" ||
+    { echo "== foundation buoyant fluid validation: FAIL"; exit 1; }

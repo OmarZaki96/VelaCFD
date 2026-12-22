@@ -26,6 +26,9 @@ public:
     // the sensitivities from the fields of the start time (v1912's
     // computeSensitivities utility), solving nothing but the adjoint mesh
     // movement.
+    // OpenFOAM v2412 optimisationDict layout (optimisation/designVariables):
+    // switches the case to the v2412 dialect before any model is built.
+    static void detectV2412Layout(const std::string& caseDir);
     static void setSensitivitiesOnly(bool on) { sensitivitiesOnly_ = on; }
 
     // One adjointSimple iteration.
@@ -290,6 +293,8 @@ private:
     // Builds the primal solvers' renamed fields and models (useSolverNameForFields).
     void setupPrimalSolvers(const std::vector<std::string>& names, const std::vector<std::string>& suffixes);
 
+    static bool translateV2412OptimisationDict(io::Dictionary& d);
+    bool v2412Layout_ = false;
     void readOptimisationDict();
     void readOptimisationLoop();
     // The primal (adjoint false) or adjoint solve of one optimisation cycle:
@@ -350,6 +355,12 @@ private:
     void forceObjective(Objective& o, const std::vector<Tensor>& devReff, bool updateDerivatives);
     void writeObjectiveInstant(double t) const;
     void writeObjectiveFile(double t) const;
+    void writeObjectiveFileV2412(double t) const;
+    void writeUniformV2412() const;
+    void writeInstantSeparatorV2412(label primal) const;
+    std::vector<label> primalAverageIter_;
+    std::vector<std::vector<scalar>> v2412Derivatives_;  // per adjoint solver (sensitivitySurfacePoints)
+    std::vector<char> v2412DerivativesSet_;
     fv::fvVectorMatrix adjointMomentum();
     void computeSensitivities();
     int runSensitivitiesOnly();
