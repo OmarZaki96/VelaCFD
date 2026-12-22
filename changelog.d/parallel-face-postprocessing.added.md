@@ -1,1 +1,0 @@
-- `facePostProcessing` cloud functions write their zone surfaces (`surfaceFormat vtk`) in decomposed (`-parallel`) runs, merged on the master as OpenFOAM v1912 does (byte-identical in the `uncoupledKinematic` gate).

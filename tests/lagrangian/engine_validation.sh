@@ -17,6 +17,8 @@
 #              (mean p, T, u' per step) to 1e-10
 #   restart    both codes continue OpenFOAM's -179.5 CAD state (moved
 #              points, rhoUf, parcels) to -179 CAD
+#   parallel   engine on 2 processors, the injector moved next to the
+#              processor boundary, against OpenFOAM -parallel
 #
 # Both codes agree to round-off (~1e-11). Must-fail control: the start of
 # injection moved by 0.025 CAD (one time step) in a VelaCFD copy; the
@@ -203,6 +205,44 @@ done
 runOF "$WORK/restart"
 runVela "$WORK/restart_vela"
 compareCase restart restart_vela -179.5 -179
+
+# Decomposed: 2 processors, the injector moved next to the processor
+# boundary (x = 2.6 mm) so the parcels are on both, against OpenFOAM
+# -parallel.
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+for c in parallel parallel_vela; do
+    rm -rf "${WORK:?}/$c"
+    mkdir "$WORK/$c"
+    cp -r "$base/-180" "$base/constant" "$base/system" "$WORK/$c/"
+    edit "$WORK/$c/constant/${CLOUD}Properties" "re.sub(r'(\n\s+position\s+)\([^)]*\);', r'\1(0.0026 0.007 0.09);', s)"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); delta 0.001; }\n' \
+        > "$WORK/$c/system/decomposeParDict"
+    (cd "$WORK/$c" && decomposePar > log.decomposePar 2>&1) || { echo "decomposePar failed in $c"; exit 1; }
+done
+(cd "$WORK/parallel" && OMP_NUM_THREADS=1 $MPIRUN -np 2 engineFoam -parallel > log.of 2>&1 < /dev/null &&
+    reconstructPar > log.reconstructPar 2>&1) || { echo "OpenFOAM -parallel failed"; tail "$WORK/parallel/log.of"; exit 1; }
+(OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -case "$WORK/parallel_vela" > "$WORK/parallel_vela/log.vela" 2>&1 < /dev/null &&
+    cd "$WORK/parallel_vela" && reconstructPar > log.reconstructPar 2>&1) ||
+    { echo "vela -parallel failed"; tail -20 "$WORK/parallel_vela/log.vela"; exit 1; }
+grep -q "^nProcs : 2" "$WORK/parallel_vela/log.vela" || { echo "vela did not run on 2 processes"; fail=1; }
+for p in 0 1; do
+    echo "-- parallel, processor$p, -179 CAD"
+    [ -f "$WORK/parallel/processor$p/-179/lagrangian/$CLOUD/origId" ] ||
+        { echo "processor$p has no parcels at -179 CAD"; fail=1; }
+    python3 "$HERE/compare_cloud.py" "$WORK/parallel/processor$p/-179/lagrangian/$CLOUD" \
+        "$WORK/parallel_vela/processor$p/-179/lagrangian/$CLOUD" "$TOLP" || fail=1
+done
+# v1912 writes logSummary in every processor directory.
+for p in 0 1; do
+    compareEngineSummary "$WORK/parallel/processor$p/logSummary.-180.dat" \
+        "$WORK/parallel_vela/processor$p/logSummary.-180.dat" 1e-10 || fail=1
+    cp "$WORK/parallel/processor$p/logSummary.-180.dat" "$WORK/parallel/logSummary.-180.dat"
+    cp "$WORK/parallel_vela/processor$p/logSummary.-180.dat" "$WORK/parallel_vela/logSummary.-180.dat"
+done
+compareCase parallel parallel_vela -180 -179.5 -179
 
 echo "-- must-fail control (SOI -179.9 -> -179.875 CAD)"
 runVela "$WORK/control"

@@ -435,6 +435,46 @@ std::unique_ptr<SolidBodyMotionFunction> SolidBodyMotionFunction::New(const std:
     return nullptr;
 }
 
+// A list of motion solvers (v2412 dynamicMotionSolverListFvMesh, OpenFOAM
+// Foundation motionSolverList): each part moves the points of its cells and
+// the parts' displacements add up.
+void MeshMotion::parseList(const io::Dictionary& sl, const PolyMesh& mesh, const io::MeshExtras& extras) {
+    for (const io::Entry* e : sl.entries()) {
+        if (!e->isDict()) continue;
+        const io::Dictionary& sub = *sl.findDict(e->keyword());
+        auto part = std::unique_ptr<MeshMotion>(new MeshMotion);
+        part->caseDir_ = caseDir_;
+        part->parse(sub, mesh, extras);
+        if (part->solidBody()) {
+            part->zonePoints_ = part->moving_;
+            if (!part->extraMoving_.empty())
+                io::refuse("dynamicMesh", sub.path() + ": multiSolidBodyMotionSolver in a list");
+        } else if (part->bodyMotion()) {
+            for (const auto& q : parts_)
+                if (q->bodyMotion())
+                    io::refuse("dynamicMesh", sub.path() + ": more than one moving body in a list of "
+                                                           "motion solvers is not supported yet");
+            if (part->solver_ != "sixDoFRigidBodyMotion")
+                io::refuse("dynamicMesh", sub.path() + ": " + part->solver_ + " in a list of motion solvers");
+            part->zonePoints_ = part->selectedPoints(*part->coeffs_, mesh, extras);
+        } else {
+            io::refuse("dynamicMesh", sub.path() + ": motionSolver " + part->solver_ +
+                                          " in a list of motion solvers is not supported yet (solidBody "
+                                          "and sixDoFRigidBodyMotion are)");
+        }
+        part->description_ = e->keyword() + ": " + part->description_ + " (" +
+                             std::to_string(part->zonePoints_.size()) + " points)";
+        parts_.push_back(std::move(part));
+    }
+    if (parts_.empty()) throw std::runtime_error(sl.path() + ": no motion solvers");
+    list_ = true;
+    solver_ = "list";
+    description_ = "motion solvers (";
+    for (std::size_t k = 0; k < parts_.size(); ++k)
+        description_ += (k ? "; " : "") + parts_[k]->description_;
+    description_ += ")";
+}
+
 bool& MeshMotion::motionSolverOnly() {
     static bool only = false;
     return only;
@@ -519,40 +559,7 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
         const io::Dictionary* sl = dict.findDict("solvers");
         if (sl && !dict.found("motionSolver") && !dict.found("solver")) {
             dict.findDict(type + "Coeffs");
-            for (const io::Entry* e : sl->entries()) {
-                if (!e->isDict()) continue;
-                const io::Dictionary& sub = *sl->findDict(e->keyword());
-                auto part = std::unique_ptr<MeshMotion>(new MeshMotion);
-                part->caseDir_ = caseDir;
-                part->parse(sub, mesh, extras);
-                if (part->solidBody()) {
-                    part->zonePoints_ = part->moving_;
-                    if (!part->extraMoving_.empty())
-                        io::refuse("dynamicMesh", sub.path() + ": multiSolidBodyMotionSolver in a list");
-                } else if (part->bodyMotion()) {
-                    for (const auto& q : m->parts_)
-                        if (q->bodyMotion())
-                            io::refuse("dynamicMesh", sub.path() + ": more than one moving body in a list of "
-                                                                   "motion solvers is not supported yet");
-                    if (part->solver_ != "sixDoFRigidBodyMotion")
-                        io::refuse("dynamicMesh", sub.path() + ": " + part->solver_ + " in a list of motion solvers");
-                    part->zonePoints_ = part->selectedPoints(*part->coeffs_, mesh, extras);
-                } else {
-                    io::refuse("dynamicMesh", sub.path() + ": motionSolver " + part->solver_ +
-                                                  " in a list of motion solvers is not supported yet (solidBody "
-                                                  "and sixDoFRigidBodyMotion are)");
-                }
-                part->description_ = e->keyword() + ": " + part->description_ + " (" +
-                                     std::to_string(part->zonePoints_.size()) + " points)";
-                m->parts_.push_back(std::move(part));
-            }
-            if (m->parts_.empty()) throw std::runtime_error(sl->path() + ": no motion solvers");
-            m->list_ = true;
-            m->solver_ = "list";
-            m->description_ = "motion solvers (";
-            for (std::size_t k = 0; k < m->parts_.size(); ++k)
-                m->description_ += (k ? "; " : "") + m->parts_[k]->description_;
-            m->description_ += ")";
+            m->parseList(*sl, mesh, extras);
             return m;
         }
         // dynamicFvMesh keeps the (optional) coefficient dictionary;
@@ -589,6 +596,13 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
     std::string solver;
     if (!dict.readIfPresent("motionSolver", solver)) dict.readIfPresent("solver", solver);
     if (solver.empty()) throw std::runtime_error("constant/dynamicMeshDict: no motionSolver given");
+    if (solver == "motionSolverList") {
+        // OpenFOAM Foundation: the displacements of the listed solvers add up.
+        const io::Dictionary* sl = dict.findDict("solvers");
+        if (!sl) throw std::runtime_error(dict.path() + ": motionSolverList without a solvers dictionary");
+        parseList(*sl, mesh, extras);
+        return;
+    }
     if (solver == "velocityComponentLaplacian" || solver == "displacementComponentLaplacian") {
         const io::Dictionary* sub = dict.findDict(solver + "Coeffs");
         const io::Dictionary& lc = sub ? *sub : dict;
@@ -672,7 +686,7 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
     if (solver != "solidBody" && solver != "solidBodyDisplacementLaplacian") {
         io::refuse("dynamicMesh", "constant/dynamicMeshDict: motionSolver " + solver +
                                       " is not supported yet (solidBody, solidBodyDisplacementLaplacian, "
-                                      "multiSolidBodyMotionSolver, velocityComponentLaplacian, velocityLaplacian, "
+                                      "multiSolidBodyMotionSolver, motionSolverList, velocityComponentLaplacian, velocityLaplacian, "
                                       "displacementComponentLaplacian, displacementLaplacian, displacementSBRStress, "
                                       "displacementLayeredMotion, "
                                       "sixDoFRigidBodyMotion and "

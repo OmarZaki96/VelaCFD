@@ -1,1 +1,0 @@
-- `vela surfaceToPatch` gives boundary faces the patch of the nearest surface region, matching OpenFOAM v1912's surfaceToPatch, including on the flange snappyHexMesh tutorial.

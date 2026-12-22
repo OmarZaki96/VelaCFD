@@ -1,1 +1,0 @@
-- Foundation cases use OpenFOAM 13's SMALL (DBL_EPSILON) in the ddtCorr coupling coefficient, its viscous stress form in incompressibleVoF, and correct the interface after every mesh motion; a fixed-step Foundation VoF case no longer needs `maxAlphaCo`.

@@ -1,0 +1,1012 @@
+// SPDX-License-Identifier: LicenseRef-VelaCFD
+//
+// adjointOptimisationFoam: porosity-based topology optimisation as OpenFOAM
+// v2412 runs it (designVariables type topO, sensitivityType topO, the
+// nullSpace update method). The design is one porosity value alpha per
+// cell; a Helmholtz filter smooths it into alphaTilda and a projection
+// sharpens that into beta, the indicator of the Brinkman sink (fvOptions
+// topOSource) in the primal and adjoint momentum equations.
+
+#include "vela/solvers/adjoint_topology.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <functional>
+#include <limits>
+#include <map>
+#include <ostream>
+#include <sstream>
+#include <stdexcept>
+
+#include "vela/core/exec.hpp"
+#include "vela/fv/fv_options.hpp"
+#include "vela/fv/fvc.hpp"
+#include "vela/fv/fvm.hpp"
+#include "vela/io/field_io.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/writer.hpp"
+#include "vela/mesh/poly_mesh.hpp"
+#include "vela/parallel/comm.hpp"
+#include "vela/solvers/case_fields.hpp"
+
+namespace vela::solvers {
+
+namespace {
+
+using Subsets = std::array<std::vector<label>, 3>;
+
+scalar sumOf(const std::vector<scalar>& v) {
+    scalar s = 0;
+    for (scalar x : v) s += x;
+    return parallel::sum(s);
+}
+
+// Solves A x = b (m x m, row major) by LU decomposition with implicit
+// partial pivoting and one back-substitution (OpenFOAM's solve of a
+// scalarSquareMatrix: LUDecompose, LUBacksubstitute).
+std::vector<scalar> luSolve(std::vector<scalar> a, std::vector<scalar> b) {
+    const std::size_t m = b.size();
+    std::vector<scalar> vv(m);
+    std::vector<std::size_t> piv(m, 0);
+    for (std::size_t i = 0; i < m; ++i) {
+        scalar big = 0;
+        for (std::size_t j = 0; j < m; ++j) big = std::max(big, std::abs(a[i * m + j]));
+        if (big == 0) throw std::runtime_error("nullSpace: singular matrix");
+        vv[i] = scalar(1) / big;
+    }
+    for (std::size_t j = 0; j < m; ++j) {
+        for (std::size_t i = 0; i < j; ++i) {
+            scalar sum = a[i * m + j];
+            for (std::size_t k = 0; k < i; ++k) sum -= a[i * m + k] * a[k * m + j];
+            a[i * m + j] = sum;
+        }
+        std::size_t iMax = 0;
+        scalar big = 0;
+        for (std::size_t i = j; i < m; ++i) {
+            scalar sum = a[i * m + j];
+            for (std::size_t k = 0; k < j; ++k) sum -= a[i * m + k] * a[k * m + j];
+            a[i * m + j] = sum;
+            const scalar t = vv[i] * std::abs(sum);
+            if (t >= big) {
+                big = t;
+                iMax = i;
+            }
+        }
+        piv[j] = iMax;
+        if (j != iMax) {
+            for (std::size_t k = 0; k < m; ++k) std::swap(a[j * m + k], a[iMax * m + k]);
+            vv[iMax] = vv[j];
+        }
+        if (a[j * m + j] == 0) a[j * m + j] = scalar(1e-15);
+        if (j != m - 1) {
+            const scalar r = scalar(1) / a[j * m + j];
+            for (std::size_t i = j + 1; i < m; ++i) a[i * m + j] *= r;
+        }
+    }
+    std::size_t ii = 0;
+    for (std::size_t i = 0; i < m; ++i) {
+        const std::size_t ip = piv[i];
+        scalar sum = b[ip];
+        b[ip] = b[i];
+        if (ii != 0) {
+            for (std::size_t j = ii - 1; j < i; ++j) sum -= a[i * m + j] * b[j];
+        } else if (sum != 0) {
+            ii = i + 1;
+        }
+        b[i] = sum;
+    }
+    for (std::size_t i = m; i-- > 0;) {
+        scalar sum = b[i];
+        for (std::size_t j = i + 1; j < m; ++j) sum -= a[i * m + j] * b[j];
+        b[i] = sum / a[i * m + i];
+    }
+    return b;
+}
+
+// OpenFOAM's Field<scalar> output in a log line: N(a b c).
+std::string listText(const std::vector<scalar>& v, const std::function<std::string(double)>& num) {
+    std::string s = std::to_string(v.size()) + "(";
+    for (std::size_t i = 0; i < v.size(); ++i) s += (i ? " " : "") + num(v[i]);
+    return s + ")";
+}
+
+// OpenFOAM polyMesh::geometricD: -1 for the directions of the empty
+// patches' normals, and the bounding box span of the points.
+struct MeshDirections {
+    int gd[3] = {1, 1, 1};
+    int nGeometricD = 3;
+    Vec3 span{};
+};
+MeshDirections meshDirections(const fv::FvContext& ctx, const std::vector<Vec3>& points) {
+    MeshDirections d;
+    const FvMeshView m = ctx.view().m;
+    Vec3 e{};
+    for (const auto& p : ctx.patches())
+        if (p.type == "empty")
+            for (label i = 0; i < p.size; ++i) {
+                const Vec3 sf = m.Sf[p.start + i];
+                e = e + Vec3{std::abs(sf.x), std::abs(sf.y), std::abs(sf.z)};
+            }
+    e = Vec3{parallel::sum(e.x), parallel::sum(e.y), parallel::sum(e.z)};
+    const scalar me = mag(e);
+    if (me > 0) {
+        e = e / me;
+        const scalar c[3] = {e.x, e.y, e.z};
+        for (int k = 0; k < 3; ++k)
+            if (c[k] > scalar(1e-6)) {
+                d.gd[k] = -1;
+                --d.nGeometricD;
+            }
+    }
+    const scalar big = std::numeric_limits<scalar>::max();
+    Vec3 lo{big, big, big}, hi{-big, -big, -big};
+    for (const Vec3& p : points) {
+        lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+        hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+    }
+    d.span = Vec3{parallel::max(hi.x) - parallel::min(lo.x), parallel::max(hi.y) - parallel::min(lo.y),
+                  parallel::max(hi.z) - parallel::min(lo.z)};
+    return d;
+}
+
+scalar comp(const Vec3& v, int k) { return k == 0 ? v.x : (k == 1 ? v.y : v.z); }
+
+}  // namespace
+
+// ---- design variables --------------------------------------------------------------------
+
+void AdjointOptimisationSolver::readTopO(const io::Dictionary& dv) {
+    const fv::FvContext& ctx = *ctx_;
+    const FvMeshView m = ctx.view().m;
+    const label nc = ctx.nCells();
+    const auto& patches = ctx.patches();
+    topO_ = std::make_unique<TopO>();
+    TopO& t = *topO_;
+    log_ << "designVariables type : topO\n";
+
+    // topOZones.
+    const auto zoneCells = [&](const std::string& key) {
+        std::vector<std::vector<label>> out;
+        std::vector<std::string> names;
+        if (dv.findEntry(key)) names = dv.get<std::vector<std::string>>(key);
+        for (const std::string& n : names) {
+            const io::Zone* found = nullptr;
+            for (const io::Zone& z : case_.meshExtras().cellZones)
+                if (z.name == n) found = &z;
+            if (!found) throw std::runtime_error("optimisationDict: " + key + ": no cellZone " + n);
+            out.push_back(found->labels);
+        }
+        return out;
+    };
+    t.fixedPorous = zoneCells("fixedPorousZones");
+    t.fixedPorousValues = dv.findEntry("fixedPorousValues") ? dv.get<std::vector<scalar>>("fixedPorousValues")
+                                                            : std::vector<scalar>(t.fixedPorous.size(), 1);
+    if (t.fixedPorousValues.size() != t.fixedPorous.size())
+        throw std::runtime_error("Number of fixedPorousValues and fixedPorousZones don't agree!");
+    t.fixedZero = zoneCells("fixedZeroPorousZones");
+    t.adjointPorous = zoneCells("adjointPorousZones");
+
+    // betaMax.
+    const std::string bmType = dv.getOrDefault<std::string>("betaMaxType", "value");
+    log_ << "betaMax type " << bmType << "\n";
+    t.betaMax = dv.getOrDefault<scalar>("betaMax", 0);
+    if (bmType == "Darcy" || bmType == "ReynoldsDarcy") {
+        const io::Dictionary& c = dv.subDict(bmType + "Coeffs");
+        scalar length = 0;
+        if (c.findEntry("length")) {
+            length = c.get<scalar>("length");
+        } else {
+            const auto inlets = c.get<std::vector<std::string>>("inletPatches");
+            std::vector<label> ids;
+            for (label pi = 0; pi < static_cast<label>(patches.size()); ++pi)
+                for (const std::string& n : inlets)
+                    if (patches[pi].name == n) ids.push_back(pi);
+            const MeshDirections md = meshDirections(ctx, polyMesh_->points);
+            if (md.nGeometricD != 3) {
+                for (label pi : ids) {
+                    scalar a = 0;
+                    for (label i = 0; i < patches[pi].size; ++i) a += mag(m.Sf[patches[pi].start + i]);
+                    length += parallel::sum(a);
+                }
+                for (int d = 0; d < 3; ++d)
+                    if (md.gd[d] == -1) length /= comp(md.span, d);
+            } else {
+                // The inlets' hydraulic diameter 4 A / P, P the length of the
+                // patch boundary edges (used by one face of the patch).
+                if (parallel::nRanks() > 1)
+                    io::refuse("betaMax " + bmType,
+                               "betaMax " + bmType + " computed from the inlets of a decomposed 3-D mesh");
+                const PolyMesh& pm = *polyMesh_;
+                scalar perimeter = 0, area = 0;
+                for (label pi : ids) {
+                    std::map<std::pair<label, label>, label> uses;
+                    std::vector<std::pair<label, label>> order;
+                    const label start = pm.patches[static_cast<std::size_t>(pi)].start;
+                    const label size = pm.patches[static_cast<std::size_t>(pi)].size;
+                    for (label f = start; f < start + size; ++f) {
+                        const label n = pm.faceSize(f);
+                        for (label k = 0; k < n; ++k) {
+                            const label a = pm.face(f)[k], b = pm.face(f)[(k + 1) % n];
+                            const auto e = std::minmax(a, b);
+                            if (uses[{e.first, e.second}]++ == 0) order.push_back({e.first, e.second});
+                        }
+                    }
+                    for (label i = 0; i < patches[pi].size; ++i) area += mag(m.Sf[patches[pi].start + i]);
+                    for (const auto& e : order)
+                        if (uses[e] == 1) perimeter += mag(pm.points[e.second] - pm.points[e.first]);
+                }
+                length = scalar(4) * area / perimeter;
+            }
+        }
+        if (bmType == "Darcy") {
+            const scalar Da = c.getOrDefault<scalar>("Da", scalar(1e-5));
+            t.betaMax = nu_ / Da / length / length;
+        } else {
+            const scalar ReDa = c.getOrDefault<scalar>("ReDa", scalar(1e-5));
+            t.betaMax = c.get<scalar>("Uref") / ReDa / length;
+        }
+        log_ << "Computed a betaMax value of " << num(t.betaMax) << " based on a length of " << num(length) << "\n\n";
+    } else if (bmType != "value") {
+        io::refuse("betaMaxType " + bmType, "betaMaxType " + bmType + " (value, Darcy and ReynoldsDarcy)");
+    }
+
+    // IOcells: the cells next to patches of type patch.
+    for (const auto& p : patches)
+        if (p.type == "patch")
+            for (label i = 0; i < p.size; ++i) t.ioCells.push_back(m.owner[p.start + i]);
+
+    // fieldRegularisation.
+    const io::Dictionary& rd = dv.subDict("regularisation");
+    t.regularise = rd.getOrDefault<bool>("regularise", false);
+    t.project = rd.getOrDefault<bool>("project", t.regularise);
+    t.growFromWalls = rd.getOrDefault<bool>("growFromWalls", false);
+    const std::string radiusType = rd.getOrDefault<std::string>("type", "isotropic");
+    log_ << "regularisationRadius type " << radiusType << "\n";
+    if (radiusType != "isotropic")
+        io::refuse("regularisationRadius " + radiusType,
+                   "regularisationRadius type " + radiusType + " (only isotropic)");
+    {
+        // isotropic::computeRadius: (mean cell volume, per unit depth of
+        // the empty directions)^(1/nGeometricD) times meanRadiusMult.
+        scalar sumV = 0;
+        for (label c = 0; c < nc; ++c) sumV += m.V[c];
+        scalar avgV = parallel::sum(sumV) / parallel::sum(static_cast<scalar>(nc));
+        const MeshDirections md = meshDirections(ctx, polyMesh_->points);
+        for (int d = 0; d < 3; ++d)
+            if (md.gd[d] == -1) avgV /= comp(md.span, d);
+        const scalar r = std::pow(avgV, scalar(1) / scalar(md.nGeometricD));
+        const scalar mult = rd.getOrDefault<scalar>("meanRadiusMult", 10);
+        if (!rd.findEntry("radius"))
+            log_ << "Computed a mean radius of " << num(r) << " and multiplying with " << num(mult) << "\n";
+        t.radius = rd.getOrDefault<scalar>("radius", mult * r) / (scalar(2) * std::sqrt(scalar(3)));
+        log_ << "Using radius radius [0 1 0 0 0 0 0] " << num(t.radius) << "\n";
+    }
+    if (t.project) {
+        t.interp = fv::TopOInterpolationFunction::read(rd, "regularisation");
+        log_ << "topOInterpolationFunction type : " << t.interp.name() << "\n";
+    }
+    const std::string pde = rd.getOrDefault<std::string>("regularisationPDE", "Helmholtz");
+    log_ << "regularisationPDE type " << pde << "\n";
+    if (pde != "Helmholtz") io::refuse("regularisationPDE " + pde, "regularisationPDE " + pde + " (only Helmholtz)");
+    t.iters = rd.getOrDefault<label>("iters", 500);
+    t.tolerance = rd.getOrDefault<scalar>("tolerance", scalar(1e-6));
+    t.wallValue = rd.getOrDefault<scalar>("wallValue", 1);
+    (void)rd.getOrDefault<bool>("solveOnActiveCells", false);
+    log_ << "Regularise " << (t.regularise ? "true" : "false") << "\nProject " << (t.project ? "true" : "false")
+         << "\n";
+    if (dv.getOrDefault<bool>("writeAllFields", false) || dv.getOrDefault<bool>("writeAllAlphaFields", false))
+        io::refuse("writeAllFields", "topO writeAllFields (alpha and topOSens fields)");
+    if (dv.getOrDefault<bool>("addFvOptions", false))
+        io::refuse("addFvOptions", "topO addFvOptions (Brinkman sinks added by the design variables)");
+    if (dv.findEntry("maxInitChange")) {
+        t.maxInitChange = dv.get<scalar>("maxInitChange");
+        t.maxInitChangeSet = true;
+    }
+
+    // The fields: alphaTilda (fixedValue 0 patches) and beta (zeroGradient).
+    const std::string start = case_.dataDir() + "/" + startTimeName_;
+    for (const char* f : {"alphaTilda", "beta", "uniform/topOVars", "uniform/topOVars.gz", "alphaTilda.gz", "beta.gz"})
+        if (std::filesystem::exists(start + "/" + f))
+            io::refuse("topO restart", std::string("a topology optimisation starting from ") + startTimeName_ + "/" +
+                                           f + " (initial or restart design fields)");
+    if (t.regularise) t.alphaTilda = std::make_unique<fv::volScalarField>(ctx, "alphaTilda", scalar(0), "fixedValue");
+    t.beta = std::make_unique<fv::volScalarField>(ctx, "beta", scalar(0), "zeroGradient");
+
+    // topODesignVariables::initialize: the start time's alpha field, when
+    // there is one, is the initial design.
+    t.alpha.assign(static_cast<std::size_t>(nc), 0);
+    for (const std::string& f : {start + "/alpha", start + "/alpha.gz"}) {
+        if (!std::filesystem::exists(f)) continue;
+        log_ << "Setting design variables based on the alpha field \n\n";
+        const std::vector<double> v = io::readField(f).internalValues(static_cast<std::size_t>(nc));
+        for (label c = 0; c < nc; ++c) t.alpha[c] = static_cast<scalar>(v[static_cast<std::size_t>(c)]);
+        break;
+    }
+    std::vector<char> isActive(static_cast<std::size_t>(nc), 1);
+    if (!t.adjointPorous.empty()) {
+        for (const auto& z : t.adjointPorous) t.active.insert(t.active.end(), z.begin(), z.end());
+    } else {
+        for (const auto& z : t.fixedPorous)
+            for (label c : z) isActive[c] = 0;
+        for (const auto& z : t.fixedZero)
+            for (label c : z) isActive[c] = 0;
+        for (label c : t.ioCells) isActive[c] = 0;
+        for (label c = 0; c < nc; ++c)
+            if (isActive[c]) t.active.push_back(c);
+    }
+    if (t.growFromWalls)
+        for (const auto& p : patches)
+            if (isWallPatchType(p.type))
+                for (label i = 0; i < p.size; ++i) t.alpha[m.owner[p.start + i]] = 1;
+    topOUpdate(std::vector<scalar>(static_cast<std::size_t>(nc), 0));
+
+    // The Brinkman sinks read beta.
+    fv::TopOBinding b;
+    b.beta = [this]() { return static_cast<const scalar*>(topO_->beta->internal().data()); };
+    b.betaMax = t.betaMax;
+    for (const auto& o : fvOptions_->options()) fv::bindTopOSource(*o, b);
+}
+
+void AdjointOptimisationSolver::topOUpdate(const std::vector<scalar>& correction) {
+    TopO& t = *topO_;
+    const label nc = ctx_->nCells();
+    // updateField: bounded to [0, 1] (adjointPorousZones only, when given).
+    const auto bounded = [&](label c) {
+        t.alpha[c] += std::min(std::max(t.alpha[c] + correction[c], scalar(0)), scalar(1.)) - t.alpha[c];
+    };
+    if (t.adjointPorous.empty()) {
+        for (label c = 0; c < nc; ++c) bounded(c);
+    } else {
+        for (const auto& z : t.adjointPorous)
+            for (label c : z) bounded(c);
+    }
+    // applyFixedValues.
+    for (label c : t.ioCells) t.alpha[c] = 0;
+    for (std::size_t z = 0; z < t.fixedPorous.size(); ++z)
+        for (label c : t.fixedPorous[z]) t.alpha[c] = t.fixedPorousValues[z];
+    for (const auto& z : t.fixedZero)
+        for (label c : z) t.alpha[c] = 0;
+    // fieldRegularisation::updateBeta.
+    std::vector<scalar> arg = t.alpha;
+    if (t.regularise) {
+        topORegularise(t.alpha, arg, true);
+        mem::synchronize();
+        for (label c = 0; c < nc; ++c) t.alphaTilda->internal().data()[c] = arg[c];
+    }
+    mem::synchronize();
+    scalar* beta = t.beta->internal().data();
+    if (t.project) {
+        const scalar bv = t.interp.bValue(time_->value());
+        for (label c = 0; c < nc; ++c) beta[c] = t.interp.value(arg[c], bv);
+    } else {
+        for (label c = 0; c < nc; ++c) beta[c] = arg[c];
+    }
+    t.beta->correctBoundaryConditions();
+    writeTopOIsoSurface();
+}
+
+// Helmholtz::regularise: (1 - r^2 laplacian) result = source, iterated
+// until the initial residual drops below the tolerance, with the fixed
+// cells (IOcells, fixed zones) set. On a topology field with growFromWalls
+// the walls hold wallValue.
+void AdjointOptimisationSolver::topORegularise(const std::vector<scalar>& source, std::vector<scalar>& result,
+                                               bool isTopoField) {
+    const TopO& t = *topO_;
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells();
+    std::vector<fv::PatchFieldSpec<scalar>> specs;
+    for (const auto& p : ctx.patches()) {
+        fv::PatchFieldSpec<scalar> s;
+        const bool constraint = p.type == "empty" || ctx.coupledPatch(&p - &ctx.patches()[0]) || p.type == "symmetry" ||
+                                p.type == "symmetryPlane" || p.type == "wedge";
+        s.type = constraint ? p.type : (t.growFromWalls ? "fixedValue" : "zeroGradient");
+        const scalar v = isTopoField && t.growFromWalls && isWallPatchType(p.type) ? t.wallValue : scalar(0);
+        s.value.assign(static_cast<std::size_t>(p.size), v);
+        specs.push_back(std::move(s));
+    }
+    fv::volScalarField bTilda(ctx, "bTilda", std::vector<scalar>(static_cast<std::size_t>(nc), 0), specs);
+    // setValues: IOcells, fixedPorousZones, fixedZeroPorousZones (in order).
+    std::vector<scalar> maskH(static_cast<std::size_t>(nc), 0), valH(static_cast<std::size_t>(nc), 0);
+    for (label c : t.ioCells) {
+        maskH[c] = 1;
+        valH[c] = 0;
+    }
+    for (std::size_t z = 0; z < t.fixedPorous.size(); ++z)
+        for (label c : t.fixedPorous[z]) {
+            maskH[c] = 1;
+            valH[c] = isTopoField ? t.fixedPorousValues[z] : scalar(0);
+        }
+    for (const auto& z : t.fixedZero)
+        for (label c : z) {
+            maskH[c] = 1;
+            valH[c] = 0;
+        }
+    const Array<scalar> mask(maskH), vals(valH), src(source);
+    const fv::LaplacianScheme ls = schemes_.laplacian("laplacian(sqr(radius),bTilda)");
+    const fv::GradScheme gs = schemes_.grad("grad(bTilda)");
+    for (label iter = 0; iter < t.iters; ++iter) {
+        fv::fvScalarMatrix M = fv::fvm::Sp(scalar(1), bTilda);
+        M.addSource(src, 1);
+        M -= fv::fvm::laplacian(t.radius * t.radius, bTilda, ls, gs);
+        M.setValues(mask, vals);
+        const auto perf = M.solve(linearSolver("bTilda"));
+        logSolve(perf, false);
+        const scalar residual = perf.empty() ? 0 : std::abs(perf[0].initialResidual);
+        logExecutionTime();
+        if (residual < t.tolerance) {
+            log_ << "\n***Reached regularisation equation convergence limit, iteration " << iter << "***\n\n";
+            break;
+        }
+    }
+    mem::synchronize();
+    result.assign(bTilda.internal().data(), bTilda.internal().data() + nc);
+}
+
+// ---- objectives --------------------------------------------------------------------------
+
+// objectiveTopOVolume: (1 - sum(beta V)/sum(V) - p)/p; topOSolidVolume:
+// (sum(beta V)/sum(V) - p)/p (without the division unless percentInDenom).
+void AdjointOptimisationSolver::topOVolumeObjective(Objective& o, bool updateDerivatives) {
+    o.J = 0;
+    if (!topO_) return;
+    const FvMeshView m = ctx_->view().m;
+    const label nc = ctx_->nCells();
+    mem::synchronize();
+    const scalar* beta = topO_->beta->internal().data();
+    scalar bv = 0, v = 0;
+    for (label c = 0; c < nc; ++c) {
+        bv += beta[c] * m.V[c];
+        v += m.V[c];
+    }
+    bv = parallel::sum(bv);
+    v = parallel::sum(v);
+    const scalar p = o.percentage->value(time_->value());
+    const bool fluid = o.type == "topOVolume";
+    o.J = fluid ? scalar(1) - bv / v - p : bv / v - p;
+    if (o.percentInDenom) o.J /= p;
+    if (!updateDerivatives) return;
+    o.dJdb = (fluid ? -scalar(1) : scalar(1)) / v;
+    if (o.percentInDenom) o.dJdb /= p;
+}
+
+// ---- sensitivities -----------------------------------------------------------------------
+
+// sensitivityTopO: the Brinkman term (U & Ua) through the topOSource
+// options, the objectives' dJ/dbeta, zero in the fixed cells; then
+// fieldRegularisation::postProcessSens (projection derivative, Helmholtz
+// filter, times the cell volumes).
+void AdjointOptimisationSolver::topOSensitivities() {
+    TopO& t = *topO_;
+    const label nc = ctx_->nCells();
+    const FvMeshView m = ctx_->view().m;
+    std::vector<scalar> sens(static_cast<std::size_t>(nc), 0);
+    mem::synchronize();
+    const scalar* beta = t.beta->internal().data();
+    if (!isNullAdjoint_) {
+        const Vec3* U = U_->internal().data();
+        const Vec3* Ua = Ua_->internal().data();
+        std::vector<scalar> mom(static_cast<std::size_t>(nc));
+        for (label c = 0; c < nc; ++c) mom[c] = dot(U[c], Ua[c]);
+        bool applied = false;
+        for (const auto& o : fvOptions_->options())
+            applied = fv::topOSourceSensitivities(*o, primalName(U_->name()), beta, nc, mom.data()) || applied;
+        if (applied)
+            for (label c = 0; c < nc; ++c) sens[c] += mom[c];
+    }
+    for (const Objective& o : objectives_)
+        if (o.percentage)
+            for (label c = 0; c < nc; ++c) sens[c] += o.weight * o.dJdb;
+    // zeroSensInFixedPorousZones.
+    if (t.adjointPorous.empty()) {
+        for (const auto& z : t.fixedPorous)
+            for (label c : z) sens[c] = 0;
+        for (const auto& z : t.fixedZero)
+            for (label c : z) sens[c] = 0;
+        for (label c : t.ioCells) sens[c] = 0;
+    } else {
+        std::vector<scalar> mask(static_cast<std::size_t>(nc), 0);
+        for (const auto& z : t.adjointPorous)
+            for (label c : z) mask[c] = 1;
+        for (label c = 0; c < nc; ++c) sens[c] *= mask[c];
+    }
+    // fieldRegularisation::postProcessSens.
+    if (t.project && !t.interp.isLinear()) {
+        const std::vector<scalar> arg =
+            t.regularise ? std::vector<scalar>(t.alphaTilda->internal().data(), t.alphaTilda->internal().data() + nc)
+                         : t.alpha;
+        const scalar bv = t.interp.bDerivative(time_->value());
+        for (label c = 0; c < nc; ++c) sens[c] *= t.interp.derivative(arg[c], bv);
+    }
+    if (t.regularise) topORegularise(sens, sens, false);
+    for (label c = 0; c < nc; ++c) sens[c] *= m.V[c];
+
+    if (activeAdjoint_ < static_cast<label>(v2412Derivatives_.size())) {
+        v2412Derivatives_[static_cast<std::size_t>(activeAdjoint_)] = sens;
+        v2412DerivativesSet_[static_cast<std::size_t>(activeAdjoint_)] = 1;
+    }
+    solverSens_.assign(static_cast<std::size_t>(nc), 0);
+    for (label c = 0; c < nc; ++c) solverSens_[c] = operatingPointWeight_ * sens[c];
+}
+
+// ---- nullSpace ---------------------------------------------------------------------------
+
+void AdjointOptimisationSolver::readTopOLoop(const io::Dictionary& opt) {
+    TopO& t = *topO_;
+    const io::Dictionary& um = opt.subDict("updateMethod");
+    updateMethod_ = um.get<std::string>("method");
+    log_ << "updateMethod type : " << updateMethod_ << "\n";
+    if (updateMethod_ != "nullSpace")
+        io::refuse("updateMethod " + updateMethod_,
+                   "topology optimisation with updateMethod " + updateMethod_ + " (only nullSpace)");
+    if (um.findEntry("eta")) {
+        eta_ = um.get<scalar>("eta");
+        etaSet_ = true;
+    }
+    // updateMethod::coeffsDict: the nullSpace subdictionary, or else the
+    // updateMethod dictionary itself (optionalSubDict).
+    const io::Dictionary* cd = um.findDict("nullSpace");
+    const io::Dictionary& c = cd ? *cd : um;
+    t.solveDual = c.getOrDefault<bool>("solveDualProblem", true);
+    t.maxNewtonIters = c.getOrDefault<label>("maxIters", 6000);
+    t.maxLineSearchIters = c.getOrDefault<label>("maxLineSearchIters", 10);
+    (void)c.getOrDefault<label>("maxCGIters", t.maxNewtonIters);
+    t.dualTolerance = c.getOrDefault<scalar>("dualTolerance", scalar(1e-12));
+    t.epsConstr = c.getOrDefault<scalar>("violatedConstraintsThreshold", scalar(1e-3));
+    t.epsPerturb = c.getOrDefault<scalar>("perturbation", scalar(1e-2));
+    t.aJ = c.getOrDefault<scalar>("aJ", 1);
+    t.aC = c.getOrDefault<scalar>("aC", 1);
+    t.adaptiveStep = c.getOrDefault<bool>("adaptiveStep", true);
+    t.lastAcceleratedCycle = c.getOrDefault<label>("lastAcceleratedCycle", 20);
+    t.strictMaxDVChange = c.getOrDefault<bool>("strictMaxDVChange", false);
+    t.targetConstraintReduction = c.getOrDefault<scalar>("targetConstraintReduction", scalar(0.5));
+    t.bcMult = c.getOrDefault<scalar>("boundConstraintsMult", scalar(0.5));
+    if (c.findEntry("maxDVChange")) {
+        t.maxDVChange = c.get<scalar>("maxDVChange");
+        t.maxDVChangeSet = true;
+    } else if (t.maxInitChangeSet) {
+        t.maxDVChange = t.maxInitChange;
+        t.maxDVChangeSet = true;
+    } else if (t.adaptiveStep) {
+        throw std::runtime_error(
+            "nullSpace: either maxInitChange or maxDVChange has to be setup when using an "
+            "adaptive step");
+    }
+    if (opt.findDict("lineSearch") || um.findDict("lineSearch"))
+        io::refuse("v2412 line search", "a line search in a topology optimisation");
+    const std::string umd = case_.dataDir() + "/" + startTimeName_ + "/uniform/updateMethodDict";
+    if (io::fileExists(umd)) io::refuse("updateMethodDict", "restarting a topology optimisation");
+    const label nc = ctx_->nCells();
+    t.correction.assign(static_cast<std::size_t>(nc), 0);
+
+    // All design variables on their bounds: perturbed by
+    // perturbation*(upper - lower) towards the inside.
+    bool nonBound = false;
+    for (label a : t.active)
+        nonBound =
+            nonBound || (std::abs(t.alpha[a]) >= scalar(1e-15) && std::abs(t.alpha[a] - scalar(1)) >= scalar(1e-15));
+    if (parallel::max(nonBound ? scalar(1) : scalar(0)) == 0) {
+        log_ << "--> FOAM Warning : \n    All design variables lay on their bound values.\n\tThis will lead to "
+                "singular matrices in nullSpace\n\tPerturbing the design variables by "
+             << num(t.epsPerturb) << "*(upperBound - lowerBounds)\n\n";
+        std::vector<scalar> update(static_cast<std::size_t>(nc), 0);
+        for (label a : t.active) {
+            if (std::abs(t.alpha[a]) < scalar(1e-15)) update[a] = t.epsPerturb;
+            if (std::abs(t.alpha[a] - scalar(1)) < scalar(1e-15)) update[a] = -t.epsPerturb;
+        }
+        topOUpdate(update);
+    }
+    log_ << "lineSearch type : none\nNo line search method specified. Proceeding with constant step\n";
+}
+
+std::vector<scalar> AdjointOptimisationSolver::nullSpaceCorrection() {
+    TopO& t = *topO_;
+    const std::vector<label>& act = t.active;
+    const std::size_t na = act.size();
+    const std::vector<std::vector<scalar>>& cAll = constraintSens_;
+    // Constraint derivatives over the active variables.
+    std::vector<std::vector<scalar>> cd(cAll.size(), std::vector<scalar>(na));
+    for (std::size_t i = 0; i < cAll.size(); ++i)
+        for (std::size_t k = 0; k < na; ++k) cd[i][k] = cAll[i][act[k]];
+    std::vector<scalar> obj(na);
+    for (std::size_t k = 0; k < na; ++k) obj[k] = objectiveSens_[act[k]];
+    const auto gsum = [](const std::vector<scalar>& v) { return sumOf(v); };
+    const auto x = [&](label k) { return t.alpha[act[k]]; };
+
+    // updateViolatedConstraintsSubsets.
+    const auto violated = [&](int i, const std::vector<scalar>& c) {
+        t.iTilda[i].clear();
+        for (std::size_t k = 0; k < c.size(); ++k)
+            if (c[k] >= 0) t.iTilda[i].push_back(static_cast<label>(k));
+        t.iTildaEps[i] = t.iTilda[i];
+        for (std::size_t k = 0; k < c.size(); ++k)
+            if (c[k] >= -t.epsConstr && c[k] < 0) t.iTildaEps[i].push_back(static_cast<label>(k));
+    };
+    violated(0, constraintValues_);
+    {
+        std::vector<scalar> lo(na), up(na);
+        for (std::size_t k = 0; k < na; ++k) {
+            lo[k] = scalar(0) - x(k);
+            up[k] = x(k) - scalar(1);
+        }
+        violated(1, lo);
+        violated(2, up);
+    }
+    // initialise.
+    t.eps = 1;
+    const std::size_t m = t.iTildaEps[0].size(), nl = t.iTildaEps[1].size(), nu = t.iTildaEps[2].size();
+    t.mu.assign(m, 1);
+    t.dualMu.assign(m, 1);
+    t.l.assign(nl, 1);
+    t.dualL.assign(nl, 1);
+    t.u.assign(nu, 1);
+    t.dualU.assign(nu, 1);
+    t.dMu.assign(m, 0);
+    t.dDualMu.assign(m, 0);
+    t.dL.assign(nl, 0);
+    t.dDualL.assign(nl, 0);
+    t.dU.assign(nu, 0);
+    t.dDualU.assign(nu, 0);
+    const std::vector<label>& iFlow = t.iTildaEps[0];
+    const std::vector<label>& iLower = t.iTildaEps[1];
+    const std::vector<label>& iUpper = t.iTildaEps[2];
+    const auto sub = [](const std::vector<scalar>& v, const std::vector<label>& idx) {
+        std::vector<scalar> r(idx.size());
+        for (std::size_t k = 0; k < idx.size(); ++k) r[k] = v[idx[k]];
+        return r;
+    };
+
+    const auto residuals = [&]() {
+        std::vector<scalar> res(2 * (m + nl + nu), 0);
+        std::size_t ir = 0;
+        std::vector<scalar> dLdx = obj;
+        for (std::size_t i = 0; i < m; ++i)
+            for (std::size_t k = 0; k < na; ++k) dLdx[k] += t.mu[i] * cd[iFlow[i]][k];
+        for (std::size_t i = 0; i < nl; ++i) dLdx[iLower[i]] -= t.l[i];
+        for (std::size_t i = 0; i < nu; ++i) dLdx[iUpper[i]] += t.u[i];
+        for (std::size_t i = 0; i < m; ++i) {
+            std::vector<scalar> pr(na);
+            for (std::size_t k = 0; k < na; ++k) pr[k] = dLdx[k] * cd[iFlow[i]][k];
+            res[ir++] = 2 * gsum(pr) - t.dualMu[i];
+        }
+        for (std::size_t i = 0; i < m; ++i) res[ir++] = t.mu[i] * t.dualMu[i] - t.eps;
+        for (std::size_t i = 0; i < nl; ++i) res[ir++] = -t.dualL[i] - 2 * dLdx[iLower[i]];
+        for (std::size_t i = 0; i < nu; ++i) res[ir++] = -t.dualU[i] + 2 * dLdx[iUpper[i]];
+        for (std::size_t i = 0; i < nl; ++i) res[ir++] = t.l[i] * t.dualL[i] - t.eps;
+        for (std::size_t i = 0; i < nu; ++i) res[ir++] = t.u[i] * t.dualU[i] - t.eps;
+        return res;
+    };
+    const auto maxMag = [](const std::vector<scalar>& v) {
+        scalar r = -std::numeric_limits<scalar>::max();
+        for (scalar a : v) r = std::max(r, std::abs(a));
+        return parallel::max(r);
+    };
+    const auto norm = [&](const std::vector<scalar>& v) {
+        std::vector<scalar> s(v.size());
+        for (std::size_t k = 0; k < v.size(); ++k) s[k] = v[k] * v[k];
+        return std::sqrt(gsum(s));
+    };
+
+    const auto newtonDirection = [&]() {
+        std::fill(t.dMu.begin(), t.dMu.end(), 0);
+        std::fill(t.dDualMu.begin(), t.dDualMu.end(), 0);
+        std::fill(t.dL.begin(), t.dL.end(), 0);
+        std::fill(t.dDualL.begin(), t.dDualL.end(), 0);
+        std::fill(t.dU.begin(), t.dU.end(), 0);
+        std::fill(t.dDualU.begin(), t.dDualU.end(), 0);
+        const std::vector<scalar> res = residuals();
+        std::vector<scalar> diagKsi(nl, 0), rhsKsi(nl, 0), diagEta(nu, 0), rhsEta(nu, 0);
+        for (std::size_t j = 0; j < nl; ++j) {
+            diagKsi[j] = scalar(1) / (2 + t.dualL[j] / t.l[j]);
+            rhsKsi[j] = -(res[2 * m + j] + res[2 * m + nl + nu + j] / t.l[j]) * diagKsi[j];
+        }
+        for (std::size_t j = 0; j < nu; ++j) {
+            diagEta[j] = scalar(1) / (2 + t.dualU[j] / t.u[j]);
+            rhsEta[j] = -(res[2 * m + nl + j] + res[2 * m + 2 * nl + nu + j] / t.u[j]) * diagEta[j];
+        }
+        std::vector<scalar> lhs(m * m, 0), rhs(m, 0);
+        const auto weighted = [&](const std::vector<scalar>& a, const std::vector<scalar>& b,
+                                  const std::vector<scalar>& w) {
+            std::vector<scalar> s(a.size());
+            for (std::size_t k = 0; k < a.size(); ++k) s[k] = a[k] * b[k] * w[k];
+            return gsum(s);
+        };
+        const auto inner = [&](const std::vector<scalar>& a, const std::vector<scalar>& b) {
+            std::vector<scalar> s(a.size());
+            for (std::size_t k = 0; k < a.size(); ++k) s[k] = a[k] * b[k];
+            return gsum(s);
+        };
+        for (std::size_t i = 0; i < m; ++i) {
+            const std::vector<scalar>& dci = cd[iFlow[i]];
+            lhs[i * m + i] += 2 * inner(dci, dci) + t.dualMu[i] / t.mu[i];
+            rhs[i] -= res[i] + res[m + i] / t.mu[i];
+            const std::vector<scalar> dciKsi = sub(dci, iLower), dciEta = sub(dci, iUpper);
+            lhs[i * m + i] -= 4 * weighted(dciKsi, dciKsi, diagKsi) + 4 * weighted(dciEta, dciEta, diagEta);
+            rhs[i] += 2 * inner(dciKsi, rhsKsi) - 2 * inner(dciEta, rhsEta);
+            for (std::size_t j = i + 1; j < m; ++j) {
+                const std::vector<scalar>& dcj = cd[iFlow[j]];
+                const scalar ij = 2 * inner(dci, dcj);
+                lhs[i * m + j] += ij;
+                lhs[j * m + i] += ij;
+                const std::vector<scalar> dcjKsi = sub(dcj, iLower), dcjEta = sub(dcj, iUpper);
+                const scalar ksi = 4 * weighted(dciKsi, dcjKsi, diagKsi);
+                const scalar eta = 4 * weighted(dciEta, dcjEta, diagEta);
+                lhs[i * m + j] -= ksi + eta;
+                lhs[j * m + i] -= ksi + eta;
+            }
+        }
+        if (m) {
+            t.dMu = luSolve(lhs, rhs);
+            for (std::size_t i = 0; i < m; ++i) t.dDualMu[i] = -(t.dMu[i] * t.dualMu[i] + res[m + i]) / t.mu[i];
+        }
+        std::fill(t.dL.begin(), t.dL.end(), 0);
+        std::fill(t.dU.begin(), t.dU.end(), 0);
+        for (std::size_t i = 0; i < m; ++i) {
+            const std::vector<scalar>& dci = cd[iFlow[i]];
+            for (std::size_t j = 0; j < nl; ++j) t.dL[j] += dci[iLower[j]] * t.dMu[i];
+            for (std::size_t j = 0; j < nu; ++j) t.dU[j] -= dci[iUpper[j]] * t.dMu[i];
+        }
+        for (std::size_t j = 0; j < nl; ++j) {
+            t.dL[j] *= 2 * diagKsi[j];
+            t.dL[j] += rhsKsi[j];
+        }
+        for (std::size_t j = 0; j < nu; ++j) {
+            t.dU[j] *= 2 * diagEta[j];
+            t.dU[j] += rhsEta[j];
+        }
+        for (std::size_t j = 0; j < nl; ++j) t.dDualL[j] = -(t.dualL[j] * t.dL[j] + res[2 * m + nl + nu + j]) / t.l[j];
+        for (std::size_t j = 0; j < nu; ++j)
+            t.dDualU[j] = -(t.dualU[j] * t.dU[j] + res[2 * m + 2 * nl + nu + j]) / t.u[j];
+    };
+    const auto updateSolution = [&](scalar step) {
+        for (std::size_t i = 0; i < m; ++i) {
+            t.mu[i] += step * t.dMu[i];
+            t.dualMu[i] += step * t.dDualMu[i];
+        }
+        for (std::size_t i = 0; i < nl; ++i) {
+            t.l[i] += step * t.dL[i];
+            t.dualL[i] += step * t.dDualL[i];
+        }
+        for (std::size_t i = 0; i < nu; ++i) {
+            t.u[i] += step * t.dU[i];
+            t.dualU[i] += step * t.dDualU[i];
+        }
+    };
+    const auto lineSearch = [&]() {
+        scalar step = 1;
+        const auto adjust = [&](scalar value, scalar update) {
+            if (scalar(0.99) * value + step * update < scalar(0)) step = -scalar(0.99) * value / update;
+        };
+        for (std::size_t i = 0; i < m; ++i) {
+            adjust(t.mu[i], t.dMu[i]);
+            adjust(t.dualMu[i], t.dDualMu[i]);
+        }
+        for (std::size_t i = 0; i < nl; ++i) {
+            adjust(t.l[i], t.dL[i]);
+            adjust(t.dualL[i], t.dDualL[i]);
+        }
+        for (std::size_t i = 0; i < nu; ++i) {
+            adjust(t.u[i], t.dU[i]);
+            adjust(t.dualU[i], t.dDualU[i]);
+        }
+        step = parallel::min(step);
+        const scalar normOld = norm(residuals());
+        scalar maxRes = std::numeric_limits<scalar>::max();
+        for (label i = 0; i < t.maxLineSearchIters; ++i) {
+            updateSolution(step);
+            const std::vector<scalar> resNew = residuals();
+            const scalar normNew = norm(resNew);
+            maxRes = maxMag(resNew);
+            if (normNew < normOld) break;
+            updateSolution(-step);
+            step *= scalar(0.5);
+            if (i == t.maxLineSearchIters - 1) {
+                t.eps *= scalar(1.5);
+                log_ << "Line search could not find a step that reduced residuals while satisfying the constraints\n"
+                     << "Increasing eps to " << num(t.eps) << "\n";
+            }
+        }
+        return maxRes;
+    };
+
+    // solveDualProblem.
+    if (m + nl + nu && t.solveDual) {
+        scalar resMax = maxMag(residuals());
+        label iter = 0;
+        do {
+            if (resMax < scalar(0.9) * t.eps) t.eps *= scalar(0.1);
+            newtonDirection();
+            resMax = lineSearch();
+            logExecutionTime();
+        } while (iter++ < t.maxNewtonIters && (t.eps > t.dualTolerance || resMax > scalar(0.9) * t.eps));
+        log_ << "Solved the dual Newton problem in " << iter << " iterations \n\n";
+        log_ << "fluid related Lagrange mults " << listText(t.mu, [this](double v) { return num(v); }) << "\n";
+    }
+
+    // updateNullAndRangeSpaceSubsets.
+    if (t.solveDual) {
+        const auto correctionIndices = [&](int i, const std::vector<scalar>& lm, const std::vector<scalar>& dual) {
+            const std::vector<label>& first = t.iTildaEps[i];
+            t.iHat[i].clear();
+            for (std::size_t j = 0; j < t.iTilda[i].size(); ++j)
+                if (lm[j] > dual[j]) t.iHat[i].push_back(first[j]);
+            t.iRange[i] = t.iTilda[i];
+            for (std::size_t j = t.iTilda[i].size(); j < t.iTildaEps[i].size(); ++j)
+                if (lm[j] > dual[j]) {
+                    t.iHat[i].push_back(first[j]);
+                    t.iRange[i].push_back(first[j]);
+                }
+        };
+        correctionIndices(0, t.mu, t.dualMu);
+        correctionIndices(1, t.l, t.dualL);
+        correctionIndices(2, t.u, t.dualU);
+    } else {
+        t.iHat = t.iTildaEps;
+        t.iRange = t.iTildaEps;
+    }
+
+    // correction.
+    const auto Av = [&](const std::vector<scalar>& v, const Subsets& s) {
+        const std::size_t sm = s[0].size(), snl = s[1].size(), snu = s[2].size();
+        std::vector<scalar> r(sm + snl + snu, 0);
+        for (std::size_t ic = 0; ic < sm; ++ic) {
+            std::vector<scalar> p(na);
+            for (std::size_t k = 0; k < na; ++k) p[k] = cd[s[0][ic]][k] * v[k];
+            r[ic] += gsum(p);
+        }
+        for (std::size_t il = 0; il < snl; ++il) r[sm + il] = -v[s[1][il]];
+        for (std::size_t iu = 0; iu < snu; ++iu) r[sm + snl + iu] = v[s[2][iu]];
+        return r;
+    };
+    const auto ATv = [&](const std::vector<scalar>& v, const Subsets& s) {
+        const std::size_t sm = s[0].size(), snl = s[1].size();
+        std::vector<scalar> r(na, 0);
+        for (std::size_t ic = 0; ic < sm; ++ic)
+            for (std::size_t k = 0; k < na; ++k) r[k] += cd[s[0][ic]][k] * v[ic];
+        for (std::size_t il = 0; il < snl; ++il) r[s[1][il]] -= v[sm + il];
+        for (std::size_t iu = 0; iu < s[2].size(); ++iu) r[s[2][iu]] += v[sm + snl + iu];
+        return r;
+    };
+    const auto activeConstraints = [&](const Subsets& s) {
+        std::vector<scalar> r;
+        for (label i : s[0]) r.push_back(constraintValues_[i]);
+        for (label i : s[1]) r.push_back(t.bcMult * (scalar(0) - x(i)));
+        for (label i : s[2]) r.push_back(t.bcMult * (x(i) - scalar(1)));
+        return r;
+    };
+    const auto constraintRelatedUpdate = [&](const std::vector<scalar>& rhs, const Subsets& s) {
+        const std::size_t sm = s[0].size(), snl = s[1].size(), snu = s[2].size();
+        std::vector<scalar> res(rhs.size(), 0), lhs(sm * sm, 0), r(sm, 0);
+        const auto inner = [&](const std::vector<scalar>& a, const std::vector<scalar>& b) {
+            std::vector<scalar> p(na);
+            for (std::size_t k = 0; k < na; ++k) p[k] = a[k] * b[k];
+            return gsum(p);
+        };
+        for (std::size_t i = 0; i < sm; ++i) {
+            const std::vector<scalar>& dci = cd[s[0][i]];
+            lhs[i * sm + i] += inner(dci, dci);
+            scalar lo = 0, up = 0;
+            for (label il : s[1]) lo -= dci[il] * dci[il];
+            for (label iu : s[2]) up -= dci[iu] * dci[iu];
+            lo = parallel::sum(lo);
+            up = parallel::sum(up);
+            lhs[i * sm + i] += lo + up;
+            for (std::size_t j = i + 1; j < sm; ++j) {
+                const std::vector<scalar>& dcj = cd[s[0][j]];
+                const scalar ij = inner(dci, dcj);
+                lhs[i * sm + j] += ij;
+                lhs[j * sm + i] += ij;
+                lo = 0;
+                for (label il : s[1]) lo -= dci[il] * dcj[il];
+                up = 0;
+                for (label iu : s[2]) up -= dci[iu] * dcj[iu];
+                lo = parallel::sum(lo);
+                up = parallel::sum(up);
+                lhs[i * sm + j] += lo + up;
+                lhs[j * sm + i] += lo + up;
+            }
+            r[i] = rhs[i];
+            lo = 0;
+            for (std::size_t il = 0; il < snl; ++il) lo += dci[s[1][il]] * rhs[sm + il];
+            up = 0;
+            for (std::size_t iu = 0; iu < snu; ++iu) up -= dci[s[2][iu]] * rhs[sm + snl + iu];
+            lo = parallel::sum(lo);
+            up = parallel::sum(up);
+            r[i] += lo + up;
+        }
+        for (std::size_t k = 0; k < snl; ++k) res[sm + k] = rhs[sm + k];
+        for (std::size_t k = 0; k < snu; ++k) res[sm + snl + k] = rhs[sm + snl + k];
+        if (sm) {
+            const std::vector<scalar> solF = luSolve(lhs, r);
+            for (std::size_t i = 0; i < sm; ++i) res[i] = solF[i];
+            for (std::size_t i = 0; i < sm; ++i) {
+                const std::vector<scalar>& dci = cd[s[0][i]];
+                for (std::size_t il = 0; il < snl; ++il) res[sm + il] += dci[s[1][il]] * solF[i];
+                for (std::size_t iu = 0; iu < snu; ++iu) res[sm + snl + iu] -= dci[s[2][iu]] * solF[i];
+            }
+        }
+        return res;
+    };
+    const std::vector<scalar> rJ = Av(obj, t.iHat);
+    const std::vector<scalar> lamdaJ = constraintRelatedUpdate(rJ, t.iHat);
+    std::vector<scalar> ksiJ = ATv(lamdaJ, t.iHat);
+    for (std::size_t k = 0; k < na; ++k) ksiJ[k] = obj[k] - ksiJ[k];
+    const std::vector<scalar> g = activeConstraints(t.iRange);
+    const std::vector<scalar> lamdaC = constraintRelatedUpdate(g, t.iRange);
+    const std::vector<scalar> ksiC = ATv(lamdaC, t.iRange);
+    const scalar maxKsiJ = maxMag(ksiJ);
+    if (t.adaptiveStep && maxKsiJ > scalar(1e-300)) {
+        if (t.counter < t.lastAcceleratedCycle)
+            t.aJ = t.maxDVChange / eta_ / maxKsiJ;
+        else if (t.strictMaxDVChange)
+            t.aJ = std::min(t.aJ, t.maxDVChange / eta_ / maxKsiJ);
+    }
+    const scalar maxKsiC = maxMag(ksiC);
+    if (t.adaptiveStep && maxKsiC > scalar(1e-300))
+        t.aC = std::min(t.targetConstraintReduction / eta_, t.maxDVChange / eta_ / maxKsiC);
+    for (std::size_t k = 0; k < na; ++k) t.correction[act[k]] = -eta_ * (t.aJ * ksiJ[k] + t.aC * ksiC[k]);
+    ++t.counter;
+    return t.correction;
+}
+
+// designVariablesUpdate::update with a fixed step: nullSpace correction,
+// the first step scaled to maxInitChange, the design update.
+void AdjointOptimisationSolver::topOUpdateDesign() {
+    TopO& t = *topO_;
+    objectiveAndConstraintValues();
+    std::vector<scalar> correction = nullSpaceCorrection();
+    if (!etaSet_) {
+        // topODesignVariables::computeEta.
+        scalar mx = 0;
+        for (scalar c : correction) mx = std::max(mx, std::abs(c));
+        mx = parallel::max(mx);
+        log_ << "maxInitChange/maxChange \t" << num(t.maxInitChange) << "/" << num(mx) << "\n";
+        const scalar eta = t.maxInitChange / mx;
+        log_ << "Setting eta value to " << num(eta) << "\n";
+        for (scalar& c : correction) c *= eta;
+        eta_ *= eta;
+        etaSet_ = true;
+    }
+    t.correction = correction;
+    topOUpdate(correction);
+    if (v2412Layout_) writeCpuCostRow(1, false);
+}
+
+// ---- output ------------------------------------------------------------------------------
+
+void AdjointOptimisationSolver::writeTopOFields(std::vector<io::FieldData>& data) const {
+    const TopO& t = *topO_;
+    if (t.alphaTilda) data.push_back(toFieldData(*t.alphaTilda, dimensions(0, 0, -1)));
+    data.push_back(toFieldData(*t.beta, dimensions(0, 0, 0)));
+}
+
+// <time>/uniform/topOVars (the design variables) and, in an optimisation,
+// <time>/uniform/updateMethodDict (nullSpace::writeData).
+void AdjointOptimisationSolver::writeTopOUniform() const {
+    if (!parallel::master()) return;
+    const TopO& t = *topO_;
+    const std::string tn = time_->timeName();
+    io::WriteOptions o = case_.control().writeOptions();
+    const std::string base = case_.dataDir() + "/" + tn + "/uniform";
+    std::filesystem::create_directories(base);
+    const auto entry = [](const std::string& key) {
+        std::string k = key;
+        k.resize(std::max<std::size_t>(16, key.size() + 1), ' ');
+        return k;
+    };
+    const auto scalarList = [&](const std::vector<scalar>& v) { return v2412ScalarList(v, o); };
+    io::writeFileContents(base + "/topOVars",
+                          io::fileHeader("topO", tn + "/uniform", "topOVars", o) + entry("alpha") +
+                              scalarList(t.alpha) + ";\n" + io::fileFooter(),
+                          o.compress);
+    if (!steadyOpt_) return;
+    std::string um = entry("aJ") + num(t.aJ) + ";\n";
+    if (etaSet_) um += entry("eta") + num(eta_) + ";\n";
+    um += entry("counter") + std::to_string(t.counter) + ";\n";
+    um += entry("correction") + scalarList(t.correction) + ";\n";
+    io::writeFileContents(base + "/updateMethodDict",
+                          io::fileHeader(updateMethod_, tn + "/uniform", "updateMethodDict", o) + um + io::fileFooter(),
+                          o.compress);
+}
+
+}  // namespace vela::solvers
