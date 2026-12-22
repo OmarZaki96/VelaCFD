@@ -122,8 +122,8 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log, bool movingM
                                                          foundation ? "constant" : "Newtonian");
         if (foundation && model == "constant") model = "Newtonian";
         if (model != "Newtonian")
-            io::refuse("transportModel", "constant/" + carrier + ": viscosity model " + model +
-                                             " is not supported yet (Newtonian)");
+            io::refuse("transportModel",
+                       "constant/" + carrier + ": viscosity model " + model + " is not supported yet (Newtonian)");
         nuc_ = fv::options_detail::readDimensionedScalar(tp, "nu");
         rhocValue_ = fv::options_detail::readDimensionedScalar(tp, "rho." + phase_);
     }
@@ -215,8 +215,7 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log, bool movingM
     createTurbulence(nullptr, false);
     updateNuEff();
     if (motion_) {
-        if (turbulent_)
-            io::refuse("dynamicMesh", "DPMDyMFoam with a turbulence model is not supported yet (laminar)");
+        if (turbulent_) io::refuse("dynamicMesh", "DPMDyMFoam with a turbulence model is not supported yet (laminar)");
         // MPPICCloud::motion: "MPPIC packing/damping modelling does not
         // support moving meshes" (v1912 stops in the first step).
         if (cloud_->mppicPackingOrDamping())
@@ -249,7 +248,7 @@ void DPMSolver::moveMeshAndCloudGeometry() {
         // volPointInterpolation's weights follow the mesh; its
         // pointConstraints (made by the first interpolation, after the
         // first move) keep their patch-edge constraints.
-        auto pi = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
+        auto pi = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_, &case_.meshExtras());
         if (pointConstraintsMade_) pi->keepEdgeConstraintsOf(*pointInterp_);
         pointConstraintsMade_ = true;
         pointInterp_ = std::move(pi);
@@ -595,9 +594,8 @@ std::unique_ptr<fv::fvVectorMatrix> DPMSolver::assembleUcEqn(bool finalOuter) {
         *M += fv::fvm::div(*alphaPhic_, U, ds, dg);
         // - fvm::Sp(fvc::ddt(alphac) + fvc::div(alphaPhic), Uc)
         const fv::volScalarField divAPhi = fv::fvc::div(*alphaPhic_);
-        *M -= fv::fvm::Sp(ddtPlusDiv(alphac_->internal(), alphacOld_, rDt, divAPhi, meshMoving() ? v.m.V : nullptr,
-                                     v.m.V0),
-                          U);
+        *M -= fv::fvm::Sp(
+            ddtPlusDiv(alphac_->internal(), alphacOld_, rDt, divAPhi, meshMoving() ? v.m.V : nullptr, v.m.V0), U);
 
         // divDevRhoReff(Uc) of the laminar phase model:
         // - fvc::div((alphac nuEff) dev2(T(grad(Uc)))) - fvm::laplacian(alphac nuEff, Uc)
@@ -867,8 +865,8 @@ void DPMSolver::continuityErrorsDPM() {
         parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { o[f] = af[f] * ph[f]; });
     }
     const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
-    const Array<scalar> ce = ddtPlusDiv(alphac_->internal(), alphacOld_, rDt, fv::fvc::div(aPhi),
-                                        meshMoving() ? v.m.V : nullptr, v.m.V0);
+    const Array<scalar> ce =
+        ddtPlusDiv(alphac_->internal(), alphacOld_, rDt, fv::fvc::div(aPhi), meshMoving() ? v.m.V : nullptr, v.m.V0);
     const scalar* e = ce.data();
     const SumsMaxes<3> r = parallel_sum<SumsMaxes<3>>(
         nc, VELA_LAMBDA(label c) {

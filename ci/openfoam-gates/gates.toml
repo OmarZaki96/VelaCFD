@@ -496,7 +496,7 @@ name = "parallel"
 title = "Decomposed-run validation against OpenFOAM -parallel"
 shard = "heat-a"
 script = "tests/parallel/parallel_validation.sh"
-estimate = 1170
+estimate = 1210
 
 [[gate]]
 name = "fileHandler"
@@ -762,7 +762,7 @@ name = "simpleReactingParcel"
 title = "Steady reacting and spray clouds (simpleReactingParcelFoam, simpleSprayFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/lagrangian/simple_reacting_validation.sh"
-estimate = 90
+estimate = 110
 
 [[gate]]
 name = "coal"
@@ -776,14 +776,14 @@ name = "simpleCoal"
 title = "Steady coal cloud (simpleCoalParcelFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/lagrangian/simple_coal_validation.sh"
-estimate = 150
+estimate = 190
 
 [[gate]]
 name = "mppicInter"
 title = "VOF with an MPPIC cloud (MPPICInterFoam) validation against OpenFOAM"
 shard = "solvers-2"
 script = "tests/lagrangian/mppic_inter_validation.sh"
-estimate = 200
+estimate = 260
 
 [[gate]]
 name = "uncoupledKinematic"
@@ -811,14 +811,14 @@ name = "sprayDyM"
 title = "sprayDyMFoam (sprayFoam on a moving mesh) validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/lagrangian/spray_dym_validation.sh"
-estimate = 160
+estimate = 230
 
 [[gate]]
 name = "sprayEngine"
 title = "engineFoam (sprayFoam on a layered engine mesh, crank-angle time) validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/lagrangian/engine_validation.sh"
-estimate = 60
+estimate = 80
 
 [[gate]]
 name = "filter"
