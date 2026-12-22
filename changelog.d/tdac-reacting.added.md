@@ -1,1 +1,0 @@
-- reactingFoam (and the other species solvers sharing its species equations) runs TDAC chemistry with DAC mechanism reduction as v1912 does: species start inactive without a field file, are solved and written once a cell's reduction uses them, and `TabulationResults` is written. New gate case counterFlowFlame2D_GRI_TDAC (1e-12 against v1912).

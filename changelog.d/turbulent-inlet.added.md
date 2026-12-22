@@ -1,1 +1,0 @@
-- The `turbulentInlet` boundary condition (scalars and vectors): random fluctuations around `referenceField`, relaxed in time by `alpha`, drawn from OpenFOAM v1912's random stream so the pisoFoam and rhoPimpleFoam LES pitzDaily tutorials run and match v1912 to round-off.

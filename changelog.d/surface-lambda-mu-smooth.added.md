@@ -1,1 +1,0 @@
-- `vela surfaceLambdaMuSmooth`: lambda/mu (Taubin) and laplacian surface smoothing with optional fixed feature points, matching OpenFOAM v1912.
