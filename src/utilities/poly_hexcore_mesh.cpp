@@ -2901,6 +2901,47 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
                       << lst.shrinkPasses << " shrink passes\n";
         }
 
+        // Box sides given the same name (one blockMesh patch on two sides)
+        // become one patch.
+        {
+            std::vector<std::size_t> order;
+            std::map<std::string, std::size_t> firstOf;
+            std::vector<std::vector<std::size_t>> groups;
+            for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+                const auto it = firstOf.emplace(mesh.patches[p].name, groups.size());
+                if (it.second) groups.emplace_back();
+                groups[it.first->second].push_back(p);
+            }
+            if (groups.size() < mesh.patches.size()) {
+                const label nInt = static_cast<label>(mesh.neighbour.size());
+                std::vector<label> offs{0}, verts, own;
+                std::vector<Patch> patches;
+                for (label f = 0; f < nInt; ++f) {
+                    verts.insert(verts.end(), mesh.face(f), mesh.face(f) + mesh.faceSize(f));
+                    offs.push_back(static_cast<label>(verts.size()));
+                    own.push_back(mesh.owner[static_cast<std::size_t>(f)]);
+                }
+                for (const auto& g : groups) {
+                    Patch pp = mesh.patches[g[0]];
+                    pp.start = static_cast<label>(own.size());
+                    pp.size = 0;
+                    for (std::size_t p : g)
+                        for (label i = 0; i < mesh.patches[p].size; ++i) {
+                            const label f = mesh.patches[p].start + i;
+                            verts.insert(verts.end(), mesh.face(f), mesh.face(f) + mesh.faceSize(f));
+                            offs.push_back(static_cast<label>(verts.size()));
+                            own.push_back(mesh.owner[static_cast<std::size_t>(f)]);
+                            ++pp.size;
+                        }
+                    patches.push_back(pp);
+                }
+                mesh.faceOffsets.swap(offs);
+                mesh.faceVertices.swap(verts);
+                mesh.owner.swap(own);
+                mesh.patches.swap(patches);
+            }
+        }
+
         if (boxCells)
             for (auto& q : mesh.points) {
                 q.x = static_cast<scalar>(dlo[0] + (static_cast<double>(q.x) - dlo[0]) / stretch[0]);

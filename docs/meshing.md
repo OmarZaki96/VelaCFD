@@ -120,18 +120,21 @@ segment reaches without crossing a surface.
 
 Survey of the v1912 snappyHexMesh tutorials (dictionaries converted
 automatically: geometry, surface, box and gap levels, locationInMesh,
-layers; features, zones and other geometry types left out): of 40 cases
-(the two foamyHexMesh ones need no snappy), 36 mesh and none has an
-inverted face pyramid; 21 pass every checkMesh test and the other 15 fail
-only on skewness (a few small wall triangles; 1-126 faces, maximum 4.0-46,
-highest on the motorBike variants). A highly skewed wall face (above 4) is
-joined to an adjacent wall face of its cell within 45 degrees when that
-lowers its skewness and keeps the cell valid (motorBike: 249 faces to 60,
-maximum 51 to 12). Surfaces lying exactly on cube planes are moved 1e-9 of
-a cube off the lattice. Layers grow on surfaces that run through the
-domain's sides (2-D aeroFoil and wingMotion wings: 93% of wall faces).
-Not meshed: annularCombustorTurbine and the iglooWithFridges pair (cylinder
-background, searchable collections) and addLayersToFaceZone
+layers with the largest count everywhere; features, zones and other
+geometry types left out): of 40 cases (the two foamyHexMesh ones need no
+snappy), 38 mesh and none has an inverted face pyramid; 23 pass every
+checkMesh test and the other 15 fail only on skewness (a few small wall
+triangles; 1-100 faces, maximum 4.0-75, highest on the motorBike
+variants). A highly skewed wall face (above 4) is joined to an adjacent
+wall face of its cell within 45 degrees when that lowers its skewness and
+keeps the cell valid; if it stays skewed, its cell merges with the
+neighbour that moves the centre over it, when every face of the merged
+cell keeps a pyramid of at least a tenth of the cell size (so moving the
+wall points for layers cannot invert it). motorBike: 249 skewed faces to
+45. Surfaces lying exactly on cube planes are moved 1e-9 of a cube off the
+lattice. Layers grow on surfaces that run through the domain's sides (2-D
+aeroFoil and wingMotion wings: 93% of wall faces). Not meshed:
+annularCombustorTurbine (cylindrical background) and addLayersToFaceZone
 (castellatedMesh false).
 
 Known limits: skewed wall triangles in cells whose only wall face is that triangle; `cutCells

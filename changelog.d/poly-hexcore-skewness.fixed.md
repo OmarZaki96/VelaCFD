@@ -1,4 +1,4 @@
 - `vela polyHexcoreMesh`: a small cut wall face that is highly skewed (above checkMesh's limit of 4) is joined to the neighbouring wall face of its cell when that lowers the skewness and keeps the cell valid (motorBike: 249 skewed faces to 61, maximum 51 to 12), and cells missing the faces across one axis are dropped as open.
 - `vela polyHexcoreMesh`: surfaces lying exactly on cube planes (gap_detection) are moved a billionth of a cube off the lattice, so they are no longer lost.
 - `vela polyHexcoreMesh`: prism layers grow on surfaces that run through the domain's sides, as 2-D wings in a slab (aeroFoil and wingMotion: 0% to 93% of the wall faces layered).
-- `vela polyHexcoreMesh`: a cell whose wall face stays highly skewed merges with the neighbour cell that moves its centre over the face, when every face of the merged cell keeps a clearly positive pyramid (motorBike: 60 skewed faces to 37).
+- `vela polyHexcoreMesh`: a cell whose wall face stays highly skewed merges with the neighbour cell that moves its centre over the face, when every face of the merged cell keeps a clearly positive pyramid (motorBike: 60 skewed faces to 45).
