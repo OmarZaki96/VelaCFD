@@ -38,6 +38,7 @@
 #include "vela/solvers/buoyant.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/external_coupled.hpp"
+#include "vela/solvers/isothermal_film.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 #include "vela/thermo/liquid_properties.hpp"
@@ -139,6 +140,8 @@ struct ChtMultiRegionSolver::Region {
     // solver; thermo/T below are those of the phase with the coupled walls.
     std::unique_ptr<TwoPhaseEulerSolver> euler;
     int coupledPhase = 0;
+    // An OpenFOAM 13 film region (foamMultiRun `film` module).
+    std::unique_ptr<IsothermalFilmSolver> film13;
     // The region's mesh context, thermophysical model and (thermodynamic)
     // pressure: owned below for solid regions, the fluid solver's otherwise.
     fv::FvContext* ctx = nullptr;
@@ -1236,15 +1239,16 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     }
     const auto groups =
         solidFoam_ ? std::vector<std::pair<std::string, std::vector<std::string>>>{} : readRegionProperties(*case_);
-    for (const char* kind : {"fluid", "solid"}) {
+    for (const char* kind : {"fluid", "film", "solid"}) {
         for (const auto& [type, names] : groups) {
-            if (type != "fluid" && type != "solid")
+            if (type != "fluid" && type != "solid" && !(type == "film" && io::foundationDialect()))
                 io::refuse("regionProperties", "region type " + type + " (fluid and solid are)");
             if (type != kind) continue;
             for (const std::string& n : names) {
                 auto r = std::make_unique<Region>();
                 r->name = n;
                 r->solid = type == "solid";
+                if (type == "film") filmRegionNames_.insert(n);
                 regions_.push_back(std::move(r));
             }
         }
@@ -1254,6 +1258,15 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     for (auto& rp : regions_) {
         Region& r = *rp;
         if (r.solid) continue;
+        if (filmRegionNames_.count(r.name)) {
+            // OpenFOAM 13 film region: the film solver owns mesh, fields and thermo.
+            if (!transient_) io::refuse("film", "film regions in a steady run");
+            r.film13 = std::make_unique<IsothermalFilmSolver>(caseDir, log_, r.name, true);
+            r.ctx = const_cast<fv::FvContext*>(&r.film13->context());
+            r.thermo = &r.film13->thermo();
+            r.p = &r.thermo->p();
+            continue;
+        }
         log_ << "Create fluid mesh for region " << r.name << " for time = " << t0.name << "\n\n";
         // The region's own option types, for the options the fluid solver creates.
         const fv::ScopedOptionFactory regionOptions(
@@ -1683,6 +1696,11 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         rp->kappaB.resize(rp->ctx->nBoundaryFaces());
         Region* r = rp.get();
         if (r->fluid) r->fluid->setBeforeEnergy([this, r] { updateCoupledTemperature(*r); });
+        if (r->film13) {
+            r->film13->setBeforeEnergy([this, r] { updateCoupledTemperature(*r); });
+            r->film13->setAfterThermo([this, r] { refreshFilmKappa(*r); });
+            refreshFilmKappa(*r);
+        }
         if (r->euler)
             r->euler->setBeforeEnergyBoundaries([this, r](int ph) {
                 if (ph == r->coupledPhase) updateCoupledTemperature(*r);
@@ -1794,9 +1812,17 @@ int ChtMultiRegionSolver::postProcess(const std::vector<std::string>&) {
 // ============================================================== algorithm
 
 void ChtMultiRegionSolver::updateBoundaryKappa(Region& r) {
+    // OpenFOAM 13 film: kappa is the thermo's stored field, set when the
+    // thermo is corrected (refreshFilmKappa), not at the current wall T.
+    if (r.film13) return;
     const fv::volScalarField* at = r.fluid ? r.fluid->alphat() : nullptr;
     boundaryKappaKernel(r.ctx->nBoundaryFaces(), r.thermo->mixtureView(), r.p->boundary().data(),
                         r.thermo->T().boundary().data(), at ? at->boundary().data() : nullptr, r.kappaB.data());
+}
+
+void ChtMultiRegionSolver::refreshFilmKappa(Region& r) {
+    boundaryKappaKernel(r.ctx->nBoundaryFaces(), r.thermo->mixtureView(), r.p->boundary().data(),
+                        r.thermo->T().boundary().data(), nullptr, r.kappaB.data());
 }
 
 // Density on the boundary faces (thermalInertia): the solid's rho, the
@@ -2430,6 +2456,10 @@ void ChtMultiRegionSolver::write() {
             r.euler->writeRegionFields();
             continue;
         }
+        if (r.film13) {
+            r.film13->writeRegionFields();
+            continue;
+        }
         const io::FieldData Td = r.thermo->TwriteData();
         const io::FieldData pd = r.noPressureFile ? io::FieldData() : toFieldData(*r.p, r.pdata);
         const std::vector<io::FieldData> od = r.options->writeData();
@@ -2447,6 +2477,7 @@ void ChtMultiRegionSolver::write() {
 }
 
 int ChtMultiRegionSolver::run() {
+    if (!filmRegionNames_.empty()) return runFoamMultiRun();
     const io::Dictionary* pimple = case_->fvSolution().findDict("PIMPLE");
     const label nOuter = transient_ && pimple ? pimple->getOrDefault<label>("nOuterCorrectors", 1) : 1;
     const io::Dictionary* algo = case_->fvSolution().findDict(transient_ ? "PIMPLE" : "SIMPLE");
@@ -2503,7 +2534,9 @@ int ChtMultiRegionSolver::run() {
             log_ << "deltaT = " << num(time_->deltaT()) << "\n";
         }
     }
+    long long nSteps = 0;
     while (time_->running()) {
+        ++nSteps;
         if (transient_) {
             const double CoNum = anyFluid ? courant() : 0;
             const double DiNum = solidDiffusionNumber();
@@ -2571,9 +2604,97 @@ int ChtMultiRegionSolver::run() {
         }
         if (lastStep) break;
     }
+    // VELA_PROFILE=2 or 3: per-kernel timing over all regions.
+    if (prof::kernelTiming()) {
+        mem::synchronize();
+        prof::report(log_, nSteps > 0 ? static_cast<double>(nSteps) : 1.0, transient_ ? "step" : "iteration");
+        log_ << "\n";
+    }
     for (auto& rp : regions_)
         if (rp->fluid) rp->fluid->endFunctionObjects();
     if (external_) external_->end();
+    log_ << "End\n\n";
+    io::notices().printSummary(log_);
+    return 0;
+}
+
+// OpenFOAM 13 foamMultiRun with film regions (film and solid modules):
+// every outer corrector runs each stage over all regions in the
+// regionSolvers order: prePredictor, momentumPredictor,
+// thermophysicalPredictor, pressureCorrector. The time step is the
+// smallest of the regions' maxDeltaT, grown by at most 1.2 per step.
+int ChtMultiRegionSolver::runFoamMultiRun() {
+    std::vector<Region*> order;
+    if (const io::Dictionary* rs = case_->control().dict.findDict("regionSolvers"))
+        for (const io::Entry* e : rs->entries())
+            for (auto& rp : regions_)
+                if (rp->name == e->keyword()) order.push_back(rp.get());
+    if (order.size() != regions_.size()) io::refuse("film", "film regions outside a foamMultiRun regionSolvers case");
+    for (Region* r : order)
+        if (!r->solid && !r->film13) io::refuse("film", "film regions next to fluid regions are not supported yet");
+    const io::Dictionary* pimple = case_->fvSolution().findDict("PIMPLE");
+    const label nOuter = pimple ? std::max<label>(1, pimple->getOrDefault<label>("nOuterCorrectors", 1)) : 1;
+    const io::ControlDict& control = case_->control();
+    const bool adjust = control.adjustTimeStep;
+    const double maxDeltaT = control.dict.found("maxDeltaT") ? control.maxDeltaT : 1e300;
+    std::vector<scalar> co(order.size(), 0);
+    const auto courant = [&] {
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            if (!order[i]->film13) continue;
+            scalar mean = 0;
+            order[i]->film13->courantNumber(mean, co[i]);
+            log_ << order[i]->name << "  Courant Number mean: " << num(mean) << " max: " << num(co[i]) << "\n";
+        }
+    };
+    const auto limit = [&](bool initial) {
+        double dt = 1e300;
+        for (std::size_t i = 0; i < order.size(); ++i)
+            dt = std::min(dt, order[i]->film13 ? order[i]->film13->maxDeltaT(initial ? scalar(0) : co[i]) : maxDeltaT);
+        return dt;
+    };
+    if (adjust && time_->timeIndex() == 0) {
+        const double dt = limit(true);
+        if (dt < 1e150) time_->setDeltaT(std::min(time_->deltaT(), dt));
+    }
+    while (time_->running()) {
+        courant();
+        if (adjust) {
+            const double dt = limit(false);
+            if (dt < 1e150) {
+                time_->setDeltaT(std::min(1.2 * time_->deltaT(), dt));
+                log_ << "deltaT = " << num(time_->deltaT()) << "\n";
+            }
+        }
+        time_->increment();
+        for (Region* r : order)
+            if (r->film13) r->film13->regionIncrementTime(time_->deltaT());
+        log_ << "Time = " << time_->timeName() << "s\n\n";
+        mem::orderFreeBlocks();
+        for (Region* r : order) {
+            if (r->solid) r->thermo->storeOldTimes();
+            if (r->film13) r->film13->beginStep();
+            r->firstResiduals.clear();
+        }
+        for (label outer = 0; outer < nOuter; ++outer) {
+            const bool finalIter = outer == nOuter - 1;
+            for (Region* r : order)
+                if (r->film13) r->film13->prePredictor();
+            for (Region* r : order)
+                if (r->film13) r->film13->momentumPredictor(finalIter);
+            for (Region* r : order) {
+                if (r->film13)
+                    r->film13->thermophysicalPredictor(finalIter);
+                else
+                    solveSolid(*r, finalIter);
+            }
+            for (Region* r : order)
+                if (r->film13) r->film13->pressureCorrector(finalIter);
+        }
+        if (time_->writeTime()) write();
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "ExecutionTime = %g s  ClockTime = %d s\n\n", cpuSeconds() - cpu0_, 0);
+        log_ << buf;
+    }
     log_ << "End\n\n";
     io::notices().printSummary(log_);
     return 0;

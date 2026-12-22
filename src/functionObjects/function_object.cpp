@@ -102,6 +102,10 @@ bool TimeControl::check(const Host& host) {
 
 // ============================================================== DatFile
 
+std::string Host::postProcessingDir() const { return (fs::path(caseRef().dir()) / "postProcessing").string(); }
+
+bool RegionHost::supports(const std::string& type) { return type == "fieldExtents" || type == "fieldMinMax"; }
+
 DatFile::DatFile(const Host& host, const std::string& foName, const std::string& fileName, const std::string& extension,
                  const std::string& timeDir)
     : precision_(std::max(1, host.caseRef().control().writePrecision)) {
@@ -109,7 +113,7 @@ DatFile::DatFile(const Host& host, const std::string& foName, const std::string&
     if (!parallel::master()) return;
     // Probes (files without extension) start at the time they are made,
     // other tables at the controlDict start time (the same in a normal run).
-    const fs::path dir = fs::path(host.caseRef().dir()) / "postProcessing" / foName /
+    const fs::path dir = fs::path(host.postProcessingDir()) / foName /
                          (!timeDir.empty()    ? timeDir
                           : extension.empty() ? host.startTimeName()
                                               : host.fileStartTimeName());
@@ -325,6 +329,8 @@ const fv::volScalarField* FunctionObject::scalarField(const std::string& name) c
 
 const fv::volVectorField* FunctionObject::vectorField(const std::string& name) const {
     if (host_.hasU() && name == host_.U().name()) return &host_.U();
+    if (const auto* rh = dynamic_cast<const RegionHost*>(&host_))
+        if (const fv::volVectorField* f = rh->findRegionVectorField(name)) return f;
     const auto it = host_.functionObjectVectors.find(name);
     if (it != host_.functionObjectVectors.end()) return it->second;
     return host_.context().registry().vectorField(name);  // readFields
@@ -442,15 +448,21 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
         const std::string type = d.get<std::string>("type");
         // OpenFOAM loads the implementations from `libs`; VelaCFD has its own.
         d.findEntry("libs");
-        if (const io::Entry* r = d.findEntry("region")) {
+        Host* foHost = &host;
+        if (d.findEntry("region")) {
             const std::string region = d.get<std::string>("region");
             if (region != "region0") {
-                io::refuse("functionObjectRegion",
-                           "functions/" + name + ": region " + region + " (multi-region cases are not supported)");
+                Host* rh = RegionHost::supports(type) ? host.regionHost(region) : nullptr;
+                if (!rh)
+                    io::refuse("functionObjectRegion", "functions/" + name + ": region " + region + " (" +
+                                                           (RegionHost::supports(type)
+                                                                ? std::string("this case has no such region")
+                                                                : "a " + type + " function object in another region") +
+                                                           " is not supported)");
+                foHost = rh;
             }
-            (void)r;
         }
-        auto fo = create(type, host, name, d);
+        auto fo = create(type, *foHost, name, d);
         if (!fo) {
             markAllUsed(d);
             std::string avail;

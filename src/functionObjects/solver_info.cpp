@@ -7,22 +7,63 @@
 
 #include "types.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/solvers/case_fields.hpp"
 
 namespace vela::functionObjects {
 
 SolverInfo::SolverInfo(Host& host, std::string name, const io::Dictionary& dict, bool residualsOnly)
     : FunctionObject(host, std::move(name), dict), residualsOnly_(residualsOnly) {
     fields_ = dict.get<std::vector<std::string>>("fields");
-    if (dict.getOrDefault<bool>("writeResidualFields", false)) {
-        io::notices().ignored(dict, "writeResidualFields", "residual fields are not written");
-    }
+    writeResidualFields_ = dict.getOrDefault<bool>("writeResidualFields", false);
     // OpenFOAM keeps the selection in a hash set; VelaCFD writes the fields
     // in sorted (ASCII) order, which is what v1912 gives for (p U).
     std::sort(fields_.begin(), fields_.end());
     fields_.erase(std::unique(fields_.begin(), fields_.end()), fields_.end());
 }
 
-void SolverInfo::execute() {}
+// v1912 makes the residual fields at its first execute (after the first
+// iteration), zero, for the selected scalar fields; the linear solves fill
+// them from then on (vela/fv/fv_context.hpp, residualField).
+void SolverInfo::execute() {
+    if (!writeResidualFields_ || residualsInitialised_) return;
+    residualsInitialised_ = true;
+    fv::FieldRegistry& reg = host_.context().registry();
+    if (!reg.firstIterationTracked()) {
+        io::notices().ignored(dict_, "writeResidualFields",
+                              "residual fields are made only by the SIMPLE incompressible solvers; not written");
+        return;
+    }
+    for (const std::string& f : fields_) {
+        if (vectorField(f))
+            io::refuse("functionObjects", "functions/" + name_ + ": writeResidualFields for the vector field " + f);
+        if (!scalarField(f)) continue;
+        const std::string r = "initialResidual:" + f;
+        if (!reg.residualField(r)) {
+            reg.addResidualField(r, static_cast<std::size_t>(host_.polyMesh().nCells));
+            residualFields_.push_back(r);
+        }
+    }
+}
+
+std::vector<io::FieldData> SolverInfo::writeData() const {
+    std::vector<io::FieldData> out;
+    fv::FieldRegistry& reg = host_.context().registry();
+    std::vector<std::string> names = residualFields_;
+    if (writeResidualFields_ && !residualsInitialised_ && reg.firstIterationTracked()) {
+        // A write before this object's first execute (VelaCFD writes the
+        // function-object fields first): v1912 has made them by then, zero.
+        for (const std::string& f : fields_)
+            if (scalarField(f)) names.push_back("initialResidual:" + f);
+    }
+    for (const std::string& r : names) {
+        const std::vector<scalar>* v = reg.residualField(r);
+        fv::volScalarField f(host_.context(), r, scalar(0), "zeroGradient");
+        if (v) f.setInternal(*v);
+        f.correctBoundaryConditions();
+        out.push_back(solvers::toFieldData(f, io::DimensionSet{}, "zeroGradient"));
+    }
+    return out;
+}
 
 void SolverInfo::write() {
     const auto& perf = host_.solverPerformance();

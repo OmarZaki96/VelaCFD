@@ -702,6 +702,13 @@ script = "tests/parallel/parallel_validation.sh"
 estimate = 1170
 
 [[gate]]
+name = "multiWorld"
+title = "Multi-world runs (v2412 -world, mappedMixedField) against stored OpenFOAM v2412 results"
+shard = "heat-a"
+script = "tests/parallel/multi_world_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "reactingParcel"
 title = "Reacting parcel cloud validation against OpenFOAM"
 shard = "heat-b"
@@ -755,6 +762,13 @@ name = "foundationIsothermalFilm"
 title = "OpenFOAM 13 isothermalFilm solver (film panel and incline, gravitational contact angle) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_isothermal_film_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationFilmPanel"
+title = "OpenFOAM 13 film module coupled to a solid panel (foamMultiRun, coupledTemperature) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_film_panel_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -846,7 +860,7 @@ name = "surfaceFilmCloud"
 title = "Parcel-film coupling (reactingParcelFoam splashPanel) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/film/film_cloud_validation.sh"
-estimate = 400
+estimate = 520
 
 [[gate]]
 name = "spray"
@@ -888,7 +902,7 @@ name = "pdr"
 title = "Premixed combustion with obstacles (PDRFoam) validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/combustion/pdr_validation.sh"
-estimate = 60
+estimate = 90
 
 [[gate]]
 name = "potentialFreeSurfaceDyM"

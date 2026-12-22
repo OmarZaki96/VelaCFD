@@ -127,6 +127,24 @@ for spec in ${MORE_CASES:-}; do
       rm -f "$c/0/alpha.water"; cp "$c/0/alpha.water.orig" "$c/0/alpha.water"
       (cd "$c" && LD_PRELOAD="$SHIM" setFields > log.setFields 2>&1) || { tail "$c/log.setFields"; exit 1; }
       echo "damBreak_r$f inter" >> "$OUT/cases.txt.tmp" ;;
+    cht)  # cht:N  chtMultiRegionFoam multiRegionHeater (two fluids, three solids), blockMesh
+          # counts x N in every direction (N=7: ~1M cells), fixed deltaT 1e-3, 40 steps, vela CLI.
+      name=multiRegionHeater_r$f; c="$OUT/$name"
+      cp -r "$TUT/heatTransfer/chtMultiRegionFoam/multiRegionHeater" "$c"; chmod -R u+w "$c"
+      rm -rf "$c"/log.* "$c/0"
+      hexRefine "$c" "$f" 3
+      (cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 && cp -r 0.orig 0 &&
+        splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1 &&
+        for r in heater leftSolid rightSolid; do rm -f 0/$r/{nut,alphat,epsilon,k,U,p_rgh}; done &&
+        for r in bottomWater topAir heater leftSolid rightSolid; do
+          changeDictionary -region $r > log.changeDictionary.$r 2>&1 || exit 1
+        done) || { tail -5 "$c"/log.*; exit 1; }
+      echo "$name: $(grep -m1 -oE 'nCells: [0-9]+' "$c/log.blockMesh")"
+      st=$(foamDictionary -entry startTime -value "$c/system/controlDict")
+      fd -entry deltaT -set 0.001 "$c/system/controlDict"
+      fd -entry adjustTimeStep -set no "$c/system/controlDict"
+      common "$c" "$(awk -v s="$st" 'BEGIN{printf "%.10g", s+40*0.001}')"
+      echo "$name cli 42" >> "$OUT/cases.txt.tmp" ;;
     tut)  # tut:<name>=<tutorial path>@<steps>: any v1912 tutorial run by the `vela` CLI (VelaCFD only),
           # fixed deltaT (the tutorial's initial one), <steps> steps from the start time, clean exit.
           # Options after the steps, comma-separated: dt=<deltaT> sets deltaT; of=<app> also times

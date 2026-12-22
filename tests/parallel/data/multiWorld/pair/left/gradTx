@@ -1,0 +1,52 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2412                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    arch        "LSB;label=32;scalar=64";
+    class       volScalarField;
+    location    "5";
+    object      gradTx;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [0 -1 0 1 0 0 0];
+
+internalField   nonuniform List<scalar> 9(-1.8493274518429064 -0.83626069550301241 -0.3233736182171682 -1.8493274518429053 -0.83626069550301174 -0.32337361821716876 -1.849327451842907 -0.83626069550301307 -0.3233736182171682);
+
+boundaryField
+{
+    hot
+    {
+        type            calculated;
+        value           nonuniform List<scalar> 3(-2.4561620935941066 -2.4561620935941044 -2.456162093594104);
+    }
+    coupled
+    {
+        type            calculated;
+        value           nonuniform List<scalar> 3(-0.21671865552001923 -0.21671865552002048 -0.21671865552001976);
+    }
+    bottom
+    {
+        type            calculated;
+        value           nonuniform List<scalar> 3(-1.8493274518429064 -0.83626069550301241 -0.3233736182171682);
+    }
+    top
+    {
+        type            calculated;
+        value           nonuniform List<scalar> 3(-1.849327451842907 -0.83626069550301307 -0.3233736182171682);
+    }
+    frontAndBack
+    {
+        type            empty;
+    }
+}
+
+
+// ************************************************************************* //
