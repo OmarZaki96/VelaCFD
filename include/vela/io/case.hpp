@@ -218,6 +218,9 @@ public:
     // OpenFOAM raises timePrecision at run time when a write-time name would
     // not tell neighbouring times apart (Time::operator++).
     void setTimePrecision(int p) { control_.timePrecision = p; }
+    // Time::readDict turns compression off for binary output (solvers; the
+    // utility gates expect compressed binary files).
+    void setWriteCompression(bool c) { control_.writeCompression = c; }
     // User time units per second (crank-angle engine time: 6 rpm): time
     // directory names, and the value and time steps of uniform/time, are in
     // user time; the times passed to writeTime are in seconds.
