@@ -1141,6 +1141,10 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     if (baffleRegion_)
         baffleRegion_->evolve(alphat_.get(), time_->deltaT(), time_->timeIndex(),
                               std::max(1, case_.control().writePrecision));
+    // (fireFoam, reactingFoam: radiation corrected before the energy
+    // equation; the coupled wall conditions updated with the equation see
+    // its new qr.)
+    if (radiation_ && radiationBeforeEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
     // OpenFOAM 13 builds the energy equation's left side first: its
     // fvm::ddt updates the energy conditions, which evaluate the (coupled)
     // temperature conditions; the radiation fvModel's source, which solves G
@@ -1149,7 +1153,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     thermo_->updateEnergyBoundaries();
     const bool nonUnityLewis = energyDiffusion_ && alphat_ && Sct_ > 0;
     const Array<scalar> lapKappaEffT = nonUnityLewis ? nonUnityLewisLaplacianT() : Array<scalar>();
-    if (radiation_ && radiationBeforeEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
+    if (radiation_ && radiationInEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
     fv::volScalarField& he = thermo_->he();
     const std::string hn = he.name();
     const bool isE = hn == "e";
@@ -1361,7 +1365,8 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     fvOptions_->correct(he);
     thermo_->correct();
     if (keepsThermoCp()) thermo_->Cp(thermoCpCells_, thermoCpBoundary_);
-    if (radiation_ && !radiationBeforeEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
+    if (radiation_ && !radiationBeforeEnergy_ && !radiationInEnergy_)
+        radiation_->correct(time_->timeIndex(), transient_ && finalIter);
     profileMark("energy solve");
     (void)nb;
 }
