@@ -1032,6 +1032,13 @@ script = "tests/heatTransfer/v2412_room_thick_ceiling_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412HotRoomThermalShell"
+title = "OpenFOAM v2412 hotRoomWithThermalShell (finite-area thermal shell, faOptions heat flux sources) against stored v2412 results"
+shard = "heat-a"
+script = "tests/heatTransfer/v2412_hot_room_thermal_shell_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "reactingParcel"
 title = "Reacting parcel cloud validation against OpenFOAM"
 shard = "heat-b"
