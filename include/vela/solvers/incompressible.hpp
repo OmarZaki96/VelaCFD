@@ -1132,9 +1132,18 @@ protected:
     static std::string case_dict_name(const std::string& caseDir);
     const io::Dictionary& dict() const;
 
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+
 private:
     // co: the Courant number just computed for this time step.
     void setDeltaT(bool initial, scalar co);
+    // OpenFOAM 13 incompressibleFluid local time stepping (ddt default
+    // localEuler): the per-cell reciprocal time step "rDeltaT", set before
+    // each step from the local Courant number (setRDeltaT.C).
+    bool lts_ = false;
+    long long ltsStartIndex_ = 0;
+    std::unique_ptr<fv::volScalarField> rDeltaT_;
+    void setRDeltaT();
 };
 
 // nonNewtonianIcoFoam: PISO as icoFoam with the laminar viscosity of

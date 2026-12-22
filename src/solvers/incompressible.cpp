@@ -1718,6 +1718,11 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
                                             : po;
         const scalar* ri = rAU.internal().data();
         const scalar* rb = rAU.boundary().data();
+        // localEuler: the face reciprocal time step interpolate(rDeltaT).
+        const fv::volScalarField* lts =
+            ddtU.kind == fv::DdtScheme::Kind::localEuler ? ctx.registry().scalarField("rDeltaT") : nullptr;
+        const scalar* lri = lts ? lts->internal().data() : nullptr;
+        const scalar* lrb = lts ? lts->boundary().data() : nullptr;
         // Faces of patches where U fixes the value, and cyclicAMI faces,
         // get no correction.
         const Array<scalar> fixMask = ddtCorrBoundaryMask();
@@ -1795,7 +1800,8 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
                 }
                 scalar rf = faceValue(v.m, ri, rb, f);
                 if (skr) rf += skr[f];
-                ph[f] += rf * coeff * rDt * phiCorr;
+                const scalar rDtf = lri ? faceValue(v.m, lri, lrb, f) : rDt;
+                ph[f] += rf * coeff * rDtf * phiCorr;
             });
         if (ddtCorr) {
             mrf_->zeroFilter(*ddtCorr);

@@ -1081,6 +1081,13 @@ script = "tests/io/foundation_single_step_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationLts"
+title = "OpenFOAM 13 incompressibleFluid with local time stepping (localEuler, smoothed and damped rDeltaT) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_lts_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationOUForce"
 title = "OpenFOAM 13 OUForce fvModel (incompressibleFluid boxTurb16 forcing, Ek spectrum) against stored OpenFOAM 13 results"
 shard = "heat-b"
