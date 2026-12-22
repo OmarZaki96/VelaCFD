@@ -1,0 +1,2 @@
+- OpenFOAM v2412's `turbulentDFSEMInlet`: `U`, `R` and `L` as PatchFunction1 entries (`mappedFile` from `constant/boundaryData` with `nearest` or `planarInterpolation` and time interpolation, or uniform/nonuniform values), `Uref`, `Lref`, `scale` and `m`. The planeChannel DFSEM inlet values are identical to v2412's.
+- OpenFOAM v2412's vanDriest LES delta (y* from each cell's nearest wall, no y+ cut-off in the wall-distance wave). The planeChannel LES matches v2412 after the first step (nut was 4e-3 off).

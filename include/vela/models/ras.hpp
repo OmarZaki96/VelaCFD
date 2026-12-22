@@ -129,9 +129,16 @@ struct WallDistance {
 // wallData (per boundary face; read on wall faces): a scalar carried with
 // the wall point, and yPlusCutOff > 0 stops the wave where distance/data
 // exceeds it (OpenFOAM wallDistData<wallPointYPlus>, used by vanDriest).
+// addressingData: v2412's wallDistAddressing assigns the data of a cell
+// with a face on a wall from face (i + j) of the mesh, i the position of
+// the cell's first wall face in the list of all wall faces and j that of
+// its nearest neighbour (an index slip in cellDistFuncs::
+// correctBoundaryCells), the face's data being that of the wall the wave
+// brought to it.
 WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls = true,
                                   const Couplings* couplings = nullptr, bool withNormals = false,
-                                  const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0);
+                                  const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0,
+                                  bool addressingData = false);
 
 // OpenFOAM v2412's exactDistance wall distance (serial): each cell centre's
 // distance to the nearest point of the triangulated wall faces (cells);

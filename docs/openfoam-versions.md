@@ -88,9 +88,13 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   `useSigma` (all but kOmegaSSTIDDES) replaces the strain by the sigma
   strain (`Ctrans`) where the model is in LES mode, and the DDES models
   then read `Cd1Sigma` instead of `Cd1`; SpalartAllmarasIDDES takes
-  `fe false` (Gritskevich et al. 2011). `shielding ZDES2020` is refused.
-  Gates `des2412` and `les2412`; the vortexShed tutorial matches v2412 to
-  2e-9.
+  `fe false` (Gritskevich et al. 2011). `shielding ZDES2020` (the ZDES
+  mode 2 shielding, which needs the wall normals: `wallDist { method
+  exactDistance; nRequired yes; }` gives each cell the unit normal of its
+  nearest wall triangle) and the DEShybrid scheme's optional eighth number,
+  the nut limiter, as v2412 reads it (an integer such as `10` reads as 0,
+  no limiter; `10.0` limits). Gates `des2412`, `les2412` and `zdes2412`;
+  the vortexShed tutorial matches v2412 to 2e-9.
 - **LES deltas `DeltaOmegaTilde` and `SLADelta`** (DES models): the largest
   vorticity-normal extent of the cell, recomputed at every turbulence
   correction; SLADelta scales it by the shear-layer function of the
@@ -100,6 +104,28 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   (v2412 ends with `y.correctBoundaryConditions()`), which kOmegaSST's F2,
   and so nut on inlets and outlets, uses. wingMotion2D_simpleFoam matches
   v2412 to 9e-10. Gate `les2412`.
+- **vanDriest LES delta**: y* comes from each cell's nearest wall
+  (v2412's wallDistAddressing; a cell with a face on a wall takes it from
+  mesh face i + j, i the position of its first wall face in the list of
+  all wall faces and j that of its nearest one, as v2412's
+  correctBoundaryCells does), the wave is not cut at y+ = 500, and beyond
+  y+ = 500 the damping is off. Gate `dfsem2412`.
+- **turbulentDFSEMInlet**: `U`, `R` and `L` are PatchFunction1 entries
+  (`uniform`/`nonuniform`/`constant` values or `mappedFile`, which reads
+  `constant/boundaryData/<patch>/<time>/<fieldTable>` with `nearest` or
+  `planarInterpolation` mapping, time interpolation and `setAverage`),
+  evaluated at the time of use; the mean is divided by `Uref`, the
+  stresses by `Uref`^2 and the length scales by `Lref`, and the eddies'
+  fluctuations are scaled by `scale` (10 v0)^`m` (defaults 1, 1, 1, 0.5).
+  The stresses' eigenvalues come from v2412's polynomial solver, and a
+  random point in a triangle draws its two numbers in v2412's order.
+  Realizability failures of R are warnings. The planeChannel DFSEM inlet
+  is identical to v2412's. Gate `dfsem2412`.
+- **propellerInfo** function object (`rotationMode specified`):
+  propellerPerformance.dat, the sampled disk (wake.dat, axialWake.dat and
+  the vtk surface) and the results in functionObjectProperties, as v2412
+  writes them, including v2412's shifted ring index for a disk that
+  starts at the axis (`r1` 0). Gate `propellerInfo2412`.
 - **yPlus `writeFields`** (default true) and `useWallFunction` (`false` is
   refused).
 - **interfaceTrackingFvMesh**: the v2412 finite-area layout

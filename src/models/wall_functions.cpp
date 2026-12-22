@@ -182,7 +182,7 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
 
 WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
                                   const Couplings* couplings, bool withNormals, const std::vector<scalar>* wallData,
-                                  scalar yPlusCutOff) {
+                                  scalar yPlusCutOff, bool addressingData) {
     const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
     const auto& C = geom.cellCentres;
     const auto& Cf = geom.faceCentres;
@@ -533,19 +533,24 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                 for (label j : pointFaces[mesh.face(f)[k]]) nbrs.push_back(j);
             const label c = mesh.owner[f];
             scalar dist = kGreat;
-            label nearest = -1;
+            label nearest = -1, nearestJ = -1;
             for (label j : nbrs) {
                 const scalar dj = faceDistance(mesh, faces[j], ctr[j], C[c]);
                 if (dj < dist) {
                     dist = dj;
                     nearest = faces[j];
+                    nearestJ = j;
                 }
             }
             d.cells[c] = dist;
             // The normal comes from the cell's first wall face (OpenFOAM
             // keeps the first nearest face it records for a cell).
             if (withNormals && !found[c]) d.normals[c] = faceInfo[nearest].normal;
-            if (wallData && !found[c]) d.data[c] = faceInfo[nearest].data;
+            if (wallData && !found[c]) {
+                const label from = addressingData ? i + nearestJ : nearest;
+                if (from >= nF) throw std::runtime_error("wall distance: wall data index out of range");
+                d.data[c] = faceInfo[from].data;
+            }
             found[c] = 1;
         }
     }

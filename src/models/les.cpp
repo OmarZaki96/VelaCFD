@@ -514,10 +514,25 @@ std::vector<scalar> VanDriestDelta::compute(const fv::volVectorField& U, const f
             ystar[b] = nu / std::sqrt((nu + nb[b]) * magSnGrad + kVSmall);
         }
     }
-    const WallDistance w =
-        meshWaveWallDistance(polyMesh_, geom_, true, &fvMesh_.couplings(), false, &ystar, scalar(500));
     std::vector<scalar> d(geometric_.size());
     const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+    if (io::v2412Dialect()) {
+        // v2412 (wallDistAddressing): the wave runs to every cell and each
+        // takes y* of its nearest wall; beyond y+ = 500 (or unreached) the
+        // damping is off (y/y* taken as GREAT).
+        const scalar great = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
+        const WallDistance w =
+            meshWaveWallDistance(polyMesh_, geom_, true, &fvMesh_.couplings(), false, &ystar, scalar(0), true);
+        for (std::size_t i = 0; i < d.size(); ++i) {
+            const scalar y = w.cells[i];
+            const scalar yPlus = y / w.data[i];
+            const scalar yr = (y > scalar(0.5) * great || yPlus > scalar(500)) ? great : yPlus;
+            d[i] = std::min(geometric_[i], ((kappa_ / Cdelta_) * ((1 + small) - std::exp(-yr / Aplus_))) * y);
+        }
+        return d;
+    }
+    const WallDistance w =
+        meshWaveWallDistance(polyMesh_, geom_, true, &fvMesh_.couplings(), false, &ystar, scalar(500));
     for (std::size_t i = 0; i < d.size(); ++i) {
         const scalar y = w.cells[i];
         d[i] = std::min(geometric_[i], ((kappa_ / Cdelta_) * ((1 + small) - std::exp(-y / w.data[i] / Aplus_))) * y);
