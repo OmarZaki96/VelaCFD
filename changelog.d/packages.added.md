@@ -1,0 +1,1 @@
+- Ready-to-install builds (docs/install.md): `cpack` makes a `.deb` and a `.tar.gz` of `vela` (CPU or CUDA; packages leave out the per-solver executables, `VELA_INSTALL_SOLVER_EXECUTABLES`), `packaging/docker/` has CPU and CUDA container images, and the Release workflow attaches both packages to each release and pushes the images to `ghcr.io/omarzaki96/velacfd`.

@@ -565,6 +565,9 @@ endif()
 # Solver executables
 # ---------------------------------------------------------------------------
 option(VELA_BUILD_APPS "Build the solver executables" ON)
+# The per-solver executables (velaSimple, ...) repeat what `vela` runs from
+# controlDict, each a full copy of the library: packages leave them out.
+option(VELA_INSTALL_SOLVER_EXECUTABLES "Install velaSimple and the other per-solver executables next to vela" ON)
 if(VELA_BUILD_APPS)
   # `vela` picks the solver from controlDict; the library target is
   # already called vela, so the executable target is vela_cli.
@@ -576,7 +579,9 @@ if(VELA_BUILD_APPS)
                velaChtMultiRegionSimple velaChtMultiRegion)
     add_executable(${_app} apps/${_app}.cpp)
     target_link_libraries(${_app} PRIVATE vela)
-    install(TARGETS ${_app} RUNTIME DESTINATION bin)
+    if(VELA_INSTALL_SOLVER_EXECUTABLES)
+      install(TARGETS ${_app} RUNTIME DESTINATION bin)
+    endif()
   endforeach()
 endif()
 
@@ -607,3 +612,46 @@ else()
   set(_vela_backend "cpu")
 endif()
 message(STATUS "VelaCFD ${PROJECT_VERSION}: backend=${_vela_backend} single_precision=${VELA_SINGLE_PRECISION}")
+
+# ---------------------------------------------------------------------------
+# Packages (cpack): a .tar.gz and a Debian/Ubuntu .deb of the executables
+# and the documentation. See docs/install.md.
+# ---------------------------------------------------------------------------
+set(CMAKE_INSTALL_DOCDIR "share/doc/velacfd" CACHE PATH "Documentation directory")
+include(GNUInstallDirs)
+install(FILES README.md LICENSE.md COMMERCIAL.md CHANGELOG.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
+install(DIRECTORY docs/ DESTINATION ${CMAKE_INSTALL_DOCDIR}/docs PATTERN "maintainers" EXCLUDE)
+
+if(VELA_ENABLE_CUDA)
+  set(_vela_pkg_flavour "cuda")
+else()
+  set(_vela_pkg_flavour "cpu")
+endif()
+if(VELA_SINGLE_PRECISION)
+  string(APPEND _vela_pkg_flavour "-sp")
+endif()
+set(CPACK_PACKAGE_NAME "velacfd")
+set(CPACK_PACKAGE_VENDOR "Omar Zaki")
+set(CPACK_PACKAGE_CONTACT "https://github.com/OmarZaki96/VelaCFD/issues")
+set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/OmarZaki96/VelaCFD")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "${PROJECT_DESCRIPTION}")
+set(CPACK_PACKAGE_FILE_NAME "velacfd-${PROJECT_VERSION}-linux-${CMAKE_SYSTEM_PROCESSOR}-${_vela_pkg_flavour}")
+set(CPACK_RESOURCE_FILE_LICENSE "${PROJECT_SOURCE_DIR}/LICENSE.md")
+set(CPACK_GENERATOR "TGZ;DEB")
+set(CPACK_STRIP_FILES ON)
+# Debian: shared-library dependencies (OpenMP, zlib, MPI, Scotch) are found
+# by dpkg-shlibdeps from the built executables.
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+# velacfd-cpu and velacfd-cuda both install /usr/bin/vela: one at a time.
+set(CPACK_DEBIAN_PACKAGE_NAME "velacfd-${_vela_pkg_flavour}")
+set(CPACK_DEBIAN_PACKAGE_PROVIDES "velacfd")
+set(CPACK_DEBIAN_PACKAGE_CONFLICTS "velacfd")
+set(CPACK_DEBIAN_PACKAGE_REPLACES "velacfd")
+set(CPACK_DEBIAN_FILE_NAME "${CPACK_PACKAGE_FILE_NAME}.deb")
+set(CPACK_DEBIAN_PACKAGE_SECTION "science")
+set(CPACK_DEBIAN_PACKAGE_LICENSE "PolyForm-Noncommercial-1.0.0")
+if(VELA_ENABLE_CUDA)
+  # The CUDA runtime is linked statically; only the NVIDIA driver is needed.
+  set(CPACK_DEBIAN_PACKAGE_DESCRIPTION "${PROJECT_DESCRIPTION}.\n Needs an NVIDIA driver for CUDA 12 (no CUDA toolkit).")
+endif()
+include(CPack)
