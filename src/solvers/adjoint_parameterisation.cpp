@@ -210,8 +210,8 @@ void VolBSplinesBox::boundMovement(Vec3* mv) const {
 
 // NURBS3DVolume::coordinates and volumeDerivativeU/V/W, with OpenFOAM's
 // product order so that the Newton mapping onto the box rounds the same
-// way: v2412 cp * basisU * (basisW * basisV), v1912 ((cp * basisU) *
-// basisV) * basisW.
+// way: cp * basisU * basisV * basisW in v1912, cp * basisU * (basisW *
+// basisV) in v2412.
 Vec3 VolBSplinesBox::coordinates(const Vec3& u) const {
     Vec3 x{};
     if (!io::v2412Dialect()) {
@@ -241,10 +241,9 @@ Tensor VolBSplinesBox::jacobian(const Vec3& u) const {
             for (label j = 0; j < nV; ++j)
                 for (label i = 0; i < nU; ++i) {
                     const Vec3& c = cps_[cpId(i, j, k)];
-                    const scalar bu = bu_.value(i, pU, u.x), bv = bv_.value(j, pV, u.y), bw = bw_.value(k, pW, u.z);
-                    du += c * bu_.derivative(i, pU, u.x) * bv * bw;
-                    dv += c * bu * bv_.derivative(j, pV, u.y) * bw;
-                    dw += c * bu * bv * bw_.derivative(k, pW, u.z);
+                    du += c * bu_.derivative(i, pU, u.x) * bv_.value(j, pV, u.y) * bw_.value(k, pW, u.z);
+                    dv += c * bu_.value(i, pU, u.x) * bv_.derivative(j, pV, u.y) * bw_.value(k, pW, u.z);
+                    dw += c * bu_.value(i, pU, u.x) * bv_.value(j, pV, u.y) * bw_.derivative(k, pW, u.z);
                 }
         return Tensor{du.x, dv.x, dw.x, du.y, dv.y, dw.y, du.z, dv.z, dw.z};
     }

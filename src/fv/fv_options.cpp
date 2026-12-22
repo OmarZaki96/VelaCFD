@@ -787,6 +787,7 @@ std::vector<std::string> supportedFvOptionTypes() {
             "meanVelocityForce",
             "patchMeanVelocityForce",
             "radiation",
+            "topOSource",
             "limitVelocity",
             "scalarPhaseLimitStabilization",
             "vectorPhaseLimitStabilization",
@@ -920,6 +921,8 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
             o = std::make_unique<VelocityDampingConstraint>(n, type, d, host_);
         } else if (type == "radiation") {
             o = std::make_unique<RadiationOption>(n, type, d, host_);
+        } else if (type == "topOSource") {
+            o = makeTopOSourceOption(n, type, d, host_);
         } else if (type == "meanVelocityForce" || type == "patchMeanVelocityForce") {
             o = std::make_unique<MeanVelocityForce>(n, type, d, host_);
         } else {

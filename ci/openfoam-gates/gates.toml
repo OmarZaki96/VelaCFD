@@ -234,7 +234,7 @@ name = "cht"
 title = "Multi-region solver validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/cht/cht_validation.sh"
-estimate = 400
+estimate = 440
 
 [[gate]]
 name = "chtTwoPhaseEuler"
@@ -471,6 +471,13 @@ script = "tests/heatTransfer/solar_validation.sh"
 estimate = 79
 
 [[gate]]
+name = "laserDTRM"
+title = "laserDTRM radiation validation against OpenFOAM"
+shard = "heat-b"
+script = "tests/heatTransfer/laser_dtrm_validation.sh"
+estimate = 10
+
+[[gate]]
 name = "thermo"
 title = "Frozen-flow energy (thermoFoam) validation against OpenFOAM"
 shard = "heat-a"
@@ -490,6 +497,13 @@ title = "Decomposed-run validation against OpenFOAM -parallel"
 shard = "heat-a"
 script = "tests/parallel/parallel_validation.sh"
 estimate = 1170
+
+[[gate]]
+name = "fileHandler"
+title = "OpenFOAM file handlers (collated, masterUncollated, ioRanks, roots) on the v1912 IO/fileHandler tutorial"
+shard = "heat-a"
+script = "tests/io/file_handler_validation.sh"
+estimate = 60
 
 [[gate]]
 name = "multiWorld"
@@ -569,6 +583,13 @@ script = "tests/io/foundation_film_box_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationMulticomponentRegion"
+title = "OpenFOAM 13 multicomponentFluid region next to a film and a solid in foamMultiRun against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_multicomponent_region_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationBuoyantFluid"
 title = "OpenFOAM 13 buoyant transient fluid (coarse hotRoom, kEpsilon) against stored OpenFOAM 13 results"
 shard = "heat-b"
@@ -587,6 +608,13 @@ name = "foundationPorousDuct"
 title = "OpenFOAM 13 fluid PIMPLE controls (simpleRho, Final relaxation fallback, outer corrector convergence) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_porous_duct_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationMotionSolverList"
+title = "OpenFOAM 13 motionSolverList mover (displacements of the listed solid-body solvers add up) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_motion_solver_list_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -672,6 +700,13 @@ title = "Parcel-film coupling (reactingParcelFoam splashPanel) validation agains
 shard = "multiphase-b"
 script = "tests/film/film_cloud_validation.sh"
 estimate = 720
+
+[[gate]]
+name = "hotBoxes"
+title = "Film with two coupled patches, mapped heat transfer and coneInjection (reactingParcelFoam hotBoxes) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/film/hot_boxes_validation.sh"
+estimate = 60
 
 [[gate]]
 name = "spray"
@@ -1099,6 +1134,13 @@ title = "adjointOptimisationFoam v2412 shape optimisation (BFGS, restart, SQP, C
 shard = "compressible-2"
 script = "tests/adjoint/adjoint_v2412_shape_validation.sh"
 estimate = 240
+
+[[gate]]
+name = "adjointTopologyV2412"
+title = "adjointOptimisationFoam v2412 porosity-based topology optimisation (nullSpace, Darcy, BorrvallPetersson, 3-D interface surfaces) vs stored v2412 references"
+shard = "compressible-2"
+script = "tests/adjoint/adjoint_v2412_topology_validation.sh"
+estimate = 120
 
 [[gate]]
 name = "filmShell"

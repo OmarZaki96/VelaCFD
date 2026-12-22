@@ -1,1 +1,0 @@
-- v1912 volumetric B-spline boxes again compute point coordinates and their Jacobian in v1912's product order. Since the v2412 shape optimisation change, they had used v2412's order, which put parametric coordinates 1 ulp off and optimisation-loop corrections about 2e-9 off v1912. v2412 cases keep v2412's order.
