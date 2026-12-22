@@ -512,14 +512,16 @@ if [ -d "$FS" ] && { [ -z "${VELA_CASES:-}" ] || [[ $name =~ $VELA_CASES ]]; }; 
     fd -entry boundaryField/region0_to_pyrolysisRegion_coupledWall \
         -set '{ type filmPyrolysisVelocityCoupled; value uniform (0 0 0); }' "$cu/0/U"
     # OpenFOAM's Krylov solvers stop on floating-point traps in this
-    # variant: some gas equations (k on the CI runners, U locally) converge
-    # in about one iteration, and the next iteration divides by an inner
-    # product that is exactly zero (PBiCGStab and PBiCG alike). Gauss-Seidel
-    # sweeps have no such division; both codes converge the gas equations
-    # to the same tolerance with them.
+    # variant: some gas equations (k and p_rgh on the CI runners, U locally)
+    # converge in about one iteration, and the next iteration divides by an
+    # inner product that is exactly zero (PCG, PBiCGStab and PBiCG alike).
+    # Gauss-Seidel sweeps have no such division; both codes converge the gas
+    # equations to the same tolerance with them (p_rgh in about 1300 sweeps).
     GS='{ solver smoothSolver; smoother GaussSeidel; nSweeps 1; tolerance 1e-13; relTol 0; maxIter 1000; }'
     fd -entry 'solvers/"(U|Yi|k|h|omega)"' -set "$GS" "$cu/system/fvSolution"
     fd -entry 'solvers/"(U|Yi|k|h|omega)Final"' -set "$GS" "$cu/system/fvSolution"
+    GP='{ solver smoothSolver; smoother GaussSeidel; nSweeps 1; tolerance 1e-13; relTol 0; maxIter 20000; }'
+    for k in p_rgh p_rghFinal; do fd -entry "solvers/$k" -set "$GP" "$cu/system/fvSolution"; done
     cp -r "$cu" "$vu"
     (cd "$c" && fireFoam > log.fireFoam 2>&1) || { echo "$name: fireFoam failed"; tail "$c/log.fireFoam"; exit 1; }
     echo "== $name"
