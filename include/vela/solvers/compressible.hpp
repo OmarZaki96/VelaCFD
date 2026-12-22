@@ -411,6 +411,10 @@ protected:
     // fireFoam: radiation->correct() before the energy equation (the
     // buoyant solvers correct it after thermo.correct()).
     bool radiationBeforeEnergy_ = false;
+    // OpenFOAM 13's radiation fvModel: corrected inside the energy
+    // equation's assembly, after the energy conditions (and the coupled
+    // wall temperatures they evaluate) are updated.
+    bool radiationInEnergy_ = false;
     io::FieldData rhoData_;
     bool rhoFromFile_ = false;
     bool writePhi_ = true;  // rhoCentralFoam does not write phi

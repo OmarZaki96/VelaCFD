@@ -70,7 +70,7 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
     // OpenFOAM 13's radiation fvModel corrects the model while the energy
     // equation is assembled (v1912: after the energy is solved).
     if (radiation_ && io::foundationDialect() && io::foundationFvOptions(caseDir, region).radiation)
-        radiationBeforeEnergy_ = true;
+        radiationInEnergy_ = true;
     // A fluid region of chtMultiRegionFoam (transient) carries the
     // species of a multi-component mixture and a combustion model
     // (YEqn.H); buoyantPimpleFoam and chtMultiRegionSimpleFoam keep the
