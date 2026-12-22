@@ -61,6 +61,7 @@ prints the mapping:
 | `multiphaseEuler` | `multiphaseEulerFoam` |
 | `incompressibleDenseParticleFluid` | `DPMFoam` |
 | `solidDisplacement` | `solidDisplacementFoam` (OpenFOAM 13 form, below) |
+| `movingMesh` | `moveDynamicMesh` (OpenFOAM 13 motion rules, below) |
 
 Other modules are refused; `-solver <application>` picks an application
 by hand.
@@ -335,6 +336,27 @@ to 1e-13 (the tutorials' GAMG differs from OpenFOAM 13's in its first
 iterations, 1e-4 after 100 plateHole iterations; beamEndLoad's 10000
 match at write precision); gate foundationSolidDisplacement (a steady
 thermal-stress case with acceleration and a d2dt2 Euler case) 1e-13.
+
+### movingMesh (OpenFOAM 13)
+
+A Foundation `movingMesh` case (the movingMesh/SnakeRiverCanyon tutorial)
+moves its mesh as `vela moveDynamicMesh`, with OpenFOAM 13's rules where
+they differ from v1912 (all Foundation cases with motion solvers):
+
+- `inverseDistance` diffusivity: the face-cell wave's cell distances
+  without the near-wall correction, and every boundary face takes its
+  cell's distance (zeroGradient), not the wall distance; v1912's 0 on the
+  listed patches made the tutorial's `quadratic inverseDistance` solve
+  ill-conditioned.
+- `cellMotion` boundary values: face::average weights the face's
+  triangles by their areas projected on the face's mean normal (v1912
+  uses their magnitudes), which differs on warped faces.
+- Surfaces in `constant/geometry` and the `triSurface` geometry type.
+
+Checked against OpenFOAM 13: SnakeRiverCanyon with tight solvers, 3 steps,
+1e-11 (with the tutorial's GAMG at 1e-8 the two codes' solver paths
+differ by 2 cm out of 50 m); gate foundationMovingMesh (SBRStress and
+Laplacian solvers on a box pressed onto a wavy terrain) 1e-15.
 
 ### XiFluid (OpenFOAM 13)
 

@@ -738,6 +738,7 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     if (module == "multiphaseEuler") return "reactingMultiphaseEulerFoam";
     if (module == "incompressibleDenseParticleFluid") return "DPMFoam";
     if (module == "solidDisplacement") return "solidDisplacementFoam";
+    if (module == "movingMesh") return "moveDynamicMesh";
     io::refuse("foundationDialect", caseDir + "/system/controlDict: OpenFOAM Foundation solver module " + module +
                                         " has no Vela equivalent yet; pass -solver <application>");
 }
