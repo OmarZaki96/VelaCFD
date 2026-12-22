@@ -85,6 +85,12 @@ struct OptionsHost {
         const volScalarField* alpha1 = nullptr;
         const volScalarField* alpha2 = nullptr;
         scalar nu1 = 0, nu2 = 0;
+        // Compressible VoF (OpenFOAM 13 compressible::VoFTurbulenceDamping):
+        // the phases' densities and dynamic viscosities (nu_i = mu_i/rho_i).
+        const volScalarField* rho1 = nullptr;
+        const volScalarField* rho2 = nullptr;
+        const volScalarField* mu1 = nullptr;
+        const volScalarField* mu2 = nullptr;
     };
     std::function<VoFMixture()> vofMixture = {};
     // Multi-region cases: the region whose files the options read

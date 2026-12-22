@@ -263,6 +263,11 @@ compressibleInterFoam, and matches OpenFOAM 13 to 1e-9 or better:
   equations. eConst/hConst energies then use OpenFOAM 13's reference
   `Tref` = 298.15 K (v1912: Cv T), which sets the energy carried by the
   transferred mass.
+- fvModels `compressible::VoFTurbulenceDamping` (interface turbulence
+  damping of a mixture `kEpsilon` or `kOmega` model): the epsilon or omega
+  equation gains the interface fraction times `C2` (`beta/betaStar^2`)
+  `(alpha1 rho1 nu1^2 + alpha2 rho2 nu2^2) [k] / delta^4`, nu of each
+  phase's thermo. Per-phase turbulence (`phase`) is refused.
 - OpenFOAM 13's adjustable time step (the first step is `deltaT` capped by
   `maxDeltaT`, growth at most 1.2 per step) and its Avogadro number
   (6.02214e23; v1912 uses 6.0221417930e23, so gas constants differ by
