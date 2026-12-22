@@ -19,6 +19,40 @@
 
 namespace vela::ncc {
 
+// OpenFOAM's transformer as cyclicTransform builds it for a couple: a
+// rotation T (rows), a translation t, or both (positions go to T p + t).
+// The transform of a patch takes its neighbour's positions to this side.
+struct NccTransform {
+    bool rotates = false, translates = false;
+    T3 T{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    D3 t{};
+
+    bool identity() const { return !rotates && !translates; }
+    D3 transform(const D3& v) const { return rotates ? dot(T, v) : v; }
+    D3 invTransform(const D3& v) const {
+        if (!rotates) return v;
+        return {T.x.x * v.x + T.y.x * v.y + T.z.x * v.z, T.x.y * v.x + T.y.y * v.y + T.z.y * v.z,
+                T.x.z * v.x + T.y.z * v.y + T.z.z * v.z};
+    }
+    D3 transformPosition(const D3& p) const {
+        if (translates && !rotates) return p + t;
+        if (!translates && rotates) return dot(T, p);
+        if (translates && rotates) return dot(T, p) + t;
+        return p;
+    }
+    D3 invTransformPosition(const D3& p) const {
+        if (translates && !rotates) return p - t;
+        if (!translates && rotates) return invTransform(p);
+        if (translates && rotates) return invTransform(p - t);
+        return p;
+    }
+
+    // cyclicTransform: rotationAngle in degrees about the (normalised)
+    // axis through centre, or a separation.
+    static NccTransform rotational(const D3& axis, const D3& centre, double angleDegrees);
+    static NccTransform translational(const D3& separation);
+};
+
 // The mesh the stitcher works on: OpenFOAM polyMesh layout, double points.
 struct StitchMesh {
     std::vector<D3> points;
@@ -29,14 +63,25 @@ struct StitchMesh {
         int start = 0, size = 0;
     };
     std::vector<PatchRange> patches;
+    // The cyclic patch pairs (patch < nbrPatch), face i of one coupled with
+    // face i of the other, and the transform of patch (nbrPatch -> patch;
+    // valid false if it could not be made): OpenFOAM syncs the edge parts
+    // of the original patches across them.
+    struct Cyclic {
+        int patch = -1, nbrPatch = -1;
+        NccTransform transform;
+        bool valid = true;
+    };
+    std::vector<Cyclic> cyclics;
     int nFaces() const { return static_cast<int>(owner.size()); }
 };
 
 // A nonConformalCyclic patch: its original patch and its neighbour
-// nonConformalCyclic patch (mesh patch indices). The side with the lower
-// patch index owns the couple.
+// nonConformalCyclic patch (mesh patch indices), and its transform. The
+// side with the lower patch index owns the couple.
 struct NccCoupleSpec {
     int patch = -1, origPatch = -1, nbrPatch = -1;
+    NccTransform transform;
 };
 
 struct StitchResult {
@@ -61,3 +106,9 @@ void meshFaceAreaAndCentre(const StitchMesh& mesh, int f, D3& area, D3& centre);
 StitchResult stitch(const StitchMesh& mesh, const std::vector<NccCoupleSpec>& couples);
 
 }  // namespace vela::ncc
+
+namespace vela {
+struct Patch;
+// The transform of a nonConformalCyclic patch (its transformType entries).
+ncc::NccTransform nonConformalTransform(const Patch& p);
+}  // namespace vela

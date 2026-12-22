@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -87,6 +88,38 @@ long long edgeKey(int a, int b) {
 
 }  // namespace
 
+NccTransform NccTransform::rotational(const D3& axisIn, const D3& centre, double angleDegrees) {
+    NccTransform tr;
+    const double theta = angleDegrees * (3.14159265358979323846 / 180);
+    if (theta == 0) return tr;
+    const double ma = mag(axisIn);
+    const D3 axis = ma > 0 ? axisIn / ma : D3{};
+    // quaternion(axis, theta).R()
+    const double w = std::cos(0.5 * theta);
+    const D3 v = (std::sin(0.5 * theta) / mag(axis)) * axis;
+    const double w2 = w * w, x2 = v.x * v.x, y2 = v.y * v.y, z2 = v.z * v.z;
+    const double txy = 2 * v.x * v.y, twz = 2 * w * v.z, txz = 2 * v.x * v.z;
+    const double twy = 2 * w * v.y, tyz = 2 * v.y * v.z, twx = 2 * w * v.x;
+    tr.T = T3{{w2 + x2 - y2 - z2, txy - twz, txz + twy},
+              {txy + twz, w2 - x2 + y2 - z2, tyz - twx},
+              {txz - twy, tyz + twx, w2 - x2 - y2 + z2}};
+    tr.rotates = true;
+    if (mag(centre) != 0) {
+        // translation(c) & rotation(R) & translation(-c)
+        tr.translates = true;
+        tr.t = dot(tr.T, -centre) + centre;
+    }
+    return tr;
+}
+
+NccTransform NccTransform::translational(const D3& separation) {
+    NccTransform tr;
+    if (mag(separation) == 0) return tr;
+    tr.translates = true;
+    tr.t = separation;
+    return tr;
+}
+
 void meshFaceAreaAndCentre(const StitchMesh& mesh, int f, D3& area, D3& centre) {
     const FaceView fv = meshFace(mesh, f);
     std::vector<D3> ps(static_cast<std::size_t>(fv.n));
@@ -145,6 +178,44 @@ StitchResult stitch(const StitchMesh& mesh, const std::vector<NccCoupleSpec>& co
     for (int f = 0; f < boundary.size(); ++f)
         for (int pi : boundary.faces[static_cast<std::size_t>(f)])
             boundaryPointNormals[static_cast<std::size_t>(pi)] += boundary.faceNormals[static_cast<std::size_t>(f)];
+    // syncPointList (plusEqOp) across the cyclics: the point on the first
+    // half gets its image's normal (moved across) added, the image the sum
+    // moved back
+    struct PointPair {
+        int a, b;
+        const StitchMesh::Cyclic* cyclic;
+    };
+    std::vector<PointPair> cyclicPointPairs;
+    {
+        std::unordered_map<int, int> seen;
+        for (const auto& cy : mesh.cyclics) {
+            const auto& ra = mesh.patches[static_cast<std::size_t>(cy.patch)];
+            const auto& rb = mesh.patches[static_cast<std::size_t>(cy.nbrPatch)];
+            if (ra.size != rb.size) throw std::runtime_error("non-conformal stitch: cyclic halves differ in size");
+            for (int i = 0; i < ra.size; ++i) {
+                const FaceView fa = meshFace(mesh, ra.start + i), fb = meshFace(mesh, rb.start + i);
+                if (fa.n != fb.n) throw std::runtime_error("non-conformal stitch: cyclic faces do not match");
+                for (int j = 0; j < fa.n; ++j)
+                    if (seen.emplace(fa[j], fb[(fa.n - j) % fa.n]).second)
+                        cyclicPointPairs.push_back({fa[j], fb[(fa.n - j) % fa.n], &cy});
+            }
+        }
+    }
+    for (const PointPair& pp : cyclicPointPairs) {
+        const auto ia = meshPointBoundaryPoint.find(pp.a), ib = meshPointBoundaryPoint.find(pp.b);
+        if (ia == meshPointBoundaryPoint.end() && ib == meshPointBoundaryPoint.end()) continue;
+        if (!pp.cyclic->valid)
+            throw std::runtime_error("non-conformal stitch: a cyclic next to an original patch has no rotationAngle");
+        const NccTransform& t = pp.cyclic->transform;
+        const D3 na =
+            ia == meshPointBoundaryPoint.end() ? D3{} : boundaryPointNormals[static_cast<std::size_t>(ia->second)];
+        const D3 nb =
+            ib == meshPointBoundaryPoint.end() ? D3{} : boundaryPointNormals[static_cast<std::size_t>(ib->second)];
+        const D3 sum = na + t.transform(nb);
+        if (ia != meshPointBoundaryPoint.end()) boundaryPointNormals[static_cast<std::size_t>(ia->second)] = sum;
+        if (ib != meshPointBoundaryPoint.end())
+            boundaryPointNormals[static_cast<std::size_t>(ib->second)] = t.invTransform(sum);
+    }
     for (D3& n : boundaryPointNormals) n = n / (mag(n) + kVSmall);
     std::vector<std::array<int, 2>> boundaryMeshEdges;
     std::unordered_map<long long, int> boundaryEdgeOfMeshEdge;
@@ -158,6 +229,7 @@ StitchResult stitch(const StitchMesh& mesh, const std::vector<NccCoupleSpec>& co
     // The intersections, one per owner couple
     std::map<int, std::unique_ptr<PatchIntersection>> intersections;
     std::map<int, NccPatch> origPatchOf;
+    std::vector<D3> transformedPoints;
     for (const auto& s : specs) {
         if (!origPatchOf.count(s.origPatch))
             origPatchOf[s.origPatch] = NccPatch::build(patchFaces(mesh, s.origPatch), mesh.points);
@@ -166,12 +238,27 @@ StitchResult stitch(const StitchMesh& mesh, const std::vector<NccCoupleSpec>& co
         if (!isOwner(s)) continue;
         const NccCoupleSpec& nbr = *specOf.at(s.nbrPatch);
         const NccPatch& src = origPatchOf.at(s.origPatch);
-        const NccPatch& tgt = origPatchOf.at(nbr.origPatch);
         std::vector<D3> normals;
         for (int mp : src.meshPoints)
             normals.push_back(boundaryPointNormals[static_cast<std::size_t>(meshPointBoundaryPoint.at(mp))]);
         auto ict = std::make_unique<PatchIntersection>(false);
-        ict->update(src, normals, tgt);
+        if (s.transform.identity()) {
+            ict->update(src, normals, origPatchOf.at(nbr.origPatch));
+        } else {
+            // patchToPatch::update: the target moved to the source side,
+            // and its couples moved back afterwards
+            transformedPoints.resize(mesh.points.size());
+            for (std::size_t i = 0; i < mesh.points.size(); ++i)
+                transformedPoints[i] = s.transform.transformPosition(mesh.points[i]);
+            ict->update(src, normals, NccPatch::build(patchFaces(mesh, nbr.origPatch), transformedPoints));
+            for (auto& cs : ict->tgtCouplesRef())
+                for (Couple& c : cs) {
+                    c.area = s.transform.invTransform(c.area);
+                    c.centre = s.transform.invTransformPosition(c.centre);
+                    c.nbr.area = s.transform.invTransform(c.nbr.area);
+                    c.nbr.centre = s.transform.invTransformPosition(c.nbr.centre);
+                }
+        }
         intersections[s.patch] = std::move(ict);
     }
 
@@ -240,11 +327,84 @@ StitchResult stitch(const StitchMesh& mesh, const std::vector<NccCoupleSpec>& co
             bParts[static_cast<std::size_t>(be)] += sign > 0 ? parts[e] : -parts[e];
         }
     }
+    // The boundary points' global indices, synced (minimum) across the
+    // cyclics, and the boundary edges coupled by them (syncPointList,
+    // syncEdgeList)
+    std::vector<int> pointIndex(boundary.points.size());
+    for (std::size_t i = 0; i < pointIndex.size(); ++i) pointIndex[i] = static_cast<int>(i);
+    struct EdgePair {
+        int master, slave;
+        const StitchMesh::Cyclic* cyclic;
+    };
+    std::vector<EdgePair> edgePairs;
+    if (!mesh.cyclics.empty()) {
+        // Coupled mesh points (cyclicPolyPatch: point j of face i on one
+        // side is point (n - j) % n of face i on the other)
+        std::unordered_map<int, std::vector<int>> coupledPoints;
+        for (const auto& cy : mesh.cyclics) {
+            const auto& ra = mesh.patches[static_cast<std::size_t>(cy.patch)];
+            const auto& rb = mesh.patches[static_cast<std::size_t>(cy.nbrPatch)];
+            if (ra.size != rb.size) throw std::runtime_error("non-conformal stitch: cyclic halves differ in size");
+            for (int i = 0; i < ra.size; ++i) {
+                const FaceView fa = meshFace(mesh, ra.start + i), fb = meshFace(mesh, rb.start + i);
+                if (fa.n != fb.n) throw std::runtime_error("non-conformal stitch: cyclic faces do not match");
+                const int n = fa.n;
+                for (int j = 0; j < n; ++j) {
+                    const int a = fa[j], b = fb[(n - j) % n];
+                    coupledPoints[a].push_back(b);
+                    coupledPoints[b].push_back(a);
+                    // The face edge j (a -> next) and its image
+                    const int a1 = fa[(j + 1) % n], b1 = fb[(2 * n - j - 1) % n];
+                    const auto ea = boundaryEdgeOfMeshEdge.find(edgeKey(a, a1));
+                    const auto eb = boundaryEdgeOfMeshEdge.find(edgeKey(b, b1));
+                    if (ea == boundaryEdgeOfMeshEdge.end() && eb == boundaryEdgeOfMeshEdge.end()) continue;
+                    if (ea == boundaryEdgeOfMeshEdge.end() || eb == boundaryEdgeOfMeshEdge.end())
+                        throw std::runtime_error(
+                            "non-conformal stitch: an original patch edge on a cyclic has no image across it");
+                    if (!cy.valid)
+                        throw std::runtime_error(
+                            "non-conformal stitch: a cyclic next to an original patch has no rotationAngle");
+                    bool seen = false;
+                    for (const auto& ep : edgePairs) seen = seen || ep.master == ea->second;
+                    if (!seen) edgePairs.push_back({ea->second, eb->second, &cy});
+                }
+            }
+        }
+        for (std::size_t i = 0; i < pointIndex.size(); ++i) {
+            const auto it = coupledPoints.find(boundary.meshPoints[i]);
+            if (it == coupledPoints.end()) continue;
+            // the connected set of coupled points
+            std::vector<int> set{boundary.meshPoints[i]};
+            for (std::size_t k = 0; k < set.size(); ++k)
+                for (int q : coupledPoints.at(set[k]))
+                    if (std::find(set.begin(), set.end(), q) == set.end()) set.push_back(q);
+            for (int q : set) {
+                const auto bp = meshPointBoundaryPoint.find(q);
+                if (bp != meshPointBoundaryPoint.end()) pointIndex[i] = std::min(pointIndex[i], bp->second);
+            }
+        }
+    }
     auto flip = [&]() {
         for (std::size_t e = 0; e < nBEdges; ++e)
-            if (boundary.edges[e][0] > boundary.edges[e][1]) bParts[e] = -bParts[e];
+            if (pointIndex[static_cast<std::size_t>(boundary.edges[e][0])] >
+                pointIndex[static_cast<std::size_t>(boundary.edges[e][1])])
+                bParts[e] = -bParts[e];
     };
     flip();
+    // syncEdgeList (plusEqOp): the slave's part moved to the master's side
+    // and added, the sum moved back to the slave
+    for (const EdgePair& ep : edgePairs) {
+        const NccTransform& t = ep.cyclic->transform;
+        const std::size_t m = static_cast<std::size_t>(ep.master), sl = static_cast<std::size_t>(ep.slave);
+        bNParts[m] += bNParts[sl];
+        bNParts[sl] = bNParts[m];
+        Part ps = bParts[sl];
+        if (magSqr(ps.area) != 0) ps = Part{t.transform(ps.area), t.transformPosition(ps.centre)};
+        bParts[m] += ps;
+        Part pm = bParts[m];
+        if (magSqr(pm.area) != 0) pm = Part{t.invTransform(pm.area), t.invTransformPosition(pm.centre)};
+        bParts[sl] = pm;
+    }
     for (std::size_t e = 0; e < nBEdges; ++e)
         if (bNParts[e] != 0) bParts[e].area = bParts[e].area / double(bNParts[e]);
     flip();
@@ -284,18 +444,29 @@ StitchResult stitch(const StitchMesh& mesh, const std::vector<NccCoupleSpec>& co
                 it->second.push_back(f);
         }
     }
+    std::vector<std::vector<int>> boundaryEdgeFaces(nBEdges);
+    std::vector<int> boundaryEdgeNOrig(nBEdges, 0);
     for (std::size_t be = 0; be < nBEdges; ++be) {
         const int a = boundaryMeshEdges[be][0], b = boundaryMeshEdges[be][1];
-        std::vector<int> edgeFaces;
         for (int f : boundaryPointFaces.at(a)) {
             const FaceView fv = meshFace(mesh, f);
-            if (edgeDirection(fv, fv.n, a, b) != 0) edgeFaces.push_back(f);
+            if (edgeDirection(fv, fv.n, a, b) != 0) boundaryEdgeFaces[be].push_back(f);
         }
-        int nOrig = 0;
-        for (int f : edgeFaces) {
+        for (int f : boundaryEdgeFaces[be]) {
             const int p = patchOfFace[static_cast<std::size_t>(f)];
-            if (p >= 0 && isOwnerOrig[static_cast<std::size_t>(p)]) ++nOrig;
+            if (p >= 0 && isOwnerOrig[static_cast<std::size_t>(p)]) ++boundaryEdgeNOrig[be];
         }
+    }
+    // syncEdgeList of the original face counts across the cyclics
+    for (const EdgePair& ep : edgePairs) {
+        const std::size_t m = static_cast<std::size_t>(ep.master), sl = static_cast<std::size_t>(ep.slave);
+        boundaryEdgeNOrig[m] += boundaryEdgeNOrig[sl];
+        boundaryEdgeNOrig[sl] = boundaryEdgeNOrig[m];
+    }
+    for (std::size_t be = 0; be < nBEdges; ++be) {
+        const int a = boundaryMeshEdges[be][0], b = boundaryMeshEdges[be][1];
+        const std::vector<int>& edgeFaces = boundaryEdgeFaces[be];
+        const int nOrig = boundaryEdgeNOrig[be];
         const Part& P = bParts[be];
         if (nOrig == 0) continue;
         if (nOrig == 1) {

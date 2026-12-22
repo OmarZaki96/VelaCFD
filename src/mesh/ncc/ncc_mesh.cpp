@@ -12,6 +12,18 @@
 
 namespace vela {
 
+ncc::NccTransform nonConformalTransform(const Patch& p) {
+    auto d3 = [](const Vec3& v) { return ncc::D3{double(v.x), double(v.y), double(v.z)}; };
+    if (p.coupling.transform == "rotational") {
+        if (!p.coupling.hasRotationAngle)
+            throw std::runtime_error("nonConformalCyclic patch " + p.name + ": rotational without rotationAngle");
+        return ncc::NccTransform::rotational(d3(p.coupling.rotationAxis), d3(p.coupling.rotationCentre),
+                                             double(p.coupling.rotationAngle));
+    }
+    if (p.coupling.transform == "translational") return ncc::NccTransform::translational(d3(p.coupling.separation));
+    return {};
+}
+
 void stitchNonConformalCouples(const PolyMesh& mesh, MeshGeometry& g) {
     g.stitch.reset();
     const label np = static_cast<label>(mesh.patches.size());
@@ -32,6 +44,7 @@ void stitchNonConformalCouples(const PolyMesh& mesh, MeshGeometry& g) {
             throw std::runtime_error("nonConformalCyclic patch " + p.name + ": original patch '" +
                                      p.coupling.originalPatch + "' or neighbour patch '" + p.coupling.neighbourPatch +
                                      "' not found");
+        s.transform = nonConformalTransform(p);
         if (p.size != 0)
             throw std::runtime_error("nonConformalCyclic patch " + p.name +
                                      " has faces: only meshes as createNonConformalCouples writes them (before "
@@ -48,6 +61,20 @@ void stitchNonConformalCouples(const PolyMesh& mesh, MeshGeometry& g) {
     sm.owner.assign(mesh.owner.begin(), mesh.owner.end());
     sm.nInternalFaces = static_cast<int>(mesh.nInternalFaces());
     for (const Patch& p : mesh.patches) sm.patches.push_back({static_cast<int>(p.start), static_cast<int>(p.size)});
+    for (label i = 0; i < np; ++i) {
+        const Patch& p = mesh.patches[static_cast<std::size_t>(i)];
+        if (p.type != "cyclic") continue;
+        const int ni = findPatch(p.coupling.neighbourPatch);
+        if (ni <= i) continue;
+        ncc::StitchMesh::Cyclic cy;
+        cy.patch = static_cast<int>(i);
+        cy.nbrPatch = ni;
+        if (p.coupling.transform == "rotational" && !p.coupling.hasRotationAngle)
+            cy.valid = false;
+        else
+            cy.transform = nonConformalTransform(p);
+        sm.cyclics.push_back(cy);
+    }
 
     auto res = std::make_shared<ncc::StitchResult>(ncc::stitch(sm, specs));
     res->changedPolyMagArea.resize(res->changedFaces.size());

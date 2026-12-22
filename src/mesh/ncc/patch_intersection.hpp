@@ -52,6 +52,7 @@ public:
 
     const std::vector<std::vector<Couple>>& srcCouples() const { return srcCouples_; }
     const std::vector<std::vector<Couple>>& tgtCouples() const { return tgtCouples_; }
+    std::vector<std::vector<Couple>>& tgtCouplesRef() { return tgtCouples_; }
     const std::vector<std::vector<int>>& srcLocalTgtFaces() const { return srcLocalTgtFaces_; }
     const std::vector<std::vector<int>>& tgtLocalSrcFaces() const { return tgtLocalSrcFaces_; }
     const std::vector<Part>& srcEdgeParts() const { return srcEdgeParts_; }

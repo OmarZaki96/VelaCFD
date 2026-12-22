@@ -432,8 +432,8 @@ values on the same patch (e.g. `T.gas` from `T.liquid` on a wall).
 
 OpenFOAM 13's `createNonConformalCouples` writes zero-face
 `nonConformalCyclic` and `nonConformalError` patches and keeps the faces on
-their `originalPatch` patches. On a static mesh, couples without a transform
-are stitched as OpenFOAM 13 does: the original faces are intersected
+their `originalPatch` patches. On a static mesh the couples are stitched as
+OpenFOAM 13 does: the original faces are intersected
 (projected along the point normals of the original patches), each overlap
 becomes a coupled face with its own area and centre, and the original faces
 keep the uncovered rest, with OpenFOAM 13's edge and error corrections (the
@@ -445,6 +445,15 @@ conditions with `patchType nonConformalCyclic` act on the coupled faces
 patches that are walls follow OpenFOAM 13's wall-cell fractions: a wall
 cell whose wall is partly covered by the couple has its epsilon (omega) and
 G set in proportion to the uncovered wall area.
+
+Couples with a transform (`rotational` with `rotationAngle`, or
+`translational` with `separation`) are stitched with the neighbour patch
+moved by the transform, as OpenFOAM 13 does, and the coupled faces carry
+the rotation (as a rotational cyclic does). Where the original patches end
+on a cyclic (a periodic sector), the point normals, edge corrections and
+counts at those edges are summed across the cyclic, as OpenFOAM 13's
+stitcher does, so the stitched geometry stays bit-identical. A rotational
+couple without `rotationAngle` is refused.
 
 On a moving mesh in `incompressibleFluid` (pimpleFoam) the couples are
 stitched again after every move, as OpenFOAM 13's moving stitcher does:
@@ -458,12 +467,17 @@ wall (`movingWallVelocity`, `movingWallSlipVelocity`), and the face
 velocity Uf of every coupled and error face is the interpolate of U after
 the stitch. mixerVessel2D matches OpenFOAM 13 to round-off (fixed and
 adjustable time steps, laminar and kEpsilon, restarts from OpenFOAM 13 or
-VelaCFD output). Not yet supported there (refused): a ddt(U) scheme other
+VelaCFD output), and so does a rotating sector with rotated couples and
+rotational cyclics. The moving impeller tutorial (cellLimited gradients)
+cannot be compared beyond round-off: OpenFOAM 13 against itself with the
+rotation speed changed by 1e-12 differs by 4e-3 after one step, because the
+mesh flux of the error faces is round-off and its sign sets their wall
+velocity. Not yet supported there (refused): a ddt(U) scheme other
 than Euler, `correctMeshPhi yes`, `moveMeshOuterCorrectors`, MRF zones,
 jump conditions on the couple, and turbulence models with a wall original
 patch. The error patches must be the last patches of the mesh (as
 `createNonConformalCouples` writes them). The other solvers' moving
-meshes, couples with a transform, `nonConformalMappedWall` and processor
+meshes, `nonConformalMappedWall` and processor
 couples still run each pair of original patches as a `cyclicAMI` pair
 (with the couple's transform), reported as approximated (mixerVessel2D
 then runs within about 0.5 % of OpenFOAM 13 after one step).

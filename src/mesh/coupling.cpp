@@ -1361,6 +1361,16 @@ void addNonConformalGhosts(const PolyMesh& mesh, const MeshGeometry& g, label pi
     cp.patchGhostStart[static_cast<std::size_t>(pi)] = cp.nGhosts;
     if (cp.stitchedPatchSize.empty()) cp.stitchedPatchSize.assign(mesh.patches.size(), -1);
     cp.stitchedPatchSize[static_cast<std::size_t>(pi)] = static_cast<label>(faces.size());
+    // The couple's transform (neighbour -> this side): vectors across a
+    // rotational couple turn with it (cyclicFvPatch::delta, the ghost values)
+    const ncc::NccTransform tr = nonConformalTransform(p);
+    label tIndex = -1;
+    if (tr.rotates) {
+        tIndex = static_cast<label>(cp.transforms.size());
+        cp.transforms.push_back(Tensor(scalar(tr.T.x.x), scalar(tr.T.x.y), scalar(tr.T.x.z), scalar(tr.T.y.x),
+                                       scalar(tr.T.y.y), scalar(tr.T.y.z), scalar(tr.T.z.x), scalar(tr.T.z.y),
+                                       scalar(tr.T.z.z)));
+    }
     for (std::size_t k = 0; k < faces.size(); ++k) {
         const label f = faces[k], fn = nbrFaces[k];
         const label o = mesh.owner[static_cast<std::size_t>(f)], on = mesh.owner[static_cast<std::size_t>(fn)];
@@ -1382,9 +1392,14 @@ void addNonConformalGhosts(const PolyMesh& mesh, const MeshGeometry& g, label pi
         }
         ownGeometry.push_back({cp.nGhosts, {Sf, Cf}});
         cp.weight.push_back(w);
-        cp.delta.push_back(d - dn);
+        if (tr.rotates) {
+            const ncc::D3 rdn = tr.transform({double(dn.x), double(dn.y), double(dn.z)});
+            cp.delta.push_back(d - Vec3(scalar(rdn.x), scalar(rdn.y), scalar(rdn.z)));
+        } else {
+            cp.delta.push_back(d - dn);
+        }
         cp.ghostFace.push_back(f);
-        cp.ghostTransform.push_back(-1);
+        cp.ghostTransform.push_back(tIndex);
         cp.donorCells.push_back(on);
         cp.donorWeights.push_back(1);
         cp.donorFaces.push_back(fn);

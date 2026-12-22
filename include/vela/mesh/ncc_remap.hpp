@@ -37,8 +37,8 @@ struct NonConformalStitchLayout {
         label patch = -1;  // its patch
         label face0 = 0;   // FvMesh face of its first face
         label size = 0;
-        std::vector<scalar> magSf;    // its faces' own (unstitched) part
-        std::vector<scalar> ncMagSf;  // the area of their stitched and error faces
+        std::vector<scalar> magSf;         // its faces' own (unstitched) part
+        std::vector<scalar> ncMagSf;       // the area of their stitched and error faces
         std::vector<Vec3> polySf, polyCf;  // the unstitched faces
         // Its nonConformalError patch: FvMesh face of the first of its
         // faces (two per original face) and their areas.
@@ -47,10 +47,10 @@ struct NonConformalStitchLayout {
         std::vector<scalar> errorMagSf;
     };
     struct Side {
-        label ghost0 = 0;   // FvMesh face of its first stitched face
-        label nActive = 0;  // its stitched faces (the rest are placeholders)
-        label orig = -1;    // index into origs
-        label nbr = -1;     // index into sides
+        label ghost0 = 0;             // FvMesh face of its first stitched face
+        label nActive = 0;            // its stitched faces (the rest are placeholders)
+        label orig = -1;              // index into origs
+        label nbr = -1;               // index into sides
         std::vector<label> origFace;  // per stitched face: its original face (patch-local)
         std::vector<scalar> magSf;
     };

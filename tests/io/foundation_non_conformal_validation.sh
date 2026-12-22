@@ -30,6 +30,14 @@
 # PIMPLE, Euler, 10 steps: U, p, phi, Uf and meshPhi, and phi on the
 # coupled faces (nearly no flux relative to the moving faces: compared
 # against the largest |phi|, 1e-2). Must-fail control: omega 1 -> 1.001.
+# Fourth case (sector): couples with transforms. A quarter of the annulus,
+# periodic (rotational cyclics), with the outer ring's quarter turned 30
+# degrees from the inner one's, so that the inner ring meets the outer ring
+# directly and through the 90 and -90 degree rotated couples (OpenFOAM 13
+# moves the neighbour patch by the transform before the intersection; the
+# edge parts, point normals and original-face counts at the original
+# patches' edges are synced across the cyclics). The inner ring rotates as
+# in the rotor case. Must-fail control: omega 1 -> 1.001.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -287,11 +295,79 @@ print("\n".join(out))
 PY
 }
 
-# Moving-mesh variant: the inner ring rotates at omega (rad/s).
-rotorCase() {  # dir omega
+# A quarter of the annulus (inner ring 0 to 90 degrees, outer ring 30 to 120
+# degrees), periodic: rotational cyclics on both rings' sides.
+sectorBlockMesh() {
+    python3 - <<'PY'
+import math, sys
+# 90-degree sector: rotor ring 0..90 deg (r 0.5..1), stator ring 30..120 deg (r 1..1.5)
+nr, nth_r, nth_s = 4, 6, 8
+z = [0.0, 0.1]
+rings = {"rotor": (0.5, 1.0, 0.0, nth_r), "stator": (1.0, 1.5, 30.0, nth_s)}
+pts = []
+def P(r, a, zz):
+    pts.append("    (%.17g %.17g %.17g)" % (r * math.cos(math.radians(a)), r * math.sin(math.radians(a)), zz))
+    return len(pts) - 1
+blocks, edges, ids = [], [], {}
+for name, (r0, r1, a0, nth) in rings.items():
+    a1 = a0 + 90
+    v = {}
+    for zi in range(2):
+        for ri, r in enumerate((r0, r1)):
+            for ai, a in enumerate((a0, a1)):
+                v[(ri, ai, zi)] = P(r, a, z[zi])
+    ids[name] = v
+    h = [v[(0, 0, 0)], v[(1, 0, 0)], v[(1, 1, 0)], v[(0, 1, 0)], v[(0, 0, 1)], v[(1, 0, 1)], v[(1, 1, 1)], v[(0, 1, 1)]]
+    blocks.append("    hex (%s) %s (%d %d 1) simpleGrading (1 1 1)" % (" ".join(map(str, h)), name, nr, nth))
+    for zi in range(2):
+        for ri, r in enumerate((r0, r1)):
+            am = math.radians(a0 + 45)
+            edges.append("    arc %d %d (%.17g %.17g %.17g)" % (v[(ri, 0, zi)], v[(ri, 1, zi)], r * math.cos(am), r * math.sin(am), z[zi]))
+def F(*k): return "(%d %d %d %d)" % k
+R, S = ids["rotor"], ids["stator"]
+out = ["vertices", "("] + pts + [");", "blocks", "("] + blocks + [");", "edges", "("] + edges + [");", "boundary", "("]
+out.append("    rotor { type wall; faces (%s); }" % F(R[(0,0,0)], R[(0,1,0)], R[(0,1,1)], R[(0,0,1)]))
+out.append("    stator { type wall; faces (%s); }" % F(S[(1,0,0)], S[(1,0,1)], S[(1,1,1)], S[(1,1,0)]))
+out.append("    nonCouple1 { type patch; faces (%s); }" % F(R[(1,0,0)], R[(1,0,1)], R[(1,1,1)], R[(1,1,0)]))
+out.append("    nonCouple2 { type patch; faces (%s); }" % F(S[(0,0,0)], S[(0,1,0)], S[(0,1,1)], S[(0,0,1)]))
+cyc = "type cyclic; transformType rotational; rotationAxis (0 0 1); rotationCentre (0 0 0);"
+for n, V in (("rotorCyclic", R), ("statorCyclic", S)):
+    out.append("    %s1 { %s neighbourPatch %s2; rotationAngle -90; faces (%s); }" % (n, cyc, n, F(V[(0,0,0)], V[(0,0,1)], V[(1,0,1)], V[(1,0,0)])))
+    out.append("    %s2 { %s neighbourPatch %s1; rotationAngle 90; faces (%s); }" % (n, cyc, n, F(V[(0,1,0)], V[(1,1,0)], V[(1,1,1)], V[(0,1,1)])))
+fb = []
+for V in (R, S):
+    fb.append(F(V[(0,0,0)], V[(1,0,0)], V[(1,1,0)], V[(0,1,0)]) if False else F(V[(0,0,0)], V[(0,1,0)], V[(1,1,0)], V[(1,0,0)]))
+    fb.append(F(V[(0,0,1)], V[(1,0,1)], V[(1,1,1)], V[(0,1,1)]))
+out.append("    frontAndBack { type empty; faces (%s); }" % " ".join(fb))
+out.append(");")
+print("\n".join(out))
+PY
+}
+
+# Moving-mesh variant: the inner ring rotates at omega (rad/s); sector: the
+# quarter annulus with its 0, 90 and -90 degree couples.
+rotorCase() {  # dir omega [sector]
     local c=$1
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
-    { header dictionary blockMeshDict; rotorBlockMesh; } > "$c/system/blockMeshDict"
+    if [ "${3:-}" = sector ]; then
+        { header dictionary blockMeshDict; sectorBlockMesh; } > "$c/system/blockMeshDict"
+        { header dictionary createNonConformalCouplesDict
+          cat <<'EOF'
+nonConformalCouples
+{
+    nonConformalCouple0 { patches (nonCouple1 nonCouple2); transform none; }
+    nonConformalCouple90
+    {
+        patches (nonCouple1 nonCouple2); transform rotational;
+        rotationAxis (0 0 1); rotationCentre (0 0 0); rotationAngle 90;
+    }
+    nonConformalCoupleM90 { $nonConformalCouple90; rotationAngle -90; }
+}
+EOF
+        } > "$c/system/createNonConformalCouplesDict"
+    else
+        { header dictionary blockMeshDict; rotorBlockMesh; } > "$c/system/blockMeshDict"
+    fi
     { header dictionary controlDict
       cat <<EOF
 solver incompressibleFluid;
@@ -393,11 +469,52 @@ open(path, "w").write(s)
 PY
 }
 
+# The sector's patches as createNonConformalCouples writes them (with the
+# couples' transforms), and the cyclics' OpenFOAM 13 transform entries.
+addSectorPatches() {  # dir
+    python3 - "$1/constant/polyMesh/boundary" <<'PY'
+import re, sys
+path = sys.argv[1]
+s = open(path).read()
+n = int(re.search(r"\n(\d+)\s*\n\(", s).group(1))
+end = max(int(a) + int(b) for a, b in re.findall(r"nFaces\s+(\d+);\s*startFace\s+(\d+);", s))
+# OpenFOAM 13 cyclic transforms (VelaCFD's blockMesh writes transform unknown)
+for name, ang in (("rotorCyclic1", -90), ("rotorCyclic2", 90), ("statorCyclic1", -90), ("statorCyclic2", 90)):
+    s = re.sub(r"(\n    %s\n    \{[^}]*?)\n        transform\s+unknown;" % name,
+               r"\1\n        transformType rotational;\n        rotationAxis (0 0 1);\n"
+               r"        rotationCentre (0 0 0);\n        rotationAngle %d;" % ang, s)
+def ncc(couple, own, nbr, angle):
+    t = ("        transformType none;\n" if angle is None else
+         "        transformType rotational;\n        rotationAxis (0 0 1);\n        rotationCentre (0 0 0);\n"
+         "        rotationAngle %d;\n" % angle)
+    return ("    %s_on_%s\n    {\n        type nonConformalCyclic;\n"
+            "        inGroups List<word> 1(nonConformalCyclic);\n        nFaces 0;\n        startFace %d;\n"
+            "        matchTolerance 0.0001;\n        neighbourPatch %s_on_%s;\n%s"
+            "        originalPatch %s;\n    }\n" % (couple, own, end, couple, nbr, t, own))
+def err(own):
+    return ("    nonConformalError_on_%s\n    {\n        type nonConformalError;\n"
+            "        inGroups List<word> 1(nonConformalError);\n        nFaces 0;\n        startFace %d;\n"
+            "        originalPatch %s;\n    }\n" % (own, end, own))
+extra = ""
+for couple, a in (("nonConformalCouple0", None), ("nonConformalCouple90", 90), ("nonConformalCoupleM90", -90)):
+    extra += ncc(couple, "nonCouple1", "nonCouple2", a)
+    extra += ncc(couple, "nonCouple2", "nonCouple1", None if a is None else -a)
+extra += err("nonCouple1") + err("nonCouple2")
+k = s.rindex(")")
+s = s[:k] + extra + s[k:]
+s = re.sub(r"\n%d(\s*\n\()" % n, r"\n%d\1" % (n + 8), s, count=1)
+open(path, "w").write(s)
+PY
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor"
+    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector"
     setUp "$WORK/ref" 1.02
     setUp "$WORK/reffan" 1.02 0.5
     rotorCase "$WORK/refrotor" 1
+    rotorCase "$WORK/refsector" 1 sector
+    (cd "$WORK/refsector" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite > log.ncc 2>&1 &&
+        foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for refsector"; exit 1; }
     for c in ref reffan refrotor; do
         (cd "$WORK/$c" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
             foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for $c"; exit 1; }
@@ -405,6 +522,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for f in U p phi; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
     for f in $FANFIELDS; do gzip -9 -n -c "$WORK/reffan/$FANEND/$f" > "$REF/fan/$f.gz"; done
     for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refrotor/$ROTEND/$f" > "$REF/rotor/$f.gz"; done
+    for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refsector/$ROTEND/$f" > "$REF/sector/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -418,10 +536,13 @@ for f in $FANFIELDS; do gunzip -c "$REF/fan/$f.gz" > "$rf/$f"; done
 rr="$WORK/reference/rotor/$ROTEND"
 mkdir -p "$rr"
 for f in $ROTFIELDS; do gunzip -c "$REF/rotor/$f.gz" > "$rr/$f"; done
+rs="$WORK/reference/sector/$ROTEND"
+mkdir -p "$rs"
+for f in $ROTFIELDS; do gunzip -c "$REF/sector/$f.gz" > "$rs/$f"; done
 
-runVela() {  # dir
+runVela() {  # dir [sector]
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
-    addCouplePatches "$1"
+    if [ "${2:-}" = sector ]; then addSectorPatches "$1"; else addCouplePatches "$1"; fi
     (cd "$1" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for $1"; tail -20 "$1/log.vela"; exit 1; }
 }
 
@@ -518,6 +639,25 @@ if python3 "$FIELDS" "$WORK/rotorcontrol/$ROTEND" "$rr" "$ROTTOL" $ROTFIELDS > "
     echo "must-fail control PASSED: the comparison cannot see the rotation"; fail=1
 else
     echo "PASS must-fail control (omega 1 -> 1.001)"
+fi
+
+rotorCase "$WORK/sector" 1 sector
+runVela "$WORK/sector" sector
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/sector/$ROTEND" "$rs" "$ROTTOL" $ROTFIELDS; then
+    echo "PASS non-conformal couples with transforms (rotating sector)"
+else
+    echo "FAIL non-conformal couples with transforms (rotating sector)"; fail=1
+fi
+
+rotorCase "$WORK/sectorcontrol" 1.001 sector
+runVela "$WORK/sectorcontrol" sector
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/sectorcontrol/$ROTEND" "$rs" "$ROTTOL" $ROTFIELDS > "$WORK/sectorcontrol/compare.log" 2>&1; then
+    cat "$WORK/sectorcontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the sector's rotation"; fail=1
+else
+    echo "PASS must-fail control (sector omega 1 -> 1.001)"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation non-conformal validation: PASS" || { echo "== foundation non-conformal validation: FAIL"; exit 1; }

@@ -185,8 +185,7 @@ NonConformalStitchLayout nonConformalStitchLayout(const FvMesh& mesh) {
             for (label i = 0; i < op.size; ++i) {
                 o.magSf.push_back(mag(g.faceAreas[static_cast<std::size_t>(op.start + i)]));
                 const auto it = changed.find(origPolyStart + i);
-                if (it == changed.end())
-                    throw std::logic_error("non-conformal couples: original face not stitched");
+                if (it == changed.end()) throw std::logic_error("non-conformal couples: original face not stitched");
                 const ncc::D3 a = st.changedPolySf[it->second], c = st.changedPolyCf[it->second];
                 o.polySf.push_back(Vec3(scalar(a.x), scalar(a.y), scalar(a.z)));
                 o.polyCf.push_back(Vec3(scalar(c.x), scalar(c.y), scalar(c.z)));
@@ -379,8 +378,7 @@ std::vector<std::pair<label, Vec3>> nonConformalErrorAreas(const NonConformalSti
             const std::size_t ii = static_cast<std::size_t>(i);
             const scalar polyMag = mag(o.polySf[ii]);
             const Vec3 n = o.polySf[ii] / polyMag;
-            const Vec3 errorSf =
-                n * std::min(std::abs(e[2 * ii]) / std::max(magUf[j][ii], kVSmall), polyMag);
+            const Vec3 errorSf = n * std::min(std::abs(e[2 * ii]) / std::max(magUf[j][ii], kVSmall), polyMag);
             areas.push_back({o.error0 + 2 * i, n * rootVSmall + errorSf});
             areas.push_back({o.error0 + 2 * i + 1, n * (-rootVSmall) - errorSf});
         }

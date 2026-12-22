@@ -117,6 +117,7 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
         if (d.readIfPresent("transformType", tt)) c.transform = tt == "none" ? "unknown" : tt;
     }
     if (d.readIfPresent("separationVector", c.separation)) c.hasSeparation = true;
+    if (d.readIfPresent("separation", c.separation)) c.hasSeparation = true;  // OpenFOAM 13
     d.readIfPresent("rotationAxis", c.rotationAxis);
     d.readIfPresent("rotationCentre", c.rotationCentre);
     if (d.readIfPresent("rotationAngle", c.rotationAngle)) c.hasRotationAngle = true;
@@ -300,8 +301,8 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
     // nonConformalCyclic and nonConformalError patches hold no faces in the
     // stored mesh; OpenFOAM cuts the original patches against each other
     // when it stitches the mesh. VelaCFD does the same (vela/mesh/ncc, as
-    // the geometry is computed) for untransformed couples on static meshes,
-    // and on moving meshes in the solvers that allow it (stitched again at
+    // the geometry is computed) on static meshes, with or without a
+    // transform (rotational or translational), and on moving meshes in the solvers that allow it (stitched again at
     // every move); elsewhere it couples the original patches as a
     // cyclicAMI pair instead: an approximation of OpenFOAM 13's
     // conservative face intersection.
@@ -313,8 +314,6 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
         if (t != "nonConformalCyclic" || d.get<label>("nFaces") != 0) continue;
         const std::string orig = d.get<std::string>("originalPatch");
         const std::string nbr = d.get<std::string>("neighbourPatch");
-        const std::string tt = d.getOrDefault<std::string>("transformType", "none");
-        if (tt != "none") stitchable = false;
         for (const auto& [n2, d2] : entries)
             if (n2 == nbr && d2.found("originalPatch")) nonConformal[orig] = {d2.get<std::string>("originalPatch"), &d};
     }
@@ -326,8 +325,7 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
     if (!nonConformal.empty() && !stitchable)
         notices().approximated((fs::path(dir) / "boundary").string(), "nonConformalCyclic",
                                "OpenFOAM 13 non-conformal couples on moving meshes (other than in "
-                               "incompressibleFluid / pimpleFoam), with transforms or across "
-                               "processors run as cyclicAMI pairs of their original patches (AMI weights, not "
+                               "incompressibleFluid / pimpleFoam) or across processors run as cyclicAMI pairs of their original patches (AMI weights, not "
                                "OpenFOAM 13's stitched faces): results differ from OpenFOAM 13");
     if (stitchable) nonConformal.clear();
     for (auto& [name, d] : entries) {
