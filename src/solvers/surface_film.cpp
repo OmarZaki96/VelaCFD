@@ -1867,13 +1867,15 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
         im.kOff.push_back(static_cast<label>(im.cFace.size()));
         im.jOff.push_back(nJ);
         im.primP.push_back(pp);
-        for (label k = 0; k < cp.size; ++k) im.cFace.push_back(cp.start + k);
+        // cFace: FvMesh face numbers (processor faces come after the
+        // boundary patches there, so PolyMesh starts differ in parallel).
+        const Patch& cpf = im.ctx->patches()[static_cast<std::size_t>(ci)];
+        for (label k = 0; k < cpf.size; ++k) im.cFace.push_back(cpf.start + k);
 
         // Nearest primary face to each coupled film face (coincident faces:
         // matched on rounded centres, any remaining one by search).
         // Decomposed runs: the primary faces of every processor are
         // candidates; the partner of a film face is (processor, patch face).
-        const Patch& cpf = im.ctx->patches()[static_cast<std::size_t>(ci)];
         std::vector<Vec3> primC(static_cast<std::size_t>(prim.size));
         for (label j = 0; j < prim.size; ++j)
             primC[static_cast<std::size_t>(j)] = Cp[static_cast<std::size_t>(prim.start + j)];
@@ -1980,11 +1982,12 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
         // FvMesh geometry: boundary faces shifted by the ghosts (coupled faces).
         const auto& Sf = im.rmesh->hostGeometry().faceAreas;
         const label sh = im.rmesh->nGhosts();
-        for (const label f : im.cFace) {
+        for (const label ff : im.cFace) {
+            const label f = ff - sh;  // cFace: FvMesh numbering
             const label c = rpm.owner[static_cast<std::size_t>(f)];
             const Vec3 an = areaNormal(rpm, f);
             n[static_cast<std::size_t>(c)] = an / mag(an);
-            a[static_cast<std::size_t>(c)] = mag(Sf[static_cast<std::size_t>(f + sh)]);
+            a[static_cast<std::size_t>(c)] = mag(Sf[static_cast<std::size_t>(ff)]);
         }
         // The passive patch of each coupled patch: the patch of the face
         // opposite its first face in its cell (no shared point, same size).
