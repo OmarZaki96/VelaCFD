@@ -842,6 +842,13 @@ script = "tests/solvers/field_average2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "forces2412"
+title = "OpenFOAM v2412 forces and forceCoeffs (coordinate systems, file layout, write times, coefficient selection) against stored v2412 output"
+shard = "heat-a"
+script = "tests/solvers/forces2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "les2412"
 title = "OpenFOAM v2412 wall distance on non-wall patches, DeltaOmegaTilde/SLADelta, useSigma and IDDES fe (v2412 banner) against stored v2412 results"
 shard = "heat-a"

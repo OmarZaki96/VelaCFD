@@ -79,6 +79,18 @@ private:
     bool mixture_ = false;  // interFoam: p in Pa, rho*nuEff of the mixture
     Array<scalar> muEffB_;
     Vec3 CofR_{};
+    // OpenFOAM v2412 forces/forceCoeffs (rewritten after v1912): a
+    // coordinate system (axes_ its columns e1 e2 e3, origin CofR_) in
+    // which the sums are written, files written at write times, the
+    // coefficient selection (sorted names), no bins.
+    bool v2412_ = false;
+    Vec3 axes_[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    bool coeffActive_[12] = {};
+    Vec3 local(const Vec3& v) const;
+    void readCoordinateSystem2412(const io::Dictionary& dict);
+    void logForces2412();
+    void writeForces2412();
+    void coefficients2412(Vec3 out[12]) const;
     scalar magUInf_ = 1, lRef_ = 1, Aref_ = 1;
     Vec3 dragDir_{}, liftDir_{}, sideDir_{};
     Array<label> faces_;
