@@ -44,6 +44,15 @@ public:
         return v * (1.0 - 0.0) + 0.0;
     }
 
+    // OpenFOAM 13's randomGenerator::scalar01: one output over 2^31.
+    VELA_HD double sample01Of13() { return static_cast<double>(next31()) / 2147483648.0; }
+    // The generator's state (to run a Random13 stream on the device).
+    VELA_HD std::uint64_t state() const { return state_; }
+    VELA_HD void setState(std::uint64_t s) {
+        state_ = s & kMask;
+        hasGauss_ = false;
+    }
+
     // Random::GaussNormal<scalar>(): Marsaglia's polar method, the second
     // value of each pair cached for the next call.
     VELA_HD double GaussNormal() {

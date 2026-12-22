@@ -345,6 +345,7 @@ public:
     // Several patches: their faces numbered on in the order given (the
     // per-face lists and FilmHit::patchFace use that numbering).
     void attachFilm(const std::vector<std::string>& patchNames);
+    bool filmAttached() const { return film_.patch >= 0; }
     void setFilmState(const std::vector<scalar>& delta, const std::vector<Vec3>& Uw);
     struct FilmHit {
         label patchFace;
@@ -981,6 +982,7 @@ private:
         double deltaWet = 0, Adry = 0, Awet = 0, Cf = 0;
         int parcelsPerSplash = 2;
         label splashParcelType = -1, ejectedParcelType = -1;
+        bool of13 = false;  // OpenFOAM 13 cloudFilmTransfer
     } film_;
     std::vector<FilmEject> filmEject_;
     Array<scalar> filmDelta_;

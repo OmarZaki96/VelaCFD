@@ -1,1 +1,0 @@
-- `vela autoPatch` now handles meshes with cyclic and cyclicAMI patches (their faces move to the auto patches, as in OpenFOAM).

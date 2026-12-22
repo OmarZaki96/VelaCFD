@@ -283,7 +283,9 @@ private:
     mutable Array<scalar> halo_;  // [maxHaloComponents * nHalo]
     Array<label> interiorRows_, haloRows_;
     std::shared_ptr<const HaloExchange> haloExchange_;
-    mutable std::unique_ptr<Coloring> coloring_;
+    // Shared by addressings of the same rows (a moving mesh builds its
+    // addressing again each move, usually with the same rows).
+    mutable std::shared_ptr<const Coloring> coloring_;
     mutable std::unique_ptr<BlockSchedule> blockSchedule_;
     std::uint64_t id_ = nextId();
     static std::uint64_t nextId();
