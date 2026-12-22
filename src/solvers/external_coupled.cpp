@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -68,8 +69,6 @@ ExternalCoupled::ExternalCoupled(const io::Case& c, const std::string& name, con
                                  const std::vector<RegionAccess>& regions, std::ostream& log, int precision,
                                  bool timeControlled)
     : log_(log), name_(name), precision_(precision), regions_(regions) {
-    if (parallel::nRanks() > 1)
-        io::refuse("externalCoupled", "function object " + name + ": decomposed runs are not supported yet");
     commsDir_ = dict.get<std::string>("commsDir");
     for (const char* var : {"${FOAM_CASE}", "$FOAM_CASE", "<case>"}) {
         const std::size_t i = commsDir_.find(var);
@@ -179,13 +178,37 @@ ExternalCoupled::~ExternalCoupled() = default;
 
 std::string ExternalCoupled::lockFile() const { return commsDir_ + "/OpenFOAM.lock"; }
 
+// Decomposed runs (v1912): the master handles the lock and data files; the
+// values of each patch are those of processor 0, 1, ... in turn (the patch
+// geometry's points merged across processors).
 void ExternalCoupled::removeLock() {
     if (logOn_) log_ << "externalCoupled: removing lock file\n";
+    if (!parallel::master()) return;
     std::error_code ec;
     fsys::remove(lockFile(), ec);
 }
 
 void ExternalCoupled::waitForLock() {
+    if (parallel::nRanks() > 1) {
+        // The master waits; the others learn its outcome.
+        std::string outcome;
+        if (parallel::master()) {
+            try {
+                waitForLockHere();
+                outcome = std::to_string(static_cast<int>(stop_));
+            } catch (const std::exception& e) {
+                outcome = std::string("!") + e.what();
+            }
+        }
+        parallel::broadcast(outcome);
+        if (!outcome.empty() && outcome[0] == '!') throw std::runtime_error(outcome.substr(1));
+        stop_ = static_cast<Stop>(std::stoi(outcome));
+        return;
+    }
+    waitForLockHere();
+}
+
+void ExternalCoupled::waitForLockHere() {
     if (logOn_) log_ << "externalCoupled: waiting for lock file to appear \"" << lockFile() << "\"\n";
     // Poll often; report the waited time in whole waitIntervals as OpenFOAM.
     const auto t0 = std::chrono::steady_clock::now();
@@ -224,6 +247,7 @@ void ExternalCoupled::waitForLock() {
 
 void ExternalCoupled::removeFiles(const char* ext, const char* who) {
     log_ << "externalCoupled: removing data files written by " << who << "\n";
+    if (!parallel::master()) return;
     for (const auto& g : groups_) {
         const auto& fields = std::string(ext) == ".out" ? g->writeFields : g->readFields;
         for (const std::string& f : fields) {
@@ -243,11 +267,10 @@ void ExternalCoupled::writeData() {
         for (const std::string& fn : g->writeFields) {
             const std::string file = g->dir + "/" + fn + ".out";
             log_ << "externalCoupled: writing data to \"" << file << "\"\n";
-            fsys::create_directories(g->dir);
-            std::ofstream out(file);
-            if (!out) throw std::runtime_error("externalCoupled: cannot write " + file);
+            std::ostringstream all;
             bool headerDone = false;
             for (const auto& [ri, pi] : g->patches) {
+                std::ostringstream out;
                 const RegionAccess& r = regions_[static_cast<std::size_t>(ri)];
                 fv::VolField<scalar>& f = *r.field(r.owner, fn);
                 const fv::PatchField<scalar>& pf = f.patchField(pi);
@@ -260,7 +283,30 @@ void ExternalCoupled::writeData() {
                     headerDone = true;
                 }
                 const label n = pf.size();
-                if (n == 0) continue;
+                // The patch's rows: this processor's, then gathered in
+                // processor order (the header line comes first).
+                const auto flush = [&] {
+                    const std::string mine = out.str();
+                    if (parallel::nRanks() > 1) {
+                        // The header was written on every processor: keep
+                        // the master's only.
+                        std::string data = mine;
+                        std::string header;
+                        if (!data.empty() && data[0] == '#') {
+                            const std::size_t e = data.find('\n');
+                            header = data.substr(0, e + 1);
+                            data = data.substr(e + 1);
+                        }
+                        const std::vector<unsigned char> b = parallel::allGathervBytes(data.data(), data.size());
+                        all << header << std::string(b.begin(), b.end());
+                    } else {
+                        all << mine;
+                    }
+                };
+                if (n == 0 && parallel::nRanks() == 1) {
+                    flush();
+                    continue;
+                }
                 const std::vector<scalar> ci = f.internal().toHost();
                 std::vector<scalar> b(static_cast<std::size_t>(n)), dc(static_cast<std::size_t>(n)),
                     magSf(static_cast<std::size_t>(n));
@@ -285,6 +331,7 @@ void ExternalCoupled::writeData() {
                         out << fmtNum(magSf[k], precision_) << ' ' << fmtNum(ep->fluidOutput() ? Tf : Tw, precision_)
                             << ' ' << fmtNum(q[k], precision_) << ' ' << fmtNum(htc, precision_) << '\n';
                     }
+                    flush();
                     continue;
                 }
                 // snGrad: OpenFOAM's for the condition (mixed from its
@@ -307,6 +354,13 @@ void ExternalCoupled::writeData() {
                             << fmtNum(vf[k], precision_);
                     out << '\n';
                 }
+                flush();
+            }
+            if (parallel::master()) {
+                fsys::create_directories(g->dir);
+                std::ofstream o(file);
+                if (!o) throw std::runtime_error("externalCoupled: cannot write " + file);
+                o << all.str();
             }
         }
     }
@@ -340,7 +394,19 @@ void ExternalCoupled::readData() {
                 fv::VolField<scalar>& f = *r.field(r.owner, fn);
                 fv::MixedPatchField<scalar>& pf = coupledPatch(f, pi, "region " + r.name + ", field " + fn);
                 const label n = pf.size();
-                if (next + static_cast<std::size_t>(n) > rows.size())
+                // Decomposed: the patch's rows of all processors in turn,
+                // this processor's slice from its offset.
+                std::size_t mine = 0, total = static_cast<std::size_t>(n);
+                if (parallel::nRanks() > 1) {
+                    const std::vector<long long> sizes = parallel::allGather(static_cast<long long>(n));
+                    total = 0;
+                    for (int q = 0; q < static_cast<int>(sizes.size()); ++q) {
+                        if (q < parallel::myRank())
+                            mine += static_cast<std::size_t>(sizes[static_cast<std::size_t>(q)]);
+                        total += static_cast<std::size_t>(sizes[static_cast<std::size_t>(q)]);
+                    }
+                }
+                if (next + total > rows.size())
                     throw std::runtime_error("externalCoupled: " + file + " has " + std::to_string(rows.size()) +
                                              " values, fewer than the patches' faces");
                 const fv::ExternalCoupledMixedPatchField* ep = externalPatch(pf);
@@ -349,10 +415,10 @@ void ExternalCoupled::readData() {
                 const std::size_t cols = temperature ? 3 : mixed ? 5 : 3, c0 = temperature ? 0 : mixed ? 2 : 0;
                 std::vector<scalar> rv(static_cast<std::size_t>(n)), rg(rv.size()), vf(rv.size());
                 for (std::size_t k = 0; k < rv.size(); ++k) {
-                    const std::vector<double>& row = rows[next + k];
+                    const std::vector<double>& row = rows[next + mine + k];
                     if (row.size() < cols)
-                        throw std::runtime_error("externalCoupled: " + file + ": row " + std::to_string(next + k + 1) +
-                                                 " of " + r.name + " patch " +
+                        throw std::runtime_error("externalCoupled: " + file + ": row " +
+                                                 std::to_string(next + mine + k + 1) + " of " + r.name + " patch " +
                                                  r.ctx->patches()[static_cast<std::size_t>(pi)].name + " has " +
                                                  std::to_string(row.size()) + " values, expected " +
                                                  std::to_string(cols) + " for a " + pf.type() + " condition");
@@ -360,7 +426,7 @@ void ExternalCoupled::readData() {
                     rg[k] = static_cast<scalar>(row[c0 + 1]);
                     vf[k] = static_cast<scalar>(row[c0 + 2]);
                 }
-                next += static_cast<std::size_t>(n);
+                next += total;
                 pf.refValue().assign(rv);
                 if (mixed) {
                     pf.refGrad().assign(rg);
@@ -382,14 +448,16 @@ void ExternalCoupled::readData() {
 // local points (numbered in order of first appearance in the faces) and the
 // faces in those local numbers.
 void ExternalCoupled::writeGeometry() {
+    const bool par = parallel::nRanks() > 1;
     for (const auto& g : groups_) {
         const std::string pFile = g->dir + "/patchPoints", fFile = g->dir + "/patchFaces";
-        // v1912 writes the geometry only when neither file exists.
-        if (fsys::exists(pFile) || fsys::exists(fFile)) continue;
-        fsys::create_directories(g->dir);
+        // v1912 writes the geometry only when neither file exists (the
+        // master looks).
+        std::string exists = fsys::exists(pFile) || fsys::exists(fFile) ? "1" : "0";
+        if (par) parallel::broadcast(exists);
+        if (exists == "1") continue;
         log_ << "externalCoupled: writing geometry to \"" << g->dir << "\"\n";
-        std::ofstream po(pFile), fo(fFile);
-        if (!po || !fo) throw std::runtime_error("externalCoupled: cannot write " + g->dir + "/patch*");
+        std::ostringstream po, fo;
         po << "// Group: " << fsys::path(g->dir).filename().string() << "\n";
         fo << "// Group: " << fsys::path(g->dir).filename().string() << "\n";
         int meshRegion = -1;
@@ -405,32 +473,79 @@ void ExternalCoupled::writeGeometry() {
             for (const Patch& p : mesh.patches)
                 if (p.name == pname) pp = &p;
             if (!pp) throw std::runtime_error("externalCoupled: patch " + pname + " not in " + r.polyMeshDir);
+            // The patch's local points (in order of first appearance in its
+            // faces) and its faces in them.
             std::unordered_map<label, label> local;
             std::vector<label> order;
-            std::ostringstream faces;
+            std::vector<label> faceData;  // per face: size, then local points
             for (label f = pp->start; f < pp->start + pp->size; ++f) {
                 const label* v = mesh.face(f);
                 const label nv = mesh.faceSize(f);
-                faces << nv << '(';
+                faceData.push_back(nv);
                 for (label j = 0; j < nv; ++j) {
                     auto [it, added] = local.emplace(v[j], static_cast<label>(order.size()));
                     if (added) order.push_back(v[j]);
-                    faces << (j ? " " : "") << it->second;
+                    faceData.push_back(it->second);
                 }
-                faces << ")\n";
             }
-            log_ << "externalCoupled: mesh " << r.name << ", patch " << pname << ": writing " << order.size()
+            std::vector<Vec3> pts;
+            for (label p : order) pts.push_back(mesh.points[static_cast<std::size_t>(p)]);
+            std::vector<Vec3> allPts = pts;
+            std::vector<label> allFaces = faceData;
+            std::vector<int> ptCounts{static_cast<int>(pts.size())}, faceCounts{static_cast<int>(faceData.size())};
+            if (par) {
+                // globalMeshData::mergePoints: a point shared between
+                // processors belongs to the lowest processor holding it on
+                // the patch; the points numbered processor by processor,
+                // each processor's own in its local order.
+                allPts = parallel::allGathervOf(pts, &ptCounts);
+                allFaces = parallel::allGathervOf(faceData, &faceCounts);
+            }
+            std::vector<Vec3> merged;
+            std::vector<label> globalOf(allPts.size());
+            {
+                std::map<std::array<scalar, 3>, label> seen;
+                for (std::size_t i = 0; i < allPts.size(); ++i) {
+                    const std::array<scalar, 3> key{allPts[i].x, allPts[i].y, allPts[i].z};
+                    auto [it, added] = seen.emplace(key, static_cast<label>(merged.size()));
+                    if (added) merged.push_back(allPts[i]);
+                    globalOf[i] = it->second;
+                }
+            }
+            std::ostringstream faces;
+            label nFaces = 0;
+            {
+                std::size_t at = 0, ptBase = 0;
+                for (std::size_t q = 0; q < faceCounts.size(); ++q) {
+                    const std::size_t endAt = at + static_cast<std::size_t>(faceCounts[q]);
+                    while (at < endAt) {
+                        const label nv = allFaces[at++];
+                        faces << nv << '(';
+                        for (label j = 0; j < nv; ++j)
+                            faces << (j ? " " : "") << globalOf[ptBase + static_cast<std::size_t>(allFaces[at++])];
+                        faces << ")\n";
+                        ++nFaces;
+                    }
+                    ptBase += static_cast<std::size_t>(ptCounts[q]);
+                }
+            }
+            log_ << "externalCoupled: mesh " << r.name << ", patch " << pname << ": writing " << merged.size()
                  << " points to \"" << pFile << "\"\n";
-            log_ << "externalCoupled: mesh " << r.name << ", patch " << pname << ": writing " << pp->size
+            log_ << "externalCoupled: mesh " << r.name << ", patch " << pname << ": writing " << nFaces
                  << " faces to \"" << fFile << "\"\n";
-            po << "// Patch: " << r.name << ' ' << pname << "\n" << order.size() << "\n(\n";
-            for (label p : order) {
-                const Vec3& x = mesh.points[static_cast<std::size_t>(p)];
+            po << "// Patch: " << r.name << ' ' << pname << "\n" << merged.size() << "\n(\n";
+            for (const Vec3& x : merged)
                 po << '(' << fmtNum(x.x, precision_) << ' ' << fmtNum(x.y, precision_) << ' ' << fmtNum(x.z, precision_)
                    << ")\n";
-            }
             po << ")\n\n";
-            fo << "// Patch: " << r.name << ' ' << pname << "\n" << pp->size << "\n(\n" << faces.str() << ")\n\n";
+            fo << "// Patch: " << r.name << ' ' << pname << "\n" << nFaces << "\n(\n" << faces.str() << ")\n\n";
+        }
+        if (parallel::master()) {
+            fsys::create_directories(g->dir);
+            std::ofstream pof(pFile), fof(fFile);
+            if (!pof || !fof) throw std::runtime_error("externalCoupled: cannot write " + g->dir + "/patch*");
+            pof << po.str();
+            fof << fo.str();
         }
     }
 }
@@ -467,7 +582,7 @@ void ExternalCoupled::performCoupling(label timeIndex) {
 void ExternalCoupled::end() {
     removeFiles(".out", "master");
     removeFiles(".in", "slave");
-    std::ofstream(lockFile()) << "status=done\n";
+    if (parallel::master()) std::ofstream(lockFile()) << "status=done\n";
     if (logOn_) log_ << "externalCoupled: lock file status=done\n";
 }
 

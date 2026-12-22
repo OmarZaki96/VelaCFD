@@ -79,6 +79,9 @@ public:
         // values on the primary patch faces (patch order).
         std::string mappedRegion;
         std::function<std::vector<double>()> wallT;
+        // The turbulent thermal diffusivity (mappedConvectiveHeatTransfer's
+        // convectiveHeatTransfer condition: alphaEff = alpha + alphat).
+        std::function<const fv::volScalarField*()> alphat;
     };
 
     // The film of constant/surfaceFilmProperties, or null when the file is
@@ -104,7 +107,11 @@ public:
     // at a face of it (kinematicSingleLayer::addSources: mass, tangential
     // momentum, impingement pressure, energy; taken at the film's next
     // step), and the film thickness on the patch faces (patch order).
+    // primaryPatch: the first of the sample patches (the film's coupled
+    // patches in order); the per-face values below run over all of them,
+    // concatenated in primaryPatches order.
     label primaryPatch() const;
+    const std::vector<label>& primaryPatches() const;
 
     // The film region for function objects with `region <name>`: its
     // name, mesh, context, schemes and the film fields by name (Uf, deltaf,

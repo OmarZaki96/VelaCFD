@@ -2640,15 +2640,22 @@ MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const 
     }
     // Patches sampling another region have no sample cells (see
     // resolveMappedPatches).
-    if (p.mapping.sampleCells.empty() && this->size_ > 0 && !p.mapping.sampleRegion.empty()) {
-        io::refuse("mappedSampleRegion", "patch " + pn + ": the mapped condition sampling another region (" +
-                                             p.mapping.sampleRegion + ") is not supported");
+    // (They take another region's values from the registry when its
+    // owner provides them: a surface film; refused at the first update
+    // otherwise.)
+    const bool otherRegion = p.mapping.sampleCells.empty() && this->size_ > 0 && !p.mapping.sampleRegion.empty();
+    if (otherRegion) {
+        if (p.mapping.sampleMode != "nearestPatchFace")
+            io::refuse("mappedSampleRegion", "patch " + pn + ": the mapped condition sampling another region (" +
+                                                 p.mapping.sampleRegion + ") in sampleMode " + p.mapping.sampleMode +
+                                                 " is not supported (nearestPatchFace is)");
+        sampleRegion_ = p.mapping.sampleRegion;
     }
-    if (static_cast<label>(p.mapping.sampleCells.size()) != this->size_) {
+    if (!otherRegion && static_cast<label>(p.mapping.sampleCells.size()) != this->size_) {
         throw std::runtime_error("patch " + pn + ": the mapped condition needs a mappedPatch or mappedWall patch");
     }
     const std::string scheme = word(d, "interpolationScheme", "cell");
-    if (scheme != "cell") {
+    if (scheme != "cell" && !otherRegion) {
         io::refuse("mappedInterpolationScheme",
                    "patch " + pn + ": mapped interpolationScheme " + scheme + " is not supported yet (cell is)");
     }
@@ -2668,6 +2675,11 @@ MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const 
         if (!a.empty()) average_ = a[0];
     } else if (setAverage_) {
         throw std::runtime_error("patch " + pn + ": mapped with setAverage needs average");
+    }
+    if (otherRegion) {
+        if (sourceField_.empty()) sourceField_ = spec.fieldName;
+        area_ = patchArea(ctx, patchi);
+        return;
     }
     sampleCells_.assign(p.mapping.sampleCells);
     samplesFaces_ = p.mapping.samplesFaces;
@@ -2734,12 +2746,22 @@ template <class T>
 void MappedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     const label n = this->size_;
     if (!args.internal) return;
-    // nearestPatchFace samples the boundary values of the sample patch.
-    if (samplesFaces_ && !args.boundary) return;
-    const T* source = sampledField(args, !samplesFaces_);
     T* rv = this->refValue().data();
-    if (n > 0) gatherKernel(n, sampleCells_.data(), source, rv);
-    exchangeRemote(source, rv);  // before any early return: other ranks may wait on it
+    if (!sampleRegion_.empty()) {
+        // Another region's values on this patch's faces.
+        const void* v = this->ctx_.registry().regionPatchValues(this->patchi_, sampleRegion_, sourceField_);
+        if (!v)
+            io::refuse("mappedSampleRegion", "patch " + this->ctx_.patches()[this->patchi_].name +
+                                                 ": the mapped condition sampling another region (" + sampleRegion_ +
+                                                 ", field " + sourceField_ + ") is not supported");
+        mem::copyBackendToBackend(rv, v, static_cast<std::size_t>(n) * sizeof(T));
+    } else {
+        // nearestPatchFace samples the boundary values of the sample patch.
+        if (samplesFaces_ && !args.boundary) return;
+        const T* source = sampledField(args, !samplesFaces_);
+        if (n > 0) gatherKernel(n, sampleCells_.data(), source, rv);
+        exchangeRemote(source, rv);  // before any early return: other ranks may wait on it
+    }
     if (!fluxName_.empty()) {
         mapFlux();
         return;

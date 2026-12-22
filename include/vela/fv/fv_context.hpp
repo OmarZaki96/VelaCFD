@@ -253,6 +253,18 @@ public:
     // (mappedFlowRate's nbrPhi): one value per face of `patchi`, host
     // values. Set by the solver that owns the coupled region.
     using MappedFluxFn = std::function<std::vector<double>(label patchi, const std::string& nbrPhi)>;
+    // A field of another region on the faces it couples to this region's
+    // patch `patchi` (a surface film: the film's Tsf/Usf sampled by a
+    // primary `mapped` condition, nearestPatchFace): device values, one per
+    // face of the patch (scalar or Vec3 by the field), or null when the
+    // owner of that region does not provide them. Set by the solver that
+    // owns the region.
+    using RegionPatchValuesFn =
+        std::function<const void*(label patchi, const std::string& region, const std::string& field)>;
+    void setRegionPatchValues(RegionPatchValuesFn f) { regionPatchValues_ = std::move(f); }
+    const void* regionPatchValues(label patchi, const std::string& region, const std::string& field) const {
+        return regionPatchValues_ ? regionPatchValues_(patchi, region, field) : nullptr;
+    }
     void setMappedFlux(MappedFluxFn f) { mappedFlux_ = std::move(f); }
     const MappedFluxFn& mappedFlux() const { return mappedFlux_; }
     // The surface film over a pyrolysis region on a gas patch
@@ -312,6 +324,7 @@ public:
 private:
     std::set<std::string> cachedNames_;
     std::map<std::string, CachedGrad> gradCache_;
+    RegionPatchValuesFn regionPatchValues_;
     MappedFluxFn mappedFlux_;
     FilmPatchFn filmPatchData_;
     std::map<std::string, std::shared_ptr<RegistryObject>> objects_;
