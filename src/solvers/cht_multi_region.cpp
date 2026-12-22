@@ -40,6 +40,7 @@
 #include "vela/solvers/buoyant.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/external_coupled.hpp"
+#include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/solvers/isothermal_film.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
@@ -1422,17 +1423,21 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             rs && io::foundationDialect())
             rs->readIfPresent(r.name, module);
         const bool multicomponent = module == "multicomponentFluid";
-        // The clouds fvModel: Lagrangian clouds in a region are not
-        // supported yet (the translation leaves them to the solver).
+        // The clouds fvModel (the translation leaves it to the solver): the
+        // region's cloud, in foamMultiRun cases with film regions.
+        bool clouds = false;
         if (io::foundationDialect()) {
             const std::string fm = caseDir + "/constant/" + r.name + "/fvModels";
             if (io::fileExists(fm)) {
                 const io::Dictionary d = io::readDictionary(fm, case_->parseOptions());
                 for (const io::Entry* e : d.entries())
-                    if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "clouds")
-                        io::refuse("fvModels", "region " + r.name + ": " + fm +
-                                                   ": the clouds fvModel in a region of a multi-region case is not "
-                                                   "supported yet");
+                    if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "clouds") {
+                        if (clouds || filmRegionNames_.empty() || !multicomponent)
+                            io::refuse("fvModels", "region " + r.name + ": " + fm +
+                                                       ": the clouds fvModel is supported once in a multicomponentFluid "
+                                                       "region of a foamMultiRun case with film regions");
+                        clouds = true;
+                    }
             }
         }
         if (multicomponent && !transient_)
@@ -1440,6 +1445,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         if (transient_) {
             r.pimple = std::make_unique<BuoyantPimpleSolver>(caseDir, log_, r.name);
             r.fluid = r.pimple.get();
+            if (clouds) r.pimple->setUpFoundationCloud();
         } else {
             r.simple = std::make_unique<BuoyantSimpleSolver>(caseDir, log_, r.name);
             r.fluid = r.simple.get();
@@ -1967,6 +1973,10 @@ struct ChtMultiRegionSolver::FilmSurfaceLink {
     Array<label> toFluid;  // per film surface face: the fluid face
     Array<label> toFilm;   // per fluid patch face: the film surface face
     scalar Cs = 0;
+    // OpenFOAM 13 filmCloudTransfer: the fluid region's cloud puts its
+    // parcels on this film (host copies of the face maps).
+    bool cloud = false;
+    std::vector<label> toFluidH, toFilmH;
 };
 
 namespace {
@@ -2062,9 +2072,97 @@ void ChtMultiRegionSolver::setUpFilmSurfaces() {
                     pf.touch();
                 });
             }
+            // filmCloudTransfer: the film patch of the fluid's cloud.
+            if (r.film13->cloudTransfer() && r.film13->surfacePatch() == link->filmPatch) {
+                lagrangian::KinematicCloud* c = s->pimple->foundationCloud();
+                if (c && c->surfaceFilmModel()) {
+                    if (c->filmAttached())
+                        io::refuse("filmCloudTransfer", where + ": a cloud next to more than one film patch");
+                    c->attachFilm({q.name});
+                    link->cloud = true;
+                    link->toFluidH = link->toFluid.toHost();
+                    link->toFilmH = link->toFilm.toHost();
+                }
+            }
             filmLinks_.push_back(std::move(link));
         }
     }
+    for (auto& rp : regions_)
+        if (rp->pimple)
+            if (lagrangian::KinematicCloud* c = rp->pimple->foundationCloud())
+                if (c->surfaceFilmModel() && !c->filmAttached())
+                    io::refuse("filmCloudTransfer", "region " + rp->name +
+                                                        ": the cloud's cloudFilmTransfer has no film region with a "
+                                                        "filmCloudTransfer fvModel next to it");
+}
+
+// clouds::correct of the fluid region of a film link with a cloud:
+// CloudFilmTransfer::cacheFilmFields (the film thickness and the carrier
+// velocity on the film patch), the cloud's evolve, then the parcels it put
+// on the film as the film's sources (filmCloudTransfer).
+void ChtMultiRegionSolver::evolveRegionCloud(Region& r) {
+    lagrangian::KinematicCloud* c = r.pimple ? r.pimple->foundationCloud() : nullptr;
+    if (!c) return;
+    FilmSurfaceLink* L = nullptr;
+    for (auto& l : filmLinks_)
+        if (l->cloud && l->fluid == &r) L = l.get();
+    const Patch* fp = nullptr;
+    if (L) {
+        Region& f = *L->film;
+        fp = &r.ctx->patches()[static_cast<std::size_t>(L->fluidPatch)];
+        const std::vector<label>& fOwner = f.film13->polyMeshRef().owner;
+        const std::vector<scalar> dI = f.film13->delta().internal().toHost();
+        std::vector<scalar> delta(static_cast<std::size_t>(fp->size));
+        for (label k = 0; k < fp->size; ++k) {
+            const label sf = L->toFilmH[static_cast<std::size_t>(k)];
+            delta[static_cast<std::size_t>(k)] = dI[static_cast<std::size_t>(fOwner[static_cast<std::size_t>(sf)])];
+        }
+        const std::vector<Vec3> Ub = r.fluid->U().boundary().toHost();
+        std::vector<Vec3> Uw(static_cast<std::size_t>(fp->size));
+        for (label k = 0; k < fp->size; ++k)
+            Uw[static_cast<std::size_t>(k)] = Ub[static_cast<std::size_t>(fp->start + k - r.ctx->nInternalFaces())];
+        c->setFilmState(delta, Uw);
+        if (f.film13->ejecting()) {
+            // cacheFilmFields: the film's ejected parcels of its last
+            // ejection correct, mapped to the cloud's patch faces.
+            const IsothermalFilmSolver::Ejected e = f.film13->ejectedToCloud();
+            const label sStart = f.ctx->patches()[static_cast<std::size_t>(L->filmPatch)].start;
+            std::vector<lagrangian::KinematicCloud::FilmEject> fe(static_cast<std::size_t>(fp->size));
+            for (label k = 0; k < fp->size; ++k) {
+                const auto j = static_cast<std::size_t>(L->toFilmH[static_cast<std::size_t>(k)] - sStart);
+                fe[static_cast<std::size_t>(k)] =
+                    lagrangian::KinematicCloud::FilmEject{e.mass[j], e.d[j], e.rho[j], e.T[j], e.Cp[j], e.U[j]};
+            }
+            c->setFilmEjection(std::move(fe));
+        }
+    }
+    r.pimple->evolveFoundationCloud();
+    if (!L) return;
+    // parcelFromCloud sums per fluid patch face; the film takes them over
+    // the faces' areas (fromNeighbour).
+    std::vector<double> m(static_cast<std::size_t>(fp->size), 0.0), e(m);
+    std::vector<Vec3> u(static_cast<std::size_t>(fp->size), Vec3{});
+    for (const lagrangian::KinematicCloud::FilmHit& h : c->takeFilmHits()) {
+        const auto k = static_cast<std::size_t>(h.patchFace);
+        m[k] += h.mass;
+        e[k] += h.energy;
+        u[k] = u[k] + h.momentum;
+    }
+    Region& f = *L->film;
+    const Patch& sp = f.ctx->patches()[static_cast<std::size_t>(L->filmPatch)];
+    const MeshGeometry& g = r.ctx->mesh().hostGeometry();
+    std::vector<scalar> mA(static_cast<std::size_t>(sp.size)), eA(mA);
+    std::vector<Vec3> uA(static_cast<std::size_t>(sp.size));
+    for (label k = 0; k < sp.size; ++k) {
+        const label ff = L->toFluidH[static_cast<std::size_t>(k)];
+        const auto j = static_cast<std::size_t>(ff - fp->start);
+        const Vec3 a = g.faceAreas[static_cast<std::size_t>(ff)];
+        const scalar magSf = mag(a);
+        mA[static_cast<std::size_t>(k)] = scalar(m[j]) / magSf;
+        eA[static_cast<std::size_t>(k)] = scalar(e[j]) / magSf;
+        uA[static_cast<std::size_t>(k)] = u[j] / magSf;
+    }
+    f.film13->setCloudTransfer(mA, uA, eA);
 }
 
 std::vector<Vec3> ChtMultiRegionSolver::mappingCentres(Region& r, label patchi) const {
@@ -2777,6 +2875,8 @@ void ChtMultiRegionSolver::write() {
         if (r.cs) r.cs->setTimePrecision(time_->control().timePrecision);
         if (r.fluid) {
             r.fluid->writeFieldsRho();
+            r.fluid->writeFoundationCloud(case_->dataDir() + "/" + io::timeName(time_->value(), case_->control()) +
+                                          "/" + r.name);
             continue;
         }
         if (r.euler) {
@@ -3036,6 +3136,11 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
         }
         for (label outer = 0; outer < nOuter; ++outer) {
             const bool finalIter = outer == nOuter - 1;
+            // fvModels.correct(): the clouds evolve once per time step.
+            for (Region* r : order) {
+                if (outer == 0) evolveRegionCloud(*r);
+                if (r->film13) r->film13->correctEjection();
+            }
             for (Region* r : order) {
                 if (r->film13) r->film13->prePredictor();
                 if (r->pimple && outer == 0) r->pimple->solveContinuity();
