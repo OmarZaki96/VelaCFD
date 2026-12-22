@@ -942,6 +942,8 @@ void BuoyantPimpleSolver::step() {
     // flux, and correctDensity (the rhoEqn).
     const bool moving = meshMoving() && !ctx_->overset();
     const bool correctPhi = moving && d.getOrDefault<bool>("correctPhi", true);
+    // OpenFOAM 13 (fluidSolver::readControls) reads correctPhi on static meshes too.
+    if (io::foundationDialect()) d.findEntry("correctPhi");
     if (moving) {
         d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
         if (correctPhi) storeDivRhoU();

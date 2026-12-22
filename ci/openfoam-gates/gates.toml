@@ -367,6 +367,13 @@ script = "tests/multiphase/foundation_compressible_vof_validation.sh"
 estimate = 10
 
 [[gate]]
+name = "foundationPotentialFreeSurface"
+title = "OpenFOAM 13 potential free surface (isothermalFluid, static and moving box) against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/multiphase/foundation_potential_free_surface_validation.sh"
+estimate = 5
+
+[[gate]]
 name = "phaseChange"
 title = "Cavitation (interPhaseChangeFoam) validation against OpenFOAM"
 shard = "multiphase-a"
