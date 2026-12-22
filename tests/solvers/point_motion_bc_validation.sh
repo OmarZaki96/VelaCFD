@@ -20,6 +20,17 @@
 #   tvu         timeVaryingUniformFixedValue (a vector table file)
 #   tvuScalar   timeVaryingUniformFixedValue on pointDisplacementx
 #               (displacementComponentLaplacian, a scalar table file)
+#   uid         uniformInterpolatedDisplacement (a point field written at
+#               0, 0.01 and 0.03, interpolated linearly in time)
+#   slipNearest surfaceSlipDisplacement (projectMode nearest) on the outer
+#               walls, onto an STL of the box with a bulged right side
+#   slipNormal, slipPointNormal  the same on the right side alone
+#               (projectMode fixedNormal and pointNormal)
+#   sixDoF      sixDoFRigidBodyDisplacement (fluid force, g, spring, spin,
+#               plane and axis constraints, Newmark, relaxation)
+#   sixDoFRestart  the same continued from OpenFOAM's 0.01 s (state read
+#               back from the condition)
+#   sixDoFUncoupled  uncoupledSixDoFRigidBodyDisplacement (spring, damper)
 #
 # The fields of the last time are compared: the largest difference below
 # 1e-8 times the largest value of the reference. Must-fail control: a
@@ -195,6 +206,133 @@ setBody "$c" pointDisplacementx 'type timeVaryingUniformFixedValue; file "consta
 echo "( (0 0) (0.004 0.01) (0.012 -0.005) (0.03 0.02) )" > "$c/constant/bodyMotion"
 cases+=("tvuScalar|0.02|constant/bodyMotion|s/0.03 0.02/0.03 0.02002/|U p phi meshPhi cellDisplacementx pointDisplacementx|")
 
+c=$WORK/uid
+makeBase "$c" displacementLaplacian pointDisplacement pointVectorField 0 cellDisplacement
+setBody "$c" pointDisplacement "type uniformInterpolatedDisplacement; field bodyDisp; interpolationScheme linear;
+        value uniform (0 0 0);"
+sed -i 's/startFrom latestTime/startFrom startTime/' "$c/system/controlDict"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "uid: blockMesh failed"; exit 1; }
+# bodyDisp at 0 (zero), 0.01 (the body's fixedValue, a uniform shift) and
+# 0.03 (calculated: a rotation-like field over every point, the body taking
+# its points' values), so the run interpolates 0..0.01 and 0.01..0.03.
+python3 - "$c" <<'PYEOF'
+import re, sys
+c = sys.argv[1]
+txt = open(c + "/constant/polyMesh/points").read()
+pts = re.findall(r"\(([-0-9.e]+) ([-0-9.e]+) ([-0-9.e]+)\)", txt[txt.index("(") + 1:])
+head = "FoamFile { version 2.0; format ascii; class pointVectorField; object bodyDisp; }\ndimensions [0 1 0 0 0 0 0];\n"
+def write(t, internal, body):
+    import os
+    os.makedirs(f"{c}/{t}", exist_ok=True)
+    open(f"{c}/{t}/bodyDisp", "w").write(head + f"internalField {internal};\nboundaryField {{\n"
+        f" walls {{ type fixedValue; value uniform (0 0 0); }}\n body {{ {body} }}\n frontAndBack {{ type empty; }}\n}}\n")
+write("0", "uniform (0 0 0)", "type fixedValue; value uniform (0 0 0);")
+write("0.01", "uniform (0 0 0)", "type fixedValue; value uniform (0.02 0.01 0);")
+vals = " ".join(f"({0.08 * (float(y) - 0.5):.12g} {-0.06 * (float(x) - 0.5):.12g} 0)" for x, y, z in pts)
+write("0.03", f"nonuniform List<vector> {len(pts)}({vals})", "type calculated;")
+PYEOF
+cases+=("uid|0.02|0.01/bodyDisp|s/value uniform (0.02 0.01 0)/value uniform (0.02002 0.01 0)/|U p phi meshPhi cellDisplacement pointDisplacement|")
+
+# surfaceSlipDisplacement: an STL of the box with its right side bulged out
+# (x = 1 + 0.03 sin(pi y)); the body moves by oscillatingDisplacement.
+writeStl() {  # file sides...
+    python3 - "$@" <<'PYEOF'
+import math, sys
+path, sides = sys.argv[1], sys.argv[2:]
+tris = []
+zs = (-0.1, 0.2)
+n = 20
+def strip(f):
+    for i in range(n):
+        a, b = f(i / n), f((i + 1) / n)
+        p = [(a[0], a[1], zs[0]), (b[0], b[1], zs[0]), (b[0], b[1], zs[1]), (a[0], a[1], zs[1])]
+        tris.append((p[0], p[1], p[2])); tris.append((p[0], p[2], p[3]))
+shapes = {"bottom": lambda s: (s, 0.0), "top": lambda s: (s, 1.0), "left": lambda s: (0.0, s),
+          "bulge": lambda s: (1 + 0.03 * math.sin(math.pi * s), s)}
+for side in sides: strip(shapes[side])
+with open(path, "w") as f:
+    f.write("solid s\n")
+    for t in tris:
+        f.write(" facet normal 0 0 0\n  outer loop\n")
+        for q in t: f.write("   vertex %.12g %.12g %.12g\n" % q)
+        f.write("  endloop\n endfacet\n")
+    f.write("endsolid s\n")
+PYEOF
+}
+# The box's right side as its own patch "right", open (p fixed): the
+# slipping wall changes the volume.
+splitRight() {
+    python3 - "$1" <<'PYEOF'
+import sys
+c = sys.argv[1]
+b = open(c + "/system/blockMeshDict").read()
+b = b.replace(" (3 7 23 19) (7 11 27 23) (11 15 31 27)", "")
+b = b.replace(" body {", " right { type wall; faces ((3 7 23 19) (7 11 27 23) (11 15 31 27)); }\n body {")
+open(c + "/system/blockMeshDict", "w").write(b)
+for f, e in (("0/U", "right { type pressureInletOutletVelocity; value uniform (0 0 0); }"),
+             ("0/p", "right { type fixedValue; value uniform 0; }")):
+    t = open(c + "/" + f).read().replace("    body {", "    " + e + "\n    body {", 1)
+    open(c + "/" + f, "w").write(t)
+PYEOF
+}
+for n in slipNearest slipNormal slipPointNormal; do
+    c=$WORK/$n
+    makeBase "$c" displacementLaplacian pointDisplacement pointVectorField 0 cellDisplacement
+    setBody "$c" pointDisplacement "type oscillatingDisplacement; amplitude (0.03 0.02 0); omega 60; value uniform (0 0 0);"
+    mkdir -p "$c/constant/triSurface"
+    # p has a fixed level here, so the reference cell is unread.
+    sed -i 's/ pRefCell 0; pRefValue 0;//' "$c/system/fvSolution"
+done
+c=$WORK/slipNearest
+writeStl "$c/constant/triSurface/box.stl" bottom top left bulge
+# Open walls (p fixed), as the slipping walls change the volume.
+sed -i 's/walls { type noSlip; }/walls { type pressureInletOutletVelocity; value uniform (0 0 0); }/' "$c/0/U"
+sed -i 's/walls { type zeroGradient; }/walls { type fixedValue; value uniform 0; }/' "$c/0/p"
+sed -i 's/walls { type fixedValue; value uniform (0 0 0); }/walls { type surfaceSlipDisplacement; geometry { box.stl { type triSurfaceMesh; } }\n        projectMode nearest; projectDirection (0 0 0); }/' "$c/0/pointDisplacement"
+cases+=("slipNearest|0.02|0/pointDisplacement|s/omega 60/omega 60.05/|U p phi meshPhi cellDisplacement pointDisplacement|")
+for n in slipNormal slipPointNormal; do
+    c=$WORK/$n
+    splitRight "$c"
+    writeStl "$c/constant/triSurface/bulge.stl" bulge
+    mode=fixedNormal
+    [ $n = slipPointNormal ] && mode=pointNormal
+    sed -i "s/    body {/    right { type surfaceSlipDisplacement; geometry { bulge.stl { type triSurfaceMesh; } }\n        projectMode $mode; projectDirection (1 0 0); }\n    body {/" "$c/0/pointDisplacement"
+    cases+=("$n|0.02|0/pointDisplacement|s/omega 60/omega 60.05/|U p phi meshPhi cellDisplacement pointDisplacement|")
+done
+
+# sixDoFRigidBodyDisplacement: the body (mass 0.5, g in the condition,
+# a spring, an initial spin, kept in the plane) moved by the fluid force on
+# it; uncoupledSixDoFRigidBodyDisplacement: no fluid force and no gravity
+# (v1912 looks g up where no solver registers it), an initial velocity and
+# spin with a spring and a damper.
+body='centreOfMass (0.5 0.5 0.05); momentOfInertia (0.01 0.01 0.01); mass 0.5;
+        accelerationRelaxation 0.8; solver { type Newmark; }
+        constraints { plane { sixDoFRigidBodyMotionConstraint plane; normal (0 0 1); }
+                      axis { sixDoFRigidBodyMotionConstraint axis; axis (0 0 1); } }'
+spring='spring { sixDoFRigidBodyMotionRestraint linearSpring; anchor (0.5 0.9 0.05); refAttachmentPt (0.5 0.6 0.05);
+            stiffness 50; damping 0.5; restLength 0.25; }'
+c=$WORK/sixDoF
+makeBase "$c" displacementLaplacian pointDisplacement pointVectorField 0 cellDisplacement
+setBody "$c" pointDisplacement "type sixDoFRigidBodyDisplacement; $body rho rhoInf; rhoInf 1; g (0 -9.81 0);
+        angularMomentum (0 0 0.002); restraints { $spring } value uniform (0 0 0);"
+echo 'libs ("libsixDoFRigidBodyMotion.so");' >> "$c/system/controlDict"
+cases+=("sixDoF|0.02|0/pointDisplacement|s/stiffness 50;/stiffness 50.5;/|U p phi meshPhi cellDisplacement pointDisplacement|")
+c=$WORK/sixDoFRestart
+makeBase "$c" displacementLaplacian pointDisplacement pointVectorField 0 cellDisplacement
+setBody "$c" pointDisplacement "type sixDoFRigidBodyDisplacement; $body rho rhoInf; rhoInf 1; g (0 -9.81 0);
+        angularMomentum (0 0 0.002); restraints { $spring } value uniform (0 0 0);"
+echo 'libs ("libsixDoFRigidBodyMotion.so");' >> "$c/system/controlDict"
+# OpenFOAM's run to 0.01 continued by both codes from the state it wrote
+# into the condition (and initialPoints).
+cases+=("sixDoFRestart|0.02|0.01/pointDisplacement|s/stiffness *50;/stiffness 50.5;/|U p phi meshPhi cellDisplacement pointDisplacement|0.01")
+c=$WORK/sixDoFUncoupled
+makeBase "$c" displacementLaplacian pointDisplacement pointVectorField 0 cellDisplacement
+setBody "$c" pointDisplacement "type uncoupledSixDoFRigidBodyDisplacement; $body velocity (0.3 0.1 0);
+        angularMomentum (0 0 0.004); restraints { $spring damper { sixDoFRigidBodyMotionRestraint linearDamper; coeff 2; } }
+        value uniform (0 0 0);"
+echo 'libs ("libsixDoFRigidBodyMotion.so");' >> "$c/system/controlDict"
+cases+=("sixDoFUncoupled|0.02|0/pointDisplacement|s/coeff 2;/coeff 2.02;/|U p phi meshPhi cellDisplacement pointDisplacement|")
+
 # --- run and compare -------------------------------------------------------------------
 fail=0
 for entry in "${cases[@]}"; do
@@ -209,8 +347,10 @@ for entry in "${cases[@]}"; do
         foamDictionary -entry endTime -set "$mid" "$c/system/controlDict" >/dev/null
         (cd "$c" && pimpleFoam > log.pimpleFoam.1 2>&1) || { echo "$name: pimpleFoam failed"; tail "$c/log.pimpleFoam.1"; exit 1; }
         foamDictionary -entry endTime -set "$t" "$c/system/controlDict" >/dev/null
-        grep -q "^p0" "$c/$mid/pointMotionU" || grep -q " p0 " "$c/$mid/pointMotionU" ||
-            { echo "$name: OpenFOAM wrote no p0"; fail=1; }
+        if [ "$name" = angVelRestart ]; then
+            grep -q "^p0" "$c/$mid/pointMotionU" || grep -q " p0 " "$c/$mid/pointMotionU" ||
+                { echo "$name: OpenFOAM wrote no p0"; fail=1; }
+        fi
     fi
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"

@@ -24,6 +24,12 @@ void writeFoamHeader(std::ostream& os, const std::string& cls, const std::string
 void writeCloudList(const std::string& path, const std::string& cls, const std::string& loc, const std::string& obj,
                     const std::vector<std::string>& items);
 // The tokens of a list file after its header: numbers and parentheses.
+// The text of a cloud list file: as it is, or (format binary) the same list
+// written as text with every digit.
+std::string cloudFileText(const std::string& path);
+// Rewrites every parcel file of a cloud directory in binary (OpenFOAM's
+// writeFormat binary; compact fields as offsets and values).
+void binaryCloudFiles(const std::string& dir, const std::string& location);
 std::vector<std::string> cloudListTokens(const std::string& path);
 // OpenFOAM reads ASCII numbers as long double and rounds them to double
 // (see io/lexer.cpp): matched so that a read cloud is bit-identical.

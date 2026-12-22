@@ -1,0 +1,7 @@
+#inletFlowRate 0.06        
+#outlet1Tar  0.5         
+#outlet2Tar  0.5         
+#    J            JCycle       outlet1Ratio outlet2Ratio 
+1    6.55981e-06  0            0.497439     0.502561     
+2    6.54397e-06  0            0.497442     0.502558     
+3    6.49629e-06  0            0.497451     0.502549     

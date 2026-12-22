@@ -9,7 +9,7 @@ either reported as a notice (*ignored*, *approximated*, *unread*) or stops
 the run with a named `unsupported [...]` error, never skipped silently: see
 [Migrating from OpenFOAM](migrating-from-openfoam.md#what-happens-with-unsupported-settings).
 
-**Coverage of OpenFOAM v1912:** 102 of its 103 solver applications and 154 of its 158 utilities.
+**Coverage of OpenFOAM v1912:** 102 of its 103 solver applications and 142 of its 158 utilities.
 
 ## Applications
 
@@ -162,12 +162,10 @@ so a case can be meshed, set up and post-processed without OpenFOAM. See
 | `boxTurb` | divergence-free random turbulence in a box (U, Ek.xy) | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh), [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `cfx4ToFoam` | convert a CFX-4 geometry file to polyMesh | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
 | `changeDictionary` | change entries of case files (system/changeDictionaryDict) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
-| `checkFaMesh` | check the finite-area mesh and report its quality | [`finiteArea/finite_area_validation.sh`](../tests/finiteArea/finite_area_validation.sh) |
 | `checkMesh` | check the mesh and report its quality | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh), [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`io/openfoam_compat.sh`](../tests/io/openfoam_compat.sh) |
 | `chemkinToFoam` | convert CHEMKIN III mechanism/thermo files to OpenFOAM format | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh), [`parallel/parallel_validation.sh`](../tests/parallel/parallel_validation.sh) |
 | `collapseEdges` | collapse small and in-line edges (system/collapseDict) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `combinePatchFaces` | merge coplanar boundary faces | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
-| `computeSensitivities` | adjoint sensitivities from existing primal and adjoint fields | [`adjoint/adjoint_utilities_validation.sh`](../tests/adjoint/adjoint_utilities_validation.sh) |
 | `createBaffles` | turn internal faces into baffles (system/createBafflesDict) | [`utilities/create_zones_validation.sh`](../tests/utilities/create_zones_validation.sh), [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `createBoxTurb` | isotropic turbulence box (U, k, div(U)) from constant/createBoxTurbDict | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `createExternalCoupledPatchGeometry` | write the patch geometry of an externalCoupled group | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
@@ -212,10 +210,7 @@ so a case can be meshed, set up and post-processed without OpenFOAM. See
 | `ideasUnvToFoam` | convert an I-DEAS universal (.unv) mesh to polyMesh | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
 | `insideCells` | cellSet of the cells inside a closed surface | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `kivaToFoam` | convert a KIVA-3V grid (otape17) to polyMesh | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh), [`utilities/postprocessing_utilities_validation.sh`](../tests/utilities/postprocessing_utilities_validation.sh) |
-| `lumpedPointForces` | lumped point motion: the forces on each point | [`solvers/lumped_point_validation.sh`](../tests/solvers/lumped_point_validation.sh) |
-| `lumpedPointMovement` | lumped point motion: the response file or slave mode | [`solvers/lumped_point_validation.sh`](../tests/solvers/lumped_point_validation.sh) |
-| `lumpedPointZones` | lumped point motion: the zones of each point (constant/lumpedPointMovement) | [`solvers/lumped_point_validation.sh`](../tests/solvers/lumped_point_validation.sh) |
-| `makeFaMesh` | finite-area mesh (constant/faMesh) from system/faMeshDefinition | [`finiteArea/film_shell_validation.sh`](../tests/finiteArea/film_shell_validation.sh), [`finiteArea/finite_area_validation.sh`](../tests/finiteArea/finite_area_validation.sh), [`solvers/interface_surfactant_validation.sh`](../tests/solvers/interface_surfactant_validation.sh) and 1 more |
+| `lumpedPointZones /` | lumpedPointForces / lumpedPointMovement lumped point motion: zones, forces, response files or slave |  |
 | `mapFields` | map the fields of another case onto this case's mesh | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `mapFieldsPar` | map fields conservatively (overlap volumes and areas) | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
 | `mdInitialise` | fill an mdFoam case with molecules (system/mdInitialiseDict) | [`lagrangian/md_validation.sh`](../tests/lagrangian/md_validation.sh) |
@@ -283,7 +278,7 @@ so a case can be meshed, set up and post-processed without OpenFOAM. See
 | `surfaceMeshConvert` | convert a polygon surface (scale, triangulate) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `surfaceMeshExport` | surfMesh to an OBJ/STL file | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `surfaceMeshExtract` | write patches and faceZones as a surface file | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
-| `surfaceMeshImport` | OBJ/STL surface into <time>/surfaces/<name>/surfMesh | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
+| `surfaceMeshImport OBJ/STL` | surface into <time>/surfaces/<name>/surfMesh |  |
 | `surfaceMeshInfo` | points, faces and area of a surface (OBJ or STL) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `surfaceOrient` | orient surface triangles consistently about a point | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `surfacePatch` | split surface regions at feature edges (surfacePatchDict) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
@@ -303,18 +298,19 @@ so a case can be meshed, set up and post-processed without OpenFOAM. See
 | `viewFactorsGen` | view factors between agglomerated faces (radiation) | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 | `vtkUnstructuredToFoam` | convert a legacy ASCII VTK unstructured grid to polyMesh | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
 | `wallFunctionTable` | u+ against Re table for tabulated wall functions | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
-| `writeActiveDesignVariables` | write the active design variables of the boxes | [`adjoint/adjoint_utilities_validation.sh`](../tests/adjoint/adjoint_utilities_validation.sh) |
 | `writeMeshObj` | write the mesh as OBJ files (points, edges, centres, patches) | [`utilities/mesh_conversion_validation.sh`](../tests/utilities/mesh_conversion_validation.sh) |
-| `writeMorpherCPs` | write the control points of volumetric B-spline boxes | [`adjoint/adjoint_utilities_validation.sh`](../tests/adjoint/adjoint_utilities_validation.sh) |
 | `zipUpMesh` | close cells with hanging vertices | [`utilities/openfoam_validation.sh`](../tests/utilities/openfoam_validation.sh) |
 
-### OpenFOAM v1912 utilities not ported yet (4)
+### OpenFOAM v1912 utilities not ported yet (16)
 
 Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 
 | | | | |
 |---|---|---|---|
-| `cumulativeDisplacement` | `foamToSurface` | `snappyRefineMesh` | `surfaceBooleanFeatures` |
+| `checkFaMesh` | `computeSensitivities` | `cumulativeDisplacement` | `foamToSurface` |
+| `lumpedPointForces` | `lumpedPointMovement` | `lumpedPointZones` | `makeFaMesh` |
+| `moveDynamicMesh` | `moveEngineMesh` | `moveMesh` | `snappyRefineMesh` |
+| `surfaceBooleanFeatures` | `surfaceMeshImport` | `writeActiveDesignVariables` | `writeMorpherCPs` |
 
 ## Boundary conditions
 

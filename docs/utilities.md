@@ -247,8 +247,14 @@ files (`~`, `.bak`, `.old`, `.save`) are skipped; `.orig` fields are
 decomposed.
 
 `vela reconstructPar` joins the processor fields of every time except 0
-(`-withZero` includes it) back into the case. It reconstructs fields only;
-meshes must not have changed (no `reconstructParMesh`).
+(`-withZero` includes it) back into the case. It reconstructs fields,
+DimensionedFields (`::Internal`) and clouds; meshes must not have changed
+(no `reconstructParMesh`). Clouds are joined processor by processor as
+v1912 does: each parcel's cell and tet face are mapped to the whole mesh,
+`positions` are recomputed there, and the other parcel files are
+concatenated. decomposePar splits clouds by cell (no `positions` file, as
+v1912). Both read and write the collated form (`-fileHandler collated`,
+`processors<n>/`; see [parallel.md](parallel.md)).
 
 ### Validation
 

@@ -1,0 +1,3 @@
+- adjointOptimisationFoam now takes each primal and adjoint solver's SIMPLE controls (`consistent`, `momentumPredictor`, `nNonOrthogonalCorrectors`) from that solver's `solutionControls` in `optimisationDict`, as OpenFOAM does, instead of from `fvSolution`'s SIMPLE dictionary.
+- `writeFormat binary` no longer compresses written files (OpenFOAM turns compression off for binary output); v2412 adjoint uniform files are written in binary when asked.
+- v1912 adjoint shape-optimisation cases again sum volumetric B-spline basis products in v1912's order (the v2412 order had moved v1912 results by about 2e-9).
