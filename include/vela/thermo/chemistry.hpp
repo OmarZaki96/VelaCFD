@@ -87,8 +87,10 @@ struct ReactionData {
     scalar x[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     int lh[3] = {-1, -1, -1};
     // nonEquilibriumReversible: the reverse rate has its own coefficients
-    // (same rate type) instead of kf/Kc.
+    // (same rate type) instead of kf/Kc; a third-body reverse rate has its
+    // own efficiencies at effRev.
     int nonEquilibrium = 0;
+    int effRev = -1;
     ArrheniusCoeffs kRev;
     scalar xRev[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     // Reaction thermo: mass Y, molecular weight W, janaf coefficients.
@@ -108,6 +110,9 @@ struct ChemistrySettings {
     bool on = false;
     // combustionProperties: laminar, PaSR or EDC ("" with no combustion).
     std::string combustionModel;
+    // PaSR or EDC with `active false`: OpenFOAM v1912 still builds the model,
+    // which writes its kappa field (zero), with no reaction.
+    std::string inactiveCombustionModel;
     scalar Cmix = 0;  // PaSR
     // laminar/PaSR coeffs maxIntegrationTime (local time stepping only; <0:
     // absent).
@@ -134,6 +139,22 @@ struct ChemistrySettings {
     int maxSteps = 10000;
     scalar safeScale = scalar(0.9), alphaInc = scalar(0.2), alphaDec = scalar(0.25), minScale = scalar(0.2),
            maxScale = 10;
+    // chemistryType method TDAC (v1912 TDACChemistryModel): solved cell by
+    // cell on the host; reduction (DAC, a fixed initialSet) when active.
+    bool tdac = false;
+    bool reduction = false;
+    bool reductionLog = false;
+    scalar reductionTol = scalar(1e-4);
+    std::vector<std::string> initialSet;
+    // tabulation ISAT (clean-room, Pope 1997 / Contino et al. 2011)
+    bool tabulation = false;
+    double isatTolerance = 1e-4;
+    double scaleOther = 1, scaleT = 2500, scaleP = 1e15, scaleDeltaT = 1;
+    std::vector<std::pair<std::string, double>> scaleSpecies;
+    long maxNLeafs = 5000, chPMaxLifeTime = 100, checkEntireTreeInterval = 1, minBalanceThreshold = 30;
+    int maxGrowth = 10, maxNumNewDim = 0;
+    double maxDepthFactor = 2;
+    bool growPoints = true;
 };
 
 // Reads constant/chemistryProperties and combustionProperties; refuses
@@ -141,7 +162,9 @@ struct ChemistrySettings {
 // combustion model is none or inactive. With a phase name the files are
 // combustionProperties.<phase> and chemistryProperties.<phase> (the
 // reactingEulerFoam phase models).
-ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion = true, const std::string& phase = "");
+// TDAC is refused unless allowTdac (the solvers that skip inactive species).
+ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion = true, const std::string& phase = "",
+                                        bool allowTdac = false);
 // constant/chemistryProperties alone (chemFoam: no combustion model), into s.
 ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s, const std::string& phase = "");
 
@@ -150,9 +173,27 @@ ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s
 Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<std::string>& species,
                         const std::vector<ThermoProperties>& thermo);
 
+namespace isat {
+class Table;
+}
+
+// One term of a gathered sum (the warp-per-cell chemistry): + or - s times
+// entry idx of a buffer.
+struct ChemGatherItem {
+    int idx = 0;
+    int neg = 0;
+    scalar s = 0;
+};
+
 class Chemistry {
 public:
     Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const ChemistrySettings& settings);
+    ~Chemistry();
+    Chemistry(const Chemistry&) = delete;
+    Chemistry& operator=(const Chemistry&) = delete;
+    // TDAC tabulation: the time step is a composition variable when it may
+    // change (v1912: adjustTimeStep or local time stepping).
+    void setVariableTimeStep(bool v) { variableTimeStep_ = v; }
 
     // Integrates the chemistry over deltaT in every cell (OpenFOAM
     // StandardChemistryModel::solve): rho = psi p, T, p and Y from the
@@ -193,6 +234,25 @@ public:
     // Public because it holds device lambdas (nvcc rejects extended
     // lambdas in private member functions).
     void solveImpl(scalar deltaT, const scalar* deltaTCells);
+    void startHostChemistry(const void* cellChem, const std::vector<label>& cells, const scalar* deltaTCells,
+                            label nScalar, label nInt);
+    void finishHostChemistry(const std::vector<label>& cells);
+    void scatterHostChemistry(label K, int hostFailed);
+
+    // Whether TDAC's reduction has made specie i active so far (always true
+    // without reduction). v1912 also counts the species read from a field
+    // file as active, and writes and solves only active species.
+    bool reducedActive(label i) const { return active_.empty() || active_[static_cast<std::size_t>(i)]; }
+    // v1912 TDAC with reduction: a specie read from its own field file
+    // starts active (the others start inactive and unwritten).
+    void setActive(label i) {
+        if (!active_.empty()) active_[static_cast<std::size_t>(i)] = 1;
+    }
+    // TDAC's TabulationResults field (written at every write time): 0 at
+    // the start, then per cell 0 (added to the table), 1 (grown) or 2
+    // (retrieved, and every cell without tabulation).
+    bool tdac() const { return settings_.tdac; }
+    const std::vector<scalar>& tabulationResults() const { return tabulationResults_; }
 
 private:
     const FluidThermo& thermo_;
@@ -206,10 +266,37 @@ private:
     Array<scalar> work_;
     Array<int> iwork_;
     Array<int> failed_;
+    // The stiff cells solved on the host (solveImpl): the ODE work of each
+    // cell in the last solve, the cells the kernel skips, and the host
+    // copies the host cells are solved from.
+    Array<int> cost_;
+    std::vector<int> costHost_;
+    Array<unsigned char> skip_;
+    Array<scalar> hostVals_;
+    Array<int> hostInts_;
+    struct HostChem;
+    std::shared_ptr<HostChem> host_;
+    std::vector<label> hostChemistryCells(label nc) const;
     Array<scalar> RR_;
     Array<scalar> Hc_;
+    // Warp-per-cell integration (VELA_CHEM_WARP=1): the species rates and
+    // the jacobian entries as gathers (see TeamMech in chemistry.cpp).
+    Array<int> spStart_, termStart_, entryPos_, entryStart_;
+    Array<ChemGatherItem> spItems_, entryItems_;
+    int nTerms_ = 0;
+    void buildGathers(const Mechanism& mech);
     std::vector<ReactionData> hostReactions_;
     std::vector<scalar> W_;
+    // TDAC
+    void solveTdac(scalar deltaTUniform, const scalar* deltaTCells);
+    std::vector<scalar> hostEfficiencies_;
+    std::vector<ThermoProperties> hostSpecies_;
+    std::vector<int> initialSet_;  // species indices, ascending
+    std::vector<char> active_;
+    std::vector<scalar> tabulationResults_;
+    label timeSteps_ = 0;
+    std::unique_ptr<isat::Table> table_;
+    bool variableTimeStep_ = false;
 };
 
 }  // namespace vela::thermo

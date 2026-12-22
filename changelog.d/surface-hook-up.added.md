@@ -1,0 +1,1 @@
+- `vela surfaceHookUp`: OpenFOAM's surfaceHookUp (stitch surfaces along close open edges), matching v1912's log and written surfaces.

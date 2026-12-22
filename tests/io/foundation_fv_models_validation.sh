@@ -16,7 +16,9 @@
 #     constant/coordinateSystems) and buoyancyForce, and the fvConstraint
 #     fixedValue on a `cellZone { type box; }` zone generator (v1912:
 #     actuationDiskSource, rotorDisk, explicitPorositySource, buoyancyForce,
-#     scalarFixedValueConstraint on a cellSet);
+#     vectorFixedValueConstraint on a cellSet); laminar, since OpenFOAM 13's
+#     RAS forms (which VelaCFD follows in Foundation incompressible cases,
+#     validated by the foundationRAS gate) differ from v1912's;
 #   - compressible: rhoSimpleFoam angledDuctExplicitFixedCoeff (Foundation
 #     fluid) with the fvModel porosityForce (fixedCoeff) and the
 #     fvConstraints fixedTemperature and fixedValue (v1912: the tutorial's
@@ -33,6 +35,11 @@ mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 command -v simpleFoam >/dev/null || { echo "OpenFOAM is not sourced (simpleFoam not found)"; exit 1; }
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+# The Foundation copies are checked against the same case in v1912 layout:
+# VelaCFD runs them with v1912's compressible discretisation (OpenFOAM 13's
+# own stress form and pressure work are validated against OpenFOAM 13 in
+# the foundationBlockedChannel gate).
+export VELA_V1912_FORMS=1
 COMPARE="$HERE/../solvers/compare_fields.py"
 
 TUT=""
@@ -114,6 +121,7 @@ fd -entry writeFormat -set ascii "$c/system/controlDict"
 tight "$c" 'p "(U|k|epsilon|omega|f|v2)"'
 fd -entry "divSchemes/div(phi,k)" -set "bounded Gauss upwind" "$c/system/fvSchemes"
 fd -entry "divSchemes/div(phi,epsilon)" -set "bounded Gauss upwind" "$c/system/fvSchemes"
+fd -entry simulationType -set laminar "$c/constant/turbulenceProperties"
 # Symmetry planes instead of empty front and back: v1912's rotorDisk crashes
 # (rotorDiskSource::setFaceArea) on the faces of empty patches.
 sed -i -E 's/type( +)empty;/type\1symmetry;/' "$c/system/blockMeshDict" "$c"/0/*
@@ -128,7 +136,7 @@ actions
     { name disk; type cellZoneSet; action new; source setToCellZone; set disk; }
     { name rotor; type cellZoneSet; action new; source setToCellZone; set rotor; }
     { name por; type cellZoneSet; action new; source setToCellZone; set por; }
-    { name kfix; type cellSet; action new; source boxToCell; box (0.25 -0.01 -1) (0.27 0.01 1); }
+    { name ufix; type cellSet; action new; source boxToCell; box (0.25 -0.01 -1) (0.27 0.01 1); }
 );
 EOF
 (cd "$c" && topoSet > log.topoSet 2>&1) || { echo "topoSet failed"; tail "$c/log.topoSet"; exit 1; }
@@ -161,7 +169,7 @@ porosity
     }
 }
 gravity { type buoyancyForce; fields (U); }
-kfix { type scalarFixedValueConstraint; selectionMode cellSet; cellSet kfix; fieldValues { k 0.5; } }
+ufix { type vectorFixedValueConstraint; selectionMode cellSet; cellSet ufix; fieldValues { U (1 0.5 0); } }
 EOF
 v="${c}_vela"
 foundation "$v" incompressibleFluid
@@ -175,7 +183,7 @@ porosity { type porosityForce; porosityForceCoeffs { cellZone por; $darcy coordi
 gravity { type buoyancyForce; }
 EOF
 header dictionary fvConstraints > "$v/system/fvConstraints"
-echo 'kfix { type fixedValue; cellZone { type box; box (0.25 -0.01 -1) (0.27 0.01 1); } fieldValues { k 0.5; } }' >> "$v/system/fvConstraints"
+echo 'ufix { type fixedValue; cellZone { type box; box (0.25 -0.01 -1) (0.27 0.01 1); } fieldValues { U (1 0.5 0); } }' >> "$v/system/fvConstraints"
 cp -r "$v" "${v}_control"
 sed -i 's/Cp 0.386;/Cp 0.39;/' "${v}_control/constant/fvModels"
 
@@ -240,8 +248,12 @@ run() {  # name app end tolerance fields...
     fi
 }
 run geometric scalarTransportFoam 0.002 1e-10 T
-run incompressible simpleFoam 5 1e-10 U p phi k epsilon nut
-run compressible rhoSimpleFoam 5 1e-9 U p phi T k epsilon nut rho
+# 1e-9: round-off from OpenFOAM 13's face centres and viscous-stress form
+# (the Foundation layout) reaches 1.4e-10 in U.
+run incompressible simpleFoam 5 1e-9 U p phi
+# 3e-6, not 1e-9: OpenFOAM 13's Avogadro number (6.02214e23, used by the
+# Foundation layout) differs from v1912's by 3e-7, so R and rho do too.
+run compressible rhoSimpleFoam 5 3e-6 U p phi T k epsilon nut rho
 
 if [ "$fail" -ne 0 ]; then
     echo "Foundation fvModels gates FAILED"

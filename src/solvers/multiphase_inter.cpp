@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <ostream>
 #include <stdexcept>
 
@@ -120,10 +121,9 @@ MultiphaseInterSolver::~MultiphaseInterSolver() = default;
 
 void MultiphaseInterSolver::readMultiphase() {
     log_ << "Reading transportProperties\n\n";
-    const std::string file = case_.dir() + "/constant/transportProperties";
-    if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
+    std::string file;
     static thread_local io::Dictionary tp;  // kept alive for the unread-keyword scan
-    tp = io::readDictionary(file, case_.parseOptions());
+    tp = io::readPhaseTransportProperties(case_.dir(), case_.parseOptions(), file, true);
     io::notices().watch(tp, file, {});
     transportDict_ = &tp;
 
@@ -187,8 +187,17 @@ void MultiphaseInterSolver::readMultiphaseControls() {
     // alphaControls: solverDict("alpha"); MULES reads each phase's own.
     const std::string alphaKey = "alpha";
     const io::Dictionary& ad = io::solverDict(case_.fvSolution(), alphaKey);
-    nAlphaSubCycles_ = ad.get<label>("nAlphaSubCycles");
-    cAlpha_ = ad.get<scalar>("cAlpha");
+    const bool foundation = io::foundationDialect();
+    nAlphaSubCycles_ = foundation ? ad.getOrDefault<label>("nAlphaSubCycles", 1) : ad.get<label>("nAlphaSubCycles");
+    cAlpha_ = foundation ? ad.getOrDefault<scalar>("cAlpha", 0) : ad.get<scalar>("cAlpha");
+    // OpenFOAM Foundation's alpha nCorrectors (io::Case gives it as
+    // nAlphaCorr) has no v1912 multiphaseInterFoam counterpart.
+    if (const io::Entry* e = ad.findEntry("nAlphaCorr"); e && foundation) {
+        e->markUsed();
+        if (ad.get<label>("nAlphaCorr") != 1)
+            io::notices().approximated(ad.sourceName(), "nCorrectors",
+                                       "multiphaseInterFoam (v1912) solves the phase fractions once per step");
+    }
     if (nAlphaSubCycles_ < 1) throw std::runtime_error(ad.sourceName() + ": nAlphaSubCycles must be at least 1");
     for (Phase& ph : phases_) {
         const std::string key = "alpha." + ph.name;
@@ -228,6 +237,22 @@ void MultiphaseInterSolver::readPhaseFractions() {
             if (ph.alpha->patchField(i).type() != "alphaContactAngle") continue;
             const io::PatchFieldData& pd = ph.data.patches.at(static_cast<std::size_t>(i));
             const io::Entry* te = pd.dict.findEntry("thetaProperties");
+            // OpenFOAM Foundation: contactAngleProperties { <other phase> { theta0 ...; } ... }.
+            if (const io::Dictionary* cp = pd.dict.findDict("contactAngleProperties"); cp && !te) {
+                for (const io::Entry* e : cp->entries()) {
+                    if (!e->isDict()) continue;
+                    e->markUsed();
+                    const io::Dictionary& d = e->dict();
+                    ThetaProps tp;
+                    tp.first = ph.name;
+                    tp.theta0 = entryValue(d, "theta0");
+                    tp.uTheta = d.found("uTheta") ? entryValue(d, "uTheta") : scalar(0);
+                    tp.thetaA = d.found("thetaA") ? entryValue(d, "thetaA") : scalar(0);
+                    tp.thetaR = d.found("thetaR") ? entryValue(d, "thetaR") : scalar(0);
+                    ph.theta[static_cast<std::size_t>(i)][pairKey(ph.name, e->keyword())] = tp;
+                }
+                continue;
+            }
             if (!te || !te->isStream())
                 throw std::runtime_error(name + ": patch " + pd.name + ": alphaContactAngle needs thetaProperties");
             io::TokenStream ts(te->stream(), name + ": patch " + pd.name + ": thetaProperties");
@@ -377,7 +402,20 @@ void MultiphaseInterSolver::correctMixture() {
     if (ctx_->nGhosts() > 0) nu_->updateGhosts();
 }
 
-fv::surfaceScalarField MultiphaseInterSolver::nHatf(label i, label j, bool contactAngle) const {
+MultiphaseInterSolver::AlphaFaces MultiphaseInterSolver::alphaFaces() const {
+    AlphaFaces faces;
+    faces.gradf.reserve(phases_.size());
+    faces.af.reserve(phases_.size());
+    for (const Phase& ph : phases_) {
+        const fv::volScalarField& a = *ph.alpha;
+        faces.gradf.push_back(fv::fvc::interpolate(fv::fvc::grad(a, schemes_.grad("grad(" + a.name() + ")"))));
+        faces.af.push_back(fv::fvc::interpolate(a));
+    }
+    return faces;
+}
+
+fv::surfaceScalarField MultiphaseInterSolver::nHatf(label i, label j, bool contactAngle,
+                                                    const AlphaFaces* faces) const {
     // gradAlphaf = interpolate(alpha_j) interpolate(grad(alpha_i))
     //            - interpolate(alpha_i) interpolate(grad(alpha_j)),
     // nHatfv = gradAlphaf/(|gradAlphaf| + deltaN), nHatf = nHatfv . Sf.
@@ -385,10 +423,19 @@ fv::surfaceScalarField MultiphaseInterSolver::nHatf(label i, label j, bool conta
     const fv::FvView v = ctx.view();
     const fv::volScalarField& ai = *phases_[static_cast<std::size_t>(i)].alpha;
     const fv::volScalarField& aj = *phases_[static_cast<std::size_t>(j)].alpha;
-    const auto gi = fv::fvc::interpolate(fv::fvc::grad(ai, schemes_.grad("grad(" + ai.name() + ")")));
-    const auto gj = fv::fvc::interpolate(fv::fvc::grad(aj, schemes_.grad("grad(" + aj.name() + ")")));
-    const auto aif = fv::fvc::interpolate(ai);
-    const auto ajf = fv::fvc::interpolate(aj);
+    std::optional<fv::surfaceVectorField> giLocal, gjLocal;
+    std::optional<fv::surfaceScalarField> aiLocal, ajLocal;
+    if (!faces) {
+        giLocal.emplace(fv::fvc::interpolate(fv::fvc::grad(ai, schemes_.grad("grad(" + ai.name() + ")"))));
+        gjLocal.emplace(fv::fvc::interpolate(fv::fvc::grad(aj, schemes_.grad("grad(" + aj.name() + ")"))));
+        aiLocal.emplace(fv::fvc::interpolate(ai));
+        ajLocal.emplace(fv::fvc::interpolate(aj));
+    }
+    const auto ui = static_cast<std::size_t>(i), uj = static_cast<std::size_t>(j);
+    const fv::surfaceVectorField& gi = faces ? faces->gradf[ui] : *giLocal;
+    const fv::surfaceVectorField& gj = faces ? faces->gradf[uj] : *gjLocal;
+    const fv::surfaceScalarField& aif = faces ? faces->af[ui] : *aiLocal;
+    const fv::surfaceScalarField& ajf = faces ? faces->af[uj] : *ajLocal;
     fv::surfaceScalarField out(ctx, "nHatf", scalar(0));
     scalar* o = out.values().data();
     const Vec3* gip = gi.values().data();
@@ -458,8 +505,8 @@ fv::surfaceScalarField MultiphaseInterSolver::nHatf(label i, label j, bool conta
     return out;
 }
 
-fv::volScalarField MultiphaseInterSolver::curvature(label i, label j) const {
-    const auto divN = fv::fvc::div(nHatf(i, j, true));
+fv::volScalarField MultiphaseInterSolver::curvature(label i, label j, const AlphaFaces* faces) const {
+    const auto divN = fv::fvc::div(nHatf(i, j, true, faces));
     fv::volScalarField K = calculated(*ctx_, "K");
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
     scalar* ki = K.internal().data();
@@ -482,18 +529,23 @@ fv::surfaceScalarField MultiphaseInterSolver::pRghFaceForce() const {
     fv::surfaceScalarField out(ctx, "faceForce", scalar(0));
     scalar* o = out.values().data();
     const label n = nPhases();
+    // Every phase's face values, gradients and snGrad once for all pairs.
+    const AlphaFaces faces = alphaFaces();
+    std::vector<fv::surfaceScalarField> snGrads;
+    snGrads.reserve(phases_.size());
+    for (const Phase& ph : phases_) {
+        const fv::volScalarField& a = *ph.alpha;
+        snGrads.push_back(
+            fv::fvc::snGrad(a, schemes_.snGrad("snGrad(" + a.name() + ")"), schemes_.grad("grad(" + a.name() + ")")));
+    }
     for (label i = 0; i < n; ++i) {
-        const fv::volScalarField& ai = *phases_[static_cast<std::size_t>(i)].alpha;
         for (label j = i + 1; j < n; ++j) {
-            const fv::volScalarField& aj = *phases_[static_cast<std::size_t>(j)].alpha;
             const scalar s = sigma(i, j);
-            const auto Kf = fv::fvc::interpolate(curvature(i, j));
-            const auto aif = fv::fvc::interpolate(ai);
-            const auto ajf = fv::fvc::interpolate(aj);
-            const auto sni = fv::fvc::snGrad(ai, schemes_.snGrad("snGrad(" + ai.name() + ")"),
-                                             schemes_.grad("grad(" + ai.name() + ")"));
-            const auto snj = fv::fvc::snGrad(aj, schemes_.snGrad("snGrad(" + aj.name() + ")"),
-                                             schemes_.grad("grad(" + aj.name() + ")"));
+            const auto Kf = fv::fvc::interpolate(curvature(i, j, &faces));
+            const fv::surfaceScalarField& aif = faces.af[static_cast<std::size_t>(i)];
+            const fv::surfaceScalarField& ajf = faces.af[static_cast<std::size_t>(j)];
+            const fv::surfaceScalarField& sni = snGrads[static_cast<std::size_t>(i)];
+            const fv::surfaceScalarField& snj = snGrads[static_cast<std::size_t>(j)];
             const scalar* k = Kf.values().data();
             const scalar* ip = aif.values().data();
             const scalar* jp = ajf.values().data();
@@ -584,6 +636,9 @@ std::vector<fv::surfaceScalarField> MultiphaseInterSolver::limitedCorrections(sc
     const fv::DivScheme alpharScheme = schemes_.div("div(phirb,alpha)");
     std::vector<fv::surfaceScalarField> corrs;
     corrs.reserve(static_cast<std::size_t>(n));
+    // The alphas do not change until the explicit update: one set of face
+    // values and gradients serves every pair's nHatf.
+    const AlphaFaces faces = alphaFaces();
     for (label i = 0; i < n; ++i) {
         Phase& pi = phases_[static_cast<std::size_t>(i)];
         fv::volScalarField& ai = *pi.alpha;
@@ -604,7 +659,7 @@ std::vector<fv::surfaceScalarField> MultiphaseInterSolver::limitedCorrections(sc
             const fv::GradScheme gradJ = schemes_.grad("grad(" + aj.name() + ")");
             // + flux(-flux(-phir, alpha_j, alpharScheme), alpha_i, alpharScheme),
             // phir = phic nHatf(alpha_i, alpha_j).
-            const auto nh = nHatf(i, j);
+            const auto nh = nHatf(i, j, false, &faces);
             fv::surfaceScalarField mphir(ctx, "-phir");
             {
                 scalar* m = mphir.values().data();
@@ -860,7 +915,7 @@ void MultiphaseInterSolver::step() {
         }
         if (!turbFinalOnly || final) {
             turbulence_->correctViscosity();
-            turbulence_->correct(final);
+            if (!turbulence_->frozen()) turbulence_->correct(final);
             profileMark("turbulence");
         }
     }

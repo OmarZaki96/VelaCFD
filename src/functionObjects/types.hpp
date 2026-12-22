@@ -6,6 +6,7 @@
 // header; the public interface is vela/functionObjects/function_object.hpp).
 
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -16,6 +17,7 @@
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_options.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/lagrangian/point_interpolation.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
@@ -23,6 +25,10 @@
 #include "vela/mesh/mesh_to_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/external_coupled.hpp"
+
+namespace vela::utilities {
+struct MeshSubset;
+}  // namespace vela::utilities
 
 namespace vela::functionObjects {
 
@@ -43,16 +49,21 @@ public:
     void releaseMesh() override;
     void attachMesh() override;
 
-    Vec3 pressureForce() const { return forceP_; }
-    Vec3 viscousForce() const { return forceV_; }
-    Vec3 pressureMoment() const { return momentP_; }
-    Vec3 viscousMoment() const { return momentV_; }
+    void write() override;
 
 private:
     void setFaces();
+    void createFields();
     void calculate();
+    void distribute();
+    void addPorosity();
+    void initialiseBins(const std::vector<Vec3>& porousCentres);
+    label bin(const Vec3& d) const;
     void writeForces();
+    void writeBins();
     void writeCoefficients();
+    io::FieldData vectorFieldData(const std::string& name, const std::vector<Vec3>& cells,
+                                  const std::vector<Vec3>& faces, const io::DimensionSet& dims) const;
 
     bool coeffs_;
     std::vector<label> patches_;
@@ -64,6 +75,7 @@ private:
     std::string rhoName_ = "rho";
     // Compressible: p in Pa, viscous stress from mu + rho nut.
     bool rhoField_ = false;
+    bool mixture_ = false;  // interFoam: p in Pa, rho*nuEff of the mixture
     Array<scalar> muEffB_;
     Vec3 CofR_{};
     scalar magUInf_ = 1, lRef_ = 1, Aref_ = 1;
@@ -73,6 +85,23 @@ private:
     Array<scalar> work_;  // device: per-face contributions, 12 per face
     Vec3 forceP_{}, forceV_{}, momentP_{}, momentV_{};
     bool headerWritten_[2] = {false, false};
+    // porosity: the forces of the porosity models on the fluid in their
+    // cells. Bins (binData nBin > 1) along binDir_ from binMin_ by binDx_;
+    // force_[k][bin] and moment_[k][bin], k = pressure, viscous, porous.
+    bool porosity_ = false;
+    label nBin_ = 1;
+    scalar binMin_ = 0, binMax_ = 0, binDx_ = 0;
+    bool binMinSet_ = false, binMaxSet_ = false;
+    Vec3 binDir_{1, 0, 0};
+    bool binCumulative_ = false, binsReady_ = false, warnedNoPorosity_ = false;
+    bool binHeaders_[2] = {false, false}, coeffBinHeaders_[6] = {false, false, false, false, false, false};
+    std::vector<Vec3> force_[3], moment_[3];
+    // writeFields: force and moment per cell (porous zones) and boundary
+    // face (the patches), OpenFOAM's <name>:force and <name>:moment.
+    bool writeFields_ = false;
+    std::vector<Vec3> fieldForceCells_, fieldForceFaces_, fieldMomentCells_, fieldMomentFaces_;
+    std::unique_ptr<fv::volVectorField> forceField_, momentField_;
+    io::DimensionSet forceDims_, momentDims_;
 };
 
 // scalarTransport: a passive scalar s (field name `field`, default "s")
@@ -100,6 +129,8 @@ private:
     // compressed phase flux (v1912 interFoam's alphaPhiUn, always zero).
     std::string phaseName_ = "none", phasePhiName_ = "alphaPhiUn";
     // The object's own fvOptions (null when it has none).
+    // OpenFOAM 13 (Foundation cases): the case's fvModels also act on s.
+    fv::FvOptions* foundationOptions() const;
     std::unique_ptr<fv::FvOptions> fvOptions_;
 };
 
@@ -156,9 +187,13 @@ public:
     bool supportsMeshChange() const override { return true; }
     void execute() override;
     void write() override;
+    std::vector<io::FieldData> writeData() const override;
 
 private:
     bool residualsOnly_;
+    bool writeResidualFields_ = false;
+    bool residualsInitialised_ = false;
+    std::vector<std::string> residualFields_;  // registered "initialResidual:<field>" names
     std::vector<std::string> fields_;
     bool headerWritten_ = false;
     std::vector<std::string> columnFields_;  // fields in the header
@@ -286,11 +321,18 @@ protected:
     }
     template <class T>
     std::vector<T> sample(const fv::VolField<T>& f) const;
+    // Samples a field given as host cell and boundary-face values (probes
+    // in cells only, not patchProbes).
+    std::vector<scalar> sample(const std::vector<scalar>& cells, const std::vector<scalar>& boundary) const;
     void locate(bool newMesh);
 
     std::vector<std::string> fields_;
     std::vector<Vec3> points_;
     bool patch_ = false;
+    // OpenFOAM fixedLocations (default true): on a moving mesh the probe
+    // cells are found again after each motion; false keeps the start cells.
+    bool fixedLocations_ = true;
+    long long locatedAt_ = -1;  // time index of the last search on a moving mesh
     std::vector<label> cells_;  // -1 where this processor does not hold the point
     std::vector<label> faces_;  // patchProbes: boundary face index (FvMesh), -1 if not here
     std::vector<bool> found_;   // on any processor
@@ -403,10 +445,16 @@ private:
         long long count = 0;
         double totalTime = 0;
         bool resolved = false, missing = false;  // field found / not found at the first execute
+        std::vector<double> surfMean;            // subRegion: the mean on each face (nc per face)
     };
     bool resolve(Item& it);
     void unregister(const Item& it) const;
+    void executeSurface();
+    void writeSurface() const;
     std::vector<Item> items_;
+    std::string subRegion_;  // a stored surface (functionObjectSurface) instead of the mesh
+    std::vector<label> surfCells_;
+    bool surfReady_ = false;
 };
 
 // vorticity (curl U) and Q (0.5 (tr(G)^2 - tr(G & G)), G = grad U), written
@@ -477,6 +525,9 @@ private:
 //                    field rho, else rhoRef U and rhoRef (p + 0.5 |U|^2)
 //  writeCellCentres  C, Cx, Cy, Cz (face centres on patches)
 //  writeCellVolumes  V (0 on patches)
+//  cylindrical       (OpenFOAM Foundation) a vector field in the local
+//                    (radial, tangential, axial) frame about origin/axis at
+//                    each cell and face centre, or back (toCartesian)
 class FieldOperation : public FunctionObject {
 public:
     enum class Kind {
@@ -493,7 +544,8 @@ public:
         flowType,
         lambVector,
         MachNo,
-        derivedFields
+        derivedFields,
+        cylindrical
     };
     FieldOperation(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
     std::string type() const override { return type_; }
@@ -520,6 +572,8 @@ private:
     std::vector<std::string> fields_;
     std::vector<Result> results_;
     double rhoRef_ = 1;  // derivedFields
+    Vec3 origin_{}, axis_{0, 0, 1};  // cylindrical
+    bool toCartesian_ = false;       // cylindrical
     bool done_ = false;  // results made and published
 };
 
@@ -585,6 +639,9 @@ private:
     void setCells();
     std::vector<std::string> fields_;
     std::string operation_, weightField_, region_;
+    // OpenFOAM 13 cell selection (cellZone <name|all>): the header's
+    // Selection line, empty for v1912's Region.
+    std::string selection_;
     std::vector<label> cells_;
     double scaleFactor_ = 1, volume_ = 0;
     long long nCells_ = 0;
@@ -618,11 +675,35 @@ struct CutEdgePoint {
 // cut points with their edges, triangles and the cell of each triangle.
 struct TetCut {
     std::vector<Vec3> points;
-    std::vector<CutEdgePoint> edges;  // per point
+    std::vector<CutEdgePoint> edges;  // per point (its last raw corner's edge)
     std::vector<std::array<label, 3>> triangles;
     std::vector<label> cells;  // per triangle
+    // Every raw triangle corner merged into each point (isoSurfacePoint):
+    // sources[sourceStart[p] .. sourceStart[p+1]); a point's field value is
+    // their average.
+    std::vector<label> sourceStart;
+    std::vector<CutEdgePoint> sources;
 };
-TetCut tetCut(const PolyMesh& mesh, const MeshGeometry& geo, const Vec3& p0, const Vec3& n);
+TetCut tetCut(const PolyMesh& mesh, const MeshGeometry& geo, const Vec3& p0, const Vec3& n, bool regularise = false,
+              double mergeTol = 1e-6);
+// The `regularise` entry of cuttingPlane and isoSurface (v1912
+// isoSurfaceBase::getFilterType for the point algorithm): a switch, or a
+// filter name (none, or cell, diagcell, partial, full: regularised);
+// default true.
+bool readRegularise(const io::Dictionary& d);
+
+// The iso field of isoSurfacePoint: cell values, values at the boundary
+// faces (counted from the first boundary face; on processor faces the
+// neighbour cell's) and point values.
+struct IsoSurfaceValues {
+    std::vector<double> cells, boundary, points;
+};
+// OpenFOAM v1912's isoSurface (point algorithm, iso_surface.cpp): the
+// triangles of the iso-surface on the tetrahedra of faces and cells,
+// regularised (snapped) or not, points merged within mergeTol of the mesh
+// bounding-box diagonal. geo's face centres are the boundary nodes.
+TetCut isoSurfacePoint(const PolyMesh& mesh, const MeshGeometry& geo, const IsoSurfaceValues& values, double iso,
+                       bool regularise, double mergeTol = 1e-6);
 // The geometry tetCut takes in a run: the polyMesh geometry, with the
 // neighbouring cell centre in place of the face centre on processor faces,
 // as OpenFOAM v1912 builds the tetrahedra of processor faces from it (both
@@ -672,6 +753,17 @@ private:
 
 // surfaces: patch values of fields on `type patch` surfaces, written in
 // OpenFOAM's raw format (<field>_<surface>.raw, face centres and values).
+// One surface's collated EnSight series (v1912 ensightSurfaceWriter): the
+// times written, which of them carry a new geometry, and the fields in the
+// order they were first written (name, components).
+struct EnsightSurfaceSeries {
+    std::vector<double> times;
+    std::vector<bool> meshes;
+    std::vector<std::pair<std::string, std::size_t>> fields;
+    bool read = false;          // fieldsDict of an earlier run looked at
+    long long geometryOf = -1;  // build count of the last geometry written
+};
+
 class Surfaces : public FunctionObject {
 public:
     Surfaces(Host& host, std::string name, const io::Dictionary& dict);
@@ -689,16 +781,52 @@ private:
         std::vector<label> points;             // mesh points, in order of first use by the faces
         std::vector<CutEdgePoint> edgePoints;  // cuttingPlane with interpolate
         std::vector<Vec3> cutPoints;           // their positions
+        std::vector<label> cutSourceStart;     // cuttingPlane: raw corners of each point (averaged)
+        std::vector<CutEdgePoint> cutSources;
+        // isoSurface: cut anew from the iso field at every write.
+        bool iso = false;
+        std::string isoField;
+        double isoValue = 0, isoMergeTol = 1e-6;
+        bool isoRegularise = true;
+        long long generation = 0;              // iso geometry version (ensight series)
         std::vector<Vec3> geomPoints;          // vtk: the surface's points
         std::vector<label> conn, offsets;      // vtk: its polygons
+        // patchInternalField with interpolate: per face, the cellPoint
+        // weights (cell, 3 points, 4 weights) at the sample point of the
+        // last face sampled in the same cell; per surface point, the faces
+        // around it with inverse-distance weights (faceToPointInterpolate).
+        std::vector<label> pifCell, pifP;
+        std::vector<scalar> pifW;
+        std::vector<label> pifPointOffsets, pifPointFaces;
+        std::vector<scalar> pifPointWeights;
     };
     std::vector<std::string> fields_;
+    void build();
+    void samplePatchInternal(Surface& s, const std::vector<label>& faces, const io::Dictionary& d);
+    void buildTriSurface(const std::string& name, const io::Dictionary& d);
+    void buildDistanceSurface(const std::string& name, const io::Dictionary& d);
+    void cutIso(Surface& s);
+    long long isoCuts_ = 0;
     std::vector<Surface> surfaces_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
+    io::Dictionary surfacesDict_;  // the surfaces, cut again on moving meshes
+    std::string scheme_;
+    long long builtAt_ = -1;
     bool disabled_ = false;
     bool noFormat_ = false;  // surfaceFormat none: sampled, never written
     bool vtp_ = false;       // surfaceFormat vtk (XML PolyData), else raw
+    bool boundaryData_ = false;  // surfaceFormat boundaryData (timeVaryingMapped input)
+    void writeBoundaryData(const std::string& surface, const std::string& field, const std::vector<double>& rows,
+                           std::size_t width, int precision) const;
+    void writeSymmTensor(const std::string& field, const Host::HostSymmTensorField& t, const std::filesystem::path& dir,
+                         int precision) const;
     bool vtpAscii_ = false;  // formatOptions { vtk { format ascii; } }
+    // surfaceFormat ensight: formatOptions { ensight { format; collateTimes; } }
+    bool ensight_ = false;
+    bool ensightBinary_ = false;
+    bool ensightCollate_ = true;
+    std::map<std::string, EnsightSurfaceSeries> ensightSeries_;
+    long long builds_ = 0;  // times the surfaces were cut
 };
 
 // streamLine: tracks of particles moving along the velocity from seed
@@ -885,6 +1013,9 @@ public:
 private:
     double cpu0_ = 0, wall0_ = 0;
     bool headerWritten_ = false;
+    // perTimeStep: also the cpu and clock time since the previous row.
+    bool perTimeStep_ = false;
+    double cpuPrev_ = 0, clockPrev_ = 0;
 };
 
 // phaseForces (reactingEulerFoam function objects): the interfacial force
@@ -940,9 +1071,22 @@ private:
         std::vector<std::string> fields;
         double value = 0;
         bool maximum = false;
+        // average: the results `fields` of function object `functionObject`
+        // averaged over time (window none, approximate or exact).
+        std::string functionObject;
+        double window = -1;
+        int windowType = 0;  // 0 none, 1 approximate, 2 exact
+        long long nIterStartUp = 10, iter = -1;
+        std::vector<double> totalTime;
+        std::vector<std::vector<double>> mean;                       // per field
+        std::vector<std::vector<double>> windowTimes;                // per field (exact)
+        std::vector<std::vector<std::vector<double>>> windowValues;  // per field (exact)
     };
+    bool applyAverage(Condition& c, std::string& detail);
     std::vector<Condition> conditions_;
     double wall0_ = 0;
+    bool active_ = true, setTrigger_ = false;
+    long long trigger_ = 0;
 };
 
 // readFields: loads fields from the start time directory and registers
@@ -1033,21 +1177,32 @@ private:
 class StabilityBlendingFactor : public FunctionObject {
 public:
     StabilityBlendingFactor(Host& host, std::string name, const io::Dictionary& dict);
+    ~StabilityBlendingFactor() override;
     std::string type() const override { return "stabilityBlendingFactor"; }
     void execute() override;
     std::vector<io::FieldData> writeData() const override;
 
 private:
+    void update(bool first);
     struct Criterion {
         std::string field;    // quality field, or empty for the cell-centre gradient
         double lower, upper;  // indicator 0 at `lower`, 1 at `upper`
+        const char* logText;  // v1912's first-call log line
+        bool logMax;          // that line shows the maximum (else the minimum)
     };
     std::vector<Criterion> criteria_;
+    std::vector<std::unique_ptr<fv::volScalarField>> quality_;  // read from constant/
     std::vector<scalar> magGradCc_;
     std::vector<scalar> indicator_;
     std::string field_;
     double tolerance_ = 0.001;
-    bool active_ = true;
+    bool residuals_ = false;
+    bool writeToFile_ = true;
+    std::string residualName_;
+    double maxResidual_ = 10, P_ = 3, I_ = 0, D_ = 0.25;
+    std::vector<double> error_, errorIntegral_;  // residual-mode PID state
+    std::unique_ptr<fv::SurfaceField<scalar>> result_;
+    long long one_ = 0, zero_ = 0, blended_ = 0;
 };
 
 // systemCall: shell commands run at each execute, each write and at the
@@ -1081,7 +1236,8 @@ private:
     std::string UName_;
     label N_ = 0;
     double L_ = 1;
-    std::vector<label> index_;  // cell at IJK position (i fastest)
+    std::vector<label> index_;  // v1912 cellAddr: the cell gathered to FFT slot a
+    std::vector<label> bin_;    // v1912's wave-number bin of FFT slot a
 };
 
 // AMIWeights: per cyclicAMI pair (owner side), the min, max and average of
@@ -1227,19 +1383,137 @@ private:
     std::unique_ptr<fv::volScalarField> ph_;
 };
 
+// OpenFOAM v1912 coordSystem::cylindrical: a base rotation (axes as
+// columns) and, per point, the radial/tangential/axial axes.
+struct CylindricalSystem {
+    Vec3 origin{};
+    Vec3 c0{1, 0, 0}, c1{0, 1, 0}, c2{0, 0, 1};  // columns of the base rotation
+
+    static scalar magOf(const Vec3& v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
+    static Vec3 crossOf(const Vec3& a, const Vec3& b) {
+        return Vec3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    }
+    // coordinateRotation::findOrthogonal
+    static Vec3 findOrthogonal(const Vec3& a) {
+        const scalar v[3] = {a.x, a.y, a.z};
+        int maxCmpt = 0;
+        scalar maxVal = std::abs(v[0]);
+        for (int k = 1; k < 3; ++k) {
+            if (maxVal < std::abs(v[k])) {
+                maxVal = std::abs(v[k]);
+                maxCmpt = k;
+            }
+        }
+        const int cmpt = maxCmpt == 2 ? 0 : maxCmpt + 1;
+        scalar d[3] = {0, 0, 0};
+        d[cmpt] = v[maxCmpt] < 0 ? -1 : 1;
+        return Vec3{d[0], d[1], d[2]};
+    }
+    // axes::rotation(axis1, axis2, order): order 0 E1_E2, 1 E2_E3, 2 E3_E1.
+    void setAxes(const Vec3& axis1, const Vec3& axis2, int order, const std::string& where) {
+        const scalar m1 = magOf(axis1);
+        if (m1 < scalar(1e-150)) throw std::runtime_error(where + ": the dominant axis has zero length");
+        const Vec3 ax1{axis1.x / m1, axis1.y / m1, axis1.z / m1};
+        Vec3 ax2 = magOf(axis2) < scalar(1e-150) ? findOrthogonal(axis1) : axis2;
+        auto removeColinear = [&](Vec3 a) {
+            const scalar d = ax1.x * a.x + ax1.y * a.y + ax1.z * a.z;
+            return Vec3{a.x - d * ax1.x, a.y - d * ax1.y, a.z - d * ax1.z};
+        };
+        ax2 = removeColinear(ax2);
+        scalar m2 = magOf(ax2);
+        if (m2 < scalar(1e-15)) {
+            ax2 = removeColinear(findOrthogonal(axis1));
+            m2 = magOf(ax2);
+            if (m2 < scalar(1e-15)) throw std::runtime_error(where + ": no second axis");
+        }
+        ax2 = Vec3{ax2.x / m2, ax2.y / m2, ax2.z / m2};
+        if (order == 0) {
+            c0 = ax1, c1 = ax2, c2 = crossOf(ax1, ax2);
+        } else if (order == 1) {
+            c0 = crossOf(ax1, ax2), c1 = ax1, c2 = ax2;
+        } else {
+            c0 = ax2, c1 = crossOf(ax1, ax2), c2 = ax1;
+        }
+    }
+    // origin and rotation (or coordinateRotation) of a coordinate-system
+    // dictionary; rotation types cylindrical (axis) and axes.
+    void read(const io::Dictionary& cs) {
+        cs.readIfPresent("origin", origin);
+        const io::Dictionary* rd = cs.findDict("rotation");
+        if (!rd) rd = cs.findDict("coordinateRotation");
+        if (!rd) throw std::runtime_error(cs.path() + ": no rotation entry for the cylindrical coordinate system");
+        const std::string type = rd->getOrDefault<std::string>("type", "axes");
+        if (type == "cylindrical" || type == "cylindricalRotation") {
+            const Vec3 axis = rd->found("axis") ? rd->get<Vec3>("axis") : rd->get<Vec3>("e3");
+            setAxes(axis, Vec3{}, 2, rd->path());
+        } else if (type == "axes" || type == "axesRotation") {
+            if (rd->found("e1") && rd->found("e2")) {
+                setAxes(rd->get<Vec3>("e1"), rd->get<Vec3>("e2"), 0, rd->path());
+            } else if (rd->found("e2") && rd->found("e3")) {
+                setAxes(rd->get<Vec3>("e2"), rd->get<Vec3>("e3"), 1, rd->path());
+            } else if (rd->found("e3") && rd->found("e1")) {
+                setAxes(rd->get<Vec3>("e3"), rd->get<Vec3>("e1"), 2, rd->path());
+            } else {
+                setAxes(rd->get<Vec3>("axis"), rd->get<Vec3>("direction"), 2, rd->path());
+            }
+        } else {
+            io::refuse("coordinateSystem",
+                       rd->path() + ": rotation type " + type +
+                           " of a cylindrical coordinate system (cylindrical and axes are supported)");
+        }
+    }
+    // cylindrical::R(global): radial, tangential and axial columns.
+    void R(const Vec3& p, Vec3& r0, Vec3& r1, Vec3& r2) const {
+        const Vec3 ax1 = c2;
+        Vec3 ax2{p.x - origin.x, p.y - origin.y, p.z - origin.z};
+        const scalar d = ax1.x * ax2.x + ax1.y * ax2.y + ax1.z * ax2.z;
+        ax2 = Vec3{ax2.x - d * ax1.x, ax2.y - d * ax1.y, ax2.z - d * ax1.z};
+        const scalar m = magOf(ax2);
+        r2 = c2;
+        if (m < scalar(1e-15)) {
+            r0 = c0;
+            r1 = c1;
+            return;
+        }
+        r0 = Vec3{ax2.x / m, ax2.y / m, ax2.z / m};
+        r1 = crossOf(ax1, r0);
+    }
+    // invTransform(R(p), v) = R^T & v
+    Vec3 toLocal(const Vec3& p, const Vec3& v) const {
+        Vec3 r0, r1, r2;
+        R(p, r0, r1, r2);
+        return Vec3{r0.x * v.x + r0.y * v.y + r0.z * v.z, r1.x * v.x + r1.y * v.y + r1.z * v.z,
+                    r2.x * v.x + r2.y * v.y + r2.z * v.z};
+    }
+    // localPosition: (r, theta, z) from the base rotation.
+    Vec3 localPosition(const Vec3& p) const {
+        const Vec3 q{p.x - origin.x, p.y - origin.y, p.z - origin.z};
+        const scalar x = c0.x * q.x + c0.y * q.y + c0.z * q.z;
+        const scalar y = c1.x * q.x + c1.y * q.y + c1.z * q.z;
+        const scalar z = c2.x * q.x + c2.y * q.y + c2.z * q.z;
+        return Vec3{std::hypot(x, y), std::atan2(y, x), z};
+    }
+};
+
 // momentum: linear momentum sum(rho U V) of the whole mesh and its volume.
 class Momentum : public FunctionObject {
 public:
     Momentum(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "momentum"; }
     void execute() override;
-    void write() override;
+    std::vector<io::FieldData> writeData() const override;
 
 private:
     double rhoRef_ = 1, volume_ = 0;
     bool writeToFile_ = true, headerWritten_ = false;
     Vec3 momentum_{};
     std::vector<scalar> volumes_;
+    // cylindrical true: angular momentum (and writePosition's cyl_* fields).
+    bool cylindrical_ = false, writePosition_ = false;
+    CylindricalSystem cs_;
+    Vec3 angular_{};
+    std::vector<Vec3> cellCentres_, faceCentres_;
+    void report();  // log lines and the row of the momentum file
 };
 
 // abort: ends the run when its file appears (nextWrite, writeNow or
@@ -1288,6 +1562,11 @@ private:
     std::vector<std::string> fields_;
     Vec3 e1_{1, 0, 0}, e2_{0, 1, 0}, e3_{0, 0, 1};
     std::vector<Result> results_;
+    // A cylindrical coordinate system: rotations per cell and boundary face.
+    bool cylindrical_ = false;
+    CylindricalSystem cs_;
+    std::vector<Vec3> cellCentres_, boundaryCentres_;
+    void transformCylindrical(const fv::volVectorField& x, fv::volVectorField& out);
 };
 
 // processorField: processorID, the rank of each cell's processor.
@@ -1355,12 +1634,15 @@ class StreamFunction : public FunctionObject {
 public:
     StreamFunction(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "streamFunction"; }
-    void execute() override {}
+    void execute() override;
     void write() override;
 
 private:
     std::string phi_, result_;
-    Vec3 normal_{};  // the empty direction
+    Vec3 normal_{};    // the empty direction
+    int slabDir_ = 2;  // its coordinate axis
+    std::vector<double> psi_;
+    bool computed_ = false;
 };
 
 // vtkWrite: the mesh and fields as VTK XML files (internal.vtu, one .vtp per
@@ -1368,6 +1650,7 @@ private:
 class VtkWrite : public FunctionObject {
 public:
     VtkWrite(Host& host, std::string name, const io::Dictionary& dict);
+    ~VtkWrite() override;
     std::string type() const override { return "vtkWrite"; }
     void execute() override {}
     void write() override;
@@ -1380,8 +1663,12 @@ private:
     // Cell shapes: VTK type and point list of each cell.
     std::vector<std::uint8_t> types_;
     std::vector<std::int32_t> conn_, offsets_;
+    std::vector<std::int32_t> faces_, faceOffsets_;  // polyhedra: face streams, end offsets (-1 other cells)
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     std::vector<std::pair<std::string, std::string>> series_;  // time, file
+    // `selection`: the written mesh is this subset of the cells.
+    std::unique_ptr<utilities::MeshSubset> sub_;
+    void makeSubset(const io::Dictionary& selection);
 };
 
 // setFlow, as OpenFOAM v1912. Modes:
@@ -1461,6 +1748,8 @@ private:
     Vec3 x0_{};
     Vec3 F0_{}, F00_{};
     bool have0_ = false, have00_ = false;
+    bool published_ = false;  // the field exists from the first execute
+    bool copied00_ = false;   // F00_ is a copy of F0_ (no old-old time yet)
     std::unique_ptr<fv::volScalarField> field_;
     io::DimensionSet dims_;
 };
@@ -1532,7 +1821,10 @@ private:
     void writeGeometry(const std::filesystem::path& file) const;
     std::vector<std::string> fields_;
     bool binary_ = false;
+    bool nodeValues_ = false;
+    std::unique_ptr<CellPointInterpolation> cellPoint_;  // nodeValues
     int width_ = 8;
+    bool consecutive_ = false, overwrite_ = false, initialised_ = false;
     std::vector<Vec3> points_;                       // written points (merged in decomposed runs)
     std::vector<label> cells_[4];                    // tetra4, pyramid5, penta6, hexa8 (this processor's)
     std::vector<std::vector<label>> cellPoints_[4];  // the written elements' points (all processors')
@@ -1671,9 +1963,14 @@ private:
         Vec3 direction{};
         bool hasDirection = false, headerWritten = false;
         scalar area = 0;
+        std::vector<Vec3> Sf;  // surface mode: area vectors (faces = cells)
     };
+    void writeSurfaces();
     double scaleFactor_ = 1;
     std::vector<Zone> zones_;
+    bool surfaceMode_ = false, surfacesReady_ = false;
+    std::vector<std::string> surfaceNames_;
+    std::string phiName_;
 };
 
 // psi/rhoReactionThermoMoleFractions: X_<specie> = W Y_k / W_k with W the
@@ -1908,6 +2205,10 @@ private:
     static void setDeltaTCb(void* host, double dt);
     static double userTimeCb(void* host, double t, int toUser);
     static const char* dictEntryCb(void* host, const char* key);
+    static int registerFieldCb(void* host, const char* name, int nc, const double* cells, const double* dims,
+                               const char* patchType);
+    int registerField(const char* name, int nc, const double* cells, const double* dims, const char* patchType);
+    void releaseMesh() override;
 
     fv::coded::EntryFunction entry_ = nullptr;
     void* instance_ = nullptr;
@@ -1918,6 +2219,12 @@ private:
     std::vector<double> C_, V_, Cf_, Sf_;
     std::vector<std::string> patchNames_, patchTypes_;
     std::vector<long> patchStart_, patchSize_;
+    std::vector<std::string> zoneNames_;
+    std::vector<long> zoneStart_, zoneCells_;
+    // Fields the code stored (OpenFOAM's store()), published for the
+    // function objects after this one.
+    std::map<std::string, std::unique_ptr<fv::volScalarField>> storedScalars_;
+    std::map<std::string, std::unique_ptr<fv::volVectorField>> storedVectors_;
 };
 
 }  // namespace vela::functionObjects

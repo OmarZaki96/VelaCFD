@@ -1,0 +1,2 @@
+- `vela topoSet` and `vela setFields`: source log lines now match OpenFOAM v1912 for zoneToCell/zoneToFace/zoneToPoint (one "Found matching zone" line per zone), fieldToCell (the field range first), labelToFace with subtract and setsToFaceZone (orientation wording).
+- `vela topoSet`: setsToFaceZone leaves internal faces with both or neither cell in the cell set unflipped (with OpenFOAM's warning), and faces already in a face zone keep their orientation when added again; setsToFaceZone with subtract is refused.

@@ -153,7 +153,11 @@ private:
     void buildCellOccupancy();
     void removeHighEnergyOverlaps();
     void calculateForce();
-    void evaluatePair(Molecule& I, Molecule& J);
+    // tJ: J is an image of a molecule shifted by -tJ (its site positions
+    // already shifted); I alone keeps the result then.
+    void evaluatePair(Molecule& I, Molecule& J, const MdVec& tJ = MdVec{});
+    void buildReferredLists(const std::vector<MdVec>& lo, const std::vector<MdVec>& hi);
+    Molecule referredImage(const Molecule& J, const MdVec& t) const;
     bool evaluatePotentialLimit(const Molecule& I, const Molecule& J) const;
     void setSitePositions(Molecule& m) const;
     MdVec position(const Molecule& m) const;
@@ -172,6 +176,17 @@ private:
     std::vector<Molecule> mols_;
     std::vector<std::vector<std::size_t>> cellOccupancy_;
     std::vector<std::vector<label>> dil_;
+    // Periodic (translational cyclic) images: per referred cell its source
+    // cell, the translation t (the image sits at position - t) and the real
+    // cells it interacts with (InteractionLists' ril).
+    struct Referred {
+        label source = 0;
+        MdVec t;
+        std::vector<label> real;
+    };
+    std::vector<MdVec> transforms_;
+    std::vector<Referred> ril_;
+    std::vector<label> cyclicNbr_;
     label nextOrigId_ = 0;
     CloudRandom rnd_;
     bool hasGauss_ = false;

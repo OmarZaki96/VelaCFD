@@ -15,6 +15,7 @@ namespace vela::linalg {
 // Mirrors the per-field entries of OpenFOAM system/fvSolution.
 struct SolverControls {
     std::string solver = "PCG";            // PCG | PBiCGStab | GAMG | smoothSolver | AmgX
+    std::string dictSolver;                // the fvSolution `solver` entry, before any substitution
     std::string preconditioner = "DIC";    // none | diagonal | DIC | DILU | GAMG
     std::string smoother = "GaussSeidel";  // mapped to GPU-parallel smoothers
     scalar tolerance = 1e-6;
@@ -22,6 +23,12 @@ struct SolverControls {
     label maxIter = 1000;
     label minIter = 0;
     label nSweeps = 1;  // smoothSolver
+    // "type coupled" (OpenFOAM fvMatrix::solveCoupled): the components of a
+    // vector equation solved as one system (solver PBiCCCG), with a
+    // tolerance and relTol per component.
+    bool coupled = false;
+    scalar cmptTolerance[3] = {1e-6, 1e-6, 1e-6};
+    scalar cmptRelTol[3] = {0, 0, 0};
 
     // GAMG options (OpenFOAM names)
     label nCellsInCoarsestLevel = 10;
@@ -67,6 +74,8 @@ struct SolverControls {
     // processes) use smallMeshPreconditioner instead of "preconditioner".
     std::string smallMeshPreconditioner;
     label gamgMinCells = 0;
+    // Set when solverSelection auto made that swap (notice when it applies).
+    bool autoPcgGamg = false;
     // VelaCFD extension, "solverSelection auto" (fvSolution entry) or
     // VELA_SOLVER_SELECTION=auto: "solver GAMG" on symmetric systems of at
     // least autoKrylovMinCells cells (over all processes) solved to a relTol
@@ -88,6 +97,12 @@ struct SolverControls {
 // sets it: "exact" (OpenFOAM's solvers everywhere) or "auto" (the default
 // since v0.7: below the thresholds it is exact bit for bit).
 inline constexpr const char* kDefaultSolverSelection = "auto";
+// solverSelection auto also runs PCG entries (symmetric systems) with a GAMG
+// preconditioner (one V-cycle unless nVcycles is set) from this many global
+// cells (VELA_AUTO_PCG_GAMG_MIN_CELLS; 0: never). A100, 40 steps
+// (gpu-ci/pcg-gamg-threshold): buoyantPimpleFoam hotRoom 256k 1.98x, 484k
+// 1.18x, 1M 2.44x faster; interFoam damBreak 180k 0.95x, 1M 1.29x.
+inline constexpr label kAutoPcgGamgMinCells = 500000;
 // Thresholds of solverSelection auto (global cells; overridable with
 // VELA_AUTO_KRYLOV_MIN_CELLS / VELA_AUTO_WEIGHTS_MIN_CELLS), from an A100
 // sweep of pitzDaily at 12k, 110k, 1M and 4.9M cells (docs/numerics.md):

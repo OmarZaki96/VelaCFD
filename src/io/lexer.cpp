@@ -109,7 +109,7 @@ std::string Token::toString() const {
             return s;
         }
         case Type::Variable:
-            return "$" + text;
+            return text.find_first_of("${}") == std::string::npos ? "$" + text : "${" + text + "}";
         case Type::Directive:
             return "#" + text;
         case Type::Verbatim:
@@ -469,9 +469,28 @@ void Lexer::lexVariable(Token& tok) {
     const std::size_t n = buf_.size();
     ++pos_;  // '$'
     tok.type = Token::Type::Variable;
+    if (pos_ + 1 < n && buf_[pos_] == '{' && buf_[pos_ + 1] == '{') {
+        // ${{ expr }}: an inline #eval (OpenFOAM v2012+), handed to the
+        // parser as a directive carrying the expression.
+        const std::size_t close = buf_.find("}}", pos_ + 2);
+        if (close == std::string::npos) error("unterminated ${{ ... }}");
+        tok.type = Token::Type::Directive;
+        tok.text = kInlineEvalPrefix;
+        tok.text.append(buf_, pos_ + 2, close - pos_ - 2);
+        line_ += static_cast<int>(std::count(buf_.begin() + static_cast<std::ptrdiff_t>(pos_),
+                                             buf_.begin() + static_cast<std::ptrdiff_t>(close), '\n'));
+        pos_ = close + 2;
+        return;
+    }
     if (pos_ < n && buf_[pos_] == '{') {
-        const std::size_t close = buf_.find('}', pos_);
-        if (close == std::string::npos) error("unterminated ${...}");
+        // Nested braces ("${_${FOAM_EXECUTABLE}}"): the inner text keeps
+        // its own variables, expanded by the parser.
+        std::size_t close = pos_ + 1;
+        for (int depth = 1; close < n; ++close) {
+            if (buf_[close] == '{') ++depth;
+            if (buf_[close] == '}' && --depth == 0) break;
+        }
+        if (close >= n) error("unterminated ${...}");
         tok.text.assign(buf_, pos_ + 1, close - pos_ - 1);
         pos_ = close + 1;
         return;

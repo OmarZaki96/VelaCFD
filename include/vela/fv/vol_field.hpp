@@ -13,6 +13,9 @@
 
 namespace vela::fv {
 
+// Next value of the global field event counter (VolField::eventNo).
+long long nextFieldEvent();
+
 // Cell-centred field (OpenFOAM GeometricField<T, fvPatchField, volMesh>):
 // internal values [nCells] plus boundary face values [nBoundaryFaces]
 // in device memory, and one boundary condition per patch.
@@ -59,6 +62,17 @@ public:
     void setInternal(const Array<T>& owned);
     Array<T>& boundary() { return boundary_; }
     const Array<T>& boundary() const { return boundary_; }
+
+    // OpenFOAM's event number: renewed when the field is set (setInternal)
+    // or its boundary evaluated (correctBoundaryConditions and the other
+    // evaluations; every change of a solved field ends with one, in
+    // OpenFOAM too), but not by the coefficient update of matrix assembly
+    // (updateCoeffs), which OpenFOAM's fvMatrix constructor makes with the
+    // event number kept. A gradient cached under fvSolution's cache
+    // dictionary is reused while the field keeps the event number it was
+    // computed at. touch() marks any other change.
+    long long eventNo() const { return eventNo_; }
+    void touch() { eventNo_ = nextFieldEvent(); }
 
     label nPatches() const { return static_cast<label>(patches_.size()); }
     PatchField<T>& patchField(label i) { return *patches_[i]; }
@@ -113,6 +127,21 @@ public:
     const Array<T>& oldTime() const { return old_; }
     Array<T>& oldTimeRef() { return old_; }
     const Array<T>& oldOldTime() const { return oldOld_; }
+    // Sets the old-time level (a field built to write an old level).
+    void setOldTime(const Array<T>& internal, const Array<T>& boundary) {
+        old_ = internal.clone();
+        oldB_ = boundary.clone();
+        nOld_ = 1;
+    }
+    // The old-time level read from a restart (OpenFOAM's <name>_0 file):
+    // the first storeOldTime() makes it the old-old level, so a backward
+    // step right after the restart is second order as in OpenFOAM. A field
+    // whose solver never stores old levels ignores it.
+    void setRestartOldTime(const Array<T>& internal, const Array<T>& boundary) {
+        restartOld_ = internal.clone();
+        restartOldB_ = boundary.clone();
+        hasRestartOld_ = true;
+    }
     // Boundary values at the old-time levels (stored with the internal ones).
     const Array<T>& oldTimeBoundary() const { return oldB_; }
     const Array<T>& oldOldTimeBoundary() const { return oldOldB_; }
@@ -128,7 +157,19 @@ public:
         scalar coef = 1, offCentre = 0;
         long long index = -1;  // timeIndex() of the last update
         long long steps = 0;
+        // Read from a restart's ddt0(<name>) file (OpenFOAM's DDt0Field read
+        // constructor: full off-centring from the first step, ddt0 advanced
+        // at its first use).
+        bool restarted = false;
     };
+    // Restart state: ddt0 values on the cells and boundary faces.
+    void setCrankNicolsonRestart(Array<T> ddt0, Array<T> ddt0Boundary) {
+        cn_.ddt0 = std::move(ddt0);
+        cn_.ddt0Boundary = std::move(ddt0Boundary);
+        cn_.steps = 2;
+        cn_.index = -1;
+        cn_.restarted = true;
+    }
     // Advanced by fvm::crankNicolsonState() (on every call from the second
     // step on, as OpenFOAM v1912 does).
     CrankNicolson& crankNicolsonState() { return cn_; }
@@ -154,8 +195,11 @@ private:
     std::vector<label> jumpOwners_;  // owner patches of jump cyclics
     Array<T> old_, oldOld_, oldB_, oldOldB_;
     label nOld_ = 0;
+    Array<T> restartOld_, restartOldB_;
+    bool hasRestartOld_ = false;
     long long timeIndex_ = 0;
     CrankNicolson cn_;
+    long long eventNo_ = nextFieldEvent();
 };
 
 // Face field (OpenFOAM surfaceField): one value per face, internal faces

@@ -30,12 +30,18 @@
 #include <stdexcept>
 
 #include "field_files.hpp"
+#ifndef VELA_SINGLE_PRECISION
+#include "foam_octree.hpp"
+#include "foam_tri_geometry.hpp"
+#include "tri_surface_io.hpp"
+#endif
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/utilities/patch_entries.hpp"
 
@@ -51,9 +57,185 @@ struct NewPatch {
     std::string name;
     io::Dictionary info;         // patch dictionary (without patchFields)
     io::Dictionary patchFields;  // field name -> patch field dictionary
-    std::string baffle;
-    bool pair = false;  // from patchPairs: in the baffle's coupleGroup
+    std::string baffle;          // the group the patch joins (inGroups)
+    bool pair = false;           // from patchPairs: in the baffle's coupleGroup
+    bool fieldGroup = false;     // patchPairs with sameGroup: its patchFields get coupleGroup too
 };
+
+// OpenFOAM 13's ordering of a pair of cyclic patches
+// (coupledPolyPatch::initOrder/order): each edge-connected region of the
+// owner patch is walked from its face of largest size (the largest distance
+// from the face centre to a point), turning at every edge shared by two
+// faces numbered the same way; the neighbour patch is walked the other way
+// from the face matching the owner's seed. Faces take the walk's order and
+// start at the point the walk entered them from.
+using FaceVerts = std::vector<std::vector<label>>;
+
+// face::areaAndCentre (OpenFOAM 13): triangles around the point average,
+// weighted by their area projected on the face normal.
+Vec3 faceCentre13(const std::vector<Vec3>& pts, const std::vector<label>& f) {
+    const std::size_t n = f.size();
+    auto P = [&](std::size_t i) -> const Vec3& { return pts[static_cast<std::size_t>(f[i])]; };
+    if (n == 3) return (1.0 / 3.0) * (P(0) + P(1) + P(2));
+    Vec3 avg{0, 0, 0};
+    for (std::size_t i = 0; i < n; ++i) avg = avg + P(i);
+    const double dn = static_cast<double>(n);
+    avg = Vec3{static_cast<scalar>(avg.x / dn), static_cast<scalar>(avg.y / dn), static_cast<scalar>(avg.z / dn)};
+    Vec3 sumA{0, 0, 0};
+    for (std::size_t i = 0; i < n; ++i) sumA = sumA + cross(P((i + 1) % n) - P(i), avg - P(i));
+    const double magA = std::sqrt(dot(sumA, sumA));
+    const Vec3 hat = magA > 0 ? Vec3{static_cast<scalar>(sumA.x / magA), static_cast<scalar>(sumA.y / magA),
+                                     static_cast<scalar>(sumA.z / magA)}
+                              : Vec3{0, 0, 0};
+    double sumAn = 0;
+    Vec3 sumAnc{0, 0, 0};
+    for (std::size_t i = 0; i < n; ++i) {
+        const Vec3 a = cross(P((i + 1) % n) - P(i), avg - P(i));
+        const Vec3 c = P(i) + P((i + 1) % n) + avg;
+        const double an = dot(a, hat);
+        sumAn += an;
+        sumAnc = sumAnc + an * c;
+    }
+    if (sumAn > 1e-300) {
+        const Vec3 t = (1.0 / 3.0) * sumAnc;
+        return Vec3{static_cast<scalar>(t.x / sumAn), static_cast<scalar>(t.y / sumAn),
+                    static_cast<scalar>(t.z / sumAn)};
+    }
+    return avg;
+}
+
+struct Walker {
+    const FaceVerts& faces;
+    std::map<std::pair<label, label>, std::vector<label>> edgeFaces;
+    explicit Walker(const FaceVerts& fs) : faces(fs) {
+        for (std::size_t i = 0; i < fs.size(); ++i) {
+            const auto& f = fs[i];
+            for (std::size_t k = 0; k < f.size(); ++k) {
+                auto& v = edgeFaces[key(f[k], f[(k + 1) % f.size()])];
+                if (v.empty() || v.back() != static_cast<label>(i)) v.push_back(static_cast<label>(i));
+            }
+        }
+    }
+    static std::pair<label, label> key(label a, label b) { return a < b ? std::make_pair(a, b) : std::make_pair(b, a); }
+    label size(label f) const { return static_cast<label>(faces[static_cast<std::size_t>(f)].size()); }
+    label pt(label f, label i) const { return faces[static_cast<std::size_t>(f)][static_cast<std::size_t>(i)]; }
+    label which(label f, label p) const {
+        const auto& v = faces[static_cast<std::size_t>(f)];
+        return static_cast<label>(std::find(v.begin(), v.end(), p) - v.begin());
+    }
+    void walk(bool dir, label seed, label seedPt, std::vector<label>& faceMap, std::vector<label>& facePointMap,
+              label& mapFacei) const {
+        label fi = seed, fp = seedPt;
+        faceMap[static_cast<std::size_t>(fi)] = mapFacei++;
+        facePointMap[static_cast<std::size_t>(fi)] = fp;
+        do {
+            const label n = size(fi);
+            const label fp1 = dir ? (fp + 1) % n : (fp - 1 + n) % n;
+            const label fe = dir ? fp : (fp - 1 + n) % n;
+            const auto& ef = edgeFaces.at(key(pt(fi, fe), pt(fi, (fe + 1) % n)));
+            if (ef.size() != 2) {
+                fp = fp1;
+                continue;
+            }
+            const label fj = ef[ef[0] == fi ? 1 : 0];
+            const label nj = size(fj);
+            const label fpj = which(fj, pt(fi, fp));
+            const label fpj1 = dir ? (fpj - 1 + nj) % nj : (fpj + 1) % nj;
+            if (pt(fi, fp1) != pt(fj, fpj1)) {
+                fp = fp1;
+                continue;
+            }
+            if (faceMap[static_cast<std::size_t>(fj)] == -1) {
+                fi = fj;
+                fp = fpj;
+                faceMap[static_cast<std::size_t>(fi)] = mapFacei++;
+                facePointMap[static_cast<std::size_t>(fi)] = fp;
+            } else if (facePointMap[static_cast<std::size_t>(fi)] != fp1 || fi == seed) {
+                fp = fp1;
+            } else {
+                fi = fj;
+                fp = fpj;
+            }
+        } while (fi != seed || fp != seedPt);
+    }
+};
+
+// faceMap (old -> new position) and the first point of each face, for the
+// owner patch `own` and its neighbour `nbr`.
+void order13(const std::vector<Vec3>& pts, const FaceVerts& own, const FaceVerts& nbr, std::vector<label>& ownMap,
+             std::vector<label>& ownPt, std::vector<label>& nbrMap, std::vector<label>& nbrPt) {
+    const Walker wo(own), wn(nbr);
+    const std::size_t n = own.size();
+    // initOrder: regions, and the seed of each (largest tolerance).
+    std::vector<label> region(n, -1), fm(n, -1), fpm(n, -1);
+    label mapFacei = 0, nRegions = 0, seed = 0;
+    while (mapFacei < static_cast<label>(n)) {
+        wo.walk(true, seed, 0, fm, fpm, mapFacei);
+        for (std::size_t i = 0; i < n; ++i)
+            if (region[i] == -1 && fm[i] != -1) region[i] = nRegions;
+        ++nRegions;
+        for (std::size_t i = 0; i < n; ++i)
+            if (fm[i] == -1) {
+                seed = static_cast<label>(i);
+                break;
+            }
+    }
+    std::vector<label> seeds(static_cast<std::size_t>(nRegions), -1);
+    std::vector<double> maxTol(static_cast<std::size_t>(nRegions), -1e300);
+    for (std::size_t i = 0; i < n; ++i) {
+        const Vec3 cc = faceCentre13(pts, own[i]);
+        double maxLenSqr = -1e300, maxCmpt = -1e300;
+        for (label v : own[i]) {
+            const Vec3& p = pts[static_cast<std::size_t>(v)];
+            const Vec3 d = p - cc;
+            maxLenSqr = std::max(maxLenSqr, static_cast<double>(dot(d, d)));
+            maxCmpt =
+                std::max(maxCmpt, static_cast<double>(std::max(std::abs(p.x), std::max(std::abs(p.y), std::abs(p.z)))));
+        }
+        const double tol = std::max(1e-15, std::max(1e-15 * maxCmpt, std::sqrt(maxLenSqr)));
+        const auto r = static_cast<std::size_t>(region[i]);
+        if (tol > maxTol[r]) {
+            seeds[r] = static_cast<label>(i);
+            maxTol[r] = tol;
+        }
+    }
+    // order: the owner walks from its seeds.
+    ownMap.assign(n, -1);
+    ownPt.assign(n, -1);
+    mapFacei = 0;
+    for (label s : seeds) wo.walk(true, s, 0, ownMap, ownPt, mapFacei);
+    // The neighbour: the face and point best matching each owner seed.
+    const std::size_t m = nbr.size();
+    nbrMap.assign(m, -1);
+    nbrPt.assign(m, -1);
+    mapFacei = 0;
+    for (label s : seeds) {
+        const auto& of = own[static_cast<std::size_t>(s)];
+        double best = 1e300;
+        label bf = -1, bp = -1;
+        for (std::size_t j = 0; j < m; ++j) {
+            const auto& f = nbr[j];
+            if (f.size() != of.size()) continue;
+            const std::size_t k = f.size();
+            for (std::size_t p = 0; p < k; ++p) {
+                // rotateList(reverseList(f), p + 1) - owner points
+                double sum = 0;
+                for (std::size_t i = 0; i < k; ++i) {
+                    const std::size_t src = (i + k - (p + 1) % k) % k;  // index into reversed list
+                    const label v = f[k - 1 - src];
+                    const Vec3 d = pts[static_cast<std::size_t>(v)] - pts[static_cast<std::size_t>(of[i])];
+                    sum += dot(d, d);
+                }
+                if (sum < best) {
+                    best = sum;
+                    bf = static_cast<label>(j);
+                    bp = static_cast<label>(p);
+                }
+            }
+        }
+        wn.walk(false, bf, bp, nbrMap, nbrPt, mapFacei);
+    }
+}
 
 // The patch dictionary and patchFields of a patchPairs / master / slave entry.
 void splitPatchDict(const io::Dictionary& d, io::Dictionary& info, io::Dictionary& fields) {
@@ -113,8 +295,14 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         io::WriteOptions wo = control.writeOptions();
         wo.pointsMinPrecision = 0;  // createBaffles writes points at writePrecision
         io::TimeDir start{control.startTime, io::timeName(control.startTime, control)};
-        if (!io::listTimes(caseDir).empty()) start = io::startTimeDir(caseDir, control);
-        std::cout << "Create time\n\nCreate mesh for time = " << start.name << "\n\n";
+        {
+            // OpenFOAM's Time: the startTime value itself (startFrom startTime).
+            const StartTime s0 = startTimeOf(control, caseDir);
+            start = io::TimeDir{s0.value, s0.name};
+        }
+        std::cout << "Create time\n\n";
+        printOptimisationSwitches(control, kTool);
+        std::cout << "Create mesh for time = " << start.name << "\n\n";
 
         const std::string pmDir = io::polyMeshDir(caseDir, region);
         io::MeshExtras extras;
@@ -126,6 +314,20 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         io::ParseOptions po;
         po.caseDir = caseDir;
         const io::Dictionary dict = io::readDictionary(dictPath, po);
+        // OpenFOAM 13's dictionary: owner/neighbour patches (directly in the
+        // baffle or in `patches`), `type surface`, `fields` (default off).
+        bool foundation = false;
+        if (const io::Dictionary* bs = dict.findDict("baffles"))
+            for (const io::Entry* be : bs->entries()) {
+                if (!be->isDict()) continue;
+                const io::Dictionary& bd = be->dict();
+                const io::Dictionary* pd = bd.findDict("patches");
+                if (bd.found("owner") || (pd && pd->found("owner")) ||
+                    bd.getOrDefault<std::string>("type", "") == "surface")
+                    foundation = true;
+            }
+        if (foundation) overwrite = true;  // OpenFOAM 13 always overwrites
+        const bool writeFields = !foundation || dict.getOrDefault<bool>("fields", false);
         const bool internalOnly = dict.getOrDefault<bool>("internalFacesOnly", false);
         if (internalOnly) std::cout << "Not converting faces on non-coupled patches.\n\n";
         const MeshGeometry geo = computeGeometry(mesh);
@@ -140,7 +342,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             return -1;
         };
         auto addPatch = [&](const std::string& name, const io::Dictionary& info, const io::Dictionary& fields,
-                            const std::string& baffle, bool pair) -> label {
+                            const std::string& baffle, bool pair, bool fieldGroup = false) -> label {
             const label existing = patchIndex(name);
             if (existing >= 0) {
                 std::cout << "Patch '" << name
@@ -148,7 +350,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 return existing;
             }
             patchNames.push_back(name);
-            newPatches.push_back({name, info, fields, baffle, pair});
+            newPatches.push_back({name, info, fields, baffle, pair, fieldGroup});
             return static_cast<label>(patchNames.size()) - 1;
         };
 
@@ -178,7 +380,8 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                     if (f >= nInternal && internalOnly) continue;
                     sel.emplace_back(f, i < zone->flipMap.size() && zone->flipMap[i]);
                 }
-            } else if (type == "searchableSurface" && bd.get<std::string>("surface") == "plate") {
+            } else if ((type == "searchableSurface" || (foundation && type == "surface")) &&
+                       bd.get<std::string>("surface") == "plate") {
                 // The faces whose owner-to-neighbour centre segment crosses
                 // the plate; the master side is the one the plate normal
                 // (+ along its zero span) points away from.
@@ -204,10 +407,83 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                     }
                     if (inside) sel.emplace_back(f, db < da);
                 }
+            } else if (type == "searchableSurface" && bd.get<std::string>("surface") == "triSurfaceMesh") {
+#ifdef VELA_SINGLE_PRECISION
+                io::refuse(kTool, "triSurfaceMesh selections in single-precision builds");
+#else
+                // searchableSurfaceSelection on a triSurfaceMesh: the internal
+                // faces whose owner-to-neighbour centre segment hits the
+                // surface (triSurfaceSearch's octree findLine, nearest hit);
+                // flipped when the hit triangle's normal opposes the segment.
+                for (const Patch& pt : mesh.patches)
+                    if (pt.size > 0 && isCoupledPatchType(pt.type))
+                        io::refuse(kTool,
+                                   "baffle " + bname + ": triSurfaceMesh selection on a mesh with coupled patches");
+                if (!bd.found("name")) io::refuse(kTool, "baffle " + bname + ": triSurfaceMesh without a name");
+                const std::string sname = bd.get<std::string>("name");
+                const fs::path sp = root / "constant" / "triSurface" / sname;
+                const TriSurfaceData surf = readTriSurface(sp.string(), kTool);
+                std::vector<Vec3> tp;
+                for (const auto& q : surf.points) tp.push_back(Vec3{q[0], q[1], q[2]});
+                auto triP = [&](std::size_t t, int k) {
+                    return tp[static_cast<std::size_t>(surf.faces[t][static_cast<std::size_t>(k)])];
+                };
+                octree::Tree tree;
+                {
+                    std::vector<char> used(tp.size(), 0);
+                    for (const auto& tf : surf.faces)
+                        for (int v : tf) used[static_cast<std::size_t>(v)] = 1;
+                    std::vector<Vec3> upts;
+                    for (std::size_t i = 0; i < tp.size(); ++i)
+                        if (used[i]) upts.push_back(tp[i]);
+                    if (!surf.faces.empty())
+                        tree.build(
+                            octree::searchDomain(upts), static_cast<label>(surf.faces.size()),
+                            [&](label t, const octree::Box& b) {
+                                return trigeom::triOverlapsBox(triP(static_cast<std::size_t>(t), 0),
+                                                               triP(static_cast<std::size_t>(t), 1),
+                                                               triP(static_cast<std::size_t>(t), 2), b);
+                            },
+                            10);
+                }
+                for (label f = 0; f < nInternal && !tree.empty(); ++f) {
+                    const Vec3& a = geo.cellCentres[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                    const Vec3& b =
+                        geo.cellCentres[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])];
+                    Vec3 hp;
+                    const label idx = tree.findLine(
+                        false, a, b, 1e-14,
+                        [&](label ti, const Vec3& st, const Vec3& en, Vec3& pt) {
+                            double t;
+                            const std::size_t k = static_cast<std::size_t>(ti);
+                            return trigeom::triIntersect(triP(k, 0), triP(k, 1), triP(k, 2), st, en - st, 1e-14, pt,
+                                                         t) &&
+                                   t <= 1;
+                        },
+                        hp);
+                    if (idx < 0) continue;
+                    // triangle::unitNormal (zero below ROOTVSMALL), dotted with
+                    // the segment.
+                    const std::size_t k = static_cast<std::size_t>(idx);
+                    const Vec3 p0 = triP(k, 0), p1 = triP(k, 1), p2 = triP(k, 2);
+                    const double e1[3] = {p1.x - p0.x, p1.y - p0.y, p1.z - p0.z};
+                    const double e2[3] = {p2.x - p0.x, p2.y - p0.y, p2.z - p0.z};
+                    double n[3] = {0.5 * (e1[1] * e2[2] - e1[2] * e2[1]), 0.5 * (e1[2] * e2[0] - e1[0] * e2[2]),
+                                   0.5 * (e1[0] * e2[1] - e1[1] * e2[0])};
+                    const double m = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                    for (double& c : n) c = m < 1e-150 ? 0.0 : c / m;
+                    const double d = n[0] * (static_cast<double>(b.x) - a.x) + n[1] * (static_cast<double>(b.y) - a.y) +
+                                     n[2] * (static_cast<double>(b.z) - a.z);
+                    sel.emplace_back(f, d < 0);
+                }
+#endif
             } else {
                 io::refuse(kTool, "baffle " + bname + ": selection type " + type +
                                       (type == "searchableSurface" ? " " + bd.get<std::string>("surface") : ""));
             }
+            // faceSelection: `flip` turns every selected face round.
+            if (bd.getOrDefault<bool>("flip", false))
+                for (auto& fs_ : sel) fs_.second = !fs_.second;
             std::sort(sel.begin(), sel.end());
             std::vector<std::pair<label, label>> pairs;
             if (bd.isDict("patchPairs")) {
@@ -218,22 +494,29 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                     mi.setText("neighbourPatch", bname + "_slave");
                     si.setText("neighbourPatch", bname + "_master");
                 }
-                if (info.get<std::string>("type") == "mappedWall" || info.get<std::string>("type") == "mappedPatch") {
-                    if (!info.findEntry("samplePatch", false, false)) {
-                        mi.setText("samplePatch", bname + "_slave");
-                        si.setText("samplePatch", bname + "_master");
-                    }
+                // The halves' coupleGroup: the baffle's name, or (sameGroup
+                // off, 3D thermal baffles) <name>Group_master / _slave.
+                const bool sameGroup = info.getOrDefault<bool>("sameGroup", true);
+                const std::string gm = sameGroup ? bname : bname + "Group_master";
+                const std::string gs = sameGroup ? bname : bname + "Group_slave";
+                const std::string pt = info.get<std::string>("type");
+                if (pt == "mappedWall" || pt == "mappedPatch") {
+                    mi.setText("coupleGroup", gm);
+                    si.setText("coupleGroup", gs);
                 }
-                const label m = addPatch(bname + "_master", mi, fields, bname, true);
-                pairs.emplace_back(m, addPatch(bname + "_slave", si, fields, bname, true));
+                const label m = addPatch(bname + "_master", mi, fields, gm, true, sameGroup);
+                pairs.emplace_back(m, addPatch(bname + "_slave", si, fields, gs, true, sameGroup));
             } else {
-                // master/slave, then master2/slave2, ...
-                const io::Dictionary& pd = bd.subDict("patches");
+                // master/slave, then master2/slave2, ... (OpenFOAM 13: owner
+                // and neighbour, in `patches` or in the baffle itself).
+                const io::Dictionary& pd = bd.isDict("patches") ? bd.subDict("patches") : bd;
+                const bool on = pd.isDict("owner");
                 for (int k = 1;; ++k) {
                     const std::string suffix = k == 1 ? "" : std::to_string(k);
-                    if (!pd.isDict("master" + suffix)) break;
-                    const io::Dictionary& md = pd.subDict("master" + suffix);
-                    const io::Dictionary& sd = pd.subDict("slave" + suffix);
+                    if (on && k > 1) break;
+                    if (!pd.isDict((on ? "owner" : "master") + suffix)) break;
+                    const io::Dictionary& md = pd.subDict((on ? "owner" : "master") + suffix);
+                    const io::Dictionary& sd = pd.subDict((on ? "neighbour" : "slave") + suffix);
                     io::Dictionary mi, mf, si, sf;
                     splitPatchDict(md, mi, mf);
                     splitPatchDict(sd, si, sf);
@@ -260,6 +543,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             label owner;
             int baffle;  // baffle index, -1 for an original boundary face
             bool slave;
+            label rot = 0;  // first vertex (OpenFOAM 13 cyclic ordering)
         };
         std::vector<std::vector<BFace>> byPatch(patchNames.size());
         // A master face keeps its face's place; slave faces and the extra
@@ -291,6 +575,43 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         }
         for (auto& v : byPatch)
             std::stable_sort(v.begin(), v.end(), [](const BFace& a, const BFace& b) { return a.key < b.key; });
+        auto faceVerts = [&](const BFace& bf) {
+            const label* v = mesh.face(bf.orig);
+            const label n = mesh.faceSize(bf.orig);
+            std::vector<label> f{v[0]};
+            for (label k = 1; k < n; ++k) f.push_back(v[bf.reverse ? n - k : k]);
+            return f;
+        };
+        if (foundation) {
+            // OpenFOAM 13 orders the new cyclic patches by walking them.
+            for (std::size_t p = mesh.patches.size(); p < patchNames.size(); ++p) {
+                const NewPatch& nw = newPatches[p - mesh.patches.size()];
+                if (nw.info.get<std::string>("type") != "cyclic") continue;
+                const label q = patchIndex(nw.info.get<std::string>("neighbourPatch"));
+                if (q < 0) throw std::runtime_error("patch " + nw.name + ": neighbourPatch not found");
+                if (static_cast<std::size_t>(q) < p) continue;  // the owner half orders both
+                if (static_cast<std::size_t>(q) < mesh.patches.size())
+                    io::refuse(kTool, "patch " + nw.name + ": a cyclic whose neighbour patch exists already");
+                auto& own = byPatch[p];
+                auto& nbr = byPatch[static_cast<std::size_t>(q)];
+                if (own.empty() || own.size() != nbr.size()) continue;
+                FaceVerts fo, fn;
+                for (const BFace& bf : own) fo.push_back(faceVerts(bf));
+                for (const BFace& bf : nbr) fn.push_back(faceVerts(bf));
+                std::vector<label> om, op, nm, np;
+                order13(mesh.points, fo, fn, om, op, nm, np);
+                auto apply = [](std::vector<BFace>& v, const std::vector<label>& map, const std::vector<label>& pt) {
+                    std::vector<BFace> r(v.size());
+                    for (std::size_t i = 0; i < v.size(); ++i) {
+                        r[static_cast<std::size_t>(map[i])] = v[i];
+                        r[static_cast<std::size_t>(map[i])].rot = pt[i];
+                    }
+                    v.swap(r);
+                };
+                apply(own, om, op);
+                apply(nbr, nm, np);
+            }
+        }
         std::cout << "Converted " << baffled.size() << " faces into boundary faces\n";
 
         PolyMesh out;
@@ -298,11 +619,17 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         out.nCells = mesh.nCells;
         out.faceOffsets.push_back(0);
         std::vector<label> newInternal(static_cast<std::size_t>(nInternal), -1);
-        auto pushFace = [&](label f, bool reverse) {
+        // OpenFOAM 13 maps every zone through the topology change: each new
+        // face made from a zone face joins the zone, flipped when the face
+        // was reversed.
+        std::vector<std::vector<std::pair<label, bool>>> newFromFace;
+        if (foundation) newFromFace.resize(static_cast<std::size_t>(mesh.nFaces()));
+        auto pushFace = [&](label f, bool reverse, label rot = 0) {
             const label* v = mesh.face(f);
             const label n = mesh.faceSize(f);
-            out.faceVertices.push_back(v[0]);
-            for (label k = 1; k < n; ++k) out.faceVertices.push_back(v[reverse ? n - k : k]);
+            std::vector<label> fv{v[0]};
+            for (label k = 1; k < n; ++k) fv.push_back(v[reverse ? n - k : k]);
+            for (label k = 0; k < n; ++k) out.faceVertices.push_back(fv[static_cast<std::size_t>((k + rot) % n)]);
             out.faceOffsets.push_back(static_cast<label>(out.faceVertices.size()));
         };
         for (label f = 0; f < nInternal; ++f) {
@@ -337,16 +664,26 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 // patchPairs patches are in the baffle's coupleGroup, which
                 // coupled patches write.
                 if (nw.pair && coupledType(np.type)) info.dict.setText("coupleGroup", nw.baffle);
+                // OpenFOAM 13: transformType (none for a new cyclic without
+                // one; it has no `unknown`).
+                if (foundation && np.type == "cyclic" && !nw.info.found("transform") &&
+                    info.dict.findEntry("transform", false, false)) {
+                    info.dict.remove("transform");
+                    if (!info.dict.findEntry("transformType", false, false)) info.dict.setText("transformType", "none");
+                }
                 infos.push_back(info);
             }
             np.start = static_cast<label>(out.owner.size());
             for (const BFace& bf : byPatch[p]) {
-                if (bf.baffle >= 0)
+                if (bf.baffle >= 0) {
                     baffleZone[static_cast<std::size_t>(bf.baffle)].emplace_back(static_cast<label>(out.owner.size()),
                                                                                  bf.slave);
-                else
+                    if (foundation)
+                        newFromFace[static_cast<std::size_t>(bf.orig)].emplace_back(
+                            static_cast<label>(out.owner.size()), bf.reverse);
+                } else
                     newBoundary[static_cast<std::size_t>(bf.orig)] = static_cast<label>(out.owner.size());
-                pushFace(bf.orig, bf.reverse);
+                pushFace(bf.orig, bf.reverse, bf.rot);
                 out.owner.push_back(bf.owner);
             }
             np.size = static_cast<label>(out.owner.size()) - np.start;
@@ -355,6 +692,25 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         io::MeshExtras ox = extras;
         ox.patches = infos;
         for (io::Zone& z : ox.faceZones) {
+            if (foundation) {
+                std::map<label, bool> m;
+                for (std::size_t i = 0; i < z.labels.size(); ++i) {
+                    const label f = z.labels[i];
+                    const bool fl = i < z.flipMap.size() && z.flipMap[i];
+                    const label nf = f < nInternal ? newInternal[static_cast<std::size_t>(f)]
+                                                   : newBoundary[static_cast<std::size_t>(f)];
+                    if (nf >= 0) m[nf] = fl;
+                    for (const auto& [g, rev] : newFromFace[static_cast<std::size_t>(f)]) m[g] = fl != rev;
+                }
+                io::Zone nz{z.name, z.type, {}, {}};
+                nz.oriented = z.oriented;
+                for (const auto& [g, fl] : m) {
+                    nz.labels.push_back(g);
+                    if (z.oriented) nz.flipMap.push_back(fl);
+                }
+                z = nz;
+                continue;
+            }
             io::Zone nz{z.name, z.type, {}, {}};
             for (std::size_t i = 0; i < z.labels.size(); ++i) {
                 const label f = z.labels[i];
@@ -389,12 +745,42 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         std::vector<label> sizes;
         for (const auto& patch : mesh.patches) sizes.push_back(patch.size);
         std::error_code ec;
-        if (fs::is_directory(tdir, ec)) {
-            for (const auto& [name, cls] : fieldsIn(tdir)) {
+        // controlDict `libs` make their patch types real classes, which
+        // write their own form (e.g. wall functions' Cmu, kappa, E) or do
+        // more (thermalBaffle builds a region mesh): refused.
+        const std::vector<std::string> libNames =
+            controlDictLibs(root, caseDir) ? controlDictLibNames(root, caseDir) : std::vector<std::string>{};
+        auto refuseLibraryType = [&](const std::string& cls, const std::string& type, const std::string& where) {
+            if (libNames.empty()) return;
+            const LibraryPatchType how = libraryPatchType(cls, type, libNames);
+            if (how == LibraryPatchType::library || how == LibraryPatchType::unknown)
+                io::refuse(kTool, where + ": patch type " + type + " with controlDict libs (its own written form)");
+        };
+        if (writeFields && fs::is_directory(tdir, ec)) {
+            // OpenFOAM 13 reads <field>.orig when <field> is missing (and
+            // writes <field>).
+            const auto present = fieldsIn(tdir, foundation);
+            for (const auto& [file, cls] : present) {
+                std::string name = file;
+                const bool orig = name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0;
+                if (orig) {
+                    name.resize(name.size() - 5);
+                    if (present.count(name)) continue;
+                }
                 if (kindOf(cls) != FieldKind::vol)
-                    io::refuse(kTool, (tdir / name).string() + ": " + cls + " (only volume fields yet)");
+                    io::refuse(kTool, (tdir / file).string() + ": " + cls + " (only volume fields yet)");
+                if (!libNames.empty()) {
+                    const io::FieldData lf =
+                        io::readField((tdir / file).string(), &extras.patches, &sizes, mesh.nCells);
+                    for (const io::PatchFieldData& pp : lf.patches)
+                        refuseLibraryType(cls, pp.type, (tdir / file).string());
+                    for (const NewPatch& nw : newPatches)
+                        if (nw.patchFields.isDict(name))
+                            refuseLibraryType(cls, nw.patchFields.subDict(name).getOrDefault<std::string>("type", ""),
+                                              (tdir / file).string());
+                }
                 std::cout << "Reading " << cls << ": " << name << "\n";
-                const std::string path = (tdir / name).string();
+                const std::string path = (tdir / file).string();
                 const io::FieldData f = io::readField(path, &extras.patches, &sizes, mesh.nCells);
                 const int nc = f.nComponents;
                 const char* ltype = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
@@ -423,7 +809,8 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                                 for (int k = 0; k < nc; ++k)
                                     piOrig.push_back(internal[static_cast<std::size_t>(c * nc + k)]);
                             }
-                            writtenForm(pd, piOrig, nc, mesh.patches[p].size, true, wo, path + ": patch " + np.name, kTool);
+                            writtenForm(pd, piOrig, nc, mesh.patches[p].size, true, wo, path + ": patch " + np.name,
+                                        kTool);
                         }
                         const io::Dictionary srcDict = pd.dict;
                         const bool grew = static_cast<label>(byPatch[p].size()) != mesh.patches[p].size ||
@@ -474,19 +861,23 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                         if (nw.patchFields.isDict(name)) {
                             pd.dict = nw.patchFields.subDict(name);
                             pd.type = pd.dict.get<std::string>("type");
-                            if (nw.pair && pd.type.size() > 12 &&
-                                pd.type.compare(pd.type.size() - 12, 12, "WallFunction") == 0 &&
+                            if (nw.fieldGroup && !finiteVolumeTypes().count(pd.type) &&
                                 !pd.dict.findEntry("coupleGroup", false, false)) {
-                                // Wall functions write the coupleGroup createBaffles gives them.
+                                // Generic patch fields (e.g. wall functions) write the
+                                // coupleGroup createBaffles gives them.
+                                // (dictionary::set appends it; generic fields write
+                                // their entries in order, then value.)
                                 io::Dictionary dd;
                                 for (const io::Entry* e : pd.dict.entries()) {
-                                    if (e->keyword() == "value") dd.setText("coupleGroup", nw.baffle);
+                                    if (e->keyword() == "value") continue;
                                     if (e->isDict())
                                         dd.set(e->keyword(), e->dict());
                                     else
                                         dd.set(e->keyword(), e->stream());
                                 }
-                                if (!dd.findEntry("coupleGroup", false, false)) dd.setText("coupleGroup", nw.baffle);
+                                dd.setText("coupleGroup", nw.baffle);
+                                if (const io::Entry* v = pd.dict.findEntry("value", false, false))
+                                    dd.set("value", v->stream());
                                 pd.dict = std::move(dd);
                             }
                             pd.hasValue = pd.dict.findEntry("value", false, false) != nullptr;
@@ -556,18 +947,26 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         }
         std::cout << "Writing mesh to " << timeName << "\n";
         io::writePolyMesh(out, outDir.string(), wo, &ox, location);
-        if (ox.cellZones.empty())
+        if (foundation) {
+            // OpenFOAM 13's zone files; none for an empty list.
+            const std::pair<std::vector<io::Zone>*, std::array<const char*, 3>> zl[] = {
+                {&ox.cellZones, {"cellZones", "cellZoneList", "cellLabels"}},
+                {&ox.faceZones, {"faceZones", "faceZoneList", "faceLabels"}},
+                {&ox.pointZones, {"pointZones", "pointZoneList", "pointLabels"}}};
+            for (const auto& [zs, n] : zl)
+                if (!zs->empty()) io::writeZones(*zs, (outDir / n[0]).string(), n[1], n[2], wo, location, true);
+        } else if (ox.cellZones.empty())
             io::writeZones({}, (outDir / "cellZones").string(), "regIOobject", "cellLabels", wo, location);
-        if (ox.faceZones.empty())
+        if (!foundation && ox.faceZones.empty())
             io::writeZones({}, (outDir / "faceZones").string(), "regIOobject", "faceLabels", wo, location);
-        if (ox.pointZones.empty())
+        if (!foundation && ox.pointZones.empty())
             io::writeZones({}, (outDir / "pointZones").string(), "regIOobject", "pointLabels", wo, location);
         if (overwrite) fs::remove_all(fs::path(pmDir) / "sets", ec);
         const fs::path fdir = root / timeName / regionPath;
         fs::create_directories(fdir, ec);
         for (const auto& [name, f] : fields)
             io::writeField((fdir / name).string(), f, (fs::path(timeName) / regionPath).string(), wo);
-        std::cout << "End\n";
+        std::cout << "End\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela createBaffles):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

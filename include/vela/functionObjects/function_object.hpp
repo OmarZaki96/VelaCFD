@@ -21,8 +21,10 @@
 #include <fstream>
 #include <functional>
 #include <iosfwd>
+#include <limits>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -39,6 +41,8 @@ class Chemistry;
 }  // namespace vela::thermo
 namespace vela::fv {
 struct OptionsHost;
+class FvOptions;
+class FvOption;
 }  // namespace vela::fv
 
 namespace vela::lagrangian {
@@ -92,6 +96,9 @@ public:
 
     // Fields of the solver and its transport model.
     virtual const fv::volVectorField& U() const = 0;
+    // False when the host has no velocity field (standalone postProcess
+    // without U read): U() must not be called then.
+    virtual bool hasU() const { return true; }
     virtual const fv::volScalarField& p() const = 0;
     virtual const fv::surfaceScalarField& phi() const = 0;
     virtual const models::IncompressibleMomentumTransport& turbulence() const = 0;
@@ -100,6 +107,9 @@ public:
     virtual bool nuIsField() const { return false; }
     // A scalar field by name (p, nut, k, epsilon, omega, nuEff, ...), or null.
     virtual const fv::volScalarField* findScalarField(const std::string& name) const = 0;
+    // A face-flux field other than phi by name (rhoPhi of the VOF solvers),
+    // or null.
+    virtual const fv::surfaceScalarField* findSurfaceField(const std::string& /*name*/) const { return nullptr; }
     // True in compressible solvers: phi is the mass flux and nu() is not
     // the fluid's viscosity, so objects that need them refuse to run.
     virtual bool compressible() const { return false; }
@@ -155,9 +165,21 @@ public:
     // What the solver's fvOptions read from it, for options a function
     // object reads itself (scalarTransport's fvOptions); null when none.
     virtual const fv::OptionsHost* optionsHost() const { return nullptr; }
+    // True when the mesh moves (its points change during the run).
+    virtual bool meshMoving() const { return false; }
+    // The solver's own fvOptions (OpenFOAM 13 function objects apply the
+    // case's fvModels: scalarTransport's fvModels.source(s)); null when none.
+    virtual fv::FvOptions* caseOptions() const { return nullptr; }
+    // The porosity models of the run (fvOptions explicitPorositySource and
+    // porousSimpleFoam's porosityProperties zones), for forces' porosity.
+    virtual std::vector<const fv::FvOption*> porosityModels() const;
     // Two-phase solvers: the mixture's laminar kinematic viscosity field
     // (the incompressible mixture turbulence model's nu()); null otherwise.
     virtual const fv::volScalarField* mixtureNu() const { return nullptr; }
+    // interFoam: the mixture density field of the forces function objects
+    // (v1912: p in Pa, viscous stress rho*devReff of the mixture
+    // turbulence model); null in every other solver.
+    virtual const fv::volScalarField* mixtureForceDensity() const { return nullptr; }
     // A face-flux field the solver registers but never sets (v1912
     // interFoam's alphaPhiUn, created zero for scalarTransport).
     virtual bool zeroFluxField(const std::string& /*name*/) const { return false; }
@@ -173,6 +195,13 @@ public:
     // FunctionObject::publish, emptied with the function-object list.
     std::map<std::string, const fv::volScalarField*> functionObjectScalars;
     std::map<std::string, const fv::volVectorField*> functionObjectVectors;
+    // Symmetric-tensor fields kept on the host (turbulenceFields R,
+    // devReff): internal and boundary values, 6 components (xx xy xz yy yz zz).
+    struct HostSymmTensorField {
+        const std::vector<double>* internal = nullptr;
+        const std::vector<double>* boundary = nullptr;
+    };
+    std::map<std::string, HostSymmTensorField> functionObjectSymmTensors;
     std::map<std::string, io::DimensionSet> functionObjectDimensions;
     // Clouds evolved by function objects (icoUncoupledKinematicCloud).
     std::vector<const lagrangian::KinematicCloud*> functionObjectClouds;
@@ -187,6 +216,10 @@ public:
     std::map<std::string, StoredSurface> functionObjectSurfaces;
     // The function objects by name, for the ones that read others' results.
     std::map<std::string, const FunctionObject*> functionObjectsByName;
+    // OpenFOAM's function-object trigger index (state triggerIndex, set by
+    // runTimeControl's setTrigger; labelMin until then): objects with
+    // controlMode trigger run while it is within [triggerStart, triggerEnd].
+    long long triggerIndex = std::numeric_limits<int>::min();
 
     // Linear solver for a field (fvSolution/solvers) and solver-line logging
     // (also recorded for solverInfo/residuals).
@@ -196,6 +229,81 @@ public:
     // fields: one entry per solve holding the solved components).
     virtual const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>& solverPerformance()
         const = 0;
+
+    // Function objects with `region <name>` (not region0): the host of that
+    // region, or null when the solver has no such region (refused).
+    virtual Host* regionHost(const std::string& /*region*/) { return nullptr; }
+    // Where postProcessing tables go: <case>/postProcessing, and
+    // <case>/postProcessing/<region> for another region (v1912 writeFile).
+    virtual std::string postProcessingDir() const;
+};
+
+// A region's view for function objects (v1912 `region <name>`): the
+// region's mesh, schemes and fields with the primary's time, log and
+// controls. Fields the region does not have are not found; the primary
+// flow fields (U, p, phi, the turbulence model) are not available.
+class RegionHost final : public Host {
+public:
+    struct Region {
+        std::string name;
+        const PolyMesh* mesh = nullptr;
+        const fv::FvContext* context = nullptr;
+        const fv::FvSchemes* schemes = nullptr;
+        std::function<const fv::volScalarField*(const std::string&)> scalar;
+        std::function<const fv::volVectorField*(const std::string&)> vector;
+    };
+    RegionHost(Host& primary, Region r) : p_(primary), r_(std::move(r)) {}
+    // Function object types that only read the region's fields and write
+    // tables (the others still refuse a region).
+    static bool supports(const std::string& type);
+
+    const io::Case& caseRef() const override { return p_.caseRef(); }
+    const fv::FvContext& context() const override { return *r_.context; }
+    const PolyMesh& polyMesh() const override { return *r_.mesh; }
+    const fv::FvSchemes& schemes() const override { return *r_.schemes; }
+    std::ostream& log() override { return p_.log(); }
+    std::string num(double x) const override { return p_.num(x); }
+    double time() const override { return p_.time(); }
+    double timeToUserTime(double t) const override { return p_.timeToUserTime(t); }
+    double userTimeToTime(double t) const override { return p_.userTimeToTime(t); }
+    const std::string& timeName() const override { return p_.timeName(); }
+    long long timeIndex() const override { return p_.timeIndex(); }
+    const std::string& startTimeName() const override { return p_.startTimeName(); }
+    const std::string& fileStartTimeName() const override { return p_.fileStartTimeName(); }
+    double startTime() const override { return p_.startTime(); }
+    bool writeTime() const override { return p_.writeTime(); }
+    double deltaT() const override { return p_.deltaT(); }
+    double deltaT0() const override { return p_.deltaT0(); }
+    bool transient() const override { return p_.transient(); }
+    double endTime() const override { return p_.endTime(); }
+    bool hasU() const override { return false; }
+    const fv::volVectorField& U() const override { throw unavailable("U"); }
+    const fv::volScalarField& p() const override { throw unavailable("p"); }
+    const fv::surfaceScalarField& phi() const override { throw unavailable("phi"); }
+    const models::IncompressibleMomentumTransport& turbulence() const override { throw unavailable("turbulence"); }
+    scalar nu() const override { throw unavailable("nu"); }
+    const fv::volScalarField* findScalarField(const std::string& name) const override {
+        if (const fv::volScalarField* f = r_.scalar ? r_.scalar(name) : nullptr) return f;
+        if (const auto it = functionObjectScalars.find(name); it != functionObjectScalars.end()) return it->second;
+        return nullptr;
+    }
+    const fv::volVectorField* findRegionVectorField(const std::string& name) const {
+        return r_.vector ? r_.vector(name) : nullptr;
+    }
+    linalg::LinearSolver& linearSolver(const std::string& name) override { throw unavailable("solver " + name); }
+    void logSolve(const std::vector<linalg::SolverPerformance>& perf) override { p_.logSolve(perf); }
+    const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>& solverPerformance()
+        const override {
+        return p_.solverPerformance();
+    }
+    std::string postProcessingDir() const override { return p_.postProcessingDir() + "/" + r_.name; }
+
+private:
+    std::runtime_error unavailable(const std::string& what) const {
+        return std::runtime_error("function object in region " + r_.name + ": " + what + " is not available there");
+    }
+    Host& p_;
+    Region r_;
 };
 
 // OpenFOAM timeControl: when a function object executes or writes.
@@ -208,6 +316,11 @@ public:
     // Decides for the current time; call once per time step.
     bool check(const Host& host);
     bool onEnd() const { return kind_ == Kind::onEnd; }
+    // runTime/adjustableRunTime intervals are user times (OpenFOAM's
+    // userTimeToTime): converted once the host is known.
+    void toTime(const Host& host) {
+        if (kind_ == Kind::runTime) interval_ = host.userTimeToTime(interval_);
+    }
 
 private:
     enum class Kind { timeStep, writeTime, runTime, clockTime, cpuTime, onEnd, none };
@@ -317,6 +430,16 @@ protected:
     io::FieldData readStartField(const std::string& name) const;
     // A field by name (null if there is none): the scalar fields of
     // findScalarField, U, then the fields function objects published.
+    // True if `name` is a regular expression (OpenFOAM wordRe), not a word.
+    static bool isPattern(const std::string& name);
+    // Names of the volume fields known to the solver and function objects,
+    // sorted, for selecting fields by regular expression.
+    std::vector<std::string> registeredNames() const;
+    // The scalar and vector volume fields named or matched by `selection`
+    // (OpenFOAM wordRes), each list sorted and unique; a name that is no
+    // field gives a notice, a pattern that matches none does not.
+    void selectVolFields(const std::vector<std::string>& selection, std::vector<std::string>& scalars,
+                         std::vector<std::string>& vectors, const std::string& who) const;
     const fv::volScalarField* scalarField(const std::string& name) const;
     const fv::volVectorField* vectorField(const std::string& name) const;
 

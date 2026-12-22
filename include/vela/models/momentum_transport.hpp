@@ -88,6 +88,11 @@ struct ModelContext {
     // files (k.air, epsilon.air, nut.air), as OpenFOAM's IOobject::groupName.
     std::string group{};
     std::string fieldName(const std::string& base) const { return group.empty() ? base : base + "." + group; }
+    // adjointOptimisationFoam primal solvers with useSolverNameForFields:
+    // the model's fields are named <field><solverSuffix> and read from that
+    // file when it exists, else from the base file (OpenFOAM v1912's
+    // variablesSet::renameTurbulenceField).
+    std::string solverSuffix{};
 };
 
 class ViscosityModel;
@@ -113,6 +118,11 @@ public:
     // corrector, as OpenFOAM turbulence->correct(). `finalIter` selects the
     // "<field>Final" solver and relaxation settings in PIMPLE.
     virtual void correct(bool /*finalIter*/) {}
+    // RAS `turbulence off` in an OpenFOAM Foundation case: the model's
+    // fields are not solved, nut keeps the value of validate() (OpenFOAM's
+    // correct() returns at once). Solvers skip correct() then.
+    bool frozen() const { return frozen_; }
+    void setFrozen(bool f) { frozen_ = f; }
     // Start of a new time step: store old-time levels.
     virtual void storeOldTimes() {}
     // Moving meshes: whether the model follows mesh motion, and the update
@@ -129,6 +139,9 @@ public:
     // LES region and 0 elsewhere, as OpenFOAM's LESRegion(); false for
     // other models.
     virtual bool lesRegion(scalar* /*out*/) const { return false; }
+    // An LES delta (cell values) by OpenFOAM field name ("delta", and
+    // "hmax" of IDDESDelta), or null (read by the DEShybrid scheme).
+    virtual const Array<scalar>* lesDeltaField(const std::string& /*name*/) const { return nullptr; }
     // A model field by name (nut, k, epsilon, omega, nuEff), or null.
     virtual const fv::volScalarField* findField(const std::string& name) const {
         if (name == "nu" && nuField_) return nuField_.get();
@@ -145,6 +158,9 @@ public:
     bool compressible() const { return svc_.rho() != nullptr; }
     // The laminar viscosity field, or null for a constant nu().
     const fv::volScalarField* nuField() const { return nuField_.get(); }
+    // The generalised-Newtonian nu that OpenFOAM writes at write times
+    // (constant/transportProperties model other than Newtonian), else null.
+    const fv::volScalarField* writtenNu() const;
     // The solver's own laminar viscosity field when it has one (the
     // two-phase mixture's, current after each mixture update), else
     // nuField(); null for a constant nu().
@@ -170,11 +186,20 @@ public:
     // Set by makeMomentumTransport when nuEff() is in the field registry.
     bool nuEffRegistered_ = false;
 
+private:
+    bool frozen_ = false;
+
 protected:
     fv::volVectorField& U_;
     const fv::surfaceScalarField& phi_;
     scalar nu_;
     const fv::FvSchemes& schemes_;
+    // Incompressible OpenFOAM 13 case (Foundation dialect): its
+    // linearViscousStress form and RAS model forms.
+    bool foundation_ = false;
+    // OpenFOAM 13 RAS nutMaxCoeff (RAS dict, default 1e5): the epsilon and
+    // omega bounds keep nut below nutMaxCoeff nu.
+    scalar nutMaxCoeff13_ = 1e5;
     TransportServices& svc_;
     std::unique_ptr<ViscosityModel> viscosity_;
     std::unique_ptr<fv::volScalarField> nuField_;

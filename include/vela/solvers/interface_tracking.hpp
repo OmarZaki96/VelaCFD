@@ -10,6 +10,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -30,6 +31,7 @@ class VolField;
 namespace vela::solvers {
 
 class LaplacianMotion;
+class FaFreeSurface;
 
 class InterfaceTracking {
 public:
@@ -42,17 +44,31 @@ public:
                       const PolyMesh& mesh, const std::vector<Patch>& fvPatches,
                       const std::vector<label>& polyFaceOfFv, const std::string& startTime, scalar nu,
                       std::ostream& log);
+    ~InterfaceTracking();
 
     // Before the motion solve of an outer corrector: moves the control
     // points by the relative flux through the surface (phiRel, FvMesh face
     // numbering) and sets the surface points' motion velocities.
     // ddtCoeff: 1 (Euler) or 1 + dt/(dt + dt0) (backward).
+    // newStep: the first call of a time step.
     void setSurfaceMotion(const PolyMesh& mesh, const std::vector<scalar>& phiRel, double deltaT, double ddtCoeff,
-                          LaplacianMotion& motion);
+                          bool newStep, LaplacianMotion& motion);
 
     // After the mesh moved: the surface velocity Us, the velocity gradient
     // and the pressure of the free-surface conditions.
-    void meshMoved(const PolyMesh& mesh, fv::VolField<Vec3>& U, fv::VolField<scalar>& p);
+    void meshMoved(const PolyMesh& mesh, fv::VolField<Vec3>& U, fv::VolField<scalar>& p, double deltaT);
+
+    // A soluble surfactant (finite-area surfaces): the bulk concentration C
+    // that the flow solver solves (in mol/m^3), its diffusivity and the
+    // value it starts from. The solver sets the hooks that solve it.
+    bool solubleSurfactant() const;
+    scalar bulkConc() const;
+    scalar bulkDiffusion() const;
+    // patchValues(): C on the free-surface patch (patch-face order);
+    // solve(gradient): sets the patch gradient, solves C and returns the
+    // new patch values.
+    void setBulkHooks(std::function<std::vector<scalar>()> patchValues,
+                      std::function<std::vector<scalar>(const std::vector<scalar>&)> solve);
 
     // The area fields and control points, written at write times.
     void write(const std::string& timeDir, const std::string& timeName, const io::WriteOptions& opts) const;
@@ -62,6 +78,10 @@ public:
     std::vector<Vec3> controlPointsFaOrder() const;
 
 private:
+    void setupFiniteArea(const io::Case& c, const io::Dictionary& transport, const PolyMesh& mesh, const Patch& pp,
+                         const std::string& fsName, const std::vector<label>& faceLabels,
+                         const std::vector<std::string>& normalsCorrection, const std::string& startTime);
+
     struct Geometry {
         std::vector<Vec3> Cf, Sf, n;     // faces: centre, area vector, unit normal
         std::vector<scalar> A;           // |Sf|
@@ -75,6 +95,7 @@ private:
     void slipEnds(const Geometry& g, const std::vector<Vec3>& us, Vec3 ends[2]) const;
 
     std::ostream& log_;
+    const io::Dictionary* motionDict_ = nullptr;
     std::string caseDir_;
     label patchi_ = -1;  // free-surface patch (FvMesh/PolyMesh patch index)
     label fvStart_ = 0;             // first FvMesh face of the patch
@@ -101,6 +122,12 @@ private:
     std::vector<Vec3> Us_;
     Vec3 UsEnds_[2]{};
     std::vector<scalar> pa_;
+    // Curved, closed or surfactant-laden surfaces (normalMotionDir,
+    // pureFreeSurface false): the finite-area implementation.
+    std::unique_ptr<FaFreeSurface> fa_;
+    std::function<std::vector<scalar>()> bulkPatchValues_;
+    std::function<std::vector<scalar>(const std::vector<scalar>&)> bulkSolve_;
+    io::FieldData CsFile_;
 };
 
 }  // namespace vela::solvers

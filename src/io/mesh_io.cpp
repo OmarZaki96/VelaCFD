@@ -6,10 +6,13 @@
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
+#include <map>
+#include <set>
 #include <sstream>
 #include <type_traits>
 
 #include "vela/io/lexer.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
 
@@ -90,6 +93,13 @@ std::vector<Zone> readZones(const std::string& path, const char* labelsKey) {
             std::vector<std::int64_t> flips = d.get<std::vector<std::int64_t>>("flipMap");
             z.flipMap.assign(flips.begin(), flips.end());
         }
+        // OpenFOAM 13 writes no `type`, and no flipMap for a face zone
+        // without orientation.
+        if (z.type.empty()) {
+            const std::string k = labelsKey;
+            z.type = k == "cellLabels" ? "cellZone" : k == "faceLabels" ? "faceZone" : "pointZone";
+            if (z.type == "faceZone") z.oriented = d.found("flipMap");
+        }
         zones.push_back(std::move(z));
     }
     return zones;
@@ -99,6 +109,12 @@ std::vector<Zone> readZones(const std::string& path, const char* labelsKey) {
 void readCoupling(const Dictionary& d, PatchCoupling& c) {
     d.readIfPresent("neighbourPatch", c.neighbourPatch);
     d.readIfPresent("transform", c.transform);
+    // OpenFOAM 13: transformType none|rotational|translational (none: the
+    // halves coincide, which `unknown` finds from the geometry).
+    if (!d.found("transform")) {
+        std::string tt;
+        if (d.readIfPresent("transformType", tt)) c.transform = tt == "none" ? "unknown" : tt;
+    }
     if (d.readIfPresent("separationVector", c.separation)) c.hasSeparation = true;
     d.readIfPresent("rotationAxis", c.rotationAxis);
     d.readIfPresent("rotationCentre", c.rotationCentre);
@@ -117,6 +133,30 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
 // mappedPatchBase::readOffsetMode: an explicit offsetMode, else the entry
 // that is present (offsets, distance, offset).
 void readMapping(const Dictionary& d, label nFaces, PatchMapping& m) {
+    // OpenFOAM Foundation (v10+): `neighbourRegion`/`neighbourPatch` and a
+    // transformType instead of v1912's sample controls: the neighbour
+    // patch's face nearest each face centre, moved by the transform.
+    if (!d.found("sampleMode") && (d.found("neighbourPatch") || d.found("neighbourRegion") || d.found("coupleGroup"))) {
+        if (!d.found("neighbourPatch"))
+            refuse("mappedSampleMode", d.sourceName() + ": " + d.path() +
+                                           ": a Foundation mapped patch without neighbourPatch (coupleGroup) is not "
+                                           "supported yet");
+        m.sampleMode = "nearestPatchFace";
+        d.readIfPresent("neighbourRegion", m.sampleRegion);
+        m.samplePatch = d.get<std::string>("neighbourPatch");
+        m.offsetMode = "uniform";
+        const std::string tt = d.getOrDefault<std::string>("transformType", "");
+        if (tt.empty()) {
+            m.autoTransform = true;
+        } else if (tt == "translational") {
+            m.offset = -d.get<Vec3>("separation");
+        } else if (tt != "none") {
+            refuse("mappedSampleMode", d.sourceName() + ": " + d.path() + ": mapped transformType " + tt +
+                                           " is not supported yet (none, translational, or none given)");
+        }
+        for (const char* k : {"moveUpdate", "method", "matchTol", "isExtrudedRegion"}) (void)d.findEntry(k);
+        return;
+    }
     d.readIfPresent("sampleMode", m.sampleMode);
     d.readIfPresent("sampleRegion", m.sampleRegion);
     d.readIfPresent("samplePatch", m.samplePatch);
@@ -148,6 +188,12 @@ void readMapping(const Dictionary& d, label nFaces, PatchMapping& m) {
 }
 
 }  // namespace
+
+std::vector<std::pair<std::string, Dictionary>> readNamedDictListFile(const std::string& path) {
+    FileHeader h;
+    Lexer lx = openListFile(path, h);
+    return readNamedDictList(lx);
+}
 
 std::vector<label> readSetLabels(const std::string& path) {
     FileHeader h;
@@ -224,19 +270,51 @@ std::string meshInstanceDir(const std::string& caseDir, const std::string& regio
     return polyMeshDir(caseDir, region);
 }
 
-std::vector<std::pair<std::string, Dictionary>> readNamedDictListFile(const std::string& path) {
-    FileHeader h;
-    Lexer lx = openListFile(path, h);
-    return readNamedDictList(lx);
-}
-
 std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* patches) {
     FileHeader h;
     Lexer lx = openListFile((fs::path(dir) / "boundary").string(), h);
     std::vector<PatchInfo> infos;
     if (patches) patches->clear();
-    for (auto& [name, d] : readNamedDictList(lx)) {
+    auto entries = readNamedDictList(lx);
+    // OpenFOAM 13 non-conformal couples (createNonConformalCouples): the
+    // nonConformalCyclic and nonConformalError patches hold no faces in the
+    // stored mesh (OpenFOAM cuts the original patches against each other
+    // when the mesh is stitched). VelaCFD couples the original patches as a
+    // cyclicAMI pair instead: an approximation of OpenFOAM 13's conservative
+    // face intersection.
+    std::map<std::string, std::pair<std::string, const Dictionary*>> nonConformal;  // original -> (partner, ncc)
+    for (const auto& [name, d] : entries) {
+        if (d.get<std::string>("type") != "nonConformalCyclic" || d.get<label>("nFaces") != 0) continue;
+        const std::string orig = d.get<std::string>("originalPatch");
+        const std::string nbr = d.get<std::string>("neighbourPatch");
+        for (const auto& [n2, d2] : entries)
+            if (n2 == nbr && d2.found("originalPatch")) nonConformal[orig] = {d2.get<std::string>("originalPatch"), &d};
+    }
+    if (!nonConformal.empty())
+        notices().approximated((fs::path(dir) / "boundary").string(), "nonConformalCyclic",
+                               "OpenFOAM 13 non-conformal couples run as cyclicAMI pairs of their original patches "
+                               "(AMI weights, not OpenFOAM 13's stitched faces): results differ from OpenFOAM 13");
+    for (auto& [name, d] : entries) {
+        const std::string type0 = d.get<std::string>("type");
+        if ((type0 == "nonConformalCyclic" || type0 == "nonConformalError") && d.get<label>("nFaces") == 0 &&
+            !nonConformal.empty()) {
+            for (const std::string& k : d.keys()) d.findEntry(k);
+            continue;
+        }
         PatchInfo info;
+        if (const auto it = nonConformal.find(name); it != nonConformal.end()) {
+            const Dictionary& ncc = *it->second.second;
+            d.setText("type", "cyclicAMI");
+            d.setText("neighbourPatch", it->second.first);
+            for (const char* k : {"transformType", "matchTolerance", "separationVector", "rotationAxis",
+                                  "rotationCentre", "rotationAngle"})
+                if (const Entry* e = ncc.findEntry(k); e && e->isStream()) d.set(k, e->stream());
+            // OpenFOAM 13 puts the uncovered parts of the original patches in
+            // the nonConformalError patches; here faces with little overlap
+            // fall back to their own values (AMI lowWeightCorrection).
+            if (!d.found("lowWeightCorrection")) d.setText("lowWeightCorrection", "0.2");
+            info.nonConformalAsAMI = true;
+        }
         info.name = name;
         info.type = d.get<std::string>("type");
         if (d.found("inGroups")) info.groups = d.get<std::vector<std::string>>("inGroups");
@@ -254,7 +332,7 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             if (p.type == "cyclic" || info.type == "cyclicAMI" || info.type == "cyclicACMI" ||
                 info.type == "cyclicPeriodicAMI")
                 readCoupling(d, p.coupling);
-            if (info.type == "mappedPatch" || info.type == "mappedWall") readMapping(d, p.size, p.mapping);
+            if (info.type == "mappedPatch" || info.type == "mappedWall" || info.type == "mappedFilmWall" || info.type == "mappedFilmSurface" || info.type == "mappedExtrudedWall" || info.type == "mapped") readMapping(d, p.size, p.mapping);
             patches->push_back(std::move(p));
         }
         info.dict = std::move(d);
@@ -276,6 +354,25 @@ std::vector<Vec3> readPoints(const std::string& path, bool* binary) {
     return points;
 }
 
+void readFaces(const std::string& path, std::vector<label>& offsetsOut, std::vector<label>& verticesOut) {
+    FileHeader h;
+    Lexer lx = openListFile(path, h);
+    std::vector<std::int64_t> offsets, verts;
+    if (h.className == "faceCompactList") {
+        offsets = lx.readLabelList();
+        verts = lx.readLabelList();
+    } else if (h.className == "faceList") {
+        lx.readFaceList(offsets, verts);
+    } else {
+        lx.error("unsupported faces class '" + h.className + "'");
+    }
+    if (offsets.empty()) offsets.push_back(0);
+    if (offsets.back() != static_cast<std::int64_t>(verts.size()))
+        lx.error("face offsets do not match the vertex list");
+    offsetsOut = toLabels(offsets, lx);
+    verticesOut = toLabels(verts, lx);
+}
+
 PolyMesh readPolyMesh(const std::string& dir, MeshExtras* extras, bool validate) {
     const fs::path base(dir);
     PolyMesh mesh;
@@ -288,24 +385,7 @@ PolyMesh readPolyMesh(const std::string& dir, MeshExtras* extras, bool validate)
     }
 
     // faces
-    {
-        FileHeader h;
-        Lexer lx = openListFile((base / "faces").string(), h);
-        std::vector<std::int64_t> offsets, verts;
-        if (h.className == "faceCompactList") {
-            offsets = lx.readLabelList();
-            verts = lx.readLabelList();
-        } else if (h.className == "faceList") {
-            lx.readFaceList(offsets, verts);
-        } else {
-            lx.error("unsupported faces class '" + h.className + "'");
-        }
-        if (offsets.empty()) offsets.push_back(0);
-        if (offsets.back() != static_cast<std::int64_t>(verts.size()))
-            lx.error("face offsets do not match the vertex list");
-        mesh.faceOffsets = toLabels(offsets, lx);
-        mesh.faceVertices = toLabels(verts, lx);
-    }
+    readFaces((base / "faces").string(), mesh.faceOffsets, mesh.faceVertices);
 
     // owner / neighbour
     {
@@ -392,6 +472,74 @@ void writePoints(const std::vector<Vec3>& points, const std::string& dir, const 
     writeFileContents((fs::path(dir) / object).string(), s, opts.compress);
 }
 
+// A patch's boundary entry as OpenFOAM's polyPatch::write lays it out:
+// type, physicalType, inGroups, nFaces, startFace, then the type's own
+// entries. Scalars are written the way an OpenFOAM stream does (6
+// significant digits).
+Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info) {
+    Dictionary d;
+    // OpenFOAM's order: type, physicalType, inGroups, nFaces,
+    // startFace, then the patch type's own entries. Scalars are
+    // written the way an OpenFOAM stream does (6 significant digits).
+    d.setText("type", p.type);
+    auto copy = [&](const Entry* e) {
+        if (e->isDict()) {
+            d.set(e->keyword(), e->dict());
+            return;
+        }
+        TokenList toks = e->stream();
+        for (Token& t : toks) {
+            if (t.type != Token::Type::Scalar) continue;
+            std::ostringstream os;
+            os << t.scalarValue;
+            t = Token::makeWord(os.str(), t.line);
+        }
+        d.set(e->keyword(), std::move(toks));
+    };
+    if (info) {
+        if (const Entry* e = info->dict.findEntry("physicalType")) copy(e);
+        const Entry* g = info->dict.findEntry("inGroups");
+        // polyPatch (constraint types) and wallPolyPatch add their
+        // own type to the groups read.
+        std::vector<std::string> groups;
+        bool plain = g && g->isStream();
+        if (plain)
+            for (const Token& t : g->stream()) {
+                if (t.isWord() && t.text != "List<word>")
+                    groups.push_back(t.text);
+                else if (!t.isLabel() && !t.isPunct('(') && !t.isPunct(')'))
+                    plain = false;
+            }
+        // (polyPatch::constraintType: the point patch constraint
+        // types; not overset or cyclicPeriodicAMI.)
+        static const std::set<std::string> ownGroup = {
+            "wall",      "empty",          "symmetry",  "symmetryPlane", "wedge",
+            "cyclic",    "cyclicSlip",     "cyclicAMI", "cyclicACMI",    "nonuniformTransformCyclic",
+            "processor", "processorCyclic"};
+        const bool own = ownGroup.count(p.type) > 0;
+        if (own && (!g || plain) && std::find(groups.begin(), groups.end(), p.type) == groups.end()) {
+            groups.push_back(p.type);
+            std::string text = std::to_string(groups.size()) + "(";
+            for (std::size_t i = 0; i < groups.size(); ++i) text += (i ? " " : "") + groups[i];
+            d.setText("inGroups", text + ")");
+        } else if (g) {
+            copy(g);
+        }
+    } else if (p.type == "wall" || isConstraintPatchType(p.type)) {
+        d.setText("inGroups", "List<word> 1(" + p.type + ")");
+    }
+    d.setText("nFaces", std::to_string(p.size));
+    d.setText("startFace", std::to_string(p.start));
+    if (info) {
+        for (const Entry* e : info->dict.entries()) {
+            const std::string& k = e->keyword();
+            if (k == "type" || k == "nFaces" || k == "startFace" || k == "physicalType" || k == "inGroups") continue;
+            copy(e);
+        }
+    }
+    return d;
+}
+
 void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOptions& opts, const MeshExtras* extras,
                    const std::string& loc) {
     const fs::path base(dir);
@@ -444,49 +592,16 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
         writeFileContents((base / "neighbour").string(), s, opts.compress);
     }
     {
-        WriteOptions ascii = opts;
-        ascii.binary = false;  // OpenFOAM writes boundary as ASCII
-        std::string s = fileHeader("polyBoundaryMesh", loc, "boundary", ascii);
+        // The header keeps the write format (OpenFOAM's binary boundary files
+        // say "format binary"; their dictionaries are text, but list entries
+        // such as mappedWall offsets are written binary).
+        std::string s = fileHeader("polyBoundaryMesh", loc, "boundary", opts);
         s += std::to_string(mesh.patches.size()) + "\n(\n";
         for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
             const Patch& p = mesh.patches[i];
-            Dictionary d;
             const PatchInfo* info = nullptr;
             if (extras && i < extras->patches.size() && extras->patches[i].name == p.name) info = &extras->patches[i];
-            // OpenFOAM's order: type, physicalType, inGroups, nFaces,
-            // startFace, then the patch type's own entries. Scalars are
-            // written the way an OpenFOAM stream does (6 significant digits).
-            d.setText("type", p.type);
-            auto copy = [&](const Entry* e) {
-                if (e->isDict()) {
-                    d.set(e->keyword(), e->dict());
-                    return;
-                }
-                TokenList toks = e->stream();
-                for (Token& t : toks) {
-                    if (t.type != Token::Type::Scalar) continue;
-                    std::ostringstream os;
-                    os << t.scalarValue;
-                    t = Token::makeWord(os.str(), t.line);
-                }
-                d.set(e->keyword(), std::move(toks));
-            };
-            if (info) {
-                for (const char* k : {"physicalType", "inGroups"})
-                    if (const Entry* e = info->dict.findEntry(k)) copy(e);
-            } else if (p.type == "wall" || isConstraintPatchType(p.type)) {
-                d.setText("inGroups", "List<word> 1(" + p.type + ")");
-            }
-            d.setText("nFaces", std::to_string(p.size));
-            d.setText("startFace", std::to_string(p.start));
-            if (info) {
-                for (const Entry* e : info->dict.entries()) {
-                    const std::string& k = e->keyword();
-                    if (k == "type" || k == "nFaces" || k == "startFace" || k == "physicalType" || k == "inGroups")
-                        continue;
-                    copy(e);
-                }
-            }
+            const Dictionary d = writtenPatchDict(p, info);
             s += "    " + p.name + "\n    {\n";
             std::string body = d.toString();
             // indent body by 8
@@ -517,11 +632,17 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
 // (binary) when empty, otherwise "List<T> " and the list: N(a b) for up to
 // 10 values, N{v} when all values are equal (ASCII), else one value per
 // line (ASCII) or the raw bytes (binary).
+// OpenFOAM 13 (`foundation`) keeps the "List<T> " prefix on empty lists:
+// "List<T> 0()" (ASCII), "List<T> \n0\n" (binary).
 template <class T, class Put>
-void appendZoneList(std::string& s, const char* type, const std::vector<T>& v, const WriteOptions& opts, Put put) {
+void appendZoneList(std::string& s, const char* type, const std::vector<T>& v, const WriteOptions& opts, Put put,
+                    bool foundation = false) {
     const std::size_t n = v.size();
     if (n == 0) {
-        s += opts.binary ? "0" : "0()";
+        if (foundation)
+            s += std::string("List<") + type + "> " + (opts.binary ? "\n0\n" : "0()");
+        else
+            s += opts.binary ? "0" : "0()";
         return;
     }
     s += std::string("List<") + type + "> ";
@@ -561,10 +682,16 @@ void appendZoneList(std::string& s, const char* type, const std::vector<T>& v, c
 }
 
 void writeZones(const std::vector<Zone>& zones, const std::string& path, const char* className, const char* labelsKey,
-                const WriteOptions& opts, const std::string& location) {
+                const WriteOptions& opts, const std::string& location, bool foundation) {
     std::string s = fileHeader(className, location, fs::path(path).filename().string(), opts);
     auto putLabel = [](std::string& o, label l) { o += std::to_string(l); };
-    auto putBool = [](std::string& o, bool b) { o += b ? '1' : '0'; };
+    // OpenFOAM 13 writes bools as words.
+    auto putBool = [foundation](std::string& o, bool b) {
+        if (foundation)
+            o += b ? "true" : "false";
+        else
+            o += b ? '1' : '0';
+    };
     auto key = [](std::string k) {
         k.resize(std::max<std::size_t>(k.size() + 1, 16), ' ');
         return k;
@@ -576,14 +703,16 @@ void writeZones(const std::vector<Zone>& zones, const std::string& path, const c
         for (std::size_t i = 0; i < zones.size(); ++i) {
             const Zone& z = zones[i];
             if (i) s += "\n";
-            s += z.name + "\n{\n    type " + z.type + ";\n" + key(labelsKey);
-            appendZoneList(s, "label", z.labels, opts, putLabel);
+            s += z.name + "\n{\n";
+            if (!foundation) s += "    type " + z.type + ";\n";
+            s += key(labelsKey);
+            appendZoneList(s, "label", z.labels, opts, putLabel, foundation);
             s += ";\n";
-            if (z.type == "faceZone") {
+            if (z.type == "faceZone" && (!foundation || z.oriented)) {
                 std::vector<bool> flip = z.flipMap;
                 flip.resize(z.labels.size(), false);
                 s += key("flipMap");
-                appendZoneList(s, "bool", flip, opts, putBool);
+                appendZoneList(s, "bool", flip, opts, putBool, foundation);
                 s += ";\n";
             }
             s += "}\n";

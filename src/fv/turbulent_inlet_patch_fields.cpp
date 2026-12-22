@@ -3,6 +3,7 @@
 #include "vela/fv/turbulent_inlet_patch_fields.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -12,6 +13,7 @@
 #include <stdexcept>
 
 #include "vela/core/foam_eigen.hpp"
+#include "vela/fv/boundary_data.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/dictionary.hpp"
@@ -231,67 +233,13 @@ struct Eddy {
     }
 };
 
-// A list file of constant/boundaryData: optional FoamFile header, then
-// N ( values ), each value a number or a parenthesised tuple.
-std::vector<double> readBoundaryDataList(const std::string& path, int nc) {
-    const io::TokenList toks = io::tokenize(io::readFileContents(path), path);
-    std::size_t i = 0;
-    if (i < toks.size() && toks[i].isWord("FoamFile")) {
-        int depth = 0;
-        for (++i; i < toks.size(); ++i) {
-            if (toks[i].isPunct('{')) ++depth;
-            if (toks[i].isPunct('}') && --depth == 0) {
-                ++i;
-                break;
-            }
-        }
-    }
-    std::vector<double> v;
-    bool open = false;
-    for (; i < toks.size(); ++i) {
-        const io::Token& t = toks[i];
-        if (!open) {
-            if (t.isPunct('(')) open = true;
-            continue;  // the count
-        }
-        if (t.isNumber()) v.push_back(t.number());
-    }
-    if (v.size() % static_cast<std::size_t>(nc) != 0) throw std::runtime_error(path + ": malformed list");
-    return v;
-}
+std::vector<double> readBoundaryDataList(const std::string& path, int nc) { return boundary_data::readList(path, nc); }
 
-// pointToPointPlanarInterpolation with nearestOnly (mapMethod nearestCell):
-// matchPoints with an unlimited tolerance, i.e. the nearest sample point,
-// candidates in order of distance from the samples' mean (stable).
+// pointToPointPlanarInterpolation with nearestOnly (mapMethod nearestCell).
 std::vector<label> nearestSamples(const std::vector<D3>& Cf, const std::string& pointsFile) {
-    const std::vector<double> sp = readBoundaryDataList(pointsFile, 3);
-    const std::size_t ns = sp.size() / 3;
-    std::vector<D3> src(ns);
-    for (std::size_t j = 0; j < ns; ++j) src[j] = {sp[3 * j], sp[3 * j + 1], sp[3 * j + 2]};
-    D3 o;
-    for (const D3& q : src) o = o + q;
-    o = D3{o.x / double(ns), o.y / double(ns), o.z / double(ns)};
-    std::vector<double> m1(ns);
-    for (std::size_t j = 0; j < ns; ++j) {
-        const D3 dd = src[j] - o;
-        m1[j] = dot(dd, dd);
-    }
-    std::vector<std::size_t> order(ns);
-    std::iota(order.begin(), order.end(), 0);
-    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return m1[a] < m1[b]; });
-    std::vector<label> nearest(Cf.size(), -1);
-    for (std::size_t i = 0; i < Cf.size(); ++i) {
-        double best = 1e300;
-        for (std::size_t j : order) {
-            const D3 dd = Cf[i] - src[j];
-            const double ds = dot(dd, dd);
-            if (ds < best) {
-                best = ds;
-                nearest[i] = static_cast<label>(j);
-            }
-        }
-    }
-    return nearest;
+    std::vector<boundary_data::P3> dest(Cf.size());
+    for (std::size_t i = 0; i < Cf.size(); ++i) dest[i] = {Cf[i].x, Cf[i].y, Cf[i].z};
+    return boundary_data::nearestPoints(dest, boundary_data::readPoints(pointsFile));
 }
 
 // A per-face entry of the condition (uniform or nonuniform, nc components)
@@ -322,9 +270,12 @@ std::vector<double> entryOrBoundaryData(const io::Dictionary& d, const std::stri
         std::cout << log << key << " from \"" << bdDir + "/0/" + key << "\"\n";
     }
     if (v.size() == static_cast<std::size_t>(nc)) {
-        const std::vector<double> one = v;
-        v.clear();
-        for (label i = 0; i < n; ++i) v.insert(v.end(), one.begin(), one.end());
+        // A uniform value, expanded per face (indexed copies: GCC 13's
+        // -Warray-bounds misfires on repeated vector::insert here).
+        const auto snc = static_cast<std::size_t>(nc);
+        std::vector<double> all(static_cast<std::size_t>(n) * snc);
+        for (std::size_t k = 0; k < all.size(); ++k) all[k] = v[k % snc];
+        v.swap(all);
     }
     return v;
 }
@@ -1059,5 +1010,108 @@ std::vector<std::pair<std::string, std::string>> TurbulentDigitalFilterInletPatc
     t += ")";
     return {{"randomBox", t}};
 }
+
+}  // namespace vela::fv
+
+// ------------------------------------------------------------ turbulentInlet
+namespace vela::fv {
+
+namespace {
+constexpr int nCmpt(scalar) { return 1; }
+constexpr int nCmpt(const Vec3&) { return 3; }
+double& cmpt(std::array<double, 3>& a, int i) { return a[static_cast<std::size_t>(i)]; }
+std::array<double, 3> toArr(scalar v) { return {double(v), 0, 0}; }
+std::array<double, 3> toArr(const Vec3& v) { return {double(v.x), double(v.y), double(v.z)}; }
+template <class T>
+T fromArr(const std::array<double, 3>& a);
+template <>
+scalar fromArr<scalar>(const std::array<double, 3>& a) {
+    return scalar(a[0]);
+}
+template <>
+Vec3 fromArr<Vec3>(const std::array<double, 3>& a) {
+    return Vec3{scalar(a[0]), scalar(a[1]), scalar(a[2])};
+}
+}  // namespace
+
+template <class T>
+struct RandomTurbulentInletPatchField<T>::State {
+    lagrangian::CloudRandom rnd{0};
+    std::array<double, 3> scale{};
+    double alpha = 0.1;
+    std::vector<std::array<double, 3>> ref, cur;
+};
+
+template <class T>
+RandomTurbulentInletPatchField<T>::RandomTurbulentInletPatchField(const FvContext& ctx, label patchi,
+                                                                  const PatchFieldSpec<T>& spec)
+    : MixedPatchField<T>(ctx, patchi, MixedPatchField<T>::Kind::fixedValue, spec, "turbulentInlet"),
+      s_(std::make_unique<State>()) {
+    State& s = *s_;
+    const Patch& p = ctx.patches()[patchi];
+    const std::string where = "patch " + p.name + ": turbulentInlet";
+    if (!spec.dict) throw std::runtime_error(where + " needs its dictionary entries");
+    const io::Dictionary& d = *spec.dict;
+    // v1912 draws from one generator per process: the fluctuations of a
+    // decomposed run differ from a serial one.
+    if (parallel::active()) io::refuse("turbulentInlet", where + " in a decomposed run");
+    s.scale = toArr(d.get<T>("fluctuationScale"));
+    s.alpha = d.getOrDefault<double>("alpha", 0.1);
+    const label n = p.size;
+    const std::vector<T> ref = readPatchValues<T>(d, "referenceField", n);
+    for (label i = 0; i < n; ++i) s.ref.push_back(toArr(ref[static_cast<std::size_t>(ref.size() == 1 ? 0 : i)]));
+    // Starting values: `value` if given, else referenceField.
+    const std::vector<T>& v0 = spec.value.empty() ? ref : spec.value;
+    if (ref.empty() || v0.empty()) throw std::runtime_error(where + ": referenceField and value need values");
+    for (label i = 0; i < n; ++i) s.cur.push_back(toArr(v0[static_cast<std::size_t>(v0.size() == 1 ? 0 : i)]));
+    if (spec.value.empty()) {
+        std::vector<T> out;
+        for (const auto& a : s.cur) out.push_back(fromArr<T>(a));
+        this->refValue().assign(out);
+    }
+}
+
+template <class T>
+RandomTurbulentInletPatchField<T>::~RandomTurbulentInletPatchField() = default;
+
+template <class T>
+void RandomTurbulentInletPatchField<T>::updateCoeffs(const PatchUpdateArgs&) {
+    const FieldRegistry& reg = this->ctx_.registry();
+    if (curTimeIndex_ == reg.timeIndex()) return;
+    relax();
+    curTimeIndex_ = reg.timeIndex();
+}
+
+template <class T>
+void RandomTurbulentInletPatchField<T>::relax() {
+    State& s = *s_;
+    const int nc = nCmpt(T{});
+    const double a = s.alpha;
+    const double rmsCorr = std::sqrt(12 * (2 * a - a * a)) / a;
+    std::vector<T> out;
+    out.reserve(s.cur.size());
+    std::vector<std::array<double, 3>> r(s.cur.size());
+    for (auto& ri : r)
+        for (int c = 0; c < nc; ++c) cmpt(ri, c) = s.rnd.sample01();
+    for (std::size_t i = 0; i < s.cur.size(); ++i) {
+        const auto& ref = s.ref[i];
+        double magRef = 0;
+        if (nc == 1) {
+            magRef = std::fabs(ref[0]);
+        } else {
+            magRef = std::sqrt(ref[0] * ref[0] + ref[1] * ref[1] + ref[2] * ref[2]);
+        }
+        for (int c = 0; c < nc; ++c) {
+            const double fl = ((rmsCorr * ((cmpt(r[i], c) - 0.5) * s.scale[static_cast<std::size_t>(c)])) * magRef);
+            double& v = cmpt(s.cur[i], c);
+            v = (1 - a) * v + a * (ref[static_cast<std::size_t>(c)] + fl);
+        }
+        out.push_back(fromArr<T>(s.cur[i]));
+    }
+    this->refValue().assign(out);
+}
+
+template class RandomTurbulentInletPatchField<scalar>;
+template class RandomTurbulentInletPatchField<Vec3>;
 
 }  // namespace vela::fv

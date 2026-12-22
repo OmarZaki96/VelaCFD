@@ -42,7 +42,7 @@ void SimpleSolver::iterate() {
     profileMark("pressure correction");
     updateDerivedVelocity();
     turbulence_->correctViscosity();
-    turbulence_->correct(false);
+    if (!turbulence_->frozen()) turbulence_->correct(false);
     profileMark("turbulence");
 }
 

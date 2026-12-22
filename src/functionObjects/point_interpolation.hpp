@@ -15,6 +15,12 @@
 // In decomposed runs the points on processor patches add the cells (or
 // patch faces) of every processor sharing them, so point values are the
 // serial ones; pointValues() is then collective (every processor calls it).
+// Given the processor patches, the values are also added across
+// processorCyclic patches of translational cyclics, in v1912's order
+// (volPointInterpolation): collocated copies summed, then each cyclic and
+// processorCyclic patch adds the other side's values (a point on two such
+// patches adds both), then every copy takes the value of its copy on the
+// lowest processor.
 // The work is done on the host: sampling evaluates a few points per write.
 #pragma once
 
@@ -24,12 +30,16 @@
 #include "vela/fv/vol_field.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 namespace vela::functionObjects {
 
 class CellPointInterpolation {
 public:
     explicit CellPointInterpolation(const PolyMesh& mesh);
+    // Decomposed runs: also adds the values across processorCyclic patches
+    // (see above). Collective.
+    CellPointInterpolation(const PolyMesh& mesh, const std::vector<parallel::ProcessorPatch>& processorPatches);
 
     // Point values (one per mesh point) of a field.
     template <class T>
@@ -64,6 +74,13 @@ public:
     const std::vector<label>& cellFaces() const { return cellFaces_; }
 
 private:
+    void build(const std::vector<parallel::ProcessorPatch>* processorPatches);
+    // Adds the coupled contributions to point data (v1912 order, above).
+    template <class T>
+    void syncPoints(std::vector<T>& v) const;
+    template <class T>
+    void sumShared(std::vector<T>& v, bool masterOnly) const;
+
     const PolyMesh& mesh_;
     MeshGeometry geo_;  // in PolyMesh numbering
     // Per point: sources (cell index >= 0, or -(boundary face index)-1) and
@@ -74,12 +91,35 @@ private:
     bool coupledPoints_ = false;
     label nShared_ = 0;               // points shared with other processors
     std::vector<label> sharedEntry_;  // per point: entry among them, or -1
+    std::vector<char> sharedMaster_;  // per point: this processor holds the master copy
+    // processorCyclic patches of translational cyclics: per face vertex (in
+    // face order) the point, and the patch points (first occurrence) with
+    // the face-vertex slot the neighbour's value arrives in.
+    struct ProcCyclic {
+        int neighbProcNo = -1;
+        int tag = 0;
+        std::vector<label> slotPoints;             // own point of every face-vertex slot
+        std::vector<std::pair<label, label>> add;  // (point, slot of the neighbour's value)
+    };
+    std::vector<ProcCyclic> procCyclic_;
     // Translational cyclic patches (owner sides, in patch order): matched
     // point pairs. OpenFOAM's cyclicPointPatchField::swapAddSeparated adds
     // each side's value to the other, patch by patch.
     std::vector<std::vector<std::pair<label, label>>> cyclicPairs_;
     template <class T>
     void addCyclic(std::vector<T>& v) const;
+    // Point constraints of symmetry, symmetryPlane and wedge patches.
+    struct PointOp {
+        bool project = false;  // wedge: projection; symmetry: mean with the reflection
+        std::vector<label> points;
+        std::vector<Vec3> normals;
+    };
+    std::vector<PointOp> patchOps_;
+    std::vector<label> cornerPoints_;
+    std::vector<int> cornerRank_;
+    std::vector<Vec3> cornerDir_;
+    void makeConstraints();
+    void constrain(std::vector<Vec3>& v) const;
 };
 
 // Whether a patch type couples its faces to other cells (no patch values

@@ -25,9 +25,11 @@
 #include "vela/mesh/overset.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 
 namespace vela::overset {
 
@@ -41,6 +43,104 @@ constexpr scalar kGreat = 1e15;     // OpenFOAM GREAT (double)
 constexpr double kOfSmall = 1e-15;  // OpenFOAM SMALL (double)
 constexpr double kOfVSmall = 1e-300;
 constexpr double kRootVSmall = 1e-150;
+
+// OpenFOAM's leastSquares cellCellStencil weights (an inverseDistance
+// stencil with implicit least-squares weights): d_j = donor_j - sample,
+// w_j = 1/|d_j|^2, A_j = w_j d_j, W = sum w_j, dw = sum A_j; with
+// P = pinv(A^T A) (singular values <= SMALL*max and < VSMALL dropped, as
+// v1912's SVD and inv) and B = P A^T: W -= sum_ij B_ij w_j dw_i and
+// weight_j = (w_j - sum_i B_ij w_j dw_i)/W. A donor at the sample, or
+// |W| < SMALL*(sum w_j), gives the first donor weight 1.
+std::vector<double> leastSquaresWeights(const Vec3& sample, const std::vector<Vec3>& donors) {
+    constexpr double small = 1e-15, vsmall = 1e-300;
+    const std::size_t n = donors.size();
+    std::vector<double> weights(n, 0.0);
+    std::vector<std::array<double, 3>> wd(n);
+    std::vector<double> lw(n);
+    double W = 0;
+    std::array<double, 3> dw{0, 0, 0};
+    bool shortC = n == 0;
+    for (std::size_t j = 0; j < n && !shortC; ++j) {
+        const std::array<double, 3> d{double(donors[j].x - sample.x), double(donors[j].y - sample.y),
+                                      double(donors[j].z - sample.z)};
+        const double m2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        if (std::sqrt(m2) < kRootVSmall) {
+            shortC = true;
+            break;
+        }
+        lw[j] = 1.0 / m2;
+        for (int k = 0; k < 3; ++k) {
+            wd[j][k] = lw[j] * d[k];
+            dw[k] += wd[j][k];
+        }
+        W += lw[j];
+    }
+    if (!shortC) {
+        // M = A^T A, then its eigen-decomposition by Jacobi rotations (the
+        // SVD of a symmetric positive semi-definite matrix).
+        double M[3][3] = {};
+        for (std::size_t j = 0; j < n; ++j)
+            for (int a = 0; a < 3; ++a)
+                for (int b = 0; b < 3; ++b) M[a][b] += wd[j][a] * wd[j][b];
+        double V[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        for (int sweep = 0; sweep < 100; ++sweep) {
+            const double off = std::fabs(M[0][1]) + std::fabs(M[0][2]) + std::fabs(M[1][2]);
+            if (off == 0) break;
+            for (int p = 0; p < 2; ++p) {
+                for (int q = p + 1; q < 3; ++q) {
+                    if (M[p][q] == 0) continue;
+                    const double theta = (M[q][q] - M[p][p]) / (2 * M[p][q]);
+                    const double t = (theta >= 0 ? 1.0 : -1.0) / (std::fabs(theta) + std::sqrt(theta * theta + 1));
+                    const double c = 1 / std::sqrt(t * t + 1), sn = t * c;
+                    for (int k = 0; k < 3; ++k) {
+                        const double mkp = M[k][p], mkq = M[k][q];
+                        M[k][p] = c * mkp - sn * mkq;
+                        M[k][q] = sn * mkp + c * mkq;
+                    }
+                    for (int k = 0; k < 3; ++k) {
+                        const double mpk = M[p][k], mqk = M[q][k];
+                        M[p][k] = c * mpk - sn * mqk;
+                        M[q][k] = sn * mpk + c * mqk;
+                    }
+                    for (int k = 0; k < 3; ++k) {
+                        const double vkp = V[k][p], vkq = V[k][q];
+                        V[k][p] = c * vkp - sn * vkq;
+                        V[k][q] = sn * vkp + c * vkq;
+                    }
+                }
+            }
+        }
+        double S[3] = {M[0][0], M[1][1], M[2][2]};
+        const double sMax = std::max({S[0], S[1], S[2]});
+        double Sinv[3];
+        for (int k = 0; k < 3; ++k) {
+            if (S[k] <= small * sMax) S[k] = 0;
+            Sinv[k] = std::fabs(S[k]) < vsmall ? 0.0 : 1.0 / S[k];
+        }
+        double P[3][3] = {};
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b)
+                for (int k = 0; k < 3; ++k) P[a][b] += V[a][k] * Sinv[k] * V[b][k];
+        // B = P A^T (3 x n).
+        std::vector<std::array<double, 3>> B(n);
+        for (std::size_t j = 0; j < n; ++j)
+            for (int i = 0; i < 3; ++i) B[j][i] = P[i][0] * wd[j][0] + P[i][1] * wd[j][1] + P[i][2] * wd[j][2];
+        const double saveDiag = W;
+        for (int i = 0; i < 3; ++i)
+            for (std::size_t j = 0; j < n; ++j) W -= B[j][i] * lw[j] * dw[i];
+        if (std::fabs(W) < small * std::fabs(saveDiag)) {
+            shortC = true;
+        } else {
+            for (std::size_t j = 0; j < n; ++j)
+                weights[j] = (lw[j] - B[j][0] * lw[j] * dw[0] - B[j][1] * lw[j] * dw[1] - B[j][2] * lw[j] * dw[2]) / W;
+        }
+    }
+    if (shortC && n > 0) {
+        std::fill(weights.begin(), weights.end(), 0.0);
+        weights[0] = 1;
+    }
+    return weights;
+}
 
 struct Box {
     Vec3 min{kGreat, kGreat, kGreat};
@@ -687,6 +787,14 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
             }
             const Vec3 sample = g.cellCentres[c];
             std::vector<scalar> w(st.size(), 0);
+            if (s.method == "leastSquares") {
+                const std::vector<double> lw = leastSquaresWeights(sample, pts);
+                for (std::size_t i = 0; i < st.size(); ++i) w[i] = static_cast<scalar>(lw[i]);
+                out.stencilCells.insert(out.stencilCells.end(), st.begin(), st.end());
+                out.stencilWeights.insert(out.stencilWeights.end(), w.begin(), w.end());
+                out.stencilOffsets[c + 1] = static_cast<label>(out.stencilCells.size());
+                continue;
+            }
             scalar sum = 0;
             bool exact = false;
             for (std::size_t i = 0; i < st.size(); ++i) {

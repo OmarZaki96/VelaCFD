@@ -24,6 +24,45 @@ results are written to `processor<r>/<time>/`, as OpenFOAM does, so
 Only rank 0 writes the log and the `postProcessing/` tables; function-object
 values are reduced over all processors first.
 
+## Multi-world runs (`-world`, OpenFOAM v2412)
+
+Several cases can run together as the worlds of one MPI job, coupled
+through patches with OpenFOAM v2412's `mappedMixedField` condition and its
+`sampleWorld` entry (the laplacianFoam multiWorld1/multiWorld2 tutorials):
+
+```
+# app.schema, one line per world
+-np 1 vela -case left -world left
+-np 1 vela -case right -world right
+
+mpirun -app app.schema
+```
+
+Each process names its world; MPI is split by world name, so every world
+runs its own case as a serial run (decomposed worlds, `-world` with
+`-parallel`, are refused by `mappedMixedField`). Each process uses one host
+thread share, as in decomposed runs. On its first update a coupled patch
+swaps its faces with the patch `samplePatch` of world `sampleWorld` and
+computes face-area-weighted AMI weights of the neighbour's faces onto its
+own (the faces need not match); every update after that the two sides swap
+their patch-internal values and delta coefficients and set
+`refValue` = the neighbour's interpolated value, `refGradient` = 0 and
+`valueFraction` = nbrDelta / (nbrDelta + myDelta), as v2412. Supported:
+`sampleMode nearestPatchFaceAMI`, zero `offset`, `sampleRegion region0`,
+scalar and vector fields; refused: `weightField`, `sampleDatabase` (the
+exchange through the `syncObjects` function object of multiWorld1's second
+run), sampling the own world. `value`, `refValue`, `refGradient` and
+`valueFraction` are required, as in v2412. An error in one world stops all
+of them.
+
+`tests/parallel/multi_world_validation.sh` (gate `multiWorld`) runs two
+generated cases, two worlds with non-matching faces (3 against 2 per side)
+and three worlds each coupled to both others, against results stored from
+OpenFOAM v2412 (agreement ~1e-15, must-fail controls on a diffusivity and on
+a boundary value seen only through the couplings). The multiWorld1 and
+multiWorld2 tutorials themselves match v2412 to 1e-15 with tight solver
+tolerances.
+
 ## Building
 
 MPI is optional. With `VELA_ENABLE_MPI=ON` (the default) and an MPI library
@@ -164,9 +203,33 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   agglomeration, and the gathered coarsest solve expands it into one entry
   per donor (`HaloExchange::slotDonors`). Wall distance crosses split
   pairs by gathering the neighbour half's wall points.
+- `cyclicPeriodicAMI` pairs may be split too, and so may the cyclic that
+  repeats them (its faces on processorCyclic patches count as its own):
+  every process gathers the pair and both halves of the periodic cyclic
+  and searches the periodic images on the whole pair, keeping the stored
+  number of transforms as a serial run does. A pair whose periodic cyclic
+  is cut counts as split even when the pair itself is on one process.
+  Face fields on these patches are written as `cyclicAMI`, as v1912 does
+  (it has no `cyclicPeriodicAMI` face-field type). Split `cyclicACMI`
+  pairs are still refused: keep them on one processor with
+  `preservePatches`.
 - Wall distance (meshWave, for k-omega SST, Spalart-Allmaras, LES/DES)
   crosses processor patches like OpenFOAM's FaceCellWave, iterating until
   no process has changes left.
+- Surface films (kinematicSingleLayer, thermoSingleLayer) run on the film
+  region's own decomposition (`decomposePar -region wallFilmRegion`, any
+  split): the film mesh gets its processor halo, and a film cell's gas face
+  may be on another process. Every process gathers the centres of the gas
+  sample patch once and matches its film faces to them; the gas values
+  next to the wall (U, p, rho, T, vapour fraction, mu) and the cloud's
+  sources then travel to the film, and the film's mass and energy
+  transfer, thickness and surface temperature back to the gas, through
+  fixed send lists (`RemoteCells`). The contact angle force treats a
+  processor face as v1912 does (its patch value is the neighbour cell's),
+  and with distributed random angles each process draws its own sequence,
+  as OpenFOAM does. Film summaries and Courant numbers are reduced over the
+  processes. Films coupled to a VOF liquid (compressibleInterFilmFoam) are
+  still refused in decomposed runs.
 
 ## Validation
 
@@ -214,9 +277,21 @@ on the floatingObject mesh, the body cut between 2 processors) match
 OpenFOAM's decomposed run to about 1e-6 after 5 steps: the flow starting
 from rest amplifies round-off, so the decomposition alone moves either
 code by about 1e-5 and the serial run is not a reference.
+Surface films on reactingParcelFoam's rivuletPanel (gas split 2x2, film
+4x1, so many film cells sample the gas on another processor): the
+tutorial's kinematic film with random contact angles matches OpenFOAM's
+decomposed run to 1e-15, and an evaporating thermoSingleLayer film over
+the solved gas matches OpenFOAM's serial run to 1e-11. OpenFOAM's own
+decomposed evaporating film drifts from its serial run (3e-4 in the film
+velocity at 0.01 s, from the second step), while VelaCFD's stays at its
+serial run.
 Each case has a must-fail control (nu changed by 0.1%), and a determinism
 gate requires identical bytes from two decomposed runs (and different bytes
 after a one-ULP change of nu).
+
+The finite-area solvers' decomposed runs (processor area patches) are
+gated in `tests/finiteArea/finite_area_validation.sh`; see
+docs/finite-area.md.
 
 For the k-epsilon and SST cases the reference is OpenFOAM's serial run:
 OpenFOAM's own decomposed runs differ from its serial run by up to 1e-3 to 1e-2 (k, nut),

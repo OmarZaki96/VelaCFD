@@ -15,6 +15,7 @@
 #include <type_traits>
 #include <unordered_map>
 
+#include "../fv/coded/coded_library.hpp"
 #include "../utilities/tri_surface_io.hpp"
 #include "body_motion_detail.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
@@ -655,8 +656,12 @@ private:
         Vec3 axis{0, 0, 0}, origin{0, 0, 0}, waveNumber{0, 0, 0};
         scalar angle0 = 0, angularAmplitude = 0;
         std::vector<Vec3> p0;
+        // codedFixedValue: the compiled code (its `patch().Cf()` are the
+        // patch points) and its label for messages.
+        fv::coded::EntryFunction coded = nullptr;
+        std::string codedWhat;
         bool fixed() const {
-            return type == "fixedValue" || type == "uniformFixedValue" || type == "oscillatingDisplacement" ||
+            return type == "fixedValue" || type == "codedFixedValue" || type == "uniformFixedValue" || type == "oscillatingDisplacement" ||
                    type == "waveMaker" || type == "angularOscillatingDisplacement" ||
                    type == "angularOscillatingVelocity" || type == "oscillatingVelocity" ||
                    type == "waveDisplacement" || type == "timeVaryingUniformFixedValue" || type == "zeroFixedValue" ||
@@ -677,6 +682,42 @@ private:
     std::vector<PointPatch> pointPatches_;
     void projectSurfaceSlip(PointPatch& pp, const PolyMesh& mesh);
     label patchIndex(const PointPatch& pp) const { return static_cast<label>(&pp - pointPatches_.data()); }
+    // codedFixedValue point condition: runs the code with the patch points
+    // as its faces and the current values; operator== sets the new ones.
+    void evaluateCoded(PointPatch& pp, const PolyMesh& mesh, double t, double deltaT) {
+        constexpr int nc = kVector ? 3 : 1;
+        const std::size_t n = pp.points.size();
+        std::vector<double> pts(3 * n), zeros(3 * n, 0.0), mags(n, 0.0), values(nc * n), internal(nc * n);
+        for (std::size_t k = 0; k < n; ++k) {
+            const Vec3& x = mesh.points[static_cast<std::size_t>(pp.points[k])];
+            pts[3 * k] = x.x;
+            pts[3 * k + 1] = x.y;
+            pts[3 * k + 2] = x.z;
+            if constexpr (kVector) {
+                values[3 * k] = pp.value[k].x;
+                values[3 * k + 1] = pp.value[k].y;
+                values[3 * k + 2] = pp.value[k].z;
+            } else {
+                values[k] = pp.value[k];
+            }
+        }
+        internal = values;
+        VelaCodedContext c{};
+        c.kind = VELA_CODED_FIXED_VALUE;
+        c.nComponents = nc;
+        c.nFaces = static_cast<long>(n);
+        c.Cf = pts.data();
+        c.Sf = zeros.data();
+        c.magSf = mags.data();
+        c.deltaCoeffs = mags.data();
+        c.internal = internal.data();
+        c.value = values.data();
+        c.patchName = pp.codedWhat.c_str();
+        c.fieldName = pointName_.c_str();
+        const fv::FieldRegistry& reg = ctx_.registry();
+        fv::coded::run(pp.coded, c, pp.codedWhat, t, deltaT, reg.deltaT0(), reg.timeIndex(), reg.timeName());
+        for (std::size_t k = 0; k < n; ++k) pp.value[k] = fromDoubles<T>(values, k);
+    }
     // Cell conditions read as uniformFixedValue (null elsewhere).
     std::vector<std::unique_ptr<fv::Function1<T>>> cellUniform_;
     std::vector<std::pair<std::size_t, io::Dictionary>> cellUniformDicts_;
@@ -771,12 +812,15 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         std::size_t i = 0;
         diffusivity_ = parseDiffusivity(t, i, coeffs.path() + "/diffusivity", patches);
         // OpenFOAM's motionDiffusivity::New reads what the model needs and
-        // leaves the rest of the stream unread (the cylinder overset
-        // tutorial has "uniform 1").
+        // leaves the rest of the stream unread, silently (the overset
+        // tutorials have "uniform 1"): a quiet unread notice, which -strict
+        // accepts.
         if (i != t.size()) {
-            io::notices().ignored(
-                "constant/dynamicMeshDict", coeffs.path() + "/diffusivity",
-                "the tokens after " + diffusivity_.description() + " (" + io::toString(t) + "), as OpenFOAM does");
+            io::notices().add(io::Notice{io::NoticeKind::unread, "constant/dynamicMeshDict",
+                                         coeffs.path() + "/diffusivity",
+                                         "the tokens after " + diffusivity_.description() + " (" + io::toString(t) +
+                                             ") are not read, as in OpenFOAM",
+                                         true});
         }
     }
     // motionDirectional reads the cell motion velocity: v1912 fails for any
@@ -887,6 +931,35 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
             pp.value.assign(pp.points.size(), T{});
         } else if (pp.type == "zeroFixedValue") {
             pp.value.assign(pp.points.size(), T{});
+        } else if (pp.type == "codedFixedValue") {
+            // Compiled as a codedFixedValue condition of a patch whose
+            // faces are the patch points (OpenFOAM's codedFixedValue point
+            // patch field): time, Cf (the points) and operator==.
+            const io::Dictionary& d = pd.dict;
+            fv::coded::Source src;
+            src.kind = fv::coded::Source::Kind::fixedValue;
+            if (!d.readIfPresent("name", src.name) && !d.readIfPresent("redirectType", src.name))
+                throw std::runtime_error(path + ": patch " + patches[i].name + ": codedFixedValue needs name");
+            src.fieldType = kVector ? "vector" : "scalar";
+            src.code = fv::coded::codeEntry(d, "code");
+            src.codeInclude = fv::coded::codeEntry(d, "codeInclude");
+            src.localCode = fv::coded::codeEntry(d, "localCode");
+            if (src.code.empty())
+                io::refuse("coded", path + ": patch " + patches[i].name +
+                                        ": codedFixedValue without `code` (code from system/codeDict) is not "
+                                        "supported yet");
+            io::notices().ignored(d, "codeOptions",
+                                  "VelaCFD compiles the code against its own interface header; compiler options "
+                                  "for OpenFOAM libraries do not apply");
+            io::notices().ignored(d, "codeLibs", "VelaCFD does not link OpenFOAM libraries into coded conditions");
+            src.where = std::filesystem::path(path).filename().string() + ", patch " + patches[i].name;
+            src.caseDir = io::notices().caseDir().empty() ? "." : io::notices().caseDir();
+            pp.coded = fv::coded::load(src, std::cout);
+            pp.codedWhat = src.where + ": codedFixedValue " + src.name;
+            const std::vector<double> v = pointData_.patchValues(i, pp.points.size());
+            pp.value.assign(pp.points.size(), T{});
+            for (std::size_t k = 0; k < v.size() / (kVector ? 3 : 1) && k < pp.value.size(); ++k)
+                pp.value[k] = fromDoubles<T>(v, k);
         } else if (kVector && (pp.type == "angularOscillatingDisplacement" || pp.type == "angularOscillatingVelocity" ||
                                pp.type == "oscillatingVelocity" || pp.type == "waveDisplacement")) {
             const std::string where = path + ": patch " + patches[i].name + ": " + pp.type;
@@ -1635,6 +1708,7 @@ void LaplacianMotionImpl<T>::updatePointBoundary(double t, double deltaT, const 
             }
         }
         if (pp.uniformValue) std::fill(pp.value.begin(), pp.value.end(), pp.uniformValue->value(t));
+        if (pp.coded) evaluateCoded(pp, mesh, t, deltaT);
         if (pp.type == "oscillatingDisplacement")
             std::fill(pp.value.begin(), pp.value.end(), pp.amplitude * std::sin(pp.omega * static_cast<scalar>(t)));
         if constexpr (kVector) {
@@ -2279,6 +2353,10 @@ std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
         } else if (pointPatches_[i].fixed()) {
             c.patches[i].type = "cellMotion";
             c.patches[i].dict.setText("type", "cellMotion");
+            // A condition other than overset on an overset patch names the
+            // patch type (OpenFOAM's reconstructPar needs it).
+            if (cellMotion_->context().patches()[i].type == "overset")
+                c.patches[i].dict.setText("patchType", "overset");
         } else if (pointPatches_[i].slipLike()) {
             c.patches[i].type = pointPatches_[i].type;
             c.patches[i].dict.setText("type", pointPatches_[i].type);

@@ -41,6 +41,9 @@ struct ProcessorPatch {
     // processor) 1 + the index of the owner half of the cyclic, so that both
     // sides of the pair use the same tag (as OpenFOAM's processorCyclic tag).
     int tag = 0;
+    // processorCyclic: the cyclic patch it refers to (index in
+    // PolyMesh::patches), -1 for processor patches.
+    label referPatch = -1;
 };
 
 // The processor patches of a mesh, in patch order, with ghost slots numbered

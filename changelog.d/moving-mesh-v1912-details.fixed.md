@@ -1,0 +1,4 @@
+- Moving meshes: a solid-body motion restarted without `<time>/polyMesh/points` starts from `constant/polyMesh` (as OpenFOAM v1912), not from the motion's points at the start time.
+- Moving meshes: the convection coefficients of `symmetry`/`symmetryPlane` patches use the stored boundary value (OpenFOAM's `transformFvPatchField`), which keeps the old face normals until the field is next corrected.
+- Pair collisions on moving meshes rebuild their interaction lists on the moved mesh (as OpenFOAM v1912 does whenever the mesh changes).
+- Clouds with `cellValueSourceCorrection` on moving meshes use the current cell volumes for the corrected carrier velocity and temperature (they kept the initial volumes).

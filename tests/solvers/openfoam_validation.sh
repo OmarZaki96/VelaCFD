@@ -237,6 +237,14 @@ newCase "$c4" "$WORK/pitzDailyKEpsilon_kLowRe"
 bc "$WORK/pitzDailyKEpsilon_kLowRe" k lowerWall "type kLowReWallFunction; value uniform 1e-3;"
 bc "$WORK/pitzDailyKEpsilon_kLowRe" k upperWall "type kLowReWallFunction; Ceps2 1.8; Ck -0.4; Bk 8.5; C 10; value uniform 1e-3;"
 cases+=("pitzDailyKEpsilon_kLowRe simpleFoam velaSimple 10 U p phi k epsilon nut")
+# epsilonWallFunction lowReCorrection on both walls (simpleFoam bump2D):
+# below yPlusLam epsilon = 2 k nu/y^2 and no production, with
+# nutLowReWallFunction on the lower wall.
+newCase "$c4" "$WORK/pitzDailyKEpsilon_epsLowRe"
+bc "$WORK/pitzDailyKEpsilon_epsLowRe" epsilon lowerWall "type epsilonWallFunction; lowReCorrection on; value uniform 1e-3;"
+bc "$WORK/pitzDailyKEpsilon_epsLowRe" epsilon upperWall "type epsilonWallFunction; lowReCorrection on; value uniform 1e-3;"
+bc "$WORK/pitzDailyKEpsilon_epsLowRe" nut lowerWall "type nutLowReWallFunction; value uniform 0;"
+cases+=("pitzDailyKEpsilon_epsLowRe simpleFoam velaSimple 10 U p phi k epsilon nut")
 # fixedShearStress on the upper wall: the wall velocity that gives the
 # prescribed (kinematic) shear stress with the model's nuEff.
 newCase "$c4" "$WORK/pitzDailyKEpsilon_fixedShearStress"
@@ -866,6 +874,24 @@ for des in SpalartAllmarasDES:SA SpalartAllmarasDDES:SA SpalartAllmarasIDDES:SA 
         cases+=("$n pisoFoam velaPimple 0.0002 U p phi nut k omega")
     fi
 done
+# DES with the van Driest delta (the vortexShed tutorial's setting): the
+# damped filter width is recomputed from the wall y* before each turbulence
+# correction (every second step with calcInterval 2 in the SST case).
+for des in SpalartAllmarasDDES:SA:1 kOmegaSSTDES:SST:2; do
+    IFS=: read -r model fam interval <<< "$des"
+    n=pitzDailyDES_${model}_vanDriest
+    cs="$WORK/$n"
+    newCase "$WORK/pitzDaily${fam}DESStart" "$cs"
+    rm -rf "$cs/0" && cp -r "$WORK/pitzDaily${fam}DESStart/0.0002" "$cs/0" && rm -rf "$cs/0/uniform"
+    fd -entry LES/LESModel -set "$model" "$cs/constant/turbulenceProperties"
+    fd -entry LES/delta -set vanDriest "$cs/constant/turbulenceProperties"
+    fd -entry LES/vanDriestCoeffs/calcInterval -add "$interval" "$cs/constant/turbulenceProperties"
+    if [ "$fam" = SA ]; then
+        cases+=("$n pisoFoam velaPimple 0.0002 U p phi nut nuTilda")
+    else
+        cases+=("$n pisoFoam velaPimple 0.0002 U p phi nut k omega")
+    fi
+done
 
 # scalarTransportFoam pitzDaily tutorial (linearUpwind T in the tutorial's
 # velocity field), 20 steps; the must-fail control changes DT.
@@ -981,6 +1007,26 @@ for bft in boundaryWallFunctions boundaryLaunderSharma; do
     fd -entry 'solvers/"(k|epsilon|R|nuTilda)"/maxIter' -set 100 "$cb/system/fvSolution"
     fd -entry endTime -set 400 "$cb/system/controlDict"
     cases+=("$bft boundaryFoam vela 400 U k epsilon nut R")
+done
+# boundaryWallFunctionsProfile: the tutorial's Reynolds-number sweep (nu
+# from transportProperties.template) at nu = 1e-2, 1e-5 and 1e-8, all 1000
+# steps. U too runs a fixed 60 sweeps (a residual tolerance stops the two
+# codes' PCG at different iterations, which these runs amplify). The
+# per-step near-wall line (Rey, uTau, nut+, y+, u+, k+, epsilon+; the
+# tutorial plots y+ against u+ from it) is compared below. At nu = 1e-5
+# the solution alternates between two states and round-off grows to ~2e-8
+# by step 1000.
+for e in 2 5 8; do
+    cbp="$WORK/boundaryProfile$e"
+    newCase "$TUT/incompressible/boundaryFoam/boundaryWallFunctionsProfile" "$cbp"
+    sed "s/XXX/$e/g" "$cbp/constant/transportProperties.template" > "$cbp/constant/transportProperties"
+    tight "$cbp" U
+    fd -entry 'solvers/"(k|epsilon|omega|R|nuTilda)"/tolerance' -set 1e-30 "$cbp/system/fvSolution"
+    fd -entry 'solvers/"(k|epsilon|omega|R|nuTilda)"/maxIter' -set 100 "$cbp/system/fvSolution"
+    fd -entry solvers/U/tolerance -set 1e-30 "$cbp/system/fvSolution"
+    fd -entry solvers/U/maxIter -set 60 "$cbp/system/fvSolution"
+    fd -entry writeInterval -set 500 "$cbp/system/controlDict"
+    cases+=("boundaryProfile$e boundaryFoam vela 1000 U k epsilon nut R")
 done
 
 # laplacianFoam flange tutorial (ANSYS tetrahedral mesh, 2 non-orthogonal
@@ -1235,7 +1281,7 @@ controlNu[cavityHerschelBulkley]=1.01  # nu0 caps nu only where the strain rate 
 c="$WORK/cavityBirdCarreau"
 newCase "$WORK/cavity" "$c"
 nonNewtonian "$c" BirdCarreau "nu0 0.05; nuInf 0.01; k 0.5; n 0.5; a 2.5;"
-cases+=("cavityBirdCarreau pimpleFoam velaPimple 0.5 U p phi")
+cases+=("cavityBirdCarreau pimpleFoam velaPimple 0.5 U p phi nu")
 # Arrhenius temperature-dependent viscosity (nu *= exp(-alpha (T - Talpha)))
 # on the cavity: T from the TJunctionArrheniusBirdCarreauTransport
 # tutorial's energyTransport function object (Cp, kappa and rhoInf as
@@ -1272,6 +1318,23 @@ preload[cavityArrheniusBirdCarreau]=1  # energyTransport function object
 arrheniusCase cavityArrheniusNewtonian ArrheniusNewtonian "alpha=1e-4 Talpha=300 nu=0.01"
 cases+=("cavityArrheniusNewtonian pimpleFoam velaPimple 0.5 U p phi T")
 preload[cavityArrheniusNewtonian]=1
+# The TJunctionArrheniusBirdCarreauTransport tutorial itself at a fixed
+# time step (adjustTimeStep off), 2 steps: total-pressure inlet, T from the
+# energyTransport function object, and the written nu (v1912 writes a
+# non-Newtonian nu at write times). The case amplifies round-off about
+# 1000x per step (VelaCFD 1 vs 4 threads: 6e-14 after step 1, 1e-10 after
+# step 2; OpenFOAM vs VelaCFD 2e-9 after step 2, 1e-7 after step 3), hence
+# 2 steps at 1e-7 (nu x 1.001 moves U by ~1e-6).
+ctja="$WORK/TJunctionArrhenius"
+newCase "$TUT/incompressible/pimpleFoam/RAS/TJunctionArrheniusBirdCarreauTransport" "$ctja"
+tight "$ctja" p pFinal "(U|k|epsilon|T)" "(U|k|epsilon|T)Final"
+fd -entry writeControl -set timeStep "$ctja/system/controlDict"
+fd -entry adjustTimeStep -set no "$ctja/system/controlDict"
+fd -entry endTime -set 0.002 "$ctja/system/controlDict"
+fd -entry writeInterval -set 2 "$ctja/system/controlDict"
+cases+=("TJunctionArrhenius pimpleFoam velaPimple 0.002 U p phi k epsilon nut T nu")
+tolerance[TJunctionArrhenius]=1e-7
+preload[TJunctionArrhenius]=1  # energyTransport function object
 # Maxwell viscoelastic laminar model (sigma transport, vanAlbada on a
 # symmTensor, explicit div(nuM grad(U)) against the implicit laplacian of
 # nu + nuM): the planarContraction tutorial (100 steps) and the
@@ -3339,15 +3402,15 @@ EOF
 potentialGate potentialBackwardStep "$potentialStep" "-writePhi -writephi -writep" p U Phi phi
 
 # overPotentialFoam: the cylinder tutorial (a cylinder mesh merged into a
-# background mesh) with the inverseDistance stencil instead of its
-# leastSquares one (not ported yet): the overset Phi matrix, three
+# background mesh) with its leastSquares stencil (overPotentialCylinder) and
+# with inverseDistance (overPotentialCylinderID): the overset Phi matrix, three
 # correctors restarting from flux(U), the overset interpolation of the
 # fields OpenFOAM creates (div(phi), div(phi,U), ...) and -writep. The cylinder
 # cells are skewed, so v1912's reconstruct and F & div(phi,U) hit the Debian
 # build's aliasing defect: Vela emulates it (VELA_EMULATE_V1912_ALIASING=3d).
 # p differs by about 2e-8 (an unexplained part of the defect).
-overPotentialGate() {
-    local name=overPotentialCylinder
+overPotentialGate() {  # name stencil-method
+    local name=$1
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then return; fi
     local s="$WORK/$name.src" c="$WORK/$name" v="$WORK/${name}_vela" k
     rm -rf "$s"; cp -r "$TUT/basic/overPotentialFoam/cylinder" "$s"; chmod -R u+w "$s"
@@ -3357,7 +3420,7 @@ overPotentialGate() {
         rm -rf 0 && cp -r 0.orig 0 && setFields > log.setFields 2>&1) ||
         { echo "$name: mesh preparation failed"; exit 1; }
     rm -rf "$c"; cp -r "$s/cylinderAndBackground" "$c"
-    fd -entry oversetInterpolation/method -set inverseDistance "$c/system/fvSchemes"
+    fd -entry oversetInterpolation/method -set "$2" "$c/system/fvSchemes"
     for k in Phi p; do
         fd -entry "solvers/$k" -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }" "$c/system/fvSolution"
     done
@@ -3382,7 +3445,8 @@ overPotentialGate() {
         echo "  must-fail control: detected (as required)"
     fi
 }
-overPotentialGate
+overPotentialGate overPotentialCylinder leastSquares
+overPotentialGate overPotentialCylinderID inverseDistance
 
 # dnsFoam: boxTurb16 (16^3 periodic box, initial field from boxTurb, Gauss
 # cubic convection) for 10 steps. Vela reproduces v1912's random forcing
@@ -3463,6 +3527,20 @@ print(f"  graph {'/'.join(sys.argv[2].split('/')[-3:])}: rel diff {dy:.2e}{'' if
 sys.exit(0 if ok else 1)
 EOF2
     done
+done
+
+# boundaryFoam near-wall lines (evaluateNearWall.H), step by step.
+for bft in boundaryProfile2 boundaryProfile5 boundaryProfile8; do
+    [ -f "$WORK/${bft}_vela/log.vela" ] || continue
+    python3 - "$WORK/$bft/log.boundaryFoam" "$WORK/${bft}_vela/log.vela" <<'EOF2' || fail=1
+import re, sys
+lines = [[l for l in open(f) if l.startswith("Rey = ")] for f in sys.argv[1:]]
+nums = lambda l: [float(x) for x in re.findall(r"= ([-+0-9.eE]+)", l)]
+assert lines[0] and len(lines[0]) == len(lines[1]), "near-wall line counts differ"
+d = max(abs(p - q) / max(abs(p), 1e-300) for a, b in zip(*lines) for p, q in zip(nums(a), nums(b)))
+print(f"  near-wall lines ({len(lines[0])}): max rel diff {d:.2e}{'' if d < 1e-6 else '  FAILED'}")
+sys.exit(0 if d < 1e-6 else 1)
+EOF2
 done
 
 # financialFoam graphs: the same cells and values (to the comparison

@@ -59,6 +59,9 @@
 #                           phase change (water evaporating into the air),
 #                           pU and faceMomentum
 #   column3PhaseCompression column3Phase with interface compression
+#   bubbleColumnCN, bubbleColumnCNOneCycle, column3PhaseCN
+#                           bubbleColumnLinear (two or one alpha sub-cycles)
+#                           and column3Phase with CrankNicolson 0.5
 #   column3PhaseMRF         column3Phase with an MRF zone (omega 5) in the
 #                           middle of the column; 0.06 s
 #   wallBoiling1D_2phase, wallBoiling1D_3phase, wallBoiling1D_2phaseLinearTsub,
@@ -376,6 +379,29 @@ options
 EOF2
 cases+=("bubbleColumnSource 0.1")
 
+# Crank-Nicolson 0.5 (0.9 makes the column unstable in OpenFOAM itself):
+# every ddt term of the phase models, the pressure equation and dpdt keeps
+# a ddt0 field. With two sub-cycles every store of alpha's old level (one
+# per sub-cycle, one at clip) also moves it to the old-old level, so the
+# off-centring sees the result of sub-cycle n - 1; bubbleColumnCNOneCycle
+# and column3PhaseCN take one sub-cycle and three phases.
+# (The cases below copy "$c", bubbleColumnOneCycle, so this loop uses cn.)
+for n in bubbleColumnCN bubbleColumnCNOneCycle; do
+    cn="$WORK/$n"
+    columnCase "$cn" 0.1 0.025
+    linearEnergy "$cn"
+    fd -entry ddtSchemes/default -set "CrankNicolson 0.5" "$cn/system/fvSchemes"
+    cases+=("$n 0.1")
+    gate[$n]=1e-6
+done
+# Two sub-cycles amplify round-off: OpenFOAM against itself with the p_rgh
+# tolerance at 1e-15 instead of 1e-13 differs by 5e-6 in U.air (max) and
+# 8e-7 in L2 at 0.05 s; VelaCFD is 1.1e-6 in L2 (one sub-cycle: 2e-8 max).
+gate[bubbleColumnCN]="--l2:5e-6"
+sed -i 's/nAlphaSubCycles 2;/nAlphaSubCycles 1;/' "$WORK/bubbleColumnCNOneCycle/system/fvSolution"
+grep -q "nAlphaSubCycles 1;" "$WORK/bubbleColumnCNOneCycle/system/fvSolution" ||
+    { echo "bubbleColumnCNOneCycle: sub-cycle edit failed"; exit 1; }
+
 # Phase turbulence (v1912's N-phase library: kEpsilon, kOmegaSST,
 # Smagorinsky, kEqn): bubbleColumnOneCycle with the k, epsilon, nut and
 # alphat fields of reactingTwoPhaseEulerFoam's RAS (or LES) bubbleColumn
@@ -462,6 +488,15 @@ cases+=("column3Phase 0.02")
 # relative at 0.02 s; the density control is ~1e-3.
 gate[column3Phase]=3e-7
 fieldsOf[column3Phase]=$threeFields
+
+# Crank-Nicolson 0.5 with three phases (virtual mass in several pairs).
+c="$WORK/column3PhaseCN"
+columnCase "$c" 0.02 0.01 3
+linearEnergy "$c"
+fd -entry ddtSchemes/default -set "CrankNicolson 0.5" "$c/system/fvSchemes"
+cases+=("column3PhaseCN 0.02")
+gate[column3PhaseCN]=1e-6
+fieldsOf[column3PhaseCN]=$threeFields
 
 # column3Phase with PIMPLE partialElimination (the drag system solved for
 # the velocities and fluxes after the pressure corrector).

@@ -32,7 +32,7 @@
 namespace vela::io {
 class Case;
 class Dictionary;
-}
+}  // namespace vela::io
 namespace vela::functionObjects {
 class Host;
 }

@@ -36,12 +36,22 @@ times, the averaged temperature and pressure.
   `massDensity`, `temperature`, `bulkVelocity` and `tetherSiteIds`.
 - `mdEquilibrationFoam`: velocities rescaled to `targetTemperature` at
   write times.
-- Patches: `wall` (specular reflection), `patch` (molecules leave).
+- Patches: `wall` (specular reflection), `patch` (molecules leave) and
+  translational `cyclic` patches (the periodicCube tutorials of
+  mdEquilibrationFoam): molecules cross to the neighbour patch, a tethered
+  molecule's anchor moving along, and every molecule interacts with the
+  periodic images of the others within the cut-off. As OpenFOAM's referred
+  interaction lists, the images are those under each combination of -1, 0
+  or +1 times every distinct cyclic separation; only the real molecule of a
+  real-image pair takes the force and half the energy (the other side gets
+  it from the image of this one). The start-up overlap removal across the
+  images removes only real molecules: the one earlier in `removalOrder`, or
+  for the same order the one with the larger `origId`.
 
 ## Not supported yet
 
-Refused with a message (`io::refuse`): `cyclic` and other coupled patches
-(the periodicCube tutorials of mdEquilibrationFoam), `wedge`, `symmetry`
+Refused with a message (`io::refuse`): rotational `cyclic` patches and the
+other coupled patches (cyclicAMI, cyclicACMI, cyclicSlip), `wedge`, `symmetry`
 and `processor` patches, and decomposed (`-parallel`) runs. The cloud runs on
 the host, serially, somewhat faster than OpenFOAM (nanoNozzle: about 9 s
 per step against 12.5 s).
@@ -77,6 +87,11 @@ and an outlet) and on the nanoNozzle tutorial (110,000 water molecules):
 - `mdFoam` on mdBox for 400 steps, `mdEquilibrationFoam` for 200 steps, a
   restart of both codes from OpenFOAM's output, and nanoNozzle for 2 steps,
   all from OpenFOAM's initial state: the step summaries and every cloud
-  field within 1e-9 relative (they are within 3e-13 for mdFoam).
+  field within 1e-9 relative (they are within 3e-13 for mdFoam);
+- the periodicCubeArgon tutorial for 200 steps, the same in a 1.3% smaller
+  box with `potentialEnergyLimit 2e-21` (the overlap removal drops the 469
+  molecules of a layer that overlaps its periodic images) for 100 steps,
+  and periodicCubeWater for 50 steps, within 1e-9 (in practice about
+  1e-11), with a must-fail control (Ar-Ar epsilon changed by 1e-6).
 - A run with the O-O epsilon changed by 1e-6 must differ, and a repeated run
   must give the same files.

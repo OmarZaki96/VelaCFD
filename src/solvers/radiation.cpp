@@ -79,6 +79,37 @@ void Radiation::setSootSource(const fv::volScalarField& mapField, double sootMax
 }
 
 namespace {
+
+// OpenFOAM Foundation radiation walls carry their emissivity in the field's
+// condition (`emissivityMode lookup; emissivity uniform e;`), where v1912
+// reads constant/boundaryRadiationProperties: the entries become a
+// boundaryRadiationProperties "lookup" entry for the patch.
+bool addFoundationWallEmissivity(io::Dictionary& bdict, const io::FieldData& fd) {
+    if (!io::foundationDialect()) return false;
+    bool added = false;
+    for (const io::PatchFieldData& p : fd.patches) {
+        const io::Entry* mode = p.dict.findEntry("emissivityMode");
+        if (!mode) continue;
+        mode->markUsed();
+        const std::string m = p.dict.get<std::string>("emissivityMode");
+        if (m != "lookup")
+            io::refuse("radiation", fd.name + ", patch " + p.name + ": emissivityMode " + m +
+                                        " (lookup, or constant/boundaryRadiationProperties, is supported)");
+        const io::TokenList& t = p.dict.findEntry("emissivity")->stream();
+        p.dict.findEntry("emissivity")->markUsed();
+        if (t.size() != 2 || !t[0].isWord("uniform"))
+            io::refuse("radiation", fd.name + ", patch " + p.name + ": a non-uniform emissivity");
+        if (bdict.findDict(p.name)) continue;
+        io::Dictionary e;
+        e.setText("type", "lookup");
+        e.setText("emissivity", t[1].toString());
+        e.setText("absorptivity", t[1].toString());
+        bdict.set(p.name, std::move(e));
+        added = true;
+    }
+    return added;
+}
+
 // soot = sootMax (mapField/mapFieldMax).
 void sootKernel(label n, const scalar* map, scalar sootMax, scalar mapMax, scalar* soot) {
     parallel_for(n, VELA_LAMBDA(label i) { soot[i] = sootMax * (map[i] / mapMax); });
@@ -111,6 +142,17 @@ void Radiation::logSolve(const std::vector<linalg::SolverPerformance>& perfs, st
 
 namespace {
 
+// OpenFOAM v2412 renamed the solar models (sunDirectionModel constant and
+// tracking, sunLoadModel constant, fairWeather and theoreticalMaximum): the
+// v1912 name of each.
+std::string v1912SunModelName(const std::string& n, bool load = false) {
+    if (!load) return n == "constant" ? "sunDirConstant" : n == "tracking" ? "sunDirTracking" : n;
+    return n == "constant"             ? "sunLoadConstant"
+           : n == "fairWeather"        ? "sunLoadFairWeatherConditions"
+           : n == "theoreticalMaximum" ? "sunLoadTheoreticalMaximum"
+                                       : n;
+}
+
 // scatterModel: sigmaEff = sigma (3 - C) for constantScatter (sigma and C
 // from constantScatterCoeffs or the dictionary itself), 0 for none.
 double readScatter(const io::Dictionary& dict) {
@@ -129,40 +171,69 @@ double readScatter(const io::Dictionary& dict) {
 // 1/(1 + gamma deltaCoeffs/Ep), Ep = emissivity/(2 (2 - emissivity)).
 void marshakKernel(label n, label start, label bstart, const FvMeshView m, const scalar* Tb, const scalar* Trad,
                    scalar gamma, scalar emissivity, scalar sigma, scalar* refValue, scalar* refGrad,
-                   scalar* valueFraction) {
+                   scalar* valueFraction, const scalar* gammaB = nullptr) {
     const scalar Ep = emissivity / (scalar(2) * (scalar(2) - emissivity));
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const scalar T = Trad ? Trad[k] : Tb[bstart + k];
             const scalar T2 = T * T;
+            const scalar g = gammaB ? gammaB[bstart + k] : gamma;
             refValue[k] = scalar(4) * sigma * (T2 * T2);
             refGrad[k] = scalar(0);
-            valueFraction[k] = scalar(1) / (scalar(1) + gamma * m.deltaCoeffs[start + k] / Ep);
+            valueFraction[k] = scalar(1) / (scalar(1) + g * m.deltaCoeffs[start + k] / Ep);
         });
 }
 
 // G equation, negated: -laplacian(gamma, G) + a G = 4 e sigma T^4 + E.
-void gSourceKernel(fv::fvScalarMatrix& eqn, const scalar* T, scalar a, scalar e, scalar E, scalar sigma) {
+void gSourceKernel(fv::fvScalarMatrix& eqn, const scalar* T, scalar a, scalar e, scalar E, scalar sigma,
+                   const scalar* aDisp = nullptr, const scalar* EDisp = nullptr) {
     const fv::FvView v = eqn.context().view();
     scalar* diag = eqn.ldu().diag().data();
     scalar* src = eqn.source().data();
     parallel_for(
         eqn.context().nCells(), VELA_LAMBDA(label c) {
             const scalar T2 = T[c] * T[c];
-            diag[c] += v.m.V[c] * a;
-            src[c] += v.m.V[c] * (scalar(4) * (e * sigma * (T2 * T2)) + E);
+            // a = aCont + aDisp, E = ECont + EDisp (cloud absorption).
+            const scalar ac = aDisp ? a + aDisp[c] : a;
+            const scalar Ec = EDisp ? E + EDisp[c] : E;
+            diag[c] += v.m.V[c] * ac;
+            src[c] += v.m.V[c] * (scalar(4) * (e * sigma * (T2 * T2)) + Ec);
         });
+}
+
+// The same with a (also e) and E per cell (greyMeanAbsorptionEmission).
+void gSourceCellKernel(fv::fvScalarMatrix& eqn, const scalar* T, const scalar* a, const scalar* E, scalar sigma) {
+    const fv::FvView v = eqn.context().view();
+    scalar* diag = eqn.ldu().diag().data();
+    scalar* src = eqn.source().data();
+    parallel_for(
+        eqn.context().nCells(), VELA_LAMBDA(label c) {
+            const scalar T2 = T[c] * T[c];
+            diag[c] += v.m.V[c] * a[c];
+            src[c] += v.m.V[c] * (scalar(4) * (a[c] * sigma * (T2 * T2)) + (E ? E[c] : scalar(0)));
+        });
+}
+
+// gammaRad = 1/(3 a + sigmaEff + a0) per cell.
+void gammaRadKernel(label n, const scalar* a, scalar sigmaEff, scalar a0, scalar* gamma) {
+    parallel_for(n, VELA_LAMBDA(label c) { gamma[c] = scalar(1) / (scalar(3) * a[c] + sigmaEff + a0); });
+}
+
+// Boundary values of a patch from the owner cells (extrapolatedCalculated).
+void ownerValueKernel(label n, label start, label bstart, const FvMeshView m, const scalar* x, scalar* xB) {
+    parallel_for(n, VELA_LAMBDA(label k) { xB[bstart + k] = x[m.owner[start + k]]; });
 }
 
 // qr = -gamma snGrad(G) on the faces of a mixed patch.
 void qrKernel(label n, label start, label bstart, const FvMeshView m, const scalar* Gc, const scalar* refValue,
-              const scalar* refGrad, const scalar* valueFraction, scalar gamma, scalar* qrB) {
+              const scalar* refGrad, const scalar* valueFraction, scalar gamma, scalar* qrB,
+              const scalar* gammaB = nullptr) {
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
             const scalar sn = valueFraction[k] * (refValue[k] - Gc[m.owner[f]]) * m.deltaCoeffs[f] +
                               (scalar(1) - valueFraction[k]) * refGrad[k];
-            qrB[bstart + k] = -gamma * sn;
+            qrB[bstart + k] = -(gammaB ? gammaB[bstart + k] : gamma) * sn;
         });
 }
 
@@ -191,13 +262,76 @@ void shKernel(fv::fvScalarMatrix& E, thermo::FluidThermo::MixtureView mv, const 
         });
 }
 
+// greyMeanAbsorptionEmission (v1912): a = sum over the listed species of
+// X_k p[atm] poly_k(T or 1/T), the polynomial of Tcommon's side; e = a;
+// E = EhrrCoeff Qdot.
+struct GreyMeanSpecie {
+    int index = -1;
+    int invTemp = 0;
+    scalar Tcommon = 0;
+    scalar lo[6] = {0, 0, 0, 0, 0, 0};
+    scalar hi[6] = {0, 0, 0, 0, 0, 0};
+};
+
+void greyMeanAKernel(label nc, const scalar* p, const scalar* T, const scalar* const* Y, const scalar* W, int nY,
+                     const GreyMeanSpecie* sp, int nSp, scalar* a) {
+    const scalar atm = scalar(1.01325e5);
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            scalar ac = 0;
+            for (int k = 0; k < nSp; ++k) {
+                scalar invWt = 0;
+                for (int s = 0; s < nY; ++s) invWt += Y[s][c] / W[s];
+                const int i = sp[k].index;
+                const scalar Xk = Y[i][c] / (W[i] * invWt);
+                const scalar Xipi = Xk * (p[c] / atm);
+                const scalar* b = T[c] < sp[k].Tcommon ? sp[k].lo : sp[k].hi;
+                const scalar Ti = sp[k].invTemp ? scalar(1) / T[c] : T[c];
+                ac += Xipi * (((((b[5] * Ti + b[4]) * Ti + b[3]) * Ti + b[2]) * Ti + b[1]) * Ti + b[0]);
+            }
+            a[c] = ac;
+        });
+}
+
+// greyMeanAbsorptionEmissionCoeffs: the species' polynomials, the molar
+// masses of all species and EhrrCoeff.
+struct GreyMeanCoeffs {
+    std::vector<GreyMeanSpecie> species;
+    std::vector<scalar> W;
+    scalar Ehrr = 0;
+};
+GreyMeanCoeffs readGreyMeanCoeffs(const io::Dictionary& dict, const thermo::FluidThermo& th);
+
+// a of every cell from the species (greyMeanAKernel on the thermo's state).
+void greyMeanA(const thermo::FluidThermo& th, label nc, const Array<scalar>& W, const Array<GreyMeanSpecie>& gm,
+               scalar* a) {
+    const label n = th.nSpecies();
+    std::vector<const scalar*> Y;
+    for (label i = 0; i < n; ++i) Y.push_back(th.Y(i).internal().data());
+    Array<const scalar*> Yd;
+    Yd.assign(Y);
+    greyMeanAKernel(nc, th.p().internal().data(), th.T().internal().data(), Yd.data(), W.data(), static_cast<int>(n),
+                    gm.data(), static_cast<int>(gm.size()), a);
+}
+
+void scaleKernel(label n, const scalar* x, scalar f, scalar* out);
+void fillKernel(label n, scalar* x, scalar v);
+
 class P1 final : public Radiation {
 public:
     P1(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes, const std::string& startTime,
        thermo::FluidThermo& thermo, std::ostream& log, const io::Dictionary& dict, long long solverFreq);
 
+    // greyMeanAbsorptionEmission: Ru and Rp take a (= e) of the current
+    // state and E = EhrrCoeff Qdot (v1912's aCont/eCont/ECont).
     void addSh(fv::fvScalarMatrix& E) const override {
         const thermo::FluidThermo& th = thermo_;
+        if (greyMean_) {
+            greyMeanA(th, ctx_.nCells(), W_, gm_, aSh_.data());
+            shKernel(E, th.mixtureView(), th.p().internal().data(), th.T().internal().data(), G_->internal().data(), a_,
+                     e_, E_, sigma_, aSh_.data(), emission());
+            return;
+        }
         shKernel(E, th.mixtureView(), th.p().internal().data(), th.T().internal().data(), G_->internal().data(), a_, e_,
                  E_, sigma_);
     }
@@ -209,11 +343,15 @@ public:
         return out;
     }
     const fv::volScalarField& qr() const override { return *qr_; }
+    const std::vector<std::string>& cloudNames() const override { return cloudNames_; }
+    const fv::volScalarField* incidentRadiation() const override { return G_.get(); }
+    const fv::volScalarField* G() const override { return G_.get(); }
 
 protected:
     void calculate(bool finalIter) override;
 
 private:
+    std::vector<std::string> cloudNames_;
     struct Wall {
         label patch = -1;
         scalar emissivity = 1;
@@ -224,7 +362,18 @@ private:
     const fv::FvSchemes& schemes_;
     thermo::FluidThermo& thermo_;
     std::ostream& log_;
+    // E per cell: EhrrCoeff Qdot (zero without a heat release).
+    const scalar* emission() const;
+
     scalar a_ = 0, e_ = 0, E_ = 0, gamma_ = 0, sigma_ = 0;
+    double sigmaEff_ = 0;
+    // greyMeanAbsorptionEmission: a (= e) per cell from the species at every
+    // solve, gammaRad per cell, E = EhrrCoeff Qdot.
+    bool greyMean_ = false;
+    Array<GreyMeanSpecie> gm_;
+    Array<scalar> W_;
+    scalar Ehrr_ = 0;
+    mutable Array<scalar> aSh_, EC_;
     io::FieldData Gdata_;
     std::unique_ptr<fv::volScalarField> G_, qr_, aField_, gammaField_;
     std::vector<Wall> walls_;
@@ -235,15 +384,37 @@ P1::P1(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes
        thermo::FluidThermo& thermo, std::ostream& log, const io::Dictionary& dict, long long solverFreq)
     : Radiation(solverFreq), ctx_(ctx), case_(c), schemes_(schemes), thermo_(thermo), log_(log) {
     sigma_ = static_cast<scalar>(stefanBoltzmann());
-    // Absorption and emission.
+    // Absorption and emission: constantAbsorptionEmission,
+    // multiBandAbsorptionEmission, or binaryAbsorptionEmission of
+    // constantAbsorptionEmission (model1) and cloudAbsorptionEmission (model2).
     std::size_t nBands = 1;
     const std::string ae = dict.getOrDefault<std::string>("absorptionEmissionModel", "none");
-    if (ae == "constantAbsorptionEmission") {
-        const io::Dictionary* coeffs = dict.findDict("constantAbsorptionEmissionCoeffs");
+    const auto readConstant = [&](const io::Dictionary& d) {
+        const io::Dictionary* coeffs = d.findDict("constantAbsorptionEmissionCoeffs");
         if (!coeffs) throw std::runtime_error("radiationProperties: constantAbsorptionEmissionCoeffs not found");
         a_ = fv::options_detail::readDimensionedScalar(*coeffs, "absorptivity");
         e_ = fv::options_detail::readDimensionedScalar(*coeffs, "emissivity");
         E_ = fv::options_detail::readDimensionedScalar(*coeffs, "E");
+    };
+    const auto readClouds = [&](const io::Dictionary& d, const std::string& key) {
+        const io::Dictionary* coeffs = d.findDict(key);
+        if (!coeffs) throw std::runtime_error("radiationProperties: " + key + " not found");
+        return coeffs->get<std::vector<std::string>>("cloudNames");
+    };
+    if (ae == "constantAbsorptionEmission") {
+        readConstant(dict);
+    } else if (ae == "binaryAbsorptionEmission") {
+        const io::Dictionary* b = dict.findDict("binaryAbsorptionEmissionCoeffs");
+        if (!b) throw std::runtime_error("radiationProperties: binaryAbsorptionEmissionCoeffs not found");
+        const io::Dictionary& m1 = b->subDict("model1");
+        const io::Dictionary& m2 = b->subDict("model2");
+        const std::string t1 = m1.get<std::string>("absorptionEmissionModel");
+        const std::string t2 = m2.get<std::string>("absorptionEmissionModel");
+        if (t1 != "constantAbsorptionEmission" || t2 != "cloudAbsorptionEmission")
+            io::refuse("radiation", "binaryAbsorptionEmission of " + t1 + " and " + t2 +
+                                        " (constantAbsorptionEmission and cloudAbsorptionEmission are supported)");
+        readConstant(m1);
+        cloudNames_ = readClouds(m2, "cloudAbsorptionEmissionCoeffs");
     } else if (ae == "multiBandAbsorptionEmission") {
         // P1 takes band 0: a = absorptivity[0], e = emissivity[0], E = 0.
         const io::Dictionary* coeffs = dict.findDict("multiBandAbsorptionEmissionCoeffs");
@@ -255,13 +426,31 @@ P1::P1(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes
         a_ = static_cast<scalar>(a[0]);
         e_ = static_cast<scalar>(e[0]);
         nBands = a.size();
+    } else if (ae == "greyMeanAbsorptionEmission") {
+        GreyMeanCoeffs gc = readGreyMeanCoeffs(dict, thermo);
+        gm_.assign(gc.species);
+        W_.assign(gc.W);
+        Ehrr_ = gc.Ehrr;
+        greyMean_ = true;
+        aSh_ = Array<scalar>(ctx.nCells());
+        EC_ = Array<scalar>(ctx.nCells());
     } else {
         io::refuse("radiation", "absorptionEmissionModel " + ae +
-                                    " with P1 (constantAbsorptionEmission and multiBandAbsorptionEmission are "
-                                    "supported)");
+                                    " with P1 (constantAbsorptionEmission, multiBandAbsorptionEmission, "
+                                    "greyMeanAbsorptionEmission, and binaryAbsorptionEmission of "
+                                    "constantAbsorptionEmission and cloudAbsorptionEmission are supported)");
     }
+    // cloudScatter: v1912's ThermoCloud::sigmap() multiplies a zero field,
+    // so no scattering; the clouds still take part (their radiation sums).
+    const bool cloudScatter = dict.getOrDefault<std::string>("scatterModel", "none") == "cloudScatter";
+    if (cloudScatter)
+        for (const std::string& n : readClouds(dict, "cloudScatterCoeffs"))
+            if (std::find(cloudNames_.begin(), cloudNames_.end(), n) == cloudNames_.end()) cloudNames_.push_back(n);
     // gammaRad = 1/(3 a + sigmaEff + a0), a0 = ROOTVSMALL.
-    const double sigmaEff = readScatter(dict);
+    if (greyMean_ && !cloudNames_.empty())
+        io::refuse("radiation", "greyMeanAbsorptionEmission with cloudScatter is not supported yet");
+    const double sigmaEff = cloudScatter ? 0.0 : readScatter(dict);
+    sigmaEff_ = sigmaEff;
     gamma_ = static_cast<scalar>(1.0 / (3.0 * static_cast<double>(a_) + sigmaEff + 1e-150));
     gammaField_ = std::make_unique<fv::volScalarField>(ctx, "gammaRad", gamma_, "calculated");
     aField_ = std::make_unique<fv::volScalarField>(ctx, "a", a_, "calculated");
@@ -275,6 +464,7 @@ P1::P1(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes
     io::Dictionary bdict;
     bool haveBrp = io::fileExists(brp);
     if (haveBrp) bdict = io::readDictionary(brp, c.parseOptions());
+    if (addFoundationWallEmissivity(bdict, Gdata_)) haveBrp = true;
     const auto& patches = ctx.patches();
     for (label i = 0; i < G_->nPatches(); ++i) {
         const fv::PatchField<scalar>& pf = G_->patchField(i);
@@ -325,21 +515,64 @@ P1::P1(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes
     solver_ = linalg::makeSolver(fv::solverControls(io::solverDict(c.fvSolution(), "G")));
 }
 
+// a = aCont + aDisp per cell (the boundary keeps aCont: the clouds' ap()
+// is zero there), gammaRad = 1/(3a + sigmaEff + a0).
+void dispersedAbsorptionKernel(label n, scalar a0, const scalar* aD, scalar* ac, scalar* gc) {
+    parallel_for(
+        n, VELA_LAMBDA(label c) {
+            const scalar a = a0 + aD[c];
+            ac[c] = a;
+            gc[c] = scalar(1) / ((scalar(3) * a + scalar(0)) + scalar(1e-150));
+        });
+}
+
+const scalar* P1::emission() const {
+    if (Qdot_)
+        scaleKernel(ctx_.nCells(), Qdot_->internal().data(), Ehrr_, EC_.data());
+    else
+        fillKernel(ctx_.nCells(), EC_.data(), 0);
+    return EC_.data();
+}
+
 void P1::calculate(bool finalIter) {
     const FvMeshView m = ctx_.mesh().view();
     const fv::volScalarField& T = thermo_.T();
+    // greyMeanAbsorptionEmission: a from the species, its boundary values
+    // from the owner cells (extrapolatedCalculated), gammaRad from a.
+    const scalar* gammaB = nullptr;
+    if (greyMean_) {
+        scalar* a = aField_->internal().data();
+        greyMeanA(thermo_, ctx_.nCells(), W_, gm_, a);
+        const scalar a0 = sizeof(scalar) == sizeof(double) ? static_cast<scalar>(1e-150) : static_cast<scalar>(1e-18);
+        gammaRadKernel(ctx_.nCells(), a, static_cast<scalar>(sigmaEff_), a0, gammaField_->internal().data());
+        for (label i = 0; i < aField_->nPatches(); ++i) {
+            const fv::PatchField<scalar>& pf = aField_->patchField(i);
+            if (pf.size() == 0) continue;
+            ownerValueKernel(pf.size(), pf.start(), pf.boundaryStart(), m, a, aField_->boundary().data());
+            ownerValueKernel(pf.size(), pf.start(), pf.boundaryStart(), m, gammaField_->internal().data(),
+                             gammaField_->boundary().data());
+        }
+        gammaB = gammaField_->boundary().data();
+    }
     for (Wall& w : walls_) {
         auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(G_->patchField(w.patch));
         if (mp.size() == 0) continue;
         marshakKernel(mp.size(), mp.start(), mp.boundaryStart(), m, T.boundary().data(),
                       w.Trad.empty() ? nullptr : w.Trad.data(), gamma_, w.emissivity, sigma_, mp.refValue().data(),
-                      mp.refGrad().data(), mp.valueFraction().data());
+                      mp.refGrad().data(), mp.valueFraction().data(), gammaB);
     }
     const fv::FvSchemes& schemes = schemes_;
+    const scalar* aD = aDisp_ ? aDisp_->data() : nullptr;
+    const scalar* ED = EDisp_ ? EDisp_->data() : nullptr;
+    if (aD)
+        dispersedAbsorptionKernel(ctx_.nCells(), a_, aD, aField_->internal().data(), gammaField_->internal().data());
     fv::fvScalarMatrix GEqn =
         fv::fvm::laplacian(*gammaField_, *G_, schemes.laplacian("laplacian(gammaRad,G)"), schemes.grad("grad(G)"));
     GEqn.negate();
-    gSourceKernel(GEqn, T.internal().data(), a_, e_, E_, sigma_);
+    if (greyMean_)
+        gSourceCellKernel(GEqn, T.internal().data(), aField_->internal().data(), emission(), sigma_);
+    else
+        gSourceKernel(GEqn, T.internal().data(), a_, e_, E_, sigma_, aD, ED);
     if (finalIter && !solverFinal_)
         solverFinal_ = linalg::makeSolver(fv::solverControls(io::solverDict(case_.fvSolution(), "GFinal")));
     logSolve(GEqn.solve(finalIter ? *solverFinal_ : *solver_), log_, std::max(1, case_.control().writePrecision));
@@ -349,7 +582,7 @@ void P1::calculate(bool finalIter) {
         auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&G_->patchField(i));
         if (!mp || mp->size() == 0) continue;
         qrKernel(mp->size(), mp->start(), mp->boundaryStart(), m, Gc, mp->refValue().data(), mp->refGrad().data(),
-                 mp->valueFraction().data(), gamma_, qr_->boundary().data());
+                 mp->valueFraction().data(), gamma_, qr_->boundary().data(), gammaB);
     }
 }
 
@@ -670,37 +903,6 @@ void bandHrrKernel(label n, const scalar* Q, scalar Ehrr, scalar dLambda, scalar
         });
 }
 
-// greyMeanAbsorptionEmission (v1912): a = sum over the listed species of
-// X_k p[atm] poly_k(T or 1/T), the polynomial of Tcommon's side; e = a;
-// E = EhrrCoeff Qdot.
-struct GreyMeanSpecie {
-    int index = -1;
-    int invTemp = 0;
-    scalar Tcommon = 0;
-    scalar lo[6] = {0, 0, 0, 0, 0, 0};
-    scalar hi[6] = {0, 0, 0, 0, 0, 0};
-};
-
-void greyMeanAKernel(label nc, const scalar* p, const scalar* T, const scalar* const* Y, const scalar* W, int nY,
-                     const GreyMeanSpecie* sp, int nSp, scalar* a) {
-    const scalar atm = scalar(1.01325e5);
-    parallel_for(
-        nc, VELA_LAMBDA(label c) {
-            scalar ac = 0;
-            for (int k = 0; k < nSp; ++k) {
-                scalar invWt = 0;
-                for (int s = 0; s < nY; ++s) invWt += Y[s][c] / W[s];
-                const int i = sp[k].index;
-                const scalar Xk = Y[i][c] / (W[i] * invWt);
-                const scalar Xipi = Xk * (p[c] / atm);
-                const scalar* b = T[c] < sp[k].Tcommon ? sp[k].lo : sp[k].hi;
-                const scalar Ti = sp[k].invTemp ? scalar(1) / T[c] : T[c];
-                ac += Xipi * (((((b[5] * Ti + b[4]) * Ti + b[3]) * Ti + b[2]) * Ti + b[1]) * Ti + b[0]);
-            }
-            a[c] = ac;
-        });
-}
-
 void scaleKernel(label n, const scalar* x, scalar f, scalar* out) {
     parallel_for(n, VELA_LAMBDA(label i) { out[i] = f * x[i]; });
 }
@@ -807,6 +1009,7 @@ public:
         return out;
     }
     const fv::volScalarField& qr() const override { return *qr_; }
+    const fv::volScalarField* G() const override { return G_.get(); }
 
 protected:
     void calculate(bool finalIter) override;
@@ -1031,7 +1234,7 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
                                      " bands and the absorption model " + std::to_string(nLambda_));
         const io::Dictionary* sd = dict.findDict("solarCalculatorCoeffs");
         if (!sd) throw std::runtime_error("radiationProperties: solarCalculatorCoeffs not found");
-        const std::string dirModel = sd->get<std::string>("sunDirectionModel");
+        const std::string dirModel = v1912SunModelName(sd->get<std::string>("sunDirectionModel"));
         meridian_ = sd->get<double>("localStandardMeridian");
         day_ = sd->get<double>("startDay");
         hour_ = sd->get<double>("startTime");
@@ -1058,7 +1261,7 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
                                         " (sunDirConstant and sunDirTracking are supported)");
         }
         sunDir_ = sp.dir;
-        const std::string lm = sd->get<std::string>("sunLoadModel");
+        const std::string lm = v1912SunModelName(sd->get<std::string>("sunLoadModel"), true);
         if (lm == "sunLoadConstant") {
             Edn_ = sd->get<double>("directSolarRad");
             if (sd->get<double>("diffuseSolarRad") > 0)
@@ -1134,8 +1337,11 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
     // Walls: emissivity (and transmissivity) from boundaryRadiationProperties.
     const std::string brp = c.constantDir() + "/boundaryRadiationProperties";
     io::Dictionary bdict;
-    const bool haveBrp = io::fileExists(brp);
+    bool haveBrp = io::fileExists(brp);
     if (haveBrp) bdict = io::readDictionary(brp, c.parseOptions());
+    for (const Ray& r : rays_)
+        for (const io::FieldData& d : r.data)
+            if (addFoundationWallEmissivity(bdict, d)) haveBrp = true;
     const auto& patches = ctx.patches();
     const fv::volScalarField& I0 = *rays_.front().I.front();
     for (label i = 0; i < I0.nPatches(); ++i) {
@@ -1334,8 +1540,7 @@ scalar FvDOM::correctRay(std::size_t ray, bool finalIter) {
     return res;
 }
 
-void FvDOM::readGreyMean(const io::Dictionary& dict) {
-    const thermo::FluidThermo& th = thermo_;
+GreyMeanCoeffs readGreyMeanCoeffs(const io::Dictionary& dict, const thermo::FluidThermo& th) {
     if (!th.multiComponent())
         throw std::runtime_error("greyMeanAbsorptionEmission: the model needs a multi-component thermo package");
     const io::Dictionary* coeffs = dict.findDict("greyMeanAbsorptionEmissionCoeffs");
@@ -1343,9 +1548,9 @@ void FvDOM::readGreyMean(const io::Dictionary& dict) {
     const std::string table = coeffs->getOrDefault<std::string>("lookUpTableFileName", "none");
     if (table != "none")
         io::refuse("radiation", "greyMeanAbsorptionEmission with a lookUpTableFileName (none is supported)");
-    Ehrr_ = static_cast<scalar>(coeffs->get<double>("EhrrCoeff"));
+    GreyMeanCoeffs out;
+    out.Ehrr = static_cast<scalar>(coeffs->get<double>("EhrrCoeff"));
     const std::vector<std::string>& species = th.settings().species;
-    std::vector<GreyMeanSpecie> gm;
     for (const std::string& key : coeffs->keys()) {
         const io::Dictionary* sd = coeffs->findDict(key);
         if (!sd) continue;
@@ -1366,12 +1571,17 @@ void FvDOM::readGreyMean(const io::Dictionary& dict) {
             g.lo[i] = static_cast<scalar>(lo[static_cast<std::size_t>(i)]);
             g.hi[i] = static_cast<scalar>(hi[static_cast<std::size_t>(i)]);
         }
-        gm.push_back(g);
+        out.species.push_back(g);
     }
-    gm_.assign(gm);
-    std::vector<scalar> W;
-    for (const thermo::ThermoProperties& p : th.settings().speciesProps) W.push_back(p.W);
-    W_.assign(W);
+    for (const thermo::ThermoProperties& p : th.settings().speciesProps) out.W.push_back(p.W);
+    return out;
+}
+
+void FvDOM::readGreyMean(const io::Dictionary& dict) {
+    GreyMeanCoeffs gc = readGreyMeanCoeffs(dict, thermo_);
+    Ehrr_ = gc.Ehrr;
+    gm_.assign(gc.species);
+    W_.assign(gc.W);
     greyMean_ = true;
     EC_ = Array<scalar>(ctx_.nCells());
 }
@@ -2001,7 +2211,7 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
     for (double v : spectral_) sum += v;
     for (double& v : spectral_) v /= sum;
     // Sun position.
-    const std::string dirModel = d.get<std::string>("sunDirectionModel");
+    const std::string dirModel = v1912SunModelName(d.get<std::string>("sunDirectionModel"));
     meridian_ = d.get<double>("localStandardMeridian");
     day_ = d.get<double>("startDay");
     hour_ = d.get<double>("startTime");
@@ -2030,7 +2240,7 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
         sun_.dir = sd / mag(sd);
     }
     // Sun load.
-    const std::string lm = d.get<std::string>("sunLoadModel");
+    const std::string lm = v1912SunModelName(d.get<std::string>("sunLoadModel"), true);
     if (lm == "sunLoadConstant") {
         load_ = Load::constant;
         directRad_ = d.get<double>("directSolarRad");

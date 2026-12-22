@@ -78,8 +78,9 @@ energy equation in h or e, continuity, RAS and LES turbulence with
     the relaxed `p_rgh`.
 - **Time schemes**: Euler and backward; buoyantPimpleFoam also
   `CrankNicolson <ocCoeff>` (as rhoPimpleFoam, with `ddt(p_rgh)` keeping its
-  own `ddt0` apart from `dpdt`'s `ddt0(p)`). Local time stepping is refused,
-  and Crank-Nicolson in the other buoyant solvers and fluid regions.
+  own `ddt0` apart from `dpdt`'s `ddt0(p)`; restarts read them back). Local
+  time stepping is refused, and Crank-Nicolson in the other buoyant solvers
+  and fluid regions.
 
 The building blocks (`BuoyantSolver::correctPressureBuoyant`,
 `addEnergySource`, `pRghFromP`, and the rho solvers' momentum, energy,
@@ -125,6 +126,14 @@ sootModel       none;
   `wallAbsorptionEmissionModel { type multiBandAbsorption; }`, whose first
   emissivity the Marshak condition uses (v1912 refuses `lookup` walls
   then, and so does VelaCFD, also for fvDOM).
+- **P1 with greyMeanAbsorptionEmission** (multi-component thermo): `a = e`
+  per cell from the listed species (mole fraction times pressure in atm
+  times the polynomial in `T` or `1/T` of the side of `Tcommon`), `E =
+  EhrrCoeff Qdot`; `gammaRad` is per cell, and on the boundary it takes the
+  owner cell's `a` (as v1912's extrapolatedCalculated field), which the
+  Marshak walls and `qr` use. The energy source re-evaluates `a` from the
+  current state, as v1912's `aCont`/`eCont`. `lookUpTableFileName` other
+  than `none` is refused.
 - **Scattering**: `scatterModel constantScatter` (`sigma` and `C` from
   `constantScatterCoeffs` or the dictionary itself) gives `sigmaEff =
   sigma (3 - C)` in P1's `gammaRad`. fvDOM reads it but, as v1912, never
@@ -387,12 +396,17 @@ where `kappaEff = Cp (alpha + alphat)` on the wall face. Give a `value`
 entry: OpenFOAM v1912 aborts without one (it evaluates the condition before
 the turbulence model exists); Vela starts from the cell values then.
 
+`lumpedMassWallTemperature` (the buoyantPimpleFoam hotRoom tutorial's
+ceiling) works outside multi-region cases too: a wall of lumped heat
+capacity `mass` `Cp` whose uniform temperature changes once per time step,
+at the first energy equation, by -Q/(mass Cp) deltaT with Q the sum of
+kappaEff snGrad(T) magSf over the patch (all processors); kappaMethod
+fluidThermo only.
+
 ## Not supported yet
 
 - Radiation models other than P1, fvDOM, viewFactor and solarLoad (see
   [above](#radiation)).
-- `lumpedMassWallTemperature` outside multi-region cases (see
-  [multi-region.md](multi-region.md)).
 - Non-Newtonian `transportModel`s in the Boussinesq solvers (refused).
 
 ## Validation

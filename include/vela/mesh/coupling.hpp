@@ -83,6 +83,9 @@ struct Couplings {
         std::vector<label> donorOffsets{0};
         std::vector<label> donorFaces;
         std::vector<char> ownCell;  // per local face: below lowWeightCorrection
+        // cyclicPeriodicAMI: per donor, the shift of the periodic image the
+        // overlap was found with (empty otherwise; see donorPointShift).
+        std::vector<Vec3> donorPointShift;
     };
     std::vector<SplitAmi> splitAmi;
 
@@ -127,6 +130,12 @@ Tensor rotationAbout(const Vec3& axis, scalar angle);
 // Smallest rotation turning unit vector a onto unit vector b (OpenFOAM
 // rotationTensor(a, b)).
 Tensor rotationOnto(const Vec3& a, const Vec3& b);
+
+// The rotation taking the neighbour patch's side onto patch p's side
+// (OpenFOAM's coupledPolyPatch forwardT of p), identity for translational
+// and collocated couplings (isIdentity tells which).
+Tensor cyclicForwardTransform(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, const Patch& nbr,
+                              bool& isIdentity);
 
 // Overset patches are refused by buildCouplings unless the overset solvers
 // allow them (before they build their mesh).

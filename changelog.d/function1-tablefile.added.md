@@ -1,0 +1,1 @@
+- `tableFile` Function1 entries (table read from a file) in boundary conditions and in `vela decomposePar`/`redistributePar`, written as v1912 writes them; `vela redistributePar -decompose` now honours `startFrom firstTime/latestTime`, and utilities refuse table `interpolationScheme step` as v1912 does.

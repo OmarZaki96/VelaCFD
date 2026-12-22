@@ -1,0 +1,1 @@
+- `activeBaffleVelocity` and `activePressureForceBaffleVelocity` (baffles that open by rescaling a wall and a cyclic pair on the same faces) in pimpleFoam and simpleFoam; the pressure-force one was PDRFoam-only. Validated against OpenFOAM v1912 on a PDRMesh-made baffled channel (gate `activeBaffle`, about 1e-14, open fractions exact, a restart and force/pressure thresholds).

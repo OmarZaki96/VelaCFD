@@ -31,6 +31,8 @@
 #include "vela/core/memory.hpp"
 #include "vela/linalg/ldu_addressing.hpp"
 #include "vela/mesh/overset.hpp"
+#include "vela/mesh/poly_mesh.hpp"
+#include "vela/parallel/remote_cells.hpp"
 
 namespace vela::fv {
 
@@ -38,7 +40,22 @@ class FvContext;
 
 class Overset {
 public:
-    Overset(const FvContext& ctx, std::vector<label> zoneID, overset::InverseDistanceSettings settings);
+    // A decomposed run: the undecomposed mesh and decomposePar's addressing.
+    // The stencil is computed on the whole mesh by every processor (as in a
+    // serial run); donors on other processors are fetched as remote values.
+    struct Decomposition {
+        PolyMesh global;
+        std::vector<label> cellAddr;   // own cell -> global cell
+        std::vector<label> pointAddr;  // own point -> global point
+        std::vector<label> faceAddr;   // own face -> global face
+        std::vector<int> cellProc;     // global cell -> processor
+        std::vector<label> cellLocal;  // global cell -> cell on its processor
+        std::vector<label> zoneID;     // global zoneID
+    };
+
+    Overset(const FvContext& ctx, std::vector<label> zoneID, overset::InverseDistanceSettings settings,
+            std::unique_ptr<Decomposition> decomposition = nullptr);
+    ~Overset();
 
     // Recomputes the stencil on the context's current mesh (call after the
     // mesh moved and FvContext::meshMoved). previous: use the cell types of
@@ -64,8 +81,24 @@ public:
     bool solving() const { return solving_; }
     void setSolving(bool s) const { solving_ = s; }
 
+    // Decomposed runs: donors on other processors are the stencil cells
+    // nCells + slot (slot < nRemote()).
+    bool distributed() const { return dec_ != nullptr; }
+    label nRemote() const { return remote_ ? remote_->nSlots() : 0; }
+    // Cell types of the cell across each processor face (FvMesh coupled
+    // face numbering, index f - nPolyInternalFaces); empty in serial runs.
+    const std::vector<label>& ghostCellTypes() const { return ghostTypes_; }
+
     // Device data of the stencil.
     const Array<label>& cellTypes() const { return cellTypesD_; }
+    // OpenFOAM's "Overset analysis" lines of the last update: counts over
+    // all processors; inverseDistance also splits the interpolated cells
+    // by where their donors are (local, mixed local/remote, remote).
+    void printAnalysis(std::ostream& os) const;
+    // The cell types of the own cells, then of the ghost cells across the
+    // processor faces (nCells + nGhosts values; the cell masks of the
+    // solvers are this long so face loops read the neighbour's mask).
+    const Array<label>& cellTypesWithGhosts() const { return cellTypesExtD_; }
     const Array<scalar>& factor() const { return factorD_; }
     const Array<label>& interpolationCells() const { return interpCellsD_; }
     const Array<label>& stencilOffsets() const { return offsetsD_; }
@@ -100,7 +133,7 @@ private:
     overset::CellCellStencil stencil_;
     bool updated_ = false;
     mutable bool solving_ = false;
-    Array<label> cellTypesD_, interpCellsD_, offsetsD_, donorsD_, faceMapD_, entryFacesD_, entryUpperD_;
+    Array<label> cellTypesD_, cellTypesExtD_, interpCellsD_, offsetsD_, donorsD_, faceMapD_, entryFacesD_, entryUpperD_;
     Array<scalar> factorD_, weightsD_;
     std::unique_ptr<linalg::LduAddressing> extended_;
     // Fringe faces (internal; calculated on one side, interpolated on the
@@ -108,10 +141,32 @@ private:
     // -1, and the owner's zone.
     std::vector<label> fringeFaces_, fringeZone_;
     std::vector<int> fringeSign_;
+    // Whether each fringe face counts in the zone's in/outflow (processor
+    // faces count on their calculated side only).
+    std::vector<char> fringeCount_;
+    label nZones_ = 0;
     // Host topology of the last update (for stabiliseNorm).
     std::vector<label> owner_, neighbour_;
     Array<label> fringeFacesD_;
     label nBaseCoeffs_ = 0;
+    // Decomposed runs.
+    std::unique_ptr<Decomposition> dec_;
+    std::vector<label> globalTypes_;
+    std::shared_ptr<parallel::RemoteCells> remote_;
+    // The global stencil of the last update, mapped to this processor.
+    void distributedStencil(const PolyMesh& mesh);
+    std::vector<label> ghostTypes_;
+    // Interface coefficients of the base addressing: the row of each
+    // (device), and their number.
+    Array<label> ifCoeffRowD_;
+    label nBaseFaces_ = 0, nBaseIfCoeffs_ = 0;
+
+public:
+    // The base interface coefficients' rows (device) and counts, for
+    // FvMatrix::solveOverset.
+    const Array<label>& interfaceCoeffRows() const { return ifCoeffRowD_; }
+    label nBaseFaces() const { return nBaseFaces_; }
+    label nBaseInterfaceCoeffs() const { return nBaseIfCoeffs_; }
 };
 
 }  // namespace vela::fv

@@ -39,6 +39,7 @@
 // film temperature of the previous step. Behaviour derived by experiment
 // against OpenFOAM v1912.
 
+#include <functional>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -73,6 +74,11 @@ public:
         const fv::volScalarField* alpha1 = nullptr;
         const fv::volScalarField* rho1 = nullptr;
         const fv::volScalarField* he1 = nullptr;
+        // A Tf mappedField on the coupled patch samples the T of this
+        // region (fireFoam: the pyrolysis region) through wallT: its
+        // values on the primary patch faces (patch order).
+        std::string mappedRegion;
+        std::function<std::vector<double>()> wallT;
     };
 
     // The film of constant/surfaceFilmProperties, or null when the file is
@@ -99,8 +105,29 @@ public:
     // momentum, impingement pressure, energy; taken at the film's next
     // step), and the film thickness on the patch faces (patch order).
     label primaryPatch() const;
+
+    // The film region for function objects with `region <name>`: its
+    // name, mesh, context, schemes and the film fields by name (Uf, deltaf,
+    // alpha, rhof, muf, sigmaf and the thermo fields), null if unknown.
+    const std::string& regionName() const;
+    const PolyMesh& regionPolyMesh() const;
+    const fv::FvContext& regionContext() const;
+    const fv::FvSchemes& regionSchemes() const;
+    const fv::volScalarField* findScalarField(const std::string& name) const;
+    const fv::volVectorField* findVectorField(const std::string& name) const;
     void addSources(label primaryFace, double mass, const Vec3& momentum, double pressure, double energy);
     std::vector<scalar> primaryPatchDelta() const;
+    // The film's injection models (curvatureSeparation, drippingInjection):
+    // per primary patch face (patch order), the mass and parcel diameter
+    // the film ejects (cloudMassTrans, cloudDiameterTrans of its last step),
+    // its surface velocity Us, density, surface temperature Ts and Cp on
+    // the coupled patch, as SurfaceFilmModel::cacheFilmFields reads them.
+    bool injection() const;
+    struct Ejection {
+        std::vector<double> mass, diameter, rho, T, Cp;
+        std::vector<Vec3> U;
+    };
+    Ejection primaryPatchEjection() const;
 
     // The film's sources to the primary region (thermoSingleLayer::Srho,
     // Srho(vapour) and Sh with standardPhaseChange): the mass and energy
@@ -116,6 +143,15 @@ public:
     // primaryMassTrans on the primary patch (patch order): the mass that
     // left each face's film cell in the last step (film wall functions).
     std::vector<scalar> primaryPatchMassTransfer() const;
+    // filmPyrolysisRadiativeCoupledMixed's view of the film on the primary
+    // patch faces (patch order): the surface temperature Ts (the film
+    // temperature when its energy was last solved), the lower-surface heat
+    // transfer coefficient htcw and the thickness.
+    struct WallData {
+        std::vector<double> Ts, htcw, delta;
+    };
+    WallData wallData() const;
+    bool thermal() const;
 
     struct Impl;
 

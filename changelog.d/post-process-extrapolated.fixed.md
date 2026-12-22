@@ -1,0 +1,1 @@
+- `vela postProcess` and function objects write `value` on extrapolatedCalculated patches again, as OpenFOAM v1912 does (a merge had dropped it).

@@ -15,10 +15,13 @@
 #include <functional>
 #include <ostream>
 #include <regex>
+#include <set>
 #include <stdexcept>
 
 #include "types.hpp"
+#include "vela/fv/fv_options.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/parallel/comm.hpp"
 
@@ -99,6 +102,10 @@ bool TimeControl::check(const Host& host) {
 
 // ============================================================== DatFile
 
+std::string Host::postProcessingDir() const { return (fs::path(caseRef().dir()) / "postProcessing").string(); }
+
+bool RegionHost::supports(const std::string& type) { return type == "fieldExtents" || type == "fieldMinMax"; }
+
 DatFile::DatFile(const Host& host, const std::string& foName, const std::string& fileName, const std::string& extension,
                  const std::string& timeDir)
     : precision_(std::max(1, host.caseRef().control().writePrecision)) {
@@ -106,7 +113,7 @@ DatFile::DatFile(const Host& host, const std::string& foName, const std::string&
     if (!parallel::master()) return;
     // Probes (files without extension) start at the time they are made,
     // other tables at the controlDict start time (the same in a normal run).
-    const fs::path dir = fs::path(host.caseRef().dir()) / "postProcessing" / foName /
+    const fs::path dir = fs::path(host.postProcessingDir()) / foName /
                          (!timeDir.empty()    ? timeDir
                           : extension.empty() ? host.startTimeName()
                                               : host.fileStartTimeName());
@@ -248,6 +255,71 @@ DatFile& FunctionObject::file(const std::string& fileName, const std::string& ex
     return ref;
 }
 
+std::vector<const fv::FvOption*> Host::porosityModels() const {
+    std::vector<const fv::FvOption*> out;
+    if (const fv::FvOptions* o = caseOptions()) {
+        for (const auto& opt : o->options()) out.push_back(opt.get());
+    }
+    return out;
+}
+
+bool FunctionObject::isPattern(const std::string& name) {
+    return name.find_first_of(".*+?|()[]{}^$\\") != std::string::npos;
+}
+
+std::vector<std::string> FunctionObject::registeredNames() const {
+    std::set<std::string> names;
+    const fv::FieldRegistry& reg = host_.context().registry();
+    for (const auto& kv : reg.scalarFields()) names.insert(kv.first);
+    for (const auto& kv : reg.vectorFields()) names.insert(kv.first);
+    for (const auto& kv : host_.functionObjectScalars) names.insert(kv.first);
+    for (const auto& kv : host_.functionObjectVectors) names.insert(kv.first);
+    names.insert(host_.U().name());
+    // Solver and transport-model fields that need not be in the registry.
+    for (const char* n : {"p", "p_rgh", "k",        "epsilon",  "omega",  "nut", "nuTilda", "kl",    "kt", "v2",
+                          "f", "phit",  "ReThetat", "gammaInt", "alphat", "T",   "rho",     "nuSgs", "s",  "delta"}) {
+        if (host_.findScalarField(n)) names.insert(n);
+    }
+    return {names.begin(), names.end()};
+}
+
+void FunctionObject::selectVolFields(const std::vector<std::string>& selection, std::vector<std::string>& scalars,
+                                     std::vector<std::string>& vectors, const std::string& who) const {
+    scalars.clear();
+    vectors.clear();
+    for (const std::string& f : selection) {
+        if (isPattern(f)) {
+            const std::regex re(f);
+            // OpenFOAM's singlePhaseTransportModel registers a constant
+            // laminar viscosity as the field nu; VelaCFD keeps it a number.
+            if (!host_.compressible() && !host_.nuIsField() && std::regex_match(std::string("nu"), re)) {
+                io::notices().approximated(dict_.sourceName(), "functions/" + name_ + "/fields/" + f,
+                                           who +
+                                               ": the constant viscosity nu, which OpenFOAM's "
+                                               "incompressible transport models write as a field, is not written");
+            }
+            for (const std::string& n : registeredNames()) {
+                if (!std::regex_match(n, re)) continue;
+                if (scalarField(n))
+                    scalars.push_back(n);
+                else if (vectorField(n))
+                    vectors.push_back(n);
+            }
+        } else if (scalarField(f)) {
+            scalars.push_back(f);
+        } else if (vectorField(f)) {
+            vectors.push_back(f);
+        } else {
+            io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + f,
+                                  who + ": field " + f + " not found");
+        }
+    }
+    for (auto* v : {&scalars, &vectors}) {
+        std::sort(v->begin(), v->end());
+        v->erase(std::unique(v->begin(), v->end()), v->end());
+    }
+}
+
 const fv::volScalarField* FunctionObject::scalarField(const std::string& name) const {
     if (const fv::volScalarField* f = host_.findScalarField(name)) return f;
     const auto it = host_.functionObjectScalars.find(name);
@@ -256,7 +328,9 @@ const fv::volScalarField* FunctionObject::scalarField(const std::string& name) c
 }
 
 const fv::volVectorField* FunctionObject::vectorField(const std::string& name) const {
-    if (name == host_.U().name()) return &host_.U();
+    if (host_.hasU() && name == host_.U().name()) return &host_.U();
+    if (const auto* rh = dynamic_cast<const RegionHost*>(&host_))
+        if (const fv::volVectorField* f = rh->findRegionVectorField(name)) return f;
     const auto it = host_.functionObjectVectors.find(name);
     if (it != host_.functionObjectVectors.end()) return it->second;
     return host_.context().registry().vectorField(name);  // readFields
@@ -301,11 +375,16 @@ io::DimensionSet FunctionObject::dimensionsOf(const std::string& name) const {
         return d;
     }
     static const std::map<std::string, std::array<double, 3>> known = {
-        {"U", {0, 1, -1}},        {"p", {0, 2, -2}},   {"k", {0, 2, -2}},         {"epsilon", {0, 2, -3}},
-        {"omega", {0, 0, -1}},    {"nut", {0, 2, -1}}, {"nuEff", {0, 2, -1}},     {"nuTilda", {0, 2, -1}},
-        {"nu", {0, 2, -1}},       {"phi", {0, 3, -1}}, {"vorticity", {0, 0, -1}}, {"Q", {0, 0, -2}},
-        {"enstrophy", {0, 0, -2}}};
+        {"U", {0, 1, -1}},         {"p", {0, 2, -2}},   {"k", {0, 2, -2}},         {"epsilon", {0, 2, -3}},
+        {"omega", {0, 0, -1}},     {"nut", {0, 2, -1}}, {"nuEff", {0, 2, -1}},     {"nuTilda", {0, 2, -1}},
+        {"nu", {0, 2, -1}},        {"phi", {0, 3, -1}}, {"vorticity", {0, 0, -1}}, {"Q", {0, 0, -2}},
+        {"enstrophy", {0, 0, -2}}, {"rho", {1, -3, 0}}};
     io::DimensionSet d;
+    // Compressible solvers: the mass flux.
+    if (name == "phi" && host_.compressible()) {
+        d.exponents = {1, 0, -1, 0, 0, 0, 0};
+        return d;
+    }
     const auto k = known.find(name);
     if (k != known.end()) d.exponents = {k->second[0], k->second[1], k->second[2], 0, 0, 0, 0};
     return d;
@@ -317,15 +396,44 @@ struct FunctionObjectList::Item {
     std::unique_ptr<FunctionObject> fo;
     TimeControl executeControl, writeControl;
     double timeStart = -1e300, timeEnd = 1e300;
+    // v1912 timeControl: controlMode time, trigger, timeOrTrigger or
+    // timeAndTrigger (read when triggerStart is given).
+    enum class Mode { time, trigger, timeOrTrigger, timeAndTrigger } mode = Mode::time;
+    long long triggerStart = std::numeric_limits<int>::max(), triggerEnd = std::numeric_limits<int>::max();
+    bool active(double t, long long triggeri) const {
+        const bool inTime = !(t < timeStart || t > timeEnd);
+        const bool inTrigger = triggeri >= triggerStart && triggeri <= triggerEnd;
+        switch (mode) {
+            case Mode::trigger:
+                return inTrigger;
+            case Mode::timeOrTrigger:
+                return inTime || inTrigger;
+            case Mode::timeAndTrigger:
+                return inTime && inTrigger;
+            default:
+                return inTime;
+        }
+    }
 };
 
 FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& controlDict) : host_(host) {
     const io::Dictionary* functions = controlDict.findDict("functions");
     if (!functions) return;
     const std::string file = controlDict.sourceName();
+    // The trigger index of a restart (v1912 keeps it in the state dictionary).
+    {
+        const std::string state =
+            host.caseRef().dataDir() + "/" + host.startTimeName() + "/uniform/functionObjects/functionObjectProperties";
+        if (std::filesystem::exists(state)) {
+            const io::Dictionary sd = io::readDictionary(state);
+            if (label ti = 0; sd.readIfPresent("triggerIndex", ti)) host_.triggerIndex = ti;
+        }
+    }
     for (const io::Entry* e : functions->entries()) {
         e->markUsed();
         if (!e->isDict()) {
+            // OpenFOAM loads a `libs` list given beside the function objects.
+            if (e->keyword() == "libs" && e->isStream() && io::knownLibraries(*e)) continue;
             io::notices().ignored(file, "functions/" + e->keyword(), "not a function object dictionary");
             continue;
         }
@@ -340,15 +448,21 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
         const std::string type = d.get<std::string>("type");
         // OpenFOAM loads the implementations from `libs`; VelaCFD has its own.
         d.findEntry("libs");
-        if (const io::Entry* r = d.findEntry("region")) {
+        Host* foHost = &host;
+        if (d.findEntry("region")) {
             const std::string region = d.get<std::string>("region");
             if (region != "region0") {
-                io::refuse("functionObjectRegion",
-                           "functions/" + name + ": region " + region + " (multi-region cases are not supported)");
+                Host* rh = RegionHost::supports(type) ? host.regionHost(region) : nullptr;
+                if (!rh)
+                    io::refuse("functionObjectRegion", "functions/" + name + ": region " + region + " (" +
+                                                           (RegionHost::supports(type)
+                                                                ? std::string("this case has no such region")
+                                                                : "a " + type + " function object in another region") +
+                                                           " is not supported)");
+                foHost = rh;
             }
-            (void)r;
         }
-        auto fo = create(type, host, name, d);
+        auto fo = create(type, *foHost, name, d);
         if (!fo) {
             markAllUsed(d);
             std::string avail;
@@ -362,8 +476,28 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
         item->fo = std::move(fo);
         item->executeControl = TimeControl(d, "execute");
         item->writeControl = TimeControl(d, "write");
-        d.readIfPresent("timeStart", item->timeStart);
-        d.readIfPresent("timeEnd", item->timeEnd);
+        // In user time (crank-angle degrees on engines), as in OpenFOAM.
+        item->executeControl.toTime(host_);
+        item->writeControl.toTime(host_);
+        if (d.readIfPresent("timeStart", item->timeStart)) item->timeStart = host_.userTimeToTime(item->timeStart);
+        if (d.readIfPresent("timeEnd", item->timeEnd)) item->timeEnd = host_.userTimeToTime(item->timeEnd);
+        if (label ts = 0; d.readIfPresent("triggerStart", ts)) {
+            item->triggerStart = ts;
+            if (label te = 0; d.readIfPresent("triggerEnd", te)) item->triggerEnd = te;
+            const std::string m = d.get<std::string>("controlMode");
+            if (m == "time") {
+                item->mode = Item::Mode::time;
+            } else if (m == "trigger") {
+                item->mode = Item::Mode::trigger;
+            } else if (m == "timeOrTrigger") {
+                item->mode = Item::Mode::timeOrTrigger;
+            } else if (m == "timeAndTrigger") {
+                item->mode = Item::Mode::timeAndTrigger;
+            } else {
+                throw std::runtime_error(d.path() + "/controlMode: " + m +
+                                         " (time, trigger, timeOrTrigger or timeAndTrigger)");
+            }
+        }
         host_.functionObjectsByName[item->fo->name()] = item->fo.get();
         items_.push_back(std::move(item));
     }
@@ -372,6 +506,7 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
 FunctionObjectList::~FunctionObjectList() {
     host_.functionObjectScalars.clear();
     host_.functionObjectVectors.clear();
+    host_.functionObjectSymmTensors.clear();
     host_.functionObjectDimensions.clear();
     host_.functionObjectSurfaces.clear();
     host_.functionObjectsByName.clear();
@@ -381,7 +516,9 @@ FunctionObjectList::~FunctionObjectList() {
 void FunctionObjectList::execute() {
     const double t = host_.time();
     for (auto& it : items_) {
-        if (t < it->timeStart || t > it->timeEnd) continue;
+        // The trigger index can change during the loop (runTimeControl's
+        // setTrigger), as in v1912.
+        if (!it->active(t, host_.triggerIndex)) continue;
         if (it->executeControl.check(host_)) it->fo->execute();
         if (it->writeControl.check(host_)) it->fo->write();
     }
@@ -391,6 +528,8 @@ void FunctionObjectList::execute() {
 
 void FunctionObjectList::writeState() const {
     std::string body;
+    if (host_.triggerIndex != std::numeric_limits<int>::min())
+        body = "triggerIndex    " + std::to_string(host_.triggerIndex) + ";\n";
     for (const auto& it : items_) {
         const std::string e = it->fo->stateEntry();
         if (e.empty()) continue;
@@ -447,6 +586,7 @@ void FunctionObjectList::releaseMesh() {
     // Fields the objects published are gone with the old mesh.
     host_.functionObjectScalars.clear();
     host_.functionObjectVectors.clear();
+    host_.functionObjectSymmTensors.clear();
 }
 
 void FunctionObjectList::attachMesh(const std::vector<io::FieldData>& mapped) {
@@ -509,6 +649,7 @@ std::vector<std::string> availableTypes() {
                                   "patchProbes",
                                   "mag",
                                   "magSqr",
+                                  "cylindrical",
                                   "momentum",
                                   "nearWallFields",
                                   "particleDistribution",
@@ -658,6 +799,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "Q") return std::make_unique<VelocityGradientField>(host, name, dict, true);
     using FO = FieldOperation::Kind;
     if (type == "mag") return std::make_unique<FieldOperation>(host, name, dict, FO::mag);
+    if (type == "cylindrical") return std::make_unique<FieldOperation>(host, name, dict, FO::cylindrical);
     if (type == "magSqr") return std::make_unique<FieldOperation>(host, name, dict, FO::magSqr);
     if (type == "components") return std::make_unique<FieldOperation>(host, name, dict, FO::components);
     if (type == "add") return std::make_unique<FieldOperation>(host, name, dict, FO::add);

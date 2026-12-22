@@ -5,12 +5,14 @@
 // uniform N x N x N box mesh, written per write time to
 // postProcessing/<name>/<time>/<name>.dat (OpenFOAM v1912's table).
 //
-// Binning (matched against v1912 with single Fourier modes): along each
-// axis FFT index m counts as m + 1 below N/2 and N - m from N/2 up, and a
-// mode goes to the bin nearest to the length of that index vector. v1912
-// gets these numbers from the cell centres in floating point, so with a
-// box size that is not a power of two round-off moves some modes one bin;
-// VelaCFD keeps the exact-arithmetic binning (reported as approximated).
+// Binning as v1912 energySpectrum: cellAddr = k + j N + i N^2 from each
+// cell centre's IJK position; U and the cell centres are GATHERED through
+// it (slot a takes cell cellAddr[a]); the FFT runs over the slots (last
+// index fastest); slot a's energy goes to bin round(|(i, j, k)|) with
+// i = round((C - c0 - deltaC/2)/deltaC (N - 1)) of its gathered centre,
+// evaluated in the same floating-point order as v1912, so the half-integer
+// ties round as they do there.
+#include <array>
 #include <cmath>
 #include <complex>
 #include <filesystem>
@@ -94,32 +96,56 @@ EnergySpectrum::EnergySpectrum(Host& host, std::string name, const io::Dictionar
                                           "powers of two: OpenFOAM v1912's spectrum is wrong for other sizes)");
     }
     for (int d = 0; d < 3 && ok; ++d) ok = std::abs((hi[d] - lo[d]) - L_) <= 1e-9 * L_;
-    const double dx = L_ / double(N_);
+    // v1912 read(): c0, deltaC = max - min of the cell centres; cellAddr
+    // from the rounded positions.
+    std::vector<std::array<double, 3>> C(static_cast<std::size_t>(nC));
+    double c0[3] = {inf, inf, inf}, cMax[3] = {-inf, -inf, -inf};
+    for (label c = 0; c < nC; ++c) {
+        const Vec3& x = g.cellCentres[c];
+        C[static_cast<std::size_t>(c)] = {double(x.x), double(x.y), double(x.z)};
+        for (int d = 0; d < 3; ++d) {
+            c0[d] = std::min(c0[d], C[static_cast<std::size_t>(c)][static_cast<std::size_t>(d)]);
+            cMax[d] = std::max(cMax[d], C[static_cast<std::size_t>(c)][static_cast<std::size_t>(d)]);
+        }
+    }
+    const double deltaC[3] = {cMax[0] - c0[0], cMax[1] - c0[1], cMax[2] - c0[2]};
+    const double nm1 = double(N_ - 1);
     if (ok) {
         index_.assign(static_cast<std::size_t>(nC), -1);
         for (label c = 0; c < nC && ok; ++c) {
-            const double x[3] = {double(g.cellCentres[c].x), double(g.cellCentres[c].y), double(g.cellCentres[c].z)};
+            const auto& x = C[static_cast<std::size_t>(c)];
             long ijk[3];
             for (int d = 0; d < 3; ++d) {
-                const double s = (x[d] - lo[d]) / dx - 0.5;
+                const double s = (x[static_cast<std::size_t>(d)] - c0[d]) / deltaC[d] * nm1;
                 ijk[d] = std::lround(s);
                 if (std::abs(s - double(ijk[d])) > 1e-6 || ijk[d] < 0 || ijk[d] >= N_) ok = false;
             }
-            const label at = static_cast<label>((ijk[2] * N_ + ijk[1]) * N_ + ijk[0]);
-            if (ok && index_[at] < 0)
-                index_[at] = c;
+            // v1912 writes cellAddr[celli] = k + j N + i N^2.
+            const label at = static_cast<label>(ijk[2] + ijk[1] * N_ + ijk[0] * N_ * N_);
+            if (ok && index_[static_cast<std::size_t>(c)] < 0)
+                index_[static_cast<std::size_t>(c)] = at;
             else
                 ok = false;
         }
+        // cellAddr must be a permutation (every slot gathered once).
+        std::vector<char> seen(static_cast<std::size_t>(nC), 0);
+        for (label a2 = 0; a2 < nC && ok; ++a2) {
+            char& f = seen[static_cast<std::size_t>(index_[static_cast<std::size_t>(a2)])];
+            ok = f == 0;
+            f = 1;
+        }
     }
     if (ok) {
-        int e = 0;
-        if (std::frexp(L_, &e) != 0.5) {
-            io::notices().approximated(
-                dict.sourceName(), "functions/" + name_,
-                "energySpectrum: OpenFOAM v1912 computes the wave number of each mode from the cell centres with "
-                "round-off, which moves some modes one bin up or down unless the box size is a power of two; "
-                "VelaCFD bins as v1912 does in exact arithmetic");
+        bin_.assign(static_cast<std::size_t>(nC), 0);
+        for (label a2 = 0; a2 < nC; ++a2) {
+            const auto& x = C[static_cast<std::size_t>(index_[static_cast<std::size_t>(a2)])];
+            long ijk[3];
+            for (int d = 0; d < 3; ++d) {
+                const double cc = x[static_cast<std::size_t>(d)] - c0[d];
+                ijk[d] = std::lround((cc - 0.5 * deltaC[d]) / deltaC[d] * nm1);
+            }
+            bin_[static_cast<std::size_t>(a2)] =
+                static_cast<label>(std::lround(std::sqrt(double(ijk[0] * ijk[0] + ijk[1] * ijk[1] + ijk[2] * ijk[2]))));
         }
     }
     if (!ok) {
@@ -140,6 +166,7 @@ void EnergySpectrum::write() {
     for (int d = 0; d < 3; ++d) {
         f[d].resize(n3);
         for (std::size_t a = 0; a < n3; ++a) {
+            // v1912 gathers U through cellAddr: slot a holds cell cellAddr[a].
             const Vec3& v = u[static_cast<std::size_t>(index_[a])];
             f[d][a] = d == 0 ? double(v.x) : d == 1 ? double(v.y) : double(v.z);
         }
@@ -152,28 +179,22 @@ void EnergySpectrum::write() {
             for (std::size_t i = 0; i < n; ++i) dft(&f[d][j * n + i], n, n * n, work);
     }
     if (log_) log << "Computing wave numbers\n";
-    // The wave-number index of FFT index m, as OpenFOAM v1912 bins them:
-    // m + 1 below N/2, N - m from N/2 up; a mode goes to the bin nearest to
-    // the length of its index vector.
-    std::vector<long> gi(n);
-    for (std::size_t m = 0; m < n; ++m) gi[m] = 2 * m < n ? long(m) + 1 : long(n - m);
     if (log_) log << "Computing energy spectrum\n";
     std::vector<double> E(n, 0.0);
-    const double norm = 1.0 / double(n3), dk = 2 * M_PI / L_;
-    for (std::size_t k = 0; k < n; ++k)
-        for (std::size_t j = 0; j < n; ++j)
-            for (std::size_t i = 0; i < n; ++i) {
-                const long s = gi[i] * gi[i] + gi[j] * gi[j] + gi[k] * gi[k];
-                long b = std::lround(std::sqrt(double(s)));
-                // Exact rounding: (2b - 1)^2 <= 4s < (2b + 1)^2.
-                while ((2 * b + 1) * (2 * b + 1) <= 4 * s) ++b;
-                while (b > 0 && (2 * b - 1) * (2 * b - 1) > 4 * s) --b;
-                if (b >= long(n)) continue;
-                const std::size_t a = (k * n + j) * n + i;
-                double e = 0;
-                for (int d = 0; d < 3; ++d) e += std::norm(f[d][a] * norm);
-                E[static_cast<std::size_t>(b)] += 0.5 * e / dk;
-            }
+    const double norm = double(n3), dk = 2 * M_PI / L_;
+    // v1912's fft::forwardTransform renumbers the FFTW output (fftRenumber):
+    // slot m of each axis holds FFT index (m + N/2) mod N.
+    const std::size_t h = n / 2;
+    for (std::size_t a = 0; a < n3; ++a) {
+        const std::size_t b = static_cast<std::size_t>(bin_[a]);
+        if (b >= n) continue;
+        const std::size_t i = a % n, j = (a / n) % n, k = a / (n * n);
+        const std::size_t src = (((k + h) % n) * n + (j + h) % n) * n + (i + h) % n;
+        double e = 0;
+        for (int d = 0; d < 3; ++d) e += std::norm(f[d][src] / norm);
+        E[b] += 0.5 * e;
+    }
+    for (double& e : E) e /= dk;
     if (log_) log << "Writing spectrum\n";
     DatFile out(host_, name_, name_, ".dat", host_.timeName());
     out.header("Turbulence energy spectra");

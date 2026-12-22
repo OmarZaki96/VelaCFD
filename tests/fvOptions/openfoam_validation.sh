@@ -32,6 +32,8 @@
 #   rhoSources    rhoSimpleFoam: actuation disk, buoyancy, enthalpy source,
 #                 power-law porosity (density-weighted forms)
 #   rhoPimpleSources  rhoPimpleFoam: tabulated acceleration, DarcyForchheimer
+#   rhoSolidification, rhoPimpleSolidification  solidification porosity
+#                 (drag rho D(T), D a table of the temperature)
 #   rhoRotorDisk  rhoSimpleFoam with a rotor disk
 #   rhoEnergy     limitTemperature and fixedTemperatureConstraint
 #   rhoBuoyancyEnergy  buoyancyEnergy in rhoPimpleFoam
@@ -578,6 +580,23 @@ poro { type explicitPorositySource; explicitPorositySourceCoeffs { selectionMode
        rotation { type axes; e1 (1 0 0); e2 (0 1 0); } } } }
 EOF
 cases+=("rhoPimpleSources|0.05|constant/fvOptions|s/d (5e4 1e5 1e5)/d (5.005e4 1e5 1e5)/|U p T rho phi")
+
+# The solidification porosity model: drag rho D(T) with D a table of the
+# temperature (clamped below, interpolated near the heated walls), steady
+# and transient.
+for sv in rhoSolidification rhoPimpleSolidification; do
+    c="$WORK/$sv"
+    if [ $sv = rhoSolidification ]; then rhoChannel "$c"; else rhoChannel "$c" rhoPimpleFoam; fi
+    topo "$c" "$boxZone" "$zoneFromSet"
+    cat > "$c/constant/fvOptions" <<EOF
+$H
+solid { type explicitPorositySource; explicitPorositySourceCoeffs { selectionMode cellZone; cellZone zone;
+        type solidification; solidificationCoeffs { T T; rho rho; D table ((300.5 400) (330 0));
+        coordinateSystem { origin (0 0 0); e1 (1 0 0); e2 (0 1 0); } } } }
+EOF
+done
+cases+=("rhoSolidification|5|constant/fvOptions|s/(330 0)/(330.33 0)/|U p T rho phi")
+cases+=("rhoPimpleSolidification|0.05|constant/fvOptions|s/(330 0)/(330.33 0)/|U p T rho phi")
 
 # Rotor disk in rhoSimpleFoam (dynamic pressure with the cell density).
 c="$WORK/rhoRotorDisk"

@@ -82,6 +82,7 @@ Dictionary::Dictionary(const Dictionary& other) : name_(other.name_), source_(ot
         copy->pattern_ = e->pattern_;
         copy->line_ = e->line_;
         copy->quoted_ = e->quoted_;
+        copy->included_ = e->included_;
         copy->used_ = e->used_;
         adopt(*copy);
         entries_.push_back(std::move(copy));
@@ -188,19 +189,19 @@ void Dictionary::noteDefault(std::string_view key, const std::string& value) con
 
 // ---- Dictionary: lookup ---------------------------------------------------------------
 
-const Entry* Dictionary::findEntry(std::string_view key, bool recursive, bool patterns) const {
+const Entry* Dictionary::findEntry(std::string_view key, bool recursive, bool patterns, bool mark) const {
     for (const Dictionary* d = this; d; d = recursive ? d->parent_ : nullptr) {
         auto it = d->index_.find(std::string(key));
         if (it != d->index_.end()) {
             const Entry* e = d->entries_[it->second].get();
-            e->markUsed();
+            mark ? e->markUsed() : e->markReferenced();
             return e;
         }
         if (patterns) {
             for (auto r = d->patternIdx_.rbegin(); r != d->patternIdx_.rend(); ++r) {
                 const Entry* e = d->entries_[*r].get();
                 if (e->matches(key)) {
-                    e->markUsed();
+                    mark ? e->markUsed() : e->markReferenced();
                     return e;
                 }
             }
@@ -213,15 +214,15 @@ Entry* Dictionary::findEntry(std::string_view key, bool recursive, bool patterns
     return const_cast<Entry*>(static_cast<const Dictionary*>(this)->findEntry(key, recursive, patterns));
 }
 
-const Entry* Dictionary::findScoped(std::string_view key, bool patterns) const {
+const Entry* Dictionary::findScoped(std::string_view key, bool patterns, bool mark) const {
     if (key.empty()) return nullptr;
 
     // Like OpenFOAM, a "$name;" entry matches regex keywords too, so
     // "(U|k)Final" { $U; } picks up a "(U|k)" entry; variables inside values
     // match literal keywords only (patterns = false).
-    if (key.find_first_of(":^!/.") == std::string_view::npos) return findEntry(key, true, patterns);
+    if (key.find_first_of(":^!/.") == std::string_view::npos) return findEntry(key, true, patterns, mark);
     // Keywords may legitimately contain '.' (e.g. "0.5"): try the whole key.
-    if (const Entry* e = findEntry(key, true, false)) return e;
+    if (const Entry* e = findEntry(key, true, false, mark)) return e;
 
     const Dictionary* d = this;
     std::string_view rest = key;
@@ -251,10 +252,11 @@ const Entry* Dictionary::findScoped(std::string_view key, bool patterns) const {
     while (!rest.empty()) {
         const std::size_t sep = rest.find_first_of("./");
         const std::string_view head = rest.substr(0, sep);
-        const Entry* e = d->findEntry(head, first, patterns);
+        const bool last = sep == std::string_view::npos;
+        const Entry* e = d->findEntry(head, first, patterns, mark || !last);
         first = false;
         if (!e) return nullptr;
-        if (sep == std::string_view::npos) return e;
+        if (last) return e;
         rest.remove_prefix(sep + 1);
         if (!e->isDict()) return nullptr;
         d = &e->dict();
@@ -378,6 +380,7 @@ void Dictionary::merge(const Dictionary& other, MergeMode mode) {
         copy->pattern_ = e->pattern_;
         copy->line_ = e->line_;
         copy->quoted_ = e->quoted_;
+        copy->included_ = e->included_;
         copy->used_ = e->used_;
         add(std::move(copy), mode);
     }

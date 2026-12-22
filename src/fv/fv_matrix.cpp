@@ -6,10 +6,12 @@
 #include <type_traits>
 #include <utility>
 
+#include "vela/core/distributed.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/overset.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
 namespace vela::fv {
@@ -205,6 +207,23 @@ void oversetOffDiag(label nFaces, const label* lowerAddr, const label* upperAddr
             if (type[nb] == 2) ll = 0;
             u[faceMap[f]] = uu;
             l[faceMap[f]] = ll;
+        });
+}
+
+// Interface (processor) coefficients into the extended addressing: as the
+// base faces, rows of interpolated cells scaled by 1 - f, hole rows zero
+// (OpenFOAM scales the processor patches' internal and boundary
+// coefficients of those cells).
+void oversetIfCoeffs(label nIf, label baseFaces, label extFaces, const label* rows, const scalar* u0, const scalar* l0,
+                     const label* type, const scalar* factor, scalar* u, scalar* l) {
+    parallel_for(
+        nIf, VELA_LAMBDA(label i) {
+            const label c = rows[i];
+            scalar sc = 1;
+            if (type[c] == 1) sc = scalar(1) - factor[c];
+            if (type[c] == 2) sc = 0;
+            u[extFaces + i] = u0[baseFaces + i] * sc;
+            l[extFaces + i] = l0[baseFaces + i];
         });
 }
 
@@ -675,6 +694,28 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(linalg::LinearSolver& 
     return solveImpl(solver, &su);
 }
 
+// v1912 lduMatrix::setResidualField(initial = true): GAMG and PBiCGStab
+// hand b - A x of their start vector to "initialResidual:<field>" while the
+// solution control's firstIteration flag is set (the other solvers pass
+// initial = false, which a mesh with solution data never stores).
+template <class T>
+void FvMatrix<T>::storeInitialResidual(const linalg::LinearSolver& solver, const Array<scalar>& x,
+                                       const Array<scalar>& b) const {
+    FieldRegistry& reg = context().registry();
+    if (!reg.hasResidualFields()) return;
+    std::vector<scalar>* out = reg.residualField("initialResidual:" + psi_->name());
+    if (!out) return;
+    const std::string& s = solver.controls().dictSolver;
+    if ((s != "GAMG" && s != "PBiCGStab") || !reg.firstIteration()) return;
+    const label n = context().nCells();
+    Array<scalar> ax(n);
+    A_.Amul(ax.span(), x.cspan());
+    scalar* pa = ax.data();
+    const scalar* pb = b.data();
+    parallel_for(n, VELA_LAMBDA(label c) { pa[c] = pb[c] - pa[c]; });
+    *out = ax.toHost();
+}
+
 template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolver& solver, const Array<T>* su) {
     const FvContext& ctx = context();
@@ -694,6 +735,17 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
     static const char* names3[] = {"x", "y", "z"};
     static const char* names6[] = {"xx", "xy", "xz", "yy", "yz", "zz"};
     const char* const* names = nc == 6 ? names6 : names3;
+    const bool coupledSolve = solver.controls().coupled;
+    if (coupledSolve) {
+        // OpenFOAM fvMatrix::solveCoupled, as far as it is supported.
+        if (nc != 3) {
+            io::refuse("fvSolution", "solvers/" + psi_->name() + ": type coupled for a field that is not a vector");
+        }
+        if (ctx.mesh().couplings().nGhosts > 0 || dist::active()) {
+            io::refuse("fvSolution",
+                       "solvers/" + psi_->name() + ": type coupled on a mesh with coupled or processor patches");
+        }
+    }
     if constexpr (nc == 1) {
         Array<scalar> x(n), b(n);
         componentSystem(v, diag0.data(), source_.data(), internalCoeffs_.data(), boundaryCoeffs_.data(),
@@ -711,12 +763,21 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
             }
         }
         A_.setNormShift(shift.size() ? shift.data() : nullptr);
+        storeInitialResidual(solver, x, b);
         linalg::SolverPerformance perf = solver.solve(A_, x.span(), b.cspan());
         A_.setNormShift(nullptr);
         perf.fieldName = psi_->name();
         insertComponent(psi_->internal().data(), x.data(), n, 0);
         perfs.push_back(perf);
     } else {
+        if (context().registry().hasResidualFields()) {
+            for (int d = 0; d < nc; ++d) {
+                const std::string r = "initialResidual:" + psi_->name() + names[d];
+                if (context().registry().residualField(r))
+                    io::refuse("functionObjects", "solverInfo writeResidualFields of the components of " +
+                                                      psi_->name() + " (" + r + ")");
+            }
+        }
         // All solved components at once: they share the off-diagonal
         // coefficients, so the solver can sweep them in the same kernels.
         std::vector<int> dirs;
@@ -725,7 +786,8 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
         // being solved (sqr(solutionD) < 0), e.g. xz and yz in x-y 2-D.
         static const int symmI[] = {0, 0, 0, 1, 1, 2}, symmJ[] = {0, 1, 2, 1, 2, 2};
         for (int d = 0; d < nc; ++d) {
-            if (nc == 3 && !ctx.solveDirection(d)) continue;
+            // The coupled solve takes every component, empty directions too.
+            if (nc == 3 && !coupledSolve && !ctx.solveDirection(d)) continue;
             if (nc == 6 && ctx.solveDirection(symmI[d]) != ctx.solveDirection(symmJ[d])) continue;
             dirs.push_back(d);
         }
@@ -739,6 +801,12 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
             componentSystem(v, diag0.data(), source_.data(), internalCoeffs_.data(), boundaryCoeffs_.data(),
                             su ? su->data() : nullptr, d, ds.back().data(), bs.back().data());
             extractComponent(psi_->internal().data(), xs.back().data(), n, d);
+        }
+        if (coupledSolve) {
+            // One diagonal for all components: the matrix diagonal plus the
+            // x component of the boundary's internal coefficients
+            // (OpenFOAM's addBoundaryDiag(diag, 0)).
+            for (std::size_t k = 1; k < ds.size(); ++k) linalg::copy(ds[k].span(), ds[0].cspan());
         }
         if constexpr (std::is_same_v<T, Vec3>) {
             // Vector jump cyclics: the jump enters the source only.
@@ -816,7 +884,7 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
     const FvContext& ctx = context();
     const FvView v = ctx.view();
     const label n = ctx.nCells();
-    if (ov.nBaseCoeffs() != A_.nFaces()) {
+    if (ov.nBaseCoeffs() != A_.nFaces() && !ov.distributed()) {
         throw std::logic_error("FvMatrix: overset solve with coupled patches is not supported");
     }
     Array<scalar> norm(n);
@@ -825,7 +893,7 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
         std::vector<scalar> h = norm.toHost();
         bool zero = false;
         for (scalar x : h) zero = zero || x * x < scalar(1e-30);
-        if (zero) {
+        if (zero || ov.distributed()) {
             ov.stabiliseNorm(h);
             norm.assign(h);
         }
@@ -850,6 +918,10 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
         linalg::fill(l, scalar(0));
         oversetOffDiag(A_.nFaces(), bv.lowerAddr, bv.upperAddr, ov.faceMap().data(), std::as_const(A_).upper().data(),
                        std::as_const(A_).lower().data(), ov.cellTypes().data(), ov.factor().data(), u.data(), l.data());
+        if (ov.nBaseInterfaceCoeffs() > 0)
+            oversetIfCoeffs(ov.nBaseInterfaceCoeffs(), A_.nFaces(), ext.nFaces(), ov.interfaceCoeffRows().data(),
+                            std::as_const(A_).upper().data(), std::as_const(A_).lower().data(), ov.cellTypes().data(),
+                            ov.factor().data(), u.data(), l.data());
         oversetRowsAndBoundary(v, ov.cellTypes().data(), ov.factor().data(), norm.data(), psi_->internal().data(),
                                source_.data(), su ? su->data() : nullptr, internalCoeffs_.data(),
                                boundaryCoeffs_.data(), dMod.data(), srcMod.data(), icMod.data(), bcMod.data());

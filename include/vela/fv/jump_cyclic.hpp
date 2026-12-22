@@ -30,7 +30,10 @@ namespace vela::fv {
 
 class JumpCyclicPatchField : public CoupledPatchField<scalar> {
 public:
-    enum class Kind { fixedJump, uniformJump, fan, porousBafflePressure, energyJump };
+    // fanPressureJump: OpenFOAM Foundation's fan, the jump a function of the
+    // total volumetric flow rate (fanCurve) or, as `fan`, of the face
+    // velocity (jumpTable); negative jumps clip to zero.
+    enum class Kind { fixedJump, uniformJump, fan, porousBafflePressure, energyJump, fanPressureJump };
     // ami: fixedJumpAMI / uniformJumpAMI on a cyclicAMI pair (fixedJump or
     // uniformJump kinds): the neighbour side's jump is the owner's jump
     // interpolated with the AMI weights.
@@ -57,6 +60,10 @@ public:
     const Array<scalar>& jump() const { return jump_; }
     // energyJump: the jump the thermo computes (owner only).
     Array<scalar>& energyJump() { return jump_; }
+    // energyJump(AMI): after the thermo wrote energyJump(), recomputes the
+    // neighbour side's interpolated jump (AMI pairs; nothing on cyclics).
+    void refreshNeighbourJump() { updateNeighbourJump(); }
+    bool ami() const { return ami_; }
 
 private:
     // Per-face host values of the flux, divided by the face area (and the
@@ -82,6 +89,7 @@ private:
     double length_ = 0;
     std::string phiName_ = "phi", rhoName_ = "rho";
     bool uniformJump_ = false, nonDimensional_ = false;
+    bool fanCurve_ = false, reverse_ = false;  // fanPressureJump
     double rpm_ = 0, dm_ = 0;
 };
 

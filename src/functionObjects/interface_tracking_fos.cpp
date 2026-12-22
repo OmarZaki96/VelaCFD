@@ -79,7 +79,7 @@ void WriteFreeSurface::execute() {}
 void WriteFreeSurface::write() {
     const std::vector<Vec3> cp = host_.freeSurfaceControlPoints();
     namespace fs = std::filesystem;
-    const std::string dir = host_.caseRef().dir() + "/" + host_.timeName();
+    const std::string dir = host_.caseRef().dataDir() + "/" + host_.timeName();
     fs::create_directories(dir);
     const std::string path = dir + "/freeSurfaceControlPoints.vtk";
     std::ofstream f(path);

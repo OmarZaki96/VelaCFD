@@ -15,12 +15,22 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 
+namespace vela::io {
+struct MeshExtras;
+}
+
 namespace vela::lagrangian {
 
 class TrackMesh {
 public:
     // tetBasePtIsFile: polyMesh/tetBasePtIs if the case has one ("" if not).
-    TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const std::vector<label>* tetBasePtIs = nullptr);
+    // extras: the boundary-file entries of a decomposed case; the tet base
+    // points of the processor faces are then shared with the neighbouring
+    // processor (found by the lower rank from both cell centres, as
+    // OpenFOAM's coupled faces), and the bounds and geometric directions
+    // are those of the whole mesh.
+    TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const std::vector<label>* tetBasePtIs = nullptr,
+              const io::MeshExtras* extras = nullptr);
 
     TrackMeshView view() const;
     // The same mesh on the host (for host-side tracking).
@@ -37,6 +47,9 @@ public:
     // without empty or wedge patches normal to them) and the mesh bounding
     // box centre.
     int nGeometricD() const { return nGeometricD_; }
+    // Number of solution directions (OpenFOAM nSolutionD: directions
+    // without empty patches normal to them; wedges count).
+    int nSolutionD() const { return nSolutionD_; }
     const int* geometricD() const { return geometricD_; }
     Vec3 boundsMidpoint() const { return mid_; }
 
@@ -51,14 +64,41 @@ public:
     // True if p is inside one of the tets of cell c (findTetFacePt).
     bool insideCellTets(label c, const Vec3& p) const;
 
+    // The mesh moved (polyMesh::movePoints): the solver has already moved
+    // the PolyMesh's points and recomputed the geometry this TrackMesh was
+    // made with; oldPoints are the points at the start of the time step.
+    // From now on the tracking moves the tets from the old to the new
+    // geometry across the step. The tet base points are kept (as v1912).
+    void movePoints(const std::vector<Vec3>& oldPoints);
+    // cyclicAMI crossing: per boundary face, the receiving neighbour face
+    // (TrackMeshView::amiReceive); empty to clear.
+    void setAmiReceive(const std::vector<label>& receive);
+    bool hasAmi() const { return !amiReceiveHost_.empty(); }
+    // particle::stepFractionSpan of the current sub-cycle ((0, 1) outside).
+    void setStepFractionSpan(scalar start, scalar scale) const {
+        spanStart_ = start;
+        spanScale_ = scale;
+    }
+    bool moving() const { return moving_; }
+    // cell::centre of cell c with the points p.
+    Vec3 cellCentreOF(label c, const std::vector<Vec3>& p) const;
+
 private:
+    void buildSearch();
+    bool parallel_ = false;  // decomposed run with processor patches
+    bool moving_ = false;
+    std::vector<Vec3> oldPointsHost_, ccOldHost_, ccNewHost_;
+    Array<Vec3> oldPoints_, ccOld_, ccNew_;
+    std::vector<label> amiReceiveHost_;
+    mutable scalar spanStart_ = 0, spanScale_ = 1;
+    Array<label> amiReceive_;
     const PolyMesh& mesh_;
     const MeshGeometry& geometry_;
     std::vector<label> cellOffsetsHost_, cellFacesHost_, tetBaseHost_, facePatchHost_;
     Array<Vec3> points_, cellCentres_;
     Array<label> faceOffsets_, faceVertices_, owner_, neighbour_, cellOffsets_, cellFaces_, tetBase_, facePatch_;
     Array<scalar> cellLength_;
-    int nGeometricD_ = 3;
+    int nGeometricD_ = 3, nSolutionD_ = 3;
     int geometricD_[3] = {1, 1, 1};
     Vec3 mid_;
     // Uniform bins of cell centres for the nearest-cell search.

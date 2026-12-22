@@ -67,7 +67,7 @@ const fv::ExternalCoupledMixedPatchField* externalPatch(const fv::PatchField<sca
 ExternalCoupled::ExternalCoupled(const io::Case& c, const std::string& name, const io::Dictionary& dict,
                                  const std::vector<RegionAccess>& regions, std::ostream& log, int precision,
                                  bool timeControlled)
-    : log_(log), precision_(precision), regions_(regions) {
+    : log_(log), name_(name), precision_(precision), regions_(regions) {
     if (parallel::nRanks() > 1)
         io::refuse("externalCoupled", "function object " + name + ": decomposed runs are not supported yet");
     commsDir_ = dict.get<std::string>("commsDir");
@@ -439,6 +439,14 @@ void ExternalCoupled::execute() {
     const bool due = calls_ % calcFrequency_ == 0;
     ++calls_;
     if (!due) return;
+    performCoupling(-1);
+}
+
+void ExternalCoupled::execute(label timeIndex) {
+    if (!initialised_ || timeIndex >= lastTrigger_ + calcFrequency_) performCoupling(timeIndex);
+}
+
+void ExternalCoupled::performCoupling(label timeIndex) {
     if (!initialised_) writeGeometry();
     if (initByExternal_ && !initialised_) {
         // The external program provides the first values (OpenFOAM removes
@@ -453,6 +461,7 @@ void ExternalCoupled::execute() {
     waitForLock();
     removeFiles(".out", "master");
     readData();
+    lastTrigger_ = timeIndex;
 }
 
 void ExternalCoupled::end() {

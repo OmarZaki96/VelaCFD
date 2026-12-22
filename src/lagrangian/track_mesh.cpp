@@ -7,6 +7,9 @@
 #include <limits>
 #include <stdexcept>
 
+#include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
+
 namespace vela::lagrangian {
 
 namespace {
@@ -53,8 +56,11 @@ double minQuality(const PolyMesh& m, const Vec3& cC, label fI, bool isOwner, lab
 
 }  // namespace
 
-TrackMesh::TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const std::vector<label>* tetBasePtIs)
+TrackMesh::TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const std::vector<label>* tetBasePtIs,
+                     const io::MeshExtras* extras)
     : mesh_(mesh), geometry_(geometry) {
+    const bool par = parallel::active() && extras;
+    parallel_ = par;
     const label nc = mesh.nCells, nf = mesh.nFaces(), ni = mesh.nInternalFaces();
     // primitiveMesh::cells: owned faces, then neighbour faces.
     std::vector<label> count(static_cast<std::size_t>(nc), 0);
@@ -92,6 +98,75 @@ TrackMesh::TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const s
                 if (q > tol) {
                     tetBaseHost_[static_cast<std::size_t>(f)] = b;
                     break;
+                }
+            }
+        }
+        if (par) {
+            // Processor faces: the lower rank finds the base point with its
+            // own and the neighbour's cell centre (as an internal face);
+            // the higher rank, whose face lists the points the other way
+            // round, takes n - b (b >= 1).
+            const std::vector<parallel::ProcessorPatch> pps = parallel::processorPatches(mesh, *extras);
+            const int me = parallel::myRank();
+            std::vector<std::vector<double>> sendC(pps.size()), recvC(pps.size());
+            for (std::size_t i = 0; i < pps.size(); ++i) {
+                for (label k = 0; k < pps[i].size; ++k) {
+                    const Vec3& c = geometry.cellCentres[static_cast<std::size_t>(
+                        mesh.owner[static_cast<std::size_t>(pps[i].start + k)])];
+                    sendC[i].insert(sendC[i].end(), {double(c.x), double(c.y), double(c.z)});
+                }
+                recvC[i].resize(sendC[i].size());
+            }
+            {
+                parallel::Exchange ex;
+                for (std::size_t i = 0; i < pps.size(); ++i)
+                    ex.receive(pps[i].neighbProcNo, 7421 + pps[i].tag, recvC[i].data(),
+                               recvC[i].size() * sizeof(double));
+                for (std::size_t i = 0; i < pps.size(); ++i)
+                    ex.send(pps[i].neighbProcNo, 7421 + pps[i].tag, sendC[i].data(), sendC[i].size() * sizeof(double));
+                ex.waitAll();
+            }
+            std::vector<std::vector<label>> sendB(pps.size()), recvB(pps.size());
+            for (std::size_t i = 0; i < pps.size(); ++i) {
+                const bool owner = me < pps[i].neighbProcNo;
+                for (label k = 0; k < pps[i].size; ++k) {
+                    const label f = pps[i].start + k;
+                    label best = -2;
+                    if (owner) {
+                        best = -1;
+                        const Vec3& oC =
+                            geometry.cellCentres[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                        const double* r = recvC[i].data() + 3 * k;
+                        const Vec3 nC{scalar(r[0]), scalar(r[1]), scalar(r[2])};
+                        for (label b = 0; b < mesh.faceSize(f); ++b) {
+                            const double q =
+                                std::min(minQuality(mesh, oC, f, true, b), minQuality(mesh, nC, f, false, b));
+                            if (q > tol) {
+                                best = b;
+                                break;
+                            }
+                        }
+                        tetBaseHost_[static_cast<std::size_t>(f)] = best;
+                    }
+                    sendB[i].push_back(best);
+                }
+                recvB[i].resize(sendB[i].size());
+            }
+            {
+                parallel::Exchange ex;
+                for (std::size_t i = 0; i < pps.size(); ++i)
+                    ex.receive(pps[i].neighbProcNo, 7431 + pps[i].tag, recvB[i].data(),
+                               recvB[i].size() * sizeof(label));
+                for (std::size_t i = 0; i < pps.size(); ++i)
+                    ex.send(pps[i].neighbProcNo, 7431 + pps[i].tag, sendB[i].data(), sendB[i].size() * sizeof(label));
+                ex.waitAll();
+            }
+            for (std::size_t i = 0; i < pps.size(); ++i) {
+                if (me < pps[i].neighbProcNo) continue;
+                for (label k = 0; k < pps[i].size; ++k) {
+                    const label f = pps[i].start + k;
+                    const label b = recvB[i][static_cast<std::size_t>(k)];
+                    tetBaseHost_[static_cast<std::size_t>(f)] = b < 1 ? b : mesh.faceSize(f) - b;
                 }
             }
         }
@@ -148,6 +223,18 @@ TrackMesh::TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const s
                 dir[2] += std::abs(a.z) / m;
             }
         }
+        if (par) {
+            // calcDirections over the whole mesh.
+            scalar v[6] = {scalar(emptyDir[0]), scalar(emptyDir[1]), scalar(emptyDir[2]),
+                           scalar(wedgeDir[0]), scalar(wedgeDir[1]), scalar(wedgeDir[2])};
+            parallel::sum(v, 6);
+            for (int d = 0; d < 3; ++d) {
+                emptyDir[d] = v[d];
+                wedgeDir[d] = v[3 + d];
+            }
+            anyEmpty = parallel::any(anyEmpty);
+            anyWedge = parallel::any(anyWedge);
+        }
         for (int d = 0; d < 3; ++d) {
             double e = 0, w = 0;
             {
@@ -157,9 +244,17 @@ TrackMesh::TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const s
                 w = anyWedge && sw > 0 ? wedgeDir[d] / sw : 0;
             }
             if (e > 1e-6 || w > 1e-6) geometricD_[d] = -1;
+            if (e > 1e-6) --nSolutionD_;
         }
         nGeometricD_ = (geometricD_[0] > 0) + (geometricD_[1] > 0) + (geometricD_[2] > 0);
     }
+    buildSearch();
+}
+
+void TrackMesh::buildSearch() {
+    const PolyMesh& mesh = mesh_;
+    const MeshGeometry& geometry = geometry_;
+    const label nc = mesh.nCells;
     {
         const scalar big = std::numeric_limits<scalar>::max();
         Vec3 lo{big, big, big}, hi{-big, -big, -big};
@@ -167,7 +262,15 @@ TrackMesh::TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const s
             lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
             hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
         }
-        mid_ = scalar(0.5) * (lo + hi);
+        if (parallel_) {
+            // polyMesh::bounds() is the bounding box of the whole mesh.
+            scalar l3[3] = {-lo.x, -lo.y, -lo.z}, h3[3] = {hi.x, hi.y, hi.z};
+            parallel::max(l3, 3);
+            parallel::max(h3, 3);
+            mid_ = scalar(0.5) * (Vec3{-l3[0], -l3[1], -l3[2]} + Vec3{h3[0], h3[1], h3[2]});
+        } else {
+            mid_ = scalar(0.5) * (lo + hi);
+        }
         // Bins for the nearest-centre search (about 4 cells per bin).
         const double nPerDir = std::max(1.0, std::cbrt(static_cast<double>(nc) / 4.0));
         const Vec3 span = hi - lo;
@@ -199,6 +302,107 @@ TrackMesh::TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const s
     }
 }
 
+namespace {
+
+// OpenFOAM's face::areaNormal, face::centre, pyramid and cell::centre (the
+// cell centre a moving-mesh particle uses), in its evaluation order.
+Vec3 faceAreaNormalOF(const label* f, label n, const std::vector<Vec3>& p) {
+    if (n == 3) {
+        const Vec3 &a = p[static_cast<std::size_t>(f[0])], &b = p[static_cast<std::size_t>(f[1])],
+                   &c = p[static_cast<std::size_t>(f[2])];
+        return scalar(0.5) * crossOF(b - a, c - a);
+    }
+    Vec3 cp{};
+    for (label i = 0; i < n; ++i) cp = cp + p[static_cast<std::size_t>(f[i])];
+    cp = cp / static_cast<scalar>(n);
+    Vec3 a{};
+    for (label i = 0; i < n; ++i) {
+        const Vec3& pi = p[static_cast<std::size_t>(f[i])];
+        const Vec3& next = p[static_cast<std::size_t>(f[i < n - 1 ? i + 1 : 0])];
+        a = a + scalar(0.5) * crossOF(next - pi, cp - pi);
+    }
+    return a;
+}
+
+Vec3 faceCentreOF(const label* f, label n, const std::vector<Vec3>& p) {
+    if (n == 3) {
+        return scalar(1.0 / 3.0) *
+               ((p[static_cast<std::size_t>(f[0])] + p[static_cast<std::size_t>(f[1])]) +
+                p[static_cast<std::size_t>(f[2])]);
+    }
+    Vec3 cp{};
+    for (label i = 0; i < n; ++i) cp = cp + p[static_cast<std::size_t>(f[i])];
+    cp = cp / static_cast<scalar>(n);
+    scalar sumA = 0;
+    Vec3 sumAc{};
+    for (label i = 0; i < n; ++i) {
+        const Vec3& pi = p[static_cast<std::size_t>(f[i])];
+        const Vec3& next = p[static_cast<std::size_t>(f[(i + 1) % n])];
+        const Vec3 ttc = (pi + next) + cp;
+        const Vec3 x = crossOF(pi - cp, next - cp);
+        const scalar ta = std::sqrt(dotOF(x, x));
+        sumA += ta;
+        sumAc = sumAc + ta * ttc;
+    }
+    return sumA > scalar(1e-300) ? sumAc / (scalar(3.0) * sumA) : cp;
+}
+
+}  // namespace
+
+Vec3 TrackMesh::cellCentreOF(label c, const std::vector<Vec3>& p) const {
+    const label k0 = cellOffsetsHost_[static_cast<std::size_t>(c)], k1 = cellOffsetsHost_[static_cast<std::size_t>(c) + 1];
+    Vec3 cEst{};
+    scalar sumArea = 0;
+    for (label k = k0; k < k1; ++k) {
+        const label fi = cellFacesHost_[static_cast<std::size_t>(k)];
+        const label* f = mesh_.face(fi);
+        const label n = mesh_.faceSize(fi);
+        const Vec3 an = faceAreaNormalOF(f, n, p);
+        const scalar a = std::sqrt(dotOF(an, an));
+        cEst = cEst + faceCentreOF(f, n, p) * a;
+        sumArea += a;
+    }
+    cEst = cEst / (sumArea + scalar(1e-300));
+    Vec3 sumVc{};
+    scalar sumV = 0;
+    for (label k = k0; k < k1; ++k) {
+        const label fi = cellFacesHost_[static_cast<std::size_t>(k)];
+        const label* f = mesh_.face(fi);
+        const label n = mesh_.faceSize(fi);
+        const Vec3 fc = faceCentreOF(f, n, p);
+        scalar pyrVol = scalar(1.0 / 3.0) * dotOF(faceAreaNormalOF(f, n, p), cEst - fc);
+        const Vec3 pyrCentre = scalar(3.0 / 4.0) * fc + scalar(1.0 / 4.0) * cEst;
+        if (pyrVol < 0) pyrVol = -pyrVol;
+        sumVc = sumVc + pyrVol * pyrCentre;
+        sumV += pyrVol;
+    }
+    return sumVc / (sumV + scalar(1e-300));
+}
+
+void TrackMesh::movePoints(const std::vector<Vec3>& oldPoints) {
+    const label nc = mesh_.nCells;
+    moving_ = true;
+    oldPointsHost_ = oldPoints;
+    ccOldHost_.resize(static_cast<std::size_t>(nc));
+    ccNewHost_.resize(static_cast<std::size_t>(nc));
+    for (label c = 0; c < nc; ++c) {
+        ccOldHost_[static_cast<std::size_t>(c)] = cellCentreOF(c, oldPointsHost_);
+        ccNewHost_[static_cast<std::size_t>(c)] = cellCentreOF(c, mesh_.points);
+    }
+    points_.assign(mesh_.points);
+    cellCentres_.assign(geometry_.cellCentres);
+    oldPoints_.assign(oldPointsHost_);
+    ccOld_.assign(ccOldHost_);
+    ccNew_.assign(ccNewHost_);
+    buildSearch();
+}
+
+void TrackMesh::setAmiReceive(const std::vector<label>& receive) {
+    amiReceiveHost_ = receive;
+    amiReceive_ = Array<label>(static_cast<label>(receive.size()));
+    if (!receive.empty()) amiReceive_.assign(receive);
+}
+
 TrackMeshView TrackMesh::view() const {
     TrackMeshView v;
     v.points = points_.data();
@@ -213,6 +417,15 @@ TrackMeshView TrackMesh::view() const {
     v.facePatch = facePatch_.data();
     v.nInternalFaces = mesh_.nInternalFaces();
     v.nFaces = mesh_.nFaces();
+    if (moving_) {
+        v.moving = true;
+        v.oldPoints = oldPoints_.data();
+        v.cellCentresOld = ccOld_.data();
+        v.cellCentresNew = ccNew_.data();
+    }
+    if (!amiReceiveHost_.empty()) v.amiReceive = amiReceive_.data();
+    v.spanStart = spanStart_;
+    v.spanScale = spanScale_;
     return v;
 }
 
@@ -230,6 +443,15 @@ TrackMeshView TrackMesh::hostView() const {
     v.facePatch = facePatchHost_.data();
     v.nInternalFaces = mesh_.nInternalFaces();
     v.nFaces = mesh_.nFaces();
+    if (moving_) {
+        v.moving = true;
+        v.oldPoints = oldPointsHost_.data();
+        v.cellCentresOld = ccOldHost_.data();
+        v.cellCentresNew = ccNewHost_.data();
+    }
+    if (!amiReceiveHost_.empty()) v.amiReceive = amiReceiveHost_.data();
+    v.spanStart = spanStart_;
+    v.spanScale = spanScale_;
     return v;
 }
 

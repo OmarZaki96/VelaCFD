@@ -54,13 +54,29 @@ public:
     // $variable, ...). Copies of a dictionary share these flags with the
     // original, so reading a copy marks the entry in the file it came from.
     // Used to report keywords that nothing read (see vela/io/notices.hpp).
-    bool used() const { return *used_; }
-    void markUsed() const { *used_ = true; }
+    bool used() const { return *used_ != 0; }
+    void markUsed() const { *used_ = 2; }
+    // Only merged elsewhere by a "$name;" entry, never looked up itself:
+    // its unread children are reported at the level the entry itself
+    // would get (the copies carry the real reads back through the flags).
+    bool referencedOnly() const { return *used_ == 1; }
+    void markReferenced() const {
+        if (*used_ == 0) *used_ = 1;
+    }
+    // Undo a lookup made only to resolve a "$name;" entry.
+    void restoreReferenced(bool wasUsed) const {
+        if (!wasUsed) *used_ = 1;
+    }
 
     // Whether the keyword was written in quotes (OpenFOAM writes such
     // keywords back quoted, regular expression or not).
     bool quoted() const { return quoted_ || isPattern(); }
     void setQuoted(bool q) { quoted_ = q; }
+
+    // Whether an #include directive of the file brought the entry in
+    // (unread such entries are usually variable sets for the file).
+    bool included() const { return included_; }
+    void setIncluded(bool i) { included_ = i; }
 
 private:
     friend class Dictionary;
@@ -70,7 +86,8 @@ private:
     std::unique_ptr<Dictionary> dict_;
     int line_ = 0;
     bool quoted_ = false;
-    std::shared_ptr<bool> used_ = std::make_shared<bool>(false);
+    bool included_ = false;
+    std::shared_ptr<unsigned char> used_ = std::make_shared<unsigned char>(0);
 };
 
 class Dictionary {
@@ -106,7 +123,7 @@ public:
     // `findEntry` searches this dictionary only (exact keyword, then patterns
     // when `patterns` is true). With `recursive`, parent dictionaries are
     // searched too.
-    const Entry* findEntry(std::string_view key, bool recursive = false, bool patterns = true) const;
+    const Entry* findEntry(std::string_view key, bool recursive = false, bool patterns = true, bool mark = true) const;
     Entry* findEntry(std::string_view key, bool recursive = false, bool patterns = true);
 
     // Scoped lookup used for $variables. Supports both OpenFOAM spellings:
@@ -116,7 +133,8 @@ public:
     //   "..a" "../a"          from the parent dictionary
     // `patterns`: also match regex keywords (OpenFOAM does for "$name;"
     // entries, not for variables inside values).
-    const Entry* findScoped(std::string_view key, bool patterns = true) const;
+    // mark = false: a "$name;" merge, which marks the entry referenced only.
+    const Entry* findScoped(std::string_view key, bool patterns = true, bool mark = true) const;
 
     bool found(std::string_view key, bool recursive = false) const { return findEntry(key, recursive) != nullptr; }
     bool isDict(std::string_view key) const;
