@@ -43,7 +43,7 @@ on:
         description: "Extra VelaCFD commits built into the same pod (space-separated); pick one per extra run with BIN=<ref> in extra_runs"
         default: ""
       more_cases:
-        description: "Extra cases 'kind:N ...': pimpleCo:N (adjustable-step pimpleFoam, 40 steps), squareBend:N (rhoSimpleFoam), damBreak:N (interFoam, 40 steps)"
+        description: "Extra cases 'kind:N ...': pimpleCo:N (adjustable-step pimpleFoam, 40 steps), squareBend:N (rhoSimpleFoam), damBreak:N (interFoam, 40 steps), cht:N (chtMultiRegionFoam multiRegionHeater, counts x N in 3-D, 40 steps)"
         default: ""
       provider:
         description: "GPU provider: runpod (RunPod Secure Cloud, real NVIDIA driver, needed for brae) or packet (packet.ai)"

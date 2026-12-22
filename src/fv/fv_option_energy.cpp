@@ -36,6 +36,7 @@
 #include "vela/mesh/fv_mesh.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
+#include "vela/thermo/thermo_kernels.hpp"
 
 namespace fs = std::filesystem;
 
@@ -763,8 +764,10 @@ void cpFieldKernel(fv::volScalarField& Cp, const thermo::FluidThermo& th) {
     const scalar* Tb = th.T().boundary().data();
     scalar* oc = Cp.internal().data();
     scalar* ob = Cp.boundary().data();
-    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = mv.cell(c).Cp(pc[c], Tc[c]); });
-    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = mv.face(b).Cp(pb[b], Tb[b]); });
+    thermo::forThermoCells(
+        mv, nc, VELA_LAMBDA(label c, const thermo::ThermoProperties& tp) { oc[c] = tp.Cp(pc[c], Tc[c]); });
+    thermo::forThermoFaces(
+        mv, 0, nb, VELA_LAMBDA(label b, const thermo::ThermoProperties& tp) { ob[b] = tp.Cp(pb[b], Tb[b]); });
 }
 
 // out[k*n + i] = values_k[faces[i]] for the three face fields.

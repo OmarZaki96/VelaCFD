@@ -187,9 +187,13 @@ public:
     bool supportsMeshChange() const override { return true; }
     void execute() override;
     void write() override;
+    std::vector<io::FieldData> writeData() const override;
 
 private:
     bool residualsOnly_;
+    bool writeResidualFields_ = false;
+    bool residualsInitialised_ = false;
+    std::vector<std::string> residualFields_;  // registered "initialResidual:<field>" names
     std::vector<std::string> fields_;
     bool headerWritten_ = false;
     std::vector<std::string> columnFields_;  // fields in the header
@@ -1173,21 +1177,32 @@ private:
 class StabilityBlendingFactor : public FunctionObject {
 public:
     StabilityBlendingFactor(Host& host, std::string name, const io::Dictionary& dict);
+    ~StabilityBlendingFactor() override;
     std::string type() const override { return "stabilityBlendingFactor"; }
     void execute() override;
     std::vector<io::FieldData> writeData() const override;
 
 private:
+    void update(bool first);
     struct Criterion {
         std::string field;    // quality field, or empty for the cell-centre gradient
         double lower, upper;  // indicator 0 at `lower`, 1 at `upper`
+        const char* logText;  // v1912's first-call log line
+        bool logMax;          // that line shows the maximum (else the minimum)
     };
     std::vector<Criterion> criteria_;
+    std::vector<std::unique_ptr<fv::volScalarField>> quality_;  // read from constant/
     std::vector<scalar> magGradCc_;
     std::vector<scalar> indicator_;
     std::string field_;
     double tolerance_ = 0.001;
-    bool active_ = true;
+    bool residuals_ = false;
+    bool writeToFile_ = true;
+    std::string residualName_;
+    double maxResidual_ = 10, P_ = 3, I_ = 0, D_ = 0.25;
+    std::vector<double> error_, errorIntegral_;  // residual-mode PID state
+    std::unique_ptr<fv::SurfaceField<scalar>> result_;
+    long long one_ = 0, zero_ = 0, blended_ = 0;
 };
 
 // systemCall: shell commands run at each execute, each write and at the

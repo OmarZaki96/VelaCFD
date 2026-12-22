@@ -24,6 +24,45 @@ results are written to `processor<r>/<time>/`, as OpenFOAM does, so
 Only rank 0 writes the log and the `postProcessing/` tables; function-object
 values are reduced over all processors first.
 
+## Multi-world runs (`-world`, OpenFOAM v2412)
+
+Several cases can run together as the worlds of one MPI job, coupled
+through patches with OpenFOAM v2412's `mappedMixedField` condition and its
+`sampleWorld` entry (the laplacianFoam multiWorld1/multiWorld2 tutorials):
+
+```
+# app.schema, one line per world
+-np 1 vela -case left -world left
+-np 1 vela -case right -world right
+
+mpirun -app app.schema
+```
+
+Each process names its world; MPI is split by world name, so every world
+runs its own case as a serial run (decomposed worlds, `-world` with
+`-parallel`, are refused by `mappedMixedField`). Each process uses one host
+thread share, as in decomposed runs. On its first update a coupled patch
+swaps its faces with the patch `samplePatch` of world `sampleWorld` and
+computes face-area-weighted AMI weights of the neighbour's faces onto its
+own (the faces need not match); every update after that the two sides swap
+their patch-internal values and delta coefficients and set
+`refValue` = the neighbour's interpolated value, `refGradient` = 0 and
+`valueFraction` = nbrDelta / (nbrDelta + myDelta), as v2412. Supported:
+`sampleMode nearestPatchFaceAMI`, zero `offset`, `sampleRegion region0`,
+scalar and vector fields; refused: `weightField`, `sampleDatabase` (the
+exchange through the `syncObjects` function object of multiWorld1's second
+run), sampling the own world. `value`, `refValue`, `refGradient` and
+`valueFraction` are required, as in v2412. An error in one world stops all
+of them.
+
+`tests/parallel/multi_world_validation.sh` (gate `multiWorld`) runs two
+generated cases, two worlds with non-matching faces (3 against 2 per side)
+and three worlds each coupled to both others, against results stored from
+OpenFOAM v2412 (agreement ~1e-15, must-fail controls on a diffusivity and on
+a boundary value seen only through the couplings). The multiWorld1 and
+multiWorld2 tutorials themselves match v2412 to 1e-15 with tight solver
+tolerances.
+
 ## Building
 
 MPI is optional. With `VELA_ENABLE_MPI=ON` (the default) and an MPI library

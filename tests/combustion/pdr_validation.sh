@@ -26,6 +26,17 @@
 # time steps and every "Open fraction" log line are compared. VelaCFD runs
 # with -strict.
 #
+# Also the PDRFoam pipeLattice tutorial (33.6k cells), prepared as its
+# Allrun does (PDRblockMesh, PDRsetFields, topoSet, refineHexMesh around the
+# ignition point, setFields), 8 steps of 5 us through ignition at 20 us:
+# Gauss pointLinear grad(b), and the PIMPLE residualControl that ends the
+# outer loop (converged in 2 of 10 iterations). Tight PCG/PBiCGStab solvers;
+# the multicomponent thermo's unread liquids/solids/steam/inertSpecie
+# entries (v1912's inhomogeneousMixture reads none) are removed. The flow
+# before ignition is round-off (|U| ~ 1e-11), whose fluxes flip sign
+# between the codes: phi matches to ~1e-6 of its maximum, the rest to
+# 1e-8 or better.
+#
 # Must-fail controls: each comparison is repeated with the molecular weight
 # of the oxidant changed by 0.1% in the VelaCFD copy, and must FAIL.
 #
@@ -106,8 +117,8 @@ PY
 times() { (cd "$1" && ls -d [0-9]* 2>/dev/null | grep -E '^[-+0-9.e]+$' | sort -g); }
 # The same number of written times, and every "Open fraction" line of the
 # logs within tol (relative).
-compareRun() {  # vela-case vela-log of-case of-log tol
-    python3 - "$2" "$4" "$5" "$(times "$1" | wc -l)" "$(times "$3" | wc -l)" <<'PY'
+compareRun() {  # vela-case vela-log of-case of-log tol [no-baffle]
+    python3 - "$2" "$4" "$5" "$(times "$1" | wc -l)" "$(times "$3" | wc -l)" "${6:-0}" <<'PY'
 import re, sys
 def fractions(p):
     return [float(x) for x in re.findall(r"^Open fraction = (\S+)$", open(p).read(), re.M)]
@@ -115,7 +126,7 @@ def steps(p):
     return len(re.findall(r"^Time = ", open(p).read(), re.M))
 a, b, tol = fractions(sys.argv[1]), fractions(sys.argv[2]), float(sys.argv[3])
 d = max((abs(x - y) / max(abs(y), 1e-300) for x, y in zip(a, b)), default=0.0)
-bad = len(a) != len(b) or not a or d > tol or sys.argv[4] != sys.argv[5] or steps(sys.argv[1]) != steps(sys.argv[2])
+bad = len(a) != len(b) or (not a and sys.argv[6] != "1") or d > tol or sys.argv[4] != sys.argv[5] or steps(sys.argv[1]) != steps(sys.argv[2])
 print(f"  time steps: {steps(sys.argv[1])} vs {steps(sys.argv[2])}, written times: {sys.argv[4]} vs {sys.argv[5]}; "
       f"open fraction: {len(a)} vs {len(b)} lines, last {a[-1] if a else '-'} vs {b[-1] if b else '-'}, "
       f"max rel diff = {d:.3e}" + ("  FAILED" if bad else ""))
@@ -125,7 +136,7 @@ PY
 
 FIELDS="U p T Tu b Xi Su St ft k epsilon nut alphat phi rho"
 cases=()
-declare -A tolerance=() restartFrom=()
+declare -A tolerance=() restartFrom=() noBaffle=()
 
 prep "$WORK/flamePropagation"
 cases+=(flamePropagation)
@@ -142,6 +153,53 @@ tolerance[baffleOpening]=1e-10
 cases+=(baffleRestart)
 tolerance[baffleRestart]=1e-10
 restartFrom[baffleRestart]=baffleOpening
+
+# pipeLattice, as its Allrun prepares it (refine 0: PDRblockMesh, topoSet,
+# PDRsetFields only, as preProcessing/PDRsetFields tutorials do).
+pdrTutorial() {  # name tutorial-dir endTime refine(0|1)
+    local c="$WORK/$1" k u
+    rm -rf "$c"
+    cp -r "$2" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.* "$c/0"
+    cp -r "$c/0.orig" "$c/0"
+    (cd "$c" && PDRblockMesh > log.PDRblockMesh 2>&1) || { echo "$1: PDRblockMesh failed"; exit 1; }
+    if [ "$4" = 1 ]; then
+        (cd "$c" && PDRsetFields > log.PDRsetFields 2>&1) || { echo "$1: PDRsetFields failed"; exit 1; }
+        {
+            echo "// Ignition point extracted from constant/combustionProperties"
+            foamDictionary -entry ignitionSites "$c/constant/combustionProperties" |
+                sed -ne 's/^.*\(location *([^;]*\).*$/\1;/p'
+        } > "$c/constant/ignitionPoint"
+        (cd "$c" && topoSet > log.topoSet 2>&1 && refineHexMesh ignition > log.refineHexMesh 2>&1 &&
+            setFields > log.setFields 2>&1) || { echo "$1: topoSet/refineHexMesh/setFields failed"; exit 1; }
+    else
+        (cd "$c" && topoSet > log.topoSet 2>&1 && PDRsetFields > log.PDRsetFields 2>&1) ||
+            { echo "$1: topoSet/PDRsetFields failed"; exit 1; }
+    fi
+    foamDictionary -entry startFrom -value "$c/system/controlDict" | grep -qx latestTime ||
+        { echo "$1: startFrom latestTime expected"; exit 1; }
+    fd -entry endTime -set "$3" "$c/system/controlDict"
+    fd -entry adjustTimeStep -set no "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set 1 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry writeFormat -set ascii "$c/system/controlDict"
+    fd -entry functions -remove "$c/system/controlDict"
+    for k in inertSpecie liquids solids steam; do fd -entry "$k" -remove "$c/constant/thermophysicalProperties"; done
+    grep -q "Gauss pointLinear" "$c/system/fvSchemes" || { echo "$1: grad(b) Gauss pointLinear expected"; exit 1; }
+    for k in $(foamDictionary -entry solvers -keywords "$c/system/fvSolution"); do
+        fd -entry "solvers/$k" -remove "$c/system/fvSolution"
+    done
+    fd -entry 'solvers/"(p|rho)(|Final)"' -add '{ solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 5000; }' \
+        "$c/system/fvSolution"
+    fd -entry 'solvers/"(b|Xi|Xp|Ep|GRxp|GRep|ft|h|hu|ha|hau|k|epsilon)(|Final)"' \
+        -add '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-12; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
+    cases+=("$1")
+    tolerance[$1]=1e-5
+    noBaffle[$1]=1
+}
+pdrTutorial pipeLattice "$TUT/../pipeLattice" 4.5e-05 1
 
 # --- run and compare -----------------------------------------------------------
 fail=0
@@ -175,7 +233,7 @@ for name in "${cases[@]}"; do
     tol=${tolerance[$name]}
     # shellcheck disable=SC2086
     python3 "$COMPARE" "$v/$tv" "$c/$tc" "$tol" $FIELDS || fail=1
-    compareRun "$v" "$v/log.vela" "$c" "$c/log.PDRFoam" "$tol" || fail=1
+    compareRun "$v" "$v/log.vela" "$c" "$c/log.PDRFoam" "$tol" "${noBaffle[$name]:-0}" || fail=1
     perturbW "${v}_control" 1.001
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
     tk=$(times "${v}_control" | tail -1)

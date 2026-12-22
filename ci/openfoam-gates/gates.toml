@@ -492,6 +492,13 @@ script = "tests/parallel/parallel_validation.sh"
 estimate = 1170
 
 [[gate]]
+name = "multiWorld"
+title = "Multi-world runs (v2412 -world, mappedMixedField) against stored OpenFOAM v2412 results"
+shard = "heat-a"
+script = "tests/parallel/multi_world_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "reactingParcel"
 title = "Reacting parcel cloud validation against OpenFOAM"
 shard = "heat-b"
@@ -636,7 +643,7 @@ name = "surfaceFilmCloud"
 title = "Parcel-film coupling (reactingParcelFoam splashPanel) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/film/film_cloud_validation.sh"
-estimate = 400
+estimate = 520
 
 [[gate]]
 name = "spray"
@@ -678,7 +685,7 @@ name = "pdr"
 title = "Premixed combustion with obstacles (PDRFoam) validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/combustion/pdr_validation.sh"
-estimate = 60
+estimate = 90
 
 [[gate]]
 name = "potentialFreeSurfaceDyM"
@@ -1043,3 +1050,10 @@ title = "adjointOptimisationFoam v2412 sensitivity maps (sbend, multi-point, NAC
 shard = "compressible-1"
 script = "tests/adjoint/adjoint_v2412_validation.sh"
 estimate = 240
+
+[[gate]]
+name = "filmShell"
+title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch) vs stored v2412 references"
+shard = "solvers-2"
+script = "tests/finiteArea/film_shell_validation.sh"
+estimate = 60
