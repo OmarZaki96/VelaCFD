@@ -2538,7 +2538,8 @@ void pointPatchWrittenForms(io::FieldData& f, const std::string& cls, const Poly
         } else if (plain.count(pd.type) || pd.type == "fixedValue" || pd.type == "calculated") {
             od.setText("type", pd.type);
             if (pte) od.set("patchType", pte->stream());
-            if (pd.type == "fixedValue" || pd.type == "calculated") {
+            // (calculatedPointPatchField holds no values: type only.)
+            if (pd.type == "fixedValue") {
                 if (!pd.dict.findEntry("value", false, false))
                     io::refuse(kTool, where + ": point patch " + pd.type + " without a value");
                 od.setText("value", dictFieldText(io::readPatchEntry(pd.dict, "value", nc, nP), nc, lt, wo));

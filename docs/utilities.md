@@ -1482,6 +1482,24 @@ Not supported yet: regions from connectivity alone or face zones
 `-insidePoint`, ...), writing to a new time (without `-overwrite`), surface
 and point fields, more than 128 interfaces.
 
+### OpenFOAM v2412 cases
+
+On a v2412 case the log is v2412's in full ("Creating single patch per
+inter-region interface.", the zone matching line, the cellToRegion files
+with the case's absolute path, the zones of each region as a list, the
+fields read per class, the interface patches added, and for each region
+the dummy `system/<region>` files written, the fields mapped per class and
+the mesh and addressing written). New `mappedWall` interface patches carry
+only the `wall` group, the label lists (cellToRegion, the addressing
+files) are laid out as v2412 writes them, and the dummy fvSchemes has
+v2412's blank lines. Refused (all dialects): cyclic faces whose two sides
+fall in different regions (OpenFOAM makes them interfaces too). Gate
+`splitMeshRegions2412` (`tests/utilities/split_mesh_regions2412_validation.sh`):
+`-cellZones` with an unzoned remainder and `-cellZonesOnly` on a case with
+cyclics and v2412 patch types, every file and log identical to v2412's,
+a refusal check and a must-fail control. All 13 tutorial splitMeshRegions
+calls the v2412 sweep reaches are identical.
+
 ### Validation
 
 The `splitMeshRegions` section of `tests/utilities/openfoam_validation.sh`

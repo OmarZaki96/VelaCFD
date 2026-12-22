@@ -620,7 +620,11 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                             if (pd.type != "cyclicAMI" && noValuePatchTypes().count(pd.type)) pd.hasValue = false;
                         }
                         if (mp.size == 0) {
-                            const char* empty = wo.binary ? "nonuniform 0" : "nonuniform 0()";
+                            const std::string empty = emptyListText(nc == 1   ? "scalar"
+                                                                    : nc == 3 ? "vector"
+                                                                    : nc == 6 ? "symmTensor"
+                                                                              : "tensor",
+                                                                    wo.binary);
                             std::vector<std::string> keys;
                             for (const io::Entry* e : pd.dict.entries())
                                 if (e->isStream() && !e->stream().empty() &&

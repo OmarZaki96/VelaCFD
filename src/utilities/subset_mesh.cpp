@@ -20,6 +20,7 @@
 #include "vela/utilities/subset_mesh.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <iostream>
 #include <map>
@@ -61,6 +62,7 @@ io::FieldData subsetPointField(io::FieldData f, const std::string& cls, const Po
                                const std::vector<std::string>& libNames, double t, const io::WriteOptions& wo,
                                const std::string& path) {
     const char* tool = "subsetMesh";
+    const std::vector<io::PatchFieldData> read = f.patches;  // (as read)
     pointPatchWrittenForms(f, cls, mesh, libNames, t, wo, path, tool);
     const int nc = f.nComponents;
     const auto internal = f.internalValues(static_cast<std::size_t>(mesh.nPoints()));
@@ -70,10 +72,6 @@ io::FieldData subsetPointField(io::FieldData f, const std::string& cls, const Po
     o.internalUniform = false;
     for (label q : sub.pointMap)
         for (int k = 0; k < nc; ++k) o.internal.push_back(internal[static_cast<std::size_t>(q * nc + k)]);
-    if (!o.internal.empty() && allSame(o.internal, nc)) {
-        o.internalUniform = true;
-        o.internal.resize(static_cast<std::size_t>(nc));
-    }
     o.patches.clear();
     for (std::size_t sp = 0; sp < sub.patches.size(); ++sp) {
         const SubsetPatch& p = sub.patches[sp];
@@ -113,10 +111,36 @@ io::FieldData subsetPointField(io::FieldData f, const std::string& cls, const Po
                 if (pd.dict.lookupStream(k)[0].isWord("uniform") &&
                     libraryPatchType(cls, pd.type, libNames) == LibraryPatchType::generic)
                     io::refuse(tool, path + ": patch " + pd.name + ": generic point patch without points");
-                pd.dict.setText(k, wo.binary ? "nonuniform 0" : "nonuniform 0()");
+                pd.dict.setText(k, emptyListText(nc == 1   ? "scalar"
+                                                 : nc == 3 ? "vector"
+                                                 : nc == 6 ? "symmTensor"
+                                                           : "tensor",
+                                                 wo.binary));
             }
             o.patches.push_back(std::move(pd));
             continue;
+        }
+        if (unmapped && pd.type == "uniformFixedValue" &&
+            libraryPatchType(cls, pd.type, libNames) != LibraryPatchType::generic) {
+            // Points new to the patch: the field is not mapped but evaluated
+            // in the mapping constructor (value = f(t), also set on its
+            // points of the internal field).
+            const std::vector<double> v = evaluateFunction1(read[static_cast<std::size_t>(p.orig)].dict, "uniformValue",
+                                                            nc, tool, path + ": patch " + pd.name);
+            std::vector<double> full;
+            for (label np : newPts) {
+                for (int c = 0; c < nc; ++c) {
+                    full.push_back(v[static_cast<std::size_t>(c)]);
+                    o.internal[static_cast<std::size_t>(np * nc + c)] = v[static_cast<std::size_t>(c)];
+                }
+            }
+            pd.dict.setText("value", dictFieldText(full, nc,
+                                                   nc == 1   ? "scalar"
+                                                   : nc == 3 ? "vector"
+                                                   : nc == 6 ? "symmTensor"
+                                                             : "tensor",
+                                                   wo));
+            keys.erase(std::remove(keys.begin(), keys.end(), std::string("value")), keys.end());
         }
         for (const std::string& k : keys) {
             if (unmapped)
@@ -139,7 +163,75 @@ io::FieldData subsetPointField(io::FieldData f, const std::string& cls, const Po
         }
         o.patches.push_back(std::move(pd));
     }
+    if (!o.internal.empty() && allSame(o.internal, nc)) {
+        o.internalUniform = true;
+        o.internal.resize(static_cast<std::size_t>(nc));
+    }
     return o;
+}
+
+// OpenFOAM v2412's subsetMesh constructs the pointMesh, and fvMeshSubset
+// gives the subset mesh one, which it writes: polyMesh/pointMesh/boundary,
+// a pointBoundaryMesh with each patch's point patch type (facePointPatch's
+// table, keyed by the polyPatch type), physicalType and inGroups.
+void writePointBoundary(const PolyMesh& out, const io::MeshExtras& extras, const fs::path& meshDir,
+                        const std::string& location, const io::WriteOptions& wo, const std::vector<std::string>& libs) {
+    static const std::set<std::string> same = {"patch",
+                                               "wall",
+                                               "empty",
+                                               "symmetryPlane",
+                                               "symmetry",
+                                               "wedge",
+                                               "cyclic",
+                                               "cyclicSlip",
+                                               "nonuniformTransformCyclic",
+                                               "processor",
+                                               "processorCyclic",
+                                               "cyclicAMI",
+                                               "cyclicACMI",
+                                               "mapped",
+                                               "mappedWall"};
+    bool overset = false;
+    for (std::string l : libs) {
+        if (l.rfind("lib", 0) == 0) l.erase(0, 3);
+        if (l.size() > 3 && l.compare(l.size() - 3, 3, ".so") == 0) l.resize(l.size() - 3);
+        overset = overset || l == "overset";
+    }
+    std::string text = io::fileHeader("pointBoundaryMesh", location + "/pointMesh", "boundary", wo);
+    text += std::to_string(out.patches.size()) + "\n(\n";
+    for (std::size_t p = 0; p < out.patches.size(); ++p) {
+        const Patch& pp = out.patches[p];
+        std::string type = pp.type;
+        if (type == "overset")
+            // (The overset library registers it as a facePointPatch; without
+            // it the patch is read as a genericPatch.)
+            type = overset ? "patch" : "genericPatch";
+        else if (!same.count(type))
+            io::refuse("subsetMesh", "patch " + pp.name + " of type " + pp.type +
+                                         ": its point patch in OpenFOAM v2412's pointMesh/boundary is not known");
+        text += "    " + pp.name + "\n    {\n        type            " + type + ";\n";
+        const io::PatchInfo& info = extras.patches[p];
+        if (const io::Entry* e = info.dict.findEntry("physicalType", false, false))
+            if (e->isStream() && !e->stream().empty()) text += "        physicalType    " + e->stream()[0].text + ";\n";
+        // (A genericPatch holds the groups its entry gives, without the
+        // constraint type.)
+        std::vector<std::string> groups = info.groups;
+        if (type == "genericPatch") {
+            groups.clear();
+            if (const io::Entry* e = info.dict.findEntry("inGroups", false, false))
+                if (e->isStream())
+                    for (const io::Token& t : e->stream())
+                        if (t.isStringOrWord()) groups.push_back(t.text);
+        }
+        if (!groups.empty()) {
+            text += "        inGroups        " + std::to_string(groups.size()) + "(";
+            for (std::size_t g = 0; g < groups.size(); ++g) text += (g ? " " : "") + groups[g];
+            text += ");\n";
+        }
+        text += "    }\n";
+    }
+    text += ")" + io::fileFooter();
+    io::writeFileContents((meshDir / "pointMesh" / "boundary").string(), text, wo.compress);
 }
 
 }  // namespace
@@ -150,6 +242,7 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
     // OpenFOAM 13: no positional cellSet; -cellSet/-cellZone or
     // system/subsetMeshDict (a zone generator), overwrite by default.
     const bool of13 = io::foundationDialect();
+    const bool esi2412 = !of13 && io::esiVersion() >= 2412;
     bool noFields = false, deprecatedOverwrite = false;
     std::string dictArg, zoneArg;
     if (of13) overwrite = true;
@@ -219,16 +312,28 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
         const label nCells = mesh.nCells, nInternal = mesh.nInternalFaces();
 
         label exposedIndex = -1;
+        std::string newPatchName = "oldInternalFaces";
+        if (esi2412 && (fs::exists(fs::path(pmDir) / "pointMesh" / "boundary") ||
+                        fs::exists(fs::path(pmDir) / "pointMesh" / "boundary.gz")))
+            io::refuse("subsetMesh", "a pointMesh/boundary in the mesh (its extra point patches)");
         if (!exposedPatch.empty()) {
             for (std::size_t q = 0; q < mesh.patches.size(); ++q)
                 if (mesh.patches[q].name == exposedPatch) exposedIndex = static_cast<label>(q);
-            if (exposedIndex < 0) throw std::runtime_error("cannot find patch " + exposedPatch + " (-patch)");
-            if (of13)
+            if (exposedIndex < 0 && esi2412) {
+                // (v2412: a new patch of that name, made as oldInternalFaces is.)
+                std::cout << "Adding exposed internal faces to new patch: " << exposedPatch << "\n\n";
+                newPatchName = exposedPatch;
+            } else if (exposedIndex < 0)
+                throw std::runtime_error("cannot find patch " + exposedPatch + " (-patch)");
+            else if (of13)
                 std::cout << "Adding exposed internal faces to patch " << exposedPatch << "\n\n";
+            else if (esi2412)
+                std::cout << "Adding exposed internal faces to existing patch: " << exposedPatch << "\n\n";
             else
                 std::cout << "Adding exposed internal faces to existing patch \"" << exposedPatch << "\"\n\n";
         } else if (of13) {
-            std::cout << "Adding exposed internal faces to a patch called \"oldInternalFaces\" (created if necessary)\n\n";
+            std::cout
+                << "Adding exposed internal faces to a patch called \"oldInternalFaces\" (created if necessary)\n\n";
         } else {
             std::cout << "Adding exposed internal faces to patch \"oldInternalFaces\" (created if necessary)\n\n";
         }
@@ -366,7 +471,7 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
             SubsetPatch sp;
             // (OpenFOAM 13: an `internal` patch.)
             const std::string ptype = of13 ? "internal" : "empty";
-            sp.patch.name = "oldInternalFaces";
+            sp.patch.name = newPatchName;
             sp.patch.type = ptype;
             sp.patch.start = static_cast<label>(faces.size());
             faces.insert(faces.end(), exposed.begin(), exposed.end());
@@ -464,6 +569,7 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
         }
 
         io::writePolyMesh(out, outMeshDir.string(), wo, &outExtras, location);
+        if (esi2412) writePointBoundary(out, outExtras, outMeshDir, location, wo, libNames);
         if (outExtras.cellZones.empty())
             io::writeZones({}, (outMeshDir / "cellZones").string(), "regIOobject", "cellLabels", wo, location);
         if (outExtras.faceZones.empty())
@@ -523,7 +629,16 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
                 io::WriteOptions so = wo;
                 so.binary = false;  // OpenFOAM writes set labels as text
                 std::string text = io::fileHeader(cls.c_str(), location + "/sets", name, wo);
+                const std::size_t at = text.size();
                 io::appendLabelList(text, outLabels.data(), outLabels.size(), so);
+                if (esi2412) {
+                    // (v2412: a long list after a blank line, a short one
+                    // ending at its bracket.)
+                    io::foundationListGap(text, at, false);
+                    std::size_t i = at;
+                    while (i < text.size() && std::isdigit(static_cast<unsigned char>(text[i]))) ++i;
+                    if (i > at && i < text.size() && text[i] == '(' && text.back() == '\n') text.pop_back();
+                }
                 text += io::fileFooter();
                 io::writeFileContents((d / name).string(), text, wo.compress);
             }

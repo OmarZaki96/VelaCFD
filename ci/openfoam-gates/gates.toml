@@ -499,6 +499,20 @@ script = "tests/utilities/renumber_mesh2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "subsetMesh2412"
+title = "subsetMesh on an OpenFOAM v2412 case (pointMesh/boundary, v2412 sets and warnings, new -patch, uniformFixedValue on new points, refusal) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/subset_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "splitMeshRegions2412"
+title = "splitMeshRegions on OpenFOAM v2412 cases (-cellZones, -cellZonesOnly; v2412 log, mapped patches, region files, refusal) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/split_mesh_regions2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "refineMesh13"
 title = "refineMesh on OpenFOAM 13 cases (zone generators in sequence, coordinates e1/e2/e3, geometric fallback, cellSet, cellZone, hexRef8, -all) against stored OpenFOAM 13 output"
 shard = "utilities"
