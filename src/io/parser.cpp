@@ -303,6 +303,7 @@ private:
     std::string expandCodeVariables(Lexer& lx, const std::string& raw, const Dictionary& ctx) const;
     std::vector<Token> evalText(Lexer& lx, const std::string& raw, const Token& at, const Dictionary& ctx);
     void directive(Lexer& lx, Dictionary& dict, const Token& tok, const std::string& fileDir);
+    bool includeFunction(Lexer& lx, Dictionary& dict, std::string call, const std::string& fileDir);
     void includeFile(Lexer& lx, Dictionary& dict, const std::string& path, bool optional);
     std::string expandPath(Lexer& lx, const std::string& raw, const std::string& fileDir) const;
     void warn(const std::string& msg) const {
@@ -522,6 +523,88 @@ std::string expandIncludeTemplate(const std::string& directive, const std::strin
     std::string text = entryName + "\n{\ntype " + type + ";\ncellZone all;\n";
     for (const auto& [k, v] : entries) text += k + " " + v + ";\n";
     return text + "}\n";
+}
+
+// OpenFOAM.com #includeFunc: the file of a function-object template, first
+// <case>/system/<name>, then the first file named <name> anywhere below
+// <etc>/caseDicts/postProcessing (files of a directory before its
+// sub-directories, as OpenFOAM's search()).
+std::string findInTree(const fs::path& dir, const std::string& name) {
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec)) return "";
+    std::vector<fs::path> subdirs;
+    std::vector<fs::path> entries;
+    for (const auto& e : fs::directory_iterator(dir, ec)) entries.push_back(e.path());
+    std::sort(entries.begin(), entries.end());
+    for (const auto& e : entries) {
+        if (fs::is_directory(e, ec))
+            subdirs.push_back(e);
+        else if (e.filename().string() == name)
+            return e.string();
+    }
+    for (const auto& d : subdirs)
+        if (std::string f = findInTree(d, name); !f.empty()) return f;
+    return "";
+}
+
+// Built-in copies of the simplest etc/caseDicts/postProcessing/fields
+// templates (the same in v1912 and v2412), used when no OpenFOAM etc
+// directory is available.
+std::string builtinFunctionTemplate(const std::string& name) {
+    std::string field;
+    if (name == "Q" || name == "MachNo")
+        field = "U";
+    else if (name == "mag" || name == "components")
+        field = "<fieldName>";
+    else if (name != "writeCellCentres" && name != "wallShearStress")
+        return "";
+    std::string text = "type " + name + ";\nlibs " +
+                       (v2412Dialect() ? "(fieldFunctionObjects)" : "(\"libfieldFunctionObjects.so\")") + ";\n";
+    if (!field.empty()) text += "field " + field + ";\n";
+    if (name == "wallShearStress") text += "writeFields yes;\n";
+    return text + "executeControl writeTime;\nwriteControl writeTime;\n";
+}
+
+// "name(a, b, key=value)" of an OpenFOAM.com #includeFunc: the name, the
+// positional arguments and the named ones (stringOps::splitFunctionArgs:
+// split at top-level commas, blanks trimmed).
+bool splitFunctionCall(const std::string& call, std::string& name, std::vector<std::string>& positional,
+                       std::vector<std::pair<std::string, std::string>>& named) {
+    const auto trim = [](std::string s) {
+        const auto b = s.find_first_not_of(" \t\n");
+        if (b == std::string::npos) return std::string();
+        const auto e = s.find_last_not_of(" \t\n");
+        return s.substr(b, e - b + 1);
+    };
+    const auto open = call.find('(');
+    name = trim(open == std::string::npos ? call : call.substr(0, open));
+    if (open == std::string::npos) return true;
+    const auto close = call.rfind(')');
+    if (close == std::string::npos || close < open) return false;
+    const std::string inner = call.substr(open + 1, close - open - 1);
+    int depth = 0;
+    std::string cur;
+    const auto flush = [&] {
+        const std::string a = trim(cur);
+        cur.clear();
+        if (a.empty()) return;
+        const auto eq = a.find('=');
+        if (eq == std::string::npos)
+            positional.push_back(a);
+        else
+            named.emplace_back(trim(a.substr(0, eq)), trim(a.substr(eq + 1)));
+    };
+    for (char c : inner) {
+        if (c == '(') ++depth;
+        if (c == ')') --depth;
+        if (c == ',' && depth == 0) {
+            flush();
+            continue;
+        }
+        cur += c;
+    }
+    flush();
+    return true;
 }
 
 // OpenFOAM Foundation unit conversions: "value [unit]" scales the value to
@@ -1412,6 +1495,70 @@ bool Parser::skipBranch(Lexer& lx, const Dictionary& dict, bool branches) {
     return false;
 }
 
+// OpenFOAM.com #includeFunc (functionObjectList::readFunctionObject): reads
+// the template file, sets `field`/`fields` from the positional arguments and
+// the named arguments as entries, and merges it into the functions
+// dictionary under the call (blanks and quotes removed) as its name.
+bool Parser::includeFunction(Lexer& lx, Dictionary& dict, std::string call, const std::string& fileDir) {
+    if (const auto c = call.find("//"); c != std::string::npos) call.erase(c);
+    std::string key;
+    for (char c : call)
+        if (!std::isspace(static_cast<unsigned char>(c)) && c != '"' && c != '\'' && c != ';') key += c;
+    std::string name;
+    std::vector<std::string> positional;
+    std::vector<std::pair<std::string, std::string>> named;
+    if (key.empty() || !splitFunctionCall(key, name, positional, named)) return false;
+
+    std::string path;
+    const std::string systemDir = opts_.caseDir.empty() ? fileDir : opts_.caseDir + "/system";
+    if (fileExists(systemDir + "/" + name) && !fs::is_directory(systemDir + "/" + name)) path = systemDir + "/" + name;
+    if (path.empty()) {
+        std::vector<std::string> dirs = opts_.etcDirs;
+        if (dirs.empty()) {
+            if (const char* e = std::getenv("FOAM_ETC")) dirs.emplace_back(e);
+            if (const char* w = std::getenv("WM_PROJECT_DIR")) dirs.push_back(std::string(w) + "/etc");
+        }
+        for (const auto& d : dirs)
+            if (path = findInTree(fs::path(d) / "caseDicts" / "postProcessing", name); !path.empty()) break;
+    }
+    Dictionary file;
+    {
+        Parser p(opts_, depth_ + 1);
+        if (!path.empty()) {
+            std::string resolved;
+            Lexer sub(readFileContents(path, &resolved), resolved);
+            FileHeader h;
+            readHeader(sub, h);
+            p.parseEntries(sub, file, fs::path(resolved).parent_path().string(), 0);
+        } else if (const std::string text = builtinFunctionTemplate(name); !text.empty()) {
+            Lexer sub(text, "<builtin #includeFunc " + name + ">");
+            p.parseEntries(sub, file, fileDir, 0);
+        } else {
+            return false;
+        }
+    }
+    Dictionary* inner = file.findDict(name);
+    Dictionary func = inner ? *inner : file;
+    if (positional.size() == 1) func.setText("field", positional[0]);
+    if (!positional.empty()) {
+        // A wordRes list, written with its size as OpenFOAM does.
+        std::string list = std::to_string(positional.size()) + "(";
+        for (const auto& a : positional) list += " " + a;
+        func.setText("fields", list + " )");
+    }
+    for (const auto& [k, v] : named) {
+        Lexer sub(k + " " + v + ";", "<#includeFunc " + key + ">");
+        Parser p(opts_, depth_ + 1);
+        p.mode_ = Dictionary::MergeMode::Overwrite;
+        p.parseEntries(sub, func, fileDir, 0);
+    }
+    (void)lx;
+    Dictionary wrapped;
+    wrapped.set(key, std::move(func));
+    dict.merge(wrapped);
+    return true;
+}
+
 void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std::string& fileDir) {
     const std::string& d = tok.text;
     auto nextWord = [&](const char* what) {
@@ -1472,6 +1619,9 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
             return;
         }
         if (d == "includeConstraint") lx.error("unsupported #includeConstraint" + rest);
+        if (!opts_.foundation && (d == "includeFunc" || d == "includeFuncIfPresent") &&
+            includeFunction(lx, dict, rest, fileDir))
+            return;
         warn(lx.sourceName() + ":" + std::to_string(tok.line) + ": ignoring #" + d + rest);
         return;
     }

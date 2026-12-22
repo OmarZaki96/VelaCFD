@@ -265,6 +265,13 @@ script = "tests/functionObjects/cylindrical_validation.sh"
 estimate = 5
 
 [[gate]]
+name = "includeFunc"
+title = "OpenFOAM.com #includeFunc templates (etc and <case>/system, positional and named arguments) validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/functionObjects/include_func_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "utilities-1"
 title = "Pre-processing utilities validation against OpenFOAM (part 1)"
 shard = "utilities"
