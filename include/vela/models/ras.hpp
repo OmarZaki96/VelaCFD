@@ -49,7 +49,21 @@ struct WallData {
     // (below yPlusLam: epsilon = 2 k nu/y^2, G = 0), empty when no patch
     // has it. [nBoundaryFaces]
     Array<scalar> lowRe;
+    // OpenFOAM 13 on stitched (non-conformal) meshes: the fraction of each
+    // wall cell that its wall functions constrain, from its wall faces'
+    // stitched (fv) and original (poly) areas, max((fv/poly - 0.1)/0.9, 0).
+    // Empty when the mesh is not stitched (all fractions 1). [nWallCells]
+    Array<scalar> cellFraction;
+    // The same per cell (1 for fixedInternalValue cells, 0 elsewhere), and
+    // the wall functions' values of the wall cells, for the fractional
+    // fvMatrix::setValues. [nCells]
+    Array<scalar> fractionMask;
+    mutable Array<scalar> wallCellValue;
 };
+
+// Sets the fractions above when `fvMesh` is stitched (else leaves them
+// empty). Call after makeWallData.
+void setFoundationWallFractions(WallData& w, const PolyMesh& mesh, const FvMesh& fvMesh);
 
 // OpenFOAM's wall functions (epsilon/omegaWallFunction::tolerance_): a
 // weighted face only acts above this weight.
@@ -201,6 +215,14 @@ public:
     fv::volScalarField divU() const;
     // Equation relaxation and solution with the "<name>[Final]" settings.
     void relax(fv::fvScalarMatrix& eqn, bool finalIter) const;
+    // The wall functions' fvMatrix::setValues (after relax): OpenFOAM 13's
+    // fractional form on stitched meshes.
+    void setWallValues(fv::fvScalarMatrix& eqn, bool finalIter);
+    // OpenFOAM 13 makes the old time of epsilon (omega) on the run's first
+    // step when its equation first asks for it, after the wall functions
+    // set the wall cells: on stitched meshes the partly set cells then
+    // start from the set values. Called after the Foundation wall functions.
+    void lazyWallOldTime(fv::volScalarField& psi);
     void solve(fv::fvScalarMatrix& eqn, bool finalIter);
     // OpenFOAM bound(): clips psi to psiMin, replacing negative values by
     // the local average of max(psi, psiMin).
@@ -314,6 +336,7 @@ protected:
     std::vector<KFilm> nutkFilmPatches_;
     const scalar* wallMass_ = nullptr;
     mutable bool kLowReRead_ = false;
+    bool wallOldTimeDone_ = false;
     mutable std::vector<KLowRe> kLowRePatches_;
     Array<scalar> nutBlendN_;  // nutUBlendedWallFunction exponent per boundary face
     Array<label> nutMaxIter_;  // nutUSpaldingWallFunction maxIter per boundary face

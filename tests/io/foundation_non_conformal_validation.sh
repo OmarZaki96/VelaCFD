@@ -16,6 +16,11 @@
 # incompressibleFluid, steady, 20 SIMPLE iterations: U, p and phi, including
 # phi on the coupled faces (written in OpenFOAM 13's stitched face order).
 # Must-fail control: A's interface at x = 1.0205 instead of 1.02.
+# Second case (fan): the same mesh with the original patches as walls,
+# transient (PIMPLE, Euler, 10 steps) with kEpsilon and wall functions, and a
+# fanPressureJump on the coupled faces. The partly covered wall cells are
+# constrained in part (OpenFOAM 13's wall-cell fractions). U, p, phi, k,
+# epsilon and nut. Must-fail control: fan curve 0.5 -> 0.505.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -33,14 +38,18 @@ REF="$HERE/data/foundationNonConformal"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_NON_CONFORMAL_TOL:-1e-10}
 END=20
+FANEND=0.2
+FANFIELDS="U p phi k epsilon nut"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 header() {
     printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
 }
 
-setUp() {  # dir interface-x
-    local c=$1
+setUp() {  # dir interface-x [fan-curve-constant]
+    local c=$1 fan=${3:-}
+    local wall=patch
+    [ -n "$fan" ] && wall=wall
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
       cat <<EOF
@@ -61,8 +70,8 @@ boundary
     inlet { type patch; faces ((0 4 7 3)); }
     outlet { type patch; faces ((9 10 14 13)); }
     walls { type wall; faces ((0 1 5 4) (3 7 6 2) (0 3 2 1) (4 5 6 7) (8 12 13 9) (11 10 14 15) (8 9 10 11) (12 15 14 13)); }
-    nonCouple1 { type patch; faces ((1 2 6 5)); }
-    nonCouple2 { type patch; faces ((8 11 15 12)); }
+    nonCouple1 { type $wall; faces ((1 2 6 5)); }
+    nonCouple2 { type $wall; faces ((8 11 15 12)); }
 );
 EOF
     } > "$c/system/blockMeshDict"
@@ -134,6 +143,84 @@ boundaryField
 }
 EOF
     } > "$c/0/p"
+    [ -n "$fan" ] && fanCase "$c" "$fan"
+    return 0
+}
+
+# Turbulent transient variant with a fan on the coupled faces.
+fanCase() {  # dir fan-curve-constant
+    local c=$1
+    { header dictionary controlDict
+      cat <<EOF
+solver incompressibleFluid;
+startFrom startTime; startTime 0; stopAt endTime; endTime $FANEND; deltaT 0.02;
+writeControl timeStep; writeInterval 10;
+writeFormat ascii; writePrecision 17; writeCompression off; timeFormat general; timePrecision 6;
+runTimeModifiable false;
+EOF
+    } > "$c/system/controlDict"
+    { header dictionary fvSchemes
+      cat <<'EOF'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    default none;
+    div(phi,U) Gauss linearUpwind grad(U);
+    div(phi,k) Gauss upwind;
+    div(phi,epsilon) Gauss upwind;
+    div((nuEff*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF'
+solvers
+{
+    "p.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
+    "(U|k|epsilon).*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+}
+PIMPLE { nOuterCorrectors 2; nCorrectors 2; nNonOrthogonalCorrectors 1; }
+relaxationFactors { equations { epsilon 0.8; } }
+EOF
+    } > "$c/system/fvSolution"
+    { header dictionary momentumTransport; echo 'simulationType RAS; RAS { model kEpsilon; turbulence on; printCoeffs off; }'; } \
+        > "$c/constant/momentumTransport"
+    turbField() {  # name dims value wall-type inlet-type
+        { header volScalarField "$1"
+          cat <<EOF
+dimensions $2;
+internalField uniform $3;
+boundaryField
+{
+    #includeEtc "caseDicts/setConstraintTypes"
+    inlet { type $5; value uniform $3; }
+    outlet { type $( [ "$5" = calculated ] && echo calculated || echo zeroGradient ); value uniform $3; }
+    walls { type $4; value uniform $3; }
+    nonCouple1 { type $4; value uniform $3; }
+    nonCouple2 { type $4; value uniform $3; }
+}
+EOF
+        } > "$c/0/$1"
+    }
+    turbField k "[0 2 -2 0 0 0 0]" 0.01 kqRWallFunction fixedValue
+    turbField epsilon "[0 2 -3 0 0 0 0]" 0.01 epsilonWallFunction fixedValue
+    turbField nut "[0 2 -1 0 0 0 0]" 0 nutkWallFunction calculated
+    # The fan jump on the coupled patches (named: a regex entry would lose
+    # to the constraint-type group entries).
+    python3 - "$c/0/p" "$2" <<'PY'
+import sys
+path, a = sys.argv[1], sys.argv[2]
+s = open(path).read()
+k = s.rindex("}")
+fan = ("    nonConformalCyclic_on_%s { type fanPressureJump; patchType nonConformalCyclic; jump uniform 0; "
+       "jumpTable polynomial (" + a + " -0.2); value uniform 0; }\n")
+s = s[:k] + fan % "nonCouple1" + fan % "nonCouple2" + s[k:]
+open(path, "w").write(s)
+PY
 }
 
 # The patches createNonConformalCouples adds (zero faces, at the end of the
@@ -163,11 +250,15 @@ PY
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF"
+    rm -rf "${REF:?}"; mkdir -p "$REF/fan"
     setUp "$WORK/ref" 1.02
-    (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
-        foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed"; exit 1; }
+    setUp "$WORK/reffan" 1.02 0.5
+    for c in ref reffan; do
+        (cd "$WORK/$c" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
+            foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for $c"; exit 1; }
+    done
     for f in U p phi; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
+    for f in $FANFIELDS; do gzip -9 -n -c "$WORK/reffan/$FANEND/$f" > "$REF/fan/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -175,6 +266,9 @@ fi
 r="$WORK/reference/$END"
 rm -rf "$WORK/reference"; mkdir -p "$r"
 for f in U p phi; do gunzip -c "$REF/$f.gz" > "$r/$f"; done
+rf="$WORK/reference/fan/$FANEND"
+mkdir -p "$rf"
+for f in $FANFIELDS; do gunzip -c "$REF/fan/$f.gz" > "$rf/$f"; done
 
 runVela() {  # dir
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
@@ -231,6 +325,28 @@ if python3 "$FIELDS" "$WORK/control/$END" "$r" "$TOL" U p phi > "$WORK/control/c
     echo "must-fail control PASSED: the comparison cannot see the interface"; fail=1
 else
     echo "PASS must-fail control (interface x 1.02 -> 1.0205)"
+fi
+
+setUp "$WORK/fan" 1.02 0.5
+runVela "$WORK/fan"
+couplePhi "$WORK/fan/$FANEND/phi" > "$WORK/fan/couplePhi"
+couplePhi "$rf/phi" > "$WORK/reference/fan/couplePhi"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/fan/$FANEND" "$rf" "$TOL" $FANFIELDS &&
+    comparePhi "$WORK/fan/couplePhi" "$WORK/reference/fan/couplePhi" "$TOL"; then
+    echo "PASS fan + kEpsilon on a non-conformal couple"
+else
+    echo "FAIL fan + kEpsilon on a non-conformal couple"; fail=1
+fi
+
+setUp "$WORK/fancontrol" 1.02 0.505
+runVela "$WORK/fancontrol"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/fancontrol/$FANEND" "$rf" "$TOL" $FANFIELDS > "$WORK/fancontrol/compare.log" 2>&1; then
+    cat "$WORK/fancontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the fan"; fail=1
+else
+    echo "PASS must-fail control (fan curve 0.5 -> 0.505)"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation non-conformal validation: PASS" || { echo "== foundation non-conformal validation: FAIL"; exit 1; }

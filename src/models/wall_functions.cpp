@@ -8,10 +8,13 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <unordered_map>
 #include <vector>
 
+#include "../mesh/ncc/stitcher.hpp"
 #include "vela/core/memory.hpp"
 #include "vela/io/case.hpp"
+#include "vela/mesh/fv_mesh.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
@@ -646,6 +649,38 @@ WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres
     w.wallCellMask.assign(mask);
     if (!acmiNonOverlapWeights(mesh).empty()) updateAcmiWallWeights(w, mesh);
     return w;
+}
+
+void setFoundationWallFractions(WallData& w, const PolyMesh& mesh, const FvMesh& fvMesh) {
+    const MeshGeometry& g = fvMesh.hostGeometry();
+    if (!g.stitch || w.nWallCells == 0) return;
+    // OpenFOAM 13's wallCellWallFunctionFvPatchScalarField: the wall cells'
+    // fv wall area (stitched faces) over their poly wall area.
+    std::unordered_map<label, double> polyArea;
+    for (std::size_t i = 0; i < g.stitch->changedFaces.size(); ++i)
+        polyArea[g.stitch->changedFaces[i]] = g.stitch->changedPolyMagArea[i];
+    const label nIn = mesh.nInternalFaces();
+    const std::vector<label> cells = w.wallCells.toHost(), offsets = w.wallOffsets.toHost(),
+                             faces = w.wallFaces.toHost();
+    constexpr double tol = 0.1;
+    std::vector<scalar> frac(cells.size());
+    std::vector<scalar> mask(static_cast<std::size_t>(mesh.nCells), 0);
+    for (label c : w.fixedInternalCells) mask[static_cast<std::size_t>(c)] = 1;
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        double sw = 0, wa = 0;
+        for (label k = offsets[i]; k < offsets[i + 1]; ++k) {
+            const label b = faces[static_cast<std::size_t>(k)];
+            const double a = double(mag(g.faceAreas[static_cast<std::size_t>(fvMesh.nInternalFaces() + b)]));
+            const auto it = polyArea.find(nIn + b);
+            sw += a;
+            wa += it == polyArea.end() ? a : it->second;
+        }
+        frac[i] = scalar(std::max((sw / wa - tol) / (1 - tol), 0.0));
+        mask[static_cast<std::size_t>(cells[i])] = frac[i];
+    }
+    w.cellFraction.assign(frac);
+    w.fractionMask.assign(mask);
+    w.wallCellValue.assign(std::vector<scalar>(static_cast<std::size_t>(mesh.nCells), scalar(0)));
 }
 
 void updateAcmiWallWeights(WallData& w, const PolyMesh& mesh) {

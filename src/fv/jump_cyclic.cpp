@@ -46,6 +46,82 @@ std::vector<V> deviceRange(const V* p, label n) {
     return h;
 }
 
+// Groups faces fstart + i (i < n) by their owner cell: cells, CSR offsets
+// and the face indices i in increasing order.
+void groupByCell(const FvMesh& mesh, label fstart, label n, Array<label>& cells, Array<label>& off, Array<label>& idx) {
+    std::vector<label> c, o{0}, ix;
+    if (n > 0) {
+        const std::vector<label> own = deviceRange(mesh.view().owner + fstart, n);
+        std::vector<label> order(static_cast<std::size_t>(n));
+        for (label i = 0; i < n; ++i) order[static_cast<std::size_t>(i)] = i;
+        std::stable_sort(order.begin(), order.end(), [&](label a, label b) {
+            return own[static_cast<std::size_t>(a)] < own[static_cast<std::size_t>(b)];
+        });
+        for (std::size_t k = 0; k < order.size(); ++k) {
+            const label i = order[k];
+            if (k == 0 || own[static_cast<std::size_t>(i)] != own[static_cast<std::size_t>(order[k - 1])]) {
+                if (k > 0) o.push_back(static_cast<label>(ix.size()));
+                c.push_back(own[static_cast<std::size_t>(i)]);
+            }
+            ix.push_back(i);
+        }
+        o.push_back(static_cast<label>(ix.size()));
+    }
+    cells.assign(c);
+    off.assign(o);
+    idx.assign(ix);
+}
+
+// b[c] += sign sum_f a_f j_f and shift[c] -= the same, per cell over its
+// faces in order (faces fstart + idx).
+void addGroupedJump(const Array<label>& cellsA, const Array<label>& offA, const Array<label>& idxA, label fstart,
+                    const scalar* up, const scalar* j, scalar sign, scalar* b, scalar* shift) {
+    const label* cells = cellsA.data();
+    const label* off = offA.data();
+    const label* idx = idxA.data();
+    parallel_for(
+        cellsA.size(), VELA_LAMBDA(label k) {
+            const label c = cells[k];
+            scalar s = b[c], t = shift[c];
+            for (label q = off[k]; q < off[k + 1]; ++q) {
+                const label i = idx[q];
+                const scalar a = up[fstart + i] * j[i];
+                if (sign > 0) {
+                    s += a;
+                    t -= a;
+                } else {
+                    s -= a;
+                    t += a;
+                }
+            }
+            b[c] = s;
+            shift[c] = t;
+        });
+}
+
+// b[c] += sign sum_f a_f j_f (component cmpt), per cell over its faces in
+// order (faces fstart + idx).
+void addGroupedJumpCmpt(const Array<label>& cellsA, const Array<label>& offA, const Array<label>& idxA, label fstart,
+                        const scalar* up, const Vec3* j, int cmpt, scalar sign, scalar* b) {
+    const label* cells = cellsA.data();
+    const label* off = offA.data();
+    const label* idx = idxA.data();
+    parallel_for(
+        cellsA.size(), VELA_LAMBDA(label k) {
+            const label c = cells[k];
+            scalar s = b[c];
+            for (label q = off[k]; q < off[k + 1]; ++q) {
+                const label i = idx[q];
+                const scalar a = up[fstart + i] * FieldTraits<Vec3>::cmpt(j[i], cmpt);
+                if (sign > 0)
+                    s += a;
+                else
+                    s -= a;
+            }
+            b[c] = s;
+        });
+}
+
 void markTreeUsed(const io::Entry& e) {
     e.markUsed();
     if (e.isDict())
@@ -61,7 +137,9 @@ JumpCyclicPatchField::JumpCyclicPatchField(const FvContext& ctx, label patchi, c
     const std::string tname = std::string(kindName(kind)) + (ami ? "AMI" : "");
     const std::string where = "patch " + p.name + " (" + tname + ")";
     const char* need = ami ? "cyclicAMI" : "cyclic";
-    if (p.type != need) {
+    // OpenFOAM 13's nonConformalCyclic: a cyclic of the stitched faces.
+    const bool ncc = !ami && p.type == "nonConformalCyclic";
+    if (p.type != need && !ncc) {
         io::refuse("jumpCyclic", where + ": this condition needs a " + need + " patch, not " + p.type);
     }
     if (parallel::active()) {
@@ -74,13 +152,18 @@ JumpCyclicPatchField::JumpCyclicPatchField(const FvContext& ctx, label patchi, c
     }
     if (nbrPatch_ < 0)
         throw std::runtime_error(where + ": neighbour patch " + p.coupling.neighbourPatch + " not found");
-    if (!ami && ctx.patches()[nbrPatch_].size != p.size)
+    nFaces_ = ctx.mesh().writtenPatchSize(patchi);
+    if (!ami && ctx.mesh().writtenPatchSize(nbrPatch_) != nFaces_)
         throw std::runtime_error(where + ": the cyclic halves differ in size");
     // A scalar needs no transform: rotational pairs are fine.
     owner_ = patchi < nbrPatch_;
-    nbrSize_ = ctx.patches()[nbrPatch_].size;
+    nbrSize_ = ctx.mesh().writtenPatchSize(nbrPatch_);
     nbrCstart_ = nbrSize_ > 0 ? ctx.mesh().coupledFace(nbrPatch_, 0) : 0;
-    fillArray(jump_, size_, scalar(0));
+    fillArray(jump_, nFaces_, scalar(0));
+    if (owner_) {
+        groupByCell(ctx.mesh(), nFaces_ > 0 ? ctx.mesh().coupledFace(patchi, 0) : 0, nFaces_, cellsA_, offA_, idxA_);
+        groupByCell(ctx.mesh(), nbrCstart_, nbrSize_, cellsB_, offB_, idxB_);
+    }
     fillArray(jumpNbr_, nbrSize_, scalar(0));
     if (ami && owner_ && nbrSize_ > 0) {
         // The neighbour faces' ghost donors carry the owner faces they
@@ -88,7 +171,8 @@ JumpCyclicPatchField::JumpCyclicPatchField(const FvContext& ctx, label patchi, c
         // OpenFOAM's interpolate gives the default, zero).
         const FvMesh& mesh = ctx.mesh();
         const Couplings& cp = mesh.couplings();
-        const label polyStart = size_ > 0 ? mesh.polyFaces()[static_cast<std::size_t>(mesh.coupledFace(patchi, 0))] : 0;
+        const label polyStart =
+            nFaces_ > 0 ? mesh.polyFaces()[static_cast<std::size_t>(mesh.coupledFace(patchi, 0))] : 0;
         const label g0 = cp.patchGhostStart.at(static_cast<std::size_t>(nbrPatch_));
         nbrOffsets_.assign(1, 0);
         for (label k = 0; k < nbrSize_; ++k) {
@@ -97,13 +181,15 @@ JumpCyclicPatchField::JumpCyclicPatchField(const FvContext& ctx, label patchi, c
                 const label f = cp.donorFaces[d];
                 if (f < 0) continue;
                 const label i = f - polyStart;
-                if (i < 0 || i >= size_) throw std::runtime_error(where + ": AMI donor outside the owner patch");
+                if (i < 0 || i >= nFaces_) throw std::runtime_error(where + ": AMI donor outside the owner patch");
                 nbrFaces_.push_back(i);
                 nbrWeights_.push_back(cp.donorWeights[d]);
             }
             nbrOffsets_.push_back(static_cast<label>(nbrFaces_.size()));
         }
     }
+    if (ncc && (kind == Kind::energyJump || kind == Kind::porousBafflePressure))
+        io::refuse("jumpCyclic", where + ": not implemented on nonConformalCyclic patches");
     if (kind == Kind::energyJump) return;  // set by the thermo
     if (!spec.dict) throw std::runtime_error(where + " needs its dictionary entries");
     const io::Dictionary& d = *spec.dict;
@@ -113,8 +199,8 @@ JumpCyclicPatchField::JumpCyclicPatchField(const FvContext& ctx, label patchi, c
         case Kind::fixedJump:
             // Only the owner reads its jump (OpenFOAM).
             if (owner_) {
-                std::vector<scalar> j = readPatchValues<scalar>(d, "jump", size_);
-                if (j.size() == 1) j.assign(static_cast<std::size_t>(size_), j[0]);
+                std::vector<scalar> j = readPatchValues<scalar>(d, "jump", nFaces_);
+                if (j.size() == 1) j.assign(static_cast<std::size_t>(nFaces_), j[0]);
                 jump_.assign(j);
                 updateNeighbourJump();
             } else if (d.found("jump")) {
@@ -173,11 +259,14 @@ std::vector<double> JumpCyclicPatchField::faceVelocity(const PatchUpdateArgs&, b
                                  phiName_ + "' is not available");
     }
     const label cs = coupledStart();
-    const std::vector<scalar> f = deviceRange(phi->values().data() + cs, size_);
-    const std::vector<scalar> a = deviceRange(ctx_.mesh().view().magSf + cs, size_);
-    std::vector<double> un(static_cast<std::size_t>(size_));
+    const std::vector<scalar> f = deviceRange(phi->values().data() + cs, nFaces_);
+    const std::vector<scalar> a = deviceRange(ctx_.mesh().view().magSf + cs, nFaces_);
+    std::vector<double> un(static_cast<std::size_t>(nFaces_));
     for (std::size_t i = 0; i < un.size(); ++i) un[i] = static_cast<double>(f[i] / a[i]);
     massFlux = ctx_.registry().massFlux(phiName_);
+    if (massFlux && nFaces_ != size_)
+        io::refuse("jumpCyclic", "patch " + ctx_.patches()[patchi_].name + " (" + type() +
+                                     "): mass fluxes are not implemented on nonConformalCyclic patches");
     return un;
 }
 
@@ -191,7 +280,7 @@ void JumpCyclicPatchField::setJump(const std::vector<double>& j) {
 void JumpCyclicPatchField::updateNeighbourJump() {
     if (!owner_) return;
     if (!ami_) return;  // a cyclic's neighbour faces take jump_ itself
-    const std::vector<scalar> j = deviceRange(jump_.data(), size_);
+    const std::vector<scalar> j = deviceRange(jump_.data(), nFaces_);
     std::vector<scalar> jn(static_cast<std::size_t>(nbrSize_), scalar(0));
     for (label k = 0; k < nbrSize_; ++k) {
         scalar v = 0;
@@ -202,14 +291,14 @@ void JumpCyclicPatchField::updateNeighbourJump() {
 }
 
 void JumpCyclicPatchField::updateCoeffs(const PatchUpdateArgs& args) {
-    if (size_ == 0 || !owner_) return;
+    if (nFaces_ == 0 || !owner_) return;
     const double pi = 3.14159265358979323846;
     switch (kind_) {
         case Kind::fixedJump:
         case Kind::energyJump:
             return;
         case Kind::uniformJump:
-            fillArray(jump_, size_, table_->value(ctx_.registry().time()));
+            fillArray(jump_, nFaces_, table_->value(ctx_.registry().time()));
             updateNeighbourJump();
             return;
         case Kind::fan: {
@@ -218,7 +307,7 @@ void JumpCyclicPatchField::updateCoeffs(const PatchUpdateArgs& args) {
             for (double& u : un) u = std::max(u, 0.0);
             if (uniformJump_) {
                 const label cs = coupledStart();
-                const std::vector<scalar> a = deviceRange(ctx_.mesh().view().magSf + cs, size_);
+                const std::vector<scalar> a = deviceRange(ctx_.mesh().view().magSf + cs, nFaces_);
                 double area = 0, s = 0;
                 for (std::size_t i = 0; i < un.size(); ++i) area += a[i];
                 for (std::size_t i = 0; i < un.size(); ++i) s += un[i] * a[i];
@@ -251,7 +340,7 @@ void JumpCyclicPatchField::updateCoeffs(const PatchUpdateArgs& args) {
             if (fanCurve_) {
                 // The total volumetric flow rate through the patch.
                 const label cs = coupledStart();
-                const std::vector<scalar> a = deviceRange(ctx_.mesh().view().magSf + cs, size_);
+                const std::vector<scalar> a = deviceRange(ctx_.mesh().view().magSf + cs, nFaces_);
                 double q = 0;
                 for (std::size_t i = 0; i < un.size(); ++i) q += un[i] * a[i] / (mass ? rho[i] : 1.0);
                 const double v = sign * std::max(static_cast<double>(table_->value(std::max(sign * q, 0.0))), 0.0);
@@ -310,65 +399,35 @@ void JumpCyclicPatchField::updateCoeffs(const PatchUpdateArgs& args) {
 void JumpCyclicPatchField::applyToGhosts(scalar* internal) const {
     if (!owner_) return;
     const FvMeshView m = ctx_.mesh().view();
-    const label cs = size_ > 0 ? coupledStart() : 0, ncs = nbrCstart_;
+    const label cs = nFaces_ > 0 ? coupledStart() : 0, ncs = nbrCstart_;
     const scalar* j = jump_.data();
     if (!ami_) {
-        if (size_ == 0) return;
+        if (nFaces_ == 0) return;
         parallel_for(
-            size_, VELA_LAMBDA(label i) {
+            nFaces_, VELA_LAMBDA(label i) {
                 internal[m.neighbour[cs + i]] -= j[i];
                 internal[m.neighbour[ncs + i]] += j[i];
             });
         return;
     }
     // AMI: each side's faces with their own jump.
-    if (size_ > 0) parallel_for(size_, VELA_LAMBDA(label i) { internal[m.neighbour[cs + i]] -= j[i]; });
+    if (nFaces_ > 0) parallel_for(nFaces_, VELA_LAMBDA(label i) { internal[m.neighbour[cs + i]] -= j[i]; });
     const scalar* jn = jumpNbr_.data();
     if (nbrSize_ > 0) parallel_for(nbrSize_, VELA_LAMBDA(label k) { internal[m.neighbour[ncs + k]] += jn[k]; });
 }
 
 void JumpCyclicPatchField::addJumpSource(const linalg::LduMatrix& A, scalar* b, scalar* shift) const {
     if (!owner_) return;
-    const FvMeshView m = ctx_.mesh().view();
-    const label cs = size_ > 0 ? coupledStart() : 0, ncs = nbrCstart_;
-    const scalar* j = jump_.data();
     // Coupled faces: the row of the patch cell (owner) holds the face's
-    // upper coefficient (coefficient index = face index).
+    // upper coefficient (coefficient index = face index). Owner side:
+    // ghost = donor - jump; neighbour side: donor + jump (AMI: each side
+    // with its own jump).
     const scalar* up = A.upper().data();
-    if (ami_) {
-        // As the cyclic case, each side with its own jump.
-        if (size_ > 0) {
-            parallel_for(
-                size_, VELA_LAMBDA(label i) {
-                    const label f0 = cs + i;
-                    const scalar a0 = up[f0] * j[i];
-                    b[m.owner[f0]] += a0;
-                    shift[m.owner[f0]] -= a0;
-                });
-        }
-        const scalar* jn = jumpNbr_.data();
-        if (nbrSize_ > 0) {
-            parallel_for(
-                nbrSize_, VELA_LAMBDA(label k) {
-                    const label f1 = ncs + k;
-                    const scalar a1 = up[f1] * jn[k];
-                    b[m.owner[f1]] -= a1;
-                    shift[m.owner[f1]] += a1;
-                });
-        }
-        return;
-    }
-    if (size_ == 0) return;
-    parallel_for(
-        size_, VELA_LAMBDA(label i) {
-            // Owner side: ghost = donor - jump; neighbour side: donor + jump.
-            const label f0 = cs + i, f1 = ncs + i;
-            const scalar a0 = up[f0] * j[i], a1 = up[f1] * j[i];
-            b[m.owner[f0]] += a0;
-            shift[m.owner[f0]] -= a0;
-            b[m.owner[f1]] -= a1;
-            shift[m.owner[f1]] += a1;
-        });
+    const label cs = nFaces_ > 0 ? coupledStart() : 0;
+    if (nFaces_ > 0) addGroupedJump(cellsA_, offA_, idxA_, cs, up, jump_.data(), scalar(1), b, shift);
+    if (nbrSize_ > 0)
+        addGroupedJump(cellsB_, offB_, idxB_, nbrCstart_, up, ami_ ? jumpNbr_.data() : jump_.data(), scalar(-1), b,
+                       shift);
 }
 
 // ======================================================= vector jump cyclics
@@ -405,6 +464,10 @@ JumpCyclicVectorPatchField::JumpCyclicVectorPatchField(const FvContext& ctx, lab
         io::refuse("cyclicRotational", where + ": jump conditions on rotational cyclics are not implemented");
     owner_ = patchi < nbrPatch_;
     nbrCstart_ = ctx.mesh().coupledFace(nbrPatch_, 0);
+    if (owner_ && size_ > 0) {
+        groupByCell(ctx.mesh(), ctx.mesh().coupledFace(patchi, 0), size_, cellsA_, offA_, idxA_);
+        groupByCell(ctx.mesh(), nbrCstart_, size_, cellsB_, offB_, idxB_);
+    }
     fillArray(jump_, size_, Vec3{});
     if (!spec.dict) throw std::runtime_error(where + " needs its dictionary entries");
     const io::Dictionary& d = *spec.dict;
@@ -529,17 +592,11 @@ void JumpCyclicVectorPatchField::applyToGhosts(Vec3* internal) const {
 
 void JumpCyclicVectorPatchField::addJumpSource(const linalg::LduMatrix& A, int cmpt, scalar* b) const {
     if (!owner_ || size_ == 0) return;
-    const FvMeshView m = ctx_.mesh().view();
-    const label cs = coupledStart(), ncs = nbrCstart_;
-    const Vec3* j = jump_.data();
+    // Grouped by cell: a cell with several jump faces must not have them
+    // add to its row at the same time.
     const scalar* up = A.upper().data();
-    parallel_for(
-        size_, VELA_LAMBDA(label i) {
-            const label f0 = cs + i, f1 = ncs + i;
-            const scalar ji = FieldTraits<Vec3>::cmpt(j[i], cmpt);
-            b[m.owner[f0]] += up[f0] * ji;
-            b[m.owner[f1]] -= up[f1] * ji;
-        });
+    addGroupedJumpCmpt(cellsA_, offA_, idxA_, coupledStart(), up, jump_.data(), cmpt, 1, b);
+    addGroupedJumpCmpt(cellsB_, offB_, idxB_, nbrCstart_, up, jump_.data(), cmpt, -1, b);
 }
 
 template <class T>

@@ -50,8 +50,10 @@ void stitchNonConformalCouples(const PolyMesh& mesh, MeshGeometry& g) {
     for (const Patch& p : mesh.patches) sm.patches.push_back({static_cast<int>(p.start), static_cast<int>(p.size)});
 
     auto res = std::make_shared<ncc::StitchResult>(ncc::stitch(sm, specs));
+    res->changedPolyMagArea.resize(res->changedFaces.size());
     for (std::size_t i = 0; i < res->changedFaces.size(); ++i) {
         const label f = res->changedFaces[i];
+        res->changedPolyMagArea[i] = double(mag(g.faceAreas[static_cast<std::size_t>(f)]));
         const ncc::D3& a = res->changedSf[i];
         const ncc::D3& c = res->changedCf[i];
         g.faceAreas[static_cast<std::size_t>(f)] = Vec3(scalar(a.x), scalar(a.y), scalar(a.z));

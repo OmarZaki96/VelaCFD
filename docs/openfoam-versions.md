@@ -439,7 +439,13 @@ becomes a coupled face with its own area and centre, and the original faces
 keep the uncovered rest, with OpenFOAM 13's edge and error corrections (the
 stitched geometry is bit-identical to OpenFOAM 13's). Face fields carry the
 coupled faces' values on the `nonConformalCyclic` patches, in OpenFOAM 13's
-order. Moving meshes, couples with a transform, `nonConformalMappedWall`
+order (a restart reads them back). `fanPressureJump` and the other jump
+conditions with `patchType nonConformalCyclic` act on the coupled faces
+(not `energyJump` or `porousBafflePressure`). Wall functions on original
+patches that are walls follow OpenFOAM 13's wall-cell fractions: a wall
+cell whose wall is partly covered by the couple has its epsilon (omega) and
+G set in proportion to the uncovered wall area. Moving meshes, couples with
+a transform, `nonConformalMappedWall`
 and processor couples still run each pair of original patches as a
 `cyclicAMI` pair (with the couple's transform), reported as approximated
 (mixerVessel2D runs within about 0.5 % of OpenFOAM 13 after one step).

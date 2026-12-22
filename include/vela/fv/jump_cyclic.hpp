@@ -77,6 +77,9 @@ private:
     bool ami_ = false;
     bool owner_ = false;
     label nbrSize_ = 0;
+    // Coupled faces of this side: the patch size, or the stitched faces of
+    // an OpenFOAM 13 nonConformalCyclic patch.
+    label nFaces_ = 0;
     // AMI: per neighbour face, CSR over the owner faces it interpolates.
     std::vector<label> nbrOffsets_, nbrFaces_;
     std::vector<scalar> nbrWeights_;
@@ -84,6 +87,10 @@ private:
     label nbrPatch_ = -1;
     label nbrCstart_ = 0;
     Array<scalar> jump_;
+    // Owner: the pair's coupled faces grouped by their cell (CSR, faces in
+    // patch order), so that a cell with several faces sums its jump terms
+    // in order and without write races. A: this side, B: the neighbour's.
+    Array<label> cellsA_, offA_, idxA_, cellsB_, offB_, idxB_;
     std::unique_ptr<Function1<scalar>> table_;  // jumpTable (uniformJump, fan)
     std::unique_ptr<Function1<scalar>> D_, I_;  // porousBafflePressure
     double length_ = 0;
@@ -122,6 +129,8 @@ private:
     bool owner_ = false;
     label nbrPatch_ = -1;
     label nbrCstart_ = 0;
+    // Owner only: the pair's faces grouped by cell (see JumpCyclicPatchField).
+    Array<label> cellsA_, offA_, idxA_, cellsB_, offB_, idxB_;
     Array<Vec3> jump_;
     std::unique_ptr<Function1<Vec3>> table_;   // uniformJump
     std::unique_ptr<Function1<scalar>> rpm_;   // swirlFanVelocity
