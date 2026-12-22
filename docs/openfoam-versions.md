@@ -436,7 +436,9 @@ OpenFOAM 13 after one step). Also read for these cases:
 - `#includeConstraint limitPressure(...)`, `limitLowPressure(...)` and
   `limitTemperature(...)` expand with OpenFOAM 13's template defaults.
 - Entries that an `#include` brings into a file's top level and that nothing
-  reads (`#include "caseSettings"` variable sets) are not reported as unread.
+  reads (`#include "caseSettings"` variable sets) are not reported as unread,
+  nor are the unread values of such a dictionary when others are read through
+  `$variables` (v1912 annularThermalMixer: `$:meshMotionProperties.omega`).
 - With both a SIMPLE and a PIMPLE dictionary in fvSolution, only the one of
   the run's algorithm is read (steadyState default ddt scheme: SIMPLE).
 
