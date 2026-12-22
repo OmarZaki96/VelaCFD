@@ -59,7 +59,11 @@ stretched back; layer thicknesses are then relative to the cell's extent
 along the wall normal), `locationInMesh`, surfaces `{ type triSurfaceMesh;
 file <name>; regions { <region> { name <patch>; } } }` as in
 snappyHexMesh,
-`refinement { surfaces regions resolveFeatureAngle nCellsBetweenLevels }`,
+`refinement { surfaces regions resolveFeatureAngle nCellsBetweenLevels }`
+(a region may add `gapLevel (n min max)` and `gapMode mixed|inside|outside`:
+cubes of level min up to max are split until a gap between facing walls
+holds n cubes, measured from the surface across to the facing one as
+snappyHexMesh's small-gap refinement; a max above 12 means 12),
 and `cutCells` (true), `snapFraction` (0.3), `minVolumeFraction` (0.2),
 `crossingClamp` (0.02), `sheetEdgeExtension` (0.5) at the top level; `addLayers` (false),
 `layers { <surface, patch or quoted patch regex> { nSurfaceLayers n; } }` (one n for all) and
@@ -111,18 +115,22 @@ surface crosses seeds the mesh from the nearest uncut cube that a straight
 segment reaches without crossing a surface.
 
 Survey of the v1912 snappyHexMesh tutorials (dictionaries converted
-automatically: geometry, surface and box levels, locationInMesh, layers;
-features, zones and other geometry types left out): of 40 cases (the two
-foamyHexMesh ones need no snappy), 35 mesh and none has an inverted face
-pyramid; 16 pass every checkMesh test and the other 19 fail only on
-skewness (small cut faces; maximum 4-53, highest on the motorBike
-variants).
+automatically: geometry, surface, box and gap levels, locationInMesh,
+layers; features, zones and other geometry types left out): of 40 cases
+(the two foamyHexMesh ones need no snappy), 36 mesh and none has an
+inverted face pyramid; 21 pass every checkMesh test and the other 15 fail
+only on skewness (a few small wall triangles; 1-126 faces, maximum 4.0-46,
+highest on the motorBike variants). A highly skewed wall face (above 4) is
+joined to an adjacent wall face of its cell within 45 degrees when that
+lowers its skewness and keeps the cell valid (motorBike: 249 faces to 60,
+maximum 51 to 12). Surfaces lying exactly on cube planes are moved 1e-9 of
+a cube off the lattice. Layers grow on surfaces that run through the
+domain's sides (2-D aeroFoil and wingMotion wings: 93% of wall faces).
 Not meshed: annularCombustorTurbine and the iglooWithFridges pair (cylinder
-background, searchable collections), gap_detection (gap refinement),
-addLayersToFaceZone (castellatedMesh false). Layers do not grow on surfaces
-that end on the domain box (the 2-D aeroFoil and wingMotion wings).
+background, searchable collections) and addLayersToFaceZone
+(castellatedMesh false).
 
-Known limits: skewed wall faces where a cut leaves a small face; `cutCells
+Known limits: skewed wall triangles in cells whose only wall face is that triangle; `cutCells
 false` writes the staircase core only.
 
 `vela polyHexcoreMesh` builds a mesh for the volume inside or outside a set of
