@@ -46,6 +46,13 @@ struct State {
     int localRank = 0;
     int localSize = 1;
     bool cudaAware = false;
+    // Multi-world runs: this process's world and the communicator of its
+    // processes (MPI_COMM_WORLD otherwise); worldNames per global rank.
+    std::string world;
+    std::vector<std::string> worldNames;
+#ifdef VELA_ENABLE_MPI
+    MPI_Comm comm = MPI_COMM_WORLD;
+#endif
 };
 
 State& state() {
@@ -54,6 +61,9 @@ State& state() {
 }
 
 #ifdef VELA_ENABLE_MPI
+// The communicator of this world's processes (all processes without -world).
+MPI_Comm comm() { return state().comm; }
+
 MPI_Datatype scalarType() { return sizeof(scalar) == sizeof(double) ? MPI_DOUBLE : MPI_FLOAT; }
 
 bool detectCudaAware() {
@@ -71,7 +81,7 @@ void gatherAll(const T* local, int n, std::vector<T>& all, MPI_Datatype type) {
     all.resize(static_cast<std::size_t>(n) * static_cast<std::size_t>(state().size));
     ++execCounters().mpiCollectives;
     MpiTimer timer;
-    MPI_Allgather(local, n, type, all.data(), n, type, MPI_COMM_WORLD);
+    MPI_Allgather(local, n, type, all.data(), n, type, comm());
 }
 #endif
 
@@ -85,10 +95,12 @@ bool mpiAvailable() {
 #endif
 }
 
-bool init(int& argc, char**& argv, bool requested) {
+bool init(int& argc, char**& argv, bool requested) { return init(argc, argv, requested, std::string()); }
+
+bool init(int& argc, char**& argv, bool requested, const std::string& world) {
 #ifdef VELA_ENABLE_MPI
     State& s = state();
-    if (!requested) return true;
+    if (!requested && world.empty()) return true;
     int initialised = 0;
     MPI_Initialized(&initialised);
     if (!initialised) {
@@ -96,14 +108,45 @@ bool init(int& argc, char**& argv, bool requested) {
         s.startedMpi = true;
         std::atexit([] { finalize(); });
     }
-    MPI_Comm_rank(MPI_COMM_WORLD, &s.rank);
-    MPI_Comm_size(MPI_COMM_WORLD, &s.size);
+    if (!world.empty()) {
+        // Every process's world name, by global rank; the worlds are
+        // numbered in order of their first process.
+        int grank = 0, gsize = 1;
+        MPI_Comm_rank(MPI_COMM_WORLD, &grank);
+        MPI_Comm_size(MPI_COMM_WORLD, &gsize);
+        const int len = static_cast<int>(world.size());
+        std::vector<int> lens(static_cast<std::size_t>(gsize));
+        MPI_Allgather(&len, 1, MPI_INT, lens.data(), 1, MPI_INT, MPI_COMM_WORLD);
+        std::vector<int> displ(lens.size(), 0);
+        for (std::size_t r = 1; r < lens.size(); ++r) displ[r] = displ[r - 1] + lens[r - 1];
+        std::string all(static_cast<std::size_t>(displ.back() + lens.back()), '\0');
+        MPI_Allgatherv(world.data(), len, MPI_CHAR, all.data(), lens.data(), displ.data(), MPI_CHAR, MPI_COMM_WORLD);
+        s.worldNames.clear();
+        for (std::size_t r = 0; r < lens.size(); ++r)
+            s.worldNames.push_back(all.substr(static_cast<std::size_t>(displ[r]), static_cast<std::size_t>(lens[r])));
+        int colour = 0;
+        while (s.worldNames[static_cast<std::size_t>(colour)] != world) ++colour;
+        MPI_Comm_split(MPI_COMM_WORLD, colour, grank, &s.comm);
+        s.world = world;
+    }
+    MPI_Comm_rank(comm(), &s.rank);
+    MPI_Comm_size(comm(), &s.size);
+    // Processes on this node over all worlds (one GPU each).
+    int grank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &grank);
     MPI_Comm local;
-    MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, s.rank, MPI_INFO_NULL, &local);
+    MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, grank, MPI_INFO_NULL, &local);
     MPI_Comm_rank(local, &s.localRank);
     MPI_Comm_size(local, &s.localSize);
     MPI_Comm_free(&local);
     s.cudaAware = detectCudaAware();
+    if (!requested) {
+        // A serial case in its own world.
+        if (s.size > 1)
+            throw std::runtime_error("world " + world + " has " + std::to_string(s.size) +
+                                     " processes: run its case decomposed, with -parallel");
+        return true;
+    }
     s.active = true;
     // Linear-solver reductions in the core layer go through this hook.
     if (s.size > 1) {
@@ -115,7 +158,7 @@ bool init(int& argc, char**& argv, bool requested) {
 #else
     (void)argc;
     (void)argv;
-    return !requested;
+    return !requested && world.empty();
 #endif
 }
 
@@ -132,12 +175,44 @@ void finalize() {
 
 void abort(int code) {
 #ifdef VELA_ENABLE_MPI
-    if (state().active) MPI_Abort(MPI_COMM_WORLD, code);
+    if (state().active || !state().world.empty()) MPI_Abort(MPI_COMM_WORLD, code);
 #endif
     std::exit(code);
 }
 
 bool active() { return state().active; }
+bool multiWorld() { return !state().world.empty(); }
+const std::string& worldName() { return state().world; }
+
+int worldLeader(const std::string& name) {
+    const std::vector<std::string>& w = state().worldNames;
+    for (std::size_t r = 0; r < w.size(); ++r)
+        if (w[r] == name) return static_cast<int>(r);
+    return -1;
+}
+
+std::vector<unsigned char> interWorldSwap(int rank, int tag, const void* data, std::size_t bytes) {
+#ifdef VELA_ENABLE_MPI
+    ++execCounters().mpiCollectives;
+    MpiTimer timer;
+    MPI_Request req;
+    MPI_Isend(const_cast<void*>(data), static_cast<int>(bytes), MPI_BYTE, rank, tag, MPI_COMM_WORLD, &req);
+    MPI_Status st;
+    MPI_Probe(rank, tag, MPI_COMM_WORLD, &st);
+    int n = 0;
+    MPI_Get_count(&st, MPI_BYTE, &n);
+    std::vector<unsigned char> out(static_cast<std::size_t>(n));
+    MPI_Recv(out.data(), n, MPI_BYTE, rank, tag, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+    MPI_Wait(&req, MPI_STATUS_IGNORE);
+    return out;
+#else
+    (void)rank;
+    (void)tag;
+    (void)data;
+    (void)bytes;
+    throw std::logic_error("parallel::interWorldSwap: VelaCFD was built without MPI");
+#endif
+}
 int myRank() { return state().rank; }
 int nRanks() { return state().size; }
 int localRank() { return state().localRank; }
@@ -196,7 +271,7 @@ long long sum(long long local) {
     long long out = 0;
     ++execCounters().mpiCollectives;
     MpiTimer timer;
-    MPI_Allreduce(&local, &out, 1, MPI_LONG_LONG, MPI_SUM, MPI_COMM_WORLD);  // integers: exact
+    MPI_Allreduce(&local, &out, 1, MPI_LONG_LONG, MPI_SUM, comm());  // integers: exact
     return out;
 #else
     return local;
@@ -227,8 +302,7 @@ std::vector<scalar> allGatherv(const std::vector<scalar>& local, std::vector<int
         std::vector<scalar> all(static_cast<std::size_t>(displ.back() + cnt.back()));
         ++execCounters().mpiCollectives;
         MpiTimer timer;
-        MPI_Allgatherv(local.data(), n, scalarType(), all.data(), cnt.data(), displ.data(), scalarType(),
-                       MPI_COMM_WORLD);
+        MPI_Allgatherv(local.data(), n, scalarType(), all.data(), cnt.data(), displ.data(), scalarType(), comm());
         if (counts) *counts = cnt;
         return all;
     }
@@ -248,7 +322,7 @@ std::vector<unsigned char> allGathervBytes(const void* local, std::size_t bytes,
         std::vector<unsigned char> all(static_cast<std::size_t>(displ.back() + cnt.back()));
         ++execCounters().mpiCollectives;
         MpiTimer timer;
-        MPI_Allgatherv(local, n, MPI_BYTE, all.data(), cnt.data(), displ.data(), MPI_BYTE, MPI_COMM_WORLD);
+        MPI_Allgatherv(local, n, MPI_BYTE, all.data(), cnt.data(), displ.data(), MPI_BYTE, comm());
         if (byteCounts) byteCounts->assign(cnt.begin(), cnt.end());
         return all;
     }
@@ -260,7 +334,7 @@ std::vector<unsigned char> allGathervBytes(const void* local, std::size_t bytes,
 
 void barrier() {
 #ifdef VELA_ENABLE_MPI
-    if (state().size > 1) MPI_Barrier(MPI_COMM_WORLD);
+    if (state().size > 1) MPI_Barrier(comm());
 #endif
 }
 
@@ -268,9 +342,9 @@ void broadcast(std::string& s) {
 #ifdef VELA_ENABLE_MPI
     if (state().size <= 1) return;
     long long n = static_cast<long long>(s.size());
-    MPI_Bcast(&n, 1, MPI_LONG_LONG, 0, MPI_COMM_WORLD);
+    MPI_Bcast(&n, 1, MPI_LONG_LONG, 0, comm());
     s.resize(static_cast<std::size_t>(n));
-    MPI_Bcast(s.data(), static_cast<int>(n), MPI_CHAR, 0, MPI_COMM_WORLD);
+    MPI_Bcast(s.data(), static_cast<int>(n), MPI_CHAR, 0, comm());
 #else
     (void)s;
 #endif
@@ -278,7 +352,7 @@ void broadcast(std::string& s) {
 
 void broadcastBytes(void* data, std::size_t bytes) {
 #ifdef VELA_ENABLE_MPI
-    if (state().size > 1) MPI_Bcast(data, static_cast<int>(bytes), MPI_BYTE, 0, MPI_COMM_WORLD);
+    if (state().size > 1) MPI_Bcast(data, static_cast<int>(bytes), MPI_BYTE, 0, comm());
 #else
     (void)data;
     (void)bytes;
@@ -287,7 +361,7 @@ void broadcastBytes(void* data, std::size_t bytes) {
 
 void broadcast(scalar* v, int n) {
 #ifdef VELA_ENABLE_MPI
-    if (state().size > 1) MPI_Bcast(v, n, scalarType(), 0, MPI_COMM_WORLD);
+    if (state().size > 1) MPI_Bcast(v, n, scalarType(), 0, comm());
 #else
     (void)v;
     (void)n;
@@ -308,7 +382,7 @@ Exchange::~Exchange() {
 void Exchange::send(int rank, int tag, const void* data, std::size_t bytes) {
 #ifdef VELA_ENABLE_MPI
     auto* req = new MPI_Request;
-    MPI_Isend(const_cast<void*>(data), static_cast<int>(bytes), MPI_BYTE, rank, tag, MPI_COMM_WORLD, req);
+    MPI_Isend(const_cast<void*>(data), static_cast<int>(bytes), MPI_BYTE, rank, tag, comm(), req);
     requests_.push_back(req);
 #else
     (void)rank;
@@ -322,7 +396,7 @@ void Exchange::send(int rank, int tag, const void* data, std::size_t bytes) {
 void Exchange::receive(int rank, int tag, void* data, std::size_t bytes) {
 #ifdef VELA_ENABLE_MPI
     auto* req = new MPI_Request;
-    MPI_Irecv(data, static_cast<int>(bytes), MPI_BYTE, rank, tag, MPI_COMM_WORLD, req);
+    MPI_Irecv(data, static_cast<int>(bytes), MPI_BYTE, rank, tag, comm(), req);
     requests_.push_back(req);
 #else
     (void)rank;

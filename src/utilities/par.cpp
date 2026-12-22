@@ -10,6 +10,7 @@
 // face by face, sets and zones keep the members on each processor, and
 // <time>/uniform/ is copied.
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <iostream>
 #include <map>
@@ -19,6 +20,7 @@
 
 #include "decomposition.hpp"
 #include "field_files.hpp"
+#include "par_hooks.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
@@ -32,6 +34,240 @@ namespace vela::utilities {
 namespace fs = std::filesystem;
 
 namespace {
+
+// The numbers of an entry ((a b c), tensors, scalars), or `def` if absent.
+std::vector<double> entryNumbers(const io::Dictionary& d, const std::string& key, std::vector<double> def,
+                                 std::size_t n, const std::string& where, const char* tool) {
+    const io::Entry* e = d.findEntry(key, false, false);
+    if (!e) {
+        if (def.empty()) throw std::runtime_error(where + ": entry '" + key + "' missing");
+        return def;
+    }
+    if (!e->isStream()) throw std::runtime_error(where + ": entry '" + key + "' is not a value");
+    std::vector<double> v;
+    for (const io::Token& t : e->stream()) {
+        if (t.isNumber())
+            v.push_back(t.number());
+        else if (!t.isPunct('(') && !t.isPunct(')'))
+            io::refuse(tool, where + ": entry '" + key + "' is not a plain value");
+    }
+    if (v.size() != n) throw std::runtime_error(where + ": entry '" + key + "' has the wrong size");
+    return v;
+}
+
+std::string numbersText(const std::vector<double>& v, int precision) {
+    std::string s;
+    if (v.size() > 1) s += "(";
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        if (i) s += " ";
+        io::appendScalar(s, v[i], precision);
+    }
+    if (v.size() > 1) s += ")";
+    return s;
+}
+
+bool switchValue(const io::Dictionary& d, const std::string& key, bool def) {
+    const io::Entry* e = d.findEntry(key, false, false);
+    if (!e || !e->isStream() || e->stream().empty()) return def;
+    const io::Token& t = e->stream()[0];
+    if (t.isNumber()) return t.number() != 0;
+    const std::string& w = t.text;
+    return w == "true" || w == "on" || w == "yes" || w == "y" || w == "t";
+}
+
+// sixDoFRigidBodyDisplacementPointPatchVectorField (libsixDoFRigidBodyMotion)
+// as v1912 writes it after reading it with a value: rho [rhoInf] [g], the
+// motion state, the body, restraints, constraints and solver (initialPoints
+// and value follow, per processor).
+io::Dictionary sixDoFPointForm(const io::Dictionary& d, int prec, const std::string& where, const char* tool) {
+    using V = std::vector<double>;
+    const V zero3{0, 0, 0}, eye{1, 0, 0, 0, 1, 0, 0, 0, 1};
+    io::Dictionary out;
+    out.setText("type", "sixDoFRigidBodyDisplacement");
+    if (const io::Entry* e = d.findEntry("patchType", false, false)) out.set("patchType", e->stream());
+    const std::string rho = d.getOrDefault<std::string>("rho", "rho");
+    out.setText("rho", rho);
+    if (rho == "rhoInf") out.setText("rhoInf", numbersText(entryNumbers(d, "rhoInf", {}, 1, where, tool), prec));
+    if (d.findEntry("g", false, false)) out.setText("g", numbersText(entryNumbers(d, "g", {}, 3, where, tool), prec));
+    const V com = d.findEntry("initialCentreOfMass", false, false)
+                      ? entryNumbers(d, "initialCentreOfMass", {}, 3, where, tool)
+                      : entryNumbers(d, "centreOfMass", {}, 3, where, tool);
+    const V orientation = entryNumbers(d, "orientation", eye, 9, where, tool);
+    const V q0 = d.findEntry("initialOrientation", false, false)
+                     ? entryNumbers(d, "initialOrientation", {}, 9, where, tool)
+                     : orientation;
+    const double mass = entryNumbers(d, "mass", {}, 1, where, tool)[0];
+    V inertia = entryNumbers(d, "momentOfInertia", {}, 3, where, tool);
+    V cofr = d.findEntry("centreOfRotation", false, false) ? entryNumbers(d, "centreOfRotation", {}, 3, where, tool)
+                                                           : entryNumbers(d, "centreOfMass", zero3, 3, where, tool);
+    // Restraints and constraints (dictionary entries only, in order).
+    io::Dictionary restraints, constraints;
+    bool anyRestraint = false, anyConstraint = false;
+    V initialCofR = com;
+    if (const io::Dictionary* rd = d.findDict("restraints")) {
+        for (const io::Entry* e : rd->entries()) {
+            if (!e->isDict()) continue;
+            const io::Dictionary& r = e->dict();
+            const std::string t = r.get<std::string>("sixDoFRigidBodyMotionRestraint");
+            const std::string w = where + ": restraint " + e->keyword();
+            io::Dictionary o;
+            o.setText("sixDoFRigidBodyMotionRestraint", t);
+            auto num = [&](const char* k, std::size_t n) {
+                o.setText(k, numbersText(entryNumbers(r, k, {}, n, w, tool), prec));
+            };
+            auto unitAxis = [&](const char* k) {
+                V a = entryNumbers(r, k, {}, 3, w, tool);
+                const double m = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+                if (m > 1e-300)
+                    for (double& x : a) x /= m;
+                o.setText(k, numbersText(a, prec));
+            };
+            if (t == "linearSpring") {
+                num("anchor", 3);
+                num("refAttachmentPt", 3);
+                num("stiffness", 1);
+                num("damping", 1);
+                num("restLength", 1);
+            } else if (t == "linearDamper" || t == "sphericalAngularDamper") {
+                num("coeff", 1);
+            } else if (t == "linearAxialAngularSpring" || t == "sphericalAngularSpring") {
+                o.setText("referenceOrientation",
+                          numbersText(entryNumbers(r, "referenceOrientation", eye, 9, w, tool), prec));
+                if (t == "linearAxialAngularSpring") unitAxis("axis");
+                num("stiffness", 1);
+                num("damping", 1);
+            } else if (t == "linearSpringDamper") {
+                num("refAttachmentPt", 3);
+                const double psi = entryNumbers(r, "psi", {1.0}, 1, w, tool)[0];
+                o.setText("psi", numbersText({psi}, prec));
+                num("wn", 1);
+                num("restLength", 1);
+                num("numberOfChains", 1);
+                // v1912 writes psi a second time when it is not 1 (a duplicate key).
+                if (psi != 1.0) io::refuse(tool, w + ": linearSpringDamper psi other than 1 (written twice)");
+                const double frelax = entryNumbers(r, "frelax", {0.8}, 1, w, tool)[0];
+                if (frelax != 0.8) o.setText("frelax", numbersText({frelax}, prec));
+            } else {
+                io::refuse(tool, w + ": sixDoF restraint " + t);
+            }
+            restraints.set(e->keyword(), o);
+            anyRestraint = true;
+        }
+    }
+    if (const io::Dictionary* cd = d.findDict("constraints")) {
+        for (const io::Entry* e : cd->entries()) {
+            if (!e->isDict()) continue;
+            const io::Dictionary& c = e->dict();
+            const std::string t = c.get<std::string>("sixDoFRigidBodyMotionConstraint");
+            const std::string w = where + ": constraint " + e->keyword();
+            io::Dictionary o;
+            o.setText("sixDoFRigidBodyMotionConstraint", t);
+            auto centre = [&] {
+                const V cr = entryNumbers(c, "centreOfRotation", com, 3, w, tool);
+                initialCofR = cr;
+                o.setText("centreOfRotation", numbersText(cr, prec));
+            };
+            auto unit = [&](const char* k, bool normalise) {
+                V a = entryNumbers(c, k, {}, 3, w, tool);
+                const double m = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+                if (normalise && m > 1e-300)
+                    for (double& x : a) x /= m;
+                o.setText(k, numbersText(a, prec));
+            };
+            if (t == "line") {
+                centre();
+                unit("direction", true);
+            } else if (t == "point") {
+                centre();
+            } else if (t == "plane") {
+                centre();
+                unit("normal", false);
+            } else if (t == "axis") {
+                unit("axis", true);
+            } else if (t != "orientation") {
+                io::refuse(tool, w + ": sixDoF constraint " + t);
+            }
+            constraints.set(e->keyword(), o);
+            anyConstraint = true;
+        }
+    }
+    if (d.findDict("constraints") || d.findDict("restraints")) {
+        // Parallel axes: inertia about the centre of rotation.
+        const V R{com[0] - initialCofR[0], com[1] - initialCofR[1], com[2] - initialCofR[2]};
+        const double m2 = R[0] * R[0] + R[1] * R[1] + R[2] * R[2];
+        if (m2 > 1e-300) {
+            for (int i = 0; i < 3; ++i) inertia[i] += mass * (m2 - R[i] * R[i]);
+            if (!d.findEntry("centreOfRotation", false, false)) cofr = initialCofR;
+        }
+    }
+    out.setText("centreOfRotation", numbersText(cofr, prec));
+    out.setText("orientation", numbersText(orientation, prec));
+    out.setText("velocity", numbersText(entryNumbers(d, "velocity", zero3, 3, where, tool), prec));
+    out.setText("acceleration", numbersText(entryNumbers(d, "acceleration", zero3, 3, where, tool), prec));
+    out.setText("angularMomentum", numbersText(entryNumbers(d, "angularMomentum", zero3, 3, where, tool), prec));
+    out.setText("torque", numbersText(entryNumbers(d, "torque", zero3, 3, where, tool), prec));
+    out.setText("centreOfMass", numbersText(com, prec));
+    out.setText("initialOrientation", numbersText(q0, prec));
+    out.setText("mass", numbersText({mass}, prec));
+    out.setText("momentOfInertia", numbersText(inertia, prec));
+    out.setText("accelerationRelaxation",
+                numbersText(entryNumbers(d, "accelerationRelaxation", {1.0}, 1, where, tool), prec));
+    out.setText("accelerationDamping",
+                numbersText(entryNumbers(d, "accelerationDamping", {1.0}, 1, where, tool), prec));
+    out.setText("report", switchValue(d, "report", false) ? "1" : "0");
+    if (anyRestraint) out.set("restraints", restraints);
+    if (anyConstraint) out.set("constraints", constraints);
+    const io::Dictionary* sd = d.findDict("solver");
+    if (!sd) throw std::runtime_error(where + ": sub-dictionary 'solver' missing");
+    out.set("solver", *sd);
+    return out;
+}
+
+// The top-level entries a GeometricField writes besides its values.
+io::Dictionary orientedOnly(const io::Dictionary& extra) {
+    io::Dictionary d;
+    if (const io::Entry* e = extra.findEntry("oriented", false, false); e && e->isStream())
+        d.set("oriented", e->stream());
+    return d;
+}
+
+// Point patch field types decomposePar's libraries define (OpenFOAM,
+// finiteVolume, meshTools, dynamicMesh); others are read as generic.
+const std::set<std::string>& realPointPatchTypes() {
+    static const std::set<std::string> s = {"calculated",
+                                            "codedFixedValue",
+                                            "cyclic",
+                                            "cyclicACMI",
+                                            "cyclicAMI",
+                                            "cyclicSlip",
+                                            "empty",
+                                            "exprValue",
+                                            "fixedNormalSlip",
+                                            "fixedValue",
+                                            "nonuniformTransformCyclic",
+                                            "processor",
+                                            "processorCyclic",
+                                            "slip",
+                                            "solidBodyMotionDisplacement",
+                                            "symmetry",
+                                            "symmetryPlane",
+                                            "timeVaryingUniformFixedValue",
+                                            "value",
+                                            "wedge",
+                                            "zeroGradient"};
+    return s;
+}
+
+// The ones deriving from valuePointPatchField (write a value entry).
+const std::set<std::string>& valuePointPatchTypes() {
+    static const std::set<std::string> s = {"codedFixedValue",
+                                            "exprValue",
+                                            "fixedValue",
+                                            "solidBodyMotionDisplacement",
+                                            "timeVaryingUniformFixedValue",
+                                            "value"};
+    return s;
+}
 
 io::WriteOptions asciiOpts(const io::ControlDict& c) {
     io::WriteOptions o = c.writeOptions();
@@ -123,8 +359,11 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
 
 // ------------------------------------------------------------- decomposePar
 
-int runDecomposePar(const std::vector<std::string>& argv) {
+int runDecomposePar(const std::vector<std::string>& argv) { return runDecomposeParWith(argv, nullptr); }
+
+int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* hooks) {
     Args a;
+    const char* tool = hooks ? hooks->tool : "decomposePar";
     try {
         if (!parseArgs(argv, a, "decomposePar", true)) return 0;
         const fs::path root(a.caseDir);
@@ -135,7 +374,7 @@ int runDecomposePar(const std::vector<std::string>& argv) {
         if (nProcs < 1) throw std::runtime_error(dictPath + ": numberOfSubdomains must be at least 1");
         for (const char* k :
              {"constraints", "preservePatches", "preserveFaceZones", "preserveBaffles", "singleProcessorFaceSets"}) {
-            if (dict.found(k)) io::refuse("decomposePar", std::string(k) + " in decomposeParDict");
+            if (dict.found(k)) io::refuse(tool, std::string(k) + " in decomposeParDict");
         }
         std::error_code ec;
         if (fs::exists(root / "processor0", ec)) {
@@ -155,7 +394,13 @@ int runDecomposePar(const std::vector<std::string>& argv) {
         const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(a.caseDir), &extras);
         const MeshGeometry geo = computeGeometry(mesh);
         std::string method;
-        const std::vector<label> cellProc = decomposeCells(dict, a.caseDir, mesh, geo, nProcs, method);
+        if (hooks) {
+            // Methods whose split VelaCFD reproduces exactly.
+            const std::string m = dict.get<std::string>("method");
+            if (m != "simple" && m != "hierarchical" && m != "manual") io::refuse(tool, "method " + m);
+        }
+        const std::vector<label> cellProc =
+            decomposeCells(dict, a.caseDir, mesh, geo, nProcs, method, hooks != nullptr);
         std::cout << "Selecting decompositionMethod " << method << " [" << nProcs << "]\n\n";
         if (method == "scotch") {
             std::cout << "Note: approximated [method scotch]: the split is balanced and valid but not the cells "
@@ -189,7 +434,10 @@ int runDecomposePar(const std::vector<std::string>& argv) {
                       << "\" for use in manual decomposition.\n";
         }
 
-        const io::WriteOptions opts = asciiOpts(control);
+        io::WriteOptions opts = asciiOpts(control);
+        // redistributePar raises the precision before writing.
+        if (hooks && hooks->minPrecision > 0 && opts.precision > 0)
+            opts.precision = std::max(opts.precision, hooks->minPrecision);
         const std::string loc = "constant/polyMesh";
         std::size_t totalProcFaces = 0, maxCells = 0;
         for (int p = 0; p < nProcs; ++p) {
@@ -222,6 +470,7 @@ int runDecomposePar(const std::vector<std::string>& argv) {
         }
         std::cout << "\nNumber of processor faces = " << totalProcFaces / 2 << "\nMax number of cells = " << maxCells
                   << "\n";
+        if (hooks && hooks->meshesWritten) hooks->meshesWritten(mesh, extras, cellProc, procs);
 
         // Sets.
         const fs::path setsDir = fs::path(io::polyMeshDir(a.caseDir)) / "sets";
@@ -259,20 +508,96 @@ int runDecomposePar(const std::vector<std::string>& argv) {
         }
 
         // Fields.
+        const std::vector<std::string> libNames = controlDictLibNames(root, a.caseDir);
         for (const std::string& t : selectTimes(a.caseDir, control, a.latest, a.noZero, a.time)) {
             std::cout << "\nTime = " << t << "\n\n";
             const fs::path tdir = root / t;
-            for (const auto& [name, cls] : fieldsIn(tdir)) {
+            setFunction1Time(t == "constant" ? 0.0 : std::stod(t));
+            for (const auto& [name, cls] : fieldsIn(tdir, true)) {
                 if (a.cellDist && name == "cellDist") continue;  // written by this run
                 const FieldKind kind = kindOf(cls);
+                if (hooks && hooks->skipPointFields && kind == FieldKind::point) continue;
                 const std::string path = (tdir / name).string();
                 std::vector<label> sizes;
                 for (const auto& patch : mesh.patches) sizes.push_back(patch.size);
                 const long long nValues = kind == FieldKind::vol       ? mesh.nCells
                                           : kind == FieldKind::surface ? mesh.nInternalFaces()
                                                                        : mesh.nPoints();
+                io::ParseOptions po;
+                po.caseDir = a.caseDir;
                 io::FieldData f =
-                    io::readField(path, &extras.patches, kind == FieldKind::point ? nullptr : &sizes, nValues);
+                    io::readField(path, &extras.patches, kind == FieldKind::point ? nullptr : &sizes, nValues, po);
+                if (!(hooks && hooks->field) && kind != FieldKind::surface) {
+                    // Types a controlDict library defines are constructed as
+                    // themselves (their written form): only point
+                    // uniformFixedValue (fvMotionSolvers) is decoded.
+                    for (std::size_t q = 0; q < f.patches.size(); ++q) {
+                        if (kind == FieldKind::point && f.patches[q].type == "uniformFixedValue" &&
+                            !f.patches[q].hasValue && mesh.patches[q].type != "empty" &&
+                            libraryPatchType(cls, "uniformFixedValue", libNames) == LibraryPatchType::library) {
+                            // uniformFixedValuePointPatchField without a value evaluates
+                            // in its constructor: its points of the internal field take
+                            // f(t), patch by patch (empty point patches have no points).
+                            const std::vector<double> v =
+                                evaluateFunction1(f.patches[q].dict, "uniformValue", f.nComponents, tool,
+                                                  path + ": patch " + f.patches[q].name);
+                            std::vector<double> in = f.internalValues(static_cast<std::size_t>(nValues));
+                            const Patch& mp = mesh.patches[q];
+                            for (label fi = mp.start; fi < mp.start + mp.size; ++fi)
+                                for (label k = 0; k < mesh.faceSize(fi); ++k)
+                                    for (int c = 0; c < f.nComponents; ++c)
+                                        in[static_cast<std::size_t>(mesh.face(fi)[k]) * f.nComponents + c] = v[c];
+                            f.internal = std::move(in);
+                            f.internalUniform = false;
+                        }
+                        if (kind == FieldKind::point) {
+                            // pointPatchField::New: a field type that does not match a
+                            // constraint patch's type is replaced by the constraint type.
+                            static const std::set<std::string> constraint = {
+                                "empty",     "symmetryPlane",  "symmetry",
+                                "wedge",     "cyclic",         "cyclicSlip",
+                                "cyclicAMI", "cyclicACMI",     "nonuniformTransformCyclic",
+                                "processor", "processorCyclic"};
+                            io::PatchFieldData& pd = f.patches[q];
+                            const std::string& meshType = mesh.patches[q].type;
+                            const io::Entry* pte = pd.dict.findEntry("patchType", false, false);
+                            const bool samePatchType = pte && pte->isStream() && pte->stream().size() == 1 &&
+                                                       pte->stream()[0].text == meshType;
+                            if (constraint.count(meshType) && pd.type != meshType && !samePatchType) {
+                                pd.type = meshType;
+                                pd.dict = io::Dictionary();
+                                pd.dict.setText("type", meshType);
+                                pd.hasValue = false;
+                                pd.value.clear();
+                                pd.valueInPlace = false;
+                            }
+                        }
+                        const std::string& pt = f.patches[q].type;
+                        if (kind == FieldKind::point && pt == "solidBodyMotionDisplacement") continue;
+                        const LibraryPatchType how = libraryPatchType(cls, pt, libNames);
+                        if (how == LibraryPatchType::unknown)
+                            io::refuse(tool, path + ": patch type " + pt +
+                                                 " with controlDict libs whose patch field types are not known");
+                        if (how == LibraryPatchType::library && kind == FieldKind::point &&
+                            pt == "sixDoFRigidBodyDisplacement" && !f.patches[q].hasValue)
+                            io::refuse(tool, path + ": patch " + f.patches[q].name +
+                                                 ": sixDoFRigidBodyDisplacement without a value (its constructor "
+                                                 "solves a motion step)");
+                        if (how == LibraryPatchType::library && kind == FieldKind::point && pt != "uniformFixedValue" &&
+                            pt != "sixDoFRigidBodyDisplacement")
+                            io::refuse(tool,
+                                       path + ": patch type " + pt +
+                                           " (a controlDict library defines it; its written form is not decoded)");
+                    }
+                }
+                if (!(hooks && hooks->field) && kind == FieldKind::vol) {
+                    // decomposePar reads finiteVolume patch types as themselves
+                    // (library types stay generic, as read).
+                    const auto original = f.internalValues(static_cast<std::size_t>(mesh.nCells));
+                    rewritePatchesAsRead(f, original, f.nComponents, mesh, opts, path, tool, f.name);
+                    decomposeLibraryForms(f, path, mesh, opts, libNames, tool);
+                }
+                if (hooks && hooks->field) hooks->field(f, kind, path, mesh, extras);
                 const int nc = f.nComponents;
                 const auto internal = f.internalValues(static_cast<std::size_t>(nValues));
                 // Full per-face values of the original patches, and their list entries.
@@ -283,19 +608,24 @@ int runDecomposePar(const std::vector<std::string>& argv) {
                     for (std::size_t q = 0; q < mesh.patches.size(); ++q) {
                         const auto n = static_cast<std::size_t>(mesh.patches[q].size);
                         if (f.patches[q].hasValue && f.patches[q].type != "empty") pv[q] = f.patchValues(q, n);
-                        le[q] = listEntries(f.patches[q].dict, "decomposePar");
+                        le[q] = listEntries(f.patches[q].dict, tool);
                         for (const auto& e : le[q])
                             lv[q].push_back(io::readPatchEntry(f.patches[q].dict, e.key, e.nc, n));
                     }
                 } else {
                     for (std::size_t q = 0; q < f.patches.size(); ++q)
-                        if (!listEntries(f.patches[q].dict, "decomposePar").empty() ||
-                            (f.patches[q].hasValue && !f.patches[q].valueUniform))
-                            io::refuse("decomposePar", path + ": point field with per-point patch values");
+                        if (!(f.patches[q].type == "sixDoFRigidBodyDisplacement" && !(hooks && hooks->field) &&
+                              libraryPatchType(cls, f.patches[q].type, libNames) == LibraryPatchType::library) &&
+                            (!listEntries(f.patches[q].dict, tool).empty() ||
+                             (f.patches[q].hasValue && !f.patches[q].valueUniform)))
+                            io::refuse(tool, path + ": point field with per-point patch values");
                 }
                 for (int p = 0; p < nProcs; ++p) {
                     const ProcMesh& pm = procs[p];
                     io::FieldData out = f;
+                    // A new GeometricField: dimensions, oriented, internalField
+                    // and boundaryField only (other top-level entries are dropped).
+                    out.extra = orientedOnly(f.extra);
                     out.patches.clear();
                     out.internalUniform = false;
                     out.internal.clear();
@@ -319,10 +649,97 @@ int runDecomposePar(const std::vector<std::string>& argv) {
                             const io::PatchFieldData& src = f.patches[orig];
                             pd.type = src.type;
                             pd.dict = src.dict;
+                            pd.typeInPlace = src.typeInPlace;
                             if (kind == FieldKind::point) {
                                 pd.hasValue = src.hasValue;
                                 pd.value = src.value;
                                 pd.valueUniform = src.valueUniform;
+                                if (src.type == "uniformFixedValue" && !(hooks && hooks->field) &&
+                                    libraryPatchType(cls, src.type, libNames) == LibraryPatchType::library) {
+                                    // uniformFixedValuePointPatchField: value = f(t)
+                                    // (written before its Function1).
+                                    const std::string where = path + ": patch " + pp.name;
+                                    const std::vector<double> v =
+                                        evaluateFunction1(src.dict, "uniformValue", nc, tool, where);
+                                    io::Dictionary out;
+                                    out.setText("type", src.type);
+                                    if (const io::Entry* e = src.dict.findEntry("patchType", false, false))
+                                        out.set("patchType", e->stream());
+                                    const char* lt = nc == 1   ? "scalar"
+                                                     : nc == 3 ? "vector"
+                                                     : nc == 6 ? "symmTensor"
+                                                               : "tensor";
+                                    out.setText("value",
+                                                dictFieldText(pp.size > 0 ? v : std::vector<double>{}, nc, lt, opts));
+                                    writeFunction1(src.dict, "uniformValue", nc, out, tool, where);
+                                    pd.dict = std::move(out);
+                                    pd.hasValue = true;
+                                    pd.valueInPlace = true;
+                                } else if (src.type == "sixDoFRigidBodyDisplacement" && !(hooks && hooks->field) &&
+                                           libraryPatchType(cls, src.type, libNames) == LibraryPatchType::library) {
+                                    // The body, then initialPoints (the patch's initial local
+                                    // points, mapped) and value, both per processor point.
+                                    const std::string where = path + ": patch " + pp.name;
+                                    io::Dictionary out = sixDoFPointForm(src.dict, opts.precision, where, tool);
+                                    const PolyMesh& om = mesh;
+                                    const Patch& op = om.patches[orig];
+                                    // Local points (first use over the faces) of a face range.
+                                    auto localPoints = [](const PolyMesh& m, const Patch& pa) {
+                                        std::vector<label> lp;
+                                        std::map<label, label> seen;
+                                        for (label fi = pa.start; fi < pa.start + pa.size; ++fi)
+                                            for (label k = 0; k < m.faceSize(fi); ++k) {
+                                                const label v = m.face(fi)[k];
+                                                if (seen.emplace(v, static_cast<label>(lp.size())).second)
+                                                    lp.push_back(v);
+                                            }
+                                        return std::pair{lp, seen};
+                                    };
+                                    const auto oPts = localPoints(om, op);
+                                    const std::vector<label>& oLocal = oPts.first;
+                                    const std::map<label, label>& oIndex = oPts.second;
+                                    const auto pPts = localPoints(pm.mesh, pp);
+                                    const std::vector<label>& pLocal = pPts.first;
+                                    std::vector<label> map;  // proc local point -> original local point
+                                    for (label v : pLocal) map.push_back(oIndex.at(pm.pointAddr[v]));
+                                    auto mapped = [&](const std::string& key) -> std::vector<double> {
+                                        // A list over the original patch's points, or uniform.
+                                        const std::vector<double> all =
+                                            io::readPatchEntry(src.dict, key, 3, static_cast<label>(oLocal.size()));
+                                        std::vector<double> v;
+                                        for (label i : map)
+                                            for (int k = 0; k < 3; ++k)
+                                                v.push_back(all[static_cast<std::size_t>(i) * 3 + k]);
+                                        return v;
+                                    };
+                                    std::vector<double> ip;
+                                    if (src.dict.findEntry("initialPoints", false, false)) {
+                                        ip = mapped("initialPoints");
+                                    } else {
+                                        for (label v : pLocal) {
+                                            const auto& x = om.points[static_cast<std::size_t>(pm.pointAddr[v])];
+                                            ip.push_back(double(x.x));
+                                            ip.push_back(double(x.y));
+                                            ip.push_back(double(x.z));
+                                        }
+                                    }
+                                    out.setText("initialPoints", dictFieldText(ip, 3, "vector", opts));
+                                    out.setText("value", dictFieldText(mapped("value"), 3, "vector", opts));
+                                    pd.dict = std::move(out);
+                                    pd.hasValue = true;
+                                    pd.valueInPlace = true;
+                                } else if (!realPointPatchTypes().count(src.type)) {
+                                    // genericPointPatchField: every entry as read, in place.
+                                    pd.valueInPlace = src.hasValue && pd.dict.found("value");
+                                } else if (!valuePointPatchTypes().count(src.type)) {
+                                    // Not a valuePointPatchField: no value entry.
+                                    pd.hasValue = false;
+                                    pd.value.clear();
+                                } else if (pp.size == 0 && src.hasValue) {
+                                    // A real value patch field without points: an empty list.
+                                    pd.value.clear();
+                                    pd.valueUniform = false;
+                                }
                             } else if (src.type == "empty") {
                                 // Empty patches hold no values (surface fields write `nonuniform 0()`).
                                 pd.hasValue = src.hasValue;
@@ -342,6 +759,46 @@ int runDecomposePar(const std::vector<std::string>& argv) {
                                         for (int k = 0; k < enc; ++k) v.push_back(lv[orig][e][i * enc + k]);
                                     pd.dict.setText(le[orig][e].key, listText(v, enc, le[orig][e].type, opts));
                                 }
+                                if (pp.size == 0) {
+                                    // Field entries of a patch without faces on this
+                                    // processor are empty lists, uniform ones too; a generic
+                                    // (library) patch field writes its uniform entries as read.
+                                    const char* empty = opts.binary ? "nonuniform 0" : "nonuniform 0()";
+                                    // (redistributePar: types no known library defines.)
+                                    const bool generic =
+                                        !finiteVolumeTypes().count(pd.type) &&
+                                        (hooks && hooks->field ? !anyLibraryPatchType(f.className, pd.type)
+                                                               : libraryPatchType(f.className, pd.type, libNames) !=
+                                                                     LibraryPatchType::library);
+                                    std::vector<std::string> keys;
+                                    for (const io::Entry* e : pd.dict.entries())
+                                        if (e->isStream() && !e->stream().empty() && e->keyword() != "value" &&
+                                            ((!generic && e->stream()[0].isWord("uniform")) ||
+                                             e->stream()[0].isWord("nonuniform")))
+                                            keys.push_back(e->keyword());
+                                    for (const std::string& k : keys) pd.dict.setText(k, empty);
+                                    // fixedNormalInletOutletVelocity's normalVelocity patch field.
+                                    if (const io::Entry* nv = pd.dict.findEntry("normalVelocity", false, false);
+                                        pd.type == "fixedNormalInletOutletVelocity" && nv && nv->isDict() &&
+                                        nv->dict().findEntry("value", false, false)) {
+                                        io::Dictionary nd = nv->dict();
+                                        nd.setText("value", empty);
+                                        pd.dict.set("normalVelocity", nd);
+                                    }
+                                }
+                                // Types writing their value in place (fanPressure): the
+                                // dict's value entry holds this processor's values.
+                                if (src.valueInPlace && src.hasValue && pd.dict.found("value")) {
+                                    pd.valueInPlace = true;
+                                    const char* lt = nc == 1   ? "scalar"
+                                                     : nc == 3 ? "vector"
+                                                     : nc == 6 ? "symmTensor"
+                                                               : "tensor";
+                                    pd.dict.setText("value", pp.size > 0   ? entryText(pd.value, nc, lt, opts)
+                                                             : opts.binary ? "nonuniform 0"
+                                                                           : "nonuniform 0()");
+                                }
+                                if (hooks && hooks->procPatch) hooks->procPatch(pd, src, p, pp.size, opts);
                             }
                         } else {
                             pd.type = pp.type;
@@ -353,7 +810,9 @@ int runDecomposePar(const std::vector<std::string>& argv) {
                                     if (kind == FieldKind::vol) {
                                         // processor: the cell across; processorCyclic: this side's
                                         // own cell, as v1912 decomposePar writes.
-                                        const label c = pp.type == "processor" ? pf.otherCell : mesh.owner[pf.orig];
+                                        const label c = pp.type == "processor" || (hooks && hooks->procCyclicNeighbour)
+                                                            ? pf.otherCell
+                                                            : mesh.owner[pf.orig];
                                         for (int k = 0; k < nc; ++k) pd.value.push_back(internal[c * nc + k]);
                                     } else if (pp.type == "processor") {
                                         const double s = pf.flip ? -1.0 : 1.0;
@@ -383,7 +842,7 @@ int runDecomposePar(const std::vector<std::string>& argv) {
         }
         std::cout << "\nEnd\n";
     } catch (const std::exception& e) {
-        std::cerr << "--> VelaCFD FATAL ERROR (vela decomposePar):\n" << e.what() << "\n";
+        std::cerr << "--> VelaCFD FATAL ERROR (vela " << tool << "):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
     }
     return 0;
@@ -391,8 +850,11 @@ int runDecomposePar(const std::vector<std::string>& argv) {
 
 // ------------------------------------------------------------ reconstructPar
 
-int runReconstructPar(const std::vector<std::string>& argv) {
+int runReconstructPar(const std::vector<std::string>& argv) { return runReconstructParWith(argv, nullptr); }
+
+int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* hooks) {
     Args a;
+    const char* tool = hooks ? hooks->tool : "reconstructPar";
     try {
         if (!parseArgs(argv, a, "reconstructPar", false)) return 0;
         const fs::path root(a.caseDir);
@@ -440,10 +902,12 @@ int runReconstructPar(const std::vector<std::string>& argv) {
             if (a.newTimes && fs::is_directory(root / t, ec)) continue;
             std::cout << "\nTime = " << t << "\n\n";
             const fs::path tdir = root / t;
+            setFunction1Time(t == "constant" ? 0.0 : std::stod(t));
             fs::create_directories(tdir, ec);
-            for (const auto& [name, cls] : fieldsIn(p0 / t)) {
+            for (const auto& [name, cls] : fieldsIn(p0 / t, true)) {
                 if (!a.fields.empty() && std::find(a.fields.begin(), a.fields.end(), name) == a.fields.end()) continue;
                 const FieldKind kind = kindOf(cls);
+                if (hooks && hooks->skipPointFields && kind == FieldKind::point) continue;
                 const int nc = io::fieldComponents(cls);
                 const std::size_t nValues =
                     static_cast<std::size_t>(kind == FieldKind::vol       ? mesh.nCells
@@ -457,6 +921,9 @@ int runReconstructPar(const std::vector<std::string>& argv) {
                 std::vector<bool> haveDict(nPatches, false);
                 std::vector<std::vector<ListEntry>> le(nPatches);
                 std::vector<std::vector<std::vector<double>>> lv(nPatches);
+                // Face count of the patch on the first processor holding it
+                // (whose patch field the reconstructed one is cloned from).
+                std::vector<label> firstSize(nPatches, -1);
                 for (std::size_t q = 0; q < nPatches; ++q) {
                     pds[q].name = mesh.patches[q].name;
                     pds[q].valueUniform = false;
@@ -477,7 +944,7 @@ int runReconstructPar(const std::vector<std::string>& argv) {
                         out.className = f.className;
                         out.nComponents = f.nComponents;
                         out.dimensions = f.dimensions;
-                        out.extra = f.extra;
+                        out.extra = orientedOnly(f.extra);
                     }
                     const auto in = f.internalValues(static_cast<std::size_t>(nv));
                     if (kind == FieldKind::vol) {
@@ -523,6 +990,7 @@ int runReconstructPar(const std::vector<std::string>& argv) {
                             continue;
                         }
                         auto& dst = pds[orig];
+                        if (firstSize[orig] < 0) firstSize[orig] = pp.size;
                         const auto n = static_cast<std::size_t>(mesh.patches[orig].size);
                         if (!haveDict[orig] && (pp.size > 0 || p == nProcs - 1)) {
                             haveDict[orig] = true;
@@ -565,6 +1033,16 @@ int runReconstructPar(const std::vector<std::string>& argv) {
                     }
                 }
                 for (std::size_t q = 0; q < nPatches; ++q) {
+                    // uniformFixedValue's constant uniformValue (a PatchFunction1
+                    // ConstantField) read on a patch without faces is Zero.
+                    if (firstSize[q] == 0 && pds[q].type == "uniformFixedValue")
+                        if (const io::Entry* e = pds[q].dict.findEntry("uniformValue", false, false);
+                            e && e->isStream() && !e->stream().empty() && e->stream()[0].isWord("constant")) {
+                            io::TokenList z = e->stream();
+                            for (io::Token& tk : z)
+                                if (tk.isNumber()) tk = io::Token::makeLabel(0);
+                            pds[q].dict.set("uniformValue", z);
+                        }
                     for (std::size_t e = 0; e < le[q].size(); ++e)
                         pds[q].dict.setText(le[q][e].key, listText(lv[q][e], le[q][e].nc, le[q][e].type, opts));
                     if (pds[q].type.empty()) {
@@ -574,6 +1052,7 @@ int runReconstructPar(const std::vector<std::string>& argv) {
                     if (pds[q].type != "empty") pds[q].hasValue = pds[q].hasValue && !pds[q].value.empty();
                 }
                 out.patches = std::move(pds);
+                if (hooks && hooks->field) hooks->field(out, kind, (tdir / name).string(), mesh, extras);
                 std::cout << "    Reconstructing " << cls << " " << name << "\n";
                 io::writeField((tdir / name).string(), out, t, opts);
             }
@@ -581,7 +1060,7 @@ int runReconstructPar(const std::vector<std::string>& argv) {
         }
         std::cout << "\nEnd\n";
     } catch (const std::exception& e) {
-        std::cerr << "--> VelaCFD FATAL ERROR (vela reconstructPar):\n" << e.what() << "\n";
+        std::cerr << "--> VelaCFD FATAL ERROR (vela " << tool << "):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
     }
     return 0;

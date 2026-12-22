@@ -5,24 +5,29 @@
 # A deterministic external program for the externalCoupled gate
 # (tests/cht/cht_validation.sh), the counterpart of the externalSolver
 # script of OpenFOAM's externalCoupledHeater tutorial:
-#   external_slave.py <case-dir> <field> <data-dir relative to comms> <patches> <init value>
+#   external_slave.py <case-dir> <field> <data-dir relative to comms> <patches> <init value> [<n>:<action>]
 # <patches> lists the group's patches in file order as nFaces:type
-# (fixedValue or mixed), comma separated. It writes the first <field>.in
-# (every face "init 0 1" on a fixedValue patch, "init 0 init 0 1" on a mixed
-# one), creates the lock file, and then, each time the lock file is gone
-# and <field>.out exists, archives <field>.out to
+# (fixedValue, mixed, externalCoupled or externalCoupledTemperature), comma
+# separated. It writes the first <field>.in (every face "init 0 1" on a
+# fixedValue or externalCoupledTemperature patch, "init 0 init 0 1" on a
+# mixed or externalCoupled one), creates the lock file, and then, each time
+# the lock file is gone and <field>.out exists, archives <field>.out to
 # comms/archive/<field>.<n>.out and answers "value+10 -50 0.5" per face of a
-# fixedValue patch and "value snGrad value+10 -50 0.5" per face of a mixed
-# one, until the lock file says status=done.
+# fixedValue patch, "value snGrad value+10 -50 0.5" per face of a mixed or
+# externalCoupled one and "T+10 -50 0.5" per face of an
+# externalCoupledTemperature one (its line "area T qDot htc"), until the
+# lock file says status=done. With <n>:<action> (writeNow, noWriteNow or
+# nextWrite) the lock file of the n-th answer reads action=<action>.
 import os
 import sys
 import time
 
 case, field, data, spec, init = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], float(sys.argv[5])
+stop_n, stop_action = (int(sys.argv[6].split(":")[0]), sys.argv[6].split(":")[1]) if len(sys.argv) > 6 else (-1, "")
 types = []
 for item in spec.split(","):
     n, t = item.split(":")
-    if t not in ("fixedValue", "mixed"):
+    if t not in ("fixedValue", "mixed", "externalCoupled", "externalCoupledTemperature"):
         sys.exit("external_slave: patch type " + t)
     types += [t] * int(n)
 n_faces = len(types)
@@ -43,14 +48,15 @@ def write_in(rows):
     os.replace(tmp, os.path.join(d, field + ".in"))
 
 
-def use_master():
+def use_master(action=""):
     tmp = lock + ".tmp"
     with open(tmp, "w") as f:
-        f.write("status=openfoam\n")
+        f.write("action=%s\n" % action if action else "status=openfoam\n")
     os.replace(tmp, lock)
 
 
-write_in([(init, 0.0, init, 0.0, 1.0) if t == "mixed" else (init, 0.0, 1.0) for t in types])
+FIVE = ("mixed", "externalCoupled")
+write_in([(init, 0.0, init, 0.0, 1.0) if t in FIVE else (init, 0.0, 1.0) for t in types])
 use_master()
 step = 0
 deadline = time.time() + 600
@@ -89,11 +95,16 @@ while time.time() < deadline:
     rows = []
     for l, t in zip(lines, types):
         v = [float(x) for x in l.split()]
-        if len(v) != (5 if t == "mixed" else 2):
+        if len(v) != (5 if t in FIVE else 4 if t == "externalCoupledTemperature" else 2):
             sys.exit("external_slave: %s: %d columns on a %s face" % (out, len(v), t))
-        rows.append((v[0], v[1], v[0] + 10, -50.0, 0.5) if t == "mixed" else (v[0] + 10, -50.0, 0.5))
+        if t in FIVE:
+            rows.append((v[0], v[1], v[0] + 10, -50.0, 0.5))
+        elif t == "externalCoupledTemperature":
+            rows.append((v[1] + 10, -50.0, 0.5))
+        else:
+            rows.append((v[0] + 10, -50.0, 0.5))
     write_in(rows)
-    use_master()
+    use_master(stop_action if step == stop_n else "")
 else:
     sys.exit("external_slave: timed out")
 print("external_slave: %d exchanges" % step)

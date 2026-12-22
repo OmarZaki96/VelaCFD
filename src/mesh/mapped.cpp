@@ -15,7 +15,10 @@
 
 namespace vela {
 
-bool isMappedPatchType(const std::string& type) { return type == "mappedPatch" || type == "mappedWall"; }
+// ("mapped": OpenFOAM Foundation's name of mappedPatch.)
+bool isMappedPatchType(const std::string& type) {
+    return type == "mappedPatch" || type == "mappedWall" || type == "mapped";
+}
 
 std::vector<Vec3> mappedSamplePoints(const Patch& p, const MeshGeometry& g) {
     const PatchMapping& m = p.mapping;
@@ -212,6 +215,25 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
             return best - mesh.nInternalFaces();
         };
         auto findFace = [&](const Vec3& q, scalar& d2) { return anyFace ? nearestAnyFace(q, d2) : nearestFace(q, d2); };
+        if (m.autoTransform && sp) {
+            // OpenFOAM Foundation's computed transform: the translation
+            // between the area-weighted centroids (none when they agree to
+            // 1e-4 of the patch size).
+            const auto centroid = [&](const Patch& q, scalar& area) {
+                Vec3 c{};
+                area = 0;
+                for (label i = 0; i < q.size; ++i) {
+                    const scalar a = mag(g.faceAreas[q.start + i]);
+                    c += g.faceCentres[q.start + i] * a;
+                    area += a;
+                }
+                return area > 0 ? c / area : c;
+            };
+            scalar a0 = 0, a1 = 0;
+            const Vec3 d = centroid(*sp, a1) - centroid(p, a0);
+            m.offset = mag(d) > scalar(1e-4) * std::sqrt(std::max(a0, a1)) ? d : Vec3{};
+            m.autoTransform = false;
+        }
         const std::vector<Vec3> x = mappedSamplePoints(p, g);
         std::vector<scalar> dist(x.size(), std::numeric_limits<scalar>::max());
         m.sampleCells.assign(x.size(), -1);

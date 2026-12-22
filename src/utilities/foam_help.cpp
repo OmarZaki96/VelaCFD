@@ -128,7 +128,10 @@ int runFoamHelp(const std::vector<std::string>& argv, const std::vector<std::str
                 throw std::runtime_error("unknown option " + s + " (see vela foamHelp -help)");
         }
         const io::ControlDict control = io::readControlDict(caseDir);
-        const io::Dictionary controlDict = io::readDictionary((fs::path(caseDir) / "system" / "controlDict").string());
+        io::ParseOptions casePo;
+        casePo.caseDir = caseDir;
+        const io::Dictionary controlDict =
+            io::readDictionary((fs::path(caseDir) / "system" / "controlDict").string(), casePo);
         std::cout << "Create time\n\n";
         if (const io::Dictionary* p = controlDict.findDict("profiling"); p && p->getOrDefault<bool>("active", true))
             std::cout << "profiling initialized\n";

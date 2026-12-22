@@ -16,6 +16,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_matrix.hpp"
+#include "vela/fv/function1.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -568,7 +569,18 @@ struct Pyrolysis::Impl {
     int odeMaxSteps = 10000;
     std::vector<double> deltaTChem;  // per cell, the integrator's last step
     SolidSeulex ode;
-    enum TKinds : int { tOther = 0, tFixed = 1, tZeroGradient = 2, tIncident = 3, tCoupled = 4 };
+    enum TKinds : int { tOther = 0, tFixed = 1, tZeroGradient = 2, tIncident = 3, tCoupled = 4, tExternal = 5 };
+    // pyrolysisModel thermo: heat conduction in a pure solid (no chemistry,
+    // no species, no mesh motion).
+    bool thermoModel = false;
+    double timeValue = 0;  // the gas's current time (Function1 conditions)
+    // externalWallHeatFluxTemperature (mode coefficient) patches.
+    struct ExternalWall {
+        std::vector<double> h;
+        std::unique_ptr<fv::Function1<scalar>> Ta;
+        double solidRes = 0, emissivity = 0, relaxation = 1;
+    };
+    std::vector<ExternalWall> extWall;  // per patch
     std::vector<int> TKind;                       // per patch
     std::vector<std::vector<double>> qrIncident;  // per patch (fixedIncidentRadiation)
     std::vector<int> qrKind;                      // per patch: 0 zeroGradient, 1 assigned (fixedValue, calculated)
@@ -585,6 +597,16 @@ struct Pyrolysis::Impl {
     std::vector<Link> links;
     std::vector<char> qrNbr;  // per patch: the coupled condition adds the gas qr
     Pyrolysis::GasDataFn gasData;
+    // filmPyrolysisRadiativeCoupledMixed patches: the wet/dry thicknesses,
+    // the convective scaling and the refGradient (never changed by it).
+    struct FilmBC {
+        bool on = false;
+        double dry = 0, wet = 0, scaling = 1;
+        std::vector<double> refGrad;
+    };
+    std::vector<FilmBC> filmBC;  // per patch
+    std::string filmRegion;
+    Pyrolysis::FilmDataFn filmData;
     const Link* linkOfPatch(label i) const {
         for (const Link& l : links)
             if (l.patch == i) return &l;
@@ -647,6 +669,7 @@ struct Pyrolysis::Impl {
                      const std::vector<double>& V0);
     void energyBoundaries();
     void coupledBoundary(label patchi);
+    void externalBoundary(label patchi);
     std::vector<double> emission(bool absorption) const;  // greyMeanSolidAbsorptionEmission, cells
     void pushT();
     void pushH();
@@ -1214,6 +1237,10 @@ void Pyrolysis::Impl::energyBoundaries() {
             coupledBoundary(i);
             continue;
         }
+        if (kind == tExternal) {
+            externalBoundary(i);
+            continue;
+        }
         for (label k = 0; k < pp.size; ++k) {
             const std::size_t b = static_cast<std::size_t>(b0 + k);
             const label c = faceCell(b0 + k);
@@ -1261,6 +1288,14 @@ void Pyrolysis::Impl::coupledBoundary(label i) {
                                  ": the coupled temperature condition needs the gas solved (solvePrimaryRegion true)");
     const Pyrolysis::GasPatchData g = gasData(l->gasPatch);
     const bool withQr = qrNbr[static_cast<std::size_t>(i)] != 0;
+    const FilmBC& fb = filmBC[static_cast<std::size_t>(i)];
+    Pyrolysis::FilmPatchData film;
+    if (fb.on) {
+        if (!filmData)
+            throw std::runtime_error("pyrolysis region " + region + ", patch " + patch(i).name +
+                                     ": filmPyrolysisRadiativeCoupledMixed needs the surface film");
+        film = filmData(l->gasPatch);
+    }
     if (withQr && g.qr.empty())
         throw std::runtime_error("pyrolysis region " + region + ", patch " + patch(i).name +
                                  ": qrNbr needs a radiation model in the gas");
@@ -1279,9 +1314,23 @@ void Pyrolysis::Impl::coupledBoundary(label i) {
         const double kappa = mf.Cp * alphaB[b];
         const double KDelta = kappa * dc;
         const double KDeltaNbr = g.KDelta[j];
-        const double vf = KDeltaNbr / (KDeltaNbr + KDelta);
-        const double rv = g.Tc[j];
-        const double rg = (withQr ? g.qr[j] : 0.0) / kappa;
+        double vf, rv, rg;
+        if (fb.on) {
+            // filmPyrolysisRadiativeCoupledMixed: the film's convection on
+            // the wet part, the radiation (qr) on the dry part.
+            const double Tp = TB[b];
+            const double ratio = std::min(std::max((film.delta[j] - fb.dry) / (fb.wet - fb.dry), 0.0), 1.0);
+            const double qConv = ratio * film.htcw[j] * (film.Ts[j] - Tp) * fb.scaling;
+            const double qRad = (1.0 - ratio) * (withQr ? g.qr[j] : 0.0);
+            const double alpha = KDeltaNbr - (qRad + qConv) / Tp;
+            vf = alpha / (alpha + (1.0 - ratio) * KDelta);
+            rv = ratio * film.Ts[j] + (1.0 - ratio) * (KDeltaNbr * g.Tc[j]) / alpha;
+            rg = fb.refGrad[kk];
+        } else {
+            vf = KDeltaNbr / (KDeltaNbr + KDelta);
+            rv = g.Tc[j];
+            rg = (withQr ? g.qr[j] : 0.0) / kappa;
+        }
         TB[b] = vf * rv + (1.0 - vf) * (TC[ck] + rg / dc);
         tv[kk] = static_cast<scalar>(vf);
         tr[kk] = static_cast<scalar>(rv);
@@ -1289,6 +1338,66 @@ void Pyrolysis::Impl::coupledBoundary(label i) {
         const Mix mc = massMix(cellY(c));
         hv[kk] = static_cast<scalar>(mf.Cp * rv);
         hg[kk] = static_cast<scalar>(mf.Cp * rg + dc * (mf.Cp * TB[b] - mc.Cp * TB[b]));
+    }
+    auto& mt = dynamic_cast<fv::MixedPatchField<scalar>&>(T->patchField(i));
+    mt.valueFraction().assign(tv);
+    mt.refValue().assign(tr);
+    mt.refGrad().assign(tg);
+    auto& mh = dynamic_cast<fv::MixedPatchField<scalar>&>(h->patchField(i));
+    mh.valueFraction().assign(tv);
+    mh.refValue().assign(hv);
+    mh.refGrad().assign(hg);
+}
+
+// externalWallHeatFluxTemperature, mode coefficient (v1912): hp = 1/(1/h
+// + layers' resistance), hpTa = hp Ta (plus the radiation to the
+// surroundings with an emissivity); valueFraction = hp/(hp + kappa
+// deltaCoeffs), refValue = hpTa/hp, refGrad 0, relaxed towards the wall T.
+// kappa = Cp alpha of the face (kappaMethod solidThermo), Tp the wall T
+// before the update. T evaluated, then mixedEnergy on h as for the coupled
+// condition. The condition does not fix T (calculate takes the wall T
+// from h after the solve).
+void Pyrolysis::Impl::externalBoundary(label i) {
+    const ExternalWall& w = extWall[static_cast<std::size_t>(i)];
+    const double sigma = stefanBoltzmann();
+    const double Ta = static_cast<double>(w.Ta->value(timeValue));
+    const Patch& pp = patch(i);
+    const label b0 = pp.start - ni();
+    const std::size_t n = static_cast<std::size_t>(pp.size);
+    std::vector<scalar> tv(n), tr(n), tg(n, scalar(0)), hv(n), hg(n);
+    for (label k = 0; k < pp.size; ++k) {
+        const std::size_t kk = static_cast<std::size_t>(k);
+        const std::size_t b = static_cast<std::size_t>(b0 + k);
+        const label c = faceCell(b0 + k);
+        const std::size_t ck = static_cast<std::size_t>(c);
+        const double dc = deltaCoeffs[static_cast<std::size_t>(pp.start + k)];
+        const Mix mf = massMix(faceY(b0 + k));
+        const double kappa = mf.Cp * alphaB[b];
+        const double Tp = TB[b];
+        double hp = 1.0 / (1.0 / w.h[kk] + w.solidRes);
+        double hpTa = hp * Ta;
+        if (w.emissivity > 0) {
+            if (w.solidRes > 0) {
+                const double lambda = w.h[kk] / (w.h[kk] + 1.0 / w.solidRes);
+                const double Ts = lambda * Tp + (1.0 - lambda) * Ta;
+                const double la = (1.0 - lambda) * Ta;
+                const double la4 = la * la * la * la;
+                hp += w.emissivity * sigma * (Ts * Ts * Ts * Ts - la4) / Tp;
+                hpTa += w.emissivity * sigma * (la4 + Ta * Ta * Ta * Ta);
+            } else {
+                hp += w.emissivity * sigma * Tp * Tp * Tp;
+                hpTa += w.emissivity * sigma * Ta * Ta * Ta * Ta;
+            }
+        }
+        const double rv0 = hpTa / hp, vf0 = hp / (hp + kappa * dc);
+        const double vf = w.relaxation * vf0 + (1.0 - w.relaxation);
+        const double rv = w.relaxation * rv0 + (1.0 - w.relaxation) * Tp;
+        TB[b] = vf * rv + (1.0 - vf) * TC[ck];
+        tv[kk] = static_cast<scalar>(vf);
+        tr[kk] = static_cast<scalar>(rv);
+        const Mix mc = massMix(cellY(c));
+        hv[kk] = static_cast<scalar>(mf.Cp * rv);
+        hg[kk] = static_cast<scalar>(dc * (mf.Cp * TB[b] - mc.Cp * TB[b]));
     }
     auto& mt = dynamic_cast<fv::MixedPatchField<scalar>&>(T->patchField(i));
     mt.valueFraction().assign(tv);
@@ -1415,8 +1524,9 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
     const std::string where = "pyrolysisZones " + zoneName + ": ";
     const std::string model = zd->get<std::string>("pyrolysisModel");
     log << "Selecting pyrolysisModel " << model << "\n";
-    if (model != "reactingOneDim")
-        io::refuse("pyrolysisZones", where + "pyrolysisModel " + model + " is not supported yet (reactingOneDim)");
+    if (model != "reactingOneDim" && model != "thermo")
+        io::refuse("pyrolysisZones",
+                   where + "pyrolysisModel " + model + " is not supported yet (reactingOneDim and thermo are)");
     if (parallel::active())
         io::refuse("pyrolysisZones", where + "pyrolysis regions are not supported in decomposed runs yet");
 
@@ -1431,11 +1541,29 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
     im.infoOutput = zd->getOrDefault<bool>("infoOutput", false);
     const io::Dictionary* co = zd->findDict(model + "Coeffs");
     const io::Dictionary& coeffs = co ? *co : *zd;
-    im.minimumDelta = coeffs.get<double>("minimumDelta");
-    im.qrHSource = coeffs.get<bool>("qrHSource");
-    im.moveMesh = coeffs.getOrDefault<bool>("moveMesh", false);
-    im.useOde = coeffs.getOrDefault<bool>("useChemistrySolvers", true);
-    im.maxDi = primary.control().dict.get<double>("maxDi");
+    im.thermoModel = model == "thermo";
+    if (im.thermoModel) {
+        // thermo reads no coefficients of its own; regionModel1D's moveMesh
+        // has no effect (the model never moves the mesh).
+        im.useOde = false;
+        im.chemistry = false;
+        if (const io::Entry* e = coeffs.findEntry("moveMesh")) e->markUsed();
+        // thermo reads maxDi (required) but keeps pyrolysisModel's maxDiff
+        // (GREAT) and solidRegionDiffNo (-GREAT): no time-step limit.
+        (void)primary.control().dict.get<double>("maxDi");
+        im.maxDi = 1e300;
+    } else {
+        im.minimumDelta = coeffs.get<double>("minimumDelta");
+        im.qrHSource = coeffs.get<bool>("qrHSource");
+        im.moveMesh = coeffs.getOrDefault<bool>("moveMesh", false);
+        im.useOde = coeffs.getOrDefault<bool>("useChemistrySolvers", true);
+        // Read by v1912's reactingOneDim but without effect: filmCoupled,
+        // gasHSource (its source is commented out) and radFluxName (only
+        // with qrHSource, which reads qr).
+        for (const char* k : {"filmCoupled", "gasHSource", "radFluxName"})
+            if (const io::Entry* e = coeffs.findEntry(k)) e->markUsed();
+        im.maxDi = primary.control().dict.get<double>("maxDi");
+    }
 
     // Region mesh (moved points of the start time if written).
     im.rc = std::make_unique<io::Case>(primary.dir(), im.region);
@@ -1471,102 +1599,118 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
     {
         const io::Dictionary& tt = tp.subDict("thermoType");
         const std::vector<std::pair<std::string, std::string>> need = {
-            {"type", "heSolidThermo"}, {"mixture", "reactingMixture"}, {"transport", "constIso"},
+            {"type", "heSolidThermo"},
+            {"mixture", im.thermoModel ? "pureMixture" : "reactingMixture"},
+            {"transport", "constIso"},
             {"thermo", "hConst"},      {"equationOfState", "rhoConst"}, {"energy", "sensibleEnthalpy"}};
         for (const auto& [k, v] : need)
             if (tt.get<std::string>(k) != v)
                 io::refuse("thermophysicalProperties", "region " + im.region + ": thermoType " + k + " " +
                                                            tt.get<std::string>(k) + " (" + v + " is supported)");
     }
-    const auto chemPath = [&](const std::string& key) {
-        std::string f = tp.get<std::string>(key);
-        for (const auto& [tag, dir] : {std::pair<std::string, std::string>{"<constant>", primary.dir() + "/constant"},
-                                       std::pair<std::string, std::string>{"<case>", primary.dir()},
-                                       std::pair<std::string, std::string>{"${FOAM_CASE}", primary.dir()},
-                                       std::pair<std::string, std::string>{"$FOAM_CASE", primary.dir()}})
-            if (f.compare(0, tag.size(), tag) == 0) f = dir + f.substr(tag.size());
-        return f;
-    };
-    const std::string reader = tp.getOrDefault<std::string>("chemistryReader", "foamChemistryReader");
-    if (reader != "foamChemistryReader")
-        io::refuse("thermophysicalProperties", "region " + im.region + ": chemistryReader " + reader +
-                                                   " (foamChemistryReader is supported)");
-    const io::Dictionary chem = io::readDictionary(chemPath("foamChemistryFile"), primary.parseOptions());
-    const io::Dictionary sthermo = io::readDictionary(chemPath("foamChemistryThermoFile"), primary.parseOptions());
-    markAll(chem);
-    markAll(sthermo);
-    const std::vector<std::string> species = chem.get<std::vector<std::string>>("species");
-    if (chem.found("gaseousSpecies")) im.gases = chem.get<std::vector<std::string>>("gaseousSpecies");
-    if (species.empty()) throw std::runtime_error("region " + im.region + ": the solid mixture has no species");
-    for (const std::string& n : species) {
-        const io::Dictionary& d = sthermo.subDict(n);
+    std::vector<std::string> species;
+    if (im.thermoModel) {
+        // heSolidThermo pureMixture: the "mixture" dictionary.
+        const io::Dictionary& d = tp.subDict("mixture");
         Solid s;
-        s.name = n;
+        s.name = "mixture";
         s.W = d.subDict("specie").get<double>("molWeight");
         s.kappa = d.subDict("transport").get<double>("kappa");
         s.Cp = d.subDict("thermodynamics").get<double>("Cp");
         s.Hf = d.subDict("thermodynamics").get<double>("Hf");
         s.rho = d.subDict("equationOfState").get<double>("rho");
         im.solids.push_back(s);
-    }
-    if (const io::Dictionary* rd = chem.findDict("reactions")) {
-        for (const std::string& key : rd->keys()) {
-            const io::Dictionary* r = rd->findDict(key);
-            if (!r) continue;
-            const std::string type = r->get<std::string>("type");
-            if (type != "irreversibleArrheniusSolidReaction")
-                io::refuse("reactions", "region " + im.region + ": reaction " + key + " of type " + type +
-                                            " (irreversibleArrheniusSolidReaction is supported)");
-            SolidReaction R;
-            R.text = r->get<std::string>("reaction");
-            const std::size_t eq = R.text.find('=');
-            if (eq == std::string::npos) throw std::runtime_error("reaction " + key + ": no '=' in " + R.text);
-            const std::string w = "region " + im.region + " reaction " + key;
-            R.lhs = parseSide(R.text.substr(0, eq), species, im.gases, w);
-            R.rhs = parseSide(R.text.substr(eq + 1), species, im.gases, w);
-            for (const SpecieCoeff& c : R.lhs)
-                if (c.gas) io::refuse("reactions", w + ": a gas on the left-hand side of a solid reaction");
-            R.A = r->get<double>("A");
-            R.Ta = r->get<double>("Ta");
-            R.Tcrit = r->get<double>("Tcrit");
-            im.reactions.push_back(R);
+    } else {
+        const auto chemPath = [&](const std::string& key) {
+            std::string f = tp.get<std::string>(key);
+            for (const auto& [tag, dir] : {std::pair<std::string, std::string>{"<constant>", primary.dir() + "/constant"},
+                                           std::pair<std::string, std::string>{"<case>", primary.dir()},
+                                           std::pair<std::string, std::string>{"${FOAM_CASE}", primary.dir()},
+                                           std::pair<std::string, std::string>{"$FOAM_CASE", primary.dir()}})
+                if (f.compare(0, tag.size(), tag) == 0) f = dir + f.substr(tag.size());
+            return f;
+        };
+        const std::string reader = tp.getOrDefault<std::string>("chemistryReader", "foamChemistryReader");
+        if (reader != "foamChemistryReader")
+            io::refuse("thermophysicalProperties", "region " + im.region + ": chemistryReader " + reader +
+                                                       " (foamChemistryReader is supported)");
+        const io::Dictionary chem = io::readDictionary(chemPath("foamChemistryFile"), primary.parseOptions());
+        const io::Dictionary sthermo = io::readDictionary(chemPath("foamChemistryThermoFile"), primary.parseOptions());
+        markAll(chem);
+        markAll(sthermo);
+        species = chem.get<std::vector<std::string>>("species");
+        if (chem.found("gaseousSpecies")) im.gases = chem.get<std::vector<std::string>>("gaseousSpecies");
+        if (species.empty()) throw std::runtime_error("region " + im.region + ": the solid mixture has no species");
+        for (const std::string& n : species) {
+            const io::Dictionary& d = sthermo.subDict(n);
+            Solid s;
+            s.name = n;
+            s.W = d.subDict("specie").get<double>("molWeight");
+            s.kappa = d.subDict("transport").get<double>("kappa");
+            s.Cp = d.subDict("thermodynamics").get<double>("Cp");
+            s.Hf = d.subDict("thermodynamics").get<double>("Hf");
+            s.rho = d.subDict("equationOfState").get<double>("rho");
+            im.solids.push_back(s);
         }
-    }
-    log << "pyrolysisChemistryModel: \n    Number of solids = " << im.solids.size()
-        << "\n    Number of gases = " << im.gases.size() << "\n";
-    // chemistryProperties
-    {
-        const io::Dictionary cp =
-            io::readDictionary(im.rc->constantDir() + "/chemistryProperties", primary.parseOptions());
-        markAll(cp);
-        im.chemistry = cp.get<bool>("chemistry");
-        const std::string th = cp.subDict("chemistryType").get<std::string>("chemistryThermo");
-        if (th != "pyrolysis")
-            io::refuse("chemistryProperties", "region " + im.region + ": chemistryThermo " + th +
-                                                  " (pyrolysis is supported)");
-        const std::string solver = cp.subDict("chemistryType").get<std::string>("chemistrySolver");
-        if (im.useOde && solver != "ode")
-            io::refuse("chemistryProperties",
-                       "region " + im.region + ": chemistrySolver " + solver + " (ode is supported)");
-        const io::Dictionary* ocp = cp.findDict("odeCoeffs");
-        const io::Dictionary& oc = ocp ? *ocp : cp;
-        const std::string odeSolver = oc.getOrDefault<std::string>("solver", "");
-        if (im.useOde && odeSolver != "seulex")
-            io::refuse("chemistryProperties",
-                       "region " + im.region + ": odeCoeffs solver " + odeSolver + " (seulex is supported)");
-        im.odeAbsTol = oc.getOrDefault<double>("absTol", 1e-15);
-        im.odeRelTol = oc.getOrDefault<double>("relTol", 1e-4);
-        im.odeMaxSteps = static_cast<int>(oc.getOrDefault<double>("maxSteps", 10000));
-        im.deltaTChemIni = cp.get<double>("initialChemicalTimeStep");
-        if (im.useOde)
-            for (const SolidReaction& R : im.reactions)
-                if (R.lhs.size() != 1)
-                    io::refuse("reactions", "region " + im.region + ": reaction " + R.text +
-                                                " has several left-hand-side species (OpenFOAM's solid chemistry "
-                                                "Jacobian drops them; only single-specie reactions are supported "
-                                                "with useChemistrySolvers true)");
-        im.ode.init(static_cast<int>(im.solids.size() + im.gases.size() + 2), im.odeAbsTol, im.odeRelTol,
-                    im.odeMaxSteps);
+        if (const io::Dictionary* rd = chem.findDict("reactions")) {
+            for (const std::string& key : rd->keys()) {
+                const io::Dictionary* r = rd->findDict(key);
+                if (!r) continue;
+                const std::string type = r->get<std::string>("type");
+                if (type != "irreversibleArrheniusSolidReaction")
+                    io::refuse("reactions", "region " + im.region + ": reaction " + key + " of type " + type +
+                                                " (irreversibleArrheniusSolidReaction is supported)");
+                SolidReaction R;
+                R.text = r->get<std::string>("reaction");
+                const std::size_t eq = R.text.find('=');
+                if (eq == std::string::npos) throw std::runtime_error("reaction " + key + ": no '=' in " + R.text);
+                const std::string w = "region " + im.region + " reaction " + key;
+                R.lhs = parseSide(R.text.substr(0, eq), species, im.gases, w);
+                R.rhs = parseSide(R.text.substr(eq + 1), species, im.gases, w);
+                for (const SpecieCoeff& c : R.lhs)
+                    if (c.gas) io::refuse("reactions", w + ": a gas on the left-hand side of a solid reaction");
+                R.A = r->get<double>("A");
+                R.Ta = r->get<double>("Ta");
+                R.Tcrit = r->get<double>("Tcrit");
+                im.reactions.push_back(R);
+            }
+        }
+        log << "pyrolysisChemistryModel: \n    Number of solids = " << im.solids.size()
+            << "\n    Number of gases = " << im.gases.size() << "\n";
+        // chemistryProperties
+        {
+            const io::Dictionary cp =
+                io::readDictionary(im.rc->constantDir() + "/chemistryProperties", primary.parseOptions());
+            markAll(cp);
+            im.chemistry = cp.get<bool>("chemistry");
+            const std::string th = cp.subDict("chemistryType").get<std::string>("chemistryThermo");
+            if (th != "pyrolysis")
+                io::refuse("chemistryProperties", "region " + im.region + ": chemistryThermo " + th +
+                                                      " (pyrolysis is supported)");
+            const std::string solver = cp.subDict("chemistryType").get<std::string>("chemistrySolver");
+            if (im.useOde && solver != "ode")
+                io::refuse("chemistryProperties",
+                           "region " + im.region + ": chemistrySolver " + solver + " (ode is supported)");
+            const io::Dictionary* ocp = cp.findDict("odeCoeffs");
+            const io::Dictionary& oc = ocp ? *ocp : cp;
+            const std::string odeSolver = oc.getOrDefault<std::string>("solver", "");
+            if (im.useOde && odeSolver != "seulex")
+                io::refuse("chemistryProperties",
+                           "region " + im.region + ": odeCoeffs solver " + odeSolver + " (seulex is supported)");
+            im.odeAbsTol = oc.getOrDefault<double>("absTol", 1e-15);
+            im.odeRelTol = oc.getOrDefault<double>("relTol", 1e-4);
+            im.odeMaxSteps = static_cast<int>(oc.getOrDefault<double>("maxSteps", 10000));
+            im.deltaTChemIni = cp.get<double>("initialChemicalTimeStep");
+            if (im.useOde)
+                for (const SolidReaction& R : im.reactions)
+                    if (R.lhs.size() != 1)
+                        io::refuse("reactions", "region " + im.region + ": reaction " + R.text +
+                                                    " has several left-hand-side species (OpenFOAM's solid chemistry "
+                                                    "Jacobian drops them; only single-specie reactions are supported "
+                                                    "with useChemistrySolvers true)");
+            im.ode.init(static_cast<int>(im.solids.size() + im.gases.size() + 2), im.odeAbsTol, im.odeRelTol,
+                        im.odeMaxSteps);
+        }
     }
     // radiationProperties: opaqueSolid with greyMeanSolidAbsorptionEmission.
     {
@@ -1578,12 +1722,15 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
             io::refuse("radiationProperties", "region " + im.region + ": radiationModel " + rm +
                                                   " (opaqueSolid is supported in pyrolysis regions)");
         const std::string ae = rp.get<std::string>("absorptionEmissionModel");
-        if (ae != "greyMeanSolidAbsorptionEmission")
+        if (im.thermoModel && ae != "none")
+            io::refuse("radiationProperties", "region " + im.region + ": absorptionEmissionModel " + ae +
+                                                  " with pyrolysisModel thermo (none is supported)");
+        if (!im.thermoModel && ae != "greyMeanSolidAbsorptionEmission")
             io::refuse("radiationProperties", "region " + im.region + ": absorptionEmissionModel " + ae +
                                                   " (greyMeanSolidAbsorptionEmission is supported)");
         const io::Dictionary* cd = rp.findDict(ae + "Coeffs");
         const io::Dictionary& c = cd ? *cd : rp;
-        for (const std::string& key : c.keys()) {
+        for (const std::string& key : im.thermoModel ? std::vector<std::string>{} : c.keys()) {
             const io::Dictionary* d = c.findDict(key);
             if (!d) continue;
             const auto it = std::find(species.begin(), species.end(), key);
@@ -1604,7 +1751,7 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
     im.hRelax = fv::relaxFactor(sol, "equations", "h");
     im.hSolver = linalg::makeSolver(fv::solverControls(io::solverDict(sol, "h")));
     if (im.solids.size() > 1) im.YSolver = linalg::makeSolver(fv::solverControls(io::solverDict(sol, "Yi")));
-    if (!im.moveMesh) im.rhoSolver = linalg::makeSolver(fv::solverControls(io::solverDict(sol, "rho")));
+    if (!im.moveMesh && !im.thermoModel) im.rhoSolver = linalg::makeSolver(fv::solverControls(io::solverDict(sol, "rho")));
     {
         const fv::FvSchemes schemes(im.rc->fvSchemes());
         if (schemes.ddt("ddt(rho,h)").kind != fv::DdtScheme::Kind::Euler)
@@ -1637,7 +1784,9 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
     im.Tdata = im.rc->readField("T", startTime);
     im.TKind.assign(static_cast<std::size_t>(np), Impl::tOther);
     im.qrNbr.assign(static_cast<std::size_t>(np), 0);
+    im.filmBC.assign(static_cast<std::size_t>(np), Impl::FilmBC{});
     im.qrIncident.resize(static_cast<std::size_t>(np));
+    im.extWall.resize(static_cast<std::size_t>(np));
     std::vector<char> TfileGradient(static_cast<std::size_t>(np), 0);
     for (label i = 0; i < np; ++i) {
         const io::PatchFieldData& pd = im.Tdata.patches[static_cast<std::size_t>(i)];
@@ -1669,6 +1818,60 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
             if (d.found("thicknessLayers") || d.found("kappaLayers"))
                 io::refuse("T", where + "thicknessLayers/kappaLayers are not supported in the pyrolysis region");
             markAll(d);
+        } else if (pd.type == "filmPyrolysisRadiativeCoupledMixed") {
+            im.TKind[ik] = Impl::tCoupled;
+            const std::string where = "region " + im.region + ": patch " + pd.name + ": " + pd.type + ": ";
+            const io::Dictionary& d = pd.dict;
+            if (d.get<std::string>("Tnbr") != "T")
+                io::refuse("T", where + "Tnbr " + d.get<std::string>("Tnbr") + " (T is supported)");
+            if (d.getOrDefault<std::string>("kappaMethod", "fluidThermo") != "solidThermo")
+                io::refuse("T", where + "kappaMethod " + d.getOrDefault<std::string>("kappaMethod", "fluidThermo") +
+                                    " (solidThermo is supported in the pyrolysis region)");
+            if (d.getOrDefault<std::string>("pyrolysisRegion", "pyrolysisProperties") != im.region)
+                io::refuse("T", where + "pyrolysisRegion " +
+                                    d.getOrDefault<std::string>("pyrolysisRegion", "pyrolysisProperties") +
+                                    " is not this region");
+            // qr: the gas's radiative flux on the dry part (none: zero);
+            // qrNbr is not read by this condition.
+            const std::string q = d.get<std::string>("qr");
+            if (q != "none" && q != "qr") io::refuse("T", where + "qr " + q + " (qr or none is supported)");
+            im.qrNbr[ik] = q != "none";
+            Impl::FilmBC& fb = im.filmBC[ik];
+            fb.on = true;
+            fb.dry = d.get<double>("filmDeltaDry");
+            fb.wet = d.get<double>("filmDeltaWet");
+            fb.scaling = d.getOrDefault<double>("convectiveScaling", 1.0);
+            const std::size_t n = static_cast<std::size_t>(ctx.patches()[ik].size);
+            fb.refGrad = d.found("refValue") ? io::readPatchEntry(d, "refGradient", 1, n) : std::vector<double>(n, 0.0);
+            const std::string fr = d.getOrDefault<std::string>("filmRegion", "surfaceFilmProperties");
+            if (!im.filmRegion.empty() && im.filmRegion != fr)
+                io::refuse("T", where + "filmRegion " + fr + " (one film region is supported)");
+            im.filmRegion = fr;
+            markAll(d);
+        } else if (pd.type == fv::externalWallTemperatureType()) {
+            const std::string where = "region " + im.region + ": patch " + pd.name + ": " + pd.type + ": ";
+            const io::Dictionary& d = pd.dict;
+            const std::string km = d.getOrDefault<std::string>("kappaMethod", "fluidThermo");
+            if (km != "solidThermo") io::refuse("T", where + "kappaMethod " + km + " (solidThermo is supported)");
+            const std::string mode = d.get<std::string>("mode");
+            if (mode != "coefficient") io::refuse("T", where + "mode " + mode + " (coefficient is supported)");
+            if (d.getOrDefault<std::string>("qr", "none") != "none")
+                io::refuse("T", where + "qr " + d.get<std::string>("qr") + " (none is supported)");
+            im.TKind[ik] = Impl::tExternal;
+            Impl::ExternalWall& w = im.extWall[ik];
+            w.h = io::readPatchEntry(d, "h", 1, static_cast<std::size_t>(ctx.patches()[ik].size));
+            w.Ta = fv::Function1<scalar>::New("Ta", d);
+            if (d.found("thicknessLayers")) {
+                const std::vector<double> t = d.get<std::vector<double>>("thicknessLayers");
+                const std::vector<double> k = d.get<std::vector<double>>("kappaLayers");
+                if (t.size() != k.size())
+                    throw std::runtime_error(where + "thicknessLayers and kappaLayers differ in length");
+                for (std::size_t j = 0; j < t.size(); ++j)
+                    if (k[j] > 0) w.solidRes += t[j] / k[j];
+            }
+            w.emissivity = d.getOrDefault<double>("emissivity", 0.0);
+            w.relaxation = d.getOrDefault<double>("relaxation", 1.0);
+            markAll(d);
         } else if (pd.type == "fixedIncidentRadiation") {
             im.TKind[ik] = Impl::tIncident;
             markAll(pd.dict);  // kappa, alpha, alphaAni: unused with kappaMethod solidThermo
@@ -1680,55 +1883,63 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
             TfileGradient[ik] = pd.dict.found("gradient") && pd.dict.found("value");
         } else {
             io::refuse("T", "region " + im.region + ": patch " + pd.name + " of type " + pd.type +
-                                " (fixedValue, zeroGradient, fixedIncidentRadiation and the coupled temperature "
-                                "conditions are supported)");
+                                " (fixedValue, zeroGradient, fixedIncidentRadiation, externalWallHeatFluxTemperature "
+                                "and the coupled temperature conditions are supported)");
         }
     }
     im.T = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, im.Tdata));
     im.pdata = im.rc->readField("p", startTime);
     im.p = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, im.pdata));
-    im.qrData = im.rc->readField("qr", startTime);
-    im.qrKind.assign(static_cast<std::size_t>(np), 0);
-    for (label i = 0; i < np; ++i) {
-        const io::PatchFieldData& pd = im.qrData.patches[static_cast<std::size_t>(i)];
-        if (pd.type == "empty" || pd.type == "zeroGradient") continue;
-        if (pd.type == "fixedValue" || pd.type == "calculated") {
+    if (im.thermoModel) {
+        // thermo has no qr (qrHSource is reactingOneDim's).
+        im.qrKind.assign(static_cast<std::size_t>(np), 0);
+        im.qr = std::make_unique<fv::volScalarField>(ctx, "qr", scalar(0), "calculated");
+    } else {
+        im.qrData = im.rc->readField("qr", startTime);
+        im.qrKind.assign(static_cast<std::size_t>(np), 0);
+        for (label i = 0; i < np; ++i) {
+            const io::PatchFieldData& pd = im.qrData.patches[static_cast<std::size_t>(i)];
+            if (pd.type == "empty" || pd.type == "zeroGradient") continue;
+            if (pd.type == "fixedValue" || pd.type == "calculated") {
+                im.qrKind[static_cast<std::size_t>(i)] = 1;
+                continue;
+            }
+            if (im.qrHSource || pd.type != "mappedField")
+                io::refuse("qr", "region " + im.region + ": patch " + pd.name + " of type " + pd.type +
+                                     " (the qr coupled from the gas is not supported yet)");
+            // mappedField of the gas qr: only evaluated by updateqr (qrHSource),
+            // so it keeps its file value.
+            markAll(pd.dict);
             im.qrKind[static_cast<std::size_t>(i)] = 1;
-            continue;
         }
-        if (im.qrHSource || pd.type != "mappedField")
-            io::refuse("qr", "region " + im.region + ": patch " + pd.name + " of type " + pd.type +
-                                 " (the qr coupled from the gas is not supported yet)");
-        // mappedField of the gas qr: only evaluated by updateqr (qrHSource),
-        // so it keeps its file value.
-        markAll(pd.dict);
-        im.qrKind[static_cast<std::size_t>(i)] = 1;
-    }
-    {
-        io::FieldData d = im.qrData;
-        for (io::PatchFieldData& pd : d.patches)
-            if (pd.type == "mappedField") pd.type = "calculated";
-        im.qr = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, d));
-    }
-    for (const Solid& s : im.solids) {
-        io::FieldData d;
-        if (im.rc->hasField(s.name, startTime)) {
-            d = im.rc->readField(s.name, startTime);
-        } else {
-            if (!im.rc->hasField("Ydefault", startTime))
-                throw std::runtime_error("region " + im.region + ": specie " + s.name + ": no field file " +
-                                         startTime + "/" + s.name + " and no Ydefault");
-            d = im.rc->readField("Ydefault", startTime);
-            d.name = s.name;
+        {
+            io::FieldData d = im.qrData;
+            for (io::PatchFieldData& pd : d.patches)
+                if (pd.type == "mappedField") pd.type = "calculated";
+            im.qr = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, d));
         }
-        im.Y.push_back(std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, d)));
-        im.Ydata.push_back(std::move(d));
     }
     std::vector<char> Y0FromFile;
-    for (const Solid& s : im.solids) {
-        const bool f = im.rc->hasField(s.name + "0", startTime);
-        Y0FromFile.push_back(f);
-        im.Y0data.push_back(im.rc->readField(f ? s.name + "0" : "Y0Default", startTime));
+    if (!im.thermoModel) {
+        for (const Solid& s : im.solids) {
+            io::FieldData d;
+            if (im.rc->hasField(s.name, startTime)) {
+                d = im.rc->readField(s.name, startTime);
+            } else {
+                if (!im.rc->hasField("Ydefault", startTime))
+                    throw std::runtime_error("region " + im.region + ": specie " + s.name + ": no field file " +
+                                             startTime + "/" + s.name + " and no Ydefault");
+                d = im.rc->readField("Ydefault", startTime);
+                d.name = s.name;
+            }
+            im.Y.push_back(std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, d)));
+            im.Ydata.push_back(std::move(d));
+        }
+        for (const Solid& s : im.solids) {
+            const bool f = im.rc->hasField(s.name + "0", startTime);
+            Y0FromFile.push_back(f);
+            im.Y0data.push_back(im.rc->readField(f ? s.name + "0" : "Y0Default", startTime));
+        }
     }
     // The energy h: fixedEnergy where T is fixed, gradientEnergy elsewhere.
     {
@@ -1740,7 +1951,7 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
             } else if (im.TKind[ik] == Impl::tFixed) {
                 specs[ik].type = "fixedValue";
                 specs[ik].value = {scalar(0)};
-            } else if (im.TKind[ik] == Impl::tCoupled) {
+            } else if (im.TKind[ik] == Impl::tCoupled || im.TKind[ik] == Impl::tExternal) {
                 // mixedEnergy: refValue 0, valueFraction 0, refGrad the
                 // initial snGrad (heBoundaryCorrection).
                 specs[ik].type = "mixed";
@@ -1779,6 +1990,11 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
     im.YC.resize(im.solids.size());
     im.YB.resize(im.solids.size());
     for (std::size_t i = 0; i < im.solids.size(); ++i) {
+        if (im.thermoModel) {  // the pure solid
+            im.YC[i].assign(n, 1.0);
+            im.YB[i].assign(nbf, 1.0);
+            continue;
+        }
         im.YC[i] = toDouble(im.Y[i]->internalToHost());
         im.YB[i] = toDouble(im.Y[i]->boundaryToHost());
     }
@@ -1815,7 +2031,7 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
     im.rhoC = im.rhoTC;
     im.rhoB = im.rhoTB;
     im.Ys0.resize(im.solids.size());
-    for (std::size_t i = 0; i < im.solids.size(); ++i) {
+    for (std::size_t i = 0; i < Y0FromFile.size(); ++i) {
         if (Y0FromFile[i]) {
             im.Ys0[i] = im.Y0data[i].internalValues(n);
         } else {
@@ -1837,7 +2053,7 @@ double Pyrolysis::maxDiff() const { return impl_->maxDi; }
 
 double Pyrolysis::solidRegionDiffNo(double deltaT) const {
     const Impl& im = *impl_;
-    if (im.ni() == 0) return -1e300;
+    if (im.ni() == 0 || im.thermoModel) return -1e300;
     double di = -1e300;
     for (label f = 0; f < im.ni(); ++f) {
         const std::size_t fk = static_cast<std::size_t>(f);
@@ -1855,9 +2071,19 @@ double Pyrolysis::solidRegionDiffNo(double deltaT) const {
     return di * deltaT;
 }
 
+void Pyrolysis::setTime(double time) { impl_->timeValue = time; }
+
 void Pyrolysis::evolve(double deltaT) {
     Impl& im = *impl_;
     std::ostream& log = im.out();
+    if (im.thermoModel) {
+        // thermo::evolveRegion: the energy alone, then the thermo.
+        log << "\nEvolving energy in region: " << im.region << "\n";
+        const std::vector<double> rho0 = im.rhoC, h0 = im.hC;
+        for (label k = 0; k <= im.nNonOrthCorr; ++k) im.solveEnergy(deltaT, rho0, h0, im.V);
+        im.calculateThermo();
+        return;
+    }
     log << "\nEvolving pyrolysis in region: " << im.region << "\n";
     // Old-time values of the step.
     const std::vector<double> rho0 = im.rhoC, h0 = im.hC;
@@ -1924,10 +2150,20 @@ void Pyrolysis::coupleGas(const fv::FvContext& gas, GasDataFn data) {
         if (l.gasPatch < 0) throw std::runtime_error(where + "samplePatch " + mp.samplePatch + " not found in the gas");
         const Patch& a = rp[static_cast<std::size_t>(l.patch)];
         const Patch& b = gp[static_cast<std::size_t>(l.gasPatch)];
-        // The patches coincide (extrudeToRegionMesh): offsets, if any, are
-        // round-off, far below the face size.
-        double off = mag(mp.offset);
-        for (const Vec3& o : mp.offsets) off = std::max(off, static_cast<double>(mag(o)));
+        // mappedPatchBase::samplePoints: each side samples the other's
+        // patch face nearest to its own face centre plus its offset (the
+        // panel's thickness on the far side of a baffle panel extruded by
+        // extrudeToRegionMesh, else zero up to round-off).
+        const auto shifted = [&](const PatchMapping& m, std::vector<Vec3> c, const std::string& side) {
+            if (m.offsetMode == "normal" && m.distance != 0)
+                io::refuse("pyrolysis", where + side + " offsetMode normal (uniform or nonuniform offsets are supported)");
+            if (m.offsetMode == "nonuniform" && m.offsets.size() != c.size())
+                throw std::runtime_error(where + side + ": " + std::to_string(m.offsets.size()) + " offsets for " +
+                                         std::to_string(c.size()) + " faces");
+            for (std::size_t k = 0; k < c.size(); ++k)
+                c[k] = c[k] + (m.offsetMode == "nonuniform" ? m.offsets[k] : m.offset);
+            return c;
+        };
         const auto nearest = [](const std::vector<Vec3>& from, const std::vector<Vec3>& to) {
             std::vector<label> m(from.size());
             for (std::size_t i = 0; i < from.size(); ++i) {
@@ -1945,12 +2181,8 @@ void Pyrolysis::coupleGas(const fv::FvContext& gas, GasDataFn data) {
         std::vector<Vec3> ca(static_cast<std::size_t>(a.size)), cb(static_cast<std::size_t>(b.size));
         for (label k = 0; k < a.size; ++k) ca[static_cast<std::size_t>(k)] = im.Cf[static_cast<std::size_t>(a.start + k)];
         for (label k = 0; k < b.size; ++k) cb[static_cast<std::size_t>(k)] = Cg[static_cast<std::size_t>(b.start + k)];
-        double minSize = std::numeric_limits<double>::max();
-        for (label k = 0; k < a.size; ++k) minSize = std::min(minSize, std::sqrt(im.magSf[static_cast<std::size_t>(a.start + k)]));
-        if (off > 1e-6 * minSize)
-            io::refuse("pyrolysis", where + "offsets between the region and the gas are not supported");
-        l.toGas = nearest(ca, cb);
-        l.fromGas = nearest(cb, ca);
+        l.toGas = nearest(shifted(mp, ca, "region side"), cb);
+        l.fromGas = nearest(shifted(b.mapping, cb, "gas side"), ca);
         im.links.push_back(std::move(l));
     }
 }
@@ -1986,6 +2218,19 @@ Pyrolysis::GasPatchData Pyrolysis::regionSide(label gasPatch) const {
     return out;
 }
 
+void Pyrolysis::coupleFilm(FilmDataFn data) { impl_->filmData = std::move(data); }
+std::string Pyrolysis::filmRegionName() const { return impl_->filmRegion; }
+const std::string& Pyrolysis::regionName() const { return impl_->region; }
+
+std::vector<double> Pyrolysis::boundaryTemperature(label gasPatch) const {
+    const Impl& im = *impl_;
+    const Impl::Link& l = im.linkOfGas(gasPatch);
+    const label b0 = im.patch(l.patch).start - im.ni();
+    std::vector<double> out(l.fromGas.size());
+    for (std::size_t j = 0; j < l.fromGas.size(); ++j) out[j] = im.TB[static_cast<std::size_t>(b0 + l.fromGas[j])];
+    return out;
+}
+
 std::vector<double> Pyrolysis::sampledFlux(label gasPatch, const std::string& name) const {
     const Impl::Link& l = impl_->linkOfGas(gasPatch);
     if (name != "phiGas")
@@ -2012,6 +2257,12 @@ void Pyrolysis::write(double time, long long timeIndex, double deltaT) {
     std::vector<io::FieldData> data;
     data.push_back(toFieldData(*im.T, im.Tdata));
     data.push_back(toFieldData(*im.p, im.pdata));
+    if (im.thermoModel) {
+        std::vector<const io::FieldData*> ptrs;
+        for (const auto& d : data) ptrs.push_back(&d);
+        im.rc->writeTime(time, ptrs, timeIndex, deltaT);
+        return;
+    }
     data.push_back(toFieldData(*im.qr, im.qrData));
     for (std::size_t i = 0; i < im.solids.size(); ++i) data.push_back(toFieldData(*im.Y[i], im.Ydata[i]));
     for (std::size_t i = 0; i < im.solids.size(); ++i) {

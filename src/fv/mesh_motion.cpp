@@ -12,6 +12,8 @@
 #include <vector>
 
 #include "vela/fv/function1.hpp"
+#include "vela/fv/table_file.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -85,14 +87,15 @@ public:
         axis_ = d.get<Vec3>("axis");
         if (mag(axis_) < 1e-300) throw std::runtime_error(d.path() + "/axis: zero vector");
         omega_ = Function1<scalar>::New("omega", d);
-        if (!omega_->isConstant()) {
-            io::refuse("dynamicMesh", d.path() + "/omega: rotatingMotion with a time-varying omega (" + omega_->type() +
-                                          ") is not supported yet; give a constant omega");
+        if (!omega_->integrable()) {
+            io::refuse("dynamicMesh", d.path() + "/omega: rotatingMotion needs the integral of omega, which OpenFOAM "
+                                          "v1912 has only for constant, table (linear) and polynomial (not " +
+                                          omega_->type() + ")");
         }
     }
     RigidTransform transformation(double t) const override {
-        // The integral of a constant omega from 0 to t.
-        const scalar angle = (static_cast<scalar>(t) - 0) * omega_->value(0);
+        // The integral of omega from 0 to t.
+        const scalar angle = omega_->integrate(0, t);
         return rotationAbout(origin_, axis_, angle);
     }
 
@@ -181,7 +184,7 @@ class SdaMotion : public SolidBodyMotionFunction {
 public:
     explicit SdaMotion(const io::Dictionary& d)
         : cofg_(d.get<Vec3>("CofG")),
-          lamda_(d.get<scalar>("lamda")),
+          lamda_(d.get<scalar>(d.found("lambda") && !d.found("lamda") ? "lambda" : "lamda")),  // OpenFOAM Foundation: lambda
           rollAmax_(d.get<scalar>("rollAmax")),
           rollAmin_(d.get<scalar>("rollAmin")),
           heaveA_(d.get<scalar>("heaveA")),
@@ -259,6 +262,53 @@ private:
     std::vector<std::unique_ptr<SolidBodyMotionFunction>> parts_;
 };
 
+// septernion(-CofG - T) * quaternion(XYZ, angles) * septernion(CofG), with
+// OpenFOAM's operation order (angles in radians, x then y then z).
+RigidTransform sixDoFTransform(const Vec3& cofg, const Vec3& T, const Vec3& angles) {
+    const auto axisQ = [](const Vec3& a, scalar angle) {
+        const scalar s = std::sin(scalar(0.5) * angle) / mag(a);
+        return Quat{std::cos(scalar(0.5) * angle), Vec3{s * a.x, s * a.y, s * a.z}};
+    };
+    Quat R = axisQ(Vec3{1, 0, 0}, angles.x);
+    R = qmul(R, axisQ(Vec3{0, 1, 0}, angles.y));
+    R = qmul(R, axisQ(Vec3{0, 0, 1}, angles.z));
+    const Quat I;
+    // septernion(-CofG + -T)*R = (R.invTransform(-CofG + -T), I*R); then
+    // *septernion(CofG) = (I.invTransform(t1) + CofG, normalise((I*R)*I)).
+    const Vec3 t1 = invTransform(R, -cofg + -T);
+    const Quat r1 = qmul(I, R);
+    RigidTransform tr;
+    tr.t = invTransform(I, t1) + cofg;
+    tr.R = rotationTensor(normalised(qmul(r1, I)));
+    const Tensor dR = tr.R - Tensor(1, 0, 0, 0, 1, 0, 0, 0, 1);
+    scalar m2 = 0;
+    for (int i = 0; i < 9; ++i) m2 += dR[i] * dR[i];
+    tr.rotate = std::sqrt(m2) > 1e-15;
+    return tr;
+}
+
+// OpenFOAM Foundation sixDoFMotion: translation and rotation (Euler angles
+// in degrees, x then y then z) about CofG, each a Function1 of time (a
+// table interpolates linearly, unlike tabulated6DoFMotion's spline).
+class SixDoFMotion : public SolidBodyMotionFunction {
+public:
+    explicit SixDoFMotion(const io::Dictionary& d)
+        : cofg_(d.get<Vec3>("CofG")),
+          translation_(Function1<Vec3>::New("translation", d)),
+          rotation_(Function1<Vec3>::New("rotation", d)) {}
+    RigidTransform transformation(double time) const override {
+        const scalar t = static_cast<scalar>(time);
+        const scalar d2r = scalar(1) * scalar(M_PI) / scalar(180.0);
+        const Vec3 deg = rotation_->value(t);
+        return sixDoFTransform(cofg_, translation_->value(t), Vec3{deg.x * d2r, deg.y * d2r, deg.z * d2r});
+    }
+
+private:
+    Vec3 cofg_;
+    std::unique_ptr<Function1<Vec3>> translation_;
+    std::unique_ptr<Function1<Vec3>> rotation_;
+};
+
 // tabulated6DoFMotion: translation and rotation (Euler angles in degrees,
 // x then y then z) about CofG from a table of times, interpolated with
 // OpenFOAM's Catmull-Rom spline (interpolateSplineXY). Times outside the
@@ -292,27 +342,7 @@ public:
         std::array<scalar, 6> v = spline(t);
         const scalar d2r = scalar(1) * scalar(M_PI) / scalar(180.0);
         for (int k = 3; k < 6; ++k) v[k] *= d2r;
-        const auto axisQ = [](const Vec3& a, scalar angle) {
-            const scalar s = std::sin(scalar(0.5) * angle) / mag(a);
-            return Quat{std::cos(scalar(0.5) * angle), Vec3{s * a.x, s * a.y, s * a.z}};
-        };
-        Quat R = axisQ(Vec3{1, 0, 0}, v[3]);
-        R = qmul(R, axisQ(Vec3{0, 1, 0}, v[4]));
-        R = qmul(R, axisQ(Vec3{0, 0, 1}, v[5]));
-        const Vec3 T{v[0], v[1], v[2]};
-        const Quat I;
-        // septernion(-CofG + -T)*R = (R.invTransform(-CofG + -T), I*R); then
-        // *septernion(CofG) = (I.invTransform(t1) + CofG, normalise((I*R)*I)).
-        const Vec3 t1 = invTransform(R, -cofg_ + -T);
-        const Quat r1 = qmul(I, R);
-        RigidTransform tr;
-        tr.t = invTransform(I, t1) + cofg_;
-        tr.R = rotationTensor(normalised(qmul(r1, I)));
-        const Tensor dR = tr.R - Tensor(1, 0, 0, 0, 1, 0, 0, 0, 1);
-        scalar m2 = 0;
-        for (int i = 0; i < 9; ++i) m2 += dR[i] * dR[i];
-        tr.rotate = std::sqrt(m2) > 1e-15;
-        return tr;
+        return sixDoFTransform(cofg_, Vec3{v[0], v[1], v[2]}, Vec3{v[3], v[4], v[5]});
     }
 
 private:
@@ -371,8 +401,23 @@ private:
 
 }  // namespace
 
+DrivenLinearMotion::DrivenLinearMotion(const io::Dictionary& d)
+    : velocityName_(d.get<std::string>("CofGvelocity")), normal_(d.found("normal") ? d.get<Vec3>("normal") : Vec3{}) {}
+
+void DrivenLinearMotion::advance(const Vec3& velocity, double deltaT) {
+    const Vec3 v = velocity - normal_ * dot(velocity, normal_);
+    displacement_ = displacement_ + v * static_cast<scalar>(deltaT);
+}
+
+RigidTransform DrivenLinearMotion::transformation(double) const {
+    RigidTransform r;
+    r.t = -displacement_;
+    return r;
+}
+
 std::unique_ptr<SolidBodyMotionFunction> SolidBodyMotionFunction::New(const std::string& type,
-                                                                      const io::Dictionary& dict) {
+                                                                      const io::Dictionary& dict,
+                                                                      const std::string& /*caseDir*/) {
     const io::Dictionary& c = coeffs(dict, type);
     if (type == "rotatingMotion") return std::make_unique<RotatingMotion>(c);
     if (type == "linearMotion") return std::make_unique<LinearMotion>(c);
@@ -381,10 +426,18 @@ std::unique_ptr<SolidBodyMotionFunction> SolidBodyMotionFunction::New(const std:
     if (type == "SDA") return std::make_unique<SdaMotion>(c);
     if (type == "multiMotion") return std::make_unique<MultiMotion>(c);
     if (type == "tabulated6DoFMotion") return std::make_unique<Tabulated6DoFMotion>(c);
+    if (type == "sixDoFMotion") return std::make_unique<SixDoFMotion>(c);
+    if (type == "drivenLinearMotion") return std::make_unique<DrivenLinearMotion>(dict);
     io::refuse("dynamicMesh", dict.path() + "/solidBodyMotionFunction: " + type +
                                   " is not supported yet (rotatingMotion, linearMotion, oscillatingLinearMotion, "
-                                  "oscillatingRotatingMotion, SDA, multiMotion and tabulated6DoFMotion are)");
+                                  "oscillatingRotatingMotion, SDA, tabulated6DoFMotion, sixDoFMotion, multiMotion and, in a list of motion solvers, "
+                                  "drivenLinearMotion are)");
     return nullptr;
+}
+
+bool& MeshMotion::motionSolverOnly() {
+    static bool only = false;
+    return only;
 }
 
 std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const PolyMesh& mesh,
@@ -396,13 +449,25 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
     po.caseDir = caseDir;
     auto m = std::unique_ptr<MeshMotion>(new MeshMotion);
     // Watched for unread keywords: kept by the motion, which lives as long as the run.
-    m->dict_ = std::make_unique<io::Dictionary>(io::readDictionary(file.string(), po));
+    m->dict_ = std::make_unique<io::Dictionary>(io::readDynamicMeshDict(file.string(), po));
     const io::Dictionary& dict = *m->dict_;
+    if (motionSolverOnly()) {
+        // moveMesh: the motionSolver alone (dynamicFvMesh is not read).
+        io::notices().watch(dict, "constant/dynamicMeshDict");
+        dict.findEntry("dynamicFvMesh");
+        dict.findEntry("dynamicFvMeshLibs");
+        if (!dict.found("motionSolver") && !dict.found("solver"))
+            throw std::runtime_error(file.string() + ": keyword motionSolver is undefined");
+        m->caseDir_ = caseDir;
+        m->parse(dict, mesh, extras);
+        return m;
+    }
     // Adaptive refinement: no motion (the solver reads the dictionary).
     if (const io::Entry* e = dict.findEntry("dynamicFvMesh");
         e && e->isStream() && e->stream().size() == 1 && e->stream()[0].isWord("dynamicRefineFvMesh"))
         return nullptr;
     io::notices().watch(dict, "constant/dynamicMeshDict");
+    dict.findEntry("dynamicFvMeshLibs");  // libraries: nothing to load
     const std::string type = dict.getOrDefault<std::string>("dynamicFvMesh", "staticFvMesh");
     if (type == "staticFvMesh") return nullptr;
     if (type == "dynamicMultiMotionSolverFvMesh") {
@@ -447,17 +512,65 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
         m->description_ += ")";
         return m;
     }
+    m->caseDir_ = caseDir;
     if (type == "dynamicOversetFvMesh") {
         m->overset_ = true;
+        // A list of motion solvers (dynamicMotionSolverListFvMesh).
+        const io::Dictionary* sl = dict.findDict("solvers");
+        if (sl && !dict.found("motionSolver") && !dict.found("solver")) {
+            dict.findDict(type + "Coeffs");
+            for (const io::Entry* e : sl->entries()) {
+                if (!e->isDict()) continue;
+                const io::Dictionary& sub = *sl->findDict(e->keyword());
+                auto part = std::unique_ptr<MeshMotion>(new MeshMotion);
+                part->caseDir_ = caseDir;
+                part->parse(sub, mesh, extras);
+                if (part->solidBody()) {
+                    part->zonePoints_ = part->moving_;
+                    if (!part->extraMoving_.empty())
+                        io::refuse("dynamicMesh", sub.path() + ": multiSolidBodyMotionSolver in a list");
+                } else if (part->bodyMotion()) {
+                    for (const auto& q : m->parts_)
+                        if (q->bodyMotion())
+                            io::refuse("dynamicMesh", sub.path() + ": more than one moving body in a list of "
+                                                                   "motion solvers is not supported yet");
+                    if (part->solver_ != "sixDoFRigidBodyMotion")
+                        io::refuse("dynamicMesh", sub.path() + ": " + part->solver_ + " in a list of motion solvers");
+                    part->zonePoints_ = part->selectedPoints(*part->coeffs_, mesh, extras);
+                } else {
+                    io::refuse("dynamicMesh", sub.path() + ": motionSolver " + part->solver_ +
+                                                  " in a list of motion solvers is not supported yet (solidBody "
+                                                  "and sixDoFRigidBodyMotion are)");
+                }
+                part->description_ = e->keyword() + ": " + part->description_ + " (" +
+                                     std::to_string(part->zonePoints_.size()) + " points)";
+                m->parts_.push_back(std::move(part));
+            }
+            if (m->parts_.empty()) throw std::runtime_error(sl->path() + ": no motion solvers");
+            m->list_ = true;
+            m->solver_ = "list";
+            m->description_ = "motion solvers (";
+            for (std::size_t k = 0; k < m->parts_.size(); ++k)
+                m->description_ += (k ? "; " : "") + m->parts_[k]->description_;
+            m->description_ += ")";
+            return m;
+        }
         // dynamicFvMesh keeps the (optional) coefficient dictionary;
         // dynamicOversetFvMesh reads nothing from it, so an empty one is
         // used (entries in it stay unread and are reported).
         dict.findDict(type + "Coeffs");
+    } else if (type == "interfaceTrackingFvMesh") {
+        m->interfaceTracking_ = true;
+    } else if (type == "dynamicMotionSolverTopoFvMesh") {
+        // The motion as dynamicMotionSolverFvMesh's; the mesh modifiers are
+        // read by the solver.
+        m->topoChanger_ = true;
     } else if (type != "dynamicMotionSolverFvMesh") {
         io::refuse("dynamicMesh", "constant/dynamicMeshDict: dynamicFvMesh " + type +
                                       " is not supported yet (staticFvMesh, dynamicMotionSolverFvMesh, "
-                                      "dynamicMultiMotionSolverFvMesh and, with the overset solvers, "
-                                      "dynamicOversetFvMesh are)");
+                                      "dynamicMotionSolverTopoFvMesh, dynamicMultiMotionSolverFvMesh, "
+                                      "interfaceTrackingFvMesh and, with the overset solvers, dynamicOversetFvMesh "
+                                      "are)");
     }
     m->parse(dict, mesh, extras);
     return m;
@@ -482,7 +595,8 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         description_ = solver;
         return;
     }
-    if (solver == "displacementLaplacian" || solver == "velocityLaplacian" || solver == "displacementSBRStress") {
+    if (solver == "displacementLaplacian" || solver == "velocityLaplacian" || solver == "displacementSBRStress" ||
+        solver == "displacementLayeredMotion") {
         const io::Dictionary* sub = dict.findDict(solver + "Coeffs");
         const io::Dictionary& lc = sub ? *sub : dict;
         coeffs_ = &lc;
@@ -523,7 +637,7 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
                 if (pointIn[p]) pts.push_back(p);
             }
             const std::string fn = zd->get<std::string>("solidBodyMotionFunction");
-            auto fun = SolidBodyMotionFunction::New(fn, *zd);
+            auto fun = SolidBodyMotionFunction::New(fn, *zd, caseDir_);
             desc += (first ? "" : ", ") + fn + " of " + std::to_string(pts.size()) + " points (cellZone " + zone + ")";
             if (first) {
                 moving_ = std::move(pts);
@@ -552,6 +666,7 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
                                       " is not supported yet (solidBody, solidBodyDisplacementLaplacian, "
                                       "multiSolidBodyMotionSolver, velocityComponentLaplacian, velocityLaplacian, "
                                       "displacementComponentLaplacian, displacementLaplacian, displacementSBRStress, "
+                                      "displacementLayeredMotion, "
                                       "sixDoFRigidBodyMotion and "
                                       "rigidBodyMotion are)");
     }
@@ -563,18 +678,20 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
     std::vector<char> cellIn(static_cast<std::size_t>(mesh.nCells), 0);
     std::string zone;
     if (c.readIfPresent("cellZone", zone)) {
-        if (zone == "none") {
+        const io::Zone* z = nullptr;
+        for (const io::Zone& cz : extras.cellZones) {
+            if (cz.name == zone) z = &cz;
+        }
+        // OpenFOAM Foundation: `all` is every cell unless the mesh has a zone of that name.
+        if (zone == "none" || (!z && zone == "all" && io::foundationDialect())) {
             std::fill(cellIn.begin(), cellIn.end(), 1);
         } else {
-            const io::Zone* z = nullptr;
-            for (const io::Zone& cz : extras.cellZones) {
-                if (cz.name == zone) z = &cz;
-            }
             if (!z) throw std::runtime_error(c.path() + "/cellZone: no cellZone " + zone + " in the mesh");
             for (label ci : z->labels) cellIn[static_cast<std::size_t>(ci)] = 1;
         }
     } else if (c.found("cellSet")) {
-        io::refuse("dynamicMesh", c.path() + "/cellSet: select the moving cells with a cellZone");
+        if (caseDir_.empty()) io::refuse("dynamicMesh", c.path() + "/cellSet: select the moving cells with a cellZone");
+        for (label ci : readCellSet(c.get<std::string>("cellSet"), c.path())) cellIn[static_cast<std::size_t>(ci)] = 1;
     } else {
         // Neither: the whole mesh (as cellZone none).
         std::fill(cellIn.begin(), cellIn.end(), 1);
@@ -590,7 +707,7 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         if (pointIn[p]) moving_.push_back(p);
     }
     const std::string fn = c.get<std::string>("solidBodyMotionFunction");
-    function_ = SolidBodyMotionFunction::New(fn, c);
+    function_ = SolidBodyMotionFunction::New(fn, c, caseDir_);
     description_ = "solidBody " + fn + " of " + std::to_string(moving_.size()) + " points" +
                    (zone.empty() || zone == "none" ? std::string() : " (cellZone " + zone + ")");
     if (solver != "solidBody") {
@@ -598,6 +715,42 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         coeffs_ = &c;
     }
     return;
+}
+
+std::vector<label> MeshMotion::readCellSet(const std::string& name, const std::string& where) const {
+    namespace fs = std::filesystem;
+    const fs::path f = fs::path(caseDir_) / "constant" / "polyMesh" / "sets" / name;
+    if (!fs::exists(f)) throw std::runtime_error(where + "/cellSet: cannot find " + f.string());
+    return io::readSetLabels(f.string());
+}
+
+// The points of the cells a body motion in a list selects (cellSet or
+// cellZone; every point without either).
+std::vector<label> MeshMotion::selectedPoints(const io::Dictionary& c, const PolyMesh& mesh,
+                                              const io::MeshExtras& extras) const {
+    std::vector<char> cellIn(static_cast<std::size_t>(mesh.nCells), 0);
+    std::string zone;
+    if (c.readIfPresent("cellZone", zone) && zone != "none") {
+        const io::Zone* z = nullptr;
+        for (const io::Zone& cz : extras.cellZones)
+            if (cz.name == zone) z = &cz;
+        if (!z) throw std::runtime_error(c.path() + "/cellZone: no cellZone " + zone + " in the mesh");
+        for (label ci : z->labels) cellIn[static_cast<std::size_t>(ci)] = 1;
+    } else if (c.found("cellSet")) {
+        for (label ci : readCellSet(c.get<std::string>("cellSet"), c.path())) cellIn[static_cast<std::size_t>(ci)] = 1;
+    } else {
+        std::fill(cellIn.begin(), cellIn.end(), 1);
+    }
+    std::vector<char> in(static_cast<std::size_t>(mesh.nPoints()), 0);
+    for (label f = 0; f < mesh.nFaces(); ++f) {
+        if (!cellIn[mesh.owner[f]] && !(f < mesh.nInternalFaces() && cellIn[mesh.neighbour[f]])) continue;
+        const label* v = mesh.face(f);
+        for (label k = 0; k < mesh.faceSize(f); ++k) in[static_cast<std::size_t>(v[k])] = 1;
+    }
+    std::vector<label> pts;
+    for (label q = 0; q < mesh.nPoints(); ++q)
+        if (in[q]) pts.push_back(q);
+    return pts;
 }
 
 MeshMotion::MeshMotion() = default;

@@ -71,6 +71,9 @@ public:
     std::vector<io::FieldData> writeData() const;
     // Radiative heat flux on the boundary faces (qr), for coupled walls.
     virtual const fv::volScalarField& qr() const = 0;
+    // The incident radiation G of P1 and fvDOM (null for other models), for
+    // function objects that look it up by name.
+    virtual const fv::volScalarField* G() const { return nullptr; }
     // Logs (and records for residualControl) the solves of G or the rays;
     // without one they go to the log stream.
     using SolveLogger = std::function<void(const std::vector<linalg::SolverPerformance>&)>;
@@ -79,6 +82,22 @@ public:
     // greyMeanAbsorptionEmission's EhrrCoeff turns into emission (v1912
     // looks it up by name; without it E is zero).
     void setHeatRelease(const fv::volScalarField* Qdot) { Qdot_ = Qdot; }
+    // P1 with cloudAbsorptionEmission (alone or as binaryAbsorptionEmission's
+    // second model) and cloudScatter: the clouds whose parcels absorb and
+    // emit, and their per-cell absorption aDisp = sum ap [1/m] and emission
+    // EDisp = 4 sum Ep [W/m3] of the current step (set before correct()).
+    // v1912's ThermoCloud::sigmap() is always zero, so cloudScatter adds
+    // nothing.
+    virtual const std::vector<std::string>& cloudNames() const {
+        static const std::vector<std::string> none;
+        return none;
+    }
+    // The incident radiation G (P1; null for the other models).
+    virtual const fv::volScalarField* incidentRadiation() const { return nullptr; }
+    void setDispersed(const Array<scalar>* aDisp, const Array<scalar>* EDisp) {
+        aDisp_ = aDisp;
+        EDisp_ = EDisp;
+    }
     // The emissivity of the walls whose boundaryRadiationProperties take it
     // from the solid region behind them (opaqueDiffusive with
     // solidAbsorption), per face of the patch; host values.
@@ -108,6 +127,7 @@ protected:
     const fv::volScalarField* Qdot_ = nullptr;
     WallEmissivityFn wallEmissivity_;
     FieldLookup fieldLookup_;
+    const Array<scalar>*aDisp_ = nullptr, *EDisp_ = nullptr;
 
     explicit Radiation(long long solverFreq) : solverFreq_(solverFreq) {}
     virtual void calculate(bool finalIter) = 0;

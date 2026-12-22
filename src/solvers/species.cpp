@@ -13,7 +13,9 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/fv/schemes.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/compressible.hpp"
 #include "vela/thermo/chemistry.hpp"
@@ -26,9 +28,15 @@ void CompressibleSolver::setupSpecies(bool rhoThermo, bool fire) {
         throw std::runtime_error("inertSpecie '" + thermo_->settings().inertSpecie + "' not found in the species");
     setupQdot();
     if (fire) return;
-    chem_ = thermo::readChemistrySettings(case_);
+    chem_ = thermo::readChemistrySettings(case_, true, "", true);
     const thermo::ChemistrySettings& chem = chem_;
     if (chem.on) chemistry_ = std::make_unique<thermo::Chemistry>(*ctx_, *thermo_, chem);
+    // v1912 TDAC tabulation: the time step is a composition variable with
+    // adjustTimeStep or local time stepping.
+    if (chemistry_) chemistry_->setVariableTimeStep(case_.control().adjustTimeStep || lts_);
+    if (chemistry_ && chemistry_->tdac())
+        for (label i = 0; i < thermo_->nSpecies(); ++i)
+            if (case_.hasField(thermo_->Y(i).name(), startTimeName_)) chemistry_->setActive(i);
     if (chem.combustionModel == "diffusionMulticomponent") {
         // v1912 sets the rates with the chemistry off too, but its Qdot is
         // then 0.
@@ -64,10 +72,20 @@ void CompressibleSolver::setupSpecies(bool rhoThermo, bool fire) {
             io::refuse("combustionModel",
                        "combustionModel " + chem.combustionModel +
                            " needs a turbulence model with k and epsilon fields yet (kEpsilon family)");
-        if (!chemistry_)
-            io::refuse("combustionModel", "combustionModel " + chem.combustionModel + " with the chemistry off");
+        // With the chemistry off v1912 still computes EDC's kappa (written
+        // with the fields); the reaction rates and Qdot are 0. PaSR and EDC
+        // v2016 also need the chemical time scale.
+        if (!chemistry_ && (chem.combustionModel == "PaSR" || chem.edcVersion == 3))
+            io::refuse("combustionModel", "combustionModel " + chem.combustionModel +
+                                              (chem.combustionModel == "EDC" ? " v2016" : "") +
+                                              " with the chemistry off");
         // OpenFOAM names it by the model's template type name.
         const std::string tn = chem.combustionModel + (rhoThermo ? "<rhoReactionThermo>" : "<psiReactionThermo>");
+        kappa_ = std::make_unique<fv::volScalarField>(*ctx_, tn + ":kappa", scalar(0), "calculated");
+    } else if (!chem.inactiveCombustionModel.empty()) {
+        // Inactive model: v1912 still writes its kappa (zero everywhere).
+        const std::string tn =
+            chem.inactiveCombustionModel + (rhoThermo ? "<rhoReactionThermo>" : "<psiReactionThermo>");
         kappa_ = std::make_unique<fv::volScalarField>(*ctx_, tn + ":kappa", scalar(0), "calculated");
     }
 }
@@ -106,6 +124,15 @@ fv::volScalarField CompressibleSolver::muEff() const {
     parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = tb ? mb[b] + rb[b] * tb[b] : mb[b]; });
     m.updateGhosts();
     return m;
+}
+
+Array<scalar> CompressibleSolver::muEffBoundary() const {
+    const fv::volScalarField m = muEff();
+    Array<scalar> b(m.boundary().size());
+    const scalar* src = m.boundary().data();
+    scalar* dst = b.data();
+    parallel_for(b.size(), VELA_LAMBDA(label i) { dst[i] = src[i]; });
+    return b;
 }
 
 void CompressibleSolver::updateInert(const Array<scalar>& sumYc, const Array<scalar>& sumYb) {
@@ -147,7 +174,28 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
         for (label i = 0; i < n; ++i) fields.push_back(&thermo_->Y(i));
         fields.push_back(&thermo_->he());
         const io::TokenList t = io::schemeFor(schemes_.dict(), "divSchemes", "div(phi,Yi_h)");
-        if (t.size() >= 2 && t[1].isWord("multivariateSelection")) {
+        mvIndependent_.clear();
+        heConvectionScheme_ = nullptr;
+        if (t.size() >= 3 && t[0].isWord("Gauss") && t[1].isWord("multivariateIndependent") && t[2].isPunct('{')) {
+            // OpenFOAM's multivariateIndependent: each field convected with
+            // its own scheme (keys may be regular expressions).
+            std::string body;
+            std::size_t i = 3;
+            for (int depth = 1; i < t.size(); ++i) {
+                if (t[i].isPunct('{')) ++depth;
+                if (t[i].isPunct('}') && --depth == 0) break;
+                body += t[i].toString() + (t[i].isPunct(';') ? "\n" : " ");
+            }
+            const io::Dictionary per = io::parseDictionary(body, "fvSchemes div(phi,Yi_h)");
+            for (const fv::volScalarField* f : fields) {
+                const io::Entry* e = per.findEntry(f->name());
+                if (!e || !e->isStream())
+                    throw std::runtime_error("fvSchemes div(phi,Yi_h): multivariateIndependent has no scheme for " +
+                                             f->name());
+                mvIndependent_.push_back(fv::parseDivScheme("Gauss " + io::toString(e->stream())));
+            }
+            if (heMultivariate) heConvectionScheme_ = &mvIndependent_.back();
+        } else if (t.size() >= 2 && t[1].isWord("multivariateSelection")) {
             // One limited scheme per field (OpenFOAM v2412 fireFoam tutorials).
             std::vector<std::string> names;
             for (const fv::volScalarField* f : fields) names.push_back(f->name());
@@ -162,7 +210,7 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
             }
             mvWeights_ = fv::fvm::multivariateWeights(*phi_, fields, ds.interp, grads);
         }
-        if (heMultivariate) heConvectionWeights_ = &mvWeights_;
+        if (heMultivariate && mvIndependent_.empty()) heConvectionWeights_ = &mvWeights_;
     }
     correctCombustion();
     // reactingFoam: muEff; fireFoam: turbulence->alphaEff().
@@ -177,13 +225,20 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
         parallel_for(nb, VELA_LAMBDA(label b) { sb[b] = 0; });
     }
     for (label i = 0; i < n; ++i) {
-        if (i == inert_) continue;
+        // (v1912: composition.active(i), false for TDAC's inactive species)
+        if (i == inert_ || (chemistry_ && !chemistry_->reducedActive(i))) continue;
         fv::volScalarField& Yi = thermo_->Y(i);
         const std::string yn = Yi.name();
         // ddt(rho, Yi) + div(phi, Yi) - laplacian(muEff, Yi) == R(Yi) + fvOptions(rho, Yi)
         fv::fvScalarMatrix eqn(Yi);
-        addRhoDdt(eqn, Yi);
-        eqn += fv::fvm::div(*phi_, Yi, mvWeights_);
+        if (transient_) addRhoDdt(eqn, Yi);  // steady solvers (simpleReactingParcelFoam) have none
+        if (mvIndependent_.empty()) {
+            eqn += fv::fvm::div(*phi_, Yi, mvWeights_);
+        } else {
+            const fv::DivScheme& ds = mvIndependent_[static_cast<std::size_t>(i)];
+            eqn += fv::fvm::div(*phi_, Yi, ds,
+                                schemes_.grad(ds.interp.gradName.empty() ? "grad(" + yn + ")" : ds.interp.gradName));
+        }
         eqn -= fv::fvm::laplacian(mu, Yi, schemes_.laplacian("laplacian(" + dn + "," + yn + ")"),
                                   schemes_.grad("grad(" + yn + ")"));
         if (chemistry_) addRate(eqn, chemistry_->RR(i), kappa_ ? kappa_->internal().data() : nullptr);  // == R(Yi)
@@ -221,8 +276,9 @@ void CompressibleSolver::correctReaction() {
     const std::string& model = chem_.combustionModel;
     // combustionModel::rho() is the turbulence model's, i.e. the solver's rho.
     const scalar* rhoS = rho_->internal().data();
-    const scalar* eps = kappa_ ? turbulence_->findField("epsilon")->internal().data() : nullptr;
-    scalar* kap = kappa_ ? kappa_->internal().data() : nullptr;
+    const bool kappaModel = kappa_ && (model == "EDC" || model == "PaSR");
+    const scalar* eps = kappaModel ? turbulence_->findField("epsilon")->internal().data() : nullptr;
+    scalar* kap = kappaModel ? kappa_->internal().data() : nullptr;
     if (model == "diffusionMulticomponent") {
         correctDiffusionMulticomponent();
     } else if (model == "EDC") {
@@ -269,9 +325,24 @@ void CompressibleSolver::correctReaction() {
                     kap[i] = v > 0 ? v : scalar(0);
                 }
             });
-        chemistry_->solve(tauStar.data());
+        if (chemistry_) chemistry_->solve(tauStar.data());
     } else {
-        chemistry_->solve(static_cast<scalar>(time_->deltaT()));
+        if (lts_) {
+            // laminar::correct with localEuler: the cell's 1/rDeltaT, capped
+            // by maxIntegrationTime when the model's coeffs give one.
+            Array<scalar> dtc(nc);
+            scalar* o = dtc.data();
+            const scalar* rd = rDeltaT_.data();
+            const scalar mt = static_cast<scalar>(chem_.maxIntegrationTime);
+            parallel_for(
+                nc, VELA_LAMBDA(label i) {
+                    const scalar t = scalar(1) / rd[i];
+                    o[i] = mt >= 0 && mt < t ? mt : t;
+                });
+            chemistry_->solve(dtc.data());
+        } else {
+            chemistry_->solve(static_cast<scalar>(time_->deltaT()));
+        }
         if (model == "PaSR") {
             // PaSR::correct: kappa = tc/(tc + tk), tk = Cmix sqrt(muEff/rho/epsilon).
             const fv::volScalarField me = muEff();
@@ -292,6 +363,11 @@ void CompressibleSolver::correctReaction() {
     }
     // Qdot = reaction->Qdot() (kappa Qdot for PaSR and EDC).
     scalar* q = Qdot_->internal().data();
+    if (!chemistry_) {
+        parallel_for(nc, VELA_LAMBDA(label i) { q[i] = 0; });
+        profileMark("chemistry");
+        return;
+    }
     chemistry_->Qdot(q);
     if (kap) parallel_for(nc, VELA_LAMBDA(label i) { q[i] = kap[i] * q[i]; });
     profileMark("chemistry");

@@ -1,0 +1,217 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Geometric VOF advection with isosurfaces (the isoAdvector method of
+// Roenby, Bredmose and Jasak 2016, as in OpenFOAM v1912's isoAdvection):
+//
+//  * the phase fraction is interpolated to the mesh points (inverse
+//    distance); in each interface cell (surfCellTol < alpha < 1 -
+//    surfCellTol) the isovalue of that point field whose isosurface cuts
+//    the cell into the right fluid volume is found (bracketing over the
+//    cell's point values, a cubic fit through four cuts, Newton, then
+//    secant iterations);
+//  * the isoface (centre, unit normal) moves with the velocity interpolated
+//    to its centre; across each downwind face the fluid volume of the time
+//    step is the time integral of the submerged face area swept by the
+//    moving face-interface line;
+//  * other faces take the upwind volume phi alpha_upwind dt; cells that
+//    over- or undershoot pass the surplus on through their downwind faces
+//    (nAlphaBounds passes), then alpha is optionally snapped and clipped.
+//
+// Everything here is host code on PolyMesh numbering: the interface cells
+// are few and irregular. Floating-point operations follow OpenFOAM's order
+// where it matters for agreement to round-off.
+
+#include <memory>
+#include <vector>
+
+#include "vela/core/config.hpp"
+#include "vela/core/vector.hpp"
+#include "vela/mesh/geometry.hpp"
+#include "vela/mesh/poly_mesh.hpp"
+#include "vela/parallel/processor_patches.hpp"
+
+namespace vela::functionObjects {
+class CellPointInterpolation;
+}
+
+namespace vela::fv {
+
+class IsoAdvection {
+public:
+    struct Controls {
+        label nAlphaBounds = 3;
+        scalar isoFaceTol = scalar(1e-8);
+        scalar surfCellTol = scalar(1e-8);
+        scalar snapTol = 0;
+        bool clip = true;
+        // Interface normals from grad(alpha) (normalised and smoothed
+        // through the points) instead of point-interpolated alpha.
+        bool gradAlphaNormal = false;
+        // OpenFOAM v2412's isoAdvection (geometricVoF library), used by
+        // advectV2412(): surface cells whose cut fails are left out, faces
+        // with a zero flux count as downwind, the stationary-isoface and
+        // arrival-time tolerances of its cutFaceAdvect.
+        bool v2412 = false;
+        // v2412 reconstructionScheme gradAlpha (PLIC): in each surface cell
+        // a plane normal to the least-squares gradient of alpha over the
+        // cells (and boundary faces) sharing a point with it, placed to cut
+        // the cell's fluid volume. Needs v2412.
+        bool plicGradAlpha = false;
+        // v2412 reconstructionScheme plicRDF: PLIC normals iterated from
+        // the gradient of the reconstructed distance function (signed
+        // distances of the cells near the interface to the neighbouring
+        // PLIC planes); the first guess comes from the last step's planes
+        // seen from C - U dt (interpolateNormal) or from grad(alpha). The
+        // planes persist between steps. Needs v2412.
+        bool plicRDF = false;
+        scalar rdfTol = scalar(1e-6);
+        scalar rdfRelTol = scalar(0.1);
+        label rdfIterations = 5;
+        bool rdfInterpolateNormal = true;
+    };
+
+    IsoAdvection(const PolyMesh& mesh, const Controls& controls);
+    ~IsoAdvection();
+
+    // One advection step of length dt. alpha: cell values (updated in
+    // place, before any boundary evaluation); alphaB, UB: boundary-face
+    // values (index f - nInternalFaces; on coupled patches alphaB holds the
+    // neighbour cell values); phi: volumetric flux of every face
+    // (empty faces ignored). dVf receives the fluid volume through each face
+    // (zero on empty faces).
+    struct Stats {
+        label nSurfaceCells = 0;
+        scalar minBefore = 0, maxBefore = 0;  // alpha before / after the
+        scalar minAfter = 0, maxAfter = 0;    // conservative bounding
+    };
+    Stats advect(std::vector<scalar>& alpha, const std::vector<scalar>& alphaB, const std::vector<Vec3>& U,
+                 const std::vector<Vec3>& UB, const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf,
+                 const std::vector<scalar>* Vsc0 = nullptr, const std::vector<scalar>* Vsc = nullptr);
+
+    // OpenFOAM v2412's isoAdvection::advect(Sp, Su) on a static mesh:
+    // alpha holds the phase fraction the fluxes are reconstructed from (in
+    // and out), alphaOld the old-time value of the step (or sub-cycle) of
+    // length dt; per cell, alpha = (alphaOld/dt + Su - div(dVf)/dt)/(1/dt -
+    // Sp), then the v2412 conservative bounding (surface cells and their
+    // face neighbours, overshoots and undershoots in one pass) and the
+    // snapping and clipping. Serial, no coupled patches.
+    Stats advectV2412(std::vector<scalar>& alpha, const std::vector<scalar>& alphaOld,
+                      const std::vector<scalar>& alphaB, const std::vector<Vec3>& U, const std::vector<Vec3>& UB,
+                      const std::vector<scalar>& phi, scalar dt, const std::vector<scalar>& Sp,
+                      const std::vector<scalar>& Su, std::vector<scalar>& dVf);
+
+    // The mesh points moved (same topology): the geometry, the point
+    // interpolation and the cutter follow. On a moving mesh advect() takes
+    // the cell volumes Vsc0 and Vsc of fvMesh (V0 and V, or within
+    // sub-cycles interpolated to the sub-cycle's start and end): alpha is
+    // scaled by Vsc0/Vsc after the isosurface fluxes, before the flux
+    // limiting, and surfaceIntegrate divides by Vsc.
+    void meshMoved();
+
+    // gradAlphaNormal: grad(alpha) of the cells and of the boundary faces
+    // (index f - nInternalFaces; non-coupled patches), set before each
+    // advect(). As OpenFOAM's normaliseAndSmooth: the cell gradients are
+    // normalised (the boundary values are not), interpolated to the points,
+    // normalised there and averaged back to the cells with weights
+    // 1/|x_point - C|; a surface cell's point values are then the distances
+    // (x_point - C) . n of its points from its centre plane. Collective in
+    // decomposed runs.
+    void setGradAlpha(const std::vector<Vec3>& cellGrad, const std::vector<Vec3>& boundaryGrad);
+    const std::vector<scalar>& cellVolumes() const { return geo_.cellVolumes; }
+    // v2412: the interface of the last reconstruction (the start of the
+    // last advect), per cell: the isoface (or PLIC face) area vector and
+    // centre of each cut surface cell, zero elsewhere (OpenFOAM's
+    // interfaceNormal/interfaceCentre fields, written with writeFields).
+    const std::vector<Vec3>& interfaceNormal() const { return interfaceNormal_; }
+    const std::vector<Vec3>& interfaceCentre() const { return interfaceCentre_; }
+    // plicRDF: the reconstructed distance function of the last
+    // reconstruction (cells; boundary faces, index f - nInternalFaces),
+    // OpenFOAM's RDF field (written at every write time). Empty before.
+    const std::vector<scalar>& rdf() const { return rdf_; }
+    const std::vector<scalar>& rdfBoundary() const { return rdfB_; }
+    const Controls& controls() const { return controls_; }
+
+    // Decomposed runs: the processor patches. As OpenFOAM's
+    // syncProcPatches, the volume through a processor face computed by one
+    // side (isoface flux of its surface cell, or a bounding correction)
+    // replaces the other side's (with the opposite sign); the bounds and
+    // counts are global. Every processor must call advect().
+    void setProcessorPatches(std::vector<parallel::ProcessorPatch> patches);
+
+    // fvc::surfaceIntegrate in OpenFOAM's summation order (internal faces,
+    // then the non-empty boundary faces), divided by the cell volumes
+    // (Vsc during a moving-mesh advect()).
+    std::vector<scalar> surfaceIntegrate(const std::vector<scalar>& faceValues) const;
+
+private:
+    struct Cutter;
+    std::vector<Vec3> interfaceNormal_, interfaceCentre_;
+
+    label timeIntegratedFlux(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
+                             const std::vector<Vec3>& U, const std::vector<Vec3>& UB, const std::vector<scalar>& phi,
+                             scalar dt, std::vector<scalar>& dVf, std::vector<char>& checkBounding,
+                             std::vector<label>* surfCells = nullptr);
+    void upwindVolumes(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
+                       const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf) const;
+    // v2412 limitFluxes/boundFlux with the alpha sources.
+    void limitFluxesV2412(std::vector<scalar>& alpha, const std::vector<scalar>& alphaOld,
+                          const std::vector<scalar>& Sp, const std::vector<scalar>& Su, const std::vector<scalar>& phi,
+                          scalar dt, std::vector<scalar>& dVf, const std::vector<label>& surfCells) const;
+    // plicGradAlpha: the least-squares gradient of alpha at cell c (zoneCPC
+    // stencil, polyDegree1 fit in the geometric directions).
+    Vec3 lsGradient(label c, const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB);
+    void buildStencil();
+    // A PLIC plane with normal n (any length) cutting cell c into the
+    // volume fraction a1: its area vector (pointing into the fluid, as
+    // OpenFOAM's normal_) and centre, zero when the cell is not cut.
+    void plicPlane(label c, scalar a1, Vec3 n, Vec3& area, Vec3& centre);
+    // plicRDF: rebuild rdfNormal_/rdfCentre_ from alpha (start of advect).
+    void reconstructPlicRdf(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
+                            const std::vector<Vec3>& U, scalar dt);
+    void constructRdf(const std::vector<char>& nextToInterface);
+    void limitFluxes(const std::vector<scalar>& alpha, const std::vector<scalar>& phi, scalar dt,
+                     std::vector<scalar>& dVf, const std::vector<char>& checkBounding, Stats& stats) const;
+    void boundFromAbove(const std::vector<scalar>& a, const std::vector<scalar>& phi, scalar dt,
+                        std::vector<scalar>& dVf, const std::vector<char>& checkBounding,
+                        std::vector<label>& correctedFaces) const;
+    scalar netFlux(const std::vector<scalar>& dVf, label cell) const;
+    bool emptyFace(label f) const { return f >= nInternal_ && faceEmpty_[static_cast<std::size_t>(f - nInternal_)]; }
+
+    const PolyMesh& mesh_;
+    Controls controls_;
+    MeshGeometry geo_;
+    std::vector<scalar> magSf_;
+    label nInternal_ = 0;
+    std::vector<char> faceEmpty_;                     // per boundary face
+    std::vector<char> faceCoupled_;                   // per boundary face
+    std::vector<label> cellFaceOffsets_, cellFaces_;  // OpenFOAM cells() order
+    std::vector<label> cellPointOffsets_, cellPoints_;
+    std::vector<label> cellCellOffsets_, cellCells_;
+    std::unique_ptr<functionObjects::CellPointInterpolation> interp_;
+    std::unique_ptr<Cutter> cutter_;
+    const std::vector<scalar>* vsc_ = nullptr;
+    std::vector<Vec3> cellN_;  // gradAlphaNormal: smoothed cell normals
+    // plicGradAlpha: per cell the stencil (cells, then nCells + boundary
+    // face index), the geometric directions.
+    std::vector<label> stencilOffsets_, stencil_;
+    bool geomD_[3] = {true, true, true};
+    // plicRDF state: per cell the plane (area into the fluid, centre), the
+    // distance function and its boundary values (calculated patches; the
+    // mirror patches take the cell value), kept between reconstructions.
+    std::vector<Vec3> rdfNormal_, rdfCentre_;
+    std::vector<scalar> rdf_, rdfB_;
+    std::vector<char> rdfMirror_;  // per boundary face: symmetry/wedge
+    bool rdfReady_ = false;
+    std::vector<parallel::ProcessorPatch> procPatches_;
+    std::vector<char> procFace_;          // per boundary face
+    mutable std::vector<char> procMark_;  // per boundary face: send at the next sync
+    void markProc(label f) const {
+        if (f >= nInternal_ && !procFace_.empty() && procFace_[static_cast<std::size_t>(f - nInternal_)])
+            procMark_[static_cast<std::size_t>(f - nInternal_)] = 1;
+    }
+    void syncProcPatches(std::vector<scalar>& dVf) const;
+};
+
+}  // namespace vela::fv

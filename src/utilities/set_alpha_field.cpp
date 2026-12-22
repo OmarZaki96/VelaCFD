@@ -439,7 +439,7 @@ int runSetAlphaField(const std::vector<std::string>& args) {
         f.internal = f.internalUniform ? std::vector<double>{alpha.empty() ? 0.0 : alpha[0]} : alpha;
         f.extra = io::Dictionary();
         io::writeField(fieldPath.string(), f, now.name, fo);
-        std::cout << "End\n";
+        std::cout << "End\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela setAlphaField):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

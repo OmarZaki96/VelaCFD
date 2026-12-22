@@ -1,0 +1,164 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// activeBaffleVelocity and activePressureForceBaffleVelocity (OpenFOAM
+// v1912): baffles that open or close by rescaling the face areas of a wall
+// patch and of the cyclic pair on the same faces.
+
+#include <cmath>
+#include <cstdio>
+#include <set>
+#include <stdexcept>
+
+#include "vela/io/notices.hpp"
+#include "vela/parallel/comm.hpp"
+#include "vela/solvers/incompressible.hpp"
+
+namespace vela::solvers {
+
+void IncompressibleSolver::readActiveBaffles() {
+    activeBaffles_.clear();
+    bool any = false;
+    for (const io::PatchFieldData& pf : Udata_.patches)
+        any = any || pf.type == "activeBaffleVelocity" || pf.type == "activePressureForceBaffleVelocity";
+    if (!any) return;
+    std::string app;
+    case_.control().dict.readIfPresent("application", app);
+    // The solvers whose momentum matrix calls updateActiveBaffles (and that
+    // were validated with these conditions).
+    static const std::set<std::string> apps = {"pimpleFoam", "simpleFoam", "PDRFoam"};
+    const FvMesh& fm = *mesh_;
+    const std::vector<Vec3>& Sf = fm.hostGeometry().faceAreas;
+    const auto patchIndex = [&](const std::string& name, const std::string& type) {
+        for (std::size_t i = 0; i < fm.patches().size(); ++i)
+            if (fm.patches()[i].name == name) return static_cast<label>(i);
+        throw std::runtime_error(type + ": no patch " + name);
+    };
+    const auto slice = [&](label patchi) {
+        const Patch& pt = fm.patches()[patchi];
+        return std::vector<Vec3>(Sf.begin() + pt.start, Sf.begin() + pt.start + pt.size);
+    };
+    for (std::size_t i = 0; i < Udata_.patches.size(); ++i) {
+        const io::PatchFieldData& pf = Udata_.patches[i];
+        const bool pressureForce = pf.type == "activePressureForceBaffleVelocity";
+        if (!pressureForce && pf.type != "activeBaffleVelocity") continue;
+        if (!apps.count(app))
+            io::refuse(pf.type, "patch " + pf.name + ": " + pf.type + " is supported by " +
+                                    "pimpleFoam, simpleFoam and PDRFoam (application " +
+                                    (app.empty() ? std::string("not named") : app) + ")");
+        if (parallel::nRanks() > 1) io::refuse(pf.type, "patch " + pf.name + ": " + pf.type + " in a decomposed run");
+        const io::Dictionary& d = pf.dict;
+        ActiveBaffle b;
+        b.pressureForce = pressureForce;
+        b.wall = static_cast<label>(i);
+        b.pName = d.getOrDefault<std::string>("p", "p");
+        b.cyc = patchIndex(d.get<std::string>("cyclicPatch"), pf.type);
+        if (fm.patches()[b.cyc].type != "cyclic")
+            io::refuse(pf.type,
+                       "patch " + pf.name + ": cyclicPatch " + fm.patches()[b.cyc].name + " is not a cyclic patch");
+        b.nbr = patchIndex(fm.patches()[b.cyc].coupling.neighbourPatch, pf.type);
+        if (!p_ || b.pName != p_->name())
+            io::refuse(pf.type, "patch " + pf.name + ": p " + b.pName + " (only the solved pressure, " +
+                                    (p_ ? p_->name() : std::string("none")) + ", is supported)");
+        b.openFraction = static_cast<scalar>(d.get<double>("openFraction"));
+        b.openingTime = static_cast<scalar>(d.get<double>("openingTime"));
+        b.maxOpenFractionDelta = static_cast<scalar>(d.get<double>("maxOpenFractionDelta"));
+        if (pressureForce) {
+            b.minThresholdValue = static_cast<scalar>(d.get<double>("minThresholdValue"));
+            b.forceBased = d.get<bool>("forceBased");
+            b.opening = d.get<bool>("opening");
+            // orientation is read by neither (the tutorial gives one).
+            (void)d.findEntry("orientation");
+        } else {
+            b.orientation = static_cast<scalar>(d.get<int64_t>("orientation"));
+        }
+        if (fm.patches()[b.wall].size > 0) {
+            b.initWallSf = slice(b.wall);
+            b.initCyclicSf = slice(b.cyc);
+            b.nbrCyclicSf = slice(b.nbr);
+        }
+        activeBaffles_.push_back(std::move(b));
+    }
+}
+
+void IncompressibleSolver::updateActiveBaffles() {
+    if (activeBaffles_.empty()) return;
+    const long long ti = time_->timeIndex();
+    FvMesh& fm = *mesh_;
+    std::vector<scalar> pc;
+    for (ActiveBaffle& b : activeBaffles_) {
+        if (b.curTimeIndex == ti) continue;
+        if (pc.empty()) pc = p_->internal().toHost();
+        const std::vector<Patch>& pp = polyMesh_->patches;
+        const std::vector<label>& own = polyMesh_->owner;
+        const Patch& cp = pp[b.cyc];
+        const Patch& np = pp[b.nbr];
+        const scalar dt = static_cast<scalar>(time_->deltaT());
+        scalar af = 0;  // the cyclic's area fraction
+        if (b.pressureForce) {
+            // This side (p*area), then the other side, both with this
+            // side's initial areas.
+            scalar valueDiff = 0;
+            for (label f = 0; f < static_cast<label>(b.initCyclicSf.size()); ++f)
+                valueDiff += pc[own[cp.start + f]] * mag(b.initCyclicSf[f]);
+            for (label f = 0; f < np.size; ++f) valueDiff -= pc[own[np.start + f]] * mag(b.initCyclicSf[f]);
+            if (!b.forceBased) {
+                const Patch& wp = fm.patches()[b.wall];
+                const std::vector<Vec3>& Sf = fm.hostGeometry().faceAreas;
+                scalar sumMagSf = 0;
+                for (label f = 0; f < wp.size; ++f) sumMagSf += mag(Sf[wp.start + f]);
+                valueDiff = valueDiff / sumMagSf;
+            }
+            log_ << (b.forceBased ? "Force difference = " : "Area-averaged pressure difference = ") << num(valueDiff)
+                 << "\n";
+            if (std::abs(valueDiff) > std::abs(b.minThresholdValue) || b.activated) {
+                b.openFraction =
+                    std::max(std::min(b.openFraction + std::min(dt / b.openingTime, b.maxOpenFractionDelta),
+                                      scalar(1) - scalar(1e-6)),
+                             scalar(1e-6));
+                b.activated = true;
+            } else {
+                b.openFraction = std::max(std::min(scalar(1) - scalar(1e-6), b.openFraction), scalar(1e-6));
+            }
+            log_ << "Open fraction = " << num(b.openFraction) << "\n";
+            af = b.opening ? b.openFraction : 1 - b.openFraction;
+        } else {
+            // activeBaffleVelocity: the force difference with each side's
+            // own initial areas; only its sign moves the fraction.
+            scalar forceDiff = 0;
+            for (label f = 0; f < static_cast<label>(b.initCyclicSf.size()); ++f)
+                forceDiff += pc[own[cp.start + f]] * mag(b.initCyclicSf[f]);
+            for (label f = 0; f < np.size; ++f) forceDiff -= pc[own[np.start + f]] * mag(b.nbrCyclicSf[f]);
+            const scalar sgn = forceDiff >= 0 ? scalar(1) : scalar(-1);
+            b.openFraction = std::max(
+                std::min(b.openFraction + std::min(dt / b.openingTime, b.maxOpenFractionDelta) * (b.orientation * sgn),
+                         scalar(1) - scalar(1e-6)),
+                scalar(1e-6));
+            log_ << "openFraction = " << num(b.openFraction) << "\n";
+            af = b.openFraction;
+        }
+        const Patch& wp = fm.patches()[b.wall];
+        std::vector<std::pair<label, Vec3>> faces;
+        for (label f = 0; f < wp.size; ++f) faces.emplace_back(wp.start + f, (1 - af) * b.initWallSf[f]);
+        // Both cyclic halves: the coupled (internal) faces and their
+        // boundary copies.
+        const auto scaleHalf = [&](label patchi, const std::vector<Vec3>& init) {
+            const Patch& h = fm.patches()[patchi];
+            for (label f = 0; f < h.size; ++f) {
+                const Vec3 s = af * init[f];
+                faces.emplace_back(fm.coupledFace(patchi, f), s);
+                faces.emplace_back(h.start + f, s);
+            }
+        };
+        scaleHalf(b.cyc, b.initCyclicSf);
+        scaleHalf(b.nbr, b.nbrCyclicSf);
+        fm.setFaceAreas(faces);
+        b.curTimeIndex = ti;
+        // Written with U (restarts read it back).
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%.17g", static_cast<double>(b.openFraction));
+        Udata_.patches[static_cast<std::size_t>(b.wall)].dict.setText("openFraction", buf);
+    }
+}
+
+}  // namespace vela::solvers

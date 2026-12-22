@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/vol_field.hpp"
 
+#include <atomic>
 #include <stdexcept>
 #include <type_traits>
 
@@ -11,6 +12,11 @@
 #include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
+
+long long nextFieldEvent() {
+    static std::atomic<long long> counter{0};
+    return ++counter;
+}
 
 template <class T>
 VolField<T>::VolField(const FvContext& ctx, std::string name, const std::vector<T>& internal,
@@ -114,7 +120,19 @@ void VolField<T>::fillGhosts() const {
 }
 
 template <class T>
+void VolField<T>::refreshOldTimeGhosts() {
+    for (Array<T>* a : {&old_, &oldOld_}) {
+        if (a->size() != internal_.size()) continue;
+        ctx_->fillGhosts(a->data());
+        if constexpr (std::is_same_v<T, scalar>) {
+            for (label i : jumpOwners_) static_cast<const JumpCyclicPatchField&>(*patches_[i]).applyToGhosts(a->data());
+        }
+    }
+}
+
+template <class T>
 void VolField<T>::evaluateCoupled() {
+    touch();
     fillGhosts();
     for (auto& p : patches_) {
         if (p->coupled()) p->evaluate(internal_.data(), boundary_.data());
@@ -123,6 +141,7 @@ void VolField<T>::evaluateCoupled() {
 
 template <class T>
 void VolField<T>::evaluateBoundaries() {
+    touch();
     fillGhosts();
     T* b = boundary_.data();
     forPatchesBatched(MixedOp::evaluate, b, [&](const PatchField<T>& p) { p.evaluate(internal_.data(), b); });
@@ -130,6 +149,7 @@ void VolField<T>::evaluateBoundaries() {
 
 template <class T>
 void VolField<T>::correctBoundaryConditions() {
+    touch();
     // Overset: the interpolated cells first (oversetFvPatchField's
     // initEvaluate, before any patch is evaluated).
     if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3> || std::is_same_v<T, Tensor>) {
@@ -184,6 +204,7 @@ void VolField<T>::correctBoundaryConditions() {
 
 template <class T>
 void VolField<T>::correctFixedValueBoundaries() {
+    touch();
     PatchUpdateArgs args;
     args.internal = internal_.data();
     args.boundary = boundary_.data();
@@ -283,6 +304,7 @@ std::vector<T> VolField<T>::internalToHost() const {
 
 template <class T>
 void VolField<T>::setInternal(const std::vector<T>& owned) {
+    touch();
     const std::size_t n = static_cast<std::size_t>(ctx_->nCellsWithGhosts());
     if (owned.size() == n || ctx_->nGhosts() == 0) {
         internal_.assign(owned);
@@ -297,6 +319,7 @@ void VolField<T>::setInternal(const std::vector<T>& owned) {
 
 template <class T>
 void VolField<T>::setInternal(const Array<T>& owned) {
+    touch();
     const label n = ctx_->nCellsWithGhosts();
     if (owned.size() == n || ctx_->nGhosts() == 0) {
         internal_ = owned.clone();
@@ -315,6 +338,12 @@ void VolField<T>::updateGhosts() const {
 
 template <class T>
 void VolField<T>::storeOldTime() {
+    if (hasRestartOld_) {  // the restart's old level becomes the old-old one
+        old_ = std::move(restartOld_);
+        oldB_ = std::move(restartOldB_);
+        hasRestartOld_ = false;
+        nOld_ = 1;
+    }
     if (nOld_ >= 1) {
         oldOld_ = std::move(old_);
         oldOldB_ = std::move(oldB_);

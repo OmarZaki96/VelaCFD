@@ -23,9 +23,11 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <unordered_map>
 #include <vector>
 
+#include "vela/mesh/flat_key_map.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 
 namespace vela {
@@ -44,6 +46,9 @@ struct HexRefinementMap {
     };
     std::vector<FaceKind> faceKind;
     std::vector<label> faceMap;
+    // Per new face (empty: none): a copy that negates the source's flux
+    // (scalar surface fields; layer addition's v1912 mapping).
+    std::vector<char> faceFlip;
     std::vector<std::vector<label>> faceSources;
     // Old -> new cell (the cell that keeps an old cell's index; -1 removed).
     std::vector<label> reverseCellMap;
@@ -58,14 +63,35 @@ class HexRefinement {
 public:
     // Starts from a mesh at level 0. Cells that are not hexahedra are
     // protected; throws std::runtime_error if one has a face of more than 4
-    // corners.
-    explicit HexRefinement(const PolyMesh& mesh);
+    // corners, unless `polyFaces` (refineMesh's hexRef8 path, which takes a
+    // refined mesh as level 0 everywhere): then protected cells may have
+    // faces of any number of points.
+    explicit HexRefinement(const PolyMesh& mesh, bool polyFaces = false);
+    // Starts from an already refined mesh without a refinement history
+    // (snappyHexMesh writes cellLevel and pointLevel, no
+    // refinementHistory): as OpenFOAM's hexRef8 then, every cell is a root
+    // of the split tree at its own level, so later refinement can be undone
+    // but the starting cells are never merged. A cell's anchors are its
+    // points of level <= its level; the hanging points on its edges and
+    // faces become the engine's edge midpoints and face centres. Throws
+    // std::runtime_error for cells dynamicRefineFvMesh would protect (not 8
+    // anchors, a face of more than 4 anchors) and for coupled patches.
+    HexRefinement(const PolyMesh& mesh, const std::vector<label>& cellLevel, const std::vector<label>& pointLevel);
 
     const PolyMesh& mesh() const { return mesh_; }
+    // Moves the mesh out (the engine is unusable afterwards).
+    PolyMesh takeMesh() { return std::move(mesh_); }
+    // One-shot mode, for a single refinement that maps no fields and is
+    // never undone: refine() leaves HexRefinementMap::cellSources and
+    // faceSources empty and keeps no split history (splitPoints and
+    // unrefinement are unavailable afterwards).
+    void setOneShot(bool on) { oneShot_ = on; }
     const std::vector<label>& cellLevel() const { return cellLevel_; }
     const std::vector<label>& pointLevel() const { return pointLevel_; }
     // The shortest edge of the starting (level-0) cells.
     scalar level0Edge() const { return level0Edge_; }
+    // OpenFOAM reads it from polyMesh/level0Edge when present.
+    void setLevel0Edge(scalar e) { level0Edge_ = e; }
     // Per cell: protected from refinement (not a hexahedron).
     bool isProtected(label cell) const { return frozen_[static_cast<std::size_t>(cell)] >= 0; }
     label nProtected() const { return static_cast<label>(frozenFaces_.size()); }
@@ -96,6 +122,17 @@ public:
     // cell, face and point numbering and its point positions. Throws
     // std::runtime_error if the meshes do not match.
     void restore(const PolyMesh& target, const std::vector<label>& targetPointLevel);
+    // Takes over the vertex order (start point) of each face of `m`, the
+    // current mesh with its faces rotated, so later refinements keep it.
+    // Throws std::runtime_error if `m` has other faces.
+    void adoptFaceStarts(const PolyMesh& m);
+    // Removes cells (OpenFOAM's removeCells): `m` is the mesh left, as
+    // OpenFOAM numbers it, with cellMap/pointMap/faceMap (new -> old) into
+    // the current mesh; the faces the removed cells exposed are boundary
+    // faces of m. Throws std::runtime_error when the engine cannot hold the
+    // result (a kept cell exposed against the finer cells of a removed one).
+    void removeCells(const PolyMesh& m, const std::vector<label>& cellMap, const std::vector<label>& pointMap,
+                     const std::vector<label>& faceMap);
 
     // The split tree in OpenFOAM's refinementHistory form: per split entry
     // its parent entry (-1: a level-0 cell) and its 8 children (none for a
@@ -116,6 +153,12 @@ private:
     struct KeyHash {
         std::size_t operator()(const Key& k) const;
     };
+    struct EdgeHash {
+        std::size_t operator()(std::uint64_t k) const;
+    };
+    template <class V>
+    using KeyMap = FlatKeyMap<Key, V, KeyHash>;
+    using EdgeMap = FlatKeyMap<std::uint64_t, label, EdgeHash>;
     struct Split {
         label parent = -1;                // -1: a level-0 cell
         std::array<label, 8> anchors{};   // the split cell's anchors
@@ -128,7 +171,11 @@ private:
     static std::uint64_t edgeKey(label a, label b);
     static Key faceKey(const std::array<label, 8>& anchors, int localFace);
     static Key sortedKey(label a, label b, label c, label d);
-    static Key polyKey(const std::vector<label>& corners);
+    // A face of 3 or 4 corners is keyed by its corners; a face of more
+    // corners (a protected cell of a mesh with hanging points) by a
+    // negative id registered in polyFaces_.
+    Key polyKey(const std::vector<label>& corners) const;
+    mutable std::map<std::vector<label>, label> polyFaces_;  // sorted corners -> id
     // Corners of a cell's local face, outward (hex: kFaceCorners).
     void faceCorners(label cell, int localFace, std::vector<label>& out) const;
     int nLocalFaces(label cell) const;
@@ -153,22 +200,22 @@ private:
     std::vector<label> cellSplit_;  // per cell: its split entry (leaf node)
     std::vector<Split> splits_;
     std::vector<label> freeSplits_;
-    std::unordered_map<std::uint64_t, label> edgeMid_;
-    std::unordered_map<Key, label, KeyHash> faceMid_;
-    std::unordered_map<Key, Key, KeyHash> faceParent_;                   // sub-face -> split face
-    std::unordered_map<Key, std::array<Key, 4>, KeyHash> faceChildren_;  // split face -> sub-faces
-    std::unordered_map<Key, label, KeyHash> boundaryPatch_;              // boundary hex faces
+    EdgeMap edgeMid_;
+    KeyMap<label> faceMid_;
+    KeyMap<Key> faceParent_;                   // sub-face -> split face
+    KeyMap<std::array<Key, 4>> faceChildren_;  // split face -> sub-faces
+    KeyMap<label> boundaryPatch_;              // boundary hex faces
     // Order of the boundary faces within their patch (OpenFOAM's face
     // labels: a face keeps its place, the parts added by a split follow).
-    std::unordered_map<Key, label, KeyHash> boundaryRank_;
+    KeyMap<label> boundaryRank_;
     // The first corner of each face's point list (OpenFOAM keeps a face's
     // start; a part of a split face starts at its corner of the old face).
-    std::unordered_map<Key, label, KeyHash> firstCorner_;
-    void rankBoundaryFaces(const std::unordered_map<Key, label, KeyHash>& oldFace, label nOldInternal,
-                           label nOldFaces);
-    std::unordered_map<Key, label, KeyHash> meshFace_;                   // current mesh face of a key
+    KeyMap<label> firstCorner_;
+    void rankBoundaryFaces(const KeyMap<label>& oldFace, label nOldInternal, label nOldFaces);
+    KeyMap<label> meshFace_;  // current mesh face of a key
     std::vector<std::string> patchNames_;
     scalar level0Edge_ = 0;
+    bool oneShot_ = false;
 
     // Translational cyclic patches: face k of the first patch couples to
     // face k of the second. A split coupled face splits its partner too

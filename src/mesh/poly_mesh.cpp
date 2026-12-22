@@ -33,11 +33,13 @@ void PolyMesh::validate() const {
         const label o = owner[f], n = neighbour[f];
         if (n < 0 || n >= nCells) fail("face " + std::to_string(f) + " has invalid neighbour");
         if (o >= n) fail("internal face " + std::to_string(f) + " has owner >= neighbour");
-        if (f > 0) {
-            const label po = owner[f - 1], pn = neighbour[f - 1];
-            if (o < po || (o == po && n <= pn)) fail("internal faces are not in upper-triangular order at face " +
-                                                     std::to_string(f));
-        }
+        // Internal faces sorted by owner (OpenFOAM's lduAddressing owner
+        // start addresses need it). Within one owner the neighbours may come
+        // in any order: OpenFOAM accepts such meshes (checkMesh only reports
+        // them; driftFluxFoam's tank3D tutorial has one) and nothing in
+        // VelaCFD needs them sorted.
+        if (f > 0 && o < owner[f - 1])
+            fail("internal faces are not sorted by owner at face " + std::to_string(f));
     }
 
     label expectedStart = nIF;

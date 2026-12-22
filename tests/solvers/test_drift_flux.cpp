@@ -4,8 +4,11 @@
 // Drift-flux solver (driftFluxFoam): sludge settling in a closed box of
 // water. The sludge fraction stays in [0, 1], its volume is kept, it moves
 // down, Udm points along gravity, and the run is repeatable bit for bit
-// while a one-ULP change of the sludge density changes the bits
-// (determinism gate). Field accuracy against OpenFOAM is checked by
+// while a one-ULP change of the water density changes the bits
+// (determinism gate). The water density sets the mixture density
+// everywhere; the sludge's enters with weight alpha (0.002), so a one-ULP
+// change of it falls below round-off and whether any bit changes depends
+// on the order of the arithmetic (it did not on the GPU). Field accuracy against OpenFOAM is checked by
 // tests/multiphase/drift_flux_openfoam_validation.sh.
 #include <algorithm>
 #include <cmath>
@@ -33,7 +36,7 @@ std::string num(double v) {
 }
 
 // 0.2 x 0.4 m box of water with sludge (alpha 0.002) in its upper half.
-void writeBox(const std::string& c, const std::string& sludgeRho) {
+void writeBox(const std::string& c, const std::string& waterRho) {
     writeMesh(c, nx, ny, {0.2, 0.4, 0.01},
               {{"walls", "wall"},
                {"walls", "wall"},
@@ -80,10 +83,10 @@ void writeBox(const std::string& c, const std::string& sludgeRho) {
                   "phases (sludge water);\n"
                   "sludge\n{\n    transportModel plastic;\n"
                   "    plasticCoeffs { coeff 0.00023143; exponent 179.26; muMax 10; }\n"
-                  "    rho " +
-                  sludgeRho +
+                  "    rho 1996;\n}\n"
+                  "water\n{\n    transportModel Newtonian;\n    nu 1.7871e-06;\n    rho " +
+                  waterRho +
                   ";\n}\n"
-                  "water\n{\n    transportModel Newtonian;\n    nu 1.7871e-06;\n    rho 996;\n}\n"
                   "relativeVelocityModel simple;\n"
                   "simpleCoeffs { V0 (0 -0.002198 0); a 285.84; residualAlpha 0; }\n");
     writeText(c + "/0/U", header("volVectorField", "0", "U") +
@@ -120,8 +123,8 @@ void moments(const std::vector<scalar>& a, double& volume, double& height) {
     height = h / volume;
 }
 
-Result runBox(const std::string& dir, const std::string& sludgeRho) {
-    writeBox(dir, sludgeRho);
+Result runBox(const std::string& dir, const std::string& waterRho) {
+    writeBox(dir, waterRho);
     std::ostringstream log;
     solvers::DriftFluxSolver s(dir, log);
     Result r;
@@ -146,7 +149,7 @@ bool sameResult(const Result& a, const Result& b) {
 
 void testSettling() {
     TempDir d1("drift1"), d2("drift2"), d3("drift3");
-    const Result a = runBox(d1.str(), "1996");
+    const Result a = runBox(d1.str(), "996");
     const double tol = vela::test::tol(1e-12, 1e-6);
     const auto [mn, mx] = std::minmax_element(a.alpha.begin(), a.alpha.end());
     CHECK(*mn > -tol);
@@ -161,9 +164,9 @@ void testSettling() {
         }
     }
     if (sizeof(scalar) != sizeof(double)) return;
-    const Result b = runBox(d2.str(), "1996");
+    const Result b = runBox(d2.str(), "996");
     CHECK(sameResult(a, b));
-    const Result c = runBox(d3.str(), num(std::nextafter(1996.0, 2000.0)));
+    const Result c = runBox(d3.str(), num(std::nextafter(996.0, 1000.0)));
     CHECK(!sameResult(a, c));
 }
 

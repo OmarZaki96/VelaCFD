@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
-// OpenFOAM's externalCoupled function object in multi-region cases:
+// OpenFOAM's externalCoupled function object (multi-region cases, and
+// single-region solvers through the function object list):
 // file-based coupling of boundary values with an external program through
 // a communications directory and a lock file (OpenFOAM.lock).
 //
@@ -12,11 +13,15 @@
 // patches are written to
 //   <commsDir>/<region1_region2...>/<patch group>/<field>.out
 // one line per face ("value snGrad" on a fixedValue patch, "value snGrad
-// refValue refGradient valueFraction" on a mixed one), the lock file is
+// refValue refGradient valueFraction" on a mixed or externalCoupled one,
+// "area T qDot htc" after a header line on an externalCoupledTemperature
+// one), the lock file is
 // removed, and the run waits until the external program creates it again;
 // the values in <field>.in are then applied: a fixedValue patch reads
 // "refValue refGradient valueFraction" and takes refValue, a mixed patch
-// reads the five columns of its .out line and takes the last three. With
+// reads the five columns of its .out line and takes the last three (an
+// externalCoupledTemperature patch reads refValue refGradient
+// valueFraction). With
 // initByExternal the first execution waits for the lock and reads
 // <field>.in before writing. A lock file containing action=writeNow (write
 // and stop), action=nextWrite (stop at the next write time) or
@@ -52,15 +57,26 @@ public:
         std::string polyMeshDir;
         fv::VolField<scalar>* (*field)(void* owner, const std::string& name) = nullptr;
         void* owner = nullptr;
+        // Wall heat flux alphaEff snGrad(he) on a patch (externalCoupled-
+        // Temperature's qDot); null where the region cannot report it.
+        void (*heatFlux)(void* owner, label patchi, std::vector<scalar>& q) = nullptr;
     };
     enum class Stop { none, writeNow, nextWrite, noWriteNow };
 
     ExternalCoupled(const io::Case& c, const std::string& name, const io::Dictionary& dict,
-                    const std::vector<RegionAccess>& regions, std::ostream& log, int precision);
+                    const std::vector<RegionAccess>& regions, std::ostream& log, int precision,
+                    bool timeControlled = false);
     ~ExternalCoupled();
 
     // After each time step (OpenFOAM's functionObject execute).
     void execute();
+    // The same with OpenFOAM's trigger rule on the time index: couple when
+    // not yet initialised or timeIndex >= last coupling + calcFrequency.
+    void execute(label timeIndex);
+    // One exchange now (OpenFOAM's execute(subIndex), fired by the
+    // energyCoupling loops), remembered as the last coupling.
+    void performCoupling(label timeIndex);
+    const std::string& name() const { return name_; }
     // Once after the last step.
     void end();
     // A stop the external program asked for through the lock file.
@@ -78,6 +94,8 @@ private:
     std::string lockFile() const;
 
     std::ostream& log_;
+    std::string name_;
+    label lastTrigger_ = -1;
     bool logOn_ = false;
     int precision_ = 8;
     std::string commsDir_;

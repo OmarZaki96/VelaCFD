@@ -24,7 +24,9 @@
 #     cavity tutorial with k-omega SST (wall functions, alphat), also with
 #     heated walls and compressible::alphatJayatillekeWallFunction;
 #   - Crank-Nicolson time derivatives on the cavities, and local time
-#     stepping (localEuler) on the angledDuctLTS tutorial.
+#     stepping (localEuler) on the angledDuctLTS tutorial;
+#   - the aerofoilNACA0012 tutorials of rhoSimpleFoam and rhoPimpleFoam
+#     (kOmegaSST, limitTemperature, extruded mesh), a few iterations.
 #   - moving meshes: the cavity with a receding wall (displacementLaplacian;
 #     enthalpy, internal energy, mesh moved at every outer corrector, no
 #     correctPhi, k-omega SST) and rotating as a solid body; fast walls
@@ -116,6 +118,9 @@ declare -A restartFrom=()
 declare -A refined=()
 # Cases meshed by their own command instead of blockMesh.
 declare -A meshCmd=()
+# Cases whose must-fail control is another change than the viscosity (a
+# command run in the control copy's directory).
+declare -A controlCmd=()
 
 # Laminar compressible cavity (rhoPimpleFoam, PISO: 1 outer, 2 correctors).
 c="$WORK/cavity"
@@ -375,6 +380,35 @@ fd -entry endTime -set 20 "$c/system/controlDict"
 fd -entry writeInterval -set 10 "$c/system/controlDict"
 tight "$c" p '"(U|e|k|epsilon)"'
 cases+=("squareBendKEpsilon rhoSimpleFoam 20 U p T rho phi k epsilon nut alphat")
+
+# Water from v1912's liquidProperties (heRhoThermo, pureMixture,
+# `properties liquid`, `mixture { H2O; }`: NSRDS rho, Cp, h, mu and kappa of
+# T, psi 0, e = h - p/rho): rhoSimpleFoam/squareBendLiq (k-epsilon,
+# flowRateInletVelocity) coarsened, and rhoPimpleFoam/RAS/squareBendLiq
+# for a few time steps. The liquid has no viscosity entry to perturb: the
+# controls start 0.1% warmer (300.3 K), which moves rho, mu and kappa.
+c="$WORK/squareBendLiq"
+newCase "$TUT/compressible/rhoSimpleFoam/squareBendLiq" "$c"
+fd -entry functions -remove "$c/system/controlDict" || true
+sed -i 's/( 20 20 20)/(5 5 5)/; s/(200 20 20)/(40 5 5)/; s/( 30 20 20)/(8 5 5)/g' "$c/system/blockMeshDict"
+fd -entry SIMPLE/residualControl -remove "$c/system/fvSolution"
+fd -entry endTime -set 20 "$c/system/controlDict"
+fd -entry writeInterval -set 10 "$c/system/controlDict"
+tight "$c" p '"(U|e|k|epsilon)"'
+cases+=("squareBendLiq rhoSimpleFoam 20 U p T rho phi k epsilon nut alphat")
+tolerance[squareBendLiq]=1e-9
+controlCmd[squareBendLiq]="sed -i 's/^internalField   uniform 300;/internalField   uniform 300.3;/' 0/T"
+c="$WORK/squareBendLiqPimple"
+newCase "$TUT/compressible/rhoPimpleFoam/RAS/squareBendLiq" "$c"
+fd -entry functions -remove "$c/system/controlDict" || true
+sed -i 's/( 20 20 20)/(5 5 5)/; s/(200 20 20)/(40 5 5)/; s/( 30 20 20)/(8 5 5)/g' "$c/system/blockMeshDict"
+fd -entry PIMPLE/residualControl -remove "$c/system/fvSolution" || true
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 5 "$c/system/controlDict"
+tight "$c" '"p.*"' '"(U|e|k|epsilon).*"'
+cases+=("squareBendLiqPimple rhoPimpleFoam 0.01 U p T rho phi k epsilon nut alphat")
+tolerance[squareBendLiqPimple]=1e-9
+controlCmd[squareBendLiqPimple]=${controlCmd[squareBendLiq]}
 
 # The compressible cavity tutorial with its RAS model (k-omega SST,
 # omegaWallFunction), with the tutorial's limitedLinear for k and omega.
@@ -775,6 +809,21 @@ c="$WORK/cavityStretchedNoCorrectPhi"
 newCase "$WORK/cavityStretched" "$c"
 fd -entry PIMPLE/correctPhi -add no "$c/system/fvSolution"
 cases+=("cavityStretchedNoCorrectPhi rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf cellDisplacement")
+# Crank-Nicolson (ocCoeff 0.9) on the deforming mesh: every ddt term, the
+# mesh flux (fvc::meshPhi, advanced at each use), the movingWallVelocity
+# walls and the face-momentum flux correction; in enthalpy and in internal
+# energy.
+for n in cavityStretched cavityEStretched; do
+    c="$WORK/${n}CN"
+    newCase "$WORK/$n" "$c"
+    fd -entry ddtSchemes/default -set 'CrankNicolson 0.9' "$c/system/fvSchemes"
+    # An accelerating wall (a constant mesh flux is its own average).
+    fd -entry boundaryField/rightWall/uniformValue \
+        -set 'table ((0 (0 0 0)) (0.02 (0.0005 0 0)) (0.04 (0.002 0 0)) (0.06 (0.0045 0 0)) (0.08 (0.008 0 0)) (0.1 (0.0125 0 0)))' \
+        "$c/0/pointDisplacement"
+done
+cases+=("cavityStretchedCN rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf cellDisplacement")
+cases+=("cavityEStretchedCN rhoPimpleFoam 0.05 U p T rho phi meshPhi rhoUf cellDisplacement")
 # cavityStretchedMRF: the stretched cavity with an MRF zone (20 rad/s)
 # over its middle cells.
 c="$WORK/cavityStretchedMRF"
@@ -801,6 +850,15 @@ stretched "$WORK/cavityKOmegaSST" "$c"
 fd -entry 'divSchemes/div(phi,k)' -set 'Gauss upwind' "$c/system/fvSchemes"
 fd -entry 'divSchemes/div(phi,omega)' -set 'Gauss upwind' "$c/system/fvSchemes"
 cases+=("cavityKOmegaSSTStretched rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat meshPhi rhoUf")
+# The same with Crank-Nicolson and the accelerating wall (the model's divU
+# takes the off-centred mesh flux).
+c="$WORK/cavityKOmegaSSTStretchedCN"
+newCase "$WORK/cavityKOmegaSSTStretched" "$c"
+fd -entry ddtSchemes/default -set 'CrankNicolson 0.9' "$c/system/fvSchemes"
+fd -entry boundaryField/rightWall/uniformValue \
+    -set 'table ((0 (0 0 0)) (0.02 (0.0005 0 0)) (0.04 (0.002 0 0)) (0.06 (0.0045 0 0)) (0.08 (0.008 0 0)) (0.1 (0.0125 0 0)))' \
+    "$c/0/pointDisplacement"
+cases+=("cavityKOmegaSSTStretchedCN rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat meshPhi rhoUf")
 # Solid-body rotation of the whole cavity about its centre.
 c="$WORK/cavityRotating"
 stretched "$WORK/cavity" "$c"
@@ -884,6 +942,15 @@ fd -entry writeControl -set timeStep "$c/system/controlDict"
 fd -entry writeInterval -set 30 "$c/system/controlDict"
 tolerance[boxFastWall]=1e-9
 cases+=("boxFastWall rhoPimpleFoam 0.0003 U p T rho phi meshPhi rhoUf dpdt")
+# The same with Crank-Nicolson, the wall accelerating (dpdt includes the
+# off-centred mesh flux).
+c="$WORK/boxFastWallCN"
+newCase "$WORK/boxFastWall" "$c"
+fd -entry ddtSchemes/default -set 'CrankNicolson 0.9' "$c/system/fvSchemes"
+fd -entry boundaryField/right/uniformValue \
+    -set 'table ((0 (0 0 0)) (0.0001 (0.0005 0 0)) (0.0002 (0.0015 0 0)) (0.0003 (0.003 0 0)))' "$c/0/pointDisplacement"
+tolerance[boxFastWallCN]=1e-8
+cases+=("boxFastWallCN rhoPimpleFoam 0.0003 U p T rho phi meshPhi rhoUf dpdt")
 # The same restarted from 1.5e-4 (the state written there, dpdt included).
 c="$WORK/boxFastWallRestart"
 newCase "$WORK/boxFastWall" "$c"
@@ -1027,6 +1094,33 @@ rigidBodyMotionCoeffs
     }
 }"
 
+# aerofoilNACA0012, the rhoSimpleFoam and rhoPimpleFoam tutorials: a NACA
+# 0012 aerofoil at Mach 0.72 (kOmegaSST, Sutherland transport, the
+# limitTemperature fvOption, freestream far field) on the tutorials' own
+# extruded mesh (blockMesh, transformPoints, extrudeMesh): 20 SIMPLE
+# iterations and 10 time steps. Their Gauss-Seidel smoothed solves are
+# PBiCGStab here (VelaCFD's Gauss-Seidel is multicoloured).
+aerofoil() {  # name solver tutorial end-time
+    local c="$WORK/$1" k
+    newCase "$TUT/compressible/$3" "$c"
+    fd -entry functions -remove "$c/system/controlDict" || true
+    fd -entry endTime -set "$4" "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set "$5" "$c/system/controlDict"
+    for k in "${@:6}"; do
+        fd -entry "solvers/$k/solver" -set PBiCGStab "$c/system/fvSolution"
+        fd -entry "solvers/$k/preconditioner" -set DILU "$c/system/fvSolution"
+        fd -entry "solvers/$k/smoother" -remove "$c/system/fvSolution" || true
+    done
+    tight "$c" p "${@:6}"
+    meshCmd[$1]="blockMesh && transformPoints -scale '(1 0 1)' && extrudeMesh"
+    cases+=("$1 $2 $4 U p T phi k omega nut alphat")
+}
+aerofoil aerofoilSimple rhoSimpleFoam rhoSimpleFoam/aerofoilNACA0012 20 20 '"(U|k|omega|e)"'
+aerofoil aerofoilPimple rhoPimpleFoam rhoPimpleFoam/RAS/aerofoilNACA0012 0.0002 10 \
+    '"(rho|U|k|omega|e)"' '"(rho|U|k|omega|e)Final"'
+tight "$WORK/aerofoilPimple" pFinal
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file
@@ -1075,10 +1169,15 @@ for entry in "${cases[@]}"; do
     else
         echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head || true; fail=1
     fi
-    python3 "$HERE/perturb_mu.py" "${v}_control" 1.001
+    if [ -n "${controlCmd[$name]:-}" ]; then
+        (cd "${v}_control" && eval "${controlCmd[$name]}")
+        echo "  control: ${controlCmd[$name]}"
+    else
+        python3 "$HERE/perturb_mu.py" "${v}_control" 1.001
+    fi
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
     if compare "${v}_control" > "${v}_control/compare.txt"; then
-        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% viscosity change"
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see the change"
         cat "${v}_control/compare.txt"; fail=1
     else
         echo "  must-fail control: detected (as required)"

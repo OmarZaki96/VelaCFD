@@ -169,6 +169,21 @@ merged
     CHECK(d.subDict("sub").subDict("inner").path() == "sub/inner");
 
     CHECK(throwsParseError([] { parseDictionary("a $nothing;", "x"); }, "undefined variable $nothing"));
+
+    // Recursive substitution at keyword position ("${_${which}};") and an
+    // undefined "$name;" there, which OpenFOAM ignores.
+    const Dictionary r = parseDictionary(
+        "which solverA;\n_solverA { endTime 500; }\n_solverB { endTime 7; }\nendTime 1;\n${_${which}};\n"
+        "$_unknown;\nnested ${_${which}};\n",
+        "recursive");
+    CHECK(r.get<int>("endTime") == 500);
+    CHECK(r.isDict("nested") && r.subDict("nested").get<int>("endTime") == 500);
+    CHECK(throwsParseError([] { parseDictionary("_x { a 1; }\n${_${notSet_VELA_TEST}};", "x"); },
+                           "undefined variable $notSet_VELA_TEST"));
+    // An undefined dictionary-merge entry is skipped, as OpenFOAM v1912 does.
+    const Dictionary m = parseDictionary("s { $nothing; b 1; }", "x");
+    CHECK(m.subDict("s").get<label>("b") == 1);
+    CHECK(m.subDict("s").size() == 1);
 }
 
 static void testDirectives() {
@@ -221,7 +236,7 @@ boundaryField
     CHECK(m.subDict("a").get<int>("x") == 1 && m.subDict("a").get<int>("y") == 3 && m.subDict("a").get<int>("z") == 4);
 
     writeText(tmp / "case/system/calc", "a 1;\nb #calc \"$a*2\";\n");
-    CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/calc", po); }, "#calc is not supported"));
+    CHECK(readDictionary(tmp / "case/system/calc", po).get<int>("b") == 2);
     writeText(tmp / "case/system/recursive", "#include \"recursive\"\n");
     CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/recursive", po); }, "too deep"));
     writeText(tmp / "case/system/missingInclude", "#include \"nope\"\n");
@@ -237,7 +252,9 @@ static void testEval() {
         "m #eval{ -1*$y };\n"
         "p #eval \"2^3 + max(1, 2) - pi()/pi()\";\n"
         "v #eval #{ (1 + 2) * ${r} #};\n"
-        "vec ( 0 #eval{ 2*$r } 3 );\n",
+        "vec ( 0 #eval{ 2*$r } 3 );\n"
+        "w constant ${{ 2.1 * (2*pi()) }};  // inline form (v2012+)\n"
+        "n ( ${{ -$r }} ${{sqrt(1.0/3.0) * $h}} );\n",
         "evalDict");
     const double y = 0.5 * std::sin(45 * (3.14159265358979323846 / 180.0));
     CHECK(std::abs(d.get<double>("y") - y) < 1e-15);
@@ -245,6 +262,10 @@ static void testEval() {
     CHECK(d.get<double>("p") == 9.0);
     CHECK(d.get<double>("v") == 1.5);
     CHECK(d.get<Vec3>("vec").y == 1.0);
+    const TokenList& w = d.lookupStream("w");
+    CHECK(w.size() == 2 && w[1].isScalar() && std::abs(w[1].scalarValue - 4.2 * 3.14159265358979323846) < 1e-14);
+    CHECK(d.get<std::vector<double>>("n").size() == 2 && d.get<std::vector<double>>("n")[0] == -0.5);
+    CHECK(std::abs(d.get<std::vector<double>>("n")[1] - std::sqrt(1.0 / 3.0) * 45) < 1e-13);
     ParseOptions po;
     po.evalPrecision = 12;
     CHECK(std::abs(parseDictionary("y 0.123456789123456;\nz #eval{ $y };\n", "p", po).get<double>("z") -
@@ -252,6 +273,45 @@ static void testEval() {
     CHECK(throwsParseError([] { parseDictionary("a #eval{ foo(1) };", "e"); }, "unknown function foo()"));
     CHECK(throwsParseError([] { parseDictionary("a #eval{ 1 + };", "e"); }, "#eval"));
     CHECK(throwsParseError([] { parseDictionary("a #eval{ $nope };", "e"); }, "$nope"));
+    CHECK(throwsParseError([] { parseDictionary("a ${{ 1 + 2 ;", "e"); }, "unterminated ${{"));
+}
+
+// #calc (OpenFOAM Foundation): C++ expressions of scalars, vectors and
+// tensors with typed $variables, written at the stream precision (values
+// checked against OpenFOAM 13's foamDictionary -expand); #calcInclude is
+// skipped. #includeFunc fieldAverage and #includeConstraint limit templates
+// expand to entries.
+static void testCalcAndTemplates() {
+    const Dictionary d = parseDictionary(
+        "angleOfAttack 5;\nspeed 250;\nh 3;\nL (0.3 0.2 0.5);\n"
+        "angle #calc \"-degToRad($angleOfAttack)\";\n"
+        "#calcInclude \"transform.H\"\n"
+        "dragDir #calc \"transform(Ry($angle), vector(1, 0, 0))\";\n"
+        "U #calc \"$speed*$<vector>dragDir\";\n"
+        "mass #calc \"500*cmptProduct($<vector>L)\";\n"
+        "half #calc \"$<scalar>{h}/2\";\nihalf #calc \"$h/2\";\n"
+        "lst ( (#calc \"$h-1\" 0.05) );\n"
+        "#includeFunc fieldAverage(cylindrical(U), p)\n"
+        "#includeConstraint limitTemperature(min=101, max=1000)\n"
+        "#includeConstraint limitPressure(minFactor=0.2)\n",
+        "calcDict");
+    CHECK(d.get<double>("angle") == -0.0872665);
+    const Vec3 U = d.get<Vec3>("U");
+    // Vec3 holds floats in single-precision builds.
+    CHECK(std::abs(U.x - 249.049) < 1e-4 && U.y == 0 && std::abs(U.z - 21.7889) < 1e-5);
+    CHECK(d.get<double>("mass") == 15);
+    CHECK(d.get<double>("half") == 1.5);
+    CHECK(d.get<int>("ihalf") == 1);
+    CHECK(d.lookupStream("lst")[2].isLabel() && d.lookupStream("lst")[2].labelValue == 2);
+    const Dictionary& fa = d.subDict("fieldAverage(cylindrical(U),p)");
+    CHECK(fa.get<std::string>("type") == "fieldAverage");
+    CHECK(fa.lookupStream("fields").size() > 2);
+    const Dictionary& lt = d.subDict("limitTemperature");
+    CHECK(lt.get<double>("min") == 101 && lt.get<double>("max") == 1000);
+    const Dictionary& lp = d.subDict("limitPressure");
+    CHECK(lp.get<double>("minFactor") == 0.2 && lp.get<double>("maxFactor") == 1.5);
+    CHECK(throwsParseError([] { parseDictionary("a #calc \"foo(1)\";", "e"); }, "unknown function foo"));
+    CHECK(throwsParseError([] { parseDictionary("a #includeConstraint other(x=1)\n", "e"); }, "#includeConstraint"));
 }
 
 // keepVariables leaves $variables in values as written.
@@ -357,6 +417,7 @@ static void run() {
     testDirectives();
     testWriteRoundTrip();
     testEval();
+    testCalcAndTemplates();
     testKeepVariables();
     testEmptyNonuniformLists();
     testOpenFoamNumberReading();

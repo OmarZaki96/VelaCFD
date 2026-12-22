@@ -43,7 +43,7 @@ on:
         description: "Extra VelaCFD commits built into the same pod (space-separated); pick one per extra run with BIN=<ref> in extra_runs"
         default: ""
       more_cases:
-        description: "Extra cases 'kind:N ...': pimpleCo:N (adjustable-step pimpleFoam, 40 steps), squareBend:N (rhoSimpleFoam), damBreak:N (interFoam, 40 steps)"
+        description: "Extra cases 'kind:N ...': pimpleCo:N (adjustable-step pimpleFoam, 40 steps), squareBend:N (rhoSimpleFoam), damBreak:N (interFoam, 40 steps), cht:N (chtMultiRegionFoam multiRegionHeater, counts x N in 3-D, 40 steps)"
         default: ""
       provider:
         description: "GPU provider: runpod (RunPod Secure Cloud, real NVIDIA driver, needed for brae) or packet (packet.ai)"
@@ -89,12 +89,33 @@ jobs:
         (github.event.label.name == 'gpu-compare' || github.event.label.name == 'gpu-compare-runpod'))
     runs-on: ubuntu-24.04
     container: nvidia/cuda:12.6.3-devel-ubuntu24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+      # Diagnostic (codes "cudaprobe <obj> <obj> -- <commit>..."): how long the
+      # device compiler takes on the given objects at each commit (10 min cap),
+      # then stop before any GPU is rented.
+      - name: CUDA compile probe
+        if: startsWith(env.RUN_CODES, 'cudaprobe')
+        run: |
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev curl ca-certificates >/dev/null
+          read -r -a w <<<"$RUN_CODES"; objs=(); commits=(); seen=0
+          for x in "${w[@]:1}"; do if [ "$x" = -- ]; then seen=1; elif [ $seen = 0 ]; then objs+=("$x"); else commits+=("$x"); fi; done
+          for c in "${commits[@]}"; do
+            d=/opt/probe/$c; mkdir -p "$d"
+            curl -fsSL "https://codeload.github.com/${{ github.repository }}/tar.gz/$c" | tar -xz -C "$d" --strip-components=1
+            cmake -S "$d" -B "$d/build" -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=ON -DVELA_BUILD_TESTS=OFF \
+              -DCMAKE_CUDA_ARCHITECTURES=80 > /dev/null
+            for o in "${objs[@]}"; do
+              t0=$(date +%s)
+              if timeout 600 make -C "$d/build" "src/solvers/$o.cpp.o" > "$d/$o.log" 2>&1; then r=ok; else r=FAIL/timeout; fi
+              echo "[probe] ${c:0:7} :: $o $(( $(date +%s) - t0 ))s $r"; [ $r = ok ] || tail -3 "$d/$o.log"
+            done
+          done
+          exit 1
       - name: Build VelaCFD
         run: |
-          apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev procps
           src=.
           if [ -n "$VELA_REF" ]; then
             apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null
@@ -103,7 +124,13 @@ jobs:
             src=/opt/vela/src; echo "Building VelaCFD at $VELA_REF"
           fi
           cmake -S "$src" -B /opt/vela/build -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=ON \
-            -DVELA_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES=80 -DCMAKE_CUDA_RUNTIME_LIBRARY=Static
+            -DVELA_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES=80 -DCMAKE_CUDA_RUNTIME_LIBRARY=Static \
+            -DCMAKE_CUDA_COMPILER_LAUNCHER="$PWD/ci/gpu/compare/timed_cc.sh"
+          # Every 5 minutes, list the compiler processes that are still running
+          # (a translation unit that never finishes shows by name).
+          ( while sleep 300; do echo "[tu-running] $(date -u +%H:%M)"
+              ps -eo etimes=,args= | grep -E 'cicc|ptxas|cudafe' | grep -v grep | cut -c1-240; done ) &
+          mon=$!; trap 'kill $mon 2>/dev/null || true' EXIT
           cmake --build /opt/vela/build -j"$(nproc)" --target velaSimple velaPimple velaRhoSimple velaInter
           cmake --build /opt/vela/build -j"$(nproc)" --target vela_cli || echo "no vela_cli target (older ref)"
           for ref in $VELA_ALT_REFS; do
@@ -366,3 +393,23 @@ jobs:
             echo "::error::FAILED TO TERMINATE pod(s) $ids. Still billing; the reaper will retry, or terminate it in the $PROVIDER console."
           fi
           exit $rc
+
+  # CPU cross-check: the cases that kept their fields rerun on a CPU build
+  # here; the log lists each field's GPU/CPU difference.
+  cpu-check:
+    needs: gpu
+    if: always() && needs.gpu.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: compare-results, path: results }
+      - name: Rerun the kept cases on the CPU and compare
+        run: |
+          [ -d results/fields ] || { echo "no kept fields"; exit 0; }
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends cmake g++ zlib1g-dev bc >/dev/null
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=OFF -DVELA_ENABLE_MPI=OFF -DVELA_BUILD_TESTS=OFF >/dev/null
+          cmake --build build -j"$(nproc)" --target vela_cli >/dev/null
+          bash ci/gpu/compare/cpu_check.sh results build/vela | tee cpu-check.txt
+          { echo '### GPU vs CPU fields'; echo '```'; cat cpu-check.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

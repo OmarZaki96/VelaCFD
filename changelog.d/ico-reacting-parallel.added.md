@@ -1,0 +1,1 @@
+- icoReactingMultiphaseInterFoam runs decomposed (`-parallel`): ghost values of the mixture fields are exchanged and the time-step limits, phase-fraction caps and printed statistics are global. Gated against OpenFOAM v1912's decomposed runs.

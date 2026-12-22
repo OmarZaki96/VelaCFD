@@ -61,6 +61,12 @@ void TwoPhaseEulerSolver::solveAlphasMultiphase() {
         for (const Phase& ph : phases_) sums.emplace_back(ctx, "phiSum" + ph.alpha->name(), scalar(0));
         const scalar dts = static_cast<scalar>(dt / static_cast<double>(nSub));
         for (label k = 0; k < nSub; ++k) {
+            // Crank-Nicolson: every store of the old level also moves it to
+            // the old-old one, so after the sub-cycles (and the store at
+            // clip) alpha's old-old level is the result of sub-cycle n - 1.
+            if (cn_ && k == nSub - 1)
+                for (Phase& ph : phases_)
+                    if (ph.alpha00.has) ph.alpha00.v = ph.alpha->internal().clone();
             for (std::size_t i = 0; i < np; ++i) psi0[i] = phases_[i].alpha->internal().clone();
             solveAlphasMultiphaseOnce(dts, psi0, rDtc);
             for (std::size_t i = 0; i < np; ++i) {

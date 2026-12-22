@@ -15,6 +15,8 @@
 #include <tuple>
 
 #include "cell_shapes.hpp"
+#include "ensight_file.hpp"
+#include "point_interpolation.hpp"
 #include "types.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
@@ -25,62 +27,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// One EnSight file: strings, integers and floats in ascii or C binary.
-class EnsightFile {
-public:
-    EnsightFile(const fs::path& path, bool binary) : os_(path, std::ios::binary), binary_(binary) {
-        if (!os_) throw std::runtime_error("cannot write " + path.string());
-    }
-    void str(const std::string& s) {
-        if (binary_) {
-            char buf[80] = {};
-            std::memcpy(buf, s.data(), std::min<std::size_t>(s.size(), 79));
-            os_.write(buf, 80);
-        } else {
-            os_ << s << "\n";
-        }
-    }
-    void integer(long long n) {
-        if (binary_) {
-            const std::int32_t v = static_cast<std::int32_t>(n);
-            os_.write(reinterpret_cast<const char*>(&v), 4);
-        } else {
-            char buf[32];
-            std::snprintf(buf, sizeof(buf), "%10lld\n", n);
-            os_ << buf;
-        }
-    }
-    // One element's (or face's) point numbers on a line.
-    void line(const std::vector<label>& v) {
-        if (binary_) {
-            for (label x : v) {
-                const std::int32_t i = static_cast<std::int32_t>(x);
-                os_.write(reinterpret_cast<const char*>(&i), 4);
-            }
-            return;
-        }
-        char buf[32];
-        for (label x : v) {
-            std::snprintf(buf, sizeof(buf), "%10lld", static_cast<long long>(x));
-            os_ << buf;
-        }
-        os_ << "\n";
-    }
-    void value(double x) {
-        if (binary_) {
-            const float f = static_cast<float>(x);
-            os_.write(reinterpret_cast<const char*>(&f), 4);
-        } else {
-            char buf[32];
-            std::snprintf(buf, sizeof(buf), "%12.5e\n", static_cast<double>(static_cast<float>(x)));
-            os_ << buf;
-        }
-    }
-
-private:
-    std::ofstream os_;
-    bool binary_;
-};
+using EnsightFile = ensight::File;
 
 // Decomposed runs: every processor's lists one after the other, in rank order.
 std::vector<std::vector<label>> gatherLists(const std::vector<std::vector<label>>& local) {
@@ -138,10 +85,7 @@ std::vector<Vec3> mergePoints(const std::vector<Vec3>& local, const std::vector<
     return merged;
 }
 
-const char* cellTypeName(int k) {
-    static const char* names[] = {"tetra4", "pyramid5", "penta6", "hexa8"};
-    return names[k];
-}
+using ensight::cellTypeName;
 
 }  // namespace
 
@@ -150,17 +94,13 @@ EnsightWrite::EnsightWrite(Host& host, std::string name, const io::Dictionary& d
     for (const char* k : {"selection", "faceZones", "consider"}) {
         if (dict.found(k)) io::refuse("functionObjects", dict.path() + ": ensightWrite " + k);
     }
-    if (dict.getOrDefault<bool>("nodeValues", false))
-        io::refuse("functionObjects", dict.path() + ": ensightWrite nodeValues (point data)");
+    nodeValues_ = dict.getOrDefault<bool>("nodeValues", false);
+    if (nodeValues_ && parallel::nRanks() > 1)
+        io::refuse("functionObjects", dict.path() + ": ensightWrite nodeValues in a decomposed run");
     if (!dict.getOrDefault<bool>("collateTimes", true))
         io::refuse("functionObjects", dict.path() + ": ensightWrite collateTimes false");
-    for (const std::string& f : dict.get<std::vector<std::string>>("fields")) {
-        if (f.find_first_of(".*+?|()[]^$\\") != std::string::npos) {
-            io::refuse("functionObjects",
-                       dict.path() + ": ensightWrite field patterns (" + f + "); list the field names");
-        }
-        fields_.push_back(f);
-    }
+    // Names or regular expressions (OpenFOAM wordRes).
+    fields_ = dict.get<std::vector<std::string>>("fields");
     std::string format = host.caseRef().control().writeFormat;
     dict.readIfPresent("format", format);
     if (format != "ascii" && format != "binary") {
@@ -168,6 +108,11 @@ EnsightWrite::EnsightWrite(Host& host, std::string name, const io::Dictionary& d
     }
     binary_ = format == "binary";
     width_ = dict.getOrDefault<int>("width", 8);
+    // ensightCase: consecutive numbers the times 0, 1, 2, ... (nextTime)
+    // instead of by time index; overwrite removes an existing output
+    // directory when the case is first written.
+    consecutive_ = dict.getOrDefault<bool>("consecutive", false);
+    overwrite_ = dict.getOrDefault<bool>("overwrite", false);
 
     const PolyMesh& mesh = host.polyMesh();
     std::vector<label> patches;
@@ -233,6 +178,7 @@ EnsightWrite::EnsightWrite(Host& host, std::string name, const io::Dictionary& d
     }
 
     points_ = mesh.points;
+    if (nodeValues_) cellPoint_ = std::make_unique<CellPointInterpolation>(mesh);
     for (PatchPart& part : parts_) {
         for (label g : part.points) part.coords.push_back(mesh.points[static_cast<std::size_t>(g)]);
     }
@@ -348,26 +294,19 @@ void EnsightWrite::write() {
     if (casePath.filename().empty()) casePath = casePath.parent_path();
     const std::string caseName = casePath.filename().string();
     char idx[32];
-    std::snprintf(idx, sizeof(idx), "%0*lld", width_, host_.timeIndex());
+    const bool newTime = times_.empty() || times_.back().second != host_.time();
+    const long long index = consecutive_ ? static_cast<long long>(times_.size()) - (newTime ? 0 : 1)
+                                         : static_cast<long long>(host_.timeIndex());
+    std::snprintf(idx, sizeof(idx), "%0*lld", width_, index);
     const std::string tdir = idx;
     const bool master = parallel::master();
+    if (master && overwrite_ && !initialised_ && fs::exists(dir)) fs::remove_all(dir);
+    initialised_ = true;
     if (master) fs::create_directories(dir / "data" / tdir);
 
     // Fields: scalars, then vectors, each sorted by name.
     std::vector<std::string> scalars, vectors;
-    for (const std::string& f : fields_) {
-        if (scalarField(f))
-            scalars.push_back(f);
-        else if (vectorField(f))
-            vectors.push_back(f);
-        else
-            io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + f,
-                                  "ensightWrite: field " + f + " not found");
-    }
-    std::sort(scalars.begin(), scalars.end());
-    std::sort(vectors.begin(), vectors.end());
-    scalars.erase(std::unique(scalars.begin(), scalars.end()), scalars.end());
-    vectors.erase(std::unique(vectors.begin(), vectors.end()), vectors.end());
+    selectVolFields(fields_, scalars, vectors, "ensightWrite");
     if (log_) {
         host_.log() << "ensightWrite " << name_ << " write: (";
         for (const std::string& f : scalars) host_.log() << " " << f;
@@ -404,15 +343,42 @@ void EnsightWrite::write() {
             return parallel::nRanks() > 1 ? parallel::allGatherv(v) : v;
         };
         std::vector<std::vector<scalar>> blocks;  // in file order
-        for (int b = 0; b < 5; ++b) {
-            if ((b < 4 ? cellPoints_[b].empty() : polyFaces_.empty())) continue;
-            for (int d = 0; d < nc; ++d) blocks.push_back(values(true, b < 4 ? cells_[b] : polyCells_, 0, d));
-        }
-        for (const PatchPart& part : parts_)
-            for (int b = 0; b < 3; ++b) {
-                if (part.facePoints[b].empty()) continue;
-                for (int d = 0; d < nc; ++d) blocks.push_back(values(false, part.faces[b], part.fvStart, d));
+        if (nodeValues_) {
+            // Point values (volPointInterpolation): the internal part at
+            // every mesh point, each patch part at its points.
+            std::vector<scalar> ps;
+            std::vector<Vec3> pv;
+            if (nc == 1)
+                ps = cellPoint_->pointValues(*scalarField(f));
+            else
+                pv = cellPoint_->pointValues(*vectorField(f));
+            const auto pointComp = [&](std::size_t i, int d) -> scalar {
+                if (nc == 1) return ps[i];
+                return d == 0 ? pv[i].x : d == 1 ? pv[i].y : pv[i].z;
+            };
+            for (int d = 0; d < nc; ++d) {
+                std::vector<scalar> v(points_.size());
+                for (std::size_t i = 0; i < v.size(); ++i) v[i] = pointComp(i, d);
+                blocks.push_back(std::move(v));
             }
+            for (const PatchPart& part : parts_)
+                for (int d = 0; d < nc; ++d) {
+                    std::vector<scalar> v;
+                    v.reserve(part.points.size());
+                    for (label g : part.points) v.push_back(pointComp(static_cast<std::size_t>(g), d));
+                    blocks.push_back(std::move(v));
+                }
+        } else {
+            for (int b = 0; b < 5; ++b) {
+                if ((b < 4 ? cellPoints_[b].empty() : polyFaces_.empty())) continue;
+                for (int d = 0; d < nc; ++d) blocks.push_back(values(true, b < 4 ? cells_[b] : polyCells_, 0, d));
+            }
+            for (const PatchPart& part : parts_)
+                for (int b = 0; b < 3; ++b) {
+                    if (part.facePoints[b].empty()) continue;
+                    for (int d = 0; d < nc; ++d) blocks.push_back(values(false, part.faces[b], part.fvStart, d));
+                }
+        }
         if (!master) return;
         EnsightFile os(dir / "data" / tdir / f, binary_);
         os.str(tdir + "/" + f + (nc == 1 ? " <scalar>" : " <vector>"));
@@ -422,6 +388,15 @@ void EnsightWrite::write() {
                 for (scalar x : blocks[next++]) os.value(static_cast<double>(x));
         };
         int partNo = 1;
+        if (nodeValues_) {
+            for (std::size_t k = 0; k <= parts_.size(); ++k) {
+                os.str("part");
+                os.integer(partNo++);
+                os.str("coordinates");
+                put();
+            }
+            return;
+        }
         os.str("part");
         os.integer(partNo++);
         for (int b = 0; b < 5; ++b) {
@@ -449,8 +424,7 @@ void EnsightWrite::write() {
     }
 
     // The case file, for every time written so far.
-    if (times_.empty() || times_.back().first != host_.timeIndex())
-        times_.emplace_back(host_.timeIndex(), host_.time());
+    if (newTime) times_.emplace_back(index, host_.time());
     for (const std::string& f : scalars) variables_[f] = 1;
     for (const std::string& f : vectors) variables_[f] = 3;
     std::ofstream os(dir / (caseName + ".case"));
@@ -463,8 +437,8 @@ void EnsightWrite::write() {
     os << "\nVARIABLE\n";
     char buf[256];
     for (const auto& [f, nc] : variables_) {
-        std::snprintf(buf, sizeof(buf), "%s per element: 1  %-15s data/%s/%s\n", nc == 1 ? "scalar" : "vector",
-                      f.c_str(), stars.c_str(), f.c_str());
+        std::snprintf(buf, sizeof(buf), "%s per %s1  %-15s data/%s/%s\n", nc == 1 ? "scalar" : "vector",
+                      nodeValues_ ? "node:    " : "element: ", f.c_str(), stars.c_str(), f.c_str());
         os << buf;
     }
     os << "\nTIME\ntime set:               1\nnumber of steps:        " << times_.size() << "\n";

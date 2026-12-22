@@ -24,6 +24,10 @@ struct TopoContext {
     const MeshGeometry* geometry = nullptr;
     std::string polyMeshDir;  // sets are read from <polyMeshDir>/sets/<name>
     std::string timeDir;      // fieldToCell reads <timeDir>/<field>
+    // The cell centres box/rotatedBox/sphere/cylinder sources test, when
+    // they are not geometry->cellCentres: OpenFOAM v2412 moves them with a
+    // source's solidBodyMotionFunction (fvOptions selectionMode geometric).
+    const std::vector<Vec3>* cellCentres = nullptr;
 };
 
 // Kind of set a source type adds to; throws an UnsupportedError naming the
@@ -38,6 +42,21 @@ std::vector<std::string> supportedTopoSources();
 // without indentation, e.g. "Adding cells with centre within boxes ...".
 std::string applyTopoSource(const std::string& type, const io::Dictionary& dict, const TopoContext& ctx,
                             std::vector<char>& selected);
+
+// The log line of a source applied with action subtract ("Adding ..." ->
+// "Removing ...", with OpenFOAM's wording quirks).
+std::string removingMessage(const std::string& type, std::string line);
+
+// Zone-set sources: setToCellZone, setToFaceZone, setsToFaceZone,
+// faceZoneToFaceZone and setToPointZone (dictionary keys as topoSetDict
+// spells them). Marks `selected` and, for face zones, the orientation of
+// each face in `flip`; faces already in the zone (`current`) keep their
+// orientation. `warnings` receives OpenFOAM's warnings (setsToFaceZone
+// faces whose orientation the cell set leaves undetermined).
+bool isZoneSource(const std::string& type);
+std::string applyZoneSource(const std::string& type, const io::Dictionary& dict, const TopoContext& ctx, SetKind kind,
+                            bool subtract, const std::vector<char>& current, std::vector<char>& selected,
+                            std::vector<char>& flip, std::vector<std::string>* warnings = nullptr);
 
 // OpenFOAM's short number format (6 significant digits) for log lines.
 std::string formatNumber(double v);

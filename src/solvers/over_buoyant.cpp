@@ -194,8 +194,8 @@ OverBuoyantPimpleSolver::OverBuoyantPimpleSolver(const std::string& caseDir, std
     overset_->suppress("grad(p_rgh)");
     ctx_->setOverset(overset_);
     const label n = ctx_->nCells();
-    cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
-    interpolatedCells_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
+    cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n + ctx_->nGhosts()), scalar(1)));
+    interpolatedCells_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n + ctx_->nGhosts()), scalar(1)));
     // kOmegaSST and realizableKE are validated here (movingBox) but not in
     // overPimpleDyMFoam, which shares the other checks.
     if (const std::string t = turbulence_->type(); t != "kOmegaSST" && t != "realizableKE")
@@ -234,10 +234,7 @@ void OverBuoyantPimpleSolver::updateOverset() {
     overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
     const overset::CellCellStencil& st = overset_->stencil();
     log_ << overset_->method() << " : detected " << st.nZones << " mesh regions\n";
-    log_ << "Overset analysis : nCells : " << nc << "\n"
-         << "    calculated   : " << st.count(overset::calculated) << "\n"
-         << "    interpolated : " << st.count(overset::interpolated) << "\n"
-         << "    hole         : " << st.count(overset::hole) << "\n\n";
+    overset_->printAnalysis(log_);
 
     // dynamicMotionSolverListFvMesh::update: U.correctBoundaryConditions()
     // (interpolates U), then interpolateFields(): every registered volume
@@ -287,8 +284,9 @@ void OverBuoyantPimpleSolver::updateOverset() {
 
     // setCellMask.H; the old mask is the previous step's (the current one
     // at the first step: cellMask.oldTime() is created then).
-    Array<scalar> newMask(nc);
-    detail::oversetCellMask(nc, overset_->cellTypes().data(), newMask.data(), interpolatedCells_.data());
+    Array<scalar> newMask(nc + ctx_->nGhosts());
+    detail::oversetCellMask(nc + ctx_->nGhosts(), overset_->cellTypesWithGhosts().data(), newMask.data(),
+                            interpolatedCells_.data());
     cellMaskOld_ = masksSet_ ? std::move(cellMask_) : newMask.clone();
     cellMask_ = std::move(newMask);
     masksSet_ = true;
@@ -487,7 +485,8 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
                 });
         }
         pEqn -= fv::fvm::laplacian(rhorAUf, pRgh, lapS, gradP);
-        const bool finalInner = o.finalOuter && o.finalCorrector && finalNonOrth;
+        // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
+        const bool finalInner = o.finalCorrector && finalNonOrth;
         logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
         if (!finalNonOrth) continue;
         auto fl = pEqn.flux();

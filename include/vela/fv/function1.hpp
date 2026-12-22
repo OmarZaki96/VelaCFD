@@ -10,10 +10,10 @@
 //   key linearRamp; ... start 0; duration 2;   (coefficients may also sit
 //                                               next to the entry)
 //
-// Supported types: constant, uniform, zero, one, table and csvFile (linear or step
+// Supported types: constant, uniform, zero, one, table, csvFile, tableFile (linear or step
 // interpolation; outOfBounds clamp, error, warn, repeat), polynomial,
 // sine, square, linearRamp, quadraticRamp, halfCosineRamp, quarterSineRamp,
-// quarterCosineRamp. Evaluated on the host (a boundary condition calls it
+// quarterCosineRamp, squarePulse. Evaluated on the host (a boundary condition calls it
 // once per update and fills its device arrays with the result).
 
 #include <memory>
@@ -40,6 +40,11 @@ public:
     // A table with linear interpolation, clamped at its ends: its points
     // (for device evaluation as tableValue below). False for other types.
     virtual bool linearTable(std::vector<double>& /*x*/, std::vector<T>& /*y*/) const { return false; }
+    // The integral from x1 to x2, for the types OpenFOAM v1912 integrates
+    // (constant, table inside its range, polynomial); integrable() says
+    // whether integrate() is available.
+    virtual bool integrable() const { return false; }
+    virtual T integrate(double x1, double x2) const;
 
     // Reads entry `key` of `dict`. Throws with the entry path for unknown
     // types or malformed coefficients.

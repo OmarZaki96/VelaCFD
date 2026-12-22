@@ -1,0 +1,464 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of OpenFOAM Foundation (OpenFOAM 13) multicomponentFluid
+# cases with the clouds fvModel (constant/cloudProperties, `type
+# reactingCloud`). OpenFOAM v1912, which CI installs, differs from OpenFOAM
+# 13 here (parcel injection without an injection move, deferred parcels,
+# uniformParcelSize, unity-Lewis species diffusion, the gravity of the
+# buoyancyForce fvModel on p without p_rgh, the viscous stress form), so the
+# cases are compared with results OpenFOAM 13's foamRun computed for them,
+# stored gzipped in tests/lagrangian/data/foundationClouds.
+#
+# Case drops (after the parcelInBox tutorial): a 0.1 m box of hot air
+# (473 K, 1% water vapour, 5 x 5 x 5 cells), laminar, gravity, three water
+# droplets (manualInjection, 100 um, 350 K, 0.5 m/s downwards; one starts
+# 5 mm above the floor and rebounds), two-way coupled (rho, U, Yi, h
+# explicit), RanzMarshall heat transfer and liquidEvaporation, 20 steps of
+# 1 ms. The gas fields and the parcels are compared.
+# Case patch: a 0.2 x 0.05 x 0.05 m channel (8 x 4 x 3 cells) with the
+# same gas and droplets injected through the inlet patch from 2 ms
+# (patchInjection, 2500 parcels/s, 2e-6 kg/s, 1 m/s, tabulatedDensity sizes
+# with Q 3): OpenFOAM 13's random stream (one generator per cloud, a child
+# generator per size distribution), the face-triangle sampling of the patch,
+# the deferred parcel counts and parcels starting part way through the step.
+# Case mass: the patch case with two massSource fvModels: a square pulse
+# of 1e-5 kg/s into one cell (from 4 to 14 ms; U, T and the species from
+# their uniformInletOutlet source conditions) and a constant 5e-6 kg/s sink
+# over the last two cell columns (uniformInletOutlet, internal and
+# uniformFixedValue conditions): OpenFOAM 13's field sources, the energy of
+# the source temperature and mass fractions, and the mass in the continuity
+# and pressure equations.
+# Case spray: the drops box with a sprayCloud (SprayParcel liquid
+# properties at the cell pressure, ReitzDiwakar breakup) fed by two
+# coneInjection models: a disc nozzle with flowRateAndDischarge velocity, a
+# table flowRateProfile (OpenFOAM 13's table integral) and RosinRammler
+# sizes, and a point nozzle from 1.5 ms with constant velocity and a fixed
+# size (each topoChange and disc position locates with a particle, which
+# takes an id). The carrier's viscous coefficient is rho*(mu/rho of the
+# thermo), which differs from mu in the evaporating cells.
+# Case semi: the spray case with rho, U, Yi and h semiImplicit: OpenFOAM
+# 13's Sp(neg(S) S/psi, psi) + pos0(S) S mass source in the continuity and
+# pressure equations, and the enthalpy source with thermo.Cp() as the last
+# thermo.correct() left it (before the species solve).
+# Decomposed cases (mpirun -parallel; MPIRUN overrides the launcher):
+# patchPar, the patch case on 2 processors (1 2 1), the inlet patch split
+# between them, and sprayPar, the spray case on 4 (2 2 1). OpenFOAM 13
+# seeds each processor's generators with (UINT64_MAX/nProcs)*myProcNo added,
+# draws the patch's area fraction and the disc positions on the master
+# only (globalScalar01), samples positions and sizes on the processor that
+# injects, gives each processor its own particle ids and sums the parcels'
+# mass over the processors for the particle numbers. The gas fields
+# (reconstructed) and each processor's parcels are compared with stored
+# OpenFOAM 13 -parallel results.
+# Must-fail control: the drops case with the droplets' T0 350 -> 350.1.
+#
+# MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
+# the stored reference.
+#
+# Usage: tests/lagrangian/foundation_clouds_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "foundation_clouds_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: foundation_clouds_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/foundationClouds"
+FIELDS="$HERE/../solvers/compare_fields.py"
+CLOUD="$HERE/compare_cloud.py"
+TOL=${VELA_FCLOUD_TOL:-1e-9}
+# U: velocities near 1e-5 m/s in still cells carry the round-off of the
+# 1e5 Pa pressure (solved to 1e-14 relative); the drops case moves by 1e-8
+# when only the ddtCorr SMALL changes (1e-15 vs OpenFOAM 13's DBL_EPSILON).
+U_TOL=${VELA_FCLOUD_U_TOL:-3e-8}
+CLOUD_TOL=${VELA_FCLOUD_CLOUD_TOL:-1e-9}
+END=0.02
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+
+header() {
+    printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
+}
+
+field() {  # file class dims value walls-type
+    { header "$2" "$(basename "$1")"
+      cat <<EOF
+dimensions $3;
+internalField uniform $4;
+boundaryField
+{
+    walls { $5 }
+    "(back|front)" { type symmetryPlane; }
+    "(inlet|outlet)" { type zeroGradient; }
+}
+EOF
+    } > "$1"
+}
+
+injection() {  # kind
+    if [ "$1" = spray ]; then
+        cat <<'EOF'
+        disc
+        {
+            type coneInjection; SOI 0; massTotal 2e-6; uniformParcelSize volume;
+            injectionMethod disc; flowType flowRateAndDischarge; dInner 2e-4; dOuter 1e-3;
+            duration 0.01; position (0.0512 0.0731 0.0043); direction (0.1 -1 0.05);
+            parcelsPerSecond 2300; Cd constant 0.9; thetaInner constant 5; thetaOuter constant 25;
+            flowRateProfile table ((0 0.2) (0.003 1) (0.0071 0.8) (0.01 0) (1 0));
+            sizeDistribution { type RosinRammler; Q 3; min 2e-05; max 0.00015; d 8e-05; n 3; }
+        }
+        point
+        {
+            type coneInjection; SOI 0.0015; massTotal 5e-7; uniformParcelSize volume;
+            injectionMethod point; flowType constantVelocity; Umag constant 0.8;
+            duration 0.008; position (0.0271 0.0623 0.0041); direction (0 -1 0);
+            parcelsPerSecond 1500; thetaInner constant 0; thetaOuter constant 20;
+            sizeDistribution { type fixedValue; value 6e-05; }
+        }
+EOF
+    elif [ "$1" = patch ]; then
+        cat <<'EOF'
+        model1
+        {
+            type patchInjection; SOI 0.002; massFlowRate 2e-6; uniformParcelSize volume;
+            patchName inlet; duration 1; parcelsPerSecond 2500; U0 (1 0 0);
+            sizeDistribution
+            {
+                type tabulatedDensity; Q 3;
+                distribution ((20e-06 0.1) (40e-06 1) (60e-06 2) (80e-06 1.5) (100e-06 0.2));
+            }
+        }
+EOF
+    else
+        cat <<'EOF'
+        model1
+        {
+            type manualInjection; massTotal 1.570796e-09; uniformParcelSize volume; SOI 0;
+            positionsFile "cloudPositions"; U0 (0 -0.5 0);
+            sizeDistribution { type fixedValue; value 100e-06; }
+        }
+EOF
+    fi
+}
+
+setUp() {  # dir T0 [kind: drops|patch]
+    local c=$1 t0=$2 kind=${3:-drops} sch=explicit
+    # Case semi: the spray case with semi-implicit cloud sources.
+    if [ "$kind" = semi ]; then kind=spray; sch=semiImplicit; fi
+    rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
+    if [ "$kind" = patch ] || [ "$kind" = mass ]; then
+    { header dictionary blockMeshDict
+      cat <<'EOF'
+convertToMeters 0.01;
+vertices ((0 0 0) (20 0 0) (20 5 0) (0 5 0) (0 0 5) (20 0 5) (20 5 5) (0 5 5));
+blocks (hex (0 1 2 3 4 5 6 7) (8 4 3) simpleGrading (1 1 1));
+boundary
+(
+    walls { type wall; faces ((3 7 6 2) (1 5 4 0) (0 3 2 1) (4 5 6 7)); }
+    inlet { type patch; faces ((0 4 7 3)); }
+    outlet { type patch; faces ((2 6 5 1)); }
+);
+EOF
+    } > "$c/system/blockMeshDict"
+    else
+    { header dictionary blockMeshDict
+      cat <<'EOF'
+convertToMeters 0.1;
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.1) (1 0 0.1) (1 1 0.1) (0 1 0.1));
+blocks (hex (0 1 2 3 4 5 6 7) (5 5 5) simpleGrading (1 1 1));
+boundary
+(
+    walls { type wall; faces ((3 7 6 2) (1 5 4 0) (0 4 7 3) (2 6 5 1)); }
+    back { type symmetryPlane; faces ((0 3 2 1)); }
+    front { type symmetryPlane; faces ((4 5 6 7)); }
+);
+EOF
+    } > "$c/system/blockMeshDict"
+    fi
+    { header dictionary controlDict
+      cat <<EOF
+solver multicomponentFluid;
+startFrom startTime; startTime 0; stopAt endTime; endTime $END; deltaT 1e-3;
+writeControl timeStep; writeInterval 20;
+writeFormat ascii; writePrecision 17; writeCompression off; timeFormat general; timePrecision 6;
+runTimeModifiable false; adjustTimeStep no;
+EOF
+    } > "$c/system/controlDict"
+    { header dictionary fvSchemes
+      cat <<'EOF'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    default none;
+    div(phi,U) Gauss upwind;
+    div(phi,K) Gauss upwind;
+    div(phi,Yi_h) Gauss upwind;
+    div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear orthogonal; }
+interpolationSchemes { default linear; }
+snGradSchemes { default orthogonal; }
+EOF
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF'
+solvers
+{
+    "rho.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }
+    "U.*" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; }
+    "p.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }
+    "(Yi|H2O|h).*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }
+}
+PIMPLE { nCorrectors 2; nNonOrthogonalCorrectors 0; momentumPredictor yes; }
+EOF
+    } > "$c/system/fvSolution"
+    { header uniformDimensionedVectorField g
+      echo 'dimensions [0 1 -2 0 0 0 0]; value (0 -9.81 0);'
+    } > "$c/constant/g"
+    { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
+    { header dictionary physicalProperties
+      cat <<'EOF'
+thermoType
+{
+    type heRhoThermo; mixture multicomponentMixture; transport sutherland; thermo janaf;
+    energy sensibleEnthalpy; equationOfState perfectGas; specie specie;
+}
+species (air H2O);
+defaultSpecie air;
+air
+{
+    specie { molWeight 28.9596; }
+    thermodynamics
+    {
+        Tlow 200; Thigh 3000; Tcommon 1000;
+        highCpCoeffs (3.05809 0.00133634 -4.73394e-07 7.38653e-11 -3.34205e-15 -972.89 6.09034);
+        lowCpCoeffs (3.393 0.000544363 -1.24622e-06 2.65579e-09 -1.35538e-12 -1029.28 4.43259);
+    }
+    transport { As 1.67212e-06; Ts 170.672; }
+}
+H2O
+{
+    specie { molWeight 18.0153; }
+    thermodynamics
+    {
+        Tlow 200; Thigh 5000; Tcommon 1000;
+        highCpCoeffs (2.67215 0.00305629 -8.73026e-07 1.201e-10 -6.39162e-15 -29899.2 6.86282);
+        lowCpCoeffs (3.38684 0.00347498 -6.3547e-06 6.96858e-09 -2.50659e-12 -30208.1 2.59023);
+    }
+    transport { As 1.67212e-06; Ts 170.672; }
+}
+liquids { H2O; }
+solids {}
+EOF
+    } > "$c/constant/physicalProperties"
+    { header dictionary fvModels
+      cat <<'EOF'
+buoyancyForce { type buoyancyForce; }
+clouds { type clouds; libs ("liblagrangianParcel.so"); }
+EOF
+    } > "$c/constant/fvModels"
+    { header vectorField cloudPositions
+      echo '((0.05 0.005 0.005) (0.03 0.05 0.005) (0.07 0.08 0.005))'
+    } > "$c/constant/cloudPositions"
+    { header dictionary cloudProperties
+      cat <<EOF
+type $([ "$kind" = spray ] && echo sprayCloud || echo reactingCloud);
+solution
+{
+    coupled true; transient yes; cellValueSourceCorrection off; maxCo 0.3;
+    sourceTerms { schemes { rho $sch 1; U $sch 1; Yi $sch 1; h $sch 1; radiation explicit 1; } }
+    interpolationSchemes { rho cell; U cellPoint; mu cell; T cell; Cp cell; kappa cell; p cell; }
+    integrationSchemes { U Euler; T Euler; }
+}
+constantProperties { rho0 1000; T0 $t0; Cp0 4100; constantVolume false; }
+subModels
+{
+    particleForces { sphereDrag; gravity; }
+    injectionModels
+    {
+$(injection "${kind/mass/patch}")
+    }
+    dispersionModel none;
+    patchInteractionModel standardWallInteraction;
+    heatTransferModel RanzMarshall;
+    compositionModel singlePhaseMixture;
+    phaseChangeModel liquidEvaporation;
+    stochasticCollisionModel none;
+    surfaceFilmModel none;
+    radiation off;
+    standardWallInteractionCoeffs { type rebound; }
+    RanzMarshallCoeffs { BirdCorrection off; }
+$([ "$kind" = spray ] && echo '    atomisationModel none; breakupModel ReitzDiwakar;
+    ReitzDiwakarCoeffs { solveOscillationEq yes; Cbag 6; Cb 0.785; Cstrip 0.5; Cs 10; }')
+    singlePhaseMixtureCoeffs { phases (liquid { H2O 1; }); }
+    liquidEvaporationCoeffs { enthalpyTransfer enthalpyDifference; activeLiquids (H2O); }
+}
+cloudFunctions {}
+EOF
+    } > "$c/constant/cloudProperties"
+    field "$c/0/T" volScalarField '[0 0 0 1 0 0 0]' 473 'type zeroGradient;'
+    field "$c/0/U" volVectorField '[0 1 -1 0 0 0 0]' '(0 0 0)' 'type noSlip;'
+    field "$c/0/p" volScalarField '[1 -1 -2 0 0 0 0]' 100000 'type fixedFluxPressure; value uniform 100000;'
+    field "$c/0/H2O" volScalarField '[0 0 0 0 0 0 0]' 0.01 'type zeroGradient;'
+    field "$c/0/air" volScalarField '[0 0 0 0 0 0 0]' 0.99 'type zeroGradient;'
+    if [ "$kind" = mass ]; then
+        { header dictionary fvModels
+          cat <<'EOF'
+buoyancyForce { type buoyancyForce; }
+clouds { type clouds; libs ("liblagrangianParcel.so"); }
+massIn
+{
+    type massSource;
+    cellZone { type containsPoints; points ((0.0612 0.0201 0.0231)); }
+    massFlowRate { type scale; scale squarePulse; start 0.004; duration 0.01; value 1e-5; }
+}
+massOut
+{
+    type massSource;
+    cellZone { type box; min (0.151 -1 -1); max (1 1 1); }
+    massFlowRate -5e-6;
+}
+EOF
+        } > "$c/constant/fvModels"
+        sources "$c/0/U" 'type uniformInletOutlet; uniformInletValue (0 0.5 0);' 'type uniformInletOutlet; uniformInletValue (0 0 0);'
+        sources "$c/0/T" 'type uniformInletOutlet; uniformInletValue 400;' 'type internal;'
+        sources "$c/0/H2O" 'type uniformInletOutlet; uniformInletValue 0.05;' 'type uniformFixedValue; uniformValue 0.01;'
+        sources "$c/0/air" 'type uniformInletOutlet; uniformInletValue 0.95;' 'type uniformFixedValue; uniformValue 0.99;'
+    fi
+}
+
+sources() {  # file massIn-condition massOut-condition
+    printf 'sources\n{\n    massIn { %s }\n    massOut { %s }\n}\n' "$2" "$3" >> "$1"
+}
+
+GAS="T U p H2O rho"
+# name:base-case:processors:simple n
+PAR_CASES=${VELA_FCLOUD_PAR_CASES:-patchPar:patch:2:1_2_1 sprayPar:spray:4:2_2_1}
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+
+decompDict() {  # dir processors n
+    { header dictionary decomposeParDict
+      printf 'numberOfSubdomains %s;\nmethod simple;\nsimpleCoeffs { n (%s); }\n' "$2" "${3//_/ }"
+    } > "$1/system/decomposeParDict"
+}
+# VELA_FCLOUD_CASES picks cases (MAKE_REFERENCE then rewrites only those).
+CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi}
+CLOUD_FIELDS="U,d,T,Cp,nParticle,age"
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    for k in $CASES; do
+        rm -rf "${REF:?}/$k"
+        mkdir -p "$REF/$k/lagrangian/cloud"
+        setUp "$WORK/$k" 350 "$k"
+        (cd "$WORK/$k" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+            { echo "OpenFOAM failed for $k"; exit 1; }
+        for f in $GAS; do gzip -9 -c "$WORK/$k/$END/$f" > "$REF/$k/$f.gz"; done
+        for f in positions $(echo "$CLOUD_FIELDS" | tr , ' ') origId; do
+            gzip -9 -c "$WORK/$k/$END/lagrangian/cloud/$f" > "$REF/$k/lagrangian/cloud/$f.gz"
+        done
+    done
+    for e in $PAR_CASES; do
+        IFS=: read -r k base np n <<< "$e"
+        rm -rf "${REF:?}/$k"
+        setUp "$WORK/$k" 350 "$base"
+        decompDict "$WORK/$k" "$np" "$n"
+        (cd "$WORK/$k" && blockMesh > log.blockMesh 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+            $MPIRUN -np "$np" foamRun -parallel > log.foamRun 2>&1 < /dev/null &&
+            reconstructPar -latestTime > log.reconstructPar 2>&1) || { echo "OpenFOAM failed for $k"; exit 1; }
+        mkdir -p "$REF/$k"
+        for f in $GAS; do gzip -9 -c "$WORK/$k/$END/$f" > "$REF/$k/$f.gz"; done
+        for pd in "$WORK/$k"/processor*; do
+            c=$pd/$END/lagrangian/cloud
+            [ -f "$c/origId" ] || continue
+            mkdir -p "$REF/$k/$(basename "$pd")"
+            for f in positions $(echo "$CLOUD_FIELDS" | tr , ' ') origId origProcId; do
+                gzip -9 -c "$c/$f" > "$REF/$k/$(basename "$pd")/$f.gz"
+            done
+        done
+    done
+    echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
+
+reference() {  # case -> unpacked reference time directory
+    local r=$WORK/reference/$1/$END
+    rm -rf "${WORK:?}/reference/$1"; mkdir -p "$r/lagrangian/cloud"
+    for f in "$REF/$1"/*.gz; do gunzip -c "$f" > "$r/$(basename "$f" .gz)"; done
+    for f in "$REF/$1"/lagrangian/cloud/*.gz; do gunzip -c "$f" > "$r/lagrangian/cloud/$(basename "$f" .gz)"; done
+    echo "$r"
+}
+
+compare() {  # reference-case vela-time-dir
+    local ref ok=0
+    ref=$(reference "$1")
+    python3 "$FIELDS" "$2" "$ref" "$TOL" T p H2O rho || ok=1
+    python3 "$FIELDS" "$2" "$ref" "$U_TOL" U || ok=1
+    python3 "$CLOUD" "$ref/lagrangian/cloud" "$2/lagrangian/cloud" "$CLOUD_TOL" "$CLOUD_FIELDS" || ok=1
+    return $ok
+}
+
+runVela() {  # dir
+    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" -strict > log.vela 2>&1) ||
+        { echo "vela failed for $1"; tail -20 "$1/log.vela"; exit 1; }
+}
+
+fail=0
+for k in $CASES; do
+    setUp "$WORK/$k" 350 "$k"
+    runVela "$WORK/$k"
+    if compare "$k" "$WORK/$k/$END" > "$WORK/$k/compare.log" 2>&1; then
+        cat "$WORK/$k/compare.log"; echo "PASS $k"
+    else
+        cat "$WORK/$k/compare.log"; echo "FAIL $k"; fail=1
+    fi
+done
+
+for e in $PAR_CASES; do
+    IFS=: read -r k base np n <<< "$e"
+    setUp "$WORK/$k" 350 "$base"
+    decompDict "$WORK/$k" "$np" "$n"
+    (cd "$WORK/$k" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+        "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np "$np" "$BUILD/vela" -parallel -strict -case "$WORK/$k" > log.vela 2>&1 < /dev/null &&
+        "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { echo "vela failed for $k"; tail -20 "$WORK/$k/log.vela"; exit 1; }
+    ok=0
+    {
+        ref=$WORK/reference/$k/$END
+        rm -rf "${WORK:?}/reference/$k"; mkdir -p "$ref"
+        for f in "$REF/$k"/*.gz; do gunzip -c "$f" > "$ref/$(basename "$f" .gz)"; done
+        python3 "$FIELDS" "$WORK/$k/$END" "$ref" "$TOL" T p H2O rho || ok=1
+        python3 "$FIELDS" "$WORK/$k/$END" "$ref" "$U_TOL" U || ok=1
+        for pd in "$WORK/$k"/processor*; do
+            pn=$(basename "$pd")
+            if [ ! -d "$REF/$k/$pn" ]; then
+                [ -f "$pd/$END/lagrangian/cloud/origId" ] && { echo "$pn: parcels where OpenFOAM has none"; ok=1; }
+                continue
+            fi
+            mkdir -p "$ref/$pn"
+            for f in "$REF/$k/$pn"/*.gz; do gunzip -c "$f" > "$ref/$pn/$(basename "$f" .gz)"; done
+            echo "-- $pn"
+            python3 "$CLOUD" "$ref/$pn" "$pd/$END/lagrangian/cloud" "$CLOUD_TOL" "$CLOUD_FIELDS" || ok=1
+        done
+    } > "$WORK/$k/compare.log" 2>&1
+    cat "$WORK/$k/compare.log"
+    if [ "$ok" = 0 ]; then echo "PASS $k"; else echo "FAIL $k"; fail=1; fi
+done
+
+setUp "$WORK/control" 350.1
+runVela "$WORK/control"
+if compare drops "$WORK/control/$END" > "$WORK/control/compare.log" 2>&1; then
+    cat "$WORK/control/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the droplets' injection temperature"; fail=1
+else
+    echo "PASS must-fail control (T0 350 -> 350.1)"
+fi
+
+[ "$fail" = 0 ] && echo "== foundation clouds validation: PASS" || { echo "== foundation clouds validation: FAIL"; exit 1; }

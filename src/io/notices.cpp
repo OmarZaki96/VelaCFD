@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <iostream>
 #include <ostream>
+#include <set>
 
 #include "vela/io/case.hpp"
 #include "vela/io/parser.hpp"
@@ -156,19 +157,29 @@ void Notices::watch(const Dictionary& d, const std::string& file, std::vector<Un
     watched_.push_back({file, d, std::move(rules)});
 }
 
-void Notices::scan(const Dictionary& d, const std::string& prefix, const Watched& w) {
+void Notices::scan(const Dictionary& d, const std::string& prefix, const Watched& w, UnreadLevel floor) {
     for (const Entry* e : d.entries()) {
         const std::string path = prefix.empty() ? e->keyword() : prefix + "/" + e->keyword();
-        if (e->used()) {
-            if (e->isDict()) scan(e->dict(), path, w);
-            continue;
-        }
-        UnreadLevel level = UnreadLevel::loud;
+        UnreadLevel level = floor;
+        // A top-level entry that an #include brought from another file and
+        // nothing read holds $variables for the file (OpenFOAM
+        // Foundation tutorials: #include "caseSettings").
+        const bool fromInclude =
+            prefix.empty() && (e->included() || (e->isDict() && e->dict().sourceName() != d.sourceName()));
+        if (fromInclude) level = std::max(level, UnreadLevel::quiet);
         for (const auto& r : w.rules) {
             if (globMatch(r.pattern, path)) {
-                level = r.level;
+                level = std::max(level, r.level);
                 break;
             }
+        }
+        if (e->used()) {
+            // A dictionary only merged into others by "$name;", or one an
+            // #include brought whose $variables were partly read
+            // (v1912 annularThermalMixer: $:innerInlet.U from
+            // caseSettings): what was not read is reported at its own level.
+            if (e->isDict()) scan(e->dict(), path, w, (e->referencedOnly() || fromInclude) ? level : floor);
+            continue;
         }
         if (level == UnreadLevel::silent) continue;
         Notice n{NoticeKind::unread, w.file, path,
@@ -204,7 +215,7 @@ void Notices::scanUnread() {
     for (const auto& w : watched_) {
         // The dictionary's own path is the prefix of its entries' paths
         // ("boundaryField" for field files), so rules see full paths.
-        scan(w.dict, w.dict.path(), w);
+        scan(w.dict, w.dict.path(), w, UnreadLevel::loud);
     }
     // A misspelt keyword usually shows up twice: unread, and its correct
     // spelling defaulted. Point from one to the other.
@@ -317,7 +328,57 @@ std::string join(const std::vector<std::string>& v) {
 
 }  // namespace
 
-void checkCaseSupport(const std::string& caseDir, const Dictionary& control, bool movingMesh, bool refiningMesh) {
+bool knownLibraries(const Entry& e) {
+    bool allKnown = true;
+    for (const Token& t : e.stream()) {
+        if (t.type == Token::Type::Punctuation) continue;
+        std::string lib = t.text;
+        if (lib.rfind("lib", 0) == 0) lib = lib.substr(3);
+        if (lib.size() > 3 && lib.compare(lib.size() - 3, 3, ".so") == 0) lib.resize(lib.size() - 3);
+        // Libraries whose models VelaCFD selects by type (and refuses by
+        // name where it lacks one): function objects, overset, mesh
+        // motion and rigid bodies, snappyHexMesh (zeroFixedValue point
+        // conditions), thermal baffles, liquid properties, and the
+        // core, turbulence, atmospheric and fvOptions libraries.
+        static const std::set<std::string> known = {"fieldFunctionObjects",
+                                                    "fusedFiniteVolume",  // v2412 fusedGauss = Gauss
+                                                    "solverFunctionObjects",
+                                                    "initialisationFunctionObjects",
+                                                    "sampling",
+                                                    "forces",
+                                                    "utilityFunctionObjects",
+                                                    "lagrangianFunctionObjects",
+                                                    "reactingEulerFoamFunctionObjects",
+                                                    "randomProcessesFunctionObjects",
+                                                    "sixDoFRigidBodyState",
+                                                    "overset",
+                                                    "fvMotionSolvers",
+                                                    "lumpedPointMotion",
+                                                    "meshTools",
+                                                    "rigidBodyDynamics",
+                                                    "rigidBodyMeshMotion",
+                                                    "sixDoFRigidBodyMotion",
+                                                    "snappyHexMesh",
+                                                    "thermalBaffleModels",
+                                                    "semiPermeableBaffle",
+                                                    "liquidPropertiesFvPatchFields",
+                                                    "atmosphericModels",
+                                                    "incompressibleTurbulenceModels",
+                                                    "compressibleTurbulenceModels",
+                                                    "turbulenceModels",
+                                                    "turbulenceModelSchemes",
+                                                    "OpenFOAM",
+                                                    "finiteVolume",
+                                                    "fvOptions",
+                                                    "laserDTRM",  // laserDTRM reflection needs both
+                                                    "IncompressibleMultiphaseSystems"};
+        if (known.count(lib) == 0) allKnown = false;
+    }
+    return allKnown;
+}
+
+void checkCaseSupport(const std::string& caseDir, const Dictionary& control, bool movingMesh, bool refiningMesh,
+                      bool interfaceTracking) {
     ParseOptions po;
     po.caseDir = caseDir;
     const fs::path c(caseDir);
@@ -328,6 +389,18 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
     // (foundationFvOptions); the others are refused.
     if (foundationDialect()) {
         const FoundationOptions fo = foundationFvOptions(caseDir);
+        // `bound` on p: compressibleVoF bounds p after each pressure solve.
+        const bool vof = control.getOrDefault<std::string>("solver", "") == "compressibleVoF";
+        for (const auto& [field, min] : fo.bounds)
+            if (!vof || field != "p")
+                refuse("fvConstraints", fo.source + ": bound of " + field +
+                                            " is supported only on p with the compressibleVoF solver");
+        if (!fo.vofCavitation.empty() && !vof)
+            refuse("fvModels", fo.source + ": " + fo.vofCavitation.front().first +
+                                   " (compressible::VoFCavitation) is supported only with the compressibleVoF solver");
+        if (!fo.bXiIgnition.empty() && control.getOrDefault<std::string>("solver", "") != "XiFluid")
+            refuse("fvModels", fo.source + ": " + fo.bXiIgnition.front().first +
+                                   " (b-Xi ignition) is supported only with the XiFluid solver");
         if (!fo.untranslated.empty())
             refuse("fvModels", fo.source + " define(s) " + join(fo.untranslated) +
                                    ", which VelaCFD cannot translate to fvOptions; running without them would give "
@@ -346,28 +419,44 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         }
     }
 
-    // PDRFoam runs on a static mesh whatever dynamicMeshDict says (the file
-    // is for PDRFoamAutoRefine).
+    // Solvers that v1912 builds on a static mesh (createMesh.H) never read
+    // dynamicMeshDict: PDRFoam (the file is for PDRFoamAutoRefine), the
+    // SIMPLE solvers, potentialFoam, icoFoam and pisoFoam (a case such as
+    // lumpedPointMotion/building keeps the file for its later transient run).
     std::string application;
     control.readIfPresent("application", application);
-    if (const fs::path p = c / "constant" / "dynamicMeshDict"; fs::exists(p) && application != "PDRFoam") {
-        const Dictionary d = readDictionary(p.string(), po);
+    static const std::set<std::string> staticMeshApps{"PDRFoam",           "simpleFoam",    "porousSimpleFoam",
+                                                      "SRFSimpleFoam",     "rhoSimpleFoam", "rhoPorousSimpleFoam",
+                                                      "buoyantSimpleFoam", "potentialFoam", "icoFoam",
+                                                      "pisoFoam"};
+    const bool staticApp = staticMeshApps.count(application) > 0;
+    if (const fs::path p = c / "constant" / "dynamicMeshDict"; fs::exists(p) && !staticApp) {
+        const Dictionary d = readDynamicMeshDict(p.string(), po);
         std::string type = "staticFvMesh";
         d.readIfPresent("dynamicFvMesh", type);
-        // OpenFOAM.org 10+: "mover", "topoChanger", "distributor".
-        const bool orgMotion = d.found("mover") || d.found("topoChanger") || d.found("distributor");
+        // OpenFOAM.org 10+: "mover", "topoChanger", "distributor". A
+        // distributor alone only rebalances a decomposed run's processors
+        // (the mesh and the solution are the same).
+        const bool orgMotion = d.found("mover") || d.found("topoChanger");
+        if (!orgMotion && d.found("distributor")) {
+            if (const Entry* e = d.findEntry("distributor")) e->markUsed();
+            notices().ignored("constant/dynamicMeshDict", "distributor",
+                              "load balancing between processors is not done (the mesh does not change)");
+        }
         const bool motionType = type == "dynamicMotionSolverFvMesh" || type == "dynamicMultiMotionSolverFvMesh" ||
-                                type == "dynamicOversetFvMesh";
-        const bool supported = (movingMesh && motionType) || (refiningMesh && type == "dynamicRefineFvMesh");
+                                type == "dynamicOversetFvMesh" || type == "dynamicMotionSolverTopoFvMesh";
+        const bool supported = (movingMesh && motionType) || (refiningMesh && type == "dynamicRefineFvMesh") ||
+                               (interfaceTracking && type == "interfaceTrackingFvMesh");
         if (orgMotion || (type != "staticFvMesh" && !supported))
             refuse(
                 "dynamicMesh",
                 "constant/dynamicMeshDict selects a moving or changing mesh (" +
                     (orgMotion ? std::string("mover/topoChanger") : type) + "); " +
                     (type == "dynamicRefineFvMesh" ? std::string("only pimpleFoam and interFoam refine meshes so far")
-                     : movingMesh || !motionType
-                         ? std::string("this kind of dynamic mesh is not supported yet")
-                         : std::string("only pimpleFoam, interFoam, rhoPimpleFoam and XiDyMFoam move meshes so far")));
+                     : movingMesh || !motionType   ? std::string("this kind of dynamic mesh is not supported yet")
+                                                 : std::string("only pimpleFoam, interFoam, rhoPimpleFoam, XiDyMFoam, "
+                                                               "sonicDyMFoam and rhoCentralDyMFoam move meshes so "
+                                                               "far")));
     }
 
     const bool hasProcessors = fs::exists(c / "processor0");
@@ -400,20 +489,7 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
     // itself (and refuses by name where it does not) are accepted quietly
     // (function objects are checked by type).
     if (const Entry* e = control.findEntry("libs", false, false)) {
-        bool allKnown = true;
-        for (const Token& t : e->stream()) {
-            if (t.type == Token::Type::Punctuation) continue;
-            std::string lib = t.text;
-            if (lib.rfind("lib", 0) == 0) lib = lib.substr(3);
-            if (lib.size() > 3 && lib.compare(lib.size() - 3, 3, ".so") == 0) lib.resize(lib.size() - 3);
-            if (lib != "thermalBaffleModels" && lib != "fvMotionSolvers" && lib != "fieldFunctionObjects" &&
-                lib != "lumpedPointMotion" && lib != "meshTools" && lib != "solverFunctionObjects" &&
-                lib != "liquidPropertiesFvPatchFields" && lib != "initialisationFunctionObjects" &&
-                lib != "snappyHexMesh" &&                                        // zeroFixedValue point conditions
-                lib != "laserDTRM" && lib != "IncompressibleMultiphaseSystems")  // laserDTRM reflection needs it
-                allKnown = false;
-        }
-        if (allKnown)
+        if (knownLibraries(*e))
             e->markUsed();
         else
             notices().ignored(control, "libs",

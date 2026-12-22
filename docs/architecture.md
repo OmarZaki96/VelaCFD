@@ -121,7 +121,8 @@ GPU builds. A compile-time `#error` enforces this.
 
 - `PolyMesh` is the host-side topology in OpenFOAM's polyMesh layout: points,
   polygonal faces (CSR), owner, neighbour, patches. Internal faces come
-  first in upper-triangular order with normals from owner to neighbour;
+  first, sorted by owner (upper-triangular, or with a cell's neighbours in
+  any order as OpenFOAM allows), with normals from owner to neighbour;
   boundary faces follow, grouped by patch, with outward normals.
   `validate()` checks all of these invariants.
 - `computeGeometry` uses the same face-triangle and cell-pyramid
@@ -160,14 +161,29 @@ the halo exchange). Volume fields store `nCells + nGhosts` values;
 `VolField::updateGhosts()` refreshes the ghosts and every fvc/fvm operator
 calls it first, so ghosts never lag the owned values.
 
-`cyclicAMI` weights are computed once on the host when the mesh is built:
-each face is overlapped, in its own plane, with the transformed faces of
-the neighbour patch (convex polygon clipping of fan triangles), overlaps
-below 1e-6 of the face area are dropped and the rest are normalised to sum
-to 1 (OpenFOAM's `faceAreaWeightAMI`, conformal). The patch weights and
+`cyclicAMI` weights are computed on the host when the mesh is built (and
+again when it moves), with OpenFOAM v1912's own `faceAreaWeightAMI` walk.
+The owner patch (the lower index) is the source. Starting from the source
+face nearest a target face, it walks the source faces through their edge
+neighbours. Each source face is seeded with a target face its
+predecessor visited, and walks the target faces whose normals are within
+89 degrees of the face they are reached from, expanding only those that
+overlap by more than 1e-6 of the face. Source faces then covered less
+than half are walked again from their nearest target face. As in v1912,
+their first overlaps stay on the source side, so such faces count a few
+overlaps twice. The overlap is v1912's face-area intersection: the source
+face's triangles (v1912's face triangulation) are cut by the planes
+through the target triangles' edges along the difference of the face
+normals. The weights are the overlaps normalised to sum to 1 (conformal),
+and the covered fraction is taken over the triangle area sum. On snapped
+interfaces with gaps and sharp edges (pimpleFoam/RAS/propeller) both
+sides' weight sums agree with v1912 face by face. The patch weights and
 delta then use the AMI-interpolated neighbour deltas (OpenFOAM
 `cyclicAMIFvPatch`). `lowWeightCorrection` is honoured; a face with no
-overlap at all stops the run.
+overlap at all stops the run. `cyclicACMI` and the periodic images of
+`cyclicPeriodicAMI` keep a direct overlap search (all target faces whose
+bounding boxes meet the face, the overlap measured along the bisector of
+the two normals).
 
 `cyclicACMI` is an AMI pair that is only partly covered (OpenFOAM v1912's
 form). Each face's coverage, clamped to [1e-10, 1 - 1e-10], is its mask:

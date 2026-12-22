@@ -76,8 +76,11 @@ energy equation in h or e, continuity, RAS and LES turbulence with
     the continuity equation and `dpdt`.
   - `U = HbyA + rAU reconstruct((phig -+ flux)/rhorAUf)` with the flux of
     the relaxed `p_rgh`.
-- **Time schemes**: Euler and backward (Crank-Nicolson and local time
-  stepping are refused for these solvers).
+- **Time schemes**: Euler and backward; buoyantPimpleFoam also
+  `CrankNicolson <ocCoeff>` (as rhoPimpleFoam, with `ddt(p_rgh)` keeping its
+  own `ddt0` apart from `dpdt`'s `ddt0(p)`; restarts read them back). Local
+  time stepping is refused, and Crank-Nicolson in the other buoyant solvers
+  and fluid regions.
 
 The building blocks (`BuoyantSolver::correctPressureBuoyant`,
 `addEnergySource`, `pRghFromP`, and the rho solvers' momentum, energy,
@@ -123,6 +126,14 @@ sootModel       none;
   `wallAbsorptionEmissionModel { type multiBandAbsorption; }`, whose first
   emissivity the Marshak condition uses (v1912 refuses `lookup` walls
   then, and so does VelaCFD, also for fvDOM).
+- **P1 with greyMeanAbsorptionEmission** (multi-component thermo): `a = e`
+  per cell from the listed species (mole fraction times pressure in atm
+  times the polynomial in `T` or `1/T` of the side of `Tcommon`), `E =
+  EhrrCoeff Qdot`; `gammaRad` is per cell, and on the boundary it takes the
+  owner cell's `a` (as v1912's extrapolatedCalculated field), which the
+  Marshak walls and `qr` use. The energy source re-evaluates `a` from the
+  current state, as v1912's `aCont`/`eCont`. `lookUpTableFileName` other
+  than `none` is refused.
 - **Scattering**: `scatterModel constantScatter` (`sigma` and `C` from
   `constantScatterCoeffs` or the dictionary itself) gives `sigmaEff =
   sigma (3 - C)` in P1's `gammaRad`. fvDOM reads it but, as v1912, never
@@ -303,7 +314,7 @@ OpenFOAM either).
 ## Thermal baffles
 
 A one-dimensional thermal baffle (`compressible::thermalBaffle1D<hConstSolidThermoPhysics>`
-on `T`) models a thin solid sheet between the two patches that
+or `<hPowerSolidThermoPhysics>` on `T`) models a thin solid sheet between the two patches that
 `createBaffles` makes from internal faces, as in the circuitBoardCooling
 tutorial. One side gives the sheet's `thickness`, the heat flux `qs`
 released in it and the solid's properties (only `transport/kappa` matters
@@ -315,7 +326,12 @@ is a mixed condition updated before the energy equation is assembled:
 - `valueFraction = KDs/(KDs + KDelta)`,
 
 with `KDs = kappa/thickness` and `KDelta = (kappa + Cp alphat) deltaCoeffs`
-of the fluid next to the face. The patches are updated in patch order, so
+of the fluid next to the face. With `thermalBaffle1D<hPowerSolidThermoPhysics>`
+the solid's conductivity is `kappa0 (T/Tref)^n0` (`transport/kappa0`, `n0`,
+`Tref`) at the mean of the two face temperatures, re-evaluated at each
+update. v1912's `hPowerThermo` writes no `thermodynamics` sub-dictionary,
+so the field file `createBaffles` writes for it has to get that entry back
+before OpenFOAM can read it. The patches are updated in patch order, so
 the second side sees the first side's new face temperature, as in v1912.
 `libs (thermalBaffleModels)` in controlDict is accepted. Baffles work in
 `buoyantSimpleFoam`, `buoyantPimpleFoam`, `rhoSimpleFoam`, `rhoPimpleFoam`
@@ -418,12 +434,17 @@ where `kappaEff = Cp (alpha + alphat)` on the wall face. Give a `value`
 entry: OpenFOAM v1912 aborts without one (it evaluates the condition before
 the turbulence model exists); Vela starts from the cell values then.
 
+`lumpedMassWallTemperature` (the buoyantPimpleFoam hotRoom tutorial's
+ceiling) works outside multi-region cases too: a wall of lumped heat
+capacity `mass` `Cp` whose uniform temperature changes once per time step,
+at the first energy equation, by -Q/(mass Cp) deltaT with Q the sum of
+kappaEff snGrad(T) magSf over the patch (all processors); kappaMethod
+fluidThermo only.
+
 ## Not supported yet
 
 - Radiation models other than P1, fvDOM, viewFactor, solarLoad and laserDTRM (see
   [above](#radiation)).
-- `lumpedMassWallTemperature` outside multi-region cases (see
-  [multi-region.md](multi-region.md)).
 - Non-Newtonian `transportModel`s in the Boussinesq solvers (refused).
 
 ## Validation
@@ -522,6 +543,7 @@ fluxes are pure round-off.
 | buoyantCavity | buoyantSimpleFoam buoyantCavity (10x40x4 cells), kOmegaSST, closed volume, iterations 21-25 | ~4e-7 |
 | hotRoomCompressible | buoyantPimpleFoam hotRoom (10x5x10 cells), kEpsilon, p level from the mass, 10 steps | ~2e-8 |
 | hotRoomCompressibleOuter | the same with 2 outer correctors and relaxation | ~4e-7 |
+| hotRoomCompressibleCN | hotRoomCompressible with `CrankNicolson 0.9` | ~3e-9 |
 | hotRoomBuoyantKEpsilon | hotRoomCompressible with buoyantKEpsilon (max k 0.37 against 0.026 with kEpsilon) | ~7e-9 |
 | hotRoomCompressibleRefined | hotRoomCompressible with the cells around the heater refined 2:1 (non-orthogonal, corrected schemes) | ~1e-8 |
 

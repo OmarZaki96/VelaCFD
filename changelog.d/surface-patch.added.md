@@ -1,0 +1,1 @@
+- `vela surfacePatch` splits surface regions into patches at feature edges (autoPatch), matching OpenFOAM v1912's surfacePatch.

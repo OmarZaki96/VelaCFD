@@ -7,12 +7,15 @@
 // selected with simulationType LES and use the LES filter width (`delta`;
 // IDDESDelta for the IDDES variants).
 
+#include <memory>
 #include <string>
 
 #include "vela/io/case.hpp"
 #include "vela/models/ras.hpp"
 
 namespace vela::models {
+
+class VanDriestDelta;
 
 // DES (Spalart et al. 1997, Strelets 2001), delayed DES (Spalart et al. 2006,
 // Gritskevich et al. 2012) and improved delayed DES (Shur et al. 2008).
@@ -30,11 +33,16 @@ struct IddesCoeffs {
 class SpalartAllmarasDES : public SpalartAllmaras {
 public:
     SpalartAllmarasDES(const ModelContext& mc, const io::TurbulenceProperties& props, DesMode mode);
+    ~SpalartAllmarasDES() override;
     std::string type() const override;
     // The wall distance (SpalartAllmaras) and the LES deltas follow the mesh.
     void meshMoved() override;
     void correct(bool finalIter) override;
     bool lesRegion(scalar* out) const override;
+    const Array<scalar>* lesDeltaField(const std::string& name) const override {
+        if (name == "delta") return &delta_;
+        return name == "hmax" && hmax_.size() > 0 ? &hmax_ : nullptr;
+    }
 
     struct DesCoeffs {
         scalar CDES, ck, Ct3, Ct4, fwStar, Cd1, Cd2;
@@ -49,6 +57,7 @@ private:
     DesCoeffs d_{};
     Array<scalar> delta_;  // LES filter width [nCells]
     Array<scalar> hmax_;   // IDDES: the hmax of IDDESDelta [nCells]
+    std::unique_ptr<VanDriestDelta> vanDriest_;  // delta vanDriest
 };
 
 // kOmegaSSTDES, kOmegaSSTDDES and kOmegaSSTIDDES: k dissipation
@@ -58,10 +67,17 @@ private:
 class KOmegaSSTDES : public KOmegaSST {
 public:
     KOmegaSSTDES(const ModelContext& mc, const io::TurbulenceProperties& props, DesMode mode);
+    ~KOmegaSSTDES() override;
     std::string type() const override;
+    // delta vanDriest is recomputed first (OpenFOAM LESModel::correct).
+    void correct(bool finalIter) override;
     // The wall distance (kOmegaSST) and the LES deltas follow the mesh.
     void meshMoved() override;
     void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const override;
+    const Array<scalar>* lesDeltaField(const std::string& name) const override {
+        if (name == "delta") return &delta_;
+        return name == "hmax" && hmax_.size() > 0 ? &hmax_ : nullptr;
+    }
 
 private:
     DesMode mode_;
@@ -70,6 +86,7 @@ private:
     IddesCoeffs iddes_{20, 3, 5, 1.87};
     Array<scalar> delta_;
     Array<scalar> hmax_;  // IDDES: the hmax of IDDESDelta [nCells]
+    std::unique_ptr<VanDriestDelta> vanDriest_;  // delta vanDriest
 };
 
 }  // namespace vela::models

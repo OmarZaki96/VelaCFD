@@ -24,9 +24,11 @@
 //  - patchSeed seeds start a tenth of the way from the patch face centre
 //    to the cell centre, are moved back onto the face's plane and then 1e-8
 //    of the face-centre-to-second-vertex distance into the first triangle.
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <limits>
+#include <vector>
 
 #include "point_interpolation.hpp"
 #include "stream_tracks.hpp"
@@ -34,9 +36,21 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/lagrangian/random.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela::functionObjects {
+
+namespace {
+
+void markUsed(const io::Dictionary& d) {
+    for (const io::Entry* e : d.entries()) {
+        e->markUsed();
+        if (e->isDict()) markUsed(e->dict());
+    }
+}
+
+}  // namespace
 
 namespace fs = std::filesystem;
 
@@ -67,8 +81,18 @@ WallBoundedStreamLine::WallBoundedStreamLine(Host& host, std::string name, const
         io::refuse("functionObjects", dict.path() + ": wallBoundedStreamLine in decomposed runs");
     }
 
-    const io::Dictionary& seed = dict.subDict("seedSampleSet");
-    const std::string type = seed.get<std::string>("type");
+    const io::Dictionary& set = dict.subDict("seedSampleSet");
+    const std::string type = set.get<std::string>("type");
+    // As OpenFOAM's sampledSet::New, the set's entries may be in a
+    // <type>Coeffs sub-dictionary; the other types' Coeffs are not read.
+    const io::Dictionary& seed = set.isDict(type + "Coeffs") ? set.subDict(type + "Coeffs") : set;
+    for (const io::Entry* x : set.entries()) {
+        const std::string& k = x->keyword();
+        if (x->isDict() && k.size() > 6 && k.compare(k.size() - 6, 6, "Coeffs") == 0) {
+            x->markUsed();
+            markUsed(x->dict());
+        }
+    }
     axis_ = seed.get<std::string>("axis");
     static const char* axes[] = {"x", "y", "z", "xyz", "distance"};
     if (std::find(std::begin(axes), std::end(axes), axis_) == std::end(axes)) {
@@ -88,10 +112,28 @@ WallBoundedStreamLine::WallBoundedStreamLine(Host& host, std::string name, const
         const Patch& p = mesh.patches[static_cast<std::size_t>(id)];
         for (label f = p.start; f < p.start + p.size; ++f) seedFaces_.push_back(f);
     }
-    if (static_cast<label>(seedFaces_.size()) > maxPoints) {
-        io::refuse("functionObjects", seed.path() + ": patchSeed with more patch faces (" +
-                                          std::to_string(seedFaces_.size()) + ") than maxPoints (" +
-                                          std::to_string(maxPoints) + "), a random subset in OpenFOAM");
+    if (seed.found("points")) {
+        io::refuse("functionObjects", seed.path() + ": patchSeed with selected points");
+    }
+    // More faces than maxPoints: OpenFOAM v1912 shuffles the face list with
+    // its Random(0) (four passes of swaps with a random position) and keeps
+    // the first maxPoints, in the shuffled order.
+    const label n = static_cast<label>(seedFaces_.size());
+    if (maxPoints < n) {
+        lagrangian::CloudRandom rnd(0);
+        std::vector<label> subset(seedFaces_.size());
+        for (label i = 0; i < n; ++i) subset[static_cast<std::size_t>(i)] = i;
+        for (int iter = 0; iter < 4; ++iter) {
+            for (label i = 0; i < n; ++i) {
+                const label j = std::min(static_cast<label>(rnd.sample01() * static_cast<double>(n)), n - 1);
+                std::swap(subset[static_cast<std::size_t>(i)], subset[static_cast<std::size_t>(j)]);
+            }
+        }
+        std::vector<label> kept;
+        kept.reserve(static_cast<std::size_t>(std::max<label>(maxPoints, 0)));
+        for (label i = 0; i < maxPoints; ++i)
+            kept.push_back(seedFaces_[static_cast<std::size_t>(subset[static_cast<std::size_t>(i)])]);
+        seedFaces_ = std::move(kept);
     }
     cellPoint_ = std::make_unique<CellPointInterpolation>(mesh);
 }

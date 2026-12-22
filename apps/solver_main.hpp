@@ -42,6 +42,7 @@ struct Options {
     bool noticesAll = false;
     bool strict = false;
     bool parallel = false;
+    std::string world;  // -world <name> (multi-world runs)
     bool help = false;
     bool version = false;
     bool postProcess = false;
@@ -110,6 +111,8 @@ inline bool parseOptions(int argc, char** argv, const char* name, bool allowSolv
             o.version = true;
         } else if (isOpt(a, "parallel")) {
             o.parallel = true;
+        } else if (isOpt(a, "world") && hasValue) {
+            o.world = argv[++i];
         } else if (isOpt(a, "postProcess")) {
             o.postProcess = true;
         } else if (isOpt(a, "time") && hasValue) {
@@ -124,8 +127,9 @@ inline bool parseOptions(int argc, char** argv, const char* name, bool allowSolv
             o.dict = argv[++i];
         } else if (isOpt(a, "funcs") && hasValue) {
             for (const auto& f : splitFuncs(argv[++i])) o.funcs.push_back(f);
-        } else if (allowSolver && (isOpt(a, "writep") || isOpt(a, "writephi") || isOpt(a, "writePhi") ||
-                                   isOpt(a, "initialiseUBCs") || isOpt(a, "withFunctionObjects"))) {
+        } else if (allowSolver &&
+                   (isOpt(a, "writep") || isOpt(a, "writephi") || isOpt(a, "writePhi") || isOpt(a, "initialiseUBCs") ||
+                    isOpt(a, "withFunctionObjects") || isOpt(a, "checkAMI"))) {
             o.appFlags.push_back(a[1] == '-' ? a + 2 : a + 1);
         } else if (allowSolver && isOpt(a, "pName") && hasValue) {
             o.pName = argv[++i];
@@ -149,6 +153,9 @@ inline const char* commonUsage() {
            "  -strict          stop if any setting is ignored or not read (useful in scripts and CI)\n"
            "  -parallel        run a decomposePar case, one process per processor directory and GPU:\n"
            "                   mpirun -np <n> vela -parallel\n"
+           "  -world <name>    one case of a multi-world run (OpenFOAM v2412 mappedMixedField with\n"
+           "                   sampleWorld): mpirun -app <schema>, one line per world, e.g.\n"
+           "                   -np 1 vela -case left -world left\n"
            "  -postProcess     run the controlDict function objects on existing time directories\n"
            "                   without solving; select times with -time <t1,t2,a:b>, -latestTime,\n"
            "                   -noZero (default: all times)\n"
@@ -170,6 +177,7 @@ inline std::string& exchangeLine() {
 inline void printBanner(std::ostream& os, const char* name, const std::string& caseDir) {
     os << "VelaCFD " << VELA_VERSION_STRING << " " << name << " (" << mem::backendName() << " backend)\n"
        << "Case   : " << caseDir << "\n";
+    if (parallel::multiWorld()) os << "World  : " << parallel::worldName() << "\n";
     if (parallel::active()) os << "nProcs : " << parallel::nRanks() << "\n";
     if (!exchangeLine().empty()) os << exchangeLine() << "\n";
     os << "\n";
@@ -179,17 +187,25 @@ inline void printBanner(std::ostream& os, const char* name, const std::string& c
 // errors are printed by whichever rank meets them. Returns false (after a
 // message) if -parallel cannot be honoured.
 inline bool startParallel(int& argc, char**& argv, const char* name, const Options& o) {
-    if (!parallel::init(argc, argv, o.parallel)) {
+    bool started = false;
+    try {
+        started = parallel::init(argc, argv, o.parallel, o.world);
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (" << name << "):\n" << e.what() << "\n";
+        parallel::abort(1);
+    }
+    if (!started) {
         std::cerr << "--> VelaCFD FATAL ERROR (" << name
                   << "):\nunsupported [parallel]: this VelaCFD was built without MPI (VELA_ENABLE_MPI); rebuild with "
-                     "an MPI library installed, or run the reconstructed case without -parallel\n";
+                     "an MPI library installed, or run the reconstructed case without -parallel"
+                  << (o.world.empty() ? "" : " (and without -world)") << "\n";
         return false;
     }
-    if (parallel::active()) {
+    if (parallel::active() || parallel::multiWorld()) {
         mem::selectDevice(parallel::localRank());
         mem::shareHostThreads(parallel::localSize());
-        exchangeLine() = parallel::initDeviceComm();
     }
+    if (parallel::active()) exchangeLine() = parallel::initDeviceComm();
     if (parallel::active() && !parallel::master()) {
         static std::ostream* null = new std::ostream(nullptr);
         std::cout.rdbuf(null->rdbuf());
@@ -204,7 +220,9 @@ inline int fatal(const char* name, const std::exception& e, int code, bool notic
     std::cerr << "\n--> VelaCFD FATAL ERROR (" << name << ")";
     if (parallel::active() && parallel::nRanks() > 1) std::cerr << " on processor " << parallel::myRank();
     std::cerr << ":\n" << e.what() << "\n" << std::flush;
-    if (parallel::active() && parallel::nRanks() > 1) parallel::abort(code);
+    // A multi-world run stops every world (the others would wait for this
+    // one's exchanges forever).
+    if ((parallel::active() && parallel::nRanks() > 1) || parallel::multiWorld()) parallel::abort(code);
     return code;
 }
 

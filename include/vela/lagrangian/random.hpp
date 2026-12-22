@@ -14,19 +14,25 @@
 #include <cstdint>
 #include <limits>
 
+#include "vela/core/config.hpp"
+
 namespace vela::lagrangian {
 
 class CloudRandom {
 public:
-    explicit CloudRandom(std::uint32_t seed = 0) { reset(seed); }
-    void reset(std::uint32_t seed) { state_ = ((static_cast<std::uint64_t>(seed) << 16) | 0x330EULL) & kMask; }
+    explicit VELA_HD CloudRandom(std::uint32_t seed = 0) { reset(seed); }
+    VELA_HD void reset(std::uint32_t seed) {
+        state_ = ((static_cast<std::uint64_t>(seed) << 16) | 0x330EULL) & kMask;
+        hasGauss_ = false;
+        gauss_ = 0;
+    }
 
-    std::uint32_t next31() {
+    VELA_HD std::uint32_t next31() {
         state_ = (kA * state_ + kC) & kMask;
         return static_cast<std::uint32_t>(state_ >> 17);
     }
     // Random::sample01<scalar>() (Random::scalar01).
-    double sample01() {
+    VELA_HD double sample01() {
         constexpr double r = 2147483648.0;  // 2^31: max() - min() + 1
         double sum = 0, tmp = 1;
         for (int k = 0; k < 2; ++k) {
@@ -34,11 +40,32 @@ public:
             tmp *= r;
         }
         double v = sum / tmp;
-        if (v >= 1) v = std::nextafter(1.0, 0.0);
+        if (v >= 1) v = 0.99999999999999989;  // nextafter(1, 0)
         return v * (1.0 - 0.0) + 0.0;
     }
 
+    // Random::GaussNormal<scalar>(): Marsaglia's polar method, the second
+    // value of each pair cached for the next call.
+    VELA_HD double GaussNormal() {
+        if (hasGauss_) {
+            hasGauss_ = false;
+            return gauss_;
+        }
+        double rsq, v1, v2;
+        do {
+            v1 = 2 * sample01() - 1;
+            v2 = 2 * sample01() - 1;
+            rsq = v1 * v1 + v2 * v2;
+        } while (rsq >= 1 || rsq == 0);
+        const double fac = sqrt(-2 * log(rsq) / rsq);
+        gauss_ = v1 * fac;
+        hasGauss_ = true;
+        return v2 * fac;
+    }
+
 private:
+    bool hasGauss_ = false;
+    double gauss_ = 0;
     static constexpr std::uint64_t kA = 0x5DEECE66DULL, kC = 0xBULL, kMask = (std::uint64_t(1) << 48) - 1;
     std::uint64_t state_ = 0;
 };

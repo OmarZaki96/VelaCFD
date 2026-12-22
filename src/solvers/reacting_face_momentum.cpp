@@ -320,7 +320,7 @@ void TwoPhaseEulerSolver::stepFaceMomentum(bool final, const io::Dictionary& pim
     (void)nf;
     for (int i = 0; i < 2; ++i) updateKineticEnergy(i);
     updateDpdt();
-    if (final) correctPhaseTurbulence(final);
+    if (final || turbulenceEveryOuter_) correctPhaseTurbulence(final);
 }
 
 void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
@@ -729,7 +729,9 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
                         S[c] = (sa[c] + sb[c]) + S[c];
                     });
             }
-            const bool finalInner = finalIter && finalCorr && finalNonOrth;
+            // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
+            (void)finalIter;
+            const bool finalInner = finalCorr && finalNonOrth;
             profileMark("pressure assembly");
             logSolve((Mt ? *Mt : M).solve(linearSolver(finalInner ? pName + "Final" : pName)));
             profileMark("pressure solve");

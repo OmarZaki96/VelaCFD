@@ -106,6 +106,21 @@ struct VelaCodedContext {
     // #codeStream: the text written to os, and the digits of its scalars.
     void (*streamOut)(void* host, const char* text);
     int streamPrecision;
+
+    // Function objects: the cell zones of the mesh (OpenFOAM's
+    // mesh.cellZones()), in the order of constant/polyMesh/cellZones; the
+    // cells of zone i are cellZoneCells[cellZoneStart[i]..cellZoneStart[i+1]).
+    int nCellZones;
+    const char* const* cellZoneNames;
+    const long* cellZoneStart;  // nCellZones + 1 offsets
+    const long* cellZoneCells;
+    // Registers a volume field made by the code (OpenFOAM's store()), for
+    // the code's later calls and the function objects after it: its cell
+    // values, the 7 dimension exponents and the type of its patches
+    // (calculated or zeroGradient; constraint patches keep theirs). 0 if a
+    // field of that name exists or the type is not supported.
+    int (*registerField)(void* host, const char* name, int nComponents, const double* cells, const double* dims,
+                         const char* patchType);
 };
 }
-#define VELA_CODED_ABI 4
+#define VELA_CODED_ABI 5

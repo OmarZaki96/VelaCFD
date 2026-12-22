@@ -73,8 +73,8 @@ A fluid region takes one step of the buoyant solver on its own mesh:
 
 A solid region:
 
-- steady: `-laplacian(alpha, h) = fvOptions(rho, h)`;
-- transient: `ddt(rho, h) - laplacian(alpha, h) = fvOptions(rho, h)`
+- steady: `-laplacian(betav*alpha, h) = fvOptions(rho, h)`;
+- transient: `ddt(betav*rho, h) - laplacian(betav*alpha, h) = fvOptions(rho, h)`
   (Euler, or `steadyState`: the solid then has no ddt term, as the
   reverseBurner tutorial's), with the `hFinal` solver on the final outer
   corrector;
@@ -84,7 +84,8 @@ A solid region:
 - `nNonOrthogonalCorrectors` from the region's `SIMPLE`/`PIMPLE` dictionary;
 - then `T` from `h` and the `Min/max T` line.
 
-`alpha = kappa/Cp`. With `adjustTimeStep yes`, the time step follows the
+`alpha = kappa/Cp`; `betav` is the region's `betavSolid` field when the
+start time has one (a solid volume fraction), else 1. With `adjustTimeStep yes`, the time step follows the
 largest fluid Courant number (`maxCo`, default 1) and the largest solid
 diffusion number (`maxDi`, default 10; `maxDeltaT`), the latter being
 `deltaCoeffs^2 kappa/(rho Cp) deltaT` over a region's faces, including its
@@ -287,10 +288,33 @@ With `initByExternal` the first exchange starts by waiting for the lock
 and reading `<field>.in`. A lock file containing `action=writeNow`,
 `action=nextWrite` or `action=noWriteNow` stops the run as in OpenFOAM; at
 the end the data files are removed and the lock file reads `status=done`.
+As in OpenFOAM (`Time::stopAt`), a stop takes effect after the next time
+step: `writeNow` runs one more step, writes it and stops.
 The exchanged fields are the scalar fields of the regions (T in the
-tutorial) on `fixedValue` and `mixed` patches; other conditions,
-`executeControl`, decomposed runs and more than one `externalCoupled`
-object are refused. Other function objects are not run in multi-region
+tutorial) on `fixedValue`, `mixed` and `externalCoupled` patches; other
+conditions (`externalCoupledTemperature` included: it reports the wall heat
+flux of single-region compressible solvers), `executeControl`, decomposed
+runs and more than one `externalCoupled` object are refused.
+
+The same function object runs in the single-region solvers (OpenFOAM's
+`externalCoupledSquareBendLiq` tutorial with rhoPimpleFoam), through the
+function object list (so `executeControl` applies there); the solver's own
+region adds no directory level (`<commsDir>/<group>/`). Two conditions
+belong to it:
+
+- `externalCoupled`: a mixed condition whose `.out` lines start with the
+  header `# Values: value snGrad refValue refGrad valueFraction` and whose
+  `.in` lines have the same five columns (the last three are used);
+- `externalCoupledTemperature` (energy solvers): `.out` lines `area T qDot
+  htc` after the header `# Values: area Twall qDot htc` (`outputTemperature
+  wall`, the default) or `... Tfluid ...` (`outputTemperature fluid`, the
+  cell temperature), with qDot = alphaEff snGrad(he) and htc = |qDot| /
+  |Twall - Tfluid| where that difference exceeds 1e-3 K (`htcRefTemperature
+  user` takes `Tref` as the fluid temperature); `.in` lines `refValue
+  refGradient valueFraction`. Without `refValue` it starts from `value`
+  with valueFraction 1.
+
+Both write their coefficients back at write times. Other function objects are not run in multi-region
 cases yet (they are reported as ignored).
 
 ## Decomposed runs
@@ -332,6 +356,33 @@ each face's composition. `chtMultiRegionSimpleFoam` keeps the composition
 frozen, as v1912 does. interRegion heat transfer next to multi-component
 mixtures is refused.
 
+## Two-phase Euler fluid regions (chtMultiRegionTwoPhaseEulerFoam)
+
+`vela` runs `chtMultiRegionTwoPhaseEulerFoam` (the solidQuenching2D
+tutorial): solid regions as in `chtMultiRegionFoam` and fluid regions that
+are reacting two-phase Euler systems (`constant/<region>/phaseProperties`,
+`thermophysicalProperties.<phase>`, `turbulenceProperties.<phase>`; see
+[multiphase.md](multiphase.md) for the models). Each outer corrector solves
+every fluid region with the reacting two-phase Euler algorithm (alpha,
+`pU` or `pUf` with `faceMomentum`, energy with `nEnergyCorrectors`,
+turbulence on every outer corrector) and then the solids. The number of
+outer correctors comes from the case's own `system/fvSolution` `PIMPLE`,
+the rest of the controls from the region's. The Courant number is
+0.5 max(sum|phi|, sum|phi1|, sum|phi2|)/V dt over the fluid regions.
+
+The wall between a solid and the fluid takes
+`compressible::turbulentTemperatureTwoPhaseRadCoupledMixed` on both sides,
+on the temperature of one phase (`T.liquid`, with `otherPhase`); the other
+phase copies it (`copiedFixedValue`). On the solid side
+(`kappaMethod solidThermo`, `region solid`) the wall temperature mixes the
+two phases' cell temperatures weighted by alpha kappaEff deltaCoeffs; on the
+fluid side (`kappaMethod phaseSystem`, `region fluid`) the other phase and
+the solid both drive the wall. `qr` and `qrNbr` must be `none`. As in
+v1912 the fluid region's coupled temperatures keep their file values until
+the first energy corrector, so the first wall-boiling update sees them.
+Single-phase coupling conditions next to a two-phase region, external wall
+conditions in it, and non-reacting two-phase systems are refused.
+
 ## Not yet supported
 
 Refused by name until implemented: the other `interRegion` options (see
@@ -341,9 +392,8 @@ fluids; `thermalInertia` in decomposed runs; `kappaMethod` other than the region
 (`solidThermo`, `fluidThermo`); non-cartesian coordinate systems of
 anisotropic solids; offsets between mapped
 patches; cyclic patches in regions; time schemes other than Euler (and
-`steadyState` in solids); the
-`energyCoupling` loops of `SIMPLE`/`PIMPLE` (used by the
-externalCoupledHeater tutorial); function objects other than
+`steadyState` in solids); `energyCoupling` loops with two-phase Euler
+fluid regions or in solidFoam; function objects other than
 `externalCoupled` and `scalarTransport` (in fluid regions, with
 `region`). Fluid
 regions support what the buoyant solvers do (see
@@ -387,10 +437,13 @@ OpenFOAM v1912 and `vela -strict` and compares T in every region:
 | multiRegionHeater (the tutorial to t = 0.02: two fluids, three solids, contact layers, adjustable time step) | chtMultiRegionFoam | 2e-9 (air U), else below 4e-11; identical time steps |
 | externalCoupledSolids (heater wall `fixedValue` and rightSolid end `mixed` coupled to an external program every 3 iterations, `initByExternal`) | chtMultiRegionSimpleFoam | 2e-12; exchanged files 1e-11, geometry identical |
 | externalCoupledTransient (the same in time, 20 steps of 50 s) | chtMultiRegionFoam | 2e-12; exchanged files 1e-11, identical time steps |
+| externalCoupledWriteNow (the same, the external program asks for `writeNow` after step 7: step 8 is written and the run stops) | chtMultiRegionFoam | 2e-12; exchanged files 5e-12, identical time steps |
 | heatExchanger (the tutorial on a coarser mesh without its porosity source, 1 iteration: MRF, polynomial thermo, constantHeatTransfer next to touching cells) | chtMultiRegionSimpleFoam | U 2e-12, T 3e-15 |
 | heatExchangerPorosity (the same with the tutorial's interRegionExplicitPorositySource) | chtMultiRegionSimpleFoam | U 2e-12, T 3e-15 |
 | fluidRoomPolynomial (fluidRoom with polynomial air) | chtMultiRegionFoam | 2e-8 |
-| externalCoupledHeater (the tutorial without `energyCoupling`, 9 iterations, 3 exchanges) | chtMultiRegionSimpleFoam | 2e-7; exchanged files 2e-8, geometry identical |
+| externalCoupledHeater (the tutorial, its `energyCoupling` loops from iteration 3 with `onLoop` firing externalCoupled every 4th pass, 9 iterations, 15 exchanges) | chtMultiRegionSimpleFoam | 2e-8; exchanged files 1e-8, geometry identical |
+| externalCoupledHeaterConverged (the same with `convergence { h 1; }`: each loop stops at once and fires `onConverged`) | chtMultiRegionSimpleFoam | 2e-8; exchanged files 4e-9 |
+| externalCoupledHeaterPimple (chtMultiRegionFoam's externalCoupledHeater with 2 outer correctors and 3 `energyCoupling` passes after the first) | chtMultiRegionFoam | exchanged files 6e-11 |
 | wallSolids (external walls in all three modes, layers and emissivity, contact layers between two solids) | chtMultiRegionSimpleFoam | 3e-12 |
 | wallSolidsInertia (multiRegionHeaterRadiation-like, `thermalInertia` on every coupled wall) | chtMultiRegionFoam | 3e-12 |
 | lumpedSolids (transientSolids with a `lumpedMassWallTemperature` wall starting 100 K above the solid) | chtMultiRegionFoam | 3e-12 |
@@ -402,6 +455,14 @@ OpenFOAM v1912 and `vela -strict` and compares T in every region:
 | windshieldCondensation (the tutorial's dictionaries on a 2-D box: humid cabin air over a 260 K windshield, `humidityTemperatureCoupledMixed` with a 0.1 um film, H2O by `scalarTransport`; 100 steps) | chtMultiRegionFoam | cabin T 2e-11, H2O 5e-10, film 9e-11; glass 7e-14 |
 | windshieldEvaporation (the same with a warm 290 K wall, a 10 um film and drier air) | chtMultiRegionFoam | cabin T 2e-12, H2O 2e-10, film 3e-13 |
 | iceMelting (windshieldDefrost's cabin and ice dictionaries on a 2-D box: warm air next to ice at 274 K, `solidificationMeltingSource`; 20 steps. v1912 blows up on the tutorial's own mesh) | chtMultiRegionFoam | ice 1e-11 (alpha1 3e-12), air 6e-8 |
+
+`tests/cht/two_phase_euler_validation.sh` runs the solidQuenching2D
+tutorial (a 1123 K steel block quenched in 333 K water: film boiling with
+all six film models, faceMomentum, mixtureKEpsilon, IshiiZuber drag,
+thermal phase change) with tight solvers for 20 steps of 1e-5 s in both
+codes: water fields within 3e-8 (U.gas, T.gas), solid T 3e-10. Its must-fail
+control changes Bromley's `L` by 0.1 %; VelaCFD runs twice and must write
+identical bytes.
 
 Decomposed runs (`decomposePar -allRegions`, `mpirun -np N vela -parallel`,
 `reconstructPar -allRegions`) are compared with OpenFOAM's decomposed run

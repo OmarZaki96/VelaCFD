@@ -215,7 +215,7 @@ int MdInitialiseSolver::run() {
     log_ << "\nTotal number of molecules added: " << cloud_->molecules().size() << "\n\n";
     pot_->writeIdList(case_.dir());
     // mesh.write() with IOstream::defaultPrecision(15).
-    cloud_->write(case_.dir() + "/" + startTimeName_, 15);
+    cloud_->write(case_.dataDir() + "/" + startTimeName_, 15);
     reportNotices(true);
     io::notices().printSummary(log_);
     log_ << "End\n\n" << std::flush;

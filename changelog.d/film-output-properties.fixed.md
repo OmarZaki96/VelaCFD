@@ -1,0 +1,1 @@
+- The surface film's `<region>OutputProperties` ends like OpenFOAM v1912's (two blank lines before the footer, not four).

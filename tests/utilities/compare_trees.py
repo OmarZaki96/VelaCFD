@@ -7,20 +7,57 @@ usage: compare_trees.py <reference> <output> [skip ...]
 
 Every file of both trees (except the skipped top-level names and paths) must
 exist in the other, gzipped or not, and hold the same tokens after the
-banner, comments and FoamFile header are dropped; numbers agree to 1e-10
-relative. Set files (.../sets/...) are compared as unordered collections,
+banner, comments, FoamFile header and OBJ timestamp are dropped; numbers agree to 1e-10
+relative. Binary list payloads are decoded (labels or doubles) first. Set files (.../sets/...) are compared as unordered collections,
 since OpenFOAM writes them in hash order. With VELA_TREES_UNIFORM=1 a
 "uniform X" entry also matches a "nonuniform List<T> N(...)" whose N items
 all match X (for values that are equal only up to round-off)."""
-import sys, os, re, gzip
+import sys, os, re, gzip, struct
 tol = 1e-10
+BIN_LIST = re.compile(rb'(\d+)[ \t\r\n]*\(')
+def unbinary(b):
+    """Text of a binary-format file with each binary list payload replaced by
+    a placeholder, and the decoded tokens of each payload (labels for
+    4-byte items, else doubles), so that payload bytes are never read as
+    text (a quote or // inside them would swallow what follows)."""
+    h = re.search(rb'FoamFile\s*\{[^}]*\}', b)
+    if not h or not re.search(rb'format\s+binary', h.group(0)): return b.decode('utf-8', 'replace'), []
+    out, lists, i = [b[:h.end()].decode('utf-8', 'replace')], [], h.end()
+    while True:
+        m = BIN_LIST.search(b, i)
+        if not m: break
+        n, s0 = int(m.group(1)), m.end()
+        k = next((k for k in (4, 8, 12, 16, 24, 32, 36, 48, 72) if b[s0 + n * k:s0 + n * k + 1] == b')'), None)
+        out.append(b[i:s0].decode('utf-8', 'replace'))
+        if k is None:
+            i = s0; continue
+        data = b[s0:s0 + n * k]
+        if all(32 <= c < 127 or c in (9, 10, 13) for c in data):  # an ASCII list such as 1(wall)
+            i = s0; continue
+        if len(data) != n * k:
+            i = s0; continue
+        # 8-byte multiples are doubles, else labels (e.g. 12 = triFace).
+        vals = struct.unpack('<%dd' % (n * k // 8), data) if k % 8 == 0 else struct.unpack('<%di' % (n * k // 4), data)
+        out.append(' @@BIN%d@@ ' % len(lists)); lists.append([repr(v) for v in vals])
+        i = s0 + n * k
+    out.append(b[i:].decode('utf-8', 'replace'))
+    return ''.join(out), lists
 def toks(path):
     op = gzip.open if path.endswith('.gz') else open
-    s = op(path, 'rt', errors='replace').read()
+    with op(path, 'rb') as f:
+        s, lists = unbinary(f.read())
+    s = re.sub(r'^# Wavefront OBJ file written [^\n]*', ' ', s, flags=re.M)  # timestamp
     s = re.sub(r'/\*.*?\*/', ' ', s, flags=re.S)
     s = re.sub(r'//[^\n]*', ' ', s)
     s = re.sub(r'FoamFile\s*\{[^}]*\}', ' ', s, count=1)
-    return re.findall(r'"[^"]*"|[(){};\[\]]|[^\s(){};\[\]]+', s)
+    t = re.findall(r'"[^"]*"|[(){};\[\]]|[^\s(){};\[\]]+', s)
+    if not lists: return t
+    out = []
+    for x in t:
+        m = re.fullmatch(r'@@BIN(\d+)@@', x)
+        if m: out += lists[int(m.group(1))]
+        else: out.append(x)
+    return out
 def num(t):
     try: return float(t)
     except ValueError: return None

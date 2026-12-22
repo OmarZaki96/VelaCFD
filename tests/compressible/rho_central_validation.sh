@@ -12,8 +12,11 @@
 #   - forwardStep with a viscosity (mu 5e-3), which adds the implicit
 #     viscous and conductive corrections of U and e;
 #   - obliqueShock;
+#   - wedge15Ma5 (Mach 5 over a 15-degree wedge, to 0.02 s);
 #   - LadenburgJet60psi (axisymmetric wedge mesh, Sutherland viscosity,
 #     waveTransmissive, totalPressure and totalTemperature conditions);
+#   - biconic25-55Run35 (Mach 8 over a biconic, the tutorial's
+#     datToFoam/collapseEdges wedge mesh, adjustTimeStep), to t = 2e-5;
 #   - turbulent forwardStep variants (RAS kOmegaSST, kEpsilon,
 #     SpalartAllmaras, LES kEqn) and one with fvOptions and MRFProperties
 #     (which rhoCentralFoam applies only to the model equations / ignores).
@@ -144,6 +147,15 @@ fd -entry writeInterval -set 0.5 "$c/system/controlDict"
 cases+=("obliqueShock 0.5 U p T rho")
 control[obliqueShock]="1.001 Cp"
 
+# wedge15Ma5: Mach 5 flow over a 15-degree wedge (2-D, empty sides,
+# oblique shock off the ramp), the tutorial's fixed time step to 0.02 s.
+c="$WORK/wedge15Ma5"
+newCase "$TUT/wedge15Ma5" "$c"
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry writeInterval -set 0.02 "$c/system/controlDict"
+cases+=("wedge15Ma5 0.02 U p T rho")
+control[wedge15Ma5]="1.001 Cp"
+
 # LadenburgJet60psi: an axisymmetric (wedge) under-expanded jet started
 # from the tutorial's converged 0 directory (not 0.orig), with Sutherland
 # viscosity, waveTransmissive pressure at the outlet and totalPressure /
@@ -244,6 +256,30 @@ printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvOptions
     > "$c/constant/fvOptions"
 printf 'FoamFile { version 2.0; format ascii; class dictionary; object MRFProperties; }\nMRF1 { cellZone all; active yes; nonRotatingPatches (); origin (0 0 0); axis (0 0 1); omega 10; }\n' \
     > "$c/constant/MRFProperties"
+
+# biconic25-55Run35: Mach 8 viscous flow over a 25/55 degree biconic
+# (axisymmetric wedge) on the tutorial's own mesh (blockMesh, datToFoam of
+# grid256.dat, collapseEdges, wedge patches), Sutherland viscosity and
+# adjustTimeStep at maxCo 0.5, to t = 2e-5. The viscous corrections are
+# solved tightly.
+prepBiconic() {
+    datToFoam grid256.dat &&
+        cat constant/pointsHeader constant/points.tmp > constant/polyMesh/points &&
+        collapseEdges -overwrite &&
+        sed -f constant/wedgeScr constant/polyMesh/boundary > boundary.tmp &&
+        mv boundary.tmp constant/polyMesh/boundary
+}
+c="$WORK/biconic25-55Run35"
+newCase "$TUT/biconic25-55Run35" "$c"
+fd -entry endTime -set 2e-5 "$c/system/controlDict"
+fd -entry writeInterval -set 2e-5 "$c/system/controlDict"
+for k in U e; do
+    fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-16; relTol 0; maxIter 5000; }" \
+        "$c/system/fvSolution"
+done
+prep[biconic25-55Run35]=prepBiconic
+cases+=("biconic25-55Run35 2e-05 U p T rho")
+control[biconic25-55Run35]="1.001 As"
 
 # rhoCentralDyMFoam movingCone (the tutorial: a cone moving at 160 m/s
 # into still air, velocityComponentLaplacian mesh motion, movingWallVelocity

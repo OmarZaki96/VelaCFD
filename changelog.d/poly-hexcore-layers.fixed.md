@@ -1,0 +1,1 @@
+- `vela polyHexcoreMesh` layers end in steps instead of wedge cells (`mixedFaceLayers`), and cells with new inverted face tets or under 4 faces lose their layers. One layer on motorBike now runs stably in OpenFOAM simpleFoam and velaSimple (48% of the wall faces layered). New `layerControls` keys `maxVolumeRatio`, `minFaceWeight`, `mixedFaceLayers`.

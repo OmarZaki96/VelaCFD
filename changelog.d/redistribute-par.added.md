@@ -1,0 +1,1 @@
+- `vela redistributePar -decompose|-reconstruct`: decomposes and reconstructs a case file for file as OpenFOAM v1912's redistributePar (procAddressing, processorCyclic tags, library patch types in their written form, parallel hierarchical splits).

@@ -23,29 +23,33 @@ fixes and the GPU paths are still to come. What is implemented:
 - agglomeration of cut pieces under `minVolumeFraction` of their cube, or
   inverted, into the neighbour across the largest face; two faces left
   between the same pair of cells are joined, or the cells merged;
-- prism layers (`addLayers true`): every wall point of the layered patches
-  moves into the fluid along its normal, the cells next to the wall shrink,
-  and `nSurfaceLayers` prisms per wall face fill the gap, thinnest at the
-  wall. The total thickness is `finalLayerThickness` (the outermost layer,
-  relative to the local cube edge) grown back by `expansionRatio`, at most
-  `maxEdgeFraction` of the shortest edge from the point into the fluid,
-  smoothed so it tapers to points that cannot move (on a boundary without
-  layers, on an open edge of the surface, or between faces facing opposite
-  ways). Where a cell would get an inverted face pyramid or a face over
-  `maxNonOrtho` (70 degrees), the thicknesses of its points halve, down to
-  `minThickness` (then 0), until every cell is valid. Faces between the
-  same two cells are joined. Sphere: 95% of the wall faces get layers
-  (laminar Cd 1.234 vs 1.230 without layers). motorBike: 88% of the wall
-  faces get layer cells, but most are tapered wedges (only 16% of the faces
-  have every point moved), and the mesh is not solver-ready yet: velaSimple
-  k-omega SST diverges within a few iterations and OpenFOAM simpleFoam
-  reaches |U| 536 m/s by iteration 30. checkMesh -allGeometry shows why:
-  face-tet errors rise from 702 to 21690 and small-determinant cells from
-  190 to 16917, from thin tapered cells over warped cut-cell wall faces.
-  Rejecting inverted tets, stepped (untapered) layer ends and snappy-style
-  face-weight and volume-ratio limits were tried; each either leaves the
-  sphere with too few layers or motorBike still unstable. Layers on
-  complex geometry are the open item.
+- prism layers (`addLayers true`), grown from the surface (the default
+  with cut cells, `layerMethod surface`): the layered triangles of the input
+  surface are moved into the fluid by the total layer thickness (the
+  offset surface, see "Prism layers from the surface" below), the core and
+  its cut cells are meshed against the offset surface, and each wall point
+  then drops back onto the real surface (the closest point on the offset
+  triangles, mapped by its barycentric weights onto the same input
+  triangle). The gap is filled by `nSurfaceLayers` prisms per wall face,
+  thinnest at the wall, so the cells next to the wall keep the shape they
+  were meshed with. A wall face gets layer cells only when all its points
+  have a column; its neighbours step over the layer end. A column that
+  makes a bad cell (inverted face pyramid, new inverted face tet, face over
+  `maxNonOrtho`, volume ratio over `maxVolumeRatio`) goes: its point stays
+  on the real surface and the cell above grows down to it, or, if that
+  cell is bad too, the point goes back to the offset surface.
+  `layerMethod cells` (and always with `cutCells false`) grows the layers
+  out of the mesh instead: wall points move into the fluid and the cells
+  next to the wall shrink; thicknesses halve where cells go bad.
+  Results (3 layers, `finalLayerThickness 0.3`, `expansionRatio 1.2`):
+  sphere 100% of the wall faces layered (61% with `layerMethod cells`).
+  motorBike: 58% of the wall faces, 469k cells in 33 s; OpenFOAM simpleFoam
+  runs 100 iterations stably (max |U| 31.5) and velaSimple k-omega SST 300
+  (Cd 0.454 over the last 50 iterations; the same mesh without layers
+  0.437). With `layerMethod cells` 2 or 3 layers diverge on motorBike;
+  1 layer runs (48% of the wall faces, Cd 0.429; snappyHexMesh tutorial
+  mesh 0.414). Tapered (wedge) layer ends, `mixedFaceLayers 1`, still
+  make OpenFOAM diverge with either method.
 
 The dictionary keys read so far: `geometry` (`triSurfaceMesh` OBJ/STL,
 `searchableBox`), `domain { min max cellSize }`, `locationInMesh`,
@@ -53,8 +57,11 @@ The dictionary keys read so far: `geometry` (`triSurfaceMesh` OBJ/STL,
 and `cutCells` (true), `snapFraction` (0.3), `minVolumeFraction` (0.2),
 `crossingClamp` (0.02) at the top level; `addLayers` (false),
 `layers { <surface or patch> { nSurfaceLayers n; } }` (one n for all) and
-`layerControls { expansionRatio 1.2; finalLayerThickness 0.3; minThickness
-0.05; nSmoothThickness 10; maxEdgeFraction 0.5; maxNonOrtho 70; }`. The
+`layerControls { layerMethod surface; expansionRatio 1.2;
+finalLayerThickness 0.3; minThickness 0.05; nSmoothThickness 10;
+maxEdgeFraction 0.5; maxNonOrtho 70; maxVolumeRatio 1000; minFaceWeight 0;
+mixedFaceLayers 0; featureAngle 60; maxGapFraction 0.4; nSmoothNormals 3;
+maxSlope 0.25; }` (featureAngle to maxSlope: the offset surface). The
 Inputs section below is the full design.
 
 Known limits: thin or open parts of a surface (motorBike's mud guards) still
@@ -175,6 +182,45 @@ Patches are the surface regions plus the domain's six faces (or a single
 
 Each stage is its own PR with its own tests; stages 1 and 2 give a usable
 mesher (a hex core with exact cut-cell walls).
+
+### Prism layers from the surface
+
+Layers grown out of the cut-cell mesh work for one layer on motorBike but
+not for two or three: the cut-cell wall faces are warped, irregular
+polygons, and thin layer cells on them either invert face tets (tapered
+ends) or leave thin cells beside large ones that OpenFOAM and Vela both
+diverge on. As in Fluent's poly-hexcore, the layers are now planned on the
+surface triangulation first:
+
+1. **Side.** The fluid side of each layered triangle comes from the cubes
+   kept by the flood fill: stepping from the centroid along each normal,
+   the side that reaches a kept cube first wins, and every consistently
+   oriented component of the triangulation follows its majority. Components
+   with no clear side (baffles) get no layers.
+2. **Offset surface** (`include/vela/mesh/surface_offset.hpp`). Angle-
+   weighted vertex normals over the layered triangles, smoothed
+   `nSmoothNormals` times; total thickness from `finalLayerThickness`,
+   `expansionRatio` and the cube edge at the triangle; at most
+   `maxGapFraction` of the free distance along the normal to the nearest
+   other triangle (ray cast); zero at open, non-manifold and feature edges
+   (`featureAngle`) and next to triangles without layers; smoothed, then
+   limited to change by at most `maxSlope` per unit length along the
+   surface (so the layers end in ramps however small the triangles are);
+   triangles that would flip shrink their vertices until none do.
+3. **Core against the offset surface.** The octree is refined against the
+   real surface, then the cut cells are built against the offset one.
+4. **Columns.** Every wall point maps back to the real surface (closest
+   point on the offset triangles, same barycentric weights on the input
+   triangle) and the layers fill the gap (see the stage list above).
+   Points whose real surface is not behind all their wall faces (a wrong
+   side, or a fold) get no column.
+
+Tried and dropped: splitting the wall faces into triangles around their
+centres first (planar columns: inverted face tets went from 8759 to 37 on
+motorBike, but with stepped ends nearly all columns then go, and with
+tapered ends OpenFOAM diverges); imprinting the cut-cell wall faces on
+prisms built on the surface triangles (step 4 of the original plan) was
+not needed for stability.
 
 ### GPU
 

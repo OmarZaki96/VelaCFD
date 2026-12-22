@@ -48,6 +48,10 @@
 #                        (RAS floatingObject tutorial, Euler ddt)
 #   floatingObjectRigidBody  the same with rigidBodyMotion (the tutorial's
 #                        default dynamicMeshDict)
+#   floatingObjectRigidBodySymmetry  that case with symmetryPlane floor
+#                        and side wall
+#   floatingObjectCN     floatingObject with the tutorial's CrankNicolson 0.5
+#   damBreakStretchedCN  damBreakStretched with CrankNicolson 0.5
 #   capillaryRise        capillaryRise tutorial: constantAlphaContactAngle
 #                        walls (45 degrees, gradient limit), explicit MULES
 #                        with 2 sub-cycles, maxCo/maxAlphaCo 0.2
@@ -220,6 +224,15 @@ EOF2
 fd -entry 'solvers/"cellDisplacement.*"' -set '{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
 extraFields[damBreakStretched]="meshPhi Uf cellDisplacement"
 cases+=("damBreakStretched 0.05")
+
+# The same with CrankNicolson 0.5: the mesh flux, the movingWallVelocity
+# walls, ddtCorr's mesh-face velocity and the momentum and alpha transport
+# all off-centre on the moving mesh.
+c="$WORK/damBreakStretchedCN"
+rm -rf "$c" && cp -r "$WORK/damBreakStretched" "$c"
+fd -entry ddtSchemes/default -set "CrankNicolson 0.5" "$c/system/fvSchemes"
+extraFields[damBreakStretchedCN]="meshPhi Uf cellDisplacement"
+cases+=("damBreakStretchedCN 0.05")
 
 c="$WORK/damBreakAdjustable"
 damBreak "$c" 0.1 0.001 yes 0.05
@@ -458,14 +471,37 @@ tolerance[sloshingTank3D6DoF]=1e-9
 # line and axis constraints); floatingObjectRigidBody: rigidBodyMotion (the
 # tutorial's default dynamicMeshDict: Newmark, Py and Ry joints). The
 # tutorial's #eval and #codeStream mass and inertia are written out as
-# numbers, and ddt is Euler (Vela's moving meshes refuse Crank-Nicolson).
-# The body state file is compared too.
-floatingObjectCase() {  # name dynamicMeshDict
+# numbers. floatingObject and floatingObjectRigidBody use Euler ddt;
+# floatingObjectCN keeps the tutorial's CrankNicolson 0.5 (the mesh flux,
+# the movingWallVelocity body patch and ddtCorr's Uf then off-centre too).
+# The body state file is compared too. floatingObjectRigidBodySymmetry:
+# floatingObjectRigidBody with the floor and the y = 0 wall as symmetryPlane
+# patches (symmetryPlane pointDisplacement, as DTCHullMoving's bottom, side
+# and midPlane): the floor points keep their height, and the points on the
+# edges where the two planes meet move only along x.
+floatingObjectCase() {  # name dynamicMeshDict [ddt scheme] [symmetry]
     local c="$WORK/$1"
     rm -rf "$c"
     cp -r "$TUT/multiphase/interFoam/RAS/floatingObject" "$c"
     chmod -R u+w "$c"
     rm -rf "$c"/log.* "$c/0"
+    if [ -n "${4:-}" ]; then
+        python3 - "$c" <<'PY'
+import re, sys
+c = sys.argv[1]
+p = c + "/system/blockMeshDict"
+s = open(p).read()
+s = s.replace("            (0 3 2 1)\n            (2 6 5 1)\n            (1 5 4 0)\n", "            (2 6 5 1)\n")
+s = s.replace("    atmosphere\n    {", "    floor { type symmetryPlane; faces ( (0 3 2 1) ); }\n"
+              "    front { type symmetryPlane; faces ( (1 5 4 0) ); }\n    atmosphere\n    {", 1)
+open(p, "w").write(s)
+for f in ["U", "alpha.water", "epsilon", "k", "nut", "p_rgh", "pointDisplacement"]:
+    p = c + "/0.orig/" + f
+    s = open(p).read()
+    s = re.sub(r"(boundaryField\s*\{)", r'\1\n    "(floor|front)" { type symmetryPlane; }\n', s, count=1)
+    open(p, "w").write(s)
+PY
+    fi
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
         subsetMesh -overwrite c0 -patch floatingObject > log.subsetMesh 2>&1 && cp -r 0.orig 0 &&
         setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
@@ -489,7 +525,7 @@ PY
     fd -entry writeInterval -set 0.05 "$c/system/controlDict"
     fd -entry writePrecision -set 16 "$c/system/controlDict"
     fd -entry writeCompression -set off "$c/system/controlDict"
-    fd -entry ddtSchemes/default -set Euler "$c/system/fvSchemes"
+    fd -entry ddtSchemes/default -set "${3:-Euler}" "$c/system/fvSchemes"
     fd -entry solvers -set '{
     "alpha.water.*" { nAlphaCorr 3; nAlphaSubCycles 1; cAlpha 1; MULESCorr yes; nLimiterIter 5;
         alphaApplyPrevCorr yes; solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; }
@@ -511,6 +547,8 @@ PY
 }
 floatingObjectCase floatingObject dynamicMeshDict.sixDoF
 floatingObjectCase floatingObjectRigidBody dynamicMeshDict
+floatingObjectCase floatingObjectCN dynamicMeshDict.sixDoF "CrankNicolson 0.5"
+floatingObjectCase floatingObjectRigidBodySymmetry dynamicMeshDict Euler symmetry
 
 c="$WORK/damBreakKOmegaSST"
 tutorialCase ../RAS/damBreak/damBreak "$c" 0.1 0.002 no 0.1
@@ -657,6 +695,39 @@ refined[damBreakWithObstacle_noCorrectPhi]=1
 tolerance[damBreakWithObstacle_noCorrectPhi]=1e-8
 extraFields[damBreakWithObstacle_noCorrectPhi]="Uf cellLevel"
 extraFields[damBreakWithObstacle_kOmegaSST]="Uf rAU cellLevel k omega nut"
+# Refinement starting from a snappyHexMesh mesh: the v1912 RAS motorBike
+# tutorial (kOmegaSST, up to 4 levels on alpha.water). Its Allrun.pre
+# deletes refinementHistory, so the mesh has only cellLevel and pointLevel
+# and every cell is a root that cannot be unrefined. The snapped cells are
+# distorted (anchor order by signed volume) and the hanging points are not
+# on the straight edges. 4 steps of 1e-4 s refine 8655 cells to ~29000;
+# the snapped mesh is non-orthogonal, so the Debian build's tensor aliasing
+# is on (VELA_EMULATE_V1912_ALIASING=tensor).
+cm="$WORK/motorBikeRefine"
+rm -rf "$cm" && cp -r "$TUT/multiphase/interFoam/RAS/motorBike" "$cm" && chmod -R u+w "$cm"
+mkdir -p "$cm/constant/triSurface" && cp "$TUT/resources/geometry/motorBike.obj.gz" "$cm/constant/triSurface/"
+for kv in "endTime 0.0004" "deltaT 1e-4" "adjustTimeStep no" "stopAt endTime" "writeControl timeStep" \
+    "writeInterval 4" "writeFormat ascii" "writePrecision 15"; do
+    set -- $kv; fd -entry "$1" -set "$2" "$cm/system/controlDict"
+done
+(cd "$cm" && surfaceFeatureExtract > log.surfaceFeatureExtract 2>&1 && blockMesh > log.blockMesh 2>&1 &&
+    snappyHexMesh -overwrite > log.snappyHexMesh 2>&1 && rm -f constant/polyMesh/refinementHistory &&
+    rm -rf 0 && cp -r 0.orig 0 && setFields > log.setFields 2>&1) ||
+    { echo "$cm: case generation failed"; exit 1; }
+# nutkWallFunction reads neither Ks nor Cs (in v1912 too).
+sed -i '/^ *[KC]s  *uniform/d' "$cm/0/nut"
+for k in p_rgh p_rghFinal '"pcorr.*"'; do
+    fd -entry "solvers/$k" -set '{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; }' "$cm/system/fvSolution"
+done
+for k in '"U.*"' '"(k|omega|nuTilda).*"'; do
+    fd -entry "solvers/$k" -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; }' "$cm/system/fvSolution"
+done
+cases+=("motorBikeRefine 0.0004")
+refined[motorBikeRefine]=1
+aliased[motorBikeRefine]=1
+aliasModes[motorBikeRefine]=tensor
+tolerance[motorBikeRefine]=1e-7
+extraFields[motorBikeRefine]="cellLevel k omega nut"
 
 # extractEulerianParticles: two water drops and a cube fall through an
 # internal faceZone (mid, nLocations 4) and leave through the bottom patch

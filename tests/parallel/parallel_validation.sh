@@ -57,8 +57,8 @@ if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "191
     cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
     OFENV="$WORK/shim/libdigest.so"
 fi
-needsShim() { [ -n "$OFENV" ] && [[ $1 == interFoam || $1 == *EulerFoam ]]; }
-ofRun() {  # solver args...: OpenFOAM solvers, interFoam and the Euler solvers with the shim
+needsShim() { [ -n "$OFENV" ] && [[ $1 == interFoam || $1 == interIsoFoam || $1 == *EulerFoam ]]; }
+ofRun() {  # solver args...: OpenFOAM solvers, interFoam, interIsoFoam and the Euler solvers with the shim
     if needsShim "$1"; then LD_PRELOAD="$OFENV" "$@"; else "$@"; fi
 }
 # OFEXTRA: a per-case library preloaded into OpenFOAM's run as well.
@@ -86,14 +86,20 @@ newCase() {  # src dst
     chmod -R u+w "$2"
     rm -rf "$2"/[1-9]* "$2"/0.[0-9]* "$2"/log.* "$2"/processor*
 }
-decompDict() {  # case n "simpleCoeffs n"
+decompDict() {  # case n "n" [method: simple (default) or hierarchical]
+    local m=${4:-simple}
     cat > "$1/system/decomposeParDict" <<DICT
 FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
 numberOfSubdomains $2;
-method simple;
-simpleCoeffs { n ($3); delta 0.001; }
+method $m;
+${m}Coeffs { n ($3); delta 0.001; order xyz; }
 DICT
 }
+# Cases decomposed with method hierarchical instead of simple.
+declare -A decompMethod
+# Multi-region cases: "region:decomposition" (decomposePar -region, with its
+# own split of the region's cells).
+declare -A regionDec
 
 # --- cases: name ofSolver endTime "decomposition" n fields -------------------
 cases=()
@@ -253,6 +259,194 @@ fd -entry writePrecision -set 12 "$c6/system/controlDict"
 fd -entry endTime -set 0.05 "$c6/system/controlDict"
 fd -entry writeInterval -set 0.05 "$c6/system/controlDict"
 cases+=("forwardStepViscous rhoCentralFoam 0.05 2_2_1 4 U p T rho")
+# Liquid compressibility: the sonicLiquidFoam decompressionTank tutorial
+# (the pressure wave crosses the processor boundaries; ddtCorr on the
+# processor faces), to t = 2e-5.
+c="$WORK/decompressionTank"
+newCase "$TUT/compressible/sonicLiquidFoam/decompressionTank" "$c"
+for k in '"p.*"' '"U.*"'; do
+    fd -entry "solvers/$k" -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }" \
+        "$c/system/fvSolution"
+done
+fd -entry writePrecision -set 12 "$c/system/controlDict"
+fd -entry endTime -set 2e-5 "$c/system/controlDict"
+fd -entry writeInterval -set 40 "$c/system/controlDict"
+cases+=("decompressionTank sonicLiquidFoam 2e-05 2_2_1 4 U p rho phi")
+cases+=("decompressionTank sonicLiquidFoam 2e-05 1_3_1 3 U p rho phi")
+# Lagrangian spray: sprayFoam aachenBomb on 11x11x25 cells (chemistry off,
+# CHEMKIN files converted with chemkinToFoam), to t = 2.5e-4. The nozzle
+# sits on the line where the four processors meet, so parcels are owned by
+# the highest processor that finds the injection cell, then cross processor
+# boundaries; random numbers are per processor. The parcels on every
+# processor are compared with OpenFOAM's (same parcels, same order).
+c="$WORK/aachenBombSpray"
+newCase "$TUT/lagrangian/sprayFoam/aachenBomb" "$c"
+rm -rf "$c/constant/polyMesh"
+sed -i 's/(41 41 100)/(11 11 25)/' "$c/system/blockMeshDict"
+fd -entry chemistry -set off "$c/constant/chemistryProperties"
+fd -entry combustionModel -set none "$c/constant/combustionProperties"
+for k in CHEMKINFile CHEMKINThermoFile CHEMKINTransportFile newFormat; do fd -entry $k -remove "$c/constant/thermophysicalProperties"; done
+fd -entry chemistryReader -set foamChemistryReader "$c/constant/thermophysicalProperties"
+fd -entry foamChemistryFile -set '"<constant>/reactions"' "$c/constant/thermophysicalProperties"
+fd -entry foamChemistryThermoFile -set '"<constant>/thermo.compressibleGas"' "$c/constant/thermophysicalProperties"
+(cd "$c" && chemkinToFoam chemkin/chem.inp chemkin/therm.dat chemkin/transportProperties \
+    constant/reactions constant/thermo.compressibleGas > log.chemkinToFoam 2>&1) ||
+    { echo "chemkinToFoam failed"; tail "$c/log.chemkinToFoam"; exit 1; }
+sed -i -E 's/solver( +)GAMG;/solver PCG; preconditioner DIC;/; s/solver( +)smoothSolver;/solver PBiCGStab; preconditioner DILU;/;
+    s/smoother +[A-Za-z]+;//; s/tolerance( +)[^;]+;/tolerance 1e-14;/; s/relTol( +)[^;]+;/relTol 0;/' "$c/system/fvSolution"
+fd -entry functions -set '{}' "$c/system/controlDict"
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry endTime -set 2.5e-4 "$c/system/controlDict"
+fd -entry writeInterval -set 2.5e-4 "$c/system/controlDict"
+cases+=("aachenBombSpray sprayFoam 0.00025 2_2_1 4 U T p rho C7H16 k epsilon")
+# MPPIC: MPPICFoam column (dual averaging, implicit packing, stochastic
+# isotropy), 100 steps on two processors stacked along the column. The dual
+# (point) averages are summed over the processors sharing a point, the
+# packing flux is looked up by mesh face, and a parcel that changes
+# processor during the corrector move keeps its step fraction. OpenFOAM's
+# own serial run differs (random numbers per processor), so the reference
+# is its -parallel run.
+c="$WORK/mppicColumn"
+newCase "$TUT/lagrangian/MPPICFoam/column" "$c"
+sed -i -E 's/solver( +)GAMG;/solver PCG; preconditioner DIC; maxIter 2000;/; s/smoother +GaussSeidel;//;
+    s/tolerance( +)[^;]+;/tolerance 1e-14;/; s/relTol( +)[^;]+;/relTol 0;/' "$c/system/fvSolution"
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry writeInterval -set 0.02 "$c/system/controlDict"
+cases+=("mppicColumn MPPICFoam 0.02 1_1_2 2 U.air p alpha.air")
+# Pair collisions: DPMFoam Goldschmidt with 150 parcels packed 0.1 mm
+# closer than their diameter along y, on two processors split at y = 0, the
+# outer parcels touching the side walls: every parcel collides from the
+# first step, across the processor boundary too (referred parcels and wall
+# faces of the other processor, v1912 InteractionLists).
+c="$WORK/dpmCollide"
+newCase "$TUT/lagrangian/DPMFoam/Goldschmidt" "$c"
+sed -i -E 's/solver( +)GAMG;/solver PCG; preconditioner DIC; maxIter 2000;/; s/smoother +GaussSeidel;//;
+    s/tolerance( +)[^;]+;/tolerance 1e-14;/; s/relTol( +)[^;]+;/relTol 0;/' "$c/system/fvSolution"
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry deltaT -set 4e-6 "$c/system/controlDict"
+fd -entry endTime -set 0.0004 "$c/system/controlDict"
+fd -entry writeInterval -set 0.0004 "$c/system/controlDict"
+python3 - "$c/constant/kinematicCloudPositions" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+head = s[:s.index("\n(\n") + 1]
+pts = [(x, y, z) for z in (0.0015, 0.0039, 0.0063)
+       for y in sorted(sg * (0.0012 + 0.0024 * k) for k in range(5) for sg in (-1, 1))
+       for x in (-0.0064, -0.0032, 0.0, 0.0032, 0.0064)]
+open(p, "w").write(head + "(\n" + "\n".join("(%.4f %.4f %.4f)" % q for q in pts) + "\n)\n")
+PY
+cases+=("dpmCollide DPMFoam 0.0004 1_2_1 2 U.air p alpha.air")
+# Surface film: reactingParcelFoam rivuletPanel (cloud inactive), the gas
+# and the film region decomposed separately (gas 2 2 1, film 4 1 1: a film
+# cell's gas face is often on another processor). filmPanel: the tutorial's
+# kinematicSingleLayer film, gas not solved, contact angles drawn from a
+# normal distribution per processor (as OpenFOAM does, so the run depends on
+# the decomposition: compared with OpenFOAM -parallel). filmEvap: a
+# thermoSingleLayer film entering at 350 K that evaporates into the solved
+# gas (closed except at its outlet), contact angle fixed at 75 degrees.
+# OpenFOAM's own decomposed filmEvap drifts from its serial run (2.5e-4 in
+# Uf at 0.01 s, from the second step) while VelaCFD's decomposed run stays
+# at its serial run (1e-12), which agrees with OpenFOAM's serial run to
+# 1e-11: compared with OpenFOAM serial.
+filmBase() {  # dst
+    newCase "$TUT/lagrangian/reactingParcelFoam/rivuletPanel" "$1"
+    rm -rf "$1/0" "$1/constant/polyMesh" "$1/constant/wallFilmRegion/polyMesh"
+    cp -r "$1/0.orig" "$1/0"
+    (cd "$1" && blockMesh > log.blockMesh 2>&1 && topoSet -dict system/wallFilmRegion.topoSet > log.topoSet 2>&1 &&
+        extrudeToRegionMesh -overwrite > log.extrude 2>&1) || { echo "film mesh preparation failed in $1"; exit 1; }
+    fd -entry functions -set '{}' "$1/system/controlDict"
+    fd -entry writePrecision -set 17 "$1/system/controlDict"
+    fd -entry endTime -set 0.01 "$1/system/controlDict"
+    fd -entry writeInterval -set 0.01 "$1/system/controlDict"
+    sed -i -E 's/solver( +)smoothSolver;/solver PBiCGStab; preconditioner DILU;/; s/smoother +[A-Za-z]+;//;
+        s/tolerance( +)[^;]+;/tolerance 1e-14;/' "$1/system/wallFilmRegion/fvSolution"
+}
+c="$WORK/filmPanel"
+filmBase "$c"
+regionDec[filmPanel]="wallFilmRegion:4_1_1"
+filmFields="wallFilmRegion/Uf wallFilmRegion/deltaf wallFilmRegion/phi wallFilmRegion/alpha wallFilmRegion/contactAngle:contactForce"
+cases+=("filmPanel reactingParcelFoam 0.01 2_2_1 4 $filmFields")
+c="$WORK/filmEvap"
+filmBase "$c"
+regionDec[filmEvap]="wallFilmRegion:4_1_1"
+python3 - "$c" <<'PY'
+import re, sys
+c = sys.argv[1]
+def rewrite(p, f):
+    s = open(p).read()
+    s2 = f(s)
+    assert s2 != s, p
+    open(p, "w").write(s2)
+def film(s):
+    s = re.sub(r"surfaceFilmModel\s+kinematicSingleLayer;", "surfaceFilmModel thermoSingleLayer;", s)
+    s = s.replace("kinematicSingleLayerCoeffs", "thermoSingleLayerCoeffs")
+    s = re.sub(r"filmThermoModel\s+constant;\s*constantCoeffs\s*\{[^}]*\}",
+               "filmThermoModel liquid;\n    liquidCoeffs { useReferenceValues no; liquid H2O; }\n"
+               "    filmViscosityModel liquid;\n    deltaWet 1e-4;\n    hydrophilic no;\n"
+               "    phaseChangeModel standardPhaseChange;\n"
+               "    standardPhaseChangeCoeffs { deltaMin 1e-8; L 1.0; TbFactor 1.1; }\n    radiationModel none;\n"
+               "    upperSurfaceModels { heatTransferModel constant; constantCoeffs { c0 100; } }\n"
+               "    lowerSurfaceModels { heatTransferModel constant; constantCoeffs { c0 50; } }", s)
+    s = re.sub(r"\n\s*filmViscosityModel\s+constant;\s*constantCoeffs\s*\{[^}]*\}", "", s)
+    return re.sub(r"type\s+normal;\s*normalDistribution\s*\{[^}]*\}",
+                  "type fixedValue;\n            fixedValueDistribution { value 75; }", s)
+rewrite(c + "/constant/surfaceFilmProperties", film)
+rewrite(c + "/0/wallFilmRegion/Tf",
+        lambda s: re.sub(r"(inlet\s*\{\s*type\s+fixedValue;\s*value\s+uniform )\d+", r"\g<1>350", s))
+def tight(s):
+    s = re.sub(r"solver\s+GAMG;", "solver PCG; preconditioner DIC;", s)
+    s = re.sub(r"solver\s+smoothSolver;", "solver PBiCGStab; preconditioner DILU;", s)
+    s = re.sub(r"smoother\s+\w+;", "", s)
+    s = re.sub(r"tolerance\s+[^;]+;", "tolerance 1e-14;", s)
+    s = re.sub(r"relTol\s+[^;]+;", "relTol 0;", s)
+    return re.sub(r"maxIter\s+[^;]+;", "maxIter 5000;", s)
+rewrite(c + "/system/fvSolution", lambda s: tight(s).replace("solvePrimaryRegion no;", "solvePrimaryRegion yes;"))
+for pt in ("inlet", "sides"):
+    rewrite(c + "/0/U", lambda s: re.sub(r"(\n\s*%s\s*\{)[^}]*\}" % pt,
+                                         r"\1\n        type            noSlip;\n    }", s))
+rewrite(c + "/0/p_rgh", lambda s: re.sub(r"(\n\s*outlet\s*\{)[^}]*\}",
+        r"\1\n        type            fixedValue;\n        value           uniform 100000;\n    }", s))
+PY
+cases+=("filmEvap reactingParcelFoam 0.01 2_2_1 4 $filmFields wallFilmRegion/Tf U p_rgh T H2O")
+# Overset: overPimpleDyMFoam simpleRotor (a rotor mesh turning over a
+# background mesh, the inverseDistance stencil rebuilt every step), 10 fixed
+# steps. Every processor builds the stencil on the undecomposed mesh; donors
+# on other processors are exchanged and couple the pressure matrix like
+# processor faces (OpenFOAM's stencil interfaces).
+c="$WORK/simpleRotorOverset"
+newCase "$TUT/incompressible/overPimpleDyMFoam/simpleRotor" "$c"
+# The fields go through subsetMesh, which writes the overset patches'
+# values (decomposePar needs them; 0.orig has none).
+(cd "$c" && rm -rf 0 && cp -r 0.orig 0 && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+    subsetMesh box -patch hole -overwrite > log.subsetMesh 2>&1 && topoSet > log.topoSet.box 2>&1 &&
+    setFields > log.setFields 2>&1) ||
+    { echo "simpleRotorOverset: mesh preparation failed"; exit 1; }
+for k in p pFinal; do
+    fd -entry "solvers/$k" -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }" \
+        "$c/system/fvSolution"
+done
+# No momentum predictor and no correctPhi: U and pcorr are never solved.
+for k in pcorr pcorrFinal '"(U|k|epsilon)"' '"(U|k|epsilon)Final"'; do fd -entry "solvers/$k" -remove "$c/system/fvSolution"; done
+fd -entry libs -remove "$c/system/controlDict"  # OpenFOAM libraries (-strict reports them)
+fd -entry DT -remove "$c/constant/transportProperties"  # unused by the solver
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry deltaT -set 2.5e-4 "$c/system/controlDict"
+fd -entry endTime -set 0.0025 "$c/system/controlDict"
+fd -entry writeInterval -set 0.0025 "$c/system/controlDict"
+fd -entry writePrecision -set 12 "$c/system/controlDict"
+cases+=("simpleRotorOverset overPimpleDyMFoam 0.0025 2_1_1 2 U p phi cellTypes")
+# The same on 4 processors (interpolated cells whose donors are all on other
+# processors): OpenFOAM v1912's run on these 4 processors leaves its serial
+# run in the last step (1e-5 in p, at the rotor angle where it first has 8
+# such cells; on 2 processors it matches its serial run to 1e-11), so the
+# comparison is with OpenFOAM's serial run.
+cp -r "$c" "$WORK/simpleRotorOverset4"
+cases+=("simpleRotorOverset4 overPimpleDyMFoam 0.0025 2_2_1 4 U p phi cellTypes")
 # Local time stepping (as forwardStepLTS in
 # tests/compressible/rho_central_validation.sh): rDeltaT smoothed across
 # processor faces.
@@ -396,6 +590,73 @@ if [ -d "$MULTI/laminar/damBreak/damBreak" ]; then
     cases+=("damBreakLTS interFoam 30 2_2_1 4 alpha.water U p_rgh p rDeltaT")
     cases+=("damBreakLTS interFoam 30 1_2_1 2 alpha.water U p_rgh p rDeltaT")
     cases+=("damBreakCyclicLTS interFoam 30 2_1_1 2 alpha.water U p_rgh p rDeltaT")
+fi
+# interIsoFoam: the damBreak tutorial (isoAdvector), cut through the water
+# column and the interface (the isoface fluxes and bounding corrections on
+# processor faces are exchanged, as OpenFOAM's syncProcPatches). Linear
+# solvers converged as in tests/multiphase/inter_iso_openfoam_validation.sh.
+ISO="$TUT/multiphase/interIsoFoam"
+isoCase() {  # tutorial dst endTime deltaT
+    local c=$2
+    newCase "$ISO/$1" "$c"
+    rm -rf "$c/0" && cp -r "$c/0.orig" "$c/0"
+    (
+        cd "$c" && blockMesh > log.blockMesh 2>&1
+        setFields > log.setFields 2>&1
+    ) || { echo "$c: case generation failed"; exit 1; }
+    fd -entry startFrom -set startTime "$c/system/controlDict"
+    fd -entry endTime -set "$3" "$c/system/controlDict"
+    fd -entry deltaT -set "$4" "$c/system/controlDict"
+    fd -entry adjustTimeStep -set no "$c/system/controlDict"
+    fd -entry writeControl -set runTime "$c/system/controlDict"
+    fd -entry writeInterval -set "$3" "$c/system/controlDict"
+    fd -entry writePrecision -set 12 "$c/system/controlDict"
+    for k in pRefCell pRefValue pRefPoint; do
+        foamDictionary -entry PIMPLE/$k "$c/system/fvSolution" > /dev/null 2>&1 && fd -entry PIMPLE/$k -remove "$c/system/fvSolution"
+    done
+    fd -entry 'solvers/"alpha.water.*"/nAlphaCorr' -remove "$c/system/fvSolution" 2> /dev/null || true
+    local pcg='solver PCG; preconditioner diagonal; tolerance 1e-15; relTol 0; maxIter 5000;'
+    local bicg='solver PBiCGStab; preconditioner diagonal; tolerance 1e-15; relTol 0; maxIter 1000;'
+    fd -entry 'solvers/"pcorr.*"' -set "{ $pcg }" "$c/system/fvSolution"
+    for k in p_rgh p_rghFinal U; do fd -entry "solvers/$k" -remove "$c/system/fvSolution" 2> /dev/null || true; done
+    fd -entry 'solvers/"p_rgh.*"' -set "{ $pcg }" "$c/system/fvSolution"
+    fd -entry 'solvers/"(U|k|epsilon).*"' -set "{ $bicg }" "$c/system/fvSolution"
+}
+if [ -d "$ISO/damBreak" ]; then
+    isoCase damBreak "$WORK/damBreakIso" 0.1 0.001
+    cases+=("damBreakIso interIsoFoam 0.1 2_2_1 4 alpha.water U p_rgh p phi")
+    # gradAlphaNormal: interface normals from grad(alpha), smoothed through
+    # the points (shared points add every processor's cells).
+    isoCase damBreak "$WORK/damBreakIsoGrad" 0.1 0.001
+    fd -entry 'solvers/"alpha.water.*"/gradAlphaNormal' -set yes "$WORK/damBreakIsoGrad/system/fvSolution"
+    cases+=("damBreakIsoGrad interIsoFoam 0.1 1_3_1 3 alpha.water U p_rgh p phi")
+fi
+# interIsoFoam across cyclics split between processors: the disc of the
+# discInConstantFlowCyclicBCs tutorial leaves through the left cyclic at
+# t ~ 1.7. v1912 exchanges the isoface fluxes on processorCyclic faces (an
+# in-processor cyclic is not synchronised, so OpenFOAM's own serial and
+# decomposed runs differ), and adds point values across processorCyclic
+# patches after the collocated sum (a point on two of them adds both). The
+# hierarchical split (2 2 1) of this one-cell-deep mesh cuts the two cyclic
+# sides at different heights, which puts such points where the disc crosses.
+if [ -d "$ISO/discInConstantFlowCyclicBCs" ]; then
+    c="$WORK/discCyclicIso"
+    newCase "$ISO/discInConstantFlowCyclicBCs" "$c"
+    rm -rf "$c/0" && cp -r "$c/0.orig" "$c/0"
+    (
+        cd "$c" && blockMesh > log.blockMesh 2>&1
+        setAlphaField > log.setAlphaField 2>&1
+    ) || { echo "$c: case generation failed"; exit 1; }
+    fd -entry endTime -set 1.9 "$c/system/controlDict"
+    fd -entry writeInterval -set 1.9 "$c/system/controlDict"
+    fd -entry writePrecision -set 12 "$c/system/controlDict"
+    # Frozen flow: no linear solvers or MULES settings are used.
+    for k in nAlphaCorr MULESCorr nLimiterIter solver smoother tolerance relTol; do
+        fd -entry "solvers/\"alpha.water.*\"/$k" -remove "$c/system/fvSolution"
+    done
+    for k in '"pcorr.*"' p_rgh p_rghFinal U; do fd -entry "solvers/$k" -remove "$c/system/fvSolution"; done
+    decompMethod[discCyclicIso]=hierarchical
+    cases+=("discCyclicIso interIsoFoam 1.9 2_2_1 4 alpha.water phi")
 fi
 
 # Euler-Euler cases: the laminar bubbleColumn tutorials of
@@ -606,6 +867,19 @@ fd -entry writeInterval -set 0.1 "$c30/system/controlDict"
 cases+=("mixerVesselAMI2D pimpleFoam 0.1 2_1_1 2 U p phi meshPhi")
 cases+=("mixerVesselAMI2D pimpleFoam 0.1 2_2_1 4 U p phi meshPhi")
 
+# cyclicPeriodicAMI split between processors: oscillatingInletPeriodicAMI2D
+# (k-epsilon, the moving block sliding past the inlet), the AMI pair and
+# the periodic cyclic that repeats it both cut. Every process gathers the
+# pair and both halves of the periodic cyclic (with their processorCyclic
+# faces) and searches the periodic images on the whole pair, after each
+# move.
+c32="$WORK/oscillatingInletPeriodicAMI2D"
+newCase "$TUT/incompressible/pimpleFoam/RAS/oscillatingInletPeriodicAMI2D" "$c32"
+tight "$c32" pcorr p pFinal '"(U|k|epsilon)"' '"(U|k|epsilon)Final"'
+fd -entry endTime -set 0.25 "$c32/system/controlDict"
+fd -entry writeInterval -set 0.25 "$c32/system/controlDict"
+cases+=("oscillatingInletPeriodicAMI2D pimpleFoam 0.25 2_2_1 4 U p k epsilon nut phi meshPhi")
+
 # movingCone translated as a solid body (the whole mesh, every processor
 # face moving), wedge geometry; p has fixed values, so the decomposed runs
 # must also match the serial one.
@@ -786,7 +1060,7 @@ cases+=("movingChannelCyclicVelocityP pimpleFoam 0.02 3_2_1 6 U p phi meshPhi ce
 # the cells next to the processor faces (its displacement solve reports a
 # "solution singularity" there, from the 1/SMALL wall diffusivity), while
 # VelaCFD's serial run matches OpenFOAM's serial run exactly.
-serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST channelCyclic ductCyclicKOmegaSST pipeCyclicAMIRefined pipeCyclicRotational movingChannel_inverseDistance "
+serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST channelCyclic ductCyclicKOmegaSST pipeCyclicAMIRefined pipeCyclicRotational movingChannel_inverseDistance simpleRotorOverset4 filmEvap "
 # Next to a cyclicAMI, OpenFOAM v1912's wall distance moves wall points by
 # the face centres, which is wrong unless faces match one to one (see
 # docs/solvers.md); VelaCFD's differs on purpose, so the k-omega SST AMI pipe
@@ -809,7 +1083,7 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # wave visits them, which a processor boundary changes (OpenFOAM's damBreakLTS
 # on 4 processors differs from its serial run by 8e-3 in alpha after 30
 # steps).
-decompRef=" mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS "
+decompRef=" discCyclicIso aachenBombSpray mppicColumn dpmCollide filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
@@ -824,10 +1098,28 @@ meshIfNeeded() { [ -f "$1/constant/polyMesh/owner" ] || (cd "$1" && blockMesh > 
 decomposed() {  # src dst decomposition n
     newCase "$1" "$2"
     meshIfNeeded "$2"
-    decompDict "$2" "$4" "${3//_/ }"
+    decompDict "$2" "$4" "${3//_/ }" "${decompMethod[$(basename "$1")]:-}"
     (cd "$2" && decomposePar -force > log.decomposePar 2>&1) || { echo "decomposePar failed in $2"; exit 1; }
+    local rd=${regionDec[$(basename "$1")]:-}
+    if [ -n "$rd" ]; then
+        local rsplit=${rd#*:}
+        decompDict "$2" "$4" "${rsplit//_/ }"
+        mv "$2/system/decomposeParDict" "$2/system/${rd%%:*}/decomposeParDict"
+        decompDict "$2" "$4" "${3//_/ }" "${decompMethod[$(basename "$1")]:-}"
+        (cd "$2" && decomposePar -region "${rd%%:*}" > log.decomposePar.region 2>&1) ||
+            { echo "decomposePar -region failed in $2"; exit 1; }
+    fi
 }
-reconstruct() { (cd "$1" && reconstructPar -latestTime > log.reconstructPar 2>&1); }
+# reconstructPar, and of each mesh region (constant/<region>/polyMesh).
+reconstruct() {
+    (cd "$1" && reconstructPar -latestTime > log.reconstructPar 2>&1) || return 1
+    local r
+    for r in "$1"/constant/*/polyMesh; do
+        [ -d "$r" ] || continue
+        r=$(basename "$(dirname "$r")")
+        (cd "$1" && reconstructPar -region "$r" -latestTime > "log.reconstructPar.$r" 2>&1) || return 1
+    done
+}
 
 for entry in "${cases[@]}"; do
     read -r name ofSolver t dec n fields <<<"$entry"
@@ -867,6 +1159,23 @@ for entry in "${cases[@]}"; do
     else
         python3 "$SOLVERS/compare_fields.py" "$v/$t" "$ref/$t" 1e-6 $fields || fail=1
     fi
+    # Clouds: the parcels of every processor (matched by origId).
+    for cn in $(ls -d "$of"/processor*/"$t"/lagrangian/*/ 2>/dev/null | xargs -r -n1 basename | sort -u); do
+        for ((r = 0; r < n; ++r)); do
+            ofc="$of/processor$r/$t/lagrangian/$cn"
+            vcl="$v/processor$r/$t/lagrangian/$cn"
+            if [ -f "$ofc/positions" ] || [ -f "$vcl/positions" ]; then
+                echo "  cloud $cn, processor $r:"
+                # The fields the cloud has (no T in kinematic clouds).
+                cfs=""
+                for cf in positions U d T nParticle age; do
+                    [ -f "$ofc/$cf" ] && cfs="$cfs${cfs:+,}$cf"
+                done
+                python3 "$HERE/../lagrangian/compare_cloud.py" "$ofc" "$vcl" 1e-6 "${cfs:-positions}" |
+                    sed 's/^/    /' || fail=1
+            fi
+        done
+    done
     # Rigid bodies: every processor writes the body state.
     for st in sixDoFRigidBodyMotionState rigidBodyMotionState; do
         [ -f "$of/processor0/$t/uniform/$st" ] || continue
@@ -916,11 +1225,31 @@ for entry in "${cases[@]}"; do
         fail=1
     fi
     # Must-fail control.
-    if [ "$ofSolver" = interFoam ]; then
+    if [ "$name" = discCyclicIso ]; then  # frozen flow: the velocity + 0.1%
+        for r in "$vc"/processor*; do sed -i 's/uniform (-0.2 0 -0.05);/uniform (-0.2002 0 -0.05005);/' "$r/0/U"; done
+        grep -q -- "-0.2002" "$vc/processor0/0/U" || { echo "  control edit failed"; fail=1; }
+    elif [ -f "$vc/constant/surfaceFilmProperties" ]; then  # film: mu0 (kinematic) or gas-side htc + 0.1%
+        if grep -q "^ *mu0 " "$vc/constant/surfaceFilmProperties"; then
+            sed -i -E 's/^( *mu0 +)1e-3;/\11.001e-3;/' "$vc/constant/surfaceFilmProperties"
+            grep -q "mu0 *1.001e-3;" "$vc/constant/surfaceFilmProperties" || { echo "  control edit failed"; fail=1; }
+        else
+            sed -i 's/constantCoeffs { c0 100; }/constantCoeffs { c0 100.1; }/' "$vc/constant/surfaceFilmProperties"
+            grep -q "c0 100.1;" "$vc/constant/surfaceFilmProperties" || { echo "  control edit failed"; fail=1; }
+        fi
+    elif [ "$ofSolver" = interFoam ]; then
         python3 "$HERE/../multiphase/perturb_phase.py" "$vc" water nu 1.001 > /dev/null
+    elif [ -f "$vc/constant/sprayCloudProperties" ]; then  # spray: parcel T0 + 0.1%
+        sed -i 's/^\( *T0  *\)320;/\1320.32;/' "$vc/constant/sprayCloudProperties"
+        grep -q "T0  *320.32;" "$vc/constant/sprayCloudProperties" || { echo "  control edit failed"; fail=1; }
+    elif [ -f "$vc/constant/thermodynamicProperties" ]; then  # sonicLiquidFoam: psi + 0.1%
+        sed -i 's/^\( *psi  *\)4.54e-07;/\14.54454e-07;/' "$vc/constant/thermodynamicProperties"
+        grep -q "psi  *4.54454e-07;" "$vc/constant/thermodynamicProperties" || { echo "  control edit failed"; fail=1; }
     elif [ -f "$vc/constant/thermophysicalProperties.water" ]; then
         sed -i 's/^\( *rho0  *\)1027;/\11028;/' "$vc/constant/thermophysicalProperties.water"
         grep -q "rho0  *1028;" "$vc/constant/thermophysicalProperties.water" || { echo "  control edit failed"; fail=1; }
+    elif [ -f "$vc/constant/kinematicCloudProperties" ]; then  # MPPIC/DPM: parcel rho0 + 0.1%
+        sed -i 's/^\( *rho0  *\)2526;/\12528.526;/' "$vc/constant/kinematicCloudProperties"
+        grep -q "rho0  *2528.526;" "$vc/constant/kinematicCloudProperties" || { echo "  control edit failed"; fail=1; }
     elif [ -f "$vc/constant/thermophysicalProperties.solids" ]; then
         sed -i 's/^\( *rho  *\)2480;/\12482.48;/' "$vc/constant/thermophysicalProperties.solids"
         grep -q "rho  *2482.48;" "$vc/constant/thermophysicalProperties.solids" || { echo "  control edit failed"; fail=1; }

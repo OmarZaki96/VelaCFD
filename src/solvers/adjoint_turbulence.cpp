@@ -188,31 +188,22 @@ void AdjointOptimisationSolver::saRead(const io::Dictionary& ar) {
     const bool limit = cd ? cd->getOrDefault<bool>("limitAdjointProduction", true) : true;
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells(), nb = ctx.view().nBoundaryFaces;
-    const FvMeshView m = ctx.view().m;
-    std::vector<scalar> cells(static_cast<std::size_t>(nc), 1);
-    if (limit && cd) {
-        if (cd->getOrDefault<label>("nSmooth", 0) > 0) io::refuse("nSmooth", "adjoint production mask smoothing");
-        if (cd->getOrDefault<std::string>("maskType", "faceCells") != "faceCells")
-            io::refuse("maskType", "adjoint production maskType " + cd->get<std::string>("maskType"));
-        if (cd->findEntry("zeroATCZones")) io::refuse("zeroATCZones", "adjoint production mask zones");
-        if (cd->findEntry("zeroATCPatchTypes")) {
-            const auto types = cd->get<std::vector<std::string>>("zeroATCPatchTypes");
-            mem::synchronize();
-            for (const auto& p : ctx.patches())
-                for (const std::string& t : types)
-                    if (p.type == t)
-                        for (label i = 0; i < p.size; ++i) cells[m.owner[p.start + i]] = 0;
-        }
-    }
+    std::vector<scalar> cells(static_cast<std::size_t>(nc), 1), bvals(static_cast<std::size_t>(nb), 1);
+    if (limit && cd) cells = computeAtcLimiter(*cd, &bvals);
     a.mask.assign(static_cast<std::size_t>(nc + nb), 1);
     for (label c = 0; c < nc; ++c) a.mask[c] = cells[c];
-    for (label b = 0; b < nb; ++b) a.mask[nc + b] = cells[m.owner[m.nInternalFaces + b]];
+    for (label b = 0; b < nb; ++b) a.mask[nc + b] = bvals[b];
     adjMomentumBCSource_.assign(static_cast<std::size_t>(nb), Vec3{});
 }
 
 void AdjointOptimisationSolver::saReadFields() {
     const fv::FvContext& ctx = *ctx_;
-    nuaData_ = case_.readField("nuaTilda", startTimeName_);
+    // <base><suffix> if that file exists, else the base file, renamed.
+    const std::string nuaName = "nuaTilda" + fieldSuffix_;
+    nuaData_ = case_.readField(!fieldSuffix_.empty() && case_.hasField(nuaName, startTimeName_) ? nuaName : "nuaTilda",
+                               startTimeName_);
+    nuaData_.name = nuaName;
+    tagAdjointSolverName(nuaData_);
     io::FieldData conv = nuaData_;
     for (auto& pd : conv.patches)
         if (pd.type == "adjointInletNuaTilda" || pd.type == "adjointOutletNuaTilda" ||
@@ -235,14 +226,14 @@ void AdjointOptimisationSolver::saReadFields() {
             continue;
         fv::PatchFieldSpec<scalar> spec;
         spec.type = "fixedValue";
-        spec.fieldName = "nuaTilda";
+        spec.fieldName = nuaName;
         for (double v : nuaData_.patchValues(i, ctx.patches()[i].size)) spec.value.push_back(static_cast<scalar>(v));
         if (spec.value.empty()) spec.value.push_back(0);
         (void)pd.dict.getOrDefault<std::string>("solverName", "");
         nuaTilda_->setPatchField(pi, std::make_unique<AdjointNuaTildaPatchField>(ctx, pi, spec, *this, k, pd.type));
     }
     ctx_->registry().add(*nuaTilda_);
-    const double fr = fv::relaxFactor(case_.fvSolution(), "fields", "nuaTilda", false);
+    const double fr = fv::relaxFactor(case_.fvSolution(), "fields", nuaTilda_->name(), false);
     if (fr > 0 && fr != 1) io::refuse("nuaTilda", "field relaxation of nuaTilda");
 }
 
@@ -295,7 +286,7 @@ void AdjointOptimisationSolver::saUpdatePrimalRelatedFields() {
     const auto act = activeBoundary(ctx);
     const std::vector<Tensor> gU = gather(fv::fvc::grad(*Up_, schemes_.grad("gradUStilda")));
     const std::vector<Tensor> gUp = gather(fv::fvc::grad(*Up_, schemes_.grad("adjointProductionU")));
-    a.gradNuTilda = gather(fv::fvc::grad(primalSA_->nuTilda(), schemes_.grad("grad(nuTilda)")));
+    a.gradNuTilda = gather(fv::fvc::grad(primalSA_->nuTilda(), schemes_.grad("grad(" + primalName("nuTilda") + ")")));
     const std::vector<scalar> nt = saNuTilda(), y = saY();
     const scalar nu = turbulence_->nu();
     a.gradU.assign(n, Tensor{});
@@ -406,7 +397,7 @@ void AdjointOptimisationSolver::saCorrect() {
     for (auto& v : nuaV) v = scalar(2.0) * a.Cb2 * oneOverSigmaNut * v;
     const auto cField = scatter(ctx, "((2*Cb2)*oneOverSigmaNut*nuaTilda)", nuaV);
     const auto lapExpl = fv::fvc::laplacian(cField, nuTilda, schemes_.laplacian("laplacian(nuaTilda,nuTilda)"),
-                                            schemes_.grad("grad(nuTilda)"));
+                                            schemes_.grad("grad(" + primalName("nuTilda") + ")"));
     mem::synchronize();
     std::vector<scalar> gradNua(nc), rhsExpl(nc), destr(nc), cdn(nc);
     const scalar* yc = primalSA_->yCells().data();
@@ -425,7 +416,7 @@ void AdjointOptimisationSolver::saCorrect() {
         scalar* np = negPhi.values().data();
         for (label f = 0; f < ctx.nFaces(); ++f) np[f] = -ph[f];
     }
-    const fv::DivScheme ds = schemes_.div("div(-phi,nuaTilda)");
+    const fv::DivScheme ds = schemes_.div("div(-" + primalName(phip_->name()) + "," + nua.name() + ")");
     const fv::GradScheme gn = schemes_.grad("grad(nuaTilda)");
     const fv::GradScheme dg = ds.interp.gradName.empty() ? gn : schemes_.grad(ds.interp.gradName);
     fv::fvScalarMatrix M = fv::fvm::div(negPhi, nua, ds, dg);
@@ -437,9 +428,16 @@ void AdjointOptimisationSolver::saCorrect() {
     M.addSource(Array<scalar>(rhsExpl), 1);
     M.addSp(Array<scalar>(destr));
     M.addSource(Array<scalar>(cdn), -1);
-    const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", "nuaTilda", false);
+    // objectiveManager::addSource: matrix += weight*dJdTMvar1 (nutSqr, ...).
+    for (const Objective& o : objectives_) {
+        if (o.dJdTMvar1Cell.empty()) continue;
+        std::vector<scalar> src(static_cast<std::size_t>(nc));
+        for (label c = 0; c < nc; ++c) src[c] = o.weight * o.dJdTMvar1Cell[c];
+        M.addSource(Array<scalar>(src), -1);
+    }
+    const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", nua.name(), false);
     if (alpha > 0) M.relax(static_cast<scalar>(alpha));
-    logSolve(M.solve(linearSolver("nuaTilda")));
+    logSolve(M.solve(linearSolver(nua.name())));
     nua.correctBoundaryConditions();
 }
 
@@ -454,8 +452,8 @@ std::vector<Tensor> AdjointOptimisationSolver::saFISensitivityTerm() const {
     const auto act = activeBoundary(ctx);
     const fv::volScalarField& nuTildaF = primalSA_->nuTilda();
     const fv::volScalarField& nuaF = *nuaTilda_;
-    const std::vector<Tensor> gU = gather(fv::fvc::grad(*Up_, schemes_.grad("grad(" + Up_->name() + ")")));
-    std::vector<Vec3> gN = gather(fv::fvc::grad(nuTildaF, schemes_.grad("grad(nuTilda)")));
+    const std::vector<Tensor> gU = gather(fv::fvc::grad(*Up_, schemes_.grad("grad(" + primalName(Up_->name()) + ")")));
+    std::vector<Vec3> gN = gather(fv::fvc::grad(nuTildaF, schemes_.grad("grad(" + primalName("nuTilda") + ")")));
     std::vector<Vec3> gNa = gather(fv::fvc::grad(nuaF, schemes_.grad("grad(nuaTilda)")));
     const std::vector<scalar> nt = saNuTilda(), nua = gather(nuaF), y = saY();
     const std::vector<Vec3> U = gather(*Up_);
@@ -630,21 +628,24 @@ void AdjointOptimisationSolver::solveAdjointEikonal(const std::vector<scalar>& s
     for (label c = 0; c < nc; ++c) susp[c] = -eikonalEpsilon_ * lapD.internal().data()[c];
     const Array<scalar> suspA(susp), srcA(source);
     fv::volScalarField& da = *da_;
-    const fv::DivScheme ds = schemes_.div("div(-yPhi,da)");
-    const fv::GradScheme gda = schemes_.grad("grad(da)");
+    // Scheme, solver and relaxation keys carry the field's name (daas1 when
+    // fields take the solver name).
+    const std::string daName = da.name();
+    const fv::DivScheme ds = schemes_.div("div(-yPhi," + daName + ")");
+    const fv::GradScheme gda = schemes_.grad("grad(" + daName + ")");
     const fv::GradScheme dg = ds.interp.gradName.empty() ? gda : schemes_.grad(ds.interp.gradName);
     for (label iter = 0; iter < eikonalIters_; ++iter) {
         log_ << "Adjoint Eikonal Iteration : " << iter << "\n";
         fv::fvScalarMatrix M = fv::fvm::div(negYPhi, da, ds, dg);
         M.scale(2);
         M.addSuSp(suspA);
-        fv::fvScalarMatrix L = fv::fvm::laplacian(d, da, schemes_.laplacian("laplacian(yWall,da)"), gda);
+        fv::fvScalarMatrix L = fv::fvm::laplacian(d, da, schemes_.laplacian("laplacian(yWall," + daName + ")"), gda);
         L.scale(eikonalEpsilon_);
         M -= L;
         M.addSource(srcA, -1);
-        const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", "da", false);
+        const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", daName, false);
         if (alpha > 0) M.relax(static_cast<scalar>(alpha));
-        const auto perf = M.solve(linearSolver("da"));
+        const auto perf = M.solve(linearSolver(daName));
         logSolve(perf, false);
         const scalar residual = perf.empty() ? 0 : perf[0].initialResidual;
         mem::synchronize();

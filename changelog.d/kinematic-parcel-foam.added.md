@@ -1,0 +1,1 @@
+- `kinematicParcelFoam` (OpenFOAM v2412): pimpleFoam with a two-way coupled kinematic particle cloud. Matches v2412 to 1e-13, also after a restart.

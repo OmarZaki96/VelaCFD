@@ -1,0 +1,5 @@
+- About 40 mesh and post-processing utilities now print OpenFOAM's controlDict switch reports after "Create time". This covers `DebugSwitches`, `OptimisationSwitches` and unregistered `compressible::` switches.
+- These utilities now start where OpenFOAM's Time does: the `startTime` value itself, even when that directory does not exist, or the first or latest time directory for `startFrom firstTime` or `startFrom latestTime`.
+- Fixes found by the new tutorial sweeps:
+  - `vela autoPatch` and `vela refinementLevel` print numbers at the controlDict writePrecision.
+  - `vela rotateMesh` prints OpenFOAM's warnings for files without a header. It refuses fields on meshes with AMI patches.

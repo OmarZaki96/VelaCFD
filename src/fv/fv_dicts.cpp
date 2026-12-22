@@ -28,6 +28,7 @@ DdtScheme FvSchemes::ddt(const std::string& term) const { return parseDdtScheme(
 linalg::SolverControls solverControls(const io::Dictionary& d) {
     linalg::SolverControls c;
     c.solver = d.get<std::string>("solver");
+    c.dictSolver = c.solver;
     // OpenFOAM's default preconditioner depends on the solver; "none" is
     // what an absent entry means for the Krylov solvers.
     c.preconditioner = "none";
@@ -38,10 +39,41 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
             c.preconditioner = d.get<std::string>("preconditioner");
         }
     }
-    d.readIfPresent("tolerance", c.tolerance);
-    d.readIfPresent("relTol", c.relTol);
+    std::string type = "segregated";
+    d.readIfPresent("type", type);
+    if (type == "coupled") {
+        // OpenFOAM's coupled solvers read vector tolerances.
+        c.coupled = true;
+        if (c.solver != "PBiCCCG") {
+            io::refuse("fvSolution", d.path() + ": solver " + c.solver + " with type coupled (PBiCCCG is supported)");
+        }
+        if (c.preconditioner != "DILU" && c.preconditioner != "diagonal" && c.preconditioner != "none") {
+            io::refuse("fvSolution", d.path() + ": preconditioner " + c.preconditioner +
+                                         " of a coupled solver (DILU, diagonal and none are supported)");
+        }
+        Vec3 tol{1e-6, 1e-6, 1e-6}, rel{0, 0, 0};
+        d.readIfPresent("tolerance", tol);
+        d.readIfPresent("relTol", rel);
+        const scalar t3[3] = {tol.x, tol.y, tol.z}, r3[3] = {rel.x, rel.y, rel.z};
+        for (int k = 0; k < 3; ++k) {
+            c.cmptTolerance[k] = t3[k];
+            c.cmptRelTol[k] = r3[k];
+        }
+    } else if (type == "segregated") {
+        d.readIfPresent("tolerance", c.tolerance);
+        d.readIfPresent("relTol", c.relTol);
+    } else {
+        io::refuse("fvSolution", d.path() + ": solver type " + type + " (segregated and coupled are supported)");
+    }
     d.readIfPresent("maxIter", c.maxIter);
     d.readIfPresent("minIter", c.minIter);
+    // v2412 residual normalisation: default and L1_scaled are OpenFOAM's
+    // usual normFactor (the only one v1912 has).
+    if (d.found("norm")) {
+        const std::string norm = d.get<std::string>("norm");
+        if (norm != "default" && norm != "L1_scaled")
+            io::refuse("fvSolution", d.path() + ": norm " + norm + " is not supported (default, L1_scaled)");
+    }
     d.readIfPresent("nSweeps", c.nSweeps);
     // GAMG settings sit at the top level for "solver GAMG", and inside the
     // preconditioner sub-dictionary for "preconditioner { preconditioner GAMG; ... }".
@@ -91,10 +123,15 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     // GAMG preconditioner (one V-cycle unless nVcycles is set) instead of
     // their own, which converges in far fewer iterations on large pressure
     // systems. Same tolerances, different iteration path.
+    std::string selection = linalg::kDefaultSolverSelection;
+    if (const char* env = std::getenv("VELA_SOLVER_SELECTION"); env && *env) selection = env;
+    d.readIfPresent("solverSelection", selection);
+    if (selection != "exact" && selection != "auto")
+        throw std::runtime_error(d.path() + ": solverSelection " + selection + " (exact or auto)");
     const bool pcgFamily = c.solver == "PCG" || c.solver == "PPCG" || c.solver == "PPCR";
     std::string swappedFrom;
-    if (const char* env = std::getenv("VELA_PCG_GAMG");
-        env && *env && std::string(env) != "0" && pcgFamily && c.preconditioner != "GAMG") {
+    const char* envPcgGamg = std::getenv("VELA_PCG_GAMG");
+    if (envPcgGamg && *envPcgGamg && std::string(envPcgGamg) != "0" && pcgFamily && c.preconditioner != "GAMG") {
         swappedFrom = c.preconditioner;
         c.preconditioner = "GAMG";
         if (!d.found("nVcycles") && !(pd && pd->found("nVcycles"))) c.nVcycles = 1;
@@ -103,6 +140,45 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
         c.smallMeshPreconditioner = swappedFrom;
         c.gamgMinCells = 20000;
         if (const char* m = std::getenv("VELA_PCG_GAMG_MIN_CELLS"); m && *m) c.gamgMinCells = std::atol(m);
+    }
+    // solverSelection auto: the same swap from kAutoPcgGamgMinCells cells
+    // (VELA_AUTO_PCG_GAMG_MIN_CELLS, 0: never; VELA_PCG_GAMG set to any
+    // value decides instead). The notice comes when a system is large
+    // enough to use it.
+    if (selection == "auto" && swappedFrom.empty() && !(envPcgGamg && *envPcgGamg) && pcgFamily &&
+        c.preconditioner != "GAMG") {
+        const char* m = std::getenv("VELA_AUTO_PCG_GAMG_MIN_CELLS");
+        const label minCells = m && *m ? static_cast<label>(std::atol(m)) : linalg::kAutoPcgGamgMinCells;
+        if (minCells > 0) {
+            c.smallMeshPreconditioner = c.preconditioner;
+            c.preconditioner = "GAMG";
+            if (!d.found("nVcycles") && !(pd && pd->found("nVcycles"))) c.nVcycles = 1;
+            c.gamgMinCells = minCells;
+            c.autoPcgGamg = true;
+            c.autoNoticeFile = d.sourceName();
+            c.autoNoticeKey = d.path().empty() ? "preconditioner" : d.path() + "/preconditioner";
+        }
+    }
+
+    // solverSelection auto: the fast GAMG variants on large systems
+    // (linalg::autoSelectedControls), for what the entry leaves unset.
+    if (selection == "auto" && c.solver == "GAMG") {
+        const auto envLabel = [](const char* name, label def) {
+            const char* e = std::getenv(name);
+            return e && *e ? static_cast<label>(std::atol(e)) : def;
+        };
+        const char* envKrylov = std::getenv("VELA_KRYLOV_ACCELERATION");
+        const char* envWeights = std::getenv("VELA_GAMG_FACE_WEIGHTS");
+        if (!d.found("krylovAcceleration") && !(envKrylov && *envKrylov)) {
+            c.autoKrylovMinCells = envLabel("VELA_AUTO_KRYLOV_MIN_CELLS", linalg::kAutoKrylovMinCells);
+            c.autoKrylovOneVcycle = !d.found("nVcycles");
+            c.autoKrylovSingleSweeps =
+                !d.found("nFinestSweeps") && !d.found("nPostSweeps") && !d.found("maxPostSweeps");
+        }
+        if (!d.found("faceAreaWeights") && !(envWeights && *envWeights) && c.agglomerator == "faceAreaPair")
+            c.autoWeightsMinCells = envLabel("VELA_AUTO_WEIGHTS_MIN_CELLS", linalg::kAutoWeightsMinCells);
+        c.autoNoticeFile = d.sourceName();
+        c.autoNoticeKey = d.path().empty() ? "solver" : d.path() + "/solver";
     }
 
     // Settings VelaCFD reads but applies differently (vela/io/notices.hpp).
@@ -136,6 +212,9 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
             if (g->found("mergeLevels") && g->get<label>("mergeLevels") != 1)
                 n.ignored(*g, "mergeLevels", "only one agglomeration pass per level is used (mergeLevels 1)");
             g->findEntry("cacheAgglomeration");  // agglomeration is always cached
+            // v2412: how often a moving mesh re-agglomerates (-1 never);
+            // only the iteration path depends on the agglomeration.
+            g->findEntry("updateInterval");
         }
     }
     if (c.smoother == "DICGaussSeidel" || c.smoother == "GaussSeidel" || c.smoother == "symGaussSeidel" ||
@@ -164,7 +243,17 @@ double relaxFactor(const io::Dictionary& fvSolution, const std::string& kind, co
     // On the final outer iteration only "<name>Final" applies (patterns and
     // "default" included), so the final iteration is unrelaxed unless a
     // Final factor is given, as in OpenFOAM v1912 and OpenFOAM-dev.
-    const std::string key = final ? name + "Final" : name;
+    std::string key = final ? name + "Final" : name;
+    // OpenFOAM Foundation (GeometricField/fvMatrix::relaxationFactor): on the
+    // final iteration "<name>Final" (or a default) applies when given,
+    // otherwise "<name>" itself.
+    if (final && io::foundationDialect()) {
+        const io::Dictionary* rf = fvSolution.findDict("relaxationFactors");
+        const io::Dictionary* sec = rf ? rf->findDict(kind) : nullptr;
+        const io::Dictionary* d = sec ? sec : rf;
+        const bool finalGiven = d && (d->findEntry(key, false, true, false) || (sec && sec->found("default", false)));
+        if (!finalGiven) key = name;
+    }
     // OpenFOAM v2412: a factor may be a Function1 of time ("U table ((0
     // 0.4) (0.5 0.7));"), evaluated at the current time.
     if (const io::Dictionary* rf = fvSolution.findDict("relaxationFactors")) {

@@ -1,0 +1,1 @@
+- `VELA_PROFILE=2`/`3` now prints the per-kernel timing table for chtMultiRegionFoam runs too (all regions together).

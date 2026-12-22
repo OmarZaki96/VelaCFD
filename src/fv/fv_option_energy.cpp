@@ -30,11 +30,13 @@
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/mesh/fv_mesh.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
+#include "vela/thermo/thermo_kernels.hpp"
 
 namespace fs = std::filesystem;
 
@@ -43,14 +45,18 @@ namespace vela::fv {
 namespace {
 
 using thermo::ThermoProperties;
+using MixtureView = thermo::FluidThermo::MixtureView;
 
 // Name of the energy variable from constant/thermophysicalProperties
 // ("h" or "e"); refuses cases without one (incompressible solvers).
 // With `phase` (Euler-Euler solvers): constant/thermophysicalProperties.<phase>
 // and the phase's energy field ("h.<phase>" or "e.<phase>").
 std::string energyFieldName(const OptionsHost& host, const std::string& who, const std::string& phase = {}) {
-    const fs::path f = fs::path(host.dir("constant")) /
-                       (phase.empty() ? "thermophysicalProperties" : "thermophysicalProperties." + phase);
+    fs::path f = fs::path(host.dir("constant")) /
+                 (phase.empty() ? "thermophysicalProperties" : "thermophysicalProperties." + phase);
+    // OpenFOAM Foundation: constant/physicalProperties(.<phase>).
+    if (!fs::exists(f) && io::foundationDialect())
+        f = fs::path(host.dir("constant")) / (phase.empty() ? "physicalProperties" : "physicalProperties." + phase);
     if (!fs::exists(f))
         io::refuse("fvOptions", phase.empty() ? who + " acts on the energy equation of the compressible solvers"
                                               : who + ": phase " + phase + ": no " + f.filename().string());
@@ -80,20 +86,22 @@ const thermo::FluidThermo& requireThermo(const OptionsHost& host, const std::str
 }
 
 // he = clamp(he, HE(p, Tmin), HE(p, Tmax)) on the selected cells.
-void limitCellsKernel(scalar* he, const scalar* p, const label* cells, label n, ThermoProperties tp, scalar Tmin,
+void limitCellsKernel(scalar* he, const scalar* p, const label* cells, label n, MixtureView mv, scalar Tmin,
                       scalar Tmax) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const label c = cells[i];
+            const ThermoProperties tp = mv.cell(c);
             const scalar lo = tp.HE(p[c], Tmin), hi = tp.HE(p[c], Tmax);
             he[c] = he[c] < lo ? lo : (he[c] > hi ? hi : he[c]);
         });
 }
 
-void limitFacesKernel(scalar* hb, const scalar* pb, label b0, label n, ThermoProperties tp, scalar Tmin, scalar Tmax) {
+void limitFacesKernel(scalar* hb, const scalar* pb, label b0, label n, MixtureView mv, scalar Tmin, scalar Tmax) {
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label b = b0 + k;
+            const ThermoProperties tp = mv.face(b);
             const scalar lo = tp.HE(pb[b], Tmin), hi = tp.HE(pb[b], Tmax);
             hb[b] = hb[b] < lo ? lo : (hb[b] > hi ? hi : hb[b]);
         });
@@ -113,7 +121,7 @@ public:
     }
     void correct(volScalarField& he) override {
         const thermo::FluidThermo& th = requireThermo(host_, type_, phase_);
-        const ThermoProperties tp = th.properties();
+        const MixtureView tp = th.mixtureView();
         const volScalarField& p = th.p();
         limitCellsKernel(he.internal().data(), p.internal().data(), sel_.dev.data(), sel_.size(), tp, Tmin_, Tmax_);
         if (sel_.mode != "all") return;
@@ -132,7 +140,7 @@ private:
 };
 
 void fixedEnergyMaskKernel(Array<scalar>& mask, Array<scalar>& value, const CellSelection& sel, const scalar* p,
-                           ThermoProperties tp, scalar T) {
+                           MixtureView mv, scalar T) {
     scalar* m = mask.data();
     scalar* vv = value.data();
     const label* cells = sel.dev.data();
@@ -145,12 +153,12 @@ void fixedEnergyMaskKernel(Array<scalar>& mask, Array<scalar>& value, const Cell
         sel.size(), VELA_LAMBDA(label i) {
             const label c = cells[i];
             m[c] = 1;
-            vv[c] = tp.HE(p[c], T);
+            vv[c] = mv.cell(c).HE(p[c], T);
         });
 }
 
 void fixedEnergyLookupKernel(Array<scalar>& mask, Array<scalar>& value, const CellSelection& sel, const scalar* p,
-                             const scalar* Tf, ThermoProperties tp) {
+                             const scalar* Tf, MixtureView mv) {
     scalar* m = mask.data();
     scalar* vv = value.data();
     const label* cells = sel.dev.data();
@@ -163,7 +171,7 @@ void fixedEnergyLookupKernel(Array<scalar>& mask, Array<scalar>& value, const Ce
         sel.size(), VELA_LAMBDA(label i) {
             const label c = cells[i];
             m[c] = 1;
-            vv[c] = tp.HE(p[c], Tf[c]);
+            vv[c] = mv.cell(c).HE(p[c], Tf[c]);
         });
 }
 
@@ -192,11 +200,11 @@ public:
         const scalar* p = th.p().internal().data();
         if (mode_ == "uniform") {
             const scalar T = static_cast<scalar>(T_->value(host_.time()));
-            fixedEnergyMaskKernel(mask_, value_, sel_, p, th.properties(), T);
+            fixedEnergyMaskKernel(mask_, value_, sel_, p, th.mixtureView(), T);
         } else {
             const volScalarField* Tf = host_.ctx.registry().scalarField(TName_);
             if (!Tf) throw std::runtime_error(name_ + ": temperature field " + TName_ + " not found");
-            fixedEnergyLookupKernel(mask_, value_, sel_, p, Tf->internal().data(), th.properties());
+            fixedEnergyLookupKernel(mask_, value_, sel_, p, Tf->internal().data(), th.mixtureView());
         }
         eqn.setValues(mask_, value_);
     }
@@ -756,8 +764,10 @@ void cpFieldKernel(fv::volScalarField& Cp, const thermo::FluidThermo& th) {
     const scalar* Tb = th.T().boundary().data();
     scalar* oc = Cp.internal().data();
     scalar* ob = Cp.boundary().data();
-    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = mv.cell(c).Cp(pc[c], Tc[c]); });
-    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = mv.face(b).Cp(pb[b], Tb[b]); });
+    thermo::forThermoCells(
+        mv, nc, VELA_LAMBDA(label c, const thermo::ThermoProperties& tp) { oc[c] = tp.Cp(pc[c], Tc[c]); });
+    thermo::forThermoFaces(
+        mv, 0, nb, VELA_LAMBDA(label b, const thermo::ThermoProperties& tp) { ob[b] = tp.Cp(pb[b], Tb[b]); });
 }
 
 // out[k*n + i] = values_k[faces[i]] for the three face fields.

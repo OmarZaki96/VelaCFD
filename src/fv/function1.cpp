@@ -1,8 +1,10 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/function1.hpp"
+#include "vela/io/case.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -61,6 +63,8 @@ public:
     T value(double) const override { return v_; }
     std::string type() const override { return name_; }
     bool isConstant() const override { return true; }
+    bool integrable() const override { return true; }
+    T integrate(double x1, double x2) const override { return v_ * static_cast<scalar>(x2 - x1); }
 
 private:
     T v_;
@@ -126,6 +130,25 @@ public:
         return true;
     }
 
+    bool integrable() const override { return !step_; }
+    // The integral of the linear interpolation; v1912 refuses limits
+    // outside the table whatever outOfBounds says.
+    T integrate(double a, double b) const override {
+        const double x0 = pts_.front().first, x1 = pts_.back().first;
+        if (a < x0 || a > x1 || b < x0 || b > x1)
+            throw std::runtime_error(ctx_ + ": integrating outside the table " + std::to_string(x0) + ".." +
+                                     std::to_string(x1) + " (from " + std::to_string(a) + " to " +
+                                     std::to_string(b) + ") is not possible (OpenFOAM v1912 stops too)");
+        if (b < a) return integrate(b, a) * scalar(-1);
+        T s = zero<T>();
+        for (std::size_t i = 0; i + 1 < pts_.size(); ++i) {
+            const double lo = std::max(a, pts_[i].first), hi = std::min(b, pts_[i + 1].first);
+            if (!(hi > lo)) continue;
+            s = s + (value(lo) + value(hi)) * static_cast<scalar>(0.5 * (hi - lo));
+        }
+        return s;
+    }
+
 private:
     std::vector<std::pair<double, T>> pts_;
     Bounds bounds_;
@@ -143,42 +166,76 @@ public:
         for (const auto& [c, e] : terms_) s = s + mulCmpt(c, powCmpt(x, e));
         return s;
     }
+    bool integrable() const override { return true; }
+    // sum c (x2^(e+1) - x1^(e+1))/(e+1), c log(x2/x1) for e = -1 (per component).
+    T integrate(double x1, double x2) const override {
+        T s = zero<T>();
+        for (const auto& [c, e] : terms_) {
+            T t = zero<T>();
+            for (int d = 0; d < FieldTraits<T>::nComponents; ++d) {
+                using Tr = FieldTraits<T>;
+                const double ed = static_cast<double>(Tr::cmpt(e, d));
+                const double v = std::abs(ed + 1) < 1e-15
+                                     ? std::log(x2 / x1)
+                                     : (std::pow(x2, ed + 1) - std::pow(x1, ed + 1)) / (ed + 1);
+                Tr::setCmpt(t, d, Tr::cmpt(c, d) * static_cast<scalar>(v));
+            }
+            s = s + t;
+        }
+        return s;
+    }
 
 private:
     std::vector<std::pair<T, T>> terms_;
 };
 
-// amplitude(t) * wave(frequency (t - t0)) * scale(t) + level(t)
+// amplitude(t) * wave(frequency (t - t0)) * scale(t) + level(t). v2412
+// adds `cosine` and `period` (instead of frequency), its cycle counted as
+// (t - t0) frequency or (t - t0)/(period + VSMALL).
 template <class T>
 class WaveF : public Function1<T> {
 public:
-    WaveF(bool square, std::unique_ptr<Function1<scalar>> amplitude, std::unique_ptr<Function1<scalar>> frequency,
-          double t0, double markSpace, std::unique_ptr<Function1<T>> scale, std::unique_ptr<Function1<T>> level)
-        : square_(square),
+    enum class Kind { sine, square, cosine };
+    WaveF(Kind kind, std::unique_ptr<Function1<scalar>> amplitude, std::unique_ptr<Function1<scalar>> frequency,
+          std::unique_ptr<Function1<scalar>> period, double t0, double markSpace, std::unique_ptr<Function1<T>> scale,
+          std::unique_ptr<Function1<T>> level)
+        : kind_(kind),
           amplitude_(std::move(amplitude)),
           frequency_(std::move(frequency)),
+          period_(std::move(period)),
           t0_(t0),
           markSpace_(markSpace),
           scale_(std::move(scale)),
           level_(std::move(level)) {}
-    std::string type() const override { return square_ ? "square" : "sine"; }
+    std::string type() const override {
+        return kind_ == Kind::square ? "square" : kind_ == Kind::cosine ? "cosine" : "sine";
+    }
     T value(double t) const override {
-        const double f = frequency_->value(t);
         double w;
-        if (square_) {
-            const double cycles = f * (t - t0_);
-            const double phase = cycles - std::floor(cycles);
-            w = phase < markSpace_ / (1 + markSpace_) ? 1.0 : -1.0;
+        if (period_ || kind_ == Kind::cosine) {
+            const double cycle = period_ ? (t - t0_) / (period_->value(t) + 1e-300) : (t - t0_) * frequency_->value(t);
+            if (kind_ == Kind::square)
+                w = cycle - std::floor(cycle) < markSpace_ / (1 + markSpace_) ? 1.0 : -1.0;
+            else
+                w = kind_ == Kind::cosine ? std::cos(2 * pi * cycle) : std::sin(2 * pi * cycle);
         } else {
-            w = std::sin(2 * pi * f * (t - t0_));
+            const double f = frequency_->value(t);
+            if (kind_ == Kind::square) {
+                const double cycles = f * (t - t0_);
+                const double phase = cycles - std::floor(cycles);
+                w = phase < markSpace_ / (1 + markSpace_) ? 1.0 : -1.0;
+            } else {
+                w = std::sin(2 * pi * f * (t - t0_));
+            }
         }
         const scalar a = amplitude_->value(t) * static_cast<scalar>(w);
         return mulCmpt(scale_->value(t), FieldTraits<T>::uniform(a)) + level_->value(t);
     }
 
 private:
-    bool square_;
-    std::unique_ptr<Function1<scalar>> amplitude_, frequency_;  // frequency: a Function1 of time (v1912)
+    Kind kind_;
+    // frequency or period: Function1s of time
+    std::unique_ptr<Function1<scalar>> amplitude_, frequency_, period_;
     double t0_, markSpace_;
     std::unique_ptr<Function1<T>> scale_, level_;
 };
@@ -192,10 +249,36 @@ public:
         : scale_(std::move(scale)), value_(std::move(value)) {}
     std::string type() const override { return "scale"; }
     T value(double t) const override { return scaleBy(value_->value(t), scale_->value(t)); }
+    bool isConstant() const override { return scale_->isConstant() && value_->isConstant(); }
+    // OpenFOAM 13 Scale::integral (no x-scaling here): with the scale or the
+    // value constant (v1912's Scale has no integral).
+    bool integrable() const override {
+        return io::foundationDialect() && ((scale_->isConstant() && value_->integrable()) ||
+                                           (value_->isConstant() && scale_->integrable()));
+    }
+    T integrate(double x1, double x2) const override {
+        if (scale_->isConstant() && value_->integrable()) return scaleBy(value_->integrate(x1, x2), scale_->value(0));
+        if (value_->isConstant() && scale_->integrable()) return scaleBy(value_->value(0), scale_->integrate(x1, x2));
+        return Function1<T>::integrate(x1, x2);
+    }
 
 private:
     std::unique_ptr<Function1<scalar>> scale_;
     std::unique_ptr<Function1<T>> value_;
+};
+
+// OpenFOAM 13 squarePulse.
+template <class T>
+class SquarePulseF : public Function1<T> {
+public:
+    SquarePulseF(double start, double duration) : start_(start), duration_(duration) {}
+    std::string type() const override { return "squarePulse"; }
+    T value(double t) const override {
+        return FieldTraits<T>::uniform(start_ < t && t < start_ + duration_ ? scalar(1) : scalar(0));
+    }
+
+private:
+    double start_, duration_;
 };
 
 // Scalar ramps from 0 (t <= start) to 1 (t >= start + duration). For a
@@ -237,13 +320,26 @@ private:
 
 // "(x y)" pairs: "((0 1) (1 2))", optionally with a leading count.
 // A file name of a Function1 entry: $FOAM_CASE/, <case>/, <constant>/ and
-// <system>/ expand; a relative name is relative to the case (two levels
-// above the dictionary the entry is in).
+// <system>/ expand; a relative name is relative to the case (OpenFOAM's
+// working directory): the directory above constant/ or system/ (also for the
+// dictionaries of a region, constant/<region>/...), else two levels above the
+// dictionary the entry is in.
 std::string caseFile(std::string file, const io::Dictionary& owner) {
     std::string src = owner.sourceName();
-    for (int up = 0; up < 2; ++up) {
-        const std::size_t k = src.find_last_of('/');
-        src = k == std::string::npos ? std::string(".") : src.substr(0, k);
+    std::size_t top = std::string::npos;
+    for (const char* d : {"/constant/", "/system/"}) {
+        const std::size_t k = src.rfind(d);
+        if (k != std::string::npos && (top == std::string::npos || k > top)) top = k;
+    }
+    if (src.rfind("constant/", 0) == 0 || src.rfind("system/", 0) == 0) {
+        src = ".";
+    } else if (top != std::string::npos) {
+        src = src.substr(0, top);
+    } else {
+        for (int up = 0; up < 2; ++up) {
+            const std::size_t k = src.find_last_of('/');
+            src = k == std::string::npos ? std::string(".") : src.substr(0, k);
+        }
     }
     if (file.rfind("$FOAM_CASE/", 0) == 0 || file.rfind("<case>/", 0) == 0) {
         file = file.substr(file.find('/') + 1);
@@ -294,6 +390,46 @@ std::vector<std::pair<double, T>> readTable(io::TokenStream& ts) {
     return out;
 }
 
+// OpenFOAM Foundation's foam table file with `columns (x y)`: each row is
+// a tuple of items (a number or a parenthesised value); x is read from
+// item `x` and the value from item `y`.
+template <class T>
+std::vector<std::pair<double, T>> readTableColumns(io::TokenStream& ts, std::size_t cx, std::size_t cy,
+                                                   const std::string& ctx) {
+    if (!ts.eof() && ts.peek().isLabel()) ts.next();
+    ts.expectPunct('(');
+    std::vector<std::pair<double, T>> out;
+    while (!ts.peek().isPunct(')')) {
+        ts.expectPunct('(');
+        std::vector<io::TokenList> items;
+        while (!ts.peek().isPunct(')')) {
+            io::TokenList item;
+            int depth = 0;
+            do {
+                const io::Token& t = ts.next();
+                if (t.isPunct('(')) ++depth;
+                if (t.isPunct(')')) --depth;
+                item.push_back(t);
+            } while (depth > 0);
+            items.push_back(std::move(item));
+        }
+        ts.expectPunct(')');
+        if (cx >= items.size() || cy >= items.size()) {
+            throw std::runtime_error(ctx + ": table row has " + std::to_string(items.size()) +
+                                     " items, fewer than the columns entry needs");
+        }
+        io::TokenStream xs(items[cx], ctx);
+        double x = 0;
+        io::readValue(xs, x);
+        io::TokenStream ys(items[cy], ctx);
+        T y{};
+        readOne(ys, y);
+        out.emplace_back(x, y);
+    }
+    ts.expectPunct(')');
+    return out;
+}
+
 // OpenFOAM's csvFile: nHeaderLine lines skipped, then one point per line
 // (x from refColumn, the components from componentColumns), split at
 // `separator` (runs of it merged with mergeSeparators); reading stops at
@@ -310,21 +446,9 @@ inline double csvNumber(const std::string& s, const std::string& ctx) {
     return v;
 }
 
-// The `file` entry of a csvFile or tableFile: a relative name is taken
-// from the case directory (OpenFOAM's working directory), found two levels
-// above the dictionary's file.
+// The `file` entry of a csvFile or tableFile.
 inline std::string caseFile(const io::Dictionary& coeffs, const io::Dictionary& owner) {
-    std::string file = coeffs.get<std::string>("file");
-    if (file.rfind("$FOAM_CASE/", 0) == 0 || file.rfind("<case>/", 0) == 0) file = file.substr(file.find('/') + 1);
-    if (file.empty() || file[0] != '/') {
-        std::string src = owner.sourceName();
-        for (int up = 0; up < 2; ++up) {
-            const std::size_t k = src.find_last_of('/');
-            src = k == std::string::npos ? std::string(".") : src.substr(0, k);
-        }
-        file = src + "/" + file;
-    }
-    return file;
+    return caseFile(coeffs.get<std::string>("file"), owner);
 }
 
 // OpenFOAM's tableFile: the file holds the table's list of (x value)
@@ -407,9 +531,33 @@ std::vector<std::pair<double, T>> readCsv(const io::Dictionary& coeffs, const io
 
 template <class T>
 std::vector<std::pair<T, T>> readPolynomial(io::TokenStream& ts) {
+    // OpenFOAM Foundation writes the coefficients as `List<scalar> N(...)`
+    // (one compound token): the coefficients of x^0, x^1, ...
+    if (!ts.eof() && ts.peek().isCompound()) {
+        const io::CompoundList& l = *ts.next().compound;
+        const int nc = FieldTraits<T>::nComponents;
+        if (l.isLabel || l.nComponents != nc) throw std::runtime_error("polynomial: " + l.typeName + " coefficients");
+        std::vector<std::pair<T, T>> out;
+        for (std::size_t i = 0; i < l.size(); ++i) {
+            T c{};
+            for (int d = 0; d < nc; ++d) FieldTraits<T>::setCmpt(c, d, static_cast<scalar>(l.data[i * nc + d]));
+            out.emplace_back(c, FieldTraits<T>::uniform(static_cast<scalar>(i)));
+        }
+        return out;
+    }
     if (!ts.eof() && ts.peek().isLabel()) ts.next();
     ts.expectPunct('(');
     std::vector<std::pair<T, T>> out;
+    if (ts.peek().isNumber()) {
+        // OpenFOAM Foundation: the coefficients of x^0, x^1, ... (scalars).
+        for (int i = 0; !ts.peek().isPunct(')'); ++i) {
+            T c{};
+            readOne(ts, c);
+            out.emplace_back(c, FieldTraits<T>::uniform(static_cast<scalar>(i)));
+        }
+        ts.expectPunct(')');
+        return out;
+    }
     while (!ts.peek().isPunct(')')) {
         ts.expectPunct('(');
         T c{}, e{};
@@ -452,9 +600,15 @@ template <class T>
 std::vector<std::pair<double, T>> readTableFile(const io::Dictionary& coeffs, const std::string& ctx) {
     std::string file = coeffs.get<std::string>("file");
     const std::string caseDir = io::notices().caseDir().empty() ? std::string(".") : io::notices().caseDir();
-    for (const char* var : {"${FOAM_CASE}", "$FOAM_CASE", "<case>"}) {
+    // An explicit array (nvcc cannot deduce a braced list in range-for).
+    const std::array<std::pair<std::string, std::string>, 5> vars{{{"${FOAM_CASE}", caseDir},
+                                                                   {"$FOAM_CASE", caseDir},
+                                                                   {"<case>", caseDir},
+                                                                   {"<constant>", caseDir + "/constant"},
+                                                                   {"<system>", caseDir + "/system"}}};
+    for (const auto& [var, dir] : vars) {
         const std::size_t at = file.find(var);
-        if (at != std::string::npos) file.replace(at, std::char_traits<char>::length(var), caseDir);
+        if (at != std::string::npos) file.replace(at, var.size(), dir);
     }
     if (file.empty() || file[0] != '/') file = caseDir + "/" + file;
     std::ifstream in(file);
@@ -506,6 +660,18 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
             const io::TokenList toks = io::tokenize(readTextFile(caseFile(coeffs.get<std::string>("file"), owner), ctx),
                                                     coeffs.get<std::string>("file"));
             io::TokenStream ts(toks, ctx);
+            if (coeffs.found("columns")) {
+                // OpenFOAM Foundation: the time and value columns of a tuple file.
+                io::TokenStream cs(coeffs.lookupStream("columns"), ctx);
+                cs.expectPunct('(');
+                std::int64_t cx = 0, cy = 0;
+                io::readValue(cs, cx);
+                io::readValue(cs, cy);
+                cs.expectPunct(')');
+                if (cx < 0 || cy < 0) fail(owner, key, "columns must not be negative");
+                return makeTable<T>(readTableColumns<T>(ts, static_cast<std::size_t>(cx), static_cast<std::size_t>(cy), ctx),
+                                    coeffs, ctx);
+            }
             return makeTable<T>(readTable<T>(ts), coeffs, ctx);
         }
         if (!coeffs.found("values")) fail(owner, key, "table needs a 'values' list");
@@ -524,15 +690,19 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
         io::TokenStream ts(coeffs.lookupStream("coeffs"), ctx);
         return std::make_unique<PolynomialF<T>>(readPolynomial<T>(ts));
     }
-    if (type == "sine" || type == "square") {
-        if (!coeffs.found("frequency")) fail(owner, key, type + " needs 'frequency'");
+    if (type == "sine" || type == "square" || type == "cosine") {
+        // v2412: `period` replaces `frequency` when present.
+        const bool byPeriod = coeffs.found("period");
+        if (!byPeriod && !coeffs.found("frequency")) fail(owner, key, type + " needs 'frequency' or 'period'");
         auto amplitude = Function1<scalar>::NewOrDefault("amplitude", coeffs, scalar(1));
         auto scale = Function1<T>::NewOrDefault("scale", coeffs, FieldTraits<T>::uniform(1));
         auto level = Function1<T>::NewOrDefault("level", coeffs, zero<T>());
+        using K = typename WaveF<T>::Kind;
+        const K kind = type == "square" ? K::square : type == "cosine" ? K::cosine : K::sine;
         return std::make_unique<WaveF<T>>(
-            type == "square", std::move(amplitude), Function1<scalar>::New("frequency", coeffs),
-            coeffs.getOrDefault<double>("t0", 0.0), coeffs.getOrDefault<double>("markSpace", 1.0), std::move(scale),
-            std::move(level));
+            kind, std::move(amplitude), byPeriod ? nullptr : Function1<scalar>::New("frequency", coeffs),
+            byPeriod ? Function1<scalar>::New("period", coeffs) : nullptr, coeffs.getOrDefault<double>("t0", 0.0),
+            coeffs.getOrDefault<double>("markSpace", 1.0), std::move(scale), std::move(level));
     }
     if (type == "scale") {
         if (!coeffs.found("scale") || !coeffs.found("value")) fail(owner, key, "scale needs 'scale' and 'value'");
@@ -550,6 +720,12 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
         const double duration = coeffs.get<double>("duration");
         if (!(duration > 0)) fail(owner, key, type + ": duration must be positive");
         return std::make_unique<RampF<T>>(shape, coeffs.getOrDefault<double>("start", 0.0), duration, type);
+    }
+    if (type == "squarePulse") {
+        // OpenFOAM 13: 1 strictly inside (start, start + duration), else 0.
+        if (!coeffs.found("duration")) fail(owner, key, type + " needs 'duration'");
+        return std::make_unique<SquarePulseF<T>>(coeffs.getOrDefault<double>("start", 0.0),
+                                                 coeffs.get<double>("duration"));
     }
     std::string list;
     for (const auto& s : supportedFunction1Types()) list += (list.empty() ? "" : ", ") + s;
@@ -569,9 +745,11 @@ std::vector<std::string> supportedFunction1Types() {
             "tableFile",
             "polynomial",
             "sine",
+            "cosine",
             "square",
             "scale",
             "linearRamp",
+            "squarePulse",
             "quadraticRamp",
             "halfCosineRamp",
             "quarterSineRamp",
@@ -610,6 +788,11 @@ std::unique_ptr<Function1<T>> Function1<T>::NewOrDefault(const std::string& key,
                                                          const T& deflt) {
     if (!dict.found(key)) return std::make_unique<ConstantF<T>>(deflt, "constant");
     return New(key, dict);
+}
+
+template <class T>
+T Function1<T>::integrate(double, double) const {
+    throw std::runtime_error("Function1 " + type() + ": integration is not implemented (nor in OpenFOAM v1912)");
 }
 
 template <class T>

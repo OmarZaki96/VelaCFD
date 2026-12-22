@@ -55,8 +55,6 @@ SetType setType(const std::string& type, const std::string& where) {
                              " (cellSet, faceSet, pointSet, cellZoneSet, faceZoneSet or pointZoneSet)");
 }
 
-const char* kindName(SetKind k) { return k == SetKind::cell ? "cell" : k == SetKind::face ? "face" : "point"; }
-
 void writeSetFile(const fs::path& dir, const char* cls, const std::string& name, const std::vector<label>& labels,
                   io::WriteOptions o) {
     o.binary = false;  // OpenFOAM writes set labels as text in binary cases too
@@ -195,52 +193,18 @@ int runTopoSet(const std::vector<std::string>& argv) {
                 std::cout << "    Applying source " << source << "\n";
                 std::vector<char> sel(n, 0), selFlip(n, 0);
                 if (st.zone) {
-                    // Zone sources.
-                    auto readNamed = [&](const std::string& key) {
-                        const std::string set = sd.get<std::string>(key);
-                        return io::readSetLabels((setsDir / set).string());
-                    };
-                    if ((source == "setToCellZone" && st.kind == SetKind::cell) ||
-                        (source == "setToPointZone" && st.kind == SetKind::point) ||
-                        (source == "setToFaceZone" && st.kind == SetKind::face)) {
-                        const std::string set = sd.get<std::string>(st.kind == SetKind::face ? "faceSet" : "set");
-                        for (label l : io::readSetLabels((setsDir / set).string()))
-                            sel[static_cast<std::size_t>(l)] = 1;
-                        std::cout << "    " << (action == "subtract" ? "Removing" : "Adding") << " all "
-                                  << kindName(st.kind) << "s from " << kindName(st.kind) << "Set " << set << " ...\n";
-                    } else if (source == "setsToFaceZone" && st.kind == SetKind::face) {
-                        const auto faces = readNamed("faceSet");
-                        std::vector<char> cells(static_cast<std::size_t>(mesh.nCells), 0);
-                        for (label l : readNamed("cellSet")) cells[static_cast<std::size_t>(l)] = 1;
-                        const bool flipAll = sd.getOrDefault<bool>("flip", false);
-                        for (label f : faces) {
-                            sel[static_cast<std::size_t>(f)] = 1;
-                            // Not flipped when the owner is in the cell set.
-                            bool flipped = !cells[static_cast<std::size_t>(mesh.owner[f])];
-                            if (flipAll) flipped = !flipped;
-                            selFlip[static_cast<std::size_t>(f)] = flipped ? 1 : 0;
-                        }
-                        std::cout << "    Adding all faces from faceSet " << sd.get<std::string>("faceSet") << " ...\n";
-                    } else if (source == "faceZoneToFaceZone" && st.kind == SetKind::face) {
-                        const std::string zn = sd.get<std::string>("zone");
-                        const auto it = std::find_if(extras.faceZones.begin(), extras.faceZones.end(),
-                                                     [&](const io::Zone& z) { return z.name == zn; });
-                        if (it == extras.faceZones.end()) throw std::runtime_error(where + ": no faceZone " + zn);
-                        for (std::size_t k = 0; k < it->labels.size(); ++k) {
-                            sel[static_cast<std::size_t>(it->labels[k])] = 1;
-                            if (k < it->flipMap.size() && it->flipMap[k])
-                                selFlip[static_cast<std::size_t>(it->labels[k])] = 1;
-                        }
-                        std::cout << "    Adding all faces from faceZone " << zn << " ...\n";
-                    } else {
-                        io::refuse("topoSet", "source " + source + " for a " + type);
-                    }
+                    std::vector<std::string> warnings;
+                    const std::vector<char> current = action == "new" ? std::vector<char>(n, 0) : in;
+                    std::string line = applyZoneSource(source, sd, ctx, st.kind, action == "subtract", current, sel,
+                                                       selFlip, &warnings);
+                    std::cout << "    " << line << "\n";
+                    for (const auto& w : warnings) std::cout << "--> VelaCFD Warning:\n    " << w << "\n";
                 } else {
                     const SetKind sk = topoSourceKind(source);
                     if (sk != st.kind)
                         throw std::runtime_error(where + ": source " + source + " does not make a " + type);
                     std::string line = applyTopoSource(source, sd, ctx, sel);
-                    if (action == "subtract" && line.rfind("Adding", 0) == 0) line.replace(0, 6, "Removing");
+                    if (action == "subtract") line = removingMessage(source, line);
                     for (std::size_t pos = 0; (pos = line.find('\n', pos)) != std::string::npos; pos += 5)
                         line.replace(pos, 1, "\n    ");
                     std::cout << "    " << line << "\n";
@@ -252,8 +216,8 @@ int runTopoSet(const std::vector<std::string>& argv) {
                     } else if (action == "subtract") {
                         if (sel[i]) in[i] = 0;
                     } else if (sel[i]) {
+                        if (!in[i]) flip[i] = selFlip[i];  // zone faces keep their orientation
                         in[i] = 1;
-                        flip[i] = selFlip[i];
                     }
                 }
             } else if (action == "invert") {

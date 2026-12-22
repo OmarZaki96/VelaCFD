@@ -77,11 +77,14 @@ struct HeatTransferResult {
     double T, dhsTrans, Sph;
 };
 
-// ThermoParcel::calcHeatTransfer without radiation. Returns the parcel's
-// unchanged temperature when the heat transfer model is off (htcOn false).
+// ThermoParcel::calcHeatTransfer. Returns the parcel's unchanged
+// temperature when the heat transfer model is off (htcOn false). Cloud
+// radiation (rad): the parcel absorbs As eps G/4 and emits As eps sigma T^4
+// (G: the incident radiation in its cell).
 VELA_HD inline HeatTransferResult heatTransfer(double T, double Cp, double d, double rho, double Tc, double dt,
                                                double htc, double Sh, double TMin, double TMax, int integ,
-                                               bool htcOn) {
+                                               bool htcOn, bool rad = false, double eps = 0, double Gc = 0,
+                                               double sigma = 0) {
     HeatTransferResult r{T, 0, 0};
     if (!htcOn) return r;
     const double pi = 3.14159265358979323846;
@@ -91,6 +94,10 @@ VELA_HD inline HeatTransferResult heatTransfer(double T, double Cp, double d, do
     const double bcp = htc * As / (m * Cp);
     const double acp = bcp * Tc;
     double ancp = Sh;
+    if (rad) {
+        const double T2 = T * T;
+        ancp += As * eps * (Gc / 4.0 - sigma * (T2 * T2));
+    }
     ancp /= m * Cp;
     const double deltaT = ((acp + ancp) - bcp * T) * integrationDtEff(dt, bcp, integ);
     const double deltaTncp = ancp * dt;
@@ -122,6 +129,8 @@ struct PhaseChangeSettings {
     int nActive = 0;
     int liqId[thermo::kMaxLiquids] = {};
     int carrierId[thermo::kMaxLiquids] = {};
+    // The universal gas constant (OpenFOAM Foundation: its own NA).
+    double RR = kThermoRR;
 };
 
 // PhaseChangeModel::calculate: adds the mass transferred in dt to dMass
@@ -151,8 +160,8 @@ VELA_HD inline void phaseChangeCalculate(const PhaseChangeSettings& pc, const th
             const double Sc = nu / (Dab + kThermoRootVSmall);
             const double Shw = 2.0 + 0.6 * std::sqrt(Re) * std::cbrt(Sc);
             const double kc = Shw * Dab / (d + kThermoRootVSmall);
-            const double Cs = pSat / (kThermoRR * Ts);
-            const double Cinf = Xc[gid] * p / (kThermoRR * Ts);
+            const double Cs = pSat / (pc.RR * Ts);
+            const double Cinf = Xc[gid] * p / (pc.RR * Ts);
             double Ni = kc * (Cs - Cinf);
             if (Ni < 0) Ni = 0;
             dMass[lid] += Ni * pi * (d * d) * l.W * dt;
@@ -160,7 +169,7 @@ VELA_HD inline void phaseChangeCalculate(const PhaseChangeSettings& pc, const th
         return;
     }
     const double ps = liq.pv(p, Ts, X);
-    const double rhos = ps * liq.W(X) / (kThermoRR * Ts);
+    const double rhos = ps * liq.W(X) / (pc.RR * Ts);
     double Hsc = 0, Hc = 0, Cpc = 0, kappac = 0;
     for (int i = 0; i < gas.n; ++i) {
         const double Yc = gas.Yi(i);

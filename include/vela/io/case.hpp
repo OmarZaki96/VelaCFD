@@ -74,6 +74,21 @@ void setStartTimeOverride(const std::string& name);
 // differently, Foundation's rules apply.
 void setFoundationDialect(bool on);
 bool foundationDialect();
+// The case uses a keyword only OpenFOAM v2412 (ESI) has (interIsoFoam's
+// reconstructionScheme, ...): where v2412 computes something differently
+// from v1912 and nothing else tells them apart (setFlow vortex2D's flux),
+// v2412's rules apply.
+void setV2412Dialect(bool on);
+bool v2412Dialect();
+// OpenFOAM 13's own discretisation of a Foundation case (its viscous stress
+// form, its pressure work div(phi, p/rho), SMALL, the VoF interface
+// correction after mesh motion): on unless the
+// environment sets VELA_V1912_FORMS (validation gates that check a
+// Foundation layout against the same case in v1912 layout).
+bool foundationCompressibleForms();
+// OpenFOAM's SMALL for the case's forms: 1e-15 in v1912, DBL_EPSILON in
+// OpenFOAM 13 (e.g. the ddtCorr coupling coefficient |phiCorr|/(|phi| + SMALL)).
+inline double openfoamSmall() { return foundationCompressibleForms() ? 2.2204460492503131e-16 : 1e-15; }
 // A Foundation case's fvModels and fvConstraints (constant/ or system/ of
 // `region`) in the OpenFOAM.com fvOptions form, for the types with an
 // equivalent: semiImplicitSource (one option per field), meanVelocityForce
@@ -86,9 +101,26 @@ struct FoundationOptions {
     std::string text;                                                   // fvOptions dictionary text (empty: none)
     std::string source;                                                 // the files read, for messages
     std::vector<std::pair<std::string, std::string>> pressureControls;  // keyword, value
+    // fvConstraints `bound` (Foam::bound(field, min)): field, min. Only
+    // OpenFOAM Foundation compressibleVoF (p) applies them.
+    std::vector<std::pair<std::string, double>> bounds;
+    // fvModels `compressible::VoFCavitation`: entry name, file. Only
+    // OpenFOAM Foundation compressibleVoF applies them.
+    std::vector<std::pair<std::string, std::string>> vofCavitation;
+    // fvModels bXiIgnited / constantbXiIgnition: entry name, file. Only
+    // OpenFOAM Foundation XiFluid applies them.
+    std::vector<std::pair<std::string, std::string>> bXiIgnition;
     std::vector<std::string> untranslated;
 };
 FoundationOptions foundationFvOptions(const std::string& caseDir, const std::string& region = "");
+// constant/dynamicMeshDict, with an OpenFOAM Foundation `mover { type
+// motionSolver; ... }` in its v1912 dynamicMotionSolverFvMesh form.
+Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po);
+// constant/phaseProperties of a multiphase Euler case; in an OpenFOAM
+// Foundation case without a phase system `type`, the v1912
+// reactingMultiphaseEulerFoam form (basicMultiphaseSystem) of it and of
+// constant/momentumTransfer and constant/heatTransfer.
+Dictionary readFoundationPhaseProperties(const std::string& constantDir, const ParseOptions& po);
 // An in-memory start time that replaces the case's files for the solvers
 // built while it is set: adaptive mesh refinement rebuilds the solver on
 // the changed mesh from the mapped fields. startTimeDir returns its time,
@@ -138,6 +170,15 @@ struct TransportProperties {
 // constant/physicalProperties (OpenFOAM.org 10+) or constant/transportProperties.
 TransportProperties readTransportProperties(const std::string& caseDir);
 
+// A multiphase solver's constant/transportProperties. OpenFOAM Foundation
+// cases (foundationDialect) keep it as constant/phaseProperties (phases,
+// sigma, ...) with one constant/physicalProperties.<phase> per phase; those
+// are read into the v1912 layout: a sub-dictionary per phase (or, with
+// phasesAsDicts, multiphaseInterFoam's `phases ( <name> { ... } ... )`),
+// viscosityModel given as transportModel. `file` is set to the file read.
+Dictionary readPhaseTransportProperties(const std::string& caseDir, const ParseOptions& po, std::string& file,
+                                        bool phasesAsDicts = false);
+
 struct TurbulenceProperties {
     std::string simulationType = "laminar";  // laminar | RAS | LES
     std::string model;                       // "kEpsilon", "kOmegaSST", ... (empty if laminar)
@@ -174,6 +215,9 @@ public:
     const ParseOptions& parseOptions() const { return parse_; }
 
     const ControlDict& control() const { return control_; }
+    // OpenFOAM raises timePrecision at run time when a write-time name would
+    // not tell neighbouring times apart (Time::operator++).
+    void setTimePrecision(int p) { control_.timePrecision = p; }
     // User time units per second (crank-angle engine time: 6 rpm): time
     // directory names, and the value and time steps of uniform/time, are in
     // user time; the times passed to writeTime are in seconds.
@@ -198,11 +242,12 @@ public:
     bool hasField(const std::string& name, const std::string& time) const;
 
     // Write fields into <case>/<timeName>/ plus uniform/time, using the
-    // controlDict write options unless `opts` is given.
-    void writeTime(double t, const std::vector<const FieldData*>& fields, long long timeIndex = 0,
-                   double deltaT = 0) const;
+    // controlDict write options unless `opts` is given. deltaT0: the
+    // previous time step (<= 0: deltaT), written as OpenFOAM's Time does.
+    void writeTime(double t, const std::vector<const FieldData*>& fields, long long timeIndex = 0, double deltaT = 0,
+                   double deltaT0 = 0) const;
     void writeTime(double t, const std::vector<const FieldData*>& fields, const WriteOptions& opts,
-                   long long timeIndex = 0, double deltaT = 0) const;
+                   long long timeIndex = 0, double deltaT = 0, double deltaT0 = 0) const;
 
     // Delete old time directories beyond controlDict purgeWrite.
     void purgeOldTimes() const;

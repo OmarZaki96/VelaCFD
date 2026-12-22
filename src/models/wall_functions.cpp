@@ -11,6 +11,8 @@
 #include <vector>
 
 #include "vela/core/memory.hpp"
+#include "vela/io/case.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
@@ -285,7 +287,9 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                         x = cellInfo[mesh.owner[f]];
                     } else {
                         for (label k = sp->donorOffsets[q]; k < sp->donorOffsets[q + 1]; ++k)
-                            take(f, other[static_cast<std::size_t>(sp->donorFaces[k] - (isA ? nA : 0))], x);
+                            take(f, other[static_cast<std::size_t>(sp->donorFaces[k] - (isA ? nA : 0))], x,
+                                 sp->donorPointShift.empty() ? Vec3{0, 0, 0}
+                                                             : sp->donorPointShift[static_cast<std::size_t>(k)]);
                     }
                     if (x.valid()) received.emplace_back(f, x);
                 }
@@ -463,25 +467,43 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     // (correctBoundaryPointCells; the first wall point of a cell, in patch
     // point order, sets it).
     if (!correctWalls) return d;
+    // Wall face groups: one per wall patch (v1912), or all wall faces as
+    // one combined patch in patch order (v2412 cellDistFuncs::
+    // useCombinedWallPatch: neighbours and point faces across patches).
+    std::vector<std::vector<label>> groups;
+    if (io::v2412Dialect()) {
+        groups.emplace_back();
+        for (label pi : wallPatches) {
+            const Patch& p = mesh.patches[pi];
+            for (label f = p.start; f < p.start + p.size; ++f) groups.back().push_back(f);
+        }
+    } else {
+        for (label pi : wallPatches) {
+            const Patch& p = mesh.patches[pi];
+            groups.emplace_back();
+            for (label f = p.start; f < p.start + p.size; ++f) groups.back().push_back(f);
+        }
+    }
     std::vector<char> found(static_cast<std::size_t>(nC), 0);
     std::vector<std::vector<label>> pointFaces(static_cast<std::size_t>(mesh.nPoints()));
-    std::vector<std::vector<Vec3>> ctrs(mesh.patches.size());
-    for (label pi : wallPatches) {
-        const Patch& p = mesh.patches[pi];
-        auto& ctr = ctrs[pi];
-        ctr.resize(static_cast<std::size_t>(p.size));
-        for (label i = 0; i < p.size; ++i) ctr[i] = faceCentre(mesh, p.start + i);
+    std::vector<std::vector<Vec3>> ctrs(groups.size());
+    for (std::size_t g = 0; g < groups.size(); ++g) {
+        const auto& faces = groups[g];
+        auto& ctr = ctrs[g];
+        const label n = static_cast<label>(faces.size());
+        ctr.resize(static_cast<std::size_t>(n));
+        for (label i = 0; i < n; ++i) ctr[i] = faceCentre(mesh, faces[i]);
         for (auto& pf : pointFaces) pf.clear();
-        for (label i = 0; i < p.size; ++i) {
-            const label f = p.start + i;
+        for (label i = 0; i < n; ++i) {
+            const label f = faces[i];
             for (label k = 0; k < mesh.faceSize(f); ++k) {
                 auto& pf = pointFaces[mesh.face(f)[k]];
                 if (pf.empty() || pf.back() != i) pf.push_back(i);
             }
         }
         std::vector<label> nbrs;
-        for (label i = 0; i < p.size; ++i) {
-            const label f = p.start + i;
+        for (label i = 0; i < n; ++i) {
+            const label f = faces[i];
             nbrs.assign(1, i);
             for (label k = 0; k < mesh.faceSize(f); ++k)
                 for (label j : pointFaces[mesh.face(f)[k]]) nbrs.push_back(j);
@@ -489,10 +511,10 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
             scalar dist = kGreat;
             label nearest = -1;
             for (label j : nbrs) {
-                const scalar dj = faceDistance(mesh, p.start + j, ctr[j], C[c]);
+                const scalar dj = faceDistance(mesh, faces[j], ctr[j], C[c]);
                 if (dj < dist) {
                     dist = dj;
-                    nearest = p.start + j;
+                    nearest = faces[j];
                 }
             }
             d.cells[c] = dist;
@@ -506,11 +528,9 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     if (!wallPatches.empty()) {
         // Cells of each wall point, in cell order (primitiveMesh::pointCells).
         std::vector<char> wallPoint(static_cast<std::size_t>(mesh.nPoints()), 0);
-        for (label pi : wallPatches) {
-            const Patch& p = mesh.patches[pi];
-            for (label f = p.start; f < p.start + p.size; ++f)
+        for (const auto& faces : groups)
+            for (label f : faces)
                 for (label k = 0; k < mesh.faceSize(f); ++k) wallPoint[mesh.face(f)[k]] = 1;
-        }
         std::vector<std::vector<label>> pointCells(static_cast<std::size_t>(mesh.nPoints()));
         for (label c = 0; c < nC; ++c) {
             for (label k = cOff[c]; k < cOff[c + 1]; ++k) {
@@ -521,13 +541,13 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                 }
             }
         }
-        for (label pi : wallPatches) {
-            const Patch& p = mesh.patches[pi];
-            const auto& ctr = ctrs[pi];
+        for (std::size_t g = 0; g < groups.size(); ++g) {
+            const auto& faces = groups[g];
+            const auto& ctr = ctrs[g];
             for (auto& pf : pointFaces) pf.clear();
             std::vector<label> meshPoints;
-            for (label i = 0; i < p.size; ++i) {
-                const label f = p.start + i;
+            for (label i = 0; i < static_cast<label>(faces.size()); ++i) {
+                const label f = faces[i];
                 for (label k = 0; k < mesh.faceSize(f); ++k) {
                     const label pt = mesh.face(f)[k];
                     auto& pf = pointFaces[pt];
@@ -541,10 +561,10 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                     scalar dist = kGreat;
                     label nearest = -1;
                     for (label j : pointFaces[pt]) {
-                        const scalar dj = faceDistance(mesh, p.start + j, ctr[j], C[c]);
+                        const scalar dj = faceDistance(mesh, faces[j], ctr[j], C[c]);
                         if (dj < dist) {
                             dist = dj;
-                            nearest = p.start + j;
+                            nearest = faces[j];
                         }
                     }
                     d.cells[c] = dist;
@@ -560,7 +580,11 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
 
 void EddyViscosity::meshMoved() {
     if (wall_.y.size() == 0) return;
-    wall_.y.assign(nearWallDistance(polyMesh_, U_.context().mesh().hostGeometry().cellCentres));
+    const auto& cc = U_.context().mesh().hostGeometry().cellCentres;
+    wall_.y.assign(wall_.of13 ? foundationNearWallDistance(polyMesh_, cc) : nearWallDistance(polyMesh_, cc));
+    // cyclicACMI: the overlap of the moved patches, so the weights of the
+    // nonOverlapPatch wall functions and the cells they constrain.
+    if (wall_.faceWeight.size() > 0) updateAcmiWallWeights(wall_, polyMesh_);
 }
 
 void EddyViscosity::validateMapped() {
@@ -583,9 +607,11 @@ std::vector<bool> fixedInternalValuePatches(const io::FieldData& data) {
 }
 
 WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres,
-                      const std::vector<bool>& wallFunctionPatch, const std::vector<bool>& fixedInternalPatch) {
+                      const std::vector<bool>& wallFunctionPatch, const std::vector<bool>& fixedInternalPatch,
+                      bool of13) {
     WallData w;
-    w.y.assign(nearWallDistance(mesh, cellCentres));
+    w.of13 = of13;
+    w.y.assign(of13 ? foundationNearWallDistance(mesh, cellCentres) : nearWallDistance(mesh, cellCentres));
     const label nIn = mesh.nInternalFaces();
     // Wall-function faces of each cell, in patch then face order (the
     // order in which OpenFOAM accumulates the contributions).
@@ -597,25 +623,20 @@ WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres
     }
     std::vector<label> cells, offsets{0}, faces;
     std::vector<scalar> mask(static_cast<std::size_t>(mesh.nCells), 0);
-    const std::vector<scalar> fw = acmiNonOverlapWeights(mesh);
     for (label c = 0; c < mesh.nCells; ++c) {
         if (cellFaces[c].empty()) continue;
         cells.push_back(c);
         faces.insert(faces.end(), cellFaces[c].begin(), cellFaces[c].end());
         offsets.push_back(static_cast<label>(faces.size()));
         mask[c] = 1;
-        if (!fw.empty()) {
-            // Constrained only through a face that acts.
-            mask[c] = 0;
-            for (label b : cellFaces[c])
-                if (wallFunctionWeightTolerance < fw[static_cast<std::size_t>(b)]) mask[c] = 1;
-        }
     }
-    if (!fw.empty()) w.faceWeight.assign(fw);
     for (std::size_t pi = 0; pi < mesh.patches.size() && pi < fixedInternalPatch.size(); ++pi) {
         if (!fixedInternalPatch[pi]) continue;
         const Patch& p = mesh.patches[pi];
-        for (label i = 0; i < p.size; ++i) mask[static_cast<std::size_t>(mesh.owner[p.start + i])] = 1;
+        for (label i = 0; i < p.size; ++i) {
+            mask[static_cast<std::size_t>(mesh.owner[p.start + i])] = 1;
+            w.fixedInternalCells.push_back(mesh.owner[p.start + i]);
+        }
     }
     for (scalar m : mask) w.nMaskedCells += m != 0 ? 1 : 0;
     w.nWallCells = static_cast<label>(cells.size());
@@ -623,7 +644,144 @@ WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres
     w.wallOffsets.assign(offsets);
     w.wallFaces.assign(faces);
     w.wallCellMask.assign(mask);
+    if (!acmiNonOverlapWeights(mesh).empty()) updateAcmiWallWeights(w, mesh);
     return w;
+}
+
+void updateAcmiWallWeights(WallData& w, const PolyMesh& mesh) {
+    const std::vector<scalar> fw = acmiNonOverlapWeights(mesh);
+    if (fw.empty()) return;
+    // A wall cell is constrained only through a face that acts.
+    const std::vector<label> cells = w.wallCells.toHost(), offsets = w.wallOffsets.toHost(),
+                             faces = w.wallFaces.toHost();
+    std::vector<scalar> mask(static_cast<std::size_t>(mesh.nCells), 0);
+    for (std::size_t i = 0; i < cells.size(); ++i)
+        for (label k = offsets[i]; k < offsets[i + 1]; ++k)
+            if (wallFunctionWeightTolerance < fw[static_cast<std::size_t>(faces[static_cast<std::size_t>(k)])])
+                mask[static_cast<std::size_t>(cells[i])] = 1;
+    for (label c : w.fixedInternalCells) mask[static_cast<std::size_t>(c)] = 1;
+    w.nMaskedCells = 0;
+    for (scalar m : mask) w.nMaskedCells += m != 0 ? 1 : 0;
+    w.faceWeight.assign(fw);
+    w.wallCellMask.assign(mask);
+}
+
+void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, label nCorrections,
+                                   WallDistance& d) {
+    if (nCorrections <= 0) return;
+    const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
+    const auto& C = geom.cellCentres;
+    const auto& Cf = geom.faceCentres;
+    std::vector<label> cOff(static_cast<std::size_t>(nC) + 1, 0), cFaces(static_cast<std::size_t>(nF + nIn));
+    for (label f = 0; f < nF; ++f) ++cOff[mesh.owner[f] + 1];
+    for (label f = 0; f < nIn; ++f) ++cOff[mesh.neighbour[f] + 1];
+    for (label c = 0; c < nC; ++c) cOff[c + 1] += cOff[c];
+    {
+        std::vector<label> fill(cOff.begin(), cOff.end() - 1);
+        for (label f = 0; f < nF; ++f) cFaces[fill[mesh.owner[f]]++] = f;
+        for (label f = 0; f < nIn; ++f) cFaces[fill[mesh.neighbour[f]]++] = f;
+    }
+    // wallFace: the nearest wall face found so far (-1: none) and the
+    // squared distance to its polygon (face::nearestPoint, fan triangles
+    // around the face centre).
+    struct Info {
+        label wall = -1;
+        scalar distSqr = -kGreat;
+        bool valid() const { return distSqr > -kSmall; }
+    };
+    std::vector<Info> faceInfo(static_cast<std::size_t>(nF)), cellInfo(static_cast<std::size_t>(nC));
+    std::vector<char> faceChanged(static_cast<std::size_t>(nF), 0), cellChanged(static_cast<std::size_t>(nC), 0);
+    std::vector<label> changedFaces, changedCells;
+    auto update = [&](Info& x, const Vec3& pt, const Info& w) {
+        const scalar dd = faceDistance(mesh, w.wall, Cf[w.wall], pt);
+        const scalar dist2 = dd * dd;
+        if (x.valid()) {
+            const scalar diff = x.distSqr - dist2;
+            if (diff < 0) return false;
+            if (diff < kSmall || (x.distSqr > kSmall && diff / x.distSqr < scalar(0.01))) return false;
+        }
+        x.distSqr = dist2;
+        x.wall = w.wall;
+        return true;
+    };
+    for (const Patch& p : mesh.patches) {
+        if (!isWallPatchType(p.type)) continue;
+        for (label f = p.start; f < p.start + p.size; ++f) {
+            faceInfo[f] = {f, 0};
+            faceChanged[f] = 1;
+            changedFaces.push_back(f);
+        }
+    }
+    auto faceToCell = [&]() {
+        for (label f : changedFaces) {
+            const Info info = faceInfo[f];
+            const label cs[2] = {mesh.owner[f], f < nIn ? mesh.neighbour[f] : label(-1)};
+            for (label c : cs) {
+                if (c < 0 || cellInfo[c].wall == info.wall) continue;
+                if (update(cellInfo[c], C[c], info) && !cellChanged[c]) {
+                    cellChanged[c] = 1;
+                    changedCells.push_back(c);
+                }
+            }
+            faceChanged[f] = 0;
+        }
+        changedFaces.clear();
+        return !changedCells.empty();
+    };
+    auto cellToFace = [&]() {
+        for (label c : changedCells) {
+            const Info info = cellInfo[c];
+            for (label k = cOff[c]; k < cOff[c + 1]; ++k) {
+                const label f = cFaces[k];
+                if (faceInfo[f].wall == info.wall) continue;
+                if (update(faceInfo[f], Cf[f], info) && !faceChanged[f]) {
+                    faceChanged[f] = 1;
+                    changedFaces.push_back(f);
+                }
+            }
+            cellChanged[c] = 0;
+        }
+        changedCells.clear();
+        return !changedFaces.empty();
+    };
+    // iterate(nCorrections - 1), then faceToCell.
+    for (label iter = 0; iter < nCorrections - 1;) {
+        if (!faceToCell()) break;
+        if (!cellToFace()) break;
+        ++iter;
+    }
+    faceToCell();
+    for (label c = 0; c < nC; ++c)
+        if (cellInfo[c].valid()) d.cells[c] = std::sqrt(cellInfo[c].distSqr);
+    for (label f = nIn; f < nF; ++f)
+        if (faceInfo[f].valid()) d.boundary[f - nIn] = std::sqrt(faceInfo[f].distSqr) + kSmall;
+    // y.correctBoundaryConditions(): the non-wall patches are zeroGradient,
+    // so they take their cells' distance (coupled patches keep the wave's).
+    for (const Patch& p : mesh.patches) {
+        if (isWallPatchType(p.type) || p.type.find("cyclic") != std::string::npos ||
+            p.type.find("processor") != std::string::npos)
+            continue;
+        for (label f = p.start; f < p.start + p.size; ++f) d.boundary[f - nIn] = d.cells[mesh.owner[f]];
+    }
+}
+
+std::vector<scalar> foundationNearWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres) {
+    const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
+    MeshGeometry g;
+    g.cellCentres = cellCentres;
+    g.faceCentres.resize(static_cast<std::size_t>(nF));
+    g.faceAreas.resize(static_cast<std::size_t>(nF));
+    for (label f = 0; f < nF; ++f) faceCentreAndArea(mesh, f, g.faceCentres[f], g.faceAreas[f]);
+    WallDistance d;
+    d.cells.assign(static_cast<std::size_t>(nC), kGreat);
+    d.boundary.assign(static_cast<std::size_t>(nF - nIn), kGreat);
+    foundationCorrectWallDistance(mesh, g, 2, d);
+    std::vector<scalar> y(static_cast<std::size_t>(nF - nIn), 0);
+    for (const Patch& p : mesh.patches) {
+        if (!isWallPatchType(p.type)) continue;
+        for (label f = p.start; f < p.start + p.size; ++f) y[f - nIn] = d.cells[mesh.owner[f]];
+    }
+    return y;
 }
 
 }  // namespace vela::models

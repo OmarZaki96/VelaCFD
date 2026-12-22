@@ -265,10 +265,47 @@ void BoundarySolver::iterate() {
     gradP_ = gradP_ + dU / (sumRAV / sumV);
 
     turbulence_->correctViscosity();
-    turbulence_->correct(false);
+    if (!turbulence_->frozen()) turbulence_->correct(false);
     log_ << "Uncorrected Ubar = " << num(dot(flowDirection_, UbarStar))
          << ", pressure gradient = " << num(dot(flowDirection_, gradP_)) << "\n";
+    evaluateNearWall();
     profileMark("boundary");
+}
+
+// evaluateNearWall.H: wall units at the near-wall cell of the first wall
+// face (the tutorial boundaryWallFunctionsProfile reads y+ and u+ from
+// this line).
+void BoundarySolver::evaluateNearWall() const {
+    const auto& pt = ctx_->patches()[static_cast<std::size_t>(wallPatch_)];
+    const std::size_t b = static_cast<std::size_t>(pt.start - ctx_->view().m.nInternalFaces + wallFace_);
+    const label cellId = faceOwner(ctx_->view(), pt.start + wallFace_);
+    const std::size_t c = static_cast<std::size_t>(cellId);
+    const fv::volScalarField* nuF = turbulence_->nuField();
+    const scalar nu = nuF ? nuF->boundaryToHost()[b] : turbulence_->nu();
+    const scalar nut = turbulence_->findField("nut")->boundaryToHost()[b];
+    // devReff = -nuEff dev(twoSymm(grad U)) on the wall face.
+    const Tensor g = fv::fvc::grad(*U_, schemes_.grad("grad(" + U_->name() + ")")).boundaryToHost()[b];
+    const scalar nuEff = nu + nut;
+    const scalar tr = (scalar(2) * g.xx + scalar(2) * g.yy + scalar(2) * g.zz) / 3;
+    const SymmTensor R{-nuEff * (scalar(2) * g.xx - tr), -nuEff * (g.xy + g.yx), -nuEff * (g.xz + g.zx),
+                       -nuEff * (scalar(2) * g.yy - tr), -nuEff * (g.yz + g.zy), -nuEff * (scalar(2) * g.zz - tr)};
+    const fv::volScalarField* epsF = turbulence_->findField("epsilon");
+    const scalar epsilon = epsF ? epsF->internalToHost()[c] : scalar(0);
+    const scalar k = turbulence_->findField("k")->internalToHost()[c];
+    const Vec3 magUpV = U_->internalToHost()[c] - U_->boundaryToHost()[b];
+    const scalar magUp = mag(magUpV);
+    const Vec3 nw = wallNormal_;
+    const Vec3 Rn{R.xx * nw.x + R.xy * nw.y + R.xz * nw.z, R.xy * nw.x + R.yy * nw.y + R.yz * nw.z,
+                  R.xz * nw.x + R.yz * nw.y + R.zz * nw.z};
+    const scalar tauw = dot(flowDirection_, Rn);
+    const scalar uTau = std::sqrt(std::abs(tauw));
+    constexpr scalar rootVSmall = scalar(1e-150);
+    const scalar y = y_[c];
+    const scalar u2 = uTau * uTau;
+    log_ << "Rey = " << num(magUp * y / nu) << ", uTau = " << num(uTau) << ", nut+ = " << num(nut / nu)
+         << ", y+ = " << num(uTau * y / (nu + rootVSmall)) << ", u+ = " << num(magUp / (uTau + rootVSmall))
+         << ", k+ = " << num(k / (u2 + rootVSmall)) << ", epsilon+ = " << num(epsilon * nu / (u2 * u2 + rootVSmall))
+         << "\n";
 }
 
 int BoundarySolver::run() {

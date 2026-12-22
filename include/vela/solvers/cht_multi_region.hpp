@@ -20,6 +20,7 @@
 
 #include <iosfwd>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -35,7 +36,12 @@ struct HumidityWall;
 
 class ChtMultiRegionSolver {
 public:
-    ChtMultiRegionSolver(const std::string& caseDir, std::ostream& log, bool transient);
+    // twoPhaseEuler: chtMultiRegionTwoPhaseEulerFoam (the fluid regions are
+    // reacting two-phase Euler systems).
+    // solidFoam: the v2412 single-region solid solver (the case root is the
+    // one solid region; SIMPLE in fvSolution selects the steady loop).
+    ChtMultiRegionSolver(const std::string& caseDir, std::ostream& log, bool transient, bool twoPhaseEuler = false,
+                         bool solidFoam = false);
     virtual ~ChtMultiRegionSolver();
     int run();
     int postProcess(const std::vector<std::string>& times);
@@ -50,7 +56,18 @@ public:
     // Building blocks; public because nvcc does not allow device lambdas in
     // private member functions.
     void updateCoupledTemperature(Region& r, bool externalWalls = true);
+    // SIMPLE/PIMPLE energyCoupling: the extra energy-only loops of a step.
+    void energyCouplingLoops(const io::Dictionary& d, bool finalIter);
+    void updateTwoPhaseCoupling(Region& r, Coupling& c);
     void updateBoundaryKappa(Region& r);
+    void refreshFilmKappa(Region& r);
+    // Face centres a patch is mapped by (film surfaces: their wall faces).
+    std::vector<Vec3> mappingCentres(Region& r, label patchi) const;
+    // OpenFOAM 13 film surfaces next to fluid regions: filmSurfaceVelocity,
+    // mappedFilmPressure and the fluid's mappedValue velocity.
+    void setUpFilmSurfaces();
+    struct FilmSurfaceLink;
+    std::vector<std::shared_ptr<FilmSurfaceLink>> filmLinks_;
     const scalar* wallDensity(Region& r);
     cht_detail::ExternalWall parseExternalWall(Region& r, label patchi);
     cht_detail::LumpedMassWall parseLumpedMassWall(Region& r, label patchi);
@@ -58,6 +75,7 @@ public:
                                                                 const std::string& where);
     void updateHumidityWall(Region& r, Coupling& c);
     void solveSolid(Region& r, bool finalIter);
+    void correctSolidThermo(Region& r);  // thermo.correct() and the Min/max T line
     fv::volSymmTensorField anisotropicAlpha(Region& r);
     void solveFluid(Region& r, bool firstOuter, bool finalIter);
     void write();
@@ -67,6 +85,8 @@ private:
     std::string caseDir_;
     std::ostream& log_;
     bool transient_;
+    bool twoPhaseEuler_ = false;
+    bool solidFoam_ = false;
     std::unique_ptr<io::Case> case_;  // the case root: controlDict, fvSolution
     std::unique_ptr<RunTime> time_;
     std::vector<std::unique_ptr<Region>> regions_;
@@ -74,7 +94,16 @@ private:
     std::string num(double x) const;
     void createFunctionObjects();
     std::unique_ptr<class ExternalCoupled> external_;
-    bool stopAtNextWrite_ = false;
+    // OpenFOAM 13 foamMultiRun with film regions: the module stages of every
+    // region in turn (regionSolvers order), OpenFOAM 13's time-step control.
+    std::set<std::string> filmRegionNames_;
+    std::vector<std::string> solveOrder_;
+    int runFoamMultiRun();
+    // A stop the external program asked for (v1912 Time::stopAt): writeNow
+    // and noWriteNow end the run after the next time step (written or not),
+    // nextWrite at the next write time; the function objects still execute
+    // after that last step.
+    bool stopAtNextWrite_ = false, stopWriteNow_ = false, stopNoWriteNow_ = false;
 };
 
 class ChtMultiRegionSimpleSolver : public ChtMultiRegionSolver {
@@ -87,6 +116,24 @@ class ChtMultiRegionPimpleSolver : public ChtMultiRegionSolver {
 public:
     ChtMultiRegionPimpleSolver(const std::string& caseDir, std::ostream& log)
         : ChtMultiRegionSolver(caseDir, log, true) {}
+};
+
+// OpenFOAM v2412 solidFoam: energy transport in one solid (heSolidThermo)
+// region, the case root. PIMPLE: nOuterCorrectors x nCorrectors energy
+// solutions per step, the time step adjusted on maxDi; SIMPLE:
+// nNonOrthogonalCorrectors + 1 per iteration. The equation is
+//   ddt(betav*rho, h) - laplacian(betav*alpha, h) = fvOptions(rho, h)
+// with betav the optional betavSolid field (1 without it).
+class SolidFoamSolver : public ChtMultiRegionSolver {
+public:
+    SolidFoamSolver(const std::string& caseDir, std::ostream& log)
+        : ChtMultiRegionSolver(caseDir, log, true, false, true) {}
+};
+
+class ChtMultiRegionTwoPhaseEulerSolver : public ChtMultiRegionSolver {
+public:
+    ChtMultiRegionTwoPhaseEulerSolver(const std::string& caseDir, std::ostream& log)
+        : ChtMultiRegionSolver(caseDir, log, true, true) {}
 };
 
 }  // namespace vela::solvers

@@ -608,7 +608,8 @@ void CompressibleMultiphaseInterSolver::correctPressure(fv::fvVectorMatrix& UEqn
                     S[c] = b[c] + S[c];
                 });
         }
-        const bool finalInner = o.finalOuter && o.finalCorrector && finalNonOrth;
+        // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
+        const bool finalInner = o.finalCorrector && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(M.solve(linearSolver(finalInner ? pName + "Final" : pName)));
         profileMark("pressure solve");
@@ -780,7 +781,7 @@ void CompressibleMultiphaseInterSolver::updateAlphat() {
     scalar* ab = alphat_->boundary().data();
     parallel_for(nc, VELA_LAMBDA(label c) { ac[c] = rc[c] * tc[c] / Prt; });
     parallel_for(nb, VELA_LAMBDA(label b) { ab[b] = rb[b] * tb[b] / (wp[b] > 0 ? wp[b] : Prt); });
-    for (label i = 0; i < alphat_->nPatches(); ++i) models::EddyViscosity::fixPatchValues(*alphat_, i);
+    for (label i = 0; i < alphat_->nPatches(); ++i) models::EddyViscosity::fixAlphatPatchValues(*alphat_, i);
     alphat_->correctBoundaryConditions();
 }
 
@@ -841,7 +842,7 @@ void CompressibleMultiphaseInterSolver::step() {
         if (!turbFinalOnly || final) {
             updateViscosity();
             turbulence_->correctViscosity();
-            turbulence_->correct(final);
+            if (!turbulence_->frozen()) turbulence_->correct(final);
             if (alphat_) updateAlphat();
             profileMark("turbulence");
         }

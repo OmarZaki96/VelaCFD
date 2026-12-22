@@ -1,0 +1,1 @@
+- `vtkWrite` `selection` (cell subsets by topoSet sources with use/add/subtract/subset/invert actions), identical to OpenFOAM v1912's output; it was silently ignored before (windAroundBuildings tutorial).

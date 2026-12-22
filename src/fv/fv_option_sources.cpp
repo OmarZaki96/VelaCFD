@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
 // Momentum sources of fvOptions: explicitPorositySource (DarcyForchheimer,
-// fixedCoeff, powerLaw), actuationDiskSource and rotorDisk (blade element
+// fixedCoeff, powerLaw, solidification), actuationDiskSource and rotorDisk (blade element
 // model with lookup/series profiles and fixedTrim). Geometry is prepared on
 // the host once; each application is one kernel over the selected cells.
 // Written from the OpenFOAM v1912 user documentation and checked against its
@@ -22,8 +22,11 @@
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
+#include "vela/core/fill.hpp"
 #include "vela/core/tensor.hpp"
+#include "vela/fv/function1.hpp"
 #include "vela/fv/fv_options.hpp"
+#include "vela/fv/table_file.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
@@ -128,6 +131,45 @@ void porosityResistanceKernel(SymmTensor* AU, const Vec3* U, const CellSelection
         });
 }
 
+// The solidification porosity: an isotropic drag alpha rho D(T) per unit
+// volume, D evaluated per selected cell (cd[i], selection order).
+// alpha/rho null mean 1. OpenFOAM v1912 porosityModels::solidification.
+void solidificationKernel(fvVectorMatrix& eqn, const CellSelection& sel, const scalar* cd, const scalar* alpha,
+                          const scalar* rho) {
+    const FvView v = eqn.context().view();
+    const label* cells = sel.dev.data();
+    scalar* diag = eqn.ldu().diag().data();
+    parallel_for(
+        sel.size(), VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            const scalar a = alpha ? alpha[c] : scalar(1);
+            const scalar r = rho ? rho[c] : scalar(1);
+            diag[c] += v.m.V[c] * a * r * cd[i];
+        });
+}
+
+// AU += s I (no constexpr-if in device lambdas: nvcc refuses captures there).
+VELA_HD inline void addIsotropic(Tensor& t, scalar s) { t += Tensor{s, 0, 0, 0, s, 0, 0, 0, s}; }
+VELA_HD inline void addIsotropic(SymmTensor& t, scalar s) { t += SymmTensor{s, 0, 0, s, 0, s}; }
+
+template <class AUType>
+void solidificationResistanceKernel(AUType* AU, const CellSelection& sel, const scalar* cd, const scalar* alpha,
+                                    const scalar* rho) {
+    const label* cells = sel.dev.data();
+    parallel_for(
+        sel.size(), VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            const scalar a = alpha ? alpha[c] : scalar(1);
+            const scalar r = rho ? rho[c] : scalar(1);
+            addIsotropic(AU[c], a * r * cd[i]);
+        });
+}
+
+void gatherKernel(scalar* out, const scalar* f, const CellSelection& sel) {
+    const label* cells = sel.dev.data();
+    parallel_for(sel.size(), VELA_LAMBDA(label i) { out[i] = f[cells[i]]; });
+}
+
 class ExplicitPorositySource final : public FvOption {
 public:
     // zone: an entry of constant/porosityProperties (porosity model on the
@@ -156,8 +198,22 @@ public:
         e1 = {1, 0, 0};
         e2 = {0, 1, 0};
         e3 = {0, 0, 1};
-        if (const io::Dictionary* cs = mc->findDict("coordinateSystem"))
+        if (const io::Dictionary* cs = mc->findDict("coordinateSystem")) {
             options_detail::readCoordinateSystem(*cs, origin, e1, e2, e3);
+        } else if (const io::Entry* ce = mc->findEntry("coordinateSystem")) {
+            // A name: the entry of constant/coordinateSystems.
+            const std::string csName = io::toString(ce->stream());
+            const fs::path cf = fs::path(host.dir("constant")) / "coordinateSystems";
+            if (!fs::exists(cf))
+                throw std::runtime_error(mc->path() + "/coordinateSystem " + csName + ": " + cf.string() +
+                                         " not found");
+            io::ParseOptions po;
+            po.caseDir = host.caseDir;
+            const io::Dictionary all = io::readDictionary(cf.string(), po);
+            const io::Dictionary* cs = all.findDict(csName);
+            if (!cs) throw std::runtime_error(cf.string() + ": no coordinate system " + csName);
+            options_detail::readCoordinateSystem(*cs, origin, e1, e2, e3);
+        }
         k_.mu = host.nu;
         // A generalised-Newtonian fluid has no constant nu (OpenFOAM uses the
         // nu field); compressible runs use the dynamic viscosity field.
@@ -180,7 +236,10 @@ public:
                 adjustNegativeResistance(options_detail::readDimensionedVector(*mc, "beta"), mc->path() + "/beta");
             // Incompressible (kinematic) momentum: the reference density is
             // not applied, as OpenFOAM.
-            if (mc->found("rhoRef")) rhoRef_ = options_detail::readDimensionedScalar(*mc, "rhoRef");
+            if (mc->found("rhoRef")) {
+                rhoRef_ = options_detail::readDimensionedScalar(*mc, "rhoRef");
+                fixedCoeffRhoRef_ = true;
+            }
             fixedCoeff_ = true;
             k_.model = 0;
             k_.mu = 1;
@@ -190,12 +249,26 @@ public:
             k_.model = 1;
             k_.C0 = options_detail::readDimensionedScalar(*mc, "C0");
             k_.C1m1b2 = (options_detail::readDimensionedScalar(*mc, "C1") - 1) / 2;
+        } else if (model == "solidification") {
+            // v1912: S = -alpha rho D(T) U (isotropic, no latent heat); rho
+            // only when the momentum equation is in force units.
+            solid_ = true;
+            mc->readIfPresent("T", TName_);
+            mc->readIfPresent("alpha", alphaName_);
+            mc->readIfPresent("rho", rhoName_);
+            D_ = Function1<scalar>::New("D", *mc);
+            fillArray(Tsel_, sel_.size(), scalar(0));
+            fillArray(Dsel_, sel_.size(), scalar(0));
         } else {
             io::refuse("fvOptions", coeffs().path() + "/type: porosity model " + model +
-                                        " is not supported (DarcyForchheimer, fixedCoeff, powerLaw)");
+                                        " is not supported (DarcyForchheimer, fixedCoeff, powerLaw, solidification)");
         }
     }
     void addSup(fvVectorMatrix& eqn, label) override {
+        if (solid_) {
+            solidificationKernel(eqn, sel_, evaluateD(), alphaField(), nullptr);
+            return;
+        }
         if (needsNu_) {
             io::refuse("explicitPorositySource",
                        "DarcyForchheimer porosity with a generalised-Newtonian transportModel is not implemented");
@@ -203,6 +276,10 @@ public:
         porosityKernel(eqn, sel_, k_);
     }
     void addResistance(const volVectorField& U, Array<SymmTensor>& AU) override {
+        if (solid_) {
+            solidificationResistanceKernel(AU.data(), sel_, evaluateD(), alphaField(), nullptr);
+            return;
+        }
         if (needsNu_) {
             io::refuse("porosityProperties",
                        "DarcyForchheimer porosity with a generalised-Newtonian transportModel is not implemented");
@@ -210,6 +287,10 @@ public:
         porosityResistanceKernel(AU.data(), U.internal().data(), sel_, k_);
     }
     void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override {
+        if (solid_) {
+            solidificationKernel(eqn, sel_, evaluateD(), alphaField(), solidRho(rho));
+            return;
+        }
         PorosityKernelData k = k_;
         if (k.model == 0 && !fixedCoeff_) {
             k.muField = host_.mu ? host_.mu->internal().data() : nullptr;
@@ -224,7 +305,43 @@ public:
         }
         porosityKernel(eqn, sel_, k);
     }
+    bool porosityZoneCells(std::vector<label>& cells) const override {
+        cells = sel_.cells;
+        return true;
+    }
+    bool porosityForce(const std::vector<Vec3>& U, const std::vector<scalar>& rho, const std::vector<scalar>& mu,
+                       const std::vector<scalar>& V, std::vector<label>& cells,
+                       std::vector<Vec3>& force) const override {
+        if (solid_) {
+            io::refuse("functionObjects", name_ + ": porosity forces of the solidification porosity model");
+        }
+        if (fixedCoeff_ && !fixedCoeffRhoRef_) {
+            // v1912 fixedCoeff::calcForce reads rhoRef from the coefficients.
+            throw std::runtime_error(name_ + ": fixedCoeff porosity forces need rhoRef");
+        }
+        cells = sel_.cells;
+        force.assign(cells.size(), Vec3{});
+        const Tensor I{1, 0, 0, 0, 1, 0, 0, 0, 1};
+        for (std::size_t i = 0; i < cells.size(); ++i) {
+            const auto c = static_cast<std::size_t>(cells[i]);
+            const Vec3 u = U[c];
+            if (k_.model == 1) {  // powerLaw: Udiag U
+                force[i] = (V[c] * rho[c] * k_.C0 * std::pow(magSqr(u), k_.C1m1b2)) * u;
+                continue;
+            }
+            // Udiag U - Usource with Udiag = V tr(Cd), Usource = -V (Cd - I tr(Cd)) & U.
+            const Tensor Cd = fixedCoeff_ ? rhoRef_ * (k_.D + k_.F * mag(u)) : mu[c] * k_.D + (rho[c] * mag(u)) * k_.F;
+            const scalar iso = tr(Cd);
+            const Vec3 Usource = -(V[c] * dot(Cd - I * iso, u));
+            force[i] = (V[c] * iso) * u - Usource;
+        }
+        return true;
+    }
     void addResistance(const volScalarField& rho, const volVectorField& U, Array<Tensor>& AU) override {
+        if (solid_) {
+            solidificationResistanceKernel(AU.data(), sel_, evaluateD(), alphaField(), solidRho(rho));
+            return;
+        }
         PorosityKernelData k = k_;
         if (k.model == 0 && !fixedCoeff_) {
             k.muField = host_.mu ? host_.mu->internal().data() : nullptr;
@@ -235,16 +352,45 @@ public:
     }
 
 private:
+    // D(T) of the selected cells, evaluated on the host (any Function1).
+    const scalar* evaluateD() {
+        const volScalarField* T = host_.ctx.registry().scalarField(TName_);
+        if (!T)
+            throw std::runtime_error(name_ + ": solidification porosity: temperature field " + TName_ + " not found");
+        if (sel_.size() == 0) return Dsel_.data();
+        gatherKernel(Tsel_.data(), T->internal().data(), sel_);
+        std::vector<scalar> t = Tsel_.toHost();
+        for (scalar& x : t) x = static_cast<scalar>(D_->value(static_cast<double>(x)));
+        Dsel_.assign(t);
+        return Dsel_.data();
+    }
+    const scalar* alphaField() const {
+        if (alphaName_ == "none") return nullptr;
+        const volScalarField* a = host_.ctx.registry().scalarField(alphaName_);
+        if (!a)
+            throw std::runtime_error(name_ + ": solidification porosity: phase fraction " + alphaName_ + " not found");
+        return a->internal().data();
+    }
+    const scalar* solidRho(const volScalarField& rho) const {
+        if (rhoName_ != "rho" && rhoName_ != rho.name())
+            io::refuse("fvOptions", name_ + ": solidification porosity rho " + rhoName_ +
+                                        ": only the solver's density (rho) is supported");
+        return rho.internal().data();
+    }
+
     CellSelection sel_;
     PorosityKernelData k_{};
-    bool needsNu_ = false, fixedCoeff_ = false;
+    bool needsNu_ = false, fixedCoeff_ = false, solid_ = false, fixedCoeffRhoRef_ = false;
     scalar rhoRef_ = 1;
+    std::string TName_ = "T", alphaName_ = "none", rhoName_ = "rho";
+    std::unique_ptr<Function1<scalar>> D_;
+    Array<scalar> Tsel_, Dsel_;
 };
 
 // ============================================================== actuation disk
 
 void actuationDiskKernel(fvVectorMatrix& eqn, const CellSelection& sel, Vec3 Edir, scalar T, scalar Vtot, label upCell,
-                         const scalar* rho = nullptr) {
+                         const scalar* rho = nullptr, bool cellRho = false) {
     const FvView v = eqn.context().view();
     const label* cells = sel.dev.data();
     Vec3* src = eqn.source().data();
@@ -255,7 +401,7 @@ void actuationDiskKernel(fvVectorMatrix& eqn, const CellSelection& sel, Vec3 Edi
             // Thrust 2 A (n.U_up)^2 a (1 - a) along the disk normal n,
             // shared among the disk cells by volume.
             const scalar un = dot(Edir, U[upCell]);
-            const scalar r = rho ? rho[upCell] : scalar(1);
+            const scalar r = rho ? rho[cellRho ? c : upCell] : scalar(1);
             src[c] -= ((v.m.V[c] / Vtot) * r * T * un * un) * Edir;
         });
 }
@@ -281,14 +427,18 @@ public:
         E_ = u;
         const scalar a = 1 - Cp / Ct;
         T_ = 2 * area * a * (1 - a);  // times (n.U_up)^2 in the kernel (rho = 1)
+        // An OpenFOAM Foundation actuationDisk (translated fvModel): the
+        // density of each disk cell instead of the upstream cell's.
+        coeffs().readIfPresent("cellDensity", cellRho_);
     }
     void addSup(fvVectorMatrix& eqn, label) override { actuationDiskKernel(eqn, sel_, E_, T_, sel_.V, upCell_); }
     void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override {
         // The density of the upstream cell (as OpenFOAM v1912).
-        actuationDiskKernel(eqn, sel_, E_, T_, sel_.V, upCell_, rho.internal().data());
+        actuationDiskKernel(eqn, sel_, E_, T_, sel_.V, upCell_, rho.internal().data(), cellRho_);
     }
 
 private:
+    bool cellRho_ = false;
     CellSelection sel_;
     Vec3 E_;
     scalar T_ = 0;
@@ -500,81 +650,28 @@ private:
 struct MotionTable {
     std::vector<double> t;
     std::vector<std::array<Vec3, 3>> v;
-    // Catmull-Rom spline in each interval's local parameter, the missing
-    // neighbour at either end extrapolated linearly (as OpenFOAM v1912
-    // interpolates this table); clamped outside the table.
+    // The spline of table_file.hpp; clamped outside the table.
     std::array<Vec3, 3> at(double time) const {
         const std::size_t n = t.size();
         if (n == 1 || time <= t.front()) return v.front();
         if (time >= t.back()) return v.back();
-        const std::size_t i = static_cast<std::size_t>(std::upper_bound(t.begin(), t.end(), time) - t.begin()) - 1;
-        const scalar s = static_cast<scalar>((time - t[i]) / (t[i + 1] - t[i]));
+        scalar s = 0;
+        const std::size_t i = tableInterval(t, time, s);
         std::array<Vec3, 3> r;
         for (int k = 0; k < 3; ++k) {
             const Vec3 y1 = v[i][k], y2 = v[i + 1][k];
             const Vec3 y0 = i > 0 ? v[i - 1][k] : scalar(2) * y1 - y2;
             const Vec3 y3 = i + 2 < n ? v[i + 2][k] : scalar(2) * y2 - y1;
-            r[k] = scalar(0.5) *
-                   (scalar(2) * y1 + (y2 - y0) * s + (scalar(2) * y0 - scalar(5) * y1 + scalar(4) * y2 - y3) * (s * s) +
-                    (scalar(3) * y1 - y0 - scalar(3) * y2 + y3) * (s * s * s));
+            r[k] = catmullRom(y0, y1, y2, y3, s);
         }
         return r;
     }
 };
 
-std::string expandCasePath(std::string p, const std::string& caseDir) {
-    for (const char* var : {"${FOAM_CASE}", "$FOAM_CASE", "<case>"}) {
-        const std::size_t i = p.find(var);
-        if (i != std::string::npos) p.replace(i, std::strlen(var), caseDir);
-    }
-    for (const char* var : {"<constant>", "<system>"}) {
-        const std::size_t i = p.find(var);
-        if (i != std::string::npos)
-            p.replace(i, std::strlen(var), caseDir + "/" + std::string(var + 1, std::strlen(var) - 2));
-    }
-    if (!p.empty() && p[0] != '/') p = caseDir + "/" + p;
-    return p;
-}
-
 // ((t ((ax ay az) (wx wy wz) (dwx dwy dwz))) ...): ten numbers per row,
 // optionally after a FoamFile header.
 MotionTable readMotionTable(const std::string& path, const std::string& where) {
-    std::ifstream in(path);
-    if (!in) throw std::runtime_error(where + ": cannot open " + path);
-    std::stringstream ss;
-    ss << in.rdbuf();
-    std::string text = ss.str();
-    if (const std::size_t h = text.find("FoamFile"); h != std::string::npos) {
-        const std::size_t close = text.find('}', h);
-        if (close != std::string::npos) text.erase(0, close + 1);
-    }
-    std::vector<double> nums;
-    std::size_t i = 0;
-    while (i < text.size()) {
-        if (text.compare(i, 2, "//") == 0) {
-            i = text.find('\n', i);
-            if (i == std::string::npos) break;
-            continue;
-        }
-        if (text.compare(i, 2, "/*") == 0) {
-            i = text.find("*/", i);
-            if (i == std::string::npos) break;
-            i += 2;
-            continue;
-        }
-        const char c = text[i];
-        if (std::isdigit(static_cast<unsigned char>(c)) || c == '-' || c == '+' || c == '.') {
-            char* end = nullptr;
-            const double x = std::strtod(text.c_str() + i, &end);
-            if (end == text.c_str() + i) throw std::runtime_error(where + ": bad number in " + path);
-            nums.push_back(x);
-            i = static_cast<std::size_t>(end - text.c_str());
-            continue;
-        }
-        if (!std::isspace(static_cast<unsigned char>(c)) && c != '(' && c != ')')
-            throw std::runtime_error(where + ": unexpected '" + std::string(1, c) + "' in " + path);
-        ++i;
-    }
+    const std::vector<double> nums = readTableNumbers(path, where);
     if (nums.empty() || nums.size() % 10 != 0)
         throw std::runtime_error(where + ": " + path + " must hold rows (t ((ax ay az) (wx wy wz) (dwx dwy dwz)))");
     MotionTable m;
@@ -758,7 +855,9 @@ public:
         sel_.read(coeffs(), host_);
         const io::Dictionary& c = coeffs();
         setFieldNames(c.get<std::vector<std::string>>("fields"));
-        omega_ = static_cast<scalar>(c.get<double>("rpm") * 2 * kPi / 60.0);
+        // rpm (OpenFOAM.com) or omega [rad/s] (OpenFOAM Foundation)
+        omega_ = c.found("omega") ? static_cast<scalar>(c.get<double>("omega"))
+                                  : static_cast<scalar>(c.get<double>("rpm") * 2 * kPi / 60.0);
         nBlades_ = static_cast<scalar>(c.get<label>("nBlades"));
         const std::string inlet = c.get<std::string>("inletFlowType");
         tipEffect_ = c.get<scalar>("tipEffect");

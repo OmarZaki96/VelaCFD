@@ -17,6 +17,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/cloud_files.hpp"
 #include "vela/lagrangian/tracking.hpp"
+#include "vela/mesh/coupling.hpp"
 
 namespace vela::lagrangian {
 
@@ -613,14 +614,60 @@ MdCloud::MdCloud(const io::Case& c, const TrackMesh& mesh, const MdPotential& po
     : case_(c), mesh_(mesh), view_(mesh.hostView()), pot_(pot), cellZones_(cellZones), log_(log) {
     const PolyMesh& pm = mesh_.mesh();
     for (const auto& p : pm.patches) {
-        if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "cyclicACMI" || p.type == "cyclicSlip" ||
-            p.type == "processor" || p.type == "processorCyclic")
+        if (p.type == "cyclicAMI" || p.type == "cyclicACMI" || p.type == "cyclicSlip" || p.type == "processor" ||
+            p.type == "processorCyclic")
             io::refuse("md " + p.type, "patch " + p.name + ": " + p.type +
                                            " patches are not supported yet by the molecular dynamics cloud "
                                            "(molecules and their interactions would cross it)");
         if (p.type == "wedge" || p.type == "symmetry" || p.type == "symmetryPlane")
             io::refuse("md " + p.type, "patch " + p.name + ": " + p.type +
                                            " patches are not supported yet by the molecular dynamics cloud");
+    }
+    // Translational cyclic patches: molecules cross to the neighbour patch,
+    // and interact with the periodic images of the others (every
+    // combination of -1, 0 or +1 times each distinct separation, as
+    // globalIndexAndTransform's permutations).
+    cyclicNbr_.assign(pm.patches.size(), -1);
+    std::vector<V> seps;
+    for (std::size_t i = 0; i < pm.patches.size(); ++i) {
+        const auto& p = pm.patches[i];
+        if (p.type != "cyclic") continue;
+        label nbr = -1;
+        for (std::size_t j = 0; j < pm.patches.size(); ++j)
+            if (pm.patches[j].name == p.coupling.neighbourPatch) nbr = static_cast<label>(j);
+        if (nbr < 0 || pm.patches[static_cast<std::size_t>(nbr)].size != p.size || p.size == 0)
+            throw std::runtime_error("patch " + p.name + ": cyclic neighbour patch '" + p.coupling.neighbourPatch +
+                                     "' not found or of another size");
+        const auto& np = pm.patches[static_cast<std::size_t>(nbr)];
+        bool identity = true;
+        cyclicForwardTransform(pm, mesh_.geometry(), p, np, identity);
+        if (!identity)
+            io::refuse("md rotational cyclic", "patch " + p.name +
+                                                   ": rotational cyclic patches are not supported by the molecular "
+                                                   "dynamics cloud (only translational ones)");
+        cyclicNbr_[i] = nbr;
+        const auto& cf = mesh_.geometry().faceCentres;
+        const V t = toMd(cf[static_cast<std::size_t>(np.start)]) - toMd(cf[static_cast<std::size_t>(p.start)]);
+        bool known = false;
+        for (const V& u : seps)
+            if (mag(t - u) < 1e-4 * mag(t) || mag(t + u) < 1e-4 * mag(t)) known = true;
+        if (!known && mag(t) > 0) seps.push_back(t);
+    }
+    if (!seps.empty()) {
+        std::vector<int> k(seps.size(), -1);
+        for (;;) {
+            V t{};
+            bool id = true;
+            for (std::size_t j = 0; j < seps.size(); ++j) {
+                t += double(k[j]) * seps[j];
+                if (k[j] != 0) id = false;
+            }
+            if (!id) transforms_.push_back(t);
+            std::size_t j = 0;
+            while (j < k.size() && k[j] == 1) k[j++] = -1;
+            if (j == k.size()) break;
+            ++k[j];
+        }
     }
     cellOccupancy_.resize(static_cast<std::size_t>(pm.nCells));
     if (initialise) {
@@ -631,7 +678,7 @@ MdCloud::MdCloud(const io::Case& c, const TrackMesh& mesh, const MdPotential& po
     log_ << "    Building referred interaction lists\n";
     log_ << "    Building direct interaction lists\n";
     buildInteractionLists();
-    readMolecules(case_.dir() + "/" + startTime);
+    readMolecules(case_.dataDir() + "/" + startTime);
     buildConstProps();
     for (Molecule& m : mols_) {
         const std::size_t n = constProps(m.id).nSites();
@@ -887,6 +934,47 @@ void MdCloud::buildInteractionLists() {
         }
         std::sort(list.begin(), list.end());
     }
+    buildReferredLists(lo, hi);
+}
+
+void MdCloud::buildReferredLists(const std::vector<MdVec>& lo, const std::vector<MdVec>& hi) {
+    // InteractionLists' referred cells: each cell's image under each
+    // periodic translation (at bb - t), extended by rCutMax, with the real
+    // cells whose boxes overlap it; images with none are dropped.
+    ril_.clear();
+    if (transforms_.empty()) return;
+    const auto nc = lo.size();
+    const double r = pot_.rCutMax;
+    std::vector<std::size_t> order(nc);
+    for (std::size_t c = 0; c < nc; ++c) order[c] = c;
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return lo[a].x < lo[b].x; });
+    for (const V& t : transforms_) {
+        for (std::size_t b = 0; b < nc; ++b) {
+            const V eLo{lo[b].x - t.x - r, lo[b].y - t.y - r, lo[b].z - t.z - r};
+            const V eHi{hi[b].x - t.x + r, hi[b].y - t.y + r, hi[b].z - t.z + r};
+            Referred ref;
+            for (std::size_t k = 0; k < nc; ++k) {
+                const std::size_t o = order[k];
+                if (lo[o].x > eHi.x) break;
+                if (hi[o].x < eLo.x || hi[o].y < eLo.y || lo[o].y > eHi.y || hi[o].z < eLo.z || lo[o].z > eHi.z)
+                    continue;
+                ref.real.push_back(static_cast<label>(o));
+            }
+            if (ref.real.empty()) continue;
+            std::sort(ref.real.begin(), ref.real.end());
+            ref.source = static_cast<label>(b);
+            ref.t = t;
+            ril_.push_back(std::move(ref));
+        }
+    }
+}
+
+Molecule MdCloud::referredImage(const Molecule& J, const MdVec& t) const {
+    // particle::prepareForInteractionListReferral: position and sites at
+    // x - t.
+    Molecule img = J;
+    for (auto& p : img.sitePositions) p -= t;
+    return img;
 }
 
 void MdCloud::buildCellOccupancy() {
@@ -895,7 +983,7 @@ void MdCloud::buildCellOccupancy() {
         cellOccupancy_[static_cast<std::size_t>(mols_[k].s.cell)].push_back(k);
 }
 
-void MdCloud::evaluatePair(Molecule& I, Molecule& J) {
+void MdCloud::evaluatePair(Molecule& I, Molecule& J, const MdVec& tJ) {
     const MdConstProps& cI = constProps(I.id);
     const MdConstProps& cJ = constProps(J.id);
     const MdPairPotential& es = pot_.electrostatic();
@@ -915,7 +1003,7 @@ void MdCloud::evaluatePair(Molecule& I, Molecule& J) {
                     const double pe = pp.energy(rsIsJMag);
                     I.potentialEnergy += 0.5 * pe;
                     J.potentialEnergy += 0.5 * pe;
-                    const V rIJ = position(I) - position(J);
+                    const V rIJ = position(I) - (position(J) - tJ);
                     const T vc = outer(rsIsJ, fsIsJ) * dot(rsIsJ, rIJ) / rsIsJMagSq;
                     I.rf = I.rf + vc;
                     J.rf = J.rf + vc;
@@ -933,7 +1021,7 @@ void MdCloud::evaluatePair(Molecule& I, Molecule& J) {
                     const double pe = qI * qJ * es.energy(rsIsJMag);
                     I.potentialEnergy += 0.5 * pe;
                     J.potentialEnergy += 0.5 * pe;
-                    const V rIJ = position(I) - position(J);
+                    const V rIJ = position(I) - (position(J) - tJ);
                     const T vc = outer(rsIsJ, fsIsJ) * dot(rsIsJ, rIJ) / rsIsJMagSq;
                     I.rf = I.rf + vc;
                     J.rf = J.rf + vc;
@@ -1019,14 +1107,36 @@ void MdCloud::removeHighEnergyOverlaps() {
             for (const std::size_t j : cellI)
                 if (j > lastI) test(lastI, j);
     }
-    if (!toDelete.empty()) {
-        std::vector<Molecule> kept;
-        kept.reserve(mols_.size());
-        for (std::size_t k = 0; k < mols_.size(); ++k)
-            if (!marked[k]) kept.push_back(std::move(mols_[k]));
-        mols_.swap(kept);
+    auto removeMarked = [&] {
+        if (!toDelete.empty()) {
+            std::vector<Molecule> kept;
+            kept.reserve(mols_.size());
+            for (std::size_t k = 0; k < mols_.size(); ++k)
+                if (!marked[k]) kept.push_back(std::move(mols_[k]));
+            mols_.swap(kept);
+        }
+        buildCellOccupancy();
+    };
+    removeMarked();
+    // Real-referred pairs (periodic images): only the real molecule is ever
+    // removed, the one earlier in removalOrder, or of equal order the one
+    // with the larger origId, so that both sides of a pair agree.
+    if (!ril_.empty()) {
+        toDelete.clear();
+        marked.assign(mols_.size(), 0);
+        for (const Referred& ref : ril_) {
+            for (const std::size_t j : cellOccupancy_[static_cast<std::size_t>(ref.source)]) {
+                const Molecule img = referredImage(mols_[j], ref.t);
+                for (const label c : ref.real)
+                    for (const std::size_t i : cellOccupancy_[static_cast<std::size_t>(c)]) {
+                        if (!evaluatePotentialLimit(mols_[i], img)) continue;
+                        const label oI = order(mols_[i].id), oJ = order(img.id);
+                        if (oI < oJ || (oI == oJ && mols_[i].origId > img.origId)) mark(i);
+                    }
+            }
+        }
+        removeMarked();
     }
-    buildCellOccupancy();
     log_ << "\t" << (initialSize - mols_.size()) << " molecules removed\n";
 }
 
@@ -1047,6 +1157,17 @@ void MdCloud::calculateForce() {
                     evaluatePair(mols_[i], mols_[j]);
             for (const std::size_t j : cellI)
                 if (j > i) evaluatePair(mols_[i], mols_[j]);
+        }
+    }
+    // Real-referred pairs: each periodic image with the molecules of the
+    // real cells it reaches; only the real molecule keeps the force (and
+    // half the energy), the other side is done from the image of this one.
+    for (const Referred& ref : ril_) {
+        for (const std::size_t j : cellOccupancy_[static_cast<std::size_t>(ref.source)]) {
+            Molecule img = referredImage(mols_[j], ref.t);
+            for (const label c : ref.real)
+                for (const std::size_t i : cellOccupancy_[static_cast<std::size_t>(c)])
+                    evaluatePair(mols_[i], img, ref.t);
         }
     }
     // Tethers and the external force act on `a` (which the last part of the
@@ -1087,7 +1208,22 @@ void MdCloud::move(int part, double trackTime) {
                     continue;
                 }
                 const auto patchi = static_cast<std::size_t>(view_.facePatch[m.s.face - view_.nInternalFaces]);
-                if (isWallPatchType(pm.patches[patchi].type)) {
+                if (cyclicNbr_[patchi] >= 0) {
+                    // particle::hitCyclicPatch: the matching face of the
+                    // neighbour patch (tet point counted from the other end,
+                    // reflected); a tethered molecule's anchor moves along.
+                    const auto& cp = pm.patches[patchi];
+                    const auto& np = pm.patches[static_cast<std::size_t>(cyclicNbr_[patchi])];
+                    const label face = m.s.face, nf = np.start + (face - cp.start);
+                    const auto& cf = mesh_.geometry().faceCentres;
+                    const V shift = toMd(cf[static_cast<std::size_t>(nf)]) - toMd(cf[static_cast<std::size_t>(face)]);
+                    m.s.face = m.s.tetFace = nf;
+                    m.s.cell = view_.owner[nf];
+                    m.s.tetPt = view_.faceOffsets[nf + 1] - view_.faceOffsets[nf] - 1 - m.s.tetPt;
+                    reflect(m.s);
+                    if (m.special == -1) m.specialPosition += shift;
+                    for (auto& sp : m.sitePositions) sp += shift;
+                } else if (isWallPatchType(pm.patches[patchi].type)) {
                     // molecule::hitWallPatch: specular reflection.
                     const V nw = toMd(faceTriUnitNormal(view_, m.s));
                     const double vn = dot(m.v, nw);

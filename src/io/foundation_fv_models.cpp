@@ -1,0 +1,487 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// OpenFOAM Foundation (v11+) fvModels and fvConstraints in the OpenFOAM.com
+// fvOptions form (io::foundationFvOptions): the model types with a v1912
+// equivalent, and the zone generators of a `cellZone { type ...; }`
+// selection.
+#include "foundation_fv_models.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <regex>
+#include <set>
+#include <sstream>
+
+#include "vela/io/case.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
+
+namespace fs = std::filesystem;
+
+namespace vela::io {
+
+namespace {
+
+std::string entryText(const Entry& e) {
+    return e.isDict() ? e.keyword() + "\n{\n" + e.dict().toString() + "}\n"
+                      : e.keyword() + " " + toString(e.stream()) + ";\n";
+}
+
+// Names used as $variables in the case's fvModels/fvConstraints files:
+// entries that only hold a value for those are not copied (OpenFOAM never
+// reads them as coefficients).
+thread_local std::set<std::string> macroNames;
+
+void collectMacroNames(const std::string& caseDir, const std::string& region) {
+    macroNames.clear();
+    static const std::regex var(R"(\$\{?([A-Za-z_][A-Za-z0-9_]*))");
+    for (const char* f : {"fvModels", "fvConstraints"})
+        for (const char* top : {"constant", "system"}) {
+            fs::path p = fs::path(caseDir) / top;
+            if (!region.empty()) p /= region;
+            p /= f;
+            std::ifstream in(p);
+            if (!in) continue;
+            std::stringstream ss;
+            ss << in.rdbuf();
+            const std::string text = ss.str();
+            for (auto it = std::sregex_iterator(text.begin(), text.end(), var); it != std::sregex_iterator(); ++it)
+                macroNames.insert((*it)[1].str());
+        }
+}
+
+// The entries of `d` except those named in `skip` (all marked read).
+std::string copyExcept(const Dictionary& d, std::initializer_list<const char*> skip) {
+    std::string out;
+    for (const Entry* e : d.entries()) {
+        e->markUsed();
+        bool s = macroNames.count(e->keyword()) > 0;
+        for (const char* k : skip) s = s || e->keyword() == k;
+        if (!s) out += entryText(*e);
+    }
+    return out;
+}
+
+// A geometric selection step (v2412 cellSetOption form) for one source.
+std::string step(const std::string& name, const std::string& action, const std::string& source,
+                 const std::string& body) {
+    return name + "\n{\naction " + action + ";\nsource " + source + ";\n" + body + "}\n";
+}
+
+// The model's coefficients: <type>Coeffs when present, else the entry.
+const Dictionary& coeffsOf(const Dictionary& o, const std::string& type) {
+    if (const Dictionary* c = o.findDict(type + "Coeffs")) {
+        o.findEntry(type + "Coeffs")->markUsed();
+        return *c;
+    }
+    return o;
+}
+
+}  // namespace
+
+bool foundationZoneSelection(const Dictionary& z, std::string& text, std::string& why) {
+    const std::string type = z.get<std::string>("type");
+    std::string select = "inside";
+    z.readIfPresent("select", select);
+    if (const Entry* e = z.findEntry("moveUpdate")) e->markUsed();  // the solvers here do not move the mesh
+    if (const Entry* e = z.findEntry("zoneType")) {
+        if (toString(e->stream()) != "cell") {
+            why = "a " + toString(e->stream()) + " zone is not a cell selection";
+            return false;
+        }
+    }
+    if (select != "inside" && select != "outside") {
+        why = "select " + select + " (inside or outside)";
+        return false;
+    }
+    std::string body;
+    if (type == "containsPoints") {
+        if (select == "outside") {
+            why = "containsPoints with select outside";
+            return false;
+        }
+        text = "selectionMode points;\npoints " + toString(z.lookupStream("points")) + ";\n";
+        return true;
+    }
+    if (type == "lookup") {
+        if (select == "outside") {
+            why = "lookup with select outside";
+            return false;
+        }
+        text = "selectionMode cellZone;\ncellZone " + z.get<std::string>("name") + ";\n";
+        return true;
+    }
+    if (type == "box") {
+        for (const char* k : {"box", "boxes", "min", "max"})
+            if (const Entry* e = z.findEntry(k)) body += k + std::string(" ") + toString(e->stream()) + ";\n";
+        body = step("zone", "use", "boxToCell", body);
+    } else if (type == "sphere") {
+        // Foundation's sphere includes the cells on its surface (<=).
+        body = step("zone", "use", "sphereToCell",
+                    "origin " + toString(z.lookupStream("centre")) + ";\nradius " + toString(z.lookupStream("radius")) +
+                        ";\nclosed true;\n");
+    } else if (type == "cylinder") {
+        body = step("zone", "use", "cylinderToCell",
+                    "point1 " + toString(z.lookupStream("point1")) + ";\npoint2 " + toString(z.lookupStream("point2")) +
+                        ";\nradius " + toString(z.lookupStream("radius")) + ";\n");
+    } else {
+        why = "the " + type + " zone generator is not supported (box, sphere, cylinder, containsPoints, lookup)";
+        return false;
+    }
+    if (select == "outside") body += "outside\n{\naction invert;\n}\n";
+    for (const Entry* e : z.entries()) e->markUsed();
+    text = "selectionMode geometric;\nselection\n{\n" + body + "}\n";
+    return true;
+}
+
+bool translateFoundationModel(const std::string& n, const std::string& type, const Dictionary& o,
+                              const std::string& caseDir, const std::string& region, FoundationOptions& r,
+                              const std::function<std::string(const Dictionary&)>& selection) {
+    collectMacroNames(caseDir, region);
+    if (type == "clouds") {
+        // The Lagrangian clouds of constant/cloudProperties: the solver
+        // (reactingParcelFoam's Foundation mode) owns them.
+        for (const Entry* e : o.entries()) e->markUsed();
+        return true;
+    }
+    if (type == "buoyancyForce") {
+        // eqn += g (kinematic) or rho g, as v1912's buoyancyForce.
+        const Dictionary& c = coeffsOf(o, type);
+        if (c.found("phase")) return false;
+        const std::string U = c.getOrDefault<std::string>("U", "U");
+        r.text += n + "\n{\ntype buoyancyForce;\nfields (" + U + ");\n}\n";
+        return true;
+    }
+    if (type == "porosityForce") {
+        // explicitPorositySource: the porosity model reads the same
+        // coefficients (cellZone, type, <model>Coeffs or inline values).
+        const Dictionary& c = coeffsOf(o, type);
+        const Entry* z = c.findEntry("cellZone");
+        if (!z) z = o.findEntry("cellZone");
+        if (!z || z->isDict()) return false;
+        z->markUsed();
+        r.text += n + "\n{\ntype explicitPorositySource;\nexplicitPorositySourceCoeffs\n{\nselectionMode cellZone;\n" +
+                  "cellZone " + toString(z->stream()) + ";\n" + copyExcept(c, {"cellZone", "libs"}) + "}\n}\n";
+        return true;
+    }
+    if (type == "actuationDisk") {
+        const Dictionary& c = coeffsOf(o, type);
+        if (c.found("phase")) return false;
+        const std::string U = c.getOrDefault<std::string>("U", "U");
+        // Foundation weights the thrust with each cell's density (v1912: the
+        // upstream cell's).
+        r.text += n + "\n{\ntype actuationDiskSource;\n" + selection(o) + "fields (" + U + ");\ncellDensity true;\n" +
+                  copyExcept(c, {"type", "libs", "U", "cellZone", "cellSet", "points", "selectionMode",
+                                 "actuationDiskCoeffs"}) +
+                  "}\n";
+        return true;
+    }
+    if (type == "rotorDisk") {
+        const Dictionary& c = coeffsOf(o, type);
+        const std::string U = c.getOrDefault<std::string>("U", "U");
+        r.text +=
+            n + "\n{\ntype rotorDisk;\n" + selection(o) + "fields (" + U + ");\n" +
+            copyExcept(c, {"type", "libs", "U", "cellZone", "cellSet", "points", "selectionMode", "rotorDiskCoeffs"}) +
+            "}\n";
+        return true;
+    }
+    if (type == "fixedTemperature") {
+        const Dictionary& c = coeffsOf(o, type);
+        if (c.found("phase")) return false;
+        r.text += n + "\n{\ntype fixedTemperatureConstraint;\n" + selection(o) +
+                  copyExcept(
+                      c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "fixedTemperatureCoeffs"}) +
+                  "}\n";
+        return true;
+    }
+    if (type == "massSource") {
+        // OpenFOAM 13 massSource: a mass flow rate over a cell zone, with
+        // the fields' values from their `sources` conditions.
+        const Dictionary& c = coeffsOf(o, type);
+        if (c.found("phase") || c.found("rho")) return false;
+        r.text +=
+            n + "\n{\ntype foundationMassSource;\n" + selection(o) +
+            copyExcept(c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "massSourceCoeffs"}) +
+            "}\n";
+        return true;
+    }
+    if (type == "volumeSource") {
+        // OpenFOAM 13 volumeSource: the incompressible massSource.
+        const Dictionary& c = coeffsOf(o, type);
+        if (c.found("phase")) return false;
+        r.text +=
+            n + "\n{\ntype foundationVolumeSource;\n" + selection(o) +
+            copyExcept(c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "volumeSourceCoeffs"}) +
+            "}\n";
+        return true;
+    }
+    if (type == "volumeBlockage" || type == "volumeFractionSource") {
+        // OpenFOAM 13 volumeBlockage: alpha.<volumePhase> blocks part of
+        // each cell (superficial flux and velocity).
+        const Dictionary& c = coeffsOf(o, type);
+        r.text += n + "\n{\ntype foundationVolumeBlockage;\n" + copyExcept(c, {"type", "libs"}) + "}\n";
+        return true;
+    }
+    if (type == "OUForce") {
+        // OpenFOAM 13 OUForce: random forcing of a periodic box.
+        const Dictionary& c = coeffsOf(o, type);
+        r.text += n + "\n{\ntype foundationOUForce;\n" + copyExcept(c, {"type", "libs"}) + "}\n";
+        return true;
+    }
+    if (type == "solidThermalEquilibrium") {
+        // OpenFOAM 13: a solid in thermal equilibrium with the fluid.
+        const Dictionary& c = coeffsOf(o, type);
+        r.text += n + "\n{\ntype foundationSolidThermalEquilibrium;\n" + copyExcept(c, {"type", "libs"}) + "}\n";
+        return true;
+    }
+    if (type == "VoFTurbulenceDamping") {
+        // OpenFOAM 13 interface turbulence damping (incompressibleVoF).
+        const Dictionary& c = coeffsOf(o, type);
+        r.text += n + "\n{\ntype foundationVoFTurbulenceDamping;\n" + copyExcept(c, {"type", "libs"}) + "}\n";
+        return true;
+    }
+    if (type == "phaseLimitStabilisation") {
+        // v1912's <type>PhaseLimitStabilization; the stabilised fields are
+        // the viscoelastic stresses (symmTensor).
+        const Dictionary& c = coeffsOf(o, type);
+        r.text += n + "\n{\ntype symmTensorPhaseLimitStabilization;\n" +
+                  copyExcept(c, {"type", "libs", "phaseLimitStabilisationCoeffs"}) + "}\n";
+        return true;
+    }
+    if (type == "fixedValue") {
+        // One typed fixed-value constraint per field.
+        const Dictionary& c = coeffsOf(o, type);
+        const Dictionary* fv = c.findDict("fieldValues");
+        if (!fv) return false;
+        const std::string sel = selection(o);
+        const std::string rest = copyExcept(
+            c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "fieldValues", "fixedValueCoeffs"});
+        for (const Entry* e : fv->entries()) {
+            e->markUsed();
+            if (!e->isStream() || e->stream().empty()) return false;
+            const bool vec = e->stream()[0].isPunct('(');
+            r.text += n + "_" + e->keyword() + "\n{\ntype " + (vec ? "vector" : "scalar") + "FixedValueConstraint;\n" +
+                      sel + rest + "fieldValues\n{\n" + entryText(*e) + "}\n}\n";
+        }
+        return true;
+    }
+    return false;
+}
+
+// OpenFOAM Foundation (v10+) dynamicMeshDict: `mover { type motionSolver;
+// motionSolver <solver>; <coefficients> }` is v1912's dynamicMotionSolverFvMesh
+// with the same motion solver and coefficients. A topoChanger, any other
+// mover and the v1912 form are returned as read (the case check refuses
+// what has no v1912 form).
+namespace {
+// The translated dictionary keeps the files that top-level sub-dictionaries
+// were #included from (unread ones there are variable sets).
+Dictionary keepIncludeSources(const Dictionary& from, Dictionary to) {
+    for (const Entry* e : to.entries()) {
+        if (!e->isDict()) continue;
+        for (const Entry* o : from.entries())
+            if (o->keyword() == e->keyword() && o->isDict() && o->dict().sourceName() != from.sourceName())
+                const_cast<Entry*>(e)->dict().setSourceName(o->dict().sourceName());  // no lookup: stays unread
+    }
+    return to;
+}
+}  // namespace
+
+Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po) {
+    Dictionary d = readDictionary(file, po);
+    if (!foundationDialect()) return d;
+    if (const Dictionary* topo = d.findDict("topoChanger")) {
+        // `topoChanger { type refiner; mover none; ... }` without a mover is
+        // v1912's dynamicRefineFvMesh with the same coefficients.
+        std::string type, inner = "none";
+        topo->readIfPresent("mover", inner);
+        if (!topo->readIfPresent("type", type) || type != "refiner" || inner != "none" || d.found("mover")) return d;
+        macroNames.clear();
+        std::string text = "dynamicFvMesh dynamicRefineFvMesh;\ndynamicRefineFvMeshCoeffs\n{\n" +
+                           copyExcept(*topo, {"type", "libs", "mover"}) + "}\n";
+        for (const Entry* e : d.entries()) {
+            if (e->keyword() != "topoChanger") text += entryText(*e);
+        }
+        return keepIncludeSources(d, parseDictionary(text, file, po));
+    }
+    const Dictionary* mover = d.findDict("mover");
+    if (!mover) return d;
+    std::string type;
+    if (!mover->readIfPresent("type", type) || type != "motionSolver" || !mover->found("motionSolver")) return d;
+    macroNames.clear();
+    std::string text = "dynamicFvMesh dynamicMotionSolverFvMesh;\n" + copyExcept(*mover, {"type", "libs"});
+    for (const Entry* e : d.entries()) {
+        if (e->keyword() != "mover") text += entryText(*e);
+    }
+    return keepIncludeSources(d, parseDictionary(text, file, po));
+}
+
+}  // namespace vela::io
+
+namespace vela::io {
+
+namespace {
+
+// "a_dispersedIn_b" -> "(a in b)", "a_segregatedWith_b" and "a_b" ->
+// "(a and b)" (OpenFOAM Foundation phase interface names); empty when the
+// name is not an interface of two of `phases`.
+std::string foundationInterface(const std::string& key, const std::vector<std::string>& phases) {
+    const auto isPhase = [&](const std::string& n) { return std::find(phases.begin(), phases.end(), n) != phases.end(); };
+    for (const auto& [sep, kind] : {std::pair<const char*, const char*>{"_dispersedIn_", "in"},
+                                    {"_segregatedWith_", "and"}, {"_", "and"}}) {
+        const std::string s = sep;
+        for (std::size_t p = key.find(s); p != std::string::npos; p = key.find(s, p + 1)) {
+            const std::string a = key.substr(0, p), b = key.substr(p + s.size());
+            if (isPhase(a) && isPhase(b)) return "(" + a + " " + kind + " " + b + ")";
+        }
+    }
+    return "";
+}
+
+// An OpenFOAM Foundation blending method in its v1912 form: `continuous
+// { phase c; }` is v1912's `none` with that continuous phase, `segregated`
+// keeps only the segregated models (v1912 has no such method).
+std::string foundationBlending(const Dictionary& b, const std::string& src) {
+    const std::string type = b.get<std::string>("type");
+    if (type == "continuous") return "type none;\ncontinuousPhase " + b.get<std::string>("phase") + ";\n";
+    if (type == "segregated") return "type segregated;\n";
+    if (type != "linear" && type != "hyperbolic")
+        refuse("blendingMethod", src + ": blending type " + type + " is not implemented (linear, hyperbolic, continuous, segregated)");
+    macroNames.clear();
+    return copyExcept(b, {});
+}
+
+}  // namespace
+
+Dictionary readFoundationPhaseProperties(const std::string& constantDir, const ParseOptions& po) {
+    const std::string file = constantDir + "/phaseProperties";
+    const Dictionary pp = readDictionary(file, po);
+    if (!foundationDialect() || pp.found("type")) return pp;
+    macroNames.clear();
+    const auto phases = pp.get<std::vector<std::string>>("phases");
+    for (const char* k : {"populationBalances", "phaseTransfer"})
+        if (pp.found(k))
+            refuse("foundationDialect", file + ": " + k +
+                                            " (OpenFOAM Foundation multiphaseEuler) is not supported yet in the "
+                                            "Foundation layout");
+    std::string text = "type basicMultiphaseSystem;\n";
+    // Phases and the other entries VelaCFD reads as they are.
+    text += copyExcept(pp, {"blending", "surfaceTension", "interfaceCompression"});
+    // Named blending methods (default + those the model tables select).
+    const Dictionary* named = pp.findDict("blending");
+    if (named) pp.findEntry("blending")->markUsed();
+    const auto namedBlending = [&](const std::string& name) -> std::string {
+        const Dictionary* d = named ? named->findDict(name) : nullptr;
+        if (!d) throw std::runtime_error(file + ": blending " + name + " not found");
+        named->findEntry(name)->markUsed();
+        return foundationBlending(*d, file + ": blending/" + name);
+    };
+    std::string blending = "blending\n{\n";
+    if (named && named->findDict("default")) blending += "default\n{\n" + namedBlending("default") + "}\n";
+    // OpenFOAM Foundation gives the aspect ratio inside the drag and lift
+    // models (also the lift of a wallDamped one); v1912 has one aspectRatio
+    // table.
+    std::vector<std::pair<std::string, std::string>> aspect;
+    std::function<std::string(const Dictionary&, const std::string&, const std::string&)> withoutAspectRatio =
+        [&](const Dictionary& d, const std::string& pair, const std::string& src) {
+            std::string out;
+            for (const Entry* e : d.entries()) {
+                e->markUsed();
+                if (e->keyword() == "aspectRatio" && e->isDict()) {
+                    const std::string a = e->dict().toString();
+                    bool found = false;
+                    for (const auto& [p, t] : aspect)
+                        if (p == pair) {
+                            found = true;
+                            if (t != a)
+                                refuse("foundationDialect", src + ": " + pair +
+                                                                ": different aspect ratio models in its drag and lift");
+                        }
+                    if (!found) aspect.emplace_back(pair, a);
+                } else if (e->keyword() == "lift" && e->isDict()) {
+                    out += "lift\n{\n" + withoutAspectRatio(e->dict(), pair, src) + "}\n";
+                } else {
+                    out += entryText(*e);
+                }
+            }
+            return out;
+        };
+    // One interface table in the v1912 list form.
+    const auto table = [&](const Dictionary& d, const std::string& src, bool values) {
+        std::string out = "(\n";
+        for (const Entry* e : d.entries()) {
+            if (e->keyword() == "blending") continue;
+            e->markUsed();
+            const std::string pair = foundationInterface(e->keyword(), phases);
+            if (pair.empty())
+                refuse("foundationDialect", src + ": " + e->keyword() +
+                                                " is not a phase interface VelaCFD supports (a_dispersedIn_b, "
+                                                "a_segregatedWith_b, a_b)");
+            // A `none` model is no model.
+            if (!values && e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "none") continue;
+            if (values)
+                out += pair + " " + toString(e->stream()) + "\n";
+            else if (e->isDict())
+                out += pair + "\n{\n" + withoutAspectRatio(e->dict(), pair, src) + "}\n";
+            else
+                refuse("foundationDialect", src + ": " + e->keyword() + " must be a dictionary");
+        }
+        return out + ");\n";
+    };
+    for (const char* k : {"surfaceTension", "interfaceCompression"})
+        if (const Dictionary* d = pp.findDict(k)) {
+            pp.findEntry(k)->markUsed();
+            text += std::string(k) + "\n" + table(*d, file + ": " + k, std::string(k) == "interfaceCompression");
+        }
+    // constant/momentumTransfer and constant/heatTransfer: one dictionary of
+    // interfaces per model, with a named or inline blending.
+    static const char* models[] = {"drag", "virtualMass", "lift", "wallLubrication", "turbulentDispersion"};
+    const auto modelBlending = [&](const std::string& model, const Dictionary& d, const std::string& src) {
+        const Entry* e = d.findEntry("blending");
+        if (!e) return;
+        e->markUsed();
+        blending += model + "\n{\n" +
+                    (e->isDict() ? foundationBlending(e->dict(), src + "/blending") : namedBlending(d.get<std::string>("blending"))) +
+                    "}\n";
+    };
+    const std::string mt = constantDir + "/momentumTransfer";
+    if (fileExists(mt)) {
+        const Dictionary m = readDictionary(mt, po);
+        for (const Entry* e : m.entries()) {
+            const bool known = std::find_if(std::begin(models), std::end(models), [&](const char* k) {
+                                   return e->keyword() == k;
+                               }) != std::end(models);
+            if (!known || !e->isDict())
+                refuse("foundationDialect", mt + ": " + e->keyword() + " is not supported yet (drag, virtualMass, lift, wallLubrication, turbulentDispersion)");
+        }
+        for (const char* k : models) {
+            const Dictionary* d = m.findDict(k);
+            text += std::string(k) + "\n" + (d ? table(*d, mt + ": " + k, false) : std::string("(\n);\n"));
+            if (d) modelBlending(k, *d, mt + ": " + k);
+        }
+    } else {
+        for (const char* k : models) text += std::string(k) + " ();\n";
+    }
+    const std::string ht = constantDir + "/heatTransfer";
+    if (fileExists(ht)) {
+        const Dictionary h = readDictionary(ht, po);
+        text += "heatTransfer\n" + table(h, ht, false);
+        modelBlending("heatTransfer", h, ht);
+    } else {
+        text += "heatTransfer ();\n";
+    }
+    if (!aspect.empty()) {
+        text += "aspectRatio\n(\n";
+        for (const auto& [p, t] : aspect) text += p + "\n{\n" + t + "}\n";
+        text += ");\n";
+    }
+    text += "phaseTransfer ();\n";
+    text += blending + "}\n";
+    return parseDictionary(text, file, po);
+}
+
+}  // namespace vela::io

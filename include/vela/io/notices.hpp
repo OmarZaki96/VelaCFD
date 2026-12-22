@@ -127,7 +127,7 @@ private:
         Dictionary dict;
         std::vector<UnreadRule> rules;
     };
-    void scan(const Dictionary& d, const std::string& prefix, const Watched& w);
+    void scan(const Dictionary& d, const std::string& prefix, const Watched& w, UnreadLevel floor);
     std::string relative(const std::string& file) const;
 
     std::vector<Notice> notices_;
@@ -147,7 +147,11 @@ Notices& notices();
 // notices for harmless ones (function objects, libs, ...).
 // movingMesh: the solver moves meshes (a dynamicMotionSolverFvMesh is then
 // checked by the motion itself, vela/fv/mesh_motion.hpp).
+// True when every library of a `libs` entry holds only models VelaCFD
+// implements itself (or refuses by name), so the entry needs no notice.
+bool knownLibraries(const Entry& libs);
+
 void checkCaseSupport(const std::string& caseDir, const Dictionary& controlDict, bool movingMesh = false,
-                      bool refiningMesh = false);
+                      bool refiningMesh = false, bool interfaceTracking = false);
 
 }  // namespace vela::io

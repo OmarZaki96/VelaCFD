@@ -1,0 +1,1 @@
+- `vela decomposePar` writes finiteVolume patch types in OpenFOAM's written form, skips backup files but decomposes `.orig` fields, breaks geometric ties with OpenFOAM's exact rotation tensor, and writes empty binary patch lists as `nonuniform 0`.

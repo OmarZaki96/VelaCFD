@@ -9,6 +9,7 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
+#include "vela/io/case.hpp"
 
 namespace vela::solvers {
 
@@ -55,8 +56,7 @@ std::vector<T> patchEntry(const io::Dictionary& d, const char* key, std::size_t 
 // Whether OpenFOAM writes a "value" entry for this patch type.
 bool writesValue(const std::string& type) {
     return !(type == "zeroGradient" || type == "fixedInternalValue" || type == "noSlip" || type == "empty" ||
-             type == "symmetryPlane" || type == "symmetry" || type == "slip" || type == "extrapolatedCalculated" ||
-             type == "wedge" || type == "cyclic");
+             type == "symmetryPlane" || type == "symmetry" || type == "slip" || type == "wedge" || type == "cyclic");
 }
 
 bool isConstraint(const std::string& patchType) { return fv::isConstraintPatchType(patchType); }
@@ -94,7 +94,8 @@ fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data
         if (s.inletValue.empty()) s.inletValue = patchEntry<T>(pd.dict, "outletValue", n);
         // Other conditions use these keywords with their own meaning (e.g.
         // surfaceNormalFixedValue's scalar refValue) and read them themselves.
-        if (s.type == "mixed" || s.type == "exprMixed") {
+        if (s.type == "mixed" || s.type == "exprMixed" || s.type == "externalCoupled" ||
+            s.type == "externalCoupledTemperature") {
             s.refValue = patchEntry<T>(pd.dict, "refValue", n);
             s.refGradient = patchEntry<T>(pd.dict, "refGradient", n);
             if (pd.dict.found("valueFraction")) s.valueFraction = patchEntry<scalar>(pd.dict, "valueFraction", n);
@@ -169,24 +170,32 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
         // Gradient set by the solver (fixedFluxPressure) is written back.
         if (pd.type == "fixedFluxPressure" || pd.type == "fixedFluxExtrapolatedPressure" ||
             pd.type == "constantAlphaContactAngle" || pd.type == "timeVaryingAlphaContactAngle" ||
-            pd.type == "dynamicAlphaContactAngle") {
+            pd.type == "dynamicAlphaContactAngle" || pd.type == "freeSurfaceVelocity" ||
+            (pd.type == "contactAngle" && io::foundationDialect())) {
             if (const auto* m = dynamic_cast<const fv::MixedPatchField<T>*>(&pf)) {
                 const auto g = m->refGrad().toHost();
                 std::vector<double> gd;
                 for (const T& v : g) appendDoubles(gd, v);
                 std::string text;
+                constexpr std::size_t nc = static_cast<std::size_t>(FieldTraits<T>::nComponents);
                 bool same = true;
-                for (std::size_t k = 1; k < g.size(); ++k) same = same && gd[k] == gd[0];
+                for (std::size_t k = nc; k < gd.size(); ++k) same = same && gd[k] == gd[k % nc];
                 char buf[64];
-                if (g.empty() || same) {
-                    std::snprintf(buf, sizeof(buf), "uniform %.17g", g.empty() ? 0.0 : gd[0]);
-                    text = buf;
-                } else {
-                    text = "nonuniform List<scalar> " + std::to_string(gd.size()) + "(";
-                    for (std::size_t k = 0; k < gd.size(); ++k) {
-                        std::snprintf(buf, sizeof(buf), k ? " %.17g" : "%.17g", gd[k]);
-                        text += buf;
+                // One value: "x" (scalar) or "(x y z)".
+                auto tuple = [&](std::size_t i) {
+                    std::string t = nc == 1 ? "" : "(";
+                    for (std::size_t c = 0; c < nc; ++c) {
+                        std::snprintf(buf, sizeof(buf), c ? " %.17g" : "%.17g", g.empty() ? 0.0 : gd[i * nc + c]);
+                        t += buf;
                     }
+                    return nc == 1 ? t : t + ")";
+                };
+                if (g.empty() || same) {
+                    text = "uniform " + tuple(0);
+                } else {
+                    text = std::string("nonuniform List<") + (nc == 1 ? "scalar" : "vector") + "> " +
+                           std::to_string(g.size()) + "(";
+                    for (std::size_t k = 0; k < g.size(); ++k) text += (k ? " " : "") + tuple(k);
                     text += ")";
                 }
                 pd.dict.setText("gradient", text);
@@ -214,7 +223,10 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::DimensionSet& 
         io::PatchFieldData pd;
         pd.name = patches[i].name;
         const std::string ft = field.patchField(static_cast<label>(i)).type();
-        pd.type = isConstraint(patches[i].type) ? patches[i].type : (isConstraint(ft) ? ft : patchType);
+        // overset patches take overset conditions for every field (OpenFOAM
+        // refuses another type there, e.g. in reconstructPar).
+        pd.type = isConstraint(patches[i].type) || patches[i].type == "overset" ? patches[i].type
+                                                                                : (isConstraint(ft) ? ft : patchType);
         pd.hasValue = writesValue(pd.type);
         pd.valueUniform = false;
         if (pd.hasValue) {
@@ -287,7 +299,9 @@ io::FieldData surfaceFieldData(const fv::FvContext& ctx, const std::string& name
         const Patch& p = patches[i];
         io::PatchFieldData pd;
         pd.name = p.name;
-        pd.type = isConstraint(p.type) ? p.type : "calculated";
+        // v1912 has no cyclicPeriodicAMI face-field type: its patches take
+        // cyclicAMI (as the volume fields).
+        pd.type = p.type == "cyclicPeriodicAMI" ? "cyclicAMI" : isConstraint(p.type) ? p.type : "calculated";
         pd.hasValue = p.type != "empty";
         pd.valueUniform = false;
         if (pd.hasValue) {
@@ -309,7 +323,157 @@ io::FieldData toFieldData(const fv::FvContext& ctx, const std::string& name, con
     return surfaceFieldData<Vec3>(ctx, name, faceValues.toHost(), dims);
 }
 
+namespace {
+// The old level takes only values: settings its patch entries repeat
+// (wall-function coefficients, ...) are not unread.
+void markAllUsed(const io::Dictionary& d) {
+    for (const io::Entry* e : d.entries()) {
+        e->markUsed();
+        if (e->isDict()) markAllUsed(e->dict());
+    }
+}
+}  // namespace
+
+template <class T>
+fv::VolField<T> makeOldTimeField(const fv::FvContext& ctx, const io::FieldData& data0) {
+    fv::VolField<T> f0 = makeVolField<T>(ctx, data0);
+    markAllUsed(data0.boundaryField);
+    for (const io::PatchFieldData& pd : data0.patches) markAllUsed(pd.dict);
+    // OpenFOAM's old level keeps the written patch values as they are
+    // (a condition's construction may compute others, e.g. from the flux).
+    std::vector<T> b = f0.boundaryToHost();
+    const auto& patches = ctx.patches();
+    const label nInt = ctx.nInternalFaces();
+    for (std::size_t i = 0; i < patches.size() && i < data0.patches.size(); ++i) {
+        const io::PatchFieldData& pd = data0.patches[i];
+        if (!pd.hasValue || patches[i].type == "processor" || patches[i].type == "processorCyclic") continue;
+        const std::vector<T> v = toValues<T>(data0.patchValues(i, static_cast<std::size_t>(patches[i].size)));
+        for (std::size_t f = 0; f < v.size() && f < static_cast<std::size_t>(patches[i].size); ++f)
+            b[static_cast<std::size_t>(patches[i].start - nInt) + f] = v[f];
+    }
+    f0.boundary().assign(b);
+    f0.updateGhosts();
+    return f0;
+}
+
+template <class T>
+void seedOldTime(fv::VolField<T>& field, const io::FieldData& data0) {
+    const fv::VolField<T> f0 = makeOldTimeField<T>(field.context(), data0);
+    field.setRestartOldTime(f0.internal(), f0.boundary());
+    field.context().registry().setRestartOldBoundary(field.name(),
+                                                     std::make_shared<const Array<T>>(f0.boundary().clone()));
+}
+
+template <class T>
+io::FieldData toOldTimeFieldData(const fv::VolField<T>& field, const io::FieldData& written) {
+    const fv::FvContext& ctx = field.context();
+    io::FieldData out = written;
+    out.name = field.name() + "_0";
+    out.internalUniform = false;
+    out.internal.clear();
+    std::vector<T> x = field.oldTime().toHost();
+    x.resize(static_cast<std::size_t>(ctx.nCells()));
+    for (const T& v : x) appendDoubles(out.internal, v);
+    std::vector<T> b = field.oldTimeBoundary().toHost();
+    const auto& patches = ctx.patches();
+    bool processor = false;
+    for (const Patch& p : patches) processor = processor || p.type == "processor" || p.type == "processorCyclic";
+    if (processor) {
+        // Processor faces carry the neighbour's old value (writtenBoundary).
+        x.resize(static_cast<std::size_t>(ctx.nCellsWithGhosts()));
+        Array<T> a;
+        a.assign(x);
+        ctx.fillGhosts(a.data());
+        x = a.toHost();
+        const auto& ghostStart = ctx.mesh().couplings().patchGhostStart;
+        const label nInt0 = ctx.nInternalFaces();
+        for (std::size_t i = 0; i < patches.size(); ++i) {
+            if (patches[i].type != "processor" && patches[i].type != "processorCyclic") continue;
+            const std::size_t g0 = static_cast<std::size_t>(ctx.nCells() + ghostStart[i]);
+            for (label f = 0; f < patches[i].size; ++f)
+                b[static_cast<std::size_t>(patches[i].start - nInt0 + f)] = x[g0 + static_cast<std::size_t>(f)];
+        }
+    }
+    const label nInt = ctx.nInternalFaces();
+    for (std::size_t i = 0; i < patches.size() && i < out.patches.size(); ++i) {
+        io::PatchFieldData& pd = out.patches[i];
+        if (!pd.hasValue) continue;
+        pd.valueUniform = false;
+        pd.value.clear();
+        for (label f = 0; f < patches[i].size; ++f) appendDoubles(pd.value, b[patches[i].start - nInt + f]);
+    }
+    return out;
+}
+
+template <class T>
+io::FieldData cellFieldData(const fv::FvContext& ctx, const std::string& name, const io::DimensionSet& dims,
+                            const std::vector<T>& cells, const std::vector<T>& boundary) {
+    io::FieldData out;
+    out.name = name;
+    out.className = FieldTraits<T>::nComponents == 1 ? "volScalarField" : "volVectorField";
+    out.nComponents = FieldTraits<T>::nComponents;
+    out.dimensions = dims;
+    out.internalUniform = false;
+    for (label c = 0; c < ctx.nCells(); ++c) appendDoubles(out.internal, cells[static_cast<std::size_t>(c)]);
+    const auto& patches = ctx.patches();
+    const label nInt = ctx.nInternalFaces();
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        io::PatchFieldData pd;
+        pd.name = patches[i].name;
+        pd.type = isConstraint(patches[i].type) ? patches[i].type : "calculated";
+        pd.hasValue = writesValue(pd.type);
+        pd.valueUniform = false;
+        if (pd.hasValue) {
+            for (label f = 0; f < patches[i].size; ++f) {
+                const auto k = static_cast<std::size_t>(patches[i].start - nInt + f);
+                appendDoubles(pd.value, k < boundary.size() ? boundary[k] : T{});
+            }
+        }
+        out.patches.push_back(std::move(pd));
+    }
+    return out;
+}
+
+template <class T>
+void readCellFieldValues(const fv::FvContext& ctx, const io::FieldData& data, std::vector<T>& cells,
+                         std::vector<T>& boundary) {
+    constexpr int nc = FieldTraits<T>::nComponents;
+    if (data.nComponents != nc) throw std::runtime_error("field " + data.name + ": wrong number of components");
+    const auto at = [](const std::vector<double>& d, std::size_t k) {
+        T v{};
+        scalar* x = reinterpret_cast<scalar*>(&v);
+        for (int j = 0; j < nc; ++j) x[j] = static_cast<scalar>(d[nc * k + static_cast<std::size_t>(j)]);
+        return v;
+    };
+    const auto in = data.internalValues(static_cast<std::size_t>(ctx.nCells()));
+    cells.assign(static_cast<std::size_t>(ctx.nCells()), T{});
+    for (std::size_t c = 0; c < cells.size(); ++c) cells[c] = at(in, c);
+    const label nInt = ctx.nInternalFaces();
+    boundary.assign(static_cast<std::size_t>(ctx.nBoundaryFaces()), T{});
+    const auto& patches = ctx.patches();
+    for (std::size_t i = 0; i < patches.size() && i < data.patches.size(); ++i) {
+        if (patches[i].type == "empty") continue;
+        const auto pv = data.patchValues(i, static_cast<std::size_t>(patches[i].size));
+        for (std::size_t k = 0; k < pv.size() / nc; ++k)
+            boundary[static_cast<std::size_t>(patches[i].start - nInt) + k] = at(pv, k);
+    }
+}
+
+template io::FieldData cellFieldData<scalar>(const fv::FvContext&, const std::string&, const io::DimensionSet&,
+                                             const std::vector<scalar>&, const std::vector<scalar>&);
+template io::FieldData cellFieldData<Vec3>(const fv::FvContext&, const std::string&, const io::DimensionSet&,
+                                           const std::vector<Vec3>&, const std::vector<Vec3>&);
+template void readCellFieldValues<scalar>(const fv::FvContext&, const io::FieldData&, std::vector<scalar>&,
+                                          std::vector<scalar>&);
+template void readCellFieldValues<Vec3>(const fv::FvContext&, const io::FieldData&, std::vector<Vec3>&,
+                                        std::vector<Vec3>&);
 template fv::VolField<scalar> makeVolField<scalar>(const fv::FvContext&, const io::FieldData&);
+template fv::VolField<scalar> makeOldTimeField<scalar>(const fv::FvContext&, const io::FieldData&);
+template fv::VolField<Vec3> makeOldTimeField<Vec3>(const fv::FvContext&, const io::FieldData&);
+template void seedOldTime<scalar>(fv::VolField<scalar>&, const io::FieldData&);
+template void seedOldTime<Vec3>(fv::VolField<Vec3>&, const io::FieldData&);
+template io::FieldData toOldTimeFieldData<scalar>(const fv::VolField<scalar>&, const io::FieldData&);
+template io::FieldData toOldTimeFieldData<Vec3>(const fv::VolField<Vec3>&, const io::FieldData&);
 template fv::VolField<Vec3> makeVolField<Vec3>(const fv::FvContext&, const io::FieldData&);
 template io::FieldData toFieldData<scalar>(const fv::VolField<scalar>&, const io::FieldData&);
 template io::FieldData toFieldData<Vec3>(const fv::VolField<Vec3>&, const io::FieldData&);

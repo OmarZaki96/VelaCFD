@@ -127,22 +127,65 @@ for spec in ${MORE_CASES:-}; do
       rm -f "$c/0/alpha.water"; cp "$c/0/alpha.water.orig" "$c/0/alpha.water"
       (cd "$c" && LD_PRELOAD="$SHIM" setFields > log.setFields 2>&1) || { tail "$c/log.setFields"; exit 1; }
       echo "damBreak_r$f inter" >> "$OUT/cases.txt.tmp" ;;
+    cht)  # cht:N  chtMultiRegionFoam multiRegionHeater (two fluids, three solids), blockMesh
+          # counts x N in every direction (N=7: ~1M cells), fixed deltaT 1e-3, 40 steps, vela CLI.
+      name=multiRegionHeater_r$f; c="$OUT/$name"
+      cp -r "$TUT/heatTransfer/chtMultiRegionFoam/multiRegionHeater" "$c"; chmod -R u+w "$c"
+      rm -rf "$c"/log.* "$c/0"
+      hexRefine "$c" "$f" 3
+      (cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 && cp -r 0.orig 0 &&
+        splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1 &&
+        for r in heater leftSolid rightSolid; do rm -f 0/$r/{nut,alphat,epsilon,k,U,p_rgh}; done &&
+        for r in bottomWater topAir heater leftSolid rightSolid; do
+          changeDictionary -region $r > log.changeDictionary.$r 2>&1 || exit 1
+        done) || { tail -5 "$c"/log.*; exit 1; }
+      echo "$name: $(grep -m1 -oE 'nCells: [0-9]+' "$c/log.blockMesh")"
+      st=$(foamDictionary -entry startTime -value "$c/system/controlDict")
+      fd -entry deltaT -set 0.001 "$c/system/controlDict"
+      fd -entry adjustTimeStep -set no "$c/system/controlDict"
+      common "$c" "$(awk -v s="$st" 'BEGIN{printf "%.10g", s+40*0.001}')"
+      echo "$name cli 42" >> "$OUT/cases.txt.tmp" ;;
     tut)  # tut:<name>=<tutorial path>@<steps>: any v1912 tutorial run by the `vela` CLI (VelaCFD only),
           # fixed deltaT (the tutorial's initial one), <steps> steps from the start time, clean exit.
           # Options after the steps, comma-separated: dt=<deltaT> sets deltaT; of=<app> also times
-          # OpenFOAM v1912 <app> on one core of the build runner (log tail in this job's log).
+          # OpenFOAM v1912 <app> on one core of the build runner (log tail in this job's log);
+          # mech=dlr36|h2 swaps a reactingFoam GRI case's mechanism for DLR_A_LTS's 36-species
+          # reduced GRI or chemFoam h2's 10-species hydrogen one (CHEMKIN; the CH4 field becomes H2).
+          # ref=<N> refines every 2-D block N x N in-plane and divides deltaT by N; keep writes the
+          # final fields (ascii, 17 digits), which run.sh copies to results/fields/ with the
+          # case's input, so a CPU run can be compared with the GPU one.
       name=${f%%=*}; rest=${f#*=}; rel=${rest%@*}; n=${rest##*@}; [ "$n" != "$rest" ] || n=30
-      setdt=""; ofapp=""; IFS=, read -ra topts <<< "$n"; n=${topts[0]}
-      for o in "${topts[@]:1}"; do case $o in dt=*) setdt=${o#dt=} ;; of=*) ofapp=${o#of=} ;; esac; done
+      setdt=""; ofapp=""; mech=""; tref=1; keep=""; IFS=, read -ra topts <<< "$n"; n=${topts[0]}
+      for o in "${topts[@]:1}"; do
+        case $o in dt=*) setdt=${o#dt=} ;; of=*) ofapp=${o#of=} ;; mech=*) mech=${o#mech=} ;; ref=*) tref=${o#ref=} ;; keep) keep=1 ;; esac
+      done
       c="$OUT/$name"
       [ -d "$TUT/$rel" ] || { echo "WARNING: no tutorial $rel; $name skipped"; continue; }
       cp -r "$TUT/$rel" "$c"; chmod -R u+w "$c"
       sed -i '/#sinclude/d;/#include.*FOAM_CASE/d' "$c/system/controlDict"
       [ -d "$c/0" ] || { [ -d "$c/0.orig" ] && cp -r "$c/0.orig" "$c/0"; }
       for o in "$c"/0/*.orig; do [ -e "$o" ] && [ ! -e "${o%.orig}" ] && cp "$o" "${o%.orig}"; done
+      case $mech in
+        "") ;;
+        dlr36) cp "$TUT/combustion/reactingFoam/RAS/DLR_A_LTS/constant/"{reactionsGRI,thermo.compressibleGasGRI} "$c/constant/" ;;
+        h2)
+          cp -r "$TUT/combustion/chemFoam/h2/chemkin" "$c/"
+          # (perl: the image has no python3)
+          perl -0777 -pi -e 's/chemistryReader\s+\w+;/chemistryReader chemkinReader;\nCHEMKINFile "<case>\/chemkin\/chem.inp";\nCHEMKINThermoFile "<case>\/chemkin\/therm.dat";\nCHEMKINTransportFile "<case>\/chemkin\/transportProperties";/; s/\n\s*foamChemistry\w*\s+[^;]*;//g' "$c/constant/thermophysicalProperties"
+          mv "$c/0/CH4" "$c/0/H2"; sed -i 's/object *CH4;/object H2;/' "$c/0/H2" ;;
+        *) echo "unknown mech=$mech"; exit 1 ;;
+      esac
       st=$(foamDictionary -entry startTime -value "$c/system/controlDict")
       [ -z "$setdt" ] || fd -entry deltaT -set "$setdt" "$c/system/controlDict"
       dt=$(foamDictionary -entry deltaT -value "$c/system/controlDict")
+      if [ "$tref" != 1 ]; then  # a field written for the coarse mesh is reset from its .orig
+        for o in "$c"/0/*.orig; do [ -e "$o" ] && cp -f "$o" "${o%.orig}"; done
+        # (setFields sets those fields again; without a .orig, start from uniform 0)
+        perl -0pi -e 's/internalField\s+nonuniform\s+List<scalar>\s*\d+\s*\(.*?\)\s*;/internalField   uniform 0;/s' "$c"/0/*
+        hexRefine "$c" "$tref" 2
+        dt=$(awk -v d="$dt" -v r="$tref" 'BEGIN{printf "%.10g", d/r}')
+        fd -entry deltaT -set "$dt" "$c/system/controlDict"
+      fi
       fd -entry adjustTimeStep -set no "$c/system/controlDict" 2>/dev/null || true
       common "$c" "$(awk -v s="$st" -v d="$dt" -v n="$n" 'BEGIN{printf "%.10g", s+n*d}')"
       if [ -z "$SHIM" ]; then  # Ubuntu's v1912 aborts in dictionary::digest(); stub it out.
@@ -153,6 +196,12 @@ for spec in ${MORE_CASES:-}; do
       if grep -lq 'lumpedMassWallTemperature' "$c"/0/* 2>/dev/null; then  # not in VelaCFD yet
         echo "NOTE: $name: lumpedMassWallTemperature -> fixedValue"
         perl -pi -e 's/type\s+lumpedMassWallTemperature;/type fixedValue;/' "$c"/0/*
+      fi
+      if [ -n "$keep" ]; then
+        fd -entry writeInterval -set "$n" "$c/system/controlDict"
+        fd -entry writeFormat -set ascii "$c/system/controlDict"
+        fd -entry writePrecision -set 17 "$c/system/controlDict"
+        touch "$c/.keep"
       fi
       mesh "$c"
       for u in topoSet setFields; do

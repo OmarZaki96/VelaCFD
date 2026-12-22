@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 // Jump cyclics (OpenFOAM v1912's jumpCyclic family) on scalar fields:
-// fixedJump, uniformJump, fan and porousBafflePressure. A cyclic patch pair
+// fixedJump, uniformJump, fan and porousBafflePressure, and energyJump (the
+// energy's condition on a fixedJump temperature cyclic, whose jump the
+// thermo sets: he(p, T jump) with the face cells' composition, as v1912's
+// energyJump). A cyclic patch pair
 // whose field jumps across the coupling: seen from the owner patch (the
 // lower patch index) the neighbour value is psi_nbr - jump, seen from the
 // other patch psi_nbr + jump, where jump is the owner patch's.
@@ -27,8 +30,15 @@ namespace vela::fv {
 
 class JumpCyclicPatchField : public CoupledPatchField<scalar> {
 public:
-    enum class Kind { fixedJump, uniformJump, fan, porousBafflePressure };
-    JumpCyclicPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec, Kind kind);
+    // fanPressureJump: OpenFOAM Foundation's fan, the jump a function of the
+    // total volumetric flow rate (fanCurve) or, as `fan`, of the face
+    // velocity (jumpTable); negative jumps clip to zero.
+    enum class Kind { fixedJump, uniformJump, fan, porousBafflePressure, energyJump, fanPressureJump };
+    // ami: fixedJumpAMI / uniformJumpAMI on a cyclicAMI pair (fixedJump or
+    // uniformJump kinds): the neighbour side's jump is the owner's jump
+    // interpolated with the AMI weights.
+    JumpCyclicPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec, Kind kind,
+                         bool ami = false);
 
     Kind kind() const { return kind_; }
     // OpenFOAM cyclicPolyPatch::owner(): the patch of the pair with the
@@ -48,15 +58,29 @@ public:
 
     // The owner's jump per face (device, size()).
     const Array<scalar>& jump() const { return jump_; }
+    // energyJump: the jump the thermo computes (owner only).
+    Array<scalar>& energyJump() { return jump_; }
+    // energyJump(AMI): after the thermo wrote energyJump(), recomputes the
+    // neighbour side's interpolated jump (AMI pairs; nothing on cyclics).
+    void refreshNeighbourJump() { updateNeighbourJump(); }
+    bool ami() const { return ami_; }
 
 private:
     // Per-face host values of the flux, divided by the face area (and the
     // density for a mass flux).
     std::vector<double> faceVelocity(const PatchUpdateArgs& args, bool& massFlux) const;
     void setJump(const std::vector<double>& j);
+    // The neighbour side's jump (AMI: interpolated from the owner's).
+    void updateNeighbourJump();
 
     Kind kind_;
+    bool ami_ = false;
     bool owner_ = false;
+    label nbrSize_ = 0;
+    // AMI: per neighbour face, CSR over the owner faces it interpolates.
+    std::vector<label> nbrOffsets_, nbrFaces_;
+    std::vector<scalar> nbrWeights_;
+    Array<scalar> jumpNbr_;
     label nbrPatch_ = -1;
     label nbrCstart_ = 0;
     Array<scalar> jump_;
@@ -65,6 +89,7 @@ private:
     double length_ = 0;
     std::string phiName_ = "phi", rhoName_ = "rho";
     bool uniformJump_ = false, nonDimensional_ = false;
+    bool fanCurve_ = false, reverse_ = false;  // fanPressureJump
     double rpm_ = 0, dm_ = 0;
 };
 

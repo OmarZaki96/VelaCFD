@@ -12,7 +12,8 @@
 #   - the same input gives the same mesh (two runs, identical files).
 # Cases: an icosphere in a box with a refinement box, staircase (cutCells
 # off) and cut cells, 2 and 3 levels, both with 3 prism layers too (at
-# least 80% of the wall faces must get them); a must-fail control keeps the
+# least 80% of the staircase's wall faces and 95% of the cut cells' must get
+# them; 55% with layerMethod cells); a must-fail control keeps the
 # inside of the sphere (locationInMesh in it), whose volume must not pass.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/meshing/poly_hexcore_validation.sh <build-dir> [work-dir]
@@ -85,9 +86,9 @@ check cutCells_level3 "$WORK/cut3" 1e-3 pass 0
 make_case "$WORK/cut4" 4 4 true "(-1.9 -1.9 -1.9)"
 check cutCells_level4 "$WORK/cut4" 1e-3 pass 0
 # Prism layers: checkMesh and volume as above, and most of the wall covered.
-add_layers() {  # dir
+add_layers() {  # dir [extra layerControls]
     printf '%s\n' 'addLayers true;' 'layers { sphere { nSurfaceLayers 3; } }' \
-        'layerControls { expansionRatio 1.2; finalLayerThickness 0.3; }' >>"$1/system/polyHexcoreMeshDict"
+        "layerControls { expansionRatio 1.2; finalLayerThickness 0.3; ${2:-} }" >>"$1/system/polyHexcoreMeshDict"
 }
 coverage() {  # name dir min-percent
     local pct
@@ -105,7 +106,15 @@ coverage staircase_layers_coverage "$WORK/stairL" 80
 make_case "$WORK/cut3L" 3 3 true "(-1.9 -1.9 -1.9)"
 add_layers "$WORK/cut3L"
 check cutCells_layers "$WORK/cut3L" 1e-3 pass 0
-coverage cutCells_layers_coverage "$WORK/cut3L" 80
+# Layers grown from the surface (the default with cut cells) cover the
+# whole sphere.
+coverage cutCells_layers_coverage "$WORK/cut3L" 95
+make_case "$WORK/cut3C" 3 3 true "(-1.9 -1.9 -1.9)"
+add_layers "$WORK/cut3C" "layerMethod cells;"
+check cutCells_cellLayers "$WORK/cut3C" 1e-3 pass 0
+# Layers grown out of the cut cells, with stepped ends (no wedge cells),
+# leave about 61% of the sphere layered.
+coverage cutCells_cellLayers_coverage "$WORK/cut3C" 55
 make_case "$WORK/inside" 3 3 true "(0.01 0.02 0.03)"
 check control_inside "$WORK/inside" 1e-3 fail 0
 

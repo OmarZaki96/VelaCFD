@@ -273,6 +273,521 @@ struct Overlap {
     double area;
 };
 
+// --- OpenFOAM v1912 faceAreaWeightAMI addressing -------------------------
+
+// PrimitivePatch::faceFaces of v1912: for each face, the neighbours found
+// while lower faces were processed (in their order), then the higher ones
+// across its own not yet numbered edges (edge order, pointFaces order of
+// the edge's first point).
+std::vector<std::vector<label>> ofFaceFaces(const PolyMesh& m, const Patch& p) {
+    const label n = p.size;
+    std::unordered_map<label, std::vector<label>> pointFaces;
+    for (label i = 0; i < n; ++i)
+        for (label k = 0; k < m.faceSize(p.start + i); ++k) pointFaces[m.face(p.start + i)[k]].push_back(i);
+    std::vector<std::vector<char>> numbered(static_cast<std::size_t>(n));
+    for (label i = 0; i < n; ++i) numbered[static_cast<std::size_t>(i)].assign(m.faceSize(p.start + i), 0);
+    std::vector<std::vector<label>> ff(static_cast<std::size_t>(n));
+    auto edgeOf = [&](label i, label k) {
+        const label f = p.start + i, s = m.faceSize(f);
+        return std::pair<label, label>{m.face(f)[k], m.face(f)[(k + 1) % s]};
+    };
+    for (label i = 0; i < n; ++i) {
+        const label ne = m.faceSize(p.start + i);
+        for (label k = 0; k < ne; ++k) {
+            if (numbered[static_cast<std::size_t>(i)][static_cast<std::size_t>(k)]) continue;
+            numbered[static_cast<std::size_t>(i)][static_cast<std::size_t>(k)] = 1;
+            const auto e = edgeOf(i, k);
+            for (label nbr : pointFaces[e.first]) {
+                if (nbr <= i) continue;
+                for (label l = 0; l < m.faceSize(p.start + nbr); ++l) {
+                    const auto q = edgeOf(nbr, l);
+                    if ((q.first == e.first && q.second == e.second) || (q.first == e.second && q.second == e.first)) {
+                        ff[static_cast<std::size_t>(i)].push_back(nbr);
+                        ff[static_cast<std::size_t>(nbr)].push_back(i);
+                        numbered[static_cast<std::size_t>(nbr)][static_cast<std::size_t>(l)] = 1;
+                    }
+                }
+            }
+        }
+    }
+    return ff;
+}
+
+// face::centre of v1912 (area-weighted centre of the fan triangles around
+// the vertex average).
+Vec3 ofFaceCentre(const std::vector<Vec3>& p) {
+    const std::size_t n = p.size();
+    Vec3 c{0, 0, 0};
+    for (const Vec3& x : p) c += x;
+    c /= scalar(n);
+    if (n == 3) return c;
+    Vec3 sumAc{0, 0, 0};
+    scalar sumA = 0;
+    for (std::size_t k = 0; k < n; ++k) {
+        const Vec3& a = p[k];
+        const Vec3& b = p[(k + 1) % n];
+        const Vec3 ttc = a + b + c;
+        const scalar ta = mag(cross(b - a, c - a));
+        sumAc += ta * ttc;
+        sumA += ta;
+    }
+    return sumA > scalar(1e-300) ? sumAc / (scalar(3) * sumA) : c;
+}
+
+// Double-precision points for the nearest-face search.
+struct D3 {
+    double x, y, z;
+};
+D3 operator-(const D3& a, const D3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+D3 operator+(const D3& a, const D3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+D3 operator*(double s, const D3& a) { return {s * a.x, s * a.y, s * a.z}; }
+double dot(const D3& a, const D3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+// Squared distance from x to triangle (a, b, c).
+double triDistSqr(const Vec3& x, const Vec3& a, const Vec3& b, const Vec3& c) {
+    const D3 p{x.x, x.y, x.z}, A{a.x, a.y, a.z}, B{b.x, b.y, b.z}, C{c.x, c.y, c.z};
+    const D3 ab = B - A, ac = C - A, ap = p - A;
+    const double d1 = dot(ab, ap), d2 = dot(ac, ap);
+    auto d2of = [&](const D3& q) { return dot(p - q, p - q); };
+    if (d1 <= 0 && d2 <= 0) return d2of(A);
+    const D3 bp = p - B;
+    const double d3 = dot(ab, bp), d4 = dot(ac, bp);
+    if (d3 >= 0 && d4 <= d3) return d2of(B);
+    const double vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) return d2of(A + (d1 / (d1 - d3)) * ab);
+    const D3 cp = p - C;
+    const double d5 = dot(ab, cp), d6 = dot(ac, cp);
+    if (d6 >= 0 && d5 <= d6) return d2of(C);
+    const double vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) return d2of(A + (d2 / (d2 - d6)) * ac);
+    const double va = d3 * d6 - d5 * d4;
+    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) return d2of(B + ((d4 - d3) / ((d4 - d3) + (d5 - d6))) * (C - B));
+    const double den = 1.0 / (va + vb + vc);
+    return d2of(A + (vb * den) * ab + (vc * den) * ac);
+}
+
+// faceAreaIntersect of v1912 (triangulation mode tmMesh) in double
+// precision: faces split into triangles by face::triangles, the source
+// triangles cut by the planes through the target triangle edges along n.
+using P3 = std::array<double, 3>;
+P3 p3(const Vec3& v) { return {double(v.x), double(v.y), double(v.z)}; }
+P3 sub3(const P3& a, const P3& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
+P3 add3(const P3& a, const P3& b) { return {a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
+P3 mul3(double s, const P3& a) { return {s * a[0], s * a[1], s * a[2]}; }
+P3 cross3(const P3& a, const P3& b) {
+    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+}
+double dot3(const P3& a, const P3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+double mag3(const P3& a) { return std::sqrt(dot3(a, a)); }
+
+// face::areaNormal
+P3 ofAreaNormal(const std::vector<P3>& p) {
+    const std::size_t n = p.size();
+    if (n == 3) return mul3(0.5, cross3(sub3(p[1], p[0]), sub3(p[2], p[0])));
+    P3 c{0, 0, 0};
+    for (const P3& x : p) c = add3(c, x);
+    c = mul3(1.0 / double(n), c);
+    P3 a{0, 0, 0};
+    for (std::size_t k = 0; k < n; ++k) a = add3(a, mul3(0.5, cross3(sub3(p[(k + 1) % n], p[k]), sub3(c, p[k]))));
+    return a;
+}
+
+// face::split(SPLITTRIANGLE): from the most concave corner, quads into two
+// triangles, larger faces split towards the vertex that best bisects that
+// corner, recursively. Appends index triples (into the face's points).
+void ofSplitTriangles(const std::vector<P3>& pts, const std::vector<int>& f, std::vector<std::array<int, 3>>& tris) {
+    const int n = static_cast<int>(f.size());
+    if (n == 3) {
+        tris.push_back({f[0], f[1], f[2]});
+        return;
+    }
+    std::vector<P3> poly;
+    for (int v : f) poly.push_back(pts[static_cast<std::size_t>(v)]);
+    std::vector<P3> edges(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        const P3 v = sub3(poly[static_cast<std::size_t>((i + 1) % n)], poly[static_cast<std::size_t>(i)]);
+        edges[static_cast<std::size_t>(i)] = mul3(1.0 / (mag3(v) + 1e-300), v);
+    }
+    const double pi = 3.14159265358979323846;
+    const P3 an = ofAreaNormal(poly);
+    int start = 0;
+    double maxAngle = -1e300;
+    for (int i = 0; i < n; ++i) {
+        const P3& le = edges[static_cast<std::size_t>((i + n - 1) % n)];
+        const P3& re = edges[static_cast<std::size_t>(i)];
+        const double c = dot3(le, re);
+        const double ea = std::acos(std::max(-1.0, std::min(1.0, c)));
+        const double angle = dot3(cross3(re, le), an) > 0 ? pi + ea : pi - ea;
+        if (angle > maxAngle) maxAngle = angle, start = i;
+    }
+    auto fc = [&](int i) { return (i + 1) % n; };
+    if (n == 4) {
+        const int next = fc(start), split = fc(next);
+        tris.push_back({f[static_cast<std::size_t>(start)], f[static_cast<std::size_t>(next)],
+                        f[static_cast<std::size_t>(split)]});
+        tris.push_back({f[static_cast<std::size_t>(split)], f[static_cast<std::size_t>(fc(split))],
+                        f[static_cast<std::size_t>(start)]});
+        return;
+    }
+    const double bisect = maxAngle / 2;
+    const P3& rightEdge = edges[static_cast<std::size_t>(start)];
+    int index = fc(fc(start)), minIndex = index;
+    double minDiff = pi;
+    for (int i = 0; i < n - 3; ++i) {
+        P3 se = sub3(poly[static_cast<std::size_t>(index)], poly[static_cast<std::size_t>(start)]);
+        se = mul3(1.0 / (mag3(se) + 1e-300), se);
+        const double sa = std::acos(std::max(-1.0, std::min(1.0, dot3(se, rightEdge))));
+        const double diff = std::fabs(sa - bisect);
+        if (diff < minDiff) minDiff = diff, minIndex = index;
+        index = fc(index);
+    }
+    const int diff = minIndex > start ? minIndex - start : minIndex + n - start;
+    std::vector<int> f1, f2;
+    index = start;
+    for (int i = 0; i < diff + 1; ++i) f1.push_back(f[static_cast<std::size_t>(index)]), index = fc(index);
+    index = minIndex;
+    for (int i = 0; i < n - diff + 1; ++i) f2.push_back(f[static_cast<std::size_t>(index)]), index = fc(index);
+    ofSplitTriangles(pts, f1, tris);
+    ofSplitTriangles(pts, f2, tris);
+}
+
+using Tri3 = std::array<P3, 3>;
+
+double triArea3(const Tri3& t) { return mag3(mul3(0.5, cross3(sub3(t[1], t[0]), sub3(t[2], t[0])))); }
+
+// faceAreaIntersect::triSliceWithPlane: the part of tri on the positive
+// side of the plane (base b, unit normal m) appended to out.
+void triSlice(const Tri3& tri, const P3& b, const P3& m, std::vector<Tri3>& out, double len) {
+    constexpr double tol = 1e-6;
+    std::array<double, 3> d{};
+    int nCop = 0, nPos = 0, posI = -1, negI = -1, copI = -1;
+    for (int i = 0; i < 3; ++i) {
+        d[static_cast<std::size_t>(i)] = dot3(sub3(tri[static_cast<std::size_t>(i)], b), m);
+        if (std::fabs(d[static_cast<std::size_t>(i)]) < tol * len) {
+            ++nCop;
+            copI = i;
+            d[static_cast<std::size_t>(i)] = 0;
+        } else if (d[static_cast<std::size_t>(i)] > 0) {
+            ++nPos;
+            posI = i;
+        } else {
+            negI = i;
+        }
+    }
+    auto cut = [&](int ni, int pi) {
+        const double dp = d[static_cast<std::size_t>(pi)], dn = d[static_cast<std::size_t>(ni)];
+        return mul3(1.0 / (-dn + dp),
+                    sub3(mul3(dp, tri[static_cast<std::size_t>(ni)]), mul3(dn, tri[static_cast<std::size_t>(pi)])));
+    };
+    auto at = [&](int i) { return tri[static_cast<std::size_t>(i)]; };
+    if (nPos == 3 || (nPos == 2 && nCop == 1) || (nPos == 1 && nCop == 2)) {
+        out.push_back(tri);
+    } else if (nPos == 2 && nCop == 0) {
+        const int i0 = negI, i1 = (i0 + 1) % 3, i2 = (i1 + 1) % 3;
+        const P3 p01 = cut(i0, i1), p02 = cut(i0, i2);
+        out.push_back({at(i1), at(i2), p02});
+        out.push_back({at(i1), p02, p01});
+    } else if (nPos == 1) {
+        const int i0 = posI;
+        if (nCop == 0) {
+            const int i1 = (i0 + 1) % 3, i2 = (i1 + 1) % 3;
+            out.push_back({at(i0), cut(i1, i0), cut(i2, i0)});
+        } else {
+            const int i1 = negI, i2 = copI;
+            const P3 p01 = cut(i1, i0);
+            if ((i0 + 1) % 3 == i1)
+                out.push_back({at(i0), p01, at(i2)});
+            else
+                out.push_back({at(i0), at(i2), p01});
+        }
+    }
+}
+
+// faceAreaIntersect::triangleIntersect
+double triangleIntersect(const Tri3& src, const P3& t0, const P3& t1, const P3& t2, const P3& n) {
+    const double srcArea = triArea3(src);
+    if (srcArea < 1e-150) return 0;
+    const double len = std::sqrt(srcArea);
+    std::vector<Tri3> w1{src}, w2;
+    const std::array<std::pair<P3, P3>, 3> e{{{t0, t1}, {t1, t2}, {t2, t0}}};
+    for (int k = 0; k < 3; ++k) {
+        const P3& a = e[static_cast<std::size_t>(k)].first;
+        const P3& bb = e[static_cast<std::size_t>(k)].second;
+        const double s = mag3(sub3(bb, a));
+        if (s < 1e-150) return 0;
+        const P3 nk = cross3(sub3(a, bb), mul3(-s, n));
+        const double m2 = dot3(nk, nk);
+        if (m2 < 1e-150) return 0;
+        const P3 unit = mul3(1.0 / std::sqrt(m2), nk);
+        w2.clear();
+        for (const Tri3& t : w1) triSlice(t, a, unit, w2, len);
+        if (w2.empty()) return 0;
+        std::swap(w1, w2);
+    }
+    double area = 0;
+    for (const Tri3& t : w1) area += triArea3(t);
+    return area;
+}
+
+// faceAreaWeightAMI of v1912 for a cyclicAMI pair (source = the owner, the
+// lower patch index): an advancing front over the source faces, each
+// walking the target faces from a seed (the octree-nearest target face, or
+// a face its source neighbour visited) through edge neighbours within 89
+// degrees, expanding only overlapping faces; then source faces covered
+// less than half are walked again from their nearest target face (their
+// first overlaps kept on the source side, dropped on the target side, as
+// v1912). Returns the overlaps from p's side.
+std::vector<Overlap> amiOverlapsV1912(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, const Patch& nb,
+                                      const std::vector<std::vector<Vec3>>& nbPoly) {
+    const bool pIsSource = &p < &nb;
+    const Patch& sp = pIsSource ? p : nb;
+    const Patch& tp = pIsSource ? nb : p;
+    const label nS = sp.size, nT = tp.size;
+    std::vector<std::vector<Vec3>> pPoly(static_cast<std::size_t>(p.size));
+    for (label i = 0; i < p.size; ++i) pPoly[static_cast<std::size_t>(i)] = facePoints(mesh, p.start + i);
+    auto poly = [&](bool source, label k) -> const std::vector<Vec3>& {
+        return source == pIsSource ? pPoly[static_cast<std::size_t>(k)] : nbPoly[static_cast<std::size_t>(k)];
+    };
+    // Per face (both sides in this frame): the points, the face::triangles
+    // split, the triangle area sum (v1912's magSf of the AMI) and the unit
+    // normal (PrimitivePatch::faceNormals).
+    struct OfFace {
+        std::vector<P3> pts;
+        std::vector<std::array<int, 3>> tris;
+        double magSf = 0;
+        P3 normal{0, 0, 0};
+    };
+    auto ofFaces = [&](bool source, label n) {
+        std::vector<OfFace> r(static_cast<std::size_t>(n));
+        for (label k = 0; k < n; ++k) {
+            OfFace& o = r[static_cast<std::size_t>(k)];
+            for (const Vec3& x : poly(source, k)) o.pts.push_back(p3(x));
+            std::vector<int> idx(o.pts.size());
+            for (std::size_t q = 0; q < idx.size(); ++q) idx[q] = static_cast<int>(q);
+            ofSplitTriangles(o.pts, idx, o.tris);
+            for (const auto& t : o.tris)
+                o.magSf += triArea3({o.pts[static_cast<std::size_t>(t[0])], o.pts[static_cast<std::size_t>(t[1])],
+                                     o.pts[static_cast<std::size_t>(t[2])]});
+            const P3 an = ofAreaNormal(o.pts);
+            const double m = mag3(an);
+            o.normal = m > 0 ? mul3(1.0 / m, an) : an;
+        }
+        return r;
+    };
+    const std::vector<OfFace> sF = ofFaces(true, nS), tF = ofFaces(false, nT);
+    std::vector<Vec3> tNormal(static_cast<std::size_t>(nT));
+    for (label k = 0; k < nT; ++k) {
+        const P3& v = tF[static_cast<std::size_t>(k)].normal;
+        tNormal[static_cast<std::size_t>(k)] = Vec3{scalar(v[0]), scalar(v[1]), scalar(v[2])};
+    }
+    std::vector<double> sMagSf(static_cast<std::size_t>(nS)), tMagSf(static_cast<std::size_t>(nT));
+    for (label k = 0; k < nS; ++k) sMagSf[static_cast<std::size_t>(k)] = sF[static_cast<std::size_t>(k)].magSf;
+    for (label k = 0; k < nT; ++k) tMagSf[static_cast<std::size_t>(k)] = tF[static_cast<std::size_t>(k)].magSf;
+    const std::vector<std::vector<label>> sFF = ofFaceFaces(mesh, sp), tFF = ofFaceFaces(mesh, tp);
+    // Target face centres (face::centre: the nearest-point fan) and bounding
+    // boxes for the nearest-face search.
+    std::vector<Vec3> tCentre(static_cast<std::size_t>(nT));
+    std::vector<Box> tBox(static_cast<std::size_t>(nT));
+    for (label k = 0; k < nT; ++k) {
+        tCentre[static_cast<std::size_t>(k)] = ofFaceCentre(poly(false, k));
+        tBox[static_cast<std::size_t>(k)] = bounds(poly(false, k));
+    }
+    // The pair overlap areas (faceAreaIntersect::calc), cached.
+    std::unordered_map<unsigned long long, double> cache;
+    auto interArea = [&](label s, label t) {
+        const unsigned long long key =
+            (static_cast<unsigned long long>(s) << 32) | static_cast<unsigned long long>(static_cast<std::uint32_t>(t));
+        const auto it = cache.find(key);
+        if (it != cache.end()) return it->second;
+        double a = 0;
+        if (sMagSf[static_cast<std::size_t>(s)] >= 1e-150 && tMagSf[static_cast<std::size_t>(t)] >= 1e-150) {
+            // faceAreaWeightAMI::interArea: the source triangles cut by the
+            // target triangles' edge planes along n = n_tgt - n_src.
+            const OfFace& fs = sF[static_cast<std::size_t>(s)];
+            const OfFace& ft = tF[static_cast<std::size_t>(t)];
+            const P3 n = sub3(ft.normal, fs.normal);
+            const double magN = mag3(n);
+            if (magN > 1e-150) {
+                const P3 un = mul3(1.0 / magN, n);
+                for (const auto& ta : fs.tris) {
+                    const Tri3 tp{fs.pts[static_cast<std::size_t>(ta[0])], fs.pts[static_cast<std::size_t>(ta[1])],
+                                  fs.pts[static_cast<std::size_t>(ta[2])]};
+                    for (const auto& tb : ft.tris)
+                        a += triangleIntersect(tp, ft.pts[static_cast<std::size_t>(tb[2])],
+                                               ft.pts[static_cast<std::size_t>(tb[1])],
+                                               ft.pts[static_cast<std::size_t>(tb[0])], un);
+                }
+            }
+        }
+        cache.emplace(key, a);
+        return a;
+    };
+    constexpr double tolerance = 1e-6;  // faceAreaIntersect::tolerance
+    // AMIMethod::findTargetFace: the target face nearest the source face
+    // centre within a squared distance of 10 |Sf| (-1: none).
+    auto findTargetFace = [&](label s) {
+        const Vec3 x = ofFaceCentre(poly(true, s));
+        double best = 10.0 * sMagSf[static_cast<std::size_t>(s)];
+        const double r = std::sqrt(best);
+        label hit = -1;
+        for (label t = 0; t < nT; ++t) {
+            const Box& b = tBox[static_cast<std::size_t>(t)];
+            if (x.x < b.lo.x - r || x.x > b.hi.x + r || x.y < b.lo.y - r || x.y > b.hi.y + r || x.z < b.lo.z - r ||
+                x.z > b.hi.z + r)
+                continue;
+            const std::vector<Vec3>& q = poly(false, t);
+            double d;
+            if (q.size() == 3) {
+                d = triDistSqr(x, q[0], q[1], q[2]);
+            } else {
+                d = std::numeric_limits<double>::max();
+                for (std::size_t k = 0; k < q.size(); ++k)
+                    d = std::min(d, triDistSqr(x, q[k], q[(k + 1) % q.size()], tCentre[static_cast<std::size_t>(t)]));
+            }
+            if (d < best) best = d, hit = t;
+        }
+        return hit;
+    };
+    const double thetaCos = std::cos(89.0 * 3.14159265358979323846 / 180.0);
+    std::vector<std::vector<label>> srcAddr(static_cast<std::size_t>(nS)), tgtAddr(static_cast<std::size_t>(nT));
+    std::vector<std::vector<double>> srcWght(static_cast<std::size_t>(nS)), tgtWght(static_cast<std::size_t>(nT));
+    std::vector<label> nbrFaces, visited;
+    // AMIMethod::appendNbrFaces
+    auto appendNbrFaces = [&](label t) {
+        for (label u : tFF[static_cast<std::size_t>(t)]) {
+            if (std::find(visited.begin(), visited.end(), u) != visited.end()) continue;
+            if (std::find(nbrFaces.begin(), nbrFaces.end(), u) != nbrFaces.end()) continue;
+            if (double(dot(tNormal[static_cast<std::size_t>(t)], tNormal[static_cast<std::size_t>(u)])) > thetaCos)
+                nbrFaces.push_back(u);
+        }
+    };
+    auto processSourceFace = [&](label s, label t0) {
+        if (t0 == -1) return false;
+        nbrFaces.clear();
+        visited.clear();
+        nbrFaces.push_back(t0);
+        appendNbrFaces(t0);
+        bool processed = false;
+        do {
+            const label t = nbrFaces.back();
+            nbrFaces.pop_back();
+            visited.push_back(t);
+            const double a = interArea(s, t);
+            if (a / sMagSf[static_cast<std::size_t>(s)] > tolerance) {
+                srcAddr[static_cast<std::size_t>(s)].push_back(t);
+                srcWght[static_cast<std::size_t>(s)].push_back(a);
+                tgtAddr[static_cast<std::size_t>(t)].push_back(s);
+                tgtWght[static_cast<std::size_t>(t)].push_back(a);
+                appendNbrFaces(t);
+                processed = true;
+            }
+        } while (!nbrFaces.empty());
+        return processed;
+    };
+    // initialise: the first source face with a target face.
+    label srcFacei = -1, tgtFacei = -1;
+    for (label s = 0; s < nS && srcFacei < 0; ++s) {
+        const label t = findTargetFace(s);
+        if (t >= 0) srcFacei = s, tgtFacei = t;
+    }
+    if (srcFacei < 0) return {};
+    // calcAddressing
+    label nRemaining = nS;
+    std::vector<label> seedFaces(static_cast<std::size_t>(nS), -1);
+    seedFaces[static_cast<std::size_t>(srcFacei)] = tgtFacei;
+    std::vector<char> mapFlag(static_cast<std::size_t>(nS), 1);
+    label startSeedi = 0;
+    do {
+        processSourceFace(srcFacei, tgtFacei);
+        mapFlag[static_cast<std::size_t>(srcFacei)] = 0;
+        --nRemaining;
+        if (nRemaining > 0) {
+            // setNextFaces
+            const label cur = srcFacei;
+            tgtFacei = -1;
+            bool valuesSet = false;
+            for (label faceS : sFF[static_cast<std::size_t>(cur)]) {
+                if (!mapFlag[static_cast<std::size_t>(faceS)] || seedFaces[static_cast<std::size_t>(faceS)] != -1)
+                    continue;
+                const double threshold = sMagSf[static_cast<std::size_t>(faceS)] * tolerance;
+                for (label faceT : visited) {
+                    if (interArea(faceS, faceT) > threshold) {
+                        seedFaces[static_cast<std::size_t>(faceS)] = faceT;
+                        if (!valuesSet) {
+                            srcFacei = faceS;
+                            tgtFacei = faceT;
+                            valuesSet = true;
+                        }
+                    }
+                }
+            }
+            if (!valuesSet) {
+                bool found = false, done = false;
+                for (label s = startSeedi; s < nS && !done; ++s) {
+                    if (!mapFlag[static_cast<std::size_t>(s)]) continue;
+                    if (!found) startSeedi = s, found = true;
+                    if (seedFaces[static_cast<std::size_t>(s)] != -1) {
+                        srcFacei = s;
+                        tgtFacei = seedFaces[static_cast<std::size_t>(s)];
+                        done = true;
+                    }
+                }
+                found = false;
+                for (label s = startSeedi; s < nS && !done; ++s) {
+                    if (!mapFlag[static_cast<std::size_t>(s)]) continue;
+                    if (!found) startSeedi = s + 1, found = true;
+                    srcFacei = s;
+                    tgtFacei = findTargetFace(s);
+                    if (tgtFacei >= 0) done = true;
+                }
+                if (!done)
+                    throw std::runtime_error("cyclicAMI " + sp.name + " -> " + tp.name +
+                                             ": unable to set source and target faces (OpenFOAM: the same)");
+            }
+        }
+    } while (nRemaining > 0);
+    // restartUncoveredSourceFace
+    std::vector<label> lowWeight;
+    for (label s = 0; s < nS; ++s) {
+        double sum = 0;
+        for (double w : srcWght[static_cast<std::size_t>(s)]) sum += w;
+        if (sum / sMagSf[static_cast<std::size_t>(s)] < 0.5) lowWeight.push_back(s);
+    }
+    if (!lowWeight.empty()) {
+        std::vector<char> low(static_cast<std::size_t>(nS), 0);
+        for (label s : lowWeight) low[static_cast<std::size_t>(s)] = 1;
+        for (label t = 0; t < nT; ++t) {
+            std::vector<label>& a = tgtAddr[static_cast<std::size_t>(t)];
+            std::vector<double>& w = tgtWght[static_cast<std::size_t>(t)];
+            std::size_t o = 0;
+            for (std::size_t k = 0; k < a.size(); ++k)
+                if (!low[static_cast<std::size_t>(a[k])]) a[o] = a[k], w[o++] = w[k];
+            a.resize(o);
+            w.resize(o);
+        }
+        for (label s : lowWeight) processSourceFace(s, findTargetFace(s));
+    }
+    // The callers take the covered fraction as sum/|Sf|: v1912 divides by
+    // its triangle area sum, so the areas are rescaled (weights unchanged).
+    auto pScale = [&](label i) {
+        const double m = pIsSource ? sMagSf[static_cast<std::size_t>(i)] : tMagSf[static_cast<std::size_t>(i)];
+        return m > 0 ? double(mag(g.faceAreas[p.start + i])) / m : 1.0;
+    };
+    std::vector<Overlap> out;
+    if (pIsSource) {
+        for (label s = 0; s < nS; ++s)
+            for (std::size_t k = 0; k < srcAddr[static_cast<std::size_t>(s)].size(); ++k)
+                out.push_back(
+                    {s, srcAddr[static_cast<std::size_t>(s)][k], srcWght[static_cast<std::size_t>(s)][k] * pScale(s)});
+    } else {
+        for (label t = 0; t < nT; ++t)
+            for (std::size_t k = 0; k < tgtAddr[static_cast<std::size_t>(t)].size(); ++k)
+                out.push_back(
+                    {t, tgtAddr[static_cast<std::size_t>(t)][k], tgtWght[static_cast<std::size_t>(t)][k] * pScale(t)});
+    }
+    return out;
+}
+
 template <class Map>
 std::vector<Overlap> amiOverlaps(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, const Patch& nb,
                                  const Map& toThisSide, const PeriodicImage& image) {
@@ -293,6 +808,10 @@ std::vector<Overlap> amiOverlaps(const PolyMesh& mesh, const MeshGeometry& g, co
                       std::max(all.hi.z, nbBox[j].hi.z)};
         meanSize += std::sqrt(double(mag(g.faceAreas[nb.start + j])));
     }
+    // cyclicAMI: OpenFOAM v1912's own walk (cyclicACMI and the periodic
+    // images keep the overlap search below).
+    if (image.k == 0 && p.type == "cyclicAMI" && nb.type == "cyclicAMI")
+        return amiOverlapsV1912(mesh, g, p, nb, nbPoly);
     meanSize = nPoly > 0 ? meanSize / nPoly : 1;
     const double h = std::max(meanSize, 1e-300);
     const double tol = 1e-6 * h;
@@ -876,6 +1395,11 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std:
     }
     if (!cp.donorPointShift.empty()) cp.donorPointShift.resize(cp.donorCells.size(), Vec3{0, 0, 0});
     return cp;
+}
+
+Tensor cyclicForwardTransform(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, const Patch& nbr,
+                              bool& isIdentity) {
+    return forwardTransform(mesh, g, p, nbr, isIdentity);
 }
 
 }  // namespace vela

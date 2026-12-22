@@ -321,6 +321,13 @@ rm -rf "$c" && cp -r "$WORK/externalCoupledSolids" "$c"
 transient "$c" 1000 50 20
 slave[externalCoupledTransient]="T heater_rightSolid/coupleGroup 450"
 cases+=("externalCoupledTransient chtMultiRegionFoam 1000 $kappaCtl")
+# The external program asks for writeNow in its 3rd answer (after step 7
+# of 40): v1912 runs one more step, writes it and stops (t = 400).
+c="$WORK/externalCoupledWriteNow"
+rm -rf "$c" && cp -r "$WORK/externalCoupledSolids" "$c"
+transient "$c" 2000 50 40
+slave[externalCoupledWriteNow]="T heater_rightSolid/coupleGroup 450 3:writeNow"
+cases+=("externalCoupledWriteNow chtMultiRegionFoam 400 $kappaCtl")
 
 c="$WORK/adaptiveSolids"
 newCase "$base" "$c"
@@ -838,8 +845,13 @@ cases+=("solarBeamWithTrees chtMultiRegionFoam 3 constant/air/radiationPropertie
 
 # The externalCoupledHeater tutorial (Allrun.pre without RunFunctions; the
 # patch geometry comes from the function object): heater minY and topAir
-# minX exchange T with tests/cht/external_slave.py every 4 iterations. The
-# tutorial's SIMPLE energyCoupling loops are not supported yet and removed.
+# minX exchange T with tests/cht/external_slave.py every 4 iterations. Its
+# SIMPLE energyCoupling loops start at iteration 3 here (tutorial: 10):
+# 10 energy-only passes per iteration while the first h residuals of the
+# iteration stay above 1e-3, with onLoop firing externalCoupled every 4th
+# pass. externalCoupledHeaterConverged: convergence h 1 (met from the start),
+# so each iteration's loop stops at once and fires externalCoupled through
+# onConverged (which also delays the regular exchange, as in OpenFOAM).
 c="$WORK/externalCoupledHeater"
 rm -rf "$c" && cp -r "$TUT/heatTransfer/chtMultiRegionSimpleFoam/externalCoupledHeater" "$c" && chmod -R u+w "$c"
 rm -rf "$c"/log.* "$c/0"
@@ -851,13 +863,42 @@ rm -rf "$c"/log.* "$c/0"
             changeDictionary -region $r > log.changeDictionary.$r 2>&1 || exit 1
         done
 ) || { echo "externalCoupledHeater: case setup failed"; exit 1; }
-fd -entry SIMPLE/energyCoupling -remove "$c/system/fvSolution"
+fd -entry SIMPLE/energyCoupling/timeStart -set 3 "$c/system/fvSolution"
+fd -entry SIMPLE/energyCoupling/interval -set 4 "$c/system/fvSolution"
+fd -entry SIMPLE/energyCoupling/onLoop -set '( externalCoupled )' "$c/system/fvSolution"
 fd -entry endTime -set 9 "$c/system/controlDict"
 fd -entry writeInterval -set 9 "$c/system/controlDict"
 fd -entry writePrecision -set 15 "$c/system/controlDict"
 for r in bottomWater topAir heater leftSolid rightSolid; do tightSolvers "$c/system/$r/fvSolution"; done
 slave[externalCoupledHeater]="T heater_topAir/coupleGroup 350"
 cases+=("externalCoupledHeater chtMultiRegionSimpleFoam 9 constant/topAir/thermophysicalProperties mu 1.001")
+c="$WORK/externalCoupledHeaterConverged"
+rm -rf "$c" && cp -r "$WORK/externalCoupledHeater" "$c"
+fd -entry SIMPLE/energyCoupling/convergence/h -set 1 "$c/system/fvSolution"
+slave[externalCoupledHeaterConverged]="T heater_topAir/coupleGroup 350"
+cases+=("externalCoupledHeaterConverged chtMultiRegionSimpleFoam 9 constant/topAir/thermophysicalProperties mu 1.001")
+# PIMPLE energyCoupling (chtMultiRegionFoam's externalCoupledHeater, 2
+# outer correctors): 3 energy-only passes after the first corrector of
+# each of 8 steps, externalCoupled fired on every 2nd pass.
+c="$WORK/externalCoupledHeaterPimple"
+rm -rf "$c" && cp -r "$TUT/heatTransfer/chtMultiRegionFoam/externalCoupledHeater" "$c" && chmod -R u+w "$c"
+rm -rf "$c"/log.* "$c/0"
+(
+    cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 && cp -r 0.orig 0 &&
+        splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1 &&
+        for r in heater leftSolid rightSolid; do rm -f 0/$r/{nut,alphat,epsilon,k,U,p_rgh}; done &&
+        for r in bottomWater topAir heater leftSolid rightSolid; do
+            changeDictionary -region $r > log.changeDictionary.$r 2>&1 || exit 1
+        done
+) || { echo "externalCoupledHeaterPimple: case setup failed"; exit 1; }
+fd -entry PIMPLE -set '{ nOuterCorrectors 2; energyCoupling { iterations 3; interval 2; onLoop ( externalCoupled );
+    convergence { h 1e-12; } } }' "$c/system/fvSolution"
+for e in "endTime 0.008" "writeInterval 0.008" "writeControl adjustableRunTime" "writePrecision 15"; do
+    fd -entry "${e% *}" -set "${e#* }" "$c/system/controlDict"
+done
+for r in bottomWater topAir heater leftSolid rightSolid; do tightSolvers "$c/system/$r/fvSolution"; done
+slave[externalCoupledHeaterPimple]="T heater_topAir/coupleGroup 350"
+cases+=("externalCoupledHeaterPimple chtMultiRegionFoam 0.008 constant/topAir/thermophysicalProperties mu 1.001")
 
 # interRegion heat transfer (constantHeatTransfer) between regions that
 # overlap in space. boxSolid adds a one-block solid region (blockMesh
@@ -1051,7 +1092,7 @@ fi
 # runCase <case-dir> <log> <command...>: with an external program for the
 # case (slave[name]), the solver runs in the background while it answers.
 runCase() {
-    local d=$1 lg=$2 name n pid sf sdir sinit
+    local d=$1 lg=$2 name n pid sf sdir sinit sstop
     shift 2
     name=$(basename "$d")
     name=${name%_control}
@@ -1060,7 +1101,7 @@ runCase() {
         (cd "$d" && "$@" > "$lg" 2>&1)
         return
     fi
-    read -r sf sdir sinit <<<"${slave[$name]}"
+    read -r sf sdir sinit sstop <<<"${slave[$name]}"
     # The group's patches in file order: nFaces:type of the field.
     n=$(python3 - "$d" "$sdir" "$sf" <<'PYEOF'
 import re, sys
@@ -1081,7 +1122,8 @@ PYEOF
     rm -rf "$d/comms"
     (cd "$d" && "$@" > "$lg" 2>&1) &
     pid=$!
-    python3 "$HERE/external_slave.py" "$d" "$sf" "$sdir" "$n" "$sinit" > "$d/log.slave" 2>&1 ||
+    # shellcheck disable=SC2086 # the optional stop request
+    python3 "$HERE/external_slave.py" "$d" "$sf" "$sdir" "$n" "$sinit" ${sstop:-} > "$d/log.slave" 2>&1 ||
         { kill "$pid" 2>/dev/null; wait "$pid" || true; echo "$name: external program failed"; tail "$d/log.slave"; return 1; }
     wait "$pid"
 }

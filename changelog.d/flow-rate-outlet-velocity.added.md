@@ -1,0 +1,1 @@
+- The `flowRateOutletVelocity` boundary condition (`volumetricFlowRate`), and `surfaceFieldValue` of `rhoPhi` in the VOF solvers, so the interIsoFoam iobasin tutorial runs. Validated against OpenFOAM v1912.
