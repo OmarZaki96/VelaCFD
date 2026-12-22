@@ -199,6 +199,15 @@ std::vector<FieldValue> readFieldValues(const io::Dictionary& parent, const std:
     return out;
 }
 
+// OpenFOAM's template argument name of a field of nc components.
+const char* templateTypeName(const std::string& cls, int nc) {
+    if (cls.find("SphericalTensor") != std::string::npos) return "Foam::SphericalTensor<double>";
+    return nc == 1   ? "double"
+           : nc == 3 ? "Foam::Vector<double>"
+           : nc == 6 ? "Foam::SymmTensor<double>"
+                     : "Foam::Tensor<double>";
+}
+
 class SetFields {
 public:
     SetFields(io::Case& c, const MeshGeometry& geo, std::string timeName)
@@ -288,16 +297,18 @@ public:
             printDefaults();
             for (label face = 0; face < mesh_.nInternalFaces(); ++face) {
                 if (!(*faces)[face]) continue;
-                if (esi2412_)
-                    io::refuse("setFields",
-                               "a face source selecting internal faces (OpenFOAM v2412's warning "
-                               "is not matched yet)");
-                if (setVolFields_) {
+                if (esi2412_) {
+                    std::cout << "--> FOAM Warning : \n"
+                                 "    From bool setFaceFieldType(const fieldDescription&, const Foam::fvMesh&, "
+                                 "const Foam::labelList&, Foam::Istream&) [with Type = "
+                              << templateTypeName(fv.className, nc)
+                              << "; Foam::labelList = Foam::List<int>]\n"
+                                 "    in file setFields.C at line 386\n"
+                                 "    Ignoring internal face "
+                              << face << ". Suppressing further warnings.\n";
+                } else if (setVolFields_) {
                     // OpenFOAM 13's warning, in its place in the log.
-                    const std::string type = nc == 1   ? "double"
-                                             : nc == 3 ? "Foam::Vector<double>"
-                                             : nc == 6 ? "Foam::SymmTensor<double>"
-                                                       : "Foam::Tensor<double>";
+                    const std::string type = templateTypeName(fv.className, nc);
                     std::cout << "--> FOAM Warning : \n"
                                  "    From function void setPatchField(const Foam::word&, const Foam::IOobject&, "
                                  "const Foam::fvMesh&, const Foam::labelList&, Foam::Istream&) [with Type = "
@@ -354,6 +365,18 @@ public:
                     if (!d.found("gradient")) d.set("gradient", io::tokenize("uniform 0"));
                     pd.dict = d;
                 }
+        // totalPressure (v2412) writes rho, psi and gamma with their
+        // defaults, ahead of p0 (the value is setFields').
+        if (esi2412_)
+            for (std::size_t p = 0; p < f.patches.size(); ++p) {
+                io::PatchFieldData& pd = f.patches[p];
+                if (pd.type != "totalPressure" || !pd.hasValue) continue;
+                const std::vector<double> v = pd.value;
+                writtenForm(pd, v, f.nComponents, mesh_.patches[p].size, true, case_.control().writeOptions(),
+                            path + ": patch " + pd.name, "setFields");
+                pd.value = v;
+                pd.hasValue = true;
+            }
         // genericPatchField (v2412) writes its other entries as
         // primitiveEntry does: every token separated by a space.
         if (esi2412_) {

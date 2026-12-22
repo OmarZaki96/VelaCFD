@@ -185,11 +185,13 @@ patches from their cells, each cyclicAMI couple's creation logged once),
 `fixedFluxPressure` written with its gradient, patch types setFields does
 not load written as v2412's generic patch fields (tokens space-separated),
 and no top-level entries other than the field's own (an `#include`d
-`inletFlowRate` is not written back). Refused: finite-area fields
-(`areaScalarFieldValue`), face sources that select internal faces, fields
-that are not there, and cyclicAMI couples on curved 3-D patches (v2412's
+`inletFlowRate` is not written back). A face source that catches internal faces prints v2412's warning, and
+`totalPressure` is written with v2412's rho, psi and gamma defaults.
+Refused: finite-area fields (`areaScalarFieldValue`), fields that are not
+there, and cyclicAMI couples on curved 3-D patches (v2412's
 face intersections differ from v1912's there). Of the 130 v2412 tutorials
-with a setFields call, every one that runs gives the same log and files.
+with a setFields call, every one that runs gives the same log and files. Gate
+`setFields2412` compares log and fields with stored v2412 output.
 
 ### Boundary values
 

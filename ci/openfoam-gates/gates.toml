@@ -436,6 +436,13 @@ script = "tests/utilities/transform_points2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "setFields2412"
+title = "setFields on an OpenFOAM v2412 case (cyclicAMI values and AMI log, generic/fixedFluxPressure/totalPressure written forms, internal-face warning) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/set_fields2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "surfaceTransformPoints2412"
 title = "surfaceTransformPoints in an OpenFOAM v2412 case (OBJ/STL in, every option, v2412 point merging and number reading) against stored v2412 output"
 shard = "utilities"
