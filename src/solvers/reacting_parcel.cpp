@@ -354,6 +354,19 @@ void ReactingParcelSolver::evolveCloud() {
         }
     }
     if (areaFilmPatch_ >= 0) areaFilmBeforeEvolve();
+    for (lagrangian::KinematicCloud* c : {cloud_.get(), limestone_.get()}) {
+        // particleDose: the carrier fields it reads, as they stand.
+        if (!c || c->doseFieldNames().empty()) continue;
+        std::vector<std::vector<double>> G;
+        for (const std::string& name : c->doseFieldNames()) {
+            const fv::volScalarField* f = findExtraScalarField(name);
+            if (!f) f = ctx_->registry().scalarField(name);
+            if (!f) throw std::runtime_error("cloud " + c->name() + ": particleDose: no field " + name);
+            const std::vector<scalar> v = f->internal().toHost();
+            G.emplace_back(v.begin(), v.end());
+        }
+        c->setDoseFields(std::move(G));
+    }
     cloud_->evolve(time_->value(), time_->deltaT(), time_->timeIndex(), time_->writeTime());
     if (areaFilmPatch_ >= 0) areaFilmAfterEvolve();
     if (filmCloud)

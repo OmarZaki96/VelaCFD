@@ -43,7 +43,7 @@ TimeControl::TimeControl(const io::Dictionary& dict, const std::string& prefix) 
         kind_ = Kind::timeStep;
     } else if (control == "writeTime" || control == "outputTime") {
         kind_ = Kind::writeTime;
-    } else if (control == "runTime" || control == "adjustableRunTime") {
+    } else if (control == "runTime" || control == "adjustableRunTime" || control == "adjustable") {
         kind_ = Kind::runTime;
     } else if (control == "clockTime") {
         kind_ = Kind::clockTime;
@@ -54,8 +54,9 @@ TimeControl::TimeControl(const io::Dictionary& dict, const std::string& prefix) 
     } else if (control == "none") {
         kind_ = Kind::none;
     } else {
-        throw std::runtime_error(dict.path() + ": unknown " + prefix + "Control " + control +
-                                 " (timeStep, writeTime, runTime, adjustableRunTime, clockTime, cpuTime, onEnd, none)");
+        throw std::runtime_error(
+            dict.path() + ": unknown " + prefix + "Control " + control +
+            " (timeStep, writeTime, runTime, adjustableRunTime, adjustable, clockTime, cpuTime, onEnd, none)");
     }
 }
 

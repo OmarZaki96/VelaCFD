@@ -364,6 +364,10 @@ public:
     // solvers that only exist in v2412, or for v2412-only boundary
     // conditions (velocityFilmShell films).
     void setV2412Injection() { v2412Injection_ = true; }
+    // particleDose: the carrier fields it reads (GName), one per function;
+    // the solver gives their cell values before each evolve.
+    const std::vector<std::string>& doseFieldNames() const { return doseG_; }
+    void setDoseFields(std::vector<std::vector<double>> G) { doseFields_ = std::move(G); }
     // Several patches: their faces numbered on in the order given (the
     // per-face lists and FilmHit::patchFace use that numbering).
     void attachFilm(const std::vector<std::string>& patchNames);
@@ -1063,6 +1067,9 @@ private:
     } film_;
     std::vector<FilmEject> filmEject_;
     Array<scalar> filmDelta_;
+    std::vector<std::string> doseG_;
+    std::vector<std::vector<double>> doseFields_;
+    std::vector<double> dose_;
     Array<Vec3> filmUw_, filmNf_, filmCf_;
     std::vector<label> filmFaces_;  // the film patches' faces (FvMesh numbering), in film face order
     Array<label> filmKOfB_;         // per boundary face: its film face index, -1 off the film

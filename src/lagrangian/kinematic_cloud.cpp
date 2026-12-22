@@ -2861,6 +2861,13 @@ void KinematicCloud::readProperties() {
                 if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
                 continue;
             }
+            if (type == "particleDose") {
+                // v2412 ParticleDose: D += G[cell] deltaT per parcel, by list
+                // position (the "D" list is shared by every particleDose).
+                doseG_.push_back(fd->getOrDefault<std::string>("GName", "G"));
+                if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
+                continue;
+            }
             if (type == "particleZoneInfo") {
                 if (!transient_)
                     refuse("cloudFunctions", rel + ": particleZoneInfo on a steady cloud is not supported yet");
@@ -7771,6 +7778,19 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
     info();
     if (voidFraction_) finishTheta();
     if (numbersOn() && writeTime) dimensionlessNumbers();
+    if (!doseG_.empty()) {
+        // ParticleDose::postEvolve: the list keeps its values by position
+        // (resized to the parcel count, new entries 0).
+        if (doseFields_.size() != doseG_.size())
+            throw std::logic_error("cloud " + name_ + ": particleDose: the carrier fields were not set");
+        const label n = parcels_.size();
+        dose_.resize(static_cast<std::size_t>(n), 0.0);
+        const auto st = parcels_.state.toHost();
+        for (const std::vector<double>& G : doseFields_)
+            for (label i = 0; i < n; ++i)
+                dose_[static_cast<std::size_t>(i)] +=
+                    G[static_cast<std::size_t>(st[static_cast<std::size_t>(i)].cell)] * deltaT;
+    }
     // postEvolve: the cloud functions write at write times.
     if (writeTime) writeFnsAtWrite(time);
 }
@@ -10115,6 +10135,8 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
     const std::string loc = dir.substr(dir.find_last_of('/') + 1) + "/lagrangian/" + name_;
     const std::string out = dir + "/lagrangian/" + name_;
     std::filesystem::create_directories(out);
+    if (!doseG_.empty() && !dose_.empty() && dose_.size() == static_cast<std::size_t>(parcels_.size()))
+        writeList(out + "/D", "scalarField", loc, "D", dose_, [prec](double x) { return fmt(x, prec); });
     // writeFormat binary: the parcel files are written as text with every
     // digit, then rewritten in binary (below).
     const bool binary = case_.control().writeFormat == "binary";
