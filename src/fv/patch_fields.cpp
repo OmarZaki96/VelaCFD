@@ -672,6 +672,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "fixedJumpAMI, uniformJumpAMI (scalars)",
             "swirlFanVelocity",
             "fan",
+            "fanPressureJump",
             "porousBafflePressure",
             "activeBaffleVelocity, activePressureForceBaffleVelocity (pimpleFoam, simpleFoam, PDRFoam)",
             "fanPressure",
@@ -837,12 +838,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                 return std::make_unique<JumpCyclicPatchField>(ctx, patchi, spec, JumpCyclicPatchField::Kind::energyJump,
                                                               t == "energyJumpAMI");
         }
-        if (t == "fixedJump" || t == "uniformJump" || t == "fan" || t == "porousBafflePressure") {
+        if (t == "fixedJump" || t == "uniformJump" || t == "fan" || t == "fanPressureJump" || t == "porousBafflePressure") {
             if constexpr (std::is_same_v<T, scalar>) {
                 using J = JumpCyclicPatchField;
                 const J::Kind k = t == "fixedJump"     ? J::Kind::fixedJump
                                   : t == "uniformJump" ? J::Kind::uniformJump
                                   : t == "fan"         ? J::Kind::fan
+                                  : t == "fanPressureJump" ? J::Kind::fanPressureJump
                                                        : J::Kind::porousBafflePressure;
                 return std::make_unique<J>(ctx, patchi, spec, k);
             } else if constexpr (std::is_same_v<T, Vec3>) {
