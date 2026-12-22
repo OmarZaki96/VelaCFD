@@ -168,7 +168,11 @@ Foundation files that are read:
   (`fluid`): `volumeBlockage` (momentum, energy with kappaEff/Cpv, and the
   continuity and pressure equations) and `solidThermalEquilibrium` (solid
   heat capacity from `physicalProperties.<solidPhase>`, rhoConst; Euler).
-  Other types are refused.
+  In multicomponentFluid: `zeroDimensionalFixedPressure` (the fvModel and
+  fvConstraint pair on a mesh whose patches are all empty: the pressure
+  follows the constraint's `pressure` Function1 through a mass source,
+  written as `zeroDimensionalFixedPressure:source`), matching OpenFOAM 13 to
+  round-off. Other types are refused.
 - Compressible Foundation cases use OpenFOAM 13's own discretisation of
   the viscous stress (`div(rho nuEff dev2(T(grad U)))` with nuEff from the
   thermo density) and of the internal-energy pressure work
@@ -448,6 +452,13 @@ OpenFOAM 13 after one step). Also read for these cases:
   the mean at write times, as OpenFOAM 13's template; other `#includeFunc`
   templates still only write post-processing output and are skipped with a
   warning.
+- `#includeFunc adjustTimeStepToChemistry` (or the function object of that
+  type) limits the time step of a reacting case with `adjustTimeStep` to
+  the chemistry's smallest time scale. Compressible Foundation cases with
+  `adjustTimeStep` follow foamRun's rule: the least of `maxDeltaT`,
+  `maxCo`/Co times the step (only when `maxCo` is set) and the function
+  objects' limit, at most `deltaTFactor` (1.2) times the last step, and
+  before the first step only lowered.
 
 ### Dictionary directives (OpenFOAM Foundation)
 

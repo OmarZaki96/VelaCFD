@@ -1205,6 +1205,17 @@ private:
     long long one_ = 0, zero_ = 0, blended_ = 0;
 };
 
+// adjustTimeStepToChemistry (OpenFOAM 13): nothing to run; the solver
+// limits its time step to the chemistry's smallest deltaTChem when the
+// case lists it (CompressibleSolver::adjustDeltaT).
+class AdjustTimeStepToChemistry : public FunctionObject {
+public:
+    AdjustTimeStepToChemistry(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "adjustTimeStepToChemistry"; }
+    void execute() override {}
+    bool supportsMeshChange() const override { return true; }
+};
+
 // systemCall: shell commands run at each execute, each write and at the
 // end, as OpenFOAM v1912 (which refuses to run them for root).
 class SystemCall : public FunctionObject {

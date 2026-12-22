@@ -960,6 +960,14 @@ void Histogram::write() {
     f.os() << std::flush;
 }
 
+// =============================================== adjustTimeStepToChemistry
+
+AdjustTimeStepToChemistry::AdjustTimeStepToChemistry(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (dict.found("phase"))
+        io::refuse("functionObjects", dict.path() + "/phase: adjustTimeStepToChemistry of a phase is not supported");
+}
+
 // ============================================================== systemCall
 
 SystemCall::SystemCall(Host& host, std::string name, const io::Dictionary& dict)

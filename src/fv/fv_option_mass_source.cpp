@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "vela/core/exec.hpp"
+#include "vela/core/fill.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/io/notices.hpp"
@@ -372,10 +373,140 @@ public:
 private:
 };
 
+// OpenFOAM 13 zeroDimensionalFixedPressure (fvConstraint and fvModel pair,
+// type foundationZeroDimensionalFixedPressure): holds the pressure of a
+// zero-dimensional case at a Function1 of time by adding or removing mass.
+// The constraint keeps a source S (kg/m3/s, written as
+// zeroDimensionalFixedPressure:source once it exists): each pressure
+// equation first takes S back out, sets S to its residual at the target
+// pressure, (A p_t - b)/V, and adds it again, so that it solves to p_t. The
+// model adds S as the mass source of the continuity and pressure equations
+// and S psi to every other density-weighted equation, explicitly where S > 0
+// and implicitly where S < 0 (OpenFOAM -SuSp(-S, psi)). S is zero until the
+// first pressure equation, also on a restart (OpenFOAM reads it from the
+// directory of the time being solved).
+class ZeroDimensionalFixedPressure final : public FvOption {
+public:
+    ZeroDimensionalFixedPressure(std::string name, std::string type, const io::Dictionary& dict,
+                                 const OptionsHost& host)
+        : FvOption(std::move(name), std::move(type), dict, host) {
+        pName_ = coeffs().getOrDefault<std::string>("p", "p");
+        rhoName_ = coeffs().getOrDefault<std::string>("rho", "rho");
+        p_ = Function1<scalar>::New("pressure", coeffs());
+        for (const auto& pt : host.ctx.patches())
+            if (pt.size > 0 && pt.type != "empty")
+                io::refuse("fvConstraints", name_ +
+                                                ": zeroDimensionalFixedPressure needs a zero-dimensional mesh (patch " +
+                                                pt.name + " is not empty)");
+        setFieldNames({"*"});
+        host.log << "    Setting pressure of " << pName_ << " for zero-dimensional mesh\n";
+    }
+
+    // Every field's equation except those of the pressure and the density
+    // (OpenFOAM addsSupToField: all; those two take the mass source).
+    label applyToField(const std::string& field) const override {
+        return field == pName_ || field == rhoName_ ? -1 : 0;
+    }
+
+    bool addMassSource(scalar* S) override {
+        if (!exists_) return true;
+        const scalar* s = S_.data();
+        const scalar* V = host_.ctx.mesh().view().V;
+        parallel_for(host_.ctx.nCells(), VELA_LAMBDA(label c) { S[c] += V[c] * s[c]; });
+        return true;
+    }
+
+    bool constrainPressure(fvScalarMatrix& pEqn) override {
+        if (pEqn.psi().name() != pName_) return false;
+        const label nc = host_.ctx.nCells();
+        if (!exists_) {
+            fillArray(S_, nc, scalar(0));
+            exists_ = true;
+        }
+        const scalar* V = host_.ctx.mesh().view().V;
+        scalar* b = pEqn.source().data();
+        scalar* s = S_.data();
+        // pEqn += S: the previous source out again.
+        parallel_for(nc, VELA_LAMBDA(label c) { b[c] -= V[c] * s[c]; });
+        // S = pEqn & p_t: the residual per volume at the target pressure.
+        Array<scalar>& p = pEqn.psi().internal();
+        Array<scalar> keep = p.clone();
+        const scalar pt = p_->value(host_.time());
+        scalar* pp = p.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { pp[c] = pt; });
+        const Array<scalar> r = pEqn.applyToPsi();
+        const scalar* kp = keep.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { pp[c] = kp[c]; });
+        const scalar* rr = r.data();
+        // pEqn -= S.
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                s[c] = rr[c];
+                b[c] += V[c] * rr[c];
+            });
+        return true;
+    }
+
+    void addSup(const volScalarField& /*rho*/, fvScalarMatrix& eqn, label /*fieldi*/) override { add(eqn); }
+    void addSup(const volScalarField& /*rho*/, fvVectorMatrix& eqn, label /*fieldi*/) override { add(eqn); }
+    void addSup(fvScalarMatrix& /*eqn*/, label) override { incompressible(); }
+    void addSup(fvVectorMatrix& /*eqn*/, label) override { incompressible(); }
+
+    std::vector<io::FieldData> writeData() const override {
+        if (!exists_) return {};
+        io::FieldData out;
+        out.name = "zeroDimensionalFixedPressure:source";
+        out.className = "volScalarField::Internal";
+        out.nComponents = 1;
+        out.dimensions.exponents = {1, -3, -1, 0, 0, 0, 0};
+        const std::vector<scalar> h = S_.toHost();
+        bool uniform = true;
+        for (scalar x : h) uniform = uniform && x == h.front();
+        out.internalUniform = uniform && !h.empty();
+        if (out.internalUniform)
+            out.internal.push_back(static_cast<double>(h.front()));
+        else
+            for (scalar x : h) out.internal.push_back(static_cast<double>(x));
+        return {out};
+    }
+
+private:
+    std::string pName_, rhoName_;
+    std::unique_ptr<Function1<scalar>> p_;
+    Array<scalar> S_;
+    bool exists_ = false;
+
+    [[noreturn]] void incompressible() const {
+        io::refuse("fvModels", name() + ": zeroDimensionalFixedPressure is supported in the compressible solvers only");
+    }
+
+    // RHS + S psi: source += V S psi where S > 0, diag -= V S where S < 0.
+    template <class T>
+    void add(FvMatrix<T>& eqn) {
+        if (!exists_) return;
+        const label nc = host_.ctx.nCells();
+        const scalar* V = host_.ctx.mesh().view().V;
+        const scalar* s = S_.data();
+        const T* psi = eqn.psi().internal().data();
+        T* src = eqn.source().data();
+        scalar* diag = eqn.ldu().diag().data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar m = V[c] * s[c];
+                if (m > 0)
+                    src[c] += m * psi[c];
+                else
+                    diag[c] -= m;
+            });
+    }
+};
+
 }  // namespace
 
 std::unique_ptr<FvOption> makeMassSourceOption(const std::string& name, const std::string& type,
                                                const io::Dictionary& dict, const OptionsHost& host) {
+    if (type == "foundationZeroDimensionalFixedPressure")
+        return std::make_unique<ZeroDimensionalFixedPressure>(name, type, dict, host);
     if (type != "foundationMassSource" && type != "foundationVolumeSource") return nullptr;
     return std::make_unique<FoundationMassSource>(name, type, dict, host);
 }

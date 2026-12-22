@@ -611,6 +611,7 @@ std::vector<std::string> availableTypes() {
                                   "XiReactionRate",
                                   "abort",
                                   "add",
+                                  "adjustTimeStepToChemistry",
                                   "blendingFactor",
                                   "cloudInfo",
                                   "coded",
@@ -715,6 +716,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "regionSizeDistribution") return std::make_unique<RegionSizeDistribution>(host, name, dict);
     if (type == "stabilityBlendingFactor") return std::make_unique<StabilityBlendingFactor>(host, name, dict);
     if (type == "systemCall") return std::make_unique<SystemCall>(host, name, dict);
+    if (type == "adjustTimeStepToChemistry") return std::make_unique<AdjustTimeStepToChemistry>(host, name, dict);
     if (type == "mapFields") return std::make_unique<MapFields>(host, name, dict);
     if (type == "AMIWeights") return std::make_unique<AMIWeights>(host, name, dict);
     if (type == "energySpectrum") return std::make_unique<EnergySpectrum>(host, name, dict);
