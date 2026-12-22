@@ -29,6 +29,9 @@
 #                the advectionDiffusion wall distance and the porosity on
 #                U nuTilda yWall Ua nuaTilda da (distance sensitivities from
 #                the adjoint eikonal equation)
+#   saMass2D     sa2D with a second adjoint solver on the same primal (the
+#                flowRatePartition constraint of darcyBP2D): one adjoint
+#                Spalart-Allmaras model and eikonal equation per solver
 # Further: serial, 3 optimisation cycles, linear solvers tightened to
 # tolerance 1e-15, relTol 0 (maxIter 5000).
 # Compared within 1e-8 of each file's largest value: the objective files, the
@@ -68,7 +71,9 @@ case, name = sys.argv[1], sys.argv[2]
 # The ISQP cases reuse a nullSpace case with another update method.
 isqp = {'isqp2D': 'nullSpace2D', 'isqpBP2D': 'darcyBP2D'}
 update = name in isqp
-sa = name == 'sa2D'
+sa = name in ('sa2D', 'saMass2D')
+# Two adjoint solvers on one primal: the losses and a flow-split constraint.
+mass = name in ('darcyBP2D', 'saMass2D')
 name = isqp.get(name, 'nullSpace2D' if sa else name)
 threeD = name == 'box3D'
 
@@ -174,7 +179,8 @@ put('system/fvSolution', 'dictionary',
     'SIMPLE { nNonOrthogonalCorrectors 0; }\n\n'
     'relaxationFactors\n{\n    fields { p 0.3; "pa.*" 0.2; }\n    equations { U 0.7; "Ua.*" 0.5;' +
     (' nuTilda 0.3; "nuaTilda.*" 0.3; yWall 0.7; "da.*" 0.7;' if sa else '') + ' }\n}\n')
-names = '(U Uaas1 Uamass)' if name == 'darcyBP2D' else '(U nuTilda yWall Ua nuaTilda da)' if sa else '(U Ua)'
+names = ('(U nuTilda yWall Uaas1 nuaTildaas1 daas1 Uamass nuaTildamass damass)' if sa and mass else
+         '(U Uaas1 Uamass)' if mass else '(U nuTilda yWall Ua nuaTilda da)' if sa else '(U Ua)')
 fn = 'function BorrvallPetersson;\n    b 100;' if name == 'darcyBP2D' else 'function linear;'
 put('system/fvOptions', 'dictionary',
     f'momSource\n{{\n    type topOSource;\n    names {names};\n    {fn}\n    interpolationField beta;\n}}\n')
@@ -202,7 +208,7 @@ if name == 'box3D':
                '            mass { weight 0; type flowRatePartition; inletPatches (inlet); '
                'outletPatches (outlet1 outlet2); targetFractions (0.5 0.5); }\n')
 solvers = adjointSolver('as1', losses)
-if name == 'darcyBP2D':
+if mass:
     solvers += adjointSolver('mass', '            mass { weight 1; type flowRatePartition; inletPatches (inlet); '
                              'outletPatches (outlet1 outlet2); targetFractions (0.3 0.7); target 1e-5; '
                              'normalise true; }\n', True)
@@ -381,11 +387,12 @@ if os.path.exists(iso + '.vtp'):
 PY
 }
 
-# compare <reference dir> <extracted dir> <tolerance>
+# compare <reference dir> <extracted dir> <tolerance> [<file>=<tolerance> ...]
 compare() {
-    python3 - "$1" "$2" "$3" <<'PY'
+    python3 - "$@" <<'PY'
 import os, re, sys
 ref, got, tol = sys.argv[1], sys.argv[2], float(sys.argv[3])
+tols = {k: float(v) for k, v in (a.split('=') for a in sys.argv[4:])}
 num = r'-?\d+\.?\d*(?:[eE][-+]?\d+)?'
 ok = True
 for f in sorted(set(os.listdir(ref)) | set(os.listdir(got))):
@@ -402,14 +409,14 @@ for f in sorted(set(os.listdir(ref)) | set(os.listdir(got))):
         continue
     scale = max((abs(x) for x in na), default=0) or 1
     d = max((abs(x - y) for x, y in zip(na, nb)), default=0)
-    good = d <= tol * scale
+    good = d <= tols.get(f, tol) * scale
     ok &= good
     print(f'  {f}: max |diff| / max |ref| = {d / scale:.2e} {"ok" if good else "FAIL"}')
 sys.exit(0 if ok else 1)
 PY
 }
 
-CASES=${VELA_TOPO_CASES:-"nullSpace2D darcyBP2D box3D isqp2D isqpBP2D sa2D"}
+CASES=${VELA_TOPO_CASES:-"nullSpace2D darcyBP2D box3D isqp2D isqpBP2D sa2D saMass2D"}
 
 if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
     command -v adjointOptimisationFoam >/dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
@@ -430,7 +437,9 @@ for n in $CASES; do
     prepare "$n" "$WORK/$n"
     (cd "$WORK/$n" && vela > log.run 2>&1) || { echo "vela failed in $WORK/$n"; tail -20 "$WORK/$n/log.run"; exit 1; }
     extract "$WORK/$n" "$WORK/$n.out"
-    compare "$DATA/$n" "$WORK/$n.out" 1e-8 || fail=1
+    # saMass2D: the losses sensitivities agree within 2e-9 at full precision;
+    # their 6 written digits round apart by up to 2e-7.
+    compare "$DATA/$n" "$WORK/$n.out" 1e-8 $([ "$n" = saMass2D ] && echo solver_as1=1e-6) || fail=1
 done
 
 echo "== must-fail control: nullSpace2D with maxInitChange 1e-3 relative larger"

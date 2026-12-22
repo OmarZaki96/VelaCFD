@@ -658,8 +658,13 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   (recomputed, warm-started, after each design update) and on the adjoint
   `nuaTilda` and `da` equations, which add their own topology
   sensitivities (`includeDistance`, `adjointEikonalSolver`);
-  `adjointOutletNuaTildaFlux` outlets are read. The turbulent linear/losses
-  tutorial agrees with v2412 to 8e-13 after one cycle.
+  `adjointOutletNuaTildaFlux` outlets are read. Several adjoint solvers may
+  share the primal solver (one adjoint model and eikonal equation each);
+  as in v2412 each solver's sensitivities follow its own solution, so the
+  `da` written with a later solver's fields is already solved. The turbulent
+  linear/losses, losses-massConstr and uniformity-losses tutorials agree with
+  v2412 to 9e-13 over two cycles; the BP ones agree to 1e-12 after the first
+  cycle (ISQP then amplifies round-off).
   Refused: line searches for topology designs, MMA, level-set designs,
   and restarts of a topology run.
 
