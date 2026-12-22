@@ -68,5 +68,26 @@ runs every solver from `application` in `system/controlDict`.
 
 ## Windows
 
-Not packaged yet. Use the Linux package or the container image under
-WSL 2, which also gives the GPU build access to an NVIDIA GPU.
+Each release from 0.8.0 has `velacfd-<version>-windows-x86_64-cpu.zip`: unzip
+it and run `bin\vela.exe` from a case directory, as on Linux. It is one
+self-contained executable (no DLLs or runtime to install) and runs on the CPU
+with OpenMP threads. Compared with the Linux build it leaves out:
+
+- the GPU backend (use the CUDA package or image under WSL 2 for an NVIDIA GPU),
+- MPI, so decomposed cases run with `vela -parallel` only under WSL 2,
+- `#codeStream` and `coded` entries, which compile a library at run time.
+
+Results are the same as the Linux build's: the binary is cross-compiled with
+MinGW-w64 and CI checks the icoFoam cavity against the Linux result.
+
+To build it yourself on Linux:
+
+```bash
+sudo apt-get install g++-mingw-w64-x86-64-posix libz-mingw-w64-dev
+cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=packaging/windows/mingw-w64.cmake \
+      -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=OFF -DVELA_ENABLE_MPI=OFF \
+      -DVELA_BUILD_TESTS=OFF -DVELA_INSTALL_SOLVER_EXECUTABLES=OFF \
+      -DCMAKE_SKIP_INSTALL_ALL_DEPENDENCY=ON
+cmake --build build-win -j --target vela_cli
+cd build-win && cpack
+```
