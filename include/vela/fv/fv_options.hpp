@@ -383,8 +383,7 @@ struct TopOBinding {
 bool bindTopOSource(FvOption& o, const TopOBinding& b);
 // topOSource::postProcessSens: sens *= betaMax f'(beta) when `o` is a
 // topOSource applied to `field`; false otherwise.
-bool topOSourceSensitivities(const FvOption& o, const std::string& field, const scalar* beta, label n,
-                             scalar* sens);
+bool topOSourceSensitivities(const FvOption& o, const std::string& field, const scalar* beta, label n, scalar* sens);
 std::unique_ptr<FvOption> makeTopOSourceOption(const std::string& name, const std::string& type,
                                                const io::Dictionary& dict, const OptionsHost& host);
 

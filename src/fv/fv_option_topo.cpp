@@ -23,8 +23,7 @@ namespace {
 // diag += V s, the sink of every cell (a free function: CUDA lambdas may not
 // live in private members).
 void addTopOSink(const FvView& v, scalar* diag, const scalar* sp, label nc) {
-    parallel_for(
-        nc, VELA_LAMBDA(label c) { diag[c] += v.m.V[c] * sp[c]; });
+    parallel_for(nc, VELA_LAMBDA(label c) { diag[c] += v.m.V[c] * sp[c]; });
 }
 
 class TopOSource final : public FvOption {
@@ -43,8 +42,7 @@ public:
             betaMax_ = c.get<scalar>("betaMax");
             betaMaxSet_ = true;
         }
-        if (c.getOrDefault<bool>("darcyFlow", false))
-            io::refuse("topOSource darcyFlow", name_ + ": darcyFlow");
+        if (c.getOrDefault<bool>("darcyFlow", false)) io::refuse("topOSource darcyFlow", name_ + ": darcyFlow");
     }
 
     void bind(const TopOBinding& b) {
@@ -66,8 +64,9 @@ private:
     template <class T>
     void add(FvMatrix<T>& eqn) {
         if (!bound_)
-            io::refuse("topOSource", name_ + ": topOSource needs the topology optimisation of adjointOptimisationFoam "
-                                             "(designVariables type topO)");
+            io::refuse("topOSource", name_ +
+                                         ": topOSource needs the topology optimisation of adjointOptimisationFoam "
+                                         "(designVariables type topO)");
         const label nc = eqn.context().nCells();
         const scalar* beta = binding_.beta();
         // Interpolated sink per cell (host; the arrays are shared memory).
@@ -98,8 +97,7 @@ bool bindTopOSource(FvOption& o, const TopOBinding& b) {
     return true;
 }
 
-bool topOSourceSensitivities(const FvOption& o, const std::string& field, const scalar* beta, label n,
-                             scalar* sens) {
+bool topOSourceSensitivities(const FvOption& o, const std::string& field, const scalar* beta, label n, scalar* sens) {
     const auto* t = dynamic_cast<const TopOSource*>(&o);
     if (!t || o.applyToField(field) < 0) return false;
     t->sensitivities(beta, n, sens);

@@ -7,6 +7,8 @@
 // sharpens that into beta, the indicator of the Brinkman sink (fvOptions
 // topOSource) in the primal and adjoint momentum equations.
 
+#include "vela/solvers/adjoint_topology.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -26,7 +28,6 @@
 #include "vela/io/writer.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 #include "vela/parallel/comm.hpp"
-#include "vela/solvers/adjoint_topology.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::solvers {
@@ -138,7 +139,8 @@ MeshDirections meshDirections(const fv::FvContext& ctx, const std::vector<Vec3>&
                 --d.nGeometricD;
             }
     }
-    Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+    const scalar big = std::numeric_limits<scalar>::max();
+    Vec3 lo{big, big, big}, hi{-big, -big, -big};
     for (const Vec3& p : points) {
         lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
         hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
@@ -179,7 +181,7 @@ void AdjointOptimisationSolver::readTopO(const io::Dictionary& dv) {
     };
     t.fixedPorous = zoneCells("fixedPorousZones");
     t.fixedPorousValues = dv.findEntry("fixedPorousValues") ? dv.get<std::vector<scalar>>("fixedPorousValues")
-                                                             : std::vector<scalar>(t.fixedPorous.size(), 1);
+                                                            : std::vector<scalar>(t.fixedPorous.size(), 1);
     if (t.fixedPorousValues.size() != t.fixedPorous.size())
         throw std::runtime_error("Number of fixedPorousValues and fixedPorousZones don't agree!");
     t.fixedZero = zoneCells("fixedZeroPorousZones");
@@ -262,7 +264,8 @@ void AdjointOptimisationSolver::readTopO(const io::Dictionary& dv) {
     const std::string radiusType = rd.getOrDefault<std::string>("type", "isotropic");
     log_ << "regularisationRadius type " << radiusType << "\n";
     if (radiusType != "isotropic")
-        io::refuse("regularisationRadius " + radiusType, "regularisationRadius type " + radiusType + " (only isotropic)");
+        io::refuse("regularisationRadius " + radiusType,
+                   "regularisationRadius type " + radiusType + " (only isotropic)");
     {
         // isotropic::computeRadius: (mean cell volume, per unit depth of
         // the empty directions)^(1/nGeometricD) times meanRadiusMult.
@@ -307,14 +310,13 @@ void AdjointOptimisationSolver::readTopO(const io::Dictionary& dv) {
         if (std::filesystem::exists(start + "/" + f))
             io::refuse("topO restart", std::string("a topology optimisation starting from ") + startTimeName_ + "/" +
                                            f + " (initial or restart design fields)");
-    if (t.regularise)
-        t.alphaTilda = std::make_unique<fv::volScalarField>(ctx, "alphaTilda", scalar(0), "fixedValue");
+    if (t.regularise) t.alphaTilda = std::make_unique<fv::volScalarField>(ctx, "alphaTilda", scalar(0), "fixedValue");
     t.beta = std::make_unique<fv::volScalarField>(ctx, "beta", scalar(0), "zeroGradient");
 
     // topODesignVariables::initialize: the start time's alpha field, when
     // there is one, is the initial design.
     t.alpha.assign(static_cast<std::size_t>(nc), 0);
-    for (const std::string f : {start + "/alpha", start + "/alpha.gz"}) {
+    for (const std::string& f : {start + "/alpha", start + "/alpha.gz"}) {
         if (!std::filesystem::exists(f)) continue;
         log_ << "Setting design variables based on the alpha field \n\n";
         const std::vector<double> v = io::readField(f).internalValues(static_cast<std::size_t>(nc));
@@ -381,6 +383,7 @@ void AdjointOptimisationSolver::topOUpdate(const std::vector<scalar>& correction
         for (label c = 0; c < nc; ++c) beta[c] = arg[c];
     }
     t.beta->correctBoundaryConditions();
+    writeTopOIsoSurface();
 }
 
 // Helmholtz::regularise: (1 - r^2 laplacian) result = source, iterated
@@ -395,8 +398,8 @@ void AdjointOptimisationSolver::topORegularise(const std::vector<scalar>& source
     std::vector<fv::PatchFieldSpec<scalar>> specs;
     for (const auto& p : ctx.patches()) {
         fv::PatchFieldSpec<scalar> s;
-        const bool constraint = p.type == "empty" || ctx.coupledPatch(&p - &ctx.patches()[0]) ||
-                                p.type == "symmetry" || p.type == "symmetryPlane" || p.type == "wedge";
+        const bool constraint = p.type == "empty" || ctx.coupledPatch(&p - &ctx.patches()[0]) || p.type == "symmetry" ||
+                                p.type == "symmetryPlane" || p.type == "wedge";
         s.type = constraint ? p.type : (t.growFromWalls ? "fixedValue" : "zeroGradient");
         const scalar v = isTopoField && t.growFromWalls && isWallPatchType(p.type) ? t.wallValue : scalar(0);
         s.value.assign(static_cast<std::size_t>(p.size), v);
@@ -509,9 +512,9 @@ void AdjointOptimisationSolver::topOSensitivities() {
     }
     // fieldRegularisation::postProcessSens.
     if (t.project && !t.interp.isLinear()) {
-        const std::vector<scalar> arg = t.regularise ? std::vector<scalar>(t.alphaTilda->internal().data(),
-                                                                           t.alphaTilda->internal().data() + nc)
-                                                     : t.alpha;
+        const std::vector<scalar> arg =
+            t.regularise ? std::vector<scalar>(t.alphaTilda->internal().data(), t.alphaTilda->internal().data() + nc)
+                         : t.alpha;
         const scalar bv = t.interp.bDerivative(time_->value());
         for (label c = 0; c < nc; ++c) sens[c] *= t.interp.derivative(arg[c], bv);
     }
@@ -565,8 +568,9 @@ void AdjointOptimisationSolver::readTopOLoop(const io::Dictionary& opt) {
         t.maxDVChange = t.maxInitChange;
         t.maxDVChangeSet = true;
     } else if (t.adaptiveStep) {
-        throw std::runtime_error("nullSpace: either maxInitChange or maxDVChange has to be setup when using an "
-                                 "adaptive step");
+        throw std::runtime_error(
+            "nullSpace: either maxInitChange or maxDVChange has to be setup when using an "
+            "adaptive step");
     }
     if (opt.findDict("lineSearch") || um.findDict("lineSearch"))
         io::refuse("v2412 line search", "a line search in a topology optimisation");
@@ -578,8 +582,9 @@ void AdjointOptimisationSolver::readTopOLoop(const io::Dictionary& opt) {
     // All design variables on their bounds: perturbed by
     // perturbation*(upper - lower) towards the inside.
     bool nonBound = false;
-    for (label a : t.active) nonBound = nonBound || (std::abs(t.alpha[a]) >= scalar(1e-15) &&
-                                                     std::abs(t.alpha[a] - scalar(1)) >= scalar(1e-15));
+    for (label a : t.active)
+        nonBound =
+            nonBound || (std::abs(t.alpha[a]) >= scalar(1e-15) && std::abs(t.alpha[a] - scalar(1)) >= scalar(1e-15));
     if (parallel::max(nonBound ? scalar(1) : scalar(0)) == 0) {
         log_ << "--> FOAM Warning : \n    All design variables lay on their bound values.\n\tThis will lead to "
                 "singular matrices in nullSpace\n\tPerturbing the design variables by "
@@ -749,8 +754,7 @@ std::vector<scalar> AdjointOptimisationSolver::nullSpaceCorrection() {
             t.dU[j] *= 2 * diagEta[j];
             t.dU[j] += rhsEta[j];
         }
-        for (std::size_t j = 0; j < nl; ++j)
-            t.dDualL[j] = -(t.dualL[j] * t.dL[j] + res[2 * m + nl + nu + j]) / t.l[j];
+        for (std::size_t j = 0; j < nl; ++j) t.dDualL[j] = -(t.dualL[j] * t.dL[j] + res[2 * m + nl + nu + j]) / t.l[j];
         for (std::size_t j = 0; j < nu; ++j)
             t.dDualU[j] = -(t.dualU[j] * t.dU[j] + res[2 * m + 2 * nl + nu + j]) / t.u[j];
     };

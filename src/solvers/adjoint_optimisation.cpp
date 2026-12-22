@@ -8,7 +8,6 @@
 // ATC), then the surface-point shape sensitivities (E-SI, with the adjoint
 // mesh movement equation).
 #include "vela/solvers/adjoint_optimisation.hpp"
-#include "vela/solvers/adjoint_topology.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -34,6 +33,7 @@
 #include "vela/io/writer.hpp"
 #include "vela/models/momentum_transport.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/solvers/adjoint_topology.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::solvers {
@@ -1385,10 +1385,9 @@ void AdjointOptimisationSolver::readAdjointFields() {
         makeVolField<scalar>(ctx, convert(padata_, {"adjointOutletPressure", "adjointFarFieldPressure"})));
     Uadata_ = readAdjoint("Ua");
     tagAdjointSolverName(Uadata_);
-    Ua_ = std::make_unique<fv::volVectorField>(
-        makeVolField<Vec3>(ctx, convert(Uadata_, {"adjointWallVelocity", "adjointInletVelocity",
-                                                  "adjointOutletVelocity", "adjointOutletVelocityFlux",
-                                                  "adjointFarFieldVelocity"})));
+    Ua_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(
+        ctx, convert(Uadata_, {"adjointWallVelocity", "adjointInletVelocity", "adjointOutletVelocity",
+                               "adjointOutletVelocityFlux", "adjointFarFieldVelocity"})));
     for (std::size_t i = 0; i < Uadata_.patches.size(); ++i) {
         const auto& pd = Uadata_.patches[i];
         const label pi = static_cast<label>(i);

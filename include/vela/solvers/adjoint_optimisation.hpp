@@ -411,6 +411,7 @@ private:
     void writeTopOUniform() const;
     void readTopOLoop(const io::Dictionary& opt);
     void writeTopOFields(std::vector<io::FieldData>& data) const;
+    void writeTopOIsoSurface() const;
     scalar partialVolumePatchSum(label patchi) const;
     void allAdjointObjectives(double t);
     void forceObjective(Objective& o, const std::vector<Tensor>& devReff, bool updateDerivatives);

@@ -197,6 +197,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/adjoint_parameterisation.cpp
   src/solvers/adjoint_shape.cpp
   src/solvers/adjoint_topology.cpp
+  src/solvers/adjoint_topology_iso.cpp
   src/solvers/basic.cpp
   src/solvers/boundary.cpp
   src/solvers/basic_more.cpp
