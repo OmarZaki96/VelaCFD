@@ -1,0 +1,1 @@
+- Laplacian mesh motion no longer re-evaluates slip point patches before the motion solve; like OpenFOAM v1912 they keep the previous solve's values in the non-orthogonal correction (about 1e-7 on curved slip walls).
