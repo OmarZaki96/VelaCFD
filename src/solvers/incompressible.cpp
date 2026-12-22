@@ -4,6 +4,7 @@
 // Shared parts of the incompressible SIMPLE and PIMPLE solvers: case set-up,
 // momentum assembly, and the Rhie-Chow pressure corrector (simpleFoam and
 // pimpleFoam pEqn.H). Every field operation is a device kernel.
+#include <cfloat>
 #include "vela/solvers/incompressible.hpp"
 
 #include <cmath>
@@ -1521,8 +1522,23 @@ void IncompressibleSolver::adjustPhi(fv::surfaceScalarField& phiHbyA) {
     const fv::volVectorField& U = *U_;
     const scalar* ph = phiHbyA.values().data();
     double massIn = 0, fixedOut = 0, adjOut = 0;
+    // OpenFOAM 13 counts the flux of coupled patches other than processor
+    // patches (cyclic, ...) as inflow and adjustable outflow (each side's
+    // own face flux), but scales only uncoupled patches.
+    const bool of13 = io::foundationDialect();
+    const FvMesh& fm = ctx_->mesh();
     for (label i = 0; i < U.nPatches(); ++i) {
         const fv::PatchField<Vec3>& pf = U.patchField(i);
+        if (of13 && pf.coupled() && pf.size() > 0 && fm.coupledPatch(i)) {
+            const std::string& t = fm.patches()[static_cast<std::size_t>(i)].type;
+            if (t == "processor" || t == "processorCyclic") continue;
+            const label c0 = fm.coupledFace(i, 0);
+            massIn += parallel_sum<scalar>(
+                pf.size(), VELA_LAMBDA(label k) { return ph[c0 + k] < 0 ? -ph[c0 + k] : scalar(0); });
+            adjOut += parallel_sum<scalar>(
+                pf.size(), VELA_LAMBDA(label k) { return ph[c0 + k] > 0 ? ph[c0 + k] : scalar(0); });
+            continue;
+        }
         if (pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
         const label s0 = pf.start();
         const scalar in =
@@ -1537,9 +1553,13 @@ void IncompressibleSolver::adjustPhi(fv::surfaceScalarField& phiHbyA) {
     massIn = sums[0];
     fixedOut = sums[1];
     adjOut = sums[2];
+    // OpenFOAM: sum(mag(phi)) over the internal faces (OpenFOAM 13 checks
+    // against small = DBL_EPSILON, v1912 against 1e-15).
+    const label nTotalFaces = of13 ? fm.nPolyInternalFaces() : v.m.nInternalFaces;
     const double totalFlux =
-        kVSmall + parallel::sum(parallel_sum<scalar>(v.m.nInternalFaces, VELA_LAMBDA(label f) { return absS(ph[f]); }));
-    if (adjOut > kVSmall && adjOut / totalFlux > 1e-15) {
+        kVSmall + parallel::sum(parallel_sum<scalar>(nTotalFaces, VELA_LAMBDA(label f) { return absS(ph[f]); }));
+    const double smallCorr = of13 ? DBL_EPSILON : 1e-15;
+    if (adjOut > kVSmall && adjOut / totalFlux > smallCorr) {
         const scalar massCorr = static_cast<scalar>((massIn - fixedOut) / adjOut);
         scalar* pw = phiHbyA.values().data();
         for (label i = 0; i < U.nPatches(); ++i) {
