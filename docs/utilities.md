@@ -3230,6 +3230,13 @@ mirrors, as its Allrun.pre, and a new time) and the cavity with a cell
 zone mirrored about a plane equation, embedded points, a plane inside the
 mesh and in binary format. A must-fail control changes the plane tolerance.
 
+In the OpenFOAM v2412 dialect the log names the dictionary's file (so
+`Reading mirrorMeshDict.X` with `-dict system/mirrorMeshDict.X`). The
+`mirrorMesh2412` gate (`tests/utilities/mirror_mesh2412_validation.sh`)
+compares files and logs with stored v2412 output for a named `-dict` with
+`-overwrite` and a binary mesh; both mirrorMesh calls of the v2412
+tutorials are identical.
+
 ## polyDualMesh
 
 ```bash

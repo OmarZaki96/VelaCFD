@@ -196,6 +196,9 @@ int runMirrorMesh(const std::vector<std::string>& argv) {
                             : dictPath;
             if (dictPath.empty() && !region.empty()) dictFile = root / "system" / region / "mirrorMeshDict";
             std::cout << "Reading \"" << shown << "\"\n\n";
+        } else if (io::esiVersion() >= 2412) {
+            // (v2412: the dictionary's file name, so -dict's name)
+            std::cout << "Reading " << dictFile.filename().string() << "\n\n";
         } else {
             std::cout << "Reading mirrorMeshDict\n\n";
         }
