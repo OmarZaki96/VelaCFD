@@ -137,7 +137,7 @@ aeroFoil and wingMotion wings: 93% of wall faces). Not meshed:
 annularCombustorTurbine (cylindrical background) and addLayersToFaceZone
 (castellatedMesh false).
 
-Speed and memory, LES motorBike (level (6 7) style, serial, one core): poly-hexcore 3.63M cells in 298 s with 5.3 GB peak memory;
+Speed and memory on the LES motorBike tutorial (both serial): poly-hexcore 3.63M cells in 298 s with 5.3 GB peak memory;
 snappyHexMesh 3.24M cells in 1372 s with 4.6 GB.
 
 Known limits: skewed wall triangles in cells whose only wall face is that triangle; `cutCells
