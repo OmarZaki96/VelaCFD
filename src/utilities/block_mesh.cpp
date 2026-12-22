@@ -1144,7 +1144,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                 if (td.found("origin")) {
                     const auto o = td.get<std::vector<double>>("origin");
                     if (o.size() != 3) throw std::runtime_error(dictPath + "/transform/origin: expected a vector");
-                    xOrigin = Vec3{o[0], o[1], o[2]};
+                    xOrigin = Vec3{static_cast<scalar>(o[0]), static_cast<scalar>(o[1]), static_cast<scalar>(o[2])};
                 }
                 const io::Dictionary* rd = nullptr;
                 std::string rtype;
@@ -1192,8 +1192,9 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         auto finalPoint = [&](Vec3 p) {
             if (prescale != 1) p = prescale * p;
             if (xRotate) {
-                const Vec3 r{xR[0] * p.x + xR[1] * p.y + xR[2] * p.z, xR[3] * p.x + xR[4] * p.y + xR[5] * p.z,
-                             xR[6] * p.x + xR[7] * p.y + xR[8] * p.z};
+                const Vec3 r{static_cast<scalar>(xR[0] * p.x + xR[1] * p.y + xR[2] * p.z),
+                             static_cast<scalar>(xR[3] * p.x + xR[4] * p.y + xR[5] * p.z),
+                             static_cast<scalar>(xR[6] * p.x + xR[7] * p.y + xR[8] * p.z)};
                 p = xTranslate ? Vec3{r.x + xOrigin.x, r.y + xOrigin.y, r.z + xOrigin.z} : r;
             } else if (xTranslate) {
                 p = Vec3{p.x + xOrigin.x, p.y + xOrigin.y, p.z + xOrigin.z};

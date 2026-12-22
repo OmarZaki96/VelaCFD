@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -38,8 +39,9 @@ void logAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, std::size_t i
     // box, inflated by 0.05 of its diagonal, must hold the source patch's.
     if (p.coupling.AMIRequireMatch) {
         const auto box = [&](const Patch& q, Vec3& lo, Vec3& hi) {
-            lo = Vec3{1e300, 1e300, 1e300};
-            hi = Vec3{-1e300, -1e300, -1e300};
+            const scalar big = std::numeric_limits<scalar>::max();
+            lo = Vec3{big, big, big};
+            hi = Vec3{-big, -big, -big};
             for (label f = q.start; f < q.start + q.size; ++f)
                 for (label k = 0; k < mesh.faceSize(f); ++k) {
                     const Vec3& x = mesh.points[mesh.face(f)[k]];
@@ -50,7 +52,7 @@ void logAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, std::size_t i
         Vec3 sLo, sHi, tLo, tHi;
         box(p, sLo, sHi);
         box(nb, tLo, tHi);
-        const double ext = 0.05 * mag(tHi - tLo);
+        const scalar ext = static_cast<scalar>(0.05 * mag(tHi - tLo));
         const Vec3 iLo = tLo - Vec3{ext, ext, ext}, iHi = tHi + Vec3{ext, ext, ext};
         const bool inside =
             sLo.x >= iLo.x && sLo.y >= iLo.y && sLo.z >= iLo.z && sHi.x <= iHi.x && sHi.y <= iHi.y && sHi.z <= iHi.z;

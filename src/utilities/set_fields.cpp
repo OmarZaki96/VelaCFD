@@ -475,7 +475,8 @@ private:
                 if (cp.ghostTransform[g] >= 0) {
                     const Tensor& R = cp.transforms[static_cast<std::size_t>(cp.ghostTransform[g])];
                     if (nc == 3) {
-                        const Vec3 v = transform(R, Vec3{nbr[0], nbr[1], nbr[2]});
+                        const Vec3 v = transform(R, Vec3{static_cast<scalar>(nbr[0]), static_cast<scalar>(nbr[1]),
+                                                         static_cast<scalar>(nbr[2])});
                         nbr[0] = v.x;
                         nbr[1] = v.y;
                         nbr[2] = v.z;

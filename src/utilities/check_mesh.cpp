@@ -642,7 +642,7 @@ void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io:
                 for (label f : cells[c]) {
                     sumA += mag(geo.faceAreas[f]);
                     const Vec3 d = geo.faceCentres[f] - geo.cellCentres[c];
-                    maxMag = std::max(maxMag, dot(d, d));
+                    maxMag = std::max<double>(maxMag, dot(d, d));
                 }
                 sumA /= static_cast<double>(cells[c].size());
                 if (sumA > kRootVSmall) {
@@ -1620,7 +1620,11 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     for (const auto& z : extras.pointZones) {
                         // An empty zone: boundBox's invalid box (GREAT = 1e150).
                         Vec3 lo{bigScalar, bigScalar, bigScalar}, hi{-bigScalar, -bigScalar, -bigScalar};
-                        if (z.labels.empty()) lo = {1e150, 1e150, 1e150}, hi = {-1e150, -1e150, -1e150};
+                        if (z.labels.empty()) {
+                            const scalar big =
+                                static_cast<scalar>(std::min<double>(1e150, std::numeric_limits<scalar>::max()));
+                            lo = {big, big, big}, hi = {-big, -big, -big};
+                        }
                         for (label q : z.labels) {
                             const Vec3& x = mesh.points[q];
                             lo = {std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z)};
@@ -1670,7 +1674,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     for (label i = 0; i < p.size; ++i) n += unitOrZero(geo.faceAreas[p.start + i]);
                     n = n / static_cast<double>(p.size);
                     auto c = [](double x) { return (x >= 0 ? 1.0 : -1.0) * (std::max(std::abs(x), 0.5) - 0.5); };
-                    const Vec3 cn = unitOrZero(Vec3{c(n.x), c(n.y), c(n.z)});
+                    const Vec3 cn = unitOrZero(
+                        Vec3{static_cast<scalar>(c(n.x)), static_cast<scalar>(c(n.y)), static_cast<scalar>(c(n.z))});
                     wedgeVec += Vec3{std::abs(cn.x), std::abs(cn.y), std::abs(cn.z)};
                     wedges.push_back({p.name, dot(cn, n)});
                 }
@@ -2322,12 +2327,12 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                         for (std::size_t i = 0; i < cf.size() && !concave; ++i) {
                             const label fi = cf[i];
                             Vec3 fN = geo.faceAreas[fi];
-                            fN = fN / std::max(mag(fN), kVSmall);
+                            fN = fN / std::max<scalar>(mag(fN), static_cast<scalar>(kVSmall));
                             if (mesh.owner[fi] != c) fN = -1.0 * fN;
                             for (std::size_t j = 0; j < cf.size(); ++j) {
                                 if (j == i) continue;
                                 Vec3 pC = geo.faceCentres[cf[j]] - geo.faceCentres[fi];
-                                pC = pC / std::max(mag(pC), kVSmall);
+                                pC = pC / std::max<scalar>(mag(pC), static_cast<scalar>(kVSmall));
                                 if (dot(pC, fN) > -1e-6) {
                                     concave = true;
                                     bad.insert(c);
