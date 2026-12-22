@@ -62,6 +62,7 @@ interIsoFoam sections below.
 
 | Case file entry | Handling |
 | --- | --- |
+| `useImplicit true` on a coupled (cyclicAMI, cyclic) patch condition | approximated: v2412 assembles the coupling into one matrix; VelaCFD couples through the patch interface, which is what `useImplicit false` computes (the basic/simpleFoam/implicitAMI tutorial matches v2412 to 3e-11 with `useImplicit false`, and differs by 4e-2 in the face flux with `true`). |
 | `streamLine` / `wallBoundedStreamLine` `direction forward \| backward \| bidirectional` | read (v1912's `trackForward` still works; giving both is an error). Bidirectional seeds a backward and a forward particle per seed point, written as separate tracks, as v2412 does. |
 | Mesh in a time directory (`PDRMesh -overwrite` writes `0/polyMesh`) | the mesh is read from the latest time directory, at or before the start time, that has `polyMesh/faces`, else from `constant/polyMesh` (OpenFOAM's faces instance rule). `cellSet` selections of fvOptions are read next to it. |
 | Function1 `table` with `file "<constant>/name"` | the table list is read from that file. `$FOAM_CASE/`, `<case>/`, `<constant>/` and `<system>/` expand in table and CSV file names. |
