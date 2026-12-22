@@ -58,7 +58,7 @@ docker build -f packaging/docker/Dockerfile.cpu -t velacfd:cpu .
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVELA_BUILD_TESTS=OFF \
-      -DVELA_INSTALL_SOLVER_EXECUTABLES=OFF
+      -DVELA_INSTALL_SOLVER_EXECUTABLES=OFF -DCMAKE_SKIP_INSTALL_ALL_DEPENDENCY=ON
 cmake --build build -j --target vela_cli
 cd build && cpack -G "TGZ;DEB"
 ```
