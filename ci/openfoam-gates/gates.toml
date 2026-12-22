@@ -720,7 +720,7 @@ name = "mppicInter"
 title = "VOF with an MPPIC cloud (MPPICInterFoam) validation against OpenFOAM"
 shard = "solvers-2"
 script = "tests/lagrangian/mppic_inter_validation.sh"
-estimate = 200
+estimate = 260
 
 [[gate]]
 name = "uncoupledKinematic"

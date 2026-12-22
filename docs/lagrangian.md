@@ -459,8 +459,10 @@ sub-cycle of the first step (the time index continues from
 `uniform/time` on restart); and `ddt(alphac rho, U)` takes its first old
 level from `alphac` as read (zero on a fresh start).
 
-Refused: local time stepping, time schemes other than Euler, moving
-meshes, `fvOptions`, coupled patches and `-parallel`.
+Decomposed runs (`-parallel`) are supported and follow OpenFOAM v1912's
+(a processor without parcels still takes part in the stochastic isotropy
+model's averages). Refused: local time stepping, time schemes other than
+Euler, moving meshes, `fvOptions` and coupled (cyclic, AMI) patches.
 
 The twoPhasePachuka tutorial's curved mesh cannot serve as a reference:
 OpenFOAM v1912 diverges on it within two steps. The gate uses the
