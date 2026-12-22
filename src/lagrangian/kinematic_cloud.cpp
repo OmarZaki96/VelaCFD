@@ -2668,8 +2668,8 @@ void KinematicCloud::readProperties() {
                 // plain one (its collision fields stay zero).
                 if ((colliding_ && collision_) || mppicCloud_ || reacting_.kind == CloudKind::heterogeneous ||
                     (reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6)))
-                    refuse("cloudFunctions", rel +
-                                                 ": " + type + " of colliding, MPPIC, heterogeneous or "
+                    refuse("cloudFunctions", rel + ": " + type +
+                                                 " of colliding, MPPIC, heterogeneous or "
                                                  "child-making spray clouds is not supported yet");
                 PatchPostProcessingFn f;
                 f.name = name;
@@ -2704,8 +2704,7 @@ void KinematicCloud::readProperties() {
             if (type == "ReynoldsNumber" || type == "WeberNumber") {
                 // KinematicReynoldsNumber / KinematicWeberNumber; the thermo
                 // and reacting clouds' versions use other carrier values.
-                if (reacting_.kind != CloudKind::kinematic || mppicCloud_ || (colliding_ && collision_) ||
-                    !transient_)
+                if (reacting_.kind != CloudKind::kinematic || mppicCloud_ || (colliding_ && collision_) || !transient_)
                     refuse("cloudFunctions", rel + ": cloud function " + type +
                                                  " of a thermo, reacting, MPPIC, colliding or steady cloud is not "
                                                  "supported yet");
@@ -5793,7 +5792,17 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
         injectors_.push_back(std::move(in));
         return;
     }
-    if (in.type != 2 && in.type != 3 && in.type != 7) in.U0 = d.get<Vec3>("U0");
+    if (in.type == 1) {
+        const std::string vt = d.getOrDefault<std::string>("velocityType", "fixedValue");
+        if (vt == "patchValue")
+            in.velocityType = 1;
+        else if (vt == "zeroGradient")
+            in.velocityType = 2;
+        else if (vt != "fixedValue")
+            refuse("velocityType", rel + ": " + key + ": velocityType " + vt +
+                                       " (fixedValue, patchValue and zeroGradient are supported)");
+    }
+    if (in.type != 2 && in.type != 3 && in.type != 7 && in.velocityType == 0) in.U0 = d.get<Vec3>("U0");
     const io::Dictionary& sd = d.subDict("sizeDistribution");
     const std::string st = sd.get<std::string>("type");
     if (foundation_) {
@@ -5989,6 +5998,7 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
         for (const Patch& q : pm.patches)
             if (q.name == patch) pp = &q;
         if (!pp) throw std::runtime_error(rel + ": " + key + ": no patch " + patch);
+        in.patchBoundaryStart = pp->start - pm.nInternalFaces();
         // patchInjectionBase::updateMesh: the patch faces' triangles and
         // their cumulative areas (starting with 0).
         in.triCumulative.push_back(0.0);
@@ -6323,7 +6333,7 @@ double KinematicCloud::sampleSize(const Injector& in) {
     return std::min(std::max(x, in.minValue), in.maxValue);
 }
 
-bool KinematicCloud::patchInjectionPosition(const Injector& in, Vec3& p, label& cell) {
+bool KinematicCloud::patchInjectionPosition(Injector& in, Vec3& p, label& cell) {
     // patchInjectionBase::setPositionAndCell
     const double areaFraction = 0.0 + globalSample01() * (in.patchArea - 0.0);
     // The processor whose share of the patch area holds areaFraction (none
@@ -6345,14 +6355,21 @@ bool KinematicCloud::patchInjectionPosition(const Injector& in, Vec3& p, label& 
         }
     const auto facei = static_cast<std::size_t>(in.triToFace[tri]);
     cell = in.cellOwners[facei];
+    in.lastFace = static_cast<label>(facei);
     const PolyMesh& pm = mesh_.mesh();
     const D3 A = d3(pm.points[static_cast<std::size_t>(in.triPts[3 * tri])]);
     const D3 B = d3(pm.points[static_cast<std::size_t>(in.triPts[3 * tri + 1])]);
     const D3 C = d3(pm.points[static_cast<std::size_t>(in.triPts[3 * tri + 2])]);
-    // barycentric2D01(sample01(), sample01()): GCC evaluates
-    // the arguments right to left.
-    double t = rnd_.sample01();
-    double s = rnd_.sample01();
+    // barycentric2D01: v1912 passes (sample01(), sample01()) as arguments,
+    // which GCC evaluates right to left (t drawn first); v2412 draws s first.
+    double s = 0, t = 0;
+    if (io::v2412Dialect()) {
+        s = rnd_.sample01();
+        t = rnd_.sample01();
+    } else {
+        t = rnd_.sample01();
+        s = rnd_.sample01();
+    }
     if (s + t > 1) {
         s = 1 - s;
         t = 1 - t;
@@ -6481,6 +6498,7 @@ void KinematicCloud::inject(double time, double deltaT) {
     std::vector<label> directNew;  // placed by coordinates: not located
     std::vector<label> fromInjector, injAdded(injectors_.size(), 0);
     std::vector<scalar> pHost;  // the carrier pressure (spray parcels)
+    std::vector<Vec3> UbHost, UcHost;  // patchInjection patchValue / zeroGradient velocities
     HostParcels keptNew;
     // Places the new parcels (particle(mesh, position, celli): tracking
     // from the cell centre to the position) and moves each over its own
@@ -6793,6 +6811,14 @@ void KinematicCloud::inject(double time, double deltaT) {
                 }
                 double dk;
                 Vec3 U = in.U0;
+                if (in.type == 1 && in.velocityType == 1) {
+                    if (!Ub_) throw std::logic_error("cloud " + name_ + ": no carrier boundary velocity");
+                    if (UbHost.empty()) UbHost = Ub_->toHost();
+                    U = UbHost[static_cast<std::size_t>(in.patchBoundaryStart + in.lastFace)];
+                } else if (in.type == 1 && in.velocityType == 2) {
+                    if (UcHost.empty()) UcHost = U_->toHost();
+                    U = UcHost[static_cast<std::size_t>(cell)];
+                }
                 if (in.type == 6) {
                     const Injector::LookupEntry& e = in.lookup[lookupEntry];
                     U = e.U;

@@ -685,6 +685,13 @@ private:
         std::shared_ptr<Distribution13> dist13;
         double massFlowRate13 = 0;
         label patchStart13 = 0;
+        // v2412 patchInjection velocityType: 0 fixedValue (U0), 1 patchValue
+        // (the carrier's boundary value on the injection face), 2
+        // zeroGradient (its value in the face's cell); the patch's first
+        // boundary face.
+        int velocityType = 0;
+        label patchBoundaryStart = 0;
+        label lastFace = -1;
         std::vector<double> sumFaceArea13;
         std::vector<double> sumProcArea13;
         std::vector<std::vector<double>> sumFaceTriArea13;
@@ -796,7 +803,7 @@ private:
     double sampleSize(const Injector& in);
     // patchInjectionBase::setPositionAndCell (false: the point falls in the
     // area beyond the last triangle, "another processor's").
-    bool patchInjectionPosition(const Injector& in, Vec3& p, label& cell);
+    bool patchInjectionPosition(Injector& in, Vec3& p, label& cell);
     void steadyEvolve(double time);
     // KinematicCloud::storeState / restoreState of a steady evolve: the
     // parcels, random numbers, injector, patch-interaction and phase-change

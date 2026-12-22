@@ -828,6 +828,13 @@ script = "tests/lagrangian/cloud_functions_v2412_validation.sh"
 estimate = 3
 
 [[gate]]
+name = "patchInjectionVelocityV2412"
+title = "v2412 patchInjection velocityType (fixedValue, patchValue, zeroGradient) against a stored v2412 reference"
+shard = "multiphase-a"
+script = "tests/lagrangian/patch_injection_velocity_v2412_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "filter"
 title = "reactingParcelFoam filter tutorial (lookup-table injection, baffles, face/patch post-processing) validation against OpenFOAM"
 shard = "multiphase-a"

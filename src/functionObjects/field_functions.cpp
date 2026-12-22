@@ -10,8 +10,8 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
-#include <regex>
 #include <ostream>
+#include <regex>
 #include <sstream>
 #include <type_traits>
 
@@ -995,8 +995,8 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         if (sel.empty()) sel = selectPatches({regionName});  // its error message
         patches_ = sel;
         patch_ = sel.front();
-        region_ = "patch " + (patches_.size() > 1 ? regionName
-                                                   : host.context().patches()[static_cast<std::size_t>(patch_)].name);
+        region_ = "patch " +
+                  (patches_.size() > 1 ? regionName : host.context().patches()[static_cast<std::size_t>(patch_)].name);
     } else {
         region_ = regionType + " " + regionName;
     }
