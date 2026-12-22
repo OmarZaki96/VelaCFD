@@ -452,6 +452,8 @@ void RhoCentralSolver::reconstruct() {
             .interp;
     };
     const fv::InterpScheme sRho = scheme("rho"), sU = scheme(U_->name()), sT = scheme(thermo_->T().name());
+    if (sRho.skewCorrected || sU.skewCorrected || sT.skewCorrected)
+        io::refuse("interpolationSchemes", "skewCorrected reconstruct schemes");
 
     fv::volScalarField rPsi = calcField(ctx, "rPsi");
     fv::volScalarField c = calcField(ctx, "c");

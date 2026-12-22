@@ -926,7 +926,7 @@ void XiSolver::solveB(bool finalIter) {
         }
         const auto linearDiv = [&](const fv::volVectorField& f, const std::string& term) {
             const fv::DivScheme ds = schemes_.div(term);
-            if (ds.interp.kind != fv::Interp::linear || ds.bounded)
+            if (ds.interp.kind != fv::Interp::linear || ds.interp.skewCorrected || ds.bounded)
                 io::refuse("fvSchemes", term + ": only Gauss linear is supported");
             return fv::fvc::div(fv::fvc::flux(f));
         };
@@ -1719,7 +1719,7 @@ fv::volScalarField XiSolver::sigmas13(const fv::volVectorField& n) const {
     }
     const auto linearDiv = [&](const fv::volVectorField& f, const std::string& term) {
         const fv::DivScheme ds = schemes_.div(term);
-        if (ds.interp.kind != fv::Interp::linear || ds.bounded)
+        if (ds.interp.kind != fv::Interp::linear || ds.interp.skewCorrected || ds.bounded)
             io::refuse("fvSchemes", term + ": only Gauss linear is supported");
         return fv::fvc::div(fv::fvc::flux(f));
     };
@@ -1861,7 +1861,7 @@ void XiSolver::correctXi13(bool finalIter, const fv::surfaceScalarField& phiSt, 
         parallel_for(nb, VELA_LAMBDA(label i) { tb[i] = ub[i] + (sb[i] * xb[i]) * pnb[i]; });
         Ut.updateGhosts();
         const fv::DivScheme ds = schemes_.div("div((U+((Su*Xi)*n)))");
-        if (ds.interp.kind != fv::Interp::linear || ds.bounded)
+        if (ds.interp.kind != fv::Interp::linear || ds.interp.skewCorrected || ds.bounded)
             io::refuse("fvSchemes", "div((U+((Su*Xi)*n))): only Gauss linear is supported");
         const fv::volScalarField divUt = fv::fvc::div(fv::fvc::flux(Ut));
         const fv::volTensorField gradUt = fv::fvc::grad(Ut, schemes_.grad("grad((U+((Su*Xi)*n)))"));

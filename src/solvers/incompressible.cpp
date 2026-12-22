@@ -470,6 +470,14 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     ctx_->registry().setStartTime(case_.dataDir(), t0.name);
     // pimpleFoam makes its flux relative with the ddt scheme's mesh flux.
     ctx_->setBackwardOnMovingMesh(setup_.interfaceTracking && !setup_.compressible);
+    // interpolationSchemes default skewCorrected linear: fvc::flux,
+    // interpolate(U) (Uf), interpolate(rAU) and the ddtCorr old-time flux
+    // add OpenFOAM's skewness correction (other entries: see below).
+    if (const io::Dictionary* is = case_.fvSchemes().findDict("interpolationSchemes")) {
+        if (const io::Entry* e = is->findEntry("default", false, false);
+            e && e->isStream() && io::toString(e->stream()) == "skewCorrected linear" && algorithm_ != "central")
+            ctx_->setSkewCorrectedInterpolation(true);
+    }
     ctx_->setFaceZones(&case_.meshExtras().faceZones);
     if (!procPatches.empty()) {
         ctx_->setProcessorHalo(std::make_shared<const parallel::ProcessorHalo>(
@@ -675,6 +683,10 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         for (const io::Entry* e : is->entries()) {
             e->markUsed();
             if (algorithm_ == "central" && e->keyword().rfind("reconstruct(", 0) == 0) continue;
+            // default skewCorrected linear: fvc::flux, interpolate(U) (Uf),
+            // interpolate(rAU) and the ddtCorr old-time flux add OpenFOAM's
+            // skewness correction.
+            if (e->keyword() == "default" && ctx_->skewCorrectedInterpolation()) continue;
             if (!e->isStream() || io::toString(e->stream()) != "linear")
                 io::notices().approximated(is->sourceName(), "interpolationSchemes/" + e->keyword(),
                                            "face interpolation is always linear");
@@ -1672,12 +1684,51 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
         std::unique_ptr<fv::surfaceScalarField> ddtCorr;
         if (!mrf_->empty() && !foundationMrf) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
         scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
+        // interpolationSchemes default skewCorrected linear: the skewness
+        // corrections of interpolate(rAU), dotInterpolate(Sf, U.oldTime())
+        // and (backward) of the combined old levels.
+        Array<scalar> skR;
+        Array<Vec3> skO, skB;
+        const scalar* skr = nullptr;
+        const Vec3* sko = nullptr;
+        const Vec3* skb = nullptr;
+        if (ctx.skewCorrectedInterpolation()) {
+            if (cn) io::refuse("fvSchemes", "skewCorrected interpolation with ddt(U) CrankNicolson");
+            const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+            skR = Array<scalar>(nf);
+            skO = Array<Vec3>(nf);
+            scalar* r0 = skR.data();
+            Vec3* o0 = skO.data();
+            parallel_for(nf, VELA_LAMBDA(label f) {
+                r0[f] = 0;
+                o0[f] = Vec3{};
+            });
+            if (fv::fvc::addSkewCorrection(rAU, r0)) {
+                skr = r0;
+                fv::fvc::addSkewCorrection(ctx, U.name() + "_0", uo, uob, o0);
+                sko = o0;
+                if (backward) {
+                    Array<Vec3> ci(nc), cb(nb);
+                    Vec3* pci = ci.data();
+                    Vec3* pcb = cb.data();
+                    parallel_for(nc, VELA_LAMBDA(label c) { pci[c] = c0 * uo[c] - c00 * uoo[c]; });
+                    parallel_for(nb, VELA_LAMBDA(label b) { pcb[b] = c0 * uob[b] - c00 * uoob[b]; });
+                    skB = Array<Vec3>(nf);
+                    Vec3* b0 = skB.data();
+                    parallel_for(nf, VELA_LAMBDA(label f) { b0[f] = Vec3{}; });
+                    fv::fvc::addSkewCorrection(ctx, "U_0_00", pci, pcb, b0);
+                    skb = b0;
+                }
+            }
+        }
         parallel_for(
             nf, VELA_LAMBDA(label f) {
                 const scalar a = v.active(f);
                 const Vec3 Sf = v.m.Sf[f];
                 // Coupling coefficient from the old-time flux mismatch.
-                const scalar corrOld = po[f] - a * dot(Sf, faceValue(v.m, uo, uob, f));
+                scalar dO = dot(Sf, faceValue(v.m, uo, uob, f));
+                if (sko) dO += dot(Sf, sko[f]);
+                const scalar corrOld = po[f] - a * dO;
                 scalar coeff =
                     fixedCoeff >= 0 ? fixedCoeff : scalar(1) - minS(absS(corrOld) / (absS(po[f]) + small), scalar(1));
                 if (f >= v.m.nInternalFaces)
@@ -1687,12 +1738,16 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
                 scalar phiCorr = corrOld;
                 if (backward) {
                     const Vec3 uf = c0 * faceValue(v.m, uo, uob, f) - c00 * faceValue(v.m, uoo, uoob, f);
-                    phiCorr = (c0 * po[f] - c00 * poo[f]) - a * dot(Sf, uf);
+                    scalar dB = dot(Sf, uf);
+                    if (skb) dB += dot(Sf, skb[f]);
+                    phiCorr = (c0 * po[f] - c00 * poo[f]) - a * dB;
                 } else if (cn) {
                     // Explicit part of ddt(phi) - flux(ddt(U)) under Crank-Nicolson.
                     phiCorr = cnCoef * corrOld + cnOff * dt * (pd0[f] - a * dot(Sf, faceValue(v.m, d0, d0b, f)));
                 }
-                ph[f] += faceValue(v.m, ri, rb, f) * coeff * rDt * phiCorr;
+                scalar rf = faceValue(v.m, ri, rb, f);
+                if (skr) rf += skr[f];
+                ph[f] += rf * coeff * rDt * phiCorr;
             });
         if (ddtCorr) {
             mrf_->zeroFilter(*ddtCorr);
@@ -1815,6 +1870,21 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         const scalar* ti = rAtU->internal().data();
         const scalar* tb = rAtU->boundary().data();
         scalar* ph = phiHbyA.values().data();
+        // skewCorrected default interpolation: interpolate(rAtU - rAU) gets
+        // the skewness correction of the difference field.
+        Array<scalar> skD;
+        const scalar* skd = nullptr;
+        if (ctx.skewCorrectedInterpolation()) {
+            Array<scalar> di(nc), db(nb);
+            scalar* pdi = di.data();
+            scalar* pdb = db.data();
+            parallel_for(nc, VELA_LAMBDA(label c) { pdi[c] = ti[c] - ri[c]; });
+            parallel_for(nb, VELA_LAMBDA(label b) { pdb[b] = tb[b] - rb[b]; });
+            skD = Array<scalar>(nf);
+            scalar* pd = skD.data();
+            parallel_for(nf, VELA_LAMBDA(label f) { pd[f] = 0; });
+            if (fv::fvc::addSkewCorrection(ctx, "(rAtU-rAU)", pdi, pdb, pd)) skd = pd;
+        }
         parallel_for(
             nf, VELA_LAMBDA(label f) {
                 scalar d;
@@ -1826,6 +1896,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
                     const label b = f - v.m.nInternalFaces;
                     d = tb[b] - rb[b];
                 }
+                if (skd) d += skd[f];
                 ph[f] += v.active(f) * d * sg[f] * v.m.magSf[f];
             });
         const auto gp = fv::fvc::grad(p, gradP);

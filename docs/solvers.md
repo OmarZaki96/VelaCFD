@@ -633,7 +633,11 @@ liquid (fixed gradient on the surface from adsorption and desorption); the
 surface tension follows `Cs`. Run the tutorial's `makePerturbation` step
 with OpenFOAM, or `tests/solvers/droplet_perturbation.py` and one
 `moveDynamicMesh` step. The tutorial's `skewCorrected linear`
-interpolation and convection are taken as `linear` (with notices). Checked against v1912
+convection and default interpolation (the fluxes, `Uf`, `interpolate(rAU)`
+and the ddtCorr old-time flux) follow OpenFOAM's skewness correction:
+`skewCorrectionVectors & linear(Gauss linear grad)` on a mesh whose
+`max(|scv| deltaCoeffs)` reaches 1e-5 (single-domain meshes without
+coupled patches). Checked against v1912
 over 25 steps (about 1e-12, gate interfaceSurfactant), with and without
 surfactant; v1912 itself goes unstable on this tutorial at about 1.4 ms,
 and VelaCFD diverges at the same step.

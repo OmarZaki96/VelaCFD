@@ -304,7 +304,7 @@ FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionar
         // up when the function object runs.
         const std::string key = "div(" + fields_[0] + ")";
         const fv::DivScheme ds = host.schemes().div(key);
-        if (ds.bounded || ds.interp.kind != fv::Interp::linear) {
+        if (ds.bounded || ds.interp.kind != fv::Interp::linear || ds.interp.skewCorrected) {
             io::refuse("divSchemes", key + " " + host.schemes().entry("divSchemes", key) + " in function object " +
                                          name_ + " (Gauss linear is supported)");
         }
