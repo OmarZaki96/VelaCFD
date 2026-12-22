@@ -1,0 +1,180 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// OpenFOAM 13's waveAlpha and waveVelocity (vela/fv/derived_patch_fields.hpp).
+// The wave superposition is built once per case, on first use, from
+// constant/waveProperties and constant/g; the patch values are computed on
+// the host in double precision, as OpenFOAM 13 does, and uploaded.
+
+#include <filesystem>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "vela/core/exec.hpp"
+#include "vela/core/fill.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
+#include "vela/fv/foundation_waves.hpp"
+#include "vela/fv/fv_options.hpp"
+#include "vela/fv/level_set13.hpp"
+#include "vela/fv/wave13.hpp"
+#include "vela/io/dictionary.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/mesh/geometry.hpp"
+
+namespace vela::fv {
+
+namespace fs = std::filesystem;
+namespace w13 = waves13;
+
+namespace waves13 {
+
+namespace {
+
+struct State : RegistryObject {
+    std::unique_ptr<WaveSuperposition> waves;
+    const PolyMesh* mesh = nullptr;
+    MeshGeometry geo;
+    std::unique_ptr<WaveMesh> faces;   // faces only
+    std::unique_ptr<WaveMesh> cells;   // with the tet decomposition
+};
+
+const char* kKey = "waveSuperposition13";
+
+State& state(const FvContext& ctx) {
+    FieldRegistry& reg = ctx.registry();
+    if (auto o = std::dynamic_pointer_cast<State>(reg.object(kKey))) return *o;
+    const PolyMesh* pm = reg.polyMesh();
+    if (!pm) io::refuse("waveProperties", "this solver does not provide the mesh the OpenFOAM 13 wave models need");
+    const std::string caseDir = io::notices().caseDir().empty() ? "." : io::notices().caseDir();
+    io::ParseOptions po;
+    po.caseDir = caseDir;
+    const fs::path file = fs::path(caseDir) / "constant" / "waveProperties";
+    if (!fs::exists(file)) throw std::runtime_error("the OpenFOAM 13 wave models need constant/waveProperties");
+    const io::Dictionary props = io::readDictionary(file.string(), po);
+    const fs::path gp = fs::path(caseDir) / "constant" / "g";
+    if (!fs::exists(gp)) throw std::runtime_error("the OpenFOAM 13 wave models need constant/g");
+    const io::Dictionary gd = io::readDictionary(gp.string(), po);
+    const Vec3 g = options_detail::readDimensionedVector(gd, "value");
+    auto s = std::make_shared<State>();
+    s->waves = std::make_unique<WaveSuperposition>(props, P3{double(g.x), double(g.y), double(g.z)}, std::cout, 6);
+    s->mesh = pm;
+    s->geo = computeGeometry(*pm);
+    s->faces = std::make_unique<WaveMesh>(*pm, s->geo, false);
+    reg.storeObject(kKey, s);
+    return *s;
+}
+
+}  // namespace
+
+const WaveSuperposition& superposition(const FvContext& ctx) { return *state(ctx).waves; }
+
+std::vector<double> patchFraction(const FvContext& ctx, label patchi, double t, bool liquid) {
+    State& s = state(ctx);
+    const Patch& pp = s.mesh->patches.at(static_cast<std::size_t>(patchi));
+    std::vector<P3> fc(static_cast<std::size_t>(pp.size));
+    for (label i = 0; i < pp.size; ++i) fc[static_cast<std::size_t>(i)] = toP(s.geo.faceCentres[pp.start + i]);
+    return faceFraction(*s.faces, pp, s.waves->height(t, fc), s.waves->height(t, s.faces->points), !liquid);
+}
+
+std::vector<P3> patchVelocity(const FvContext& ctx, label patchi, double t) {
+    State& s = state(ctx);
+    const Patch& pp = s.mesh->patches.at(static_cast<std::size_t>(patchi));
+    std::vector<P3> fc(static_cast<std::size_t>(pp.size));
+    for (label i = 0; i < pp.size; ++i) fc[static_cast<std::size_t>(i)] = toP(s.geo.faceCentres[pp.start + i]);
+    const std::vector<P3>& pts = s.faces->points;
+    return faceAverage(*s.faces, pp, s.waves->height(t, fc), s.waves->height(t, pts), s.waves->UGas(t, fc),
+                       s.waves->UGas(t, pts), s.waves->ULiquid(t, fc), s.waves->ULiquid(t, pts));
+}
+
+}  // namespace waves13
+
+namespace {
+
+template <class T>
+const PatchFieldSpec<T>& needValue13(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec,
+                                     const char* type) {
+    if (spec.value.empty() && ctx.patches()[patchi].size > 0)
+        io::refuse(type, "patch " + ctx.patches()[patchi].name +
+                             ": without a value entry (OpenFOAM 13 takes the cell values; run setWaves first)");
+    return spec;
+}
+
+}  // namespace
+
+template <class T>
+Wave13PatchField<T>::Wave13PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec,
+                                      const char* typeName)
+    : MixedPatchField<T>(ctx, patchi, MixedPatchField<T>::Kind::fixedValue, needValue13(ctx, patchi, spec, typeName),
+                         typeName) {
+    if (spec.dict) {
+        if constexpr (std::is_same_v<T, scalar>) liquid_ = spec.dict->template getOrDefault<bool>("liquid", true);
+        phiName_ = spec.dict->template getOrDefault<std::string>("phi", "phi");
+        // Older OpenFOAM's waveAlpha switch; OpenFOAM 13 does not read it.
+        if (const io::Entry* e = spec.dict->findEntry("inletOutlet")) e->markUsed();
+        // libs (libwaves.so) is the library OpenFOAM loads for this type.
+        if (const io::Entry* e = spec.dict->findEntry("libs")) e->markUsed();
+    }
+    fillArray(outflow_, this->size_, scalar(0));
+}
+
+template <class T>
+Wave13PatchField<T>::~Wave13PatchField() = default;
+
+template <class T>
+void Wave13PatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
+    if (this->size_ == 0) return;
+    const double t = this->ctx_.registry().time();
+    std::vector<T> v(static_cast<std::size_t>(this->size_));
+    if constexpr (std::is_same_v<T, scalar>) {
+        const std::vector<double> a = waves13::patchFraction(this->ctx_, this->patchi_, t, liquid_);
+        for (std::size_t i = 0; i < v.size(); ++i) v[i] = static_cast<scalar>(a[i]);
+    } else {
+        const std::vector<waves13::P3> u = waves13::patchVelocity(this->ctx_, this->patchi_, t);
+        for (std::size_t i = 0; i < v.size(); ++i)
+            v[i] = Vec3{static_cast<scalar>(u[i].x), static_cast<scalar>(u[i].y), static_cast<scalar>(u[i].z)};
+    }
+    this->refValue().assign(v);
+    if (args.phiBoundary || this->ctx_.registry().surfaceScalar(phiName_)) {
+        const scalar* phi = this->patchFlux(args, phiName_);
+        scalar* o = outflow_.data();
+        parallel_for(this->size_, VELA_LAMBDA(label i) { o[i] = phi[i] >= 0 ? scalar(1) : scalar(0); });
+    }
+}
+
+template <class T>
+void Wave13PatchField<T>::valueInternalCoeffs(T* out) const {
+    T* o = out + this->bstart_;
+    const scalar* p = outflow_.data();
+    parallel_for(
+        this->size_, VELA_LAMBDA(label i) {
+            if constexpr (std::is_same_v<T, scalar>) {
+                o[i] = p[i];
+            } else {
+                o[i] = Vec3{p[i], p[i], p[i]};
+            }
+        });
+}
+
+template <class T>
+void Wave13PatchField<T>::valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const {
+    const FvMeshView m = this->ctx_.mesh().view();
+    const label start = this->start_;
+    T* o = out + this->bstart_;
+    const T* b = boundary + this->bstart_;
+    const scalar* p = outflow_.data();
+    parallel_for(
+        this->size_, VELA_LAMBDA(label i) {
+            // (1 - pos0(phi))*value + pos0(phi)*(value - cell value)
+            const T pif = internal[m.owner[start + i]];
+            o[i] = (scalar(1) - p[i]) * b[i] + p[i] * (b[i] - pif);
+        });
+}
+
+template class Wave13PatchField<scalar>;
+template class Wave13PatchField<Vec3>;
+
+}  // namespace vela::fv

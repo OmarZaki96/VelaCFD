@@ -435,6 +435,10 @@ std::unique_ptr<FvOption> makeVoFTurbulenceDampingOption(const std::string& name
                                                          const io::Dictionary& dict, const OptionsHost& host);
 std::unique_ptr<FvOption> makeOUForceOption(const std::string& name, const std::string& type,
                                             const io::Dictionary& dict, const OptionsHost& host);
+// OpenFOAM 13 isotropicDamping and verticalDamping fvModels (types
+// foundationIsotropicDamping, foundationVerticalDamping).
+std::unique_ptr<FvOption> makeWaveDampingOption(const std::string& name, const std::string& type,
+                                                const io::Dictionary& dict, const OptionsHost& host);
 // OpenFOAM 13 massSource and volumeSource (types foundationMassSource,
 // foundationVolumeSource; null for other types).
 std::unique_ptr<FvOption> makeMassSourceOption(const std::string& name, const std::string& type,

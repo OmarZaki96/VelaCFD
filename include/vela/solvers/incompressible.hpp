@@ -926,6 +926,8 @@ protected:
     // (v1912 creates phi's old-old level there, and writes phi_0 from the
     // next step on), or 0 after a restart that read phi_0.
     long long cnCorrFirstAdvance_ = -1;
+    // OpenFOAM 13: the flux-correction ddt0 fields advance once per step.
+    long long cnCorrEvaluated_ = -1;
     bool cnCorrRestarted_ = false;
     // Crank-Nicolson ddt0 fields by name.
     std::map<std::string, CnDdt0<scalar>> cnScalar_;

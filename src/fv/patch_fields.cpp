@@ -1366,7 +1366,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "freestreamPressure") return std::make_unique<FreestreamPressurePatchField>(ctx, patchi, spec);
         if (t == "prghPressure") return std::make_unique<PrghPressurePatchField>(ctx, patchi, spec);
         if (t == "waveSurfacePressure") return std::make_unique<WaveSurfacePressurePatchField>(ctx, patchi, spec);
-        if (t == "waveAlpha") return std::make_unique<WaveAlphaPatchField>(ctx, patchi, spec);
+        if (t == "waveAlpha") {
+            if (io::foundationDialect()) return std::make_unique<Wave13PatchField<scalar>>(ctx, patchi, spec, "waveAlpha");
+            return std::make_unique<WaveAlphaPatchField>(ctx, patchi, spec);
+        }
         if (t == "prghTotalPressure") return std::make_unique<PrghPressurePatchField>(ctx, patchi, spec, true);
         if (t == "prghEntrainmentPressure")
             return std::make_unique<PrghPressurePatchField>(ctx, patchi, spec, false, true);
@@ -1486,7 +1489,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<PressureInletOutletParSlipVelocityPatchField>(ctx, patchi, spec);
         if (t == "fixedNormalInletOutletVelocity")
             return std::make_unique<FixedNormalInletOutletVelocityPatchField>(ctx, patchi, spec);
-        if (t == "waveVelocity") return std::make_unique<WaveVelocityPatchField>(ctx, patchi, spec);
+        if (t == "waveVelocity") {
+            if (io::foundationDialect()) return std::make_unique<Wave13PatchField<Vec3>>(ctx, patchi, spec, "waveVelocity");
+            return std::make_unique<WaveVelocityPatchField>(ctx, patchi, spec);
+        }
         if (t == "maxwellSlipU") return std::make_unique<MaxwellSlipUPatchField>(ctx, patchi, spec);
         if (t == "JohnsonJacksonParticleSlip")
             return std::make_unique<JohnsonJacksonParticleSlipPatchField>(ctx, patchi, spec);

@@ -598,6 +598,9 @@ public:
     // inflow indicator (1 where phi < 0).
     Array<Vec3>& refValue() { return refValue_; }
     Array<scalar>& inflow() { return inflow_; }
+    // OpenFOAM 13: tangentialVelocity is a Function1 of time (null when the
+    // entry is absent or a v1912/v2412 field).
+    const Function1<Vec3>* tangentialFunction() const { return tangentialFn_.get(); }
 
 private:
     std::unique_ptr<Function1<Vec3>> tangentialFn_;  // OpenFOAM 13 tangentialVelocity
@@ -1511,6 +1514,30 @@ public:
 private:
     std::string dictName_;
 };
+
+// OpenFOAM 13's (Foundation) waveVelocity and waveAlpha: the patch faces
+// take the level-set average of the gas and liquid velocities / the liquid
+// (or gas, `liquid false`) fraction of the wave superposition of
+// constant/waveProperties (vela/fv/foundation_waves.hpp), cut on the faces'
+// triangles. fixedValueInletOutlet: a fixed value, but where the flux
+// leaves (phi >= 0) the value coefficients are those of a fixed gradient,
+// value - cell value (OpenFOAM 13 fixedValueInletOutletFvPatchField).
+template <class T>
+class Wave13PatchField : public MixedPatchField<T> {
+public:
+    Wave13PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, const char* typeName);
+    ~Wave13PatchField() override;
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    void valueInternalCoeffs(T* out) const override;
+    void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
+
+private:
+    bool liquid_ = true;
+    std::string phiName_ = "phi";
+    Array<scalar> outflow_;  // pos0(phi) per face
+};
+extern template class Wave13PatchField<scalar>;
+extern template class Wave13PatchField<Vec3>;
 
 // externalCoupled and externalCoupledTemperature: mixed conditions whose
 // coefficients the externalCoupled function object sets from the external

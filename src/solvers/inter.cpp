@@ -381,6 +381,12 @@ void InterSolver::readAlphaControls() {
     // alphaControls.H and interfaceProperties.
     const std::string alphaName = "alpha." + phase1_;
     const io::Dictionary& ad = io::solverDict(case_.fvSolution(), alphaName);
+    // OpenFOAM 13 incompressibleVoF: the twoPhaseSolver alpha controls,
+    // MULES and interfaceCompression scheme, as compressibleVoF's (io::Case
+    // leaves its settings untranslated).
+    if (io::foundationCompressibleForms() &&
+        case_.control().dict.getOrDefault<std::string>("solver", "") == "incompressibleVoF")
+        foundationVoF_ = true;
     if (foundationVoF_) {
         readFoundationAlphaControls(ad);
         return;
@@ -1444,6 +1450,9 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
             }
             const scalar dt0 = static_cast<scalar>(time_->deltaT0());
             if (ti != rhoUCnIndex_ && dt0 > 0) {
+                // OpenFOAM 13: once per step (the assignment updates ddt0's
+                // time index); v1912: at every assembly.
+                if (io::foundationDialect()) rhoUCnIndex_ = ti;
                 const scalar c = (ti > rhoUCnStart_ + 1 ? 1 + psi : scalar(1)) / dt0, k = psi;
                 Vec3* d = ddt0RhoU_.data();
                 const scalar* r0 = rho0_.data();
@@ -1852,6 +1861,11 @@ void InterSolver::step() {
             mixtureNu(ctx_->nBoundaryFaces(), alpha1_->boundary().data(), rho1_, rho2_, nu1_, nu2_,
                       nu_->boundary().data());
             updateRho();
+            // OpenFOAM 13 never asks for rho's old time before the first
+            // fvm::ddt(rho, U) of a run, so that first old time is a copy of
+            // rho after this alpha solve (v1912's interFoam stores it at
+            // start-up). Later steps keep the start-of-step rho.
+            if (outer == 1 && time_->timeIndex() == startTimeIndex_ + 1) rho0_ = rho_->internal().clone();
         } else {
             // interFoam corrects the mixture once more after the alpha
             // sub-cycles: a no-op for the interface except on contact-angle
