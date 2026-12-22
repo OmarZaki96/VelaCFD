@@ -1113,6 +1113,9 @@ protected:
 
     Array<label> sampleCells_;   // -1 for faces sampled on another rank
     bool samplesFaces_ = false;  // nearestPatchFace: sampleCells_ are boundary faces
+    // Sampling another region (a surface film's Tsf/Usf): the values come
+    // from FieldRegistry::regionPatchValues at each update.
+    std::string sampleRegion_;
     // Decomposed runs (PatchMapping send/receive lists).
     std::vector<int> sendProcs_, recvProcs_;
     std::vector<label> sendOffsets_, recvOffsets_;

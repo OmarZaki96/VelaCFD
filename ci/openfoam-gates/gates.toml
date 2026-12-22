@@ -681,6 +681,13 @@ script = "tests/film/film_cloud_validation.sh"
 estimate = 720
 
 [[gate]]
+name = "hotBoxes"
+title = "Film with two coupled patches, mapped heat transfer and coneInjection (reactingParcelFoam hotBoxes) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/film/hot_boxes_validation.sh"
+estimate = 60
+
+[[gate]]
 name = "spray"
 title = "Spray (sprayFoam) validation against OpenFOAM"
 shard = "heat-b"
