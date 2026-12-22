@@ -22,6 +22,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -113,14 +114,21 @@ std::vector<D3> readObjEdgePoints(const std::string& text) {
 
 // Area vector of a polygon, as OpenFOAM computes it (triangles about the
 // average point; a triangle directly).
+// face::areaNormal: a triangle directly, else the sum of the triangles
+// (point, next point, centre), each 0.5*((b - a)^(c - a)), the centre the
+// point sum divided by the count (OpenFOAM's operations, for its round-off).
 D3 areaVector(const std::vector<D3>& p) {
     if (p.size() == 3) return 0.5 * cross(p[1] - p[0], p[2] - p[0]);
     D3 c;
     for (const D3& q : p) c = c + q;
-    c = (1.0 / static_cast<double>(p.size())) * c;
+    const double n = static_cast<double>(p.size());
+    c = D3{c.x / n, c.y / n, c.z / n};
     D3 a;
-    for (std::size_t i = 0; i < p.size(); ++i) a = a + cross(p[i] - c, p[(i + 1) % p.size()] - c);
-    return 0.5 * a;
+    for (std::size_t i = 0; i < p.size(); ++i) {
+        const D3& x = p[i];
+        a = a + 0.5 * cross(p[(i + 1) % p.size()] - x, c - x);
+    }
+    return a;
 }
 
 // ---- constructFrom surface -------------------------------------------------
@@ -914,7 +922,27 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         io::WriteOptions wo = io::readControlDict(caseDir).writeOptions();
         wo.precision = io::readControlDict(src).writeOptions().precision;
         wo.pointsMinPrecision = 0;
-        const auto sourcePatches = dict.get<std::vector<std::string>>("sourcePatches");
+        if (!dict.found("sourcePatches") && dict.found("sourceFaceZones"))
+            io::refuse(kTool, "extrusion from sourceFaceZones");
+        auto sourcePatches = dict.get<std::vector<std::string>>("sourcePatches");
+        // v2412: the items are a wordRes (quoted ones regular expressions),
+        // matched against patch names and groups (polyBoundaryMesh::indices,
+        // sorted; nothing matched is no error).
+        std::vector<std::pair<bool, std::string>> sourceMatchers;  // (regex, text)
+        if (esi2412) {
+            const io::TokenList& toks = dict.lookupStream("sourcePatches");
+            std::size_t i = 0;
+            if (i < toks.size() && toks[i].isLabel()) ++i;
+            if (i < toks.size() && toks[i].isPunct('(')) ++i;
+            for (; i < toks.size() && !toks[i].isPunct(')'); ++i) {
+                if (toks[i].type == io::Token::Type::String)
+                    sourceMatchers.emplace_back(true, toks[i].text);
+                else if (toks[i].isWord())
+                    sourceMatchers.emplace_back(false, toks[i].text);
+                else
+                    throw std::runtime_error("sourcePatches: expected a name, found '" + toks[i].toString() + "'");
+            }
+        }
         const std::string exposed = meshMode ? std::string() : dict.get<std::string>("exposedPatchName");
         const bool flip = dict.get<bool>("flipNormals");
         if (flip && meshMode) throw std::runtime_error("Flipping normals not supported for extrusions from mesh.");
@@ -1022,10 +1050,30 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
             throw std::runtime_error("Cannot find patch " + exposed + " in the source mesh.");
 
         // The extruded faces, their source patches and local points.
-        std::vector<label> faces, facePatch;
-        for (const std::string& sp : sourcePatches) {
-            const label p = patchIndex(sp);
-            if (p < 0) throw std::runtime_error("Cannot find patch " + sp + " in the source mesh.");
+        std::vector<label> faces, facePatch, sourceIds;
+        if (esi2412) {
+            for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+                bool hit = false;
+                for (const auto& sm : sourceMatchers) {
+                    const bool isRe = sm.first;
+                    const std::string& text = sm.second;
+                    auto m = [&](const std::string& n) {
+                        return isRe ? std::regex_match(n, std::regex(text, std::regex::extended)) : n == text;
+                    };
+                    if (m(mesh.patches[p].name)) hit = true;
+                    for (const std::string& g : extras.patches[p].groups)
+                        if (m(g)) hit = true;
+                }
+                if (hit) sourceIds.push_back(static_cast<label>(p));
+            }
+        } else {
+            for (const std::string& sp : sourcePatches) {
+                const label p = patchIndex(sp);
+                if (p < 0) throw std::runtime_error("Cannot find patch " + sp + " in the source mesh.");
+                sourceIds.push_back(p);
+            }
+        }
+        for (const label p : sourceIds) {
             for (label i = 0; i < mesh.patches[static_cast<std::size_t>(p)].size; ++i) {
                 faces.push_back(mesh.patches[static_cast<std::size_t>(p)].start + i);
                 facePatch.push_back(p);
@@ -1188,7 +1236,9 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         }
         if (of13 || esi2412) {
             std::cout << "Extruding patches " << sourcePatches.size() << "(";
-            for (std::size_t i = 0; i < sourcePatches.size(); ++i) std::cout << (i ? " " : "") << sourcePatches[i];
+            for (std::size_t i = 0; i < sourcePatches.size(); ++i)
+                std::cout << (i ? " " : "")
+                          << (esi2412 && sourceMatchers[i].first ? "\"" + sourcePatches[i] + "\"" : sourcePatches[i]);
             std::cout << ") on mesh \"" << srcShown << "\"\n\n";
             // (v2412: the source case's Time reports its switches again.)
             if (esi2412) printOptimisationSwitches(io::readControlDict(src), kTool);
@@ -1540,12 +1590,10 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
                 text += ")";
             } else if (esi2412) {
                 // v2412: the labelHashSet (128 buckets, grown) copied into
-                // the cellSet (same capacity), written in hash order after
-                // a blank line (short lists inline).
-                label cap = 128;
-                for (std::size_t i = 1; i <= added.size(); ++i)
-                    if (static_cast<double>(i) / static_cast<double>(cap) > 0.8) cap *= 2;
-                const std::vector<label> order = labelHashSetOrder(labelHashSetOrder(added, 128), cap);
+                // the cellSet (HashTable copy: sized 2*size), written in
+                // hash order after a blank line (short lists inline).
+                const std::vector<label> order =
+                    labelHashSetOrder(labelHashSetOrder(added, 128), static_cast<label>(2 * added.size()));
                 io::WriteOptions so = wo;
                 so.binary = false;
                 const std::size_t at = text.size();
