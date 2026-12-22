@@ -258,6 +258,24 @@ Foundation files that are read:
   `foundationMultiphaseVoF`). `alphaContactAngle` with
   `contactAngleProperties { <phase> { theta0 ...; } }` is read. The
   drift-flux `Vc` settling velocity has no v1912 equivalent and is refused.
+- `compressibleMultiphaseVoF` reads `constant/phaseProperties` (`phases`,
+  `sigmas`) with one `constant/physicalProperties.<phase>` thermophysical
+  dictionary per phase (no `pMin`), and follows OpenFOAM 13 where it
+  differs from v1912's `compressibleMultiphaseInterFoam`: the mixture
+  density is sum_i alpha_i rho_i, formed after the alpha step, the
+  temperature equation and each pressure corrector (no continuity solve);
+  ddt(rho) + div(rhoPhi) enters the momentum and temperature equations as
+  `-Sp(contErr)`; the mixture viscosity follows the new phase fractions;
+  the phase fractions get the drift correction alpha += alpha (1 - sum);
+  the compressibility schemes are `div(phi,rho.<phase>)` (falling back to
+  `div(phi,rho)`); the turbulence model is not validated at the start; the
+  dilatation rates are read and written as `vDot.<phase>` (cell values
+  only). damBreak4phaseLaminar matches OpenFOAM 13 to 1e-9 over 10 steps
+  with tight tolerances (gate `foundationCompressibleMultiphaseVoF`). Each
+  phase's dilatation is switched on pos0(alpha), so a phase absent from a
+  cell adds or drops a source on the sign of a round-off residue (down to
+  1e-60), which the two codes do not always share: runs drift apart from
+  the first such flip.
 - `surfaceFieldValue` with `patch <name>` (or `faceZone <name>`) and no
   `regionType`.
 - `CrankNicolson ocCoeff { ... }` (a time-varying off-centring Function1,
