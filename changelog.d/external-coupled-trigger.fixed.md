@@ -1,1 +1,0 @@
-- Multi-region `externalCoupled`: the regular exchange follows OpenFOAM's rule on the time index (`calcFrequency` steps after the last exchange, including exchanges fired by `energyCoupling`).

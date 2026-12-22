@@ -1,1 +1,0 @@
-- `vela combinePatchFaces` now handles meshes with cyclic and cyclicAMI patches (their faces are never combined) and writes patch entries in OpenFOAM's full form.

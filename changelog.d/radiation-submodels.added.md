@@ -1,1 +1,0 @@
-- Radiation submodels from OpenFOAM v1912: `constantScatter` (P1), the `mixtureFractionSoot` soot field (fireFoam), `multiBandAbsorptionEmission` (P1 and fvDOM) and `wideBandAbsorptionEmission` (fvDOM, with per-band black-body fractions and heat-release emission).
